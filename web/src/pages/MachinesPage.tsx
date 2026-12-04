@@ -15,15 +15,18 @@ type Props = PageProps & {
 
 // An agent as Herdr reports it. Without a session identity Herdr cannot tell which conversation runs in the pane.
 function AgentRow({ agent }: { agent: Agent }) {
+  const tone = statusTone(agent.agent_status);
   return (
     <div className="agent-row">
-      <i className="agent-dot" />
+      <i className={`agent-dot ${tone}`} aria-hidden="true" />
       <span className="agent-main">
         <strong>{agent.name || agent.agent || 'Agent'}</strong>
         <small>{`${agent.pane_id} · ${agent.cwd || ''}`}</small>
       </span>
-      {!agent.agent_session?.value && <small className="agent-note">未识别 Agent 会话</small>}
-      <Badge tone={statusTone(agent.agent_status)}>{agentStatusLabel(agent.agent_status)}</Badge>
+      <span className="agent-meta">
+        {!agent.agent_session?.value && <small className="agent-note">未识别 Agent 会话</small>}
+        <Badge tone={tone}>{agentStatusLabel(agent.agent_status)}</Badge>
+      </span>
     </div>
   );
 }
@@ -41,6 +44,8 @@ function MachineCard({
   openToken,
 }: Omit<Props, 'state'> & { machine: ConsoleMachine }) {
   const client = clientStatus(m.client);
+  const hasProblem = Boolean((m.error && m.enabled) || m.client?.state === 'refused' || m.state === 'error');
+  const cardTone = hasProblem ? 'problem' : !m.enabled ? 'muted' : m.state === 'connected' ? 'healthy' : 'idle';
   async function connect() {
     const result = await request<HerdrStatus>('/machines/connect', { id: m.id });
     toast(connectMessages[result.state] || '连接未成功，查看错误信息');
@@ -52,19 +57,21 @@ function MachineCard({
     await refresh();
   }
   return (
-    <article className="card">
-      <div className="card-head">
-        <span className="card-icon">
+    <article className={`card machine-card machine-card--${cardTone}`}>
+      <div className="card-head machine-head">
+        <span className="card-icon machine-icon">
           <Icon name="server" />
         </span>
-        <div className="card-title">
-          <strong>{m.name}</strong>
+        <div className="card-title machine-title">
+          <div className="machine-title-row">
+            <strong>{m.name}</strong>
+            <StatusBadge status={m.state} />
+          </div>
           <p>
             <span>{`session ${m.session}`}</span>
           </p>
         </div>
-        <StatusBadge status={m.state} />
-        <div className="card-actions">
+        <div className="card-actions machine-actions">
           <ActionButton run={m.enabled ? () => act('/machines/disconnect') : connect} onError={toast}>
             {m.enabled ? '断开' : '连接'}
           </ActionButton>
@@ -86,7 +93,7 @@ function MachineCard({
           )}
         </div>
       </div>
-      <div className="card-detail">
+      <div className="card-detail machine-meta">
         <span className="facts">
           <span>
             <b>{m.panes?.length || 0}</b>个终端
@@ -106,7 +113,7 @@ function MachineCard({
       {m.client?.state === 'refused' && <div className="card-error">{m.client.error}</div>}
       {/* The server leaves agents out while the first poll connects: undefined > 0 is false then, but TypeScript wants the two ! here. */}
       {m.agents?.length! > 0 && (
-        <div className="agents">
+        <div className="agents machine-agents">
           {m.agents!.map((agent) => (
             <AgentRow key={agent.pane_id} agent={agent} />
           ))}
@@ -118,11 +125,11 @@ function MachineCard({
 
 export function MachinesPage({ state, refresh, toast, openMachine, openToken }: Props) {
   return (
-    <section className="page">
+    <section className="page page-machines">
       <div className="section-heading">
         <h2>Herdr 实例</h2>
       </div>
-      <div className="stack">
+      <div className="stack machine-stack">
         {state.machines.length ? (
           state.machines.map((m) => (
             <MachineCard
