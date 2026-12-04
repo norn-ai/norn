@@ -5,8 +5,9 @@ import type { Machine, Project, State, WorkMode } from './state.ts';
 // Projects (see Project in state.ts): the repositories, skills and work mode that a topic works with, apart from the chat it comes from and
 // the agent that runs it.
 const workModes: WorkMode[] = ['isolated', 'shared'];
-const descriptionLimit = 500,
-  repoLimit = 20;
+const descriptionLimit = 500;
+const projectPromptLimit = 4000;
+const repoLimit = 20;
 // What the model's sentence may take of that: it is asked for 50 characters.
 const generatedLimit = 200;
 // A remote repository: an http, https, ssh or git URL, or the scp form user@host:path. Nothing that git takes as an option, a helper
@@ -38,6 +39,11 @@ function description(v: unknown) {
   if (typeof v !== 'string' || v.trim().length > descriptionLimit) throw Error('描述过长');
   return v.trim();
 }
+function prompt(v: unknown) {
+  if (v == null) return '';
+  if (typeof v !== 'string' || v.trim().length > projectPromptLimit) throw Error('给 Agent 的说明过长');
+  return v.trim();
+}
 function repoList(v: unknown) {
   if (v == null) return [];
   if (!Array.isArray(v) || v.length > repoLimit) throw Error('仓库地址无效');
@@ -60,6 +66,7 @@ export function normalizeProject(
   b: {
     name?: unknown;
     description?: unknown;
+    prompt?: unknown;
     repos?: unknown;
     skills?: unknown;
     workMode?: unknown;
@@ -70,14 +77,16 @@ export function normalizeProject(
 ): Project {
   const name = text(b.name, 60);
   if (data.projects.some((p) => p.id !== old?.id && p.name === name)) throw Error('已有同名的项目');
-  const repos = repoList(b.repos),
-    mode = b.workMode === undefined ? (old?.workMode ?? 'isolated') : b.workMode;
+  const repos = repoList(b.repos);
+  const mode = b.workMode === undefined ? (old?.workMode ?? 'isolated') : b.workMode;
   if (!oneOf(workModes, mode)) throw Error('工作目录选项无效');
+  const instructions = prompt(b.prompt);
   const adopted = old?.adopted && !repos.length && mode === 'shared' ? old.adopted : undefined;
   return {
     id: old?.id || uuid(),
     name,
     description: description(b.description),
+    ...(instructions && { prompt: instructions }),
     repos,
     skills: skillList(b.skills, data.skills),
     workMode: mode,
@@ -91,6 +100,7 @@ export function saveProject(store: Store, b: Parameters<typeof normalizeProject>
   const project = normalizeProject(b, store.data, old);
   if (old) {
     delete old.adopted;
+    delete old.prompt;
     Object.assign(old, project);
   } else store.data.projects.push(project);
   store.save();

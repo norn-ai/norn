@@ -1,9 +1,10 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { invalid, local, gitRunner } from './machine-tools.ts';
+import { invalid, local, gitRunner, excludeFromGit } from './machine-tools.ts';
 import type { Git } from './machine-tools.ts';
 import { resumableKinds } from './link.ts';
 import type { Methods, ClientApi } from './link.ts';
@@ -127,11 +128,49 @@ async function installGuard(commands: string[]) {
   }
   return `${[process.execPath, file, ...commands].map(quoted).join(' ')} || exit 2`;
 }
+// Encodes text as a single-line TOML basic string for Codex `-c developer_instructions=...`: herdr refuses launch arguments that contain
+// raw newlines, and JSON.stringify matches TOML basic string escaping except U+007F (DEL).
+const tomlString = (text: string) => JSON.stringify(text).replaceAll('\x7f', '\\u007f');
+// Writes a project's standing prompt to a Bridge-owned file outside the working directory so Claude can read it with
+// `--append-system-prompt-file` without putting newlines in launch arguments or touching the repository. Content-addressed so concurrent
+// launches of different projects never overwrite each other.
+async function writeClaudePrompt(instructions: string) {
+  const dir = path.join(os.homedir(), '.local', 'share', 'herdr-bridge', 'prompts');
+  const hash = crypto.createHash('sha256').update(instructions).digest('hex');
+  const file = path.join(dir, `${hash}.txt`);
+  const body = instructions + '\n';
+  if ((await fs.promises.readFile(file, 'utf8').catch(() => null)) !== body) {
+    await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+    const temporary = `${file}.${process.pid}.tmp`;
+    await fs.promises.writeFile(temporary, body, { mode: 0o600 });
+    await fs.promises.rename(temporary, file);
+  }
+  return file;
+}
+// Antigravity has no system-prompt flag, so a project's standing prompt goes into an always-on rule file under `.agents/rules/` in the
+// working directory and is added to git's info/exclude. Clearing the prompt removes the stale rule file without creating the directory.
+const agyRuleName = 'herdr-bridge-project.md';
+async function syncAgyPrompt(git: Git, real: string, instructions: string, timeoutMs?: number) {
+  const rulesDir = path.join(real, '.agents', 'rules');
+  const ruleFile = path.join(rulesDir, agyRuleName);
+  if (!instructions) {
+    await fs.promises.rm(ruleFile, { force: true });
+    return;
+  }
+  const body = `---\ndescription: Project standing instructions from Bridge\ntrigger: always_on\n---\n${instructions}\n`;
+  await fs.promises.mkdir(rulesDir, { recursive: true });
+  if ((await fs.promises.readFile(ruleFile, 'utf8').catch(() => null)) !== body) {
+    const temporary = `${ruleFile}.${process.pid}.tmp`;
+    await fs.promises.writeFile(temporary, body, 'utf8');
+    await fs.promises.rename(temporary, ruleFile);
+  }
+  await excludeFromGit(git, rulesDir, [agyRuleName], timeoutMs);
+}
 export function launchMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, 'prepareLaunch'> {
   const git = gitRunner(env);
   return {
     // See ClientApi in link.ts. The arguments are the command line of the agent CLI that the runtime starts (see StartParams in runtime.ts).
-    async prepareLaunch({ kind, model, permissionMode, allowedCommands, dir: given, resume, timeoutMs }) {
+    async prepareLaunch({ kind, model, permissionMode, allowedCommands, dir: given, resume, prompt, timeoutMs }) {
       if (!kinds.includes(kind)) throw invalid('kind');
       if (model !== undefined && (typeof model !== 'string' || !modelName.test(model))) throw invalid('model');
       if (permissionMode !== undefined && !['default', 'auto', 'bypassPermissions'].includes(permissionMode))
@@ -145,6 +184,8 @@ export function launchMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, 
       if (commands.length && kind !== 'claude') throw invalid('allowedCommands：只有 Claude 可以限制可执行的命令');
       // A runtime passes on whatever session id an agent reports; one that is no UUID is a session that this machine does not have.
       if (resume !== undefined && typeof resume !== 'string') throw invalid('resume');
+      if (prompt !== undefined && typeof prompt !== 'string') throw invalid('prompt');
+      const instructions = prompt?.trim() ?? '';
       const session =
         resume !== undefined && resumableKinds.includes(kind) && sessionId.test(resume) ? resume : undefined;
       const dir = local(given, 'dir'),
@@ -165,6 +206,7 @@ export function launchMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, 
           ...(model ? ['-m', model] : []),
           '-c',
           `projects={${JSON.stringify(real)}={trust_level="trusted"}}`,
+          ...(instructions ? ['-c', `developer_instructions=${tomlString(instructions)}`] : []),
         ];
         const resumed = session !== undefined && (await codexHas(env, real, session));
         return { args: resumed ? ['resume', ...options, session] : options, resumed };
@@ -173,7 +215,8 @@ export function launchMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, 
       // was started (seen on 2026-12-04 with a home directory that is a link), so both are trusted. Its default toolPermission asks before the
       // first shell command, and that prompt cannot reach Feishu (no permission hook), so always-proceed runs actions without asking while
       // deny and ask rules in the settings still apply. It never resumes (see resumableKinds in link.ts).
-      if (kind === 'agy')
+      if (kind === 'agy') {
+        await syncAgyPrompt(git, real, instructions, timeoutMs);
         return {
           args: [
             ...(model ? ['--model', model] : []),
@@ -185,6 +228,7 @@ export function launchMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, 
           ],
           resumed: false,
         };
+      }
       const main = await mainCheckout(git, real, timeoutMs);
       // Outside Git a directory inherits the trust of an ancestor, such as the home directory; it is registered itself only when none has it.
       trust(claudeFile(env), (projects) => {
@@ -203,6 +247,10 @@ export function launchMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, 
           },
         }),
       };
+      // Turning off the system-prompt snapshot ensures an edited prompt file reaches a resumed Claude session instead of replaying the
+      // first start. Every Claude resume also passes it even when no prompt is set now, so clearing a project's prompt stops a resumed
+      // session from replaying the old prompt that was recorded when it started; a new start without a prompt stays unchanged.
+      const promptFile = instructions ? await writeClaudePrompt(instructions) : undefined;
       // A resumed session keeps its id (--fork-session would give it another), and takes the permission mode and the rest of these arguments.
       const resumed = session !== undefined && (await claudeHas(env, real, session));
       return {
@@ -220,6 +268,8 @@ export function launchMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, 
               ]
             : []),
           ...(Object.keys(settings).length ? ['--settings', JSON.stringify(settings)] : []),
+          ...(promptFile ? ['--append-system-prompt-file', promptFile] : []),
+          ...(promptFile || resumed ? ['--system-prompt-snapshot', 'off'] : []),
           ...(resumed ? ['--resume', session] : []),
         ],
         resumed,

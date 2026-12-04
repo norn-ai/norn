@@ -22,6 +22,7 @@ export function ProjectDialog({
   const { values, field } = useFields({
     name: project?.name || '',
     description: project?.description || '',
+    prompt: project?.prompt || '',
     repos: project?.repos.join('\n') || '',
     workMode: project?.workMode || 'isolated',
   });
@@ -49,7 +50,15 @@ export function ProjectDialog({
       </label>
       <label>
         描述
-        <textarea rows={3} {...field('description')} />
+        <textarea rows={3} placeholder="一句话说明项目做什么，用来给新话题挑项目" {...field('description')} />
+      </label>
+      <label>
+        给 Agent 的说明
+        <textarea
+          rows={4}
+          placeholder="在这个项目里启动的每个 Agent 都会一直遵守，例如：只读，不改代码"
+          {...field('prompt')}
+        />
       </label>
       <label>
         仓库

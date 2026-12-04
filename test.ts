@@ -1285,6 +1285,51 @@ test('saving a project creates it or changes the one named by id, checks it and 
     f.close();
   }
 });
+test('a project prompt is trimmed, persisted, limited to 4000 characters, and cleared when empty or omitted', () => {
+  const f = managedStore();
+  try {
+    const made = saveProject(f.store, {
+      name: 'alert-duty',
+      description: '值班排障',
+      prompt: '  只读，不改代码。\n另外，不修改线上配置。  ',
+    });
+    assert.equal(made.prompt, '只读，不改代码。\n另外，不修改线上配置。');
+    assert.equal(new Store(f.dir).data.projects[0].prompt, '只读，不改代码。\n另外，不修改线上配置。');
+
+    // Exactly 4000 characters is accepted; 4001 or a non-string is refused without changing what is saved.
+    const max = '说'.repeat(4000);
+    const atLimit = saveProject(f.store, {
+      id: made.id,
+      name: 'alert-duty',
+      description: '值班排障',
+      prompt: ` ${max} `,
+    });
+    assert.equal(atLimit.prompt, max);
+    assert.throws(
+      () => saveProject(f.store, { id: made.id, name: 'alert-duty', prompt: '说'.repeat(4001) }),
+      /^Error: 给 Agent 的说明过长$/,
+    );
+    assert.throws(
+      () => saveProject(f.store, { id: made.id, name: 'alert-duty', prompt: 5 }),
+      /^Error: 给 Agent 的说明过长$/,
+    );
+    assert.equal(new Store(f.dir).data.projects[0].prompt, max);
+
+    // Clearing via empty or whitespace-only string removes the field.
+    const cleared = saveProject(f.store, { id: made.id, name: 'alert-duty', description: '值班排障', prompt: '   ' });
+    assert.equal('prompt' in cleared, false);
+    assert.equal('prompt' in new Store(f.dir).data.projects[0], false);
+
+    // Omitting prompt clears it too, consistent with description.
+    saveProject(f.store, { id: made.id, name: 'alert-duty', description: '值班排障', prompt: '只读' });
+    assert.equal(new Store(f.dir).data.projects[0].prompt, '只读');
+    const omitted = saveProject(f.store, { id: made.id, name: 'alert-duty', description: '值班排障' });
+    assert.equal('prompt' in omitted, false);
+    assert.equal('prompt' in new Store(f.dir).data.projects[0], false);
+  } finally {
+    f.close();
+  }
+});
 test('a project is removed only when no binding has it as its default and no topic of it is starting or running', () => {
   const f = managedStore();
   try {
@@ -4168,6 +4213,18 @@ test('the configuration of an agent decides how it is launched: its model, its p
     } finally {
       f.close();
     }
+  }
+});
+test('a topic passes its project prompt into prepareLaunch when present, and omits it when the project has none', async () => {
+  const f = topicFixture();
+  try {
+    f.store.data.projects[0].prompt = '只读，不改代码';
+    await f.send({ messageId: 'om_1', content: '查一下状态' });
+    assert.deepEqual(f.launched, [
+      ['m', { kind: 'claude', permissionMode: 'default', dir: '~/work', prompt: '只读，不改代码' }],
+    ]);
+  } finally {
+    f.close();
   }
 });
 test('a launch that cannot be prepared fails the start before the agent is started, but after the workspace exists; a changed permission mode applies to the topics opened afterwards', async () => {
@@ -13449,12 +13506,19 @@ test('the server creates, changes and removes projects and agent configurations,
     );
     assert.equal((await api('projects/save', { id, name: 'webapp', description: '', repos: 'a b' })).status, 400);
     assert.deepEqual(
-      await api('projects/save', { id, name: 'webapp', description: '示例服务', repos: [], workMode: 'shared' }),
+      await api('projects/save', {
+        id,
+        name: 'webapp',
+        description: '示例服务',
+        prompt: '只读，不改代码',
+        repos: [],
+        workMode: 'shared',
+      }),
       { status: 200, body: { id } },
     );
     assert.deepEqual(
-      (await shown()).projects.map((p: Project) => [p.name, p.description, p.repos, p.workMode]),
-      [['webapp', '示例服务', [], 'shared']],
+      (await shown()).projects.map((p: Project) => [p.name, p.description, p.prompt, p.repos, p.workMode]),
+      [['webapp', '示例服务', '只读，不改代码', [], 'shared']],
     );
     assert.deepEqual(await api('projects/save', { id: 'gone', name: 'x' }), {
       status: 400,
@@ -14058,7 +14122,7 @@ test('with a real Bridge and the real client of a machine, its store of skills f
     server = await bridgeServer(state, port, { BRIDGE_URL: '' });
   let client: ClientProcess | undefined;
   try {
-    assert.equal(protocol, 15);
+    assert.equal(protocol, 16);
     const key = fs.readFileSync(path.join(state, 'access-key'), 'utf8').trim(),
       api = async (p: string, body?: object): Promise<Json> =>
         (

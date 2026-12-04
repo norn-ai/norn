@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { invalid, refused, string, local, inside, name, run, gitRunner } from './machine-tools.ts';
+import { invalid, refused, string, local, inside, name, run, gitRunner, excludeFromGit } from './machine-tools.ts';
 import { workspaceMethods } from './workspace.ts';
 import { launchMethods } from './launch.ts';
 import { ownerChannelMethods } from './owner-channel-client.ts';
@@ -243,17 +243,8 @@ export function methods({
         await fs.promises.writeFile(path.join(p, skillMark), digest + '\n');
       };
       await fs.promises.mkdir(dir, { recursive: true });
-      const real = await fs.promises.realpath(dir);
-      // Outside a repository, or without git, there is nothing to exclude.
-      const ask = (args: string[]) =>
-          git(real, args, timeoutMs).then(
-            (r) => (r.code === 0 ? r.stdout.trim() : null),
-            () => null,
-          ),
-        root = names.length ? await ask(['rev-parse', '--show-toplevel']) : null,
-        at = root && (await ask(['rev-parse', '--git-path', 'info/exclude']));
-      const exclude = at && (real + '/').startsWith(root + '/') ? path.resolve(real, at) : null;
       const theirs = [];
+      const placed: string[] = [];
       for (const s of skills) {
         const n = s.name,
           p = path.join(dir, n),
@@ -276,13 +267,9 @@ export function methods({
           if (m.trim() !== s.digest) await copy(p, s);
         } else if (as === 'link') await fs.promises.symlink(path.join(kept, n), p);
         else await copy(p, s);
-        if (!exclude) continue;
-        const line = real.slice(root!.length) + '/' + n,
-          text = (await read(exclude)) ?? '';
-        if (text.split('\n').includes(line)) continue;
-        await fs.promises.mkdir(path.dirname(exclude), { recursive: true });
-        await fs.promises.appendFile(exclude, (text && !text.endsWith('\n') ? '\n' : '') + line + '\n');
+        placed.push(n);
       }
+      await excludeFromGit(git, dir, placed, timeoutMs);
       for (const e of await fs.promises.readdir(dir, { withFileTypes: true }))
         if (!names.includes(e.name)) {
           const p = path.join(dir, e.name);

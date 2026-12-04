@@ -29,16 +29,18 @@ export type Kind = 'claude' | 'codex' | 'agy';
 export type PermissionMode = 'default' | 'auto' | 'bypassPermissions';
 // How the topics of a project share its directory: each in a directory of its own, or all in one.
 export type WorkMode = 'isolated' | 'shared';
-// A project (see projects.ts): a name, a description, the URLs of its git repositories (none or more), the names of the skills of the platform
-// that its topics get besides those loaded by default, and how its topics share their directory. The machines hold its repositories and
-// directories, which the client decides (see prepareWorkspace in link.ts), never the user. A project that a migrated binding became adopts
-// that binding's directory on one machine: its topics work in it as before, until inspected tells that the control plane asked the machine
-// whether it is the root of a repository, and either made the project a repository project, which has no adopted directory, or left it.
-// A project with an adopted directory is shared and has no repos.
+// A project (see projects.ts): a name, a one-line description for routing, an optional standing prompt for every agent started in the
+// project, the URLs of its git repositories (none or more), the names of the skills of the platform that its topics get besides those
+// loaded by default, and how its topics share their directory. The machines hold its repositories and directories, which the client
+// decides (see prepareWorkspace in link.ts), never the user. A project that a migrated binding became adopts that binding's directory on
+// one machine: its topics work in it as before, until inspected tells that the control plane asked the machine whether it is the root of a
+// repository, and either made the project a repository project, which has no adopted directory, or left it. A project with an adopted
+// directory is shared and has no repos.
 export type Project = {
   id: string;
   name: string;
   description: string;
+  prompt?: string;
   repos: string[];
   skills: string[];
   workMode: WorkMode;
