@@ -9641,7 +9641,7 @@ test('a stored schedule whose time cannot be read is paused with a log line, and
     );
     const errLog = scheduleLogs(f).find((l) => l[0] === 'error');
     assert.ok(errLog);
-    assert.match(errLog[1], new RegExp(`^个人助手：定时任务 ${broken.id.slice(0, 8)} 的时间无法计算，已暂停：`));
+    assert.match(errLog![1], new RegExp(`^个人助手：定时任务 ${broken.id.slice(0, 8)} 的时间无法计算，已暂停：`));
   } finally {
     f.close();
   }
