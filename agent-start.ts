@@ -1,5 +1,6 @@
 import { publicText } from './core.ts';
 import { permissionMode } from './agent-configs.ts';
+import { repoDirNames } from './projects.ts';
 import { nameTask } from './routing.ts';
 import { workspaceOf, hasBranch, freeBranch } from './workspaces.ts';
 import { randomBranch } from './worktree-branch.mjs';
@@ -19,6 +20,26 @@ export const workspaceTimeoutMs = 600000;
 export const launchTimeoutMs = 60000;
 
 const brief = (e: Error) => publicText(e.message).split('\n')[0].slice(0, 200);
+
+// Builds the standing prompt passed to prepareLaunch for a project: when a project has two or more repositories, the agent starts in the
+// parent directory above their checkouts or worktrees rather than inside a repository, so Bridge prepends one generated line naming those
+// directories and how they are arranged before the owner's own prompt. Projects with zero or one repository get only the owner's prompt.
+export function projectLaunchPrompt(project: Project | undefined, branch?: string) {
+  let layout: string | undefined;
+  if (project && project.repos.length >= 2) {
+    const dirs = repoDirNames(project.repos)
+      .map((name) => `${name}/`)
+      .join('、');
+    if (project.workMode === 'shared') {
+      layout = `当前目录下有这些仓库：${dirs}，这个目录由项目的所有运行共用。`;
+    } else if (branch) {
+      layout = `当前目录下有这些仓库：${dirs}，都在分支 ${branch} 上。`;
+    }
+  }
+  const owner = project?.prompt?.trim() || undefined;
+  const parts = [layout, owner].filter((part): part is string => Boolean(part));
+  return parts.length ? parts.join('\n') : undefined;
+}
 
 // Decides the project and branch for a task on binding: a group uses its fixed project and names a branch when its worktrees have one;
 // a direct chat asks the model to pick a project and name a branch in one call. Branches are deduplicated against all topics and active
@@ -118,6 +139,9 @@ export async function startAgentSession(
       { timeoutMs: workspaceTimeoutMs },
     );
     dir = ws.dir;
+    for (const warning of ws.warnings ?? []) {
+      store.log('Agent 会话', `${binding.name}：${warning}`);
+    }
     onWorkspace?.(dir);
   }
 
@@ -131,6 +155,8 @@ export async function startAgentSession(
     }
   }
 
+  const prompt = projectLaunchPrompt(project, branch);
+
   const launch = async (sessionToResume?: string): Promise<{ agent: string; resumed: boolean }> => {
     const { args, resumed } = await deps.prepareLaunch(
       machine,
@@ -141,7 +167,7 @@ export async function startAgentSession(
         ...(config.allowedCommands && { allowedCommands: config.allowedCommands }),
         dir,
         ...(sessionToResume && { resume: sessionToResume }),
-        ...(project?.prompt && { prompt: project.prompt }),
+        ...(prompt && { prompt }),
       },
       { timeoutMs: launchTimeoutMs },
     );

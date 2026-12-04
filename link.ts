@@ -145,7 +145,8 @@ export type ClientApi = OwnerApi & {
   // repos gets an empty directory, fixed when shared and of this topic when isolated. It can be called again for a topic that has its
   // workspace, as the way to restore one whose worktrees were removed: what exists stays, what is missing is recreated from the branch.
   // dir is the worktree or checkout itself for a project of one repo (not adopted), else the directory that holds them; a shared project
-  // fetches the checkouts it has and never changes them, and an adoptedDir is dir itself, in which only the missing repos are cloned.
+  // fetches its checkouts and fast-forwards each clean checkout whose HEAD tracks origin's default branch, reporting any checkout it left
+  // untouched in warnings, and an adoptedDir is dir itself, in which existing checkouts are fetched only and missing repos are cloned.
   // removeWorkspace: removes what prepareWorkspace made for the topic (its directory and the worktrees in it), never the fixed directory of a
   // shared project or an adoptedDir. It deletes branch in each repo when the branch has no commit of its own (nothing beyond the default
   // branch) and keeps it otherwise; branchKept tells whether it kept the branch in any repo. Called again for a workspace that is gone, it
@@ -162,7 +163,7 @@ export type ClientApi = OwnerApi & {
   // from; a repository that cannot be cloned or has no README is left out, and it fails only when none is left.
   prepareWorkspace: {
     params: Timed<{ project: WorkspaceProject; topicId: string; branch?: string }>;
-    result: { dir: string };
+    result: { dir: string; warnings?: string[] };
   };
   removeWorkspace: {
     params: Timed<{ project: WorkspaceProject; topicId: string; branch?: string }>;

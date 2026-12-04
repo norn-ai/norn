@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { invalid, local, name } from './machine-tools.ts';
-import { repoKey, repoName } from './projects.ts';
+import { repoDirNames, repoKey } from './projects.ts';
 import type { Git } from './machine-tools.ts';
 import type { Ran, WorkspaceProject, ClientApi, Methods } from './link.ts';
 // The directories and repositories of projects on a machine (the errors that Bridge words itself end up in the console, so they name
@@ -48,15 +48,13 @@ type Repo = { url: string; clone: string; name: string };
 function projectOf(v: WorkspaceProject) {
   if (!v || typeof v !== 'object' || !Array.isArray(v.repos)) throw invalid('project');
   if (!['isolated', 'shared'].includes(v.workMode)) throw invalid('workMode');
-  const taken = new Set<string>(),
-    repos: Repo[] = v.repos.map((u) => {
-      const url = repoUrl(u),
-        base = segment(repoName(url), 'repos');
-      let n = base;
-      for (let i = 2; taken.has(n); i++) n = `${base}-${i}`;
-      taken.add(n);
-      return { url, clone: path.join(dataRoot(), 'repos', repoKey(url).replaceAll('/', '__')), name: n };
-    });
+  const urls = v.repos.map(repoUrl);
+  const names = repoDirNames(urls);
+  const repos: Repo[] = urls.map((url, i) => ({
+    url,
+    clone: path.join(dataRoot(), 'repos', repoKey(url).replaceAll('/', '__')),
+    name: segment(names[i], 'repos'),
+  }));
   return {
     id: name(v.id, 'project'),
     workMode: v.workMode,
@@ -138,22 +136,69 @@ async function addWorktree(git: Git, dir: string, target: string, branch: string
   const r = await git(dir, args, timeoutMs);
   if (r.code !== 0) throw failure(`为分支 ${branch} 创建话题的工作目录`, r);
 }
+// Fetches an existing checkout of a shared project and fast-forwards it to origin's default branch only when its working tree is clean
+// and HEAD is on the local branch tracking that default branch. Never resets, stashes, discards or rewrites anything; returns a warning
+// message whenever the checkout was left untouched, or null on success.
+async function fastForwardShared(git: Git, target: string, repoName: string, timeoutMs?: number) {
+  try {
+    await fetch(git, target, timeoutMs);
+  } catch {
+    return `${repoName}：未能拉取远程更新，未快进`;
+  }
+  let remoteDefault: string;
+  try {
+    remoteDefault = await defaultBranch(git, target, timeoutMs);
+  } catch {
+    return `${repoName}：未找到远程默认分支，未快进`;
+  }
+  const head = await git(target, ['symbolic-ref', '--quiet', '--short', 'HEAD'], timeoutMs);
+  if (head.code !== 0) {
+    return `${repoName}：处于分离头指针状态，未快进`;
+  }
+  const branch = head.stdout.trim();
+  const upstream = await git(target, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], timeoutMs);
+  if (upstream.code !== 0 || upstream.stdout.trim() !== remoteDefault) {
+    return `${repoName}：当前在分支 ${branch}（未跟踪 ${remoteDefault}），未快进`;
+  }
+  const status = await git(target, ['status', '--porcelain'], timeoutMs);
+  if (status.code !== 0 || status.stdout.trim() !== '') {
+    return `${repoName}：工作区有未提交的改动，未快进`;
+  }
+  const merged = await git(target, ['merge', '--ff-only', remoteDefault], timeoutMs);
+  if (merged.code !== 0) {
+    return `${repoName}：无法快进到 ${remoteDefault}，已保持原样`;
+  }
+  return null;
+}
 // The directory in which a shared project works, and the checkout of each of its repositories in it, cloned when missing and otherwise
-// fetched when it can be, never changed.
-async function shared(git: Git, dir: string, repos: Repo[], timeoutMs?: number) {
+// fetched (and fast-forwarded when fastForward is true, which adopted directories leave off). Returns warnings for checkouts left untouched.
+async function shared(
+  git: Git,
+  dir: string,
+  repos: Repo[],
+  { fastForward, timeoutMs }: { fastForward: boolean; timeoutMs?: number },
+) {
   await fs.promises.mkdir(dir, { recursive: true });
+  const warnings: string[] = [];
   await serial(dir, async () => {
     for (const r of repos) {
       const target = path.join(dir, r.name);
-      if (await checkedOut(target)) await fetch(git, target, timeoutMs).catch(() => {});
-      else if ((await exists(target)) && !(await isEmpty(target)))
+      if (await checkedOut(target)) {
+        if (fastForward) {
+          const warning = await fastForwardShared(git, target, r.name, timeoutMs);
+          if (warning) warnings.push(warning);
+        } else {
+          await fetch(git, target, timeoutMs).catch(() => {});
+        }
+      } else if ((await exists(target)) && !(await isEmpty(target))) {
         throw Error(`项目的工作目录里已有 ${r.name}，但它不是 Git 仓库，未执行 clone`);
-      else {
+      } else {
         await fs.promises.rm(target, { recursive: true, force: true });
         await clone(git, r.url, target, timeoutMs);
       }
     }
   });
+  return warnings;
 }
 // Whether branch of clone has no commit of its own: nothing beyond the default branch of origin. A clone that cannot tell has.
 async function pristine(git: Git, dir: string, branch: string) {
@@ -184,8 +229,11 @@ export function workspaceMethods(
         id = name(topicId, 'topicId');
       if (project.adoptedDir || project.workMode === 'shared') {
         const dir = project.adoptedDir ?? path.join(dataRoot(), 'projects', project.id);
-        await shared(git, dir, project.repos, timeoutMs);
-        return { dir: !project.adoptedDir && project.repos.length === 1 ? path.join(dir, project.repos[0].name) : dir };
+        const warnings = await shared(git, dir, project.repos, { fastForward: !project.adoptedDir, timeoutMs });
+        return {
+          dir: !project.adoptedDir && project.repos.length === 1 ? path.join(dir, project.repos[0].name) : dir,
+          ...(warnings.length && { warnings }),
+        };
       }
       const dir = path.join(dataRoot(), 'topics', id);
       if (!project.repos.length) {
@@ -239,7 +287,7 @@ export function workspaceMethods(
         const repo: Repo = {
           url,
           clone: path.join(dataRoot(), 'repos', repoKey(url).replaceAll('/', '__')),
-          name: segment(repoName(url), 'repos'),
+          name: segment(repoDirNames([url])[0], 'repos'),
         };
         try {
           await serial(repo.clone, () => ensureClone(git, repo, timeoutMs));
