@@ -9404,10 +9404,16 @@ test('restarting Bridge fails a schedule run interrupted while starting, and con
     const restarted = new Schedules(new Store(f.dir), {
       topics: f.topics,
       runtime: f.topics.runtime,
+      askModel: f.topics.askModel,
+      prepareWorkspace: f.topics.prepareWorkspace,
+      removeWorkspace: f.topics.removeWorkspace,
+      prepareLaunch: f.topics.prepareLaunch,
+      placeSkills: f.topics.placeSkills,
       machine: f.topics.machine,
       app: () => allowed,
       send: async () => 'om_x',
       reply: async () => 'om_y',
+      members: async () => [],
       now: () => f.clock.now,
     });
     assert.equal(restarted.store.data.schedules[0].active, undefined);
@@ -11535,9 +11541,17 @@ test('a card waiting for its click survives a restart of Bridge: the click is an
     const { store, topics } = f.restart(),
       schedules = new Schedules(store, {
         topics,
+        runtime: topics.runtime,
+        askModel: topics.askModel,
+        prepareWorkspace: topics.prepareWorkspace,
+        removeWorkspace: topics.removeWorkspace,
+        prepareLaunch: topics.prepareLaunch,
+        placeSkills: topics.placeSkills,
+        machine: topics.machine,
         app: f.deps.app,
         send: async () => 'om_post',
         reply: f.deps.reply,
+        members: async () => [],
         now: f.deps.now,
       });
     const agents = new AgentSchedules(store, { ...f.deps, topics, schedules });

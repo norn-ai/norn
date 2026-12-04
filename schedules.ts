@@ -85,17 +85,17 @@ type Asked = {
 
 type Deps = {
   topics: Pick<Topics, 'queue' | 'alive' | 'prompt' | 'notify' | 'topicOfAgent'>;
-  runtime?: MachineRuntime;
-  askModel?: AskModel;
-  prepareWorkspace?: Operations['prepareWorkspace'];
-  removeWorkspace?: Operations['removeWorkspace'];
-  prepareLaunch?: Operations['prepareLaunch'];
-  placeSkills?: (m: Machine, cwd: string, kind: Kind, skills: string[]) => Promise<string[]>;
-  machine?: (id: string) => Machine;
+  runtime: MachineRuntime;
+  askModel: AskModel;
+  prepareWorkspace: Operations['prepareWorkspace'];
+  removeWorkspace: Operations['removeWorkspace'];
+  prepareLaunch: Operations['prepareLaunch'];
+  placeSkills: (m: Machine, cwd: string, kind: Kind, skills: string[]) => Promise<string[]>;
+  machine: (id: string) => Machine;
   app: (id: string) => App;
   send: Platforms['send'];
   reply: Platforms['reply'];
-  members?: Platforms['members'];
+  members: Platforms['members'];
   now?: () => number;
   every?: number;
   runTimeoutMs?: number;
@@ -105,11 +105,11 @@ type Deps = {
 export class Schedules {
   declare store: Store;
   declare topics: Deps['topics'];
-  declare runtime: MachineRuntime | undefined;
-  declare askModel: AskModel | undefined;
-  declare prepareWorkspace: Operations['prepareWorkspace'] | undefined;
-  declare removeWorkspace: Operations['removeWorkspace'] | undefined;
-  declare prepareLaunch: Operations['prepareLaunch'] | undefined;
+  declare runtime: MachineRuntime;
+  declare askModel: AskModel;
+  declare prepareWorkspace: Operations['prepareWorkspace'];
+  declare removeWorkspace: Operations['removeWorkspace'];
+  declare prepareLaunch: Operations['prepareLaunch'];
   declare placeSkills: Deps['placeSkills'];
   declare machine: Deps['machine'];
   declare app: Deps['app'];
@@ -438,8 +438,7 @@ export class Schedules {
     const b = this.binding(s.bindingId);
     if (!b) throw Error('会话绑定不存在');
     const a = this.app(b.appId);
-    const chatMembers =
-      body.includes('@') && this.members ? await membersOrNone(this.members(a, b.chatId), this.memberWaitMs) : [];
+    const chatMembers = body.includes('@') ? await membersOrNone(this.members(a, b.chatId), this.memberWaitMs) : [];
     const mentioned = mentionMembers(body, chatMembers);
     const cards = replyCards({ text: mentioned });
     const messageIds: string[] = [];
@@ -516,7 +515,7 @@ export class Schedules {
 
     let m: Machine;
     try {
-      m = this.machine!(config.machineId);
+      m = this.machine(config.machineId);
       if (!m.enabled) throw Error(`Bridge 已断开机器 ${m.name} 的桥接`);
     } catch (e) {
       await this.recordStartFailure(s, b, n, due, at, `Agent 启动失败：${brief(e)}`);
@@ -528,11 +527,7 @@ export class Schedules {
     try {
       const routed = await routeTask({
         store: this.store,
-        askModel:
-          this.askModel ??
-          (async () => {
-            throw Error('未配置模型服务');
-          }),
+        askModel: this.askModel,
         binding: b,
         task: s.task,
         projectId: b.defaultProjectId,
@@ -570,9 +565,9 @@ export class Schedules {
       await startAgentSession(
         this.store,
         {
-          runtime: this.runtime!,
-          prepareWorkspace: this.prepareWorkspace!,
-          prepareLaunch: this.prepareLaunch!,
+          runtime: this.runtime,
+          prepareWorkspace: this.prepareWorkspace,
+          prepareLaunch: this.prepareLaunch,
           placeSkills: this.placeSkills,
         },
         {
@@ -607,7 +602,7 @@ export class Schedules {
 
     let prompted: AgentState;
     try {
-      prompted = await this.runtime!.prompt(m, active.agent, runPrompt(s, b, n, due));
+      prompted = await this.runtime.prompt(m, active.agent, runPrompt(s, b, n, due));
     } catch (e) {
       const reason = e.code === 'agent_blocked' ? runBlockedReason : '任务没有发给 Agent';
       await this.closeAgentQuietly(s, m, active.agent);
@@ -629,7 +624,7 @@ export class Schedules {
   // Checks whether the active run's agent has bound itself to a ready topic; if so, hands off cleanly without closing it.
   reconcileBound(s: Schedule): boolean {
     const active = s.active;
-    if (!active || !active.agent || !this.machine) return false;
+    if (!active || !active.agent) return false;
     let m: Machine;
     try {
       m = this.machine(active.machineId);
@@ -669,7 +664,7 @@ export class Schedules {
     if (!active || active.state !== 'running') return;
     let agents: AgentState[];
     try {
-      agents = await this.runtime!.list(m);
+      agents = await this.runtime.list(m);
     } catch {
       return;
     }
@@ -697,7 +692,7 @@ export class Schedules {
       const last = active.replySeq ?? 0;
       if (seq != null && seq !== last) {
         const reset = seq < last;
-        const replies = await this.runtime!.replies(m, active.agent, reset ? undefined : last);
+        const replies = await this.runtime.replies(m, active.agent, reset ? undefined : last);
         const filtered = reset ? replies.filter((r) => r.seq <= seq) : replies;
         const latest = filtered.at(-1);
         if (latest?.text.trim()) {
@@ -728,7 +723,7 @@ export class Schedules {
     if (this.reconcileBound(s)) return;
     const run = this.findActiveRun(s, active);
     const b = this.binding(s.bindingId);
-    if (active.agent && this.machine) {
+    if (active.agent) {
       try {
         const m = this.machine(active.machineId);
         await this.closeAgentQuietly(s, m, active.agent);
@@ -748,7 +743,6 @@ export class Schedules {
   }
 
   async closeAgentQuietly(s: Schedule, m: Machine, agentRef: string) {
-    if (!this.runtime) return;
     try {
       await this.runtime.close(m, agentRef);
     } catch (e) {
@@ -757,7 +751,6 @@ export class Schedules {
   }
 
   async cleanupWorkspace(s: Schedule, active: ActiveRun) {
-    if (!this.removeWorkspace || !this.machine) return;
     const project = active.projectId ? this.store.data.projects.find((p) => p.id === active.projectId) : undefined;
     if (active.projectId && !project) return;
     if (project && (project.workMode === 'shared' || project.adopted)) return;
