@@ -1,19 +1,11 @@
 import { clip } from './request-cards.ts';
 import type { OpenApi } from './platform.ts';
+import type { ToolCall } from './runtime.ts';
 // Feishu COT messages, which show an agent's turn under the message that started it in a topic thread: its status and a step per tool call
 // (see Topics.openCot). The three calls are not in the SDK: request(options) calls an OpenAPI and resolves to its data (see openApi in
 // platform.ts). A COT is {cotId, messageId}; what it shows is a list of AG-UI events, each sent with the event's JSON as content.
 const path = '/open-apis/im/v1/message_cot';
 export type Cot = { cotId: string; messageId: string };
-// A tool call record of Herdr.
-export type ToolCall = {
-  seq: number;
-  tool_call_id: string;
-  phase: 'start' | 'end';
-  tool_name: string;
-  title?: string;
-  failed?: boolean;
-};
 // A new COT in chat chatId that answers message origin in its thread.
 export async function createCot(request: OpenApi, chatId: string, origin: string): Promise<Cot> {
   const d = await request({
@@ -71,28 +63,28 @@ const icons: [string, RegExp][] = [
   ['write', /edit|write|patch|replace/],
 ];
 const icon = (name: string) => icons.find(([, pattern]) => pattern.test(name.toLowerCase()))?.[0] || 'default';
-// The steps of Herdr's tool call records {seq, tool_call_id, phase:'start'|'end', tool_name, title?, failed?}, in their order: a start opens
-// the step of its call, labelled by its title or else its tool name, and an end closes it as done or failed. No output of a tool is shown.
+// The steps of the tool call events of an agent (see ToolCall in runtime.ts), in their order: a start opens the step of its call, labelled
+// by its title or else its tool name, and an end closes it as done or failed. No output of a tool is shown.
 export const steps = (calls: ToolCall[]) =>
   calls.flatMap((c) =>
     c.phase === 'start'
       ? [
           event('TOOL_CALL_START', {
-            toolCallId: c.tool_call_id,
-            toolCallName: c.tool_name,
-            title: clip(c.title || c.tool_name, 200),
-            icon: icon(c.tool_name),
+            toolCallId: c.callId,
+            toolCallName: c.toolName,
+            title: clip(c.title || c.toolName, 200),
+            icon: icon(c.toolName),
           }),
-          event('TOOL_CALL_END', { toolCallId: c.tool_call_id }),
+          event('TOOL_CALL_END', { toolCallId: c.callId }),
         ]
       : c.phase === 'end'
         ? [
             event('TOOL_CALL_RESULT', {
-              messageId: 'result-' + c.tool_call_id,
-              toolCallId: c.tool_call_id,
+              messageId: 'result-' + c.callId,
+              toolCallId: c.callId,
               role: 'tool',
               content: c.failed ? '失败' : '完成',
-              isError: Boolean(c.failed),
+              isError: c.failed,
             }),
           ]
         : [],

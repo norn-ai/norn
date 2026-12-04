@@ -61,7 +61,8 @@ type Draft = {
 };
 // What the caller reads of a live topic: what it is about (title, and the goal of its task, or the title when it has
 // none), its chat (Feishu's open chat id and the binding's name), how many digests wait for its agent, where that agent
-// runs (the machine's name and the pane; the caller reads its conversation there with herdr agent history), and of its
+// runs (the machine's name, and the agent's reference in the runtime there, by which the caller reads its conversation, such as with
+// `herdr agent history <agent>@<machine>` for the default runtime), and of its
 // task the messages it brought in and the messages it drafted as the owner, with the ids of the owner channel that the caller needs to
 // tie Feishu messages to them.
 export type TopicContext = {
@@ -74,7 +75,7 @@ export type TopicContext = {
   adopted: boolean;
   pending: number;
   machine: string;
-  paneId: string;
+  agent: string;
   sources: Source[];
   drafts: Draft[];
 };
@@ -165,7 +166,7 @@ export class ApiDigests {
       adopted: Boolean(topic.adopted),
       pending: topic.digests?.pending.length ?? 0,
       machine: this.store.data.machines.find((candidate) => candidate.id === topic.machineId)?.name ?? '',
-      paneId: topic.paneId,
+      agent: topic.agent,
       sources: task ? sourcesOf(task, this.channel(), limits) : [],
       drafts: task ? draftsOf(task, limits, this.judgments) : [],
     };

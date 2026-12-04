@@ -1,7 +1,7 @@
 import type { ClientStatus } from '../../clients.ts';
-import type { ConsoleBinding, ConsoleState } from '../../console-state.ts';
+import type { ConsoleState } from '../../console-state.ts';
 import type { Skills } from '../../skills.ts';
-import type { Kind, PermissionMode, WorkMode } from '../../state.ts';
+import type { Binding, Kind, PermissionMode, WorkMode } from '../../state.ts';
 import type { BridgeState } from './useBridge.ts';
 
 // Pure display derivations from the /api/state payload. No DOM, no requests.
@@ -78,7 +78,7 @@ export function metrics(state: BridgeState) {
 }
 
 // A binding is usable while its platform app is connected and the machine of its default agent configuration is online.
-export function bindingStatus(binding: ConsoleBinding, state: BridgeState): { tone: Tone; label: string } {
+export function bindingStatus(binding: Binding, state: BridgeState): { tone: Tone; label: string } {
   const app = state.apps.find((a) => a.id === binding.appId);
   if (app?.connection !== 'connected') return { tone: 'neutral', label: '等待平台连接' };
   const config = state.agentConfigs.find((c) => c.id === binding.defaultAgentConfigId);

@@ -8,6 +8,7 @@ import type { Store } from './core.ts';
 import type { App, Mode, Schedule, Run, Topic } from './state.ts';
 import type { Topics } from './topics.ts';
 import type { Platforms } from './platform.ts';
+import type { AgentState } from './runtime.ts';
 // Schedules: besides a person's message, the other way that work reaches the agents of a binding. At each time of its cron expression in
 // its time zone (see cron.ts) a schedule either opens a new topic for its task (mode new: the bot posts the run's card into the chat and
 // the topic opens under it, see Topics.begin) or gives its task to the agent of one topic of the binding, as a person's message in its
@@ -32,8 +33,7 @@ const busyReason = '上一次运行还没有结束',
   unboundReason = '会话绑定已移除，定时任务已暂停',
   missedReason = 'Bridge 当时没有运行';
 // Whether an agent of an agent list works or waits for a confirmation: for mode new, whose previous run has then not finished.
-const working = (agent: { agent_status: string } | null | undefined) =>
-  ['working', 'blocked'].includes(agent?.agent_status);
+const working = (agent: AgentState | null | undefined) => ['working', 'blocked'].includes(agent?.status);
 // The card of run n of schedule s, due at due: which schedule, which run, when, and its task.
 const runCard = (s: Schedule, n: number, due: number) => ({
   card: notice(`定时任务 ${short(s)} · 第 ${n} 次运行 · ${when(due, s.timeZone)}\n${clip(s.task, 300)}`),
@@ -301,8 +301,7 @@ export class Schedules {
       const a = this.app(t.appId),
         agent = await this.topics.alive(a, t);
       if (!agent) return this.ended(s, t, { due, at });
-      if (agent.agent_status === 'blocked')
-        return this.record(s, { due, at, outcome: 'skipped', reason: blockedReason });
+      if (agent.status === 'blocked') return this.record(s, { due, at, outcome: 'skipped', reason: blockedReason });
       const n = s.count + 1;
       let card: string;
       try {

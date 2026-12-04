@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
-import type { ConsoleState, HerdrStatus } from '../../console-state.ts';
+import type { ConsoleState, RuntimeStatus } from '../../console-state.ts';
 import type { Machine, Skill } from '../../state.ts';
 import { App } from './App.tsx';
 import { assign } from './location.ts';
@@ -268,7 +268,7 @@ test('machine cards list Herdr agents with their status, mark agents without a s
   expect(within(codex).getByText('空闲').classList.contains('neutral')).toBe(true);
   expect(within(codex).getByText('未识别 Agent 会话')).toBeTruthy();
   expect(within(blocked).getByText('等待确认')).toBeTruthy();
-  expect(machineB.querySelector('.facts')!.textContent).toBe('3个终端3个 Agentmachine-b-host上的客户端');
+  expect(machineB.querySelector('.facts')!.textContent).toBe('3个 Agentmachine-b-host上的客户端');
   expect(within(machineB).queryByRole('button', { name: '查看连接' })).toBeNull();
   expect(within(machineB).queryByRole('button', { name: /适配器/ })).toBeNull();
   expect(screen.getByText('Agent', { selector: '.metric span' }).nextElementSibling!.textContent).toBe('3');
@@ -308,10 +308,10 @@ test('machine cards show the Herdr session and the status Bridge polls through t
 });
 
 test('connecting or refreshing a machine reports whether Herdr connected, the client is still awaited, or the poll failed', async () => {
-  const results: { [id: string]: HerdrStatus } = {
-    'm-1': { state: 'connected', agents: [], panes: [] },
-    'm-3': { state: 'offline', agents: [], panes: [] },
-    'm-5': { state: 'error', error: 'herdr: session default not found', agents: [], panes: [] },
+  const results: { [id: string]: RuntimeStatus } = {
+    'm-1': { state: 'connected', agents: [] },
+    'm-3': { state: 'offline', agents: [] },
+    'm-5': { state: 'error', error: 'herdr: session default not found', agents: [] },
   };
   const fetch = stubFetch({
     '/api/state': sampleState(),
@@ -345,7 +345,6 @@ test('adding a machine saves its name and session, then goes straight on to gene
         hasToken: false,
         client: { state: 'offline' },
         state: 'offline',
-        panes: [],
         agents: [],
       });
       return { id: 'm-6' };
@@ -415,7 +414,6 @@ test('machine cards show the connection of their client, online with its host, r
         ...state.machines[0],
         client: { state: 'offline' },
         state: 'offline',
-        panes: [],
         agents: [],
       };
       return { config };
@@ -428,9 +426,9 @@ test('machine cards show the connection of their client, online with its host, r
   expect(within(machineB).getByText('客户端在线').className).toBe('badge');
   expect(within(machineB.querySelector<HTMLElement>('.facts')!).getByText('machine-b-host').tagName).toBe('B');
   expect(within(card('machine-c')).getByText('客户端在线')).toBeTruthy();
-  expect(card('machine-c').querySelector('.facts')!.textContent).toBe('0个终端0个 Agentmachine-c-host上的客户端');
+  expect(card('machine-c').querySelector('.facts')!.textContent).toBe('0个 Agentmachine-c-host上的客户端');
   expect(within(card('laptop')).getByText('客户端离线').classList.contains('neutral')).toBe(true);
-  expect(card('laptop').querySelector('.facts')!.textContent).toBe('0个终端0个 Agent');
+  expect(card('laptop').querySelector('.facts')!.textContent).toBe('0个 Agent');
   const cpu3 = card('cpu3');
   expect(within(cpu3).getByText('客户端被拒绝').classList.contains('error')).toBe(true);
   expect(within(cpu3).getByText('版本不一致：控制面协议 1，客户端协议 2').className).toBe('card-error');

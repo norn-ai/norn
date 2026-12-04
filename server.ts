@@ -10,7 +10,7 @@ import { saveProject, removeProject, fillDescription } from './projects.ts';
 import { saveAgentConfig, removeAgentConfig } from './agent-configs.ts';
 import { ChatBindings } from './chat-bindings.ts';
 import { Registrations } from './registration.ts';
-import { migrateBindings, convertAdopted } from './migration.ts';
+import { migrateBindings, convertAdopted, migrateAgentReferences } from './migration.ts';
 import { Topics } from './topics.ts';
 import { Skills, requestLimit } from './skills.ts';
 import { Schedules } from './schedules.ts';
@@ -28,16 +28,17 @@ import { ServiceCalls } from './service-calls.ts';
 import { staticFile, sendStatic } from './web-assets.ts';
 import { Clients } from './clients.ts';
 import { Network } from './network.ts';
+import { machineRuntime } from './machine-runtime.ts';
 import { closeCodes } from './link.ts';
 import { configText, consoleUrl } from './client.ts';
 import type { Call } from './core.ts';
 import type { Machine, Topic } from './state.ts';
 import type { Policy } from './task-types.ts';
-import type { HerdrStatus, ConsoleState } from './console-state.ts';
+import type { RuntimeStatus, ConsoleState } from './console-state.ts';
 const bridgeUrl = consoleUrl(process.env.BRIDGE_URL),
   dir = stateDir(),
   store = new Store(dir),
-  live = new Map<string, HerdrStatus>(),
+  live = new Map<string, RuntimeStatus>(),
   refreshes = new Map<string, Promise<void>>();
 // auth and attempts are looked up also for a request without a session cookie, or without a remote address once its socket closed.
 const keyfile = path.join(dir, 'access-key');
@@ -47,10 +48,12 @@ const key = fs.readFileSync(keyfile, 'utf8').trim(),
   attempts = new Map<string | undefined, { at: number; n: number }>();
 migrateMachines(store);
 migrateBindings(store);
+migrateAgentReferences(store);
 // What Bridge does on a machine goes through the client of the machine (see operations and Clients.call).
 const askModel = modelFrom(process.env),
   call: Call = (...args) => clients.call(...args),
   ops = operations(call),
+  runtime = machineRuntime(call),
   skills = new Skills(store, call);
 function machine(id: unknown) {
   const m = store.data.machines.find((x) => x.id === id);
@@ -62,12 +65,14 @@ function binding(id: unknown) {
   if (!b) throw Error('会话绑定不存在');
   return b;
 }
-// The Herdr status of machine m for the console: disabled, offline while its client is not in, else what the latest poll through the client
-// found (see refresh), connecting until the first one.
-function herdrStatus(m: Machine): HerdrStatus {
-  if (!m.enabled) return { state: 'disabled', agents: [], panes: [] };
-  if (!clients.online(m.id)) return { state: 'offline', agents: [], panes: [] };
-  return live.get(m.id) || { state: 'connecting', agents: [], panes: [] };
+// The runtime status of machine m for the console: disabled, offline while its client is not in, else what the latest poll through the
+// client found (see refresh), connecting until the first one, with the name of the runtime that the client announced.
+function runtimeStatus(m: Machine): RuntimeStatus {
+  if (!m.enabled) return { state: 'disabled', agents: [] };
+  if (!clients.online(m.id)) return { state: 'offline', agents: [] };
+  const polled = live.get(m.id) || { state: 'connecting', agents: [] };
+  const name = clients.runtimeName(m.id);
+  return name ? { ...polled, runtime: name } : polled;
 }
 async function refresh(m: Machine) {
   if (refreshes.has(m.id)) return refreshes.get(m.id);
@@ -75,24 +80,19 @@ async function refresh(m: Machine) {
     const previous = live.get(m.id);
     live.set(m.id, {
       agents: [],
-      panes: [],
       ...previous,
       state: previous?.state === 'connected' ? 'connected' : 'connecting',
     });
     try {
-      const [agentResult, paneResult] = await Promise.all([
-        ops.herdr(m, ['agent', 'list']),
-        ops.herdr(m, ['pane', 'list']),
-      ]);
-      const agents = agentResult.agents || [];
-      live.set(m.id, { state: 'connected', checkedAt: Date.now(), agents, panes: paneResult.panes || [] });
+      const agents = await runtime.list(m);
+      live.set(m.id, { state: 'connected', checkedAt: Date.now(), agents });
       if (previous?.state !== 'connected') store.log('机器连接', m.name + ' 已连接');
       // Topic agents' new replies and requests go back to Feishu; this does not wait for them and never throws.
       topics.sync(m, agents);
-      // Its Herdr answers now: the notices kept for it go (see Network.flush), which never rejects.
+      // Its runtime answers now: the notices kept for it go (see Network.flush), which never rejects.
       void network.flush(m);
     } catch (e) {
-      live.set(m.id, { state: 'error', checkedAt: Date.now(), error: publicText(e.message), agents: [], panes: [] });
+      live.set(m.id, { state: 'error', checkedAt: Date.now(), error: publicText(e.message), agents: [] });
       if (previous?.error !== e.message) store.log('机器连接', m.name + '：' + e.message, 'error');
     } finally {
       refreshes.delete(m.id);
@@ -134,6 +134,7 @@ const tasks = new Tasks(path.join(dir, 'tasks.db'), {
 const judgments = new Judgments(path.join(dir, 'tasks.db'));
 const topics = new Topics(store, {
     ...ops,
+    runtime,
     tasks,
     askModel,
     placeSkills: (...args) => skills.place(...args),
@@ -232,12 +233,12 @@ function state(): ConsoleState {
       ...m,
       hasToken: Boolean(tokenHash),
       client: clients.status(m.id),
-      ...herdrStatus(m),
+      ...runtimeStatus(m),
     })),
     apps: store.data.apps.map((a) => platforms.status(a)),
     projects: store.data.projects.map(({ adopted, ...p }) => ({ ...p, adopted: Boolean(adopted) })),
     agentConfigs: store.data.agentConfigs,
-    bindings: store.data.bindings.map(({ workspaces, ...b }) => b),
+    bindings: store.data.bindings,
     skills: skills.list(),
     topics: store.data.topics.map(
       ({
@@ -291,7 +292,7 @@ const clients = new Clients(store, {
     messages: (m, { op, body }) => messages.call(m, op, body).catch(refusal),
     tasks: (m, { op, body }) => agentTasks.call(m, op, body).catch(refusal),
     services: (m, { op, body }) => serviceCalls.call(m, op, body).catch(refusal),
-    // Their refusals keep their code, which the relay passes on to its Herdr, and say nothing secret.
+    // Their refusals keep their code, which the relay passes on to its runtime, and say nothing secret.
     forward: (m, params) => network.forward(m, params),
     listAgents: (m) => network.listAgents(m),
     notice: (m, params) => network.notice(m, params),
@@ -419,7 +420,7 @@ const server = http.createServer(async (req, res) => {
       store.save();
       void skills.align(m);
       if (clients.online(m.id)) await refresh(m);
-      result = herdrStatus(m);
+      result = runtimeStatus(m);
     } else if (p === '/api/machines/disconnect') {
       const m = machine(b.id);
       m.enabled = false;

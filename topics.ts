@@ -1,6 +1,6 @@
 import { uuid, publicText, enqueue, oneOf } from './core.ts';
 import { resumableKinds } from './link.ts';
-import { title, check, answered, pending, answerOf, answerArgs, settled, expired, failed } from './request-cards.ts';
+import { title, check, answered, pending, answerOf, settled, expired, failed } from './request-cards.ts';
 import { picker, adoptedPicker, intro, nameOf, stillChosen, chosen, isOffered } from './adoption.ts';
 import { latest } from './task-topic.ts';
 import { notice } from './message-cards.ts';
@@ -16,7 +16,9 @@ import { threadSinkName } from './thread-sink.ts';
 import { workspaceOf, hasBranch, sweepable, unused, freeBranch } from './workspaces.ts';
 import { randomBranch } from './worktree-branch.mjs';
 import type { NormalizedMessage, ResourceDescriptor } from '@larksuite/channel';
-import type { Store, Agent, Snapshot, Herdr, Operations } from './core.ts';
+import type { Store, Operations } from './core.ts';
+import type { MachineRuntime } from './machine-runtime.ts';
+import type { AgentReply, AgentState, ListedAgent } from './runtime.ts';
 import type { AskModel } from './model.ts';
 import type {
   App,
@@ -32,33 +34,30 @@ import type {
   Person,
 } from './state.ts';
 import type { Platforms } from './platform.ts';
-import type { Click, HerdrRequest, Answer } from './request-cards.ts';
+import type { Click } from './request-cards.ts';
 import type { Choice, Offered, Group } from './adoption.ts';
 import type { Tasks } from './task-core.ts';
-import type { Reply } from './message-cards.ts';
 import type { Event } from './cot.ts';
 import type { Named } from './routing.ts';
-// One Feishu topic = one Herdr agent session: one that the topic starts in its own tab of the binding's workspace, or one that already
-// runs in any pane of any machine and that the topic adopted (/adopt). Everything goes through the Herdr CLI, besides what the project's
-// workspace, the launch of an agent, attachments and Bridge's skills need on the machine; all of it through the client of the machine
-// (see operations in core.ts).
-const workspaceLabel = (b: Binding) => '飞书 · ' + b.name;
+// One Feishu topic = one agent of the runtime of a machine (see runtime.ts): one that the topic starts, or one that already runs on any
+// machine and that the topic adopted (/adopt). Everything goes through the runtime of the machine (see machine-runtime.ts), besides what
+// the project's workspace, the launch of an agent, attachments and Bridge's skills need on the machine; all of it through the client of
+// the machine (see operations in core.ts).
+// The group under which the runtime keeps the agents of a binding's topics, such as the workspace of herdr.
+const groupLabel = (b: Binding) => '飞书 · ' + b.name;
 // How long preparing a workspace (a clone and a fetch) and a launch may take.
 const workspaceTimeoutMs = 600000,
-  launchTimeoutMs = 60000,
-  shellWaitMs = 10000,
-  shellPollMs = 250;
+  launchTimeoutMs = 60000;
 const brief = (e: Error) => publicText(e.message).split('\n')[0].slice(0, 200);
 // What a topic says when the client of its machine is offline (see Clients.call): the error names the machine, and after says what that
 // meant for the message.
 const offline = (e: Error, after: string) => `${brief(e)}。${after}`;
-// While Herdr's remote answers setting is on for the agent of a pane, the permission and question hooks of Claude and Codex wait for an
-// answer from Feishu (see cards); Antigravity has no such hooks, so its questions and the approvals its ask rules raise get the blocked
-// notice (see blocked); it is launched with always-proceed, so it asks nothing else. Bridge turns the setting on before a topic is ready
-// and off when it lets go of an agent that keeps running. Herdr clears it when the agent exits, is released or changes to another agent,
-// so a ready topic is linked to the agent of its pane for as long as the agent reports it.
-const linked = (t: Topic, agents: Agent[]) => agents.find((x) => x.pane_id === t.paneId && x.remote_answers === true);
-const remoteAnswers = (pane: string, on: boolean) => ['pane', 'remote-answers', pane, on ? 'on' : 'off'];
+// While Bridge holds the claim of an agent (see Runtime.claim), the permission and question hooks of Claude and Codex wait for an answer
+// from Feishu (see cards); Antigravity has no such hooks, so its questions and the approvals its ask rules raise get the blocked notice
+// (see blocked); it is launched with always-proceed, so it asks nothing else. Bridge claims the agent before a topic is ready and
+// releases it when it lets go of an agent that keeps running. The runtime drops the claim when the agent exits, is released or another
+// agent takes its place, so a ready topic is linked to its agent for as long as the agent reports the claim.
+const linked = (t: Topic, agents: AgentState[]) => agents.find((x) => x.ref === t.agent && x.claimed);
 const endedNotice = '该话题所在的 Agent 会话已退出，请发起新话题',
   continuable = '该话题所在的 Agent 会话已退出，在话题里回复即可恢复会话',
   adoptedGone = '被接管的 Agent 已退出、已被替换或所在 pane 已关闭，话题已结束接管',
@@ -72,27 +71,27 @@ const notResumed = '未能恢复之前的 Agent 会话，已启动新的会话',
 const attachmentRoot = (cwd: string) => cwd.replace(/\/+$/, '') + '/' + attachmentFolder;
 // Marks a message from the moment a topic accepts it until the agent's turn for it ends, unless a COT takes its place (see openCot).
 const reaction = 'OneSecond';
-// Whether the turn that a prompt with state_change_seq seq started has ended: the agent is idle or done and has changed state since.
-const turnEnded = (seq: number | null | undefined, agent: Agent) =>
-  ['idle', 'done'].includes(agent?.agent_status) && seq != null && agent.state_change_seq > seq;
+// Whether the turn that a prompt with stateSeq seq started has ended: the agent is idle or done and has changed state since.
+const turnEnded = (seq: number | null | undefined, agent: AgentState) =>
+  ['idle', 'done'].includes(agent.status) && seq != null && agent.stateSeq > seq;
 // Reactions of prompted messages whose turn has ended.
-const ended = (t: Topic, agent: Agent) => (t.reactions || []).filter((r) => turnEnded(r.stateSeq, agent));
-// Ids of the requests an agent of the list waits on (missing in Herdr versions without requests).
-const requestIds = (agent: Agent | undefined) => agent?.request_ids || [];
+const ended = (t: Topic, agent: AgentState) => (t.reactions || []).filter((r) => turnEnded(r.stateSeq, agent));
+// Ids of the requests an agent of the list waits on.
+const requestIds = (agent: AgentState | undefined) => agent?.requestIds ?? [];
 // Whether agent waits for a confirmation: on a request card, or blocked on something that gets the blocked notice (see blocked).
-const waits = (agent: Agent) => agent.agent_status === 'blocked' || requestIds(agent).length > 0;
-// Whether the open COT of topic t has news in agent of a list: tool calls after the seq it shows (tool_call_seq is missing in Herdr versions
-// without tool call records), a change between running and waiting for a confirmation, or the end of its turn.
-const news = (t: Topic, agent: Agent) =>
+const waits = (agent: AgentState) => agent.status === 'blocked' || agent.requestIds.length > 0;
+// Whether the open COT of topic t has news in agent of a list: tool calls after the seq it shows (a runtime that keeps no tool calls has
+// no toolCallSeq), a change between running and waiting for a confirmation, or the end of its turn.
+const news = (t: Topic, agent: AgentState) =>
   !!t.cot &&
-  ((agent.tool_call_seq != null && agent.tool_call_seq !== (t.cot.toolSeq || 0)) ||
+  ((agent.toolCallSeq != null && agent.toolCallSeq !== (t.cot.toolSeq || 0)) ||
     waits(agent) !== Boolean(t.cot.waiting) ||
     turnEnded(t.cot.stateSeq, agent));
 // An agent that reports idle or done and waits for no confirmation. A turn of its topic may still be under way (see free).
-const idleAgent = (agent: Agent) => ['idle', 'done'].includes(agent.agent_status) && !waits(agent);
+const idleAgent = (agent: AgentState) => ['idle', 'done'].includes(agent.status) && !waits(agent);
 // Whether the agent of topic t can get digests now: idle, and no turn of the topic under way, which an open COT or a
 // marked message shows whatever the status says.
-const free = (t: Topic, agent: Agent) => idleAgent(agent) && !t.cot && !t.reactions?.length;
+const free = (t: Topic, agent: AgentState) => idleAgent(agent) && !t.cot && !t.reactions?.length;
 const waitingDigests = (t: Topic) => t.digests?.pending.length ?? 0;
 // Past either cap the oldest digests go. With the lead line and the note of what went, the rest stays within what a person
 // can prompt an agent with (see promptLimit in platform.ts).
@@ -124,12 +123,12 @@ function capped(digests: Digest[]) {
 const digestPrompt = (digests: Digest[], dropped: number) =>
   [digestLead, ...digests.map((digest) => digest.text), ...(dropped ? [droppedNote(dropped)] : [])].join('\n\n');
 // Whether the end that the agent of topic t asked for (see AgentTasks) is due: the turn in which it asked has ended.
-const ending = (t: Topic, agent: Agent) => t.endRequest != null && turnEnded(t.endRequest.stateSeq, agent);
+const ending = (t: Topic, agent: AgentState) => t.endRequest != null && turnEnded(t.endRequest.stateSeq, agent);
 // The AG-UI run of the open COT of topic t.
 const run = (t: Topic) => ({ threadId: t.rootId, runId: t.cot!.origin });
 const toast = (type: string, content: string) => ({ toast: { type, content } });
 // How a topic is linked to the agent that it adopts or that binds itself to it (see Topics.link).
-// What bind needs besides the pane: the topic's title, and how to post its root message.
+// What bind needs besides the agent: the topic's title, and how to post its root message.
 type Bind = { title: string; post: () => Promise<string> };
 type Link = { name: string; title: string; picker?: string };
 // A message that the agent of a topic gets: a person's (see Platforms.receive) or the task of a schedule's run (see schedules.ts). A message of
@@ -148,18 +147,17 @@ type Deps = Pick<
   'storeFile' | 'removeDirectory' | 'prepareWorkspace' | 'removeWorkspace' | 'prepareLaunch'
 > &
   Pick<Platforms, 'reply' | 'updateCard' | 'react' | 'unreact' | 'request' | 'download'> & {
-    herdr: Herdr;
+    runtime: MachineRuntime;
     tasks: Tasks;
     askModel: AskModel;
     placeSkills: (m: Machine, cwd: string, kind: Kind, skills: string[]) => Promise<string[]>;
     machine: (id: string) => Machine;
     app: (id: string) => App;
     now?: () => number;
-    pause?: (ms: number) => Promise<void>;
   };
 export class Topics {
   declare store: Store;
-  declare herdr: Herdr;
+  declare runtime: MachineRuntime;
   declare tasks: Tasks;
   declare machine: Deps['machine'];
   declare app: Deps['app'];
@@ -177,14 +175,12 @@ export class Topics {
   declare prepareLaunch: Deps['prepareLaunch'];
   declare placeSkills: Deps['placeSkills'];
   declare now: () => number;
-  declare pause: (ms: number) => Promise<void>;
   declare topicQueues: Map<string, Promise<unknown>>;
-  declare workspaceQueues: Map<string, Promise<unknown>>;
   declare answering: Map<string, Promise<unknown>>;
   declare blockedSeen: Map<string, number>;
   declare renders: number;
   declare claims: Set<string>;
-  // On machine m, through its client (see operations in core.ts): herdr(m,args,{timeoutMs}) runs a Herdr CLI command; storeFile(m,root,dir,name,body)
+  // On machine m, through its client (see operations in core.ts): runtime reaches the runtime of m (see machine-runtime.ts); storeFile(m,root,dir,name,body)
   // writes a file and resolves to its absolute path, and removeDirectory(m,dir) removes such a directory; askModel(prompt)
   // asks the model (see routing.ts); prepareWorkspace, removeWorkspace and prepareLaunch take the params of their ClientApi entry (see
   // link.ts). Each rejects with the code client_offline while the client of m is offline. placeSkills(m,cwd,kind,skills)
@@ -197,7 +193,7 @@ export class Topics {
   constructor(
     store: Store,
     {
-      herdr,
+      runtime,
       tasks,
       storeFile,
       removeDirectory,
@@ -215,11 +211,10 @@ export class Topics {
       request,
       download,
       now = Date.now,
-      pause = (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
     }: Deps,
   ) {
     this.store = store;
-    this.herdr = herdr;
+    this.runtime = runtime;
     this.tasks = tasks;
     this.machine = machine;
     this.app = app;
@@ -237,12 +232,10 @@ export class Topics {
     this.prepareLaunch = prepareLaunch;
     this.placeSkills = placeSkills;
     this.now = now;
-    this.pause = pause;
     this.topicQueues = new Map();
-    this.workspaceQueues = new Map();
     // In memory: the clicks being handled as '<topic id> <request id>' or '<topic id> adopt' → the promise of their handling; per topic the
-    // state_change_seq of a blocked agent without requests in the latest list; a counter that numbers card drawings; and the panes being
-    // adopted as '<machine id> <pane id>' (see held).
+    // stateSeq of a blocked agent without requests in the latest list; a counter that numbers card drawings; and the agents being
+    // adopted as '<machine id> <reference>' (see held).
     this.answering = new Map();
     this.blockedSeen = new Map();
     this.renders = 0;
@@ -282,7 +275,7 @@ export class Topics {
       if (!msg.rootId && text === slash.stop) return this.stopChat(a, b, msg);
       return this.begin(a, b, rootId, { title: titleOf(msg), msg, reaction: msg.messageId }).delivered;
     }
-    // At most once: the id is on disk before Herdr is called, and a message seen before is dropped. A topic that a schedule opened keeps the
+    // At most once: the id is on disk before the runtime is called, and a message seen before is dropped. A topic that a schedule opened keeps the
     // time of the latest message of a person, who may still be talking to its agent (see schedules.ts).
     t.messageIds = [...t.messageIds, msg.messageId].slice(-50);
     if (t.scheduled) t.scheduled.messageAt = this.now();
@@ -332,9 +325,7 @@ export class Topics {
       machineId: config?.machineId ?? '',
       ...(b.defaultProjectId && { projectId: b.defaultProjectId }),
       agentConfigId: b.defaultAgentConfigId,
-      workspaceId: '',
-      tabId: '',
-      paneId: '',
+      agent: '',
       agentName: 'feishu-' + id.slice(0, 8),
       title,
       state: 'starting',
@@ -376,18 +367,18 @@ export class Topics {
   }
   // The reference of the agent that a request of an agent command (bridge-schedule, bridge-message, bridge-task) names, as machine m, whose
   // client passed the request on, reaches it: m must be connected. The client's runtime found the reference in the environment of the command
-  // and checked that the agent runs in the runtime that the client uses (see Runtime.caller). For herdr the reference is the pane id; a topic
-  // stores it as paneId. Throws with what to tell the agent, naming command.
-  callerPane(m: Machine, { agent }: { agent?: unknown }, command: string) {
+  // and checked that the agent runs in the runtime that the client uses (see Runtime.caller). Throws with what to tell the agent, naming
+  // command.
+  callerAgent(m: Machine, { agent }: { agent?: unknown }, command: string) {
     if (typeof agent !== 'string' || !agent) throw Error(`缺少 Agent 的引用：${command} 要由运行时里的 Agent 运行`);
     if (!m.enabled) throw Error(`Bridge 已断开机器 ${m.name} 的桥接`);
     return agent;
   }
-  // The ready topic of the agent that a request names (see callerPane), whose agent is still linked: read in the topic's queue,
+  // The ready topic of the agent that a request names (see callerAgent), whose agent is still linked: read in the topic's queue,
   // where a topic whose agent is gone ends (see alive). Rejects with what to tell the agent, naming command.
   async caller(m: Machine, request: { agent?: unknown }, command: string) {
-    const agent = this.callerPane(m, request, command);
-    const t = this.store.data.topics.find((x) => x.machineId === m.id && x.paneId === agent && x.state === 'ready');
+    const agent = this.callerAgent(m, request, command);
+    const t = this.store.data.topics.find((x) => x.machineId === m.id && x.agent === agent && x.state === 'ready');
     if (!t || !(await this.queue(t, () => this.alive(this.app(t.appId), t))))
       throw Error(`这个 pane 里的 Agent 不属于任何进行中的飞书话题：${command} 只能由飞书话题里的 Agent 运行`);
     return t;
@@ -395,7 +386,7 @@ export class Topics {
   // In the queue of topic t: sends message msg to its agent (see forward), opening the topic first when it is new or failed, and opens the
   // COT of the turn under msg. A message with reacted, the promise of its reaction record (see addReaction), keeps its reaction until its turn
   // ends (see sync) or its COT takes its place, when it was prompted; any other message loses it now. Resolves to the prompted agent, or to
-  // nothing; rejects when Herdr fails.
+  // nothing; rejects when the runtime fails.
   async prompt(
     a: App,
     b: Binding,
@@ -411,7 +402,7 @@ export class Topics {
     } finally {
       const r = await reacted;
       if (agent && r) {
-        r.stateSeq = agent.state_change_seq;
+        r.stateSeq = agent.stateSeq;
         this.store.save();
       } else await this.dropReaction(t, r);
     }
@@ -419,10 +410,10 @@ export class Topics {
     return agent;
   }
   // A prompted message gets a COT in the thread, unless the topic has one open: messages prompted meanwhile keep their reactions. Its record
-  // holds the COT, the message it answers, the prompt's state_change_seq that tells when the turn ends (see turnEnded), the seq of the latest
+  // holds the COT, the message it answers, the prompt's stateSeq that tells when the turn ends (see turnEnded), the seq of the latest
   // tool call it shows, from those after the prompt, and whether it shows the agent waiting for a confirmation. The COT takes the place of
   // the message's reaction; one that cannot be created leaves the reaction. Never rejects.
-  async openCot(a: App, t: Topic, origin: string, agent: Agent) {
+  async openCot(a: App, t: Topic, origin: string, agent: AgentState) {
     if (t.cot || t.state !== 'ready') return;
     let cot;
     try {
@@ -432,7 +423,7 @@ export class Topics {
       return;
     }
     this.update(t, {
-      cot: { ...cot, origin, stateSeq: agent.state_change_seq, toolSeq: agent.tool_call_seq ?? 0, waiting: false },
+      cot: { ...cot, origin, stateSeq: agent.stateSeq, toolSeq: agent.toolCallSeq ?? 0, waiting: false },
     });
     const r = t.reactions?.find((x) => x.messageId === origin);
     if (r) await this.dropReaction(t, r);
@@ -442,23 +433,19 @@ export class Topics {
   // a line that says so; its new tool calls as steps; once it waits, a line that says so after the steps that led there; and once its turn
   // has ended, RUN_FINISHED and completion. Tool calls after the stored seq are fetched like replies (see pull), and one that cannot be
   // fetched is fetched again with the next list; the seq is on disk before the update, which is not repeated. Never rejects.
-  async advance(m: Machine, t: Topic, agent: Agent) {
+  async advance(m: Machine, t: Topic, agent: AgentState) {
     const cot = t.cot;
     if (t.state !== 'ready' || !cot) return;
     let walked: Event[] = [];
     try {
-      const seq = agent.tool_call_seq,
+      const seq = agent.toolCallSeq,
         last = cot.toolSeq || 0;
       if (seq != null && seq !== last) {
-        // A seq below the stored one means Herdr restarted or handed off and counts from 1 again: take its tool calls up to seq.
-        const reset = seq < last,
-          { tool_calls } = await this.herdr(m, [
-            'agent',
-            'tool-calls',
-            t.paneId,
-            ...(reset ? [] : ['--after', String(last)]),
-          ]),
-          calls = tool_calls.filter((c) => !reset || c.seq <= seq);
+        // A seq below the stored one means the runtime counts from 1 again, as herdr does after a restart or a handoff: take its tool
+        // calls up to seq.
+        const reset = seq < last;
+        const fetched = await this.runtime.toolCalls(m, t.agent, reset ? undefined : last);
+        const calls = fetched.filter((c) => !reset || c.seq <= seq);
         walked = steps(calls);
         cot.toolSeq = calls.at(-1)?.seq ?? seq;
       }
@@ -469,7 +456,7 @@ export class Topics {
       finished = turnEnded(cot.stateSeq, agent);
     const line =
       !finished && waiting !== Boolean(cot.waiting)
-        ? status('status-' + agent.state_change_seq, waiting ? '等待确认' : '继续运行')
+        ? status('status-' + agent.stateSeq, waiting ? '等待确认' : '继续运行')
         : [];
     cot.waiting = waiting;
     this.store.save();
@@ -510,8 +497,8 @@ export class Topics {
   // Sends message msg to the topic's agent, opening the topic first when it is new or failed, or when it ended and Bridge started it: a
   // reply continues the topic in its project, on its branch and with its agent configuration as it is now, resuming the agent session it
   // recorded where it can (see open), and its workspace is prepared again, which restores one that the sweep removed (see sweep). A topic still waiting for an agent to adopt, and an adopted one that ended, prompt nothing. The images and files of the message are written under the agent's working directory first (see attach): the topic's
-  // own for a topic that Bridge opened in a tab, and for an adopted one what Herdr reports for the agent, where the agent runs before where
-  // its shell is. Resolves to the prompted agent, or to nothing when the message was not prompted.
+  // own for a topic that Bridge started, and for an adopted one what the runtime reports for the agent. Resolves to the prompted agent, or
+  // to nothing when the message was not prompted.
   async forward(a: App, b: Binding, t: Topic, msg: Message) {
     if (t.state === 'closed' && !this.continuable(t)) return;
     if (t.state === 'choosing') {
@@ -525,21 +512,17 @@ export class Topics {
     }
     if (!agent && !(await this.open(a, b, t))) return;
     // An adopted topic that gets here is ready, with its agent.
-    const text = this.signed(
-      b,
-      msg,
-      await this.attach(a, t, msg, t.adopted ? agent!.foreground_cwd || agent!.cwd : t.cwd),
-    );
-    let r;
+    const text = this.signed(b, msg, await this.attach(a, t, msg, t.adopted ? agent!.cwd : t.cwd));
+    let prompted;
     try {
-      r = await this.herdr(this.target(t), ['agent', 'prompt', t.paneId, text]);
+      prompted = await this.runtime.prompt(this.target(t), t.agent, text);
     } catch (e) {
       if (e.code !== 'agent_blocked') throw e;
       await this.notify(a, t, 'Agent 正在等待确认，请到 Herdr 中处理后重发这条消息');
       return this.noticed(t);
     }
     this.store.log('消息投递', `${a.name} → ${b.name}：已发送到 ${t.agentName}`);
-    return r.agent;
+    return prompted;
   }
   // The prompt of message msg of binding b, with its sender in front where an agent can meet more than the owner: in a binding that is open to
   // its members every message names its sender, the owner as 所有者, and anywhere a message of a non-owner does. Without a sender, as for the
@@ -600,12 +583,12 @@ export class Topics {
     }
   }
   // The notice of a prompt that met a blocked agent covers the blocked episode the agent is in, so sync does not post its own for it.
-  // The prompt error carries no state_change_seq; it is read from a new list.
+  // The prompt error carries no stateSeq; it is read from a new list.
   async noticed(t: Topic) {
     try {
-      const { agents } = await this.herdr(this.target(t), ['agent', 'list']),
-        agent = linked(t, agents);
-      if (agent?.agent_status === 'blocked') this.update(t, { blockedSeq: agent.state_change_seq });
+      const agents = await this.runtime.list(this.target(t));
+      const agent = linked(t, agents);
+      if (agent?.status === 'blocked') this.update(t, { blockedSeq: agent.stateSeq });
     } catch (e) {
       this.store.log('话题通知', `${t.agentName}：${brief(e)}`, 'error');
     }
@@ -614,8 +597,8 @@ export class Topics {
   // or to nothing when the topic ended or was no longer ready.
   async alive(a: App, t: Topic) {
     if (t.state !== 'ready') return;
-    const { agents } = await this.herdr(this.target(t), ['agent', 'list']),
-      agent = linked(t, agents);
+    const agents = await this.runtime.list(this.target(t));
+    const agent = linked(t, agents);
     if (!agent && t.state === 'ready')
       await this.end(a, t, t.adopted ? adoptedGone : t.routed ? continuable : endedNotice, 'Agent 会话已退出');
     return agent;
@@ -637,10 +620,9 @@ export class Topics {
     for (const c of this.gone(t, [])) await this.dropCard(a, t, c);
     await this.clean(t);
   }
-  // Ends ready topic t with text and closes the pane of its agent, which takes its tab along when it is the tab's only pane and the
-  // workspace when that is its last tab. The pane is closed only while the agent is linked to the topic: once the agent is gone Herdr may
-  // have given its pane id to another pane, which is not Bridge's to close, and the topic just ends (see alive). A pane that cannot be closed
-  // leaves the topic as it was, for another try. In the topic's queue. Never rejects.
+  // Ends ready topic t with text and closes its agent with where it runs (see Runtime.close). The agent is closed only while it is linked to
+  // the topic: once it is gone the runtime may have given its reference to another agent, which is not Bridge's to close, and the topic
+  // just ends (see alive). An agent that cannot be closed leaves the topic as it was, for another try. In the topic's queue. Never rejects.
   retire(t: Topic, text: string) {
     return enqueue(this.topicQueues, t.id, async () => {
       if (t.state !== 'ready') return;
@@ -648,12 +630,12 @@ export class Topics {
       try {
         a = this.app(t.appId);
         if (!(await this.alive(a, t))) return;
-        await this.herdr(this.target(t), ['pane', 'close', t.paneId]);
+        await this.runtime.close(this.target(t), t.agent);
       } catch (e) {
-        this.store.log('Agent 会话', `${t.agentName}：未能关闭 pane，${brief(e)}`, 'error');
+        this.store.log('Agent 会话', `${t.agentName}：未能关闭 Agent，${brief(e)}`, 'error');
         return;
       }
-      this.store.log('Agent 会话', `${t.agentName}：已关闭 pane ${t.paneId}`);
+      this.store.log('Agent 会话', `${t.agentName}：已关闭 Agent ${t.agent}`);
       await this.end(a, t, text, 'Agent 会话已关闭');
     });
   }
@@ -686,7 +668,7 @@ export class Topics {
     );
   }
   // Starts the agent of topic t: decides its project and branch (see route), prepares the workspace on the machine, places Bridge's skills in
-  // it, prepares the launch, opens a tab there and starts the agent.
+  // it, prepares the launch, and starts the agent through the runtime, which then gets claimed.
   // The agent resumes the session that the topic recorded when it can (see launch); a topic that recorded one and starts a new session
   // forgets it and says so once it is ready, and the new agent's session is recorded as it reports it (see sync). Returns false when that
   // failed; the topic is then failed and notified. Returns false too, with the
@@ -698,21 +680,20 @@ export class Topics {
       const config = this.agentConfig(t);
       m = this.target(t);
       if (await this.heldElsewhere(a, m, t)) return false;
-      this.update(t, { state: 'starting', error: '' });
+      // The agent of an earlier start is gone: its reference may name another agent by now.
+      this.update(t, { state: 'starting', error: '', agent: '' });
       delete t.endedAt;
       delete t.swept;
       await this.route(b, t);
       const dir = await this.workspace(m, t);
-      Object.assign(t, await enqueue(this.workspaceQueues, b.id, () => this.openTab(m, b, t, dir)));
-      this.store.save();
       await this.place(m, b, config.kind, dir, this.projectOf(t)?.skills ?? []);
-      resumed = await this.launch(m, t, config, dir, this.resumable(t)?.id);
-      // Before the topic is ready, which links it to its agent only while the setting is on.
-      await this.herdr(m, remoteAnswers(t.paneId, true));
+      resumed = await this.launch(m, b, t, config, dir, this.resumable(t)?.id);
+      // Before the topic is ready, which links it to its agent only while Bridge holds the claim.
+      await this.runtime.claim(m, t.agent);
     } catch (e) {
       this.update(t, { state: 'failed', error: brief(e), endedAt: this.now() });
       this.store.log('Agent 会话', `${b.name}：启动失败，${t.error}`, 'error');
-      // Details can hold local paths and raw Herdr errors; they stay in the topic and the log, unless the client of the machine is offline,
+      // Details can hold local paths and raw runtime errors; they stay in the topic and the log, unless the client of the machine is offline,
       // which the person can wait out.
       await this.notify(
         a,
@@ -740,33 +721,34 @@ export class Topics {
     return s && this.store.data.agentConfigs.find((c) => c.id === t.agentConfigId)?.kind === s.agent ? s : undefined;
   }
   // Whether a live agent on machine m, the machine of topic t, holds the session that the start of t would resume, such as one that the owner
-  // resumed by hand in a terminal: the topic then says so, and Bridge starts no second agent on the session. Rejects when Herdr fails.
+  // resumed by hand in a terminal: the topic then says so, and Bridge starts no second agent on the session. Rejects when the runtime fails.
   async heldElsewhere(a: App, m: Machine, t: Topic) {
     const s = this.resumable(t);
     if (!s) return false;
-    const { agents } = await this.herdr(m, ['agent', 'list']);
-    if (!agents.some((x) => x.agent === s.agent && x.agent_session?.value === s.id)) return false;
+    const agents = await this.runtime.list(m);
+    if (!agents.some((x) => x.kind === s.agent && x.session === s.id)) return false;
     this.store.log('Agent 会话', `${t.agentName}：Agent 会话 ${s.id} 正在 ${m.name} 的其他 pane 里运行，没有启动`);
     await this.notify(a, t, sessionElsewhere);
     return true;
   }
-  // Starts the agent of configuration config in the pane of topic t on machine m, in directory dir, resuming session resume when the client
-  // finds it there (see prepareLaunch in link.ts). A start that resumes and fails gives way to a new session in the same pane: an agent that
-  // cannot resume the session after all ends, and Herdr reports that only when its timeout runs out. Resolves to whether the agent resumed it.
-  async launch(m: Machine, t: Topic, config: AgentConfig, dir: string, resume?: string): Promise<boolean> {
-    const { args, resumed } = await this.launchArguments(m, config, dir, resume);
+  // Starts the agent of configuration config for topic t of binding b on machine m, in directory dir, resuming session resume when the
+  // client finds it there (see prepareLaunch in link.ts), and records its reference. The runtime keeps it under the binding's group and the
+  // topic's title. A start that resumes and fails gives way to a new session: an agent that cannot resume the session after all ends, and
+  // the runtime reports that only when its wait runs out; it leaves nothing of the failed start behind (see Runtime.start). Resolves to
+  // whether the agent resumed it.
+  async launch(m: Machine, b: Binding, t: Topic, config: AgentConfig, dir: string, resume?: string): Promise<boolean> {
+    const { command, resumed } = await this.launchCommand(m, config, dir, resume);
+    const start = { kind: config.kind, name: t.agentName, cwd: dir, group: groupLabel(b), title: t.title, command };
     try {
-      await this.startAgent(m, t, config.kind, args);
+      this.update(t, { agent: await this.runtime.start(m, start) });
     } catch (e) {
-      // The agent exists but waits for a confirmation such as a trust prompt; prompts then report agent_blocked.
-      if (e.code === 'agent_not_ready') return resumed;
       if (!resumed) throw e;
       this.store.log(
         'Agent 会话',
         `${t.agentName}：未能恢复 Agent 会话 ${resume}，改为启动新的会话，${brief(e)}`,
         'error',
       );
-      return this.launch(m, t, config, dir);
+      return this.launch(m, b, t, config, dir);
     }
     return resumed;
   }
@@ -810,23 +792,6 @@ export class Topics {
     if (!branch) delete t.branch;
     this.update(t, { routed: true, ...(project && { projectId: project.id }), ...(branch && { branch }) });
   }
-  // Starts agent kind in the pane of topic t on machine m with args. The shell of a pane that was just opened may still be starting, and
-  // Herdr refuses a pane whose shell is busy (agent_pane_busy), so that is tried again for up to shellWaitMs before it counts.
-  async startAgent(m: Machine, t: Topic, kind: Kind, args: string[]) {
-    for (let waited = 0; ; waited += shellPollMs) {
-      try {
-        await this.herdr(
-          m,
-          ['agent', 'start', t.agentName, '--kind', kind, '--pane', t.paneId, '--timeout', '60000', ...args],
-          { timeoutMs: 70000 },
-        );
-        return;
-      } catch (e) {
-        if (e.code !== 'agent_pane_busy' || waited >= shellWaitMs) throw e;
-      }
-      await this.pause(shellPollMs);
-    }
-  }
   // Prepares the workspace of topic t on machine m and resolves to the directory its agent starts in, which the topic records. A topic of
   // before the projects has its directory already.
   async workspace(m: Machine, t: Topic) {
@@ -839,9 +804,9 @@ export class Topics {
     this.update(t, { cwd: dir });
     return dir;
   }
-  // What follows the -- of `agent start` for configuration config in directory dir, and whether it resumes session resume: all of it comes
+  // The command line of the agent CLI for configuration config in directory dir, and whether it resumes session resume: all of it comes
   // from the client of the machine, which also prepares what it needs there, such as the trust of the directory (see prepareLaunch in link.ts).
-  async launchArguments(m: Machine, config: AgentConfig, dir: string, resume?: string) {
+  async launchCommand(m: Machine, config: AgentConfig, dir: string, resume?: string) {
     const { args, resumed } = await this.prepareLaunch(
       m,
       {
@@ -854,7 +819,7 @@ export class Topics {
       },
       { timeoutMs: launchTimeoutMs },
     );
-    return { args: ['--', ...args], resumed };
+    return { command: args, resumed };
   }
   // Places the skills of the project, named in skills, for the agent of kind kind in its working directory cwd on machine m, which exists
   // by then, right before the agent starts and loads them, with those loaded by default, which it has from the global skill directories of
@@ -868,55 +833,22 @@ export class Topics {
       this.store.log('skill', `${b.name}：未能在 ${cwd} 放置 skill，${brief(e)}`, 'error');
     }
   }
-  // The binding's workspace on machine m is created on first use and again after it was closed in Herdr; its root tab serves the topic that
-  // created it. Herdr reuses workspace ids after a server restart, so the stored id counts only while the workspace still carries the
-  // binding's label. The tab starts in directory dir, which exists: Herdr would fall back to the home directory otherwise. Runs in the binding's queue so that topics opened together create the workspace once.
-  async openTab(m: Machine, b: Binding, t: Topic, dir: string) {
-    const { workspaces } = await this.herdr(m, ['workspace', 'list']),
-      known = b.workspaces?.[m.id];
-    if (known && workspaces.some((w) => w.workspace_id === known && w.label === workspaceLabel(b))) {
-      const r = await this.herdr(m, [
-        'tab',
-        'create',
-        '--workspace',
-        known,
-        '--cwd',
-        { path: dir },
-        '--label',
-        t.title,
-        '--no-focus',
-      ]);
-      return { workspaceId: known, tabId: r.tab.tab_id, paneId: r.root_pane.pane_id };
-    }
-    const r = await this.herdr(m, [
-      'workspace',
-      'create',
-      '--cwd',
-      { path: dir },
-      '--label',
-      workspaceLabel(b),
-      '--no-focus',
-    ]);
-    await this.herdr(m, ['tab', 'rename', r.tab.tab_id, t.title]);
-    b.workspaces = { ...b.workspaces, [m.id]: r.workspace.workspace_id };
-    return { workspaceId: r.workspace.workspace_id, tabId: r.tab.tab_id, paneId: r.root_pane.pane_id };
-  }
-  // Takes an agent list of machine m after each refresh. The linked agent of a ready topic reports reply_seq, the seq of its latest reply
-  // (missing in Herdr versions without replies), state_change_seq, which grows with every status change, request_ids, and its agent
-  // session, which the topic records right away (see keepSession). In the topic's
+  // Takes the agent list of machine m after each refresh (see AgentState in runtime.ts). The linked agent of a ready topic reports replySeq,
+  // the seq of its latest reply (none for a runtime that keeps no replies), stateSeq, which grows with every status change, requestIds, and
+  // its agent session, which the topic records right away (see keepSession). In the topic's
   // queue, so that they never overlap with prompts: new replies are fetched and then the reactions of ended turns removed (a failed fetch
   // keeps the reactions for the next list); the cards follow the requests (see cards); a blocked agent gets its notice (see blocked); and
   // last, so that it never holds back any of these, the open COT follows the agent (see advance), after which an agent that is free gets the
   // digests that wait for it (see give). A topic without its linked agent in the
   // list waits on no request, and ends when a list read in its queue confirms that the agent is gone: this list may have been read before
-  // the topic turned remote answers on. Never rejects; resolves when the work it queued is done.
-  sync(m: Machine, agents: Agent[]) {
+  // the topic claimed its agent. Never rejects; resolves when the work it queued is done.
+  sync(m: Machine, agents: AgentState[]) {
     return Promise.all(
       this.store.data.topics
         .filter((t) => t.machineId === m.id && t.state === 'ready')
         .map((t) => {
           const agent = linked(t, agents),
-            seq = agent?.reply_seq,
+            seq = agent?.replySeq,
             fetch = seq != null && seq !== (t.replySeq || 0);
           this.keepSession(t, agent);
           const ids = requestIds(agent),
@@ -965,23 +897,23 @@ export class Topics {
   // session that the next start of a topic that Bridge started resumes (see open). Only an agent of resumableKinds (see link.ts) has one to
   // record, so a topic of another kind starts again as a new topic does: no notice, and no agent of the machine holds it back. Outside the
   // queue, since it waits for nothing and prompts do not read it. An adopted topic keeps the session it adopted (see adopt).
-  keepSession(t: Topic, agent: Agent | undefined) {
-    const id = agent?.agent_session?.value;
+  keepSession(t: Topic, agent: AgentState | undefined) {
+    const id = agent?.session;
     if (
       t.adopted ||
       !agent ||
-      !oneOf(resumableKinds, agent.agent) ||
+      !oneOf(resumableKinds, agent.kind) ||
       !id ||
-      (t.session?.agent === agent.agent && t.session.id === id)
+      (t.session?.agent === agent.kind && t.session.id === id)
     )
       return;
-    this.update(t, { session: { agent: agent.agent, id } });
+    this.update(t, { session: { agent: agent.kind, id } });
   }
   // A blocked agent without requests waits on something that Feishu cannot answer, such as a Codex question, any Antigravity approval or
-  // question, or a trust prompt. Resolves to the state_change_seq of such a blocked episode once two lists in a row report it and no
+  // question, or a trust prompt. Resolves to the stateSeq of such a blocked episode once two lists in a row report it and no
   // notice covers it yet, else to nothing.
-  blocked(t: Topic, agent: Agent | undefined, ids: number[]) {
-    const seq = agent?.agent_status === 'blocked' && !ids.length ? agent.state_change_seq : undefined,
+  blocked(t: Topic, agent: AgentState | undefined, ids: number[]) {
+    const seq = agent?.status === 'blocked' && !ids.length ? agent.stateSeq : undefined,
       previous = this.blockedSeen.get(t.id);
     if (seq == null) {
       this.blockedSeen.delete(t.id);
@@ -1006,7 +938,7 @@ export class Topics {
       const a = this.app(t.appId);
       for (const c of this.gone(t, ids)) await this.dropCard(a, t, c);
       if (!this.fresh(t, ids).length) return;
-      const { requests } = await this.herdr(m, ['agent', 'requests', t.paneId]);
+      const requests = await this.runtime.requests(m, t.agent);
       for (const r of requests)
         if (this.fresh(t, ids).includes(r.id)) {
           // At least once: the record is saved only after Feishu took the card, and a failed send is tried again with the next list.
@@ -1047,7 +979,7 @@ export class Topics {
     );
   }
   // A click on a request card by someone on the app's allowlist (see Platforms), which waits for the returned callback response: Feishu
-  // gives it a few seconds, and Herdr on another machine can take longer. The answer goes to Herdr afterwards and outside the topic queue, where a
+  // gives it a few seconds, and the runtime of another machine can take longer. The answer goes to the runtime afterwards and outside the topic queue, where a
   // message may be starting the agent for a minute; the card then shows how it ended.
   click(a: App, evt: Click) {
     if (evt.action?.value?.adopt) return this.choose(a, evt);
@@ -1068,19 +1000,19 @@ export class Topics {
         ? toast('info', '正在提交')
         : toast('warning', '请回答所有问题');
   }
-  // Answers record c from a click, or draws its card again when a question is left unanswered. The request is read from Herdr first:
+  // Answers record c from a click, or draws its card again when a question is left unanswered. The request is read from the runtime first:
   // the card must still show it, and the record keeps only its title. Never rejects.
   async settle(a: App, t: Topic, c: RequestCard, { operator, action }: Click, complete: boolean) {
     try {
       if (t.state !== 'ready') return await this.dropCard(a, t, c);
-      const m = this.target(t),
-        { requests } = await this.herdr(m, ['agent', 'requests', t.paneId]),
-        r = requests.find((x) => x.id === c.requestId);
+      const m = this.target(t);
+      const requests = await this.runtime.requests(m, t.agent);
+      const r = requests.find((x) => x.id === c.requestId);
       if (!r || check(r) !== action.value!.check) return await this.dropCard(a, t, c);
       const answer = complete && answerOf(r, action);
       if (!answer) return await this.updateCard(a, c.messageId, pending(r, ++this.renders, action.formValue));
       try {
-        await this.herdr(m, ['agent', 'answer', t.paneId, String(r.id), ...answerArgs(answer)]);
+        await this.runtime.answer(m, t.agent, r.id, answer);
       } catch (e) {
         if (e.code === 'request_not_found') return await this.dropCard(a, t, c);
         throw e;
@@ -1088,7 +1020,7 @@ export class Topics {
       this.store.log('请求卡片', `${t.agentName}：请求 #${r.id} 已在飞书中回答`);
       await this.dropCard(a, t, c, settled(r, answer, operator.openId));
     } catch (e) {
-      // Whether Herdr took the answer is unknown. Without its record, the next list sends a new card if the request still waits.
+      // Whether the runtime took the answer is unknown. Without its record, the next list sends a new card if the request still waits.
       this.store.log('请求卡片', `${t.agentName}：请求 #${c.requestId} 未能回答，${brief(e)}`, 'error');
       if (t.cards?.includes(c)) await this.dropCard(a, t, c, failed(c.title));
     }
@@ -1122,9 +1054,7 @@ export class Topics {
       chatId: b.chatId,
       rootId,
       machineId: '',
-      workspaceId: '',
-      tabId: '',
-      paneId: '',
+      agent: '',
       agentName: '',
       title: '接管 Agent',
       state: 'choosing',
@@ -1137,10 +1067,10 @@ export class Topics {
       createdAt: this.now(),
     };
   }
-  // Links topic t, which holds no agent, to agent x of machine m, whose remote answers are on: the topic is ready under the agent's pane, named
-  // name and titled title, it continues the open task of the same agent session (see continued), and the intro with the agent's latest reply
-  // goes into the thread. picker is the message of the picker that chose the agent, for a topic of /adopt. The pane stays where it is. Never
-  // rejects.
+  // Links topic t, which holds no agent, to agent x of machine m, which Bridge has claimed: the topic is ready under the agent's reference,
+  // named name and titled title, it continues the open task of the same agent session (see continued), and the intro with the agent's latest
+  // reply goes into the thread. picker is the message of the picker that chose the agent, for a topic of /adopt. The agent stays where it
+  // runs. Never rejects.
   async link(a: App, t: Topic, m: Machine, x: Offered, { name, title, picker }: Link) {
     const binding = this.store.data.bindings.find((y) => y.id === t.bindingId)?.name || a.name;
     let latest = null;
@@ -1154,14 +1084,12 @@ export class Topics {
     this.update(t, {
       ...(earlier && { taskId: earlier }),
       machineId: m.id,
-      workspaceId: x.workspace_id || '',
-      tabId: x.tab_id || '',
-      paneId: x.pane_id,
+      agent: x.ref,
       agentName: name,
       title,
       state: 'ready',
-      replySeq: latest?.seq ?? x.reply_seq ?? 0,
-      adopted: { ...(picker && { picker }), kind: x.agent, ...(x.agent_session && { session: x.agent_session.value }) },
+      replySeq: latest?.seq ?? x.replySeq ?? 0,
+      adopted: { ...(picker && { picker }), kind: x.kind, ...(x.session && { session: x.session }) },
     });
     this.store.log(
       '话题接管',
@@ -1176,30 +1104,30 @@ export class Topics {
       this.store.log('话题通知', `${a.name}：${brief(e)}`, 'error');
     }
   }
-  // bridge-task bind: the agent in pane pane of machine m, which no topic holds, gets a topic of binding b: remote answers are turned on, post()
-  // posts the root message of the topic and resolves to its id, and the topic is linked to the pane under title like one that adopts it from a
-  // picker (see link), which is done when this resolves to it. The pane is claimed from the check that no topic holds it until the ready topic
-  // does, so that of two binds, or a bind and a picker, for one pane only one gets it. Rejects with what to tell the agent, and leaves nothing
-  // behind: when post() rejects, remote answers go back off.
-  async bind(a: App, b: Binding, m: Machine, pane: string, { title, post }: Bind): Promise<Topic> {
-    const { snapshot } = await this.herdr(m, ['api', 'snapshot']);
-    // Nothing is awaited between this check and the claim.
-    if (this.held(m.id, pane)) throw Error('这个 pane 里的 Agent 已经属于一个飞书话题，不用再绑定');
-    const x = snapshot.agents.find((y) => y.pane_id === pane);
+  // bridge-task bind: agent agent of machine m, which no topic holds, gets a topic of binding b: Bridge claims it, post() posts the root
+  // message of the topic and resolves to its id, and the topic is linked to the agent under title like one that adopts it from a picker (see
+  // link), which is done when this resolves to it. The agent is held from the check that no topic holds it until the ready topic does, so
+  // that of two binds, or a bind and a picker, for one agent only one gets it. Rejects with what to tell the agent, and leaves nothing
+  // behind: when post() rejects, the agent is released again.
+  async bind(a: App, b: Binding, m: Machine, agent: string, { title, post }: Bind): Promise<Topic> {
+    const agents = await this.runtime.list(m);
+    // Nothing is awaited between this check and the hold.
+    if (this.held(m.id, agent)) throw Error('这个 pane 里的 Agent 已经属于一个飞书话题，不用再绑定');
+    const x = agents.find((y) => y.ref === agent);
     if (!x || !isOffered(x))
-      throw Error(`pane ${pane} 里运行的不是 Herdr 认得的 Agent（Claude、Codex 或 Antigravity），不能绑定`);
-    const called = nameOf(this.free(m, snapshot), x);
-    const claim = m.id + ' ' + pane;
-    this.claims.add(claim);
+      throw Error(`pane ${agent} 里运行的不是 Herdr 认得的 Agent（Claude、Codex 或 Antigravity），不能绑定`);
+    const called = nameOf(this.free(m, agents), x);
+    const hold = m.id + ' ' + agent;
+    this.claims.add(hold);
     try {
-      await this.herdr(m, remoteAnswers(pane, true));
+      await this.runtime.claim(m, agent);
       let root: string;
       try {
         root = await post();
       } catch (e) {
-        await this.herdr(m, remoteAnswers(pane, false)).catch((off) =>
-          this.store.log('话题接管', `${b.name}：未能关闭远程回答，${brief(off)}`, 'error'),
-        );
+        await this.runtime
+          .release(m, agent)
+          .catch((off) => this.store.log('话题接管', `${b.name}：未能释放 Agent，${brief(off)}`, 'error'));
         throw e;
       }
       const t = this.unlinked(a, b, root);
@@ -1208,44 +1136,46 @@ export class Topics {
       await this.queue(t, () => this.link(a, t, m, x, { name: called, title }));
       return t;
     } finally {
-      this.claims.delete(claim);
+      this.claims.delete(hold);
     }
   }
   // The agents a topic can adopt, per connected machine in store order: {machine, failed, agents:[{agent, name}]}, where name is what
-  // the person calls the agent (see nameOf). One snapshot per machine carries the agents together with the pane, tab and workspace labels
-  // that name them. A machine whose snapshot fails is failed. Never rejects.
+  // the person calls the agent (see nameOf). The list of each machine carries the labels that name its agents. A machine whose list fails
+  // is failed. Never rejects.
   candidates(): Promise<Group[]> {
     return Promise.all(
       this.store.data.machines
         .filter((m) => m.enabled)
         .map(async (machine) => {
-          let snapshot;
+          let agents;
           try {
-            ({ snapshot } = await this.herdr(machine, ['api', 'snapshot']));
+            agents = await this.runtime.list(machine);
           } catch (e) {
             this.store.log('话题接管', `${machine.name}：${brief(e)}`, 'error');
             return { machine, failed: true, agents: [] };
           }
-          const s = this.free(machine, snapshot);
-          return { machine, failed: false, agents: s.agents.map((x) => ({ agent: x, name: nameOf(s, x) })) };
+          const offered = this.free(machine, agents);
+          return { machine, failed: false, agents: offered.map((x) => ({ agent: x, name: nameOf(offered, x) })) };
         }),
     );
   }
-  // Snapshot s of machine m with only the agents that a topic can adopt: those with an agent kind, in a pane that no topic holds.
-  free(m: Machine, s: Snapshot) {
-    return { ...s, agents: s.agents.filter((x): x is Offered => isOffered(x) && !this.held(m.id, x.pane_id)) };
+  // The agents of list agents of machine m that a topic can adopt: those with an agent kind that no topic holds.
+  free(m: Machine, agents: ListedAgent[]) {
+    return agents.filter((x): x is Offered => isOffered(x) && !this.held(m.id, x.ref));
   }
   // The latest reply of agent x from the list of machine m, or null.
-  async latest(m: Machine, x: Agent) {
-    if (x.reply_seq == null) return null;
-    const { replies } = await this.herdr(m, ['agent', 'replies', x.pane_id, '--after', String(x.reply_seq - 1)]);
+  async latest(m: Machine, x: AgentState) {
+    if (x.replySeq == null) return null;
+    const replies = await this.runtime.replies(m, x.ref, x.replySeq - 1);
     return replies.at(-1) || null;
   }
-  // Whether a topic holds pane p of machine m: a topic starting or ready in it, or a selection that is adopting it.
-  held(m: string, p: string) {
+  // Whether a topic holds agent ref of machine m: a topic starting or ready with it, or a selection that is adopting it.
+  held(m: string, ref: string) {
     return (
-      this.claims.has(m + ' ' + p) ||
-      this.store.data.topics.some((t) => ['starting', 'ready'].includes(t.state) && t.machineId === m && t.paneId === p)
+      this.claims.has(m + ' ' + ref) ||
+      this.store.data.topics.some(
+        (t) => ['starting', 'ready'].includes(t.state) && t.machineId === m && t.agent === ref,
+      )
     );
   }
   // A submission of a picker by someone on the app's allowlist (see click). The chosen agent is adopted afterwards in the topic's queue;
@@ -1265,27 +1195,27 @@ export class Topics {
     );
     return v ? toast('info', '正在接管') : toast('warning', unchosen);
   }
-  // Adopts agent v that the person operator chose on a picker when its pane still runs that agent and no topic holds it: remote answers
-  // are turned on, then the topic is linked and ready under the agent's name, and the intro with the agent's latest reply goes into the
-  // thread. The pane stays where it is. Otherwise, also without a choice, the picker is drawn again with the reason. Never rejects.
+  // Adopts agent v that the person operator chose on a picker when its reference still names that agent and no topic holds it: Bridge
+  // claims it, then the topic is linked and ready under the agent's name, and the intro with the agent's latest reply goes into the
+  // thread. The agent stays where it runs. Otherwise, also without a choice, the picker is drawn again with the reason. Never rejects.
   async adopt(a: App, t: Topic, v: Choice | null, operator: Click['operator']) {
     const b = this.store.data.bindings.find((x) => x.id === t.bindingId),
       name = b?.name || a.name;
-    let claim;
+    let hold;
     try {
       if (t.state !== 'choosing') return;
       if (!v) return await this.redraw(a, t, unchosen);
       const m = this.store.data.machines.find((x) => x.id === v.machine);
       if (!m?.enabled) return await this.redraw(a, t, '所选的机器已断开，请重新选择');
-      const { snapshot } = await this.herdr(m, ['api', 'snapshot']),
-        x = snapshot.agents.find((y) => y.pane_id === v.pane);
+      const agents = await this.runtime.list(m);
+      const x = agents.find((y) => y.ref === v.agent);
       if (!x || !stillChosen(v, x)) return await this.redraw(a, t, '所选的 Agent 已退出或已被替换，请重新选择');
-      if (this.held(m.id, x.pane_id)) return await this.redraw(a, t, '所选的 Agent 已被其他话题接管，请重新选择');
-      const called = nameOf(this.free(m, snapshot), x);
-      // Held from here until the ready topic holds it, so that another selection cannot take it while Herdr is called.
-      claim = m.id + ' ' + x.pane_id;
-      this.claims.add(claim);
-      await this.herdr(m, remoteAnswers(x.pane_id, true));
+      if (this.held(m.id, x.ref)) return await this.redraw(a, t, '所选的 Agent 已被其他话题接管，请重新选择');
+      const called = nameOf(this.free(m, agents), x);
+      // Held from here until the ready topic holds it, so that another selection cannot take it while the runtime is called.
+      hold = m.id + ' ' + x.ref;
+      this.claims.add(hold);
+      await this.runtime.claim(m, x.ref);
       await this.link(a, t, m, x, { name: called, title: '接管 · ' + called, picker: t.adopted!.picker });
       try {
         await this.updateCard(a, t.adopted!.picker!, adoptedPicker(m, x, called, operator.openId));
@@ -1296,20 +1226,16 @@ export class Topics {
       this.store.log('话题接管', `${name}：接管失败，${brief(e)}`, 'error');
       if (t.state === 'choosing') await this.redraw(a, t, '接管失败，请稍后重试');
     } finally {
-      if (claim) this.claims.delete(claim);
+      if (hold) this.claims.delete(hold);
     }
   }
   // The task that topic t continues when it adopts agent x of machine machineId: the task of the latest earlier topic that adopted the same
   // agent session (same machine, kind and session), if that task is still open. Nothing for an agent that reports no session, for a session no
   // topic adopted before, and for a task that has ended, which leave topic t its own task (see task).
-  continued(t: Topic, machineId: string, x: Agent): string | undefined {
-    if (!x.agent_session) return;
+  continued(t: Topic, machineId: string, x: AgentState): string | undefined {
+    if (!x.session) return;
     const same = this.store.data.topics.filter(
-      (o) =>
-        o !== t &&
-        o.machineId === machineId &&
-        o.adopted?.kind === x.agent &&
-        o.adopted?.session === x.agent_session!.value,
+      (o) => o !== t && o.machineId === machineId && o.adopted?.kind === x.kind && o.adopted?.session === x.session,
     );
     const last = latest(same);
     if (last?.taskId && this.tasks.get(last.taskId).state === 'open') return last.taskId;
@@ -1323,16 +1249,15 @@ export class Topics {
       this.store.log('话题接管', `${a.name}：接管卡片未能更新，${brief(e)}`, 'error');
     }
   }
-  // /stop in ready topic t: Esc to its agent, which interrupts the turn of Claude, Codex and Antigravity like pressing it in the terminal, and
-  // the open COT shows the run interrupted; without one a notice says that the turn stops. Esc goes only to an agent that works or waits for
-  // a confirmation: at an idle prompt it can open a menu of the agent (Claude's rewind). Never rejects.
+  // /stop in ready topic t: interrupts the turn of its agent (see Runtime.interrupt), and the open COT shows the run interrupted; without one
+  // a notice says that the turn stops. Only an agent that works or waits for a confirmation is interrupted: at an idle prompt the Esc of an
+  // interrupt can open a menu of the agent (Claude's rewind). Never rejects.
   async stop(a: App, t: Topic) {
     try {
       const agent = await this.alive(a, t);
       if (!agent) return;
-      if (!['working', 'blocked'].includes(agent.agent_status))
-        return await this.notify(a, t, 'Agent 当前空闲，无需停止');
-      await this.herdr(this.target(t), ['agent', 'send-keys', t.paneId, 'esc']);
+      if (!['working', 'blocked'].includes(agent.status)) return await this.notify(a, t, 'Agent 当前空闲，无需停止');
+      await this.runtime.interrupt(this.target(t), t.agent);
     } catch (e) {
       this.store.log('话题停止', `${t.agentName}：未能停止，${brief(e)}`, 'error');
       return await this.notify(a, t, '未能停止 Agent，请稍后重试');
@@ -1352,12 +1277,12 @@ export class Topics {
       this.store.log('话题停止', `${b.name}：${brief(e)}`, 'error');
     }
   }
-  // /release in an adopted topic: remote answers are turned off and the topic ends; the agent keeps running in its pane. When they cannot
-  // be turned off, the topic stays linked unless its agent turns out to be gone already.
+  // /release in an adopted topic: Bridge releases the agent and the topic ends; the agent keeps running where it runs. When it cannot be
+  // released, the topic stays linked unless its agent turns out to be gone already.
   async release(a: App, b: Binding, t: Topic) {
     if (t.state !== 'ready') return;
     try {
-      await this.herdr(this.target(t), remoteAnswers(t.paneId, false));
+      await this.runtime.release(this.target(t), t.agent);
     } catch (e) {
       this.store.log('话题接管', `${b.name}：未能结束接管，${brief(e)}`, 'error');
       if (await this.alive(a, t).catch(() => true)) await this.notify(a, t, '未能结束接管，请稍后重试');
@@ -1366,10 +1291,11 @@ export class Topics {
     this.store.log('话题接管', `${b.name}：已结束接管 ${this.machine(t.machineId).name} 上的 ${t.agentName}`);
     await this.end(a, t, '已结束接管。Agent 仍在终端的 pane 里运行，话题里的消息不再发给它', '已结束接管');
   }
-  // Drops the topics of a removed binding. Their agents keep running; those of ready topics stop waiting for Feishu's answers, and their open
-  // COT shows the run failed. The directories of their attachments are removed, also those that an ended topic failed to remove, and so are
-  // the workspaces of the topics that ended or failed, which no record would remove after this (see removeWorkspaceOf); the workspace of a
-  // ready topic stays, as its agent still works in it. Never rejects; resolves once Herdr and Feishu were told.
+  // Drops the topics of a removed binding. Their agents keep running; those of ready topics are released and stop waiting for Feishu's
+  // answers, and their open COT shows the run failed. The directories of their attachments are removed, also those that an ended topic
+  // failed to remove, and so are the workspaces of the topics that ended or failed, which no record would remove after this (see
+  // removeWorkspaceOf); the workspace of a ready topic stays, as its agent still works in it. Never rejects; resolves once the runtimes
+  // and Feishu were told.
   unbind(bindingId: string) {
     const dropped = this.store.data.topics.filter((t) => t.bindingId === bindingId);
     this.store.data.topics = this.store.data.topics.filter((t) => t.bindingId !== bindingId);
@@ -1387,9 +1313,9 @@ export class Topics {
           });
         if (t.state === 'ready') {
           try {
-            await this.herdr(this.target(t), remoteAnswers(t.paneId, false));
+            await this.runtime.release(this.target(t), t.agent);
           } catch (e) {
-            this.store.log('Agent 会话', `${t.agentName}：未能关闭外部回答，${brief(e)}`, 'error');
+            this.store.log('Agent 会话', `${t.agentName}：未能释放 Agent，${brief(e)}`, 'error');
           }
           if (t.cot) await this.closeCot(t, [runError('会话绑定已移除')], 'error');
         }
@@ -1466,12 +1392,12 @@ export class Topics {
     const held = t.digests;
     if (!agent || !held?.pending.length || !free(t, agent)) return;
     const { pending: digests, dropped } = held;
-    // Off the disk before Herdr is called: like a person's message, a digest is never prompted twice.
+    // Off the disk before the runtime is called: like a person's message, a digest is never prompted twice.
     this.update(t, { digests: { ...held, pending: [], dropped: 0 } });
     this.recordDigests(t, digests);
     let prompted;
     try {
-      prompted = await this.herdr(m, ['agent', 'prompt', t.paneId, digestPrompt(digests, dropped)]);
+      prompted = await this.runtime.prompt(m, t.agent, digestPrompt(digests, dropped));
     } catch (e) {
       // A blocked agent or an offline machine can take them on a later list; any other failure drops them.
       const kept = e.code === 'agent_blocked' || e.code === 'client_offline';
@@ -1486,7 +1412,7 @@ export class Topics {
     } catch (e) {
       this.store.log('话题通知', `${a.name}：${brief(e)}`, 'error');
     }
-    if (origin) await this.openCot(a, t, origin, prompted.agent);
+    if (origin) await this.openCot(a, t, origin, prompted);
   }
   recordDigests(t: Topic, digests: Digest[]) {
     try {
@@ -1523,10 +1449,11 @@ export class Topics {
       b = this.store.data.bindings.find((x) => x.id === t.bindingId);
     // Checked again in the queue: an earlier sync of the same list may have sent them, a message may have closed the topic or the binding is gone.
     if (!b || t.state !== 'ready' || seq === last) return;
-    // A seq below the stored one means Herdr restarted or handed off and counts from 1 again: take its replies up to seq.
+    // A seq below the stored one means the runtime counts from 1 again, as herdr does after a restart or a handoff: take its replies up to
+    // seq.
     const a = this.app(t.appId),
       reset = seq < last,
-      { replies } = await this.herdr(m, ['agent', 'replies', t.paneId, ...(reset ? [] : ['--after', String(last)])]);
+      replies = await this.runtime.replies(m, t.agent, reset ? undefined : last);
     for (const r of replies)
       if (!reset || r.seq <= seq) {
         // At most once, like messages: the seq is on disk before the delivery, and a failed one is not sent again.
@@ -1542,7 +1469,7 @@ export class Topics {
   }
   // Records reply r of the agent of topic t as an output of its task and delivers it to the thread sink, which posts it as cards (see
   // threadSink). Resolves to the delivery, failed when a card did not go out. A reply is never delivered twice: the caller keeps its seq.
-  relay(t: Topic, r: Pick<Reply, 'text' | 'truncated'>) {
+  relay(t: Topic, r: Pick<AgentReply, 'text' | 'truncated'>) {
     const task = this.task(t),
       output = this.tasks.addOutput(task, { text: r.text, ...(r.truncated && { truncated: true }) });
     return this.tasks.deliver(output.id, { sink: threadSinkName, to: task });

@@ -45,7 +45,7 @@ export const callsTo = (fetch: ReturnType<typeof stubFetch>, url: string) =>
 export const base64 = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
 
 // as: partial where the console reads nothing. The apps have no hasSecret (nor the appSecret: undefined that JSON drops), the agents no
-// workspace_id, tab_id or state_change_seq, and the topics no replySeq.
+// claim, request ids, counters or labels, and the topics no replySeq.
 export function sampleState() {
   return {
     host: 'bridge-host',
@@ -86,24 +86,17 @@ export function sampleState() {
         client: { state: 'online', host: 'machine-b-host', since: 1 },
         state: 'connected',
         checkedAt: 1,
-        panes: [{}, {}, {}],
         agents: [
           {
             name: 'reviewer',
-            agent: 'claude',
-            pane_id: 'w1:p2',
+            kind: 'claude',
+            ref: 'w1:p2',
             cwd: '/work',
-            agent_status: 'working',
-            agent_session: { value: 'session-claude' },
+            status: 'working',
+            session: 'session-claude',
           },
-          { agent: 'codex', pane_id: 'w1:p3', cwd: '/other', agent_status: 'idle' },
-          {
-            agent: 'codex',
-            pane_id: 'w1:p4',
-            cwd: '/srv',
-            agent_status: 'blocked',
-            agent_session: { value: 'session-codex' },
-          },
+          { kind: 'codex', ref: 'w1:p3', cwd: '/other', status: 'idle' },
+          { kind: 'codex', ref: 'w1:p4', cwd: '/srv', status: 'blocked', session: 'session-codex' },
         ],
       },
       {
@@ -115,7 +108,6 @@ export function sampleState() {
         client: { state: 'online', host: 'machine-c-host', since: 1 },
         state: 'connected',
         checkedAt: 1,
-        panes: [],
         agents: [],
       },
       {
@@ -126,7 +118,6 @@ export function sampleState() {
         hasToken: false,
         client: { state: 'offline' },
         state: 'disabled',
-        panes: [],
         agents: [],
       },
       {
@@ -137,7 +128,6 @@ export function sampleState() {
         hasToken: true,
         client: { state: 'refused', error: '版本不一致：控制面协议 1，客户端协议 2' },
         state: 'offline',
-        panes: [],
         agents: [],
       },
       {
@@ -150,7 +140,6 @@ export function sampleState() {
         state: 'error',
         checkedAt: 1,
         error: 'herdr: session default not found',
-        panes: [],
         agents: [],
       },
     ],
@@ -191,9 +180,7 @@ export function sampleState() {
         chatId: 'oc_1',
         rootId: 'om_1',
         machineId: 'm-1',
-        workspaceId: 'w1',
-        tabId: 'w1:t2',
-        paneId: 'w1:p5',
+        agent: 'w1:p5',
         agentName: 'feishu-t1',
         title: '修复登录页',
         state: 'ready',
@@ -207,9 +194,7 @@ export function sampleState() {
         chatId: 'oc_1',
         rootId: 'om_2',
         machineId: 'm-1',
-        workspaceId: 'w1',
-        tabId: '',
-        paneId: '',
+        agent: '',
         agentName: 'feishu-t2',
         title: '升级依赖',
         state: 'failed',

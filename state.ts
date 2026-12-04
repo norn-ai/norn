@@ -60,12 +60,9 @@ export type AgentConfig = {
 export type Person = { id: string; name?: string; owner: boolean };
 // A binding of one chat of an app (see normalizeBinding in platform.ts): what the topics of the chat default to. name is the chat's name in
 // Feishu, which Bridge keeps current. A group has a default project and every topic of its chat works on it; a direct chat has none and
-// each of its topics gets the project that fits its task. defaultAgentConfigId is the configuration that runs the topics. workspaces holds,
-// per machine id, the Herdr workspace that the topics of the chat opened tabs in on that machine, once there is one (see Topics.openTab):
-// a fact of that machine's Herdr, checked against the workspace's label before it is used, so that losing it only costs a new workspace.
-// It belongs to the binding, not to a project or a configuration, because the workspace groups the topics of one chat, which can run on
-// several machines. access says who may write to the bot in a group: only the owners of the app, or every member of the group (see
-// openToMembers in access.ts); a binding without it is for the owners only, and a direct chat always is.
+// each of its topics gets the project that fits its task. defaultAgentConfigId is the configuration that runs the topics. access says who
+// may write to the bot in a group: only the owners of the app, or every member of the group (see openToMembers in access.ts); a binding
+// without it is for the owners only, and a direct chat always is.
 export type Binding = {
   id: string;
   name: string;
@@ -77,12 +74,12 @@ export type Binding = {
   access?: 'members';
   defaultProjectId?: string;
   defaultAgentConfigId: string;
-  workspaces?: Record<string, string>;
 };
-// How an agent asked its topic's task to end: as outcome with reason, in the turn after which the agent had state_change_seq stateSeq (null
-// when it reported none, so that only the end of the topic applies it).
+// How an agent asked its topic's task to end: as outcome with reason, in the turn after which the agent had stateSeq (see AgentState in
+// runtime.ts; null when it reported none, so that only the end of the topic applies it).
 export type EndRequest = { outcome: Outcome; reason: string; stateSeq: number | null };
-// A topic of a binding (see topics.ts). An adopted topic waits for an agent to adopt while choosing. A topic that a schedule opened is scheduled by run n of schedule id; a topic of an agent that submitted a schedule holds its
+// A topic of a binding (see topics.ts). agent is the reference of its agent, as the runtime of its machine gave it (see runtime.ts), or ''
+// while it has none. An adopted topic waits for an agent to adopt while choosing. A topic that a schedule opened is scheduled by run n of schedule id; a topic of an agent that submitted a schedule holds its
 // proposal until the card is clicked or expires (see AgentSchedules). A topic that Bridge started has the message that opened it (task), the
 // project and the agent configuration it started with, the branch of its worktrees (a project with repos that is isolated) and the directory
 // its agent started in, which is what a reply needs to restore its workspace; an adopted topic has none of them. routed tells that the
@@ -104,9 +101,7 @@ export type Topic = {
   chatId: string;
   rootId: string;
   machineId: string;
-  workspaceId: string;
-  tabId: string;
-  paneId: string;
+  agent: string;
   agentName: string;
   title: string;
   state: 'starting' | 'ready' | 'failed' | 'closed' | 'choosing';
@@ -150,7 +145,8 @@ export type Digest = { key: string; text: string; at: number };
 export type OwnerChat = { chatId: string; chatName: string; chatType: 'p2p' | 'group' };
 // A person mentioned in a message sent as the owner: the owner channel's id of the user, and the name, which the text holds as @<name>.
 export type Mention = { id: string; name: string };
-// A message of a person that the topic marked, with the state_change_seq of the prompt once it was prompted (see Topics.addReaction).
+// A message of a person that the topic marked, with the stateSeq of the agent that the prompt returned once it was prompted (see
+// Topics.addReaction).
 export type Reaction = { messageId: string; reactionId: string; stateSeq: number | null };
 // The card of a request the agent waits on (see Topics.cards).
 export type RequestCard = { requestId: number; messageId: string; title: string };

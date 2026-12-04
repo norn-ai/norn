@@ -1,5 +1,5 @@
-import type { ConsoleMachine, HerdrStatus } from '../../../console-state.ts';
-import type { Agent } from '../../../core.ts';
+import type { ConsoleMachine, RuntimeStatus } from '../../../console-state.ts';
+import type { ListedAgent } from '../../../runtime.ts';
 import { request } from '../api.ts';
 import { ActionButton } from '../components/ActionButton.tsx';
 import { Badge, StatusBadge } from '../components/Badge.tsx';
@@ -13,17 +13,17 @@ type Props = PageProps & {
   openToken: (machine: ConsoleMachine) => void;
 };
 
-// An agent as Herdr reports it. Without a session identity Herdr cannot tell which conversation runs in the pane.
-function AgentRow({ agent }: { agent: Agent }) {
+// An agent as the runtime reports it. Without a session identity the runtime cannot tell which conversation the agent runs.
+function AgentRow({ agent }: { agent: ListedAgent }) {
   return (
     <div className="agent-row">
       <i className="agent-dot" />
       <span className="agent-main">
-        <strong>{agent.name || agent.agent || 'Agent'}</strong>
-        <small>{`${agent.pane_id} · ${agent.cwd || ''}`}</small>
+        <strong>{agent.name || agent.kind || 'Agent'}</strong>
+        <small>{`${agent.ref} · ${agent.cwd || ''}`}</small>
       </span>
-      {!agent.agent_session?.value && <small className="agent-note">未识别 Agent 会话</small>}
-      <Badge tone={statusTone(agent.agent_status)}>{agentStatusLabel(agent.agent_status)}</Badge>
+      {!agent.session && <small className="agent-note">未识别 Agent 会话</small>}
+      <Badge tone={statusTone(agent.status)}>{agentStatusLabel(agent.status)}</Badge>
     </div>
   );
 }
@@ -42,7 +42,7 @@ function MachineCard({
 }: Omit<Props, 'state'> & { machine: ConsoleMachine }) {
   const client = clientStatus(m.client);
   async function connect() {
-    const result = await request<HerdrStatus>('/machines/connect', { id: m.id });
+    const result = await request<RuntimeStatus>('/machines/connect', { id: m.id });
     toast(connectMessages[result.state] || '连接未成功，查看错误信息');
     await refresh();
   }
@@ -89,9 +89,6 @@ function MachineCard({
       <div className="card-detail">
         <span className="facts">
           <span>
-            <b>{m.panes?.length || 0}</b>个终端
-          </span>
-          <span>
             <b>{m.agents?.length || 0}</b>个 Agent
           </span>
           {m.client?.state === 'online' && (
@@ -108,7 +105,7 @@ function MachineCard({
       {m.agents?.length! > 0 && (
         <div className="agents">
           {m.agents!.map((agent) => (
-            <AgentRow key={agent.pane_id} agent={agent} />
+            <AgentRow key={agent.ref} agent={agent} />
           ))}
         </div>
       )}

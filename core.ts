@@ -2,12 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { herdrResult } from './runtimes/herdr/program.ts';
-import type { ClientApi, HerdrArg } from './link.ts';
+import type { ClientApi } from './link.ts';
 import type { Machine, State, Log } from './state.ts';
-import type { HerdrRequest } from './request-cards.ts';
-import type { Reply } from './message-cards.ts';
-import type { ToolCall } from './cot.ts';
 export function text(v: unknown, max = 200) {
   if (typeof v !== 'string' || !v.trim() || v.length > max) throw Error('字段为空或过长');
   return v.trim();
@@ -88,63 +84,9 @@ export function migrateMachines(store: Store) {
     `机器改为经客户端连接，去掉了 ${old.map((m) => m.name).join('、')} 的连接方式、地址、端口和 Herdr 路径${paths.length ? `；${paths.join('，')}，请写进对应机器客户端配置的 herdr` : ''}`,
   );
 }
-// What Herdr prints for the commands whose result Bridge reads: an agent of `herdr agent list`, which `herdr api snapshot` lists too, with
-// the panes, tabs and workspaces that name them. Herdr versions without replies, requests or tool call records leave out their seq and ids.
-export type Agent = {
-  pane_id: string;
-  workspace_id: string;
-  tab_id: string;
-  agent?: string;
-  display_agent?: string;
-  name?: string;
-  agent_session?: { value: string };
-  agent_status: string;
-  state_change_seq: number;
-  reply_seq?: number;
-  request_ids?: number[];
-  tool_call_seq?: number;
-  remote_answers?: boolean;
-  cwd?: string;
-  foreground_cwd?: string;
-};
-export type Snapshot = {
-  agents: Agent[];
-  panes: { pane_id: string; label?: string }[];
-  tabs: { tab_id: string; label?: string }[];
-  workspaces: { workspace_id: string; label?: string }[];
-};
-type Opened = { workspace: { workspace_id: string }; tab: { tab_id: string }; root_pane: { pane_id: string } };
-// The result of `herdr <args>` by its command; unknown for the commands whose result Bridge does not read.
-export type HerdrResult<A> = A extends readonly ['agent', 'list', ...unknown[]]
-  ? { agents: Agent[] }
-  : A extends readonly ['agent', 'prompt', ...unknown[]]
-    ? { agent: Agent }
-    : A extends readonly ['agent', 'requests', ...unknown[]]
-      ? { requests: HerdrRequest[] }
-      : A extends readonly ['agent', 'replies', ...unknown[]]
-        ? { replies: Reply[] }
-        : A extends readonly ['agent', 'tool-calls', ...unknown[]]
-          ? { tool_calls: ToolCall[] }
-          : A extends readonly ['api', 'snapshot', ...unknown[]]
-            ? { snapshot: Snapshot }
-            : A extends readonly ['pane', 'list', ...unknown[]]
-              ? { panes: object[] }
-              : A extends readonly ['workspace', 'list', ...unknown[]]
-                ? { workspaces: { workspace_id: string; label: string }[] }
-                : A extends readonly ['workspace', 'create', ...unknown[]]
-                  ? Opened
-                  : A extends readonly ['tab', 'create', ...unknown[]]
-                    ? Omit<Opened, 'workspace'>
-                    : A extends readonly ['worktree', 'create', ...unknown[]]
-                      ? Partial<{ [K in keyof Opened]: Partial<Opened[K]> }>
-                      : A extends readonly ['worktree', 'list', ...unknown[]]
-                        ? { worktrees?: { path: string; open_workspace_id?: string }[] }
-                        : unknown;
 // What the control plane does on a machine m, each through the client of m with one of its methods (see machine.ts): call(m,method,params,
 // {timeoutMs}) sends the request and resolves to the client's answer (see Clients.call), and rejects with the code client_offline while
-// the client of m is offline. A leading ~/ of a path is the home there.
-// herdr(m,args,{timeoutMs}) runs the Herdr CLI in the session of m and resolves to the result it prints; one that fails rejects with Herdr's
-// error code where it has one. args are strings, or {path} for a path of m (Herdr itself does not expand ~ in --cwd).
+// the client of m is offline. A leading ~/ of a path is the home there. The runtime of m has its own (see machine-runtime.ts).
 // storeFile(m,root,dir,name,body) writes body as <root>/<dir>/<name> and resolves to the absolute path of the file. root is a directory that
 // Bridge owns, a .herdr-bridge directory: it gets a .gitignore of * unless it has one, and its directories other than dir that have not
 // changed for 7 days are removed along the way. Directories are created 0700 and the file 0600. The caller removes dir later with
@@ -159,18 +101,9 @@ export type Call = <K extends keyof ClientApi>(
   params: ClientApi[K]['params'],
   options?: Options,
 ) => Promise<ClientApi[K]['result']>;
-export type Herdr = <const A extends readonly HerdrArg[]>(
-  m: Machine,
-  args: A,
-  options?: Options,
-) => Promise<HerdrResult<A>>;
 export type Operations = ReturnType<typeof operations>;
 export function operations(call: Call) {
   return {
-    async herdr<const A extends readonly HerdrArg[]>(m: Machine, args: A, options?: Options): Promise<HerdrResult<A>> {
-      const ran = await call(m, 'herdr', { session: m.session, args }, options);
-      return herdrResult(ran) as HerdrResult<A>;
-    },
     storeFile: (m: Machine, root: string, dir: string, name: string, body: Uint8Array) =>
       call(m, 'storeFile', { root, dir, name, body: Buffer.from(body).toString('base64') }, { timeoutMs: 60000 }),
     removeDirectory: async (m: Machine, dir: string) => {

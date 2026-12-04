@@ -1,20 +1,8 @@
 import crypto from 'node:crypto';
 import type { CardActionEvent } from '@larksuite/channel';
-// Feishu cards (JSON 2.0) for the requests an agent waits on, and the answers read back from their clicks (see Topics.click).
-// Herdr's request shape is read only here: {id, kind:'permission'|'question', tool_name, description?, input_preview,
-// decisions?:['allow'|'allow_always'|'deny'], questions?:[{question, header?, options?:[{label, description?}], multi_select?}]}.
-// Herdr leaves out empty lists and false flags. Text from the agent is shown as plain text, never as markdown.
-export type Decision = 'allow' | 'allow_always' | 'deny';
-export type Question = {
-  question: string;
-  header?: string;
-  options?: { label: string; description?: string }[];
-  multi_select?: boolean;
-};
-export type HerdrRequest = { id: number; tool_name: string; description?: string; input_preview: string } & (
-  | { kind: 'permission'; decisions?: Decision[]; questions?: undefined }
-  | { kind: 'question'; questions: Question[]; decisions?: undefined }
-);
+import type { AgentRequest, Decision, Question, RequestAnswer } from './runtime.ts';
+// Feishu cards (JSON 2.0) for the requests an agent waits on (see AgentRequest in runtime.ts), and the answers read back from their clicks
+// (see Topics.click). Text from the agent is shown as plain text, never as markdown.
 // What a submitted form holds, by the names of its elements (see SDK's CardActionEvent).
 export type Form = NonNullable<CardActionEvent['action']['formValue']>;
 // The callback values of the buttons of Bridge's cards: of a request card here, of the picker (see adoption.ts), of a card that
@@ -40,23 +28,21 @@ export type Click = {
   operator: { openId: string };
   action: { value?: ButtonValue; formValue?: Form; option?: string };
 };
-// The answer a click gives a request (see answerOf).
-export type Answer =
-  { decision: Decision; answers?: undefined } | { answers: Record<string, string[]>; decision?: undefined };
 const decisions = {
   allow: { label: '允许', type: 'primary', done: '已允许', template: 'green' },
   allow_always: { label: '总是允许', type: 'default', done: '已总是允许', template: 'green' },
   deny: { label: '拒绝', type: 'danger', done: '已拒绝', template: 'red' },
 };
 const refused = '用户在飞书中拒绝了这次操作';
-export const title = (r: HerdrRequest) => (r.kind === 'question' ? 'Agent 提问' : '权限确认 · ' + r.tool_name);
-// What a card shows. Herdr counts request ids from 1 again after a restart, so an id alone can name another request.
-export const check = (r: HerdrRequest) =>
-  crypto
-    .createHash('sha256')
-    .update(JSON.stringify([r.kind, r.tool_name, r.description, r.input_preview, r.decisions, r.questions]))
-    .digest('hex')
-    .slice(0, 16);
+export const title = (r: AgentRequest) => (r.kind === 'question' ? 'Agent 提问' : '权限确认 · ' + r.toolName);
+// What a card shows. A runtime may count request ids from 1 again after a restart, as herdr does, so an id alone can name another request.
+// The fields go in the order and the places that they had before the runtime interface, so that the cards of permissions posted then keep
+// their check; those of questions, whose questions changed shape, are drawn again once they are clicked (see Topics.settle).
+export function check(r: AgentRequest) {
+  const choices = r.kind === 'question' ? [undefined, r.questions] : [r.decisions, undefined];
+  const shown = [r.kind, r.toolName, r.description, r.inputPreview, ...choices];
+  return crypto.createHash('sha256').update(JSON.stringify(shown)).digest('hex').slice(0, 16);
+}
 // Building blocks shared with the adoption cards and the cards without a header (see adoption.ts and message-cards.ts).
 export const plain = (content: string) => ({ tag: 'div', text: { tag: 'plain_text', content } });
 // s cut to n code points, the last one an ellipsis.
@@ -96,7 +82,7 @@ export const submitForm = (name: string, elements: object[], label: string, valu
     },
   ],
 });
-const describe = (r: HerdrRequest) => [...(r.description ? [plain(r.description)] : []), plain(r.input_preview)];
+const describe = (r: AgentRequest) => [...(r.description ? [plain(r.description)] : []), plain(r.inputPreview)];
 // What a submitted form holds for question i: the 其他 text, which takes precedence, and the indexes of the chosen options.
 function choice(form: Form | undefined, i: number) {
   const typed = form?.['other' + i],
@@ -109,13 +95,13 @@ function choice(form: Form | undefined, i: number) {
       .map(Number),
   };
 }
-// Whether a form answers all n questions. Checked when the click arrives, before the request is read from Herdr.
+// Whether a form answers all n questions. Checked when the click arrives, before the request is read from the runtime.
 export const answered = (n: unknown, form: Form | undefined) =>
   Array.from({ length: Number(n) || 0 }, (_, i) => choice(form, i)).every((c) => c.other || c.picked.length);
 // A question without options has only the 其他 input.
 function question(q: Question, i: number, form?: Form) {
   const c = choice(form, i),
-    list = q.options || [],
+    list = q.options,
     options = list.map((o, j) => option(o.label, String(j)));
   const text = [
     (q.header ? q.header + '：' : '') + q.question,
@@ -123,7 +109,7 @@ function question(q: Question, i: number, form?: Form) {
   ].join('\n');
   const menu = !list.length
     ? []
-    : q.multi_select
+    : q.multiSelect
       ? [
           {
             tag: 'multi_select_static',
@@ -149,7 +135,7 @@ function question(q: Question, i: number, form?: Form) {
 }
 // The card of a waiting request. Every drawing needs its own render number: the channel drops a click that repeats the card, person and
 // button value of an earlier one. form holds the choices of a submission to keep when a question card is drawn again.
-export function pending(r: HerdrRequest, render: number, form?: Form) {
+export function pending(r: AgentRequest, render: number, form?: Form) {
   const value = { request: r.id, check: check(r), render };
   if (r.kind === 'question')
     return card(title(r), 'blue', [
@@ -160,7 +146,7 @@ export function pending(r: HerdrRequest, render: number, form?: Form) {
         { ...value, questions: r.questions.length },
       ),
     ]);
-  const buttons = (r.decisions || [])
+  const buttons = r.decisions
     .filter((d) => decisions[d])
     .map((d) => ({
       tag: 'column',
@@ -179,37 +165,35 @@ export function pending(r: HerdrRequest, render: number, form?: Form) {
     ...(buttons.length ? [{ tag: 'column_set', horizontal_spacing: '8px', columns: buttons }] : []),
   ]);
 }
-// The answer a click gives request r: {decision} or {answers} with a list of strings per question text. Null for a decision the request
-// does not offer or a question left unanswered.
-export function answerOf(r: HerdrRequest, { value, formValue }: Click['action']): Answer | null {
+// The answer a click gives request r: a decision, with the message that tells the agent that the person refused in Feishu for deny; or
+// the answers, a list of strings per question text. Null for a decision the request does not offer or a question left unanswered.
+export function answerOf(r: AgentRequest, { value, formValue }: Click['action']): RequestAnswer | null {
   if (r.kind !== 'question') {
     const d = value?.decision;
-    return d && r.decisions?.includes(d) && decisions[d] ? { decision: d } : null;
+    if (!d || !r.decisions.includes(d) || !decisions[d]) return null;
+    return d === 'deny' ? { decision: d, message: refused } : { decision: d };
   }
   const answers: Record<string, string[]> = {};
   for (const [i, q] of r.questions.entries()) {
     const c = choice(formValue, i),
-      labels = c.other ? [c.other] : c.picked.map((j) => q.options?.[j]?.label).filter((x): x is string => Boolean(x));
+      labels = c.other ? [c.other] : c.picked.map((j) => q.options[j]?.label).filter((x): x is string => Boolean(x));
     if (!labels.length) return null;
-    answers[q.question] = q.multi_select ? labels : labels.slice(0, 1);
+    answers[q.question] = q.multiSelect ? labels : labels.slice(0, 1);
   }
   return { answers };
 }
-// Arguments of `herdr agent answer <pane> <request id>` for an answer.
-export const answerArgs = (a: Answer) =>
-  a.answers
-    ? ['--answers', JSON.stringify(a.answers)]
-    : ['--decision', a.decision, ...(a.decision === 'deny' ? ['--message', refused] : [])];
 // The card once someone answered from Feishu: the answer and who gave it, without buttons.
-export function settled(r: HerdrRequest, a: Answer, openId: string) {
+export function settled(r: AgentRequest, a: RequestAnswer, openId: string) {
+  if ('decision' in a) {
+    const d = decisions[a.decision];
+    return card(title(r), d.template, [...describe(r), by(d.done, openId)]);
+  }
   // Answers come only for a question (see answerOf).
-  if (a.answers)
-    return card(title(r), 'green', [
-      ...r.questions!.map((q) => plain(`${q.question}\n回答：${a.answers[q.question].join('、')}`)),
-      by('已回答', openId),
-    ]);
-  const d = decisions[a.decision];
-  return card(title(r), d.template, [...describe(r), by(d.done, openId)]);
+  const questions = r.kind === 'question' ? r.questions : [];
+  return card(title(r), 'green', [
+    ...questions.map((q) => plain(`${q.question}\n回答：${a.answers[q.question].join('、')}`)),
+    by('已回答', openId),
+  ]);
 }
 // Cards of records whose request is gone; only the title is kept in the record.
 export const expired = (heading: string) => card(heading, 'grey', [plain('已失效，Agent 不再等待这个请求')]);
