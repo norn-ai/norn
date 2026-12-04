@@ -3,7 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { forwardLimitMs, callNoticeOf } from '../../link.ts';
 import { invalid, name } from '../../machine-tools.ts';
-import type { ClientApi, ControlApi, Methods, Peer, CallNotice } from '../../link.ts';
+import type { ClientApi, Methods, CallNotice } from '../../link.ts';
+import type { NetworkCenter } from '../../runtime.ts';
 // The client's side of the agent network. A Herdr server reaches the agents of other machines through a relay that registers with it over
 // its JSON API (server.relay.register, see "Agents on other machines" in Herdr's socket API docs); the Bridge client of each machine is
 // that relay for its machine's Herdr. Relay keeps the registration and carries what Herdr hands it to the control plane (see network.ts),
@@ -105,7 +106,7 @@ const maxRetryMs = 30000;
 type Machine = { name: string; session: string };
 type Options = {
   env: NodeJS.ProcessEnv;
-  center: () => Peer<ControlApi> | null;
+  center: () => NetworkCenter | null;
   log: (line: string) => void;
   retryMs?: number;
 };
@@ -120,7 +121,7 @@ type Message = Record<string, unknown> & { id: number };
 // herdrSocket; center is the link to the control plane while the client is connected, else null.
 export class Relay {
   declare env: NodeJS.ProcessEnv;
-  declare center: () => Peer<ControlApi> | null;
+  declare center: () => NetworkCenter | null;
   declare log: (line: string) => void;
   declare retryMs: number;
   declare waitMs: number;

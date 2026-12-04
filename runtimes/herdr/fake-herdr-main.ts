@@ -12,9 +12,11 @@ fs.appendFileSync(path.join(dir, 'herdr-calls.jsonl'), JSON.stringify({ args, en
 const command = args[0] === '--session' ? args.slice(2) : args;
 const rules: FakeRule[] = JSON.parse(fs.readFileSync(rulesFile, 'utf8'));
 const rule = rules.find((r) => r.times !== 0 && r.args.every((arg, i) => command[i] === arg));
+// Replaced as a whole, so that a call at the same time never reads half of it.
 if (rule?.times) {
   rule.times -= 1;
-  fs.writeFileSync(rulesFile, JSON.stringify(rules));
+  fs.writeFileSync(rulesFile + '.tmp', JSON.stringify(rules));
+  fs.renameSync(rulesFile + '.tmp', rulesFile);
 }
 const unanswered = { stderr: `fake herdr: no answer for ${command.join(' ')}\n`, exit: 2 };
 setTimeout(() => respond(rule?.answer ?? unanswered), rule?.sleepMs ?? 0);
