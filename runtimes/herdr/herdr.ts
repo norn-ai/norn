@@ -1,7 +1,7 @@
 // The herdr runtime: norn's runtime interface (see runtime.ts) on top of the herdr program and its socket API, in one herdr session of the
-// machine. An agent's reference is the id of its pane. Each group of agents gets a workspace labelled with the group, and each agent a tab
-// labelled with its title, in whose root pane it starts. Claiming an agent turns on the remote answers of its pane, which herdr turns off
-// when the agent exits, is released or another agent takes the pane.
+// machine. An agent's reference is the id of its pane. Each agent starts in a hidden workspace of its own, labelled "<group> · <title>".
+// Claiming an agent turns on the remote answers of its pane, which herdr turns off when the agent exits, is released or another agent takes
+// the pane.
 import { invalid, local, string } from '../../machine-tools.ts';
 import { decisions, runtimeErrorCodes } from '../../runtime.ts';
 import type {
@@ -15,15 +15,7 @@ import type {
 } from '../../runtime.ts';
 import { herdrResult, runHerdr } from './program.ts';
 import { agentState, answerArguments, listedAgents, reply, request, toolCall } from './mapping.ts';
-import type {
-  HerdrAgent,
-  HerdrOpened,
-  HerdrReply,
-  HerdrRequest,
-  HerdrSnapshot,
-  HerdrToolCall,
-  HerdrWorkspaces,
-} from './mapping.ts';
+import type { HerdrAgent, HerdrReply, HerdrRequest, HerdrSnapshot, HerdrToolCall } from './mapping.ts';
 import { Relay, relayMethods } from './relay.ts';
 
 // The settings of the herdr runtime in the client's config: bin, the path of the herdr program (absolute, or under the home directory
@@ -55,9 +47,8 @@ export default function herdr(settings: unknown, context: RuntimeContext): Runti
 export type HerdrOptions = HerdrSettings & RuntimeContext & { busyWaitMs?: number };
 // herdr's result for args, or a rejection with herdr's own code.
 type HerdrCommand = <T>(args: string[], timeoutMs?: number) => Promise<T>;
-// How long herdr waits for a new agent to be ready, and how long a start may take in all unless the call says otherwise: opening its
-// place, waiting for a busy shell and herdr's wait. Any other call takes at most 12 s unless it says otherwise (see run in
-// machine-tools.ts).
+// How long herdr waits for a new agent to be ready, and how long a start may take in all unless the call says otherwise: waiting for a
+// busy shell and herdr's wait. Any other call takes at most 12 s unless it says otherwise (see run in machine-tools.ts).
 const readyTimeoutMs = 60000;
 const startTimeoutMs = 90000;
 const busyPollMs = 250;
@@ -75,42 +66,62 @@ export function herdrRuntime({ bin, session, env, log, busyWaitMs = 10000 }: Her
     });
     return herdrResult(ran) as T;
   }
-  const places = placeOpener(herdrCommand);
 
-  // The params are checked before anything opens. A pane whose agent did not start is closed again.
+  // The params are checked before herdr runs. A failure that kept a pane open closes it again.
   async function start(params: StartParams & { timeoutMs?: number }) {
     const left = countdown(params.timeoutMs ?? startTimeoutMs);
     const dir = local(params.cwd, 'cwd');
     const kind = string(params.kind, 'kind');
     const name = string(params.name, 'name');
+    const group = string(params.group, 'group');
+    const title = string(params.title, 'title');
     const command = strings(params.command, 'command');
-    const place = { group: string(params.group, 'group'), title: string(params.title, 'title'), dir };
-    const pane = await places.open(place, left);
-    const agentInPane = ['agent', 'start', name, '--kind', kind, '--pane', pane];
-    const args = [...agentInPane, '--timeout', String(readyTimeoutMs), '--', ...command];
-    try {
-      await startInPane(args, left);
-    } catch (e) {
-      await herdrCommand(['pane', 'close', pane]).catch((closing) =>
-        log(`没能关闭启动失败的 Agent 所在的 pane ${pane}：${closing.message}`),
-      );
-      throw e;
-    }
-    return pane;
+    const label = `${group} · ${title}`;
+    const args = [
+      'agent',
+      'start',
+      name,
+      '--kind',
+      kind,
+      '--cwd',
+      dir,
+      '--hidden',
+      '--label',
+      label,
+      '--timeout',
+      String(readyTimeoutMs),
+      '--',
+      ...command,
+    ];
+    return startHidden(args, left);
   }
 
-  // A new pane's shell may still be starting, and herdr refuses a pane whose shell is busy. An agent that herdr started but that waits for
-  // a confirmation such as a trust prompt reports agent_not_ready once herdr's wait runs out: it runs, and prompts say it is blocked.
-  async function startInPane(args: string[], left: () => number) {
+  // A new workspace's shell may still be starting, and herdr refuses a pane whose shell is busy. An agent that herdr started but that
+  // waits for a confirmation such as a trust prompt reports agent_not_ready once herdr's wait runs out, naming the pane it kept: it runs,
+  // and prompts say it is blocked. Any other failure that kept a pane closes it.
+  async function startHidden(args: string[], left: () => number): Promise<string> {
     for (let waited = 0; ; waited += busyPollMs) {
       try {
-        await herdrCommand(args, left());
-        return;
+        const started = await herdrCommand<{ agent?: { pane_id?: unknown } }>(args, left());
+        const pane = started?.agent?.pane_id;
+        if (typeof pane !== 'string' || !pane) {
+          throw coded('runtime_invalid_response', 'Herdr 未返回启动的 Agent 所在的 pane');
+        }
+        return pane;
       } catch (e) {
-        if (e.code === 'agent_not_ready') return;
-        if (e.code !== 'agent_pane_busy' || waited >= busyWaitMs) throw e;
+        const pane = typeof e.paneId === 'string' && e.paneId ? e.paneId : undefined;
+        if (e.code === 'agent_not_ready' && pane) return pane;
+        if (e.code === 'agent_pane_busy' && waited < busyWaitMs) {
+          await pause(busyPollMs);
+          continue;
+        }
+        if (pane) {
+          await herdrCommand(['pane', 'close', pane]).catch((closing) =>
+            log(`没能关闭启动失败的 Agent 所在的 pane ${pane}：${closing.message}`),
+          );
+        }
+        throw e;
       }
-      await pause(busyPollMs);
     }
   }
 
@@ -167,38 +178,6 @@ export function herdrRuntime({ bin, session, env, log, busyWaitMs = 10000 }: Her
       return { agent: pane };
     },
     network: herdrNetwork(session, env, log, herdrCommand),
-  };
-}
-
-// Opens the place of a new agent and resolves to its pane: a tab in the workspace whose label is the group, or a new workspace with that
-// label, whose first tab gets the title. herdr's --cwd needs a directory that exists, or it falls back to the home directory. One place
-// opens at a time, so that starts of one group at the same time create its workspace once. Each command gets the time that left() says
-// is left of the start.
-type Place = { group: string; title: string; dir: string };
-function placeOpener(herdrCommand: HerdrCommand) {
-  let opening: Promise<unknown> = Promise.resolve();
-
-  async function openPlace({ group, title, dir }: Place, left: () => number) {
-    const { workspaces } = await herdrCommand<HerdrWorkspaces>(['workspace', 'list'], left());
-    const workspace = workspaces.find((w) => w.label === group);
-    if (workspace) {
-      const inWorkspace = ['tab', 'create', '--workspace', workspace.workspace_id];
-      const args = [...inWorkspace, '--cwd', dir, '--label', title, '--no-focus'];
-      const tab = await herdrCommand<HerdrOpened>(args, left());
-      return tab.root_pane.pane_id;
-    }
-    const args = ['workspace', 'create', '--cwd', dir, '--label', group, '--no-focus'];
-    const created = await herdrCommand<HerdrOpened>(args, left());
-    await herdrCommand(['tab', 'rename', created.tab.tab_id, title], left());
-    return created.root_pane.pane_id;
-  }
-
-  return {
-    open(place: Place, left: () => number) {
-      const opened = opening.then(() => openPlace(place, left));
-      opening = opened.catch(() => {});
-      return opened;
-    },
   };
 }
 

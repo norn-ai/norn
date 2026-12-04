@@ -46,7 +46,13 @@ function herdrFailure(output: string) {
   const lastLine = output.trim().split('\n').at(-1) ?? '';
   try {
     const { error } = JSON.parse(lastLine);
-    if (error?.code) return coded(error.code, error.message);
+    if (error?.code) {
+      const err = coded(error.code, error.message);
+      if (typeof error.pane_id === 'string' && error.pane_id) {
+        return Object.assign(err, { paneId: error.pane_id });
+      }
+      return err;
+    }
   } catch {}
   return Error((output || '远程命令失败').slice(-1000));
 }

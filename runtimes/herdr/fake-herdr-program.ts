@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 // - hang: starts a child that sleeps for 30 s and waits for it, after writing the child's pid to <dir>/child and its own to <dir>/pid.
 export type FakeAnswer =
   | { result: unknown }
-  | { error: { code: string; message: string } }
+  | { error: { code: string; message: string; pane_id?: string; workspace_id?: string } }
   | { stdout?: string; stderr?: string; exit?: number }
   | { hang: true };
 // An answer for the commands whose arguments after --session <name> start with args. times, when given, is how many calls it answers

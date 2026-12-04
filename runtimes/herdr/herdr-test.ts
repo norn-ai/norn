@@ -322,22 +322,9 @@ test("interrupt sends Esc to the agent's pane, close closes the pane, and claim 
   ]);
 });
 
-// The answers of herdr for a start in workspace w1, whose label is the group 飞书 · team, which opens tab w1:t4 with root pane w1:p7.
-function startableIn(program: ReturnType<typeof fakeHerdrProgram>) {
-  program.answer(['workspace', 'list'], {
-    result: {
-      type: 'workspace_list',
-      workspaces: [
-        { workspace_id: 'w0', label: 'other' },
-        { workspace_id: 'w1', label: '飞书 · team' },
-      ],
-    },
-  });
-  program.answer(['tab', 'create'], {
-    result: { type: 'tab_created', tab: { tab_id: 'w1:t4' }, root_pane: { pane_id: 'w1:p7' } },
-  });
-}
-const started: FakeAnswer = { result: { type: 'agent_started' } };
+const started = (paneId = 'w5:p1'): FakeAnswer => ({
+  result: { type: 'agent_started', agent: { pane_id: paneId } },
+});
 const startParams = {
   kind: 'claude' as const,
   name: 'feishu-7',
@@ -346,14 +333,17 @@ const startParams = {
   title: 'Fix the build',
   command: ['--model', 'opus', '--permission-mode', 'auto'],
 };
-const agentStart = (pane: string) => [
+const agentStart = (cwd = '/srv/topics/7') => [
   'agent',
   'start',
   'feishu-7',
   '--kind',
   'claude',
-  '--pane',
-  pane,
+  '--cwd',
+  cwd,
+  '--hidden',
+  '--label',
+  '飞书 · team · Fix the build',
   '--timeout',
   '60000',
   '--',
@@ -363,129 +353,73 @@ const agentStart = (pane: string) => [
   'auto',
 ];
 
-test('start opens a tab with the title in the workspace whose label is the group, in the directory, starts the agent in its root pane after -- and resolves to the pane', async (t) => {
+test('start launches the agent in a hidden workspace labelled "<group> · <title>" in the directory (with ~/ expanded), passes the command after --, and resolves to its pane', async (t) => {
   const { runtime, program, commands } = fixture(t);
-  startableIn(program);
-  program.answer(['agent', 'start'], started);
-  assert.equal(await runtime.start(startParams), 'w1:p7');
-  assert.deepEqual(commands(), [
-    ['workspace', 'list'],
-    ['tab', 'create', '--workspace', 'w1', '--cwd', '/srv/topics/7', '--label', 'Fix the build', '--no-focus'],
-    agentStart('w1:p7'),
-  ]);
+  program.answer(['agent', 'start'], started('w5:p1'), { times: 1 });
+  program.answer(['agent', 'start'], started('w6:p1'));
+  assert.equal(await runtime.start(startParams), 'w5:p1');
+  assert.equal(await runtime.start({ ...startParams, cwd: '~/work/7' }), 'w6:p1');
+  assert.deepEqual(commands(), [agentStart('/srv/topics/7'), agentStart(os.homedir() + '/work/7')]);
 });
 
-test('start creates the workspace of a group that has none, gives its first tab the title, and starts the agent in the directory with ~/ expanded', async (t) => {
-  const { runtime, program, commands } = fixture(t);
-  program.answer(['workspace', 'list'], {
-    result: { type: 'workspace_list', workspaces: [{ workspace_id: 'w0', label: 'other' }] },
-  });
-  program.answer(['workspace', 'create'], {
-    result: {
-      type: 'workspace_created',
-      workspace: { workspace_id: 'w5' },
-      tab: { tab_id: 'w5:t1' },
-      root_pane: { pane_id: 'w5:p1' },
-    },
-  });
-  program.answer(['tab', 'rename'], { result: { type: 'tab_renamed' } });
-  program.answer(['agent', 'start'], started);
-  assert.equal(await runtime.start({ ...startParams, cwd: '~/work/7' }), 'w5:p1');
-  assert.deepEqual(commands(), [
-    ['workspace', 'list'],
-    ['workspace', 'create', '--cwd', os.homedir() + '/work/7', '--label', '飞书 · team', '--no-focus'],
-    ['tab', 'rename', 'w5:t1', 'Fix the build'],
-    agentStart('w5:p1'),
-  ]);
+test('start rejects with runtime_invalid_response when herdr succeeds without reporting the agent pane', async (t) => {
+  const { runtime, program } = fixture(t);
+  program.answer(['agent', 'start'], { result: { type: 'agent_started' } });
+  await assert.rejects(runtime.start(startParams), rejectsWith('runtime_invalid_response'));
 });
 
-test('starts of one group at the same time create its workspace once', async (t) => {
-  const { runtime, program, commands } = fixture(t);
-  program.answer(['workspace', 'list'], { result: { type: 'workspace_list', workspaces: [] } }, { times: 1 });
-  program.answer(['workspace', 'list'], {
-    result: { type: 'workspace_list', workspaces: [{ workspace_id: 'w5', label: '飞书 · team' }] },
-  });
-  program.answer(['workspace', 'create'], {
-    result: {
-      type: 'workspace_created',
-      workspace: { workspace_id: 'w5' },
-      tab: { tab_id: 'w5:t1' },
-      root_pane: { pane_id: 'w5:p1' },
-    },
-  });
-  program.answer(['tab', 'rename'], { result: { type: 'tab_renamed' } });
-  program.answer(['tab', 'create'], {
-    result: { type: 'tab_created', tab: { tab_id: 'w5:t2' }, root_pane: { pane_id: 'w5:p2' } },
-  });
-  program.answer(['agent', 'start'], started);
-  const panes = await Promise.all([runtime.start(startParams), runtime.start({ ...startParams, name: 'feishu-8' })]);
-  assert.deepEqual(panes.sort(), ['w5:p1', 'w5:p2']);
-  const opened = commands().filter((args) => args[0] !== 'agent');
-  assert.deepEqual(
-    opened.map((args) => args.slice(0, 2)),
-    [
-      ['workspace', 'list'],
-      ['workspace', 'create'],
-      ['tab', 'rename'],
-      ['workspace', 'list'],
-      ['tab', 'create'],
-    ],
-  );
-});
-
-test('start tries again while herdr finds the shell of the new pane busy, and gives up after busyWaitMs, closing the pane', async (t) => {
+test('start tries again while herdr finds the shell of the new workspace busy, and gives up after busyWaitMs', async (t) => {
   const busy: FakeAnswer = { error: { code: 'agent_pane_busy', message: 'pane w1:p7 is busy' } };
   const patient = fixture(t);
-  startableIn(patient.program);
   patient.program.answer(['agent', 'start'], busy, { times: 2 });
-  patient.program.answer(['agent', 'start'], started);
-  assert.equal(await patient.runtime.start(startParams), 'w1:p7');
-  assert.deepEqual(patient.commands().slice(2), [agentStart('w1:p7'), agentStart('w1:p7'), agentStart('w1:p7')]);
+  patient.program.answer(['agent', 'start'], started('w5:p1'));
+  assert.equal(await patient.runtime.start(startParams), 'w5:p1');
+  assert.deepEqual(patient.commands(), [agentStart(), agentStart(), agentStart()]);
 
   const hurried = fixture(t, { busyWaitMs: 300 });
-  startableIn(hurried.program);
   hurried.program.answer(['agent', 'start'], busy);
-  hurried.program.answer(['pane', 'close'], { result: { type: 'ok' } });
   await assert.rejects(hurried.runtime.start(startParams), rejectsWith('runtime_refused', /is busy/));
-  const after = hurried.commands().slice(2);
-  assert.ok(after.length >= 2, String(after.length));
-  assert.deepEqual(after.at(-1), ['pane', 'close', 'w1:p7']);
-  assert.ok(after.slice(0, -1).every((args) => args[1] === 'start'));
+  assert.ok(hurried.commands().length >= 2, String(hurried.commands().length));
+  assert.ok(hurried.commands().every((args) => args[0] === 'agent' && args[1] === 'start'));
 });
 
-test('start counts an agent that waits for a confirmation before it takes prompts as started; any other failure closes the pane it opened and rejects with the code of the failure', async (t) => {
+test('start counts an agent that waits for a confirmation before it takes prompts as started; any other failure that kept a pane closes it and rejects with the code of the failure', async (t) => {
   const waiting = fixture(t);
-  startableIn(waiting.program);
-  waiting.program.answer(['agent', 'start'], { error: { code: 'agent_not_ready', message: 'not ready in 60s' } });
-  assert.equal(await waiting.runtime.start(startParams), 'w1:p7');
-  assert.deepEqual(waiting.commands().at(-1), agentStart('w1:p7'));
+  waiting.program.answer(['agent', 'start'], {
+    error: { code: 'agent_not_ready', message: 'not ready in 60s', pane_id: 'w5:p1', workspace_id: 'w5' },
+  });
+  assert.equal(await waiting.runtime.start(startParams), 'w5:p1');
+  assert.deepEqual(waiting.commands(), [agentStart()]);
 
   const failing = fixture(t);
-  startableIn(failing.program);
-  failing.program.answer(['agent', 'start'], { error: { code: 'agent_start_failed', message: 'claude exited' } });
+  failing.program.answer(['agent', 'start'], {
+    error: { code: 'agent_start_failed', message: 'claude exited', pane_id: 'w5:p2', workspace_id: 'w5' },
+  });
   failing.program.answer(['pane', 'close'], { error: { code: 'pane_not_found', message: 'pane not found' } });
   await assert.rejects(failing.runtime.start(startParams), rejectsWith('runtime_refused', /claude exited/));
-  assert.deepEqual(failing.commands().at(-1), ['pane', 'close', 'w1:p7']);
-  assert.match(failing.logs.join('\n'), /w1:p7.*pane not found/);
+  assert.deepEqual(failing.commands(), [agentStart(), ['pane', 'close', 'w5:p2']]);
+  assert.match(failing.logs.join('\n'), /w5:p2.*pane not found/);
+
+  const refused = fixture(t);
+  refused.program.answer(['agent', 'start'], {
+    error: { code: 'agent_name_taken', message: 'name taken' },
+  });
+  await assert.rejects(refused.runtime.start(startParams), rejectsWith('runtime_refused', /name taken/));
+  assert.deepEqual(refused.commands(), [agentStart()]);
 });
 
-test("start's timeoutMs covers the whole start, the opening of its place included, and a start past it closes the pane", async (t) => {
-  const { runtime, program, commands } = fixture(t);
+test("start's timeoutMs covers the whole start, retries included", async (t) => {
+  const { runtime, program } = fixture(t);
   program.answer(
-    ['workspace', 'list'],
-    { result: { workspaces: [{ workspace_id: 'w1', label: '飞书 · team' }] } },
-    {
-      sleepMs: 1000,
-    },
+    ['agent', 'start'],
+    { error: { code: 'agent_pane_busy', message: 'pane is busy' } },
+    { times: 1, sleepMs: 700 },
   );
-  program.answer(['tab', 'create'], { result: { tab: { tab_id: 'w1:t4' }, root_pane: { pane_id: 'w1:p7' } } });
-  program.answer(['agent', 'start'], started, { sleepMs: 3000 });
-  program.answer(['pane', 'close'], { result: { type: 'ok' } });
+  program.answer(['agent', 'start'], started('w5:p1'), { sleepMs: 3000 });
   const began = Date.now();
-  await assert.rejects(runtime.start({ ...startParams, timeoutMs: 1500 }), rejectsWith('timed_out'));
+  await assert.rejects(runtime.start({ ...startParams, timeoutMs: 1400 }), rejectsWith('timed_out'));
   const took = Date.now() - began;
-  assert.ok(took >= 1400 && took < 2200, String(took));
-  assert.deepEqual(commands().at(-1), ['pane', 'close', 'w1:p7']);
+  assert.ok(took >= 1300 && took < 2200, String(took));
 });
 
 test('a herdr that does not run, a program that is missing, output that is not JSON, a failure without herdr’s error line, a code that norn does not know and a command past its timeout reject with norn’s codes', async (t) => {

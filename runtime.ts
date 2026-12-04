@@ -107,9 +107,8 @@ export type AgentRequest = { id: number; toolName: string; description?: string;
 export type RequestAnswer = { decision: Decision; message?: string } | { answers: Record<string, string[]> };
 
 // What starts an agent: kind and name, the directory cwd (absolute, or under the home directory with ~/), and command, the command line
-// of the agent CLI (see prepareLaunch in link.ts). group and title are what people see of it in the runtime: group, the label under which
-// the runtime keeps the agents of one binding together, and title, the label of this agent. herdr keeps a workspace for each group and
-// opens a tab for each agent.
+// of the agent CLI (see prepareLaunch in link.ts). group and title are what people see of it in the runtime: group, the label of its
+// binding, and title, the label of this agent. herdr gives each agent a hidden workspace of its own labelled "<group> · <title>".
 export type StartParams = {
   kind: Kind;
   name: string;
