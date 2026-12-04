@@ -155,7 +155,7 @@ test('removing a workspace deletes the directory of the topic and the branch of 
   assert.deepEqual(await remove(p, 't6', 'topic/empty'), { branchKept: false });
   assert.deepEqual(await remove(p, 't7', 'topic/never'), { branchKept: false });
 });
-test('a shared project works in a directory of its own with its repositories cloned into it, the checkout itself when it has one repository; what is not in Git stays, the checkouts are fetched and never changed, and removing a topic leaves the directory', async () => {
+test('a shared project works in a directory of its own with its repositories cloned into it, the checkout itself when it has one repository; what is not in Git stays, and removing a topic leaves the directory', async () => {
   origin('shop');
   origin('cart');
   const one = project('s1', ['shop'], 'shared'),
@@ -163,11 +163,14 @@ test('a shared project works in a directory of its own with its repositories clo
   assert.equal(dir, path.join(data, 'projects/s1/shop'));
   assert.equal(branchOf(dir), 'main');
   assert.equal(fs.existsSync(path.join(dir, '.git')), true);
-  // Untracked files stay, a commit on origin is fetched but not merged, and another topic of the project gets the same directory.
+  // Untracked files stay and block fast-forward (reported in warnings), while origin is still fetched, and another topic gets the same directory.
   fs.writeFileSync(path.join(dir, 'data.csv'), 'x');
   const before = head(dir),
     landed = advance('shop', 'later.txt');
-  assert.deepEqual(await prepare(one, 't9'), { dir });
+  const second = await prepare(one, 't9');
+  assert.equal(second.dir, dir);
+  assert.equal(second.warnings?.length, 1);
+  assert.match(second.warnings![0], /shop.*未快进/);
   assert.equal(head(dir), before);
   assert.equal(git(dir, 'rev-parse', 'origin/main'), landed);
   assert.equal(fs.readFileSync(path.join(dir, 'data.csv'), 'utf8'), 'x');
@@ -187,6 +190,78 @@ test('a shared project works in a directory of its own with its repositories clo
   fs.writeFileSync(path.join(data, 'projects/s3/shop/mine.txt'), '');
   await assert.rejects(prepare(project('s3', ['shop'], 'shared'), 't12'), /不是 Git 仓库/);
   assert.equal(fs.existsSync(path.join(data, 'projects/s3/shop/mine.txt')), true);
+});
+test('a shared project fast-forwards clean checkouts tracking the remote default branch, and leaves dirty, other-branch, detached-HEAD, and diverged checkouts untouched with warnings', async () => {
+  origin('ff-clean');
+  origin('ff-dirty');
+  origin('ff-branch');
+  origin('ff-detached');
+  origin('ff-diverged');
+
+  // 1. Clean checkout on default branch fast-forwards with no warnings.
+  const cleanProj = project('ff1', ['ff-clean'], 'shared');
+  const { dir: cleanDir } = await prepare(cleanProj, 't-ff1');
+  const cleanLanded = advance('ff-clean', 'fresh.txt');
+  assert.deepEqual(await prepare(cleanProj, 't-ff1b'), { dir: cleanDir });
+  assert.equal(head(cleanDir), cleanLanded);
+  assert.equal(fs.readFileSync(path.join(cleanDir, 'fresh.txt'), 'utf8'), 'fresh.txt');
+
+  // 2. Local tracked modification: left untouched and reported.
+  const dirtyProj = project('ff2', ['ff-dirty'], 'shared');
+  const { dir: dirtyDir } = await prepare(dirtyProj, 't-ff2');
+  const dirtyBefore = head(dirtyDir);
+  fs.writeFileSync(path.join(dirtyDir, 'README.md'), 'local edit\n');
+  const dirtyLanded = advance('ff-dirty', 'remote.txt');
+  const dirtyRes = await prepare(dirtyProj, 't-ff2b');
+  assert.equal(dirtyRes.dir, dirtyDir);
+  assert.equal(head(dirtyDir), dirtyBefore);
+  assert.equal(git(dirtyDir, 'rev-parse', 'origin/main'), dirtyLanded);
+  assert.equal(fs.readFileSync(path.join(dirtyDir, 'README.md'), 'utf8'), 'local edit\n');
+  assert.equal(dirtyRes.warnings?.length, 1);
+  assert.match(dirtyRes.warnings![0], /ff-dirty.*未提交/);
+
+  // 3. Another branch: left untouched and reported.
+  const branchProj = project('ff3', ['ff-branch'], 'shared');
+  const { dir: branchDir } = await prepare(branchProj, 't-ff3');
+  git(branchDir, 'checkout', '-q', '-b', 'feature/local');
+  const branchBefore = head(branchDir);
+  const branchLanded = advance('ff-branch', 'remote.txt');
+  const branchRes = await prepare(branchProj, 't-ff3b');
+  assert.equal(branchRes.dir, branchDir);
+  assert.equal(branchOf(branchDir), 'feature/local');
+  assert.equal(head(branchDir), branchBefore);
+  assert.equal(git(branchDir, 'rev-parse', 'origin/main'), branchLanded);
+  assert.equal(branchRes.warnings?.length, 1);
+  assert.match(branchRes.warnings![0], /ff-branch.*feature\/local/);
+
+  // 4. Detached HEAD: left untouched and reported.
+  const detachedProj = project('ff4', ['ff-detached'], 'shared');
+  const { dir: detachedDir } = await prepare(detachedProj, 't-ff4');
+  const detachedBefore = head(detachedDir);
+  git(detachedDir, 'checkout', '-q', '--detach', 'HEAD');
+  const detachedLanded = advance('ff-detached', 'remote.txt');
+  const detachedRes = await prepare(detachedProj, 't-ff4b');
+  assert.equal(detachedRes.dir, detachedDir);
+  assert.equal(branchOf(detachedDir), 'HEAD');
+  assert.equal(head(detachedDir), detachedBefore);
+  assert.equal(git(detachedDir, 'rev-parse', 'origin/main'), detachedLanded);
+  assert.equal(detachedRes.warnings?.length, 1);
+  assert.match(detachedRes.warnings![0], /ff-detached.*分离头指针/);
+
+  // 5. Diverged local commit on main (fast-forward not possible): left untouched and reported.
+  const divergedProj = project('ff5', ['ff-diverged'], 'shared');
+  const { dir: divergedDir } = await prepare(divergedProj, 't-ff5');
+  fs.writeFileSync(path.join(divergedDir, 'local.txt'), 'local');
+  git(divergedDir, 'add', '.');
+  git(divergedDir, 'commit', '-q', '-m', 'local commit');
+  const divergedBefore = head(divergedDir);
+  const divergedLanded = advance('ff-diverged', 'remote.txt');
+  const divergedRes = await prepare(divergedProj, 't-ff5b');
+  assert.equal(divergedRes.dir, divergedDir);
+  assert.equal(head(divergedDir), divergedBefore);
+  assert.equal(git(divergedDir, 'rev-parse', 'origin/main'), divergedLanded);
+  assert.equal(divergedRes.warnings?.length, 1);
+  assert.match(divergedRes.warnings![0], /ff-diverged.*无法快进/);
 });
 test('what goes wrong in preparing a workspace is told in words of the console, which shows it: without a path of the machine or the word worktree, apart from what Git itself says', async () => {
   origin('occupied-repo');

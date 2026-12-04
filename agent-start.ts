@@ -139,6 +139,9 @@ export async function startAgentSession(
       { timeoutMs: workspaceTimeoutMs },
     );
     dir = ws.dir;
+    for (const warning of ws.warnings ?? []) {
+      store.log('Agent 会话', `${binding.name}：${warning}`);
+    }
     onWorkspace?.(dir);
   }
 
