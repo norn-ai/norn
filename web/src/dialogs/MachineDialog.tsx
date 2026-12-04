@@ -2,9 +2,10 @@ import type { Machine } from '../../../state.ts';
 import { request } from '../api.ts';
 import { FormDialog, useFields } from './FormDialog.tsx';
 
-// Add or edit (machine given) a machine: its name and the Herdr session its client works in. Saving always enables it.
-// onSaved gets the saved machine ({ id, name, session }), so adding can go on to the token of its client.
-export type SavedMachine = Pick<Machine, 'id' | 'name' | 'session'>;
+// Add or edit (machine given) a machine: its name, by which agents address its agents. Where its agents run is a setting of the runtime
+// in the config of its client. Saving always enables it.
+// onSaved gets the saved machine ({ id, name }), so adding can go on to the token of its client.
+export type SavedMachine = Pick<Machine, 'id' | 'name'>;
 export function MachineDialog({
   machine,
   onClose,
@@ -14,7 +15,7 @@ export function MachineDialog({
   onClose: () => void;
   onSaved: (machine: SavedMachine) => void;
 }) {
-  const { values, field } = useFields({ name: machine?.name || '', session: machine?.session || 'default' });
+  const { values, field } = useFields({ name: machine?.name || '' });
 
   async function save() {
     const { id } = await request<Pick<Machine, 'id'>>('/machines/save', { id: machine?.id, ...values, enabled: true });
@@ -31,10 +32,6 @@ export function MachineDialog({
       <label>
         机器名称
         <input required placeholder="例如：machine-b" {...field('name')} />
-      </label>
-      <label>
-        Herdr Session
-        <input required {...field('session')} />
       </label>
     </FormDialog>
   );

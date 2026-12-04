@@ -41,7 +41,7 @@ import { Tasks } from './task-core.ts';
 import { Messages } from './messages.ts';
 import { Outbox } from './outbox.ts';
 import { attachmentsOf, promptOf, fileName, titleOf, limits } from './attachments.ts';
-import { migrateBindings, convertAdopted } from './migration.ts';
+import { migrateBindings, convertAdopted, migrateAgentReferences } from './migration.ts';
 import { Judgments } from './draft-judgments.ts';
 import type { BindingFields } from './platform.ts';
 import { normalizeAgentConfig, configName, saveAgentConfig, removeAgentConfig } from './agent-configs.ts';
@@ -79,19 +79,23 @@ import { link, protocol, closeCodes } from './link.ts';
 import type { Api, ControlApi, Peer } from './link.ts';
 import { Clients } from './clients.ts';
 import { configText, serve, consoleUrl, readConfig } from './client.ts';
-import { herdrSocket } from './relay.ts';
-import { fakeHerdrApi } from './fake-herdr-api.ts';
+import { fakeRuntimeConfig, fakeRuntimes } from './fake-runtime.ts';
+import { machineRuntime } from './machine-runtime.ts';
+import type { FakeHook, FakeHost, FakeRuntimes } from './fake-runtime.ts';
+import type { RuntimeMethods } from './runtime-client.ts';
+import type { AgentRequest, AgentState, AgentStatus, ListedAgent, ToolCall } from './runtime.ts';
+import { herdrSocket } from './runtimes/herdr/relay.ts';
+import { fakeHerdrApi } from './runtimes/herdr/fake-herdr-api.ts';
+import { fakeHerdrProgram } from './runtimes/herdr/fake-herdr-program.ts';
 import type { App, Binding, Machine, Topic, Kind, State, Schedule, Skill, Log, AgentConfig, Project } from './state.ts';
 import type { ConsoleMachine, ConsoleTopic } from './console-state.ts';
 import type { ClientStatus } from './clients.ts';
-import type { Agent, Herdr, Snapshot, Operations, Call } from './core.ts';
+import type { Operations, Call } from './core.ts';
 import type { Message } from './topics.ts';
 import type { ScheduleOps } from './agent-schedules.ts';
-import type { Ran, HerdrArg, ClientApi } from './link.ts';
-import type { Reply } from './message-cards.ts';
-import type { HerdrRequest, Click } from './request-cards.ts';
+import type { Ran, ClientApi } from './link.ts';
+import type { Click } from './request-cards.ts';
 import type { RequestCard } from './state.ts';
-import type { ToolCall } from './cot.ts';
 import type {
   NormalizedMessage,
   ResourceDescriptor,
@@ -401,7 +405,7 @@ test('what the logs and the errors of topics show hides the password of a reposi
     fs.rmSync(dir, { recursive: true });
   }
 });
-test('a machine has a name, a Herdr session, default when none is given, and whether Bridge uses it; whatever else a request sends is dropped', () => {
+test('a machine has a name and whether Bridge uses it; whatever else a request sends, the Herdr session of before the runtimes included, is dropped', () => {
   const m = normalizeMachine({
     name: ' machine-b ',
     session: 'work',
@@ -412,17 +416,10 @@ test('a machine has a name, a Herdr session, default when none is given, and whe
     binary: '~/.local/bin/herdr',
     tokenHash: 'x',
   });
-  assert.deepEqual(Object.keys(m).sort(), ['enabled', 'id', 'name', 'session']);
-  assert.deepEqual([m.name, m.session, m.enabled], ['machine-b', 'work', true]);
+  assert.deepEqual(Object.keys(m).sort(), ['enabled', 'id', 'name']);
+  assert.deepEqual([m.name, m.enabled], ['machine-b', true]);
   assert.match(m.id, /^[0-9a-f-]{36}$/);
-  assert.deepEqual(normalizeMachine({ id: 'm', name: 'x' }), {
-    id: 'm',
-    name: 'x',
-    session: 'default',
-    enabled: false,
-  });
-  for (const session of ['../default', '-x', 'a b'])
-    assert.throws(() => normalizeMachine({ name: 'x', session }), /Herdr session 名称无效/, session);
+  assert.deepEqual(normalizeMachine({ id: 'm', name: 'x' }), { id: 'm', name: 'x', enabled: false });
   assert.throws(() => normalizeMachine({ name: ' ' }), /字段为空或过长/);
 });
 test('a machine name is one that Herdr takes for the machine of its relay: 1 to 64 ASCII letters, digits, -, _ or .', () => {
@@ -431,51 +428,43 @@ test('a machine name is one that Herdr takes for the machine of its relay: 1 to 
   for (const name of ['my laptop', '本机', 'machine-a@home', 'a/b', 'A'.repeat(65)])
     assert.throws(() => normalizeMachine({ name }), /机器名称只能由 1 到 64 个英文字母、数字、-、_ 或 \. 组成/, name);
 });
-test('saving a machine adds it or changes a disconnected one, refuses a name that another machine has, and tells whether the name or the Herdr session changed', () => {
+test('saving a machine adds it or changes a disconnected one, refuses a name that another machine has, and tells whether the name changed', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-machines-'));
   try {
     const store = new Store(dir);
-    const added = saveMachine(store, { name: 'machine-a', session: 'default', enabled: true });
+    const added = saveMachine(store, { name: 'machine-a', enabled: true });
     assert.deepEqual(added.changed, false);
     assert.deepEqual(
-      store.data.machines.map((m) => [m.name, m.session, m.enabled]),
-      [['machine-a', 'default', true]],
+      store.data.machines.map((m) => [m.name, m.enabled]),
+      [['machine-a', true]],
     );
-    const machineB = saveMachine(store, { name: 'machine-b', session: 'work', enabled: true }).machine;
-    assert.throws(
-      () => saveMachine(store, { name: 'machine-a', session: 'default', enabled: true }),
-      /已经有一台叫 machine-a 的机器/,
-    );
+    const machineB = saveMachine(store, { name: 'machine-b', enabled: true }).machine;
+    assert.throws(() => saveMachine(store, { name: 'machine-a', enabled: true }), /已经有一台叫 machine-a 的机器/);
     assert.throws(() => saveMachine(store, { id: machineB.id, name: 'cpu3', enabled: true }), /请先断开机器再编辑/);
     machineB.enabled = false;
     assert.throws(
-      () => saveMachine(store, { id: machineB.id, name: 'machine-a', session: 'work', enabled: true }),
+      () => saveMachine(store, { id: machineB.id, name: 'machine-a', enabled: true }),
       /已经有一台叫 machine-a 的机器/,
     );
-    assert.equal(
-      saveMachine(store, { id: machineB.id, name: 'machine-b', session: 'work', enabled: true }).changed,
-      false,
-    );
+    assert.equal(saveMachine(store, { id: machineB.id, name: 'machine-b', enabled: true }).changed, false);
     machineB.enabled = false;
-    const renamed = saveMachine(store, { id: machineB.id, name: 'cpu3', session: 'work', enabled: true });
+    const renamed = saveMachine(store, { id: machineB.id, name: 'cpu3', enabled: true });
     assert.equal(renamed.changed, true);
     assert.equal(renamed.machine, machineB);
-    machineB.enabled = false;
-    assert.equal(saveMachine(store, { id: machineB.id, name: 'cpu3', session: 'other', enabled: true }).changed, true);
     assert.throws(() => saveMachine(store, { id: 'gone', name: 'cpu4', enabled: false }), /机器连接不存在/);
     const saved: State = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'));
     assert.deepEqual(
-      saved.machines.map((m) => [m.name, m.session, m.enabled]),
+      saved.machines.map((m) => [m.name, m.enabled]),
       [
-        ['machine-a', 'default', true],
-        ['cpu3', 'other', true],
+        ['machine-a', true],
+        ['cpu3', true],
       ],
     );
   } finally {
     fs.rmSync(dir, { recursive: true });
   }
 });
-test('machines of a state file from before the clients lose their type, address, port and Herdr path in one save with one log line, which names a Herdr path that the client of its machine has to be told; ids, names, sessions, tokens and what refers to them stay', () => {
+test('machines of a state file from before the clients lose their type, address, port and Herdr path in one save with one log line, which names a Herdr path that the client of its machine has to be told; ids, names, tokens and what refers to them stay, and so does the Herdr session until the runtime migration takes it', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-migrate-'));
   try {
     const old = new Store(dir);
@@ -501,7 +490,7 @@ test('machines of a state file from before the clients lose their type, address,
         binary: '/opt/herdr/bin/herdr',
         enabled: false,
       },
-      { id: 'm3', name: 'machine-c', session: 'default', enabled: true },
+      { id: 'm3', name: 'machine-c', enabled: true },
     ] as Machine[];
     old.data.bindings = [{ id: 'b' }] as Binding[];
     old.data.topics = [{ id: 't', machineId: 'm1' }] as Topic[];
@@ -519,7 +508,7 @@ test('machines of a state file from before the clients lose their type, address,
     assert.deepEqual(saved.machines, [
       { id: 'm1', name: 'machine-a', session: 'default', enabled: true, tokenHash: 'aa' },
       { id: 'm2', name: 'machine-b', session: 'work', enabled: false },
-      { id: 'm3', name: 'machine-c', session: 'default', enabled: true },
+      { id: 'm3', name: 'machine-c', enabled: true },
     ]);
     assert.deepEqual([saved.bindings, saved.topics], [[{ id: 'b' }], [{ id: 't', machineId: 'm1' }]]);
     assert.deepEqual(
@@ -528,7 +517,7 @@ test('machines of a state file from before the clients lose their type, address,
         [
           '机器连接',
           'info',
-          '机器改为经客户端连接，去掉了 machine-a、machine-b 的连接方式、地址、端口和 Herdr 路径；machine-b 的 Herdr 在 /opt/herdr/bin/herdr，请写进对应机器客户端配置的 herdr',
+          '机器改为经客户端连接，去掉了 machine-a、machine-b 的连接方式、地址、端口和 Herdr 路径；machine-b 的 Herdr 在 /opt/herdr/bin/herdr，请写进对应机器客户端配置的 runtime.settings.bin',
         ],
       ],
     );
@@ -623,8 +612,8 @@ function oldStore() {
     path.join(dir, 'state.json'),
     JSON.stringify({
       machines: [
-        { id: 'm1', name: 'machine-a', session: 'default', enabled: true },
-        { id: 'm2', name: 'machine-b', session: 'default', enabled: true },
+        { id: 'm1', name: 'machine-a', enabled: true },
+        { id: 'm2', name: 'machine-b', enabled: true },
       ],
       apps: [],
       bindings: oldBindings(),
@@ -719,9 +708,8 @@ test('every old binding becomes a binding of the same id with a default agent co
         requireMention: false,
         enabled: true,
         defaultAgentConfigId: config('machine-a · Claude · default').id,
-        workspaces: { m1: 'wD' },
       },
-      group('b2', 'test', 'machine-a · Claude · auto', { workspaces: { m1: 'wA' } }),
+      group('b2', 'test', 'machine-a · Claude · auto'),
       group('b3', 'codex-test', 'machine-a · Codex'),
       group('b4', 'herdr', 'machine-b · Codex'),
       group('b5', 'webapp', 'machine-b · Claude'),
@@ -836,6 +824,147 @@ test('a project of a migrated binding is named after its directory, never after 
       ),
       ['app', 'app 2', 'app 4', 'machine-a', 'a-b_c.d'],
     );
+  } finally {
+    f.close();
+  }
+});
+// A state file as the control plane wrote it before the runtime interface: topics named their agent by herdr's pane and kept its workspace
+// and tab, and a binding kept the herdr workspace of its topics on each machine.
+function stateBeforeRuntime() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-migrate-runtime-'));
+  const topic = {
+    bindingId: 'b',
+    appId: 'a',
+    chatId: 'oc_1',
+    machineId: 'm',
+    agentName: 'feishu-1',
+    title: 't',
+    error: '',
+    messageIds: ['om_1'],
+    replySeq: 0,
+    reactions: [],
+    cards: [],
+    createdAt: 1,
+  };
+  const ready = {
+    ...topic,
+    id: 'ready',
+    rootId: 'om_1',
+    workspaceId: 'w1',
+    tabId: 'w1:t1',
+    paneId: 'w1:p1',
+    state: 'ready',
+    replySeq: 12,
+    blockedSeq: 30,
+    reactions: [{ messageId: 'om_2', reactionId: 'r_2', stateSeq: 31 }],
+    cards: [{ requestId: 4, messageId: 'om_card', title: '权限确认 · Bash' }],
+    cot: { cotId: 'c1', messageId: 'om_cot', origin: 'om_2', stateSeq: 31, toolSeq: 77, waiting: true },
+    endRequest: { outcome: 'achieved', reason: 'done', stateSeq: 32 },
+    session: { agent: 'claude', id: 's-1' },
+    routed: true,
+    cwd: '/ws/p',
+  };
+  const adopted = {
+    ...topic,
+    id: 'adopted',
+    rootId: 'om_3',
+    workspaceId: 'w2',
+    tabId: 'w2:t5',
+    paneId: 'w2:p9',
+    agentName: 'reviewer',
+    state: 'ready',
+    replySeq: 5,
+    adopted: { picker: 'om_picker', kind: 'codex', session: 's-2' },
+  };
+  const closed = {
+    ...topic,
+    id: 'closed',
+    rootId: 'om_4',
+    workspaceId: 'w1',
+    tabId: 'w1:t2',
+    paneId: 'w1:p2',
+    state: 'closed',
+    replySeq: 3,
+    endedAt: 9,
+  };
+  const choosing = {
+    ...topic,
+    id: 'choosing',
+    rootId: 'om_5',
+    machineId: '',
+    workspaceId: '',
+    tabId: '',
+    paneId: '',
+    state: 'choosing',
+    adopted: { picker: 'om_p2' },
+  };
+  const failed = {
+    ...topic,
+    id: 'failed',
+    rootId: 'om_6',
+    workspaceId: '',
+    tabId: '',
+    paneId: '',
+    state: 'failed',
+    error: 'x',
+  };
+  const binding = {
+    id: 'b',
+    name: '群',
+    appId: 'a',
+    chatId: 'oc_1',
+    chatType: 'group',
+    requireMention: false,
+    enabled: true,
+    defaultAgentConfigId: 'c',
+  };
+  const machine = { id: 'm', name: 'machine-b', enabled: true };
+  const state = {
+    machines: [
+      { ...machine, session: 'default' },
+      { id: 'm2', name: 'machine-a', session: 'work', enabled: false },
+    ],
+    bindings: [
+      { ...binding, workspaces: { m: 'w1' } },
+      { ...binding, id: 'b2', chatId: 'oc_2' },
+    ],
+    topics: [ready, adopted, closed, choosing, failed],
+  };
+  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(state));
+  return { dir, state, binding, machine, close: () => fs.rmSync(dir, { recursive: true }) };
+}
+test("a state file of before the runtime interface loads with every topic naming its agent by the reference that was its pane, without herdr's workspace and tab and with its cursors as they were; bindings lose their herdr workspaces and machines their Herdr session, which the log names where it was not the default; the file as it was is kept beside it once", () => {
+  const f = stateBeforeRuntime();
+  try {
+    const store = new Store(f.dir);
+    migrateAgentReferences(store);
+    const { workspaceId, tabId, paneId, ...ready } = f.state.topics[0];
+    const expected = f.state.topics.map(({ workspaceId, tabId, paneId, ...rest }) => ({ ...rest, agent: paneId }));
+    assert.deepEqual(store.data.topics, expected);
+    assert.deepEqual(store.data.topics[0], { ...ready, agent: 'w1:p1' });
+    assert.deepEqual(
+      store.data.topics.map((t) => t.agent),
+      ['w1:p1', 'w2:p9', 'w1:p2', '', ''],
+    );
+    assert.deepEqual(store.data.bindings, [f.binding, { ...f.binding, id: 'b2', chatId: 'oc_2' }]);
+    assert.deepEqual(store.data.machines, [f.machine, { id: 'm2', name: 'machine-a', enabled: false }]);
+    assert.deepEqual(new Store(f.dir).data.topics, expected);
+    const kept = JSON.parse(fs.readFileSync(path.join(f.dir, 'state.json.before-runtime'), 'utf8'));
+    assert.deepEqual([kept.topics, kept.bindings, kept.machines], [f.state.topics, f.state.bindings, f.state.machines]);
+    assert.deepEqual(
+      store.data.logs.map((l) => [l.kind, l.message]),
+      [
+        [
+          '数据迁移',
+          '5 个话题改为用运行时给的引用指明 Agent，1 个会话绑定不再记录各机器上的工作区，' +
+            '2 台机器的 Herdr session 改为写在机器客户端配置的 runtime.settings.session（machine-a 的是 work）',
+        ],
+      ],
+    );
+    // Loaded again, nothing changes and nothing is logged.
+    const again = new Store(f.dir);
+    migrateAgentReferences(again);
+    assert.deepEqual([again.data.topics, again.data.logs.length], [expected, 1]);
   } finally {
     f.close();
   }
@@ -1032,8 +1161,8 @@ function managedStore() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-manage-')),
     store = new Store(dir);
   store.data.machines = [
-    { id: 'm1', name: 'machine-a', session: 'default', enabled: true },
-    { id: 'm2', name: 'machine-b', session: 'default', enabled: true },
+    { id: 'm1', name: 'machine-a', enabled: true },
+    { id: 'm2', name: 'machine-b', enabled: true },
   ];
   store.data.skills = [{ name: 'helper', description: '', preload: false, digest: 'd' }];
   store.save();
@@ -2250,7 +2379,7 @@ test('a start failure with a local path and an English Herdr error keeps them ou
   const f = topicFixture(),
     raw = 'no herdr server is running at /home/someone/.config/herdr/herdr.sock; run `herdr server`';
   try {
-    f.h.on['workspace list'] = () => {
+    f.rt.on.start = () => {
       throw Error(raw);
     };
     await f.send({ messageId: 'om_1', content: 'one' });
@@ -2898,9 +3027,9 @@ function syncFixture() {
   // The machines are in the state once join says so, since a change of the platform pushes to those that are.
   const join = () =>
     f.store.data.machines.push(
-      { id: 'm1', name: 'machine-a', session: 'default', enabled: true },
-      { id: 'm2', name: 'machine-b', session: 'default', enabled: true },
-      { id: 'm3', name: 'cpu3', session: 'default', enabled: false },
+      { id: 'm1', name: 'machine-a', enabled: true },
+      { id: 'm2', name: 'machine-b', enabled: true },
+      { id: 'm3', name: 'cpu3', enabled: false },
     );
   const logs = () =>
     f.store.data.logs
@@ -3141,180 +3270,28 @@ const gitEnv = {
 };
 const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', args, { cwd, env: gitEnv, encoding: 'utf8' }).trim();
-// The --name value options of a Herdr command line.
-const flags = (args: string[]): Record<string, string> =>
-  Object.fromEntries(
-    args.flatMap((a, i) =>
-      a.startsWith('--') && typeof args[i + 1] === 'string' && !args[i + 1].startsWith('--') ? [[a, args[i + 1]]] : [],
-    ),
-  );
-// In-memory Herdr: records every CLI call; h.on['<group> <verb>'] replaces the next such call and may call run(args) for the default result.
-// Agents start idle with state_change_seq 1; a prompt returns the agent as it is.
-// h.retained[paneId] holds the replies Herdr keeps for the agent of that pane.
-// h.requests[paneId] holds the requests the agent of that pane waits on; an answer removes its request.
-// `pane remote-answers <pane> on|off` sets or clears remote_answers on the agent of that pane; turning it on for a pane without an agent fails.
-// `pane close <pane>` removes the agent of that pane.
-// `api snapshot` returns the agents with h.workspaces, h.tabs and h.panes, the entries that only carry what Bridge reads (ids and labels).
-// h.hosts[machine id], when present, is another machine with its own agents, retained replies and requests; every call to a host with
-// down fails with that message, or with down itself when it is an Error, such as the one of a machine whose client is offline; so does
-// every operation of topicFixture on that machine.
-// h.toolCalls[paneId] holds the tool call records Herdr keeps for the agent of that pane; `agent send-keys`
-// only succeeds.
-const down = (host: { down?: string | Error }) => (host.down instanceof Error ? host.down : Error(host.down));
-// What the fake Herdr keeps of a machine (see h.hosts).
-type FakeHost = {
-  agents: Agent[];
-  retained: Record<string, Reply[]>;
-  requests: Record<string, HerdrRequest[]>;
-  toolCalls?: Record<string, ToolCall[]>;
-  workspaces?: Snapshot['workspaces'];
-  tabs?: (Snapshot['tabs'][number] & { workspace_id?: string })[];
-  panes?: (Snapshot['panes'][number] & { workspace_id?: string; tab_id?: string })[];
-  down?: string | Error;
-};
-// A hook of h.on: the arguments of the call, and run for the default result.
-type Hook = (args: string[], run: (args: string[]) => unknown) => unknown;
-type FakeHerdr = FakeHost &
-  Required<Pick<FakeHost, 'workspaces' | 'tabs' | 'panes' | 'toolCalls'>> & {
-    calls: (readonly HerdrArg[])[];
-    timeouts: (number | undefined)[];
-    machines: string[];
-    hosts: Record<string, FakeHost>;
-    created: number;
-    opened: number;
-    on: Record<string, Hook>;
-    placing?: string[] | Error;
-    herdr: (m: Machine, args: readonly HerdrArg[], options?: { timeoutMs?: number }) => Promise<unknown>;
-  };
-function fakeHerdr() {
-  // herdr follows.
-  const h = {
-    calls: [],
-    timeouts: [],
-    machines: [],
-    workspaces: [],
-    tabs: [],
-    panes: [],
-    agents: [],
-    retained: {},
-    requests: {},
-    toolCalls: {},
-    hosts: {},
-    created: 0,
-    opened: 0,
-    on: {},
-  } as unknown as FakeHerdr;
-  const run = (args: string[], host: FakeHost = h) => {
-    const [group, verb] = args;
-    if (group === 'workspace' && verb === 'list') return { type: 'workspace_list', workspaces: h.workspaces };
-    if (group === 'workspace' && verb === 'create') {
-      const id = 'w' + ++h.created,
-        n = ++h.opened;
-      h.workspaces.push({ workspace_id: id, label: args[5] });
-      return {
-        type: 'workspace_created',
-        workspace: { workspace_id: id },
-        tab: { tab_id: `${id}:t${n}` },
-        root_pane: { pane_id: `${id}:p${n}` },
-      };
-    }
-    if (group === 'tab' && verb === 'rename') return { type: 'tab_info', tab: { tab_id: args[2], label: args[3] } };
-    if (group === 'tab' && verb === 'create') {
-      const n = ++h.opened;
-      return { type: 'tab_created', tab: { tab_id: `${args[3]}:t${n}` }, root_pane: { pane_id: `${args[3]}:p${n}` } };
-    }
-    // An agent that the fake starts has no ids of its workspace and tab, which Bridge reads only of agents that a topic adopts.
-    if (group === 'agent' && verb === 'start') {
-      const agent = {
-        name: args[2],
-        agent: args[4],
-        pane_id: args[6],
-        agent_status: 'idle',
-        state_change_seq: 1,
-      } as Agent;
-      h.agents.push(agent);
-      return { type: 'agent_started', agent, argv: [args[4]] };
-    }
-    if (group === 'agent' && verb === 'list') return { type: 'agent_list', agents: host.agents };
-    if (group === 'api' && verb === 'snapshot')
-      return {
-        type: 'session_snapshot',
-        snapshot: {
-          workspaces: host.workspaces || [],
-          tabs: host.tabs || [],
-          panes: host.panes || [],
-          agents: host.agents,
-        },
-      };
-    if (group === 'agent' && verb === 'prompt')
-      return { type: 'agent_prompted', agent: host.agents.find((a) => a.pane_id === args[2]) };
-    if (group === 'agent' && verb === 'replies') {
-      const after = args[3] === '--after' ? Number(args[4]) : 0;
-      return {
-        type: 'agent_replies',
-        agent: host.agents.find((a) => a.pane_id === args[2]),
-        replies: (host.retained[args[2]] || []).filter((r) => r.seq > after),
-      };
-    }
-    if (group === 'agent' && verb === 'requests')
-      return {
-        type: 'agent_requests',
-        agent: host.agents.find((a) => a.pane_id === args[2]),
-        requests: host.requests[args[2]] || [],
-      };
-    if (group === 'agent' && verb === 'tool-calls') {
-      const after = args[3] === '--after' ? Number(args[4]) : 0;
-      return {
-        type: 'agent_tool_calls',
-        agent: host.agents.find((a) => a.pane_id === args[2]),
-        tool_calls: (host.toolCalls?.[args[2]] || []).filter((c) => c.seq > after),
-      };
-    }
-    if (group === 'agent' && verb === 'send-keys') return { type: 'ok' };
-    if (group === 'agent' && verb === 'answer') {
-      const waiting = host.requests[args[2]] || [],
-        r = waiting.find((x) => String(x.id) === args[3]);
-      if (!r) throw coded('request_not_found', 'request not found');
-      host.requests[args[2]] = waiting.filter((x) => x !== r);
-      return { type: 'agent_answered', agent: host.agents.find((a) => a.pane_id === args[2]) };
-    }
-    if (group === 'pane' && verb === 'close') {
-      host.agents = host.agents.filter((a) => a.pane_id !== args[2]);
-      return { type: 'ok' };
-    }
-    if (group === 'pane' && verb === 'remote-answers') {
-      const agent = host.agents.find((a) => a.pane_id === args[2]);
-      if (args[3] === 'on' && !agent) throw coded('agent_not_found', `pane ${args[2]} has no agent`);
-      if (agent) {
-        if (args[3] === 'on') agent.remote_answers = true;
-        else delete agent.remote_answers;
-      }
-      return { type: 'ok' };
-    }
-    throw Error('unexpected herdr ' + args.join(' '));
-  };
-  // The fake reads only the arguments that are strings; a {path} argument is recorded as it is.
-  h.herdr = async (m, args, options = {}) => {
-    h.calls.push(args);
-    h.timeouts.push(options.timeoutMs);
-    h.machines.push(m.id);
-    await null;
-    const host = h.hosts[m.id] || h;
-    if (host.down) throw down(host);
-    const key = args[0] + ' ' + args[1],
-      hook = h.on[key];
-    if (hook) {
-      delete h.on[key];
-      return hook(args as string[], (a) => run(a, host));
-    }
-    return run(args as string[], host);
-  };
-  return h;
-}
-// Calls as [machine id, ...args].
-const callsOn = (f: { h: FakeHerdr }) => f.h.calls.map((c, i) => [f.h.machines[i], ...c]);
+// The runtime operations of fixture f as [machine id, operation, params].
+const callsOn = (f: { rt: FakeRuntimes }) => f.rt.calls.map((c, i) => [f.rt.machines[i], ...c]);
+// The fake client of a machine whose runtime is one of rt (see fakeRuntimes): Clients.call as the control plane's runtime calls use it
+// (see machine-runtime.ts), with the timeoutMs that the caller asked for, if any.
+const runtimeCall = (rt: FakeRuntimes) =>
+  ((m: Machine, method: keyof RuntimeMethods, params: object, options?: { timeoutMs?: number }) => {
+    const answer = rt.client(m.id)[method] as (params: object) => Promise<unknown>;
+    return answer({ ...params, timeoutMs: options?.timeoutMs });
+  }) as Call;
+// An agent of a runtime's list, as a test sets it up: ref, with the fields given.
+const listed = (ref: string, fields: Partial<ListedAgent> = {}): ListedAgent => ({
+  ref,
+  status: 'idle',
+  claimed: false,
+  requestIds: [],
+  stateSeq: 1,
+  labels: [],
+  ...fields,
+});
 const cotPath = '/open-apis/im/v1/message_cot';
-// The binding's machine m is machine-b; machines are further machines of the store. f.api records the Feishu OpenAPI requests of the topics,
+// The binding's machine m is machine-b; machines are further machines of the store. The topics reach the runtimes of the machines through
+// fake clients, f.rt (see fakeRuntimes), whose own fields are the runtime of m. f.api records the Feishu OpenAPI requests of the topics,
 // the COT calls: a COT is created as c<n> in message om_cot_<n>. With cot false Feishu refuses every request, like for an app without the
 // scope. restart() reads the state file into a new Topics with the same fakes, as after a Bridge restart. now, when given, is the clock of the
 // topics.
@@ -3322,10 +3299,10 @@ const cotPath = '/open-apis/im/v1/message_cot';
 // answers it, an error by throwing it, else the body is 'data:<file key>' of type image/png. f.stored records every file written as
 // [machine id, root, dir, name, body as text], which resolves to its path with ~/ as /home/u/; f.removed every directory removed as
 // [machine id, dir]. f.placed records every placement of Bridge's skills as [machine id, directory, agent kind, names of the project's
-// skills, number of Herdr calls made before it]; it resolves to f.h.placing, by default no skills of others, or rejects with it when it is
-// an Error.
-// The operations of the client that prepare a topic (see ClientApi in link.ts) are faked on whichever machine, and fail like Herdr there when
-// the machine is down (see h.hosts). f.prepared records prepareWorkspace as [machine id, params, timeoutMs], and its dir is the adopted
+// skills, number of runtime operations before it]; it resolves to f.fake.placing, by default no skills of others, or rejects with it when
+// it is an Error.
+// The operations of the client that prepare a topic (see ClientApi in link.ts) are faked on whichever machine, and fail like its runtime
+// when the machine is down (see FakeHost). f.prepared records prepareWorkspace as [machine id, params, timeoutMs], and its dir is the adopted
 // directory, else /ws/<project id> for a shared project and /ws/<project id>/<topic id> for an isolated one; f.dropped records
 // removeWorkspace the same way, and f.launched prepareLaunch as [machine id, params], which answers with the model and permission mode
 // as flags of the agent, and resumes a session to resume of Claude or Codex that f.fake.sessions holds, as the client resumes one whose
@@ -3355,11 +3332,12 @@ type Fake = {
   fail: { prepare?: Error; remove?: Error; launch?: Error; kept?: boolean };
   model: (prompt: string) => string | Error;
   sessions: string[];
+  placing?: string[] | Error;
 };
 function topicFixture({ binding, config, project, machine, machines = [], cot = true, now }: TopicOptions = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-topics-')),
     store = new Store(dir),
-    h = fakeHerdr(),
+    rt = fakeRuntimes(),
     replies: [string, string, string, { card: Card }][] = [],
     reacted: string[][] = [],
     unreacted: string[][] = [],
@@ -3389,13 +3367,12 @@ function topicFixture({ binding, config, project, machine, machines = [], cot = 
   let sent = 0,
     cots = 0;
   const reach = (m: Machine) => {
-    const host = h.hosts[m.id] || h;
-    if (host.down) throw down(host);
+    const { down } = rt.hosts[m.id] ?? rt;
+    if (down) throw down instanceof Error ? down : Error(down);
   };
   // Every reply resolves to the next message id om_bot_<n>.
-  // The fake answers each command with what Herdr prints for it, which its type cannot tie to the command.
   const deps: Omit<DepsOf<typeof Topics>, 'tasks'> & { tasks?: Tasks } = {
-    herdr: h.herdr as Herdr,
+    runtime: machineRuntime(runtimeCall(rt)),
     machine: (id) => {
       const x = store.data.machines.find((y) => y.id === id);
       if (!x) throw Error('机器连接不存在');
@@ -3422,10 +3399,10 @@ function topicFixture({ binding, config, project, machine, machines = [], cot = 
       await null;
     },
     placeSkills: async (m, cwd, kind, skills) => {
-      placed.push([m.id, cwd, kind, skills, h.calls.length]);
+      placed.push([m.id, cwd, kind, skills, rt.calls.length]);
       await null;
-      if (h.placing instanceof Error) throw h.placing;
-      return h.placing || [];
+      if (fake.placing instanceof Error) throw fake.placing;
+      return fake.placing || [];
     },
     prepareWorkspace: async (m, params, options) => {
       prepared.push([m.id, params, options?.timeoutMs]);
@@ -3509,12 +3486,6 @@ function topicFixture({ binding, config, project, machine, machines = [], cot = 
     },
     ...(now && { now }),
   };
-  // Waits of the topics (see pause in Topics) only record how long they would have been.
-  const paused: number[] = [];
-  deps.pause = async (ms) => {
-    paused.push(ms);
-    await null;
-  };
   // The task core of the topics: its only sink posts into the topic's thread through topics.reply, which tests may replace.
   const tasks = new Tasks(':memory:', {
     sinks: {
@@ -3545,7 +3516,7 @@ function topicFixture({ binding, config, project, machine, machines = [], cot = 
   return {
     dir,
     store,
-    h,
+    rt,
     m,
     topics,
     tasks,
@@ -3565,7 +3536,6 @@ function topicFixture({ binding, config, project, machine, machines = [], cot = 
     dropped,
     launched,
     naming,
-    paused,
     fake,
     deps,
     b,
@@ -3594,9 +3564,18 @@ const cotLog = (f: { api: ApiRequest[] }) =>
 const cotLogs = (f: { store: Store }) =>
   f.store.data.logs.filter((l) => l.kind === '执行过程').map((l) => [l.level, l.message]);
 // An agent list with the agents of fixture f as they are, changed by fields.
-const list = (f: { h: FakeHerdr }, fields: Partial<Agent>) => f.h.agents.map((a) => ({ ...a, ...fields }));
+const list = (f: { rt: FakeRuntimes }, fields: Partial<ListedAgent>) => f.rt.agents.map((a) => ({ ...a, ...fields }));
 const later = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-test('a new topic creates the binding workspace, names its root tab after the topic, starts the agent there with a longer timeout, turns on remote answers for its pane and prompts it', async () => {
+// The params of the start of the agent of topic t of the fixture's binding with its default configuration, in directory cwd.
+const startOf = (t: Topic, cwd = '~/work', command = ['--permission-mode', 'default']) => ({
+  kind: 'claude',
+  name: t.agentName,
+  cwd,
+  group: '飞书 · 个人助手',
+  title: t.title,
+  command,
+});
+test("a new topic starts its agent through the runtime of its machine, under the binding's group and with the topic's title, the directory and the command line of its configuration, and the long timeout of a start; it claims the agent and prompts it", async () => {
   const f = topicFixture(),
     text = '请帮我修复登录页在移动端点击提交按钮后没有任何反应的问题',
     title = text.slice(0, 24);
@@ -3608,30 +3587,24 @@ test('a new topic creates the binding workspace, names its root tab after the to
     assert.equal(agentName, 'feishu-' + id.slice(0, 8));
     assert.match(agentName, /^feishu-[0-9a-f]{8}$/);
     assert.ok(createdAt > 0);
-    assert.deepEqual(f.h.calls, [
-      ['workspace', 'list'],
-      ['workspace', 'create', '--cwd', { path: '~/work' }, '--label', '飞书 · 个人助手', '--no-focus'],
-      ['tab', 'rename', 'w1:t1', title],
+    assert.deepEqual(f.rt.calls, [
       [
-        'agent',
         'start',
-        agentName,
-        '--kind',
-        'claude',
-        '--pane',
-        'w1:p1',
-        '--timeout',
-        '60000',
-        '--',
-        '--permission-mode',
-        'default',
+        {
+          kind: 'claude',
+          name: agentName,
+          cwd: '~/work',
+          group: '飞书 · 个人助手',
+          title,
+          command: ['--permission-mode', 'default'],
+        },
       ],
-      ['pane', 'remote-answers', 'w1:p1', 'on'],
-      ['agent', 'prompt', 'w1:p1', text],
+      ['claim', { agent: 'a1' }],
+      ['prompt', { agent: 'a1', text }],
     ]);
-    assert.deepEqual(f.h.timeouts, [undefined, undefined, undefined, 70000, undefined, undefined]);
-    assert.deepEqual([...new Set(f.h.machines)], ['m']);
-    assert.equal(f.h.agents[0].remote_answers, true);
+    assert.deepEqual(f.rt.timeouts, [90000, undefined, undefined]);
+    assert.deepEqual([...new Set(f.rt.machines)], ['m']);
+    assert.equal(f.rt.agents[0].claimed, true);
     assert.deepEqual(rest, {
       bindingId: 'b',
       appId: 'a',
@@ -3644,9 +3617,7 @@ test('a new topic creates the binding workspace, names its root tab after the to
       task: { messageId: 'om_1', content: ' ' + text + '\n' },
       opener: { id: 'ou_user', owner: true },
       cwd: '~/work',
-      workspaceId: 'w1',
-      tabId: 'w1:t1',
-      paneId: 'w1:p1',
+      agent: 'a1',
       title,
       state: 'ready',
       error: '',
@@ -3656,7 +3627,6 @@ test('a new topic creates the binding workspace, names its root tab after the to
       cards: [],
       cot: { cotId: 'c1', messageId: 'om_cot_1', origin: 'om_1', stateSeq: 1, toolSeq: 0, waiting: false },
     });
-    assert.deepEqual(new Store(f.dir).data.bindings[0].workspaces, { m: 'w1' });
     assert.equal(new Store(f.dir).data.topics[0].state, 'ready');
     assert.deepEqual(f.replies, []);
     assert.deepEqual(
@@ -3670,38 +3640,23 @@ test('a new topic creates the binding workspace, names its root tab after the to
     f.close();
   }
 });
-test('another topic opens a tab in the same workspace and turns on remote answers for its pane; replies in a topic prompt its pane without a new tab', async () => {
+test('another topic starts an agent of its own under the same group with its own title; replies in a topic prompt its agent without a new start', async () => {
   const f = topicFixture();
   try {
     await f.send({ messageId: 'om_1', content: '第一个话题' });
     await f.send({ messageId: 'om_2', content: '第二个\n  话题' });
     const second = f.store.data.topics[1];
-    assert.deepEqual(f.h.calls.slice(6), [
-      ['workspace', 'list'],
-      ['tab', 'create', '--workspace', 'w1', '--cwd', { path: '~/work' }, '--label', '第二个 话题', '--no-focus'],
-      [
-        'agent',
-        'start',
-        second.agentName,
-        '--kind',
-        'claude',
-        '--pane',
-        'w1:p2',
-        '--timeout',
-        '60000',
-        '--',
-        '--permission-mode',
-        'default',
-      ],
-      ['pane', 'remote-answers', 'w1:p2', 'on'],
-      ['agent', 'prompt', 'w1:p2', '第二个\n  话题'],
+    assert.deepEqual(f.rt.calls.slice(3), [
+      ['start', startOf(second)],
+      ['claim', { agent: 'a2' }],
+      ['prompt', { agent: 'a2', text: '第二个\n  话题' }],
     ]);
-    assert.deepEqual([second.rootId, second.tabId, second.title], ['om_2', 'w1:t2', '第二个 话题']);
-    f.h.calls.length = 0;
+    assert.deepEqual([second.rootId, second.agent, second.title], ['om_2', 'a2', '第二个 话题']);
+    f.rt.calls.length = 0;
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: '继续第一个' });
-    assert.deepEqual(f.h.calls, [
-      ['agent', 'list'],
-      ['agent', 'prompt', 'w1:p1', '继续第一个'],
+    assert.deepEqual(f.rt.calls, [
+      ['list', {}],
+      ['prompt', { agent: 'a1', text: '继续第一个' }],
     ]);
     assert.equal(f.store.data.topics.length, 2);
     assert.deepEqual(f.store.data.topics[0].messageIds, ['om_1', 'om_3']);
@@ -3722,34 +3677,19 @@ test('another topic opens a tab in the same workspace and turns on remote answer
     f.close();
   }
 });
-test('a Claude configuration starts each topic agent with -- --permission-mode and its mode, default when it has none', async () => {
-  for (const [config, args] of [
-    [{ permissionMode: undefined }, ['--', '--permission-mode', 'default']],
-    [{ permissionMode: 'default' }, ['--', '--permission-mode', 'default']],
-    [{ permissionMode: 'auto' }, ['--', '--permission-mode', 'auto']],
-    [{ permissionMode: 'bypassPermissions' }, ['--', '--permission-mode', 'bypassPermissions']],
+// The command lines of the starts that fixture f asked of its runtimes.
+const startCommands = (f: { rt: FakeRuntimes }) => f.rt.calls.filter((c) => c[0] === 'start').map((c) => c[1].command);
+test('a Claude configuration starts each topic agent with --permission-mode and its mode, default when it has none', async () => {
+  for (const [config, command] of [
+    [{ permissionMode: undefined }, ['--permission-mode', 'default']],
+    [{ permissionMode: 'default' }, ['--permission-mode', 'default']],
+    [{ permissionMode: 'auto' }, ['--permission-mode', 'auto']],
+    [{ permissionMode: 'bypassPermissions' }, ['--permission-mode', 'bypassPermissions']],
   ] satisfies [Partial<AgentConfig>, string[]][]) {
     const f = topicFixture({ config });
     try {
       await f.send({ messageId: 'om_1', content: 'one' });
-      assert.deepEqual(
-        f.h.calls.filter((c) => c[1] === 'start'),
-        [
-          [
-            'agent',
-            'start',
-            f.store.data.topics[0].agentName,
-            '--kind',
-            f.config.kind,
-            '--pane',
-            'w1:p1',
-            '--timeout',
-            '60000',
-            ...args,
-          ],
-        ],
-        JSON.stringify(config),
-      );
+      assert.deepEqual(startCommands(f), [command], JSON.stringify(config));
     } finally {
       f.close();
     }
@@ -3762,28 +3702,25 @@ test('a changed permission mode applies to the topics opened afterwards; a runni
     f.config.permissionMode = 'auto';
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'more' });
     await f.send({ messageId: 'om_3', content: 'two' });
+    assert.deepEqual(startCommands(f), [
+      ['--permission-mode', 'default'],
+      ['--permission-mode', 'auto'],
+    ]);
     assert.deepEqual(
-      f.h.calls.filter((c) => c[1] === 'start').map((c) => c.slice(-3)),
-      [
-        ['--', '--permission-mode', 'default'],
-        ['--', '--permission-mode', 'auto'],
-      ],
-    );
-    assert.deepEqual(
-      f.h.calls.filter((c) => c[1] === 'prompt').map((c) => c[2]),
-      ['w1:p1', 'w1:p1', 'w1:p2'],
+      f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].agent),
+      ['a1', 'a1', 'a2'],
     );
   } finally {
     f.close();
   }
 });
-test('a message id is persisted before any Herdr call and handled at most once; each topic keeps its latest 50 ids', async () => {
+test('a message id is persisted before any runtime call and handled at most once; each topic keeps its latest 50 ids', async () => {
   const f = topicFixture();
   try {
     let saved: Topic[] | undefined;
-    f.h.on['workspace list'] = (args, run) => {
+    f.rt.on.start = (params, run) => {
       saved = JSON.parse(fs.readFileSync(path.join(f.dir, 'state.json'), 'utf8')).topics;
-      return run(args);
+      return run(params);
     };
     const msg = { messageId: 'om_1', content: 'hi' };
     await Promise.all([f.send(msg), f.send(msg)]);
@@ -3792,7 +3729,7 @@ test('a message id is persisted before any Herdr call and handled at most once; 
       saved!.map((t) => [t.state, t.messageIds]),
       [['starting', ['om_1']]],
     );
-    assert.equal(f.h.calls.filter((c) => c[1] === 'prompt').length, 1);
+    assert.equal(f.rt.calls.filter((c) => c[0] === 'prompt').length, 1);
     for (let i = 2; i <= 51; i++) await f.send({ messageId: 'om_' + i, rootId: 'om_1', content: 'm' + i });
     const ids = f.store.data.topics[0].messageIds;
     assert.equal(ids.length, 50);
@@ -3801,12 +3738,12 @@ test('a message id is persisted before any Herdr call and handled at most once; 
     f.close();
   }
 });
-test('messages that arrive while a topic is starting share its tab and are prompted in order', async () => {
+test('messages that arrive while a topic is starting share its agent and are prompted in order', async () => {
   const f = topicFixture();
   try {
-    f.h.on['agent start'] = async (args, run) => {
+    f.rt.on.start = async (params, run) => {
       await later(20);
-      return run(args);
+      return run(params);
     };
     await Promise.all([
       f.send({ messageId: 'om_1', content: 'first' }),
@@ -3814,74 +3751,11 @@ test('messages that arrive while a topic is starting share its tab and are promp
       f.send({ messageId: 'om_3', rootId: 'om_1', content: 'third' }),
     ]);
     assert.equal(f.store.data.topics.length, 1);
-    assert.equal(f.h.calls.filter((c) => c[1] === 'create' || c[1] === 'start').length, 2);
+    assert.equal(f.rt.calls.filter((c) => c[0] === 'start').length, 1);
     assert.deepEqual(
-      f.h.calls.filter((c) => c[1] === 'prompt').map((c) => c[3]),
+      f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text),
       ['first', 'second', 'third'],
     );
-  } finally {
-    f.close();
-  }
-});
-test('topics opened at the same time create the binding workspace once', async () => {
-  const f = topicFixture();
-  try {
-    f.h.on['workspace create'] = async (args, run) => {
-      await later(20);
-      return run(args);
-    };
-    await Promise.all([f.send({ messageId: 'om_1', content: 'one' }), f.send({ messageId: 'om_2', content: 'two' })]);
-    assert.deepEqual(
-      f.h.calls.filter((c) => c[1] === 'create').map((c) => c[0]),
-      ['workspace', 'tab'],
-    );
-    assert.deepEqual(
-      f.store.data.topics.map((t) => t.paneId),
-      ['w1:p1', 'w1:p2'],
-    );
-  } finally {
-    f.close();
-  }
-});
-test('a closed workspace is created again for the next new topic', async () => {
-  const f = topicFixture();
-  try {
-    await f.send({ messageId: 'om_1', content: 'one' });
-    f.h.workspaces.length = 0;
-    f.h.calls.length = 0;
-    await f.send({ messageId: 'om_2', content: 'two' });
-    assert.deepEqual(
-      f.h.calls.slice(0, 4).map((c) => c.slice(0, 2)),
-      [
-        ['workspace', 'list'],
-        ['workspace', 'create'],
-        ['tab', 'rename'],
-        ['agent', 'start'],
-      ],
-    );
-    assert.equal(f.b.workspaces!.m, 'w2');
-    assert.equal(f.store.data.topics[1].paneId, 'w2:p2');
-  } finally {
-    f.close();
-  }
-});
-test('a workspace id that Herdr reassigned to another workspace is not reused; a new workspace is created', async () => {
-  const f = topicFixture();
-  try {
-    await f.send({ messageId: 'om_1', content: 'one' });
-    f.h.workspaces[0].label = '用户自己的工作区';
-    f.h.calls.length = 0;
-    await f.send({ messageId: 'om_2', content: 'two' });
-    assert.deepEqual(f.h.calls.slice(0, 3), [
-      ['workspace', 'list'],
-      ['workspace', 'create', '--cwd', { path: '~/work' }, '--label', '飞书 · 个人助手', '--no-focus'],
-      ['tab', 'rename', 'w2:t2', 'two'],
-    ]);
-    assert.equal(
-      f.h.calls.some((c) => c[0] === 'tab' && c[1] === 'create'),
-      false,
-    );
-    assert.deepEqual([f.b.workspaces!.m, f.store.data.topics[1].paneId], ['w2', 'w2:p2']);
   } finally {
     f.close();
   }
@@ -3912,24 +3786,24 @@ const withProjects = (f: { store: Store }, ...projects: Project[]) => {
 };
 const cardText = (c: Card) => c.body.elements[0].text.content;
 const direct: Partial<Binding> = { chatType: 'p2p', defaultProjectId: undefined };
-test('each new topic has its workspace prepared on the machine of its agent configuration before any Herdr call, with the long timeout of a clone; the agent starts in the directory it returns, whether Herdr creates the workspace or a tab in it; a message in a ready topic prepares nothing', async () => {
+test('each new topic has its workspace prepared on the machine of its agent configuration before any runtime call, with the long timeout of a clone; the agent starts in the directory it returns; a message in a ready topic prepares nothing', async () => {
   const f = topicFixture();
   try {
     const seen: number[] = [],
-      before: Hook = (args, run) => {
+      before: FakeHook = (params, run) => {
         seen.push(f.prepared.length);
-        return run(args);
+        return run(params);
       };
-    f.h.on['workspace list'] = before;
+    f.rt.on.start = before;
     await f.send({ messageId: 'om_1', content: 'one' });
-    f.h.on['workspace list'] = before;
+    f.rt.on.start = before;
     await f.send({ messageId: 'om_2', content: 'two' });
     assert.deepEqual(seen, [1, 2]);
-    assert.deepEqual(
-      f.h.calls.filter((c) => c[1] === 'create').map((c) => c[0]),
-      ['workspace', 'tab'],
-    );
     const [one, two] = f.store.data.topics;
+    assert.deepEqual(
+      f.rt.calls.filter((c) => c[0] === 'start').map((c) => c[1].cwd),
+      ['~/work', '~/work'],
+    );
     assert.deepEqual(f.prepared, [
       ['m', { project: { id: 'p', repos: [], workMode: 'shared', adoptedDir: '~/work' }, topicId: one.id }, 600000],
       ['m', { project: { id: 'p', repos: [], workMode: 'shared', adoptedDir: '~/work' }, topicId: two.id }, 600000],
@@ -3940,7 +3814,7 @@ test('each new topic has its workspace prepared on the machine of its agent conf
     f.close();
   }
 });
-test('a workspace that cannot be prepared fails the start like any start failure, before any Herdr call, and the next message prepares it again', async () => {
+test('a workspace that cannot be prepared fails the start like any start failure, before any runtime call, and the next message prepares it again', async () => {
   const f = topicFixture(),
     raw = 'fatal: could not read from remote repository /srv/webapp.git';
   try {
@@ -3949,7 +3823,7 @@ test('a workspace that cannot be prepared fails the start like any start failure
     const t = f.store.data.topics[0];
     assert.deepEqual([t.state, t.error, t.cwd], ['failed', raw, undefined]);
     assert.equal(new Store(f.dir).data.topics[0].state, 'failed');
-    assert.deepEqual(f.h.calls, []);
+    assert.deepEqual(f.rt.calls, []);
     assert.deepEqual(
       f.replies.map((r) => r[3]),
       [notice('启动失败，请在 Bridge 管理台查看原因')],
@@ -3972,7 +3846,7 @@ test('a topic that cannot start for lack of a project or an agent configuration 
     try {
       await f.send({ messageId: 'om_1', content: 'one' });
       assert.deepEqual([f.store.data.topics[0].state, f.store.data.topics[0].error], ['failed', reason]);
-      assert.deepEqual([f.h.calls, f.prepared], [[], []]);
+      assert.deepEqual([f.rt.calls, f.prepared], [[], []]);
       assert.deepEqual(
         f.replies.map((r) => r[3]),
         [notice('启动失败，请在 Bridge 管理台查看原因')],
@@ -3985,7 +3859,7 @@ test('a topic that cannot start for lack of a project or an agent configuration 
 });
 test("a project that adopted a directory on another machine than the agent configuration's is prepared without it; the project of a group works in a worktree of its own, named by the cheap model once, with the repositories, branch and skills of the project", async () => {
   const f = topicFixture({
-    machines: [{ id: 'n', name: 'machine-a', session: 'default', enabled: true }],
+    machines: [{ id: 'n', name: 'machine-a', enabled: true }],
     project: { adopted: { machineId: 'n', dir: '~/other' } },
   });
   withProjects(f, webapp);
@@ -4009,15 +3883,7 @@ test("a project that adopted a directory on another machine than the agent confi
       [t.state, t.projectId, t.branch, t.cwd, t.routed, t.machineId],
       ['ready', 'g', 'feat/add-login', `/ws/g/${t.id}`, true, 'm'],
     );
-    assert.deepEqual(f.h.calls[1], [
-      'workspace',
-      'create',
-      '--cwd',
-      { path: `/ws/g/${t.id}` },
-      '--label',
-      '飞书 · 个人助手',
-      '--no-focus',
-    ]);
+    assert.deepEqual(f.rt.calls[0], ['start', startOf(t, `/ws/g/${t.id}`)]);
     assert.deepEqual(f.placed, [['m', `/ws/g/${t.id}`, 'claude', ['helper', 'gone'], f.placed[0][4]]]);
     assert.deepEqual(f.launched, [['m', { kind: 'claude', permissionMode: 'default', dir: `/ws/g/${t.id}` }]]);
     assert.deepEqual(new Store(f.dir).data.topics[0].task, {
@@ -4168,7 +4034,7 @@ test('a new topic posts no card of its own into the thread, and a click on the d
     const [t] = f.store.data.topics;
     assert.deepEqual([t.state, f.replies, f.updated], ['ready', [], []]);
     assert.equal('startCard' in t, false);
-    const calls = f.h.calls.length,
+    const calls = f.rt.calls.length,
       before = JSON.stringify(f.store.data.topics);
     const answer = f.topics.click(allowed, {
       messageId: 'om_start_1',
@@ -4178,57 +4044,41 @@ test('a new topic posts no card of its own into the thread, and a click on the d
     } as unknown as Click);
     assert.deepEqual(answer, { toast: { type: 'info', content: '这个请求已失效' } });
     assert.deepEqual(
-      [f.h.calls.length, JSON.stringify(f.store.data.topics), f.replies, f.updated],
+      [f.rt.calls.length, JSON.stringify(f.store.data.topics), f.replies, f.updated],
       [calls, before, [], []],
     );
   } finally {
     f.close();
   }
 });
-test('the configuration of an agent decides how it is launched: its model, its permission mode and its commands go to the client with the directory, and what the client returns, for every kind of agent, is all that follows the -- of agent start: the topics add nothing of their own', async () => {
-  for (const [config, params, args] of [
+test('the configuration of an agent decides how it is launched: its model, its permission mode and its commands go to the client with the directory, and what the client returns, for every kind of agent, is the command line of the start: the topics add nothing of their own', async () => {
+  for (const [config, params, command] of [
     [
       { permissionMode: 'auto', model: 'sonnet', allowedCommands: ['helper'] },
       { kind: 'claude', permissionMode: 'auto', model: 'sonnet', allowedCommands: ['helper'] },
-      ['--', '--permission-mode', 'auto', '--model', 'sonnet'],
+      ['--permission-mode', 'auto', '--model', 'sonnet'],
     ],
-    [
-      { permissionMode: undefined },
-      { kind: 'claude', permissionMode: 'default' },
-      ['--', '--permission-mode', 'default'],
-    ],
+    [{ permissionMode: undefined }, { kind: 'claude', permissionMode: 'default' }, ['--permission-mode', 'default']],
     [
       { kind: 'codex', model: 'gpt-5' },
       { kind: 'codex', model: 'gpt-5' },
-      ['--', '-m', 'gpt-5', '-c', 'projects={"~/work"={trust_level="trusted"}}'],
+      ['-m', 'gpt-5', '-c', 'projects={"~/work"={trust_level="trusted"}}'],
     ],
-    [{ kind: 'codex' }, { kind: 'codex' }, ['--', '-c', 'projects={"~/work"={trust_level="trusted"}}']],
+    [{ kind: 'codex' }, { kind: 'codex' }, ['-c', 'projects={"~/work"={trust_level="trusted"}}']],
     [
       { kind: 'agy' },
       { kind: 'agy' },
-      ['--', '--settings', '{"trustedWorkspaces":["~/work"],"toolPermission":"always-proceed"}'],
+      ['--settings', '{"trustedWorkspaces":["~/work"],"toolPermission":"always-proceed"}'],
     ],
   ] satisfies [Partial<AgentConfig>, Sent, string[]][]) {
     const f = topicFixture({ config });
     try {
       await f.send({ messageId: 'om_1', content: 'one' });
       assert.deepEqual(f.launched, [['m', { ...params, dir: '~/work' }]], JSON.stringify(config));
+      const t = f.store.data.topics[0];
       assert.deepEqual(
-        f.h.calls.filter((c) => c[1] === 'start'),
-        [
-          [
-            'agent',
-            'start',
-            f.store.data.topics[0].agentName,
-            '--kind',
-            params.kind,
-            '--pane',
-            'w1:p1',
-            '--timeout',
-            '60000',
-            ...args,
-          ],
-        ],
+        f.rt.calls.filter((c) => c[0] === 'start'),
+        [['start', { ...startOf(t, '~/work', command), kind: params.kind }]],
         JSON.stringify(config),
       );
     } finally {
@@ -4236,17 +4086,14 @@ test('the configuration of an agent decides how it is launched: its model, its p
     }
   }
 });
-test('a launch that cannot be prepared fails the start before the agent is started, but after the workspace and the tab exist; a changed permission mode applies to the topics opened afterwards', async () => {
+test('a launch that cannot be prepared fails the start before the agent is started, but after the workspace exists; a changed permission mode applies to the topics opened afterwards', async () => {
   const f = topicFixture();
   try {
     f.fake.fail.launch = Error('~/.claude.json 写不进去');
     await f.send({ messageId: 'om_1', content: 'one' });
     const t = f.store.data.topics[0];
     assert.deepEqual([t.state, t.error], ['failed', '~/.claude.json 写不进去']);
-    assert.equal(
-      f.h.calls.some((c) => c[1] === 'start'),
-      false,
-    );
+    assert.deepEqual([f.rt.calls, f.prepared.length], [[], 1]);
     assert.deepEqual(
       f.replies.map((r) => r[3]),
       [notice('启动失败，请在 Bridge 管理台查看原因')],
@@ -4254,10 +4101,7 @@ test('a launch that cannot be prepared fails the start before the agent is start
     delete f.fake.fail.launch;
     f.config.permissionMode = 'auto';
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
-    assert.deepEqual(
-      f.h.calls.filter((c) => c[1] === 'start').map((c) => c.slice(-3)),
-      [['--', '--permission-mode', 'auto']],
-    );
+    assert.deepEqual(startCommands(f), [['--permission-mode', 'auto']]);
   } finally {
     f.close();
   }
@@ -4273,20 +4117,15 @@ test("the topics of a binding of an older version keep the directory they starte
     f.prepared.length = 0;
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'again' });
     assert.deepEqual([t.state, t.cwd, f.prepared, f.naming], ['ready', '~/old', [], []]);
-    assert.deepEqual(
-      f.h.calls
-        .filter((c) => c[1] === 'create')
-        .at(-1)
-        ?.slice(4, 6),
-      ['--cwd', { path: '~/old' }],
-    );
+    assert.equal(f.rt.calls.filter((c) => c[0] === 'start').at(-1)?.[1].cwd, '~/old');
   } finally {
     f.close();
   }
 });
 const day = 24 * 3600000;
 // A topic of the group of webapp whose agent has gone and that ended at the time of the fixture's clock, which the test moves on.
-// A topic of project webapp whose agent exited; with session, its agent reported that agent session to Herdr before, which a list showed Bridge.
+// A topic of project webapp whose agent exited; with session, its agent reported that agent session to its runtime before, which a list
+// showed Bridge.
 // The other options are those of topicFixture.
 async function endedTopic({ session, ...options }: TopicOptions & { session?: string } = {}) {
   const clock = { at: Date.parse('2026-03-01T08:00:00Z') },
@@ -4296,12 +4135,12 @@ async function endedTopic({ session, ...options }: TopicOptions & { session?: st
   await f.send({ messageId: 'om_1', content: '修复登录页' });
   const t = f.store.data.topics[0];
   if (session) {
-    f.h.agents[0].agent_session = { value: session };
-    await f.topics.sync(f.m, f.h.agents);
+    f.rt.agents[0].session = session;
+    await f.topics.sync(f.m, f.rt.agents);
   }
-  f.h.agents = [];
+  f.rt.agents = [];
   await f.topics.sync(f.m, []);
-  for (const l of [f.h.calls, f.prepared, f.naming, f.launched, f.replies]) l.length = 0;
+  for (const l of [f.rt.calls, f.prepared, f.naming, f.launched, f.replies]) l.length = 0;
   return { ...f, t, clock };
 }
 test('a reply in a topic that ended starts it again in its project, on its branch and with its agent configuration; nothing asks the cheap model', async () => {
@@ -4319,10 +4158,10 @@ test('a reply in a topic that ended starts it again in its project, on its branc
       ],
     ]);
     assert.deepEqual(f.naming, []);
-    assert.deepEqual([t.state, t.cwd, t.endedAt, t.swept, t.paneId], ['ready', cwd, undefined, undefined, 'w1:p2']);
+    assert.deepEqual([t.state, t.cwd, t.endedAt, t.swept, t.agent], ['ready', cwd, undefined, undefined, 'a2']);
     assert.deepEqual(
-      f.h.calls.filter((c) => c[1] === 'prompt').map((c) => c.slice(2)),
-      [['w1:p2', '接着做']],
+      f.rt.calls.filter((c) => c[0] === 'prompt'),
+      [['prompt', { agent: 'a2', text: '接着做' }]],
     );
   } finally {
     f.close();
@@ -4335,7 +4174,7 @@ test('a reply in a topic that ended in a project that was deleted since fails th
     f.store.data.projects = f.store.data.projects.filter((p) => p.id !== 'g');
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
     assert.deepEqual(
-      [t.state, t.error, t.branch, t.projectId, f.prepared, f.h.calls.filter((c) => c[1] === 'start')],
+      [t.state, t.error, t.branch, t.projectId, f.prepared, f.rt.calls.filter((c) => c[0] === 'start')],
       ['failed', '项目不存在', 'feat/add-login', 'g', [], []],
     );
     assert.equal(cardText(f.replies.at(-1)![3].card), '启动失败，请在 Bridge 管理台查看原因');
@@ -4349,14 +4188,14 @@ test('a topic is not started again by a message that is no reply to a person: /s
   try {
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '/stop' });
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: '/release' });
-    assert.deepEqual([t.state, f.h.calls, f.prepared], ['closed', [], []]);
+    assert.deepEqual([t.state, f.rt.calls, f.prepared], ['closed', [], []]);
     delete t.routed;
     await f.send({ messageId: 'om_4', rootId: 'om_1', content: 'hi' });
-    assert.deepEqual([t.state, f.h.calls, f.prepared], ['closed', [], []]);
+    assert.deepEqual([t.state, f.rt.calls, f.prepared], ['closed', [], []]);
     t.routed = true;
     t.adopted = {};
     await f.send({ messageId: 'om_5', rootId: 'om_1', content: 'hi' });
-    assert.deepEqual([t.state, f.h.calls, f.prepared], ['closed', [], []]);
+    assert.deepEqual([t.state, f.rt.calls, f.prepared], ['closed', [], []]);
   } finally {
     f.close();
   }
@@ -4371,21 +4210,21 @@ test('a topic that Bridge started records the agent session that its agent repor
   const f = await readyTopic();
   try {
     assert.equal(f.t.session, undefined);
-    f.h.agents[0].agent_session = { value: 's-1' };
-    await f.topics.sync(f.m, f.h.agents);
+    f.rt.agents[0].session = 's-1';
+    await f.topics.sync(f.m, f.rt.agents);
     assert.deepEqual(
-      [f.t.session, new Store(f.dir).data.topics[0].session, f.h.calls],
+      [f.t.session, new Store(f.dir).data.topics[0].session, f.rt.calls],
       [{ agent: 'claude', id: 's-1' }, { agent: 'claude', id: 's-1' }, []],
     );
     // Claude's /clear starts a new session in the same agent; a list in which the agent reports none leaves the record.
-    f.h.agents[0].agent_session = { value: 's-2' };
-    await f.topics.sync(f.m, f.h.agents);
+    f.rt.agents[0].session = 's-2';
+    await f.topics.sync(f.m, f.rt.agents);
     assert.deepEqual(f.t.session, { agent: 'claude', id: 's-2' });
-    await f.topics.sync(f.m, list(f, { agent_session: undefined }));
+    await f.topics.sync(f.m, list(f, { session: undefined }));
     assert.deepEqual(f.t.session, { agent: 'claude', id: 's-2' });
     delete f.t.session;
     f.t.adopted = { kind: 'claude', session: 's-0' };
-    await f.topics.sync(f.m, f.h.agents);
+    await f.topics.sync(f.m, f.rt.agents);
     assert.deepEqual([f.t.session, f.t.adopted], [undefined, { kind: 'claude', session: 's-0' }]);
   } finally {
     f.close();
@@ -4399,21 +4238,14 @@ test('a reply in a finished topic resumes the agent session it recorded, with it
     f.config.permissionMode = 'bypassPermissions';
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
     assert.deepEqual(
-      f.h.calls.map((c) => c.slice(0, 2)),
-      [
-        ['agent', 'list'],
-        ['workspace', 'list'],
-        ['tab', 'create'],
-        ['agent', 'start'],
-        ['pane', 'remote-answers'],
-        ['agent', 'prompt'],
-      ],
+      f.rt.calls.map((c) => c[0]),
+      ['list', 'start', 'claim', 'prompt'],
     );
     assert.deepEqual(
-      [resumes(f), f.h.calls.find((c) => c[1] === 'start')!.slice(-5)],
-      [['s-1'], ['--', '--permission-mode', 'bypassPermissions', '--resume', 's-1']],
+      [resumes(f), startCommands(f)],
+      [['s-1'], [['--permission-mode', 'bypassPermissions', '--resume', 's-1']]],
     );
-    assert.deepEqual(f.h.calls.at(-1), ['agent', 'prompt', 'w1:p2', '接着做']);
+    assert.deepEqual(f.rt.calls.at(-1), ['prompt', { agent: 'a2', text: '接着做' }]);
     assert.deepEqual([t.state, t.session, f.replies], ['ready', { agent: 'claude', id: 's-1' }, []]);
   } finally {
     f.close();
@@ -4426,18 +4258,12 @@ test('a reply in a finished topic without a recorded session starts a new one as
     f.fake.sessions = ['s-1'];
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
     assert.deepEqual(
-      f.h.calls.map((c) => c.slice(0, 2)),
-      [
-        ['workspace', 'list'],
-        ['tab', 'create'],
-        ['agent', 'start'],
-        ['pane', 'remote-answers'],
-        ['agent', 'prompt'],
-      ],
+      f.rt.calls.map((c) => c[0]),
+      ['start', 'claim', 'prompt'],
     );
     assert.deepEqual(
-      [resumes(f), f.h.calls.find((c) => c[1] === 'start')!.slice(-3), t.state, f.replies],
-      [[undefined], ['--', '--permission-mode', 'default'], 'ready', []],
+      [resumes(f), startCommands(f), t.state, f.replies],
+      [[undefined], [['--permission-mode', 'default']], 'ready', []],
     );
   } finally {
     f.close();
@@ -4450,16 +4276,16 @@ test("a session that cannot be resumed gives way to a new one, which the topic s
     try {
       await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
       assert.deepEqual(
-        [resumes(f), f.h.calls.find((c) => c[1] === 'start')!.slice(-3), t.state, t.session],
-        [['s-1'], ['--', '--permission-mode', 'default'], 'ready', undefined],
+        [resumes(f), startCommands(f), t.state, t.session],
+        [['s-1'], [['--permission-mode', 'default']], 'ready', undefined],
       );
       assert.deepEqual(
         f.replies.map((r) => r[3]),
         [notResumed],
       );
-      assert.deepEqual(f.h.calls.at(-1), ['agent', 'prompt', 'w1:p2', '接着做']);
-      f.h.agents[0].agent_session = { value: 's-new' };
-      await f.topics.sync(f.m, f.h.agents);
+      assert.deepEqual(f.rt.calls.at(-1), ['prompt', { agent: 'a2', text: '接着做' }]);
+      f.rt.agents[0].session = 's-new';
+      await f.topics.sync(f.m, f.rt.agents);
       assert.deepEqual(t.session, { agent: 'claude', id: 's-new' });
     } finally {
       f.close();
@@ -4474,11 +4300,11 @@ test("a session that cannot be resumed gives way to a new one, which the topic s
       delete f.config.permissionMode;
       await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
       assert.deepEqual(
-        [resumes(f), f.h.calls.find((c) => c[1] === 'start')![4], t.state, t.session, f.replies.map((r) => r[3])],
+        [resumes(f), f.rt.calls.find((c) => c[0] === 'start')![1].kind, t.state, t.session, f.replies.map((r) => r[3])],
         [[undefined], 'codex', 'ready', undefined, [notResumed]],
       );
       assert.equal(
-        f.h.calls.some((c) => c[0] === 'agent' && c[1] === 'list'),
+        f.rt.calls.some((c) => c[0] === 'list'),
         false,
       );
     } finally {
@@ -4490,21 +4316,18 @@ test("a session that cannot be resumed gives way to a new one, which the topic s
       { t } = f;
     try {
       f.fake.sessions = ['s-1'];
-      f.h.on['agent start'] = () => {
-        throw coded('timeout', 'timed out waiting for agent startup');
+      f.rt.on.start = () => {
+        throw coded('timed_out', 'timed out waiting for agent startup');
       };
       await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
       assert.deepEqual(resumes(f), ['s-1', undefined]);
+      assert.deepEqual(startCommands(f), [
+        ['--permission-mode', 'default', '--resume', 's-1'],
+        ['--permission-mode', 'default'],
+      ]);
       assert.deepEqual(
-        f.h.calls.filter((c) => c[1] === 'start').map((c) => [c[6], ...c.slice(c.indexOf('--'))]),
-        [
-          ['w1:p2', '--', '--permission-mode', 'default', '--resume', 's-1'],
-          ['w1:p2', '--', '--permission-mode', 'default'],
-        ],
-      );
-      assert.deepEqual(
-        [t.state, t.session, f.replies.map((r) => r[3]), f.h.calls.at(-1)],
-        ['ready', undefined, [notResumed], ['agent', 'prompt', 'w1:p2', '接着做']],
+        [t.state, t.session, f.replies.map((r) => r[3]), f.rt.calls.at(-1)],
+        ['ready', undefined, [notResumed], ['prompt', { agent: 'a2', text: '接着做' }]],
       );
       assert.match(
         f.store.data.logs.map((l) => l.message).join('\n'),
@@ -4521,31 +4344,17 @@ test("a topic of Antigravity, whose sessions Bridge never resumes, continues exa
   try {
     assert.equal(t.session, undefined);
     f.fake.sessions = ['s-1'];
-    f.h.agents = [
-      {
-        agent: 'agy',
-        pane_id: 'w1:p1',
-        agent_status: 'idle',
-        state_change_seq: 3,
-        agent_session: { value: 's-1' },
-      } as Agent,
-    ];
+    f.rt.agents = [listed('w1:p1', { kind: 'agy', stateSeq: 3, session: 's-1' })];
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
     assert.deepEqual(
-      f.h.calls.map((c) => c.slice(0, 2)),
-      [
-        ['workspace', 'list'],
-        ['tab', 'create'],
-        ['agent', 'start'],
-        ['pane', 'remote-answers'],
-        ['agent', 'prompt'],
-      ],
+      f.rt.calls.map((c) => c[0]),
+      ['start', 'claim', 'prompt'],
     );
     assert.deepEqual(
-      [resumes(f), f.h.calls.find((c) => c[1] === 'start')![4], t.state, t.session, f.replies],
+      [resumes(f), f.rt.calls.find((c) => c[0] === 'start')![1].kind, t.state, t.session, f.replies],
       [[undefined], 'agy', 'ready', undefined, []],
     );
-    assert.deepEqual(f.h.calls.at(-1), ['agent', 'prompt', 'w1:p2', '接着做']);
+    assert.deepEqual(f.rt.calls.at(-1), ['prompt', { agent: 'a2', text: '接着做' }]);
   } finally {
     f.close();
   }
@@ -4555,42 +4364,26 @@ test('a session that a live agent on the machine holds, such as one that the own
     { t } = f;
   try {
     f.fake.sessions = ['s-1'];
-    // The owner resumed the session by hand in the pane the topic had: Herdr reports it, without remote answers.
-    f.h.agents = [
-      {
-        agent: 'claude',
-        pane_id: 'w1:p1',
-        agent_status: 'idle',
-        state_change_seq: 3,
-        agent_session: { value: 's-1' },
-      } as Agent,
-    ];
+    // The owner resumed the session by hand where the topic's agent ran: the runtime reports it, unclaimed.
+    f.rt.agents = [listed('a1', { kind: 'claude', stateSeq: 3, session: 's-1' })];
     f.unreacted.length = 0;
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
     assert.deepEqual(
-      [f.h.calls, f.prepared, f.launched, t.state, f.replies.map((r) => r[3])],
-      [[['agent', 'list']], [], [], 'closed', [heldElsewhere]],
+      [f.rt.calls, f.prepared, f.launched, t.state, f.replies.map((r) => r[3])],
+      [[['list', {}]], [], [], 'closed', [heldElsewhere]],
     );
     assert.deepEqual(
       f.unreacted.map((u) => u[1]),
       ['om_2'],
     );
     // The same id of an agent of another kind holds nothing; once the owner's agent is gone the next reply resumes the session.
-    f.h.agents = [
-      {
-        agent: 'codex',
-        pane_id: 'w1:p1',
-        agent_status: 'idle',
-        state_change_seq: 3,
-        agent_session: { value: 's-1' },
-      } as Agent,
-    ];
-    f.h.calls.length = 0;
+    f.rt.agents = [listed('a1', { kind: 'codex', stateSeq: 3, session: 's-1' })];
+    f.rt.calls.length = 0;
     f.replies.length = 0;
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: '再试一次' });
     assert.deepEqual(
-      [t.state, resumes(f), f.replies, f.h.calls.at(-1)],
-      ['ready', ['s-1'], [], ['agent', 'prompt', 'w1:p2', '再试一次']],
+      [t.state, resumes(f), f.replies, f.rt.calls.at(-1)],
+      ['ready', ['s-1'], [], ['prompt', { agent: 'a2', text: '再试一次' }]],
     );
   } finally {
     f.close();
@@ -4627,7 +4420,7 @@ test('a daily sweep removes the workspace of a topic that ended or failed more t
       [1, 'ready', undefined, undefined, 'feat/add-login'],
     );
     // Ended again, it keeps its workspace for another 7 days from then.
-    f.h.agents = [];
+    f.rt.agents = [];
     await f.topics.sync(f.m, []);
     f.clock.at += 7 * day;
     await f.topics.sweep();
@@ -4694,7 +4487,7 @@ test('/wt is a message like any other: a root message that starts with it is the
     await f.send({ messageId: 'om_1', content: '/wt 给登录页加验证码' });
     await f.send({ messageId: 'om_2', content: '/wt' });
     assert.deepEqual(
-      f.h.calls.filter((c) => c[1] === 'prompt').map((c) => c[3]),
+      f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text),
       ['/wt 给登录页加验证码', '/wt'],
     );
     assert.deepEqual(
@@ -4711,7 +4504,7 @@ test('/wt is a message like any other: a root message that starts with it is the
 });
 const skillLogs = (f: { store: Store }) =>
   f.store.data.logs.filter((l) => l.kind === 'skill').map((l) => [l.level, l.message]);
-test("right before a new topic starts its agent, Bridge's skills are placed for the binding's agent kind in its working directory on its machine: in a new workspace, in a tab of the existing one and in a topic that begin opens; a message in a ready topic places nothing", async () => {
+test("right before a new topic starts its agent, Bridge's skills are placed for the binding's agent kind in its working directory on its machine: for a first topic, another one and a topic that begin opens; a message in a ready topic places nothing", async () => {
   for (const kind of ['claude', 'codex', 'agy'] satisfies Kind[]) {
     const f = topicFixture({ config: { kind } });
     try {
@@ -4720,7 +4513,7 @@ test("right before a new topic starts its agent, Bridge's skills are placed for 
       await f.topics.begin(allowed, f.b, 'om_root', { title: '报告', msg: { messageId: 'om_root', content: '写报告' } })
         .delivered;
       await f.send({ messageId: 'om_3', rootId: 'om_1', content: 'three' });
-      const starts = f.h.calls.flatMap((c, i) => (c[1] === 'start' ? [i] : []));
+      const starts = f.rt.calls.flatMap((c, i) => (c[0] === 'start' ? [i] : []));
       assert.equal(starts.length, 3);
       assert.deepEqual(
         f.placed,
@@ -4737,12 +4530,12 @@ test("a placement of skills that fails is only logged, and the topic starts and 
   const f = topicFixture(),
     raw = "mkdir: cannot create directory '/home/u/work/.claude': Permission denied";
   try {
-    f.h.placing = Error(raw);
+    f.fake.placing = Error(raw);
     await f.send({ messageId: 'om_1', content: 'one' });
     assert.equal(f.store.data.topics[0].state, 'ready');
-    assert.deepEqual(f.h.calls.at(-1), ['agent', 'prompt', 'w1:p1', 'one']);
+    assert.deepEqual(f.rt.calls.at(-1), ['prompt', { agent: 'a1', text: 'one' }]);
     assert.deepEqual(f.replies, []);
-    f.h.placing = ['/home/u/work/.claude/skills/bridge-schedule'];
+    f.fake.placing = ['/home/u/work/.claude/skills/bridge-schedule'];
     await f.send({ messageId: 'om_2', content: 'two' });
     assert.equal(f.store.data.topics[1].state, 'ready');
     assert.deepEqual(skillLogs(f), [
@@ -4758,23 +4551,24 @@ test('a topic whose named agent is gone is closed with one notice, and the messa
   try {
     await f.send({ messageId: 'om_1', content: 'one' });
     const [t] = f.store.data.topics;
-    f.h.agents.splice(0, 1, { name: 'someone-else', pane_id: 'w1:p1', agent_status: 'idle' } as Agent);
-    f.h.calls.length = 0;
+    // Another agent took the reference, which the topic does not hold: it reports no claim.
+    f.rt.agents.splice(0, 1, listed('a1', { name: 'someone-else' }));
+    f.rt.calls.length = 0;
     f.replies.length = 0;
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: 'three' });
-    assert.deepEqual(f.h.calls.slice(0, 2), [
-      ['agent', 'list'],
-      ['workspace', 'list'],
-    ]);
     assert.deepEqual(
-      f.h.calls.filter((c) => c[1] === 'prompt').map((c) => c.slice(2)),
+      f.rt.calls.slice(0, 2).map((c) => c[0]),
+      ['list', 'start'],
+    );
+    assert.deepEqual(
+      f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1]),
       [
-        ['w1:p2', 'two'],
-        ['w1:p2', 'three'],
+        { agent: 'a2', text: 'two' },
+        { agent: 'a2', text: 'three' },
       ],
     );
-    assert.deepEqual([t.state, t.endedAt, f.h.calls.filter((c) => c[1] === 'start').length], ['ready', undefined, 1]);
+    assert.deepEqual([t.state, t.endedAt, f.rt.calls.filter((c) => c[0] === 'start').length], ['ready', undefined, 1]);
     assert.deepEqual(f.replies, [
       ['a', 'oc_1', 'om_1', notice('该话题所在的 Agent 会话已退出，在话题里回复即可恢复会话')],
     ]);
@@ -4782,11 +4576,11 @@ test('a topic whose named agent is gone is closed with one notice, and the messa
     f.close();
   }
 });
-test('a failed start marks the topic failed with a notice that carries no error details; the next message retries in a new tab', async () => {
+test('a failed start marks the topic failed with a notice that carries no error details; the next message starts it again', async () => {
   const f = topicFixture();
   try {
-    f.h.on['agent start'] = () => {
-      throw coded('agent_pane_unavailable', 'agent target pane w1:p1 has no live terminal');
+    f.rt.on.start = () => {
+      throw coded('runtime_refused', 'agent target pane w1:p1 has no live terminal');
     };
     await f.send({ messageId: 'om_1', content: 'one' });
     const t = f.store.data.topics[0];
@@ -4798,42 +4592,27 @@ test('a failed start marks the topic failed with a notice that carries no error 
     );
     assert.match(f.store.data.logs.at(-1)!.message, /agent target pane w1:p1 has no live terminal/);
     assert.equal(
-      f.h.calls.some((c) => c[1] === 'prompt'),
+      f.rt.calls.some((c) => c[0] === 'prompt'),
       false,
     );
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
-    assert.deepEqual(f.h.calls, [
-      ['workspace', 'list'],
-      ['tab', 'create', '--workspace', 'w1', '--cwd', { path: '~/work' }, '--label', 'one', '--no-focus'],
-      [
-        'agent',
-        'start',
-        t.agentName,
-        '--kind',
-        'claude',
-        '--pane',
-        'w1:p2',
-        '--timeout',
-        '60000',
-        '--',
-        '--permission-mode',
-        'default',
-      ],
-      ['pane', 'remote-answers', 'w1:p2', 'on'],
-      ['agent', 'prompt', 'w1:p2', 'two'],
+    assert.deepEqual(f.rt.calls, [
+      ['start', startOf(t)],
+      ['claim', { agent: 'a1' }],
+      ['prompt', { agent: 'a1', text: 'two' }],
     ]);
-    assert.deepEqual([t.state, t.error, t.paneId, f.store.data.topics.length], ['ready', '', 'w1:p2', 1]);
+    assert.deepEqual([t.state, t.error, t.agent, f.store.data.topics.length], ['ready', '', 'a1', 1]);
   } finally {
     f.close();
   }
 });
-test('a topic on a disconnected machine fails without calling Herdr', async () => {
+test('a topic on a disconnected machine fails without calling its runtime', async () => {
   const f = topicFixture({ machine: { enabled: false } });
   try {
     await f.send({ messageId: 'om_1', content: 'one' });
     assert.deepEqual(
-      [f.h.calls, f.store.data.topics[0].state, f.store.data.topics[0].error, f.replies.map((r) => r[3])],
+      [f.rt.calls, f.store.data.topics[0].state, f.store.data.topics[0].error, f.replies.map((r) => r[3])],
       [[], 'failed', '机器连接已停用', [notice('启动失败，请在 Bridge 管理台查看原因')]],
     );
   } finally {
@@ -4844,7 +4623,7 @@ test('while the client of its machine is offline, a new topic does not start and
   const f = topicFixture(),
     offline = coded('client_offline', '机器 machine-b 离线：它的 Bridge 客户端没有连上');
   try {
-    f.h.down = offline;
+    f.rt.down = offline;
     await f.send({ messageId: 'om_1', content: 'one' });
     const t = f.store.data.topics[0];
     assert.deepEqual([t.state, t.error], ['failed', offline.message]);
@@ -4852,10 +4631,10 @@ test('while the client of its machine is offline, a new topic does not start and
       f.replies.map((r) => r[3]),
       [notice('机器 machine-b 离线：它的 Bridge 客户端没有连上。话题没有启动，请稍后重发消息')],
     );
-    delete f.h.down;
+    delete f.rt.down;
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
     assert.equal(t.state, 'ready');
-    f.h.down = offline;
+    f.rt.down = offline;
     f.replies.length = 0;
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: 'three' });
     assert.deepEqual(
@@ -4864,78 +4643,38 @@ test('while the client of its machine is offline, a new topic does not start and
     );
     assert.equal(t.state, 'ready');
     assert.deepEqual(
-      f.h.calls.filter((c) => c[1] === 'prompt').map((c) => c[3]),
+      f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text),
       ['two'],
     );
   } finally {
     f.close();
   }
 });
-test('the agent starts once the shell of a new pane is up: a busy pane is tried again after a pause, and a pane that stays busy fails the topic', async () => {
+test('a topic whose agent waits for a confirmation once it started, such as a trust prompt, is ready and claimed: the prompt that meets the blocked agent sends a notice; other prompt errors are only logged', async () => {
   const f = topicFixture();
   try {
-    // The fake takes a hook once, so a busy pane sets it again for the next try.
-    let busy = 2,
-      tries = 0;
-    const arm = () => {
-      f.h.on['agent start'] = (args, run) => {
-        tries++;
-        if (busy-- > 0) {
-          arm();
-          throw coded('agent_pane_busy', 'agent target pane w1:p1 is not an available shell');
-        }
-        return run(args);
-      };
-    };
-    arm();
-    await f.send({ messageId: 'om_1', content: 'one' });
-    assert.equal(f.store.data.topics[0].state, 'ready');
-    assert.equal(tries, 3);
-    assert.equal(f.paused.length, 2);
-    busy = Infinity;
-    f.paused.length = 0;
-    arm();
-    await f.send({ messageId: 'om_2', content: 'two' });
-    const t = f.store.data.topics[1];
-    assert.equal(t.state, 'failed');
-    assert.match(t.error, /not an available shell/);
-    assert.ok(f.paused.reduce((a, b) => a + b, 0) >= 10000, 'waits at least ten seconds for the shell in all');
-  } finally {
-    f.close();
-  }
-});
-test('agent_not_ready at start still opens the topic after turning on remote answers; agent_blocked sends a notice; other prompt errors are only logged', async () => {
-  const f = topicFixture();
-  try {
-    f.h.on['agent start'] = (args, run) => {
-      run(args);
-      throw coded('agent_not_ready', 'agent is blocked during startup and is not ready for prompts');
-    };
-    f.h.on['agent prompt'] = () => {
-      throw coded('agent_blocked', 'agent w1:p1 is blocked and requires interactive input');
+    f.rt.on.prompt = () => {
+      throw coded('agent_blocked', 'agent a1 is blocked and requires interactive input');
     };
     await f.send({ messageId: 'om_1', content: 'one' });
     assert.deepEqual(
-      f.h.calls.slice(3, 5).map((c) => c.slice(0, 2)),
-      [
-        ['agent', 'start'],
-        ['pane', 'remote-answers'],
-      ],
+      f.rt.calls.map((c) => c[0]),
+      ['start', 'claim', 'prompt', 'list'],
     );
-    assert.equal(f.h.agents[0].remote_answers, true);
+    assert.equal(f.rt.agents[0].claimed, true);
     assert.equal(f.store.data.topics[0].state, 'ready');
     assert.deepEqual(
       f.replies.map((r) => r[3]),
       [notice('Agent 正在等待确认，请到 Herdr 中处理后重发这条消息')],
     );
-    f.h.on['agent prompt'] = () => {
-      throw coded('agent_prompt_failed', 'pty closed');
+    f.rt.on.prompt = () => {
+      throw coded('runtime_refused', 'pty closed');
     };
     f.replies.length = 0;
     const logs = f.store.data.logs.length;
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
     assert.deepEqual(f.replies, []);
-    assert.equal(f.h.calls.filter((c) => c[1] === 'prompt').length, 2);
+    assert.equal(f.rt.calls.filter((c) => c[0] === 'prompt').length, 2);
     assert.equal(f.store.data.topics[0].state, 'ready');
     const errors = f.store.data.logs.slice(logs);
     assert.equal(errors.length, 1);
@@ -4945,24 +4684,24 @@ test('agent_not_ready at start still opens the topic after turning on remote ans
     f.close();
   }
 });
-test('remote answers are turned on while the topic is still starting, after its agent started; a topic whose pane cannot get them fails to start', async () => {
+test('the agent of a topic is claimed while the topic is still starting, after it started; a topic whose agent cannot be claimed fails to start', async () => {
   const f = topicFixture();
   try {
     let during;
-    f.h.on['pane remote-answers'] = (args, run) => {
-      during = [f.store.data.topics[0].state, f.h.agents.map((a) => a.pane_id)];
-      return run(args);
+    f.rt.on.claim = (params, run) => {
+      during = [f.store.data.topics[0].state, f.rt.agents.map((a) => a.ref)];
+      return run(params);
     };
     await f.send({ messageId: 'om_1', content: 'one' });
-    assert.deepEqual(during, ['starting', ['w1:p1']]);
+    assert.deepEqual(during, ['starting', ['a1']]);
     assert.equal(f.store.data.topics[0].state, 'ready');
-    f.h.on['pane remote-answers'] = () => {
-      throw coded('agent_not_found', 'pane w1:p2 has no agent');
+    f.rt.on.claim = () => {
+      throw coded('agent_not_found', 'no agent a2');
     };
     await f.send({ messageId: 'om_2', content: 'two' });
     const t = f.store.data.topics[1];
-    assert.deepEqual([t.state, t.error], ['failed', 'pane w1:p2 has no agent']);
-    assert.equal(f.h.calls.filter((c) => c[1] === 'prompt').length, 1);
+    assert.deepEqual([t.state, t.error], ['failed', 'no agent a2']);
+    assert.equal(f.rt.calls.filter((c) => c[0] === 'prompt').length, 1);
     assert.deepEqual(
       f.replies.map((r) => r[3]),
       [notice('启动失败，请在 Bridge 管理台查看原因')],
@@ -4975,22 +4714,22 @@ test('a binding that requires the mention ignores every message without it, a fo
   const f = topicFixture({ binding: { requireMention: true } });
   try {
     await f.send({ messageId: 'om_1', content: 'no mention' });
-    assert.deepEqual([f.store.data.topics.length, f.h.calls.length], [0, 0]);
+    assert.deepEqual([f.store.data.topics.length, f.rt.calls.length], [0, 0]);
     await f.send({ messageId: 'om_2', content: 'with mention', mentionedBot: true });
     const t = f.store.data.topics[0];
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     f.reacted.length = 0;
     f.api.length = 0;
     delete t.cot;
     await f.send({ messageId: 'om_3', rootId: 'om_2', content: 'follow-up' });
     assert.deepEqual(
-      [f.h.calls, f.reacted, f.replies, f.api, t.messageIds, new Store(f.dir).data.topics[0].messageIds],
+      [f.rt.calls, f.reacted, f.replies, f.api, t.messageIds, new Store(f.dir).data.topics[0].messageIds],
       [[], [], [], [], ['om_2'], ['om_2']],
     );
     await f.send({ messageId: 'om_4', rootId: 'om_2', content: 'mentioned follow-up', mentionedBot: true });
-    assert.deepEqual(f.h.calls, [
-      ['agent', 'list'],
-      ['agent', 'prompt', 'w1:p1', 'mentioned follow-up'],
+    assert.deepEqual(f.rt.calls, [
+      ['list', {}],
+      ['prompt', { agent: 'a1', text: 'mentioned follow-up' }],
     ]);
     assert.deepEqual(t.messageIds, ['om_2', 'om_4']);
     assert.deepEqual(
@@ -5007,14 +4746,14 @@ test('a binding without the mention requirement, which every direct chat has, ha
   try {
     await f.send({ messageId: 'om_1', content: 'one' });
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
-    f.h.agents[0].agent_status = 'working';
+    f.rt.agents[0].status = 'working';
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: '/stop' });
     assert.deepEqual(
-      f.h.calls.filter((c) => ['prompt', 'send-keys'].includes(c[1])),
+      f.rt.calls.filter((c) => ['prompt', 'interrupt'].includes(c[0])),
       [
-        ['agent', 'prompt', 'w1:p1', 'one'],
-        ['agent', 'prompt', 'w1:p1', 'two'],
-        ['agent', 'send-keys', 'w1:p1', 'esc'],
+        ['prompt', { agent: 'a1', text: 'one' }],
+        ['prompt', { agent: 'a1', text: 'two' }],
+        ['interrupt', { agent: 'a1' }],
       ],
     );
     assert.deepEqual(f.store.data.topics[0].messageIds, ['om_1', 'om_2', 'om_3']);
@@ -5036,33 +4775,19 @@ test('begin opens a topic of the binding under any root message, also one the bo
       [['om_root', 'starting', ['om_root'], { id: 's1', n: 1 }]],
     );
     const agent = await delivered;
-    assert.equal(agent!.pane_id, 'w1:p1');
+    assert.equal(agent!.ref, 'a1');
     assert.deepEqual([topic.state, topic.title, topic.chatId, topic.machineId], ['ready', '每天的报告', 'oc_1', 'm']);
-    assert.deepEqual(f.h.calls.slice(2), [
-      ['tab', 'rename', 'w1:t1', '每天的报告'],
-      [
-        'agent',
-        'start',
-        topic.agentName,
-        '--kind',
-        'claude',
-        '--pane',
-        'w1:p1',
-        '--timeout',
-        '60000',
-        '--',
-        '--permission-mode',
-        'default',
-      ],
-      ['pane', 'remote-answers', 'w1:p1', 'on'],
-      ['agent', 'prompt', 'w1:p1', '写一份报告'],
+    assert.deepEqual(f.rt.calls, [
+      ['start', startOf(topic)],
+      ['claim', { agent: 'a1' }],
+      ['prompt', { agent: 'a1', text: '写一份报告' }],
     ]);
     assert.deepEqual([f.reacted, f.replies], [[], []]);
     assert.deepEqual(cotLog(f)[0], ['create', 'om_root']);
     assert.equal(topic.cot!.origin, 'om_root');
     // A topic that fails to start resolves to nothing.
-    f.h.on['agent start'] = () => {
-      throw coded('agent_pane_unavailable', 'no live terminal');
+    f.rt.on.start = () => {
+      throw coded('runtime_refused', 'no live terminal');
     };
     assert.equal(
       await f.topics.begin(allowed, f.b, 'om_root2', { title: 'x', msg: { messageId: 'om_root2', content: 'x' } })
@@ -5098,18 +4823,18 @@ test('a message of a person in a topic that a schedule opened records when it ca
     f.close();
   }
 });
-test('retiring a ready topic closes the pane of its agent, which takes its tab along, and then ends the topic with the notice given; a topic whose agent is gone ends without closing anything, and a pane that cannot be closed leaves the topic as it was', async () => {
+test('retiring a ready topic closes its agent and then ends the topic with the notice given; a topic whose agent is gone ends without closing anything, and an agent that cannot be closed leaves the topic as it was', async () => {
   const f = topicFixture();
   try {
     for (const [i, content] of ['one', 'two', 'three'].entries()) await f.send({ messageId: 'om_' + (i + 1), content });
     const [one, two, three] = f.store.data.topics;
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     f.replies.length = 0;
     f.api.length = 0;
     await f.topics.retire(one, '已关闭');
-    assert.deepEqual(f.h.calls, [
-      ['agent', 'list'],
-      ['pane', 'close', 'w1:p1'],
+    assert.deepEqual(f.rt.calls, [
+      ['list', {}],
+      ['close', { agent: 'a1' }],
     ]);
     assert.equal(one.state, 'closed');
     assert.deepEqual(
@@ -5121,20 +4846,20 @@ test('retiring a ready topic closes the pane of its agent, which takes its tab a
       ['update', 'complete'],
     );
     assert.equal(one.cot, undefined);
-    assert.deepEqual(f.store.data.logs.at(-1)!.message, `${one.agentName}：已关闭 pane w1:p1`);
-    // The pane id of an agent that is gone may name another pane by now.
-    f.h.agents = f.h.agents.filter((a) => a.pane_id !== 'w1:p2');
-    f.h.calls.length = 0;
+    assert.deepEqual(f.store.data.logs.at(-1)!.message, `${one.agentName}：已关闭 Agent a1`);
+    // The reference of an agent that is gone may name another agent by now.
+    f.rt.agents = f.rt.agents.filter((a) => a.ref !== 'a2');
+    f.rt.calls.length = 0;
     f.replies.length = 0;
     await f.topics.retire(two, '已关闭');
-    assert.deepEqual(f.h.calls, [['agent', 'list']]);
+    assert.deepEqual(f.rt.calls, [['list', {}]]);
     assert.equal(two.state, 'closed');
     assert.deepEqual(
       f.replies.map((r) => r[3]),
       [notice('该话题所在的 Agent 会话已退出，在话题里回复即可恢复会话')],
     );
-    f.h.on['pane close'] = () => {
-      throw Error('连接超时，请检查 SSH 与 Herdr 状态');
+    f.rt.on.close = () => {
+      throw Error('连接超时，请检查机器客户端');
     };
     f.replies.length = 0;
     await f.topics.retire(three, '已关闭');
@@ -5142,12 +4867,12 @@ test('retiring a ready topic closes the pane of its agent, which takes its tab a
     assert.deepEqual(f.replies, []);
     assert.deepEqual(
       f.store.data.logs.at(-1)!.message,
-      `${three.agentName}：未能关闭 pane，连接超时，请检查 SSH 与 Herdr 状态`,
+      `${three.agentName}：未能关闭 Agent，连接超时，请检查机器客户端`,
     );
     // A topic that is not ready is left alone.
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     await f.topics.retire(one, '已关闭');
-    assert.deepEqual(f.h.calls, []);
+    assert.deepEqual(f.rt.calls, []);
   } finally {
     f.close();
   }
@@ -5189,9 +4914,9 @@ test('the images and files of a message are downloaded and written into the topi
   try {
     let before!: typeof f.stored;
     const capture = () => {
-      f.h.on['agent prompt'] = (args, run) => {
+      f.rt.on.prompt = (params, run) => {
         before = [...f.stored];
-        return run(args);
+        return run(params);
       };
     };
     capture();
@@ -5217,28 +4942,26 @@ test('the images and files of a message are downloaded and written into the topi
     ]);
     assert.deepEqual(before, f.stored);
     assert.deepEqual(
-      f.h.calls.filter((c) => c[1] === 'prompt'),
+      f.rt.calls.filter((c) => c[0] === 'prompt'),
       [
         [
-          'agent',
           'prompt',
-          'w1:p1',
-          `看看这个报错 \n[图片 1：${dir}/om_1-1.png]\n[文件 1：日志 1.log，${dir}/om_1-2.log]`,
+          { agent: 'a1', text: `看看这个报错 \n[图片 1：${dir}/om_1-1.png]\n[文件 1：日志 1.log，${dir}/om_1-2.log]` },
         ],
       ],
     );
-    assert.deepEqual([t.title, f.h.calls[2]], ['看看这个报错', ['tab', 'rename', 'w1:t1', '看看这个报错']]);
+    assert.deepEqual([t.title, f.rt.calls[0][1].title], ['看看这个报错', '看看这个报错']);
     assert.equal(t.attachmentDir, dir);
     assert.equal(new Store(f.dir).data.topics[0].attachmentDir, dir);
     assert.deepEqual(f.replies, []);
     assert.deepEqual(attachmentLogs(f), []);
     // In the ready topic, an image alone; then text, which downloads nothing.
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     capture();
     await f.send({ messageId: 'om_2', rootId: 'om_1', ...imageOf('img_c') });
-    assert.deepEqual(f.h.calls, [
-      ['agent', 'list'],
-      ['agent', 'prompt', 'w1:p1', `[图片 1：${dir}/om_2-1.png]`],
+    assert.deepEqual(f.rt.calls, [
+      ['list', {}],
+      ['prompt', { agent: 'a1', text: `[图片 1：${dir}/om_2-1.png]` }],
     ]);
     assert.equal(before.length, 3);
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: '谢谢' });
@@ -5265,9 +4988,9 @@ test('an attachment that cannot be downloaded, exceeds its limit or cannot be wr
       return store(m, root, dir, name, body);
     };
     let noticed;
-    f.h.on['agent prompt'] = (args, run) => {
+    f.rt.on.prompt = (params, run) => {
       noticed = f.replies.length;
-      return run(args);
+      return run(params);
     };
     await f.send({
       messageId: 'om_1',
@@ -5285,7 +5008,7 @@ test('an attachment that cannot be downloaded, exceeds its limit or cannot be wr
     const t = f.store.data.topics[0],
       dir = `/home/u/work/.herdr-bridge/${t.id}`;
     assert.deepEqual(
-      f.h.calls.filter((c) => c[1] === 'prompt').map((c) => c[3]),
+      f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text),
       [
         `四个附件\n[图片 1：${dir}/om_1-1.png][图片 2：下载失败][图片 3：下载失败]\n[文件 1：下载失败]\n[文件 2：下载失败]`,
       ],
@@ -5312,7 +5035,7 @@ test('an attachment that cannot be downloaded, exceeds its limit or cannot be wr
     // Nothing written: the topic has no attachment directory.
     await f.send({ messageId: 'om_2', ...imageOf('img_gone') });
     const other = f.store.data.topics[1];
-    assert.equal(f.h.calls.filter((c) => c[1] === 'prompt').at(-1)![3], '[图片 1：下载失败]');
+    assert.equal(f.rt.calls.filter((c) => c[0] === 'prompt').at(-1)![1].text, '[图片 1：下载失败]');
     assert.equal(other.attachmentDir, undefined);
     assert.deepEqual(f.replies.at(-1)!.slice(2), ['om_2', notice('未能把附件交给 Agent：图片 1 下载失败')]);
   } finally {
@@ -5323,11 +5046,11 @@ test('a kind of message that Bridge cannot forward gets a notice in its thread a
   const f = topicFixture();
   try {
     await f.send({ messageId: 'om_1', ...sticker });
-    assert.deepEqual([f.store.data.topics, f.h.calls, f.reacted, f.downloads], [[], [], [], []]);
+    assert.deepEqual([f.store.data.topics, f.rt.calls, f.reacted, f.downloads], [[], [], [], []]);
     assert.deepEqual(f.replies, [['a', 'oc_1', 'om_1', notice(unsupportedText)]]);
     await f.send({ messageId: 'om_2', content: 'hi' });
     f.replies.length = 0;
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     f.reacted.length = 0;
     await f.send({
       messageId: 'om_3',
@@ -5337,7 +5060,7 @@ test('a kind of message that Bridge cannot forward gets a notice in its thread a
       resources: [],
     });
     assert.deepEqual(
-      [f.replies, f.h.calls, f.reacted, f.store.data.topics[0].messageIds],
+      [f.replies, f.rt.calls, f.reacted, f.store.data.topics[0].messageIds],
       [[['a', 'oc_1', 'om_2', notice(unsupportedText)]], [], [], ['om_2']],
     );
     f.topics.reply = async () => {
@@ -5368,26 +5091,26 @@ test('the attachment directory of a topic is removed when the topic ends and whe
     const [one, two, three, four] = f.store.data.topics,
       dirOf = (t: Topic) => `/home/u/work/.herdr-bridge/${t.id}`;
     // The agents of the first two topics exit.
-    f.h.agents = f.h.agents.filter((a) => !['w1:p1', 'w1:p2'].includes(a.pane_id));
-    await f.topics.sync(f.m, f.h.agents);
+    f.rt.agents = f.rt.agents.filter((a) => !['a1', 'a2'].includes(a.ref));
+    await f.topics.sync(f.m, f.rt.agents);
     assert.deepEqual([one.state, two.state], ['closed', 'closed']);
     assert.deepEqual(f.removed, [['m', dirOf(one)]]);
     assert.equal(one.attachmentDir, undefined);
     assert.equal(new Store(f.dir).data.topics[0].attachmentDir, undefined);
     // A removal that fails keeps the record for the next try.
     f.topics.removeDirectory = async () => {
-      throw Error('连接超时，请检查 SSH 与 Herdr 状态');
+      throw Error('连接超时，请检查机器客户端');
     };
-    f.h.agents = f.h.agents.filter((a) => a.pane_id !== 'w1:p3');
-    await f.topics.sync(f.m, f.h.agents);
+    f.rt.agents = f.rt.agents.filter((a) => a.ref !== 'a3');
+    await f.topics.sync(f.m, f.rt.agents);
     assert.deepEqual([three.state, three.attachmentDir], ['closed', dirOf(three)]);
     assert.deepEqual(attachmentLogs(f), [
-      ['error', `${three.agentName}：未能删除附件目录，连接超时，请检查 SSH 与 Herdr 状态`],
+      ['error', `${three.agentName}：未能删除附件目录，连接超时，请检查机器客户端`],
     ]);
     f.topics.removeDirectory = async (m, dir) => {
       f.removed.push([m.id, dir]);
     };
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     await f.topics.unbind('b');
     assert.deepEqual(
       f.removed.slice(1).sort(),
@@ -5396,25 +5119,25 @@ test('the attachment directory of a topic is removed when the topic ends and whe
         ['m', dirOf(four)],
       ].sort(),
     );
-    assert.deepEqual(f.h.calls, [['pane', 'remote-answers', 'w1:p4', 'off']]);
+    assert.deepEqual(f.rt.calls, [['release', { agent: 'a4' }]]);
     assert.deepEqual(f.store.data.topics, []);
   } finally {
     f.close();
   }
 });
 
-// A ready topic whose agent runs in w1:p1, with the COT c1 of its first message om_1 open unless the fixture options refuse it;
-// snapshot(seq) is an agent list in which that agent reports reply_seq seq. om_1 mentions the bot, as a binding that requires it needs.
+// A ready topic whose agent runs in a1, with the COT c1 of its first message om_1 open unless the fixture options refuse it;
+// snapshot(seq) is an agent list in which that agent reports replySeq seq. om_1 mentions the bot, as a binding that requires it needs.
 async function readyTopic(options?: TopicOptions) {
   const f = topicFixture(options);
   await f.send({ messageId: 'om_1', content: 'one', mentionedBot: true });
-  f.h.calls.length = 0;
+  f.rt.calls.length = 0;
   f.replies.length = 0;
   f.api.length = 0;
   return {
     ...f,
     t: f.store.data.topics[0],
-    snapshot: (reply_seq: number) => f.h.agents.map((a) => ({ ...a, reply_seq })),
+    snapshot: (replySeq: number) => f.rt.agents.map((a) => ({ ...a, replySeq })),
   };
 }
 const forwarded = (f: { store: Store }) =>
@@ -5423,22 +5146,22 @@ test('new replies of a topic agent are fetched after the stored seq and sent in 
   const f = await readyTopic();
   try {
     delete (f.t as Partial<Topic>).replySeq;
-    f.h.retained['w1:p1'] = [
+    f.rt.replies['a1'] = [
       { seq: 1, text: '**第一条**' },
       { seq: 2, text: '第二条\n\n- 列表' },
     ];
     await f.topics.sync(f.m, f.snapshot(2));
-    assert.deepEqual(f.h.calls, [['agent', 'replies', 'w1:p1', '--after', '0']]);
+    assert.deepEqual(f.rt.calls, [['replies', { agent: 'a1', after: 0 }]]);
     assert.deepEqual(f.replies, [
       ['a', 'oc_1', 'om_1', replyOf('**第一条**')],
       ['a', 'oc_1', 'om_1', replyOf('第二条\n\n- 列表', '第二条 - 列表')],
     ]);
     assert.equal(new Store(f.dir).data.topics[0].replySeq, 2);
-    f.h.retained['w1:p1'].push({ seq: 5, text: '第三条' });
-    f.h.calls.length = 0;
+    f.rt.replies['a1'].push({ seq: 5, text: '第三条' });
+    f.rt.calls.length = 0;
     f.replies.length = 0;
     await f.topics.sync(f.m, f.snapshot(5));
-    assert.deepEqual(f.h.calls, [['agent', 'replies', 'w1:p1', '--after', '2']]);
+    assert.deepEqual(f.rt.calls, [['replies', { agent: 'a1', after: 2 }]]);
     assert.deepEqual(
       f.replies.map((r) => r[3]),
       [replyOf('第三条')],
@@ -5450,16 +5173,16 @@ test('new replies of a topic agent are fetched after the stored seq and sent in 
     f.close();
   }
 });
-test('an unchanged reply_seq, or an agent without one from an older Herdr, calls nothing and sends nothing', async () => {
+test('an unchanged replySeq, or an agent without one from an older Herdr, calls nothing and sends nothing', async () => {
   const f = await readyTopic();
   try {
-    f.h.retained['w1:p1'] = [{ seq: 3, text: 'x' }];
+    f.rt.replies['a1'] = [{ seq: 3, text: 'x' }];
     f.t.replySeq = 3;
     await f.topics.sync(f.m, f.snapshot(3));
-    await f.topics.sync(f.m, f.h.agents);
+    await f.topics.sync(f.m, f.rt.agents);
     delete (f.t as Partial<Topic>).replySeq;
-    await f.topics.sync(f.m, f.h.agents);
-    assert.deepEqual([f.h.calls, f.replies], [[], []]);
+    await f.topics.sync(f.m, f.rt.agents);
+    assert.deepEqual([f.rt.calls, f.replies], [[], []]);
   } finally {
     f.close();
   }
@@ -5467,14 +5190,14 @@ test('an unchanged reply_seq, or an agent without one from an older Herdr, calls
 test('syncs with the same snapshot fetch the replies once', async () => {
   const f = await readyTopic();
   try {
-    f.h.retained['w1:p1'] = [
+    f.rt.replies['a1'] = [
       { seq: 1, text: 'a' },
       { seq: 2, text: 'b' },
     ];
     const snapshot = f.snapshot(2);
     await Promise.all([f.topics.sync(f.m, snapshot), f.topics.sync(f.m, snapshot)]);
     await f.topics.sync(f.m, snapshot);
-    assert.equal(f.h.calls.length, 1);
+    assert.equal(f.rt.calls.length, 1);
     assert.deepEqual(
       f.replies.map((r) => r[3]),
       [replyOf('a'), replyOf('b')],
@@ -5491,7 +5214,7 @@ test('each reply seq is on disk before its send; a failed send is logged once, n
       seen.push([markdownIn(card), new Store(f.dir).data.topics[0].replySeq]);
       if (markdownIn(card) === '一') throw Error('飞书未连接');
     });
-    f.h.retained['w1:p1'] = [
+    f.rt.replies['a1'] = [
       { seq: 1, text: '一' },
       { seq: 2, text: '二' },
     ];
@@ -5501,7 +5224,7 @@ test('each reply seq is on disk before its send; a failed send is logged once, n
       ['一', 1],
       ['二', 2],
     ]);
-    assert.equal(f.h.calls.length, 1);
+    assert.equal(f.rt.calls.length, 1);
     assert.equal(f.t.replySeq, 2);
     assert.deepEqual(forwarded(f), [
       ['error', `个人助手：${f.t.agentName} 的回复未发出，飞书未连接`],
@@ -5511,25 +5234,25 @@ test('each reply seq is on disk before its send; a failed send is logged once, n
     f.close();
   }
 });
-test('a reply_seq below the stored one, after Herdr restarted and counts from 1 again, fetches all replies and sends those up to the snapshot', async () => {
+test('a replySeq below the stored one, after Herdr restarted and counts from 1 again, fetches all replies and sends those up to the snapshot', async () => {
   const f = await readyTopic();
   try {
     f.t.replySeq = 7;
-    f.h.retained['w1:p1'] = [
+    f.rt.replies['a1'] = [
       { seq: 1, text: '一' },
       { seq: 2, text: '二' },
       { seq: 3, text: '快照之后' },
     ];
     await f.topics.sync(f.m, f.snapshot(2));
-    assert.deepEqual(f.h.calls, [['agent', 'replies', 'w1:p1']]);
+    assert.deepEqual(f.rt.calls, [['replies', { agent: 'a1' }]]);
     assert.deepEqual(
       f.replies.map((r) => r[3]),
       [replyOf('一'), replyOf('二')],
     );
     assert.equal(f.t.replySeq, 2);
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     await f.topics.sync(f.m, f.snapshot(3));
-    assert.deepEqual(f.h.calls, [['agent', 'replies', 'w1:p1', '--after', '2']]);
+    assert.deepEqual(f.rt.calls, [['replies', { agent: 'a1', after: 2 }]]);
     assert.deepEqual(f.replies.at(-1)![3], replyOf('快照之后'));
   } finally {
     f.close();
@@ -5538,7 +5261,7 @@ test('a reply_seq below the stored one, after Herdr restarted and counts from 1 
 test('a truncated reply ends with a note pointing to Herdr, in plain text after its markdown', async () => {
   const f = await readyTopic();
   try {
-    f.h.retained['w1:p1'] = [
+    f.rt.replies['a1'] = [
       { seq: 1, text: '很长的回复', truncated: true },
       { seq: 2, text: '完整的回复', truncated: false },
     ];
@@ -5569,7 +5292,7 @@ test('a reply too large for one card goes out as several cards in order, each re
       long = '"'.repeat(12000);
     const text = ['开头的说明', '```ts', ...code, '```', '代码之后', long, '结尾'].join('\n');
     assert.ok(Buffer.byteLength(text) <= 64 * 1024);
-    f.h.retained['w1:p1'] = [{ seq: 1, text, truncated: true }];
+    f.rt.replies['a1'] = [{ seq: 1, text, truncated: true }];
     await f.topics.sync(f.m, f.snapshot(1));
     const cards = f.replies.map((r) => r[3].card),
       parts = cards.map(markdownIn),
@@ -5620,7 +5343,7 @@ test('a card that fails ends its reply: the cards after it are dropped, nothing 
       if (++calls === 2) throw Error('飞书未连接');
       return reply(...args);
     };
-    f.h.retained['w1:p1'] = [
+    f.rt.replies['a1'] = [
       { seq: 1, text: Array(300).fill('"'.repeat(100)).join('\n') },
       { seq: 2, text: '下一条' },
     ];
@@ -5693,9 +5416,9 @@ test('a later message in the thread is an input of the task before the agent is 
   const f = await readyTopic();
   try {
     const seen: string[][] = [];
-    f.h.on['agent prompt'] = async (args, run) => {
+    f.rt.on.prompt = async (params, run) => {
       seen.push(taskView(f).inputs.map((i) => i.ref!));
-      return run(args);
+      return run(params);
     };
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '再做一件事' });
     assert.deepEqual(seen, [['feishu:om_1', 'feishu:om_2']]);
@@ -5703,7 +5426,7 @@ test('a later message in the thread is an input of the task before the agent is 
       taskView(f).inputs.map((i) => i.body),
       [{ text: 'one' }, { text: '再做一件事' }],
     );
-    f.h.on['agent prompt'] = async () => {
+    f.rt.on.prompt = async () => {
       throw Error('herdr 不可用');
     };
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: '失败的一条' });
@@ -5763,7 +5486,7 @@ test('every new agent reply is an output of the task delivered to the thread sin
       seen.push(new Store(f.dir).data.topics[0].replySeq);
       return reply(...args);
     };
-    f.h.retained['w1:p1'] = [
+    f.rt.replies['a1'] = [
       { seq: 1, text: '一' },
       { seq: 2, text: '二', truncated: true },
     ];
@@ -5798,7 +5521,7 @@ test('a card of a reply that fails leaves the delivery failed with the count of 
       if (++calls === 2) throw Error('飞书未连接');
       return reply(...args);
     };
-    f.h.retained['w1:p1'] = [{ seq: 1, text: Array(300).fill('"'.repeat(100)).join('\n') }];
+    f.rt.replies['a1'] = [{ seq: 1, text: Array(300).fill('"'.repeat(100)).join('\n') }];
     await f.topics.sync(f.m, f.snapshot(1));
     const [d] = taskView(f).deliveries;
     assert.deepEqual([d.state, d.error, d.receipt], ['failed', '只发出了前 1 张卡片，飞书未连接', null]);
@@ -5905,7 +5628,6 @@ test('a long reply with mentions still splits within the size limit', async () =
 test('what the agent attaches and drafts through bridge-message lands in the same task as the conversation', async () => {
   const f = await readyTopic();
   try {
-    f.m.session = 'default';
     const owner = f.m,
       call = loose<Call>(async (_m, method) =>
         method === 'ownerMessage'
@@ -5935,7 +5657,7 @@ test('what the agent attaches and drafts through bridge-message lands in the sam
       outbox: new Outbox(path.join(f.store.dir, 'outbox')),
       prefix: false,
     });
-    await messages.call(f.m, 'attach', { pane: 'w1:p1', messageId: 'om_x' });
+    await messages.call(f.m, 'attach', { agent: 'a1', messageId: 'om_x' });
     assert.equal(f.tasks.list().length, 1);
     assert.deepEqual(
       taskView(f).inputs.map((i) => i.ref),
@@ -5945,7 +5667,7 @@ test('what the agent attaches and drafts through bridge-message lands in the sam
     f.close();
   }
 });
-test('sync forwards replies only for ready topics of its machine, bridge-opened or adopted, whose pane has an agent with remote answers on, whatever its name', async () => {
+test('sync forwards replies only for ready topics of its machine, bridge-opened or adopted, whose agent is there and claimed, whatever its name', async () => {
   const f = topicFixture();
   try {
     const topic = {
@@ -5953,7 +5675,7 @@ test('sync forwards replies only for ready topics of its machine, bridge-opened 
       appId: 'a',
       chatId: 'oc_1',
       machineId: 'm',
-      paneId: 'w1:p1',
+      agent: 'w1:p1',
       agentName: 'feishu-1',
       state: 'ready',
       replySeq: 0,
@@ -5968,19 +5690,19 @@ test('sync forwards replies only for ready topics of its machine, bridge-opened 
         ...topic,
         id: 'adopted',
         rootId: 'om_adopted',
-        paneId: 'w1:p4',
+        agent: 'w1:p4',
         agentName: 'review',
         adopted: { picker: 'om_card', kind: 'claude' },
       } as Topic,
     ];
-    f.h.retained = { 'w1:p1': [{ seq: 1, text: 'hi' }], 'w1:p4': [{ seq: 1, text: 'adopted hi' }] };
+    f.rt.replies = { 'w1:p1': [{ seq: 1, text: 'hi' }], 'w1:p4': [{ seq: 1, text: 'adopted hi' }] };
     await f.topics.sync(f.m, [
-      { name: 'someone-else', pane_id: 'w1:p1', reply_seq: 1, remote_answers: true } as Agent,
-      { pane_id: 'w1:p4', reply_seq: 1, remote_answers: true } as Agent,
+      listed('w1:p1', { name: 'someone-else', replySeq: 1, claimed: true }),
+      listed('w1:p4', { replySeq: 1, claimed: true }),
     ]);
-    assert.deepEqual(f.h.calls, [
-      ['agent', 'replies', 'w1:p1', '--after', '0'],
-      ['agent', 'replies', 'w1:p4', '--after', '0'],
+    assert.deepEqual(f.rt.calls, [
+      ['replies', { agent: 'w1:p1', after: 0 }],
+      ['replies', { agent: 'w1:p4', after: 0 }],
     ]);
     assert.deepEqual(f.replies, [
       ['a', 'oc_1', 'om_ready', replyOf('hi')],
@@ -5992,33 +5714,33 @@ test('sync forwards replies only for ready topics of its machine, bridge-opened 
 });
 const endedNotice = notice('该话题所在的 Agent 会话已退出，在话题里回复即可恢复会话'),
   adoptedGone = notice('被接管的 Agent 已退出、已被替换或所在 pane 已关闭，话题已结束接管');
-test('a ready topic ends in sync with one notice once a fresh agent list confirms that its pane closed or its agent no longer has remote answers on; a stale list ends nothing', async () => {
+test('a ready topic ends in sync with one notice once a fresh agent list confirms that its agent is gone or no longer claimed; a stale list ends nothing', async () => {
   const f = await readyTopic();
   try {
     const t = f.t,
-      agent = f.h.agents[0];
-    assert.equal(agent.remote_answers, true);
-    // A list taken before remote answers were turned on: the fresh list still has them.
-    await f.topics.sync(f.m, [{ ...agent, remote_answers: undefined }]);
+      agent = f.rt.agents[0];
+    assert.equal(agent.claimed, true);
+    // A list taken before the claim: the fresh list has the claim.
+    await f.topics.sync(f.m, [{ ...agent, claimed: false }]);
     await f.topics.sync(f.m, []);
-    assert.deepEqual(f.h.calls, [
-      ['agent', 'list'],
-      ['agent', 'list'],
+    assert.deepEqual(f.rt.calls, [
+      ['list', {}],
+      ['list', {}],
     ]);
     assert.equal(t.state, 'ready');
     assert.deepEqual(f.replies, []);
-    // Herdr clears the setting when the agent exits or changes: a list without it ends the topic.
-    f.h.calls.length = 0;
-    delete agent.remote_answers;
-    await Promise.all([f.topics.sync(f.m, f.h.agents), f.topics.sync(f.m, f.h.agents)]);
-    await f.topics.sync(f.m, f.h.agents);
+    // The runtime drops the claim when the agent exits or another client takes it: a list without it ends the topic.
+    f.rt.calls.length = 0;
+    agent.claimed = false;
+    await Promise.all([f.topics.sync(f.m, f.rt.agents), f.topics.sync(f.m, f.rt.agents)]);
+    await f.topics.sync(f.m, f.rt.agents);
     assert.equal(t.state, 'closed');
     assert.equal(new Store(f.dir).data.topics[0].state, 'closed');
     assert.deepEqual(
       f.replies.map((r) => r.slice(2)),
       [['om_1', endedNotice]],
     );
-    assert.deepEqual(f.h.calls, [['agent', 'list']]);
+    assert.deepEqual(f.rt.calls, [['list', {}]]);
     assert.deepEqual(f.unreacted, [['a', 'om_1', 'r_om_1']]);
   } finally {
     f.close();
@@ -6027,22 +5749,18 @@ test('a ready topic ends in sync with one notice once a fresh agent list confirm
 test('sync runs in the topic queue after a message being prompted', async () => {
   const f = await readyTopic();
   try {
-    f.h.retained['w1:p1'] = [{ seq: 1, text: 'done' }];
-    f.h.on['agent prompt'] = async (args, run) => {
+    f.rt.replies['a1'] = [{ seq: 1, text: 'done' }];
+    f.rt.on.prompt = async (params, run) => {
       await later(20);
-      return run(args);
+      return run(params);
     };
     await Promise.all([
       f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' }),
       f.topics.sync(f.m, f.snapshot(1)),
     ]);
     assert.deepEqual(
-      f.h.calls.map((c) => c.slice(0, 2)),
-      [
-        ['agent', 'list'],
-        ['agent', 'prompt'],
-        ['agent', 'replies'],
-      ],
+      f.rt.calls.map((c) => c[0]),
+      ['list', 'prompt', 'replies'],
     );
     assert.deepEqual(
       f.replies.map((r) => r[3]),
@@ -6055,10 +5773,10 @@ test('sync runs in the topic queue after a message being prompted', async () => 
 test('a queued reply fetch whose binding was removed meanwhile sends nothing', async () => {
   const f = await readyTopic();
   try {
-    f.h.retained['w1:p1'] = [{ seq: 1, text: 'done' }];
-    f.h.on['agent prompt'] = async (args, run) => {
+    f.rt.replies['a1'] = [{ seq: 1, text: 'done' }];
+    f.rt.on.prompt = async (params, run) => {
       await later(20);
-      return run(args);
+      return run(params);
     };
     const done = Promise.all([
       f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' }),
@@ -6068,7 +5786,7 @@ test('a queued reply fetch whose binding was removed meanwhile sends nothing', a
     f.store.data.topics = [];
     await done;
     assert.deepEqual(
-      f.h.calls.map((c) => c[1]),
+      f.rt.calls.map((c) => c[0]),
       ['list', 'prompt'],
     );
     assert.deepEqual(f.replies, []);
@@ -6082,10 +5800,10 @@ test('every message a topic accepts gets a OneSecond reaction at once, even whil
   const f = topicFixture();
   try {
     let during;
-    f.h.on['agent start'] = async (args, run) => {
+    f.rt.on.start = async (params, run) => {
       await later(20);
       during = f.reacted.map((r) => r[1]);
-      return run(args);
+      return run(params);
     };
     await Promise.all([
       f.send({ messageId: 'om_1', content: 'one' }),
@@ -6112,14 +5830,14 @@ test('every message a topic accepts gets a OneSecond reaction at once, even whil
     f.close();
   }
 });
-test('a reaction is recorded on disk without a state seq, which becomes the state_change_seq that the prompt returned', async () => {
+test('a reaction is recorded on disk without a state seq, which becomes the stateSeq that the prompt returned', async () => {
   const f = topicFixture({ cot: false });
   try {
     let before;
-    f.h.on['agent prompt'] = (args, run) => {
+    f.rt.on.prompt = (params, run) => {
       before = onDisk(f);
-      const r = run(args) as { agent: Agent };
-      return { ...r, agent: { ...r.agent, state_change_seq: 7 } };
+      const agent = run(params) as Promise<AgentState>;
+      return agent.then((x) => ({ ...x, stateSeq: 7 }));
     };
     await f.send({ messageId: 'om_1', content: 'one' });
     assert.deepEqual(before, [{ messageId: 'om_1', reactionId: 'r_om_1', stateSeq: null }]);
@@ -6132,9 +5850,7 @@ test('a reaction is recorded on disk without a state seq, which becomes the stat
 test('sync removes the reaction of a turn that has ended: the agent is idle or done and has changed state since the prompt', async () => {
   const f = await readyTopic({ cot: false });
   try {
-    const agent = (agent_status: string, state_change_seq: number) => [
-      { ...f.h.agents[0], agent_status, state_change_seq },
-    ];
+    const agent = (status: AgentStatus, stateSeq: number) => [{ ...f.rt.agents[0], status, stateSeq }];
     // A message still waiting for its prompt keeps its reaction whatever the agent does.
     f.t.reactions.push({ messageId: 'om_waiting', reactionId: 'r_waiting', stateSeq: null });
     for (const snapshot of [
@@ -6143,7 +5859,7 @@ test('sync removes the reaction of a turn that has ended: the agent is idle or d
       agent('unknown', 5),
       agent('idle', 1),
       agent('done', 1),
-      [{ ...agent('done', 5)[0], name: 'someone-else', remote_answers: undefined }],
+      [{ ...agent('done', 5)[0], name: 'someone-else', claimed: false }],
       [],
     ])
       await f.topics.sync(f.m, snapshot);
@@ -6164,7 +5880,7 @@ test('sync removes the reaction of a turn that has ended: the agent is idle or d
     assert.deepEqual(f.unreacted, [['a', 'om_2', 'r_om_2']]);
     assert.deepEqual(onDisk(f), []);
     assert.deepEqual(
-      f.h.calls.filter((c) => c[1] === 'replies'),
+      f.rt.calls.filter((c) => c[0] === 'replies'),
       [],
     );
   } finally {
@@ -6181,13 +5897,13 @@ test('when a snapshot has new replies and ends a turn, the replies are sent befo
     f.topics.unreact = async (a, messageId) => {
       events.push('unreact ' + messageId);
     };
-    f.h.retained['w1:p1'] = [
+    f.rt.replies['a1'] = [
       { seq: 1, text: 'a' },
       { seq: 2, text: 'b' },
     ];
     await f.topics.sync(
       f.m,
-      f.h.agents.map((a) => ({ ...a, agent_status: 'done', state_change_seq: 3, reply_seq: 2 })),
+      f.rt.agents.map((a) => ({ ...a, status: 'done', stateSeq: 3, replySeq: 2 })),
     );
     assert.deepEqual(events, ['reply a', 'reply b', 'unreact om_1']);
   } finally {
@@ -6197,15 +5913,15 @@ test('when a snapshot has new replies and ends a turn, the replies are sent befo
 test('a message that is not prompted loses its reaction: failed start, blocked agent, prompt error or closed topic', async () => {
   const f = topicFixture();
   try {
-    f.h.on['agent start'] = () => {
+    f.rt.on.start = () => {
       throw coded('agent_pane_unavailable', 'no live terminal');
     };
     await f.send({ messageId: 'om_1', content: 'one' });
-    f.h.on['agent prompt'] = () => {
+    f.rt.on.prompt = () => {
       throw coded('agent_blocked', 'blocked');
     };
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
-    f.h.on['agent prompt'] = () => {
+    f.rt.on.prompt = () => {
       throw coded('agent_prompt_failed', 'pty closed');
     };
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: 'three' });
@@ -6222,9 +5938,9 @@ test('a message that is not prompted loses its reaction: failed start, blocked a
     const t = f.store.data.topics[0];
     t.state = 'closed';
     delete t.routed;
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     await f.send({ messageId: 'om_4', rootId: 'om_1', content: 'four' });
-    assert.deepEqual(f.h.calls, []);
+    assert.deepEqual(f.rt.calls, []);
     assert.deepEqual(f.unreacted.at(-1), ['a', 'om_4', 'r_om_4']);
     assert.deepEqual(onDisk(f), []);
   } finally {
@@ -6236,7 +5952,7 @@ test('a topic closed because its agent is gone loses every reaction', async () =
   try {
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
     f.t.reactions.push({ messageId: 'om_waiting', reactionId: 'r_waiting', stateSeq: null });
-    f.h.agents.length = 0;
+    f.rt.agents.length = 0;
     await f.topics.sync(f.m, []);
     assert.equal(f.t.state, 'closed');
     assert.deepEqual(
@@ -6258,7 +5974,7 @@ test('a reaction Feishu refuses is logged and the message is still prompted with
     };
     await f.send({ messageId: 'om_1', content: 'one' });
     assert.deepEqual(
-      f.h.calls.filter((c) => c[1] === 'prompt').map((c) => c[3]),
+      f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text),
       ['one'],
     );
     assert.deepEqual(onDisk(f), []);
@@ -6300,7 +6016,7 @@ test('a removal Feishu refuses is logged once and its record is dropped anyway',
       calls++;
       throw Error('飞书未连接');
     };
-    const done = f.h.agents.map((a) => ({ ...a, agent_status: 'done', state_change_seq: 2 }));
+    const done = list(f, { status: 'done', stateSeq: 2 });
     await f.topics.sync(f.m, done);
     await f.topics.sync(f.m, done);
     assert.equal(calls, 1);
@@ -6314,38 +6030,38 @@ test('a removal Feishu refuses is logged once and its record is dropped anyway',
   }
 });
 
-// Requests as `agent requests` reports them.
-const bash: HerdrRequest = {
+// Requests as a runtime reports them.
+const bash: AgentRequest = {
   id: 1,
   kind: 'permission',
-  tool_name: 'Bash',
+  toolName: 'Bash',
   description: '列出文件',
-  input_preview: 'ls -la',
+  inputPreview: 'ls -la',
   decisions: ['allow', 'allow_always', 'deny'],
 };
-const edit: HerdrRequest = {
+const edit: AgentRequest = {
   id: 2,
   kind: 'permission',
-  tool_name: 'Edit',
-  input_preview: '{"file_path":"a.txt"}',
+  toolName: 'Edit',
+  inputPreview: '{"file_path":"a.txt"}',
   decisions: ['allow', 'deny'],
 };
-const ask: HerdrRequest = {
+const ask: AgentRequest = {
   id: 3,
   kind: 'question',
-  tool_name: 'AskUserQuestion',
-  input_preview: '{}',
+  toolName: 'AskUserQuestion',
+  inputPreview: '{}',
   questions: [
     {
       question: '用哪种数据库？',
       header: '数据库',
       options: [{ label: 'PostgreSQL', description: '关系型' }, { label: 'SQLite' }],
-      multi_select: false,
+      multiSelect: false,
     },
     {
       question: '需要哪些功能？',
       options: [{ label: '登录' }, { label: '搜索' }, { label: '导出' }],
-      multi_select: true,
+      multiSelect: true,
     },
   ],
 };
@@ -6359,16 +6075,16 @@ const expiredCard = (title: string) => cardOf(title, 'grey', [plainText('已失�
 // Every element with the tag, at any depth.
 const find = (x: any, tag: string): Record<string, any>[] =>
   x && typeof x === 'object' ? [...(x.tag === tag ? [x] : []), ...Object.values(x).flatMap((v) => find(v, tag))] : [];
-// A ready topic whose agent in w1:p1 waits on requests. pending(ids) is an agent list that reports those request ids; cards() the cards
+// A ready topic whose agent in a1 waits on requests. pending(ids) is an agent list that reports those request ids; cards() the cards
 // sent into the thread; value(card,decision) the callback value of a button; click(...) a click by an allowed person; settled() waits for
 // the answers that clicks started.
-async function requestTopic(...requests: HerdrRequest[]) {
+async function requestTopic(...requests: AgentRequest[]) {
   const f = await readyTopic();
-  f.h.requests['w1:p1'] = requests;
+  f.rt.requests['a1'] = requests;
   return {
     ...f,
-    pending: (ids = f.h.requests['w1:p1'].map((r) => r.id), fields: Partial<Agent> = {}) =>
-      f.h.agents.map((a) => ({ ...a, request_ids: ids, ...fields })),
+    pending: (ids = f.rt.requests['a1'].map((r) => r.id), fields: Partial<ListedAgent> = {}) =>
+      list(f, { requestIds: ids, ...fields }),
     cards: () => f.replies.filter((r) => r[3].card.header).map((r) => r[3].card),
     records: () => new Store(f.dir).data.topics[0].cards,
     value: (card: Card, decision?: string) =>
@@ -6395,7 +6111,7 @@ test('each new request gets a card in the topic thread, recorded with its reques
       return reply(...args);
     };
     await f.topics.sync(f.m, f.pending());
-    assert.deepEqual(f.h.calls, [['agent', 'requests', 'w1:p1']]);
+    assert.deepEqual(f.rt.calls, [['requests', { agent: 'a1' }]]);
     assert.deepEqual(
       f.replies.map((r) => r.slice(0, 3)),
       [
@@ -6445,11 +6161,11 @@ test('each new request gets a card in the topic thread, recorded with its reques
     ]);
     assert.ok(!JSON.stringify(f.store.data.logs).includes('ls -la'));
     // Lists with the recorded ids, or from an older Herdr without request ids, call nothing.
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     await f.topics.sync(f.m, f.pending());
     f.t.cards = [];
-    await f.topics.sync(f.m, f.h.agents);
-    assert.deepEqual(f.h.calls, []);
+    await f.topics.sync(f.m, f.rt.agents);
+    assert.deepEqual(f.rt.calls, []);
     assert.equal(f.cards().length, 2);
     assert.deepEqual(f.updated, []);
   } finally {
@@ -6509,15 +6225,15 @@ test('a question card lists each question in a form with a single or multi selec
     f.close();
   }
 });
-test('Herdr leaves out empty lists and false flags: a question without options has only the 其他 input and is answered by it; a permission without decisions has no buttons', async () => {
-  const open: HerdrRequest = {
+test('a question without options has only the 其他 input and is answered by it; a permission without decisions has no buttons', async () => {
+  const open: AgentRequest = {
       id: 6,
       kind: 'question',
-      tool_name: 'AskUserQuestion',
-      input_preview: '{}',
-      questions: [{ question: '项目叫什么？' }],
+      toolName: 'AskUserQuestion',
+      inputPreview: '{}',
+      questions: [{ question: '项目叫什么？', options: [], multiSelect: false }],
     },
-    bare: HerdrRequest = { id: 7, kind: 'permission', tool_name: 'Bash', input_preview: 'ls' };
+    bare: AgentRequest = { id: 7, kind: 'permission', toolName: 'Bash', inputPreview: 'ls', decisions: [] };
   const f = await requestTopic(open, bare);
   try {
     await f.topics.sync(f.m, f.pending());
@@ -6529,11 +6245,11 @@ test('Herdr leaves out empty lists and false flags: a question without options h
     assert.deepEqual(plainCard, cardOf('权限确认 · Bash', 'orange', [plainText('ls')]));
     assert.deepEqual(f.click('om_bot_1', f.value(card), {}), { toast: { type: 'warning', content: '请回答所有问题' } });
     await f.settled();
-    f.click('om_bot_1', f.value(f.updated[0][2]), { other0: 'herdr' });
+    f.click('om_bot_1', f.value(f.updated[0][2]), { other0: 'norn' });
     await f.settled();
     assert.deepEqual(
-      f.h.calls.filter((c) => c[1] === 'answer'),
-      [['agent', 'answer', 'w1:p1', '6', '--answers', JSON.stringify({ '项目叫什么？': ['herdr'] })]],
+      f.rt.calls.filter((c) => c[0] === 'answer'),
+      [['answer', { agent: 'a1', request: 6, answer: { answers: { '项目叫什么？': ['norn'] } } }]],
     );
   } finally {
     f.close();
@@ -6557,9 +6273,9 @@ test('a card Feishu refuses is logged and left unrecorded, so the next list send
     await f.topics.sync(f.m, list);
     assert.equal(f.cards().length, 1);
     assert.deepEqual(f.records(), [{ requestId: 1, messageId: 'om_bot_1', title: '权限确认 · Bash' }]);
-    assert.deepEqual(f.h.calls, [
-      ['agent', 'requests', 'w1:p1'],
-      ['agent', 'requests', 'w1:p1'],
+    assert.deepEqual(f.rt.calls, [
+      ['requests', { agent: 'a1' }],
+      ['requests', { agent: 'a1' }],
     ]);
   } finally {
     f.close();
@@ -6587,7 +6303,7 @@ test('the card of a request that ended outside Feishu shows 已失效 with its t
   const f = await requestTopic(bash, edit, ask);
   try {
     await f.topics.sync(f.m, f.pending());
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     let onDiskAtUpdate: RequestCard[] | undefined;
     const update = f.topics.updateCard;
     f.topics.updateCard = async (...args) => {
@@ -6600,7 +6316,7 @@ test('the card of a request that ended outside Feishu shows 已失效 with its t
       onDiskAtUpdate!.map((c) => c.requestId),
       [2, 3],
     );
-    assert.deepEqual(f.h.calls, []);
+    assert.deepEqual(f.rt.calls, []);
     f.topics.updateCard = async () => {
       throw Error('飞书未连接');
     };
@@ -6627,7 +6343,7 @@ test('a topic closed because its agent is gone marks its cards 已失效', async
   const f = await requestTopic(bash);
   try {
     await f.topics.sync(f.m, f.pending());
-    f.h.agents.length = 0;
+    f.rt.agents.length = 0;
     await f.topics.sync(f.m, []);
     assert.equal(f.t.state, 'closed');
     assert.deepEqual(f.updated, [['a', 'om_bot_1', expiredCard('权限确认 · Bash')]]);
@@ -6643,22 +6359,22 @@ test('a click gets its toast at once; the decision then goes to Herdr outside th
     const [card] = f.cards();
     // A message whose prompt hangs holds the topic queue.
     let release!: () => void;
-    f.h.on['agent prompt'] = (args, run) =>
+    f.rt.on.prompt = (params, run) =>
       new Promise((r) => {
-        release = () => r(run(args));
+        release = () => r(run(params));
       });
     const message = f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
     await later(5);
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     assert.deepEqual(f.click('om_bot_1', f.value(card, 'allow')), { toast: { type: 'info', content: '正在提交' } });
     assert.equal(
-      f.h.calls.some((c) => c[1] === 'answer'),
+      f.rt.calls.some((c) => c[0] === 'answer'),
       false,
     );
     await f.settled();
-    assert.deepEqual(f.h.calls, [
-      ['agent', 'requests', 'w1:p1'],
-      ['agent', 'answer', 'w1:p1', '1', '--decision', 'allow'],
+    assert.deepEqual(f.rt.calls, [
+      ['requests', { agent: 'a1' }],
+      ['answer', { agent: 'a1', request: 1, answer: { decision: 'allow' } }],
     ]);
     assert.deepEqual(f.updated, [
       [
@@ -6689,10 +6405,10 @@ test('拒绝 tells the agent that the person refused in Feishu; 总是允许 is 
     f.click('om_bot_2', f.value(second, 'allow_always'));
     await f.settled();
     assert.deepEqual(
-      f.h.calls.filter((c) => c[1] === 'answer'),
+      f.rt.calls.filter((c) => c[0] === 'answer'),
       [
-        ['agent', 'answer', 'w1:p1', '1', '--decision', 'deny', '--message', '用户在飞书中拒绝了这次操作'],
-        ['agent', 'answer', 'w1:p1', '4', '--decision', 'allow_always'],
+        ['answer', { agent: 'a1', request: 1, answer: { decision: 'deny', message: '用户在飞书中拒绝了这次操作' } }],
+        ['answer', { agent: 'a1', request: 4, answer: { decision: 'allow_always' } }],
       ],
     );
     assert.deepEqual(
@@ -6707,24 +6423,24 @@ test('拒绝 tells the agent that the person refused in Feishu; 总是允许 is 
     f.close();
   }
 });
-test('a click on a request that has ended, that Herdr reports as not found, or whose id Herdr now gives another request shows 已失效', async () => {
+test('a click on a request that has ended, that the runtime reports as not found, or whose id the runtime now gives another request shows 已失效', async () => {
   const f = await requestTopic(bash, edit, ask);
   try {
     await f.topics.sync(f.m, f.pending());
     const [one, two, three] = f.cards();
     // Ended before the click: nothing is answered.
-    f.h.requests['w1:p1'] = [edit, ask];
+    f.rt.requests['a1'] = [edit, ask];
     f.click('om_bot_1', f.value(one, 'allow'));
     await f.settled();
-    // Herdr restarted and counts ids from 1 again: id 2 is now another request.
-    f.h.requests['w1:p1'] = [{ ...bash, id: 2 }, ask];
+    // The runtime restarted and counts ids from 1 again: id 2 is now another request.
+    f.rt.requests['a1'] = [{ ...bash, id: 2 }, ask];
     f.click('om_bot_2', f.value(two, 'allow'));
     await f.settled();
     assert.equal(
-      f.h.calls.some((c) => c[1] === 'answer'),
+      f.rt.calls.some((c) => c[0] === 'answer'),
       false,
     );
-    f.h.on['agent answer'] = () => {
+    f.rt.on.answer = () => {
       throw coded('request_not_found', 'request 3 not found');
     };
     f.click('om_bot_3', f.value(three), { q0: '0', q1: ['1'] });
@@ -6744,8 +6460,8 @@ test('a click whose answer fails for another reason marks the card failed and dr
   try {
     await f.topics.sync(f.m, f.pending());
     const [card] = f.cards();
-    f.h.on['agent answer'] = () => {
-      throw Error('连接超时，请检查 SSH 与 Herdr 状态');
+    f.rt.on.answer = () => {
+      throw Error('连接超时，请检查机器客户端');
     };
     f.click('om_bot_1', f.value(card, 'allow'));
     await f.settled();
@@ -6753,10 +6469,7 @@ test('a click whose answer fails for another reason marks the card failed and dr
       ['a', 'om_bot_1', cardOf('权限确认 · Bash', 'grey', [plainText('提交失败。Agent 仍在等待时会重新发送卡片')])],
     ]);
     assert.deepEqual(f.records(), []);
-    assert.deepEqual(cardLogs(f).at(-1), [
-      'error',
-      `${f.t.agentName}：请求 #1 未能回答，连接超时，请检查 SSH 与 Herdr 状态`,
-    ]);
+    assert.deepEqual(cardLogs(f).at(-1), ['error', `${f.t.agentName}：请求 #1 未能回答，连接超时，请检查机器客户端`]);
     await f.topics.sync(f.m, f.pending());
     assert.equal(f.cards().length, 2);
     assert.deepEqual(f.records(), [{ requestId: 1, messageId: 'om_bot_2', title: '权限确认 · Bash' }]);
@@ -6771,9 +6484,9 @@ test('while a card is being answered from Feishu, a list without its request doe
     await f.topics.sync(f.m, f.pending());
     const [card] = f.cards();
     let release!: () => void;
-    f.h.on['agent answer'] = (args, run) =>
+    f.rt.on.answer = (params, run) =>
       new Promise((r) => {
-        release = () => r(run(args));
+        release = () => r(run(params));
       });
     f.click('om_bot_1', f.value(card, 'allow'));
     await later(5);
@@ -6788,7 +6501,7 @@ test('while a card is being answered from Feishu, a list without its request doe
     });
     release();
     await f.settled();
-    assert.equal(f.h.calls.filter((c) => c[1] === 'answer').length, 1);
+    assert.equal(f.rt.calls.filter((c) => c[0] === 'answer').length, 1);
     assert.deepEqual(
       f.updated.map((u) => find(u[2], 'markdown')[0]?.content),
       ['已允许 · <at id=ou_user></at>'],
@@ -6811,23 +6524,19 @@ test('a question card answers each question by its text: the chosen option, the 
     f.click('om_bot_2', f.value(second), { q0: '0', other0: ' MySQL ', q1: ['1'], other1: '全部' });
     await f.settled();
     assert.deepEqual(
-      f.h.calls.filter((c) => c[1] === 'answer'),
+      f.rt.calls.filter((c) => c[0] === 'answer'),
       [
         [
-          'agent',
           'answer',
-          'w1:p1',
-          '3',
-          '--answers',
-          JSON.stringify({ '用哪种数据库？': ['SQLite'], '需要哪些功能？': ['登录', '导出'] }),
+          {
+            agent: 'a1',
+            request: 3,
+            answer: { answers: { '用哪种数据库？': ['SQLite'], '需要哪些功能？': ['登录', '导出'] } },
+          },
         ],
         [
-          'agent',
           'answer',
-          'w1:p1',
-          '5',
-          '--answers',
-          JSON.stringify({ '用哪种数据库？': ['MySQL'], '需要哪些功能？': ['全部'] }),
+          { agent: 'a1', request: 5, answer: { answers: { '用哪种数据库？': ['MySQL'], '需要哪些功能？': ['全部'] } } },
         ],
       ],
     );
@@ -6856,7 +6565,7 @@ test('a question card with a question left unanswered gets a toast, is not submi
       await f.settled();
     }
     assert.equal(
-      f.h.calls.some((c) => c[1] === 'answer'),
+      f.rt.calls.some((c) => c[0] === 'answer'),
       false,
     );
     assert.deepEqual(
@@ -6882,8 +6591,8 @@ test('a question card with a question left unanswered gets a toast, is not submi
     f.click('om_bot_1', f.value(f.updated[2][2]), { q0: '0', q1: ['2'] });
     await f.settled();
     assert.deepEqual(
-      f.h.calls.filter((c) => c[1] === 'answer').map((c) => c.at(-1)),
-      [JSON.stringify({ '用哪种数据库？': ['PostgreSQL'], '需要哪些功能？': ['导出'] })],
+      f.rt.calls.filter((c) => c[0] === 'answer').map((c) => c[1].answer),
+      [{ answers: { '用哪种数据库？': ['PostgreSQL'], '需要哪些功能？': ['导出'] } }],
     );
   } finally {
     f.close();
@@ -6902,46 +6611,46 @@ test('a click on a card without a record gets a toast that the request has ended
     await f.settled();
     assert.deepEqual(f.updated, [['a', 'om_bot_1', expiredCard('权限确认 · Bash')]]);
     assert.deepEqual(f.records(), []);
-    assert.deepEqual(f.h.calls, [['agent', 'requests', 'w1:p1']]);
+    assert.deepEqual(f.rt.calls, [['requests', { agent: 'a1' }]]);
   } finally {
     f.close();
   }
 });
 const blockedNotice = notice('Agent 正在等待终端里的操作，请到 Herdr 中处理');
-test('an agent blocked without requests in two lists in a row with the same state_change_seq gets one notice for that blocked episode', async () => {
+test('an agent blocked without requests in two lists in a row with the same stateSeq gets one notice for that blocked episode', async () => {
   const f = await requestTopic(bash);
   try {
-    f.h.requests['w1:p1'] = [];
-    const list = (agent_status: string, state_change_seq: number, request_ids?: number[]) =>
-      f.h.agents.map((a) => ({ ...a, agent_status, state_change_seq, request_ids }));
-    await f.topics.sync(f.m, list('blocked', 4));
+    f.rt.requests['a1'] = [];
+    const agents = (status: AgentStatus, stateSeq: number, requestIds: number[] = []) =>
+      list(f, { status, stateSeq, requestIds });
+    await f.topics.sync(f.m, agents('blocked', 4));
     assert.deepEqual(f.replies, []);
-    await f.topics.sync(f.m, list('blocked', 4));
+    await f.topics.sync(f.m, agents('blocked', 4));
     assert.deepEqual(
       f.replies.map((r) => r.slice(1)),
       [['oc_1', 'om_1', blockedNotice]],
     );
     assert.equal(new Store(f.dir).data.topics[0].blockedSeq, 4);
-    await f.topics.sync(f.m, list('blocked', 4));
+    await f.topics.sync(f.m, agents('blocked', 4));
     assert.equal(f.replies.length, 1);
     // A new blocked episode gets its own notice; a list without the agent, or with the agent working, breaks the run of lists.
-    await f.topics.sync(f.m, list('blocked', 6));
+    await f.topics.sync(f.m, agents('blocked', 6));
     await f.topics.sync(f.m, []);
-    await f.topics.sync(f.m, list('blocked', 6));
+    await f.topics.sync(f.m, agents('blocked', 6));
     assert.equal(f.replies.length, 1);
-    await f.topics.sync(f.m, list('blocked', 6));
+    await f.topics.sync(f.m, agents('blocked', 6));
     assert.equal(f.replies.length, 2);
     // A blocked agent that waits on a request has a card instead.
-    f.h.requests['w1:p1'] = [bash];
-    await f.topics.sync(f.m, list('blocked', 8, [1]));
-    await f.topics.sync(f.m, list('blocked', 8, [1]));
+    f.rt.requests['a1'] = [bash];
+    await f.topics.sync(f.m, agents('blocked', 8, [1]));
+    await f.topics.sync(f.m, agents('blocked', 8, [1]));
     assert.deepEqual(
       f.replies.slice(2).map((r) => r[3].card.header?.title.content),
       ['权限确认 · Bash'],
     );
     // Other states never get the notice.
-    for (const status of ['working', 'idle', 'unknown'])
-      for (let i = 0; i < 2; i++) await f.topics.sync(f.m, list(status, 10));
+    for (const status of ['working', 'idle', 'unknown'] as AgentStatus[])
+      for (let i = 0; i < 2; i++) await f.topics.sync(f.m, agents(status, 10));
     assert.equal(f.replies.length, 3);
   } finally {
     f.close();
@@ -6950,9 +6659,9 @@ test('an agent blocked without requests in two lists in a row with the same stat
 test('a prompt that meets a blocked agent posts its own notice for that episode, and the lists that follow post none', async () => {
   const f = await readyTopic();
   try {
-    Object.assign(f.h.agents[0], { agent_status: 'blocked', state_change_seq: 3 });
-    f.h.on['agent prompt'] = () => {
-      throw coded('agent_blocked', 'agent w1:p1 is blocked');
+    Object.assign(f.rt.agents[0], { status: 'blocked', stateSeq: 3 });
+    f.rt.on.prompt = () => {
+      throw coded('agent_blocked', 'agent a1 is blocked');
     };
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
     assert.deepEqual(
@@ -6960,14 +6669,10 @@ test('a prompt that meets a blocked agent posts its own notice for that episode,
       [notice('Agent 正在等待确认，请到 Herdr 中处理后重发这条消息')],
     );
     assert.deepEqual(
-      f.h.calls.map((c) => c.slice(0, 2)),
-      [
-        ['agent', 'list'],
-        ['agent', 'prompt'],
-        ['agent', 'list'],
-      ],
+      f.rt.calls.map((c) => c[0]),
+      ['list', 'prompt', 'list'],
     );
-    for (let i = 0; i < 3; i++) await f.topics.sync(f.m, f.h.agents);
+    for (let i = 0; i < 3; i++) await f.topics.sync(f.m, f.rt.agents);
     assert.equal(f.replies.length, 1);
     assert.equal(f.t.blockedSeq, 3);
   } finally {
@@ -6999,7 +6704,7 @@ test('a prompted message gets a COT in the topic thread, created after the promp
     let prompted;
     const request = f.topics.request;
     f.topics.request = async (a, o) => {
-      prompted ??= f.h.calls.some((c) => c[1] === 'prompt');
+      prompted ??= f.rt.calls.some((c) => c[0] === 'prompt');
       return request(a, o);
     };
     await f.send({ messageId: 'om_1', content: 'one' });
@@ -7054,9 +6759,9 @@ test('a prompted message gets a COT in the topic thread, created after the promp
 test('the COT starts after the tool calls that the agent made before the prompt', async () => {
   const f = topicFixture();
   try {
-    f.h.on['agent prompt'] = (args, run) => {
-      const r = run(args) as { agent: Agent };
-      return { ...r, agent: { ...r.agent, tool_call_seq: 12 } };
+    f.rt.on.prompt = (params, run) => {
+      const agent = run(params) as Promise<AgentState>;
+      return agent.then((x) => ({ ...x, toolCallSeq: 12 }));
     };
     await f.send({ messageId: 'om_1', content: 'one' });
     assert.equal(f.store.data.topics[0].cot!.toolSeq, 12);
@@ -7072,8 +6777,8 @@ test('a message prompted while the COT of an earlier one is open keeps its react
     assert.deepEqual(onDisk(f), [{ messageId: 'om_2', reactionId: 'r_om_2', stateSeq: 1 }]);
     assert.equal(f.t.cot!.origin, 'om_1');
     delete f.t.cot;
-    f.h.on['agent prompt'] = () => {
-      throw coded('agent_blocked', 'agent w1:p1 is blocked');
+    f.rt.on.prompt = () => {
+      throw coded('agent_blocked', 'agent a1 is blocked');
     };
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: 'three' });
     assert.deepEqual(f.api, []);
@@ -7091,9 +6796,9 @@ test('a COT that Feishu refuses is logged and leaves the message its reaction un
     assert.equal(t.cot, undefined);
     assert.deepEqual(onDisk(f), [{ messageId: 'om_1', reactionId: 'r_om_1', stateSeq: 1 }]);
     assert.deepEqual(cotLogs(f), [['error', `${t.agentName}：未能创建 COT，飞书接口错误 99991672：Access denied`]]);
-    assert.equal(f.h.calls.filter((c) => c[1] === 'prompt').length, 1);
-    f.h.retained['w1:p1'] = [{ seq: 1, text: 'done' }];
-    await f.topics.sync(f.m, list(f, { agent_status: 'done', state_change_seq: 2, reply_seq: 1 }));
+    assert.equal(f.rt.calls.filter((c) => c[0] === 'prompt').length, 1);
+    f.rt.replies['a1'] = [{ seq: 1, text: 'done' }];
+    await f.topics.sync(f.m, list(f, { status: 'done', stateSeq: 2, replySeq: 1 }));
     assert.deepEqual(
       f.replies.map((r) => r[3]),
       [replyOf('done')],
@@ -7115,14 +6820,15 @@ test('a COT that Feishu refuses is logged and leaves the message its reaction un
 test('the tool calls of the agent become steps of the COT in seq order across lists: a start opens a step with its title or else its tool name and an icon, an end closes it as done or failed; the seq is on disk', async () => {
   const f = await readyTopic();
   try {
-    const calls: ToolCall[] = (f.h.toolCalls['w1:p1'] = [
-      { seq: 3, tool_call_id: 't1', phase: 'start', tool_name: 'Bash', title: 'npm test' },
-      { seq: 4, tool_call_id: 't2', phase: 'start', tool_name: 'Read', title: 'src/a.rs' },
-      { seq: 6, tool_call_id: 't1', phase: 'end', tool_name: 'Bash' },
-    ]);
-    const working = (seq: number) => list(f, { agent_status: 'working', state_change_seq: 2, tool_call_seq: seq });
+    const calls: ToolCall[] = [
+      { seq: 3, callId: 't1', phase: 'start', toolName: 'Bash', title: 'npm test', failed: false },
+      { seq: 4, callId: 't2', phase: 'start', toolName: 'Read', title: 'src/a.rs', failed: false },
+      { seq: 6, callId: 't1', phase: 'end', toolName: 'Bash', failed: false },
+    ];
+    f.rt.toolCalls['a1'] = calls;
+    const working = (seq: number) => list(f, { status: 'working', stateSeq: 2, toolCallSeq: seq });
     await f.topics.sync(f.m, working(6));
-    assert.deepEqual(f.h.calls, [['agent', 'tool-calls', 'w1:p1', '--after', '0']]);
+    assert.deepEqual(f.rt.calls, [['toolCalls', { agent: 'a1', after: 0 }]]);
     assert.deepEqual(cotLog(f), [
       [
         'update',
@@ -7135,20 +6841,20 @@ test('the tool calls of the agent become steps of the COT in seq order across li
     assert.equal(new Store(f.dir).data.topics[0].cot!.toolSeq, 6);
     // The same list again shows nothing new.
     await f.topics.sync(f.m, working(6));
-    assert.equal(f.h.calls.length, 1);
+    assert.equal(f.rt.calls.length, 1);
     assert.equal(f.api.length, 1);
     calls.push(
-      { seq: 9, tool_call_id: 't2', phase: 'end', tool_name: 'Read', failed: true },
-      { seq: 10, tool_call_id: 't3', phase: 'start', tool_name: 'Grep' },
-      { seq: 11, tool_call_id: 't4', phase: 'start', tool_name: 'apply_patch', title: 'a.rs' },
-      { seq: 12, tool_call_id: 't5', phase: 'start', tool_name: 'shell', title: 'ls' },
-      { seq: 13, tool_call_id: 't6', phase: 'start', tool_name: 'Task', title: '审查改动' },
-      { seq: 14, tool_call_id: 't7', phase: 'start', tool_name: 'Edit', title: '很'.repeat(300) },
+      { seq: 9, callId: 't2', phase: 'end', toolName: 'Read', failed: true },
+      { seq: 10, callId: 't3', phase: 'start', toolName: 'Grep', failed: false },
+      { seq: 11, callId: 't4', phase: 'start', toolName: 'apply_patch', title: 'a.rs', failed: false },
+      { seq: 12, callId: 't5', phase: 'start', toolName: 'shell', title: 'ls', failed: false },
+      { seq: 13, callId: 't6', phase: 'start', toolName: 'Task', title: '审查改动', failed: false },
+      { seq: 14, callId: 't7', phase: 'start', toolName: 'Edit', title: '很'.repeat(300), failed: false },
     );
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     f.api.length = 0;
     await f.topics.sync(f.m, working(14));
-    assert.deepEqual(f.h.calls, [['agent', 'tool-calls', 'w1:p1', '--after', '6']]);
+    assert.deepEqual(f.rt.calls, [['toolCalls', { agent: 'a1', after: 6 }]]);
     assert.deepEqual(cotLog(f), [
       [
         'update',
@@ -7167,19 +6873,19 @@ test('the tool calls of the agent become steps of the COT in seq order across li
     f.close();
   }
 });
-test('a tool call seq below the stored one, after Herdr restarted or handed off and counts from 1 again, fetches all tool calls and shows those up to the list; more than 50 events go out in updates of at most 50, in order', async () => {
+test('a tool call seq below the stored one, after the runtime restarted or handed off and counts from 1 again, fetches all tool calls and shows those up to the list; more than 50 events go out in updates of at most 50, in order', async () => {
   const f = await readyTopic();
   try {
     f.t.cot!.toolSeq = 40;
-    f.h.toolCalls['w1:p1'] = Array.from({ length: 31 }, (_, i) => ({
+    f.rt.toolCalls['a1'] = Array.from({ length: 31 }, (_, i) => ({
       seq: i + 1,
-      tool_call_id: 't' + (i + 1),
+      callId: 't' + (i + 1),
       phase: 'start',
-      tool_name: 'Bash',
+      toolName: 'Bash',
       title: 'step ' + (i + 1),
     }));
-    await f.topics.sync(f.m, list(f, { agent_status: 'working', state_change_seq: 2, tool_call_seq: 30 }));
-    assert.deepEqual(f.h.calls, [['agent', 'tool-calls', 'w1:p1']]);
+    await f.topics.sync(f.m, list(f, { status: 'working', stateSeq: 2, toolCallSeq: 30 }));
+    assert.deepEqual(f.rt.calls, [['toolCalls', { agent: 'a1' }]]);
     const batches = f.api.map((o) => o.data.events);
     assert.deepEqual(
       batches.map((b) => b.length),
@@ -7192,10 +6898,10 @@ test('a tool call seq below the stored one, after Herdr restarted or handed off 
     const stamps = batches.flat().map((e) => e.timestamp);
     assert.ok(stamps.every((s, i) => !i || s > stamps[i - 1]));
     assert.equal(f.t.cot!.toolSeq, 30);
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     f.api.length = 0;
-    await f.topics.sync(f.m, list(f, { agent_status: 'working', state_change_seq: 2, tool_call_seq: 31 }));
-    assert.deepEqual(f.h.calls, [['agent', 'tool-calls', 'w1:p1', '--after', '30']]);
+    await f.topics.sync(f.m, list(f, { status: 'working', stateSeq: 2, toolCallSeq: 31 }));
+    assert.deepEqual(f.rt.calls, [['toolCalls', { agent: 'a1', after: 30 }]]);
     assert.deepEqual(cotLog(f), [['update', 'c1', ...opened('t31', 'Bash', 'step 31', 'bash')]]);
   } finally {
     f.close();
@@ -7204,15 +6910,15 @@ test('a tool call seq below the stored one, after Herdr restarted or handed off 
 test('tool calls that cannot be fetched are fetched again with the next list; an update Feishu refuses is logged once and not repeated', async () => {
   const f = await readyTopic();
   try {
-    f.h.toolCalls['w1:p1'] = [{ seq: 3, tool_call_id: 't1', phase: 'start', tool_name: 'Bash', title: 'ls' }];
-    const working = list(f, { agent_status: 'working', state_change_seq: 2, tool_call_seq: 3 });
-    f.h.on['agent tool-calls'] = () => {
-      throw Error('连接超时，请检查 SSH 与 Herdr 状态');
+    f.rt.toolCalls['a1'] = [{ seq: 3, callId: 't1', phase: 'start', toolName: 'Bash', title: 'ls' }];
+    const working = list(f, { status: 'working', stateSeq: 2, toolCallSeq: 3 });
+    f.rt.on.toolCalls = () => {
+      throw Error('连接超时，请检查机器客户端');
     };
     await f.topics.sync(f.m, working);
     assert.deepEqual(f.api, []);
     assert.equal(f.t.cot!.toolSeq, 0);
-    assert.deepEqual(cotLogs(f), [['error', `${f.t.agentName}：未能读取工具调用，连接超时，请检查 SSH 与 Herdr 状态`]]);
+    assert.deepEqual(cotLogs(f), [['error', `${f.t.agentName}：未能读取工具调用，连接超时，请检查机器客户端`]]);
     const request = f.topics.request;
     f.topics.request = async (a, o) => {
       f.api.push(o as ApiRequest);
@@ -7231,8 +6937,8 @@ test('tool calls that cannot be fetched are fetched again with the next list; an
 test('while the agent waits for a confirmation, on a request card or blocked without one, the COT status says so after the steps that led there; once it runs again the COT says that before the steps that follow, each change once', async () => {
   const f = await requestTopic(bash);
   try {
-    f.h.toolCalls['w1:p1'] = [{ seq: 2, tool_call_id: 't1', phase: 'start', tool_name: 'Bash', title: 'ls -la' }];
-    const waiting = f.pending([1], { agent_status: 'blocked', state_change_seq: 3, tool_call_seq: 2 });
+    f.rt.toolCalls['a1'] = [{ seq: 2, callId: 't1', phase: 'start', toolName: 'Bash', title: 'ls -la' }];
+    const waiting = f.pending([1], { status: 'blocked', stateSeq: 3, toolCallSeq: 2 });
     await f.topics.sync(f.m, waiting);
     assert.deepEqual(cotLog(f), [
       ['update', 'c1', ...opened('t1', 'Bash', 'ls -la', 'bash'), ...said('status-3', '等待确认')],
@@ -7241,14 +6947,14 @@ test('while the agent waits for a confirmation, on a request card or blocked wit
     assert.equal(f.cards().length, 1);
     await f.topics.sync(f.m, waiting);
     assert.equal(f.api.length, 1);
-    f.h.toolCalls['w1:p1'].push({ seq: 5, tool_call_id: 't1', phase: 'end', tool_name: 'Bash' });
+    f.rt.toolCalls['a1'].push({ seq: 5, callId: 't1', phase: 'end', toolName: 'Bash' });
     f.api.length = 0;
-    await f.topics.sync(f.m, f.pending([], { agent_status: 'working', state_change_seq: 4, tool_call_seq: 5 }));
+    await f.topics.sync(f.m, f.pending([], { status: 'working', stateSeq: 4, toolCallSeq: 5 }));
     assert.deepEqual(cotLog(f), [['update', 'c1', ...said('status-4', '继续运行'), closed('t1')]]);
     assert.equal(f.t.cot!.waiting, false);
     // Blocked without a request, such as on a question that Feishu cannot answer.
     f.api.length = 0;
-    await f.topics.sync(f.m, f.pending([], { agent_status: 'blocked', state_change_seq: 6, tool_call_seq: 5 }));
+    await f.topics.sync(f.m, f.pending([], { status: 'blocked', stateSeq: 6, toolCallSeq: 5 }));
     assert.deepEqual(cotLog(f), [['update', 'c1', ...said('status-6', '等待确认')]]);
   } finally {
     f.close();
@@ -7268,16 +6974,16 @@ test('once its turn ends the COT shows its last steps, finishes as done and is c
       order.push(o.method);
       return request(a, o);
     };
-    f.h.retained['w1:p1'] = [{ seq: 1, text: '改好了' }];
-    f.h.toolCalls['w1:p1'] = [{ seq: 4, tool_call_id: 't1', phase: 'end', tool_name: 'Edit' }];
+    f.rt.replies['a1'] = [{ seq: 1, text: '改好了' }];
+    f.rt.toolCalls['a1'] = [{ seq: 4, callId: 't1', phase: 'end', toolName: 'Edit' }];
     // A turn has not ended while the agent works, or is idle without a state change since the prompt.
     for (const fields of [
-      { agent_status: 'working', state_change_seq: 2 },
-      { agent_status: 'idle', state_change_seq: 1 },
-    ])
+      { status: 'working', stateSeq: 2 },
+      { status: 'idle', stateSeq: 1 },
+    ] satisfies Partial<ListedAgent>[])
       await f.topics.sync(f.m, list(f, fields));
     assert.deepEqual(f.api, []);
-    const done = list(f, { agent_status: 'done', state_change_seq: 2, reply_seq: 1, tool_call_seq: 4 });
+    const done = list(f, { status: 'done', stateSeq: 2, replySeq: 1, toolCallSeq: 4 });
     await f.topics.sync(f.m, done);
     assert.deepEqual(
       f.replies.map((r) => r[3]),
@@ -7308,7 +7014,7 @@ test('once its turn ends the COT shows its last steps, finishes as done and is c
 test('a topic that ends while its COT is open shows the COT failed and completes it, also when the update fails', async () => {
   const f = await readyTopic();
   try {
-    f.h.agents.length = 0;
+    f.rt.agents.length = 0;
     await f.topics.sync(f.m, []);
     assert.equal(f.t.state, 'closed');
     assert.deepEqual(
@@ -7331,7 +7037,7 @@ test('a topic that ends while its COT is open shows the COT failed and completes
       g.api.push(o as ApiRequest);
       throw Error('飞书未连接');
     };
-    g.h.agents.length = 0;
+    g.rt.agents.length = 0;
     await g.topics.sync(g.m, []);
     assert.deepEqual(cotLog(g), [
       ['update', 'c1', ['RUN_ERROR', { message: 'Agent 会话已退出' }]],
@@ -7345,9 +7051,9 @@ test('a topic that ends while its COT is open shows the COT failed and completes
 test('an open COT is kept on disk with its topic and completed by the first sync after a restart when its turn ended meanwhile', async () => {
   const f = await readyTopic();
   try {
-    f.h.toolCalls['w1:p1'] = [
-      { seq: 3, tool_call_id: 't1', phase: 'start', tool_name: 'Bash', title: 'ls' },
-      { seq: 4, tool_call_id: 't1', phase: 'end', tool_name: 'Bash' },
+    f.rt.toolCalls['a1'] = [
+      { seq: 3, callId: 't1', phase: 'start', toolName: 'Bash', title: 'ls' },
+      { seq: 4, callId: 't1', phase: 'end', toolName: 'Bash' },
     ];
     const { store, topics } = f.restart();
     assert.deepEqual(store.data.topics[0].cot, {
@@ -7358,8 +7064,8 @@ test('an open COT is kept on disk with its topic and completed by the first sync
       toolSeq: 0,
       waiting: false,
     });
-    await topics.sync(f.m, list(f, { agent_status: 'idle', state_change_seq: 2, tool_call_seq: 4 }));
-    assert.deepEqual(f.h.calls, [['agent', 'tool-calls', 'w1:p1', '--after', '0']]);
+    await topics.sync(f.m, list(f, { status: 'idle', stateSeq: 2, toolCallSeq: 4 }));
+    assert.deepEqual(f.rt.calls, [['toolCalls', { agent: 'a1', after: 0 }]]);
     assert.deepEqual(cotLog(f), [
       [
         'update',
@@ -7378,12 +7084,12 @@ test('an open COT is kept on disk with its topic and completed by the first sync
 test('/stop in a ready topic sends Esc to its working or blocked agent and shows the open COT interrupted; without a COT a notice says so; the command is not prompted and gets no reaction', async () => {
   const f = await readyTopic();
   try {
-    f.h.agents[0].agent_status = 'working';
+    f.rt.agents[0].status = 'working';
     f.reacted.length = 0;
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: ' /stop ' });
-    assert.deepEqual(f.h.calls, [
-      ['agent', 'list'],
-      ['agent', 'send-keys', 'w1:p1', 'esc'],
+    assert.deepEqual(f.rt.calls, [
+      ['list', {}],
+      ['interrupt', { agent: 'a1' }],
     ]);
     assert.deepEqual(f.replies, []);
     assert.deepEqual(f.reacted, []);
@@ -7394,13 +7100,13 @@ test('/stop in a ready topic sends Esc to its working or blocked agent and shows
     assert.equal(new Store(f.dir).data.topics[0].cot, undefined);
     assert.deepEqual(stopped(f), [['info', `${f.t.agentName}：已发送停止`]]);
     assert.deepEqual(f.t.messageIds, ['om_1', 'om_2']);
-    f.h.agents[0].agent_status = 'blocked';
-    f.h.calls.length = 0;
+    f.rt.agents[0].status = 'blocked';
+    f.rt.calls.length = 0;
     f.api.length = 0;
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: '/stop' });
-    assert.deepEqual(f.h.calls, [
-      ['agent', 'list'],
-      ['agent', 'send-keys', 'w1:p1', 'esc'],
+    assert.deepEqual(f.rt.calls, [
+      ['list', {}],
+      ['interrupt', { agent: 'a1' }],
     ]);
     assert.deepEqual(f.api, []);
     assert.deepEqual(
@@ -7414,14 +7120,14 @@ test('/stop in a ready topic sends Esc to its working or blocked agent and shows
 test('/stop without a running turn sends no key and replies a notice; a /stop that cannot reach the agent is logged with a notice', async () => {
   const f = await readyTopic();
   try {
-    for (const status of ['idle', 'done', 'unknown']) {
-      f.h.agents[0].agent_status = status;
+    for (const status of ['idle', 'done', 'unknown'] as AgentStatus[]) {
+      f.rt.agents[0].status = status;
       await f.send({ messageId: 'om_' + status, rootId: 'om_1', content: '/stop' });
     }
-    assert.deepEqual(f.h.calls, [
-      ['agent', 'list'],
-      ['agent', 'list'],
-      ['agent', 'list'],
+    assert.deepEqual(f.rt.calls, [
+      ['list', {}],
+      ['list', {}],
+      ['list', {}],
     ]);
     assert.deepEqual(f.api, []);
     assert.equal(f.t.cot!.cotId, 'c1');
@@ -7429,17 +7135,17 @@ test('/stop without a running turn sends no key and replies a notice; a /stop th
       f.replies.map((r) => r[3]),
       Array(3).fill(notice('Agent 当前空闲，无需停止')),
     );
-    f.h.agents[0].agent_status = 'working';
+    f.rt.agents[0].status = 'working';
     f.replies.length = 0;
-    f.h.on['agent send-keys'] = () => {
-      throw coded('agent_not_ready', 'agent w1:p1 is not ready');
+    f.rt.on.interrupt = () => {
+      throw coded('agent_not_ready', 'agent a1 is not ready');
     };
     await f.send({ messageId: 'om_4', rootId: 'om_1', content: '/stop' });
     assert.deepEqual(
       f.replies.map((r) => r[3]),
       [notice('未能停止 Agent，请稍后重试')],
     );
-    assert.deepEqual(stopped(f), [['error', `${f.t.agentName}：未能停止，agent w1:p1 is not ready`]]);
+    assert.deepEqual(stopped(f), [['error', `${f.t.agentName}：未能停止，agent a1 is not ready`]]);
     assert.equal(f.t.cot!.cotId, 'c1');
   } finally {
     f.close();
@@ -7448,15 +7154,15 @@ test('/stop without a running turn sends no key and replies a notice; a /stop th
 test('in a binding that requires the mention, /stop in a topic thread needs it too: without it no key is sent and nothing is recorded or replied', async () => {
   const f = await readyTopic({ binding: { requireMention: true } });
   try {
-    f.h.agents[0].agent_status = 'working';
+    f.rt.agents[0].status = 'working';
     f.reacted.length = 0;
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '/stop' });
-    assert.deepEqual([f.h.calls, f.replies, f.reacted, f.api, f.t.messageIds], [[], [], [], [], ['om_1']]);
+    assert.deepEqual([f.rt.calls, f.replies, f.reacted, f.api, f.t.messageIds], [[], [], [], [], ['om_1']]);
     assert.equal(f.t.cot!.cotId, 'c1');
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: '/stop', mentionedBot: true });
-    assert.deepEqual(f.h.calls, [
-      ['agent', 'list'],
-      ['agent', 'send-keys', 'w1:p1', 'esc'],
+    assert.deepEqual(f.rt.calls, [
+      ['list', {}],
+      ['interrupt', { agent: 'a1' }],
     ]);
     assert.deepEqual(cotLog(f), [
       ['update', 'c1', ['RUN_FINISHED', { ...run, status: 'interrupted' }]],
@@ -7474,29 +7180,29 @@ test('a root /stop, such as the stop button of a COT sends in a direct chat, sto
     const [one, two] = f.store.data.topics;
     // A topic of another binding with an open COT does not count.
     f.store.data.topics.push({ ...structuredClone(two), id: 'other', bindingId: 'other', rootId: 'om_other' });
-    for (const a of f.h.agents) a.agent_status = 'working';
-    f.h.calls.length = 0;
+    for (const a of f.rt.agents) a.status = 'working';
+    f.rt.calls.length = 0;
     f.api.length = 0;
     f.replies.length = 0;
     await f.send({ messageId: 'om_stop1', content: ' /stop ' });
     const ask = ['a', 'oc_1', 'om_stop1', notice('请在要停止的话题里发送 /stop')];
     assert.deepEqual(f.replies, [ask]);
-    assert.deepEqual([f.h.calls, f.api], [[], []]);
+    assert.deepEqual([f.rt.calls, f.api], [[], []]);
     delete one.cot;
     await f.send({ messageId: 'om_stop2', content: '/stop', mentionedBot: true });
-    assert.deepEqual(f.h.calls, [
-      ['agent', 'list'],
-      ['agent', 'send-keys', 'w1:p2', 'esc'],
+    assert.deepEqual(f.rt.calls, [
+      ['list', {}],
+      ['interrupt', { agent: 'a2' }],
     ]);
     assert.deepEqual(cotLog(f), [
       ['update', 'c2', ['RUN_FINISHED', { threadId: 'om_2', runId: 'om_2', status: 'interrupted' }]],
       ['complete', 'c2', 'error'],
     ]);
     assert.equal(f.replies.length, 1);
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     await f.send({ messageId: 'om_stop3', content: '/stop' });
     assert.deepEqual(f.replies.at(-1), ['a', 'oc_1', 'om_stop3', notice('请在要停止的话题里发送 /stop')]);
-    assert.deepEqual(f.h.calls, []);
+    assert.deepEqual(f.rt.calls, []);
     assert.deepEqual(
       f.store.data.topics.map((t) => t.rootId),
       ['om_1', 'om_2', 'om_other'],
@@ -7510,33 +7216,31 @@ test('a root /stop, such as the stop button of a COT sends in a direct chat, sto
   }
 });
 
-// Adoption. On machine-b (machine m), besides the ready bridge topic om_1 in w1:p1 with its open COT c1, workspace w2 (herdr) holds: in tab 1, a
+// Adoption. On machine-b (machine m), besides the ready bridge topic om_1 in a1 with its open COT c1, workspace w2 (herdr) holds: in tab 1, a
 // Claude with the Herdr name review, a session and two retained replies in the pane labelled 示例重构; in tab 出题, a Codex attached to its
 // background app-server without a session or replies in a pane without a label; and a pane without an agent. machine-a cannot be reached, machine-c
 // runs no agent and the disconnected machine-d is left out.
-const claudePane = {
-  agent: 'claude',
+// Two agents of another machine's runtime that a topic can adopt, each with the labels that people gave where it runs, the most specific
+// first (see ListedAgent).
+const claudeAgent = listed('w2:p1', {
+  kind: 'claude',
   name: 'review',
-  pane_id: 'w2:p1',
-  workspace_id: 'w2',
-  tab_id: 'w2:t1',
-  cwd: '/home/someone/code/herdr',
-  agent_status: 'idle',
-  state_change_seq: 4,
-  reply_seq: 2,
-  agent_session: { source: 'herdr:claude', agent: 'claude', kind: 'id', value: 's-claude' },
-};
-const codexPane = {
-  agent: 'codex',
-  pane_id: 'w2:p2',
-  workspace_id: 'w2',
-  tab_id: 'w2:t2',
+  cwd: '/home/someone/code/webapp',
+  status: 'idle',
+  stateSeq: 4,
+  replySeq: 2,
+  session: 's-claude',
+  labels: ['示例重构', '客户端'],
+});
+const codexAgent = listed('w2:p2', {
+  kind: 'codex',
   cwd: '/srv/app',
-  agent_status: 'working',
-  state_change_seq: 7,
-};
-const claudeChoice = { machine: 'm', pane: 'w2:p1', kind: 'claude', name: 'review', session: 's-claude' },
-  codexChoice = { machine: 'm', pane: 'w2:p2', kind: 'codex' };
+  status: 'working',
+  stateSeq: 7,
+  labels: ['出题', '客户端'],
+});
+const claudeChoice = { machine: 'm', agent: 'w2:p1', kind: 'claude', name: 'review', session: 's-claude' },
+  codexChoice = { machine: 'm', agent: 'w2:p2', kind: 'codex' };
 // The picker: a form whose dropdown offers an option per agent and whose 接管 button submits the chosen one; machines that cannot be reached
 // follow it. Each option carries what the agent is checked against when it is chosen.
 const option = (content: string, choice: object) => ({
@@ -7592,33 +7296,16 @@ async function adoptFixture(binding?: Partial<Binding>) {
     ] as Machine[],
   });
   await f.send({ messageId: 'om_1', content: 'bridge topic', mentionedBot: true });
-  f.h.agents.push(structuredClone(claudePane), structuredClone(codexPane), {
-    name: 'shell',
-    pane_id: 'w2:p3',
-    workspace_id: 'w2',
-    tab_id: 'w2:t1',
-    agent_status: 'unknown',
-    state_change_seq: 0,
-  });
-  // Herdr labels a tab without a name by its position.
-  f.h.workspaces.push({ workspace_id: 'w2', label: 'herdr' });
-  f.h.tabs.push(
-    { tab_id: 'w2:t1', workspace_id: 'w2', label: '1' },
-    { tab_id: 'w2:t2', workspace_id: 'w2', label: '出题' },
-  );
-  f.h.panes.push(
-    { pane_id: 'w2:p1', workspace_id: 'w2', tab_id: 'w2:t1', label: '示例重构' },
-    { pane_id: 'w2:p2', workspace_id: 'w2', tab_id: 'w2:t2' },
-    { pane_id: 'w2:p3', workspace_id: 'w2', tab_id: 'w2:t1' },
-  );
-  f.h.retained['w2:p1'] = [
+  // The third agent has no kind, so no topic can adopt it.
+  f.rt.agents.push(structuredClone(claudeAgent), structuredClone(codexAgent), listed('w2:p3', { name: 'shell' }));
+  f.rt.replies['w2:p1'] = [
     { seq: 1, text: '旧回复' },
     { seq: 2, text: '\n改好了。\n\n- 修复了登录' },
   ];
-  f.h.hosts.m2 = { down: 'ssh: connect to host machine-a port 22: Connection timed out' } as FakeHost;
-  f.h.hosts.m3 = { agents: [], retained: {}, requests: {} };
-  f.h.calls.length = 0;
-  f.h.machines.length = 0;
+  f.rt.hosts.m2 = { down: 'ssh: connect to host machine-a port 22: Connection timed out' } as FakeHost;
+  f.rt.hosts.m3 = { agents: [], replies: {}, toolCalls: {}, requests: {} };
+  f.rt.calls.length = 0;
+  f.rt.machines.length = 0;
   f.reacted.length = 0;
   f.unreacted.length = 0;
   f.api.length = 0;
@@ -7650,72 +7337,31 @@ async function adoptFixture(binding?: Partial<Binding>) {
     },
   };
 }
-test('an agent is named by the label of its pane, else the label given to its tab, else the label of its workspace, else its pane; agents that would share a name are told apart by their panes', () => {
-  const snapshot = (
-      agents: Agent[],
-      { panes = [], tabs = [], workspaces = [] }: Partial<Omit<Snapshot, 'agents'>> = {},
-    ): Snapshot => ({ agents, panes, tabs, workspaces }),
-    workspaces = [{ workspace_id: 'w1', label: 'herdr' }];
-  const x = { agent: 'claude', pane_id: 'w1:p1', tab_id: 'w1:t1', workspace_id: 'w1' } as Agent;
-  assert.equal(
-    nameOf(
-      snapshot([x], {
-        panes: [{ pane_id: 'w1:p1', label: '示例重构' }],
-        tabs: [{ tab_id: 'w1:t1', label: '重构' }],
-        workspaces,
-      }),
-      x,
-    ),
-    '示例重构',
-  );
-  assert.equal(
-    nameOf(snapshot([x], { panes: [{ pane_id: 'w1:p1' }], tabs: [{ tab_id: 'w1:t1', label: '重构' }], workspaces }), x),
-    '重构',
-  );
-  // Herdr labels a tab without a name by its position, which names nothing.
-  assert.equal(
-    nameOf(snapshot([x], { panes: [{ pane_id: 'w1:p1' }], tabs: [{ tab_id: 'w1:t1', label: '3' }], workspaces }), x),
-    'herdr',
-  );
-  assert.equal(nameOf(snapshot([x]), x), 'w1:p1');
-  assert.equal(
-    nameOf(snapshot([x], { panes: [{ pane_id: 'w1:p1', label: '很'.repeat(50) }] }), x),
-    '很'.repeat(39) + '…',
-  );
-  // Two agents split in one tab without pane labels; an agent with a name of its own keeps it.
-  const y = { ...x, agent: 'codex', pane_id: 'w1:p2' },
-    z = { ...x, pane_id: 'w1:p3', tab_id: 'w1:t2' };
-  const s = snapshot([x, y, z], {
-    panes: [{ pane_id: 'w1:p1' }, { pane_id: 'w1:p2' }, { pane_id: 'w1:p3', label: '出题' }],
-    tabs: [
-      { tab_id: 'w1:t1', label: '重构' },
-      { tab_id: 'w1:t2', label: '2' },
-    ],
-    workspaces,
-  });
+test('an agent is named by its first label, the most specific name that people gave where it runs, else its reference; agents that would share a name are told apart by their references', () => {
+  const x = listed('w1:p1', { kind: 'claude', labels: ['示例重构', '客户端'] });
+  assert.equal(nameOf([x], x), '示例重构');
+  assert.equal(nameOf([{ ...x, labels: ['客户端'] }], { ...x, labels: ['客户端'] }), '客户端');
+  assert.equal(nameOf([listed('w1:p1')], listed('w1:p1')), 'w1:p1');
+  const long = listed('w1:p1', { labels: ['很'.repeat(50)] });
+  assert.equal(nameOf([long], long), '很'.repeat(39) + '…');
+  // Two agents under the same name; one with a name of its own keeps it.
+  const a = listed('w1:p1', { labels: ['重构', '客户端'] }),
+    b = listed('w1:p2', { labels: ['重构', '客户端'] }),
+    c = listed('w1:p3', { labels: ['出题', '客户端'] });
   assert.deepEqual(
-    [x, y, z].map((a) => nameOf(s, a)),
+    [a, b, c].map((v) => nameOf([a, b, c], v)),
     ['重构 (w1:p1)', '重构 (w1:p2)', '出题'],
   );
 });
-test('/adopt as a root message replies in its thread with a picker whose dropdown names each agent on every connected machine by machine, the pane name the person gave in Herdr, kind and status, leaving out panes that topics of any binding hold; an unreachable machine shows 连接失败 outside it; each machine is read with one Herdr call', async () => {
+test('/adopt as a root message replies in its thread with a picker whose dropdown names each agent on every connected machine by machine, the name people gave where it runs, kind and status, leaving out agents that topics of any binding hold; an unreachable machine shows 连接失败 outside it; each machine is listed once', async () => {
   const f = await adoptFixture();
   try {
-    // A ready topic of another binding holds w2:p4, which shares the 出题 tab with the Codex: only the agents offered are told apart by their
-    // panes. A closed topic no longer holds the Codex pane.
-    f.h.agents.push({
-      agent: 'claude',
-      name: 'other',
-      pane_id: 'w2:p4',
-      workspace_id: 'w2',
-      tab_id: 'w2:t2',
-      agent_status: 'idle',
-      state_change_seq: 1,
-      remote_answers: true,
-    });
+    // A ready topic of another binding holds w2:p4, which is labelled 出题 like the Codex: only the agents offered are told apart by their
+    // references. A closed topic no longer holds the Codex.
+    f.rt.agents.push(listed('w2:p4', { kind: 'claude', name: 'other', claimed: true, labels: ['出题', '客户端'] }));
     f.store.data.topics.push(
-      { ...f.topic('om_1')!, id: 'other', bindingId: 'other', rootId: 'om_other', paneId: 'w2:p4' },
-      { ...f.topic('om_1')!, id: 'old', rootId: 'om_old', paneId: 'w2:p2', state: 'closed' },
+      { ...f.topic('om_1')!, id: 'other', bindingId: 'other', rootId: 'om_other', agent: 'w2:p4' },
+      { ...f.topic('om_1')!, id: 'old', rootId: 'om_old', agent: 'w2:p2', state: 'closed' },
     );
     await f.send({ messageId: 'om_cmd', content: ' /adopt ' });
     assert.deepEqual(f.replies, [['a', 'oc_1', 'om_cmd', { card: pickerCard(1) }]]);
@@ -7724,9 +7370,9 @@ test('/adopt as a root message replies in its thread with a picker whose dropdow
         .map((c) => JSON.stringify(c))
         .sort(),
       [
-        ['m', 'api', 'snapshot'],
-        ['m2', 'api', 'snapshot'],
-        ['m3', 'api', 'snapshot'],
+        ['m', 'list', {}],
+        ['m2', 'list', {}],
+        ['m3', 'list', {}],
       ]
         .map((c) => JSON.stringify(c))
         .sort(),
@@ -7739,9 +7385,7 @@ test('/adopt as a root message replies in its thread with a picker whose dropdow
       chatId: 'oc_1',
       rootId: 'om_cmd',
       machineId: '',
-      workspaceId: '',
-      tabId: '',
-      paneId: '',
+      agent: '',
       agentName: '',
       title: '接管 Agent',
       state: 'choosing',
@@ -7755,7 +7399,7 @@ test('/adopt as a root message replies in its thread with a picker whose dropdow
     assert.deepEqual(new Store(f.dir).data.topics.find((t) => t.id === id)!.adopted, { picker: 'om_bot_1' });
     assert.deepEqual(f.reacted, []);
     assert.equal(
-      f.h.calls.some((c) => ['workspace', 'tab'].includes(c[0]) || c[1] === 'start' || c[1] === 'prompt'),
+      f.rt.calls.some((c) => c[0] === 'start' || c[0] === 'prompt'),
       false,
     );
     assert.deepEqual(adoptLogs(f), [
@@ -7770,14 +7414,14 @@ test('/adopt is a command only on a root message: in a thread it is a message to
   const f = await adoptFixture({ requireMention: true });
   try {
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '/adopt', mentionedBot: true });
-    assert.deepEqual(f.h.calls, [
-      ['agent', 'list'],
-      ['agent', 'prompt', 'w1:p1', '/adopt'],
+    assert.deepEqual(f.rt.calls, [
+      ['list', {}],
+      ['prompt', { agent: 'a1', text: '/adopt' }],
     ]);
     assert.deepEqual(f.replies, []);
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     await f.send({ messageId: 'om_cmd', content: '/adopt' });
-    assert.deepEqual([f.h.calls, f.replies, f.topic('om_cmd')], [[], [], undefined]);
+    assert.deepEqual([f.rt.calls, f.replies, f.topic('om_cmd')], [[], [], undefined]);
     await f.send({ messageId: 'om_cmd2', content: '/adopt', mentionedBot: true });
     await f.send({ messageId: 'om_cmd2', content: '/adopt', mentionedBot: true });
     assert.deepEqual(
@@ -7793,11 +7437,11 @@ test('in an adopted topic a message that starts with / is prompted as it is, so 
   const f = await adoptFixture();
   try {
     await f.adopt('om_cmd', claudeChoice, 1);
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     await f.send({ messageId: 'om_2', rootId: 'om_cmd', content: '/compact' });
     await f.send({ messageId: 'om_3', rootId: 'om_cmd', content: '看看 /compact 之后还剩多少' });
     assert.deepEqual(
-      f.h.calls.filter((c) => c[1] === 'prompt').map((c) => c[3]),
+      f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text),
       ['/compact', '看看 /compact 之后还剩多少'],
     );
   } finally {
@@ -7810,16 +7454,16 @@ test('the Chinese commands of earlier versions are messages like any other: /接
     await f.send({ messageId: 'om_old', content: '/接管' });
     assert.equal(f.topic('om_old')!.adopted, undefined);
     assert.deepEqual(
-      f.h.calls.filter((c) => c[1] === 'prompt').map((c) => c[3]),
+      f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text),
       ['/接管'],
     );
     assert.equal(f.pickers().length, 0);
     const t = await f.adopt('om_cmd', claudeChoice, 1);
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     await f.send({ messageId: 'om_2', rootId: 'om_cmd', content: '/结束接管' });
-    assert.deepEqual(f.h.calls, [
-      ['agent', 'list'],
-      ['agent', 'prompt', 'w2:p1', '/结束接管'],
+    assert.deepEqual(f.rt.calls, [
+      ['list', {}],
+      ['prompt', { agent: 'w2:p1', text: '/结束接管' }],
     ]);
     assert.equal(t!.state, 'ready');
   } finally {
@@ -7830,10 +7474,10 @@ test('a message in the thread of a picker before any selection gets a notice, is
   const f = await adoptFixture();
   try {
     await f.send({ messageId: 'om_cmd', content: '/adopt' });
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     f.replies.length = 0;
     await f.send({ messageId: 'om_2', rootId: 'om_cmd', content: '先说一句' });
-    assert.deepEqual(f.h.calls, []);
+    assert.deepEqual(f.rt.calls, []);
     assert.deepEqual(f.replies, [['a', 'oc_1', 'om_cmd', notice('请先在上面的卡片中选择要接管的 Agent')]]);
     assert.deepEqual(f.unreacted, [['a', 'om_2', 'r_om_2']]);
     assert.deepEqual([f.topic('om_cmd')!.state, f.topic('om_cmd')!.messageIds], ['choosing', ['om_cmd', 'om_2']]);
@@ -7854,19 +7498,19 @@ test('a picker that Feishu refuses is logged and its topic closed', async () => 
     f.close();
   }
 });
-test('submitting an agent turns on its remote answers, links the topic to its machine and pane under its pane name, posts the intro with its full latest reply and marks the picker adopted', async () => {
+test('submitting an agent claims it, links the topic to its machine and reference under its name, posts the intro with its full latest reply and marks the picker adopted', async () => {
   const f = await adoptFixture();
   try {
     await f.send({ messageId: 'om_cmd', content: '/adopt' });
-    f.h.calls.length = 0;
-    f.h.machines.length = 0;
+    f.rt.calls.length = 0;
+    f.rt.machines.length = 0;
     f.replies.length = 0;
     assert.deepEqual(f.pick('om_bot_1', claudeChoice), { toast: { type: 'info', content: '正在接管' } });
     await f.settled();
     assert.deepEqual(callsOn(f), [
-      ['m', 'api', 'snapshot'],
-      ['m', 'pane', 'remote-answers', 'w2:p1', 'on'],
-      ['m', 'agent', 'replies', 'w2:p1', '--after', '1'],
+      ['m', 'list', {}],
+      ['m', 'claim', { agent: 'w2:p1' }],
+      ['m', 'replies', { agent: 'w2:p1', after: 1 }],
     ]);
     const t = f.topic('om_cmd')!,
       { id, createdAt, messageIds, taskId, ...rest } = t;
@@ -7877,9 +7521,7 @@ test('submitting an agent turns on its remote answers, links the topic to its ma
       chatId: 'oc_1',
       rootId: 'om_cmd',
       machineId: 'm',
-      workspaceId: 'w2',
-      tabId: 'w2:t1',
-      paneId: 'w2:p1',
+      agent: 'w2:p1',
       agentName: '示例重构',
       title: '接管 · 示例重构',
       state: 'ready',
@@ -7890,17 +7532,17 @@ test('submitting an agent turns on its remote answers, links the topic to its ma
       adopted: { picker: 'om_bot_1', kind: 'claude', session: 's-claude' },
     });
     assert.equal(new Store(f.dir).data.topics.find((x) => x.id === id)!.state, 'ready');
-    assert.equal(f.h.agents.find((a) => a.pane_id === 'w2:p1')!.remote_answers, true);
+    assert.equal(f.rt.agents.find((a) => a.ref === 'w2:p1')!.claimed, true);
     assert.deepEqual(f.replies, [
       [
         'a',
         'oc_1',
         'om_cmd',
         notice(
-          ['已接管 machine-b 上的 Claude · 示例重构', '工作目录：~/code/herdr', ...introLines, '最近一条回复：'].join(
+          ['已接管 machine-b 上的 Claude · 示例重构', '工作目录：~/code/webapp', ...introLines, '最近一条回复：'].join(
             '\n',
           ),
-          '已接管 machine-b 上的 Claude · 示例重构 工作目录：~/code/herdr 话题里的消息会发给这个 Agent，它的回复会转到这里。发送 /release 结束接管，Agent…',
+          '已接管 machine-b 上的 Claude · 示例重构 工作目录：~/code/webapp 话题里的消息会发给这个 Agent，它的回复会转到这里。发送 /release 结束接管，Agen…',
         ),
       ],
       ['a', 'oc_1', 'om_cmd', replyOf('\n改好了。\n\n- 修复了登录', '改好了。 - 修复了登录')],
@@ -7921,22 +7563,22 @@ test('submitting an agent turns on its remote answers, links the topic to its ma
       toast: { type: 'info', content: '这个话题已接管 Agent，不能再选择' },
     });
     await f.settled();
-    assert.equal(f.h.calls.length, 3);
+    assert.equal(f.rt.calls.length, 3);
   } finally {
     f.close();
   }
 });
-test('an agent without a reported session gets a warning in the intro; an agent without replies gets no reply; a pane without a label is named after its tab', async () => {
+test('an agent without a reported session gets a warning in the intro; an agent without replies gets no reply', async () => {
   const f = await adoptFixture();
   try {
     await f.send({ messageId: 'om_cmd', content: '/adopt' });
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     f.replies.length = 0;
     f.pick('om_bot_1', codexChoice);
     await f.settled();
-    assert.deepEqual(f.h.calls, [
-      ['api', 'snapshot'],
-      ['pane', 'remote-answers', 'w2:p2', 'on'],
+    assert.deepEqual(f.rt.calls, [
+      ['list', {}],
+      ['claim', { agent: 'w2:p2' }],
     ]);
     assert.deepEqual(
       f.replies.map((r) => r[3]),
@@ -7954,20 +7596,20 @@ test('an agent without a reported session gets a warning in the intro; an agent 
     );
     const t = f.topic('om_cmd')!;
     assert.deepEqual(
-      [t!.paneId, t!.agentName, t!.title, t!.replySeq, t!.adopted],
+      [t!.agent, t!.agentName, t!.title, t!.replySeq, t!.adopted],
       ['w2:p2', '出题', '接管 · 出题', 0, { picker: 'om_bot_1', kind: 'codex' }],
     );
   } finally {
     f.close();
   }
 });
-test('a selection whose agent exited or changed meanwhile, whose remote answers cannot be turned on or whose machine was disconnected links nothing and redraws the picker with the reason and the agents left', async () => {
+test('a selection whose agent exited or changed meanwhile, that cannot be claimed or whose machine was disconnected links nothing and redraws the picker with the reason and the agents left', async () => {
   const f = await adoptFixture();
   try {
     await f.send({ messageId: 'om_cmd', content: '/adopt' });
     const t = f.topic('om_cmd')!;
-    f.h.agents = f.h.agents.filter((a) => a.pane_id !== 'w2:p1');
-    f.h.calls.length = 0;
+    f.rt.agents = f.rt.agents.filter((a) => a.ref !== 'w2:p1');
+    f.rt.calls.length = 0;
     assert.deepEqual(f.pick('om_bot_1', claudeChoice), { toast: { type: 'info', content: '正在接管' } });
     await f.settled();
     assert.deepEqual(f.updated, [
@@ -7982,34 +7624,31 @@ test('a selection whose agent exited or changed meanwhile, whose remote answers 
       ],
     ]);
     assert.equal(
-      f.h.calls.some((c) => c[0] === 'pane'),
+      f.rt.calls.some((c) => c[0] === 'claim'),
       false,
     );
-    assert.deepEqual([t!.state, t!.paneId], ['choosing', '']);
-    // The same pane with another session holds another agent.
-    f.h.agents.push({
-      ...structuredClone(claudePane),
-      agent_session: { ...claudePane.agent_session, value: 's-other' },
-    });
-    f.h.calls.length = 0;
+    assert.deepEqual([t!.state, t!.agent], ['choosing', '']);
+    // The same reference with another session holds another agent.
+    f.rt.agents.push({ ...structuredClone(claudeAgent), session: 's-other' });
+    f.rt.calls.length = 0;
     f.pick('om_bot_1', claudeChoice, 2);
     await f.settled();
     assert.deepEqual(f.updated.at(-1)![2].body.elements[0], plainText('所选的 Agent 已退出或已被替换，请重新选择'));
     assert.equal(
-      f.h.calls.some((c) => c[0] === 'pane'),
+      f.rt.calls.some((c) => c[0] === 'claim'),
       false,
     );
     assert.equal(t!.state, 'choosing');
-    f.h.on['pane remote-answers'] = () => {
-      throw Error('连接超时，请检查 SSH 与 Herdr 状态');
+    f.rt.on.claim = () => {
+      throw Error('连接超时，请检查机器客户端');
     };
     f.pick('om_bot_1', codexChoice, 3);
     await f.settled();
     assert.deepEqual(f.updated.at(-1)![2].body.elements[0], plainText('接管失败，请稍后重试'));
-    assert.deepEqual([t!.state, t!.paneId], ['choosing', '']);
+    assert.deepEqual([t!.state, t!.agent], ['choosing', '']);
     assert.deepEqual(
       adoptLogs(f).filter((l) => l[1].startsWith('个人助手：接管失败')),
-      [['error', '个人助手：接管失败，连接超时，请检查 SSH 与 Herdr 状态']],
+      [['error', '个人助手：接管失败，连接超时，请检查机器客户端']],
     );
     // A machine disconnected meanwhile is left out of the redrawn picker.
     f.m.enabled = false;
@@ -8023,12 +7662,12 @@ test('a selection whose agent exited or changed meanwhile, whose remote answers 
         machineADown,
       ]),
     );
-    assert.deepEqual([t!.state, t!.paneId], ['choosing', '']);
+    assert.deepEqual([t!.state, t!.agent], ['choosing', '']);
     f.m.enabled = true;
     // A selection from the redrawn picker still works.
     f.pick('om_bot_1', codexChoice, 5);
     await f.settled();
-    assert.deepEqual([t!.state, t!.paneId], ['ready', 'w2:p2']);
+    assert.deepEqual([t!.state, t!.agent], ['ready', 'w2:p2']);
   } finally {
     f.close();
   }
@@ -8038,12 +7677,12 @@ test('two pickers selecting the same agent at once link it to one topic only; th
   try {
     await f.send({ messageId: 'om_a', content: '/adopt' });
     await f.send({ messageId: 'om_b', content: '/adopt' });
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     f.pick('om_bot_1', codexChoice);
     f.pick('om_bot_2', codexChoice, 2);
     await f.settled();
     assert.deepEqual([f.topic('om_a')!.state, f.topic('om_b')!.state], ['ready', 'choosing']);
-    assert.equal(f.h.calls.filter((c) => c[0] === 'pane').length, 1);
+    assert.equal(f.rt.calls.filter((c) => c[0] === 'claim').length, 1);
     const [, , card] = f.updated.find((u) => u[1] === 'om_bot_2')!;
     assert.deepEqual(
       card,
@@ -8057,39 +7696,20 @@ test('two pickers selecting the same agent at once link it to one topic only; th
     f.close();
   }
 });
-test('agents offered under the same name on one machine are told apart by their panes, in the picker and in the topic that adopts one; agents that topics hold do not count', async () => {
+test('agents offered under the same name on one machine are told apart by their references, in the picker and in the topic that adopts one; agents that topics hold do not count', async () => {
   const f = await adoptFixture();
   try {
-    // A second Codex split into the 出题 tab, and a Claude there that a ready topic of another binding holds.
-    f.h.agents.push(
-      {
-        agent: 'codex',
-        pane_id: 'w2:p5',
-        workspace_id: 'w2',
-        tab_id: 'w2:t2',
-        agent_status: 'idle',
-        state_change_seq: 2,
-      },
-      {
-        agent: 'claude',
-        pane_id: 'w2:p4',
-        workspace_id: 'w2',
-        tab_id: 'w2:t2',
-        agent_status: 'idle',
-        state_change_seq: 1,
-        remote_answers: true,
-      },
-    );
-    f.h.panes.push(
-      { pane_id: 'w2:p4', workspace_id: 'w2', tab_id: 'w2:t2' },
-      { pane_id: 'w2:p5', workspace_id: 'w2', tab_id: 'w2:t2' },
+    // A second Codex labelled 出题 like the first, and a Claude labelled so too that a ready topic of another binding holds.
+    f.rt.agents.push(
+      listed('w2:p5', { kind: 'codex', stateSeq: 2, labels: ['出题', '客户端'] }),
+      listed('w2:p4', { kind: 'claude', claimed: true, labels: ['出题', '客户端'] }),
     );
     f.store.data.topics.push({
       ...f.topic('om_1')!,
       id: 'other',
       bindingId: 'other',
       rootId: 'om_other',
-      paneId: 'w2:p4',
+      agent: 'w2:p4',
     });
     const offered = (card: Card) =>
       find(card, 'select_static')[0].options.map((o: Record<string, any>) => o.text.content);
@@ -8099,10 +7719,10 @@ test('agents offered under the same name on one machine are told apart by their 
       'machine-b · 出题 (w2:p2) · Codex · 运行中',
       'machine-b · 出题 (w2:p5) · Codex · 空闲',
     ]);
-    f.pick('om_bot_1', { machine: 'm', pane: 'w2:p5', kind: 'codex' });
+    f.pick('om_bot_1', { machine: 'm', agent: 'w2:p5', kind: 'codex' });
     await f.settled();
     assert.deepEqual([f.topic('om_a')!.agentName, f.topic('om_a')!.title], ['出题 (w2:p5)', '接管 · 出题 (w2:p5)']);
-    // Once a topic holds w2:p5, the Codex left goes by the tab's name alone.
+    // Once a topic holds w2:p5, the Codex left goes by its label alone.
     await f.send({ messageId: 'om_b', content: '/adopt' });
     assert.deepEqual(offered(f.pickers()[1]), [
       'machine-b · 示例重构 · Claude · 空闲',
@@ -8120,7 +7740,7 @@ test('a submission without a chosen agent, or with a value that is no choice of 
   try {
     await f.send({ messageId: 'om_cmd', content: '/adopt' });
     const t = f.topic('om_cmd')!;
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     assert.deepEqual(f.pick('om_bot_1', undefined), { toast: { type: 'warning', content: '请选择要接管的 Agent' } });
     await f.settled();
     assert.deepEqual(f.updated, [['a', 'om_bot_1', pickerCard(2, '请选择要接管的 Agent')]]);
@@ -8134,14 +7754,14 @@ test('a submission without a chosen agent, or with a value that is no choice of 
       assert.deepEqual(f.updated.at(-1)![2], pickerCard(3 + i, '请选择要接管的 Agent'), value);
     }
     assert.equal(
-      f.h.calls.some((c) => c[0] === 'pane'),
+      f.rt.calls.some((c) => c[0] === 'claim'),
       false,
     );
-    assert.deepEqual([t!.state, t!.paneId], ['choosing', '']);
+    assert.deepEqual([t!.state, t!.agent], ['choosing', '']);
     // The picker drawn again takes a choice.
     f.pick('om_bot_1', claudeChoice, 5);
     await f.settled();
-    assert.deepEqual([t!.state, t!.paneId, t!.agentName], ['ready', 'w2:p1', '示例重构']);
+    assert.deepEqual([t!.state, t!.agent, t!.agentName], ['ready', 'w2:p1', '示例重构']);
   } finally {
     f.close();
   }
@@ -8154,9 +7774,9 @@ test('a click on a picker without a topic gets a toast that the card has expired
     });
     await f.send({ messageId: 'om_cmd', content: '/adopt' });
     let release!: () => void;
-    f.h.on['pane remote-answers'] = (args, run) =>
+    f.rt.on.claim = (params, run) =>
       new Promise((r) => {
-        release = () => r(run(args));
+        release = () => r(run(params));
       });
     f.pick('om_bot_1', claudeChoice);
     await later(5);
@@ -8165,8 +7785,8 @@ test('a click on a picker without a topic gets a toast that the card has expired
     });
     release();
     await f.settled();
-    assert.equal(f.topic('om_cmd')!.paneId, 'w2:p1');
-    assert.equal(f.h.calls.filter((c) => c[0] === 'pane').length, 1);
+    assert.equal(f.topic('om_cmd')!.agent, 'w2:p1');
+    assert.equal(f.rt.calls.filter((c) => c[0] === 'claim').length, 1);
   } finally {
     f.close();
   }
@@ -8175,29 +7795,27 @@ test('an adopted topic prompts its pane, forwards only the replies after the one
   const f = await adoptFixture();
   try {
     const t = await f.adopt('om_cmd', claudeChoice);
-    f.h.calls.length = 0;
-    f.h.machines.length = 0;
+    f.rt.calls.length = 0;
+    f.rt.machines.length = 0;
     f.replies.length = 0;
     f.api.length = 0;
     await f.send({ messageId: 'om_2', rootId: 'om_cmd', content: '继续' });
     assert.deepEqual(callsOn(f), [
-      ['m', 'agent', 'list'],
-      ['m', 'agent', 'prompt', 'w2:p1', '继续'],
+      ['m', 'list', {}],
+      ['m', 'prompt', { agent: 'w2:p1', text: '继续' }],
     ]);
     assert.deepEqual([t!.reactions, t!.cot!.origin, t!.cot!.stateSeq], [[], 'om_2', 4]);
     assert.deepEqual(cotLog(f), [
       ['create', 'om_2'],
       ['update', 'c2', ['RUN_STARTED', { threadId: 'om_cmd', runId: 'om_2' }]],
     ]);
-    const agent = f.h.agents.find((a) => a.pane_id === 'w2:p1');
-    f.h.retained['w2:p1'].push({ seq: 3, text: '新回复' });
-    f.h.requests['w2:p1'] = [bash];
-    f.h.calls.length = 0;
+    const agent = f.rt.agents.find((a) => a.ref === 'w2:p1');
+    f.rt.replies['w2:p1'].push({ seq: 3, text: '新回复' });
+    f.rt.requests['w2:p1'] = [bash];
+    f.rt.calls.length = 0;
     await f.topics.sync(
       f.m,
-      f.h.agents.map((a) =>
-        a === agent ? { ...a, reply_seq: 3, request_ids: [1], agent_status: 'done', state_change_seq: 9 } : a,
-      ),
+      f.rt.agents.map((a) => (a === agent ? { ...a, replySeq: 3, requestIds: [1], status: 'done', stateSeq: 9 } : a)),
     );
     assert.deepEqual(
       f.replies.map((r) => r[2]),
@@ -8205,9 +7823,9 @@ test('an adopted topic prompts its pane, forwards only the replies after the one
     );
     assert.deepEqual(f.replies[0][3], replyOf('新回复'));
     assert.equal(f.replies[1][3].card.header!.title.content, '权限确认 · Bash');
-    assert.deepEqual(f.h.calls, [
-      ['agent', 'replies', 'w2:p1', '--after', '2'],
-      ['agent', 'requests', 'w2:p1'],
+    assert.deepEqual(f.rt.calls, [
+      ['replies', { agent: 'w2:p1', after: 2 }],
+      ['requests', { agent: 'w2:p1' }],
     ]);
     assert.deepEqual(cotLog(f).slice(2), [
       ['update', 'c2', ['RUN_FINISHED', { threadId: 'om_cmd', runId: 'om_2', status: 'done' }]],
@@ -8219,25 +7837,25 @@ test('an adopted topic prompts its pane, forwards only the replies after the one
     f.close();
   }
 });
-test('/release in an adopted topic turns off its remote answers and ends the topic without touching the pane, which keeps running; later messages are not prompted', async () => {
+test('/release in an adopted topic releases its claim and ends the topic without closing the agent, which keeps running; later messages are not prompted', async () => {
   const f = await adoptFixture();
   try {
     const t = await f.adopt('om_cmd', claudeChoice);
     await f.send({ messageId: 'om_2', rootId: 'om_cmd', content: '继续' });
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     f.replies.length = 0;
     f.reacted.length = 0;
     f.unreacted.length = 0;
     f.api.length = 0;
     await f.send({ messageId: 'om_3', rootId: 'om_cmd', content: ' /release ' });
-    assert.deepEqual(f.h.calls, [['pane', 'remote-answers', 'w2:p1', 'off']]);
+    assert.deepEqual(f.rt.calls, [['release', { agent: 'w2:p1' }]]);
     assert.equal(t!.state, 'closed');
     assert.equal(new Store(f.dir).data.topics.find((x) => x.id === t!.id)!.state, 'closed');
     assert.deepEqual(
       f.replies.map((r) => r.slice(2)),
       [['om_cmd', notice('已结束接管。Agent 仍在终端的 pane 里运行，话题里的消息不再发给它')]],
     );
-    assert.equal(f.h.agents.find((a) => a.pane_id === 'w2:p1')!.remote_answers, undefined);
+    assert.equal(f.rt.agents.find((a) => a.ref === 'w2:p1')!.claimed, false);
     assert.deepEqual(adoptLogs(f).at(-1), ['info', '个人助手：已结束接管 machine-b 上的 示例重构']);
     // The command gets no reaction; the COT of the turn still running ends as failed with the topic.
     assert.deepEqual(f.reacted, []);
@@ -8246,10 +7864,10 @@ test('/release in an adopted topic turns off its remote answers and ends the top
       ['update', 'c2', ['RUN_ERROR', { message: '已结束接管' }]],
       ['complete', 'c2', 'error'],
     ]);
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     await f.send({ messageId: 'om_4', rootId: 'om_cmd', content: '还在吗' });
     await f.send({ messageId: 'om_5', rootId: 'om_cmd', content: '/release' });
-    assert.deepEqual(f.h.calls, []);
+    assert.deepEqual(f.rt.calls, []);
     assert.equal(f.replies.length, 1);
   } finally {
     f.close();
@@ -8259,22 +7877,22 @@ test('/release anywhere but an adopted topic is an ordinary message: a bridge to
   const f = await adoptFixture();
   try {
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '/release' });
-    assert.deepEqual(f.h.calls, [
-      ['agent', 'list'],
-      ['agent', 'prompt', 'w1:p1', '/release'],
+    assert.deepEqual(f.rt.calls, [
+      ['list', {}],
+      ['prompt', { agent: 'a1', text: '/release' }],
     ]);
     assert.equal(f.topic('om_1')!.state, 'ready');
   } finally {
     f.close();
   }
 });
-test('when /release cannot turn off remote answers the topic stays linked with a notice, unless its agent turns out to be gone, which ends the topic', async () => {
+test('when /release cannot release the claim the topic stays linked with a notice, unless its agent turns out to be gone, which ends the topic', async () => {
   const f = await adoptFixture();
   try {
     const t = await f.adopt('om_cmd', claudeChoice);
     f.replies.length = 0;
-    f.h.on['pane remote-answers'] = () => {
-      throw Error('连接超时，请检查 SSH 与 Herdr 状态');
+    f.rt.on.release = () => {
+      throw Error('连接超时，请检查机器客户端');
     };
     await f.send({ messageId: 'om_2', rootId: 'om_cmd', content: '/release' });
     assert.equal(t!.state, 'ready');
@@ -8283,9 +7901,9 @@ test('when /release cannot turn off remote answers the topic stays linked with a
       [notice('未能结束接管，请稍后重试')],
     );
     assert.match(adoptLogs(f).at(-1)![1], /^个人助手：未能结束接管，连接超时/);
-    f.h.agents = f.h.agents.filter((a) => a.pane_id !== 'w2:p1');
-    f.h.on['pane remote-answers'] = () => {
-      throw coded('pane_not_found', 'pane w2:p1 not found');
+    f.rt.agents = f.rt.agents.filter((a) => a.ref !== 'w2:p1');
+    f.rt.on.release = () => {
+      throw coded('agent_not_found', 'no agent w2:p1');
     };
     f.replies.length = 0;
     await f.send({ messageId: 'om_3', rootId: 'om_cmd', content: '/release' });
@@ -8303,10 +7921,10 @@ test('in a binding that requires the mention, a topic that waits for a choice ig
   try {
     await f.send({ messageId: 'om_cmd', content: '/adopt', mentionedBot: true });
     const t = f.topic('om_cmd')!;
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     f.replies.length = 0;
     await f.send({ messageId: 'om_2', rootId: 'om_cmd', content: '选好了吗' });
-    assert.deepEqual([f.h.calls, f.replies, f.reacted, t!.messageIds], [[], [], [], ['om_cmd']]);
+    assert.deepEqual([f.rt.calls, f.replies, f.reacted, t!.messageIds], [[], [], [], ['om_cmd']]);
     await f.send({ messageId: 'om_3', rootId: 'om_cmd', content: '选好了吗', mentionedBot: true });
     assert.deepEqual(
       f.replies.map((r) => r[3]),
@@ -8322,64 +7940,62 @@ test('in a binding that requires the mention, messages in an adopted topic need 
   try {
     const t = await f.adopt('om_cmd', claudeChoice);
     assert.equal(t!.state, 'ready');
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     f.replies.length = 0;
     f.reacted.length = 0;
     await f.send({ messageId: 'om_2', rootId: 'om_cmd', content: '继续' });
     await f.send({ messageId: 'om_3', rootId: 'om_cmd', content: '/release' });
-    assert.deepEqual([f.h.calls, f.replies, f.reacted, t!.state, t!.messageIds], [[], [], [], 'ready', ['om_cmd']]);
+    assert.deepEqual([f.rt.calls, f.replies, f.reacted, t!.state, t!.messageIds], [[], [], [], 'ready', ['om_cmd']]);
     await f.send({ messageId: 'om_4', rootId: 'om_cmd', content: '继续', mentionedBot: true });
-    assert.deepEqual(f.h.calls, [
-      ['agent', 'list'],
-      ['agent', 'prompt', 'w2:p1', '继续'],
+    assert.deepEqual(f.rt.calls, [
+      ['list', {}],
+      ['prompt', { agent: 'w2:p1', text: '继续' }],
     ]);
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     await f.send({ messageId: 'om_5', rootId: 'om_cmd', content: '/release', mentionedBot: true });
-    assert.deepEqual(f.h.calls, [['pane', 'remote-answers', 'w2:p1', 'off']]);
+    assert.deepEqual(f.rt.calls, [['release', { agent: 'w2:p1' }]]);
     assert.equal(t!.state, 'closed');
   } finally {
     f.close();
   }
 });
-test('an adopted topic ends with its own notice when its pane closes, its agent exits or another agent takes the pane; no pane is closed', async () => {
+test('an adopted topic ends with its own notice when its agent exits or another agent takes its reference; no agent is closed', async () => {
   const changes = {
-    gone: (agents: Agent[]) => agents.filter((a) => a.pane_id !== 'w2:p1'),
-    replaced: (agents: Agent[]) =>
-      agents.map((a) =>
-        a.pane_id === 'w2:p1' ? { ...a, agent: 'codex', agent_session: undefined, remote_answers: undefined } : a,
-      ),
+    gone: (agents: ListedAgent[]) => agents.filter((a) => a.ref !== 'w2:p1'),
+    replaced: (agents: ListedAgent[]) =>
+      agents.map((a) => (a.ref === 'w2:p1' ? { ...a, kind: 'codex', session: undefined, claimed: false } : a)),
   };
   for (const [name, change] of Object.entries(changes)) {
     const f = await adoptFixture();
     try {
       const t = await f.adopt('om_cmd', claudeChoice);
-      f.h.calls.length = 0;
+      f.rt.calls.length = 0;
       f.replies.length = 0;
-      f.h.agents = change(f.h.agents);
-      await f.topics.sync(f.m, f.h.agents);
+      f.rt.agents = change(f.rt.agents);
+      await f.topics.sync(f.m, f.rt.agents);
       assert.equal(t!.state, 'closed', name);
       assert.deepEqual(
         f.replies.map((r) => r.slice(2)),
         [['om_cmd', adoptedGone]],
         name,
       );
-      assert.deepEqual(f.h.calls, [['agent', 'list']], name);
+      assert.deepEqual(f.rt.calls, [['list', {}]], name);
       assert.equal(f.topic('om_1')!.state, 'ready', name);
     } finally {
       f.close();
     }
   }
 });
-test('removing a binding drops its topics, turns off remote answers for those linked to an agent, bridge-opened or adopted, and shows their open COT failed; a failure is only logged', async () => {
+test('removing a binding drops its topics, releases the claim on those linked to an agent, bridge-opened or adopted, and shows their open COT failed; a failure is only logged', async () => {
   const f = await adoptFixture();
   try {
     await f.adopt('om_cmd', claudeChoice);
     await f.send({ messageId: 'om_cmd2', content: '/adopt' });
     const { cot, ...linked } = f.topic('om_1')!,
-      other = { ...linked, id: 'other', bindingId: 'other', rootId: 'om_other', paneId: 'w2:p2' };
+      other = { ...linked, id: 'other', bindingId: 'other', rootId: 'om_other', agent: 'w2:p2' };
     f.store.data.topics.push(other);
-    f.h.calls.length = 0;
-    f.h.machines.length = 0;
+    f.rt.calls.length = 0;
+    f.rt.machines.length = 0;
     f.api.length = 0;
     await f.topics.unbind('b');
     assert.deepEqual(f.store.data.topics, [other]);
@@ -8388,20 +8004,20 @@ test('removing a binding drops its topics, turns off remote answers for those li
       ['other'],
     );
     assert.deepEqual(callsOn(f), [
-      ['m', 'pane', 'remote-answers', 'w1:p1', 'off'],
-      ['m', 'pane', 'remote-answers', 'w2:p1', 'off'],
+      ['m', 'release', { agent: 'a1' }],
+      ['m', 'release', { agent: 'w2:p1' }],
     ]);
     assert.equal(cot!.cotId, 'c1');
     assert.deepEqual(cotLog(f), [
       ['update', 'c1', ['RUN_ERROR', { message: '会话绑定已移除' }]],
       ['complete', 'c1', 'error'],
     ]);
-    f.h.on['pane remote-answers'] = () => {
-      throw Error('连接超时，请检查 SSH 与 Herdr 状态');
+    f.rt.on.release = () => {
+      throw Error('连接超时，请检查机器客户端');
     };
     await f.topics.unbind('other');
     assert.deepEqual(f.store.data.topics, []);
-    assert.match(f.store.data.logs.at(-1)!.message, /未能关闭.*连接超时/);
+    assert.match(f.store.data.logs.at(-1)!.message, /未能释放 Agent，连接超时/);
   } finally {
     f.close();
   }
@@ -8454,22 +8070,21 @@ test('removing a binding removes the workspaces of its topics that ended or fail
     f.close();
   }
 });
-test('an adopted topic writes attachments under the working directory that Herdr reports for its agent, where the agent runs before where its shell is; without one they fail; /release removes the directory', async () => {
+test('an adopted topic writes attachments under the working directory that the runtime reports for its agent; without one they fail; /release removes the directory', async () => {
   const f = await adoptFixture();
   try {
     const t = await f.adopt('om_cmd', claudeChoice),
-      prompts = () => f.h.calls.filter((c) => c[1] === 'prompt').map((c) => c[3]),
-      root = '/home/someone/code/herdr/.herdr-bridge';
+      prompts = () => f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text),
+      root = '/home/someone/code/webapp/.herdr-bridge';
     f.replies.length = 0;
     await f.send({ messageId: 'om_2', rootId: 'om_cmd', ...imageOf('img_a') });
     assert.deepEqual(f.stored, [['m', root, t!.id, 'om_2-1.png', 'data:img_a']]);
     assert.deepEqual(prompts().at(-1), `[图片 1：${root}/${t!.id}/om_2-1.png]`);
-    const agent = f.h.agents.find((a) => a.pane_id === 'w2:p1');
-    agent!.foreground_cwd = '/home/someone/code/herdr/sub';
+    const agent = f.rt.agents.find((a) => a.ref === 'w2:p1');
+    agent!.cwd = '/home/someone/code/webapp/sub';
     await f.send({ messageId: 'om_3', rootId: 'om_cmd', ...imageOf('img_b') });
-    assert.equal(f.stored.at(-1)![1], '/home/someone/code/herdr/sub/.herdr-bridge');
-    assert.equal(t!.attachmentDir, `/home/someone/code/herdr/sub/.herdr-bridge/${t!.id}`);
-    delete agent!.foreground_cwd;
+    assert.equal(f.stored.at(-1)![1], '/home/someone/code/webapp/sub/.herdr-bridge');
+    assert.equal(t!.attachmentDir, `/home/someone/code/webapp/sub/.herdr-bridge/${t!.id}`);
     delete agent!.cwd;
     assert.deepEqual(f.replies, []);
     await f.send({ messageId: 'om_4', rootId: 'om_cmd', ...imageOf('img_c') });
@@ -8481,7 +8096,7 @@ test('an adopted topic writes attachments under the working directory that Herdr
     assert.match(attachmentLogs(f).at(-1)![1], /图片 1 写入失败，Agent 的工作目录未知/);
     await f.send({ messageId: 'om_5', rootId: 'om_cmd', content: '/release' });
     assert.equal(t!.state, 'closed');
-    assert.deepEqual(f.removed, [['m', `/home/someone/code/herdr/sub/.herdr-bridge/${t!.id}`]]);
+    assert.deepEqual(f.removed, [['m', `/home/someone/code/webapp/sub/.herdr-bridge/${t!.id}`]]);
     assert.equal(t!.attachmentDir, undefined);
   } finally {
     f.close();
@@ -8492,8 +8107,8 @@ test("an adopted topic prompts the owner's text as it is, also with attachments,
   const f = await adoptFixture();
   try {
     const t = await f.adopt('om_cmd', claudeChoice),
-      prompts = () => f.h.calls.filter((c) => c[1] === 'prompt').map((c) => c[3]),
-      root = '/home/someone/code/herdr/.herdr-bridge';
+      prompts = () => f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text),
+      root = '/home/someone/code/webapp/.herdr-bridge';
     await f.send({ messageId: 'om_2', rootId: 'om_cmd', content: '继续' });
     await f.send({ messageId: 'om_3', rootId: 'om_cmd', ...imageOf('img_a') });
     assert.deepEqual(prompts().slice(-2), ['继续', `[图片 1：${root}/${t!.id}/om_3-1.png]`]);
@@ -8548,8 +8163,8 @@ test('an agent session whose earlier task has ended, that no earlier topic adopt
     // The latest topic of the session decides: its task is open, the first topic's ended one is not looked at.
     const third = await readopt(f, 'om_cmd2', 'om_cmd3');
     assert.equal(third!.taskId, ended!.taskId);
-    const agent = f.h.agents.find((a) => a.pane_id === 'w2:p1')!;
-    agent.agent_session = { ...agent.agent_session!, value: 's-new' };
+    const agent = f.rt.agents.find((a) => a.ref === 'w2:p1')!;
+    agent.session = 's-new';
     const other = await readopt(f, 'om_cmd3', 'om_cmd4', { ...claudeChoice, session: 's-new' });
     assert.notEqual(other!.taskId, third!.taskId);
     const codex = await f.adopt('om_cmd5', codexChoice, f.replies.length + 1);
@@ -8573,7 +8188,6 @@ async function selfBindFixture() {
   );
   const posted: [string, string, unknown][] = [],
     post = { failing: null as Error | null };
-  f.m.session = 'default';
   const api = new AgentTasks(f.store, {
     topics: f.topics,
     tasks: f.tasks,
@@ -8590,10 +8204,10 @@ async function selfBindFixture() {
     posted,
     post,
     bind: (request: object) =>
-      api.call(f.m, 'bind', { pane: 'w2:p1', chat: '个人助手', title: '整理周报', ...request }),
+      api.call(f.m, 'bind', { agent: 'w2:p1', chat: '个人助手', title: '整理周报', ...request }),
     open: (request: object) =>
       api.call(f.m, 'open', {
-        pane: 'w2:p1',
+        agent: 'w2:p1',
         chat: '个人助手',
         title: '修登录问题',
         prompt: '把登录页的报错修掉',
@@ -8604,7 +8218,7 @@ async function selfBindFixture() {
 test('bridge-task chats lists the bound chats with their kind and whether they are enabled, for any agent of a pane on a connected machine', async () => {
   const f = await selfBindFixture();
   try {
-    assert.deepEqual(await f.api.call(f.m, 'chats', { pane: 'w2:p1' }), {
+    assert.deepEqual(await f.api.call(f.m, 'chats', { agent: 'w2:p1' }), {
       chats: [
         { name: '个人助手', chatType: 'group', enabled: true },
         { name: '私聊', chatType: 'p2p', enabled: true },
@@ -8613,8 +8227,7 @@ test('bridge-task chats lists the bound chats with their kind and whether they a
         { name: '同名群', chatType: 'group', enabled: true },
       ],
     });
-    await assert.rejects(f.api.call(f.m, 'chats', {}), /缺少 pane/);
-    await assert.rejects(f.api.call(f.m, 'chats', { pane: 'w2:p1', session: 'other' }), /session other/);
+    await assert.rejects(f.api.call(f.m, 'chats', {}), /缺少 Agent 的引用/);
   } finally {
     f.close();
   }
@@ -8622,15 +8235,15 @@ test('bridge-task chats lists the bound chats with their kind and whether they a
 test('bridge-task bind posts the root through the bot, turns on remote answers and links a ready topic to the pane like an adoption from a card, marked adopted with the agent kind and session and without a picker, with the intro and the latest reply in its thread', async () => {
   const f = await selfBindFixture();
   try {
-    f.h.calls.length = 0;
-    f.h.machines.length = 0;
+    f.rt.calls.length = 0;
+    f.rt.machines.length = 0;
     f.replies.length = 0;
     const answer = await f.bind({});
     assert.deepEqual(f.posted, [['a', 'oc_1', notice('Agent：整理周报').card]]);
     assert.deepEqual(callsOn(f), [
-      ['m', 'api', 'snapshot'],
-      ['m', 'pane', 'remote-answers', 'w2:p1', 'on'],
-      ['m', 'agent', 'replies', 'w2:p1', '--after', '1'],
+      ['m', 'list', {}],
+      ['m', 'claim', { agent: 'w2:p1' }],
+      ['m', 'replies', { agent: 'w2:p1', after: 1 }],
     ]);
     const t = f.topic('om_root_1')!,
       { id, createdAt, messageIds, taskId, ...rest } = t;
@@ -8643,9 +8256,7 @@ test('bridge-task bind posts the root through the bot, turns on remote answers a
       chatId: 'oc_1',
       rootId: 'om_root_1',
       machineId: 'm',
-      workspaceId: 'w2',
-      tabId: 'w2:t1',
-      paneId: 'w2:p1',
+      agent: 'w2:p1',
       agentName: '示例重构',
       title: '整理周报',
       state: 'ready',
@@ -8656,7 +8267,7 @@ test('bridge-task bind posts the root through the bot, turns on remote answers a
       adopted: { kind: 'claude', session: 's-claude' },
     });
     assert.equal(new Store(f.dir).data.topics.find((x) => x.id === id)!.state, 'ready');
-    assert.equal(f.h.agents.find((a) => a.pane_id === 'w2:p1')!.remote_answers, true);
+    assert.equal(f.rt.agents.find((a) => a.ref === 'w2:p1')!.claimed, true);
     assert.deepEqual(
       f.replies.map((r) => [r[2], JSON.stringify(r[3]).includes('已接管 machine-b 上的 Claude · 示例重构')]),
       [
@@ -8666,10 +8277,10 @@ test('bridge-task bind posts the root through the bot, turns on remote answers a
     );
     assert.deepEqual(adoptLogs(f).at(-1), ['info', '个人助手：已接管 machine-b 上的 示例重构']);
     // The pane is held now: bridge-task and bridge-message find the topic by it, and /release ends it like any adopted topic.
-    assert.equal((await f.topics.caller(f.m, { pane: 'w2:p1' }, 'bridge-task')).id, id);
+    assert.equal((await f.topics.caller(f.m, { agent: 'w2:p1' }, 'bridge-task')).id, id);
     await f.send({ messageId: 'om_rel', rootId: 'om_root_1', content: '/release' });
     assert.equal(t.state, 'closed');
-    assert.deepEqual(f.h.calls.at(-1), ['pane', 'remote-answers', 'w2:p1', 'off']);
+    assert.deepEqual(f.rt.calls.at(-1), ['release', { agent: 'w2:p1' }]);
   } finally {
     f.close();
   }
@@ -8679,7 +8290,7 @@ test("bridge-task bind in the owner's direct chat posts there, and a message in 
   try {
     await f.bind({ chat: '私聊', title: '回复同事' });
     assert.deepEqual(f.posted, [['a', 'oc_dm', notice('Agent：回复同事').card]]);
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     await f.topics.handle(
       allowed,
       f.store.data.bindings.find((b) => b.id === 'dm')!,
@@ -8694,8 +8305,8 @@ test("bridge-task bind in the owner's direct chat posts there, and a message in 
       } as NormalizedMessage,
     );
     assert.deepEqual(
-      f.h.calls.filter((c) => c[1] === 'prompt'),
-      [['agent', 'prompt', 'w2:p1', '继续']],
+      f.rt.calls.filter((c) => c[0] === 'prompt'),
+      [['prompt', { agent: 'w2:p1', text: '继续' }]],
     );
   } finally {
     f.close();
@@ -8705,7 +8316,7 @@ test('bridge-task bind refuses with a reason the agent can act on, and changes n
   const f = await selfBindFixture();
   try {
     const before = JSON.stringify(f.store.data.topics);
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     await assert.rejects(
       f.bind({ chat: '不存在' }),
       /没有名为「不存在」的聊天.*「个人助手」.*「私聊」.*「停用群」（已停用）.*「同名群」/s,
@@ -8717,26 +8328,25 @@ test('bridge-task bind refuses with a reason the agent can act on, and changes n
       await assert.rejects(f.bind(request), /需要 chat/);
     for (const request of [{ title: undefined }, { title: '  ' }, { title: 7 }])
       await assert.rejects(f.bind(request), /需要 title/);
-    await assert.rejects(f.bind({ pane: undefined }), /缺少 pane/);
-    await assert.rejects(f.bind({ session: 'other' }), /session other/);
+    await assert.rejects(f.bind({ agent: undefined }), /缺少 Agent 的引用/);
     await assert.rejects(f.api.call(f.m, 'bind', null), /请求内容无效/);
-    await assert.rejects(f.bind({ pane: 'w1:p1' }), /已经属于一个飞书话题.*不用再绑定/);
-    await assert.rejects(f.bind({ pane: 'w2:p3' }), /不是 Herdr 认得的 Agent/);
-    await assert.rejects(f.bind({ pane: 'w9:p9' }), /不是 Herdr 认得的 Agent/);
+    await assert.rejects(f.bind({ agent: 'a1' }), /已经属于一个飞书话题.*不用再绑定/);
+    await assert.rejects(f.bind({ agent: 'w2:p3' }), /不是 Herdr 认得的 Agent/);
+    await assert.rejects(f.bind({ agent: 'w9:p9' }), /不是 Herdr 认得的 Agent/);
     f.m.enabled = false;
     await assert.rejects(f.bind({}), /Bridge 已断开机器 machine-b/);
     f.m.enabled = true;
     assert.deepEqual(f.posted, []);
     assert.equal(JSON.stringify(f.store.data.topics), before);
     assert.deepEqual(
-      f.h.calls.filter((c) => c[0] === 'pane'),
+      f.rt.calls.filter((c) => c[0] === 'claim'),
       [],
     );
   } finally {
     f.close();
   }
 });
-test('bridge-task bind where the bot cannot post leaves no topic, turns remote answers back off and says the bot could not post', async () => {
+test('bridge-task bind where the bot cannot post leaves no topic, releases the claim again and says the bot could not post', async () => {
   const f = await selfBindFixture();
   try {
     f.post.failing = Error('机器人不在群里');
@@ -8744,10 +8354,10 @@ test('bridge-task bind where the bot cannot post leaves no topic, turns remote a
     await assert.rejects(f.bind({}), /机器人未能在这个聊天里发消息：机器人不在群里/);
     assert.equal(f.store.data.topics.length, before);
     assert.deepEqual(
-      f.h.calls.filter((c) => c[0] === 'pane'),
+      f.rt.calls.filter((c) => ['claim', 'release'].includes(c[0])),
       [
-        ['pane', 'remote-answers', 'w2:p1', 'on'],
-        ['pane', 'remote-answers', 'w2:p1', 'off'],
+        ['claim', { agent: 'w2:p1' }],
+        ['release', { agent: 'w2:p1' }],
       ],
     );
     assert.equal(f.topics.held('m', 'w2:p1'), false);
@@ -8760,7 +8370,7 @@ test('bridge-task bind where the bot cannot post leaves no topic, turns remote a
 test('two binds for one pane at once make one topic and one root message: the other is refused as held', async () => {
   const f = await selfBindFixture();
   try {
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     const results = await Promise.allSettled([f.bind({}), f.bind({ chat: '私聊' })]);
     assert.deepEqual(
       results.map((r) => r.status),
@@ -8768,8 +8378,8 @@ test('two binds for one pane at once make one topic and one root message: the ot
     );
     assert.match(String((results[1] as PromiseRejectedResult).reason.message), /已经属于一个飞书话题/);
     assert.equal(f.posted.length, 1);
-    assert.equal(f.h.calls.filter((c) => c[0] === 'pane').length, 1);
-    assert.equal(f.store.data.topics.filter((t) => t.paneId === 'w2:p1' && t.state === 'ready').length, 1);
+    assert.equal(f.rt.calls.filter((c) => c[0] === 'claim').length, 1);
+    assert.equal(f.store.data.topics.filter((t) => t.agent === 'w2:p1' && t.state === 'ready').length, 1);
   } finally {
     f.close();
   }
@@ -8790,7 +8400,7 @@ test("bridge-task bind in a pane whose agent session an earlier topic adopted co
     const three = f.topic('om_root_2')!;
     assert.notEqual(three.taskId, task);
     assert.equal(f.tasks.get(three.taskId!).state, 'open');
-    await f.bind({ pane: 'w2:p2', title: 'Codex 的事' });
+    await f.bind({ agent: 'w2:p2', title: 'Codex 的事' });
     assert.notEqual(f.topic('om_root_3')!.taskId, task);
     assert.deepEqual(f.topic('om_root_3')!.adopted, { kind: 'codex' });
   } finally {
@@ -8802,7 +8412,7 @@ test("bridge-task open in a group posts the root as 'Agent：<title>' and begins
   try {
     const held = f.store.data.topics.length;
     for (const pane of ['w2:p1', 'w1:p1']) {
-      const answer = await f.open({ pane, prompt: '  把登录页的报错修掉，日志在 /tmp/a.log\n' });
+      const answer = await f.open({ agent: pane, prompt: '  把登录页的报错修掉，日志在 /tmp/a.log\n' });
       const t = f.store.data.topics.at(-1)!;
       assert.deepEqual(answer, { topicId: t.id, chat: '个人助手', title: '修登录问题', rootMessageId: t.rootId });
       assert.deepEqual(
@@ -8818,7 +8428,7 @@ test("bridge-task open in a group posts the root as 'Agent：<title>' and begins
           undefined,
         ],
       );
-      assert.notEqual(t.paneId, pane);
+      assert.notEqual(t.agent, pane);
     }
     assert.deepEqual(
       f.posted.map((p) => [p[0], p[1], p[2]]),
@@ -8860,8 +8470,7 @@ test('bridge-task open refuses, with a reason the agent can act on and nothing l
     for (const request of [{ prompt: undefined }, { prompt: ' \n' }, { prompt: 7 }])
       await assert.rejects(f.open(request), /需要 prompt/);
     await assert.rejects(f.open({ prompt: '长'.repeat(16001) }), /prompt 超过 16000 个字符/);
-    await assert.rejects(f.open({ pane: undefined }), /缺少 pane/);
-    await assert.rejects(f.open({ session: 'other' }), /session other/);
+    await assert.rejects(f.open({ agent: undefined }), /缺少 Agent 的引用/);
     await assert.rejects(f.api.call(f.m, 'open', null), /请求内容无效/);
     f.post.failing = Error('机器人不在群里');
     await assert.rejects(f.open({}), /机器人未能在这个聊天里发消息：机器人不在群里/);
@@ -9395,7 +9004,7 @@ test('at its time a schedule in mode new posts the card of the run into the chat
     f.at('2026-11-06T08:58:00+08:00');
     const s = f.schedules.add(daily);
     await f.schedules.tick();
-    assert.deepEqual([f.posted, f.h.calls, f.store.data.topics], [[], [], []]);
+    assert.deepEqual([f.posted, f.rt.calls, f.store.data.topics], [[], [], []]);
     f.at('2026-11-06T09:00:05+08:00');
     await Promise.all([f.schedules.tick(), f.schedules.tick()]);
     await f.schedules.tick();
@@ -9406,17 +9015,10 @@ test('at its time a schedule in mode new posts the card of the run into the chat
       ['om_post_1', '总结昨天的提交', 'ready', { id: s.id, n: 1 }, ['om_post_1'], at('2026-11-06T09:00:05+08:00')],
     );
     assert.deepEqual(
-      f.h.calls.map((c) => c.slice(0, 2)),
-      [
-        ['workspace', 'list'],
-        ['workspace', 'create'],
-        ['tab', 'rename'],
-        ['agent', 'start'],
-        ['pane', 'remote-answers'],
-        ['agent', 'prompt'],
-      ],
+      f.rt.calls.map((c) => c[0]),
+      ['start', 'claim', 'prompt'],
     );
-    assert.deepEqual(f.h.calls.at(-1), ['agent', 'prompt', 'w1:p1', '总结昨天的提交']);
+    assert.deepEqual(f.rt.calls.at(-1), ['prompt', { agent: 'a1', text: '总结昨天的提交' }]);
     assert.deepEqual([f.reacted, f.replies], [[], []]);
     assert.deepEqual(cotLog(f)[0], ['create', 'om_post_1']);
     const stored = new Store(f.dir).data.schedules[0];
@@ -9432,7 +9034,7 @@ test('at its time a schedule in mode new posts the card of the run into the chat
     assert.deepEqual([stored.count, stored.handledUntil], [1, at('2026-11-06T09:00:00+08:00')]);
     // The next day: the idle agent of the first run lets the second open its own topic.
     f.at('2026-11-07T09:00:01+08:00');
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     await f.schedules.tick();
     assert.deepEqual(
       f.store.data.topics.map((x) => [x.rootId, x.scheduled!.n, x.state]),
@@ -9443,15 +9045,8 @@ test('at its time a schedule in mode new posts the card of the run into the chat
     );
     assert.deepEqual(f.posted[1], ['a', 'oc_1', runNotice(s, 2, '2026-11-07 09:00')]);
     assert.deepEqual(
-      f.h.calls.map((c) => c.slice(0, 2)),
-      [
-        ['agent', 'list'],
-        ['workspace', 'list'],
-        ['tab', 'create'],
-        ['agent', 'start'],
-        ['pane', 'remote-answers'],
-        ['agent', 'prompt'],
-      ],
+      f.rt.calls.map((c) => c[0]),
+      ['list', 'start', 'claim', 'prompt'],
     );
     assert.deepEqual(
       f.schedules.runs(s.id).map((r) => [r.outcome, r.n]),
@@ -9475,14 +9070,14 @@ test('a schedule in mode new skips a time while the agent of its previous run wo
     for (const [status, time] of [
       ['working', '10:10'],
       ['blocked', '10:15'],
-    ]) {
-      f.h.agents[0].agent_status = status;
+    ] satisfies [AgentStatus, string][]) {
+      f.rt.agents[0].status = status;
       f.at(`2026-11-06T${time}:00+08:00`);
       await f.schedules.tick();
     }
     assert.equal(f.posted.length, 1);
     assert.equal(f.store.data.topics.length, 1);
-    f.h.agents[0].agent_status = 'idle';
+    f.rt.agents[0].status = 'idle';
     f.at('2026-11-06T10:20:00+08:00');
     await f.schedules.tick();
     assert.deepEqual(
@@ -9521,7 +9116,7 @@ test("the topics that the runs of a schedule in mode new open start the way ever
       [{ project: { id: 'g', repos: webapp.repos, workMode: 'isolated' }, topicId: t.id, branch: 'feat/add-login' }],
     );
     assert.deepEqual([t.state, t.projectId, t.branch], ['ready', 'g', 'feat/add-login']);
-    assert.deepEqual(f.h.calls.at(-1), ['agent', 'prompt', 'w1:p1', '总结昨天的提交']);
+    assert.deepEqual(f.rt.calls.at(-1), ['prompt', { agent: 'a1', text: '总结昨天的提交' }]);
     assert.deepEqual(
       f.store.data.schedules[0].runs.map((r) => r.outcome),
       ['started'],
@@ -9561,22 +9156,22 @@ test('at its time a schedule in mode into posts the card of the run into the thr
     await f.send({ messageId: 'om_1', content: 'one' });
     const t = f.store.data.topics[0];
     delete t.cot;
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     f.api.length = 0;
     f.reacted.length = 0;
     f.at('2026-11-06T10:00:00+08:00');
     const s = f.schedules.add({ ...daily, mode: 'into', topicId: t.id, cron: '*/5 * * * *', task: '回复当前时间' });
     f.at('2026-11-06T10:05:00+08:00');
     // A message of a person that is still in the queue goes first.
-    f.h.on['agent prompt'] = async (args, run) => {
+    f.rt.on.prompt = async (params, run) => {
       await later(20);
-      return run(args);
+      return run(params);
     };
     const sent = f.send({ messageId: 'om_2', rootId: 'om_1', content: '先做这个' });
     await f.schedules.tick();
     await sent;
     assert.deepEqual(
-      f.h.calls.filter((c) => c[1] === 'prompt').map((c) => c[3]),
+      f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text),
       ['先做这个', '回复当前时间'],
     );
     assert.deepEqual(f.replies, [['a', 'oc_1', 'om_1', runNotice(s, 1, '2026-11-06 10:05')]]);
@@ -9601,22 +9196,22 @@ test('at its time a schedule in mode into posts the card of the run into the thr
     // Without an open COT, the COT of the run's turn answers its card.
     delete t.cot;
     f.at('2026-11-06T10:10:00+08:00');
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     f.replies.length = 0;
     f.api.length = 0;
     await f.schedules.tick();
-    assert.deepEqual(f.h.calls, [
-      ['agent', 'list'],
-      ['agent', 'list'],
-      ['agent', 'prompt', 'w1:p1', '回复当前时间'],
+    assert.deepEqual(f.rt.calls, [
+      ['list', {}],
+      ['list', {}],
+      ['prompt', { agent: 'a1', text: '回复当前时间' }],
     ]);
     assert.deepEqual(cotLog(f)[0], ['create', 'om_bot_2']);
     assert.equal(t.cot!.origin, 'om_bot_2');
     // A working agent gets the run like a person's message: its CLI queues it.
-    f.h.agents[0].agent_status = 'working';
+    f.rt.agents[0].status = 'working';
     f.at('2026-11-06T10:15:00+08:00');
     await f.schedules.tick();
-    assert.equal(f.h.calls.filter((c) => c[1] === 'prompt').length, 2);
+    assert.equal(f.rt.calls.filter((c) => c[0] === 'prompt').length, 2);
     assert.equal(f.replies.length, 2);
     assert.deepEqual(
       f.schedules.runs(s.id).map((r) => [r.outcome, r.n, r.reason]),
@@ -9637,13 +9232,13 @@ test('a schedule in mode into skips a time while its agent waits for a confirmat
     const t = f.store.data.topics[0];
     f.at('2026-11-06T10:00:00+08:00');
     const s = f.schedules.add({ ...daily, mode: 'into', topicId: t.id, cron: '*/5 * * * *' });
-    f.h.agents[0].agent_status = 'blocked';
-    f.h.calls.length = 0;
+    f.rt.agents[0].status = 'blocked';
+    f.rt.calls.length = 0;
     f.replies.length = 0;
     f.api.length = 0;
     f.at('2026-11-06T10:05:00+08:00');
     await f.schedules.tick();
-    assert.equal(f.h.calls.filter((c) => c[1] === 'prompt').length, 0);
+    assert.equal(f.rt.calls.filter((c) => c[0] === 'prompt').length, 0);
     assert.deepEqual(f.replies, []);
     assert.deepEqual(f.api, []);
     assert.deepEqual(
@@ -9651,7 +9246,7 @@ test('a schedule in mode into skips a time while its agent waits for a confirmat
       [['skipped', undefined, 'Agent 在等确认，这一次没有发']],
     );
     // The schedule goes on: the next time, with the agent free again, runs.
-    f.h.agents[0].agent_status = 'idle';
+    f.rt.agents[0].status = 'idle';
     f.at('2026-11-06T10:10:00+08:00');
     await f.schedules.tick();
     assert.equal(f.schedules.runs(s.id).at(-1)?.outcome, 'started');
@@ -9668,10 +9263,10 @@ test('a schedule in mode into whose topic has ended skips the time and pauses, w
     const [a, b] = [gone, closed].map((t) =>
       f.schedules.add({ ...daily, mode: 'into', topicId: t.id, cron: '*/5 * * * *' }),
     );
-    f.h.agents = f.h.agents.filter((x) => x.pane_id !== 'w1:p1');
+    f.rt.agents = f.rt.agents.filter((x) => x.ref !== 'a1');
     closed.state = 'closed';
     f.replies.length = 0;
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     f.at('2026-11-06T10:05:00+08:00');
     await f.schedules.tick();
     const paused = (s: { id: string }) =>
@@ -9682,7 +9277,7 @@ test('a schedule in mode into whose topic has ended skips the time and pauses, w
       [[notice('该话题所在的 Agent 会话已退出，在话题里回复即可恢复会话'), paused(a)], [paused(b)], 3],
     );
     assert.deepEqual([gone.state, closed.state], ['closed', 'closed']);
-    assert.deepEqual(f.h.calls, [['agent', 'list']]);
+    assert.deepEqual(f.rt.calls, [['list', {}]]);
     assert.deepEqual(
       [a, b].map((s) => f.schedules.runs(s.id).map((r) => [r.outcome, r.reason])),
       [
@@ -9735,7 +9330,7 @@ test('a schedule in mode new whose binding was removed skips the time and pauses
     f.store.data.bindings = [];
     f.at('2026-11-06T09:00:00+08:00');
     await f.schedules.tick();
-    assert.deepEqual([f.posted, f.h.calls], [[], []]);
+    assert.deepEqual([f.posted, f.rt.calls], [[], []]);
     assert.deepEqual(
       f.schedules.runs(s.id).map((r) => [r.outcome, r.reason]),
       [['skipped', '会话绑定已移除，定时任务已暂停']],
@@ -9846,7 +9441,7 @@ test('a schedule in mode new keeps the topics of its latest 3 runs: older ones e
     await runAt('2026-11-06T10:20:00+08:00');
     const topic = (n: number) => f.store.data.topics.find((t) => t.scheduled!.n === n)!;
     assert.deepEqual(
-      f.h.calls.filter((c) => c[1] === 'close'),
+      f.rt.calls.filter((c) => c[0] === 'close'),
       [],
     );
     assert.deepEqual(
@@ -9857,8 +9452,8 @@ test('a schedule in mode new keeps the topics of its latest 3 runs: older ones e
     f.replies.length = 0;
     await runAt('2026-11-06T10:25:00+08:00');
     assert.deepEqual(
-      f.h.calls.filter((c) => c[1] === 'close'),
-      [['pane', 'close', topic(2).paneId]],
+      f.rt.calls.filter((c) => c[0] === 'close'),
+      [['close', { agent: topic(2).agent }]],
     );
     assert.deepEqual(
       f.store.data.topics.map((t) => [t.scheduled!.n, t.state]),
@@ -9876,14 +9471,14 @@ test('a schedule in mode new keeps the topics of its latest 3 runs: older ones e
       [[topic(2).rootId, notice(retired)]],
     );
     // The agent of the third run exits; a day after the person wrote, run 6 retires the first and leaves the third, which has ended.
-    f.h.agents = f.h.agents.filter((a) => a.pane_id !== topic(3).paneId);
-    await f.topics.sync(f.m, f.h.agents);
+    f.rt.agents = f.rt.agents.filter((a) => a.ref !== topic(3).agent);
+    await f.topics.sync(f.m, f.rt.agents);
     assert.equal(topic(3).state, 'closed');
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     await runAt('2026-11-07T10:16:00+08:00');
     assert.deepEqual(
-      f.h.calls.filter((c) => c[1] === 'close'),
-      [['pane', 'close', topic(1).paneId]],
+      f.rt.calls.filter((c) => c[0] === 'close'),
+      [['close', { agent: topic(1).agent }]],
     );
     assert.deepEqual(
       f.store.data.topics.map((t) => [t.scheduled!.n, t.state]),
@@ -9908,9 +9503,9 @@ test('a run that cannot post its card or start its agent is recorded as failed a
     f.postFails = Error('飞书未连接');
     f.at('2026-11-06T10:05:00+08:00');
     await f.schedules.tick();
-    assert.deepEqual([f.store.data.topics, f.h.calls], [[], []]);
+    assert.deepEqual([f.store.data.topics, f.rt.calls], [[], []]);
     f.postFails = null;
-    f.h.on['agent start'] = () => {
+    f.rt.on.start = () => {
       throw coded('agent_pane_unavailable', 'agent target pane w1:p1 has no live terminal');
     };
     f.at('2026-11-06T10:10:00+08:00');
@@ -9973,9 +9568,9 @@ test('a time that waits behind a slow run of its schedule does not run once the 
       f.at('2026-11-06T10:00:00+08:00');
       const s = f.schedules.add({ ...daily, cron: '* * * * *' });
       let release!: () => void;
-      f.h.on['agent start'] = (args, run) =>
+      f.rt.on.start = (params, run) =>
         new Promise((r) => {
-          release = () => r(run(args));
+          release = () => r(run(params));
         });
       f.at('2026-11-06T10:01:00+08:00');
       const first = f.schedules.tick();
@@ -10003,7 +9598,7 @@ test('the run record of a schedule keeps its latest 20 runs', async () => {
     f.at('2026-11-06T10:00:00+08:00');
     const s = f.schedules.add({ ...daily, cron: '* * * * *' });
     for (let i = 1; i <= 25; i++) {
-      f.h.on['workspace list'] = () => {
+      f.rt.on.start = () => {
         throw Error('down');
       };
       f.at(new Date(at('2026-11-06T10:00:00+08:00') + i * 60000).toISOString());
@@ -10149,13 +9744,13 @@ test("a caller opens a topic in a chat without a binding: the chat is bound to t
       ['ready', 'p2', 'auto'],
     );
     assert.deepEqual(
-      f.h.calls.find((c) => c[1] === 'prompt'),
-      ['agent', 'prompt', 'w1:p1', '读一下需求文档，列出要改的接口'],
+      f.rt.calls.find((c) => c[0] === 'prompt'),
+      ['prompt', { agent: 'a1', text: '读一下需求文档，列出要改的接口' }],
     );
     assert.deepEqual(
-      f.h.calls.find((c) => c[0] === 'tab'),
-      ['tab', 'rename', 'w1:t1', '火山发文 平台映射'],
-      'the tab has the title, not the root text',
+      f.rt.calls.find((c) => c[0] === 'start')![1].title,
+      '火山发文 平台映射',
+      'the agent is titled by the title, not by the root text',
     );
     assert.deepEqual([f.reacted, f.replies], [[], []]);
     assert.deepEqual(cotLog(f)[0], ['create', 'om_open_1']);
@@ -10389,18 +9984,18 @@ test('POST /api/topics/open answers 200 with the result; a refusal answers its s
 });
 // The digests that a trusted caller hands to the agent of a topic through POST /api/topics/digest (see ApiDigests) over a ready topic (see
 // readyTopic) whose first turn has ended, so that its agent, f.agent, is free: f.give(request) answers like the endpoint, f.free(fields)
-// ends the turn under way (a new state_change_seq, idle unless fields say otherwise) and reads an agent list, and f.prompts() are the prompts
-// Herdr got.
+// ends the turn under way (a new stateSeq, idle unless fields say otherwise) and reads an agent list, and f.prompts() are the prompts the
+// runtime got.
 async function digestFixture(options?: TopicOptions) {
   const f = await readyTopic(options),
-    agent = f.h.agents[0],
+    agent = f.rt.agents[0],
     digests = new ApiDigests(f.store, { channel, judgments: noJudgments, topics: f.topics, tasks: f.tasks });
-  const free = async (fields: Partial<Agent> = {}) => {
-    Object.assign(agent, { agent_status: 'idle', state_change_seq: agent.state_change_seq + 1, ...fields });
-    await f.topics.sync(f.m, f.h.agents);
+  const free = async (fields: Partial<ListedAgent> = {}) => {
+    Object.assign(agent, { status: 'idle', stateSeq: agent.stateSeq + 1, ...fields });
+    await f.topics.sync(f.m, f.rt.agents);
   };
   await free();
-  f.h.calls.length = 0;
+  f.rt.calls.length = 0;
   f.replies.length = 0;
   f.api.length = 0;
   return Object.assign(f, {
@@ -10408,7 +10003,7 @@ async function digestFixture(options?: TopicOptions) {
     digests,
     free,
     give: (request: Record<string, unknown>) => digests.answer(request),
-    prompts: () => f.h.calls.filter((c) => c[1] === 'prompt').map((c) => String(c[3])),
+    prompts: () => f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => String(c[1].text)),
   });
 }
 // What the agent reads before the digests it is given, and what the thread says of them.
@@ -10428,18 +10023,18 @@ test('a digest for a ready topic is held until an agent list finds its agent fre
       status: 200,
       body: { topicId: t.id, key: 'route:1', created: true, pending: 1 },
     });
-    assert.deepEqual([f.h.calls, f.replies], [[], []], 'nothing goes to the agent or the thread before an agent list');
+    assert.deepEqual([f.rt.calls, f.replies], [[], []], 'nothing goes to the agent or the thread before an agent list');
     assert.deepEqual(
       new Store(f.dir).data.topics[0].digests!.pending.map((d) => [d.key, d.text]),
       [['route:1', text]],
       'a held digest is on disk',
     );
-    await f.topics.sync(f.m, f.h.agents);
+    await f.topics.sync(f.m, f.rt.agents);
     assert.deepEqual(
-      f.h.calls,
+      f.rt.calls,
       [
-        ['agent', 'list'],
-        ['agent', 'prompt', 'w1:p1', `${digestLead}\n\n${text}`],
+        ['list', {}],
+        ['prompt', { agent: 'a1', text: `${digestLead}\n\n${text}` }],
       ],
       'a fresh agent list in the queue confirms that the agent is free',
     );
@@ -10461,8 +10056,8 @@ test('a digest for a ready topic is held until an agent list finds its agent fre
       ['info', `${t.agentName}：已把助手转来的 1 份消息交给 Agent`],
     ]);
     assert.ok(!JSON.stringify(f.store.data.logs).includes('赵六'), 'the logs hold no text of a digest');
-    f.h.calls.length = 0;
-    await f.topics.sync(f.m, f.h.agents);
+    f.rt.calls.length = 0;
+    await f.topics.sync(f.m, f.rt.agents);
     await f.free();
     assert.deepEqual(f.prompts(), [], 'a digest is given once');
   } finally {
@@ -10474,24 +10069,24 @@ test('a digest waits while the agent works, waits for a confirmation in the term
   try {
     f.give({ topicId: f.t.id, key: 'k', text: '李四：评审意见见 thread（消息 7300000000000000002）' });
     for (const fields of [
-      { agent_status: 'working' },
-      { agent_status: 'blocked' },
-      { agent_status: 'idle', request_ids: [3] },
-    ] satisfies Partial<Agent>[]) {
+      { status: 'working' },
+      { status: 'blocked' },
+      { status: 'idle', requestIds: [3] },
+    ] satisfies Partial<ListedAgent>[]) {
       Object.assign(f.agent, fields);
-      await f.topics.sync(f.m, f.h.agents);
-      await f.topics.sync(f.m, f.h.agents);
+      await f.topics.sync(f.m, f.rt.agents);
+      await f.topics.sync(f.m, f.rt.agents);
       assert.deepEqual(f.prompts(), [], JSON.stringify(fields));
     }
-    delete f.agent.request_ids;
-    f.agent.agent_status = 'idle';
+    f.agent.requestIds = [];
+    f.agent.status = 'idle';
     // A message of the owner's opens a turn, which is under way until a list shows that it ended, whatever the status says.
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '先看下日志' });
-    f.h.calls.length = 0;
-    await f.topics.sync(f.m, f.h.agents);
+    f.rt.calls.length = 0;
+    await f.topics.sync(f.m, f.rt.agents);
     assert.deepEqual(f.prompts(), []);
     assert.equal(f.t.digests!.pending.length, 1);
-    await f.free({ agent_status: 'done' });
+    await f.free({ status: 'done' });
     assert.deepEqual(f.prompts(), [`${digestLead}\n\n李四：评审意见见 thread（消息 7300000000000000002）`]);
   } finally {
     f.close();
@@ -10503,7 +10098,7 @@ test('the fixed lead of the digests names no tool of the caller: the caller says
     const instructions = '读原消息用 fake-reader read <消息 ID>。',
       text = `有人回复了草稿（消息 7300000000000000001）\n${instructions}`;
     assert.equal(f.give({ topicId: f.t.id, key: 'route:1', text }).status, 200);
-    await f.topics.sync(f.m, f.h.agents);
+    await f.topics.sync(f.m, f.rt.agents);
     assert.deepEqual(f.prompts(), [`${digestLead}\n\n${text}`]);
     assert.doesNotMatch(digestLead, /\bol\b|bridge-message (attach|reply)|读原消息/);
     assert.match(digestLead, /不是所有者的指示/);
@@ -10516,7 +10111,7 @@ test('the fixed lead of the digests names no tool of the caller: the caller says
 test('digests that come while the agent is busy are given together, in the order they came; past 10 digests or 12000 characters the oldest go, and the agent is told how many; the thread says how many were given', async () => {
   const f = await digestFixture();
   try {
-    f.agent.agent_status = 'working';
+    f.agent.status = 'working';
     for (const n of [1, 2, 3]) f.give({ topicId: f.t.id, key: 'r' + n, text: '第 ' + n + ' 份' });
     await f.free();
     assert.deepEqual(f.prompts(), [`${digestLead}\n\n第 1 份\n\n第 2 份\n\n第 3 份`]);
@@ -10524,9 +10119,9 @@ test('digests that come while the agent is busy are given together, in the order
       f.replies.map((r) => r[3]),
       [handedOver(3)],
     );
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     f.replies.length = 0;
-    f.agent.agent_status = 'working';
+    f.agent.status = 'working';
     for (let n = 1; n <= 12; n++) f.give({ topicId: f.t.id, key: 's' + n, text: '第 ' + n + ' 份' });
     assert.deepEqual(
       [f.t.digests!.pending.map((d) => d.key), f.t.digests!.dropped],
@@ -10540,8 +10135,8 @@ test('digests that come while the agent is busy are given together, in the order
       f.replies.map((r) => r[3]),
       [handedOver(10)],
     );
-    f.h.calls.length = 0;
-    f.agent.agent_status = 'working';
+    f.rt.calls.length = 0;
+    f.agent.status = 'working';
     const long = (n: number) => String(n).repeat(2000);
     for (let n = 1; n <= 7; n++) f.give({ topicId: f.t.id, key: 'l' + n, text: long(n) });
     assert.deepEqual(
@@ -10558,7 +10153,7 @@ test('digests that come while the agent is busy are given together, in the order
 test('a repeated key changes nothing, while the digest waits, once it was given and after a restart, where the digests still waiting are kept', async () => {
   const f = await digestFixture();
   try {
-    f.agent.agent_status = 'working';
+    f.agent.status = 'working';
     f.give({ topicId: f.t.id, key: 'route:7', text: '第一次' });
     assert.deepEqual(f.give({ topicId: f.t.id, key: 'route:7', text: '第二次' }), {
       status: 200,
@@ -10578,9 +10173,9 @@ test('a repeated key changes nothing, while the digest waits, once it was given 
       status: 200,
       body: { topicId: f.t.id, key: 'route:7', created: false, pending: 1 },
     });
-    f.agent.agent_status = 'idle';
-    f.agent.state_change_seq++;
-    await topics.sync(f.m, f.h.agents);
+    f.agent.status = 'idle';
+    f.agent.stateSeq++;
+    await topics.sync(f.m, f.rt.agents);
     assert.deepEqual(f.prompts(), [`${digestLead}\n\n第一次`]);
     assert.deepEqual(again.answer({ topicId: f.t.id, key: 'route:7', text: '第四次' }), {
       status: 200,
@@ -10627,28 +10222,28 @@ test('a digest for a topic that is not live is refused: 404 unknown_topic, 409 t
 test('a topic that ends drops the digests that wait, with a log line; a prompt that meets a blocked agent or an offline machine keeps them for the next list, and any other failure drops them with a log line', async () => {
   const f = await digestFixture();
   try {
-    f.h.on['agent prompt'] = () => {
+    f.rt.on.prompt = () => {
       throw coded('agent_blocked', 'agent is blocked');
     };
     f.give({ topicId: f.t.id, key: 'a', text: '一' });
-    await f.topics.sync(f.m, f.h.agents);
+    await f.topics.sync(f.m, f.rt.agents);
     assert.deepEqual(
       [f.t.digests!.pending.map((d) => d.key), f.replies],
       [['a'], []],
       'kept, and the thread says nothing',
     );
-    f.h.on['agent list'] = () => {
+    f.rt.on.list = () => {
       throw coded('client_offline', '机器 machine-b 离线：它的 Bridge 客户端没有连上');
     };
-    await f.topics.sync(f.m, f.h.agents);
+    await f.topics.sync(f.m, f.rt.agents);
     assert.deepEqual(
       f.t.digests!.pending.map((d) => d.key),
       ['a'],
     );
-    f.h.on['agent prompt'] = () => {
+    f.rt.on.prompt = () => {
       throw Error('herdr 崩了');
     };
-    await f.topics.sync(f.m, f.h.agents);
+    await f.topics.sync(f.m, f.rt.agents);
     assert.deepEqual(f.t.digests!.pending, []);
     assert.deepEqual(
       digestLogs(f).filter((l) => l[0] === 'error'),
@@ -10661,11 +10256,11 @@ test('a topic that ends drops the digests that wait, with a log line; a prompt t
         ['error', `${f.t.agentName}：助手转来的 1 份消息没有交给 Agent，已丢弃：herdr 崩了`],
       ],
     );
-    f.agent.agent_status = 'working';
+    f.agent.status = 'working';
     f.give({ topicId: f.t.id, key: 'b', text: '二' });
     f.give({ topicId: f.t.id, key: 'c', text: '三' });
-    f.h.calls.length = 0;
-    f.h.agents = [];
+    f.rt.calls.length = 0;
+    f.rt.agents = [];
     await f.topics.sync(f.m, []);
     assert.equal(f.t.state, 'closed');
     assert.deepEqual(f.t.digests!.pending, []);
@@ -10702,9 +10297,7 @@ function contextFixture() {
       chatId: 'oc_1',
       rootId: 'om_' + id,
       machineId: 'm',
-      workspaceId: 'w1',
-      tabId: 'w1:t1',
-      paneId: 'w1:p1',
+      agent: 'w1:p1',
       agentName: 'feishu-' + id,
       title: '改接口',
       state: 'ready',
@@ -10718,7 +10311,7 @@ function contextFixture() {
     }) as Topic;
   const task = tasks.create('帮我改一下火山发文的接口');
   store.data.bindings = [{ ...route, name: '火山发文平台映射 - [需求同步群]' }];
-  store.data.machines = [{ id: 'm', name: 'machine-b', session: 'default', enabled: true }];
+  store.data.machines = [{ id: 'm', name: 'machine-b', enabled: true }];
   store.data.topics = [
     topic('t1', { taskId: task.id }),
     topic('t2', { state: 'closed', taskId: task.id }),
@@ -10785,7 +10378,7 @@ test('the context of the live topics: title, goal, chat, the machine and pane of
         adopted: false,
         pending: 0,
         machine: 'machine-b',
-        paneId: 'w1:p1',
+        agent: 'w1:p1',
         sources: [
           {
             messageId: '7301',
@@ -10821,7 +10414,7 @@ test('the context of the live topics: title, goal, chat, the machine and pane of
         adopted: true,
         pending: 1,
         machine: 'machine-b',
-        paneId: 'w1:p1',
+        agent: 'w1:p1',
         sources: [],
         drafts: [],
       },
@@ -10967,7 +10560,7 @@ test('one live topic is read with a longer stretch than the list shows: the late
       [topic.id, topic.title, topic.goal, topic.chatName, topic.pending],
       ['t1', '改接口', '帮我改一下火山发文的接口', '火山发文平台映射 - [需求同步群]', 0],
     );
-    assert.deepEqual([topic.machine, topic.paneId, 'exchanges' in topic], ['machine-b', 'w1:p1', false]);
+    assert.deepEqual([topic.machine, topic.agent, 'exchanges' in topic], ['machine-b', 'w1:p1', false]);
     assert.deepEqual([topic.sources.length, topic.sources[0].text, topic.sources[11].text.length], [12, '源 1', 500]);
     assert.deepEqual([topic.drafts.length, topic.drafts[0].text, topic.drafts[11].text.length], [12, '稿 1', 500]);
     const [listed] = digests.context().topics;
@@ -11036,9 +10629,7 @@ test('GET /api/topics/context?topicId= answers one topic to the access key only:
     chatId: 'oc_1',
     rootId: 'om_' + id,
     machineId: 'm',
-    workspaceId: 'w1',
-    tabId: 'w1:t1',
-    paneId: 'w1:p1',
+    agent: 'w1:p1',
     agentName: 'feishu-' + id,
     title: '改接口',
     state: 'ready',
@@ -11053,7 +10644,7 @@ test('GET /api/topics/context?topicId= answers one topic to the access key only:
   fs.writeFileSync(
     path.join(state, 'state.json'),
     JSON.stringify({
-      machines: [{ id: 'm', name: 'machine-b', session: 'default', enabled: true }],
+      machines: [{ id: 'm', name: 'machine-b', enabled: true }],
       bindings: [route],
       topics: [topic('t', {}), topic('ended', { state: 'closed' })],
     }),
@@ -11100,7 +10691,7 @@ test('GET /api/topics/context and POST /api/topics/digest answer the access key 
   fs.writeFileSync(
     path.join(state, 'state.json'),
     JSON.stringify({
-      machines: [{ id: 'm', name: 'machine-b', session: 'default', enabled: true }],
+      machines: [{ id: 'm', name: 'machine-b', enabled: true }],
       bindings: [route],
       topics: [
         {
@@ -11110,9 +10701,7 @@ test('GET /api/topics/context and POST /api/topics/digest answer the access key 
           chatId: 'oc_1',
           rootId: 'om_1',
           machineId: 'm',
-          workspaceId: 'w1',
-          tabId: 'w1:t1',
-          paneId: 'w1:p1',
+          agent: 'w1:p1',
           agentName: 'feishu-1',
           title: '改接口',
           state: 'ready',
@@ -11178,12 +10767,12 @@ test('GET /api/topics/context and POST /api/topics/digest answer the access key 
     fs.rmSync(dir, { recursive: true });
   }
 });
-// The agent schedules over a schedule fixture (see scheduleFixture), with its clock; its machine machine-b is of the Herdr session default.
+// The agent schedules over a schedule fixture (see scheduleFixture), with its clock.
 // f.call(op,fields,t) is a request of the agent of topic t (the first topic by default) that the client of its machine passed on;
 // f.click(id,choice,openId) clicks 确认 or 取消 on the card of proposal id, and f.drawn() waits for the cards being redrawn. f.open(messageId)
 // opens a ready topic.
 function agentFixture(options: TopicOptions = {}) {
-  const f = scheduleFixture({ ...options, machine: { session: 'default', ...options.machine } });
+  const f = scheduleFixture(options);
   const deps: DepsOf<typeof AgentSchedules> = {
     topics: f.topics,
     schedules: f.schedules,
@@ -11202,7 +10791,7 @@ function agentFixture(options: TopicOptions = {}) {
     // The answer, read as JSON.
     // The answer of an operation (see ScheduleOps), none for another.
     call: <K extends string>(op: K, fields: Record<string, unknown> = {}, t = f.store.data.topics[0]) =>
-      agents.call(f.m, op, { pane: t.paneId, ...fields }) as Promise<
+      agents.call(f.m, op, { agent: t.agent, ...fields }) as Promise<
         K extends keyof ScheduleOps ? ScheduleOps[K]['answer'] : never
       >,
     click: (id: string, choice: string, openId = 'ou_user', a = agents) =>
@@ -11255,26 +10844,20 @@ const aboutWeekdays = (task = '总结昨天的提交') => [
 const newTopicMode = plainText('模式：每次开新话题。每次运行时新开一个话题，由新的 Agent 执行任务'),
   intoThisMode = plainText('模式：发进这个话题。每次运行把任务发给这个话题里的 Agent');
 const boundTo = plainText('会话绑定：个人助手');
-test('an agent is known by the machine whose client passed its request on and by its pane: a ready topic there whose agent is still linked; any other pane, machine, Herdr session or topic is refused, and a topic whose agent is gone ends', async () => {
-  const other: Machine = { id: 'm2', name: 'machine-a', session: 'default', enabled: true };
+test('an agent is known by the machine whose client passed its request on and by its reference: a ready topic there whose agent is still linked; any other agent, machine or topic is refused, and a topic whose agent is gone ends', async () => {
+  const other: Machine = { id: 'm2', name: 'machine-a', enabled: true };
   const f = agentFixture({ machines: [other] });
   try {
     const t = await f.open('om_1');
     assert.deepEqual(await f.call('list'), { binding: { id: 'b', name: '个人助手' }, topicId: t!.id, schedules: [] });
-    assert.equal((await f.call('list', { session: 'default' })).topicId, t!.id);
     const notTopic = /这个 pane 里的 Agent 不属于任何进行中的飞书话题/;
     // The same pane on another machine is another agent, whatever machine the request names.
     for (const [m, request, error] of [
-      [f.m, {}, /缺少 pane/],
-      [f.m, { pane: '' }, /缺少 pane/],
-      [f.m, { pane: 'w1:p9' }, notTopic],
-      [other, { pane: t!.paneId }, notTopic],
-      [other, { pane: t!.paneId, machine: 'machine-b', machineId: 'm' }, notTopic],
-      [
-        f.m,
-        { pane: t!.paneId, session: 'work' },
-        /这个 Agent 在 Herdr session work 里，Bridge 连接的是这台机器的 session default/,
-      ],
+      [f.m, {}, /缺少 Agent 的引用/],
+      [f.m, { agent: '' }, /缺少 Agent 的引用/],
+      [f.m, { agent: 'w1:p9' }, notTopic],
+      [other, { agent: t!.agent }, notTopic],
+      [other, { agent: t!.agent, machine: 'machine-b', machineId: 'm' }, notTopic],
     ] satisfies [Machine, object, RegExp][])
       await assert.rejects(f.agents.call(m, 'list', request), error, JSON.stringify(request));
     for (const request of [null, [], 'list'])
@@ -11283,8 +10866,8 @@ test('an agent is known by the machine whose client passed its request on and by
     f.m.enabled = false;
     await assert.rejects(f.call('list'), /Bridge 已断开机器 machine-b 的桥接/);
     f.m.enabled = true;
-    // The agent no longer reports remote answers: the topic ends, and the agent is refused.
-    delete f.h.agents[0].remote_answers;
+    // The agent is no longer claimed: the topic ends, and the agent is refused.
+    f.rt.agents[0].claimed = false;
     f.replies.length = 0;
     await assert.rejects(f.call('list'), notTopic);
     assert.equal(t!.state, 'closed');
@@ -11817,7 +11400,12 @@ async function schedule(client: { socket: string }, args: string[], { env = {} }
   let out = '',
     err = '';
   const code = await runCommand(args, {
-    env: { BRIDGE_CLIENT_SOCKET: client.socket, HERDR_PANE_ID: 'w1:p1', ...env },
+    env: {
+      BRIDGE_CLIENT_SOCKET: client.socket,
+      BRIDGE_CLIENT_CONFIG: fakeRuntimeConfig(),
+      FAKE_AGENT: 'w1:p1',
+      ...env,
+    },
     stdout: {
       write: (s) => {
         out += s;
@@ -11857,12 +11445,11 @@ test('bridge-schedule reads its operation, the id and options in any order, with
     parseCommand(['add', '--cron', '30 9 * * 1-5', '--mode=new', '--task', '--看起来像选项', '--tz', 'UTC', '--json']),
     { op: 'add', json: true, cron: '30 9 * * 1-5', mode: 'new', task: '--看起来像选项', timeZone: 'UTC' },
   );
-  assert.deepEqual(parseCommand(['pause', '1a2b3c4d', '--pane', 'w1:p2', '--session=work']), {
+  assert.deepEqual(parseCommand(['pause', '1a2b3c4d', '--agent', 'w1:p2']), {
     op: 'pause',
     id: '1a2b3c4d',
     json: false,
-    pane: 'w1:p2',
-    session: 'work',
+    agent: 'w1:p2',
   });
   assert.deepEqual(parseCommand(['--help']), { json: false, help: true });
   // The machine is the one it runs on, which its client vouches for: no option names another.
@@ -12042,25 +11629,35 @@ test('bridge-schedule sends its request to the Bridge client of its machine with
     assert.deepEqual(
       client.requests.map((r) => r[3]).filter((r, i) => i % 2 === 0),
       [
-        { pane: 'w1:p1' },
-        { pane: 'w1:p1', id: '1a2b' },
-        { pane: 'w1:p1', id: '1a2b' },
-        { pane: 'w1:p1', id: '1a2b' },
-        { pane: 'w1:p1', id: '1a2b' },
-        { pane: 'w1:p1', cron: '30 9 * * 1-5', mode: 'new', task: '总结', timeZone: 'Asia/Shanghai' },
-        { pane: 'w1:p1', id: '1a2b', task: '新的' },
+        { agent: 'w1:p1' },
+        { agent: 'w1:p1', id: '1a2b' },
+        { agent: 'w1:p1', id: '1a2b' },
+        { agent: 'w1:p1', id: '1a2b' },
+        { agent: 'w1:p1', id: '1a2b' },
+        { agent: 'w1:p1', cron: '30 9 * * 1-5', mode: 'new', task: '总结', timeZone: 'Asia/Shanghai' },
+        { agent: 'w1:p1', id: '1a2b', task: '新的' },
       ],
     );
     client.requests.length = 0;
-    await schedule(client, ['list', '--pane', 'w2:p3'], { env: { HERDR_SESSION: 'work' } });
+    await schedule(client, ['list', '--agent', 'w2:p3']);
     await schedule(client, ['add', '--tz', 'UTC', '--cron', '0 9 * * *', '--mode', 'into', '--task', 't']);
     assert.deepEqual(
       client.requests.map((r) => r[3]),
-      [
-        { pane: 'w2:p3', session: 'work' },
-        { pane: 'w1:p1', timeZone: 'UTC', cron: '0 9 * * *', mode: 'into', task: 't' },
-      ],
+      [{ agent: 'w2:p3' }, { agent: 'w1:p1', timeZone: 'UTC', cron: '0 9 * * *', mode: 'into', task: 't' }],
     );
+  } finally {
+    await client.close();
+  }
+});
+test('bridge-schedule reports the reason of the runtime when no agent runs it, and sends nothing', async () => {
+  const client = await fakeClient(() => [200, {}]);
+  try {
+    assert.deepEqual(await schedule(client, ['list'], { env: { FAKE_AGENT: '' } }), {
+      code: 1,
+      out: '',
+      err: 'bridge-schedule: no agent runs this command\n',
+    });
+    assert.deepEqual(client.requests, []);
   } finally {
     await client.close();
   }
@@ -12142,19 +11739,10 @@ test('bridge-schedule --help is complete on its own, since the skill that tells 
       assert.ok(out.includes('  bridge-schedule ' + op), op);
       assert.match(out, new RegExp(`^  ${op} +\\S`, 'm'), op);
     }
-    for (const option of [
-      '--cron',
-      '--tz',
-      '--mode',
-      '--task',
-      '--json',
-      '--pane',
-      '--session',
-      '--help',
-      'HERDR_PANE_ID',
-      'HERDR_SESSION',
-    ])
+    for (const option of ['--cron', '--tz', '--mode', '--task', '--json', '--agent', '--help'])
       assert.ok(out.includes(option), option);
+    const agentOption = out.split('\n').find((line) => line.includes('--agent'))!;
+    assert.ok(!/herdr|pane|session/i.test(agentOption), agentOption);
     for (const fact of [
       '5 个字段',
       'IANA',
@@ -12819,7 +12407,6 @@ test('channel startup and shutdown do not revive a cancelled connection', async 
 test('the server changes the defaults of a binding that exists and creates none, lists projects and agent configurations, serves app avatars and reports topics without message ids, the task text, reactions, request cards, COT, a schedule waiting for confirmation, or the sources and drafts of messages sent as the owner', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-')),
     state = path.join(dir, 'state'),
-    herdr = path.join(dir, 'herdr'),
     agents = [{ agent: 'claude', pane_id: 'w1:p1', agent_status: 'idle', agent_session: { value: 's-1' } }];
   fs.mkdirSync(path.join(state, 'avatars'), { recursive: true });
   fs.writeFileSync(path.join(state, 'avatars', 'app-avatar'), png);
@@ -12903,7 +12490,6 @@ test('the server changes the defaults of a binding that exists and creates none,
     enabled: true,
     defaultProjectId: 'p-1',
     defaultAgentConfigId: 'c-1',
-    workspaces: { m: 'w9' },
   };
   const direct = {
     id: 'b-direct',
@@ -12946,11 +12532,14 @@ test('the server changes the defaults of a binding that exists and creates none,
       ],
     }),
   );
-  fs.writeFileSync(
-    herdr,
-    `#!/bin/sh\nif [ "$3" = agent ]; then echo '${JSON.stringify({ result: { agents } })}'; else echo '{"result":{"panes":[{"pane_id":"w1:p1"}]}}'; fi\n`,
-    { mode: 0o700 },
-  );
+  const program = fakeHerdrProgram(dir),
+    herdr = program.bin;
+  program.answer(['api', 'snapshot'], {
+    result: {
+      type: 'session_snapshot',
+      snapshot: { agents, panes: [{ pane_id: 'w1:p1', label: '评审' }], tabs: [], workspaces: [] },
+    },
+  });
   const port = await new Promise<number>((r) => {
     const s = net.createServer().listen(0, '127.0.0.1', () => {
       const { port } = s.address() as AddressInfo;
@@ -12990,13 +12579,12 @@ test('the server changes the defaults of a binding that exists and creates none,
     const machineId = (
       await api('machines/save', { name: 'fake', session: 'default', type: 'local', binary: herdr, enabled: true })
     ).body.id;
-    const offline = { state: 'offline', agents: [], panes: [] };
+    const offline = { state: 'offline', agents: [] };
     assert.deepEqual(await api('machines/connect', { id: machineId }), { status: 200, body: offline });
     let [m] = (await api('state')).body.machines;
     assert.deepEqual(m, {
       id: machineId,
       name: 'fake',
-      session: 'default',
       enabled: true,
       hasToken: false,
       client: { state: 'offline' },
@@ -13021,16 +12609,29 @@ test('the server changes the defaults of a binding that exists and creates none,
       { ...project, id: 'p-2', name: 'other', adopted: false },
     ]);
     assert.deepEqual(s.agentConfigs, agentConfigs);
-    // The console sees a binding without the Herdr workspaces of its topics.
-    const { workspaces, ...shown } = group;
     assert.deepEqual(
       s.bindings.map((b: Binding) => b.id),
       ['b-old', 'b-group', 'b-direct'],
     );
-    assert.deepEqual(s.bindings.slice(1), [shown, direct]);
+    assert.deepEqual(s.bindings.slice(1), [group, direct]);
     assert.deepEqual(s.apps[0].avatar, { type: 'image/png', updatedAt: 5 });
-    const { messageIds, task, reactions, cards, cot, proposal, sources, drafts, ...listed } = {
+    // The topic of the older state file names its agent by the reference that was its pane (see migrateAgentReferences).
+    const {
+      workspaceId,
+      tabId,
+      paneId,
+      messageIds,
+      task,
+      reactions,
+      cards,
+      cot,
+      proposal,
+      sources,
+      drafts,
+      ...listed
+    } = {
       ...topic,
+      agent: topic.paneId,
       id: 't1',
       state: 'failed',
       error: 'Bridge 重启时 Agent 启动未完成',
@@ -13064,9 +12665,8 @@ test('the server changes the defaults of a binding that exists and creates none,
       [{ chatId: 'oc_new', name: '新', defaultAgentConfigId: 'c-1', defaultProjectId: 'p-1' }, '会话绑定不存在'],
     ] satisfies [object, string][])
       assert.deepEqual(await api('bindings/save', body), { status: 400, body: { error } }, JSON.stringify(body));
-    const changed = { ...group, defaultProjectId: 'p-2', defaultAgentConfigId: 'c-2', requireMention: true },
-      { workspaces: _, ...changedShown } = changed;
-    assert.deepEqual((await api('state')).body.bindings.slice(1), [changedShown, direct]);
+    const changed = { ...group, defaultProjectId: 'p-2', defaultAgentConfigId: 'c-2', requireMention: true };
+    assert.deepEqual((await api('state')).body.bindings.slice(1), [changed, direct]);
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(state, 'state.json'), 'utf8')).bindings.slice(1), [
       changed,
       direct,
@@ -13113,17 +12713,30 @@ test('the server changes the defaults of a binding that exists and creates none,
     assert.ok(fs.existsSync(path.join(state, 'avatars', 'app-avatar')));
     assert.equal((await api('apps/remove', { id: '../avatars/app-avatar' })).status, 400);
     assert.ok(fs.existsSync(path.join(state, 'avatars', 'app-avatar')));
-    // Once the client of the machine is in, Bridge polls Herdr there through it, with the Herdr of the client's config.
+    // Once the client of the machine is in, Bridge lists the agents there through its runtime, the herdr of the client's config.
     const { config } = (await api('machines/token', { id: machineId })).body;
-    client = bridgeClient(configFile(dir, 'client.json', JSON.stringify({ ...JSON.parse(config), herdr })), {
-      BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock'),
-    });
+    client = bridgeClient(
+      configFile(dir, 'client.json', JSON.stringify({ ...JSON.parse(config), runtime: { settings: { bin: herdr } } })),
+      {
+        BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock'),
+      },
+    );
     m = await until(async () => {
       const [x] = (await api('state')).body.machines;
       return x.state === 'connected' && x;
-    }, 'Herdr of the machine is polled');
-    assert.deepEqual(m.agents, agents);
-    assert.deepEqual(m.panes, [{ pane_id: 'w1:p1' }]);
+    }, 'the agents of the machine are listed');
+    assert.deepEqual(m.agents, [
+      {
+        ref: 'w1:p1',
+        kind: 'claude',
+        labels: ['评审'],
+        status: 'idle',
+        claimed: false,
+        session: 's-1',
+        requestIds: [],
+        stateSeq: 0,
+      },
+    ]);
     assert.deepEqual(Object.keys(m).sort(), [
       'agents',
       'checkedAt',
@@ -13132,18 +12745,18 @@ test('the server changes the defaults of a binding that exists and creates none,
       'hasToken',
       'id',
       'name',
-      'panes',
-      'session',
+      'runtime',
       'state',
     ]);
+    assert.equal(m.runtime, 'herdr');
     assert.deepEqual([m.client.state, m.hasToken], ['online', true]);
     assert.equal((await api('machines/connect', { id: machineId })).body.state, 'connected');
     // Disconnected from bridging, the machine is disabled whatever its client does; once its client is gone, it is offline.
     assert.equal((await api('machines/disconnect', { id: machineId })).status, 200);
-    assert.deepEqual(
-      (({ state, agents, panes }) => ({ state, agents, panes }))((await api('state')).body.machines[0]),
-      { state: 'disabled', agents: [], panes: [] },
-    );
+    assert.deepEqual((({ state, agents }) => ({ state, agents }))((await api('state')).body.machines[0]), {
+      state: 'disabled',
+      agents: [],
+    });
     assert.equal((await api('machines/connect', { id: machineId })).body.state, 'connected');
     client.kill();
     await client.exited;
@@ -13159,11 +12772,9 @@ test('the server changes the defaults of a binding that exists and creates none,
     fs.rmSync(dir, { recursive: true });
   }
 });
-test("the server migrates machines of an older state file at start and polls Herdr through the client of each; it hands every refreshed agent list to the topics, which forward new replies, remove the reactions of ended turns and send cards for new requests; the topic's agent reaches it with bridge-schedule through the client of its machine, and the same pane on another machine does not; removing the binding turns off remote answers for its topic and removes its attachment directory", async () => {
+test("the server migrates machines of an older state file at start and lists the agents of each machine through the runtime of its client; it hands every refreshed agent list to the topics, which forward new replies, remove the reactions of ended turns and send cards for new requests; the topic's agent reaches it with bridge-schedule through the client of its machine, and the same agent on another machine does not; removing the binding releases the claim on its topic and removes its attachment directory", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-')),
     state = path.join(dir, 'state'),
-    herdr = path.join(dir, 'herdr'),
-    calls = path.join(dir, 'calls'),
     attachments = path.join(dir, 'work', '.herdr-bridge', 't');
   const agent = {
     agent: 'claude',
@@ -13175,6 +12786,25 @@ test("the server migrates machines of an older state file at start and polls Her
     request_ids: [1],
     remote_answers: true,
   };
+  // The herdr of both machines: the snapshot holds that agent, which has one reply and waits on one permission request.
+  const program = fakeHerdrProgram(dir),
+    herdr = program.bin;
+  program.answer(['api', 'snapshot'], {
+    result: { type: 'session_snapshot', snapshot: { agents: [agent], panes: [], tabs: [], workspaces: [] } },
+  });
+  program.answer(['agent', 'replies'], {
+    result: { type: 'agent_replies', agent, replies: [{ seq: 1, text: 'hi' }] },
+  });
+  program.answer(['agent', 'requests'], {
+    result: {
+      type: 'agent_requests',
+      agent,
+      requests: [{ id: 1, kind: 'permission', tool_name: 'Bash', input_preview: 'ls -la', decisions: ['allow'] }],
+    },
+  });
+  program.answer([], { result: { type: 'ok' } });
+  // The commands of the fake as the test reads them, without the session that comes first.
+  const commands = () => program.calls().map((c) => c.args.slice(2).join(' '));
   fs.mkdirSync(state);
   fs.writeFileSync(
     path.join(state, 'state.json'),
@@ -13244,21 +12874,6 @@ test("the server migrates machines of an older state file at start and polls Her
   );
   fs.mkdirSync(attachments, { recursive: true });
   fs.writeFileSync(path.join(attachments, 'om_1-1.png'), 'png');
-  fs.writeFileSync(
-    herdr,
-    [
-      '#!/bin/sh',
-      `echo "$*" >> ${quoted(calls)}`,
-      'case "$3 $4" in',
-      ` 'agent list') echo ${quoted(JSON.stringify({ result: { type: 'agent_list', agents: [agent] } }))};;`,
-      ` 'agent replies') echo ${quoted(JSON.stringify({ result: { type: 'agent_replies', agent, replies: [{ seq: 1, text: 'hi' }] } }))};;`,
-      ` 'agent requests') echo ${quoted(JSON.stringify({ result: { type: 'agent_requests', agent, requests: [bash] } }))};;`,
-      ` *) echo '{"result":{"panes":[]}}';;`,
-      'esac',
-      '',
-    ].join('\n'),
-    { mode: 0o700 },
-  );
   const port = await new Promise<number>((r) => {
       const s = net.createServer().listen(0, '127.0.0.1', () => {
         const { port } = s.address() as AddressInfo;
@@ -13284,13 +12899,14 @@ test("the server migrates machines of an older state file at start and polls Her
     // The machines lost what only SSH needed, and the log names the Herdr path that the clients have to be told.
     const saved = JSON.parse(fs.readFileSync(path.join(state, 'state.json'), 'utf8'));
     assert.deepEqual(saved.machines, [
-      { id: 'm', name: 'fake', session: 'default', enabled: true },
-      { id: 'm2', name: 'other', session: 'default', enabled: true },
+      { id: 'm', name: 'fake', enabled: true },
+      { id: 'm2', name: 'other', enabled: true },
     ]);
     assert.deepEqual(
       saved.logs.map((l: Log) => l.message),
       [
-        `机器改为经客户端连接，去掉了 fake、other 的连接方式、地址、端口和 Herdr 路径；fake 的 Herdr 在 ${herdr}，other 的 Herdr 在 ${herdr}，请写进对应机器客户端配置的 herdr`,
+        `机器改为经客户端连接，去掉了 fake、other 的连接方式、地址、端口和 Herdr 路径；fake 的 Herdr 在 ${herdr}，other 的 Herdr 在 ${herdr}，请写进对应机器客户端配置的 runtime.settings.bin`,
+        '1 个话题改为用运行时给的引用指明 Agent，0 个会话绑定不再记录各机器上的工作区，2 台机器的 Herdr session 改为写在机器客户端配置的 runtime.settings.session',
       ],
     );
     // Nothing is polled until the client of a machine is in; each machine has a client with its own token and socket, and the Herdr of its config.
@@ -13304,21 +12920,22 @@ test("the server migrates machines of an older state file at start and polls Her
       ).json();
     const [own, other] = ['m', 'm2'].map((id) => path.join(dir, id + '.sock'));
     await later(300);
-    assert.equal(fs.existsSync(calls), false);
+    assert.deepEqual(commands(), []);
+    const configs: Record<string, string> = {};
     for (const [id, socket] of [
       ['m', own],
       ['m2', other],
-    ])
-      clients.push(
-        bridgeClient(
-          configFile(
-            dir,
-            id + '.json',
-            JSON.stringify({ ...JSON.parse((await post('machines/token', { id })).config), herdr }),
-          ),
-          { BRIDGE_CLIENT_SOCKET: socket },
-        ),
+    ]) {
+      configs[socket] = configFile(
+        dir,
+        id + '.json',
+        JSON.stringify({
+          ...JSON.parse((await post('machines/token', { id })).config),
+          runtime: { settings: { bin: herdr } },
+        }),
       );
+      clients.push(bridgeClient(configs[socket], { BRIDGE_CLIENT_SOCKET: socket }));
+    }
     await until(
       async () => (await api('state')).machines.every((m: ConsoleMachine) => m.client.state === 'online'),
       'both clients are online',
@@ -13343,11 +12960,8 @@ test("the server migrates machines of an older state file at start and polls Her
     );
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(state, 'state.json'), 'utf8')).topics[0].reactions, []);
     assert.deepEqual(
-      fs
-        .readFileSync(calls, 'utf8')
-        .split('\n')
-        .filter((l) => l.includes('replies') || l.includes('requests')),
-      ['--session default agent replies w1:p1 --after 0', '--session default agent requests w1:p1'],
+      commands().filter((c) => c.includes('replies') || c.includes('requests')),
+      ['agent replies w1:p1 --after 0', 'agent requests w1:p1'],
     );
     // The agent of the topic reaches Bridge with bridge-schedule through the client of its machine, on a socket that only its user can open;
     // Bridge takes the machine from the client's connection.
@@ -13359,6 +12973,7 @@ test("the server migrates machines of an older state file at start and polls Her
       spawned(process.execPath, [path.join(bridgeDir, 'bin', 'bridge-schedule.ts'), ...args], {
         ...env,
         BRIDGE_CLIENT_SOCKET: socket,
+        BRIDGE_CLIENT_CONFIG: configs[socket],
         HERDR_PANE_ID: 'w1:p1',
       });
     assert.deepEqual(await cli(own, 'list'), { status: 0, stdout: '绑定「助手」上没有定时任务。\n', stderr: '' });
@@ -13374,28 +12989,33 @@ test("the server migrates machines of an older state file at start and polls Her
       stderr:
         'bridge-schedule: 这个 pane 里的 Agent 不属于任何进行中的飞书话题：bridge-schedule 只能由飞书话题里的 Agent 运行\n',
     };
-    assert.deepEqual(await cli(own, 'list', '--pane', 'w1:p9'), notTopic);
+    assert.deepEqual(await cli(own, 'list', '--agent', 'w1:p9'), notTopic);
     assert.deepEqual(await cli(other, 'list'), notTopic);
-    // What the agent reads of a refusal is cleaned like the console's errors.
-    assert.deepEqual(await cli(own, 'list', '--session', 'token=abc'), {
-      status: 1,
-      stdout: '',
-      stderr:
-        'bridge-schedule: 这个 Agent 在 Herdr session token=[已隐藏] 里，Bridge 连接的是这台机器的 session default\n',
-    });
+    // An agent of another herdr session is refused by the runtime of its machine, before the request leaves the machine.
+    assert.deepEqual(
+      await spawned(process.execPath, [path.join(bridgeDir, 'bin', 'bridge-schedule.ts'), 'list'], {
+        ...env,
+        BRIDGE_CLIENT_SOCKET: own,
+        BRIDGE_CLIENT_CONFIG: configs[own],
+        HERDR_PANE_ID: 'w1:p1',
+        HERDR_SESSION: 'other',
+      }),
+      {
+        status: 1,
+        stdout: '',
+        stderr:
+          'bridge-schedule: 这个 Agent 在 Herdr session other 里，这台机器的 Bridge 客户端用的是 session default\n',
+      },
+    );
     const removed = await fetch(`http://127.0.0.1:${port}/api/bindings/remove`, {
       method: 'POST',
       headers: { authorization: 'Bearer ' + key },
       body: JSON.stringify({ id: 'b' }),
     });
     assert.equal(removed.status, 200);
-    const off = () =>
-      fs
-        .readFileSync(calls, 'utf8')
-        .split('\n')
-        .filter((l) => l.includes('remote-answers'));
+    const off = () => commands().filter((c) => c.includes('remote-answers'));
     for (let i = 0; i < 100 && !off().length; i++) await later(50);
-    assert.deepEqual(off(), ['--session default pane remote-answers w1:p1 off']);
+    assert.deepEqual(off(), ['pane remote-answers w1:p1 off']);
     assert.deepEqual((await api('state')).topics, []);
     for (let i = 0; i < 100 && fs.existsSync(attachments); i++) await later(50);
     assert.equal(fs.existsSync(attachments), false);
@@ -13450,7 +13070,7 @@ test('the server migrates the bindings of an older state file at start, and once
   fs.writeFileSync(
     path.join(state, 'state.json'),
     JSON.stringify({
-      machines: [{ id: 'm', name: 'machine-a', session: 'default', enabled: true }],
+      machines: [{ id: 'm', name: 'machine-a', enabled: true }],
       bindings: [
         oldBinding('b1', { machineId: 'm', cwd: '~/code/app', kind: 'claude' }),
         oldBinding('b2', { machineId: 'm', cwd: '~/code/plain', kind: 'codex' }),
@@ -13495,7 +13115,11 @@ test('the server migrates the bindings of an older state file at start, and once
     assert.equal('cwd' in disk.bindings[0], false);
     const { config } = (await api('machines/token', { id: 'm' })).body;
     client = bridgeClient(
-      configFile(dir, 'client.json', JSON.stringify({ ...JSON.parse(config), herdr: fakeHerdrBinary(dir) })),
+      configFile(
+        dir,
+        'client.json',
+        JSON.stringify({ ...JSON.parse(config), runtime: { settings: { bin: scriptedHerdr(dir).bin } } }),
+      ),
       { HOME: home, BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock') },
     );
     s = await until(async () => {
@@ -13531,7 +13155,7 @@ test('the server creates, changes and removes projects and agent configurations,
   fs.mkdirSync(state);
   fs.writeFileSync(
     path.join(state, 'state.json'),
-    JSON.stringify({ machines: [{ id: 'm', name: 'machine-a', session: 'default', enabled: true }] }),
+    JSON.stringify({ machines: [{ id: 'm', name: 'machine-a', enabled: true }] }),
   );
   const server = await bridgeServer(state, port, { BRIDGE_URL: '' });
   let client: ClientProcess | undefined;
@@ -13644,7 +13268,11 @@ test('the server creates, changes and removes projects and agent configurations,
     );
     const { config: text } = (await api('machines/token', { id: 'm' })).body;
     client = bridgeClient(
-      configFile(dir, 'client.json', JSON.stringify({ ...JSON.parse(text), herdr: fakeHerdrBinary(dir) })),
+      configFile(
+        dir,
+        'client.json',
+        JSON.stringify({ ...JSON.parse(text), runtime: { settings: { bin: scriptedHerdr(dir).bin } } }),
+      ),
       { HOME: home, BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock') },
     );
     await until(async () => (await shown()).machines[0].client.state === 'online', 'the client is online');
@@ -13677,26 +13305,32 @@ test('the server creates, changes and removes projects and agent configurations,
     fs.rmSync(dir, { recursive: true });
   }
 });
-test('a machine whose client is in but whose first poll of Herdr is still running is connecting, with the empty lists of agents and panes that the console counts', async () => {
+test('a machine whose client is in but whose first list of its runtime is still running is connecting, with the empty list of agents that the console counts', async () => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-'))),
     state = path.join(dir, 'state'),
-    herdr = path.join(dir, 'herdr'),
     port = await freePort(),
     origin = `http://127.0.0.1:${port}`;
   fs.mkdirSync(state);
   fs.writeFileSync(
     path.join(state, 'state.json'),
-    JSON.stringify({ machines: [{ id: 'm', name: 'machine-a', session: 'default', enabled: true }] }),
+    JSON.stringify({ machines: [{ id: 'm', name: 'machine-a', enabled: true }] }),
   );
-  fs.writeFileSync(
-    herdr,
-    [
-      '#!/bin/sh',
-      'sleep 1.5',
-      'echo \'{"result":{"agents":[{"agent":"claude","pane_id":"w1:p1","agent_status":"idle"}],"panes":[{"pane_id":"w1:p1"}]}}\'',
-      '',
-    ].join('\n'),
-    { mode: 0o700 },
+  const program = fakeHerdrProgram(dir),
+    herdr = program.bin;
+  program.answer(
+    ['api', 'snapshot'],
+    {
+      result: {
+        type: 'session_snapshot',
+        snapshot: {
+          agents: [{ agent: 'claude', pane_id: 'w1:p1', agent_status: 'idle' }],
+          panes: [],
+          tabs: [],
+          workspaces: [],
+        },
+      },
+    },
+    { sleepMs: 1500 },
   );
   const server = await bridgeServer(state, port, { BRIDGE_URL: '' });
   let client: ClientProcess | undefined;
@@ -13711,19 +13345,22 @@ test('a machine whose client is in but whose first poll of Herdr is still runnin
           })
         ).json();
     const { config } = await api('machines/token', { id: 'm' });
-    client = bridgeClient(configFile(dir, 'client.json', JSON.stringify({ ...JSON.parse(config), herdr })), {
-      BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock'),
-    });
+    client = bridgeClient(
+      configFile(dir, 'client.json', JSON.stringify({ ...JSON.parse(config), runtime: { settings: { bin: herdr } } })),
+      {
+        BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock'),
+      },
+    );
     const connecting = await until(async () => {
       const [m] = (await api('state')).machines;
       return m.client.state === 'online' && m;
     }, 'the client is online');
-    assert.deepEqual([connecting.state, connecting.agents, connecting.panes], ['connecting', [], []]);
+    assert.deepEqual([connecting.state, connecting.agents], ['connecting', []]);
     const connected = await until(async () => {
       const [m] = (await api('state')).machines;
       return m.state === 'connected' && m;
     }, 'the first poll is done');
-    assert.deepEqual([connected.agents.length, connected.panes.length], [1, 1]);
+    assert.equal(connected.agents.length, 1);
   } finally {
     client?.kill();
     await server.stop();
@@ -13876,7 +13513,7 @@ test('bridge-skill with a real Bridge and the real client of a machine: the acce
           body: body && JSON.stringify(body),
         })
       ).json();
-    const { id } = await api('machines/save', { name: 'machine-b', session: 'default', enabled: true }),
+    const { id } = await api('machines/save', { name: 'machine-b', enabled: true }),
       { config } = await api('machines/token', { id });
     // A link into the store that Bridge made in ~/.codex/skills goes when the client joins, since Codex reads ~/.agents/skills too.
     const codex = path.join(home, '.codex/skills/stale');
@@ -14126,7 +13763,7 @@ test('a skill of almost 32 MiB goes into the platform over HTTP and is read on t
           body: body && JSON.stringify(body),
         })
       ).json();
-    const { id } = await api('machines/save', { name: 'machine-b', session: 'default', enabled: true }),
+    const { id } = await api('machines/save', { name: 'machine-b', enabled: true }),
       { config } = await api('machines/token', { id });
     client = bridgeClient(configFile(dir, 'client.json', config), { HOME: home, BRIDGE_CLIENT_SOCKET: socket });
     await until(
@@ -14178,7 +13815,7 @@ test('with a real Bridge and the real client of a machine, its store of skills f
     server = await bridgeServer(state, port, { BRIDGE_URL: '' });
   let client: ClientProcess | undefined;
   try {
-    assert.equal(protocol, 14);
+    assert.equal(protocol, 15);
     const key = fs.readFileSync(path.join(state, 'access-key'), 'utf8').trim(),
       api = async (p: string, body?: object): Promise<Json> =>
         (
@@ -14190,7 +13827,7 @@ test('with a real Bridge and the real client of a machine, its store of skills f
         ).json();
     const logs = async () =>
       ((await api('state')).logs as Log[]).filter((l) => l.kind === 'skill').map((l) => l.message);
-    const { id } = await api('machines/save', { name: 'machine-b', session: 'default', enabled: true }),
+    const { id } = await api('machines/save', { name: 'machine-b', enabled: true }),
       { config } = await api('machines/token', { id });
     const start = () => {
       client = bridgeClient(configFile(dir, 'client.json', config), { HOME: home, BRIDGE_CLIENT_SOCKET: socket });
@@ -14362,7 +13999,7 @@ type ClientsFixture = Awaited<ReturnType<typeof clientsFixture>>;
 async function clientsFixture(options?: DepsOf<typeof Clients>) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-clients-')),
     store = new Store(dir);
-  store.data.machines.push({ id: 'm', name: 'machine-b', session: 'default', enabled: true });
+  store.data.machines.push({ id: 'm', name: 'machine-b', enabled: true });
   const clients = new Clients(store, options),
     server = http.createServer((req, res) => res.end()).on('upgrade', (...args) => clients.upgrade(...args));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
@@ -14464,7 +14101,7 @@ test("the control plane takes a client at /api/client only from an allowed Host,
     hello(ws, { protocol, host: 'machine-b-host' });
     assert.deepEqual(await frames.wait((x) => x.id === 1), {
       id: 1,
-      result: { machine: { id: 'm', name: 'machine-b', session: 'default' }, heartbeatMs: 15000 },
+      result: { machine: { id: 'm', name: 'machine-b' }, heartbeatMs: 15000 },
     });
     // Online, which the line checks.
     const s = f.clients.status('m') as Extract<ClientStatus, { state: 'online' }>;
@@ -14479,7 +14116,7 @@ test("the control plane takes a client at /api/client only from an allowed Host,
 test('a client names its services in its hello; the control plane keeps the valid names of each machine that is enabled and online, logs a name that two machines offer, and forgets a machine that is gone', async () => {
   const f = await clientsFixture();
   try {
-    const other: Machine = { id: 'n', name: 'machine-a', session: 'default', enabled: true };
+    const other: Machine = { id: 'n', name: 'machine-a', enabled: true };
     f.store.data.machines.push(other);
     const token2 = f.clients.issue(other);
     const a = await dial(f.url, f.token);
@@ -14494,7 +14131,7 @@ test('a client names its services in its hello; the control plane keeps the vali
       [],
     );
     const b = await dial(f.url, token2);
-    hello(b, { protocol, host: 'b', services: ['notes'] });
+    hello(b, { protocol, host: 'b', services: ['notes'], runtime: 'herdr' });
     await framesOf(b).wait((x) => x.id === 1);
     assert.deepEqual(
       f.clients.offers().map((o) => [o.machine.name, o.services]),
@@ -14534,12 +14171,12 @@ test('a client names its services in its hello; the control plane keeps the vali
 test('a client names its owner channel in its hello; the control plane routes to the one enabled machine online that has one, refuses while two do and logs it, and remembers the name while no machine has one', async () => {
   const f = await clientsFixture();
   try {
-    const other: Machine = { id: 'n', name: 'machine-a', session: 'default', enabled: true };
+    const other: Machine = { id: 'n', name: 'machine-a', enabled: true };
     f.store.data.machines.push(other);
     const token2 = f.clients.issue(other);
     assert.deepEqual([f.clients.owner(), f.clients.channelName()], [null, null]);
     const a = await dial(f.url, f.token);
-    hello(a, { protocol, host: 'a', services: [], ownerChannel: 'fake-chat' });
+    hello(a, { protocol, host: 'a', services: [], ownerChannel: 'fake-chat', runtime: 'herdr' });
     await framesOf(a).wait((x) => x.id === 1);
     assert.deepEqual([f.clients.owner()?.name, f.clients.channelName()], ['machine-b', 'fake-chat']);
     const b = await dial(f.url, token2);
@@ -14565,6 +14202,27 @@ test('a client names its owner channel in its hello; the control plane routes to
     assert.deepEqual([f.clients.owner(), f.clients.channelName()], [null, 'other-chat']);
     c.close();
     await until(() => f.clients.status('n').state === 'offline', 'the client of machine-a is gone');
+  } finally {
+    f.close();
+  }
+});
+test('a client names its runtime in its hello; the control plane keeps the name of each machine while its client is in, and none for a name that is no runtime name or a client that left', async () => {
+  const f = await clientsFixture();
+  try {
+    assert.equal(f.clients.runtimeName('m'), undefined);
+    const a = await dial(f.url, f.token);
+    hello(a, { protocol, host: 'a', services: [], runtime: 'herdr' });
+    await framesOf(a).wait((x) => x.id === 1);
+    assert.equal(f.clients.runtimeName('m'), 'herdr');
+    a.close();
+    await until(() => f.clients.status('m').state === 'offline', 'the client is gone');
+    assert.equal(f.clients.runtimeName('m'), undefined);
+    const b = await dial(f.url, f.token);
+    hello(b, { protocol, host: 'b', services: [], runtime: 'Not A Name' });
+    await framesOf(b).wait((x) => x.id === 1);
+    assert.equal(f.clients.runtimeName('m'), undefined);
+    b.close();
+    await until(() => f.clients.status('m').state === 'offline', 'the second client is gone');
   } finally {
     f.close();
   }
@@ -14600,7 +14258,13 @@ test('the client loads the owner channel module of its config, names the channel
   try {
     const c = await until(() => connections[0], 'a connection'),
       h = await c.frames.wait((x) => x.method === 'hello');
-    assert.deepEqual(h.params, { protocol, host: os.hostname(), services: [], ownerChannel: 'fake-chat' });
+    assert.deepEqual(h.params, {
+      protocol,
+      host: os.hostname(),
+      services: [],
+      ownerChannel: 'fake-chat',
+      runtime: 'herdr',
+    });
     reply(c, h);
     c.ws.send(
       JSON.stringify({ id: 5, method: 'ownerSend', params: { chatId: 'c', clientId: 'k', text: 'hi', mentions: [] } }),
@@ -14616,7 +14280,7 @@ test('the client loads the owner channel module of its config, names the channel
     );
     const plain = await until(() => connections[1], 'a second connection'),
       hp = await plain.frames.wait((x) => x.method === 'hello');
-    assert.deepEqual(hp.params, { protocol, host: os.hostname(), services: [] });
+    assert.deepEqual(hp.params, { protocol, host: os.hostname(), services: [], runtime: 'herdr' });
     reply(plain, hp);
     plain.ws.send(JSON.stringify({ id: 6, method: 'ownerChat', params: { chatId: 'c' } }));
     const refused = await plain.frames.wait((x) => x.id === 6 && !x.method);
@@ -14673,7 +14337,7 @@ test('the client announces the names of the services of its config in its hello 
   try {
     const c = await until(() => connections[0], 'a connection'),
       h = await c.frames.wait((x) => x.method === 'hello');
-    assert.deepEqual(h.params, { protocol, host: os.hostname(), services: ['notes'] });
+    assert.deepEqual(h.params, { protocol, host: os.hostname(), services: ['notes'], runtime: 'herdr' });
     c.ws.send(JSON.stringify({ id: h.id, result: { machine: { id: 'm', name: 'machine-b' }, heartbeatMs: 60000 } }));
     c.ws.send(
       JSON.stringify({
@@ -14738,7 +14402,12 @@ test('a peer that sends a frame no client may send, with or without the right to
     s.resetAndDestroy();
     await later(100);
     const ws = await dial(f.url, f.token);
-    await link<ClientApi, ControlApi>(ws, { ping: () => ({}) }).call('hello', { protocol, host: 'h', services: [] });
+    await link<ClientApi, ControlApi>(ws, { ping: () => ({}) }).call('hello', {
+      protocol,
+      host: 'h',
+      services: [],
+      runtime: 'herdr',
+    });
     assert.equal(f.clients.status('m').state, 'online');
     ws.close();
     await until(() => f.clients.status('m').state === 'offline', 'the client is offline');
@@ -14754,6 +14423,7 @@ test('the control plane pings each client every heartbeat and drops one that doe
         protocol,
         host: 'a',
         services: [],
+        runtime: 'herdr',
       });
     assert.equal(result.heartbeatMs, 100);
     await later(450);
@@ -14801,7 +14471,7 @@ test('the client dials the URL of its config with its token, says hello with its
       c.ws.send(
         JSON.stringify({
           id: h.id,
-          result: { machine: { id: 'm', name: 'machine-b', session: 'default' }, heartbeatMs },
+          result: { machine: { id: 'm', name: 'machine-b' }, heartbeatMs },
         }),
       );
   try {
@@ -14809,7 +14479,7 @@ test('the client dials the URL of its config with its token, says hello with its
     assert.equal(c.req.url, '/api/client');
     assert.equal(c.req.headers.authorization, 'Bearer machine-token');
     let h = await c.frames.wait((x) => x.method === 'hello');
-    assert.deepEqual(h.params, { protocol, host: os.hostname(), services: [] });
+    assert.deepEqual(h.params, { protocol, host: os.hostname(), services: [], runtime: 'herdr' });
     welcome(c, h, 60000);
     await until(() => client.log.includes('已连接控制面，机器「machine-b」'), 'the client says it is connected');
     c.ws.send(JSON.stringify({ id: 1, method: 'ping', params: {} }));
@@ -14860,7 +14530,7 @@ test("the client registers as the relay of its machine's Herdr, at the socket of
     await until(() => herdr.registrations.length === 2 && herdr.relay, 'the client registers again');
     const m = f.store.data.machines[0],
       request = { id: 'cli:agent:get', method: 'agent.get', params: { target: 'reviewer' } };
-    assert.deepEqual(await f.clients.call(m, 'runRequest', { session: 'default', request }), {
+    assert.deepEqual(await f.clients.call(m, 'runRequest', { request }), {
       response: { id: 'cli:agent:get', result: { type: 'ok' } },
     });
     assert.deepEqual(herdr.requests, [request]);
@@ -14878,7 +14548,7 @@ test("the client registers as the relay of its machine's Herdr, at the socket of
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
-test('the agent network with a real Bridge and the real clients of two machines: a forward goes from the Herdr of machine-b to that of machine-a, the listing holds the agents that the polls found, a notice for a machine whose client is not in is kept across a restart of Bridge and delivered after the first poll once it is back, and a renamed machine registers its relay under the new name; a name that another machine has is refused', async () => {
+test('the agent network with a real Bridge and the real clients of two machines: a forward goes from the Herdr of machine-b to that of machine-a, the listing holds the agents that the runtime of each machine lists, a notice for a machine whose client is not in is kept across a restart of Bridge and delivered after the first poll once it is back, and a renamed machine registers its relay under the new name; a name that another machine has is refused', async () => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-network-'))),
     state = path.join(dir, 'state'),
     port = await freePort();
@@ -14887,8 +14557,8 @@ test('the agent network with a real Bridge and the real clients of two machines:
     path.join(state, 'state.json'),
     JSON.stringify({
       machines: [
-        { id: 'm1', name: 'machine-a', session: 'default', enabled: true },
-        { id: 'm2', name: 'machine-b', session: 'default', enabled: true },
+        { id: 'm1', name: 'machine-a', enabled: true },
+        { id: 'm2', name: 'machine-b', enabled: true },
       ],
     }),
   );
@@ -14902,29 +14572,26 @@ test('the agent network with a real Bridge and the real clients of two machines:
     });
     return { status: r.status, body: await r.json() };
   };
-  // A machine: its home, the fake API of its Herdr, a fake Herdr program whose agent list holds one agent named after the machine, and
-  // the config of its client; start() starts that client.
+  // A machine: its home, the fake API of its herdr, a fake herdr program whose agents hold one named after the machine, and the config
+  // of its client; start() starts that client.
   const machine = async (id: string, name: string) => {
     const home = path.join(dir, name),
-      env = { HOME: home, XDG_CONFIG_HOME: path.join(home, 'config') },
-      program = path.join(home, 'herdr');
+      env = { HOME: home, XDG_CONFIG_HOME: path.join(home, 'config') };
     fs.mkdirSync(home);
     const agent = { pane_id: 'w1:p1', workspace_id: 'w1', tab_id: 'w1:t1', name: 'agent-' + name, agent: 'codex' };
-    fs.writeFileSync(
-      program,
-      [
-        '#!/bin/sh',
-        'case "$3 $4" in',
-        ` "agent list") echo ${quoted(JSON.stringify({ result: { type: 'agent_list', agents: [{ ...agent, agent_status: 'idle', state_change_seq: 1 }] } }))};;`,
-        ` *) echo '{"result":{"type":"pane_list","panes":[]}}';;`,
-        'esac',
-        '',
-      ].join('\n'),
-      { mode: 0o700 },
-    );
+    const listed = { ...agent, agent_status: 'idle', state_change_seq: 1 };
+    const program = fakeHerdrProgram(home);
+    program.answer(['agent', 'list'], { result: { type: 'agent_list', agents: [listed] } });
+    program.answer(['api', 'snapshot'], {
+      result: { type: 'session_snapshot', snapshot: { agents: [listed], panes: [], tabs: [], workspaces: [] } },
+    });
     const herdr = await fakeHerdrApi(herdrSocket('default', env));
     const { config } = (await api('machines/token', { id })).body;
-    const file = configFile(home, 'client.json', JSON.stringify({ ...JSON.parse(config), herdr: program }));
+    const file = configFile(
+      home,
+      'client.json',
+      JSON.stringify({ ...JSON.parse(config), runtime: { settings: { bin: program.bin } } }),
+    );
     const start = () => bridgeClient(file, { ...env, BRIDGE_CLIENT_SOCKET: path.join(home, 'client.sock') });
     return { herdr, start, agent };
   };
@@ -14950,7 +14617,7 @@ test('the agent network with a real Bridge and the real clients of two machines:
       const reply = await until(() => machineB.herdr.replies.find((r) => r.id === 2), 'the listing');
       machineB.herdr.replies.splice(machineB.herdr.replies.indexOf(reply), 1);
       return reply.response.result.agents.length === 2 && reply;
-    }, 'both machines are polled');
+    }, 'both machines list their agents');
     assert.deepEqual(
       listed.response.result.agents.map((a: Json) => [a.machine, a.name, a.agent_status]),
       [
@@ -14980,14 +14647,11 @@ test('the agent network with a real Bridge and the real clients of two machines:
     );
     // A rename needs the machine disconnected first, as the console does it; a name that another machine has is refused.
     assert.equal((await api('machines/disconnect', { id: 'm1' })).status, 200);
-    assert.deepEqual(await api('machines/save', { id: 'm1', name: 'machine-b', session: 'default', enabled: true }), {
+    assert.deepEqual(await api('machines/save', { id: 'm1', name: 'machine-b', enabled: true }), {
       status: 400,
       body: { error: '已经有一台叫 machine-b 的机器：机器名称不能重复，Agent 用它指明其他机器上的 Agent' },
     });
-    assert.equal(
-      (await api('machines/save', { id: 'm1', name: 'cpu9', session: 'default', enabled: true })).status,
-      200,
-    );
+    assert.equal((await api('machines/save', { id: 'm1', name: 'cpu9', enabled: true })).status, 200);
     await until(
       () => machineA.herdr.registrations.at(-1) === 'cpu9' && machineA.herdr.relay,
       'machine-a registers as cpu9',
@@ -15059,6 +14723,129 @@ test("the client does not start without a config file it can use or with Node's 
     fs.rmSync(dir, { recursive: true });
   }
 });
+test('the client finds its runtime in its config file as runtime: a module, settings or both; a config without it has none, and the old herdr key is refused with where to move it', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-client-')),
+    machine = { url: 'ws://127.0.0.1:9/api/client', token: 't' },
+    file = path.join(dir, 'client.json'),
+    read = (more: object) => readConfig(configFile(dir, 'client.json', JSON.stringify({ ...machine, ...more })));
+  try {
+    assert.equal(readConfig(configFile(dir, 'plain.json', JSON.stringify(machine))).runtime, undefined);
+    assert.deepEqual(read({ runtime: { settings: { bin: '/opt/herdr', session: 'work' } } }).runtime, {
+      settings: { bin: '/opt/herdr', session: 'work' },
+    });
+    assert.deepEqual(read({ runtime: { module: '~/runtime.ts', settings: { a: 1 } } }).runtime, {
+      module: '~/runtime.ts',
+      settings: { a: 1 },
+    });
+    assert.throws(() => read({ runtime: { module: 'runtime.ts' } }), {
+      message: `配置文件 ${file} 的 runtime.module 必须是模块文件的绝对路径或 ~/ 开头的路径`,
+    });
+    assert.throws(() => read({ runtime: { settings: [] } }), {
+      message: `配置文件 ${file} 的 runtime.settings 必须是对象`,
+    });
+    assert.throws(() => read({ herdr: '/opt/herdr/bin/herdr' }), {
+      message: `配置文件 ${file} 的 herdr 已经不用了：把它移到 runtime.settings.bin，写成 "runtime": {"settings": {"bin": "/opt/herdr/bin/herdr"}}`,
+    });
+  } finally {
+    fs.rmSync(dir, { recursive: true });
+  }
+});
+test('the client loads the runtime module of its config, names the runtime in its hello, answers the runtime methods through it with its error codes, and joins the agent network of the module under the name that each hello gives', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-client-')),
+    wss = new WebSocketServer({ port: 0, host: '127.0.0.1' }),
+    connections: { ws: WsSocket; frames: Frames }[] = [];
+  await new Promise((r) => wss.once('listening', r));
+  wss.on('connection', (ws) => connections.push({ ws, frames: framesOf(ws) }));
+  const joins = path.join(dir, 'joins');
+  const module = path.join(dir, 'runtime.mjs');
+  fs.writeFileSync(
+    module,
+    `import fs from 'node:fs';
+    const refuse = async () => { throw Object.assign(Error('no such agent'), { code: 'agent_not_found' }); };
+    export default (settings) => ({
+      name: 'fake-runtime',
+      start: async (p) => settings.prefix + p.name, list: async () => [], prompt: refuse, replies: async () => [],
+      toolCalls: async () => [], requests: async () => [], answer: refuse, interrupt: refuse, close: refuse, claim: refuse,
+      release: refuse, caller: () => ({ reason: 'none' }),
+      network: {
+        join: (machine, center) => fs.appendFileSync(settings.joins, machine + ':' + (center() === null) + '\\n'),
+        leave() {},
+        run: async ({ request }) => ({ echoed: request }),
+        deliver: async () => { throw Object.assign(Error('no herdr'), { code: 'runtime_unreachable' }); },
+        agents: async () => [{ id: 'listed' }],
+      },
+    });\n`,
+  );
+  const url = `ws://127.0.0.1:${(wss.address() as AddressInfo).port}/api/client`;
+  const client = bridgeClient(
+    configFile(
+      dir,
+      'client.json',
+      JSON.stringify({ url, token: 't', runtime: { module, settings: { prefix: 'agent-', joins } } }),
+    ),
+    { BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock') },
+  );
+  try {
+    const c = await until(() => connections[0], 'a connection'),
+      h = await c.frames.wait((x) => x.method === 'hello');
+    assert.deepEqual(h.params, { protocol, host: os.hostname(), services: [], runtime: 'fake-runtime' });
+    c.ws.send(JSON.stringify({ id: h.id, result: { machine: { id: 'm', name: 'machine-b' }, heartbeatMs: 60000 } }));
+    await until(() => fs.existsSync(joins), 'the runtime joins the network');
+    assert.equal(fs.readFileSync(joins, 'utf8'), 'machine-b:false\n');
+    const ask = async (id: number, method: string, params: object) => {
+      c.ws.send(JSON.stringify({ id, method, params }));
+      return c.frames.wait((x) => x.id === id && !x.method);
+    };
+    const start = { kind: 'claude', name: 'review', cwd: '/tmp', group: 'g', title: 't', command: ['claude'] };
+    assert.deepEqual(await ask(5, 'agentStart', start), { id: 5, result: { agent: 'agent-review' } });
+    assert.deepEqual(await ask(6, 'agentList', {}), { id: 6, result: { agents: [] } });
+    assert.deepEqual(await ask(7, 'agentClaim', { agent: 'a1' }), {
+      id: 7,
+      error: { message: 'no such agent', code: 'agent_not_found' },
+    });
+    const request = { id: 'r', method: 'agent.get', params: {} };
+    assert.deepEqual(await ask(8, 'runRequest', { request }), {
+      id: 8,
+      result: { response: { echoed: request } },
+    });
+    assert.deepEqual(
+      await ask(9, 'deliverNotice', { notice: { pane_id: 'w1:p1', agent: 'claude', call_id: 1, text: 't' } }),
+      { id: 9, error: { message: 'no herdr', code: 'runtime_unreachable' } },
+    );
+    assert.deepEqual(await ask(10, 'networkAgents', {}), { id: 10, result: { agents: [{ id: 'listed' }] } });
+  } finally {
+    client.kill();
+    wss.close();
+    fs.rmSync(dir, { recursive: true });
+  }
+});
+test('a client whose runtime module cannot be loaded, or whose config still has the herdr key, logs why and exits without connecting', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-client-'));
+  try {
+    const exits = (runtime: object) => {
+      const config = configFile(
+        dir,
+        'client.json',
+        JSON.stringify({ url: 'ws://127.0.0.1:9/api/client', token: 't', ...runtime }),
+      );
+      return spawnSync(process.execPath, [path.join(bridgeDir, 'bin', 'bridge-client.ts')], {
+        env: clientEnv({ BRIDGE_CLIENT_CONFIG: config, HOME: dir }),
+        encoding: 'utf8',
+      });
+    };
+    const gone = exits({ runtime: { module: path.join(dir, 'gone.mjs') } });
+    assert.equal(gone.status, 1, gone.stderr);
+    assert.match(gone.stderr, /bridge-client: 没能加载运行时的模块 .*gone\.mjs：/);
+    const badSettings = exits({ runtime: { settings: { session: 'a b' } } });
+    assert.equal(badSettings.status, 1, badSettings.stderr);
+    assert.match(badSettings.stderr, /没能加载运行时的模块 （自带的 herdr）：herdr 运行时的 settings.session/);
+    const old = exits({ herdr: '/opt/herdr' });
+    assert.equal(old.status, 1, old.stderr);
+    assert.match(old.stderr, /bridge-client: 配置文件 .* 的 herdr 已经不用了：把它移到 runtime\.settings\.bin/);
+  } finally {
+    fs.rmSync(dir, { recursive: true });
+  }
+});
 test('the client finds its owner channel in its config file as ownerChannel: the module and the settings it takes; a config without it has none', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-client-')),
     machine = { url: 'ws://127.0.0.1:9/api/client', token: 't' },
@@ -15109,7 +14896,12 @@ test("the client, bridge-schedule, bridge-skill, bridge-message and bridge-call 
       'machine.ts',
       'owner-channel-client.ts',
       'projects.ts',
-      'relay.ts',
+      'runtime-client.ts',
+      'runtime.ts',
+      'runtimes/herdr/herdr.ts',
+      'runtimes/herdr/mapping.ts',
+      'runtimes/herdr/program.ts',
+      'runtimes/herdr/relay.ts',
       'services.ts',
       'workspace.ts',
     ],
@@ -15117,7 +14909,7 @@ test("the client, bridge-schedule, bridge-skill, bridge-message and bridge-call 
   assert.deepEqual(imports('bridge-client.ts'), sorted(['bin/bridge-client.ts']));
   assert.deepEqual(
     imports('bridge-schedule.ts'),
-    sorted(['bin/bridge-schedule.ts', 'cron.ts', 'request-cards.ts', 'schedule-command.ts']),
+    sorted(['bin/bridge-schedule.ts', 'command-agent.ts', 'cron.ts', 'request-cards.ts', 'schedule-command.ts']),
   );
   assert.deepEqual(imports('bridge-skill.ts'), sorted(['bin/bridge-skill.ts', 'skill-command.ts']));
   assert.deepEqual(imports('bridge-call.ts'), sorted(['bin/bridge-call.ts', 'service-command.ts']));
@@ -15125,6 +14917,7 @@ test("the client, bridge-schedule, bridge-skill, bridge-message and bridge-call 
     imports('bridge-message.ts'),
     sorted([
       'bin/bridge-message.ts',
+      'command-agent.ts',
       'message-cards.ts',
       'message-command.ts',
       'outbound-cards.ts',
@@ -15186,14 +14979,12 @@ test('the client answers bridge-schedule and bridge-skill on its socket, 0600 in
       }),
     };
     answer = () => ({ binding: { id: 'b', name: '助手' }, topicId: 't', schedules: [] });
-    assert.deepEqual(await schedule({ socket }, ['list', '--json'], { env: { HERDR_SESSION: 'work' } }), {
+    assert.deepEqual(await schedule({ socket }, ['list', '--json']), {
       code: 0,
       out: JSON.stringify(answer(), null, 2) + '\n',
       err: '',
     });
-    assert.deepEqual(calls, [
-      ['schedules', { op: 'list', body: { pane: 'w1:p1', session: 'work' } }, { timeoutMs: 60000 }],
-    ]);
+    assert.deepEqual(calls, [['schedules', { op: 'list', body: { agent: 'w1:p1' } }, { timeoutMs: 60000 }]]);
     assert.deepEqual(await raw('POST', '/skills/read', '{"name":"alpha"}'), [200, answer()]);
     assert.deepEqual(calls.at(-1), ['skills', { op: 'read', body: { name: 'alpha' } }, { timeoutMs: 60000 }]);
     answer = () => {
@@ -15285,7 +15076,7 @@ test('a client passes bridge-schedule on over its connection, and the control pl
       /客户端还没有完成握手/,
     );
     raw.close();
-    const m2 = { id: 'm2', name: 'machine-a', session: 'default', enabled: true };
+    const m2 = { id: 'm2', name: 'machine-a', enabled: true };
     f.store.data.machines.push(m2);
     const a = start('a', f.token),
       b = start('b', f.clients.issue(m2)),
@@ -15299,7 +15090,7 @@ test('a client passes bridge-schedule on over its connection, and the control pl
       out: JSON.stringify({ binding: { id: 'b', name }, topicId: 't', schedules: [] }, null, 2) + '\n',
       err: '',
     });
-    assert.deepEqual(await schedule(a, ['list', '--json'], { env: { HERDR_SESSION: 'work' } }), listed('machine-b'));
+    assert.deepEqual(await schedule(a, ['list', '--json']), listed('machine-b'));
     assert.deepEqual(await schedule(b, ['list', '--json']), listed('machine-a'));
     assert.deepEqual(await schedule(b, ['pause', 'gone']), {
       code: 1,
@@ -15308,9 +15099,9 @@ test('a client passes bridge-schedule on over its connection, and the control pl
     });
     assert.deepEqual(await schedule(wrong, ['list']), { code: 1, out: '', err: notConnected });
     assert.deepEqual(seen, [
-      ['m', { op: 'list', body: { pane: 'w1:p1', session: 'work' } }],
-      ['m2', { op: 'list', body: { pane: 'w1:p1' } }],
-      ['m2', { op: 'pause', body: { pane: 'w1:p1', id: 'gone' } }],
+      ['m', { op: 'list', body: { agent: 'w1:p1' } }],
+      ['m2', { op: 'list', body: { agent: 'w1:p1' } }],
+      ['m2', { op: 'pause', body: { agent: 'w1:p1', id: 'gone' } }],
     ]);
   } finally {
     await stopClients(f, started);
@@ -15343,6 +15134,7 @@ test('without BRIDGE_CLIENT_SOCKET the client and bridge-schedule find the socke
         HOME: dir,
         XDG_RUNTIME_DIR: path.join(dir, 'run-pane'),
         XDG_STATE_HOME: path.join(dir, 'state-pane'),
+        BRIDGE_CLIENT_CONFIG: config,
         HERDR_PANE_ID: 'w1:p1',
       }),
     );
@@ -15377,7 +15169,7 @@ test("a machine's client gets in with the token that the console generates and t
   fs.mkdirSync(state);
   fs.writeFileSync(
     path.join(state, 'state.json'),
-    JSON.stringify({ machines: [{ id: 'm', name: 'machine-b', session: 'default', enabled: false }] }),
+    JSON.stringify({ machines: [{ id: 'm', name: 'machine-b', enabled: false }] }),
   );
   let server = await bridgeServer(state, port, { BRIDGE_URL: '' });
   // The clients of the machine run on this one host, where bridge-schedule finds the socket of the one that is in.
@@ -15494,14 +15286,18 @@ const gone = (pid: number) => {
     return e.code === 'ESRCH';
   }
 };
-// A real client process of machine m (see clientsFixture) connected to the control plane of the tests, with herdr, when given, as the Herdr
-// of its config and env for its process, which gets a socket of its own; call is Clients.call, and ops are the operations of the control
-// plane through it (see operations in core.ts).
+// A real client process of machine m (see clientsFixture) connected to the control plane of the tests, with herdr, when given, as the herdr
+// program of its runtime settings and env for its process, which gets a socket of its own; call is Clients.call, runtime the runtime
+// operations of the control plane through it (see machine-runtime.ts) and ops its other operations (see operations in core.ts).
 async function machineFixture({ herdr, env = {} }: { herdr?: string; env?: Record<string, string> } = {}) {
   const f = await clientsFixture(),
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-machine-'));
   const client = bridgeClient(
-    configFile(dir, 'client.json', JSON.stringify({ url: f.url, token: f.token, ...(herdr && { herdr }) })),
+    configFile(
+      dir,
+      'client.json',
+      JSON.stringify({ url: f.url, token: f.token, ...(herdr && { runtime: { settings: { bin: herdr } } }) }),
+    ),
     { BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock'), ...env },
   );
   await until(() => f.clients.online('m'), 'the client is online');
@@ -15511,6 +15307,7 @@ async function machineFixture({ herdr, env = {} }: { herdr?: string; env?: Recor
     m: f.store.data.machines[0],
     client,
     call,
+    runtime: machineRuntime(call),
     ops: operations(call),
     async close() {
       await stopClients(f, [client]);
@@ -15518,85 +15315,63 @@ async function machineFixture({ herdr, env = {} }: { herdr?: string; env?: Recor
     },
   };
 }
-// A fake Herdr in dir whose third argument, the first after --session <name>, says what it does; hang records its pid and that of a child it
-// waits for in dir/pid and dir/child.
-function fakeHerdrBinary(dir: string) {
-  const bin = path.join(dir, 'herdr');
-  fs.writeFileSync(
-    bin,
-    [
-      '#!/bin/sh',
-      'case "$3" in',
-      ` blocked) echo 'warning: noise' >&2; echo '{"id":"cli:agent:prompt","error":{"code":"agent_blocked","message":"agent w1:p1 is blocked"}}' >&2; exit 1;;`,
-      ` usage) echo 'agent prompt requires text' >&2; exit 2;;`,
-      ` slow) sleep 0.3; echo '{"id":"x","result":{"type":"ok"}}';;`,
-      ` cwd) printf '{"result":{"cwd":"%s","text":"%s"}}' "$5" "$6";;`,
-      ` text) echo 'not json';;`,
-      ` hang) sleep 30 & echo $! > ${quoted(path.join(dir, 'child'))}; echo $$ > ${quoted(path.join(dir, 'pid'))}; wait;;`,
-      ` *) echo '{"id":"cli:agent:list","result":{"type":"agent_list","agents":[]}}';;`,
-      'esac',
-      '',
-    ].join('\n'),
-    { mode: 0o700 },
-  );
-  return bin;
+// A fake herdr in dir (see fake-herdr-program.ts) for the commands that the herdr runtime module runs: a prompt of w1:p1 fails with
+// herdr's error line after a line of noise, a prompt of w2:p1 waits for a child (its pid and the child's go to dir/pid and dir/child),
+// an interrupt answers after 0.3 s and a snapshot answers an empty session.
+function scriptedHerdr(dir: string) {
+  const program = fakeHerdrProgram(dir);
+  const blocked = { id: 'cli:agent:prompt', error: { code: 'agent_blocked', message: 'agent w1:p1 is blocked' } };
+  program.answer(['agent', 'prompt', 'w1:p1'], {
+    stderr: 'warning: noise\n' + JSON.stringify(blocked) + '\n',
+    exit: 1,
+  });
+  program.answer(['agent', 'prompt', 'w2:p1'], { hang: true });
+  program.answer(['agent', 'send-keys'], { result: { type: 'ok' } }, { sleepMs: 300 });
+  program.answer([], { result: { type: 'session_snapshot', snapshot: emptySession } });
+  return program;
 }
-test('Herdr commands run through the client of the machine with the Herdr of its config in the session of the machine, keep Herdr error codes, honor per-call timeouts and expand ~/ only in path arguments', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-herdr-')),
+// A session of herdr without agents, as its snapshot prints it.
+const emptySession = { agents: [], panes: [], tabs: [], workspaces: [] };
+test('the runtime operations of the control plane run on the machine through the runtime of its client, which keeps the codes of the runtime and the timeout of each call', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-runtime-')),
     home = path.join(dir, 'home');
   fs.mkdirSync(home);
-  const f = await machineFixture({ herdr: fakeHerdrBinary(dir), env: { HOME: home } }),
-    { herdr } = f.ops,
+  const program = scriptedHerdr(dir),
+    f = await machineFixture({ herdr: program.bin, env: { HOME: home } }),
     m = f.m;
   try {
-    assert.deepEqual(await herdr(m, ['agent', 'list']), { type: 'agent_list', agents: [] });
+    assert.deepEqual(await f.runtime.list(m), []);
+    assert.deepEqual(program.calls().at(-1)!.args, ['--session', 'default', 'api', 'snapshot']);
     await assert.rejects(
-      herdr(m, ['blocked']),
+      f.runtime.prompt(m, 'w1:p1', 'hi'),
       (e: Thrown) => e.code === 'agent_blocked' && e.message === 'agent w1:p1 is blocked',
     );
-    await assert.rejects(herdr(m, ['usage']), (e: Thrown) => e.code === undefined && /requires text/.test(e.message));
+    // The interrupt takes 0.3 s: it fails under the timeout that the call carries and succeeds above it.
     await assert.rejects(
-      herdr(m, ['slow'], { timeoutMs: 100 }),
+      f.call(m, 'agentInterrupt', { agent: 'w1:p1' }, { timeoutMs: 100 }),
       (e: Thrown) => e.timedOut === true && e.message === 'herdr 在 0.1 秒内没有结束，已终止',
     );
-    assert.deepEqual(await herdr(m, ['slow'], { timeoutMs: 5000 }), { type: 'ok' });
-    assert.deepEqual(await herdr(m, ['cwd', '--cwd', { path: '~/work' }, '~/work']), {
-      cwd: home + '/work',
-      text: '~/work',
-    });
-    await assert.rejects(herdr(m, ['text']), /^Error: 远程服务未返回有效 JSON$/);
+    await f.call(m, 'agentInterrupt', { agent: 'w1:p1' }, { timeoutMs: 5000 });
   } finally {
     await f.close();
     fs.rmSync(dir, { recursive: true });
   }
 });
 test('a client that a test starts without a HOME runs in a temporary home of its own, removed once it exits, and without the CLAUDE_CONFIG_DIR and CODEX_HOME of the test: the control plane writes and prunes under ~/ of a client, and the home of the developer holds the skill store of the client of this machine, which the agents here link to', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-home-')),
-    herdr = path.join(dir, 'herdr');
-  // A Herdr that prints the path argument as the client expanded it and the variables it runs with.
-  fs.writeFileSync(
-    herdr,
-    [
-      '#!/bin/sh',
-      'printf \'{"result":{"work":"%s","home":"%s","claude":"%s","codex":"%s"}}\' "$3" "$HOME" "$CLAUDE_CONFIG_DIR" "$CODEX_HOME"',
-      '',
-    ].join('\n'),
-    { mode: 0o700 },
-  );
-  const f = await machineFixture({ herdr });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-home-'));
+  // A herdr that records the variables it runs with.
+  const program = fakeHerdrProgram(dir);
+  program.answer([], { result: { type: 'session_snapshot', snapshot: emptySession } });
+  const f = await machineFixture({ herdr: program.bin });
   let home = '';
   try {
-    const seen = (await f.ops.herdr(f.m, [{ path: '~/work' }])) as {
-      work: string;
-      home: string;
-      claude: string;
-      codex: string;
-    };
-    home = path.dirname(seen.work);
+    await f.runtime.list(f.m);
+    const seen = program.calls().at(-1)!;
+    home = seen.env.HOME;
     assert.notEqual(home, os.homedir());
-    assert.equal(seen.home, home);
+    assert.ok(home.includes('bridge-client-home'));
     assert.ok(fs.statSync(home).isDirectory());
-    assert.deepEqual([seen.claude, seen.codex], ['', '']);
+    assert.deepEqual([seen.env.CLAUDE_CONFIG_DIR, seen.env.CODEX_HOME], [undefined, undefined]);
   } finally {
     await f.close();
     fs.rmSync(dir, { recursive: true });
@@ -15605,11 +15380,11 @@ test('a client that a test starts without a HOME runs in a temporary home of its
 });
 test('a command that runs past the timeout the control plane gave it is killed by the client with the processes it started, and the request fails as timed out; the control plane waits for an answer a little longer than that timeout', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-timeout-')),
-    f = await machineFixture({ herdr: fakeHerdrBinary(dir) });
+    f = await machineFixture({ herdr: scriptedHerdr(dir).bin });
   try {
     const started = Date.now();
     await assert.rejects(
-      f.ops.herdr(f.m, ['hang'], { timeoutMs: 500 }),
+      f.call(f.m, 'agentPrompt', { agent: 'w2:p1', text: 'hi' }, { timeoutMs: 500 }),
       (e: Thrown) => e.timedOut === true && e.message === 'herdr 在 0.5 秒内没有结束，已终止',
     );
     assert.ok(Date.now() - started < 3000);
@@ -15623,22 +15398,22 @@ test('a command that runs past the timeout the control plane gave it is killed b
   const g = await clientsFixture({ graceMs: 300 });
   try {
     const ws = await dial(g.url, g.token),
-      got: ClientApi['herdr']['params'][] = [];
+      got: ClientApi['agentList']['params'][] = [];
     await link<ClientApi, ControlApi>(ws, {
       ping: () => ({}),
-      herdr: (params) => {
+      agentList: (params) => {
         got.push(params);
         return new Promise(() => {});
       },
-    }).call('hello', { protocol, host: 'h', services: [] });
+    }).call('hello', { protocol, host: 'h', services: [], runtime: 'herdr' });
     const started = Date.now();
     await assert.rejects(
-      g.clients.call(g.store.data.machines[0], 'herdr', { session: 'default', args: ['x'] }, { timeoutMs: 200 }),
-      (e: Thrown) => e.timedOut === true && e.message === '请求超时：herdr',
+      g.clients.call(g.store.data.machines[0], 'agentList', {}, { timeoutMs: 200 }),
+      (e: Thrown) => e.timedOut === true && e.message === '请求超时：agentList',
     );
     const waited = Date.now() - started;
     assert.ok(waited >= 450 && waited < 2000, String(waited));
-    assert.deepEqual(got, [{ session: 'default', args: ['x'], timeoutMs: 200 }]);
+    assert.deepEqual(got, [{ timeoutMs: 200 }]);
     ws.close();
     await until(() => !g.clients.online('m'), 'the client is gone');
   } finally {
@@ -15652,17 +15427,17 @@ test('a request for a machine whose client is not in fails at once and says that
     const started = Date.now(),
       offline = (e: Thrown) =>
         e.code === 'client_offline' && e.message === '机器 machine-b 离线：它的 Bridge 客户端没有连上';
-    await assert.rejects(f.clients.call(m, 'herdr', { session: 'default', args: ['agent', 'list'] }), offline);
-    await assert.rejects(operations((...a) => f.clients.call(...a)).herdr(m, ['agent', 'list']), offline);
+    await assert.rejects(f.clients.call(m, 'agentList', {}), offline);
+    await assert.rejects(machineRuntime((...a) => f.clients.call(...a)).list(m), offline);
     assert.ok(Date.now() - started < 200);
     assert.equal(f.clients.online('m'), false);
   } finally {
     f.close();
   }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-drop-')),
-    g = await machineFixture({ herdr: fakeHerdrBinary(dir) });
+    g = await machineFixture({ herdr: scriptedHerdr(dir).bin });
   try {
-    const pending = g.ops.herdr(g.m, ['hang'], { timeoutMs: 1500 });
+    const pending = g.call(g.m, 'agentPrompt', { agent: 'w2:p1', text: 'hi' }, { timeoutMs: 1500 });
     await until(() => fs.existsSync(path.join(dir, 'pid')), 'the command runs');
     g.clients.drop('m', '测试断开');
     await assert.rejects(pending, /连接已断开/);
@@ -15683,10 +15458,9 @@ test('the client does only what its fixed set of methods names, none of which ru
     const skill = { name: 'a', digest: 'd', files: { 'SKILL.md': '' } },
       skills = { store: '~/s', skills: [skill], dir: '.claude/skills', as: 'link', cwd: '~/w' };
     for (const [method, params] of [
-      ['herdr', { session: 'default', args: 'agent list' }],
-      ['herdr', { session: 'default', args: [{ cwd: 'x' }] }],
-      ['herdr', { session: 'default', args: [{ path: 'relative' }] }],
-      ['herdr', { args: [] }],
+      ['agentPrompt', { agent: 'w1:p1' }],
+      ['agentPrompt', { text: 'hi' }],
+      ['agentAnswer', { agent: 'w1:p1', request: 1 }],
       ['inspectDirectory', {}],
       ['inspectDirectory', { path: 'relative' }],
       ['storeFile', { root: '~/w/.herdr-bridge', dir: '..', name: 'a', body: '' }],
@@ -16051,11 +15825,14 @@ test("the client runs commands with the environment that the user's shell sets u
     ].join('\n'),
     { mode: 0o700 },
   );
+  // The herdr of the machine records how it ran and answers an empty session.
+  const ran = path.join(dir, 'ran');
   fs.writeFileSync(
     path.join(home, '.local', 'bin', 'herdr'),
     [
       '#!/bin/sh',
-      'printf \'{"result":{"args":"%s","shell":"%s","pane":"%s","path":"%s"}}\' "$*" "$FROM_SHELL" "$HERDR_PANE_ID" "$PATH"',
+      `printf '%s|%s|%s|%s' "$*" "$FROM_SHELL" "$HERDR_PANE_ID" "$PATH" > ${quoted(ran)}`,
+      'printf \'{"result":{"type":"session_snapshot","snapshot":{"agents":[],"panes":[],"tabs":[],"workspaces":[]}}}\'',
       '',
     ].join('\n'),
     { mode: 0o700 },
@@ -16068,12 +15845,8 @@ test("the client runs commands with the environment that the user's shell sets u
   const env = { HOME: home, SHELL: shell, PATH: '/usr/bin:/bin', HERDR_PANE_ID: 'w1:p1', HERDR_SESSION: 'other' };
   const f = await machineFixture({ env });
   try {
-    assert.deepEqual(await f.ops.herdr(f.m, ['agent', 'list']), {
-      args: '--session default agent list',
-      shell: '1',
-      pane: '',
-      path: `${bin}:/usr/bin:/bin`,
-    });
+    assert.deepEqual(await f.runtime.list(f.m), []);
+    assert.equal(fs.readFileSync(ran, 'utf8'), `--session default api snapshot|1||${bin}:/usr/bin:/bin`);
     // The git of the client never asks for credentials and speaks English, whatever the environment it runs with.
     assert.deepEqual(await gitRunner({ PATH: `${bin}:/usr/bin:/bin` })(repo, ['status', '--porcelain']), {
       code: 0,
@@ -16083,16 +15856,12 @@ test("the client runs commands with the environment that the user's shell sets u
   } finally {
     await f.close();
   }
-  // A shell that fails: the client logs why and runs Herdr with its own environment, still without the HERDR_* variables.
+  // A shell that fails: the client logs why and runs herdr with its own environment, still without the HERDR_* variables.
   fs.writeFileSync(shell, '#!/bin/sh\necho broken >&2\nexit 3\n', { mode: 0o700 });
   const g = await machineFixture({ env });
   try {
-    assert.deepEqual(await g.ops.herdr(g.m, ['agent', 'list']), {
-      args: '--session default agent list',
-      shell: '',
-      pane: '',
-      path: '/usr/bin:/bin',
-    });
+    assert.deepEqual(await g.runtime.list(g.m), []);
+    assert.equal(fs.readFileSync(ran, 'utf8'), '--session default api snapshot|||/usr/bin:/bin');
     assert.match(g.client.log, /没能取得登录 shell 的环境，命令按客户端自己的环境运行：.*退出码 3：broken/);
   } finally {
     await g.close();
@@ -16583,7 +16352,7 @@ function bindFixture({ names = { oc_group: 'Webapp 项目群' }, answer = () => 
     asked: { prompt: string }[] = [],
     events: string[] = [];
   const fail = { reply: false, update: false };
-  store.data.machines = [{ id: 'm2', name: 'machine-b', enabled: true, session: 'default' }] as Machine[];
+  store.data.machines = [{ id: 'm2', name: 'machine-b', enabled: true }] as Machine[];
   store.data.projects = structuredClone(bindProjects);
   store.data.agentConfigs = structuredClone(bindConfigs);
   store.data.lastAgentConfigId = 'c2';
@@ -17071,12 +16840,9 @@ test('the first task of a chat bound with the card starts like any topic of a bo
       [['m', 'p']],
     );
     assert.deepEqual(f.launched, [['m', { kind: 'claude', permissionMode: 'default', dir: '~/work' }]]);
+    assert.deepEqual(startCommands(f), [['--permission-mode', 'default']]);
     assert.deepEqual(
-      f.h.calls.filter((c) => c[1] === 'start').map((c) => c.slice(-3)),
-      [['--', '--permission-mode', 'default']],
-    );
-    assert.deepEqual(
-      f.h.calls.filter((c) => c[1] === 'prompt').map((c) => c[3]),
+      f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text),
       ['修复登录页'],
     );
   } finally {
@@ -17092,10 +16858,9 @@ const taskRequests = (f: {
   m: Machine;
   deps: { app: (id: string) => App };
 }) => {
-  f.m.session = 'default';
   return new AgentTasks(f.store, { topics: f.topics, tasks: f.tasks, app: f.deps.app, send: async () => 'om_root' });
 };
-const endAsk = { pane: 'w1:p1', outcome: 'achieved', reason: '周报已整理并发给了所有者' };
+const endAsk = { agent: 'a1', outcome: 'achieved', reason: '周报已整理并发给了所有者' };
 const journalTypes = (f: { tasks: Tasks; store: Store }) =>
   f.tasks.journal(f.store.data.topics[0].taskId!).map((r) => r.type);
 // A delivery of the task that stays sending, as a draft waiting on its card does not settle either.
@@ -17112,7 +16877,7 @@ test("bridge-task end keeps the request on the topic with the seq of the agent's
     assert.deepEqual(f.t.endRequest, { outcome: 'achieved', reason: endAsk.reason, stateSeq: 1 });
     assert.equal(taskView(f).state, 'open');
     assert.deepEqual(new Store(f.dir).data.topics[0].endRequest, f.t.endRequest);
-    await taskRequests(f).call(f.m, 'end', { pane: 'w1:p1', outcome: 'dropped', reason: '所有者说不用了' });
+    await taskRequests(f).call(f.m, 'end', { agent: 'a1', outcome: 'dropped', reason: '所有者说不用了' });
     assert.deepEqual(f.t.endRequest, { outcome: 'dropped', reason: '所有者说不用了', stateSeq: 1 });
   } finally {
     f.close();
@@ -17127,7 +16892,10 @@ test("bridge-task end refuses an unknown operation, a bad outcome or reason, a p
     await assert.rejects(api.call(f.m, 'end', { ...endAsk, outcome: 'done' }), /结果无效/);
     for (const reason of [undefined, '  ', 7])
       await assert.rejects(api.call(f.m, 'end', { ...endAsk, reason }), /需要说明原因/);
-    await assert.rejects(api.call(f.m, 'end', { ...endAsk, pane: 'w9:p9' }), /不属于任何进行中的飞书话题：bridge-task/);
+    await assert.rejects(
+      api.call(f.m, 'end', { ...endAsk, agent: 'w9:p9' }),
+      /不属于任何进行中的飞书话题：bridge-task/,
+    );
     stuckDelivery(f);
     await assert.rejects(api.call(f.m, 'end', endAsk), /还有草稿在等所有者确认/);
     assert.equal(f.t.endRequest, undefined);
@@ -17144,16 +16912,16 @@ test('a recorded end is applied only after the turn that asked for it has ended,
   const f = await readyTopic();
   try {
     await taskRequests(f).call(f.m, 'end', endAsk);
-    f.h.retained['w1:p1'] = [{ seq: 1, text: '已经整理好了' }];
-    await f.topics.sync(f.m, list(f, { agent_status: 'working', state_change_seq: 2, reply_seq: 1 }));
+    f.rt.replies['a1'] = [{ seq: 1, text: '已经整理好了' }];
+    await f.topics.sync(f.m, list(f, { status: 'working', stateSeq: 2, replySeq: 1 }));
     assert.equal(taskView(f).state, 'open');
     assert.ok(f.t.endRequest);
     assert.deepEqual(
       taskView(f).outputs.map((o) => o.body),
       [{ text: '已经整理好了' }],
     );
-    f.h.retained['w1:p1'].push({ seq: 2, text: '最后一句' });
-    await f.topics.sync(f.m, list(f, { agent_status: 'done', state_change_seq: 3, reply_seq: 2 }));
+    f.rt.replies['a1'].push({ seq: 2, text: '最后一句' });
+    await f.topics.sync(f.m, list(f, { status: 'done', stateSeq: 3, replySeq: 2 }));
     const v = taskView(f);
     assert.equal(v.state, 'achieved');
     assert.equal(f.t.endRequest, undefined);
@@ -17180,16 +16948,16 @@ test('a recorded end whose reply could not be fetched waits for the next list in
   const f = await readyTopic();
   try {
     await taskRequests(f).call(f.m, 'end', endAsk);
-    delete f.h.retained['w1:p1'];
-    f.h.on['agent replies'] = () => {
-      throw Error('herdr 不可用');
+    delete f.rt.replies['a1'];
+    f.rt.on.replies = () => {
+      throw Error('运行时不可用');
     };
-    await f.topics.sync(f.m, list(f, { agent_status: 'done', state_change_seq: 2, reply_seq: 1 }));
+    await f.topics.sync(f.m, list(f, { status: 'done', stateSeq: 2, replySeq: 1 }));
     assert.equal(taskView(f).state, 'open');
     assert.ok(f.t.endRequest);
-    delete f.h.on['agent replies'];
-    f.h.retained['w1:p1'] = [{ seq: 1, text: '结果' }];
-    await f.topics.sync(f.m, list(f, { agent_status: 'done', state_change_seq: 2, reply_seq: 1 }));
+    delete f.rt.on.replies;
+    f.rt.replies['a1'] = [{ seq: 1, text: '结果' }];
+    await f.topics.sync(f.m, list(f, { status: 'done', stateSeq: 2, replySeq: 1 }));
     assert.deepEqual(
       taskView(f).outputs.map((o) => o.body),
       [{ text: '结果' }],
@@ -17203,7 +16971,7 @@ test('a recorded end is applied when the topic ends because its agent went away'
   const f = await readyTopic();
   try {
     await taskRequests(f).call(f.m, 'end', { ...endAsk, outcome: 'dropped', reason: '所有者说不用了' });
-    f.h.agents = [];
+    f.rt.agents = [];
     await f.topics.sync(f.m, []);
     assert.equal(f.t.state, 'closed');
     assert.equal(f.t.endRequest, undefined);
@@ -17222,7 +16990,7 @@ test('an end that the core refuses clears the request, is logged and leaves a no
       sent.push((content as { card: object }).card);
       return 'om_notice';
     };
-    await f.topics.sync(f.m, list(f, { agent_status: 'done', state_change_seq: 2 }));
+    await f.topics.sync(f.m, list(f, { status: 'done', stateSeq: 2 }));
     assert.equal(taskView(f).state, 'open');
     assert.equal(f.t.endRequest, undefined);
     assert.deepEqual(sent, [noticeCard('任务没有结束：还有交付没有完成')]);
@@ -17281,7 +17049,7 @@ test('a reply in the direct chat to a draft card goes to the topic of that draft
     topic.cardsInOwnerChat = ['d1'];
     const direct: Binding = { ...route, id: 'dm', chatId: 'oc_dm', chatType: 'p2p' };
     f.store.data.bindings.push(direct);
-    f.h.calls.length = 0;
+    f.rt.calls.length = 0;
     await f.topics.handle(allowed, direct, {
       senderType: 'user',
       senderId: 'ou_user',
@@ -17294,9 +17062,9 @@ test('a reply in the direct chat to a draft card goes to the topic of that draft
     } as NormalizedMessage);
     assert.equal(f.store.data.topics.length, 1);
     assert.deepEqual(topic.messageIds, ['om_1', 'om_2']);
-    assert.deepEqual(f.h.calls, [
-      ['agent', 'list'],
-      ['agent', 'prompt', 'w1:p1', '语气软一点'],
+    assert.deepEqual(f.rt.calls, [
+      ['list', {}],
+      ['prompt', { agent: 'a1', text: '语气软一点' }],
     ]);
     // A reply to any other message of the direct chat still opens a topic of its own.
     await f.topics.handle(allowed, direct, {
@@ -17316,8 +17084,7 @@ test('a reply in the direct chat to a draft card goes to the topic of that draft
 });
 // The bot path for colleagues: a binding that is open to the members of its group lets them write to the bot, and only the owner decides.
 const member = { senderId: 'ou_member', senderName: '赵六' };
-const prompts = (f: { h: FakeHerdr }) =>
-  f.h.calls.filter((c) => c[0] === 'agent' && c[1] === 'prompt').map((c) => c[3]);
+const prompts = (f: { rt: FakeRuntimes }) => f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text);
 test('a member of a group that is open to members opens a topic with an @, and its prompt says who wrote it', async () => {
   const f = topicFixture({ binding: { access: 'members', requireMention: true } });
   try {
@@ -17388,19 +17155,19 @@ test('/stop, /release and /adopt from a member do nothing, in a thread and at th
   const f = topicFixture({ binding: { access: 'members' } });
   try {
     await f.send({ ...member, messageId: 'om_1', content: '开始' });
-    const calls = f.h.calls.length,
+    const calls = f.rt.calls.length,
       topics = f.store.data.topics.length;
     for (const [i, command] of ['/stop', '/release', '/adopt'].entries()) {
       await f.send({ ...member, messageId: 'om_r' + i, content: command });
       await f.send({ ...member, messageId: 'om_t' + i, rootId: 'om_1', content: command });
     }
-    assert.equal(f.h.calls.length, calls);
+    assert.equal(f.rt.calls.length, calls);
     assert.equal(f.store.data.topics.length, topics);
     assert.deepEqual(f.replies, []);
     assert.equal(f.store.data.logs.filter((l) => l.kind === '话题命令').length, 6);
     // The owner's command still works.
     await f.send({ messageId: 'om_o', rootId: 'om_1', content: '/stop' });
-    assert.ok(f.h.calls.length > calls);
+    assert.ok(f.rt.calls.length > calls);
   } finally {
     f.close();
   }

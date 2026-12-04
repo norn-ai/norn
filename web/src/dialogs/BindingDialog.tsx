@@ -1,5 +1,5 @@
-import type { ConsoleBinding, ConsoleProject } from '../../../console-state.ts';
-import type { AgentConfig } from '../../../state.ts';
+import type { ConsoleProject } from '../../../console-state.ts';
+import type { AgentConfig, Binding } from '../../../state.ts';
 import { request } from '../api.ts';
 import { FormDialog, useFields } from './FormDialog.tsx';
 
@@ -13,7 +13,7 @@ export function BindingDialog({
   onClose,
   onSaved,
 }: {
-  binding: ConsoleBinding;
+  binding: Binding;
   projects: ConsoleProject[];
   agentConfigs: AgentConfig[];
   onClose: () => void;

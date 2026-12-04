@@ -4,13 +4,13 @@ import { uuid, publicText } from './core.ts';
 import { configName, permissionMode } from './agent-configs.ts';
 import { repoKey, repoName, repoUrl, uniqueName } from './projects.ts';
 import type { Store } from './core.ts';
-import type { AgentConfig, Binding, Kind, Machine, PermissionMode, Project } from './state.ts';
+import type { AgentConfig, Binding, Kind, Machine, PermissionMode, Project, Topic } from './state.ts';
 // The migration of a state file from before projects and agent configurations (see Binding, Project and AgentConfig in state.ts). It runs
 // in two steps: migrateBindings when the control plane loads the state, and convertAdopted for each machine once its client is connected,
 // since only the client can tell what a directory is.
 
 // A binding as an old state file has it: the chat, and with it the machine, the directory, the kind of agent and, for Claude, the permission
-// mode that its topics start with, and the Herdr workspace of its topics.
+// mode that its topics start with, and the workspace of its topics, which the runtime keeps now (see migrateAgentReferences).
 type OldBinding = {
   id: string;
   name: string;
@@ -44,14 +44,7 @@ export function migrateBindings(store: Store) {
   const { data } = store,
     old = data.bindings.filter(isOld);
   if (!old.length) return;
-  // The old version cannot read what this writes, and the first save follows at once: the file as it is goes beside it, the first time only.
-  const copy = store.file + '.before-projects';
-  try {
-    fs.copyFileSync(store.file, copy, fs.constants.COPYFILE_EXCL);
-  } catch (e) {
-    if (e.code !== 'EEXIST' && e.code !== 'ENOENT')
-      store.log('数据迁移', `状态文件没能备份到 ${path.basename(copy)}：${e.message}`, 'error');
-  }
+  keepCopy(store, '.before-projects');
   const machineName = (id: string) => data.machines.find((m) => m.id === id)?.name ?? '已删除的机器';
   const projects = new Map<string, Project>(),
     configs = new Map<string, AgentConfig>(),
@@ -109,7 +102,6 @@ export function migrateBindings(store: Store) {
       enabled: b.enabled,
       ...(chatType === 'group' && { defaultProjectId: project.id }),
       defaultAgentConfigId: config.id,
-      ...(b.workspaceId && { workspaces: { [b.machineId]: b.workspaceId } }),
     } satisfies Binding;
   });
   // Configurations of one machine and kind differ in the permission mode alone, which then tells their names apart.
@@ -133,6 +125,54 @@ export function migrateBindings(store: Store) {
       '数据迁移',
       `项目「${p.name}」沿用 ${machineName(p.adopted!.machineId)} 上的 ${p.adopted!.dir}，被 ${uses.get(p)} 个会话绑定使用`,
     );
+}
+// The fields of a topic, a binding and a machine of a state file from before the runtime interface (see runtime.ts): a topic named its
+// agent by the pane of herdr in which it ran, and kept the workspace and the tab of that pane; a binding kept, per machine id, the herdr
+// workspace of its topics; a machine named the herdr session its agents ran in.
+type TopicBeforeRuntime = { paneId?: string; workspaceId?: string; tabId?: string };
+type BindingBeforeRuntime = { workspaces?: Record<string, string> };
+type MachineBeforeRuntime = { session?: string };
+const beforeRuntime = (t: object) => 'paneId' in t || 'workspaceId' in t || 'tabId' in t;
+// Migrates the topics, bindings and machines of store that have those fields, when the control plane loads the state, in one save with a
+// log line: a topic names its agent by the reference that the runtime gives, which for herdr is the id of the pane, so paneId becomes
+// agent as it is ('' for a topic that has no agent); the workspace and the tab go, and so do the workspaces of a binding, which the herdr
+// module finds by their label now, and the session of a machine, which belongs to the settings of its client's runtime. Every other field
+// of a topic, its cursors among them, stays as it is. The state file as it was goes to state.json.before-runtime first, unless that
+// exists. A state without such fields is left as it is.
+export function migrateAgentReferences(store: Store) {
+  const topics = store.data.topics.filter(beforeRuntime) as (Topic & TopicBeforeRuntime)[];
+  const bindings = store.data.bindings.filter((b) => 'workspaces' in b) as (Binding & BindingBeforeRuntime)[];
+  const machines = store.data.machines.filter((m) => 'session' in m) as (Machine & MachineBeforeRuntime)[];
+  if (!topics.length && !bindings.length && !machines.length) return;
+  keepCopy(store, '.before-runtime');
+  for (const t of topics) {
+    t.agent = t.paneId ?? '';
+    delete t.paneId;
+    delete t.workspaceId;
+    delete t.tabId;
+  }
+  for (const b of bindings) delete b.workspaces;
+  const sessions = machines
+    .filter((m) => m.session && m.session !== 'default')
+    .map((m) => `${m.name} 的是 ${m.session}`);
+  for (const m of machines) delete m.session;
+  store.log(
+    '数据迁移',
+    `${topics.length} 个话题改为用运行时给的引用指明 Agent，${bindings.length} 个会话绑定不再记录各机器上的工作区，` +
+      `${machines.length} 台机器的 Herdr session 改为写在机器客户端配置的 runtime.settings.session` +
+      (sessions.length ? `（${sessions.join('，')}）` : ''),
+  );
+}
+// Copies the state file of store, as it is, to the same name with suffix, the first time only: the old version cannot read what a migration
+// writes, and the first save follows at once. A copy that fails is logged, and the migration goes on.
+function keepCopy(store: Store, suffix: string) {
+  const copy = store.file + suffix;
+  try {
+    fs.copyFileSync(store.file, copy, fs.constants.COPYFILE_EXCL);
+  } catch (e) {
+    if (e.code !== 'EEXIST' && e.code !== 'ENOENT')
+      store.log('数据迁移', `状态文件没能备份到 ${path.basename(copy)}：${e.message}`, 'error');
+  }
 }
 // The name that migrateBindings gave a project, which a person may have changed since: the last part of its directory, with a number.
 const given = (p: Project) =>

@@ -11,11 +11,11 @@ import net from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { Relay, herdrSocket, relayMethods } from './relay.ts';
 import { fakeHerdrApi } from './fake-herdr-api.ts';
-import { Network } from './network.ts';
-import { Clients } from './clients.ts';
-import { Store } from './core.ts';
-import { link, protocol, forwardLimitMs } from './link.ts';
-import type { ClientApi, ControlApi, Peer, CallNotice } from './link.ts';
+import { Network } from '../../network.ts';
+import { Clients } from '../../clients.ts';
+import { Store } from '../../core.ts';
+import { link, protocol, forwardLimitMs } from '../../link.ts';
+import type { ClientApi, ControlApi, Peer, CallNotice } from '../../link.ts';
 
 // JSON as the tests read it.
 type Json = any;
@@ -86,16 +86,16 @@ test('runRequest sends a request as it is to the Herdr of the session on a conne
           : { result: { type: 'ok' } },
   });
   t.after(() => herdr.close());
-  const methods = relayMethods(env);
-  assert.deepEqual(await methods.runRequest({ session: 'work', request: read, timeoutMs: 2000 }), {
+  const methods = relayMethods('work', env);
+  assert.deepEqual(await methods.runRequest({ request: read, timeoutMs: 2000 }), {
     response: { id: 'cli:agent:read', result: { type: 'pane_read', read: { text: 'hi' } } },
   });
-  assert.deepEqual(await methods.runRequest({ session: 'work', request: get, timeoutMs: 2000 }), {
+  assert.deepEqual(await methods.runRequest({ request: get, timeoutMs: 2000 }), {
     response: { id: 'cli:agent:get', error: { code: 'agent_not_found', message: 'agent reviewer not found' } },
   });
   // Only the fields of the notice go to Herdr.
   const extra = { ...notice, machine: 'machine-b' } as CallNotice;
-  assert.deepEqual(await methods.deliverNotice({ session: 'work', notice: extra, timeoutMs: 2000 }), {
+  assert.deepEqual(await methods.deliverNotice({ notice: extra, timeoutMs: 2000 }), {
     response: { id: 'relay:notice', result: { type: 'ok' } },
   });
   assert.deepEqual(herdr.requests, [
@@ -111,7 +111,8 @@ test('runRequest and deliverNotice reject with herdr_unreachable when no Herdr l
   let answer: Json = null;
   const herdr = await fakeHerdrApi(herdrSocket('work', env), { answer: () => answer });
   t.after(() => herdr.close());
-  const methods = relayMethods(env);
+  const methods = relayMethods('work', env);
+  const gone = relayMethods('gone', env);
   // The methods resolve or reject asynchronously, which their type, that of any method of a client, leaves open.
   const rejects = (answer: unknown, code: string, message: RegExp) =>
     assert.rejects(Promise.resolve(answer), (e: Thrown) => {
@@ -120,36 +121,32 @@ test('runRequest and deliverNotice reject with herdr_unreachable when no Herdr l
       return true;
     });
   await rejects(
-    methods.runRequest({ session: 'gone', request: read, timeoutMs: 2000 }),
+    gone.runRequest({ request: read, timeoutMs: 2000 }),
     'herdr_unreachable',
     /^连不上 Herdr（.*\/config\/herdr\/sessions\/gone\/herdr\.sock：ENOENT）$/,
   );
-  await rejects(methods.deliverNotice({ session: 'gone', notice, timeoutMs: 2000 }), 'herdr_unreachable', /ENOENT/);
+  await rejects(gone.deliverNotice({ notice, timeoutMs: 2000 }), 'herdr_unreachable', /ENOENT/);
   await rejects(
-    methods.runRequest({ session: 'work', request: read, timeoutMs: 2000 }),
+    methods.runRequest({ request: read, timeoutMs: 2000 }),
     'herdr_unreachable',
     /^Herdr 没有回答就关闭了连接$/,
   );
   for (const line of ['not json', '[1]', '"ok"']) {
     answer = line;
     await rejects(
-      methods.runRequest({ session: 'work', request: read, timeoutMs: 2000 }),
+      methods.runRequest({ request: read, timeoutMs: 2000 }),
       'herdr_invalid_response',
       /^Herdr 的回答不是 JSON 对象$/,
     );
   }
   answer = new Promise(() => {});
-  await rejects(
-    methods.deliverNotice({ session: 'work', notice, timeoutMs: 100 }),
-    'timed_out',
-    /^Herdr 0\.1 秒内没有回答$/,
-  );
+  await rejects(methods.deliverNotice({ notice, timeoutMs: 100 }), 'timed_out', /^Herdr 0\.1 秒内没有回答$/);
   const invalid = (answer: unknown) => rejects(answer, 'invalid_params', /^参数无效：/);
   for (const session of ['', '..', 'a/b', 3])
-    await invalid(methods.runRequest({ session: session as string, request: read, timeoutMs: 2000 }));
-  await invalid(methods.runRequest({ session: 'work', request: 'x' as unknown as object, timeoutMs: 2000 }));
+    await invalid(relayMethods(session as string, env).runRequest({ request: read, timeoutMs: 2000 }));
+  await invalid(methods.runRequest({ request: 'x' as unknown as object, timeoutMs: 2000 }));
   for (const bad of [{}, { ...notice, call_id: 'x' }, { ...notice, text: null }])
-    await invalid(methods.deliverNotice({ session: 'work', notice: bad as CallNotice, timeoutMs: 2000 }));
+    await invalid(methods.deliverNotice({ notice: bad as CallNotice, timeoutMs: 2000 }));
 });
 
 test('the relay registers with the Herdr of its session under the machine name once it knows them, waits for a socket that is missing, registers again whenever that connection ends, as a live handoff ends it, and does nothing new for the same machine again', async (t) => {
@@ -327,18 +324,21 @@ test('the relay refuses what it cannot carry: at once as offline while the clien
   assert.equal(herdr.replies.length, 14);
 });
 
-// The control plane in this process, wired as server.ts wires it (Clients with the methods of Network), with machines machine-a (session default)
-// and machine-b (session work). machine(name) starts the client of a machine as client.ts does: a link over a WebSocket with the methods of
-// relayMethods, which says hello and has a Relay follow the machine of the answer, and a fake Herdr of the machine's session for it. When
-// the test ends, the clients go first and the state directory last, once the control plane has logged that they left.
+// The control plane in this process, wired as server.ts wires it (Clients with the methods of Network), with machines machine-a and
+// machine-b, whose runtimes work in the herdr sessions of sessions. machine(name) starts the client of a machine as client.ts does: a link
+// over a WebSocket with the methods of relayMethods, which says hello and has a Relay follow the machine of the answer under the session of
+// its own runtime, and a fake Herdr of that session for it. The
+// agents that the client of a machine lists for the network (networkAgents) are its entry in listed, by machine id. When the test ends,
+// the clients go first and the state directory last, once the control plane has logged that they left.
 async function networkFixture(t: TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-relay-'));
   const store = new Store(path.join(dir, 'state'));
   store.data.machines.push(
-    { id: 'm1', name: 'machine-a', session: 'default', enabled: true },
-    { id: 'm2', name: 'machine-b', session: 'work', enabled: true },
+    { id: 'm1', name: 'machine-a', enabled: true },
+    { id: 'm2', name: 'machine-b', enabled: true },
   );
-  const views = new Map<string, object[]>();
+  const sessions: Record<string, string> = { 'machine-a': 'default', 'machine-b': 'work' };
+  const listed = new Map<string, object[]>();
   let network!: Network;
   const clients = new Clients(store, {
     methods: {
@@ -350,7 +350,6 @@ async function networkFixture(t: TestContext) {
   network = new Network(store, {
     call: (...args) => clients.call(...args),
     online: (m) => clients.online(m.id),
-    agents: (m) => views.get(m.id) ?? [],
     now: Date.now,
   });
   const server = http.createServer((_req, res) => res.end()).on('upgrade', (...args) => clients.upgrade(...args));
@@ -367,7 +366,8 @@ async function networkFixture(t: TestContext) {
   });
   async function machine(name: string, answer?: (request: Json) => Json) {
     const env = { HOME: dir, XDG_CONFIG_HOME: path.join(dir, name) };
-    const session = store.data.machines.find((m) => m.name === name)!.session;
+    const { id } = store.data.machines.find((m) => m.name === name)!,
+      session = sessions[name];
     const herdr = await fakeHerdrApi(herdrSocket(session, env), { answer });
     let current: { ws: WebSocket; peer: Peer<ControlApi> } | null = null;
     const center = () => (current?.ws.readyState === WebSocket.OPEN ? current.peer : null);
@@ -375,10 +375,15 @@ async function networkFixture(t: TestContext) {
     async function connect() {
       const ws = new WebSocket(url, { headers: { authorization: 'Bearer ' + tokens.get(name) } });
       await new Promise((resolve) => ws.addEventListener('open', resolve));
-      const peer = link<ClientApi, ControlApi>(ws, { ping: () => ({}), ...relayMethods(env) });
-      const hello = await peer.call('hello', { protocol, host: name, services: [] });
+      const networkAgents = async () => ({ agents: listed.get(id) ?? [] });
+      const peer = link<ClientApi, ControlApi>(ws, {
+        ping: () => ({}),
+        ...relayMethods(session, env),
+        networkAgents,
+      });
+      const hello = await peer.call('hello', { protocol, host: name, services: [], runtime: 'herdr' });
       current = { ws, peer };
-      relay.follow(hello.machine);
+      relay.follow({ name: hello.machine.name, session });
     }
     await connect();
     await until(() => herdr.relay, name + ' registers its relay');
@@ -393,7 +398,7 @@ async function networkFixture(t: TestContext) {
       disconnect: () => current?.ws.close(),
     };
   }
-  return { store, clients, network, views, machine };
+  return { store, clients, network, listed, machine };
 }
 
 test('end to end: a request that the Herdr of machine-b hands its relay for machine-a runs as it is on the Herdr of machine-a, and its answers come back in the order that Herdr gives them', async (t) => {
@@ -428,7 +433,7 @@ test('end to end: a request that the Herdr of machine-b hands its relay for mach
 
 test('end to end: a forward for a machine that Bridge does not know is refused as unknown_machine and one for a machine whose client is not in as offline, at once; one in flight is refused as offline once the client of the target or of the caller drops', async (t) => {
   const f = await networkFixture(t);
-  f.store.data.machines.push({ id: 'm3', name: 'cpu3', session: 'default', enabled: true });
+  f.store.data.machines.push({ id: 'm3', name: 'cpu3', enabled: true });
   const machineA = await f.machine('machine-a', () => new Promise(() => {}));
   const machineB = await f.machine('machine-b');
   machineB.herdr.send({ type: 'forward', id: 1, machine: 'gpu9', request: read });
@@ -480,8 +485,8 @@ test('end to end: the network listing holds the agents of both machines, each wi
   const f = await networkFixture(t);
   await f.machine('machine-a');
   const machineB = await f.machine('machine-b');
-  f.views.set('m1', [{ pane_id: 'w1:p2', name: 'reviewer', agent: 'codex', agent_status: 'idle' }]);
-  f.views.set('m2', [{ pane_id: 'w1:p1', name: 'lead', agent: 'claude', agent_status: 'working' }]);
+  f.listed.set('m1', [{ pane_id: 'w1:p2', name: 'reviewer', agent: 'codex', agent_status: 'idle' }]);
+  f.listed.set('m2', [{ pane_id: 'w1:p1', name: 'lead', agent: 'claude', agent_status: 'working' }]);
   machineB.herdr.send({ type: 'list_agents', id: 1 });
   assert.deepEqual(await replyTo(machineB.herdr, 1), {
     type: 'answer',

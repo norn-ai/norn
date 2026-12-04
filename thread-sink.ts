@@ -6,7 +6,6 @@ import type { Store } from './core.ts';
 import type { App } from './state.ts';
 import type { Member } from './mentions.ts';
 import type { Platforms } from './platform.ts';
-import type { Reply } from './message-cards.ts';
 import type { Sink } from './task-types.ts';
 // The sink that shows a task's output in the thread of the topic whose task it is: the agent's replies go there as cards (see Topics.pull).
 // Its address is the task id, from which it finds the topic, and what it sends is a reply ({text, truncated?}).
@@ -52,7 +51,7 @@ export function threadSink({
       try {
         const t = topicOfTask(store.data.topics, String(to));
         if (!t) throw Error('没有这个任务的话题：' + String(to));
-        const { text, truncated } = body as Reply;
+        const { text, truncated } = body as { text: string; truncated?: boolean };
         // Only a reply with an @ asks for the members.
         const chatMembers = text.includes('@') ? await membersOrNone(members(app(t.appId), t.chatId), waitMs) : [];
         for (const card of replyCards({ text: mentionMembers(text, chatMembers), truncated }))

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ConsoleBinding, ConsoleMachine, ConsoleProject } from '../../console-state.ts';
-import type { AgentConfig } from '../../state.ts';
+import type { ConsoleMachine, ConsoleProject } from '../../console-state.ts';
+import type { AgentConfig, Binding } from '../../state.ts';
 import { onUnauthorized, request } from './api.ts';
 import { PageHeading } from './components/PageHeading.tsx';
 import { Sidebar } from './components/Sidebar.tsx';
@@ -40,7 +40,7 @@ type DialogProps = {
   skill?: SkillWithFiles;
   project?: ConsoleProject;
   agentConfig?: AgentConfig;
-  binding?: ConsoleBinding;
+  binding?: Binding;
   previousId?: string;
 };
 

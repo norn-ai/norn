@@ -37,8 +37,8 @@ type UpdateRecord = { app: App; messageId: string; card: object };
 const fakeCall = (call: (m: Machine, method: keyof ClientApi, params: Record<string, any>) => Promise<unknown>) =>
   call as unknown as Call;
 const now = Date.parse('2026-11-11T10:00:00Z');
-const agentMachine: Machine = { id: 'agent', name: 'machine-a', session: 'default', enabled: true };
-const ownerMachine: Machine = { id: 'owner', name: 'machine-b', session: 'default', enabled: true };
+const agentMachine: Machine = { id: 'agent', name: 'machine-a', enabled: true };
+const ownerMachine: Machine = { id: 'owner', name: 'machine-b', enabled: true };
 // The name of the owner channel, which starts the refs of the messages it reads.
 const channelName = 'fake-chat';
 const app: App = {
@@ -87,9 +87,7 @@ function makeTopic(): Topic {
     chatId: 'oc_topic',
     rootId: 'om_root',
     machineId: 'agent',
-    workspaceId: 'w',
-    tabId: 'tab',
-    paneId: 'pane',
+    agent: 'pane',
     agentName: 'agent',
     title: '话题',
     state: 'ready',

@@ -1,9 +1,10 @@
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { forwardLimitMs, callNoticeOf } from './link.ts';
-import { invalid, name } from './machine-tools.ts';
-import type { ClientApi, ControlApi, Methods, Peer, CallNotice } from './link.ts';
+import { forwardLimitMs, callNoticeOf } from '../../link.ts';
+import { invalid, name } from '../../machine-tools.ts';
+import type { ClientApi, Methods, CallNotice } from '../../link.ts';
+import type { NetworkCenter } from '../../runtime.ts';
 // The client's side of the agent network. A Herdr server reaches the agents of other machines through a relay that registers with it over
 // its JSON API (server.relay.register, see "Agents on other machines" in Herdr's socket API docs); the Bridge client of each machine is
 // that relay for its machine's Herdr. Relay keeps the registration and carries what Herdr hands it to the control plane (see network.ts),
@@ -76,27 +77,30 @@ export function askHerdr(socket: string, request: object, timeoutMs: number) {
 }
 
 // What the control plane asks of the client for the agent network (see ClientApi in link.ts): runRequest runs a request that the Herdr of
-// another machine handed its relay, and deliverNotice hands a notice of a call to the calling agent here. env is as for herdrSocket.
-export function relayMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, 'runRequest' | 'deliverNotice'> {
+// another machine handed its relay, and deliverNotice hands a notice of a call to the calling agent here. Both go to the Herdr of session
+// session, the one of the runtime that serves them; env is as for herdrSocket.
+export function relayMethods(
+  session: string,
+  env: NodeJS.ProcessEnv,
+): Pick<Methods<ClientApi>, 'runRequest' | 'deliverNotice'> {
+  const socket = () => herdrSocket(name(session, 'session'), env);
   return {
-    async runRequest({ session, request, timeoutMs = 12000 }) {
-      const socket = herdrSocket(name(session, 'session'), env);
+    async runRequest({ request, timeoutMs = 12000 }) {
       if (!isObject(request)) throw invalid('request');
-      return { response: await askHerdr(socket, request, timeoutMs) };
+      return { response: await askHerdr(socket(), request, timeoutMs) };
     },
-    async deliverNotice({ session, notice, timeoutMs = 12000 }) {
-      const socket = herdrSocket(name(session, 'session'), env);
+    async deliverNotice({ notice, timeoutMs = 12000 }) {
       const params = callNoticeOf(notice);
       if (!params) throw invalid('notice');
       const request = { id: 'relay:notice', method: 'agent.deliver_call_notice', params };
-      return { response: await askHerdr(socket, request, timeoutMs) };
+      return { response: await askHerdr(socket(), request, timeoutMs) };
     },
   };
 }
 
 // How long the relay waits for the control plane: for a forward, as long as the forward may take on the other machine (see forwardLimitMs)
 // and carryMs more, above the 5 s that the control plane itself adds for the client of that machine (see Clients.call); for the listing,
-// which the control plane answers from its own view, listMs; and for a notice, which the control plane delivers or keeps, noticeMs.
+// which the control plane gathers from the clients of the machines, listMs; and for a notice, which the control plane delivers or keeps, noticeMs.
 const carryMs = 30000;
 const listMs = 15000;
 const noticeMs = 60000;
@@ -105,7 +109,7 @@ const maxRetryMs = 30000;
 type Machine = { name: string; session: string };
 type Options = {
   env: NodeJS.ProcessEnv;
-  center: () => Peer<ControlApi> | null;
+  center: () => NetworkCenter | null;
   log: (line: string) => void;
   retryMs?: number;
 };
@@ -120,7 +124,7 @@ type Message = Record<string, unknown> & { id: number };
 // herdrSocket; center is the link to the control plane while the client is connected, else null.
 export class Relay {
   declare env: NodeJS.ProcessEnv;
-  declare center: () => Peer<ControlApi> | null;
+  declare center: () => NetworkCenter | null;
   declare log: (line: string) => void;
   declare retryMs: number;
   declare waitMs: number;

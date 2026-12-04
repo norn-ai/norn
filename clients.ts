@@ -45,6 +45,7 @@ type Live = {
   since: number;
   services: string[];
   ownerChannel?: string;
+  runtime?: string;
 };
 // The connection of a machine's client as the console shows it (see status).
 export type ClientStatus =
@@ -63,6 +64,8 @@ const announced = (services: unknown) =>
 // The name of the owner channel in a hello: one that is a channel name (see OwnerChannel), else none.
 const announcedChannel = (name: unknown) =>
   typeof name === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(name) ? name : undefined;
+// The name of the runtime in a hello: one that is a runtime name (see Runtime), else none.
+const announcedRuntime = announcedChannel;
 export class Clients {
   declare store: Store;
   declare allowedHost: NonNullable<Options['allowedHost']>;
@@ -155,6 +158,10 @@ export class Clients {
   channelName() {
     return this.lastChannel;
   }
+  // The name of the runtime that the client of machine id announced in its hello, while that client is in; none otherwise.
+  runtimeName(id: string) {
+    return this.live.get(id)?.runtime;
+  }
   // online with the host the client runs on and since when; else refused with why its last hello failed; else offline.
   status(id: string): ClientStatus {
     const c = this.live.get(id);
@@ -206,7 +213,7 @@ export class Clients {
     token: string,
     ws: WebSocket,
     peer: Peer<ClientApi>,
-    { protocol: version, host, services, ownerChannel }: ControlApi['hello']['params'],
+    { protocol: version, host, services, ownerChannel, runtime }: ControlApi['hello']['params'],
   ) {
     const m = this.machineOf(token);
     if (!m) {
@@ -230,6 +237,7 @@ export class Clients {
         since: Date.now(),
         services: announced(services),
         ownerChannel: announcedChannel(ownerChannel),
+        runtime: announcedRuntime(runtime),
       };
     this.live.set(m.id, c);
     this.refusals.delete(m.id);
@@ -252,7 +260,7 @@ export class Clients {
       if (others.length) this.store.log('所有者通道', overlap([m, ...others]), 'error');
     }
     this.joined(m);
-    return { machine: { id: m.id, name: m.name, session: m.session }, heartbeatMs: this.heartbeatMs };
+    return { machine: { id: m.id, name: m.name }, heartbeatMs: this.heartbeatMs };
   }
   // The id of the machine whose client is in on ws, if any.
   idOn(ws: WebSocket) {

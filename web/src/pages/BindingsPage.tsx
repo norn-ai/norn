@@ -1,5 +1,6 @@
 import { Fragment } from 'react';
-import type { ConsoleBinding, ConsoleTopic } from '../../../console-state.ts';
+import type { ConsoleTopic } from '../../../console-state.ts';
+import type { Binding } from '../../../state.ts';
 import { request } from '../api.ts';
 import { ActionButton } from '../components/ActionButton.tsx';
 import { AppAvatar } from '../components/AppAvatar.tsx';
@@ -8,7 +9,7 @@ import { bindingStatus, chatTypeLabel, formatDateTime, topicStatus } from '../mo
 import type { BridgeState } from '../useBridge.ts';
 import type { PageProps } from './pageInfo.ts';
 
-type Props = PageProps & { openBinding: (binding: ConsoleBinding) => void };
+type Props = PageProps & { openBinding: (binding: Binding) => void };
 
 // The topics of one binding, newest first: each is an agent session in its own Herdr tab, or one it adopted from any pane (/adopt).
 function TopicsRow({ topics, state }: { topics: ConsoleTopic[]; state: BridgeState }) {
@@ -23,7 +24,7 @@ function TopicsRow({ topics, state }: { topics: ConsoleTopic[]; state: BridgeSta
               <li key={t.id} className="topic">
                 <Badge tone={status.tone}>{status.label}</Badge>
                 <strong>{t.title}</strong>
-                <code>{[machine?.name, t.paneId].filter(Boolean).join(' · ')}</code>
+                <code>{[machine?.name, t.agent].filter(Boolean).join(' · ')}</code>
                 <time dateTime={new Date(t.createdAt).toISOString()}>{formatDateTime(t.createdAt)}</time>
                 {t.state === 'failed' && t.error && <p className="topic-error">{t.error}</p>}
               </li>
@@ -37,7 +38,7 @@ function TopicsRow({ topics, state }: { topics: ConsoleTopic[]; state: BridgeSta
 
 // The chat a binding is for, with the project and the agent configuration its topics start with. A direct chat has no project: each of its
 // topics gets the one that fits its task.
-function BindingRow({ binding: b, state, refresh, toast, openBinding }: Props & { binding: ConsoleBinding }) {
+function BindingRow({ binding: b, state, refresh, toast, openBinding }: Props & { binding: Binding }) {
   const project = state.projects.find((p) => p.id === b.defaultProjectId);
   const config = state.agentConfigs.find((c) => c.id === b.defaultAgentConfigId);
   const app = state.apps.find((a) => a.id === b.appId);

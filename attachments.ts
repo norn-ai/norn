@@ -71,9 +71,9 @@ const shown = (x: Attachment) =>
   [...(x.fileName || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim()].slice(0, 100).join('') || '未命名文件';
 // How the prompt names attachment x: [图片 N：<absolute path>] or [文件 N：<name>，<absolute path>] once written (x.path), else
 // [图片 N：下载失败]. Claude Code takes a pasted piece of text that ends in an image extension and names an existing file for an image it
-// attaches, and it splits pasted text on line breaks and before a / that follows a space. Its attachment races Herdr's Enter after the
-// paste, so a path must never end such a piece: here a full-width colon or comma comes before the path and ] after it, and the agent reads
-// the file itself.
+// attaches, and it splits pasted text on line breaks and before a / that follows a space. Its attachment races the Enter that a runtime
+// types after the paste, so a path must never end such a piece: here a full-width colon or comma comes before the path and ] after it,
+// and the agent reads the file itself.
 const placeholder = (x: Attachment) =>
   !x.path
     ? `[${label(x)}：下载失败]`

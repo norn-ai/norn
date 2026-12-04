@@ -9,19 +9,19 @@ import type { Tasks } from './task-core.ts';
 import type { Outcome } from './task-types.ts';
 import type { Platforms } from './platform.ts';
 // What the agent of a Feishu topic asks of Bridge with bridge-task (see task-command.ts). The agent is known as it is to bridge-schedule and
-// bridge-message: by the machine whose client passed its request on and by its pane (see Topics.caller).
+// bridge-message: by the machine whose client passed its request on and by the reference of the agent (see Topics.caller).
 //
 // end ends the task of its topic. Only the agent can tell that the goal of the task is met, so it ends the task itself; the end is not applied
 // here but recorded on the topic, because the agent usually writes a last reply after running the command, and that reply is an output of the
 // task, which the core refuses once the task has ended. Topics.sync applies the end when the agent's turn has ended and its replies have gone out.
 //
-// chats and bind are for an agent in a pane that no topic holds, which has no topic to run the others in. chats lists the chats that are bound
-// to Bridge, and bind opens a topic in one of them with the agent's pane linked to it, as if the owner had adopted the agent from a card (see
+// chats and bind are for an agent that no topic holds, which has no topic to run the others in. chats lists the chats that are bound
+// to Bridge, and bind opens a topic in one of them with the agent linked to it, as if the owner had adopted the agent from a card (see
 // Topics.bind): the one way an agent gets a topic by its own doing.
-// What every request carries: the agent's pane and Herdr session.
-export type PaneRequest = { pane?: string; session?: string };
+// What every request carries: the reference of the agent, as its runtime gave it (see Runtime.caller).
+export type AgentRequestFields = { agent?: string };
 // What bridge-task sends through the client of its machine to end a task: how it ends and why.
-export type TaskRequest = PaneRequest & { outcome?: string; reason?: string };
+export type TaskRequest = AgentRequestFields & { outcome?: string; reason?: string };
 // What end resolves to, for bridge-task to print: the task, and how and why it is going to end.
 export type EndAnswer = { task: string; outcome: Outcome; reason: string };
 // A chat that is bound to Bridge, as chats lists it: the binding's name, whether the chat is a group or the owner's direct chat (p2p), and
@@ -29,26 +29,26 @@ export type EndAnswer = { task: string; outcome: Outcome; reason: string };
 export type ChatEntry = { name: string; chatType: Binding['chatType']; enabled: boolean };
 export type ChatsAnswer = { chats: ChatEntry[] };
 // What bind asks: the exact name of the binding of the chat, and the title of the topic.
-export type BindRequest = PaneRequest & { chat?: unknown; title?: unknown };
+export type BindRequest = AgentRequestFields & { chat?: unknown; title?: unknown };
 // What bind resolves to: the topic, the name of its chat, its title and the id of its root message.
 export type BindAnswer = { topicId: string; chat: string; title: string; rootMessageId: string };
 // What open asks: the exact name of the binding of the chat (the owner's direct chat when absent), the title of the topic and the prompt that
 // is the first message of its agent.
-export type OpenRequest = PaneRequest & { chat?: unknown; title?: unknown; prompt?: unknown };
+export type OpenRequest = AgentRequestFields & { chat?: unknown; title?: unknown; prompt?: unknown };
 // What open resolves to: the topic, the name of its chat, its title and the id of its root message.
 export type OpenAnswer = BindAnswer;
 const outcomes: readonly Outcome[] = ['achieved', 'dropped'];
 const ops = ['end', 'chats', 'bind', 'open'] as const;
 export type TaskOps = {
   end: { request: TaskRequest; answer: EndAnswer };
-  chats: { request: PaneRequest; answer: ChatsAnswer };
+  chats: { request: AgentRequestFields; answer: ChatsAnswer };
   bind: { request: BindRequest; answer: BindAnswer };
   open: { request: OpenRequest; answer: OpenAnswer };
 };
 // The longest title of a topic that an agent binds; a longer one is cut.
 const titleLimit = 60;
 type Deps = {
-  topics: Pick<Topics, 'queue' | 'alive' | 'caller' | 'callerPane' | 'bind' | 'begin' | 'task' | 'update'>;
+  topics: Pick<Topics, 'queue' | 'alive' | 'caller' | 'callerAgent' | 'bind' | 'begin' | 'task' | 'update'>;
   tasks: Pick<Tasks, 'get'>;
   app: (id: string) => App;
   send: Platforms['send'];
@@ -62,7 +62,7 @@ export class AgentTasks {
     this.store = store;
     this.deps = deps;
   }
-  // Request op of the agent in pane pane of Herdr session session (default) on machine m, the machine whose client passed the request on.
+  // Request op of the agent agent on machine m, the machine whose client passed the request on.
   // Resolves to what the agent reads, and rejects with what to tell it.
   call<K extends keyof TaskOps>(m: Machine, op: K, request: unknown): Promise<TaskOps[K]['answer']>;
   call(m: Machine, op: string, request: unknown): Promise<TaskOps[keyof TaskOps]['answer']>;
@@ -97,27 +97,27 @@ export class AgentTasks {
     if (outcome === 'achieved' && view.deliveries.some((d) => d.state === 'awaiting' || d.state === 'sending'))
       throw Error('还有草稿在等所有者确认：等所有者处理完再以 achieved 结束，或者所有者说不要了就用 dropped');
     const agent = await this.deps.topics.alive(this.deps.app(t.appId), t);
-    this.deps.topics.update(t, { endRequest: { outcome, reason, stateSeq: agent?.state_change_seq ?? null } });
+    this.deps.topics.update(t, { endRequest: { outcome, reason, stateSeq: agent?.stateSeq ?? null } });
     return { task, outcome, reason };
   }
-  // chats: the bindings, in store order, as the agent reads them to choose a chat. The pane is checked only so that a request that does not
+  // chats: the bindings, in store order, as the agent reads them to choose a chat. The agent is checked only so that a request that does not
   // come from an agent of a connected machine is refused like any other.
   chats(m: Machine, request: Record<string, unknown>): ChatsAnswer {
-    this.deps.topics.callerPane(m, request, 'bridge-task');
+    this.deps.topics.callerAgent(m, request, 'bridge-task');
     return {
       chats: this.store.data.bindings.map((b) => ({ name: b.name, chatType: b.chatType, enabled: b.enabled })),
     };
   }
-  // bind: opens a topic in the chat of the binding that request.chat names exactly, titled request.title, for the agent in the pane of the
-  // request: its root message says that an agent works there, and the topic is linked to the pane (see Topics.bind). Nothing is left behind
-  // when a check fails or the bot cannot post.
+  // bind: opens a topic in the chat of the binding that request.chat names exactly, titled request.title, for the agent of the request: its
+  // root message says that an agent works there, and the topic is linked to the agent (see Topics.bind). Nothing is left behind when a
+  // check fails or the bot cannot post.
   async bind(m: Machine, request: Record<string, unknown>): Promise<BindAnswer> {
-    const pane = this.deps.topics.callerPane(m, request, 'bridge-task');
+    const agent = this.deps.topics.callerAgent(m, request, 'bridge-task');
     const name = text(request.chat, 'chat（聊天的名称，bridge-task chats 里列出的）'),
       title = clip(text(request.title, 'title（话题的标题）'), titleLimit);
     const b = this.binding(name);
     const a = this.deps.app(b.appId);
-    const t = await this.deps.topics.bind(a, b, m, pane, {
+    const t = await this.deps.topics.bind(a, b, m, agent, {
       title,
       post: () => postRoot(this.store, this.deps.send, a, b.chatId, rootText(title)),
     });
@@ -128,7 +128,7 @@ export class AgentTasks {
   // agent is only identified: it need not be without a topic, and it is not linked to the new one. Nothing is left behind when a check fails
   // or the bot cannot post.
   async open(m: Machine, request: Record<string, unknown>): Promise<OpenAnswer> {
-    this.deps.topics.callerPane(m, request, 'bridge-task');
+    this.deps.topics.callerAgent(m, request, 'bridge-task');
     const title = clip(text(request.title, 'title（话题的标题）'), titleLimit),
       prompt = promptOf(request.prompt);
     const b =

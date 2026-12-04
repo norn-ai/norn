@@ -4,7 +4,7 @@ import type { Store } from './core.ts';
 import type { Machine, AgentConfig, Kind, PermissionMode, State } from './state.ts';
 // Agent configurations (see AgentConfig in state.ts): what a topic's agent runs as, on which machine. The machine selects the model
 // environment, so the configuration, not the project, names it.
-// The kinds of agent Herdr starts for a topic.
+// The kinds of agent that a runtime starts for a topic.
 const agentKinds: Kind[] = ['claude', 'codex', 'agy'];
 // Claude permission modes: default sends the confirmations Claude asks for to Feishu as cards, auto lets Claude decide and rarely asks.
 // Codex and Antigravity (agy) have none.

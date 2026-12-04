@@ -1,4 +1,5 @@
 import { clientSocket, send } from './client.ts';
+import { callingAgent } from './command-agent.ts';
 import { when } from './cron.ts';
 import { clip } from './request-cards.ts';
 import type { Output } from './client.ts';
@@ -7,8 +8,7 @@ import type { Run } from './state.ts';
 // bridge-schedule, the command line through which the agent of a Feishu topic manages the schedules of the topic's binding (see
 // AgentSchedules). It sends each request to the Bridge client of the machine it runs on (see client.ts), which passes it on to the control
 // plane over its connection; the control plane takes the machine from that connection, so the command names none. It runs on Node alone,
-// like the client. The agent is its pane (HERDR_PANE_ID, which Herdr puts into the environment of a pane) in its Herdr session
-// (HERDR_SESSION, which Herdr sets in the panes of a session other than default). Reads print text for the agent, or with --json Bridge's
+// like the client. The agent is the reference that the runtime of the machine gives it (see command-agent.ts). Reads print text for the agent, or with --json Bridge's
 // answer.
 // Its help is complete on its own: the skill that tells agents when to use it leaves the details of the command to it.
 export const usage = `用法：
@@ -49,8 +49,7 @@ export const usage = `用法：
                     )" 传。
   <ID>              定时任务的 ID，可以只写开头几位，例如卡片和 list 里的 8 位；有几个定时任务以它开头时要写完整。
   --json            输出 Bridge 返回的 JSON，而不是给人读的文字。
-  --pane <pane>     Agent 所在的 Herdr pane，默认取 HERDR_PANE_ID。
-  --session <名称>  Agent 所在的 Herdr session，默认取 HERDR_SESSION，都没有时是 default。
+  --agent <引用>    Agent 的引用，由这台机器的运行时给出；默认由运行时按命令所在的环境找出这个 Agent。
   -h, --help        显示这段说明。
   选项可以写成 --cron '0 9 * * *' 或 --cron='0 9 * * *'；选项后面的值原样使用，以 -- 开头也一样。
 
@@ -72,8 +71,7 @@ const options: { [flag: string]: Exclude<keyof ScheduleRequest, 'id'> } = {
   '--tz': 'timeZone',
   '--task': 'task',
   '--mode': 'mode',
-  '--pane': 'pane',
-  '--session': 'session',
+  '--agent': 'agent',
 };
 const usageError = (message: string) => Object.assign(Error(message), { usage: true });
 // The operation, the id and the options of args: an option takes the next argument, or what follows its =, whatever it looks like.
@@ -174,13 +172,10 @@ export async function main(
       return 0;
     }
     if (!isOp(o.op)) throw usageError(o.op ? '未知的操作：' + o.op : '缺少操作');
-    const { op, json, help, ...fields } = o,
-      pane = fields.pane ?? env.HERDR_PANE_ID,
-      session = fields.session ?? env.HERDR_SESSION;
+    const { op, json, help, ...fields } = o;
     const body = {
       ...fields,
-      ...(pane && { pane }),
-      ...(session && { session }),
+      ...(await callingAgent(env, fields.agent)),
       ...(op === 'add' && { timeZone: fields.timeZone ?? timeZone }),
     };
     const r = await send(clientSocket(env), `/schedules/${op}`, body);

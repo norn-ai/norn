@@ -18,12 +18,14 @@ import type { Machine, KeptNotice } from './state.ts';
 export const noticeKeepMs = 24 * 3600000;
 // How long one delivery of a notice may take on the machine of the calling agent.
 const deliverMs = 10000;
+// How long the runtime of one machine may take to list its agents: with the time that the control plane waits beyond it (see
+// Clients.call), within the 15 s that the relay of the asking machine waits for the listing.
+const listMs = 8000;
 // What the Network needs of the control plane: call reaches the client of a machine (see Clients.call), online tells whether it is in,
-// agents are those that the latest poll of a machine found (see refresh in server.ts), and now is the clock.
+// and now is the clock.
 type Deps = {
   call: Call;
   online: (m: Machine) => boolean;
-  agents: (m: Machine) => object[];
   now: () => number;
 };
 // The refusals that the relay passes on to its Herdr as they are (see Relay): unknown_machine and offline are the reasons of Herdr's relay
@@ -56,18 +58,28 @@ export class Network {
     this.checkMember(target);
     const limitMs = forwardLimitMs(request);
     try {
-      return await this.deps.call(target, 'runRequest', { session: target.session, request }, { timeoutMs: limitMs });
+      return await this.deps.call(target, 'runRequest', { request }, { timeoutMs: limitMs });
     } catch (e) {
       throw refused('offline', why(target, e, limitMs));
     }
   }
 
-  // The agents of every machine in the network, each with its machine, as the latest poll of each found them.
-  listAgents(from: Machine) {
+  // The agents of every machine in the network, each with its machine, as the runtime of each lists them now (see AgentNetwork.agents in
+  // runtime.ts). A machine whose runtime does not answer in time, or has no network, is left out like a machine outside the network.
+  async listAgents(from: Machine) {
     this.checkMember(from);
     const members = this.store.data.machines.filter((m) => this.isMember(m));
-    const agents = members.flatMap((m) => this.deps.agents(m).map((agent) => ({ ...agent, machine: m.name })));
-    return { agents };
+    const lists = await Promise.all(members.map((m) => this.agentsOf(m)));
+    return { agents: lists.flat() };
+  }
+
+  async agentsOf(m: Machine) {
+    try {
+      const { agents } = await this.deps.call(m, 'networkAgents', {}, { timeoutMs: listMs });
+      return agents.filter(isRecord).map((agent) => ({ ...agent, machine: m.name }));
+    } catch {
+      return [];
+    }
   }
 
   // Delivers notice to the calling agent on machine, or keeps it (see keep): it goes to the machine's client at once only when nothing is kept
@@ -121,7 +133,7 @@ export class Network {
   async deliver(m: Machine, notice: CallNotice) {
     let answer;
     try {
-      answer = await this.deps.call(m, 'deliverNotice', { session: m.session, notice }, { timeoutMs: deliverMs });
+      answer = await this.deps.call(m, 'deliverNotice', { notice }, { timeoutMs: deliverMs });
     } catch (e) {
       return why(m, e, deliverMs);
     }
@@ -189,7 +201,7 @@ function callNotice(v: unknown): CallNotice {
 function why(m: Machine, e: { code?: string; timedOut?: boolean; message?: string }, limitMs: number) {
   if (e.code === 'client_offline') return `机器 ${m.name} 离线：它的 Bridge 客户端没有连上`;
   if (e.code === 'disconnected') return `${m.name} 的 Bridge 客户端在回答之前断开了`;
-  if (e.code === 'herdr_unreachable') return `${m.name} 的 Herdr 没有运行或者连不上：${e.message}`;
+  if (e.code === 'runtime_unreachable') return `${m.name} 的 Herdr 没有运行或者连不上：${e.message}`;
   if (e.timedOut || e.code === 'timed_out') return `${m.name} 的 Herdr ${limitMs / 1000} 秒内没有回答`;
   return `${m.name}：${e.message}`;
 }

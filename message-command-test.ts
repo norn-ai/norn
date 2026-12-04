@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { serve } from './client.ts';
+import { fakeRuntimeConfig } from './fake-runtime.ts';
 import { main, usage } from './message-command.ts';
 import { sourceLine } from './outbound-cards.ts';
 import type { ControlApi, Peer } from './link.ts';
@@ -84,7 +85,7 @@ async function run(socket: string, args: string[], env: NodeJS.ProcessEnv = {}) 
   let out = '',
     err = '';
   const code = await main(args, {
-    env: { BRIDGE_CLIENT_SOCKET: socket, HERDR_PANE_ID: 'w1:p1', ...env },
+    env: { BRIDGE_CLIENT_SOCKET: socket, BRIDGE_CLIENT_CONFIG: fakeRuntimeConfig(), FAKE_AGENT: 'w1:p1', ...env },
     stdout: {
       write: (s) => {
         out += s;
@@ -99,11 +100,11 @@ async function run(socket: string, args: string[], env: NodeJS.ProcessEnv = {}) 
   return { code, out, err };
 }
 
-test('bridge-message sends attach, reply, send and withdraw to /messages/<op> with their ids, text, repeated mentions and the pane and session of the agent', async () => {
+test('bridge-message sends attach, reply, send and withdraw to /messages/<op> with their ids, text, repeated mentions and the agent', async () => {
   const client = await fakeClient();
   try {
     const before = Date.now(),
-      attached = await run(client.socket, ['attach', 'm1'], { HERDR_SESSION: 'work' }),
+      attached = await run(client.socket, ['attach', 'm1'], {}),
       after = Date.now();
     assert.equal(attached.code, 0);
     assert.equal(attached.err, '');
@@ -131,9 +132,8 @@ test('bridge-message sends attach, reply, send and withdraw to /messages/<op> wi
         '--mention',
         'u3=名字=含等号',
         '--text=--以选项开头的正文',
-        '--pane',
+        '--agent',
         'w2:p3',
-        '--session=other',
       ]),
       { code: 0, out: JSON.stringify(answers.send, null, 2) + '\n', err: '' },
     );
@@ -143,7 +143,7 @@ test('bridge-message sends attach, reply, send and withdraw to /messages/<op> wi
       err: '',
     });
     assert.deepEqual(client.calls, [
-      ['messages', { op: 'attach', body: { messageId: 'm1', pane: 'w1:p1', session: 'work' } }, { timeoutMs: 60000 }],
+      ['messages', { op: 'attach', body: { messageId: 'm1', agent: 'w1:p1' } }, { timeoutMs: 60000 }],
       [
         'messages',
         {
@@ -155,7 +155,7 @@ test('bridge-message sends attach, reply, send and withdraw to /messages/<op> wi
               { id: 'u1', name: '赵六' },
               { id: 'u2', name: '孙栎倩' },
             ],
-            pane: 'w1:p1',
+            agent: 'w1:p1',
           },
         },
         { timeoutMs: 60000 },
@@ -168,13 +168,12 @@ test('bridge-message sends attach, reply, send and withdraw to /messages/<op> wi
             chatId: 'c2',
             text: '--以选项开头的正文',
             mentions: [{ id: 'u3', name: '名字=含等号' }],
-            pane: 'w2:p3',
-            session: 'other',
+            agent: 'w2:p3',
           },
         },
         { timeoutMs: 60000 },
       ],
-      ['messages', { op: 'withdraw', body: { draftId: 'd1e2f3a4', pane: 'w1:p1' } }, { timeoutMs: 60000 }],
+      ['messages', { op: 'withdraw', body: { draftId: 'd1e2f3a4', agent: 'w1:p1' } }, { timeoutMs: 60000 }],
     ]);
   } finally {
     await client.close();
@@ -287,7 +286,7 @@ test('reply and send read each --image and --file on this machine and send them 
           { kind: 'image', name: '动图.gif', data: Buffer.from('GIF89a').toString('base64') },
         ],
         docAccess: 'edit',
-        pane: 'w1:p1',
+        agent: 'w1:p1',
       },
     });
     assert.deepEqual(await run(client.socket, ['send', 'c1', '--text', '正文', '--doc-access=view']), {
@@ -297,7 +296,7 @@ test('reply and send read each --image and --file on this machine and send them 
     });
     assert.deepEqual(client.calls.at(-1)![1], {
       op: 'send',
-      body: { chatId: 'c1', text: '正文', mentions: [], docAccess: 'view', pane: 'w1:p1' },
+      body: { chatId: 'c1', text: '正文', mentions: [], docAccess: 'view', agent: 'w1:p1' },
     });
   } finally {
     await client.close();
@@ -368,6 +367,19 @@ test('bridge-message prints why Bridge refused and exits 1, and explains a clien
   }
 });
 
+test('bridge-message reports the reason of the runtime when no agent runs it, and sends nothing', async () => {
+  const client = await fakeClient();
+  try {
+    assert.deepEqual(await run(client.socket, ['withdraw', 'd1e2f3a4'], { FAKE_AGENT: '' }), {
+      code: 1,
+      out: '',
+      err: 'bridge-message: no agent runs this command\n',
+    });
+    assert.deepEqual(client.calls, []);
+  } finally {
+    await client.close();
+  }
+});
 test('bridge-message --help is complete on its own and does not call Bridge', async () => {
   const client = await fakeClient();
   try {
@@ -378,10 +390,7 @@ test('bridge-message --help is complete on its own and does not call Bridge', as
       '--text',
       '--mention',
       '--json',
-      '--pane',
-      '--session',
-      'HERDR_PANE_ID',
-      'HERDR_SESSION',
+      '--agent',
       '多行',
       '退出码',
       '确认卡片',

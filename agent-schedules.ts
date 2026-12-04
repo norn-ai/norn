@@ -35,8 +35,7 @@ export type ScheduleRequest = {
   cron?: string;
   timeZone?: string;
   task?: string;
-  pane?: string;
-  session?: string;
+  agent?: string;
 };
 type Entry = Listed & { phrase: string; here?: boolean; topicTitle?: string | null };
 type Proposed = {
@@ -104,7 +103,7 @@ export class AgentSchedules {
     clearInterval(this.timer ?? undefined);
     this.timer = null;
   }
-  // Request op of the agent in pane pane of Herdr session session (default) on machine m, the machine whose client passed the request on:
+  // Request op of the agent agent on machine m, the machine whose client passed the request on:
   // any machine the request names does not count. op is one of ops: id names a schedule for runs, update, pause, resume and remove; add
   // takes mode, cron, timeZone and task, update any of the last three. Resolves to what the agent reads, and rejects with what to tell it.
   async call(m: Machine, op: string, request: unknown): Promise<Answers[keyof Answers]> {

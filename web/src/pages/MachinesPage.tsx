@@ -1,5 +1,5 @@
-import type { ConsoleMachine, HerdrStatus } from '../../../console-state.ts';
-import type { Agent } from '../../../core.ts';
+import type { ConsoleMachine, RuntimeStatus } from '../../../console-state.ts';
+import type { ListedAgent } from '../../../runtime.ts';
 import { request } from '../api.ts';
 import { ActionButton } from '../components/ActionButton.tsx';
 import { Badge, StatusBadge } from '../components/Badge.tsx';
@@ -13,29 +13,30 @@ type Props = PageProps & {
   openToken: (machine: ConsoleMachine) => void;
 };
 
-// An agent as Herdr reports it. Without a session identity Herdr cannot tell which conversation runs in the pane.
-function AgentRow({ agent }: { agent: Agent }) {
-  const tone = statusTone(agent.agent_status);
+// An agent as the runtime reports it. Without a session identity the runtime cannot tell which conversation the agent runs.
+function AgentRow({ agent }: { agent: ListedAgent }) {
+  const tone = statusTone(agent.status);
   return (
     <div className="agent-row">
       <i className={`agent-dot ${tone}`} aria-hidden="true" />
       <span className="agent-main">
-        <strong>{agent.name || agent.agent || 'Agent'}</strong>
-        <small>{`${agent.pane_id} · ${agent.cwd || ''}`}</small>
+        <strong>{agent.name || agent.kind || 'Agent'}</strong>
+        <small>{`${agent.ref} · ${agent.cwd || ''}`}</small>
       </span>
       <span className="agent-meta">
-        {!agent.agent_session?.value && <small className="agent-note">未识别 Agent 会话</small>}
-        <Badge tone={tone}>{agentStatusLabel(agent.agent_status)}</Badge>
+        {!agent.session && <small className="agent-note">未识别 Agent 会话</small>}
+        <Badge tone={tone}>{agentStatusLabel(agent.status)}</Badge>
       </span>
     </div>
   );
 }
 
-// Toast after connecting or refreshing a machine, by the Herdr status it reached; any other status is a failed poll.
+// Toast after connecting or refreshing a machine, by the runtime status it reached; any other status is a failed listing.
 const connectMessages: { [state: string]: string } = { connected: '机器已连接', offline: '机器已启用，等待客户端连接' };
 
 // Bridge reaches a machine only through its client, which connects with the machine's token (shown once when generated).
-// The card shows that connection and the Herdr status Bridge polls through it: offline while the client is not connected.
+// The card shows that connection, the runtime that the client loaded and the status Bridge gets through it: offline while the client is
+// not connected.
 function MachineCard({
   machine: m,
   refresh,
@@ -47,7 +48,7 @@ function MachineCard({
   const hasProblem = Boolean((m.error && m.enabled) || m.client?.state === 'refused' || m.state === 'error');
   const cardTone = hasProblem ? 'problem' : !m.enabled ? 'muted' : 'default';
   async function connect() {
-    const result = await request<HerdrStatus>('/machines/connect', { id: m.id });
+    const result = await request<RuntimeStatus>('/machines/connect', { id: m.id });
     toast(connectMessages[result.state] || '连接未成功，查看错误信息');
     await refresh();
   }
@@ -67,9 +68,11 @@ function MachineCard({
             <strong className="mono">{m.name}</strong>
             <StatusBadge status={m.state} />
           </div>
-          <p>
-            <span>{`session ${m.session}`}</span>
-          </p>
+          {m.runtime && (
+            <p>
+              <span>{`运行时 ${m.runtime}`}</span>
+            </p>
+          )}
         </div>
         <div className="card-actions machine-actions">
           <ActionButton run={m.enabled ? () => act('/machines/disconnect') : connect} onError={toast}>
@@ -96,9 +99,6 @@ function MachineCard({
       <div className="card-detail machine-meta">
         <span className="facts">
           <span>
-            <b>{m.panes?.length || 0}</b>个终端
-          </span>
-          <span>
             <b>{m.agents?.length || 0}</b>个 Agent
           </span>
           {m.client?.state === 'online' && (
@@ -115,7 +115,7 @@ function MachineCard({
       {m.agents?.length! > 0 && (
         <div className="agents machine-agents">
           {m.agents!.map((agent) => (
-            <AgentRow key={agent.pane_id} agent={agent} />
+            <AgentRow key={agent.ref} agent={agent} />
           ))}
         </div>
       )}

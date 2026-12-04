@@ -1,13 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { clientSocket, send } from './client.ts';
+import { callingAgent } from './command-agent.ts';
 import { sourceLine, oversized } from './outbound-cards.ts';
 import type { Output } from './client.ts';
 import type { MessageOps, MessageRequest } from './messages.ts';
 // bridge-message, the command line through which the agent of a Feishu topic brings a Feishu message into its topic and drafts messages
 // that the owner sends as themselves after a click on the draft's card, or takes back such a draft (see Messages). Like bridge-schedule (see schedule-command.ts), it
-// sends each request to the Bridge client of the machine it runs on, which passes it on to the control plane, with the agent's pane
-// (HERDR_PANE_ID) and Herdr session (HERDR_SESSION); it runs on Node alone, like the client, and prints text for the agent, or with --json
+// sends each request to the Bridge client of the machine it runs on, which passes it on to the control plane, with the agent's reference,
+// which the runtime of the machine gives it (see command-agent.ts); it runs on Node alone, like the client, and prints text for the agent, or with --json
 // Bridge's answer. Its help is complete on its own: the skill that tells agents when to use it leaves the details of the command to it.
 export const usage = `用法：
   bridge-message attach <消息 ID>
@@ -45,8 +46,7 @@ export const usage = `用法：
   --doc-access view|edit 正文发出后，给这个聊天开放正文里链接的文档的查看（view）或编辑（edit）权限，用在文档还没有共享给对方时。
                         只开放所有者通道在发出的消息里认出的文档；开放失败不影响已经发出的消息，卡片上写明哪些没有开放和原因。
   --json                输出 Bridge 返回的 JSON，而不是给 Agent 读的文字。
-  --pane <pane>         Agent 所在的 Herdr pane，默认取 HERDR_PANE_ID。
-  --session <名称>      Agent 所在的 Herdr session，默认取 HERDR_SESSION，都没有时是 default。
+  --agent <引用>        Agent 的引用，由这台机器的运行时给出；默认由运行时按命令所在的环境找出这个 Agent。
   -h, --help            显示这段说明。
   选项可以写成 --text '正文' 或 --text='正文'；选项后面的值原样使用，以 -- 开头也一样。
 
@@ -55,7 +55,7 @@ export const usage = `用法：
 出错时：
   连不上本机的 Bridge 客户端、本机的 Bridge 客户端没有连上控制面：这台机器的客户端没有运行或者没有连上 Bridge。告诉所有者，不要反复重试。
   没有权限连接本机的 Bridge 客户端，或者 Operation not permitted：命令在 Agent 的沙箱里被拦住了，按所在工具的方式申请在沙箱外运行这一条命令。
-  这个 pane 里的 Agent 不属于任何进行中的飞书话题：不是在 Bridge 的飞书话题里运行的。告诉所有者，不要换 pane 或 session 绕过。
+  这个 pane 里的 Agent 不属于任何进行中的飞书话题：不是在 Bridge 的飞书话题里运行的。告诉所有者，不要用 --agent 换成别的 Agent 绕过。
   这条消息不在本话题的来源里，先用 attach 放进来：先 attach 这条消息，再用它返回的来源做 reply；不要直接猜来源。
   正文去掉首尾空白后不能为空：补上真正要发的正文。正文里没有 @<名字>：在正文里按 --mention 的名字写出 @<名字>，或者去掉这个 mention。
   正文太长，确认卡片放不下：缩短正文后重新提交。确认卡片没有发出去：稍后重试，不要把它当成已经起草或已经发送。
@@ -107,7 +107,7 @@ function parse(args: string[]): Parsed {
       out.help = true;
       continue;
     }
-    if (['--text', '--pane', '--session', '--mention', '--image', '--file', '--doc-access'].includes(flag)) {
+    if (['--text', '--agent', '--mention', '--image', '--file', '--doc-access'].includes(flag)) {
       const value = eq > 0 ? a.slice(eq + 1) : args[++i];
       if (value == null) throw usageError(flag + ' 缺少值');
       if (flag === '--image' || flag === '--file')
@@ -117,7 +117,7 @@ function parse(args: string[]): Parsed {
         const split = value.indexOf('=');
         if (split <= 0 || split === value.length - 1) throw usageError('--mention 要写成 <用户 ID>=<名字>');
         (out.mentions ??= []).push({ id: value.slice(0, split), name: value.slice(split + 1) });
-      } else out[flag.slice(2) as 'text' | 'pane' | 'session'] = value;
+      } else out[flag.slice(2) as 'text' | 'agent'] = value;
       continue;
     }
     if (a.startsWith('--')) throw usageError('未知的参数：' + a);
@@ -169,7 +169,7 @@ export async function main(
     }
     if (!isOp(o.op)) throw usageError(o.op ? '未知的操作：' + o.op : '缺少操作');
     const op = o.op,
-      { json, help, id, pane: requestedPane, session: requestedSession, ...fields } = o;
+      { json, help, id, agent: requestedAgent, ...fields } = o;
     if (!id) throw usageError(op === 'send' ? '缺少聊天 ID' : op === 'withdraw' ? '缺少草稿 ID' : '缺少消息 ID');
     const drafts = op === 'reply' || op === 'send';
     if (!drafts && fields.text !== undefined) throw usageError('--text 只用于 reply 和 send');
@@ -180,8 +180,7 @@ export async function main(
     if (fields.docAccess !== undefined && fields.docAccess !== 'view' && fields.docAccess !== 'edit')
       throw usageError('--doc-access 只能是 view 或 edit');
     if (drafts && fields.text === undefined) throw usageError(op + ' 需要 --text');
-    const pane = requestedPane ?? env.HERDR_PANE_ID,
-      session = requestedSession ?? env.HERDR_SESSION;
+    const who = await callingAgent(env, requestedAgent);
     const target = op === 'send' ? { chatId: id } : op === 'withdraw' ? { draftId: id } : { messageId: id };
     const { docAccess } = fields,
       carried = {
@@ -191,8 +190,7 @@ export async function main(
     const body: MessageRequest = {
       ...target,
       ...(drafts && { text: fields.text, mentions: fields.mentions ?? [], ...carried }),
-      ...(pane && { pane }),
-      ...(session && { session }),
+      ...who,
     };
     const r = await send(clientSocket(env), `/messages/${op}`, body);
     const text =

@@ -1,6 +1,6 @@
 import { plain, clip } from './request-cards.ts';
 // Feishu cards (JSON 2.0) without a header for everything else that Bridge posts into a thread (see Topics and ChatBindings): the replies
-// of an agent as markdown, and notices as plain text, so that text from Herdr, the agent or an error is never read as markdown.
+// of an agent as markdown, and notices as plain text, so that text from the runtime, the agent or an error is never read as markdown.
 // Feishu shows the summary of a card in the chat list and in notifications instead of a card placeholder: here the beginning of the text
 // with its whitespace collapsed. The chat list shows one line of it and a notification a few lines, which 100 code points fill; a short
 // summary also takes little of the room of a reply card (see replyCards).
@@ -22,7 +22,7 @@ export const fits = (card: object) => size(card) <= maxBytes;
 // What string s adds to that size where a card holds it. Serializing escapes each character on its own and a surrogate pair as a whole,
 // so the costs of pieces that split no pair add up to the cost of the whole.
 const cost = (s: string) => size(s) - 6;
-// Herdr cuts long replies. The note says so after the markdown of the last card, outside any code block that the cut left open.
+// The runtime may cut long replies. The note says so after the markdown of the last card, outside any code block that the cut left open.
 const truncated = '（回复过长，已截断，完整内容请在 Herdr 中查看）';
 // Replies often hold code and tables: their cards take the full width.
 // A mention in the markdown is not shown in the summary as its tag: it reads as a bare @.
@@ -32,11 +32,9 @@ const replyCard = (markdown: string, note: string) =>
     [{ tag: 'markdown', content: markdown }, ...(note ? [plain(note)] : [])],
     { width_mode: 'fill' },
   );
-// A reply of an agent as Herdr reports it.
-export type Reply = { seq: number; text: string; truncated?: boolean };
-// The cards of reply r of an agent ({text, truncated?} from Herdr), in the order they go out. A part of the text gets what a card with
-// the note and the costliest summary leaves, a summary whose code points all serialize as \u0000.
-export function replyCards(r: Pick<Reply, 'text' | 'truncated'>) {
+// The cards of reply r of an agent (see AgentReply in runtime.ts), in the order they go out. A part of the text gets what a card with the
+// note and the costliest summary leaves, a summary whose code points all serialize as \u0000.
+export function replyCards(r: { text: string; truncated?: boolean }) {
   const note = r.truncated ? truncated : '',
     list = parts(r.text, maxBytes - size(replyCard('', note)) - cost('\0'.repeat(summaryLength)));
   return list.map((markdown, i) => replyCard(markdown, i === list.length - 1 ? note : ''));

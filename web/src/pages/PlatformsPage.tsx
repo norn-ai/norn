@@ -1,4 +1,4 @@
-import type { ConsoleBinding } from '../../../console-state.ts';
+import type { Binding } from '../../../state.ts';
 import { request } from '../api.ts';
 import { ActionButton } from '../components/ActionButton.tsx';
 import { AppAvatar } from '../components/AppAvatar.tsx';
@@ -19,7 +19,7 @@ function AppCard({
   refresh,
   toast,
   openApp,
-}: Omit<Props, 'state'> & { app: ConsoleApp; bindings: ConsoleBinding[] }) {
+}: Omit<Props, 'state'> & { app: ConsoleApp; bindings: Binding[] }) {
   async function act(path: string, body: unknown, message?: string) {
     await request(path, body);
     if (message) toast(message);

@@ -7,7 +7,7 @@ import { invalid, local, gitRunner } from './machine-tools.ts';
 import type { Git } from './machine-tools.ts';
 import { resumableKinds } from './link.ts';
 import type { Methods, ClientApi } from './link.ts';
-// prepareLaunch (see ClientApi in link.ts): what an agent needs on this machine before Herdr starts it in a directory, and the arguments
+// prepareLaunch (see ClientApi in link.ts): what an agent needs on this machine before the runtime starts it in a directory, and the arguments
 // that make it use the model, the permission mode, the limits and the trust of the directory that its configuration names, and resume a
 // session that ran in the directory when there is one to resume. The trust is
 // what keeps the agent from asking whoever is on the other side of a Feishu topic to confirm a folder, which no one there could answer.
@@ -69,7 +69,7 @@ async function mainCheckout(git: Git, dir: string, timeoutMs?: number) {
 // where the key is the real path of the directory it started in with every character other than a letter or a digit as -, past 200
 // characters the first 200 and - and a hash of the path (claude 2.1.323, 2026-11-23). It resumes a session by id from whichever directory it
 // starts in, so the file under the key of real is what tells that the session ran there; an id it has nowhere ends it at once (No
-// conversation found), which Herdr's start only reports when its timeout runs out.
+// conversation found), which a runtime's start only reports when its timeout runs out.
 async function claudeHas(env: NodeJS.ProcessEnv, real: string, id: string) {
   const projects = path.join(env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects'),
     key = real.replace(/[^a-zA-Z0-9]/g, '-');
@@ -130,7 +130,7 @@ async function installGuard(commands: string[]) {
 export function launchMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, 'prepareLaunch'> {
   const git = gitRunner(env);
   return {
-    // See ClientApi in link.ts. The arguments are those after the -- of herdr agent start, without the --.
+    // See ClientApi in link.ts. The arguments are the command line of the agent CLI that the runtime starts (see StartParams in runtime.ts).
     async prepareLaunch({ kind, model, permissionMode, allowedCommands, dir: given, resume, timeoutMs }) {
       if (!kinds.includes(kind)) throw invalid('kind');
       if (model !== undefined && (typeof model !== 'string' || !modelName.test(model))) throw invalid('model');
@@ -143,7 +143,7 @@ export function launchMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, 
         throw invalid('allowedCommands');
       const commands = allowedCommands ?? [];
       if (commands.length && kind !== 'claude') throw invalid('allowedCommands：只有 Claude 可以限制可执行的命令');
-      // Herdr takes whatever session id an agent reports; one that is no UUID is a session that this machine does not have.
+      // A runtime passes on whatever session id an agent reports; one that is no UUID is a session that this machine does not have.
       if (resume !== undefined && typeof resume !== 'string') throw invalid('resume');
       const session =
         resume !== undefined && resumableKinds.includes(kind) && sessionId.test(resume) ? resume : undefined;

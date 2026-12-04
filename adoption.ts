@@ -1,11 +1,11 @@
 import { card, plain, clip, by, option, select, submitForm } from './request-cards.ts';
 import { slash } from './commands.ts';
-import type { Agent, Snapshot } from './core.ts';
 import type { Machine } from './state.ts';
 import type { Form } from './request-cards.ts';
-// What Feishu shows when a topic adopts an agent that already runs in a Herdr pane (see Topics.offer and Topics.adopt): the picker card,
-// the picker once an agent was adopted, and the intro of the adopted topic. An agent is an entry of the agents of `herdr api snapshot`,
-// which are those of `herdr agent list`; text from Herdr and the agent is shown as plain text, never as markdown.
+import type { ListedAgent } from './runtime.ts';
+// What Feishu shows when a topic adopts an agent that already runs on a machine (see Topics.offer and Topics.adopt): the picker card, the
+// picker once an agent was adopted, and the intro of the adopted topic. An agent is one of the list of the runtime of its machine (see
+// ListedAgent in runtime.ts); text from the runtime and the agent is shown as plain text, never as markdown.
 // Agent states as the console labels them.
 const statuses: { [status: string]: string } = {
   idle: '空闲',
@@ -14,54 +14,43 @@ const statuses: { [status: string]: string } = {
   done: '已完成',
   unknown: '未知',
 };
-// The kinds that bindings start, named as in the console; other agents go by what Herdr calls them.
+// The kinds that bindings start, named as in the console; other agents go by what the runtime calls them.
 export const kinds: { [agent: string]: string } = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity' };
 // An agent that a topic can adopt: one with a kind.
-export type Offered = Agent & { agent: string };
-export const isOffered = (x: Agent): x is Offered => Boolean(x.agent);
+export type Offered = ListedAgent & { kind: string };
+export const isOffered = (x: ListedAgent): x is Offered => Boolean(x.kind);
 // A path under a home directory starts with ~. Display only: the machine's home is not known, so the usual home locations count, also
 // below a mount point such as /mnt/disk/home/user.
 export const home = (path: string) => path.replace(/^(?:.*?\/home\/[^/]+|\/Users\/[^/]+|\/root)(?=\/|$)/, '~');
-const kind = (x: Offered) => kinds[x.agent] || x.display_agent || x.agent;
-// What a person calls agent x of the session snapshot s: the label of its pane, else the label they gave its tab, else the label of its
-// workspace, else its pane. Herdr labels a tab without a name by its position, which names nothing. Agents of s that would share a name
-// are told apart by their panes; s may hold only some of the session's agents, such as those a picker offers.
-export function nameOf(s: Snapshot, x: Agent) {
-  const base = (y: Agent) => {
-    const tab = s.tabs.find((t) => t.tab_id === y.tab_id)?.label;
-    return clip(
-      s.panes.find((p) => p.pane_id === y.pane_id)?.label ||
-        (tab && !/^\d+$/.test(tab) ? tab : '') ||
-        s.workspaces.find((w) => w.workspace_id === y.workspace_id)?.label ||
-        y.pane_id,
-      40,
-    );
-  };
+const kind = (x: Offered) => kinds[x.kind] || x.kindName || x.kind;
+// What a person calls agent x of the list agents: its first label, the most specific one, else its reference. Agents of the list that would
+// share a name are told apart by their references; the list may hold only some of the machine's agents, such as those a picker offers.
+export function nameOf(agents: ListedAgent[], x: ListedAgent) {
+  const base = (y: ListedAgent) => clip(y.labels[0] ?? y.ref, 40);
   const name = base(x);
-  return s.agents.some((y) => y.pane_id !== x.pane_id && base(y) === name) ? `${name} (${x.pane_id})` : name;
+  return agents.some((y) => y.ref !== x.ref && base(y) === name) ? `${name} (${x.ref})` : name;
 }
 // Agent x of machine m, called name, as the picker offers it and the adopted picker shows it.
 const summary = (m: Machine, x: Offered, name: string) =>
-  [m.name, name, kind(x), statuses[x.agent_status] || x.agent_status].join(' · ');
-// What an option of the picker carries: the agent of machine m as the picker saw it. stillChosen tells whether agent x of a newer list in
-// the same pane is still that agent: the same kind, and the same Herdr name and session where the picker saw them.
-export type Choice = { machine: string; pane: string; kind: string; name?: string; session?: string };
+  [m.name, name, kind(x), statuses[x.status] || x.status].join(' · ');
+// What an option of the picker carries: the agent of machine m as the picker saw it, by its reference. stillChosen tells whether agent x
+// of a newer list with that reference is still that agent: the same kind, and the same name and session where the picker saw them.
+export type Choice = { machine: string; agent: string; kind: string; name?: string; session?: string };
 const choiceOf = (m: Machine, x: Offered): Choice => ({
   machine: m.id,
-  pane: x.pane_id,
-  kind: x.agent,
+  agent: x.ref,
+  kind: x.kind,
   ...(x.name && { name: x.name }),
-  ...(x.agent_session && { session: x.agent_session.value }),
+  ...(x.session && { session: x.session }),
 });
-export const stillChosen = (v: Choice, x: Agent): x is Offered =>
-  x.agent === v.kind &&
-  (v.name == null || x.name === v.name) &&
-  (v.session == null || x.agent_session?.value === v.session);
-// The choice that a submission of the picker carries in form (see choiceOf), or null when it chose none.
+export const stillChosen = (v: Choice, x: ListedAgent): x is Offered =>
+  x.kind === v.kind && (v.name == null || x.name === v.name) && (v.session == null || x.session === v.session);
+// The choice that a submission of the picker carries in form (see choiceOf), or null when it chose none. A picker drawn before the
+// runtime interface named the agent by its pane, which is no choice now: its submission draws the picker again.
 export function chosen(form: Form | undefined): Choice | null {
   try {
     const v = JSON.parse(String(form?.agent));
-    return typeof v?.machine === 'string' && typeof v.pane === 'string' && typeof v.kind === 'string' ? v : null;
+    return typeof v?.machine === 'string' && typeof v.agent === 'string' && typeof v.kind === 'string' ? v : null;
   } catch {
     return null;
   }
@@ -95,8 +84,8 @@ export function intro(machine: Machine, x: Offered, name: string, latest: unknow
     `已接管 ${machine.name} 上的 ${kind(x)} · ${name}`,
     `工作目录：${x.cwd ? home(x.cwd) : '未知'}`,
     `话题里的消息会发给这个 Agent，它的回复会转到这里。发送 ${slash.release} 结束接管，Agent 会继续在终端的 pane 里运行。`,
-    // Herdr keeps the replies of the session an agent reports; a Codex attached to its background app-server reports none in this pane.
-    ...(x.agent_session
+    // herdr keeps the replies of the session an agent reports; a Codex attached to its background app-server reports none in its pane.
+    ...(x.session
       ? []
       : ['这个 Agent 没有向 Herdr 上报 Agent 会话（例如使用后台 app-server 的 Codex），它的回复可能无法转发到飞书。']),
     ...(latest ? ['最近一条回复：'] : []),

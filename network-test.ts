@@ -31,15 +31,15 @@ const notice = (callId: number): CallNotice => ({
   text: `[herdr] call ${callId} finished: codex agent reviewer@machine-a (pane w1:p2@machine-a) ended its turn with a reply.`,
 });
 
-// A Network over the state in dir (a new temporary one unless given) with the machines machine-a (session work) and machine-b, both enabled and
+// A Network over the state in dir (a new temporary one unless given) with the machines machine-a and machine-b, both enabled and
 // with their clients in. A request to a client is recorded in sent and answered with what answers(machine name, method) gives, ok by
-// default; the clients that are in are the ids in online, the latest poll of a machine is its entry in views, and the clock is now.
+// default; the clients that are in are the ids in online, and the clock is now.
 function fixture(dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-network-'))) {
   const store = new Store(dir);
   if (!store.data.machines.length) {
     store.data.machines.push(
-      { id: 'm1', name: 'machine-a', session: 'work', enabled: true },
-      { id: 'm2', name: 'machine-b', session: 'default', enabled: true },
+      { id: 'm1', name: 'machine-a', enabled: true },
+      { id: 'm2', name: 'machine-b', enabled: true },
     );
     store.save();
   }
@@ -49,7 +49,6 @@ function fixture(dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-network-'))
     store,
     sent,
     online: new Set(['m1', 'm2']),
-    views: new Map<string, object[]>(),
     now: 1_000_000_000,
     answers: (_machine: string, _method: string): Answer => ok,
     machine: (name: string) => store.data.machines.find((m) => m.name === name)!,
@@ -63,14 +62,13 @@ function fixture(dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-network-'))
   const network = new Network(store, {
     call,
     online: (m) => f.online.has(m.id),
-    agents: (m) => f.views.get(m.id) ?? [],
     now: () => f.now,
   });
   return Object.assign(f, { network });
 }
 const removeDir = (dir: string) => fs.rmSync(dir, { recursive: true, force: true });
 
-test('a request that a Herdr hands its relay is forwarded by machine name to the client of that machine, with its Herdr session and the time the request may take there, and resolves to the response of that Herdr', async () => {
+test('a request that a Herdr hands its relay is forwarded by machine name to the client of that machine, with the time the request may take there, and resolves to the response of that Herdr', async () => {
   const f = fixture();
   try {
     const request = { id: 'cli:agent:read', method: 'agent.read', params: { target: 'reviewer', source: 'recent' } };
@@ -87,13 +85,13 @@ test('a request that a Herdr hands its relay is forwarded by machine name to the
       {
         machine: 'machine-a',
         method: 'runRequest',
-        params: { session: 'work', request },
+        params: { request },
         options: { timeoutMs: 300000 },
       },
       {
         machine: 'machine-a',
         method: 'runRequest',
-        params: { session: 'work', request: prompt },
+        params: { request: prompt },
         options: { timeoutMs: 660000 },
       },
     ]);
@@ -159,7 +157,7 @@ test('a forward that the client of the target could not complete is refused as o
     await fails({ code: 'client_offline' }, '机器 machine-a 离线：它的 Bridge 客户端没有连上');
     await fails({ code: 'disconnected' }, 'machine-a 的 Bridge 客户端在回答之前断开了');
     await fails(
-      { code: 'herdr_unreachable', message: '连不上 Herdr（/h/herdr.sock）：ENOENT' },
+      { code: 'runtime_unreachable', message: '连不上 Herdr（/h/herdr.sock）：ENOENT' },
       'machine-a 的 Herdr 没有运行或者连不上：连不上 Herdr（/h/herdr.sock）：ENOENT',
     );
     await fails({ timedOut: true }, 'machine-a 的 Herdr 300 秒内没有回答');
@@ -173,31 +171,44 @@ test('a forward that the client of the target could not complete is refused as o
   }
 });
 
-test('the network listing holds the agents of every machine in the network as the latest poll found them, each with its machine', async () => {
+test('the network listing holds the agents of every machine in the network as the runtime of each lists them now, each with its machine; a machine whose runtime does not answer is left out', async () => {
   const f = fixture();
   try {
     f.store.data.machines.push(
-      { id: 'm3', name: 'machine-c', session: 'default', enabled: true },
-      { id: 'm4', name: 'machine-d', session: 'default', enabled: false },
+      { id: 'm3', name: 'machine-c', enabled: true },
+      { id: 'm4', name: 'machine-d', enabled: false },
+      { id: 'm5', name: 'machine-e', enabled: true },
     );
     f.online.add('m4');
-    f.views.set('m1', [{ pane_id: 'w1:p2', name: 'reviewer', agent: 'codex', agent_status: 'idle' }]);
-    f.views.set('m2', [
-      { pane_id: 'w1:p1', name: 'lead', agent: 'claude', agent_status: 'working' },
-      { pane_id: 'w2:p1', agent: 'claude', agent_status: 'done' },
-    ]);
-    f.views.set('m3', [{ pane_id: 'w1:p1', name: 'away', agent: 'codex', agent_status: 'idle' }]);
-    f.views.set('m4', [{ pane_id: 'w1:p1', name: 'off', agent: 'codex', agent_status: 'idle' }]);
-    assert.deepEqual(f.network.listAgents(f.machine('machine-b')), {
+    f.online.add('m5');
+    const listed: Record<string, object[]> = {
+      'machine-a': [{ pane_id: 'w1:p2', name: 'reviewer', agent: 'codex', agent_status: 'idle' }],
+      'machine-b': [
+        { pane_id: 'w1:p1', name: 'lead', agent: 'claude', agent_status: 'working' },
+        { pane_id: 'w2:p1', agent: 'claude', agent_status: 'done' },
+      ],
+      'machine-c': [{ pane_id: 'w1:p1', name: 'away', agent: 'codex', agent_status: 'idle' }],
+      'machine-d': [{ pane_id: 'w1:p1', name: 'off', agent: 'codex', agent_status: 'idle' }],
+    };
+    f.answers = (machine) =>
+      machine === 'machine-e'
+        ? { error: { code: 'runtime_refused', message: '运行时 other 没有 Agent 网络' } }
+        : { result: { agents: listed[machine] } };
+    assert.deepEqual(await f.network.listAgents(f.machine('machine-b')), {
       agents: [
         { pane_id: 'w1:p2', name: 'reviewer', agent: 'codex', agent_status: 'idle', machine: 'machine-a' },
         { pane_id: 'w1:p1', name: 'lead', agent: 'claude', agent_status: 'working', machine: 'machine-b' },
         { pane_id: 'w2:p1', agent: 'claude', agent_status: 'done', machine: 'machine-b' },
       ],
     });
+    assert.deepEqual(
+      f.sent.map((s) => [s.machine, s.method, s.params, s.options]),
+      ['machine-a', 'machine-b', 'machine-e'].map((name) => [name, 'networkAgents', {}, { timeoutMs: 8000 }]),
+    );
+    f.sent.length = 0;
     f.machine('machine-b').enabled = false;
-    assert.throws(
-      () => f.network.listAgents(f.machine('machine-b')),
+    await assert.rejects(
+      async () => f.network.listAgents(f.machine('machine-b')),
       refusal('offline', 'Bridge 已断开机器 machine-b 的桥接'),
     );
     assert.deepEqual(f.sent, []);
@@ -219,13 +230,13 @@ test('a notice for a machine in the network goes to its client, which hands it t
       {
         machine: 'machine-b',
         method: 'deliverNotice',
-        params: { session: 'default', notice: notice(3) },
+        params: { notice: notice(3) },
         options: { timeoutMs: 10000 },
       },
       {
         machine: 'machine-b',
         method: 'deliverNotice',
-        params: { session: 'default', notice: notice(4) },
+        params: { notice: notice(4) },
         options: { timeoutMs: 10000 },
       },
     ]);
@@ -251,7 +262,7 @@ test('a notice for a machine in the network goes to its client, which hands it t
       );
     // Only the fields of a notice go on.
     await f.network.notice(machineA, { machine: 'machine-b', notice: { ...notice(7), extra: 'x' } });
-    assert.deepEqual(f.sent.at(-1)!.params, { session: 'default', notice: notice(7) });
+    assert.deepEqual(f.sent.at(-1)!.params, { notice: notice(7) });
   } finally {
     removeDir(f.dir);
   }
@@ -303,10 +314,10 @@ test('a notice for a machine outside the network, or whose client cannot reach i
     await after.network.flush(after.machine('machine-b'));
     assert.deepEqual(sentIds(after), [1, 2]);
     assert.deepEqual(
-      after.sent.map((s) => [s.machine, s.method, s.params.session]),
+      after.sent.map((s) => [s.machine, s.method]),
       [
-        ['machine-b', 'deliverNotice', 'default'],
-        ['machine-b', 'deliverNotice', 'default'],
+        ['machine-b', 'deliverNotice'],
+        ['machine-b', 'deliverNotice'],
       ],
     );
     assert.deepEqual(kept(after), [2, 3]);
@@ -316,7 +327,9 @@ test('a notice for a machine outside the network, or whose client cannot reach i
     assert.deepEqual(kept(after), []);
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).notices, []);
     // A client that cannot reach its Herdr: the notice is kept, and why is logged.
-    after.answers = () => ({ error: { code: 'herdr_unreachable', message: '连不上 Herdr（/h/herdr.sock）：ENOENT' } });
+    after.answers = () => ({
+      error: { code: 'runtime_unreachable', message: '连不上 Herdr（/h/herdr.sock）：ENOENT' },
+    });
     await after.network.notice(after.machine('machine-a'), { machine: 'machine-b', notice: notice(4) });
     assert.deepEqual(sentIds(after), [1, 2, 2, 3, 4]);
     assert.deepEqual(kept(after), [4]);
