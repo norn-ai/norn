@@ -1,16 +1,17 @@
 import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
+import { previewApiPlugin } from './preview.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 
 // Two pages (the console and the /connect redirect). The server's CSP only allows same-origin
 // scripts, styles and images, so nothing is inlined into HTML or turned into data: URIs.
-export default defineConfig({
+export default defineConfig(({ command, mode }) => ({
   root,
   // Keep Vite/Vitest caches in the package's node_modules rather than web/node_modules.
   cacheDir: fileURLToPath(new URL('../node_modules/.vite', import.meta.url)),
-  plugins: [react()],
+  plugins: [react(), ...(command === 'serve' && mode === 'preview' ? [previewApiPlugin()] : [])],
   build: {
     outDir: 'dist',
     emptyOutDir: true,
@@ -33,4 +34,4 @@ export default defineConfig({
     include: ['src/**/*.test.{ts,tsx}'],
     setupFiles: ['src/test/setup.ts'],
   },
-});
+}));

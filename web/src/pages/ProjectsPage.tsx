@@ -1,7 +1,6 @@
 import type { ConsoleProject } from '../../../console-state.ts';
 import { request } from '../api.ts';
 import { ActionButton } from '../components/ActionButton.tsx';
-import { Badge } from '../components/Badge.tsx';
 import { EmptyState } from '../components/EmptyState.tsx';
 import { Icon } from '../components/Icon.tsx';
 import { repoName, workModes } from '../model.ts';
@@ -19,11 +18,14 @@ function ProjectCard({ project: p, refresh, toast, openProject }: Omit<Props, 's
   return (
     <article className="card">
       <div className="card-head">
-        <span className="card-icon">
+        <span className="card-icon card-icon--generic">
           <Icon name="folder" />
         </span>
         <div className="card-title">
-          <strong>{p.name}</strong>
+          <div className="card-title-row">
+            <strong className="mono">{p.name}</strong>
+            <span className="meta-tag">{workModes.find((m) => m.id === p.workMode)?.name}</span>
+          </div>
           {p.repos.length > 0 && (
             <p>
               {p.repos.map((url) => (
@@ -32,7 +34,6 @@ function ProjectCard({ project: p, refresh, toast, openProject }: Omit<Props, 's
             </p>
           )}
         </div>
-        <Badge tone="neutral">{workModes.find((m) => m.id === p.workMode)?.name}</Badge>
         <div className="card-actions">
           <button type="button" className="secondary" onClick={() => openProject(p)}>
             编辑

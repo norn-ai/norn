@@ -25,20 +25,24 @@ function AppCard({
     if (message) toast(message);
     await refresh();
   }
+  const hasProblem = Boolean(app.error || app.connection === 'error' || app.connection === 'failed');
+  const cardTone = hasProblem ? 'problem' : !app.enabled ? 'muted' : 'default';
   return (
-    <article className="card">
+    <article className={`card${cardTone === 'default' ? '' : ` card--${cardTone}`}`}>
       <div className="card-head">
         <span className="card-icon">
           <AppAvatar app={app} />
         </span>
         <div className="card-title">
-          <strong>{app.name}</strong>
+          <div className="card-title-row">
+            <strong>{app.name}</strong>
+            <StatusBadge status={app.connection} />
+          </div>
           <p>
             <span>{app.appId}</span>
             <span>{domainName(app.domain)}</span>
           </p>
         </div>
-        <StatusBadge status={app.connection} />
         <div className="card-actions">
           <ActionButton run={() => act('/apps/test', { id: app.id }, '应用凭证验证通过')} onError={toast}>
             验证凭证

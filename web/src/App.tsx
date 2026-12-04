@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ConsoleMachine, ConsoleProject } from '../../console-state.ts';
 import type { AgentConfig, Binding } from '../../state.ts';
 import { onUnauthorized, request } from './api.ts';
-import { Metrics } from './components/Metrics.tsx';
 import { PageHeading } from './components/PageHeading.tsx';
 import { Sidebar } from './components/Sidebar.tsx';
 import { Toast } from './components/Toast.tsx';
@@ -124,7 +123,6 @@ export function App() {
           <div className="page-scroll">
             <div className="content">
               <PageHeading info={info} onAction={pageActions[page]} />
-              <Metrics state={state} />
               {page === 'platforms' && <PlatformsPage {...pageProps} openApp={(app) => openDialog('app', { app })} />}
               {page === 'machines' && (
                 <MachinesPage

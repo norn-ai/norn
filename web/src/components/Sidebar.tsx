@@ -4,6 +4,7 @@ import type { Page } from '../pages/pageInfo.ts';
 import type { BridgeState } from '../useBridge.ts';
 import { Icon } from './Icon.tsx';
 import { Brand } from './Logo.tsx';
+import { Metrics } from './Metrics.tsx';
 
 function NavButton({
   page,
@@ -55,7 +56,6 @@ export function Sidebar({ state, page, online, open, onNavigate, onLogout }: Sid
     <aside className={open ? 'sidebar open' : 'sidebar'}>
       <Brand />
       <div className="host">
-        <i className="dot" />
         <strong>{state.host}</strong>
         <span>Bridge 主机</span>
       </div>
@@ -69,6 +69,7 @@ export function Sidebar({ state, page, online, open, onNavigate, onLogout }: Sid
           </nav>
         </Fragment>
       ))}
+      <Metrics state={state} />
       <div className="sidebar-footer">
         <span className="status">
           <i className={online === false ? 'dot bad' : 'dot'} />
