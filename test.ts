@@ -4215,6 +4215,18 @@ test('the configuration of an agent decides how it is launched: its model, its p
     }
   }
 });
+test('a topic passes its project prompt into prepareLaunch when present, and omits it when the project has none', async () => {
+  const f = topicFixture();
+  try {
+    f.store.data.projects[0].prompt = '只读，不改代码';
+    await f.send({ messageId: 'om_1', content: '查一下状态' });
+    assert.deepEqual(f.launched, [
+      ['m', { kind: 'claude', permissionMode: 'default', dir: '~/work', prompt: '只读，不改代码' }],
+    ]);
+  } finally {
+    f.close();
+  }
+});
 test('a launch that cannot be prepared fails the start before the agent is started, but after the workspace exists; a changed permission mode applies to the topics opened afterwards', async () => {
   const f = topicFixture();
   try {
@@ -14110,7 +14122,7 @@ test('with a real Bridge and the real client of a machine, its store of skills f
     server = await bridgeServer(state, port, { BRIDGE_URL: '' });
   let client: ClientProcess | undefined;
   try {
-    assert.equal(protocol, 15);
+    assert.equal(protocol, 16);
     const key = fs.readFileSync(path.join(state, 'access-key'), 'utf8').trim(),
       api = async (p: string, body?: object): Promise<Json> =>
         (

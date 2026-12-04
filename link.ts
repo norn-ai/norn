@@ -43,7 +43,8 @@ import type {
 // relay of the agent network goes through the module, which reaches its own session, so runRequest and deliverNotice no longer take one
 // and reject with the codes of the runtime (runtime_unreachable for herdr_unreachable). The machine of a hello has no session either:
 // where the agents of a machine run is the runtime's own business.
-export const protocol = 15;
+// 16: prepareLaunch takes the project's standing prompt (prompt), which a client of 15 would ignore and start the agent without it.
+export const protocol = 16;
 // The kinds of agent whose sessions prepareLaunch can resume (see ClientApi), and so the only ones whose sessions a topic records (see
 // Topics.keepSession). Antigravity is not one: agy --conversation <id> takes an id, but one it lacks starts a new conversation with only a
 // warning on the screen, and where a conversation ran is in the binary records of its database alone, so no client can tell that it ran in
@@ -150,11 +151,13 @@ export type ClientApi = OwnerApi & {
   // branch) and keeps it otherwise; branchKept tells whether it kept the branch in any repo. Called again for a workspace that is gone, it
   // succeeds.
   // prepareLaunch: the setup that an agent of kind needs on this machine before it starts in dir: its trust of the directory (for Claude, the
-  // trust of the main checkout of the repository that holds dir is registered, and a worktree follows its main checkout), and for Claude with
-  // allowedCommands, the hook that lets only those commands through. It resolves to the extra arguments of the agent command (those after
-  // the -- of `herdr agent start`) for model, permissionMode and the trust of Codex and Antigravity. Calling it again is fine. resume is the id
-  // of an agent session to resume: the arguments resume it, and resumed is true, when kind is one of resumableKinds and this machine has
-  // that session as one that ran in dir; otherwise they are those without resume, and resumed is false.
+  // trust of the main checkout of the repository that holds dir is registered, and a worktree follows its main checkout), for Claude with
+  // allowedCommands the hook that lets only those commands through, and when prompt is given, the project's standing instructions delivered
+  // in the kind's own channel (a Bridge-owned file for Claude, developer_instructions for Codex, an always-on rule file excluded from git
+  // for Antigravity; a stale Antigravity rule file is removed when prompt is absent). It resolves to the extra arguments of the agent command
+  // (those after the -- of `herdr agent start`) for model, permissionMode, prompt and the trust of Codex and Antigravity. Calling it again is
+  // fine. resume is the id of an agent session to resume: the arguments resume it, and resumed is true, when kind is one of resumableKinds
+  // and this machine has that session as one that ran in dir; otherwise they are those without resume, and resumed is false.
   // describeRepos: the README of each repository, cloned when missing, up to 4000 characters, for the control plane to describe the project
   // from; a repository that cannot be cloned or has no README is left out, and it fails only when none is left.
   prepareWorkspace: {
@@ -173,6 +176,7 @@ export type ClientApi = OwnerApi & {
       allowedCommands?: string[];
       dir: string;
       resume?: string;
+      prompt?: string;
     }>;
     result: { args: string[]; resumed: boolean };
   };

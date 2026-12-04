@@ -141,6 +141,7 @@ export async function startAgentSession(
         ...(config.allowedCommands && { allowedCommands: config.allowedCommands }),
         dir,
         ...(sessionToResume && { resume: sessionToResume }),
+        ...(project?.prompt && { prompt: project.prompt }),
       },
       { timeoutMs: launchTimeoutMs },
     );

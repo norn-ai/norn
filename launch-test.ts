@@ -31,6 +31,7 @@ type Launch = {
   allowedCommands?: string[];
   dir: string;
   resume?: string;
+  prompt?: string;
 };
 const prepare = (p: Launch, c = client) => c.prepareLaunch({ ...p, timeoutMs: 20000 });
 const launch = async (p: Launch, c = client) => (await prepare(p, c)).args;
@@ -498,5 +499,109 @@ test('a session to resume is looked up only as a UUID, which no option and no pa
       async () => prepare({ kind: 'claude', dir: d, resume }),
       (e: { code?: string }) => e.code === 'invalid_params',
       JSON.stringify(resume),
+    );
+});
+test('Claude writes a project prompt to a Bridge-owned file outside the working directory and passes it with snapshot off on new starts and resumes; empty prompt adds nothing', async () => {
+  const d = dir('prompt-claude');
+  const complex = '第一行：只读，不改代码。\n第二行：保留 "引号"、\'单引号\'、\\反斜杠 和 $HOME。';
+  const args = await launch({ kind: 'claude', dir: d, prompt: `  ${complex}  ` });
+  assert.ok(args.every((a) => !a.includes('\n') && !a.includes('\r')));
+  const fileIndex = args.indexOf('--append-system-prompt-file');
+  assert.ok(fileIndex >= 0);
+  const file = args[fileIndex + 1];
+  assert.ok(file.startsWith(path.join(home, '.local/share/herdr-bridge/prompts/')));
+  assert.ok(!file.startsWith(d));
+  assert.equal(fs.readFileSync(file, 'utf8'), complex + '\n');
+  assert.equal(args[args.indexOf('--system-prompt-snapshot') + 1], 'off');
+
+  // Resuming with an edited prompt writes a file with the new content and keeps snapshot off.
+  const id = sessionId(21);
+  claudeSession(d, id);
+  const edited = '另外，每次回复最后加上 ZEBRA-8';
+  const resumed = await prepare({ kind: 'claude', dir: d, resume: id, prompt: edited });
+  assert.equal(resumed.resumed, true);
+  const nextFile = resumed.args[resumed.args.indexOf('--append-system-prompt-file') + 1];
+  assert.notEqual(nextFile, file);
+  assert.equal(fs.readFileSync(nextFile, 'utf8'), edited + '\n');
+  assert.equal(resumed.args[resumed.args.indexOf('--system-prompt-snapshot') + 1], 'off');
+  assert.equal(resumed.args[resumed.args.indexOf('--resume') + 1], id);
+
+  // Without a prompt (or with whitespace only), nothing changes from before.
+  for (const prompt of [undefined, '', '   \n\t  ']) {
+    const plain = await prepare({ kind: 'claude', dir: d, resume: id, prompt });
+    assert.deepEqual(plain, { args: ['--permission-mode', 'default', '--resume', id], resumed: true });
+  }
+});
+test('Codex passes a project prompt as a single-line TOML string via developer_instructions on new starts and resumes, and omits it when empty', async () => {
+  const d = dir('prompt-codex');
+  const complex = 'Rule 1: "double" and \'single\' quotes.\nRule 2: $HOME and \\path\\to\\file.';
+  const args = await launch({ kind: 'codex', dir: d, prompt: ` ${complex} ` });
+  assert.ok(args.every((a) => !a.includes('\n') && !a.includes('\r')));
+  const setting = args.find((a) => a.startsWith('developer_instructions='));
+  assert.ok(setting);
+  assert.equal(args[args.indexOf(setting) - 1], '-c');
+  assert.equal(JSON.parse(setting.slice('developer_instructions='.length)), complex);
+
+  // On resume, the same option travels after `resume`.
+  const id = sessionId(22);
+  codexSession(d, id);
+  const resumed = await prepare({ kind: 'codex', dir: d, resume: id, prompt: complex });
+  assert.equal(resumed.resumed, true);
+  assert.equal(resumed.args[0], 'resume');
+  assert.equal(resumed.args.at(-1), id);
+  assert.ok(resumed.args.includes(setting));
+
+  // Empty or whitespace prompt adds no developer_instructions.
+  for (const prompt of [undefined, '', '  \n  ']) {
+    const plain = await launch({ kind: 'codex', dir: d, prompt });
+    assert.equal(
+      plain.some((a) => a.startsWith('developer_instructions=')),
+      false,
+    );
+  }
+});
+test('Antigravity writes a project prompt as an always_on rule file excluded from git, updates it on edit, and removes it when the prompt is cleared', async () => {
+  const { main, tree } = repo('prompt-agy');
+  const complex = '第一行：只读，"引号" 和 $HOME。\n第二行：另外，每次回复最后加上 ZEBRA-7。';
+  const ruleFile = path.join(tree, '.agents', 'rules', 'herdr-bridge-project.md');
+  const args = await launch({ kind: 'agy', dir: tree, prompt: `  ${complex}  ` });
+  assert.deepEqual(args, [
+    '--settings',
+    JSON.stringify({ trustedWorkspaces: [tree], toolPermission: 'always-proceed' }),
+  ]);
+  const content = fs.readFileSync(ruleFile, 'utf8');
+  assert.match(content, /^---\ndescription: .+\ntrigger: always_on\n---\n/);
+  assert.ok(content.endsWith(complex + '\n'));
+  // Excluded from git so the worktree stays clean; repeat launches do not duplicate the exclude line.
+  assert.equal(git(tree, 'status', '--porcelain'), '');
+  const excludeFile = path.join(main, '.git', 'info', 'exclude');
+  const lines = () =>
+    fs
+      .readFileSync(excludeFile, 'utf8')
+      .split('\n')
+      .filter((l) => l === '/.agents/rules/herdr-bridge-project.md');
+  assert.equal(lines().length, 1);
+
+  // Editing updates the file and keeps a single exclude line.
+  await launch({ kind: 'agy', dir: tree, prompt: '新的规则' });
+  assert.ok(fs.readFileSync(ruleFile, 'utf8').endsWith('新的规则\n'));
+  assert.equal(lines().length, 1);
+
+  // Clearing the prompt removes the stale rule file.
+  await launch({ kind: 'agy', dir: tree });
+  assert.equal(fs.existsSync(ruleFile), false);
+
+  // A directory that never had a prompt does not get .agents/rules created.
+  const clean = dir('prompt-agy-clean');
+  await launch({ kind: 'agy', dir: clean });
+  assert.equal(fs.existsSync(path.join(clean, '.agents')), false);
+});
+test('prepareLaunch refuses a non-string prompt', async () => {
+  const d = dir('prompt-invalid');
+  for (const prompt of [5, null, {}] as unknown as string[])
+    await assert.rejects(
+      async () => prepare({ kind: 'claude', dir: d, prompt }),
+      (e: { code?: string }) => e.code === 'invalid_params',
+      JSON.stringify(prompt),
     );
 });

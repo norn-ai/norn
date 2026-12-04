@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -83,3 +84,30 @@ export function run(
 export const gitRunner = (env: NodeJS.ProcessEnv) => (cwd: string, args: string[], timeoutMs?: number) =>
   run('git', ['-C', cwd, ...args], { env: { ...env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' }, timeoutMs });
 export type Git = ReturnType<typeof gitRunner>;
+
+// Appends each entry name inside dir (as its path from the repository top level) to the repository's info/exclude, so Bridge-managed files
+// such as placed skills and Antigravity rule files never show up as untracked in git status. Linked worktrees share the main repository's
+// info/exclude, so lines are never removed. Outside a Git repository, or when git is unavailable, this does nothing.
+export async function excludeFromGit(git: Git, dir: string, names: string[], timeoutMs?: number) {
+  if (!names.length) return;
+  const real = await fs.promises.realpath(dir);
+  const ask = (args: string[]) =>
+    git(real, args, timeoutMs).then(
+      (r) => (r.code === 0 ? r.stdout.trim() : null),
+      () => null,
+    );
+  const root = await ask(['rev-parse', '--show-toplevel']);
+  const at = root && (await ask(['rev-parse', '--git-path', 'info/exclude']));
+  if (!at || !(real + '/').startsWith(root + '/')) return;
+  const exclude = path.resolve(real, at);
+  for (const entry of names) {
+    const line = real.slice(root.length) + '/' + entry;
+    const text = await fs.promises.readFile(exclude, 'utf8').catch((e) => {
+      if (e.code === 'ENOENT' || e.code === 'ENOTDIR' || e.code === 'EISDIR') return '';
+      throw e;
+    });
+    if (text.split('\n').includes(line)) continue;
+    await fs.promises.mkdir(path.dirname(exclude), { recursive: true });
+    await fs.promises.appendFile(exclude, (text && !text.endsWith('\n') ? '\n' : '') + line + '\n');
+  }
+}
