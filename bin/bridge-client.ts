@@ -1,0 +1,4 @@
+#!/usr/bin/env node
+// The Bridge client of this machine (see client.ts).
+import { main } from '../client.ts';
+main();

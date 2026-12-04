@@ -1,0 +1,286 @@
+// The one WebSocket between the control plane and the client of a machine (see clients.ts and client.ts) carries requests both ways,
+// several at a time, each a JSON text frame. A request is {id, method, params}; its answer has the same id and {result} or
+// {error:{message, code}}. Each side numbers its own requests, so a frame with a method is a request of the other side and one without
+// is the answer to a request of this side. It uses only addEventListener, send and readyState, which Node's WebSocket on the client and
+// the ws package on the control plane both have, and imports only types: the client runs without node_modules.
+
+import type { Kind, PermissionMode, WorkMode } from './state.ts';
+import type { OwnerApi, Timed } from './owner-channel.ts';
+// The version of what the two sides send each other. The control plane refuses a client of another version (see Clients.hello). 2: the
+// client passes the requests of bridge-schedule on (schedules), which a client of 1 has no socket for. 3: the control plane does everything
+// it does on a machine through its client (see machine.ts), whose methods a client of 2 lacks. 4: placeSkills takes the skills of the
+// platform one by one, keeps each in the store on its own and takes away those no longer loaded by default, where a client of 3 takes
+// one bundle with one digest; the client passes the reads of bridge-skill on (skills) and puts a skill read into its store (stockSkill). 5: the
+// client prepares the workspace of a topic, launches agents and inspects directories for projects (see ClientApi), and nameBranch is
+// askCheapModel. 6: the control plane asks the model itself, so askCheapModel is gone, and describeRepos returns the READMEs instead of a description.
+// 7: the control plane keeps the store of skills of every machine in line with the platform (compareSkills, stockSkill, pruneSkills), which a
+// client of 6 cannot answer. 8: the client of the machine that reaches the owner's Feishu reads chats and messages and sends messages as the
+// owner (the methods that 14 renamed), and every client passes the requests of bridge-message on (messages). 9: every client passes the requests of bridge-task on (tasks).
+// 10: a client offers the local HTTP services of its config by name (its hello names them) and performs a request of one for an agent
+// (callService), and every client passes the requests of bridge-call on (services). 11: prepareLaunch takes the session of a finished topic
+// to resume (resume) and answers whether its arguments resume it (resumed), which a client of 10 would ignore and start a new session.
+// 12: the owner's channel sends images and files (the methods that 14 renamed), reads whether a
+// message is inside a thread (inThread) and replies into it (thread, threadRoot), which a client of 11 lacks or ignores; the client passes on
+// requests of bridge-message of up to 72 MiB, which carry the images and files of a draft.
+// 13: every client registers as the relay of its machine's Herdr and carries the requests and notices that Herdr hands it between machines
+// through the control plane (forward, listAgents and notice of ControlApi; runRequest and deliverNotice of ClientApi, see relay.ts and
+// network.ts); the hello names the machine's Herdr session, and the control plane ends the connection of a machine whose name or session
+// changed with closeCodes.changed, so that its client registers again under the new ones. A client of 12 has none of it.
+// 14: the owner channel is a module that a client loads from its config (see owner-channel.ts), so its methods are named for the channel, not
+// for the implementation that was the only one (ownerMessage, ownerChat, ownerReply, ownerSend, ownerImage, ownerFile, ownerDocAccess), and a
+// client that has one names it in its hello (ownerChannel); the control plane routes by that and not by a name in its environment.
+export const protocol = 14;
+// The kinds of agent whose sessions prepareLaunch can resume (see ClientApi), and so the only ones whose sessions a topic records (see
+// Topics.keepSession). Antigravity is not one: agy --conversation <id> takes an id, but one it lacks starts a new conversation with only a
+// warning on the screen, and where a conversation ran is in the binary records of its database alone, so no client can tell that it ran in
+// the directory of the topic (agy 1.5.15, 2026-11-23).
+export const resumableKinds: readonly Kind[] = ['claude', 'codex'];
+// Close codes with which the control plane refuses or ends a client connection; a short reason goes with each, and the client logs both.
+export const closeCodes = { token: 4001, version: 4002, host: 4003, replaced: 4004, hello: 4005, changed: 4006 };
+// What one side may ask of the other: the params of each method and what it resolves to. A side's methods (see link) are async functions
+// of the params.
+export type Api = { [method: string]: { params: object; result: unknown } };
+export type Methods<A extends Api> = {
+  [K in keyof A]: (params: A[K]['params']) => A[K]['result'] | Promise<A[K]['result']>;
+};
+// What a command on a machine resolves to whatever its exit status; code is null when a signal ended it.
+export type Ran = { code: number | null; stdout: string; stderr: string };
+// An argument of the Herdr CLI: a string passed as it is, or {path} for a path of the machine.
+export type HerdrArg = string | { path: string };
+// A skill as it goes to a machine: its name, the digest of its files and the files, {relative path: base64}.
+export type SkillFiles = { name: string; digest: string; files: Record<string, string> };
+// A skill as the control plane lists it to a machine to compare: its name and the digest of its files.
+export type SkillDigest = { name: string; digest: string };
+// A project as the client needs it to prepare or remove the workspace of a topic: its id, the URLs of its repositories (none for a project
+// without any), how its topics share their directory, and the directory that the project adopted on this machine, if it did.
+export type WorkspaceProject = { id: string; repos: string[]; workMode: WorkMode; adoptedDir?: string };
+// A request of an agent to a service of a machine (see services.ts): service, the name of the service; method; path, relative to the root of the
+// service, with no query or fragment; query, its pairs; body, the JSON text of a POST, PUT or PATCH (the client sends {} when there is none); and
+// headers, the request headers that the service lets an agent pass, by lower-case name. It carries no credential: the client of the machine that
+// offers the service builds the request itself.
+export type ServiceRequest = {
+  service: string;
+  method: string;
+  path: string;
+  query?: [string, string][];
+  body?: string;
+  headers?: Record<string, string>;
+};
+// What the service answered: status, contentType, and the body, as text when it is text (encoding text) and else base64 of its bytes.
+export type ServiceAnswer = { status: number; contentType: string; encoding: 'text' | 'base64'; body: string };
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+// A notice of a call that an agent of one machine made to an agent of another (see Network.notice and Relay), with the fields that Herdr
+// names in its notice message and takes in agent.deliver_call_notice: pane_id and agent are the calling agent's pane and agent kind on its
+// machine, call_id is the call's id on the Herdr of the target, and text is the one line that the calling agent gets.
+export type CallNotice = { pane_id: string; agent: string; call_id: number; text: string };
+// v with only the fields of a CallNotice, or null when it is not one.
+export function callNoticeOf(v: unknown): CallNotice | null {
+  if (!isObject(v)) return null;
+  const { pane_id, agent, call_id, text } = v;
+  if (typeof pane_id !== 'string' || !pane_id) return null;
+  if (typeof agent !== 'string' || typeof text !== 'string') return null;
+  if (typeof call_id !== 'number' || !Number.isSafeInteger(call_id)) return null;
+  return { pane_id, agent, call_id, text };
+}
+const minute = 60000;
+const day = 24 * 60 * minute;
+// How long a request that the Herdr of one machine handed its relay may take on the Herdr of another (see Network.forward and Relay):
+// - the timeout that the request names, plus a minute, when it names one (timeout_ms of agent.start_in_new_workspace, wait.timeout_ms of
+//   agent.prompt), so that Herdr's own timeout answers first;
+// - a day when it waits without one: agent.prompt with wait and no timeout_ms waits as long as the agent works, as it does on its own
+//   machine;
+// - five minutes for any other request, which a working Herdr answers at once.
+// It is never more than a day. A forward ends sooner, refused as offline, once a connection that carries it drops: the link of either
+// client to the control plane, or the connection of the target's client to its Herdr.
+export function forwardLimitMs(request: unknown) {
+  const params = isObject(request) && isObject(request.params) ? request.params : {};
+  const wait = isObject(params.wait) ? params.wait : null;
+  const named = params.timeout_ms ?? wait?.timeout_ms;
+  if (typeof named === 'number' && named >= 0) return Math.min(named + minute, day);
+  if (wait) return day;
+  return 5 * minute;
+}
+// What the control plane asks of the client of a machine (see machine.ts). A request carries timeoutMs, the most that a command it runs
+// may take (see Clients.call), except the heartbeat's ping.
+export type ClientApi = OwnerApi & {
+  ping: { params: {}; result: {} };
+  herdr: { params: Timed<{ session: string; args: readonly HerdrArg[] }>; result: Ran };
+  storeFile: { params: Timed<{ root: string; dir: string; name: string; body: string }>; result: string };
+  removeDirectory: { params: Timed<{ path: string }>; result: {} };
+  inspectDirectory: { params: Timed<{ path: string }>; result: { origin: string | null } };
+  // inspectDirectory: the origin URL of the repository whose root path is, null when path is no root or the repository has no origin.
+  // The following four are the machine side of projects, where the paths on the machine are the client's business and the control plane never
+  // builds one. They take long (a clone, a fetch, a model), so callers give them a timeoutMs of minutes.
+  // prepareWorkspace: the directory in which the agent of topic topicId starts, once it exists. A project with an adoptedDir works in that
+  // directory as it is, whatever its repos and work mode. Otherwise, shared: the project's fixed directory, with each repo checked out in it,
+  // cloned when missing; isolated: a directory of this topic, with a worktree of each repo in it on branch (the branch is given for a project with
+  // repos), made from origin: it fetches, checks out the existing branch or else creates it from the default branch of origin. A project without
+  // repos gets an empty directory, fixed when shared and of this topic when isolated. It can be called again for a topic that has its
+  // workspace, as the way to restore one whose worktrees were removed: what exists stays, what is missing is recreated from the branch.
+  // dir is the worktree or checkout itself for a project of one repo (not adopted), else the directory that holds them; a shared project
+  // fetches the checkouts it has and never changes them, and an adoptedDir is dir itself, in which only the missing repos are cloned.
+  // removeWorkspace: removes what prepareWorkspace made for the topic (its directory and the worktrees in it), never the fixed directory of a
+  // shared project or an adoptedDir. It deletes branch in each repo when the branch has no commit of its own (nothing beyond the default
+  // branch) and keeps it otherwise; branchKept tells whether it kept the branch in any repo. Called again for a workspace that is gone, it
+  // succeeds.
+  // prepareLaunch: the setup that an agent of kind needs on this machine before it starts in dir: its trust of the directory (for Claude, the
+  // trust of the main checkout of the repository that holds dir is registered, and a worktree follows its main checkout), and for Claude with
+  // allowedCommands, the hook that lets only those commands through. It resolves to the extra arguments of the agent command (those after
+  // the -- of `herdr agent start`) for model, permissionMode and the trust of Codex and Antigravity. Calling it again is fine. resume is the id
+  // of an agent session to resume: the arguments resume it, and resumed is true, when kind is one of resumableKinds and this machine has
+  // that session as one that ran in dir; otherwise they are those without resume, and resumed is false.
+  // describeRepos: the README of each repository, cloned when missing, up to 4000 characters, for the control plane to describe the project
+  // from; a repository that cannot be cloned or has no README is left out, and it fails only when none is left.
+  prepareWorkspace: {
+    params: Timed<{ project: WorkspaceProject; topicId: string; branch?: string }>;
+    result: { dir: string };
+  };
+  removeWorkspace: {
+    params: Timed<{ project: WorkspaceProject; topicId: string; branch?: string }>;
+    result: { branchKept: boolean };
+  };
+  prepareLaunch: {
+    params: Timed<{
+      kind: Kind;
+      model?: string;
+      permissionMode?: PermissionMode;
+      allowedCommands?: string[];
+      dir: string;
+      resume?: string;
+    }>;
+    result: { args: string[]; resumed: boolean };
+  };
+  describeRepos: { params: Timed<{ repos: string[] }>; result: { readmes: { name: string; text: string }[] } };
+  placeSkills: {
+    params: Timed<{ store: string; skills: SkillFiles[]; dir: string; as: 'link' | 'copy'; cwd: string }>;
+    result: string[];
+  };
+  stockSkill: { params: Timed<{ store: string; skill: SkillFiles }>; result: string };
+  // compareSkills: the names of those of skills that the store lacks or holds with another digest, from which the control plane sends those
+  // with stockSkill, one at a time. pruneSkills: takes away the skills of the store that Bridge put there (those with its marker) and that
+  // are not in names; it resolves to the names it took away. Together they keep the store in line with the platform (see Skills.sync).
+  compareSkills: { params: Timed<{ store: string; skills: SkillDigest[] }>; result: { stale: string[] } };
+  pruneSkills: { params: Timed<{ store: string; names: string[] }>; result: { removed: string[] } };
+  // The owner channel, on the machine whose client loaded one (see owner-channel.ts, where the methods and what they do are). On a machine whose
+  // client has none, they reject with code channel_unconfigured, which is not a machine that is offline.
+  // callService makes one request of the service request.service of the client's config with that service's token, and resolves to its answer,
+  // also when the status is an error. It rejects with code service_unknown for a name that the config lacks; method_not_allowed and
+  // header_not_allowed for a method or header that the service's config does not allow; invalid_params for a request that is not as
+  // ServiceRequest, or whose path leaves the root of the service; service_unreachable when the service did not answer within timeoutMs;
+  // response_too_large for an answer over 20 MB. Their messages are for the agent and carry no token.
+  callService: { params: Timed<ServiceRequest>; result: ServiceAnswer };
+  // The agent network (see relay.ts and network.ts), in which the client reaches the Herdr of session session on this machine on a
+  // connection of its own for each request. runRequest sends request, a JSON API request that the Herdr of another machine handed its relay,
+  // and resolves to the one response that this Herdr writes back, success or error, as it wrote it. deliverNotice hands notice to this Herdr
+  // with agent.deliver_call_notice and resolves to its response, which ends the notice whether it is a success or an error. Both reject with
+  // code herdr_unreachable when this Herdr does not listen or closes the connection without an answer, herdr_invalid_response for an answer
+  // that is not a JSON object, and timed_out after timeoutMs; the notice is then still to be delivered.
+  runRequest: { params: Timed<{ session: string; request: object }>; result: { response: object } };
+  deliverNotice: { params: Timed<{ session: string; notice: CallNotice }>; result: { response: object } };
+};
+// What the client of a machine asks of the control plane (see Clients): the hello with which its connection gets in, and the requests of
+// bridge-schedule, bridge-skill, bridge-message, bridge-task and bridge-call, which the client passes on without looking into them (see serve in client.ts).
+// The hello names the services of the client's config (services; the names only) and the owner channel that it loaded (ownerChannel, the
+// channel's name, left out when it has none), and its answer the machine with its Herdr session.
+// forward, listAgents and notice are what the Herdr of the client's machine hands its relay (see Network): forward runs request on the
+// Herdr of machine and resolves to its response; listAgents resolves to the agents of every machine in the network, each with its machine;
+// notice delivers notice to the calling agent on machine, or keeps it to deliver later. They reject with code unknown_machine for a machine
+// that Bridge does not know, and offline when the machine is not in the network now or its Herdr did not answer, why in the message.
+export type ControlApi = {
+  hello: {
+    params: { protocol: number; host: string; services: string[]; ownerChannel?: string };
+    result: { machine: { id: string; name: string; session: string }; heartbeatMs: number };
+  };
+  forward: { params: { machine: string; request: object }; result: { response: object } };
+  listAgents: { params: {}; result: { agents: object[] } };
+  notice: { params: { machine: string; notice: CallNotice }; result: {} };
+  schedules: { params: { op: string; body: unknown }; result: unknown };
+  skills: { params: { op: string; body: unknown }; result: unknown };
+  messages: { params: { op: string; body: unknown }; result: unknown };
+  tasks: { params: { op: string; body: unknown }; result: unknown };
+  services: { params: { op: string; body: unknown }; result: unknown };
+};
+// The other side of a link (see link).
+export type Peer<Theirs extends Api> = {
+  call<K extends keyof Theirs & string>(
+    method: K,
+    params: Theirs[K]['params'],
+    options?: { timeoutMs?: number },
+  ): Promise<Theirs[K]['result']>;
+};
+// What link needs of a WebSocket.
+type Socket = {
+  addEventListener(type: 'message', listener: (e: { data: unknown }) => void): void;
+  addEventListener(type: 'close', listener: () => void): void;
+  send(data: string): void;
+  readyState: number;
+};
+const open = 1;
+const disconnected = () => Object.assign(Error('连接已断开'), { code: 'disconnected' });
+// Links socket, whose requests go to methods: an object of async functions of the params that resolve to the result. A request for any
+// other method is refused with the code unknown_method. call sends a request and resolves to its result; it rejects with the other side's
+// error and its code, after timeoutMs (the error has timedOut), and with the code disconnected when the connection closes before the answer
+// or was not open.
+// Mine are the methods of this side, Theirs those of the other.
+export function link<Mine extends Api, Theirs extends Api>(
+  socket: Socket,
+  methods: Partial<Methods<Mine>>,
+): Peer<Theirs> {
+  // A result is the other side's JSON, received as it is.
+  const pending = new Map<
+    number,
+    { resolve: (result: any) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }
+  >();
+  let next = 0;
+  const send = (frame: object) => {
+    try {
+      socket.send(JSON.stringify(frame));
+    } catch {}
+  };
+  socket.addEventListener('message', async (e) => {
+    let f;
+    try {
+      f = JSON.parse(String(e.data));
+    } catch {
+      return;
+    }
+    if (typeof f?.method !== 'string') {
+      const p = pending.get(f?.id);
+      if (p) {
+        pending.delete(f.id);
+        clearTimeout(p.timer);
+        if (f.error) p.reject(Object.assign(Error(f.error.message), { code: f.error.code }));
+        else p.resolve(f.result);
+      }
+      return;
+    }
+    try {
+      if (!Object.hasOwn(methods, f.method))
+        throw Object.assign(Error('不支持的操作：' + f.method), { code: 'unknown_method' });
+      send({ id: f.id, result: await methods[f.method]!(f.params ?? {}) });
+    } catch (err) {
+      send({ id: f.id, error: { message: String(err?.message ?? err), ...(err?.code && { code: err.code }) } });
+    }
+  });
+  socket.addEventListener('close', () => {
+    for (const p of pending.values()) {
+      clearTimeout(p.timer);
+      p.reject(disconnected());
+    }
+    pending.clear();
+  });
+  return {
+    call(method, params, { timeoutMs = 12000 } = {}) {
+      if (socket.readyState !== open) return Promise.reject(disconnected());
+      return new Promise((resolve, reject) => {
+        const id = ++next,
+          timer = setTimeout(() => {
+            pending.delete(id);
+            reject(Object.assign(Error('请求超时：' + method), { timedOut: true }));
+          }, timeoutMs);
+        pending.set(id, { resolve, reject, timer });
+        send({ id, method, params });
+      });
+    },
+  };
+}

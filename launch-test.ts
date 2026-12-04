@@ -1,0 +1,502 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { methods } from './machine.ts';
+import { denial } from './command-guard.ts';
+import type { Kind, PermissionMode } from './state.ts';
+// The launch preparation of the client (see launch.ts) and the hook that restricts the commands of Claude (see command-guard.ts). The client
+// reads the home directory from the environment of the process, so the tests set HOME once, before any of them runs. The environment of
+// the client has none of the developer's CLAUDE_CONFIG_DIR and CODEX_HOME, which would lead it past that home to their Claude and Codex.
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-launch-'))),
+  home = path.join(root, 'home');
+fs.mkdirSync(home);
+process.env.HOME = home;
+const { CLAUDE_CONFIG_DIR: _claude, CODEX_HOME: _codex, ...inherited } = process.env;
+const env = {
+  ...inherited,
+  LC_ALL: 'C',
+  GIT_CONFIG_GLOBAL: path.join(root, 'gitconfig'),
+  GIT_CONFIG_SYSTEM: '/dev/null',
+};
+fs.writeFileSync(env.GIT_CONFIG_GLOBAL, '[user]\n name = t\n email = t@example.com\n[init]\n defaultBranch = main\n');
+const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
+const client = methods({ herdr: 'unused', env });
+type Launch = {
+  kind: Kind;
+  model?: string;
+  permissionMode?: PermissionMode;
+  allowedCommands?: string[];
+  dir: string;
+  resume?: string;
+};
+const prepare = (p: Launch, c = client) => c.prepareLaunch({ ...p, timeoutMs: 20000 });
+const launch = async (p: Launch, c = client) => (await prepare(p, c)).args;
+const claudeJson = path.join(home, '.claude.json'),
+  readJson = (f = claudeJson) => JSON.parse(fs.readFileSync(f, 'utf8'));
+const dir = (name: string) => {
+  const d = path.join(root, name);
+  fs.mkdirSync(d, { recursive: true });
+  return d;
+};
+// A repository with one commit and a linked worktree of it, both in a directory of this test.
+function repo(name: string) {
+  const main = dir(name + '/main');
+  git(main, 'init', '-q');
+  git(main, 'commit', '-q', '--allow-empty', '-m', 'x');
+  const tree = path.join(root, name, 'tree');
+  git(main, 'worktree', 'add', '-q', '-b', 'topic', tree);
+  return { main, tree };
+}
+const guard = path.join(home, '.local/share/herdr-bridge/hooks/command-guard.ts');
+
+test('the hook lets through exactly the commands that are an allowed command with arguments that have no shell metacharacter, and says why for the others', () => {
+  for (const c of [
+    'helper --help',
+    'helper messages --since 1d',
+    'helper',
+    'helper  search "a b" --limit 5',
+    'helper a-b_c/d.e=f',
+    'helper\tx',
+  ])
+    assert.equal(denial(c, ['helper']), null, c);
+  for (const c of [
+    'rm -rf /',
+    'helper x; rm y',
+    'helper $(id)',
+    'helper `id`',
+    'helper x | sh',
+    'helper x && y',
+    'helper x & y',
+    'helper >f',
+    'helper <f',
+    'helper (x)',
+    'helper x\\\ny',
+    'echo helper',
+    'helperx',
+    'helper-x --help',
+    ' helper',
+    'helper\nrm -rf /',
+    'helper x\nrm y',
+    'helper\r\nrm',
+    '',
+    '/usr/bin/helper x',
+    'sudo helper x',
+  ])
+    assert.equal(typeof denial(c, ['helper']), 'string', JSON.stringify(c));
+  assert.equal(denial(5, ['helper']) !== null, true);
+  assert.equal(denial(undefined, ['helper']) !== null, true);
+  // Several allowed commands, a command with a dot in its name that is not a pattern, and none allowed.
+  assert.equal(denial('lark.cli x', ['helper', 'lark.cli']), null);
+  assert.equal(typeof denial('larkXcli x', ['lark.cli']), 'string');
+  assert.equal(typeof denial('helper x', []), 'string');
+});
+test('the hook program answers a PreToolUse event of Bash with the decision on stdout, and says nothing for another tool', () => {
+  const run = (input: object | string, ...allowed: string[]) =>
+    spawnSync(process.execPath, [path.join(import.meta.dirname, 'command-guard.ts'), ...allowed], {
+      input: typeof input === 'string' ? input : JSON.stringify(input),
+      encoding: 'utf8',
+    });
+  const decide = (command: string) => {
+    const r = run({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } }, 'helper');
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout).hookSpecificOutput;
+  };
+  for (const c of ['helper --help', 'helper messages --since 1d'])
+    assert.deepEqual(
+      Object.assign({}, decide(c), { permissionDecisionReason: '' }),
+      { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: '' },
+      c,
+    );
+  for (const c of ['rm -rf /', 'helper x; rm y', 'helper $(id)', 'echo helper', 'helperx']) {
+    const d = decide(c);
+    assert.equal(d.permissionDecision, 'deny', c);
+    assert.match(d.permissionDecisionReason, /helper/, c);
+  }
+  const other = run(
+    { hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { file_path: '/etc/passwd' } },
+    'helper',
+  );
+  assert.equal(other.status, 0);
+  assert.equal(other.stdout, '');
+  // An event that is not JSON blocks the tool by the exit status, which Claude reads as a refusal.
+  const bad = run('not json', 'helper');
+  assert.equal(bad.status, 2);
+  assert.notEqual(bad.stderr, '');
+});
+test('Claude gets its permission mode, which defaults, and its model with the setting that makes the model available; nothing else without a restriction', async () => {
+  const d = dir('plain');
+  assert.deepEqual(await launch({ kind: 'claude', dir: d }), ['--permission-mode', 'default']);
+  assert.deepEqual(await launch({ kind: 'claude', permissionMode: 'auto', dir: d }), ['--permission-mode', 'auto']);
+  assert.deepEqual(await launch({ kind: 'claude', permissionMode: 'auto', model: 'Seed-2.0', dir: d }), [
+    '--permission-mode',
+    'auto',
+    '--model',
+    'Seed-2.0',
+    '--settings',
+    '{"availableModels":["Seed-2.0"]}',
+  ]);
+});
+test('bypassPermissions is passed as it is, and a hook that denies a command still holds under it, since the hook runs before the permission mode is looked at', async () => {
+  const d = dir('bypass');
+  assert.deepEqual(await launch({ kind: 'claude', permissionMode: 'bypassPermissions', dir: d }), [
+    '--permission-mode',
+    'bypassPermissions',
+  ]);
+  const args = await launch({
+    kind: 'claude',
+    permissionMode: 'bypassPermissions',
+    allowedCommands: ['helper'],
+    dir: d,
+  });
+  assert.deepEqual(args.slice(0, 2), ['--permission-mode', 'bypassPermissions']);
+  assert.equal(args[args.indexOf('--tools') + 1], 'Bash,Skill,Read');
+  const hook = JSON.parse(args[args.indexOf('--settings') + 1]).hooks.PreToolUse[0].hooks[0].command;
+  const r = spawnSync('sh', ['-c', hook], {
+    input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'rm -rf x' } }),
+    encoding: 'utf8',
+  });
+  assert.equal(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, 'deny');
+});
+test('Claude with commands to run is limited to Bash, Skill and Read, allowed only those commands, without MCP servers, and a hook installed on the machine denies every other command; settings are one JSON', async () => {
+  const d = dir('restricted'),
+    args = await launch({
+      kind: 'claude',
+      permissionMode: 'default',
+      model: 'sonnet',
+      allowedCommands: ['helper'],
+      dir: d,
+    });
+  const at = (flag: string) => args[args.indexOf(flag) + 1];
+  assert.deepEqual(args.slice(0, 4), ['--permission-mode', 'default', '--model', 'sonnet']);
+  assert.equal(at('--tools'), 'Bash,Skill,Read');
+  assert.equal(at('--allowedTools'), 'Bash(helper *)');
+  // --disable-slash-commands would take the Skill tool and every skill away (checked with claude 2.1.311: tools Bash,Read and no skills), and with them the skill the restricted agent is started for.
+  assert.ok(args.includes('--strict-mcp-config'));
+  assert.ok(!args.includes('--disable-slash-commands'));
+  assert.equal(args.filter((a) => a === '--settings').length, 1);
+  const settings = JSON.parse(at('--settings'));
+  assert.deepEqual(settings.availableModels, ['sonnet']);
+  const [entry] = settings.hooks.PreToolUse;
+  assert.equal(entry.matcher, 'Bash');
+  assert.equal(entry.hooks.length, 1);
+  assert.equal(entry.hooks[0].type, 'command');
+  // The program of the hook is installed and is the one in the source; running its command as Claude does decides.
+  assert.equal(
+    fs.readFileSync(guard, 'utf8'),
+    fs.readFileSync(path.join(import.meta.dirname, 'command-guard.ts'), 'utf8'),
+  );
+  const decide = (command: string, hook = entry.hooks[0].command) => {
+    const r = spawnSync('sh', ['-c', hook], {
+      input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } }),
+      encoding: 'utf8',
+    });
+    return { status: r.status, decision: r.stdout && JSON.parse(r.stdout).hookSpecificOutput.permissionDecision };
+  };
+  assert.deepEqual(decide('helper --help'), { status: 0, decision: 'allow' });
+  assert.deepEqual(decide('helper x; rm y'), { status: 0, decision: 'deny' });
+  assert.deepEqual(decide('ls'), { status: 0, decision: 'deny' });
+  // A hook that cannot run blocks the tool: the installed program is gone.
+  fs.rmSync(guard);
+  assert.equal(decide('helper --help').status, 2);
+  // The next launch installs it again, once, and several commands are several patterns and several arguments of the hook.
+  const two = await launch({ kind: 'claude', allowedCommands: ['helper', 'lark-cli'], dir: d });
+  assert.equal(two[two.indexOf('--allowedTools') + 1], 'Bash(helper *),Bash(lark-cli *)');
+  const hook = JSON.parse(two[two.indexOf('--settings') + 1]).hooks.PreToolUse[0].hooks[0].command;
+  assert.deepEqual(decide('lark-cli docs', hook), { status: 0, decision: 'allow' });
+  assert.deepEqual(decide('helper x', hook), { status: 0, decision: 'allow' });
+  assert.deepEqual(decide('rm x', hook), { status: 0, decision: 'deny' });
+  assert.deepEqual(await launch({ kind: 'claude', allowedCommands: [], dir: d }), ['--permission-mode', 'default']);
+});
+test('Codex runs in its pane with the network its sandbox needs, never stops at its update prompt, and trusts the real path of the directory, with the model when there is one; Antigravity trusts the path as it is given', async () => {
+  const real = dir('real'),
+    link = path.join(root, 'link');
+  fs.symlinkSync(real, link);
+  fs.rmSync(claudeJson, { force: true });
+  const base = [
+    '--no-daemon',
+    '-c',
+    'sandbox_workspace_write.network_access=true',
+    '--dangerously-bypass-hook-trust',
+    '-c',
+    'check_for_update_on_startup=false',
+  ];
+  assert.deepEqual(await launch({ kind: 'codex', dir: link }), [
+    ...base,
+    '-c',
+    `projects={${JSON.stringify(real)}={trust_level="trusted"}}`,
+  ]);
+  assert.deepEqual(await launch({ kind: 'codex', model: 'gpt-5.5', dir: real }), [
+    ...base,
+    '-m',
+    'gpt-5.5',
+    '-c',
+    `projects={${JSON.stringify(real)}={trust_level="trusted"}}`,
+  ]);
+  assert.deepEqual(await launch({ kind: 'agy', dir: link }), [
+    '--settings',
+    JSON.stringify({ trustedWorkspaces: [link], toolPermission: 'always-proceed' }),
+  ]);
+  assert.deepEqual(await launch({ kind: 'agy', model: 'gemini-3', dir: real }), [
+    '--model',
+    'gemini-3',
+    '--settings',
+    JSON.stringify({ trustedWorkspaces: [real], toolPermission: 'always-proceed' }),
+  ]);
+  // The path is a TOML string: a quote or a backslash in it stays in it.
+  const odd = dir('odd "dir"\\x');
+  assert.equal(
+    (await launch({ kind: 'codex', dir: odd })).at(-1),
+    `projects={${JSON.stringify(odd)}={trust_level="trusted"}}`,
+  );
+  // Neither touches the trust file of Claude.
+  assert.equal(fs.existsSync(claudeJson), false);
+});
+test("Claude's trust is that of the main checkout of the directory: registered in ~/.claude.json before the start, with every other key kept, and the same for a worktree as for its main checkout", async () => {
+  const { main, tree } = repo('trusted');
+  fs.writeFileSync(
+    claudeJson,
+    JSON.stringify({
+      numStartups: 3,
+      projects: { '/other': { hasTrustDialogAccepted: false, allowedTools: ['x'] }, [main]: { lastCost: 1 } },
+      oauthAccount: { id: 'keep' },
+    }),
+    { mode: 0o600 },
+  );
+  await launch({ kind: 'claude', dir: tree });
+  assert.deepEqual(readJson(), {
+    numStartups: 3,
+    projects: {
+      '/other': { hasTrustDialogAccepted: false, allowedTools: ['x'] },
+      [main]: { lastCost: 1, hasTrustDialogAccepted: true },
+    },
+    oauthAccount: { id: 'keep' },
+  });
+  assert.equal(fs.statSync(claudeJson).mode & 0o777, 0o600);
+  assert.deepEqual(
+    fs.readdirSync(home).filter((f) => f.includes('.claude.json')),
+    ['.claude.json'],
+  );
+  // Trusted already: the file is not written again, which another Claude process may be doing.
+  const before = fs.statSync(claudeJson).ino;
+  await launch({ kind: 'claude', dir: main });
+  await launch({ kind: 'claude', dir: path.join(tree) });
+  assert.equal(fs.statSync(claudeJson).ino, before);
+  // A directory in a repository starts under the trust of the repository; a link to the directory is its real path.
+  fs.mkdirSync(path.join(tree, 'src'));
+  fs.symlinkSync(main, path.join(root, 'trusted/alias'));
+  await launch({ kind: 'claude', dir: path.join(root, 'trusted/alias') });
+  await launch({ kind: 'claude', dir: path.join(tree, 'src') });
+  assert.deepEqual(Object.keys(readJson().projects).sort(), ['/other', main].sort());
+});
+test('a directory outside Git inherits the trust of an ancestor, and is registered itself only when no ancestor is trusted; a file that does not exist is made, one that cannot be read is left alone, and a link to the file stays a link', async () => {
+  const d = dir('nogit/deep/er');
+  fs.rmSync(claudeJson, { force: true });
+  await launch({ kind: 'claude', dir: d });
+  assert.deepEqual(readJson(), { projects: { [d]: { hasTrustDialogAccepted: true } } });
+  // Home is trusted: a directory below it is not registered.
+  const under = path.join(home, 'work/area');
+  fs.mkdirSync(under, { recursive: true });
+  fs.writeFileSync(
+    claudeJson,
+    JSON.stringify({ projects: { [fs.realpathSync(home)]: { hasTrustDialogAccepted: true } } }),
+  );
+  await launch({ kind: 'claude', dir: under });
+  assert.deepEqual(Object.keys(readJson().projects), [fs.realpathSync(home)]);
+  // A trust that is false, or an entry that is none, does not count.
+  fs.writeFileSync(
+    claudeJson,
+    JSON.stringify({
+      projects: { [fs.realpathSync(home)]: { hasTrustDialogAccepted: false }, [path.join(home, 'work')]: 5 },
+    }),
+  );
+  await launch({ kind: 'claude', dir: under });
+  assert.equal(readJson().projects[under].hasTrustDialogAccepted, true);
+  fs.writeFileSync(claudeJson, '{not json');
+  await assert.rejects(launch({ kind: 'claude', dir: under }), /\.claude\.json/);
+  assert.equal(fs.readFileSync(claudeJson, 'utf8'), '{not json');
+  fs.writeFileSync(claudeJson, '[]');
+  await assert.rejects(launch({ kind: 'claude', dir: under }), /\.claude\.json/);
+  // A link to the file is written through.
+  const store = path.join(root, 'dotfiles-claude.json');
+  fs.writeFileSync(store, '{}');
+  fs.rmSync(claudeJson);
+  fs.symlinkSync(store, claudeJson);
+  await launch({ kind: 'claude', dir: d });
+  assert.equal(fs.lstatSync(claudeJson).isSymbolicLink(), true);
+  assert.equal(readJson(store).projects[d].hasTrustDialogAccepted, true);
+  // Where the configuration directory of Claude is set, the file is in it.
+  const config = dir('claude-config'),
+    elsewhere = methods({ herdr: 'unused', env: { ...env, CLAUDE_CONFIG_DIR: config } });
+  await launch({ kind: 'claude', dir: d }, elsewhere);
+  assert.equal(readJson(path.join(config, '.claude.json')).projects[d].hasTrustDialogAccepted, true);
+  await assert.rejects(
+    launch({ kind: 'claude', dir: path.join(root, 'missing') }),
+    (e: { code?: string }) => e.code === 'invalid_params' || /ENOENT|不存在/.test(String(e)),
+  );
+});
+test('the params are checked: the kind, a model or a command that could be taken for an option or a shell word, commands for an agent that cannot be limited, a relative directory', async () => {
+  const d = dir('checked');
+  const bad: [Partial<Launch>, string][] = [
+    [{ kind: 'bash' as Kind }, 'kind'],
+    [{ model: '-x' }, 'model'],
+    [{ model: 'a b' }, 'model'],
+    [{ model: '' }, 'model'],
+    [{ permissionMode: 'yolo' as PermissionMode }, 'permissionMode'],
+    [{ allowedCommands: ['but ler'] }, 'command'],
+    [{ allowedCommands: ['helper;x'] }, 'command'],
+    [{ allowedCommands: ['-x'] }, 'command'],
+    [{ allowedCommands: [''] }, 'command'],
+    [{ allowedCommands: 'helper' as unknown as string[] }, 'commands'],
+    [{ kind: 'codex', allowedCommands: ['helper'] }, 'codex'],
+    [{ kind: 'agy', allowedCommands: ['helper'] }, 'agy'],
+    [{ dir: 'relative/dir' }, 'dir'],
+  ];
+  for (const [p, what] of bad)
+    await assert.rejects(
+      launch({ kind: 'claude', dir: d, ...p } as Launch),
+      (e: { code?: string }) => e.code === 'invalid_params',
+      what + ' ' + JSON.stringify(p),
+    );
+});
+// The transcript of Claude session id that ran in directory real, where Claude keeps it under config (see claudeHas in launch.ts).
+const claudeKey = (real: string) => real.replace(/[^a-zA-Z0-9]/g, '-');
+function claudeSession(real: string, id: string, { config = path.join(home, '.claude'), key = claudeKey(real) } = {}) {
+  const d = path.join(config, 'projects', key);
+  fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(d, id + '.jsonl'), JSON.stringify({ type: 'user', sessionId: id, cwd: real }) + '\n');
+}
+// The rollout of Codex session id that ran in directory cwd, as Codex keeps it under its home (see codexHas in launch.ts): its first line is
+// the session's meta, long like that of Codex (about 29 KB of base instructions), and more lines follow.
+function codexSession(cwd: string, id: string, { codexHome = path.join(home, '.codex'), day = '2026/11/23' } = {}) {
+  const d = path.join(codexHome, 'sessions', day);
+  fs.mkdirSync(d, { recursive: true });
+  const meta = {
+    timestamp: '2026-11-23T09:36:15.349Z',
+    type: 'session_meta',
+    payload: { session_id: id, id, cwd, originator: 'codex-tui', base_instructions: { text: '说明 '.repeat(10000) } },
+  };
+  fs.writeFileSync(
+    path.join(d, `rollout-2026-11-23T17-36-12-${id}.jsonl`),
+    JSON.stringify(meta) + '\n' + JSON.stringify({ type: 'response_item', payload: { cwd: '/elsewhere' } }) + '\n',
+  );
+}
+const sessionId = (n: number) => `0b1c2d3e-0000-4000-8000-${String(n).padStart(12, '0')}`;
+test('Claude resumes the session to resume when its transcript is under the key of the real path of the directory, with the permission mode and the rest of the configuration as they are now; otherwise it starts as without one, and says so', async () => {
+  const real = dir('resume-claude'),
+    link = path.join(root, 'resume-claude-link');
+  fs.symlinkSync(real, link);
+  const id = sessionId(1);
+  claudeSession(real, id);
+  assert.deepEqual(
+    await prepare({ kind: 'claude', permissionMode: 'bypassPermissions', model: 'sonnet', dir: link, resume: id }),
+    {
+      args: [
+        '--permission-mode',
+        'bypassPermissions',
+        '--model',
+        'sonnet',
+        '--settings',
+        '{"availableModels":["sonnet"]}',
+        '--resume',
+        id,
+      ],
+      resumed: true,
+    },
+  );
+  // Nothing to resume, a session that is not there, and one that ran in another directory, which Claude would resume here all the same.
+  assert.deepEqual(await prepare({ kind: 'claude', permissionMode: 'auto', dir: real }), {
+    args: ['--permission-mode', 'auto'],
+    resumed: false,
+  });
+  assert.deepEqual(await prepare({ kind: 'claude', permissionMode: 'auto', dir: real, resume: sessionId(2) }), {
+    args: ['--permission-mode', 'auto'],
+    resumed: false,
+  });
+  const other = dir('resume-claude-other');
+  claudeSession(other, sessionId(3));
+  assert.deepEqual(await prepare({ kind: 'claude', dir: real, resume: sessionId(3) }), {
+    args: ['--permission-mode', 'default'],
+    resumed: false,
+  });
+  // Past 200 characters Claude keeps the first 200 of the key and a hash of the path.
+  const long = dir('l'.repeat(120) + '/' + 'o'.repeat(120)),
+    key = claudeKey(long);
+  assert.ok(key.length > 200);
+  claudeSession(long, sessionId(4), { key: key.slice(0, 200) + '-1x2y3z' });
+  claudeSession(long, sessionId(5), { key: key.slice(0, 200) });
+  assert.equal((await prepare({ kind: 'claude', dir: long, resume: sessionId(4) })).resumed, true);
+  assert.equal((await prepare({ kind: 'claude', dir: long, resume: sessionId(5) })).resumed, false);
+  // Where the configuration directory of Claude is set, its projects are in it.
+  const config = dir('resume-claude-config'),
+    elsewhere = methods({ herdr: 'unused', env: { ...env, CLAUDE_CONFIG_DIR: config } });
+  claudeSession(real, sessionId(6), { config });
+  assert.equal((await prepare({ kind: 'claude', dir: real, resume: sessionId(6) }, elsewhere)).resumed, true);
+  assert.equal((await prepare({ kind: 'claude', dir: real, resume: id }, elsewhere)).resumed, false);
+});
+test('Codex resumes the session to resume with its resume command before its options when its rollout says it ran in the real path of the directory; otherwise it starts as without one; Antigravity never resumes', async () => {
+  const real = dir('resume-codex'),
+    link = path.join(root, 'resume-codex-link');
+  fs.symlinkSync(real, link);
+  const base = [
+    '--no-daemon',
+    '-c',
+    'sandbox_workspace_write.network_access=true',
+    '--dangerously-bypass-hook-trust',
+    '-c',
+    'check_for_update_on_startup=false',
+    '-m',
+    'gpt-5.5',
+    '-c',
+    `projects={${JSON.stringify(real)}={trust_level="trusted"}}`,
+  ];
+  const id = sessionId(11);
+  codexSession(real, id);
+  assert.deepEqual(await prepare({ kind: 'codex', model: 'gpt-5.5', dir: link, resume: id }), {
+    args: ['resume', ...base, id],
+    resumed: true,
+  });
+  assert.deepEqual(await prepare({ kind: 'codex', model: 'gpt-5.5', dir: real }), { args: base, resumed: false });
+  // A session that is not there, one of another directory (the directory of a later line does not count), and one in another day's folder.
+  codexSession(dir('resume-codex-other'), sessionId(12));
+  codexSession(real, sessionId(13), { day: '2026/10/01' });
+  for (const [resume, resumed] of [
+    [sessionId(14), false],
+    [sessionId(12), false],
+    [sessionId(13), true],
+  ] as const)
+    assert.equal((await prepare({ kind: 'codex', model: 'gpt-5.5', dir: real, resume })).resumed, resumed, resume);
+  // Where the home of Codex is set, its sessions are in it.
+  const codexHome = dir('resume-codex-home'),
+    elsewhere = methods({ herdr: 'unused', env: { ...env, CODEX_HOME: codexHome } });
+  codexSession(real, sessionId(15), { codexHome });
+  assert.equal((await prepare({ kind: 'codex', dir: real, resume: sessionId(15) }, elsewhere)).resumed, true);
+  assert.equal((await prepare({ kind: 'codex', dir: real, resume: id }, elsewhere)).resumed, false);
+  const agy = dir('resume-agy');
+  assert.deepEqual(await prepare({ kind: 'agy', dir: agy, resume: sessionId(16) }), {
+    args: ['--settings', JSON.stringify({ trustedWorkspaces: [agy], toolPermission: 'always-proceed' })],
+    resumed: false,
+  });
+});
+test('a session to resume is looked up only as a UUID, which no option and no path can be taken for: another string is a session this machine does not have, which Herdr may report as an agent likes; anything else is refused', async () => {
+  const d = dir('resume-checked'),
+    escape = dir('resume-checked-escape');
+  claudeSession(d, '../x');
+  claudeSession(d, '-x');
+  for (const resume of ['-x', '../x', 'a b', '', '0b1c2d3e-0000-4000-8000-00000000001/', 'x'.repeat(36)]) {
+    assert.deepEqual(
+      await prepare({ kind: 'claude', dir: d, resume }),
+      { args: ['--permission-mode', 'default'], resumed: false },
+      JSON.stringify(resume),
+    );
+    assert.deepEqual((await prepare({ kind: 'codex', dir: escape, resume })).resumed, false, JSON.stringify(resume));
+  }
+  for (const resume of [5, null, {}] as unknown as string[])
+    await assert.rejects(
+      async () => prepare({ kind: 'claude', dir: d, resume }),
+      (e: { code?: string }) => e.code === 'invalid_params',
+      JSON.stringify(resume),
+    );
+});

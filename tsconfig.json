@@ -1,0 +1,24 @@
+// Node runs the .ts files as they are (see README): only syntax it can erase, imports with their .ts extension and type-only imports
+// marked as such. tsc only checks them, and npm test runs it first.
+{
+  "compilerOptions": {
+    "target": "es2025",
+    // Node's globals (fetch, WebSocket) come from @types/node, not from the DOM library, which does not know the headers of Node's WebSocket.
+    "lib": ["es2025"],
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "types": ["node"],
+    "strict": true,
+    // Bridge throws Errors that carry fields such as code, timedOut and created, and reads them where it catches one, as it does where a
+    // promise rejects.
+    "useUnknownInCatchVariables": false,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    // worktree-branch.mjs stays JavaScript, checked through its JSDoc: the worktree-task plugin imports it by that name.
+    "allowJs": true,
+    "skipLibCheck": true
+  },
+  "include": ["*.ts", "bin/*.ts", "worktree-branch.mjs"]
+}
