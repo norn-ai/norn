@@ -207,17 +207,24 @@ const captions = () =>
     label.classList.contains('checkbox') ? label.textContent : label.firstChild!.textContent,
   );
 
-test('project form asks for the name, description, repositories one per line, the topic directory and the on-demand skills, and saves a new project as isolated', async () => {
+test('project form asks for the name, description, agent prompt, repositories one per line, the topic directory and the on-demand skills, and saves a new project as isolated', async () => {
   const fetch = stubFetch({ '/api/projects/save': { id: 'p-9' } });
   const onSaved = vi.fn();
   const user = userEvent.setup();
   render(<ProjectDialog skills={sampleState().skills} onClose={vi.fn()} onSaved={onSaved} />);
-  expect(captions()).toEqual(['项目名称', '描述', '仓库', '工作目录', 'Skills', 'deploy-notes']);
+  expect(captions()).toEqual(['项目名称', '描述', '给 Agent 的说明', '仓库', '工作目录', 'Skills', 'deploy-notes']);
   expect(optionLabels('工作目录')).toEqual(['每个话题独立', '所有话题共用']);
   expect(screen.getByLabelText<HTMLSelectElement>('工作目录').value).toBe('isolated');
+  expect(screen.getByLabelText<HTMLTextAreaElement>('描述').placeholder).toBe(
+    '一句话说明项目做什么，用来给新话题挑项目',
+  );
+  expect(screen.getByLabelText<HTMLTextAreaElement>('给 Agent 的说明').placeholder).toBe(
+    '在这个项目里启动的每个 Agent 都会一直遵守，例如：只读，不改代码',
+  );
   expect(screen.getByLabelText<HTMLTextAreaElement>('仓库').placeholder).toBe('每行一个地址');
 
   await user.type(screen.getByLabelText('项目名称'), 'portal');
+  await replaceText(user, screen.getByLabelText('给 Agent 的说明'), '只读，不改代码');
   await replaceText(
     user,
     screen.getByLabelText('仓库'),
@@ -229,6 +236,7 @@ test('project form asks for the name, description, repositories one per line, th
   expect(bodyOf(fetch, '/api/projects/save')).toEqual({
     name: 'portal',
     description: '',
+    prompt: '只读，不改代码',
     repos: ['git@github.com:example/portal.git', 'https://github.example/a/b.git'],
     workMode: 'isolated',
     skills: ['deploy-notes'],
@@ -236,17 +244,24 @@ test('project form asks for the name, description, repositories one per line, th
 });
 
 test('project form edits a project by its id from what it holds; a skill loaded by default is not offered, a refusal stays in the dialog', async () => {
-  const project = { ...sampleState().projects[0], skills: ['deploy-notes'], workMode: 'shared' as const };
+  const project = {
+    ...sampleState().projects[0],
+    prompt: '只读，不改代码',
+    skills: ['deploy-notes'],
+    workMode: 'shared' as const,
+  };
   const fetch = stubFetch({ '/api/projects/save': reply({ error: '已有同名的项目' }, 400) });
   const user = userEvent.setup();
   render(<ProjectDialog project={project} skills={sampleState().skills} onClose={vi.fn()} onSaved={vi.fn()} />);
   expect(screen.getByLabelText<HTMLInputElement>('项目名称').value).toBe('webapp');
   expect(screen.getByLabelText<HTMLTextAreaElement>('描述').value).toBe('示例服务');
+  expect(screen.getByLabelText<HTMLTextAreaElement>('给 Agent 的说明').value).toBe('只读，不改代码');
   expect(screen.getByLabelText<HTMLTextAreaElement>('仓库').value).toBe('git@github.com:example/webapp.git');
   expect(screen.getByLabelText<HTMLSelectElement>('工作目录').value).toBe('shared');
   expect(screen.getByLabelText<HTMLInputElement>('deploy-notes').checked).toBe(true);
   expect(screen.queryByLabelText('bridge-schedule')).toBeNull();
 
+  await replaceText(user, screen.getByLabelText('给 Agent 的说明'), '另外，不改线上配置');
   await user.selectOptions(screen.getByLabelText('工作目录'), 'isolated');
   await user.click(screen.getByLabelText('deploy-notes'));
   await user.click(screen.getByRole('button', { name: '保存' }));
@@ -255,6 +270,7 @@ test('project form edits a project by its id from what it holds; a skill loaded 
     id: 'p-1',
     name: 'webapp',
     description: '示例服务',
+    prompt: '另外，不改线上配置',
     repos: ['git@github.com:example/webapp.git'],
     workMode: 'isolated',
     skills: [],
@@ -263,7 +279,7 @@ test('project form edits a project by its id from what it holds; a skill loaded 
 
 test('project form has no skills section while the platform has no skill to pick', () => {
   render(<ProjectDialog skills={[sampleState().skills[0]]} onClose={vi.fn()} onSaved={vi.fn()} />);
-  expect(captions()).toEqual(['项目名称', '描述', '仓库', '工作目录']);
+  expect(captions()).toEqual(['项目名称', '描述', '给 Agent 的说明', '仓库', '工作目录']);
 });
 
 test('agent configuration form names a new configuration after machine, type and model until the name is edited, and saves it', async () => {
