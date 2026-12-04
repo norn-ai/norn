@@ -214,6 +214,8 @@ test('page and section headings hold only their titles and the page action', asy
   expect(headings()).toEqual(['Agent 配置+ 新建 Agent 配置', 'Agent 配置列表']);
   await user.click(nav('Skills'));
   expect(headings()).toEqual(['Skills+ 新建 skill', 'Agent 的 skill']);
+  await user.click(nav('定时任务'));
+  expect(headings()).toEqual(['定时任务']);
   await user.click(nav('连接日志'));
   expect(headings()).toEqual(['连接日志', '连接与消息事件']);
 });
