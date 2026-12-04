@@ -81,9 +81,6 @@ export function SchedulesPage({ state }: { state: BridgeState }) {
 
   return (
     <section className="page">
-      <div className="section-heading">
-        <h2>定时任务</h2>
-      </div>
       <div className="stack">
         {state.schedules.length > 0 ? (
           state.schedules.map((s) => <ScheduleCard key={s.id} schedule={s} bindingName={bindingName(s.bindingId)} />)
