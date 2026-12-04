@@ -21,7 +21,7 @@ import {
 import type { ConsoleApp } from './model.ts';
 import { base64, sampleState } from './test/fixtures.ts';
 
-test('status tones group connection and Herdr agent states', () => {
+test('status tones group connection and agent states', () => {
   expect(['error', 'failed'].map(statusTone)).toEqual(['error', 'error']);
   expect(statusTone('connected')).toBe('ok');
   expect(['connecting', 'reconnecting', 'working', 'blocked'].map(statusTone)).toEqual([
@@ -42,12 +42,12 @@ test('status tones group connection and Herdr agent states', () => {
   expect(statusLabel('unknown-state')).toBe('unknown-state');
 });
 
-test('a machine whose client is not connected has the Herdr status offline', () => {
+test('a machine whose client is not connected has the runtime status offline', () => {
   expect(statusLabel('offline')).toBe('离线');
   expect(statusTone('offline')).toBe('neutral');
 });
 
-test('Herdr agent statuses have their own labels', () => {
+test('agent statuses have their own labels', () => {
   expect(['idle', 'working', 'blocked', 'done', 'unknown'].map(agentStatusLabel)).toEqual([
     '空闲',
     '运行中',
@@ -88,7 +88,7 @@ test('the client connection of a machine is online, refused or offline, which is
   ]);
 });
 
-test('online machines are the enabled ones whose client is connected, whatever their last Herdr poll returned', () => {
+test('online machines are the enabled ones whose client is connected, whatever their last runtime poll returned', () => {
   const state = sampleState();
   expect(onlineMachines(state).map((m) => m.id)).toEqual(['m-1', 'm-2', 'm-5']);
   state.machines[2].client = { state: 'online', host: 'laptop-host', since: 1 };
@@ -96,7 +96,7 @@ test('online machines are the enabled ones whose client is connected, whatever t
   expect(onlineMachines(state).map((m) => m.id)).toEqual(['m-2', 'm-5']);
 });
 
-test('metrics count online machines, connected platforms, bindings and the agents Herdr reports on online machines', () => {
+test('metrics count online machines, connected platforms, bindings and the agents the runtime reports on online machines', () => {
   const state = sampleState();
   expect(metrics(state)).toEqual({
     machinesOnline: 3,

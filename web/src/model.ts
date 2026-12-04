@@ -25,7 +25,7 @@ const statusLabels: { [status: string]: string } = {
   reconnecting: '重连中',
 };
 
-// Label of a machine's Herdr status or a platform connection status. A machine is offline while its client is not connected.
+// Label of a machine's runtime status or a platform connection status. A machine is offline while its client is not connected.
 export const statusLabel = (status: string) => statusLabels[status] || status;
 
 const agentStatusLabels: { [status: string]: string } = {
@@ -36,10 +36,10 @@ const agentStatusLabels: { [status: string]: string } = {
   unknown: '未知',
 };
 
-// Label of a Herdr agent_status. Its tone comes from statusTone like every other status.
+// Label of an agent status. Its tone comes from statusTone like every other status.
 export const agentStatusLabel = (status: string) => agentStatusLabels[status] || status;
 
-// Tone of a connection, platform or Herdr agent status: ok | warn | error | neutral.
+// Tone of a connection, platform or agent status: ok | warn | error | neutral.
 export function statusTone(status: string) {
   if (['error', 'failed'].includes(status)) return 'error';
   if (status === 'connected') return 'ok';
@@ -59,7 +59,7 @@ export function clientStatus(client: ClientStatus) {
   return { tone, label };
 }
 
-// Enabled machines whose client is connected. Bridge reaches a machine's Herdr only through its client,
+// Enabled machines whose client is connected. Bridge reaches a machine's runtime only through its client,
 // so only these report agents and can take a binding.
 export const onlineMachines = (state: BridgeState) =>
   state.machines.filter((m) => m.enabled && m.client?.state === 'online');

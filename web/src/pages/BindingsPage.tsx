@@ -11,7 +11,7 @@ import type { PageProps } from './pageInfo.ts';
 
 type Props = PageProps & { openBinding: (binding: Binding) => void };
 
-// The topics of one binding, newest first: each is an agent session in its own Herdr tab, or one it adopted from any pane (/adopt).
+// The topics of one binding, newest first: each is an agent started for the topic, or one it adopted from the runtime (/adopt).
 function TopicsRow({ topics, state }: { topics: ConsoleTopic[]; state: BridgeState }) {
   return (
     <tr className="topics-row">

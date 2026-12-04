@@ -202,13 +202,10 @@ test('page and section headings hold only their titles and the page action', asy
   const user = userEvent.setup();
   render(<App />);
   await screen.findByRole('button', { name: '+ 添加飞书' });
-  const headings = () => [
-    document.querySelector('.heading')!.textContent,
-    document.querySelector('.section-heading')!.textContent,
-  ];
+  const headings = () => [...document.querySelectorAll('.heading, .section-heading')].map((el) => el.textContent);
   expect(headings()).toEqual(['平台连接+ 添加飞书', '平台应用']);
   await user.click(nav('机器连接'));
-  expect(headings()).toEqual(['机器连接+ 添加机器', 'Herdr 实例']);
+  expect(headings()).toEqual(['机器连接+ 添加机器']);
   await user.click(nav('会话绑定'));
   expect(headings()).toEqual(['会话绑定', '消息路由']);
   await user.click(nav('项目'));
@@ -252,7 +249,7 @@ test('empty pages show only a short status', async () => {
   expect(document.querySelector('.stream-empty')!.textContent).toBe('暂无事件');
 });
 
-test('machine cards list Herdr agents with their status, mark agents without a session identity and offer no session actions', async () => {
+test('machine cards list runtime agents with their status, mark agents without a session identity and offer no session actions', async () => {
   stubFetch({ '/api/state': sampleState() });
   const user = userEvent.setup();
   render(<App />);
@@ -293,13 +290,13 @@ test('machine cards show the runtime of the client and the status Bridge gets th
   );
   expect(within(card('machine-b')).getByText('已连接').className).toBe('badge');
   expect(within(card('laptop')).getByText('已停用').classList.contains('neutral')).toBe(true);
-  // A refused client leaves Herdr offline: the refusal is the only error on the card.
+  // A refused client leaves the runtime offline: the refusal is the only error on the card.
   const cpu3 = card('cpu3');
   expect(within(cpu3).getByText('离线').classList.contains('neutral')).toBe(true);
   expect([...cpu3.querySelectorAll('.card-error')].map((e) => e.textContent)).toEqual([
     '版本不一致：控制面协议 1，客户端协议 2',
   ]);
-  // An online client whose Herdr poll failed shows the failure.
+  // An online client whose runtime poll failed shows the failure.
   const machineD = card('machine-d');
   expect(within(machineD).getByText('连接失败').classList.contains('error')).toBe(true);
   expect(within(machineD).getByText('客户端在线')).toBeTruthy();
@@ -307,7 +304,7 @@ test('machine cards show the runtime of the client and the status Bridge gets th
   expect(screen.getByText('机器在线', { selector: '.metric span' }).nextElementSibling!.textContent).toBe('3 / 5');
 });
 
-test('connecting or refreshing a machine reports whether Herdr connected, the client is still awaited, or the poll failed', async () => {
+test('connecting or refreshing a machine reports whether the runtime connected, the client is still awaited, or the poll failed', async () => {
   const results: { [id: string]: RuntimeStatus } = {
     'm-1': { state: 'connected', agents: [] },
     'm-3': { state: 'offline', agents: [] },
@@ -662,7 +659,7 @@ test('agent configuration cards show the machine, type, model and permission mod
   await waitFor(() => expect(screen.queryByText('machine-c · Claude')).toBeNull());
 });
 
-test('each binding lists its topics newest first with state, pane and creation time, and shows why a topic failed', async () => {
+test('each binding lists its topics newest first with state, agent and creation time, and shows why a topic failed', async () => {
   stubFetch({ '/api/state': sampleState() });
   const user = userEvent.setup();
   render(<App />);

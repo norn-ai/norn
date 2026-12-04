@@ -126,9 +126,6 @@ function MachineCard({
 export function MachinesPage({ state, refresh, toast, openMachine, openToken }: Props) {
   return (
     <section className="page page-machines">
-      <div className="section-heading">
-        <h2>Herdr 实例</h2>
-      </div>
       <div className="stack machine-stack">
         {state.machines.length ? (
           state.machines.map((m) => (
