@@ -32,7 +32,7 @@ import type {
 // message is inside a thread (inThread) and replies into it (thread, threadRoot), which a client of 11 lacks or ignores; the client passes on
 // requests of bridge-message of up to 72 MiB, which carry the images and files of a draft.
 // 13: every client registers as the relay of its machine's Herdr and carries the requests and notices that Herdr hands it between machines
-// through the control plane (forward, listAgents and notice of ControlApi; runRequest and deliverNotice of ClientApi, see relay.ts and
+// through the control plane (forward, listAgents and notice of ControlApi; runRequest and deliverNotice of ClientApi, see runtimes/herdr/relay.ts and
 // network.ts); the hello names the machine's Herdr session, and the control plane ends the connection of a machine whose name or session
 // changed with closeCodes.changed, so that its client registers again under the new ones (15 drops the session). A client of 12 has none of it.
 // 14: the owner channel is a module that a client loads from its config (see owner-channel.ts), so its methods are named for the channel, not

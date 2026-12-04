@@ -4,7 +4,7 @@ import type { Call, Store } from './core.ts';
 import type { CallNotice } from './link.ts';
 import type { Machine, KeptNotice } from './state.ts';
 // The control plane's side of the agent network. Each machine's Herdr server hands what it cannot do itself to its relay, the Bridge client
-// of that machine (see relay.ts), which asks the control plane here: a request for an agent on another machine (forward), the agents of
+// of that machine (see runtimes/herdr/relay.ts), which asks the control plane here: a request for an agent on another machine (forward), the agents of
 // every machine (listAgents), and a notice of a call for an agent on another machine (notice). The control plane routes them by machine
 // name and never touches a machine itself: what is to happen on a machine goes to that machine's client (runRequest, deliverNotice).
 //

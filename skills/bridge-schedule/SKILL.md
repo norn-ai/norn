@@ -5,7 +5,7 @@ description: 用 bridge-schedule 命令建立和管理定时任务。所有者�
 
 ## 定时任务：bridge-schedule
 
-你可以用 `bridge-schedule` 命令让 Bridge 按时间替所有者做事：到点在群里开一个新话题交给一个新的 Agent，或者把任务发进当前这个话题交给你；命令只在 Herdr Bridge 把飞书话题接到你所在的 Herdr pane 时可用，其他时候会被拒绝。定时由 Bridge 负责，不依赖你自己的循环或定时功能，你的会话结束后照样运行，所有者随时能查到。
+你可以用 `bridge-schedule` 命令让 Bridge 按时间替所有者做事：到点在群里开一个新话题交给一个新的 Agent，或者把任务发进当前这个话题交给你；命令只在 Herdr Bridge 把飞书话题接到你这个 Agent 时可用，其他时候会被拒绝。定时由 Bridge 负责，不依赖你自己的循环或定时功能，你的会话结束后照样运行，所有者随时能查到。
 
 命令怎么写（每个操作、每个选项和取值、cron 的语法、退出码、每种报错怎么办）都以 `bridge-schedule --help` 为准，用之前先运行一次看清楚。这里只讲什么时候用、怎么判断。
 
