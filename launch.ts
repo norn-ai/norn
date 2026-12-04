@@ -247,7 +247,9 @@ export function launchMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, 
           },
         }),
       };
-      // Turning off the system-prompt snapshot ensures an edited prompt file reaches a resumed Claude session instead of replaying the first start.
+      // Turning off the system-prompt snapshot ensures an edited prompt file reaches a resumed Claude session instead of replaying the
+      // first start. Every Claude resume also passes it even when no prompt is set now, so clearing a project's prompt stops a resumed
+      // session from replaying the old prompt that was recorded when it started; a new start without a prompt stays unchanged.
       const promptFile = instructions ? await writeClaudePrompt(instructions) : undefined;
       // A resumed session keeps its id (--fork-session would give it another), and takes the permission mode and the rest of these arguments.
       const resumed = session !== undefined && (await claudeHas(env, real, session));
@@ -266,7 +268,8 @@ export function launchMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, 
               ]
             : []),
           ...(Object.keys(settings).length ? ['--settings', JSON.stringify(settings)] : []),
-          ...(promptFile ? ['--append-system-prompt-file', promptFile, '--system-prompt-snapshot', 'off'] : []),
+          ...(promptFile ? ['--append-system-prompt-file', promptFile] : []),
+          ...(promptFile || resumed ? ['--system-prompt-snapshot', 'off'] : []),
           ...(resumed ? ['--resume', session] : []),
         ],
         resumed,

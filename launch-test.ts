@@ -401,6 +401,8 @@ test('Claude resumes the session to resume when its transcript is under the key 
         'sonnet',
         '--settings',
         '{"availableModels":["sonnet"]}',
+        '--system-prompt-snapshot',
+        'off',
         '--resume',
         id,
       ],
@@ -501,7 +503,7 @@ test('a session to resume is looked up only as a UUID, which no option and no pa
       JSON.stringify(resume),
     );
 });
-test('Claude writes a project prompt to a Bridge-owned file outside the working directory and passes it with snapshot off on new starts and resumes; empty prompt adds nothing', async () => {
+test('Claude writes a project prompt to a Bridge-owned file outside the working directory and passes snapshot off on prompt starts and every resume; a new start without a prompt adds neither flag', async () => {
   const d = dir('prompt-claude');
   const complex = '第一行：只读，不改代码。\n第二行：保留 "引号"、\'单引号\'、\\反斜杠 和 $HOME。';
   const args = await launch({ kind: 'claude', dir: d, prompt: `  ${complex}  ` });
@@ -526,10 +528,15 @@ test('Claude writes a project prompt to a Bridge-owned file outside the working 
   assert.equal(resumed.args[resumed.args.indexOf('--system-prompt-snapshot') + 1], 'off');
   assert.equal(resumed.args[resumed.args.indexOf('--resume') + 1], id);
 
-  // Without a prompt (or with whitespace only), nothing changes from before.
+  // Resuming without a prompt still turns snapshot off so a cleared prompt is not replayed; a new start without a prompt passes neither flag.
   for (const prompt of [undefined, '', '   \n\t  ']) {
-    const plain = await prepare({ kind: 'claude', dir: d, resume: id, prompt });
-    assert.deepEqual(plain, { args: ['--permission-mode', 'default', '--resume', id], resumed: true });
+    const plainResume = await prepare({ kind: 'claude', dir: d, resume: id, prompt });
+    assert.deepEqual(plainResume, {
+      args: ['--permission-mode', 'default', '--system-prompt-snapshot', 'off', '--resume', id],
+      resumed: true,
+    });
+    const plainStart = await prepare({ kind: 'claude', dir: d, prompt });
+    assert.deepEqual(plainStart, { args: ['--permission-mode', 'default'], resumed: false });
   }
 });
 test('Codex passes a project prompt as a single-line TOML string via developer_instructions on new starts and resumes, and omits it when empty', async () => {
