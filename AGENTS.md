@@ -28,5 +28,5 @@
 
 ## 提交和部署
 
-- 提交用小写的 conventional commit（`feat`、`fix`、`refactor`、`docs`、`test` 加 scope），一个提交只做一件事，正文写清为什么。不加 AI 署名。
+- 提交用小写的 conventional commit（`feat`、`fix`、`refactor`、`docs`、`test` 加 scope），一个提交只做一件事，正文写清为什么。
 - 部署前先备份每台机器上的安装目录和控制面的状态文件。协议版本变了时，先更新各机器的客户端，再更新控制面：旧控制面会拒绝新客户端，控制面更新后客户端自己重连。
