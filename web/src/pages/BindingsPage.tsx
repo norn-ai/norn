@@ -47,7 +47,7 @@ function BindingRow({ binding: b, state, refresh, toast, openBinding }: Props & 
     await refresh();
   }
   return (
-    <tr>
+    <tr className={status.tone === 'neutral' ? 'binding-row binding-row--muted' : 'binding-row'}>
       <td data-label="来源">
         <div>
           <strong>{b.name}</strong>
@@ -59,7 +59,9 @@ function BindingRow({ binding: b, state, refresh, toast, openBinding }: Props & 
         </div>
       </td>
       <td data-label="默认项目">
-        <div>{b.chatType === 'p2p' ? '按任务自动选择' : project?.name}</div>
+        <div className={b.chatType === 'p2p' ? 'muted-cell' : 'mono'}>
+          {b.chatType === 'p2p' ? '按任务自动选择' : project?.name}
+        </div>
       </td>
       <td className="nowrap" data-label="默认 Agent 配置">
         <div>{config?.name}</div>

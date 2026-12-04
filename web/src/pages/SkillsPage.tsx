@@ -28,13 +28,15 @@ function SkillCard({ skill: s, refresh, toast, openSkill }: Omit<Props, 'state'>
   return (
     <article className="card">
       <div className="card-head">
-        <span className="card-icon">
+        <span className="card-icon card-icon--generic">
           <Icon name="skill" />
         </span>
         <div className="card-title">
-          <strong>{s.name}</strong>
+          <div className="card-title-row">
+            <strong className="mono">{s.name}</strong>
+            <Badge tone={s.preload ? 'ok' : 'neutral'}>{loading(s.preload)}</Badge>
+          </div>
         </div>
-        <Badge tone={s.preload ? 'ok' : 'neutral'}>{loading(s.preload)}</Badge>
         <div className="card-actions">
           <ActionButton
             run={() => act('/skills/preload', { name: s.name, preload: !s.preload }, `${s.name} 已设为${other}`)}

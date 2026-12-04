@@ -1,7 +1,6 @@
 import type { AgentConfig } from '../../../state.ts';
 import { request } from '../api.ts';
 import { ActionButton } from '../components/ActionButton.tsx';
-import { Badge } from '../components/Badge.tsx';
 import { EmptyState } from '../components/EmptyState.tsx';
 import { Icon } from '../components/Icon.tsx';
 import { agentKinds, configName } from '../model.ts';
@@ -22,11 +21,14 @@ function ConfigCard({ config: c, state, refresh, toast, openConfig }: Props & { 
   return (
     <article className="card">
       <div className="card-head">
-        <span className="card-icon">
+        <span className="card-icon card-icon--generic">
           <Icon name="terminal" />
         </span>
         <div className="card-title">
-          <strong>{c.name}</strong>
+          <div className="card-title-row">
+            <strong>{c.name}</strong>
+            {c.permissionMode && <span className="meta-tag mono">{c.permissionMode}</span>}
+          </div>
           {c.name !== configName(machine, c.kind, c.model || '') && (
             <p>
               {details.map((text) => (
@@ -35,7 +37,6 @@ function ConfigCard({ config: c, state, refresh, toast, openConfig }: Props & { 
             </p>
           )}
         </div>
-        {c.permissionMode && <Badge tone="neutral">{c.permissionMode}</Badge>}
         <div className="card-actions">
           <button type="button" className="secondary" onClick={() => openConfig(c)}>
             编辑
@@ -48,7 +49,7 @@ function ConfigCard({ config: c, state, refresh, toast, openConfig }: Props & { 
       {c.allowedCommands && (
         <div className="card-detail">
           <span>只允许执行的命令</span>
-          <span className="facts">
+          <span className="facts command-list">
             {c.allowedCommands.map((command) => (
               <span key={command}>
                 <b>{command}</b>

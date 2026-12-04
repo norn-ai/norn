@@ -45,7 +45,7 @@ function MachineCard({
 }: Omit<Props, 'state'> & { machine: ConsoleMachine }) {
   const client = clientStatus(m.client);
   const hasProblem = Boolean((m.error && m.enabled) || m.client?.state === 'refused' || m.state === 'error');
-  const cardTone = hasProblem ? 'problem' : !m.enabled ? 'muted' : m.state === 'connected' ? 'healthy' : 'idle';
+  const cardTone = hasProblem ? 'problem' : !m.enabled ? 'muted' : 'default';
   async function connect() {
     const result = await request<HerdrStatus>('/machines/connect', { id: m.id });
     toast(connectMessages[result.state] || '连接未成功，查看错误信息');
@@ -57,14 +57,14 @@ function MachineCard({
     await refresh();
   }
   return (
-    <article className={`card machine-card machine-card--${cardTone}`}>
+    <article className={`card machine-card${cardTone === 'default' ? '' : ` card--${cardTone}`}`}>
       <div className="card-head machine-head">
-        <span className="card-icon machine-icon">
+        <span className="card-icon card-icon--generic">
           <Icon name="server" />
         </span>
         <div className="card-title machine-title">
-          <div className="machine-title-row">
-            <strong>{m.name}</strong>
+          <div className="card-title-row">
+            <strong className="mono">{m.name}</strong>
             <StatusBadge status={m.state} />
           </div>
           <p>
