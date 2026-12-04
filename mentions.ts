@@ -50,3 +50,21 @@ function endsAtWordEdge(text: string, start: number, name: string) {
   const next = text[start + name.length] ?? '';
   return !(asciiWordCharacter.test(name[name.length - 1]) && asciiWordCharacter.test(next));
 }
+
+// How long an outbound bot message waits for the chat's members before going out without mentions.
+export const defaultMemberWaitMs = 3000;
+
+// The members of the chat of a message, or none when they cannot be had in time or at all: sending is never held back for mentions.
+export async function membersOrNone(lookup: Promise<Member[]>, waitMs = defaultMemberWaitMs): Promise<Member[]> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<Member[]>((resolve) => {
+    timer = setTimeout(() => resolve([]), waitMs);
+  });
+  try {
+    return await Promise.race([lookup, timeout]);
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}

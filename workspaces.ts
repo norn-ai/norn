@@ -19,7 +19,7 @@ export const hasBranch = (p: Project | undefined) => Boolean(p?.repos.length && 
 // branch, or the first of branch-2, branch-3, … that no other topic of topics has. Git lets only one worktree have a branch, so a second
 // topic on the name of a topic that still has its worktree could not start, and one on the name of a topic that was swept would take over
 // the commits that the sweep kept.
-export const freeBranch = (branch: string, t: Topic, topics: Topic[]) => {
+export const freeBranch = (branch: string, t: Topic | null, topics: Topic[]) => {
   const taken = new Set(topics.filter((x) => x !== t).map((x) => x.branch));
   let free = branch;
   for (let n = 2; taken.has(free); n++) free = `${branch}-${n}`;

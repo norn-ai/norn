@@ -1,6 +1,6 @@
 import { uuid, publicText, enqueue, oneOf } from './core.ts';
 import { resumableKinds } from './link.ts';
-import { title, check, answered, pending, answerOf, settled, expired, failed } from './request-cards.ts';
+import { title, check, answered, pending, answerOf, settled, expired, failed, clip } from './request-cards.ts';
 import { picker, adoptedPicker, intro, nameOf, stillChosen, chosen, isOffered } from './adoption.ts';
 import { latest } from './task-topic.ts';
 import { notice } from './message-cards.ts';
@@ -136,6 +136,7 @@ type Link = { name: string; title: string; picker?: string };
 export type Message = Pick<NormalizedMessage, 'messageId' | 'content'> & {
   resources?: ResourceDescriptor[];
   sender?: Person;
+  context?: string;
 };
 // A message of a person in a bound chat, as Topics reads it; a missing mention, root or sender counts as none. Who the sender is, and whether an
 // owner, Topics works out from senderId and senderName (see senderOf).
@@ -153,6 +154,8 @@ type Deps = Pick<
     placeSkills: (m: Machine, cwd: string, kind: Kind, skills: string[]) => Promise<string[]>;
     machine: (id: string) => Machine;
     app: (id: string) => App;
+    isHeldBySchedule?: (machineId: string, ref: string) => boolean;
+    findScheduleMessage?: (bindingId: string, messageIds: string[]) => { scheduleId: string; text: string } | undefined;
     now?: () => number;
   };
 export class Topics {
@@ -174,6 +177,8 @@ export class Topics {
   declare removeWorkspace: Deps['removeWorkspace'];
   declare prepareLaunch: Deps['prepareLaunch'];
   declare placeSkills: Deps['placeSkills'];
+  declare isHeldBySchedule: Deps['isHeldBySchedule'];
+  declare findScheduleMessage: Deps['findScheduleMessage'];
   declare now: () => number;
   declare topicQueues: Map<string, Promise<unknown>>;
   declare answering: Map<string, Promise<unknown>>;
@@ -210,6 +215,8 @@ export class Topics {
       unreact,
       request,
       download,
+      isHeldBySchedule,
+      findScheduleMessage,
       now = Date.now,
     }: Deps,
   ) {
@@ -231,6 +238,8 @@ export class Topics {
     this.removeWorkspace = removeWorkspace;
     this.prepareLaunch = prepareLaunch;
     this.placeSkills = placeSkills;
+    this.isHeldBySchedule = isHeldBySchedule;
+    this.findScheduleMessage = findScheduleMessage;
     this.now = now;
     this.topicQueues = new Map();
     // In memory: the clicks being handled as '<topic id> <request id>' or '<topic id> adopt' → the promise of their handling; per topic the
@@ -273,12 +282,20 @@ export class Topics {
       // A root message has no root id; in a thread the command is a message to the agent like any other.
       if (!msg.rootId && text === slash.adopt) return this.offer(a, b, msg);
       if (!msg.rootId && text === slash.stop) return this.stopChat(a, b, msg);
-      return this.begin(a, b, rootId, { title: titleOf(msg), msg, reaction: msg.messageId }).delivered;
+      const repliedIds = [msg.rootId, msg.replyToMessageId].filter((x): x is string => Boolean(x));
+      const sent = repliedIds.length ? this.findScheduleMessage?.(b.id, repliedIds) : undefined;
+      const openingMsg: Message = sent
+        ? {
+            ...msg,
+            context:
+              `[上下文：以下是此前定时任务（${sent.scheduleId.slice(0, 8)}）以机器人身份在聊天里发出的消息，下面有人在这条消息的话题里回复了]\n` +
+              clip(sent.text, 4000),
+          }
+        : msg;
+      return this.begin(a, b, rootId, { title: titleOf(msg), msg: openingMsg, reaction: msg.messageId }).delivered;
     }
-    // At most once: the id is on disk before the runtime is called, and a message seen before is dropped. A topic that a schedule opened keeps the
-    // time of the latest message of a person, who may still be talking to its agent (see schedules.ts).
+    // At most once: the id is on disk before the runtime is called, and a message seen before is dropped.
     t.messageIds = [...t.messageIds, msg.messageId].slice(-50);
-    if (t.scheduled) t.scheduled.messageAt = this.now();
     this.store.save();
     if (t.adopted && t.state === 'ready' && text === slash.release)
       return enqueue(this.topicQueues, t.id, () => this.release(a, b, t)).catch((e) =>
@@ -312,7 +329,7 @@ export class Topics {
       msg,
       reaction,
       fields,
-    }: { title: string; msg: Message; reaction?: string; fields?: Pick<Topic, 'scheduled' | 'openKey' | 'opener'> },
+    }: { title: string; msg: Message; reaction?: string; fields?: Pick<Topic, 'openKey' | 'opener'> },
   ) {
     const id = uuid(),
       config = this.store.data.agentConfigs.find((c) => c.id === b.defaultAgentConfigId);
@@ -516,7 +533,8 @@ export class Topics {
     }
     if (!agent && !(await this.open(a, b, t))) return;
     // An adopted topic that gets here is ready, with its agent.
-    const text = this.signed(b, msg, await this.attach(a, t, msg, t.adopted ? agent!.cwd : t.cwd));
+    const signed = this.signed(b, msg, await this.attach(a, t, msg, t.adopted ? agent!.cwd : t.cwd));
+    const text = msg.context ? `${msg.context}\n\n${signed}` : signed;
     let prompted;
     try {
       prompted = await this.runtime.prompt(this.target(t), t.agent, text);
@@ -623,25 +641,6 @@ export class Topics {
     for (const r of t.reactions || []) await this.dropReaction(t, r);
     for (const c of this.gone(t, [])) await this.dropCard(a, t, c);
     await this.clean(t);
-  }
-  // Ends ready topic t with text and closes its agent with where it runs (see Runtime.close). The agent is closed only while it is linked to
-  // the topic: once it is gone the runtime may have given its reference to another agent, which is not Bridge's to close, and the topic
-  // just ends (see alive). An agent that cannot be closed leaves the topic as it was, for another try. In the topic's queue. Never rejects.
-  retire(t: Topic, text: string) {
-    return enqueue(this.topicQueues, t.id, async () => {
-      if (t.state !== 'ready') return;
-      let a: App;
-      try {
-        a = this.app(t.appId);
-        if (!(await this.alive(a, t))) return;
-        await this.runtime.close(this.target(t), t.agent);
-      } catch (e) {
-        this.store.log('Agent 会话', `${t.agentName}：未能关闭 Agent，${brief(e)}`, 'error');
-        return;
-      }
-      this.store.log('Agent 会话', `${t.agentName}：已关闭 Agent ${t.agent}`);
-      await this.end(a, t, text, 'Agent 会话已关闭');
-    });
   }
   // Whether topic t, which ended, starts again with the next message: Bridge started it, with a workspace of its project.
   continuable(t: Topic) {
@@ -1116,7 +1115,7 @@ export class Topics {
   async bind(a: App, b: Binding, m: Machine, agent: string, { title, post }: Bind): Promise<Topic> {
     const agents = await this.runtime.list(m);
     // Nothing is awaited between this check and the hold.
-    if (this.held(m.id, agent)) throw Error('这个 Agent 已经属于一个飞书话题，不用再绑定');
+    if (this.heldByTopic(m.id, agent)) throw Error('这个 Agent 已经属于一个飞书话题，不用再绑定');
     const x = agents.find((y) => y.ref === agent);
     if (!x || !isOffered(x)) throw Error(`${agent} 不是能绑定的 Agent：只支持 Claude、Codex 和 Antigravity`);
     const called = nameOf(this.free(m, agents), x);
@@ -1172,14 +1171,18 @@ export class Topics {
     const replies = await this.runtime.replies(m, x.ref, x.replySeq - 1);
     return replies.at(-1) || null;
   }
-  // Whether a topic holds agent ref of machine m: a topic starting or ready with it, or a selection that is adopting it.
-  held(m: string, ref: string) {
+  // Whether a topic or an ongoing bind/adopt holds agent ref of machine m.
+  heldByTopic(m: string, ref: string) {
     return (
       this.claims.has(m + ' ' + ref) ||
       this.store.data.topics.some(
         (t) => ['starting', 'ready'].includes(t.state) && t.machineId === m && t.agent === ref,
       )
     );
+  }
+  // Whether a topic, an ongoing bind/adopt, or an active topic-less schedule run holds agent ref of machine m.
+  held(m: string, ref: string) {
+    return this.heldByTopic(m, ref) || Boolean(this.isHeldBySchedule?.(m, ref));
   }
   // A submission of a picker by someone on the app's allowlist (see click). The chosen agent is adopted afterwards in the topic's queue;
   // a submission without a choice draws the picker again, so that the next one is not dropped as a repeat.
@@ -1344,9 +1347,10 @@ export class Topics {
       // The owner wrote again: an ended task is open before its input is added, and an end that the agent asked for in this turn no longer stands.
       if (this.tasks.get(task).state !== 'open') this.tasks.reopen(task, 'the owner wrote again');
       if (t.endRequest) this.update(t, { endRequest: undefined });
+      const recordedText = msg.context ? `${msg.context}\n\n${msg.content}` : msg.content;
       this.tasks.addInput(
         task,
-        { text: msg.content, ...(msg.resources && { resources: msg.resources }) },
+        { text: recordedText, ...(msg.resources && { resources: msg.resources }) },
         'feishu:' + msg.messageId,
       );
     } catch (e) {

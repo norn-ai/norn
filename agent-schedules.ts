@@ -35,6 +35,7 @@ export type ScheduleRequest = {
   cron?: string;
   timeZone?: string;
   task?: string;
+  text?: string;
   agent?: string;
 };
 type Entry = Listed & { phrase: string; here?: boolean; topicTitle?: string | null };
@@ -55,13 +56,14 @@ type Answers = {
   pause: { schedule: Entry };
   resume: { schedule: Entry };
   remove: { schedule: Entry };
+  send: { chat: string; messageIds: string[] };
 };
 export type ScheduleOps = { [K in keyof Answers]: { request: ScheduleRequest; answer: Answers[K] } };
 // A request as it arrives, every field still to be checked.
 type Received = { [K in keyof ScheduleRequest]?: unknown };
-const ops: (keyof Answers)[] = ['add', 'list', 'runs', 'update', 'pause', 'resume', 'remove'];
+const ops: (keyof Answers)[] = ['add', 'list', 'runs', 'update', 'pause', 'resume', 'remove', 'send'];
 type Deps = {
-  topics: Pick<Topics, 'queue' | 'alive' | 'caller'>;
+  topics: Pick<Topics, 'queue' | 'alive' | 'caller' | 'callerAgent'>;
   schedules: Schedules;
   app: (id: string) => App;
   reply: Platforms['reply'];
@@ -109,6 +111,10 @@ export class AgentSchedules {
   async call(m: Machine, op: string, request: unknown): Promise<Answers[keyof Answers]> {
     if (!oneOf(ops, op)) throw Error('未知的操作：' + op);
     if (!isRecord(request)) throw Error('请求内容无效');
+    if (op === 'send') {
+      const agent = this.topics.callerAgent(m, request, 'bridge-schedule');
+      return this.schedules.sendByAgent(m, agent, request.text);
+    }
     return this[op](await this.topics.caller(m, request, 'bridge-schedule'), request);
   }
   // A ready topic belongs to a binding (see Topics.unbind).
@@ -141,7 +147,12 @@ export class AgentSchedules {
     return { schedule };
   }
   add(t: Topic, { mode, cron, timeZone, task }: Received): Promise<Answers['add']> {
-    if (!isMode(mode)) throw Error('模式无效，应为 new（每次开新话题）或 into（发进这个话题）');
+    if (mode === 'new') {
+      throw Error(
+        '模式 new 已改为 run（独立运行，不开飞书话题；有需要通知的内容时由 Agent 用 bridge-schedule send 发消息）。请先运行 bridge-schedule --help 查看新写法，再改用 --mode run 或 --mode into 重新提交',
+      );
+    }
+    if (!isMode(mode)) throw Error('模式无效，应为 run（独立运行）或 into（发进这个话题）');
     return this.propose(t, {
       kind: 'add',
       fields: { mode, ...(mode === 'into' && { topicId: t.id }), ...this.schedules.check({ cron, timeZone, task }) },

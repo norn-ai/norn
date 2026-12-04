@@ -79,7 +79,7 @@ export type Binding = {
 // runtime.ts; null when it reported none, so that only the end of the topic applies it).
 export type EndRequest = { outcome: Outcome; reason: string; stateSeq: number | null };
 // A topic of a binding (see topics.ts). agent is the reference of its agent, as the runtime of its machine gave it (see runtime.ts), or ''
-// while it has none. An adopted topic waits for an agent to adopt while choosing. A topic that a schedule opened is scheduled by run n of schedule id; a topic of an agent that submitted a schedule holds its
+// while it has none. An adopted topic waits for an agent to adopt while choosing. A topic of an agent that submitted a schedule holds its
 // proposal until the card is clicked or expires (see AgentSchedules). A topic that Bridge started has the message that opened it (task), the
 // project and the agent configuration it started with, the branch of its worktrees (a project with repos that is isolated) and the directory
 // its agent started in, which is what a reply needs to restore its workspace; an adopted topic has none of them. routed tells that the
@@ -120,7 +120,6 @@ export type Topic = {
   routed?: true;
   endedAt?: number;
   swept?: true;
-  scheduled?: { id: string; n: number; messageAt?: number };
   cot?: TopicCot;
   proposal?: Proposal;
   attachmentDir?: string;
@@ -164,8 +163,33 @@ export type Submission =
       fields: ScheduleFields;
     };
 export type ScheduleFields = { mode: Mode; topicId?: string; cron: string; timeZone: string; task: string };
-// The modes of a schedule (see schedules.ts).
-export type Mode = 'new' | 'into';
+// The modes of a schedule (see schedules.ts): run starts an agent without a topic, into prompts an existing topic.
+export type Mode = 'run' | 'into';
+// A bot message sent into the schedule's bound chat during a topic-less run (see Schedules.sendByAgent), kept so a later thread reply can
+// carry it as context for the new topic's agent.
+export type SentScheduleMessage = {
+  messageIds: string[];
+  text: string;
+  at: number;
+};
+// The in-progress state of a topic-less schedule run (mode run), persisted so Bridge can keep following a running agent across restarts
+// and fail one interrupted mid-start.
+export type ActiveRun = {
+  n: number;
+  due: number;
+  at: number;
+  startedAt: number;
+  state: 'starting' | 'running';
+  machineId: string;
+  agent: string;
+  agentName: string;
+  agentConfigId: string;
+  projectId?: string;
+  branch?: string;
+  cwd?: string;
+  stateSeq?: number;
+  replySeq?: number;
+};
 // A schedule of a binding (see Schedules.add).
 export type Schedule = {
   id: string;
@@ -181,15 +205,20 @@ export type Schedule = {
   handledUntil: number;
   count: number;
   runs: Run[];
+  active?: ActiveRun;
+  sent?: SentScheduleMessage[];
 };
 export type Run = {
   due: number;
   at: number;
-  outcome: 'started' | 'skipped' | 'missed' | 'failed';
+  outcome: 'running' | 'done' | 'started' | 'skipped' | 'missed' | 'failed';
   n?: number;
   topicId?: string;
   reason?: string;
   last?: number;
+  endedAt?: number;
+  conclusion?: string;
+  sentCount?: number;
 };
 // The index entry of a skill of the platform (see skills.ts).
 export type Skill = { name: string; description: string; preload: boolean; digest: string };

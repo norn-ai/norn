@@ -1,4 +1,4 @@
-import type { Machine, Binding, Project, AgentConfig, Topic, Skill, Log } from './state.ts';
+import type { Machine, Binding, Project, AgentConfig, Topic, Skill, Log, Schedule, Run } from './state.ts';
 import type { ListedAgent } from './runtime.ts';
 import type { ClientStatus } from './clients.ts';
 import type { Platforms } from './platform.ts';
@@ -27,6 +27,13 @@ export type ConsoleTopic = Omit<
 >;
 // A project tells whether it adopted a directory (a migrated project), never which: the machines decide where a project's files are.
 export type ConsoleProject = Omit<Project, 'adopted'> & { adopted: boolean };
+export type ConsoleRun = Run;
+export type ConsoleSchedule = Omit<Schedule, 'active' | 'sent'> & {
+  phrase: string;
+  next: number | null;
+  active: boolean;
+  topicTitle?: string | null;
+};
 export type ConsoleState = {
   host: string;
   version: string;
@@ -38,5 +45,6 @@ export type ConsoleState = {
   bindings: Binding[];
   skills: Skill[];
   topics: ConsoleTopic[];
+  schedules: ConsoleSchedule[];
   logs: Log[];
 };

@@ -1,45 +1,78 @@
 import { uuid, enqueue, publicText } from './core.ts';
 import { parseCron, zone, next, previous, when } from './cron.ts';
-import { notice } from './message-cards.ts';
+import { notice, replyCards } from './message-cards.ts';
 import { clip } from './request-cards.ts';
-import { titleOf } from './attachments.ts';
 import { promptLimit } from './platform.ts';
-import type { Store } from './core.ts';
-import type { App, Mode, Schedule, Run, Topic } from './state.ts';
+import { permissionMode } from './agent-configs.ts';
+import { mentionMembers, membersOrNone, defaultMemberWaitMs } from './mentions.ts';
+import { workspaceOf, hasBranch, freeBranch } from './workspaces.ts';
+import { randomBranch } from './worktree-branch.mjs';
+import type { Store, Operations } from './core.ts';
+import type { ActiveRun, App, Binding, Kind, Machine, Mode, Run, Schedule, Topic } from './state.ts';
 import type { Topics } from './topics.ts';
 import type { Platforms } from './platform.ts';
+import type { MachineRuntime } from './machine-runtime.ts';
 import type { AgentState } from './runtime.ts';
+
 // Schedules: besides a person's message, the other way that work reaches the agents of a binding. At each time of its cron expression in
-// its time zone (see cron.ts) a schedule either opens a new topic for its task (mode new: the bot posts the run's card into the chat and
-// the topic opens under it, see Topics.begin) or gives its task to the agent of one topic of the binding, as a person's message in its
-// thread would (mode into). A run in mode new waits while the agent of the previous run has not finished; a run in mode into goes to its
-// agent whatever it is doing, as a person's message would, and is skipped only when the agent waits for a confirmation. Bridge only decides when and where; what the task means is the agent's.
-export const modes: Record<Mode, string> = { new: '每次开新话题', into: '发进话题' };
-// Whether v names a mode: a string that is the name of a property of modes. Not a value that merely prints as one, such as a list.
+// its time zone (see cron.ts) a schedule either runs a fresh agent without a Feishu topic (mode run: Bridge follows the agent to the end
+// of its turn, records its final reply as the run's conclusion, closes the agent and cleans up its temporary workspace; the agent posts to
+// the bound chat only when it calls bridge-schedule send) or gives its task to the agent of one topic of the binding (mode into).
+export const modes: Record<Mode, string> = { run: '独立运行', into: '发进话题' };
+
+// Whether v names a mode: a string that is the name of a property of modes.
 export const isMode = (v: unknown): v is Mode => typeof v === 'string' && Object.hasOwn(modes, v);
-// The latest time due runs only when it is at most this late; the times before it, which only a Bridge that was down leaves, are missed.
-const grace = 2 * 3600000;
-// Mode new keeps the topics of its latest runs, and of the older runs those in which a person wrote within the quiet time (see prune).
-const kept = 3,
-  quiet = 24 * 3600000;
-// The runs that a schedule keeps in its record.
-const history = 20;
-// What cards and logs call schedule s: the first 8 characters of its id, which bridge-schedule also takes (see AgentSchedules).
+
+// The latest time due runs only when it is at most this late; earlier times left while Bridge was down are recorded as missed.
+const graceMs = 2 * 3600000;
+const defaultRunTimeoutMs = 30 * 60000;
+const workspaceTimeoutMs = 600000;
+const launchTimeoutMs = 60000;
+const historyLimit = 20;
+const sentHistoryLimit = 50;
+const conclusionLimit = 2000;
+
+// What cards and logs call schedule s: the first 8 characters of its id, which bridge-schedule also takes.
 export const short = (s: { id: string }) => s.id.slice(0, 8);
+
 const brief = (e: Error | undefined) => publicText(e?.message).split('\n')[0].slice(0, 200);
-const busyReason = '上一次运行还没有结束',
-  blockedReason = 'Agent 在等确认，这一次没有发',
-  endedReason = '话题当前没有运行中的 Agent 会话，定时任务已暂停',
-  unboundReason = '会话绑定已移除，定时任务已暂停',
-  missedReason = 'Bridge 当时没有运行';
-// Whether an agent of an agent list works or waits for a confirmation: for mode new, whose previous run has then not finished.
-const working = (agent: AgentState | null | undefined) => ['working', 'blocked'].includes(agent?.status);
-// The card of run n of schedule s, due at due: which schedule, which run, when, and its task.
+
+const busyReason = '上一次运行还没有结束';
+const blockedReason = 'Agent 在等确认，这一次没有发';
+const runBlockedReason = 'Agent 在等待确认（权限请求或终端里的提示），没有人能回答，已中止';
+const runTimeoutReason = '运行超过 30 分钟超时，已中止';
+const runExitedReason = 'Agent 会话意外退出';
+const runInterruptedReason = 'Bridge 重启时 Agent 启动未完成';
+const endedReason = '话题当前没有运行中的 Agent 会话，定时任务已暂停';
+const unboundReason = '会话绑定已移除，定时任务已暂停';
+const missedReason = 'Bridge 当时没有运行';
+
+const isBlocked = (agent: AgentState) => agent.status === 'blocked' || agent.requestIds.length > 0;
+
+const turnEnded = (seq: number | undefined, agent: AgentState) =>
+  !isBlocked(agent) && ['idle', 'done'].includes(agent.status) && seq != null && agent.stateSeq > seq;
+
+// The card of run n of schedule s in mode into, due at due: which schedule, which run, when, and its task.
 const runCard = (s: Schedule, n: number, due: number) => ({
   card: notice(`定时任务 ${short(s)} · 第 ${n} 次运行 · ${when(due, s.timeZone)}\n${clip(s.task, 300)}`),
 });
-// A schedule as list returns it: without its runs, with the time of its next run.
-export type Listed = Omit<Schedule, 'runs'> & { next: number | null };
+
+// The prompt given to the agent of a topic-less run (mode run).
+function runPrompt(s: Schedule, b: Binding, n: number, due: number): string {
+  return [
+    `[定时任务 ${short(s)} · 第 ${n} 次运行 · ${when(due, s.timeZone)}]`,
+    '你在定时任务的独立运行中，没有飞书话题，你的最终回复不会发到飞书群里，只会被 Bridge 记为这次运行的结论；本轮结束后你的会话会被关闭。',
+    `- 有需要通知聊天成员的内容时，运行 \`bridge-schedule send --text <正文>\` 以机器人身份发到绑定聊天「${b.name}」（正文里写 \`@名字\` 会变成真正的 @）；没有需要通知的内容就什么都不要发，直接简短写出结论结束即可。`,
+    `- 如果这件事需要持续跟进或和所有者交互，可以运行 \`bridge-task bind --chat "${b.name}" --title <标题>\` 给自己绑定一个飞书话题；绑定后你的会话不会在本次运行结束时关闭，后续回复会发到那个话题里。`,
+    '',
+    '任务：',
+    s.task,
+  ].join('\n');
+}
+
+// A schedule as list returns it: without its runs, active state or sent buffer, with the time of its next run.
+export type Listed = Omit<Schedule, 'runs' | 'active' | 'sent'> & { next: number | null };
+
 // A schedule as add takes it, every field still to be checked.
 type Asked = {
   bindingId: unknown;
@@ -50,98 +83,150 @@ type Asked = {
   task: unknown;
   createdBy?: Record<string, unknown>;
 };
-// The topics that the runs of schedule s opened.
-type Scheduled = Topic & { scheduled: NonNullable<Topic['scheduled']> };
-const by =
-  (s: Schedule) =>
-  (t: Topic): t is Scheduled =>
-    t.scheduled?.id === s.id;
+
 type Deps = {
-  topics: Pick<Topics, 'begin' | 'queue' | 'alive' | 'prompt' | 'notify' | 'retire'>;
+  topics: Pick<Topics, 'queue' | 'alive' | 'prompt' | 'notify' | 'topicOfAgent'>;
+  runtime?: MachineRuntime;
+  prepareWorkspace?: Operations['prepareWorkspace'];
+  removeWorkspace?: Operations['removeWorkspace'];
+  prepareLaunch?: Operations['prepareLaunch'];
+  placeSkills?: (m: Machine, cwd: string, kind: Kind, skills: string[]) => Promise<string[]>;
+  machine?: (id: string) => Machine;
   app: (id: string) => App;
   send: Platforms['send'];
   reply: Platforms['reply'];
+  members?: Platforms['members'];
   now?: () => number;
   every?: number;
+  runTimeoutMs?: number;
+  memberWaitMs?: number;
 };
+
 export class Schedules {
   declare store: Store;
   declare topics: Deps['topics'];
+  declare runtime: MachineRuntime | undefined;
+  declare prepareWorkspace: Operations['prepareWorkspace'] | undefined;
+  declare removeWorkspace: Operations['removeWorkspace'] | undefined;
+  declare prepareLaunch: Operations['prepareLaunch'] | undefined;
+  declare placeSkills: Deps['placeSkills'];
+  declare machine: Deps['machine'];
   declare app: Deps['app'];
-  declare send: Deps['send'];
-  declare reply: Deps['reply'];
+  declare send: Platforms['send'];
+  declare reply: Platforms['reply'];
+  declare members: Deps['members'];
   declare now: () => number;
   declare every: number;
+  declare runTimeoutMs: number;
+  declare memberWaitMs: number;
   declare queues: Map<string, Promise<unknown>>;
+  declare blockedSeen: Map<string, number>;
   declare timer: NodeJS.Timeout | null;
-  // topics are the topics of the bindings (see topics.ts); app(id) returns an app or throws; send(app,chatId,{card}) posts a message of the
-  // bot into a chat outside any thread and resolves to its id, and reply(app,chatId,rootId,{card}) one into the thread of a topic. now() is
-  // the clock, and every the milliseconds between two checks of the timer.
-  constructor(store: Store, { topics, app, send, reply, now = Date.now, every = 10000 }: Deps) {
+
+  constructor(
+    store: Store,
+    {
+      topics,
+      runtime,
+      prepareWorkspace,
+      removeWorkspace,
+      prepareLaunch,
+      placeSkills,
+      machine,
+      app,
+      send,
+      reply,
+      members,
+      now = Date.now,
+      every = 10000,
+      runTimeoutMs = defaultRunTimeoutMs,
+      memberWaitMs = defaultMemberWaitMs,
+    }: Deps,
+  ) {
     this.store = store;
     this.topics = topics;
+    this.runtime = runtime;
+    this.prepareWorkspace = prepareWorkspace;
+    this.removeWorkspace = removeWorkspace;
+    this.prepareLaunch = prepareLaunch;
+    this.placeSkills = placeSkills;
+    this.machine = machine;
     this.app = app;
     this.send = send;
     this.reply = reply;
+    this.members = members;
     this.now = now;
     this.every = every;
+    this.runTimeoutMs = runTimeoutMs;
+    this.memberWaitMs = memberWaitMs;
     this.queues = new Map();
+    this.blockedSeen = new Map();
     this.timer = null;
+
+    // A start interrupted by a restart cannot be resumed; mark it failed and notify the owner.
+    const interrupted = store.data.schedules.filter((s) => s.active?.state === 'starting');
+    for (const s of interrupted) {
+      const active = s.active!;
+      const run = this.findActiveRun(s, active);
+      delete s.active;
+      if (run) {
+        run.outcome = 'failed';
+        run.reason = runInterruptedReason;
+        run.endedAt = this.now();
+      }
+      this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次运行在 Bridge 重启时启动未完成，已标记失败`, 'error');
+      void this.notifyFailure(s, this.binding(s.bindingId), active.n, active.due, runInterruptedReason);
+    }
+    if (interrupted.length) store.save();
   }
+
   start() {
     this.timer ??= setInterval(() => this.tick(), this.every);
   }
+
   stop() {
     clearInterval(this.timer ?? undefined);
     this.timer = null;
   }
-  // A new schedule of binding bindingId: mode new opens a new topic at each run, mode into gives the task to the agent of topic topicId of
-  // the binding. cron and timeZone say when and task what (see check); createdBy says who asked for it, as {topicId, openId}, both optional.
-  // Its times count from now. Returns a copy of the record {id, bindingId, mode, topicId?, cron, timeZone, task, paused, createdBy,
-  // createdAt, handledUntil, count, runs}: the times up to handledUntil are handled, count runs have started, and runs holds the latest
-  // runs as {due, at, outcome, n?, topicId?, reason?, last?}, where due is the time of the run and at when Bridge handled it; outcome is
-  // started (n numbers it, topicId is the topic it opened or prompted), skipped or failed with reason, or missed with reason, last being the
-  // latest of the times missed since due.
+
   add({ bindingId, mode, topicId, cron, timeZone, task, createdBy }: Asked) {
     const b = this.binding(bindingId);
     if (!b) throw Error('会话绑定不存在');
-    if (!isMode(mode)) throw Error('模式无效，应为 new 或 into');
+    if (!isMode(mode)) throw Error('模式无效，应为 run 或 into');
     const topic = mode === 'into' ? this.store.data.topics.find((t) => t.id === topicId && t.bindingId === b.id) : null;
     if (mode === 'into' && !topic) throw Error('话题不存在');
-    const now = this.now(),
-      s: Schedule = {
-        id: uuid(),
-        bindingId: b.id,
-        mode,
-        ...(topic && { topicId: topic.id }),
-        ...this.check({ cron, timeZone, task }),
-        paused: false,
-        createdBy: Object.fromEntries(
-          ['topicId', 'openId'].filter((k) => typeof createdBy?.[k] === 'string').map((k) => [k, createdBy?.[k]]),
-        ),
-        createdAt: now,
-        handledUntil: now,
-        count: 0,
-        runs: [],
-      };
+    const now = this.now();
+    const s: Schedule = {
+      id: uuid(),
+      bindingId: b.id,
+      mode,
+      ...(topic && { topicId: topic.id }),
+      ...this.check({ cron, timeZone, task }),
+      paused: false,
+      createdBy: Object.fromEntries(
+        ['topicId', 'openId'].filter((k) => typeof createdBy?.[k] === 'string').map((k) => [k, createdBy?.[k]]),
+      ),
+      createdAt: now,
+      handledUntil: now,
+      count: 0,
+      runs: [],
+    };
     this.store.data.schedules.push(s);
     this.store.save();
     this.log(s, `已添加定时任务 ${short(s)}（${s.cron}，${s.timeZone}，${modes[mode]}）`);
     return structuredClone(s);
   }
-  // cron, timeZone and task as stored: the expression with single spaces, the time zone in its canonical form and the task trimmed, at most
-  // as long as a message that a person can prompt an agent with (see promptLimit in platform.ts). Throws when one is invalid or the
-  // expression has no time left to run.
+
   check({ cron, timeZone, task }: { cron: unknown; timeZone: unknown; task: unknown }) {
-    const c = parseCron(cron),
-      tz = zone(timeZone);
-    if (typeof task !== 'string' || !task.trim() || task.trim().length > promptLimit)
+    const c = parseCron(cron);
+    const tz = zone(timeZone);
+    if (typeof task !== 'string' || !task.trim() || task.trim().length > promptLimit) {
       throw Error(`任务文字为空或超过 ${promptLimit} 字`);
+    }
     if (next(c, tz, this.now()) == null) throw Error('这个时间表达式不会再运行');
     return { cron: String(cron).trim().split(/\s+/).join(' '), timeZone: tz, task: task.trim() };
   }
-  // Changes the cron expression, the time zone or the task of schedule id, checked like add; the mode, the binding and the topic stay. Its
-  // times count from now. Returns a copy.
+
   update(
     id: string,
     { cron, timeZone, task }: { cron?: unknown; timeZone?: unknown; task?: unknown; [field: string]: unknown } = {},
@@ -154,6 +239,7 @@ export class Schedules {
     this.log(s, `定时任务 ${short(s)} 已修改（${s.cron}，${s.timeZone}）`);
     return structuredClone(s);
   }
+
   pause(id: string) {
     const s = this.get(id);
     s.paused = true;
@@ -161,7 +247,7 @@ export class Schedules {
     this.log(s, `定时任务 ${short(s)} 已暂停`);
     return structuredClone(s);
   }
-  // Its times count from now: the times that fell into the pause are not made up for.
+
   resume(id: string) {
     const s = this.get(id);
     Object.assign(s, { paused: false, handledUntil: this.now() });
@@ -169,88 +255,204 @@ export class Schedules {
     this.log(s, `定时任务 ${short(s)} 已恢复`);
     return structuredClone(s);
   }
-  // The topics that its runs opened stay.
+
   remove(id: string) {
     const s = this.get(id);
     this.store.data.schedules = this.store.data.schedules.filter((x) => x !== s);
+    this.blockedSeen.delete(s.id);
     this.store.save();
     this.log(s, `定时任务 ${short(s)} 已删除`);
   }
-  // Copies of the schedules, of binding bindingId when given, without their runs and with next, the time of their next run, null while paused.
+
   list(bindingId?: string): Listed[] {
     const now = this.now();
     return this.store.data.schedules
       .filter((s) => !bindingId || s.bindingId === bindingId)
-      .map(({ runs, ...s }) => ({
+      .map(({ runs, active, sent, ...s }) => ({
         ...structuredClone(s),
         next: s.paused ? null : next(parseCron(s.cron), s.timeZone, Math.max(now, s.handledUntil)),
       }));
   }
+
   runs(id: string) {
     return structuredClone(this.get(id).runs);
   }
+
   get(id: string) {
     const s = this.store.data.schedules.find((x) => x.id === id);
     if (!s) throw Error('定时任务不存在');
     return s;
   }
-  // Runs what is due in the schedules that are not paused, each schedule in its own queue (see fire), and resolves once those runs are
-  // recorded. A schedule handles its times in order and each at most once: handledUntil, the latest time due, and the record of the times it
-  // missed are on disk before anything is awaited (see due). A schedule whose times cannot be computed, such as one whose time zone Intl no
-  // longer knows, is paused. Never rejects.
+
+  // Checks active runs for topic handoff or timeout, then runs what is due in non-paused schedules. Never rejects.
   tick() {
     const now = this.now();
+    const tasks: Promise<unknown>[] = [];
+
+    for (const s of this.store.data.schedules) {
+      if (s.active?.state === 'running') {
+        tasks.push(
+          enqueue(this.queues, s.id, async () => {
+            if (s.active?.state !== 'running') return;
+            if (this.reconcileBound(s)) return;
+            if (this.now() - s.active.startedAt >= this.runTimeoutMs) {
+              await this.abortRun(s, runTimeoutReason);
+            }
+          }),
+        );
+      }
+    }
+
+    for (const s of this.store.data.schedules.filter((x) => !x.paused)) {
+      let due: number | undefined;
+      try {
+        due = this.due(s, now);
+      } catch (e) {
+        s.paused = true;
+        this.store.save();
+        this.log(s, `定时任务 ${short(s)} 的时间无法计算，已暂停：${brief(e)}`, 'error');
+        continue;
+      }
+      if (due != null) {
+        tasks.push(enqueue(this.queues, s.id, () => this.fire(s, due!)));
+      }
+    }
+
+    return Promise.all(tasks);
+  }
+
+  // Follows active topic-less runs on machine m from each 5-second poll (see refresh in server.ts). Never rejects.
+  sync(m: Machine, agents: AgentState[]) {
+    const activeSchedules = this.store.data.schedules.filter(
+      (s) => s.active?.state === 'running' && s.active.machineId === m.id,
+    );
     return Promise.all(
-      this.store.data.schedules
-        .filter((s) => !s.paused)
-        .map((s) => {
-          let due: number | undefined;
-          try {
-            due = this.due(s, now);
-          } catch (e) {
-            s.paused = true;
-            this.store.save();
-            this.log(s, `定时任务 ${short(s)} 的时间无法计算，已暂停：${brief(e)}`, 'error');
+      activeSchedules.map((s) => {
+        const active = s.active!;
+        const agent = agents.find((x) => x.ref === active.agent && x.claimed);
+        const bound = Boolean(this.topics.topicOfAgent(m, active.agent));
+        const timedOut = this.now() - active.startedAt >= this.runTimeoutMs;
+        const blocked = agent ? this.checkBlocked(s, agent) : false;
+        const finished = agent ? turnEnded(active.stateSeq, agent) : false;
+
+        if (agent && !bound && !timedOut && !blocked && !finished) return;
+
+        return enqueue(this.queues, s.id, async () => {
+          if (s.active?.state !== 'running') return;
+          if (this.reconcileBound(s)) return;
+          if (this.now() - s.active.startedAt >= this.runTimeoutMs) {
+            await this.abortRun(s, runTimeoutReason);
             return;
           }
-          if (due != null) return enqueue(this.queues, s.id, () => this.fire(s, due));
-        }),
+          if (!agent) {
+            await this.handleMissingAgent(s, m);
+            return;
+          }
+          if (blocked) {
+            await this.abortRun(s, runBlockedReason);
+            return;
+          }
+          if (finished) {
+            await this.finishRun(s, m, agent);
+          }
+        }).catch((e) => this.log(s, `定时任务 ${short(s)} 跟进状态出错，${brief(e)}`, 'error'));
+      }),
     );
   }
-  // The time of schedule s to run at now, or nothing. Of the times due only the latest runs, and only when it is at most 2 hours late: a
-  // short restart does not cost a daily run, and one after a long stop does not start a series of runs. The other times due are recorded as
-  // missed, in one record from the first to the last of them.
+
+  // Whether an active topic-less schedule run holds agent ref on machineId.
+  isActiveAgent(machineId: string, ref: string): boolean {
+    return this.store.data.schedules.some(
+      (s) => s.active?.machineId === machineId && s.active.agent !== '' && s.active.agent === ref,
+    );
+  }
+
+  // Finds a recent bot message sent by a schedule of bindingId matching any of messageIds.
+  findSentMessage(bindingId: string, messageIds: string[]): { scheduleId: string; text: string } | undefined {
+    if (!messageIds.length) return undefined;
+    for (const s of this.store.data.schedules) {
+      if (s.bindingId !== bindingId || !s.sent?.length) continue;
+      for (let i = s.sent.length - 1; i >= 0; i--) {
+        const entry = s.sent[i];
+        if (entry.messageIds.some((id) => messageIds.includes(id))) {
+          return { scheduleId: s.id, text: entry.text };
+        }
+      }
+    }
+    return undefined;
+  }
+
+  // bridge-schedule send: posts text as the bot into the bound chat of the active topic-less run that agent belongs to.
+  async sendByAgent(m: Machine, agent: string, rawText: unknown): Promise<{ chat: string; messageIds: string[] }> {
+    if (typeof rawText !== 'string' || !rawText.trim()) {
+      throw Error('消息正文不能为空');
+    }
+    const body = rawText.trim();
+    if (body.length > promptLimit) {
+      throw Error(`消息正文超过 ${promptLimit} 个字符，请缩短后再发送`);
+    }
+    const s = this.store.data.schedules.find(
+      (x) => x.active?.machineId === m.id && x.active.agent === agent && x.active.agent !== '',
+    );
+    if (!s || this.reconcileBound(s) || !s.active) {
+      throw Error(
+        '当前 Agent 不是正在运行的独立定时任务：只有在定时任务独立运行时才能用 bridge-schedule send 往绑定的聊天发消息',
+      );
+    }
+    const b = this.binding(s.bindingId);
+    if (!b) throw Error('会话绑定不存在');
+    const a = this.app(b.appId);
+    const chatMembers =
+      body.includes('@') && this.members ? await membersOrNone(this.members(a, b.chatId), this.memberWaitMs) : [];
+    const mentioned = mentionMembers(body, chatMembers);
+    const cards = replyCards({ text: mentioned });
+    const messageIds: string[] = [];
+    for (const card of cards) {
+      messageIds.push(await this.send(a, b.chatId, { card }));
+    }
+    s.sent = [...(s.sent ?? []), { messageIds, text: body, at: this.now() }].slice(-sentHistoryLimit);
+    const run = this.findActiveRun(s, s.active);
+    if (run) {
+      run.sentCount = (run.sentCount ?? 0) + 1;
+    }
+    this.store.save();
+    this.log(s, `定时任务 ${short(s)} 第 ${s.active.n} 次运行已往「${b.name}」发送消息`);
+    return { chat: b.name, messageIds };
+  }
+
   due(s: Schedule, now: number) {
-    // A time is due, so there is a latest.
-    const c = parseCron(s.cron),
-      first = next(c, s.timeZone, s.handledUntil);
+    const c = parseCron(s.cron);
+    const first = next(c, s.timeZone, s.handledUntil);
     if (first == null || first > now) return;
-    const latest = previous(c, s.timeZone, now + 1)!,
-      late = now - latest > grace;
+    const latest = previous(c, s.timeZone, now + 1)!;
+    const late = now - latest > graceMs;
     s.handledUntil = latest;
     if (late || first < latest) {
       const last = late ? latest : previous(c, s.timeZone, latest)!;
       this.record(s, { due: first, ...(last > first && { last }), at: now, outcome: 'missed', reason: missedReason });
-    } else this.store.save();
+    } else {
+      this.store.save();
+    }
     return late ? undefined : latest;
   }
-  // Runs schedule s for its time due in its mode, unless it was removed or paused while queued. Never rejects: a failure is recorded with a
-  // reason that carries no details, which only the log keeps.
+
   async fire(s: Schedule, due: number) {
     if (s.paused || !this.store.data.schedules.includes(s)) return;
     const at = this.now();
     try {
-      await (s.mode === 'into' ? this.into(s, due, at) : this.open(s, due, at));
+      await (s.mode === 'into' ? this.into(s, due, at) : this.startRun(s, due, at));
     } catch (e) {
-      this.record(s, { due, at, outcome: 'failed', reason: '运行出错，详见连接日志' });
+      const reason = '运行出错，详见连接日志';
+      this.record(s, { due, at, outcome: 'failed', reason, endedAt: this.now() });
       this.log(s, `定时任务 ${short(s)} 运行出错，${brief(e)}`, 'error');
+      if (s.mode === 'run') {
+        await this.notifyFailure(s, this.binding(s.bindingId), undefined, due, reason);
+      }
     }
   }
-  // A run of schedule s in mode new: unless the agent of its previous run has not finished (see busy), the bot posts the run's card into the
-  // chat of the binding and a topic opens under it with the task as its first message (see Topics.begin), which nobody wrote and gets no
-  // reaction; then the topics of older runs go (see prune). A run whose topic did not get the task to its agent is failed. A binding that
-  // was removed pauses the schedule.
-  async open(s: Schedule, due: number, at: number) {
+
+  // Starts a topic-less run (mode run) for schedule s.
+  async startRun(s: Schedule, due: number, at: number) {
     const b = this.binding(s.bindingId);
     if (!b) {
       s.paused = true;
@@ -258,48 +460,322 @@ export class Schedules {
       this.log(s, `定时任务 ${short(s)} 的会话绑定已移除，已暂停`);
       return;
     }
-    const last = this.store.data.topics
-      .filter(by(s))
-      .reduce<Scheduled | null>((x, t) => (!x || t.scheduled.n > x.scheduled.n ? t : x), null);
-    if (await this.busy(last)) return this.record(s, { due, at, outcome: 'skipped', reason: busyReason });
-    const a = this.app(b.appId),
-      n = s.count + 1;
-    let root: string;
-    try {
-      root = await this.send(a, b.chatId, runCard(s, n, due));
-    } catch (e) {
-      this.record(s, { due, at, outcome: 'failed', reason: '未能在群里发出这次运行的消息' });
-      this.log(s, `定时任务 ${short(s)} 未能发出运行的消息，${brief(e)}`, 'error');
+    if (s.active) {
+      this.reconcileBound(s);
+    }
+    if (s.active && s.active.state === 'running' && this.now() - s.active.startedAt >= this.runTimeoutMs) {
+      await this.abortRun(s, runTimeoutReason);
+    }
+    if (s.active) {
+      this.record(s, { due, at, outcome: 'skipped', reason: busyReason });
       return;
     }
-    const { topic, delivered } = this.topics.begin(a, b, root, {
-      title: titleOf({ content: s.task }),
-      msg: { messageId: root, content: s.task },
-      fields: { scheduled: { id: s.id, n } },
-    });
+
+    const n = s.count + 1;
+    const config = this.store.data.agentConfigs.find((c) => c.id === b.defaultAgentConfigId);
+    if (!config) {
+      const reason = 'Agent 启动失败：Agent 配置不存在';
+      s.count = n;
+      this.record(s, { due, at, outcome: 'failed', n, reason, endedAt: this.now() });
+      this.log(s, `定时任务 ${short(s)} 第 ${n} 次运行失败，${reason}`, 'error');
+      await this.notifyFailure(s, b, n, due, reason);
+      return;
+    }
+    const project = b.defaultProjectId ? this.store.data.projects.find((p) => p.id === b.defaultProjectId) : undefined;
+    if (b.defaultProjectId && !project) {
+      const reason = 'Agent 启动失败：项目不存在';
+      s.count = n;
+      this.record(s, { due, at, outcome: 'failed', n, reason, endedAt: this.now() });
+      this.log(s, `定时任务 ${short(s)} 第 ${n} 次运行失败，${reason}`, 'error');
+      await this.notifyFailure(s, b, n, due, reason);
+      return;
+    }
+
+    let m: Machine;
+    try {
+      m = this.machine!(config.machineId);
+      if (!m.enabled) throw Error(`Bridge 已断开机器 ${m.name} 的桥接`);
+    } catch (e) {
+      const reason = `Agent 启动失败：${brief(e)}`;
+      s.count = n;
+      this.record(s, { due, at, outcome: 'failed', n, reason, endedAt: this.now() });
+      this.log(s, `定时任务 ${short(s)} 第 ${n} 次运行失败，${reason}`, 'error');
+      await this.notifyFailure(s, b, n, due, reason);
+      return;
+    }
+
+    const agentName = `schedule-${short(s)}-${n}`;
+    const workspaceId = `schedule-${s.id}-${n}`;
+    const branch = hasBranch(project) ? freeBranch(randomBranch('schedule'), null, this.store.data.topics) : undefined;
+
     s.count = n;
-    const run = this.record(s, { due, at, outcome: 'started', n, topicId: topic.id });
-    const [agent] = await Promise.all([delivered, this.prune(s)]);
-    if (!agent) this.fail(run, topic.state === 'failed' ? 'Agent 启动失败' : '任务没有发给 Agent');
+    const run = this.record(s, { due, at, outcome: 'running', n });
+    const active: ActiveRun = {
+      n,
+      due,
+      at,
+      startedAt: this.now(),
+      state: 'starting',
+      machineId: m.id,
+      agent: '',
+      agentName,
+      agentConfigId: config.id,
+      ...(project && { projectId: project.id }),
+      ...(branch && { branch }),
+    };
+    s.active = active;
+    this.store.save();
+
+    let dir: string;
+    try {
+      const ws = await this.prepareWorkspace!(
+        m,
+        { project: workspaceOf(project, m.id), topicId: workspaceId, ...(branch && { branch }) },
+        { timeoutMs: workspaceTimeoutMs },
+      );
+      dir = ws.dir;
+      active.cwd = dir;
+      this.store.save();
+
+      if (this.placeSkills) {
+        try {
+          for (const p of await this.placeSkills(m, dir, config.kind, project?.skills ?? [])) {
+            this.store.log('skill', `${b.name}：${p} 已存在同名 skill，不是 Bridge 写入的，未改动`);
+          }
+        } catch (e) {
+          this.store.log('skill', `${b.name}：未能在 ${dir} 放置 skill，${brief(e)}`, 'error');
+        }
+      }
+
+      const { args } = await this.prepareLaunch!(
+        m,
+        {
+          kind: config.kind,
+          ...(config.model && { model: config.model }),
+          ...(config.kind === 'claude' && { permissionMode: permissionMode(config) }),
+          ...(config.allowedCommands && { allowedCommands: config.allowedCommands }),
+          dir,
+        },
+        { timeoutMs: launchTimeoutMs },
+      );
+
+      const agentRef = await this.runtime!.start(m, {
+        kind: config.kind,
+        name: agentName,
+        cwd: dir,
+        group: '飞书 · ' + b.name,
+        title: `定时任务 ${short(s)} · 第 ${n} 次`,
+        command: args,
+      });
+      active.agent = agentRef;
+      this.store.save();
+
+      await this.runtime!.claim(m, agentRef);
+    } catch (e) {
+      const reason = e.code === 'client_offline' ? brief(e) : `Agent 启动失败：${brief(e)}`;
+      if (active.agent) await this.closeAgentQuietly(s, m, active.agent);
+      if (active.cwd) await this.cleanupWorkspace(s, active);
+      delete s.active;
+      this.failRun(run, reason);
+      this.log(s, `定时任务 ${short(s)} 第 ${n} 次运行启动失败，${brief(e)}`, 'error');
+      await this.notifyFailure(s, b, n, due, reason);
+      return;
+    }
+
+    let prompted: AgentState;
+    try {
+      prompted = await this.runtime!.prompt(m, active.agent, runPrompt(s, b, n, due));
+    } catch (e) {
+      const reason = e.code === 'agent_blocked' ? runBlockedReason : '任务没有发给 Agent';
+      await this.closeAgentQuietly(s, m, active.agent);
+      await this.cleanupWorkspace(s, active);
+      delete s.active;
+      this.failRun(run, reason);
+      this.log(s, `定时任务 ${short(s)} 第 ${n} 次运行的任务没有发给 Agent，${brief(e)}`, 'error');
+      await this.notifyFailure(s, b, n, due, reason);
+      return;
+    }
+
+    active.state = 'running';
+    active.stateSeq = prompted.stateSeq;
+    active.replySeq = prompted.replySeq ?? 0;
+    this.store.save();
+    this.log(s, `定时任务 ${short(s)} 第 ${n} 次独立运行已启动`);
   }
-  // Whether topic t has not finished: it is still starting, or its agent works or waits for a confirmation. The agent is read in the topic's
-  // queue, after what is queued there (see Topics.alive, which also ends a topic whose agent is gone).
-  async busy(t: Topic | null) {
-    if (t?.state === 'starting') return true;
-    if (t?.state !== 'ready') return false;
-    return working(await this.topics.queue(t, () => this.topics.alive(this.app(t.appId), t)));
+
+  // Checks whether the active run's agent has bound itself to a ready topic; if so, hands off cleanly without closing it.
+  reconcileBound(s: Schedule): boolean {
+    const active = s.active;
+    if (!active || !active.agent || !this.machine) return false;
+    let m: Machine;
+    try {
+      m = this.machine(active.machineId);
+    } catch {
+      return false;
+    }
+    const topic = this.topics.topicOfAgent(m, active.agent);
+    if (!topic) return false;
+    const run = this.findActiveRun(s, active);
+    delete s.active;
+    this.blockedSeen.delete(s.id);
+    if (run) {
+      run.outcome = 'done';
+      run.topicId = topic.id;
+      run.endedAt = this.now();
+      run.conclusion = `已绑定到话题「${topic.title}」`;
+    }
+    this.store.save();
+    this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次运行已绑定到话题「${topic.title}」`);
+    return true;
   }
-  // A run of schedule s in mode into, in the queue of its topic: the run's card goes into the thread and the task to the agent like a
-  // person's message, without a reaction, and the COT of the turn answers the card (see Topics.prompt). An agent that works gets it queued
-  // by its CLI. One that waits for a confirmation refuses prompts, and Topics.forward would then tell the thread to resend the message,
-  // which is wrong for a run; so that run is skipped before its card is posted. A topic that has ended, also one whose agent turns out to be gone, pauses the schedule (see ended).
+
+  // Requires two consecutive polls seeing the same blocked stateSeq to avoid transient flicker.
+  checkBlocked(s: Schedule, agent: AgentState): boolean {
+    if (!isBlocked(agent)) {
+      this.blockedSeen.delete(s.id);
+      return false;
+    }
+    const previousSeq = this.blockedSeen.get(s.id);
+    this.blockedSeen.set(s.id, agent.stateSeq);
+    return previousSeq === agent.stateSeq;
+  }
+
+  // Confirms with a fresh runtime.list before failing a run whose agent was missing from a poll.
+  async handleMissingAgent(s: Schedule, m: Machine) {
+    const active = s.active;
+    if (!active || active.state !== 'running') return;
+    let agents: AgentState[];
+    try {
+      agents = await this.runtime!.list(m);
+    } catch {
+      return;
+    }
+    if (s.active !== active) return;
+    if (this.reconcileBound(s)) return;
+    const stillHere = agents.find((x) => x.ref === active.agent && x.claimed);
+    if (stillHere) return;
+    await this.cleanupWorkspace(s, active);
+    const run = this.findActiveRun(s, active);
+    delete s.active;
+    this.blockedSeen.delete(s.id);
+    if (run) this.failRun(run, runExitedReason);
+    else this.store.save();
+    this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次运行的 Agent 意外退出`, 'error');
+    await this.notifyFailure(s, this.binding(s.bindingId), active.n, active.due, runExitedReason);
+  }
+
+  // Completes a topic-less run once its agent's turn has ended: records conclusion, closes agent, removes temporary workspace.
+  async finishRun(s: Schedule, m: Machine, agent: AgentState) {
+    const active = s.active;
+    if (!active || active.state !== 'running') return;
+    let conclusion = '';
+    try {
+      const seq = agent.replySeq;
+      const last = active.replySeq ?? 0;
+      if (seq != null && seq !== last) {
+        const reset = seq < last;
+        const replies = await this.runtime!.replies(m, active.agent, reset ? undefined : last);
+        const filtered = reset ? replies.filter((r) => r.seq <= seq) : replies;
+        const latest = filtered.at(-1);
+        if (latest?.text.trim()) {
+          conclusion = clip(latest.text.trim(), conclusionLimit);
+        }
+      }
+    } catch (e) {
+      this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次运行未能读取最终回复，${brief(e)}`, 'error');
+    }
+    await this.closeAgentQuietly(s, m, active.agent);
+    await this.cleanupWorkspace(s, active);
+    const run = this.findActiveRun(s, active);
+    delete s.active;
+    this.blockedSeen.delete(s.id);
+    if (run) {
+      run.outcome = 'done';
+      run.endedAt = this.now();
+      if (conclusion) run.conclusion = conclusion;
+    }
+    this.store.save();
+    this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次独立运行已完成`);
+  }
+
+  // Stops a timed-out or blocked run. Even if closing the agent fails (e.g. machine offline), records failure and clears active.
+  async abortRun(s: Schedule, reason: string) {
+    const active = s.active;
+    if (!active) return;
+    if (this.reconcileBound(s)) return;
+    const run = this.findActiveRun(s, active);
+    const b = this.binding(s.bindingId);
+    if (active.agent && this.machine) {
+      try {
+        const m = this.machine(active.machineId);
+        await this.closeAgentQuietly(s, m, active.agent);
+      } catch (e) {
+        this.log(s, `定时任务 ${short(s)} 未能关闭 Agent，${brief(e)}`, 'error');
+      }
+    }
+    if (active.cwd) {
+      await this.cleanupWorkspace(s, active);
+    }
+    delete s.active;
+    this.blockedSeen.delete(s.id);
+    if (run) this.failRun(run, reason);
+    else this.store.save();
+    this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次运行已中止：${reason}`, 'error');
+    await this.notifyFailure(s, b, active.n, active.due, reason);
+  }
+
+  async closeAgentQuietly(s: Schedule, m: Machine, agentRef: string) {
+    if (!this.runtime) return;
+    try {
+      await this.runtime.close(m, agentRef);
+    } catch (e) {
+      this.log(s, `定时任务 ${short(s)} 未能关闭 Agent ${agentRef}，${brief(e)}`, 'error');
+    }
+  }
+
+  async cleanupWorkspace(s: Schedule, active: ActiveRun) {
+    if (!this.removeWorkspace || !this.machine) return;
+    const project = active.projectId ? this.store.data.projects.find((p) => p.id === active.projectId) : undefined;
+    if (active.projectId && !project) return;
+    if (project && (project.workMode === 'shared' || project.adopted)) return;
+    try {
+      const m = this.machine(active.machineId);
+      await this.removeWorkspace(
+        m,
+        {
+          project: workspaceOf(project, m.id),
+          topicId: `schedule-${s.id}-${active.n}`,
+          ...(active.branch && { branch: active.branch }),
+        },
+        { timeoutMs: workspaceTimeoutMs },
+      );
+    } catch (e) {
+      this.log(s, `定时任务 ${short(s)} 未能清理临时工作目录，${brief(e)}`, 'error');
+    }
+  }
+
+  // Notifies the owner of a failed run in the app's single enabled direct chat (p2p). Never posts to group chats.
+  async notifyFailure(s: Schedule, b: Binding | undefined, n: number | undefined, due: number, reason: string) {
+    if (!b) return;
+    const direct = this.store.data.bindings.filter((x) => x.appId === b.appId && x.chatType === 'p2p' && x.enabled);
+    if (direct.length !== 1) return;
+    const runPart = n != null ? ` · 第 ${n} 次` : '';
+    const text = `定时任务 ${short(s)} 运行失败（${b.name}${runPart} · ${when(due, s.timeZone)}）：${reason}`;
+    try {
+      await this.send(this.app(b.appId), direct[0].chatId, { card: notice(text) });
+    } catch (e) {
+      this.log(s, `定时任务 ${short(s)} 的失败通知未能发到所有者单聊，${brief(e)}`, 'error');
+    }
+  }
+
+  // Mode into: unchanged.
   async into(s: Schedule, due: number, at: number) {
-    const t = this.store.data.topics.find((x) => x.id === s.topicId),
-      b = t && this.binding(t.bindingId);
+    const t = this.store.data.topics.find((x) => x.id === s.topicId);
+    const b = t && this.binding(t.bindingId);
     if (!t || !b || !['starting', 'ready'].includes(t.state)) return this.ended(s, t, { due, at });
     await this.topics.queue(t, async () => {
-      const a = this.app(t.appId),
-        agent = await this.topics.alive(a, t);
+      const a = this.app(t.appId);
+      const agent = await this.topics.alive(a, t);
       if (!agent) return this.ended(s, t, { due, at });
       if (agent.status === 'blocked') return this.record(s, { due, at, outcome: 'skipped', reason: blockedReason });
       const n = s.count + 1;
@@ -319,46 +795,42 @@ export class Schedules {
       } catch (e) {
         this.log(s, `定时任务 ${short(s)} 的任务没有发给 Agent，${brief(e)}`, 'error');
       }
-      if (!agentPrompted) this.fail(run, '任务没有发给 Agent');
+      if (!agentPrompted) this.failRun(run, '任务没有发给 Agent');
     });
   }
-  // Schedule s in mode into whose topic t has ended, or went with its binding, skips its run and pauses: another agent in the same topic
-  // would not remember the earlier runs. A topic that is still there gets a notice in its thread.
+
   async ended(s: Schedule, t: Topic | undefined, run: { due: number; at: number }) {
     s.paused = true;
     this.record(s, { ...run, outcome: 'skipped', reason: endedReason });
     this.log(s, `定时任务 ${short(s)} 所在的话题没有运行中的 Agent 会话，已暂停`);
-    if (t)
+    if (t) {
       await this.topics.notify(this.app(t.appId), t, `定时任务 ${short(s)} 已暂停：该话题当前没有运行中的 Agent 会话`);
+    }
   }
-  // Ends the topics that schedule s opened before its latest 3 runs and closes the panes of their agents (see Topics.retire), except one in
-  // which a person wrote within a day: they may still be talking to its agent. Each daily run would otherwise keep an agent of a few hundred
-  // MB running. A topic that has ended already keeps its pane. Never rejects.
-  prune(s: Schedule) {
-    const now = this.now(),
-      opened = this.store.data.topics.filter(by(s)).sort((x, y) => y.scheduled.n - x.scheduled.n);
-    return Promise.all(
-      opened
-        .slice(kept)
-        .filter((t) => t.state === 'ready' && !(now - (t.scheduled.messageAt ?? -Infinity) < quiet))
-        .map((t) =>
-          this.topics.retire(t, `定时任务 ${short(s)} 只保留最近 ${kept} 次运行的话题，这个话题的 Agent 会话已关闭`),
-        ),
-    );
+
+  findActiveRun(s: Schedule, active: ActiveRun): Run | undefined {
+    for (let i = s.runs.length - 1; i >= 0; i--) {
+      const r = s.runs[i];
+      if (r.n === active.n && r.due === active.due) return r;
+    }
+    return undefined;
   }
-  // Appends run to the record of schedule s, which keeps the latest 20 runs, and returns it.
+
   record(s: Schedule, run: Run) {
-    s.runs = [...s.runs, run].slice(-history);
+    s.runs = [...s.runs, run].slice(-historyLimit);
     this.store.save();
     return run;
   }
-  fail(run: Run, reason: string) {
-    Object.assign(run, { outcome: 'failed', reason });
+
+  failRun(run: Run, reason: string) {
+    Object.assign(run, { outcome: 'failed', reason, endedAt: this.now() });
     this.store.save();
   }
+
   binding(id: unknown) {
     return this.store.data.bindings.find((x) => x.id === id);
   }
+
   log(s: Schedule, text: string, level?: 'info' | 'error') {
     const b = this.binding(s.bindingId);
     this.store.log('定时任务', (b ? b.name + '：' : '') + text, level);
