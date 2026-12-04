@@ -4227,6 +4227,102 @@ test('a topic passes its project prompt into prepareLaunch when present, and omi
     f.close();
   }
 });
+test('a multi-repository project prepends a generated layout line to prepareLaunch prompt for isolated and shared modes, uses workspace directory names, and omits it for zero or one repository', async () => {
+  // Isolated multi-repo with owner prompt: generated line comes first on its own line, using the topic branch.
+  const isoWithPrompt = topicFixture({
+    project: {
+      workMode: 'isolated',
+      repos: [
+        'git@example.com:team/genvi.git',
+        'git@example.com:team/promoter.git',
+        'git@example.com:team/promoter_idl.git',
+      ],
+      prompt: '只读，不改代码',
+    },
+  });
+  isoWithPrompt.fake.model = () => 'BRANCH=feat/add-layout\n';
+  try {
+    await isoWithPrompt.send({ messageId: 'om_1', content: '查一下代码' });
+    assert.equal(
+      (isoWithPrompt.launched[0][1] as { prompt?: string }).prompt,
+      '当前目录下有这些仓库：genvi/、promoter/、promoter_idl/，都在分支 feat/add-layout 上。\n只读，不改代码',
+    );
+  } finally {
+    isoWithPrompt.close();
+  }
+
+  // Isolated multi-repo without owner prompt and with duplicate repo basenames: still gets the generated line with deduplicated dir names.
+  const isoNoPrompt = topicFixture({
+    project: {
+      workMode: 'isolated',
+      repos: ['git@example.com:team/app.git', 'git@example.com:other/app.git'],
+    },
+  });
+  isoNoPrompt.fake.model = () => 'BRANCH=fix/dup\n';
+  try {
+    await isoNoPrompt.send({ messageId: 'om_1', content: '修一下' });
+    assert.equal(
+      (isoNoPrompt.launched[0][1] as { prompt?: string }).prompt,
+      '当前目录下有这些仓库：app/、app-2/，都在分支 fix/dup 上。',
+    );
+  } finally {
+    isoNoPrompt.close();
+  }
+
+  // Shared multi-repo with and without owner prompt.
+  const sharedWithPrompt = topicFixture({
+    project: {
+      workMode: 'shared',
+      repos: ['git@example.com:team/genvi.git', 'git@example.com:team/promoter.git'],
+      prompt: '不要改文件',
+    },
+  });
+  try {
+    await sharedWithPrompt.send({ messageId: 'om_1', content: '看日志' });
+    assert.equal(
+      (sharedWithPrompt.launched[0][1] as { prompt?: string }).prompt,
+      '当前目录下有这些仓库：genvi/、promoter/，这个目录由项目的所有运行共用。\n不要改文件',
+    );
+  } finally {
+    sharedWithPrompt.close();
+  }
+
+  const sharedNoPrompt = topicFixture({
+    project: {
+      workMode: 'shared',
+      repos: ['git@example.com:team/genvi.git', 'git@example.com:team/promoter.git'],
+    },
+  });
+  try {
+    await sharedNoPrompt.send({ messageId: 'om_1', content: '看日志' });
+    assert.equal(
+      (sharedNoPrompt.launched[0][1] as { prompt?: string }).prompt,
+      '当前目录下有这些仓库：genvi/、promoter/，这个目录由项目的所有运行共用。',
+    );
+  } finally {
+    sharedNoPrompt.close();
+  }
+
+  // Zero or one repository gets no generated line: only the owner prompt when set, else omitted.
+  for (const repos of [[], ['git@example.com:team/genvi.git']]) {
+    const f = topicFixture({ project: { workMode: 'isolated', repos } });
+    try {
+      await f.send({ messageId: 'om_1', content: '一' });
+      assert.equal('prompt' in (f.launched[0][1] as object), false, JSON.stringify(repos));
+    } finally {
+      f.close();
+    }
+    const fWithPrompt = topicFixture({
+      project: { workMode: 'isolated', repos, prompt: '只读' },
+    });
+    try {
+      await fWithPrompt.send({ messageId: 'om_1', content: '二' });
+      assert.equal((fWithPrompt.launched[0][1] as { prompt?: string }).prompt, '只读', JSON.stringify(repos));
+    } finally {
+      fWithPrompt.close();
+    }
+  }
+});
 test('a launch that cannot be prepared fails the start before the agent is started, but after the workspace exists; a changed permission mode applies to the topics opened afterwards', async () => {
   const f = topicFixture();
   try {

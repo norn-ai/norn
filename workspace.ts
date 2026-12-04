@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { invalid, local, name } from './machine-tools.ts';
-import { repoKey, repoName } from './projects.ts';
+import { repoDirNames, repoKey } from './projects.ts';
 import type { Git } from './machine-tools.ts';
 import type { Ran, WorkspaceProject, ClientApi, Methods } from './link.ts';
 // The directories and repositories of projects on a machine (the errors that Bridge words itself end up in the console, so they name
@@ -48,15 +48,13 @@ type Repo = { url: string; clone: string; name: string };
 function projectOf(v: WorkspaceProject) {
   if (!v || typeof v !== 'object' || !Array.isArray(v.repos)) throw invalid('project');
   if (!['isolated', 'shared'].includes(v.workMode)) throw invalid('workMode');
-  const taken = new Set<string>(),
-    repos: Repo[] = v.repos.map((u) => {
-      const url = repoUrl(u),
-        base = segment(repoName(url), 'repos');
-      let n = base;
-      for (let i = 2; taken.has(n); i++) n = `${base}-${i}`;
-      taken.add(n);
-      return { url, clone: path.join(dataRoot(), 'repos', repoKey(url).replaceAll('/', '__')), name: n };
-    });
+  const urls = v.repos.map(repoUrl);
+  const names = repoDirNames(urls);
+  const repos: Repo[] = urls.map((url, i) => ({
+    url,
+    clone: path.join(dataRoot(), 'repos', repoKey(url).replaceAll('/', '__')),
+    name: segment(names[i], 'repos'),
+  }));
   return {
     id: name(v.id, 'project'),
     workMode: v.workMode,
@@ -239,7 +237,7 @@ export function workspaceMethods(
         const repo: Repo = {
           url,
           clone: path.join(dataRoot(), 'repos', repoKey(url).replaceAll('/', '__')),
-          name: segment(repoName(url), 'repos'),
+          name: segment(repoDirNames([url])[0], 'repos'),
         };
         try {
           await serial(repo.clone, () => ensureClone(git, repo, timeoutMs));
