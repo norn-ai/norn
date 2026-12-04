@@ -1,5 +1,5 @@
 import type { ClientStatus } from '../../clients.ts';
-import type { ConsoleState } from '../../console-state.ts';
+import type { ConsoleSchedule, ConsoleState } from '../../console-state.ts';
 import type { Skills } from '../../skills.ts';
 import type { Binding, Kind, PermissionMode, WorkMode } from '../../state.ts';
 import type { BridgeState } from './useBridge.ts';
@@ -135,6 +135,34 @@ const topicStates: Badges = {
 // Badge of a topic session state.
 export function topicStatus(state: string) {
   const [tone, label] = topicStates[state] || ['neutral', state];
+  return { tone, label };
+}
+
+// Label of a schedule mode.
+export function scheduleModeLabel(mode: string, topicTitle?: string | null) {
+  if (mode === 'run') return '独立运行';
+  return topicTitle ? `发进话题「${topicTitle}」` : '发进话题';
+}
+
+// Badge of a schedule's overall status.
+export function scheduleStatus(s: Pick<ConsoleSchedule, 'paused' | 'active'>): { tone: Tone; label: string } {
+  if (s.paused) return { tone: 'neutral', label: '已暂停' };
+  if (s.active) return { tone: 'warn', label: '运行中' };
+  return { tone: 'ok', label: '启用' };
+}
+
+const runOutcomes: Badges = {
+  running: ['warn', '运行中'],
+  done: ['ok', '已完成'],
+  started: ['ok', '已运行'],
+  failed: ['error', '失败'],
+  skipped: ['neutral', '跳过'],
+  missed: ['neutral', '错过'],
+};
+
+// Badge of a single schedule run's outcome.
+export function runOutcomeStatus(outcome: string) {
+  const [tone, label] = runOutcomes[outcome] || ['neutral', outcome];
   return { tone, label };
 }
 

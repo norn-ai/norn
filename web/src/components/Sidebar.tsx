@@ -39,6 +39,7 @@ const counts = (state: BridgeState): Partial<Record<Page, number>> => ({
   projects: state.projects.length,
   agentConfigs: state.agentConfigs.length,
   skills: state.skills.length,
+  schedules: state.schedules.length,
 });
 
 // online: null before the first refresh, then whether the last refresh succeeded.
