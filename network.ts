@@ -189,7 +189,7 @@ function callNotice(v: unknown): CallNotice {
 function why(m: Machine, e: { code?: string; timedOut?: boolean; message?: string }, limitMs: number) {
   if (e.code === 'client_offline') return `机器 ${m.name} 离线：它的 Bridge 客户端没有连上`;
   if (e.code === 'disconnected') return `${m.name} 的 Bridge 客户端在回答之前断开了`;
-  if (e.code === 'herdr_unreachable') return `${m.name} 的 Herdr 没有运行或者连不上：${e.message}`;
+  if (e.code === 'runtime_unreachable') return `${m.name} 的 Herdr 没有运行或者连不上：${e.message}`;
   if (e.timedOut || e.code === 'timed_out') return `${m.name} 的 Herdr ${limitMs / 1000} 秒内没有回答`;
   return `${m.name}：${e.message}`;
 }

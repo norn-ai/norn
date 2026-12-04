@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { serve } from './client.ts';
+import { fakeRuntimeConfig } from './fake-runtime.ts';
 import { main, usage } from './task-command.ts';
 import type { ControlApi, Peer } from './link.ts';
 
@@ -47,7 +48,7 @@ async function run(socket: string, args: string[], env: NodeJS.ProcessEnv = {}) 
   let out = '',
     err = '';
   const code = await main(args, {
-    env: { BRIDGE_CLIENT_SOCKET: socket, HERDR_PANE_ID: 'w1:p1', ...env },
+    env: { BRIDGE_CLIENT_SOCKET: socket, BRIDGE_CLIENT_CONFIG: fakeRuntimeConfig(), FAKE_AGENT: 'w1:p1', ...env },
     stdout: {
       write: (s) => {
         out += s;
@@ -62,23 +63,16 @@ async function run(socket: string, args: string[], env: NodeJS.ProcessEnv = {}) 
   return { code, out, err };
 }
 
-test('bridge-task end sends the outcome, the reason and the pane and session of the agent to /tasks/end', async () => {
+test('bridge-task end sends the outcome, the reason and the agent to /tasks/end', async () => {
   const client = await fakeClient();
   try {
+    assert.deepEqual(await run(client.socket, ['end', '--achieved', '--reason', '周报已整理'], {}), {
+      code: 0,
+      out: '任务会在当前这一轮结束时结束（已完成）：周报已整理\n',
+      err: '',
+    });
     assert.deepEqual(
-      await run(client.socket, ['end', '--achieved', '--reason', '周报已整理'], { HERDR_SESSION: 'work' }),
-      { code: 0, out: '任务会在当前这一轮结束时结束（已完成）：周报已整理\n', err: '' },
-    );
-    assert.deepEqual(
-      await run(client.socket, [
-        'end',
-        '--dropped',
-        '--reason=所有者说不用了',
-        '--pane',
-        'w2:p3',
-        '--session=other',
-        '--json',
-      ]),
+      await run(client.socket, ['end', '--dropped', '--reason=所有者说不用了', '--agent', 'w2:p3', '--json']),
       {
         code: 0,
         out: JSON.stringify({ task: 'k1', outcome: 'dropped', reason: '所有者说不用了' }, null, 2) + '\n',
@@ -93,15 +87,15 @@ test('bridge-task end sends the outcome, the reason and the pane and session of 
     assert.deepEqual(client.calls, [
       [
         'tasks',
-        { op: 'end', body: { outcome: 'achieved', reason: '周报已整理', pane: 'w1:p1', session: 'work' } },
+        { op: 'end', body: { outcome: 'achieved', reason: '周报已整理', agent: 'w1:p1' } },
         { timeoutMs: 60000 },
       ],
       [
         'tasks',
-        { op: 'end', body: { outcome: 'dropped', reason: '所有者说不用了', pane: 'w2:p3', session: 'other' } },
+        { op: 'end', body: { outcome: 'dropped', reason: '所有者说不用了', agent: 'w2:p3' } },
         { timeoutMs: 60000 },
       ],
-      ['tasks', { op: 'end', body: { outcome: 'dropped', reason: '--dropped', pane: 'w1:p1' } }, { timeoutMs: 60000 }],
+      ['tasks', { op: 'end', body: { outcome: 'dropped', reason: '--dropped', agent: 'w1:p1' } }, { timeoutMs: 60000 }],
     ]);
   } finally {
     await client.close();
@@ -177,6 +171,32 @@ test('bridge-task prints why Bridge refused and exits 1, and explains a client t
   }
 });
 
+test('bridge-task reports the reason of the runtime when no agent runs it, and sends nothing; --agent names the agent without the runtime', async () => {
+  const client = await fakeClient();
+  try {
+    const none = { FAKE_AGENT: '' };
+    assert.deepEqual(await run(client.socket, ['end', '--achieved', '--reason', '好了'], none), {
+      code: 1,
+      out: '',
+      err: 'bridge-task: no agent runs this command\n',
+    });
+    assert.equal((await run(client.socket, ['chats'], none)).code, 1);
+    assert.deepEqual(client.calls, []);
+    const missing = await run(client.socket, ['chats'], { ...none, BRIDGE_CLIENT_CONFIG: '/nonexistent/client.json' });
+    assert.equal(missing.code, 1);
+    assert.match(missing.err, /^bridge-task: 读不到配置文件 \/nonexistent\/client\.json/);
+    const named = await run(client.socket, ['end', '--dropped', '--reason', 'x', '--agent', 'w5:p5'], {
+      ...none,
+      BRIDGE_CLIENT_CONFIG: '/nonexistent/client.json',
+    });
+    assert.equal(named.code, 0, named.err);
+    assert.deepEqual(client.calls, [
+      ['tasks', { op: 'end', body: { outcome: 'dropped', reason: 'x', agent: 'w5:p5' } }, { timeoutMs: 60000 }],
+    ]);
+  } finally {
+    await client.close();
+  }
+});
 test('bridge-task --help is complete on its own and does not call Bridge', async () => {
   const client = await fakeClient();
   try {
@@ -188,10 +208,7 @@ test('bridge-task --help is complete on its own and does not call Bridge', async
       '--dropped',
       '--reason',
       '--json',
-      '--pane',
-      '--session',
-      'HERDR_PANE_ID',
-      'HERDR_SESSION',
+      '--agent',
       '退出码',
       '当前这一轮结束',
       '所有者再写一条消息',
@@ -216,7 +233,7 @@ const chatList = {
 test("bridge-task chats prints each bound chat with its kind in words an agent cannot misread, the owner's direct chat apart from groups, and marks disabled ones; --json prints Bridge's answer", async () => {
   const client = await fakeClient(() => chatList);
   try {
-    const text = await run(client.socket, ['chats'], { HERDR_SESSION: 'work' });
+    const text = await run(client.socket, ['chats'], {});
     assert.equal(text.code, 0);
     assert.equal(text.err, '');
     assert.equal(
@@ -229,24 +246,24 @@ test("bridge-task chats prints each bound chat with its kind in words an agent c
         '',
       ].join('\n'),
     );
-    assert.deepEqual(await run(client.socket, ['chats', '--json', '--pane', 'w2:p3']), {
+    assert.deepEqual(await run(client.socket, ['chats', '--json', '--agent', 'w2:p3']), {
       code: 0,
       out: JSON.stringify(chatList, null, 2) + '\n',
       err: '',
     });
     assert.deepEqual(client.calls, [
-      ['tasks', { op: 'chats', body: { pane: 'w1:p1', session: 'work' } }, { timeoutMs: 60000 }],
-      ['tasks', { op: 'chats', body: { pane: 'w2:p3' } }, { timeoutMs: 60000 }],
+      ['tasks', { op: 'chats', body: { agent: 'w1:p1' } }, { timeoutMs: 60000 }],
+      ['tasks', { op: 'chats', body: { agent: 'w2:p3' } }, { timeoutMs: 60000 }],
     ]);
   } finally {
     await client.close();
   }
 });
-test('bridge-task bind sends the chat, the title and the pane and session of the agent to /tasks/bind and prints what became of it', async () => {
+test('bridge-task bind sends the chat, the title and the agent to /tasks/bind and prints what became of it', async () => {
   const answer = { topicId: 't1', chat: '私聊', title: '回复同事', rootMessageId: 'om_root' },
     client = await fakeClient(() => answer);
   try {
-    const text = await run(client.socket, ['bind', '--chat', '私聊', '--title=回复同事'], { HERDR_SESSION: 'work' });
+    const text = await run(client.socket, ['bind', '--chat', '私聊', '--title=回复同事'], {});
     assert.equal(text.code, 0);
     assert.match(text.out, /已绑定：话题「回复同事」在「私聊」里/);
     assert.match(text.out, /bridge-message attach/);
@@ -257,24 +274,18 @@ test('bridge-task bind sends the chat, the title and the pane and session of the
       err: '',
     });
     assert.deepEqual(client.calls, [
-      [
-        'tasks',
-        { op: 'bind', body: { chat: '私聊', title: '回复同事', pane: 'w1:p1', session: 'work' } },
-        { timeoutMs: 60000 },
-      ],
-      ['tasks', { op: 'bind', body: { chat: '私聊', title: '--chat', pane: 'w1:p1' } }, { timeoutMs: 60000 }],
+      ['tasks', { op: 'bind', body: { chat: '私聊', title: '回复同事', agent: 'w1:p1' } }, { timeoutMs: 60000 }],
+      ['tasks', { op: 'bind', body: { chat: '私聊', title: '--chat', agent: 'w1:p1' } }, { timeoutMs: 60000 }],
     ]);
   } finally {
     await client.close();
   }
 });
-test('bridge-task open sends the chat, the title, the prompt and the pane and session of the agent to /tasks/open, leaves the chat out when none is given, and prints where the work went', async () => {
+test('bridge-task open sends the chat, the title, the prompt and the agent to /tasks/open, leaves the chat out when none is given, and prints where the work went', async () => {
   const answer = { topicId: 't2', chat: '私聊', title: '修登录问题', rootMessageId: 'om_root' },
     client = await fakeClient(() => answer);
   try {
-    const text = await run(client.socket, ['open', '--title=修登录问题', '--prompt', '把登录页的报错修掉'], {
-      HERDR_SESSION: 'work',
-    });
+    const text = await run(client.socket, ['open', '--title=修登录问题', '--prompt', '把登录页的报错修掉'], {});
     assert.equal(text.code, 0);
     assert.match(text.out, /已开话题「修登录问题」，在「私聊」里，话题 ID t2/);
     assert.match(text.out, /告诉所有者/);
@@ -286,12 +297,12 @@ test('bridge-task open sends the chat, the title, the prompt and the pane and se
     assert.deepEqual(client.calls, [
       [
         'tasks',
-        { op: 'open', body: { title: '修登录问题', prompt: '把登录页的报错修掉', pane: 'w1:p1', session: 'work' } },
+        { op: 'open', body: { title: '修登录问题', prompt: '把登录页的报错修掉', agent: 'w1:p1' } },
         { timeoutMs: 60000 },
       ],
       [
         'tasks',
-        { op: 'open', body: { chat: '个人助手', title: 'x', prompt: '--title', pane: 'w1:p1' } },
+        { op: 'open', body: { chat: '个人助手', title: 'x', prompt: '--title', agent: 'w1:p1' } },
         { timeoutMs: 60000 },
       ],
     ]);

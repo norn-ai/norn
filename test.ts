@@ -79,6 +79,7 @@ import { link, protocol, closeCodes } from './link.ts';
 import type { Api, ControlApi, Peer } from './link.ts';
 import { Clients } from './clients.ts';
 import { configText, serve, consoleUrl, readConfig } from './client.ts';
+import { fakeRuntimeConfig } from './fake-runtime.ts';
 import { herdrSocket } from './runtimes/herdr/relay.ts';
 import { fakeHerdrApi } from './runtimes/herdr/fake-herdr-api.ts';
 import { fakeHerdrProgram } from './runtimes/herdr/fake-herdr-program.ts';
@@ -5936,7 +5937,7 @@ test('what the agent attaches and drafts through bridge-message lands in the sam
       outbox: new Outbox(path.join(f.store.dir, 'outbox')),
       prefix: false,
     });
-    await messages.call(f.m, 'attach', { pane: 'w1:p1', messageId: 'om_x' });
+    await messages.call(f.m, 'attach', { agent: 'w1:p1', messageId: 'om_x' });
     assert.equal(f.tasks.list().length, 1);
     assert.deepEqual(
       taskView(f).inputs.map((i) => i.ref),
@@ -8591,10 +8592,10 @@ async function selfBindFixture() {
     posted,
     post,
     bind: (request: object) =>
-      api.call(f.m, 'bind', { pane: 'w2:p1', chat: '个人助手', title: '整理周报', ...request }),
+      api.call(f.m, 'bind', { agent: 'w2:p1', chat: '个人助手', title: '整理周报', ...request }),
     open: (request: object) =>
       api.call(f.m, 'open', {
-        pane: 'w2:p1',
+        agent: 'w2:p1',
         chat: '个人助手',
         title: '修登录问题',
         prompt: '把登录页的报错修掉',
@@ -8605,7 +8606,7 @@ async function selfBindFixture() {
 test('bridge-task chats lists the bound chats with their kind and whether they are enabled, for any agent of a pane on a connected machine', async () => {
   const f = await selfBindFixture();
   try {
-    assert.deepEqual(await f.api.call(f.m, 'chats', { pane: 'w2:p1' }), {
+    assert.deepEqual(await f.api.call(f.m, 'chats', { agent: 'w2:p1' }), {
       chats: [
         { name: '个人助手', chatType: 'group', enabled: true },
         { name: '私聊', chatType: 'p2p', enabled: true },
@@ -8614,8 +8615,7 @@ test('bridge-task chats lists the bound chats with their kind and whether they a
         { name: '同名群', chatType: 'group', enabled: true },
       ],
     });
-    await assert.rejects(f.api.call(f.m, 'chats', {}), /缺少 pane/);
-    await assert.rejects(f.api.call(f.m, 'chats', { pane: 'w2:p1', session: 'other' }), /session other/);
+    await assert.rejects(f.api.call(f.m, 'chats', {}), /缺少 Agent 的引用/);
   } finally {
     f.close();
   }
@@ -8667,7 +8667,7 @@ test('bridge-task bind posts the root through the bot, turns on remote answers a
     );
     assert.deepEqual(adoptLogs(f).at(-1), ['info', '个人助手：已接管 machine-b 上的 示例重构']);
     // The pane is held now: bridge-task and bridge-message find the topic by it, and /release ends it like any adopted topic.
-    assert.equal((await f.topics.caller(f.m, { pane: 'w2:p1' }, 'bridge-task')).id, id);
+    assert.equal((await f.topics.caller(f.m, { agent: 'w2:p1' }, 'bridge-task')).id, id);
     await f.send({ messageId: 'om_rel', rootId: 'om_root_1', content: '/release' });
     assert.equal(t.state, 'closed');
     assert.deepEqual(f.h.calls.at(-1), ['pane', 'remote-answers', 'w2:p1', 'off']);
@@ -8718,12 +8718,11 @@ test('bridge-task bind refuses with a reason the agent can act on, and changes n
       await assert.rejects(f.bind(request), /需要 chat/);
     for (const request of [{ title: undefined }, { title: '  ' }, { title: 7 }])
       await assert.rejects(f.bind(request), /需要 title/);
-    await assert.rejects(f.bind({ pane: undefined }), /缺少 pane/);
-    await assert.rejects(f.bind({ session: 'other' }), /session other/);
+    await assert.rejects(f.bind({ agent: undefined }), /缺少 Agent 的引用/);
     await assert.rejects(f.api.call(f.m, 'bind', null), /请求内容无效/);
-    await assert.rejects(f.bind({ pane: 'w1:p1' }), /已经属于一个飞书话题.*不用再绑定/);
-    await assert.rejects(f.bind({ pane: 'w2:p3' }), /不是 Herdr 认得的 Agent/);
-    await assert.rejects(f.bind({ pane: 'w9:p9' }), /不是 Herdr 认得的 Agent/);
+    await assert.rejects(f.bind({ agent: 'w1:p1' }), /已经属于一个飞书话题.*不用再绑定/);
+    await assert.rejects(f.bind({ agent: 'w2:p3' }), /不是 Herdr 认得的 Agent/);
+    await assert.rejects(f.bind({ agent: 'w9:p9' }), /不是 Herdr 认得的 Agent/);
     f.m.enabled = false;
     await assert.rejects(f.bind({}), /Bridge 已断开机器 machine-b/);
     f.m.enabled = true;
@@ -8791,7 +8790,7 @@ test("bridge-task bind in a pane whose agent session an earlier topic adopted co
     const three = f.topic('om_root_2')!;
     assert.notEqual(three.taskId, task);
     assert.equal(f.tasks.get(three.taskId!).state, 'open');
-    await f.bind({ pane: 'w2:p2', title: 'Codex 的事' });
+    await f.bind({ agent: 'w2:p2', title: 'Codex 的事' });
     assert.notEqual(f.topic('om_root_3')!.taskId, task);
     assert.deepEqual(f.topic('om_root_3')!.adopted, { kind: 'codex' });
   } finally {
@@ -8803,7 +8802,7 @@ test("bridge-task open in a group posts the root as 'Agent：<title>' and begins
   try {
     const held = f.store.data.topics.length;
     for (const pane of ['w2:p1', 'w1:p1']) {
-      const answer = await f.open({ pane, prompt: '  把登录页的报错修掉，日志在 /tmp/a.log\n' });
+      const answer = await f.open({ agent: pane, prompt: '  把登录页的报错修掉，日志在 /tmp/a.log\n' });
       const t = f.store.data.topics.at(-1)!;
       assert.deepEqual(answer, { topicId: t.id, chat: '个人助手', title: '修登录问题', rootMessageId: t.rootId });
       assert.deepEqual(
@@ -8861,8 +8860,7 @@ test('bridge-task open refuses, with a reason the agent can act on and nothing l
     for (const request of [{ prompt: undefined }, { prompt: ' \n' }, { prompt: 7 }])
       await assert.rejects(f.open(request), /需要 prompt/);
     await assert.rejects(f.open({ prompt: '长'.repeat(16001) }), /prompt 超过 16000 个字符/);
-    await assert.rejects(f.open({ pane: undefined }), /缺少 pane/);
-    await assert.rejects(f.open({ session: 'other' }), /session other/);
+    await assert.rejects(f.open({ agent: undefined }), /缺少 Agent 的引用/);
     await assert.rejects(f.api.call(f.m, 'open', null), /请求内容无效/);
     f.post.failing = Error('机器人不在群里');
     await assert.rejects(f.open({}), /机器人未能在这个聊天里发消息：机器人不在群里/);
@@ -11203,7 +11201,7 @@ function agentFixture(options: TopicOptions = {}) {
     // The answer, read as JSON.
     // The answer of an operation (see ScheduleOps), none for another.
     call: <K extends string>(op: K, fields: Record<string, unknown> = {}, t = f.store.data.topics[0]) =>
-      agents.call(f.m, op, { pane: t.paneId, ...fields }) as Promise<
+      agents.call(f.m, op, { agent: t.paneId, ...fields }) as Promise<
         K extends keyof ScheduleOps ? ScheduleOps[K]['answer'] : never
       >,
     click: (id: string, choice: string, openId = 'ou_user', a = agents) =>
@@ -11256,26 +11254,20 @@ const aboutWeekdays = (task = '总结昨天的提交') => [
 const newTopicMode = plainText('模式：每次开新话题。每次运行时新开一个话题，由新的 Agent 执行任务'),
   intoThisMode = plainText('模式：发进这个话题。每次运行把任务发给这个话题里的 Agent');
 const boundTo = plainText('会话绑定：个人助手');
-test('an agent is known by the machine whose client passed its request on and by its pane: a ready topic there whose agent is still linked; any other pane, machine, Herdr session or topic is refused, and a topic whose agent is gone ends', async () => {
+test('an agent is known by the machine whose client passed its request on and by its reference: a ready topic there whose agent is still linked; any other agent, machine or topic is refused, and a topic whose agent is gone ends', async () => {
   const other: Machine = { id: 'm2', name: 'machine-a', session: 'default', enabled: true };
   const f = agentFixture({ machines: [other] });
   try {
     const t = await f.open('om_1');
     assert.deepEqual(await f.call('list'), { binding: { id: 'b', name: '个人助手' }, topicId: t!.id, schedules: [] });
-    assert.equal((await f.call('list', { session: 'default' })).topicId, t!.id);
     const notTopic = /这个 pane 里的 Agent 不属于任何进行中的飞书话题/;
     // The same pane on another machine is another agent, whatever machine the request names.
     for (const [m, request, error] of [
-      [f.m, {}, /缺少 pane/],
-      [f.m, { pane: '' }, /缺少 pane/],
-      [f.m, { pane: 'w1:p9' }, notTopic],
-      [other, { pane: t!.paneId }, notTopic],
-      [other, { pane: t!.paneId, machine: 'machine-b', machineId: 'm' }, notTopic],
-      [
-        f.m,
-        { pane: t!.paneId, session: 'work' },
-        /这个 Agent 在 Herdr session work 里，Bridge 连接的是这台机器的 session default/,
-      ],
+      [f.m, {}, /缺少 Agent 的引用/],
+      [f.m, { agent: '' }, /缺少 Agent 的引用/],
+      [f.m, { agent: 'w1:p9' }, notTopic],
+      [other, { agent: t!.paneId }, notTopic],
+      [other, { agent: t!.paneId, machine: 'machine-b', machineId: 'm' }, notTopic],
     ] satisfies [Machine, object, RegExp][])
       await assert.rejects(f.agents.call(m, 'list', request), error, JSON.stringify(request));
     for (const request of [null, [], 'list'])
@@ -11818,7 +11810,12 @@ async function schedule(client: { socket: string }, args: string[], { env = {} }
   let out = '',
     err = '';
   const code = await runCommand(args, {
-    env: { BRIDGE_CLIENT_SOCKET: client.socket, HERDR_PANE_ID: 'w1:p1', ...env },
+    env: {
+      BRIDGE_CLIENT_SOCKET: client.socket,
+      BRIDGE_CLIENT_CONFIG: fakeRuntimeConfig(),
+      FAKE_AGENT: 'w1:p1',
+      ...env,
+    },
     stdout: {
       write: (s) => {
         out += s;
@@ -11858,12 +11855,11 @@ test('bridge-schedule reads its operation, the id and options in any order, with
     parseCommand(['add', '--cron', '30 9 * * 1-5', '--mode=new', '--task', '--看起来像选项', '--tz', 'UTC', '--json']),
     { op: 'add', json: true, cron: '30 9 * * 1-5', mode: 'new', task: '--看起来像选项', timeZone: 'UTC' },
   );
-  assert.deepEqual(parseCommand(['pause', '1a2b3c4d', '--pane', 'w1:p2', '--session=work']), {
+  assert.deepEqual(parseCommand(['pause', '1a2b3c4d', '--agent', 'w1:p2']), {
     op: 'pause',
     id: '1a2b3c4d',
     json: false,
-    pane: 'w1:p2',
-    session: 'work',
+    agent: 'w1:p2',
   });
   assert.deepEqual(parseCommand(['--help']), { json: false, help: true });
   // The machine is the one it runs on, which its client vouches for: no option names another.
@@ -12043,25 +12039,35 @@ test('bridge-schedule sends its request to the Bridge client of its machine with
     assert.deepEqual(
       client.requests.map((r) => r[3]).filter((r, i) => i % 2 === 0),
       [
-        { pane: 'w1:p1' },
-        { pane: 'w1:p1', id: '1a2b' },
-        { pane: 'w1:p1', id: '1a2b' },
-        { pane: 'w1:p1', id: '1a2b' },
-        { pane: 'w1:p1', id: '1a2b' },
-        { pane: 'w1:p1', cron: '30 9 * * 1-5', mode: 'new', task: '总结', timeZone: 'Asia/Shanghai' },
-        { pane: 'w1:p1', id: '1a2b', task: '新的' },
+        { agent: 'w1:p1' },
+        { agent: 'w1:p1', id: '1a2b' },
+        { agent: 'w1:p1', id: '1a2b' },
+        { agent: 'w1:p1', id: '1a2b' },
+        { agent: 'w1:p1', id: '1a2b' },
+        { agent: 'w1:p1', cron: '30 9 * * 1-5', mode: 'new', task: '总结', timeZone: 'Asia/Shanghai' },
+        { agent: 'w1:p1', id: '1a2b', task: '新的' },
       ],
     );
     client.requests.length = 0;
-    await schedule(client, ['list', '--pane', 'w2:p3'], { env: { HERDR_SESSION: 'work' } });
+    await schedule(client, ['list', '--agent', 'w2:p3']);
     await schedule(client, ['add', '--tz', 'UTC', '--cron', '0 9 * * *', '--mode', 'into', '--task', 't']);
     assert.deepEqual(
       client.requests.map((r) => r[3]),
-      [
-        { pane: 'w2:p3', session: 'work' },
-        { pane: 'w1:p1', timeZone: 'UTC', cron: '0 9 * * *', mode: 'into', task: 't' },
-      ],
+      [{ agent: 'w2:p3' }, { agent: 'w1:p1', timeZone: 'UTC', cron: '0 9 * * *', mode: 'into', task: 't' }],
     );
+  } finally {
+    await client.close();
+  }
+});
+test('bridge-schedule reports the reason of the runtime when no agent runs it, and sends nothing', async () => {
+  const client = await fakeClient(() => [200, {}]);
+  try {
+    assert.deepEqual(await schedule(client, ['list'], { env: { FAKE_AGENT: '' } }), {
+      code: 1,
+      out: '',
+      err: 'bridge-schedule: no agent runs this command\n',
+    });
+    assert.deepEqual(client.requests, []);
   } finally {
     await client.close();
   }
@@ -12143,19 +12149,10 @@ test('bridge-schedule --help is complete on its own, since the skill that tells 
       assert.ok(out.includes('  bridge-schedule ' + op), op);
       assert.match(out, new RegExp(`^  ${op} +\\S`, 'm'), op);
     }
-    for (const option of [
-      '--cron',
-      '--tz',
-      '--mode',
-      '--task',
-      '--json',
-      '--pane',
-      '--session',
-      '--help',
-      'HERDR_PANE_ID',
-      'HERDR_SESSION',
-    ])
+    for (const option of ['--cron', '--tz', '--mode', '--task', '--json', '--agent', '--help'])
       assert.ok(out.includes(option), option);
+    const agentOption = out.split('\n').find((line) => line.includes('--agent'))!;
+    assert.ok(!/herdr|pane|session/i.test(agentOption), agentOption);
     for (const fact of [
       '5 个字段',
       'IANA',
@@ -13116,9 +13113,12 @@ test('the server changes the defaults of a binding that exists and creates none,
     assert.ok(fs.existsSync(path.join(state, 'avatars', 'app-avatar')));
     // Once the client of the machine is in, Bridge polls Herdr there through it, with the Herdr of the client's config.
     const { config } = (await api('machines/token', { id: machineId })).body;
-    client = bridgeClient(configFile(dir, 'client.json', JSON.stringify({ ...JSON.parse(config), herdr })), {
-      BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock'),
-    });
+    client = bridgeClient(
+      configFile(dir, 'client.json', JSON.stringify({ ...JSON.parse(config), runtime: { settings: { bin: herdr } } })),
+      {
+        BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock'),
+      },
+    );
     m = await until(async () => {
       const [x] = (await api('state')).body.machines;
       return x.state === 'connected' && x;
@@ -13306,20 +13306,21 @@ test("the server migrates machines of an older state file at start and polls Her
     const [own, other] = ['m', 'm2'].map((id) => path.join(dir, id + '.sock'));
     await later(300);
     assert.equal(fs.existsSync(calls), false);
+    const configs: Record<string, string> = {};
     for (const [id, socket] of [
       ['m', own],
       ['m2', other],
-    ])
-      clients.push(
-        bridgeClient(
-          configFile(
-            dir,
-            id + '.json',
-            JSON.stringify({ ...JSON.parse((await post('machines/token', { id })).config), herdr }),
-          ),
-          { BRIDGE_CLIENT_SOCKET: socket },
-        ),
+    ]) {
+      configs[socket] = configFile(
+        dir,
+        id + '.json',
+        JSON.stringify({
+          ...JSON.parse((await post('machines/token', { id })).config),
+          runtime: { settings: { bin: herdr } },
+        }),
       );
+      clients.push(bridgeClient(configs[socket], { BRIDGE_CLIENT_SOCKET: socket }));
+    }
     await until(
       async () => (await api('state')).machines.every((m: ConsoleMachine) => m.client.state === 'online'),
       'both clients are online',
@@ -13360,6 +13361,7 @@ test("the server migrates machines of an older state file at start and polls Her
       spawned(process.execPath, [path.join(bridgeDir, 'bin', 'bridge-schedule.ts'), ...args], {
         ...env,
         BRIDGE_CLIENT_SOCKET: socket,
+        BRIDGE_CLIENT_CONFIG: configs[socket],
         HERDR_PANE_ID: 'w1:p1',
       });
     assert.deepEqual(await cli(own, 'list'), { status: 0, stdout: '绑定「助手」上没有定时任务。\n', stderr: '' });
@@ -13375,15 +13377,24 @@ test("the server migrates machines of an older state file at start and polls Her
       stderr:
         'bridge-schedule: 这个 pane 里的 Agent 不属于任何进行中的飞书话题：bridge-schedule 只能由飞书话题里的 Agent 运行\n',
     };
-    assert.deepEqual(await cli(own, 'list', '--pane', 'w1:p9'), notTopic);
+    assert.deepEqual(await cli(own, 'list', '--agent', 'w1:p9'), notTopic);
     assert.deepEqual(await cli(other, 'list'), notTopic);
-    // What the agent reads of a refusal is cleaned like the console's errors.
-    assert.deepEqual(await cli(own, 'list', '--session', 'token=abc'), {
-      status: 1,
-      stdout: '',
-      stderr:
-        'bridge-schedule: 这个 Agent 在 Herdr session token=[已隐藏] 里，Bridge 连接的是这台机器的 session default\n',
-    });
+    // An agent of another herdr session is refused by the runtime of its machine, before the request leaves the machine.
+    assert.deepEqual(
+      await spawned(process.execPath, [path.join(bridgeDir, 'bin', 'bridge-schedule.ts'), 'list'], {
+        ...env,
+        BRIDGE_CLIENT_SOCKET: own,
+        BRIDGE_CLIENT_CONFIG: configs[own],
+        HERDR_PANE_ID: 'w1:p1',
+        HERDR_SESSION: 'other',
+      }),
+      {
+        status: 1,
+        stdout: '',
+        stderr:
+          'bridge-schedule: 这个 Agent 在 Herdr session other 里，这台机器的 Bridge 客户端用的是 session default\n',
+      },
+    );
     const removed = await fetch(`http://127.0.0.1:${port}/api/bindings/remove`, {
       method: 'POST',
       headers: { authorization: 'Bearer ' + key },
@@ -13496,7 +13507,11 @@ test('the server migrates the bindings of an older state file at start, and once
     assert.equal('cwd' in disk.bindings[0], false);
     const { config } = (await api('machines/token', { id: 'm' })).body;
     client = bridgeClient(
-      configFile(dir, 'client.json', JSON.stringify({ ...JSON.parse(config), herdr: scriptedHerdr(dir).bin })),
+      configFile(
+        dir,
+        'client.json',
+        JSON.stringify({ ...JSON.parse(config), runtime: { settings: { bin: scriptedHerdr(dir).bin } } }),
+      ),
       { HOME: home, BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock') },
     );
     s = await until(async () => {
@@ -13645,7 +13660,11 @@ test('the server creates, changes and removes projects and agent configurations,
     );
     const { config: text } = (await api('machines/token', { id: 'm' })).body;
     client = bridgeClient(
-      configFile(dir, 'client.json', JSON.stringify({ ...JSON.parse(text), herdr: scriptedHerdr(dir).bin })),
+      configFile(
+        dir,
+        'client.json',
+        JSON.stringify({ ...JSON.parse(text), runtime: { settings: { bin: scriptedHerdr(dir).bin } } }),
+      ),
       { HOME: home, BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock') },
     );
     await until(async () => (await shown()).machines[0].client.state === 'online', 'the client is online');
@@ -13712,9 +13731,12 @@ test('a machine whose client is in but whose first poll of Herdr is still runnin
           })
         ).json();
     const { config } = await api('machines/token', { id: 'm' });
-    client = bridgeClient(configFile(dir, 'client.json', JSON.stringify({ ...JSON.parse(config), herdr })), {
-      BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock'),
-    });
+    client = bridgeClient(
+      configFile(dir, 'client.json', JSON.stringify({ ...JSON.parse(config), runtime: { settings: { bin: herdr } } })),
+      {
+        BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock'),
+      },
+    );
     const connecting = await until(async () => {
       const [m] = (await api('state')).machines;
       return m.client.state === 'online' && m;
@@ -14179,7 +14201,7 @@ test('with a real Bridge and the real client of a machine, its store of skills f
     server = await bridgeServer(state, port, { BRIDGE_URL: '' });
   let client: ClientProcess | undefined;
   try {
-    assert.equal(protocol, 14);
+    assert.equal(protocol, 15);
     const key = fs.readFileSync(path.join(state, 'access-key'), 'utf8').trim(),
       api = async (p: string, body?: object): Promise<Json> =>
         (
@@ -14495,7 +14517,7 @@ test('a client names its services in its hello; the control plane keeps the vali
       [],
     );
     const b = await dial(f.url, token2);
-    hello(b, { protocol, host: 'b', services: ['notes'] });
+    hello(b, { protocol, host: 'b', services: ['notes'], runtime: 'herdr' });
     await framesOf(b).wait((x) => x.id === 1);
     assert.deepEqual(
       f.clients.offers().map((o) => [o.machine.name, o.services]),
@@ -14540,7 +14562,7 @@ test('a client names its owner channel in its hello; the control plane routes to
     const token2 = f.clients.issue(other);
     assert.deepEqual([f.clients.owner(), f.clients.channelName()], [null, null]);
     const a = await dial(f.url, f.token);
-    hello(a, { protocol, host: 'a', services: [], ownerChannel: 'fake-chat' });
+    hello(a, { protocol, host: 'a', services: [], ownerChannel: 'fake-chat', runtime: 'herdr' });
     await framesOf(a).wait((x) => x.id === 1);
     assert.deepEqual([f.clients.owner()?.name, f.clients.channelName()], ['machine-b', 'fake-chat']);
     const b = await dial(f.url, token2);
@@ -14566,6 +14588,27 @@ test('a client names its owner channel in its hello; the control plane routes to
     assert.deepEqual([f.clients.owner(), f.clients.channelName()], [null, 'other-chat']);
     c.close();
     await until(() => f.clients.status('n').state === 'offline', 'the client of machine-a is gone');
+  } finally {
+    f.close();
+  }
+});
+test('a client names its runtime in its hello; the control plane keeps the name of each machine while its client is in, and none for a name that is no runtime name or a client that left', async () => {
+  const f = await clientsFixture();
+  try {
+    assert.equal(f.clients.runtimeName('m'), undefined);
+    const a = await dial(f.url, f.token);
+    hello(a, { protocol, host: 'a', services: [], runtime: 'herdr' });
+    await framesOf(a).wait((x) => x.id === 1);
+    assert.equal(f.clients.runtimeName('m'), 'herdr');
+    a.close();
+    await until(() => f.clients.status('m').state === 'offline', 'the client is gone');
+    assert.equal(f.clients.runtimeName('m'), undefined);
+    const b = await dial(f.url, f.token);
+    hello(b, { protocol, host: 'b', services: [], runtime: 'Not A Name' });
+    await framesOf(b).wait((x) => x.id === 1);
+    assert.equal(f.clients.runtimeName('m'), undefined);
+    b.close();
+    await until(() => f.clients.status('m').state === 'offline', 'the second client is gone');
   } finally {
     f.close();
   }
@@ -14601,7 +14644,13 @@ test('the client loads the owner channel module of its config, names the channel
   try {
     const c = await until(() => connections[0], 'a connection'),
       h = await c.frames.wait((x) => x.method === 'hello');
-    assert.deepEqual(h.params, { protocol, host: os.hostname(), services: [], ownerChannel: 'fake-chat' });
+    assert.deepEqual(h.params, {
+      protocol,
+      host: os.hostname(),
+      services: [],
+      ownerChannel: 'fake-chat',
+      runtime: 'herdr',
+    });
     reply(c, h);
     c.ws.send(
       JSON.stringify({ id: 5, method: 'ownerSend', params: { chatId: 'c', clientId: 'k', text: 'hi', mentions: [] } }),
@@ -14617,7 +14666,7 @@ test('the client loads the owner channel module of its config, names the channel
     );
     const plain = await until(() => connections[1], 'a second connection'),
       hp = await plain.frames.wait((x) => x.method === 'hello');
-    assert.deepEqual(hp.params, { protocol, host: os.hostname(), services: [] });
+    assert.deepEqual(hp.params, { protocol, host: os.hostname(), services: [], runtime: 'herdr' });
     reply(plain, hp);
     plain.ws.send(JSON.stringify({ id: 6, method: 'ownerChat', params: { chatId: 'c' } }));
     const refused = await plain.frames.wait((x) => x.id === 6 && !x.method);
@@ -14674,7 +14723,7 @@ test('the client announces the names of the services of its config in its hello 
   try {
     const c = await until(() => connections[0], 'a connection'),
       h = await c.frames.wait((x) => x.method === 'hello');
-    assert.deepEqual(h.params, { protocol, host: os.hostname(), services: ['notes'] });
+    assert.deepEqual(h.params, { protocol, host: os.hostname(), services: ['notes'], runtime: 'herdr' });
     c.ws.send(JSON.stringify({ id: h.id, result: { machine: { id: 'm', name: 'machine-b' }, heartbeatMs: 60000 } }));
     c.ws.send(
       JSON.stringify({
@@ -14739,7 +14788,12 @@ test('a peer that sends a frame no client may send, with or without the right to
     s.resetAndDestroy();
     await later(100);
     const ws = await dial(f.url, f.token);
-    await link<ClientApi, ControlApi>(ws, { ping: () => ({}) }).call('hello', { protocol, host: 'h', services: [] });
+    await link<ClientApi, ControlApi>(ws, { ping: () => ({}) }).call('hello', {
+      protocol,
+      host: 'h',
+      services: [],
+      runtime: 'herdr',
+    });
     assert.equal(f.clients.status('m').state, 'online');
     ws.close();
     await until(() => f.clients.status('m').state === 'offline', 'the client is offline');
@@ -14755,6 +14809,7 @@ test('the control plane pings each client every heartbeat and drops one that doe
         protocol,
         host: 'a',
         services: [],
+        runtime: 'herdr',
       });
     assert.equal(result.heartbeatMs, 100);
     await later(450);
@@ -14810,7 +14865,7 @@ test('the client dials the URL of its config with its token, says hello with its
     assert.equal(c.req.url, '/api/client');
     assert.equal(c.req.headers.authorization, 'Bearer machine-token');
     let h = await c.frames.wait((x) => x.method === 'hello');
-    assert.deepEqual(h.params, { protocol, host: os.hostname(), services: [] });
+    assert.deepEqual(h.params, { protocol, host: os.hostname(), services: [], runtime: 'herdr' });
     welcome(c, h, 60000);
     await until(() => client.log.includes('已连接控制面，机器「machine-b」'), 'the client says it is connected');
     c.ws.send(JSON.stringify({ id: 1, method: 'ping', params: {} }));
@@ -14925,7 +14980,11 @@ test('the agent network with a real Bridge and the real clients of two machines:
     );
     const herdr = await fakeHerdrApi(herdrSocket('default', env));
     const { config } = (await api('machines/token', { id })).body;
-    const file = configFile(home, 'client.json', JSON.stringify({ ...JSON.parse(config), herdr: program }));
+    const file = configFile(
+      home,
+      'client.json',
+      JSON.stringify({ ...JSON.parse(config), runtime: { settings: { bin: program } } }),
+    );
     const start = () => bridgeClient(file, { ...env, BRIDGE_CLIENT_SOCKET: path.join(home, 'client.sock') });
     return { herdr, start, agent };
   };
@@ -15060,6 +15119,130 @@ test("the client does not start without a config file it can use or with Node's 
     fs.rmSync(dir, { recursive: true });
   }
 });
+test('the client finds its runtime in its config file as runtime: a module, settings or both; a config without it has none, and the old herdr key is refused with where to move it', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-client-')),
+    machine = { url: 'ws://127.0.0.1:9/api/client', token: 't' },
+    file = path.join(dir, 'client.json'),
+    read = (more: object) => readConfig(configFile(dir, 'client.json', JSON.stringify({ ...machine, ...more })));
+  try {
+    assert.equal(readConfig(configFile(dir, 'plain.json', JSON.stringify(machine))).runtime, undefined);
+    assert.deepEqual(read({ runtime: { settings: { bin: '/opt/herdr', session: 'work' } } }).runtime, {
+      settings: { bin: '/opt/herdr', session: 'work' },
+    });
+    assert.deepEqual(read({ runtime: { module: '~/runtime.ts', settings: { a: 1 } } }).runtime, {
+      module: '~/runtime.ts',
+      settings: { a: 1 },
+    });
+    assert.throws(() => read({ runtime: { module: 'runtime.ts' } }), {
+      message: `配置文件 ${file} 的 runtime.module 必须是模块文件的绝对路径或 ~/ 开头的路径`,
+    });
+    assert.throws(() => read({ runtime: { settings: [] } }), {
+      message: `配置文件 ${file} 的 runtime.settings 必须是对象`,
+    });
+    assert.throws(() => read({ herdr: '/opt/herdr/bin/herdr' }), {
+      message: `配置文件 ${file} 的 herdr 已经不用了：把它移到 runtime.settings.bin，写成 "runtime": {"settings": {"bin": "/opt/herdr/bin/herdr"}}`,
+    });
+  } finally {
+    fs.rmSync(dir, { recursive: true });
+  }
+});
+test('the client loads the runtime module of its config, names the runtime in its hello, answers the runtime methods through it with its error codes, and joins the agent network of the module under the name that each hello gives', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-client-')),
+    wss = new WebSocketServer({ port: 0, host: '127.0.0.1' }),
+    connections: { ws: WsSocket; frames: Frames }[] = [];
+  await new Promise((r) => wss.once('listening', r));
+  wss.on('connection', (ws) => connections.push({ ws, frames: framesOf(ws) }));
+  const joins = path.join(dir, 'joins');
+  const module = path.join(dir, 'runtime.mjs');
+  fs.writeFileSync(
+    module,
+    `import fs from 'node:fs';
+    const refuse = async () => { throw Object.assign(Error('no such agent'), { code: 'agent_not_found' }); };
+    export default (settings) => ({
+      name: 'fake-runtime',
+      start: async (p) => settings.prefix + p.name, list: async () => [], prompt: refuse, replies: async () => [],
+      toolCalls: async () => [], requests: async () => [], answer: refuse, interrupt: refuse, close: refuse, claim: refuse,
+      release: refuse, caller: () => ({ reason: 'none' }),
+      network: {
+        join: (machine, center) => fs.appendFileSync(settings.joins, machine + ':' + (center() === null) + '\\n'),
+        leave() {},
+        run: async ({ request }) => ({ echoed: request }),
+        deliver: async () => { throw Object.assign(Error('no herdr'), { code: 'runtime_unreachable' }); },
+      },
+    });\n`,
+  );
+  const url = `ws://127.0.0.1:${(wss.address() as AddressInfo).port}/api/client`;
+  const client = bridgeClient(
+    configFile(
+      dir,
+      'client.json',
+      JSON.stringify({ url, token: 't', runtime: { module, settings: { prefix: 'agent-', joins } } }),
+    ),
+    { BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock') },
+  );
+  try {
+    const c = await until(() => connections[0], 'a connection'),
+      h = await c.frames.wait((x) => x.method === 'hello');
+    assert.deepEqual(h.params, { protocol, host: os.hostname(), services: [], runtime: 'fake-runtime' });
+    c.ws.send(JSON.stringify({ id: h.id, result: { machine: { id: 'm', name: 'machine-b' }, heartbeatMs: 60000 } }));
+    await until(() => fs.existsSync(joins), 'the runtime joins the network');
+    assert.equal(fs.readFileSync(joins, 'utf8'), 'machine-b:false\n');
+    const ask = async (id: number, method: string, params: object) => {
+      c.ws.send(JSON.stringify({ id, method, params }));
+      return c.frames.wait((x) => x.id === id && !x.method);
+    };
+    const start = { kind: 'claude', name: 'review', cwd: '/tmp', group: 'g', title: 't', command: ['claude'] };
+    assert.deepEqual(await ask(5, 'agentStart', start), { id: 5, result: { agent: 'agent-review' } });
+    assert.deepEqual(await ask(6, 'agentList', {}), { id: 6, result: { agents: [] } });
+    assert.deepEqual(await ask(7, 'agentClaim', { agent: 'a1' }), {
+      id: 7,
+      error: { message: 'no such agent', code: 'agent_not_found' },
+    });
+    const request = { id: 'r', method: 'agent.get', params: {} };
+    assert.deepEqual(await ask(8, 'runRequest', { session: 'default', request }), {
+      id: 8,
+      result: { response: { echoed: request } },
+    });
+    assert.deepEqual(
+      await ask(9, 'deliverNotice', {
+        session: 'default',
+        notice: { pane_id: 'w1:p1', agent: 'claude', call_id: 1, text: 't' },
+      }),
+      { id: 9, error: { message: 'no herdr', code: 'runtime_unreachable' } },
+    );
+  } finally {
+    client.kill();
+    wss.close();
+    fs.rmSync(dir, { recursive: true });
+  }
+});
+test('a client whose runtime module cannot be loaded, or whose config still has the herdr key, logs why and exits without connecting', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-client-'));
+  try {
+    const exits = (runtime: object) => {
+      const config = configFile(
+        dir,
+        'client.json',
+        JSON.stringify({ url: 'ws://127.0.0.1:9/api/client', token: 't', ...runtime }),
+      );
+      return spawnSync(process.execPath, [path.join(bridgeDir, 'bin', 'bridge-client.ts')], {
+        env: clientEnv({ BRIDGE_CLIENT_CONFIG: config, HOME: dir }),
+        encoding: 'utf8',
+      });
+    };
+    const gone = exits({ runtime: { module: path.join(dir, 'gone.mjs') } });
+    assert.equal(gone.status, 1, gone.stderr);
+    assert.match(gone.stderr, /bridge-client: 没能加载运行时的模块 .*gone\.mjs：/);
+    const badSettings = exits({ runtime: { settings: { session: 'a b' } } });
+    assert.equal(badSettings.status, 1, badSettings.stderr);
+    assert.match(badSettings.stderr, /没能加载运行时的模块 （自带的 herdr）：herdr 运行时的 settings.session/);
+    const old = exits({ herdr: '/opt/herdr' });
+    assert.equal(old.status, 1, old.stderr);
+    assert.match(old.stderr, /bridge-client: 配置文件 .* 的 herdr 已经不用了：把它移到 runtime\.settings\.bin/);
+  } finally {
+    fs.rmSync(dir, { recursive: true });
+  }
+});
 test('the client finds its owner channel in its config file as ownerChannel: the module and the settings it takes; a config without it has none', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-client-')),
     machine = { url: 'ws://127.0.0.1:9/api/client', token: 't' },
@@ -15110,6 +15293,10 @@ test("the client, bridge-schedule, bridge-skill, bridge-message and bridge-call 
       'machine.ts',
       'owner-channel-client.ts',
       'projects.ts',
+      'runtime-client.ts',
+      'runtime.ts',
+      'runtimes/herdr/herdr.ts',
+      'runtimes/herdr/mapping.ts',
       'runtimes/herdr/program.ts',
       'runtimes/herdr/relay.ts',
       'services.ts',
@@ -15119,7 +15306,7 @@ test("the client, bridge-schedule, bridge-skill, bridge-message and bridge-call 
   assert.deepEqual(imports('bridge-client.ts'), sorted(['bin/bridge-client.ts']));
   assert.deepEqual(
     imports('bridge-schedule.ts'),
-    sorted(['bin/bridge-schedule.ts', 'cron.ts', 'request-cards.ts', 'schedule-command.ts']),
+    sorted(['bin/bridge-schedule.ts', 'command-agent.ts', 'cron.ts', 'request-cards.ts', 'schedule-command.ts']),
   );
   assert.deepEqual(imports('bridge-skill.ts'), sorted(['bin/bridge-skill.ts', 'skill-command.ts']));
   assert.deepEqual(imports('bridge-call.ts'), sorted(['bin/bridge-call.ts', 'service-command.ts']));
@@ -15127,6 +15314,7 @@ test("the client, bridge-schedule, bridge-skill, bridge-message and bridge-call 
     imports('bridge-message.ts'),
     sorted([
       'bin/bridge-message.ts',
+      'command-agent.ts',
       'message-cards.ts',
       'message-command.ts',
       'outbound-cards.ts',
@@ -15188,14 +15376,12 @@ test('the client answers bridge-schedule and bridge-skill on its socket, 0600 in
       }),
     };
     answer = () => ({ binding: { id: 'b', name: '助手' }, topicId: 't', schedules: [] });
-    assert.deepEqual(await schedule({ socket }, ['list', '--json'], { env: { HERDR_SESSION: 'work' } }), {
+    assert.deepEqual(await schedule({ socket }, ['list', '--json']), {
       code: 0,
       out: JSON.stringify(answer(), null, 2) + '\n',
       err: '',
     });
-    assert.deepEqual(calls, [
-      ['schedules', { op: 'list', body: { pane: 'w1:p1', session: 'work' } }, { timeoutMs: 60000 }],
-    ]);
+    assert.deepEqual(calls, [['schedules', { op: 'list', body: { agent: 'w1:p1' } }, { timeoutMs: 60000 }]]);
     assert.deepEqual(await raw('POST', '/skills/read', '{"name":"alpha"}'), [200, answer()]);
     assert.deepEqual(calls.at(-1), ['skills', { op: 'read', body: { name: 'alpha' } }, { timeoutMs: 60000 }]);
     answer = () => {
@@ -15301,7 +15487,7 @@ test('a client passes bridge-schedule on over its connection, and the control pl
       out: JSON.stringify({ binding: { id: 'b', name }, topicId: 't', schedules: [] }, null, 2) + '\n',
       err: '',
     });
-    assert.deepEqual(await schedule(a, ['list', '--json'], { env: { HERDR_SESSION: 'work' } }), listed('machine-b'));
+    assert.deepEqual(await schedule(a, ['list', '--json']), listed('machine-b'));
     assert.deepEqual(await schedule(b, ['list', '--json']), listed('machine-a'));
     assert.deepEqual(await schedule(b, ['pause', 'gone']), {
       code: 1,
@@ -15310,9 +15496,9 @@ test('a client passes bridge-schedule on over its connection, and the control pl
     });
     assert.deepEqual(await schedule(wrong, ['list']), { code: 1, out: '', err: notConnected });
     assert.deepEqual(seen, [
-      ['m', { op: 'list', body: { pane: 'w1:p1', session: 'work' } }],
-      ['m2', { op: 'list', body: { pane: 'w1:p1' } }],
-      ['m2', { op: 'pause', body: { pane: 'w1:p1', id: 'gone' } }],
+      ['m', { op: 'list', body: { agent: 'w1:p1' } }],
+      ['m2', { op: 'list', body: { agent: 'w1:p1' } }],
+      ['m2', { op: 'pause', body: { agent: 'w1:p1', id: 'gone' } }],
     ]);
   } finally {
     await stopClients(f, started);
@@ -15345,6 +15531,7 @@ test('without BRIDGE_CLIENT_SOCKET the client and bridge-schedule find the socke
         HOME: dir,
         XDG_RUNTIME_DIR: path.join(dir, 'run-pane'),
         XDG_STATE_HOME: path.join(dir, 'state-pane'),
+        BRIDGE_CLIENT_CONFIG: config,
         HERDR_PANE_ID: 'w1:p1',
       }),
     );
@@ -15503,7 +15690,11 @@ async function machineFixture({ herdr, env = {} }: { herdr?: string; env?: Recor
   const f = await clientsFixture(),
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-machine-'));
   const client = bridgeClient(
-    configFile(dir, 'client.json', JSON.stringify({ url: f.url, token: f.token, ...(herdr && { herdr }) })),
+    configFile(
+      dir,
+      'client.json',
+      JSON.stringify({ url: f.url, token: f.token, ...(herdr && { runtime: { settings: { bin: herdr } } }) }),
+    ),
     { BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock'), ...env },
   );
   await until(() => f.clients.online('m'), 'the client is online');
@@ -15610,7 +15801,7 @@ test('a command that runs past the timeout the control plane gave it is killed b
         got.push(params);
         return new Promise(() => {});
       },
-    }).call('hello', { protocol, host: 'h', services: [] });
+    }).call('hello', { protocol, host: 'h', services: [], runtime: 'herdr' });
     const started = Date.now();
     await assert.rejects(
       g.clients.call(g.store.data.machines[0], 'herdr', { session: 'default', args: ['x'] }, { timeoutMs: 200 }),
@@ -17075,7 +17266,7 @@ const taskRequests = (f: {
   f.m.session = 'default';
   return new AgentTasks(f.store, { topics: f.topics, tasks: f.tasks, app: f.deps.app, send: async () => 'om_root' });
 };
-const endAsk = { pane: 'w1:p1', outcome: 'achieved', reason: '周报已整理并发给了所有者' };
+const endAsk = { agent: 'w1:p1', outcome: 'achieved', reason: '周报已整理并发给了所有者' };
 const journalTypes = (f: { tasks: Tasks; store: Store }) =>
   f.tasks.journal(f.store.data.topics[0].taskId!).map((r) => r.type);
 // A delivery of the task that stays sending, as a draft waiting on its card does not settle either.
@@ -17092,7 +17283,7 @@ test("bridge-task end keeps the request on the topic with the seq of the agent's
     assert.deepEqual(f.t.endRequest, { outcome: 'achieved', reason: endAsk.reason, stateSeq: 1 });
     assert.equal(taskView(f).state, 'open');
     assert.deepEqual(new Store(f.dir).data.topics[0].endRequest, f.t.endRequest);
-    await taskRequests(f).call(f.m, 'end', { pane: 'w1:p1', outcome: 'dropped', reason: '所有者说不用了' });
+    await taskRequests(f).call(f.m, 'end', { agent: 'w1:p1', outcome: 'dropped', reason: '所有者说不用了' });
     assert.deepEqual(f.t.endRequest, { outcome: 'dropped', reason: '所有者说不用了', stateSeq: 1 });
   } finally {
     f.close();
@@ -17107,7 +17298,10 @@ test("bridge-task end refuses an unknown operation, a bad outcome or reason, a p
     await assert.rejects(api.call(f.m, 'end', { ...endAsk, outcome: 'done' }), /结果无效/);
     for (const reason of [undefined, '  ', 7])
       await assert.rejects(api.call(f.m, 'end', { ...endAsk, reason }), /需要说明原因/);
-    await assert.rejects(api.call(f.m, 'end', { ...endAsk, pane: 'w9:p9' }), /不属于任何进行中的飞书话题：bridge-task/);
+    await assert.rejects(
+      api.call(f.m, 'end', { ...endAsk, agent: 'w9:p9' }),
+      /不属于任何进行中的飞书话题：bridge-task/,
+    );
     stuckDelivery(f);
     await assert.rejects(api.call(f.m, 'end', endAsk), /还有草稿在等所有者确认/);
     assert.equal(f.t.endRequest, undefined);

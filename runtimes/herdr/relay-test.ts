@@ -376,7 +376,7 @@ async function networkFixture(t: TestContext) {
       const ws = new WebSocket(url, { headers: { authorization: 'Bearer ' + tokens.get(name) } });
       await new Promise((resolve) => ws.addEventListener('open', resolve));
       const peer = link<ClientApi, ControlApi>(ws, { ping: () => ({}), ...relayMethods(env) });
-      const hello = await peer.call('hello', { protocol, host: name, services: [] });
+      const hello = await peer.call('hello', { protocol, host: name, services: [], runtime: 'herdr' });
       current = { ws, peer };
       relay.follow(hello.machine);
     }

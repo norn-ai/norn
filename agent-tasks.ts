@@ -18,10 +18,10 @@ import type { Platforms } from './platform.ts';
 // chats and bind are for an agent in a pane that no topic holds, which has no topic to run the others in. chats lists the chats that are bound
 // to Bridge, and bind opens a topic in one of them with the agent's pane linked to it, as if the owner had adopted the agent from a card (see
 // Topics.bind): the one way an agent gets a topic by its own doing.
-// What every request carries: the agent's pane and Herdr session.
-export type PaneRequest = { pane?: string; session?: string };
+// What every request carries: the reference of the agent, as its runtime gave it (see Runtime.caller).
+export type AgentRequestFields = { agent?: string };
 // What bridge-task sends through the client of its machine to end a task: how it ends and why.
-export type TaskRequest = PaneRequest & { outcome?: string; reason?: string };
+export type TaskRequest = AgentRequestFields & { outcome?: string; reason?: string };
 // What end resolves to, for bridge-task to print: the task, and how and why it is going to end.
 export type EndAnswer = { task: string; outcome: Outcome; reason: string };
 // A chat that is bound to Bridge, as chats lists it: the binding's name, whether the chat is a group or the owner's direct chat (p2p), and
@@ -29,19 +29,19 @@ export type EndAnswer = { task: string; outcome: Outcome; reason: string };
 export type ChatEntry = { name: string; chatType: Binding['chatType']; enabled: boolean };
 export type ChatsAnswer = { chats: ChatEntry[] };
 // What bind asks: the exact name of the binding of the chat, and the title of the topic.
-export type BindRequest = PaneRequest & { chat?: unknown; title?: unknown };
+export type BindRequest = AgentRequestFields & { chat?: unknown; title?: unknown };
 // What bind resolves to: the topic, the name of its chat, its title and the id of its root message.
 export type BindAnswer = { topicId: string; chat: string; title: string; rootMessageId: string };
 // What open asks: the exact name of the binding of the chat (the owner's direct chat when absent), the title of the topic and the prompt that
 // is the first message of its agent.
-export type OpenRequest = PaneRequest & { chat?: unknown; title?: unknown; prompt?: unknown };
+export type OpenRequest = AgentRequestFields & { chat?: unknown; title?: unknown; prompt?: unknown };
 // What open resolves to: the topic, the name of its chat, its title and the id of its root message.
 export type OpenAnswer = BindAnswer;
 const outcomes: readonly Outcome[] = ['achieved', 'dropped'];
 const ops = ['end', 'chats', 'bind', 'open'] as const;
 export type TaskOps = {
   end: { request: TaskRequest; answer: EndAnswer };
-  chats: { request: PaneRequest; answer: ChatsAnswer };
+  chats: { request: AgentRequestFields; answer: ChatsAnswer };
   bind: { request: BindRequest; answer: BindAnswer };
   open: { request: OpenRequest; answer: OpenAnswer };
 };
@@ -62,7 +62,7 @@ export class AgentTasks {
     this.store = store;
     this.deps = deps;
   }
-  // Request op of the agent in pane pane of Herdr session session (default) on machine m, the machine whose client passed the request on.
+  // Request op of the agent agent on machine m, the machine whose client passed the request on.
   // Resolves to what the agent reads, and rejects with what to tell it.
   call<K extends keyof TaskOps>(m: Machine, op: K, request: unknown): Promise<TaskOps[K]['answer']>;
   call(m: Machine, op: string, request: unknown): Promise<TaskOps[keyof TaskOps]['answer']>;

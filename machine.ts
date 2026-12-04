@@ -6,11 +6,11 @@ import { workspaceMethods } from './workspace.ts';
 import { launchMethods } from './launch.ts';
 import { ownerChannelMethods } from './owner-channel-client.ts';
 import { serviceMethods } from './services.ts';
-import { relayMethods } from './runtimes/herdr/relay.ts';
 import { runHerdr, withoutHerdrVariables } from './runtimes/herdr/program.ts';
 import type { Service } from './services.ts';
 import type { Methods, ClientApi, SkillFiles, SkillDigest } from './link.ts';
 import type { OwnerChannel } from './owner-channel.ts';
+import type { RuntimeMethods } from './runtime-client.ts';
 // What the client of a machine (see client.ts) does there for the control plane: a fixed set of methods, each of which runs a program of
 // its own choosing, if any, never one that the control plane names. The control plane decides when and why (see operations in core.ts);
 // a method only does its part and returns the raw result, such as {code, stdout, stderr} of a command whatever its exit status, which the
@@ -147,7 +147,7 @@ async function stock(kept: string, { name: n, digest, files }: SkillFiles) {
   return target;
 }
 // The methods of a client whose Herdr is the program at herdr (a leading ~/ is the home directory), whose commands run with env (see
-// loginEnvironment), and which reads and sends as the owner through ownerChannel, on the machine that has one (see owner-channel-client.ts), the local HTTP services of its config at services (see services.ts), and the Herdr of its machine for the agent network (see runtimes/herdr/relay.ts). Every request carries
+// loginEnvironment), and which reads and sends as the owner through ownerChannel, on the machine that has one (see owner-channel-client.ts), and offers the local HTTP services of its config at services (see services.ts). The methods of the runtime are not among them (see runtimeMethods). Every request carries
 // timeoutMs, the most that a command it runs may take (see run).
 export function methods({
   herdr,
@@ -159,7 +159,7 @@ export function methods({
   env: NodeJS.ProcessEnv;
   ownerChannel?: OwnerChannel;
   services?: Record<string, Service>;
-}): Omit<Methods<ClientApi>, 'ping'> {
+}): Omit<Methods<ClientApi>, 'ping' | keyof RuntimeMethods> {
   const git = gitRunner(env);
   return {
     // The Herdr CLI in session session with args, each a string passed as it is or {path} for a path of this machine (see runHerdr).
@@ -333,6 +333,5 @@ export function methods({
     ...launchMethods(env),
     ...ownerChannelMethods(ownerChannel),
     ...serviceMethods(services),
-    ...relayMethods(env),
   };
 }

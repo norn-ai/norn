@@ -159,7 +159,7 @@ test('a forward that the client of the target could not complete is refused as o
     await fails({ code: 'client_offline' }, '机器 machine-a 离线：它的 Bridge 客户端没有连上');
     await fails({ code: 'disconnected' }, 'machine-a 的 Bridge 客户端在回答之前断开了');
     await fails(
-      { code: 'herdr_unreachable', message: '连不上 Herdr（/h/herdr.sock）：ENOENT' },
+      { code: 'runtime_unreachable', message: '连不上 Herdr（/h/herdr.sock）：ENOENT' },
       'machine-a 的 Herdr 没有运行或者连不上：连不上 Herdr（/h/herdr.sock）：ENOENT',
     );
     await fails({ timedOut: true }, 'machine-a 的 Herdr 300 秒内没有回答');
@@ -316,7 +316,9 @@ test('a notice for a machine outside the network, or whose client cannot reach i
     assert.deepEqual(kept(after), []);
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).notices, []);
     // A client that cannot reach its Herdr: the notice is kept, and why is logged.
-    after.answers = () => ({ error: { code: 'herdr_unreachable', message: '连不上 Herdr（/h/herdr.sock）：ENOENT' } });
+    after.answers = () => ({
+      error: { code: 'runtime_unreachable', message: '连不上 Herdr（/h/herdr.sock）：ENOENT' },
+    });
     await after.network.notice(after.machine('machine-a'), { machine: 'machine-b', notice: notice(4) });
     assert.deepEqual(sentIds(after), [1, 2, 2, 3, 4]);
     assert.deepEqual(kept(after), [4]);

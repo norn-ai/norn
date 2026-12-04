@@ -32,14 +32,13 @@ const ops = ['attach', 'reply', 'send', 'withdraw'] as const;
 type Op = (typeof ops)[number];
 // The sink of the owner's messages, as the task core names it.
 export const sinkName = 'as-owner';
-// A request of bridge-message as the client of the agent's machine passes it on: the agent's pane and session, whatever the op; attach and
+// A request of bridge-message as the client of the agent's machine passes it on: the agent's reference, whatever the op; attach and
 // reply name a message by its id in the owner channel (messageId; that of reply is an input of the topic's task), send a chat (chatId), and reply and send
 // carry the text, with @<name> in it for each of mentions, the images and files that go out after it (attachments, their bytes as base64) and
 // docAccess, the role on the linked docs that the chat gets. withdraw names a draft by its delivery's id or a unique start of it (draftId).
 export type Upload = { kind: 'image' | 'file'; name: string; data: string };
 export type MessageRequest = {
-  pane?: string;
-  session?: string;
+  agent?: string;
   messageId?: string;
   chatId?: string;
   text?: string;
@@ -226,7 +225,7 @@ export class Messages {
     this.sweeping = false;
     deps.tasks.observe('thread-cards', (r) => this.view(r));
   }
-  // Request op of the agent in pane pane of Herdr session session (default) on machine m, the machine whose client passed the request on:
+  // Request op of the agent agent on machine m, the machine whose client passed the request on:
   // op is one of ops, done for the agent's topic. Resolves to what the agent reads, and rejects with what to tell it.
   async call(m: Machine, op: string, request: unknown): Promise<Answers[Op]> {
     if (!oneOf(ops, op)) throw Error('未知的操作：' + op);

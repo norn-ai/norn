@@ -4,15 +4,18 @@ import path from 'node:path';
 import http from 'node:http';
 import { link, protocol, closeCodes } from './link.ts';
 import { methods, loginEnvironment, stripped } from './machine.ts';
-import { Relay } from './runtimes/herdr/relay.ts';
+import { herdrSettings } from './runtimes/herdr/herdr.ts';
 import type { ClientApi, ControlApi, Methods, Peer } from './link.ts';
 import type { OwnerChannel } from './owner-channel.ts';
+import type { Runtime } from './runtime.ts';
 import type { ScheduleOps } from './agent-schedules.ts';
 import type { SkillReads } from './skills.ts';
 import type { MessageOps } from './messages.ts';
 import type { TaskOps } from './agent-tasks.ts';
 import { parseOwnerChannel, loadOwnerChannel } from './owner-channel-client.ts';
 import type { OwnerChannelConfig } from './owner-channel-client.ts';
+import { parseRuntime, loadRuntime, runtimeMethods } from './runtime-client.ts';
+import type { RuntimeConfig } from './runtime-client.ts';
 import { parseServices } from './services.ts';
 import type { Service } from './services.ts';
 import type { ServiceOps } from './service-calls.ts';
@@ -49,14 +52,14 @@ export function consoleUrl(value: string | undefined) {
 // The config file for a token, which the console shows once: the client endpoint of the control plane at origin, http(s)://host[:port].
 export const configText = (origin: string, token: string) =>
   JSON.stringify({ url: origin.replace(/^http/, 'ws') + '/api/client', token }, null, 2) + '\n';
-// The url, the token and the Herdr of the config file: herdr, the path of the Herdr program on this machine, absolute or with ~/ for the
-// home directory, is ~/.local/bin/herdr unless the file names another. On the machine that has the owner channel, ownerChannel
-// is the module that implements it and the settings that the module takes (see owner-channel-client.ts). services are the local HTTP services that the client offers
+// The url, the token and the runtime of the config file: runtime is the module that runs the agents of this machine and the settings that
+// the module takes (see runtime-client.ts); without it the runtime is the herdr module, with its default settings. On the machine that has
+// the owner channel, ownerChannel is the module that implements it and the settings that the module takes (see owner-channel-client.ts). services are the local HTTP services that the client offers
 // agents by name (see services.ts), each with its token. It holds tokens, so no one else may read it.
 export type Config = {
   url: string;
   token: string;
-  herdr: string;
+  runtime?: RuntimeConfig;
   ownerChannel?: OwnerChannelConfig;
   services?: Record<string, Service>;
 };
@@ -83,13 +86,14 @@ export function readConfig(file: string): Config {
       `配置文件 ${file} 的 url 必须是 ws:// 或 wss:// 开头的控制面地址，例如 ws://<控制面地址>:8080/api/client`,
     );
   if (typeof c.token !== 'string' || !c.token) throw Error(`配置文件 ${file} 缺少 token`);
-  const herdr = c.herdr ?? '~/.local/bin/herdr';
-  if (typeof herdr !== 'string' || !/^(~\/|\/)/.test(herdr))
-    throw Error(`配置文件 ${file} 的 herdr 必须是 Herdr 程序的绝对路径或 ~/ 开头的路径`);
+  if (c.herdr !== undefined)
+    throw Error(
+      `配置文件 ${file} 的 herdr 已经不用了：把它移到 runtime.settings.bin，写成 "runtime": {"settings": {"bin": ${JSON.stringify(c.herdr)}}}`,
+    );
   return {
     url: url.href,
     token: c.token,
-    herdr,
+    ...(c.runtime !== undefined && { runtime: parseRuntime(file, c.runtime) }),
     ...(c.ownerChannel !== undefined && { ownerChannel: parseOwnerChannel(file, c.ownerChannel) }),
     ...(c.services !== undefined && { services: parseServices(file, c.services) }),
   };
@@ -232,7 +236,13 @@ export function send<P extends keyof Requests>(socket: string, path: P, body: Re
 // that path already. methods are what the control plane may ask of the client (see link.ts), and joined is called with the machine that
 // each successful hello names. Returns a function that returns the link of the connection while one is in, else null (see serve).
 export function run(
-  { url, token, services = {}, ownerChannel }: Pick<Config, 'url' | 'token' | 'services'> & { ownerChannel?: string },
+  {
+    url,
+    token,
+    services = {},
+    ownerChannel,
+    runtime,
+  }: Pick<Config, 'url' | 'token' | 'services'> & { ownerChannel?: string; runtime: string },
   log: (s: string) => void,
   methods: Methods<ClientApi>,
   joined: (machine: ControlApi['hello']['result']['machine']) => void = () => {},
@@ -274,6 +284,7 @@ export function run(
             host: os.hostname(),
             services: Object.keys(services),
             ...(ownerChannel && { ownerChannel }),
+            runtime,
           },
           { timeoutMs: 10000 },
         );
@@ -347,20 +358,33 @@ export async function main(env = process.env) {
     log(`没能取得登录 shell 的环境，命令按客户端自己的环境运行：${e.message}`);
     shellEnv = stripped(env);
   }
-  // Without its socket the client runs on, and only bridge-schedule, bridge-skill and bridge-message fail on this machine. The relay of
-  // this machine's Herdr (see runtimes/herdr/relay.ts) registers once a hello names the machine and its Herdr session, and follows a rename.
+  let runtime: Runtime;
+  try {
+    runtime = await loadRuntime(config.runtime, { env: shellEnv, log });
+  } catch (e) {
+    log(e.message);
+    process.exitCode = 1;
+    return;
+  }
+  // Without its socket the client runs on, and only bridge-schedule, bridge-skill and bridge-message fail on this machine. The runtime
+  // joins the agent network under the name of the machine that each hello gives.
   const socket = clientSocket(env);
-  const relay = new Relay({ env: shellEnv, center: () => peer(), log });
   const peer = run(
-    { ...config, ownerChannel: ownerChannel?.name },
+    { ...config, ownerChannel: ownerChannel?.name, runtime: runtime.name },
     log,
     {
       ping: () => ({}),
-      ...methods({ herdr: config.herdr, env: shellEnv, ownerChannel, services: config.services }),
+      ...methods({ herdr: herdrProgram(config.runtime), env: shellEnv, ownerChannel, services: config.services }),
+      ...runtimeMethods(runtime),
     },
-    (machine) => relay.follow(machine),
+    (machine) => runtime.network?.join(machine.name, () => peer()),
   );
   serve(socket, peer).catch((e) =>
     log(`没能打开 bridge-schedule、bridge-skill 和 bridge-message 用的 socket ${socket}：${e.message}`),
   );
+}
+// The herdr program that the herdr link method runs, which the control plane still uses until it moves to the runtime methods: the one of
+// the herdr module's settings. A runtime of another module has none, and the method then runs the program at the default path.
+function herdrProgram(config: RuntimeConfig | undefined) {
+  return herdrSettings(config?.module ? undefined : config?.settings).bin;
 }

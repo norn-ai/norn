@@ -6,6 +6,15 @@
 
 import type { Kind, PermissionMode, WorkMode } from './state.ts';
 import type { OwnerApi, Timed } from './owner-channel.ts';
+import type {
+  AgentReply,
+  AgentRequest,
+  AgentState,
+  ListedAgent,
+  RequestAnswer,
+  StartParams,
+  ToolCall,
+} from './runtime.ts';
 // The version of what the two sides send each other. The control plane refuses a client of another version (see Clients.hello). 2: the
 // client passes the requests of bridge-schedule on (schedules), which a client of 1 has no socket for. 3: the control plane does everything
 // it does on a machine through its client (see machine.ts), whose methods a client of 2 lacks. 4: placeSkills takes the skills of the
@@ -29,7 +38,11 @@ import type { OwnerApi, Timed } from './owner-channel.ts';
 // 14: the owner channel is a module that a client loads from its config (see owner-channel.ts), so its methods are named for the channel, not
 // for the implementation that was the only one (ownerMessage, ownerChat, ownerReply, ownerSend, ownerImage, ownerFile, ownerDocAccess), and a
 // client that has one names it in its hello (ownerChannel); the control plane routes by that and not by a name in its environment.
-export const protocol = 14;
+// 15: a client loads a runtime module from its config (see runtime.ts), names it in its hello (runtime) and serves the operations of the
+// runtime (agentStart and the others of ClientApi) in place of the herdr method, which stays only until the control plane has moved to them;
+// the relay of the agent network goes through the module, which reaches its own herdr session, so runRequest and deliverNotice ignore the
+// session of their params and reject with the codes of the runtime (runtime_unreachable for herdr_unreachable).
+export const protocol = 15;
 // The kinds of agent whose sessions prepareLaunch can resume (see ClientApi), and so the only ones whose sessions a topic records (see
 // Topics.keepSession). Antigravity is not one: agy --conversation <id> takes an id, but one it lacks starts a new conversation with only a
 // warning on the screen, and where a conversation ran is in the binary records of its database alone, so no client can tell that it ran in
@@ -105,6 +118,21 @@ export function forwardLimitMs(request: unknown) {
 export type ClientApi = OwnerApi & {
   ping: { params: {}; result: {} };
   herdr: { params: Timed<{ session: string; args: readonly HerdrArg[] }>; result: Ran };
+  // The runtime of the client's machine (see runtime.ts, where each operation and its params are described). Each method is the operation of
+  // that name with its params, and rejects with the code of the runtime's error. The results are objects: agentStart resolves to the new
+  // agent's reference, and the operations that list resolve to their list under the name of the list. agentStart takes up to 90 s unless
+  // timeoutMs says otherwise, so a caller gives it more than that.
+  agentStart: { params: Timed<StartParams>; result: { agent: string } };
+  agentList: { params: Timed<{}>; result: { agents: ListedAgent[] } };
+  agentPrompt: { params: Timed<{ agent: string; text: string }>; result: AgentState };
+  agentReplies: { params: Timed<{ agent: string; after?: number }>; result: { replies: AgentReply[] } };
+  agentToolCalls: { params: Timed<{ agent: string; after?: number }>; result: { toolCalls: ToolCall[] } };
+  agentRequests: { params: Timed<{ agent: string }>; result: { requests: AgentRequest[] } };
+  agentAnswer: { params: Timed<{ agent: string; request: number; answer: RequestAnswer }>; result: {} };
+  agentInterrupt: { params: Timed<{ agent: string }>; result: {} };
+  agentClose: { params: Timed<{ agent: string }>; result: {} };
+  agentClaim: { params: Timed<{ agent: string }>; result: {} };
+  agentRelease: { params: Timed<{ agent: string }>; result: {} };
   storeFile: { params: Timed<{ root: string; dir: string; name: string; body: string }>; result: string };
   removeDirectory: { params: Timed<{ path: string }>; result: {} };
   inspectDirectory: { params: Timed<{ path: string }>; result: { origin: string | null } };
@@ -169,26 +197,28 @@ export type ClientApi = OwnerApi & {
   // ServiceRequest, or whose path leaves the root of the service; service_unreachable when the service did not answer within timeoutMs;
   // response_too_large for an answer over 20 MB. Their messages are for the agent and carry no token.
   callService: { params: Timed<ServiceRequest>; result: ServiceAnswer };
-  // The agent network (see relay.ts and network.ts), in which the client reaches the Herdr of session session on this machine on a
-  // connection of its own for each request. runRequest sends request, a JSON API request that the Herdr of another machine handed its relay,
-  // and resolves to the one response that this Herdr writes back, success or error, as it wrote it. deliverNotice hands notice to this Herdr
-  // with agent.deliver_call_notice and resolves to its response, which ends the notice whether it is a success or an error. Both reject with
-  // code herdr_unreachable when this Herdr does not listen or closes the connection without an answer, herdr_invalid_response for an answer
-  // that is not a JSON object, and timed_out after timeoutMs; the notice is then still to be delivered.
+  // The agent network (see AgentNetwork in runtime.ts and network.ts), which the client's runtime reaches on a connection of its own for each
+  // request; the runtime knows its own session, so session is ignored. runRequest sends request, a JSON API request that the runtime of
+  // another machine handed its relay, and resolves to the one response that the runtime writes back, success or error, as it wrote it.
+  // deliverNotice hands notice to the runtime and resolves to its response, which ends the notice whether it is a success or an error. Both
+  // reject with code runtime_unreachable when the runtime does not listen or closes the connection without an answer,
+  // runtime_invalid_response for an answer that is not a JSON object, and timed_out after timeoutMs; the notice is then still to be delivered.
+  // A runtime without a network rejects with runtime_refused.
   runRequest: { params: Timed<{ session: string; request: object }>; result: { response: object } };
   deliverNotice: { params: Timed<{ session: string; notice: CallNotice }>; result: { response: object } };
 };
 // What the client of a machine asks of the control plane (see Clients): the hello with which its connection gets in, and the requests of
 // bridge-schedule, bridge-skill, bridge-message, bridge-task and bridge-call, which the client passes on without looking into them (see serve in client.ts).
-// The hello names the services of the client's config (services; the names only) and the owner channel that it loaded (ownerChannel, the
-// channel's name, left out when it has none), and its answer the machine with its Herdr session.
+// The hello names the services of the client's config (services; the names only), the owner channel that it loaded (ownerChannel, the
+// channel's name, left out when it has none) and the runtime that it loaded (runtime, the runtime's name), and its answer the machine with
+// its Herdr session.
 // forward, listAgents and notice are what the Herdr of the client's machine hands its relay (see Network): forward runs request on the
 // Herdr of machine and resolves to its response; listAgents resolves to the agents of every machine in the network, each with its machine;
 // notice delivers notice to the calling agent on machine, or keeps it to deliver later. They reject with code unknown_machine for a machine
 // that Bridge does not know, and offline when the machine is not in the network now or its Herdr did not answer, why in the message.
 export type ControlApi = {
   hello: {
-    params: { protocol: number; host: string; services: string[]; ownerChannel?: string };
+    params: { protocol: number; host: string; services: string[]; ownerChannel?: string; runtime: string };
     result: { machine: { id: string; name: string; session: string }; heartbeatMs: number };
   };
   forward: { params: { machine: string; request: object }; result: { response: object } };

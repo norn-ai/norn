@@ -1,4 +1,5 @@
 import { clientSocket, send } from './client.ts';
+import { callingAgent } from './command-agent.ts';
 import type { Output } from './client.ts';
 import type {
   TaskOps,
@@ -12,7 +13,7 @@ import type {
 } from './agent-tasks.ts';
 // bridge-task, the command line through which the agent of a Feishu topic ends the task of its topic. Like bridge-message (see
 // message-command.ts), it sends each request to the Bridge client of the machine it runs on, which passes it on to the control plane, with the
-// agent's pane (HERDR_PANE_ID) and Herdr session (HERDR_SESSION); it runs on Node alone, like the client, and prints text for the agent, or
+// agent's reference, which the runtime of the machine gives it (see command-agent.ts); it runs on Node alone, like the client, and prints text for the agent, or
 // with --json Bridge's answer. Its help is complete on its own: the skill that tells agents when to end a task leaves the details to it.
 export const usage = `用法：
   bridge-task end (--achieved | --dropped) --reason <原因>
@@ -48,8 +49,7 @@ Agent 通过它和 Bridge 的飞书话题打交道。命令只连本机的 Bridg
   --title <标题>   bind、open：必填，话题的标题，写这个 Agent 在做什么，最多 60 个字，机器人发的根消息会写成「Agent：<标题>」，聊天里的人都会看到。
   --prompt <交接>  open：必填，新 Agent 的第一条消息，最多 16000 个字符，换行会保留。
   --json           输出 Bridge 返回的 JSON，而不是给 Agent 读的文字。
-  --pane <pane>    Agent 所在的 Herdr pane，默认取 HERDR_PANE_ID。
-  --session <名称> Agent 所在的 Herdr session，默认取 HERDR_SESSION，都没有时是 default。
+  --agent <引用>   Agent 的引用，由这台机器的运行时给出；默认由运行时按命令所在的环境找出这个 Agent。
   -h, --help       显示这段说明。
   选项可以写成 --reason '原因' 或 --reason='原因'；选项后面的值原样使用，以 -- 开头也一样。
 
@@ -58,7 +58,7 @@ Agent 通过它和 Bridge 的飞书话题打交道。命令只连本机的 Bridg
 出错时：
   连不上本机的 Bridge 客户端、本机的 Bridge 客户端没有连上控制面：这台机器的客户端没有运行或者没有连上 Bridge。告诉所有者，不要反复重试。
   没有权限连接本机的 Bridge 客户端，或者 Operation not permitted：命令在 Agent 的沙箱里被拦住了，按所在工具的方式申请在沙箱外运行这一条命令。
-  这个 pane 里的 Agent 不属于任何进行中的飞书话题（end）：不是在 Bridge 的飞书话题里运行的，没有任务要结束，跳过即可，不用告诉所有者；不要换 pane 或 session 绕过。
+  这个 pane 里的 Agent 不属于任何进行中的飞书话题（end）：不是在 Bridge 的飞书话题里运行的，没有任务要结束，跳过即可，不用告诉所有者；不要用 --agent 换成别的 Agent 绕过。
     要在飞书里跟进这件事，先用 bind 绑定一个话题。
   还有草稿在等所有者确认（end）：草稿处理完之前不能以完成结束。等所有者处理，或者所有者说不要了就用 --dropped。
   任务已经结束（end）：不用再结束。
@@ -66,7 +66,7 @@ Agent 通过它和 Bridge 的飞书话题打交道。命令只连本机的 Bridg
   有 N 个聊天叫「…」：有同名的聊天，Bridge 分不出是哪一个。不要绑定也不要开话题，告诉所有者。
   「…」已停用，不能绑定（或不能开话题）：换一个聊天；没有合适的就告诉所有者，不要绑到别处。
   这个 pane 里的 Agent 已经属于一个飞书话题：不用再绑定，它已经有话题了。
-  不是 Herdr 认得的 Agent：这个 pane 里运行的不是 Claude、Codex 或 Antigravity，或者 HERDR_PANE_ID 不是你所在的 pane，不能绑定；不要换 pane 绕过。
+  不是 Herdr 认得的 Agent：这个 pane 里运行的不是 Claude、Codex 或 Antigravity，或者 Agent 的引用不是你自己的，不能绑定；不要用 --agent 换成别的 Agent 绕过。
   机器人未能在这个聊天里发消息：机器人不在这个聊天里，或者它的应用没有连上。什么都没有留下；告诉所有者，不要换一个聊天绑定或者开话题。
   有 N 个单聊、没有可用的单聊（open）：Bridge 分不出哪个是所有者的单聊。用 chats 看有哪些聊天，所有者要的聊天明确时用 --chat 写出它的名称，否则告诉所有者。
   prompt 超过 16000 个字符、需要 prompt（open）：把交接写短一些，长的材料放在文件或文档里，prompt 里写它在哪里。
@@ -76,7 +76,7 @@ type Parsed = TaskRequest &
   BindRequest &
   OpenRequest & { op?: string; achieved: boolean; dropped: boolean; json: boolean; help?: boolean };
 const usageError = (message: string) => Object.assign(Error(message), { usage: true });
-// The options that each operation takes besides --json, --pane, --session and --help.
+// The options that each operation takes besides --json, --agent and --help.
 const operations = {
   end: ['--achieved', '--dropped', '--reason'],
   chats: [],
@@ -84,7 +84,7 @@ const operations = {
   open: ['--chat', '--title', '--prompt'],
 } as const;
 type Operation = keyof typeof operations;
-const valued = ['--reason', '--chat', '--title', '--prompt', '--pane', '--session'];
+const valued = ['--reason', '--chat', '--title', '--prompt', '--agent'];
 // The operation and options of args, and the options that were given of those that only some operation takes: an option takes the next
 // argument, or what follows its =, whatever it looks like.
 function parse(args: string[]): Parsed & { given: string[] } {
@@ -111,8 +111,8 @@ function parse(args: string[]): Parsed & { given: string[] } {
     if (valued.includes(flag)) {
       const value = eq > 0 ? a.slice(eq + 1) : args[++i];
       if (value == null) throw usageError(flag + ' 缺少值');
-      out[flag.slice(2) as 'reason' | 'chat' | 'title' | 'prompt' | 'pane' | 'session'] = value;
-      if (flag !== '--pane' && flag !== '--session') given.push(flag);
+      out[flag.slice(2) as 'reason' | 'chat' | 'title' | 'prompt' | 'agent'] = value;
+      if (flag !== '--agent') given.push(flag);
       continue;
     }
     if (a.startsWith('--')) throw usageError('未知的参数：' + a);
@@ -170,9 +170,7 @@ export async function main(
       return 0;
     }
     const op = operationOfParsed(o);
-    const pane = o.pane ?? env.HERDR_PANE_ID,
-      session = o.session ?? env.HERDR_SESSION,
-      who = { ...(pane && { pane }), ...(session && { session }) };
+    const who = await callingAgent(env, o.agent);
     const print = (answer: unknown, text: string) =>
       stdout.write((o.json ? JSON.stringify(answer, null, 2) : text) + '\n');
     if (op === 'chats') {

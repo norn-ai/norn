@@ -374,24 +374,20 @@ export class Topics {
   queue<T>(t: Topic, task: () => T | Promise<T>) {
     return enqueue(this.topicQueues, t.id, task);
   }
-  // The pane of the agent that a request of an agent command (bridge-schedule, bridge-message, bridge-task) names, as machine m, whose client
-  // passed the request on, reaches it: m must be connected and run the Herdr session of the request. Pane ids repeat across machines and
-  // sessions, and Bridge reaches one session of a machine. Throws with what to tell the agent, naming command.
-  callerPane(m: Machine, { pane, session }: { pane?: unknown; session?: unknown }, command: string) {
-    if (typeof pane !== 'string' || !pane)
-      throw Error(`缺少 pane：${command} 要由 Herdr pane 里的 Agent 运行（HERDR_PANE_ID）`);
+  // The reference of the agent that a request of an agent command (bridge-schedule, bridge-message, bridge-task) names, as machine m, whose
+  // client passed the request on, reaches it: m must be connected. The client's runtime found the reference in the environment of the command
+  // and checked that the agent runs in the runtime that the client uses (see Runtime.caller). For herdr the reference is the pane id; a topic
+  // stores it as paneId. Throws with what to tell the agent, naming command.
+  callerPane(m: Machine, { agent }: { agent?: unknown }, command: string) {
+    if (typeof agent !== 'string' || !agent) throw Error(`缺少 Agent 的引用：${command} 要由运行时里的 Agent 运行`);
     if (!m.enabled) throw Error(`Bridge 已断开机器 ${m.name} 的桥接`);
-    if ((session || 'default') !== m.session)
-      throw Error(
-        `这个 Agent 在 Herdr session ${session || 'default'} 里，Bridge 连接的是这台机器的 session ${m.session}`,
-      );
-    return pane;
+    return agent;
   }
-  // The ready topic of the agent in the pane that a request names (see callerPane), whose agent is still linked: read in the topic's queue,
+  // The ready topic of the agent that a request names (see callerPane), whose agent is still linked: read in the topic's queue,
   // where a topic whose agent is gone ends (see alive). Rejects with what to tell the agent, naming command.
-  async caller(m: Machine, request: { pane?: unknown; session?: unknown }, command: string) {
-    const pane = this.callerPane(m, request, command);
-    const t = this.store.data.topics.find((x) => x.machineId === m.id && x.paneId === pane && x.state === 'ready');
+  async caller(m: Machine, request: { agent?: unknown }, command: string) {
+    const agent = this.callerPane(m, request, command);
+    const t = this.store.data.topics.find((x) => x.machineId === m.id && x.paneId === agent && x.state === 'ready');
     if (!t || !(await this.queue(t, () => this.alive(this.app(t.appId), t))))
       throw Error(`这个 pane 里的 Agent 不属于任何进行中的飞书话题：${command} 只能由飞书话题里的 Agent 运行`);
     return t;
