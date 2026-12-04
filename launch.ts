@@ -169,7 +169,8 @@ export function launchMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, 
         const resumed = session !== undefined && (await codexHas(env, real, session));
         return { args: resumed ? ['resume', ...options, session] : options, resumed };
       }
-      // Antigravity compares the path with $PWD, so the path as it is given, not the real one. Its default toolPermission asks before the
+      // Antigravity compares the path with $PWD, which holds either the path as it is given or the real one, depending on how the terminal
+      // was started (seen on 2026-12-04 with a home directory that is a link), so both are trusted. Its default toolPermission asks before the
       // first shell command, and that prompt cannot reach Feishu (no permission hook), so always-proceed runs actions without asking while
       // deny and ask rules in the settings still apply. It never resumes (see resumableKinds in link.ts).
       if (kind === 'agy')
@@ -177,7 +178,10 @@ export function launchMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, 
           args: [
             ...(model ? ['--model', model] : []),
             '--settings',
-            JSON.stringify({ trustedWorkspaces: [dir], toolPermission: 'always-proceed' }),
+            JSON.stringify({
+              trustedWorkspaces: dir === real ? [dir] : [dir, real],
+              toolPermission: 'always-proceed',
+            }),
           ],
           resumed: false,
         };
