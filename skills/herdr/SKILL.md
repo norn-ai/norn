@@ -52,7 +52,7 @@ Choose the primitive that matches the job:
 - Pane commands control raw terminals, shells, tests, servers, input, and output.
 - Agent commands control the recognized coding agent currently occupying a pane.
 
-A pane exists whether or not it contains an agent. `agent start` requires an existing available shell pane and never creates, splits, or moves layout. Use pane commands for ordinary processes. Use agent commands when Herdr must validate agent identity or interpret `idle`, `working`, `blocked`, `done`, and `unknown` lifecycle states.
+A pane exists whether or not it contains an agent. `agent start --pane <id>` requires an existing available shell pane and never creates, splits, or moves layout; `agent start <name> --kind <kind> --cwd <dir> [--hidden] [--label <label>]` opens a new workspace for the agent. Use pane commands for ordinary processes. Use agent commands when Herdr must validate agent identity or interpret `idle`, `working`, `blocked`, `done`, and `unknown` lifecycle states.
 
 Agent commands accept either a unique live agent name or the pane ID currently hosting that agent. They do not accept terminal IDs or bare agent-kind labels. Names must match `[a-z][a-z0-9_-]{0,31}` and be unique among live agents. A name follows the current pane occupant and is cleared when that agent exits, is released, or is replaced.
 
@@ -103,7 +103,7 @@ herdr agent call reviewer@remote1 "Review the current diff and list risky change
 
 - `agent list --network` lists the agents of every connected machine, each with its `machine`. It can be up to five seconds old.
 - `agent get`, `read`, `replies`, `history`, `requests`, `answer`, `prompt`, and `call` take such a target. A call's notices arrive in your pane as local ones do, and the commands they name already carry `@<machine>`; run them as written. A notice can occasionally arrive twice; ignore a repeat of the same call number.
-- To start a helper there, name a directory on that machine: `herdr agent call --kind claude --name tester@remote1 --cwd /absolute/path/on/remote1 "<task>"`. That machine has no pane of yours to split, so it opens a new workspace labelled with the name. Close it with `herdr pane close <pane_id>@remote1` when the work is done.
+- To start a helper there, name a directory on that machine: `herdr agent call --kind claude --name tester@remote1 --cwd /absolute/path/on/remote1 "<task>"`. It starts in a new hidden workspace of its own labelled with the name. Close it with `herdr pane close <pane_id>@remote1` when the work is done.
 - `machine_offline`: the machine is not connected now, and nothing is queued for later. `machine_unknown`: no machine has that name. `relay_not_registered`: this server is not connected to Bridge.
 
 ## See what other agents are doing
@@ -123,7 +123,9 @@ herdr agent history reviewer --limit 30
 
 ## Start and coordinate an agent
 
-Default to a sibling pane in the current tab and the current working directory. Do not create a workspace, tab, worktree, or different cwd unless the user explicitly requests that topology or location.
+`herdr agent call --kind <kind> ...` starts its helper in a new hidden workspace of its own (labelled with the helper's name) instead of splitting the caller's pane, so the user's layout stays untouched. Use `herdr agent show <name>` to make a hidden agent visible and focus it (`--no-focus` makes it visible without switching focus), and `herdr agent hide <name>` to put it away again (if it shares a workspace with other panes, Herdr moves it into a workspace of its own first so nothing else is hidden).
+
+When manually opening a visible pane alongside your own, default to a sibling pane in the current tab and the current working directory. Do not create a workspace, tab, worktree, or different cwd unless the user explicitly requests that topology or location.
 
 Honor a direction requested by the user. Otherwise inspect the caller pane:
 
