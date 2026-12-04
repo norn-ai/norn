@@ -51,7 +51,6 @@ const offline = (e: Error, after: string) => `${brief(e)}。${after}`;
 // agent takes its place, so a ready topic is linked to its agent for as long as the agent reports the claim.
 const linked = (t: Topic, agents: AgentState[]) => agents.find((x) => x.ref === t.agent && x.claimed);
 const endedNotice = '该话题所在的 Agent 会话已退出，请发起新话题',
-  continuable = '该话题所在的 Agent 会话已退出，在话题里回复即可恢复会话',
   adoptedGone = '被接管的 Agent 已退出、已被替换或所在的终端已关闭，话题已结束接管',
   unchosen = '请选择要接管的 Agent';
 const unsupportedNotice = '暂不支持这类消息，目前只能转发文字、图片和文件';
@@ -532,7 +531,7 @@ export class Topics {
       prompted = await this.runtime.prompt(this.target(t), t.agent, text);
     } catch (e) {
       if (e.code !== 'agent_blocked') throw e;
-      await this.notify(a, t, 'Agent 正在等待确认，请到它所在的终端处理后重发这条消息');
+      await this.notify(a, t, `Agent ${t.agentName} 正在等待确认，请到终端里打开它，处理后重发这条消息`);
       return this.noticed(t);
     }
     this.store.log('消息投递', `${a.name} → ${b.name}：已发送到 ${t.agentName}`);
@@ -613,16 +612,18 @@ export class Topics {
     if (t.state !== 'ready') return;
     const agents = await this.runtime.list(this.target(t));
     const agent = linked(t, agents);
-    if (!agent && t.state === 'ready')
-      await this.end(a, t, t.adopted ? adoptedGone : t.routed ? continuable : endedNotice, 'Agent 会话已退出');
+    if (!agent && t.state === 'ready') {
+      const text = t.adopted ? adoptedGone : t.routed ? undefined : endedNotice;
+      await this.end(a, t, text, 'Agent 会话已退出');
+    }
     return agent;
   }
-  // Ends a ready topic with a notice; its open COT shows the run failed, its reactions are removed, its cards show 已失效 and the directory of
-  // its attachments is removed. A reaction still being added is removed when its message settles, unprompted.
-  async end(a: App, t: Topic, text: string, reason: string) {
+  // Ends a ready topic, posting text when given; its open COT shows the run failed, its reactions are removed, its cards show 已失效 and
+  // the directory of its attachments is removed. A reaction still being added is removed when its message settles, unprompted.
+  async end(a: App, t: Topic, text: string | undefined, reason: string) {
     this.update(t, { state: 'closed', endedAt: this.now() });
     await this.finish(t);
-    await this.notify(a, t, text);
+    if (text) await this.notify(a, t, text);
     await this.wrapUp(a, t, reason);
   }
   // What a topic leaves behind when its agent is gone, ended or replaced: the digests that wait for it are dropped, its open COT shows the
@@ -828,7 +829,7 @@ export class Topics {
             if (cards) await this.cards(m, t, ids);
             if (blocked != null && t.state === 'ready' && t.blockedSeq !== blocked) {
               this.update(t, { blockedSeq: blocked });
-              await this.notify(this.app(t.appId), t, 'Agent 正在终端里等待操作，请到终端里处理');
+              await this.notify(this.app(t.appId), t, `Agent ${t.agentName} 正在终端里等待操作，请到终端里打开它处理`);
             }
             if (cot) await this.advance(m, t, agent);
             if (give && t.state === 'ready' && free(t, agent)) await this.give(m, t);

@@ -38,9 +38,6 @@ export type HerdrSnapshot = {
   tabs: { tab_id: string; label?: string }[];
   workspaces: { workspace_id: string; label?: string }[];
 };
-// What `herdr workspace list` prints, and what `herdr workspace create` and `herdr tab create` print of the tab and the pane they open.
-export type HerdrWorkspaces = { workspaces: { workspace_id: string; label?: string }[] };
-export type HerdrOpened = { tab: { tab_id: string }; root_pane: { pane_id: string } };
 export type HerdrReply = { seq: number; text: string; truncated?: boolean };
 export type HerdrToolCall = {
   seq: number;
