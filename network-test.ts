@@ -33,7 +33,7 @@ const notice = (callId: number): CallNotice => ({
 
 // A Network over the state in dir (a new temporary one unless given) with the machines machine-a (session work) and machine-b, both enabled and
 // with their clients in. A request to a client is recorded in sent and answered with what answers(machine name, method) gives, ok by
-// default; the clients that are in are the ids in online, the latest poll of a machine is its entry in views, and the clock is now.
+// default; the clients that are in are the ids in online, and the clock is now.
 function fixture(dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-network-'))) {
   const store = new Store(dir);
   if (!store.data.machines.length) {
@@ -49,7 +49,6 @@ function fixture(dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-network-'))
     store,
     sent,
     online: new Set(['m1', 'm2']),
-    views: new Map<string, object[]>(),
     now: 1_000_000_000,
     answers: (_machine: string, _method: string): Answer => ok,
     machine: (name: string) => store.data.machines.find((m) => m.name === name)!,
@@ -63,7 +62,6 @@ function fixture(dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-network-'))
   const network = new Network(store, {
     call,
     online: (m) => f.online.has(m.id),
-    agents: (m) => f.views.get(m.id) ?? [],
     now: () => f.now,
   });
   return Object.assign(f, { network });
@@ -173,31 +171,44 @@ test('a forward that the client of the target could not complete is refused as o
   }
 });
 
-test('the network listing holds the agents of every machine in the network as the latest poll found them, each with its machine', async () => {
+test('the network listing holds the agents of every machine in the network as the runtime of each lists them now, each with its machine; a machine whose runtime does not answer is left out', async () => {
   const f = fixture();
   try {
     f.store.data.machines.push(
       { id: 'm3', name: 'machine-c', session: 'default', enabled: true },
       { id: 'm4', name: 'machine-d', session: 'default', enabled: false },
+      { id: 'm5', name: 'machine-e', session: 'default', enabled: true },
     );
     f.online.add('m4');
-    f.views.set('m1', [{ pane_id: 'w1:p2', name: 'reviewer', agent: 'codex', agent_status: 'idle' }]);
-    f.views.set('m2', [
-      { pane_id: 'w1:p1', name: 'lead', agent: 'claude', agent_status: 'working' },
-      { pane_id: 'w2:p1', agent: 'claude', agent_status: 'done' },
-    ]);
-    f.views.set('m3', [{ pane_id: 'w1:p1', name: 'away', agent: 'codex', agent_status: 'idle' }]);
-    f.views.set('m4', [{ pane_id: 'w1:p1', name: 'off', agent: 'codex', agent_status: 'idle' }]);
-    assert.deepEqual(f.network.listAgents(f.machine('machine-b')), {
+    f.online.add('m5');
+    const listed: Record<string, object[]> = {
+      'machine-a': [{ pane_id: 'w1:p2', name: 'reviewer', agent: 'codex', agent_status: 'idle' }],
+      'machine-b': [
+        { pane_id: 'w1:p1', name: 'lead', agent: 'claude', agent_status: 'working' },
+        { pane_id: 'w2:p1', agent: 'claude', agent_status: 'done' },
+      ],
+      'machine-c': [{ pane_id: 'w1:p1', name: 'away', agent: 'codex', agent_status: 'idle' }],
+      'machine-d': [{ pane_id: 'w1:p1', name: 'off', agent: 'codex', agent_status: 'idle' }],
+    };
+    f.answers = (machine) =>
+      machine === 'machine-e'
+        ? { error: { code: 'runtime_refused', message: '运行时 other 没有 Agent 网络' } }
+        : { result: { agents: listed[machine] } };
+    assert.deepEqual(await f.network.listAgents(f.machine('machine-b')), {
       agents: [
         { pane_id: 'w1:p2', name: 'reviewer', agent: 'codex', agent_status: 'idle', machine: 'machine-a' },
         { pane_id: 'w1:p1', name: 'lead', agent: 'claude', agent_status: 'working', machine: 'machine-b' },
         { pane_id: 'w2:p1', agent: 'claude', agent_status: 'done', machine: 'machine-b' },
       ],
     });
+    assert.deepEqual(
+      f.sent.map((s) => [s.machine, s.method, s.params, s.options]),
+      ['machine-a', 'machine-b', 'machine-e'].map((name) => [name, 'networkAgents', {}, { timeoutMs: 8000 }]),
+    );
+    f.sent.length = 0;
     f.machine('machine-b').enabled = false;
-    assert.throws(
-      () => f.network.listAgents(f.machine('machine-b')),
+    await assert.rejects(
+      async () => f.network.listAgents(f.machine('machine-b')),
       refusal('offline', 'Bridge 已断开机器 machine-b 的桥接'),
     );
     assert.deepEqual(f.sent, []);

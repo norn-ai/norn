@@ -121,6 +121,10 @@ test('a module that cannot make a runtime is refused with a reason that names it
     runtimeSource(`${operations}, network: { join() {}, leave() {}, run() {} }`),
     /network 缺少 deliver 方法/,
   );
+  await refused(
+    runtimeSource(`${operations}, network: { join() {}, leave() {}, run() {}, deliver() {} }`),
+    /network 缺少 agents 方法/,
+  );
   await assert.rejects(loadRuntime({ module: path.join(os.tmpdir(), 'gone-runtime.mjs') }, context), {
     message: /没能加载运行时的模块 .*gone-runtime\.mjs：/,
   });
@@ -196,11 +200,15 @@ test('the error of an operation reaches the control plane with its code, whichev
   await assert.rejects(async () => methods.agentList({}), rejection('runtime_unreachable'));
 });
 
-test('runRequest and deliverNotice go through the network of the runtime and resolve to its response; a runtime without one refuses them', async () => {
+test('networkAgents, runRequest and deliverNotice go through the network of the runtime and resolve to what it answers; a runtime without one refuses them', async () => {
   const calls: unknown[] = [];
   const network = {
     join: () => {},
     leave: () => {},
+    agents: async (params: object) => {
+      calls.push(['agents', params]);
+      return [{ pane_id: 'w1:p1' }];
+    },
     run: async (params: object) => {
       calls.push(['run', params]);
       return { id: 'r', result: { type: 'ok' } };
@@ -211,6 +219,7 @@ test('runRequest and deliverNotice go through the network of the runtime and res
     },
   };
   const methods = runtimeMethods(fakeRuntime({ network }).runtime);
+  assert.deepEqual(await methods.networkAgents({ timeoutMs: 600 }), { agents: [{ pane_id: 'w1:p1' }] });
   const request = { id: 'r', method: 'agent.get', params: {} };
   assert.deepEqual(await methods.runRequest({ session: 'ignored', request, timeoutMs: 700 }), {
     response: { id: 'r', result: { type: 'ok' } },
@@ -221,10 +230,15 @@ test('runRequest and deliverNotice go through the network of the runtime and res
     (e: Thrown) => e.code === 'runtime_unreachable',
   );
   assert.deepEqual(calls, [
+    ['agents', { timeoutMs: 600 }],
     ['run', { request, timeoutMs: 700 }],
     ['deliver', { notice, timeoutMs: 800 }],
   ]);
   const without = runtimeMethods(fakeRuntime().runtime);
+  await assert.rejects(
+    async () => without.networkAgents({}),
+    (e: Thrown) => e.code === 'runtime_refused',
+  );
   await assert.rejects(
     async () => without.runRequest({ session: 'default', request }),
     (e: Thrown) => e.code === 'runtime_refused',

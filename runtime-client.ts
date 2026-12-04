@@ -25,6 +25,7 @@ export type RuntimeMethods = Pick<
   | 'agentRelease'
   | 'runRequest'
   | 'deliverNotice'
+  | 'networkAgents'
 >;
 
 const operations = [
@@ -41,7 +42,7 @@ const operations = [
   'release',
   'caller',
 ] as const;
-const networkOperations = ['join', 'leave', 'run', 'deliver'] as const;
+const networkOperations = ['join', 'leave', 'run', 'deliver', 'agents'] as const;
 const runtimeName = /^[a-z][a-z0-9-]{0,31}$/;
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const coded = (code: string, message: string) => Object.assign(Error(message), { code });
@@ -94,8 +95,9 @@ function flaw(runtime: Partial<Runtime>) {
   return null;
 }
 
-// The methods of the runtime of a client: each is the operation of the runtime that it is named for. runRequest and deliverNotice are
-// those of the agent network, which a runtime may lack; the reply of the runtime is the response that they resolve to.
+// The methods of the runtime of a client: each is the operation of the runtime that it is named for. runRequest, deliverNotice and
+// networkAgents are those of the agent network, which a runtime may lack; the reply of the runtime is the response that the first two
+// resolve to.
 export function runtimeMethods(runtime: Runtime): RuntimeMethods {
   const network = () => {
     if (!runtime.network) throw coded('runtime_refused', `运行时 ${runtime.name} 没有 Agent 网络`);
@@ -130,5 +132,6 @@ export function runtimeMethods(runtime: Runtime): RuntimeMethods {
     },
     runRequest: async ({ request, timeoutMs }) => ({ response: await network().run({ request, timeoutMs }) }),
     deliverNotice: async ({ notice, timeoutMs }) => ({ response: await network().deliver({ notice, timeoutMs }) }),
+    networkAgents: async ({ timeoutMs }) => ({ agents: await network().agents({ timeoutMs }) }),
   };
 }

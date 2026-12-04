@@ -329,8 +329,9 @@ test('the relay refuses what it cannot carry: at once as offline while the clien
 
 // The control plane in this process, wired as server.ts wires it (Clients with the methods of Network), with machines machine-a (session default)
 // and machine-b (session work). machine(name) starts the client of a machine as client.ts does: a link over a WebSocket with the methods of
-// relayMethods, which says hello and has a Relay follow the machine of the answer, and a fake Herdr of the machine's session for it. When
-// the test ends, the clients go first and the state directory last, once the control plane has logged that they left.
+// relayMethods, which says hello and has a Relay follow the machine of the answer, and a fake Herdr of the machine's session for it. The
+// agents that the client of a machine lists for the network (networkAgents) are its entry in listed, by machine id. When the test ends,
+// the clients go first and the state directory last, once the control plane has logged that they left.
 async function networkFixture(t: TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-relay-'));
   const store = new Store(path.join(dir, 'state'));
@@ -338,7 +339,7 @@ async function networkFixture(t: TestContext) {
     { id: 'm1', name: 'machine-a', session: 'default', enabled: true },
     { id: 'm2', name: 'machine-b', session: 'work', enabled: true },
   );
-  const views = new Map<string, object[]>();
+  const listed = new Map<string, object[]>();
   let network!: Network;
   const clients = new Clients(store, {
     methods: {
@@ -350,7 +351,6 @@ async function networkFixture(t: TestContext) {
   network = new Network(store, {
     call: (...args) => clients.call(...args),
     online: (m) => clients.online(m.id),
-    agents: (m) => views.get(m.id) ?? [],
     now: Date.now,
   });
   const server = http.createServer((_req, res) => res.end()).on('upgrade', (...args) => clients.upgrade(...args));
@@ -367,7 +367,7 @@ async function networkFixture(t: TestContext) {
   });
   async function machine(name: string, answer?: (request: Json) => Json) {
     const env = { HOME: dir, XDG_CONFIG_HOME: path.join(dir, name) };
-    const session = store.data.machines.find((m) => m.name === name)!.session;
+    const { id, session } = store.data.machines.find((m) => m.name === name)!;
     const herdr = await fakeHerdrApi(herdrSocket(session, env), { answer });
     let current: { ws: WebSocket; peer: Peer<ControlApi> } | null = null;
     const center = () => (current?.ws.readyState === WebSocket.OPEN ? current.peer : null);
@@ -375,7 +375,8 @@ async function networkFixture(t: TestContext) {
     async function connect() {
       const ws = new WebSocket(url, { headers: { authorization: 'Bearer ' + tokens.get(name) } });
       await new Promise((resolve) => ws.addEventListener('open', resolve));
-      const peer = link<ClientApi, ControlApi>(ws, { ping: () => ({}), ...relayMethods(env) });
+      const networkAgents = async () => ({ agents: listed.get(id) ?? [] });
+      const peer = link<ClientApi, ControlApi>(ws, { ping: () => ({}), ...relayMethods(env), networkAgents });
       const hello = await peer.call('hello', { protocol, host: name, services: [], runtime: 'herdr' });
       current = { ws, peer };
       relay.follow(hello.machine);
@@ -393,7 +394,7 @@ async function networkFixture(t: TestContext) {
       disconnect: () => current?.ws.close(),
     };
   }
-  return { store, clients, network, views, machine };
+  return { store, clients, network, listed, machine };
 }
 
 test('end to end: a request that the Herdr of machine-b hands its relay for machine-a runs as it is on the Herdr of machine-a, and its answers come back in the order that Herdr gives them', async (t) => {
@@ -480,8 +481,8 @@ test('end to end: the network listing holds the agents of both machines, each wi
   const f = await networkFixture(t);
   await f.machine('machine-a');
   const machineB = await f.machine('machine-b');
-  f.views.set('m1', [{ pane_id: 'w1:p2', name: 'reviewer', agent: 'codex', agent_status: 'idle' }]);
-  f.views.set('m2', [{ pane_id: 'w1:p1', name: 'lead', agent: 'claude', agent_status: 'working' }]);
+  f.listed.set('m1', [{ pane_id: 'w1:p2', name: 'reviewer', agent: 'codex', agent_status: 'idle' }]);
+  f.listed.set('m2', [{ pane_id: 'w1:p1', name: 'lead', agent: 'claude', agent_status: 'working' }]);
   machineB.herdr.send({ type: 'list_agents', id: 1 });
   assert.deepEqual(await replyTo(machineB.herdr, 1), {
     type: 'answer',

@@ -129,12 +129,15 @@ export type NetworkCenter = Peer<Pick<ControlApi, 'forward' | 'listAgents' | 'no
 // - leave: no longer takes part.
 // - run: runs request, which an agent on another machine sent, and resolves to the runtime's response as it is, success or error.
 // - deliver: hands notice to the calling agent here, and resolves to the runtime's response.
-// run and deliver reject with runtime_unreachable, runtime_invalid_response, timed_out or invalid_params.
+// - agents: the agents of this runtime as the network lists them to the agents of other machines, each in the runtime's own shape; the
+//   control plane adds the machine of each (see Network.listAgents).
+// run, deliver and agents reject with runtime_unreachable, runtime_invalid_response, timed_out or invalid_params.
 export type AgentNetwork = {
   join(machine: string, center: () => NetworkCenter | null): void;
   leave(): void;
   run(params: Timed<{ request: object }>): Promise<object>;
   deliver(params: Timed<{ notice: CallNotice }>): Promise<object>;
+  agents(params?: Timed<{}>): Promise<object[]>;
 };
 
 // Each call carries timeoutMs, the most that it may take, in ms.

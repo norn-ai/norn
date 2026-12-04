@@ -558,6 +558,16 @@ test("caller finds the agent of a process in herdr's pane of the session of the 
   assert.ok('reason' in outside && /HERDR_PANE_ID/.test(outside.reason));
 });
 
+test('the network lists the agents of the session as herdr prints them, for the agents of other machines', async (t) => {
+  const { runtime, program, commands } = fixture(t);
+  const listed = { result: { type: 'agent_list', agents: [reviewer, older] } };
+  program.answer(['agent', 'list'], listed, { times: 1 });
+  program.answer(['agent', 'list'], { error: { code: 'server_not_running', message: 'no server' } });
+  assert.deepEqual(await runtime.network!.agents({ timeoutMs: 3000 }), [reviewer, older]);
+  assert.deepEqual(commands(), [['agent', 'list']]);
+  await assert.rejects(runtime.network!.agents(), rejectsWith('runtime_unreachable'));
+});
+
 test('the network registers the relay with the herdr of the session under the machine name it joins as, runs requests and delivers notices on that herdr, leaves when asked, and rejects with norn’s codes', async (t) => {
   const { runtime, env } = fixture(t);
   const network = runtime.network!;

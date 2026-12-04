@@ -53,6 +53,8 @@ export default function herdr(settings: unknown, context: RuntimeContext): Runti
 // What the runtime runs with: its settings, what the client gives it, and busyWaitMs, how long a start tries again while herdr refuses
 // to start the agent because the shell of its new pane is still busy starting (agent_pane_busy).
 export type HerdrOptions = HerdrSettings & RuntimeContext & { busyWaitMs?: number };
+// herdr's result for args, or a rejection with herdr's own code.
+type HerdrCommand = <T>(args: string[], timeoutMs?: number) => Promise<T>;
 // How long herdr waits for a new agent to be ready, and how long a start may take in all unless the call says otherwise: opening its
 // place, waiting for a busy shell and herdr's wait. Any other call takes at most 12 s unless it says otherwise (see run in
 // machine-tools.ts).
@@ -67,7 +69,6 @@ function countdown(timeoutMs: number) {
 }
 
 export function herdrRuntime({ bin, session, env, log, busyWaitMs = 10000 }: HerdrOptions): Runtime {
-  // herdr's result for args, or a rejection with herdr's own code.
   async function herdrCommand<T>(args: string[], timeoutMs?: number): Promise<T> {
     const ran = await runHerdr(bin, session, args, { env, timeoutMs }).catch((e) => {
       throw notRun(e, bin);
@@ -165,7 +166,7 @@ export function herdrRuntime({ bin, session, env, log, busyWaitMs = 10000 }: Her
         return { reason: `这个 Agent 在 Herdr session ${where} 里，这台机器的 Bridge 客户端用的是 session ${session}` };
       return { agent: pane };
     },
-    network: herdrNetwork(session, env, log),
+    network: herdrNetwork(session, env, log, herdrCommand),
   };
 }
 
@@ -174,7 +175,7 @@ export function herdrRuntime({ bin, session, env, log, busyWaitMs = 10000 }: Her
 // opens at a time, so that starts of one group at the same time create its workspace once. Each command gets the time that left() says
 // is left of the start.
 type Place = { group: string; title: string; dir: string };
-function placeOpener(herdrCommand: <T>(args: string[], timeoutMs?: number) => Promise<T>) {
+function placeOpener(herdrCommand: HerdrCommand) {
   let opening: Promise<unknown> = Promise.resolve();
 
   async function openPlace({ group, title, dir }: Place, left: () => number) {
@@ -201,8 +202,14 @@ function placeOpener(herdrCommand: <T>(args: string[], timeoutMs?: number) => Pr
   };
 }
 
-// The agent network through herdr's socket API: the relay registers with the herdr of the session (see relay.ts).
-function herdrNetwork(session: string, env: NodeJS.ProcessEnv, log: (line: string) => void): AgentNetwork {
+// The agent network through herdr's socket API: the relay registers with the herdr of the session (see relay.ts). The agents that the
+// network lists are those of `herdr agent list`, which the herdr of another machine shows as they are.
+function herdrNetwork(
+  session: string,
+  env: NodeJS.ProcessEnv,
+  log: (line: string) => void,
+  herdrCommand: HerdrCommand,
+): AgentNetwork {
   let center: () => NetworkCenter | null = () => null;
   const relay = new Relay({ env, center: () => center(), log });
   const methods = relayMethods(env);
@@ -221,6 +228,10 @@ function herdrNetwork(session: string, env: NodeJS.ProcessEnv, log: (line: strin
     deliver: neutral(async ({ notice, timeoutMs }) => {
       const { response } = await methods.deliverNotice({ session, notice, timeoutMs });
       return response;
+    }),
+    agents: neutral(async ({ timeoutMs } = {}) => {
+      const { agents } = await herdrCommand<{ agents: object[] }>(['agent', 'list'], timeoutMs);
+      return agents;
     }),
   };
 }

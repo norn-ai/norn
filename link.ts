@@ -206,6 +206,8 @@ export type ClientApi = OwnerApi & {
   // A runtime without a network rejects with runtime_refused.
   runRequest: { params: Timed<{ session: string; request: object }>; result: { response: object } };
   deliverNotice: { params: Timed<{ session: string; notice: CallNotice }>; result: { response: object } };
+  // networkAgents: the agents of the runtime as the network lists them to other machines (see AgentNetwork.agents), with the same codes.
+  networkAgents: { params: Timed<{}>; result: { agents: object[] } };
 };
 // What the client of a machine asks of the control plane (see Clients): the hello with which its connection gets in, and the requests of
 // bridge-schedule, bridge-skill, bridge-message, bridge-task and bridge-call, which the client passes on without looking into them (see serve in client.ts).

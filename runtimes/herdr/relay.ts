@@ -97,7 +97,7 @@ export function relayMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, '
 
 // How long the relay waits for the control plane: for a forward, as long as the forward may take on the other machine (see forwardLimitMs)
 // and carryMs more, above the 5 s that the control plane itself adds for the client of that machine (see Clients.call); for the listing,
-// which the control plane answers from its own view, listMs; and for a notice, which the control plane delivers or keeps, noticeMs.
+// which the control plane gathers from the clients of the machines, listMs; and for a notice, which the control plane delivers or keeps, noticeMs.
 const carryMs = 30000;
 const listMs = 15000;
 const noticeMs = 60000;

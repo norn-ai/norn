@@ -14934,7 +14934,7 @@ test("the client registers as the relay of its machine's Herdr, at the socket of
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
-test('the agent network with a real Bridge and the real clients of two machines: a forward goes from the Herdr of machine-b to that of machine-a, the listing holds the agents that the polls found, a notice for a machine whose client is not in is kept across a restart of Bridge and delivered after the first poll once it is back, and a renamed machine registers its relay under the new name; a name that another machine has is refused', async () => {
+test('the agent network with a real Bridge and the real clients of two machines: a forward goes from the Herdr of machine-b to that of machine-a, the listing holds the agents that the runtime of each machine lists, a notice for a machine whose client is not in is kept across a restart of Bridge and delivered after the first poll once it is back, and a renamed machine registers its relay under the new name; a name that another machine has is refused', async () => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-network-'))),
     state = path.join(dir, 'state'),
     port = await freePort();
@@ -14962,28 +14962,19 @@ test('the agent network with a real Bridge and the real clients of two machines:
   // the config of its client; start() starts that client.
   const machine = async (id: string, name: string) => {
     const home = path.join(dir, name),
-      env = { HOME: home, XDG_CONFIG_HOME: path.join(home, 'config') },
-      program = path.join(home, 'herdr');
+      env = { HOME: home, XDG_CONFIG_HOME: path.join(home, 'config') };
     fs.mkdirSync(home);
     const agent = { pane_id: 'w1:p1', workspace_id: 'w1', tab_id: 'w1:t1', name: 'agent-' + name, agent: 'codex' };
-    fs.writeFileSync(
-      program,
-      [
-        '#!/bin/sh',
-        'case "$3 $4" in',
-        ` "agent list") echo ${quoted(JSON.stringify({ result: { type: 'agent_list', agents: [{ ...agent, agent_status: 'idle', state_change_seq: 1 }] } }))};;`,
-        ` *) echo '{"result":{"type":"pane_list","panes":[]}}';;`,
-        'esac',
-        '',
-      ].join('\n'),
-      { mode: 0o700 },
-    );
+    const listed = { ...agent, agent_status: 'idle', state_change_seq: 1 };
+    const program = fakeHerdrProgram(home);
+    program.answer(['agent', 'list'], { result: { type: 'agent_list', agents: [listed] } });
+    program.answer(['pane', 'list'], { result: { type: 'pane_list', panes: [] } });
     const herdr = await fakeHerdrApi(herdrSocket('default', env));
     const { config } = (await api('machines/token', { id })).body;
     const file = configFile(
       home,
       'client.json',
-      JSON.stringify({ ...JSON.parse(config), runtime: { settings: { bin: program } } }),
+      JSON.stringify({ ...JSON.parse(config), runtime: { settings: { bin: program.bin } } }),
     );
     const start = () => bridgeClient(file, { ...env, BRIDGE_CLIENT_SOCKET: path.join(home, 'client.sock') });
     return { herdr, start, agent };
@@ -15010,7 +15001,7 @@ test('the agent network with a real Bridge and the real clients of two machines:
       const reply = await until(() => machineB.herdr.replies.find((r) => r.id === 2), 'the listing');
       machineB.herdr.replies.splice(machineB.herdr.replies.indexOf(reply), 1);
       return reply.response.result.agents.length === 2 && reply;
-    }, 'both machines are polled');
+    }, 'both machines list their agents');
     assert.deepEqual(
       listed.response.result.agents.map((a: Json) => [a.machine, a.name, a.agent_status]),
       [
@@ -15168,6 +15159,7 @@ test('the client loads the runtime module of its config, names the runtime in it
         leave() {},
         run: async ({ request }) => ({ echoed: request }),
         deliver: async () => { throw Object.assign(Error('no herdr'), { code: 'runtime_unreachable' }); },
+        agents: async () => [{ id: 'listed' }],
       },
     });\n`,
   );
@@ -15210,6 +15202,7 @@ test('the client loads the runtime module of its config, names the runtime in it
       }),
       { id: 9, error: { message: 'no herdr', code: 'runtime_unreachable' } },
     );
+    assert.deepEqual(await ask(10, 'networkAgents', {}), { id: 10, result: { agents: [{ id: 'listed' }] } });
   } finally {
     client.kill();
     wss.close();

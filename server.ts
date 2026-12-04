@@ -272,11 +272,10 @@ const refusal = (e: Error) => {
 // Once the client of a machine is in, the projects that adopted a directory there are asked about it (see convertAdopted), one machine after the other.
 const conversions = new Map<string, Promise<unknown>>();
 const serviceCalls = new ServiceCalls({ offers: () => clients.offers(), call, log: (...args) => store.log(...args) });
-// The agent network (see network.ts): the listing is what the latest poll of each machine found.
+// The agent network (see network.ts).
 const network = new Network(store, {
   call,
   online: (m) => clients.online(m.id),
-  agents: (m) => herdrStatus(m).agents,
   now: Date.now,
 });
 const clients = new Clients(store, {
