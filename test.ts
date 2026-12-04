@@ -41,7 +41,7 @@ import { Tasks } from './task-core.ts';
 import { Messages } from './messages.ts';
 import { Outbox } from './outbox.ts';
 import { attachmentsOf, promptOf, fileName, titleOf, limits } from './attachments.ts';
-import { migrateBindings, convertAdopted, migrateAgentReferences } from './migration.ts';
+import { migrateBindings, convertAdopted, migrateAgentReferences, migrateSchedules } from './migration.ts';
 import { Judgments } from './draft-judgments.ts';
 import type { BindingFields } from './platform.ts';
 import { normalizeAgentConfig, configName, saveAgentConfig, removeAgentConfig } from './agent-configs.ts';
@@ -967,6 +967,90 @@ test("a state file of before the runtime interface loads with every topic naming
     assert.deepEqual([again.data.topics, again.data.logs.length], [expected, 1]);
   } finally {
     f.close();
+  }
+});
+test('migrateSchedules turns mode new schedules and pending proposals into run, backs up state once, keeps history, and is idempotent', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-sched-mig-'));
+  try {
+    const oldState = {
+      schedules: [
+        {
+          id: 's1',
+          bindingId: 'b1',
+          mode: 'new',
+          cron: '0 * * * *',
+          timeZone: 'Asia/Shanghai',
+          task: '巡检告警',
+          paused: false,
+          createdBy: { openId: 'ou_1' },
+          createdAt: 100,
+          handledUntil: 200,
+          count: 5,
+          runs: [{ due: 200, at: 201, outcome: 'started', n: 5, topicId: 't_old' }],
+        },
+        {
+          id: 's2',
+          bindingId: 'b1',
+          mode: 'into',
+          topicId: 't1',
+          cron: '0 9 * * *',
+          timeZone: 'Asia/Shanghai',
+          task: '汇总',
+          paused: false,
+          createdBy: {},
+          createdAt: 100,
+          handledUntil: 200,
+          count: 1,
+          runs: [],
+        },
+      ],
+      topics: [
+        {
+          id: 't1',
+          bindingId: 'b1',
+          appId: 'a1',
+          chatId: 'oc_1',
+          rootId: 'om_1',
+          machineId: 'm1',
+          agent: 'a1',
+          agentName: 'feishu-1',
+          title: 't',
+          state: 'ready',
+          error: '',
+          messageIds: [],
+          replySeq: 0,
+          reactions: [],
+          cards: [],
+          createdAt: 100,
+          proposal: {
+            id: 'p1',
+            kind: 'add',
+            messageId: 'om_p1',
+            expiresAt: 999999,
+            fields: { mode: 'new', cron: '0 8 * * *', timeZone: 'UTC', task: '日报' },
+          },
+        },
+      ],
+    };
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(oldState));
+    const store = new Store(dir);
+    migrateSchedules(store);
+    assert.equal(store.data.schedules[0].mode, 'run');
+    assert.equal(store.data.schedules[0].count, 5);
+    assert.equal(store.data.schedules[0].handledUntil, 200);
+    assert.deepEqual(store.data.schedules[0].runs, oldState.schedules[0].runs);
+    assert.equal(store.data.schedules[1].mode, 'into');
+    assert.equal(store.data.topics[0].proposal?.fields.mode, 'run');
+    assert.equal(fs.existsSync(path.join(dir, 'state.json.before-schedule-runs')), true);
+    assert.equal(store.data.logs.length, 1);
+    assert.equal(store.data.logs[0].kind, '数据迁移');
+    // Idempotent on second load
+    const again = new Store(dir);
+    migrateSchedules(again);
+    assert.equal(again.data.schedules[0].mode, 'run');
+    assert.equal(again.data.logs.length, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 // The inspectDirectory of a machine that has the origins in origins by '<machine id> <directory>', null for any other directory, or the
@@ -4767,12 +4851,12 @@ test('begin opens a topic of the binding under any root message, also one the bo
     const { topic, delivered } = f.topics.begin(allowed, f.b, 'om_root', {
       title: '每天的报告',
       msg: { messageId: 'om_root', content: ' 写一份报告\n' },
-      fields: { scheduled: { id: 's1', n: 1 } },
+      fields: { openKey: 'k1' },
     });
     assert.deepEqual(f.store.data.topics, [topic]);
     assert.deepEqual(
-      new Store(f.dir).data.topics.map((t) => [t.rootId, t.state, t.messageIds, t.scheduled]),
-      [['om_root', 'starting', ['om_root'], { id: 's1', n: 1 }]],
+      new Store(f.dir).data.topics.map((t) => [t.rootId, t.state, t.messageIds, t.openKey]),
+      [['om_root', 'starting', ['om_root'], 'k1']],
     );
     const agent = await delivered;
     assert.equal(agent!.ref, 'a1');
@@ -4795,84 +4879,6 @@ test('begin opens a topic of the binding under any root message, also one the bo
       undefined,
     );
     assert.equal(f.store.data.topics[1].state, 'failed');
-  } finally {
-    f.close();
-  }
-});
-test('a message of a person in a topic that a schedule opened records when it came; other topics record nothing new', async () => {
-  let clock = 1000;
-  const f = topicFixture({ now: () => clock });
-  try {
-    const { topic } = f.topics.begin(allowed, f.b, 'om_root', {
-      title: 't',
-      msg: { messageId: 'om_root', content: 'task' },
-      fields: { scheduled: { id: 's1', n: 1 } },
-    });
-    await f.topics.queue(topic, () => {});
-    assert.equal(topic.createdAt, 1000);
-    assert.equal(topic.scheduled!.messageAt, undefined);
-    clock = 5000;
-    await f.send({ messageId: 'om_2', rootId: 'om_root', content: '追问' });
-    assert.deepEqual(topic.scheduled, { id: 's1', n: 1, messageAt: 5000 });
-    assert.equal(new Store(f.dir).data.topics[0].scheduled!.messageAt, 5000);
-    await f.send({ messageId: 'om_3', content: 'own topic' });
-    await f.send({ messageId: 'om_4', rootId: 'om_3', content: 'more' });
-    assert.equal('scheduled' in f.store.data.topics[1], false);
-    assert.equal(f.store.data.topics[1].createdAt, 5000);
-  } finally {
-    f.close();
-  }
-});
-test('retiring a ready topic closes its agent and then ends the topic with the notice given; a topic whose agent is gone ends without closing anything, and an agent that cannot be closed leaves the topic as it was', async () => {
-  const f = topicFixture();
-  try {
-    for (const [i, content] of ['one', 'two', 'three'].entries()) await f.send({ messageId: 'om_' + (i + 1), content });
-    const [one, two, three] = f.store.data.topics;
-    f.rt.calls.length = 0;
-    f.replies.length = 0;
-    f.api.length = 0;
-    await f.topics.retire(one, '已关闭');
-    assert.deepEqual(f.rt.calls, [
-      ['list', {}],
-      ['close', { agent: 'a1' }],
-    ]);
-    assert.equal(one.state, 'closed');
-    assert.deepEqual(
-      f.replies.map((r) => r.slice(2)),
-      [['om_1', notice('已关闭')]],
-    );
-    assert.deepEqual(
-      cotLog(f).map((c) => c[0]),
-      ['update', 'complete'],
-    );
-    assert.equal(one.cot, undefined);
-    assert.deepEqual(f.store.data.logs.at(-1)!.message, `${one.agentName}：已关闭 Agent a1`);
-    // The reference of an agent that is gone may name another agent by now.
-    f.rt.agents = f.rt.agents.filter((a) => a.ref !== 'a2');
-    f.rt.calls.length = 0;
-    f.replies.length = 0;
-    await f.topics.retire(two, '已关闭');
-    assert.deepEqual(f.rt.calls, [['list', {}]]);
-    assert.equal(two.state, 'closed');
-    assert.deepEqual(
-      f.replies.map((r) => r[3]),
-      [notice('该话题所在的 Agent 会话已退出，在话题里回复即可恢复会话')],
-    );
-    f.rt.on.close = () => {
-      throw Error('连接超时，请检查机器客户端');
-    };
-    f.replies.length = 0;
-    await f.topics.retire(three, '已关闭');
-    assert.equal(three.state, 'ready');
-    assert.deepEqual(f.replies, []);
-    assert.deepEqual(
-      f.store.data.logs.at(-1)!.message,
-      `${three.agentName}：未能关闭 Agent，连接超时，请检查机器客户端`,
-    );
-    // A topic that is not ready is left alone.
-    f.rt.calls.length = 0;
-    await f.topics.retire(one, '已关闭');
-    assert.deepEqual(f.rt.calls, []);
   } finally {
     f.close();
   }
@@ -5455,23 +5461,6 @@ test('the run of a schedule in mode into is an input of the task of its topic, w
         ['feishu:om_1', { text: 'one' }],
         ['feishu:om_bot_1', { text: '回复当前时间' }],
       ],
-    );
-  } finally {
-    f.close();
-  }
-});
-test('a schedule run that opens a topic is the first input of its task, with the card of the run as its goal', async () => {
-  const f = scheduleFixture();
-  try {
-    f.at('2026-11-06T08:58:00+08:00');
-    f.schedules.add(daily);
-    f.at('2026-11-06T09:00:05+08:00');
-    await f.schedules.tick();
-    const v = taskView(f);
-    assert.equal(v.goal, f.store.data.topics[0].task!.content);
-    assert.deepEqual(
-      v.inputs.map((i) => i.ref),
-      ['feishu:' + f.store.data.topics[0].task!.messageId],
     );
   } finally {
     f.close();
@@ -8862,7 +8851,10 @@ test('an expression reads in plain words: the days, then the times of day or how
 function scheduleFixture(options: TopicOptions = {}) {
   // postFails, when a test sets it, is what a post of the bot into the chat fails with.
   const clock = { now: at('2026-11-06T08:00:00+08:00') },
-    f: ReturnType<typeof topicFixture> & { postFails?: Error | null } = topicFixture({
+    f: ReturnType<typeof topicFixture> & {
+      postFails?: Error | null;
+      chatMembers?: { openId: string; name: string }[];
+    } = topicFixture({
       ...options,
       now: () => clock.now,
     }),
@@ -8870,6 +8862,13 @@ function scheduleFixture(options: TopicOptions = {}) {
   let n = 0;
   const schedules = new Schedules(f.store, {
     topics: f.topics,
+    runtime: f.topics.runtime,
+    askModel: f.topics.askModel,
+    prepareWorkspace: f.topics.prepareWorkspace,
+    removeWorkspace: f.topics.removeWorkspace,
+    prepareLaunch: f.topics.prepareLaunch,
+    placeSkills: f.topics.placeSkills,
+    machine: f.topics.machine,
     app: (id) => {
       if (id !== allowed.id) throw Error('应用不存在');
       return allowed;
@@ -8881,8 +8880,11 @@ function scheduleFixture(options: TopicOptions = {}) {
       return 'om_post_' + ++n;
     },
     reply: (...args) => f.topics.reply(...args),
+    members: async () => f.chatMembers ?? [],
     now: () => clock.now,
   });
+  f.topics.isHeldBySchedule = (machineId, ref) => schedules.isActiveAgent(machineId, ref);
+  f.topics.findScheduleMessage = (bindingId, ids) => schedules.findSentMessage(bindingId, ids);
   return Object.assign(f, {
     schedules,
     posted,
@@ -8897,29 +8899,30 @@ const runNotice = (s: Schedule, n: number, time: string) => {
   const text = `定时任务 ${s.id.slice(0, 8)} · 第 ${n} 次运行 · ${time}\n${s.task}`;
   return notice(text, text.replace(/\s+/g, ' '));
 };
-const daily = { bindingId: 'b', mode: 'new', cron: '0 9 * * *', timeZone: 'Asia/Shanghai', task: '总结昨天的提交' };
+const daily = { bindingId: 'b', mode: 'run', cron: '0 9 * * *', timeZone: 'Asia/Shanghai', task: '总结昨天的提交' };
 const scheduleLogs = (f: { store: Store }) =>
   f.store.data.logs.filter((l) => l.kind === '定时任务').map((l) => [l.level, l.message]);
 test('only the two names of the modes of a schedule, as strings, are modes: not a list that prints as one, nor a name that every object has', () => {
-  for (const mode of ['new', 'into']) assert.equal(isMode(mode), true, mode);
+  for (const mode of ['run', 'into']) assert.equal(isMode(mode), true, mode);
   for (const mode of [
-    ['new'],
+    'new',
+    ['run'],
     ['into'],
-    [['new']],
-    { toString: () => 'new' },
+    [['run']],
+    { toString: () => 'run' },
     'constructor',
     'toString',
     '__proto__',
-    'NEW',
+    'RUN',
     '',
-    ' new',
+    ' run',
     null,
     undefined,
     1,
   ])
     assert.equal(isMode(mode), false, String(mode));
 });
-test('a schedule is added on a binding with a cron expression, a time zone and a task, to open a new topic at each run or to prompt one topic of the binding; what is invalid is refused, and list, runs, update, pause, resume and remove work on the stored schedules', async () => {
+test('a schedule is added on a binding with a cron expression, a time zone and a task, to run standalone or to prompt one topic of the binding; what is invalid is refused, and list, runs, update, pause, resume and remove work on the stored schedules', async () => {
   const f = scheduleFixture();
   try {
     await f.send({ messageId: 'om_1', content: 'one' });
@@ -8928,7 +8931,7 @@ test('a schedule is added on a binding with a cron expression, a time zone and a
     const now = at('2026-11-06T10:00:00+08:00');
     const s = f.schedules.add({
       bindingId: 'b',
-      mode: 'new',
+      mode: 'run',
       cron: ' 30  9 * * 1-5 ',
       timeZone: 'asia/shanghai',
       task: ' 总结昨天的提交\n',
@@ -8937,7 +8940,7 @@ test('a schedule is added on a binding with a cron expression, a time zone and a
     assert.deepEqual(s, {
       id: s.id,
       bindingId: 'b',
-      mode: 'new',
+      mode: 'run',
       cron: '30 9 * * 1-5',
       timeZone: 'Asia/Shanghai',
       task: '总结昨天的提交',
@@ -8964,6 +8967,7 @@ test('a schedule is added on a binding with a cron expression, a time zone and a
     for (const [fields, error] of [
       [{ bindingId: 'x' }, /会话绑定不存在/],
       [{ mode: 'loop' }, /模式无效/],
+      [{ mode: 'new' }, /模式无效/],
       [{ mode: 'into' }, /话题不存在/],
       [{ mode: 'into', topicId: 'missing' }, /话题不存在/],
       [{ cron: '* * *' }, /5 个字段/],
@@ -8994,7 +8998,7 @@ test('a schedule is added on a binding with a cron expression, a time zone and a
     const updated = f.schedules.update(s.id, { cron: '0 18 * * *', mode: 'into', bindingId: 'b2' });
     assert.deepEqual(
       [updated.cron, updated.timeZone, updated.task, updated.mode, updated.bindingId, updated.handledUntil],
-      ['0 18 * * *', 'Asia/Shanghai', '总结昨天的提交', 'new', 'b', at('2026-11-06T11:00:00+08:00')],
+      ['0 18 * * *', 'Asia/Shanghai', '总结昨天的提交', 'run', 'b', at('2026-11-06T11:00:00+08:00')],
     );
     assert.equal(f.schedules.update(s.id, { task: '新的任务', timeZone: 'UTC' }).task, '新的任务');
     assert.equal(new Store(f.dir).data.schedules[0].timeZone, 'UTC');
@@ -9022,7 +9026,7 @@ test('a schedule is added on a binding with a cron expression, a time zone and a
     assert.deepEqual(
       scheduleLogs(f).map((l) => l[1].replace(/[0-9a-f]{8}/g, '<id>')),
       [
-        '个人助手：已添加定时任务 <id>（30 9 * * 1-5，Asia/Shanghai，每次开新话题）',
+        '个人助手：已添加定时任务 <id>（30 9 * * 1-5，Asia/Shanghai，独立运行）',
         '个人助手：已添加定时任务 <id>（0 18 * * *，UTC，发进话题）',
         '个人助手：定时任务 <id> 已修改（0 18 * * *，Asia/Shanghai）',
         '个人助手：定时任务 <id> 已修改（0 18 * * *，UTC）',
@@ -9035,8 +9039,10 @@ test('a schedule is added on a binding with a cron expression, a time zone and a
     f.close();
   }
 });
-test('at its time a schedule in mode new posts the card of the run into the chat of its binding, opens a topic under it with the task as the first prompt and records the run; it does nothing before its time and runs a time once', async () => {
+test('at its time a schedule in mode run starts an agent without a topic or chat message, records its final reply as conclusion when the turn ends, closes the agent and cleans up its isolated workspace', async () => {
   const f = scheduleFixture();
+  withProjects(f, webapp);
+  f.b.defaultProjectId = 'g';
   try {
     f.at('2026-11-06T08:58:00+08:00');
     const s = f.schedules.add(daily);
@@ -9045,96 +9051,49 @@ test('at its time a schedule in mode new posts the card of the run into the chat
     f.at('2026-11-06T09:00:05+08:00');
     await Promise.all([f.schedules.tick(), f.schedules.tick()]);
     await f.schedules.tick();
-    const [t] = f.store.data.topics;
-    assert.deepEqual(f.posted, [['a', 'oc_1', runNotice(s, 1, '2026-11-06 09:00')]]);
-    assert.deepEqual(
-      [t.rootId, t.title, t.state, t.scheduled, t.messageIds, t.createdAt],
-      ['om_post_1', '总结昨天的提交', 'ready', { id: s.id, n: 1 }, ['om_post_1'], at('2026-11-06T09:00:05+08:00')],
-    );
+    // Nothing posted in chat, no topic created.
+    assert.deepEqual(f.posted, []);
+    assert.deepEqual(f.store.data.topics, []);
     assert.deepEqual(
       f.rt.calls.map((c) => c[0]),
       ['start', 'claim', 'prompt'],
     );
-    assert.deepEqual(f.rt.calls.at(-1), ['prompt', { agent: 'a1', text: '总结昨天的提交' }]);
-    assert.deepEqual([f.reacted, f.replies], [[], []]);
-    assert.deepEqual(cotLog(f)[0], ['create', 'om_post_1']);
-    const stored = new Store(f.dir).data.schedules[0];
-    assert.deepEqual(stored.runs, [
+    const promptText = (f.rt.calls.at(-1)![1] as { text: string }).text;
+    assert.match(promptText, /不会发到飞书群里/);
+    assert.match(promptText, /bridge-schedule send --text/);
+    assert.match(promptText, /bridge-task bind/);
+    assert.match(promptText, /总结昨天的提交/);
+    assert.equal(f.store.data.schedules[0].active?.state, 'running');
+    assert.equal(f.schedules.runs(s.id)[0].outcome, 'running');
+    // Simulate agent finishing its turn with a reply.
+    f.rt.replies['a1'] = [{ seq: 1, text: '一切正常，无需通知', truncated: false }];
+    f.rt.agents[0].replySeq = 1;
+    f.rt.agents[0].status = 'done';
+    f.rt.agents[0].stateSeq += 1;
+    f.at('2026-11-06T09:01:00+08:00');
+    await f.schedules.sync(f.m, f.rt.agents);
+    assert.equal(f.store.data.schedules[0].active, undefined);
+    assert.deepEqual(f.posted, []);
+    assert.equal(
+      f.rt.calls.some((c) => c[0] === 'close' && (c[1] as { agent: string }).agent === 'a1'),
+      true,
+    );
+    assert.equal(f.dropped.length, 1);
+    assert.deepEqual(f.schedules.runs(s.id), [
       {
         due: at('2026-11-06T09:00:00+08:00'),
         at: at('2026-11-06T09:00:05+08:00'),
-        outcome: 'started',
+        outcome: 'done',
         n: 1,
-        topicId: t.id,
+        endedAt: at('2026-11-06T09:01:00+08:00'),
+        conclusion: '一切正常，无需通知',
       },
     ]);
-    assert.deepEqual([stored.count, stored.handledUntil], [1, at('2026-11-06T09:00:00+08:00')]);
-    // The next day: the idle agent of the first run lets the second open its own topic.
-    f.at('2026-11-07T09:00:01+08:00');
-    f.rt.calls.length = 0;
-    await f.schedules.tick();
-    assert.deepEqual(
-      f.store.data.topics.map((x) => [x.rootId, x.scheduled!.n, x.state]),
-      [
-        ['om_post_1', 1, 'ready'],
-        ['om_post_2', 2, 'ready'],
-      ],
-    );
-    assert.deepEqual(f.posted[1], ['a', 'oc_1', runNotice(s, 2, '2026-11-07 09:00')]);
-    assert.deepEqual(
-      f.rt.calls.map((c) => c[0]),
-      ['list', 'start', 'claim', 'prompt'],
-    );
-    assert.deepEqual(
-      f.schedules.runs(s.id).map((r) => [r.outcome, r.n]),
-      [
-        ['started', 1],
-        ['started', 2],
-      ],
-    );
-    assert.deepEqual(scheduleLogs(f).length, 1);
   } finally {
     f.close();
   }
 });
-test('a schedule in mode new skips a time while the agent of its previous run works or waits for a confirmation, records why and counts only the runs that started', async () => {
-  const f = scheduleFixture();
-  try {
-    f.at('2026-11-06T10:00:00+08:00');
-    const s = f.schedules.add({ ...daily, cron: '*/5 * * * *' });
-    f.at('2026-11-06T10:05:00+08:00');
-    await f.schedules.tick();
-    for (const [status, time] of [
-      ['working', '10:10'],
-      ['blocked', '10:15'],
-    ] satisfies [AgentStatus, string][]) {
-      f.rt.agents[0].status = status;
-      f.at(`2026-11-06T${time}:00+08:00`);
-      await f.schedules.tick();
-    }
-    assert.equal(f.posted.length, 1);
-    assert.equal(f.store.data.topics.length, 1);
-    f.rt.agents[0].status = 'idle';
-    f.at('2026-11-06T10:20:00+08:00');
-    await f.schedules.tick();
-    assert.deepEqual(
-      f.posted.map((p) => p[2]),
-      [runNotice(s, 1, '2026-11-06 10:05'), runNotice(s, 2, '2026-11-06 10:20')],
-    );
-    assert.deepEqual(
-      f.schedules.runs(s.id).map(({ due, outcome, n, reason }) => [when(due, 'Asia/Shanghai'), outcome, n, reason]),
-      [
-        ['2026-11-06 10:05', 'started', 1, undefined],
-        ['2026-11-06 10:10', 'skipped', undefined, '上一次运行还没有结束'],
-        ['2026-11-06 10:15', 'skipped', undefined, '上一次运行还没有结束'],
-        ['2026-11-06 10:20', 'started', 2, undefined],
-      ],
-    );
-  } finally {
-    f.close();
-  }
-});
-test("the topics that the runs of a schedule in mode new open start the way every topic does: a group's project gets a worktree of its own and a branch named from the task at each run", async () => {
+test("a schedule run in mode run routes its project and branch like a topic: a group's isolated project gets a branch named from the task and freeBranch reserves it against concurrent topics", async () => {
   const f = scheduleFixture();
   withProjects(f, webapp);
   f.b.defaultProjectId = 'g';
@@ -9143,27 +9102,29 @@ test("the topics that the runs of a schedule in mode new open start the way ever
     const s = f.schedules.add(daily);
     f.at('2026-11-06T09:00:05+08:00');
     await f.schedules.tick();
-    const [t] = f.store.data.topics;
     assert.deepEqual(
       f.naming.map((n) => n.prompt),
       [namingPrompt('总结昨天的提交')],
     );
     assert.deepEqual(
       f.prepared.map((p) => p[1]),
-      [{ project: { id: 'g', repos: webapp.repos, workMode: 'isolated' }, topicId: t.id, branch: 'feat/add-login' }],
+      [
+        {
+          project: { id: 'g', repos: webapp.repos, workMode: 'isolated' },
+          topicId: `schedule-${s.id}-1`,
+          branch: 'feat/add-login',
+        },
+      ],
     );
-    assert.deepEqual([t.state, t.projectId, t.branch], ['ready', 'g', 'feat/add-login']);
-    assert.deepEqual(f.rt.calls.at(-1), ['prompt', { agent: 'a1', text: '总结昨天的提交' }]);
-    assert.deepEqual(
-      f.store.data.schedules[0].runs.map((r) => r.outcome),
-      ['started'],
-    );
-    void s;
+    assert.equal(f.store.data.schedules[0].active?.branch, 'feat/add-login');
+    // A topic started while the run is active gets a deduplicated branch name (-2)
+    await f.send({ messageId: 'om_concurrent', content: '同时开的话题' });
+    assert.equal(f.store.data.topics[0].branch, 'feat/add-login-2');
   } finally {
     f.close();
   }
 });
-test('a schedule in mode new of a direct chat has the model pick the project from the text of the task, or an empty directory when it picks none', async () => {
+test('a schedule run in mode run of a direct chat has the model pick the project from the task text, or an empty directory when it picks none', async () => {
   const f = scheduleFixture({ binding: direct });
   withProjects(f, webapp, portal);
   f.fake.model = (prompt) =>
@@ -9175,14 +9136,290 @@ test('a schedule in mode new of a direct chat has the model pick the project fro
     const s = f.schedules.add(daily);
     f.at('2026-11-06T09:00:05+08:00');
     await f.schedules.tick();
-    const [t] = f.store.data.topics;
     assert.match(f.naming[0].prompt, /- portal: 门户后台/);
-    assert.deepEqual([t.state, t.projectId, t.branch], ['ready', 'pr', 'docs/daily-report']);
+    assert.deepEqual(
+      [f.store.data.schedules[0].active?.projectId, f.store.data.schedules[0].active?.branch],
+      ['pr', 'docs/daily-report'],
+    );
+    // Finish run 1 so run 2 can start
+    f.rt.agents[0].status = 'done';
+    f.rt.agents[0].stateSeq += 1;
+    await f.schedules.sync(f.m, f.rt.agents);
     f.schedules.update(s.id, { task: '随便聊聊' });
     f.at('2026-11-07T09:00:01+08:00');
     await f.schedules.tick();
-    const second = f.store.data.topics[1];
-    assert.deepEqual([second.state, second.projectId, second.cwd], ['ready', undefined, `/ws/none/${second.id}`]);
+    assert.deepEqual(
+      [f.store.data.schedules[0].active?.projectId, f.store.data.schedules[0].active?.cwd],
+      [undefined, `/ws/none/schedule-${s.id}-2`],
+    );
+  } finally {
+    f.close();
+  }
+});
+test('a schedule in mode run skips a time while its previous run is still active, and runs again after the previous run finishes', async () => {
+  const f = scheduleFixture();
+  try {
+    f.at('2026-11-06T10:00:00+08:00');
+    const s = f.schedules.add({ ...daily, cron: '*/5 * * * *' });
+    f.at('2026-11-06T10:05:00+08:00');
+    await f.schedules.tick();
+    f.at('2026-11-06T10:10:00+08:00');
+    await f.schedules.tick();
+    assert.deepEqual(
+      f.schedules.runs(s.id).map((r) => [r.outcome, r.n, r.reason]),
+      [
+        ['running', 1, undefined],
+        ['skipped', undefined, '上一次运行还没有结束'],
+      ],
+    );
+    // Finish run 1
+    f.rt.agents[0].status = 'done';
+    f.rt.agents[0].stateSeq += 1;
+    await f.schedules.sync(f.m, f.rt.agents);
+    f.at('2026-11-06T10:15:00+08:00');
+    await f.schedules.tick();
+    assert.deepEqual(
+      f.schedules.runs(s.id).map((r) => [r.outcome, r.n]),
+      [
+        ['done', 1],
+        ['skipped', undefined],
+        ['running', 2],
+      ],
+    );
+  } finally {
+    f.close();
+  }
+});
+test('bridge-schedule send posts a bot message with real @ mentions into the bound chat only, and replying to it opens a topic with the bot message as context', async () => {
+  const f = scheduleFixture();
+  f.b.access = 'members';
+  f.chatMembers = [{ openId: 'ou_zhang', name: '张三' }];
+  try {
+    f.at('2026-11-06T09:00:00+08:00');
+    const s = f.schedules.add({ ...daily, cron: '*/5 * * * *' });
+    f.at('2026-11-06T09:05:00+08:00');
+    await f.schedules.tick();
+    const sent = await f.schedules.sendByAgent(f.m, 'a1', '线上接口 5xx 升高，@张三 看一下');
+    assert.deepEqual(sent, { chat: '个人助手', messageIds: ['om_post_1'] });
+    assert.equal(f.posted.length, 1);
+    assert.equal(f.posted[0][1], 'oc_1');
+    const cardJson = JSON.stringify(f.posted[0][2]);
+    assert.match(cardJson, /<at id=ou_zhang><\/at>/);
+    assert.equal(f.schedules.runs(s.id)[0].sentCount, 1);
+    // Non-schedule agent cannot call sendByAgent
+    await assert.rejects(f.schedules.sendByAgent(f.m, 'other', 'hi'), /当前 Agent 不是正在运行的独立定时任务/);
+    // Finish run 1
+    f.rt.agents[0].status = 'done';
+    f.rt.agents[0].stateSeq += 1;
+    await f.schedules.sync(f.m, f.rt.agents);
+    // Someone replies to om_post_1 in its thread and @-mentions the bot
+    f.rt.calls.length = 0;
+    await f.send({
+      messageId: 'om_reply_1',
+      rootId: 'om_post_1',
+      replyToMessageId: 'om_post_1',
+      senderId: 'ou_zhang',
+      senderName: '张三',
+      mentionedBot: true,
+      content: '我在看，先查一下最近的发布',
+    });
+    const [t] = f.store.data.topics;
+    assert.equal(t.rootId, 'om_post_1');
+    assert.equal(t.title, '我在看，先查一下最近的发布');
+    const promptCall = f.rt.calls.find((c) => c[0] === 'prompt');
+    const promptedText = (promptCall![1] as { text: string }).text;
+    assert.match(promptedText, /\[上下文：以下是此前定时任务/);
+    assert.match(promptedText, /线上接口 5xx 升高，@张三 看一下/);
+    assert.match(promptedText, /\[张三（群成员）\] 我在看，先查一下最近的发布/);
+  } finally {
+    f.close();
+  }
+});
+test('an active schedule run agent is held for /adopt, can bind itself a topic with bridge-task bind, and Schedules hands off without closing it or removing its workspace', async () => {
+  const f = scheduleFixture();
+  withProjects(f, webapp);
+  f.b.defaultProjectId = 'g';
+  try {
+    f.at('2026-11-06T09:00:00+08:00');
+    const s = f.schedules.add({ ...daily, cron: '*/5 * * * *' });
+    f.at('2026-11-06T09:05:00+08:00');
+    await f.schedules.tick();
+    // /adopt candidates must exclude the active schedule agent
+    const groups = await f.topics.candidates();
+    assert.deepEqual(groups[0].agents, []);
+    assert.equal(f.topics.held(f.m.id, 'a1'), true);
+    // The schedule agent binds itself a topic
+    const boundTopic = await f.topics.bind(allowed, f.b, f.m, 'a1', {
+      title: '持续跟进告警',
+      post: async () => 'om_bind_root',
+    });
+    assert.equal(boundTopic.state, 'ready');
+    // Schedules.sync detects topicOfAgent and hands off without closing or removing workspace
+    f.rt.calls.length = 0;
+    await f.schedules.sync(f.m, f.rt.agents);
+    assert.equal(f.store.data.schedules[0].active, undefined);
+    assert.deepEqual(
+      f.rt.calls.filter((c) => c[0] === 'close'),
+      [],
+    );
+    assert.equal(f.dropped.length, 0);
+    assert.deepEqual(f.schedules.runs(s.id)[0].outcome, 'done');
+    assert.equal(f.schedules.runs(s.id)[0].topicId, boundTopic.id);
+    assert.equal(f.schedules.runs(s.id)[0].conclusion, '已绑定到话题「持续跟进告警」');
+    // Calling sendByAgent after bind is rejected
+    await assert.rejects(f.schedules.sendByAgent(f.m, 'a1', 'hi'), /当前 Agent 不是正在运行的独立定时任务/);
+  } finally {
+    f.close();
+  }
+});
+test('timeout, blocked agent (permission or terminal prompt) and startup failure mark the run failed, notify only the owner direct chat (never a group), and clear active even when close fails', async () => {
+  const f = scheduleFixture();
+  // Add a single enabled p2p binding for owner notifications
+  const dm: Binding = {
+    id: 'dm',
+    name: '私聊',
+    appId: allowed.id,
+    chatId: 'oc_dm',
+    chatType: 'p2p',
+    requireMention: false,
+    enabled: true,
+    defaultAgentConfigId: 'c',
+  };
+  f.store.data.bindings.push(dm);
+  try {
+    f.at('2026-11-06T09:00:00+08:00');
+    const s = f.schedules.add({ ...daily, cron: '*/5 * * * *' });
+    // 1) Timeout after 30 minutes, with close failing (machine offline) -> still failed & active cleared!
+    f.at('2026-11-06T09:05:00+08:00');
+    await f.schedules.tick();
+    f.rt.on.close = () => {
+      throw coded('client_offline', '机器离线');
+    };
+    f.at('2026-11-06T09:35:00+08:00');
+    await f.schedules.tick();
+    // Run 1 timed out and cleared active; 09:35 tick then started run 2
+    const runsAfterTimeout = f.schedules.runs(s.id);
+    assert.equal(runsAfterTimeout[0].outcome, 'failed');
+    assert.equal(runsAfterTimeout[0].reason, '运行超过 30 分钟超时，已中止');
+    assert.equal(f.posted.length, 1);
+    assert.equal(f.posted[0][1], 'oc_dm');
+    assert.match(JSON.stringify(f.posted[0][2]), /运行超过 30 分钟超时，已中止/);
+    // 2) Blocked on permission request (requestIds non-empty) -> 2 consecutive polls abort
+    f.rt.on.close = undefined;
+    const run2Agent = f.rt.agents.find((a) => a.ref === f.store.data.schedules[0].active!.agent)!;
+    run2Agent.requestIds = [7];
+    run2Agent.stateSeq += 1;
+    await f.schedules.sync(f.m, f.rt.agents);
+    assert.equal(f.store.data.schedules[0].active?.state, 'running');
+    await f.schedules.sync(f.m, f.rt.agents);
+    assert.equal(f.store.data.schedules[0].active, undefined);
+    const run2 = f.schedules.runs(s.id).find((r) => r.n === 2)!;
+    assert.equal(run2.outcome, 'failed');
+    assert.equal(run2.reason, 'Agent 在等待确认（权限请求或终端里的提示），没有人能回答，已中止');
+    assert.equal(f.posted.length, 2);
+    assert.equal(f.posted[1][1], 'oc_dm');
+    // 3) Without a p2p binding, failure NEVER posts to the group chat (oc_1)
+    f.store.data.bindings = f.store.data.bindings.filter((x) => x.id !== 'dm');
+    f.posted.length = 0;
+    f.rt.on.start = () => {
+      throw coded('runtime_refused', 'no live terminal');
+    };
+    f.at('2026-11-06T09:40:00+08:00');
+    await f.schedules.tick();
+    assert.deepEqual(f.posted, []);
+    assert.equal(f.schedules.runs(s.id).at(-1)!.outcome, 'failed');
+    assert.match(f.schedules.runs(s.id).at(-1)!.reason!, /Agent 启动失败/);
+    // Error log explicitly states why the owner could not be notified (no direct chat)
+    const noDmLog = scheduleLogs(f).find((l) => l[0] === 'error' && l[1].includes('没有启用的所有者单聊'));
+    assert.ok(noDmLog);
+    // 4) With two enabled p2p bindings, also logs at error level and posts nothing
+    f.store.data.bindings.push({ ...dm, id: 'dm1', chatId: 'oc_dm1' }, { ...dm, id: 'dm2', chatId: 'oc_dm2' });
+    f.rt.on.start = () => {
+      throw coded('runtime_refused', 'no live terminal');
+    };
+    f.at('2026-11-06T09:45:00+08:00');
+    await f.schedules.tick();
+    assert.deepEqual(f.posted, []);
+    const multiDmLog = scheduleLogs(f).find((l) => l[0] === 'error' && l[1].includes('2 个启用的所有者单聊'));
+    assert.ok(multiDmLog);
+  } finally {
+    f.close();
+  }
+});
+test('Schedules.consoleList maps schedules for the console and yields next null when a stored schedule has an invalid time zone', () => {
+  const f = scheduleFixture();
+  try {
+    f.at('2026-11-06T08:00:00+08:00');
+    const good = f.schedules.add(daily);
+    const broken = f.schedules.add(daily);
+    f.store.data.schedules.find((x) => x.id === broken.id)!.timeZone = 'Mars/Base';
+    const items = f.schedules.consoleList();
+    assert.equal(items.length, 2);
+    assert.equal(items[0].id, good.id);
+    assert.equal(items[0].phrase, '每天 09:00');
+    assert.equal(items[0].next, at('2026-11-06T09:00:00+08:00'));
+    assert.equal(items[0].active, false);
+    assert.equal(items[1].id, broken.id);
+    assert.equal(items[1].phrase, broken.cron);
+    assert.equal(items[1].next, null);
+  } finally {
+    f.close();
+  }
+});
+test('restarting Bridge fails a schedule run interrupted while starting, and continues tracking one already running', async () => {
+  const f = scheduleFixture();
+  try {
+    f.at('2026-11-06T09:00:00+08:00');
+    const s1 = f.schedules.add(daily);
+    const s2 = f.schedules.add(daily);
+    const stored1 = f.store.data.schedules.find((x) => x.id === s1.id)!;
+    const stored2 = f.store.data.schedules.find((x) => x.id === s2.id)!;
+    stored1.runs = [{ due: 1000, at: 1001, outcome: 'running', n: 1 }];
+    stored1.active = {
+      n: 1,
+      due: 1000,
+      at: 1001,
+      startedAt: 1001,
+      state: 'starting',
+      machineId: f.m.id,
+      agent: '',
+      agentName: 'schedule-1',
+      agentConfigId: 'c',
+    };
+    stored2.runs = [{ due: 1000, at: 1001, outcome: 'running', n: 1 }];
+    stored2.active = {
+      n: 1,
+      due: 1000,
+      at: 1001,
+      startedAt: 1001,
+      state: 'running',
+      machineId: f.m.id,
+      agent: 'a9',
+      agentName: 'schedule-2',
+      agentConfigId: 'c',
+      stateSeq: 1,
+      replySeq: 0,
+    };
+    f.store.save();
+    const restarted = new Schedules(new Store(f.dir), {
+      topics: f.topics,
+      runtime: f.topics.runtime,
+      askModel: f.topics.askModel,
+      prepareWorkspace: f.topics.prepareWorkspace,
+      removeWorkspace: f.topics.removeWorkspace,
+      prepareLaunch: f.topics.prepareLaunch,
+      placeSkills: f.topics.placeSkills,
+      machine: f.topics.machine,
+      app: () => allowed,
+      send: async () => 'om_x',
+      reply: async () => 'om_y',
+      members: async () => [],
+      now: () => f.clock.now,
+    });
+    assert.equal(restarted.store.data.schedules[0].active, undefined);
+    assert.equal(restarted.store.data.schedules[0].runs[0].outcome, 'failed');
+    assert.equal(restarted.store.data.schedules[0].runs[0].reason, 'Bridge 重启时 Agent 启动未完成');
+    assert.equal(restarted.store.data.schedules[1].active?.state, 'running');
   } finally {
     f.close();
   }
@@ -9397,15 +9634,15 @@ test('after Bridge was down, a schedule runs only its latest missed time, and on
         ]),
       [
         ['2026-11-06 09:00', '2026-11-06 10:00', 'missed', 'Bridge 当时没有运行'],
-        ['2026-11-06 11:00', undefined, 'started', undefined],
+        ['2026-11-06 11:00', undefined, 'running', undefined],
       ],
     );
     // The daily one is exactly 2 hours late, and runs.
     assert.deepEqual(
       f.schedules.runs(s.id).map((r) => [when(r.due, 'Asia/Shanghai'), r.outcome]),
-      [['2026-11-06 09:00', 'started']],
+      [['2026-11-06 09:00', 'running']],
     );
-    // Down from 11:00 to 11:30 two days later: the latest 09:00 is 2.5 hours late, and every time since is missed; ticking again records nothing.
+    // Down from 11:00 to 11:30 two days later: the previous active runs time out first, then the latest 09:00 is 2.5 hours late and missed.
     f.at('2026-11-08T11:30:00+08:00');
     await f.schedules.tick();
     await f.schedules.tick();
@@ -9423,10 +9660,11 @@ test('after Bridge was down, a schedule runs only its latest missed time, and on
         .map(({ due, last, outcome }) => [when(due, 'Asia/Shanghai'), last && when(last, 'Asia/Shanghai'), outcome]),
       [
         ['2026-11-06 12:00', '2026-11-08 10:00', 'missed'],
-        ['2026-11-08 11:00', undefined, 'started'],
+        ['2026-11-08 11:00', undefined, 'running'],
       ],
     );
-    assert.equal(f.posted.length, 3);
+    // Topic-less runs post nothing to the group chat.
+    assert.equal(f.posted.length, 0);
     // One missed time alone has no last.
     f.at('2026-11-09T11:01:00+08:00');
     await f.schedules.tick();
@@ -9456,117 +9694,32 @@ test('a paused schedule does not run, and resuming it counts its times from then
     await f.schedules.tick();
     assert.deepEqual(
       f.schedules.runs(s.id).map((r) => [when(r.due, 'Asia/Shanghai'), r.outcome]),
-      [['2026-11-06 10:25', 'started']],
+      [['2026-11-06 10:25', 'running']],
     );
   } finally {
     f.close();
   }
 });
-test('a schedule in mode new keeps the topics of its latest 3 runs: older ones end and the panes of their agents close, except one in which a person wrote within a day and one that has ended, whose pane Bridge no longer knows', async () => {
+test('a run that cannot start its agent is recorded as failed and logged; the next time runs again', async () => {
   const f = scheduleFixture();
   try {
     f.at('2026-11-06T10:00:00+08:00');
     const s = f.schedules.add({ ...daily, cron: '*/5 * * * *' });
-    const runAt = async (time: string) => {
-      f.at(time);
-      await f.schedules.tick();
+    f.rt.on.start = () => {
+      throw coded('runtime_refused', 'agent target pane w1:p1 has no live terminal');
     };
-    for (const time of ['10:05', '10:10', '10:15']) await runAt(`2026-11-06T${time}:00+08:00`);
-    // A person writes in the first run's topic.
-    f.at('2026-11-06T10:16:00+08:00');
-    await f.send({ messageId: 'om_u1', rootId: 'om_post_1', content: '追问' });
-    await runAt('2026-11-06T10:20:00+08:00');
-    const topic = (n: number) => f.store.data.topics.find((t) => t.scheduled!.n === n)!;
-    assert.deepEqual(
-      f.rt.calls.filter((c) => c[0] === 'close'),
-      [],
-    );
-    assert.deepEqual(
-      f.store.data.topics.map((t) => t.state),
-      Array(4).fill('ready'),
-    );
-    // Run 5: the second run's topic goes; the first stays for the person.
-    f.replies.length = 0;
-    await runAt('2026-11-06T10:25:00+08:00');
-    assert.deepEqual(
-      f.rt.calls.filter((c) => c[0] === 'close'),
-      [['close', { agent: topic(2).agent }]],
-    );
-    assert.deepEqual(
-      f.store.data.topics.map((t) => [t.scheduled!.n, t.state]),
-      [
-        [1, 'ready'],
-        [2, 'closed'],
-        [3, 'ready'],
-        [4, 'ready'],
-        [5, 'ready'],
-      ],
-    );
-    const retired = `定时任务 ${s.id.slice(0, 8)} 只保留最近 3 次运行的话题，这个话题的 Agent 会话已关闭`;
-    assert.deepEqual(
-      f.replies.map((r) => r.slice(2)),
-      [[topic(2).rootId, notice(retired)]],
-    );
-    // The agent of the third run exits; a day after the person wrote, run 6 retires the first and leaves the third, which has ended.
-    f.rt.agents = f.rt.agents.filter((a) => a.ref !== topic(3).agent);
-    await f.topics.sync(f.m, f.rt.agents);
-    assert.equal(topic(3).state, 'closed');
-    f.rt.calls.length = 0;
-    await runAt('2026-11-07T10:16:00+08:00');
-    assert.deepEqual(
-      f.rt.calls.filter((c) => c[0] === 'close'),
-      [['close', { agent: topic(1).agent }]],
-    );
-    assert.deepEqual(
-      f.store.data.topics.map((t) => [t.scheduled!.n, t.state]),
-      [
-        [1, 'closed'],
-        [2, 'closed'],
-        [3, 'closed'],
-        [4, 'ready'],
-        [5, 'ready'],
-        [6, 'ready'],
-      ],
-    );
-  } finally {
-    f.close();
-  }
-});
-test('a run that cannot post its card or start its agent is recorded as failed and logged; the next time runs again', async () => {
-  const f = scheduleFixture();
-  try {
-    f.at('2026-11-06T10:00:00+08:00');
-    const s = f.schedules.add({ ...daily, cron: '*/5 * * * *' });
-    f.postFails = Error('飞书未连接');
     f.at('2026-11-06T10:05:00+08:00');
     await f.schedules.tick();
-    assert.deepEqual([f.store.data.topics, f.rt.calls], [[], []]);
-    f.postFails = null;
-    f.rt.on.start = () => {
-      throw coded('agent_pane_unavailable', 'agent target pane w1:p1 has no live terminal');
-    };
+    assert.equal(f.store.data.topics.length, 0);
+    f.rt.on.start = undefined;
     f.at('2026-11-06T10:10:00+08:00');
-    await f.schedules.tick();
-    assert.equal(f.store.data.topics[0].state, 'failed');
-    assert.deepEqual(
-      f.replies.map((r) => r[3]),
-      [notice('启动失败，请在 Bridge 管理台查看原因')],
-    );
-    f.at('2026-11-06T10:15:00+08:00');
     await f.schedules.tick();
     assert.deepEqual(
       f.schedules.runs(s.id).map((r) => [r.outcome, r.n, r.reason]),
       [
-        ['failed', undefined, '未能在群里发出这次运行的消息'],
-        ['failed', 1, 'Agent 启动失败'],
-        ['started', 2, undefined],
+        ['failed', 1, 'Agent 启动失败：agent target pane w1:p1 has no live terminal'],
+        ['running', 2, undefined],
       ],
-    );
-    assert.deepEqual(
-      scheduleLogs(f)
-        .slice(1)
-        .map((l) => [l[0], l[1].replace(/[0-9a-f]{8}/g, '<id>')]),
-      [['error', '个人助手：定时任务 <id> 未能发出运行的消息，飞书未连接']],
     );
   } finally {
     f.close();
@@ -9587,13 +9740,11 @@ test('a stored schedule whose time cannot be read is paused with a log line, and
     );
     assert.deepEqual(
       f.schedules.runs(s.id).map((r) => r.outcome),
-      ['started'],
+      ['running'],
     );
-    assert.match(
-      scheduleLogs(f).at(-1)![1],
-      new RegExp(`^个人助手：定时任务 ${broken.id.slice(0, 8)} 的时间无法计算，已暂停：`),
-    );
-    assert.equal(scheduleLogs(f).at(-1)![0], 'error');
+    const errLog = scheduleLogs(f).find((l) => l[0] === 'error');
+    assert.ok(errLog);
+    assert.match(errLog![1], new RegExp(`^个人助手：定时任务 ${broken.id.slice(0, 8)} 的时间无法计算，已暂停：`));
   } finally {
     f.close();
   }
@@ -9621,7 +9772,7 @@ test('a time that waits behind a slow run of its schedule does not run once the 
       await Promise.all([first, second]);
       assert.deepEqual(
         [runs.map((r) => [when(r.due, 'Asia/Shanghai'), r.outcome]), f.posted.length, f.store.data.topics.length],
-        [[['2026-11-06 10:01', 'started']], 1, 1],
+        [[['2026-11-06 10:01', 'running']], 0, 0],
         change,
       );
     } finally {
@@ -10845,7 +10996,7 @@ function agentFixture(options: TopicOptions = {}) {
     },
   });
 }
-const weekdays930 = { cron: '30 9 * * 1-5', timeZone: 'Asia/Shanghai', task: '总结昨天的提交', mode: 'new' };
+const weekdays930 = { cron: '30 9 * * 1-5', timeZone: 'Asia/Shanghai', task: '总结昨天的提交', mode: 'run' };
 // The card of a confirmation with its two buttons for proposal id.
 const confirmButtons = (id: string) => ({
   tag: 'column_set',
@@ -10878,7 +11029,9 @@ const aboutWeekdays = (task = '总结昨天的提交') => [
   plainText('接下来 5 次运行：\n' + nextWeekdays.join('\n')),
   plainText('任务：\n' + task),
 ];
-const newTopicMode = plainText('模式：每次开新话题。每次运行时新开一个话题，由新的 Agent 执行任务'),
+const newTopicMode = plainText(
+    '模式：独立运行。每次运行由新的 Agent 在后台执行，不开飞书话题；有需要通知的内容时以机器人发消息，最终回复记为运行结论',
+  ),
   intoThisMode = plainText('模式：发进这个话题。每次运行把任务发给这个话题里的 Agent');
 const boundTo = plainText('会话绑定：个人助手');
 test('an agent is known by the machine whose client passed its request on and by its reference: a ready topic there whose agent is still linked; any other agent, machine or topic is refused, and a topic whose agent is gone ends', async () => {
@@ -11027,7 +11180,7 @@ test("an agent submits a schedule as a card in its topic's thread that shows it 
     assert.deepEqual(new Store(f.dir).data.topics[0].proposal, {
       id,
       kind: 'add',
-      fields: { mode: 'new', cron: '30 9 * * 1-5', timeZone: 'Asia/Shanghai', task: '总结昨天的提交' },
+      fields: { mode: 'run', cron: '30 9 * * 1-5', timeZone: 'Asia/Shanghai', task: '总结昨天的提交' },
       messageId: 'om_bot_1',
       expiresAt: at('2026-11-06T10:30:00+08:00'),
     });
@@ -11040,7 +11193,7 @@ test("an agent submits a schedule as a card in its topic's thread that shows it 
       [s.bindingId, s.mode, s.cron, s.timeZone, s.task, s.createdBy, s.handledUntil, s.paused],
       [
         'b',
-        'new',
+        'run',
         '30 9 * * 1-5',
         'Asia/Shanghai',
         '总结昨天的提交',
@@ -11068,10 +11221,7 @@ test("an agent submits a schedule as a card in its topic's thread that shows it 
     assert.equal(f.store.data.schedules.length, 1);
     assert.deepEqual(
       scheduleLogs(f).map((l) => l[1].replace(/[0-9a-f]{8}/g, '<id>')),
-      [
-        '个人助手：已发出定时任务的确认卡片',
-        '个人助手：已添加定时任务 <id>（30 9 * * 1-5，Asia/Shanghai，每次开新话题）',
-      ],
+      ['个人助手：已发出定时任务的确认卡片', '个人助手：已添加定时任务 <id>（30 9 * * 1-5，Asia/Shanghai，独立运行）'],
     );
   } finally {
     f.close();
@@ -11129,7 +11279,7 @@ test("取消 drops a submitted schedule, a mode into schedule goes into the agen
         plainText('没有生效：该话题当前没有运行中的 Agent 会话，不能添加发进这个话题的定时任务'),
       ]),
     ]);
-    // Mode new does not need the topic.
+    // Mode run does not need the topic.
     const n = await f.open('om_2');
     await f.call('add', weekdays930, n);
     const later = n!.proposal;
@@ -11138,7 +11288,7 @@ test("取消 drops a submitted schedule, a mode into schedule goes into the agen
     await f.drawn();
     assert.deepEqual(
       f.store.data.schedules.map((s) => s.mode),
-      ['into', 'new'],
+      ['into', 'run'],
     );
     for (const [value, label] of [
       [{ schedule: 'confirm', proposal: 'gone' }, 'gone'],
@@ -11168,6 +11318,31 @@ test("取消 drops a submitted schedule, a mode into schedule goes into the agen
       { toast: { type: 'info', content: '这张卡片已失效' } },
     );
     assert.ok(o!.proposal);
+  } finally {
+    f.close();
+  }
+});
+test('AgentSchedules rejects legacy mode new with upgrade guidance and routes send to active topic-less runs only', async () => {
+  const f = agentFixture();
+  try {
+    const t = await f.open('om_1');
+    await assert.rejects(
+      f.call('add', { ...weekdays930, mode: 'new' }, t),
+      /模式 new 已改为 run（独立运行，不开飞书话题；有需要通知的内容时由 Agent 用 bridge-schedule send 发消息）/,
+    );
+    // Topic agent cannot call bridge-schedule send
+    await assert.rejects(
+      f.agents.call(f.m, 'send', { agent: t!.agent, text: 'hello' }),
+      /当前 Agent 不是正在运行的独立定时任务/,
+    );
+    // Active schedule run agent CAN call bridge-schedule send
+    f.at('2026-11-06T09:00:00+08:00');
+    f.schedules.add({ ...daily, cron: '*/5 * * * *' });
+    f.at('2026-11-06T09:05:00+08:00');
+    await f.schedules.tick();
+    const activeAgent = f.store.data.schedules[0].active!.agent;
+    const res = await f.agents.call(f.m, 'send', { agent: activeAgent, text: '巡检发现异常' });
+    assert.deepEqual(res, { chat: '个人助手', messageIds: ['om_post_1'] });
   } finally {
     f.close();
   }
@@ -11287,7 +11462,7 @@ test('an agent changes the time or the task of a schedule through a card that sh
         s.id,
         s.id,
         { cron: '0 9 * * *', timeZone: 'Asia/Shanghai', task: '总结昨天的提交' },
-        { mode: 'new', cron: '30 9 * * 1-5', timeZone: 'Asia/Shanghai', task: '总结昨天的提交' },
+        { mode: 'run', cron: '30 9 * * 1-5', timeZone: 'Asia/Shanghai', task: '总结昨天的提交' },
       ],
     );
     assert.deepEqual(
@@ -11366,9 +11541,17 @@ test('a card waiting for its click survives a restart of Bridge: the click is an
     const { store, topics } = f.restart(),
       schedules = new Schedules(store, {
         topics,
+        runtime: topics.runtime,
+        askModel: topics.askModel,
+        prepareWorkspace: topics.prepareWorkspace,
+        removeWorkspace: topics.removeWorkspace,
+        prepareLaunch: topics.prepareLaunch,
+        placeSkills: topics.placeSkills,
+        machine: topics.machine,
         app: f.deps.app,
         send: async () => 'om_post',
         reply: f.deps.reply,
+        members: async () => [],
         now: f.deps.now,
       });
     const agents = new AgentSchedules(store, { ...f.deps, topics, schedules });
@@ -11479,9 +11662,14 @@ async function skill(client: { socket: string }, args: string[], { env = {} }: {
 const sid = (n: number) => `${n}0000000-0000-4000-8000-00000000000${n}`.slice(0, 36);
 test('bridge-schedule reads its operation, the id and options in any order, with a value after the option or after =; anything else is a usage error', () => {
   assert.deepEqual(
-    parseCommand(['add', '--cron', '30 9 * * 1-5', '--mode=new', '--task', '--看起来像选项', '--tz', 'UTC', '--json']),
-    { op: 'add', json: true, cron: '30 9 * * 1-5', mode: 'new', task: '--看起来像选项', timeZone: 'UTC' },
+    parseCommand(['add', '--cron', '30 9 * * 1-5', '--mode=run', '--task', '--看起来像选项', '--tz', 'UTC', '--json']),
+    { op: 'add', json: true, cron: '30 9 * * 1-5', mode: 'run', task: '--看起来像选项', timeZone: 'UTC' },
   );
+  assert.deepEqual(parseCommand(['send', '--text', '告警：错误率升高']), {
+    op: 'send',
+    json: false,
+    text: '告警：错误率升高',
+  });
   assert.deepEqual(parseCommand(['pause', '1a2b3c4d', '--agent', 'w1:p2']), {
     op: 'pause',
     id: '1a2b3c4d',
@@ -11508,7 +11696,7 @@ test('bridge-schedule sends its request to the Bridge client of its machine with
       {
         id: sid(1),
         bindingId: 'b',
-        mode: 'new',
+        mode: 'run',
         cron: '30 9 * * 1-5',
         timeZone: 'Asia/Shanghai',
         task: '总结昨天的提交\n第二行',
@@ -11585,6 +11773,20 @@ test('bridge-schedule sends its request to the Bridge client of its machine with
           topicId: 't5',
           reason: 'Agent 启动失败',
         },
+        {
+          due: due('2026-11-14T09:30:00+08:00'),
+          at: due('2026-11-14T09:30:00+08:00'),
+          outcome: 'done',
+          n: 4,
+          sentCount: 1,
+          conclusion: '巡检完成，发现 1 个异常并已通知',
+        },
+        {
+          due: due('2026-11-15T09:30:00+08:00'),
+          at: due('2026-11-15T09:30:00+08:00'),
+          outcome: 'running',
+          n: 5,
+        },
       ],
     };
   const proposal = (kind: string, more?: object) => ({
@@ -11606,13 +11808,14 @@ test('bridge-schedule sends its request to the Bridge client of its machine with
     remove: { schedule: first },
     add: proposal('add'),
     update: proposal('update', { scheduleId: sid(1) }),
+    send: { chat: '个人助手', messageIds: ['om_1'] },
   };
   const client = await fakeClient((op) => [200, answers[op]]);
   try {
     const text: Record<string, string[]> = {
       list: [
         '绑定「个人助手」上有 3 个定时任务：',
-        `${sid(1).slice(0, 8)} · 每次开新话题 · 每周一至周五 09:30（Asia/Shanghai，cron：30 9 * * 1-5）`,
+        `${sid(1).slice(0, 8)} · 独立运行 · 每周一至周五 09:30（Asia/Shanghai，cron：30 9 * * 1-5）`,
         '  下次运行：2026-11-09 周一 09:30',
         '  任务：总结昨天的提交 第二行',
         `${sid(2).slice(0, 8)} · 发进这个话题 · 每天 18:00（Asia/Shanghai，cron：0 18 * * *） · 已暂停`,
@@ -11622,24 +11825,27 @@ test('bridge-schedule sends its request to the Bridge client of its machine with
         `  任务：${'x'.repeat(199)}…`,
       ],
       runs: [
-        `定时任务 ${sid(1).slice(0, 8)}（每周一至周五 09:30，Asia/Shanghai）最近 5 次运行：`,
+        `定时任务 ${sid(1).slice(0, 8)}（每周一至周五 09:30，Asia/Shanghai）最近 7 次运行：`,
         '2026-11-06 周五 09:30 · 已运行 · 第 1 次',
         '2026-11-09 周一 09:30 · 已运行 · 第 2 次 · 补跑于 2026-11-09 周一 10:15',
         '2026-11-10 周二 09:30 · 跳过：上一次运行还没有结束',
         '2026-11-11 周三 09:30 至 2026-11-12 周四 09:30 · 错过：Bridge 当时没有运行',
         '2026-11-13 周五 09:30 · 失败：Agent 启动失败 · 第 3 次',
+        '2026-11-14 周六 09:30 · 已完成 · 第 4 次 · 发了 1 条消息\n  结论：巡检完成，发现 1 个异常并已通知',
+        '2026-11-15 周日 09:30 · 运行中 · 第 5 次',
       ],
       pause: [
         `已暂停定时任务 ${sid(1).slice(0, 8)}（每周一至周五 09:30）。恢复之前不会运行，暂停期间的时间恢复后也不补跑。`,
       ],
       resume: [`已恢复定时任务 ${sid(1).slice(0, 8)}，下次运行：2026-11-09 周一 09:30。`],
-      remove: [`已删除定时任务 ${sid(1).slice(0, 8)}（每周一至周五 09:30）。它开过的话题保留。`],
+      remove: [`已删除定时任务 ${sid(1).slice(0, 8)}（每周一至周五 09:30）。`],
       add: [
         '已在这个话题里发了确认卡片：每周一至周五 09:30（Asia/Shanghai），下次运行 2026-11-09 周一 09:30。所有者在卡片上点「确认」后才生效；到 2026-11-06 周五 10:30 还没有确认就作废。',
       ],
       update: [
         `已在这个话题里发了修改定时任务 ${sid(1).slice(0, 8)} 的确认卡片：每周一至周五 09:30（Asia/Shanghai），下次运行 2026-11-09 周一 09:30。所有者在卡片上点「确认」后才生效；到 2026-11-06 周五 10:30 还没有确认就作废。`,
       ],
+      send: ['已以机器人身份发到「个人助手」。'],
     };
     const args: Record<string, string[]> = {
       list: ['list'],
@@ -11647,8 +11853,9 @@ test('bridge-schedule sends its request to the Bridge client of its machine with
       pause: ['pause', '1a2b'],
       resume: ['resume', '1a2b'],
       remove: ['remove', '1a2b'],
-      add: ['add', '--cron', '30 9 * * 1-5', '--mode', 'new', '--task', '总结'],
+      add: ['add', '--cron', '30 9 * * 1-5', '--mode', 'run', '--task', '总结'],
       update: ['update', '1a2b', '--task', '新的'],
+      send: ['send', '--text', '有告警'],
     };
     for (const op of Object.keys(text)) {
       assert.deepEqual(await schedule(client, args[op]), { code: 0, out: text[op].join('\n') + '\n', err: '' }, op);
@@ -11671,8 +11878,9 @@ test('bridge-schedule sends its request to the Bridge client of its machine with
         { agent: 'w1:p1', id: '1a2b' },
         { agent: 'w1:p1', id: '1a2b' },
         { agent: 'w1:p1', id: '1a2b' },
-        { agent: 'w1:p1', cron: '30 9 * * 1-5', mode: 'new', task: '总结', timeZone: 'Asia/Shanghai' },
+        { agent: 'w1:p1', cron: '30 9 * * 1-5', mode: 'run', task: '总结', timeZone: 'Asia/Shanghai' },
         { agent: 'w1:p1', id: '1a2b', task: '新的' },
+        { agent: 'w1:p1', text: '有告警' },
       ],
     );
     client.requests.length = 0;
@@ -11707,7 +11915,7 @@ test('bridge-schedule prints what was refused and exits 1, a usage error with th
       out: '',
       err: 'bridge-schedule: 定时任务不存在\n',
     });
-    for (const args of [[], ['loop'], ['list', '--loop']]) {
+    for (const args of [[], ['loop'], ['list', '--loop'], ['send'], ['send', '--text', '  ']]) {
       const r = await schedule(client, args);
       assert.equal(r.code, 2, args.join(' '));
       assert.match(r.err, /用法：\n  bridge-schedule add --cron/);
@@ -12468,7 +12676,7 @@ test('the server changes the defaults of a binding that exists and creates none,
     proposal: {
       id: 'p1',
       kind: 'add',
-      fields: { mode: 'new', cron: '0 9 * * *', timeZone: 'UTC', task: 'x' },
+      fields: { mode: 'run', cron: '0 9 * * *', timeZone: 'UTC', task: 'x' },
       messageId: 'om_p',
       expiresAt: 1,
     },
@@ -12637,6 +12845,7 @@ test('the server changes the defaults of a binding that exists and creates none,
       'machines',
       'projects',
       'registration',
+      'schedules',
       'skills',
       'topics',
       'version',
@@ -13015,7 +13224,7 @@ test("the server migrates machines of an older state file at start and lists the
       });
     assert.deepEqual(await cli(own, 'list'), { status: 0, stdout: '绑定「助手」上没有定时任务。\n', stderr: '' });
     // The app is not connected, so the card cannot be posted; another pane is no topic's agent, and neither is the same pane on another machine.
-    assert.deepEqual(await cli(own, 'add', '--cron', '0 9 * * *', '--mode', 'new', '--task', 'x'), {
+    assert.deepEqual(await cli(own, 'add', '--cron', '0 9 * * *', '--mode', 'run', '--task', 'x'), {
       status: 1,
       stdout: '',
       stderr: 'bridge-schedule: 确认卡片没有发出去，请稍后重试\n',

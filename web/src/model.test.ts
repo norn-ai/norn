@@ -13,6 +13,9 @@ import {
   onlineMachines,
   registrationView,
   repoName,
+  runOutcomeStatus,
+  scheduleModeLabel,
+  scheduleStatus,
   statusLabel,
   skillText,
   statusTone,
@@ -156,6 +159,21 @@ test('a repository is named by the last part of its address, whether ssh or http
 
 test('a chat type is labelled direct or group', () => {
   expect(['p2p', 'group'].map(chatTypeLabel)).toEqual(['私聊', '群聊']);
+});
+
+test('schedule mode, schedule status and run outcome labels match display rules', () => {
+  expect(scheduleModeLabel('run')).toBe('独立运行');
+  expect(scheduleModeLabel('into', '告警跟进')).toBe('发进话题「告警跟进」');
+  expect(scheduleModeLabel('into', null)).toBe('发进话题');
+  expect(scheduleStatus({ paused: true, active: false })).toEqual({ tone: 'neutral', label: '已暂停' });
+  expect(scheduleStatus({ paused: false, active: true })).toEqual({ tone: 'warn', label: '运行中' });
+  expect(scheduleStatus({ paused: false, active: false })).toEqual({ tone: 'ok', label: '启用' });
+  expect(runOutcomeStatus('running')).toEqual({ tone: 'warn', label: '运行中' });
+  expect(runOutcomeStatus('done')).toEqual({ tone: 'ok', label: '已完成' });
+  expect(runOutcomeStatus('started')).toEqual({ tone: 'ok', label: '已运行' });
+  expect(runOutcomeStatus('failed')).toEqual({ tone: 'error', label: '失败' });
+  expect(runOutcomeStatus('skipped')).toEqual({ tone: 'neutral', label: '跳过' });
+  expect(runOutcomeStatus('missed')).toEqual({ tone: 'neutral', label: '错过' });
 });
 
 test('an app avatar is served by the console API and versioned by its update time', () => {

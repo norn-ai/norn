@@ -1,4 +1,4 @@
-import type { Project, Topic } from './state.ts';
+import type { Project, Schedule, Topic } from './state.ts';
 import type { WorkspaceProject } from './link.ts';
 // The project of a topic that has none (a direct chat that found none) works in an empty directory of its own, as a project without
 // repositories whose topics are isolated; none is no id of a real project, which are uuids.
@@ -19,8 +19,11 @@ export const hasBranch = (p: Project | undefined) => Boolean(p?.repos.length && 
 // branch, or the first of branch-2, branch-3, … that no other topic of topics has. Git lets only one worktree have a branch, so a second
 // topic on the name of a topic that still has its worktree could not start, and one on the name of a topic that was swept would take over
 // the commits that the sweep kept.
-export const freeBranch = (branch: string, t: Topic, topics: Topic[]) => {
-  const taken = new Set(topics.filter((x) => x !== t).map((x) => x.branch));
+export const freeBranch = (branch: string, t: Topic | null, topics: Topic[], schedules: Schedule[] = []) => {
+  const taken = new Set<string | undefined>([
+    ...topics.filter((x) => x !== t).map((x) => x.branch),
+    ...schedules.map((s) => s.active?.branch),
+  ]);
   let free = branch;
   for (let n = 2; taken.has(free); n++) free = `${branch}-${n}`;
   return free;

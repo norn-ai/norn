@@ -15,6 +15,7 @@ const emptyState: BridgeState = {
   bindings: [],
   topics: [],
   skills: [],
+  schedules: [],
   logs: [],
 };
 

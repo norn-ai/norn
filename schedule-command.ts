@@ -12,25 +12,27 @@ import type { Run } from './state.ts';
 // answer.
 // Its help is complete on its own: the skill that tells agents when to use it leaves the details of the command to it.
 export const usage = `用法：
-  bridge-schedule add --cron <cron 表达式> --mode new|into --task <任务文字> [--tz <IANA 时区>]
+  bridge-schedule add --cron <cron 表达式> --mode run|into --task <任务文字> [--tz <IANA 时区>]
   bridge-schedule list
   bridge-schedule runs <ID>
   bridge-schedule update <ID> [--cron <cron 表达式>] [--tz <IANA 时区>] [--task <任务文字>]
   bridge-schedule pause <ID>
   bridge-schedule resume <ID>
   bridge-schedule remove <ID>
+  bridge-schedule send --text <正文>
 
-由 Bridge 开的飞书话题里的 Agent 运行，管理这个话题所在绑定上的定时任务。命令只连本机的 Bridge 客户端，由客户端转给 Bridge。
+管理定时任务的操作由 Bridge 开的飞书话题里的 Agent 运行，管理这个话题所在绑定上的定时任务；send 由独立运行（run 模式）中的定时任务 Agent 运行，以机器人身份往绑定聊天发消息。命令只连本机的 Bridge 客户端，由客户端转给 Bridge。
 
 操作：
   add      提交一个新的定时任务。不直接生效：Bridge 在这个话题里发一张确认卡片，写明时间、接下来 5 次运行、任务文字和模式，
            所有者点「确认」才生效，点「取消」或者 30 分钟内没有点就作废。命令输出卡片已发出和它的过期时间。
   list     这个绑定上的定时任务：ID 的前 8 位、模式、时间的文字描述、时区和表达式、是否暂停、下一次运行、任务文字的开头。
-  runs     一个定时任务最近 20 次运行：计划时间，运行了的写第几次（晚了一分钟以上时写补跑时间），跳过、错过和失败的写原因。
+  runs     一个定时任务最近 20 次运行：计划时间、运行状态与次数（晚了一分钟以上时写补跑时间）、完成结论，以及跳过、错过和失败的原因。
   update   修改时间、时区或任务文字，至少给一项；和 add 一样要所有者在确认卡片上点「确认」。模式不能改，要换模式就 remove 后重新 add。
   pause    暂停，立即生效。暂停期间的时间恢复后不补跑。
   resume   恢复，立即生效，下一次运行从恢复的时刻算起。
-  remove   删除，立即生效。它开过的话题保留。
+  remove   删除，立即生效。
+  send     在独立运行（run 模式）中以机器人身份往这个定时任务绑定的聊天发一条消息，支持 @名字 真实提醒；只能由正在独立运行的定时任务 Agent 调用，且只能发往该定时任务绑定的聊天。
   一个话题同时只能有一张等待确认的卡片：有卡片在等时，新的 add 和 update 被拒绝，命令写明那张卡片几点过期。
 
 选项：
@@ -39,14 +41,16 @@ export const usage = `用法：
                     日和星期都不以 * 开头时满足其一就运行。不支持秒、@daily 这类写法和 ? L W #。时间是 --tz 时区里的墙上时间：
                     夏令时跳过的时间那天不运行，重复的时间只运行一次。
   --tz <时区>       IANA 时区名，例如 Asia/Shanghai、America/New_York。add 不给时取这台机器的时区。
-  --mode new|into   new：每次运行在群里发一条消息、开一个新话题，交给一个新的 Agent 从头做，它不知道这次对话；Bridge 只保留最近
-                    3 次运行的话题，更早的关闭（最近 24 小时内有人说过话的除外）；到点时上一次运行的 Agent 还没做完就跳过这一次。
+  --mode run|into   run：独立运行。每次运行由新的 Agent 在后台按绑定默认配置执行，不开飞书话题，最终回复记为这次运行的结论，本轮结束后
+                    会话自动关闭；有需要通知聊天成员的内容时用 bridge-schedule send 发消息，无话可说则不发；需要持续跟进时可用
+                    bridge-task bind 绑定话题。单次运行上限 30 分钟，到点时上一次还没结束就跳过这一次。
                     into：每次运行把任务发进这个话题，交给这里的 Agent，像所有者发了一条消息；这个话题结束后定时任务自动暂停。
                     到点时 Agent 正在工作也照发，它做完手上的再处理；Agent 在等确认时跳过这一次。
   --task <文字>     到点时发给 Agent 的消息，去掉首尾空白后不能为空，太长时 Bridge 拒绝。多行文字用 --task "$(cat <<'EOF'
                     …
                     EOF
                     )" 传。
+  --text <正文>     send 必填：要以机器人身份发到绑定聊天的正文，去掉首尾空白后不能为空，支持 markdown 和 @名字 真实提醒。
   <ID>              定时任务的 ID，可以只写开头几位，例如卡片和 list 里的 8 位；有几个定时任务以它开头时要写完整。
   --json            输出 Bridge 返回的 JSON，而不是给人读的文字。
   --agent <引用>    Agent 的引用，由这台机器的运行时给出；默认由运行时按命令所在的环境找出这个 Agent。
@@ -58,12 +62,13 @@ export const usage = `用法：
 出错时：
   连不上本机的 Bridge 客户端、本机的 Bridge 客户端没有连上控制面：这台机器的客户端没有运行或者没有连上 Bridge。告诉所有者，不要反复重试。
   没有权限连接本机的 Bridge 客户端，或者 Operation not permitted：命令在 Agent 的沙箱里被拦住了，按所在工具的方式申请在沙箱外运行这一条命令。
-  这个 Agent 不属于任何进行中的飞书话题：不是在 Bridge 的飞书话题里运行的。告诉所有者。
+  这个 Agent 不属于任何进行中的飞书话题：管理操作需要在 Bridge 的飞书话题里运行。告诉所有者。
+  当前 Agent 不是正在运行的独立定时任务：send 只能在独立运行（run 模式）中的定时任务 Agent 里调用。
   其他拒绝（表达式写错、时区不对、定时任务不存在等）：按原因改正后再试。
 `;
 type Op = keyof ScheduleOps;
 type Answer<K extends Op> = ScheduleOps[K]['answer'];
-const ops: Op[] = ['add', 'list', 'runs', 'update', 'pause', 'resume', 'remove'];
+const ops: Op[] = ['add', 'list', 'runs', 'update', 'pause', 'resume', 'remove', 'send'];
 // Whether v is an operation. The command loads only its own modules and the client's, so it does without oneOf of core.ts.
 const isOp = (v: unknown): v is Op => ops.includes(v);
 const options: { [flag: string]: Exclude<keyof ScheduleRequest, 'id'> } = {
@@ -71,6 +76,7 @@ const options: { [flag: string]: Exclude<keyof ScheduleRequest, 'id'> } = {
   '--tz': 'timeZone',
   '--task': 'task',
   '--mode': 'mode',
+  '--text': 'text',
   '--agent': 'agent',
 };
 const usageError = (message: string) => Object.assign(Error(message), { usage: true });
@@ -109,15 +115,31 @@ type Proposed = Answer<'add'>['proposal'];
 const at = (ms: number, timeZone: string) => when(ms, timeZone, { weekday: true });
 const short = (id: string) => id.slice(0, 8);
 const where = (s: Entry) =>
-  s.mode === 'new' ? '每次开新话题' : s.here ? '发进这个话题' : `发进话题「${s.topicTitle ?? '已删除的话题'}」`;
+  s.mode === 'run' ? '独立运行' : s.here ? '发进这个话题' : `发进话题「${s.topicTitle ?? '已删除的话题'}」`;
 const nextRun = (s: Entry) => (s.next == null ? '不会再运行' : at(s.next, s.timeZone));
-const outcomes: { [outcome: string]: string } = { started: '已运行', skipped: '跳过', missed: '错过', failed: '失败' };
-// Run r of schedule s in one line: when it was due (and the last time missed with it), what happened, which run, and when it ran late.
+const outcomes: { [outcome: string]: string } = {
+  running: '运行中',
+  done: '已完成',
+  started: '已运行',
+  skipped: '跳过',
+  missed: '错过',
+  failed: '失败',
+};
+// Run r of schedule s as lines: when it was due (and the last time missed with it), what happened, which run, when it ran late,
+// and for completed topic-less runs, the conclusion on an indented second line.
 function run(s: Entry, r: Run) {
-  const due = at(r.due, s.timeZone) + (r.last ? ' 至 ' + at(r.last, s.timeZone) : ''),
-    n = r.n ? ` · 第 ${r.n} 次` : '';
-  if (r.outcome === 'started')
-    return `${due} · 已运行${n}${r.at - r.due > 60000 ? ' · 补跑于 ' + at(r.at, s.timeZone) : ''}`;
+  const due = at(r.due, s.timeZone) + (r.last ? ' 至 ' + at(r.last, s.timeZone) : '');
+  const n = r.n ? ` · 第 ${r.n} 次` : '';
+  const late = r.at - r.due > 60000 ? ' · 补跑于 ' + at(r.at, s.timeZone) : '';
+  if (r.outcome === 'running') return `${due} · 运行中${n}${late}`;
+  if (r.outcome === 'done') {
+    const sent = r.sentCount ? ` · 发了 ${r.sentCount} 条消息` : '';
+    const bound = r.topicId ? ' · 已绑定话题' : '';
+    const head = `${due} · 已完成${n}${late}${sent}${bound}`;
+    const summary = r.conclusion ? clip(r.conclusion.replace(/\s+/g, ' ').trim(), 300) : '（无回复）';
+    return `${head}\n  结论：${summary}`;
+  }
+  if (r.outcome === 'started') return `${due} · 已运行${n}${late}`;
   return `${due} · ${outcomes[r.outcome] ?? r.outcome}：${r.reason}${n}`;
 }
 function proposed(p: Proposed) {
@@ -149,9 +171,10 @@ const formats: { [K in Op]: (r: Answer<K>) => string } = {
   pause: ({ schedule: s }) =>
     `已暂停定时任务 ${short(s.id)}（${s.phrase}）。恢复之前不会运行，暂停期间的时间恢复后也不补跑。`,
   resume: ({ schedule: s }) => `已恢复定时任务 ${short(s.id)}，下次运行：${nextRun(s)}。`,
-  remove: ({ schedule: s }) => `已删除定时任务 ${short(s.id)}（${s.phrase}）。它开过的话题保留。`,
+  remove: ({ schedule: s }) => `已删除定时任务 ${short(s.id)}（${s.phrase}）。`,
   add: (r) => proposed(r.proposal),
   update: (r) => proposed(r.proposal),
+  send: (r) => `已以机器人身份发到「${r.chat}」。`,
 };
 export const format = <K extends Op>(op: K, r: Answer<K>) => formats[op](r);
 // Runs bridge-schedule with argv in env, and resolves to its exit status: 0, 1 when Bridge refused or cannot be reached, 2 for a usage
@@ -172,6 +195,7 @@ export async function main(
       return 0;
     }
     if (!isOp(o.op)) throw usageError(o.op ? '未知的操作：' + o.op : '缺少操作');
+    if (o.op === 'send' && (o.text === undefined || !o.text.trim())) throw usageError('send 需要 --text');
     const { op, json, help, ...fields } = o;
     const body = {
       ...fields,

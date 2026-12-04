@@ -10,7 +10,7 @@ import { saveProject, removeProject, fillDescription } from './projects.ts';
 import { saveAgentConfig, removeAgentConfig } from './agent-configs.ts';
 import { ChatBindings } from './chat-bindings.ts';
 import { Registrations } from './registration.ts';
-import { migrateBindings, convertAdopted, migrateAgentReferences } from './migration.ts';
+import { migrateBindings, convertAdopted, migrateAgentReferences, migrateSchedules } from './migration.ts';
 import { Topics } from './topics.ts';
 import { Skills, requestLimit } from './skills.ts';
 import { Schedules } from './schedules.ts';
@@ -49,6 +49,7 @@ const key = fs.readFileSync(keyfile, 'utf8').trim(),
 migrateMachines(store);
 migrateBindings(store);
 migrateAgentReferences(store);
+migrateSchedules(store);
 // What Bridge does on a machine goes through the client of the machine (see operations and Clients.call).
 const askModel = modelFrom(process.env),
   call: Call = (...args) => clients.call(...args),
@@ -89,6 +90,7 @@ async function refresh(m: Machine) {
       if (previous?.state !== 'connected') store.log('机器连接', m.name + ' 已连接');
       // Topic agents' new replies and requests go back to Feishu; this does not wait for them and never throws.
       topics.sync(m, agents);
+      schedules.sync(m, agents);
       // Its runtime answers now: the notices kept for it go (see Network.flush), which never rejects.
       void network.flush(m);
     } catch (e) {
@@ -146,6 +148,8 @@ const topics = new Topics(store, {
     react: (...args) => platforms.react(...args),
     unreact: (...args) => platforms.unreact(...args),
     request: (...args) => platforms.request(...args),
+    isHeldBySchedule: (machineId, ref) => schedules.isActiveAgent(machineId, ref),
+    findScheduleMessage: (bindingId, messageIds) => schedules.findSentMessage(bindingId, messageIds),
   }),
   chatBindings = new ChatBindings(store, {
     reply: (...args) => platforms.reply(...args),
@@ -185,9 +189,17 @@ const platforms = new Platforms(store, {
 // Its first check comes one interval after the start, once the apps have had time to connect.
 const schedules = new Schedules(store, {
   topics,
+  runtime,
+  askModel,
+  prepareWorkspace: ops.prepareWorkspace,
+  removeWorkspace: ops.removeWorkspace,
+  prepareLaunch: ops.prepareLaunch,
+  placeSkills: (...args) => skills.place(...args),
+  machine,
   app: (id) => platforms.app(id),
   send: (...args) => platforms.send(...args),
   reply: (...args) => platforms.reply(...args),
+  members: (...args) => platforms.members(...args),
 });
 const apiTopics = new ApiTopics(store, {
     topics,
@@ -256,6 +268,7 @@ function state(): ConsoleState {
         ...t
       }: Topic & { sources?: unknown; drafts?: unknown }) => t,
     ),
+    schedules: schedules.consoleList(),
     logs: store.data.logs.slice(-60),
   };
 }

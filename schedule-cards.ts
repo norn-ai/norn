@@ -48,7 +48,8 @@ const templates: Record<Result, string> = {
 const heading = (v: View, result: Result) => headings[v.kind][result] + (v.scheduleId ? ' · ' + v.scheduleId : '');
 const time = (x: Time) => `${x.phrase}（${x.timeZone}，cron：${x.cron}）`;
 function mode(v: View) {
-  if (v.mode === 'new') return '每次开新话题。每次运行时新开一个话题，由新的 Agent 执行任务';
+  if (v.mode === 'run')
+    return '独立运行。每次运行由新的 Agent 在后台执行，不开飞书话题；有需要通知的内容时以机器人发消息，最终回复记为运行结论';
   return v.here
     ? '发进这个话题。每次运行把任务发给这个话题里的 Agent'
     : `发进话题「${v.topicTitle ?? '已删除的话题'}」。每次运行把任务发给那个话题里的 Agent`;

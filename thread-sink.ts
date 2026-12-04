@@ -1,10 +1,9 @@
 import { publicText } from './core.ts';
 import { topicOfTask } from './task-topic.ts';
 import { replyCards } from './message-cards.ts';
-import { mentionMembers } from './mentions.ts';
+import { mentionMembers, membersOrNone, defaultMemberWaitMs } from './mentions.ts';
 import type { Store } from './core.ts';
 import type { App } from './state.ts';
-import type { Member } from './mentions.ts';
 import type { Platforms } from './platform.ts';
 import type { Sink } from './task-types.ts';
 // The sink that shows a task's output in the thread of the topic whose task it is: the agent's replies go there as cards (see Topics.pull).
@@ -12,20 +11,6 @@ import type { Sink } from './task-types.ts';
 export const threadSinkName = 'thread';
 // The first line of what an error says, as the logs show it.
 const brief = (e: Error) => publicText(e.message).split('\n')[0].slice(0, 200);
-// How long a reply waits for the members of its chat before it goes out without mentions.
-const memberWaitMs = 3000;
-// The members of the chat of a reply, or none when they cannot be had in time or at all: a reply is never held back for its mentions.
-async function membersOrNone(lookup: Promise<Member[]>, waitMs: number) {
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<Member[]>((resolve) => (timer = setTimeout(() => resolve([]), waitMs)));
-  try {
-    return await Promise.race([lookup, timeout]);
-  } catch (e) {
-    return [];
-  } finally {
-    clearTimeout(timer);
-  }
-}
 // The sink of the threads of the topics in store: app(id) is the app of a topic and reply(app,chatId,rootId,{card}) answers in its thread and
 // resolves to the id of the card's message (see Platforms). members(app,chatId) lists the members of a chat; an @name in a reply that matches
 // exactly one of them goes out as a mention (see mentionMembers), and a failing or slow lookup only leaves the names as text. It posts the cards of the reply (see replyCards) in order, and the first one that
@@ -37,7 +22,7 @@ export function threadSink({
   app,
   reply,
   members,
-  memberWaitMs: waitMs = memberWaitMs,
+  memberWaitMs: waitMs = defaultMemberWaitMs,
 }: {
   store: Store;
   app: (id: string) => App;

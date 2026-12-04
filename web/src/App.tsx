@@ -27,6 +27,7 @@ import { pageInfo } from './pages/pageInfo.ts';
 import type { Page, PageProps } from './pages/pageInfo.ts';
 import { PlatformsPage } from './pages/PlatformsPage.tsx';
 import { ProjectsPage } from './pages/ProjectsPage.tsx';
+import { SchedulesPage } from './pages/SchedulesPage.tsx';
 import { SkillsPage } from './pages/SkillsPage.tsx';
 import { useBridge } from './useBridge.ts';
 
@@ -144,6 +145,7 @@ export function App() {
                 />
               )}
               {page === 'skills' && <SkillsPage {...pageProps} openSkill={(skill) => openDialog('skill', { skill })} />}
+              {page === 'schedules' && <SchedulesPage state={state} />}
               {page === 'logs' && <LogsPage state={state} />}
             </div>
           </div>

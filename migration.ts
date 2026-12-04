@@ -163,6 +163,24 @@ export function migrateAgentReferences(store: Store) {
       (sessions.length ? `（${sessions.join('，')}）` : ''),
   );
 }
+// Migrates schedules and pending proposals whose mode is 'new' (replaced by topic-less 'run') when the control plane loads the state.
+// Keeps a backup of the state file once as state.json.before-schedule-runs.
+export function migrateSchedules(store: Store) {
+  const schedules = store.data.schedules.filter((s) => (s.mode as string) === 'new');
+  const proposals = store.data.topics.filter((t) => (t.proposal?.fields.mode as string) === 'new');
+  if (!schedules.length && !proposals.length) return;
+  keepCopy(store, '.before-schedule-runs');
+  for (const s of schedules) {
+    s.mode = 'run';
+  }
+  for (const t of proposals) {
+    if (t.proposal) t.proposal.fields.mode = 'run';
+  }
+  const parts: string[] = [];
+  if (schedules.length) parts.push(`${schedules.length} 个定时任务`);
+  if (proposals.length) parts.push(`${proposals.length} 个待确认定时任务提案`);
+  store.log('数据迁移', `${parts.join('、')}的模式已由 new 迁移为 run（独立运行）`);
+}
 // Copies the state file of store, as it is, to the same name with suffix, the first time only: the old version cannot read what a migration
 // writes, and the first save follows at once. A copy that fails is logged, and the migration goes on.
 function keepCopy(store: Store, suffix: string) {

@@ -209,6 +209,7 @@ export function sampleState() {
       },
       { name: 'deploy-notes', description: '部署前后要检查的事项。', preload: false, digest: 'b'.repeat(64) },
     ],
+    schedules: [] as ConsoleState['schedules'],
     logs: [{ at: 1, kind: '机器连接', message: 'machine-b 已连接', level: 'info' }],
-  } as ConsoleState;
+  } as unknown as ConsoleState;
 }

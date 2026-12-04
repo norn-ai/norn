@@ -164,7 +164,7 @@ test('the sidebar groups the pages into connections, work configuration and what
   expect(groups).toEqual([
     ['连接管理', ['平台连接2', '机器连接5', '会话绑定1']],
     ['工作配置', ['项目2', 'Agent 配置2', 'Skills2']],
-    ['运行情况', ['连接日志']],
+    ['运行情况', ['定时任务0', '连接日志']],
   ]);
 });
 
@@ -817,6 +817,64 @@ test('card actions disable their button while pending; a new toast replaces the 
   expect(toast.classList.contains('hidden')).toBe(false);
   await flush(500);
   expect(toast.classList.contains('hidden')).toBe(true);
+});
+
+test('schedules page shows empty state and renders schedules with run outcomes and conclusions', async () => {
+  const empty = sampleState();
+  stubFetch({ '/api/state': empty });
+  const user = userEvent.setup();
+  const { unmount } = render(<App />);
+  await screen.findByText('工作助手');
+  await user.click(nav('定时任务'));
+  expect(screen.getByText(/暂无定时任务/)).toBeTruthy();
+  unmount();
+
+  const populated = sampleState();
+  populated.schedules = [
+    {
+      id: '11111111-0000-4000-8000-000000000001',
+      bindingId: 'b-1',
+      mode: 'run',
+      cron: '0 * * * *',
+      timeZone: 'Asia/Shanghai',
+      task: '每小时巡检告警',
+      paused: false,
+      createdBy: {},
+      createdAt: Date.UTC(2026, 10, 6, 0, 0),
+      handledUntil: Date.UTC(2026, 10, 6, 1, 0),
+      count: 2,
+      phrase: '每小时整点',
+      next: Date.UTC(2026, 10, 6, 2, 0),
+      active: false,
+      runs: [
+        {
+          due: Date.UTC(2026, 10, 6, 0, 0),
+          at: Date.UTC(2026, 10, 6, 0, 0),
+          outcome: 'failed',
+          n: 1,
+          reason: '运行超过 30 分钟超时，已中止',
+        },
+        {
+          due: Date.UTC(2026, 10, 6, 1, 0),
+          at: Date.UTC(2026, 10, 6, 1, 0),
+          outcome: 'done',
+          n: 2,
+          sentCount: 1,
+          conclusion: '发现 1 条 5xx 告警并已发群通知',
+        },
+      ],
+    },
+  ];
+  stubFetch({ '/api/state': populated });
+  render(<App />);
+  await screen.findByText('工作助手');
+  await user.click(nav('定时任务'));
+  expect(screen.getByText('每小时巡检告警')).toBeTruthy();
+  expect(screen.getByText('独立运行')).toBeTruthy();
+  expect(screen.getByText('已完成')).toBeTruthy();
+  expect(screen.getByText('发现 1 条 5xx 告警并已发群通知')).toBeTruthy();
+  expect(screen.getByText('失败')).toBeTruthy();
+  expect(screen.getByText('运行超过 30 分钟超时，已中止')).toBeTruthy();
 });
 
 test('adding Feishu opens /connect synchronously in the click and falls back to same-tab navigation when the popup is blocked', async () => {
