@@ -4653,9 +4653,7 @@ test('a topic whose named agent is gone is closed with one notice, and the messa
       ],
     );
     assert.deepEqual([t.state, t.endedAt, f.rt.calls.filter((c) => c[0] === 'start').length], ['ready', undefined, 1]);
-    assert.deepEqual(f.replies, [
-      ['a', 'oc_1', 'om_1', notice('该话题所在的 Agent 会话已退出，在话题里回复即可恢复会话')],
-    ]);
+    assert.deepEqual(f.replies, []);
   } finally {
     f.close();
   }
@@ -4746,10 +4744,11 @@ test('a topic whose agent waits for a confirmation once it started, such as a tr
       ['start', 'claim', 'prompt', 'list'],
     );
     assert.equal(f.rt.agents[0].claimed, true);
-    assert.equal(f.store.data.topics[0].state, 'ready');
+    const t = f.store.data.topics[0];
+    assert.equal(t.state, 'ready');
     assert.deepEqual(
       f.replies.map((r) => r[3]),
-      [notice('Agent 正在等待确认，请到它所在的终端处理后重发这条消息')],
+      [notice(`Agent ${t.agentName} 正在等待确认，请到终端里打开它，处理后重发这条消息`)],
     );
     f.rt.on.prompt = () => {
       throw coded('runtime_refused', 'pty closed');
@@ -5701,9 +5700,9 @@ test('sync forwards replies only for ready topics of its machine, bridge-opened 
     f.close();
   }
 });
-const endedNotice = notice('该话题所在的 Agent 会话已退出，在话题里回复即可恢复会话'),
+const preUpgradeEndedNotice = notice('该话题所在的 Agent 会话已退出，请发起新话题'),
   adoptedGone = notice('被接管的 Agent 已退出、已被替换或所在的终端已关闭，话题已结束接管');
-test('a ready topic ends in sync with one notice once a fresh agent list confirms that its agent is gone or no longer claimed; a stale list ends nothing', async () => {
+test('a ready topic ends in sync silently when continuable (and with a notice when not routed) once a fresh agent list confirms that its agent is gone or no longer claimed; a stale list ends nothing', async () => {
   const f = await readyTopic();
   try {
     const t = f.t,
@@ -5718,21 +5717,32 @@ test('a ready topic ends in sync with one notice once a fresh agent list confirm
     ]);
     assert.equal(t.state, 'ready');
     assert.deepEqual(f.replies, []);
-    // The runtime drops the claim when the agent exits or another client takes it: a list without it ends the topic.
+    // The runtime drops the claim when the agent exits or another client takes it: a list without it ends the topic silently.
     f.rt.calls.length = 0;
     agent.claimed = false;
     await Promise.all([f.topics.sync(f.m, f.rt.agents), f.topics.sync(f.m, f.rt.agents)]);
     await f.topics.sync(f.m, f.rt.agents);
     assert.equal(t.state, 'closed');
     assert.equal(new Store(f.dir).data.topics[0].state, 'closed');
-    assert.deepEqual(
-      f.replies.map((r) => r.slice(2)),
-      [['om_1', endedNotice]],
-    );
+    assert.deepEqual(f.replies, []);
     assert.deepEqual(f.rt.calls, [['list', {}]]);
     assert.deepEqual(f.unreacted, [['a', 'om_1', 'r_om_1']]);
   } finally {
     f.close();
+  }
+  // A topic opened before routed topics existed cannot resume, so it still posts the ended notice.
+  const g = await readyTopic();
+  try {
+    delete g.t.routed;
+    g.rt.agents.length = 0;
+    await g.topics.sync(g.m, []);
+    assert.equal(g.t.state, 'closed');
+    assert.deepEqual(
+      g.replies.map((r) => r.slice(2)),
+      [['om_1', preUpgradeEndedNotice]],
+    );
+  } finally {
+    g.close();
   }
 });
 test('sync runs in the topic queue after a message being prompted', async () => {
@@ -5918,7 +5928,7 @@ test('a message that is not prompted loses its reaction: failed start, blocked a
       f.replies.map((r) => r[3]),
       [
         notice('启动失败，请在 Bridge 管理台查看原因'),
-        notice('Agent 正在等待确认，请到它所在的终端处理后重发这条消息'),
+        notice(`Agent ${f.store.data.topics[0].agentName} 正在等待确认，请到终端里打开它，处理后重发这条消息`),
       ],
     );
     assert.deepEqual(f.unreacted, [
@@ -5947,10 +5957,7 @@ test('a topic closed because its agent is gone loses every reaction', async () =
     f.rt.agents.length = 0;
     await f.topics.sync(f.m, []);
     assert.equal(f.t.state, 'closed');
-    assert.deepEqual(
-      f.replies.map((r) => r[3]),
-      [notice('该话题所在的 Agent 会话已退出，在话题里回复即可恢复会话')],
-    );
+    assert.deepEqual(f.replies, []);
     assert.deepEqual(f.unreacted.map((r) => r[1]).sort(), ['om_1', 'om_2', 'om_waiting']);
     assert.equal(f.unreacted.length, 3);
     assert.deepEqual(onDisk(f), []);
@@ -6608,7 +6615,7 @@ test('a click on a card without a record gets a toast that the request has ended
     f.close();
   }
 });
-const blockedNotice = notice('Agent 正在终端里等待操作，请到终端里处理');
+const blockedNotice = (name: string) => notice(`Agent ${name} 正在终端里等待操作，请到终端里打开它处理`);
 test('an agent blocked without requests in two lists in a row with the same stateSeq gets one notice for that blocked episode', async () => {
   const f = await requestTopic(bash);
   try {
@@ -6620,7 +6627,7 @@ test('an agent blocked without requests in two lists in a row with the same stat
     await f.topics.sync(f.m, agents('blocked', 4));
     assert.deepEqual(
       f.replies.map((r) => r.slice(1)),
-      [['oc_1', 'om_1', blockedNotice]],
+      [['oc_1', 'om_1', blockedNotice(f.t.agentName)]],
     );
     assert.equal(new Store(f.dir).data.topics[0].blockedSeq, 4);
     await f.topics.sync(f.m, agents('blocked', 4));
@@ -6658,7 +6665,7 @@ test('a prompt that meets a blocked agent posts its own notice for that episode,
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
     assert.deepEqual(
       f.replies.map((r) => r[3]),
-      [notice('Agent 正在等待确认，请到它所在的终端处理后重发这条消息')],
+      [notice(`Agent ${f.t.agentName} 正在等待确认，请到终端里打开它，处理后重发这条消息`)],
     );
     assert.deepEqual(
       f.rt.calls.map((c) => c[0]),
@@ -7009,10 +7016,7 @@ test('a topic that ends while its COT is open shows the COT failed and completes
     f.rt.agents.length = 0;
     await f.topics.sync(f.m, []);
     assert.equal(f.t.state, 'closed');
-    assert.deepEqual(
-      f.replies.map((r) => r[3]),
-      [endedNotice],
-    );
+    assert.deepEqual(f.replies, []);
     assert.deepEqual(cotLog(f), [
       ['update', 'c1', ['RUN_ERROR', { message: 'Agent 会话已退出' }]],
       ['complete', 'c1', 'error'],
@@ -9546,10 +9550,7 @@ test('a schedule in mode into whose topic has ended skips the time and pauses, w
     const paused = (s: { id: string }) =>
         notice(`定时任务 ${s.id.slice(0, 8)} 已暂停：该话题当前没有运行中的 Agent 会话`),
       thread = (root: string) => f.replies.filter((r) => r[2] === root).map((r) => r[3]);
-    assert.deepEqual(
-      [thread('om_1'), thread('om_2'), f.replies.length],
-      [[notice('该话题所在的 Agent 会话已退出，在话题里回复即可恢复会话'), paused(a)], [paused(b)], 3],
-    );
+    assert.deepEqual([thread('om_1'), thread('om_2'), f.replies.length], [[paused(a)], [paused(b)], 2]);
     assert.deepEqual([gone.state, closed.state], ['closed', 'closed']);
     assert.deepEqual(f.rt.calls, [['list', {}]]);
     assert.deepEqual(
@@ -11061,10 +11062,7 @@ test('an agent is known by the machine whose client passed its request on and by
     f.replies.length = 0;
     await assert.rejects(f.call('list'), notTopic);
     assert.equal(t!.state, 'closed');
-    assert.deepEqual(
-      f.replies.map((r) => r[3]),
-      [notice('该话题所在的 Agent 会话已退出，在话题里回复即可恢复会话')],
-    );
+    assert.deepEqual(f.replies, []);
     await assert.rejects(f.call('list'), notTopic);
   } finally {
     f.close();
