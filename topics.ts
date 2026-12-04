@@ -761,7 +761,7 @@ export class Topics {
     // Also for a topic that is routed: one that ended in a project deleted since must not start in the empty directory of a topic without one.
     if (t.projectId && !this.projectOf(t)) throw Error('项目不存在');
     if (t.routed || t.cwd) return;
-    const { project, branch } = await routeTask({
+    await routeTask({
       store: this.store,
       askModel: this.askModel,
       binding: b,
@@ -770,9 +770,11 @@ export class Topics {
       branch: t.branch,
       currentTopic: t,
       randomPrefix: 'topic',
+      onRouted: ({ project, branch }) => {
+        if (!branch) delete t.branch;
+        this.update(t, { routed: true, ...(project && { projectId: project.id }), ...(branch && { branch }) });
+      },
     });
-    if (!branch) delete t.branch;
-    this.update(t, { routed: true, ...(project && { projectId: project.id }), ...(branch && { branch }) });
   }
   // Takes the agent list of machine m after each refresh (see AgentState in runtime.ts). The linked agent of a ready topic reports replySeq,
   // the seq of its latest reply (none for a runtime that keeps no replies), stateSeq, which grows with every status change, requestIds, and

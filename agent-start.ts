@@ -32,6 +32,7 @@ export async function routeTask({
   branch,
   currentTopic = null,
   randomPrefix = 'topic',
+  onRouted,
 }: {
   store: Store;
   askModel: AskModel;
@@ -41,6 +42,7 @@ export async function routeTask({
   branch?: string;
   currentTopic?: Topic | null;
   randomPrefix?: string;
+  onRouted?: (routed: { project: Project | undefined; branch: string | undefined }) => void;
 }): Promise<{ project: Project | undefined; branch: string | undefined }> {
   const projects = store.data.projects;
   let project = projectId ? projects.find((p) => p.id === projectId) : undefined;
@@ -62,7 +64,10 @@ export async function routeTask({
       `${binding.name}：${direct && !project ? '没有选出项目' : '起名失败'}（${named.reason}），${chosenBranch && !named.branch ? '改用随机分支名' : '没有用上模型的结果'}`,
     );
   }
-  return { project, branch: chosenBranch };
+  const result = { project, branch: chosenBranch };
+  // Record synchronously in the same microtask as freeBranch so concurrent callers never pick the same branch.
+  onRouted?.(result);
+  return result;
 }
 
 export type StartDeps = Pick<Operations, 'prepareWorkspace' | 'prepareLaunch'> & {
