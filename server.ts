@@ -11,7 +11,6 @@ import { saveAgentConfig, removeAgentConfig } from './agent-configs.ts';
 import { ChatBindings } from './chat-bindings.ts';
 import { Registrations } from './registration.ts';
 import { migrateBindings, convertAdopted, migrateAgentReferences, migrateSchedules } from './migration.ts';
-import { parseCron, phrase, next as nextCron } from './cron.ts';
 import { Topics } from './topics.ts';
 import { Skills, requestLimit } from './skills.ts';
 import { Schedules } from './schedules.ts';
@@ -191,6 +190,7 @@ const platforms = new Platforms(store, {
 const schedules = new Schedules(store, {
   topics,
   runtime,
+  askModel,
   prepareWorkspace: ops.prepareWorkspace,
   removeWorkspace: ops.removeWorkspace,
   prepareLaunch: ops.prepareLaunch,
@@ -268,24 +268,7 @@ function state(): ConsoleState {
         ...t
       }: Topic & { sources?: unknown; drafts?: unknown }) => t,
     ),
-    schedules: store.data.schedules.map(({ active, sent, ...s }) => {
-      let cronPhrase = s.cron;
-      let nextRun: number | null = null;
-      try {
-        const parsed = parseCron(s.cron);
-        cronPhrase = phrase(parsed);
-        if (!s.paused) nextRun = nextCron(parsed, s.timeZone, Math.max(Date.now(), s.handledUntil));
-      } catch {}
-      return {
-        ...s,
-        phrase: cronPhrase,
-        next: nextRun,
-        active: Boolean(active),
-        ...(s.mode === 'into' && {
-          topicTitle: store.data.topics.find((t) => t.id === s.topicId)?.title ?? null,
-        }),
-      };
-    }),
+    schedules: schedules.consoleList(),
     logs: store.data.logs.slice(-60),
   };
 }

@@ -8863,6 +8863,7 @@ function scheduleFixture(options: TopicOptions = {}) {
   const schedules = new Schedules(f.store, {
     topics: f.topics,
     runtime: f.topics.runtime,
+    askModel: f.topics.askModel,
     prepareWorkspace: f.topics.prepareWorkspace,
     removeWorkspace: f.topics.removeWorkspace,
     prepareLaunch: f.topics.prepareLaunch,
@@ -9092,6 +9093,69 @@ test('at its time a schedule in mode run starts an agent without a topic or chat
     f.close();
   }
 });
+test("a schedule run in mode run routes its project and branch like a topic: a group's isolated project gets a branch named from the task and freeBranch reserves it against concurrent topics", async () => {
+  const f = scheduleFixture();
+  withProjects(f, webapp);
+  f.b.defaultProjectId = 'g';
+  try {
+    f.at('2026-11-06T08:58:00+08:00');
+    const s = f.schedules.add(daily);
+    f.at('2026-11-06T09:00:05+08:00');
+    await f.schedules.tick();
+    assert.deepEqual(
+      f.naming.map((n) => n.prompt),
+      [namingPrompt('总结昨天的提交')],
+    );
+    assert.deepEqual(
+      f.prepared.map((p) => p[1]),
+      [
+        {
+          project: { id: 'g', repos: webapp.repos, workMode: 'isolated' },
+          topicId: `schedule-${s.id}-1`,
+          branch: 'feat/add-login',
+        },
+      ],
+    );
+    assert.equal(f.store.data.schedules[0].active?.branch, 'feat/add-login');
+    // A topic started while the run is active gets a deduplicated branch name (-2)
+    await f.send({ messageId: 'om_concurrent', content: '同时开的话题' });
+    assert.equal(f.store.data.topics[0].branch, 'feat/add-login-2');
+  } finally {
+    f.close();
+  }
+});
+test('a schedule run in mode run of a direct chat has the model pick the project from the task text, or an empty directory when it picks none', async () => {
+  const f = scheduleFixture({ binding: direct });
+  withProjects(f, webapp, portal);
+  f.fake.model = (prompt) =>
+    prompt.includes('Requirement:\n总结昨天的提交')
+      ? 'PROJECT=portal\nBRANCH=docs/daily-report\n'
+      : 'PROJECT=NONE\nBRANCH=chore/x\n';
+  try {
+    f.at('2026-11-06T08:58:00+08:00');
+    const s = f.schedules.add(daily);
+    f.at('2026-11-06T09:00:05+08:00');
+    await f.schedules.tick();
+    assert.match(f.naming[0].prompt, /- portal: 门户后台/);
+    assert.deepEqual(
+      [f.store.data.schedules[0].active?.projectId, f.store.data.schedules[0].active?.branch],
+      ['pr', 'docs/daily-report'],
+    );
+    // Finish run 1 so run 2 can start
+    f.rt.agents[0].status = 'done';
+    f.rt.agents[0].stateSeq += 1;
+    await f.schedules.sync(f.m, f.rt.agents);
+    f.schedules.update(s.id, { task: '随便聊聊' });
+    f.at('2026-11-07T09:00:01+08:00');
+    await f.schedules.tick();
+    assert.deepEqual(
+      [f.store.data.schedules[0].active?.projectId, f.store.data.schedules[0].active?.cwd],
+      [undefined, `/ws/none/schedule-${s.id}-2`],
+    );
+  } finally {
+    f.close();
+  }
+});
 test('a schedule in mode run skips a time while its previous run is still active, and runs again after the previous run finishes', async () => {
   const f = scheduleFixture();
   try {
@@ -9265,6 +9329,39 @@ test('timeout, blocked agent (permission or terminal prompt) and startup failure
     assert.deepEqual(f.posted, []);
     assert.equal(f.schedules.runs(s.id).at(-1)!.outcome, 'failed');
     assert.match(f.schedules.runs(s.id).at(-1)!.reason!, /Agent 启动失败/);
+    // Error log explicitly states why the owner could not be notified (no direct chat)
+    const noDmLog = scheduleLogs(f).find((l) => l[0] === 'error' && l[1].includes('没有启用的所有者单聊'));
+    assert.ok(noDmLog);
+    // 4) With two enabled p2p bindings, also logs at error level and posts nothing
+    f.store.data.bindings.push({ ...dm, id: 'dm1', chatId: 'oc_dm1' }, { ...dm, id: 'dm2', chatId: 'oc_dm2' });
+    f.rt.on.start = () => {
+      throw coded('runtime_refused', 'no live terminal');
+    };
+    f.at('2026-11-06T09:45:00+08:00');
+    await f.schedules.tick();
+    assert.deepEqual(f.posted, []);
+    const multiDmLog = scheduleLogs(f).find((l) => l[0] === 'error' && l[1].includes('2 个启用的所有者单聊'));
+    assert.ok(multiDmLog);
+  } finally {
+    f.close();
+  }
+});
+test('Schedules.consoleList maps schedules for the console and yields next null when a stored schedule has an invalid time zone', () => {
+  const f = scheduleFixture();
+  try {
+    f.at('2026-11-06T08:00:00+08:00');
+    const good = f.schedules.add(daily);
+    const broken = f.schedules.add(daily);
+    f.store.data.schedules.find((x) => x.id === broken.id)!.timeZone = 'Mars/Base';
+    const items = f.schedules.consoleList();
+    assert.equal(items.length, 2);
+    assert.equal(items[0].id, good.id);
+    assert.equal(items[0].phrase, '每天 09:00');
+    assert.equal(items[0].next, at('2026-11-06T09:00:00+08:00'));
+    assert.equal(items[0].active, false);
+    assert.equal(items[1].id, broken.id);
+    assert.equal(items[1].phrase, broken.cron);
+    assert.equal(items[1].next, null);
   } finally {
     f.close();
   }

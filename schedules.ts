@@ -1,18 +1,19 @@
 import { uuid, enqueue, publicText } from './core.ts';
-import { parseCron, zone, next, previous, when } from './cron.ts';
+import { parseCron, zone, next, previous, when, phrase } from './cron.ts';
 import { notice, replyCards } from './message-cards.ts';
 import { clip } from './request-cards.ts';
 import { promptLimit } from './platform.ts';
-import { permissionMode } from './agent-configs.ts';
 import { mentionMembers, membersOrNone, defaultMemberWaitMs } from './mentions.ts';
-import { workspaceOf, hasBranch, freeBranch } from './workspaces.ts';
-import { randomBranch } from './worktree-branch.mjs';
+import { workspaceOf } from './workspaces.ts';
+import { routeTask, startAgentSession, workspaceTimeoutMs } from './agent-start.ts';
 import type { Store, Operations } from './core.ts';
-import type { ActiveRun, App, Binding, Kind, Machine, Mode, Run, Schedule, Topic } from './state.ts';
+import type { ActiveRun, App, Binding, Kind, Machine, Mode, Project, Run, Schedule, Topic } from './state.ts';
+import type { ConsoleSchedule } from './console-state.ts';
 import type { Topics } from './topics.ts';
 import type { Platforms } from './platform.ts';
 import type { MachineRuntime } from './machine-runtime.ts';
 import type { AgentState } from './runtime.ts';
+import type { AskModel } from './model.ts';
 
 // Schedules: besides a person's message, the other way that work reaches the agents of a binding. At each time of its cron expression in
 // its time zone (see cron.ts) a schedule either runs a fresh agent without a Feishu topic (mode run: Bridge follows the agent to the end
@@ -26,8 +27,6 @@ export const isMode = (v: unknown): v is Mode => typeof v === 'string' && Object
 // The latest time due runs only when it is at most this late; earlier times left while Bridge was down are recorded as missed.
 const graceMs = 2 * 3600000;
 const defaultRunTimeoutMs = 30 * 60000;
-const workspaceTimeoutMs = 600000;
-const launchTimeoutMs = 60000;
 const historyLimit = 20;
 const sentHistoryLimit = 50;
 const conclusionLimit = 2000;
@@ -87,6 +86,7 @@ type Asked = {
 type Deps = {
   topics: Pick<Topics, 'queue' | 'alive' | 'prompt' | 'notify' | 'topicOfAgent'>;
   runtime?: MachineRuntime;
+  askModel?: AskModel;
   prepareWorkspace?: Operations['prepareWorkspace'];
   removeWorkspace?: Operations['removeWorkspace'];
   prepareLaunch?: Operations['prepareLaunch'];
@@ -106,6 +106,7 @@ export class Schedules {
   declare store: Store;
   declare topics: Deps['topics'];
   declare runtime: MachineRuntime | undefined;
+  declare askModel: AskModel | undefined;
   declare prepareWorkspace: Operations['prepareWorkspace'] | undefined;
   declare removeWorkspace: Operations['removeWorkspace'] | undefined;
   declare prepareLaunch: Operations['prepareLaunch'] | undefined;
@@ -128,6 +129,7 @@ export class Schedules {
     {
       topics,
       runtime,
+      askModel,
       prepareWorkspace,
       removeWorkspace,
       prepareLaunch,
@@ -146,6 +148,7 @@ export class Schedules {
     this.store = store;
     this.topics = topics;
     this.runtime = runtime;
+    this.askModel = askModel;
     this.prepareWorkspace = prepareWorkspace;
     this.removeWorkspace = removeWorkspace;
     this.prepareLaunch = prepareLaunch;
@@ -264,14 +267,47 @@ export class Schedules {
     this.log(s, `定时任务 ${short(s)} 已删除`);
   }
 
+  // Computes the human-readable cron phrase and next run timestamp for schedule s.
+  // When a stored schedule's cron or time zone can no longer be parsed (e.g. removed IANA zone), returns nextRun: null explicitly.
+  describeSchedule(s: Schedule, now: number): { cronPhrase: string; nextRun: number | null } {
+    try {
+      const parsed = parseCron(s.cron);
+      const nextRun = s.paused ? null : next(parsed, s.timeZone, Math.max(now, s.handledUntil));
+      return { cronPhrase: phrase(parsed), nextRun };
+    } catch {
+      return { cronPhrase: s.cron, nextRun: null };
+    }
+  }
+
   list(bindingId?: string): Listed[] {
     const now = this.now();
     return this.store.data.schedules
       .filter((s) => !bindingId || s.bindingId === bindingId)
-      .map(({ runs, active, sent, ...s }) => ({
-        ...structuredClone(s),
-        next: s.paused ? null : next(parseCron(s.cron), s.timeZone, Math.max(now, s.handledUntil)),
-      }));
+      .map((s) => {
+        const { runs, active, sent, ...rest } = s;
+        return {
+          ...structuredClone(rest),
+          next: this.describeSchedule(s, now).nextRun,
+        };
+      });
+  }
+
+  // Schedules shaped for the console (/api/state): includes runs, phrase, next run, active flag and topic title, without sent message bodies.
+  consoleList(): ConsoleSchedule[] {
+    const now = this.now();
+    return this.store.data.schedules.map((s) => {
+      const { active, sent, ...rest } = s;
+      const { cronPhrase, nextRun } = this.describeSchedule(s, now);
+      return {
+        ...structuredClone(rest),
+        phrase: cronPhrase,
+        next: nextRun,
+        active: Boolean(active),
+        ...(s.mode === 'into' && {
+          topicTitle: this.store.data.topics.find((t) => t.id === s.topicId)?.title ?? null,
+        }),
+      };
+    });
   }
 
   runs(id: string) {
@@ -474,20 +510,7 @@ export class Schedules {
     const n = s.count + 1;
     const config = this.store.data.agentConfigs.find((c) => c.id === b.defaultAgentConfigId);
     if (!config) {
-      const reason = 'Agent 启动失败：Agent 配置不存在';
-      s.count = n;
-      this.record(s, { due, at, outcome: 'failed', n, reason, endedAt: this.now() });
-      this.log(s, `定时任务 ${short(s)} 第 ${n} 次运行失败，${reason}`, 'error');
-      await this.notifyFailure(s, b, n, due, reason);
-      return;
-    }
-    const project = b.defaultProjectId ? this.store.data.projects.find((p) => p.id === b.defaultProjectId) : undefined;
-    if (b.defaultProjectId && !project) {
-      const reason = 'Agent 启动失败：项目不存在';
-      s.count = n;
-      this.record(s, { due, at, outcome: 'failed', n, reason, endedAt: this.now() });
-      this.log(s, `定时任务 ${short(s)} 第 ${n} 次运行失败，${reason}`, 'error');
-      await this.notifyFailure(s, b, n, due, reason);
+      await this.recordStartFailure(s, b, n, due, at, 'Agent 启动失败：Agent 配置不存在');
       return;
     }
 
@@ -496,17 +519,30 @@ export class Schedules {
       m = this.machine!(config.machineId);
       if (!m.enabled) throw Error(`Bridge 已断开机器 ${m.name} 的桥接`);
     } catch (e) {
-      const reason = `Agent 启动失败：${brief(e)}`;
-      s.count = n;
-      this.record(s, { due, at, outcome: 'failed', n, reason, endedAt: this.now() });
-      this.log(s, `定时任务 ${short(s)} 第 ${n} 次运行失败，${reason}`, 'error');
-      await this.notifyFailure(s, b, n, due, reason);
+      await this.recordStartFailure(s, b, n, due, at, `Agent 启动失败：${brief(e)}`);
+      return;
+    }
+
+    let project: Project | undefined;
+    let branch: string | undefined;
+    try {
+      const routed = await routeTask({
+        store: this.store,
+        askModel: this.askModel ?? (async () => ({ reason: '未配置模型服务' })),
+        binding: b,
+        task: s.task,
+        projectId: b.defaultProjectId,
+        randomPrefix: 'schedule',
+      });
+      project = routed.project;
+      branch = routed.branch;
+    } catch (e) {
+      await this.recordStartFailure(s, b, n, due, at, `Agent 启动失败：${brief(e)}`);
       return;
     }
 
     const agentName = `schedule-${short(s)}-${n}`;
     const workspaceId = `schedule-${s.id}-${n}`;
-    const branch = hasBranch(project) ? freeBranch(randomBranch('schedule'), null, this.store.data.topics) : undefined;
 
     s.count = n;
     const run = this.record(s, { due, at, outcome: 'running', n });
@@ -526,51 +562,34 @@ export class Schedules {
     s.active = active;
     this.store.save();
 
-    let dir: string;
     try {
-      const ws = await this.prepareWorkspace!(
-        m,
-        { project: workspaceOf(project, m.id), topicId: workspaceId, ...(branch && { branch }) },
-        { timeoutMs: workspaceTimeoutMs },
-      );
-      dir = ws.dir;
-      active.cwd = dir;
-      this.store.save();
-
-      if (this.placeSkills) {
-        try {
-          for (const p of await this.placeSkills(m, dir, config.kind, project?.skills ?? [])) {
-            this.store.log('skill', `${b.name}：${p} 已存在同名 skill，不是 Bridge 写入的，未改动`);
-          }
-        } catch (e) {
-          this.store.log('skill', `${b.name}：未能在 ${dir} 放置 skill，${brief(e)}`, 'error');
-        }
-      }
-
-      const { args } = await this.prepareLaunch!(
-        m,
+      await startAgentSession(
+        this.store,
         {
-          kind: config.kind,
-          ...(config.model && { model: config.model }),
-          ...(config.kind === 'claude' && { permissionMode: permissionMode(config) }),
-          ...(config.allowedCommands && { allowedCommands: config.allowedCommands }),
-          dir,
+          runtime: this.runtime!,
+          prepareWorkspace: this.prepareWorkspace!,
+          prepareLaunch: this.prepareLaunch!,
+          placeSkills: this.placeSkills,
         },
-        { timeoutMs: launchTimeoutMs },
+        {
+          machine: m,
+          binding: b,
+          config,
+          project,
+          workspaceId,
+          branch,
+          agentName,
+          title: `定时任务 ${short(s)} · 第 ${n} 次`,
+          onWorkspace: (dir) => {
+            active.cwd = dir;
+            this.store.save();
+          },
+          onAgent: (agentRef) => {
+            active.agent = agentRef;
+            this.store.save();
+          },
+        },
       );
-
-      const agentRef = await this.runtime!.start(m, {
-        kind: config.kind,
-        name: agentName,
-        cwd: dir,
-        group: '飞书 · ' + b.name,
-        title: `定时任务 ${short(s)} · 第 ${n} 次`,
-        command: args,
-      });
-      active.agent = agentRef;
-      this.store.save();
-
-      await this.runtime!.claim(m, agentRef);
     } catch (e) {
       const reason = e.code === 'client_offline' ? brief(e) : `Agent 启动失败：${brief(e)}`;
       if (active.agent) await this.closeAgentQuietly(s, m, active.agent);
@@ -754,11 +773,30 @@ export class Schedules {
     }
   }
 
+  async recordStartFailure(s: Schedule, b: Binding, n: number, due: number, at: number, reason: string) {
+    s.count = n;
+    this.record(s, { due, at, outcome: 'failed', n, reason, endedAt: this.now() });
+    this.log(s, `定时任务 ${short(s)} 第 ${n} 次运行失败，${reason}`, 'error');
+    await this.notifyFailure(s, b, n, due, reason);
+  }
+
   // Notifies the owner of a failed run in the app's single enabled direct chat (p2p). Never posts to group chats.
+  // Logs an error when the app has no enabled direct chat or multiple direct chats so the console shows why notification was skipped.
   async notifyFailure(s: Schedule, b: Binding | undefined, n: number | undefined, due: number, reason: string) {
     if (!b) return;
     const direct = this.store.data.bindings.filter((x) => x.appId === b.appId && x.chatType === 'p2p' && x.enabled);
-    if (direct.length !== 1) return;
+    if (direct.length === 0) {
+      this.log(s, `定时任务 ${short(s)} 运行失败，但应用没有启用的所有者单聊，未能通知所有者：${reason}`, 'error');
+      return;
+    }
+    if (direct.length > 1) {
+      this.log(
+        s,
+        `定时任务 ${short(s)} 运行失败，但应用有 ${direct.length} 个启用的所有者单聊，无法确定通知哪一个：${reason}`,
+        'error',
+      );
+      return;
+    }
     const runPart = n != null ? ` · 第 ${n} 次` : '';
     const text = `定时任务 ${short(s)} 运行失败（${b.name}${runPart} · ${when(due, s.timeZone)}）：${reason}`;
     try {
