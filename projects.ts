@@ -6,7 +6,7 @@ import type { Machine, Project, State, WorkMode } from './state.ts';
 // the agent that runs it.
 const workModes: WorkMode[] = ['isolated', 'shared'];
 const descriptionLimit = 500;
-const promptLimit = 4000;
+const projectPromptLimit = 4000;
 const repoLimit = 20;
 // What the model's sentence may take of that: it is asked for 50 characters.
 const generatedLimit = 200;
@@ -41,7 +41,7 @@ function description(v: unknown) {
 }
 function prompt(v: unknown) {
   if (v == null) return '';
-  if (typeof v !== 'string' || v.trim().length > promptLimit) throw Error('给 Agent 的说明过长');
+  if (typeof v !== 'string' || v.trim().length > projectPromptLimit) throw Error('给 Agent 的说明过长');
   return v.trim();
 }
 function repoList(v: unknown) {
