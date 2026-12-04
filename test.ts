@@ -81,6 +81,7 @@ import { Clients } from './clients.ts';
 import { configText, serve, consoleUrl, readConfig } from './client.ts';
 import { herdrSocket } from './runtimes/herdr/relay.ts';
 import { fakeHerdrApi } from './runtimes/herdr/fake-herdr-api.ts';
+import { fakeHerdrProgram } from './runtimes/herdr/fake-herdr-program.ts';
 import type { App, Binding, Machine, Topic, Kind, State, Schedule, Skill, Log, AgentConfig, Project } from './state.ts';
 import type { ConsoleMachine, ConsoleTopic } from './console-state.ts';
 import type { ClientStatus } from './clients.ts';
@@ -13495,7 +13496,7 @@ test('the server migrates the bindings of an older state file at start, and once
     assert.equal('cwd' in disk.bindings[0], false);
     const { config } = (await api('machines/token', { id: 'm' })).body;
     client = bridgeClient(
-      configFile(dir, 'client.json', JSON.stringify({ ...JSON.parse(config), herdr: fakeHerdrBinary(dir) })),
+      configFile(dir, 'client.json', JSON.stringify({ ...JSON.parse(config), herdr: scriptedHerdr(dir).bin })),
       { HOME: home, BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock') },
     );
     s = await until(async () => {
@@ -13644,7 +13645,7 @@ test('the server creates, changes and removes projects and agent configurations,
     );
     const { config: text } = (await api('machines/token', { id: 'm' })).body;
     client = bridgeClient(
-      configFile(dir, 'client.json', JSON.stringify({ ...JSON.parse(text), herdr: fakeHerdrBinary(dir) })),
+      configFile(dir, 'client.json', JSON.stringify({ ...JSON.parse(text), herdr: scriptedHerdr(dir).bin })),
       { HOME: home, BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock') },
     );
     await until(async () => (await shown()).machines[0].client.state === 'online', 'the client is online');
@@ -15518,34 +15519,26 @@ async function machineFixture({ herdr, env = {} }: { herdr?: string; env?: Recor
     },
   };
 }
-// A fake Herdr in dir whose third argument, the first after --session <name>, says what it does; hang records its pid and that of a child it
-// waits for in dir/pid and dir/child.
-function fakeHerdrBinary(dir: string) {
-  const bin = path.join(dir, 'herdr');
-  fs.writeFileSync(
-    bin,
-    [
-      '#!/bin/sh',
-      'case "$3" in',
-      ` blocked) echo 'warning: noise' >&2; echo '{"id":"cli:agent:prompt","error":{"code":"agent_blocked","message":"agent w1:p1 is blocked"}}' >&2; exit 1;;`,
-      ` usage) echo 'agent prompt requires text' >&2; exit 2;;`,
-      ` slow) sleep 0.3; echo '{"id":"x","result":{"type":"ok"}}';;`,
-      ` cwd) printf '{"result":{"cwd":"%s","text":"%s"}}' "$5" "$6";;`,
-      ` text) echo 'not json';;`,
-      ` hang) sleep 30 & echo $! > ${quoted(path.join(dir, 'child'))}; echo $$ > ${quoted(path.join(dir, 'pid'))}; wait;;`,
-      ` *) echo '{"id":"cli:agent:list","result":{"type":"agent_list","agents":[]}}';;`,
-      'esac',
-      '',
-    ].join('\n'),
-    { mode: 0o700 },
-  );
-  return bin;
+// A fake Herdr in dir (see fake-herdr-program.ts) whose first argument after --session <name> says what it does: blocked fails with
+// Herdr's error line after a line of noise, usage fails without one, slow answers after 0.3 s, text prints what is not JSON, hang waits
+// for a child (its pid and the child's go to dir/pid and dir/child), and anything else answers an empty agent list.
+function scriptedHerdr(dir: string) {
+  const program = fakeHerdrProgram(dir);
+  const blocked = { id: 'cli:agent:prompt', error: { code: 'agent_blocked', message: 'agent w1:p1 is blocked' } };
+  program.answer(['blocked'], { stderr: 'warning: noise\n' + JSON.stringify(blocked) + '\n', exit: 1 });
+  program.answer(['usage'], { stderr: 'agent prompt requires text\n', exit: 2 });
+  program.answer(['slow'], { result: { type: 'ok' } }, { sleepMs: 300 });
+  program.answer(['text'], { stdout: 'not json\n' });
+  program.answer(['hang'], { hang: true });
+  program.answer([], { result: { type: 'agent_list', agents: [] } });
+  return program;
 }
 test('Herdr commands run through the client of the machine with the Herdr of its config in the session of the machine, keep Herdr error codes, honor per-call timeouts and expand ~/ only in path arguments', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-herdr-')),
     home = path.join(dir, 'home');
   fs.mkdirSync(home);
-  const f = await machineFixture({ herdr: fakeHerdrBinary(dir), env: { HOME: home } }),
+  const program = scriptedHerdr(dir),
+    f = await machineFixture({ herdr: program.bin, env: { HOME: home } }),
     { herdr } = f.ops,
     m = f.m;
   try {
@@ -15560,10 +15553,8 @@ test('Herdr commands run through the client of the machine with the Herdr of its
       (e: Thrown) => e.timedOut === true && e.message === 'herdr 在 0.1 秒内没有结束，已终止',
     );
     assert.deepEqual(await herdr(m, ['slow'], { timeoutMs: 5000 }), { type: 'ok' });
-    assert.deepEqual(await herdr(m, ['cwd', '--cwd', { path: '~/work' }, '~/work']), {
-      cwd: home + '/work',
-      text: '~/work',
-    });
+    await herdr(m, ['cwd', '--cwd', { path: '~/work' }, '~/work']);
+    assert.deepEqual(program.calls().at(-1)!.args, ['--session', 'default', 'cwd', '--cwd', home + '/work', '~/work']);
     await assert.rejects(herdr(m, ['text']), /^Error: 远程服务未返回有效 JSON$/);
   } finally {
     await f.close();
@@ -15571,32 +15562,20 @@ test('Herdr commands run through the client of the machine with the Herdr of its
   }
 });
 test('a client that a test starts without a HOME runs in a temporary home of its own, removed once it exits, and without the CLAUDE_CONFIG_DIR and CODEX_HOME of the test: the control plane writes and prunes under ~/ of a client, and the home of the developer holds the skill store of the client of this machine, which the agents here link to', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-home-')),
-    herdr = path.join(dir, 'herdr');
-  // A Herdr that prints the path argument as the client expanded it and the variables it runs with.
-  fs.writeFileSync(
-    herdr,
-    [
-      '#!/bin/sh',
-      'printf \'{"result":{"work":"%s","home":"%s","claude":"%s","codex":"%s"}}\' "$3" "$HOME" "$CLAUDE_CONFIG_DIR" "$CODEX_HOME"',
-      '',
-    ].join('\n'),
-    { mode: 0o700 },
-  );
-  const f = await machineFixture({ herdr });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-home-'));
+  // A Herdr that records the path argument as the client expanded it and the variables it runs with.
+  const program = fakeHerdrProgram(dir);
+  program.answer([], { result: { type: 'ok' } });
+  const f = await machineFixture({ herdr: program.bin });
   let home = '';
   try {
-    const seen = (await f.ops.herdr(f.m, [{ path: '~/work' }])) as {
-      work: string;
-      home: string;
-      claude: string;
-      codex: string;
-    };
-    home = path.dirname(seen.work);
+    await f.ops.herdr(f.m, [{ path: '~/work' }]);
+    const seen = program.calls().at(-1)!;
+    home = path.dirname(seen.args[2]);
     assert.notEqual(home, os.homedir());
-    assert.equal(seen.home, home);
+    assert.equal(seen.env.HOME, home);
     assert.ok(fs.statSync(home).isDirectory());
-    assert.deepEqual([seen.claude, seen.codex], ['', '']);
+    assert.deepEqual([seen.env.CLAUDE_CONFIG_DIR, seen.env.CODEX_HOME], [undefined, undefined]);
   } finally {
     await f.close();
     fs.rmSync(dir, { recursive: true });
@@ -15605,7 +15584,7 @@ test('a client that a test starts without a HOME runs in a temporary home of its
 });
 test('a command that runs past the timeout the control plane gave it is killed by the client with the processes it started, and the request fails as timed out; the control plane waits for an answer a little longer than that timeout', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-timeout-')),
-    f = await machineFixture({ herdr: fakeHerdrBinary(dir) });
+    f = await machineFixture({ herdr: scriptedHerdr(dir).bin });
   try {
     const started = Date.now();
     await assert.rejects(
@@ -15660,7 +15639,7 @@ test('a request for a machine whose client is not in fails at once and says that
     f.close();
   }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-drop-')),
-    g = await machineFixture({ herdr: fakeHerdrBinary(dir) });
+    g = await machineFixture({ herdr: scriptedHerdr(dir).bin });
   try {
     const pending = g.ops.herdr(g.m, ['hang'], { timeoutMs: 1500 });
     await until(() => fs.existsSync(path.join(dir, 'pid')), 'the command runs');
