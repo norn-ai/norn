@@ -4,7 +4,7 @@ import { notice } from './message-cards.ts';
 import { clip } from './request-cards.ts';
 import { titleOf } from './attachments.ts';
 import type { Store } from './core.ts';
-import type { App, Binding, Topic } from './state.ts';
+import type { App, Binding, Person, Topic } from './state.ts';
 import type { Topics } from './topics.ts';
 import type { Platforms } from './platform.ts';
 // Topics that a trusted caller opens in a chat through POST /api/topics/open, such as an assistant starting the work of a group that the
@@ -67,18 +67,19 @@ export async function postRoot(store: Store, send: Platforms['send'], a: App, ch
 // Begins the topic of binding b of app a under root, the root message that the bot posted, with prompt as its first message, as one that a
 // person's message opens does (see Topics.begin): the project, branch and agent come from the binding and Bridge's routing. The one way into
 // a topic that a caller of the API (see ApiTopics) and an agent (see AgentTasks) share, after each has posted the root with postRoot. key,
-// when given, is kept on the topic as openKey.
+// when given, is kept on the topic as openKey. opener, when given, is kept on the topic as its opener: it goes in the fields and not in
+// the message, so that the prompt is not signed with it (see Topics.signed), as it is the prompt of an agent and not of that person.
 export function beginPrompted(
   topics: Pick<Topics, 'begin'>,
   a: App,
   b: Binding,
   root: string,
-  { title, prompt, key }: { title: string; prompt: string; key?: string },
+  { title, prompt, key, opener }: { title: string; prompt: string; key?: string; opener?: Person },
 ) {
   return topics.begin(a, b, root, {
     title,
     msg: { messageId: root, content: prompt },
-    fields: { ...(key != null && { openKey: key }) },
+    fields: { ...(key != null && { openKey: key }), ...(opener && { opener }) },
   }).topic;
 }
 type Deps = { topics: Pick<Topics, 'begin'>; send: Platforms['send']; chatName: Platforms['chatName'] };

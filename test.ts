@@ -8445,6 +8445,40 @@ test("bridge-task open in a group posts the root as 'Agent：<title>' and begins
     f.close();
   }
 });
+test('bridge-task open gives the new topic the opener of the topic that the calling agent works in, so a topic of a member has only member-opened offspring, and the prompt is not signed', async () => {
+  const f = await selfBindFixture();
+  try {
+    const caller = f.store.data.topics[0];
+    caller.state = 'ready';
+    caller.agent = 'w1:p1';
+    f.rt.calls.length = 0;
+    // A caller in a topic that a member opened.
+    caller.opener = { id: 'ou_member', name: '赵六', owner: false };
+    await f.open({ agent: 'w1:p1', prompt: '把登录页的报错修掉' });
+    const byMember = f.store.data.topics.at(-1)!;
+    assert.deepEqual(byMember.opener, { id: 'ou_member', name: '赵六', owner: false });
+    assert.equal(f.topics.openedByOwner(byMember), false);
+    assert.equal(byMember.task?.content, '把登录页的报错修掉');
+    await f.topics.queue(byMember, async () => {});
+    assert.deepEqual(prompts(f), ['把登录页的报错修掉']);
+    // A caller in a topic that the owner opened.
+    caller.opener = { id: 'ou_user', owner: true };
+    await f.open({ agent: 'w1:p1' });
+    const byOwner = f.store.data.topics.at(-1)!;
+    assert.deepEqual(byOwner.opener, { id: 'ou_user', owner: true });
+    assert.equal(f.topics.openedByOwner(byOwner), true);
+    // A caller whose topic has no opener, and one that has no topic.
+    delete caller.opener;
+    await f.open({ agent: 'w1:p1' });
+    await f.open({ agent: 'w2:p1' });
+    for (const t of f.store.data.topics.slice(-2)) {
+      assert.equal(t.opener, undefined);
+      assert.equal(f.topics.openedByOwner(t), true);
+    }
+  } finally {
+    f.close();
+  }
+});
 test("bridge-task open without a chat opens in the owner's direct chat, and says so when there is not exactly one enabled direct chat; a title is cut to 60 characters", async () => {
   const f = await selfBindFixture();
   try {

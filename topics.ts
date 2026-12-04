@@ -312,7 +312,7 @@ export class Topics {
       msg,
       reaction,
       fields,
-    }: { title: string; msg: Message; reaction?: string; fields?: Pick<Topic, 'scheduled' | 'openKey'> },
+    }: { title: string; msg: Message; reaction?: string; fields?: Pick<Topic, 'scheduled' | 'openKey' | 'opener'> },
   ) {
     const id = uuid(),
       config = this.store.data.agentConfigs.find((c) => c.id === b.defaultAgentConfigId);
@@ -374,11 +374,15 @@ export class Topics {
     if (!m.enabled) throw Error(`Bridge 已断开机器 ${m.name} 的桥接`);
     return agent;
   }
+  // The ready topic that the agent with reference agent, on machine m, works in, or nothing when it has none. Whether its agent is still
+  // alive is not looked at (see caller).
+  topicOfAgent(m: Machine, agent: string) {
+    return this.store.data.topics.find((x) => x.machineId === m.id && x.agent === agent && x.state === 'ready');
+  }
   // The ready topic of the agent that a request names (see callerAgent), whose agent is still linked: read in the topic's queue,
   // where a topic whose agent is gone ends (see alive). Rejects with what to tell the agent, naming command.
   async caller(m: Machine, request: { agent?: unknown }, command: string) {
-    const agent = this.callerAgent(m, request, command);
-    const t = this.store.data.topics.find((x) => x.machineId === m.id && x.agent === agent && x.state === 'ready');
+    const t = this.topicOfAgent(m, this.callerAgent(m, request, command));
     if (!t || !(await this.queue(t, () => this.alive(this.app(t.appId), t))))
       throw Error(`这个 Agent 不属于任何进行中的飞书话题：${command} 只能由飞书话题里的 Agent 运行`);
     return t;

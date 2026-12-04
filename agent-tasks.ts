@@ -48,7 +48,10 @@ export type TaskOps = {
 // The longest title of a topic that an agent binds; a longer one is cut.
 const titleLimit = 60;
 type Deps = {
-  topics: Pick<Topics, 'queue' | 'alive' | 'caller' | 'callerAgent' | 'bind' | 'begin' | 'task' | 'update'>;
+  topics: Pick<
+    Topics,
+    'queue' | 'alive' | 'caller' | 'callerAgent' | 'topicOfAgent' | 'bind' | 'begin' | 'task' | 'update'
+  >;
   tasks: Pick<Tasks, 'get'>;
   app: (id: string) => App;
   send: Platforms['send'];
@@ -125,10 +128,13 @@ export class AgentTasks {
   }
   // open: opens a topic with a new agent for the work that request.prompt describes, in the chat of the binding that request.chat names
   // exactly or else the owner's direct chat, as if the owner had written the prompt there as a new message (see beginPrompted). The calling
-  // agent is only identified: it need not be without a topic, and it is not linked to the new one. Nothing is left behind when a check fails
-  // or the bot cannot post.
+  // agent is only identified: it need not be without a topic, and it is not linked to the new one. The new topic has the opener of the topic
+  // that the agent works in, when it works in one that has an opener, so that what a member's agent opens stays a member's (see
+  // Topics.openedByOwner); otherwise it has none and counts as opened by the owner. Nothing is left behind when a check fails or the bot
+  // cannot post.
   async open(m: Machine, request: Record<string, unknown>): Promise<OpenAnswer> {
-    this.deps.topics.callerAgent(m, request, 'bridge-task');
+    const agent = this.deps.topics.callerAgent(m, request, 'bridge-task');
+    const opener = this.deps.topics.topicOfAgent(m, agent)?.opener;
     const title = clip(text(request.title, 'title（话题的标题）'), titleLimit),
       prompt = promptOf(request.prompt);
     const b =
@@ -137,7 +143,7 @@ export class AgentTasks {
         : this.binding(text(request.chat, 'chat（聊天的名称，bridge-task chats 里列出的）'), '开话题');
     const a = this.deps.app(b.appId);
     const root = await postRoot(this.store, this.deps.send, a, b.chatId, rootText(title));
-    const topic = beginPrompted(this.deps.topics, a, b, root, { title, prompt });
+    const topic = beginPrompted(this.deps.topics, a, b, root, { title, prompt, opener });
     this.store.log('开话题', `${b.name}：Agent 开了话题「${title}」`);
     return { topicId: topic.id, chat: b.name, title, rootMessageId: root };
   }
