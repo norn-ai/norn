@@ -23,7 +23,7 @@ export const fits = (card: object) => size(card) <= maxBytes;
 // so the costs of pieces that split no pair add up to the cost of the whole.
 const cost = (s: string) => size(s) - 6;
 // The runtime may cut long replies. The note says so after the markdown of the last card, outside any code block that the cut left open.
-const truncated = '（回复过长，已截断，完整内容请在 Herdr 中查看）';
+const truncated = '（回复过长，已截断，完整内容请到 Agent 所在的终端查看）';
 // Replies often hold code and tables: their cards take the full width.
 // A mention in the markdown is not shown in the summary as its tag: it reads as a bare @.
 const replyCard = (markdown: string, note: string) =>

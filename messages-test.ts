@@ -282,7 +282,7 @@ test('call rejects an unknown operation and a non-object request before looking 
   await assert.rejects(invoke(f, 'send', null), /请求内容无效/);
 });
 test('an agent outside a live topic is refused with the caller error unchanged', async (t) => {
-  const reason = '这个 pane 里的 Agent 不属于任何进行中的飞书话题：bridge-message 只能由飞书话题里的 Agent 运行';
+  const reason = '这个 Agent 不属于任何进行中的飞书话题：bridge-message 只能由飞书话题里的 Agent 运行';
   const f = fixture({
     caller: async () => {
       throw Error(reason);

@@ -58,7 +58,7 @@ export const usage = `用法：
 出错时：
   连不上本机的 Bridge 客户端、本机的 Bridge 客户端没有连上控制面：这台机器的客户端没有运行或者没有连上 Bridge。告诉所有者，不要反复重试。
   没有权限连接本机的 Bridge 客户端，或者 Operation not permitted：命令在 Agent 的沙箱里被拦住了，按所在工具的方式申请在沙箱外运行这一条命令。
-  这个 pane 里的 Agent 不属于任何进行中的飞书话题：不是在 Bridge 的飞书话题里运行的。告诉所有者。
+  这个 Agent 不属于任何进行中的飞书话题：不是在 Bridge 的飞书话题里运行的。告诉所有者。
   其他拒绝（表达式写错、时区不对、定时任务不存在等）：按原因改正后再试。
 `;
 type Op = keyof ScheduleOps;

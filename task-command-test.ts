@@ -391,7 +391,7 @@ test('bridge-task --help describes chats and bind: their options, what to do on 
     '有 N 个聊天叫',
     '已停用，不能绑定',
     '已经属于一个飞书话题',
-    '不是 Herdr 认得的 Agent',
+    '不是能绑定的 Agent',
     '机器人未能在这个聊天里发消息',
     'bridge-message attach',
     '所有者自己和机器人的单聊',

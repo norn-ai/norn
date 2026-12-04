@@ -214,7 +214,7 @@ const replyOf = (text: string, summary = text, ...after: object[]) => ({
 });
 const markdownIn = (card: object): string => (card as Card).body.elements[0].content;
 // What a reply that Herdr cut ends with.
-const truncatedNote = plainText('（回复过长，已截断，完整内容请在 Herdr 中查看）');
+const truncatedNote = plainText('（回复过长，已截断，完整内容请到 Agent 所在的终端查看）');
 type RegisterApp = NonNullable<DepsOf<typeof Registrations>['register']>;
 type Connect = NonNullable<DepsOf<typeof Registrations>['connect']>;
 // register stands for the SDK's registerApp, and resolves to the fields of its result that Bridge reads.
@@ -4202,7 +4202,7 @@ test('a topic is not started again by a message that is no reply to a person: /s
 });
 const notResumed = notice('未能恢复之前的 Agent 会话，已启动新的会话'),
   heldElsewhere = notice(
-    '该话题的 Agent 会话正在 Bridge 之外的 pane 里运行，没有再启动一个。要在飞书里继续，请在聊天里发送 /adopt 接管它',
+    '该话题的 Agent 会话正在 Bridge 之外的终端里运行，没有再启动一个。要在飞书里继续，请在聊天里发送 /adopt 接管它',
   );
 // The sessions that the launches of fixture f asked the client to resume, one entry per launch (undefined for none).
 const resumes = (f: { launched: unknown[][] }) => f.launched.map((l) => (l[1] as { resume?: string }).resume);
@@ -4665,7 +4665,7 @@ test('a topic whose agent waits for a confirmation once it started, such as a tr
     assert.equal(f.store.data.topics[0].state, 'ready');
     assert.deepEqual(
       f.replies.map((r) => r[3]),
-      [notice('Agent 正在等待确认，请到 Herdr 中处理后重发这条消息')],
+      [notice('Agent 正在等待确认，请到它所在的终端处理后重发这条消息')],
     );
     f.rt.on.prompt = () => {
       throw coded('runtime_refused', 'pty closed');
@@ -5713,7 +5713,7 @@ test('sync forwards replies only for ready topics of its machine, bridge-opened 
   }
 });
 const endedNotice = notice('该话题所在的 Agent 会话已退出，在话题里回复即可恢复会话'),
-  adoptedGone = notice('被接管的 Agent 已退出、已被替换或所在 pane 已关闭，话题已结束接管');
+  adoptedGone = notice('被接管的 Agent 已退出、已被替换或所在的终端已关闭，话题已结束接管');
 test('a ready topic ends in sync with one notice once a fresh agent list confirms that its agent is gone or no longer claimed; a stale list ends nothing', async () => {
   const f = await readyTopic();
   try {
@@ -5927,7 +5927,10 @@ test('a message that is not prompted loses its reaction: failed start, blocked a
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: 'three' });
     assert.deepEqual(
       f.replies.map((r) => r[3]),
-      [notice('启动失败，请在 Bridge 管理台查看原因'), notice('Agent 正在等待确认，请到 Herdr 中处理后重发这条消息')],
+      [
+        notice('启动失败，请在 Bridge 管理台查看原因'),
+        notice('Agent 正在等待确认，请到它所在的终端处理后重发这条消息'),
+      ],
     );
     assert.deepEqual(f.unreacted, [
       ['a', 'om_1', 'r_om_1'],
@@ -6616,7 +6619,7 @@ test('a click on a card without a record gets a toast that the request has ended
     f.close();
   }
 });
-const blockedNotice = notice('Agent 正在等待终端里的操作，请到 Herdr 中处理');
+const blockedNotice = notice('Agent 正在终端里等待操作，请到终端里处理');
 test('an agent blocked without requests in two lists in a row with the same stateSeq gets one notice for that blocked episode', async () => {
   const f = await requestTopic(bash);
   try {
@@ -6666,7 +6669,7 @@ test('a prompt that meets a blocked agent posts its own notice for that episode,
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
     assert.deepEqual(
       f.replies.map((r) => r[3]),
-      [notice('Agent 正在等待确认，请到 Herdr 中处理后重发这条消息')],
+      [notice('Agent 正在等待确认，请到它所在的终端处理后重发这条消息')],
     );
     assert.deepEqual(
       f.rt.calls.map((c) => c[0]),
@@ -7279,7 +7282,7 @@ const pickerCard = (render: number, notice?: string) =>
     machineADown,
   ]);
 const introLines = [
-  '话题里的消息会发给这个 Agent，它的回复会转到这里。发送 /release 结束接管，Agent 会继续在终端的 pane 里运行。',
+  '话题里的消息会发给这个 Agent，它的回复会转到这里。发送 /release 结束接管，Agent 会继续在终端里运行。',
 ];
 const adoptLogs = (f: { store: Store }) =>
   f.store.data.logs.filter((l) => l.kind === '话题接管').map((l) => [l.level, l.message]);
@@ -7588,7 +7591,7 @@ test('an agent without a reported session gets a warning in the intro; an agent 
             '已接管 machine-b 上的 Codex · 出题',
             '工作目录：/srv/app',
             ...introLines,
-            '这个 Agent 没有向 Herdr 上报 Agent 会话（例如使用后台 app-server 的 Codex），它的回复可能无法转发到飞书。',
+            '这个 Agent 没有上报自己的会话（例如使用后台 app-server 的 Codex），它的回复可能无法转发到飞书。',
           ].join('\n'),
           '已接管 machine-b 上的 Codex · 出题 工作目录：/srv/app 话题里的消息会发给这个 Agent，它的回复会转到这里。发送 /release 结束接管，Agent 会继续在终端…',
         ),
@@ -7853,7 +7856,7 @@ test('/release in an adopted topic releases its claim and ends the topic without
     assert.equal(new Store(f.dir).data.topics.find((x) => x.id === t!.id)!.state, 'closed');
     assert.deepEqual(
       f.replies.map((r) => r.slice(2)),
-      [['om_cmd', notice('已结束接管。Agent 仍在终端的 pane 里运行，话题里的消息不再发给它')]],
+      [['om_cmd', notice('已结束接管。Agent 仍在终端里运行，话题里的消息不再发给它')]],
     );
     assert.equal(f.rt.agents.find((a) => a.ref === 'w2:p1')!.claimed, false);
     assert.deepEqual(adoptLogs(f).at(-1), ['info', '个人助手：已结束接管 machine-b 上的 示例重构']);
@@ -8331,8 +8334,8 @@ test('bridge-task bind refuses with a reason the agent can act on, and changes n
     await assert.rejects(f.bind({ agent: undefined }), /缺少 Agent 的引用/);
     await assert.rejects(f.api.call(f.m, 'bind', null), /请求内容无效/);
     await assert.rejects(f.bind({ agent: 'a1' }), /已经属于一个飞书话题.*不用再绑定/);
-    await assert.rejects(f.bind({ agent: 'w2:p3' }), /不是 Herdr 认得的 Agent/);
-    await assert.rejects(f.bind({ agent: 'w9:p9' }), /不是 Herdr 认得的 Agent/);
+    await assert.rejects(f.bind({ agent: 'w2:p3' }), /不是能绑定的 Agent/);
+    await assert.rejects(f.bind({ agent: 'w9:p9' }), /不是能绑定的 Agent/);
     f.m.enabled = false;
     await assert.rejects(f.bind({}), /Bridge 已断开机器 machine-b/);
     f.m.enabled = true;
@@ -10850,7 +10853,7 @@ test('an agent is known by the machine whose client passed its request on and by
   try {
     const t = await f.open('om_1');
     assert.deepEqual(await f.call('list'), { binding: { id: 'b', name: '个人助手' }, topicId: t!.id, schedules: [] });
-    const notTopic = /这个 pane 里的 Agent 不属于任何进行中的飞书话题/;
+    const notTopic = /这个 Agent 不属于任何进行中的飞书话题/;
     // The same pane on another machine is another agent, whatever machine the request names.
     for (const [m, request, error] of [
       [f.m, {}, /缺少 Agent 的引用/],
@@ -12986,8 +12989,7 @@ test("the server migrates machines of an older state file at start and lists the
     const notTopic = {
       status: 1,
       stdout: '',
-      stderr:
-        'bridge-schedule: 这个 pane 里的 Agent 不属于任何进行中的飞书话题：bridge-schedule 只能由飞书话题里的 Agent 运行\n',
+      stderr: 'bridge-schedule: 这个 Agent 不属于任何进行中的飞书话题：bridge-schedule 只能由飞书话题里的 Agent 运行\n',
     };
     assert.deepEqual(await cli(own, 'list', '--agent', 'w1:p9'), notTopic);
     assert.deepEqual(await cli(other, 'list'), notTopic);

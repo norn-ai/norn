@@ -60,13 +60,13 @@ const offline = (e: Error, after: string) => `${brief(e)}。${after}`;
 const linked = (t: Topic, agents: AgentState[]) => agents.find((x) => x.ref === t.agent && x.claimed);
 const endedNotice = '该话题所在的 Agent 会话已退出，请发起新话题',
   continuable = '该话题所在的 Agent 会话已退出，在话题里回复即可恢复会话',
-  adoptedGone = '被接管的 Agent 已退出、已被替换或所在 pane 已关闭，话题已结束接管',
+  adoptedGone = '被接管的 Agent 已退出、已被替换或所在的终端已关闭，话题已结束接管',
   unchosen = '请选择要接管的 Agent';
 const unsupportedNotice = '暂不支持这类消息，目前只能转发文字、图片和文件';
 // What a topic that starts again says when it could not resume the agent session it recorded (see open), and when a live agent outside it
 // holds that session (see heldElsewhere).
 const notResumed = '未能恢复之前的 Agent 会话，已启动新的会话',
-  sessionElsewhere = `该话题的 Agent 会话正在 Bridge 之外的 pane 里运行，没有再启动一个。要在飞书里继续，请在聊天里发送 ${slash.adopt} 接管它`;
+  sessionElsewhere = `该话题的 Agent 会话正在 Bridge 之外的终端里运行，没有再启动一个。要在飞书里继续，请在聊天里发送 ${slash.adopt} 接管它`;
 // Where the images and files of a topic go, under the working directory of its agent (see attach).
 const attachmentRoot = (cwd: string) => cwd.replace(/\/+$/, '') + '/' + attachmentFolder;
 // Marks a message from the moment a topic accepts it until the agent's turn for it ends, unless a COT takes its place (see openCot).
@@ -380,7 +380,7 @@ export class Topics {
     const agent = this.callerAgent(m, request, command);
     const t = this.store.data.topics.find((x) => x.machineId === m.id && x.agent === agent && x.state === 'ready');
     if (!t || !(await this.queue(t, () => this.alive(this.app(t.appId), t))))
-      throw Error(`这个 pane 里的 Agent 不属于任何进行中的飞书话题：${command} 只能由飞书话题里的 Agent 运行`);
+      throw Error(`这个 Agent 不属于任何进行中的飞书话题：${command} 只能由飞书话题里的 Agent 运行`);
     return t;
   }
   // In the queue of topic t: sends message msg to its agent (see forward), opening the topic first when it is new or failed, and opens the
@@ -518,7 +518,7 @@ export class Topics {
       prompted = await this.runtime.prompt(this.target(t), t.agent, text);
     } catch (e) {
       if (e.code !== 'agent_blocked') throw e;
-      await this.notify(a, t, 'Agent 正在等待确认，请到 Herdr 中处理后重发这条消息');
+      await this.notify(a, t, 'Agent 正在等待确认，请到它所在的终端处理后重发这条消息');
       return this.noticed(t);
     }
     this.store.log('消息投递', `${a.name} → ${b.name}：已发送到 ${t.agentName}`);
@@ -727,7 +727,7 @@ export class Topics {
     if (!s) return false;
     const agents = await this.runtime.list(m);
     if (!agents.some((x) => x.kind === s.agent && x.session === s.id)) return false;
-    this.store.log('Agent 会话', `${t.agentName}：Agent 会话 ${s.id} 正在 ${m.name} 的其他 pane 里运行，没有启动`);
+    this.store.log('Agent 会话', `${t.agentName}：Agent 会话 ${s.id} 正在 ${m.name} 的其他终端里运行，没有启动`);
     await this.notify(a, t, sessionElsewhere);
     return true;
   }
@@ -885,7 +885,7 @@ export class Topics {
             if (cards) await this.cards(m, t, ids);
             if (blocked != null && t.state === 'ready' && t.blockedSeq !== blocked) {
               this.update(t, { blockedSeq: blocked });
-              await this.notify(this.app(t.appId), t, 'Agent 正在等待终端里的操作，请到 Herdr 中处理');
+              await this.notify(this.app(t.appId), t, 'Agent 正在终端里等待操作，请到终端里处理');
             }
             if (cot) await this.advance(m, t, agent);
             if (give && t.state === 'ready' && free(t, agent)) await this.give(m, t);
@@ -1112,10 +1112,9 @@ export class Topics {
   async bind(a: App, b: Binding, m: Machine, agent: string, { title, post }: Bind): Promise<Topic> {
     const agents = await this.runtime.list(m);
     // Nothing is awaited between this check and the hold.
-    if (this.held(m.id, agent)) throw Error('这个 pane 里的 Agent 已经属于一个飞书话题，不用再绑定');
+    if (this.held(m.id, agent)) throw Error('这个 Agent 已经属于一个飞书话题，不用再绑定');
     const x = agents.find((y) => y.ref === agent);
-    if (!x || !isOffered(x))
-      throw Error(`pane ${agent} 里运行的不是 Herdr 认得的 Agent（Claude、Codex 或 Antigravity），不能绑定`);
+    if (!x || !isOffered(x)) throw Error(`${agent} 不是能绑定的 Agent：只支持 Claude、Codex 和 Antigravity`);
     const called = nameOf(this.free(m, agents), x);
     const hold = m.id + ' ' + agent;
     this.claims.add(hold);
@@ -1289,7 +1288,7 @@ export class Topics {
       return;
     }
     this.store.log('话题接管', `${b.name}：已结束接管 ${this.machine(t.machineId).name} 上的 ${t.agentName}`);
-    await this.end(a, t, '已结束接管。Agent 仍在终端的 pane 里运行，话题里的消息不再发给它', '已结束接管');
+    await this.end(a, t, '已结束接管。Agent 仍在终端里运行，话题里的消息不再发给它', '已结束接管');
   }
   // Drops the topics of a removed binding. Their agents keep running; those of ready topics are released and stop waiting for Feishu's
   // answers, and their open COT shows the run failed. The directories of their attachments are removed, also those that an ended topic
