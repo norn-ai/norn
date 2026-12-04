@@ -28,11 +28,12 @@ function AgentRow({ agent }: { agent: ListedAgent }) {
   );
 }
 
-// Toast after connecting or refreshing a machine, by the Herdr status it reached; any other status is a failed poll.
+// Toast after connecting or refreshing a machine, by the runtime status it reached; any other status is a failed listing.
 const connectMessages: { [state: string]: string } = { connected: '机器已连接', offline: '机器已启用，等待客户端连接' };
 
 // Bridge reaches a machine only through its client, which connects with the machine's token (shown once when generated).
-// The card shows that connection and the Herdr status Bridge polls through it: offline while the client is not connected.
+// The card shows that connection, the runtime that the client loaded and the status Bridge gets through it: offline while the client is
+// not connected.
 function MachineCard({
   machine: m,
   refresh,
@@ -59,9 +60,11 @@ function MachineCard({
         </span>
         <div className="card-title">
           <strong>{m.name}</strong>
-          <p>
-            <span>{`session ${m.session}`}</span>
-          </p>
+          {m.runtime && (
+            <p>
+              <span>{`运行时 ${m.runtime}`}</span>
+            </p>
+          )}
         </div>
         <StatusBadge status={m.state} />
         <div className="card-actions">

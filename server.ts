@@ -410,8 +410,8 @@ const server = http.createServer(async (req, res) => {
       res.setHeader('Set-Cookie', 'bridge_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
     } else if (p === '/api/machines/save') {
       const { machine: m, changed } = saveMachine(store, b);
-      // A client learns its machine's name and Herdr session from its hello, which it says again once dropped; its first poll follows.
-      if (changed) clients.drop(m.id, '机器的名称或 Herdr session 已修改', closeCodes.changed);
+      // A client learns its machine's name from its hello, which it says again once dropped; its first list of agents follows.
+      if (changed) clients.drop(m.id, '机器的名称已修改', closeCodes.changed);
       else if (m.enabled && clients.online(m.id)) await refresh(m);
       result = { id: m.id };
     } else if (p === '/api/machines/connect') {

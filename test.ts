@@ -405,7 +405,7 @@ test('what the logs and the errors of topics show hides the password of a reposi
     fs.rmSync(dir, { recursive: true });
   }
 });
-test('a machine has a name, a Herdr session, default when none is given, and whether Bridge uses it; whatever else a request sends is dropped', () => {
+test('a machine has a name and whether Bridge uses it; whatever else a request sends, the Herdr session of before the runtimes included, is dropped', () => {
   const m = normalizeMachine({
     name: ' machine-b ',
     session: 'work',
@@ -416,17 +416,10 @@ test('a machine has a name, a Herdr session, default when none is given, and whe
     binary: '~/.local/bin/herdr',
     tokenHash: 'x',
   });
-  assert.deepEqual(Object.keys(m).sort(), ['enabled', 'id', 'name', 'session']);
-  assert.deepEqual([m.name, m.session, m.enabled], ['machine-b', 'work', true]);
+  assert.deepEqual(Object.keys(m).sort(), ['enabled', 'id', 'name']);
+  assert.deepEqual([m.name, m.enabled], ['machine-b', true]);
   assert.match(m.id, /^[0-9a-f-]{36}$/);
-  assert.deepEqual(normalizeMachine({ id: 'm', name: 'x' }), {
-    id: 'm',
-    name: 'x',
-    session: 'default',
-    enabled: false,
-  });
-  for (const session of ['../default', '-x', 'a b'])
-    assert.throws(() => normalizeMachine({ name: 'x', session }), /Herdr session 名称无效/, session);
+  assert.deepEqual(normalizeMachine({ id: 'm', name: 'x' }), { id: 'm', name: 'x', enabled: false });
   assert.throws(() => normalizeMachine({ name: ' ' }), /字段为空或过长/);
 });
 test('a machine name is one that Herdr takes for the machine of its relay: 1 to 64 ASCII letters, digits, -, _ or .', () => {
@@ -435,51 +428,43 @@ test('a machine name is one that Herdr takes for the machine of its relay: 1 to 
   for (const name of ['my laptop', '本机', 'machine-a@home', 'a/b', 'A'.repeat(65)])
     assert.throws(() => normalizeMachine({ name }), /机器名称只能由 1 到 64 个英文字母、数字、-、_ 或 \. 组成/, name);
 });
-test('saving a machine adds it or changes a disconnected one, refuses a name that another machine has, and tells whether the name or the Herdr session changed', () => {
+test('saving a machine adds it or changes a disconnected one, refuses a name that another machine has, and tells whether the name changed', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-machines-'));
   try {
     const store = new Store(dir);
-    const added = saveMachine(store, { name: 'machine-a', session: 'default', enabled: true });
+    const added = saveMachine(store, { name: 'machine-a', enabled: true });
     assert.deepEqual(added.changed, false);
     assert.deepEqual(
-      store.data.machines.map((m) => [m.name, m.session, m.enabled]),
-      [['machine-a', 'default', true]],
+      store.data.machines.map((m) => [m.name, m.enabled]),
+      [['machine-a', true]],
     );
-    const machineB = saveMachine(store, { name: 'machine-b', session: 'work', enabled: true }).machine;
-    assert.throws(
-      () => saveMachine(store, { name: 'machine-a', session: 'default', enabled: true }),
-      /已经有一台叫 machine-a 的机器/,
-    );
+    const machineB = saveMachine(store, { name: 'machine-b', enabled: true }).machine;
+    assert.throws(() => saveMachine(store, { name: 'machine-a', enabled: true }), /已经有一台叫 machine-a 的机器/);
     assert.throws(() => saveMachine(store, { id: machineB.id, name: 'cpu3', enabled: true }), /请先断开机器再编辑/);
     machineB.enabled = false;
     assert.throws(
-      () => saveMachine(store, { id: machineB.id, name: 'machine-a', session: 'work', enabled: true }),
+      () => saveMachine(store, { id: machineB.id, name: 'machine-a', enabled: true }),
       /已经有一台叫 machine-a 的机器/,
     );
-    assert.equal(
-      saveMachine(store, { id: machineB.id, name: 'machine-b', session: 'work', enabled: true }).changed,
-      false,
-    );
+    assert.equal(saveMachine(store, { id: machineB.id, name: 'machine-b', enabled: true }).changed, false);
     machineB.enabled = false;
-    const renamed = saveMachine(store, { id: machineB.id, name: 'cpu3', session: 'work', enabled: true });
+    const renamed = saveMachine(store, { id: machineB.id, name: 'cpu3', enabled: true });
     assert.equal(renamed.changed, true);
     assert.equal(renamed.machine, machineB);
-    machineB.enabled = false;
-    assert.equal(saveMachine(store, { id: machineB.id, name: 'cpu3', session: 'other', enabled: true }).changed, true);
     assert.throws(() => saveMachine(store, { id: 'gone', name: 'cpu4', enabled: false }), /机器连接不存在/);
     const saved: State = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'));
     assert.deepEqual(
-      saved.machines.map((m) => [m.name, m.session, m.enabled]),
+      saved.machines.map((m) => [m.name, m.enabled]),
       [
-        ['machine-a', 'default', true],
-        ['cpu3', 'other', true],
+        ['machine-a', true],
+        ['cpu3', true],
       ],
     );
   } finally {
     fs.rmSync(dir, { recursive: true });
   }
 });
-test('machines of a state file from before the clients lose their type, address, port and Herdr path in one save with one log line, which names a Herdr path that the client of its machine has to be told; ids, names, sessions, tokens and what refers to them stay', () => {
+test('machines of a state file from before the clients lose their type, address, port and Herdr path in one save with one log line, which names a Herdr path that the client of its machine has to be told; ids, names, tokens and what refers to them stay, and so does the Herdr session until the runtime migration takes it', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-migrate-'));
   try {
     const old = new Store(dir);
@@ -505,7 +490,7 @@ test('machines of a state file from before the clients lose their type, address,
         binary: '/opt/herdr/bin/herdr',
         enabled: false,
       },
-      { id: 'm3', name: 'machine-c', session: 'default', enabled: true },
+      { id: 'm3', name: 'machine-c', enabled: true },
     ] as Machine[];
     old.data.bindings = [{ id: 'b' }] as Binding[];
     old.data.topics = [{ id: 't', machineId: 'm1' }] as Topic[];
@@ -523,7 +508,7 @@ test('machines of a state file from before the clients lose their type, address,
     assert.deepEqual(saved.machines, [
       { id: 'm1', name: 'machine-a', session: 'default', enabled: true, tokenHash: 'aa' },
       { id: 'm2', name: 'machine-b', session: 'work', enabled: false },
-      { id: 'm3', name: 'machine-c', session: 'default', enabled: true },
+      { id: 'm3', name: 'machine-c', enabled: true },
     ]);
     assert.deepEqual([saved.bindings, saved.topics], [[{ id: 'b' }], [{ id: 't', machineId: 'm1' }]]);
     assert.deepEqual(
@@ -532,7 +517,7 @@ test('machines of a state file from before the clients lose their type, address,
         [
           '机器连接',
           'info',
-          '机器改为经客户端连接，去掉了 machine-a、machine-b 的连接方式、地址、端口和 Herdr 路径；machine-b 的 Herdr 在 /opt/herdr/bin/herdr，请写进对应机器客户端配置的 herdr',
+          '机器改为经客户端连接，去掉了 machine-a、machine-b 的连接方式、地址、端口和 Herdr 路径；machine-b 的 Herdr 在 /opt/herdr/bin/herdr，请写进对应机器客户端配置的 runtime.settings.bin',
         ],
       ],
     );
@@ -627,8 +612,8 @@ function oldStore() {
     path.join(dir, 'state.json'),
     JSON.stringify({
       machines: [
-        { id: 'm1', name: 'machine-a', session: 'default', enabled: true },
-        { id: 'm2', name: 'machine-b', session: 'default', enabled: true },
+        { id: 'm1', name: 'machine-a', enabled: true },
+        { id: 'm2', name: 'machine-b', enabled: true },
       ],
       apps: [],
       bindings: oldBindings(),
@@ -933,8 +918,12 @@ function stateBeforeRuntime() {
     enabled: true,
     defaultAgentConfigId: 'c',
   };
+  const machine = { id: 'm', name: 'machine-b', enabled: true };
   const state = {
-    machines: [{ id: 'm', name: 'machine-b', session: 'default', enabled: true }],
+    machines: [
+      { ...machine, session: 'default' },
+      { id: 'm2', name: 'machine-a', session: 'work', enabled: false },
+    ],
     bindings: [
       { ...binding, workspaces: { m: 'w1' } },
       { ...binding, id: 'b2', chatId: 'oc_2' },
@@ -942,9 +931,9 @@ function stateBeforeRuntime() {
     topics: [ready, adopted, closed, choosing, failed],
   };
   fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(state));
-  return { dir, state, binding, close: () => fs.rmSync(dir, { recursive: true }) };
+  return { dir, state, binding, machine, close: () => fs.rmSync(dir, { recursive: true }) };
 }
-test("a state file of before the runtime interface loads with every topic naming its agent by the reference that was its pane, without herdr's workspace and tab and with its cursors as they were; bindings lose their herdr workspaces; the file as it was is kept beside it once", () => {
+test("a state file of before the runtime interface loads with every topic naming its agent by the reference that was its pane, without herdr's workspace and tab and with its cursors as they were; bindings lose their herdr workspaces and machines their Herdr session, which the log names where it was not the default; the file as it was is kept beside it once", () => {
   const f = stateBeforeRuntime();
   try {
     const store = new Store(f.dir);
@@ -958,12 +947,19 @@ test("a state file of before the runtime interface loads with every topic naming
       ['w1:p1', 'w2:p9', 'w1:p2', '', ''],
     );
     assert.deepEqual(store.data.bindings, [f.binding, { ...f.binding, id: 'b2', chatId: 'oc_2' }]);
+    assert.deepEqual(store.data.machines, [f.machine, { id: 'm2', name: 'machine-a', enabled: false }]);
     assert.deepEqual(new Store(f.dir).data.topics, expected);
     const kept = JSON.parse(fs.readFileSync(path.join(f.dir, 'state.json.before-runtime'), 'utf8'));
-    assert.deepEqual([kept.topics, kept.bindings], [f.state.topics, f.state.bindings]);
+    assert.deepEqual([kept.topics, kept.bindings, kept.machines], [f.state.topics, f.state.bindings, f.state.machines]);
     assert.deepEqual(
       store.data.logs.map((l) => [l.kind, l.message]),
-      [['数据迁移', '5 个话题改为用运行时给的引用指明 Agent，1 个会话绑定不再记录各机器上的工作区']],
+      [
+        [
+          '数据迁移',
+          '5 个话题改为用运行时给的引用指明 Agent，1 个会话绑定不再记录各机器上的工作区，' +
+            '2 台机器的 Herdr session 改为写在机器客户端配置的 runtime.settings.session（machine-a 的是 work）',
+        ],
+      ],
     );
     // Loaded again, nothing changes and nothing is logged.
     const again = new Store(f.dir);
@@ -1165,8 +1161,8 @@ function managedStore() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-manage-')),
     store = new Store(dir);
   store.data.machines = [
-    { id: 'm1', name: 'machine-a', session: 'default', enabled: true },
-    { id: 'm2', name: 'machine-b', session: 'default', enabled: true },
+    { id: 'm1', name: 'machine-a', enabled: true },
+    { id: 'm2', name: 'machine-b', enabled: true },
   ];
   store.data.skills = [{ name: 'helper', description: '', preload: false, digest: 'd' }];
   store.save();
@@ -3031,9 +3027,9 @@ function syncFixture() {
   // The machines are in the state once join says so, since a change of the platform pushes to those that are.
   const join = () =>
     f.store.data.machines.push(
-      { id: 'm1', name: 'machine-a', session: 'default', enabled: true },
-      { id: 'm2', name: 'machine-b', session: 'default', enabled: true },
-      { id: 'm3', name: 'cpu3', session: 'default', enabled: false },
+      { id: 'm1', name: 'machine-a', enabled: true },
+      { id: 'm2', name: 'machine-b', enabled: true },
+      { id: 'm3', name: 'cpu3', enabled: false },
     );
   const logs = () =>
     f.store.data.logs
@@ -3863,7 +3859,7 @@ test('a topic that cannot start for lack of a project or an agent configuration 
 });
 test("a project that adopted a directory on another machine than the agent configuration's is prepared without it; the project of a group works in a worktree of its own, named by the cheap model once, with the repositories, branch and skills of the project", async () => {
   const f = topicFixture({
-    machines: [{ id: 'n', name: 'machine-a', session: 'default', enabled: true }],
+    machines: [{ id: 'n', name: 'machine-a', enabled: true }],
     project: { adopted: { machineId: 'n', dir: '~/other' } },
   });
   withProjects(f, webapp);
@@ -5632,7 +5628,6 @@ test('a long reply with mentions still splits within the size limit', async () =
 test('what the agent attaches and drafts through bridge-message lands in the same task as the conversation', async () => {
   const f = await readyTopic();
   try {
-    f.m.session = 'default';
     const owner = f.m,
       call = loose<Call>(async (_m, method) =>
         method === 'ownerMessage'
@@ -8193,7 +8188,6 @@ async function selfBindFixture() {
   );
   const posted: [string, string, unknown][] = [],
     post = { failing: null as Error | null };
-  f.m.session = 'default';
   const api = new AgentTasks(f.store, {
     topics: f.topics,
     tasks: f.tasks,
@@ -10317,7 +10311,7 @@ function contextFixture() {
     }) as Topic;
   const task = tasks.create('帮我改一下火山发文的接口');
   store.data.bindings = [{ ...route, name: '火山发文平台映射 - [需求同步群]' }];
-  store.data.machines = [{ id: 'm', name: 'machine-b', session: 'default', enabled: true }];
+  store.data.machines = [{ id: 'm', name: 'machine-b', enabled: true }];
   store.data.topics = [
     topic('t1', { taskId: task.id }),
     topic('t2', { state: 'closed', taskId: task.id }),
@@ -10650,7 +10644,7 @@ test('GET /api/topics/context?topicId= answers one topic to the access key only:
   fs.writeFileSync(
     path.join(state, 'state.json'),
     JSON.stringify({
-      machines: [{ id: 'm', name: 'machine-b', session: 'default', enabled: true }],
+      machines: [{ id: 'm', name: 'machine-b', enabled: true }],
       bindings: [route],
       topics: [topic('t', {}), topic('ended', { state: 'closed' })],
     }),
@@ -10697,7 +10691,7 @@ test('GET /api/topics/context and POST /api/topics/digest answer the access key 
   fs.writeFileSync(
     path.join(state, 'state.json'),
     JSON.stringify({
-      machines: [{ id: 'm', name: 'machine-b', session: 'default', enabled: true }],
+      machines: [{ id: 'm', name: 'machine-b', enabled: true }],
       bindings: [route],
       topics: [
         {
@@ -10773,12 +10767,12 @@ test('GET /api/topics/context and POST /api/topics/digest answer the access key 
     fs.rmSync(dir, { recursive: true });
   }
 });
-// The agent schedules over a schedule fixture (see scheduleFixture), with its clock; its machine machine-b is of the Herdr session default.
+// The agent schedules over a schedule fixture (see scheduleFixture), with its clock.
 // f.call(op,fields,t) is a request of the agent of topic t (the first topic by default) that the client of its machine passed on;
 // f.click(id,choice,openId) clicks 确认 or 取消 on the card of proposal id, and f.drawn() waits for the cards being redrawn. f.open(messageId)
 // opens a ready topic.
 function agentFixture(options: TopicOptions = {}) {
-  const f = scheduleFixture({ ...options, machine: { session: 'default', ...options.machine } });
+  const f = scheduleFixture(options);
   const deps: DepsOf<typeof AgentSchedules> = {
     topics: f.topics,
     schedules: f.schedules,
@@ -10851,7 +10845,7 @@ const newTopicMode = plainText('模式：每次开新话题。每次运行时新
   intoThisMode = plainText('模式：发进这个话题。每次运行把任务发给这个话题里的 Agent');
 const boundTo = plainText('会话绑定：个人助手');
 test('an agent is known by the machine whose client passed its request on and by its reference: a ready topic there whose agent is still linked; any other agent, machine or topic is refused, and a topic whose agent is gone ends', async () => {
-  const other: Machine = { id: 'm2', name: 'machine-a', session: 'default', enabled: true };
+  const other: Machine = { id: 'm2', name: 'machine-a', enabled: true };
   const f = agentFixture({ machines: [other] });
   try {
     const t = await f.open('om_1');
@@ -12591,7 +12585,6 @@ test('the server changes the defaults of a binding that exists and creates none,
     assert.deepEqual(m, {
       id: machineId,
       name: 'fake',
-      session: 'default',
       enabled: true,
       hasToken: false,
       client: { state: 'offline' },
@@ -12753,7 +12746,6 @@ test('the server changes the defaults of a binding that exists and creates none,
       'id',
       'name',
       'runtime',
-      'session',
       'state',
     ]);
     assert.equal(m.runtime, 'herdr');
@@ -12907,14 +12899,14 @@ test("the server migrates machines of an older state file at start and lists the
     // The machines lost what only SSH needed, and the log names the Herdr path that the clients have to be told.
     const saved = JSON.parse(fs.readFileSync(path.join(state, 'state.json'), 'utf8'));
     assert.deepEqual(saved.machines, [
-      { id: 'm', name: 'fake', session: 'default', enabled: true },
-      { id: 'm2', name: 'other', session: 'default', enabled: true },
+      { id: 'm', name: 'fake', enabled: true },
+      { id: 'm2', name: 'other', enabled: true },
     ]);
     assert.deepEqual(
       saved.logs.map((l: Log) => l.message),
       [
-        `机器改为经客户端连接，去掉了 fake、other 的连接方式、地址、端口和 Herdr 路径；fake 的 Herdr 在 ${herdr}，other 的 Herdr 在 ${herdr}，请写进对应机器客户端配置的 herdr`,
-        '1 个话题改为用运行时给的引用指明 Agent，0 个会话绑定不再记录各机器上的工作区',
+        `机器改为经客户端连接，去掉了 fake、other 的连接方式、地址、端口和 Herdr 路径；fake 的 Herdr 在 ${herdr}，other 的 Herdr 在 ${herdr}，请写进对应机器客户端配置的 runtime.settings.bin`,
+        '1 个话题改为用运行时给的引用指明 Agent，0 个会话绑定不再记录各机器上的工作区，2 台机器的 Herdr session 改为写在机器客户端配置的 runtime.settings.session',
       ],
     );
     // Nothing is polled until the client of a machine is in; each machine has a client with its own token and socket, and the Herdr of its config.
@@ -13078,7 +13070,7 @@ test('the server migrates the bindings of an older state file at start, and once
   fs.writeFileSync(
     path.join(state, 'state.json'),
     JSON.stringify({
-      machines: [{ id: 'm', name: 'machine-a', session: 'default', enabled: true }],
+      machines: [{ id: 'm', name: 'machine-a', enabled: true }],
       bindings: [
         oldBinding('b1', { machineId: 'm', cwd: '~/code/app', kind: 'claude' }),
         oldBinding('b2', { machineId: 'm', cwd: '~/code/plain', kind: 'codex' }),
@@ -13163,7 +13155,7 @@ test('the server creates, changes and removes projects and agent configurations,
   fs.mkdirSync(state);
   fs.writeFileSync(
     path.join(state, 'state.json'),
-    JSON.stringify({ machines: [{ id: 'm', name: 'machine-a', session: 'default', enabled: true }] }),
+    JSON.stringify({ machines: [{ id: 'm', name: 'machine-a', enabled: true }] }),
   );
   const server = await bridgeServer(state, port, { BRIDGE_URL: '' });
   let client: ClientProcess | undefined;
@@ -13321,7 +13313,7 @@ test('a machine whose client is in but whose first list of its runtime is still 
   fs.mkdirSync(state);
   fs.writeFileSync(
     path.join(state, 'state.json'),
-    JSON.stringify({ machines: [{ id: 'm', name: 'machine-a', session: 'default', enabled: true }] }),
+    JSON.stringify({ machines: [{ id: 'm', name: 'machine-a', enabled: true }] }),
   );
   const program = fakeHerdrProgram(dir),
     herdr = program.bin;
@@ -13521,7 +13513,7 @@ test('bridge-skill with a real Bridge and the real client of a machine: the acce
           body: body && JSON.stringify(body),
         })
       ).json();
-    const { id } = await api('machines/save', { name: 'machine-b', session: 'default', enabled: true }),
+    const { id } = await api('machines/save', { name: 'machine-b', enabled: true }),
       { config } = await api('machines/token', { id });
     // A link into the store that Bridge made in ~/.codex/skills goes when the client joins, since Codex reads ~/.agents/skills too.
     const codex = path.join(home, '.codex/skills/stale');
@@ -13771,7 +13763,7 @@ test('a skill of almost 32 MiB goes into the platform over HTTP and is read on t
           body: body && JSON.stringify(body),
         })
       ).json();
-    const { id } = await api('machines/save', { name: 'machine-b', session: 'default', enabled: true }),
+    const { id } = await api('machines/save', { name: 'machine-b', enabled: true }),
       { config } = await api('machines/token', { id });
     client = bridgeClient(configFile(dir, 'client.json', config), { HOME: home, BRIDGE_CLIENT_SOCKET: socket });
     await until(
@@ -13835,7 +13827,7 @@ test('with a real Bridge and the real client of a machine, its store of skills f
         ).json();
     const logs = async () =>
       ((await api('state')).logs as Log[]).filter((l) => l.kind === 'skill').map((l) => l.message);
-    const { id } = await api('machines/save', { name: 'machine-b', session: 'default', enabled: true }),
+    const { id } = await api('machines/save', { name: 'machine-b', enabled: true }),
       { config } = await api('machines/token', { id });
     const start = () => {
       client = bridgeClient(configFile(dir, 'client.json', config), { HOME: home, BRIDGE_CLIENT_SOCKET: socket });
@@ -14007,7 +13999,7 @@ type ClientsFixture = Awaited<ReturnType<typeof clientsFixture>>;
 async function clientsFixture(options?: DepsOf<typeof Clients>) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-clients-')),
     store = new Store(dir);
-  store.data.machines.push({ id: 'm', name: 'machine-b', session: 'default', enabled: true });
+  store.data.machines.push({ id: 'm', name: 'machine-b', enabled: true });
   const clients = new Clients(store, options),
     server = http.createServer((req, res) => res.end()).on('upgrade', (...args) => clients.upgrade(...args));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
@@ -14109,7 +14101,7 @@ test("the control plane takes a client at /api/client only from an allowed Host,
     hello(ws, { protocol, host: 'machine-b-host' });
     assert.deepEqual(await frames.wait((x) => x.id === 1), {
       id: 1,
-      result: { machine: { id: 'm', name: 'machine-b', session: 'default' }, heartbeatMs: 15000 },
+      result: { machine: { id: 'm', name: 'machine-b' }, heartbeatMs: 15000 },
     });
     // Online, which the line checks.
     const s = f.clients.status('m') as Extract<ClientStatus, { state: 'online' }>;
@@ -14124,7 +14116,7 @@ test("the control plane takes a client at /api/client only from an allowed Host,
 test('a client names its services in its hello; the control plane keeps the valid names of each machine that is enabled and online, logs a name that two machines offer, and forgets a machine that is gone', async () => {
   const f = await clientsFixture();
   try {
-    const other: Machine = { id: 'n', name: 'machine-a', session: 'default', enabled: true };
+    const other: Machine = { id: 'n', name: 'machine-a', enabled: true };
     f.store.data.machines.push(other);
     const token2 = f.clients.issue(other);
     const a = await dial(f.url, f.token);
@@ -14179,7 +14171,7 @@ test('a client names its services in its hello; the control plane keeps the vali
 test('a client names its owner channel in its hello; the control plane routes to the one enabled machine online that has one, refuses while two do and logs it, and remembers the name while no machine has one', async () => {
   const f = await clientsFixture();
   try {
-    const other: Machine = { id: 'n', name: 'machine-a', session: 'default', enabled: true };
+    const other: Machine = { id: 'n', name: 'machine-a', enabled: true };
     f.store.data.machines.push(other);
     const token2 = f.clients.issue(other);
     assert.deepEqual([f.clients.owner(), f.clients.channelName()], [null, null]);
@@ -14479,7 +14471,7 @@ test('the client dials the URL of its config with its token, says hello with its
       c.ws.send(
         JSON.stringify({
           id: h.id,
-          result: { machine: { id: 'm', name: 'machine-b', session: 'default' }, heartbeatMs },
+          result: { machine: { id: 'm', name: 'machine-b' }, heartbeatMs },
         }),
       );
   try {
@@ -14538,7 +14530,7 @@ test("the client registers as the relay of its machine's Herdr, at the socket of
     await until(() => herdr.registrations.length === 2 && herdr.relay, 'the client registers again');
     const m = f.store.data.machines[0],
       request = { id: 'cli:agent:get', method: 'agent.get', params: { target: 'reviewer' } };
-    assert.deepEqual(await f.clients.call(m, 'runRequest', { session: 'default', request }), {
+    assert.deepEqual(await f.clients.call(m, 'runRequest', { request }), {
       response: { id: 'cli:agent:get', result: { type: 'ok' } },
     });
     assert.deepEqual(herdr.requests, [request]);
@@ -14565,8 +14557,8 @@ test('the agent network with a real Bridge and the real clients of two machines:
     path.join(state, 'state.json'),
     JSON.stringify({
       machines: [
-        { id: 'm1', name: 'machine-a', session: 'default', enabled: true },
-        { id: 'm2', name: 'machine-b', session: 'default', enabled: true },
+        { id: 'm1', name: 'machine-a', enabled: true },
+        { id: 'm2', name: 'machine-b', enabled: true },
       ],
     }),
   );
@@ -14655,14 +14647,11 @@ test('the agent network with a real Bridge and the real clients of two machines:
     );
     // A rename needs the machine disconnected first, as the console does it; a name that another machine has is refused.
     assert.equal((await api('machines/disconnect', { id: 'm1' })).status, 200);
-    assert.deepEqual(await api('machines/save', { id: 'm1', name: 'machine-b', session: 'default', enabled: true }), {
+    assert.deepEqual(await api('machines/save', { id: 'm1', name: 'machine-b', enabled: true }), {
       status: 400,
       body: { error: '已经有一台叫 machine-b 的机器：机器名称不能重复，Agent 用它指明其他机器上的 Agent' },
     });
-    assert.equal(
-      (await api('machines/save', { id: 'm1', name: 'cpu9', session: 'default', enabled: true })).status,
-      200,
-    );
+    assert.equal((await api('machines/save', { id: 'm1', name: 'cpu9', enabled: true })).status, 200);
     await until(
       () => machineA.herdr.registrations.at(-1) === 'cpu9' && machineA.herdr.relay,
       'machine-a registers as cpu9',
@@ -14815,15 +14804,12 @@ test('the client loads the runtime module of its config, names the runtime in it
       error: { message: 'no such agent', code: 'agent_not_found' },
     });
     const request = { id: 'r', method: 'agent.get', params: {} };
-    assert.deepEqual(await ask(8, 'runRequest', { session: 'default', request }), {
+    assert.deepEqual(await ask(8, 'runRequest', { request }), {
       id: 8,
       result: { response: { echoed: request } },
     });
     assert.deepEqual(
-      await ask(9, 'deliverNotice', {
-        session: 'default',
-        notice: { pane_id: 'w1:p1', agent: 'claude', call_id: 1, text: 't' },
-      }),
+      await ask(9, 'deliverNotice', { notice: { pane_id: 'w1:p1', agent: 'claude', call_id: 1, text: 't' } }),
       { id: 9, error: { message: 'no herdr', code: 'runtime_unreachable' } },
     );
     assert.deepEqual(await ask(10, 'networkAgents', {}), { id: 10, result: { agents: [{ id: 'listed' }] } });
@@ -15090,7 +15076,7 @@ test('a client passes bridge-schedule on over its connection, and the control pl
       /客户端还没有完成握手/,
     );
     raw.close();
-    const m2 = { id: 'm2', name: 'machine-a', session: 'default', enabled: true };
+    const m2 = { id: 'm2', name: 'machine-a', enabled: true };
     f.store.data.machines.push(m2);
     const a = start('a', f.token),
       b = start('b', f.clients.issue(m2)),
@@ -15183,7 +15169,7 @@ test("a machine's client gets in with the token that the console generates and t
   fs.mkdirSync(state);
   fs.writeFileSync(
     path.join(state, 'state.json'),
-    JSON.stringify({ machines: [{ id: 'm', name: 'machine-b', session: 'default', enabled: false }] }),
+    JSON.stringify({ machines: [{ id: 'm', name: 'machine-b', enabled: false }] }),
   );
   let server = await bridgeServer(state, port, { BRIDGE_URL: '' });
   // The clients of the machine run on this one host, where bridge-schedule finds the socket of the one that is in.
@@ -16366,7 +16352,7 @@ function bindFixture({ names = { oc_group: 'Webapp 项目群' }, answer = () => 
     asked: { prompt: string }[] = [],
     events: string[] = [];
   const fail = { reply: false, update: false };
-  store.data.machines = [{ id: 'm2', name: 'machine-b', enabled: true, session: 'default' }] as Machine[];
+  store.data.machines = [{ id: 'm2', name: 'machine-b', enabled: true }] as Machine[];
   store.data.projects = structuredClone(bindProjects);
   store.data.agentConfigs = structuredClone(bindConfigs);
   store.data.lastAgentConfigId = 'c2';
@@ -16872,7 +16858,6 @@ const taskRequests = (f: {
   m: Machine;
   deps: { app: (id: string) => App };
 }) => {
-  f.m.session = 'default';
   return new AgentTasks(f.store, { topics: f.topics, tasks: f.tasks, app: f.deps.app, send: async () => 'om_root' });
 };
 const endAsk = { agent: 'a1', outcome: 'achieved', reason: '周报已整理并发给了所有者' };

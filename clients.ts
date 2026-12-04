@@ -260,7 +260,7 @@ export class Clients {
       if (others.length) this.store.log('所有者通道', overlap([m, ...others]), 'error');
     }
     this.joined(m);
-    return { machine: { id: m.id, name: m.name, session: m.session }, heartbeatMs: this.heartbeatMs };
+    return { machine: { id: m.id, name: m.name }, heartbeatMs: this.heartbeatMs };
   }
   // The id of the machine whose client is in on ws, if any.
   idOn(ws: WebSocket) {

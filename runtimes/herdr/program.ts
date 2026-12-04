@@ -1,10 +1,11 @@
 // Running the herdr program: the one place that knows its command line (--session first), how it takes paths, which variables of the
-// environment it must not see, and how it prints a result or a failure. The herdr module runs it for its operations. Until the control
-// plane speaks the runtime interface, the client's herdr method runs it for the control plane too (see machine.ts), and the control
-// plane reads what it printed with herdrResult (see operations in core.ts).
+// environment it must not see, and how it prints a result or a failure. The herdr module runs it for its operations (see herdr.ts).
 import os from 'node:os';
 import { local, run } from '../../machine-tools.ts';
-import type { HerdrArg, Ran } from '../../link.ts';
+import type { Ran } from '../../link.ts';
+
+// An argument of the herdr CLI: a string passed as it is, or {path} for a path of the machine.
+export type HerdrArg = string | { path: string };
 
 const coded = (code: string, message: string) => Object.assign(Error(message), { code });
 

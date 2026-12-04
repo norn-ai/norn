@@ -34,14 +34,15 @@ import type {
 // 13: every client registers as the relay of its machine's Herdr and carries the requests and notices that Herdr hands it between machines
 // through the control plane (forward, listAgents and notice of ControlApi; runRequest and deliverNotice of ClientApi, see relay.ts and
 // network.ts); the hello names the machine's Herdr session, and the control plane ends the connection of a machine whose name or session
-// changed with closeCodes.changed, so that its client registers again under the new ones. A client of 12 has none of it.
+// changed with closeCodes.changed, so that its client registers again under the new ones (15 drops the session). A client of 12 has none of it.
 // 14: the owner channel is a module that a client loads from its config (see owner-channel.ts), so its methods are named for the channel, not
 // for the implementation that was the only one (ownerMessage, ownerChat, ownerReply, ownerSend, ownerImage, ownerFile, ownerDocAccess), and a
 // client that has one names it in its hello (ownerChannel); the control plane routes by that and not by a name in its environment.
 // 15: a client loads a runtime module from its config (see runtime.ts), names it in its hello (runtime) and serves the operations of the
-// runtime (agentStart and the others of ClientApi) in place of the herdr method, which stays only until the control plane has moved to them;
-// the relay of the agent network goes through the module, which reaches its own herdr session, so runRequest and deliverNotice ignore the
-// session of their params and reject with the codes of the runtime (runtime_unreachable for herdr_unreachable).
+// runtime (agentStart and the others of ClientApi), which replace the herdr method that ran herdr commands for the control plane; the
+// relay of the agent network goes through the module, which reaches its own session, so runRequest and deliverNotice no longer take one
+// and reject with the codes of the runtime (runtime_unreachable for herdr_unreachable). The machine of a hello has no session either:
+// where the agents of a machine run is the runtime's own business.
 export const protocol = 15;
 // The kinds of agent whose sessions prepareLaunch can resume (see ClientApi), and so the only ones whose sessions a topic records (see
 // Topics.keepSession). Antigravity is not one: agy --conversation <id> takes an id, but one it lacks starts a new conversation with only a
@@ -58,8 +59,6 @@ export type Methods<A extends Api> = {
 };
 // What a command on a machine resolves to whatever its exit status; code is null when a signal ended it.
 export type Ran = { code: number | null; stdout: string; stderr: string };
-// An argument of the Herdr CLI: a string passed as it is, or {path} for a path of the machine.
-export type HerdrArg = string | { path: string };
 // A skill as it goes to a machine: its name, the digest of its files and the files, {relative path: base64}.
 export type SkillFiles = { name: string; digest: string; files: Record<string, string> };
 // A skill as the control plane lists it to a machine to compare: its name and the digest of its files.
@@ -117,7 +116,6 @@ export function forwardLimitMs(request: unknown) {
 // may take (see Clients.call), except the heartbeat's ping.
 export type ClientApi = OwnerApi & {
   ping: { params: {}; result: {} };
-  herdr: { params: Timed<{ session: string; args: readonly HerdrArg[] }>; result: Ran };
   // The runtime of the client's machine (see runtime.ts, where each operation and its params are described). Each method is the operation of
   // that name with its params, and rejects with the code of the runtime's error. The results are objects: agentStart resolves to the new
   // agent's reference, and the operations that list resolve to their list under the name of the list. agentStart takes up to 90 s unless
@@ -198,22 +196,21 @@ export type ClientApi = OwnerApi & {
   // response_too_large for an answer over 20 MB. Their messages are for the agent and carry no token.
   callService: { params: Timed<ServiceRequest>; result: ServiceAnswer };
   // The agent network (see AgentNetwork in runtime.ts and network.ts), which the client's runtime reaches on a connection of its own for each
-  // request; the runtime knows its own session, so session is ignored. runRequest sends request, a JSON API request that the runtime of
+  // request. runRequest sends request, a JSON API request that the runtime of
   // another machine handed its relay, and resolves to the one response that the runtime writes back, success or error, as it wrote it.
   // deliverNotice hands notice to the runtime and resolves to its response, which ends the notice whether it is a success or an error. Both
   // reject with code runtime_unreachable when the runtime does not listen or closes the connection without an answer,
   // runtime_invalid_response for an answer that is not a JSON object, and timed_out after timeoutMs; the notice is then still to be delivered.
   // A runtime without a network rejects with runtime_refused.
-  runRequest: { params: Timed<{ session: string; request: object }>; result: { response: object } };
-  deliverNotice: { params: Timed<{ session: string; notice: CallNotice }>; result: { response: object } };
+  runRequest: { params: Timed<{ request: object }>; result: { response: object } };
+  deliverNotice: { params: Timed<{ notice: CallNotice }>; result: { response: object } };
   // networkAgents: the agents of the runtime as the network lists them to other machines (see AgentNetwork.agents), with the same codes.
   networkAgents: { params: Timed<{}>; result: { agents: object[] } };
 };
 // What the client of a machine asks of the control plane (see Clients): the hello with which its connection gets in, and the requests of
 // bridge-schedule, bridge-skill, bridge-message, bridge-task and bridge-call, which the client passes on without looking into them (see serve in client.ts).
 // The hello names the services of the client's config (services; the names only), the owner channel that it loaded (ownerChannel, the
-// channel's name, left out when it has none) and the runtime that it loaded (runtime, the runtime's name), and its answer the machine with
-// its Herdr session.
+// channel's name, left out when it has none) and the runtime that it loaded (runtime, the runtime's name), and its answer the machine.
 // forward, listAgents and notice are what the Herdr of the client's machine hands its relay (see Network): forward runs request on the
 // Herdr of machine and resolves to its response; listAgents resolves to the agents of every machine in the network, each with its machine;
 // notice delivers notice to the calling agent on machine, or keeps it to deliver later. They reject with code unknown_machine for a machine
@@ -221,7 +218,7 @@ export type ClientApi = OwnerApi & {
 export type ControlApi = {
   hello: {
     params: { protocol: number; host: string; services: string[]; ownerChannel?: string; runtime: string };
-    result: { machine: { id: string; name: string; session: string }; heartbeatMs: number };
+    result: { machine: { id: string; name: string }; heartbeatMs: number };
   };
   forward: { params: { machine: string; request: object }; result: { response: object } };
   listAgents: { params: {}; result: { agents: object[] } };

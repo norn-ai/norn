@@ -58,7 +58,7 @@ export class Network {
     this.checkMember(target);
     const limitMs = forwardLimitMs(request);
     try {
-      return await this.deps.call(target, 'runRequest', { session: target.session, request }, { timeoutMs: limitMs });
+      return await this.deps.call(target, 'runRequest', { request }, { timeoutMs: limitMs });
     } catch (e) {
       throw refused('offline', why(target, e, limitMs));
     }
@@ -133,7 +133,7 @@ export class Network {
   async deliver(m: Machine, notice: CallNotice) {
     let answer;
     try {
-      answer = await this.deps.call(m, 'deliverNotice', { session: m.session, notice }, { timeoutMs: deliverMs });
+      answer = await this.deps.call(m, 'deliverNotice', { notice }, { timeoutMs: deliverMs });
     } catch (e) {
       return why(m, e, deliverMs);
     }

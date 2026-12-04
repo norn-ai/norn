@@ -212,7 +212,7 @@ function herdrNetwork(
 ): AgentNetwork {
   let center: () => NetworkCenter | null = () => null;
   const relay = new Relay({ env, center: () => center(), log });
-  const methods = relayMethods(env);
+  const methods = relayMethods(session, env);
   return {
     join(machine, reach) {
       center = reach;
@@ -222,11 +222,11 @@ function herdrNetwork(
       relay.stop();
     },
     run: neutral(async ({ request, timeoutMs }) => {
-      const { response } = await methods.runRequest({ session, request, timeoutMs });
+      const { response } = await methods.runRequest({ request, timeoutMs });
       return response;
     }),
     deliver: neutral(async ({ notice, timeoutMs }) => {
-      const { response } = await methods.deliverNotice({ session, notice, timeoutMs });
+      const { response } = await methods.deliverNotice({ notice, timeoutMs });
       return response;
     }),
     agents: neutral(async ({ timeoutMs } = {}) => {

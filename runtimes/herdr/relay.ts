@@ -77,20 +77,23 @@ export function askHerdr(socket: string, request: object, timeoutMs: number) {
 }
 
 // What the control plane asks of the client for the agent network (see ClientApi in link.ts): runRequest runs a request that the Herdr of
-// another machine handed its relay, and deliverNotice hands a notice of a call to the calling agent here. env is as for herdrSocket.
-export function relayMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, 'runRequest' | 'deliverNotice'> {
+// another machine handed its relay, and deliverNotice hands a notice of a call to the calling agent here. Both go to the Herdr of session
+// session, the one of the runtime that serves them; env is as for herdrSocket.
+export function relayMethods(
+  session: string,
+  env: NodeJS.ProcessEnv,
+): Pick<Methods<ClientApi>, 'runRequest' | 'deliverNotice'> {
+  const socket = () => herdrSocket(name(session, 'session'), env);
   return {
-    async runRequest({ session, request, timeoutMs = 12000 }) {
-      const socket = herdrSocket(name(session, 'session'), env);
+    async runRequest({ request, timeoutMs = 12000 }) {
       if (!isObject(request)) throw invalid('request');
-      return { response: await askHerdr(socket, request, timeoutMs) };
+      return { response: await askHerdr(socket(), request, timeoutMs) };
     },
-    async deliverNotice({ session, notice, timeoutMs = 12000 }) {
-      const socket = herdrSocket(name(session, 'session'), env);
+    async deliverNotice({ notice, timeoutMs = 12000 }) {
       const params = callNoticeOf(notice);
       if (!params) throw invalid('notice');
       const request = { id: 'relay:notice', method: 'agent.deliver_call_notice', params };
-      return { response: await askHerdr(socket, request, timeoutMs) };
+      return { response: await askHerdr(socket(), request, timeoutMs) };
     },
   };
 }

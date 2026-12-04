@@ -4,7 +4,6 @@ import path from 'node:path';
 import http from 'node:http';
 import { link, protocol, closeCodes } from './link.ts';
 import { methods, loginEnvironment, stripped } from './machine.ts';
-import { herdrSettings } from './runtimes/herdr/herdr.ts';
 import type { ClientApi, ControlApi, Methods, Peer } from './link.ts';
 import type { OwnerChannel } from './owner-channel.ts';
 import type { Runtime } from './runtime.ts';
@@ -374,7 +373,7 @@ export async function main(env = process.env) {
     log,
     {
       ping: () => ({}),
-      ...methods({ herdr: herdrProgram(config.runtime), env: shellEnv, ownerChannel, services: config.services }),
+      ...methods({ env: shellEnv, ownerChannel, services: config.services }),
       ...runtimeMethods(runtime),
     },
     (machine) => runtime.network?.join(machine.name, () => peer()),
@@ -382,9 +381,4 @@ export async function main(env = process.env) {
   serve(socket, peer).catch((e) =>
     log(`没能打开 bridge-schedule、bridge-skill 和 bridge-message 用的 socket ${socket}：${e.message}`),
   );
-}
-// The herdr program that the herdr link method runs, which the control plane still uses until it moves to the runtime methods: the one of
-// the herdr module's settings. A runtime of another module has none, and the method then runs the program at the default path.
-function herdrProgram(config: RuntimeConfig | undefined) {
-  return herdrSettings(config?.module ? undefined : config?.settings).bin;
 }

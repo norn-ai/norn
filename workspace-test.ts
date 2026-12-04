@@ -28,7 +28,7 @@ const env = {
   GIT_TERMINAL_PROMPT: '0',
 };
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
-const client = methods({ herdr: 'unused', env });
+const client = methods({ env });
 const data = path.join(home, '.local/share/herdr-bridge');
 // The URL of a repository of the origins, and what the origin holds: a bare repository with one commit on main that has README.md.
 const url = (name: string) => `ssh://git@example.com/team/${name}.git`;

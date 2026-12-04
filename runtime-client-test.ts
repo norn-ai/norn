@@ -221,12 +221,12 @@ test('networkAgents, runRequest and deliverNotice go through the network of the 
   const methods = runtimeMethods(fakeRuntime({ network }).runtime);
   assert.deepEqual(await methods.networkAgents({ timeoutMs: 600 }), { agents: [{ pane_id: 'w1:p1' }] });
   const request = { id: 'r', method: 'agent.get', params: {} };
-  assert.deepEqual(await methods.runRequest({ session: 'ignored', request, timeoutMs: 700 }), {
+  assert.deepEqual(await methods.runRequest({ request, timeoutMs: 700 }), {
     response: { id: 'r', result: { type: 'ok' } },
   });
   const notice = { pane_id: 'w1:p1', agent: 'claude', call_id: 7, text: 'done' };
   await assert.rejects(
-    async () => methods.deliverNotice({ session: 'ignored', notice, timeoutMs: 800 }),
+    async () => methods.deliverNotice({ notice, timeoutMs: 800 }),
     (e: Thrown) => e.code === 'runtime_unreachable',
   );
   assert.deepEqual(calls, [
@@ -240,11 +240,11 @@ test('networkAgents, runRequest and deliverNotice go through the network of the 
     (e: Thrown) => e.code === 'runtime_refused',
   );
   await assert.rejects(
-    async () => without.runRequest({ session: 'default', request }),
+    async () => without.runRequest({ request }),
     (e: Thrown) => e.code === 'runtime_refused',
   );
   await assert.rejects(
-    async () => without.deliverNotice({ session: 'default', notice }),
+    async () => without.deliverNotice({ notice }),
     (e: Thrown) => e.code === 'runtime_refused',
   );
 });

@@ -75,12 +75,12 @@ export function sampleState() {
         error: '',
       },
     ],
-    // As the server derives them: Herdr is polled only through an online client, so any other machine is disabled or offline.
+    // As the server derives them: the agents of a machine are listed only through an online client, so any other machine is disabled or offline.
     machines: [
       {
         id: 'm-1',
         name: 'machine-b',
-        session: 'default',
+        runtime: 'herdr',
         enabled: true,
         hasToken: true,
         client: { state: 'online', host: 'machine-b-host', since: 1 },
@@ -102,7 +102,7 @@ export function sampleState() {
       {
         id: 'm-2',
         name: 'machine-c',
-        session: 'work',
+        runtime: 'herdr',
         enabled: true,
         hasToken: true,
         client: { state: 'online', host: 'machine-c-host', since: 1 },
@@ -113,7 +113,6 @@ export function sampleState() {
       {
         id: 'm-3',
         name: 'laptop',
-        session: 'default',
         enabled: false,
         hasToken: false,
         client: { state: 'offline' },
@@ -123,7 +122,6 @@ export function sampleState() {
       {
         id: 'm-4',
         name: 'cpu3',
-        session: 'default',
         enabled: true,
         hasToken: true,
         client: { state: 'refused', error: '版本不一致：控制面协议 1，客户端协议 2' },
@@ -133,7 +131,6 @@ export function sampleState() {
       {
         id: 'm-5',
         name: 'machine-d',
-        session: 'default',
         enabled: true,
         hasToken: true,
         client: { state: 'online', host: 'machine-d-host', since: 1 },

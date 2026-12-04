@@ -24,28 +24,25 @@ export function enqueue<T>(queues: Map<string, Promise<unknown>>, key: string, t
   });
   return run;
 }
-// A machine of Bridge: where its Herdr session runs, which Bridge reaches through the client of the machine (see clients.ts), and whether
-// Bridge uses it: enabled, which the console turns off to stop polling the machine and opening or prompting topics there while its client
-// stays connected. The client's token is kept apart (see Clients.issue). The name is one that Herdr takes for the machine of its relay
-// (server.relay.register of Herdr's JSON API): 1 to 64 ASCII letters, digits, -, _ or .
+// A machine of Bridge: a machine whose agents Bridge reaches through the client of the machine (see clients.ts), and whether Bridge uses
+// it: enabled, which the console turns off to stop listing the machine's agents and opening or prompting topics there while its client
+// stays connected. Where those agents run is the business of the client's runtime (see runtime.ts). The client's token is kept apart (see
+// Clients.issue). The name is one that the agent network takes for a machine: 1 to 64 ASCII letters, digits, -, _ or .
 export function normalizeMachine(b: {
   id?: string;
   name?: unknown;
-  session?: unknown;
   enabled?: unknown;
   [field: string]: unknown;
 }): Machine {
-  const session = text(b.session || 'default', 80);
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(session)) throw Error('Herdr session 名称无效');
   const name = text(b.name);
   if (!/^[A-Za-z0-9._-]{1,64}$/.test(name))
     throw Error('机器名称只能由 1 到 64 个英文字母、数字、-、_ 或 . 组成：Agent 用它指明其他机器上的 Agent');
-  return { id: b.id || uuid(), name, session, enabled: Boolean(b.enabled) };
+  return { id: b.id || uuid(), name, enabled: Boolean(b.enabled) };
 }
 // Saves the machine of request b (see normalizeMachine): a new machine without b.id, else the fields of machine b.id, which has to be
 // disconnected (not enabled) first. A name that another machine has is refused: agents address the agents of other machines by the
-// machine's name (<target>@<machine>). Returns the machine as the state holds it and whether its name or its Herdr session
-// changed, which its client learns only from a new hello.
+// machine's name (<target>@<machine>). Returns the machine as the state holds it and whether its name changed, which its client learns
+// only from a new hello.
 export function saveMachine(store: Store, b: Parameters<typeof normalizeMachine>[0]) {
   const fields = normalizeMachine(b);
   const old = b.id ? store.data.machines.find((m) => m.id === b.id) : undefined;
@@ -58,7 +55,7 @@ export function saveMachine(store: Store, b: Parameters<typeof normalizeMachine>
     store.save();
     return { machine: fields, changed: false };
   }
-  const changed = old.name !== fields.name || old.session !== fields.session;
+  const changed = old.name !== fields.name;
   Object.assign(old, fields);
   store.save();
   return { machine: old, changed };
@@ -81,7 +78,7 @@ export function migrateMachines(store: Store) {
   }
   store.log(
     '机器连接',
-    `机器改为经客户端连接，去掉了 ${old.map((m) => m.name).join('、')} 的连接方式、地址、端口和 Herdr 路径${paths.length ? `；${paths.join('，')}，请写进对应机器客户端配置的 herdr` : ''}`,
+    `机器改为经客户端连接，去掉了 ${old.map((m) => m.name).join('、')} 的连接方式、地址、端口和 Herdr 路径${paths.length ? `；${paths.join('，')}，请写进对应机器客户端配置的 runtime.settings.bin` : ''}`,
   );
 }
 // What the control plane does on a machine m, each through the client of m with one of its methods (see machine.ts): call(m,method,params,

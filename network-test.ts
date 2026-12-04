@@ -31,15 +31,15 @@ const notice = (callId: number): CallNotice => ({
   text: `[herdr] call ${callId} finished: codex agent reviewer@machine-a (pane w1:p2@machine-a) ended its turn with a reply.`,
 });
 
-// A Network over the state in dir (a new temporary one unless given) with the machines machine-a (session work) and machine-b, both enabled and
+// A Network over the state in dir (a new temporary one unless given) with the machines machine-a and machine-b, both enabled and
 // with their clients in. A request to a client is recorded in sent and answered with what answers(machine name, method) gives, ok by
 // default; the clients that are in are the ids in online, and the clock is now.
 function fixture(dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-network-'))) {
   const store = new Store(dir);
   if (!store.data.machines.length) {
     store.data.machines.push(
-      { id: 'm1', name: 'machine-a', session: 'work', enabled: true },
-      { id: 'm2', name: 'machine-b', session: 'default', enabled: true },
+      { id: 'm1', name: 'machine-a', enabled: true },
+      { id: 'm2', name: 'machine-b', enabled: true },
     );
     store.save();
   }
@@ -68,7 +68,7 @@ function fixture(dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-network-'))
 }
 const removeDir = (dir: string) => fs.rmSync(dir, { recursive: true, force: true });
 
-test('a request that a Herdr hands its relay is forwarded by machine name to the client of that machine, with its Herdr session and the time the request may take there, and resolves to the response of that Herdr', async () => {
+test('a request that a Herdr hands its relay is forwarded by machine name to the client of that machine, with the time the request may take there, and resolves to the response of that Herdr', async () => {
   const f = fixture();
   try {
     const request = { id: 'cli:agent:read', method: 'agent.read', params: { target: 'reviewer', source: 'recent' } };
@@ -85,13 +85,13 @@ test('a request that a Herdr hands its relay is forwarded by machine name to the
       {
         machine: 'machine-a',
         method: 'runRequest',
-        params: { session: 'work', request },
+        params: { request },
         options: { timeoutMs: 300000 },
       },
       {
         machine: 'machine-a',
         method: 'runRequest',
-        params: { session: 'work', request: prompt },
+        params: { request: prompt },
         options: { timeoutMs: 660000 },
       },
     ]);
@@ -175,9 +175,9 @@ test('the network listing holds the agents of every machine in the network as th
   const f = fixture();
   try {
     f.store.data.machines.push(
-      { id: 'm3', name: 'machine-c', session: 'default', enabled: true },
-      { id: 'm4', name: 'machine-d', session: 'default', enabled: false },
-      { id: 'm5', name: 'machine-e', session: 'default', enabled: true },
+      { id: 'm3', name: 'machine-c', enabled: true },
+      { id: 'm4', name: 'machine-d', enabled: false },
+      { id: 'm5', name: 'machine-e', enabled: true },
     );
     f.online.add('m4');
     f.online.add('m5');
@@ -230,13 +230,13 @@ test('a notice for a machine in the network goes to its client, which hands it t
       {
         machine: 'machine-b',
         method: 'deliverNotice',
-        params: { session: 'default', notice: notice(3) },
+        params: { notice: notice(3) },
         options: { timeoutMs: 10000 },
       },
       {
         machine: 'machine-b',
         method: 'deliverNotice',
-        params: { session: 'default', notice: notice(4) },
+        params: { notice: notice(4) },
         options: { timeoutMs: 10000 },
       },
     ]);
@@ -262,7 +262,7 @@ test('a notice for a machine in the network goes to its client, which hands it t
       );
     // Only the fields of a notice go on.
     await f.network.notice(machineA, { machine: 'machine-b', notice: { ...notice(7), extra: 'x' } });
-    assert.deepEqual(f.sent.at(-1)!.params, { session: 'default', notice: notice(7) });
+    assert.deepEqual(f.sent.at(-1)!.params, { notice: notice(7) });
   } finally {
     removeDir(f.dir);
   }
@@ -314,10 +314,10 @@ test('a notice for a machine outside the network, or whose client cannot reach i
     await after.network.flush(after.machine('machine-b'));
     assert.deepEqual(sentIds(after), [1, 2]);
     assert.deepEqual(
-      after.sent.map((s) => [s.machine, s.method, s.params.session]),
+      after.sent.map((s) => [s.machine, s.method]),
       [
-        ['machine-b', 'deliverNotice', 'default'],
-        ['machine-b', 'deliverNotice', 'default'],
+        ['machine-b', 'deliverNotice'],
+        ['machine-b', 'deliverNotice'],
       ],
     );
     assert.deepEqual(kept(after), [2, 3]);

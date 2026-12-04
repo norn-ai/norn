@@ -274,19 +274,19 @@ test('machine cards list Herdr agents with their status, mark agents without a s
   expect(screen.getByText('Agent', { selector: '.metric span' }).nextElementSibling!.textContent).toBe('3');
 });
 
-test('machine cards show the Herdr session and the status Bridge polls through the client, with no connection type or address', async () => {
+test('machine cards show the runtime of the client and the status Bridge gets through it, with no connection type, address or session', async () => {
   stubFetch({ '/api/state': sampleState() });
   const user = userEvent.setup();
   render(<App />);
   await user.click(await screen.findByRole('button', { name: /^机器连接/ }));
 
   const names = ['machine-b', 'machine-c', 'laptop', 'cpu3', 'machine-d'];
-  expect(names.map((name) => card(name).querySelector('.card-title p')!.textContent)).toEqual([
-    'session default',
-    'session work',
-    'session default',
-    'session default',
-    'session default',
+  expect(names.map((name) => card(name).querySelector('.card-title p')?.textContent)).toEqual([
+    '运行时 herdr',
+    '运行时 herdr',
+    undefined,
+    undefined,
+    undefined,
   ]);
   expect(names.map((name) => card(name).querySelector('.card-icon use')!.getAttribute('href'))).toEqual(
     names.map(() => '#i-server'),
@@ -331,16 +331,15 @@ test('connecting or refreshing a machine reports whether Herdr connected, the cl
   await waitFor(() => expect(toast()).toBe('连接未成功，查看错误信息'));
 });
 
-test('adding a machine saves its name and session, then goes straight on to generating the token of its client', async () => {
+test('adding a machine saves its name, then goes straight on to generating the token of its client', async () => {
   const state = sampleState();
   const config = '{\n  "url": "ws://bridge-host:8080/api/client",\n  "token": "secret"\n}\n';
   const fetch = stubFetch({
     '/api/state': () => state,
-    '/api/machines/save': ({ name, session, enabled }: Pick<Machine, 'name' | 'session' | 'enabled'>) => {
+    '/api/machines/save': ({ name, enabled }: Pick<Machine, 'name' | 'enabled'>) => {
       state.machines.push({
         id: 'm-6',
         name,
-        session,
         enabled,
         hasToken: false,
         client: { state: 'offline' },
@@ -364,7 +363,7 @@ test('adding a machine saves its name and session, then goes straight on to gene
 
   expect(await screen.findByRole('heading', { name: '生成客户端 token' })).toBeTruthy();
   expect(document.querySelectorAll('dialog')).toHaveLength(1);
-  expect(bodyOf(fetch, '/api/machines/save')).toEqual({ name: 'cpu9', session: 'default', enabled: true });
+  expect(bodyOf(fetch, '/api/machines/save')).toEqual({ name: 'cpu9', enabled: true });
   await waitFor(() => expect(callsTo(fetch, '/api/state')).toBe(before + 1));
   expect(within(card('cpu9')).getByText('离线')).toBeTruthy();
   expect(within(card('cpu9')).getByText('客户端离线')).toBeTruthy();
@@ -380,8 +379,8 @@ test('editing a disabled machine saves it by its id, closes the dialog and fetch
   const state = sampleState();
   const fetch = stubFetch({
     '/api/state': () => state,
-    '/api/machines/save': ({ id, name, session, enabled }: Pick<Machine, 'id' | 'name' | 'session' | 'enabled'>) => {
-      state.machines[2] = { ...state.machines[2], name, session, enabled, state: 'offline' };
+    '/api/machines/save': ({ id, name, enabled }: Pick<Machine, 'id' | 'name' | 'enabled'>) => {
+      state.machines[2] = { ...state.machines[2], name, enabled, state: 'offline' };
       return { id };
     },
   });
@@ -395,12 +394,7 @@ test('editing a disabled machine saves it by its id, closes the dialog and fetch
   await user.click(screen.getByRole('button', { name: '保存并连接' }));
 
   await waitFor(() => expect(dialog()).toBeNull());
-  expect(bodyOf(fetch, '/api/machines/save')).toEqual({
-    id: 'm-3',
-    name: 'laptop2',
-    session: 'default',
-    enabled: true,
-  });
+  expect(bodyOf(fetch, '/api/machines/save')).toEqual({ id: 'm-3', name: 'laptop2', enabled: true });
   await waitFor(() => expect(within(card('laptop2')).getByText('离线')).toBeTruthy());
 });
 

@@ -146,8 +146,9 @@ function accessOf(chatType: Binding['chatType'], access: unknown): Pick<Binding,
   if (chatType === 'p2p') throw Error('私聊不能对群成员开放');
   return { access };
 }
-// A binding routes one chat of an app to a default project and a default agent configuration; every topic in that chat gets its own agent
-// session in Herdr (see topics.ts). app, chat and its type come from Feishu, never from the client, and a direct chat needs no mention.
+// A binding routes one chat of an app to a default project and a default agent configuration; every topic in that chat gets an agent of
+// its own on the machine of that configuration (see topics.ts). app, chat and its type come from Feishu, never from the client, and a
+// direct chat needs no mention.
 export function normalizeBinding(
   b: BindingFields,
   chat: { appId: string; chatId: string; chatType: Binding['chatType'] },

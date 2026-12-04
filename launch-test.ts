@@ -23,7 +23,7 @@ const env = {
 };
 fs.writeFileSync(env.GIT_CONFIG_GLOBAL, '[user]\n name = t\n email = t@example.com\n[init]\n defaultBranch = main\n');
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
-const client = methods({ herdr: 'unused', env });
+const client = methods({ env });
 type Launch = {
   kind: Kind;
   model?: string;
@@ -329,7 +329,7 @@ test('a directory outside Git inherits the trust of an ancestor, and is register
   assert.equal(readJson(store).projects[d].hasTrustDialogAccepted, true);
   // Where the configuration directory of Claude is set, the file is in it.
   const config = dir('claude-config'),
-    elsewhere = methods({ herdr: 'unused', env: { ...env, CLAUDE_CONFIG_DIR: config } });
+    elsewhere = methods({ env: { ...env, CLAUDE_CONFIG_DIR: config } });
   await launch({ kind: 'claude', dir: d }, elsewhere);
   assert.equal(readJson(path.join(config, '.claude.json')).projects[d].hasTrustDialogAccepted, true);
   await assert.rejects(
@@ -431,7 +431,7 @@ test('Claude resumes the session to resume when its transcript is under the key 
   assert.equal((await prepare({ kind: 'claude', dir: long, resume: sessionId(5) })).resumed, false);
   // Where the configuration directory of Claude is set, its projects are in it.
   const config = dir('resume-claude-config'),
-    elsewhere = methods({ herdr: 'unused', env: { ...env, CLAUDE_CONFIG_DIR: config } });
+    elsewhere = methods({ env: { ...env, CLAUDE_CONFIG_DIR: config } });
   claudeSession(real, sessionId(6), { config });
   assert.equal((await prepare({ kind: 'claude', dir: real, resume: sessionId(6) }, elsewhere)).resumed, true);
   assert.equal((await prepare({ kind: 'claude', dir: real, resume: id }, elsewhere)).resumed, false);
@@ -470,7 +470,7 @@ test('Codex resumes the session to resume with its resume command before its opt
     assert.equal((await prepare({ kind: 'codex', model: 'gpt-5.5', dir: real, resume })).resumed, resumed, resume);
   // Where the home of Codex is set, its sessions are in it.
   const codexHome = dir('resume-codex-home'),
-    elsewhere = methods({ herdr: 'unused', env: { ...env, CODEX_HOME: codexHome } });
+    elsewhere = methods({ env: { ...env, CODEX_HOME: codexHome } });
   codexSession(real, sessionId(15), { codexHome });
   assert.equal((await prepare({ kind: 'codex', dir: real, resume: sessionId(15) }, elsewhere)).resumed, true);
   assert.equal((await prepare({ kind: 'codex', dir: real, resume: id }, elsewhere)).resumed, false);

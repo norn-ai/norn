@@ -6,7 +6,7 @@ import type { CallNotice } from './link.ts';
 // collection takes its shape from here.
 
 // A machine of Bridge (see normalizeMachine in core.ts). tokenHash is the SHA-256 of its client's token (see Clients.issue).
-export type Machine = { id: string; name: string; session: string; enabled: boolean; tokenHash?: string };
+export type Machine = { id: string; name: string; enabled: boolean; tokenHash?: string };
 // The open platform that an app uses: Feishu, Lark, or the https address of a custom one.
 export type AppDomain = 'feishu' | 'lark' | `https://${string}`;
 // A Feishu app (see normalizeApp in platform.ts). Feishu names the app and its bot (see Platforms.syncBot), whose avatar is stored beside

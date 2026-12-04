@@ -6,7 +6,7 @@ import { workspaceMethods } from './workspace.ts';
 import { launchMethods } from './launch.ts';
 import { ownerChannelMethods } from './owner-channel-client.ts';
 import { serviceMethods } from './services.ts';
-import { runHerdr, withoutHerdrVariables } from './runtimes/herdr/program.ts';
+import { withoutHerdrVariables } from './runtimes/herdr/program.ts';
 import type { Service } from './services.ts';
 import type { Methods, ClientApi, SkillFiles, SkillDigest } from './link.ts';
 import type { OwnerChannel } from './owner-channel.ts';
@@ -146,27 +146,21 @@ async function stock(kept: string, { name: n, digest, files }: SkillFiles) {
   }
   return target;
 }
-// The methods of a client whose Herdr is the program at herdr (a leading ~/ is the home directory), whose commands run with env (see
-// loginEnvironment), and which reads and sends as the owner through ownerChannel, on the machine that has one (see owner-channel-client.ts), and offers the local HTTP services of its config at services (see services.ts). The methods of the runtime are not among them (see runtimeMethods). Every request carries
-// timeoutMs, the most that a command it runs may take (see run).
+// The methods of a client whose commands run with env (see loginEnvironment), and which reads and sends as the owner through ownerChannel,
+// on the machine that has one (see owner-channel-client.ts), and offers the local HTTP services of its config at services (see
+// services.ts). The methods of the runtime are not among them (see runtimeMethods). Every request carries timeoutMs, the most that a
+// command it runs may take (see run).
 export function methods({
-  herdr,
   env,
   ownerChannel,
   services = {},
 }: {
-  herdr: string;
   env: NodeJS.ProcessEnv;
   ownerChannel?: OwnerChannel;
   services?: Record<string, Service>;
 }): Omit<Methods<ClientApi>, 'ping' | keyof RuntimeMethods> {
   const git = gitRunner(env);
   return {
-    // The Herdr CLI in session session with args, each a string passed as it is or {path} for a path of this machine (see runHerdr).
-    herdr({ session, args, timeoutMs }) {
-      if (!Array.isArray(args)) throw invalid('args');
-      return runHerdr(herdr, string(session, 'session'), args, { env, timeoutMs });
-    },
     // Writes body (base64) as <root>/<dir>/<name> and resolves to the absolute path of the file. root is a .herdr-bridge directory: it gets a
     // .gitignore of * unless it has one, and its directories other than dir that have not changed for 7 days are removed along the way.
     // Directories are created 0700 and the file 0600.
