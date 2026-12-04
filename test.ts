@@ -15110,6 +15110,7 @@ test("the client, bridge-schedule, bridge-skill, bridge-message and bridge-call 
       'machine.ts',
       'owner-channel-client.ts',
       'projects.ts',
+      'runtimes/herdr/program.ts',
       'runtimes/herdr/relay.ts',
       'services.ts',
       'workspace.ts',

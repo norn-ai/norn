@@ -7,6 +7,7 @@ import { launchMethods } from './launch.ts';
 import { ownerChannelMethods } from './owner-channel-client.ts';
 import { serviceMethods } from './services.ts';
 import { relayMethods } from './runtimes/herdr/relay.ts';
+import { runHerdr, withoutHerdrVariables } from './runtimes/herdr/program.ts';
 import type { Service } from './services.ts';
 import type { Methods, ClientApi, SkillFiles, SkillDigest } from './link.ts';
 import type { OwnerChannel } from './owner-channel.ts';
@@ -18,12 +19,11 @@ import type { OwnerChannel } from './owner-channel.ts';
 // The directories under working directories that Bridge owns: those of the attachments of topics (see Topics.attach). The client stores
 // attachments and removes directories only there.
 export const attachmentFolder = '.herdr-bridge';
-// env without the HERDR_* variables, which would make Herdr and the hooks of agents report to the pane of whoever started the client, and
-// without what a shell sets for itself, such as PWD, which would be wrong for a command that runs elsewhere.
+// env without the HERDR_* variables, which would make Herdr and the hooks of agents report to the pane of whoever started the client (see
+// withoutHerdrVariables), and without what a shell sets for itself, such as PWD, which would be wrong for a command that runs elsewhere.
+const shellOwn = ['PWD', 'OLDPWD', 'SHLVL', '_'];
 export const stripped = (env: NodeJS.ProcessEnv) =>
-  Object.fromEntries(
-    Object.entries(env).filter(([k]) => !k.startsWith('HERDR_') && !['PWD', 'OLDPWD', 'SHLVL', '_'].includes(k)),
-  );
+  Object.fromEntries(Object.entries(withoutHerdrVariables(env)).filter(([key]) => !shellOwn.includes(key)));
 // The environment of the user's shell ($SHELL, else that of the passwd entry) as a login shell without a terminal: what its startup files set
 // up, such as the PATH where the user installed git or herdr, which the PATH of a user service lacks. zsh reads ~/.zshenv also without
 // a login, which is all that sshd gave Bridge's commands before the clients, but bash reads no file at all then; as a login shell zsh adds
@@ -160,15 +160,12 @@ export function methods({
   ownerChannel?: OwnerChannel;
   services?: Record<string, Service>;
 }): Omit<Methods<ClientApi>, 'ping'> {
-  const program = herdr.replace(/^~\//, os.homedir() + '/');
   const git = gitRunner(env);
   return {
-    // The Herdr CLI in session session with args, each a string passed as it is or {path} for a path of this machine (Herdr itself does not
-    // expand ~ in --cwd).
+    // The Herdr CLI in session session with args, each a string passed as it is or {path} for a path of this machine (see runHerdr).
     herdr({ session, args, timeoutMs }) {
       if (!Array.isArray(args)) throw invalid('args');
-      const argv = args.map((a) => (typeof a === 'string' ? a : local(a?.path, '路径参数')));
-      return run(program, ['--session', string(session, 'session'), ...argv], { env, timeoutMs });
+      return runHerdr(herdr, string(session, 'session'), args, { env, timeoutMs });
     },
     // Writes body (base64) as <root>/<dir>/<name> and resolves to the absolute path of the file. root is a .herdr-bridge directory: it gets a
     // .gitignore of * unless it has one, and its directories other than dir that have not changed for 7 days are removed along the way.

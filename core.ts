@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { herdrResult } from './runtimes/herdr/program.ts';
 import type { ClientApi, HerdrArg } from './link.ts';
 import type { Machine, State, Log } from './state.ts';
 import type { HerdrRequest } from './request-cards.ts';
@@ -87,14 +88,6 @@ export function migrateMachines(store: Store) {
     `机器改为经客户端连接，去掉了 ${old.map((m) => m.name).join('、')} 的连接方式、地址、端口和 Herdr 路径${paths.length ? `；${paths.join('，')}，请写进对应机器客户端配置的 herdr` : ''}`,
   );
 }
-// Herdr reports a failed request as one {"id","error":{"code","message"}} line on stderr and exits non-zero; keep its code.
-function failure(text: string) {
-  try {
-    const { error } = JSON.parse(text.trim().split('\n').at(-1)!);
-    if (error?.code) return Object.assign(Error(error.message), { code: error.code });
-  } catch {}
-  return Error((text || '远程命令失败').slice(-1000));
-}
 // What Herdr prints for the commands whose result Bridge reads: an agent of `herdr agent list`, which `herdr api snapshot` lists too, with
 // the panes, tabs and workspaces that name them. Herdr versions without replies, requests or tool call records leave out their seq and ids.
 export type Agent = {
@@ -175,13 +168,8 @@ export type Operations = ReturnType<typeof operations>;
 export function operations(call: Call) {
   return {
     async herdr<const A extends readonly HerdrArg[]>(m: Machine, args: A, options?: Options): Promise<HerdrResult<A>> {
-      const r = await call(m, 'herdr', { session: m.session, args }, options);
-      if (r.code !== 0) throw failure(r.stderr || r.stdout);
-      try {
-        return JSON.parse(r.stdout).result;
-      } catch {
-        throw Error('远程服务未返回有效 JSON');
-      }
+      const ran = await call(m, 'herdr', { session: m.session, args }, options);
+      return herdrResult(ran) as HerdrResult<A>;
     },
     storeFile: (m: Machine, root: string, dir: string, name: string, body: Uint8Array) =>
       call(m, 'storeFile', { root, dir, name, body: Buffer.from(body).toString('base64') }, { timeoutMs: 60000 }),
