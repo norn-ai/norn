@@ -4,7 +4,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { link, protocol, closeCodes } from './link.ts';
 import { methods, loginEnvironment, stripped } from './machine.ts';
-import { Relay } from './relay.ts';
+import { Relay } from './runtimes/herdr/relay.ts';
 import type { ClientApi, ControlApi, Methods, Peer } from './link.ts';
 import type { OwnerChannel } from './owner-channel.ts';
 import type { ScheduleOps } from './agent-schedules.ts';
@@ -348,7 +348,7 @@ export async function main(env = process.env) {
     shellEnv = stripped(env);
   }
   // Without its socket the client runs on, and only bridge-schedule, bridge-skill and bridge-message fail on this machine. The relay of
-  // this machine's Herdr (see relay.ts) registers once a hello names the machine and its Herdr session, and follows a rename.
+  // this machine's Herdr (see runtimes/herdr/relay.ts) registers once a hello names the machine and its Herdr session, and follows a rename.
   const socket = clientSocket(env);
   const relay = new Relay({ env: shellEnv, center: () => peer(), log });
   const peer = run(

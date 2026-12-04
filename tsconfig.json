@@ -20,5 +20,5 @@
     "allowJs": true,
     "skipLibCheck": true
   },
-  "include": ["*.ts", "bin/*.ts", "worktree-branch.mjs"]
+  "include": ["*.ts", "bin/*.ts", "runtimes/**/*.ts", "worktree-branch.mjs"]
 }

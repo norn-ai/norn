@@ -1,9 +1,9 @@
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { forwardLimitMs, callNoticeOf } from './link.ts';
-import { invalid, name } from './machine-tools.ts';
-import type { ClientApi, ControlApi, Methods, Peer, CallNotice } from './link.ts';
+import { forwardLimitMs, callNoticeOf } from '../../link.ts';
+import { invalid, name } from '../../machine-tools.ts';
+import type { ClientApi, ControlApi, Methods, Peer, CallNotice } from '../../link.ts';
 // The client's side of the agent network. A Herdr server reaches the agents of other machines through a relay that registers with it over
 // its JSON API (server.relay.register, see "Agents on other machines" in Herdr's socket API docs); the Bridge client of each machine is
 // that relay for its machine's Herdr. Relay keeps the registration and carries what Herdr hands it to the control plane (see network.ts),

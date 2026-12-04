@@ -79,8 +79,8 @@ import { link, protocol, closeCodes } from './link.ts';
 import type { Api, ControlApi, Peer } from './link.ts';
 import { Clients } from './clients.ts';
 import { configText, serve, consoleUrl, readConfig } from './client.ts';
-import { herdrSocket } from './relay.ts';
-import { fakeHerdrApi } from './fake-herdr-api.ts';
+import { herdrSocket } from './runtimes/herdr/relay.ts';
+import { fakeHerdrApi } from './runtimes/herdr/fake-herdr-api.ts';
 import type { App, Binding, Machine, Topic, Kind, State, Schedule, Skill, Log, AgentConfig, Project } from './state.ts';
 import type { ConsoleMachine, ConsoleTopic } from './console-state.ts';
 import type { ClientStatus } from './clients.ts';
@@ -15109,7 +15109,7 @@ test("the client, bridge-schedule, bridge-skill, bridge-message and bridge-call 
       'machine.ts',
       'owner-channel-client.ts',
       'projects.ts',
-      'relay.ts',
+      'runtimes/herdr/relay.ts',
       'services.ts',
       'workspace.ts',
     ],

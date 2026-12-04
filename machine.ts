@@ -6,7 +6,7 @@ import { workspaceMethods } from './workspace.ts';
 import { launchMethods } from './launch.ts';
 import { ownerChannelMethods } from './owner-channel-client.ts';
 import { serviceMethods } from './services.ts';
-import { relayMethods } from './relay.ts';
+import { relayMethods } from './runtimes/herdr/relay.ts';
 import type { Service } from './services.ts';
 import type { Methods, ClientApi, SkillFiles, SkillDigest } from './link.ts';
 import type { OwnerChannel } from './owner-channel.ts';
@@ -147,7 +147,7 @@ async function stock(kept: string, { name: n, digest, files }: SkillFiles) {
   return target;
 }
 // The methods of a client whose Herdr is the program at herdr (a leading ~/ is the home directory), whose commands run with env (see
-// loginEnvironment), and which reads and sends as the owner through ownerChannel, on the machine that has one (see owner-channel-client.ts), the local HTTP services of its config at services (see services.ts), and the Herdr of its machine for the agent network (see relay.ts). Every request carries
+// loginEnvironment), and which reads and sends as the owner through ownerChannel, on the machine that has one (see owner-channel-client.ts), the local HTTP services of its config at services (see services.ts), and the Herdr of its machine for the agent network (see runtimes/herdr/relay.ts). Every request carries
 // timeoutMs, the most that a command it runs may take (see run).
 export function methods({
   herdr,
