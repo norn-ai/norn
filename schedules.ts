@@ -528,7 +528,11 @@ export class Schedules {
     try {
       const routed = await routeTask({
         store: this.store,
-        askModel: this.askModel ?? (async () => ({ reason: '未配置模型服务' })),
+        askModel:
+          this.askModel ??
+          (async () => {
+            throw Error('未配置模型服务');
+          }),
         binding: b,
         task: s.task,
         projectId: b.defaultProjectId,
