@@ -9294,6 +9294,34 @@ test('with agent configurations to choose from, the model reads the name, machin
       String(answer),
     );
 });
+test('a configuration that may only run some commands says so in its line of the routing prompt, so that the model does not pick it for other work', async () => {
+  const prompts: string[] = [];
+  const ask: AskModel = async (prompt) => {
+    prompts.push(prompt);
+    return 'AGENT=日常';
+  };
+  const restricted = (allowedCommands: string[]): AgentConfig => ({
+    id: 'c3',
+    name: '管家',
+    machineId: 'm',
+    kind: 'claude',
+    permissionMode: 'auto',
+    allowedCommands,
+  });
+  for (const commands of [['butler'], ['butler', 'git', 'ol']])
+    await nameTask(ask, 'x', {
+      projects: null,
+      branch: false,
+      configs: { ...configChoice, candidates: [...pickable, restricted(commands)] },
+    });
+  assert.match(prompts[0], /\n- 管家: machine machine-a, Claude, permission mode auto, only runs the command butler\n/);
+  assert.match(
+    prompts[1],
+    /\n- 管家: machine machine-a, Claude, permission mode auto, only runs the commands butler, git and ol\n/,
+  );
+  // A configuration without commands to run is not restricted, and its line says nothing of commands.
+  assert.doesNotMatch(prompts[0], /- 日常:[^\n]*command/);
+});
 test('the model names the branch of a task alone when the project is fixed, with the prompt of the worktree-task plugin; a task without text, a failed call or an unusable answer leave no branch and say why', async () => {
   const asked: { prompt: string }[] = [];
   const ask =

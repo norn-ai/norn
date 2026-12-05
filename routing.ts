@@ -39,6 +39,11 @@ function projectLine(project: Pick<Project, 'name' | 'description'>) {
   return `- ${oneLine(project.name, 100)}${description}`;
 }
 
+// What a configuration that may only run some commands says of them: an agent that runs nothing else is no choice for other work.
+function commandsTrait(commands: string[]) {
+  return commands.length === 1 ? `only runs the command ${commands[0]}` : `only runs the commands ${listed(commands)}`;
+}
+
 // One line of the list of configurations: its exact name, then what the model may weigh, then what it is for in the owner's words.
 function configLine(config: AgentConfig, options: ConfigOptions) {
   const machine = options.machines.find((m) => m.id === config.machineId)?.name ?? '?';
@@ -47,6 +52,7 @@ function configLine(config: AgentConfig, options: ConfigOptions) {
     kinds[config.kind],
     ...(config.model ? [`model ${config.model}`] : []),
     ...(config.kind === 'claude' ? [`permission mode ${permissionMode(config)}`] : []),
+    ...(config.allowedCommands?.length ? [commandsTrait(config.allowedCommands)] : []),
   ];
   const description = config.description ? '. ' + oneLine(config.description, 500) : '';
   const marked = config.id === options.defaultId ? ' [default]' : '';
