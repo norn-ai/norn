@@ -186,6 +186,7 @@ export function App() {
           key={dialog.key}
           binding={dialog.binding!}
           projects={state.projects}
+          agentConfigs={state.agentConfigs}
           onClose={closeDialog}
           onSaved={saved}
         />

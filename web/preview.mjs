@@ -204,6 +204,7 @@ function createPreviewState() {
         kind: 'claude',
         model: 'claude-sonnet-4',
         permissionMode: 'default',
+        description: '日常写代码、改需求和排查问题，默认配置。',
       },
       {
         id: 'c-2',
@@ -213,6 +214,8 @@ function createPreviewState() {
         model: 'claude-opus-4',
         permissionMode: 'auto',
         allowedCommands: ['git status', 'git diff', 'npm test'],
+        description: '代码审查和只读排查，开放给群成员使用。',
+        openToMembers: true,
       },
       {
         id: 'c-3',
@@ -220,14 +223,17 @@ function createPreviewState() {
         machineId: 'm-1',
         kind: 'codex',
         model: 'gpt-5-codex',
+        description: '批量重构、补测试或明确指定用 Codex 的任务。',
       },
       {
         id: 'c-4',
         name: 'ws-south · Antigravity',
         machineId: 'm-2',
         kind: 'agy',
+        description: '在 ws-south 上运行的任务或界面调试。',
       },
     ],
+    defaultAgentConfigId: 'c-1',
     bindings: [
       {
         id: 'b-1',
@@ -624,6 +630,12 @@ export function previewApiPlugin() {
             qr: `data:image/svg+xml,${encodeURIComponent(avatarSvg('QR', '#1b1e22'))}`,
           };
           return sendJson(res, state.registration);
+        }
+
+        if (path === '/api/agent-configs/default' && req.method === 'POST') {
+          const body = await readJson(req);
+          if (state.agentConfigs.some((c) => c.id === body.id)) state.defaultAgentConfigId = body.id;
+          return sendJson(res, { ok: true });
         }
 
         if (req.method === 'POST') {

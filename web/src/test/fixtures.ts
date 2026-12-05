@@ -156,6 +156,7 @@ export function sampleState() {
       { id: 'c-1', name: 'machine-b · Claude', machineId: 'm-1', kind: 'claude', permissionMode: 'default' },
       { id: 'c-2', name: 'machine-b · Codex', machineId: 'm-1', kind: 'codex' },
     ] as ConsoleState['agentConfigs'],
+    defaultAgentConfigId: 'c-1',
     bindings: [
       {
         id: 'b-1',

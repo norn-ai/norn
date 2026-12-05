@@ -7,7 +7,8 @@ import { FormDialog, useFields } from './FormDialog.tsx';
 
 // Create an agent configuration (none given) or edit one. The machine is what selects the model environment. The name starts as the machine,
 // the kind and the model, and follows them for as long as it is still that. Only Claude has a permission mode and a limit on the commands it
-// may run (one program name per line); the other kinds leave both out.
+// may run (one program name per line); the other kinds leave both out. The description tells the routing model which tasks suit this
+// configuration, and openToMembers marks whether topics opened by non-owner group members may use it.
 export function AgentConfigDialog({
   config,
   machines,
@@ -28,13 +29,15 @@ export function AgentConfigDialog({
       v.kind as Kind,
       v.model.trim(),
     );
-  const { values, set, field } = useFields({
+  const { values, set, field, checkbox } = useFields({
     name: config?.name || nameFor({ machineId, kind, model }),
     machineId,
     kind,
     model,
     permissionMode: config?.permissionMode || 'default',
     allowedCommands: config?.allowedCommands?.join('\n') || '',
+    description: config?.description || '',
+    openToMembers: Boolean(config?.openToMembers),
   });
 
   // The field that the name follows: a change also renames the configuration while its name is still the one its fields gave.
@@ -59,6 +62,8 @@ export function AgentConfigDialog({
       kind: values.kind,
       ...(model && { model }),
       ...claude,
+      description: values.description,
+      openToMembers: values.openToMembers,
     });
     onSaved();
   }
@@ -122,6 +127,19 @@ export function AgentConfigDialog({
           </label>
         </>
       )}
+      <label>
+        说明
+        <textarea
+          rows={3}
+          placeholder="什么样的任务用这套配置，开话题时给模型看，例如：写代码和改需求"
+          {...field('description')}
+        />
+      </label>
+      <label className="checkbox">
+        <input type="checkbox" {...checkbox('openToMembers')} />
+        <span>成员开的话题可以用</span>
+      </label>
+      <p className="field-hint">群里开放给成员的绑定中，成员开的话题只在打开了这一项的配置里选</p>
     </FormDialog>
   );
 }
