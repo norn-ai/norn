@@ -10675,7 +10675,7 @@ test("a caller opens a topic in a chat without a binding: the chat is bound to t
     f.close();
   }
 });
-test("a caller opens a topic in a bound chat with the chat's binding: the project of the request is ignored, an unknown one too, and so is an agent configuration that an older caller still sends, and the chat's name is not read; without a title the topic is named like one that a message opens, without a root text (or a blank one) the root message is the title, and a long title or root text is cut", async () => {
+test("a caller opens a topic in a bound chat with the chat's binding: the project of the request is ignored, an unknown one too, and so is a field that it does not read, such as agentConfigId, and the chat's name is not read; without a title the topic is named like one that a message opens, without a root text (or a blank one) the root message is the title, and a long title or root text is cut", async () => {
   const f = apiTopicFixture();
   try {
     const prompt = '把首页的按钮改成蓝色，然后跑一遍测试，最后提交一个合并请求';

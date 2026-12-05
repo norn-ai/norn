@@ -122,7 +122,7 @@ export class ApiTopics {
   // The fields of request, checked before anything goes to Feishu: chatId is an open chat id, prompt a text of at most promptLimit characters,
   // and title, rootText, key and projectId are texts when given. A title is cut to 60 characters, and without one the topic is named like
   // one that a message opens (see titleOf); a root text is cut to 100, and without one the root message is the title. Any other field is
-  // not read, such as the agentConfigId that callers of before routed configurations send. Throws with the code invalid_request.
+  // not read. Throws with the code invalid_request.
   check(request: Record<string, unknown>): Checked {
     const { chatId, prompt } = request;
     if (typeof chatId !== 'string' || !/^oc_[a-zA-Z0-9]+$/.test(chatId))
