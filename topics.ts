@@ -237,7 +237,7 @@ export class Topics {
   // a resource of a received message, or rejects with code too_large past limit bytes. threadMessages(app,messageId,{after,limit}) reads the
   // thread that a message is in and members(app,chatId) the people of a chat, which name the writers of the thread (see
   // Platforms.threadMessages); message(app,messageId) reads one message back, which names a topic that a bare mention opens (see
-  // titleOfBareMention); threadTimeoutMs is how long the thread may be read. now() is the clock.
+  // nameFromRoot); threadTimeoutMs is how long the thread may be read. now() is the clock.
   constructor(
     store: Store,
     {
@@ -352,8 +352,12 @@ export class Topics {
               clip(sent.text, 4000),
           }
         : msg;
-      const title = bare ? await this.titleOfBareMention(a, b, rootId) : titleOf(msg);
-      return this.begin(a, b, rootId, { title, msg: openingMsg, reaction: msg.messageId }).delivered;
+      // The topic is recorded before anything is awaited (see begin), so a bare mention opens it under the fixed title, and the root post
+      // names it when it has been read.
+      const title = bare ? bareMentionTitle : titleOf(msg);
+      const { topic, delivered } = this.begin(a, b, rootId, { title, msg: openingMsg, reaction: msg.messageId });
+      if (bare) void this.nameFromRoot(a, b, topic);
+      return delivered;
     }
     // At most once: the id is on disk before the runtime is called, and a message seen before is dropped.
     t.messageIds = [...t.messageIds, msg.messageId].slice(-50);
@@ -367,15 +371,17 @@ export class Topics {
     if (t.state === 'closed' && [slash.stop, slash.release].includes(text)) return;
     return this.deliver(a, b, t, msg, { reaction: msg.messageId });
   }
-  // The title of a topic that a bare mention in a thread opens: it says what the thread is about, which is what the root post says, in the
-  // way a message names a topic (see titleOf). Without text in the post, or when it cannot be read in time, the fixed title. Never rejects.
-  async titleOfBareMention(a: App, b: Binding, rootId: string) {
+  // Names topic t, which a bare mention in a thread opened under the fixed title, after what the root post of the thread says, in the way a
+  // message names a topic (see titleOf). The title stays when the post has no text, when it cannot be read in time, and when something else
+  // renamed the topic meanwhile. The launch of the agent may start before the post is read and then shows the fixed title as its label; that
+  // is accepted, because preparing the workspace normally takes far longer than reading one message. Never rejects.
+  async nameFromRoot(a: App, b: Binding, t: Topic) {
     try {
-      const root = await within(this.threadTimeoutMs, this.message(a, rootId));
-      return (root && titleOf(root)) || bareMentionTitle;
+      const root = await within(this.threadTimeoutMs, this.message(a, t.rootId));
+      const title = root && titleOf(root);
+      if (title && t.title === bareMentionTitle) this.update(t, { title });
     } catch (e) {
       this.store.log('话题上下文', `${a.name} → ${b.name}：没有读到话题的首条消息，${brief(e)}`, 'error');
-      return bareMentionTitle;
     }
   }
   // The topic whose draft card is the message that msg replies to in the owner's direct chat b, where Messages posts the cards of drafts that

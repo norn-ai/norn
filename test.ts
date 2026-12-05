@@ -7717,6 +7717,8 @@ test('a reply under another person’s post that only mentions the bot opens a t
         bareMentionText,
       ].join('\n'),
     ]);
+    // The title is read after the topic is opened, and replaces the fixed one when the read returns.
+    await new Promise((resolve) => setImmediate(resolve));
     const [t] = f.store.data.topics;
     assert.deepEqual([t.title, t.task!.content], ['登录页白屏了', bareMentionText]);
     assert.deepEqual(
@@ -7739,6 +7741,7 @@ test('a topic opened by a message that only mentions the bot is titled with a fi
     assert.equal(promptsOf(unreadable)[0], bareMentionText);
     textless.thread.messages = [threadMessage('om_root', 1000, 'zhang', '', { content: '' })];
     await textless.send(message);
+    await new Promise((resolve) => setImmediate(resolve));
     assert.equal(textless.store.data.topics[0].title, '话题里的消息');
   } finally {
     unreadable.close();
@@ -7759,6 +7762,51 @@ test('a message that only mentions the bot in the thread of a topic that exists 
     assert.match(promptsOf(f)[1], /\[李四（群成员）\] 补一句/);
     assert.equal(f.store.data.topics.length, 1);
     assert.deepEqual(f.thread.titleReads, []);
+  } finally {
+    f.close();
+  }
+});
+test('two bare mentions in one thread, the second before the post is read, open one topic that the second message goes to, and the title is the post’s once it is read', async () => {
+  const f = threadFixture({ binding: { requireMention: true } });
+  f.thread.messages = [threadMessage('om_root', 1000, 'zhang', '登录页白屏了')];
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  f.deps.message = async (_app, messageId) => {
+    await held;
+    return f.thread.messages.find((x) => x.messageId === messageId);
+  };
+  f.topics.message = f.deps.message;
+  try {
+    await f.send({ messageId: 'om_at1', rootId: 'om_root', content: '', mentionedBot: true });
+    await f.send({ messageId: 'om_at2', rootId: 'om_root', content: '', mentionedBot: true });
+    assert.equal(f.store.data.topics.length, 1);
+    assert.deepEqual(f.store.data.topics[0].messageIds, ['om_at1', 'om_at2']);
+    assert.equal(promptsOf(f).length, 2);
+    assert.equal(f.store.data.topics[0].title, '话题里的消息');
+    release();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(f.store.data.topics[0].title, '登录页白屏了');
+    assert.equal(new Store(f.dir).data.topics[0].title, '登录页白屏了');
+  } finally {
+    f.close();
+  }
+});
+test('a topic that was renamed before the post is read keeps its name', async () => {
+  const f = threadFixture({ binding: { requireMention: true } });
+  f.thread.messages = [threadMessage('om_root', 1000, 'zhang', '登录页白屏了')];
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  f.deps.message = async (_app, messageId) => {
+    await held;
+    return f.thread.messages.find((x) => x.messageId === messageId);
+  };
+  f.topics.message = f.deps.message;
+  try {
+    await f.send({ messageId: 'om_at1', rootId: 'om_root', content: '', mentionedBot: true });
+    f.store.data.topics[0].title = '接管 · 别的名字';
+    release();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(f.store.data.topics[0].title, '接管 · 别的名字');
   } finally {
     f.close();
   }
