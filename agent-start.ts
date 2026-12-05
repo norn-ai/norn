@@ -54,7 +54,8 @@ export type Routed = {
 // Decides the project, the branch and the agent configuration for a task on binding, in at most one call of the model, which gets only what
 // is still open: a direct chat's project, among all projects (with the branch, since the project it picks may need one); the branch of a
 // group's fixed project when its worktrees have one; and the configuration when more than one of candidates (see startableConfigs) can run
-// the task. With nothing open the model is not asked. A configuration that the model does not pick is the fallback (see fallbackConfig).
+// the task, with the fixed project named, whose description that of a configuration may refer to. With nothing open the model is not
+// asked. A configuration that the model does not pick is the fallback (see fallbackConfig).
 // Branches are deduplicated against all topics and active schedule runs.
 export async function routeTask({
   store,
@@ -85,6 +86,7 @@ export async function routeTask({
   const direct = !projectId;
   const question: Question = {
     projects: direct && projects.length > 0 ? projects : null,
+    fixedProject: project,
     branch: direct ? projects.length > 0 : hasBranch(project) && !branch,
     configs: candidates.length > 1 ? { candidates, machines, defaultId: defaultAgentConfigId } : null,
   };

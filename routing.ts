@@ -17,9 +17,11 @@ export type ConfigOptions = {
   defaultId?: string;
 };
 // What a routing call asks: the projects to pick one of (null when the project is fixed), whether to name a branch, and the configurations
-// to pick one of (null when there is nothing to pick).
+// to pick one of (null when there is nothing to pick). fixedProject is the project of the task when it is fixed, such as that of a group,
+// which the model reads when it picks a configuration, since the description of one may say which projects it is for.
 export type Question = {
   projects: Project[] | null;
+  fixedProject?: Project;
   branch: boolean;
   configs: ConfigOptions | null;
 };
@@ -73,7 +75,7 @@ function configRules(options: ConfigOptions) {
 }
 
 // The prompt of a routing call that asks more than the branch alone: the model must answer with exactly the lines of what is open.
-function routingPrompt(task: string, { projects, branch, configs }: Question) {
+function routingPrompt(task: string, { projects, fixedProject, branch, configs }: Question) {
   const lines: { key: string; format: string; duty: string }[] = [];
   if (projects)
     lines.push({
@@ -97,6 +99,7 @@ function routingPrompt(task: string, { projects, branch, configs }: Question) {
   sections.push(branch ? `${branchRules}\n- ${onlyLines}` : onlyLines);
   if (configs) sections.push(configRules(configs));
   if (projects) sections.push(`Projects:\n${projects.map(projectLine).join('\n')}`);
+  if (configs && fixedProject) sections.push(`The requirement belongs to this project:\n${projectLine(fixedProject)}`);
   if (configs)
     sections.push(`Agent configurations:\n${configs.candidates.map((c) => configLine(c, configs)).join('\n')}`);
   sections.push(`Requirement:\n${task}`);

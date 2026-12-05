@@ -4388,6 +4388,27 @@ test('a new topic gets its agent configuration from the routing call: the model 
     f.close();
   }
 });
+test('the routing prompt of a group topic names the project of the group, so that a configuration described for a project can be picked for its tasks; that of a direct chat lists the projects to choose from instead', async () => {
+  const group = configsFixture({ project: { name: 'alerts', description: '告警值班的巡检' } });
+  const direct = configsFixture({
+    project: { name: 'alerts', description: '告警值班的巡检' },
+    binding: { chatType: 'p2p', defaultProjectId: undefined },
+  });
+  try {
+    await group.send({ messageId: 'om_1', content: '看看昨晚的告警' });
+    await direct.send({ messageId: 'om_1', content: '看看昨晚的告警' });
+    assert.match(
+      group.naming[0].prompt,
+      /\n\nThe requirement belongs to this project:\n- alerts: 告警值班的巡检\n\nAgent configurations:\n/,
+    );
+    assert.doesNotMatch(group.naming[0].prompt, /Projects:/);
+    assert.match(direct.naming[0].prompt, /\n\nProjects:\n- alerts: 告警值班的巡检\n\nAgent configurations:\n/);
+    assert.doesNotMatch(direct.naming[0].prompt, /belongs to this project/);
+  } finally {
+    group.close();
+    direct.close();
+  }
+});
 test('a task that says which agent to use gets it: the routing prompt carries the task and tells the model to follow such a wish among the configurations it lists', async () => {
   const f = configsFixture();
   f.fake.model = (prompt) =>
@@ -9294,6 +9315,30 @@ test('with agent configurations to choose from, the model reads the name, machin
       String(answer),
     );
 });
+test('when the project is fixed and a configuration is asked, the routing prompt names the project of the task, whose description the descriptions of the configurations may refer to; the branch alone is still asked with the prompt of the worktree-task plugin', async () => {
+  const prompts: string[] = [];
+  const ask: AskModel = async (prompt) => {
+    prompts.push(prompt);
+    return 'BRANCH=feat/x\nAGENT=日常';
+  };
+  const alerts: Project = { ...routable_[0], name: '告警值班', description: '告警值班的\n巡检' };
+  await nameTask(ask, '看看昨晚的告警', { projects: null, fixedProject: alerts, branch: false, configs: configChoice });
+  await nameTask(ask, '看看昨晚的告警', { projects: null, fixedProject: alerts, branch: true, configs: configChoice });
+  await nameTask(ask, 'x', {
+    projects: null,
+    fixedProject: { ...alerts, name: 'notes', description: '' },
+    branch: false,
+    configs: configChoice,
+  });
+  await nameTask(ask, '看看昨晚的告警', { projects: null, fixedProject: alerts, branch: true, configs: null });
+  for (const prompt of prompts.slice(0, 2))
+    assert.match(
+      prompt,
+      /\n\nThe requirement belongs to this project:\n- 告警值班: 告警值班的 巡检\n\nAgent configurations:\n/,
+    );
+  assert.match(prompts[2], /\n\nThe requirement belongs to this project:\n- notes\n\nAgent configurations:\n/);
+  assert.equal(prompts[3], namingPrompt('看看昨晚的告警'));
+});
 test('a configuration that may only run some commands says so in its line of the routing prompt, so that the model does not pick it for other work', async () => {
   const prompts: string[] = [];
   const ask: AskModel = async (prompt) => {
@@ -9976,6 +10021,8 @@ test('each run of a schedule is routed like a topic with the task as its text: i
       f.launched.map(([machine, params]) => [machine, (params as Sent).kind]),
       [['n', 'codex']],
     );
+    // The binding is a group whose project is fixed: the prompt names it.
+    assert.match(f.naming[0].prompt, /\n\nThe requirement belongs to this project:\n- work\n\nAgent configurations:\n/);
     assert.match(scheduleLogs(f).at(-1)![1], /第 1 次独立运行已启动，模型按任务选了 Agent 配置「machine-c · Codex」$/);
     f.store.data.machines[0].enabled = false;
     f.rt.hosts.n = {
