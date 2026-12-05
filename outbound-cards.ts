@@ -1,6 +1,7 @@
 import { plain, submitForm, clip } from './request-cards.ts';
 import { untitled } from './message-cards.ts';
 import type { ButtonValue } from './request-cards.ts';
+import { hideAddressesInPlainText } from './card-text.ts';
 import type { Mention, OwnerChat } from './state.ts';
 import type { OwnerMessage, Sent, DocGrant } from './owner-channel.ts';
 import type { Delivery } from './task-types.ts';
@@ -14,7 +15,10 @@ import type { Judgment } from './draft-judgments.ts';
 // oversized), so it loads only Node's built-in modules and the modules above.
 
 // A plain-text block with a documented JSON 2.0 text style, used here for grey notes.
-const styled = (content: string, style: object) => ({ tag: 'div', text: { tag: 'plain_text', content, ...style } });
+const styled = (content: string, style: object) => ({
+  tag: 'div',
+  text: { tag: 'plain_text', content: hideAddressesInPlainText(content), ...style },
+});
 // Secondary text is small and grey.
 const grey = (content: string) => styled(content, { text_size: 'notation', text_color: 'grey' });
 // Markdown punctuation in a chat name stays literal inside the fixed bold markers of a title.
