@@ -55,7 +55,8 @@ export type Routed = {
 // is still open: a direct chat's project, among all projects (with the branch, since the project it picks may need one); the branch of a
 // group's fixed project when its worktrees have one; and the configuration when more than one of candidates (see startableConfigs) can run
 // the task, with the fixed project named, whose description that of a configuration may refer to. With nothing open the model is not
-// asked. A configuration that the model does not pick is the fallback (see fallbackConfig).
+// asked, which is also the case when the binding fixes a configuration: the candidates are then that one alone. A configuration that the
+// model does not pick is the fallback (see fallbackConfig).
 // Branches are deduplicated against all topics and active schedule runs.
 export async function routeTask({
   store,
@@ -106,7 +107,7 @@ export async function routeTask({
       `${binding.name}：${direct && !project ? '没有选出项目' : '起名失败'}（${named.reason}），${chosenBranch && !named.branch ? '改用随机分支名' : '没有用上模型的结果'}`,
     );
   }
-  const { config, choice } = chooseConfig(candidates, named, defaultAgentConfigId);
+  const { config, choice } = chooseConfig(candidates, named, defaultAgentConfigId, binding.agentConfigId);
   if (question.configs && !named.config) {
     store.log(
       'Agent 会话',
@@ -119,9 +120,18 @@ export async function routeTask({
   return result;
 }
 
-// The configuration of a start among candidates: the only one there is, else the one that the model named, else the fallback.
-function chooseConfig(candidates: AgentConfig[], named: Named, defaultId: string | undefined) {
-  if (candidates.length === 1) return { config: candidates[0], choice: 'only' as const };
+// The configuration of a start among candidates: the only one there is (which the binding fixed, when it fixes one), else the one that the
+// model named, else the fallback.
+function chooseConfig(
+  candidates: AgentConfig[],
+  named: Named,
+  defaultId: string | undefined,
+  fixedId: string | undefined,
+) {
+  if (candidates.length === 1) {
+    const [config] = candidates;
+    return { config, choice: config.id === fixedId ? ('fixed' as const) : ('only' as const) };
+  }
   if (named.config) return { config: named.config, choice: 'model' as const };
   return fallbackConfig(candidates, defaultId);
 }

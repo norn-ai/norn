@@ -3,10 +3,11 @@ import type { AgentConfig, Binding } from '../../../state.ts';
 import { request } from '../api.ts';
 import { FormDialog, useFields } from './FormDialog.tsx';
 
-// Change the defaults of a binding: the project (a group's; a direct chat gets the one that fits each task) and, in a group, whether the
-// bot answers only when mentioned and who may write to it: only the owner, or everyone in the group. A binding has no agent configuration:
-// each topic gets one when it starts, and when a group is open to members their topics only use configurations marked openToMembers. The
-// name is the chat's in Feishu and follows it, so it is only shown. Topics that are already open keep the project they started with.
+// Change the defaults of a binding: the project (a group's; a direct chat gets the one that fits each task) and, in a group, an optional
+// fixed agent configuration, whether the bot answers only when mentioned, and who may write to it (only the owner, or everyone in the
+// group). Without a fixed configuration, each topic gets one when it starts, and when a group is open to members their topics only use
+// configurations marked openToMembers. The name is the chat's in Feishu and follows it, so it is only shown. Topics that are already open
+// keep the project and configuration they started with.
 export function BindingDialog({
   binding,
   projects,
@@ -24,15 +25,23 @@ export function BindingDialog({
   const memberConfigs = agentConfigs.filter((c) => c.openToMembers);
   const { values, field, checkbox } = useFields({
     defaultProjectId: binding.defaultProjectId || projects[0]?.id || '',
+    agentConfigId: binding.agentConfigId || '',
     requireMention: binding.requireMention,
     access: binding.access ?? 'owner',
   });
+  // When everyone in the group may write to the bot, only offer configurations open to members so the owner cannot pick one the server
+  // will refuse. Keep the currently selected configuration visible if it is not open to members, so nothing is hidden and saving lets the
+  // server explain.
+  const selectableConfigs =
+    values.access === 'members'
+      ? agentConfigs.filter((c) => c.openToMembers || c.id === values.agentConfigId)
+      : agentConfigs;
 
   async function save() {
-    const { defaultProjectId, requireMention, access } = values;
+    const { defaultProjectId, agentConfigId, requireMention, access } = values;
     await request('/bindings/save', {
       id: binding.id,
-      ...(group && { defaultProjectId, requireMention, access }),
+      ...(group && { defaultProjectId, agentConfigId: agentConfigId || null, requireMention, access }),
     });
     onSaved();
   }
@@ -59,6 +68,22 @@ export function BindingDialog({
           默认项目
           <input readOnly value="按任务自动选择" />
         </label>
+      )}
+      {group && (
+        <>
+          <label>
+            Agent 配置
+            <select {...field('agentConfigId')}>
+              <option value="">按任务自动选</option>
+              {selectableConfigs.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p className="field-hint">选定后，这个群的话题和定时任务都用这个配置，不再按任务挑选。</p>
+        </>
       )}
       {group && (
         <label className="checkbox">

@@ -117,12 +117,13 @@ export function normalizeApp(
 export type BindingFields = {
   name?: unknown;
   defaultProjectId?: unknown;
+  agentConfigId?: unknown;
   requireMention?: unknown;
   access?: unknown;
   enabled?: unknown;
   [field: string]: unknown;
 };
-type BindingData = Pick<State, 'bindings' | 'projects'>;
+type BindingData = Pick<State, 'bindings' | 'projects' | 'agentConfigs'>;
 // The default project of a binding of a chat of chatType, once checked: a group has a project that exists and a direct chat has none. One
 // that does not exist is refused with the code unknown_project, which a caller of the API reads (see ApiTopics).
 function defaultProject(
@@ -146,9 +147,26 @@ function accessOf(chatType: Binding['chatType'], access: unknown): Pick<Binding,
   if (chatType === 'p2p') throw Error('私聊不能对群成员开放');
   return { access };
 }
+// The agent configuration that a binding of a chat of chatType fixes, once checked, given the access it will have: a group's may fix one
+// that exists, null or an empty id leaves it routed, and a direct chat cannot fix one. A group that its members write to only fixes a
+// configuration that is open to members, because a topic that a member opens never runs as another (see startableConfigs).
+function fixedAgentConfig(
+  chatType: Binding['chatType'],
+  access: Binding['access'],
+  configId: unknown,
+  data: BindingData,
+): Pick<Binding, 'agentConfigId'> {
+  if (configId == null || configId === '') return {};
+  if (chatType === 'p2p') throw Error('私聊不固定 Agent 配置');
+  const config = data.agentConfigs.find((c) => c.id === configId);
+  if (!config) throw Error('Agent 配置不存在');
+  if (access === 'members' && !config.openToMembers)
+    throw Error('这个群允许群成员说话，只能固定对群成员开放的 Agent 配置');
+  return { agentConfigId: config.id };
+}
 // A binding routes one chat of an app to a default project, a group's; every topic in that chat gets an agent of its own, whose
-// configuration routing picks (see Topics.route). app, chat and its type come from Feishu, never from the client, and a direct chat needs
-// no mention.
+// configuration routing picks (see Topics.route), unless the binding fixes one. app, chat and its type come from Feishu, never from the
+// client, and a direct chat needs no mention.
 export function normalizeBinding(
   b: BindingFields,
   chat: { appId: string; chatId: string; chatType: Binding['chatType'] },
@@ -156,6 +174,7 @@ export function normalizeBinding(
 ): Binding {
   if (data.bindings.some((x) => x.appId === chat.appId && x.chatId === chat.chatId))
     throw Error('该聊天已有绑定，请先移除旧绑定');
+  const access = accessOf(chat.chatType, b.access);
   return {
     id: uuid(),
     name: text(b.name, 60),
@@ -164,8 +183,9 @@ export function normalizeBinding(
     chatType: chat.chatType,
     requireMention: chat.chatType === 'group' && b.requireMention !== false,
     enabled: true,
-    ...accessOf(chat.chatType, b.access),
+    ...access,
     ...defaultProject(chat.chatType, b.defaultProjectId, data),
+    ...fixedAgentConfig(chat.chatType, access.access, b.agentConfigId, data),
   };
 }
 // Creates the binding that b describes for chat and stores it.
@@ -192,9 +212,11 @@ export function bindingTarget(b: Binding, data: Pick<State, 'projects'>) {
   if (!b.defaultProjectId) return '按任务自动选择';
   return data.projects.find((p) => p.id === b.defaultProjectId)?.name ?? '?';
 }
-// Changes the defaults of a binding: the project (a group's), whether a group needs the mention, who may write to the bot in a group
-// (access) and whether the binding is on. A field that b lacks stays as it is, and nothing else changes: the name follows Feishu, the chat
-// is fixed. Topics already open keep the project they started with. Nothing changes when a field is invalid.
+// Changes the defaults of a binding: the project (a group's), the agent configuration it fixes (null or an empty id lets the chat be
+// routed again), whether a group needs the mention, who may write to the bot in a group (access) and whether the binding is on. A field
+// that b lacks stays as it is, and nothing else changes: the name follows Feishu, the chat is fixed. Topics already open keep the project and
+// configuration they started with. Nothing changes when a field is invalid, which includes a combination that the fields make: the
+// configuration is checked against the access that the binding will have.
 export function changeBinding(binding: Binding, b: BindingFields, data: BindingData) {
   const given = (k: keyof BindingFields) => Object.hasOwn(b, k);
   const next = defaultProject(
@@ -205,7 +227,16 @@ export function changeBinding(binding: Binding, b: BindingFields, data: BindingD
   for (const k of ['requireMention', 'enabled'] as const)
     if (given(k) && typeof b[k] !== 'boolean') throw Error('字段无效：' + k);
   const access = given('access') ? accessOf(binding.chatType, b.access) : undefined;
+  const nextAccess = access ? access.access : binding.access;
+  const config = fixedAgentConfig(
+    binding.chatType,
+    nextAccess,
+    given('agentConfigId') ? b.agentConfigId : binding.agentConfigId,
+    data,
+  );
   if (next.defaultProjectId) binding.defaultProjectId = next.defaultProjectId;
+  if (config.agentConfigId) binding.agentConfigId = config.agentConfigId;
+  else delete binding.agentConfigId;
   if (given('requireMention') && binding.chatType === 'group') binding.requireMention = b.requireMention as boolean;
   if (access) {
     if (access.access) binding.access = access.access;

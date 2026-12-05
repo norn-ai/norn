@@ -492,12 +492,47 @@ test('binding rows show the chat, its default project and the status; a direct c
   expect(screen.queryByText('最近投递')).toBeNull();
 });
 
+test('a binding row shows its fixed agent configuration under the project when one is set, and nothing extra without one', async () => {
+  const state = sampleState();
+  state.bindings.push({
+    id: 'b-2',
+    name: '告警巡检群',
+    appId: 'app-1',
+    chatId: 'oc_2',
+    chatType: 'group',
+    requireMention: false,
+    enabled: true,
+    defaultProjectId: 'p-2',
+    agentConfigId: 'c-2',
+  });
+  stubFetch({ '/api/state': () => state });
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await screen.findByRole('button', { name: /^会话绑定/ }));
+
+  const routed = screen.getByText('个人助手').closest('tr')!;
+  expect(within(routed).queryByText(/Agent 配置/)).toBeNull();
+  const fixed = screen.getByText('告警巡检群').closest('tr')!;
+  expect(within(fixed).getByText('test')).toBeTruthy();
+  expect(within(fixed).getByText('Agent 配置：machine-b · Codex')).toBeTruthy();
+});
+
 test('editing a binding changes its defaults by its id, closes the form and fetches the bindings again', async () => {
   const state = sampleState();
   const fetch = stubFetch({
     '/api/state': () => state,
-    '/api/bindings/save': ({ id, defaultProjectId }: { id: string; defaultProjectId: string }) => {
-      state.bindings = state.bindings.map((b) => (b.id === id ? { ...b, defaultProjectId } : b));
+    '/api/bindings/save': ({
+      id,
+      defaultProjectId,
+      agentConfigId,
+    }: {
+      id: string;
+      defaultProjectId: string;
+      agentConfigId: string | null;
+    }) => {
+      state.bindings = state.bindings.map((b) =>
+        b.id === id ? { ...b, defaultProjectId, agentConfigId: agentConfigId ?? undefined } : b,
+      );
       return { ok: true };
     },
   });
@@ -507,17 +542,21 @@ test('editing a binding changes its defaults by its id, closes the form and fetc
   await user.click(within(screen.getByText('个人助手').closest('tr')!).getByRole('button', { name: '编辑' }));
   expect(within(dialog()).getByRole('heading', { name: '编辑会话绑定' })).toBeTruthy();
   await user.selectOptions(screen.getByLabelText('默认项目'), 'test');
+  await user.selectOptions(screen.getByLabelText('Agent 配置'), 'machine-b · Codex');
   const before = callsTo(fetch, '/api/state');
   await user.click(within(dialog()).getByRole('button', { name: '保存' }));
   await waitFor(() => expect(dialog()).toBeNull());
   expect(bodyOf(fetch, '/api/bindings/save')).toEqual({
     id: 'b-1',
     defaultProjectId: 'p-2',
+    agentConfigId: 'c-2',
     requireMention: true,
     access: 'owner',
   });
   await waitFor(() => expect(callsTo(fetch, '/api/state')).toBe(before + 1));
-  expect(within(screen.getByText('个人助手').closest('tr')!).getByText('test')).toBeTruthy();
+  const row = screen.getByText('个人助手').closest('tr')!;
+  expect(within(row).getByText('test')).toBeTruthy();
+  expect(within(row).getByText('Agent 配置：machine-b · Codex')).toBeTruthy();
 });
 
 test('project cards show the name, how the topics share the directory, the description and what the project holds; they are created, edited and deleted from the page', async () => {

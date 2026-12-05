@@ -66,9 +66,11 @@ export type AgentConfig = {
 export type Person = { id: string; name?: string; owner: boolean };
 // A binding of one chat of an app (see normalizeBinding in platform.ts): what the topics of the chat default to. name is the chat's name in
 // Feishu, which Bridge keeps current. A group has a default project and every topic of its chat works on it; a direct chat has none and
-// each of its topics gets the project that fits its task. A binding has no agent configuration: each topic gets its own when it starts
-// (see Topics.route). access says who may write to the bot in a group: only the owners of the app, or every member of the group (see
-// openToMembers in access.ts); a binding without it is for the owners only, and a direct chat always is.
+// each of its topics gets the project that fits its task. A binding has no agent configuration of its own: each topic and each run of a
+// schedule gets one when it starts (see Topics.route), unless a group's binding fixes one with agentConfigId, which every start of the
+// chat then uses and nothing else is tried; a direct chat never fixes one. access says who may write to the bot in a group: only the
+// owners of the app, or every member of the group (see openToMembers in access.ts); a binding without it is for the owners only, and a
+// direct chat always is. A members binding only fixes a configuration that is open to members.
 export type Binding = {
   id: string;
   name: string;
@@ -79,6 +81,7 @@ export type Binding = {
   enabled: boolean;
   access?: 'members';
   defaultProjectId?: string;
+  agentConfigId?: string;
 };
 // How an agent asked its topic's task to end: as outcome with reason, in the turn after which the agent had stateSeq (see AgentState in
 // runtime.ts; null when it reported none, so that only the end of the topic applies it).

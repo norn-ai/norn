@@ -379,7 +379,8 @@ select { appearance: none; padding-right: 34px; background: var(--panel) var(--s
 select option { background: var(--panel); color: var(--ink); }
 label.checkbox { display: flex; align-items: flex-start; gap: 10px; margin-top: 14px; font-weight: 400; cursor: pointer; }
 label.checkbox input { width: 16px; height: 16px; margin: 2px 0 0; flex: none; accent-color: var(--focus); }
-.field-hint { margin: 4px 0 0 26px; font-size: var(--text-xs); line-height: 1.55; color: var(--muted); }
+.field-hint { margin: 6px 0 0; font-size: var(--text-xs); line-height: 1.55; color: var(--muted); }
+label.checkbox + .field-hint { margin: 4px 0 0 26px; }
 fieldset { margin: 18px 0 0; padding: 2px 14px 14px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--wash); }
 legend { padding: 0 6px; font: 500 var(--text-xs)/1.4 var(--sans); color: var(--muted); }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }

@@ -13,7 +13,13 @@ import { attachmentFolder } from './machine.ts';
 import { threadSinkName } from './thread-sink.ts';
 import { workspaceOf, sweepable, unused } from './workspaces.ts';
 import { routeTask, startAgentSession, workspaceTimeoutMs } from './agent-start.ts';
-import { startableConfigs, chosenConfigText, noConfigOnline, noConfigForMembers } from './agent-configs.ts';
+import {
+  startableConfigs,
+  chosenConfigText,
+  noConfigOnline,
+  noConfigForMembers,
+  fixedConfigCodes,
+} from './agent-configs.ts';
 import type { NormalizedMessage, ResourceDescriptor } from '@larksuite/channel';
 import type { Store, Operations } from './core.ts';
 import type { MachineRuntime } from './machine-runtime.ts';
@@ -57,7 +63,8 @@ const endedNotice = '该话题所在的 Agent 会话已退出，请发起新话�
   unchosen = '请选择要接管的 Agent';
 const unsupportedNotice = '暂不支持这类消息，目前只能转发文字、图片和文件';
 // What a new topic says when no agent configuration can run it (see startableConfigs), by the code of the error: none whose machine is
-// online, which a later message may find, or none that the owner opened to members, which only the owner can change.
+// online, which a later message may find, or none that the owner opened to members, which only the owner can change. A chat whose binding
+// fixes a configuration says why that one cannot (see fixedConfigCodes) instead.
 const unstartedNotices: Record<string, string> = {
   configs_offline: `${noConfigOnline}，话题没有启动，请稍后重发消息。`,
   no_member_configs: `${noConfigForMembers}，话题没有启动。`,
@@ -728,7 +735,9 @@ export class Topics {
         t,
         e.code === 'client_offline'
           ? offline(e, '话题没有启动，请稍后重发消息')
-          : (unstartedNotices[e.code] ?? '启动失败，请在 Bridge 管理台查看原因'),
+          : fixedConfigCodes.includes(e.code)
+            ? `Agent 启动失败：${e.message}`
+            : (unstartedNotices[e.code] ?? '启动失败，请在 Bridge 管理台查看原因'),
       );
       return false;
     }
@@ -772,15 +781,18 @@ export class Topics {
     return this.store.data.projects.find((p) => p.id === t.projectId);
   }
   // Decides, once, the project of topic t, the branch of its worktrees and the agent configuration that runs it, among those that can run it
-  // now (see startableConfigs: a topic that a member opened only gets one that the owner opened to members); the topic is routed then, and
-  // keeps them: a start that failed later, and the start of a topic that ended, do not decide again. A topic of before the projects has a
-  // directory and is never routed. Resolves to what it decided, or to nothing for a topic that was decided before. Fails when the project of
-  // the topic is gone or no configuration can run it.
+  // now (see startableConfigs: a topic that a member opened only gets one that the owner opened to members, and the one that the binding
+  // fixes is the only one there is); the topic is routed then, and keeps them: a start that failed later, and the start of a topic that
+  // ended, do not decide again. A topic of before the projects has a directory and is never routed. Resolves to what it decided, or to
+  // nothing for a topic that was decided before. Fails when the project of the topic is gone or no configuration can run it.
   async route(b: Binding, t: Topic) {
     // Also for a topic that is routed: one that ended in a project deleted since must not start in the empty directory of a topic without one.
     if (t.projectId && !this.projectOf(t)) throw Error('项目不存在');
     if (t.routed || t.cwd) return;
-    const candidates = startableConfigs(this.store.data, this.online, { members: !this.openedByOwner(t) });
+    const candidates = startableConfigs(this.store.data, this.online, {
+      members: !this.openedByOwner(t),
+      fixedConfigId: b.agentConfigId,
+    });
     return routeTask({
       store: this.store,
       askModel: this.askModel,
