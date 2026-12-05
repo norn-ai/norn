@@ -215,9 +215,12 @@ export class Schedules {
       ...(topic && { topicId: topic.id }),
       ...this.check({ cron, timeZone, task }),
       paused: false,
-      createdBy: Object.fromEntries(
-        ['topicId', 'openId'].filter((k) => typeof createdBy?.[k] === 'string').map((k) => [k, createdBy?.[k]]),
-      ),
+      createdBy: {
+        ...Object.fromEntries(
+          ['topicId', 'openId'].filter((k) => typeof createdBy?.[k] === 'string').map((k) => [k, createdBy?.[k]]),
+        ),
+        ...(createdBy?.api === true && { api: true }),
+      },
       createdAt: now,
       handledUntil: now,
       count: 0,

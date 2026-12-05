@@ -211,7 +211,8 @@ export type Schedule = {
   timeZone: string;
   task: string;
   paused: boolean;
-  createdBy: { topicId?: string; openId?: string };
+  // Who confirmed the schedule on the card of which topic, or api when the owner's script made it through POST /api/schedules/add.
+  createdBy: { topicId?: string; openId?: string; api?: true };
   createdAt: number;
   handledUntil: number;
   count: number;

@@ -21,6 +21,7 @@ import { Topics } from './topics.ts';
 import { Skills, requestLimit } from './skills.ts';
 import { Schedules } from './schedules.ts';
 import { ApiTopics } from './api-topics.ts';
+import { ApiSetup } from './api-setup.ts';
 import { ApiDigests } from './api-digests.ts';
 import { Messages, ownerSink, sinkName, agentPrefixFrom, judgeFrom } from './messages.ts';
 import { Judgments } from './draft-judgments.ts';
@@ -218,6 +219,7 @@ const apiTopics = new ApiTopics(store, {
     send: (...args) => platforms.send(...args),
     chatName: (...args) => platforms.chatName(...args),
   }),
+  apiSetup = new ApiSetup(store, { schedules, chatName: (...args) => platforms.chatName(...args) }),
   apiDigests = new ApiDigests(store, { topics, tasks, judgments, channel });
 const messages = new Messages(store, {
   tasks,
@@ -405,6 +407,16 @@ const server = http.createServer(async (req, res) => {
         return json(res, status, answer);
       }
       return json(res, 404, { error: '接口不存在' });
+    }
+    // The setup of a group that the owner's scripts do without posting in it (see ApiSetup), with the access key only: a schedule made here
+    // skips the owner's confirm card, so only the owner's own key may do it, and the console has no use for it.
+    if (p === '/api/bindings/add' || p === '/api/schedules/add') {
+      if (!bearer(req)) return json(res, 401, { error: '这个接口只接受访问密钥' });
+      if (req.method !== 'POST') return json(res, 404, { error: '接口不存在' });
+      const request = await body(req);
+      const { status, body: answer } =
+        p === '/api/bindings/add' ? await apiSetup.answerBinding(request) : await apiSetup.answerSchedule(request);
+      return json(res, status, answer);
     }
     // What a judge reads of the drafts and its judgment of them (see ApiDrafts), with the access key only, like the topics above.
     if (p === '/api/drafts/judging' || p === '/api/drafts/history' || p === '/api/drafts/judge') {
