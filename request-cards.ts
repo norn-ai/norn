@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { CardActionEvent } from '@larksuite/channel';
+import { hideAddressesInPlainText } from './card-text.ts';
 import type { AgentRequest, Decision, Question, RequestAnswer } from './runtime.ts';
 // Feishu cards (JSON 2.0) for the requests an agent waits on (see AgentRequest in runtime.ts), and the answers read back from their clicks
 // (see Topics.click). Text from the agent is shown as plain text, never as markdown.
@@ -44,13 +45,17 @@ export function check(r: AgentRequest) {
   return crypto.createHash('sha256').update(JSON.stringify(shown)).digest('hex').slice(0, 16);
 }
 // Building blocks shared with the adoption cards and the cards without a header (see adoption.ts and message-cards.ts).
-export const plain = (content: string) => ({ tag: 'div', text: { tag: 'plain_text', content } });
+// Every plain text element of a card goes through here, so that no address reaches Feishu's content audit (see card-text.ts).
+export const plain = (content: string) => ({
+  tag: 'div',
+  text: { tag: 'plain_text', content: hideAddressesInPlainText(content) },
+});
 // s cut to n code points, the last one an ellipsis.
 export const clip = (s: string, n: number) => ([...s].length > n ? [...s].slice(0, n - 1).join('') + '…' : s);
 export const card = (heading: string, template: string, elements: object[]) => ({
   schema: '2.0',
   config: { update_multi: true },
-  header: { title: { tag: 'plain_text', content: heading }, template },
+  header: { title: { tag: 'plain_text', content: hideAddressesInPlainText(heading) }, template },
   body: { elements },
 });
 // open_id comes from the app's allowlist, which only holds ou_ ids.

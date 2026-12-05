@@ -15958,7 +15958,14 @@ test("the client, bridge-schedule, bridge-skill, bridge-message and bridge-call 
   assert.deepEqual(imports('bridge-client.ts'), sorted(['bin/bridge-client.ts']));
   assert.deepEqual(
     imports('bridge-schedule.ts'),
-    sorted(['bin/bridge-schedule.ts', 'command-agent.ts', 'cron.ts', 'request-cards.ts', 'schedule-command.ts']),
+    sorted([
+      'bin/bridge-schedule.ts',
+      'card-text.ts',
+      'command-agent.ts',
+      'cron.ts',
+      'request-cards.ts',
+      'schedule-command.ts',
+    ]),
   );
   assert.deepEqual(imports('bridge-skill.ts'), sorted(['bin/bridge-skill.ts', 'skill-command.ts']));
   assert.deepEqual(imports('bridge-call.ts'), sorted(['bin/bridge-call.ts', 'service-command.ts']));
@@ -15966,6 +15973,7 @@ test("the client, bridge-schedule, bridge-skill, bridge-message and bridge-call 
     imports('bridge-message.ts'),
     sorted([
       'bin/bridge-message.ts',
+      'card-text.ts',
       'command-agent.ts',
       'message-cards.ts',
       'message-command.ts',
