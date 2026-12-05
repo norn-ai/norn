@@ -410,15 +410,17 @@ export class Schedules {
   }
 
   // Finds a recent bot message sent by a schedule of bindingId matching any of messageIds.
-  findSentMessage(bindingId: string, messageIds: string[]): { scheduleId: string; text: string } | undefined {
+  findSentMessage(
+    bindingId: string,
+    messageIds: string[],
+  ): { scheduleId: string; messageId: string; text: string } | undefined {
     if (!messageIds.length) return undefined;
     for (const s of this.store.data.schedules) {
       if (s.bindingId !== bindingId || !s.sent?.length) continue;
       for (let i = s.sent.length - 1; i >= 0; i--) {
         const entry = s.sent[i];
-        if (entry.messageIds.some((id) => messageIds.includes(id))) {
-          return { scheduleId: s.id, text: entry.text };
-        }
+        const messageId = entry.messageIds.find((id) => messageIds.includes(id));
+        if (messageId) return { scheduleId: s.id, messageId, text: entry.text };
       }
     }
     return undefined;

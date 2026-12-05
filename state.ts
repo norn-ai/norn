@@ -140,6 +140,9 @@ export type Topic = {
   session?: { agent: string; id: string };
   opener?: Person;
   digests?: TopicDigests;
+  // The creation time of the newest thread message that the agent was given, as the message or as context (see Topics.threadContext); 0 for
+  // a topic that a message in a thread opened, whose agent gets the thread from its root. A topic without it counts from its creation.
+  contextAt?: number;
 };
 // What a trusted caller handed the agent of a topic (see Topics.hold): pending, the digests that wait for the agent to be free, in
 // the order they came; dropped, how many older ones the cap took away since the agent last got any, which it is told; and keys, those of
