@@ -204,6 +204,9 @@ export class Schedules {
     if (!isMode(mode)) throw Error('模式无效，应为 run 或 into');
     const topic = mode === 'into' ? this.store.data.topics.find((t) => t.id === topicId && t.bindingId === b.id) : null;
     if (mode === 'into' && !topic) throw Error('话题不存在');
+    // A schedule into a topic whose agent session has ended would never run, whoever asks for it.
+    if (topic && topic.state !== 'ready')
+      throw Error('该话题当前没有运行中的 Agent 会话，不能添加发进这个话题的定时任务');
     const now = this.now();
     const s: Schedule = {
       id: uuid(),

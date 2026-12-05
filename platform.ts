@@ -209,6 +209,21 @@ export function chatLabel(chatType: Binding['chatType'], name?: unknown) {
   }
   return label || '群聊';
 }
+// The name that a binding of group chatId of app a gets: its name in Feishu, which the bot reads through chatName, else 群聊 with a log
+// line when it cannot, for example because the bot is not in the group yet. Never rejects.
+export async function groupLabel(
+  store: Pick<Store, 'log'>,
+  chatName: (a: App, chatId: string) => Promise<string | undefined>,
+  a: App,
+  chatId: string,
+) {
+  try {
+    return chatLabel('group', await chatName(a, chatId));
+  } catch (e) {
+    store.log('会话绑定', `${a.name}：未能读取群名称，${e.message}`, 'error');
+    return chatLabel('group');
+  }
+}
 // What a binding sends its topics to, as people read it: a group's project, or for a direct chat that the project is chosen per task.
 export function bindingTarget(b: Binding, data: Pick<State, 'projects'>) {
   if (!b.defaultProjectId) return '按任务自动选择';

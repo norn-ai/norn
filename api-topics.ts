@@ -1,5 +1,5 @@
 import { enqueue, publicText, oneOf } from './core.ts';
-import { normalizeBinding, addBinding, chatLabel, promptLimit } from './platform.ts';
+import { normalizeBinding, addBinding, chatLabel, groupLabel, promptLimit } from './platform.ts';
 import { notice } from './message-cards.ts';
 import { clip } from './request-cards.ts';
 import { titleOf } from './attachments.ts';
@@ -22,7 +22,7 @@ const refusals = Object.keys(statuses) as Refusal[];
 // An error that refuses a request with code, as answer reads it; the bindings' own checks refuse with the same codes (see defaults in
 // platform.ts).
 const refused = (code: Refusal, message: string) => Object.assign(Error(message), { code });
-const invalid = (message: string) => refused('invalid_request', message);
+export const invalid = (message: string) => refused('invalid_request', message);
 // The longest key, title and root text; a longer title or root text is cut, since it only names the topic or heads it.
 const keyLimit = 200,
   titleLimit = 60,
@@ -30,7 +30,7 @@ const keyLimit = 200,
 // The first line of what failed, for a log line and the refusal.
 const brief = (e: Error) => publicText(e.message).split('\n')[0].slice(0, 200);
 // v, a field of the request that is a text when given: undefined when it is absent or null.
-function optional(name: string, v: unknown) {
+export function optional(name: string, v: unknown) {
   if (v == null) return undefined;
   if (typeof v !== 'string') throw invalid(name + ' 应为文字');
   return v;
@@ -45,6 +45,18 @@ type Checked = {
   key?: string;
   projectId?: string;
 };
+// The app that a request names by Bridge's id of the app or by its App ID, or without a name the only app there is. Throws with the code
+// invalid_request.
+export function appOf(apps: App[], appId: unknown) {
+  const id = optional('appId', appId);
+  if (id == null) {
+    if (apps.length === 1) return apps[0];
+    throw invalid(apps.length ? 'Bridge 有多个应用，需要用 appId 指明' : 'Bridge 还没有应用');
+  }
+  const a = apps.find((x) => x.id === id || x.appId === id);
+  if (!a) throw invalid('应用不存在：' + id);
+  return a;
+}
 // What the caller gets for topic t: the topic, its binding, the root message, and whether this request opened it.
 export type Opened = { topicId: string; bindingId: string; rootMessageId: string; created: boolean };
 const opened = (t: Topic, created: boolean): Opened => ({
@@ -115,7 +127,7 @@ export class ApiTopics {
   // with the code invalid_request, unknown_project or bot_cannot_post (see statuses); a request that is refused leaves nothing behind.
   async open(request: Record<string, unknown>): Promise<Opened> {
     const r = this.check(request),
-      a = this.appOf(request.appId);
+      a = appOf(this.store.data.apps, request.appId);
     // One request after the other: one with the key of a request still under way, or for a chat that one is binding, finds what that one made.
     return enqueue(this.queues, 'open', () => this.start(a, r));
   }
@@ -145,18 +157,6 @@ export class ApiTopics {
       projectId,
     };
   }
-  // The app that the request names by Bridge's id of the app or by its App ID, or without a name the only app there is.
-  appOf(appId: unknown) {
-    const { apps } = this.store.data,
-      id = optional('appId', appId);
-    if (id == null) {
-      if (apps.length === 1) return apps[0];
-      throw invalid(apps.length ? 'Bridge 有多个应用，需要用 appId 指明' : 'Bridge 还没有应用');
-    }
-    const a = apps.find((x) => x.id === id || x.appId === id);
-    if (!a) throw invalid('应用不存在：' + id);
-    return a;
-  }
   // In the queue: the request that r checked, of app a. The binding that a chat without one gets is checked before the root message is posted
   // and stored after it, so that a request that the bot cannot post leaves nothing; a chat that got a binding meanwhile keeps that one.
   async start(a: App, r: Checked): Promise<Opened> {
@@ -172,21 +172,11 @@ export class ApiTopics {
     }
     const root = await postRoot(this.store, this.send, a, r.chatId, r.rootText);
     if (!b) {
-      const name = await this.name(a, r.chatId);
+      const name = await groupLabel(this.store, this.chatName, a, r.chatId);
       b = bound() ?? addBinding(this.store, fields(name), chat);
     }
     const topic = beginPrompted(this.topics, a, b, root, r);
     this.store.log('开话题', `${b.name}：经接口开了话题「${r.title}」`);
     return opened(topic, true);
-  }
-  // The name that a binding of group chatId gets: its name in Feishu, which the bot reads now that it can post there, else 群聊 with a log
-  // line, as for a binding made from the card.
-  async name(a: App, chatId: string) {
-    try {
-      return chatLabel('group', await this.chatName(a, chatId));
-    } catch (e) {
-      this.store.log('会话绑定', `${a.name}：未能读取群名称，${e.message}`, 'error');
-      return chatLabel('group');
-    }
   }
 }
