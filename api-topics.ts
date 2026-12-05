@@ -11,12 +11,12 @@ import type { Platforms } from './platform.ts';
 // owner joined. The bot posts the root message into the chat, the caller's root text or else its title, as it is (Bridge adds no words
 // of its own), and the topic opens under it with the prompt as its first message (see Topics.begin), as the run of a schedule does. The
 // topic, its tab and its task are named by the title only: the root text is what the people in the chat read. A chat without a
-// binding gets one first, with the project and the agent configuration that the caller chose and the chat's name, like one made from
-// the binding card; a bound chat keeps its own. Bridge decides nothing here: what to start and where, and what the root message says,
-// is the caller's, who holds more context than Bridge has.
+// binding gets one first, with the project that the caller chose and the chat's name, like one made from the binding card; a bound chat
+// keeps its own. The agent configuration of the topic is routed like that of any topic (see Topics.route). What to start and where, and
+// what the root message says, is the caller's, who holds more context than Bridge has.
 // The codes of a refusal, which the caller reacts to, with the HTTP status of each. Only bot_cannot_post may pass by itself: the bot is
 // not in the chat yet, or its app is not connected, so the caller may send the same request again a little later.
-const statuses = { invalid_request: 400, unknown_project: 404, unknown_agent_config: 404, bot_cannot_post: 409 };
+const statuses = { invalid_request: 400, unknown_project: 404, bot_cannot_post: 409 };
 type Refusal = keyof typeof statuses;
 const refusals = Object.keys(statuses) as Refusal[];
 // An error that refuses a request with code, as answer reads it; the bindings' own checks refuse with the same codes (see defaults in
@@ -35,8 +35,8 @@ function optional(name: string, v: unknown) {
   if (typeof v !== 'string') throw invalid(name + ' 应为文字');
   return v;
 }
-// A request once checked: the chat, the prompt trimmed, the title of the topic, the text of its root message, and the key, project and
-// agent configuration when given.
+// A request once checked: the chat, the prompt trimmed, the title of the topic, the text of its root message, and the key and project when
+// given.
 type Checked = {
   chatId: string;
   prompt: string;
@@ -44,7 +44,6 @@ type Checked = {
   rootText: string;
   key?: string;
   projectId?: string;
-  agentConfigId?: string;
 };
 // What the caller gets for topic t: the topic, its binding, the root message, and whether this request opened it.
 export type Opened = { topicId: string; bindingId: string; rootMessageId: string; created: boolean };
@@ -65,7 +64,8 @@ export async function postRoot(store: Store, send: Platforms['send'], a: App, ch
   }
 }
 // Begins the topic of binding b of app a under root, the root message that the bot posted, with prompt as its first message, as one that a
-// person's message opens does (see Topics.begin): the project, branch and agent come from the binding and Bridge's routing. The one way into
+// person's message opens does (see Topics.begin): the project comes from the binding, and the branch and the agent configuration from
+// Bridge's routing. The one way into
 // a topic that a caller of the API (see ApiTopics) and an agent (see AgentTasks) share, after each has posted the root with postRoot. key,
 // when given, is kept on the topic as openKey. opener, when given, is kept on the topic as its opener: it goes in the fields and not in
 // the message, so that the prompt is not signed with it (see Topics.signed), as it is the prompt of an agent and not of that person.
@@ -112,8 +112,7 @@ export class ApiTopics {
   // Opens a topic in chat chatId of an app with prompt as its first message (see the README for the fields of request). Resolves to
   // {topicId, bindingId, rootMessageId, created}, without waiting for the agent, whose start the topic reports in its thread. A request
   // with the key of an earlier one that opened a topic resolves to the result of that one, with created false, and opens nothing. Rejects
-  // with the code invalid_request, unknown_project, unknown_agent_config or bot_cannot_post (see statuses); a request that is refused
-  // leaves nothing behind.
+  // with the code invalid_request, unknown_project or bot_cannot_post (see statuses); a request that is refused leaves nothing behind.
   async open(request: Record<string, unknown>): Promise<Opened> {
     const r = this.check(request),
       a = this.appOf(request.appId);
@@ -121,9 +120,9 @@ export class ApiTopics {
     return enqueue(this.queues, 'open', () => this.start(a, r));
   }
   // The fields of request, checked before anything goes to Feishu: chatId is an open chat id, prompt a text of at most promptLimit characters,
-  // and title, rootText, key, projectId and agentConfigId are texts when given. A title is cut to 60 characters, and without one the topic
-  // is named like one that a message opens (see titleOf); a root text is cut to 100, and without one the root message is the title.
-  // Throws with the code invalid_request.
+  // and title, rootText, key and projectId are texts when given. A title is cut to 60 characters, and without one the topic is named like
+  // one that a message opens (see titleOf); a root text is cut to 100, and without one the root message is the title. Any other field is
+  // not read, such as the agentConfigId that callers of before routed configurations send. Throws with the code invalid_request.
   check(request: Record<string, unknown>): Checked {
     const { chatId, prompt } = request;
     if (typeof chatId !== 'string' || !/^oc_[a-zA-Z0-9]+$/.test(chatId))
@@ -135,8 +134,7 @@ export class ApiTopics {
       rootText = text('rootText'),
       key = optional('key', request.key);
     if (key != null && (!key || key.length > keyLimit)) throw invalid(`key 应为 1 到 ${keyLimit} 个字符`);
-    const projectId = optional('projectId', request.projectId),
-      agentConfigId = optional('agentConfigId', request.agentConfigId);
+    const projectId = optional('projectId', request.projectId);
     const named = title ? clip(title, titleLimit) : titleOf({ content: prompt });
     return {
       chatId,
@@ -145,7 +143,6 @@ export class ApiTopics {
       rootText: rootText ? clip(rootText, rootTextLimit) : named,
       key,
       projectId,
-      agentConfigId,
     };
   }
   // The app that the request names by Bridge's id of the app or by its App ID, or without a name the only app there is.
@@ -166,11 +163,11 @@ export class ApiTopics {
     const repeated = r.key != null && this.store.data.topics.find((t) => t.openKey === r.key);
     if (repeated) return opened(repeated, false);
     const chat = { appId: a.id, chatId: r.chatId, chatType: 'group' } as const,
-      fields = (name: string) => ({ name, defaultProjectId: r.projectId, defaultAgentConfigId: r.agentConfigId });
+      fields = (name: string) => ({ name, defaultProjectId: r.projectId });
     const bound = () => this.store.data.bindings.find((x) => x.appId === a.id && x.chatId === r.chatId);
     let b = bound();
     if (!b) {
-      if (!r.projectId || !r.agentConfigId) throw invalid('这个聊天还没有会话绑定，需要 projectId 和 agentConfigId');
+      if (!r.projectId) throw invalid('这个聊天还没有会话绑定，需要 projectId');
       normalizeBinding(fields(chatLabel('group')), chat, this.store.data);
     }
     const root = await postRoot(this.store, this.send, a, r.chatId, r.rootText);

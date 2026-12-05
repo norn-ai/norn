@@ -117,26 +117,26 @@ export function normalizeApp(
 export type BindingFields = {
   name?: unknown;
   defaultProjectId?: unknown;
-  defaultAgentConfigId?: unknown;
   requireMention?: unknown;
   access?: unknown;
   enabled?: unknown;
   [field: string]: unknown;
 };
-type BindingData = Pick<State, 'bindings' | 'projects' | 'agentConfigs'>;
-// The default project and agent configuration of a binding of a chat of chatType, once checked: the configuration must exist, a group has
-// a project that exists and a direct chat has none. One that does not exist is refused with the code unknown_agent_config or unknown_project,
-// which a caller of the API reads (see ApiTopics).
-function defaults(chatType: Binding['chatType'], projectId: unknown, configId: unknown, data: BindingData) {
-  const config = data.agentConfigs.find((c) => c.id === configId);
-  if (!config) throw Object.assign(Error('Agent 配置不存在'), { code: 'unknown_agent_config' });
+type BindingData = Pick<State, 'bindings' | 'projects'>;
+// The default project of a binding of a chat of chatType, once checked: a group has a project that exists and a direct chat has none. One
+// that does not exist is refused with the code unknown_project, which a caller of the API reads (see ApiTopics).
+function defaultProject(
+  chatType: Binding['chatType'],
+  projectId: unknown,
+  data: BindingData,
+): Pick<Binding, 'defaultProjectId'> {
   if (chatType === 'p2p') {
     if (projectId != null && projectId !== '') throw Error('私聊不固定项目');
-    return { defaultAgentConfigId: config.id };
+    return {};
   }
   const project = data.projects.find((p) => p.id === projectId);
   if (!project) throw Object.assign(Error('项目不存在'), { code: 'unknown_project' });
-  return { defaultProjectId: project.id, defaultAgentConfigId: config.id };
+  return { defaultProjectId: project.id };
 }
 // The access of a binding of a chat of chatType as the binding stores it, from what the caller gave: owner (or none) leaves it out, members
 // opens a group to its members. Anything else is refused, and so is opening a direct chat.
@@ -146,9 +146,9 @@ function accessOf(chatType: Binding['chatType'], access: unknown): Pick<Binding,
   if (chatType === 'p2p') throw Error('私聊不能对群成员开放');
   return { access };
 }
-// A binding routes one chat of an app to a default project and a default agent configuration; every topic in that chat gets an agent of
-// its own on the machine of that configuration (see topics.ts). app, chat and its type come from Feishu, never from the client, and a
-// direct chat needs no mention.
+// A binding routes one chat of an app to a default project, a group's; every topic in that chat gets an agent of its own, whose
+// configuration routing picks (see Topics.route). app, chat and its type come from Feishu, never from the client, and a direct chat needs
+// no mention.
 export function normalizeBinding(
   b: BindingFields,
   chat: { appId: string; chatId: string; chatType: Binding['chatType'] },
@@ -165,14 +165,13 @@ export function normalizeBinding(
     requireMention: chat.chatType === 'group' && b.requireMention !== false,
     enabled: true,
     ...accessOf(chat.chatType, b.access),
-    ...defaults(chat.chatType, b.defaultProjectId, b.defaultAgentConfigId, data),
+    ...defaultProject(chat.chatType, b.defaultProjectId, data),
   };
 }
-// Creates the binding that b describes for chat, stores it and remembers its agent configuration as the one the next binding offers first.
+// Creates the binding that b describes for chat and stores it.
 export function addBinding(store: Store, b: BindingFields, chat: Parameters<typeof normalizeBinding>[1]) {
   const binding = normalizeBinding(b, chat, store.data);
   store.data.bindings.push(binding);
-  store.data.lastAgentConfigId = binding.defaultAgentConfigId;
   store.save();
   store.log('会话绑定', `${binding.name} → ${bindingTarget(binding, store.data)}`);
   return binding;
@@ -188,26 +187,25 @@ export function chatLabel(chatType: Binding['chatType'], name?: unknown) {
   }
   return label || '群聊';
 }
-// What a binding sends its topics to, as people read it: its project, or for a direct chat that the project is chosen per task, and its
-// agent configuration.
-export const bindingTarget = (b: Binding, data: Pick<State, 'projects' | 'agentConfigs'>) =>
-  `${b.defaultProjectId ? (data.projects.find((p) => p.id === b.defaultProjectId)?.name ?? '?') : '按任务自动选择'} · ${data.agentConfigs.find((c) => c.id === b.defaultAgentConfigId)?.name ?? '?'}`;
-// Changes the defaults of a binding: the project (a group's), the agent configuration, whether a group needs the mention, who may write to
-// the bot in a group (access) and whether the binding is on. A field that b lacks stays as it is, and nothing else changes: the name follows Feishu, the chat is fixed. Topics already
-// open keep the project and configuration they started with. Nothing changes when a field is invalid.
+// What a binding sends its topics to, as people read it: a group's project, or for a direct chat that the project is chosen per task.
+export function bindingTarget(b: Binding, data: Pick<State, 'projects'>) {
+  if (!b.defaultProjectId) return '按任务自动选择';
+  return data.projects.find((p) => p.id === b.defaultProjectId)?.name ?? '?';
+}
+// Changes the defaults of a binding: the project (a group's), whether a group needs the mention, who may write to the bot in a group
+// (access) and whether the binding is on. A field that b lacks stays as it is, and nothing else changes: the name follows Feishu, the chat
+// is fixed. Topics already open keep the project they started with. Nothing changes when a field is invalid.
 export function changeBinding(binding: Binding, b: BindingFields, data: BindingData) {
   const given = (k: keyof BindingFields) => Object.hasOwn(b, k);
-  const next = defaults(
+  const next = defaultProject(
     binding.chatType,
     given('defaultProjectId') ? b.defaultProjectId : binding.defaultProjectId,
-    given('defaultAgentConfigId') ? b.defaultAgentConfigId : binding.defaultAgentConfigId,
     data,
   );
   for (const k of ['requireMention', 'enabled'] as const)
     if (given(k) && typeof b[k] !== 'boolean') throw Error('字段无效：' + k);
   const access = given('access') ? accessOf(binding.chatType, b.access) : undefined;
-  binding.defaultAgentConfigId = next.defaultAgentConfigId;
-  if ('defaultProjectId' in next) binding.defaultProjectId = next.defaultProjectId;
+  if (next.defaultProjectId) binding.defaultProjectId = next.defaultProjectId;
   if (given('requireMention') && binding.chatType === 'group') binding.requireMention = b.requireMention as boolean;
   if (access) {
     if (access.access) binding.access = access.access;

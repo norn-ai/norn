@@ -15,7 +15,7 @@ type Props = PageProps & { openBinding: (binding: Binding) => void };
 function TopicsRow({ topics, state }: { topics: ConsoleTopic[]; state: BridgeState }) {
   return (
     <tr className="topics-row">
-      <td colSpan={6}>
+      <td colSpan={5}>
         <ul className="topics">
           {topics.map((t) => {
             const status = topicStatus(t.state);
@@ -36,11 +36,10 @@ function TopicsRow({ topics, state }: { topics: ConsoleTopic[]; state: BridgeSta
   );
 }
 
-// The chat a binding is for, with the project and the agent configuration its topics start with. A direct chat has no project: each of its
-// topics gets the one that fits its task.
+// The chat a binding is for, with the project its topics start with. A direct chat has no project: each of its topics gets the one that
+// fits its task. A binding has no agent configuration: each topic gets one when it starts.
 function BindingRow({ binding: b, state, refresh, toast, openBinding }: Props & { binding: Binding }) {
   const project = state.projects.find((p) => p.id === b.defaultProjectId);
-  const config = state.agentConfigs.find((c) => c.id === b.defaultAgentConfigId);
   const app = state.apps.find((a) => a.id === b.appId);
   const status = bindingStatus(b, state);
   async function remove() {
@@ -63,9 +62,6 @@ function BindingRow({ binding: b, state, refresh, toast, openBinding }: Props & 
         <div className={b.chatType === 'p2p' ? 'muted-cell' : 'mono'}>
           {b.chatType === 'p2p' ? '按任务自动选择' : project?.name}
         </div>
-      </td>
-      <td className="nowrap" data-label="默认 Agent 配置">
-        <div>{config?.name}</div>
       </td>
       <td className="nowrap" data-label="触发方式">
         <div>{b.requireMention ? '@机器人' : '全部消息'}</div>
@@ -100,7 +96,6 @@ export function BindingsPage({ state, refresh, toast, openBinding }: Props) {
             <tr>
               <th>来源</th>
               <th>默认项目</th>
-              <th>默认 Agent 配置</th>
               <th>触发方式</th>
               <th>状态</th>
               <th>
@@ -123,7 +118,7 @@ export function BindingsPage({ state, refresh, toast, openBinding }: Props) {
               })
             ) : (
               <tr>
-                <td colSpan={6} className="table-empty">
+                <td colSpan={5} className="table-empty">
                   暂无会话绑定
                 </td>
               </tr>

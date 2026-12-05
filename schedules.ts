@@ -6,8 +6,10 @@ import { promptLimit } from './platform.ts';
 import { mentionMembers, membersOrNone, defaultMemberWaitMs } from './mentions.ts';
 import { workspaceOf } from './workspaces.ts';
 import { routeTask, startAgentSession, workspaceTimeoutMs } from './agent-start.ts';
+import { startableConfigs, chosenConfigText } from './agent-configs.ts';
 import type { Store, Operations } from './core.ts';
-import type { ActiveRun, App, Binding, Kind, Machine, Mode, Project, Run, Schedule, Topic } from './state.ts';
+import type { ActiveRun, App, Binding, Kind, Machine, Mode, Run, Schedule, Topic } from './state.ts';
+import type { Routed } from './agent-start.ts';
 import type { ConsoleSchedule } from './console-state.ts';
 import type { Topics } from './topics.ts';
 import type { Platforms } from './platform.ts';
@@ -92,6 +94,7 @@ type Deps = {
   prepareLaunch: Operations['prepareLaunch'];
   placeSkills: (m: Machine, cwd: string, kind: Kind, skills: string[]) => Promise<string[]>;
   machine: (id: string) => Machine;
+  online: (m: Machine) => boolean;
   app: (id: string) => App;
   send: Platforms['send'];
   reply: Platforms['reply'];
@@ -112,6 +115,7 @@ export class Schedules {
   declare prepareLaunch: Operations['prepareLaunch'];
   declare placeSkills: Deps['placeSkills'];
   declare machine: Deps['machine'];
+  declare online: Deps['online'];
   declare app: Deps['app'];
   declare send: Platforms['send'];
   declare reply: Platforms['reply'];
@@ -135,6 +139,7 @@ export class Schedules {
       prepareLaunch,
       placeSkills,
       machine,
+      online,
       app,
       send,
       reply,
@@ -154,6 +159,7 @@ export class Schedules {
     this.prepareLaunch = prepareLaunch;
     this.placeSkills = placeSkills;
     this.machine = machine;
+    this.online = online;
     this.app = app;
     this.send = send;
     this.reply = reply;
@@ -486,7 +492,10 @@ export class Schedules {
     }
   }
 
-  // Starts a topic-less run (mode run) for schedule s.
+  // Starts a topic-less run (mode run) for schedule s. Each run is routed like a new topic, with the task as its text (see routeTask): the
+  // project of the binding, or in a direct chat the one the model picks, and the agent configuration that the model picks among those that
+  // can run it now. A schedule counts as the owner's, so every configuration is a candidate. A run that no configuration can run fails with
+  // the reason, and the owner is told (see recordStartFailure).
   async startRun(s: Schedule, due: number, at: number) {
     const b = this.binding(s.bindingId);
     if (!b) {
@@ -507,38 +516,24 @@ export class Schedules {
     }
 
     const n = s.count + 1;
-    const config = this.store.data.agentConfigs.find((c) => c.id === b.defaultAgentConfigId);
-    if (!config) {
-      await this.recordStartFailure(s, b, n, due, at, 'Agent 启动失败：Agent 配置不存在');
-      return;
-    }
-
+    let routed: Routed;
     let m: Machine;
     try {
-      m = this.machine(config.machineId);
-      if (!m.enabled) throw Error(`Bridge 已断开机器 ${m.name} 的桥接`);
-    } catch (e) {
-      await this.recordStartFailure(s, b, n, due, at, `Agent 启动失败：${brief(e)}`);
-      return;
-    }
-
-    let project: Project | undefined;
-    let branch: string | undefined;
-    try {
-      const routed = await routeTask({
+      routed = await routeTask({
         store: this.store,
         askModel: this.askModel,
         binding: b,
         task: s.task,
         projectId: b.defaultProjectId,
+        candidates: startableConfigs(this.store.data, this.online, { members: false }),
         randomPrefix: 'schedule',
       });
-      project = routed.project;
-      branch = routed.branch;
+      m = this.machine(routed.config.machineId);
     } catch (e) {
       await this.recordStartFailure(s, b, n, due, at, `Agent 启动失败：${brief(e)}`);
       return;
     }
+    const { project, branch, config } = routed;
 
     const agentName = `schedule-${short(s)}-${n}`;
     const workspaceId = `schedule-${s.id}-${n}`;
@@ -618,7 +613,7 @@ export class Schedules {
     active.stateSeq = prompted.stateSeq;
     active.replySeq = prompted.replySeq ?? 0;
     this.store.save();
-    this.log(s, `定时任务 ${short(s)} 第 ${n} 次独立运行已启动`);
+    this.log(s, `定时任务 ${short(s)} 第 ${n} 次独立运行已启动，${chosenConfigText(config, routed.choice)}`);
   }
 
   // Checks whether the active run's agent has bound itself to a ready topic; if so, hands off cleanly without closing it.

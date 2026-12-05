@@ -239,7 +239,6 @@ function createPreviewState() {
         enabled: true,
         access: 'members',
         defaultProjectId: 'p-1',
-        defaultAgentConfigId: 'c-1',
       },
       {
         id: 'b-2',
@@ -249,7 +248,6 @@ function createPreviewState() {
         chatType: 'p2p',
         requireMention: false,
         enabled: true,
-        defaultAgentConfigId: 'c-2',
       },
       {
         id: 'b-3',
@@ -260,7 +258,6 @@ function createPreviewState() {
         requireMention: false,
         enabled: true,
         defaultProjectId: 'p-2',
-        defaultAgentConfigId: 'c-3',
       },
       {
         id: 'b-4',
@@ -271,7 +268,6 @@ function createPreviewState() {
         requireMention: true,
         enabled: true,
         defaultProjectId: 'p-3',
-        defaultAgentConfigId: 'c-4',
       },
     ],
     topics: [

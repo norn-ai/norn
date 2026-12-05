@@ -13,6 +13,7 @@ import { attachmentFolder } from './machine.ts';
 import { threadSinkName } from './thread-sink.ts';
 import { workspaceOf, sweepable, unused } from './workspaces.ts';
 import { routeTask, startAgentSession, workspaceTimeoutMs } from './agent-start.ts';
+import { startableConfigs, chosenConfigText, noConfigOnline, noConfigForMembers } from './agent-configs.ts';
 import type { NormalizedMessage, ResourceDescriptor } from '@larksuite/channel';
 import type { Store, Operations } from './core.ts';
 import type { MachineRuntime } from './machine-runtime.ts';
@@ -34,6 +35,7 @@ import type {
 import type { Platforms } from './platform.ts';
 import type { Click } from './request-cards.ts';
 import type { Choice, Offered, Group } from './adoption.ts';
+import type { Routed } from './agent-start.ts';
 import type { Tasks } from './task-core.ts';
 import type { Event } from './cot.ts';
 // One Feishu topic = one agent of the runtime of a machine (see runtime.ts): one that the topic starts, or one that already runs on any
@@ -54,6 +56,12 @@ const endedNotice = '该话题所在的 Agent 会话已退出，请发起新话�
   adoptedGone = '被接管的 Agent 已退出、已被替换或所在的终端已关闭，话题已结束接管',
   unchosen = '请选择要接管的 Agent';
 const unsupportedNotice = '暂不支持这类消息，目前只能转发文字、图片和文件';
+// What a new topic says when no agent configuration can run it (see startableConfigs), by the code of the error: none whose machine is
+// online, which a later message may find, or none that the owner opened to members, which only the owner can change.
+const unstartedNotices: Record<string, string> = {
+  configs_offline: `${noConfigOnline}，话题没有启动，请稍后重发消息。`,
+  no_member_configs: `${noConfigForMembers}，话题没有启动。`,
+};
 // What a topic that starts again says when it could not resume the agent session it recorded (see open), and when a live agent outside it
 // holds that session (see heldElsewhere).
 const notResumed = '未能恢复之前的 Agent 会话，已启动新的会话',
@@ -144,6 +152,7 @@ type Deps = Pick<
     askModel: AskModel;
     placeSkills: (m: Machine, cwd: string, kind: Kind, skills: string[]) => Promise<string[]>;
     machine: (id: string) => Machine;
+    online: (m: Machine) => boolean;
     app: (id: string) => App;
     isHeldBySchedule?: (machineId: string, ref: string) => boolean;
     findScheduleMessage?: (bindingId: string, messageIds: string[]) => { scheduleId: string; text: string } | undefined;
@@ -154,6 +163,7 @@ export class Topics {
   declare runtime: MachineRuntime;
   declare tasks: Tasks;
   declare machine: Deps['machine'];
+  declare online: Deps['online'];
   declare app: Deps['app'];
   declare reply: Deps['reply'];
   declare updateCard: Deps['updateCard'];
@@ -181,7 +191,8 @@ export class Topics {
   // asks the model (see routing.ts); prepareWorkspace, removeWorkspace and prepareLaunch take the params of their ClientApi entry (see
   // link.ts). Each rejects with the code client_offline while the client of m is offline. placeSkills(m,cwd,kind,skills)
   // places the skills of a project, named in skills, other than those loaded by default, where an agent of binding kind kind reads them in directory cwd on machine m, takes away those
-  // that Bridge placed there before and that are no longer wanted, and resolves to the paths of same-name skills of others (see Skills.place). machine(id) and app(id) return a machine or an app, or throw; reply(app,chatId,rootId,{card})
+  // that Bridge placed there before and that are no longer wanted, and resolves to the paths of same-name skills of others (see Skills.place). machine(id) and app(id) return a machine or an app, or throw;
+  // online(m) says whether the client of machine m is connected, which a new topic's agent configuration needs (see startableConfigs); reply(app,chatId,rootId,{card})
   // answers in the topic thread with a card and resolves to the message id; updateCard(app,messageId,card) replaces a card sent that way;
   // react(app,messageId,emojiType) resolves to a reaction id for unreact(app,messageId,reactionId); request(app,options) calls a Feishu OpenAPI
   // that the SDK lacks, such as the COT calls, and resolves to its data. download(app,messageId,resource,limit) resolves to {body, type} of
@@ -199,6 +210,7 @@ export class Topics {
       prepareLaunch,
       placeSkills,
       machine,
+      online,
       app,
       reply,
       updateCard,
@@ -215,6 +227,7 @@ export class Topics {
     this.runtime = runtime;
     this.tasks = tasks;
     this.machine = machine;
+    this.online = online;
     this.app = app;
     this.reply = reply;
     this.updateCard = updateCard;
@@ -309,8 +322,8 @@ export class Topics {
   // Opens a topic of binding b whose root is message rootId and gives its agent message msg (see deliver): the one way into a new topic, for
   // a person's message, a schedule's run and a caller of the API alike (see schedules.ts and api-topics.ts). The record is on disk before the
   // first await, so messages arriving meanwhile join this topic instead of opening another tab; it holds the id of msg, which is not handled
-  // again, and fields, such as the schedule run that opened it or the key of the request of the API. Returns {topic, delivered}: the record,
-  // and what deliver resolves to.
+  // again, and fields, such as the schedule run that opened it or the key of the request of the API. It has no agent configuration and no
+  // machine until its first start routes it (see route). Returns {topic, delivered}: the record, and what deliver resolves to.
   begin(
     a: App,
     b: Binding,
@@ -322,17 +335,15 @@ export class Topics {
       fields,
     }: { title: string; msg: Message; reaction?: string; fields?: Pick<Topic, 'openKey' | 'opener'> },
   ) {
-    const id = uuid(),
-      config = this.store.data.agentConfigs.find((c) => c.id === b.defaultAgentConfigId);
+    const id = uuid();
     const t: Topic = {
       id,
       bindingId: b.id,
       appId: a.id,
       chatId: b.chatId,
       rootId,
-      machineId: config?.machineId ?? '',
+      machineId: '',
       ...(b.defaultProjectId && { projectId: b.defaultProjectId }),
-      agentConfigId: b.defaultAgentConfigId,
       agent: '',
       agentName: 'feishu-' + id.slice(0, 8),
       title,
@@ -663,24 +674,26 @@ export class Topics {
         ),
     );
   }
-  // Starts the agent of topic t: decides its project and branch (see route), prepares the workspace on the machine, places Bridge's skills in
-  // it, prepares the launch, and starts the agent through the runtime, which then gets claimed.
+  // Starts the agent of topic t: decides its project, branch and agent configuration (see route), prepares the workspace on the machine of
+  // that configuration, places Bridge's skills in it, prepares the launch, and starts the agent through the runtime, which then gets claimed.
   // The agent resumes the session that the topic recorded when it can (see launch); a topic that recorded one and starts a new session
   // forgets it and says so once it is ready, and the new agent's session is recorded as it reports it (see sync). Returns false when that
   // failed; the topic is then failed and notified. Returns false too, with the
   // topic as it was, when a live agent outside it holds the session it would resume (see heldElsewhere).
   async open(a: App, b: Binding, t: Topic) {
     let m: Machine,
+      config: AgentConfig,
+      routed: Routed | undefined,
       resumed = false;
     try {
-      const config = this.agentConfig(t);
-      m = this.target(t);
-      if (await this.heldElsewhere(a, m, t)) return false;
+      if (await this.heldElsewhere(a, t)) return false;
       // The agent of an earlier start is gone: its reference may name another agent by now.
       this.update(t, { state: 'starting', error: '', agent: '' });
       delete t.endedAt;
       delete t.swept;
-      await this.route(b, t);
+      routed = await this.route(b, t);
+      config = this.agentConfig(t);
+      m = this.target(t);
       const started = await startAgentSession(
         this.store,
         {
@@ -709,21 +722,21 @@ export class Topics {
       this.update(t, { state: 'failed', error: brief(e), endedAt: this.now() });
       this.store.log('Agent 会话', `${b.name}：启动失败，${t.error}`, 'error');
       // Details can hold local paths and raw runtime errors; they stay in the topic and the log, unless the client of the machine is offline,
-      // which the person can wait out.
+      // which the person can wait out, or no configuration can run the topic, which says why.
       await this.notify(
         a,
         t,
         e.code === 'client_offline'
           ? offline(e, '话题没有启动，请稍后重发消息')
-          : '启动失败，请在 Bridge 管理台查看原因',
+          : (unstartedNotices[e.code] ?? '启动失败，请在 Bridge 管理台查看原因'),
       );
       return false;
     }
     this.update(t, { state: 'ready' });
-    this.store.log(
-      'Agent 会话',
-      `${b.name}：已在 ${m.name} 启动 ${t.agentName}${resumed ? '，恢复了之前的 Agent 会话' : ''}`,
-    );
+    // The configuration and how routing chose it, which only the start that routed the topic knows.
+    const configNote = chosenConfigText(config, routed?.choice);
+    const resumeNote = resumed ? '，恢复了之前的 Agent 会话' : '';
+    this.store.log('Agent 会话', `${b.name}：已在 ${m.name} 启动 ${t.agentName}，${configNote}${resumeNote}`);
     if (t.session && !resumed) {
       this.update(t, { session: undefined });
       await this.notify(a, t, notResumed);
@@ -735,11 +748,13 @@ export class Topics {
     const s = t.session;
     return s && this.store.data.agentConfigs.find((c) => c.id === t.agentConfigId)?.kind === s.agent ? s : undefined;
   }
-  // Whether a live agent on machine m, the machine of topic t, holds the session that the start of t would resume, such as one that the owner
-  // resumed by hand in a terminal: the topic then says so, and Bridge starts no second agent on the session. Rejects when the runtime fails.
-  async heldElsewhere(a: App, m: Machine, t: Topic) {
+  // Whether a live agent on the machine of topic t holds the session that the start of t would resume, such as one that the owner resumed by
+  // hand in a terminal: the topic then says so, and Bridge starts no second agent on the session. Only a topic that started before has a
+  // session, and with it a machine. Rejects when the runtime fails.
+  async heldElsewhere(a: App, t: Topic) {
     const s = this.resumable(t);
     if (!s) return false;
+    const m = this.target(t);
     const agents = await this.runtime.list(m);
     if (!agents.some((x) => x.kind === s.agent && x.session === s.id)) return false;
     this.store.log('Agent 会话', `${t.agentName}：Agent 会话 ${s.id} 正在 ${m.name} 的其他终端里运行，没有启动`);
@@ -756,24 +771,35 @@ export class Topics {
   projectOf(t: Topic) {
     return this.store.data.projects.find((p) => p.id === t.projectId);
   }
-  // Decides, once, the project of topic t and the branch of its worktrees; the topic is routed then, and a start that failed later does not
-  // decide again. A topic of before the projects has a directory and is never routed. Fails when the project of the topic is gone.
+  // Decides, once, the project of topic t, the branch of its worktrees and the agent configuration that runs it, among those that can run it
+  // now (see startableConfigs: a topic that a member opened only gets one that the owner opened to members); the topic is routed then, and
+  // keeps them: a start that failed later, and the start of a topic that ended, do not decide again. A topic of before the projects has a
+  // directory and is never routed. Resolves to what it decided, or to nothing for a topic that was decided before. Fails when the project of
+  // the topic is gone or no configuration can run it.
   async route(b: Binding, t: Topic) {
     // Also for a topic that is routed: one that ended in a project deleted since must not start in the empty directory of a topic without one.
     if (t.projectId && !this.projectOf(t)) throw Error('项目不存在');
     if (t.routed || t.cwd) return;
-    await routeTask({
+    const candidates = startableConfigs(this.store.data, this.online, { members: !this.openedByOwner(t) });
+    return routeTask({
       store: this.store,
       askModel: this.askModel,
       binding: b,
       task: t.task!.content,
       projectId: t.projectId,
       branch: t.branch,
+      candidates,
       currentTopic: t,
       randomPrefix: 'topic',
-      onRouted: ({ project, branch }) => {
+      onRouted: ({ project, branch, config }) => {
         if (!branch) delete t.branch;
-        this.update(t, { routed: true, ...(project && { projectId: project.id }), ...(branch && { branch }) });
+        this.update(t, {
+          routed: true,
+          agentConfigId: config.id,
+          machineId: config.machineId,
+          ...(project && { projectId: project.id }),
+          ...(branch && { branch }),
+        });
       },
     });
   }

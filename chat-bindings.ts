@@ -6,13 +6,13 @@ import type { NormalizedMessage, CardActionResponse } from '@larksuite/channel';
 import type { Store } from './core.ts';
 import type { AskModel } from './model.ts';
 import type { Platforms } from './platform.ts';
-import type { App, Binding, AgentConfig, Project, State } from './state.ts';
+import type { App, Binding, Project, State } from './state.ts';
 import type { Click } from './request-cards.ts';
-// A chat that writes to an app before it has a binding gets a card in the chat to make one, where Bridge cannot know the project and the
-// agent configuration the person wants but can guess them: the project of a group by the model from the group's name, the
-// configuration as the one the latest binding used. Both are dropdowns, so a wrong guess costs one click, and 绑定 creates the binding and
-// starts the message that asked for it as the first task. Only people on the app's allowlist write here or click (see Platforms.receive and
-// Platforms.cardAction). What a card waits for is in memory: a restart forgets it, and the next message gets a new card.
+// A chat that writes to an app before it has a binding gets a card in the chat to make one. A group needs its project, which Bridge cannot
+// know but can guess, by the model from the group's name; it is a dropdown, so a wrong guess costs one click. A direct chat has nothing to
+// choose: each of its topics gets its project, and every topic gets its agent configuration, from routing (see Topics.route). 绑定 creates
+// the binding and starts the message that asked for it as the first task. Only people on the app's allowlist write here or click (see
+// Platforms.receive and Platforms.cardAction). What a card waits for is in memory: a restart forgets it, and the next message gets a new card.
 const lifetime = 30 * 60000;
 const heading = '这个聊天还没有绑定 Bridge。';
 const toast = (type: string, content: string) => ({ toast: { type, content } });
@@ -40,41 +40,21 @@ const projectOf = (answer: string, projects: Project[]) => {
     .replace(/^["'`]+|["'`.。]+$/g, '');
   return projects.find((p) => p.name === name);
 };
-// The card: no title, like Bridge's other status cards, a dropdown per default with the guessed option chosen, and 绑定. A direct chat has no
-// project. Every drawing needs its own render number (see pending in request-cards.ts): the channel drops a click that repeats the card,
-// person and button value of an earlier one.
-const bindCard = (
-  data: Pick<State, 'projects' | 'agentConfigs'>,
-  group: boolean,
-  render: number,
-  chosen: { project?: Project; config?: AgentConfig },
-) =>
-  untitled(heading, [
+// The card: no title, like Bridge's other status cards, a group's project as a dropdown with the guessed option chosen, and 绑定. A direct
+// chat has no dropdown. Every drawing needs its own render number (see pending in request-cards.ts): the channel drops a click that repeats
+// the card, person and button value of an earlier one.
+function bindCard(data: Pick<State, 'projects'>, group: boolean, render: number, project?: Project) {
+  const projectSelect = select(
+    'project',
+    '项目',
+    data.projects.map((p) => option(p.name, p.id)),
+    project?.id,
+  );
+  return untitled(heading, [
     plain(heading),
-    submitForm(
-      'bind',
-      [
-        ...(group
-          ? [
-              select(
-                'project',
-                '项目',
-                data.projects.map((p) => option(p.name, p.id)),
-                chosen.project?.id,
-              ),
-            ]
-          : []),
-        select(
-          'config',
-          'Agent 配置',
-          data.agentConfigs.map((c) => option(c.name, c.id)),
-          chosen.config?.id,
-        ),
-      ],
-      '绑定',
-      { bind: true, render },
-    ),
+    submitForm('bind', group ? [projectSelect] : [], '绑定', { bind: true, render }),
   ]);
+}
 // A chat with a card: the app and the message that asked, the name its binding gets, the id of the card once it is sent, and the words of the
 // reply once the card made the binding; lacking says it got the notice of what must exist first instead of a card.
 type Waiting = {
@@ -114,7 +94,8 @@ export class ChatBindings {
     this.waiting = new Map();
     this.renders = 0;
   }
-  // The projects and agent configurations that must exist before a chat (of a group or not) can be bound, by their names in the notice.
+  // The projects and agent configurations that must exist before a chat (of a group or not) can be bound, by their names in the notice: a
+  // group needs a project, and every chat needs a configuration to run its topics.
   missing(group: boolean) {
     const { projects, agentConfigs } = this.store.data;
     return [...(group && !projects.length ? ['项目'] : []), ...(agentConfigs.length ? [] : ['Agent 配置'])];
@@ -130,8 +111,7 @@ export class ChatBindings {
     // A chat that was bound and lost its binding again is unbound like any other.
     const waiting = this.waiting.get(key);
     if (waiting && !waiting.bound && !(waiting.lacking && !this.missing(group).length)) return;
-    const w: Waiting = { app: a.id, msg, name: chatLabel(msg.chatType), expires: now + lifetime },
-      { agentConfigs } = this.store.data;
+    const w: Waiting = { app: a.id, msg, name: chatLabel(msg.chatType), expires: now + lifetime };
     this.waiting.set(key, w);
     this.store.log('会话绑定', `${a.name}：${group ? '群聊' : '私聊'} ${msg.chatId} 尚未绑定`);
     try {
@@ -143,10 +123,9 @@ export class ChatBindings {
         w.lacking = true;
         return;
       }
-      const config = agentConfigs.find((c) => c.id === this.store.data.lastAgentConfigId) ?? agentConfigs[0];
       const project = group ? await this.guess(a, w) : undefined;
       w.card = await this.reply(a, msg.chatId, msg.messageId, {
-        card: bindCard(this.store.data, group, ++this.renders, { project, config }),
+        card: bindCard(this.store.data, group, ++this.renders, project),
       });
     } catch (e) {
       this.waiting.delete(key);
@@ -176,34 +155,30 @@ export class ChatBindings {
     }
   }
   // A click on 绑定 by someone on the app's allowlist. It answers at once: a binding is made here and then the rest follows (see finish).
-  // Without a project (group) or a configuration the card is drawn again with the choices kept, so that the next click is not dropped as a
-  // repeat of this one.
+  // A group without a project gets the card drawn again, so that the next click is not dropped as a repeat of this one.
   click(a: App, evt: Click): CardActionResponse {
     const w = [...this.waiting.values()].find((x) => x.card === evt.messageId && x.app === a.id);
     if (!w || w.expires <= this.now()) return toast('info', '这张卡片已失效，请重新发一条消息');
     if (w.bound) return toast('info', w.bound);
     const { msg } = w,
       group = msg.chatType === 'group',
-      { projects, agentConfigs } = this.store.data,
       form = evt.action.formValue;
-    const project = group ? projects.find((p) => p.id === form?.project) : undefined,
-      config = agentConfigs.find((c) => c.id === form?.config);
-    const lacking = group && !project ? '请选择项目' : !config ? '请选择 Agent 配置' : '';
-    if (lacking) {
-      this.redraw(a, evt.messageId, group, { project, config });
-      return toast('warning', lacking);
+    const project = group ? this.store.data.projects.find((p) => p.id === form?.project) : undefined;
+    if (group && !project) {
+      this.redraw(a, evt.messageId);
+      return toast('warning', '请选择项目');
     }
     let binding: Binding;
     try {
       binding = addBinding(
         this.store,
-        { name: w.name, defaultProjectId: project?.id, defaultAgentConfigId: config!.id },
+        { name: w.name, defaultProjectId: project?.id },
         { appId: a.id, chatId: msg.chatId, chatType: msg.chatType },
       );
     } catch (e) {
       return toast('error', publicText(e.message).slice(0, 200));
     }
-    w.bound = `已绑定：${project ? `项目 ${project.name}，` : ''}Agent 配置 ${config!.name}。`;
+    w.bound = project ? `已绑定：项目 ${project.name}。` : '已绑定。';
     this.finish(a, w, binding, evt.messageId);
     return {};
   }
@@ -225,10 +200,10 @@ export class ChatBindings {
       this.store.log('会话绑定', `${a.name}：第一个任务未能开始，${e.message}`, 'error');
     }
   }
-  // Draws the card cardId again with the choices of a click that lacked one. Never rejects.
-  async redraw(a: App, cardId: string, group: boolean, chosen: { project?: Project; config?: AgentConfig }) {
+  // Draws the card cardId of a group again after a click that chose no project. Never rejects.
+  async redraw(a: App, cardId: string) {
     try {
-      await this.updateCard(a, cardId, bindCard(this.store.data, group, ++this.renders, chosen));
+      await this.updateCard(a, cardId, bindCard(this.store.data, true, ++this.renders));
     } catch (e) {
       this.store.log('会话绑定', `${a.name}：绑定卡片未能更新，${e.message}`, 'error');
     }

@@ -454,7 +454,7 @@ test('a binding row says when every member of its group may write to the bot', a
   expect(within(row).getByText('群里所有人可用')).toBeTruthy();
 });
 
-test('binding rows show the chat, its default project and agent configuration, and the status; a direct chat has its project chosen per task; the page holds only the bindings table', async () => {
+test('binding rows show the chat, its default project and the status; a direct chat has its project chosen per task; the page holds only the bindings table', async () => {
   const state = sampleState();
   const [group] = state.bindings;
   state.bindings.push({
@@ -465,7 +465,6 @@ test('binding rows show the chat, its default project and agent configuration, a
     chatType: 'p2p',
     requireMention: false,
     enabled: true,
-    defaultAgentConfigId: 'c-2',
   });
   stubFetch({ '/api/state': () => state });
   const user = userEvent.setup();
@@ -477,18 +476,15 @@ test('binding rows show the chat, its default project and agent configuration, a
   expect(within(row).getByText('工作助手')).toBeTruthy();
   expect(row.querySelector('img')!.getAttribute('src')).toBe(avatar);
   expect(within(row).getByText('webapp')).toBeTruthy();
-  expect(within(row).getByText('machine-b · Claude')).toBeTruthy();
   expect(within(row).getByText('@机器人')).toBeTruthy();
   expect(within(row).getByText('可用')).toBeTruthy();
   const direct = screen.getByText('私聊').closest('tr')!;
   expect(within(direct).getByText('私聊 · oc_2')).toBeTruthy();
   expect(within(direct).getByText('按任务自动选择')).toBeTruthy();
-  expect(within(direct).getByText('machine-b · Codex')).toBeTruthy();
   expect(within(direct).getByText('全部消息')).toBeTruthy();
   expect([...document.querySelectorAll('th')].map((th) => th.textContent)).toEqual([
     '来源',
     '默认项目',
-    '默认 Agent 配置',
     '触发方式',
     '状态',
     '操作',
@@ -500,16 +496,8 @@ test('editing a binding changes its defaults by its id, closes the form and fetc
   const state = sampleState();
   const fetch = stubFetch({
     '/api/state': () => state,
-    '/api/bindings/save': ({
-      id,
-      defaultProjectId,
-      defaultAgentConfigId,
-    }: {
-      id: string;
-      defaultProjectId: string;
-      defaultAgentConfigId: string;
-    }) => {
-      state.bindings = state.bindings.map((b) => (b.id === id ? { ...b, defaultProjectId, defaultAgentConfigId } : b));
+    '/api/bindings/save': ({ id, defaultProjectId }: { id: string; defaultProjectId: string }) => {
+      state.bindings = state.bindings.map((b) => (b.id === id ? { ...b, defaultProjectId } : b));
       return { ok: true };
     },
   });
@@ -525,7 +513,6 @@ test('editing a binding changes its defaults by its id, closes the form and fetc
   expect(bodyOf(fetch, '/api/bindings/save')).toEqual({
     id: 'b-1',
     defaultProjectId: 'p-2',
-    defaultAgentConfigId: 'c-1',
     requireMention: true,
     access: 'owner',
   });

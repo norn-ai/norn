@@ -66,9 +66,9 @@ export type AgentConfig = {
 export type Person = { id: string; name?: string; owner: boolean };
 // A binding of one chat of an app (see normalizeBinding in platform.ts): what the topics of the chat default to. name is the chat's name in
 // Feishu, which Bridge keeps current. A group has a default project and every topic of its chat works on it; a direct chat has none and
-// each of its topics gets the project that fits its task. defaultAgentConfigId is the configuration that runs the topics. access says who
-// may write to the bot in a group: only the owners of the app, or every member of the group (see openToMembers in access.ts); a binding
-// without it is for the owners only, and a direct chat always is.
+// each of its topics gets the project that fits its task. A binding has no agent configuration: each topic gets its own when it starts
+// (see Topics.route). access says who may write to the bot in a group: only the owners of the app, or every member of the group (see
+// openToMembers in access.ts); a binding without it is for the owners only, and a direct chat always is.
 export type Binding = {
   id: string;
   name: string;
@@ -79,7 +79,6 @@ export type Binding = {
   enabled: boolean;
   access?: 'members';
   defaultProjectId?: string;
-  defaultAgentConfigId: string;
 };
 // How an agent asked its topic's task to end: as outcome with reason, in the turn after which the agent had stateSeq (see AgentState in
 // runtime.ts; null when it reported none, so that only the end of the topic applies it).
@@ -87,9 +86,9 @@ export type EndRequest = { outcome: Outcome; reason: string; stateSeq: number | 
 // A topic of a binding (see topics.ts). agent is the reference of its agent, as the runtime of its machine gave it (see runtime.ts), or ''
 // while it has none. An adopted topic waits for an agent to adopt while choosing. A topic of an agent that submitted a schedule holds its
 // proposal until the card is clicked or expires (see AgentSchedules). A topic that Bridge started has the message that opened it (task), the
-// project and the agent configuration it started with, the branch of its worktrees (a project with repos that is isolated) and the directory
-// its agent started in, which is what a reply needs to restore its workspace; an adopted topic has none of them. routed tells that the
-// project and the branch are decided (see Topics.route), which a topic of before the projects never was: it keeps the directory it has. A topic that ended or failed has endedAt, and swept once its
+// project and the agent configuration it started with (with the configuration's machine; none until its first start routes it), the branch of
+// its worktrees (a project with repos that is isolated) and the directory its agent started in, which is what a reply needs to restore its
+// workspace; an adopted topic has none of them. routed tells that the project, the branch and the configuration are decided (see Topics.route), which a topic of before the projects never was: it keeps the directory it has. A topic that ended or failed has endedAt, and swept once its
 // workspace was removed (see Topics.sweep). Its agent brings messages in and drafts messages to send as the owner (see Messages), which are
 // the inputs and the deliveries of its task (taskId, in the task database; a topic gets it when it begins, an older or adopted one when something first needs it), and deliveryCards holds the
 // card of each delivery that the thread shows, by delivery id. cardsInOwnerChat holds the ids of the deliveries whose card is not in the thread but at
@@ -232,7 +231,6 @@ export type Log = { at: number; kind: string; message: string; level: 'info' | '
 // A notice of a call between machines that the control plane keeps for machine machineId, which it could not deliver to then, since keptAt
 // (see Network.notice).
 export type KeptNotice = { machineId: string; notice: CallNotice; keptAt: number };
-// lastAgentConfigId is the configuration that the latest binding was created with, which the next binding card offers first.
 // defaultAgentConfigId is the configuration that a start falls back to when routing picks none (see agent-configs.ts).
 export type State = {
   machines: Machine[];
@@ -245,6 +243,5 @@ export type State = {
   skills: Skill[];
   logs: Log[];
   notices: KeptNotice[];
-  lastAgentConfigId?: string;
   defaultAgentConfigId?: string;
 };

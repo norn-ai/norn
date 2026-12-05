@@ -166,7 +166,6 @@ export function sampleState() {
         requireMention: true,
         enabled: true,
         defaultProjectId: 'p-1',
-        defaultAgentConfigId: 'c-1',
       },
     ] as ConsoleState['bindings'],
     topics: [

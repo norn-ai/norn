@@ -5,9 +5,15 @@ import { configName, permissionMode } from './agent-configs.ts';
 import { repoKey, repoName, repoUrl, uniqueName } from './projects.ts';
 import type { Store } from './core.ts';
 import type { AgentConfig, Binding, Kind, Machine, PermissionMode, Project, Topic } from './state.ts';
-// The migration of a state file from before projects and agent configurations (see Binding, Project and AgentConfig in state.ts). It runs
-// in two steps: migrateBindings when the control plane loads the state, and convertAdopted for each machine once its client is connected,
-// since only the client can tell what a directory is.
+// The migrations of the state file, each from the shape that an earlier version wrote. The control plane runs those of the load in order
+// (see server.ts), each on what the one before left: the migration of a file from before projects and agent configurations (see Binding,
+// Project and AgentConfig in state.ts) runs in two steps, migrateBindings when the control plane loads the state, and convertAdopted for each
+// machine once its client is connected, since only the client can tell what a directory is; migrateBindingConfigs then takes the agent
+// configurations off the bindings.
+
+// A binding as the state files of before routed configurations have it: each named the agent configuration that ran its topics, which
+// migrateBindings still gives the bindings it makes, and migrateBindingConfigs takes away.
+type ConfiguredBinding = Binding & { defaultAgentConfigId?: string };
 
 // A binding as an old state file has it: the chat, and with it the machine, the directory, the kind of agent and, for Claude, the permission
 // mode that its topics start with, and the workspace of its topics, which the runtime keeps now (see migrateAgentReferences).
@@ -102,7 +108,7 @@ export function migrateBindings(store: Store) {
       enabled: b.enabled,
       ...(chatType === 'group' && { defaultProjectId: project.id }),
       defaultAgentConfigId: config.id,
-    } satisfies Binding;
+    } satisfies ConfiguredBinding;
   });
   // Configurations of one machine and kind differ in the permission mode alone, which then tells their names apart.
   for (const c of configs.values()) {
@@ -162,6 +168,49 @@ export function migrateAgentReferences(store: Store) {
       `${machines.length} 台机器的 Herdr session 改为写在机器客户端配置的 runtime.settings.session` +
       (sessions.length ? `（${sessions.join('，')}）` : ''),
   );
+}
+// Migrates a state file whose bindings name their agent configurations, when the control plane loads the state, in one save with a log
+// line: each topic and each run of a schedule now gets its configuration from routing (see routeTask in agent-start.ts), which falls back to
+// one default. The default is the configuration that the latest binding was made with (lastAgentConfigId at the top of the file, which the
+// store does not load, so it is read from the file), else that of the owner's direct chat, else the first; the configurations of the
+// bindings that are open to the members of their groups become open to members, so that members' topics run as before; and the bindings
+// lose theirs. Topics keep theirs, and so do the runs of schedules. The state file as it was goes to state.json.before-routed-configs first,
+// unless that exists. The migrations before it in the load (migrateMachines and migrateBindings) only save files older than
+// lastAgentConfigId, but those after it may save a file that still has it, so it runs right after migrateBindings. A state without such
+// bindings and without lastAgentConfigId is left as it is.
+export function migrateBindingConfigs(store: Store) {
+  const { data } = store;
+  const bindings: ConfiguredBinding[] = data.bindings;
+  const configured = bindings.filter((b) => Object.hasOwn(b, 'defaultAgentConfigId'));
+  const latest = latestBindingConfig(store);
+  if (!configured.length && latest === undefined) return;
+  keepCopy(store, '.before-routed-configs');
+  const configOf = (id: unknown) => data.agentConfigs.find((c) => c.id === id);
+  const direct = configured.find((b) => b.chatType === 'p2p');
+  const fallback = configOf(latest) ?? configOf(direct?.defaultAgentConfigId) ?? data.agentConfigs[0];
+  if (!data.defaultAgentConfigId && fallback) data.defaultAgentConfigId = fallback.id;
+  const opened = new Set<AgentConfig>();
+  for (const b of configured) {
+    const config = configOf(b.defaultAgentConfigId);
+    if (config && b.access === 'members') opened.add(config);
+    delete b.defaultAgentConfigId;
+  }
+  for (const config of opened) config.openToMembers = true;
+  const chosen = configOf(data.defaultAgentConfigId);
+  store.log(
+    '数据迁移',
+    `${configured.length} 个会话绑定不再固定 Agent 配置，` +
+      (chosen ? `默认的 Agent 配置是「${chosen.name}」，` : '') +
+      `${opened.size} 个配置对成员开的话题开放`,
+  );
+}
+// The lastAgentConfigId at the top of the state file of store, or undefined when it has none or cannot be read.
+function latestBindingConfig(store: Store): unknown {
+  try {
+    return JSON.parse(fs.readFileSync(store.file, 'utf8')).lastAgentConfigId;
+  } catch {
+    return undefined;
+  }
 }
 // Migrates schedules and pending proposals whose mode is 'new' (replaced by topic-less 'run') when the control plane loads the state.
 // Keeps a backup of the state file once as state.json.before-schedule-runs.

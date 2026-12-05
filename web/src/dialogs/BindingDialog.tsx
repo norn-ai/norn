@@ -1,37 +1,34 @@
 import type { ConsoleProject } from '../../../console-state.ts';
-import type { AgentConfig, Binding } from '../../../state.ts';
+import type { Binding } from '../../../state.ts';
 import { request } from '../api.ts';
 import { FormDialog, useFields } from './FormDialog.tsx';
 
-// Change the defaults of a binding: the project (a group's; a direct chat gets the one that fits each task), the agent configuration and,
-// in a group, whether the bot answers only when mentioned and who may write to it: only the owner, or everyone in the group. The name is the chat's in Feishu and follows it, so it is only shown. Topics
-// that are already open keep the project and configuration they started with.
+// Change the defaults of a binding: the project (a group's; a direct chat gets the one that fits each task) and, in a group, whether the
+// bot answers only when mentioned and who may write to it: only the owner, or everyone in the group. A binding has no agent configuration:
+// each topic gets one when it starts. The name is the chat's in Feishu and follows it, so it is only shown. Topics that are already open
+// keep the project they started with.
 export function BindingDialog({
   binding,
   projects,
-  agentConfigs,
   onClose,
   onSaved,
 }: {
   binding: Binding;
   projects: ConsoleProject[];
-  agentConfigs: AgentConfig[];
   onClose: () => void;
   onSaved: () => void;
 }) {
   const group = binding.chatType === 'group';
   const { values, field, checkbox } = useFields({
     defaultProjectId: binding.defaultProjectId || projects[0]?.id || '',
-    defaultAgentConfigId: binding.defaultAgentConfigId,
     requireMention: binding.requireMention,
     access: binding.access ?? 'owner',
   });
 
   async function save() {
-    const { defaultProjectId, defaultAgentConfigId, requireMention, access } = values;
+    const { defaultProjectId, requireMention, access } = values;
     await request('/bindings/save', {
       id: binding.id,
-      defaultAgentConfigId,
       ...(group && { defaultProjectId, requireMention, access }),
     });
     onSaved();
@@ -60,16 +57,6 @@ export function BindingDialog({
           <input readOnly value="按任务自动选择" />
         </label>
       )}
-      <label>
-        默认 Agent 配置
-        <select required {...field('defaultAgentConfigId')}>
-          {agentConfigs.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
-      </label>
       {group && (
         <label className="checkbox">
           <input type="checkbox" {...checkbox('requireMention')} />

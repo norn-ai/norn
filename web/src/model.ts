@@ -77,12 +77,14 @@ export function metrics(state: BridgeState) {
   };
 }
 
-// A binding is usable while its platform app is connected and the machine of its default agent configuration is online.
+// A binding is usable while its platform app is connected and the machine of some agent configuration is online: a binding has no
+// configuration of its own, and each of its topics gets one whose machine is online (see startableConfigs in agent-configs.ts).
 export function bindingStatus(binding: Binding, state: BridgeState): { tone: Tone; label: string } {
   const app = state.apps.find((a) => a.id === binding.appId);
   if (app?.connection !== 'connected') return { tone: 'neutral', label: '等待平台连接' };
-  const config = state.agentConfigs.find((c) => c.id === binding.defaultAgentConfigId);
-  if (!onlineMachines(state).some((m) => m.id === config?.machineId)) return { tone: 'neutral', label: '机器未连接' };
+  const online = onlineMachines(state);
+  if (!state.agentConfigs.some((c) => online.some((m) => m.id === c.machineId)))
+    return { tone: 'neutral', label: '机器未连接' };
   return { tone: 'ok', label: '可用' };
 }
 
