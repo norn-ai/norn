@@ -15,6 +15,8 @@ import { isOwner, openToMembers } from './access.ts';
 import type { App, AppDomain, Binding, State } from './state.ts';
 import type { Click } from './request-cards.ts';
 import type { Attachment } from './attachments.ts';
+import { threadMessageOf } from './thread-messages.ts';
+import type { FeishuMessage, ThreadMessage } from './thread-messages.ts';
 const avatarLimit = 1024 * 1024;
 // The address of the open platform that an app domain stands for: Feishu, Lark, or the https address that the domain is. A domain that is
 // none of them, such as one that an older version stored, is Feishu.
@@ -594,6 +596,39 @@ export class Platforms {
   async members(a: App, chatId: string) {
     const list = await this.connected(a).getChatMembers(chatId);
     return list.flatMap((m) => (m.name ? [{ openId: m.id, name: m.name }] : []));
+  }
+  // The messages of the thread that message messageId is in, newest first, as { messages, truncated }: messages created after the time
+  // after, when given, and at most limit of them; truncated says that older messages that fit neither were left out. A message that is not
+  // in a thread has none, and the thread is not asked for. Rejects when Feishu refuses, for example without the permission to read the
+  // messages of the chat.
+  async threadMessages(a: App, messageId: string, { after = 0, limit }: { after?: number; limit: number }) {
+    const own = await this.request(a, { url: `/open-apis/im/v1/messages/${messageId}`, method: 'GET' });
+    const threadId: string | undefined = own?.items?.[0]?.thread_id;
+    const messages: ThreadMessage[] = [];
+    if (!threadId) return { messages, truncated: false };
+    let pageToken: string | undefined;
+    do {
+      const page = await this.request(a, {
+        url: '/open-apis/im/v1/messages',
+        method: 'GET',
+        params: {
+          container_id_type: 'thread',
+          container_id: threadId,
+          sort_type: 'ByCreateTimeDesc',
+          page_size: Math.min(limit, 50),
+          ...(pageToken && { page_token: pageToken }),
+        },
+      });
+      for (const item of (page?.items ?? []) as FeishuMessage[]) {
+        const message = threadMessageOf(item);
+        if (!message) continue;
+        if (message.createdAt <= after) return { messages, truncated: false };
+        if (messages.length === limit) return { messages, truncated: true };
+        messages.push(message);
+      }
+      pageToken = page?.has_more ? page.page_token : undefined;
+    } while (pageToken);
+    return { messages, truncated: false };
   }
   // A message of the bot in the chat itself, outside any thread, which can be the root of a topic (see schedules.ts). content is {card} like
   // for reply; resolves to the id of the message sent.
