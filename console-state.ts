@@ -20,10 +20,10 @@ export type RuntimeStatus = {
 export type ConsoleMachine = Omit<Machine, 'tokenHash'> & { hasToken: boolean; client: ClientStatus } & RuntimeStatus;
 // A topic without what only Bridge reads: the messages, reactions, cards, COT and proposal, the message that opened it, the sources and
 // drafts of messages sent as the owner, which name the owner's chats and hold what the owner would send, and the digests that wait for its
-// agent, which hold what others wrote in them.
+// agent, which hold what others wrote in them, and the replies of the topics that it asked, which wait for it the same way.
 export type ConsoleTopic = Omit<
   Topic,
-  'messageIds' | 'reactions' | 'cards' | 'cot' | 'proposal' | 'task' | 'sources' | 'drafts' | 'digests'
+  'messageIds' | 'reactions' | 'cards' | 'cot' | 'proposal' | 'task' | 'sources' | 'drafts' | 'digests' | 'handbacks'
 >;
 // A project tells whether it adopted a directory (a migrated project), never which: the machines decide where a project's files are.
 export type ConsoleProject = Omit<Project, 'adopted'> & { adopted: boolean };

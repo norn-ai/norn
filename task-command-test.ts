@@ -398,3 +398,98 @@ test('bridge-task --help describes chats and bind: their options, what to do on 
   ])
     assert.ok(usage.includes(fact), fact);
 });
+test('bridge-task ask --chat sends the chat, the title, the text and the agent to /tasks/ask and prints where the request went and that the replies come by themselves', async () => {
+  const answer = { topicId: 't3', chat: '评审群', title: '评审 MR', rootMessageId: 'om_root' },
+    client = await fakeClient(() => answer);
+  try {
+    const text = await run(
+      client.socket,
+      ['ask', '--chat', '评审群', '--title=评审 MR', '--text', '请评审 MR !12\n重点看登录'],
+      {},
+    );
+    assert.deepEqual(text, {
+      code: 0,
+      out:
+        '已在「评审群」发出请求，话题「评审 MR」，话题 ID t3。对方 Agent 的每次回复都会自动交给你，不要用 ol 去读；' +
+        '要接着说，用 bridge-task ask --topic t3 --text <消息>。\n',
+      err: '',
+    });
+    assert.deepEqual(await run(client.socket, ['ask', '--chat', 'c', '--title', 't', '--text', '--chat', '--json']), {
+      code: 0,
+      out: JSON.stringify(answer, null, 2) + '\n',
+      err: '',
+    });
+    assert.deepEqual(client.calls, [
+      [
+        'tasks',
+        {
+          op: 'ask',
+          body: { chat: '评审群', title: '评审 MR', text: '请评审 MR !12\n重点看登录', agent: 'w1:p1' },
+        },
+        { timeoutMs: 60000 },
+      ],
+      ['tasks', { op: 'ask', body: { chat: 'c', title: 't', text: '--chat', agent: 'w1:p1' } }, { timeoutMs: 60000 }],
+    ]);
+  } finally {
+    await client.close();
+  }
+});
+test('bridge-task ask --topic sends the topic and the text to /tasks/continue and prints that the replies come by themselves', async () => {
+  const answer = { topicId: 't3', chat: '评审群', title: '评审 MR', messageId: 'om_1' },
+    client = await fakeClient(() => answer);
+  try {
+    assert.deepEqual(await run(client.socket, ['ask', '--topic', 't3', '--text', '继续']), {
+      code: 0,
+      out: '已发到「评审群」的话题「评审 MR」。回复会自动交给你。\n',
+      err: '',
+    });
+    assert.deepEqual(client.calls, [
+      ['tasks', { op: 'continue', body: { topic: 't3', text: '继续', agent: 'w1:p1' } }, { timeoutMs: 60000 }],
+    ]);
+  } finally {
+    await client.close();
+  }
+});
+test('bridge-task ask reports a form that is neither of its two, a missing or blank option and options of other operations with the usage and status 2 without calling Bridge', async () => {
+  const client = await fakeClient(() => ({}));
+  try {
+    const cases: [string[], RegExp][] = [
+      [['ask', '--text', 'x'], /ask 要给出 --chat 和 --title，或者 --topic/],
+      [['ask', '--chat', 'c', '--text', 'x'], /ask 需要 --title/],
+      [['ask', '--title', 't', '--text', 'x'], /ask 需要 --chat/],
+      [['ask', '--chat', 'c', '--title', 't'], /ask 需要 --text/],
+      [['ask', '--chat', 'c', '--title', 't', '--text', ' '], /--text 不能为空/],
+      [['ask', '--topic', ' ', '--text', 'x'], /--topic 不能为空/],
+      [['ask', '--topic', 't', '--text', 'x', '--chat', 'c'], /--topic 不能和 --chat、--title 一起用/],
+      [['ask', '--topic', 't', '--text', 'x', '--title', 'c'], /--topic 不能和 --chat、--title 一起用/],
+      [['ask', '--topic', 't'], /ask 需要 --text/],
+      [['ask', '--chat', 'c', '--title', 't', '--text', 'x', '--prompt', 'y'], /ask 不接受 --prompt/],
+      [['open', '--title', 't', '--prompt', 'x', '--text', 'y'], /open 不接受 --text/],
+      [['end', '--achieved', '--reason', 'x', '--topic', 't'], /end 不接受 --topic/],
+    ];
+    for (const [args, error] of cases) {
+      const result = await run(client.socket, args);
+      assert.equal(result.code, 2, args.join(' '));
+      assert.match(result.err, error, args.join(' '));
+      assert.ok(result.err.endsWith(usage), args.join(' '));
+    }
+    assert.deepEqual(client.calls, []);
+  } finally {
+    await client.close();
+  }
+});
+test('bridge-task --help describes ask: both forms, that the text is public to the chat, that the replies arrive by themselves and only the asker continues, and what to do on each refusal', () => {
+  for (const fact of [
+    '  bridge-task ask --chat <聊天名称> --title <标题> --text <请求>',
+    '  bridge-task ask --topic <话题 ID> --text <消息>',
+    '聊天里的人都能看到',
+    '不要带所有者私下的对话',
+    '不要用 ol 去读',
+    '只有提出请求的话题',
+    '3000',
+    '还没有飞书话题',
+    '群成员开的话题不能向别的聊天提请求',
+    '不能接着问',
+  ])
+    assert.ok(usage.includes(fact), fact);
+});

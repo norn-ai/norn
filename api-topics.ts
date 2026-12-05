@@ -80,18 +80,26 @@ export async function postRoot(store: Store, send: Platforms['send'], a: App, ch
 // Bridge's routing. The one way into
 // a topic that a caller of the API (see ApiTopics) and an agent (see AgentTasks) share, after each has posted the root with postRoot. key,
 // when given, is kept on the topic as openKey. opener, when given, is kept on the topic as its opener: it goes in the fields and not in
-// the message, so that the prompt is not signed with it (see Topics.signed), as it is the prompt of an agent and not of that person.
+// the message, so that the prompt is not signed with it (see Topics.signed), as it is the prompt of an agent and not of that person. An agent
+// that asks (see AgentTasks.ask) passes its topic as asker: the new topic records it, to give its replies back, and its first message is the
+// asker's, which its agent reads tagged as such.
 export function beginPrompted(
   topics: Pick<Topics, 'begin'>,
   a: App,
   b: Binding,
   root: string,
-  { title, prompt, key, opener }: { title: string; prompt: string; key?: string; opener?: Person },
+  {
+    title,
+    prompt,
+    key,
+    opener,
+    asker,
+  }: { title: string; prompt: string; key?: string; opener?: Person; asker?: string },
 ) {
   return topics.begin(a, b, root, {
     title,
-    msg: { messageId: root, content: prompt },
-    fields: { ...(key != null && { openKey: key }), ...(opener && { opener }) },
+    msg: { messageId: root, content: prompt, ...(asker && { fromAsker: true as const }) },
+    fields: { ...(key != null && { openKey: key }), ...(opener && { opener }), ...(asker && { askedBy: asker }) },
   }).topic;
 }
 type Deps = { topics: Pick<Topics, 'begin'>; send: Platforms['send']; chatName: Platforms['chatName'] };

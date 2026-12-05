@@ -102,6 +102,8 @@ export type EndRequest = { outcome: Outcome; reason: string; stateSeq: number | 
 // whose message opened a topic of the bot path (see Topics.begin); a topic without one, such as one of before it, a schedule's or a caller of
 // the API's, counts as opened by an owner (see Topics.openedByOwner). A ready topic that a
 // trusted caller handed digests of Feishu messages keeps digests until its agent is free to get them (see Topics.hold).
+// A topic that an agent opened with bridge-task ask records that agent's topic as askedBy, to which it gives its final replies and the
+// failures it meets; the asking topic keeps what was given back as handbacks until its agent is free to get it (see Topics.handBack).
 export type Topic = {
   id: string;
   bindingId: string;
@@ -143,7 +145,12 @@ export type Topic = {
   // The creation time of the newest thread message that the agent was given, as the message or as context (see Topics.threadContext); 0 for
   // a topic that a message in a thread opened, whose agent gets the thread from its root. A topic without it counts from its creation.
   contextAt?: number;
+  askedBy?: string;
+  handbacks?: Handback[];
 };
+// What a topic that was asked gave back to the topic that asked it (see Topics.handBack): its text as the asking agent reads it, and the line
+// that the asking topic's thread shows when it is handed over. id names it among the inputs of the asking topic's task.
+export type Handback = { id: string; text: string; notice: string; at: number };
 // What a trusted caller handed the agent of a topic (see Topics.hold): pending, the digests that wait for the agent to be free, in
 // the order they came; dropped, how many older ones the cap took away since the agent last got any, which it is told; and keys, those of
 // the latest digests accepted, which answer a repeated request.

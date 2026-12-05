@@ -1,4 +1,5 @@
-import { oneOf, isRecord } from './core.ts';
+import { oneOf, isRecord, publicText } from './core.ts';
+import { notice } from './message-cards.ts';
 import { promptLimit } from './platform.ts';
 import { clip } from './request-cards.ts';
 import { postRoot, beginPrompted } from './api-topics.ts';
@@ -37,20 +38,48 @@ export type BindAnswer = { topicId: string; chat: string; title: string; rootMes
 export type OpenRequest = AgentRequestFields & { chat?: unknown; title?: unknown; prompt?: unknown };
 // What open resolves to: the topic, the name of its chat, its title and the id of its root message.
 export type OpenAnswer = BindAnswer;
+// What ask asks: the exact name of the binding of the chat, the title of the topic and the text of the request, which the chat reads and which is
+// the first message of the topic's agent.
+export type AskRequest = AgentRequestFields & { chat?: unknown; title?: unknown; text?: unknown };
+// What ask resolves to: the same as open does.
+export type AskAnswer = BindAnswer;
+// What continue asks: the id of the topic that the agent asked and the text of the message to it.
+export type ContinueRequest = AgentRequestFields & { topic?: unknown; text?: unknown };
+// What continue resolves to: the topic, the name of its chat, its title and the id of the message that the bot posted in its thread.
+export type ContinueAnswer = { topicId: string; chat: string; title: string; messageId: string };
 const outcomes: readonly Outcome[] = ['achieved', 'dropped'];
-const ops = ['end', 'chats', 'bind', 'open'] as const;
+const ops = ['end', 'chats', 'bind', 'open', 'ask', 'continue'] as const;
 export type TaskOps = {
   end: { request: TaskRequest; answer: EndAnswer };
   chats: { request: AgentRequestFields; answer: ChatsAnswer };
   bind: { request: BindRequest; answer: BindAnswer };
   open: { request: OpenRequest; answer: OpenAnswer };
+  ask: { request: AskRequest; answer: AskAnswer };
+  continue: { request: ContinueRequest; answer: ContinueAnswer };
 };
 // The longest title of a topic that an agent binds; a longer one is cut.
 const titleLimit = 60;
+// The most characters that the text of an ask may have. The bot posts the text in the root message or in the thread as a card, which Feishu takes
+// up to 28000 bytes (see fits in message-cards.ts). The costliest character of a text is one that JSON escapes as \u0000, which takes 7 bytes in
+// a card that is serialized into a message, so 3000 characters take at most 21000, and the longest title and the summary of the card
+// (100 characters) at most 1200 more.
+export const askTextLimit = 3000;
 type Deps = {
   topics: Pick<
     Topics,
-    'queue' | 'alive' | 'caller' | 'callerAgent' | 'topicOfAgent' | 'bind' | 'begin' | 'task' | 'update'
+    | 'queue'
+    | 'alive'
+    | 'caller'
+    | 'callerAgent'
+    | 'topicOfAgent'
+    | 'bind'
+    | 'begin'
+    | 'task'
+    | 'update'
+    | 'deliver'
+    | 'reply'
+    | 'takesMessages'
+    | 'openedByOwner'
   >;
   tasks: Pick<Tasks, 'get'>;
   app: (id: string) => App;
@@ -81,6 +110,10 @@ export class AgentTasks {
         return this.bind(m, request);
       case 'open':
         return this.open(m, request);
+      case 'ask':
+        return this.ask(m, request);
+      case 'continue':
+        return this.continueAsked(m, request);
     }
   }
   // end: checks the outcome and the reason, then records the end on the agent's topic, in the topic's queue.
@@ -147,6 +180,69 @@ export class AgentTasks {
     this.store.log('开话题', `${b.name}：Agent 开了话题「${title}」`);
     return { topicId: topic.id, chat: b.name, title, rootMessageId: root };
   }
+  // ask: opens a topic in the chat of the binding that request.chat names exactly, as open does, but for a request that the chat reads: the
+  // root message shows the text with the title, and the topic that the calling agent has records it (see beginPrompted), so that the replies of
+  // the new topic and the failures that it meets come back to the calling agent. The calling agent must have a topic to get them in, and one
+  // that the owner opened: a topic that a member of a group opened would let that member's message make the bot post into another chat. Nothing
+  // is left behind when a check fails or the bot cannot post.
+  async ask(m: Machine, request: Record<string, unknown>): Promise<AskAnswer> {
+    const asker = await this.askingTopic(m, request);
+    const title = clip(text(request.title, 'title（话题的标题）'), titleLimit),
+      body = askText(request.text);
+    const b = this.binding(text(request.chat, 'chat（聊天的名称，bridge-task chats 里列出的）'), '提请求');
+    const a = this.deps.app(b.appId);
+    const root = await postRoot(this.store, this.deps.send, a, b.chatId, askRootText(title, body));
+    const topic = beginPrompted(this.deps.topics, a, b, root, {
+      title,
+      prompt: body,
+      opener: asker.opener,
+      asker: asker.id,
+    });
+    this.store.log('开话题', `${b.name}：Agent 提了请求，开了话题「${title}」`);
+    return { topicId: topic.id, chat: b.name, title, rootMessageId: root };
+  }
+  // continue: the calling agent says more in the topic that it asked (request.topic): the bot posts the text in the topic's thread and the
+  // topic's agent gets it as its next message, tagged as the asking agent's. It waits behind a turn under way as a message of Feishu does, and a
+  // topic that ended and that Bridge started goes on with it. Only the topic that asked can; the topic must be one that can take a message.
+  async continueAsked(m: Machine, request: Record<string, unknown>): Promise<ContinueAnswer> {
+    const asker = await this.askingTopic(m, request);
+    const id = text(request.topic, 'topic（话题 ID，bridge-task ask 输出里的）');
+    const asked = this.store.data.topics.find((t) => t.id === id);
+    if (!asked) throw Error(`没有这个话题：${id}`);
+    if (asked.askedBy !== asker.id) throw Error('只有提这个请求的话题能接着问：这个话题不是你的话题发起的');
+    const b = this.store.data.bindings.find((x) => x.id === asked.bindingId);
+    if (!b || !b.enabled) throw Error(`话题「${asked.title}」所在的聊天已经不存在或已停用，不能接着问`);
+    if (asked.adopted) throw Error(`话题「${asked.title}」是接管了已有 Agent 的话题，不能接着问`);
+    if (!this.deps.topics.takesMessages(asked))
+      throw Error(`话题「${asked.title}」现在不能接收消息：它的 Agent 已经结束，Bridge 也不能再启动它`);
+    const body = askText(request.text);
+    const a = this.deps.app(asked.appId);
+    let messageId: string;
+    try {
+      messageId = await this.deps.topics.reply(a, asked.chatId, asked.rootId, { card: notice(`Agent：${body}`) });
+    } catch (e) {
+      throw Error('机器人未能在这个话题里发消息：' + publicText(e.message).split('\n')[0].slice(0, 200));
+    }
+    // The agent of the topic is not waited for: it may have to start, which takes minutes. What keeps the message from it is told to the thread
+    // and given back to the asking topic (see Topics.notifyFailure).
+    void this.deps.topics.deliver(a, b, asked, { messageId, content: body, fromAsker: true });
+    this.store.log('开话题', `${b.name}：Agent 接着问了话题「${asked.title}」`);
+    return { topicId: asked.id, chat: b.name, title: asked.title, messageId };
+  }
+  // The topic of the calling agent, which gets the replies of what it asks. An agent without a topic is told to bind one first; a topic that a
+  // member opened is refused (see ask).
+  async askingTopic(m: Machine, request: Record<string, unknown>): Promise<Topic> {
+    this.deps.topics.callerAgent(m, request, 'bridge-task');
+    let topic: Topic;
+    try {
+      topic = await this.deps.topics.caller(m, request, 'bridge-task');
+    } catch (e) {
+      if (e.code !== 'no_topic') throw e;
+      throw Error('这个 Agent 还没有飞书话题，对方的回复没有地方交给它：先用 bridge-task bind 绑定一个话题，再提请求');
+    }
+    if (!this.deps.topics.openedByOwner(topic)) throw Error('群成员开的话题不能向别的聊天提请求');
+    return topic;
+  }
   // The owner's direct chat, when there is exactly one enabled binding of a direct chat: the app does not say whose it is, so with none or
   // several the agent is told to name the chat.
   ownerChat(): Binding {
@@ -169,6 +265,15 @@ export class AgentTasks {
 }
 // The root message of a topic that an agent bound: it says that an agent works on title.
 const rootText = (title: string) => `Agent：${title}`;
+// The root message of an ask: the title, and under it the request, which everybody in the chat reads.
+const askRootText = (title: string, body: string) => `Agent：${title}\n\n${body}`;
+// The text of an ask: not blank, trimmed, of at most askTextLimit characters. Line breaks are kept.
+function askText(v: unknown) {
+  if (typeof v !== 'string' || !v.trim()) throw Error('需要 text（发给对方 Agent 的请求，聊天里的人都能看到）');
+  const body = v.trim();
+  if (body.length > askTextLimit) throw Error(`text 超过 ${askTextLimit} 个字符，缩短后再试`);
+  return body;
+}
 // The names of bindings, as the agent is told to choose from them; a disabled one is marked.
 const names = (bindings: Binding[]) =>
   bindings.map((b) => `「${b.name}」${b.enabled ? '' : '（已停用）'}`).join('、') || '没有';
