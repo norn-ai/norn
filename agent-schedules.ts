@@ -278,8 +278,6 @@ export class AgentSchedules {
   // binding is gone, the schedule it changes is gone, a mode into schedule's topic has ended, or its time no longer runs.
   apply(t: Topic, p: Proposal, openId: string) {
     if (p.kind === 'add') {
-      if (p.fields.mode === 'into' && t.state !== 'ready')
-        throw Error('该话题当前没有运行中的 Agent 会话，不能添加发进这个话题的定时任务');
       return this.schedules.add({ bindingId: t.bindingId, ...p.fields, createdBy: { topicId: t.id, openId } });
     }
     const s = this.store.data.schedules.find((x) => x.id === p.scheduleId);
