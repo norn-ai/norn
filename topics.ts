@@ -1128,9 +1128,11 @@ export class Topics {
         }),
     );
   }
-  // The agents of list agents of machine m that a topic can adopt: those with an agent kind that no topic holds.
+  // The agents of list agents of machine m that a topic can adopt: those with an agent kind that no topic holds and that the runtime does
+  // not hide, since nobody needs to watch a scheduled run or a helper. bind does not use this to find its agent: an agent may bind itself
+  // whether or not it is hidden.
   free(m: Machine, agents: ListedAgent[]) {
-    return agents.filter((x): x is Offered => isOffered(x) && !this.held(m.id, x.ref));
+    return agents.filter((x): x is Offered => isOffered(x) && !x.hidden && !this.held(m.id, x.ref));
   }
   // The latest reply of agent x from the list of machine m, or null.
   async latest(m: Machine, x: AgentState) {

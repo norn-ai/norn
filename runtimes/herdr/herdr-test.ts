@@ -153,6 +153,30 @@ test('list reads the snapshot of the session and gives each agent its reference,
   assert.deepEqual(commands(), [['api', 'snapshot']]);
 });
 
+test('list marks an agent hidden when herdr reports it in a hidden workspace and says nothing for a visible one, which herdr reports without the field', async (t) => {
+  const { runtime, program } = fixture(t);
+  program.answer(['api', 'snapshot'], {
+    result: {
+      type: 'session_snapshot',
+      snapshot: {
+        agents: [{ ...reviewer, hidden: true }, older],
+        panes: [],
+        tabs: [],
+        workspaces: [],
+      },
+    },
+  });
+  const agents = await runtime.list();
+  assert.deepEqual(
+    agents.map((a) => [a.ref, a.hidden]),
+    [
+      ['w1:p1', true],
+      ['w2:p3', undefined],
+    ],
+  );
+  assert.equal('hidden' in agents[1], false);
+});
+
 test("prompt types the text into the agent's pane and resolves to the agent as herdr reports it after the prompt; herdr's refusals keep their meaning", async (t) => {
   const { runtime, program, commands } = fixture(t);
   program.answer(['agent', 'prompt', 'w2:p3'], { result: { type: 'agent_prompted', agent: older } });

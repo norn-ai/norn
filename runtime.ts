@@ -72,8 +72,10 @@ export type AgentState = {
 };
 // An agent of the list, with labels: the names that people gave to where it runs, the most specific first, by which norn names the agent
 // to people. For herdr they are the labels of its pane, its tab and its workspace, leaving out the number that herdr shows for a tab that
-// nobody named.
-export type ListedAgent = AgentState & { labels: string[] };
+// nobody named. hidden is set only for an agent that the runtime keeps out of sight of people, such as one in a hidden herdr workspace:
+// norn does not offer it for adoption because nobody needs to watch it, and it is still an agent of the list, so a topic that holds it
+// finds it there. A runtime that has no such agents leaves it out.
+export type ListedAgent = AgentState & { labels: string[]; hidden?: boolean };
 
 // A reply of an agent: the text with which it ended a turn, and whether the runtime cut it (truncated).
 export type AgentReply = { seq: number; text: string; truncated: boolean };

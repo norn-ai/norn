@@ -31,6 +31,7 @@ export type HerdrAgent = {
   remote_answers?: boolean;
   cwd?: string;
   foreground_cwd?: string;
+  hidden?: boolean;
 };
 export type HerdrSnapshot = {
   agents: HerdrAgent[];
@@ -100,7 +101,12 @@ function labelsOf(snapshot: HerdrSnapshot, agent: HerdrAgent) {
 }
 
 export function listedAgents(snapshot: HerdrSnapshot): ListedAgent[] {
-  return snapshot.agents.map((agent) => ({ ...agentState(agent), labels: labelsOf(snapshot, agent) }));
+  return snapshot.agents.map((agent) => ({
+    ...agentState(agent),
+    labels: labelsOf(snapshot, agent),
+    // herdr leaves the field out for an agent in a visible workspace, so only a true one is carried over.
+    ...(agent.hidden === true && { hidden: true }),
+  }));
 }
 
 export const reply = (r: HerdrReply): AgentReply => ({ seq: r.seq, text: r.text, truncated: r.truncated === true });

@@ -7980,6 +7980,16 @@ test('/adopt as a root message replies in its thread with a picker whose dropdow
     f.close();
   }
 });
+test('/adopt leaves out an agent that herdr marks hidden, such as a scheduled run or a helper nobody watches, and still offers the visible ones', async () => {
+  const f = await adoptFixture();
+  try {
+    f.rt.agents.push(listed('w2:p5', { kind: 'claude', name: 'helper', labels: ['后台任务'], hidden: true }));
+    await f.send({ messageId: 'om_cmd', content: ' /adopt ' });
+    assert.deepEqual(f.replies, [['a', 'oc_1', 'om_cmd', { card: pickerCard(1) }]]);
+  } finally {
+    f.close();
+  }
+});
 test('/adopt is a command only on a root message: in a thread it is a message to the agent, a mention-only group needs the @, and a repeated delivery sends one picker', async () => {
   const f = await adoptFixture({ requireMention: true });
   try {
@@ -8525,6 +8535,19 @@ test('in a binding that requires the mention, messages in an adopted topic need 
     await f.send({ messageId: 'om_5', rootId: 'om_cmd', content: '/release', mentionedBot: true });
     assert.deepEqual(f.rt.calls, [['release', { agent: 'w2:p1' }]]);
     assert.equal(t!.state, 'closed');
+  } finally {
+    f.close();
+  }
+});
+test('hiding an adopted agent does not end its topic: a hidden agent is still there, as Bridge-started agents always are', async () => {
+  const f = await adoptFixture();
+  try {
+    const t = await f.adopt('om_cmd', claudeChoice);
+    f.replies.length = 0;
+    f.rt.agents = f.rt.agents.map((a) => (a.ref === 'w2:p1' ? { ...a, hidden: true } : a));
+    await f.topics.sync(f.m, f.rt.agents);
+    assert.equal(t!.state, 'ready');
+    assert.deepEqual(f.replies, [], 'no notice that the agent is gone');
   } finally {
     f.close();
   }
