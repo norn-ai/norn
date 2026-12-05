@@ -55,7 +55,8 @@ export type Routed = {
 // is still open: a direct chat's project, among all projects (with the branch, since the project it picks may need one); the branch of a
 // group's fixed project when its worktrees have one; and the configuration when more than one of candidates (see startableConfigs) can run
 // the task, with the fixed project named, whose description that of a configuration may refer to. With nothing open the model is not
-// asked, which is also the case when the binding fixes a configuration: the candidates are then that one alone. A configuration that the model does not pick is the fallback (see fallbackConfig).
+// asked, which is also the case when the binding fixes a configuration: the candidates are then that one alone. A configuration that the
+// model does not pick is the fallback (see fallbackConfig).
 // Branches are deduplicated against all topics and active schedule runs.
 export async function routeTask({
   store,

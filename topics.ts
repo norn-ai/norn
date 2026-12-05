@@ -782,10 +782,9 @@ export class Topics {
   }
   // Decides, once, the project of topic t, the branch of its worktrees and the agent configuration that runs it, among those that can run it
   // now (see startableConfigs: a topic that a member opened only gets one that the owner opened to members, and the one that the binding
-  // fixes is the only one there is); the topic is routed then, and
-  // keeps them: a start that failed later, and the start of a topic that ended, do not decide again. A topic of before the projects has a
-  // directory and is never routed. Resolves to what it decided, or to nothing for a topic that was decided before. Fails when the project of
-  // the topic is gone or no configuration can run it.
+  // fixes is the only one there is); the topic is routed then, and keeps them: a start that failed later, and the start of a topic that
+  // ended, do not decide again. A topic of before the projects has a directory and is never routed. Resolves to what it decided, or to
+  // nothing for a topic that was decided before. Fails when the project of the topic is gone or no configuration can run it.
   async route(b: Binding, t: Topic) {
     // Also for a topic that is routed: one that ended in a project deleted since must not start in the empty directory of a topic without one.
     if (t.projectId && !this.projectOf(t)) throw Error('项目不存在');
