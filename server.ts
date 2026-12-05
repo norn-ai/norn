@@ -157,6 +157,7 @@ const topics = new Topics(store, {
     unreact: (...args) => platforms.unreact(...args),
     request: (...args) => platforms.request(...args),
     threadMessages: (...args) => platforms.threadMessages(...args),
+    message: (...args) => platforms.message(...args),
     members: (...args) => platforms.members(...args),
     isHeldBySchedule: (machineId, ref) => schedules.isActiveAgent(machineId, ref),
     findScheduleMessage: (bindingId, messageIds) => schedules.findSentMessage(bindingId, messageIds),

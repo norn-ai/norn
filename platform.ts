@@ -261,6 +261,15 @@ export function forwardable(msg: Pick<NormalizedMessage, 'rawContentType' | 'con
   const content = msg.content?.trim();
   return supported(msg) && Boolean(content) && content.length <= promptLimit;
 }
+// A message of a supported kind in a thread that mentions the bot and holds nothing else. The channel library takes the mention of the bot
+// out of the content, so a reply of only "@bot" arrives empty. In a thread it asks the bot to look at what the thread says (see
+// Topics.handle); at the root of the chat there is nothing for it to refer to.
+export function bareMention(
+  msg: Pick<NormalizedMessage, 'rawContentType' | 'content'> &
+    Partial<Pick<NormalizedMessage, 'mentionedBot' | 'rootId'>>,
+) {
+  return supported(msg) && !msg.content?.trim() && Boolean(msg.mentionedBot) && Boolean(msg.rootId);
+}
 // A failed download of a message resource: Feishu answers with a JSON body, which a stream response carries as a stream. Keeps Feishu's
 // code like openApi; any other failure stays as it is.
 async function resourceError(e: Error & { response?: { data?: any } }) {
@@ -570,10 +579,11 @@ export class Platforms {
     if (!a.enabled || !routable(msg)) return;
     const owner = isOwner(a, msg.senderId),
       b = this.store.data.bindings.find((x) => x.appId === a.id && x.chatId === msg.chatId);
-    // A bound chat takes what an agent can be prompted with, and the kinds that Bridge cannot forward, which get a notice (see Topics.handle).
+    // A bound chat takes what an agent can be prompted with, a bare mention in a thread, and the kinds that Bridge cannot forward, which get a
+    // notice (see Topics.handle).
     if (b) {
       if (!owner && !openToMembers(b)) return;
-      if (b.enabled && (forwardable(msg) || !supported(msg))) this.onMessage(a, b, msg);
+      if (b.enabled && (forwardable(msg) || bareMention(msg) || !supported(msg))) this.onMessage(a, b, msg);
     }
     // A chat without a binding asks for one, whatever the message holds: a direct chat with any message, a group only by mentioning the bot.
     else if (owner && (msg.chatType === 'p2p' || msg.mentionedBot)) this.onUnbound(a, msg);
@@ -597,13 +607,23 @@ export class Platforms {
     const list = await this.connected(a).getChatMembers(chatId);
     return list.flatMap((m) => (m.name ? [{ openId: m.id, name: m.name }] : []));
   }
+  // The message messageId as the message API gives it, or nothing when Feishu has none. Rejects when Feishu refuses.
+  async getMessage(a: App, messageId: string): Promise<FeishuMessage | undefined> {
+    const found = await this.request(a, { url: `/open-apis/im/v1/messages/${messageId}`, method: 'GET' });
+    return found?.items?.[0];
+  }
+  // The message messageId read back from Feishu like the messages of a thread (see threadMessages), or nothing when it is gone. Rejects
+  // when Feishu refuses.
+  async message(a: App, messageId: string) {
+    const item = await this.getMessage(a, messageId);
+    return item && threadMessageOf(item);
+  }
   // The messages of the thread that message messageId is in, newest first, as { messages, truncated }: messages created after the time
   // after, when given, and at most limit of them; truncated says that older messages that fit neither were left out. A message that is not
   // in a thread has none, and the thread is not asked for. Rejects when Feishu refuses, for example without the permission to read the
   // messages of the chat.
   async threadMessages(a: App, messageId: string, { after = 0, limit }: { after?: number; limit: number }) {
-    const own = await this.request(a, { url: `/open-apis/im/v1/messages/${messageId}`, method: 'GET' });
-    const threadId: string | undefined = own?.items?.[0]?.thread_id;
+    const threadId = (await this.getMessage(a, messageId))?.thread_id;
     const messages: ThreadMessage[] = [];
     if (!threadId) return { messages, truncated: false };
     let pageToken: string | undefined;

@@ -4,7 +4,7 @@ import { title, check, answered, pending, answerOf, settled, expired, failed, cl
 import { picker, adoptedPicker, intro, nameOf, stillChosen, chosen, isOffered } from './adoption.ts';
 import { latest } from './task-topic.ts';
 import { notice } from './message-cards.ts';
-import { supported } from './platform.ts';
+import { bareMention, supported } from './platform.ts';
 import { attachmentsOf, promptOf, fileName, titleOf, limits, label, reason } from './attachments.ts';
 import { slash } from './commands.ts';
 import {
@@ -149,6 +149,10 @@ const toast = (type: string, content: string) => ({ toast: { type, content } });
 // What bind needs besides the agent: the topic's title, and how to post its root message.
 type Bind = { title: string; post: () => Promise<string> };
 type Link = { name: string; title: string; picker?: string };
+// What the agent is given for a message that only mentions the bot, which arrives without any text (see bareMention), and the title of a topic
+// that such a message opens when the root post of its thread has no text to name it.
+const bareMentionText = '（只 @ 了机器人，没有写别的：请根据上面话题里的消息处理）';
+const bareMentionTitle = '话题里的消息';
 // A message that the agent of a topic gets: a person's (see Platforms.receive) or the task of a schedule's run (see schedules.ts). A message of
 // a person on the bot path has its sender, which the prompt names (see Topics.forward).
 export type Message = Pick<NormalizedMessage, 'messageId' | 'content'> & {
@@ -171,7 +175,7 @@ type Deps = Pick<
 > &
   Pick<
     Platforms,
-    'reply' | 'updateCard' | 'react' | 'unreact' | 'request' | 'download' | 'threadMessages' | 'members'
+    'reply' | 'updateCard' | 'react' | 'unreact' | 'request' | 'download' | 'threadMessages' | 'message' | 'members'
   > & {
     runtime: MachineRuntime;
     tasks: Tasks;
@@ -211,6 +215,7 @@ export class Topics {
   declare isHeldBySchedule: Deps['isHeldBySchedule'];
   declare findScheduleMessage: Deps['findScheduleMessage'];
   declare threadMessages: Deps['threadMessages'];
+  declare message: Deps['message'];
   declare members: Deps['members'];
   declare threadTimeoutMs: number;
   declare now: () => number;
@@ -231,7 +236,8 @@ export class Topics {
   // that the SDK lacks, such as the COT calls, and resolves to its data. download(app,messageId,resource,limit) resolves to {body, type} of
   // a resource of a received message, or rejects with code too_large past limit bytes. threadMessages(app,messageId,{after,limit}) reads the
   // thread that a message is in and members(app,chatId) the people of a chat, which name the writers of the thread (see
-  // Platforms.threadMessages); threadTimeoutMs is how long the thread may be read. now() is the clock.
+  // Platforms.threadMessages); message(app,messageId) reads one message back, which names a topic that a bare mention opens (see
+  // titleOfBareMention); threadTimeoutMs is how long the thread may be read. now() is the clock.
   constructor(
     store: Store,
     {
@@ -256,6 +262,7 @@ export class Topics {
       isHeldBySchedule,
       findScheduleMessage,
       threadMessages,
+      message,
       members,
       threadTimeoutMs = readTimeoutMs,
       now = Date.now,
@@ -283,6 +290,7 @@ export class Topics {
     this.isHeldBySchedule = isHeldBySchedule;
     this.findScheduleMessage = findScheduleMessage;
     this.threadMessages = threadMessages;
+    this.message = message;
     this.members = members;
     this.threadTimeoutMs = threadTimeoutMs;
     this.now = now;
@@ -306,6 +314,9 @@ export class Topics {
     // A binding that requires the mention drops every message without it, in a topic thread and its commands too, as if it never came.
     if (b.requireMention && !msg.mentionedBot) return;
     if (!supported(msg)) return this.unsupported(a, b, msg);
+    // The agent is not given an empty message: a bare mention is a request to look at the thread, which the stand-in says.
+    const bare = bareMention(msg);
+    if (bare) msg = { ...msg, content: bareMentionText };
     const sender = senderOf(a, msg);
     if (sender) msg = { ...msg, sender };
     // The commands decide about topics and agents, which only an owner does: a member's is neither run nor passed on to the agent.
@@ -341,7 +352,8 @@ export class Topics {
               clip(sent.text, 4000),
           }
         : msg;
-      return this.begin(a, b, rootId, { title: titleOf(msg), msg: openingMsg, reaction: msg.messageId }).delivered;
+      const title = bare ? await this.titleOfBareMention(a, b, rootId) : titleOf(msg);
+      return this.begin(a, b, rootId, { title, msg: openingMsg, reaction: msg.messageId }).delivered;
     }
     // At most once: the id is on disk before the runtime is called, and a message seen before is dropped.
     t.messageIds = [...t.messageIds, msg.messageId].slice(-50);
@@ -354,6 +366,17 @@ export class Topics {
     // The commands mean nothing to a topic whose agent is gone, which any other message starts again (see continuable).
     if (t.state === 'closed' && [slash.stop, slash.release].includes(text)) return;
     return this.deliver(a, b, t, msg, { reaction: msg.messageId });
+  }
+  // The title of a topic that a bare mention in a thread opens: it says what the thread is about, which is what the root post says, in the
+  // way a message names a topic (see titleOf). Without text in the post, or when it cannot be read in time, the fixed title. Never rejects.
+  async titleOfBareMention(a: App, b: Binding, rootId: string) {
+    try {
+      const root = await within(this.threadTimeoutMs, this.message(a, rootId));
+      return (root && titleOf(root)) || bareMentionTitle;
+    } catch (e) {
+      this.store.log('话题上下文', `${a.name} → ${b.name}：没有读到话题的首条消息，${brief(e)}`, 'error');
+      return bareMentionTitle;
+    }
   }
   // The topic whose draft card is the message that msg replies to in the owner's direct chat b, where Messages posts the cards of drafts that
   // wait for the owner (see Messages.post); undefined for any other message.

@@ -2311,6 +2311,28 @@ test('messages from outside the allowlist, to a disabled app or from a bot are n
     f.close();
   }
 });
+test('a message that only mentions the bot, whose content the SDK left empty, goes on when it is in a thread, and not at the root of the chat or without the mention', () => {
+  const f = platformFixture();
+  try {
+    f.store.data.bindings = [{ ...route, requireMention: true }];
+    const bare = { ...inbound, content: '', mentionedBot: true };
+    for (const msg of [
+      // Nothing to refer to at the root of the chat, and no request without the mention.
+      { ...bare, messageId: 'om_root_level' },
+      { ...bare, messageId: 'om_no_mention', rootId: 'om_root', mentionedBot: false },
+      // Kinds that Bridge cannot forward are answered as before, whatever the content.
+      { ...bare, messageId: 'om_sticker', rootId: 'om_root', rawContentType: 'sticker' },
+      { ...bare, messageId: 'om_in_thread', rootId: 'om_root' },
+    ])
+      f.platforms.receive(allowed, msg);
+    assert.deepEqual(
+      f.messages.map(([, , msg]) => msg.messageId),
+      ['om_sticker', 'om_in_thread'],
+    );
+  } finally {
+    f.close();
+  }
+});
 test('a chat without a binding asks for one on any direct message and on any group message that mentions the bot, whether empty, with an image or of a kind Bridge cannot forward; a disabled binding blocks both', () => {
   const f = platformFixture();
   try {
@@ -2777,6 +2799,34 @@ test('a message that is not in a thread has no thread messages and the thread is
       truncated: false,
     });
     assert.equal(requests.length, 1);
+  } finally {
+    f.close();
+  }
+});
+test('one message is read back like a thread message with one call, nothing when Feishu has none, and a refusal rejects with its code', async () => {
+  const f = platformFixture();
+  try {
+    const found = threadChannel(() => ({
+      code: 0,
+      data: { items: [feishuItem('om_root', 1000, 'text', { text: '登录页白屏了' })] },
+    }));
+    f.platforms.runtime.set('a', runtimeOf(found.channel));
+    assert.deepEqual(await f.platforms.message(allowed, 'om_root'), {
+      messageId: 'om_root',
+      createdAt: 1000,
+      senderId: 'ou_zhang',
+      senderType: 'user',
+      content: '登录页白屏了',
+      resources: [],
+    });
+    assert.deepEqual(
+      found.requests.map((r) => [r.method, r.url]),
+      [['GET', '/open-apis/im/v1/messages/om_root']],
+    );
+    f.platforms.runtime.set('a', runtimeOf(threadChannel(() => ({ code: 0, data: { items: [] } })).channel));
+    assert.equal(await f.platforms.message(allowed, 'om_gone'), undefined);
+    f.platforms.runtime.set('a', runtimeOf(threadChannel(() => ({ code: 99991672, msg: 'Access denied' })).channel));
+    await assert.rejects(f.platforms.message(allowed, 'om_root'), (e: any) => e.code === 99991672);
   } finally {
     f.close();
   }
@@ -3791,6 +3841,8 @@ type ThreadFake = {
   messages: ThreadMessage[];
   members: { openId: string; name: string }[];
   calls: unknown[][];
+  // The reads of one message for a title, as [app id, message id].
+  titleReads: unknown[][];
   fail?: Error;
 };
 // A message of a thread: sent at time at by ou_<who> (or by the app when who is cli_bot), with content text.
@@ -3835,7 +3887,7 @@ function topicFixture({ binding, config, project, machine, machines = [], cot = 
     dropped: unknown[][] = [],
     launched: unknown[][] = [],
     naming: { prompt: string }[] = [],
-    thread: ThreadFake = { messages: [], members: [], calls: [] };
+    thread: ThreadFake = { messages: [], members: [], calls: [], titleReads: [] };
   const fake: Fake = {
     fail: {},
     model: (prompt) => (prompt.includes('PROJECT=') ? 'PROJECT=NONE\n' : '') + 'BRANCH=feat/add-login\n',
@@ -3884,6 +3936,13 @@ function topicFixture({ binding, config, project, machine, machines = [], cot = 
       if (thread.fail) throw thread.fail;
       const wanted = thread.messages.filter((x) => x.createdAt > after).sort((x, y) => y.createdAt - x.createdAt);
       return { messages: wanted.slice(0, limit), truncated: wanted.length > limit };
+    },
+    // The message of the thread of the test with that id, as Platforms.message reads it.
+    message: async (a, messageId) => {
+      thread.titleReads.push([a.id, messageId]);
+      await null;
+      if (thread.fail) throw thread.fail;
+      return thread.messages.find((x) => x.messageId === messageId);
     },
     members: async () => thread.members,
     storeFile: async (m, root, dir, name, body) => {
@@ -7628,6 +7687,78 @@ test('a later mention in the topic gets the messages posted since the last one t
     f.thread.calls.length = 0;
     await f.send({ messageId: 'om_at4', rootId: 'om_root', mentionedBot: true, content: '在吗' });
     assert.deepEqual(f.thread.calls, [['a', 'om_at4', 3100, 100]]);
+  } finally {
+    f.close();
+  }
+});
+const bareMentionText = '（只 @ 了机器人，没有写别的：请根据上面话题里的消息处理）';
+test('a reply under another person’s post that only mentions the bot opens a topic titled by the post, whose prompt and task input are the thread and a stand-in for the empty message', async () => {
+  const f = threadFixture({ binding: { requireMention: true } });
+  f.thread.messages = [
+    threadMessage('om_root', 1000, 'zhang', '登录页白屏了'),
+    threadMessage('om_r1', 2000, 'li', '我这边也是'),
+    threadMessage('om_at', 3000, 'user', ''),
+  ];
+  try {
+    await f.send({
+      messageId: 'om_at',
+      rootId: 'om_root',
+      replyToMessageId: 'om_root',
+      content: '',
+      mentionedBot: true,
+    });
+    assert.deepEqual(promptsOf(f), [
+      [
+        contextHeader,
+        '[张三（群成员）] 登录页白屏了',
+        '[李四（群成员）] 我这边也是',
+        contextFooter,
+        '',
+        bareMentionText,
+      ].join('\n'),
+    ]);
+    const [t] = f.store.data.topics;
+    assert.deepEqual([t.title, t.task!.content], ['登录页白屏了', bareMentionText]);
+    assert.deepEqual(
+      taskView(f).inputs.map((i) => i.body),
+      [{ text: bareMentionText }],
+    );
+  } finally {
+    f.close();
+  }
+});
+test('a topic opened by a message that only mentions the bot is titled with a fixed text when the post cannot be read or has no text', async () => {
+  const unreadable = threadFixture({ binding: { requireMention: true } });
+  const textless = threadFixture({ binding: { requireMention: true } });
+  const message = { messageId: 'om_at', rootId: 'om_root', content: '', mentionedBot: true };
+  try {
+    unreadable.thread.messages = [threadMessage('om_root', 1000, 'zhang', '登录页白屏了')];
+    unreadable.thread.fail = Error('飞书接口错误');
+    await unreadable.send(message);
+    assert.equal(unreadable.store.data.topics[0].title, '话题里的消息');
+    assert.equal(promptsOf(unreadable)[0], bareMentionText);
+    textless.thread.messages = [threadMessage('om_root', 1000, 'zhang', '', { content: '' })];
+    await textless.send(message);
+    assert.equal(textless.store.data.topics[0].title, '话题里的消息');
+  } finally {
+    unreadable.close();
+    textless.close();
+  }
+});
+test('a message that only mentions the bot in the thread of a topic that exists is prompted with the stand-in and does not read the post for a title', async () => {
+  const f = threadFixture({ binding: { requireMention: true } });
+  f.thread.messages = [
+    threadMessage('om_root', 1000, 'zhang', '登录页白屏了'),
+    threadMessage('om_at', 3000, 'user', '看下'),
+  ];
+  try {
+    await f.send({ messageId: 'om_at', rootId: 'om_root', content: '看下', mentionedBot: true });
+    f.thread.messages.push(threadMessage('om_plain', 4000, 'li', '补一句'), threadMessage('om_bare', 5000, 'user', ''));
+    await f.send({ messageId: 'om_bare', rootId: 'om_root', content: '', mentionedBot: true });
+    assert.equal(promptsOf(f)[1].split('\n').at(-1), bareMentionText);
+    assert.match(promptsOf(f)[1], /\[李四（群成员）\] 补一句/);
+    assert.equal(f.store.data.topics.length, 1);
+    assert.deepEqual(f.thread.titleReads, []);
   } finally {
     f.close();
   }
