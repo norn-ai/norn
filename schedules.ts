@@ -494,8 +494,8 @@ export class Schedules {
 
   // Starts a topic-less run (mode run) for schedule s. Each run is routed like a new topic, with the task as its text (see routeTask): the
   // project of the binding, or in a direct chat the one the model picks, and the agent configuration that the model picks among those that
-  // can run it now. A schedule counts as the owner's, so every configuration is a candidate. A run that no configuration can run fails with
-  // the reason, and the owner is told (see recordStartFailure).
+  // can run it now, or the one that the binding fixes. A schedule counts as the owner's, so every configuration is a candidate. A run that
+  // no configuration can run fails with the reason, and the owner is told (see recordStartFailure).
   async startRun(s: Schedule, due: number, at: number) {
     const b = this.binding(s.bindingId);
     if (!b) {
@@ -525,7 +525,7 @@ export class Schedules {
         binding: b,
         task: s.task,
         projectId: b.defaultProjectId,
-        candidates: startableConfigs(this.store.data, this.online, { members: false }),
+        candidates: startableConfigs(this.store.data, this.online, { members: false, fixedConfigId: b.agentConfigId }),
         randomPrefix: 'schedule',
       });
       m = this.machine(routed.config.machineId);

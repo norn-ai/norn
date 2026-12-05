@@ -82,12 +82,20 @@ export function normalizeAgentConfig(
     ...(forMembers && { openToMembers: true }),
   };
 }
+// The bindings that fix configuration config, which every start of their chats runs as.
+const bindingsFixing = (data: Pick<State, 'bindings'>, config: AgentConfig) =>
+  data.bindings.filter((x) => x.agentConfigId === config.id);
+const bindingNames = (bindings: { name: string }[]) => bindings.map((x) => x.name).join('、');
 // Creates the configuration that b describes, or changes the one that b.id names (see normalizeAgentConfig), and saves it. Resolves to it.
 // A configuration created while there is no default becomes the default, so that there is one whenever there is a configuration.
 export function saveAgentConfig(store: Store, b: Parameters<typeof normalizeAgentConfig>[0]) {
   const old = b.id === undefined ? undefined : store.data.agentConfigs.find((c) => c.id === b.id);
   if (b.id !== undefined && !old) throw Error('Agent 配置不存在');
   const config = normalizeAgentConfig(b, store.data, old);
+  if (old?.openToMembers && !config.openToMembers) {
+    const fixing = bindingsFixing(store.data, old).filter((x) => x.access === 'members');
+    if (fixing.length) throw Error(`${bindingNames(fixing)} 固定用这个配置，不能取消对群成员开放`);
+  }
   if (old) {
     for (const k of ['model', 'permissionMode', 'allowedCommands', 'description', 'openToMembers'] as const)
       delete old[k];
@@ -103,16 +111,40 @@ export function saveAgentConfig(store: Store, b: Parameters<typeof normalizeAgen
 // Topics.open), and the run of a schedule records it as its failure (see Schedules.startRun).
 export const noConfigOnline = '能用的 Agent 配置所在的机器都不在线';
 export const noConfigForMembers = '所有者还没有开放给成员使用的 Agent 配置';
+// Why a start of a chat whose binding fixes a configuration (see Binding in state.ts) cannot run, by the code of the error: the
+// configuration is gone, its machine is disabled or offline, or a member opened the topic and it is not open to members. The message names
+// the configuration, and a thread tells it as it is.
+export const fixedConfigCodes = ['fixed_config_missing', 'fixed_config_offline', 'fixed_config_not_for_members'];
+const fixedConfigError = (code: string, message: string) => Object.assign(Error(message), { code });
+// The only candidate of a start whose binding fixes the configuration that fixedId names, under the same rules as any candidate. It never
+// falls back to another configuration: when this one cannot run the start, the start fails and says why.
+function fixedConfig(
+  data: Pick<State, 'agentConfigs' | 'machines'>,
+  online: (m: Machine) => boolean,
+  fixedId: string,
+  members: boolean,
+) {
+  const config = data.agentConfigs.find((c) => c.id === fixedId);
+  if (!config) throw fixedConfigError('fixed_config_missing', '这个群固定的 Agent 配置不存在');
+  const named = `这个群固定的 Agent 配置「${config.name}」`;
+  if (members && !config.openToMembers)
+    throw fixedConfigError('fixed_config_not_for_members', `${named}没有对群成员开放`);
+  const machine = data.machines.find((m) => m.id === config.machineId);
+  if (!machine?.enabled || !online(machine)) throw fixedConfigError('fixed_config_offline', `${named}所在的机器不在线`);
+  return config;
+}
 // The configurations that a start may run as, in the order of the console's list: those whose machine is enabled and whose client is
 // connected (online), since a start on any other machine fails; for a topic that a member of a group opened (members), only those that the
 // owner opened to members, so that what a member writes cannot get an agent that the owner keeps to themself. Throws with the code
 // no_member_configs when the owner opened none to members, and with the code configs_offline when none of them can run now, which waiting
-// may change.
+// may change. When the binding of the chat fixes a configuration (fixedConfigId), that one is the only candidate, or the start throws with
+// one of fixedConfigCodes.
 export function startableConfigs(
   data: Pick<State, 'agentConfigs' | 'machines'>,
   online: (m: Machine) => boolean,
-  { members }: { members: boolean },
+  { members, fixedConfigId }: { members: boolean; fixedConfigId?: string },
 ) {
+  if (fixedConfigId) return [fixedConfig(data, online, fixedConfigId, members)];
   const allowed = members ? data.agentConfigs.filter((c) => c.openToMembers) : data.agentConfigs;
   if (members && !allowed.length) throw Object.assign(Error(noConfigForMembers), { code: 'no_member_configs' });
   const startable = allowed.filter((c) => {
@@ -123,9 +155,9 @@ export function startableConfigs(
   return startable;
 }
 // How the configuration of a start was chosen (see routeTask in agent-start.ts): the model picked it; the model picked none and it is the
-// default; the model picked none, the default cannot run it, and it is the first that can; or it was the only one that can, and nobody
-// was asked.
-export type ConfigChoice = 'model' | 'default' | 'first' | 'only';
+// default; the model picked none, the default cannot run it, and it is the first that can; it was the only one that can, and nobody was
+// asked; or the binding of the chat fixes it, and nobody was asked either.
+export type ConfigChoice = 'model' | 'default' | 'first' | 'only' | 'fixed';
 // The configuration that a start runs as when the model picks none of candidates, which are not empty: the default when it is one of them,
 // else the first, in the order of the console's list.
 export function fallbackConfig(candidates: AgentConfig[], defaultId: string | undefined) {
@@ -145,6 +177,8 @@ export function chosenConfigText(config: AgentConfig, choice?: ConfigChoice) {
       return `默认的 Agent 配置不可用，用了第一个可用的「${config.name}」`;
     case 'only':
       return `只有 Agent 配置「${config.name}」可用`;
+    case 'fixed':
+      return `绑定固定用 Agent 配置「${config.name}」`;
     default:
       return `Agent 配置「${config.name}」`;
   }
@@ -156,12 +190,14 @@ export function setDefaultAgentConfig(store: Store, id: unknown) {
   store.data.defaultAgentConfigId = config.id;
   store.save();
 }
-// Removes a configuration, unless a topic of it is starting or running, which still needs it. The default goes only as the last
-// configuration; while there are others, one of them has to become the default first.
+// Removes a configuration, unless a binding fixes it or a topic of it is starting or running, which still need it. The default goes only
+// as the last configuration; while there are others, one of them has to become the default first.
 export function removeAgentConfig(store: Store, id: unknown) {
   const { data } = store;
   const config = data.agentConfigs.find((c) => c.id === id);
   if (!config) throw Error('Agent 配置不存在');
+  const fixing = bindingsFixing(data, config);
+  if (fixing.length) throw Error(`${bindingNames(fixing)} 固定用这个配置，不能删除`);
   const isDefault = data.defaultAgentConfigId === config.id;
   if (isDefault && data.agentConfigs.length > 1) throw Error('这是默认的 Agent 配置，先把另一套设为默认再删除。');
   if (data.topics.some((t) => t.agentConfigId === config.id && ['starting', 'ready'].includes(t.state)))

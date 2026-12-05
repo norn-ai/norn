@@ -1907,9 +1907,10 @@ test('repositories are the same when their URLs name the same host and path what
   assert.equal(uniqueName('webapp', ['webapp']), 'webapp 2');
   assert.equal(uniqueName('webapp', ['webapp', 'webapp 2', 'other']), 'webapp 3');
 });
-const bindingData = (bindings: Binding[] = []) => ({
+const bindingData = (bindings: Binding[] = [], agentConfigs: AgentConfig[] = []) => ({
   bindings,
   projects: [routeProject],
+  agentConfigs,
 });
 test('a binding gives a group a default project and no agent configuration, which routing picks per topic; app, chat and its type come from Feishu, never from the client', () => {
   const chat = { appId: 'a', chatId: 'oc_1', chatType: 'group' as const },
@@ -4521,6 +4522,68 @@ test('the model is not asked when the only configuration that can run a topic is
     assert.deepEqual(startLogs(f), [
       ['info', `个人助手：已在 machine-b 启动 ${t.agentName}，只有 Agent 配置「machine-b · Claude」可用`],
     ]);
+  } finally {
+    f.close();
+  }
+});
+test('a binding that fixes an agent configuration starts every new topic of its chat as that configuration, without asking the model and whatever the default is; the start log line says the binding fixed it', async () => {
+  const f = configsFixture({ binding: { agentConfigId: 'c2' } });
+  f.fake.model = () => Error('the model must not be asked');
+  try {
+    await f.send({ messageId: 'om_1', content: '修一下登录页' });
+    const [t] = f.store.data.topics;
+    assert.deepEqual([t.state, t.agentConfigId, t.machineId, f.naming.length], ['ready', 'c2', 'n', 0]);
+    assert.deepEqual(startLogs(f), [
+      ['info', `个人助手：已在 machine-c 启动 ${t.agentName}，绑定固定用 Agent 配置「machine-c · Codex」`],
+    ]);
+  } finally {
+    f.close();
+  }
+});
+test('a topic of a binding that fixes an agent configuration fails, naming it, when its machine is disabled or offline, and never runs as another configuration; the next message starts it once the machine is back', async () => {
+  const f = configsFixture({ binding: { agentConfigId: 'c2' } });
+  const named = '这个群固定的 Agent 配置「machine-c · Codex」所在的机器不在线';
+  try {
+    f.offline('n');
+    await f.send({ messageId: 'om_1', content: '修一下登录页' });
+    const [t] = f.store.data.topics;
+    assert.deepEqual(
+      [t.state, t.error, t.routed, f.naming.length, f.rt.calls, f.prepared],
+      ['failed', named, undefined, 0, [], []],
+    );
+    assert.deepEqual(
+      f.replies.map((r) => r[3]),
+      [notice(`Agent 启动失败：${named}`)],
+    );
+    delete f.rt.hosts.n;
+    f.store.data.machines.find((m) => m.id === 'n')!.enabled = false;
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '再试一次' });
+    assert.deepEqual([t.state, t.error], ['failed', named]);
+    f.store.data.machines.find((m) => m.id === 'n')!.enabled = true;
+    await f.send({ messageId: 'om_3', rootId: 'om_1', content: '再试一次' });
+    assert.deepEqual([t.state, t.agentConfigId, f.naming.length], ['ready', 'c2', 0]);
+  } finally {
+    f.close();
+  }
+});
+test('a topic that a member opens in a members chat that fixes a configuration not open to members does not start and says so, without falling back to one that is open; an owner in the same chat gets the fixed configuration', async () => {
+  const f = configsFixture({ binding: { access: 'members', agentConfigId: 'c2' } });
+  f.store.data.agentConfigs.find((c) => c.id === 'c5')!.openToMembers = true;
+  const member = { senderId: 'ou_member', senderName: '赵六' };
+  try {
+    await f.send({ messageId: 'om_1', content: '查一下报错', ...member });
+    const [refused] = f.store.data.topics;
+    const named = '这个群固定的 Agent 配置「machine-c · Codex」没有对群成员开放';
+    assert.deepEqual([refused.state, refused.error, f.naming.length], ['failed', named, 0]);
+    assert.deepEqual(
+      f.replies.map((r) => r[3]),
+      [notice(`Agent 启动失败：${named}`)],
+    );
+    await f.send({ messageId: 'om_2', content: '查一下报错' });
+    assert.deepEqual([f.store.data.topics[1].state, f.store.data.topics[1].agentConfigId], ['ready', 'c2']);
+    f.store.data.agentConfigs.find((c) => c.id === 'c2')!.openToMembers = true;
+    await f.send({ messageId: 'om_3', content: '查一下报错', ...member });
+    assert.deepEqual([f.store.data.topics[2].agentConfigId, f.naming.length], ['c2', 0]);
   } finally {
     f.close();
   }
@@ -10071,6 +10134,48 @@ test('each run of a schedule is routed like a topic with the task as its text: i
       told.map((p) => p[1]),
       ['oc_dm'],
     );
+  } finally {
+    f.close();
+  }
+});
+test('a schedule of a binding that fixes an agent configuration runs as it without asking the model, and the log line says the binding fixed it; when its machine is offline the run fails naming it and the owner is told, with no other configuration tried', async () => {
+  const f = scheduleFixture({
+    machines: [{ id: 'n', name: 'machine-c', enabled: true }],
+    binding: { agentConfigId: 'c2' },
+  });
+  f.store.data.agentConfigs.push({ id: 'c2', name: 'machine-c · Codex', machineId: 'n', kind: 'codex' });
+  f.store.data.bindings.push({
+    id: 'dm',
+    name: '私聊',
+    appId: allowed.id,
+    chatId: 'oc_dm',
+    chatType: 'p2p',
+    requireMention: false,
+    enabled: true,
+  });
+  f.fake.model = () => Error('the model must not be asked');
+  try {
+    f.at('2026-11-06T08:30:00+08:00');
+    const s = f.schedules.add(daily);
+    const later = f.schedules.add({ ...daily, cron: '30 9 * * *' });
+    f.at('2026-11-06T09:00:00+08:00');
+    await f.schedules.tick();
+    const active = f.store.data.schedules[0].active!;
+    assert.deepEqual([active.agentConfigId, active.machineId, f.naming.length], ['c2', 'n', 0]);
+    assert.match(scheduleLogs(f).at(-1)![1], /第 1 次独立运行已启动，绑定固定用 Agent 配置「machine-c · Codex」$/);
+    f.rt.hosts.n = {
+      agents: [],
+      replies: {},
+      toolCalls: {},
+      requests: {},
+      down: coded('client_offline', '机器 machine-c 离线：它的 Bridge 客户端没有连上'),
+    };
+    f.at('2026-11-06T09:30:00+08:00');
+    await f.schedules.tick();
+    const failed = f.schedules.runs(later.id).at(-1)!;
+    const reason = 'Agent 启动失败：这个群固定的 Agent 配置「machine-c · Codex」所在的机器不在线';
+    assert.deepEqual([failed.outcome, failed.reason, f.naming.length, s.id === later.id], ['failed', reason, 0, false]);
+    assert.ok(f.posted.some((p) => p[1] === 'oc_dm' && JSON.stringify(p).includes(reason)));
   } finally {
     f.close();
   }
@@ -18342,4 +18447,92 @@ test('a binding is opened to the members of a group through its access, which a 
   const direct = normalizeBinding({ name: '私聊' }, dm, bindingData());
   assert.throws(() => changeBinding(direct, { access: 'members' }, bindingData()), /私聊不能对群成员开放/);
   assert.equal('access' in direct, false);
+});
+test('a binding fixes an agent configuration of a group, which must exist, is left out for a chat that is routed, and is refused for a direct chat; a members binding only fixes one that is open to members, and null clears it', () => {
+  const chat = { appId: 'a', chatId: 'oc_1', chatType: 'group' as const },
+    dm = { ...chat, chatType: 'p2p' as const },
+    configs: AgentConfig[] = [
+      { id: 'c1', name: '私用', machineId: 'm', kind: 'claude' },
+      { id: 'c2', name: '成员可用', machineId: 'm', kind: 'claude', openToMembers: true },
+    ],
+    input = { name: '产品群', defaultProjectId: 'p' };
+  const data = () => bindingData([], configs);
+  assert.equal('agentConfigId' in normalizeBinding(input, chat, data()), false);
+  assert.equal(normalizeBinding({ ...input, agentConfigId: 'c1' }, chat, data()).agentConfigId, 'c1');
+  assert.throws(() => normalizeBinding({ ...input, agentConfigId: 'gone' }, chat, data()), /^Error: Agent 配置不存在$/);
+  assert.throws(
+    () => normalizeBinding({ name: '私聊', agentConfigId: 'c1' }, dm, data()),
+    /^Error: 私聊不固定 Agent 配置$/,
+  );
+  const members = '这个群允许群成员说话，只能固定对群成员开放的 Agent 配置';
+  assert.throws(
+    () => normalizeBinding({ ...input, access: 'members', agentConfigId: 'c1' }, chat, data()),
+    new RegExp(`^Error: ${members}$`),
+  );
+  const b = normalizeBinding({ ...input, access: 'members', agentConfigId: 'c2' }, chat, data());
+  assert.equal(b.agentConfigId, 'c2');
+  // A change that leaves the field out keeps it; one that would break the members rule changes nothing.
+  changeBinding(b, { enabled: false }, data());
+  assert.equal(b.agentConfigId, 'c2');
+  assert.throws(() => changeBinding(b, { agentConfigId: 'c1' }, data()), new RegExp(`^Error: ${members}$`));
+  assert.equal(b.agentConfigId, 'c2');
+  changeBinding(b, { access: 'owner', agentConfigId: 'c1' }, data());
+  assert.deepEqual([b.access, b.agentConfigId], [undefined, 'c1']);
+  assert.throws(() => changeBinding(b, { access: 'members' }, data()), new RegExp(`^Error: ${members}$`));
+  assert.equal(b.access, undefined);
+  assert.throws(() => changeBinding(b, { agentConfigId: 'gone' }, data()), /^Error: Agent 配置不存在$/);
+  for (const clear of [null, '']) {
+    changeBinding(b, { agentConfigId: clear }, data());
+    assert.equal('agentConfigId' in b, false, String(clear));
+    changeBinding(b, { agentConfigId: 'c1' }, data());
+  }
+});
+test('an agent configuration that a binding fixes cannot be removed, and one that a members binding fixes cannot be closed to members, with the names of the bindings in the error; other changes to it go through', () => {
+  const f = managedStore();
+  try {
+    const config = saveAgentConfig(f.store, { name: '告警', machineId: 'm1', kind: 'claude', openToMembers: true });
+    const other = saveAgentConfig(f.store, { name: '其他', machineId: 'm2', kind: 'codex' });
+    const binding = (id: string, name: string, extra: Partial<Binding>): Binding => ({
+      id,
+      name,
+      appId: 'a',
+      chatId: 'oc_' + id,
+      chatType: 'group',
+      requireMention: true,
+      enabled: true,
+      defaultProjectId: 'p',
+      ...extra,
+    });
+    f.store.data.bindings = [
+      binding('1', '告警群', { agentConfigId: config.id, access: 'members' }),
+      binding('2', '反馈群', { agentConfigId: config.id }),
+      binding('3', '别的群', { agentConfigId: other.id }),
+    ];
+    saveAgentConfig(f.store, {
+      id: config.id,
+      name: '告警',
+      machineId: 'm1',
+      kind: 'claude',
+      model: 'sonnet',
+      openToMembers: true,
+    });
+    assert.throws(
+      () => saveAgentConfig(f.store, { id: config.id, name: '告警', machineId: 'm1', kind: 'claude' }),
+      /^Error: 告警群 固定用这个配置，不能取消对群成员开放$/,
+    );
+    assert.equal(config.openToMembers, true);
+    assert.throws(() => removeAgentConfig(f.store, config.id), /^Error: 告警群、反馈群 固定用这个配置，不能删除$/);
+    delete f.store.data.bindings[0].access;
+    saveAgentConfig(f.store, { id: config.id, name: '告警', machineId: 'm1', kind: 'claude' });
+    assert.equal('openToMembers' in config, false);
+    f.store.data.bindings = f.store.data.bindings.filter((b) => b.agentConfigId !== config.id);
+    setDefaultAgentConfig(f.store, other.id);
+    removeAgentConfig(f.store, config.id);
+    assert.deepEqual(
+      f.store.data.agentConfigs.map((c) => c.id),
+      [other.id],
+    );
+  } finally {
+    f.close();
+  }
 });
