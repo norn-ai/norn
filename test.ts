@@ -44,7 +44,13 @@ import { attachmentsOf, promptOf, fileName, titleOf, limits } from './attachment
 import { migrateBindings, convertAdopted, migrateAgentReferences, migrateSchedules } from './migration.ts';
 import { Judgments } from './draft-judgments.ts';
 import type { BindingFields } from './platform.ts';
-import { normalizeAgentConfig, configName, saveAgentConfig, removeAgentConfig } from './agent-configs.ts';
+import {
+  normalizeAgentConfig,
+  configName,
+  saveAgentConfig,
+  removeAgentConfig,
+  setDefaultAgentConfig,
+} from './agent-configs.ts';
 import {
   normalizeProject,
   repoKey,
@@ -1588,6 +1594,75 @@ test('the name of an agent configuration is unique; a configuration keeps its id
   const changed = normalizeAgentConfig({ name: '日常', machineId: 'n', kind: 'codex' }, configData([first]), first);
   assert.deepEqual([changed.id, changed.name, changed.machineId], [first.id, '日常', 'n']);
   assert.equal('permissionMode' in changed, false);
+});
+test('an agent configuration may say what tasks it is for, trimmed and at most as long as the description of a project, and may be open to the topics that members open; an empty description and a switch that is off are no fields', () => {
+  const { id, ...described } = normalizeAgentConfig(
+    { machineId: 'm', kind: 'codex', description: '  写代码和改需求 ', openToMembers: true },
+    configData(),
+  );
+  assert.deepEqual(described, {
+    name: 'machine-a · Codex',
+    machineId: 'm',
+    kind: 'codex',
+    description: '写代码和改需求',
+    openToMembers: true,
+  });
+  for (const fields of [{ description: '' }, { description: '   ' }, { description: null }, { openToMembers: false }]) {
+    const config = normalizeAgentConfig({ machineId: 'm', kind: 'codex', ...fields }, configData());
+    assert.deepEqual(['description' in config, 'openToMembers' in config], [false, false], JSON.stringify(fields));
+  }
+  assert.equal(
+    normalizeAgentConfig({ machineId: 'm', kind: 'codex', description: 'x'.repeat(500) }, configData()).description
+      ?.length,
+    500,
+  );
+  for (const description of ['x'.repeat(501), 5, ['x']])
+    assert.throws(
+      () => normalizeAgentConfig({ machineId: 'm', kind: 'codex', description }, configData()),
+      /^Error: 描述过长$/,
+      String(description),
+    );
+  for (const openToMembers of ['true', 1, {}])
+    assert.throws(
+      () => normalizeAgentConfig({ machineId: 'm', kind: 'codex', openToMembers }, configData()),
+      /^Error: 字段无效：openToMembers$/,
+      String(openToMembers),
+    );
+});
+test('the first agent configuration saved becomes the default, which any other can become; the default is not removed while there are others, and a change that leaves out the description or the switch drops them', () => {
+  const f = managedStore();
+  try {
+    const first = saveAgentConfig(f.store, {
+      machineId: 'm1',
+      kind: 'claude',
+      description: '日常',
+      openToMembers: true,
+    });
+    const second = saveAgentConfig(f.store, { machineId: 'm2', kind: 'codex' });
+    assert.equal(f.store.data.defaultAgentConfigId, first.id);
+    assert.equal(new Store(f.dir).data.defaultAgentConfigId, first.id);
+    saveAgentConfig(f.store, { id: first.id, machineId: 'm1', kind: 'claude' });
+    assert.deepEqual(
+      ['description' in first, 'openToMembers' in first, f.store.data.defaultAgentConfigId],
+      [false, false, first.id],
+    );
+    assert.throws(
+      () => removeAgentConfig(f.store, first.id),
+      /^Error: 这是默认的 Agent 配置，先把另一套设为默认再删除。$/,
+    );
+    setDefaultAgentConfig(f.store, second.id);
+    assert.equal(new Store(f.dir).data.defaultAgentConfigId, second.id);
+    for (const id of ['gone', '', undefined])
+      assert.throws(() => setDefaultAgentConfig(f.store, id), /^Error: Agent 配置不存在$/, String(id));
+    removeAgentConfig(f.store, first.id);
+    // The last configuration has no other to hand the default to: it goes, and the next one saved is the default.
+    removeAgentConfig(f.store, second.id);
+    assert.equal('defaultAgentConfigId' in new Store(f.dir).data, false);
+    const third = saveAgentConfig(f.store, { machineId: 'm1', kind: 'agy' });
+    assert.equal(f.store.data.defaultAgentConfigId, third.id);
+  } finally {
+    f.close();
+  }
 });
 const projectData = (projects: Project[] = []) => ({
   projects,
@@ -13659,6 +13734,38 @@ test('the server creates, changes and removes projects and agent configurations,
       }),
       { status: 200, body: { id: config } },
     );
+    // The first configuration is the default; another one with a description and open to members can become it, and the default stays
+    // while there is another.
+    assert.equal((await shown()).defaultAgentConfigId, config);
+    const second = await api('agent-configs/save', {
+      machineId: 'm',
+      kind: 'codex',
+      description: '写代码和改需求',
+      openToMembers: true,
+    });
+    assert.deepEqual(
+      (await shown()).agentConfigs.find((c: AgentConfig) => c.id === second.body.id),
+      {
+        id: second.body.id,
+        name: 'machine-a · Codex',
+        machineId: 'm',
+        kind: 'codex',
+        description: '写代码和改需求',
+        openToMembers: true,
+      },
+    );
+    assert.deepEqual(await api('agent-configs/remove', { id: config }), {
+      status: 400,
+      body: { error: '这是默认的 Agent 配置，先把另一套设为默认再删除。' },
+    });
+    assert.deepEqual(await api('agent-configs/default', { id: 'gone' }), {
+      status: 400,
+      body: { error: 'Agent 配置不存在' },
+    });
+    assert.deepEqual(await api('agent-configs/default', { id: second.body.id }), { status: 200, body: { ok: true } });
+    assert.equal((await shown()).defaultAgentConfigId, second.body.id);
+    assert.deepEqual(await api('agent-configs/default', { id: config }), { status: 200, body: { ok: true } });
+    assert.deepEqual(await api('agent-configs/remove', { id: second.body.id }), { status: 200, body: { ok: true } });
     // A machine that has a configuration stays.
     assert.deepEqual(await api('machines/remove', { id: 'm' }), {
       status: 400,

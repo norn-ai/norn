@@ -42,6 +42,8 @@ export type ConsoleState = {
   apps: ReturnType<Platforms['status']>[];
   projects: ConsoleProject[];
   agentConfigs: AgentConfig[];
+  // The configuration that a start falls back to when routing picks none; absent while there is no configuration.
+  defaultAgentConfigId?: string;
   bindings: Binding[];
   skills: Skill[];
   topics: ConsoleTopic[];

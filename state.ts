@@ -47,7 +47,9 @@ export type Project = {
   adopted?: { machineId: string; dir: string; inspected?: true };
 };
 // An agent configuration (see agent-configs.ts): the kind of agent, its model and, for Claude, its permission mode and the commands it may
-// run, on one machine. The machine is what selects the model environment. A Claude configuration always has a permission mode.
+// run, on one machine. The machine is what selects the model environment. A Claude configuration always has a permission mode. description
+// says what tasks it is for, which the model reads when it picks the configuration of a start (see routing.ts); openToMembers marks one that
+// a topic opened by a member of a group may run as.
 export type AgentConfig = {
   id: string;
   name: string;
@@ -56,6 +58,8 @@ export type AgentConfig = {
   model?: string;
   permissionMode?: PermissionMode;
   allowedCommands?: string[];
+  description?: string;
+  openToMembers?: true;
 };
 // A person who wrote to the bot, in the ids of the open platform: id and name as Feishu gives them (the name is missing when Bridge cannot read
 // the chat's members), and whether the person is an owner of the app (see isOwner in access.ts).
@@ -229,6 +233,7 @@ export type Log = { at: number; kind: string; message: string; level: 'info' | '
 // (see Network.notice).
 export type KeptNotice = { machineId: string; notice: CallNotice; keptAt: number };
 // lastAgentConfigId is the configuration that the latest binding was created with, which the next binding card offers first.
+// defaultAgentConfigId is the configuration that a start falls back to when routing picks none (see agent-configs.ts).
 export type State = {
   machines: Machine[];
   apps: App[];
@@ -241,4 +246,5 @@ export type State = {
   logs: Log[];
   notices: KeptNotice[];
   lastAgentConfigId?: string;
+  defaultAgentConfigId?: string;
 };

@@ -7,7 +7,7 @@ import { Store, saveMachine, migrateMachines, operations, publicText, stateDir, 
 import { Platforms, normalizeApp, changeBinding, bindingTarget } from './platform.ts';
 import { modelFrom } from './model.ts';
 import { saveProject, removeProject, fillDescription } from './projects.ts';
-import { saveAgentConfig, removeAgentConfig } from './agent-configs.ts';
+import { saveAgentConfig, removeAgentConfig, setDefaultAgentConfig } from './agent-configs.ts';
 import { ChatBindings } from './chat-bindings.ts';
 import { Registrations } from './registration.ts';
 import { migrateBindings, convertAdopted, migrateAgentReferences, migrateSchedules } from './migration.ts';
@@ -250,6 +250,7 @@ function state(): ConsoleState {
     apps: store.data.apps.map((a) => platforms.status(a)),
     projects: store.data.projects.map(({ adopted, ...p }) => ({ ...p, adopted: Boolean(adopted) })),
     agentConfigs: store.data.agentConfigs,
+    ...(store.data.defaultAgentConfigId && { defaultAgentConfigId: store.data.defaultAgentConfigId }),
     bindings: store.data.bindings,
     skills: skills.list(),
     topics: store.data.topics.map(
@@ -500,6 +501,8 @@ const server = http.createServer(async (req, res) => {
       result = { id: saveAgentConfig(store, b).id };
     } else if (p === '/api/agent-configs/remove') {
       removeAgentConfig(store, b.id);
+    } else if (p === '/api/agent-configs/default') {
+      setDefaultAgentConfig(store, b.id);
     } else if (p === '/api/bindings/save') {
       const x = binding(b.id);
       changeBinding(x, b, store.data);
