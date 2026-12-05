@@ -124,21 +124,21 @@ test('metrics count an online machine whose first poll is still connecting, whic
   expect(metrics(state)).toMatchObject({ machinesOnline: 3, agents: 3 });
 });
 
-test('a binding is usable while its platform app is connected and the machine of its default agent configuration is online', () => {
+test('a binding is usable while its platform app is connected and the machine of some agent configuration is online, since each topic gets one of them', () => {
   const state = sampleState();
   const binding = state.bindings[0];
   const machineDown = { tone: 'neutral', label: '机器未连接' };
-  const onMachine = (machineId: string) => {
-    state.agentConfigs[0] = { ...state.agentConfigs[0], machineId };
+  const onMachines = (...machineIds: string[]) => {
+    state.agentConfigs = machineIds.map((machineId, i) => ({ ...state.agentConfigs[0], id: 'c-' + i, machineId }));
     return bindingStatus(binding, state);
   };
   expect(bindingStatus(binding, state)).toEqual({ tone: 'ok', label: '可用' });
-  expect(onMachine('m-5')).toEqual({ tone: 'ok', label: '可用' });
-  expect(onMachine('m-3')).toEqual(machineDown);
-  expect(onMachine('m-4')).toEqual(machineDown);
-  expect(onMachine('removed')).toEqual(machineDown);
-  expect(bindingStatus({ ...binding, defaultAgentConfigId: 'removed' }, state)).toEqual(machineDown);
-  state.agentConfigs[0] = { ...state.agentConfigs[0], machineId: 'm-1' };
+  expect(onMachines('m-5')).toEqual({ tone: 'ok', label: '可用' });
+  expect(onMachines('m-3', 'm-4', 'm-1')).toEqual({ tone: 'ok', label: '可用' });
+  expect(onMachines('m-3')).toEqual(machineDown);
+  expect(onMachines('m-3', 'm-4', 'removed')).toEqual(machineDown);
+  expect(onMachines()).toEqual(machineDown);
+  onMachines('m-1');
   state.apps[0].connection = 'reconnecting';
   expect(bindingStatus(binding, state)).toEqual({ tone: 'neutral', label: '等待平台连接' });
 });

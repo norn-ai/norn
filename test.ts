@@ -41,10 +41,22 @@ import { Tasks } from './task-core.ts';
 import { Messages } from './messages.ts';
 import { Outbox } from './outbox.ts';
 import { attachmentsOf, promptOf, fileName, titleOf, limits } from './attachments.ts';
-import { migrateBindings, convertAdopted, migrateAgentReferences, migrateSchedules } from './migration.ts';
+import {
+  migrateBindings,
+  convertAdopted,
+  migrateAgentReferences,
+  migrateSchedules,
+  migrateBindingConfigs,
+} from './migration.ts';
 import { Judgments } from './draft-judgments.ts';
 import type { BindingFields } from './platform.ts';
-import { normalizeAgentConfig, configName, saveAgentConfig, removeAgentConfig } from './agent-configs.ts';
+import {
+  normalizeAgentConfig,
+  configName,
+  saveAgentConfig,
+  removeAgentConfig,
+  setDefaultAgentConfig,
+} from './agent-configs.ts';
 import {
   normalizeProject,
   repoKey,
@@ -182,7 +194,6 @@ const route: Binding = {
   chatType: 'group',
   requireMention: false,
   defaultProjectId: 'p',
-  defaultAgentConfigId: 'c',
 };
 // A person's message as the SDK makes it, with the fields that Bridge reads.
 const inbound = {
@@ -530,12 +541,16 @@ test('machines of a state file from before the clients lose their type, address,
     fs.rmSync(dir, { recursive: true });
   }
 });
-test('the store keeps projects and agent configurations beside the other collections, and the configuration of the latest binding; a state file from before has none of them', () => {
+test('the store keeps projects and agent configurations beside the other collections, and the default configuration; a state file from before has none of them, and the configuration of the latest binding that an older one has is not kept', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-store-'));
   try {
-    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ machines: [{ id: 'm' }], bindings: [] }));
+    fs.writeFileSync(
+      path.join(dir, 'state.json'),
+      JSON.stringify({ machines: [{ id: 'm' }], bindings: [], lastAgentConfigId: 'c' }),
+    );
     const old = new Store(dir);
-    assert.deepEqual([old.data.projects, old.data.agentConfigs, old.data.lastAgentConfigId], [[], [], undefined]);
+    assert.deepEqual([old.data.projects, old.data.agentConfigs, 'lastAgentConfigId' in old.data], [[], [], false]);
+    assert.equal('defaultAgentConfigId' in old.data, false);
     old.data.projects.push({ id: 'p', name: 'webapp', description: '', repos: [], skills: [], workMode: 'isolated' });
     old.data.agentConfigs.push({
       id: 'c',
@@ -544,11 +559,11 @@ test('the store keeps projects and agent configurations beside the other collect
       kind: 'claude',
       permissionMode: 'default',
     });
-    old.data.lastAgentConfigId = 'c';
+    old.data.defaultAgentConfigId = 'c';
     old.save();
     const saved = new Store(dir);
     assert.deepEqual(
-      [saved.data.projects.map((p) => p.id), saved.data.agentConfigs.map((c) => c.id), saved.data.lastAgentConfigId],
+      [saved.data.projects.map((p) => p.id), saved.data.agentConfigs.map((c) => c.id), saved.data.defaultAgentConfigId],
       [['p'], ['c'], 'c'],
     );
   } finally {
@@ -1053,6 +1068,120 @@ test('migrateSchedules turns mode new schedules and pending proposals into run, 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+// A state file as the control plane wrote it while each binding had its agent configuration: the owner's direct chat runs as c3, a group
+// open to its members as c1, another group as c2, and the latest binding was made with last.
+const configuredState = (last?: string) => ({
+  machines: [
+    { id: 'm1', name: 'machine-a', enabled: true, tokenHash: 'h1' },
+    { id: 'm2', name: 'machine-b', enabled: true, tokenHash: 'h2' },
+  ],
+  apps: [{ id: 'a', name: 'bot', appId: 'cli_bot', allowedUsers: ['ou_owner'], enabled: true }],
+  projects: [{ id: 'p', name: 'webapp', description: '示例应用', repos: [], skills: [], workMode: 'shared' }],
+  agentConfigs: [
+    { id: 'c1', name: 'machine-a · Claude · auto', machineId: 'm1', kind: 'claude', permissionMode: 'auto' },
+    { id: 'c2', name: 'machine-b · Codex', machineId: 'm2', kind: 'codex' },
+    { id: 'c3', name: 'machine-a · Claude', machineId: 'm1', kind: 'claude', permissionMode: 'bypassPermissions' },
+  ],
+  bindings: [
+    { id: 'g1', name: '需求群', appId: 'a', chatId: 'oc_g1', chatType: 'group', requireMention: true, enabled: true },
+    { id: 'dm', name: '私聊', appId: 'a', chatId: 'oc_dm', chatType: 'p2p', requireMention: false, enabled: true },
+    { id: 'g2', name: '告警群', appId: 'a', chatId: 'oc_g2', chatType: 'group', requireMention: true, enabled: true },
+  ].map((b, i) => ({
+    ...b,
+    ...(b.chatType === 'group' && { defaultProjectId: 'p' }),
+    ...(b.id === 'g1' && { access: 'members' }),
+    defaultAgentConfigId: ['c1', 'c3', 'c2'][i],
+  })),
+  topics: [{ id: 't', bindingId: 'g1', machineId: 'm1', agentConfigId: 'c1', state: 'ready', routed: true }],
+  schedules: [],
+  skills: [],
+  logs: [],
+  notices: [],
+  ...(last && { lastAgentConfigId: last }),
+});
+test('a state file of bindings with agent configurations is migrated once when it loads: the configuration of the latest binding becomes the default, else that of the direct chat, else the first; those of bindings open to members become open to members; the bindings lose theirs, the topics keep theirs, and the file as it was is kept beside it', () => {
+  for (const [last, chosen] of [
+    ['c2', 'c2'],
+    [undefined, 'c3'],
+    ['gone', 'c3'],
+  ] as [string | undefined, string][]) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-migrate-'));
+    try {
+      const file = path.join(dir, 'state.json'),
+        before = JSON.stringify(configuredState(last));
+      fs.writeFileSync(file, before);
+      const store = new Store(dir);
+      migrateBindingConfigs(store);
+      const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+      assert.equal(saved.defaultAgentConfigId, chosen, String(last));
+      assert.equal('lastAgentConfigId' in saved, false);
+      assert.deepEqual(
+        saved.agentConfigs.map((c: AgentConfig) => [c.id, c.openToMembers]),
+        [
+          ['c1', true],
+          ['c2', undefined],
+          ['c3', undefined],
+        ],
+      );
+      assert.deepEqual(
+        saved.bindings.map((b: object) => Object.hasOwn(b, 'defaultAgentConfigId')),
+        [false, false, false],
+      );
+      assert.deepEqual(
+        [saved.bindings[0].access, saved.bindings[0].defaultProjectId, saved.topics[0].agentConfigId],
+        ['members', 'p', 'c1'],
+      );
+      assert.equal(fs.readFileSync(file + '.before-routed-configs', 'utf8'), before);
+      const names = { c1: 'machine-a · Claude · auto', c2: 'machine-b · Codex', c3: 'machine-a · Claude' };
+      assert.deepEqual(
+        store.data.logs.map((l) => [l.kind, l.message]),
+        [
+          [
+            '数据迁移',
+            `3 个会话绑定不再固定 Agent 配置，默认的 Agent 配置是「${names[chosen as keyof typeof names]}」，1 个配置对成员开的话题开放`,
+          ],
+        ],
+      );
+      // A migrated file is left as it is.
+      const again = new Store(dir);
+      migrateBindingConfigs(again);
+      assert.deepEqual([again.data.logs.length, again.data.defaultAgentConfigId], [1, chosen]);
+    } finally {
+      fs.rmSync(dir, { recursive: true });
+    }
+  }
+  // Without a direct chat and the configuration of the latest binding, the first configuration is the default.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-migrate-'));
+  try {
+    const state = configuredState();
+    state.bindings = state.bindings.filter((b) => b.chatType === 'group');
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(state));
+    const store = new Store(dir);
+    migrateBindingConfigs(store);
+    assert.equal(store.data.defaultAgentConfigId, 'c1');
+  } finally {
+    fs.rmSync(dir, { recursive: true });
+  }
+});
+test('a state file from before projects goes through both migrations: the agent configurations that the bindings became leave the bindings, and that of the direct chat is the default', () => {
+  const { dir, store } = oldStore();
+  try {
+    migrateBindings(store);
+    migrateBindingConfigs(store);
+    const direct = store.data.bindings.find((b) => b.chatType === 'p2p')!;
+    assert.equal(
+      store.data.bindings.some((b) => Object.hasOwn(b, 'defaultAgentConfigId')),
+      false,
+    );
+    assert.equal(
+      store.data.agentConfigs.find((c) => c.id === store.data.defaultAgentConfigId)?.name,
+      'machine-a · Claude · default',
+      direct.name,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true });
+  }
+});
 // The inspectDirectory of a machine that has the origins in origins by '<machine id> <directory>', null for any other directory, or the
 // error there; calls records the directories asked as the same keys.
 function fakeInspect(origins: Record<string, string | Error | null>) {
@@ -1363,7 +1492,7 @@ test('a project is removed only when no binding has it as its default and no top
     f.close();
   }
 });
-test('saving an agent configuration creates it or changes the one named by id; removing one needs no binding with it as its default and no topic of it starting or running, and forgets it as the configuration of the latest binding', () => {
+test('saving an agent configuration creates it or changes the one named by id; removing one needs no topic of it starting or running', () => {
   const f = managedStore();
   try {
     const made = saveAgentConfig(f.store, {
@@ -1388,23 +1517,14 @@ test('saving an agent configuration creates it or changes the one named by id; r
       () => saveAgentConfig(f.store, { name: '助手', machineId: 'm1', kind: 'claude' }),
       /^Error: 已有同名的 Agent 配置$/,
     );
-    f.store.data.bindings = [{ ...route, defaultAgentConfigId: changed.id }];
+    // A binding no longer has a configuration, so only the topics of one keep it.
+    f.store.data.bindings = [route];
     f.store.data.topics = [{ id: 't1', agentConfigId: changed.id, state: 'ready' }] as Topic[];
-    f.store.data.lastAgentConfigId = changed.id;
-    assert.throws(() => removeAgentConfig(f.store, changed.id), /^Error: 请先修改使用该 Agent 配置的会话绑定$/);
-    f.store.data.bindings = [];
     assert.throws(() => removeAgentConfig(f.store, changed.id), /^Error: 该 Agent 配置还有进行中的话题$/);
     f.store.data.topics[0].state = 'closed';
     removeAgentConfig(f.store, changed.id);
-    assert.deepEqual([f.store.data.agentConfigs, f.store.data.lastAgentConfigId], [[], undefined]);
-    assert.deepEqual([new Store(f.dir).data.agentConfigs, new Store(f.dir).data.lastAgentConfigId], [[], undefined]);
+    assert.deepEqual([f.store.data.agentConfigs, new Store(f.dir).data.agentConfigs], [[], []]);
     assert.throws(() => removeAgentConfig(f.store, changed.id), /^Error: Agent 配置不存在$/);
-    // The configuration of the latest binding stays when another one is removed.
-    const a = saveAgentConfig(f.store, { machineId: 'm1', kind: 'claude' }),
-      b = saveAgentConfig(f.store, { machineId: 'm1', kind: 'codex' });
-    f.store.data.lastAgentConfigId = a.id;
-    removeAgentConfig(f.store, b.id);
-    assert.equal(f.store.data.lastAgentConfigId, a.id);
   } finally {
     f.close();
   }
@@ -1589,6 +1709,75 @@ test('the name of an agent configuration is unique; a configuration keeps its id
   assert.deepEqual([changed.id, changed.name, changed.machineId], [first.id, '日常', 'n']);
   assert.equal('permissionMode' in changed, false);
 });
+test('an agent configuration may say what tasks it is for, trimmed and at most as long as the description of a project, and may be open to the topics that members open; an empty description and a switch that is off are no fields', () => {
+  const { id, ...described } = normalizeAgentConfig(
+    { machineId: 'm', kind: 'codex', description: '  写代码和改需求 ', openToMembers: true },
+    configData(),
+  );
+  assert.deepEqual(described, {
+    name: 'machine-a · Codex',
+    machineId: 'm',
+    kind: 'codex',
+    description: '写代码和改需求',
+    openToMembers: true,
+  });
+  for (const fields of [{ description: '' }, { description: '   ' }, { description: null }, { openToMembers: false }]) {
+    const config = normalizeAgentConfig({ machineId: 'm', kind: 'codex', ...fields }, configData());
+    assert.deepEqual(['description' in config, 'openToMembers' in config], [false, false], JSON.stringify(fields));
+  }
+  assert.equal(
+    normalizeAgentConfig({ machineId: 'm', kind: 'codex', description: 'x'.repeat(500) }, configData()).description
+      ?.length,
+    500,
+  );
+  for (const description of ['x'.repeat(501), 5, ['x']])
+    assert.throws(
+      () => normalizeAgentConfig({ machineId: 'm', kind: 'codex', description }, configData()),
+      /^Error: 描述过长$/,
+      String(description),
+    );
+  for (const openToMembers of ['true', 1, {}])
+    assert.throws(
+      () => normalizeAgentConfig({ machineId: 'm', kind: 'codex', openToMembers }, configData()),
+      /^Error: 字段无效：openToMembers$/,
+      String(openToMembers),
+    );
+});
+test('the first agent configuration saved becomes the default, which any other can become; the default is not removed while there are others, and a change that leaves out the description or the switch drops them', () => {
+  const f = managedStore();
+  try {
+    const first = saveAgentConfig(f.store, {
+      machineId: 'm1',
+      kind: 'claude',
+      description: '日常',
+      openToMembers: true,
+    });
+    const second = saveAgentConfig(f.store, { machineId: 'm2', kind: 'codex' });
+    assert.equal(f.store.data.defaultAgentConfigId, first.id);
+    assert.equal(new Store(f.dir).data.defaultAgentConfigId, first.id);
+    saveAgentConfig(f.store, { id: first.id, machineId: 'm1', kind: 'claude' });
+    assert.deepEqual(
+      ['description' in first, 'openToMembers' in first, f.store.data.defaultAgentConfigId],
+      [false, false, first.id],
+    );
+    assert.throws(
+      () => removeAgentConfig(f.store, first.id),
+      /^Error: 这是默认的 Agent 配置，先把另一套设为默认再删除。$/,
+    );
+    setDefaultAgentConfig(f.store, second.id);
+    assert.equal(new Store(f.dir).data.defaultAgentConfigId, second.id);
+    for (const id of ['gone', '', undefined])
+      assert.throws(() => setDefaultAgentConfig(f.store, id), /^Error: Agent 配置不存在$/, String(id));
+    removeAgentConfig(f.store, first.id);
+    // The last configuration has no other to hand the default to: it goes, and the next one saved is the default.
+    removeAgentConfig(f.store, second.id);
+    assert.equal('defaultAgentConfigId' in new Store(f.dir).data, false);
+    const third = saveAgentConfig(f.store, { machineId: 'm1', kind: 'agy' });
+    assert.equal(f.store.data.defaultAgentConfigId, third.id);
+  } finally {
+    f.close();
+  }
+});
 const projectData = (projects: Project[] = []) => ({
   projects,
   skills: [{ name: 'helper' }, { name: 'deploy' }] as Skill[],
@@ -1721,9 +1910,8 @@ test('repositories are the same when their URLs name the same host and path what
 const bindingData = (bindings: Binding[] = []) => ({
   bindings,
   projects: [routeProject],
-  agentConfigs: [routeConfig, { ...routeConfig, id: 'c2', name: 'machine-b · Codex', kind: 'codex' } as AgentConfig],
 });
-test('a binding gives a chat a default agent configuration and, for a group, a default project; app, chat and its type come from Feishu, never from the client', () => {
+test('a binding gives a group a default project and no agent configuration, which routing picks per topic; app, chat and its type come from Feishu, never from the client', () => {
   const chat = { appId: 'a', chatId: 'oc_1', chatType: 'group' as const },
     input = {
       name: '产品群',
@@ -1744,16 +1932,11 @@ test('a binding gives a chat a default agent configuration and, for a group, a d
     requireMention: false,
     enabled: true,
     defaultProjectId: 'p',
-    defaultAgentConfigId: 'c2',
   });
   assert.equal(normalizeBinding({ ...input, requireMention: undefined }, chat, bindingData()).requireMention, true);
-  // A direct chat needs no mention and has no project; the configuration still decides what runs its topics.
+  // A direct chat needs no mention and has no project.
   const dm = { ...chat, chatType: 'p2p' as const },
-    { id: dmId, ...direct } = normalizeBinding(
-      { name: '私聊', defaultAgentConfigId: 'c', requireMention: true },
-      dm,
-      bindingData(),
-    );
+    { id: dmId, ...direct } = normalizeBinding({ name: '私聊', requireMention: true }, dm, bindingData());
   assert.deepEqual(direct, {
     name: '私聊',
     appId: 'a',
@@ -1761,16 +1944,14 @@ test('a binding gives a chat a default agent configuration and, for a group, a d
     chatType: 'p2p',
     requireMention: false,
     enabled: true,
-    defaultAgentConfigId: 'c',
   });
   for (const empty of [undefined, null, ''])
     assert.equal(
-      'defaultProjectId' in
-        normalizeBinding({ name: '私聊', defaultProjectId: empty, defaultAgentConfigId: 'c' }, dm, bindingData()),
+      'defaultProjectId' in normalizeBinding({ name: '私聊', defaultProjectId: empty }, dm, bindingData()),
       false,
     );
   assert.throws(
-    () => normalizeBinding({ name: '私聊', defaultProjectId: 'p', defaultAgentConfigId: 'c' }, dm, bindingData()),
+    () => normalizeBinding({ name: '私聊', defaultProjectId: 'p' }, dm, bindingData()),
     /^Error: 私聊不固定项目$/,
   );
   for (const defaultProjectId of ['gone', '', undefined, null, ['p']])
@@ -1779,18 +1960,6 @@ test('a binding gives a chat a default agent configuration and, for a group, a d
       /^Error: 项目不存在$/,
       String(defaultProjectId),
     );
-  for (const defaultAgentConfigId of ['gone', '', undefined, ['c']])
-    for (const c of [chat, dm])
-      assert.throws(
-        () =>
-          normalizeBinding(
-            { ...input, defaultProjectId: c === chat ? 'p' : undefined, defaultAgentConfigId },
-            c,
-            bindingData(),
-          ),
-        /^Error: Agent 配置不存在$/,
-        String(defaultAgentConfigId),
-      );
   for (const name of ['', ' ', undefined, 'a'.repeat(61)])
     assert.throws(() => normalizeBinding({ ...input, name }, chat, bindingData()), /字段为空或过长/);
   assert.throws(
@@ -1809,60 +1978,48 @@ test('a binding gives a chat a default agent configuration and, for a group, a d
     'oc_1',
   );
 });
-test('adding a binding stores it, logs where it sends its topics and remembers its agent configuration for the next binding', () => {
+test('adding a binding stores it and logs where it sends its topics', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-binding-'));
   try {
     const store = new Store(dir);
     Object.assign(store.data, bindingData());
     const group = addBinding(
       store,
-      { name: '产品群', defaultProjectId: 'p', defaultAgentConfigId: 'c2' },
+      { name: '产品群', defaultProjectId: 'p' },
       { appId: 'a', chatId: 'oc_1', chatType: 'group' },
     );
     assert.deepEqual(store.data.bindings, [group]);
-    assert.equal(store.data.lastAgentConfigId, 'c2');
     assert.deepEqual(new Store(dir).data.bindings, [group]);
-    assert.equal(new Store(dir).data.lastAgentConfigId, 'c2');
-    const direct = addBinding(
-      store,
-      { name: '私聊', defaultAgentConfigId: 'c' },
-      { appId: 'a', chatId: 'oc_2', chatType: 'p2p' },
-    );
-    assert.equal(store.data.lastAgentConfigId, 'c');
+    const direct = addBinding(store, { name: '私聊' }, { appId: 'a', chatId: 'oc_2', chatType: 'p2p' });
     assert.deepEqual(
       store.data.logs.map((l) => [l.kind, l.message]),
       [
-        ['会话绑定', '产品群 → work · machine-b · Codex'],
-        ['会话绑定', '私聊 → 按任务自动选择 · machine-b · Claude'],
+        ['会话绑定', '产品群 → work'],
+        ['会话绑定', '私聊 → 按任务自动选择'],
       ],
     );
     // A binding that is refused changes nothing.
     assert.throws(
       () =>
-        addBinding(
-          store,
-          { name: '重复', defaultProjectId: 'p', defaultAgentConfigId: 'c' },
-          { appId: 'a', chatId: 'oc_1', chatType: 'group' },
-        ),
+        addBinding(store, { name: '重复', defaultProjectId: 'p' }, { appId: 'a', chatId: 'oc_1', chatType: 'group' }),
       /该聊天已有绑定/,
     );
-    assert.deepEqual([store.data.bindings.length, store.data.lastAgentConfigId, direct.chatType], [2, 'c', 'p2p']);
+    assert.deepEqual([store.data.bindings.length, direct.chatType], [2, 'p2p']);
   } finally {
     fs.rmSync(dir, { recursive: true });
   }
 });
-test('changing a binding changes the fields that are given and nothing else: the project of a group, the configuration, the mention and whether it is on; the name follows Feishu', () => {
+test('changing a binding changes the fields that are given and nothing else: the project of a group, the mention and whether it is on; the name follows Feishu, and an agent configuration is no field of a binding', () => {
   const data = bindingData(),
     group: Binding = { ...route, requireMention: true },
     other = normalizeProject({ name: '另一个' }, { projects: [], skills: [] });
   data.projects.push(other);
   changeBinding(group, { name: '改名', chatId: 'oc_other', chatType: 'p2p', defaultAgentConfigId: 'c2' }, data);
-  assert.deepEqual(group, { ...route, requireMention: true, defaultAgentConfigId: 'c2' });
+  assert.deepEqual(group, { ...route, requireMention: true });
   changeBinding(group, { defaultProjectId: other.id, requireMention: false, enabled: false }, data);
   assert.deepEqual(group, {
     ...route,
     defaultProjectId: other.id,
-    defaultAgentConfigId: 'c2',
     requireMention: false,
     enabled: false,
   });
@@ -1870,11 +2027,9 @@ test('changing a binding changes the fields that are given and nothing else: the
   for (const [fields, error] of [
     [{ defaultProjectId: 'gone' }, /项目不存在/],
     [{ defaultProjectId: null }, /项目不存在/],
-    [{ defaultAgentConfigId: 'gone' }, /Agent 配置不存在/],
-    [{ defaultAgentConfigId: ['c'] }, /Agent 配置不存在/],
     [{ requireMention: 'yes' }, /字段无效：requireMention/],
     [{ enabled: 1 }, /字段无效：enabled/],
-    [{ defaultAgentConfigId: 'c', enabled: null }, /字段无效：enabled/],
+    [{ requireMention: true, enabled: null }, /字段无效：enabled/],
   ] as [BindingFields, RegExp][]) {
     assert.throws(() => changeBinding(group, fields, data), error, JSON.stringify(fields));
     assert.deepEqual(group, before);
@@ -1882,12 +2037,12 @@ test('changing a binding changes the fields that are given and nothing else: the
   // A direct chat has no project and never needs the mention.
   const { defaultProjectId: _, ...direct } = route,
     dm: Binding = { ...direct, chatType: 'p2p', requireMention: false };
-  changeBinding(dm, { defaultAgentConfigId: 'c2', requireMention: true, defaultProjectId: '' }, data);
-  assert.deepEqual(dm, { ...direct, chatType: 'p2p', requireMention: false, defaultAgentConfigId: 'c2' });
+  changeBinding(dm, { requireMention: true, defaultProjectId: '' }, data);
+  assert.deepEqual(dm, { ...direct, chatType: 'p2p', requireMention: false });
   assert.throws(() => changeBinding(dm, { defaultProjectId: 'p' }, data), /^Error: 私聊不固定项目$/);
-  assert.equal(bindingTarget(group, data), '另一个 · machine-b · Codex');
-  assert.equal(bindingTarget(dm, data), '按任务自动选择 · machine-b · Codex');
-  assert.equal(bindingTarget({ ...group, defaultProjectId: 'gone', defaultAgentConfigId: 'gone' }, data), '? · ?');
+  assert.equal(bindingTarget(group, data), '另一个');
+  assert.equal(bindingTarget(dm, data), '按任务自动选择');
+  assert.equal(bindingTarget({ ...group, defaultProjectId: 'gone' }, data), '?');
 });
 test('Bridge takes every message of a person; it can forward text, rich text, images and files with content of at most 16000 characters, and no other kind; mentions are left to topic handling', async () => {
   const raw: Parameters<typeof normalize>[0] = {
@@ -3507,6 +3662,11 @@ function topicFixture({ binding, config, project, machine, machines = [], cot = 
       if (!x) throw Error('机器连接不存在');
       return x;
     },
+    // A machine whose runtime is down with the error of a client that is offline has no client connected (see Clients.online).
+    online: (m) => {
+      const { down } = rt.hosts[m.id] ?? rt;
+      return !(down instanceof Error && (down as Thrown).code === 'client_offline');
+    },
     app: (id) => {
       if (id !== allowed.id) throw Error('应用不存在');
       return allowed;
@@ -3761,7 +3921,7 @@ test("a new topic starts its agent through the runtime of its machine, under the
     assert.deepEqual(
       f.store.data.logs.map((l) => [l.kind, l.level, l.message]),
       [
-        ['Agent 会话', 'info', `个人助手：已在 machine-b 启动 ${agentName}`],
+        ['Agent 会话', 'info', `个人助手：已在 machine-b 启动 ${agentName}，只有 Agent 配置「machine-b · Claude」可用`],
         ['消息投递', 'info', `bot → 个人助手：已发送到 ${agentName}`],
       ],
     );
@@ -3966,11 +4126,11 @@ test('a workspace that cannot be prepared fails the start like any start failure
     f.close();
   }
 });
-test('a topic that cannot start for lack of a project or an agent configuration fails with the reason, and its thread gets the notice', async () => {
-  for (const [options, reason] of [
-    [{ binding: { defaultProjectId: 'gone' } }, '项目不存在'],
-    [{ binding: { defaultAgentConfigId: 'gone' } }, 'Agent 配置不存在'],
-  ] satisfies [TopicOptions, string][]) {
+test('a topic that cannot start for lack of its project fails with the reason, and its thread gets the notice', async () => {
+  for (const [options, reason] of [[{ binding: { defaultProjectId: 'gone' } }, '项目不存在']] satisfies [
+    TopicOptions,
+    string,
+  ][]) {
     const f = topicFixture(options);
     try {
       await f.send({ messageId: 'om_1', content: 'one' });
@@ -4152,6 +4312,244 @@ test('a direct chat topic whose task fits no project, or whose model call fails,
     } finally {
       f.close();
     }
+  }
+});
+// A topic fixture with agent configurations on four machines besides the binding's own (c on machine-b, the default): c2, Codex on machine-c,
+// and c5, Claude on machine-c too, whose machines are enabled and online; c3 on machine-d, which is disconnected, and c4 on machine-e, whose
+// client is offline. The binding's project has no repositories, so only the configuration is open. f.offline(id) takes the client of a
+// machine offline.
+function configsFixture(options: TopicOptions = {}) {
+  const f = topicFixture({
+    ...options,
+    machines: [
+      { id: 'n', name: 'machine-c', enabled: true },
+      { id: 'o', name: 'machine-d', enabled: false },
+      { id: 'q', name: 'machine-e', enabled: true },
+    ],
+  });
+  f.store.data.agentConfigs.push(
+    { id: 'c2', name: 'machine-c · Codex', machineId: 'n', kind: 'codex', description: '写代码和改需求' },
+    { id: 'c3', name: 'machine-d · Codex', machineId: 'o', kind: 'codex' },
+    { id: 'c4', name: 'machine-e · Codex', machineId: 'q', kind: 'codex' },
+    { id: 'c5', name: 'machine-c · Claude', machineId: 'n', kind: 'claude', permissionMode: 'auto' },
+  );
+  f.store.data.defaultAgentConfigId = 'c';
+  f.store.save();
+  const offline = (id: string) => {
+    f.rt.hosts[id] = {
+      agents: [],
+      replies: {},
+      toolCalls: {},
+      requests: {},
+      down: coded('client_offline', `机器 ${id} 离线：它的 Bridge 客户端没有连上`),
+    };
+  };
+  offline('q');
+  return Object.assign(f, { offline });
+}
+// The configurations that a routing prompt lists, by name.
+const listedConfigs = (prompt: string) =>
+  [
+    ...prompt
+      .split('Agent configurations:\n')[1]
+      .split('\n\nRequirement:')[0]
+      .matchAll(/^- (.+?): machine /gm),
+  ].map((x) => x[1]);
+const startLogs = (f: { store: Store }) =>
+  f.store.data.logs.filter((l) => l.kind === 'Agent 会话').map((l) => [l.level, l.message]);
+test('a new topic gets its agent configuration from the routing call: the model picks one of the configurations whose machine is enabled and whose client is online, by its exact name, the topic starts on that machine, and the start log line says that the model picked it', async () => {
+  const f = configsFixture();
+  f.fake.model = () => 'AGENT=machine-c · Codex\n';
+  try {
+    await f.send({ messageId: 'om_1', content: '修一下登录页' });
+    const [t] = f.store.data.topics;
+    assert.equal(f.naming.length, 1);
+    assert.deepEqual(listedConfigs(f.naming[0].prompt), [
+      'machine-b · Claude',
+      'machine-c · Codex',
+      'machine-c · Claude',
+    ]);
+    assert.match(f.naming[0].prompt, /- machine-c · Codex: machine machine-c, Codex\. 写代码和改需求\n/);
+    assert.match(
+      f.naming[0].prompt,
+      /- machine-b · Claude: machine machine-b, Claude, permission mode default \[default\]\n/,
+    );
+    assert.deepEqual([t.state, t.agentConfigId, t.machineId, t.routed], ['ready', 'c2', 'n', true]);
+    assert.deepEqual(
+      f.launched.map(([machine, params]) => [machine, (params as Sent).kind]),
+      [['n', 'codex']],
+    );
+    assert.deepEqual(new Store(f.dir).data.topics[0].agentConfigId, 'c2');
+    assert.deepEqual(startLogs(f), [
+      ['info', `个人助手：已在 machine-c 启动 ${t.agentName}，模型按任务选了 Agent 配置「machine-c · Codex」`],
+    ]);
+    assert.deepEqual(f.replies, []);
+  } finally {
+    f.close();
+  }
+});
+test('the routing prompt of a group topic names the project of the group, so that a configuration described for a project can be picked for its tasks; that of a direct chat lists the projects to choose from instead', async () => {
+  const group = configsFixture({ project: { name: 'alerts', description: '告警值班的巡检' } });
+  const direct = configsFixture({
+    project: { name: 'alerts', description: '告警值班的巡检' },
+    binding: { chatType: 'p2p', defaultProjectId: undefined },
+  });
+  try {
+    await group.send({ messageId: 'om_1', content: '看看昨晚的告警' });
+    await direct.send({ messageId: 'om_1', content: '看看昨晚的告警' });
+    assert.match(
+      group.naming[0].prompt,
+      /\n\nThe requirement belongs to this project:\n- alerts: 告警值班的巡检\n\nAgent configurations:\n/,
+    );
+    assert.doesNotMatch(group.naming[0].prompt, /Projects:/);
+    assert.match(direct.naming[0].prompt, /\n\nProjects:\n- alerts: 告警值班的巡检\n\nAgent configurations:\n/);
+    assert.doesNotMatch(direct.naming[0].prompt, /belongs to this project/);
+  } finally {
+    group.close();
+    direct.close();
+  }
+});
+test('a task that says which agent to use gets it: the routing prompt carries the task and tells the model to follow such a wish among the configurations it lists', async () => {
+  const f = configsFixture();
+  f.fake.model = (prompt) =>
+    prompt.includes('Requirement:\n用 Codex 修一下登录页') ? 'AGENT=machine-c · Codex' : 'AGENT=machine-b · Claude';
+  try {
+    await f.send({ messageId: 'om_1', content: '用 Codex 修一下登录页' });
+    await f.send({ messageId: 'om_2', content: '修一下登录页' });
+    assert.deepEqual(
+      f.store.data.topics.map((t) => [t.agentConfigId, t.machineId]),
+      [
+        ['c2', 'n'],
+        ['c', 'm'],
+      ],
+    );
+    assert.match(f.naming[0].prompt, /If the requirement says which agent, model or machine to run it with/);
+  } finally {
+    f.close();
+  }
+});
+test('when the model picks no configuration, the topic runs as the default one, or as the first that can run it when the default cannot; the log says why and which', async () => {
+  for (const [answer, defaultId, config, how] of [
+    [Error('boom'), 'c', 'c', '用默认的 Agent 配置「machine-b · Claude」'],
+    [() => 'AGENT=machine-z · Codex', 'c5', 'c5', '用默认的 Agent 配置「machine-c · Claude」'],
+    [Error('boom'), 'c4', 'c', '默认的 Agent 配置不可用，用了第一个可用的「machine-b · Claude」'],
+    [Error('boom'), 'c3', 'c', '默认的 Agent 配置不可用，用了第一个可用的「machine-b · Claude」'],
+    [Error('boom'), 'gone', 'c', '默认的 Agent 配置不可用，用了第一个可用的「machine-b · Claude」'],
+  ] as [Error | (() => string), string, string, string][]) {
+    const f = configsFixture();
+    f.store.data.defaultAgentConfigId = defaultId;
+    f.fake.model = answer instanceof Error ? () => answer : answer;
+    try {
+      await f.send({ messageId: 'om_1', content: '修一下登录页' });
+      const [t] = f.store.data.topics;
+      assert.deepEqual([t.state, t.agentConfigId], ['ready', config], defaultId);
+      const logs = startLogs(f);
+      assert.match(logs[0][1], /^个人助手：模型没有选出 Agent 配置（.+）/, defaultId);
+      assert.ok(logs[0][1].includes(answer instanceof Error ? 'boom' : 'machine-z · Codex'), defaultId);
+      assert.equal(
+        logs.at(-1)![1],
+        `个人助手：已在 ${t.machineId === 'm' ? 'machine-b' : 'machine-c'} 启动 ${t.agentName}，${how}`,
+      );
+    } finally {
+      f.close();
+    }
+  }
+});
+test('when no configuration can run a topic, since the machines of all of them are disconnected or their clients offline, the topic does not start and says so, without asking the model; the next message tries again', async () => {
+  const f = configsFixture();
+  for (const id of ['m', 'n']) f.offline(id);
+  try {
+    await f.send({ messageId: 'om_1', content: '修一下登录页' });
+    const [t] = f.store.data.topics;
+    assert.deepEqual(
+      [t.state, t.error, t.routed, f.naming.length, f.rt.calls, f.prepared],
+      ['failed', '能用的 Agent 配置所在的机器都不在线', undefined, 0, [], []],
+    );
+    assert.deepEqual(
+      f.replies.map((r) => r[3]),
+      [notice('能用的 Agent 配置所在的机器都不在线，话题没有启动，请稍后重发消息。')],
+    );
+    // Back online, its two configurations are asked about; the model names neither, and the default is still offline: the first one runs it.
+    delete f.rt.hosts.n;
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '再试一次' });
+    assert.deepEqual([t.state, t.agentConfigId, f.naming.length], ['ready', 'c2', 1]);
+  } finally {
+    f.close();
+  }
+});
+test('a topic that a member opens only runs as a configuration open to members, which the model picks among those alone; with none open to members it does not start and says so; an owner in the same chat has them all', async () => {
+  const f = configsFixture({ binding: { access: 'members' } });
+  f.fake.model = (prompt) => 'AGENT=' + listedConfigs(prompt).at(-1);
+  const member = { senderId: 'ou_member', senderName: '赵六' };
+  try {
+    await f.send({ messageId: 'om_1', content: '查一下报错', ...member });
+    const [refused] = f.store.data.topics;
+    assert.deepEqual(
+      [refused.state, refused.error, f.naming.length],
+      ['failed', '所有者还没有开放给成员使用的 Agent 配置', 0],
+    );
+    assert.deepEqual(
+      f.replies.map((r) => r[3]),
+      [notice('所有者还没有开放给成员使用的 Agent 配置，话题没有启动。')],
+    );
+    // One open to members is the only one there is: nothing to ask.
+    f.store.data.agentConfigs.find((c) => c.id === 'c2')!.openToMembers = true;
+    f.store.data.agentConfigs.find((c) => c.id === 'c4')!.openToMembers = true;
+    await f.send({ messageId: 'om_2', content: '查一下报错', ...member });
+    assert.deepEqual([f.store.data.topics[1].agentConfigId, f.naming.length], ['c2', 0]);
+    f.store.data.agentConfigs.find((c) => c.id === 'c5')!.openToMembers = true;
+    await f.send({ messageId: 'om_3', content: '查一下报错', ...member });
+    assert.deepEqual(listedConfigs(f.naming[0].prompt), ['machine-c · Codex', 'machine-c · Claude']);
+    assert.equal(f.store.data.topics[2].agentConfigId, 'c5');
+    await f.send({ messageId: 'om_4', content: '查一下报错' });
+    assert.deepEqual(listedConfigs(f.naming[1].prompt), [
+      'machine-b · Claude',
+      'machine-c · Codex',
+      'machine-c · Claude',
+    ]);
+  } finally {
+    f.close();
+  }
+});
+test('the model is not asked when the only configuration that can run a topic is left and the project needs no branch: the start log line says it was the only one', async () => {
+  const f = configsFixture();
+  f.offline('n');
+  try {
+    await f.send({ messageId: 'om_1', content: '修一下登录页' });
+    const [t] = f.store.data.topics;
+    assert.deepEqual([t.state, t.agentConfigId, f.naming.length], ['ready', 'c', 0]);
+    assert.deepEqual(startLogs(f), [
+      ['info', `个人助手：已在 machine-b 启动 ${t.agentName}，只有 Agent 配置「machine-b · Claude」可用`],
+    ]);
+  } finally {
+    f.close();
+  }
+});
+test('a topic keeps the configuration it started with: once its agent is gone, a reply starts it again as that configuration on its machine, without asking the model, whatever the default is now', async () => {
+  const f = configsFixture();
+  f.fake.model = () => 'AGENT=machine-c · Codex';
+  try {
+    await f.send({ messageId: 'om_1', content: '修一下登录页' });
+    const [t] = f.store.data.topics;
+    assert.deepEqual([t.state, t.agentConfigId], ['ready', 'c2']);
+    f.rt.agents.length = 0;
+    f.fake.model = () => 'AGENT=machine-b · Claude';
+    f.store.data.defaultAgentConfigId = 'c5';
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '继续' });
+    assert.deepEqual([t.state, t.agentConfigId, t.machineId, f.naming.length], ['ready', 'c2', 'n', 1]);
+    assert.deepEqual(
+      f.launched.map(([machine, params]) => [machine, (params as Sent).kind]),
+      [
+        ['n', 'codex'],
+        ['n', 'codex'],
+      ],
+    );
+    assert.equal(
+      startLogs(f).at(-1)![1],
+      `个人助手：已在 machine-c 启动 ${t.agentName}，Agent 配置「machine-c · Codex」`,
+    );
+  } finally {
+    f.close();
   }
 });
 test('a new topic posts no card of its own into the thread, and a click on the dropdown of the start card that older topics have is answered with a toast and changes nothing', async () => {
@@ -4842,31 +5240,54 @@ test('a failed start marks the topic failed with a notice that carries no error 
     f.close();
   }
 });
-test('a topic on a disconnected machine fails without calling its runtime', async () => {
+test('a topic whose only configuration is on a disconnected machine fails without calling its runtime, and says that no configuration can run it; a topic that started there before fails the same way as its own machine', async () => {
   const f = topicFixture({ machine: { enabled: false } });
   try {
     await f.send({ messageId: 'om_1', content: 'one' });
     assert.deepEqual(
       [f.rt.calls, f.store.data.topics[0].state, f.store.data.topics[0].error, f.replies.map((r) => r[3])],
+      [
+        [],
+        'failed',
+        '能用的 Agent 配置所在的机器都不在线',
+        [notice('能用的 Agent 配置所在的机器都不在线，话题没有启动，请稍后重发消息。')],
+      ],
+    );
+    // A topic that started there and ended keeps its configuration: it does not start again while the machine is disconnected.
+    const t = f.store.data.topics[0];
+    Object.assign(t, { state: 'closed', routed: true, agentConfigId: 'c', machineId: 'm' });
+    f.replies.length = 0;
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
+    assert.deepEqual(
+      [f.rt.calls, t.state, t.error, f.replies.map((r) => r[3])],
       [[], 'failed', '机器连接已停用', [notice('启动失败，请在 Bridge 管理台查看原因')]],
     );
   } finally {
     f.close();
   }
 });
-test('while the client of its machine is offline, a new topic does not start and says so in its thread, and the next message retries it; a message to a ready topic is not prompted and gets the same notice', async () => {
+test('while the client of its machine is offline, a new topic does not start and says so in its thread, also when the client goes offline while the topic starts, and the next message retries it; a message to a ready topic is not prompted and gets the notice of the machine', async () => {
   const f = topicFixture(),
     offline = coded('client_offline', '机器 machine-b 离线：它的 Bridge 客户端没有连上');
   try {
     f.rt.down = offline;
     await f.send({ messageId: 'om_1', content: 'one' });
     const t = f.store.data.topics[0];
+    assert.deepEqual([t.state, t.error], ['failed', '能用的 Agent 配置所在的机器都不在线']);
+    assert.deepEqual(
+      f.replies.map((r) => r[3]),
+      [notice('能用的 Agent 配置所在的机器都不在线，话题没有启动，请稍后重发消息。')],
+    );
+    delete f.rt.down;
+    f.fake.fail.prepare = offline;
+    f.replies.length = 0;
+    await f.send({ messageId: 'om_1b', rootId: 'om_1', content: 'one again' });
     assert.deepEqual([t.state, t.error], ['failed', offline.message]);
     assert.deepEqual(
       f.replies.map((r) => r[3]),
       [notice('机器 machine-b 离线：它的 Bridge 客户端没有连上。话题没有启动，请稍后重发消息')],
     );
-    delete f.rt.down;
+    delete f.fake.fail.prepare;
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
     assert.equal(t.state, 'ready');
     f.rt.down = offline;
@@ -8598,8 +9019,9 @@ test('bridge-task open gives the new topic the opener of the topic that the call
     caller.state = 'ready';
     caller.agent = 'w1:p1';
     f.rt.calls.length = 0;
-    // A caller in a topic that a member opened.
+    // A caller in a topic that a member opened; its offspring runs as a configuration open to members, like the member's own topics.
     caller.opener = { id: 'ou_member', name: '赵六', owner: false };
+    f.store.data.agentConfigs[0].openToMembers = true;
     await f.open({ agent: 'w1:p1', prompt: '把登录页的报错修掉' });
     const byMember = f.store.data.topics.at(-1)!;
     assert.deepEqual(byMember.opener, { id: 'ou_member', name: '赵六', owner: false });
@@ -8806,6 +9228,145 @@ test('the model service is one chat completion call with the key as a bearer tok
     server.close();
   }
 });
+// The question of a fixed project that only needs a branch, and of a direct chat that picks one of projects, without configurations to pick.
+const branchOnly = { projects: null, branch: true, configs: null };
+const among = (projects: Project[]) => ({ projects, branch: true, configs: null });
+// Two configurations to pick from, the first of them the default, on the machines that machineNames names.
+const machineNames = [
+  { id: 'm', name: 'machine-a' },
+  { id: 'n', name: 'machine-b' },
+];
+const pickable: AgentConfig[] = [
+  {
+    id: 'c1',
+    name: '日常',
+    machineId: 'm',
+    kind: 'claude',
+    model: 'sonnet',
+    permissionMode: 'auto',
+    description: '写代码和\n改需求',
+  },
+  { id: 'c2', name: 'machine-b · Codex', machineId: 'n', kind: 'codex' },
+];
+const configChoice = { candidates: pickable, machines: machineNames, defaultId: 'c1' };
+test('with agent configurations to choose from, the model reads the name, machine, kind, model, permission mode and description of each, follows a wish that the task states, and names one in an AGENT= line in the same call that picks the project and names the branch', async () => {
+  const prompts: string[] = [];
+  const ask =
+    (answer: string | Error): AskModel =>
+    async (prompt) => {
+      prompts.push(prompt);
+      if (answer instanceof Error) throw answer;
+      return answer;
+    };
+  assert.deepEqual(
+    await nameTask(ask('PROJECT=portal\nBRANCH=fix/login-page\nAGENT=machine-b · Codex\n'), '用 Codex 修复登录页', {
+      projects: routable_,
+      branch: true,
+      configs: configChoice,
+    }),
+    { project: routable_[1], branch: 'fix/login-page', config: pickable[1] },
+  );
+  const [all] = prompts;
+  assert.match(
+    all,
+    /^Output EXACTLY three lines in this format, nothing else:\nPROJECT=<exact project name[^\n]*\nBRANCH=type\/short-kebab-name\nAGENT=<exact agent configuration name from the list>\n/m,
+  );
+  assert.match(all, /- NO explanation, NO markdown, ONLY the PROJECT=, BRANCH= and AGENT= lines\n/);
+  assert.match(all, /Pick AGENT only from the agent configurations listed below/);
+  assert.match(all, /If the requirement says which agent, model or machine to run it with/);
+  assert.match(all, /the one marked \[default\] when none fits better than the others/);
+  assert.match(
+    all,
+    /Projects:\n- webapp: 示例应用\n- portal: 门户 后台\n\nAgent configurations:\n- 日常: machine machine-a, Claude, model sonnet, permission mode auto\. 写代码和 改需求 \[default\]\n- machine-b · Codex: machine machine-b, Codex\n\nRequirement:\n用 Codex 修复登录页$/,
+  );
+  // With the project fixed, the configuration is asked alone, or with the branch when the project's topics have worktrees.
+  prompts.length = 0;
+  assert.deepEqual(await nameTask(ask('AGENT= 日常 '), 'x', { projects: null, branch: false, configs: configChoice }), {
+    config: pickable[0],
+  });
+  assert.match(prompts[0], /^Output EXACTLY one line in this format, nothing else:\nAGENT=<[^\n]*>\n\nNO explanation/m);
+  assert.doesNotMatch(prompts[0], /PROJECT=|BRANCH=|Projects:/);
+  assert.deepEqual(
+    await nameTask(ask('BRANCH=feat/x\nAGENT=machine-b · Codex'), 'x', {
+      projects: null,
+      branch: true,
+      configs: configChoice,
+    }),
+    { branch: 'feat/x', config: pickable[1] },
+  );
+  assert.match(prompts[1], /^BRANCH=type\/short-kebab-name\nAGENT=/m);
+  // Without the default among them, no configuration is marked.
+  await nameTask(ask('AGENT=日常'), 'x', {
+    projects: null,
+    branch: false,
+    configs: { ...configChoice, defaultId: 'gone' },
+  });
+  assert.doesNotMatch(prompts[2], /\[default\]/);
+  // A name that is not listed, a line that is missing and a failed call pick none and say why.
+  for (const [answer, why] of [
+    ['AGENT=machine-c · Codex', { configReason: '输出里没有可用的 AGENT= 行：AGENT=machine-c · Codex' }],
+    ['AGENT=日常 [default]', { configReason: '输出里没有可用的 AGENT= 行：AGENT=日常 [default]' }],
+    ['日常', { configReason: '输出里没有可用的 AGENT= 行：日常' }],
+    [Error('模型服务 20 秒内没有返回'), { reason: '模型服务 20 秒内没有返回' }],
+  ] as [string | Error, object][])
+    assert.deepEqual(
+      await nameTask(ask(answer), 'x', { projects: null, branch: false, configs: configChoice }),
+      why,
+      String(answer),
+    );
+});
+test('when the project is fixed and a configuration is asked, the routing prompt names the project of the task, whose description the descriptions of the configurations may refer to; the branch alone is still asked with the prompt of the worktree-task plugin', async () => {
+  const prompts: string[] = [];
+  const ask: AskModel = async (prompt) => {
+    prompts.push(prompt);
+    return 'BRANCH=feat/x\nAGENT=日常';
+  };
+  const alerts: Project = { ...routable_[0], name: '告警值班', description: '告警值班的\n巡检' };
+  await nameTask(ask, '看看昨晚的告警', { projects: null, fixedProject: alerts, branch: false, configs: configChoice });
+  await nameTask(ask, '看看昨晚的告警', { projects: null, fixedProject: alerts, branch: true, configs: configChoice });
+  await nameTask(ask, 'x', {
+    projects: null,
+    fixedProject: { ...alerts, name: 'notes', description: '' },
+    branch: false,
+    configs: configChoice,
+  });
+  await nameTask(ask, '看看昨晚的告警', { projects: null, fixedProject: alerts, branch: true, configs: null });
+  for (const prompt of prompts.slice(0, 2))
+    assert.match(
+      prompt,
+      /\n\nThe requirement belongs to this project:\n- 告警值班: 告警值班的 巡检\n\nAgent configurations:\n/,
+    );
+  assert.match(prompts[2], /\n\nThe requirement belongs to this project:\n- notes\n\nAgent configurations:\n/);
+  assert.equal(prompts[3], namingPrompt('看看昨晚的告警'));
+});
+test('a configuration that may only run some commands says so in its line of the routing prompt, so that the model does not pick it for other work', async () => {
+  const prompts: string[] = [];
+  const ask: AskModel = async (prompt) => {
+    prompts.push(prompt);
+    return 'AGENT=日常';
+  };
+  const restricted = (allowedCommands: string[]): AgentConfig => ({
+    id: 'c3',
+    name: '管家',
+    machineId: 'm',
+    kind: 'claude',
+    permissionMode: 'auto',
+    allowedCommands,
+  });
+  for (const commands of [['butler'], ['butler', 'git', 'ol']])
+    await nameTask(ask, 'x', {
+      projects: null,
+      branch: false,
+      configs: { ...configChoice, candidates: [...pickable, restricted(commands)] },
+    });
+  assert.match(prompts[0], /\n- 管家: machine machine-a, Claude, permission mode auto, only runs the command butler\n/);
+  assert.match(
+    prompts[1],
+    /\n- 管家: machine machine-a, Claude, permission mode auto, only runs the commands butler, git and ol\n/,
+  );
+  // A configuration without commands to run is not restricted, and its line says nothing of commands.
+  assert.doesNotMatch(prompts[0], /- 日常:[^\n]*command/);
+});
 test('the model names the branch of a task alone when the project is fixed, with the prompt of the worktree-task plugin; a task without text, a failed call or an unusable answer leave no branch and say why', async () => {
   const asked: { prompt: string }[] = [];
   const ask =
@@ -8815,20 +9376,20 @@ test('the model names the branch of a task alone when the project is fixed, with
       if (answer instanceof Error) throw answer;
       return answer;
     };
-  assert.deepEqual(await nameTask(ask('BRANCH=feat/add-login\n'), '加验证码 ![image](img_a)', null), {
+  assert.deepEqual(await nameTask(ask('BRANCH=feat/add-login\n'), '加验证码 ![image](img_a)', branchOnly), {
     branch: 'feat/add-login',
   });
   assert.deepEqual(asked, [{ prompt: namingPrompt('加验证码') }]);
   asked.length = 0;
-  assert.deepEqual(await nameTask(ask(''), ' ![image](img_a) ', null), { reason: '任务描述里没有文字' });
+  assert.deepEqual(await nameTask(ask(''), ' ![image](img_a) ', branchOnly), { reason: '任务描述里没有文字' });
   assert.deepEqual(asked, []);
-  assert.deepEqual(await nameTask(ask('BRANCH=Feature/X'), 'x', null), {
+  assert.deepEqual(await nameTask(ask('BRANCH=Feature/X'), 'x', branchOnly), {
     reason: '输出里没有可用的 BRANCH= 行：BRANCH=Feature/X',
   });
-  assert.deepEqual(await nameTask(ask(Error('模型服务 20 秒内没有返回')), 'x', null), {
+  assert.deepEqual(await nameTask(ask(Error('模型服务 20 秒内没有返回')), 'x', branchOnly), {
     reason: '模型服务 20 秒内没有返回',
   });
-  assert.deepEqual(await nameTask(ask(Error('没有配置模型服务（缺 BRIDGE_MODEL_NAME）')), 'x', null), {
+  assert.deepEqual(await nameTask(ask(Error('没有配置模型服务（缺 BRIDGE_MODEL_NAME）')), 'x', branchOnly), {
     reason: '没有配置模型服务（缺 BRIDGE_MODEL_NAME）',
   });
 });
@@ -8841,23 +9402,27 @@ test('with the projects to choose from, one call picks the project by its exact 
       if (answer instanceof Error) throw answer;
       return answer;
     };
-  assert.deepEqual(await nameTask(ask('PROJECT=portal\nBRANCH=fix/login-page\n'), '修复登录页', routable_), {
+  assert.deepEqual(await nameTask(ask('PROJECT=portal\nBRANCH=fix/login-page\n'), '修复登录页', among(routable_)), {
     project: routable_[1],
     branch: 'fix/login-page',
   });
   assert.match(prompts[0], /PROJECT=<exact project name[^\n]*\nBRANCH=type\/short-kebab-name/);
   assert.match(prompts[0], /Projects:\n- webapp: 示例应用\n- portal: 门户 后台\n\nRequirement:\n修复登录页$/);
-  assert.deepEqual(await nameTask(ask('PROJECT=NONE\nBRANCH=chore/tidy'), 'x', routable_), { branch: 'chore/tidy' });
-  assert.deepEqual(await nameTask(ask('PROJECT=Webapp\nBRANCH=chore/tidy'), 'x', routable_), { branch: 'chore/tidy' });
-  assert.deepEqual(await nameTask(ask('PROJECT= webapp \nBRANCH=nonsense'), 'x', routable_), {
+  assert.deepEqual(await nameTask(ask('PROJECT=NONE\nBRANCH=chore/tidy'), 'x', among(routable_)), {
+    branch: 'chore/tidy',
+  });
+  assert.deepEqual(await nameTask(ask('PROJECT=Webapp\nBRANCH=chore/tidy'), 'x', among(routable_)), {
+    branch: 'chore/tidy',
+  });
+  assert.deepEqual(await nameTask(ask('PROJECT= webapp \nBRANCH=nonsense'), 'x', among(routable_)), {
     project: routable_[0],
     reason: '输出里没有可用的 BRANCH= 行：PROJECT= webapp \nBRANCH=nonsense',
   });
-  assert.deepEqual(await nameTask(ask(Error('模型服务返回 HTTP 500：boom')), 'x', routable_), {
+  assert.deepEqual(await nameTask(ask(Error('模型服务返回 HTTP 500：boom')), 'x', among(routable_)), {
     reason: '模型服务返回 HTTP 500：boom',
   });
   prompts.length = 0;
-  assert.deepEqual(await nameTask(ask('PROJECT=webapp'), '![image](img_a)', routable_), {
+  assert.deepEqual(await nameTask(ask('PROJECT=webapp'), '![image](img_a)', among(routable_)), {
     reason: '任务描述里没有文字',
   });
   assert.deepEqual(prompts, []);
@@ -9026,6 +9591,7 @@ function scheduleFixture(options: TopicOptions = {}) {
     prepareLaunch: f.topics.prepareLaunch,
     placeSkills: f.topics.placeSkills,
     machine: f.topics.machine,
+    online: f.topics.online,
     app: (id) => {
       if (id !== allowed.id) throw Error('应用不存在');
       return allowed;
@@ -9347,8 +9913,8 @@ test('a schedule in mode run skips a time while its previous run is still active
     f.close();
   }
 });
-test('bridge-schedule send posts a bot message with real @ mentions into the bound chat only, and replying to it opens a topic with the bot message as context', async () => {
-  const f = scheduleFixture();
+test('bridge-schedule send posts a bot message with real @ mentions into the bound chat only, and replying to it opens a topic with the bot message as context, which a member opens like any topic of a member', async () => {
+  const f = scheduleFixture({ config: { openToMembers: true } });
   f.b.access = 'members';
   f.chatMembers = [{ openId: 'ou_zhang', name: '张三' }];
   try {
@@ -9429,6 +9995,63 @@ test('an active schedule run agent is held for /adopt, can bind itself a topic w
     f.close();
   }
 });
+test('each run of a schedule is routed like a topic with the task as its text: it runs as the configuration that the model picks among those that can run it, and when none can, the run fails with the reason and the owner is told', async () => {
+  const f = scheduleFixture({ machines: [{ id: 'n', name: 'machine-c', enabled: true }] });
+  f.store.data.agentConfigs.push({ id: 'c2', name: 'machine-c · Codex', machineId: 'n', kind: 'codex' });
+  f.store.data.defaultAgentConfigId = 'c';
+  f.store.data.bindings.push({
+    id: 'dm',
+    name: '私聊',
+    appId: allowed.id,
+    chatId: 'oc_dm',
+    chatType: 'p2p',
+    requireMention: false,
+    enabled: true,
+  });
+  f.fake.model = (prompt) => (prompt.includes('Requirement:\n总结昨天的提交') ? 'AGENT=machine-c · Codex' : 'AGENT=x');
+  try {
+    f.at('2026-11-06T08:30:00+08:00');
+    f.schedules.add(daily);
+    const later = f.schedules.add({ ...daily, cron: '30 9 * * *' });
+    f.at('2026-11-06T09:00:00+08:00');
+    await f.schedules.tick();
+    const active = f.store.data.schedules[0].active!;
+    assert.deepEqual([active.agentConfigId, active.machineId], ['c2', 'n']);
+    assert.deepEqual(
+      f.launched.map(([machine, params]) => [machine, (params as Sent).kind]),
+      [['n', 'codex']],
+    );
+    // The binding is a group whose project is fixed: the prompt names it.
+    assert.match(f.naming[0].prompt, /\n\nThe requirement belongs to this project:\n- work\n\nAgent configurations:\n/);
+    assert.match(scheduleLogs(f).at(-1)![1], /第 1 次独立运行已启动，模型按任务选了 Agent 配置「machine-c · Codex」$/);
+    f.store.data.machines[0].enabled = false;
+    f.rt.hosts.n = {
+      agents: [],
+      replies: {},
+      toolCalls: {},
+      requests: {},
+      down: coded('client_offline', '机器 machine-c 离线：它的 Bridge 客户端没有连上'),
+    };
+    f.naming.length = 0;
+    f.at('2026-11-06T09:30:00+08:00');
+    await f.schedules.tick();
+    const failed = f.schedules.runs(later.id).at(-1)!;
+    assert.deepEqual(
+      [failed.outcome, failed.reason, f.naming.length, f.launched.length],
+      ['failed', 'Agent 启动失败：能用的 Agent 配置所在的机器都不在线', 0, 1],
+    );
+    // The owner's direct chat is told; the first run, which timed out at the same tick, is told about too.
+    const told = f.posted.filter((p) =>
+      JSON.stringify(p).includes('Agent 启动失败：能用的 Agent 配置所在的机器都不在线'),
+    );
+    assert.deepEqual(
+      told.map((p) => p[1]),
+      ['oc_dm'],
+    );
+  } finally {
+    f.close();
+  }
+});
 test('timeout, blocked agent (permission or terminal prompt) and startup failure mark the run failed, notify only the owner direct chat (never a group), and clear active even when close fails', async () => {
   const f = scheduleFixture();
   // Add a single enabled p2p binding for owner notifications
@@ -9440,7 +10063,6 @@ test('timeout, blocked agent (permission or terminal prompt) and startup failure
     chatType: 'p2p',
     requireMention: false,
     enabled: true,
-    defaultAgentConfigId: 'c',
   };
   f.store.data.bindings.push(dm);
   try {
@@ -9567,6 +10189,7 @@ test('restarting Bridge fails a schedule run interrupted while starting, and con
       prepareLaunch: f.topics.prepareLaunch,
       placeSkills: f.topics.placeSkills,
       machine: f.topics.machine,
+      online: f.topics.online,
       app: () => allowed,
       send: async () => 'om_x',
       reply: async () => 'om_y',
@@ -10030,8 +10653,9 @@ function apiTopicFixture(options: TopicOptions = {}) {
 }
 const apiLogs = (f: { store: Store }) =>
   f.store.data.logs.filter((l) => ['会话绑定', '开话题'].includes(l.kind)).map((l) => [l.level, l.kind, l.message]);
-test("a caller opens a topic in a chat without a binding: the chat is bound to the project and the agent configuration that the request names, under the chat's name and with the defaults of a binding made from the card, and the bot posts the root text of the request, as the caller wrote it, into the chat as the root of a topic whose first message is the prompt; the topic and its tab are named by the title", async () => {
+test("a caller opens a topic in a chat without a binding: the chat is bound to the project that the request names, under the chat's name and with the defaults of a binding made from the card, and the bot posts the root text of the request, as the caller wrote it, into the chat as the root of a topic whose first message is the prompt; the topic and its tab are named by the title, and its agent configuration is routed like any topic's", async () => {
   const f = apiTopicFixture();
+  f.fake.model = () => 'AGENT=machine-b · Claude · auto';
   try {
     f.names.oc_new = '火山发文平台映射 - [需求同步群]';
     const r = await f.open({
@@ -10040,7 +10664,6 @@ test("a caller opens a topic in a chat without a binding: the chat is bound to t
       title: ' 火山发文\n平台映射 ',
       rootText: ' 王小明的 Agent：火山发文\n平台映射 ',
       projectId: 'p2',
-      agentConfigId: 'c2',
       key: 'oc_new',
     });
     const b = f.store.data.bindings[1],
@@ -10055,12 +10678,11 @@ test("a caller opens a topic in a chat without a binding: the chat is bound to t
       requireMention: true,
       enabled: true,
       defaultProjectId: 'p2',
-      defaultAgentConfigId: 'c2',
     });
     assert.deepEqual(f.posted, [['a', 'oc_new', notice('王小明的 Agent：火山发文 平台映射')]]);
     assert.deepEqual(f.read, ['oc_new']);
     assert.deepEqual(
-      [t.bindingId, t.chatId, t.rootId, t.title, t.messageIds, t.task, t.projectId, t.agentConfigId, t.openKey],
+      [t.bindingId, t.chatId, t.rootId, t.title, t.messageIds, t.task, t.projectId, t.openKey],
       [
         b.id,
         'oc_new',
@@ -10069,21 +10691,17 @@ test("a caller opens a topic in a chat without a binding: the chat is bound to t
         ['om_open_1'],
         { messageId: 'om_open_1', content: '读一下需求文档，列出要改的接口' },
         'p2',
-        'c2',
         'oc_new',
       ],
     );
     const saved = new Store(f.dir).data;
-    assert.deepEqual(
-      [saved.bindings[1], saved.lastAgentConfigId, saved.topics.map((x) => [x.id, x.openKey])],
-      [b, 'c2', [[t.id, 'oc_new']]],
-    );
-    // The topic starts like every other, with the project and the configuration of the new binding: its agent gets the prompt, nothing gets a
-    // reaction and the COT answers the root.
+    assert.deepEqual([saved.bindings[1], saved.topics.map((x) => [x.id, x.openKey])], [b, [[t.id, 'oc_new']]]);
+    // The topic starts like every other, with the project of the new binding and the configuration that routing picked: its agent gets the
+    // prompt, nothing gets a reaction and the COT answers the root.
     await f.settled();
     assert.deepEqual(
-      [t.state, (f.prepared[0][1] as Sent).project.id, (f.launched[0][1] as Sent).permissionMode],
-      ['ready', 'p2', 'auto'],
+      [t.state, t.agentConfigId, (f.prepared[0][1] as Sent).project.id, (f.launched[0][1] as Sent).permissionMode],
+      ['ready', 'c2', 'p2', 'auto'],
     );
     assert.deepEqual(
       f.rt.calls.find((c) => c[0] === 'prompt'),
@@ -10097,14 +10715,14 @@ test("a caller opens a topic in a chat without a binding: the chat is bound to t
     assert.deepEqual([f.reacted, f.replies], [[], []]);
     assert.deepEqual(cotLog(f)[0], ['create', 'om_open_1']);
     assert.deepEqual(apiLogs(f), [
-      ['info', '会话绑定', '火山发文平台映射 - [需求同步群] → portal · machine-b · Claude · auto'],
+      ['info', '会话绑定', '火山发文平台映射 - [需求同步群] → portal'],
       ['info', '开话题', '火山发文平台映射 - [需求同步群]：经接口开了话题「火山发文 平台映射」'],
     ]);
   } finally {
     f.close();
   }
 });
-test("a caller opens a topic in a bound chat with the chat's binding: the project and the agent configuration of the request are ignored, unknown ones too, and the chat's name is not read; without a title the topic is named like one that a message opens, without a root text (or a blank one) the root message is the title, and a long title or root text is cut", async () => {
+test("a caller opens a topic in a bound chat with the chat's binding: the project of the request is ignored, an unknown one too, and so is a field that it does not read, such as agentConfigId, and the chat's name is not read; without a title the topic is named like one that a message opens, without a root text (or a blank one) the root message is the title, and a long title or root text is cut", async () => {
   const f = apiTopicFixture();
   try {
     const prompt = '把首页的按钮改成蓝色，然后跑一遍测试，最后提交一个合并请求';
@@ -10113,8 +10731,8 @@ test("a caller opens a topic in a bound chat with the chat's binding: the projec
       title = titleOf({ content: prompt });
     assert.deepEqual(r, { topicId: t.id, bindingId: 'b', rootMessageId: 'om_open_1', created: true });
     assert.deepEqual(
-      [f.store.data.bindings.length, f.read, t.title, t.projectId, t.agentConfigId, Object.hasOwn(t, 'openKey')],
-      [1, [], title, 'p', 'c', false],
+      [f.store.data.bindings.length, f.read, t.title, t.projectId, Object.hasOwn(t, 'openKey')],
+      [1, [], title, 'p', false],
     );
     assert.deepEqual(f.posted, [['a', 'oc_1', notice(title)]]);
     await f.open({ chatId: 'oc_1', prompt: 'x', title: '长'.repeat(61) });
@@ -10165,16 +10783,15 @@ test('a repeated key answers with the result of the first request and opens noth
     f.close();
   }
 });
-test('a chat without a binding needs both a project and an agent configuration: a missing one is invalid input, one that does not exist is refused with its own code, and nothing is posted or bound', async () => {
+test('a chat without a binding needs a project and nothing else: a missing one is invalid input, also when an agent configuration comes instead, one that does not exist is refused with its own code, and nothing is posted or bound', async () => {
   const f = apiTopicFixture();
   try {
     f.names.oc_new = '新群';
     for (const [fields, code, message] of [
-      [{ agentConfigId: 'c' }, 'invalid_request', /projectId/],
-      [{ projectId: 'p' }, 'invalid_request', /agentConfigId/],
-      [{ projectId: '', agentConfigId: 'c' }, 'invalid_request', /projectId/],
-      [{ projectId: 'gone', agentConfigId: 'c' }, 'unknown_project', /项目不存在/],
-      [{ projectId: 'p', agentConfigId: 'gone' }, 'unknown_agent_config', /Agent 配置不存在/],
+      [{}, 'invalid_request', /需要 projectId$/],
+      [{ agentConfigId: 'c' }, 'invalid_request', /需要 projectId$/],
+      [{ projectId: '' }, 'invalid_request', /projectId/],
+      [{ projectId: 'gone' }, 'unknown_project', /项目不存在/],
     ] satisfies [object, string, RegExp][])
       await assert.rejects(
         f.open({ chatId: 'oc_new', prompt: 'x', ...fields }),
@@ -10206,7 +10823,7 @@ test("with more than one app a request names its app, by Bridge's id of the app 
       f.store.data.topics.map((t) => t.bindingId),
       ['b', 'b'],
     );
-    // A binding is of the chat of one app: for app a2, chat oc_1 has none, so the request needs a project and a configuration.
+    // A binding is of the chat of one app: for app a2, chat oc_1 has none, so the request needs a project.
     await assert.rejects(f.open({ chatId: 'oc_1', prompt: 'x', appId: 'cli_other' }), {
       code: 'invalid_request',
       message: /projectId/,
@@ -10221,7 +10838,7 @@ test("with more than one app a request names its app, by Bridge's id of the app 
 test('a request whose root message the bot cannot post, such as before the bot is in the group, is refused with bot_cannot_post and the reason of Feishu, and binds and opens nothing; once the bot can post, the same request binds the chat and opens the topic, and a chat whose name cannot be read is called 群聊', async () => {
   const f = apiTopicFixture();
   try {
-    const request = { chatId: 'oc_new', prompt: '开始做', projectId: 'p', agentConfigId: 'c', key: 'oc_new' };
+    const request = { chatId: 'oc_new', prompt: '开始做', projectId: 'p', key: 'oc_new' };
     f.postFails = Object.assign(Error('飞书接口错误 230002：Bot/User can NOT be out of the chat.'), { code: 230002 });
     await assert.rejects(f.open(request), {
       code: 'bot_cannot_post',
@@ -10242,7 +10859,7 @@ test('a request whose root message the bot cannot post, such as before the bot i
         'bot：未能在聊天 oc_new 里发出话题的根消息，飞书接口错误 230002：Bot/User can NOT be out of the chat.',
       ],
       ['error', '会话绑定', 'bot：未能读取群名称，飞书接口错误 232011：Operator can NOT be out of the chat.'],
-      ['info', '会话绑定', '群聊 → work · machine-b · Claude'],
+      ['info', '会话绑定', '群聊 → work'],
       ['info', '开话题', '群聊：经接口开了话题「开始做」'],
     ]);
     await f.settled();
@@ -10250,7 +10867,7 @@ test('a request whose root message the bot cannot post, such as before the bot i
     f.close();
   }
 });
-test('a request is checked before anything goes to Feishu: chatId is the open chat id of a chat, prompt a text of at most 16000 characters, and title, rootText, key, projectId, agentConfigId and appId are texts when given, a key of at most 200 characters', async () => {
+test('a request is checked before anything goes to Feishu: chatId is the open chat id of a chat, prompt a text of at most 16000 characters, and title, rootText, key, projectId and appId are texts when given, a key of at most 200 characters', async () => {
   const f = apiTopicFixture();
   try {
     const valid = { chatId: 'oc_1', prompt: 'x' };
@@ -10271,7 +10888,6 @@ test('a request is checked before anything goes to Feishu: chatId is the open ch
       { key: 'k'.repeat(201) },
       { key: {} },
       { projectId: 1 },
-      { agentConfigId: true },
       { appId: ['a'] },
     ])
       await assert.rejects(
@@ -10287,7 +10903,7 @@ test('a request is checked before anything goes to Feishu: chatId is the open ch
     f.close();
   }
 });
-test('POST /api/topics/open answers 200 with the result; a refusal answers its status with the error and its code: 400 invalid_request, 404 unknown_project and unknown_agent_config, 409 bot_cannot_post; any other failure is left to the server', async () => {
+test('POST /api/topics/open answers 200 with the result; a refusal answers its status with the error and its code: 400 invalid_request, 404 unknown_project, 409 bot_cannot_post; any other failure is left to the server', async () => {
   const f = apiTopicFixture();
   try {
     const ok = await f.apiTopics.answer({ chatId: 'oc_1', prompt: 'x' });
@@ -10299,14 +10915,10 @@ test('POST /api/topics/open answers 200 with the result; a refusal answers its s
       status: 400,
       body: { error: 'prompt 为空或超过 16000 个字符', code: 'invalid_request' },
     });
-    assert.deepEqual(
-      await f.apiTopics.answer({ chatId: 'oc_new', prompt: 'x', projectId: 'gone', agentConfigId: 'c' }),
-      { status: 404, body: { error: '项目不存在', code: 'unknown_project' } },
-    );
-    assert.deepEqual(
-      await f.apiTopics.answer({ chatId: 'oc_new', prompt: 'x', projectId: 'p', agentConfigId: 'gone' }),
-      { status: 404, body: { error: 'Agent 配置不存在', code: 'unknown_agent_config' } },
-    );
+    assert.deepEqual(await f.apiTopics.answer({ chatId: 'oc_new', prompt: 'x', projectId: 'gone' }), {
+      status: 404,
+      body: { error: '项目不存在', code: 'unknown_project' },
+    });
     f.postFails = Error('飞书未连接');
     assert.deepEqual(await f.apiTopics.answer({ chatId: 'oc_1', prompt: 'x' }), {
       status: 409,
@@ -11699,6 +12311,7 @@ test('a card waiting for its click survives a restart of Bridge: the click is an
         prepareLaunch: topics.prepareLaunch,
         placeSkills: topics.placeSkills,
         machine: topics.machine,
+        online: topics.online,
         app: f.deps.app,
         send: async () => 'om_post',
         reply: f.deps.reply,
@@ -12885,7 +13498,6 @@ test('the server changes the defaults of a binding that exists and creates none,
     requireMention: false,
     enabled: true,
     defaultProjectId: 'p-1',
-    defaultAgentConfigId: 'c-1',
   };
   const direct = {
     id: 'b-direct',
@@ -12895,7 +13507,6 @@ test('the server changes the defaults of a binding that exists and creates none,
     chatType: 'p2p',
     requireMention: false,
     enabled: true,
-    defaultAgentConfigId: 'c-1',
   };
   fs.writeFileSync(
     path.join(state, 'state.json'),
@@ -12907,6 +13518,8 @@ test('the server changes the defaults of a binding that exists and creates none,
       ],
       projects,
       agentConfigs,
+      // The bindings name their agent configurations, as in a state file of before routed configurations, which the control plane
+      // migrates when it starts (see migrateBindingConfigs).
       bindings: [
         {
           id: 'b-old',
@@ -12917,11 +13530,11 @@ test('the server changes the defaults of a binding that exists and creates none,
           requireMention: true,
           enabled: true,
           defaultProjectId: 'p-1',
-          defaultAgentConfigId: 'c-1',
         },
         group,
         direct,
-      ],
+      ].map((b) => ({ ...b, defaultAgentConfigId: 'c-2' })),
+      lastAgentConfigId: 'c-1',
       topics: [
         { ...topic, id: 't1', state: 'starting' },
         { ...topic, id: 't2', bindingId: 'b-keep', state: 'ready' },
@@ -12991,6 +13604,7 @@ test('the server changes the defaults of a binding that exists and creates none,
       'agentConfigs',
       'apps',
       'bindings',
+      'defaultAgentConfigId',
       'host',
       'logs',
       'machines',
@@ -13005,7 +13619,7 @@ test('the server changes the defaults of a binding that exists and creates none,
       { ...project, id: 'p-1', name: 'work', adopted: true },
       { ...project, id: 'p-2', name: 'other', adopted: false },
     ]);
-    assert.deepEqual(s.agentConfigs, agentConfigs);
+    assert.deepEqual([s.agentConfigs, s.defaultAgentConfigId], [agentConfigs, 'c-1']);
     assert.deepEqual(
       s.bindings.map((b: Binding) => b.id),
       ['b-old', 'b-group', 'b-direct'],
@@ -13039,7 +13653,8 @@ test('the server changes the defaults of a binding that exists and creates none,
     for (const key of ['messageIds', 'task', 'reactions', 'cards', 'cot', 'proposal', 'sources', 'drafts'])
       assert.equal(key in s.topics[1], false, key);
     assert.ok(!JSON.stringify(s).includes('hunter2'));
-    // The console only changes the defaults of a binding: other fields sent along are ignored, and a refused change keeps the saved bindings as they are.
+    // The console only changes the defaults of a binding: other fields sent along are ignored, an agent configuration among them, and a
+    // refused change keeps the saved bindings as they are.
     assert.deepEqual(
       await api('bindings/save', {
         id: 'b-group',
@@ -13055,14 +13670,13 @@ test('the server changes the defaults of a binding that exists and creates none,
     );
     for (const [body, error] of [
       [{ id: 'b-group', defaultProjectId: 'gone' }, '项目不存在'],
-      [{ id: 'b-group', defaultAgentConfigId: 'gone' }, 'Agent 配置不存在'],
       [{ id: 'b-direct', defaultProjectId: 'p-1' }, '私聊不固定项目'],
       [{ id: 'b-group', enabled: 'no' }, '字段无效：enabled'],
       [{ id: 'unknown', defaultAgentConfigId: 'c-1' }, '会话绑定不存在'],
       [{ chatId: 'oc_new', name: '新', defaultAgentConfigId: 'c-1', defaultProjectId: 'p-1' }, '会话绑定不存在'],
     ] satisfies [object, string][])
       assert.deepEqual(await api('bindings/save', body), { status: 400, body: { error } }, JSON.stringify(body));
-    const changed = { ...group, defaultProjectId: 'p-2', defaultAgentConfigId: 'c-2', requireMention: true };
+    const changed = { ...group, defaultProjectId: 'p-2', requireMention: true };
     assert.deepEqual((await api('state')).body.bindings.slice(1), [changed, direct]);
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(state, 'state.json'), 'utf8')).bindings.slice(1), [
       changed,
@@ -13070,7 +13684,7 @@ test('the server changes the defaults of a binding that exists and creates none,
     ]);
     assert.deepEqual(
       (await api('state')).body.logs.filter((l: Log) => l.kind === '会话绑定').map((l: Log) => l.message),
-      ['群：other · machine-b · Codex，之后新开的话题生效'],
+      ['群：other，之后新开的话题生效'],
     );
     assert.equal((await api('bindings/remove', { id: 'b-old' })).status, 200);
     assert.deepEqual(
@@ -13233,6 +13847,7 @@ test("the server migrates machines of an older state file at start and lists the
         },
       ],
       agentConfigs: [{ id: 'c', name: 'fake · Claude', machineId: 'm', kind: 'claude', permissionMode: 'default' }],
+      defaultAgentConfigId: 'c',
       bindings: [
         {
           id: 'b',
@@ -13243,7 +13858,6 @@ test("the server migrates machines of an older state file at start and lists the
           requireMention: false,
           enabled: true,
           defaultProjectId: 'p',
-          defaultAgentConfigId: 'c',
         },
       ],
       topics: [
@@ -13659,6 +14273,38 @@ test('the server creates, changes and removes projects and agent configurations,
       }),
       { status: 200, body: { id: config } },
     );
+    // The first configuration is the default; another one with a description and open to members can become it, and the default stays
+    // while there is another.
+    assert.equal((await shown()).defaultAgentConfigId, config);
+    const second = await api('agent-configs/save', {
+      machineId: 'm',
+      kind: 'codex',
+      description: '写代码和改需求',
+      openToMembers: true,
+    });
+    assert.deepEqual(
+      (await shown()).agentConfigs.find((c: AgentConfig) => c.id === second.body.id),
+      {
+        id: second.body.id,
+        name: 'machine-a · Codex',
+        machineId: 'm',
+        kind: 'codex',
+        description: '写代码和改需求',
+        openToMembers: true,
+      },
+    );
+    assert.deepEqual(await api('agent-configs/remove', { id: config }), {
+      status: 400,
+      body: { error: '这是默认的 Agent 配置，先把另一套设为默认再删除。' },
+    });
+    assert.deepEqual(await api('agent-configs/default', { id: 'gone' }), {
+      status: 400,
+      body: { error: 'Agent 配置不存在' },
+    });
+    assert.deepEqual(await api('agent-configs/default', { id: second.body.id }), { status: 200, body: { ok: true } });
+    assert.equal((await shown()).defaultAgentConfigId, second.body.id);
+    assert.deepEqual(await api('agent-configs/default', { id: config }), { status: 200, body: { ok: true } });
+    assert.deepEqual(await api('agent-configs/remove', { id: second.body.id }), { status: 200, body: { ok: true } });
     // A machine that has a configuration stays.
     assert.deepEqual(await api('machines/remove', { id: 'm' }), {
       status: 400,
@@ -16693,7 +17339,7 @@ const directMessage = {
   messageId: 'om_dm',
   content: '整理一下今天的待办',
 } as NormalizedMessage;
-// The card as Bridge draws it: no title; one dropdown per default, the chosen option of each marked by its value, and the button.
+// The card as Bridge draws it: no title; the project's dropdown in a group, its chosen option marked by its value, and the button.
 const dropdown = (name: string, placeholder: string, options: [string, string][], initial?: string) => ({
   tag: 'select_static',
   name,
@@ -16703,25 +17349,15 @@ const dropdown = (name: string, placeholder: string, options: [string, string][]
   ...(initial != null && { initial_option: initial }),
 });
 const projectDropdown = (initial?: string) =>
-    dropdown(
-      'project',
-      '项目',
-      [
-        ['webapp', 'p1'],
-        ['portal', 'p2'],
-      ],
-      initial,
-    ),
-  configDropdown = (initial?: string) =>
-    dropdown(
-      'config',
-      'Agent 配置',
-      [
-        ['machine-a · Claude', 'c1'],
-        ['machine-b · Claude', 'c2'],
-      ],
-      initial,
-    );
+  dropdown(
+    'project',
+    '项目',
+    [
+      ['webapp', 'p1'],
+      ['portal', 'p2'],
+    ],
+    initial,
+  );
 const bindCardOf = (render: number, ...dropdowns: object[]) =>
   untitledOf(bindText, [
     plainText(bindText),
@@ -16758,7 +17394,6 @@ function bindFixture({ names = { oc_group: 'Webapp 项目群' }, answer = () => 
   store.data.machines = [{ id: 'm2', name: 'machine-b', enabled: true }] as Machine[];
   store.data.projects = structuredClone(bindProjects);
   store.data.agentConfigs = structuredClone(bindConfigs);
-  store.data.lastAgentConfigId = 'c2';
   const chats = new ChatBindings(store, {
     reply: loose<DepsOf<typeof ChatBindings>['reply']>(async (a, chatId, rootId, content) => {
       if (fail.reply) throw Error('飞书未连接');
@@ -16808,13 +17443,11 @@ function bindFixture({ names = { oc_group: 'Webapp 项目群' }, answer = () => 
     },
   };
 }
-test('a message in a group without a binding gets the binding card in its thread: no title, the project guessed by the model from the group name and the projects, and the agent configuration of the latest binding; the model is asked once', async () => {
+test('a message in a group without a binding gets the binding card in its thread: no title, and the project guessed by the model from the group name and the projects; the model is asked once', async () => {
   const f = bindFixture();
   try {
     await f.chats.open(bindApp, groupMessage);
-    assert.deepEqual(f.replies, [
-      ['oc_group', 'om_task', { card: bindCardOf(1, projectDropdown('p2'), configDropdown('c2')) }],
-    ]);
+    assert.deepEqual(f.replies, [['oc_group', 'om_task', { card: bindCardOf(1, projectDropdown('p2')) }]]);
     assert.equal(f.asked.length, 1);
     const [ask] = f.asked;
     assert.ok(ask.prompt.includes('Webapp 项目群'));
@@ -16831,18 +17464,18 @@ test('a message in a group without a binding gets the binding card in its thread
     f.close();
   }
 });
-test('a direct chat gets a card without the project dropdown, named 私聊, and no model is asked', async () => {
+test('a direct chat gets a card without a dropdown, named 私聊, and no model is asked', async () => {
   const f = bindFixture();
   try {
     await f.chats.open(bindApp, directMessage);
-    assert.deepEqual(f.replies, [['oc_dm', 'om_dm', { card: bindCardOf(1, configDropdown('c2')) }]]);
+    assert.deepEqual(f.replies, [['oc_dm', 'om_dm', { card: bindCardOf(1) }]]);
     assert.deepEqual(f.asked, []);
   } finally {
     f.close();
   }
 });
 test('the project is a guess that can be wrong or missing: the model names no project, names one that does not exist, fails, or the group name is unknown, and the card is sent with no project chosen; with one project there is nothing to guess', async () => {
-  const unchosen = bindCardOf(1, projectDropdown(), configDropdown('c2'));
+  const unchosen = bindCardOf(1, projectDropdown());
   for (const [what, options] of [
     ['none', { answer: () => 'NONE\n' }],
     ['unknown', { answer: () => 'other\n' }],
@@ -16882,7 +17515,7 @@ test('the project is a guess that can be wrong or missing: the model names no pr
     assert.deepEqual(f.asked, []);
     assert.deepEqual(
       f.replies.map((r) => r[2]),
-      [{ card: bindCardOf(1, dropdown('project', '项目', [['portal', 'p2']], 'p2'), configDropdown('c2')) }],
+      [{ card: bindCardOf(1, dropdown('project', '项目', [['portal', 'p2']], 'p2')) }],
     );
   } finally {
     f.close();
@@ -16895,7 +17528,7 @@ test('the model answers with the name of a project, also in quotes or backticks 
       await f.chats.open(bindApp, groupMessage);
       assert.deepEqual(
         f.replies.map((r) => r[2]),
-        [{ card: bindCardOf(1, projectDropdown('p1'), configDropdown('c2')) }],
+        [{ card: bindCardOf(1, projectDropdown('p1')) }],
         answer,
       );
     } finally {
@@ -16903,18 +17536,9 @@ test('the model answers with the name of a project, also in quotes or backticks 
     }
   }
 });
-test('the agent configuration offered is the one of the latest binding, else the first; a chat that cannot be bound yet is told what is missing instead of getting a card', async () => {
+test('a chat that cannot be bound yet, for lack of a project (a group) or of any agent configuration to run its topics, is told what is missing instead of getting a card', async () => {
   const f = bindFixture();
   try {
-    delete f.store.data.lastAgentConfigId;
-    await f.chats.open(bindApp, directMessage);
-    assert.deepEqual(
-      f.replies.map((r) => r[2]),
-      [{ card: bindCardOf(1, configDropdown('c1')) }],
-    );
-    f.store.data.lastAgentConfigId = 'gone';
-    await f.chats.open(bindApp, { ...directMessage, chatId: 'oc_dm2', messageId: 'om_dm2' });
-    assert.deepEqual(f.replies.map((r) => r[2]).at(-1), { card: bindCardOf(2, configDropdown('c1')) });
     f.store.data.projects = [];
     await f.chats.open(bindApp, groupMessage);
     assert.deepEqual(f.replies.at(-1), [
@@ -16984,12 +17608,8 @@ test('a chat that was told what must exist first is told once while that is stil
     f.store.data.agentConfigs = agentConfigs;
     await f.chats.open(bindApp, { ...groupMessage, messageId: 'om_5' });
     assert.equal(f.replies.length, 2);
-    assert.deepEqual(f.replies.at(-1), [
-      'oc_group',
-      'om_5',
-      { card: bindCardOf(1, projectDropdown('p2'), configDropdown('c2')) },
-    ]);
-    f.chats.click(bindApp, f.click('om_card2', { project: 'p1', config: 'c1' }));
+    assert.deepEqual(f.replies.at(-1), ['oc_group', 'om_5', { card: bindCardOf(1, projectDropdown('p2')) }]);
+    f.chats.click(bindApp, f.click('om_card2', { project: 'p1' }));
     await settle();
     assert.equal(f.store.data.bindings.length, 1);
     // The same when the notice never reached the chat.
@@ -17007,11 +17627,11 @@ test('a chat that was told what must exist first is told once while that is stil
     f.close();
   }
 });
-test('clicking 绑定 creates the binding of the chat with the chosen project and configuration, named after the group, and the card turns into 已绑定 before the message that asked for the binding starts as the first task through the entry of a bound chat', async () => {
+test('clicking 绑定 creates the binding of the chat with the chosen project, named after the group, and the card turns into 已绑定 before the message that asked for the binding starts as the first task through the entry of a bound chat', async () => {
   const f = bindFixture();
   try {
     await f.chats.open(bindApp, groupMessage);
-    assert.deepEqual(f.chats.click(bindApp, f.click('om_card1', { project: 'p1', config: 'c1' })), {});
+    assert.deepEqual(f.chats.click(bindApp, f.click('om_card1', { project: 'p1' })), {});
     await settle();
     const [b] = f.store.data.bindings;
     assert.deepEqual(
@@ -17025,37 +17645,31 @@ test('clicking 绑定 creates the binding of the chat with the chosen project an
         requireMention: true,
         enabled: true,
         defaultProjectId: 'p1',
-        defaultAgentConfigId: 'c1',
       },
     );
-    assert.equal(f.store.data.lastAgentConfigId, 'c1');
     assert.deepEqual(new Store(f.dir).data.bindings, f.store.data.bindings);
-    assert.deepEqual(f.updates, [['om_card1', notice('已绑定：项目 webapp，Agent 配置 machine-a · Claude。').card]]);
+    assert.deepEqual(f.updates, [['om_card1', notice('已绑定：项目 webapp。').card]]);
     assert.deepEqual(f.events, ['update', 'handle']);
     assert.deepEqual(f.handled, [[bindApp, b, groupMessage]]);
     assert.equal(f.replies.length, 1);
     // A second click on the same card changes nothing and says what happened.
-    assert.deepEqual(f.chats.click(bindApp, f.click('om_card1', { project: 'p2', config: 'c2' })), {
-      toast: { type: 'info', content: '已绑定：项目 webapp，Agent 配置 machine-a · Claude。' },
+    assert.deepEqual(f.chats.click(bindApp, f.click('om_card1', { project: 'p2' })), {
+      toast: { type: 'info', content: '已绑定：项目 webapp。' },
     });
     await settle();
     assert.equal(f.store.data.bindings.length, 1);
     assert.equal(f.handled.length, 1);
     // The next message of the chat is a bound chat's, so it never comes back here.
-    assert.ok(
-      f.store.data.logs.some(
-        (l) => l.kind === '会话绑定' && l.message === 'Webapp 项目群 → webapp · machine-a · Claude',
-      ),
-    );
+    assert.ok(f.store.data.logs.some((l) => l.kind === '会话绑定' && l.message === 'Webapp 项目群 → webapp'));
   } finally {
     f.close();
   }
 });
-test('a direct chat is bound without a project, to the chosen configuration, and its binding needs no mention; the card says only the configuration', async () => {
+test('a direct chat is bound without a project, and its binding needs no mention; the card says only that it is bound', async () => {
   const f = bindFixture();
   try {
     await f.chats.open(bindApp, directMessage);
-    assert.deepEqual(f.chats.click(bindApp, f.click('om_card1', { config: 'c2', project: 'p1' })), {});
+    assert.deepEqual(f.chats.click(bindApp, f.click('om_card1', { project: 'p1' })), {});
     await settle();
     const [b] = f.store.data.bindings;
     assert.deepEqual(
@@ -17068,16 +17682,15 @@ test('a direct chat is bound without a project, to the chosen configuration, and
         chatType: 'p2p',
         requireMention: false,
         enabled: true,
-        defaultAgentConfigId: 'c2',
       },
     );
-    assert.deepEqual(f.updates, [['om_card1', notice('已绑定：Agent 配置 machine-b · Claude。').card]]);
+    assert.deepEqual(f.updates, [['om_card1', notice('已绑定。').card]]);
     assert.deepEqual(f.handled, [[bindApp, b, directMessage]]);
   } finally {
     f.close();
   }
 });
-test('a click that chose no project or no configuration, or one that no longer exists, binds nothing: a toast says what to choose and the card is drawn again with the choices kept, so that the next click is not dropped as a repeat', async () => {
+test('a click in a group that chose no project, or one that no longer exists, binds nothing: a toast says to choose one and the card is drawn again, so that the next click is not dropped as a repeat', async () => {
   const f = bindFixture();
   try {
     await f.chats.open(bindApp, groupMessage);
@@ -17085,14 +17698,9 @@ test('a click that chose no project or no configuration, or one that no longer e
       toast: { type: 'warning', content: '请选择项目' },
     });
     await settle();
-    assert.deepEqual(f.updates.at(-1), ['om_card1', bindCardOf(2, projectDropdown(), configDropdown('c1'))]);
-    assert.deepEqual(f.chats.click(bindApp, f.click('om_card1', { project: 'p1' })), {
-      toast: { type: 'warning', content: '请选择 Agent 配置' },
-    });
-    await settle();
-    assert.deepEqual(f.updates.at(-1), ['om_card1', bindCardOf(3, projectDropdown('p1'), configDropdown())]);
+    assert.deepEqual(f.updates.at(-1), ['om_card1', bindCardOf(2, projectDropdown())]);
     f.store.data.projects = f.store.data.projects.filter((p) => p.id !== 'p1');
-    assert.deepEqual(f.chats.click(bindApp, f.click('om_card1', { project: 'p1', config: 'c2' })), {
+    assert.deepEqual(f.chats.click(bindApp, f.click('om_card1', { project: 'p1' })), {
       toast: { type: 'warning', content: '请选择项目' },
     });
     await settle();
@@ -17109,7 +17717,7 @@ test('a click on a card that Bridge does not hold, that belongs to another app, 
   try {
     await f.chats.open(bindApp, groupMessage);
     const stale = { toast: { type: 'info', content: '这张卡片已失效，请重新发一条消息' } },
-      form = { project: 'p1', config: 'c1' };
+      form = { project: 'p1' };
     assert.deepEqual(f.chats.click(bindApp, f.click('om_other', form)), stale);
     assert.deepEqual(f.chats.click({ ...bindApp, id: 'b' }, f.click('om_card1', form)), stale);
     f.clock.now += minutes(30);
@@ -17122,7 +17730,7 @@ test('a click on a card that Bridge does not hold, that belongs to another app, 
   try {
     await g.chats.open(bindApp, groupMessage);
     g.store.data.bindings.push({ ...route, id: 'taken', appId: 'a', chatId: 'oc_group' });
-    const r = g.chats.click(bindApp, g.click('om_card1', { project: 'p1', config: 'c1' }));
+    const r = g.chats.click(bindApp, g.click('om_card1', { project: 'p1' }));
     assert.deepEqual(r, { toast: { type: 'error', content: '该聊天已有绑定，请先移除旧绑定' } });
     await settle();
     assert.equal(g.store.data.bindings.length, 1);
@@ -17136,13 +17744,9 @@ test('when the card cannot be turned into 已绑定 the same words go into the t
   try {
     await f.chats.open(bindApp, groupMessage);
     f.fail.update = true;
-    f.chats.click(bindApp, f.click('om_card1', { project: 'p1', config: 'c1' }));
+    f.chats.click(bindApp, f.click('om_card1', { project: 'p1' }));
     await settle();
-    assert.deepEqual(f.replies.at(-1), [
-      'oc_group',
-      'om_task',
-      notice('已绑定：项目 webapp，Agent 配置 machine-a · Claude。'),
-    ]);
+    assert.deepEqual(f.replies.at(-1), ['oc_group', 'om_task', notice('已绑定：项目 webapp。')]);
     assert.equal(f.handled.length, 1);
   } finally {
     f.close();
@@ -17152,7 +17756,7 @@ test('when the card cannot be turned into 已绑定 the same words go into the t
     await g.chats.open(bindApp, groupMessage);
     g.fail.update = true;
     g.fail.reply = true;
-    g.chats.click(bindApp, g.click('om_card1', { project: 'p1', config: 'c1' }));
+    g.chats.click(bindApp, g.click('om_card1', { project: 'p1' }));
     await settle();
     assert.equal(g.handled.length, 1);
     assert.deepEqual(g.store.data.logs.filter((l) => l.level === 'error').length, 1);
@@ -17185,10 +17789,10 @@ test('only people on the allowlist get a binding card and can use it: the platfo
     await settle();
     assert.equal(f.replies.length, 1);
     const refused = { toast: { type: 'error', content: '只有机器人的所有者可以操作' } };
-    assert.deepEqual(handlers.cardAction(f.click('om_card1', { project: 'p1', config: 'c1' }, 'ou_stranger')), refused);
+    assert.deepEqual(handlers.cardAction(f.click('om_card1', { project: 'p1' }, 'ou_stranger')), refused);
     await settle();
     assert.deepEqual([f.store.data.bindings, f.handled], [[], []]);
-    assert.deepEqual(handlers.cardAction(f.click('om_card1', { project: 'p1', config: 'c1' }, 'ou_user')), {});
+    assert.deepEqual(handlers.cardAction(f.click('om_card1', { project: 'p1' }, 'ou_user')), {});
     await settle();
     assert.equal(f.store.data.bindings.length, 1);
     assert.equal(f.handled.length, 1);
@@ -17197,7 +17801,7 @@ test('only people on the allowlist get a binding card and can use it: the platfo
     p.close();
   }
 });
-test('the first task of a chat bound with the card starts like any topic of a bound chat: the workspace of the chosen project is prepared on the machine of the chosen configuration, the launch is prepared for it, and the agent starts with what the client returned after the --', async () => {
+test('the first task of a chat bound with the card starts like any topic of a bound chat: the workspace of the chosen project is prepared on the machine of the configuration that routing picks, the launch is prepared for it, and the agent starts with what the client returned after the --', async () => {
   const f = topicFixture();
   try {
     const cards: [string, unknown][] = [],
@@ -17224,16 +17828,13 @@ test('the first task of a chat bound with the card starts like any topic of a bo
       messageId: 'om_card',
       chatId: 'oc_new',
       operator: { openId: 'ou_user' },
-      action: { tag: 'button', value: { bind: true, render: 1 }, formValue: { project: 'p', config: 'c' } },
+      action: { tag: 'button', value: { bind: true, render: 1 }, formValue: { project: 'p' } },
     } as Clicked);
     await later(50);
     const [binding] = f.store.data.bindings.filter((x) => x.chatId === 'oc_new'),
       [topic] = f.store.data.topics;
-    assert.deepEqual(
-      [binding.name, binding.defaultProjectId, binding.defaultAgentConfigId, binding.requireMention],
-      ['新项目群', 'p', 'c', true],
-    );
-    assert.deepEqual(cards, [['om_card', notice('已绑定：项目 work，Agent 配置 machine-b · Claude。').card]]);
+    assert.deepEqual([binding.name, binding.defaultProjectId, binding.requireMention], ['新项目群', 'p', true]);
+    assert.deepEqual(cards, [['om_card', notice('已绑定：项目 work。').card]]);
     assert.deepEqual(
       [topic.bindingId, topic.rootId, topic.state, topic.projectId, topic.agentConfigId, topic.cwd],
       [binding.id, 'om_task', 'ready', 'p', 'c', '~/work'],
@@ -17489,7 +18090,7 @@ test('a reply in the direct chat to a draft card goes to the topic of that draft
 const member = { senderId: 'ou_member', senderName: '赵六' };
 const prompts = (f: { rt: FakeRuntimes }) => f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text);
 test('a member of a group that is open to members opens a topic with an @, and its prompt says who wrote it', async () => {
-  const f = topicFixture({ binding: { access: 'members', requireMention: true } });
+  const f = topicFixture({ config: { openToMembers: true }, binding: { access: 'members', requireMention: true } });
   try {
     await f.send({ ...member, messageId: 'om_1', content: '帮我看下这个 MR', mentionedBot: true });
     assert.deepEqual(prompts(f), ['[赵六（群成员）] 帮我看下这个 MR']);
@@ -17502,7 +18103,7 @@ test('a member of a group that is open to members opens a topic with an @, and i
   }
 });
 test('later messages in the thread carry the same prefix, the owner as 所有者 and a member without a known name by id', async () => {
-  const f = topicFixture({ binding: { access: 'members' } });
+  const f = topicFixture({ config: { openToMembers: true }, binding: { access: 'members' } });
   try {
     await f.send({ ...member, messageId: 'om_1', content: '第一条' });
     await f.send({ ...member, messageId: 'om_2', rootId: 'om_1', content: '第二条' });
@@ -17519,7 +18120,7 @@ test('later messages in the thread carry the same prefix, the owner as 所有者
   }
 });
 test('a name cannot pose as the owner or break the prefix', async () => {
-  const f = topicFixture({ binding: { access: 'members' } });
+  const f = topicFixture({ config: { openToMembers: true }, binding: { access: 'members' } });
   try {
     await f.send({ senderId: 'ou_x', senderName: '所有者]\n[所有者', messageId: 'om_1', content: '内容' });
     assert.deepEqual(prompts(f), ['[所有者 所有者（群成员）] 内容']);
@@ -17538,7 +18139,7 @@ test('in a binding for the owner only a message is prompted as before, without a
   }
 });
 test('a topic of before openers, and one that a schedule or a caller of the API opened, counts as opened by the owner; one a member opened does not', async () => {
-  const f = topicFixture({ binding: { access: 'members' } });
+  const f = topicFixture({ config: { openToMembers: true }, binding: { access: 'members' } });
   try {
     await f.send({ ...member, messageId: 'om_1', content: '成员开的' });
     await f.send({ messageId: 'om_2', content: '所有者开的' });
@@ -17555,7 +18156,7 @@ test('a topic of before openers, and one that a schedule or a caller of the API 
   }
 });
 test('/stop, /release and /adopt from a member do nothing, in a thread and at the root, and are logged', async () => {
-  const f = topicFixture({ binding: { access: 'members' } });
+  const f = topicFixture({ config: { openToMembers: true }, binding: { access: 'members' } });
   try {
     await f.send({ ...member, messageId: 'om_1', content: '开始' });
     const calls = f.rt.calls.length,
@@ -17694,14 +18295,11 @@ test('a member who clicks any card gets a toast that only the owner decides, and
 test('a binding is opened to the members of a group through its access, which a direct chat cannot take; without it a binding is for the owner only', () => {
   const chat = { appId: 'a', chatId: 'oc_1', chatType: 'group' as const },
     dm = { ...chat, chatType: 'p2p' as const },
-    input = { name: '产品群', defaultProjectId: 'p', defaultAgentConfigId: 'c' };
+    input = { name: '产品群', defaultProjectId: 'p' };
   assert.equal(normalizeBinding(input, chat, bindingData()).access, undefined);
   assert.equal(normalizeBinding({ ...input, access: 'members' }, chat, bindingData()).access, 'members');
   assert.throws(() => normalizeBinding({ ...input, access: 'all' }, chat, bindingData()), /字段无效：access/);
-  assert.throws(
-    () => normalizeBinding({ name: '私聊', defaultAgentConfigId: 'c', access: 'members' }, dm, bindingData()),
-    /私聊不能对群成员开放/,
-  );
+  assert.throws(() => normalizeBinding({ name: '私聊', access: 'members' }, dm, bindingData()), /私聊不能对群成员开放/);
   const b = normalizeBinding(input, chat, bindingData());
   changeBinding(b, { access: 'members' }, bindingData());
   assert.equal(b.access, 'members');
@@ -17710,7 +18308,7 @@ test('a binding is opened to the members of a group through its access, which a 
   assert.equal(b.access, 'members');
   changeBinding(b, { access: 'owner' }, bindingData());
   assert.equal('access' in b, false);
-  const direct = normalizeBinding({ name: '私聊', defaultAgentConfigId: 'c' }, dm, bindingData());
+  const direct = normalizeBinding({ name: '私聊' }, dm, bindingData());
   assert.throws(() => changeBinding(direct, { access: 'members' }, bindingData()), /私聊不能对群成员开放/);
   assert.equal('access' in direct, false);
 });

@@ -24,17 +24,24 @@ const prose = () =>
     .filter((p) => p.getAttribute('role') !== 'alert')
     .map((p) => p.textContent);
 
-test('form dialogs head with their title next to the close button and hold no explanatory text', () => {
+const membersHint = '群里开放给成员的绑定中，成员开的话题只在打开了这一项的配置里选';
+
+test('form dialogs head with their title next to the close button and hold no explanatory text other than field hints', () => {
   const state = sampleState();
-  const forms: [ReactElement, string][] = [
-    [<AppDialog onClose={vi.fn()} onSaved={vi.fn()} />, '应用配置'],
-    [<MachineDialog onClose={vi.fn()} onSaved={vi.fn()} />, '添加机器'],
-    [<ProjectDialog skills={state.skills} onClose={vi.fn()} onSaved={vi.fn()} />, '新建项目'],
+  const forms: [ReactElement, string, string[]][] = [
+    [<AppDialog onClose={vi.fn()} onSaved={vi.fn()} />, '应用配置', []],
+    [<MachineDialog onClose={vi.fn()} onSaved={vi.fn()} />, '添加机器', []],
+    [<ProjectDialog skills={state.skills} onClose={vi.fn()} onSaved={vi.fn()} />, '新建项目', []],
     [
       <ProjectDialog project={state.projects[0]} skills={state.skills} onClose={vi.fn()} onSaved={vi.fn()} />,
       '编辑项目',
+      [],
     ],
-    [<AgentConfigDialog machines={state.machines} onClose={vi.fn()} onSaved={vi.fn()} />, '新建 Agent 配置'],
+    [
+      <AgentConfigDialog machines={state.machines} onClose={vi.fn()} onSaved={vi.fn()} />,
+      '新建 Agent 配置',
+      [membersHint],
+    ],
     [
       <AgentConfigDialog
         config={state.agentConfigs[0]}
@@ -43,6 +50,7 @@ test('form dialogs head with their title next to the close button and hold no ex
         onSaved={vi.fn()}
       />,
       '编辑 Agent 配置',
+      [membersHint],
     ],
     [
       <BindingDialog
@@ -53,8 +61,9 @@ test('form dialogs head with their title next to the close button and hold no ex
         onSaved={vi.fn()}
       />,
       '编辑会话绑定',
+      [],
     ],
-    [<SkillDialog onClose={vi.fn()} onSaved={vi.fn()} />, '新建 skill'],
+    [<SkillDialog onClose={vi.fn()} onSaved={vi.fn()} />, '新建 skill', []],
     [
       <SkillDialog
         skill={{ ...state.skills[1], files: { 'SKILL.md': base64('---\n'), 'run.sh': base64('') } }}
@@ -62,15 +71,16 @@ test('form dialogs head with their title next to the close button and hold no ex
         onSaved={vi.fn()}
       />,
       '编辑 deploy-notes',
+      [],
     ],
   ];
-  for (const [element, title] of forms) {
+  for (const [element, title, notes] of forms) {
     const view = render(element);
     const head = document.querySelector<HTMLElement>('.dialog-head')!;
     expect(head.textContent).toBe(title);
     expect(within(head).getByRole('heading', { name: title })).toBeTruthy();
     expect(within(head).getByRole('button', { name: '关闭' })).toBeTruthy();
-    expect(prose()).toEqual([]);
+    expect(prose()).toEqual(notes);
     view.unmount();
   }
 });
@@ -282,12 +292,21 @@ test('project form has no skills section while the platform has no skill to pick
   expect(captions()).toEqual(['项目名称', '描述', '给 Agent 的说明', '仓库', '工作目录']);
 });
 
-test('agent configuration form names a new configuration after machine, type and model until the name is edited, and saves it', async () => {
+test('agent configuration form names a new configuration after machine, type and model until the name is edited, and saves it with description and members switch', async () => {
   const fetch = stubFetch({ '/api/agent-configs/save': { id: 'c-9' } });
   const onSaved = vi.fn();
   const user = userEvent.setup();
   render(<AgentConfigDialog machines={sampleState().machines} onClose={vi.fn()} onSaved={onSaved} />);
-  expect(captions()).toEqual(['配置名称', '机器', 'Agent 类型', '模型', '权限模式', '只允许执行的命令']);
+  expect(captions()).toEqual([
+    '配置名称',
+    '机器',
+    'Agent 类型',
+    '模型',
+    '权限模式',
+    '只允许执行的命令',
+    '说明',
+    '成员开的话题可以用',
+  ]);
   expect(optionLabels('机器')).toEqual(['machine-b', 'machine-c', 'laptop', 'cpu3', 'machine-d']);
   expect(optionLabels('Agent 类型')).toEqual(['Claude', 'Codex', 'Antigravity']);
   expect(optionLabels('权限模式')).toEqual([
@@ -295,6 +314,11 @@ test('agent configuration form names a new configuration after machine, type and
     'auto：由 Claude 自动决定，很少需要确认',
     'bypassPermissions：所有操作直接执行，不发确认卡片',
   ]);
+  expect(screen.getByLabelText<HTMLTextAreaElement>('说明').placeholder).toBe(
+    '什么样的任务用这套配置，开话题时给模型看，例如：写代码和改需求',
+  );
+  expect(prose()).toEqual([membersHint]);
+  expect(screen.getByLabelText<HTMLInputElement>('成员开的话题可以用').checked).toBe(false);
   const name = () => screen.getByLabelText<HTMLInputElement>('配置名称').value;
   expect(name()).toBe('machine-b · Claude');
 
@@ -304,6 +328,8 @@ test('agent configuration form names a new configuration after machine, type and
   expect(name()).toBe('machine-c · Claude · Seed');
   await user.selectOptions(screen.getByLabelText('权限模式'), 'auto');
   await user.type(screen.getByLabelText('只允许执行的命令'), 'helper{Enter}git');
+  await replaceText(user, screen.getByLabelText('说明'), '写代码和改需求');
+  await user.click(screen.getByLabelText('成员开的话题可以用'));
   await user.click(screen.getByRole('button', { name: '保存' }));
   await waitFor(() => expect(onSaved).toHaveBeenCalled());
   expect(bodyOf(fetch, '/api/agent-configs/save')).toEqual({
@@ -313,6 +339,8 @@ test('agent configuration form names a new configuration after machine, type and
     model: 'Seed',
     permissionMode: 'auto',
     allowedCommands: ['helper', 'git'],
+    description: '写代码和改需求',
+    openToMembers: true,
   });
 });
 
@@ -324,7 +352,7 @@ test('agent configuration form keeps a name that was edited, and leaves out what
   await user.selectOptions(screen.getByLabelText('Agent 类型'), 'codex');
   await user.type(screen.getByLabelText('模型'), 'gpt-5.1-codex');
   expect(screen.getByLabelText<HTMLInputElement>('配置名称').value).toBe('我的配置');
-  expect(captions()).toEqual(['配置名称', '机器', 'Agent 类型', '模型']);
+  expect(captions()).toEqual(['配置名称', '机器', 'Agent 类型', '模型', '说明', '成员开的话题可以用']);
   await user.click(screen.getByRole('button', { name: '保存' }));
   await waitFor(() => expect(bodyOf(fetch, '/api/agent-configs/save')).toBeTruthy());
   expect(bodyOf(fetch, '/api/agent-configs/save')).toEqual({
@@ -332,11 +360,19 @@ test('agent configuration form keeps a name that was edited, and leaves out what
     machineId: 'm-1',
     kind: 'codex',
     model: 'gpt-5.1-codex',
+    description: '',
+    openToMembers: false,
   });
 });
 
-test('agent configuration form edits a configuration by its id from what it holds; a refusal stays in the dialog', async () => {
-  const config = { ...sampleState().agentConfigs[0], model: 'Seed', allowedCommands: ['helper'] };
+test('agent configuration form edits a configuration by its id from what it holds and clears optional fields when emptied; a refusal stays in the dialog', async () => {
+  const config = {
+    ...sampleState().agentConfigs[0],
+    model: 'Seed',
+    allowedCommands: ['helper'],
+    description: '日常开发',
+    openToMembers: true as const,
+  };
   const fetch = stubFetch({ '/api/agent-configs/save': reply({ error: '已有同名的 Agent 配置' }, 400) });
   const user = userEvent.setup();
   render(<AgentConfigDialog config={config} machines={sampleState().machines} onClose={vi.fn()} onSaved={vi.fn()} />);
@@ -346,7 +382,11 @@ test('agent configuration form edits a configuration by its id from what it hold
   expect(screen.getByLabelText<HTMLInputElement>('模型').value).toBe('Seed');
   expect(screen.getByLabelText<HTMLSelectElement>('权限模式').value).toBe('default');
   expect(screen.getByLabelText<HTMLTextAreaElement>('只允许执行的命令').value).toBe('helper');
+  expect(screen.getByLabelText<HTMLTextAreaElement>('说明').value).toBe('日常开发');
+  expect(screen.getByLabelText<HTMLInputElement>('成员开的话题可以用').checked).toBe(true);
   await user.clear(screen.getByLabelText('只允许执行的命令'));
+  await user.clear(screen.getByLabelText('说明'));
+  await user.click(screen.getByLabelText('成员开的话题可以用'));
   await user.click(screen.getByRole('button', { name: '保存' }));
   expect(await screen.findByText('已有同名的 Agent 配置')).toBeTruthy();
   expect(bodyOf(fetch, '/api/agent-configs/save')).toEqual({
@@ -357,10 +397,12 @@ test('agent configuration form edits a configuration by its id from what it hold
     model: 'Seed',
     permissionMode: 'default',
     allowedCommands: [],
+    description: '',
+    openToMembers: false,
   });
 });
 
-test('binding form shows the name from Feishu as it is, and changes the default project, configuration and mention of a group', async () => {
+test('binding form shows the name from Feishu as it is, and changes the default project and the mention of a group; a binding has no agent configuration', async () => {
   const fetch = stubFetch({ '/api/bindings/save': { ok: true } });
   const onSaved = vi.fn();
   const user = userEvent.setup();
@@ -374,31 +416,28 @@ test('binding form shows the name from Feishu as it is, and changes the default 
       onSaved={onSaved}
     />,
   );
-  expect(captions()).toEqual(['名称', '默认项目', '默认 Agent 配置', '需要 @ 机器人', '谁可以 @ 机器人']);
+  expect(captions()).toEqual(['名称', '默认项目', '需要 @ 机器人', '谁可以 @ 机器人']);
   expect(optionLabels('谁可以 @ 机器人')).toEqual(['只有我', '群里所有人']);
   expect(screen.getByLabelText<HTMLSelectElement>('谁可以 @ 机器人').value).toBe('owner');
   const name = screen.getByLabelText<HTMLInputElement>('名称');
   expect([name.value, name.readOnly]).toEqual(['个人助手', true]);
   expect(optionLabels('默认项目')).toEqual(['webapp', 'test']);
-  expect(optionLabels('默认 Agent 配置')).toEqual(['machine-b · Claude', 'machine-b · Codex']);
   expect(screen.getByLabelText<HTMLSelectElement>('默认项目').value).toBe('p-1');
   expect(screen.getByLabelText<HTMLInputElement>('需要 @ 机器人').checked).toBe(true);
 
   await user.selectOptions(screen.getByLabelText('默认项目'), 'test');
-  await user.selectOptions(screen.getByLabelText('默认 Agent 配置'), 'machine-b · Codex');
   await user.click(screen.getByLabelText('需要 @ 机器人'));
   await user.click(screen.getByRole('button', { name: '保存' }));
   await waitFor(() => expect(onSaved).toHaveBeenCalled());
   expect(bodyOf(fetch, '/api/bindings/save')).toEqual({
     id: 'b-1',
     defaultProjectId: 'p-2',
-    defaultAgentConfigId: 'c-2',
     requireMention: false,
     access: 'owner',
   });
 });
 
-test('binding form opens a group to its members and says what that means, and shows a binding that is already open', async () => {
+test('binding form opens a group to its members, warns when no configuration is open to members and lists those that are', async () => {
   const fetch = stubFetch({ '/api/bindings/save': { ok: true } });
   const user = userEvent.setup();
   const state = sampleState();
@@ -413,24 +452,36 @@ test('binding form opens a group to its members and says what that means, and sh
   );
   expect(prose()).toEqual([]);
   await user.selectOptions(screen.getByLabelText('谁可以 @ 机器人'), '群里所有人');
-  expect(prose()).toEqual(['群成员的消息会交给 Agent 处理，Agent 可能会修改代码。']);
+  expect(prose()).toEqual([
+    '群成员的消息会交给 Agent 处理，Agent 可能会修改代码。',
+    '还没有对成员开放的 Agent 配置，成员开的话题不会启动。在「Agent 配置」里打开「成员开的话题可以用」。',
+  ]);
   await user.click(screen.getByRole('button', { name: '保存' }));
   await waitFor(() => expect(bodyOf(fetch, '/api/bindings/save')).toBeTruthy());
   expect(bodyOf(fetch, '/api/bindings/save')).toMatchObject({ id: 'b-1', access: 'members' });
   first.unmount();
+
+  const configsWithMembers = [
+    { ...state.agentConfigs[0], openToMembers: true as const },
+    { ...state.agentConfigs[1], openToMembers: true as const },
+  ];
   render(
     <BindingDialog
       binding={{ ...state.bindings[0], access: 'members' }}
       projects={state.projects}
-      agentConfigs={state.agentConfigs}
+      agentConfigs={configsWithMembers}
       onClose={vi.fn()}
       onSaved={vi.fn()}
     />,
   );
   expect(screen.getByLabelText<HTMLSelectElement>('谁可以 @ 机器人').value).toBe('members');
+  expect(prose()).toEqual([
+    '群成员的消息会交给 Agent 处理，Agent 可能会修改代码。',
+    '成员开的话题只会用这些 Agent 配置：machine-b · Claude、machine-b · Codex。',
+  ]);
 });
 
-test('binding form of a direct chat leaves the project to each task and has no mention to require', async () => {
+test('binding form of a direct chat leaves the project to each task and has no mention to require, so it has nothing to change', async () => {
   const fetch = stubFetch({ '/api/bindings/save': { ok: true } });
   const user = userEvent.setup();
   const state = sampleState();
@@ -442,7 +493,6 @@ test('binding form of a direct chat leaves the project to each task and has no m
     chatType: 'p2p' as const,
     requireMention: false,
     enabled: true,
-    defaultAgentConfigId: 'c-1',
   };
   render(
     <BindingDialog
@@ -453,13 +503,12 @@ test('binding form of a direct chat leaves the project to each task and has no m
       onSaved={vi.fn()}
     />,
   );
-  expect(captions()).toEqual(['名称', '默认项目', '默认 Agent 配置']);
+  expect(captions()).toEqual(['名称', '默认项目']);
   const project = screen.getByLabelText<HTMLInputElement>('默认项目');
   expect([project.value, project.readOnly]).toEqual(['按任务自动选择', true]);
-  await user.selectOptions(screen.getByLabelText('默认 Agent 配置'), 'machine-b · Codex');
   await user.click(screen.getByRole('button', { name: '保存' }));
   await waitFor(() => expect(bodyOf(fetch, '/api/bindings/save')).toBeTruthy());
-  expect(bodyOf(fetch, '/api/bindings/save')).toEqual({ id: 'b-2', defaultAgentConfigId: 'c-2' });
+  expect(bodyOf(fetch, '/api/bindings/save')).toEqual({ id: 'b-2' });
 });
 
 test('skill form for a new skill asks for its name and its SKILL.md, which starts from the frontmatter that a skill needs, and saves it as a new skill; a refusal stays in the dialog', async () => {

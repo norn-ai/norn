@@ -1,5 +1,5 @@
 import { publicText } from './core.ts';
-import { permissionMode } from './agent-configs.ts';
+import { permissionMode, fallbackConfig, chosenConfigText } from './agent-configs.ts';
 import { repoDirNames } from './projects.ts';
 import { nameTask } from './routing.ts';
 import { workspaceOf, hasBranch, freeBranch } from './workspaces.ts';
@@ -8,7 +8,8 @@ import type { Store, Operations } from './core.ts';
 import type { MachineRuntime } from './machine-runtime.ts';
 import type { AskModel } from './model.ts';
 import type { AgentConfig, Binding, Kind, Machine, Project, Topic } from './state.ts';
-import type { Named } from './routing.ts';
+import type { Named, Question } from './routing.ts';
+import type { ConfigChoice } from './agent-configs.ts';
 
 // Shared routing and agent startup pipeline used by both Topics and Schedules.
 
@@ -41,9 +42,21 @@ export function projectLaunchPrompt(project: Project | undefined, branch?: strin
   return parts.length ? parts.join('\n') : undefined;
 }
 
-// Decides the project and branch for a task on binding: a group uses its fixed project and names a branch when its worktrees have one;
-// a direct chat asks the model to pick a project and name a branch in one call. Branches are deduplicated against all topics and active
-// schedule runs.
+// What routing decided for a start: the project (none in a direct chat whose task fits none), the branch of its worktrees, the agent
+// configuration that runs it and how that was chosen.
+export type Routed = {
+  project: Project | undefined;
+  branch: string | undefined;
+  config: AgentConfig;
+  choice: ConfigChoice;
+};
+
+// Decides the project, the branch and the agent configuration for a task on binding, in at most one call of the model, which gets only what
+// is still open: a direct chat's project, among all projects (with the branch, since the project it picks may need one); the branch of a
+// group's fixed project when its worktrees have one; and the configuration when more than one of candidates (see startableConfigs) can run
+// the task, with the fixed project named, whose description that of a configuration may refer to. With nothing open the model is not
+// asked. A configuration that the model does not pick is the fallback (see fallbackConfig).
+// Branches are deduplicated against all topics and active schedule runs.
 export async function routeTask({
   store,
   askModel,
@@ -51,6 +64,7 @@ export async function routeTask({
   task,
   projectId,
   branch,
+  candidates,
   currentTopic = null,
   randomPrefix = 'topic',
   onRouted,
@@ -61,34 +75,55 @@ export async function routeTask({
   task: string;
   projectId?: string;
   branch?: string;
+  candidates: AgentConfig[];
   currentTopic?: Topic | null;
   randomPrefix?: string;
-  onRouted?: (routed: { project: Project | undefined; branch: string | undefined }) => void;
-}): Promise<{ project: Project | undefined; branch: string | undefined }> {
-  const projects = store.data.projects;
+  onRouted?: (routed: Routed) => void;
+}): Promise<Routed> {
+  const { projects, machines, defaultAgentConfigId } = store.data;
   let project = projectId ? projects.find((p) => p.id === projectId) : undefined;
   if (projectId && !project) throw Error('项目不存在');
   const direct = !projectId;
-  const asking = direct ? projects.length > 0 : hasBranch(project) && !branch;
+  const question: Question = {
+    projects: direct && projects.length > 0 ? projects : null,
+    fixedProject: project,
+    branch: direct ? projects.length > 0 : hasBranch(project) && !branch,
+    configs: candidates.length > 1 ? { candidates, machines, defaultId: defaultAgentConfigId } : null,
+  };
+  const asking = Boolean(question.projects || question.branch || question.configs);
   let named: Named = {};
   if (asking) {
-    named = await nameTask(askModel, task, direct ? projects : null);
+    named = await nameTask(askModel, task, question);
     if (direct) project = named.project;
   }
   const chosenBranch = hasBranch(project)
     ? (branch ??
       freeBranch(named.branch ?? randomBranch(randomPrefix), currentTopic, store.data.topics, store.data.schedules))
     : undefined;
-  if (asking && named.reason) {
+  if ((question.projects || question.branch) && named.reason) {
     store.log(
       'Agent 会话',
       `${binding.name}：${direct && !project ? '没有选出项目' : '起名失败'}（${named.reason}），${chosenBranch && !named.branch ? '改用随机分支名' : '没有用上模型的结果'}`,
     );
   }
-  const result = { project, branch: chosenBranch };
+  const { config, choice } = chooseConfig(candidates, named, defaultAgentConfigId);
+  if (question.configs && !named.config) {
+    store.log(
+      'Agent 会话',
+      `${binding.name}：模型没有选出 Agent 配置（${named.configReason ?? named.reason}），${chosenConfigText(config, choice)}`,
+    );
+  }
+  const result = { project, branch: chosenBranch, config, choice };
   // Record synchronously in the same microtask as freeBranch so concurrent callers never pick the same branch.
   onRouted?.(result);
   return result;
+}
+
+// The configuration of a start among candidates: the only one there is, else the one that the model named, else the fallback.
+function chooseConfig(candidates: AgentConfig[], named: Named, defaultId: string | undefined) {
+  if (candidates.length === 1) return { config: candidates[0], choice: 'only' as const };
+  if (named.config) return { config: named.config, choice: 'model' as const };
+  return fallbackConfig(candidates, defaultId);
 }
 
 export type StartDeps = Pick<Operations, 'prepareWorkspace' | 'prepareLaunch'> & {

@@ -454,7 +454,7 @@ test('a binding row says when every member of its group may write to the bot', a
   expect(within(row).getByText('群里所有人可用')).toBeTruthy();
 });
 
-test('binding rows show the chat, its default project and agent configuration, and the status; a direct chat has its project chosen per task; the page holds only the bindings table', async () => {
+test('binding rows show the chat, its default project and the status; a direct chat has its project chosen per task; the page holds only the bindings table', async () => {
   const state = sampleState();
   const [group] = state.bindings;
   state.bindings.push({
@@ -465,7 +465,6 @@ test('binding rows show the chat, its default project and agent configuration, a
     chatType: 'p2p',
     requireMention: false,
     enabled: true,
-    defaultAgentConfigId: 'c-2',
   });
   stubFetch({ '/api/state': () => state });
   const user = userEvent.setup();
@@ -477,18 +476,15 @@ test('binding rows show the chat, its default project and agent configuration, a
   expect(within(row).getByText('工作助手')).toBeTruthy();
   expect(row.querySelector('img')!.getAttribute('src')).toBe(avatar);
   expect(within(row).getByText('webapp')).toBeTruthy();
-  expect(within(row).getByText('machine-b · Claude')).toBeTruthy();
   expect(within(row).getByText('@机器人')).toBeTruthy();
   expect(within(row).getByText('可用')).toBeTruthy();
   const direct = screen.getByText('私聊').closest('tr')!;
   expect(within(direct).getByText('私聊 · oc_2')).toBeTruthy();
   expect(within(direct).getByText('按任务自动选择')).toBeTruthy();
-  expect(within(direct).getByText('machine-b · Codex')).toBeTruthy();
   expect(within(direct).getByText('全部消息')).toBeTruthy();
   expect([...document.querySelectorAll('th')].map((th) => th.textContent)).toEqual([
     '来源',
     '默认项目',
-    '默认 Agent 配置',
     '触发方式',
     '状态',
     '操作',
@@ -500,16 +496,8 @@ test('editing a binding changes its defaults by its id, closes the form and fetc
   const state = sampleState();
   const fetch = stubFetch({
     '/api/state': () => state,
-    '/api/bindings/save': ({
-      id,
-      defaultProjectId,
-      defaultAgentConfigId,
-    }: {
-      id: string;
-      defaultProjectId: string;
-      defaultAgentConfigId: string;
-    }) => {
-      state.bindings = state.bindings.map((b) => (b.id === id ? { ...b, defaultProjectId, defaultAgentConfigId } : b));
+    '/api/bindings/save': ({ id, defaultProjectId }: { id: string; defaultProjectId: string }) => {
+      state.bindings = state.bindings.map((b) => (b.id === id ? { ...b, defaultProjectId } : b));
       return { ok: true };
     },
   });
@@ -525,7 +513,6 @@ test('editing a binding changes its defaults by its id, closes the form and fetc
   expect(bodyOf(fetch, '/api/bindings/save')).toEqual({
     id: 'b-1',
     defaultProjectId: 'p-2',
-    defaultAgentConfigId: 'c-1',
     requireMention: true,
     access: 'owner',
   });
@@ -589,10 +576,12 @@ test('project cards show the name, how the topics share the directory, the descr
   await waitFor(() => expect(screen.queryByText('portal')).toBeNull());
 });
 
-test('agent configuration cards show the machine, type, model and permission mode, and the commands a configuration is limited to; they are created, edited and deleted from the page', async () => {
+test('agent configuration cards show the machine, type, model, permission mode, description, members marker, default tag and allowed commands; they are created, edited, made default and deleted from the page', async () => {
   const state = sampleState();
   state.agentConfigs[0].model = 'Seed';
   state.agentConfigs[0].allowedCommands = ['helper'];
+  state.agentConfigs[0].description = '写代码和改需求';
+  state.agentConfigs[0].openToMembers = true;
   const fetch = stubFetch({
     '/api/state': () => state,
     '/api/agent-configs/save': (body: ConsoleState['agentConfigs'][number]) => {
@@ -600,8 +589,13 @@ test('agent configuration cards show the machine, type, model and permission mod
       else state.agentConfigs.push({ ...body, id: 'c-9' });
       return { id: body.id || 'c-9' };
     },
+    '/api/agent-configs/default': ({ id }: { id: string }) => {
+      state.defaultAgentConfigId = id;
+      return { ok: true };
+    },
     '/api/agent-configs/remove': ({ id }: { id: string }) => {
-      if (id === 'c-1') return reply({ error: '请先修改使用该 Agent 配置的会话绑定' }, 400);
+      if (id === state.defaultAgentConfigId)
+        return reply({ error: '这是默认的 Agent 配置，先把另一套设为默认再删除。' }, 400);
       state.agentConfigs = state.agentConfigs.filter((c) => c.id !== id);
       return { ok: true };
     },
@@ -610,6 +604,8 @@ test('agent configuration cards show the machine, type, model and permission mod
   render(<App />);
   await user.click(await screen.findByRole('button', { name: /^Agent 配置/ }));
 
+  expect(screen.getByText('开话题时按任务自动选择 Agent 配置，选不出来时用默认的那套。')).toBeTruthy();
+
   const claude = card('machine-b · Claude');
   expect(claude.querySelector('.card-icon use')!.getAttribute('href')).toBe('#i-terminal');
   expect([...claude.querySelectorAll('.card-title p span')].map((s) => s.textContent)).toEqual([
@@ -617,13 +613,31 @@ test('agent configuration cards show the machine, type, model and permission mod
     'Claude',
     'Seed',
   ]);
+  expect(within(claude).getByText('默认').className).toBe('badge');
+  expect(within(claude).queryByRole('button', { name: '设为默认' })).toBeNull();
   expect(within(claude).getByText('default')).toBeTruthy();
+  expect(within(claude).getByText('成员可用')).toBeTruthy();
+  expect(within(claude).getByText('写代码和改需求')).toBeTruthy();
   expect(within(claude).getByText('只允许执行的命令')).toBeTruthy();
   expect(within(claude).getByText('helper')).toBeTruthy();
   const codex = card('machine-b · Codex');
   expect(codex.querySelector('.card-title p')).toBeNull(); // Its name already says machine and kind.
   expect(codex.querySelector('.badge')).toBeNull();
+  expect(within(codex).queryByText('成员可用')).toBeNull();
+  expect(within(codex).getByRole('button', { name: '设为默认' })).toBeTruthy();
   expect(within(codex).queryByText('只允许执行的命令')).toBeNull();
+
+  await user.click(within(claude).getByRole('button', { name: '删除' }));
+  expect(bodyOf(fetch, '/api/agent-configs/remove')).toEqual({ id: 'c-1' });
+  expect((await screen.findByRole('status')).textContent).toBe('这是默认的 Agent 配置，先把另一套设为默认再删除。');
+
+  const beforeDefault = callsTo(fetch, '/api/state');
+  await user.click(within(codex).getByRole('button', { name: '设为默认' }));
+  expect(bodyOf(fetch, '/api/agent-configs/default')).toEqual({ id: 'c-2' });
+  await waitFor(() => expect(callsTo(fetch, '/api/state')).toBe(beforeDefault + 1));
+  expect(within(card('machine-b · Codex')).getByText('默认').className).toBe('badge');
+  expect(within(card('machine-b · Codex')).queryByRole('button', { name: '设为默认' })).toBeNull();
+  expect(within(card('machine-b · Claude')).getByRole('button', { name: '设为默认' })).toBeTruthy();
 
   await user.click(screen.getByRole('button', { name: '+ 新建 Agent 配置' }));
   await user.selectOptions(screen.getByLabelText('机器'), 'machine-c');
@@ -636,6 +650,8 @@ test('agent configuration cards show the machine, type, model and permission mod
     kind: 'claude',
     permissionMode: 'default',
     allowedCommands: [],
+    description: '',
+    openToMembers: false,
   });
   await waitFor(() => expect(callsTo(fetch, '/api/state')).toBe(before + 1));
   expect(card('machine-c · Claude')).toBeTruthy();
@@ -651,11 +667,10 @@ test('agent configuration cards show the machine, type, model and permission mod
     machineId: 'm-1',
     kind: 'codex',
     model: 'gpt-5',
+    description: '',
+    openToMembers: false,
   });
 
-  await user.click(within(card('machine-b · Claude')).getByRole('button', { name: '删除' }));
-  expect(bodyOf(fetch, '/api/agent-configs/remove')).toEqual({ id: 'c-1' });
-  expect((await screen.findByRole('status')).textContent).toBe('请先修改使用该 Agent 配置的会话绑定');
   await user.click(within(card('machine-c · Claude')).getByRole('button', { name: '删除' }));
   expect(bodyOf(fetch, '/api/agent-configs/remove')).toEqual({ id: 'c-9' });
   await waitFor(() => expect(screen.queryByText('machine-c · Claude')).toBeNull());

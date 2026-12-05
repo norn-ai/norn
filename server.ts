@@ -7,10 +7,16 @@ import { Store, saveMachine, migrateMachines, operations, publicText, stateDir, 
 import { Platforms, normalizeApp, changeBinding, bindingTarget } from './platform.ts';
 import { modelFrom } from './model.ts';
 import { saveProject, removeProject, fillDescription } from './projects.ts';
-import { saveAgentConfig, removeAgentConfig } from './agent-configs.ts';
+import { saveAgentConfig, removeAgentConfig, setDefaultAgentConfig } from './agent-configs.ts';
 import { ChatBindings } from './chat-bindings.ts';
 import { Registrations } from './registration.ts';
-import { migrateBindings, convertAdopted, migrateAgentReferences, migrateSchedules } from './migration.ts';
+import {
+  migrateBindings,
+  migrateBindingConfigs,
+  convertAdopted,
+  migrateAgentReferences,
+  migrateSchedules,
+} from './migration.ts';
 import { Topics } from './topics.ts';
 import { Skills, requestLimit } from './skills.ts';
 import { Schedules } from './schedules.ts';
@@ -48,6 +54,7 @@ const key = fs.readFileSync(keyfile, 'utf8').trim(),
   attempts = new Map<string | undefined, { at: number; n: number }>();
 migrateMachines(store);
 migrateBindings(store);
+migrateBindingConfigs(store);
 migrateAgentReferences(store);
 migrateSchedules(store);
 // What Bridge does on a machine goes through the client of the machine (see operations and Clients.call).
@@ -142,6 +149,7 @@ const topics = new Topics(store, {
     placeSkills: (...args) => skills.place(...args),
     download: (...args) => platforms.download(...args),
     machine,
+    online: (m) => clients.online(m.id),
     app: (id) => platforms.app(id),
     reply: (...args) => platforms.reply(...args),
     updateCard: (...args) => platforms.updateCard(...args),
@@ -196,6 +204,7 @@ const schedules = new Schedules(store, {
   prepareLaunch: ops.prepareLaunch,
   placeSkills: (...args) => skills.place(...args),
   machine,
+  online: (m) => clients.online(m.id),
   app: (id) => platforms.app(id),
   send: (...args) => platforms.send(...args),
   reply: (...args) => platforms.reply(...args),
@@ -250,6 +259,7 @@ function state(): ConsoleState {
     apps: store.data.apps.map((a) => platforms.status(a)),
     projects: store.data.projects.map(({ adopted, ...p }) => ({ ...p, adopted: Boolean(adopted) })),
     agentConfigs: store.data.agentConfigs,
+    ...(store.data.defaultAgentConfigId && { defaultAgentConfigId: store.data.defaultAgentConfigId }),
     bindings: store.data.bindings,
     skills: skills.list(),
     topics: store.data.topics.map(
@@ -500,6 +510,8 @@ const server = http.createServer(async (req, res) => {
       result = { id: saveAgentConfig(store, b).id };
     } else if (p === '/api/agent-configs/remove') {
       removeAgentConfig(store, b.id);
+    } else if (p === '/api/agent-configs/default') {
+      setDefaultAgentConfig(store, b.id);
     } else if (p === '/api/bindings/save') {
       const x = binding(b.id);
       changeBinding(x, b, store.data);

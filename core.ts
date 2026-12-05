@@ -151,7 +151,7 @@ export class Store {
     this.file = path.join(dir, 'state.json');
     const saved = fs.existsSync(this.file) ? JSON.parse(fs.readFileSync(this.file, 'utf8')) : {};
     this.data = Object.fromEntries(collections.map((k) => [k, saved[k] || []])) as unknown as State;
-    if (typeof saved.lastAgentConfigId === 'string') this.data.lastAgentConfigId = saved.lastAgentConfigId;
+    if (typeof saved.defaultAgentConfigId === 'string') this.data.defaultAgentConfigId = saved.defaultAgentConfigId;
   }
   save() {
     fs.writeFileSync(this.file + '.tmp', JSON.stringify(this.data), { mode: 0o600 });

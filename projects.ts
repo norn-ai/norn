@@ -47,7 +47,9 @@ export function uniqueName(base: string, taken: Iterable<string>) {
   for (let n = 2; names.has(name); n++) name = `${base} ${n}`;
   return name;
 }
-function description(v: unknown) {
+// The description that v gives, trimmed, which the model reads when it routes a task; an agent configuration's says what tasks it is for
+// (see normalizeAgentConfig). Throws when it is longer than descriptionLimit.
+export function descriptionText(v: unknown) {
   if (v == null) return '';
   if (typeof v !== 'string' || v.trim().length > descriptionLimit) throw Error('描述过长');
   return v.trim();
@@ -98,7 +100,7 @@ export function normalizeProject(
   return {
     id: old?.id || uuid(),
     name,
-    description: description(b.description),
+    description: descriptionText(b.description),
     ...(instructions && { prompt: instructions }),
     repos,
     skills: skillList(b.skills, data.skills),

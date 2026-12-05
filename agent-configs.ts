@@ -1,5 +1,6 @@
 import { text, uuid, oneOf, isRecord } from './core.ts';
 import { kinds } from './adoption.ts';
+import { descriptionText } from './projects.ts';
 import type { Store } from './core.ts';
 import type { Machine, AgentConfig, Kind, PermissionMode, State } from './state.ts';
 // Agent configurations (see AgentConfig in state.ts): what a topic's agent runs as, on which machine. The machine selects the model
@@ -34,9 +35,16 @@ function commands(v: unknown) {
     throw Error('可执行的命令无效');
   return [...new Set<string>(v)];
 }
+// Whether the switch 成员开的话题可以用 is on. Leaving it out means off.
+function openToMembers(v: unknown) {
+  if (v == null) return false;
+  if (typeof v !== 'boolean') throw Error('字段无效：openToMembers');
+  return v;
+}
 // The configuration that b describes, once checked: a new one, or old changed. A Claude configuration has a permission mode, default
 // without one, and may restrict the commands its agent runs (the client enforces it, see prepareLaunch in link.ts); a mode that comes with
-// another kind is dropped, commands are refused. The name defaults to configName and is unique.
+// another kind is dropped, commands are refused. The name defaults to configName and is unique. The description is checked like a project's,
+// since the model reads both when it routes a task; an empty description and a members switch that is off are left out.
 export function normalizeAgentConfig(
   b: {
     name?: unknown;
@@ -45,6 +53,8 @@ export function normalizeAgentConfig(
     model?: unknown;
     permissionMode?: unknown;
     allowedCommands?: unknown;
+    description?: unknown;
+    openToMembers?: unknown;
     [field: string]: unknown;
   },
   data: Pick<State, 'machines' | 'agentConfigs'>,
@@ -56,6 +66,8 @@ export function normalizeAgentConfig(
   const named = model(b.model);
   const allowed = commands(b.allowedCommands);
   if (allowed.length && b.kind !== 'claude') throw Error('只有 Claude 可以限制可执行的命令');
+  const description = descriptionText(b.description);
+  const forMembers = openToMembers(b.openToMembers);
   const name = b.name == null || b.name === '' ? configName(machine, b.kind, named) : text(b.name, 60);
   if (data.agentConfigs.some((c) => c.id !== old?.id && c.name === name)) throw Error('已有同名的 Agent 配置');
   return {
@@ -66,29 +78,95 @@ export function normalizeAgentConfig(
     ...(named && { model: named }),
     ...(b.kind === 'claude' && { permissionMode: claudeMode(b.permissionMode ?? 'default') }),
     ...(allowed.length && { allowedCommands: allowed }),
+    ...(description && { description }),
+    ...(forMembers && { openToMembers: true }),
   };
 }
 // Creates the configuration that b describes, or changes the one that b.id names (see normalizeAgentConfig), and saves it. Resolves to it.
+// A configuration created while there is no default becomes the default, so that there is one whenever there is a configuration.
 export function saveAgentConfig(store: Store, b: Parameters<typeof normalizeAgentConfig>[0]) {
   const old = b.id === undefined ? undefined : store.data.agentConfigs.find((c) => c.id === b.id);
   if (b.id !== undefined && !old) throw Error('Agent 配置不存在');
   const config = normalizeAgentConfig(b, store.data, old);
   if (old) {
-    for (const k of ['model', 'permissionMode', 'allowedCommands'] as const) delete old[k];
+    for (const k of ['model', 'permissionMode', 'allowedCommands', 'description', 'openToMembers'] as const)
+      delete old[k];
     Object.assign(old, config);
-  } else store.data.agentConfigs.push(config);
+  } else {
+    store.data.agentConfigs.push(config);
+    if (!store.data.defaultAgentConfigId) store.data.defaultAgentConfigId = config.id;
+  }
   store.save();
   return old ?? config;
 }
-// Removes a configuration, unless a binding has it as its default or a topic of it is starting or running: those still need it.
-export function removeAgentConfig(store: Store, id: unknown) {
+// Why a start has no configuration to run as (see startableConfigs), as its error says it. A topic's thread adds what that meant for it (see
+// Topics.open), and the run of a schedule records it as its failure (see Schedules.startRun).
+export const noConfigOnline = '能用的 Agent 配置所在的机器都不在线';
+export const noConfigForMembers = '所有者还没有开放给成员使用的 Agent 配置';
+// The configurations that a start may run as, in the order of the console's list: those whose machine is enabled and whose client is
+// connected (online), since a start on any other machine fails; for a topic that a member of a group opened (members), only those that the
+// owner opened to members, so that what a member writes cannot get an agent that the owner keeps to themself. Throws with the code
+// no_member_configs when the owner opened none to members, and with the code configs_offline when none of them can run now, which waiting
+// may change.
+export function startableConfigs(
+  data: Pick<State, 'agentConfigs' | 'machines'>,
+  online: (m: Machine) => boolean,
+  { members }: { members: boolean },
+) {
+  const allowed = members ? data.agentConfigs.filter((c) => c.openToMembers) : data.agentConfigs;
+  if (members && !allowed.length) throw Object.assign(Error(noConfigForMembers), { code: 'no_member_configs' });
+  const startable = allowed.filter((c) => {
+    const machine = data.machines.find((m) => m.id === c.machineId);
+    return Boolean(machine?.enabled && online(machine));
+  });
+  if (!startable.length) throw Object.assign(Error(noConfigOnline), { code: 'configs_offline' });
+  return startable;
+}
+// How the configuration of a start was chosen (see routeTask in agent-start.ts): the model picked it; the model picked none and it is the
+// default; the model picked none, the default cannot run it, and it is the first that can; or it was the only one that can, and nobody
+// was asked.
+export type ConfigChoice = 'model' | 'default' | 'first' | 'only';
+// The configuration that a start runs as when the model picks none of candidates, which are not empty: the default when it is one of them,
+// else the first, in the order of the console's list.
+export function fallbackConfig(candidates: AgentConfig[], defaultId: string | undefined) {
+  const fallback = candidates.find((c) => c.id === defaultId);
+  if (fallback) return { config: fallback, choice: 'default' as const };
+  return { config: candidates[0], choice: 'first' as const };
+}
+// How a log line says which configuration a start runs as and how it was chosen; without a choice, for a start that kept the configuration
+// of an earlier one, only which.
+export function chosenConfigText(config: AgentConfig, choice?: ConfigChoice) {
+  switch (choice) {
+    case 'model':
+      return `模型按任务选了 Agent 配置「${config.name}」`;
+    case 'default':
+      return `用默认的 Agent 配置「${config.name}」`;
+    case 'first':
+      return `默认的 Agent 配置不可用，用了第一个可用的「${config.name}」`;
+    case 'only':
+      return `只有 Agent 配置「${config.name}」可用`;
+    default:
+      return `Agent 配置「${config.name}」`;
+  }
+}
+// Makes the configuration that id names the default: the one a start falls back to when routing picks none.
+export function setDefaultAgentConfig(store: Store, id: unknown) {
   const config = store.data.agentConfigs.find((c) => c.id === id);
   if (!config) throw Error('Agent 配置不存在');
-  if (store.data.bindings.some((b) => b.defaultAgentConfigId === config.id))
-    throw Error('请先修改使用该 Agent 配置的会话绑定');
-  if (store.data.topics.some((t) => t.agentConfigId === config.id && ['starting', 'ready'].includes(t.state)))
+  store.data.defaultAgentConfigId = config.id;
+  store.save();
+}
+// Removes a configuration, unless a topic of it is starting or running, which still needs it. The default goes only as the last
+// configuration; while there are others, one of them has to become the default first.
+export function removeAgentConfig(store: Store, id: unknown) {
+  const { data } = store;
+  const config = data.agentConfigs.find((c) => c.id === id);
+  if (!config) throw Error('Agent 配置不存在');
+  const isDefault = data.defaultAgentConfigId === config.id;
+  if (isDefault && data.agentConfigs.length > 1) throw Error('这是默认的 Agent 配置，先把另一套设为默认再删除。');
+  if (data.topics.some((t) => t.agentConfigId === config.id && ['starting', 'ready'].includes(t.state)))
     throw Error('该 Agent 配置还有进行中的话题');
-  store.data.agentConfigs = store.data.agentConfigs.filter((c) => c !== config);
-  if (store.data.lastAgentConfigId === config.id) delete store.data.lastAgentConfigId;
+  data.agentConfigs = data.agentConfigs.filter((c) => c !== config);
+  if (isDefault) delete data.defaultAgentConfigId;
   store.save();
 }

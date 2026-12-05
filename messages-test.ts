@@ -1389,7 +1389,6 @@ const binding = (id: string, chatType: 'p2p' | 'group', appId = 'a'): Binding =>
   chatType,
   requireMention: false,
   enabled: true,
-  defaultAgentConfigId: 'c',
 });
 const draftOfSend = (f: ReturnType<typeof fixture>) =>
   invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '正文', mentions: [] }).then((a) => a.delivery);
