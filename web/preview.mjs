@@ -264,6 +264,7 @@ function createPreviewState() {
         requireMention: false,
         enabled: true,
         defaultProjectId: 'p-2',
+        agentConfigId: 'c-4',
       },
       {
         id: 'b-4',

@@ -36,10 +36,12 @@ function TopicsRow({ topics, state }: { topics: ConsoleTopic[]; state: BridgeSta
   );
 }
 
-// The chat a binding is for, with the project its topics start with. A direct chat has no project: each of its topics gets the one that
-// fits its task. A binding has no agent configuration: each topic gets one when it starts.
+// The chat a binding is for, with the project its topics start with and, when a group fixes an agent configuration, that configuration's
+// name. A direct chat has no project or fixed configuration: each of its topics gets the ones that fit its task.
 function BindingRow({ binding: b, state, refresh, toast, openBinding }: Props & { binding: Binding }) {
   const project = state.projects.find((p) => p.id === b.defaultProjectId);
+  const fixedConfig =
+    b.chatType === 'group' && b.agentConfigId ? state.agentConfigs.find((c) => c.id === b.agentConfigId) : undefined;
   const app = state.apps.find((a) => a.id === b.appId);
   const status = bindingStatus(b, state);
   async function remove() {
@@ -59,8 +61,11 @@ function BindingRow({ binding: b, state, refresh, toast, openBinding }: Props & 
         </div>
       </td>
       <td data-label="默认项目">
-        <div className={b.chatType === 'p2p' ? 'muted-cell' : 'mono'}>
-          {b.chatType === 'p2p' ? '按任务自动选择' : project?.name}
+        <div>
+          <div className={b.chatType === 'p2p' ? 'muted-cell' : 'mono'}>
+            {b.chatType === 'p2p' ? '按任务自动选择' : project?.name}
+          </div>
+          {fixedConfig && <small>{`Agent 配置：${fixedConfig.name}`}</small>}
         </div>
       </td>
       <td className="nowrap" data-label="触发方式">

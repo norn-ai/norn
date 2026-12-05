@@ -143,6 +143,15 @@ test('a binding is usable while its platform app is connected and the machine of
   expect(bindingStatus(binding, state)).toEqual({ tone: 'neutral', label: '等待平台连接' });
 });
 
+test('a binding that fixes an agent configuration is usable only while that configuration’s machine is online', () => {
+  const state = sampleState();
+  const binding = { ...state.bindings[0], agentConfigId: 'c-2' };
+  state.agentConfigs[1] = { ...state.agentConfigs[1], machineId: 'm-3' };
+  expect(bindingStatus(binding, state)).toEqual({ tone: 'neutral', label: '机器未连接' });
+  state.agentConfigs[1] = { ...state.agentConfigs[1], machineId: 'm-2' };
+  expect(bindingStatus(binding, state)).toEqual({ tone: 'ok', label: '可用' });
+});
+
 test('an agent configuration is named after its machine, kind and model, whichever of them it has', () => {
   expect(configName({ name: 'machine-a' }, 'claude', 'Seed')).toBe('machine-a · Claude · Seed');
   expect(configName({ name: 'machine-b' }, 'agy', '')).toBe('machine-b · Antigravity');
