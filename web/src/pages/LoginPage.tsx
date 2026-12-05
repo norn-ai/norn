@@ -49,7 +49,7 @@ export function LoginPage({ onLogin }: { onLogin: () => Promise<void> }) {
             </p>
           </form>
         </div>
-        <p className="login-foot">herdr-bridge 0.1.0</p>
+        <p className="login-foot">norn 0.1.0</p>
       </div>
       <div className="login-visual" aria-hidden="true">
         <div className="route">
@@ -68,7 +68,7 @@ export function LoginPage({ onLogin }: { onLogin: () => Promise<void> }) {
           <div className="node">
             <span className="node-tag">
               <Logo tiny />
-              herdr bridge
+              norn
             </span>
             <p className="mono">
               oc_5d1e… <span>→</span> machine-b / w1:p2
