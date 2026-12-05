@@ -1,4 +1,4 @@
-# Herdr Bridge
+# norn
 
 本仓库名为 norn，Bridge 是其中的控制面。许可证见 `LICENSE`（Apache-2.0）。
 

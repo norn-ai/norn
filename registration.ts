@@ -143,7 +143,7 @@ export class Registrations {
         createOnly: false,
         addons: structuredClone(registrationAddons),
         signal: r.controller.signal,
-        appPreset: { name: r.name, desc: '通过 Herdr Bridge 在飞书里使用 Agent' },
+        appPreset: { name: r.name, desc: '通过 norn 在飞书里使用 Agent' },
         onQRCodeReady: (info) => {
           if (!active(r) || r.controller.signal.aborted) return;
           const u = new URL(info.url);

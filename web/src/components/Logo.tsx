@@ -12,9 +12,7 @@ export function Brand() {
   return (
     <a className="brand" href="/">
       <Logo />
-      <span className="brand-name">
-        herdr<b>bridge</b>
-      </span>
+      <span className="brand-name">norn</span>
     </a>
   );
 }

@@ -1,4 +1,4 @@
-/* Herdr Bridge admin console. Terminal-native: panes, status dots, mono metadata.
+/* norn admin console. Terminal-native: panes, status dots, mono metadata.
    Two palettes: dark on :root, light when the OS prefers light and no theme is chosen, or with <html data-theme="light">;
    data-theme="dark" keeps dark on a light OS (public/theme.js sets the attribute). The light palette is written twice
    because one rule cannot combine a media query with an attribute selector; keep the two copies identical.
@@ -167,7 +167,6 @@ button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
 .logo.tiny { width: 15px; height: 15px; border-radius: 4px; }
 .brand { display: flex; align-items: center; gap: 10px; }
 .brand-name { font: 600 16px var(--mono); letter-spacing: -.01em; white-space: nowrap; color: var(--ink); }
-.brand-name b { margin-left: 7px; font-weight: 400; color: var(--muted); }
 
 /* ---------- buttons ---------- */
 .primary, .secondary {
