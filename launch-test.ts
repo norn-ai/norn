@@ -222,6 +222,8 @@ test('Codex runs without a sandbox and never stops to ask for approval or at its
     '--dangerously-bypass-hook-trust',
     '-c',
     'check_for_update_on_startup=false',
+    '-c',
+    'tools.experimental_request_user_input.enabled=false',
   ];
   assert.deepEqual(await launch({ kind: 'codex', dir: link }), [
     ...base,
@@ -448,6 +450,8 @@ test('Codex resumes the session to resume with its resume command before its opt
     '--dangerously-bypass-hook-trust',
     '-c',
     'check_for_update_on_startup=false',
+    '-c',
+    'tools.experimental_request_user_input.enabled=false',
     '-m',
     'gpt-5.5',
     '-c',
