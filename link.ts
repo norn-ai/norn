@@ -59,11 +59,12 @@ export type Methods<A extends Api> = {
   [K in keyof A]: (params: A[K]['params']) => A[K]['result'] | Promise<A[K]['result']>;
 };
 // One entry read from an agent's local transcript file (see transcript.ts): either input received by the agent (owner) or its final reply (agent).
+// truncated tells which end was cut when the text exceeded the character limit: 'start' (kept the end), 'end' (kept the start), or false.
 export type TranscriptEntry = {
   from: 'owner' | 'agent';
   at?: string;
   text: string;
-  truncated: boolean;
+  truncated: false | 'start' | 'end';
 };
 // Result of readTranscript on a machine: found is false when the session's transcript file cannot be found on this machine.
 export type TranscriptResult = {

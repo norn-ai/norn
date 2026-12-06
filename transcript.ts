@@ -297,12 +297,18 @@ function entryFromRecord(kind: Kind, record: unknown): RawEntry | null {
 
 // ---- Tail reading and clipping ----
 
-// Cuts text to maxChars Unicode characters without splitting surrogate pairs.
-export function clipText(text: string, maxChars: number, keeps: ClipKeeps): { text: string; truncated: boolean } {
+// Cuts text to maxChars Unicode characters without splitting surrogate pairs, reporting which end was removed.
+export function clipText(
+  text: string,
+  maxChars: number,
+  keeps: ClipKeeps,
+): { text: string; truncated: false | 'start' | 'end' } {
   const chars = Array.from(text);
   if (chars.length <= maxChars) return { text, truncated: false };
-  const kept = keeps === 'start' ? chars.slice(0, maxChars).join('') : chars.slice(chars.length - maxChars).join('');
-  return { text: kept, truncated: true };
+  if (keeps === 'start') {
+    return { text: chars.slice(0, maxChars).join(''), truncated: 'end' };
+  }
+  return { text: chars.slice(chars.length - maxChars).join(''), truncated: 'start' };
 }
 
 async function readLastBytes(fh: fs.promises.FileHandle, fileLen: number, count: number) {
@@ -393,10 +399,11 @@ export async function readTranscript(
   const limit = Math.min(Math.max(1, options.limit ?? DEFAULT_LIMIT), MAX_LIMIT);
   const maxReadBytes = options.maxReadBytes ?? MAX_READ_BYTES;
   const maxTextChars = options.maxTextChars ?? MAX_TEXT_CHARS;
-  const keeps: ClipKeeps = kind === 'agy' ? 'end' : 'start';
 
   const { entries: rawEntries, incomplete } = await readEntriesFromEnd(filePath, kind, limit, maxReadBytes);
   const entries: TranscriptEntry[] = rawEntries.map((raw) => {
+    // Only Antigravity inputs carry a long fixed preamble before the actual message; all other entries keep their start.
+    const keeps: ClipKeeps = kind === 'agy' && raw.from === 'owner' ? 'end' : 'start';
     const clipped = clipText(raw.text, maxTextChars, keeps);
     return {
       from: raw.from,

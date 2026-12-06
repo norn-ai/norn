@@ -135,8 +135,9 @@ export function SessionDetailDialog({ topic, onClose }: Props) {
                         {entry.at && <time dateTime={entry.at}>{formatTranscriptTime(entry.at)}</time>}
                       </div>
                       <p className="transcript-text">
+                        {entry.truncated === 'start' && <span className="transcript-truncated">（前面已截断）</span>}
                         {entry.text}
-                        {entry.truncated && <span className="transcript-truncated">（已截断）</span>}
+                        {entry.truncated === 'end' && <span className="transcript-truncated">（已截断）</span>}
                       </p>
                     </li>
                   ))}

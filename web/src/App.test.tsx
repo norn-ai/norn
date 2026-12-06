@@ -896,8 +896,8 @@ test('clicking a session opens its detail dialog with task, location, Feishu lin
         status: 'ok',
         incomplete: false,
         entries: [
-          { from: 'owner', at: '2026-09-28T01:02:00Z', text: '帮忙看下登录页按钮', truncated: false },
-          { from: 'agent', at: '2026-09-28T01:03:00Z', text: '已经修复并补了单测', truncated: true },
+          { from: 'owner', at: '2026-09-28T01:02:00Z', text: '帮忙看下登录页按钮', truncated: 'start' },
+          { from: 'agent', at: '2026-09-28T01:03:00Z', text: '已经修复并补了单测', truncated: 'end' },
         ],
       },
     },
@@ -966,10 +966,8 @@ test('clicking a session opens its detail dialog with task, location, Feishu lin
   expect(within(d).getByText('fix/login')).toBeTruthy();
   expect(within(d).getByText('最近 100 条，只含收到的消息和最终回复')).toBeTruthy();
   expect(within(d).getByText('收到')).toBeTruthy();
-  expect(within(d).getByText('帮忙看下登录页按钮')).toBeTruthy();
-  expect(within(d).getByText('回复')).toBeTruthy();
-  expect(within(d).getByText(/已经修复并补了单测/)).toBeTruthy();
-  expect(within(d).getByText('（已截断）')).toBeTruthy();
+  const transcriptTexts = [...d.querySelectorAll('.transcript-text')].map((el) => el.textContent);
+  expect(transcriptTexts).toEqual(['（前面已截断）帮忙看下登录页按钮', '已经修复并补了单测（已截断）']);
   const link = within(d).getByRole('link', { name: /在飞书中打开/ });
   expect(link.getAttribute('href')).toBe(
     'https://applink.feishu.cn/client/thread/open?open_chat_id=oc_1&open_thread_id=omt_1',

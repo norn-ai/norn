@@ -294,16 +294,23 @@ test('Antigravity reads user requests and final planner responses only', async (
   });
 });
 
-test('Antigravity keeps the end of an over-long entry where the user message is', async () => {
+test('Antigravity keeps the end of a long owner input and the start of a long agent reply', async () => {
   const { env, writeJsonl } = makeHome('agy-clip');
-  writeJsonl(agyPath(SESSION), [agyInput('the real question', 't')]);
+  writeJsonl(agyPath(SESSION), [
+    agyInput('the real question', 't1'),
+    agyResponse('answer starts here ' + 'z'.repeat(40), [], 't2'),
+  ]);
 
   const result = await readTranscript(env, 'agy', SESSION, { maxTextChars: 30 });
 
-  assert.equal(result.entries.length, 1);
-  assert.equal(result.entries[0].truncated, true);
+  assert.equal(result.entries.length, 2);
+  assert.equal(result.entries[0].truncated, 'start');
   assert.equal(result.entries[0].text.endsWith('the real question'), true);
   assert.equal(Array.from(result.entries[0].text).length, 30);
+
+  assert.equal(result.entries[1].truncated, 'end');
+  assert.equal(result.entries[1].text.startsWith('answer starts here '), true);
+  assert.equal(Array.from(result.entries[1].text).length, 30);
 });
 
 // ---- limits, clipping, tail reading, errors ----
@@ -321,12 +328,12 @@ test('only the newest limit entries are returned and long entries are clipped by
   assert.equal(limited.entries.length, 3);
   assert.equal(limited.entries[0].text, 'input 28');
   assert.equal(limited.entries[1].text, 'input 29');
-  assert.equal(limited.entries[2].truncated, true);
+  assert.equal(limited.entries[2].truncated, 'end');
   assert.equal(limited.entries[2].text, 'x'.repeat(1000));
 
-  assert.deepEqual(clipText('你好世界和平', 4, 'start'), { text: '你好世界', truncated: true });
+  assert.deepEqual(clipText('你好世界和平', 4, 'start'), { text: '你好世界', truncated: 'end' });
   assert.deepEqual(clipText('你好世界', 4, 'start'), { text: '你好世界', truncated: false });
-  assert.deepEqual(clipText('你好世界和平', 4, 'end'), { text: '世界和平', truncated: true });
+  assert.deepEqual(clipText('你好世界和平', 4, 'end'), { text: '世界和平', truncated: 'start' });
 });
 
 test('a file larger than maxReadBytes reads only the end and marks incomplete', async () => {
