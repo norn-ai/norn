@@ -1,49 +1,26 @@
-import { Fragment } from 'react';
-import type { ConsoleTopic } from '../../../console-state.ts';
 import type { Binding } from '../../../state.ts';
 import { request } from '../api.ts';
 import { ActionButton } from '../components/ActionButton.tsx';
 import { AppAvatar } from '../components/AppAvatar.tsx';
 import { Badge } from '../components/Badge.tsx';
-import { bindingStatus, chatTypeLabel, formatDateTime, topicStatus } from '../model.ts';
-import type { BridgeState } from '../useBridge.ts';
+import { bindingStatus, chatTypeLabel } from '../model.ts';
 import type { PageProps } from './pageInfo.ts';
 
-type Props = PageProps & { openBinding: (binding: Binding) => void };
-
-// The topics of one binding, newest first: each is an agent started for the topic, or one it adopted from the runtime (/adopt).
-function TopicsRow({ topics, state }: { topics: ConsoleTopic[]; state: BridgeState }) {
-  return (
-    <tr className="topics-row">
-      <td colSpan={5}>
-        <ul className="topics">
-          {topics.map((t) => {
-            const status = topicStatus(t.state);
-            const machine = state.machines.find((m) => m.id === t.machineId);
-            return (
-              <li key={t.id} className="topic">
-                <Badge tone={status.tone}>{status.label}</Badge>
-                <strong>{t.title}</strong>
-                <code>{[machine?.name, t.agent].filter(Boolean).join(' · ')}</code>
-                <time dateTime={new Date(t.createdAt).toISOString()}>{formatDateTime(t.createdAt)}</time>
-                {t.state === 'failed' && t.error && <p className="topic-error">{t.error}</p>}
-              </li>
-            );
-          })}
-        </ul>
-      </td>
-    </tr>
-  );
-}
+type Props = PageProps & {
+  openBinding: (binding: Binding) => void;
+  openSessions: (bindingId: string) => void;
+};
 
 // The chat a binding is for, with the project its topics start with and, when a group fixes an agent configuration, that configuration's
 // name. A direct chat has no project or fixed configuration: each of its topics gets the ones that fit its task.
-function BindingRow({ binding: b, state, refresh, toast, openBinding }: Props & { binding: Binding }) {
+function BindingRow({ binding: b, state, refresh, toast, openBinding, openSessions }: Props & { binding: Binding }) {
   const project = state.projects.find((p) => p.id === b.defaultProjectId);
   const fixedConfig =
     b.chatType === 'group' && b.agentConfigId ? state.agentConfigs.find((c) => c.id === b.agentConfigId) : undefined;
   const app = state.apps.find((a) => a.id === b.appId);
   const status = bindingStatus(b, state);
+  const topics = state.topics.filter((t) => t.bindingId === b.id);
+  const runningCount = topics.filter((t) => t.state === 'ready').length;
   async function remove() {
     await request('/bindings/remove', { id: b.id });
     await refresh();
@@ -77,6 +54,13 @@ function BindingRow({ binding: b, state, refresh, toast, openBinding }: Props & 
           <Badge tone={status.tone}>{status.label}</Badge>
         </div>
       </td>
+      <td className="nowrap" data-label="会话">
+        {topics.length > 0 && (
+          <button type="button" className="text-button session-count-link" onClick={() => openSessions(b.id)}>
+            {`运行中 ${runningCount} · 共 ${topics.length}`}
+          </button>
+        )}
+      </td>
       <td className="row-action">
         <button type="button" className="secondary" onClick={() => openBinding(b)}>
           编辑
@@ -89,7 +73,7 @@ function BindingRow({ binding: b, state, refresh, toast, openBinding }: Props & 
   );
 }
 
-export function BindingsPage({ state, refresh, toast, openBinding }: Props) {
+export function BindingsPage({ state, refresh, toast, openBinding, openSessions }: Props) {
   return (
     <section className="page">
       <div className="section-heading">
@@ -103,6 +87,7 @@ export function BindingsPage({ state, refresh, toast, openBinding }: Props) {
               <th>默认项目</th>
               <th>触发方式</th>
               <th>状态</th>
+              <th>会话</th>
               <th>
                 <span className="sr-only">操作</span>
               </th>
@@ -110,20 +95,20 @@ export function BindingsPage({ state, refresh, toast, openBinding }: Props) {
           </thead>
           <tbody>
             {state.bindings.length ? (
-              state.bindings.map((b) => {
-                const topics = state.topics
-                  .filter((t) => t.bindingId === b.id)
-                  .sort((x, y) => y.createdAt - x.createdAt);
-                return (
-                  <Fragment key={b.id}>
-                    <BindingRow binding={b} state={state} refresh={refresh} toast={toast} openBinding={openBinding} />
-                    {topics.length > 0 && <TopicsRow topics={topics} state={state} />}
-                  </Fragment>
-                );
-              })
+              state.bindings.map((b) => (
+                <BindingRow
+                  key={b.id}
+                  binding={b}
+                  state={state}
+                  refresh={refresh}
+                  toast={toast}
+                  openBinding={openBinding}
+                  openSessions={openSessions}
+                />
+              ))
             ) : (
               <tr>
-                <td colSpan={5} className="table-empty">
+                <td colSpan={6} className="table-empty">
                   暂无会话绑定
                 </td>
               </tr>

@@ -164,7 +164,7 @@ test('the sidebar groups the pages into connections, work configuration and what
   expect(groups).toEqual([
     ['连接管理', ['平台连接2', '机器连接5', '会话绑定1']],
     ['工作配置', ['项目2', 'Agent 配置2', 'Skills2']],
-    ['运行情况', ['定时任务0', '连接日志']],
+    ['运行情况', ['会话2', '定时任务0', '连接日志']],
   ]);
 });
 
@@ -487,6 +487,7 @@ test('binding rows show the chat, its default project and the status; a direct c
     '默认项目',
     '触发方式',
     '状态',
+    '会话',
     '操作',
   ]);
   expect(screen.queryByText('最近投递')).toBeNull();
@@ -715,24 +716,278 @@ test('agent configuration cards show the machine, type, model, permission mode, 
   await waitFor(() => expect(screen.queryByText('machine-c · Claude')).toBeNull());
 });
 
-test('each binding lists its topics newest first with state, agent and creation time, and shows why a topic failed', async () => {
-  stubFetch({ '/api/state': sampleState() });
+test('sessions page defaults to non-closed topics, switches to all, filters by source, and shows empty states', async () => {
+  const state = sampleState();
+  state.bindings.push({
+    id: 'b-2',
+    name: '值班群',
+    appId: 'app-1',
+    chatId: 'oc_2',
+    chatType: 'group',
+    requireMention: false,
+    enabled: true,
+    defaultProjectId: 'p-2',
+  });
+  state.topics.push(
+    {
+      id: 't-3',
+      bindingId: 'b-1',
+      appId: 'app-1',
+      chatId: 'oc_1',
+      rootId: 'om_3',
+      machineId: 'm-1',
+      agent: 'w1:p7',
+      agentName: 'feishu-t3',
+      title: '历史重构任务',
+      state: 'closed',
+      error: '',
+      replySeq: 0,
+      createdAt: Date.UTC(2026, 8, 27, 1, 0),
+    },
+    {
+      id: 't-4',
+      bindingId: 'b-2',
+      appId: 'app-1',
+      chatId: 'oc_2',
+      rootId: 'om_4',
+      machineId: 'm-2',
+      agent: 'w2:p1',
+      agentName: 'feishu-t4',
+      title: '巡检告警排查',
+      state: 'closed',
+      error: '',
+      replySeq: 0,
+      createdAt: Date.UTC(2026, 8, 26, 1, 0),
+    },
+  );
+  stubFetch({ '/api/state': state });
   const user = userEvent.setup();
   render(<App />);
-  await user.click(await screen.findByRole('button', { name: /^会话绑定/ }));
 
-  const topicsRow = document.querySelector('.topics-row')!;
-  expect(topicsRow.previousElementSibling).toBe(screen.getByText('个人助手').closest('tr'));
-  const [failed, ready] = topicsRow.querySelectorAll<HTMLElement>('.topic');
-  expect(within(failed).getByText('升级依赖')).toBeTruthy();
-  expect(within(failed).getByText('失败').classList.contains('error')).toBe(true);
-  expect(within(failed).getByText('machine-b')).toBeTruthy();
-  expect(within(failed).getByText('agent target pane w1:p6 is not an available shell')).toBeTruthy();
-  expect(within(ready).getByText('修复登录页')).toBeTruthy();
-  expect(within(ready).getByText('运行中').className).toBe('badge');
-  expect(within(ready).getByText('machine-b · w1:p5')).toBeTruthy();
-  expect(ready.querySelector('time')!.getAttribute('datetime')).toBe('2026-09-28T01:02:00.000Z');
-  expect(ready.querySelector('.topic-error')).toBeNull();
+  // Sidebar count reflects only non-closed topics (t-1 ready, t-2 failed).
+  await user.click(await screen.findByRole('button', { name: '会话2' }));
+  const rows = () => [...document.querySelectorAll<HTMLElement>('.sessions-table tbody tr')];
+
+  // Default scope is 未结束: newest first, excluding closed topics.
+  expect(rows().map((r) => r.querySelector('.session-title-button')?.textContent)).toEqual(['升级依赖', '修复登录页']);
+  expect(within(rows()[0]).getByText('失败').classList.contains('error')).toBe(true);
+  expect(within(rows()[0]).getByText('agent target pane w1:p6 is not an available shell')).toBeTruthy();
+  expect(within(rows()[1]).getByText('运行中').className).toBe('badge');
+  expect(rows()[1].querySelector('time')!.getAttribute('datetime')).toBe('2026-09-28T01:02:00.000Z');
+
+  // Filter by a source with only closed topics -> empty state for 未结束.
+  await user.selectOptions(screen.getByLabelText('来源'), 'b-2');
+  expect(screen.getByText('没有未结束的会话')).toBeTruthy();
+
+  // Switch to 全部 -> closed topic in b-2 appears with neutral badge.
+  await user.click(screen.getByRole('button', { name: '全部' }));
+  expect(rows().map((r) => r.querySelector('.session-title-button')?.textContent)).toEqual(['巡检告警排查']);
+  expect(within(rows()[0]).getByText('已结束').classList.contains('neutral')).toBe(true);
+
+  // Switch source back to 全部来源 -> all 4 topics appear newest first.
+  await user.selectOptions(screen.getByLabelText('来源'), '');
+  expect(rows().map((r) => r.querySelector('.session-title-button')?.textContent)).toEqual([
+    '升级依赖',
+    '修复登录页',
+    '历史重构任务',
+    '巡检告警排查',
+  ]);
+});
+
+test('bindings page shows session counts and jumps to sessions page pre-filtered by that binding', async () => {
+  const state = sampleState();
+  state.bindings.push({
+    id: 'b-empty',
+    name: '空群',
+    appId: 'app-1',
+    chatId: 'oc_empty',
+    chatType: 'group',
+    requireMention: true,
+    enabled: true,
+    defaultProjectId: 'p-1',
+  });
+  stubFetch({ '/api/state': state });
+  const user = userEvent.setup();
+  render(<App />);
+
+  await user.click(await screen.findByRole('button', { name: /^会话绑定/ }));
+  expect(document.querySelector('.topics-row')).toBeNull();
+
+  // b-1 has 1 ready and 2 total; b-empty has no topics so shows no count.
+  const emptyRow = screen.getByText('空群').closest('tr')!;
+  expect(within(emptyRow).queryByText(/运行中/)).toBeNull();
+
+  await user.click(screen.getByRole('button', { name: '运行中 1 · 共 2' }));
+  expect(screen.getByRole('heading', { name: '会话' })).toBeTruthy();
+  expect(screen.getByLabelText<HTMLSelectElement>('来源').value).toBe('b-1');
+});
+
+test('clicking a session opens its detail dialog with task, location, Feishu link, transcript, and error states', async () => {
+  const state = sampleState();
+  state.topics.push(
+    {
+      id: 't-offline',
+      bindingId: 'b-1',
+      appId: 'app-1',
+      chatId: 'oc_1',
+      rootId: 'om_3',
+      machineId: 'm-1',
+      agent: 'w1:p7',
+      agentName: 'feishu-t3',
+      title: '离线机器会话',
+      state: 'ready',
+      error: '',
+      replySeq: 0,
+      createdAt: Date.UTC(2026, 8, 27, 1, 0),
+    },
+    {
+      id: 't-missing',
+      bindingId: 'b-1',
+      appId: 'app-1',
+      chatId: 'oc_1',
+      rootId: 'om_4',
+      machineId: 'm-1',
+      agent: 'w1:p8',
+      agentName: 'feishu-t4',
+      title: '缺文件会话',
+      state: 'ready',
+      error: '',
+      replySeq: 0,
+      createdAt: Date.UTC(2026, 8, 26, 1, 0),
+    },
+    {
+      id: 't-err',
+      bindingId: 'b-1',
+      appId: 'app-1',
+      chatId: 'oc_1',
+      rootId: 'om_5',
+      machineId: 'm-1',
+      agent: 'w1:p9',
+      agentName: 'feishu-t5',
+      title: '读取报错会话',
+      state: 'ready',
+      error: '',
+      replySeq: 0,
+      createdAt: Date.UTC(2026, 8, 25, 1, 0),
+    },
+  );
+  stubFetch({
+    '/api/state': state,
+    '/api/topics/detail?id=t-1': {
+      id: 't-1',
+      title: '修复登录页',
+      state: 'ready',
+      error: '',
+      createdAt: Date.UTC(2026, 8, 28, 1, 2),
+      chatName: '个人助手',
+      chatType: 'group',
+      projectName: 'webapp',
+      agentConfigName: 'machine-b · Claude',
+      machineName: 'machine-b',
+      agentName: 'feishu-t1',
+      agent: 'w1:p5',
+      kind: 'claude',
+      branch: 'fix/login',
+      adopted: false,
+      task: { goal: '修复登录页提交按钮无响应', state: 'open' },
+      feishuUrl: 'https://applink.feishu.cn/client/thread/open?open_chat_id=oc_1&open_thread_id=omt_1',
+      feishuUrlKind: 'thread',
+      transcript: {
+        status: 'ok',
+        incomplete: false,
+        entries: [
+          { from: 'owner', at: '2026-09-28T01:02:00Z', text: '帮忙看下登录页按钮', truncated: false },
+          { from: 'agent', at: '2026-09-28T01:03:00Z', text: '已经修复并补了单测', truncated: true },
+        ],
+      },
+    },
+    '/api/topics/detail?id=t-2': {
+      id: 't-2',
+      title: '升级依赖',
+      state: 'failed',
+      error: 'agent target pane w1:p6 is not an available shell',
+      createdAt: Date.UTC(2026, 8, 29, 3, 4),
+      chatName: '个人助手',
+      machineName: 'machine-b',
+      agentName: 'feishu-t2',
+      agent: '',
+      adopted: false,
+      transcript: { status: 'no_session' },
+    },
+    '/api/topics/detail?id=t-offline': {
+      id: 't-offline',
+      title: '离线机器会话',
+      state: 'ready',
+      error: '',
+      createdAt: Date.UTC(2026, 8, 27, 1, 0),
+      chatName: '个人助手',
+      machineName: 'machine-b',
+      agentName: 'feishu-t3',
+      agent: 'w1:p7',
+      adopted: false,
+      transcript: { status: 'offline', machineName: 'machine-b' },
+    },
+    '/api/topics/detail?id=t-missing': {
+      id: 't-missing',
+      title: '缺文件会话',
+      state: 'ready',
+      error: '',
+      createdAt: Date.UTC(2026, 8, 26, 1, 0),
+      chatName: '个人助手',
+      machineName: 'machine-b',
+      agentName: 'feishu-t4',
+      agent: 'w1:p8',
+      adopted: false,
+      transcript: { status: 'not_found' },
+    },
+    '/api/topics/detail?id=t-err': {
+      id: 't-err',
+      title: '读取报错会话',
+      state: 'ready',
+      error: '',
+      createdAt: Date.UTC(2026, 8, 25, 1, 0),
+      chatName: '个人助手',
+      machineName: 'machine-b',
+      agentName: 'feishu-t5',
+      agent: 'w1:p9',
+      adopted: false,
+      transcript: { status: 'error', message: '权限不足' },
+    },
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await screen.findByRole('button', { name: /^会话\d/ }));
+
+  // Open t-1: full detail with transcript and Feishu link.
+  await user.click(screen.getByRole('button', { name: '修复登录页' }));
+  const d = await waitFor(() => dialog()!);
+  expect(await within(d).findByText('修复登录页提交按钮无响应')).toBeTruthy();
+  expect(within(d).getByText('进行中')).toBeTruthy();
+  expect(within(d).getByText('fix/login')).toBeTruthy();
+  expect(within(d).getByText('最近 100 条，只含收到的消息和最终回复')).toBeTruthy();
+  expect(within(d).getByText('收到')).toBeTruthy();
+  expect(within(d).getByText('帮忙看下登录页按钮')).toBeTruthy();
+  expect(within(d).getByText('回复')).toBeTruthy();
+  expect(within(d).getByText(/已经修复并补了单测/)).toBeTruthy();
+  expect(within(d).getByText('（已截断）')).toBeTruthy();
+  const link = within(d).getByRole('link', { name: /在飞书中打开/ });
+  expect(link.getAttribute('href')).toBe(
+    'https://applink.feishu.cn/client/thread/open?open_chat_id=oc_1&open_thread_id=omt_1',
+  );
+  await user.click(within(d).getByRole('button', { name: '关闭' }));
+
+  // Check each unavailable transcript reason.
+  for (const [title, expectedMessage] of [
+    ['升级依赖', '这个会话没有对话记录'],
+    ['离线机器会话', '机器 machine-b 不在线，读不到对话记录'],
+    ['缺文件会话', '这台机器上找不到这个会话的记录文件'],
+    ['读取报错会话', '读取对话记录失败：权限不足'],
+  ]) {
+    await user.click(screen.getByRole('button', { name: title }));
+    const open = await waitFor(() => dialog()!);
+    expect(await within(open).findByText(expectedMessage)).toBeTruthy();
+    await user.click(within(open).getByRole('button', { name: '关闭' }));
+  }
 });
 
 test('skill cards show the name, the description and whether the skill is loaded by default or read on demand; the card switches between the two, only a skill read on demand can be removed, and editing reads the skill before its form opens', async () => {

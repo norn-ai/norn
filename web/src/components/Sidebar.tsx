@@ -39,6 +39,7 @@ const counts = (state: BridgeState): Partial<Record<Page, number>> => ({
   projects: state.projects.length,
   agentConfigs: state.agentConfigs.length,
   skills: state.skills.length,
+  sessions: state.topics.filter((t) => t.state !== 'closed').length,
   schedules: state.schedules.length,
 });
 

@@ -8,6 +8,7 @@ export const pageInfo = {
   projects: { icon: 'folder', title: '项目', action: '+ 新建项目' },
   agentConfigs: { icon: 'terminal', title: 'Agent 配置', action: '+ 新建 Agent 配置' },
   skills: { icon: 'skill', title: 'Skills', action: '+ 新建 skill' },
+  sessions: { icon: 'chat', title: '会话', action: '' },
   schedules: { icon: 'log', title: '定时任务', action: '' },
   logs: { icon: 'log', title: '连接日志', action: '' },
 };
@@ -18,7 +19,7 @@ export type Page = keyof typeof pageInfo;
 export const pageGroups: { label: string; pages: Page[] }[] = [
   { label: '连接管理', pages: ['platforms', 'machines', 'bindings'] },
   { label: '工作配置', pages: ['projects', 'agentConfigs', 'skills'] },
-  { label: '运行情况', pages: ['schedules', 'logs'] },
+  { label: '运行情况', pages: ['sessions', 'schedules', 'logs'] },
 ];
 export const groupOf = (page: Page) => pageGroups.find((g) => g.pages.includes(page))!.label;
 
