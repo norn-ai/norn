@@ -221,13 +221,15 @@ export function launchMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, 
           throw invalid(`dir 不存在：${dir}`);
         });
       if (kind === 'codex') {
-        // The dotted key form of -c does not work for a path, only a table. A path is a TOML string, which JSON.stringify writes the same way.
-        // Codex asks whether to update before it takes a prompt when a new version is out (seen with 0.166.0 on 2026-11-09), which no one in
-        // a Feishu topic can answer, so it does not check. `codex resume [OPTIONS] [SESSION_ID]` takes the same options (codex resume --help).
+        // An approval that Codex asks for while Bridge started it can only be answered from a Feishu card, and Codex gives up on an
+        // unanswered one after a few minutes, so it runs unsandboxed and never asks instead: the same choice as Antigravity's
+        // always-proceed below. The dotted key form of -c does not work for a path, only a table. A path is a TOML string, which
+        // JSON.stringify writes the same way. Codex asks whether to update before it takes a prompt when a new version is out (seen
+        // with 0.166.0 on 2026-11-09), which no one in a Feishu topic can answer, so it does not check. `codex resume [OPTIONS]
+        // [SESSION_ID]` takes the same options (codex resume --help).
         const options = [
           '--no-daemon',
-          '-c',
-          'sandbox_workspace_write.network_access=true',
+          '--dangerously-bypass-approvals-and-sandbox',
           '--dangerously-bypass-hook-trust',
           '-c',
           'check_for_update_on_startup=false',
