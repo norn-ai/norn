@@ -154,7 +154,7 @@ export type ClientApi = OwnerApi & {
   // prepareLaunch: the setup that an agent of kind needs on this machine before it starts in dir: its trust of the directory (for Claude, the
   // trust of the main checkout of the repository that holds dir is registered, and a worktree follows its main checkout), for Claude with
   // allowedCommands the hook that lets only those commands through, and when prompt is given, the project's standing instructions delivered
-  // in the kind's own channel (a Bridge-owned file for Claude, developer_instructions for Codex, an always-on rule file excluded from git
+  // in the kind's own channel (a Bridge-owned file for Claude, Bridge's `.codex/config.toml` in the directory for Codex, an always-on rule file excluded from git
   // for Antigravity; a stale Antigravity rule file is removed when prompt is absent). It resolves to the extra arguments of the agent command
   // (those after the -- of `herdr agent start`) for model, permissionMode, prompt and the trust of Codex and Antigravity. Calling it again is
   // fine. resume is the id of an agent session to resume: the arguments resume it, and resumed is true, when kind is one of resumableKinds

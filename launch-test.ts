@@ -539,33 +539,92 @@ test('Claude writes a project prompt to a Bridge-owned file outside the working 
     assert.deepEqual(plainStart, { args: ['--permission-mode', 'default'], resumed: false });
   }
 });
-test('Codex passes a project prompt as a single-line TOML string via developer_instructions on new starts and resumes, and omits it when empty', async () => {
+// Codex gets the project prompt from `<dir>/.codex/config.toml`, which it reads for a trusted directory. The file starts with a comment that
+// marks it as Bridge's, and the prompt is one TOML basic string.
+const codexMarker = '# Bridge 写的文件：每次启动时按项目的「给 Agent 的说明」重写，请不要手工修改。\n';
+const codexConfig = (d: string) => path.join(d, '.codex', 'config.toml');
+const codexBody = (prompt: string) => `${codexMarker}developer_instructions = ${JSON.stringify(prompt)}\n`;
+test('Codex gets a project prompt from .codex/config.toml, not from the command line, on new starts and resumes', async () => {
   const d = dir('prompt-codex');
   const complex = 'Rule 1: "double" and \'single\' quotes.\nRule 2: $HOME and \\path\\to\\file.';
   const args = await launch({ kind: 'codex', dir: d, prompt: ` ${complex} ` });
   assert.ok(args.every((a) => !a.includes('\n') && !a.includes('\r')));
-  const setting = args.find((a) => a.startsWith('developer_instructions='));
-  assert.ok(setting);
-  assert.equal(args[args.indexOf(setting) - 1], '-c');
-  assert.equal(JSON.parse(setting.slice('developer_instructions='.length)), complex);
+  assert.equal(
+    args.some((a) => a.includes('developer_instructions')),
+    false,
+  );
+  assert.equal(fs.readFileSync(codexConfig(d), 'utf8'), codexBody(complex));
 
-  // On resume, the same option travels after `resume`.
+  // A resumed session gets the edited prompt from the same file, and the arguments still resume it.
   const id = sessionId(22);
   codexSession(d, id);
-  const resumed = await prepare({ kind: 'codex', dir: d, resume: id, prompt: complex });
+  const edited = '改过的说明，ZEBRA-9';
+  const resumed = await prepare({ kind: 'codex', dir: d, resume: id, prompt: edited });
   assert.equal(resumed.resumed, true);
   assert.equal(resumed.args[0], 'resume');
   assert.equal(resumed.args.at(-1), id);
-  assert.ok(resumed.args.includes(setting));
+  assert.equal(
+    resumed.args.some((a) => a.includes('developer_instructions')),
+    false,
+  );
+  assert.equal(fs.readFileSync(codexConfig(d), 'utf8'), codexBody(edited));
+});
+test('Codex does not rewrite an unchanged .codex/config.toml, and removes Bridge file when the prompt is empty', async () => {
+  const d = dir('prompt-codex-sync');
+  await launch({ kind: 'codex', dir: d, prompt: '说明一' });
+  const old = new Date(2020, 0, 1);
+  fs.utimesSync(codexConfig(d), old, old);
+  await launch({ kind: 'codex', dir: d, prompt: '说明一' });
+  assert.equal(fs.statSync(codexConfig(d)).mtimeMs, old.getTime());
+  assert.deepEqual(fs.readdirSync(path.join(d, '.codex')), ['config.toml']);
 
-  // Empty or whitespace prompt adds no developer_instructions.
   for (const prompt of [undefined, '', '  \n  ']) {
-    const plain = await launch({ kind: 'codex', dir: d, prompt });
-    assert.equal(
-      plain.some((a) => a.startsWith('developer_instructions=')),
-      false,
-    );
+    await launch({ kind: 'codex', dir: d, prompt: '说明二' });
+    assert.ok(fs.existsSync(codexConfig(d)));
+    await launch({ kind: 'codex', dir: d, prompt });
+    assert.equal(fs.existsSync(codexConfig(d)), false);
   }
+
+  // A directory that never had a prompt does not get .codex created.
+  const clean = dir('prompt-codex-clean');
+  await launch({ kind: 'codex', dir: clean });
+  assert.equal(fs.existsSync(path.join(clean, '.codex')), false);
+});
+test('Codex refuses a prompt when .codex/config.toml is not Bridge file, leaves it untouched, and ignores it when there is no prompt', async () => {
+  const d = dir('prompt-codex-foreign');
+  fs.mkdirSync(path.join(d, '.codex'));
+  const foreign = '# written by the repository\n[features]\nhooks = true\n';
+  fs.writeFileSync(codexConfig(d), foreign);
+  await assert.rejects(
+    async () => prepare({ kind: 'codex', dir: d, prompt: '说明' }),
+    (e: Error) => e.message.includes(codexConfig(d)) && e.message.includes('不是 Bridge 写的'),
+  );
+  assert.equal(fs.readFileSync(codexConfig(d), 'utf8'), foreign);
+  for (const prompt of [undefined, '', '  ']) {
+    const result = await prepare({ kind: 'codex', dir: d, prompt });
+    assert.equal(result.resumed, false);
+    assert.equal(fs.readFileSync(codexConfig(d), 'utf8'), foreign);
+  }
+});
+test('Codex keeps .codex/config.toml out of git in a worktree', async () => {
+  const { main, tree } = repo('prompt-codex-git');
+  await launch({ kind: 'codex', dir: tree, prompt: '说明' });
+  await launch({ kind: 'codex', dir: tree, prompt: '说明' });
+  assert.equal(git(tree, 'status', '--porcelain'), '');
+  const lines = fs
+    .readFileSync(path.join(main, '.git', 'info', 'exclude'), 'utf8')
+    .split('\n')
+    .filter((l) => l === '/.codex/config.toml');
+  assert.equal(lines.length, 1);
+});
+test('a long Codex prompt keeps the command line under the 4095 bytes that a terminal line holds', async () => {
+  // Herdr starts an agent by typing the whole command line into the new shell while the terminal is still in canonical mode, which keeps at
+  // most 4095 bytes of a line: a longer command is cut, the closing quote is lost, and the shell waits at its quote prompt. So a long prompt
+  // must not travel on the command line.
+  const d = dir('prompt-codex-long');
+  const args = await launch({ kind: 'codex', dir: d, prompt: '长'.repeat(16000), model: 'gpt-5' });
+  assert.ok(Buffer.byteLength(args.join(' '), 'utf8') < 4095);
+  assert.ok(fs.readFileSync(codexConfig(d), 'utf8').includes('长'.repeat(16000)));
 });
 test('Antigravity writes a project prompt as an always_on rule file excluded from git, updates it on edit, and removes it when the prompt is cleared', async () => {
   const { main, tree } = repo('prompt-agy');

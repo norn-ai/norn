@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { invalid, local, gitRunner, excludeFromGit } from './machine-tools.ts';
+import { invalid, refused, local, gitRunner, excludeFromGit } from './machine-tools.ts';
 import type { Git } from './machine-tools.ts';
 import { resumableKinds } from './link.ts';
 import type { Methods, ClientApi } from './link.ts';
@@ -128,8 +128,8 @@ async function installGuard(commands: string[]) {
   }
   return `${[process.execPath, file, ...commands].map(quoted).join(' ')} || exit 2`;
 }
-// Encodes text as a single-line TOML basic string for Codex `-c developer_instructions=...`: herdr refuses launch arguments that contain
-// raw newlines, and JSON.stringify matches TOML basic string escaping except U+007F (DEL).
+// Encodes text as a single-line TOML basic string for the `developer_instructions` of Codex's config file: JSON.stringify matches TOML
+// basic string escaping except U+007F (DEL).
 const tomlString = (text: string) => JSON.stringify(text).replaceAll('\x7f', '\\u007f');
 // Writes a project's standing prompt to a Bridge-owned file outside the working directory so Claude can read it with
 // `--append-system-prompt-file` without putting newlines in launch arguments or touching the repository. Content-addressed so concurrent
@@ -147,8 +147,17 @@ async function writeClaudePrompt(instructions: string) {
   }
   return file;
 }
+// Writes body to file, creating its directory, through a temporary file and a rename so that a reader never sees half a file. A file that
+// already has this content is left alone, which keeps its modification time and avoids needless writes at every start.
+async function writeIfChanged(file: string, body: string) {
+  if ((await fs.promises.readFile(file, 'utf8').catch(() => null)) === body) return;
+  await fs.promises.mkdir(path.dirname(file), { recursive: true });
+  const temporary = `${file}.${process.pid}.tmp`;
+  await fs.promises.writeFile(temporary, body, 'utf8');
+  await fs.promises.rename(temporary, file);
+}
 // Antigravity has no system-prompt flag, so a project's standing prompt goes into an always-on rule file under `.agents/rules/` in the
-// working directory and is added to git's info/exclude. Clearing the prompt removes the stale rule file without creating the directory.
+// working directory and is added to the repository's info/exclude. Clearing the prompt removes the stale rule file without creating the directory.
 const agyRuleName = 'herdr-bridge-project.md';
 async function syncAgyPrompt(git: Git, real: string, instructions: string, timeoutMs?: number) {
   const rulesDir = path.join(real, '.agents', 'rules');
@@ -158,13 +167,32 @@ async function syncAgyPrompt(git: Git, real: string, instructions: string, timeo
     return;
   }
   const body = `---\ndescription: Project standing instructions from Bridge\ntrigger: always_on\n---\n${instructions}\n`;
-  await fs.promises.mkdir(rulesDir, { recursive: true });
-  if ((await fs.promises.readFile(ruleFile, 'utf8').catch(() => null)) !== body) {
-    const temporary = `${ruleFile}.${process.pid}.tmp`;
-    await fs.promises.writeFile(temporary, body, 'utf8');
-    await fs.promises.rename(temporary, ruleFile);
-  }
+  await writeIfChanged(ruleFile, body);
   await excludeFromGit(git, rulesDir, [agyRuleName], timeoutMs);
+}
+// Codex reads `developer_instructions` from `.codex/config.toml` of a trusted directory. The prompt cannot go on the command line: herdr
+// types the whole command into the new shell while the terminal is still in canonical mode, which keeps at most 4095 bytes of a line, so a
+// long prompt cuts the command, loses the closing quote and leaves the shell waiting. The first line of the file marks it as Bridge's;
+// that is how Bridge tells its own file from one that the repository has, which it never overwrites because it cannot merge TOML.
+const codexConfigMarker = '# Bridge 写的文件：每次启动时按项目的「给 Agent 的说明」重写，请不要手工修改。\n';
+async function syncCodexPrompt(git: Git, real: string, instructions: string, timeoutMs?: number) {
+  const codexDir = path.join(real, '.codex');
+  const configFile = path.join(codexDir, 'config.toml');
+  const existing = await fs.promises.readFile(configFile, 'utf8').catch((e) => {
+    if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return null;
+    throw e;
+  });
+  const isBridgeFile = existing !== null && existing.startsWith(codexConfigMarker);
+  if (!instructions) {
+    if (isBridgeFile) await fs.promises.rm(configFile, { force: true });
+    return;
+  }
+  if (existing !== null && !isBridgeFile)
+    throw refused(
+      `${configFile} 已经存在，不是 Bridge 写的：项目说明没法交给 Codex。请清空项目的「给 Agent 的说明」，或者换用别的 Agent 配置`,
+    );
+  await writeIfChanged(configFile, `${codexConfigMarker}developer_instructions = ${tomlString(instructions)}\n`);
+  await excludeFromGit(git, codexDir, ['config.toml'], timeoutMs);
 }
 export function launchMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, 'prepareLaunch'> {
   const git = gitRunner(env);
@@ -206,8 +234,8 @@ export function launchMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, 
           ...(model ? ['-m', model] : []),
           '-c',
           `projects={${JSON.stringify(real)}={trust_level="trusted"}}`,
-          ...(instructions ? ['-c', `developer_instructions=${tomlString(instructions)}`] : []),
         ];
+        await syncCodexPrompt(git, real, instructions, timeoutMs);
         const resumed = session !== undefined && (await codexHas(env, real, session));
         return { args: resumed ? ['resume', ...options, session] : options, resumed };
       }
