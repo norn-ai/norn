@@ -44,11 +44,11 @@ import type {
 // and reject with the codes of the runtime (runtime_unreachable for herdr_unreachable). The machine of a hello has no session either:
 // where the agents of a machine run is the runtime's own business.
 // 16: prepareLaunch takes the project's standing prompt (prompt), which a client of 15 would ignore and start the agent without it.
-export const protocol = 16;
-// The kinds of agent whose sessions prepareLaunch can resume (see ClientApi), and so the only ones whose sessions a topic records (see
-// Topics.keepSession). Antigravity is not one: agy --conversation <id> takes an id, but one it lacks starts a new conversation with only a
-// warning on the screen, and where a conversation ran is in the binary records of its database alone, so no client can tell that it ran in
-// the directory of the topic (agy 1.5.15, 2026-11-23).
+// 17: readTranscript reads recent conversation entries from the local transcript file of an agent session; a client of 16 lacks it and is refused.
+export const protocol = 17;
+// The kinds of agent whose sessions prepareLaunch can resume (see ClientApi and Topics.resumable). Antigravity is not one: agy --conversation <id>
+// takes an id, but one it lacks starts a new conversation with only a warning on the screen, and where a conversation ran is in the binary records
+// of its database alone, so no client can tell that it ran in the directory of the topic (agy 1.5.15, 2026-11-23).
 export const resumableKinds: readonly Kind[] = ['claude', 'codex'];
 // Close codes with which the control plane refuses or ends a client connection; a short reason goes with each, and the client logs both.
 export const closeCodes = { token: 4001, version: 4002, host: 4003, replaced: 4004, hello: 4005, changed: 4006 };
@@ -57,6 +57,20 @@ export const closeCodes = { token: 4001, version: 4002, host: 4003, replaced: 40
 export type Api = { [method: string]: { params: object; result: unknown } };
 export type Methods<A extends Api> = {
   [K in keyof A]: (params: A[K]['params']) => A[K]['result'] | Promise<A[K]['result']>;
+};
+// One entry read from an agent's local transcript file (see transcript.ts): either input received by the agent (owner) or its final reply (agent).
+// truncated tells which end was cut when the text exceeded the character limit: 'start' (kept the end), 'end' (kept the start), or false.
+export type TranscriptEntry = {
+  from: 'owner' | 'agent';
+  at?: string;
+  text: string;
+  truncated: false | 'start' | 'end';
+};
+// Result of readTranscript on a machine: found is false when the session's transcript file cannot be found on this machine.
+export type TranscriptResult = {
+  found: boolean;
+  entries: TranscriptEntry[];
+  incomplete: boolean;
 };
 // What a command on a machine resolves to whatever its exit status; code is null when a signal ended it.
 export type Ran = { code: number | null; stdout: string; stderr: string };
@@ -182,6 +196,11 @@ export type ClientApi = OwnerApi & {
     result: { args: string[]; resumed: boolean };
   };
   describeRepos: { params: Timed<{ repos: string[] }>; result: { readmes: { name: string; text: string }[] } };
+  // readTranscript reads recent conversation entries from the local transcript file of sessionId for kind (see transcript.ts).
+  readTranscript: {
+    params: Timed<{ kind: Kind; sessionId: string; cwd?: string; limit?: number }>;
+    result: TranscriptResult;
+  };
   placeSkills: {
     params: Timed<{ store: string; skills: SkillFiles[]; dir: string; as: 'link' | 'copy'; cwd: string }>;
     result: string[];

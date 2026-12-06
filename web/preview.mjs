@@ -608,6 +608,63 @@ export function previewApiPlugin() {
           return sendJson(res, { ...skill, files: skillFiles[name] || { 'SKILL.md': toBase64('') } });
         }
 
+        if (path === '/api/topics/detail') {
+          const id = url.searchParams.get('id') || '';
+          const topic = state.topics.find((t) => t.id === id);
+          if (!topic) return sendJson(res, { error: '会话不存在' }, 404);
+          const binding = state.bindings.find((b) => b.id === topic.bindingId);
+          const project = state.projects.find((p) => p.id === (topic.projectId || binding?.defaultProjectId));
+          const config = state.agentConfigs.find(
+            (c) => c.id === (topic.agentConfigId || binding?.agentConfigId || 'c-1'),
+          );
+          const machine = state.machines.find((m) => m.id === topic.machineId);
+          const transcript =
+            topic.state === 'failed'
+              ? { status: 'no_session' }
+              : {
+                  status: 'ok',
+                  incomplete: false,
+                  entries: [
+                    {
+                      from: 'owner',
+                      at: new Date(topic.createdAt).toISOString(),
+                      text: `请帮忙处理「${topic.title}」，先定位原因再给出修改建议。`,
+                      truncated: false,
+                    },
+                    {
+                      from: 'agent',
+                      at: new Date(topic.createdAt + 95_000).toISOString(),
+                      text: '已经排查完毕：问题是登录态刷新并发时覆盖了旧的 session token。已补充单测并验证通过。',
+                      truncated: false,
+                    },
+                  ],
+                };
+          return sendJson(res, {
+            id: topic.id,
+            title: topic.title,
+            state: topic.state,
+            error: topic.error,
+            createdAt: topic.createdAt,
+            chatName: binding?.name || '',
+            chatType: binding?.chatType,
+            projectName: project?.name,
+            agentConfigName: config?.name,
+            machineName: machine?.name,
+            agentName: topic.agentName,
+            agent: topic.agent,
+            kind: config?.kind,
+            branch: topic.state === 'closed' ? 'docs/monthly-changelog' : 'fix/session-refresh-401',
+            adopted: topic.state === 'choosing',
+            task: {
+              goal: topic.title,
+              state: topic.state === 'closed' ? 'achieved' : 'open',
+            },
+            feishuUrl: `https://applink.feishu.cn/client/thread/open?open_chat_id=${encodeURIComponent(topic.chatId)}&open_thread_id=omt_demo_${encodeURIComponent(topic.id)}`,
+            feishuUrlKind: 'thread',
+            transcript,
+          });
+        }
+
         if (path === '/api/machines/token' && req.method === 'POST') {
           const body = await readJson(req);
           const machine = state.machines.find((m) => m.id === body.id);

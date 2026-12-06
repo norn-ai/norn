@@ -25,7 +25,8 @@ export type App = {
   createdVia?: 'registration';
 };
 // The agent kinds that a binding starts in its topics, and the permission modes of a Claude binding (see platform.ts).
-export type Kind = 'claude' | 'codex' | 'agy';
+export const agentKinds = ['claude', 'codex', 'agy'] as const;
+export type Kind = (typeof agentKinds)[number];
 export type PermissionMode = 'default' | 'auto' | 'bypassPermissions';
 // How the topics of a project share its directory: each in a directory of its own, or all in one.
 export type WorkMode = 'isolated' | 'shared';

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { invalid, refused, string, local, inside, name, run, gitRunner, excludeFromGit } from './machine-tools.ts';
 import { workspaceMethods } from './workspace.ts';
 import { launchMethods } from './launch.ts';
+import { transcriptMethods } from './transcript.ts';
 import { ownerChannelMethods } from './owner-channel-client.ts';
 import { serviceMethods } from './services.ts';
 import { withoutHerdrVariables } from './runtimes/herdr/program.ts';
@@ -312,6 +313,7 @@ export function methods({
     },
     ...workspaceMethods(git),
     ...launchMethods(env),
+    ...transcriptMethods(env),
     ...ownerChannelMethods(ownerChannel),
     ...serviceMethods(services),
   };

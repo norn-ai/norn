@@ -142,6 +142,25 @@ export function topicStatus(state: string) {
   return { tone, label };
 }
 
+const taskStates: Badges = {
+  open: ['warn', '进行中'],
+  achieved: ['ok', '已完成'],
+  dropped: ['neutral', '不做了'],
+};
+
+// Badge of a topic's task state in the session detail view.
+export function taskStatus(state: string) {
+  const [tone, label] = taskStates[state] || ['neutral', state];
+  return { tone, label };
+}
+
+// Formats an ISO timestamp from a transcript entry, falling back to the raw string when unparseable.
+export function formatTranscriptTime(at?: string) {
+  if (!at) return '';
+  const parsed = Date.parse(at);
+  return Number.isNaN(parsed) ? at : formatDateTime(parsed);
+}
+
 // Label of a schedule mode.
 export function scheduleModeLabel(mode: string, topicTitle?: string | null) {
   if (mode === 'run') return '独立运行';

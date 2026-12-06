@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ConsoleMachine, ConsoleProject } from '../../console-state.ts';
+import type { ConsoleMachine, ConsoleProject, ConsoleTopic } from '../../console-state.ts';
 import type { AgentConfig, Binding } from '../../state.ts';
 import { onUnauthorized, request } from './api.ts';
 import { PageHeading } from './components/PageHeading.tsx';
@@ -15,6 +15,7 @@ import { MachineDialog } from './dialogs/MachineDialog.tsx';
 import type { SavedMachine } from './dialogs/MachineDialog.tsx';
 import { ProjectDialog } from './dialogs/ProjectDialog.tsx';
 import { RegistrationDialog } from './dialogs/RegistrationDialog.tsx';
+import { SessionDetailDialog } from './dialogs/SessionDetailDialog.tsx';
 import { SkillDialog } from './dialogs/SkillDialog.tsx';
 import { assign, reload } from './location.ts';
 import type { ConsoleApp, SkillWithFiles } from './model.ts';
@@ -28,13 +29,14 @@ import type { Page, PageProps } from './pages/pageInfo.ts';
 import { PlatformsPage } from './pages/PlatformsPage.tsx';
 import { ProjectsPage } from './pages/ProjectsPage.tsx';
 import { SchedulesPage } from './pages/SchedulesPage.tsx';
+import { SessionsPage } from './pages/SessionsPage.tsx';
 import { SkillsPage } from './pages/SkillsPage.tsx';
 import { useBridge } from './useBridge.ts';
 
 // The dialogs, and the props they open with (see openDialog): the machine, app, skill, project, agent configuration or binding a dialog is
 // about, or for registration the id of the registration before it. A project and an agent configuration are also created in their dialogs.
 type DialogKind =
-  'machine' | 'client-token' | 'app' | 'skill' | 'project' | 'agent-config' | 'binding' | 'registration';
+  'machine' | 'client-token' | 'app' | 'skill' | 'project' | 'agent-config' | 'binding' | 'registration' | 'session';
 type DialogProps = {
   machine?: ConsoleMachine | SavedMachine;
   app?: ConsoleApp;
@@ -42,6 +44,7 @@ type DialogProps = {
   project?: ConsoleProject;
   agentConfig?: AgentConfig;
   binding?: Binding;
+  topic?: ConsoleTopic;
   previousId?: string;
 };
 
@@ -49,6 +52,7 @@ type DialogProps = {
 // dialog: null or { kind, key, ...props }; dialogs are mounted only while open, so each open starts fresh.
 export function App() {
   const [page, setPage] = useState<Page>('platforms');
+  const [sessionBindingFilter, setSessionBindingFilter] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
   const [dialog, setDialog] = useState<({ kind: DialogKind; key: number } & DialogProps) | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -80,7 +84,14 @@ export function App() {
   useEffect(() => onUnauthorized(() => setDialog(null)), []);
 
   function navigate(next: Page) {
+    if (next === 'sessions') setSessionBindingFilter('');
     setPage(next);
+    setMenuOpen(false);
+  }
+
+  function openSessionsForBinding(bindingId: string) {
+    setSessionBindingFilter(bindingId);
+    setPage('sessions');
     setMenuOpen(false);
   }
 
@@ -133,7 +144,11 @@ export function App() {
                 />
               )}
               {page === 'bindings' && (
-                <BindingsPage {...pageProps} openBinding={(binding) => openDialog('binding', { binding })} />
+                <BindingsPage
+                  {...pageProps}
+                  openBinding={(binding) => openDialog('binding', { binding })}
+                  openSessions={openSessionsForBinding}
+                />
               )}
               {page === 'projects' && (
                 <ProjectsPage {...pageProps} openProject={(project) => openDialog('project', { project })} />
@@ -145,6 +160,14 @@ export function App() {
                 />
               )}
               {page === 'skills' && <SkillsPage {...pageProps} openSkill={(skill) => openDialog('skill', { skill })} />}
+              {page === 'sessions' && (
+                <SessionsPage
+                  state={state}
+                  bindingId={sessionBindingFilter}
+                  onBindingChange={setSessionBindingFilter}
+                  openSession={(topic) => openDialog('session', { topic })}
+                />
+              )}
               {page === 'schedules' && <SchedulesPage state={state} />}
               {page === 'logs' && <LogsPage state={state} />}
             </div>
@@ -206,6 +229,9 @@ export function App() {
           onManual={() => openDialog('app')}
           onClose={closeDialog}
         />
+      )}
+      {dialog?.kind === 'session' && (
+        <SessionDetailDialog key={dialog.key} topic={dialog.topic!} onClose={closeDialog} />
       )}
       <Toast toast={toast} onExpire={hideToast} />
     </>
