@@ -211,18 +211,19 @@ test('Claude with commands to run is limited to Bash, Skill and Read, allowed on
   assert.deepEqual(decide('rm x', hook), { status: 0, decision: 'deny' });
   assert.deepEqual(await launch({ kind: 'claude', allowedCommands: [], dir: d }), ['--permission-mode', 'default']);
 });
-test('Codex runs in its pane with the network its sandbox needs, never stops at its update prompt, and trusts the real path of the directory, with the model when there is one; Antigravity trusts the path as it is given and the real path', async () => {
+test('Codex runs without a sandbox and never stops to ask for approval or at its update prompt, and trusts the real path of the directory, with the model when there is one; Antigravity trusts the path as it is given and the real path', async () => {
   const real = dir('real'),
     link = path.join(root, 'link');
   fs.symlinkSync(real, link);
   fs.rmSync(claudeJson, { force: true });
   const base = [
     '--no-daemon',
-    '-c',
-    'sandbox_workspace_write.network_access=true',
+    '--dangerously-bypass-approvals-and-sandbox',
     '--dangerously-bypass-hook-trust',
     '-c',
     'check_for_update_on_startup=false',
+    '-c',
+    'tools.experimental_request_user_input.enabled=false',
   ];
   assert.deepEqual(await launch({ kind: 'codex', dir: link }), [
     ...base,
@@ -445,11 +446,12 @@ test('Codex resumes the session to resume with its resume command before its opt
   fs.symlinkSync(real, link);
   const base = [
     '--no-daemon',
-    '-c',
-    'sandbox_workspace_write.network_access=true',
+    '--dangerously-bypass-approvals-and-sandbox',
     '--dangerously-bypass-hook-trust',
     '-c',
     'check_for_update_on_startup=false',
+    '-c',
+    'tools.experimental_request_user_input.enabled=false',
     '-m',
     'gpt-5.5',
     '-c',

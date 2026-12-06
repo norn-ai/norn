@@ -221,16 +221,24 @@ export function launchMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, 
           throw invalid(`dir 不存在：${dir}`);
         });
       if (kind === 'codex') {
-        // The dotted key form of -c does not work for a path, only a table. A path is a TOML string, which JSON.stringify writes the same way.
-        // Codex asks whether to update before it takes a prompt when a new version is out (seen with 0.166.0 on 2026-11-09), which no one in
-        // a Feishu topic can answer, so it does not check. `codex resume [OPTIONS] [SESSION_ID]` takes the same options (codex resume --help).
+        // An approval that Codex asks for while Bridge started it can only be answered from a Feishu card, and Codex gives up on an
+        // unanswered one after a few minutes, so it runs unsandboxed and never asks instead: the same choice as Antigravity's
+        // always-proceed below. For the same reason, its in-terminal question tool is off: when the model calls it, Codex opens a
+        // question panel in the terminal and keeps working, so the runtime reports the agent as blocked with no request Bridge can
+        // turn into a card, and the question itself never reaches the chat. Without the tool the model puts its questions in its
+        // reply instead, which Bridge forwards like any other reply. The one-way notice tool (send_message_to_user_async) is unaffected
+        // and stays on. The dotted key form of -c does not work for a path, only a table. A path is a TOML string, which
+        // JSON.stringify writes the same way. Codex asks whether to update before it takes a prompt when a new version is out (seen
+        // with 0.166.0 on 2026-11-09), which no one in a Feishu topic can answer, so it does not check. `codex resume [OPTIONS]
+        // [SESSION_ID]` takes the same options (codex resume --help).
         const options = [
           '--no-daemon',
-          '-c',
-          'sandbox_workspace_write.network_access=true',
+          '--dangerously-bypass-approvals-and-sandbox',
           '--dangerously-bypass-hook-trust',
           '-c',
           'check_for_update_on_startup=false',
+          '-c',
+          'tools.experimental_request_user_input.enabled=false',
           ...(model ? ['-m', model] : []),
           '-c',
           `projects={${JSON.stringify(real)}={trust_level="trusted"}}`,
