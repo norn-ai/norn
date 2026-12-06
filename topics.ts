@@ -934,15 +934,20 @@ export class Topics {
     const resumeNote = resumed ? '，恢复了之前的 Agent 会话' : '';
     this.store.log('Agent 会话', `${b.name}：已在 ${m.name} 启动 ${t.agentName}，${configNote}${resumeNote}`);
     if (t.session && !resumed) {
+      const wasResumable = oneOf(resumableKinds, t.session.agent);
       this.update(t, { session: undefined });
-      await this.notify(a, t, notResumed);
+      if (wasResumable) await this.notify(a, t, notResumed);
     }
     return true;
   }
-  // The session that the start of topic t resumes: the one it recorded, while its agent configuration is of the session's kind.
+  // The session that the start of topic t resumes: the one it recorded, while its kind is resumable and matches the current agent configuration.
   resumable(t: Topic) {
     const s = t.session;
-    return s && this.store.data.agentConfigs.find((c) => c.id === t.agentConfigId)?.kind === s.agent ? s : undefined;
+    return s &&
+      oneOf(resumableKinds, s.agent) &&
+      this.store.data.agentConfigs.find((c) => c.id === t.agentConfigId)?.kind === s.agent
+      ? s
+      : undefined;
   }
   // Whether a live agent on the machine of topic t holds the session that the start of t would resume, such as one that the owner resumed by
   // hand in a terminal: the topic then says so, and Bridge starts no second agent on the session. Only a topic that started before has a
@@ -1062,21 +1067,15 @@ export class Topics {
         }),
     );
   }
-  // Records the agent session that agent, linked to topic t, reports, when it is not the one recorded (Claude's /clear starts another): the
-  // session that the next start of a topic that Bridge started resumes (see open). Only an agent of resumableKinds (see link.ts) has one to
-  // record, so a topic of another kind starts again as a new topic does: no notice, and no agent of the machine holds it back. Outside the
-  // queue, since it waits for nothing and prompts do not read it. An adopted topic keeps the session it adopted (see adopt).
+  // Records the agent session that agent, linked to topic t, reports, when it is not the one recorded (Claude's /clear starts another).
+  // Recorded for all agent kinds so the console can locate transcripts even after a topic ends; whether a later start resumes it still
+  // depends on resumableKinds (see resumable). Outside the queue, since it waits for nothing and prompts do not read it. An adopted topic
+  // keeps the session it adopted (see adopt).
   keepSession(t: Topic, agent: AgentState | undefined) {
     const id = agent?.session;
-    if (
-      t.adopted ||
-      !agent ||
-      !oneOf(resumableKinds, agent.kind) ||
-      !id ||
-      (t.session?.agent === agent.kind && t.session.id === id)
-    )
-      return;
-    this.update(t, { session: { agent: agent.kind, id } });
+    const kind = agent?.kind;
+    if (t.adopted || !kind || !id || (t.session?.agent === kind && t.session.id === id)) return;
+    this.update(t, { session: { agent: kind, id } });
   }
   // A blocked agent without requests waits on something that Feishu cannot answer, such as a Codex question, any Antigravity approval or
   // question, or a trust prompt. Resolves to the stateSeq of such a blocked episode once two lists in a row report it and no

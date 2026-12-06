@@ -2,12 +2,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { invalid, refused, local, gitRunner, excludeFromGit } from './machine-tools.ts';
 import type { Git } from './machine-tools.ts';
 import { resumableKinds } from './link.ts';
 import type { Methods, ClientApi } from './link.ts';
+import { hasClaudeSession, hasCodexSession } from './transcript.ts';
 // prepareLaunch (see ClientApi in link.ts): what an agent needs on this machine before the runtime starts it in a directory, and the arguments
 // that make it use the model, the permission mode, the limits and the trust of the directory that its configuration names, and resume a
 // session that ran in the directory when there is one to resume. The trust is
@@ -65,51 +65,6 @@ async function mainCheckout(git: Git, dir: string, timeoutMs?: number) {
   if (path.basename(at) === '.git') return fs.promises.realpath(path.dirname(at));
   const top = await git(dir, ['rev-parse', '--show-toplevel'], timeoutMs);
   return top.code === 0 ? fs.promises.realpath(top.stdout.trim()) : null;
-}
-// Whether this machine has Claude session id as one that ran in directory real. Claude keeps a session as <config>/projects/<key>/<id>.jsonl,
-// where the key is the real path of the directory it started in with every character other than a letter or a digit as -, past 200
-// characters the first 200 and - and a hash of the path (claude 2.1.323, 2026-11-23). It resumes a session by id from whichever directory it
-// starts in, so the file under the key of real is what tells that the session ran there; an id it has nowhere ends it at once (No
-// conversation found), which a runtime's start only reports when its timeout runs out.
-async function claudeHas(env: NodeJS.ProcessEnv, real: string, id: string) {
-  const projects = path.join(env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects'),
-    key = real.replace(/[^a-zA-Z0-9]/g, '-');
-  const keys =
-    key.length <= 200
-      ? [key]
-      : (await fs.promises.readdir(projects).catch(() => [])).filter((k) => k.startsWith(key.slice(0, 200) + '-'));
-  for (const k of keys)
-    if (
-      await fs.promises.access(path.join(projects, k, id + '.jsonl')).then(
-        () => true,
-        () => false,
-      )
-    )
-      return true;
-  return false;
-}
-// Whether this machine has Codex session id as one that ran in directory real. Codex keeps a session as
-// <CODEX_HOME>/sessions/<year>/<month>/<day>/rollout-<time>-<id>.jsonl, whose first line is its meta with the real path of the directory it
-// ran in as payload.cwd (codex-cli 0.169.0, 2026-11-23); `codex resume <id>` with an id it lacks ends at once (No saved session found).
-async function codexHas(env: NodeJS.ProcessEnv, real: string, id: string) {
-  const sessions = path.join(env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'sessions');
-  for (const file of (await fs.promises.readdir(sessions, { recursive: true }).catch(() => [])).filter((f) =>
-    f.endsWith(`-${id}.jsonl`),
-  )) {
-    try {
-      if (JSON.parse(await firstLine(path.join(sessions, file))).payload?.cwd === real) return true;
-    } catch {}
-  }
-  return false;
-}
-async function firstLine(file: string) {
-  const input = fs.createReadStream(file);
-  try {
-    for await (const line of readline.createInterface({ input, crlfDelay: Infinity })) return line;
-    return '';
-  } finally {
-    input.destroy();
-  }
 }
 // Installs the hook program (command-guard.ts, which is copied whole) where Claude can run it, replacing what is there only when it differs,
 // and resolves to the command that runs it for these commands. The command ends in exit 2, which blocks the tool: a hook that cannot run
@@ -244,7 +199,7 @@ export function launchMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, 
           `projects={${JSON.stringify(real)}={trust_level="trusted"}}`,
         ];
         await syncCodexPrompt(git, real, instructions, timeoutMs);
-        const resumed = session !== undefined && (await codexHas(env, real, session));
+        const resumed = session !== undefined && (await hasCodexSession(env, real, session));
         return { args: resumed ? ['resume', ...options, session] : options, resumed };
       }
       // Antigravity compares the path with $PWD, which holds either the path as it is given or the real one, depending on how the terminal
@@ -288,7 +243,7 @@ export function launchMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, 
       // session from replaying the old prompt that was recorded when it started; a new start without a prompt stays unchanged.
       const promptFile = instructions ? await writeClaudePrompt(instructions) : undefined;
       // A resumed session keeps its id (--fork-session would give it another), and takes the permission mode and the rest of these arguments.
-      const resumed = session !== undefined && (await claudeHas(env, real, session));
+      const resumed = session !== undefined && (await hasClaudeSession(env, real, session));
       return {
         args: [
           '--permission-mode',

@@ -5304,11 +5304,11 @@ test("a session that cannot be resumed gives way to a new one, which the topic s
     }
   }
 });
-test("a topic of Antigravity, whose sessions Bridge never resumes, continues exactly as before: its agent's session is not recorded, the machine is not asked for its agents, even one that runs the old conversation, and the new session starts without a notice", async () => {
+test("a topic of Antigravity records its agent's session for transcript lookup, but never resumes it: the machine is not asked for its agents, even one that runs the old conversation, and the new session starts without a notice", async () => {
   const f = await endedTopic({ session: 's-1', config: { kind: 'agy', permissionMode: undefined } }),
     { t } = f;
   try {
-    assert.equal(t.session, undefined);
+    assert.deepEqual(t.session, { agent: 'agy', id: 's-1' });
     f.fake.sessions = ['s-1'];
     f.rt.agents = [listed('w1:p1', { kind: 'agy', stateSeq: 3, session: 's-1' })];
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
@@ -15901,7 +15901,7 @@ test('with a real Bridge and the real client of a machine, its store of skills f
     server = await bridgeServer(state, port, { BRIDGE_URL: '' });
   let client: ClientProcess | undefined;
   try {
-    assert.equal(protocol, 16);
+    assert.equal(protocol, 17);
     const key = fs.readFileSync(path.join(state, 'access-key'), 'utf8').trim(),
       api = async (p: string, body?: object): Promise<Json> =>
         (
@@ -16989,6 +16989,7 @@ test("the client, bridge-schedule, bridge-skill, bridge-message and bridge-call 
       'runtimes/herdr/program.ts',
       'runtimes/herdr/relay.ts',
       'services.ts',
+      'transcript.ts',
       'workspace.ts',
     ],
     sorted = (files: string[]) => [...files, ...client].sort();

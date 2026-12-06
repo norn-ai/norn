@@ -1,4 +1,5 @@
-import type { Machine, Binding, Project, AgentConfig, Topic, Skill, Log, Schedule, Run } from './state.ts';
+import type { Machine, Binding, Project, AgentConfig, Topic, Skill, Log, Schedule, Run, Kind } from './state.ts';
+import type { TranscriptEntry } from './link.ts';
 import type { ListedAgent } from './runtime.ts';
 import type { ClientStatus } from './clients.ts';
 import type { Platforms } from './platform.ts';
@@ -23,8 +24,52 @@ export type ConsoleMachine = Omit<Machine, 'tokenHash'> & { hasToken: boolean; c
 // agent, which hold what others wrote in them, and the replies of the topics that it asked, which wait for it the same way.
 export type ConsoleTopic = Omit<
   Topic,
-  'messageIds' | 'reactions' | 'cards' | 'cot' | 'proposal' | 'task' | 'sources' | 'drafts' | 'digests' | 'handbacks'
+  | 'messageIds'
+  | 'reactions'
+  | 'cards'
+  | 'cot'
+  | 'proposal'
+  | 'task'
+  | 'taskId'
+  | 'deliveryCards'
+  | 'digests'
+  | 'handbacks'
 >;
+// Task summary returned in /api/topics/detail when the topic has a record in tasks.db.
+export type TopicTaskInfo = {
+  goal: string;
+  state: 'open' | 'achieved' | 'dropped';
+};
+// Conversation transcript part of /api/topics/detail, or why it could not be read.
+export type TopicTranscript =
+  | { status: 'ok'; entries: TranscriptEntry[]; incomplete: boolean }
+  | { status: 'no_session' }
+  | { status: 'offline'; machineName: string }
+  | { status: 'not_found' }
+  | { status: 'error'; message: string };
+// Full detail of a single topic returned by GET /api/topics/detail?id=<topicId>.
+export type ConsoleTopicDetail = {
+  id: string;
+  title: string;
+  state: Topic['state'];
+  error: string;
+  createdAt: number;
+  endedAt?: number;
+  chatName: string;
+  chatType?: Binding['chatType'];
+  projectName?: string;
+  agentConfigName?: string;
+  machineName?: string;
+  agentName: string;
+  agent: string;
+  kind?: Kind;
+  branch?: string;
+  adopted: boolean;
+  task?: TopicTaskInfo;
+  feishuUrl?: string;
+  feishuUrlKind?: 'thread' | 'chat';
+  transcript: TopicTranscript;
+};
 // A project tells whether it adopted a directory (a migrated project), never which: the machines decide where a project's files are.
 export type ConsoleProject = Omit<Project, 'adopted'> & { adopted: boolean };
 export type ConsoleRun = Run;

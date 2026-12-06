@@ -23,6 +23,7 @@ import { Schedules } from './schedules.ts';
 import { ApiTopics } from './api-topics.ts';
 import { ApiSetup } from './api-setup.ts';
 import { ApiDigests } from './api-digests.ts';
+import { TopicDetail } from './topic-detail.ts';
 import { Messages, ownerSink, sinkName, agentPrefixFrom, judgeFrom } from './messages.ts';
 import { Judgments } from './draft-judgments.ts';
 import { ApiDrafts } from './api-drafts.ts';
@@ -220,7 +221,12 @@ const apiTopics = new ApiTopics(store, {
     chatName: (...args) => platforms.chatName(...args),
   }),
   apiSetup = new ApiSetup(store, { schedules, chatName: (...args) => platforms.chatName(...args) }),
-  apiDigests = new ApiDigests(store, { topics, tasks, judgments, channel });
+  apiDigests = new ApiDigests(store, { topics, tasks, judgments, channel }),
+  topicDetail = new TopicDetail(store, {
+    tasks,
+    getMessage: (app, messageId) => platforms.getMessage(app, messageId),
+    readTranscript: (m, params, options) => ops.readTranscript(m, params, options),
+  });
 const messages = new Messages(store, {
   tasks,
   topics,
@@ -280,6 +286,7 @@ function state(): ConsoleState {
         sources,
         drafts,
         digests,
+        handbacks,
         ...t
       }: Topic & { sources?: unknown; drafts?: unknown }) => t,
     ),
@@ -440,6 +447,11 @@ const server = http.createServer(async (req, res) => {
     // A skill with its files, which the console edits and bridge-skill exports; the state has only the index of the skills.
     if (p === '/api/skills/read' && req.method === 'GET')
       return json(res, 200, skills.read(url.searchParams.get('name')));
+    // Full detail of a single topic for the console: task, location, Feishu link, and recent transcript read from its machine.
+    if (p === '/api/topics/detail' && req.method === 'GET') {
+      const { status, body: answer } = await topicDetail.get(url.searchParams.get('id'));
+      return json(res, status, answer);
+    }
     if (req.method !== 'POST') return json(res, 404, { error: '接口不存在' });
     const b = await body(req, p.startsWith('/api/skills/') ? requestLimit : undefined);
     let result: unknown = { ok: true };
