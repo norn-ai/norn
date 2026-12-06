@@ -133,7 +133,8 @@ test('returns task, location, Feishu thread link, and transcript for a running t
       branch: 'fix/timeout',
       adopted: false,
       task: { goal: '定位并修复接口超时问题', state: 'open' },
-      feishuUrl: 'https://applink.feishu.cn/client/thread/open?open_chat_id=oc_chat1&open_thread_id=omt_thread1',
+      feishuUrl:
+        'https://applink.feishu.cn/client/thread/open?open_chat_id=oc_chat1&open_thread_id=omt_thread1&openchatid=oc_chat1&openthreadid=omt_thread1&thread_position=-1',
       feishuUrlKind: 'thread',
       transcript: {
         status: 'ok',
