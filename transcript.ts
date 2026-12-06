@@ -4,6 +4,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { invalid } from './machine-tools.ts';
 import type { ClientApi, Methods, TranscriptEntry, TranscriptResult } from './link.ts';
+import { agentKinds } from './state.ts';
 import type { Kind } from './state.ts';
 
 // Finds and reads local JSONL transcript files for Claude Code, Codex and Antigravity CLI sessions.
@@ -21,7 +22,6 @@ const CLAUDE_NON_OWNER_ORIGINS = ['task-notification', 'peer'];
 const AGY_REQUEST_OPEN = '<USER_REQUEST>';
 const AGY_REQUEST_CLOSE = '</USER_REQUEST>';
 const PLAIN_SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
-const KINDS: readonly Kind[] = ['claude', 'codex', 'agy'];
 
 type RawEntry = {
   from: 'owner' | 'agent';
@@ -418,7 +418,7 @@ export async function readTranscript(
 export function transcriptMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, 'readTranscript'> {
   return {
     async readTranscript({ kind, sessionId, cwd, limit }) {
-      if (!KINDS.includes(kind)) throw invalid('kind');
+      if (!agentKinds.includes(kind)) throw invalid('kind');
       if (typeof sessionId !== 'string') throw invalid('sessionId');
       if (cwd !== undefined && typeof cwd !== 'string') throw invalid('cwd');
       if (limit !== undefined && (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1)) {

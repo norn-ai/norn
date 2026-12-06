@@ -16989,6 +16989,7 @@ test("the client, bridge-schedule, bridge-skill, bridge-message and bridge-call 
       'runtimes/herdr/program.ts',
       'runtimes/herdr/relay.ts',
       'services.ts',
+      'state.ts',
       'transcript.ts',
       'workspace.ts',
     ],

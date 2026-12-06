@@ -7,6 +7,7 @@ import { invalid, refused, local, gitRunner, excludeFromGit } from './machine-to
 import type { Git } from './machine-tools.ts';
 import { resumableKinds } from './link.ts';
 import type { Methods, ClientApi } from './link.ts';
+import { agentKinds } from './state.ts';
 import { hasClaudeSession, hasCodexSession } from './transcript.ts';
 // prepareLaunch (see ClientApi in link.ts): what an agent needs on this machine before the runtime starts it in a directory, and the arguments
 // that make it use the model, the permission mode, the limits and the trust of the directory that its configuration names, and resume a
@@ -14,7 +15,6 @@ import { hasClaudeSession, hasCodexSession } from './transcript.ts';
 // what keeps the agent from asking whoever is on the other side of a Feishu topic to confirm a folder, which no one there could answer.
 // Verified on the real CLIs on 2026-11-09. It uses only Node's built-in modules, like the client.
 
-const kinds = ['claude', 'codex', 'agy'];
 // What goes after --model and in a settings file, and what a command is called: names, never an option or something a shell would split.
 // A session is looked up only as a UUID, as the sessions of Claude, Codex and Antigravity are: it goes into a file name and an argument.
 const modelName = /^[A-Za-z0-9][\w.:/@+[\]-]*$/,
@@ -154,7 +154,7 @@ export function launchMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, 
   return {
     // See ClientApi in link.ts. The arguments are the command line of the agent CLI that the runtime starts (see StartParams in runtime.ts).
     async prepareLaunch({ kind, model, permissionMode, allowedCommands, dir: given, resume, prompt, timeoutMs }) {
-      if (!kinds.includes(kind)) throw invalid('kind');
+      if (!agentKinds.includes(kind)) throw invalid('kind');
       if (model !== undefined && (typeof model !== 'string' || !modelName.test(model))) throw invalid('model');
       if (permissionMode !== undefined && !['default', 'auto', 'bypassPermissions'].includes(permissionMode))
         throw invalid('permissionMode');

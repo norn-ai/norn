@@ -2,6 +2,7 @@ import { oneOf, publicText } from './core.ts';
 import type { Store } from './core.ts';
 import type { ConsoleTopicDetail, TopicTaskInfo, TopicTranscript } from './console-state.ts';
 import type { ClientApi, TranscriptResult } from './link.ts';
+import { agentKinds } from './state.ts';
 import type { App, Kind, Machine, Topic } from './state.ts';
 import type { Tasks } from './task-core.ts';
 
@@ -9,7 +10,6 @@ import type { Tasks } from './task-core.ts';
 // where the session runs, a Feishu/Lark link to the thread (falling back to the chat), and the recent transcript
 // read from the topic's machine client. Failures in external lookups degrade their own section only.
 
-const KINDS: readonly Kind[] = ['claude', 'codex', 'agy'];
 const TRANSCRIPT_LIMIT = 100;
 const TRANSCRIPT_TIMEOUT_MS = 15000;
 
@@ -34,10 +34,10 @@ function applinkHost(domain: App['domain']): string | undefined {
 
 function sessionOf(topic: Topic, configKind?: Kind): { kind?: Kind; sessionId?: string } {
   if (topic.adopted) {
-    const kind = oneOf(KINDS, topic.adopted.kind) ? topic.adopted.kind : undefined;
+    const kind = oneOf(agentKinds, topic.adopted.kind) ? topic.adopted.kind : undefined;
     return { kind, sessionId: topic.adopted.session };
   }
-  const kind = oneOf(KINDS, topic.session?.agent) ? topic.session.agent : configKind;
+  const kind = oneOf(agentKinds, topic.session?.agent) ? topic.session.agent : configKind;
   return { kind, sessionId: topic.session?.id };
 }
 
