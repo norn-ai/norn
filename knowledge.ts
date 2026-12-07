@@ -19,6 +19,12 @@ export type KnowledgeStatus = (typeof knowledgeStatuses)[number];
 export type KnowledgeSource = {
   chatId?: string;
   chatName?: string;
+  topicId?: string;
+  topicTitle?: string;
+  opener?: string;
+  openerId?: string;
+  scheduleId?: string;
+  scheduleRun?: number;
   messageId?: string;
   speaker?: string;
   speakerId?: string;
@@ -148,7 +154,14 @@ export type ImportResult = {
   created: number;
   updated: number;
   unchanged: number;
-  entries: { id: string; base: string; externalKey: string; action: 'created' | 'updated' | 'unchanged' }[];
+  skipped: number;
+  entries: {
+    id: string;
+    base: string;
+    externalKey: string;
+    action: 'created' | 'updated' | 'unchanged' | 'skipped';
+    reason?: string;
+  }[];
 };
 
 const baseNameLimit = 60;
@@ -192,7 +205,8 @@ create table if not exists knowledge_entries(
 );
 create index if not exists knowledge_entries_base_updated on knowledge_entries(base, updated_at desc);
 create index if not exists knowledge_entries_updated on knowledge_entries(updated_at desc);
-create unique index if not exists knowledge_entries_base_ext on knowledge_entries(base, external_key) where external_key is not null;
+drop index if exists knowledge_entries_base_ext;
+create unique index if not exists knowledge_entries_ext on knowledge_entries(external_key) where external_key is not null;
 create table if not exists knowledge_revisions(
   id integer primary key autoincrement,
   entry_id text not null,
@@ -236,6 +250,18 @@ function normalizeSource(v: unknown): KnowledgeSource {
   const source: KnowledgeSource = {};
   if (v.chatId != null && v.chatId !== '') source.chatId = requiredText(v.chatId, 200, '来源聊天 ID');
   if (v.chatName != null && v.chatName !== '') source.chatName = requiredText(v.chatName, 200, '来源聊天名称');
+  if (v.topicId != null && v.topicId !== '') source.topicId = requiredText(v.topicId, 200, '来源话题 ID');
+  if (v.topicTitle != null && v.topicTitle !== '') source.topicTitle = requiredText(v.topicTitle, 200, '来源话题标题');
+  if (v.opener != null && v.opener !== '') source.opener = requiredText(v.opener, 100, '来源话题发起人');
+  if (v.openerId != null && v.openerId !== '') source.openerId = requiredText(v.openerId, 200, '来源话题发起人 ID');
+  if (v.scheduleId != null && v.scheduleId !== '')
+    source.scheduleId = requiredText(v.scheduleId, 200, '来源定时任务 ID');
+  if (v.scheduleRun != null) {
+    if (typeof v.scheduleRun !== 'number' || !Number.isInteger(v.scheduleRun) || v.scheduleRun < 1) {
+      throw Error('来源定时任务运行次数无效');
+    }
+    source.scheduleRun = v.scheduleRun;
+  }
   if (v.messageId != null && v.messageId !== '') source.messageId = requiredText(v.messageId, 200, '来源消息 ID');
   if (v.speaker != null && v.speaker !== '') source.speaker = requiredText(v.speaker, 100, '来源说话人');
   if (v.speakerId != null && v.speakerId !== '') source.speakerId = requiredText(v.speakerId, 200, '来源说话人 ID');
@@ -249,9 +275,20 @@ function normalizeSource(v: unknown): KnowledgeSource {
 }
 
 function sourceKey(s: KnowledgeSource): string {
-  return [s.chatId ?? '', s.chatName ?? '', s.messageId ?? '', s.speaker ?? '', s.speakerId ?? '', s.note ?? ''].join(
-    '\0',
-  );
+  return [
+    s.chatId ?? '',
+    s.chatName ?? '',
+    s.topicId ?? '',
+    s.topicTitle ?? '',
+    s.opener ?? '',
+    s.openerId ?? '',
+    s.scheduleId ?? '',
+    s.scheduleRun ?? '',
+    s.messageId ?? '',
+    s.speaker ?? '',
+    s.speakerId ?? '',
+    s.note ?? '',
+  ].join('\0');
 }
 
 export function mergeSources(existing: KnowledgeSource[], incoming: KnowledgeSource[]): KnowledgeSource[] {
@@ -463,7 +500,10 @@ export class KnowledgeStore {
     return this.listBases().filter((b) => b.shared || mounted.has(b.name));
   }
 
-  saveBase(input: SaveBaseInput): KnowledgeBaseSummary {
+  saveBase(
+    input: SaveBaseInput,
+    options: { onBeforeCommit?: (oldName: string | undefined, newName: string) => void } = {},
+  ): KnowledgeBaseSummary {
     const name = text(input.name, baseNameLimit);
     const description = optionalLine(input.description, descriptionLimit, '知识库说明');
     const shared = Boolean(input.shared);
@@ -488,6 +528,7 @@ export class KnowledgeStore {
           now,
           now,
         );
+        options.onBeforeCommit?.(undefined, name);
         return;
       }
       if (!this.hasBase(oldName)) throw Error('知识库不存在：' + oldName);
@@ -504,17 +545,76 @@ export class KnowledgeStore {
         this.#run('update knowledge_entries set base=? where base=?', name, oldName);
         this.#run('update knowledge_revisions set base=? where base=?', name, oldName);
       }
+      options.onBeforeCommit?.(oldName, name);
     });
 
     return this.getBase(name);
   }
 
-  removeBase(name: unknown) {
+  // Clears superseded_by on any other entries pointing to deletedId, keeping their superseded status and reason and recording a revision.
+  #clearSupersededReferences(deletedId: string, now: number, actor: KnowledgeActor): string[] {
+    const rows = this.#all('select * from knowledge_entries where superseded_by=?', deletedId);
+    const clearedIds: string[] = [];
+    for (const row of rows) {
+      const ref = entryOf(row);
+      const before = snapshotOf(ref);
+      const updated: KnowledgeEntry = {
+        ...ref,
+        supersededBy: null,
+        updatedAt: now,
+        updatedBy: actor,
+      };
+      this.#run(
+        'update knowledge_entries set superseded_by=null, updated_at=?, updated_by=? where id=?',
+        updated.updatedAt,
+        JSON.stringify(updated.updatedBy),
+        updated.id,
+      );
+      this.#recordRevision(
+        updated.id,
+        updated.base,
+        'update',
+        now,
+        actor,
+        `原取代条目 ${deletedId} 已删除，已清空取代指向`,
+        before,
+        snapshotOf(updated),
+      );
+      clearedIds.push(updated.id);
+    }
+    return clearedIds;
+  }
+
+  removeBase(name: unknown, actor: KnowledgeActor = { kind: 'owner' }) {
     const base = this.getBase(name).name;
+    const now = this.#now();
     this.#tx(() => {
-      this.#run('delete from knowledge_entries where base=?', base);
-      this.#run('delete from knowledge_revisions where base=?', base);
+      const entries = this.#all('select * from knowledge_entries where base=?', base).map(entryOf);
+      for (const entry of entries) {
+        const referencing = this.#clearSupersededReferences(entry.id, now, actor);
+        this.#run('delete from knowledge_entries where id=?', entry.id);
+        this.#recordRevision(
+          entry.id,
+          entry.base,
+          'delete',
+          now,
+          actor,
+          referencing.length ? `随知识库删除；删除前曾取代条目：${referencing.join('、')}` : '随知识库删除',
+          snapshotOf(entry),
+          null,
+        );
+      }
       this.#run('delete from knowledge_bases where name=?', base);
+      this.#recordRevision(
+        `base:${base}`,
+        base,
+        'delete',
+        now,
+        actor,
+        `删除知识库「${base}」（共删除 ${entries.length} 条条目）`,
+        null,
+        null,
+      );
     });
   }
 
@@ -533,10 +633,13 @@ export class KnowledgeStore {
     if (!oneOf(knowledgeKinds, input.kind)) {
       throw Error(`类型无效，应为 ${knowledgeKinds.join('、')}`);
     }
-    const confidence = input.confidence == null ? 'confirmed' : input.confidence;
-    if (!oneOf(knowledgeConfidences, confidence)) {
+    if (input.confidence == null || input.confidence === '') {
+      throw Error('缺少可信度，应为 confirmed（已确认）或 single_source（只有一个人说过）');
+    }
+    if (!oneOf(knowledgeConfidences, input.confidence)) {
       throw Error(`可信度无效，应为 ${knowledgeConfidences.join('、')}`);
     }
+    const confidence = input.confidence;
     const sources = normalizeSources(input.sources);
     const externalKey = optionalKey(input.externalKey);
     const note = optionalLine(input.note, noteLimit, '修改说明') || null;
@@ -562,11 +665,8 @@ export class KnowledgeStore {
     };
 
     this.#tx(() => {
-      if (
-        externalKey &&
-        this.#one('select 1 from knowledge_entries where base=? and external_key=?', base, externalKey)
-      ) {
-        throw Error(`知识库「${base}」中已存在相同外部键的条目：${externalKey}`);
+      if (externalKey && this.#one('select 1 from knowledge_entries where external_key=?', externalKey)) {
+        throw Error(`已存在相同外部键的条目：${externalKey}`);
       }
       this.#run(
         `insert into knowledge_entries(
@@ -746,8 +846,10 @@ export class KnowledgeStore {
     const existing = this.getEntry(id);
     const now = this.#now();
     this.#tx(() => {
+      const referencing = this.#clearSupersededReferences(existing.id, now, actor);
       this.#run('delete from knowledge_entries where id=?', existing.id);
-      this.#recordRevision(existing.id, existing.base, 'delete', now, actor, null, snapshotOf(existing), null);
+      const note = referencing.length ? `删除前曾取代条目：${referencing.join('、')}` : null;
+      this.#recordRevision(existing.id, existing.base, 'delete', now, actor, note, snapshotOf(existing), null);
     });
   }
 
@@ -786,8 +888,10 @@ export class KnowledgeStore {
       params.push(options.status);
     }
 
+    // SQLite's lower() folds ASCII A-Z only, so fold only ASCII A-Z on query tokens so non-ASCII uppercase (e.g. Émile) still matches.
+    const asciiLower = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
     const tokens =
-      typeof options.query === 'string' ? options.query.trim().toLowerCase().split(/\s+/).filter(Boolean) : [];
+      typeof options.query === 'string' ? options.query.trim().split(/\s+/).filter(Boolean).map(asciiLower) : [];
     const scoreParts: string[] = [];
     const scoreParams: SQLInputValue[] = [];
     for (const token of tokens) {
@@ -862,8 +966,12 @@ export class KnowledgeStore {
     );
   }
 
-  // Batch-imports entries inside one transaction, deduplicating by (base, externalKey). Existing entries with the same key are updated
-  // in place when content changed and counted as unchanged when identical.
+  // Batch-imports entries inside one transaction, deduplicating globally by externalKey across all knowledge bases:
+  // - Same key with a different base moves the entry to the new base instead of duplicating it.
+  // - If an existing entry was modified or superseded by an agent or the owner since its last import (updatedBy.kind !== 'import'),
+  //   re-importing skips it instead of overwriting their work.
+  // - Unmodified entries are updated in place with merged/deduplicated sources, and omitting status preserves the existing status.
+  // - Any supersededBy is validated to exist and not point to itself.
   importEntries(rawEntries: unknown, actor: KnowledgeActor): ImportResult {
     if (!Array.isArray(rawEntries) || !rawEntries.length) throw Error('缺少要导入的条目');
     if (rawEntries.length > 2000) throw Error('单次最多导入 2000 条');
@@ -878,22 +986,28 @@ export class KnowledgeStore {
       if (!oneOf(knowledgeKinds, raw.kind)) {
         throw Error(`第 ${index + 1} 条的类型无效，应为 ${knowledgeKinds.join('、')}`);
       }
-      const confidence = raw.confidence == null ? 'confirmed' : raw.confidence;
+      const confidence = raw.confidence == null ? 'single_source' : raw.confidence;
       if (!oneOf(knowledgeConfidences, confidence)) {
         throw Error(`第 ${index + 1} 条的可信度无效，应为 ${knowledgeConfidences.join('、')}`);
       }
-      const status = raw.status == null ? 'active' : raw.status;
-      if (!oneOf(knowledgeStatuses, status)) {
-        throw Error(`第 ${index + 1} 条的状态无效，应为 ${knowledgeStatuses.join('、')}`);
+      const hasStatus = raw.status != null && raw.status !== '';
+      let status: KnowledgeStatus | undefined;
+      if (hasStatus) {
+        if (!oneOf(knowledgeStatuses, raw.status)) {
+          throw Error(`第 ${index + 1} 条的状态无效，应为 ${knowledgeStatuses.join('、')}`);
+        }
+        status = raw.status;
       }
+      const hasSupersededBy = raw.supersededBy !== undefined;
       const supersededBy =
-        status === 'superseded' && raw.supersededBy != null && raw.supersededBy !== ''
-          ? requiredText(raw.supersededBy, 100, `第 ${index + 1} 条的 supersededBy`)
-          : null;
+        raw.supersededBy == null || raw.supersededBy === ''
+          ? null
+          : requiredText(raw.supersededBy, 100, `第 ${index + 1} 条的 supersededBy`);
+      const hasSupersededReason = raw.supersededReason !== undefined;
       const supersededReason =
-        status === 'superseded' && raw.supersededReason != null && raw.supersededReason !== ''
-          ? optionalLine(raw.supersededReason, reasonLimit, `第 ${index + 1} 条的失效原因`) || null
-          : null;
+        raw.supersededReason == null || raw.supersededReason === ''
+          ? null
+          : optionalLine(raw.supersededReason, reasonLimit, `第 ${index + 1} 条的失效原因`) || null;
       const sources = normalizeSources(raw.sources);
       return {
         base,
@@ -904,23 +1018,25 @@ export class KnowledgeStore {
         kind: raw.kind,
         confidence,
         status,
+        hasSupersededBy,
         supersededBy,
+        hasSupersededReason,
         supersededReason,
         sources,
       };
     });
 
-    const result: ImportResult = { created: 0, updated: 0, unchanged: 0, entries: [] };
+    const result: ImportResult = { created: 0, updated: 0, unchanged: 0, skipped: 0, entries: [] };
 
     this.#tx(() => {
       for (const item of prepared) {
         const now = this.#now();
-        const row = this.#one(
-          'select * from knowledge_entries where base=? and external_key=?',
-          item.base,
-          item.externalKey,
-        );
+        const row = this.#one('select * from knowledge_entries where external_key=?', item.externalKey);
         if (!row) {
+          const status: KnowledgeStatus = item.status ?? 'active';
+          const supersededBy = status === 'superseded' ? item.supersededBy : null;
+          const supersededReason = status === 'superseded' ? item.supersededReason : null;
+          if (supersededBy) this.getEntry(supersededBy);
           const entry: KnowledgeEntry = {
             id: uuid(),
             base: item.base,
@@ -929,9 +1045,9 @@ export class KnowledgeStore {
             body: item.body,
             kind: item.kind,
             confidence: item.confidence,
-            status: item.status,
-            supersededBy: item.supersededBy,
-            supersededReason: item.supersededReason,
+            status,
+            supersededBy,
+            supersededReason,
             sources: item.sources,
             externalKey: item.externalKey,
             createdAt: now,
@@ -968,18 +1084,43 @@ export class KnowledgeStore {
         }
 
         const existing = entryOf(row);
+        if (existing.updatedBy.kind !== 'import') {
+          result.skipped++;
+          result.entries.push({
+            id: existing.id,
+            base: existing.base,
+            externalKey: item.externalKey,
+            action: 'skipped',
+            reason: '导入后被改过，已跳过',
+          });
+          continue;
+        }
+
+        const nextStatus: KnowledgeStatus = item.status ?? existing.status;
+        let nextSupersededBy = item.hasSupersededBy ? item.supersededBy : existing.supersededBy;
+        let nextSupersededReason = item.hasSupersededReason ? item.supersededReason : existing.supersededReason;
+        if (nextStatus === 'active') {
+          nextSupersededBy = null;
+          nextSupersededReason = null;
+        } else if (nextSupersededBy) {
+          if (nextSupersededBy === existing.id) throw Error('取代条目不能指向自己');
+          this.getEntry(nextSupersededBy);
+        }
+
+        const mergedSources = mergeSources(existing.sources, item.sources);
         const before = snapshotOf(existing);
         const updated: KnowledgeEntry = {
           ...existing,
+          base: item.base,
           title: item.title,
           summary: item.summary,
           body: item.body,
           kind: item.kind,
           confidence: item.confidence,
-          status: item.status,
-          supersededBy: item.supersededBy,
-          supersededReason: item.supersededReason,
-          sources: item.sources,
+          status: nextStatus,
+          supersededBy: nextSupersededBy,
+          supersededReason: nextSupersededReason,
+          sources: mergedSources,
           updatedAt: now,
           updatedBy: actor,
         };
@@ -997,9 +1138,10 @@ export class KnowledgeStore {
 
         this.#run(
           `update knowledge_entries
-           set title=?, summary=?, body=?, kind=?, confidence=?, status=?,
+           set base=?, title=?, summary=?, body=?, kind=?, confidence=?, status=?,
                superseded_by=?, superseded_reason=?, sources=?, updated_at=?, updated_by=?
            where id=?`,
+          updated.base,
           updated.title,
           updated.summary,
           updated.body,
