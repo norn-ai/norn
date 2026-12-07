@@ -4,7 +4,6 @@ import type { UserEvent } from '@testing-library/user-event';
 import type { ReactElement } from 'react';
 import { expect, test, vi } from 'vitest';
 import type { ConsoleState } from '../../../console-state.ts';
-import { AppDialog } from './AppDialog.tsx';
 import { ClientTokenDialog } from './ClientTokenDialog.tsx';
 import { RegistrationDialog } from './RegistrationDialog.tsx';
 import { SkillDialog } from './SkillDialog.tsx';
@@ -12,8 +11,6 @@ import { base64, bodyOf, deferred, reply, sampleState, stubFetch } from '../test
 
 // In these tests, ! after a DOM query marks an element that the test has just rendered.
 
-const optionLabels = (label: string) =>
-  [...screen.getByLabelText<HTMLSelectElement>(label).options].map((option) => option.textContent);
 // Paragraphs in the open dialog other than the error line: forms carry no captions or explanations.
 const prose = () =>
   [...document.querySelectorAll('dialog p')]
@@ -23,7 +20,6 @@ const prose = () =>
 test('form dialogs head with their title next to the close button and hold no explanatory text other than field hints', () => {
   const state = sampleState();
   const forms: [ReactElement, string, string[]][] = [
-    [<AppDialog onClose={vi.fn()} onSaved={vi.fn()} />, '应用配置', []],
     [<SkillDialog onClose={vi.fn()} onSaved={vi.fn()} />, '新建 skill', []],
     [
       <SkillDialog
@@ -77,57 +73,6 @@ test('the client token dialog warns that a new token replaces the old one, then 
   expect(await screen.findByText('机器连接不存在')).toBeTruthy();
   expect(screen.queryByLabelText('客户端配置')).toBeNull();
   expect(onIssued).toHaveBeenCalledTimes(1);
-});
-
-test('app form defaults to Feishu, splits allowed users and clears the secret after saving', async () => {
-  const fetch = stubFetch({ '/api/apps/save': reply({ error: '该应用已添加' }, 400) });
-  const user = userEvent.setup();
-  const { unmount } = render(<AppDialog onClose={vi.fn()} onSaved={vi.fn()} />);
-  expect(screen.getByLabelText<HTMLSelectElement>('API 环境').value).toBe('feishu');
-  unmount();
-
-  render(<AppDialog app={sampleState().apps[1]} onClose={vi.fn()} onSaved={vi.fn()} />);
-  expect(screen.getByLabelText<HTMLInputElement>('应用名称').value).toBe('备用应用');
-  expect(prose()).toEqual([]);
-  expect(screen.getByLabelText<HTMLInputElement>('App ID').value).toBe('cli_spare');
-  expect(screen.getByLabelText<HTMLSelectElement>('API 环境').value).toBe('lark');
-  await user.type(screen.getByLabelText('App Secret'), 'new-secret');
-  await user.type(screen.getByLabelText('允许操作的用户 open_id'), 'ou_a, ou_b{Enter}ou_c');
-  await user.click(screen.getByRole('button', { name: '保存应用' }));
-  expect(await screen.findByText('该应用已添加')).toBeTruthy();
-  expect(bodyOf(fetch, '/api/apps/save')).toEqual({
-    id: 'app-2',
-    name: '备用应用',
-    appId: 'cli_spare',
-    appSecret: 'new-secret',
-    domain: 'lark',
-    allowedUsers: ['ou_a', 'ou_b', 'ou_c'],
-  });
-  expect(screen.getByLabelText<HTMLInputElement>('App Secret').value).toBe('');
-});
-
-test('app form offers a custom domain with an address field, and saves the address as the domain', async () => {
-  const fetch = stubFetch({ '/api/apps/save': {} });
-  const user = userEvent.setup();
-  render(<AppDialog onClose={vi.fn()} onSaved={vi.fn()} />);
-  expect(optionLabels('API 环境')).toEqual(['飞书开放平台', 'Lark 国际版', '自定义域名']);
-  expect(screen.queryByLabelText('自定义域名地址')).toBeNull();
-  await user.type(screen.getByLabelText('应用名称'), '示例应用');
-  await user.type(screen.getByLabelText('App ID'), 'cli_example');
-  await user.type(screen.getByLabelText('App Secret'), 'secret');
-  await user.selectOptions(screen.getByLabelText('API 环境'), '自定义域名');
-  const address = screen.getByLabelText<HTMLInputElement>('自定义域名地址');
-  expect(address.placeholder).toBe('https://open.example.com');
-  await user.type(address, 'https://open.example.com');
-  await user.click(screen.getByRole('button', { name: '保存应用' }));
-  expect(bodyOf(fetch, '/api/apps/save')).toMatchObject({ domain: 'https://open.example.com' });
-});
-
-test('app form shows the address of an app with a custom domain', () => {
-  const custom = { ...sampleState().apps[1], domain: 'https://open.example.com' as const };
-  render(<AppDialog app={custom} onClose={vi.fn()} onSaved={vi.fn()} />);
-  expect(screen.getByLabelText<HTMLSelectElement>('API 环境').value).toBe('custom');
-  expect(screen.getByLabelText<HTMLInputElement>('自定义域名地址').value).toBe('https://open.example.com');
 });
 
 // Replaces the text of a field with text, which may hold characters that user.type would read as keys.

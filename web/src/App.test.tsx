@@ -118,7 +118,7 @@ test('navigation switches the title, breadcrumb and page action, and closes the 
   stubFetch({ '/api/state': sampleState() });
   const user = userEvent.setup();
   render(<App />);
-  expect(await screen.findByRole('button', { name: '+ 添加飞书' })).toBeTruthy();
+  expect(await screen.findByRole('button', { name: '添加飞书' })).toBeTruthy();
   expect(pageTitle()).toBe('平台连接');
 
   await user.click(screen.getByRole('button', { name: '打开导航' }));
@@ -157,7 +157,7 @@ test('navigation switches the title, breadcrumb and page action, and closes the 
 test('the sidebar groups the pages into connections, work configuration and what is running', async () => {
   stubFetch({ '/api/state': sampleState() });
   render(<App />);
-  await screen.findByRole('button', { name: '+ 添加飞书' });
+  await screen.findByRole('button', { name: '添加飞书' });
   const groups = [...document.querySelectorAll('.sidebar .nav-label')].map((label) => [
     label.textContent,
     [...label.nextElementSibling!.querySelectorAll('button')].map((b) => b.textContent),
@@ -173,7 +173,7 @@ test('the breadcrumb names the sidebar group of the page', async () => {
   stubFetch({ '/api/state': sampleState() });
   const user = userEvent.setup();
   render(<App />);
-  await screen.findByRole('button', { name: '+ 添加飞书' });
+  await screen.findByRole('button', { name: '添加飞书' });
   const crumbs = () => document.querySelector('.topbar .crumbs')!.textContent;
   for (const [button, crumb] of [
     ['项目2', '工作配置/项目'],
@@ -190,7 +190,7 @@ test('the topbar ends with the theme button', async () => {
   stubFetch({ '/api/state': sampleState() });
   const user = userEvent.setup();
   render(<App />);
-  await screen.findByRole('button', { name: '+ 添加飞书' });
+  await screen.findByRole('button', { name: '添加飞书' });
   const topbar = document.querySelector<HTMLElement>('.topbar')!;
   expect(topbar.lastElementChild).toBe(within(topbar).getByRole('button', { name: '主题：跟随系统' }));
   expect(topbar.textContent).toBe('连接管理/平台连接');
@@ -202,9 +202,10 @@ test('page headings hold only their titles and the page action without redundant
   stubFetch({ '/api/state': sampleState() });
   const user = userEvent.setup();
   render(<App />);
-  await screen.findByRole('button', { name: '+ 添加飞书' });
+  await screen.findByRole('button', { name: '添加飞书' });
   const headings = () => [...document.querySelectorAll('.heading, .section-heading')].map((el) => el.textContent);
-  expect(headings()).toEqual(['平台连接+ 添加飞书']);
+  expect(screen.getByRole('heading', { level: 1, name: '平台连接' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: '添加飞书' })).toBeTruthy();
   await user.click(nav('机器连接'));
   expect(screen.getByRole('heading', { level: 1, name: '机器连接' })).toBeTruthy();
   expect(screen.getByRole('button', { name: '添加机器' })).toBeTruthy();
@@ -240,7 +241,7 @@ test('empty pages show only a short status', async () => {
   stubFetch({ '/api/state': state });
   const user = userEvent.setup();
   render(<App />);
-  await screen.findByRole('button', { name: '+ 添加飞书' });
+  await screen.findByRole('button', { name: '添加飞书' });
   expect(document.querySelector('.empty-state')!.textContent).toBe('暂无飞书应用');
   await user.click(nav('机器连接'));
   expect(document.querySelector('.empty-state')!.textContent).toBe('暂无机器');
@@ -292,7 +293,7 @@ test('machines master-detail lists runtime agents, shows client status/errors, c
   });
   const user = userEvent.setup();
   render(<App />);
-  await screen.findByText('工作助手');
+  await screen.findByRole('heading', { level: 1, name: '平台连接' });
   await user.click(nav('机器连接'));
 
   // machine-b is selected by default; shows runtime agents and client host.
@@ -413,7 +414,7 @@ test('bindings master-detail shows group and direct chats, instant-saves routing
   });
   const user = userEvent.setup();
   render(<App />);
-  await screen.findByText('工作助手');
+  await screen.findByRole('heading', { level: 1, name: '平台连接' });
   await user.click(nav('会话绑定'));
 
   // First binding (group) is selected automatically.
@@ -745,7 +746,7 @@ test('bindings page shows session counts and jumps to sessions page pre-filtered
   stubFetch({ '/api/state': state });
   const user = userEvent.setup();
   render(<App />);
-  await screen.findByText('工作助手');
+  await screen.findByRole('heading', { level: 1, name: '平台连接' });
 
   await user.click(nav('会话绑定'));
   expect(document.querySelector('.topics-row')).toBeNull();
@@ -1010,21 +1011,17 @@ test('only disabled apps and machines offer configure/edit and remove', async ()
   stubFetch({ '/api/state': sampleState() });
   const user = userEvent.setup();
   render(<App />);
-  await screen.findByText('工作助手');
+  await screen.findByRole('heading', { level: 1, name: '平台连接' });
 
-  const enabledApp = card('工作助手');
-  expect(within(enabledApp).getByRole('button', { name: '停用' })).toBeTruthy();
-  expect(within(enabledApp).queryByRole('button', { name: '配置' })).toBeNull();
-  expect(within(enabledApp).queryByRole('button', { name: '移除' })).toBeNull();
-  const disabledApp = card('备用应用');
-  expect(within(disabledApp).getByRole('button', { name: '启用连接' })).toBeTruthy();
-  expect(within(disabledApp).getByRole('button', { name: '移除' })).toBeTruthy();
+  const detail = () => document.querySelector<HTMLElement>('.md-detail')!;
+  expect(within(detail()).getByRole('button', { name: '停用' })).toBeTruthy();
+  expect(within(detail()).queryByRole('button', { name: '应用名称' })).toBeNull();
+  expect(within(detail()).queryByRole('button', { name: '移除' })).toBeNull();
 
-  await user.click(within(disabledApp).getByRole('button', { name: '配置' }));
-  expect(screen.getByRole('heading', { name: '应用配置' })).toBeTruthy();
-  expect(screen.getByLabelText<HTMLInputElement>('App ID').value).toBe('cli_spare');
-  await user.click(screen.getByRole('button', { name: '取消' }));
-  expect(document.querySelector('dialog')).toBeNull();
+  await user.click(screen.getByRole('button', { name: /备用应用/ }));
+  expect(within(detail()).getByRole('button', { name: '启用连接' })).toBeTruthy();
+  expect(within(detail()).getByRole('button', { name: '移除' })).toBeTruthy();
+  expect(within(detail()).getByRole('button', { name: 'App ID' })).toBeTruthy();
 
   await user.click(nav('机器连接'));
   expect(screen.queryByRole('button', { name: '机器名称' })).toBeNull();
@@ -1047,7 +1044,7 @@ test('card actions disable their button while pending; a new toast replaces the 
   render(<App />);
   await flush();
 
-  const verifyButton = within(card('工作助手')).getByRole<HTMLButtonElement>('button', { name: '验证凭证' });
+  const verifyButton = screen.getByRole<HTMLButtonElement>('button', { name: '验证凭证' });
   fireEvent.click(verifyButton);
   await flush();
   expect(verifyButton.disabled).toBe(true);
@@ -1060,7 +1057,7 @@ test('card actions disable their button while pending; a new toast replaces the 
   expect(toast.classList.contains('hidden')).toBe(false);
 
   await flush(3000);
-  fireEvent.click(within(card('工作助手')).getByRole('button', { name: '停用' }));
+  fireEvent.click(screen.getByRole('button', { name: '停用' }));
   await flush();
   expect(bodyOf(fetch, '/api/apps/toggle')).toEqual({ id: 'app-1', enabled: false });
   expect(toast.textContent).toBe('连接失败：凭证无效');
@@ -1076,7 +1073,7 @@ test('schedules page shows empty state and renders schedules with run outcomes a
   stubFetch({ '/api/state': empty });
   const user = userEvent.setup();
   const { unmount } = render(<App />);
-  await screen.findByText('工作助手');
+  await screen.findByRole('heading', { level: 1, name: '平台连接' });
   await user.click(nav('自动化任务'));
   expect(screen.getByText('还没有自动化任务')).toBeTruthy();
   unmount();
@@ -1121,7 +1118,7 @@ test('schedules page shows empty state and renders schedules with run outcomes a
   ];
   stubFetch({ '/api/state': populated });
   render(<App />);
-  await screen.findByText('工作助手');
+  await screen.findByRole('heading', { level: 1, name: '平台连接' });
   await user.click(nav('自动化任务'));
   expect(screen.getByRole('heading', { level: 2, name: '每小时巡检告警' })).toBeTruthy();
   expect(screen.getByText('独立运行')).toBeTruthy();
@@ -1137,7 +1134,7 @@ test('adding Feishu opens /connect synchronously in the click and falls back to 
   render(<App />);
   await flush();
 
-  fireEvent.click(screen.getByRole('button', { name: '+ 添加飞书' }));
+  fireEvent.click(screen.getByRole('button', { name: '添加飞书' }));
   expect(open).toHaveBeenCalledWith('/connect', '_blank');
   expect(assign).toHaveBeenCalledWith('/connect');
 });
@@ -1152,7 +1149,7 @@ test('the registration dialog polls every 1.2s while open and finishes on the pl
   render(<App />);
   await flush();
 
-  fireEvent.click(screen.getByRole('button', { name: '+ 添加飞书' }));
+  fireEvent.click(screen.getByRole('button', { name: '添加飞书' }));
   expect(open).toHaveBeenCalledWith('/connect', '_blank');
   expect(assign).not.toHaveBeenCalled();
   await flush();
@@ -1175,14 +1172,106 @@ test('the registration dialog polls every 1.2s while open and finishes on the pl
   expect(callsTo(fetch, '/api/state')).toBe(closed);
 });
 
-test('app cards show the bot avatar synced from Feishu, fall back to the Feishu icon and no longer repeat a bot name', async () => {
-  stubFetch({ '/api/state': sampleState() });
+test('platforms master-detail shows bot avatar fallback, inline edits disabled app fields preserving others, and supports manual inline creation', async () => {
+  const state = sampleState();
+  const fetch = stubFetch({
+    '/api/state': () => state,
+    '/api/apps/save': (body: {
+      id?: string;
+      name: string;
+      appId: string;
+      appSecret: string;
+      domain: ConsoleState['apps'][number]['domain'];
+      allowedUsers: string[];
+    }) => {
+      if (body.id) {
+        state.apps = state.apps.map((a) =>
+          a.id === body.id
+            ? { ...a, name: body.name, appId: body.appId, domain: body.domain, allowedUsers: body.allowedUsers }
+            : a,
+        );
+        return { id: body.id };
+      }
+      state.apps.push({
+        id: 'app-9',
+        name: body.name,
+        appId: body.appId,
+        appSecret: undefined,
+        hasSecret: true,
+        domain: body.domain,
+        allowedUsers: body.allowedUsers,
+        enabled: false,
+        verifiedAt: null,
+        connection: 'disabled',
+        error: '',
+      });
+      return { id: 'app-9' };
+    },
+  });
+  const user = userEvent.setup();
   render(<App />);
-  await screen.findByText('工作助手');
-  expect(card('工作助手').querySelector('.card-icon img')!.getAttribute('src')).toBe(avatar);
-  expect(card('备用应用').querySelector('.card-icon img')).toBeNull();
-  expect(card('备用应用').querySelector('.card-icon use')!.getAttribute('href')).toBe('#i-feishu');
-  expect(card('工作助手').querySelector('.card-detail > span')!.textContent).toBe('凭证已验证');
+  await screen.findByRole('heading', { level: 1, name: '平台连接' });
+  const detail = () => document.querySelector<HTMLElement>('.md-detail')!;
+
+  // First app (工作助手) has avatar and verified status.
+  expect(detail().querySelector('.md-detail-icon img')!.getAttribute('src')).toBe(avatar);
+  expect(within(detail()).getByText('凭证已验证')).toBeTruthy();
+
+  // Select disabled 备用应用: fallback Feishu icon + inline editable fields.
+  await user.click(screen.getByRole('button', { name: /备用应用/ }));
+  expect(window.location.hash).toBe('#platforms/app-2');
+  expect(detail().querySelector('.md-detail-icon img')).toBeNull();
+  expect(detail().querySelector('.md-detail-icon use')!.getAttribute('href')).toBe('#i-feishu');
+
+  // Inline edit allowedUsers preserves name, appId, domain.
+  await user.click(within(detail()).getByRole('button', { name: '允许操作的用户 open_id' }));
+  const usersInput = within(detail()).getByLabelText('允许操作的用户 open_id');
+  await user.clear(usersInput);
+  await user.type(usersInput, 'ou_a, ou_b{Enter}ou_c');
+  await user.click(within(detail()).getByRole('button', { name: '保存' }));
+  await waitFor(() =>
+    expect(bodyOf(fetch, '/api/apps/save')).toEqual({
+      id: 'app-2',
+      name: '备用应用',
+      appId: 'cli_spare',
+      appSecret: '',
+      domain: 'lark',
+      allowedUsers: ['ou_a', 'ou_b', 'ou_c'],
+    }),
+  );
+
+  // Switch API environment to custom domain and save address.
+  await user.selectOptions(within(detail()).getByLabelText('API 环境'), 'custom');
+  await user.click(within(detail()).getByRole('button', { name: '自定义域名地址' }));
+  await user.type(within(detail()).getByLabelText('自定义域名地址'), 'https://open.example.com{Enter}');
+  await waitFor(() =>
+    expect(bodyOf(fetch, '/api/apps/save')).toMatchObject({
+      id: 'app-2',
+      domain: 'https://open.example.com',
+      allowedUsers: ['ou_a', 'ou_b', 'ou_c'],
+    }),
+  );
+
+  // Manual inline creation via RegistrationDialog's 手动接入 button.
+  vi.spyOn(window, 'open').mockReturnValue({} as Window);
+  await user.click(screen.getByRole('button', { name: '添加飞书' }));
+  await user.click(within(dialog()).getByRole('button', { name: '手动接入' }));
+  expect(dialog()).toBeNull();
+  expect(within(detail()).getByRole('heading', { level: 2, name: '手动接入飞书应用' })).toBeTruthy();
+  await user.type(within(detail()).getByLabelText('应用名称'), '示例应用');
+  await user.type(within(detail()).getByLabelText('App ID'), 'cli_example');
+  await user.type(within(detail()).getByLabelText('App Secret'), 'secret');
+  await user.click(within(detail()).getByRole('button', { name: '创建' }));
+  await waitFor(() =>
+    expect(bodyOf(fetch, '/api/apps/save')).toEqual({
+      name: '示例应用',
+      appId: 'cli_example',
+      appSecret: 'secret',
+      domain: 'feishu',
+      allowedUsers: [],
+    }),
+  );
+  expect(window.location.hash).toBe('#platforms/app-9');
 });
 
 test('destructive actions ask for confirmation before sending a request, and cancelling sends nothing', async () => {
@@ -1198,14 +1287,15 @@ test('destructive actions ask for confirmation before sending a request, and can
   await screen.findByText('备用应用');
 
   // Cancelling app removal sends no request.
-  await user.click(within(card('备用应用')).getByRole('button', { name: '移除' }));
+  await user.click(screen.getByRole('button', { name: /备用应用/ }));
+  await user.click(screen.getByRole('button', { name: '移除' }));
   expect(within(dialog()).getByRole('heading', { name: '移除飞书应用？' })).toBeTruthy();
   await user.click(within(dialog()).getByRole('button', { name: '取消' }));
   expect(document.querySelector('dialog')).toBeNull();
   expect(callsTo(fetch, '/api/apps/remove')).toBe(0);
 
   // Confirming app removal sends the request.
-  await user.click(within(card('备用应用')).getByRole('button', { name: '移除' }));
+  await user.click(screen.getByRole('button', { name: '移除' }));
   await user.click(within(dialog()).getByRole('button', { name: '移除' }));
   await waitFor(() => expect(document.querySelector('dialog')).toBeNull());
   expect(bodyOf(fetch, '/api/apps/remove')).toEqual({ id: 'app-2' });
@@ -1242,14 +1332,15 @@ test('error toasts have error styling and can be dismissed manually while info t
   });
   const user = userEvent.setup();
   render(<App />);
-  await screen.findByText('工作助手');
+  await screen.findByRole('heading', { level: 1, name: '平台连接' });
 
-  await user.click(within(card('工作助手')).getByRole('button', { name: '验证凭证' }));
+  await user.click(screen.getByRole('button', { name: '验证凭证' }));
   const infoToast = await screen.findByRole('status');
   expect(infoToast.textContent).toContain('应用凭证验证通过');
   expect(infoToast.classList.contains('toast--error')).toBe(false);
 
-  await user.click(within(card('备用应用')).getByRole('button', { name: '验证凭证' }));
+  await user.click(screen.getByRole('button', { name: /备用应用/ }));
+  await user.click(screen.getByRole('button', { name: '验证凭证' }));
   const errorToast = await screen.findByRole('alert');
   expect(errorToast.textContent).toContain('应用凭证无效');
   expect(errorToast.classList.contains('toast--error')).toBe(true);
@@ -1308,7 +1399,7 @@ test('disabled machines hide refresh, direct-chat bindings hide edit, empty sess
   stubFetch({ '/api/state': state });
   const user = userEvent.setup();
   render(<App />);
-  await screen.findByText('工作助手');
+  await screen.findByRole('heading', { level: 1, name: '平台连接' });
 
   await user.click(nav('机器连接'));
   expect(screen.getByRole('button', { name: '刷新' })).toBeTruthy();

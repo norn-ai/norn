@@ -6,7 +6,6 @@ import { Sidebar } from './components/Sidebar.tsx';
 import { Toast } from './components/Toast.tsx';
 import type { ToastMessage, ToastTone } from './components/Toast.tsx';
 import { Topbar } from './components/Topbar.tsx';
-import { AppDialog } from './dialogs/AppDialog.tsx';
 import { ClientTokenDialog } from './dialogs/ClientTokenDialog.tsx';
 import type { SavedMachine } from './dialogs/ClientTokenDialog.tsx';
 import { ConfirmDialog } from './dialogs/ConfirmDialog.tsx';
@@ -15,7 +14,7 @@ import { RegistrationDialog } from './dialogs/RegistrationDialog.tsx';
 import { SessionDetailDialog } from './dialogs/SessionDetailDialog.tsx';
 import { SkillDialog } from './dialogs/SkillDialog.tsx';
 import { assign, reload } from './location.ts';
-import type { ConsoleApp, SkillWithFiles } from './model.ts';
+import type { SkillWithFiles } from './model.ts';
 import { AgentConfigsPage } from './pages/AgentConfigsPage.tsx';
 import { BindingsPage } from './pages/BindingsPage.tsx';
 import { LoginPage } from './pages/LoginPage.tsx';
@@ -32,10 +31,9 @@ import { useBridge } from './useBridge.ts';
 
 // The dialogs, and the props they open with (see openDialog): the machine, app, skill, project, agent configuration or binding a dialog is
 // about, or for registration the id of the registration before it. A project and an agent configuration are also created in their dialogs.
-type DialogKind = 'client-token' | 'app' | 'skill' | 'registration' | 'session' | 'confirm';
+type DialogKind = 'client-token' | 'skill' | 'registration' | 'session' | 'confirm';
 type DialogProps = {
   machine?: ConsoleMachine | SavedMachine;
-  app?: ConsoleApp;
   skill?: SkillWithFiles;
   topic?: ConsoleTopic;
   previousId?: string;
@@ -204,11 +202,12 @@ export function App() {
 
   function configureRegistered() {
     const app = state.apps.find((a) => a.id === state.registration?.appId);
-    if (app && !app.enabled) openDialog('app', { app });
-    else {
-      setDialog(null);
-      navigate('platforms');
-    }
+    setDialog(null);
+    dirtyKeys.current.clear();
+    setPage('platforms');
+    setCreating(false);
+    setSelectedId(app?.id ?? '');
+    pushRouteHash('platforms', app?.id ?? '');
   }
 
   function logout() {
@@ -241,10 +240,9 @@ export function App() {
 
   const info = pageInfo[page];
   const pageActions: { [P in Page]?: () => void } = {
-    platforms: openRegistration,
     skills: () => openDialog('skill'),
   };
-  const splitPages: Page[] = ['schedules', 'agentConfigs', 'projects', 'bindings', 'machines'];
+  const splitPages: Page[] = ['schedules', 'agentConfigs', 'projects', 'bindings', 'machines', 'platforms'];
   const isSplit = splitPages.includes(page);
   const pageProps: PageProps = {
     state,
@@ -277,12 +275,12 @@ export function App() {
               {page === 'machines' && (
                 <MachinesPage {...masterDetailProps} openToken={(machine) => openDialog('client-token', { machine })} />
               )}
+              {page === 'platforms' && <PlatformsPage {...masterDetailProps} openRegistration={openRegistration} />}
             </div>
           ) : (
             <div className="page-scroll">
               <div className="content">
                 <PageHeading info={info} onAction={pageActions[page]} />
-                {page === 'platforms' && <PlatformsPage {...pageProps} openApp={(app) => openDialog('app', { app })} />}
                 {page === 'skills' && (
                   <SkillsPage {...pageProps} openSkill={(skill) => openDialog('skill', { skill })} />
                 )}
@@ -304,7 +302,6 @@ export function App() {
       {dialog?.kind === 'client-token' && (
         <ClientTokenDialog key={dialog.key} machine={dialog.machine!} onClose={closeDialog} onIssued={refresh} />
       )}
-      {dialog?.kind === 'app' && <AppDialog key={dialog.key} app={dialog.app} onClose={closeDialog} onSaved={saved} />}
       {dialog?.kind === 'skill' && (
         <SkillDialog key={dialog.key} skill={dialog.skill} onClose={closeDialog} onSaved={saved} />
       )}
@@ -320,7 +317,12 @@ export function App() {
             navigate('platforms');
           }}
           onConfigure={configureRegistered}
-          onManual={() => openDialog('app')}
+          onManual={() => {
+            setDialog(null);
+            dirtyKeys.current.clear();
+            setPage('platforms');
+            setCreating(true);
+          }}
           onClose={closeDialog}
         />
       )}
