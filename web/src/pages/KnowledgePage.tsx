@@ -641,7 +641,11 @@ export function KnowledgePage({
             <span className="kb-item-tags">{`${e.base} · ${knowledgeKindLabel(e.kind)}`}</span>
           </span>
         }
-        aside={formatRelativeTime(e.updatedAt)}
+        aside={
+          <time dateTime={new Date(e.updatedAt).toISOString()} title={formatDateTime(e.updatedAt)}>
+            {formatRelativeTime(e.updatedAt)}
+          </time>
+        }
       />
     );
   });

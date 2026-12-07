@@ -379,7 +379,6 @@ tbody tr.session-row--closed:hover td { opacity: 1; }
 .session-title-button { display: block; width: 100%; padding: 0; border: 0; background: none; color: var(--ink); font: 500 var(--text-base)/1.45 var(--sans); text-align: left; cursor: pointer; overflow-wrap: anywhere; }
 .session-title-button:hover { text-decoration: underline; }
 .session-error { margin: 4px 0 0; font: var(--text-xs)/1.5 var(--mono); color: var(--bad-ink); overflow-wrap: anywhere; }
-.session-time { font: var(--text-xs)/1.5 var(--mono); font-variant-numeric: tabular-nums; color: var(--faint); }
 
 /* ---------- session detail dialog ---------- */
 dialog.dialog-session-detail { width: min(760px, calc(100vw - 24px)); }
@@ -603,6 +602,7 @@ dialog h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; }
 .md-item-meta { display: block; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .md-item-meta .i { width: 13px; height: 13px; margin-right: 5px; vertical-align: -2px; color: var(--faint); }
 .md-item-aside { flex: none; font-size: 11.5px; color: var(--faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.md-item-aside time { font: 11.5px/1.4 var(--mono); font-variant-numeric: tabular-nums; }
 
 .md-detail { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--panel); }
 .md-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex: none; height: 56px; min-height: 56px; padding: 8px 24px; border-bottom: 1px solid var(--line); }

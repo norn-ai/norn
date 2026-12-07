@@ -6,7 +6,7 @@ import { EmptyState } from '../components/EmptyState.tsx';
 import { Icon } from '../components/Icon.tsx';
 import { PropSection } from '../components/InlineFields.tsx';
 import { DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
-import { formatDateTime, formatTranscriptTime, taskStatus, topicStatus } from '../model.ts';
+import { formatDateTime, formatRelativeTime, formatTranscriptTime, taskStatus, topicStatus } from '../model.ts';
 import type { BridgeState } from '../useBridge.ts';
 
 type Scope = 'open' | 'all';
@@ -216,8 +216,8 @@ export function SessionsPage({ state, selectedId, onSelect, bindingId, onBinding
             badge={<Badge tone={status.tone}>{status.label}</Badge>}
             meta={meta}
             aside={
-              <time className="session-time" dateTime={new Date(t.createdAt).toISOString()}>
-                {formatDateTime(t.createdAt)}
+              <time dateTime={new Date(t.createdAt).toISOString()} title={formatDateTime(t.createdAt)}>
+                {formatRelativeTime(t.createdAt)}
               </time>
             }
             onClick={() => onSelect(t.id)}
