@@ -336,7 +336,7 @@ test('bridge-task open reports a missing or blank title or prompt and options of
 });
 test('bridge-task --help describes open: its options, that the work goes to a new agent in a new topic, and what to do on each refusal', () => {
   for (const fact of [
-    '  bridge-task open [--chat <聊天名称>] --title <标题> --prompt <交接>',
+    '  bridge-task open [--chat <聊天名称>] [--project <项目名称>] [--agent-config <配置名称>] --title <标题> --prompt <交接>',
     '--prompt',
     '所有者自己和机器人的单聊',
     '不要再运行 open',
@@ -490,6 +490,116 @@ test('bridge-task --help describes ask: both forms, that the text is public to t
     '还没有飞书话题',
     '群成员开的话题不能向别的聊天提请求',
     '不能接着问',
+  ])
+    assert.ok(usage.includes(fact), fact);
+});
+test('bridge-task open sends --project and --agent-config as project and agentConfig, and says whether Bridge tells the caller how the new topic goes', async () => {
+  let notifies = true;
+  const answer = () => ({ topicId: 't2', chat: '私聊', title: '修登录问题', rootMessageId: 'om_root', notifies });
+  const client = await fakeClient(answer);
+  try {
+    const args = ['open', '--title', '修登录问题', '--prompt', 'x', '--project', 'webapp', '--agent-config=评审用'];
+    const told = await run(client.socket, args);
+    assert.deepEqual(told, {
+      code: 0,
+      out:
+        '已开话题「修登录问题」，在「私聊」里，话题 ID t2。新的 Agent 正在按你写的交接开始做。' +
+        '它的任务结束、它在终端里等待操作、意外退出或者没能启动时，Bridge 会把通知交给你，不用去查看。' +
+        '告诉所有者新话题在哪个聊天里、标题是什么；不要再运行 open。\n',
+      err: '',
+    });
+    notifies = false;
+    const untold = await run(client.socket, args);
+    assert.match(untold.out, /你不在飞书话题里，不会收到它的任何消息/);
+    assert.deepEqual(client.calls[0][1], {
+      op: 'open',
+      body: { title: '修登录问题', prompt: 'x', project: 'webapp', agentConfig: '评审用', agent: 'w1:p1' },
+    });
+    for (const [flag, error] of [
+      ['--project', /--project 不能为空/],
+      ['--agent-config', /--agent-config 不能为空/],
+    ] as const) {
+      const result = await run(client.socket, ['open', '--title', 't', '--prompt', 'x', flag, ' ']);
+      assert.equal(result.code, 2);
+      assert.match(result.err, error);
+    }
+    assert.equal(client.calls.length, 2);
+  } finally {
+    await client.close();
+  }
+});
+test('bridge-task list asks /tasks/list and prints each topic that the caller opened with its chat, id, state and task, or that there is none', async () => {
+  let topics = [
+    { title: '修登录', topicId: 't1', chat: '私聊', status: '运行中', task: '进行中' },
+    { title: '写周报', topicId: 't2', chat: '产品群', status: 'Agent 已退出', task: '已完成' },
+  ];
+  const client = await fakeClient(() => ({ topics }));
+  try {
+    assert.deepEqual(await run(client.socket, ['list']), {
+      code: 0,
+      out: [
+        '你开过的话题：',
+        '  「修登录」  在「私聊」，话题 ID t1，运行中，任务进行中',
+        '  「写周报」  在「产品群」，话题 ID t2，Agent 已退出，任务已完成',
+        '',
+      ].join('\n'),
+      err: '',
+    });
+    assert.equal((await run(client.socket, ['list', '--json'])).out, JSON.stringify({ topics }, null, 2) + '\n');
+    topics = [];
+    assert.equal((await run(client.socket, ['list'])).out, '你还没有开过话题。\n');
+    assert.deepEqual(client.calls[0], ['tasks', { op: 'list', body: { agent: 'w1:p1' } }, { timeoutMs: 60000 }]);
+    const wrong = await run(client.socket, ['list', '--title', 'x']);
+    assert.equal(wrong.code, 2);
+    assert.match(wrong.err, /list 不接受 --title/);
+  } finally {
+    await client.close();
+  }
+});
+test('bridge-task targets asks /tasks/targets and prints the projects and the agent configurations that open can name, or that none can start', async () => {
+  let configs = [
+    { name: 'machine-b · Claude', machine: 'machine-b', kind: 'Claude', description: '' },
+    { name: '评审用', machine: 'machine-b', kind: 'Codex', description: '评审合并请求' },
+  ];
+  const projects = [
+    { name: 'work', description: '' },
+    { name: 'webapp', description: '示例应用' },
+  ];
+  const client = await fakeClient(() => ({ projects, configs }));
+  try {
+    assert.deepEqual(await run(client.socket, ['targets']), {
+      code: 0,
+      out: [
+        'open 的 --project 可以用的项目（写完整的名称）：',
+        '  「work」',
+        '  「webapp」  示例应用',
+        'open 的 --agent-config 现在能启动的 Agent 配置（写完整的名称）：',
+        '  「machine-b · Claude」  machine-b 上的 Claude',
+        '  「评审用」  machine-b 上的 Codex：评审合并请求',
+        '',
+      ].join('\n'),
+      err: '',
+    });
+    configs = [];
+    assert.match((await run(client.socket, ['targets'])).out, /现在没有能启动的 Agent 配置：.*告诉所有者/);
+    assert.deepEqual(client.calls[0], ['tasks', { op: 'targets', body: { agent: 'w1:p1' } }, { timeoutMs: 60000 }]);
+  } finally {
+    await client.close();
+  }
+});
+test('bridge-task --help describes --project, --agent-config, list and targets, the notices that an opening agent gets, and what to do on each refusal', () => {
+  for (const fact of [
+    '  bridge-task list [--json]',
+    '  bridge-task targets [--json]',
+    '--project <项目名称>',
+    '--agent-config <配置名称>',
+    '[Bridge] 你开的话题',
+    '没有名为「…」的项目',
+    '没有名为「…」的 Agent 配置',
+    '所在的机器不在线',
+    '没有对群成员开放',
+    '固定用 Agent 配置',
+    '的话题都在项目',
   ])
     assert.ok(usage.includes(fact), fact);
 });

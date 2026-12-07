@@ -1,3 +1,4 @@
+import type { OpenedTopic } from './opened-topics.ts';
 // The resident agent of a direct chat (see Binding.resident): one agent that takes the owner's messages there, which Topics runs as a topic
 // a day (see Topics.toResident). This file holds what does not need the topics: when a day ends, and the words that Bridge gives the agent.
 
@@ -36,16 +37,13 @@ export const handoffPrompt =
 // The handoff of the session of yesterday, for a session that began while it was being written and so did not get it in its first prompt.
 export const lateHandoff = (handoff: string) => `[Bridge] 昨天的交接：\n${handoff}`;
 
-// A topic that the resident agent opened and whose task has not ended, as the first prompt of a session lists it.
-export type OpenedTopic = { title: string; id: string; status: string };
-
 // What the first prompt of a session says before the message that started it: that the session is new, the handoff of the session before
-// it when that one wrote one, and the topics that the resident opened and that have not ended.
+// it when that one wrote one, and the topics that the resident opened and whose task has not ended (see Topics.openedByResident).
 export function sessionPreamble({ handoff, opened }: { handoff?: string; opened: OpenedTopic[] }) {
   const parts = ['[Bridge] 这是今天新的会话。'];
   if (handoff) parts.push(`昨天的交接：\n${handoff}`);
   if (opened.length) {
-    const lines = opened.map((topic) => `- ${topic.title}（话题 ID ${topic.id}，${topic.status}）`);
+    const lines = opened.map((topic) => `- ${topic.title}（话题 ID ${topic.topicId}，${topic.status}）`);
     parts.push(['你开过、还没结束的话题：', ...lines].join('\n'));
   } else {
     parts.push('你开过、还没结束的话题：没有。');

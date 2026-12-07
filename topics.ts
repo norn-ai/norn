@@ -2,7 +2,7 @@ import { uuid, publicText, enqueue, oneOf } from './core.ts';
 import { resumableKinds } from './link.ts';
 import { title, check, answered, pending, answerOf, settled, expired, failed, clip } from './request-cards.ts';
 import { picker, adoptedPicker, intro, nameOf, stillChosen, chosen, isOffered } from './adoption.ts';
-import { latest } from './task-topic.ts';
+import { latest, topicOfTask } from './task-topic.ts';
 import { notice } from './message-cards.ts';
 import { bareMention, supported, promptLimit } from './platform.ts';
 import { attachmentsOf, promptOf, fileName, titleOf, limits, label, reason } from './attachments.ts';
@@ -25,7 +25,8 @@ import { threadSinkName } from './thread-sink.ts';
 import { workspaceOf, sweepable, unused, hasBranch, freeBranch } from './workspaces.ts';
 import { randomBranch } from './worktree-branch.mjs';
 import { rotationAt, handoffDeadline, residentTitle, handoffPrompt, sessionPreamble, lateHandoff } from './resident.ts';
-import type { OpenedTopic } from './resident.ts';
+import { statusWords, waitingWord, taskWords, openedNotice, openedHandoverNotice } from './opened-topics.ts';
+import type { OpenedTopic, OpenedEvent } from './opened-topics.ts';
 import { routeTask, startAgentSession, workspaceTimeoutMs } from './agent-start.ts';
 import type { LaunchKnowledgeBase } from './agent-start.ts';
 import {
@@ -35,6 +36,7 @@ import {
   noConfigForMembers,
   fixedConfigCodes,
   residentConfig,
+  chosenConfig,
 } from './agent-configs.ts';
 import type { NormalizedMessage, ResourceDescriptor } from '@larksuite/channel';
 import type { Store, Operations } from './core.ts';
@@ -60,6 +62,7 @@ import type { Click } from './request-cards.ts';
 import type { Choice, Offered, Group } from './adoption.ts';
 import type { Routed } from './agent-start.ts';
 import type { Tasks } from './task-core.ts';
+import type { JournalRecord, TaskState } from './task-types.ts';
 import type { Event } from './cot.ts';
 import type { ThreadMessage } from './thread-messages.ts';
 // One Feishu topic = one agent of the runtime of a machine (see runtime.ts): one that the topic starts, or one that already runs on any
@@ -93,15 +96,6 @@ const notResumed = '未能恢复之前的 Agent 会话，已启动新的会话',
   sessionElsewhere = `该话题的 Agent 会话正在 Bridge 之外的终端里运行，没有再启动一个。要在飞书里继续，请在聊天里发送 ${slash.adopt} 接管它`;
 // Where the images and files of a topic go, under the working directory of its agent (see attach).
 const attachmentRoot = (cwd: string) => cwd.replace(/\/+$/, '') + '/' + attachmentFolder;
-// How the first prompt of a resident session names what a topic that the resident opened is doing, by the state of its record (see
-// Topics.openedByResident).
-const openedStatus: Record<Topic['state'], string> = {
-  starting: '启动中',
-  ready: '运行中',
-  closed: 'Agent 已退出',
-  failed: '启动失败',
-  choosing: '等待接管',
-};
 // Marks a message from the moment a topic accepts it until the agent's turn for it ends, unless a COT takes its place (see openCot).
 const reaction = 'OneSecond';
 // Whether the turn that a prompt with stateSeq seq started has ended: the agent is idle or done and has changed state since.
@@ -154,6 +148,8 @@ const waitingHandovers = (t: Topic) => waitingDigests(t) + waitingHandbacks(t);
 const askKind = '话题提问';
 // Log lines of this kind follow the sessions of the resident agent of a direct chat, never what was said in them.
 const residentKind = '常驻 Agent';
+// Log lines of this kind follow what the topics that agents opened tell the topics that opened them (see tellOpener), never what was said.
+const openerKind = '话题进展';
 // What a topic that was asked is called to the agent that asked it: its chat, its title and its id, which the agent continues it by.
 type Asked = { chat: string; title: string; id: string };
 const askedHeading = ({ chat, title, id }: Asked) => `[Bridge] 你在「${chat}」问的话题「${title}」（话题 ID ${id}）`;
@@ -404,6 +400,9 @@ export class Topics {
     for (const t of interrupted)
       Object.assign(t, { state: 'failed', error: 'Bridge 重启时 Agent 启动未完成', endedAt: this.now() });
     if (interrupted.length) store.save();
+    // The end of the task of a topic that an agent opened is told to the topic that opened it (see observeTask). The task core keeps where the
+    // observer got to, so an end is told once, also across a restart.
+    tasks.observe('opener-notices', (r) => this.observeTask(r));
   }
   // A routed message. Never rejects: failures end up as topic states, notices in the thread or error logs.
   async handle(a: App, b: Binding, msg: Inbound) {
@@ -541,14 +540,41 @@ export class Topics {
     const ran = this.residentSessions(b).filter((t) => t.state === 'closed');
     return sessionPreamble({ handoff: latest(ran)?.resident?.handoff, opened: this.openedByResident(b) });
   }
-  // The topics that the sessions of the resident agent of binding b opened with bridge-task open (see openedBy) and whose task has not ended,
-  // with what their record says of them.
+  // The topics that the sessions of the resident agent of binding b opened and whose task has not ended, as the first prompt of a session
+  // lists them; bridge-task list of a session shows these and those whose task ended (see openedByCaller).
   openedByResident(b: Binding): OpenedTopic[] {
-    const sessions = new Set(this.residentSessions(b).map((t) => t.id));
-    const open = (t: Topic) => !t.taskId || this.tasks.get(t.taskId).state === 'open';
-    return this.store.data.topics
-      .filter((t) => t.openedBy != null && sessions.has(t.openedBy) && open(t))
-      .map((t) => ({ title: t.title, id: t.id, status: openedStatus[t.state] }));
+    return this.openedFrom(this.residentSessions(b))
+      .filter((t) => this.taskState(t) === 'open')
+      .map((t) => this.describeOpened(t));
+  }
+  // The topics that the agent of topic t opened with bridge-task open, as bridge-task list shows them. The sessions of the resident agent of a
+  // direct chat are one agent to the owner, so a session also sees what the sessions of the days before it opened.
+  openedByCaller(t: Topic): OpenedTopic[] {
+    const b = t.resident && this.store.data.bindings.find((x) => x.id === t.bindingId);
+    const openers = b ? this.residentSessions(b) : [t];
+    return this.openedFrom(openers).map((x) => this.describeOpened(x));
+  }
+  // The topics that the agents of the topics openers opened (see openedBy), in the order of the state.
+  openedFrom(openers: Topic[]) {
+    const ids = new Set(openers.map((t) => t.id));
+    return this.store.data.topics.filter((t) => t.openedBy != null && ids.has(t.openedBy));
+  }
+  // Opened topic t as the agent that opened it reads it: its title, its id and its chat, what its agent is doing and how its task stands. A
+  // ready topic whose agent waits for the owner, blocked as the latest list of its machine showed (see blocked) or on a request card, says
+  // that it waits.
+  describeOpened(t: Topic): OpenedTopic {
+    const waiting = t.state === 'ready' && (this.blockedSeen.has(t.id) || Boolean(t.cards?.length));
+    return {
+      title: t.title,
+      topicId: t.id,
+      chat: this.chatOf(t),
+      status: waiting ? waitingWord : statusWords[t.state],
+      task: taskWords[this.taskState(t)],
+    };
+  }
+  // How the task of topic t stands; a topic that has no task yet counts as open.
+  taskState(t: Topic): TaskState {
+    return t.taskId ? this.tasks.get(t.taskId).state : 'open';
   }
   // Names topic t, which a bare mention in a thread opened under the fixed title, after what the root post of the thread says, in the way a
   // message names a topic (see titleOf). The title stays when the post has no text, when it cannot be read in time, and when something else
@@ -590,7 +616,7 @@ export class Topics {
       title: string;
       msg: Message;
       reaction?: string;
-      fields?: Pick<Topic, 'openKey' | 'opener' | 'askedBy' | 'resident' | 'projectId' | 'agentConfigId'>;
+      fields?: Pick<Topic, 'openKey' | 'opener' | 'askedBy' | 'openedBy' | 'resident' | 'projectId' | 'agentConfigId'>;
     },
   ) {
     const id = uuid();
@@ -942,13 +968,14 @@ export class Topics {
     try {
       const agents = await this.runtime.list(this.target(t));
       const agent = linked(t, agents);
-      if (agent?.status === 'blocked') this.update(t, { blockedSeq: agent.stateSeq });
+      if (agent?.status === 'blocked') this.markBlocked(t, agent.stateSeq);
     } catch (e) {
       this.store.log('话题通知', `${t.agentName}：${brief(e)}`, 'error');
     }
   }
-  // Reads the agent list of the topic's machine and ends a ready topic whose agent is no longer linked to it. Resolves to the linked agent,
-  // or to nothing when the topic ended or was no longer ready.
+  // Reads the agent list of the topic's machine and ends a ready topic whose agent is no longer linked to it. An agent that went before its
+  // task ended went unexpectedly, which the topic that opened this one hears of (see tellOpener); an end that the agent asked for in its
+  // last turn is applied first (see end). Resolves to the linked agent, or to nothing when the topic ended or was no longer ready.
   async alive(a: App, t: Topic) {
     if (t.state !== 'ready') return;
     const agents = await this.runtime.list(this.target(t));
@@ -956,6 +983,7 @@ export class Topics {
     if (!agent && t.state === 'ready') {
       const text = t.adopted ? adoptedGone : t.routed ? undefined : endedNotice;
       await this.end(a, t, text, 'Agent 会话已退出');
+      if (this.taskState(t) === 'open') this.tellOpener(t, { kind: 'exited' });
     }
     return agent;
   }
@@ -1066,14 +1094,15 @@ export class Topics {
       this.update(t, { state: 'failed', error: brief(e), endedAt: this.now() });
       this.store.log('Agent 会话', `${b.name}：启动失败，${t.error}`, 'error');
       // Details can hold local paths and raw runtime errors; they stay in the topic and the log, unless the client of the machine is offline,
-      // which the person can wait out, or no configuration can run the topic, which says why.
-      await fail(
+      // which the person can wait out, or no configuration can run the topic, which says why. The topic that opened this one hears the same.
+      const notice =
         e.code === 'client_offline'
           ? offline(e, '话题没有启动，请稍后重发消息')
           : fixedConfigCodes.includes(e.code)
             ? `Agent 启动失败：${e.message}`
-            : (unstartedNotices[e.code] ?? '启动失败，请在 Bridge 管理台查看原因'),
-      );
+            : (unstartedNotices[e.code] ?? '启动失败，请在 Bridge 管理台查看原因');
+      await fail(notice);
+      this.tellOpener(t, { kind: 'unstarted', reason: notice });
       return false;
     }
     this.update(t, { state: 'ready' });
@@ -1123,17 +1152,19 @@ export class Topics {
   // Decides, once, the project of topic t, the branch of its worktrees and the agent configuration that runs it, among those that can run it
   // now (see startableConfigs: a topic that a member opened only gets one that the owner opened to members, and the one that the binding
   // fixes is the only one there is); the topic is routed then, and keeps them: a start that failed later, and the start of a topic that
-  // ended, do not decide again. A topic of before the projects has a directory and is never routed. Resolves to what it decided, or to
-  // nothing for a topic that was decided before. Fails when the project of the topic is gone or no configuration can run it.
+  // ended, do not decide again. A topic that has a configuration before it is routed got it from the agent that opened it, which is then
+  // the only candidate (see chosenConfig); a project that it got so is never asked about either. A topic of before the projects has a
+  // directory and is never routed. Resolves to what it decided, or to nothing for a topic that was decided before. Fails when the project of
+  // the topic is gone or no configuration can run it.
   async route(b: Binding, t: Topic) {
     // Also for a topic that is routed: one that ended in a project deleted since must not start in the empty directory of a topic without one.
     if (t.projectId && !this.projectOf(t)) throw Error('项目不存在');
     if (t.routed || t.cwd) return;
     if (t.resident) return this.routeResident(t);
-    const candidates = startableConfigs(this.store.data, this.online, {
-      members: !this.openedByOwner(t),
-      fixedConfigId: b.agentConfigId,
-    });
+    const members = !this.openedByOwner(t);
+    const candidates = t.agentConfigId
+      ? [chosenConfig(this.store.data, this.online, { id: t.agentConfigId, members, fixedConfigId: b.agentConfigId })]
+      : startableConfigs(this.store.data, this.online, { members, fixedConfigId: b.agentConfigId });
     return routeTask({
       store: this.store,
       askModel: this.askModel,
@@ -1142,6 +1173,7 @@ export class Topics {
       projectId: t.projectId,
       branch: t.branch,
       candidates,
+      chosenConfigId: t.agentConfigId,
       currentTopic: t,
       randomPrefix: 'topic',
       onRouted: ({ project, branch, config }) => {
@@ -1222,7 +1254,7 @@ export class Topics {
             }
             if (cards) await this.cards(m, t, ids);
             if (blocked != null && t.state === 'ready' && t.blockedSeq !== blocked) {
-              this.update(t, { blockedSeq: blocked });
+              this.markBlocked(t, blocked);
               await this.notify(this.app(t.appId), t, `Agent ${t.agentName} 正在终端里等待操作，请到终端里打开它处理`);
             }
             if (cot) await this.advance(m, t, agent);
@@ -1241,6 +1273,13 @@ export class Topics {
     const kind = agent?.kind;
     if (t.adopted || !kind || !id || (t.session?.agent === kind && t.session.id === id)) return;
     this.update(t, { session: { agent: kind, id } });
+  }
+  // Records that the agent of ready topic t is in blocked episode seq (see blocked), which a notice in its thread covers, and tells the topic
+  // that opened t: once an episode, whichever of a list and a prompt that met the blocked agent (see noticed) came to it first.
+  markBlocked(t: Topic, seq: number) {
+    if (t.blockedSeq === seq) return;
+    this.update(t, { blockedSeq: seq });
+    this.tellOpener(t, { kind: 'blocked' });
   }
   // A blocked agent without requests waits on something that Feishu cannot answer, such as a Codex question, any Antigravity approval or
   // question, or a trust prompt. Resolves to the stateSeq of such a blocked episode once two lists in a row report it and no
@@ -1769,7 +1808,7 @@ export class Topics {
       return;
     }
     if (digests.length) this.store.log(digestKind, `${t.agentName}：已把助手转来的 ${digests.length} 份消息交给 Agent`);
-    if (taken.length) this.store.log(askKind, `${t.agentName}：已把 ${taken.length} 条所问话题的回复交给 Agent`);
+    if (taken.length) this.store.log(askKind, `${t.agentName}：已把 ${taken.length} 条别的话题交回的消息交给 Agent`);
     // What a resident session is handed is not for the owner to read, and its turn answers no message of the chat (see turnOrigin): nothing
     // is posted, and the replies of the turn go out as plain messages.
     if (t.resident) {
@@ -1822,7 +1861,7 @@ export class Topics {
     const outcome = kept ? '稍后再试' : '已丢弃';
     this.store.log(
       askKind,
-      `${t.agentName}：所问话题的 ${count} 条回复没有交给 Agent，${outcome}：${brief(e)}`,
+      `${t.agentName}：别的话题交回的 ${count} 条消息没有交给 Agent，${outcome}：${brief(e)}`,
       'error',
     );
   }
@@ -1834,13 +1873,12 @@ export class Topics {
     this.update(t, { digests: { ...t.digests!, pending: [], dropped: 0 } });
     this.store.log(digestKind, `${t.agentName}：还没有交给 Agent 的 ${count} 份助手转来的消息已丢弃（${reason}）`);
   }
-  // Drops the replies of asked topics that wait for the agent of topic t, for the same reason. They are still in the threads of the topics
-  // that were asked.
+  // Drops what other topics gave back that waits for the agent of topic t, for the same reason. It is still in the threads of those topics.
   dropHandbacks(t: Topic, reason: string) {
     const count = waitingHandbacks(t);
     if (!count) return;
     this.update(t, { handbacks: [] });
-    this.store.log(askKind, `${t.agentName}：还没有交给 Agent 的 ${count} 条所问话题的回复已丢弃（${reason}）`);
+    this.store.log(askKind, `${t.agentName}：还没有交给 Agent 的 ${count} 条别的话题交回的消息已丢弃（${reason}）`);
   }
   // In the queue of resident session t, whose day has ended (see rotationAt), with agent of the list of machine m: once the agent is free,
   // it is asked for a handoff (see askHandoff), and the session ends once the handoff is in (see keepHandoff), or at the deadline whatever
@@ -1920,8 +1958,11 @@ export class Topics {
   }
   // What the asked topic is called to the agent that asked it.
   askedAs(asked: Topic): Asked {
-    const binding = this.store.data.bindings.find((x) => x.id === asked.bindingId);
-    return { chat: binding?.name ?? '聊天', title: asked.title, id: asked.id };
+    return { chat: this.chatOf(asked), title: asked.title, id: asked.id };
+  }
+  // The name of the chat of topic t, as its binding names it.
+  chatOf(t: Topic) {
+    return this.store.data.bindings.find((x) => x.id === t.bindingId)?.name ?? '聊天';
   }
   // Gives reply, a final reply of the agent of asked topic (one that bridge-task ask opened), to the topic that asked it.
   handBackReply(asked: Topic, reply: string) {
@@ -1932,27 +1973,100 @@ export class Topics {
   handBackFailure(asked: Topic, reason: string) {
     this.handBack(asked, (as) => askedFailure(as, reason));
   }
-  // Keeps what the asked topic has to tell the topic that asked it (see askedBy) until the agent of that topic is free to get it (see give).
-  // The topic that asked must be live: ready, with an open task. For one that is not, such as a topic that ended, nothing is started or
-  // reopened for it: the line is logged, and what was said is still in the thread of the asked topic.
+  // Keeps what the asked topic has to tell the topic that asked it (see askedBy) until the agent of that topic is free to get it (see
+  // handOver). What is not kept is still in the thread of the asked topic.
   handBack(asked: Topic, text: (as: Asked) => string) {
     const asker = this.store.data.topics.find((x) => x.id === asked.askedBy);
     if (!asker) return;
     const as = this.askedAs(asked);
-    const notGiven = (why: string) =>
-      this.store.log(
-        askKind,
-        `${asker.agentName}：话题「${as.title}」的回复没有交给它：${why}，回复还在「${as.chat}」的话题里`,
-      );
-    if (asker.state !== 'ready') return notGiven('这个话题已经结束');
-    if (this.tasks.get(this.task(asker)).state !== 'open') return notGiven('这个话题的任务已经结束');
-    const kept = [
-      ...(asker.handbacks ?? []),
-      { id: uuid(), text: text(as), notice: handbackNotice(as), at: this.now() },
-    ];
+    this.handOver(
+      asker,
+      { text: text(as), notice: handbackNotice(as) },
+      {
+        kind: askKind,
+        notGiven: (why) => `话题「${as.title}」的回复没有交给它：${why}，回复还在「${as.chat}」的话题里`,
+      },
+    );
+  }
+  // Tells the topic that opened topic t with bridge-task open (see openedBy) what happened to t (see openedNotice), once the agent of that
+  // topic is free to hear it (see handOver). Each event is told once, where it happens: the end of the task as the observer of the task
+  // core reads it (see observeTask), a blocked episode when it is first noticed (see markBlocked), an exit when the topic ends for it (see
+  // alive) and a start that failed (see open).
+  tellOpener(t: Topic, event: OpenedEvent) {
+    const opener = this.store.data.topics.find((x) => x.id === t.openedBy);
+    if (!opener) return;
+    this.handOver(
+      opener,
+      { text: openedNotice(t, event), notice: openedHandoverNotice(t, opener) },
+      { kind: openerKind, notGiven: (why) => `话题「${t.title}」的进展没有交给它：${why}` },
+    );
+  }
+  // Keeps handback, what another topic has to tell topic to, until the agent of to is free to get it (see give). A session of the resident
+  // agent of a direct chat stands for the resident, which outlives its sessions (see handOverToResident). Any other topic must be live:
+  // ready, with an open task. For one that is not, such as a topic that ended, nothing is started or reopened: notGiven(why) is logged as a
+  // line of kind.
+  handOver(
+    to: Topic,
+    handback: Pick<Handback, 'text' | 'notice'>,
+    { kind, notGiven }: { kind: string; notGiven: (why: string) => string },
+  ) {
+    if (to.resident) return this.handOverToResident(to, handback, kind);
+    const drop = (why: string) => this.store.log(kind, `${to.agentName}：${notGiven(why)}`);
+    if (to.state !== 'ready') return drop('这个话题已经结束');
+    if (this.tasks.get(this.task(to)).state !== 'open') return drop('这个话题的任务已经结束');
+    this.keepHandback(to, handback);
+  }
+  // What is for a session of the resident agent of a direct chat goes to the session that takes the resident's messages now (see
+  // currentResident), whichever session it was meant for. With none, such as after that session ended at the end of its day or its agent
+  // exited, a new session begins with the handback as its first message (see beginResident), which no owner message started, so that its
+  // replies go out as plain messages. It is dropped, with a line of kind, only when the chat no longer has the resident.
+  handOverToResident(session: Topic, handback: Pick<Handback, 'text' | 'notice'>, kind: string) {
+    const b = this.store.data.bindings.find((x) => x.id === session.bindingId);
+    if (!b?.enabled || !b.resident) {
+      this.store.log(kind, `${session.agentName}：这个聊天已经没有常驻 Agent，要交给它的消息已丢弃`);
+      return;
+    }
+    const current = this.currentResident(b);
+    if (current) return this.keepHandback(current, handback);
+    try {
+      const notice: Message = { messageId: 'bridge:' + uuid(), content: handback.text };
+      const { topic } = this.beginResident(this.app(b.appId), b, notice);
+      this.store.log(kind, `${b.name}：常驻 Agent 现在没有会话，起了新会话 ${topic.agentName} 来接要交给它的消息`);
+    } catch (e) {
+      this.store.log(kind, `${b.name}：没能起常驻 Agent 的新会话，要交给它的消息已丢弃：${brief(e)}`, 'error');
+    }
+  }
+  // Adds handback to what waits for the agent of topic t, keeping the latest maxHandbacks.
+  keepHandback(t: Topic, handback: Pick<Handback, 'text' | 'notice'>) {
+    const kept = [...(t.handbacks ?? []), { id: uuid(), ...handback, at: this.now() }];
     if (kept.length > maxHandbacks)
-      this.store.log(askKind, `${asker.agentName}：等着交给 Agent 的回复超过 ${maxHandbacks} 条，最早的已丢弃`);
-    this.update(asker, { handbacks: kept.slice(-maxHandbacks) });
+      this.store.log(askKind, `${t.agentName}：等着交给 Agent 的消息超过 ${maxHandbacks} 条，最早的已丢弃`);
+    this.update(t, { handbacks: kept.slice(-maxHandbacks) });
+  }
+  // The observer opener-notices of the task core (see the constructor): the end of the task of a topic that an agent opened is told to the
+  // topic that opened it, with how and why it ended and the beginning of the topic's last reply (see tellOpener). Never throws, so that a
+  // record that cannot be told does not hold up the ones after it.
+  observeTask(r: JournalRecord) {
+    if (r.type !== 'task.ended') return;
+    try {
+      const t = topicOfTask(this.store.data.topics, r.task);
+      if (!t?.openedBy) return;
+      const outcome = r.data.outcome === 'achieved' ? 'achieved' : 'dropped';
+      const reason = String(r.data.reason ?? '');
+      this.tellOpener(t, { kind: 'ended', outcome, reason, lastReply: this.lastReply(t) });
+    } catch (e) {
+      this.store.log(openerKind, `没能把话题的任务结束交给开它的话题：${brief(e)}`, 'error');
+    }
+  }
+  // The text of the latest reply of the agent of topic t that went to its thread (see relay), if any. The drafts that the agent wrote are
+  // outputs of the task too, and are left out: they went to the owner, not to the topic.
+  lastReply(t: Topic) {
+    const view = this.tasks.get(this.task(t));
+    const toThread = view.deliveries.filter((d) => 'sink' in d.target && d.target.sink === threadSinkName);
+    const last = toThread.at(-1);
+    const body = last && view.outputs.find((o) => o.id === last.output)?.body;
+    const text = (body as { text?: unknown } | undefined)?.text;
+    return typeof text === 'string' ? text : undefined;
   }
   // Sends the agent's replies after t.replySeq, up to seq from the agent list, into the thread.
   async pull(m: Machine, t: Topic, seq: number) {

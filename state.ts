@@ -115,9 +115,11 @@ export type EndRequest = { outcome: Outcome; reason: string; stateSeq: number | 
 // trusted caller handed digests of Feishu messages keeps digests until its agent is free to get them (see Topics.hold).
 // A topic that an agent opened with bridge-task ask records that agent's topic as askedBy, to which it gives its final replies and the
 // failures it meets; the asking topic keeps what was given back as handbacks until its agent is free to get it (see Topics.handBack).
-// A topic that is one day's session of the resident agent of a direct chat has resident (see Resident); openedBy names the topic whose
-// agent opened this one with bridge-task open, which the first prompt of a resident session lists while its task is open (see
-// Topics.openedByResident).
+// A topic that is one day's session of the resident agent of a direct chat has resident (see Resident). openedBy names the topic whose
+// agent opened this one with bridge-task open: that topic hears when the task of this one ends, its agent waits in the terminal, exits or
+// cannot start (see Topics.tellOpener), and bridge-task list and the first prompt of a resident session list this one (see
+// Topics.openedByCaller). Such a topic may have its project and its agent configuration before its first start routes it: those that the
+// agent chose, which routing takes as they are (see Topics.route).
 export type Topic = {
   id: string;
   bindingId: string;
@@ -170,8 +172,9 @@ export type Topic = {
 // the stateSeq of the prompt that asked for the handoff at the end of its day, once asked; and handoff, what its agent wrote then, which
 // the next session gets in its first prompt.
 export type Resident = { replyTo?: string; posted: string[]; handoffSeq?: number; handoff?: string };
-// What a topic that was asked gave back to the topic that asked it (see Topics.handBack): its text as the asking agent reads it, and the line
-// that the asking topic's thread shows when it is handed over. id names it among the inputs of the asking topic's task.
+// What another topic gave back to a topic: the reply or the failure of a topic that it asked (see Topics.handBack), or what happened to a
+// topic that it opened (see Topics.tellOpener). Its text as the agent reads it, and the line that the thread of the topic shows when it is
+// handed over. id names it among the inputs of the task of the topic.
 export type Handback = { id: string; text: string; notice: string; at: number };
 // What a trusted caller handed the agent of a topic (see Topics.hold): pending, the digests that wait for the agent to be free, in
 // the order they came; dropped, how many older ones the cap took away since the agent last got any, which it is told; and keys, those of

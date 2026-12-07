@@ -82,7 +82,9 @@ export async function postRoot(store: Store, send: Platforms['send'], a: App, ch
 // when given, is kept on the topic as openKey. opener, when given, is kept on the topic as its opener: it goes in the fields and not in
 // the message, so that the prompt is not signed with it (see Topics.signed), as it is the prompt of an agent and not of that person. An agent
 // that asks (see AgentTasks.ask) passes its topic as asker: the new topic records it, to give its replies back, and its first message is the
-// asker's, which its agent reads tagged as such.
+// asker's, which its agent reads tagged as such. An agent that opens a topic (see AgentTasks.open) passes its topic as openedBy, which hears
+// how the new topic goes, and the project and the agent configuration that it chose, which routing then takes as they are (see
+// Topics.route).
 export function beginPrompted(
   topics: Pick<Topics, 'begin'>,
   a: App,
@@ -94,12 +96,31 @@ export function beginPrompted(
     key,
     opener,
     asker,
-  }: { title: string; prompt: string; key?: string; opener?: Person; asker?: string },
+    openedBy,
+    projectId,
+    agentConfigId,
+  }: {
+    title: string;
+    prompt: string;
+    key?: string;
+    opener?: Person;
+    asker?: string;
+    openedBy?: string;
+    projectId?: string;
+    agentConfigId?: string;
+  },
 ) {
   return topics.begin(a, b, root, {
     title,
     msg: { messageId: root, content: prompt, ...(asker && { fromAsker: true as const }) },
-    fields: { ...(key != null && { openKey: key }), ...(opener && { opener }), ...(asker && { askedBy: asker }) },
+    fields: {
+      ...(key != null && { openKey: key }),
+      ...(opener && { opener }),
+      ...(asker && { askedBy: asker }),
+      ...(openedBy && { openedBy }),
+      ...(projectId && { projectId }),
+      ...(agentConfigId && { agentConfigId }),
+    },
   }).topic;
 }
 type Deps = { topics: Pick<Topics, 'begin'>; send: Platforms['send']; chatName: Platforms['chatName'] };
@@ -183,7 +204,8 @@ export class ApiTopics {
       const name = await groupLabel(this.store, this.chatName, a, r.chatId);
       b = bound() ?? addBinding(this.store, fields(name), chat);
     }
-    const topic = beginPrompted(this.topics, a, b, root, r);
+    // The project of the request only made the binding of a chat that had none: a bound chat keeps its own.
+    const topic = beginPrompted(this.topics, a, b, root, { title: r.title, prompt: r.prompt, key: r.key });
     this.store.log('开话题', `${b.name}：经接口开了话题「${r.title}」`);
     return opened(topic, true);
   }

@@ -259,6 +259,7 @@ const agentTasks = new AgentTasks(store, {
   topics,
   tasks,
   app: (id) => platforms.app(id),
+  online: (m) => clients.online(m.id),
   send: (...args) => platforms.send(...args),
 });
 const agentSchedules = new AgentSchedules(store, {

@@ -110,10 +110,16 @@ export function saveAgentConfig(store: Store, b: Parameters<typeof normalizeAgen
 // Topics.open), and the run of a schedule records it as its failure (see Schedules.startRun).
 export const noConfigOnline = '能用的 Agent 配置所在的机器都不在线';
 export const noConfigForMembers = '所有者还没有开放给成员使用的 Agent 配置';
-// Why a start of a chat whose binding fixes a configuration (see Binding in state.ts) cannot run, by the code of the error: the
-// configuration is gone, its machine is disabled or offline, or a member opened the topic and it is not open to members. The message names
-// the configuration, and a thread tells it as it is.
-export const fixedConfigCodes = ['fixed_config_missing', 'fixed_config_offline', 'fixed_config_not_for_members'];
+// Why a start whose configuration was settled before it, by the binding of its chat (see Binding in state.ts), by the resident setting of a
+// direct chat or by the agent that opened the topic (see chosenConfig), cannot run, by the code of the error: the configuration is gone, its
+// machine is disabled or offline, a member opened the topic and it is not open to members, or the binding of the chat fixes another one.
+// The message names the configuration, and a thread tells it as it is.
+export const fixedConfigCodes = [
+  'fixed_config_missing',
+  'fixed_config_offline',
+  'fixed_config_not_for_members',
+  'fixed_config_other',
+];
 const fixedConfigError = (code: string, message: string) => Object.assign(Error(message), { code });
 // The only candidate of a start whose binding fixes the configuration that fixedId names, under the same rules as any candidate. It never
 // falls back to another configuration: when this one cannot run the start, the start fails and says why, calling it holder.
@@ -142,6 +148,23 @@ export function residentConfig(
 ) {
   return fixedConfig(data, online, id, false, '常驻 Agent 的配置');
 }
+// The configuration that the agent that opened a topic chose for it with bridge-task open --agent-config (see AgentTasks.open), which the
+// start of the topic runs as (see Topics.route). It is checked when the agent asks and again when the topic starts, under the rules of any
+// candidate (see startableConfigs), and is never replaced by another: in a chat whose binding fixes a configuration (fixedConfigId) only that
+// one can be chosen, a topic that a member opened (members) only gets one that is open to members, and its machine must be enabled and
+// online. Throws with one of fixedConfigCodes and a message that names the configuration.
+export function chosenConfig(
+  data: Pick<State, 'agentConfigs' | 'machines'>,
+  online: (m: Machine) => boolean,
+  { id, members, fixedConfigId }: { id: string; members: boolean; fixedConfigId?: string },
+) {
+  if (fixedConfigId && fixedConfigId !== id) {
+    const fixed = data.agentConfigs.find((c) => c.id === fixedConfigId);
+    const named = fixed ? `「${fixed.name}」` : '';
+    throw fixedConfigError('fixed_config_other', `这个群固定用 Agent 配置${named}，不能指定别的配置`);
+  }
+  return fixedConfig(data, online, id, members, '指定的 Agent 配置');
+}
 // The configurations that a start may run as, in the order of the console's list: those whose machine is enabled and whose client is
 // connected (online), since a start on any other machine fails; for a topic that a member of a group opened (members), only those that the
 // owner opened to members, so that what a member writes cannot get an agent that the owner keeps to themself. Throws with the code
@@ -165,8 +188,8 @@ export function startableConfigs(
 }
 // How the configuration of a start was chosen (see routeTask in agent-start.ts): the model picked it; the model picked none and it is the
 // default; the model picked none, the default cannot run it, and it is the first that can; it was the only one that can, and nobody was
-// asked; or the binding of the chat fixes it, and nobody was asked either.
-export type ConfigChoice = 'model' | 'default' | 'first' | 'only' | 'fixed';
+// asked; the binding of the chat fixes it, and nobody was asked either; or the agent that opened the topic chose it (see chosenConfig).
+export type ConfigChoice = 'model' | 'default' | 'first' | 'only' | 'fixed' | 'chosen';
 // The configuration that a start runs as when the model picks none of candidates, which are not empty: the default when it is one of them,
 // else the first, in the order of the console's list.
 export function fallbackConfig(candidates: AgentConfig[], defaultId: string | undefined) {
@@ -188,6 +211,8 @@ export function chosenConfigText(config: AgentConfig, choice?: ConfigChoice) {
       return `只有 Agent 配置「${config.name}」可用`;
     case 'fixed':
       return `绑定固定用 Agent 配置「${config.name}」`;
+    case 'chosen':
+      return `开话题的 Agent 指定了 Agent 配置「${config.name}」`;
     default:
       return `Agent 配置「${config.name}」`;
   }

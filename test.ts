@@ -5811,11 +5811,15 @@ test('topics still starting when Bridge restarts are marked failed, and ended at
       { id: 't3', state: 'choosing', error: '', adopted: { picker: 'om_card' } },
     ] as Topic[];
     store.save();
-    // Starting reads only the state file.
+    // Starting reads only the state file; it only starts to observe the task core, which reads nothing yet.
     const before = Date.now();
-    new Topics(new Store(dir), { herdr: async () => {}, machine: () => {}, reply: async () => {} } as unknown as DepsOf<
-      typeof Topics
-    >);
+    const deps = {
+      herdr: async () => {},
+      machine: () => {},
+      reply: async () => {},
+      tasks: { observe: () => () => {} },
+    };
+    new Topics(new Store(dir), deps as unknown as DepsOf<typeof Topics>);
     const topics = new Store(dir).data.topics;
     assert.deepEqual(
       topics.map((t) => [t.state, t.error]),
@@ -9513,6 +9517,7 @@ async function selfBindFixture() {
     topics: f.topics,
     tasks: f.tasks,
     app: f.deps.app,
+    online: f.deps.online,
     send: async (a, chatId, content) => {
       if (post.failing) throw post.failing;
       posted.push([a.id, chatId, (content as { card: object }).card]);
@@ -9735,7 +9740,13 @@ test("bridge-task open in a group posts the root as 'Agent：<title>' and begins
     for (const pane of ['w2:p1', 'w1:p1']) {
       const answer = await f.open({ agent: pane, prompt: '  把登录页的报错修掉，日志在 /tmp/a.log\n' });
       const t = f.store.data.topics.at(-1)!;
-      assert.deepEqual(answer, { topicId: t.id, chat: '个人助手', title: '修登录问题', rootMessageId: t.rootId });
+      assert.deepEqual(answer, {
+        topicId: t.id,
+        chat: '个人助手',
+        title: '修登录问题',
+        rootMessageId: t.rootId,
+        notifies: false,
+      });
       assert.deepEqual(
         [t.bindingId, t.chatId, t.title, t.task, t.projectId, t.agentConfigId, t.openKey, t.adopted],
         [
@@ -18970,9 +18981,15 @@ const taskRequests = (f: {
   topics: Topics;
   tasks: Tasks;
   m: Machine;
-  deps: { app: (id: string) => App };
+  deps: { app: (id: string) => App; online: (m: Machine) => boolean };
 }) => {
-  return new AgentTasks(f.store, { topics: f.topics, tasks: f.tasks, app: f.deps.app, send: async () => 'om_root' });
+  return new AgentTasks(f.store, {
+    topics: f.topics,
+    tasks: f.tasks,
+    app: f.deps.app,
+    online: f.deps.online,
+    send: async () => 'om_root',
+  });
 };
 const endAsk = { agent: 'a1', outcome: 'achieved', reason: '周报已整理并发给了所有者' };
 const journalTypes = (f: { tasks: Tasks; store: Store }) =>
@@ -19537,6 +19554,7 @@ async function askFixture() {
     topics: f.topics,
     tasks: f.tasks,
     app: (id) => f.topics.app(id),
+    online: f.deps.online,
     send: async (a, chatId, content) => {
       if (post.failing) throw post.failing;
       posted.push([a.id, chatId, (content as { card: object }).card]);
@@ -20132,7 +20150,9 @@ test('a resident agent that exits ends its session quietly; what waits for it go
     const running = opened('t-running', '修复登录页', 'ready'),
       gone = opened('t-gone', '整理周报', 'closed'),
       done = opened('t-done', '已经做完的事', 'closed');
+    // The task of one ended before the topics are in the state, so that the resident is not told of that end here.
     f.tasks.end(done.taskId!, 'achieved', '做完了');
+    await f.tasks.settled();
     f.store.data.topics.push(running, gone, done);
     const handback = { id: 'h1', text: '[Bridge] 你开的话题有结果了', notice: '', at: 1 };
     old.handbacks = [handback];
@@ -20281,6 +20301,392 @@ test('what a resident session brings in through bridge-message shows in the main
       ['om_1'],
     );
     assert.ok(f.store.data.topics[0].resident?.posted.includes('om_bot_1'));
+  } finally {
+    f.close();
+  }
+});
+// bridge-task open, from the side of the topic that opens: the agent may name the project and the agent configuration of the new topic, and
+// Bridge tells the opening topic when the opened one ends its task, waits in the terminal, exits or cannot start. The fixture is askFixture
+// with the owner's direct chat (私聊) bound as well, the projects webapp and notes, and a configuration on machine-d, which is disabled. f.t is
+// the opening topic; f.open(request) opens a topic as its agent, by default in the direct chat, and resolves to the new topic once its start
+// went through. f.agentOf(t) is the agent of topic t as the runtime lists it, which a test changes before f.sync(); f.notices() are the texts
+// that wait for the agent of f.t, and f.progressLogs() the log lines of what was not given to it.
+const openedHeading = (title: string, id: string) => `[Bridge] 你开的话题「${title}」（话题 ID ${id}）`;
+const openedBlocked = (title: string, id: string) =>
+  `${openedHeading(title, id)}：Agent 正在终端里等待操作，要所有者到终端里处理。`;
+const openedExited = (title: string, id: string) =>
+  `${openedHeading(title, id)}：Agent 意外退出了，任务还没有结束。所有者在那个话题里再发一条消息，Bridge 会重新启动它。`;
+async function openerFixture() {
+  const f = await askFixture();
+  f.store.data.bindings.push({
+    ...route,
+    id: 'dm',
+    name: '私聊',
+    chatId: 'oc_dm',
+    chatType: 'p2p',
+    defaultProjectId: undefined,
+  });
+  f.store.data.projects.push(webapp, notes);
+  f.store.data.machines.push({ id: 'm4', name: 'machine-d', enabled: false } as Machine);
+  f.store.data.agentConfigs.push({ ...routeConfig, id: 'c-off', name: '停用机器上的', machineId: 'm4' });
+  f.naming.length = 0;
+  return {
+    ...f,
+    async open(request: object = {}) {
+      await f.api.call(f.m, 'open', { agent: 'a1', title: '修登录', prompt: '把登录页的报错修掉', ...request });
+      return f.asked();
+    },
+    agentOf: (t: Topic) => f.rt.agents.find((x) => x.ref === t.agent)!,
+    sync: () => f.topics.sync(f.m, f.list()),
+    notices: () => (f.t.handbacks ?? []).map((h) => h.text),
+    progressLogs: () => f.store.data.logs.filter((l) => l.kind === '话题进展').map((l) => [l.level, l.message]),
+  };
+}
+test('bridge-task open --project and --agent-config open the topic in that project and with that configuration, the model is asked only what is left, and the topic records the topic that opened it', async () => {
+  const f = await openerFixture();
+  try {
+    const answer = await f.api.call(f.m, 'open', {
+      agent: 'a1',
+      title: '修登录',
+      prompt: '把登录页的报错修掉',
+      project: 'webapp',
+      agentConfig: '评审用',
+    });
+    const t = await f.asked();
+    assert.deepEqual(answer, { topicId: t.id, chat: '私聊', title: '修登录', rootMessageId: t.rootId, notifies: true });
+    assert.deepEqual(
+      [t.bindingId, t.projectId, t.agentConfigId, t.machineId, t.branch, t.openedBy, t.state],
+      ['dm', 'g', 'c-review', 'm', 'feat/add-login', f.t.id, 'ready'],
+    );
+    // Only the branch was left: the model got the prompt that names a branch alone.
+    assert.equal(f.naming.length, 1);
+    assert.doesNotMatch(f.naming[0].prompt, /PROJECT=|AGENT=/);
+    assert.ok(f.store.data.logs.some((l) => l.message.includes('开话题的 Agent 指定了 Agent 配置「评审用」')));
+    // A configuration alone leaves the project and the branch to the model, and a project alone the configuration.
+    f.naming.length = 0;
+    await f.open({ agentConfig: '评审用' });
+    assert.match(f.naming[0].prompt, /PROJECT=/);
+    assert.doesNotMatch(f.naming[0].prompt, /AGENT=/);
+    f.naming.length = 0;
+    const inNotes = await f.open({ project: 'notes' });
+    assert.equal(inNotes.projectId, 'n1');
+    assert.match(f.naming[0].prompt, /AGENT=/);
+    assert.doesNotMatch(f.naming[0].prompt, /PROJECT=/);
+    // A group works in its own project, which may be named.
+    assert.equal((await f.open({ chat: '个人助手', project: 'work' })).projectId, 'p');
+    // An agent that works in no topic has nobody to tell: nothing is recorded.
+    const unheard = await f.api.call(f.m, 'open', { agent: 'zz', title: '修登录', prompt: '把登录页的报错修掉' });
+    assert.equal(unheard.notifies, false);
+    assert.equal((await f.asked()).openedBy, undefined);
+  } finally {
+    f.close();
+  }
+});
+test('bridge-task open refuses a project or an agent configuration that routing would not take, with a reason the agent can act on, before anything is posted', async () => {
+  const f = await openerFixture();
+  try {
+    const count = f.store.data.topics.length;
+    const cases: [object, RegExp][] = [
+      [{ project: '不存在' }, /没有名为「不存在」的项目.*bridge-task targets/s],
+      [{ agentConfig: '不存在' }, /没有名为「不存在」的 Agent 配置.*bridge-task targets/s],
+      [{ agentConfig: '停用机器上的' }, /指定的 Agent 配置「停用机器上的」所在的机器不在线.*bridge-task targets/s],
+      [{ chat: '评审群', agentConfig: 'machine-b · Claude' }, /这个群固定用 Agent 配置「评审用」/],
+      [{ chat: '个人助手', project: 'webapp' }, /「个人助手」的话题都在项目「work」里.*--project/s],
+      [{ project: 7 }, /需要 project/],
+      [{ agentConfig: ' ' }, /需要 agentConfig/],
+    ];
+    for (const [request, error] of cases) await assert.rejects(f.open(request), error, JSON.stringify(request));
+    // A topic that a member opened only gets a configuration that is open to members, like the topics of the member.
+    f.t.opener = { id: 'ou_member', name: '赵六', owner: false };
+    await assert.rejects(f.open({ agentConfig: '评审用' }), /指定的 Agent 配置「评审用」没有对群成员开放/);
+    assert.deepEqual(f.posted, []);
+    assert.equal(f.store.data.topics.length, count);
+  } finally {
+    f.close();
+  }
+});
+test('when the task of an opened topic ends, the opening topic gets how and why with the beginning of its last reply once its agent is free, without cutting a turn short; each end is told once', async () => {
+  const f = await openerFixture();
+  try {
+    const t = await f.open();
+    f.agent.status = 'working';
+    await f.api.call(f.m, 'end', { agent: t.agent, outcome: 'achieved', reason: '登录页已修好' });
+    f.agentOf(t).stateSeq = 2;
+    await f.says(t, 1, '改好了：登录页不再报错。\n改动在 MR !12。');
+    await f.tasks.settled();
+    const done = `${openedHeading('修登录', t.id)}：任务已完成。登录页已修好\n\n最后一条回复的开头：\n改好了：登录页不再报错。\n改动在 MR !12。`;
+    assert.deepEqual(f.notices(), [done]);
+    assert.deepEqual(f.prompts('a1'), [], 'the agent of the opening topic is busy');
+    assert.equal(new Store(f.dir).data.topics[0].handbacks!.length, 1, 'kept on disk');
+    f.replies.length = 0;
+    await f.free();
+    assert.deepEqual(f.prompts('a1'), [done]);
+    assert.deepEqual(
+      f.replies.map((r) => [r[2], r[3]]),
+      [['om_1', notice('已把另一个聊天里开的话题的进展交给 Agent')]],
+    );
+    await f.free();
+    await f.sync();
+    assert.equal(f.prompts('a1').length, 1, 'told once');
+    // The task opens again and is dropped this time, which is told again; a long reply is cut.
+    f.tasks.reopen(t.taskId!, 'the owner wrote again');
+    f.agentOf(t).stateSeq = 3;
+    await f.says(t, 2, '长'.repeat(600));
+    f.tasks.end(t.taskId!, 'dropped', '所有者说不用了');
+    await f.tasks.settled();
+    assert.deepEqual(f.notices(), [
+      `${openedHeading('修登录', t.id)}：任务已放弃。所有者说不用了\n\n最后一条回复的开头：\n${'长'.repeat(500)}……`,
+    ]);
+  } finally {
+    f.close();
+  }
+});
+test('an opened topic whose agent waits in the terminal tells the opening topic once each time it waits, whether a list or a message that met it noticed it first', async () => {
+  const f = await openerFixture();
+  try {
+    const t = await f.open();
+    f.agent.status = 'working';
+    Object.assign(f.agentOf(t), { status: 'blocked', stateSeq: 5 });
+    await f.sync();
+    await f.sync();
+    await f.sync();
+    assert.deepEqual(f.notices(), [openedBlocked('修登录', t.id)]);
+    assert.ok(f.replies.some((r) => r[1] === 'oc_dm' && r[2] === t.rootId && cardText(r[3].card).includes('终端')));
+    // It goes on and waits again; this time a message of the owner meets it first.
+    Object.assign(f.agentOf(t), { status: 'working', stateSeq: 6 });
+    await f.sync();
+    Object.assign(f.agentOf(t), { status: 'blocked', stateSeq: 7 });
+    f.rt.on.prompt = () => {
+      throw Object.assign(Error('blocked'), { code: 'agent_blocked' });
+    };
+    await f.topics.handle(
+      allowed,
+      f.store.data.bindings.find((x) => x.id === 'dm')!,
+      {
+        senderType: 'user',
+        senderId: 'ou_user',
+        chatId: 'oc_dm',
+        rawContentType: 'text',
+        messageId: 'om_owner',
+        rootId: t.rootId,
+        content: '怎么样了',
+      } as NormalizedMessage,
+    );
+    await f.topics.queue(t, async () => {});
+    await f.sync();
+    await f.sync();
+    assert.deepEqual(f.notices(), [openedBlocked('修登录', t.id), openedBlocked('修登录', t.id)]);
+  } finally {
+    f.close();
+  }
+});
+test('an opened topic whose agent exits before its task ended tells the opening topic once, and one that cannot start says why; one whose task ended tells only the end', async () => {
+  const f = await openerFixture();
+  try {
+    const t = await f.open();
+    const ended = await f.open({ title: '整理周报' });
+    f.agent.status = 'working';
+    f.tasks.end(ended.taskId!, 'achieved', '周报已发');
+    await f.tasks.settled();
+    f.rt.agents = f.rt.agents.filter((x) => x.ref === 'a1');
+    await f.sync();
+    await f.sync();
+    assert.deepEqual([t.state, ended.state], ['closed', 'closed']);
+    f.fake.fail.launch = Error('启动参数错误');
+    const failed = await f.open({ title: '起不来' });
+    assert.equal(failed.state, 'failed');
+    assert.deepEqual(f.notices(), [
+      `${openedHeading('整理周报', ended.id)}：任务已完成。周报已发`,
+      openedExited('修登录', t.id),
+      `${openedHeading('起不来', failed.id)}：Agent 没能启动。启动失败，请在 Bridge 管理台查看原因`,
+    ]);
+  } finally {
+    f.close();
+  }
+});
+test('what an opened topic has to tell is logged and dropped when the opening topic ended or its task did, and nothing is started for it', async () => {
+  const f = await openerFixture();
+  try {
+    const t = await f.open();
+    f.t.state = 'closed';
+    f.tasks.end(t.taskId!, 'achieved', '好了');
+    await f.tasks.settled();
+    f.t.state = 'ready';
+    f.tasks.end(f.t.taskId!, 'achieved', '做完了');
+    f.tasks.reopen(t.taskId!, 'the owner wrote again');
+    f.rt.calls.length = 0;
+    Object.assign(f.agentOf(t), { status: 'blocked', stateSeq: 5 });
+    await f.sync();
+    await f.sync();
+    assert.equal(f.t.handbacks, undefined);
+    assert.deepEqual(f.progressLogs(), [
+      ['info', `${f.t.agentName}：话题「修登录」的进展没有交给它：这个话题已经结束`],
+      ['info', `${f.t.agentName}：话题「修登录」的进展没有交给它：这个话题的任务已经结束`],
+    ]);
+    assert.equal(f.rt.calls.filter((c) => c[0] === 'start').length, 0);
+  } finally {
+    f.close();
+  }
+});
+test('bridge-task list shows the topics that the calling topic opened, with their chat, what their agent is doing and how their task stands; an agent without a topic is told it has none', async () => {
+  const f = await openerFixture();
+  try {
+    const running = await f.open({ title: '修登录' });
+    const waiting = await f.open({ title: '查日志', chat: '个人助手' });
+    const done = await f.open({ title: '写周报' });
+    f.fake.fail.launch = Error('启动参数错误');
+    const failed = await f.open({ title: '起不来' });
+    delete f.fake.fail.launch;
+    f.tasks.end(done.taskId!, 'achieved', '发了');
+    f.store.data.topics.push({ ...running, id: 'other', state: 'closed', openedBy: 'someone-else' });
+    Object.assign(f.agentOf(waiting), { status: 'blocked', stateSeq: 5 });
+    await f.sync();
+    assert.deepEqual(await f.api.call(f.m, 'list', { agent: 'a1' }), {
+      topics: [
+        { title: '修登录', topicId: running.id, chat: '私聊', status: '运行中', task: '进行中' },
+        { title: '查日志', topicId: waiting.id, chat: '个人助手', status: '等待操作', task: '进行中' },
+        { title: '写周报', topicId: done.id, chat: '私聊', status: '运行中', task: '已完成' },
+        { title: '起不来', topicId: failed.id, chat: '私聊', status: '启动失败', task: '进行中' },
+      ],
+    });
+    await assert.rejects(f.api.call(f.m, 'list', { agent: 'zz' }), /不属于任何进行中的飞书话题.*没有开过/s);
+  } finally {
+    f.close();
+  }
+});
+test('bridge-task targets lists the projects that open can name and the agent configurations that can start now, with machine, kind and description; a topic that a member opened sees only those open to members', async () => {
+  const f = await openerFixture();
+  try {
+    f.store.data.agentConfigs[1].description = '评审合并请求';
+    assert.deepEqual(await f.api.call(f.m, 'targets', { agent: 'a1' }), {
+      projects: [
+        { name: 'work', description: '' },
+        { name: 'webapp', description: '示例应用' },
+        { name: 'notes', description: '随手记' },
+      ],
+      configs: [
+        { name: 'machine-b · Claude', machine: 'machine-b', kind: 'Claude', description: '' },
+        { name: '评审用', machine: 'machine-b', kind: 'Codex', description: '评审合并请求' },
+      ],
+    });
+    // An agent without a topic opens topics as the owner's.
+    assert.equal((await f.api.call(f.m, 'targets', { agent: 'zz' })).configs.length, 2);
+    f.t.opener = { id: 'ou_member', owner: false };
+    f.store.data.agentConfigs[1].openToMembers = true;
+    const forMember = await f.api.call(f.m, 'targets', { agent: 'a1' });
+    assert.deepEqual(
+      forMember.configs.map((c) => c.name),
+      ['评审用'],
+    );
+    delete f.store.data.agentConfigs[1].openToMembers;
+    assert.deepEqual((await f.api.call(f.m, 'targets', { agent: 'a1' })).configs, []);
+  } finally {
+    f.close();
+  }
+});
+// The resident agent as the topic that opens: residentFixture with the agent tasks, whose bot posts roots as om_root_<n>; f.settled(t)
+// resolves to topic t once what its queue holds is done.
+function residentOpener() {
+  const f = residentFixture();
+  const api = new AgentTasks(f.store, {
+    topics: f.topics,
+    tasks: f.tasks,
+    app: f.deps.app,
+    online: f.deps.online,
+    send: async () => 'om_root_' + f.store.data.topics.length,
+  });
+  const settled = async (t: Topic) => {
+    await f.topics.queue(t, async () => {});
+    return t;
+  };
+  return { ...f, api, settled };
+}
+test('what happens to a topic that the resident agent opened goes to the session that takes its messages now, and with none, to a new session that begins with it as its first message', async () => {
+  const f = residentOpener();
+  try {
+    await f.send({ messageId: 'om_1', content: '开个话题修登录页' });
+    const session = f.store.data.topics[0];
+    await f.api.call(f.m, 'open', { agent: 'a1', title: '修登录', prompt: '把登录页的报错修掉' });
+    const t = await f.settled(f.store.data.topics[1]);
+    assert.equal(t.openedBy, session.id);
+    // The session is busy: what happened waits for it.
+    f.rt.agents[0].status = 'working';
+    Object.assign(f.rt.agents[1], { status: 'blocked', stateSeq: 5 });
+    await f.topics.sync(f.m, f.rt.agents);
+    await f.topics.sync(f.m, f.rt.agents);
+    assert.deepEqual(
+      session.handbacks?.map((h) => h.text),
+      [openedBlocked('修登录', t.id)],
+    );
+    // The agent of the session exits, and then that of the opened topic: a new session begins to hear of it.
+    f.rt.agents = f.rt.agents.filter((x) => x.ref !== 'a1');
+    await f.topics.sync(f.m, f.rt.agents);
+    f.rt.agents = f.rt.agents.filter((x) => x.ref !== 'a2');
+    await f.topics.sync(f.m, f.rt.agents);
+    const next = await f.settled(f.store.data.topics.at(-1)!);
+    assert.ok(next.resident && next !== session);
+    assert.equal(
+      promptsOf(f).at(-1),
+      `[Bridge] 这是今天新的会话。\n\n你开过、还没结束的话题：\n- 修登录（话题 ID ${t.id}，Agent 已退出）\n\n${openedExited('修登录', t.id)}`,
+    );
+    assert.deepEqual(
+      next.handbacks?.map((h) => h.text),
+      [openedBlocked('修登录', t.id)],
+    );
+    // The new session takes what comes next.
+    f.tasks.end(t.taskId!, 'dropped', '所有者说不用了');
+    await f.tasks.settled();
+    assert.deepEqual(
+      next.handbacks?.map((h) => h.text),
+      [openedBlocked('修登录', t.id), `${openedHeading('修登录', t.id)}：任务已放弃。所有者说不用了`],
+    );
+    assert.equal(f.store.data.topics.filter((x) => x.resident).length, 2);
+  } finally {
+    f.close();
+  }
+});
+test('a reply to what the resident agent asked reaches the resident after the session that asked ended, in a new session', async () => {
+  const f = residentOpener();
+  try {
+    f.store.data.bindings.push({ ...route, id: 'review', name: '评审群', chatId: 'oc_review' });
+    await f.send({ messageId: 'om_1', content: '请评审群看看 MR !12' });
+    await f.api.call(f.m, 'ask', { agent: 'a1', chat: '评审群', title: '评审 MR', text: '请评审 MR !12' });
+    const asked = await f.settled(f.store.data.topics[1]);
+    f.rt.agents = f.rt.agents.filter((x) => x.ref !== 'a1');
+    await f.topics.sync(f.m, f.rt.agents);
+    f.rt.replies['a2'] = [{ seq: 1, text: '结论：通过' }];
+    await f.topics.sync(
+      f.m,
+      f.rt.agents.map((x) => ({ ...x, replySeq: 1 })),
+    );
+    const next = await f.settled(f.store.data.topics.at(-1)!);
+    assert.ok(next.resident);
+    assert.equal(
+      promptsOf(f).at(-1),
+      `[Bridge] 这是今天新的会话。\n\n你开过、还没结束的话题：没有。\n\n${askedPrompt('评审群', '评审 MR', asked.id, '结论：通过')}`,
+    );
+  } finally {
+    f.close();
+  }
+});
+test('bridge-task list of a resident session shows what every session of its chat opened, as the first prompt of a session does', async () => {
+  const f = residentOpener();
+  try {
+    await f.send({ messageId: 'om_1', content: '开个话题修登录页' });
+    await f.api.call(f.m, 'open', { agent: 'a1', title: '修登录', prompt: '把登录页的报错修掉' });
+    const first = await f.settled(f.store.data.topics[1]);
+    f.rt.agents = f.rt.agents.filter((x) => x.ref !== 'a1');
+    await f.topics.sync(f.m, f.rt.agents);
+    await f.send({ messageId: 'om_2', content: '再开一个整理周报' });
+    const session = f.store.data.topics.at(-1)!;
+    await f.api.call(f.m, 'open', { agent: session.agent, title: '整理周报', prompt: '把这周的周报整理出来' });
+    const second = await f.settled(f.store.data.topics.at(-1)!);
+    assert.deepEqual(await f.api.call(f.m, 'list', { agent: session.agent }), {
+      topics: [
+        { title: '修登录', topicId: first.id, chat: '个人助手', status: '运行中', task: '进行中' },
+        { title: '整理周报', topicId: second.id, chat: '个人助手', status: '运行中', task: '进行中' },
+      ],
+    });
   } finally {
     f.close();
   }
