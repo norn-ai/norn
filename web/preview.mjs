@@ -866,8 +866,9 @@ export function previewApiPlugin() {
     const owned = kb.entries.filter((e) => e.base === base.name);
     return {
       ...base,
-      totalEntries: owned.length,
-      activeEntries: owned.filter((e) => e.status === 'active').length,
+      activeCount: owned.filter((e) => e.status === 'active').length,
+      totalCount: owned.length,
+      updatedAt: base.updatedAt ?? base.createdAt,
     };
   };
 
