@@ -1073,8 +1073,8 @@ export class Topics {
   // In the queue of topic t: sends message msg to its agent (see forward), opening the topic first when it is new or failed, and opens the
   // COT of the turn under msg. A message with reacted, the promise of its reaction record (see addReaction), keeps its reaction until its turn
   // ends (see sync) or its COT takes its place, when it was prompted; any other message loses it now. The messages of the owner for the
-  // resident agent of a direct chat do not come this way but through its inbox (see toResident); the run of a schedule into a session of
-  // the resident does. Resolves to the prompted agent, or to nothing; rejects when the runtime fails.
+  // resident agent of a direct chat do not come this way but through its inbox (see toResident), and no schedule goes into a session of the
+  // resident (see Schedules.checkInto). Resolves to the prompted agent, or to nothing; rejects when the runtime fails.
   async prompt(
     a: App,
     b: Binding,

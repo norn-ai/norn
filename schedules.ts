@@ -79,6 +79,9 @@ const runTimeoutReason = '运行超过 30 分钟超时，已中止';
 const runExitedReason = 'Agent 会话意外退出';
 const runInterruptedReason = 'Bridge 重启时 Agent 启动未完成';
 const endedReason = '话题当前没有运行中的 Agent 会话，定时任务已暂停';
+// A session of the resident agent of a direct chat ends every day, and the resident goes on in the next one (see Topics.rotate): a schedule
+// into one session would stop with it, so none is taken, and one that Bridge took before is paused when it runs.
+const residentIntoReason = '常驻 Agent 每天换新会话，不能把定时任务投进它的会话；请用独立运行（run）模式';
 const unboundReason = '会话绑定已移除，定时任务已暂停';
 const missedReason = 'Bridge 当时没有运行';
 
@@ -316,10 +319,7 @@ export class Schedules {
 
     if (senderIds != null) throw Error('定时触发的任务不能设置限定发送者');
     const topic = mode === 'into' ? this.store.data.topics.find((t) => t.id === topicId && t.bindingId === b.id) : null;
-    if (mode === 'into' && !topic) throw Error('话题不存在');
-    // A schedule into a topic whose agent session has ended would never run, whoever asks for it.
-    if (topic && topic.state !== 'ready')
-      throw Error('该话题当前没有运行中的 Agent 会话，不能添加发进这个话题的定时任务');
+    if (mode === 'into') this.checkInto(topic);
     const s: Schedule = {
       id: uuid(),
       bindingId: b.id,
@@ -337,6 +337,14 @@ export class Schedules {
     this.store.save();
     this.log(s, `已添加定时任务 ${short(s)}（${s.cron}，${s.timeZone}，${modes[mode]}）`);
     return structuredClone(s);
+  }
+
+  // Throws when topic, the topic of a schedule of mode into that the binding has (none when it has no such topic), cannot take one: it is a
+  // session of the resident agent (see residentIntoReason), or its agent session has ended, so that the schedule would never run.
+  checkInto(topic: Topic | null | undefined) {
+    if (!topic) throw Error('话题不存在');
+    if (topic.resident) throw Error(residentIntoReason);
+    if (topic.state !== 'ready') throw Error('该话题当前没有运行中的 Agent 会话，不能添加发进这个话题的定时任务');
   }
 
   checkTask(task: unknown): string {
@@ -1083,11 +1091,13 @@ export class Schedules {
     }
   }
 
-  // Mode into: the card of the run goes where the messages of the topic go (see Topics.post), which for a session of the resident agent of a
-  // direct chat is the main flow of the chat, and the task goes to the topic's agent like a message of the chat.
+  // Mode into: the card of the run goes into the thread of the topic (see Topics.post), and the task goes to the topic's agent like a message
+  // of the chat. A schedule into a session of the resident agent, which Bridge took before it refused them (see checkInto), is paused
+  // instead, like one whose topic ended.
   async into(s: Schedule, due: number, at: number) {
     const t = this.store.data.topics.find((x) => x.id === s.topicId);
     const b = t && this.binding(t.bindingId);
+    if (t?.resident) return this.pauseResidentInto(s, { due, at });
     if (!t || !b || !['starting', 'ready'].includes(t.state)) return this.ended(s, t, { due, at });
     await this.topics.queue(t, async () => {
       const a = this.app(t.appId);
@@ -1122,6 +1132,13 @@ export class Schedules {
     if (t) {
       await this.topics.notify(this.app(t.appId), t, `定时任务 ${short(s)} 已暂停：该话题当前没有运行中的 Agent 会话`);
     }
+  }
+
+  // Pauses schedule s, which goes into a session of the resident agent (see residentIntoReason), and records run as skipped with the reason.
+  pauseResidentInto(s: Schedule, run: { due: number; at: number }) {
+    s.paused = true;
+    this.record(s, { ...run, outcome: 'skipped', reason: residentIntoReason });
+    this.log(s, `定时任务 ${short(s)} 投进的是常驻 Agent 的会话，已暂停：${residentIntoReason}`);
   }
 
   findActiveRun(s: Schedule, active: ActiveRun): Run | undefined {

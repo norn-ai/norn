@@ -151,6 +151,8 @@ export class AgentSchedules {
       );
     }
     if (!isMode(mode)) throw Error('模式无效，应为 run（独立运行）或 into（发进这个话题）');
+    // Refused before a card is posted, with the words that the click on the card would meet (see Schedules.add).
+    if (mode === 'into') this.schedules.checkInto(t);
     return this.propose(t, {
       kind: 'add',
       fields: { mode, ...(mode === 'into' && { topicId: t.id }), ...this.schedules.check({ cron, timeZone, task }) },

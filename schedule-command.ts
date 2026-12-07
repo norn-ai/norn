@@ -47,7 +47,8 @@ export const usage = `用法：
                     bridge-schedule send 发消息，无话可说则不发；需要持续跟进时可用 bridge-task bind 绑定话题。单次运行上限 30 分钟，
                     到点时上一次还没结束就跳过这一次。
                     into：每次运行把任务发进这个话题，交给这里的 Agent，像所有者发了一条消息；这个话题结束后定时任务自动暂停。
-                    到点时 Agent 正在工作也照发，它做完手上的再处理；Agent 在等确认时跳过这一次。
+                    到点时 Agent 正在工作也照发，它做完手上的再处理；Agent 在等确认时跳过这一次。私聊里常驻 Agent 的会话
+                    不能用 into：常驻 Agent 每天换新会话，Bridge 拒绝，要用 run。
   --task <文字>     到点时发给 Agent 的消息，去掉首尾空白后不能为空，太长时 Bridge 拒绝。多行文字用 --task "$(cat <<'EOF'
                     …
                     EOF

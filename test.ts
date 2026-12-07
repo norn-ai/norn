@@ -20453,7 +20453,10 @@ test('what a resident session brings in through bridge-message shows in the main
     f.close();
   }
 });
-test('the confirmation card of a schedule and the card of a run into the topic go where a resident session talks, also in a session that a notice began, which has no message of the chat as its root', async () => {
+// What Bridge says of a schedule into a session of the resident agent.
+const residentIntoText = '常驻 Agent 每天换新会话，不能把定时任务投进它的会话；请用独立运行（run）模式';
+const residentInto = new RegExp(residentIntoText);
+test('the confirmation card of a schedule goes where a resident session talks, also in a session that a notice began, which has no message of the chat as its root; a schedule into the session is refused on every path, and one that exists is paused when it runs', async () => {
   const f = agentFixture({ binding: { ...direct, resident: residentSetting } });
   try {
     // Feishu refuses a reply to a message that does not exist, such as the root of a session that a notice began.
@@ -20488,16 +20491,47 @@ test('the confirmation card of a schedule and the card of a run into the topic g
     await f.call('add', weekdays930, session);
     const card = session.proposal?.messageId;
     assert.ok(card && session.resident!.posted.includes(card), 'the confirmation card is in the main flow');
-    f.schedules.add({ ...daily, mode: 'into', topicId: session.id, cron: '*/5 * * * *', task: '回复当前时间' });
-    f.at('2026-11-06T08:05:00+08:00');
-    await f.schedules.tick();
-    const [run] = f.schedules.runs(f.store.data.schedules.at(-1)!.id);
-    assert.equal(run.outcome, 'started');
-    assert.ok(session.resident!.posted.length >= 2, 'the run card is in the main flow');
     assert.deepEqual(
       f.replies.filter((r) => r[2].startsWith('bridge:')),
       [],
     );
+    // The resident begins a new session every day, which a schedule into a session would not follow: bridge-schedule add refuses it, and
+    // so do Schedules.add, which a click on a card from before goes through, and the API.
+    const intoSession = { ...daily, mode: 'into', topicId: session.id, cron: '*/5 * * * *', task: '回复当前时间' };
+    await assert.rejects(f.call('add', { ...weekdays930, mode: 'into' }, session), residentInto);
+    assert.throws(() => f.schedules.add(intoSession), residentInto);
+    const setup = new ApiSetup(f.store, { schedules: f.schedules, chatName: async () => '私聊' });
+    assert.throws(
+      () => setup.createSchedule(intoSession),
+      (e: Thrown) => e.code === 'invalid_request' && residentInto.test(e.message),
+    );
+    assert.deepEqual(f.store.data.schedules, []);
+    // A schedule into the session that Bridge took before it refused them is paused when it runs, without a prompt to the session.
+    const before = {
+      ...intoSession,
+      id: 's-into',
+      paused: false,
+      createdBy: { api: true as const },
+      createdAt: f.clock.now,
+      handledUntil: f.clock.now,
+      count: 0,
+      runs: [],
+    } as Schedule;
+    f.store.data.schedules.push(before);
+    const prompts = promptsOf(f).length;
+    f.at('2026-11-06T08:05:00+08:00');
+    await f.schedules.tick();
+    await f.topics.queue(session, async () => {});
+    const stored = f.store.data.schedules[0];
+    assert.deepEqual(
+      [stored.paused, stored.runs.map((r) => [r.outcome, r.reason])],
+      [true, [['skipped', residentIntoText]]],
+    );
+    assert.equal(promptsOf(f).length, prompts);
+    assert.deepEqual(scheduleLogs(f).at(-1), [
+      'info',
+      `个人助手：定时任务 s-into 投进的是常驻 Agent 的会话，已暂停：${residentIntoText}`,
+    ]);
   } finally {
     f.close();
   }
