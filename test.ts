@@ -20859,6 +20859,43 @@ test('what happens to a topic that the resident agent opened goes to the session
     f.close();
   }
 });
+test('a topic that the resident agent opened in a group tells the resident in full, since only the owner reads the direct chat: the title, how and why its task ended with its last reply, and why a start failed', async () => {
+  const f = residentOpener();
+  try {
+    f.store.data.bindings.push({ ...route, id: 'product', name: '产品群', chatId: 'oc_product' });
+    await f.send({ messageId: 'om_1', content: '在产品群开两个话题' });
+    const session = f.store.data.topics[0];
+    f.rt.agents[0].status = 'working';
+    await f.api.call(f.m, 'open', { agent: 'a1', chat: '产品群', title: '修登录', prompt: '把登录页的报错修掉' });
+    const t = await f.settled(f.store.data.topics[1]);
+    assert.equal(t.chatId, 'oc_product');
+    f.rt.replies[t.agent] = [{ seq: 1, text: '改好了：登录页不再报错。' }];
+    await f.topics.sync(
+      f.m,
+      f.rt.agents.map((x) => (x.ref === t.agent ? { ...x, replySeq: 1 } : x)),
+    );
+    f.tasks.end(t.taskId!, 'achieved', '登录页已修好');
+    await f.tasks.settled();
+    f.fake.fail.launch = Error('启动参数错误');
+    await f.api.call(f.m, 'open', { agent: 'a1', chat: '产品群', title: '起不来', prompt: '整理周报' });
+    const failed = await f.settled(f.store.data.topics.at(-1)!);
+    assert.deepEqual(
+      session.handbacks?.map((h) => [h.text, h.notice]),
+      [
+        [
+          `${openedHeading('修登录', t.id)}：任务已完成。登录页已修好\n\n最后一条回复的开头：\n改好了：登录页不再报错。`,
+          '已把话题「修登录」的进展交给 Agent',
+        ],
+        [
+          `${openedHeading('起不来', failed.id)}：Agent 没能启动。启动失败，请在 Bridge 管理台查看原因`,
+          '已把话题「起不来」的进展交给 Agent',
+        ],
+      ],
+    );
+  } finally {
+    f.close();
+  }
+});
 test('a notice that begins a session of the resident agent is on disk before the session starts and leaves it only once the runtime took the first prompt: a session that cannot start leaves it to the next one', async () => {
   const f = residentOpener();
   try {

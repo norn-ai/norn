@@ -54,23 +54,27 @@ function eventWords(event: OpenedEvent) {
   }
 }
 
-// What happened to topic opened, as the agent of topic opener, which opened it, reads it. The agent reads it; the owner is told what the
-// agent makes of it.
+// The chat of the topic that opened a topic, as far as the notices care: its id, and whether it is a direct chat with the owner.
+export type OpenerChat = { chatId: string; direct: boolean };
+
+// Whether the people who read the chat of the opener may read what the chat of topic opened said. They may when both topics are in the
+// same chat, and when the opener is in a direct chat: only the owner reads that, and the owner sees every chat that the bot is in. An
+// opener in a group, whose topic is in another chat, may not: the members of the group may not be those of that chat, and the agent
+// repeats what it is told in the group, which would pass on, for example, what the owner said in a direct chat.
+function mayRead(opened: Pick<Topic, 'chatId'>, opener: OpenerChat) {
+  return opened.chatId === opener.chatId || opener.direct;
+}
+
+// What happened to topic opened, as the agent of the topic that opened it, in chat opener, reads it. The agent reads it; the owner is told
+// what the agent makes of it.
 //
-// When both topics are in the same chat, the notice names the opened topic by its title and its id, which bridge-task list shows too, and
-// says what happened in full: the reason of an end with the beginning of the last reply, and why a start failed.
-//
-// When the opened topic is in another chat, the notice says only what happened and how the task stands, with the id. The title, the
-// reason, the reply and the start failure all come from that chat, whose members may not be those of the opener's chat, and an agent
-// repeats what it is told where it talks: a group's agent that opened a topic in the owner's direct chat would pass the owner's words on to
-// the group.
-export function openedNotice(
-  opened: Pick<Topic, 'title' | 'id' | 'chatId'>,
-  opener: Pick<Topic, 'chatId'>,
-  event: OpenedEvent,
-) {
+// Where the opener may read the chat of opened (see mayRead), the notice names the opened topic by its title and its id, which
+// bridge-task list shows too, and says what happened in full: the reason of an end with the beginning of the last reply, and why a start
+// failed. Elsewhere it says only what happened and how the task stands, with the id: the title, the reason, the reply and the start failure
+// all come from the chat of opened.
+export function openedNotice(opened: Pick<Topic, 'title' | 'id' | 'chatId'>, opener: OpenerChat, event: OpenedEvent) {
   const words = eventWords(event);
-  if (opened.chatId !== opener.chatId) return `[Bridge] 你在另一个聊天里开的话题（话题 ID ${opened.id}）：${words}`;
+  if (!mayRead(opened, opener)) return `[Bridge] 你在另一个聊天里开的话题（话题 ID ${opened.id}）：${words}`;
   const heading = `[Bridge] 你开的话题「${opened.title}」（话题 ID ${opened.id}）`;
   switch (event.kind) {
     case 'ended': {
@@ -85,9 +89,10 @@ export function openedNotice(
   }
 }
 
-// The line of the thread of the opening topic when the notice is handed over to its agent. The members of its chat read it, so it names the
-// opened topic only when that topic is in the same chat: one that the agent opened in the owner's direct chat stays unnamed in a group.
-export function openedHandoverNotice(opened: Pick<Topic, 'title' | 'chatId'>, opener: Pick<Topic, 'chatId'>) {
-  if (opened.chatId === opener.chatId) return `已把话题「${opened.title}」的进展交给 Agent`;
+// The line of the thread of the opening topic, in chat opener, when the notice is handed over to its agent. The people of that chat read
+// it, so it names the opened topic only where they may read its chat (see mayRead): one that a group's agent opened in the owner's direct
+// chat stays unnamed in the group.
+export function openedHandoverNotice(opened: Pick<Topic, 'title' | 'chatId'>, opener: OpenerChat) {
+  if (mayRead(opened, opener)) return `已把话题「${opened.title}」的进展交给 Agent`;
   return '已把另一个聊天里开的话题的进展交给 Agent';
 }

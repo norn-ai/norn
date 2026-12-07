@@ -26,7 +26,7 @@ import { workspaceOf, sweepable, unused, hasBranch, freeBranch } from './workspa
 import { randomBranch } from './worktree-branch.mjs';
 import { rotationAt, handoffDeadline, residentTitle, handoffPrompt, sessionPreamble, lateHandoff } from './resident.ts';
 import { statusWords, waitingWord, taskWords, openedNotice, openedHandoverNotice } from './opened-topics.ts';
-import type { OpenedTopic, OpenedEvent } from './opened-topics.ts';
+import type { OpenedTopic, OpenedEvent, OpenerChat } from './opened-topics.ts';
 import { routeTask, startAgentSession, workspaceTimeoutMs } from './agent-start.ts';
 import type { LaunchKnowledgeBase } from './agent-start.ts';
 import {
@@ -2105,12 +2105,16 @@ export class Topics {
   tellOpener(t: Topic, event: OpenedEvent, occurrence: number) {
     const opener = this.store.data.topics.find((x) => x.id === t.openedBy);
     if (!opener) return;
+    // How much the notice says depends on who reads the chat of the opener (see OpenerChat). An opener whose binding is gone counts as a
+    // group, which is told the least.
+    const binding = this.store.data.bindings.find((x) => x.id === opener.bindingId);
+    const chat: OpenerChat = { chatId: opener.chatId, direct: binding?.chatType === 'p2p' };
     this.handOver(
       opener,
       {
         id: `opened:${t.id}:${event.kind}:${occurrence}`,
-        text: openedNotice(t, opener, event),
-        notice: openedHandoverNotice(t, opener),
+        text: openedNotice(t, chat, event),
+        notice: openedHandoverNotice(t, chat),
         opened: t.id,
       },
       { kind: openerKind, notGiven: (why) => `话题「${t.title}」的进展没有交给它：${why}` },
