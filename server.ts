@@ -174,6 +174,7 @@ const topics = new Topics(store, {
 const platforms = new Platforms(store, {
     onMessage: (...args) => topics.handle(...args),
     onUnbound: (...args) => chatBindings.open(...args),
+    onBotMessage: (_a, b, msg) => void schedules.receiveMessage(b.id, msg),
     onCardAction: (a, evt) =>
       (evt.action?.value?.bind
         ? chatBindings

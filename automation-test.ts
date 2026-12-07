@@ -5,11 +5,12 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { AgentSchedules } from './agent-schedules.ts';
 import { Store } from './core.ts';
+import { Platforms } from './platform.ts';
 import { format, usage } from './schedule-command.ts';
 import { Schedules } from './schedules.ts';
 import type { MachineRuntime } from './machine-runtime.ts';
-import type { AgentReply, AgentState, ListedAgent } from './runtime.ts';
-import type { App, Binding, Machine } from './state.ts';
+import type { AgentReply, ListedAgent } from './runtime.ts';
+import type { App, Binding, Machine, TriggerMessage } from './state.ts';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-automation-test-'));
 after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -507,4 +508,200 @@ test('AgentSchedules lists, shows runs, pauses, resumes, removes, and updates ta
   assert.doesNotMatch(format('resume', agentSchedules.resume(topic, { id: s.id })), /下次运行/);
   assert.match(format('remove', agentSchedules.remove(topic, { id: s.id })), /已删除/);
   assert.match(usage, /收到消息时/);
+});
+
+test('Platforms.receive routes other bots in enabled bound groups to onBotMessage and records seenBots, while ignoring own bot, humans, p2p, unbound, and disabled chats', async () => {
+  const f = setup('platform-bots');
+  const humanMsgs: unknown[] = [];
+  const unboundMsgs: unknown[] = [];
+  const botMsgs: { bindingId: string; msg: TriggerMessage }[] = [];
+  const messageApiReplies: Record<string, { sender?: { id?: string; sender_type?: string } }> = {
+    om_from_other_via_api: { sender: { id: 'cli_other_api_bot', sender_type: 'app' } },
+    om_from_self_via_api: { sender: { id: f.app.appId, sender_type: 'app' } },
+  };
+  let messageHandler: ((msg: any) => void) | undefined;
+  const platforms = new Platforms(f.store, {
+    onMessage: (_a, _b, msg) => humanMsgs.push(msg),
+    onUnbound: (_a, msg) => unboundMsgs.push(msg),
+    onCardAction: () => ({}),
+    onBotMessage: (_a, b, msg) => botMsgs.push({ bindingId: b.id, msg }),
+    channelFactory: () =>
+      ({
+        on: (event: string, fn: any) => {
+          if (event === 'message') messageHandler = fn;
+        },
+        onRawEvent: () => {},
+        getConnectionStatus: () => ({ state: 'connected' }),
+        rawClient: {
+          request: async ({ url }: { url: string }) => {
+            const id = url.split('/').at(-1)!;
+            return { code: 0, data: { items: messageApiReplies[id] ? [messageApiReplies[id]] : [] } };
+          },
+        },
+      }) as any,
+  });
+  platforms.channel(f.app);
+
+  // 1. Other bot card message in enabled bound group triggers onBotMessage and records seenBots.
+  messageHandler!({
+    messageId: 'om_card_1',
+    chatId: 'oc_group1',
+    chatType: 'group',
+    senderId: 'ou_other_bot',
+    senderName: '巡检小助手',
+    senderType: 'bot',
+    rawContentType: 'interactive',
+    content: '',
+    createTime: 1700000000000,
+    mentions: [],
+    mentionAll: false,
+    mentionedBot: false,
+    resources: [],
+  });
+  assert.equal(botMsgs.length, 1);
+  assert.equal(botMsgs[0].bindingId, 'b1');
+  assert.equal(botMsgs[0].msg.senderId, 'ou_other_bot');
+  assert.equal(botMsgs[0].msg.senderName, '巡检小助手');
+  assert.equal(humanMsgs.length, 0);
+  assert.equal(unboundMsgs.length, 0);
+  assert.equal(f.group.seenBots?.length, 1);
+  assert.equal(f.group.seenBots![0].id, 'ou_other_bot');
+  assert.equal(f.group.seenBots![0].name, '巡检小助手');
+
+  // 2. Bot message with empty senderId but raw sender_id.app_id extracts app_id.
+  messageHandler!({
+    messageId: 'om_raw_1',
+    chatId: 'oc_group1',
+    chatType: 'group',
+    senderId: '',
+    senderType: 'app',
+    rawContentType: 'interactive',
+    content: '',
+    createTime: 1700000001000,
+    raw: { sender: { sender_id: { app_id: 'cli_alert_app' }, sender_type: 'app' } },
+    mentions: [],
+    mentionAll: false,
+    mentionedBot: false,
+    resources: [],
+  });
+  assert.equal(botMsgs.length, 2);
+  assert.equal(botMsgs[1].msg.senderId, 'cli_alert_app');
+  assert.equal(f.group.seenBots?.length, 2);
+
+  // 3. Bot message with no senderId in event falls back to getMessage API; other app triggers, own app is dropped.
+  messageHandler!({
+    messageId: 'om_from_other_via_api',
+    chatId: 'oc_group1',
+    chatType: 'group',
+    senderId: '',
+    senderType: 'bot',
+    rawContentType: 'interactive',
+    content: '',
+    createTime: 1700000002000,
+    mentions: [],
+    mentionAll: false,
+    mentionedBot: false,
+    resources: [],
+  });
+  messageHandler!({
+    messageId: 'om_from_self_via_api',
+    chatId: 'oc_group1',
+    chatType: 'group',
+    senderId: '',
+    senderType: 'bot',
+    rawContentType: 'interactive',
+    content: '',
+    createTime: 1700000003000,
+    mentions: [],
+    mentionAll: false,
+    mentionedBot: false,
+    resources: [],
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(botMsgs.length, 3);
+  assert.equal(botMsgs[2].msg.senderId, 'cli_other_api_bot');
+
+  // 4. Bridge's own bot (by botOpenId or appId) never triggers.
+  for (const ownId of [f.app.botOpenId!, f.app.appId]) {
+    messageHandler!({
+      messageId: 'om_self_' + ownId,
+      chatId: 'oc_group1',
+      chatType: 'group',
+      senderId: ownId,
+      senderType: 'bot',
+      rawContentType: 'interactive',
+      content: '',
+      createTime: 1700000004000,
+      mentions: [],
+      mentionAll: false,
+      mentionedBot: false,
+      resources: [],
+    });
+  }
+  assert.equal(botMsgs.length, 3);
+
+  // 5. Human message goes to onMessage only, never onBotMessage.
+  messageHandler!({
+    messageId: 'om_human_1',
+    chatId: 'oc_group1',
+    chatType: 'group',
+    senderId: 'ou_owner1',
+    senderType: 'user',
+    rawContentType: 'text',
+    content: '你好',
+    createTime: 1700000005000,
+    mentions: [],
+    mentionAll: false,
+    mentionedBot: true,
+    resources: [],
+  });
+  assert.equal(humanMsgs.length, 1);
+  assert.equal(botMsgs.length, 3);
+
+  // 6. Unbound group, p2p binding, and disabled binding ignore bot messages.
+  messageHandler!({
+    messageId: 'om_unbound',
+    chatId: 'oc_unbound',
+    chatType: 'group',
+    senderId: 'ou_other_bot',
+    senderType: 'bot',
+    rawContentType: 'text',
+    content: 'hi',
+    createTime: 1700000006000,
+    mentions: [],
+    mentionAll: false,
+    mentionedBot: true,
+    resources: [],
+  });
+  messageHandler!({
+    messageId: 'om_p2p',
+    chatId: 'oc_dm1',
+    chatType: 'p2p',
+    senderId: 'ou_other_bot',
+    senderType: 'bot',
+    rawContentType: 'text',
+    content: 'hi',
+    createTime: 1700000007000,
+    mentions: [],
+    mentionAll: false,
+    mentionedBot: false,
+    resources: [],
+  });
+  f.group.enabled = false;
+  messageHandler!({
+    messageId: 'om_disabled_binding',
+    chatId: 'oc_group1',
+    chatType: 'group',
+    senderId: 'ou_other_bot',
+    senderType: 'bot',
+    rawContentType: 'text',
+    content: 'hi',
+    createTime: 1700000008000,
+    mentions: [],
+    mentionAll: false,
+    mentionedBot: false,
+    resources: [],
+  });
+  assert.equal(botMsgs.length, 3);
+  assert.equal(unboundMsgs.length, 0);
 });
