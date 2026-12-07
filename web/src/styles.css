@@ -689,6 +689,77 @@ dialog h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; }
   margin: 0;
   white-space: pre-wrap;
 }
+.markdown-meta {
+  margin: 0 0 14px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  overflow: hidden;
+}
+.markdown-meta-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--ink);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  transition: background-color 0.12s;
+}
+.markdown-meta-summary::-webkit-details-marker {
+  display: none;
+}
+.markdown-meta-summary:hover {
+  background: var(--wash);
+}
+.markdown-meta-chevron {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--muted);
+  transform: rotate(-90deg);
+  transition: transform 0.15s var(--ease);
+}
+.markdown-meta-chevron .i {
+  width: 15px;
+  height: 15px;
+}
+.markdown-meta[open] .markdown-meta-chevron {
+  transform: rotate(0deg);
+}
+.markdown-meta-list {
+  margin: 0;
+  border-top: 1px solid var(--line);
+}
+.markdown-meta-row {
+  display: flex;
+  gap: 16px;
+  padding: 8px 12px;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+.markdown-meta-row + .markdown-meta-row {
+  border-top: 1px solid var(--line);
+}
+.markdown-meta-key {
+  width: 128px;
+  flex: none;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.markdown-meta-value {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
 .markdown-view > :first-child {
   margin-top: 0;
 }

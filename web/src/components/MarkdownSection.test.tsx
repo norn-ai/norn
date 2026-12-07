@@ -182,3 +182,79 @@ test('returns to view mode when fieldKey changes (switching items)', async () =>
   expect(screen.queryByRole('textbox')).toBeNull();
   expect(container.querySelector('strong')?.textContent).toBe('条目二');
 });
+
+test('renders leading frontmatter as a collapsible Metadata panel open by default instead of heading and hr', () => {
+  const skillDoc = [
+    '---',
+    'name: deploy-notes',
+    'description: 发布前检查清单',
+    '---',
+    '',
+    '# 发布步骤',
+    '',
+    '先看 **CI**。',
+  ].join('\n');
+
+  const { container } = render(
+    <MarkdownSection title="SKILL.md" fieldKey="skill-fm" ariaLabel="SKILL.md" value={skillDoc} onSave={vi.fn()} />,
+  );
+
+  const panel = container.querySelector<HTMLDetailsElement>('details.markdown-meta');
+  expect(panel).toBeTruthy();
+  expect(panel?.open).toBe(true);
+  expect(screen.getByText('Metadata (2)')).toBeTruthy();
+  expect(container.querySelector('dt')?.textContent).toBe('name');
+  expect(container.querySelector('dd')?.textContent).toBe('deploy-notes');
+  expect(panel?.textContent).toContain('description');
+  expect(panel?.textContent).toContain('发布前检查清单');
+
+  expect(container.querySelector('hr')).toBeNull();
+  expect(container.querySelector('h2')).toBeNull();
+  expect(screen.getByRole('heading', { level: 1, name: '发布步骤' })).toBeTruthy();
+  expect(container.querySelector('strong')?.textContent).toBe('CI');
+});
+
+test('keeps --- in the middle of the body rendered as a horizontal rule', () => {
+  const doc = [
+    '---',
+    'name: deploy-notes',
+    'description: 发布前检查清单',
+    '---',
+    '',
+    '第一段',
+    '',
+    '---',
+    '',
+    '第二段',
+  ].join('\n');
+
+  const { container } = render(
+    <MarkdownSection title="SKILL.md" fieldKey="skill-hr" ariaLabel="SKILL.md" value={doc} onSave={vi.fn()} />,
+  );
+
+  expect(screen.getByText('Metadata (2)')).toBeTruthy();
+  expect(container.querySelectorAll('hr').length).toBe(1);
+  expect(screen.getByText('第一段')).toBeTruthy();
+  expect(screen.getByText('第二段')).toBeTruthy();
+});
+
+test('hides Metadata panel when frontmatter has no top-level key-value pairs while stripping it from body', () => {
+  const doc = ['---', 'metadata:', '  nested: value', '---', '', '正文内容'].join('\n');
+  const { container } = render(
+    <MarkdownSection title="SKILL.md" fieldKey="skill-empty-fm" ariaLabel="SKILL.md" value={doc} onSave={vi.fn()} />,
+  );
+
+  expect(container.querySelector('details.markdown-meta')).toBeNull();
+  expect(container.querySelector('hr')).toBeNull();
+  expect(screen.getByText('正文内容')).toBeTruthy();
+});
+
+test('does not treat --- in a body without leading frontmatter as frontmatter', () => {
+  const doc = ['第一段', '', '---', '', '第二段'].join('\n');
+  const { container } = render(
+    <MarkdownSection title="正文" fieldKey="body-hr" ariaLabel="正文" value={doc} onSave={vi.fn()} />,
+  );
+
+  expect(container.querySelector('details.markdown-meta')).toBeNull();
+  expect(container.querySelectorAll('hr').length).toBe(1);
+});

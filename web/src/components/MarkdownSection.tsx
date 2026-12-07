@@ -2,6 +2,8 @@ import type { ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import type { Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { parseSkillMarkdownFrontmatter } from '../frontmatter.ts';
+import { Icon } from './Icon.tsx';
 import { InlineTextareaEditor, PropSection, useInlineDraft } from './InlineFields.tsx';
 
 // Render links in a new tab and wrap tables so wide tables scroll horizontally instead of overflowing the pane.
@@ -23,6 +25,28 @@ const markdownComponents: Components = {
 };
 
 const remarkPlugins = [remarkGfm];
+
+// Collapsible card displaying top-level frontmatter key-value pairs above the rendered Markdown body.
+function MetadataPanel({ meta }: { meta: Array<[string, string]> }) {
+  return (
+    <details className="markdown-meta" open>
+      <summary className="markdown-meta-summary">
+        <span>{`Metadata (${meta.length})`}</span>
+        <span className="markdown-meta-chevron">
+          <Icon name="chevron-down" />
+        </span>
+      </summary>
+      <dl className="markdown-meta-list">
+        {meta.map(([key, value], index) => (
+          <div key={`${key}-${index}`} className="markdown-meta-row">
+            <dt className="markdown-meta-key">{key}</dt>
+            <dd className="markdown-meta-value">{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </details>
+  );
+}
 
 // Renders a Markdown section that defaults to a formatted view and switches in place to an editor via the header button.
 export function MarkdownSection({
@@ -70,6 +94,7 @@ export function MarkdownSection({
   ) : undefined;
 
   const isEmpty = !value.trim();
+  const { meta, body } = isEmpty ? { meta: [], body: '' } : parseSkillMarkdownFrontmatter(value);
 
   return (
     <PropSection title={title} action={editAction}>
@@ -92,9 +117,14 @@ export function MarkdownSection({
           {isEmpty ? (
             <p className="markdown-empty">{placeholder}</p>
           ) : (
-            <ReactMarkdown remarkPlugins={remarkPlugins} components={markdownComponents}>
-              {value}
-            </ReactMarkdown>
+            <>
+              {meta.length > 0 && <MetadataPanel meta={meta} />}
+              {body.trim() && (
+                <ReactMarkdown remarkPlugins={remarkPlugins} components={markdownComponents}>
+                  {body}
+                </ReactMarkdown>
+              )}
+            </>
           )}
         </div>
       )}
