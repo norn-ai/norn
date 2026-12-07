@@ -191,8 +191,8 @@ export type Resident = {
 // delivering a message twice, or the task core reading the end of a task again after a restart.
 // startFailedAt is when the latest start of a session for the inbox failed, until a later item comes or a session starts: until then the
 // inbox tries no other start before restartAfterMs (see resident.ts), so that a start that keeps failing does not spin. ownerTold marks
-// that the direct chat was told that the resident cannot take what waits now, until a start or a delivery goes through, so that a run of
-// failures is told once, also across a restart (see Topics.tellResidentDown).
+// that the direct chat was told that the resident cannot take what waits now, until a start or a delivery goes through or Feishu refused the
+// message, so that a run of failures is told once, also across a restart (see Topics.tellResidentDown).
 export type ResidentInbox = {
   bindingId: string;
   items: InboxItem[];

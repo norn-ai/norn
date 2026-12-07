@@ -4,7 +4,7 @@ import { title, check, answered, pending, answerOf, settled, expired, failed, cl
 import { picker, adoptedPicker, intro, nameOf, stillChosen, chosen, isOffered } from './adoption.ts';
 import { latest, topicOfTask } from './task-topic.ts';
 import { notice } from './message-cards.ts';
-import { bareMention, supported, promptLimit } from './platform.ts';
+import { bareMention, supported, promptLimit, mayHaveSent } from './platform.ts';
 import { attachmentsOf, promptOf, fileName, titleOf, limits, label, reason } from './attachments.ts';
 import { slash } from './commands.ts';
 import {
@@ -734,13 +734,14 @@ export class Topics {
       if (!quiet) await this.tellResidentDown(b, t, inbox, residentDownReason(cause));
     };
     if (!(await this.open(a, b, t, fail))) return 'unstarted';
-    this.residentUp(inbox);
+    this.clearOwnerTold(inbox);
     return this.promptInbox(a, b, t, inbox);
   }
   // Tells the direct chat of binding b that the resident cannot take what waits in inbox now, and why (see residentDown), once in a run of
   // failures: inbox.ownerTold is on disk before the message goes, so that a restart does not repeat it, and only a start or a delivery that
-  // went through clears it (see residentUp). The message is plain, in the main flow, and counts as one that resident session t posted, so
-  // that a reply to it reaches the resident. Never rejects.
+  // went through clears it (see clearOwnerTold). A message that Feishu refused clears it too, so that the next failure tells the chat; one
+  // whose send failed in a way that it may still have gone out, such as a timeout, does not (see mayHaveSent). The message is plain, in the
+  // main flow, and counts as one that resident session t posted, so that a reply to it reaches the resident. Never rejects.
   async tellResidentDown(b: Binding, t: Topic, inbox: ResidentInbox, reason: string) {
     if (inbox.ownerTold) return;
     inbox.ownerTold = true;
@@ -750,10 +751,12 @@ export class Topics {
       this.keepPosted(t, id);
     } catch (e) {
       this.store.log('话题通知', `${b.name}：${brief(e)}`, 'error');
+      if (!mayHaveSent(e)) this.clearOwnerTold(inbox);
     }
   }
-  // A start or a delivery for inbox went through: the next failure is told again (see tellResidentDown).
-  residentUp(inbox: ResidentInbox) {
+  // Lets the next failure for inbox be told to the direct chat again (see tellResidentDown): a start or a delivery for it went through, or
+  // Feishu refused the message that told it.
+  clearOwnerTold(inbox: ResidentInbox) {
     if (!inbox.ownerTold) return;
     delete inbox.ownerTold;
     this.store.save();
@@ -830,7 +833,7 @@ export class Topics {
       return 'given';
     }
     this.store.log('消息投递', `${a.name} → ${b.name}：已发送到 ${t.agentName}`);
-    this.residentUp(inbox);
+    this.clearOwnerTold(inbox);
     await this.consume(t, taken, prompted);
     return 'given';
   }

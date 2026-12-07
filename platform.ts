@@ -285,6 +285,10 @@ export function changeBinding(binding: Binding, b: BindingFields, data: BindingD
     else delete binding.resident;
   }
 }
+// Whether a message whose send failed with e may still have gone out: the send timed out, or failed in a way that the channel library could
+// not tell (its codes send_timeout and unknown, which a network error that came after the request left also gets). Any other failure, such as
+// Feishu refusing the message or the app not being connected, kept it from going out.
+export const mayHaveSent = (e: { code?: unknown }) => e.code === 'send_timeout' || e.code === 'unknown';
 // Bridge takes every message of a person. Mentions are left to routing and topic handling.
 export const routable = (msg: Pick<NormalizedMessage, 'senderType' | 'senderId'>) =>
   msg.senderType === 'user' && Boolean(msg.senderId);
@@ -784,7 +788,7 @@ export class Platforms {
     return { messages, truncated: false };
   }
   // A message of the bot in the chat itself, outside any thread, which can be the root of a topic (see schedules.ts). content is {card} like
-  // for reply; resolves to the id of the message sent.
+  // for reply; resolves to the id of the message sent. Whether a message whose send failed may still have gone out is told by mayHaveSent.
   async send(a: App, chatId: string, content: { card: object }) {
     return (await this.connected(a).send(chatId, content)).messageId;
   }

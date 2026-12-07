@@ -21408,6 +21408,40 @@ test('when the resident cannot take what waits in its inbox, the direct chat hea
     f.close();
   }
 });
+test('when Feishu refuses the message that tells the direct chat that the resident cannot take its inbox, the next failure tells it again; after a send that timed out, which may have gone out, it does not', async () => {
+  const f = residentFixture();
+  try {
+    const down = (reason: string) =>
+      notice(`管家暂时起不来：${reason}。你的消息先留着，它起来后会自动交给它，不用重发。`);
+    const send = f.topics.send;
+    f.fake.fail.launch = Error('启动参数错误');
+    f.topics.send = async () => {
+      throw coded('permission_denied', '机器人没有在这个聊天里发消息的权限');
+    };
+    await f.send({ messageId: 'om_1', content: '早' });
+    assert.equal(f.store.data.residentInboxes[0].ownerTold, undefined, 'Feishu refused it, so nothing was told');
+    f.topics.send = send;
+    await f.send({ messageId: 'om_2', content: '在吗' });
+    assert.deepEqual(
+      f.posted.map((p) => p[2]),
+      [down('启动失败，请在 Bridge 管理台查看原因')],
+    );
+    // A session starts, and then the client of its machine goes offline; the message that says so times out.
+    delete f.fake.fail.launch;
+    await f.send({ messageId: 'om_3', content: '还在吗' });
+    f.rt.down = coded('client_offline', '机器 machine-b 离线：它的 Bridge 客户端没有连上');
+    f.topics.send = async () => {
+      throw coded('send_timeout', '发送消息超时');
+    };
+    await f.send({ messageId: 'om_4', content: '今天有什么安排' });
+    assert.equal(f.store.data.residentInboxes[0].ownerTold, true);
+    f.topics.send = send;
+    await f.send({ messageId: 'om_5', content: '还有呢' });
+    assert.equal(f.posted.length, 1, 'a message that may have gone out is not sent again');
+  } finally {
+    f.close();
+  }
+});
 // A message of the owner in the direct chat of fixture f, to the Topics of a restart of it (see topicFixture).
 const sendAfterRestart = (restarted: { store: Store; topics: Topics }, msg: Partial<NormalizedMessage>) =>
   restarted.topics.handle(allowed, restarted.store.data.bindings[0], {
