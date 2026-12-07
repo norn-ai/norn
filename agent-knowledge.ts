@@ -31,6 +31,16 @@ export type KnowledgeOps = {
     };
     answer: { entries: KnowledgeEntrySummary[] };
   };
+  list: {
+    request: KnowledgeAgentFields & {
+      base?: string;
+      kind?: string;
+      includeSuperseded?: boolean;
+      limit?: number;
+      offset?: number;
+    };
+    answer: { entries: KnowledgeEntrySummary[]; total: number };
+  };
   read: { request: KnowledgeAgentFields & { id: string }; answer: { entry: KnowledgeEntry } };
   add: {
     request: KnowledgeAgentFields & {
@@ -68,7 +78,7 @@ export type KnowledgeOps = {
   };
 };
 
-const ops = ['bases', 'search', 'read', 'add', 'update', 'supersede', 'history'] as const;
+const ops = ['bases', 'search', 'list', 'read', 'add', 'update', 'supersede', 'history'] as const;
 
 type CallerContext = {
   project: Project | undefined;
@@ -249,6 +259,25 @@ export class AgentKnowledge {
             limit: request.limit,
           }),
         };
+      }
+
+      // Lets an agent enumerate entries without a query, e.g. a weekly review that walks every entry in turn. The base
+      // restriction is the same as search's: a caller never sees entries from a base that is not mounted on its project
+      // and not shared, whether it names that base explicitly or leaves it out and gets the accessible set.
+      case 'list': {
+        let baseFilter: string | undefined;
+        if (request.base != null && request.base !== '') {
+          if (typeof request.base !== 'string') throw Error('知识库名称无效');
+          baseFilter = request.base.trim();
+          this.#assertAccessibleBase(baseFilter, accessible);
+        }
+        return this.knowledge.listEntries({
+          bases: baseFilter ? [baseFilter] : accessibleNames,
+          kind: request.kind,
+          status: request.includeSuperseded ? undefined : 'active',
+          limit: request.limit,
+          offset: request.offset,
+        });
       }
 
       case 'read': {

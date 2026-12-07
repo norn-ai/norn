@@ -22,6 +22,7 @@ import type {
 export const usage = `用法：
   bridge-knowledge bases [--json]
   bridge-knowledge search <词>... [--base <名称>] [--kind <类型>] [--include-superseded] [--limit <数>] [--json]
+  bridge-knowledge list [--base <名称>] [--kind <类型>] [--include-superseded] [--limit <数>] [--offset <数>] [--json]
   bridge-knowledge read <条目 ID> [--json]
   bridge-knowledge add --base <名称> --title <标题> --summary <摘要> (--body <正文> | --body-file <路径>) --kind <类型> --confidence <可信度> [--message <消息 ID>]... [--note <说明>] [--json]
   bridge-knowledge update <条目 ID> [--title <标题>] [--summary <摘要>] [--body <正文> | --body-file <路径>] [--kind <类型>] [--confidence <可信度>] [--message <消息 ID>]... [--note <说明>] [--json]
@@ -34,6 +35,7 @@ export const usage = `用法：
 操作：
   bases       列出当前能用的知识库：名称、范围、有效条目数和说明。
   search      按关键词搜索条目（支持中文子串，多个词须同时命中，标题命中优先），默认只返回有效条目。
+  list        不带关键词，按最近修改时间列出条目，用于逐条检查知识库；默认只返回有效条目。
   read        阅读一条知识条目的全文、来源和状态。
   add         新增一条知识条目。一条只写一件事，标题要容易被搜到，摘要一句话说清结论。
   update      修改已有条目的部分字段，并追加本次来源和修改记录。
@@ -45,10 +47,11 @@ export const usage = `用法：
   --confidence  confirmed（已确认）、single_source（只有一个人说过）；add 必须显式指定，不设默认值
 
 选项：
-  --base <名称>          search：限定在某一个知识库里搜；add：必填，写入哪个知识库。
-  --kind <类型>          search：按类型筛选；add：必填；update：选填。
-  --include-superseded   search：同时包含已失效的条目（默认不返回已失效条目）。
-  --limit <数>           search、history：返回条数上限（最多 200）。
+  --base <名称>          search、list：限定在某一个知识库里；add：必填，写入哪个知识库。
+  --kind <类型>          search、list：按类型筛选；add：必填；update：选填。
+  --include-superseded   search、list：同时包含已失效的条目（默认不返回已失效条目）。
+  --limit <数>           search、list、history：返回条数上限（最多 200）。
+  --offset <数>          list：跳过前面多少条，配合返回的总数翻页。
   --title <标题>         add 必填，update 选填，最多 200 个字符。
   --summary <摘要>       add 必填，update 选填，一句话结论，最多 500 个字符。
   --body <正文>          add 与 --body-file 二选一，update 选填，最多 50000 个字符，换行会保留。
@@ -79,6 +82,7 @@ type Op = keyof KnowledgeOps;
 const operations: Record<Op, readonly string[]> = {
   bases: [],
   search: ['--base', '--kind', '--include-superseded', '--limit'],
+  list: ['--base', '--kind', '--include-superseded', '--limit', '--offset'],
   read: [],
   add: ['--base', '--title', '--summary', '--body', '--body-file', '--kind', '--confidence', '--message', '--note'],
   update: ['--title', '--summary', '--body', '--body-file', '--kind', '--confidence', '--message', '--note'],
@@ -90,6 +94,7 @@ const valued = new Set([
   '--base',
   '--kind',
   '--limit',
+  '--offset',
   '--title',
   '--summary',
   '--body',
@@ -109,6 +114,7 @@ type Parsed = {
   kind?: string;
   includeSuperseded: boolean;
   limit?: number;
+  offset?: number;
   title?: string;
   summary?: string;
   body?: string;
@@ -175,6 +181,12 @@ export function parse(args: string[]): Parsed {
           out.limit = n;
           break;
         }
+        case '--offset': {
+          const n = Number(val);
+          if (!Number.isInteger(n) || n < 0) throw usageError('--offset 必须是非负整数');
+          out.offset = n;
+          break;
+        }
         case '--title':
           out.title = val;
           break;
@@ -224,6 +236,7 @@ export function parse(args: string[]): Parsed {
 
   switch (op) {
     case 'bases':
+    case 'list':
       if (out.positional.length) throw usageError('多余的参数：' + out.positional.join(' '));
       break;
     case 'search':
@@ -336,6 +349,18 @@ function formatEntryBrief(e: KnowledgeEntrySummary) {
   ].join('\n');
 }
 
+// Shown by list, which has no query to rank by, so instead of the search brief it adds the two facts an agent needs to
+// decide whether to read the entry or skip it while walking the whole knowledge base: when it last changed, and how long
+// the body is.
+function formatEntryListLine(e: KnowledgeEntrySummary) {
+  const status = e.status === 'superseded' ? ' · 已失效' : '';
+  return [
+    `[${e.id}] ${e.title}（${e.base} · ${kindLabels[e.kind]} · ${confidenceLabels[e.confidence]}${status}）`,
+    `  ${e.summary}`,
+    `  最近修改：${formatTime(e.updatedAt)} · 正文长度：${e.bodyLength} 字`,
+  ].join('\n');
+}
+
 function formatEntryDetail(e: KnowledgeEntry) {
   const lines = [
     `ID：${e.id}`,
@@ -425,6 +450,21 @@ export async function main(
         formatted = r.entries.length
           ? [`匹配「${query}」的条目有 ${r.entries.length} 条：`, ...r.entries.map(formatEntryBrief)].join('\n')
           : `没有匹配「${query}」的条目。`;
+        break;
+      }
+      case 'list': {
+        const r = await send(socket, '/knowledge/list', {
+          agent,
+          ...(parsed.base && { base: parsed.base }),
+          ...(parsed.kind && { kind: parsed.kind }),
+          ...(parsed.includeSuperseded && { includeSuperseded: true }),
+          ...(parsed.limit && { limit: parsed.limit }),
+          ...(parsed.offset && { offset: parsed.offset }),
+        });
+        answer = r;
+        formatted = r.entries.length
+          ? [`共 ${r.total} 条，本次返回 ${r.entries.length} 条：`, ...r.entries.map(formatEntryListLine)].join('\n')
+          : `没有符合条件的条目（共 ${r.total} 条）。`;
         break;
       }
       case 'read': {

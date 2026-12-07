@@ -231,6 +231,134 @@ test('bridge-knowledge supports bases, add, search, read, update, supersede, his
   }
 });
 
+test('bridge-knowledge list enumerates entries without a query and reports a total for paging', async () => {
+  const f = await cliFixture();
+  try {
+    const first = capture();
+    assert.equal(
+      await main(
+        [
+          'add',
+          '--agent',
+          'pane-1',
+          '--base',
+          '研发库',
+          '--title',
+          '灰度发布比例',
+          '--summary',
+          '灰度默认先放 5% 流量',
+          '--body',
+          '灰度观察 30 分钟无异常再放全量。',
+          '--kind',
+          'convention',
+          '--confidence',
+          'confirmed',
+          '--json',
+        ],
+        { env: f.env, stdout: first.stdout, stderr: first.stderr },
+      ),
+      0,
+    );
+    const created = JSON.parse(first.out()).entry;
+
+    const second = capture();
+    assert.equal(
+      await main(
+        [
+          'add',
+          '--agent',
+          'pane-1',
+          '--base',
+          '研发库',
+          '--title',
+          '回滚流程',
+          '--summary',
+          '回滚先停写流量',
+          '--body',
+          '回滚前先停写，确认数据一致后再回滚代码。',
+          '--kind',
+          'convention',
+          '--confidence',
+          'confirmed',
+          '--json',
+        ],
+        { env: f.env, stdout: second.stdout, stderr: second.stderr },
+      ),
+      0,
+    );
+    const createdSecond = JSON.parse(second.out()).entry;
+
+    // --offset pages past the most recently modified entry (回滚流程), landing on the first one added (灰度发布比例).
+    const paged = capture();
+    assert.equal(
+      await main(['list', '--agent', 'pane-1', '--offset', '1', '--json'], {
+        env: f.env,
+        stdout: paged.stdout,
+        stderr: paged.stderr,
+      }),
+      0,
+    );
+    const pagedResult = JSON.parse(paged.out());
+    assert.equal(pagedResult.total, 2);
+    assert.equal(pagedResult.entries.length, 1);
+    assert.equal(pagedResult.entries[0].id, created.id);
+    assert.notEqual(pagedResult.entries[0].id, createdSecond.id);
+
+    // Default (text) output shows ID, base, title, summary, last modified time and body length, plus a total count.
+    const listed = capture();
+    assert.equal(
+      await main(['list', '--agent', 'pane-1'], { env: f.env, stdout: listed.stdout, stderr: listed.stderr }),
+      0,
+    );
+    assert.match(listed.out(), new RegExp(created.id));
+    assert.match(listed.out(), /灰度发布比例/);
+    assert.match(listed.out(), /研发库/);
+    assert.match(listed.out(), /灰度默认先放 5% 流量/);
+    assert.match(listed.out(), /共 2 条/);
+
+    // --json returns the entries and total as-is.
+    const listedJson = capture();
+    assert.equal(
+      await main(['list', '--agent', 'pane-1', '--json'], {
+        env: f.env,
+        stdout: listedJson.stdout,
+        stderr: listedJson.stderr,
+      }),
+      0,
+    );
+    const parsed = JSON.parse(listedJson.out());
+    assert.equal(parsed.total, 2);
+    assert.equal(parsed.entries[0].id, createdSecond.id);
+    assert.equal(parsed.entries[0].bodyLength, createdSecond.body.length);
+
+    // --kind filters, same as search; no match means an empty list, not an error.
+    const noMatch = capture();
+    assert.equal(
+      await main(['list', '--agent', 'pane-1', '--kind', 'fact'], {
+        env: f.env,
+        stdout: noMatch.stdout,
+        stderr: noMatch.stderr,
+      }),
+      0,
+    );
+    assert.match(noMatch.out(), /没有/);
+
+    // --limit must be a positive integer, same validation as search.
+    const badLimit = capture();
+    assert.equal(
+      await main(['list', '--agent', 'pane-1', '--limit', '0'], {
+        env: f.env,
+        stdout: badLimit.stdout,
+        stderr: badLimit.stderr,
+      }),
+      2,
+    );
+    assert.match(badLimit.err(), /--limit/);
+  } finally {
+    await f.close();
+  }
+});
+
 test('bridge-knowledge add requires --confidence and supports --body-file (file path and stdin -)', async () => {
   const f = await cliFixture();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-kb-body-'));

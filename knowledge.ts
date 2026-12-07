@@ -67,7 +67,9 @@ export type KnowledgeEntry = {
   updatedBy: KnowledgeActor;
 };
 
-export type KnowledgeEntrySummary = Omit<KnowledgeEntry, 'body'>;
+// A list of entries never carries the full body (it can be large and is not needed to decide which entry to read next), but
+// callers still need to know how long the body is, e.g. to judge how much reading a `read` will cost.
+export type KnowledgeEntrySummary = Omit<KnowledgeEntry, 'body'> & { bodyLength: number };
 
 export type KnowledgeRevisionAction = 'create' | 'update' | 'supersede' | 'import_create' | 'import_update' | 'delete';
 
@@ -348,8 +350,8 @@ function entryOf(r: Row): KnowledgeEntry {
 }
 
 function summaryOf(e: KnowledgeEntry): KnowledgeEntrySummary {
-  const { body: _body, ...rest } = e;
-  return rest;
+  const { body, ...rest } = e;
+  return { ...rest, bodyLength: body.length };
 }
 
 function revisionOf(r: Row): KnowledgeRevision {

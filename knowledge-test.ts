@@ -173,6 +173,35 @@ test('KnowledgeStore supports Chinese substring search (1, 2, and N chars), mult
   }
 });
 
+test("KnowledgeStore.listEntries reports each entry's body length so callers can judge length without reading the body", () => {
+  const db = tempDb();
+  try {
+    const ks = new KnowledgeStore(db.path);
+    ks.saveBase({ name: '研发', description: '' });
+    const entry = ks.addEntry(
+      {
+        base: '研发',
+        title: '发布流程',
+        summary: '发布前确认配置',
+        body: '发布前需要核对配置表，确认无误后再执行发布脚本。',
+        kind: 'convention',
+        confidence: 'confirmed',
+      },
+      ownerActor,
+    );
+
+    const { entries } = ks.listEntries({});
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].id, entry.id);
+    assert.equal(entries[0].bodyLength, entry.body.length);
+    assert.equal('body' in entries[0], false);
+
+    ks.close();
+  } finally {
+    db.cleanup();
+  }
+});
+
 test('KnowledgeStore hides superseded entries from search by default and records full revision history', () => {
   const db = tempDb();
   try {
@@ -906,6 +935,71 @@ test('AgentKnowledge enforces access control without leaking base names or cross
       delProj.bases.map((b) => b.name),
       ['公共库'],
     );
+  } finally {
+    f.ks.close();
+    f.db.cleanup();
+  }
+});
+
+test('AgentKnowledge list enumerates entries without a query, restricted to the same bases as search', async () => {
+  const f = agentFixture();
+  try {
+    // One entry in each of the three bases; 私密库 is not mounted on f.project and is not shared,
+    // so it must never appear in a topic agent's list, exactly like it cannot be searched or read.
+    const inMounted = f.ks.addEntry(
+      {
+        base: '产品库',
+        title: '发布流程',
+        summary: '发布前确认配置',
+        body: '核对配置表。',
+        kind: 'convention',
+        confidence: 'confirmed',
+      },
+      ownerActor,
+    );
+    const inShared = f.ks.addEntry(
+      {
+        base: '公共库',
+        title: '通用命名规范',
+        summary: '变量用小驼峰',
+        body: '变量名用小驼峰，常量全大写。',
+        kind: 'convention',
+        confidence: 'confirmed',
+      },
+      ownerActor,
+    );
+    f.ks.addEntry(
+      {
+        base: '私密库',
+        title: '机密条目',
+        summary: '仅私密库可见',
+        body: '私密正文。',
+        kind: 'fact',
+        confidence: 'confirmed',
+      },
+      ownerActor,
+    );
+
+    const { entries, total } = (await f.handler.call(f.machine, 'list', { agent: 'pane-topic' })) as {
+      entries: { id: string; base: string; bodyLength: number }[];
+      total: number;
+    };
+    assert.equal(total, 2);
+    assert.deepEqual(entries.map((e) => e.id).sort(), [inMounted.id, inShared.id].sort());
+    const mountedEntry = entries.find((e) => e.id === inMounted.id)!;
+    assert.equal(mountedEntry.bodyLength, '核对配置表。'.length);
+
+    // --base restricted to an unmounted base refuses with the same message as search, without enumerating it.
+    await assert.rejects(
+      () => f.handler.call(f.machine, 'list', { agent: 'pane-topic', base: '私密库' }),
+      /当前项目不能访问知识库「私密库」/,
+    );
+
+    // --kind filters, same as search.
+    const factOnly = (await f.handler.call(f.machine, 'list', { agent: 'pane-topic', kind: 'fact' })) as {
+      entries: { id: string }[];
+    };
+    assert.deepEqual(factOnly.entries, []);
   } finally {
     f.ks.close();
     f.db.cleanup();
