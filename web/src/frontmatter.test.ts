@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { parseSkillMarkdownFrontmatter, parseSkillNameFromSkillMd } from './frontmatter.ts';
+import { parseSkillMarkdownFrontmatter } from './frontmatter.ts';
 
 test('parseSkillMarkdownFrontmatter returns empty meta and original body when there is no frontmatter', () => {
   const content = '# Title\n\nSome body text.';
@@ -89,23 +89,7 @@ test('parseSkillMarkdownFrontmatter strips matching leading and trailing quotes 
   ]);
 });
 
-test('parseSkillNameFromSkillMd extracts the frontmatter name', () => {
-  const text = '---\nname: my-skill\ndescription: 演示\n---\n\n# 正文';
-  expect(parseSkillNameFromSkillMd(text)).toBe('my-skill');
-});
-
-test('parseSkillNameFromSkillMd tolerates quoted values and CRLF', () => {
-  expect(parseSkillNameFromSkillMd('---\r\nname: "quoted-skill"\r\n---\r\nbody')).toBe('quoted-skill');
-  expect(parseSkillNameFromSkillMd("---\nname: 'single-quoted'\n---\n")).toBe('single-quoted');
-});
-
-test('parseSkillNameFromSkillMd returns null without frontmatter or name', () => {
-  expect(parseSkillNameFromSkillMd('# 没有 frontmatter')).toBeNull();
-  expect(parseSkillNameFromSkillMd('---\ndescription: 只有描述\n---\nbody')).toBeNull();
-  expect(parseSkillNameFromSkillMd('')).toBeNull();
-});
-
-test('parseSkillNameFromSkillMd ignores nested or indented name lines', () => {
+test('parseSkillMarkdownFrontmatter skips nested and indented lines', () => {
   const text = ['---', 'metadata:', '  name: nested-should-not-match', 'name: top-level', '---', 'body'].join('\n');
-  expect(parseSkillNameFromSkillMd(text)).toBe('top-level');
+  expect(parseSkillMarkdownFrontmatter(text).meta).toEqual([['name', 'top-level']]);
 });

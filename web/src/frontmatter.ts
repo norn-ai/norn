@@ -64,11 +64,3 @@ export function parseSkillMarkdownFrontmatter(content: string): {
 
   return { meta, body };
 }
-
-// Reads the top-level `name` field from a SKILL.md frontmatter block, or returns null when absent or empty.
-export function parseSkillNameFromSkillMd(text: string): string | null {
-  const { meta } = parseSkillMarkdownFrontmatter(text);
-  const entry = meta.find(([key]) => key === 'name');
-  const value = entry?.[1]?.trim();
-  return value || null;
-}
