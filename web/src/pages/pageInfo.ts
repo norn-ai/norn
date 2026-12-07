@@ -10,6 +10,7 @@ export const pageInfo = {
   projects: { icon: 'folder', title: '项目' },
   agentConfigs: { icon: 'terminal', title: 'Agent 配置' },
   skills: { icon: 'skill', title: 'Skills' },
+  knowledge: { icon: 'book', title: '知识库' },
   sessions: { icon: 'thread', title: '会话' },
   schedules: { icon: 'clock', title: '自动化任务' },
   logs: { icon: 'log', title: '连接日志' },
@@ -20,7 +21,7 @@ export type Page = keyof typeof pageInfo;
 // The sidebar's groups in order, whose label is also the first part of a page's breadcrumb.
 export const pageGroups: { label: string; pages: Page[] }[] = [
   { label: '连接管理', pages: ['platforms', 'machines', 'bindings'] },
-  { label: '工作配置', pages: ['projects', 'agentConfigs', 'skills'] },
+  { label: '工作配置', pages: ['projects', 'agentConfigs', 'skills', 'knowledge'] },
   { label: '运行情况', pages: ['sessions', 'schedules', 'logs'] },
 ];
 export const groupOf = (page: Page) => pageGroups.find((g) => g.pages.includes(page))!.label;

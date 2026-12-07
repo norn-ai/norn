@@ -174,6 +174,7 @@ function createPreviewState() {
         description: '前端控制台与静态门户，负责界面构建和主题维护。',
         repos: ['git@git.example.test:acme/aurora-web.git', 'git@git.example.test:acme/aurora-ui.git'],
         skills: ['release-check', 'ui-review'],
+        knowledgeBases: ['aurora-eng'],
         workMode: 'isolated',
         adopted: false,
       },
@@ -183,6 +184,7 @@ function createPreviewState() {
         description: '核心网关与定时调度服务。',
         repos: ['git@git.example.test:acme/nebula-api.git'],
         skills: ['release-check'],
+        knowledgeBases: ['aurora-eng'],
         workMode: 'isolated',
         adopted: false,
       },
@@ -192,6 +194,7 @@ function createPreviewState() {
         description: '日常巡检与环境迁移脚本集合。',
         repos: [],
         skills: [],
+        knowledgeBases: [],
         workMode: 'shared',
         adopted: true,
       },
@@ -586,6 +589,252 @@ function createPreviewState() {
   };
 }
 
+function createPreviewKnowledge(baseTime) {
+  const bases = [
+    {
+      name: 'aurora-eng',
+      description: 'Aurora 与 Nebula 研发团队的发布规范、架构约束与值班分工。',
+      shared: false,
+      createdAt: baseTime - 30 * 86_400_000,
+    },
+    {
+      name: 'team-handbook',
+      description: '团队通用约定、工具链规范与跨项目常见问题。',
+      shared: true,
+      createdAt: baseTime - 45 * 86_400_000,
+    },
+  ];
+  const entries = [
+    {
+      id: 'kb-release-gate',
+      base: 'aurora-eng',
+      title: '发布前必须通过完整测试并保留状态备份',
+      summary: '合并到主分支或部署前须运行完整测试，并在改动状态文件前先备份。',
+      body: '1. 提交前在本地跑完 npm test，确认格式、类型、构建与全部单测通过。\n2. 涉及控制面状态文件结构变更的发布，部署前先备份各节点安装目录与状态文件。\n3. 协议版本升级时先更新客户端再更新控制面。',
+      kind: 'convention',
+      status: 'active',
+      confidence: 'confirmed',
+      sources: [
+        {
+          chatId: 'oc_demo_group_001',
+          chatName: '核心研发协作群',
+          messageId: 'om_demo_kb_101',
+          speaker: '林雾',
+          at: baseTime - 6 * 3_600_000,
+          url: 'https://applink.feishu.cn/client/message/open?message_id=om_demo_kb_101',
+        },
+        {
+          chatId: 'oc_demo_group_003',
+          chatName: '发布值班与定时巡检群',
+          messageId: 'om_demo_kb_102',
+          speaker: '陈北',
+          at: baseTime - 3 * 3_600_000,
+          url: 'https://applink.feishu.cn/client/message/open?message_id=om_demo_kb_102',
+        },
+      ],
+      createdAt: baseTime - 6 * 3_600_000,
+      updatedAt: baseTime - 25 * 60_000,
+      createdBy: { kind: 'import', label: '历史群聊导入' },
+      updatedBy: { kind: 'owner' },
+    },
+    {
+      id: 'kb-gateway-limit',
+      base: 'aurora-eng',
+      title: '网关单次批量查询上限为 200 条',
+      summary: 'nebula-api 批量接口单次最多返回 200 条记录，超出需按游标分页。',
+      body: '为了避免下游内存峰值过高，nebula-api 所有列表接口在服务端硬性限制 limit <= 200。调用方如需导出全量数据，必须通过 nextCursor 迭代拉取。',
+      kind: 'constraint',
+      status: 'active',
+      confidence: 'confirmed',
+      sources: [
+        {
+          chatId: 'oc_demo_group_003',
+          chatName: '发布值班与定时巡检群',
+          messageId: 'om_demo_kb_201',
+          speaker: '周南',
+          at: baseTime - 2 * 86_400_000,
+          url: 'https://applink.feishu.cn/client/message/open?message_id=om_demo_kb_201',
+        },
+      ],
+      createdAt: baseTime - 2 * 86_400_000,
+      updatedAt: baseTime - 90 * 60_000,
+      createdBy: { kind: 'topic', id: 't-1', label: '排查网关超时' },
+      updatedBy: { kind: 'topic', id: 't-1', label: '排查网关超时' },
+    },
+    {
+      id: 'kb-oncall-owner',
+      base: 'aurora-eng',
+      title: '前端控制台与静态门户负责人',
+      summary: 'aurora-web 与 aurora-ui 的日常评审与发布窗口由林雾负责，备选为许晴。',
+      body: '涉及主题样式、构建链路或浏览器兼容性的改动，合并前请 @林雾 复核；林雾休假期间由许晴代为处理。',
+      kind: 'owner',
+      status: 'active',
+      confidence: 'confirmed',
+      sources: [
+        {
+          chatId: 'oc_demo_group_001',
+          chatName: '核心研发协作群',
+          messageId: 'om_demo_kb_301',
+          speaker: '林雾',
+          at: baseTime - 5 * 86_400_000,
+        },
+      ],
+      createdAt: baseTime - 5 * 86_400_000,
+      updatedAt: baseTime - 5 * 86_400_000,
+      createdBy: { kind: 'owner' },
+      updatedBy: { kind: 'owner' },
+    },
+    {
+      id: 'kb-env-fact',
+      base: 'team-handbook',
+      title: '研发环境统一使用 Node.js 24 运行 TypeScript',
+      summary: '所有服务与脚本直接由 Node.js 24 原生执行 TypeScript，不引入 Bun 或 Deno。',
+      body: '构建与测试流水线已固定为 Node.js 24 LTS。新增脚本应遵循 ESM 与原生类型擦除语法，避免使用非标准运行时特性。',
+      kind: 'fact',
+      status: 'active',
+      confidence: 'confirmed',
+      sources: [
+        {
+          chatId: 'oc_demo_group_001',
+          chatName: '核心研发协作群',
+          messageId: 'om_demo_kb_401',
+          speaker: '陈北',
+          at: baseTime - 7 * 86_400_000,
+          url: 'https://applink.feishu.cn/client/message/open?message_id=om_demo_kb_401',
+        },
+      ],
+      createdAt: baseTime - 7 * 86_400_000,
+      updatedAt: baseTime - 4 * 86_400_000,
+      createdBy: { kind: 'schedule', id: 'sch-kb-sync', label: '每周一知识整理' },
+      updatedBy: { kind: 'schedule', id: 'sch-kb-sync', label: '每周一知识整理' },
+    },
+    {
+      id: 'kb-auth-qa',
+      base: 'team-handbook',
+      title: '本地预览环境如何模拟未登录状态？',
+      summary: '向 /api/preview/auth 发送 { authed: false } 即可切换为未登录态。',
+      body: '预览中间件默认已登录。如需调试登录页与 401 自动登出流程，可在浏览器控制台调用 POST /api/preview/auth 并将 authed 设为 false。',
+      kind: 'qa',
+      status: 'active',
+      confidence: 'single_source',
+      sources: [
+        {
+          chatId: 'oc_demo_group_001',
+          chatName: '核心研发协作群',
+          messageId: 'om_demo_kb_501',
+          speaker: '许晴',
+          at: baseTime - 3 * 86_400_000,
+        },
+      ],
+      createdAt: baseTime - 3 * 86_400_000,
+      updatedAt: baseTime - 3 * 86_400_000,
+      createdBy: { kind: 'topic', id: 't-2', label: '登录页样式走查' },
+      updatedBy: { kind: 'topic', id: 't-2', label: '登录页样式走查' },
+    },
+    {
+      id: 'kb-legacy-build',
+      base: 'aurora-eng',
+      title: '旧版发版前手工执行 lint 与单测脚本',
+      summary: '早期需要分别运行 lint.sh 和 test-all.sh，现已统一收敛到 npm test。',
+      body: '旧流程要求开发者依次执行 ./scripts/lint.sh 与 ./scripts/test-all.sh，容易遗漏类型检查和前端构建。',
+      kind: 'convention',
+      status: 'superseded',
+      confidence: 'confirmed',
+      supersededBy: 'kb-release-gate',
+      supersededReason: '已合并为单一入口 npm test，旧脚本已下线。',
+      sources: [
+        {
+          chatId: 'oc_demo_group_003',
+          chatName: '发布值班与定时巡检群',
+          messageId: 'om_demo_kb_601',
+          speaker: '陈北',
+          at: baseTime - 20 * 86_400_000,
+        },
+      ],
+      createdAt: baseTime - 20 * 86_400_000,
+      updatedAt: baseTime - 1 * 86_400_000,
+      createdBy: { kind: 'owner' },
+      updatedBy: { kind: 'owner' },
+    },
+  ];
+  const revisions = [
+    {
+      id: 'rev-1',
+      entryId: 'kb-release-gate',
+      at: baseTime - 6 * 3_600_000,
+      actor: { kind: 'import', label: '历史群聊导入' },
+      action: 'import_create',
+      diff: { title: [null, '发布前必须通过完整测试并保留状态备份'] },
+      note: '从核心研发协作群导入',
+    },
+    {
+      id: 'rev-2',
+      entryId: 'kb-release-gate',
+      at: baseTime - 25 * 60_000,
+      actor: { kind: 'owner' },
+      action: 'update',
+      diff: {
+        body: [
+          '1. 提交前在本地跑完 npm test。',
+          '1. 提交前在本地跑完 npm test，确认格式、类型、构建与全部单测通过。\n2. 涉及控制面状态文件结构变更的发布，部署前先备份各节点安装目录与状态文件。\n3. 协议版本升级时先更新客户端再更新控制面。',
+        ],
+        confidence: ['single_source', 'confirmed'],
+      },
+      note: '补充协议版本升级顺序',
+    },
+    {
+      id: 'rev-3',
+      entryId: 'kb-gateway-limit',
+      at: baseTime - 2 * 86_400_000,
+      actor: { kind: 'topic', id: 't-1', label: '排查网关超时' },
+      action: 'create',
+      diff: { title: [null, '网关单次批量查询上限为 200 条'] },
+    },
+    {
+      id: 'rev-4',
+      entryId: 'kb-oncall-owner',
+      at: baseTime - 5 * 86_400_000,
+      actor: { kind: 'owner' },
+      action: 'create',
+      diff: { title: [null, '前端控制台与静态门户负责人'] },
+    },
+    {
+      id: 'rev-5',
+      entryId: 'kb-env-fact',
+      at: baseTime - 7 * 86_400_000,
+      actor: { kind: 'schedule', id: 'sch-kb-sync', label: '每周一知识整理' },
+      action: 'create',
+      diff: { title: [null, '研发环境统一使用 Node.js 24 运行 TypeScript'] },
+    },
+    {
+      id: 'rev-6',
+      entryId: 'kb-auth-qa',
+      at: baseTime - 3 * 86_400_000,
+      actor: { kind: 'topic', id: 't-2', label: '登录页样式走查' },
+      action: 'create',
+      diff: { title: [null, '本地预览环境如何模拟未登录状态？'] },
+    },
+    {
+      id: 'rev-7',
+      entryId: 'kb-legacy-build',
+      at: baseTime - 20 * 86_400_000,
+      actor: { kind: 'owner' },
+      action: 'create',
+      diff: { title: [null, '旧版发版前手工执行 lint 与单测脚本'] },
+    },
+    {
+      id: 'rev-8',
+      entryId: 'kb-legacy-build',
+      at: baseTime - 1 * 86_400_000,
+      actor: { kind: 'owner' },
+      action: 'supersede',
+      diff: { status: ['active', 'superseded'], supersededBy: [null, 'kb-release-gate'] },
+      note: '已合并为单一入口 npm test，旧脚本已下线。',
+    },
+  ];
+  return { bases, entries, revisions };
+}
+
 function readJson(req) {
   return new Promise((resolve) => {
     let raw = '';
@@ -611,6 +860,29 @@ function sendJson(res, body, status = 200) {
 export function previewApiPlugin() {
   let authed = true;
   const state = createPreviewState();
+  const kb = createPreviewKnowledge(Date.UTC(2026, 9, 12, 2, 15, 0));
+
+  const summarizeBase = (base) => {
+    const owned = kb.entries.filter((e) => e.base === base.name);
+    return {
+      ...base,
+      activeCount: owned.filter((e) => e.status === 'active').length,
+      totalCount: owned.length,
+      updatedAt: base.updatedAt ?? base.createdAt,
+    };
+  };
+
+  const summarizeEntry = (entry) => ({
+    id: entry.id,
+    base: entry.base,
+    title: entry.title,
+    summary: entry.summary,
+    kind: entry.kind,
+    status: entry.status,
+    confidence: entry.confidence,
+    updatedAt: entry.updatedAt,
+    supersededBy: entry.supersededBy,
+  });
 
   return {
     name: 'norn-console-preview-api',
@@ -827,6 +1099,218 @@ export function previewApiPlugin() {
             manual: true,
             conclusion: '预览环境手动触发完成。',
           });
+          return sendJson(res, { ok: true });
+        }
+
+        if (path === '/api/projects/save' && req.method === 'POST') {
+          const body = await readJson(req);
+          if (body.id) {
+            const p = state.projects.find((x) => x.id === body.id);
+            if (!p) return sendJson(res, { error: '项目不存在' }, 400);
+            if (typeof body.name === 'string') p.name = body.name;
+            if (typeof body.description === 'string') p.description = body.description;
+            if (typeof body.prompt === 'string') p.prompt = body.prompt;
+            if (Array.isArray(body.repos)) p.repos = body.repos;
+            if (Array.isArray(body.skills)) p.skills = body.skills;
+            if (Array.isArray(body.knowledgeBases)) p.knowledgeBases = body.knowledgeBases;
+            if (body.workMode) p.workMode = body.workMode;
+            return sendJson(res, { id: p.id });
+          }
+          const id = `p-${state.projects.length + 1}`;
+          state.projects.push({
+            id,
+            name: body.name || 'new-project',
+            description: body.description || '',
+            prompt: body.prompt || '',
+            repos: Array.isArray(body.repos) ? body.repos : [],
+            skills: Array.isArray(body.skills) ? body.skills : [],
+            knowledgeBases: Array.isArray(body.knowledgeBases) ? body.knowledgeBases : [],
+            workMode: body.workMode || 'isolated',
+            adopted: false,
+          });
+          return sendJson(res, { id });
+        }
+
+        if (path === '/api/knowledge/bases' && req.method === 'GET') {
+          return sendJson(res, { bases: kb.bases.map(summarizeBase) });
+        }
+
+        if (path === '/api/knowledge/bases/save' && req.method === 'POST') {
+          const body = await readJson(req);
+          const name = String(body.name || '').trim();
+          const oldName = typeof body.oldName === 'string' ? body.oldName.trim() : '';
+          if (!name) return sendJson(res, { error: '名称不能为空' }, 400);
+          if (oldName) {
+            const existing = kb.bases.find((b) => b.name === oldName);
+            if (!existing) return sendJson(res, { error: `知识库「${oldName}」不存在` }, 404);
+            if (name !== oldName && kb.bases.some((b) => b.name === name)) {
+              return sendJson(res, { error: `知识库「${name}」已存在` }, 400);
+            }
+            existing.name = name;
+            existing.description = String(body.description || '');
+            existing.shared = Boolean(body.shared);
+            if (name !== oldName) {
+              for (const entry of kb.entries) {
+                if (entry.base === oldName) entry.base = name;
+              }
+              for (const project of state.projects) {
+                if (Array.isArray(project.knowledgeBases)) {
+                  project.knowledgeBases = project.knowledgeBases.map((b) => (b === oldName ? name : b));
+                }
+              }
+            }
+            return sendJson(res, { base: summarizeBase(existing) });
+          }
+          if (kb.bases.some((b) => b.name === name)) {
+            return sendJson(res, { error: `知识库「${name}」已存在` }, 400);
+          }
+          const created = {
+            name,
+            description: String(body.description || ''),
+            shared: Boolean(body.shared),
+            createdAt: Date.now(),
+          };
+          kb.bases.push(created);
+          return sendJson(res, { base: summarizeBase(created) });
+        }
+
+        if (path === '/api/knowledge/bases/remove' && req.method === 'POST') {
+          const body = await readJson(req);
+          const name = String(body.name || '');
+          const attached = state.projects.find((p) => (p.knowledgeBases || []).includes(name));
+          if (attached) {
+            return sendJson(res, { error: `请先从项目「${attached.name}」移除这个知识库` }, 400);
+          }
+          const index = kb.bases.findIndex((b) => b.name === name);
+          if (index === -1) return sendJson(res, { error: `知识库「${name}」不存在` }, 404);
+          kb.bases.splice(index, 1);
+          const removedIds = new Set(kb.entries.filter((e) => e.base === name).map((e) => e.id));
+          kb.entries = kb.entries.filter((e) => e.base !== name);
+          kb.revisions = kb.revisions.filter((r) => !removedIds.has(r.entryId));
+          return sendJson(res, { ok: true });
+        }
+
+        if (path === '/api/knowledge/entries' && req.method === 'GET') {
+          const base = url.searchParams.get('base') || '';
+          const kind = url.searchParams.get('kind') || '';
+          const status = url.searchParams.get('status') || '';
+          const query = (url.searchParams.get('query') || '').trim().toLowerCase();
+          const limit = Number(url.searchParams.get('limit') || '200');
+          const matched = kb.entries
+            .filter((e) => !base || e.base === base)
+            .filter((e) => !kind || e.kind === kind)
+            .filter((e) => !status || e.status === status)
+            .filter(
+              (e) =>
+                !query ||
+                e.title.toLowerCase().includes(query) ||
+                e.summary.toLowerCase().includes(query) ||
+                e.body.toLowerCase().includes(query),
+            )
+            .sort((a, b) => b.updatedAt - a.updatedAt);
+          return sendJson(res, {
+            entries: matched.slice(0, limit).map(summarizeEntry),
+            total: matched.length,
+          });
+        }
+
+        if (path === '/api/knowledge/entries/read' && req.method === 'GET') {
+          const id = url.searchParams.get('id') || '';
+          const entry = kb.entries.find((e) => e.id === id);
+          if (!entry) return sendJson(res, { error: '条目不存在' }, 404);
+          const revisions = kb.revisions.filter((r) => r.entryId === id).sort((a, b) => b.at - a.at);
+          return sendJson(res, { entry, revisions });
+        }
+
+        if (path === '/api/knowledge/revisions' && req.method === 'GET') {
+          const entryId = url.searchParams.get('entryId') || '';
+          const revisions = kb.revisions.filter((r) => !entryId || r.entryId === entryId).sort((a, b) => b.at - a.at);
+          return sendJson(res, { revisions });
+        }
+
+        if (path === '/api/knowledge/entries/save' && req.method === 'POST') {
+          const body = await readJson(req);
+          const now = Date.now();
+          if (body.id) {
+            const existing = kb.entries.find((e) => e.id === body.id);
+            if (!existing) return sendJson(res, { error: '条目不存在' }, 404);
+            const diff = {};
+            for (const field of ['base', 'title', 'summary', 'body', 'kind', 'confidence']) {
+              if (body[field] !== undefined && body[field] !== existing[field]) {
+                diff[field] = [existing[field], body[field]];
+                existing[field] = body[field];
+              }
+            }
+            existing.updatedAt = now;
+            existing.updatedBy = { kind: 'owner' };
+            if (Object.keys(diff).length > 0) {
+              kb.revisions.push({
+                id: `rev-${kb.revisions.length + 1}`,
+                entryId: existing.id,
+                at: now,
+                actor: { kind: 'owner' },
+                action: 'update',
+                diff,
+              });
+            }
+            return sendJson(res, { entry: existing });
+          }
+          const created = {
+            id: `kb-${kb.entries.length + 1}`,
+            base: body.base || kb.bases[0]?.name || 'aurora-eng',
+            title: String(body.title || '').trim(),
+            summary: String(body.summary || '').trim(),
+            body: String(body.body || ''),
+            kind: body.kind || 'fact',
+            status: 'active',
+            confidence: body.confidence || 'confirmed',
+            sources: [],
+            createdAt: now,
+            updatedAt: now,
+            createdBy: { kind: 'owner' },
+            updatedBy: { kind: 'owner' },
+          };
+          kb.entries.unshift(created);
+          kb.revisions.push({
+            id: `rev-${kb.revisions.length + 1}`,
+            entryId: created.id,
+            at: now,
+            actor: { kind: 'owner' },
+            action: 'create',
+            diff: { title: [null, created.title] },
+          });
+          return sendJson(res, { entry: created });
+        }
+
+        if (path === '/api/knowledge/entries/supersede' && req.method === 'POST') {
+          const body = await readJson(req);
+          const existing = kb.entries.find((e) => e.id === body.id);
+          if (!existing) return sendJson(res, { error: '条目不存在' }, 404);
+          const now = Date.now();
+          existing.status = 'superseded';
+          existing.supersededReason = String(body.reason || '').trim();
+          if (body.supersededBy) existing.supersededBy = body.supersededBy;
+          existing.updatedAt = now;
+          existing.updatedBy = { kind: 'owner' };
+          kb.revisions.push({
+            id: `rev-${kb.revisions.length + 1}`,
+            entryId: existing.id,
+            at: now,
+            actor: { kind: 'owner' },
+            action: 'supersede',
+            diff: {
+              status: ['active', 'superseded'],
+              ...(body.supersededBy ? { supersededBy: [null, body.supersededBy] } : {}),
+            },
+            note: existing.supersededReason,
+          });
+          return sendJson(res, { entry: existing });
+        }
+
+        if (path === '/api/knowledge/entries/remove' && req.method === 'POST') {
+          const body = await readJson(req);
+          kb.entries = kb.entries.filter((e) => e.id !== body.id);
+          kb.revisions = kb.revisions.filter((r) => r.entryId !== body.id);
           return sendJson(res, { ok: true });
         }
 
