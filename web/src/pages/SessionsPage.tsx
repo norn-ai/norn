@@ -2,9 +2,11 @@ import { useEffect, useState } from 'react';
 import type { ConsoleTopic, ConsoleTopicDetail, TopicTranscript } from '../../../console-state.ts';
 import { request } from '../api.ts';
 import { Badge } from '../components/Badge.tsx';
+import { EmptyState } from '../components/EmptyState.tsx';
 import { Icon } from '../components/Icon.tsx';
+import { PropSection } from '../components/InlineFields.tsx';
 import { DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
-import { formatDateTime, formatTranscriptTime, taskStatus, topicStatus } from '../model.ts';
+import { formatDateTime, formatRelativeTime, formatTranscriptTime, taskStatus, topicStatus } from '../model.ts';
 import type { BridgeState } from '../useBridge.ts';
 
 type Scope = 'open' | 'all';
@@ -59,7 +61,11 @@ function SessionDetail({ topic }: { topic: ConsoleTopic }) {
       <DetailHeader
         title={detail?.title ?? topic.title}
         badge={<Badge tone={status.tone}>{status.label}</Badge>}
-        subtitle={<time dateTime={new Date(topic.createdAt).toISOString()}>{formatDateTime(topic.createdAt)}</time>}
+        subtitle={
+          <time className="mono" dateTime={new Date(topic.createdAt).toISOString()}>
+            {formatDateTime(topic.createdAt)}
+          </time>
+        }
         actions={
           detail?.feishuUrl ? (
             <a className="secondary session-feishu-link" href={detail.feishuUrl} target="_blank" rel="noreferrer">
@@ -75,8 +81,7 @@ function SessionDetail({ topic }: { topic: ConsoleTopic }) {
         {!loading && error && <div className="card-error">{error}</div>}
         {!loading && detail && (
           <>
-            <section className="detail-section">
-              <h3>任务</h3>
+            <PropSection title="任务">
               {detail.task ? (
                 <div className="detail-task">
                   {taskBadge && <Badge tone={taskBadge.tone}>{taskBadge.label}</Badge>}
@@ -85,10 +90,9 @@ function SessionDetail({ topic }: { topic: ConsoleTopic }) {
               ) : (
                 <p className="detail-empty">暂无任务记录</p>
               )}
-            </section>
+            </PropSection>
 
-            <section className="detail-section">
-              <h3>运行位置</h3>
+            <PropSection title="运行位置">
               <dl className="detail-grid">
                 <div>
                   <dt>来源</dt>
@@ -116,13 +120,12 @@ function SessionDetail({ topic }: { topic: ConsoleTopic }) {
                 </div>
               </dl>
               {detail.state === 'failed' && detail.error && <p className="detail-error">{detail.error}</p>}
-            </section>
+            </PropSection>
 
-            <section className="detail-section">
-              <div className="detail-section-head">
-                <h3>对话记录</h3>
-                <span className="detail-hint">最近 100 条，只含收到的消息和最终回复</span>
-              </div>
+            <PropSection
+              title="对话记录"
+              action={<span className="detail-hint">最近 100 条，只含收到的消息和最终回复</span>}
+            >
               {detail.transcript.status !== 'ok' ? (
                 <p className="detail-empty">{transcriptEmptyMessage(detail.transcript)}</p>
               ) : detail.transcript.entries.length === 0 ? (
@@ -147,7 +150,7 @@ function SessionDetail({ topic }: { topic: ConsoleTopic }) {
                   ))}
                 </ol>
               )}
-            </section>
+            </PropSection>
           </>
         )}
       </div>
@@ -217,8 +220,8 @@ export function SessionsPage({ state, selectedId, onSelect, bindingId, onBinding
             badge={<Badge tone={status.tone}>{status.label}</Badge>}
             meta={meta}
             aside={
-              <time className="session-time" dateTime={new Date(t.createdAt).toISOString()}>
-                {formatDateTime(t.createdAt)}
+              <time dateTime={new Date(t.createdAt).toISOString()} title={formatDateTime(t.createdAt)}>
+                {formatRelativeTime(t.createdAt)}
               </time>
             }
             onClick={() => onSelect(t.id)}
@@ -230,7 +233,9 @@ export function SessionsPage({ state, selectedId, onSelect, bindingId, onBinding
   const detail = active ? (
     <SessionDetail key={active.id} topic={active} />
   ) : (
-    <div className="md-empty-detail">{scope === 'open' ? '当前没有未结束的会话。' : '暂无会话记录。'}</div>
+    <div className="md-detail-empty">
+      <EmptyState icon="thread" title={scope === 'open' ? '当前没有未结束的会话。' : '暂无会话记录。'} />
+    </div>
   );
 
   return (
@@ -240,7 +245,7 @@ export function SessionsPage({ state, selectedId, onSelect, bindingId, onBinding
       list={list}
       listEmpty={
         filtered.length ? undefined : (
-          <div className="empty-state">{scope === 'open' ? '没有未结束的会话' : '暂无会话'}</div>
+          <p className="md-items-empty">{scope === 'open' ? '没有未结束的会话' : '暂无会话'}</p>
         )
       }
       detail={detail}

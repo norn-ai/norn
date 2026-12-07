@@ -73,6 +73,21 @@ function createPreviewState() {
         allowedUsers: [],
         error: '',
       },
+      {
+        id: 'app-4',
+        name: '企业级超长名称跨区域研发协作与值班自动化通知助手应用',
+        appId: 'cli_a1b2c3d4e504_enterprise_long',
+        domain: 'https://open-internal-enterprise-gateway.example.test/api/v2',
+        enabled: true,
+        connection: 'connected',
+        verifiedAt: baseTime - 1_800_000,
+        allowedUsers: [
+          'ou_demo_owner_01',
+          'ou_demo_owner_02',
+          'ou_demo_owner_03_very_long_open_id_identifier_1234567890',
+        ],
+        error: '',
+      },
     ],
     machines: [
       {
@@ -86,12 +101,28 @@ function createPreviewState() {
         checkedAt: baseTime,
         agents: [
           {
-            name: 'reviewer',
+            name: 'kr-survey',
             kind: 'claude',
-            ref: 'w1:p2',
+            ref: 'wFN:p1',
             cwd: '/srv/repos/aurora-web',
             status: 'working',
             session: 'sess-demo-01',
+          },
+          {
+            name: 'a',
+            kind: 'codex',
+            ref: 'w1:p2',
+            cwd: '/srv/repos/nebula-api',
+            status: 'idle',
+            session: 'sess-demo-01b',
+          },
+          {
+            name: 'very-long-agent-name-refactor-pipeline-01',
+            kind: 'claude',
+            ref: 'w10:p12',
+            cwd: '/srv/repos/organization/very-long-monorepo-workspace/packages/frontend-admin-console/src/components',
+            status: 'working',
+            session: 'sess-demo-01c',
           },
           {
             kind: 'codex',
@@ -166,6 +197,21 @@ function createPreviewState() {
         state: 'disabled',
         agents: [],
       },
+      {
+        id: 'm-6',
+        name: 'gpu-cluster-east-prod-worker-node-0042-longname',
+        runtime: 'herdr',
+        enabled: true,
+        hasToken: true,
+        client: {
+          state: 'online',
+          host: 'gpu-cluster-east-prod-worker-node-0042.internal.example.test',
+          since: baseTime - 3_600_000,
+        },
+        state: 'connected',
+        checkedAt: baseTime,
+        agents: [],
+      },
     ],
     projects: [
       {
@@ -197,6 +243,21 @@ function createPreviewState() {
         knowledgeBases: [],
         workMode: 'shared',
         adopted: true,
+      },
+      {
+        id: 'p-4',
+        name: 'monorepo-platform-core-services-and-console-v2',
+        description:
+          '这是一个包含超长描述文字的项目示例，用来检验在 1280、1440 和 1920 三种宽度下列表截断、详情正文换行与右侧属性栏的对齐表现。',
+        prompt: '1. 所有改动先写单测。\n2. 严禁修改生产环境配置。\n3. 遇到无法确认的架构决策时先向所有者确认。',
+        repos: [
+          'git@git.example.test:acme/monorepo-platform-core-services-and-console-v2.git',
+          'git@git.example.test:acme/very-long-repository-name-for-testing-overflow-handling-in-textarea.git',
+        ],
+        skills: ['release-check', 'ui-review'],
+        knowledgeBases: ['aurora-eng'],
+        workMode: 'isolated',
+        adopted: false,
       },
     ],
     agentConfigs: [
@@ -234,6 +295,17 @@ function createPreviewState() {
         machineId: 'm-2',
         kind: 'agy',
         description: '在 ws-south 上运行的任务或界面调试。',
+      },
+      {
+        id: 'c-5',
+        name: 'ws-north · Claude · claude-opus-4-20250514-extended-thinking-very-long-config-name',
+        machineId: 'm-1',
+        kind: 'claude',
+        model: 'claude-opus-4-20250514-extended-thinking',
+        permissionMode: 'plan',
+        allowedCommands: ['git status', 'git diff', 'npm test', 'rg'],
+        description: '用于复杂重构与架构评审的长名称配置，检验右侧属性栏窄列下的换行与截断。',
+        openToMembers: true,
       },
     ],
     defaultAgentConfigId: 'c-1',
@@ -282,6 +354,18 @@ function createPreviewState() {
         requireMention: true,
         enabled: true,
         defaultProjectId: 'p-3',
+      },
+      {
+        id: 'b-5',
+        name: '超长群聊名称测试：跨团队前端架构治理与全链路质量保障专项协作群（2026 Q4）',
+        appId: 'app-3',
+        chatId: 'oc_demo_group_005_very_long_chat_id_1234567890',
+        chatType: 'group',
+        requireMention: true,
+        enabled: true,
+        access: 'members',
+        defaultProjectId: 'p-1',
+        agentConfigId: 'c-2',
       },
     ],
     topics: [
@@ -370,6 +454,20 @@ function createPreviewState() {
         error: '',
         scheduled: { id: 'sch-weekly-release', n: 6 },
         createdAt: baseTime - 3_600_000,
+      },
+      {
+        id: 't-7',
+        bindingId: 'b-5',
+        appId: 'app-3',
+        chatId: 'oc_demo_group_005_very_long_chat_id_1234567890',
+        rootId: 'om_demo_07',
+        machineId: 'm-6',
+        agent: 'w12:p3',
+        agentName: 'feishu-long-session-agent-name',
+        title: '[P0] 修复在多区域高并发场景下由于 Token 刷新竞态导致的管理台偶发 401 自动登出且未保存草稿丢失问题',
+        state: 'ready',
+        error: '',
+        createdAt: baseTime - 600_000,
       },
     ],
     skills: [
@@ -584,6 +682,13 @@ function createPreviewState() {
         kind: '定时任务',
         message: 'sch-daily-build 第 14 次触发：正在启动每日构建健康检查话题',
         level: 'info',
+      },
+      {
+        at: baseTime - 120_000,
+        kind: '跨机器调用',
+        message:
+          '调用失败：https://open-internal-enterprise-gateway.example.test/api/v2/webhooks/very-long-unbreakable-path-segment-for-testing-overflow-behavior?trace_id=0123456789abcdef0123456789abcdef',
+        level: 'error',
       },
     ],
   };
@@ -859,6 +964,7 @@ function sendJson(res, body, status = 200) {
 
 export function previewApiPlugin() {
   let authed = true;
+  let previewMode = { empty: false, offline: false, delayMs: 0 };
   const state = createPreviewState();
   const kb = createPreviewKnowledge(Date.UTC(2026, 9, 12, 2, 15, 0));
 
@@ -905,9 +1011,40 @@ export function previewApiPlugin() {
           authed = Boolean(body.authed);
           return sendJson(res, { authed });
         }
+        if (path === '/api/preview/mode' && req.method === 'POST') {
+          const body = await readJson(req);
+          previewMode = {
+            empty: Boolean(body.empty),
+            offline: Boolean(body.offline),
+            delayMs: Number(body.delayMs || 0),
+          };
+          return sendJson(res, previewMode);
+        }
+        if (previewMode.delayMs > 0) {
+          await new Promise((r) => setTimeout(r, previewMode.delayMs));
+        }
+        if (previewMode.offline && path === '/api/state') {
+          return sendJson(res, { error: '无法连接 Bridge' }, 503);
+        }
         if (!authed) return sendJson(res, { error: '请先登录' }, 401);
 
-        if (path === '/api/state') return sendJson(res, state);
+        if (path === '/api/state') {
+          if (previewMode.empty) {
+            return sendJson(res, {
+              ...state,
+              apps: [],
+              machines: [],
+              projects: [],
+              agentConfigs: [],
+              bindings: [],
+              topics: [],
+              skills: [],
+              schedules: [],
+              logs: [],
+            });
+          }
+          return sendJson(res, state);
+        }
 
         if (path === '/api/apps/avatar') {
           const id = url.searchParams.get('id') || '';
@@ -1132,6 +1269,7 @@ export function previewApiPlugin() {
         }
 
         if (path === '/api/knowledge/bases' && req.method === 'GET') {
+          if (previewMode.empty) return sendJson(res, { bases: [] });
           return sendJson(res, { bases: kb.bases.map(summarizeBase) });
         }
 
@@ -1191,6 +1329,7 @@ export function previewApiPlugin() {
         }
 
         if (path === '/api/knowledge/entries' && req.method === 'GET') {
+          if (previewMode.empty) return sendJson(res, { entries: [], total: 0 });
           const base = url.searchParams.get('base') || '';
           const kind = url.searchParams.get('kind') || '';
           const status = url.searchParams.get('status') || '';

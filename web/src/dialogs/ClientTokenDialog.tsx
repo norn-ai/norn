@@ -45,7 +45,7 @@ export function ClientTokenDialog({ machine, onClose, onIssued }: ClientTokenDia
         </div>
         <label>
           客户端配置
-          <textarea className="mono" readOnly rows={4} value={config} />
+          <textarea className="mono" readOnly rows={5} value={config} />
         </label>
         <p className="dialog-note">只显示这一次。保存为那台机器上的 ~/.config/herdr-bridge/client.json，权限 600。</p>
       </div>

@@ -371,7 +371,15 @@ export function SchedulesPage({
             <span>{isMessage ? '收到消息时' : s.phrase}</span>
           </>
         }
-        aside={latest ? formatRelativeTime(latest.due) : '暂无运行'}
+        aside={
+          latest ? (
+            <time dateTime={new Date(latest.due).toISOString()} title={formatDateTime(latest.due)}>
+              {formatRelativeTime(latest.due)}
+            </time>
+          ) : (
+            '暂无运行'
+          )
+        }
       />
     );
   });
