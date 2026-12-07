@@ -2249,10 +2249,12 @@ test('automation tasks create enforces enabled group sources, live cron/tz previ
   expect([...sourceSelect.options].map((o) => o.textContent)).toEqual(['个人助手', '机器人告警群']);
 
   // Cron preview in create pane updates when cron or timeZone changes.
-  await user.type(within(detail()).getByLabelText('时间（cron 表达式）'), '0 9 * * *');
+  await user.type(within(detail()).getByLabelText('时间（cron 表达式）'), '0 * * * *');
+  const tzInput = within(detail()).getByLabelText('时区');
+  await user.clear(tzInput);
+  await user.type(tzInput, 'Asia/Shanghai');
   const firstPreview = detail().querySelector('.schedule-preview-list')!.textContent;
   expect(firstPreview).toBeTruthy();
-  const tzInput = within(detail()).getByLabelText('时区');
   await user.clear(tzInput);
   await user.type(tzInput, 'UTC');
   expect(detail().querySelector('.schedule-preview-list')!.textContent).not.toBe(firstPreview);
