@@ -25,10 +25,21 @@ export const pageGroups: { label: string; pages: Page[] }[] = [
 ];
 export const groupOf = (page: Page) => pageGroups.find((g) => g.pages.includes(page))!.label;
 
-// What App passes to every page but the logs: the state, refresh(), toast(text) and confirm(request).
+// What App passes to every page but the logs: state, refresh(), toast() and confirm().
 export type PageProps = {
   state: BridgeState;
   refresh: () => Promise<void>;
   toast: (text: string, tone?: ToastTone) => void;
   confirm: (request: ConfirmRequest) => void;
+};
+
+// Extra props for master-detail pages: selected item, inline creation state, and unsaved-field tracking.
+export type MasterDetailPageProps = PageProps & {
+  selectedId: string;
+  onSelect: (id: string) => void;
+  creating: boolean;
+  onStartCreate: () => void;
+  onCancelCreate: () => void;
+  onCreated: (id: string) => void;
+  onDirtyChange: (key: string, dirty: boolean) => void;
 };

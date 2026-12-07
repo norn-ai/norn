@@ -29,7 +29,7 @@ import { LoginPage } from './pages/LoginPage.tsx';
 import { LogsPage } from './pages/LogsPage.tsx';
 import { MachinesPage } from './pages/MachinesPage.tsx';
 import { pageInfo } from './pages/pageInfo.ts';
-import type { Page, PageProps } from './pages/pageInfo.ts';
+import type { MasterDetailPageProps, Page, PageProps } from './pages/pageInfo.ts';
 import { PlatformsPage } from './pages/PlatformsPage.tsx';
 import { ProjectsPage } from './pages/ProjectsPage.tsx';
 import { SchedulesPage } from './pages/SchedulesPage.tsx';
@@ -66,25 +66,35 @@ type DialogProps = {
   confirm?: ConfirmRequest;
 };
 
-// Resolves a console page from a URL hash (for example "#machines" or "#automations"), falling back to platforms.
+// Resolves a console page and optional selected item ID from a URL hash (for example "#automations/abc" or "#machines/m-1").
 // The legacy "#schedules" hash is still accepted and opens the automation tasks page.
-function pageFromHash(hash: string): Page {
-  const key = hash.replace(/^#/, '');
-  if (key === 'automations') return 'schedules';
-  return Object.hasOwn(pageInfo, key) ? (key as Page) : 'platforms';
+function routeFromHash(hash: string): { page: Page; itemId: string } {
+  const raw = hash.replace(/^#/, '');
+  const slash = raw.indexOf('/');
+  const slug = slash >= 0 ? raw.slice(0, slash) : raw;
+  const itemId = slash >= 0 ? decodeURIComponent(raw.slice(slash + 1)) : '';
+  if (slug === 'automations') return { page: 'schedules', itemId };
+  return Object.hasOwn(pageInfo, slug) ? { page: slug as Page, itemId } : { page: 'platforms', itemId: '' };
 }
 
-const hashOfPage = (page: Page) => (page === 'schedules' ? '#automations' : `#${page}`);
+const hashOfRoute = (page: Page, itemId = '') => {
+  const slug = page === 'schedules' ? 'automations' : page;
+  return itemId ? `#${slug}/${encodeURIComponent(itemId)}` : `#${slug}`;
+};
 
-// Login vs. console, the current page, the one open dialog and the toast.
+// Login vs. console, the current page, the selected item, the one open dialog and the toast.
 // dialog: null or { kind, key, ...props }; dialogs are mounted only while open, so each open starts fresh.
 export function App() {
-  const [page, setPage] = useState<Page>(() => pageFromHash(window.location.hash));
+  const initialRoute = routeFromHash(window.location.hash);
+  const [page, setPage] = useState<Page>(initialRoute.page);
+  const [selectedId, setSelectedId] = useState(initialRoute.itemId);
+  const [creating, setCreating] = useState(false);
   const [sessionBindingFilter, setSessionBindingFilter] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
   const [dialog, setDialog] = useState<({ kind: DialogKind; key: number } & DialogProps) | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const sequence = useRef(0);
+  const dirtyKeys = useRef(new Set<string>());
   const { state, online, authed, refresh } = useBridge({ fastPoll: dialog?.kind === 'registration' });
 
   const showToast = useCallback(
@@ -112,11 +122,41 @@ export function App() {
     }
   }
 
+  const onDirtyChange = useCallback((key: string, dirty: boolean) => {
+    if (dirty) dirtyKeys.current.add(key);
+    else dirtyKeys.current.delete(key);
+  }, []);
+
+  const guardDirty = useCallback(
+    (proceed: () => void) => {
+      if (dirtyKeys.current.size === 0) {
+        proceed();
+        return;
+      }
+      openDialog('confirm', {
+        confirm: {
+          title: '放弃尚未保存的修改？',
+          body: '当前有正在编辑且尚未保存的字段，切换后修改会丢失。',
+          confirmLabel: '放弃修改',
+          onConfirm: async () => {
+            dirtyKeys.current.clear();
+            proceed();
+          },
+        },
+      });
+    },
+    [openDialog],
+  );
+
   useEffect(() => onUnauthorized(() => setDialog(null)), []);
 
   useEffect(() => {
     function syncFromHash() {
-      setPage(pageFromHash(window.location.hash));
+      const next = routeFromHash(window.location.hash);
+      dirtyKeys.current.clear();
+      setPage(next.page);
+      setSelectedId(next.itemId);
+      setCreating(false);
     }
     window.addEventListener('hashchange', syncFromHash);
     window.addEventListener('popstate', syncFromHash);
@@ -126,23 +166,68 @@ export function App() {
     };
   }, []);
 
-  function pushPageHash(next: Page) {
-    const target = hashOfPage(next);
+  function pushRouteHash(nextPage: Page, nextId = '') {
+    const target = hashOfRoute(nextPage, nextId);
     if (window.location.hash !== target) window.history.pushState(null, '', target);
   }
 
   function navigate(next: Page) {
-    if (next === 'sessions') setSessionBindingFilter('');
-    setPage(next);
-    pushPageHash(next);
-    setMenuOpen(false);
+    if (next === page && !creating) {
+      setMenuOpen(false);
+      return;
+    }
+    guardDirty(() => {
+      if (next === 'sessions') setSessionBindingFilter('');
+      dirtyKeys.current.clear();
+      setPage(next);
+      setSelectedId('');
+      setCreating(false);
+      pushRouteHash(next);
+      setMenuOpen(false);
+    });
+  }
+
+  function selectItem(id: string) {
+    if (id === selectedId && !creating) return;
+    guardDirty(() => {
+      dirtyKeys.current.clear();
+      setCreating(false);
+      setSelectedId(id);
+      pushRouteHash(page, id);
+    });
+  }
+
+  function startCreate() {
+    if (creating) return;
+    guardDirty(() => {
+      dirtyKeys.current.clear();
+      setCreating(true);
+    });
+  }
+
+  function cancelCreate() {
+    dirtyKeys.current.clear();
+    setCreating(false);
+  }
+
+  function createdItem(id: string) {
+    dirtyKeys.current.clear();
+    setCreating(false);
+    setSelectedId(id);
+    pushRouteHash(page, id);
+    refresh();
   }
 
   function openSessionsForBinding(bindingId: string) {
-    setSessionBindingFilter(bindingId);
-    setPage('sessions');
-    pushPageHash('sessions');
-    setMenuOpen(false);
+    guardDirty(() => {
+      dirtyKeys.current.clear();
+      setSessionBindingFilter(bindingId);
+      setPage('sessions');
+      setSelectedId('');
+      setCreating(false);
+      pushRouteHash('sessions');
+      setMenuOpen(false);
+    });
   }
 
   // Runs inside the click handler: browsers block window.open after an await or from an effect.
@@ -203,6 +288,17 @@ export function App() {
     toast: showToast,
     confirm: (confirm) => openDialog('confirm', { confirm }),
   };
+  const masterDetailProps: MasterDetailPageProps = {
+    ...pageProps,
+    selectedId,
+    onSelect: selectItem,
+    creating,
+    onStartCreate: startCreate,
+    onCancelCreate: cancelCreate,
+    onCreated: createdItem,
+    onDirtyChange,
+  };
+  void masterDetailProps;
   return (
     <>
       <div className="shell">
