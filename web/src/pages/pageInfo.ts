@@ -11,7 +11,7 @@ export const pageInfo = {
   agentConfigs: { icon: 'terminal', title: 'Agent 配置', action: '+ 新建 Agent 配置' },
   skills: { icon: 'skill', title: 'Skills', action: '+ 新建 skill' },
   sessions: { icon: 'thread', title: '会话', action: '' },
-  schedules: { icon: 'clock', title: '定时任务', action: '' },
+  schedules: { icon: 'clock', title: '自动化任务', action: '+ 新建自动化任务' },
   logs: { icon: 'log', title: '连接日志', action: '' },
 };
 

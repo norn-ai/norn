@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ConsoleMachine, ConsoleProject, ConsoleTopic } from '../../console-state.ts';
+import type { ConsoleMachine, ConsoleProject, ConsoleSchedule, ConsoleTopic } from '../../console-state.ts';
 import type { AgentConfig, Binding } from '../../state.ts';
 import { onUnauthorized, request } from './api.ts';
 import { PageHeading } from './components/PageHeading.tsx';
@@ -17,6 +17,8 @@ import { MachineDialog } from './dialogs/MachineDialog.tsx';
 import type { SavedMachine } from './dialogs/MachineDialog.tsx';
 import { ProjectDialog } from './dialogs/ProjectDialog.tsx';
 import { RegistrationDialog } from './dialogs/RegistrationDialog.tsx';
+import { ScheduleDetailDialog } from './dialogs/ScheduleDetailDialog.tsx';
+import { ScheduleDialog } from './dialogs/ScheduleDialog.tsx';
 import { SessionDetailDialog } from './dialogs/SessionDetailDialog.tsx';
 import { SkillDialog } from './dialogs/SkillDialog.tsx';
 import { assign, reload } from './location.ts';
@@ -47,6 +49,8 @@ type DialogKind =
   | 'binding'
   | 'registration'
   | 'session'
+  | 'schedule'
+  | 'schedule-detail'
   | 'confirm';
 type DialogProps = {
   machine?: ConsoleMachine | SavedMachine;
@@ -56,15 +60,21 @@ type DialogProps = {
   agentConfig?: AgentConfig;
   binding?: Binding;
   topic?: ConsoleTopic;
+  schedule?: ConsoleSchedule;
+  scheduleId?: string;
   previousId?: string;
   confirm?: ConfirmRequest;
 };
 
-// Resolves a console page from a URL hash (for example "#machines"), falling back to platforms.
+// Resolves a console page from a URL hash (for example "#machines" or "#automations"), falling back to platforms.
+// The legacy "#schedules" hash is still accepted and opens the automation tasks page.
 function pageFromHash(hash: string): Page {
   const key = hash.replace(/^#/, '');
+  if (key === 'automations') return 'schedules';
   return Object.hasOwn(pageInfo, key) ? (key as Page) : 'platforms';
 }
+
+const hashOfPage = (page: Page) => (page === 'schedules' ? '#automations' : `#${page}`);
 
 // Login vs. console, the current page, the one open dialog and the toast.
 // dialog: null or { kind, key, ...props }; dialogs are mounted only while open, so each open starts fresh.
@@ -117,7 +127,7 @@ export function App() {
   }, []);
 
   function pushPageHash(next: Page) {
-    const target = `#${next}`;
+    const target = hashOfPage(next);
     if (window.location.hash !== target) window.history.pushState(null, '', target);
   }
 
@@ -185,6 +195,7 @@ export function App() {
     projects: () => openDialog('project'),
     agentConfigs: () => openDialog('agent-config'),
     skills: () => openDialog('skill'),
+    schedules: () => openDialog('schedule'),
   };
   const pageProps: PageProps = {
     state,
@@ -234,7 +245,13 @@ export function App() {
                   openSession={(topic) => openDialog('session', { topic })}
                 />
               )}
-              {page === 'schedules' && <SchedulesPage state={state} />}
+              {page === 'schedules' && (
+                <SchedulesPage
+                  {...pageProps}
+                  openSchedule={(schedule) => openDialog('schedule', { schedule })}
+                  openDetail={(schedule) => openDialog('schedule-detail', { scheduleId: schedule.id })}
+                />
+              )}
               {page === 'logs' && <LogsPage state={state} />}
             </div>
           </div>
@@ -299,6 +316,29 @@ export function App() {
       {dialog?.kind === 'session' && (
         <SessionDetailDialog key={dialog.key} topic={dialog.topic!} onClose={closeDialog} />
       )}
+      {dialog?.kind === 'schedule' && (
+        <ScheduleDialog
+          key={dialog.key}
+          schedule={dialog.schedule}
+          bindings={state.bindings}
+          onClose={closeDialog}
+          onSaved={saved}
+        />
+      )}
+      {dialog?.kind === 'schedule-detail' &&
+        (() => {
+          const schedule = state.schedules.find((s) => s.id === dialog.scheduleId);
+          if (!schedule) return null;
+          const bindingName = state.bindings.find((b) => b.id === schedule.bindingId)?.name ?? '已删除的绑定';
+          return (
+            <ScheduleDetailDialog
+              key={dialog.key}
+              schedule={schedule}
+              bindingName={bindingName}
+              onClose={closeDialog}
+            />
+          );
+        })()}
       {dialog?.kind === 'confirm' && (
         <ConfirmDialog
           key={dialog.key}

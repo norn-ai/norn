@@ -265,6 +265,10 @@ function createPreviewState() {
         enabled: true,
         defaultProjectId: 'p-2',
         agentConfigId: 'c-4',
+        seenBots: [
+          { id: 'cli_bot_alert', name: '告警小助手', lastSeenAt: baseTime - 600_000 },
+          { id: 'cli_bot_ci', name: '构建通知机器人', lastSeenAt: baseTime - 3_600_000 },
+        ],
       },
       {
         id: 'b-4',
@@ -390,9 +394,10 @@ function createPreviewState() {
         id: 'a1b2c3d4-0000-4000-8000-000000000001',
         bindingId: 'b-3',
         mode: 'run',
+        trigger: 'cron',
         cron: '0 * * * *',
         timeZone: 'Asia/Shanghai',
-        task: '检查 nebula-api 最近一小时的错误日志与 5xx 告警；有异常时用 bridge-schedule send 通知值班群并 @对应负责人，一切正常则静默结束。',
+        task: '检查 nebula-api 最近一小时的错误日志与 5xx 告警；\n1. 核对核心支付与回调接口的错误率趋势；\n2. 排查上游队列积压与超时分布；\n3. 有异常时用 bridge-schedule send 通知值班群并 @对应负责人，一切正常则静默结束。',
         paused: false,
         createdBy: { topicId: 't-6', openId: 'ou_demo_owner_01' },
         createdAt: baseTime - 7 * 86_400_000,
@@ -421,6 +426,7 @@ function createPreviewState() {
             at: baseTime - 2 * 3_600_000 - 898_000,
             outcome: 'done',
             n: 147,
+            manual: true,
             endedAt: baseTime - 2 * 3_600_000 - 840_000,
             sentCount: 1,
             conclusion: '发现支付回调接口 502 升高（每分钟 18 次），已在值班群发出告警并 @林雾 排查。',
@@ -436,9 +442,47 @@ function createPreviewState() {
         ],
       },
       {
+        id: 'd4e5f6a7-0000-4000-8000-000000000004',
+        bindingId: 'b-3',
+        mode: 'run',
+        trigger: 'message',
+        senderIds: ['cli_bot_alert'],
+        task: '收到告警小助手发出的任务超时卡片后，读取对应明细表与最近一小时运行记录，判断是否属于已知抖动；确需人工介入时用 bridge-schedule send @ 当日值班人，否则静默记录结论。',
+        paused: false,
+        createdBy: { api: true },
+        createdAt: baseTime - 2 * 86_400_000,
+        handledUntil: baseTime - 120_000,
+        count: 5,
+        phrase: '只认 告警小助手',
+        next: null,
+        active: true,
+        pendingCount: 2,
+        runs: [
+          {
+            due: baseTime - 7_200_000,
+            at: baseTime - 7_198_000,
+            outcome: 'failed',
+            n: 4,
+            messageCount: 1,
+            reason: 'Agent 启动失败：这个群固定的 Agent 配置「ws-south · Antigravity」所在的机器不在线',
+          },
+          {
+            due: baseTime - 1_800_000,
+            at: baseTime - 1_798_000,
+            outcome: 'done',
+            n: 5,
+            messageCount: 2,
+            endedAt: baseTime - 1_710_000,
+            sentCount: 1,
+            conclusion: '合并排查 2 张超时卡片：批量导入任务锁表超时，已在值班群 @林雾 介入处理。',
+          },
+        ],
+      },
+      {
         id: 'b2c3d4e5-0000-4000-8000-000000000002',
         bindingId: 'b-1',
         mode: 'into',
+        trigger: 'cron',
         topicId: 't-1',
         topicTitle: '排查登录态刷新偶发 401 问题',
         cron: '30 17 * * 1-5',
@@ -473,6 +517,7 @@ function createPreviewState() {
         id: 'c3d4e5f6-0000-4000-8000-000000000003',
         bindingId: 'b-1',
         mode: 'run',
+        trigger: 'cron',
         cron: '0 9 * * 1-5',
         timeZone: 'Asia/Shanghai',
         task: '整理 aurora-web 昨日合并的提交和构建耗时变化，用 bridge-schedule send 发到群里。',
@@ -693,6 +738,95 @@ export function previewApiPlugin() {
         if (path === '/api/agent-configs/default' && req.method === 'POST') {
           const body = await readJson(req);
           if (state.agentConfigs.some((c) => c.id === body.id)) state.defaultAgentConfigId = body.id;
+          return sendJson(res, { ok: true });
+        }
+
+        if (path === '/api/schedules/save' && req.method === 'POST') {
+          const body = await readJson(req);
+          const botPhrase = (bindingId, senderIds) => {
+            if (!Array.isArray(senderIds) || senderIds.length === 0) return '群里其他机器人';
+            const seen = state.bindings.find((b) => b.id === bindingId)?.seenBots || [];
+            const names = senderIds.map((id) => seen.find((b) => b.id === id)?.name || id);
+            return `只认 ${names.join('、')}`;
+          };
+          if (body.id) {
+            const existing = state.schedules.find((s) => s.id === body.id);
+            if (!existing) return sendJson(res, { error: '自动化任务不存在' }, 400);
+            if (existing.trigger === 'message') {
+              existing.senderIds = Array.isArray(body.senderIds) && body.senderIds.length ? body.senderIds : undefined;
+              existing.phrase = botPhrase(existing.bindingId, existing.senderIds);
+            } else {
+              if (body.cron) existing.cron = body.cron;
+              if (body.timeZone) existing.timeZone = body.timeZone;
+              existing.phrase = existing.cron;
+            }
+            if (body.task) existing.task = body.task;
+            return sendJson(res, { id: existing.id });
+          }
+          const id = `e5f6a7b8-0000-4000-8000-${String(state.schedules.length + 1).padStart(12, '0')}`;
+          const trigger = body.trigger === 'message' ? 'message' : 'cron';
+          const senderIds =
+            trigger === 'message' && Array.isArray(body.senderIds) && body.senderIds.length
+              ? body.senderIds
+              : undefined;
+          state.schedules.push({
+            id,
+            bindingId: body.bindingId,
+            mode: 'run',
+            trigger,
+            ...(trigger === 'cron' ? { cron: body.cron, timeZone: body.timeZone || 'Asia/Shanghai' } : { senderIds }),
+            task: body.task || '',
+            paused: false,
+            createdBy: { api: true },
+            createdAt: Date.now(),
+            handledUntil: Date.now(),
+            count: 0,
+            phrase: trigger === 'message' ? botPhrase(body.bindingId, senderIds) : body.cron || '',
+            next: trigger === 'cron' ? Date.now() + 3_600_000 : null,
+            active: false,
+            runs: [],
+          });
+          return sendJson(res, { id });
+        }
+
+        if (path === '/api/schedules/pause' && req.method === 'POST') {
+          const body = await readJson(req);
+          const s = state.schedules.find((x) => x.id === body.id);
+          if (!s) return sendJson(res, { error: '自动化任务不存在' }, 400);
+          s.paused = true;
+          s.next = null;
+          return sendJson(res, { ok: true });
+        }
+
+        if (path === '/api/schedules/resume' && req.method === 'POST') {
+          const body = await readJson(req);
+          const s = state.schedules.find((x) => x.id === body.id);
+          if (!s) return sendJson(res, { error: '自动化任务不存在' }, 400);
+          s.paused = false;
+          if (s.trigger !== 'message') s.next = Date.now() + 3_600_000;
+          return sendJson(res, { ok: true });
+        }
+
+        if (path === '/api/schedules/remove' && req.method === 'POST') {
+          const body = await readJson(req);
+          state.schedules = state.schedules.filter((x) => x.id !== body.id);
+          return sendJson(res, { ok: true });
+        }
+
+        if (path === '/api/schedules/run' && req.method === 'POST') {
+          const body = await readJson(req);
+          const s = state.schedules.find((x) => x.id === body.id);
+          if (!s) return sendJson(res, { error: '自动化任务不存在' }, 400);
+          if (s.active) return sendJson(res, { error: '该任务正在运行' }, 400);
+          s.count += 1;
+          s.runs.push({
+            due: Date.now(),
+            at: Date.now(),
+            outcome: 'done',
+            n: s.count,
+            manual: true,
+            conclusion: '预览环境手动触发完成。',
+          });
           return sendJson(res, { ok: true });
         }
 
