@@ -85,13 +85,14 @@ function serial<T>(key: string, step: () => Promise<T>) {
   queues.set(key, tail);
   return done;
 }
-// Clones url to target, through a directory beside it that a clone cut short leaves behind and the next one removes, so that target is
-// a whole clone or nothing.
+// Clones url to target as a blobless partial clone (--filter=blob:none), through a directory beside it that a clone cut short leaves behind
+// and the next one removes, so that target is a whole clone or nothing. Blobless clone keeps the full commit history (unlike --depth) while
+// skipping historical file contents until needed, which avoids downloading gigabytes of old blobs on first start.
 async function clone(git: Git, url: string, target: string, timeoutMs?: number) {
   const partial = target + '.cloning';
   await fs.promises.rm(partial, { recursive: true, force: true });
   await fs.promises.mkdir(path.dirname(target), { recursive: true });
-  const r = await git(path.dirname(target), ['clone', '--', url, partial], timeoutMs);
+  const r = await git(path.dirname(target), ['clone', '--filter=blob:none', '--', url, partial], timeoutMs);
   if (r.code !== 0) {
     await fs.promises.rm(partial, { recursive: true, force: true });
     throw failure(`git clone ${url} `, r);
