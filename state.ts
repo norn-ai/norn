@@ -168,16 +168,47 @@ export type Topic = {
 };
 // What a session of the resident agent keeps (see Topics.toResident): replyTo, the owner message that the current turn of its agent
 // answers, which its replies quote in the main flow of the direct chat (none for a turn that Bridge started, whose replies go out as plain
-// messages); posted, the ids of the latest messages it posted there, by which a reply to one of them reaches the resident;
+// messages); posted, the ids of the latest messages it posted there, by which a reply to one of them reaches the resident; preambleTaken,
+// once the runtime took a prompt that opened the day of the session (see sessionPreamble), which every prompt carries until then;
 // handoffAskedAt, when Bridge began to ask its agent for the handoff at the end of its day, which is on disk before the request goes out
-// and from which on the session takes no message; handoffSeq, the stateSeq of the prompt that asked, once the runtime took it; and
-// handoff, what its agent wrote then, which the next session gets in its first prompt.
+// and from which on the session takes nothing from the inbox; handoffSeq, the stateSeq of the prompt that asked, once the runtime took it;
+// and handoff, what its agent wrote then, which goes to the inbox for the session after it. A session holds nothing that waits for the
+// resident: that is in the inbox of its chat (see ResidentInbox).
 export type Resident = {
   replyTo?: string;
   posted: string[];
+  preambleTaken?: true;
   handoffAskedAt?: number;
   handoffSeq?: number;
   handoff?: string;
+};
+// What waits for the resident agent of a direct chat (see Binding.resident), whichever session of it will get it: one inbox per binding,
+// whose loop is the only place that gives it to a session (see Topics.drainInbox). items is what waits, in the order Bridge took it, which
+// leaves the inbox only once the runtime took a prompt that carried it. seen holds the ids of the latest items the inbox took, by which an
+// item that comes again is dropped: Feishu delivering a message twice, or the task core reading the end of a task again after a restart.
+// startFailedAt is when the latest start of a session for the inbox failed, until a later item comes or a session starts: until then the
+// inbox tries no other start before restartAfterMs (see resident.ts), so that a start that keeps failing does not spin.
+export type ResidentInbox = { bindingId: string; items: InboxItem[]; seen: string[]; startFailedAt?: number };
+// One thing that waits for the resident, with its id and when Bridge took it. A message of the owner (message) has the message id as its
+// id, what its prompt needs, and the reaction that marks it while it waits, once Feishu added it. Anything else is text that Bridge has to
+// tell the resident: a notice about a topic that it opened (with opened, the id of that topic, whose later notices take its place while it
+// waits) or the reply or failure of a topic that it asked, under the id of its event (see Topics.tellOpener and Topics.handBack); a
+// digest, under digest:<key> (see Topics.hold); or the handoff of a session that ended at the end of its day, under handoff:<session id>,
+// which waits for a session that something else begins (see Topics.retire).
+export type InboxItem = InboxMessage | InboxNotice;
+export type InboxMessage = {
+  kind: 'message';
+  id: string;
+  at: number;
+  message: { messageId: string; content: string; resources?: ResourceDescriptor[]; sender?: Person };
+  reaction?: Reaction;
+};
+export type InboxNotice = {
+  kind: 'notice' | 'digest' | 'handoff';
+  id: string;
+  at: number;
+  text: string;
+  opened?: string;
 };
 // What another topic gave back to a topic: the reply or the failure of a topic that it asked (see Topics.handBack), or what happened to a
 // topic that it opened (see Topics.tellOpener). Its text as the agent reads it, the line that the thread of the topic shows when it is
@@ -319,5 +350,6 @@ export type State = {
   skills: Skill[];
   logs: Log[];
   notices: KeptNotice[];
+  residentInboxes: ResidentInbox[];
   defaultAgentConfigId?: string;
 };

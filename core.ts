@@ -142,6 +142,7 @@ const collections = [
   'skills',
   'logs',
   'notices',
+  'residentInboxes',
 ] as const satisfies (keyof State)[];
 export class Store {
   declare dir: string;
