@@ -47,7 +47,7 @@ function ConfigCard({ config: c, state, refresh, toast, confirm, openConfig }: P
         </div>
         <div className="card-actions">
           {!isDefault && (
-            <ActionButton run={makeDefault} onError={toast}>
+            <ActionButton run={makeDefault} onError={(message) => toast(message, 'error')}>
               设为默认
             </ActionButton>
           )}

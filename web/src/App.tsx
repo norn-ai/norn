@@ -5,7 +5,7 @@ import { onUnauthorized, request } from './api.ts';
 import { PageHeading } from './components/PageHeading.tsx';
 import { Sidebar } from './components/Sidebar.tsx';
 import { Toast } from './components/Toast.tsx';
-import type { ToastMessage } from './components/Toast.tsx';
+import type { ToastMessage, ToastTone } from './components/Toast.tsx';
 import { Topbar } from './components/Topbar.tsx';
 import { AppDialog } from './dialogs/AppDialog.tsx';
 import { AgentConfigDialog } from './dialogs/AgentConfigDialog.tsx';
@@ -71,7 +71,10 @@ export function App() {
   const sequence = useRef(0);
   const { state, online, authed, refresh } = useBridge({ fastPoll: dialog?.kind === 'registration' });
 
-  const showToast = useCallback((text: string) => setToast({ text, id: (sequence.current += 1) }), []);
+  const showToast = useCallback(
+    (text: string, tone: ToastTone = 'info') => setToast({ text, tone, id: (sequence.current += 1) }),
+    [],
+  );
   const hideToast = useCallback(() => setToast(null), []);
   const openDialog = useCallback(
     (kind: DialogKind, props: DialogProps = {}) => setDialog({ kind, key: (sequence.current += 1), ...props }),
@@ -123,7 +126,7 @@ export function App() {
   }
 
   function logout() {
-    request('/logout', {}).then(reload, (e) => showToast(e.message));
+    request('/logout', {}).then(reload, (e) => showToast(e.message, 'error'));
   }
 
   if (authed === null) return null;
@@ -251,7 +254,12 @@ export function App() {
         <SessionDetailDialog key={dialog.key} topic={dialog.topic!} onClose={closeDialog} />
       )}
       {dialog?.kind === 'confirm' && (
-        <ConfirmDialog key={dialog.key} request={dialog.confirm!} onClose={closeDialog} onError={showToast} />
+        <ConfirmDialog
+          key={dialog.key}
+          request={dialog.confirm!}
+          onClose={closeDialog}
+          onError={(message) => showToast(message, 'error')}
+        />
       )}
       <Toast toast={toast} onExpire={hideToast} />
     </>

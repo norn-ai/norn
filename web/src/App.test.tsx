@@ -327,7 +327,7 @@ test('connecting or refreshing a machine reports whether the runtime connected, 
   await user.click(within(card('machine-b')).getByRole('button', { name: '刷新' }));
   await waitFor(() => expect(toast()).toBe('机器已连接'));
   await user.click(within(card('machine-d')).getByRole('button', { name: '刷新' }));
-  await waitFor(() => expect(toast()).toBe('连接未成功，查看错误信息'));
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('连接未成功，查看错误信息'));
 });
 
 test('adding a machine saves its name, then goes straight on to generating the token of its client', async () => {
@@ -611,7 +611,7 @@ test('project cards show the name, how the topics share the directory, the descr
   await user.click(within(dialog()).getByRole('button', { name: '删除' }));
   await waitFor(() => expect(dialog()).toBeNull());
   expect(bodyOf(fetch, '/api/projects/remove')).toEqual({ id: 'p-1' });
-  expect((await screen.findByRole('status')).textContent).toBe('请先修改使用该项目的会话绑定');
+  expect((await screen.findByRole('alert')).textContent).toBe('请先修改使用该项目的会话绑定');
   expect(projectCard('webapp')).toBeTruthy();
   await user.click(within(projectCard('portal')).getByRole('button', { name: '删除' }));
   await user.click(within(dialog()).getByRole('button', { name: '删除' }));
@@ -675,7 +675,7 @@ test('agent configuration cards show the machine, type, model, permission mode, 
   await user.click(within(dialog()).getByRole('button', { name: '删除' }));
   await waitFor(() => expect(dialog()).toBeNull());
   expect(bodyOf(fetch, '/api/agent-configs/remove')).toEqual({ id: 'c-1' });
-  expect((await screen.findByRole('status')).textContent).toBe('这是默认的 Agent 配置，先把另一套设为默认再删除。');
+  expect((await screen.findByRole('alert')).textContent).toBe('这是默认的 Agent 配置，先把另一套设为默认再删除。');
 
   const beforeDefault = callsTo(fetch, '/api/state');
   await user.click(within(codex).getByRole('button', { name: '设为默认' }));
@@ -1297,4 +1297,28 @@ test('destructive actions ask for confirmation before sending a request, and can
   await user.click(within(dialog()).getByRole('button', { name: '解除' }));
   await waitFor(() => expect(document.querySelector('dialog')).toBeNull());
   expect(bodyOf(fetch, '/api/bindings/remove')).toEqual({ id: 'b-1' });
+});
+
+test('error toasts have error styling and can be dismissed manually while info toasts use neutral styling', async () => {
+  stubFetch({
+    '/api/state': sampleState(),
+    '/api/apps/test': ({ id }: { id: string }) =>
+      id === 'app-1' ? { ok: true } : reply({ error: '应用凭证无效' }, 400),
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByText('工作助手');
+
+  await user.click(within(card('工作助手')).getByRole('button', { name: '验证凭证' }));
+  const infoToast = await screen.findByRole('status');
+  expect(infoToast.textContent).toContain('应用凭证验证通过');
+  expect(infoToast.classList.contains('toast--error')).toBe(false);
+
+  await user.click(within(card('备用应用')).getByRole('button', { name: '验证凭证' }));
+  const errorToast = await screen.findByRole('alert');
+  expect(errorToast.textContent).toContain('应用凭证无效');
+  expect(errorToast.classList.contains('toast--error')).toBe(true);
+
+  await user.click(within(errorToast).getByRole('button', { name: '关闭提示' }));
+  expect(document.querySelector('.toast')!.classList.contains('hidden')).toBe(true);
 });

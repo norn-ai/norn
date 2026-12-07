@@ -1,3 +1,4 @@
+import type { ToastTone } from '../components/Toast.tsx';
 import type { ConfirmRequest } from '../dialogs/ConfirmDialog.tsx';
 import type { BridgeState } from '../useBridge.ts';
 
@@ -28,6 +29,6 @@ export const groupOf = (page: Page) => pageGroups.find((g) => g.pages.includes(p
 export type PageProps = {
   state: BridgeState;
   refresh: () => Promise<void>;
-  toast: (text: string) => void;
+  toast: (text: string, tone?: ToastTone) => void;
   confirm: (request: ConfirmRequest) => void;
 };

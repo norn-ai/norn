@@ -45,7 +45,10 @@ function AppCard({
           </p>
         </div>
         <div className="card-actions">
-          <ActionButton run={() => act('/apps/test', { id: app.id }, '应用凭证验证通过')} onError={toast}>
+          <ActionButton
+            run={() => act('/apps/test', { id: app.id }, '应用凭证验证通过')}
+            onError={(message) => toast(message, 'error')}
+          >
             验证凭证
           </ActionButton>
           <ActionButton
@@ -56,7 +59,7 @@ function AppCard({
                 app.enabled ? '应用已停用' : '应用已启用，正在连接',
               )
             }
-            onError={toast}
+            onError={(message) => toast(message, 'error')}
           >
             {app.enabled ? '停用' : '启用连接'}
           </ActionButton>

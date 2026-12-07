@@ -50,7 +50,8 @@ function MachineCard({
   const cardTone = hasProblem ? 'problem' : !m.enabled ? 'muted' : 'default';
   async function connect() {
     const result = await request<RuntimeStatus>('/machines/connect', { id: m.id });
-    toast(connectMessages[result.state] || '连接未成功，查看错误信息');
+    const message = connectMessages[result.state];
+    toast(message || '连接未成功，查看错误信息', message ? 'info' : 'error');
     await refresh();
   }
   async function act(path: string, message?: string) {
@@ -76,10 +77,13 @@ function MachineCard({
           )}
         </div>
         <div className="card-actions machine-actions">
-          <ActionButton run={m.enabled ? () => act('/machines/disconnect') : connect} onError={toast}>
+          <ActionButton
+            run={m.enabled ? () => act('/machines/disconnect') : connect}
+            onError={(message) => toast(message, 'error')}
+          >
             {m.enabled ? '断开' : '连接'}
           </ActionButton>
-          <ActionButton run={connect} onError={toast}>
+          <ActionButton run={connect} onError={(message) => toast(message, 'error')}>
             刷新
           </ActionButton>
           <button type="button" className="secondary" onClick={() => openToken(m)}>

@@ -40,9 +40,9 @@ function SkillCard({ skill: s, refresh, toast, confirm, openSkill }: Omit<Props,
         <div className="card-actions">
           <ActionButton
             run={() => act('/skills/preload', { name: s.name, preload: !s.preload }, `${s.name} 已设为${other}`)}
-            onError={toast}
+            onError={(message) => toast(message, 'error')}
           >{`设为${other}`}</ActionButton>
-          <ActionButton run={edit} onError={toast}>
+          <ActionButton run={edit} onError={(message) => toast(message, 'error')}>
             编辑
           </ActionButton>
           {!s.preload && (
