@@ -176,6 +176,8 @@ const waitingHandovers = (t: Topic) => waitingDigests(t) + waitingHandbacks(t);
 const askKind = '话题提问';
 // Log lines of this kind follow the sessions of the resident agent of a direct chat, never what was said in them.
 const residentKind = '常驻 Agent';
+// Whether binding b takes what is for the resident agent: it is on, and its direct chat has the resident (see Binding.resident).
+const hasResident = (b: Binding | undefined): b is Binding => Boolean(b?.enabled && b.resident);
 // Log lines of this kind follow what the topics that agents opened tell the topics that opened them (see tellOpener), never what was said.
 const openerKind = '话题进展';
 // What a topic that was asked is called to the agent that asked it: its chat, its title and its id, which the agent continues it by.
@@ -648,7 +650,7 @@ export class Topics {
     for (;;) {
       const inbox = this.store.data.residentInboxes.find((x) => x.bindingId === b.id);
       if (!inbox?.items.length) return;
-      if (!b.enabled || !b.resident) return this.dropInbox(b, inbox);
+      if (!hasResident(b)) return this.dropInbox(b, inbox);
       const current = this.currentResident(b);
       if (current) {
         const outcome = await this.queue(current, () => this.deliverInbox(b, current, inbox));
@@ -684,6 +686,13 @@ export class Topics {
     } catch {
       return false;
     }
+  }
+  // Follows a change of binding b (see changeBinding): when its chat no longer has the resident agent, or the binding is off, what waits for
+  // the resident is dropped at once (see dropInbox), and not when the loop of the inbox next runs, so that turning the resident off and on
+  // again gives the new session none of it. Never rejects.
+  async bindingChanged(b: Binding) {
+    const inbox = this.store.data.residentInboxes.find((x) => x.bindingId === b.id);
+    if (inbox && !hasResident(b)) await this.dropInbox(b, inbox);
   }
   // Drops inbox of binding b, whose chat no longer has the resident agent or is no longer bound, so that nothing would get what waits in it.
   // The reactions of its messages go, and a line of the log says how much went. Never rejects.
@@ -1650,7 +1659,7 @@ export class Topics {
   inboxDue(m: Machine, agents: AgentState[], inbox: ResidentInbox) {
     if (!inbox.items.length) return false;
     const b = this.store.data.bindings.find((x) => x.id === inbox.bindingId);
-    if (!b?.enabled || !b.resident) return true;
+    if (!hasResident(b)) return true;
     const current = this.currentResident(b);
     if (!current) return wakes(inbox.items) && this.mayStart(b, inbox);
     if (current.state !== 'ready' || current.machineId !== m.id) return false;
@@ -2480,7 +2489,7 @@ export class Topics {
   // the inbox took it.
   keepForResident(session: Topic, item: InboxItem, kind: string) {
     const b = this.store.data.bindings.find((x) => x.id === session.bindingId);
-    if (!b?.enabled || !b.resident) {
+    if (!hasResident(b)) {
       this.store.log(kind, `${session.agentName}：这个聊天已经没有常驻 Agent，要交给它的消息已丢弃`);
       return;
     }

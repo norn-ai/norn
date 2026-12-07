@@ -14632,7 +14632,10 @@ test('the server changes the defaults of a binding that exists and creates none,
     chatType: 'p2p',
     requireMention: false,
     enabled: true,
+    resident: { projectId: 'p-1', agentConfigId: 'c-1' },
   };
+  // What waits for the resident agent of the direct chat: a handoff, which begins no session by itself.
+  const handoff = { kind: 'handoff', id: 'handoff:t-old', at: 1, text: '王五在等周报的数据。' };
   fs.writeFileSync(
     path.join(state, 'state.json'),
     JSON.stringify({
@@ -14664,6 +14667,7 @@ test('the server changes the defaults of a binding that exists and creates none,
         { ...topic, id: 't1', state: 'starting' },
         { ...topic, id: 't2', bindingId: 'b-keep', state: 'ready' },
       ],
+      residentInboxes: [{ bindingId: 'b-direct', items: [handoff], seen: [handoff.id] }],
     }),
   );
   const program = fakeHerdrProgram(dir),
@@ -14811,6 +14815,14 @@ test('the server changes the defaults of a binding that exists and creates none,
       (await api('state')).body.logs.filter((l: Log) => l.kind === '会话绑定').map((l: Log) => l.message),
       ['群：other，之后新开的话题生效'],
     );
+    // Turning the resident agent of the direct chat off drops what waits for it as the binding is saved.
+    const inboxes = () => JSON.parse(fs.readFileSync(path.join(state, 'state.json'), 'utf8')).residentInboxes;
+    assert.deepEqual(inboxes(), [{ bindingId: 'b-direct', items: [handoff], seen: [handoff.id] }]);
+    assert.deepEqual(await api('bindings/save', { id: 'b-direct', resident: null }), {
+      status: 200,
+      body: { ok: true },
+    });
+    assert.deepEqual(inboxes(), []);
     assert.equal((await api('bindings/remove', { id: 'b-old' })).status, 200);
     assert.deepEqual(
       (await api('state')).body.topics.map((t: ConsoleTopic) => t.id),
@@ -21530,6 +21542,34 @@ test('a session that ended with a handoff that never joined the inbox, as one th
     delete got.data.topics[0].resident!.handoffQueued;
     got.save();
     assert.deepEqual(waitingFor(f.restart()), []);
+  } finally {
+    f.close();
+  }
+});
+test('turning the resident agent of a direct chat off drops what waits for it at once, with a line of the log that says how much, so that turning it on again gives none of it to the new session', async () => {
+  const f = residentFixture();
+  try {
+    f.fake.fail.launch = Error('启动参数错误');
+    await f.send({ messageId: 'om_1', content: '早' });
+    await f.send({ messageId: 'om_2', content: '在吗' });
+    assert.deepEqual(waitingFor(f), ['早', '在吗']);
+    changeBinding(f.b, { resident: null }, f.store.data);
+    await f.topics.bindingChanged(f.b);
+    assert.deepEqual(waitingFor({ store: new Store(f.dir) }), []);
+    assert.deepEqual(
+      f.unreacted.map((u) => u[1]),
+      ['om_1', 'om_2'],
+    );
+    assert.deepEqual(residentLogs(f.store).at(-1), [
+      'info',
+      '个人助手：这个聊天已经没有常驻 Agent，在等它的 2 条消息已丢弃',
+    ]);
+    changeBinding(f.b, { resident: residentSetting }, f.store.data);
+    await f.topics.bindingChanged(f.b);
+    delete f.fake.fail.launch;
+    await f.send({ messageId: 'om_3', content: '今天有什么安排' });
+    const t = f.store.data.topics.at(-1)!;
+    assert.deepEqual(promptsTo(f, t.agent), [firstOfDay('今天有什么安排')]);
   } finally {
     f.close();
   }

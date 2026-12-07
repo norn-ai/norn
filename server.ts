@@ -586,6 +586,7 @@ const server = http.createServer(async (req, res) => {
       changeBinding(x, b, store.data);
       store.save();
       store.log('会话绑定', `${x.name}：${bindingTarget(x, store.data)}，之后新开的话题生效`);
+      void topics.bindingChanged(x);
     } else if (p === '/api/bindings/remove') {
       store.data.bindings = store.data.bindings.filter((x) => x.id !== b.id);
       store.save();
