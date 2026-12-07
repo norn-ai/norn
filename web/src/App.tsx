@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ConsoleMachine, ConsoleTopic } from '../../console-state.ts';
-import type { Binding } from '../../state.ts';
 import { onUnauthorized, request } from './api.ts';
 import { PageHeading } from './components/PageHeading.tsx';
 import { Sidebar } from './components/Sidebar.tsx';
@@ -8,7 +7,6 @@ import { Toast } from './components/Toast.tsx';
 import type { ToastMessage, ToastTone } from './components/Toast.tsx';
 import { Topbar } from './components/Topbar.tsx';
 import { AppDialog } from './dialogs/AppDialog.tsx';
-import { BindingDialog } from './dialogs/BindingDialog.tsx';
 import { ClientTokenDialog } from './dialogs/ClientTokenDialog.tsx';
 import { ConfirmDialog } from './dialogs/ConfirmDialog.tsx';
 import type { ConfirmRequest } from './dialogs/ConfirmDialog.tsx';
@@ -35,12 +33,11 @@ import { useBridge } from './useBridge.ts';
 
 // The dialogs, and the props they open with (see openDialog): the machine, app, skill, project, agent configuration or binding a dialog is
 // about, or for registration the id of the registration before it. A project and an agent configuration are also created in their dialogs.
-type DialogKind = 'machine' | 'client-token' | 'app' | 'skill' | 'binding' | 'registration' | 'session' | 'confirm';
+type DialogKind = 'machine' | 'client-token' | 'app' | 'skill' | 'registration' | 'session' | 'confirm';
 type DialogProps = {
   machine?: ConsoleMachine | SavedMachine;
   app?: ConsoleApp;
   skill?: SkillWithFiles;
-  binding?: Binding;
   topic?: ConsoleTopic;
   previousId?: string;
   confirm?: ConfirmRequest;
@@ -259,7 +256,7 @@ export function App() {
     machines: () => openDialog('machine'),
     skills: () => openDialog('skill'),
   };
-  const splitPages: Page[] = ['schedules', 'agentConfigs', 'projects'];
+  const splitPages: Page[] = ['schedules', 'agentConfigs', 'projects', 'bindings'];
   const isSplit = splitPages.includes(page);
   const pageProps: PageProps = {
     state,
@@ -288,6 +285,7 @@ export function App() {
               {page === 'schedules' && <SchedulesPage {...masterDetailProps} />}
               {page === 'agentConfigs' && <AgentConfigsPage {...masterDetailProps} />}
               {page === 'projects' && <ProjectsPage {...masterDetailProps} />}
+              {page === 'bindings' && <BindingsPage {...masterDetailProps} openSessions={openSessionsForBinding} />}
             </div>
           ) : (
             <div className="page-scroll">
@@ -299,13 +297,6 @@ export function App() {
                     {...pageProps}
                     openMachine={(machine) => openDialog('machine', { machine })}
                     openToken={(machine) => openDialog('client-token', { machine })}
-                  />
-                )}
-                {page === 'bindings' && (
-                  <BindingsPage
-                    {...pageProps}
-                    openBinding={(binding) => openDialog('binding', { binding })}
-                    openSessions={openSessionsForBinding}
                   />
                 )}
                 {page === 'skills' && (
@@ -335,17 +326,6 @@ export function App() {
       {dialog?.kind === 'app' && <AppDialog key={dialog.key} app={dialog.app} onClose={closeDialog} onSaved={saved} />}
       {dialog?.kind === 'skill' && (
         <SkillDialog key={dialog.key} skill={dialog.skill} onClose={closeDialog} onSaved={saved} />
-      )}
-      {/* !: binding always opens with a binding. */}
-      {dialog?.kind === 'binding' && (
-        <BindingDialog
-          key={dialog.key}
-          binding={dialog.binding!}
-          projects={state.projects}
-          agentConfigs={state.agentConfigs}
-          onClose={closeDialog}
-          onSaved={saved}
-        />
       )}
       {dialog?.kind === 'registration' && (
         <RegistrationDialog

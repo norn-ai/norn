@@ -208,7 +208,7 @@ test('page headings hold only their titles and the page action without redundant
   await user.click(nav('机器连接'));
   expect(headings()).toEqual(['机器连接+ 添加机器']);
   await user.click(nav('会话绑定'));
-  expect(headings()).toEqual(['会话绑定']);
+  expect(screen.getByRole('heading', { level: 1, name: '会话绑定' })).toBeTruthy();
   await user.click(nav('项目'));
   expect(screen.getByRole('heading', { level: 1, name: '项目' })).toBeTruthy();
   expect(screen.getByRole('button', { name: '新建项目' })).toBeTruthy();
@@ -244,7 +244,7 @@ test('empty pages show only a short status', async () => {
   await user.click(nav('机器连接'));
   expect(document.querySelector('.empty-state')!.textContent).toBe('暂无机器');
   await user.click(nav('会话绑定'));
-  expect(document.querySelector('.table-empty')!.textContent).toBe('暂无会话绑定');
+  expect(document.querySelector('.empty-state')!.textContent).toBe('暂无会话绑定');
   await user.click(nav('项目'));
   expect(document.querySelector('.empty-state')!.textContent).toBe('暂无项目');
   await user.click(nav('Agent 配置'));
@@ -446,21 +446,8 @@ test('machine cards show the connection of their client, online with its host, r
   expect(dialog()).toBeNull();
 });
 
-test('a binding row says when every member of its group may write to the bot', async () => {
+test('bindings master-detail shows group and direct chats, instant-saves routing fields preserving others, shows member warnings, and supports unbinding', async () => {
   const state = sampleState();
-  state.bindings[0].access = 'members';
-  stubFetch({ '/api/state': () => state });
-  const user = userEvent.setup();
-  render(<App />);
-  await user.click(await screen.findByRole('button', { name: /^会话绑定/ }));
-  const row = screen.getByText(state.bindings[0].name).closest('tr')!;
-  expect(within(row).getByText('@机器人')).toBeTruthy();
-  expect(within(row).getByText('群里所有人可用')).toBeTruthy();
-});
-
-test('binding rows show the chat, its default project and the status; a direct chat has its project chosen per task; the page holds only the bindings table', async () => {
-  const state = sampleState();
-  const [group] = state.bindings;
   state.bindings.push({
     id: 'b-2',
     name: '私聊',
@@ -470,87 +457,61 @@ test('binding rows show the chat, its default project and the status; a direct c
     requireMention: false,
     enabled: true,
   });
-  stubFetch({ '/api/state': () => state });
-  const user = userEvent.setup();
-  render(<App />);
-  await user.click(await screen.findByRole('button', { name: /^会话绑定/ }));
-
-  const row = screen.getByText(group.name).closest('tr')!;
-  expect(within(row).getByText('群聊 · oc_1')).toBeTruthy();
-  expect(within(row).getByText('工作助手')).toBeTruthy();
-  expect(row.querySelector('img')!.getAttribute('src')).toBe(avatar);
-  expect(within(row).getByText('webapp')).toBeTruthy();
-  expect(within(row).getByText('@机器人')).toBeTruthy();
-  expect(within(row).getByText('可用')).toBeTruthy();
-  const direct = screen.getByText('私聊').closest('tr')!;
-  expect(within(direct).getByText('私聊 · oc_2')).toBeTruthy();
-  expect(within(direct).getByText('按任务自动选择')).toBeTruthy();
-  expect(within(direct).getByText('全部消息')).toBeTruthy();
-  expect([...document.querySelectorAll('th')].map((th) => th.textContent)).toEqual([
-    '来源',
-    '默认项目',
-    '触发方式',
-    '状态',
-    '会话',
-    '操作',
-  ]);
-  expect(screen.queryByText('最近投递')).toBeNull();
-});
-
-test('a binding row shows its fixed agent configuration under the project when one is set, and nothing extra without one', async () => {
-  const state = sampleState();
-  state.bindings.push({
-    id: 'b-2',
-    name: '告警巡检群',
-    appId: 'app-1',
-    chatId: 'oc_2',
-    chatType: 'group',
-    requireMention: false,
-    enabled: true,
-    defaultProjectId: 'p-2',
-    agentConfigId: 'c-2',
-  });
-  stubFetch({ '/api/state': () => state });
-  const user = userEvent.setup();
-  render(<App />);
-  await user.click(await screen.findByRole('button', { name: /^会话绑定/ }));
-
-  const routed = screen.getByText('个人助手').closest('tr')!;
-  expect(within(routed).queryByText(/Agent 配置/)).toBeNull();
-  const fixed = screen.getByText('告警巡检群').closest('tr')!;
-  expect(within(fixed).getByText('test')).toBeTruthy();
-  expect(within(fixed).getByText('Agent 配置：machine-b · Codex')).toBeTruthy();
-});
-
-test('editing a binding changes its defaults by its id, closes the form and fetches the bindings again', async () => {
-  const state = sampleState();
   const fetch = stubFetch({
     '/api/state': () => state,
-    '/api/bindings/save': ({
-      id,
-      defaultProjectId,
-      agentConfigId,
-    }: {
+    '/api/bindings/save': (body: {
       id: string;
-      defaultProjectId: string;
-      agentConfigId: string | null;
+      defaultProjectId?: string;
+      agentConfigId?: string | null;
+      requireMention?: boolean;
+      access?: 'owner' | 'members';
     }) => {
+      if (body.access === 'members' && body.agentConfigId === 'c-1') {
+        return reply({ error: '这个群允许群成员说话，只能固定对群成员开放的 Agent 配置' }, 400);
+      }
       state.bindings = state.bindings.map((b) =>
-        b.id === id ? { ...b, defaultProjectId, agentConfigId: agentConfigId ?? undefined } : b,
+        b.id === body.id
+          ? {
+              ...b,
+              ...(body.defaultProjectId !== undefined && { defaultProjectId: body.defaultProjectId }),
+              ...(body.agentConfigId !== undefined && { agentConfigId: body.agentConfigId ?? undefined }),
+              ...(body.requireMention !== undefined && { requireMention: body.requireMention }),
+              ...(body.access !== undefined && {
+                access: body.access === 'members' ? ('members' as const) : undefined,
+              }),
+            }
+          : b,
       );
+      return { ok: true };
+    },
+    '/api/bindings/remove': ({ id }: { id: string }) => {
+      state.bindings = state.bindings.filter((b) => b.id !== id);
       return { ok: true };
     },
   });
   const user = userEvent.setup();
   render(<App />);
-  await user.click(await screen.findByRole('button', { name: /^会话绑定/ }));
-  await user.click(within(screen.getByText('个人助手').closest('tr')!).getByRole('button', { name: '编辑' }));
-  expect(within(dialog()).getByRole('heading', { name: '编辑会话绑定' })).toBeTruthy();
+  await screen.findByText('工作助手');
+  await user.click(nav('会话绑定'));
+
+  // First binding (group) is selected automatically.
+  expect(screen.getByRole('heading', { level: 2, name: '个人助手' })).toBeTruthy();
+  expect(screen.getByText('群聊 · oc_1')).toBeTruthy();
+  expect(document.querySelector('.md-detail img')!.getAttribute('src')).toBe(avatar);
+  expect(screen.getByText('选定后，这个群的话题和定时任务都用这个配置，不再按任务挑选。')).toBeTruthy();
+
+  // Instant-save default project preserves requireMention, access, agentConfigId.
   await user.selectOptions(screen.getByLabelText('默认项目'), 'test');
+  expect(bodyOf(fetch, '/api/bindings/save')).toEqual({
+    id: 'b-1',
+    defaultProjectId: 'p-2',
+    agentConfigId: null,
+    requireMention: true,
+    access: 'owner',
+  });
+
+  // Instant-save fixed agent config.
   await user.selectOptions(screen.getByLabelText('Agent 配置'), 'machine-b · Codex');
-  const before = callsTo(fetch, '/api/state');
-  await user.click(within(dialog()).getByRole('button', { name: '保存' }));
-  await waitFor(() => expect(dialog()).toBeNull());
   expect(bodyOf(fetch, '/api/bindings/save')).toEqual({
     id: 'b-1',
     defaultProjectId: 'p-2',
@@ -558,10 +519,49 @@ test('editing a binding changes its defaults by its id, closes the form and fetc
     requireMention: true,
     access: 'owner',
   });
-  await waitFor(() => expect(callsTo(fetch, '/api/state')).toBe(before + 1));
-  const row = screen.getByText('个人助手').closest('tr')!;
-  expect(within(row).getByText('test')).toBeTruthy();
-  expect(within(row).getByText('Agent 配置：machine-b · Codex')).toBeTruthy();
+
+  // Switch fixed agent config back to automatic sends null.
+  await user.selectOptions(screen.getByLabelText('Agent 配置'), '按任务自动选');
+  expect(bodyOf(fetch, '/api/bindings/save')).toMatchObject({ agentConfigId: null });
+
+  // Toggle requireMention switch.
+  await user.click(screen.getByRole('switch', { name: '需要 @ 机器人' }));
+  expect(bodyOf(fetch, '/api/bindings/save')).toMatchObject({
+    id: 'b-1',
+    defaultProjectId: 'p-2',
+    agentConfigId: null,
+    requireMention: false,
+    access: 'owner',
+  });
+
+  // Switch access to members shows member warnings and limits agent config options.
+  await user.selectOptions(screen.getByLabelText('谁可以 @ 机器人'), '群里所有人');
+  expect(bodyOf(fetch, '/api/bindings/save')).toMatchObject({ id: 'b-1', access: 'members' });
+  expect(await screen.findByText('群成员的消息会交给 Agent 处理，Agent 可能会修改代码。')).toBeTruthy();
+  expect(
+    screen.getByText(
+      '还没有对成员开放的 Agent 配置，成员开的话题不会启动。在「Agent 配置」里打开「成员开的话题可以用」。',
+    ),
+  ).toBeTruthy();
+  expect([...screen.getByLabelText<HTMLSelectElement>('Agent 配置').options].map((o) => o.textContent)).toEqual([
+    '按任务自动选',
+  ]);
+
+  // Select direct chat: shows read-only routing without group-only controls.
+  await user.click(screen.getByRole('button', { name: /私聊/ }));
+  expect(window.location.hash).toBe('#bindings/b-2');
+  expect(screen.getByRole('heading', { level: 2, name: '私聊' })).toBeTruthy();
+  expect(screen.getByText('私聊 · oc_2')).toBeTruthy();
+  expect(screen.getAllByText('按任务自动选择').length).toBeGreaterThan(0);
+  expect(screen.getByText('全部消息')).toBeTruthy();
+  expect(screen.queryByLabelText('Agent 配置')).toBeNull();
+  expect(screen.queryByRole('switch', { name: '需要 @ 机器人' })).toBeNull();
+
+  // Unbind direct chat via confirm dialog.
+  await user.click(screen.getByRole('button', { name: '解除' }));
+  expect(within(dialog()).getByText('解除绑定？')).toBeTruthy();
+  await user.click(within(dialog()).getByRole('button', { name: '解除' }));
+  await waitFor(() => expect(bodyOf(fetch, '/api/bindings/remove')).toEqual({ id: 'b-2' }));
 });
 
 test('projects master-detail supports selection, hash sync, per-field inline editing keeping other fields, inline creation, and delete confirmation', async () => {
@@ -823,14 +823,17 @@ test('bindings page shows session counts and jumps to sessions page pre-filtered
   stubFetch({ '/api/state': state });
   const user = userEvent.setup();
   render(<App />);
+  await screen.findByText('工作助手');
 
-  await user.click(await screen.findByRole('button', { name: /^会话绑定/ }));
+  await user.click(nav('会话绑定'));
   expect(document.querySelector('.topics-row')).toBeNull();
 
-  // b-1 has 1 ready and 2 total; b-empty has no topics so shows no count.
-  const emptyRow = screen.getByText('空群').closest('tr')!;
-  expect(within(emptyRow).queryByText(/运行中/)).toBeNull();
+  // Select empty group: no session count link shown.
+  await user.click(screen.getByRole('button', { name: /空群/ }));
+  expect(screen.queryByRole('button', { name: /运行中/ })).toBeNull();
 
+  // Select b-1: shows "运行中 1 · 共 2" and jumps to sessions page pre-filtered.
+  await user.click(screen.getByRole('button', { name: /个人助手/ }));
   await user.click(screen.getByRole('button', { name: '运行中 1 · 共 2' }));
   expect(screen.getByRole('heading', { name: '会话' })).toBeTruthy();
   expect(screen.getByLabelText<HTMLSelectElement>('来源').value).toBe('b-1');
@@ -1296,11 +1299,11 @@ test('destructive actions ask for confirmation before sending a request, and can
 
   // Cancelling binding removal sends no request; confirming sends it.
   await user.click(nav('会话绑定'));
-  await user.click(within(screen.getByText('个人助手').closest('tr')!).getByRole('button', { name: '解除' }));
+  await user.click(screen.getByRole('button', { name: '解除' }));
   expect(within(dialog()).getByRole('heading', { name: '解除绑定？' })).toBeTruthy();
   await user.click(within(dialog()).getByRole('button', { name: '取消' }));
   expect(callsTo(fetch, '/api/bindings/remove')).toBe(0);
-  await user.click(within(screen.getByText('个人助手').closest('tr')!).getByRole('button', { name: '解除' }));
+  await user.click(screen.getByRole('button', { name: '解除' }));
   await user.click(within(dialog()).getByRole('button', { name: '解除' }));
   await waitFor(() => expect(document.querySelector('dialog')).toBeNull());
   expect(bodyOf(fetch, '/api/bindings/remove')).toEqual({ id: 'b-1' });
@@ -1387,9 +1390,9 @@ test('disabled machines hide refresh, direct-chat bindings hide edit, empty sess
   expect(within(card('laptop')).queryByRole('button', { name: '刷新' })).toBeNull();
 
   await user.click(nav('会话绑定'));
-  const p2pRow = screen.getByText('私聊用户').closest('tr')!;
-  expect(within(p2pRow).queryByRole('button', { name: '编辑' })).toBeNull();
-  expect(p2pRow.querySelector('td[data-label="会话"]')!.textContent).toBe('—');
+  await user.click(screen.getByRole('button', { name: /私聊用户/ }));
+  expect(screen.queryByLabelText('Agent 配置')).toBeNull();
+  expect(screen.queryByRole('button', { name: /运行中/ })).toBeNull();
 
   await user.click(nav('项目'));
   expect(screen.getByLabelText('deploy-notes')).toBeTruthy();
