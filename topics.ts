@@ -1789,6 +1789,9 @@ export class Topics {
       digests = held?.pending ?? [],
       dropped = held?.dropped ?? 0,
       { taken, left } = splitHandbacks(t.handbacks ?? []);
+    // A session of the resident agent answers what it is handed like a message of the owner, and its replies are outputs of its task, which a
+    // task that ended refuses. Its task does not end by bridge-task end (see AgentTasks.endTask), so this only mends one that ended anyway.
+    if (t.resident) this.reopenResident(t);
     // Off the disk before the runtime is called: like a person's message, they are never prompted twice.
     this.update(t, {
       ...(held && { digests: { ...held, pending: [], dropped: 0 } }),
@@ -1822,6 +1825,16 @@ export class Topics {
       this.store.log('话题通知', `${a.name}：${brief(e)}`, 'error');
     }
     if (origin) await this.openCot(a, t, origin, prompted);
+  }
+  // Opens the task of resident session t again when it ended. Never throws: a task that cannot open is only logged, and the turn goes on.
+  reopenResident(t: Topic) {
+    try {
+      const task = this.task(t);
+      if (this.tasks.get(task).state !== 'open')
+        this.tasks.reopen(task, 'Bridge handed the resident agent what waited for it');
+    } catch (e) {
+      this.store.log(residentKind, `${t.agentName}：没能重新打开会话的任务，${brief(e)}`, 'error');
+    }
   }
   recordDigests(t: Topic, digests: Digest[]) {
     if (!digests.length) return;

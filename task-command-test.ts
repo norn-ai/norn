@@ -600,6 +600,7 @@ test('bridge-task --help describes --project, --agent-config, list and targets, 
     '没有对群成员开放',
     '固定用 Agent 配置',
     '的话题都在项目',
+    '常驻 Agent 的会话不用结束任务',
   ])
     assert.ok(usage.includes(fact), fact);
 });

@@ -69,6 +69,9 @@ export type ContinueRequest = AgentRequestFields & { topic?: unknown; text?: unk
 // What continue resolves to: the topic, the name of its chat, its title and the id of the message that the bot posted in its thread.
 export type ContinueAnswer = { topicId: string; chat: string; title: string; messageId: string };
 const outcomes: readonly Outcome[] = ['achieved', 'dropped'];
+// What end tells the resident agent of a direct chat, and what it does instead.
+const residentEndRefusal =
+  '常驻 Agent 的会话不用结束任务：每天 04:00 会自动换新会话。这一件事做完了，直接回复所有者就行。';
 const ops = ['end', 'chats', 'bind', 'open', 'list', 'targets', 'ask', 'continue'] as const;
 export type TaskOps = {
   end: { request: TaskRequest; answer: EndAnswer };
@@ -146,12 +149,15 @@ export class AgentTasks {
         return this.continueAsked(m, request);
     }
   }
-  // end: checks the outcome and the reason, then records the end on the agent's topic, in the topic's queue.
+  // end: checks the outcome and the reason, then records the end on the agent's topic, in the topic's queue. A session of the resident agent
+  // of a direct chat has no task to end: it is a day of the resident's conversation with the owner, which ends at 04:00 by itself (see
+  // Topics.rotate), and a task that ended would refuse the replies of its later turns.
   async endTask(m: Machine, request: Record<string, unknown>): Promise<EndAnswer> {
     const { outcome, reason } = request;
     if (!oneOf(outcomes, outcome)) throw Error('结果无效，应为 achieved（已完成）或 dropped（已放弃）');
     if (typeof reason !== 'string' || !reason.trim()) throw Error('需要说明原因：用一两句话写结果，或者为什么放弃');
     const t = await this.deps.topics.caller(m, request, 'bridge-task');
+    if (t.resident) throw Error(residentEndRefusal);
     return this.deps.topics.queue(t, () => this.end(t, outcome, reason.trim()));
   }
   // In the queue of topic t: records the end on the topic, with the state_change_seq of the agent that asks, whose turn it ends with. The latest

@@ -20691,3 +20691,30 @@ test('bridge-task list of a resident session shows what every session of its cha
     f.close();
   }
 });
+test('bridge-task end refuses a resident session, whose day ends by itself; a session whose task ended anyway opens it again when it is handed what waited for it, so that its reply goes out', async () => {
+  const f = residentOpener();
+  try {
+    await f.send({ messageId: 'om_1', content: '开个话题修登录页' });
+    const session = f.store.data.topics[0];
+    await assert.rejects(
+      f.api.call(f.m, 'end', { agent: 'a1', outcome: 'achieved', reason: '做完了' }),
+      /^Error: 常驻 Agent 的会话不用结束任务：每天 04:00 会自动换新会话。这一件事做完了，直接回复所有者就行。$/,
+    );
+    assert.equal(session.endRequest, undefined);
+    await f.api.call(f.m, 'open', { agent: 'a1', title: '修登录', prompt: '把登录页的报错修掉' });
+    const t = await f.settled(f.store.data.topics[1]);
+    await f.topics.sync(f.m, turnEndedList(f, 2));
+    f.tasks.end(session.taskId!, 'achieved', '不知怎么结束了');
+    f.tasks.end(t.taskId!, 'achieved', '修好了');
+    await f.tasks.settled();
+    f.rt.calls.length = 0;
+    await f.topics.sync(f.m, turnEndedList(f, 3));
+    assert.deepEqual(promptsOf(f), [`${openedHeading('修登录', t.id)}：任务已完成。修好了`]);
+    assert.equal(f.tasks.get(session.taskId!).state, 'open');
+    f.rt.replies['a1'] = [{ seq: 1, text: '登录页修好了。' }];
+    await f.topics.sync(f.m, turnEndedList(f, 4, 1));
+    assert.deepEqual(f.posted, [['a', 'oc_1', replyOf('登录页修好了。')]]);
+  } finally {
+    f.close();
+  }
+});
