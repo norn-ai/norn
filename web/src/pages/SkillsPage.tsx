@@ -73,9 +73,6 @@ function SkillCard({ skill: s, refresh, toast, confirm, openSkill }: Omit<Props,
 export function SkillsPage({ state, refresh, toast, confirm, openSkill }: Props) {
   return (
     <section className="page">
-      <div className="section-heading">
-        <h2>Agent 的 skill</h2>
-      </div>
       <div className="stack">
         {state.skills.length ? (
           state.skills.map((s) => (

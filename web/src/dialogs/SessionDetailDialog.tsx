@@ -53,8 +53,8 @@ export function SessionDetailDialog({ topic, onClose }: Props) {
       <div className="dialog-body session-detail">
         <div className="dialog-head session-detail-head">
           <div className="session-detail-title">
-            <Badge tone={status.tone}>{status.label}</Badge>
             <h2>{detail?.title ?? topic.title}</h2>
+            <Badge tone={status.tone}>{status.label}</Badge>
           </div>
           <div className="session-detail-actions">
             {detail?.feishuUrl && (

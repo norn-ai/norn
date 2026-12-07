@@ -197,27 +197,27 @@ test('the topbar ends with the theme button', async () => {
   expect(document.documentElement.getAttribute('data-theme')).toBe('light');
 });
 
-test('page and section headings hold only their titles and the page action', async () => {
+test('page headings hold only their titles and the page action without redundant section headings', async () => {
   stubFetch({ '/api/state': sampleState() });
   const user = userEvent.setup();
   render(<App />);
   await screen.findByRole('button', { name: '+ 添加飞书' });
   const headings = () => [...document.querySelectorAll('.heading, .section-heading')].map((el) => el.textContent);
-  expect(headings()).toEqual(['平台连接+ 添加飞书', '平台应用']);
+  expect(headings()).toEqual(['平台连接+ 添加飞书']);
   await user.click(nav('机器连接'));
   expect(headings()).toEqual(['机器连接+ 添加机器']);
   await user.click(nav('会话绑定'));
-  expect(headings()).toEqual(['会话绑定', '消息路由']);
+  expect(headings()).toEqual(['会话绑定']);
   await user.click(nav('项目'));
-  expect(headings()).toEqual(['项目+ 新建项目', '项目列表']);
+  expect(headings()).toEqual(['项目+ 新建项目']);
   await user.click(nav('Agent 配置'));
-  expect(headings()).toEqual(['Agent 配置+ 新建 Agent 配置', 'Agent 配置列表']);
+  expect(headings()).toEqual(['Agent 配置+ 新建 Agent 配置']);
   await user.click(nav('Skills'));
-  expect(headings()).toEqual(['Skills+ 新建 skill', 'Agent 的 skill']);
+  expect(headings()).toEqual(['Skills+ 新建 skill']);
   await user.click(nav('定时任务'));
   expect(headings()).toEqual(['定时任务']);
   await user.click(nav('连接日志'));
-  expect(headings()).toEqual(['连接日志', '连接与消息事件']);
+  expect(headings()).toEqual(['连接日志']);
 });
 
 test('empty pages show only a short status', async () => {

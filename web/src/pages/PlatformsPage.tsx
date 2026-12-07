@@ -105,9 +105,6 @@ function AppCard({
 export function PlatformsPage({ state, refresh, toast, confirm, openApp }: Props) {
   return (
     <section className="page">
-      <div className="section-heading">
-        <h2>平台应用</h2>
-      </div>
       <div className="stack">
         {state.apps.length ? (
           state.apps.map((app) => (

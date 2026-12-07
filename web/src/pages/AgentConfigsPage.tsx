@@ -96,9 +96,6 @@ export function AgentConfigsPage(props: Props) {
   return (
     <section className="page">
       <p className="page-note">开话题时按任务自动选择 Agent 配置，选不出来时用默认的那套。</p>
-      <div className="section-heading">
-        <h2>Agent 配置列表</h2>
-      </div>
       <div className="stack">
         {state.agentConfigs.length ? (
           state.agentConfigs.map((c) => <ConfigCard key={c.id} config={c} {...props} />)

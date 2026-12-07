@@ -93,9 +93,6 @@ function BindingRow({ binding: b, state, refresh, confirm, openBinding, openSess
 export function BindingsPage({ state, refresh, toast, confirm, openBinding, openSessions }: Props) {
   return (
     <section className="page">
-      <div className="section-heading">
-        <h2>消息路由</h2>
-      </div>
       <div className="table-wrap">
         <table>
           <thead>

@@ -89,9 +89,6 @@ function ProjectCard({
 export function ProjectsPage({ state, refresh, toast, confirm, openProject }: Props) {
   return (
     <section className="page">
-      <div className="section-heading">
-        <h2>项目列表</h2>
-      </div>
       <div className="stack">
         {state.projects.length ? (
           state.projects.map((p) => (
