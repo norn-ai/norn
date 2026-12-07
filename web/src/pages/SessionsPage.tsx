@@ -4,6 +4,7 @@ import { request } from '../api.ts';
 import { Badge } from '../components/Badge.tsx';
 import { EmptyState } from '../components/EmptyState.tsx';
 import { Icon } from '../components/Icon.tsx';
+import { PropSection } from '../components/InlineFields.tsx';
 import { DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
 import { formatDateTime, formatTranscriptTime, taskStatus, topicStatus } from '../model.ts';
 import type { BridgeState } from '../useBridge.ts';
@@ -76,8 +77,7 @@ function SessionDetail({ topic }: { topic: ConsoleTopic }) {
         {!loading && error && <div className="card-error">{error}</div>}
         {!loading && detail && (
           <>
-            <section className="detail-section">
-              <h3>任务</h3>
+            <PropSection title="任务">
               {detail.task ? (
                 <div className="detail-task">
                   {taskBadge && <Badge tone={taskBadge.tone}>{taskBadge.label}</Badge>}
@@ -86,10 +86,9 @@ function SessionDetail({ topic }: { topic: ConsoleTopic }) {
               ) : (
                 <p className="detail-empty">暂无任务记录</p>
               )}
-            </section>
+            </PropSection>
 
-            <section className="detail-section">
-              <h3>运行位置</h3>
+            <PropSection title="运行位置">
               <dl className="detail-grid">
                 <div>
                   <dt>来源</dt>
@@ -117,13 +116,12 @@ function SessionDetail({ topic }: { topic: ConsoleTopic }) {
                 </div>
               </dl>
               {detail.state === 'failed' && detail.error && <p className="detail-error">{detail.error}</p>}
-            </section>
+            </PropSection>
 
-            <section className="detail-section">
-              <div className="detail-section-head">
-                <h3>对话记录</h3>
-                <span className="detail-hint">最近 100 条，只含收到的消息和最终回复</span>
-              </div>
+            <PropSection
+              title="对话记录"
+              action={<span className="detail-hint">最近 100 条，只含收到的消息和最终回复</span>}
+            >
               {detail.transcript.status !== 'ok' ? (
                 <p className="detail-empty">{transcriptEmptyMessage(detail.transcript)}</p>
               ) : detail.transcript.entries.length === 0 ? (
@@ -148,7 +146,7 @@ function SessionDetail({ topic }: { topic: ConsoleTopic }) {
                   ))}
                 </ol>
               )}
-            </section>
+            </PropSection>
           </>
         )}
       </div>
