@@ -2557,3 +2557,351 @@ test('projects page lists non-shared knowledge bases, sends full project record 
     }),
   );
 });
+
+test('knowledge page supports hash selection, filters/search, per-field inline save keeping full record, sources/revisions, supersede, create, delete, and base management', async () => {
+  const now = Date.UTC(2026, 9, 12, 10, 0);
+  const bases = [
+    {
+      name: 'aurora-eng',
+      description: '核心研发知识',
+      shared: false,
+      activeCount: 2,
+      totalCount: 3,
+      createdAt: now - 86_400_000,
+      updatedAt: now - 3600_000,
+    },
+    {
+      name: 'team-handbook',
+      description: '团队通用约定',
+      shared: true,
+      activeCount: 1,
+      totalCount: 1,
+      createdAt: now - 86_400_000,
+      updatedAt: now - 7200_000,
+    },
+  ];
+  type Entry = {
+    id: string;
+    base: string;
+    title: string;
+    summary: string;
+    body: string;
+    kind: 'fact' | 'convention' | 'constraint' | 'qa' | 'owner';
+    confidence: 'confirmed' | 'single_source';
+    status: 'active' | 'superseded';
+    supersededBy: string | null;
+    supersededReason: string | null;
+    sources: { chatName?: string; speaker?: string; at?: number; messageId?: string; url?: string }[];
+    externalKey: string | null;
+    createdAt: number;
+    createdBy:
+      { kind: 'owner' } | { kind: 'topic'; topicId: string; title?: string } | { kind: 'import'; source?: string };
+    updatedAt: number;
+    updatedBy: { kind: 'owner' } | { kind: 'topic'; topicId: string; title?: string };
+  };
+  let entries: Entry[] = [
+    {
+      id: 'k-1',
+      base: 'aurora-eng',
+      title: '发布前必须运行完整测试',
+      summary: '合入主干前要求 npm test 全部通过。',
+      body: '任何涉及状态文件的改动都必须跑完完整测试并备份。',
+      kind: 'convention',
+      confidence: 'confirmed',
+      status: 'active',
+      supersededBy: null,
+      supersededReason: null,
+      sources: [
+        {
+          chatName: '核心研发协作群',
+          speaker: '林雾',
+          at: now - 7200_000,
+          messageId: 'om_kb_001',
+          url: 'https://applink.feishu.cn/client/message/open?message_id=om_kb_001',
+        },
+      ],
+      externalKey: null,
+      createdAt: now - 7200_000,
+      createdBy: { kind: 'topic', topicId: 't-1', title: '发布流程讨论' },
+      updatedAt: now - 1800_000,
+      updatedBy: { kind: 'owner' },
+    },
+    {
+      id: 'k-2',
+      base: 'team-handbook',
+      title: '值班交接联系人',
+      summary: '每周五 18:00 轮换值班负责人。',
+      body: '交接清单记录在值班群置顶公告中。',
+      kind: 'owner',
+      confidence: 'single_source',
+      status: 'active',
+      supersededBy: null,
+      supersededReason: null,
+      sources: [],
+      externalKey: null,
+      createdAt: now - 10_800_000,
+      createdBy: { kind: 'import', source: 'feishu-backfill' },
+      updatedAt: now - 3600_000,
+      updatedBy: { kind: 'owner' },
+    },
+    {
+      id: 'k-old',
+      base: 'aurora-eng',
+      title: '旧版构建脚本说明',
+      summary: '已废弃的构建流程。',
+      body: '旧流程已由 npm test 替代。',
+      kind: 'fact',
+      confidence: 'confirmed',
+      status: 'superseded',
+      supersededBy: 'k-1',
+      supersededReason: '已迁移到新的统一脚本',
+      sources: [],
+      externalKey: null,
+      createdAt: now - 86_400_000,
+      createdBy: { kind: 'owner' },
+      updatedAt: now - 40_000_000,
+      updatedBy: { kind: 'owner' },
+    },
+  ];
+  const revisionsByEntry: Record<string, unknown[]> = {
+    'k-1': [
+      {
+        id: 2,
+        entryId: 'k-1',
+        base: 'aurora-eng',
+        action: 'update',
+        at: now - 1800_000,
+        actor: { kind: 'owner' },
+        note: '补充备份要求',
+        before: { ...entries[0], body: '旧正文' },
+        after: { ...entries[0] },
+      },
+      {
+        id: 1,
+        entryId: 'k-1',
+        base: 'aurora-eng',
+        action: 'create',
+        at: now - 7200_000,
+        actor: { kind: 'topic', topicId: 't-1', title: '发布流程讨论' },
+        note: null,
+        before: null,
+        after: { ...entries[0] },
+      },
+    ],
+  };
+
+  const entryQueries: string[] = [];
+  const state = sampleState();
+  const fetch = stubFetch({
+    '/api/state': () => structuredClone(state),
+    '/api/knowledge/bases': () => ({ bases: structuredClone(bases) }),
+    '/api/knowledge/entries': (_body: unknown, url: string) => {
+      entryQueries.push(url);
+      const sp = new URL(url, 'http://localhost').searchParams;
+      const base = sp.get('base');
+      const kind = sp.get('kind');
+      const status = sp.get('status');
+      const q = (sp.get('query') || '').trim().toLowerCase();
+      const filtered = entries.filter((e) => {
+        if (base && e.base !== base) return false;
+        if (kind && e.kind !== kind) return false;
+        if (status && e.status !== status) return false;
+        if (q && !`${e.title}\n${e.summary}\n${e.body}`.toLowerCase().includes(q)) return false;
+        return true;
+      });
+      return { entries: filtered.map(({ body: _b, ...rest }) => rest), total: filtered.length };
+    },
+    '/api/knowledge/entries/read': (_body: unknown, url: string) => {
+      const id = new URL(url, 'http://localhost').searchParams.get('id')!;
+      const entry = entries.find((e) => e.id === id);
+      if (!entry) return reply({ error: '条目不存在' }, 404);
+      return { entry: structuredClone(entry), revisions: structuredClone(revisionsByEntry[id] ?? []) };
+    },
+    '/api/knowledge/entries/save': (body: Partial<Entry>) => {
+      if (body.id) {
+        entries = entries.map((e) => (e.id === body.id ? { ...e, ...body, updatedAt: now } : e));
+        return { entry: structuredClone(entries.find((e) => e.id === body.id)!) };
+      }
+      const created: Entry = {
+        id: 'k-new',
+        base: body.base || 'aurora-eng',
+        title: body.title || '',
+        summary: body.summary || '',
+        body: body.body || '',
+        kind: body.kind || 'fact',
+        confidence: body.confidence || 'confirmed',
+        status: 'active',
+        supersededBy: null,
+        supersededReason: null,
+        sources: [],
+        externalKey: null,
+        createdAt: now,
+        createdBy: { kind: 'owner' },
+        updatedAt: now,
+        updatedBy: { kind: 'owner' },
+      };
+      entries = [created, ...entries];
+      return { entry: structuredClone(created) };
+    },
+    '/api/knowledge/entries/supersede': (body: { id: string; reason: string; supersededBy?: string | null }) => {
+      entries = entries.map((e) =>
+        e.id === body.id
+          ? { ...e, status: 'superseded', supersededReason: body.reason, supersededBy: body.supersededBy || null }
+          : e,
+      );
+      return { entry: structuredClone(entries.find((e) => e.id === body.id)!) };
+    },
+    '/api/knowledge/entries/remove': ({ id }: { id: string }) => {
+      entries = entries.filter((e) => e.id !== id);
+      return { ok: true };
+    },
+    '/api/knowledge/bases/save': (body: { oldName?: string; name: string; description: string; shared: boolean }) => {
+      if (body.oldName) {
+        const idx = bases.findIndex((b) => b.name === body.oldName);
+        if (idx >= 0)
+          bases[idx] = { ...bases[idx], name: body.name, description: body.description, shared: body.shared };
+        entries = entries.map((e) => (e.base === body.oldName ? { ...e, base: body.name } : e));
+        return { base: structuredClone(bases[idx]) };
+      }
+      const added = {
+        name: body.name,
+        description: body.description,
+        shared: body.shared,
+        activeCount: 0,
+        totalCount: 0,
+        createdAt: now,
+        updatedAt: now,
+      };
+      bases.push(added);
+      return { base: structuredClone(added) };
+    },
+    '/api/knowledge/bases/remove': ({ name }: { name: string }) => {
+      if (name === 'aurora-eng') return reply({ error: '请先从项目「webapp」移除这个知识库' }, 400);
+      const idx = bases.findIndex((b) => b.name === name);
+      if (idx >= 0) bases.splice(idx, 1);
+      return { ok: true };
+    },
+  });
+
+  const user = userEvent.setup();
+  window.history.replaceState(null, '', '/#knowledge/k-1');
+  render(<App />);
+  const detail = () => document.querySelector<HTMLElement>('.md-detail')!;
+
+  // Hash #knowledge/k-1 selects k-1 directly and displays sources (with Feishu link) and revisions.
+  expect(await screen.findByRole('heading', { level: 2, name: '发布前必须运行完整测试' })).toBeTruthy();
+  expect(within(detail()).getByText('核心研发协作群')).toBeTruthy();
+  expect(within(detail()).getByText('林雾')).toBeTruthy();
+  expect(within(detail()).getByText('om_kb_001')).toBeTruthy();
+  expect(
+    within(detail())
+      .getByRole('link', { name: /在飞书中打开/ })
+      .getAttribute('href'),
+  ).toBe('https://applink.feishu.cn/client/message/open?message_id=om_kb_001');
+  expect(within(detail()).getByText(/修改了正文/)).toBeTruthy();
+  expect(within(detail()).getAllByText(/话题「发布流程讨论」/).length).toBeGreaterThanOrEqual(2);
+
+  // Per-field inline save of confidence sends full entry record preserving title, summary, body, kind, base.
+  await user.selectOptions(within(detail()).getByLabelText('可信度'), 'single_source');
+  await waitFor(() =>
+    expect(bodyOf(fetch, '/api/knowledge/entries/save')).toEqual({
+      id: 'k-1',
+      base: 'aurora-eng',
+      title: '发布前必须运行完整测试',
+      summary: '合入主干前要求 npm test 全部通过。',
+      body: '任何涉及状态文件的改动都必须跑完完整测试并备份。',
+      kind: 'convention',
+      confidence: 'single_source',
+    }),
+  );
+
+  // Filter by status 已失效 shows k-old muted; search queries backend with Chinese substring.
+  await user.click(screen.getByRole('button', { name: '已失效' }));
+  expect(await screen.findByText('旧版构建脚本说明')).toBeTruthy();
+  expect(document.querySelector('.md-item--muted')).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: '有效' }));
+  const search = screen.getByLabelText('搜索条目');
+  await user.type(search, '值班{Enter}');
+  await waitFor(() => expect(entryQueries.some((u) => u.includes('query=%E5%80%BC%E7%8F%AD'))).toBe(true));
+  expect(await screen.findByText('值班交接联系人')).toBeTruthy();
+  await user.clear(search);
+  await user.type(search, '{Enter}');
+
+  // Supersede k-1 with reason and supersededBy k-2.
+  await user.click(screen.getByRole('button', { name: /发布前必须运行完整测试/ }));
+  await user.click(await within(detail()).findByRole('button', { name: '标记失效' }));
+  await user.type(within(detail()).getByLabelText('失效原因'), '规则已升级');
+  await user.selectOptions(within(detail()).getByLabelText('取代条目'), 'k-2');
+  await user.click(within(detail()).getByRole('button', { name: '确认失效' }));
+  await waitFor(() =>
+    expect(bodyOf(fetch, '/api/knowledge/entries/supersede')).toEqual({
+      id: 'k-1',
+      reason: '规则已升级',
+      supersededBy: 'k-2',
+    }),
+  );
+
+  // Inline create entry.
+  await user.click(screen.getByRole('button', { name: '新建条目' }));
+  await user.type(within(detail()).getByLabelText('标题'), '新条目');
+  await user.type(within(detail()).getByLabelText('摘要'), '一句话摘要');
+  await user.type(within(detail()).getByLabelText('正文'), '详细说明正文');
+  await user.click(within(detail()).getByRole('button', { name: '创建' }));
+  await waitFor(() =>
+    expect(bodyOf(fetch, '/api/knowledge/entries/save')).toEqual({
+      base: 'aurora-eng',
+      title: '新条目',
+      summary: '一句话摘要',
+      body: '详细说明正文',
+      kind: 'fact',
+      confidence: 'confirmed',
+    }),
+  );
+  await waitFor(() => expect(window.location.hash).toBe('#knowledge/k-new'));
+
+  // Delete entry with confirmation.
+  await user.click(within(detail()).getByRole('button', { name: '删除' }));
+  expect(within(dialog()).getByRole('heading', { name: '删除条目？' })).toBeTruthy();
+  await user.click(within(dialog()).getByRole('button', { name: '删除' }));
+  await waitFor(() => expect(bodyOf(fetch, '/api/knowledge/entries/remove')).toEqual({ id: 'k-new' }));
+
+  // Knowledge base settings: create, rename, and delete rejection.
+  await user.click(screen.getByRole('button', { name: '知识库设置' }));
+  expect(within(detail()).getByRole('heading', { level: 2, name: '知识库设置' })).toBeTruthy();
+
+  // Create a new base.
+  await user.click(within(detail()).getByRole('button', { name: '新建知识库' }));
+  const baseForm = detail().querySelector<HTMLElement>('.kb-base-create')!;
+  await user.type(within(baseForm).getByLabelText('名称'), 'ops-notes');
+  await user.type(within(baseForm).getByLabelText('说明'), '运维知识');
+  await user.selectOptions(within(baseForm).getByLabelText('范围'), 'shared');
+  await user.click(within(baseForm).getByRole('button', { name: '创建' }));
+  await waitFor(() =>
+    expect(bodyOf(fetch, '/api/knowledge/bases/save')).toEqual({
+      name: 'ops-notes',
+      description: '运维知识',
+      shared: true,
+    }),
+  );
+
+  // Attempt to delete attached base aurora-eng -> backend refusal shown in toast.
+  const auroraCard = within(detail()).getAllByText('aurora-eng')[0].closest<HTMLElement>('.kb-base-card')!;
+  await user.click(within(auroraCard).getByRole('button', { name: '删除' }));
+  await user.click(within(dialog()).getByRole('button', { name: '删除' }));
+  expect(await screen.findByRole('alert')).toBeTruthy();
+  expect(screen.getByRole('alert').textContent).toContain('请先从项目「webapp」移除这个知识库');
+
+  // Rename aurora-eng -> sends oldName.
+  await user.click(within(auroraCard).getByRole('button', { name: '名称' }));
+  const renameInput = within(auroraCard).getByLabelText<HTMLInputElement>('名称');
+  await user.clear(renameInput);
+  await user.type(renameInput, 'aurora-core{Enter}');
+  await waitFor(() =>
+    expect(bodyOf(fetch, '/api/knowledge/bases/save')).toEqual({
+      oldName: 'aurora-eng',
+      name: 'aurora-core',
+      description: '核心研发知识',
+      shared: false,
+    }),
+  );
+});
