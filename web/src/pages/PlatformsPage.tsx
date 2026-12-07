@@ -341,7 +341,7 @@ function AppCreate({ onCancelCreate, onCreated }: Props) {
         allowedUsers: allowedUsers.split(/[\s,]+/).filter(Boolean),
       });
       setAppSecret('');
-      onCreated(id);
+      await onCreated(id);
     } catch (e) {
       setError((e as Error).message);
       setAppSecret('');

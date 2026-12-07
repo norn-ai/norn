@@ -1645,3 +1645,86 @@ test('automation tasks master-detail supports selection, hash sync, per-field in
   await waitFor(() => expect(dialog()).toBeNull());
   expect(bodyOf(fetch, '/api/schedules/remove')).toEqual({ id: '99999999-0000-4000-8000-000000000009' });
 });
+
+test('refresh after save forces a fresh /state fetch and discards stale in-flight responses so sequential saves keep prior edits and server-filled fields', async () => {
+  vi.useFakeTimers();
+  const state = sampleState();
+  state.projects[0].description = '';
+  const stalePoll = deferred();
+  let stateCall = 0;
+  const fetch = stubFetch({
+    '/api/state': () => {
+      stateCall += 1;
+      if (stateCall === 2) return stalePoll.promise;
+      return structuredClone(state);
+    },
+    '/api/projects/save': (body: ConsoleState['projects'][number]) => {
+      state.projects = state.projects.map((p) =>
+        p.id === body.id ? { ...p, ...body, description: body.description || '后台生成的描述' } : p,
+      );
+      return { id: body.id };
+    },
+  });
+  render(<App />);
+  await flush();
+  fireEvent.click(nav('项目'));
+  await flush();
+
+  // Trigger a 4s background poll that stays in flight with stale data.
+  await flush(4000);
+  expect(callsTo(fetch, '/api/state')).toBe(2);
+
+  // While the background poll is in flight, change workMode to shared; refresh must still fetch fresh state.
+  fireEvent.change(screen.getByLabelText('工作目录'), { target: { value: 'shared' } });
+  await flush();
+  expect(callsTo(fetch, '/api/state')).toBe(3);
+
+  // Now the earlier stale poll resolves with the old state; it must be discarded.
+  const staleState = sampleState();
+  staleState.projects[0].description = '';
+  staleState.projects[0].workMode = 'isolated';
+  stalePoll.resolve(reply(staleState));
+  await flush();
+
+  // A subsequent edit on another field (skills) must still carry workMode:'shared' and server-filled description.
+  fireEvent.click(screen.getByLabelText('deploy-notes'));
+  await flush();
+  expect(bodyOf(fetch, '/api/projects/save')).toEqual({
+    id: 'p-1',
+    name: 'webapp',
+    description: '后台生成的描述',
+    prompt: '',
+    repos: ['git@github.com:example/webapp.git'],
+    workMode: 'shared',
+    skills: ['deploy-notes'],
+  });
+});
+
+test('creating an item waits for refreshed state before switching selection so the detail pane never flashes another item', async () => {
+  const state = sampleState();
+  const afterCreateState = deferred();
+  let created = false;
+  stubFetch({
+    '/api/state': () => (created ? afterCreateState.promise : structuredClone(state)),
+    '/api/projects/save': (body: ConsoleState['projects'][number]) => {
+      created = true;
+      state.projects.push({ ...body, id: 'p-9', adopted: false });
+      return { id: 'p-9' };
+    },
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByRole('heading', { level: 1, name: '平台连接' });
+  await user.click(nav('项目'));
+  await user.click(screen.getByRole('button', { name: '新建项目' }));
+  await user.type(screen.getByLabelText('项目名称'), 'brand-new');
+  await user.click(screen.getByRole('button', { name: '创建' }));
+
+  // While the post-create /api/state refresh is pending, the detail pane must NOT flash webapp.
+  expect(screen.queryByRole('heading', { level: 2, name: 'webapp' })).toBeNull();
+  expect(screen.getByRole('heading', { level: 2, name: '新建项目' })).toBeTruthy();
+
+  afterCreateState.resolve(reply(structuredClone(state)));
+  expect(await screen.findByRole('heading', { level: 2, name: 'brand-new' })).toBeTruthy();
+  expect(window.location.hash).toBe('#projects/p-9');
+});

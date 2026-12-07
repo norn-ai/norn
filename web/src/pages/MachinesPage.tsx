@@ -164,7 +164,7 @@ function MachineCreate({ onCancelCreate, onCreated, openToken }: Props) {
     setError('');
     try {
       const { id } = await request<Pick<Machine, 'id'>>('/machines/save', { name: trimmed, enabled: true });
-      onCreated(id);
+      await onCreated(id);
       openToken({ id, name: trimmed });
     } catch (e) {
       setError((e as Error).message);

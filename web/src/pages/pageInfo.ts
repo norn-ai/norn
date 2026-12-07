@@ -40,6 +40,6 @@ export type MasterDetailPageProps = PageProps & {
   creating: boolean;
   onStartCreate: () => void;
   onCancelCreate: () => void;
-  onCreated: (id: string) => void;
+  onCreated: (id: string) => Promise<void>;
   onDirtyChange: (key: string, dirty: boolean) => void;
 };

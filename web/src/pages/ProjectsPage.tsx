@@ -26,7 +26,7 @@ function CreateProjectPane({
 }: {
   skills: Skill[];
   onCancel: () => void;
-  onCreated: (id: string) => void;
+  onCreated: (id: string) => Promise<void>;
 }) {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -52,7 +52,7 @@ function CreateProjectPane({
         workMode,
         skills: skills.filter((s) => picked.includes(s.name)).map((s) => s.name),
       });
-      onCreated(result.id);
+      await onCreated(result.id);
     } catch (e) {
       setError(e.message);
     } finally {

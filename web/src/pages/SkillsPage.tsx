@@ -144,7 +144,7 @@ function SkillCreate({ onCancelCreate, onCreated }: MasterDetailPageProps) {
     setError('');
     try {
       await request('/skills/save', { name: trimmed, text, create: true });
-      onCreated(trimmed);
+      await onCreated(trimmed);
     } catch (e) {
       setError((e as Error).message);
     } finally {

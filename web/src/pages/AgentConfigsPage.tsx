@@ -72,7 +72,7 @@ function CreateAgentConfigPane({
 }: {
   machines: ConsoleMachine[];
   onCancel: () => void;
-  onCreated: (id: string) => void;
+  onCreated: (id: string) => Promise<void>;
 }) {
   const initialMachine = machines[0]?.id || '';
   const nameFor = (mId: string, k: Kind, m: string) =>
@@ -114,7 +114,7 @@ function CreateAgentConfigPane({
         description,
         openToMembers,
       });
-      onCreated(result.id);
+      await onCreated(result.id);
     } catch (e) {
       setError(e.message);
     } finally {

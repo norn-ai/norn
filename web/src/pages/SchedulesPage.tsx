@@ -127,7 +127,7 @@ function CreateSchedulePane({
 }: {
   bindings: Binding[];
   onCancel: () => void;
-  onCreated: (id: string) => void;
+  onCreated: (id: string) => Promise<void>;
 }) {
   const groupBindings = useMemo(() => bindings.filter((b) => b.enabled && b.chatType === 'group'), [bindings]);
   const [bindingId, setBindingId] = useState(groupBindings[0]?.id ?? '');
@@ -158,7 +158,7 @@ function CreateSchedulePane({
             : {}),
         task,
       });
-      onCreated(result.id);
+      await onCreated(result.id);
     } catch (e) {
       setError(e.message);
     } finally {

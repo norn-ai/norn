@@ -164,12 +164,12 @@ export function App() {
     setCreating(false);
   }
 
-  function createdItem(id: string) {
+  async function createdItem(id: string) {
     dirtyKeys.current.clear();
+    await refresh();
     setCreating(false);
     setSelectedId(id);
     pushRouteHash(page, id);
-    refresh();
   }
 
   function openSessionsForBinding(bindingId: string) {
