@@ -3,14 +3,17 @@ import type { SubmitEvent } from 'react';
 import { request } from '../api.ts';
 import { Icon } from '../components/Icon.tsx';
 import { Brand, Logo } from '../components/Logo.tsx';
+import { ThemeToggle } from '../components/ThemeToggle.tsx';
 
 // onLogin: called after the session cookie is set; refreshes state, which opens the console.
 export function LoginPage({ onLogin }: { onLogin: () => Promise<void> }) {
   const [key, setKey] = useState('');
   const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
 
   async function submit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
+    setBusy(true);
     try {
       await request('/login', { key });
       setKey('');
@@ -18,13 +21,18 @@ export function LoginPage({ onLogin }: { onLogin: () => Promise<void> }) {
       await onLogin();
     } catch (e) {
       setError(e.message);
+    } finally {
+      setBusy(false);
     }
   }
 
   return (
     <section className="login">
       <div className="login-panel">
-        <Brand />
+        <div className="login-head">
+          <Brand />
+          <ThemeToggle />
+        </div>
         <div className="login-body">
           <h1>登录管理台</h1>
           <form id="login-form" onSubmit={submit}>
@@ -41,8 +49,8 @@ export function LoginPage({ onLogin }: { onLogin: () => Promise<void> }) {
                 onChange={(e) => setKey(e.target.value)}
               />
             </div>
-            <button type="submit" className="primary">
-              进入管理台
+            <button type="submit" className="primary" disabled={busy}>
+              {busy ? '正在登录…' : '进入管理台'}
             </button>
             <p id="login-error" className="error" role="alert">
               {error}

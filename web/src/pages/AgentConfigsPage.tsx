@@ -12,7 +12,7 @@ type Props = PageProps & { openConfig: (config: AgentConfig) => void };
 // An agent configuration: the kind of agent, its model and, for Claude, its permission mode and the commands it is limited to, on one machine.
 // A name other than the one that machine, kind and model would give is followed by those. The default configuration cannot be deleted while
 // others exist, nor one that has topics running; the refusal comes back as a toast.
-function ConfigCard({ config: c, state, refresh, toast, openConfig }: Props & { config: AgentConfig }) {
+function ConfigCard({ config: c, state, refresh, toast, confirm, openConfig }: Props & { config: AgentConfig }) {
   const machine = state.machines.find((m) => m.id === c.machineId);
   const details = [machine?.name, agentKinds.find((k) => k.id === c.kind)?.name, c.model].filter(Boolean);
   const isDefault = state.defaultAgentConfigId === c.id;
@@ -47,16 +47,27 @@ function ConfigCard({ config: c, state, refresh, toast, openConfig }: Props & { 
         </div>
         <div className="card-actions">
           {!isDefault && (
-            <ActionButton run={makeDefault} onError={toast}>
+            <ActionButton run={makeDefault} onError={(message) => toast(message, 'error')}>
               设为默认
             </ActionButton>
           )}
           <button type="button" className="secondary" onClick={() => openConfig(c)}>
             编辑
           </button>
-          <ActionButton className="text-button danger" run={remove} onError={toast}>
+          <button
+            type="button"
+            className="text-button danger"
+            onClick={() =>
+              confirm({
+                title: '删除 Agent 配置？',
+                body: `删除「${c.name}」后无法恢复。`,
+                confirmLabel: '删除',
+                onConfirm: remove,
+              })
+            }
+          >
             删除
-          </ActionButton>
+          </button>
         </div>
       </div>
       {c.description && (
@@ -85,9 +96,6 @@ export function AgentConfigsPage(props: Props) {
   return (
     <section className="page">
       <p className="page-note">开话题时按任务自动选择 Agent 配置，选不出来时用默认的那套。</p>
-      <div className="section-heading">
-        <h2>Agent 配置列表</h2>
-      </div>
       <div className="stack">
         {state.agentConfigs.length ? (
           state.agentConfigs.map((c) => <ConfigCard key={c.id} config={c} {...props} />)

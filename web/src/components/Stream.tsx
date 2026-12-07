@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import type { Log } from '../../../state.ts';
-import { formatTime } from '../model.ts';
+import { formatLogTime } from '../model.ts';
 
 // Event list; newest first is up to the caller.
 export function Stream({ empty, children }: { empty: string; children: ReactNode[] }) {
@@ -21,7 +21,7 @@ export function StreamRow({
 }) {
   return (
     <div className={level === 'error' ? 'log error' : 'log'}>
-      <time>{formatTime(at)}</time>
+      <time>{formatLogTime(at)}</time>
       <b>{title}</b>
       <span>{children}</span>
     </div>

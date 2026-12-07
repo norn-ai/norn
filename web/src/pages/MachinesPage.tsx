@@ -18,7 +18,6 @@ function AgentRow({ agent }: { agent: ListedAgent }) {
   const tone = statusTone(agent.status);
   return (
     <div className="agent-row">
-      <i className={`agent-dot ${tone}`} aria-hidden="true" />
       <span className="agent-main">
         <strong>{agent.name || agent.kind || 'Agent'}</strong>
         <small>{`${agent.ref} · ${agent.cwd || ''}`}</small>
@@ -41,6 +40,7 @@ function MachineCard({
   machine: m,
   refresh,
   toast,
+  confirm,
   openMachine,
   openToken,
 }: Omit<Props, 'state'> & { machine: ConsoleMachine }) {
@@ -49,7 +49,8 @@ function MachineCard({
   const cardTone = hasProblem ? 'problem' : !m.enabled ? 'muted' : 'default';
   async function connect() {
     const result = await request<RuntimeStatus>('/machines/connect', { id: m.id });
-    toast(connectMessages[result.state] || '连接未成功，查看错误信息');
+    const message = connectMessages[result.state];
+    toast(message || '连接未成功，查看错误信息', message ? 'info' : 'error');
     await refresh();
   }
   async function act(path: string, message?: string) {
@@ -75,12 +76,17 @@ function MachineCard({
           )}
         </div>
         <div className="card-actions machine-actions">
-          <ActionButton run={m.enabled ? () => act('/machines/disconnect') : connect} onError={toast}>
+          <ActionButton
+            run={m.enabled ? () => act('/machines/disconnect') : connect}
+            onError={(message) => toast(message, 'error')}
+          >
             {m.enabled ? '断开' : '连接'}
           </ActionButton>
-          <ActionButton run={connect} onError={toast}>
-            刷新
-          </ActionButton>
+          {m.enabled && (
+            <ActionButton run={connect} onError={(message) => toast(message, 'error')}>
+              刷新
+            </ActionButton>
+          )}
           <button type="button" className="secondary" onClick={() => openToken(m)}>
             {m.hasToken ? '重新生成 token' : '生成 token'}
           </button>
@@ -90,9 +96,20 @@ function MachineCard({
             </button>
           )}
           {!m.enabled && (
-            <ActionButton className="text-button danger" run={() => act('/machines/remove')} onError={toast}>
+            <button
+              type="button"
+              className="text-button danger"
+              onClick={() =>
+                confirm({
+                  title: '移除机器？',
+                  body: `移除「${m.name}」后，这台机器的客户端 token 会失效。`,
+                  confirmLabel: '移除',
+                  onConfirm: () => act('/machines/remove'),
+                })
+              }
+            >
               移除
-            </ActionButton>
+            </button>
           )}
         </div>
       </div>
@@ -123,7 +140,7 @@ function MachineCard({
   );
 }
 
-export function MachinesPage({ state, refresh, toast, openMachine, openToken }: Props) {
+export function MachinesPage({ state, refresh, toast, confirm, openMachine, openToken }: Props) {
   return (
     <section className="page page-machines">
       <div className="stack machine-stack">
@@ -134,6 +151,7 @@ export function MachinesPage({ state, refresh, toast, openMachine, openToken }: 
               machine={m}
               refresh={refresh}
               toast={toast}
+              confirm={confirm}
               openMachine={openMachine}
               openToken={openToken}
             />

@@ -18,6 +18,7 @@ function AppCard({
   bindings,
   refresh,
   toast,
+  confirm,
   openApp,
 }: Omit<Props, 'state'> & { app: ConsoleApp; bindings: Binding[] }) {
   async function act(path: string, body: unknown, message?: string) {
@@ -44,7 +45,10 @@ function AppCard({
           </p>
         </div>
         <div className="card-actions">
-          <ActionButton run={() => act('/apps/test', { id: app.id }, '应用凭证验证通过')} onError={toast}>
+          <ActionButton
+            run={() => act('/apps/test', { id: app.id }, '应用凭证验证通过')}
+            onError={(message) => toast(message, 'error')}
+          >
             验证凭证
           </ActionButton>
           <ActionButton
@@ -55,7 +59,7 @@ function AppCard({
                 app.enabled ? '应用已停用' : '应用已启用，正在连接',
               )
             }
-            onError={toast}
+            onError={(message) => toast(message, 'error')}
           >
             {app.enabled ? '停用' : '启用连接'}
           </ActionButton>
@@ -65,13 +69,20 @@ function AppCard({
             </button>
           )}
           {!app.enabled && (
-            <ActionButton
+            <button
+              type="button"
               className="text-button danger"
-              run={() => act('/apps/remove', { id: app.id })}
-              onError={toast}
+              onClick={() =>
+                confirm({
+                  title: '移除飞书应用？',
+                  body: `移除「${app.name}」后，这个应用的凭证和配置会一并清除。`,
+                  confirmLabel: '移除',
+                  onConfirm: () => act('/apps/remove', { id: app.id }),
+                })
+              }
             >
               移除
-            </ActionButton>
+            </button>
           )}
         </div>
       </div>
@@ -91,12 +102,9 @@ function AppCard({
   );
 }
 
-export function PlatformsPage({ state, refresh, toast, openApp }: Props) {
+export function PlatformsPage({ state, refresh, toast, confirm, openApp }: Props) {
   return (
     <section className="page">
-      <div className="section-heading">
-        <h2>平台应用</h2>
-      </div>
       <div className="stack">
         {state.apps.length ? (
           state.apps.map((app) => (
@@ -106,6 +114,7 @@ export function PlatformsPage({ state, refresh, toast, openApp }: Props) {
               bindings={state.bindings}
               refresh={refresh}
               toast={toast}
+              confirm={confirm}
               openApp={openApp}
             />
           ))

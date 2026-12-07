@@ -99,7 +99,9 @@ export function SessionsPage({ state, bindingId, onBindingChange, openSession }:
                       </button>
                       {t.state === 'failed' && t.error && <p className="session-error">{t.error}</p>}
                     </td>
-                    <td data-label="来源">{binding?.name || t.chatId}</td>
+                    <td className="session-source" data-label="来源" title={binding?.name || t.chatId}>
+                      <span>{binding?.name || t.chatId}</span>
+                    </td>
                     <td data-label="项目 · Agent 配置">
                       <span className={setup ? undefined : 'muted-cell'}>
                         {setup || (t.adopted ? '接管会话' : '—')}

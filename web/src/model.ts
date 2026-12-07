@@ -202,6 +202,15 @@ export const formatDateTime = (time: number) =>
 export const formatTime = (time: number) =>
   new Date(time).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
+export const formatLogTime = (time: number) =>
+  new Date(time).toLocaleString('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+
 const registrationMessages: { [status: string]: string } = {
   starting: '正在打开飞书…',
   pending: '等待飞书确认',

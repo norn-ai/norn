@@ -197,27 +197,27 @@ test('the topbar ends with the theme button', async () => {
   expect(document.documentElement.getAttribute('data-theme')).toBe('light');
 });
 
-test('page and section headings hold only their titles and the page action', async () => {
+test('page headings hold only their titles and the page action without redundant section headings', async () => {
   stubFetch({ '/api/state': sampleState() });
   const user = userEvent.setup();
   render(<App />);
   await screen.findByRole('button', { name: '+ 添加飞书' });
   const headings = () => [...document.querySelectorAll('.heading, .section-heading')].map((el) => el.textContent);
-  expect(headings()).toEqual(['平台连接+ 添加飞书', '平台应用']);
+  expect(headings()).toEqual(['平台连接+ 添加飞书']);
   await user.click(nav('机器连接'));
   expect(headings()).toEqual(['机器连接+ 添加机器']);
   await user.click(nav('会话绑定'));
-  expect(headings()).toEqual(['会话绑定', '消息路由']);
+  expect(headings()).toEqual(['会话绑定']);
   await user.click(nav('项目'));
-  expect(headings()).toEqual(['项目+ 新建项目', '项目列表']);
+  expect(headings()).toEqual(['项目+ 新建项目']);
   await user.click(nav('Agent 配置'));
-  expect(headings()).toEqual(['Agent 配置+ 新建 Agent 配置', 'Agent 配置列表']);
+  expect(headings()).toEqual(['Agent 配置+ 新建 Agent 配置']);
   await user.click(nav('Skills'));
-  expect(headings()).toEqual(['Skills+ 新建 skill', 'Agent 的 skill']);
+  expect(headings()).toEqual(['Skills+ 新建 skill']);
   await user.click(nav('定时任务'));
   expect(headings()).toEqual(['定时任务']);
   await user.click(nav('连接日志'));
-  expect(headings()).toEqual(['连接日志', '连接与消息事件']);
+  expect(headings()).toEqual(['连接日志']);
 });
 
 test('empty pages show only a short status', async () => {
@@ -327,7 +327,7 @@ test('connecting or refreshing a machine reports whether the runtime connected, 
   await user.click(within(card('machine-b')).getByRole('button', { name: '刷新' }));
   await waitFor(() => expect(toast()).toBe('机器已连接'));
   await user.click(within(card('machine-d')).getByRole('button', { name: '刷新' }));
-  await waitFor(() => expect(toast()).toBe('连接未成功，查看错误信息'));
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('连接未成功，查看错误信息'));
 });
 
 test('adding a machine saves its name, then goes straight on to generating the token of its client', async () => {
@@ -608,10 +608,14 @@ test('project cards show the name, how the topics share the directory, the descr
   expect(await screen.findByText('测试用')).toBeTruthy();
 
   await user.click(within(projectCard('webapp')).getByRole('button', { name: '删除' }));
+  await user.click(within(dialog()).getByRole('button', { name: '删除' }));
+  await waitFor(() => expect(dialog()).toBeNull());
   expect(bodyOf(fetch, '/api/projects/remove')).toEqual({ id: 'p-1' });
-  expect((await screen.findByRole('status')).textContent).toBe('请先修改使用该项目的会话绑定');
+  expect((await screen.findByRole('alert')).textContent).toBe('请先修改使用该项目的会话绑定');
   expect(projectCard('webapp')).toBeTruthy();
   await user.click(within(projectCard('portal')).getByRole('button', { name: '删除' }));
+  await user.click(within(dialog()).getByRole('button', { name: '删除' }));
+  await waitFor(() => expect(dialog()).toBeNull());
   expect(bodyOf(fetch, '/api/projects/remove')).toEqual({ id: 'p-9' });
   await waitFor(() => expect(screen.queryByText('portal')).toBeNull());
 });
@@ -668,8 +672,10 @@ test('agent configuration cards show the machine, type, model, permission mode, 
   expect(within(codex).queryByText('只允许执行的命令')).toBeNull();
 
   await user.click(within(claude).getByRole('button', { name: '删除' }));
+  await user.click(within(dialog()).getByRole('button', { name: '删除' }));
+  await waitFor(() => expect(dialog()).toBeNull());
   expect(bodyOf(fetch, '/api/agent-configs/remove')).toEqual({ id: 'c-1' });
-  expect((await screen.findByRole('status')).textContent).toBe('这是默认的 Agent 配置，先把另一套设为默认再删除。');
+  expect((await screen.findByRole('alert')).textContent).toBe('这是默认的 Agent 配置，先把另一套设为默认再删除。');
 
   const beforeDefault = callsTo(fetch, '/api/state');
   await user.click(within(codex).getByRole('button', { name: '设为默认' }));
@@ -712,6 +718,8 @@ test('agent configuration cards show the machine, type, model, permission mode, 
   });
 
   await user.click(within(card('machine-c · Claude')).getByRole('button', { name: '删除' }));
+  await user.click(within(dialog()).getByRole('button', { name: '删除' }));
+  await waitFor(() => expect(dialog()).toBeNull());
   expect(bodyOf(fetch, '/api/agent-configs/remove')).toEqual({ id: 'c-9' });
   await waitFor(() => expect(screen.queryByText('machine-c · Claude')).toBeNull());
 });
@@ -1029,6 +1037,8 @@ test('skill cards show the name, the description and whether the skill is loaded
   expect(bodyOf(fetch, '/api/skills/preload')).toEqual({ name: 'bridge-schedule', preload: false });
   await waitFor(() => expect(toast()).toBe('bridge-schedule 已设为按需读取'));
   await user.click(await within(card('bridge-schedule')).findByRole('button', { name: '删除' }));
+  await user.click(within(dialog()).getByRole('button', { name: '删除' }));
+  await waitFor(() => expect(dialog()).toBeNull());
   expect(bodyOf(fetch, '/api/skills/remove')).toEqual({ name: 'bridge-schedule' });
   await waitFor(() => expect(screen.queryByText('bridge-schedule')).toBeNull());
 
@@ -1137,6 +1147,7 @@ test('schedules page shows empty state and renders schedules with run outcomes a
   await user.click(nav('定时任务'));
   expect(screen.getByText(/暂无定时任务/)).toBeTruthy();
   unmount();
+  window.history.replaceState(null, '', '/');
 
   const populated = sampleState();
   populated.schedules = [
@@ -1239,4 +1250,147 @@ test('app cards show the bot avatar synced from Feishu, fall back to the Feishu 
   expect(card('备用应用').querySelector('.card-icon img')).toBeNull();
   expect(card('备用应用').querySelector('.card-icon use')!.getAttribute('href')).toBe('#i-feishu');
   expect(card('工作助手').querySelector('.card-detail > span')!.textContent).toBe('凭证已验证');
+});
+
+test('destructive actions ask for confirmation before sending a request, and cancelling sends nothing', async () => {
+  const state = sampleState();
+  const fetch = stubFetch({
+    '/api/state': () => state,
+    '/api/apps/remove': { ok: true },
+    '/api/machines/remove': { ok: true },
+    '/api/bindings/remove': { ok: true },
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByText('备用应用');
+
+  // Cancelling app removal sends no request.
+  await user.click(within(card('备用应用')).getByRole('button', { name: '移除' }));
+  expect(within(dialog()).getByRole('heading', { name: '移除飞书应用？' })).toBeTruthy();
+  await user.click(within(dialog()).getByRole('button', { name: '取消' }));
+  expect(document.querySelector('dialog')).toBeNull();
+  expect(callsTo(fetch, '/api/apps/remove')).toBe(0);
+
+  // Confirming app removal sends the request.
+  await user.click(within(card('备用应用')).getByRole('button', { name: '移除' }));
+  await user.click(within(dialog()).getByRole('button', { name: '移除' }));
+  await waitFor(() => expect(document.querySelector('dialog')).toBeNull());
+  expect(bodyOf(fetch, '/api/apps/remove')).toEqual({ id: 'app-2' });
+
+  // Cancelling machine removal sends no request; confirming sends it.
+  await user.click(nav('机器连接'));
+  await user.click(within(card('laptop')).getByRole('button', { name: '移除' }));
+  expect(within(dialog()).getByRole('heading', { name: '移除机器？' })).toBeTruthy();
+  await user.click(within(dialog()).getByRole('button', { name: '取消' }));
+  expect(callsTo(fetch, '/api/machines/remove')).toBe(0);
+  await user.click(within(card('laptop')).getByRole('button', { name: '移除' }));
+  await user.click(within(dialog()).getByRole('button', { name: '移除' }));
+  await waitFor(() => expect(document.querySelector('dialog')).toBeNull());
+  expect(bodyOf(fetch, '/api/machines/remove')).toEqual({ id: 'm-3' });
+
+  // Cancelling binding removal sends no request; confirming sends it.
+  await user.click(nav('会话绑定'));
+  await user.click(within(screen.getByText('个人助手').closest('tr')!).getByRole('button', { name: '解除' }));
+  expect(within(dialog()).getByRole('heading', { name: '解除绑定？' })).toBeTruthy();
+  await user.click(within(dialog()).getByRole('button', { name: '取消' }));
+  expect(callsTo(fetch, '/api/bindings/remove')).toBe(0);
+  await user.click(within(screen.getByText('个人助手').closest('tr')!).getByRole('button', { name: '解除' }));
+  await user.click(within(dialog()).getByRole('button', { name: '解除' }));
+  await waitFor(() => expect(document.querySelector('dialog')).toBeNull());
+  expect(bodyOf(fetch, '/api/bindings/remove')).toEqual({ id: 'b-1' });
+});
+
+test('error toasts have error styling and can be dismissed manually while info toasts use neutral styling', async () => {
+  stubFetch({
+    '/api/state': sampleState(),
+    '/api/apps/test': ({ id }: { id: string }) =>
+      id === 'app-1' ? { ok: true } : reply({ error: '应用凭证无效' }, 400),
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByText('工作助手');
+
+  await user.click(within(card('工作助手')).getByRole('button', { name: '验证凭证' }));
+  const infoToast = await screen.findByRole('status');
+  expect(infoToast.textContent).toContain('应用凭证验证通过');
+  expect(infoToast.classList.contains('toast--error')).toBe(false);
+
+  await user.click(within(card('备用应用')).getByRole('button', { name: '验证凭证' }));
+  const errorToast = await screen.findByRole('alert');
+  expect(errorToast.textContent).toContain('应用凭证无效');
+  expect(errorToast.classList.contains('toast--error')).toBe(true);
+
+  await user.click(within(errorToast).getByRole('button', { name: '关闭提示' }));
+  expect(document.querySelector('.toast')!.classList.contains('hidden')).toBe(true);
+});
+
+test('current page syncs with the URL hash so reloads keep the page and unknown hashes fall back to platforms', async () => {
+  window.history.replaceState(null, '', '/#machines');
+  stubFetch({ '/api/state': sampleState() });
+  const user = userEvent.setup();
+  const { unmount } = render(<App />);
+  expect(await screen.findByRole('heading', { level: 1, name: '机器连接' })).toBeTruthy();
+
+  await user.click(nav('项目'));
+  expect(window.location.hash).toBe('#projects');
+  unmount();
+
+  render(<App />);
+  expect(await screen.findByRole('heading', { level: 1, name: '项目' })).toBeTruthy();
+});
+
+test('shows a loading message before the first state arrives and a retry state when Bridge is unreachable', async () => {
+  const initial = deferred();
+  let fail = true;
+  const fetch = stubFetch({
+    '/api/state': () => (fail ? initial.promise : sampleState()),
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  expect(screen.getByText('正在连接 Bridge…')).toBeTruthy();
+
+  initial.resolve(reply({ error: '连接失败' }, 500));
+  expect(await screen.findByRole('heading', { name: '无法连接 Bridge' })).toBeTruthy();
+
+  fail = false;
+  await user.click(screen.getByRole('button', { name: '重试' }));
+  expect(await screen.findByRole('heading', { level: 1, name: '平台连接' })).toBeTruthy();
+  expect(callsTo(fetch, '/api/state')).toBe(2);
+});
+
+test('disabled machines hide refresh, direct-chat bindings hide edit, empty session counts show a dash, and project cards show skills and prompt markers', async () => {
+  const state = sampleState();
+  state.bindings.push({
+    id: 'b-p2p',
+    name: '私聊用户',
+    appId: 'app-1',
+    chatId: 'oc_p2p',
+    chatType: 'p2p',
+    requireMention: false,
+    enabled: true,
+  });
+  state.projects[0].skills = ['deploy-notes'];
+  state.projects[0].prompt = '只读，不改代码';
+  stubFetch({ '/api/state': state });
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByText('工作助手');
+
+  await user.click(nav('机器连接'));
+  expect(within(card('machine-b')).getByRole('button', { name: '刷新' })).toBeTruthy();
+  expect(within(card('laptop')).queryByRole('button', { name: '刷新' })).toBeNull();
+
+  await user.click(nav('会话绑定'));
+  const p2pRow = screen.getByText('私聊用户').closest('tr')!;
+  expect(within(p2pRow).queryByRole('button', { name: '编辑' })).toBeNull();
+  expect(p2pRow.querySelector('td[data-label="会话"]')!.textContent).toBe('—');
+
+  await user.click(nav('项目'));
+  const webapp = screen.getByText('webapp', { selector: 'strong' }).closest('article')!;
+  expect(within(webapp).getByText('deploy-notes')).toBeTruthy();
+  expect(within(webapp).getByText('含 Agent 说明')).toBeTruthy();
+
+  await user.click(nav('连接日志'));
+  const logTime = document.querySelector('.log time')!.textContent!;
+  expect(logTime).toMatch(/^\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2}$/);
 });
