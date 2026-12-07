@@ -624,13 +624,67 @@ dialog h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; }
 .prop-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
 .prop-section-head h3 { margin: 0; font-size: var(--text-xs); font-weight: 500; color: var(--muted); }
 .prop-rows { display: grid; gap: 10px; }
-.prop-row { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 10px; align-items: start; font-size: var(--text-sm); }
-.prop-label { padding-top: 5px; font-size: var(--text-xs); color: var(--muted); }
-.prop-value { min-width: 0; color: var(--ink); line-height: 1.5; }
-.prop-static { display: inline-block; padding: 4px 0; overflow-wrap: anywhere; }
+.prop-row {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  font-size: var(--text-sm);
+  line-height: 20px;
+}
+.prop-label {
+  padding-top: 5px;
+  font-size: var(--text-sm);
+  line-height: 20px;
+  color: var(--muted);
+}
+.prop-value {
+  min-width: 0;
+  padding-top: 5px;
+  color: var(--ink);
+  line-height: 20px;
+}
+/* Controls with their own 30px/36px box height manage vertical alignment themselves instead of inheriting static text padding. */
+.prop-value:has(
+  > .inline-control,
+  > .inline-text-view,
+  > .inline-edit-wrap,
+  > .inline-textarea-view,
+  > .inline-textarea-edit,
+  > .inline-check-group,
+  > input,
+  > select,
+  > textarea,
+  > .switch,
+  > .badge
+) {
+  padding-top: 0;
+}
+.prop-value > input,
+.prop-value > select,
+.prop-value > textarea {
+  margin-top: 0;
+}
+.prop-value > .switch {
+  margin-top: 5px;
+}
+.prop-value > .badge {
+  margin-top: 4px;
+}
+.prop-row:has(> .prop-value > input, > .prop-value > select) > .prop-label {
+  padding-top: 8px;
+}
+.prop-row:has(> .prop-value > textarea, > .prop-value > .inline-textarea-view, > .prop-value > .inline-textarea-edit) > .prop-label {
+  padding-top: 9px;
+}
+.prop-static {
+  display: inline-block;
+  padding: 0;
+  overflow-wrap: anywhere;
+}
 .prop-hint { margin: 5px 0 0; font-size: var(--text-xs); line-height: 1.5; color: var(--faint); }
 
-.inline-control { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.inline-control { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 30px; }
 .inline-select { height: 30px; margin-top: 0; padding: 0 28px 0 9px; border-color: transparent; background-color: transparent; font-size: var(--text-sm); }
 .inline-select:hover:not(:disabled) { border-color: var(--line-2); background-color: var(--wash); }
 .inline-select:focus { border-color: var(--focus); background-color: var(--panel); }
@@ -641,10 +695,10 @@ dialog h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; }
 .switch-thumb { width: 16px; height: 16px; border-radius: 50%; background: var(--on-ink); transition: transform .15s var(--ease); }
 .switch.on .switch-thumb { transform: translateX(14px); }
 
-.inline-check-group { display: grid; gap: 6px; padding-top: 3px; }
+.inline-check-group { display: grid; gap: 6px; padding-top: 5px; }
 .inline-check { margin-top: 0; font-size: var(--text-sm); }
 
-.inline-text-view { display: inline-flex; align-items: center; max-width: 100%; min-height: 30px; padding: 3px 8px; margin-left: -8px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--ink); font-size: var(--text-sm); text-align: left; overflow-wrap: anywhere; transition: background-color .12s, border-color .12s; }
+.inline-text-view { display: inline-flex; align-items: center; max-width: 100%; min-height: 30px; padding: 4px 8px; margin-left: -9px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--ink); font-size: var(--text-sm); line-height: 20px; text-align: left; overflow-wrap: anywhere; transition: background-color .12s, border-color .12s; }
 .inline-text-view:hover:not(:disabled) { background: var(--wash); border-color: var(--line); }
 .inline-text-view.empty { color: var(--faint); }
 .inline-text-view:disabled { opacity: 1; cursor: default; }
