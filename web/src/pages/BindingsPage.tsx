@@ -118,7 +118,7 @@ function BindingDetail({
         }
       />
 
-      <div className="md-detail-body">
+      <div className="md-detail-body binding-detail">
         <PropSection title="来源信息">
           <PropRow label="所属应用">
             <span className="app-name">

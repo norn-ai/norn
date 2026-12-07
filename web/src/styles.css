@@ -730,7 +730,8 @@ dialog h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; }
   background-color: transparent;
   font-size: var(--text-sm);
 }
-.md-detail-props .inline-select {
+.md-detail-props .inline-select,
+.binding-detail .inline-select {
   width: calc(100% + 9px);
 }
 .inline-select:hover:not(:disabled) { border-color: var(--line-2); background-color: var(--wash); }
