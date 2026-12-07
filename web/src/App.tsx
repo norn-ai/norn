@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ConsoleMachine, ConsoleTopic } from '../../console-state.ts';
+import type { ConsoleMachine } from '../../console-state.ts';
 import { onUnauthorized, request } from './api.ts';
 import { PageHeading } from './components/PageHeading.tsx';
 import { Sidebar } from './components/Sidebar.tsx';
@@ -11,7 +11,6 @@ import type { SavedMachine } from './dialogs/ClientTokenDialog.tsx';
 import { ConfirmDialog } from './dialogs/ConfirmDialog.tsx';
 import type { ConfirmRequest } from './dialogs/ConfirmDialog.tsx';
 import { RegistrationDialog } from './dialogs/RegistrationDialog.tsx';
-import { SessionDetailDialog } from './dialogs/SessionDetailDialog.tsx';
 import { assign, reload } from './location.ts';
 import { AgentConfigsPage } from './pages/AgentConfigsPage.tsx';
 import { BindingsPage } from './pages/BindingsPage.tsx';
@@ -27,12 +26,10 @@ import { SessionsPage } from './pages/SessionsPage.tsx';
 import { SkillsPage } from './pages/SkillsPage.tsx';
 import { useBridge } from './useBridge.ts';
 
-// The dialogs, and the props they open with (see openDialog): the machine, app, skill, project, agent configuration or binding a dialog is
-// about, or for registration the id of the registration before it. A project and an agent configuration are also created in their dialogs.
-type DialogKind = 'client-token' | 'registration' | 'session' | 'confirm';
+// Only two categories of dialogs remain: confirmation (confirm) and one-time flows (client-token, registration).
+type DialogKind = 'client-token' | 'registration' | 'confirm';
 type DialogProps = {
   machine?: ConsoleMachine | SavedMachine;
-  topic?: ConsoleTopic;
   previousId?: string;
   confirm?: ConfirmRequest;
 };
@@ -232,8 +229,7 @@ export function App() {
   if (!authed) return <LoginPage onLogin={refresh} />;
 
   const info = pageInfo[page];
-  const splitPages: Page[] = ['schedules', 'agentConfigs', 'projects', 'bindings', 'machines', 'platforms', 'skills'];
-  const isSplit = splitPages.includes(page);
+  const isSplit = page !== 'logs';
   const pageProps: PageProps = {
     state,
     refresh,
@@ -267,19 +263,20 @@ export function App() {
               )}
               {page === 'platforms' && <PlatformsPage {...masterDetailProps} openRegistration={openRegistration} />}
               {page === 'skills' && <SkillsPage {...masterDetailProps} />}
+              {page === 'sessions' && (
+                <SessionsPage
+                  state={state}
+                  selectedId={selectedId}
+                  onSelect={selectItem}
+                  bindingId={sessionBindingFilter}
+                  onBindingChange={setSessionBindingFilter}
+                />
+              )}
             </div>
           ) : (
             <div className="page-scroll">
               <div className="content">
                 <PageHeading info={info} />
-                {page === 'sessions' && (
-                  <SessionsPage
-                    state={state}
-                    bindingId={sessionBindingFilter}
-                    onBindingChange={setSessionBindingFilter}
-                    openSession={(topic) => openDialog('session', { topic })}
-                  />
-                )}
                 {page === 'logs' && <LogsPage state={state} />}
               </div>
             </div>
@@ -310,9 +307,6 @@ export function App() {
           }}
           onClose={closeDialog}
         />
-      )}
-      {dialog?.kind === 'session' && (
-        <SessionDetailDialog key={dialog.key} topic={dialog.topic!} onClose={closeDialog} />
       )}
       {dialog?.kind === 'confirm' && (
         <ConfirmDialog

@@ -704,14 +704,13 @@ test('sessions page defaults to non-closed topics, switches to all, filters by s
 
   // Sidebar count reflects only non-closed topics (t-1 ready, t-2 failed).
   await user.click(await screen.findByRole('button', { name: '会话2' }));
-  const rows = () => [...document.querySelectorAll<HTMLElement>('.sessions-table tbody tr')];
+  const items = () => [...document.querySelectorAll<HTMLElement>('.md-items .md-item')];
 
   // Default scope is 未结束: newest first, excluding closed topics.
-  expect(rows().map((r) => r.querySelector('.session-title-button')?.textContent)).toEqual(['升级依赖', '修复登录页']);
-  expect(within(rows()[0]).getByText('失败').classList.contains('error')).toBe(true);
-  expect(within(rows()[0]).getByText('agent target pane w1:p6 is not an available shell')).toBeTruthy();
-  expect(within(rows()[1]).getByText('运行中').className).toBe('badge');
-  expect(rows()[1].querySelector('time')!.getAttribute('datetime')).toBe('2026-09-28T01:02:00.000Z');
+  expect(items().map((r) => r.querySelector('.md-item-title')?.textContent)).toEqual(['升级依赖', '修复登录页']);
+  expect(within(items()[0]).getByText('失败').classList.contains('error')).toBe(true);
+  expect(within(items()[1]).getByText('运行中').className).toBe('badge');
+  expect(items()[1].querySelector('time')!.getAttribute('datetime')).toBe('2026-09-28T01:02:00.000Z');
 
   // Filter by a source with only closed topics -> empty state for 未结束.
   await user.selectOptions(screen.getByLabelText('来源'), 'b-2');
@@ -719,12 +718,12 @@ test('sessions page defaults to non-closed topics, switches to all, filters by s
 
   // Switch to 全部 -> closed topic in b-2 appears with neutral badge.
   await user.click(screen.getByRole('button', { name: '全部' }));
-  expect(rows().map((r) => r.querySelector('.session-title-button')?.textContent)).toEqual(['巡检告警排查']);
-  expect(within(rows()[0]).getByText('已结束').classList.contains('neutral')).toBe(true);
+  expect(items().map((r) => r.querySelector('.md-item-title')?.textContent)).toEqual(['巡检告警排查']);
+  expect(within(items()[0]).getByText('已结束').classList.contains('neutral')).toBe(true);
 
   // Switch source back to 全部来源 -> all 4 topics appear newest first.
   await user.selectOptions(screen.getByLabelText('来源'), '');
-  expect(rows().map((r) => r.querySelector('.session-title-button')?.textContent)).toEqual([
+  expect(items().map((r) => r.querySelector('.md-item-title')?.textContent)).toEqual([
     '升级依赖',
     '修复登录页',
     '历史重构任务',
@@ -899,33 +898,32 @@ test('clicking a session opens its detail dialog with task, location, Feishu lin
   render(<App />);
   await user.click(await screen.findByRole('button', { name: /^会话\d/ }));
 
-  // Open t-1: full detail with transcript and Feishu link.
-  await user.click(screen.getByRole('button', { name: '修复登录页' }));
-  const d = await waitFor(() => dialog()!);
-  expect(await within(d).findByText('修复登录页提交按钮无响应')).toBeTruthy();
-  expect(within(d).getByText('进行中')).toBeTruthy();
-  expect(within(d).getByText('fix/login')).toBeTruthy();
-  expect(within(d).getByText('最近 100 条，只含收到的消息和最终回复')).toBeTruthy();
-  expect(within(d).getByText('收到')).toBeTruthy();
-  const transcriptTexts = [...d.querySelectorAll('.transcript-text')].map((el) => el.textContent);
+  // Select t-1: full inline detail with transcript and Feishu link (no dialog).
+  const detail = () => document.querySelector<HTMLElement>('.md-detail')!;
+  await user.click(screen.getByRole('button', { name: /修复登录页/ }));
+  expect(window.location.hash).toBe('#sessions/t-1');
+  expect(document.querySelector('dialog')).toBeNull();
+  expect(await within(detail()).findByText('修复登录页提交按钮无响应')).toBeTruthy();
+  expect(within(detail()).getByText('进行中')).toBeTruthy();
+  expect(within(detail()).getByText('fix/login')).toBeTruthy();
+  expect(within(detail()).getByText('最近 100 条，只含收到的消息和最终回复')).toBeTruthy();
+  expect(within(detail()).getByText('收到')).toBeTruthy();
+  const transcriptTexts = [...detail().querySelectorAll('.transcript-text')].map((el) => el.textContent);
   expect(transcriptTexts).toEqual(['（前面已截断）帮忙看下登录页按钮', '已经修复并补了单测（已截断）']);
-  const link = within(d).getByRole('link', { name: /在飞书中打开/ });
+  const link = within(detail()).getByRole('link', { name: /在飞书中打开/ });
   expect(link.getAttribute('href')).toBe(
     'https://applink.feishu.cn/client/thread/open?open_chat_id=oc_1&open_thread_id=omt_1',
   );
-  await user.click(within(d).getByRole('button', { name: '关闭' }));
 
-  // Check each unavailable transcript reason.
+  // Check each unavailable transcript reason inline.
   for (const [title, expectedMessage] of [
     ['升级依赖', '这个会话没有对话记录'],
     ['离线机器会话', '机器 machine-b 不在线，读不到对话记录'],
     ['缺文件会话', '这台机器上找不到这个会话的记录文件'],
     ['读取报错会话', '读取对话记录失败：权限不足'],
   ]) {
-    await user.click(screen.getByRole('button', { name: title }));
-    const open = await waitFor(() => dialog()!);
-    expect(await within(open).findByText(expectedMessage)).toBeTruthy();
-    await user.click(within(open).getByRole('button', { name: '关闭' }));
+    await user.click(screen.getByRole('button', { name: new RegExp(title) }));
+    expect(await within(detail()).findByText(expectedMessage)).toBeTruthy();
   }
 });
 
