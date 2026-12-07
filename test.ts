@@ -6441,7 +6441,7 @@ const chatMembers = [
   { openId: 'ou_amy', name: 'Amy Wu' },
 ];
 async function mentioned(text: string, members: () => Promise<typeof chatMembers>, options: { limit?: number } = {}) {
-  const f = await readyTopic();
+  const f = await readyTopic({ binding: { access: 'members' } });
   try {
     const sink = threadSink({
       store: f.store,
@@ -6506,7 +6506,7 @@ test('a long reply with mentions still splits within the size limit', async () =
   const text = Array(600)
     .fill('@赵六 ' + '字'.repeat(40))
     .join('\n');
-  const f = await readyTopic();
+  const f = await readyTopic({ binding: { access: 'members' } });
   try {
     const sink = threadSink({ store: f.store, app: f.deps.app, reply: f.deps.reply, members: async () => chatMembers });
     await sink.send(f.t.taskId, { text }, 'k');
@@ -6514,6 +6514,46 @@ test('a long reply with mentions still splits within the size limit', async () =
     for (const r of f.replies) assert.ok(fits(r[3].card));
     assert.match(markdownIn(f.replies[0][3].card), /^<at id=ou_fan><\/at> /);
     assert.equal((f.replies[0][3].card as Card).config?.summary?.content.includes('<at'), false);
+  } finally {
+    f.close();
+  }
+});
+test('in a binding that is only for the owner an @name stays text and the members are not looked up', async () => {
+  const f = await readyTopic();
+  try {
+    let lookups = 0;
+    const members = async () => {
+      lookups++;
+      return chatMembers;
+    };
+    const sink = threadSink({ store: f.store, app: f.deps.app, reply: f.deps.reply, members });
+    const text = '草稿里提到了 @赵六 和 @孙小七';
+    await sink.send(f.t.taskId, { text }, 'k');
+    assert.deepEqual(
+      f.replies.map((r) => markdownIn(r[3].card)),
+      [text],
+    );
+    assert.equal(lookups, 0);
+  } finally {
+    f.close();
+  }
+});
+test('in a topic whose binding is gone an @name stays text and the members are not looked up', async () => {
+  const f = await readyTopic({ binding: { access: 'members' } });
+  try {
+    f.store.data.bindings = [];
+    let lookups = 0;
+    const members = async () => {
+      lookups++;
+      return chatMembers;
+    };
+    const sink = threadSink({ store: f.store, app: f.deps.app, reply: f.deps.reply, members });
+    await sink.send(f.t.taskId, { text: '@赵六 请看' }, 'k');
+    assert.deepEqual(
+      f.replies.map((r) => markdownIn(r[3].card)),
+      ['@赵六 请看'],
+    );
+    assert.equal(lookups, 0);
   } finally {
     f.close();
   }
