@@ -1,87 +1,282 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Skill } from '../../../state.ts';
 import { request } from '../api.ts';
 import { ActionButton } from '../components/ActionButton.tsx';
 import { Badge } from '../components/Badge.tsx';
-import { EmptyState } from '../components/EmptyState.tsx';
 import { Icon } from '../components/Icon.tsx';
+import { AutoTextarea, InlineTextarea, PropRow, PropSection } from '../components/InlineFields.tsx';
+import { CreateFooter, DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
+import { skillText } from '../model.ts';
 import type { SkillWithFiles } from '../model.ts';
-import type { PageProps } from './pageInfo.ts';
+import { nextAfterDelete } from './pageInfo.ts';
+import type { MasterDetailPageProps } from './pageInfo.ts';
 
-type Props = PageProps & { openSkill: (skill: SkillWithFiles) => void };
+// What a new skill's SKILL.md starts from: the frontmatter that every skill needs.
+const blank = '---\nname: \ndescription: \n---\n';
 
-// How a skill reaches agents, as the card names it.
-const loading = (preload: boolean) => (preload ? '默认加载' : '按需读取');
+// How a skill reaches agents, as the UI names it.
+const loadingLabel = (preload: boolean) => (preload ? '默认加载' : '按需读取');
 
-// A skill of the platform, loaded by default (preload) or read on demand. One loaded by default is placed in the global skill directories
-// of every machine, which every agent session there reads; agents read the others when they need them. Only a skill read on demand can be
-// removed, so that a click cannot take one away from every session. Editing reads the skill with its files first (see SkillDialog).
-function SkillCard({ skill: s, refresh, toast, confirm, openSkill }: Omit<Props, 'state'> & { skill: Skill }) {
+function SkillDetail({
+  skill: s,
+  state,
+  refresh,
+  toast,
+  confirm,
+  onDeleted,
+  onDirtyChange,
+}: MasterDetailPageProps & { skill: Skill }) {
+  const [loaded, setLoaded] = useState<SkillWithFiles | null>(null);
+  const [text, setText] = useState('');
+  const [readError, setReadError] = useState('');
+  const [reading, setReading] = useState(true);
+  const [externalUpdate, setExternalUpdate] = useState(false);
+  const editingRef = useRef(false);
+  const loadedDigestRef = useRef<string | null>(null);
+  const ownSaveRef = useRef(false);
+  const showError = (msg: string) => toast(msg, 'error');
+  const other = loadingLabel(!s.preload);
+
+  const fetchSkill = useCallback(
+    (initial: boolean) => {
+      let stale = false;
+      if (initial) setReading(true);
+      setReadError('');
+      request<SkillWithFiles>(`/skills/read?name=${encodeURIComponent(s.name)}`).then(
+        (data) => {
+          if (stale) return;
+          setLoaded(data);
+          setText(skillText(data));
+          loadedDigestRef.current = s.digest;
+          setExternalUpdate(false);
+          setReading(false);
+        },
+        (e) => {
+          if (stale) return;
+          setReadError((e as Error).message);
+          setReading(false);
+        },
+      );
+      return () => {
+        stale = true;
+      };
+    },
+    [s.name, s.digest],
+  );
+
+  useEffect(() => {
+    if (loadedDigestRef.current === null) {
+      return fetchSkill(true);
+    }
+    if (s.digest === loadedDigestRef.current) return undefined;
+    if (ownSaveRef.current) {
+      ownSaveRef.current = false;
+      loadedDigestRef.current = s.digest;
+      return undefined;
+    }
+    if (editingRef.current) {
+      setExternalUpdate(true);
+      return undefined;
+    }
+    return fetchSkill(false);
+  }, [s.digest, fetchSkill]);
+
+  const handleEditingChange = useCallback(
+    (isEditing: boolean) => {
+      const wasEditing = editingRef.current;
+      editingRef.current = isEditing;
+      if (wasEditing && !isEditing && externalUpdate) {
+        fetchSkill(false);
+      }
+    },
+    [externalUpdate, fetchSkill],
+  );
+
   async function act(path: string, body: unknown, message?: string) {
     await request(path, body);
     if (message) toast(message);
     await refresh();
   }
-  async function edit() {
-    openSkill(await request<SkillWithFiles>(`/skills/read?name=${encodeURIComponent(s.name)}`));
+
+  async function saveText(next: string) {
+    await request('/skills/save', { name: s.name, text: next, create: false });
+    ownSaveRef.current = true;
+    setExternalUpdate(false);
+    setText(next);
+    await refresh();
   }
-  const other = loading(!s.preload);
+
+  const others = loaded ? Object.keys(loaded.files).filter((p) => p !== 'SKILL.md') : [];
+
   return (
-    <article className="card">
-      <div className="card-head">
-        <span className="card-icon card-icon--generic">
-          <Icon name="skill" />
-        </span>
-        <div className="card-title">
-          <div className="card-title-row">
-            <strong className="mono">{s.name}</strong>
-            <Badge tone={s.preload ? 'ok' : 'neutral'}>{loading(s.preload)}</Badge>
-          </div>
-        </div>
-        <div className="card-actions">
-          <ActionButton
-            run={() => act('/skills/preload', { name: s.name, preload: !s.preload }, `${s.name} 已设为${other}`)}
-            onError={(message) => toast(message, 'error')}
-          >{`设为${other}`}</ActionButton>
-          <ActionButton run={edit} onError={(message) => toast(message, 'error')}>
-            编辑
-          </ActionButton>
-          {!s.preload && (
-            <button
-              type="button"
-              className="text-button danger"
-              onClick={() =>
-                confirm({
-                  title: '删除 skill？',
-                  body: `删除「${s.name}」后，所有机器上的这份 skill 都会被移走。`,
-                  confirmLabel: '删除',
-                  onConfirm: () => act('/skills/remove', { name: s.name }),
-                })
-              }
-            >
-              删除
-            </button>
+    <>
+      <DetailHeader
+        icon={<Icon name="skill" />}
+        title={<span className="mono">{s.name}</span>}
+        subtitle={s.description || undefined}
+        badge={<Badge tone={s.preload ? 'ok' : 'neutral'}>{loadingLabel(s.preload)}</Badge>}
+        actions={
+          <>
+            <ActionButton
+              run={() => act('/skills/preload', { name: s.name, preload: !s.preload }, `${s.name} 已设为${other}`)}
+              onError={showError}
+            >{`设为${other}`}</ActionButton>
+            {!s.preload && (
+              <button
+                type="button"
+                className="icon danger"
+                aria-label="删除"
+                title="删除 skill"
+                onClick={() =>
+                  confirm({
+                    title: '删除 skill？',
+                    body: `删除「${s.name}」后，所有机器上的这份 skill 都会被移走。`,
+                    confirmLabel: '删除',
+                    onConfirm: async () => {
+                      const nextId = nextAfterDelete(
+                        state.skills.map((x) => x.name),
+                        s.name,
+                      );
+                      await act('/skills/remove', { name: s.name });
+                      onDeleted(nextId);
+                    },
+                  })
+                }
+              >
+                <Icon name="trash" />
+              </button>
+            )}
+          </>
+        }
+      />
+
+      <div className="md-detail-body">
+        <PropSection title="SKILL.md">
+          {externalUpdate && (
+            <p className="dialog-note" role="status">
+              这个 skill 在别处更新过，保存会覆盖那次更新
+            </p>
           )}
-        </div>
+          {reading ? (
+            <p className="muted-cell">正在读取 SKILL.md…</p>
+          ) : readError ? (
+            <div className="card-error">{readError}</div>
+          ) : (
+            <InlineTextarea
+              fieldKey={`skill:${s.name}:text`}
+              ariaLabel="SKILL.md"
+              value={text}
+              placeholder={blank}
+              mono
+              minRows={14}
+              onSave={saveText}
+              onDirtyChange={onDirtyChange}
+              onEditingChange={handleEditingChange}
+            />
+          )}
+        </PropSection>
+
+        {others.length > 0 && (
+          <PropSection title="其他文件">
+            <ul className="skill-files">
+              {others.map((p) => (
+                <li key={p}>{p}</li>
+              ))}
+            </ul>
+          </PropSection>
+        )}
       </div>
-      <div className="card-detail">
-        <span>{s.description}</span>
-      </div>
-    </article>
+    </>
   );
 }
 
-export function SkillsPage({ state, refresh, toast, confirm, openSkill }: Props) {
+function SkillCreate({ onCancelCreate, onCreated, onDirtyChange }: MasterDetailPageProps) {
+  const [name, setName] = useState('');
+  const [text, setText] = useState(blank);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const dirty = Boolean(name || text !== blank);
+  useEffect(() => {
+    onDirtyChange('create:skill', dirty);
+    return () => onDirtyChange('create:skill', false);
+  }, [dirty, onDirtyChange]);
+
+  const canCreate = Boolean(name.trim() && text.trim());
+
+  async function create() {
+    const trimmed = name.trim();
+    if (!canCreate) return;
+    setBusy(true);
+    setError('');
+    try {
+      await request('/skills/save', { name: trimmed, text, create: true });
+      await onCreated(trimmed);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
-    <section className="page">
-      <div className="stack">
-        {state.skills.length ? (
-          state.skills.map((s) => (
-            <SkillCard key={s.name} skill={s} refresh={refresh} toast={toast} confirm={confirm} openSkill={openSkill} />
-          ))
-        ) : (
-          <EmptyState icon="skill" title="暂无 skill" />
-        )}
+    <>
+      <DetailHeader title="新建 skill" />
+      <div className="md-detail-body">
+        <PropSection title="基本配置">
+          <PropRow label="skill 名称">
+            <input
+              aria-label="skill 名称"
+              className="mono"
+              placeholder="例如：deploy-notes"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </PropRow>
+        </PropSection>
+        <PropSection title="SKILL.md">
+          <AutoTextarea aria-label="SKILL.md" className="mono" minRows={14} value={text} onChange={setText} />
+        </PropSection>
       </div>
-    </section>
+      <CreateFooter canCreate={canCreate} busy={busy} error={error} onCancel={onCancelCreate} onCreate={create} />
+    </>
+  );
+}
+
+export function SkillsPage(props: MasterDetailPageProps) {
+  const { state, selectedId, onSelect, creating, onStartCreate } = props;
+  const active = state.skills.find((s) => s.name === selectedId) ?? state.skills[0];
+
+  const list = state.skills.length
+    ? state.skills.map((s) => (
+        <MasterItem
+          key={s.name}
+          active={!creating && active?.name === s.name}
+          icon={<Icon name="skill" />}
+          title={<span className="mono">{s.name}</span>}
+          badge={<Badge tone={s.preload ? 'ok' : 'neutral'}>{loadingLabel(s.preload)}</Badge>}
+          meta={s.description}
+          onClick={() => onSelect(s.name)}
+        />
+      ))
+    : null;
+
+  const detail = creating ? (
+    <SkillCreate {...props} />
+  ) : active ? (
+    <SkillDetail key={active.name} {...props} skill={active} />
+  ) : (
+    <div className="md-empty-detail">用列表标题右边的 + 新建 skill。</div>
+  );
+
+  return (
+    <MasterDetail
+      title="Skills"
+      createLabel="新建 skill"
+      onCreate={onStartCreate}
+      list={list}
+      listEmpty={state.skills.length ? undefined : <div className="empty-state">暂无 skill</div>}
+      detail={detail}
+    />
   );
 }

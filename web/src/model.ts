@@ -230,6 +230,29 @@ export const formatLogTime = (time: number) =>
     second: '2-digit',
   });
 
+// Compact relative time label for master lists (for example "刚刚", "15 分钟前", "3 小时前", or "10/12").
+export function formatRelativeTime(time: number, now = Date.now()) {
+  const diff = Math.max(0, now - time);
+  const mins = Math.floor(diff / 60_000);
+  if (mins < 1) return '刚刚';
+  if (mins < 60) return `${mins} 分钟前`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours} 小时前`;
+  const days = Math.floor(hours / 24);
+  if (days < 14) return `${days} 天前`;
+  return new Date(time).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' });
+}
+
+// First non-empty line of an automation task's text, used as its concise list/header title.
+export function scheduleHeadline(task: string) {
+  const line =
+    task
+      .split('\n')
+      .map((s) => s.trim())
+      .find(Boolean) || task.trim();
+  return line || '未命名任务';
+}
+
 const registrationMessages: { [status: string]: string } = {
   starting: '正在打开飞书…',
   pending: '等待飞书确认',
