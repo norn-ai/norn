@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ConsoleMachine, ConsoleProject, ConsoleSchedule, ConsoleTopic } from '../../console-state.ts';
+import type { ConsoleMachine, ConsoleProject, ConsoleTopic } from '../../console-state.ts';
 import type { AgentConfig, Binding } from '../../state.ts';
 import { onUnauthorized, request } from './api.ts';
 import { PageHeading } from './components/PageHeading.tsx';
@@ -17,8 +17,6 @@ import { MachineDialog } from './dialogs/MachineDialog.tsx';
 import type { SavedMachine } from './dialogs/MachineDialog.tsx';
 import { ProjectDialog } from './dialogs/ProjectDialog.tsx';
 import { RegistrationDialog } from './dialogs/RegistrationDialog.tsx';
-import { ScheduleDetailDialog } from './dialogs/ScheduleDetailDialog.tsx';
-import { ScheduleDialog } from './dialogs/ScheduleDialog.tsx';
 import { SessionDetailDialog } from './dialogs/SessionDetailDialog.tsx';
 import { SkillDialog } from './dialogs/SkillDialog.tsx';
 import { assign, reload } from './location.ts';
@@ -49,8 +47,6 @@ type DialogKind =
   | 'binding'
   | 'registration'
   | 'session'
-  | 'schedule'
-  | 'schedule-detail'
   | 'confirm';
 type DialogProps = {
   machine?: ConsoleMachine | SavedMachine;
@@ -60,8 +56,6 @@ type DialogProps = {
   agentConfig?: AgentConfig;
   binding?: Binding;
   topic?: ConsoleTopic;
-  schedule?: ConsoleSchedule;
-  scheduleId?: string;
   previousId?: string;
   confirm?: ConfirmRequest;
 };
@@ -280,8 +274,9 @@ export function App() {
     projects: () => openDialog('project'),
     agentConfigs: () => openDialog('agent-config'),
     skills: () => openDialog('skill'),
-    schedules: () => openDialog('schedule'),
   };
+  const splitPages: Page[] = ['schedules'];
+  const isSplit = splitPages.includes(page);
   const pageProps: PageProps = {
     state,
     refresh,
@@ -298,59 +293,57 @@ export function App() {
     onCreated: createdItem,
     onDirtyChange,
   };
-  void masterDetailProps;
   return (
     <>
       <div className="shell">
         <Sidebar state={state} page={page} online={online} open={menuOpen} onNavigate={navigate} onLogout={logout} />
         <main>
           <Topbar page={page} onMenu={() => setMenuOpen((open) => !open)} />
-          <div className="page-scroll">
-            <div className="content">
-              <PageHeading info={info} onAction={pageActions[page]} />
-              {page === 'platforms' && <PlatformsPage {...pageProps} openApp={(app) => openDialog('app', { app })} />}
-              {page === 'machines' && (
-                <MachinesPage
-                  {...pageProps}
-                  openMachine={(machine) => openDialog('machine', { machine })}
-                  openToken={(machine) => openDialog('client-token', { machine })}
-                />
-              )}
-              {page === 'bindings' && (
-                <BindingsPage
-                  {...pageProps}
-                  openBinding={(binding) => openDialog('binding', { binding })}
-                  openSessions={openSessionsForBinding}
-                />
-              )}
-              {page === 'projects' && (
-                <ProjectsPage {...pageProps} openProject={(project) => openDialog('project', { project })} />
-              )}
-              {page === 'agentConfigs' && (
-                <AgentConfigsPage
-                  {...pageProps}
-                  openConfig={(agentConfig) => openDialog('agent-config', { agentConfig })}
-                />
-              )}
-              {page === 'skills' && <SkillsPage {...pageProps} openSkill={(skill) => openDialog('skill', { skill })} />}
-              {page === 'sessions' && (
-                <SessionsPage
-                  state={state}
-                  bindingId={sessionBindingFilter}
-                  onBindingChange={setSessionBindingFilter}
-                  openSession={(topic) => openDialog('session', { topic })}
-                />
-              )}
-              {page === 'schedules' && (
-                <SchedulesPage
-                  {...pageProps}
-                  openSchedule={(schedule) => openDialog('schedule', { schedule })}
-                  openDetail={(schedule) => openDialog('schedule-detail', { scheduleId: schedule.id })}
-                />
-              )}
-              {page === 'logs' && <LogsPage state={state} />}
+          {isSplit ? (
+            <div className="page-split">{page === 'schedules' && <SchedulesPage {...masterDetailProps} />}</div>
+          ) : (
+            <div className="page-scroll">
+              <div className="content">
+                <PageHeading info={info} onAction={pageActions[page]} />
+                {page === 'platforms' && <PlatformsPage {...pageProps} openApp={(app) => openDialog('app', { app })} />}
+                {page === 'machines' && (
+                  <MachinesPage
+                    {...pageProps}
+                    openMachine={(machine) => openDialog('machine', { machine })}
+                    openToken={(machine) => openDialog('client-token', { machine })}
+                  />
+                )}
+                {page === 'bindings' && (
+                  <BindingsPage
+                    {...pageProps}
+                    openBinding={(binding) => openDialog('binding', { binding })}
+                    openSessions={openSessionsForBinding}
+                  />
+                )}
+                {page === 'projects' && (
+                  <ProjectsPage {...pageProps} openProject={(project) => openDialog('project', { project })} />
+                )}
+                {page === 'agentConfigs' && (
+                  <AgentConfigsPage
+                    {...pageProps}
+                    openConfig={(agentConfig) => openDialog('agent-config', { agentConfig })}
+                  />
+                )}
+                {page === 'skills' && (
+                  <SkillsPage {...pageProps} openSkill={(skill) => openDialog('skill', { skill })} />
+                )}
+                {page === 'sessions' && (
+                  <SessionsPage
+                    state={state}
+                    bindingId={sessionBindingFilter}
+                    onBindingChange={setSessionBindingFilter}
+                    openSession={(topic) => openDialog('session', { topic })}
+                  />
+                )}
+                {page === 'logs' && <LogsPage state={state} />}
+              </div>
             </div>
-          </div>
+          )}
         </main>
       </div>
       {/* !: client-token always opens with a machine. */}
@@ -412,29 +405,6 @@ export function App() {
       {dialog?.kind === 'session' && (
         <SessionDetailDialog key={dialog.key} topic={dialog.topic!} onClose={closeDialog} />
       )}
-      {dialog?.kind === 'schedule' && (
-        <ScheduleDialog
-          key={dialog.key}
-          schedule={dialog.schedule}
-          bindings={state.bindings}
-          onClose={closeDialog}
-          onSaved={saved}
-        />
-      )}
-      {dialog?.kind === 'schedule-detail' &&
-        (() => {
-          const schedule = state.schedules.find((s) => s.id === dialog.scheduleId);
-          if (!schedule) return null;
-          const bindingName = state.bindings.find((b) => b.id === schedule.bindingId)?.name ?? '已删除的绑定';
-          return (
-            <ScheduleDetailDialog
-              key={dialog.key}
-              schedule={schedule}
-              bindingName={bindingName}
-              onClose={closeDialog}
-            />
-          );
-        })()}
       {dialog?.kind === 'confirm' && (
         <ConfirmDialog
           key={dialog.key}
