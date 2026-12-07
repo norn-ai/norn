@@ -88,7 +88,7 @@ function MachineDetail({
             {!m.enabled && (
               <button
                 type="button"
-                className="icon-btn danger"
+                className="icon danger"
                 aria-label="移除"
                 title="移除机器"
                 onClick={() =>
@@ -100,9 +100,7 @@ function MachineDetail({
                   })
                 }
               >
-                <svg className="icon" aria-hidden="true">
-                  <use href="#i-trash" />
-                </svg>
+                <Icon name="trash" />
               </button>
             )}
           </>

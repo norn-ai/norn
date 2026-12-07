@@ -4,6 +4,7 @@ import { request } from '../api.ts';
 import { ActionButton } from '../components/ActionButton.tsx';
 import { AppAvatar } from '../components/AppAvatar.tsx';
 import { StatusBadge } from '../components/Badge.tsx';
+import { Icon } from '../components/Icon.tsx';
 import {
   AutoTextarea,
   InlineSelect,
@@ -109,15 +110,11 @@ function InlineSecret({
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={onKeyDown}
         />
-        <button type="button" className="icon-btn" aria-label="保存" disabled={saving} onClick={submit}>
-          <svg className="icon" aria-hidden="true">
-            <use href="#i-check" />
-          </svg>
+        <button type="button" className="icon inline-confirm" aria-label="保存" disabled={saving} onClick={submit}>
+          <Icon name="check" />
         </button>
-        <button type="button" className="icon-btn" aria-label="取消" disabled={saving} onClick={cancel}>
-          <svg className="icon" aria-hidden="true">
-            <use href="#i-close" />
-          </svg>
+        <button type="button" className="icon" aria-label="取消" disabled={saving} onClick={cancel}>
+          <Icon name="close" />
         </button>
       </div>
       {error && (
@@ -186,7 +183,7 @@ function AppDetail({ app, state, refresh, toast, confirm, onDirtyChange }: Props
             {!app.enabled && (
               <button
                 type="button"
-                className="icon-btn danger"
+                className="icon danger"
                 aria-label="移除"
                 title="移除飞书应用"
                 onClick={() =>
@@ -198,9 +195,7 @@ function AppDetail({ app, state, refresh, toast, confirm, onDirtyChange }: Props
                   })
                 }
               >
-                <svg className="icon" aria-hidden="true">
-                  <use href="#i-trash" />
-                </svg>
+                <Icon name="trash" />
               </button>
             )}
           </>

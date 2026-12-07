@@ -2,6 +2,7 @@ import type { Binding } from '../../../state.ts';
 import { request } from '../api.ts';
 import { AppAvatar } from '../components/AppAvatar.tsx';
 import { Badge } from '../components/Badge.tsx';
+import { Icon } from '../components/Icon.tsx';
 import { InlineSelect, InlineSwitch, PropRow, PropSection } from '../components/InlineFields.tsx';
 import { DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
 import { bindingStatus, chatTypeLabel } from '../model.ts';
@@ -66,7 +67,7 @@ function BindingDetail({ binding: b, state, refresh, toast, confirm, openSession
             )}
             <button
               type="button"
-              className="icon-btn danger"
+              className="icon danger"
               aria-label="解除"
               title="解除绑定"
               onClick={() =>
@@ -81,9 +82,7 @@ function BindingDetail({ binding: b, state, refresh, toast, confirm, openSession
                 })
               }
             >
-              <svg className="icon" aria-hidden="true">
-                <use href="#i-trash" />
-              </svg>
+              <Icon name="trash" />
             </button>
           </>
         }

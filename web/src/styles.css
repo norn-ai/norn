@@ -590,8 +590,8 @@ dialog h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; }
 .md-item-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
 .md-item-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; font-weight: 500; color: var(--ink); }
 .md-item-sub { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; font-size: var(--text-xs); color: var(--muted); }
-.md-item-meta { display: inline-flex; align-items: center; gap: 5px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.md-item-meta .i { width: 13px; height: 13px; color: var(--faint); }
+.md-item-meta { display: block; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.md-item-meta .i { width: 13px; height: 13px; margin-right: 5px; vertical-align: -2px; color: var(--faint); }
 .md-item-aside { flex: none; font-size: 11.5px; color: var(--faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 .md-detail { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--panel); }
@@ -608,11 +608,11 @@ dialog h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; }
 .md-detail-actions .icon.danger:hover:not(:disabled) { background: var(--bad-dim); color: var(--bad); }
 .md-detail-actions .secondary { height: 28px; padding: 0 10px; font-size: var(--text-xs); }
 
-.md-detail-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 24px 40px; }
+.md-detail-scroll, .md-detail-body { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 24px 40px; }
 .md-detail-split { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 288px; overflow: hidden; }
 .md-detail-main { min-width: 0; min-height: 0; overflow-y: auto; padding: 20px 24px 40px; }
 .md-detail-props { min-width: 0; min-height: 0; overflow-y: auto; padding: 20px 20px 40px; border-left: 1px solid var(--line); }
-.md-detail-empty { flex: 1; display: grid; place-items: center; padding: 32px; }
+.md-detail-empty, .md-empty-detail { flex: 1; display: grid; place-items: center; padding: 32px; color: var(--faint); font-size: var(--text-sm); }
 .md-detail-empty .empty-state { width: min(400px, 100%); }
 .md-detail-empty .primary { margin-top: 16px; }
 
@@ -686,7 +686,7 @@ dialog h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; }
 /* ---------- responsive ---------- */
 @media (max-width: 1180px) {
   .md-layout { grid-template-columns: 252px minmax(0, 1fr); }
-  .md-detail-split { grid-template-columns: minmax(0, 1fr); overflow-y: auto; }
+  .md-detail-split { display: block; overflow-y: auto; }
   .md-detail-main, .md-detail-props { overflow: visible; }
   .md-detail-props { border-left: 0; border-top: 1px solid var(--line); }
 }
@@ -714,7 +714,7 @@ dialog h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; }
   .md-layout { grid-template-columns: minmax(0, 1fr); overflow-y: auto; }
   .md-list { border-right: 0; border-bottom: 1px solid var(--line); max-height: 40dvh; }
   .md-detail-head { padding: 8px 16px; }
-  .md-detail-scroll, .md-detail-main, .md-detail-props { padding: 16px; }
+  .md-detail-scroll, .md-detail-body, .md-detail-main, .md-detail-props { padding: 16px; }
   .md-create-bar { padding: 10px 16px; }
   .shell { grid-template-columns: minmax(0, 1fr); padding: 0; }
   .shell > main { border: 0; border-radius: 0; box-shadow: none; }

@@ -76,7 +76,7 @@ function SkillDetail({ skill: s, refresh, toast, confirm, onDirtyChange }: Maste
             {!s.preload && (
               <button
                 type="button"
-                className="icon-btn danger"
+                className="icon danger"
                 aria-label="删除"
                 title="删除 skill"
                 onClick={() =>
@@ -88,9 +88,7 @@ function SkillDetail({ skill: s, refresh, toast, confirm, onDirtyChange }: Maste
                   })
                 }
               >
-                <svg className="icon" aria-hidden="true">
-                  <use href="#i-trash" />
-                </svg>
+                <Icon name="trash" />
               </button>
             )}
           </>
