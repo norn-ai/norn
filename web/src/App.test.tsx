@@ -1040,7 +1040,7 @@ test('only disabled apps and machines offer configure/edit and remove', async ()
   await user.click(screen.getByRole('button', { name: /备用应用/ }));
   expect(within(detail()).getByRole('button', { name: '启用连接' })).toBeTruthy();
   expect(within(detail()).getByRole('button', { name: '移除' })).toBeTruthy();
-  expect(within(detail()).getByRole('button', { name: 'App ID' })).toBeTruthy();
+  expect(within(detail()).getByRole('button', { name: '凭证' })).toBeTruthy();
 
   await user.click(nav('机器连接'));
   expect(screen.queryByRole('button', { name: '机器名称' })).toBeNull();
@@ -1259,10 +1259,13 @@ test('platforms master-detail shows bot avatar fallback, inline edits disabled a
     }),
   );
 
-  // Switch API environment to custom domain and save address.
-  await user.selectOptions(within(detail()).getByLabelText('API 环境'), 'custom');
-  await user.click(within(detail()).getByRole('button', { name: '自定义域名地址' }));
-  await user.type(within(detail()).getByLabelText('自定义域名地址'), 'https://open.example.com{Enter}');
+  // Switch API environment to custom domain: selector keeps saved value until saved, and saves address on submit.
+  const envSelect = within(detail()).getByLabelText<HTMLSelectElement>('API 环境');
+  expect(envSelect.value).toBe('lark');
+  await user.selectOptions(envSelect, 'custom');
+  expect(envSelect.value).toBe('lark');
+  await user.type(within(detail()).getByLabelText('自定义域名地址'), 'https://open.example.com');
+  await user.click(within(detail()).getByRole('button', { name: '保存' }));
   await waitFor(() =>
     expect(bodyOf(fetch, '/api/apps/save')).toMatchObject({
       id: 'app-2',
@@ -1270,6 +1273,8 @@ test('platforms master-detail shows bot avatar fallback, inline edits disabled a
       allowedUsers: ['ou_a', 'ou_b', 'ou_c'],
     }),
   );
+  expect(envSelect.value).toBe('custom');
+  expect(within(detail()).getByText('https://open.example.com')).toBeTruthy();
 
   // Manual inline creation via RegistrationDialog's 手动接入 button.
   vi.spyOn(window, 'open').mockReturnValue({} as Window);
@@ -1291,6 +1296,100 @@ test('platforms master-detail shows bot avatar fallback, inline edits disabled a
     }),
   );
   expect(window.location.hash).toBe('#platforms/app-9');
+});
+
+test('platforms credentials edit requires secret when App ID changes, clears secret after save/failure, and reverts API environment on switch failure', async () => {
+  const state = sampleState();
+  state.apps[1].domain = 'https://open.example.com';
+  let failSave = '';
+  const fetch = stubFetch({
+    '/api/state': () => structuredClone(state),
+    '/api/apps/save': (body: {
+      id?: string;
+      name: string;
+      appId: string;
+      appSecret: string;
+      domain: ConsoleState['apps'][number]['domain'];
+      allowedUsers: string[];
+    }) => {
+      if (failSave) return reply({ error: failSave }, 400);
+      if (body.id) {
+        const old = state.apps.find((a) => a.id === body.id)!;
+        if (body.appId !== old.appId && !body.appSecret) return reply({ error: '请填写 App Secret' }, 400);
+        state.apps = state.apps.map((a) =>
+          a.id === body.id
+            ? { ...a, name: body.name, appId: body.appId, domain: body.domain, allowedUsers: body.allowedUsers }
+            : a,
+        );
+        return { id: body.id };
+      }
+      return reply({ error: '该应用已添加' }, 400);
+    },
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByRole('heading', { level: 1, name: '平台连接' });
+  const detail = () => document.querySelector<HTMLElement>('.md-detail')!;
+
+  await user.click(screen.getByRole('button', { name: /备用应用/ }));
+  // Custom-domain app shows its address and custom option.
+  const envSelect = within(detail()).getByLabelText<HTMLSelectElement>('API 环境');
+  expect(envSelect.value).toBe('custom');
+  expect(within(detail()).getByText('https://open.example.com')).toBeTruthy();
+
+  // Switching back to Feishu when backend rejects keeps selector at custom and shows error toast.
+  failSave = '保存域名失败';
+  await user.selectOptions(envSelect, 'feishu');
+  expect(await screen.findByRole('alert')).toBeTruthy();
+  expect(screen.getByRole('alert').textContent).toContain('保存域名失败');
+  expect(envSelect.value).toBe('custom');
+  failSave = '';
+
+  // Open combined credentials editor: changing App ID without secret keeps 保存 disabled.
+  await user.click(within(detail()).getByRole('button', { name: '凭证' }));
+  const appIdInput = within(detail()).getByLabelText<HTMLInputElement>('App ID');
+  const secretInput = within(detail()).getByLabelText<HTMLInputElement>('App Secret');
+  const saveBtn = within(detail()).getByRole<HTMLButtonElement>('button', { name: '保存' });
+  await user.clear(appIdInput);
+  await user.type(appIdInput, 'cli_new_id');
+  expect(saveBtn.disabled).toBe(true);
+
+  // Providing secret enables saving both App ID and App Secret in one request.
+  await user.type(secretInput, 'new-secret');
+  expect(saveBtn.disabled).toBe(false);
+  await user.click(saveBtn);
+  await waitFor(() =>
+    expect(bodyOf(fetch, '/api/apps/save')).toEqual({
+      id: 'app-2',
+      name: '备用应用',
+      appId: 'cli_new_id',
+      appSecret: 'new-secret',
+      domain: 'https://open.example.com',
+      allowedUsers: [],
+    }),
+  );
+
+  // Re-opening credentials editor starts with an empty secret; failed save clears secret and shows error.
+  await user.click(within(detail()).getByRole('button', { name: '凭证' }));
+  expect(within(detail()).getByLabelText<HTMLInputElement>('App Secret').value).toBe('');
+  failSave = '密钥无效';
+  await user.type(within(detail()).getByLabelText('App Secret'), 'bad-secret');
+  await user.click(within(detail()).getByRole('button', { name: '保存' }));
+  expect(await within(detail()).findByText('密钥无效')).toBeTruthy();
+  expect(within(detail()).getByLabelText<HTMLInputElement>('App Secret').value).toBe('');
+  await user.click(within(detail()).getByRole('button', { name: '取消' }));
+  failSave = '';
+
+  // Manual create failure clears secret and shows error in CreateFooter.
+  vi.spyOn(window, 'open').mockReturnValue({} as Window);
+  await user.click(screen.getByRole('button', { name: '添加飞书' }));
+  await user.click(within(dialog()).getByRole('button', { name: '手动接入' }));
+  await user.type(within(detail()).getByLabelText('应用名称'), '重复应用');
+  await user.type(within(detail()).getByLabelText('App ID'), 'cli_dup');
+  await user.type(within(detail()).getByLabelText('App Secret'), 'create-secret');
+  await user.click(within(detail()).getByRole('button', { name: '创建' }));
+  expect(await within(detail()).findByText('该应用已添加')).toBeTruthy();
+  expect(within(detail()).getByLabelText<HTMLInputElement>('App Secret').value).toBe('');
 });
 
 test('destructive actions ask for confirmation before sending a request, and cancelling sends nothing', async () => {

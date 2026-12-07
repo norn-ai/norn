@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import type { KeyboardEvent } from 'react';
 import { request } from '../api.ts';
 import { ActionButton } from '../components/ActionButton.tsx';
 import { AppAvatar } from '../components/AppAvatar.tsx';
@@ -33,108 +32,139 @@ type SavePatch = {
 const domainName = (domain: string) =>
   domain === 'lark' ? 'Lark 国际版' : domain.startsWith('https://') ? domain : '飞书开放平台';
 
-// Click-to-edit password field for App Secret. Always starts empty and clears after saving.
-function InlineSecret({
+// Combined inline editor for App ID and App Secret: changing App ID requires providing a new App Secret in the same
+// save because the backend rejects an App ID change without a secret. Always clears the secret input after submit.
+function InlineCredentials({
   fieldKey,
+  appId,
   onSave,
   onDirtyChange,
 }: {
   fieldKey: string;
-  onSave: (secret: string) => Promise<void>;
+  appId: string;
+  onSave: (next: { appId: string; appSecret: string }) => Promise<void>;
   onDirtyChange?: (key: string, dirty: boolean) => void;
 }) {
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState('');
+  const [draftAppId, setDraftAppId] = useState(appId);
+  const [draftSecret, setDraftSecret] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    onDirtyChange?.(fieldKey, editing && draft.length > 0);
+    if (!editing) setDraftAppId(appId);
+  }, [appId, editing]);
+
+  const trimmedAppId = draftAppId.trim();
+  const appIdChanged = trimmedAppId !== appId;
+  const dirty = editing && (appIdChanged || draftSecret.length > 0);
+
+  useEffect(() => {
+    onDirtyChange?.(fieldKey, dirty);
     return () => onDirtyChange?.(fieldKey, false);
-  }, [fieldKey, editing, draft, onDirtyChange]);
+  }, [fieldKey, dirty, onDirtyChange]);
+
+  const canSave = Boolean(trimmedAppId) && (appIdChanged ? Boolean(draftSecret) : Boolean(draftSecret));
+
+  function start() {
+    setDraftAppId(appId);
+    setDraftSecret('');
+    setError('');
+    setEditing(true);
+  }
 
   function cancel() {
-    setDraft('');
+    setDraftAppId(appId);
+    setDraftSecret('');
     setError('');
     setEditing(false);
   }
 
   async function submit() {
-    if (!draft) {
-      setEditing(false);
-      return;
-    }
+    if (!canSave) return;
     setSaving(true);
     setError('');
     try {
-      await onSave(draft);
-      setDraft('');
+      await onSave({ appId: trimmedAppId, appSecret: draftSecret });
       setEditing(false);
     } catch (e) {
       setError((e as Error).message);
     } finally {
+      setDraftSecret('');
       setSaving(false);
-    }
-  }
-
-  function onKeyDown(e: KeyboardEvent<HTMLInputElement>) {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      submit();
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      cancel();
     }
   }
 
   if (!editing) {
     return (
-      <button type="button" className="inline-text-view empty" aria-label="App Secret" onClick={() => setEditing(true)}>
-        <span>••••••••（点击更新密钥）</span>
+      <button type="button" className="inline-text-view mono" aria-label="凭证" onClick={start}>
+        <span>{appId}</span>
+        <span className="muted-cell"> · 修改凭证</span>
       </button>
     );
   }
 
   return (
-    <div className="inline-edit-wrap">
-      <div className="inline-edit-row">
+    <div className="inline-textarea-edit">
+      <div className="prop-rows">
+        <input
+          aria-label="App ID"
+          className="mono"
+          autoFocus
+          placeholder="cli_…"
+          value={draftAppId}
+          disabled={saving}
+          onChange={(e) => setDraftAppId(e.target.value)}
+        />
         <input
           aria-label="App Secret"
           className="mono"
           type="password"
           autoComplete="new-password"
-          autoFocus
-          placeholder="填写新密钥"
-          value={draft}
+          placeholder={appIdChanged ? '更换 App ID 时请填写新的 App Secret' : '填写新的 App Secret'}
+          value={draftSecret}
           disabled={saving}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={onKeyDown}
+          onChange={(e) => setDraftSecret(e.target.value)}
         />
-        <button type="button" className="icon inline-confirm" aria-label="保存" disabled={saving} onClick={submit}>
-          <Icon name="check" />
-        </button>
-        <button type="button" className="icon" aria-label="取消" disabled={saving} onClick={cancel}>
-          <Icon name="close" />
-        </button>
       </div>
-      {error && (
-        <p className="inline-error" role="alert">
+      <div className="inline-textarea-footer">
+        <span className="inline-error" role={error ? 'alert' : undefined}>
           {error}
-        </p>
-      )}
+        </span>
+        <div className="inline-textarea-actions">
+          <button type="button" className="secondary" disabled={saving} onClick={cancel}>
+            取消
+          </button>
+          <button type="button" className="primary" disabled={!canSave || saving} onClick={submit}>
+            保存
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
 
 function AppDetail({ app, state, refresh, toast, confirm, onDirtyChange }: Props & { app: ConsoleApp }) {
   const isCustomDomain = app.domain.startsWith('https://');
-  const [customMode, setCustomMode] = useState(isCustomDomain);
+  const savedPlatform = isCustomDomain ? 'custom' : app.domain === 'lark' ? 'lark' : 'feishu';
+  const [editingCustom, setEditingCustom] = useState(false);
+  const [customDraft, setCustomDraft] = useState(isCustomDomain ? app.domain : '');
+  const [customSaving, setCustomSaving] = useState(false);
+  const [customError, setCustomError] = useState('');
   const showError = (msg: string) => toast(msg, 'error');
   const bindingCount = state.bindings.filter((b) => b.appId === app.id).length;
 
   useEffect(() => {
-    setCustomMode(app.domain.startsWith('https://'));
+    setEditingCustom(false);
+    setCustomDraft(app.domain.startsWith('https://') ? app.domain : '');
+    setCustomError('');
   }, [app.id, app.domain]);
+
+  useEffect(() => {
+    const key = `app:${app.id}:customDomain`;
+    onDirtyChange?.(key, editingCustom && customDraft.trim() !== (isCustomDomain ? app.domain : ''));
+    return () => onDirtyChange?.(key, false);
+  }, [app.id, app.domain, isCustomDomain, editingCustom, customDraft, onDirtyChange]);
 
   async function act(path: string, body: unknown, message?: string) {
     await request(path, body);
@@ -154,7 +184,20 @@ function AppDetail({ app, state, refresh, toast, confirm, onDirtyChange }: Props
     await refresh();
   }
 
-  const platformValue = customMode ? 'custom' : app.domain === 'lark' ? 'lark' : 'feishu';
+  async function saveCustomDomain() {
+    const trimmed = customDraft.trim();
+    if (!trimmed) return;
+    setCustomSaving(true);
+    setCustomError('');
+    try {
+      await saveField({ domain: trimmed });
+      setEditingCustom(false);
+    } catch (e) {
+      setCustomError((e as Error).message);
+    } finally {
+      setCustomSaving(false);
+    }
+  }
 
   return (
     <>
@@ -229,17 +272,14 @@ function AppDetail({ app, state, refresh, toast, confirm, onDirtyChange }: Props
               />
             )}
           </PropRow>
-          <PropRow label="App ID">
+          <PropRow label="凭证">
             {app.enabled ? (
               <code className="mono">{app.appId}</code>
             ) : (
-              <InlineText
-                fieldKey={`app:${app.id}:appId`}
-                ariaLabel="App ID"
-                value={app.appId}
-                placeholder="cli_…"
-                mono
-                onSave={(next) => saveField({ appId: next.trim() })}
+              <InlineCredentials
+                fieldKey={`app:${app.id}:credentials`}
+                appId={app.appId}
+                onSave={({ appId, appSecret }) => saveField({ appId, appSecret })}
                 onDirtyChange={onDirtyChange}
               />
             )}
@@ -250,7 +290,7 @@ function AppDetail({ app, state, refresh, toast, confirm, onDirtyChange }: Props
             ) : (
               <InlineSelect
                 ariaLabel="API 环境"
-                value={platformValue}
+                value={savedPlatform}
                 options={[
                   { value: 'feishu', label: '飞书开放平台' },
                   { value: 'lark', label: 'Lark 国际版' },
@@ -258,36 +298,75 @@ function AppDetail({ app, state, refresh, toast, confirm, onDirtyChange }: Props
                 ]}
                 onSave={async (next) => {
                   if (next === 'custom') {
-                    setCustomMode(true);
+                    setCustomDraft(isCustomDomain ? app.domain : '');
+                    setCustomError('');
+                    setEditingCustom(true);
                     return;
                   }
-                  setCustomMode(false);
                   await saveField({ domain: next });
+                  setEditingCustom(false);
                 }}
                 onError={showError}
               />
             )}
           </PropRow>
-          {!app.enabled && customMode && (
+          {!app.enabled && editingCustom && (
             <PropRow label="自定义域名地址">
-              <InlineText
-                fieldKey={`app:${app.id}:domain`}
-                ariaLabel="自定义域名地址"
-                value={isCustomDomain ? app.domain : ''}
-                placeholder="https://open.example.com"
-                mono
-                onSave={(next) => saveField({ domain: next.trim() })}
-                onDirtyChange={onDirtyChange}
-              />
+              <div className="inline-textarea-edit">
+                <input
+                  aria-label="自定义域名地址"
+                  className="mono"
+                  type="url"
+                  autoFocus
+                  placeholder="https://open.example.com"
+                  value={customDraft}
+                  disabled={customSaving}
+                  onChange={(e) => setCustomDraft(e.target.value)}
+                />
+                <div className="inline-textarea-footer">
+                  <span className="inline-error" role={customError ? 'alert' : undefined}>
+                    {customError}
+                  </span>
+                  <div className="inline-textarea-actions">
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={customSaving}
+                      onClick={() => {
+                        setEditingCustom(false);
+                        setCustomError('');
+                      }}
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={!customDraft.trim() || customSaving}
+                      onClick={saveCustomDomain}
+                    >
+                      保存
+                    </button>
+                  </div>
+                </div>
+              </div>
             </PropRow>
           )}
-          {!app.enabled && (
-            <PropRow label="App Secret">
-              <InlineSecret
-                fieldKey={`app:${app.id}:secret`}
-                onSave={(secret) => saveField({ appSecret: secret })}
-                onDirtyChange={onDirtyChange}
-              />
+          {!editingCustom && isCustomDomain && (
+            <PropRow label="自定义域名地址">
+              {app.enabled ? (
+                <code className="mono">{app.domain}</code>
+              ) : (
+                <InlineText
+                  fieldKey={`app:${app.id}:domain`}
+                  ariaLabel="自定义域名地址"
+                  value={app.domain}
+                  placeholder="https://open.example.com"
+                  mono
+                  onSave={(next) => saveField({ domain: next.trim() })}
+                  onDirtyChange={onDirtyChange}
+                />
+              )}
             </PropRow>
           )}
           <PropRow label="允许操作的用户 open_id">
