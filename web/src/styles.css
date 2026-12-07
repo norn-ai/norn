@@ -639,11 +639,14 @@ dialog h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; }
 .prop-rows { display: grid; gap: 10px; }
 .prop-row {
   display: grid;
-  grid-template-columns: 92px minmax(0, 1fr);
+  grid-template-columns: 108px minmax(0, 1fr);
   gap: 10px;
   align-items: start;
   font-size: var(--text-sm);
   line-height: 20px;
+}
+.md-detail-props .prop-row {
+  grid-template-columns: 92px minmax(0, 1fr);
 }
 .prop-label {
   padding-top: 5px;
@@ -701,7 +704,7 @@ dialog h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; }
 .prop-notes {
   display: grid;
   gap: 4px;
-  padding-left: 102px;
+  padding-left: 118px;
 }
 .prop-notes .dialog-note {
   margin-top: 0;
