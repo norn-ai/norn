@@ -230,7 +230,7 @@ nav { display: grid; gap: 2px; }
 .theme-toggle { margin-left: auto; }
 .mobile { display: none; }
 .page-scroll { flex: 1; min-height: 0; overflow: auto; }
-.content { max-width: 1180px; padding: 20px 28px 56px; }
+.content { padding: 20px 24px 40px; }
 
 /* ---------- page heading ---------- */
 /* min-height: the action button plus the bottom padding, so pages without an action line up. */
@@ -306,6 +306,7 @@ p.error:empty { display: none; }
 
 /* ---------- machines ---------- */
 .agents { border-top: 1px solid var(--line); }
+.machine-agents { border: 1px solid var(--line-2); border-radius: var(--radius-md); overflow: hidden; }
 .agent-row { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 6px var(--space-4); }
 .agent-row + .agent-row { border-top: 1px solid var(--line-faint); }
 .agent-row:hover { background: var(--wash); }
@@ -313,9 +314,9 @@ p.error:empty { display: none; }
 .agent-dot.ok { background: var(--ok); }
 .agent-dot.warn { background: var(--warn); }
 .agent-dot.error { background: var(--bad); }
-.agent-main { display: flex; align-items: baseline; gap: 12px; flex: 1; min-width: 0; }
-.agent-main strong { flex: none; min-width: 96px; font: 600 var(--text-sm)/1.4 var(--mono); color: var(--ink); }
-.agent-main small { flex: 1; min-width: 0; overflow: hidden; font: var(--text-xs)/1.4 var(--mono); color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.agent-main { display: grid; grid-template-columns: 140px minmax(0, 1fr); align-items: baseline; gap: 12px; flex: 1; min-width: 0; }
+.agent-main strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 var(--text-sm)/1.4 var(--mono); color: var(--ink); }
+.agent-main small { min-width: 0; overflow: hidden; font: var(--text-xs)/1.4 var(--mono); color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
 .agent-meta { display: inline-flex; align-items: center; gap: 10px; flex: none; }
 .agent-note { flex: none; font-size: var(--text-xs); color: var(--faint); white-space: nowrap; }
 
@@ -599,6 +600,7 @@ dialog h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; }
 .md-item-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
 .md-item-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; font-weight: 500; color: var(--ink); }
 .md-item-sub { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; font-size: var(--text-xs); color: var(--muted); }
+.md-item-sub:has(.kb-item-meta) { align-items: flex-end; }
 .md-item-meta { display: block; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .md-item-meta .i { width: 13px; height: 13px; margin-right: 5px; vertical-align: -2px; color: var(--faint); }
 .md-item-aside { flex: none; font-size: 11.5px; color: var(--faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -612,7 +614,7 @@ dialog h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; }
 .md-detail-titles { min-width: 0; flex: 1; }
 .md-detail-title-row { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; min-width: 0; }
 .md-detail-title-row h2 { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 600; color: var(--ink); }
-.md-detail-subtitle { margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--text-xs)/1.4 var(--mono); color: var(--faint); }
+.md-detail-subtitle { margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--text-xs)/1.4 var(--sans); color: var(--faint); }
 .md-detail-actions { display: inline-flex; align-items: center; gap: 4px; flex: none; }
 .md-detail-actions .icon { width: 30px; height: 30px; border-radius: 7px; }
 .md-detail-actions .icon.danger:hover:not(:disabled) { background: var(--bad-dim); color: var(--bad); }
@@ -632,6 +634,7 @@ dialog h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; }
 
 .prop-section + .prop-section { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line); }
 .prop-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.prop-section-head .prop-hint { margin-top: 0; }
 .prop-section-head h3 { margin: 0; font-size: var(--text-xs); font-weight: 500; color: var(--muted); }
 .prop-rows { display: grid; gap: 10px; }
 .prop-row {
@@ -691,6 +694,18 @@ dialog h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; }
   display: inline-block;
   padding: 0;
   overflow-wrap: anywhere;
+}
+.prop-multiline {
+  white-space: pre-wrap;
+}
+.prop-notes {
+  display: grid;
+  gap: 4px;
+  padding-left: 102px;
+}
+.prop-notes .dialog-note {
+  margin-top: 0;
+  color: var(--faint);
 }
 .prop-hint { margin: 5px 0 0; font-size: var(--text-xs); line-height: 1.5; color: var(--faint); }
 
@@ -1014,7 +1029,7 @@ dialog h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; }
 .kb-source-main { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .kb-source-main time { font: var(--text-xs)/1.4 var(--mono); color: var(--faint); }
 .kb-source-main code { font-size: var(--text-xs); color: var(--muted); }
-.kb-source-link { display: inline-flex; align-items: center; gap: 3px; font-size: var(--text-xs); text-decoration: none; }
+.kb-source-link { display: inline-flex; align-items: center; gap: 3px; padding: 2px 6px; font-size: var(--text-xs); text-decoration: none; }
 .kb-source-link .i { width: 12px; height: 12px; }
 .kb-rev-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
 .kb-rev-actor { font-size: var(--text-xs); font-weight: 500; color: var(--ink-2); }
@@ -1076,9 +1091,10 @@ dialog h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; }
   .card-error { padding: 9px 14px; }
   .agent-row { flex-wrap: wrap; align-items: flex-start; padding: 8px 14px; }
   .agent-dot { margin: 6px 2px 0 0; }
-  .agent-main { flex-direction: column; gap: 2px; }
+  .agent-main { display: flex; flex-direction: column; gap: 2px; }
   .agent-main strong { min-width: 0; }
   .agent-main small { white-space: normal; overflow-wrap: anywhere; }
+  .prop-notes { padding-left: 0; }
   .agent-meta { margin-left: auto; }
   .table-wrap { overflow: visible; }
   table, thead, tbody, tr, td { display: block; min-width: 0; }

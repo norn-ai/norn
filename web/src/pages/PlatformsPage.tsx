@@ -206,7 +206,7 @@ function AppDetail({ app, state, refresh, toast, confirm, onDeleted, onDirtyChan
       <DetailHeader
         icon={<AppAvatar app={app} />}
         title={app.name}
-        subtitle={`${app.appId} · ${domainName(app.domain)}`}
+        subtitle={<span className="mono">{`${app.appId} · ${domainName(app.domain)}`}</span>}
         badge={<StatusBadge status={app.connection} />}
         actions={
           <>
@@ -381,7 +381,7 @@ function AppDetail({ app, state, refresh, toast, confirm, onDeleted, onDirtyChan
           <PropRow label="允许操作的用户 open_id">
             {app.enabled ? (
               app.allowedUsers.length ? (
-                <pre className="inline-text-view mono">{app.allowedUsers.join('\n')}</pre>
+                <div className="prop-static prop-multiline mono">{app.allowedUsers.join('\n')}</div>
               ) : (
                 <span className="muted-cell">未设置</span>
               )

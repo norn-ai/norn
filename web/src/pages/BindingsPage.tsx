@@ -71,7 +71,7 @@ function BindingDetail({
     <>
       <DetailHeader
         title={b.name}
-        subtitle={`${chatTypeLabel(b.chatType)} · ${b.chatId}`}
+        subtitle={<span className="mono">{`${chatTypeLabel(b.chatType)} · ${b.chatId}`}</span>}
         badge={<Badge tone={status.tone}>{status.label}</Badge>}
         actions={
           <>

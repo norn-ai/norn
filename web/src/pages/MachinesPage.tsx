@@ -24,7 +24,7 @@ function AgentRow({ agent }: { agent: ListedAgent }) {
   return (
     <div className="agent-row">
       <span className="agent-main">
-        <strong>{agent.name || agent.kind || 'Agent'}</strong>
+        <strong title={agent.name || agent.kind || 'Agent'}>{agent.name || agent.kind || 'Agent'}</strong>
         <small>{`${agent.ref} · ${agent.cwd || ''}`}</small>
       </span>
       <span className="agent-meta">
@@ -74,7 +74,7 @@ function MachineDetail({
       <DetailHeader
         icon={<Icon name="server" />}
         title={<span className="mono">{m.name}</span>}
-        subtitle={m.runtime ? `运行时 ${m.runtime}` : undefined}
+        subtitle={m.runtime ? <span className="mono">{`运行时 ${m.runtime}`}</span> : undefined}
         badge={<StatusBadge status={m.state} />}
         actions={
           <>

@@ -61,7 +61,11 @@ function SessionDetail({ topic }: { topic: ConsoleTopic }) {
       <DetailHeader
         title={detail?.title ?? topic.title}
         badge={<Badge tone={status.tone}>{status.label}</Badge>}
-        subtitle={<time dateTime={new Date(topic.createdAt).toISOString()}>{formatDateTime(topic.createdAt)}</time>}
+        subtitle={
+          <time className="mono" dateTime={new Date(topic.createdAt).toISOString()}>
+            {formatDateTime(topic.createdAt)}
+          </time>
+        }
         actions={
           detail?.feishuUrl ? (
             <a className="secondary session-feishu-link" href={detail.feishuUrl} target="_blank" rel="noreferrer">
