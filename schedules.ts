@@ -135,9 +135,8 @@ function runPrompt(s: Schedule, b: Binding, n: number, due: number, options: Run
   ].join('\n');
 }
 
-// A schedule as list returns it: without its runs, active state, sent buffer or message queue, with its trigger kind and next run time.
+// A schedule as list returns it: without its runs, active state, sent buffer or message queue, with the time of its next run.
 export type Listed = Omit<Schedule, 'runs' | 'active' | 'sent' | 'pendingMessages' | 'seenMessageIds'> & {
-  trigger: TriggerKind;
   next: number | null;
 };
 
@@ -441,7 +440,6 @@ export class Schedules {
         const { runs, active, sent, pendingMessages, seenMessageIds, ...rest } = s;
         return {
           ...structuredClone(rest),
-          trigger: triggerOf(s),
           next: this.describeSchedule(s, now).nextRun,
         };
       });
