@@ -24,11 +24,12 @@ export const usage = `用法：
 管理定时任务的操作由 Bridge 开的飞书话题里的 Agent 运行，管理这个话题所在绑定上的定时任务；send 由独立运行（run 模式）中的定时任务 Agent 运行，以机器人身份往绑定聊天发消息。命令只连本机的 Bridge 客户端，由客户端转给 Bridge。
 
 操作：
-  add      提交一个新的定时任务。不直接生效：Bridge 在这个话题里发一张确认卡片，写明时间、接下来 5 次运行、任务文字和模式，
-           所有者点「确认」才生效，点「取消」或者 30 分钟内没有点就作废。命令输出卡片已发出和它的过期时间。
-  list     这个绑定上的定时任务：ID 的前 8 位、模式、时间的文字描述、时区和表达式、是否暂停、下一次运行、任务文字的开头。
-  runs     一个定时任务最近 20 次运行：计划时间、运行状态与次数（晚了一分钟以上时写补跑时间）、完成结论，以及跳过、错过和失败的原因。
-  update   修改时间、时区或任务文字，至少给一项；和 add 一样要所有者在确认卡片上点「确认」。模式不能改，要换模式就 remove 后重新 add。
+  add      提交一个新的定时任务（仅支持定时触发；收到消息时触发的任务由所有者在控制台或接口创建）。不直接生效：Bridge 在这个话题里
+           发一张确认卡片，写明时间、接下来 5 次运行、任务文字和模式，所有者点「确认」才生效，点「取消」或者 30 分钟内没有点就作废。
+           命令输出卡片已发出和它的过期时间。
+  list     这个绑定上的自动化任务（含定时和收到消息时触发）：ID 的前 8 位、模式、触发方式、是否暂停、下一次运行（定时任务）、任务文字的开头。
+  runs     一个任务最近 20 次运行：计划或触发时间、运行状态与次数（晚了一分钟以上时写补跑时间）、完成结论，以及跳过、错过和失败的原因。
+  update   修改时间、时区或任务文字，至少给一项；收到消息时触发的任务没有定时时间，只能用 --task 修改任务文字。和 add 一样要所有者在确认卡片上点「确认」。模式和触发方式不能改。
   pause    暂停，立即生效。暂停期间的时间恢复后不补跑。
   resume   恢复，立即生效，下一次运行从恢复的时刻算起。
   remove   删除，立即生效。
@@ -114,10 +115,12 @@ export function parse(args: string[]): ScheduleRequest & { op?: string; json: bo
 type Entry = Answer<'list'>['schedules'][number];
 type Proposed = Answer<'add'>['proposal'];
 const at = (ms: number, timeZone: string) => when(ms, timeZone, { weekday: true });
+const localTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+const tzOf = (s: Pick<Entry, 'timeZone'>) => s.timeZone ?? localTimeZone();
 const short = (id: string) => id.slice(0, 8);
 const where = (s: Entry) =>
   s.mode === 'run' ? '独立运行' : s.here ? '发进这个话题' : `发进话题「${s.topicTitle ?? '已删除的话题'}」`;
-const nextRun = (s: Entry) => (s.next == null ? '不会再运行' : at(s.next, s.timeZone));
+const nextRun = (s: Entry) => (s.next == null ? '不会再运行' : at(s.next, tzOf(s)));
 const outcomes: { [outcome: string]: string } = {
   running: '运行中',
   done: '已完成',
@@ -129,21 +132,26 @@ const outcomes: { [outcome: string]: string } = {
 // Run r of schedule s as lines: when it was due (and the last time missed with it), what happened, which run, when it ran late,
 // and for completed topic-less runs, the conclusion on an indented second line.
 function run(s: Entry, r: Run) {
-  const due = at(r.due, s.timeZone) + (r.last ? ' 至 ' + at(r.last, s.timeZone) : '');
+  const tz = tzOf(s);
+  const due = at(r.due, tz) + (r.last ? ' 至 ' + at(r.last, tz) : '');
   const n = r.n ? ` · 第 ${r.n} 次` : '';
-  const late = r.at - r.due > 60000 ? ' · 补跑于 ' + at(r.at, s.timeZone) : '';
-  if (r.outcome === 'running') return `${due} · 运行中${n}${late}`;
+  const trigger = r.messageCount ? ` · 由 ${r.messageCount} 条消息触发` : r.manual ? ' · 手动立即运行' : '';
+  const late = !r.messageCount && !r.manual && r.at - r.due > 60000 ? ' · 补跑于 ' + at(r.at, tz) : '';
+  if (r.outcome === 'running') return `${due} · 运行中${n}${trigger}${late}`;
   if (r.outcome === 'done') {
     const sent = r.sentCount ? ` · 发了 ${r.sentCount} 条消息` : '';
     const bound = r.topicId ? ' · 已绑定话题' : '';
-    const head = `${due} · 已完成${n}${late}${sent}${bound}`;
+    const head = `${due} · 已完成${n}${trigger}${late}${sent}${bound}`;
     const summary = r.conclusion ? clip(r.conclusion.replace(/\s+/g, ' ').trim(), 300) : '（无回复）';
     return `${head}\n  结论：${summary}`;
   }
-  if (r.outcome === 'started') return `${due} · 已运行${n}${late}`;
-  return `${due} · ${outcomes[r.outcome] ?? r.outcome}：${r.reason}${n}`;
+  if (r.outcome === 'started') return `${due} · 已运行${n}${trigger}${late}`;
+  return `${due} · ${outcomes[r.outcome] ?? r.outcome}：${r.reason}${n}${trigger}`;
 }
 function proposed(p: Proposed) {
+  if (p.trigger === 'message') {
+    return `已在这个话题里发了修改自动化任务 ${short(p.scheduleId!)} 的确认卡片（收到消息时 · ${p.phrase}）。所有者在卡片上点「确认」后才生效；到 ${at(p.expiresAt, p.timeZone)} 还没有确认就作废。`;
+  }
   // A change names its schedule.
   const what = p.kind === 'add' ? '确认卡片' : `修改定时任务 ${short(p.scheduleId!)} 的确认卡片`,
     next = p.next.length ? '下次运行 ' + at(p.next[0], p.timeZone) : '之后不会再运行';
@@ -156,23 +164,40 @@ const formats: { [K in Op]: (r: Answer<K>) => string } = {
       ? `绑定「${r.binding.name}」上没有定时任务。`
       : [
           `绑定「${r.binding.name}」上有 ${r.schedules.length} 个定时任务：`,
-          ...r.schedules.flatMap((x) => [
-            `${short(x.id)} · ${where(x)} · ${x.phrase}（${x.timeZone}，cron：${x.cron}）${x.paused ? ' · 已暂停' : ''}`,
-            ...(x.paused ? [] : ['  下次运行：' + nextRun(x)]),
-            '  任务：' + clip(x.task.replace(/\s+/g, ' ').trim(), 200),
-          ]),
+          ...r.schedules.flatMap((x) =>
+            x.trigger === 'message'
+              ? [
+                  `${short(x.id)} · ${where(x)} · 收到消息时 · ${x.phrase}${x.paused ? ' · 已暂停' : ''}`,
+                  '  任务：' + clip(x.task.replace(/\s+/g, ' ').trim(), 200),
+                ]
+              : [
+                  `${short(x.id)} · ${where(x)} · ${x.phrase}（${x.timeZone}，cron：${x.cron}）${x.paused ? ' · 已暂停' : ''}`,
+                  ...(x.paused ? [] : ['  下次运行：' + nextRun(x)]),
+                  '  任务：' + clip(x.task.replace(/\s+/g, ' ').trim(), 200),
+                ],
+          ),
         ].join('\n'),
   runs: ({ schedule: s, runs }) =>
     !runs.length
-      ? `定时任务 ${short(s.id)} 还没有运行记录。`
+      ? `${s.trigger === 'message' ? '自动化任务' : '定时任务'} ${short(s.id)} 还没有运行记录。`
       : [
-          `定时任务 ${short(s.id)}（${s.phrase}，${s.timeZone}）最近 ${runs.length} 次运行：`,
+          s.trigger === 'message'
+            ? `自动化任务 ${short(s.id)}（收到消息时 · ${s.phrase}）最近 ${runs.length} 次运行：`
+            : `定时任务 ${short(s.id)}（${s.phrase}，${s.timeZone}）最近 ${runs.length} 次运行：`,
           ...runs.map((x) => run(s, x)),
         ].join('\n'),
   pause: ({ schedule: s }) =>
-    `已暂停定时任务 ${short(s.id)}（${s.phrase}）。恢复之前不会运行，暂停期间的时间恢复后也不补跑。`,
-  resume: ({ schedule: s }) => `已恢复定时任务 ${short(s.id)}，下次运行：${nextRun(s)}。`,
-  remove: ({ schedule: s }) => `已删除定时任务 ${short(s.id)}（${s.phrase}）。`,
+    s.trigger === 'message'
+      ? `已暂停自动化任务 ${short(s.id)}（收到消息时 · ${s.phrase}）。恢复之前收到消息不会触发。`
+      : `已暂停定时任务 ${short(s.id)}（${s.phrase}）。恢复之前不会运行，暂停期间的时间恢复后也不补跑。`,
+  resume: ({ schedule: s }) =>
+    s.trigger === 'message'
+      ? `已恢复自动化任务 ${short(s.id)}（收到消息时 · ${s.phrase}）。`
+      : `已恢复定时任务 ${short(s.id)}，下次运行：${nextRun(s)}。`,
+  remove: ({ schedule: s }) =>
+    s.trigger === 'message'
+      ? `已删除自动化任务 ${short(s.id)}（收到消息时 · ${s.phrase}）。`
+      : `已删除定时任务 ${short(s.id)}（${s.phrase}）。`,
   add: (r) => proposed(r.proposal),
   update: (r) => proposed(r.proposal),
   send: (r) => `已以机器人身份发到「${r.chat}」。`,

@@ -1,15 +1,19 @@
 import { card, plain, by } from './request-cards.ts';
 import type { ButtonValue } from './request-cards.ts';
-import type { Mode } from './state.ts';
+import type { Mode, TriggerKind } from './state.ts';
 // Feishu cards (JSON 2.0) that ask a person to confirm a schedule that the agent of a topic submitted, or a change to one (see
 // AgentSchedules), and what they show once clicked or expired, without buttons. A card shows a view of the schedule: {kind add|update,
 // scheduleId (the short id, once there is one), phrase, cron, timeZone, next (wall times of the next runs, when they are shown), task,
 // taskChanged, mode, here (whether mode into goes into this topic), topicTitle, binding (what it says of the binding), before (for a
 // changed time, the time it had: {phrase, cron, timeZone})}. The task is the agent's text, shown as plain text, never as markdown.
 type Time = { phrase: string; cron: string; timeZone: string };
-export type View = Time & {
+export type View = {
   kind: 'add' | 'update';
   scheduleId?: string;
+  trigger?: TriggerKind;
+  phrase: string;
+  cron?: string;
+  timeZone?: string;
   next?: string[];
   task: string;
   taskChanged: boolean;
@@ -57,7 +61,13 @@ function mode(v: View) {
 // What every card says of schedule v: when, in words with the expression and the time zone, and the time it had; the next runs, when
 // given; the task; the mode; and the binding.
 const about = (v: View) => [
-  plain('时间：' + time(v) + (v.before ? '\n原来的时间：' + time(v.before) : '')),
+  v.trigger === 'message'
+    ? plain(`触发方式：收到消息时（${v.phrase}）`)
+    : plain(
+        '时间：' +
+          time({ phrase: v.phrase, cron: v.cron!, timeZone: v.timeZone! }) +
+          (v.before ? '\n原来的时间：' + time(v.before) : ''),
+      ),
   ...(v.next
     ? [plain(v.next.length ? `接下来 ${v.next.length} 次运行：\n${v.next.join('\n')}` : '之后不会再运行')]
     : []),

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "node server.ts",
-    "test": "npm run format:check && tsc --noEmit && tsc -p web && npm run build && node --test test.ts owner-channel-test.ts runtime-client-test.ts draft-judgments-test.ts workspace-test.ts launch-test.ts transcript-test.ts topic-detail-test.ts messages-test.ts task-test.ts outbound-cards-test.ts message-cards-test.ts message-command-test.ts task-command-test.ts services-test.ts service-calls-test.ts service-command-test.ts network-test.ts runtimes/herdr/relay-test.ts runtimes/herdr/herdr-test.ts && vitest run --config web/vite.config.mjs",
+    "test": "npm run format:check && tsc --noEmit && tsc -p web && npm run build && node --test test.ts automation-test.ts owner-channel-test.ts runtime-client-test.ts draft-judgments-test.ts workspace-test.ts launch-test.ts transcript-test.ts topic-detail-test.ts messages-test.ts task-test.ts outbound-cards-test.ts message-cards-test.ts message-command-test.ts task-command-test.ts services-test.ts service-calls-test.ts service-command-test.ts network-test.ts runtimes/herdr/relay-test.ts runtimes/herdr/herdr-test.ts && vitest run --config web/vite.config.mjs",
     "build": "vite build --config web/vite.config.mjs",
     "preview:console": "vite --config web/vite.config.mjs --mode preview",
     "prestart": "npm run build",
