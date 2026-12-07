@@ -1997,3 +1997,67 @@ test('pausing an automation task under the active filter keeps that task shown i
   await waitFor(() => expect(screen.getByRole('button', { name: '恢复' })).toBeTruthy());
   expect(screen.getByRole('heading', { level: 2, name: '每小时巡检' })).toBeTruthy();
 });
+
+test('skill editor preserves unsaved draft with warning on external digest change, avoids loading flash after own save, and shows read/save errors', async () => {
+  vi.useFakeTimers();
+  const state = sampleState();
+  let skillContent = '---\nname: bridge-schedule\ndescription: 原文\n---\n原内容。\n';
+  let readCalls = 0;
+  let failSave = false;
+  stubFetch({
+    '/api/state': () => structuredClone(state),
+    '/api/skills/read?name=bridge-schedule': () => {
+      readCalls += 1;
+      return {
+        ...state.skills[0],
+        files: { 'SKILL.md': base64(skillContent) },
+      };
+    },
+    '/api/skills/read?name=deploy-notes': () => reply({ error: '读取 skill 失败' }, 500),
+    '/api/skills/save': ({ text }: { text: string }) => {
+      if (failSave) return reply({ error: 'frontmatter 格式错误' }, 400);
+      skillContent = text;
+      state.skills[0].digest = 'd'.repeat(64);
+      return { ok: true };
+    },
+  });
+  render(<App />);
+  await flush();
+  fireEvent.click(nav('Skills'));
+  await flush();
+  const detail = () => document.querySelector<HTMLElement>('.md-detail')!;
+  expect(within(detail()).getByText(/原内容。/)).toBeTruthy();
+  const initialReads = readCalls;
+
+  // Open SKILL.md editor and type an unsaved draft.
+  fireEvent.click(within(detail()).getByRole('button', { name: 'SKILL.md' }));
+  const editor = within(detail()).getByLabelText<HTMLTextAreaElement>('SKILL.md');
+  fireEvent.change(editor, { target: { value: skillContent + '未保存草稿\n' } });
+
+  // External update changes digest on the next 4s poll: editor must stay open with draft intact and show warning.
+  state.skills[0].digest = 'e'.repeat(64);
+  await flush(4000);
+  expect(within(detail()).getByLabelText<HTMLTextAreaElement>('SKILL.md').value).toContain('未保存草稿');
+  expect(within(detail()).getByText('这个 skill 在别处更新过，保存会覆盖那次更新')).toBeTruthy();
+
+  // Save failure stays in editor and shows inline error.
+  failSave = true;
+  fireEvent.click(within(detail()).getByRole('button', { name: '保存' }));
+  await flush();
+  expect(within(detail()).getByText('frontmatter 格式错误')).toBeTruthy();
+  expect(within(detail()).getByLabelText<HTMLTextAreaElement>('SKILL.md').value).toContain('未保存草稿');
+
+  // Own save succeeds and changes digest without triggering another read or loading flash.
+  failSave = false;
+  fireEvent.click(within(detail()).getByRole('button', { name: '保存' }));
+  await flush();
+  expect(readCalls).toBe(initialReads);
+  expect(within(detail()).queryByText('正在读取 SKILL.md…')).toBeNull();
+  expect(within(detail()).queryByText('这个 skill 在别处更新过，保存会覆盖那次更新')).toBeNull();
+  expect(within(detail()).getByText(/未保存草稿/)).toBeTruthy();
+
+  // Selecting a skill whose read fails displays the error banner.
+  fireEvent.click(screen.getByRole('button', { name: /deploy-notes/ }));
+  await flush();
+  expect(within(detail()).getByText('读取 skill 失败')).toBeTruthy();
+});

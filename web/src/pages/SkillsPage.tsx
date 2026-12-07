@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Skill } from '../../../state.ts';
 import { request } from '../api.ts';
 import { ActionButton } from '../components/ActionButton.tsx';
@@ -30,30 +30,67 @@ function SkillDetail({
   const [text, setText] = useState('');
   const [readError, setReadError] = useState('');
   const [reading, setReading] = useState(true);
+  const [externalUpdate, setExternalUpdate] = useState(false);
+  const editingRef = useRef(false);
+  const loadedDigestRef = useRef<string | null>(null);
+  const ownSaveRef = useRef(false);
   const showError = (msg: string) => toast(msg, 'error');
   const other = loadingLabel(!s.preload);
 
+  const fetchSkill = useCallback(
+    (initial: boolean) => {
+      let stale = false;
+      if (initial) setReading(true);
+      setReadError('');
+      request<SkillWithFiles>(`/skills/read?name=${encodeURIComponent(s.name)}`).then(
+        (data) => {
+          if (stale) return;
+          setLoaded(data);
+          setText(skillText(data));
+          loadedDigestRef.current = s.digest;
+          setExternalUpdate(false);
+          setReading(false);
+        },
+        (e) => {
+          if (stale) return;
+          setReadError((e as Error).message);
+          setReading(false);
+        },
+      );
+      return () => {
+        stale = true;
+      };
+    },
+    [s.name, s.digest],
+  );
+
   useEffect(() => {
-    let stale = false;
-    setReading(true);
-    setReadError('');
-    request<SkillWithFiles>(`/skills/read?name=${encodeURIComponent(s.name)}`).then(
-      (data) => {
-        if (stale) return;
-        setLoaded(data);
-        setText(skillText(data));
-        setReading(false);
-      },
-      (e) => {
-        if (stale) return;
-        setReadError((e as Error).message);
-        setReading(false);
-      },
-    );
-    return () => {
-      stale = true;
-    };
-  }, [s.name, s.digest]);
+    if (loadedDigestRef.current === null) {
+      return fetchSkill(true);
+    }
+    if (s.digest === loadedDigestRef.current) return undefined;
+    if (ownSaveRef.current) {
+      ownSaveRef.current = false;
+      loadedDigestRef.current = s.digest;
+      return undefined;
+    }
+    if (editingRef.current) {
+      setExternalUpdate(true);
+      return undefined;
+    }
+    return fetchSkill(false);
+  }, [s.digest, fetchSkill]);
+
+  const handleEditingChange = useCallback(
+    (isEditing: boolean) => {
+      const wasEditing = editingRef.current;
+      editingRef.current = isEditing;
+      if (wasEditing && !isEditing && externalUpdate) {
+        fetchSkill(false);
+      }
+    },
+    [externalUpdate, fetchSkill],
+  );
 
   async function act(path: string, body: unknown, message?: string) {
     await request(path, body);
@@ -63,6 +100,8 @@ function SkillDetail({
 
   async function saveText(next: string) {
     await request('/skills/save', { name: s.name, text: next, create: false });
+    ownSaveRef.current = true;
+    setExternalUpdate(false);
     setText(next);
     await refresh();
   }
@@ -113,6 +152,11 @@ function SkillDetail({
 
       <div className="md-detail-body">
         <PropSection title="SKILL.md">
+          {externalUpdate && (
+            <p className="dialog-note" role="status">
+              这个 skill 在别处更新过，保存会覆盖那次更新
+            </p>
+          )}
           {reading ? (
             <p className="muted-cell">正在读取 SKILL.md…</p>
           ) : readError ? (
@@ -127,6 +171,7 @@ function SkillDetail({
               minRows={14}
               onSave={saveText}
               onDirtyChange={onDirtyChange}
+              onEditingChange={handleEditingChange}
             />
           )}
         </PropSection>

@@ -359,6 +359,7 @@ export function InlineTextarea({
   ariaLabel,
   onSave,
   onDirtyChange,
+  onEditingChange,
 }: {
   fieldKey: string;
   value: string;
@@ -369,6 +370,7 @@ export function InlineTextarea({
   ariaLabel: string;
   onSave: (next: string) => Promise<void>;
   onDirtyChange?: (key: string, dirty: boolean) => void;
+  onEditingChange?: (editing: boolean) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value);
@@ -378,6 +380,10 @@ export function InlineTextarea({
   useEffect(() => {
     if (!editing) setDraft(value);
   }, [value, editing]);
+
+  useEffect(() => {
+    onEditingChange?.(editing);
+  }, [editing, onEditingChange]);
 
   useEffect(() => {
     onDirtyChange?.(fieldKey, editing && draft !== value);
