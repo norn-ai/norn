@@ -373,7 +373,27 @@ export function AgentConfigsPage({
                   ariaLabel="Agent 类型"
                   value={selected.kind}
                   options={agentKinds.map((k) => ({ value: k.id, label: k.name }))}
-                  onSave={(kind) => saveField(selected, { kind: kind as Kind })}
+                  onSave={async (next) => {
+                    const nextKind = next as Kind;
+                    if (selected.kind === 'claude' && nextKind !== 'claude') {
+                      const cleared: string[] = [];
+                      if (selected.allowedCommands?.length) cleared.push('「只允许执行的命令」');
+                      if (selected.permissionMode && selected.permissionMode !== 'default') {
+                        cleared.push(`权限模式（${selected.permissionMode}）`);
+                      }
+                      if (cleared.length) {
+                        const targetLabel = agentKinds.find((k) => k.id === nextKind)?.name || nextKind;
+                        confirm({
+                          title: '切换 Agent 类型？',
+                          body: `切换到 ${targetLabel} 后，仅 Claude 支持的 ${cleared.join('和')}会被清除。`,
+                          confirmLabel: '切换',
+                          onConfirm: () => saveField(selected, { kind: nextKind }),
+                        });
+                        return;
+                      }
+                    }
+                    await saveField(selected, { kind: nextKind });
+                  }}
                   onError={(msg) => toast(msg, 'error')}
                 />
               </PropRow>

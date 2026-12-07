@@ -1827,3 +1827,56 @@ test('creating an item waits for refreshed state before switching selection so t
   expect(await screen.findByRole('heading', { level: 2, name: 'brand-new' })).toBeTruthy();
   expect(window.location.hash).toBe('#projects/p-9');
 });
+
+test('switching agent kind away from Claude confirms before clearing Claude-only settings, and switches directly when none are set', async () => {
+  const state = sampleState();
+  state.agentConfigs[0].allowedCommands = ['helper'];
+  state.agentConfigs[0].permissionMode = 'auto';
+  const fetch = stubFetch({
+    '/api/state': () => structuredClone(state),
+    '/api/agent-configs/save': (body: ConsoleState['agentConfigs'][number]) => {
+      state.agentConfigs = state.agentConfigs.map((c) => (c.id === body.id ? { ...body, id: c.id } : c));
+      return { id: body.id };
+    },
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByRole('heading', { level: 1, name: '平台连接' });
+  await user.click(nav('Agent 配置'));
+
+  const kindSelect = screen.getByLabelText<HTMLSelectElement>('Agent 类型');
+  expect(kindSelect.value).toBe('claude');
+
+  // With allowedCommands and non-default permissionMode -> confirmation dialog appears.
+  await user.selectOptions(kindSelect, 'codex');
+  expect(within(dialog()).getByRole('heading', { name: '切换 Agent 类型？' })).toBeTruthy();
+  expect(within(dialog()).getByText(/只允许执行的命令/)).toBeTruthy();
+  expect(within(dialog()).getByText(/auto/)).toBeTruthy();
+  expect(callsTo(fetch, '/api/agent-configs/save')).toBe(0);
+
+  // Cancelling keeps Claude and sends no request.
+  await user.click(within(dialog()).getByRole('button', { name: '取消' }));
+  expect(dialog()).toBeNull();
+  expect(kindSelect.value).toBe('claude');
+  expect(callsTo(fetch, '/api/agent-configs/save')).toBe(0);
+
+  // Confirming switches to Codex without Claude-only fields.
+  await user.selectOptions(kindSelect, 'codex');
+  await user.click(within(dialog()).getByRole('button', { name: '切换' }));
+  await waitFor(() => expect(dialog()).toBeNull());
+  expect(bodyOf(fetch, '/api/agent-configs/save')).toEqual({
+    id: 'c-1',
+    name: 'machine-b · Codex',
+    machineId: 'm-1',
+    kind: 'codex',
+    description: '',
+    openToMembers: false,
+  });
+
+  // Switch back to Claude (now has no Claude-only settings), then to Antigravity -> no confirmation dialog.
+  await user.selectOptions(kindSelect, 'claude');
+  await waitFor(() => expect(kindSelect.value).toBe('claude'));
+  await user.selectOptions(kindSelect, 'agy');
+  expect(document.querySelector('dialog')).toBeNull();
+  await waitFor(() => expect(kindSelect.value).toBe('agy'));
+});
