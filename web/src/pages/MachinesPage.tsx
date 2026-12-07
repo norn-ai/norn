@@ -247,7 +247,7 @@ export function MachinesPage(props: Props) {
   ) : active ? (
     <MachineDetail key={active.id} {...props} machine={active} />
   ) : (
-    <div className="md-empty-detail">点击左上角「+」添加机器连接。</div>
+    <div className="md-empty-detail">用列表标题右边的 + 添加机器连接。</div>
   );
 
   return (

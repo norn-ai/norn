@@ -266,7 +266,7 @@ export function SkillsPage(props: MasterDetailPageProps) {
   ) : active ? (
     <SkillDetail key={active.name} {...props} skill={active} />
   ) : (
-    <div className="md-empty-detail">点击左上角「+」新建 skill。</div>
+    <div className="md-empty-detail">用列表标题右边的 + 新建 skill。</div>
   );
 
   return (

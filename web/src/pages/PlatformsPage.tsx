@@ -542,7 +542,7 @@ export function PlatformsPage(props: Props) {
   ) : active ? (
     <AppDetail key={active.id} {...props} app={active} />
   ) : (
-    <div className="md-empty-detail">点击左上角「+」连接飞书应用。</div>
+    <div className="md-empty-detail">用列表标题右边的 + 连接飞书应用。</div>
   );
 
   return (
