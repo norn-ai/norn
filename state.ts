@@ -168,10 +168,17 @@ export type Topic = {
 };
 // What a session of the resident agent keeps (see Topics.toResident): replyTo, the owner message that the current turn of its agent
 // answers, which its replies quote in the main flow of the direct chat (none for a turn that Bridge started, whose replies go out as plain
-// messages); posted, the ids of the latest messages it posted there, by which a reply to one of them reaches the resident; handoffSeq,
-// the stateSeq of the prompt that asked for the handoff at the end of its day, once asked; and handoff, what its agent wrote then, which
-// the next session gets in its first prompt.
-export type Resident = { replyTo?: string; posted: string[]; handoffSeq?: number; handoff?: string };
+// messages); posted, the ids of the latest messages it posted there, by which a reply to one of them reaches the resident;
+// handoffAskedAt, when Bridge began to ask its agent for the handoff at the end of its day, which is on disk before the request goes out
+// and from which on the session takes no message; handoffSeq, the stateSeq of the prompt that asked, once the runtime took it; and
+// handoff, what its agent wrote then, which the next session gets in its first prompt.
+export type Resident = {
+  replyTo?: string;
+  posted: string[];
+  handoffAskedAt?: number;
+  handoffSeq?: number;
+  handoff?: string;
+};
 // What another topic gave back to a topic: the reply or the failure of a topic that it asked (see Topics.handBack), or what happened to a
 // topic that it opened (see Topics.tellOpener). Its text as the agent reads it, and the line that the thread of the topic shows when it is
 // handed over. id names it among the inputs of the task of the topic.

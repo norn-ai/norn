@@ -499,23 +499,50 @@ export class Topics {
   currentResident(b: Binding) {
     return this.residentSessions(b).find((t) => ['starting', 'ready'].includes(t.state) && !this.retiring(t));
   }
-  // Whether resident session t is ending: its agent was asked for the handoff, or the day ended long enough ago that it ends without one
-  // (see rotate). Its agent may still run until the next list ends it; messages go to the next session meanwhile.
+  // Whether resident session t is ending: Bridge has begun to ask its agent for the handoff, or the day ended long enough ago that it ends
+  // without one (see rotate). Its agent may still run until the next list ends it; messages go to the next session meanwhile.
   retiring(t: Topic) {
-    return t.resident?.handoffSeq != null || this.now() >= handoffDeadline(t.createdAt);
+    return t.resident?.handoffAskedAt != null || this.now() >= handoffDeadline(t.createdAt);
   }
-  // Message msg for the resident agent of binding b: /stop stops its turn (see stopResident); anything else goes to its current session,
-  // which a message that finds none begins. The resident sees the direct chat as one conversation and has seen every message of it that
-  // came to it, so no thread is read for context. Never rejects.
+  // Message msg for the resident agent of binding b: /stop stops its turn (see stopResident); anything else goes to the session that takes
+  // the resident's messages now (see giveResident). A message that a session of the chat took before, which Feishu delivers again, is
+  // dropped. The resident sees the direct chat as one conversation and has seen every message of it that came to it, so no thread is read
+  // for context. Never rejects.
   toResident(a: App, b: Binding, msg: Inbound) {
     if (msg.content.trim() === slash.stop) return this.stopResident(a, b, msg);
+    if (!msg.messageId || this.residentSessions(b).some((t) => t.messageIds.includes(msg.messageId))) return;
+    return this.giveResident(a, b, msg, { reaction: msg.messageId });
+  }
+  // Gives message msg to the session of the resident agent of binding b that takes its messages now, and begins one when there is none
+  // (see beginResident). The session only holds the message in its queue: right before the message reaches the agent, the session is
+  // checked again, and a message that it no longer takes comes back here (see residentAgent). reaction is as for deliver. Resolves like
+  // deliver. Never rejects.
+  giveResident(a: App, b: Binding, msg: Message, { reaction }: { reaction?: string } = {}) {
     const current = this.currentResident(b);
-    if (!msg.messageId || current?.messageIds.includes(msg.messageId)) return;
-    if (!current) return this.beginResident(a, b, msg, { reaction: msg.messageId }).delivered;
+    if (!current) return this.beginResident(a, b, msg, { reaction }).delivered;
     // At most once, as in any topic: the id is on disk before the runtime is called.
     current.messageIds = [...current.messageIds, msg.messageId].slice(-50);
     this.store.save();
-    return this.deliver(a, b, current, msg, { reaction: msg.messageId });
+    return this.deliver(a, b, current, msg, { reaction });
+  }
+  // Where a message that resident session t took goes, read in the queue of t right before the message would reach its agent. The session
+  // may have stopped taking messages since it took the message: Bridge began to ask for its handoff (see retiring), it ended or failed, or
+  // its agent turns out to be gone now, which ends it (see alive). The message then goes elsewhere, and this resolves to 'elsewhere'.
+  // Otherwise it resolves to the agent linked to t, or to nothing for a session that is starting, whose first message starts the agent.
+  // Rejects when the runtime fails.
+  async residentAgent(a: App, t: Topic): Promise<AgentState | 'elsewhere' | undefined> {
+    if (this.retiring(t) || ['closed', 'failed'].includes(t.state)) return 'elsewhere';
+    if (t.state !== 'ready') return undefined;
+    return (await this.alive(a, t)) ?? 'elsewhere';
+  }
+  // Message msg, which resident session from took when it came but which never reached the agent of from, goes to the session that takes
+  // the resident's messages now, or begins one (see giveResident). The reaction that marks the message moves with it: it is removed here
+  // and added there. Resolves like deliver.
+  async passOn(a: App, b: Binding, from: Topic, msg: Message, reacted?: Promise<Reaction | null> | '') {
+    const r = await reacted;
+    await this.dropReaction(from, r);
+    this.store.log(residentKind, `${from.agentName}：会话已经不接收消息，把一条还没交给 Agent 的消息转给现在的会话`);
+    return this.giveResident(a, b, msg, { reaction: r ? r.messageId : undefined });
   }
   // Begins a session of the resident agent of binding b, which runs in the project and as the configuration of the binding (see
   // routeResident), and gives it message msg: the message of the owner that found no session, or what Bridge has to tell the resident when
@@ -709,24 +736,27 @@ export class Topics {
   }
   // In the queue of topic t: sends message msg to its agent (see forward), opening the topic first when it is new or failed, and opens the
   // COT of the turn under msg. A message with reacted, the promise of its reaction record (see addReaction), keeps its reaction until its turn
-  // ends (see sync) or its COT takes its place, when it was prompted; any other message loses it now. Resolves to the prompted agent, or to
-  // nothing; rejects when the runtime fails.
+  // ends (see sync) or its COT takes its place, when it was prompted; any other message loses it now. A session of the resident agent that
+  // no longer takes messages passes msg on instead (see residentAgent). Resolves to the prompted agent, or to nothing; rejects when the
+  // runtime fails.
   async prompt(
     a: App,
     b: Binding,
     t: Topic,
     msg: Message,
     { reacted }: { reacted?: Promise<Reaction | null> | '' } = {},
-  ) {
-    let agent;
-    this.record(t, msg);
-    // A resident session answers in the main flow, quoting the message of the owner that started the turn (see post), and so does a notice
-    // that the message did not reach its agent.
-    const origin = this.turnOrigin(t, msg);
-    if (t.resident) this.update(t, { resident: { ...t.resident, replyTo: origin } });
+  ): Promise<AgentState | undefined> {
+    let agent, origin;
     // Settled in the queue, so a later message that closes the topic finds this record.
     try {
-      agent = await this.forward(a, b, t, msg);
+      const linked = t.resident ? await this.residentAgent(a, t) : undefined;
+      if (linked === 'elsewhere') return await this.passOn(a, b, t, msg, reacted);
+      this.record(t, msg);
+      // A resident session answers in the main flow, quoting the message of the owner that started the turn (see post), and so does a
+      // notice that the message did not reach its agent.
+      origin = this.turnOrigin(t, msg);
+      if (t.resident) this.update(t, { resident: { ...t.resident, replyTo: origin } });
+      agent = await this.forward(a, b, t, msg, linked);
     } finally {
       const r = await reacted;
       if (agent && r) {
@@ -834,16 +864,17 @@ export class Topics {
   // Sends message msg to the topic's agent, opening the topic first when it is new or failed, or when it ended and Bridge started it: a
   // reply continues the topic in its project, on its branch and with its agent configuration as it is now, resuming the agent session it
   // recorded where it can (see open), and its workspace is prepared again, which restores one that the sweep removed (see sweep). A topic still waiting for an agent to adopt, and an adopted one that ended, prompt nothing. The images and files of the message are written under the agent's working directory first (see attach): the topic's
-  // own for a topic that Bridge started, and for an adopted one what the runtime reports for the agent. Resolves to the prompted agent, or
-  // to nothing when the message was not prompted.
-  async forward(a: App, b: Binding, t: Topic, msg: Message) {
+  // own for a topic that Bridge started, and for an adopted one what the runtime reports for the agent. linked is the agent that the caller
+  // has just found linked to t, which saves reading the list again. Resolves to the prompted agent, or to nothing when the message was not
+  // prompted.
+  async forward(a: App, b: Binding, t: Topic, msg: Message, linked?: AgentState) {
     if (t.state === 'closed' && !this.continuable(t)) return;
     if (t.state === 'choosing') {
       await this.notify(a, t, '请先在上面的卡片中选择要接管的 Agent');
       return;
     }
-    let agent;
-    if (t.state === 'ready') {
+    let agent = linked;
+    if (!agent && t.state === 'ready') {
       agent = await this.alive(a, t);
       if (!agent && !this.continuable(t)) return;
     }
@@ -862,7 +893,8 @@ export class Topics {
     } catch (e) {
       if (e.code !== 'agent_blocked') throw e;
       await fail(`Agent ${t.agentName} 正在等待确认，请到终端里打开它，处理后重发这条消息`);
-      return this.noticed(t);
+      await this.noticed(t);
+      return;
     }
     this.store.log('消息投递', `${a.name} → ${b.name}：已发送到 ${t.agentName}`);
     if (thread?.seenUntil && thread.seenUntil > (t.contextAt ?? t.createdAt))
@@ -1911,15 +1943,21 @@ export class Topics {
     if (resident.handoff != null || this.now() >= handoffDeadline(t.createdAt)) return this.retire(m, t);
     if (resident.handoffSeq == null && free(t, agent)) await this.askHandoff(t);
   }
-  // Asks the agent of resident session t, which a fresh list confirms free, for the handoff of its day (see handoffPrompt). The turn answers
-  // no message of the chat; its reply is the handoff (see pull). A prompt that fails is only logged, and the next list tries again.
-  // Never rejects.
+  // Asks the agent of resident session t, which a fresh list confirms free and whose replies have all gone out, for the handoff of its day
+  // (see handoffPrompt). The turn answers no message of the chat; its reply is the handoff (see pull). A prompt that fails is only logged,
+  // and the next list that finds the agent free asks again. Never rejects.
   async askHandoff(t: Topic) {
     try {
       const agent = await this.alive(this.app(t.appId), t);
       if (!agent || !free(t, agent)) return;
+      // A reply of an earlier turn that is still to be fetched would be taken for the handoff (see pull): the next list fetches it first.
+      if (agent.replySeq != null && agent.replySeq !== (t.replySeq || 0)) return;
+      // On disk before the request goes out. From here on the session takes no message (see retiring), so that a message that comes while
+      // the runtime has not answered yet goes to the next session instead of into this turn, and every reply after this is the handoff.
+      if (t.resident!.handoffAskedAt == null)
+        this.update(t, { resident: { ...t.resident!, handoffAskedAt: this.now(), replyTo: undefined } });
       const prompted = await this.runtime.prompt(this.target(t), t.agent, handoffPrompt);
-      this.update(t, { resident: { ...t.resident!, handoffSeq: prompted.stateSeq, replyTo: undefined } });
+      this.update(t, { resident: { ...t.resident!, handoffSeq: prompted.stateSeq } });
       this.store.log(residentKind, `${t.agentName}：今天的会话到点了，已请 Agent 写交接`);
     } catch (e) {
       this.store.log(residentKind, `${t.agentName}：没能请 Agent 写交接，${brief(e)}`, 'error');
@@ -2107,7 +2145,9 @@ export class Topics {
       if (!reset || r.seq <= seq) {
         // At most once, like messages: the seq is on disk before the delivery, and a failed one is not sent again.
         this.update(t, { replySeq: r.seq });
-        if (t.resident?.handoffSeq != null) {
+        // Once the handoff is asked, no message reaches the agent of a resident session any more (see residentAgent): what it says is the
+        // handoff.
+        if (t.resident?.handoffAskedAt != null) {
           this.keepHandoff(t, r.text);
           continue;
         }

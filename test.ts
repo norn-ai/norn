@@ -19977,6 +19977,11 @@ function residentFixture(binding: Partial<Binding> = { resident: residentSetting
 // replySeq, if any.
 const turnEndedList = (f: { rt: FakeRuntimes }, stateSeq: number, replySeq?: number) =>
   list(f, { status: 'idle', stateSeq, ...(replySeq != null && { replySeq }) });
+// The prompts that agent got in fixture f, in order.
+const promptsTo = (f: { rt: FakeRuntimes }, agent: string) =>
+  f.rt.calls.filter((c) => c[0] === 'prompt' && c[1].agent === agent).map((c) => String(c[1].text));
+// The first prompt of a session that an owner message began, when nothing waits and the resident opened no topic.
+const firstOfDay = (message: string) => `[Bridge] 这是今天新的会话。\n\n你开过、还没结束的话题：没有。\n\n${message}`;
 const handoffRequest =
   '[Bridge] 今天的会话要结束了。用几行写下还没收尾的事：谁在等什么、哪个话题在等结果、你答应了所有者什么。这段话会原样交给明天的你，不用回复所有者。';
 test('a direct chat with the resident agent on gives its top-level messages to one resident session, which runs in the project and with the configuration of the binding without asking the model; its first prompt opens the day', async () => {
@@ -20254,6 +20259,119 @@ test('a message that comes while the resident session of yesterday writes its ha
       next.handbacks?.map((h) => h.text),
       ['[Bridge] 昨天的交接：\n王五在等周报的数据。'],
     );
+  } finally {
+    f.close();
+  }
+});
+test('a message that comes while the request for the handoff is on its way to the agent goes to a new session: the handoff is only the reply to that request, and the owner gets the answer to the message', async () => {
+  const f = residentFixture();
+  try {
+    await f.send({ messageId: 'om_1', content: '早' });
+    await f.topics.sync(f.m, turnEndedList(f, 2));
+    const [old] = f.store.data.topics;
+    // The runtime has the request for the handoff, and its answer is still on its way back.
+    let reached!: () => void, answer!: () => void;
+    const inFlight = new Promise<void>((r) => (reached = r)),
+      answered = new Promise<void>((r) => (answer = r));
+    f.rt.on.prompt = async (params, run) => {
+      reached();
+      await answered;
+      return run(params);
+    };
+    f.clock.now = localTime(8, 4);
+    const rotating = f.topics.sync(f.m, turnEndedList(f, 2));
+    await inFlight;
+    const sent = f.send({ messageId: 'om_2', content: '这么早还有事' });
+    answer();
+    await rotating;
+    await sent;
+    const next = f.store.data.topics[1];
+    assert.deepEqual([old.messageIds, next?.messageIds], [['om_1'], ['om_2']]);
+    assert.deepEqual(promptsTo(f, 'a1'), [firstOfDay('早'), handoffRequest]);
+    assert.deepEqual(promptsTo(f, 'a2'), [firstOfDay('这么早还有事')]);
+    f.rt.replies['a1'] = [{ seq: 1, text: '王五在等周报的数据。' }];
+    f.rt.replies['a2'] = [{ seq: 1, text: '没什么，早点休息。' }];
+    await f.topics.sync(f.m, turnEndedList(f, 3, 1));
+    assert.deepEqual([old.state, old.resident?.handoff], ['closed', '王五在等周报的数据。']);
+    assert.deepEqual(f.quotes.at(-1), ['a', 'oc_1', 'om_2', replyOf('没什么，早点休息。')]);
+  } finally {
+    f.close();
+  }
+});
+test('a message that a resident session took before its handoff was asked, and that waited in its queue until after, goes to a new session instead of into the turn of the handoff', async () => {
+  const f = residentFixture();
+  try {
+    await f.send({ messageId: 'om_1', content: '早' });
+    await f.topics.sync(f.m, turnEndedList(f, 2));
+    const [old] = f.store.data.topics;
+    // Feishu refuses the reaction, so that nothing marks the session busy while the message waits in its queue.
+    f.topics.react = async () => {
+      throw Error('飞书接口错误');
+    };
+    let open!: () => void;
+    const gate = new Promise<void>((r) => (open = r));
+    const held = f.topics.queue(old, () => gate);
+    f.clock.now = localTime(8, 4);
+    const rotating = f.topics.sync(f.m, turnEndedList(f, 2));
+    const sent = f.send({ messageId: 'om_2', content: '这么早还有事' });
+    open();
+    await held;
+    await rotating;
+    await sent;
+    const next = f.store.data.topics[1];
+    assert.deepEqual(promptsTo(f, 'a1'), [firstOfDay('早'), handoffRequest]);
+    assert.deepEqual(promptsTo(f, 'a2'), [firstOfDay('这么早还有事')]);
+    assert.deepEqual(
+      f.tasks.get(old.taskId!).inputs.map((i) => i.ref),
+      ['feishu:om_1'],
+    );
+    assert.deepEqual(next.messageIds, ['om_2']);
+    f.rt.calls.length = 0;
+    await f.send({ messageId: 'om_2', content: '这么早还有事' });
+    assert.deepEqual(f.rt.calls, [], 'a message that Feishu delivers again is not given twice');
+  } finally {
+    f.close();
+  }
+});
+test('the handoff is asked only once the replies of the turns before it went out, so that none of them is taken for the handoff', async () => {
+  const f = residentFixture();
+  try {
+    await f.send({ messageId: 'om_1', content: '今天有什么安排' });
+    Object.assign(f.rt.agents[0], { status: 'idle', stateSeq: 3, replySeq: 1 });
+    f.rt.replies['a1'] = [{ seq: 1, text: '十点有个评审会。' }];
+    f.rt.on.replies = () => {
+      throw Error('读取超时');
+    };
+    f.clock.now = localTime(8, 4);
+    await f.topics.sync(f.m, f.rt.agents);
+    assert.deepEqual(promptsTo(f, 'a1'), [firstOfDay('今天有什么安排')]);
+    await f.topics.sync(f.m, f.rt.agents);
+    assert.deepEqual(f.quotes.at(-1), ['a', 'oc_1', 'om_1', replyOf('十点有个评审会。')]);
+    assert.deepEqual(promptsTo(f, 'a1'), [firstOfDay('今天有什么安排'), handoffRequest]);
+    assert.equal(f.store.data.topics[0].resident?.handoff, undefined);
+  } finally {
+    f.close();
+  }
+});
+test('a message to a resident session whose agent exited before a list showed it begins a new session with it, which answers it', async () => {
+  const f = residentFixture();
+  try {
+    await f.send({ messageId: 'om_1', content: '早' });
+    await f.topics.sync(f.m, turnEndedList(f, 2));
+    const [old] = f.store.data.topics;
+    f.rt.agents.length = 0;
+    await f.send({ messageId: 'om_2', content: '在吗' });
+    const next = f.store.data.topics[1];
+    assert.deepEqual([old.state, next?.state, Boolean(next?.resident)], ['closed', 'ready', true]);
+    assert.deepEqual(promptsTo(f, 'a2'), [firstOfDay('在吗')]);
+    assert.deepEqual([old.reactions, next.messageIds], [[], ['om_2']]);
+    assert.deepEqual(
+      f.tasks.get(old.taskId!).inputs.map((i) => i.ref),
+      ['feishu:om_1'],
+    );
+    f.rt.replies['a2'] = [{ seq: 1, text: '在。' }];
+    await f.topics.sync(f.m, turnEndedList(f, 2, 1));
+    assert.deepEqual(f.quotes.at(-1), ['a', 'oc_1', 'om_2', replyOf('在。')]);
   } finally {
     f.close();
   }
