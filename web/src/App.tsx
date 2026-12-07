@@ -11,6 +11,8 @@ import { AppDialog } from './dialogs/AppDialog.tsx';
 import { AgentConfigDialog } from './dialogs/AgentConfigDialog.tsx';
 import { BindingDialog } from './dialogs/BindingDialog.tsx';
 import { ClientTokenDialog } from './dialogs/ClientTokenDialog.tsx';
+import { ConfirmDialog } from './dialogs/ConfirmDialog.tsx';
+import type { ConfirmRequest } from './dialogs/ConfirmDialog.tsx';
 import { MachineDialog } from './dialogs/MachineDialog.tsx';
 import type { SavedMachine } from './dialogs/MachineDialog.tsx';
 import { ProjectDialog } from './dialogs/ProjectDialog.tsx';
@@ -36,7 +38,16 @@ import { useBridge } from './useBridge.ts';
 // The dialogs, and the props they open with (see openDialog): the machine, app, skill, project, agent configuration or binding a dialog is
 // about, or for registration the id of the registration before it. A project and an agent configuration are also created in their dialogs.
 type DialogKind =
-  'machine' | 'client-token' | 'app' | 'skill' | 'project' | 'agent-config' | 'binding' | 'registration' | 'session';
+  | 'machine'
+  | 'client-token'
+  | 'app'
+  | 'skill'
+  | 'project'
+  | 'agent-config'
+  | 'binding'
+  | 'registration'
+  | 'session'
+  | 'confirm';
 type DialogProps = {
   machine?: ConsoleMachine | SavedMachine;
   app?: ConsoleApp;
@@ -46,6 +57,7 @@ type DialogProps = {
   binding?: Binding;
   topic?: ConsoleTopic;
   previousId?: string;
+  confirm?: ConfirmRequest;
 };
 
 // Login vs. console, the current page, the one open dialog and the toast.
@@ -125,7 +137,12 @@ export function App() {
     agentConfigs: () => openDialog('agent-config'),
     skills: () => openDialog('skill'),
   };
-  const pageProps: PageProps = { state, refresh, toast: showToast };
+  const pageProps: PageProps = {
+    state,
+    refresh,
+    toast: showToast,
+    confirm: (confirm) => openDialog('confirm', { confirm }),
+  };
   return (
     <>
       <div className="shell">
@@ -232,6 +249,9 @@ export function App() {
       )}
       {dialog?.kind === 'session' && (
         <SessionDetailDialog key={dialog.key} topic={dialog.topic!} onClose={closeDialog} />
+      )}
+      {dialog?.kind === 'confirm' && (
+        <ConfirmDialog key={dialog.key} request={dialog.confirm!} onClose={closeDialog} onError={showToast} />
       )}
       <Toast toast={toast} onExpire={hideToast} />
     </>

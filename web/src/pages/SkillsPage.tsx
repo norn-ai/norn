@@ -15,7 +15,7 @@ const loading = (preload: boolean) => (preload ? '默认加载' : '按需读取'
 // A skill of the platform, loaded by default (preload) or read on demand. One loaded by default is placed in the global skill directories
 // of every machine, which every agent session there reads; agents read the others when they need them. Only a skill read on demand can be
 // removed, so that a click cannot take one away from every session. Editing reads the skill with its files first (see SkillDialog).
-function SkillCard({ skill: s, refresh, toast, openSkill }: Omit<Props, 'state'> & { skill: Skill }) {
+function SkillCard({ skill: s, refresh, toast, confirm, openSkill }: Omit<Props, 'state'> & { skill: Skill }) {
   async function act(path: string, body: unknown, message?: string) {
     await request(path, body);
     if (message) toast(message);
@@ -46,13 +46,20 @@ function SkillCard({ skill: s, refresh, toast, openSkill }: Omit<Props, 'state'>
             编辑
           </ActionButton>
           {!s.preload && (
-            <ActionButton
+            <button
+              type="button"
               className="text-button danger"
-              run={() => act('/skills/remove', { name: s.name })}
-              onError={toast}
+              onClick={() =>
+                confirm({
+                  title: '删除 skill？',
+                  body: `删除「${s.name}」后，所有机器上的这份 skill 都会被移走。`,
+                  confirmLabel: '删除',
+                  onConfirm: () => act('/skills/remove', { name: s.name }),
+                })
+              }
             >
               删除
-            </ActionButton>
+            </button>
           )}
         </div>
       </div>
@@ -63,7 +70,7 @@ function SkillCard({ skill: s, refresh, toast, openSkill }: Omit<Props, 'state'>
   );
 }
 
-export function SkillsPage({ state, refresh, toast, openSkill }: Props) {
+export function SkillsPage({ state, refresh, toast, confirm, openSkill }: Props) {
   return (
     <section className="page">
       <div className="section-heading">
@@ -72,7 +79,7 @@ export function SkillsPage({ state, refresh, toast, openSkill }: Props) {
       <div className="stack">
         {state.skills.length ? (
           state.skills.map((s) => (
-            <SkillCard key={s.name} skill={s} refresh={refresh} toast={toast} openSkill={openSkill} />
+            <SkillCard key={s.name} skill={s} refresh={refresh} toast={toast} confirm={confirm} openSkill={openSkill} />
           ))
         ) : (
           <EmptyState icon="skill" title="暂无 skill" />

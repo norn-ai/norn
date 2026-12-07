@@ -18,6 +18,7 @@ function AppCard({
   bindings,
   refresh,
   toast,
+  confirm,
   openApp,
 }: Omit<Props, 'state'> & { app: ConsoleApp; bindings: Binding[] }) {
   async function act(path: string, body: unknown, message?: string) {
@@ -65,13 +66,20 @@ function AppCard({
             </button>
           )}
           {!app.enabled && (
-            <ActionButton
+            <button
+              type="button"
               className="text-button danger"
-              run={() => act('/apps/remove', { id: app.id })}
-              onError={toast}
+              onClick={() =>
+                confirm({
+                  title: '移除飞书应用？',
+                  body: `移除「${app.name}」后，这个应用的凭证和配置会一并清除。`,
+                  confirmLabel: '移除',
+                  onConfirm: () => act('/apps/remove', { id: app.id }),
+                })
+              }
             >
               移除
-            </ActionButton>
+            </button>
           )}
         </div>
       </div>
@@ -91,7 +99,7 @@ function AppCard({
   );
 }
 
-export function PlatformsPage({ state, refresh, toast, openApp }: Props) {
+export function PlatformsPage({ state, refresh, toast, confirm, openApp }: Props) {
   return (
     <section className="page">
       <div className="section-heading">
@@ -106,6 +114,7 @@ export function PlatformsPage({ state, refresh, toast, openApp }: Props) {
               bindings={state.bindings}
               refresh={refresh}
               toast={toast}
+              confirm={confirm}
               openApp={openApp}
             />
           ))

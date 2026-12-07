@@ -608,10 +608,14 @@ test('project cards show the name, how the topics share the directory, the descr
   expect(await screen.findByText('测试用')).toBeTruthy();
 
   await user.click(within(projectCard('webapp')).getByRole('button', { name: '删除' }));
+  await user.click(within(dialog()).getByRole('button', { name: '删除' }));
+  await waitFor(() => expect(dialog()).toBeNull());
   expect(bodyOf(fetch, '/api/projects/remove')).toEqual({ id: 'p-1' });
   expect((await screen.findByRole('status')).textContent).toBe('请先修改使用该项目的会话绑定');
   expect(projectCard('webapp')).toBeTruthy();
   await user.click(within(projectCard('portal')).getByRole('button', { name: '删除' }));
+  await user.click(within(dialog()).getByRole('button', { name: '删除' }));
+  await waitFor(() => expect(dialog()).toBeNull());
   expect(bodyOf(fetch, '/api/projects/remove')).toEqual({ id: 'p-9' });
   await waitFor(() => expect(screen.queryByText('portal')).toBeNull());
 });
@@ -668,6 +672,8 @@ test('agent configuration cards show the machine, type, model, permission mode, 
   expect(within(codex).queryByText('只允许执行的命令')).toBeNull();
 
   await user.click(within(claude).getByRole('button', { name: '删除' }));
+  await user.click(within(dialog()).getByRole('button', { name: '删除' }));
+  await waitFor(() => expect(dialog()).toBeNull());
   expect(bodyOf(fetch, '/api/agent-configs/remove')).toEqual({ id: 'c-1' });
   expect((await screen.findByRole('status')).textContent).toBe('这是默认的 Agent 配置，先把另一套设为默认再删除。');
 
@@ -712,6 +718,8 @@ test('agent configuration cards show the machine, type, model, permission mode, 
   });
 
   await user.click(within(card('machine-c · Claude')).getByRole('button', { name: '删除' }));
+  await user.click(within(dialog()).getByRole('button', { name: '删除' }));
+  await waitFor(() => expect(dialog()).toBeNull());
   expect(bodyOf(fetch, '/api/agent-configs/remove')).toEqual({ id: 'c-9' });
   await waitFor(() => expect(screen.queryByText('machine-c · Claude')).toBeNull());
 });
@@ -1029,6 +1037,8 @@ test('skill cards show the name, the description and whether the skill is loaded
   expect(bodyOf(fetch, '/api/skills/preload')).toEqual({ name: 'bridge-schedule', preload: false });
   await waitFor(() => expect(toast()).toBe('bridge-schedule 已设为按需读取'));
   await user.click(await within(card('bridge-schedule')).findByRole('button', { name: '删除' }));
+  await user.click(within(dialog()).getByRole('button', { name: '删除' }));
+  await waitFor(() => expect(dialog()).toBeNull());
   expect(bodyOf(fetch, '/api/skills/remove')).toEqual({ name: 'bridge-schedule' });
   await waitFor(() => expect(screen.queryByText('bridge-schedule')).toBeNull());
 
@@ -1239,4 +1249,52 @@ test('app cards show the bot avatar synced from Feishu, fall back to the Feishu 
   expect(card('备用应用').querySelector('.card-icon img')).toBeNull();
   expect(card('备用应用').querySelector('.card-icon use')!.getAttribute('href')).toBe('#i-feishu');
   expect(card('工作助手').querySelector('.card-detail > span')!.textContent).toBe('凭证已验证');
+});
+
+test('destructive actions ask for confirmation before sending a request, and cancelling sends nothing', async () => {
+  const state = sampleState();
+  const fetch = stubFetch({
+    '/api/state': () => state,
+    '/api/apps/remove': { ok: true },
+    '/api/machines/remove': { ok: true },
+    '/api/bindings/remove': { ok: true },
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByText('备用应用');
+
+  // Cancelling app removal sends no request.
+  await user.click(within(card('备用应用')).getByRole('button', { name: '移除' }));
+  expect(within(dialog()).getByRole('heading', { name: '移除飞书应用？' })).toBeTruthy();
+  await user.click(within(dialog()).getByRole('button', { name: '取消' }));
+  expect(document.querySelector('dialog')).toBeNull();
+  expect(callsTo(fetch, '/api/apps/remove')).toBe(0);
+
+  // Confirming app removal sends the request.
+  await user.click(within(card('备用应用')).getByRole('button', { name: '移除' }));
+  await user.click(within(dialog()).getByRole('button', { name: '移除' }));
+  await waitFor(() => expect(document.querySelector('dialog')).toBeNull());
+  expect(bodyOf(fetch, '/api/apps/remove')).toEqual({ id: 'app-2' });
+
+  // Cancelling machine removal sends no request; confirming sends it.
+  await user.click(nav('机器连接'));
+  await user.click(within(card('laptop')).getByRole('button', { name: '移除' }));
+  expect(within(dialog()).getByRole('heading', { name: '移除机器？' })).toBeTruthy();
+  await user.click(within(dialog()).getByRole('button', { name: '取消' }));
+  expect(callsTo(fetch, '/api/machines/remove')).toBe(0);
+  await user.click(within(card('laptop')).getByRole('button', { name: '移除' }));
+  await user.click(within(dialog()).getByRole('button', { name: '移除' }));
+  await waitFor(() => expect(document.querySelector('dialog')).toBeNull());
+  expect(bodyOf(fetch, '/api/machines/remove')).toEqual({ id: 'm-3' });
+
+  // Cancelling binding removal sends no request; confirming sends it.
+  await user.click(nav('会话绑定'));
+  await user.click(within(screen.getByText('个人助手').closest('tr')!).getByRole('button', { name: '解除' }));
+  expect(within(dialog()).getByRole('heading', { name: '解除绑定？' })).toBeTruthy();
+  await user.click(within(dialog()).getByRole('button', { name: '取消' }));
+  expect(callsTo(fetch, '/api/bindings/remove')).toBe(0);
+  await user.click(within(screen.getByText('个人助手').closest('tr')!).getByRole('button', { name: '解除' }));
+  await user.click(within(dialog()).getByRole('button', { name: '解除' }));
+  await waitFor(() => expect(document.querySelector('dialog')).toBeNull());
+  expect(bodyOf(fetch, '/api/bindings/remove')).toEqual({ id: 'b-1' });
 });

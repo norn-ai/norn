@@ -12,7 +12,7 @@ type Props = PageProps & { openConfig: (config: AgentConfig) => void };
 // An agent configuration: the kind of agent, its model and, for Claude, its permission mode and the commands it is limited to, on one machine.
 // A name other than the one that machine, kind and model would give is followed by those. The default configuration cannot be deleted while
 // others exist, nor one that has topics running; the refusal comes back as a toast.
-function ConfigCard({ config: c, state, refresh, toast, openConfig }: Props & { config: AgentConfig }) {
+function ConfigCard({ config: c, state, refresh, toast, confirm, openConfig }: Props & { config: AgentConfig }) {
   const machine = state.machines.find((m) => m.id === c.machineId);
   const details = [machine?.name, agentKinds.find((k) => k.id === c.kind)?.name, c.model].filter(Boolean);
   const isDefault = state.defaultAgentConfigId === c.id;
@@ -54,9 +54,20 @@ function ConfigCard({ config: c, state, refresh, toast, openConfig }: Props & { 
           <button type="button" className="secondary" onClick={() => openConfig(c)}>
             编辑
           </button>
-          <ActionButton className="text-button danger" run={remove} onError={toast}>
+          <button
+            type="button"
+            className="text-button danger"
+            onClick={() =>
+              confirm({
+                title: '删除 Agent 配置？',
+                body: `删除「${c.name}」后无法恢复。`,
+                confirmLabel: '删除',
+                onConfirm: remove,
+              })
+            }
+          >
             删除
-          </ActionButton>
+          </button>
         </div>
       </div>
       {c.description && (

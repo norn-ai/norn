@@ -1,3 +1,4 @@
+import type { ConfirmRequest } from '../dialogs/ConfirmDialog.tsx';
 import type { BridgeState } from '../useBridge.ts';
 
 // Navigation, breadcrumb and heading copy for each console page. An empty action means no page button.
@@ -23,5 +24,10 @@ export const pageGroups: { label: string; pages: Page[] }[] = [
 ];
 export const groupOf = (page: Page) => pageGroups.find((g) => g.pages.includes(page))!.label;
 
-// What App passes to every page but the logs: the state, refresh() and toast(text).
-export type PageProps = { state: BridgeState; refresh: () => Promise<void>; toast: (text: string) => void };
+// What App passes to every page but the logs: the state, refresh(), toast(text) and confirm(request).
+export type PageProps = {
+  state: BridgeState;
+  refresh: () => Promise<void>;
+  toast: (text: string) => void;
+  confirm: (request: ConfirmRequest) => void;
+};

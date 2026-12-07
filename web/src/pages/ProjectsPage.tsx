@@ -1,6 +1,5 @@
 import type { ConsoleProject } from '../../../console-state.ts';
 import { request } from '../api.ts';
-import { ActionButton } from '../components/ActionButton.tsx';
 import { EmptyState } from '../components/EmptyState.tsx';
 import { Icon } from '../components/Icon.tsx';
 import { repoName, workModes } from '../model.ts';
@@ -10,7 +9,12 @@ type Props = PageProps & { openProject: (project: ConsoleProject) => void };
 
 // A project: the repositories, skills and topic directory that its topics work with. The machines decide where its files are, so the card
 // shows none. A project that a binding uses as its default, or that has topics running, cannot be deleted; the refusal comes back as a toast.
-function ProjectCard({ project: p, refresh, toast, openProject }: Omit<Props, 'state'> & { project: ConsoleProject }) {
+function ProjectCard({
+  project: p,
+  refresh,
+  confirm,
+  openProject,
+}: Omit<Props, 'state'> & { project: ConsoleProject }) {
   async function remove() {
     await request('/projects/remove', { id: p.id });
     await refresh();
@@ -38,9 +42,20 @@ function ProjectCard({ project: p, refresh, toast, openProject }: Omit<Props, 's
           <button type="button" className="secondary" onClick={() => openProject(p)}>
             编辑
           </button>
-          <ActionButton className="text-button danger" run={remove} onError={toast}>
+          <button
+            type="button"
+            className="text-button danger"
+            onClick={() =>
+              confirm({
+                title: '删除项目？',
+                body: `删除「${p.name}」后无法恢复。`,
+                confirmLabel: '删除',
+                onConfirm: remove,
+              })
+            }
+          >
             删除
-          </ActionButton>
+          </button>
         </div>
       </div>
       <div className="card-detail">
@@ -58,7 +73,7 @@ function ProjectCard({ project: p, refresh, toast, openProject }: Omit<Props, 's
   );
 }
 
-export function ProjectsPage({ state, refresh, toast, openProject }: Props) {
+export function ProjectsPage({ state, refresh, toast, confirm, openProject }: Props) {
   return (
     <section className="page">
       <div className="section-heading">
@@ -67,7 +82,14 @@ export function ProjectsPage({ state, refresh, toast, openProject }: Props) {
       <div className="stack">
         {state.projects.length ? (
           state.projects.map((p) => (
-            <ProjectCard key={p.id} project={p} refresh={refresh} toast={toast} openProject={openProject} />
+            <ProjectCard
+              key={p.id}
+              project={p}
+              refresh={refresh}
+              toast={toast}
+              confirm={confirm}
+              openProject={openProject}
+            />
           ))
         ) : (
           <EmptyState icon="folder" title="暂无项目" />

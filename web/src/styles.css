@@ -176,6 +176,8 @@ button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
 }
 .primary { background: var(--ink); border: 1px solid var(--ink); color: var(--on-ink); box-shadow: 0 1px 2px var(--shadow-soft); }
 .primary:hover:not(:disabled) { background: var(--ink-strong); border-color: var(--ink-strong); }
+.primary.danger-action { background: var(--bad); border-color: var(--bad); color: #ffffff; }
+.primary.danger-action:hover:not(:disabled) { filter: brightness(1.06); }
 .primary:active:not(:disabled), .secondary:active:not(:disabled) { transform: translateY(1px); }
 .secondary { background: var(--panel); border: 1px solid var(--line-2); color: var(--ink-2); box-shadow: 0 1px 2px var(--shadow-soft); }
 .secondary:hover:not(:disabled) { background: var(--panel-2); border-color: var(--line-3); color: var(--ink); }
@@ -452,6 +454,10 @@ dialog h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; }
 /* The form footer is the last thing in the dialog's scroll area: it sticks to the bottom edge while fields remain below,
    and at the end of the scroll it sits after the last field instead of over it. */
 .dialog-actions { position: sticky; bottom: 0; z-index: 1; display: flex; justify-content: flex-end; gap: 8px; margin: 20px -22px 0; padding: 12px 22px; border-top: 1px solid var(--line); background: var(--panel); }
+
+.confirm-dialog { width: min(420px, calc(100vw - 24px)); }
+.confirm-dialog .dialog-body { padding-bottom: 0; }
+.confirm-body { margin: 14px 0 4px; font-size: var(--text-base); line-height: 1.6; color: var(--ink-2); overflow-wrap: anywhere; }
 
 .connect-dialog { width: min(400px, calc(100vw - 24px)); }
 .connect-dialog .dialog-body { padding: 34px 30px 20px; text-align: center; }

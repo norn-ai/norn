@@ -41,6 +41,7 @@ function MachineCard({
   machine: m,
   refresh,
   toast,
+  confirm,
   openMachine,
   openToken,
 }: Omit<Props, 'state'> & { machine: ConsoleMachine }) {
@@ -90,9 +91,20 @@ function MachineCard({
             </button>
           )}
           {!m.enabled && (
-            <ActionButton className="text-button danger" run={() => act('/machines/remove')} onError={toast}>
+            <button
+              type="button"
+              className="text-button danger"
+              onClick={() =>
+                confirm({
+                  title: '移除机器？',
+                  body: `移除「${m.name}」后，这台机器的客户端 token 会失效。`,
+                  confirmLabel: '移除',
+                  onConfirm: () => act('/machines/remove'),
+                })
+              }
+            >
               移除
-            </ActionButton>
+            </button>
           )}
         </div>
       </div>
@@ -123,7 +135,7 @@ function MachineCard({
   );
 }
 
-export function MachinesPage({ state, refresh, toast, openMachine, openToken }: Props) {
+export function MachinesPage({ state, refresh, toast, confirm, openMachine, openToken }: Props) {
   return (
     <section className="page page-machines">
       <div className="stack machine-stack">
@@ -134,6 +146,7 @@ export function MachinesPage({ state, refresh, toast, openMachine, openToken }: 
               machine={m}
               refresh={refresh}
               toast={toast}
+              confirm={confirm}
               openMachine={openMachine}
               openToken={openToken}
             />

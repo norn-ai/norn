@@ -1,6 +1,5 @@
 import type { Binding } from '../../../state.ts';
 import { request } from '../api.ts';
-import { ActionButton } from '../components/ActionButton.tsx';
 import { AppAvatar } from '../components/AppAvatar.tsx';
 import { Badge } from '../components/Badge.tsx';
 import { bindingStatus, chatTypeLabel } from '../model.ts';
@@ -13,7 +12,7 @@ type Props = PageProps & {
 
 // The chat a binding is for, with the project its topics start with and, when a group fixes an agent configuration, that configuration's
 // name. A direct chat has no project or fixed configuration: each of its topics gets the ones that fit its task.
-function BindingRow({ binding: b, state, refresh, toast, openBinding, openSessions }: Props & { binding: Binding }) {
+function BindingRow({ binding: b, state, refresh, confirm, openBinding, openSessions }: Props & { binding: Binding }) {
   const project = state.projects.find((p) => p.id === b.defaultProjectId);
   const fixedConfig =
     b.chatType === 'group' && b.agentConfigId ? state.agentConfigs.find((c) => c.id === b.agentConfigId) : undefined;
@@ -65,15 +64,29 @@ function BindingRow({ binding: b, state, refresh, toast, openBinding, openSessio
         <button type="button" className="secondary" onClick={() => openBinding(b)}>
           编辑
         </button>
-        <ActionButton className="text-button danger" run={remove} onError={toast}>
+        <button
+          type="button"
+          className="text-button danger"
+          onClick={() =>
+            confirm({
+              title: '解除绑定？',
+              body:
+                b.chatType === 'p2p'
+                  ? `解除与「${b.name}」的绑定后，私聊消息不再交给 Agent 处理。`
+                  : `解除「${b.name}」后，这个群里 @ 机器人不再有回应。`,
+              confirmLabel: '解除',
+              onConfirm: remove,
+            })
+          }
+        >
           解除
-        </ActionButton>
+        </button>
       </td>
     </tr>
   );
 }
 
-export function BindingsPage({ state, refresh, toast, openBinding, openSessions }: Props) {
+export function BindingsPage({ state, refresh, toast, confirm, openBinding, openSessions }: Props) {
   return (
     <section className="page">
       <div className="section-heading">
@@ -102,6 +115,7 @@ export function BindingsPage({ state, refresh, toast, openBinding, openSessions 
                   state={state}
                   refresh={refresh}
                   toast={toast}
+                  confirm={confirm}
                   openBinding={openBinding}
                   openSessions={openSessions}
                 />
