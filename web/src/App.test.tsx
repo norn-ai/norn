@@ -1562,3 +1562,132 @@ test('automation tasks page filters, displays message-triggered and pending stat
   await waitFor(() => expect(dialog()).toBeNull());
   expect(bodyOf(fetch, '/api/schedules/remove')).toEqual({ id: '11111111-0000-4000-8000-000000000001' });
 });
+
+test('creating and editing automation tasks updates cron preview live and supports message-trigger sender selection', async () => {
+  const state = sampleState();
+  state.bindings.push(
+    {
+      id: 'b-p2p',
+      name: '私聊对象',
+      appId: 'app-1',
+      chatId: 'oc_p2p',
+      chatType: 'p2p',
+      requireMention: false,
+      enabled: true,
+    },
+    {
+      id: 'b-disabled',
+      name: '停用群',
+      appId: 'app-1',
+      chatId: 'oc_off',
+      chatType: 'group',
+      requireMention: true,
+      enabled: false,
+    },
+    {
+      id: 'b-bots',
+      name: '值班群',
+      appId: 'app-1',
+      chatId: 'oc_bots',
+      chatType: 'group',
+      requireMention: true,
+      enabled: true,
+      seenBots: [
+        { id: 'bot-a', name: '告警助手', lastSeenAt: Date.UTC(2026, 10, 6, 1, 0) },
+        { id: 'bot-b', lastSeenAt: Date.UTC(2026, 10, 6, 1, 5) },
+      ],
+    },
+  );
+  state.schedules = [
+    {
+      id: '44444444-0000-4000-8000-000000000004',
+      bindingId: 'b-bots',
+      mode: 'run',
+      trigger: 'message',
+      senderIds: ['bot-a'],
+      task: '检查超时卡片',
+      paused: false,
+      createdBy: { api: true },
+      createdAt: Date.UTC(2026, 10, 6, 0, 0),
+      handledUntil: Date.UTC(2026, 10, 6, 0, 0),
+      count: 0,
+      phrase: '只认 告警助手',
+      next: null,
+      active: false,
+      runs: [],
+    },
+  ];
+  const fetch = stubFetch({
+    '/api/state': () => state,
+    '/api/schedules/save': { id: 'new-1' },
+  });
+  const user = userEvent.setup();
+  window.history.replaceState(null, '', '/#automations');
+  render(<App />);
+  await screen.findByRole('heading', { level: 1, name: '自动化任务' });
+
+  // Open create dialog: only enabled group bindings are selectable.
+  await user.click(screen.getByRole('button', { name: '+ 新建自动化任务' }));
+  expect(within(dialog()).getByRole('heading', { name: '新建自动化任务' })).toBeTruthy();
+  const sourceOptions = [...within(dialog()).getByLabelText('来源').querySelectorAll('option')].map(
+    (o) => o.textContent,
+  );
+  expect(sourceOptions).toEqual(['个人助手', '值班群']);
+
+  // Live cron preview updates as cron changes.
+  const cronInput = within(dialog()).getByLabelText('时间（cron 表达式）');
+  await user.clear(cronInput);
+  await user.type(cronInput, '0 9 * * 1-5');
+  expect(within(dialog()).getByText('每周一至周五 09:00')).toBeTruthy();
+  expect(dialog().querySelectorAll('.schedule-preview-list li')).toHaveLength(5);
+
+  await user.clear(cronInput);
+  await user.type(cronInput, '30 18 * * *');
+  expect(within(dialog()).getByText('每天 18:30')).toBeTruthy();
+
+  await user.type(within(dialog()).getByLabelText('任务文字'), '每天傍晚汇总状态');
+  await user.click(within(dialog()).getByRole('button', { name: '保存' }));
+  await waitFor(() => expect(dialog()).toBeNull());
+  expect(bodyOf(fetch, '/api/schedules/save')).toEqual({
+    bindingId: 'b-1',
+    trigger: 'cron',
+    mode: 'run',
+    cron: '30 18 * * *',
+    timeZone: 'Asia/Shanghai',
+    task: '每天傍晚汇总状态',
+  });
+
+  // Create message-triggered task: empty seenBots shows hint; switching to b-bots shows bot checkboxes.
+  await user.click(screen.getByRole('button', { name: '+ 新建自动化任务' }));
+  await user.selectOptions(within(dialog()).getByLabelText('触发方式'), 'message');
+  expect(within(dialog()).getByText('这个群里还没有见过其他机器人，先不限定')).toBeTruthy();
+
+  await user.selectOptions(within(dialog()).getByLabelText('来源'), 'b-bots');
+  expect(within(dialog()).getByLabelText('告警助手')).toBeTruthy();
+  expect(within(dialog()).getByLabelText('bot-b')).toBeTruthy();
+  await user.click(within(dialog()).getByLabelText('告警助手'));
+  await user.type(within(dialog()).getByLabelText('任务文字'), '核对告警卡片');
+  await user.click(within(dialog()).getByRole('button', { name: '保存' }));
+  await waitFor(() => expect(dialog()).toBeNull());
+  expect(bodyOf(fetch, '/api/schedules/save')).toEqual({
+    bindingId: 'b-bots',
+    trigger: 'message',
+    mode: 'run',
+    senderIds: ['bot-a'],
+    task: '核对告警卡片',
+  });
+
+  // Edit existing message-triggered task: source and trigger are read-only, clearing senderIds sends null.
+  await user.click(within(screen.getByText('检查超时卡片').closest('article')!).getByRole('button', { name: '编辑' }));
+  expect(within(dialog()).getByRole('heading', { name: '编辑自动化任务' })).toBeTruthy();
+  expect((within(dialog()).getByLabelText('来源') as HTMLInputElement).readOnly).toBe(true);
+  expect((within(dialog()).getByLabelText('触发方式') as HTMLInputElement).readOnly).toBe(true);
+  await user.click(within(dialog()).getByLabelText('告警助手'));
+  await user.click(within(dialog()).getByRole('button', { name: '保存' }));
+  await waitFor(() => expect(dialog()).toBeNull());
+  expect(bodyOf(fetch, '/api/schedules/save')).toEqual({
+    id: '44444444-0000-4000-8000-000000000004',
+    senderIds: null,
+    task: '检查超时卡片',
+  });
+});

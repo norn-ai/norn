@@ -18,6 +18,7 @@ import type { SavedMachine } from './dialogs/MachineDialog.tsx';
 import { ProjectDialog } from './dialogs/ProjectDialog.tsx';
 import { RegistrationDialog } from './dialogs/RegistrationDialog.tsx';
 import { ScheduleDetailDialog } from './dialogs/ScheduleDetailDialog.tsx';
+import { ScheduleDialog } from './dialogs/ScheduleDialog.tsx';
 import { SessionDetailDialog } from './dialogs/SessionDetailDialog.tsx';
 import { SkillDialog } from './dialogs/SkillDialog.tsx';
 import { assign, reload } from './location.ts';
@@ -48,6 +49,7 @@ type DialogKind =
   | 'binding'
   | 'registration'
   | 'session'
+  | 'schedule'
   | 'schedule-detail'
   | 'confirm';
 type DialogProps = {
@@ -58,6 +60,7 @@ type DialogProps = {
   agentConfig?: AgentConfig;
   binding?: Binding;
   topic?: ConsoleTopic;
+  schedule?: ConsoleSchedule;
   scheduleId?: string;
   previousId?: string;
   confirm?: ConfirmRequest;
@@ -192,6 +195,7 @@ export function App() {
     projects: () => openDialog('project'),
     agentConfigs: () => openDialog('agent-config'),
     skills: () => openDialog('skill'),
+    schedules: () => openDialog('schedule'),
   };
   const pageProps: PageProps = {
     state,
@@ -244,7 +248,7 @@ export function App() {
               {page === 'schedules' && (
                 <SchedulesPage
                   {...pageProps}
-                  openSchedule={() => {}}
+                  openSchedule={(schedule) => openDialog('schedule', { schedule })}
                   openDetail={(schedule) => openDialog('schedule-detail', { scheduleId: schedule.id })}
                 />
               )}
@@ -311,6 +315,15 @@ export function App() {
       )}
       {dialog?.kind === 'session' && (
         <SessionDetailDialog key={dialog.key} topic={dialog.topic!} onClose={closeDialog} />
+      )}
+      {dialog?.kind === 'schedule' && (
+        <ScheduleDialog
+          key={dialog.key}
+          schedule={dialog.schedule}
+          bindings={state.bindings}
+          onClose={closeDialog}
+          onSaved={saved}
+        />
       )}
       {dialog?.kind === 'schedule-detail' &&
         (() => {
