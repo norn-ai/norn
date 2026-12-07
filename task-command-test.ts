@@ -533,7 +533,8 @@ test('bridge-task list asks /tasks/list and prints each topic that the caller op
     { title: '修登录', topicId: 't1', chat: '私聊', status: '运行中', task: '进行中' },
     { title: '写周报', topicId: 't2', chat: '产品群', status: 'Agent 已退出', task: '已完成' },
   ];
-  const client = await fakeClient(() => ({ topics }));
+  let earlier = 0;
+  const client = await fakeClient(() => ({ topics, earlier }));
   try {
     assert.deepEqual(await run(client.socket, ['list']), {
       code: 0,
@@ -545,8 +546,18 @@ test('bridge-task list asks /tasks/list and prints each topic that the caller op
       ].join('\n'),
       err: '',
     });
-    assert.equal((await run(client.socket, ['list', '--json'])).out, JSON.stringify({ topics }, null, 2) + '\n');
+    assert.equal(
+      (await run(client.socket, ['list', '--json'])).out,
+      JSON.stringify({ topics, earlier }, null, 2) + '\n',
+    );
+    earlier = 3;
+    assert.match((await run(client.socket, ['list'])).out, /任务已完成\n另有 3 个更早结束的话题没有列出。\n$/);
     topics = [];
+    assert.equal(
+      (await run(client.socket, ['list'])).out,
+      '你开过的话题都已经结束超过 7 天。\n另有 3 个更早结束的话题没有列出。\n',
+    );
+    earlier = 0;
     assert.equal((await run(client.socket, ['list'])).out, '你还没有开过话题。\n');
     assert.deepEqual(client.calls[0], ['tasks', { op: 'list', body: { agent: 'w1:p1' } }, { timeoutMs: 60000 }]);
     const wrong = await run(client.socket, ['list', '--title', 'x']);
@@ -600,6 +611,7 @@ test('bridge-task --help describes --project, --agent-config, list and targets, 
     '没有对群成员开放',
     '固定用 Agent 配置',
     '的话题都在项目',
+    '最近 7 天',
     '常驻 Agent 的会话不用结束任务',
   ])
     assert.ok(usage.includes(fact), fact);

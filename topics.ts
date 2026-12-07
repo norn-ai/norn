@@ -139,6 +139,8 @@ const askerTag = '[发起话题的 Agent]';
 // size of an argument that a runtime can be called with; the rest goes with the next turn.
 const maxHandbacks = 10;
 const maxHandbackChars = 24000;
+// How long bridge-task list keeps showing an opened topic whose task ended (see Topics.openedByCaller).
+const listedAfterEndMs = 7 * 24 * 60 * 60 * 1000;
 // How many of the messages that a resident session posted it keeps, to know a reply to one of them (see Topics.post). A day of turns posts a
 // COT and a reply or two each, well within this.
 const postedLimit = 500;
@@ -547,12 +549,20 @@ export class Topics {
       .filter((t) => this.taskState(t) === 'open')
       .map((t) => this.describeOpened(t));
   }
-  // The topics that the agent of topic t opened with bridge-task open, as bridge-task list shows them. The sessions of the resident agent of a
-  // direct chat are one agent to the owner, so a session also sees what the sessions of the days before it opened.
-  openedByCaller(t: Topic): OpenedTopic[] {
+  // The topics that the agent of topic t opened with bridge-task open, as bridge-task list shows them: those whose task is open, and those
+  // whose task ended within listedAfterEndMs; earlier counts the others, which the list leaves out so that it stays short for an agent that
+  // has opened topics for months. The sessions of the resident agent of a direct chat are one agent to the owner, so a session also sees what
+  // the sessions of the days before it opened.
+  openedByCaller(t: Topic): { topics: OpenedTopic[]; earlier: number } {
     const b = t.resident && this.store.data.bindings.find((x) => x.id === t.bindingId);
-    const openers = b ? this.residentSessions(b) : [t];
-    return this.openedFrom(openers).map((x) => this.describeOpened(x));
+    const opened = this.openedFrom(b ? this.residentSessions(b) : [t]);
+    const listed = opened.filter((x) => this.taskState(x) === 'open' || this.endedRecently(x));
+    return { topics: listed.map((x) => this.describeOpened(x)), earlier: opened.length - listed.length };
+  }
+  // Whether the task of topic t, which ended, ended within listedAfterEndMs, as the journal of the task tells.
+  endedRecently(t: Topic) {
+    const ended = this.tasks.journal(this.task(t)).findLast((r) => r.type === 'task.ended');
+    return ended != null && this.now() - ended.at < listedAfterEndMs;
   }
   // The topics that the agents of the topics openers opened (see openedBy), in the order of the state.
   openedFrom(openers: Topic[]) {

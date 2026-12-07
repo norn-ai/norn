@@ -4054,8 +4054,8 @@ function topicFixture({ binding, config, project, machine, machines = [], cot = 
     },
     ...(now && { now }),
   };
-  // The task core of the topics: its only sink posts where the topic talks through topics.post, which posts into the topic's thread through
-  // topics.reply; tests may replace either.
+  // The task core of the topics, on the clock of the topics: its only sink posts where the topic talks through topics.post, which posts into
+  // the topic's thread through topics.reply; tests may replace either.
   const tasks = new Tasks(':memory:', {
     sinks: {
       [threadSinkName]: threadSink({
@@ -4066,7 +4066,7 @@ function topicFixture({ binding, config, project, machine, machines = [], cot = 
       }),
     },
     policy: { deliver: () => 'allow', end: () => 'allow' },
-    now: Date.now,
+    now: now ?? Date.now,
   });
   deps.tasks = tasks;
   const topics = new Topics(store, deps as DepsOf<typeof Topics>);
@@ -20548,6 +20548,7 @@ test('bridge-task list shows the topics that the calling topic opened, with thei
         { title: '写周报', topicId: done.id, chat: '私聊', status: '运行中', task: '已完成' },
         { title: '起不来', topicId: failed.id, chat: '私聊', status: '启动失败', task: '进行中' },
       ],
+      earlier: 0,
     });
     await assert.rejects(f.api.call(f.m, 'list', { agent: 'zz' }), /不属于任何进行中的飞书话题.*没有开过/s);
   } finally {
@@ -20686,7 +20687,39 @@ test('bridge-task list of a resident session shows what every session of its cha
         { title: '修登录', topicId: first.id, chat: '个人助手', status: '运行中', task: '进行中' },
         { title: '整理周报', topicId: second.id, chat: '个人助手', status: '运行中', task: '进行中' },
       ],
+      earlier: 0,
     });
+  } finally {
+    f.close();
+  }
+});
+
+test('bridge-task list leaves out the opened topics whose task ended more than 7 days ago and counts them; those whose task is open stay however old, and the first prompt of a session lists only those', async () => {
+  const f = residentOpener();
+  try {
+    await f.send({ messageId: 'om_1', content: '开几个话题' });
+    const open = async (title: string) => {
+      await f.api.call(f.m, 'open', { agent: 'a1', title, prompt: title });
+      return f.settled(f.store.data.topics.at(-1)!);
+    };
+    const longOpen = await open('一直开着');
+    const old = await open('早就做完了');
+    const recent = await open('刚做完');
+    f.tasks.end(old.taskId!, 'achieved', '好了');
+    f.clock.now = localTime(15, 9);
+    f.tasks.end(recent.taskId!, 'dropped', '不用了');
+    await f.tasks.settled();
+    assert.deepEqual(await f.api.call(f.m, 'list', { agent: 'a1' }), {
+      topics: [
+        { title: '一直开着', topicId: longOpen.id, chat: '个人助手', status: '运行中', task: '进行中' },
+        { title: '刚做完', topicId: recent.id, chat: '个人助手', status: '运行中', task: '已放弃' },
+      ],
+      earlier: 1,
+    });
+    assert.deepEqual(
+      f.topics.openedByResident(f.b).map((t) => t.title),
+      ['一直开着'],
+    );
   } finally {
     f.close();
   }

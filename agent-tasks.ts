@@ -52,8 +52,9 @@ export type OpenRequest = AgentRequestFields & {
 // What open resolves to: the topic, the name of its chat, its title and the id of its root message, and whether Bridge tells the calling
 // agent how the topic goes, which it does when the agent works in a topic, where the notices go.
 export type OpenAnswer = BindAnswer & { notifies: boolean };
-// What list resolves to: the topics that the topic of the calling agent opened (see Topics.openedByCaller).
-export type ListAnswer = { topics: OpenedTopic[] };
+// What list resolves to: the topics that the topic of the calling agent opened and that are still of interest, and how many earlier ones
+// are left out (see Topics.openedByCaller).
+export type ListAnswer = { topics: OpenedTopic[]; earlier: number };
 // What targets resolves to: the projects that open can name, with their descriptions, and the agent configurations that can start a topic
 // of the calling agent now, with the machine, the kind of agent and the description of each. A description is '' when there is none.
 export type TargetProject = { name: string; description: string };
@@ -278,7 +279,7 @@ export class AgentTasks {
         '这个 Agent 不属于任何进行中的飞书话题，Bridge 只记得话题里的 Agent 开的话题：你没有开过能列出的话题',
       );
     }
-    return { topics: this.deps.topics.openedByCaller(topic) };
+    return this.deps.topics.openedByCaller(topic);
   }
   // targets: what open can name. Every project can be named, though a group works only in its own; the agent configurations are those that
   // can start a topic of the calling agent now, under the rules of routing, as the topics of a member's agent only get those open to

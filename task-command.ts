@@ -54,7 +54,8 @@ Agent 通过它和 Bridge 的飞书话题打交道。命令只连本机的 Bridg
          --prompt 要写成完整的交接：目标、背景、相关材料在哪里、要交付什么。命令成功后话题已经开了，不要再运行 open；告诉所有者新话题在哪个聊天里、
          标题是什么，之后由所有者在飞书里跟进。
   list   列出你所在的话题用 open 开过的话题，每个一行：标题、所在的聊天、话题 ID、Agent 现在的状态（启动中、运行中、等待操作、Agent 已退出、启动失败）
-         和任务的状态（进行中、已完成、已放弃）。私聊里的常驻 Agent 看到的是这个私聊里每一天的会话开过的话题。要回想开过哪些话题、它们怎么样了时用；
+         和任务的状态（进行中、已完成、已放弃）。只列任务还开着的，和任务在最近 7 天里结束的；更早结束的不列出，最后一行写有几个。
+         私聊里的常驻 Agent 看到的是这个私聊里每一天的会话开过的话题。要回想开过哪些话题、它们怎么样了时用；
          结束、卡住和退出会自己通知你，不用为了等结果反复运行。
   targets 列出 open 的 --project 可以写的项目（名称和说明）和 --agent-config 可以写的 Agent 配置（名称、所在的机器、Agent 类型和说明）。
          配置只列现在能启动的：所在的机器已启用、客户端在线；你所在的话题是群成员开的时，只列所有者开放给成员的配置。群里的话题都在那个群的项目里。
@@ -219,12 +220,15 @@ const opened = (r: OpenAnswer) =>
   '告诉所有者新话题在哪个聊天里、标题是什么；不要再运行 open。';
 // A description as one line of a list.
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
-// What list prints: a line per topic that the caller opened.
-const listLines = ({ topics }: ListAnswer) => {
-  if (!topics.length) return '你还没有开过话题。';
+// What list prints: a line per topic that the caller opened and that Bridge lists, and how many earlier ones it left out.
+const listLines = ({ topics, earlier }: ListAnswer) => {
   const line = (t: ListAnswer['topics'][number]) =>
     `  「${t.title}」  在「${t.chat}」，话题 ID ${t.topicId}，${t.status}，任务${t.task}`;
-  return ['你开过的话题：', ...topics.map(line)].join('\n');
+  const lines = topics.length
+    ? ['你开过的话题：', ...topics.map(line)]
+    : [earlier ? '你开过的话题都已经结束超过 7 天。' : '你还没有开过话题。'];
+  if (earlier) lines.push(`另有 ${earlier} 个更早结束的话题没有列出。`);
+  return lines.join('\n');
 };
 // What targets prints: the projects and the agent configurations that open can name, or why there is none to name.
 const targetLines = ({ projects, configs }: TargetsAnswer) => {
