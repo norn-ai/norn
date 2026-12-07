@@ -13,8 +13,9 @@ import type { Binding, Machine, Project, Schedule, Topic } from './state.ts';
 
 // What an agent of a Feishu topic or an active automation task run asks of Bridge with bridge-knowledge (see knowledge-command.ts).
 // The caller is resolved by the machine whose client forwarded the request and the agent's runtime reference. Access is restricted to the
-// knowledge bases mounted on the caller's project plus those marked shared (所有项目都用). Every write automatically records the caller's
-// chat, triggering message, and speaker as a source; the agent may also pass extra message IDs.
+// knowledge bases mounted on the caller's project plus those marked shared (所有项目都用). Every write automatically records only what is
+// certain about the caller (for a topic: chat, topic, and opener; for a schedule run: chat, schedule, and run number). Specific messages
+// are provided explicitly by the agent via messageIds, using real message timestamps when known and never write time.
 
 export type KnowledgeAgentFields = { agent?: string };
 
@@ -38,7 +39,7 @@ export type KnowledgeOps = {
       summary: string;
       body: string;
       kind: string;
-      confidence?: string;
+      confidence: string;
       messageIds?: string[];
       note?: string;
     };
@@ -75,47 +76,55 @@ type CallerContext = {
   autoSources: KnowledgeSource[];
   chatId?: string;
   chatName?: string;
+  resolveMessageTime: (messageId: string) => number | undefined;
 };
 
 type Deps = {
   callerAgent: (m: Machine, request: { agent?: unknown }, command: string) => string;
   resolveTopic: (m: Machine, agent: string) => Promise<Topic | undefined>;
   resolveSchedule: (m: Machine, agent: string) => Schedule | undefined;
-  now?: () => number;
+  messageTime?: (topic: Topic, messageId: string) => number | undefined;
 };
 
 function extraMessageSources(
   raw: unknown,
   chatId: string | undefined,
   chatName: string | undefined,
-  at: number,
+  resolveMessageTime: (messageId: string) => number | undefined,
 ): KnowledgeSource[] {
   if (raw == null) return [];
   if (!Array.isArray(raw)) throw Error('messageIds 必须是字符串列表');
   const out: KnowledgeSource[] = [];
   for (const item of raw) {
     if (typeof item !== 'string' || !item.trim()) throw Error('消息 ID 无效');
+    const messageId = item.trim();
+    const at = resolveMessageTime(messageId);
     out.push({
       ...(chatId && { chatId }),
       ...(chatName && { chatName }),
-      messageId: item.trim(),
-      at,
+      messageId,
+      ...(typeof at === 'number' && Number.isFinite(at) && { at }),
     });
   }
   return out;
+}
+
+function redactRevisionForBases(rev: KnowledgeRevision, accessible: Set<string>): KnowledgeRevision {
+  const before = rev.before && accessible.has(rev.before.base) ? rev.before : null;
+  const after = rev.after && accessible.has(rev.after.base) ? rev.after : null;
+  const base = accessible.has(rev.base) ? rev.base : '';
+  return { ...rev, base, before, after };
 }
 
 export class AgentKnowledge {
   declare store: Store;
   declare knowledge: KnowledgeStore;
   declare deps: Deps;
-  declare now: () => number;
 
   constructor(store: Store, knowledge: KnowledgeStore, deps: Deps) {
     this.store = store;
     this.knowledge = knowledge;
     this.deps = deps;
-    this.now = deps.now ?? Date.now;
   }
 
   #binding(id: string): Binding | undefined {
@@ -128,23 +137,21 @@ export class AgentKnowledge {
 
   async #resolveCaller(m: Machine, request: Record<string, unknown>): Promise<CallerContext> {
     const agent = this.deps.callerAgent(m, request, 'bridge-knowledge');
-    const at = this.now();
 
     const topic = await this.deps.resolveTopic(m, agent);
     if (topic) {
       const binding = this.#binding(topic.bindingId);
       const chatId = topic.chatId || binding?.chatId;
       const chatName = binding?.name;
-      const messageId = topic.messageIds.at(-1) ?? topic.task?.messageId ?? topic.rootId;
-      const speaker = topic.opener ? (topic.opener.owner ? '所有者' : topic.opener.name || topic.opener.id) : '所有者';
-      const speakerId = topic.opener?.id;
+      const opener = topic.opener ? (topic.opener.owner ? '所有者' : topic.opener.name || topic.opener.id) : '所有者';
+      const openerId = topic.opener?.id;
       const source: KnowledgeSource = {
         ...(chatId && { chatId }),
         ...(chatName && { chatName }),
-        ...(messageId && { messageId }),
-        speaker,
-        ...(speakerId && { speakerId }),
-        at,
+        topicId: topic.id,
+        topicTitle: topic.title,
+        opener,
+        ...(openerId && { openerId }),
       };
       return {
         project: this.#project(topic.projectId),
@@ -157,6 +164,7 @@ export class AgentKnowledge {
         autoSources: [source],
         chatId,
         chatName,
+        resolveMessageTime: (messageId) => this.deps.messageTime?.(topic, messageId),
       };
     }
 
@@ -166,23 +174,18 @@ export class AgentKnowledge {
       const chatId = binding?.chatId;
       const chatName = binding?.name;
       const projectId = schedule.active.projectId ?? binding?.defaultProjectId;
-      const triggers = schedule.active.triggerMessages ?? [];
-      const autoSources: KnowledgeSource[] = triggers.length
-        ? triggers.map((msg) => ({
-            ...(chatId && { chatId }),
-            ...(chatName && { chatName }),
-            messageId: msg.messageId,
-            ...(msg.senderName ? { speaker: msg.senderName } : msg.senderId ? { speaker: msg.senderId } : {}),
-            ...(msg.senderId && { speakerId: msg.senderId }),
-            at,
-          }))
-        : [
-            {
-              ...(chatId && { chatId }),
-              ...(chatName && { chatName }),
-              at,
-            },
-          ];
+      const triggerMap = new Map<string, number>();
+      for (const msg of schedule.active.triggerMessages ?? []) {
+        if (typeof msg.createTime === 'number' && Number.isFinite(msg.createTime)) {
+          triggerMap.set(msg.messageId, msg.createTime);
+        }
+      }
+      const source: KnowledgeSource = {
+        ...(chatId && { chatId }),
+        ...(chatName && { chatName }),
+        scheduleId: schedule.id,
+        scheduleRun: schedule.active.n,
+      };
       return {
         project: this.#project(projectId),
         actor: {
@@ -191,9 +194,10 @@ export class AgentKnowledge {
           run: schedule.active.n,
           ...(chatName && { chatName }),
         },
-        autoSources,
+        autoSources: [source],
         chatId,
         chatName,
+        resolveMessageTime: (messageId) => triggerMap.get(messageId),
       };
     }
 
@@ -205,9 +209,14 @@ export class AgentKnowledge {
     );
   }
 
-  #assertAccessible(baseName: string, accessibleNames: string[]) {
-    if (!this.knowledge.hasBase(baseName)) throw Error('知识库不存在：' + baseName);
-    if (!accessibleNames.includes(baseName)) throw Error(`当前项目不能访问知识库「${baseName}」`);
+  // Uniform error for any base name outside accessibleNames so callers cannot enumerate whether an unmounted base exists.
+  #assertAccessibleBase(baseName: string, accessible: Set<string>) {
+    if (!accessible.has(baseName)) throw Error(`当前项目不能访问知识库「${baseName}」`);
+  }
+
+  // Uniform error without the entry's base name so inaccessible entry IDs never leak which base they belong to.
+  #assertAccessibleEntry(entry: KnowledgeEntry, accessible: Set<string>) {
+    if (!accessible.has(entry.base)) throw Error('当前项目不能访问这个条目');
   }
 
   call<K extends keyof KnowledgeOps>(m: Machine, op: K, request: unknown): Promise<KnowledgeOps[K]['answer']>;
@@ -216,19 +225,20 @@ export class AgentKnowledge {
     if (!oneOf(ops, op)) throw Error('未知的操作：' + op);
     if (!isRecord(request)) throw Error('请求内容无效');
     const caller = await this.#resolveCaller(m, request);
-    const accessible = this.knowledge.basesForProject(caller.project);
-    const accessibleNames = accessible.map((b) => b.name);
+    const accessibleList = this.knowledge.basesForProject(caller.project);
+    const accessibleNames = accessibleList.map((b) => b.name);
+    const accessible = new Set(accessibleNames);
 
     switch (op) {
       case 'bases':
-        return { bases: accessible };
+        return { bases: accessibleList };
 
       case 'search': {
         let baseFilter: string | undefined;
         if (request.base != null && request.base !== '') {
           if (typeof request.base !== 'string') throw Error('知识库名称无效');
           baseFilter = request.base.trim();
-          this.#assertAccessible(baseFilter, accessibleNames);
+          this.#assertAccessibleBase(baseFilter, accessible);
         }
         return {
           entries: this.knowledge.searchEntries({
@@ -243,17 +253,17 @@ export class AgentKnowledge {
 
       case 'read': {
         const entry = this.knowledge.getEntry(request.id);
-        this.#assertAccessible(entry.base, accessibleNames);
+        this.#assertAccessibleEntry(entry, accessible);
         return { entry };
       }
 
       case 'add': {
         if (typeof request.base !== 'string' || !request.base.trim()) throw Error('缺少知识库名称');
         const base = request.base.trim();
-        this.#assertAccessible(base, accessibleNames);
+        this.#assertAccessibleBase(base, accessible);
         const sources = [
           ...caller.autoSources,
-          ...extraMessageSources(request.messageIds, caller.chatId, caller.chatName, this.now()),
+          ...extraMessageSources(request.messageIds, caller.chatId, caller.chatName, caller.resolveMessageTime),
         ];
         const entry = this.knowledge.addEntry(
           {
@@ -273,10 +283,10 @@ export class AgentKnowledge {
 
       case 'update': {
         const existing = this.knowledge.getEntry(request.id);
-        this.#assertAccessible(existing.base, accessibleNames);
+        this.#assertAccessibleEntry(existing, accessible);
         const appendSources = [
           ...caller.autoSources,
-          ...extraMessageSources(request.messageIds, caller.chatId, caller.chatName, this.now()),
+          ...extraMessageSources(request.messageIds, caller.chatId, caller.chatName, caller.resolveMessageTime),
         ];
         const entry = this.knowledge.updateEntry(
           existing.id,
@@ -296,10 +306,10 @@ export class AgentKnowledge {
 
       case 'supersede': {
         const existing = this.knowledge.getEntry(request.id);
-        this.#assertAccessible(existing.base, accessibleNames);
+        this.#assertAccessibleEntry(existing, accessible);
         if (request.supersededBy != null && request.supersededBy !== '') {
           const replacement = this.knowledge.getEntry(request.supersededBy);
-          this.#assertAccessible(replacement.base, accessibleNames);
+          this.#assertAccessibleEntry(replacement, accessible);
         }
         const entry = this.knowledge.supersedeEntry(
           existing.id,
@@ -311,8 +321,10 @@ export class AgentKnowledge {
 
       case 'history': {
         const existing = this.knowledge.getEntry(request.id);
-        this.#assertAccessible(existing.base, accessibleNames);
-        const revisions = this.knowledge.listRevisions({ entryId: existing.id, limit: request.limit });
+        this.#assertAccessibleEntry(existing, accessible);
+        const revisions = this.knowledge
+          .listRevisions({ entryId: existing.id, limit: request.limit })
+          .map((rev) => redactRevisionForBases(rev, accessible));
         return { entry: { id: existing.id, base: existing.base, title: existing.title }, revisions };
       }
     }

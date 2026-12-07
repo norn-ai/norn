@@ -816,6 +816,7 @@ export class Schedules {
           messageId: msg.messageId,
           ...(msg.senderId && { senderId: msg.senderId }),
           ...(msg.senderName && { senderName: msg.senderName }),
+          ...(typeof msg.createTime === 'number' && { createTime: msg.createTime }),
         })),
       }),
     };

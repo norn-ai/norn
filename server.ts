@@ -327,6 +327,14 @@ const agentKnowledge = new AgentKnowledge(store, knowledge, {
     return (await topics.queue(t, () => topics.alive(platforms.app(t.appId), t))) ? t : undefined;
   },
   resolveSchedule: (m, agent) => schedules.activeScheduleOfAgent(m, agent),
+  messageTime: (topic, messageId) => {
+    if (!topic.taskId) return undefined;
+    try {
+      return tasks.get(topic.taskId).inputs.find((i) => i.ref === 'feishu:' + messageId)?.at;
+    } catch {
+      return undefined;
+    }
+  },
 });
 // The agent network (see network.ts).
 const network = new Network(store, {
