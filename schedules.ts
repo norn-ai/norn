@@ -6,6 +6,7 @@ import { promptLimit } from './platform.ts';
 import { mentionMembers, membersOrNone, defaultMemberWaitMs } from './mentions.ts';
 import { workspaceOf } from './workspaces.ts';
 import { routeTask, startAgentSession, workspaceTimeoutMs } from './agent-start.ts';
+import type { LaunchKnowledgeBase } from './agent-start.ts';
 import { startableConfigs, chosenConfigText } from './agent-configs.ts';
 import type { Store, Operations } from './core.ts';
 import type {
@@ -15,6 +16,7 @@ import type {
   Kind,
   Machine,
   Mode,
+  Project,
   Run,
   Schedule,
   Topic,
@@ -161,6 +163,7 @@ type Deps = {
   removeWorkspace: Operations['removeWorkspace'];
   prepareLaunch: Operations['prepareLaunch'];
   placeSkills: (m: Machine, cwd: string, kind: Kind, skills: string[]) => Promise<string[]>;
+  knowledgeForProject?: (project: Project | undefined) => LaunchKnowledgeBase[];
   machine: (id: string) => Machine;
   online: (m: Machine) => boolean;
   app: (id: string) => App;
@@ -182,6 +185,7 @@ export class Schedules {
   declare removeWorkspace: Operations['removeWorkspace'];
   declare prepareLaunch: Operations['prepareLaunch'];
   declare placeSkills: Deps['placeSkills'];
+  declare knowledgeForProject: Deps['knowledgeForProject'];
   declare machine: Deps['machine'];
   declare online: Deps['online'];
   declare app: Deps['app'];
@@ -207,6 +211,7 @@ export class Schedules {
       removeWorkspace,
       prepareLaunch,
       placeSkills,
+      knowledgeForProject,
       machine,
       online,
       app,
@@ -227,6 +232,7 @@ export class Schedules {
     this.removeWorkspace = removeWorkspace;
     this.prepareLaunch = prepareLaunch;
     this.placeSkills = placeSkills;
+    this.knowledgeForProject = knowledgeForProject;
     this.machine = machine;
     this.online = online;
     this.app = app;
@@ -663,6 +669,15 @@ export class Schedules {
     return undefined;
   }
 
+  // Returns the schedule whose active topic-less run owns agent on machine m, after reconciling any bound topic.
+  activeScheduleOfAgent(m: Machine, agent: string): Schedule | undefined {
+    const s = this.store.data.schedules.find(
+      (x) => x.active?.machineId === m.id && x.active.agent === agent && x.active.agent !== '',
+    );
+    if (!s || this.reconcileBound(s) || !s.active) return undefined;
+    return s;
+  }
+
   // bridge-schedule send: posts text as the bot into the bound chat of the active topic-less run that agent belongs to.
   async sendByAgent(m: Machine, agent: string, rawText: unknown): Promise<{ chat: string; messageIds: string[] }> {
     if (typeof rawText !== 'string' || !rawText.trim()) {
@@ -672,10 +687,8 @@ export class Schedules {
     if (body.length > promptLimit) {
       throw Error(`消息正文超过 ${promptLimit} 个字符，请缩短后再发送`);
     }
-    const s = this.store.data.schedules.find(
-      (x) => x.active?.machineId === m.id && x.active.agent === agent && x.active.agent !== '',
-    );
-    if (!s || this.reconcileBound(s) || !s.active) {
+    const s = this.activeScheduleOfAgent(m, agent);
+    if (!s || !s.active) {
       throw Error(
         '当前 Agent 不是正在运行的独立定时任务：只有在定时任务独立运行时才能用 bridge-schedule send 往绑定的聊天发消息',
       );
@@ -798,6 +811,14 @@ export class Schedules {
       agentConfigId: config.id,
       ...(project && { projectId: project.id }),
       ...(branch && { branch }),
+      ...(options.messages?.length && {
+        triggerMessages: options.messages.map((msg) => ({
+          messageId: msg.messageId,
+          ...(msg.senderId && { senderId: msg.senderId }),
+          ...(msg.senderName && { senderName: msg.senderName }),
+          ...(typeof msg.createTime === 'number' && { createTime: msg.createTime }),
+        })),
+      }),
     };
     s.active = active;
     this.store.save();
@@ -810,6 +831,7 @@ export class Schedules {
           prepareWorkspace: this.prepareWorkspace,
           prepareLaunch: this.prepareLaunch,
           placeSkills: this.placeSkills,
+          knowledgeForProject: this.knowledgeForProject,
         },
         {
           machine: m,

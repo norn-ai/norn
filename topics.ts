@@ -24,6 +24,7 @@ import { attachmentFolder } from './machine.ts';
 import { threadSinkName } from './thread-sink.ts';
 import { workspaceOf, sweepable, unused } from './workspaces.ts';
 import { routeTask, startAgentSession, workspaceTimeoutMs } from './agent-start.ts';
+import type { LaunchKnowledgeBase } from './agent-start.ts';
 import {
   startableConfigs,
   chosenConfigText,
@@ -236,6 +237,7 @@ type Deps = Pick<
     tasks: Tasks;
     askModel: AskModel;
     placeSkills: (m: Machine, cwd: string, kind: Kind, skills: string[]) => Promise<string[]>;
+    knowledgeForProject?: (project: Project | undefined) => LaunchKnowledgeBase[];
     machine: (id: string) => Machine;
     online: (m: Machine) => boolean;
     app: (id: string) => App;
@@ -267,6 +269,7 @@ export class Topics {
   declare removeWorkspace: Deps['removeWorkspace'];
   declare prepareLaunch: Deps['prepareLaunch'];
   declare placeSkills: Deps['placeSkills'];
+  declare knowledgeForProject: Deps['knowledgeForProject'];
   declare isHeldBySchedule: Deps['isHeldBySchedule'];
   declare findScheduleMessage: Deps['findScheduleMessage'];
   declare threadMessages: Deps['threadMessages'];
@@ -305,6 +308,7 @@ export class Topics {
       removeWorkspace,
       prepareLaunch,
       placeSkills,
+      knowledgeForProject,
       machine,
       online,
       app,
@@ -342,6 +346,7 @@ export class Topics {
     this.removeWorkspace = removeWorkspace;
     this.prepareLaunch = prepareLaunch;
     this.placeSkills = placeSkills;
+    this.knowledgeForProject = knowledgeForProject;
     this.isHeldBySchedule = isHeldBySchedule;
     this.findScheduleMessage = findScheduleMessage;
     this.threadMessages = threadMessages;
@@ -897,6 +902,7 @@ export class Topics {
           prepareWorkspace: this.prepareWorkspace,
           prepareLaunch: this.prepareLaunch,
           placeSkills: this.placeSkills,
+          knowledgeForProject: this.knowledgeForProject,
         },
         {
           machine: m,

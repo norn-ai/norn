@@ -15941,7 +15941,7 @@ test('with a real Bridge and the real client of a machine, its store of skills f
     server = await bridgeServer(state, port, { BRIDGE_URL: '' });
   let client: ClientProcess | undefined;
   try {
-    assert.equal(protocol, 17);
+    assert.equal(protocol, 18);
     const key = fs.readFileSync(path.join(state, 'access-key'), 'utf8').trim(),
       api = async (p: string, body?: object): Promise<Json> =>
         (
@@ -17287,7 +17287,7 @@ test('without BRIDGE_CLIENT_SOCKET the client and bridge-schedule find the socke
     await until(
       () =>
         second.log.includes(
-          `bridge-client: 没能打开 bridge-schedule、bridge-skill 和 bridge-message 用的 socket ${long}：`,
+          `bridge-client: 没能打开 bridge-schedule、bridge-skill、bridge-message、bridge-task、bridge-call 和 bridge-knowledge 用的 socket ${long}：`,
         ),
       'the second client logs why it has no socket',
     );

@@ -45,7 +45,8 @@ import type {
 // where the agents of a machine run is the runtime's own business.
 // 16: prepareLaunch takes the project's standing prompt (prompt), which a client of 15 would ignore and start the agent without it.
 // 17: readTranscript reads recent conversation entries from the local transcript file of an agent session; a client of 16 lacks it and is refused.
-export const protocol = 17;
+// 18: every client passes the requests of bridge-knowledge on (knowledge); a client of 17 rejects /knowledge/<op> on its local socket and is refused.
+export const protocol = 18;
 // The kinds of agent whose sessions prepareLaunch can resume (see ClientApi and Topics.resumable). Antigravity is not one: agy --conversation <id>
 // takes an id, but one it lacks starts a new conversation with only a warning on the screen, and where a conversation ran is in the binary records
 // of its database alone, so no client can tell that it ran in the directory of the topic (agy 1.5.15, 2026-11-23).
@@ -252,6 +253,7 @@ export type ControlApi = {
   messages: { params: { op: string; body: unknown }; result: unknown };
   tasks: { params: { op: string; body: unknown }; result: unknown };
   services: { params: { op: string; body: unknown }; result: unknown };
+  knowledge: { params: { op: string; body: unknown }; result: unknown };
 };
 // The other side of a link (see link).
 export type Peer<Theirs extends Api> = {

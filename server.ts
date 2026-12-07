@@ -26,6 +26,9 @@ import { ApiDigests } from './api-digests.ts';
 import { TopicDetail } from './topic-detail.ts';
 import { Messages, ownerSink, sinkName, agentPrefixFrom, judgeFrom } from './messages.ts';
 import { Judgments } from './draft-judgments.ts';
+import { KnowledgeStore } from './knowledge.ts';
+import { ApiKnowledge, knowledgeImportLimit } from './api-knowledge.ts';
+import { AgentKnowledge } from './agent-knowledge.ts';
 import { ApiDrafts } from './api-drafts.ts';
 import { Outbox } from './outbox.ts';
 import { Tasks } from './task-core.ts';
@@ -143,12 +146,18 @@ const tasks = new Tasks(path.join(dir, 'tasks.db'), {
 });
 // What Bridge knows of the judgment of each draft, in the database of the task core.
 const judgments = new Judgments(path.join(dir, 'tasks.db'));
+// Knowledge bases, entries, and revision history, in tables of their own inside tasks.db.
+const knowledge = new KnowledgeStore(path.join(dir, 'tasks.db'));
+const apiKnowledge = new ApiKnowledge(store, knowledge);
+const knowledgeForProject = (project: Parameters<KnowledgeStore['basesForProject']>[0]) =>
+  knowledge.basesForProject(project).map(({ name, description, activeCount }) => ({ name, description, activeCount }));
 const topics = new Topics(store, {
     ...ops,
     runtime,
     tasks,
     askModel,
     placeSkills: (...args) => skills.place(...args),
+    knowledgeForProject,
     download: (...args) => platforms.download(...args),
     machine,
     online: (m) => clients.online(m.id),
@@ -209,6 +218,7 @@ const schedules = new Schedules(store, {
   removeWorkspace: ops.removeWorkspace,
   prepareLaunch: ops.prepareLaunch,
   placeSkills: (...args) => skills.place(...args),
+  knowledgeForProject,
   machine,
   online: (m) => clients.online(m.id),
   app: (id) => platforms.app(id),
@@ -309,6 +319,23 @@ const refusal = (e: Error) => {
 // Once the client of a machine is in, the projects that adopted a directory there are asked about it (see convertAdopted), one machine after the other.
 const conversions = new Map<string, Promise<unknown>>();
 const serviceCalls = new ServiceCalls({ offers: () => clients.offers(), call, log: (...args) => store.log(...args) });
+const agentKnowledge = new AgentKnowledge(store, knowledge, {
+  callerAgent: (m, req, command) => topics.callerAgent(m, req, command),
+  resolveTopic: async (m, agent) => {
+    const t = topics.topicOfAgent(m, agent);
+    if (!t) return undefined;
+    return (await topics.queue(t, () => topics.alive(platforms.app(t.appId), t))) ? t : undefined;
+  },
+  resolveSchedule: (m, agent) => schedules.activeScheduleOfAgent(m, agent),
+  messageTime: (topic, messageId) => {
+    if (!topic.taskId) return undefined;
+    try {
+      return tasks.get(topic.taskId).inputs.find((i) => i.ref === 'feishu:' + messageId)?.at;
+    } catch {
+      return undefined;
+    }
+  },
+});
 // The agent network (see network.ts).
 const network = new Network(store, {
   call,
@@ -328,6 +355,7 @@ const clients = new Clients(store, {
     messages: (m, { op, body }) => messages.call(m, op, body).catch(refusal),
     tasks: (m, { op, body }) => agentTasks.call(m, op, body).catch(refusal),
     services: (m, { op, body }) => serviceCalls.call(m, op, body).catch(refusal),
+    knowledge: (m, { op, body }) => agentKnowledge.call(m, op, body).catch(refusal),
     // Their refusals keep their code, which the relay passes on to its runtime, and say nothing secret.
     forward: (m, params) => network.forward(m, params),
     listAgents: (m) => network.listAgents(m),
@@ -438,6 +466,12 @@ const server = http.createServer(async (req, res) => {
       }
       return json(res, 404, { error: '接口不存在' });
     }
+    // Batch import of knowledge entries, with the access key only: scripts backfill or sync entries by (base, externalKey).
+    if (p === '/api/knowledge/import') {
+      if (!bearer(req)) return json(res, 401, { error: '这个接口只接受访问密钥' });
+      if (req.method !== 'POST') return json(res, 404, { error: '接口不存在' });
+      return json(res, 200, apiKnowledge.importEntries(await body(req, knowledgeImportLimit)));
+    }
     if (p === '/api/state' && req.method === 'GET') return json(res, 200, state());
     if (p === '/api/apps/avatar' && req.method === 'GET') {
       const avatar = await platforms.avatar(url.searchParams.get('id'));
@@ -453,6 +487,13 @@ const server = http.createServer(async (req, res) => {
       const { status, body: answer } = await topicDetail.get(url.searchParams.get('id'));
       return json(res, status, answer);
     }
+    if (p === '/api/knowledge/bases' && req.method === 'GET') return json(res, 200, apiKnowledge.listBases());
+    if (p === '/api/knowledge/entries' && req.method === 'GET')
+      return json(res, 200, apiKnowledge.listEntries(url.searchParams));
+    if (p === '/api/knowledge/entries/read' && req.method === 'GET')
+      return json(res, 200, apiKnowledge.readEntry(url.searchParams.get('id')));
+    if (p === '/api/knowledge/revisions' && req.method === 'GET')
+      return json(res, 200, apiKnowledge.listRevisions(url.searchParams));
     if (req.method !== 'POST') return json(res, 404, { error: '接口不存在' });
     const b = await body(req, p.startsWith('/api/skills/') ? requestLimit : undefined);
     let result: unknown = { ok: true };
@@ -522,7 +563,7 @@ const server = http.createServer(async (req, res) => {
       if (store.data.bindings.some((x) => x.appId === b.id)) throw Error('请先移除该应用的会话绑定');
       await platforms.remove(b.id);
     } else if (p === '/api/projects/save') {
-      const x = saveProject(store, b);
+      const x = saveProject(store, b, knowledge.baseNames());
       result = { id: x.id };
       // The description is made in the background, from an online machine, and the save does not wait for it.
       fillDescription(
@@ -597,6 +638,16 @@ const server = http.createServer(async (req, res) => {
       skills.flag(b.name, b.preload);
     } else if (p === '/api/skills/remove') {
       skills.remove(b.name);
+    } else if (p === '/api/knowledge/bases/save') {
+      result = apiKnowledge.saveBase(b);
+    } else if (p === '/api/knowledge/bases/remove') {
+      result = apiKnowledge.removeBase(b);
+    } else if (p === '/api/knowledge/entries/save') {
+      result = apiKnowledge.saveEntry(b);
+    } else if (p === '/api/knowledge/entries/supersede') {
+      result = apiKnowledge.supersedeEntry(b);
+    } else if (p === '/api/knowledge/entries/remove') {
+      result = apiKnowledge.removeEntry(b);
     } else return json(res, 404, { error: '接口不存在' });
     return json(res, 200, result);
   } catch (e) {

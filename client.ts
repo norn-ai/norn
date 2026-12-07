@@ -18,6 +18,7 @@ import type { RuntimeConfig } from './runtime-client.ts';
 import { parseServices } from './services.ts';
 import type { Service } from './services.ts';
 import type { ServiceOps } from './service-calls.ts';
+import type { KnowledgeOps } from './agent-knowledge.ts';
 // The Bridge client of a machine (bin/bridge-client.ts runs it, one per machine, as a user service). It dials the control plane at
 // the url of its config with the machine's token and stays connected over one WebSocket (see link.ts and clients.ts), does on this
 // machine what the control plane asks of it with a fixed set of methods (see machine.ts), and passes the requests of bridge-schedule,
@@ -97,8 +98,9 @@ export function readConfig(file: string): Config {
     ...(c.services !== undefined && { services: parseServices(file, c.services) }),
   };
 }
-// The Unix socket on which the client takes the requests of bridge-schedule, bridge-skill and bridge-message: BRIDGE_CLIENT_SOCKET, else
-// herdr-bridge/client.sock in ~/.local/state. They all find it from the home directory alone, not from XDG_RUNTIME_DIR or XDG_STATE_HOME:
+// The Unix socket on which the client takes the requests of bridge-schedule, bridge-skill, bridge-message, bridge-task, bridge-call and
+// bridge-knowledge: BRIDGE_CLIENT_SOCKET, else herdr-bridge/client.sock in ~/.local/state. They all find it from the home directory alone,
+// not from XDG_RUNTIME_DIR or XDG_STATE_HOME:
 // the user service of the client and the panes of Herdr where agents run the commands may have different values of them, or only one of
 // them may have one.
 export const clientSocket = (env = process.env) =>
@@ -109,7 +111,8 @@ const notConnected = '本机的 Bridge 客户端没有连上控制面：请稍�
 // The most that a request of a command may carry, in characters: one of bridge-message carries the images and files of a draft as base64,
 // up to 50 MiB of them (see draftLimits in outbound-cards.ts), which stays under the 100 MiB that the control plane takes in one frame; the
 // others carry short text only.
-const requestLimit = (kind: string) => (kind === 'messages' ? 72 * 1024 * 1024 : 100000);
+const requestLimit = (kind: string) =>
+  kind === 'messages' ? 72 * 1024 * 1024 : kind === 'knowledge' ? 256 * 1024 : 100000;
 // Takes the requests of bridge-schedule, bridge-skill, bridge-message and bridge-task on socket, which only this user may open, in a directory that it
 // creates 0700: POST /schedules/<op>, /skills/<op>, /messages/<op>, /tasks/<op> and /services/<op> with a JSON body. While the client is connected (peer() returns the
 // link of its connection, else null), each goes to the control plane as the request schedules, skills, messages, tasks or services {op, body}, which the
@@ -126,7 +129,7 @@ export async function serve(socket: string, peer: () => Peer<ControlApi> | null)
     // A request that a server received has its url.
     const [, method, op] =
       (req.method === 'POST' &&
-        /^\/(schedules|skills|messages|tasks|services)\/([a-z]+)$/.exec(
+        /^\/(schedules|skills|messages|tasks|services|knowledge)\/([a-z]+)$/.exec(
           new URL(req.url!, 'http://localhost').pathname,
         )) ||
       [];
@@ -150,7 +153,7 @@ export async function serve(socket: string, peer: () => Peer<ControlApi> | null)
         res,
         200,
         await p.call(
-          method as 'schedules' | 'skills' | 'messages' | 'tasks' | 'services',
+          method as 'schedules' | 'skills' | 'messages' | 'tasks' | 'services' | 'knowledge',
           { op, body },
           { timeoutMs: forwardMs },
         ),
@@ -174,7 +177,9 @@ type Requests = { [K in keyof ScheduleOps as `/schedules/${K}`]: ScheduleOps[K] 
   [K in keyof SkillReads as `/skills/${K}`]: SkillReads[K];
 } & { [K in keyof MessageOps as `/messages/${K}`]: MessageOps[K] } & {
   [K in keyof TaskOps as `/tasks/${K}`]: TaskOps[K];
-} & { [K in keyof ServiceOps as `/services/${K}`]: ServiceOps[K] };
+} & { [K in keyof ServiceOps as `/services/${K}`]: ServiceOps[K] } & {
+  [K in keyof KnowledgeOps as `/knowledge/${K}`]: KnowledgeOps[K];
+};
 // Where a command writes: process.stdout and process.stderr, or what a test puts in their place.
 export type Output = { write(text: string): unknown };
 // Sends the request of a command, path with body, to the client on socket (see serve), on a connection of its own, and resolves to Bridge's
@@ -365,8 +370,8 @@ export async function main(env = process.env) {
     process.exitCode = 1;
     return;
   }
-  // Without its socket the client runs on, and only bridge-schedule, bridge-skill and bridge-message fail on this machine. The runtime
-  // joins the agent network under the name of the machine that each hello gives.
+  // Without its socket the client runs on, and only bridge-schedule, bridge-skill, bridge-message, bridge-task, bridge-call and
+  // bridge-knowledge fail on this machine. The runtime joins the agent network under the name of the machine that each hello gives.
   const socket = clientSocket(env);
   const peer = run(
     { ...config, ownerChannel: ownerChannel?.name, runtime: runtime.name },
@@ -379,6 +384,8 @@ export async function main(env = process.env) {
     (machine) => runtime.network?.join(machine.name, () => peer()),
   );
   serve(socket, peer).catch((e) =>
-    log(`没能打开 bridge-schedule、bridge-skill 和 bridge-message 用的 socket ${socket}：${e.message}`),
+    log(
+      `没能打开 bridge-schedule、bridge-skill、bridge-message、bridge-task、bridge-call 和 bridge-knowledge 用的 socket ${socket}：${e.message}`,
+    ),
   );
 }
