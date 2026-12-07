@@ -60,10 +60,16 @@ type DialogProps = {
   confirm?: ConfirmRequest;
 };
 
+// Resolves a console page from a URL hash (for example "#machines"), falling back to platforms.
+function pageFromHash(hash: string): Page {
+  const key = hash.replace(/^#/, '');
+  return Object.hasOwn(pageInfo, key) ? (key as Page) : 'platforms';
+}
+
 // Login vs. console, the current page, the one open dialog and the toast.
 // dialog: null or { kind, key, ...props }; dialogs are mounted only while open, so each open starts fresh.
 export function App() {
-  const [page, setPage] = useState<Page>('platforms');
+  const [page, setPage] = useState<Page>(() => pageFromHash(window.location.hash));
   const [sessionBindingFilter, setSessionBindingFilter] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
   const [dialog, setDialog] = useState<({ kind: DialogKind; key: number } & DialogProps) | null>(null);
@@ -98,15 +104,34 @@ export function App() {
 
   useEffect(() => onUnauthorized(() => setDialog(null)), []);
 
+  useEffect(() => {
+    function syncFromHash() {
+      setPage(pageFromHash(window.location.hash));
+    }
+    window.addEventListener('hashchange', syncFromHash);
+    window.addEventListener('popstate', syncFromHash);
+    return () => {
+      window.removeEventListener('hashchange', syncFromHash);
+      window.removeEventListener('popstate', syncFromHash);
+    };
+  }, []);
+
+  function pushPageHash(next: Page) {
+    const target = `#${next}`;
+    if (window.location.hash !== target) window.history.pushState(null, '', target);
+  }
+
   function navigate(next: Page) {
     if (next === 'sessions') setSessionBindingFilter('');
     setPage(next);
+    pushPageHash(next);
     setMenuOpen(false);
   }
 
   function openSessionsForBinding(bindingId: string) {
     setSessionBindingFilter(bindingId);
     setPage('sessions');
+    pushPageHash('sessions');
     setMenuOpen(false);
   }
 
@@ -129,7 +154,28 @@ export function App() {
     request('/logout', {}).then(reload, (e) => showToast(e.message, 'error'));
   }
 
-  if (authed === null) return null;
+  if (authed === null) {
+    return (
+      <div className="startup-state">
+        <div className="startup-card">
+          {online === false ? (
+            <>
+              <h1>无法连接 Bridge</h1>
+              <p>请确认控制面服务正在运行，然后重试。</p>
+              <button type="button" className="primary" onClick={refresh}>
+                重试
+              </button>
+            </>
+          ) : (
+            <>
+              <span className="spinner" aria-hidden="true" />
+              <p>正在连接 Bridge…</p>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
   if (!authed) return <LoginPage onLogin={refresh} />;
 
   const info = pageInfo[page];

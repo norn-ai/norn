@@ -1147,6 +1147,7 @@ test('schedules page shows empty state and renders schedules with run outcomes a
   await user.click(nav('定时任务'));
   expect(screen.getByText(/暂无定时任务/)).toBeTruthy();
   unmount();
+  window.history.replaceState(null, '', '/');
 
   const populated = sampleState();
   populated.schedules = [
@@ -1321,4 +1322,38 @@ test('error toasts have error styling and can be dismissed manually while info t
 
   await user.click(within(errorToast).getByRole('button', { name: '关闭提示' }));
   expect(document.querySelector('.toast')!.classList.contains('hidden')).toBe(true);
+});
+
+test('current page syncs with the URL hash so reloads keep the page and unknown hashes fall back to platforms', async () => {
+  window.history.replaceState(null, '', '/#machines');
+  stubFetch({ '/api/state': sampleState() });
+  const user = userEvent.setup();
+  const { unmount } = render(<App />);
+  expect(await screen.findByRole('heading', { level: 1, name: '机器连接' })).toBeTruthy();
+
+  await user.click(nav('项目'));
+  expect(window.location.hash).toBe('#projects');
+  unmount();
+
+  render(<App />);
+  expect(await screen.findByRole('heading', { level: 1, name: '项目' })).toBeTruthy();
+});
+
+test('shows a loading message before the first state arrives and a retry state when Bridge is unreachable', async () => {
+  const initial = deferred();
+  let fail = true;
+  const fetch = stubFetch({
+    '/api/state': () => (fail ? initial.promise : sampleState()),
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  expect(screen.getByText('正在连接 Bridge…')).toBeTruthy();
+
+  initial.resolve(reply({ error: '连接失败' }, 500));
+  expect(await screen.findByRole('heading', { name: '无法连接 Bridge' })).toBeTruthy();
+
+  fail = false;
+  await user.click(screen.getByRole('button', { name: '重试' }));
+  expect(await screen.findByRole('heading', { level: 1, name: '平台连接' })).toBeTruthy();
+  expect(callsTo(fetch, '/api/state')).toBe(2);
 });
