@@ -220,6 +220,7 @@ test('a message-triggered task runs on a bot message with message metadata attac
     content: '',
   });
   assert.equal(f.prompts.length, 1);
+  assert.match(f.prompts[0], /你在自动化任务的一次独立运行中/);
   assert.match(f.prompts[0], /检查超时卡片并决定是否提醒值班人/);
   assert.match(f.prompts[0], /om_bot_1/);
   assert.match(f.prompts[0], /告警助手/);
@@ -392,6 +393,10 @@ test('triggerNow runs a message-triggered task without attached messages and rej
 
 test('message-triggered tasks validate group binding, run mode, and reject cron/timeZone edits', () => {
   const f = setup('msg-validate');
+  assert.throws(
+    () => (f.schedules as any).add({ bindingId: 'b1', mode: 'run', trigger: 'webhook', task: 'hi' }),
+    /触发方式无效/,
+  );
   assert.throws(
     () => (f.schedules as any).add({ bindingId: 'b_dm', mode: 'run', trigger: 'message', task: 'hi' }),
     /群聊/,

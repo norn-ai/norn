@@ -125,7 +125,7 @@ function runPrompt(s: Schedule, b: Binding, n: number, due: number, options: Run
       : `[定时任务 ${short(s)} · 第 ${n} 次运行 · ${runTimeText(s, due)}]`;
   return [
     header,
-    '你在定时任务的独立运行中，没有飞书话题，你的最终回复不会发到飞书群里，只会被 Bridge 记为这次运行的结论；本轮结束后你的会话会被关闭。',
+    '你在自动化任务的一次独立运行中，没有飞书话题，你的最终回复不会发到飞书群里，只会被 Bridge 记为这次运行的结论；本轮结束后你的会话会被关闭。',
     `- 有需要通知聊天成员的内容时，运行 \`bridge-schedule send --text <正文>\` 以机器人身份发到绑定聊天「${b.name}」（正文里写 \`@名字\` 会变成真正的 @）；没有需要通知的内容就什么都不要发，直接简短写出结论结束即可。`,
     `- 如果这件事需要持续跟进或和所有者交互，可以运行 \`bridge-task bind --chat "${b.name}" --title <标题>\` 给自己绑定一个飞书话题；绑定后你的会话不会在本次运行结束时关闭，后续回复会发到那个话题里。`,
     '',
@@ -271,9 +271,10 @@ export class Schedules {
   add({ bindingId, mode, topicId, trigger, cron, timeZone, senderIds, task, createdBy }: Asked) {
     const b = this.binding(bindingId);
     if (!b) throw Error('会话绑定不存在');
-    const resolvedTrigger: TriggerKind =
-      trigger == null ? 'cron' : isTriggerKind(trigger) ? trigger : ('' as TriggerKind);
-    if (!resolvedTrigger) throw Error('触发方式无效，应为 cron 或 message');
+    if (trigger != null && !isTriggerKind(trigger)) {
+      throw Error('触发方式无效，应为 cron 或 message');
+    }
+    const resolvedTrigger: TriggerKind = trigger ?? 'cron';
     if (!isMode(mode)) throw Error('模式无效，应为 run 或 into');
 
     const now = this.now();
