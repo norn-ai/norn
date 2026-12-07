@@ -18,8 +18,8 @@
   --ink-2: #bebec3;
   --ink-strong: #ffffff;
   --on-ink: #1d1d1f;
-  --muted: #98989d;
-  --faint: #7c7c82;
+  --muted: #a2a2a8;
+  --faint: #8e8e95;
   --wash: rgba(255, 255, 255, .035);
   --neutral-dim: rgba(255, 255, 255, .08);
   --grid-dot: rgba(255, 255, 255, .055);
@@ -34,6 +34,7 @@
   --warn: #f3ad5a;
   --warn-dim: rgba(243, 173, 90, .14);
   --bad: #ff9c96;
+  --bad-solid: #c93342;
   --bad-dim: rgba(255, 156, 150, .12);
   --bad-line: rgba(255, 156, 150, .24);
   --bad-ink: #ffb3ae;
@@ -62,8 +63,8 @@
     --ink-2: #3a3a3c;
     --ink-strong: #000000;
     --on-ink: #ffffff;
-    --muted: #6e6e73;
-    --faint: #8e8e93;
+    --muted: #59595e;
+    --faint: #6f6f75;
     --wash: rgba(0, 0, 0, .024);
     --neutral-dim: rgba(0, 0, 0, .055);
     --grid-dot: rgba(0, 0, 0, .065);
@@ -78,6 +79,7 @@
     --warn: #b45309;
     --warn-dim: rgba(243, 173, 90, .18);
     --bad: #d93848;
+    --bad-solid: #c93342;
     --bad-dim: rgba(241, 125, 125, .13);
     --bad-line: rgba(217, 56, 72, .22);
     --bad-ink: #b02835;
@@ -102,8 +104,8 @@
   --ink-2: #3a3a3c;
   --ink-strong: #000000;
   --on-ink: #ffffff;
-  --muted: #6e6e73;
-  --faint: #8e8e93;
+  --muted: #59595e;
+  --faint: #6f6f75;
   --wash: rgba(0, 0, 0, .024);
   --neutral-dim: rgba(0, 0, 0, .055);
   --grid-dot: rgba(0, 0, 0, .065);
@@ -118,6 +120,7 @@
   --warn: #b45309;
   --warn-dim: rgba(243, 173, 90, .18);
   --bad: #d93848;
+  --bad-solid: #c93342;
   --bad-dim: rgba(241, 125, 125, .13);
   --bad-line: rgba(217, 56, 72, .22);
   --bad-ink: #b02835;
@@ -176,7 +179,7 @@ button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
 }
 .primary { background: var(--ink); border: 1px solid var(--ink); color: var(--on-ink); box-shadow: 0 1px 2px var(--shadow-soft); }
 .primary:hover:not(:disabled) { background: var(--ink-strong); border-color: var(--ink-strong); }
-.primary.danger-action { background: var(--bad); border-color: var(--bad); color: #ffffff; }
+.primary.danger-action { background: var(--bad-solid); border-color: var(--bad-solid); color: #ffffff; }
 .primary.danger-action:hover:not(:disabled) { filter: brightness(1.06); }
 .primary:active:not(:disabled), .secondary:active:not(:disabled) { transform: translateY(1px); }
 .secondary { background: var(--panel); border: 1px solid var(--line-2); color: var(--ink-2); box-shadow: 0 1px 2px var(--shadow-soft); }
