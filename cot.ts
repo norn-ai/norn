@@ -6,13 +6,18 @@ import type { ToolCall } from './runtime.ts';
 // platform.ts). A COT is {cotId, messageId}; what it shows is a list of AG-UI events, each sent with the event's JSON as content.
 const path = '/open-apis/im/v1/message_cot';
 export type Cot = { cotId: string; messageId: string };
-// A new COT in chat chatId that answers message origin in its thread.
-export async function createCot(request: OpenApi, chatId: string, origin: string): Promise<Cot> {
+// A new COT in chat chatId that answers message origin in its thread, or in the main flow of the chat when inThread is false.
+export async function createCot(
+  request: OpenApi,
+  chatId: string,
+  origin: string,
+  { inThread }: { inThread: boolean },
+): Promise<Cot> {
   const d = await request({
     method: 'POST',
     url: path,
     params: { receive_id_type: 'chat_id' },
-    data: { receive_id: chatId, origin_message_id: origin, reply_in_thread: true },
+    data: { receive_id: chatId, origin_message_id: origin, reply_in_thread: inThread },
   });
   if (!d?.cot_id || !d.message_id) throw Error('飞书未返回 COT');
   return { cotId: String(d.cot_id), messageId: d.message_id };

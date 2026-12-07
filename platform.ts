@@ -123,6 +123,7 @@ export type BindingFields = {
   requireMention?: unknown;
   access?: unknown;
   enabled?: unknown;
+  resident?: unknown;
   [field: string]: unknown;
 };
 type BindingData = Pick<State, 'bindings' | 'projects' | 'agentConfigs'>;
@@ -166,6 +167,22 @@ function fixedAgentConfig(
     throw Error('这个群允许群成员说话，只能固定对群成员开放的 Agent 配置');
   return { agentConfigId: config.id };
 }
+// The resident agent of a binding of a chat of chatType as the binding stores it (see Binding.resident), from what the caller gave: a
+// project and an agent configuration that exist, both or neither. Nothing, null, or an object with neither leaves it out; only a direct
+// chat may have one, since the owner alone talks there.
+function residentOf(chatType: Binding['chatType'], resident: unknown, data: BindingData): Pick<Binding, 'resident'> {
+  if (resident == null) return {};
+  if (typeof resident !== 'object' || Array.isArray(resident)) throw Error('字段无效：resident');
+  const { projectId, agentConfigId } = resident as { projectId?: unknown; agentConfigId?: unknown };
+  const project = projectId != null && projectId !== '';
+  const config = agentConfigId != null && agentConfigId !== '';
+  if (!project && !config) return {};
+  if (chatType !== 'p2p') throw Error('群聊不能设置常驻 Agent');
+  if (!project || !config) throw Error('常驻 Agent 要同时选项目和 Agent 配置');
+  if (!data.projects.some((p) => p.id === projectId)) throw Error('项目不存在');
+  if (!data.agentConfigs.some((c) => c.id === agentConfigId)) throw Error('Agent 配置不存在');
+  return { resident: { projectId: projectId as string, agentConfigId: agentConfigId as string } };
+}
 // A binding routes one chat of an app to a default project, a group's; every topic in that chat gets an agent of its own, whose
 // configuration routing picks (see Topics.route), unless the binding fixes one. app, chat and its type come from Feishu, never from the
 // client, and a direct chat needs no mention.
@@ -188,6 +205,7 @@ export function normalizeBinding(
     ...access,
     ...defaultProject(chat.chatType, b.defaultProjectId, data),
     ...fixedAgentConfig(chat.chatType, access.access, b.agentConfigId, data),
+    ...residentOf(chat.chatType, b.resident, data),
   };
 }
 // Creates the binding that b describes for chat and stores it.
@@ -230,7 +248,8 @@ export function bindingTarget(b: Binding, data: Pick<State, 'projects'>) {
   return data.projects.find((p) => p.id === b.defaultProjectId)?.name ?? '?';
 }
 // Changes the defaults of a binding: the project (a group's), the agent configuration it fixes (null or an empty id lets the chat be
-// routed again), whether a group needs the mention, who may write to the bot in a group (access) and whether the binding is on. A field
+// routed again), whether a group needs the mention, who may write to the bot in a group (access), the resident agent of a direct chat
+// (null turns it off) and whether the binding is on. A field
 // that b lacks stays as it is, and nothing else changes: the name follows Feishu, the chat is fixed. Topics already open keep the project and
 // configuration they started with. Nothing changes when a field is invalid, which includes a combination that the fields make: the
 // configuration is checked against the access that the binding will have.
@@ -251,6 +270,7 @@ export function changeBinding(binding: Binding, b: BindingFields, data: BindingD
     given('agentConfigId') ? b.agentConfigId : binding.agentConfigId,
     data,
   );
+  const resident = given('resident') ? residentOf(binding.chatType, b.resident, data) : undefined;
   if (next.defaultProjectId) binding.defaultProjectId = next.defaultProjectId;
   if (config.agentConfigId) binding.agentConfigId = config.agentConfigId;
   else delete binding.agentConfigId;
@@ -260,6 +280,10 @@ export function changeBinding(binding: Binding, b: BindingFields, data: BindingD
     else delete binding.access;
   }
   if (given('enabled')) binding.enabled = b.enabled as boolean;
+  if (resident) {
+    if (resident.resident) binding.resident = resident.resident;
+    else delete binding.resident;
+  }
 }
 // Bridge takes every message of a person. Mentions are left to routing and topic handling.
 export const routable = (msg: Pick<NormalizedMessage, 'senderType' | 'senderId'>) =>
@@ -704,6 +728,11 @@ export class Platforms {
   // JSON, which goes out as one message whatever its size; resolves to the id of the message sent.
   async reply(a: App, chatId: string, rootId: string, content: { card: object }) {
     return (await this.connected(a).send(chatId, content, { replyTo: rootId, replyInThread: true })).messageId;
+  }
+  // A reply in the main flow of the chat that quotes message messageId, without opening a thread under it, which is how the resident agent
+  // of a direct chat answers (see Topics.post). content is {card} like for reply; resolves to the id of the message sent.
+  async quote(a: App, chatId: string, messageId: string, content: { card: object }) {
+    return (await this.connected(a).send(chatId, content, { replyTo: messageId, replyInThread: false })).messageId;
   }
   // The members of a chat (people, not bots) with a name, as the channel library lists and caches them. Rejects when Feishu refuses, for
   // example without the permission to read group members.

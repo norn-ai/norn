@@ -1438,6 +1438,8 @@ test('AgentKnowledge with real Topics.alive and Schedules.activeScheduleOfAgent 
       online: () => true,
       app: () => app,
       reply: async () => 'om_reply',
+      quote: async () => 'om_quote',
+      send: async () => 'om_send',
       updateCard: async () => {},
       react: async () => 'r1',
       unreact: async () => {},

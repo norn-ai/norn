@@ -22,7 +22,10 @@ import { isOwner, openToMembers, senderOf, senderTag } from './access.ts';
 import { createCot, updateCot, completeCot, runStarted, runFinished, runError, status, steps } from './cot.ts';
 import { attachmentFolder } from './machine.ts';
 import { threadSinkName } from './thread-sink.ts';
-import { workspaceOf, sweepable, unused } from './workspaces.ts';
+import { workspaceOf, sweepable, unused, hasBranch, freeBranch } from './workspaces.ts';
+import { randomBranch } from './worktree-branch.mjs';
+import { rotationAt, handoffDeadline, residentTitle, handoffPrompt, sessionPreamble, lateHandoff } from './resident.ts';
+import type { OpenedTopic } from './resident.ts';
 import { routeTask, startAgentSession, workspaceTimeoutMs } from './agent-start.ts';
 import type { LaunchKnowledgeBase } from './agent-start.ts';
 import {
@@ -31,6 +34,7 @@ import {
   noConfigOnline,
   noConfigForMembers,
   fixedConfigCodes,
+  residentConfig,
 } from './agent-configs.ts';
 import type { NormalizedMessage, ResourceDescriptor } from '@larksuite/channel';
 import type { Store, Operations } from './core.ts';
@@ -89,6 +93,15 @@ const notResumed = '未能恢复之前的 Agent 会话，已启动新的会话',
   sessionElsewhere = `该话题的 Agent 会话正在 Bridge 之外的终端里运行，没有再启动一个。要在飞书里继续，请在聊天里发送 ${slash.adopt} 接管它`;
 // Where the images and files of a topic go, under the working directory of its agent (see attach).
 const attachmentRoot = (cwd: string) => cwd.replace(/\/+$/, '') + '/' + attachmentFolder;
+// How the first prompt of a resident session names what a topic that the resident opened is doing, by the state of its record (see
+// Topics.openedByResident).
+const openedStatus: Record<Topic['state'], string> = {
+  starting: '启动中',
+  ready: '运行中',
+  closed: 'Agent 已退出',
+  failed: '启动失败',
+  choosing: '等待接管',
+};
 // Marks a message from the moment a topic accepts it until the agent's turn for it ends, unless a COT takes its place (see openCot).
 const reaction = 'OneSecond';
 // Whether the turn that a prompt with stateSeq seq started has ended: the agent is idle or done and has changed state since.
@@ -132,10 +145,15 @@ const askerTag = '[发起话题的 Agent]';
 // size of an argument that a runtime can be called with; the rest goes with the next turn.
 const maxHandbacks = 10;
 const maxHandbackChars = 24000;
+// How many of the messages that a resident session posted it keeps, to know a reply to one of them (see Topics.post). A day of turns posts a
+// COT and a reply or two each, well within this.
+const postedLimit = 500;
 const waitingHandbacks = (t: Topic) => t.handbacks?.length ?? 0;
 const waitingHandovers = (t: Topic) => waitingDigests(t) + waitingHandbacks(t);
 // Log lines of this kind name the topics that were asked, never what they said.
 const askKind = '话题提问';
+// Log lines of this kind follow the sessions of the resident agent of a direct chat, never what was said in them.
+const residentKind = '常驻 Agent';
 // What a topic that was asked is called to the agent that asked it: its chat, its title and its id, which the agent continues it by.
 type Asked = { chat: string; title: string; id: string };
 const askedHeading = ({ chat, title, id }: Asked) => `[Bridge] 你在「${chat}」问的话题「${title}」（话题 ID ${id}）`;
@@ -231,7 +249,17 @@ type Deps = Pick<
 > &
   Pick<
     Platforms,
-    'reply' | 'updateCard' | 'react' | 'unreact' | 'request' | 'download' | 'threadMessages' | 'message' | 'members'
+    | 'reply'
+    | 'quote'
+    | 'send'
+    | 'updateCard'
+    | 'react'
+    | 'unreact'
+    | 'request'
+    | 'download'
+    | 'threadMessages'
+    | 'message'
+    | 'members'
   > & {
     runtime: MachineRuntime;
     tasks: Tasks;
@@ -257,6 +285,8 @@ export class Topics {
   declare online: Deps['online'];
   declare app: Deps['app'];
   declare reply: Deps['reply'];
+  declare quote: Deps['quote'];
+  declare send: Deps['send'];
   declare updateCard: Deps['updateCard'];
   declare react: Deps['react'];
   declare unreact: Deps['unreact'];
@@ -289,7 +319,9 @@ export class Topics {
   // places the skills of a project, named in skills, other than those loaded by default, where an agent of binding kind kind reads them in directory cwd on machine m, takes away those
   // that Bridge placed there before and that are no longer wanted, and resolves to the paths of same-name skills of others (see Skills.place). machine(id) and app(id) return a machine or an app, or throw;
   // online(m) says whether the client of machine m is connected, which a new topic's agent configuration needs (see startableConfigs); reply(app,chatId,rootId,{card})
-  // answers in the topic thread with a card and resolves to the message id; updateCard(app,messageId,card) replaces a card sent that way;
+  // answers in the topic thread with a card and resolves to the message id, and quote(app,chatId,messageId,{card}) and send(app,chatId,{card})
+  // post one in the main flow of the chat, quoting a message or not, which the resident agent does (see post); updateCard(app,messageId,card)
+  // replaces a card sent that way;
   // react(app,messageId,emojiType) resolves to a reaction id for unreact(app,messageId,reactionId); request(app,options) calls a Feishu OpenAPI
   // that the SDK lacks, such as the COT calls, and resolves to its data. download(app,messageId,resource,limit) resolves to {body, type} of
   // a resource of a received message, or rejects with code too_large past limit bytes. threadMessages(app,messageId,{after,limit}) reads the
@@ -313,6 +345,8 @@ export class Topics {
       online,
       app,
       reply,
+      quote,
+      send,
       updateCard,
       react,
       unreact,
@@ -334,6 +368,8 @@ export class Topics {
     this.online = online;
     this.app = app;
     this.reply = reply;
+    this.quote = quote;
+    this.send = send;
     this.updateCard = updateCard;
     this.react = react;
     this.unreact = unreact;
@@ -389,9 +425,10 @@ export class Topics {
     }
     const rootId = msg.rootId || msg.messageId,
       drafted = this.topicOfDraftCard(a, b, msg),
-      t = drafted ?? this.store.data.topics.find((x) => x.bindingId === b.id && x.rootId === rootId);
+      t = drafted ?? this.workTopic(b, rootId);
     // A reply to a draft card is the owner talking in the topic of the draft, whose binding may be another chat's.
     if (drafted) b = this.store.data.bindings.find((x) => x.id === drafted.bindingId) ?? b;
+    if (this.goesToResident(b, msg, t)) return this.toResident(a, b, msg);
     // A message in a thread has earlier messages of the thread that its agent may not have seen. A reply to a draft card is in the thread of
     // the card in the owner's direct chat, which is not the thread of the topic.
     if (msg.rootId && !drafted) msg = { ...msg, inThread: true };
@@ -431,6 +468,88 @@ export class Topics {
     if (t.state === 'closed' && [slash.stop, slash.release].includes(text)) return;
     return this.deliver(a, b, t, msg, { reaction: msg.messageId });
   }
+  // The topic of binding b whose thread has root rootId: a work topic, since the resident agent of a direct chat has no thread of its own.
+  workTopic(b: Binding, rootId: string) {
+    return this.store.data.topics.find((x) => x.bindingId === b.id && x.rootId === rootId && !x.resident);
+  }
+  // Whether message msg of binding b goes to the resident agent of the chat (see Binding.resident), where t is the work topic or the topic of
+  // the draft card that the message belongs to, if any: a reply to a draft card of a resident session does; so does, outside any topic, a
+  // top-level message other than /adopt, and a reply to a message of the resident's conversation (see inResidentConversation).
+  goesToResident(b: Binding, msg: Inbound, t: Topic | undefined) {
+    if (!b.resident || b.chatType !== 'p2p') return false;
+    if (t) return Boolean(t.resident);
+    if (!msg.rootId) return msg.content.trim() !== slash.adopt;
+    return this.inResidentConversation(b, msg);
+  }
+  // Whether msg replies to the conversation of the resident agent of binding b, of this day or of an earlier one: to a message that one of
+  // its sessions posted, or to a message that the owner gave one of them. A reply in the main flow names both the message it quotes and the
+  // first message of the chain of replies, a message in a thread the root of the thread; either one counts.
+  inResidentConversation(b: Binding, msg: Inbound) {
+    const replied = [msg.replyToMessageId, msg.rootId].filter((id): id is string => Boolean(id));
+    const known = (id: string) => replied.includes(id);
+    return this.residentSessions(b).some((t) => t.resident!.posted.some(known) || t.messageIds.some(known));
+  }
+  // The sessions of the resident agent of binding b, of every day, in the order of the state.
+  residentSessions(b: Binding) {
+    return this.store.data.topics.filter((t) => t.bindingId === b.id && t.resident);
+  }
+  // The session of the resident agent of binding b that takes its messages now: the one that is starting or running, unless it is ending
+  // (see retiring). Undefined when there is none, and the next message for the resident begins one (see beginResident).
+  currentResident(b: Binding) {
+    return this.residentSessions(b).find((t) => ['starting', 'ready'].includes(t.state) && !this.retiring(t));
+  }
+  // Whether resident session t is ending: its agent was asked for the handoff, or the day ended long enough ago that it ends without one
+  // (see rotate). Its agent may still run until the next list ends it; messages go to the next session meanwhile.
+  retiring(t: Topic) {
+    return t.resident?.handoffSeq != null || this.now() >= handoffDeadline(t.createdAt);
+  }
+  // Message msg for the resident agent of binding b: /stop stops its turn (see stopResident); anything else goes to its current session,
+  // which a message that finds none begins. The resident sees the direct chat as one conversation and has seen every message of it that
+  // came to it, so no thread is read for context. Never rejects.
+  toResident(a: App, b: Binding, msg: Inbound) {
+    if (msg.content.trim() === slash.stop) return this.stopResident(a, b, msg);
+    const current = this.currentResident(b);
+    if (!msg.messageId || current?.messageIds.includes(msg.messageId)) return;
+    if (!current) return this.beginResident(a, b, msg, { reaction: msg.messageId }).delivered;
+    // At most once, as in any topic: the id is on disk before the runtime is called.
+    current.messageIds = [...current.messageIds, msg.messageId].slice(-50);
+    this.store.save();
+    return this.deliver(a, b, current, msg, { reaction: msg.messageId });
+  }
+  // Begins a session of the resident agent of binding b, which runs in the project and as the configuration of the binding (see
+  // routeResident), and gives it message msg: the message of the owner that found no session, or what Bridge has to tell the resident when
+  // it has no session. Its first prompt opens the day (see sessionPreamble), and what waited for the sessions before it goes to it (see
+  // moveWaiting). reaction is as for begin. Returns {topic, delivered} like begin.
+  beginResident(a: App, b: Binding, msg: Message, { reaction }: { reaction?: string } = {}) {
+    const { resident } = b;
+    if (!resident) throw Error('这个聊天没有开启常驻 Agent');
+    const context = [this.residentPreamble(b), msg.context].filter(Boolean).join('\n\n');
+    const started = this.begin(a, b, msg.messageId, {
+      title: residentTitle(this.now()),
+      msg: { ...msg, context },
+      reaction,
+      fields: { resident: { posted: [] }, projectId: resident.projectId, agentConfigId: resident.agentConfigId },
+    });
+    for (const earlier of this.residentSessions(b))
+      if (['failed', 'closed'].includes(earlier.state)) this.moveWaiting(earlier, started.topic);
+    return started;
+  }
+  // What the first prompt of a new session of the resident agent of binding b says before its message (see sessionPreamble): the handoff of
+  // the session that ran before it, when that one ended at the end of its day with one; a session that ended otherwise, such as one whose
+  // agent exited, leaves none. A session whose agent never started did not run and is passed over.
+  residentPreamble(b: Binding) {
+    const ran = this.residentSessions(b).filter((t) => t.state === 'closed');
+    return sessionPreamble({ handoff: latest(ran)?.resident?.handoff, opened: this.openedByResident(b) });
+  }
+  // The topics that the sessions of the resident agent of binding b opened with bridge-task open (see openedBy) and whose task has not ended,
+  // with what their record says of them.
+  openedByResident(b: Binding): OpenedTopic[] {
+    const sessions = new Set(this.residentSessions(b).map((t) => t.id));
+    const open = (t: Topic) => !t.taskId || this.tasks.get(t.taskId).state === 'open';
+    return this.store.data.topics
+      .filter((t) => t.openedBy != null && sessions.has(t.openedBy) && open(t))
+      .map((t) => ({ title: t.title, id: t.id, status: openedStatus[t.state] }));
+  }
   // Names topic t, which a bare mention in a thread opened under the fixed title, after what the root post of the thread says, in the way a
   // message names a topic (see titleOf). The title stays when the post has no text, when it cannot be read in time, and when something else
   // renamed the topic meanwhile. The launch of the agent may start before the post is read and then shows the fixed title as its label; that
@@ -467,7 +586,12 @@ export class Topics {
       msg,
       reaction,
       fields,
-    }: { title: string; msg: Message; reaction?: string; fields?: Pick<Topic, 'openKey' | 'opener' | 'askedBy'> },
+    }: {
+      title: string;
+      msg: Message;
+      reaction?: string;
+      fields?: Pick<Topic, 'openKey' | 'opener' | 'askedBy' | 'resident' | 'projectId' | 'agentConfigId'>;
+    },
   ) {
     const id = uuid();
     const t: Topic = {
@@ -560,6 +684,10 @@ export class Topics {
   ) {
     let agent;
     this.record(t, msg);
+    // A resident session answers in the main flow, quoting the message of the owner that started the turn (see post), and so does a notice
+    // that the message did not reach its agent.
+    const origin = this.turnOrigin(t, msg);
+    if (t.resident) this.update(t, { resident: { ...t.resident, replyTo: origin } });
     // Settled in the queue, so a later message that closes the topic finds this record.
     try {
       agent = await this.forward(a, b, t, msg);
@@ -570,10 +698,18 @@ export class Topics {
         this.store.save();
       } else await this.dropReaction(t, r);
     }
-    if (agent) await this.openCot(a, t, msg.messageId, agent);
+    if (agent && origin) await this.openCot(a, t, origin, agent);
     return agent;
   }
-  // A prompted message gets a COT in the thread, unless the topic has one open: messages prompted meanwhile keep their reactions. Its record
+  // The message that the turn of message msg in topic t answers in the chat, under which its COT goes: msg itself. In a resident session it
+  // is only a message of the owner: what Bridge tells the resident is no message of the chat, and the replies of its turn go out as plain
+  // messages (see post).
+  turnOrigin(t: Topic, msg: Message) {
+    if (t.resident && !msg.sender) return undefined;
+    return msg.messageId;
+  }
+  // A prompted message gets a COT in the thread, unless the topic has one open: messages prompted meanwhile keep their reactions. The COT
+  // of a resident session is in the main flow of the direct chat, where the resident talks, and counts as one of its messages. Its record
   // holds the COT, the message it answers, the prompt's stateSeq that tells when the turn ends (see turnEnded), the seq of the latest
   // tool call it shows, from those after the prompt, and whether it shows the agent waiting for a confirmation. The COT takes the place of
   // the message's reaction; one that cannot be created leaves the reaction. Never rejects.
@@ -581,11 +717,12 @@ export class Topics {
     if (t.cot || t.state !== 'ready') return;
     let cot;
     try {
-      cot = await createCot((o) => this.request(a, o), t.chatId, origin);
+      cot = await createCot((o) => this.request(a, o), t.chatId, origin, { inThread: !t.resident });
     } catch (e) {
       this.store.log('执行过程', `${t.agentName}：未能创建 COT，${brief(e)}`, 'error');
       return;
     }
+    if (t.resident) this.keepPosted(t, cot.messageId);
     this.update(t, {
       cot: { ...cot, origin, stateSeq: agent.stateSeq, toolSeq: agent.toolCallSeq ?? 0, waiting: false },
     });
@@ -830,11 +967,15 @@ export class Topics {
     if (text) await this.notify(a, t, text);
     await this.wrapUp(a, t, reason);
   }
-  // What a topic leaves behind when its agent is gone, ended or replaced: the digests that wait for it are dropped, its open COT shows the
-  // run failed with reason, its reactions are removed, its request cards show 已失效 and the directory of its attachments is removed.
+  // What a topic leaves behind when its agent is gone, ended or replaced: the digests that wait for it are dropped (a resident session's go
+  // to the session after it, see carryOver), its open COT shows the run failed with reason, its reactions are removed, its request cards
+  // show 已失效 and the directory of its attachments is removed.
   async wrapUp(a: App, t: Topic, reason: string) {
-    this.dropDigests(t, reason);
-    this.dropHandbacks(t, reason);
+    if (t.resident) this.carryOver(t);
+    else {
+      this.dropDigests(t, reason);
+      this.dropHandbacks(t, reason);
+    }
     if (t.cot) await this.closeCot(t, [runError(reason)], 'error');
     for (const r of t.reactions || []) await this.dropReaction(t, r);
     for (const c of this.gone(t, [])) await this.dropCard(a, t, c);
@@ -847,9 +988,10 @@ export class Topics {
     if (t.adopted || t.state === 'choosing') return false;
     return t.state !== 'closed' || this.continuable(t);
   }
-  // Whether topic t, which ended, starts again with the next message: Bridge started it, with a workspace of its project.
+  // Whether topic t, which ended, starts again with the next message: Bridge started it, with a workspace of its project. A session of the
+  // resident agent never does: the next message for the resident begins another session (see toResident).
   continuable(t: Topic) {
-    return t.state === 'closed' && Boolean(t.routed) && !t.adopted;
+    return t.state === 'closed' && Boolean(t.routed) && !t.adopted && !t.resident;
   }
   // Removes the workspace of the topics that ended or failed more than 7 days ago (see sweepable), once each, in their queues; the next
   // message of such a topic prepares it again. A removal that fails, such as one on a machine whose client is offline, is logged and tried
@@ -987,6 +1129,7 @@ export class Topics {
     // Also for a topic that is routed: one that ended in a project deleted since must not start in the empty directory of a topic without one.
     if (t.projectId && !this.projectOf(t)) throw Error('项目不存在');
     if (t.routed || t.cwd) return;
+    if (t.resident) return this.routeResident(t);
     const candidates = startableConfigs(this.store.data, this.online, {
       members: !this.openedByOwner(t),
       fixedConfigId: b.agentConfigId,
@@ -1013,13 +1156,24 @@ export class Topics {
       },
     });
   }
+  // A resident session runs in the project and as the configuration that its binding set when it began (see beginResident), under the rules
+  // of a configuration that a binding fixes: nothing is asked of the model. A project whose worktrees need a branch gets a random one.
+  routeResident(t: Topic): Routed {
+    const config = residentConfig(this.store.data, this.online, t.agentConfigId!);
+    const project = this.projectOf(t);
+    const { topics, schedules } = this.store.data;
+    const branch = hasBranch(project) ? freeBranch(randomBranch('resident'), t, topics, schedules) : undefined;
+    this.update(t, { routed: true, machineId: config.machineId, ...(branch && { branch }) });
+    return { project, branch, config, choice: 'fixed' };
+  }
   // Takes the agent list of machine m after each refresh (see AgentState in runtime.ts). The linked agent of a ready topic reports replySeq,
   // the seq of its latest reply (none for a runtime that keeps no replies), stateSeq, which grows with every status change, requestIds, and
   // its agent session, which the topic records right away (see keepSession). In the topic's
   // queue, so that they never overlap with prompts: new replies are fetched and then the reactions of ended turns removed (a failed fetch
   // keeps the reactions for the next list); the cards follow the requests (see cards); a blocked agent gets its notice (see blocked); and
   // last, so that it never holds back any of these, the open COT follows the agent (see advance), after which an agent that is free gets the
-  // digests that wait for it (see give). A topic without its linked agent in the
+  // digests that wait for it (see give), and a resident session whose day has ended moves towards its end (see rotate). A topic without its
+  // linked agent in the
   // list waits on no request, and ends when a list read in its queue confirms that the agent is gone: this list may have been read before
   // the topic claimed its agent. Never rejects; resolves when the work it queued is done.
   sync(m: Machine, agents: AgentState[]) {
@@ -1035,8 +1189,11 @@ export class Topics {
             cards = this.gone(t, ids).length > 0 || this.fresh(t, ids).length > 0,
             blocked = this.blocked(t, agent, ids),
             cot = agent && news(t, agent);
+          // A resident session whose day has ended gets nothing more: it writes its handoff and ends (see rotate), and what waits for it
+          // goes to the session after it.
+          const rotating = Boolean(t.resident) && this.now() >= rotationAt(t.createdAt);
           // Digests wait for an agent that may be free once the work above is done, which closes the COT of a turn that ended.
-          const give = agent && waitingHandovers(t) > 0 && idleAgent(agent);
+          const give = !rotating && agent && waitingHandovers(t) > 0 && idleAgent(agent);
           if (
             agent &&
             !fetch &&
@@ -1045,7 +1202,8 @@ export class Topics {
             blocked == null &&
             !cot &&
             !ending(t, agent) &&
-            !give
+            !give &&
+            !rotating
           )
             return;
           return enqueue(this.topicQueues, t.id, async () => {
@@ -1069,6 +1227,7 @@ export class Topics {
             }
             if (cot) await this.advance(m, t, agent);
             if (give && t.state === 'ready' && free(t, agent)) await this.give(m, t);
+            if (rotating && t.state === 'ready') await this.rotate(m, t, agent);
           }).catch((e) => this.store.log('话题通知', `${t.agentName}：${brief(e)}`, 'error'));
         }),
     );
@@ -1118,7 +1277,7 @@ export class Topics {
           // At least once: the record is saved only after Feishu took the card, and a failed send is tried again with the next list.
           // A missing card could keep the agent waiting for hours; a second one costs little.
           try {
-            const messageId = await this.reply(a, t.chatId, t.rootId, { card: pending(r, ++this.renders) });
+            const messageId = await this.post(t, { card: pending(r, ++this.renders) });
             this.update(t, { cards: [...(t.cards || []), { requestId: r.id, messageId, title: title(r) }] });
             this.store.log('请求卡片', `${t.agentName}：已发送请求 #${r.id} 的卡片`);
           } catch (e) {
@@ -1448,13 +1607,26 @@ export class Topics {
   // /stop as a root message of binding b, which the stop button of a COT sends in a direct chat: it stops the one ready topic of the chat
   // whose COT is open; with none or several the bot asks in the message's thread for /stop in the topic. It never opens a topic. Never rejects.
   async stopChat(a: App, b: Binding, msg: Inbound) {
-    const open = this.store.data.topics.filter((t) => t.bindingId === b.id && t.state === 'ready' && t.cot);
+    const open = this.workCots(b);
     if (open.length === 1) return enqueue(this.topicQueues, open[0].id, () => this.stop(a, open[0]));
     try {
       await this.reply(a, b.chatId, msg.messageId, { card: notice(`请在要停止的话题里发送 ${slash.stop}`) });
     } catch (e) {
       this.store.log('话题停止', `${b.name}：${brief(e)}`, 'error');
     }
+  }
+  // The ready work topics of binding b whose COT is open.
+  workCots(b: Binding) {
+    return this.store.data.topics.filter((t) => t.bindingId === b.id && t.state === 'ready' && t.cot && !t.resident);
+  }
+  // /stop for the resident agent of binding b, a direct chat: it stops the turn of the current session. The stop button of the COT of a work
+  // topic in the chat sends /stop as a top-level message too, so while the resident has no turn under a COT and a work topic has one, the
+  // /stop is for that topic (see stopChat). Never rejects.
+  stopResident(a: App, b: Binding, msg: Inbound) {
+    const current = this.currentResident(b);
+    if (current?.state === 'ready' && (current.cot || !this.workCots(b).length))
+      return this.queue(current, () => this.stop(a, current));
+    return this.stopChat(a, b, msg);
   }
   // /release in an adopted topic: Bridge releases the agent and the topic ends; the agent keeps running where it runs. When it cannot be
   // released, the topic stays linked unless its agent turns out to be gone already.
@@ -1506,7 +1678,9 @@ export class Topics {
   // no text (or 'Feishu topic' when the title is empty too). A topic that began before tasks, and an adopted one, get theirs the first time something needs it.
   task(t: Topic): string {
     if (!t.taskId) {
-      t.taskId = this.tasks.create(t.task?.content.trim() || t.title || '飞书话题').id;
+      // A resident session has no one goal: its first message is only the first of the day, and its title names the day.
+      const goal = t.resident ? t.title : t.task?.content.trim() || t.title || '飞书话题';
+      t.taskId = this.tasks.create(goal).id;
       this.store.save();
     }
     return t.taskId;
@@ -1596,9 +1770,15 @@ export class Topics {
     }
     if (digests.length) this.store.log(digestKind, `${t.agentName}：已把助手转来的 ${digests.length} 份消息交给 Agent`);
     if (taken.length) this.store.log(askKind, `${t.agentName}：已把 ${taken.length} 条所问话题的回复交给 Agent`);
+    // What a resident session is handed is not for the owner to read, and its turn answers no message of the chat (see turnOrigin): nothing
+    // is posted, and the replies of the turn go out as plain messages.
+    if (t.resident) {
+      this.update(t, { resident: { ...t.resident, replyTo: undefined } });
+      return;
+    }
     let origin;
     try {
-      origin = await this.reply(a, t.chatId, t.rootId, { card: notice(handoverNotice(digests, taken)) });
+      origin = await this.post(t, { card: notice(handoverNotice(digests, taken)) });
     } catch (e) {
       this.store.log('话题通知', `${a.name}：${brief(e)}`, 'error');
     }
@@ -1662,6 +1842,82 @@ export class Topics {
     this.update(t, { handbacks: [] });
     this.store.log(askKind, `${t.agentName}：还没有交给 Agent 的 ${count} 条所问话题的回复已丢弃（${reason}）`);
   }
+  // In the queue of resident session t, whose day has ended (see rotationAt), with agent of the list of machine m: once the agent is free,
+  // it is asked for a handoff (see askHandoff), and the session ends once the handoff is in (see keepHandoff), or at the deadline whatever
+  // the agent did (see handoffDeadline). Never rejects.
+  async rotate(m: Machine, t: Topic, agent: AgentState) {
+    const resident = t.resident!;
+    if (resident.handoff != null || this.now() >= handoffDeadline(t.createdAt)) return this.retire(m, t);
+    if (resident.handoffSeq == null && free(t, agent)) await this.askHandoff(t);
+  }
+  // Asks the agent of resident session t, which a fresh list confirms free, for the handoff of its day (see handoffPrompt). The turn answers
+  // no message of the chat; its reply is the handoff (see pull). A prompt that fails is only logged, and the next list tries again.
+  // Never rejects.
+  async askHandoff(t: Topic) {
+    try {
+      const agent = await this.alive(this.app(t.appId), t);
+      if (!agent || !free(t, agent)) return;
+      const prompted = await this.runtime.prompt(this.target(t), t.agent, handoffPrompt);
+      this.update(t, { resident: { ...t.resident!, handoffSeq: prompted.stateSeq, replyTo: undefined } });
+      this.store.log(residentKind, `${t.agentName}：今天的会话到点了，已请 Agent 写交接`);
+    } catch (e) {
+      this.store.log(residentKind, `${t.agentName}：没能请 Agent 写交接，${brief(e)}`, 'error');
+    }
+  }
+  // Keeps text, the reply of the agent of resident session t to the request for a handoff, for the next session; the chat does not see it.
+  keepHandoff(t: Topic, text: string) {
+    this.update(t, { resident: { ...t.resident!, handoff: text } });
+    this.store.log(residentKind, `${t.agentName}：Agent 写好了交接`);
+  }
+  // Ends resident session t at the end of its day, quietly: its agent on machine m is closed, and the session ends like a topic whose agent
+  // is gone, without a notice (see end). A close that fails is only logged: the session ends all the same, so that the next message begins
+  // a new one, and the agent drops its claim once it exits.
+  async retire(m: Machine, t: Topic) {
+    try {
+      await this.runtime.close(m, t.agent);
+    } catch (e) {
+      this.store.log(residentKind, `${t.agentName}：没能关闭 Agent，${brief(e)}`, 'error');
+    }
+    const wrote = t.resident!.handoff != null;
+    await this.end(this.app(t.appId), t, undefined, '常驻 Agent 换了新的会话');
+    this.store.log(residentKind, `${t.agentName}：今天的会话已结束，${wrote ? '交接留给下一个会话' : '没有交接'}`);
+  }
+  // What waits for the agent of resident session t, which is gone, is for the session after it: the current one when there is one, else
+  // the next one, which takes it when it begins (see beginResident). A session can be current already when a message came while t was
+  // writing its handoff: the handoff then waits for that session like the reply of an asked topic, since its first prompt went without it.
+  carryOver(t: Topic) {
+    const b = this.store.data.bindings.find((x) => x.id === t.bindingId);
+    const next = b && this.currentResident(b);
+    if (!next || next === t) return;
+    const { handoff } = t.resident!;
+    if (handoff != null) {
+      const late: Handback = { id: uuid(), text: lateHandoff(handoff), notice: '', at: this.now() };
+      this.update(t, { handbacks: [...(t.handbacks ?? []), late] });
+    }
+    this.moveWaiting(t, next);
+  }
+  // Moves the digests and the replies of asked topics that wait for the agent of resident session from to the agent of session to, before
+  // what waits there, within the caps of what may wait (see capped and maxHandbacks).
+  moveWaiting(from: Topic, to: Topic) {
+    const digests = from.digests?.pending ?? [],
+      handbacks = from.handbacks ?? [];
+    if (!digests.length && !handbacks.length) return;
+    if (digests.length) {
+      const held = to.digests ?? { pending: [], dropped: 0, keys: [] };
+      const { kept, dropped } = capped([...digests, ...held.pending]);
+      const before = from.digests!.dropped;
+      this.update(to, { digests: { ...held, pending: kept, dropped: held.dropped + before + dropped } });
+      this.update(from, { digests: { ...from.digests!, pending: [], dropped: 0 } });
+    }
+    if (handbacks.length) {
+      this.update(to, { handbacks: [...handbacks, ...(to.handbacks ?? [])].slice(-maxHandbacks) });
+      this.update(from, { handbacks: [] });
+    }
+    this.store.log(
+      residentKind,
+      `${from.agentName}：还没有交给 Agent 的 ${digests.length} 份摘要和 ${handbacks.length} 条回复转给下一个会话 ${to.agentName}`,
+    );
+  }
   // What the asked topic is called to the agent that asked it.
   askedAs(asked: Topic): Asked {
     const binding = this.store.data.bindings.find((x) => x.id === asked.bindingId);
@@ -1713,6 +1969,10 @@ export class Topics {
       if (!reset || r.seq <= seq) {
         // At most once, like messages: the seq is on disk before the delivery, and a failed one is not sent again.
         this.update(t, { replySeq: r.seq });
+        if (t.resident?.handoffSeq != null) {
+          this.keepHandoff(t, r.text);
+          continue;
+        }
         try {
           const d = await this.relay(t, r);
           if (d.state === 'failed') this.store.log('回复转发', `${b.name}：${t.agentName} 的回复${d.error}`, 'error');
@@ -1770,9 +2030,27 @@ export class Topics {
   }
   async notify(a: App, t: Topic, text: string) {
     try {
-      await this.reply(a, t.chatId, t.rootId, { card: notice(text) });
+      await this.post(t, { card: notice(text) });
     } catch (e) {
       this.store.log('话题通知', `${a.name}：${brief(e)}`, 'error');
     }
+  }
+  // Posts content, {card}, where the messages of topic t go, and resolves to the id of the message: into the thread of the topic, or for a
+  // session of the resident agent into the main flow of the direct chat, quoting the owner message that the current turn answers (the one
+  // under its open COT, else the latest that the owner gave it) and as a plain message when the turn answers none (see turnOrigin). A
+  // resident session records the message, so that a reply to it reaches the resident (see inResidentConversation). Rejects when Feishu
+  // refuses it.
+  async post(t: Topic, content: { card: object }) {
+    const a = this.app(t.appId);
+    if (!t.resident) return this.reply(a, t.chatId, t.rootId, content);
+    const answered = t.cot?.origin ?? t.resident.replyTo;
+    const id = answered ? await this.quote(a, t.chatId, answered, content) : await this.send(a, t.chatId, content);
+    this.keepPosted(t, id);
+    return id;
+  }
+  // Records message id as one that resident session t posted, keeping the latest postedLimit.
+  keepPosted(t: Topic, id: string) {
+    const resident = t.resident!;
+    this.update(t, { resident: { ...resident, posted: [...resident.posted, id].slice(-postedLimit) } });
   }
 }

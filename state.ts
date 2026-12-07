@@ -75,7 +75,9 @@ export type SeenBot = { id: string; name?: string; lastSeenAt: number };
 // chat then uses and nothing else is tried; a direct chat never fixes one. access says who may write to the bot in a group: only the
 // owners of the app, or every member of the group (see openToMembers in access.ts); a binding without it is for the owners only, and a
 // direct chat always is. A members binding only fixes a configuration that is open to members. seenBots records other bots observed in a
-// bound group for message-triggered automation tasks.
+// bound group for message-triggered automation tasks. A direct chat may have a resident agent (resident): the project and the
+// configuration of the one agent that takes the owner's messages there, a session a day (see Topics.toResident); a binding without it
+// opens a topic for each top-level message, as every binding of before it does.
 export type Binding = {
   id: string;
   name: string;
@@ -88,7 +90,10 @@ export type Binding = {
   defaultProjectId?: string;
   agentConfigId?: string;
   seenBots?: SeenBot[];
+  resident?: ResidentSetting;
 };
+// The resident agent of a direct chat: the project it runs in and the agent configuration it runs as, both of which exist.
+export type ResidentSetting = { projectId: string; agentConfigId: string };
 // How an agent asked its topic's task to end: as outcome with reason, in the turn after which the agent had stateSeq (see AgentState in
 // runtime.ts; null when it reported none, so that only the end of the topic applies it).
 export type EndRequest = { outcome: Outcome; reason: string; stateSeq: number | null };
@@ -110,6 +115,9 @@ export type EndRequest = { outcome: Outcome; reason: string; stateSeq: number | 
 // trusted caller handed digests of Feishu messages keeps digests until its agent is free to get them (see Topics.hold).
 // A topic that an agent opened with bridge-task ask records that agent's topic as askedBy, to which it gives its final replies and the
 // failures it meets; the asking topic keeps what was given back as handbacks until its agent is free to get it (see Topics.handBack).
+// A topic that is one day's session of the resident agent of a direct chat has resident (see Resident); openedBy names the topic whose
+// agent opened this one with bridge-task open, which the first prompt of a resident session lists while its task is open (see
+// Topics.openedByResident).
 export type Topic = {
   id: string;
   bindingId: string;
@@ -153,7 +161,15 @@ export type Topic = {
   contextAt?: number;
   askedBy?: string;
   handbacks?: Handback[];
+  resident?: Resident;
+  openedBy?: string;
 };
+// What a session of the resident agent keeps (see Topics.toResident): replyTo, the owner message that the current turn of its agent
+// answers, which its replies quote in the main flow of the direct chat (none for a turn that Bridge started, whose replies go out as plain
+// messages); posted, the ids of the latest messages it posted there, by which a reply to one of them reaches the resident; handoffSeq,
+// the stateSeq of the prompt that asked for the handoff at the end of its day, once asked; and handoff, what its agent wrote then, which
+// the next session gets in its first prompt.
+export type Resident = { replyTo?: string; posted: string[]; handoffSeq?: number; handoff?: string };
 // What a topic that was asked gave back to the topic that asked it (see Topics.handBack): its text as the asking agent reads it, and the line
 // that the asking topic's thread shows when it is handed over. id names it among the inputs of the asking topic's task.
 export type Handback = { id: string; text: string; notice: string; at: number };

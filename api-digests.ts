@@ -104,9 +104,10 @@ export class ApiDigests {
     this.tasks = tasks;
   }
 
-  // GET /api/topics/context: every live topic, in the order of the state.
+  // GET /api/topics/context: every live work topic, in the order of the state. The sessions of the resident agent of a direct chat are left
+  // out: the owner talks to the resident directly, and a caller that decides which work a message concerns has no business with it.
   context(): { topics: TopicContext[] } {
-    const live = this.store.data.topics.filter((topic) => topic.state === 'ready');
+    const live = this.store.data.topics.filter((topic) => topic.state === 'ready' && !topic.resident);
     return { topics: live.map((topic) => this.contextOf(topic, listLimits)) };
   }
 

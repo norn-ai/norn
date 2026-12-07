@@ -116,21 +116,31 @@ export const noConfigForMembers = '所有者还没有开放给成员使用的 Ag
 export const fixedConfigCodes = ['fixed_config_missing', 'fixed_config_offline', 'fixed_config_not_for_members'];
 const fixedConfigError = (code: string, message: string) => Object.assign(Error(message), { code });
 // The only candidate of a start whose binding fixes the configuration that fixedId names, under the same rules as any candidate. It never
-// falls back to another configuration: when this one cannot run the start, the start fails and says why.
+// falls back to another configuration: when this one cannot run the start, the start fails and says why, calling it holder.
 function fixedConfig(
   data: Pick<State, 'agentConfigs' | 'machines'>,
   online: (m: Machine) => boolean,
   fixedId: string,
   members: boolean,
+  holder = '这个群固定的 Agent 配置',
 ) {
   const config = data.agentConfigs.find((c) => c.id === fixedId);
-  if (!config) throw fixedConfigError('fixed_config_missing', '这个群固定的 Agent 配置不存在');
-  const named = `这个群固定的 Agent 配置「${config.name}」`;
+  if (!config) throw fixedConfigError('fixed_config_missing', `${holder}不存在`);
+  const named = `${holder}「${config.name}」`;
   if (members && !config.openToMembers)
     throw fixedConfigError('fixed_config_not_for_members', `${named}没有对群成员开放`);
   const machine = data.machines.find((m) => m.id === config.machineId);
   if (!machine?.enabled || !online(machine)) throw fixedConfigError('fixed_config_offline', `${named}所在的机器不在线`);
   return config;
+}
+// The configuration that a session of the resident agent of a direct chat runs as (see Binding.resident): the one that its binding names,
+// under the rules of a configuration that a binding fixes, so that its errors are among fixedConfigCodes.
+export function residentConfig(
+  data: Pick<State, 'agentConfigs' | 'machines'>,
+  online: (m: Machine) => boolean,
+  id: string,
+) {
+  return fixedConfig(data, online, id, false, '常驻 Agent 的配置');
 }
 // The configurations that a start may run as, in the order of the console's list: those whose machine is enabled and whose client is
 // connected (online), since a start on any other machine fails; for a topic that a member of a group opened (members), only those that the
@@ -189,7 +199,8 @@ export function setDefaultAgentConfig(store: Store, id: unknown) {
   store.data.defaultAgentConfigId = config.id;
   store.save();
 }
-// Removes a configuration, unless a binding fixes it or a topic of it is starting or running, which still need it. The default goes only
+// Removes a configuration, unless a binding fixes it, the resident agent of a direct chat runs as it, or a topic of it is starting or
+// running, which still need it. The default goes only
 // as the last configuration; while there are others, one of them has to become the default first.
 export function removeAgentConfig(store: Store, id: unknown) {
   const { data } = store;
@@ -197,6 +208,8 @@ export function removeAgentConfig(store: Store, id: unknown) {
   if (!config) throw Error('Agent 配置不存在');
   const fixing = bindingsFixing(data, config);
   if (fixing.length) throw Error(`${bindingNames(fixing)} 固定用这个配置，不能删除`);
+  const resident = data.bindings.filter((x) => x.resident?.agentConfigId === config.id);
+  if (resident.length) throw Error(`${bindingNames(resident)}的常驻 Agent 用这个配置，不能删除`);
   const isDefault = data.defaultAgentConfigId === config.id;
   if (isDefault && data.agentConfigs.length > 1) throw Error('这是默认的 Agent 配置，先把另一套设为默认再删除。');
   if (data.topics.some((t) => t.agentConfigId === config.id && ['starting', 'ready'].includes(t.state)))

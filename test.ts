@@ -3874,6 +3874,8 @@ function topicFixture({ binding, config, project, machine, machines = [], cot = 
     store = new Store(dir),
     rt = fakeRuntimes(),
     replies: [string, string, string, { card: Card }][] = [],
+    quotes: [string, string, string, { card: Card }][] = [],
+    posted: [string, string, { card: Card }][] = [],
     reacted: string[][] = [],
     unreacted: string[][] = [],
     updated: [string, string, Card][] = [],
@@ -3906,7 +3908,8 @@ function topicFixture({ binding, config, project, machine, machines = [], cot = 
     const { down } = rt.hosts[m.id] ?? rt;
     if (down) throw down instanceof Error ? down : Error(down);
   };
-  // Every reply resolves to the next message id om_bot_<n>.
+  // Every reply, in a thread or in the main flow of the chat (quote and send, which f.quotes and f.posted record), resolves to the next
+  // message id om_bot_<n>.
   const deps: Omit<DepsOf<typeof Topics>, 'tasks'> & { tasks?: Tasks } = {
     runtime: machineRuntime(runtimeCall(rt)),
     machine: (id) => {
@@ -4025,6 +4028,14 @@ function topicFixture({ binding, config, project, machine, machines = [], cot = 
       replies.push([a.id, chatId, rootId, content as { card: Card }]);
       return 'om_bot_' + ++sent;
     },
+    quote: async (a, chatId, messageId, content) => {
+      quotes.push([a.id, chatId, messageId, content as { card: Card }]);
+      return 'om_bot_' + ++sent;
+    },
+    send: async (a, chatId, content) => {
+      posted.push([a.id, chatId, content as { card: Card }]);
+      return 'om_bot_' + ++sent;
+    },
     react: async (a, messageId, emojiType) => {
       reacted.push([a.id, messageId, emojiType]);
       return 'r_' + messageId;
@@ -4043,13 +4054,14 @@ function topicFixture({ binding, config, project, machine, machines = [], cot = 
     },
     ...(now && { now }),
   };
-  // The task core of the topics: its only sink posts into the topic's thread through topics.reply, which tests may replace.
+  // The task core of the topics: its only sink posts where the topic talks through topics.post, which posts into the topic's thread through
+  // topics.reply; tests may replace either.
   const tasks = new Tasks(':memory:', {
     sinks: {
       [threadSinkName]: threadSink({
         store,
         app: deps.app,
-        reply: (...args) => topics.reply(...args),
+        post: (...args) => topics.post(...args),
         members: async () => [],
       }),
     },
@@ -4080,6 +4092,8 @@ function topicFixture({ binding, config, project, machine, machines = [], cot = 
     config: store.data.agentConfigs[0],
     project: store.data.projects[0],
     replies,
+    quotes,
+    posted,
     reacted,
     unreacted,
     updated,
@@ -6426,7 +6440,12 @@ test('a card of a reply that fails leaves the delivery failed with the count of 
 test('the thread sink rejects for a task that no topic has', async () => {
   const f = topicFixture();
   try {
-    const sink = threadSink({ store: f.store, app: f.deps.app, reply: f.deps.reply, members: async () => [] });
+    const sink = threadSink({
+      store: f.store,
+      app: f.deps.app,
+      post: (t, c) => f.topics.post(t, c),
+      members: async () => [],
+    });
     await assert.rejects(sink.send('missing', { text: 'x' }, 'k'), /没有这个任务的话题/);
   } finally {
     f.close();
@@ -6446,7 +6465,7 @@ async function mentioned(text: string, members: () => Promise<typeof chatMembers
     const sink = threadSink({
       store: f.store,
       app: f.deps.app,
-      reply: f.deps.reply,
+      post: (t, c) => f.topics.post(t, c),
       members,
       ...(options.limit && { memberWaitMs: options.limit }),
     });
@@ -6508,7 +6527,12 @@ test('a long reply with mentions still splits within the size limit', async () =
     .join('\n');
   const f = await readyTopic({ binding: { access: 'members' } });
   try {
-    const sink = threadSink({ store: f.store, app: f.deps.app, reply: f.deps.reply, members: async () => chatMembers });
+    const sink = threadSink({
+      store: f.store,
+      app: f.deps.app,
+      post: (t, c) => f.topics.post(t, c),
+      members: async () => chatMembers,
+    });
     await sink.send(f.t.taskId, { text }, 'k');
     assert.ok(f.replies.length > 1);
     for (const r of f.replies) assert.ok(fits(r[3].card));
@@ -6526,7 +6550,7 @@ test('in a binding that is only for the owner an @name stays text and the member
       lookups++;
       return chatMembers;
     };
-    const sink = threadSink({ store: f.store, app: f.deps.app, reply: f.deps.reply, members });
+    const sink = threadSink({ store: f.store, app: f.deps.app, post: (t, c) => f.topics.post(t, c), members });
     const text = '草稿里提到了 @赵六 和 @孙小七';
     await sink.send(f.t.taskId, { text }, 'k');
     assert.deepEqual(
@@ -6547,7 +6571,7 @@ test('in a topic whose binding is gone an @name stays text and the members are n
       lookups++;
       return chatMembers;
     };
-    const sink = threadSink({ store: f.store, app: f.deps.app, reply: f.deps.reply, members });
+    const sink = threadSink({ store: f.store, app: f.deps.app, post: (t, c) => f.topics.post(t, c), members });
     await sink.send(f.t.taskId, { text: '@赵六 请看' }, 'k');
     assert.deepEqual(
       f.replies.map((r) => markdownIn(r[3].card)),
@@ -19922,6 +19946,299 @@ test('bridge-task open stays as it was: its topic records no asker, its agent ge
     assert.deepEqual(f.prompts(b.agent), ['私下的交接']);
     await f.says(b, 1, '做完了');
     assert.equal(f.t.handbacks, undefined);
+  } finally {
+    f.close();
+  }
+});
+// The resident agent of a direct chat (see Binding.resident and resident.ts). The fixture is the owner's direct chat with the resident on,
+// in project p with configuration c; clock.now is the clock of the topics, which a test moves. Times are local times of the control plane,
+// like the 04:00 at which a session ends.
+const localTime = (day: number, hour: number, minute = 0) => new Date(2026, 11, day, hour, minute).getTime();
+const residentSetting = { projectId: 'p', agentConfigId: 'c' };
+function residentFixture(binding: Partial<Binding> = { resident: residentSetting }) {
+  const clock = { now: localTime(7, 10) };
+  const f = topicFixture({ binding: { ...direct, ...binding }, now: () => clock.now });
+  return { ...f, clock };
+}
+// The agents of fixture f as a list reports them once the turn that a prompt started has ended, with stateSeq and the reply of seq
+// replySeq, if any.
+const turnEndedList = (f: { rt: FakeRuntimes }, stateSeq: number, replySeq?: number) =>
+  list(f, { status: 'idle', stateSeq, ...(replySeq != null && { replySeq }) });
+const handoffRequest =
+  '[Bridge] 今天的会话要结束了。用几行写下还没收尾的事：谁在等什么、哪个话题在等结果、你答应了所有者什么。这段话会原样交给明天的你，不用回复所有者。';
+test('a direct chat with the resident agent on gives its top-level messages to one resident session, which runs in the project and with the configuration of the binding without asking the model; its first prompt opens the day', async () => {
+  const f = residentFixture();
+  try {
+    await f.send({ messageId: 'om_1', content: '帮我看看今天的日程' });
+    await f.send({ messageId: 'om_2', content: '再问一件事' });
+    assert.equal(f.store.data.topics.length, 1);
+    const [t] = f.store.data.topics;
+    assert.deepEqual(
+      [t.resident?.posted, t.projectId, t.agentConfigId, t.machineId, t.routed, t.state, t.messageIds, t.title],
+      [['om_cot_1'], 'p', 'c', 'm', true, 'ready', ['om_1', 'om_2'], '常驻 Agent · 2026-12-07'],
+    );
+    assert.deepEqual(f.naming, []);
+    assert.deepEqual(promptsOf(f), [
+      '[Bridge] 这是今天新的会话。\n\n你开过、还没结束的话题：没有。\n\n帮我看看今天的日程',
+      '再问一件事',
+    ]);
+    assert.equal(f.tasks.get(t.taskId!).goal, '常驻 Agent · 2026-12-07');
+  } finally {
+    f.close();
+  }
+});
+test('the replies and the COT of the resident agent go to the main flow of the direct chat, quoting the owner message of the turn; a reply to its message reaches it, and a reply in the thread of a work topic stays there', async () => {
+  const f = residentFixture({});
+  try {
+    // A work topic of before the resident was on.
+    await f.send({ messageId: 'om_work', content: '修一下登录页' });
+    f.b.resident = residentSetting;
+    await f.send({ messageId: 'om_1', content: '你好' });
+    const [work, resident] = f.store.data.topics;
+    assert.deepEqual(
+      f.api.filter((o) => o.method === 'POST' && o.url === cotPath).map((o) => o.data),
+      [
+        { receive_id: 'oc_1', origin_message_id: 'om_work', reply_in_thread: true },
+        { receive_id: 'oc_1', origin_message_id: 'om_1', reply_in_thread: false },
+      ],
+    );
+    f.rt.replies['a2'] = [{ seq: 1, text: '你好，有什么事？' }];
+    await f.topics.sync(f.m, turnEndedList(f, 2, 1));
+    assert.deepEqual(f.quotes, [['a', 'oc_1', 'om_1', replyOf('你好，有什么事？')]]);
+    assert.deepEqual(f.replies, []);
+    assert.deepEqual(resident.resident?.posted, ['om_cot_2', 'om_bot_1']);
+    f.rt.calls.length = 0;
+    await f.send({ messageId: 'om_2', rootId: 'om_1', replyToMessageId: 'om_bot_1', content: '帮我订个会议室' });
+    await f.send({ messageId: 'om_3', rootId: 'om_work', content: '登录页还有个问题' });
+    assert.deepEqual(
+      f.rt.calls.filter((c) => c[0] === 'prompt'),
+      [
+        ['prompt', { agent: 'a2', text: '帮我订个会议室' }],
+        ['prompt', { agent: 'a1', text: '登录页还有个问题' }],
+      ],
+    );
+    assert.deepEqual(
+      [work.messageIds, resident.messageIds],
+      [
+        ['om_work', 'om_3'],
+        ['om_1', 'om_2'],
+      ],
+    );
+    assert.equal(f.store.data.topics.length, 2);
+  } finally {
+    f.close();
+  }
+});
+test('a top-level /stop stops the turn of the resident agent; a top-level /adopt still offers the agents to adopt', async () => {
+  const f = residentFixture();
+  try {
+    await f.send({ messageId: 'om_1', content: '查一下' });
+    f.rt.agents[0].status = 'working';
+    f.rt.calls.length = 0;
+    await f.send({ messageId: 'om_2', content: '/stop' });
+    assert.deepEqual(f.rt.calls, [
+      ['list', {}],
+      ['interrupt', { agent: 'a1' }],
+    ]);
+    assert.deepEqual(stopped(f), [['info', `${f.store.data.topics[0].agentName}：已发送停止`]]);
+    await f.send({ messageId: 'om_3', content: '/adopt' });
+    assert.deepEqual(
+      f.store.data.topics.map((t) => [t.state, Boolean(t.resident)]),
+      [
+        ['ready', true],
+        ['choosing', false],
+      ],
+    );
+  } finally {
+    f.close();
+  }
+});
+test('at 04:00 the resident session is asked for a handoff once its agent is free; the reply is kept, not posted, the session ends quietly, and the next session of the day gets the handoff in its first prompt', async () => {
+  const f = residentFixture();
+  try {
+    await f.send({ messageId: 'om_1', content: '早' });
+    await f.topics.sync(f.m, turnEndedList(f, 2));
+    const [old] = f.store.data.topics;
+    f.clock.now = localTime(8, 3, 59);
+    f.rt.calls.length = 0;
+    await f.topics.sync(f.m, turnEndedList(f, 2));
+    assert.deepEqual(f.rt.calls, []);
+    f.clock.now = localTime(8, 4);
+    await f.topics.sync(f.m, turnEndedList(f, 2));
+    assert.deepEqual(f.rt.calls, [
+      ['list', {}],
+      ['prompt', { agent: 'a1', text: handoffRequest }],
+    ]);
+    f.rt.replies['a1'] = [{ seq: 1, text: '王五在等周报的数据。' }];
+    f.rt.calls.length = 0;
+    await f.topics.sync(f.m, turnEndedList(f, 3, 1));
+    assert.deepEqual(f.rt.calls, [
+      ['replies', { agent: 'a1', after: 0 }],
+      ['close', { agent: 'a1' }],
+    ]);
+    assert.deepEqual([f.quotes, f.posted, f.replies], [[], [], []]);
+    assert.deepEqual([old.state, old.resident?.handoff], ['closed', '王五在等周报的数据。']);
+    f.clock.now = localTime(8, 9);
+    await f.send({ messageId: 'om_2', content: '今天有什么安排' });
+    const next = f.store.data.topics[1];
+    assert.deepEqual([next.resident?.handoff, next.state, next.title], [undefined, 'ready', '常驻 Agent · 2026-12-08']);
+    assert.equal(
+      promptsOf(f).at(-1),
+      '[Bridge] 这是今天新的会话。\n\n昨天的交接：\n王五在等周报的数据。\n\n你开过、还没结束的话题：没有。\n\n今天有什么安排',
+    );
+  } finally {
+    f.close();
+  }
+});
+test('a resident session whose agent is not free by 06:00 ends without a handoff; until it is asked, it still takes the messages of the owner', async () => {
+  const f = residentFixture();
+  try {
+    await f.send({ messageId: 'om_1', content: '整理一下这周的事' });
+    f.rt.agents[0].status = 'working';
+    f.clock.now = localTime(8, 4, 30);
+    await f.topics.sync(f.m, f.rt.agents);
+    await f.send({ messageId: 'om_2', content: '顺便看看邮件' });
+    f.clock.now = localTime(8, 5, 59);
+    await f.topics.sync(f.m, f.rt.agents);
+    assert.equal(f.store.data.topics.length, 1);
+    assert.ok(!promptsOf(f).includes(handoffRequest));
+    f.clock.now = localTime(8, 6);
+    f.rt.calls.length = 0;
+    await f.topics.sync(f.m, f.rt.agents);
+    assert.deepEqual(f.rt.calls, [['close', { agent: 'a1' }]]);
+    const [old] = f.store.data.topics;
+    assert.deepEqual([old.state, old.resident?.handoff, old.messageIds], ['closed', undefined, ['om_1', 'om_2']]);
+    await f.send({ messageId: 'om_3', content: '早' });
+    assert.equal(promptsOf(f).at(-1), '[Bridge] 这是今天新的会话。\n\n你开过、还没结束的话题：没有。\n\n早');
+  } finally {
+    f.close();
+  }
+});
+test('a resident agent that exits ends its session quietly; what waits for it goes to the next session, whose first prompt lists the topics that the resident opened and that have not ended, and has no handoff', async () => {
+  const f = residentFixture();
+  try {
+    await f.send({ messageId: 'om_1', content: '开个话题修登录页' });
+    await f.topics.sync(f.m, turnEndedList(f, 2));
+    const [old] = f.store.data.topics;
+    const opened = (id: string, title: string, state: Topic['state']): Topic => ({
+      ...old,
+      id,
+      rootId: 'om_root_' + id,
+      title,
+      state,
+      resident: undefined,
+      openedBy: old.id,
+      taskId: f.tasks.create(title).id,
+    });
+    const running = opened('t-running', '修复登录页', 'ready'),
+      gone = opened('t-gone', '整理周报', 'closed'),
+      done = opened('t-done', '已经做完的事', 'closed');
+    f.tasks.end(done.taskId!, 'achieved', '做完了');
+    f.store.data.topics.push(running, gone, done);
+    const handback = { id: 'h1', text: '[Bridge] 你开的话题有结果了', notice: '', at: 1 };
+    old.handbacks = [handback];
+    // The opened topics run on another machine. The agent of the resident exits.
+    running.machineId = 'elsewhere';
+    f.rt.agents.length = 0;
+    await f.topics.sync(f.m, []);
+    assert.deepEqual([old.state, old.handbacks], ['closed', [handback]]);
+    assert.deepEqual([f.replies, f.quotes, f.posted], [[], [], []]);
+    await f.send({ messageId: 'om_2', content: '在吗' });
+    const next = f.store.data.topics.at(-1)!;
+    assert.equal(
+      promptsOf(f).at(-1),
+      '[Bridge] 这是今天新的会话。\n\n你开过、还没结束的话题：\n- 修复登录页（话题 ID t-running，运行中）\n- 整理周报（话题 ID t-gone，Agent 已退出）\n\n在吗',
+    );
+    assert.deepEqual([old.handbacks, next.handbacks], [[], [handback]]);
+    // Handed over once the agent is free, as a turn that no owner message started: nothing in the chat says so, and the reply is a plain
+    // message.
+    f.rt.calls.length = 0;
+    await f.topics.sync(f.m, turnEndedList(f, 2));
+    assert.deepEqual(promptsOf(f), ['[Bridge] 你开的话题有结果了']);
+    f.rt.replies['a2'] = [{ seq: 1, text: '登录页的话题有结果了：已修好。' }];
+    await f.topics.sync(f.m, turnEndedList(f, 3, 1));
+    assert.deepEqual([f.replies, f.quotes], [[], []]);
+    assert.deepEqual(f.posted, [['a', 'oc_1', replyOf('登录页的话题有结果了：已修好。')]]);
+  } finally {
+    f.close();
+  }
+});
+test('the live topics that a trusted caller reads leave out the resident sessions', async () => {
+  const f = residentFixture();
+  try {
+    await f.send({ messageId: 'om_1', content: '你好' });
+    f.b.resident = undefined;
+    await f.send({ messageId: 'om_2', content: '修一下登录页' });
+    const digests = new ApiDigests(f.store, { channel, judgments: noJudgments, topics: f.topics, tasks: f.tasks });
+    assert.deepEqual(
+      digests.context().topics.map((t) => t.title),
+      ['修一下登录页'],
+    );
+  } finally {
+    f.close();
+  }
+});
+test('a direct chat may have a resident agent, with a project and a configuration that exist, both or neither; null turns it off; a group refuses it, and a project or a configuration that it uses cannot be removed', () => {
+  const dm = { appId: 'a', chatId: 'oc_dm', chatType: 'p2p' as const },
+    group = { appId: 'a', chatId: 'oc_group', chatType: 'group' as const },
+    configs: AgentConfig[] = [{ id: 'c', name: 'machine-b · Claude', machineId: 'm', kind: 'claude' }];
+  const data = () => bindingData([], configs);
+  assert.equal('resident' in normalizeBinding({ name: '私聊' }, dm, data()), false);
+  const b = normalizeBinding({ name: '私聊', resident: residentSetting }, dm, data());
+  assert.deepEqual(b.resident, residentSetting);
+  for (const [resident, error] of [
+    [{ projectId: 'p' }, /^Error: 常驻 Agent 要同时选项目和 Agent 配置$/],
+    [{ agentConfigId: 'c' }, /^Error: 常驻 Agent 要同时选项目和 Agent 配置$/],
+    [{ projectId: 'gone', agentConfigId: 'c' }, /^Error: 项目不存在$/],
+    [{ projectId: 'p', agentConfigId: 'gone' }, /^Error: Agent 配置不存在$/],
+    ['p', /^Error: 字段无效：resident$/],
+  ] as [unknown, RegExp][]) {
+    assert.throws(() => normalizeBinding({ name: '私聊', resident }, dm, data()), error, JSON.stringify(resident));
+    assert.throws(() => changeBinding(b, { resident }, data()), error, JSON.stringify(resident));
+    assert.deepEqual(b.resident, residentSetting);
+  }
+  assert.throws(
+    () => normalizeBinding({ name: '产品群', defaultProjectId: 'p', resident: residentSetting }, group, data()),
+    /^Error: 群聊不能设置常驻 Agent$/,
+  );
+  const g = normalizeBinding({ name: '产品群', defaultProjectId: 'p' }, group, data());
+  assert.throws(() => changeBinding(g, { resident: residentSetting }, data()), /^Error: 群聊不能设置常驻 Agent$/);
+  assert.equal('resident' in g, false);
+  // A change that leaves the field out keeps it, and null or an empty object turns it off.
+  changeBinding(b, { requireMention: true }, data());
+  assert.deepEqual(b.resident, residentSetting);
+  changeBinding(b, { resident: null }, data());
+  assert.equal('resident' in b, false);
+  changeBinding(b, { resident: residentSetting }, data());
+  changeBinding(b, { resident: {} }, data());
+  assert.equal('resident' in b, false);
+  // The project and the configuration of a resident agent stay while it uses them.
+  changeBinding(b, { resident: residentSetting }, data());
+  const store = { data: { ...data(), bindings: [b], topics: [] }, save() {} } as unknown as Store;
+  assert.throws(() => removeProject(store, 'p'), /^Error: 请先修改使用该项目的会话绑定$/);
+  assert.throws(() => removeAgentConfig(store, 'c'), /^Error: 私聊的常驻 Agent 用这个配置，不能删除$/);
+});
+test('a message that comes while the resident session of yesterday writes its handoff begins the next session, which gets the handoff once it is written', async () => {
+  const f = residentFixture();
+  try {
+    await f.send({ messageId: 'om_1', content: '早' });
+    await f.topics.sync(f.m, turnEndedList(f, 2));
+    f.clock.now = localTime(8, 4);
+    await f.topics.sync(f.m, turnEndedList(f, 2));
+    await f.send({ messageId: 'om_2', content: '这么早还有事' });
+    const [old, next] = f.store.data.topics;
+    assert.deepEqual([old.state, next.state, next.agent], ['ready', 'ready', 'a2']);
+    assert.equal(promptsOf(f).at(-1), '[Bridge] 这是今天新的会话。\n\n你开过、还没结束的话题：没有。\n\n这么早还有事');
+    f.rt.replies['a1'] = [{ seq: 1, text: '王五在等周报的数据。' }];
+    await f.topics.sync(f.m, [
+      { ...f.rt.agents[0], status: 'idle', stateSeq: 3, replySeq: 1 },
+      { ...f.rt.agents[1], status: 'working' },
+    ]);
+    assert.equal(old.state, 'closed');
+    assert.deepEqual(
+      next.handbacks?.map((h) => h.text),
+      ['[Bridge] 昨天的交接：\n王五在等周报的数据。'],
+    );
   } finally {
     f.close();
   }

@@ -137,7 +137,7 @@ const tasks = new Tasks(path.join(dir, 'tasks.db'), {
     [threadSinkName]: threadSink({
       store,
       app: (id) => platforms.app(id),
-      reply: (...args) => platforms.reply(...args),
+      post: (...args) => topics.post(...args),
       members: (...args) => platforms.members(...args),
     }),
   },
@@ -163,6 +163,8 @@ const topics = new Topics(store, {
     online: (m) => clients.online(m.id),
     app: (id) => platforms.app(id),
     reply: (...args) => platforms.reply(...args),
+    quote: (...args) => platforms.quote(...args),
+    send: (...args) => platforms.send(...args),
     updateCard: (...args) => platforms.updateCard(...args),
     react: (...args) => platforms.react(...args),
     unreact: (...args) => platforms.unreact(...args),

@@ -1,7 +1,7 @@
 import { text, uuid, oneOf } from './core.ts';
 import type { Store } from './core.ts';
 import type { AskModel } from './model.ts';
-import type { Machine, Project, State, WorkMode } from './state.ts';
+import type { Binding, Machine, Project, State, WorkMode } from './state.ts';
 // Projects (see Project in state.ts): the repositories, skills and work mode that a topic works with, apart from the chat it comes from and
 // the agent that runs it.
 const workModes: WorkMode[] = ['isolated', 'shared'];
@@ -144,11 +144,13 @@ export function saveProject(
   store.save();
   return old ?? project;
 }
-// Removes a project, unless a binding has it as its default or a topic of it is starting or running: those still need it.
+// Removes a project, unless a binding has it as its default or as the project of its resident agent, or a topic of it is starting or
+// running: those still need it.
 export function removeProject(store: Store, id: unknown) {
   const project = store.data.projects.find((p) => p.id === id);
   if (!project) throw Error('项目不存在');
-  if (store.data.bindings.some((b) => b.defaultProjectId === project.id)) throw Error('请先修改使用该项目的会话绑定');
+  const used = (b: Binding) => b.defaultProjectId === project.id || b.resident?.projectId === project.id;
+  if (store.data.bindings.some(used)) throw Error('请先修改使用该项目的会话绑定');
   if (store.data.topics.some((t) => t.projectId === project.id && ['starting', 'ready'].includes(t.state)))
     throw Error('该项目还有进行中的话题');
   store.data.projects = store.data.projects.filter((p) => p !== project);
