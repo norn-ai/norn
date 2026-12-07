@@ -495,14 +495,108 @@ test('bindings master-detail shows group and direct chats, instant-saves routing
   expect(screen.getByText('私聊 · oc_2')).toBeTruthy();
   expect(screen.getAllByText('按任务自动选择').length).toBeGreaterThan(0);
   expect(screen.getByText('全部消息')).toBeTruthy();
-  expect(screen.queryByLabelText('Agent 配置')).toBeNull();
+  expect(screen.queryByLabelText('默认项目')).toBeNull();
   expect(screen.queryByRole('switch', { name: '需要 @ 机器人' })).toBeNull();
+  expect(screen.queryByLabelText('谁可以 @ 机器人')).toBeNull();
 
   // Unbind direct chat via confirm dialog.
   await user.click(screen.getByRole('button', { name: '解除' }));
   expect(within(dialog()).getByText('解除绑定？')).toBeTruthy();
   await user.click(within(dialog()).getByRole('button', { name: '解除' }));
   await waitFor(() => expect(bodyOf(fetch, '/api/bindings/remove')).toEqual({ id: 'b-2' }));
+});
+
+test('direct chat binding configures resident agent inline without defaultProjectId, while group binding hides it', async () => {
+  const state = sampleState();
+  state.bindings.push({
+    id: 'b-2',
+    name: '私聊',
+    appId: 'app-1',
+    chatId: 'oc_2',
+    chatType: 'p2p',
+    requireMention: false,
+    enabled: true,
+  });
+  const fetch = stubFetch({
+    '/api/state': () => structuredClone(state),
+    '/api/bindings/save': (body: {
+      id: string;
+      defaultProjectId?: string;
+      resident?: { projectId: string; agentConfigId: string } | null;
+    }) => {
+      if (Object.hasOwn(body, 'defaultProjectId')) return reply({ error: '私聊不固定项目' }, 400);
+      state.bindings = state.bindings.map((b) =>
+        b.id === body.id ? { ...b, resident: body.resident ?? undefined } : b,
+      );
+      return { ok: true };
+    },
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByRole('heading', { level: 1, name: '平台连接' });
+  await user.click(nav('会话绑定'));
+
+  // Group binding does not show the resident Agent section.
+  expect(screen.getByRole('heading', { level: 2, name: '个人助手' })).toBeTruthy();
+  expect(screen.queryByRole('heading', { level: 3, name: '常驻 Agent' })).toBeNull();
+
+  // Direct chat shows the resident Agent section, initially disabled.
+  await user.click(screen.getByRole('button', { name: /私聊/ }));
+  expect(screen.getByRole('heading', { level: 3, name: '常驻 Agent' })).toBeTruthy();
+  expect(
+    screen.getByText('开启后，你在私聊里直接发的消息都交给这个 Agent。它每天 04:00 换一个新会话，换之前写一段交接。'),
+  ).toBeTruthy();
+  const configSelect = screen.getByLabelText<HTMLSelectElement>('Agent 配置');
+  expect([...configSelect.options].map((o) => o.textContent)).toEqual([
+    '不开启（每条消息开一个话题）',
+    'machine-b · Claude',
+    'machine-b · Codex',
+  ]);
+  expect(configSelect.value).toBe('');
+  expect(screen.queryByLabelText('项目')).toBeNull();
+  expect(screen.getByText('按任务自动选择')).toBeTruthy();
+
+  // Enabling resident picks the first project by default and saves without defaultProjectId.
+  await user.selectOptions(configSelect, 'c-1');
+  expect(bodyOf(fetch, '/api/bindings/save')).toEqual({
+    id: 'b-2',
+    resident: { projectId: 'p-1', agentConfigId: 'c-1' },
+  });
+  const projectSelect = await screen.findByLabelText<HTMLSelectElement>('项目');
+  expect([...projectSelect.options].map((o) => o.textContent)).toEqual(['webapp', 'test']);
+  expect(projectSelect.value).toBe('p-1');
+  expect(screen.getByText('由常驻 Agent 决定')).toBeTruthy();
+  expect(screen.queryByText('按任务自动选择')).toBeNull();
+
+  // Changing resident config preserves the selected project.
+  await user.selectOptions(screen.getByLabelText('Agent 配置'), 'c-2');
+  expect(bodyOf(fetch, '/api/bindings/save')).toEqual({
+    id: 'b-2',
+    resident: { projectId: 'p-1', agentConfigId: 'c-2' },
+  });
+
+  // Changing resident project preserves the selected config.
+  await user.selectOptions(screen.getByLabelText('项目'), 'p-2');
+  expect(bodyOf(fetch, '/api/bindings/save')).toEqual({
+    id: 'b-2',
+    resident: { projectId: 'p-2', agentConfigId: 'c-2' },
+  });
+
+  // Turning resident off sends resident: null and hides the project select.
+  state.projects = [];
+  await user.selectOptions(screen.getByLabelText('Agent 配置'), '');
+  expect(bodyOf(fetch, '/api/bindings/save')).toEqual({
+    id: 'b-2',
+    resident: null,
+  });
+  await waitFor(() => expect(screen.queryByLabelText('项目')).toBeNull());
+  expect(screen.getByText('按任务自动选择')).toBeTruthy();
+
+  // Enabling resident when no projects exist shows an error toast without calling save.
+  const saveCallsBefore = callsTo(fetch, '/api/bindings/save');
+  await user.selectOptions(screen.getByLabelText('Agent 配置'), 'c-1');
+  expect((await screen.findByRole('alert')).textContent).toBe('还没有项目，请先新建项目');
+  expect(callsTo(fetch, '/api/bindings/save')).toBe(saveCallsBefore);
 });
 
 test('projects master-detail supports selection, hash sync, per-field inline editing keeping other fields, inline creation, and delete confirmation', async () => {
@@ -1543,7 +1637,8 @@ test('disabled machines hide refresh, direct-chat bindings hide edit, empty sess
 
   await user.click(nav('会话绑定'));
   await user.click(screen.getByRole('button', { name: /私聊用户/ }));
-  expect(screen.queryByLabelText('Agent 配置')).toBeNull();
+  expect(screen.queryByLabelText('默认项目')).toBeNull();
+  expect(screen.queryByRole('switch', { name: '需要 @ 机器人' })).toBeNull();
   expect(screen.queryByRole('button', { name: /运行中/ })).toBeNull();
 
   await user.click(nav('项目'));

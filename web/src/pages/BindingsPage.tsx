@@ -21,8 +21,8 @@ type SavePatch = {
   access?: 'owner' | 'members';
 };
 
-// The chat a binding is for, with per-field inline routing controls for groups. A direct chat has no project or fixed
-// configuration: each of its topics gets the ones that fit its task.
+// The chat a binding is for, with per-field inline routing controls for groups and an inline resident agent setting for
+// direct chats. A direct chat has no fixed default project: without a resident agent each topic picks one per task.
 function BindingDetail({
   binding: b,
   state,
@@ -55,6 +55,21 @@ function BindingDetail({
       access: patch.access ?? access,
     });
     await refresh();
+  }
+
+  async function saveResident(resident: Binding['resident'] | null) {
+    await request('/bindings/save', { id: b.id, resident });
+    await refresh();
+  }
+
+  async function saveResidentConfig(agentConfigId: string) {
+    if (!agentConfigId) {
+      await saveResident(null);
+      return;
+    }
+    const projectId = b.resident?.projectId || state.projects[0]?.id;
+    if (!projectId) throw Error('还没有项目，请先新建项目');
+    await saveResident({ projectId, agentConfigId });
   }
 
   async function remove() {
@@ -175,12 +190,45 @@ function BindingDetail({
           ) : (
             <>
               <PropRow label="默认项目">
-                <span className="muted-cell">按任务自动选择</span>
+                <span className="muted-cell">{b.resident ? '由常驻 Agent 决定' : '按任务自动选择'}</span>
               </PropRow>
               <PropRow label="触发方式">全部消息</PropRow>
             </>
           )}
         </PropSection>
+
+        {!group && (
+          <PropSection title="常驻 Agent">
+            <PropRow label="Agent 配置">
+              <InlineSelect
+                ariaLabel="Agent 配置"
+                value={b.resident?.agentConfigId ?? ''}
+                options={[
+                  { value: '', label: '不开启（每条消息开一个话题）' },
+                  ...state.agentConfigs.map((c) => ({ value: c.id, label: c.name })),
+                ]}
+                onSave={saveResidentConfig}
+                onError={showError}
+              />
+            </PropRow>
+            {b.resident && (
+              <PropRow label="项目">
+                <InlineSelect
+                  ariaLabel="项目"
+                  value={b.resident.projectId}
+                  options={state.projects.map((p) => ({ value: p.id, label: p.name }))}
+                  onSave={(next) => saveResident({ projectId: next, agentConfigId: b.resident!.agentConfigId })}
+                  onError={showError}
+                />
+              </PropRow>
+            )}
+            <div className="prop-notes">
+              <p className="dialog-note">
+                开启后，你在私聊里直接发的消息都交给这个 Agent。它每天 04:00 换一个新会话，换之前写一段交接。
+              </p>
+            </div>
+          </PropSection>
+        )}
       </div>
     </>
   );
@@ -210,7 +258,7 @@ export function BindingsPage(props: Props) {
             title={b.name}
             badge={<Badge tone={status.tone}>{status.label}</Badge>}
             meta={meta}
-            aside={b.chatType === 'p2p' ? '自动选择' : project?.name}
+            aside={b.chatType === 'p2p' ? (b.resident ? '常驻 Agent' : '自动选择') : project?.name}
             onClick={() => onSelect(b.id)}
           />
         );

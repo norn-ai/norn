@@ -1453,6 +1453,18 @@ export function previewApiPlugin() {
           return sendJson(res, { ok: true });
         }
 
+        if (path === '/api/bindings/save' && req.method === 'POST') {
+          const body = await readJson(req);
+          const binding = state.bindings.find((b) => b.id === body.id);
+          if (!binding) return sendJson(res, { error: '会话绑定不存在' }, 404);
+          if (Object.hasOwn(body, 'defaultProjectId')) binding.defaultProjectId = body.defaultProjectId || undefined;
+          if (Object.hasOwn(body, 'agentConfigId')) binding.agentConfigId = body.agentConfigId || undefined;
+          if (Object.hasOwn(body, 'requireMention')) binding.requireMention = Boolean(body.requireMention);
+          if (Object.hasOwn(body, 'access')) binding.access = body.access === 'members' ? 'members' : undefined;
+          if (Object.hasOwn(body, 'resident')) binding.resident = body.resident || undefined;
+          return sendJson(res, { ok: true });
+        }
+
         if (req.method === 'POST') {
           await readJson(req);
           return sendJson(res, { ok: true, state: 'connected' });
