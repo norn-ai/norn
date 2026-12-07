@@ -29,6 +29,7 @@ function ProjectCard({
           <div className="card-title-row">
             <strong className="mono">{p.name}</strong>
             <span className="meta-tag">{workModes.find((m) => m.id === p.workMode)?.name}</span>
+            {p.prompt && <span className="meta-tag">含 Agent 说明</span>}
           </div>
           {p.repos.length > 0 && (
             <p>
@@ -69,6 +70,18 @@ function ProjectCard({
           </span>
         </span>
       </div>
+      {p.skills.length > 0 && (
+        <div className="card-detail">
+          <span>关联 skill</span>
+          <span className="facts command-list">
+            {p.skills.map((skill) => (
+              <span key={skill}>
+                <b>{skill}</b>
+              </span>
+            ))}
+          </span>
+        </div>
+      )}
     </article>
   );
 }

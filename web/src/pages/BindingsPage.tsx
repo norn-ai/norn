@@ -54,16 +54,20 @@ function BindingRow({ binding: b, state, refresh, confirm, openBinding, openSess
         </div>
       </td>
       <td className="nowrap" data-label="会话">
-        {topics.length > 0 && (
+        {topics.length > 0 ? (
           <button type="button" className="text-button session-count-link" onClick={() => openSessions(b.id)}>
             {`运行中 ${runningCount} · 共 ${topics.length}`}
           </button>
+        ) : (
+          <span className="muted-cell">—</span>
         )}
       </td>
       <td className="row-action">
-        <button type="button" className="secondary" onClick={() => openBinding(b)}>
-          编辑
-        </button>
+        {b.chatType !== 'p2p' && (
+          <button type="button" className="secondary" onClick={() => openBinding(b)}>
+            编辑
+          </button>
+        )}
         <button
           type="button"
           className="text-button danger"

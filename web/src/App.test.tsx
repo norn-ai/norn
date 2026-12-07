@@ -1357,3 +1357,40 @@ test('shows a loading message before the first state arrives and a retry state w
   expect(await screen.findByRole('heading', { level: 1, name: '平台连接' })).toBeTruthy();
   expect(callsTo(fetch, '/api/state')).toBe(2);
 });
+
+test('disabled machines hide refresh, direct-chat bindings hide edit, empty session counts show a dash, and project cards show skills and prompt markers', async () => {
+  const state = sampleState();
+  state.bindings.push({
+    id: 'b-p2p',
+    name: '私聊用户',
+    appId: 'app-1',
+    chatId: 'oc_p2p',
+    chatType: 'p2p',
+    requireMention: false,
+    enabled: true,
+  });
+  state.projects[0].skills = ['deploy-notes'];
+  state.projects[0].prompt = '只读，不改代码';
+  stubFetch({ '/api/state': state });
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByText('工作助手');
+
+  await user.click(nav('机器连接'));
+  expect(within(card('machine-b')).getByRole('button', { name: '刷新' })).toBeTruthy();
+  expect(within(card('laptop')).queryByRole('button', { name: '刷新' })).toBeNull();
+
+  await user.click(nav('会话绑定'));
+  const p2pRow = screen.getByText('私聊用户').closest('tr')!;
+  expect(within(p2pRow).queryByRole('button', { name: '编辑' })).toBeNull();
+  expect(p2pRow.querySelector('td[data-label="会话"]')!.textContent).toBe('—');
+
+  await user.click(nav('项目'));
+  const webapp = screen.getByText('webapp', { selector: 'strong' }).closest('article')!;
+  expect(within(webapp).getByText('deploy-notes')).toBeTruthy();
+  expect(within(webapp).getByText('含 Agent 说明')).toBeTruthy();
+
+  await user.click(nav('连接日志'));
+  const logTime = document.querySelector('.log time')!.textContent!;
+  expect(logTime).toMatch(/^\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2}$/);
+});

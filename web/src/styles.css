@@ -402,7 +402,7 @@ dialog.dialog-session-detail { width: min(760px, calc(100vw - 24px)); }
 
 /* ---------- event streams ---------- */
 .stream { border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); box-shadow: 0 1px 2px var(--shadow-soft); overflow: hidden; }
-.log { display: grid; grid-template-columns: 74px 88px minmax(0, 1fr); gap: 14px; align-items: baseline; padding: 8px var(--space-4); border-top: 1px solid var(--line-faint); }
+.log { display: grid; grid-template-columns: 118px 88px minmax(0, 1fr); gap: 14px; align-items: baseline; padding: 8px var(--space-4); border-top: 1px solid var(--line-faint); }
 .log:first-child { border-top: 0; }
 .log:hover { background: var(--wash); }
 .log time { font: var(--text-xs)/1.5 var(--mono); color: var(--faint); font-variant-numeric: tabular-nums; }
@@ -491,6 +491,7 @@ dialog h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; }
 /* ---------- login ---------- */
 .login { display: grid; grid-template-columns: minmax(380px, 520px) 1fr; min-height: 100dvh; }
 .login-panel { display: flex; flex-direction: column; padding: 32px 48px; border-right: 1px solid var(--line); background: var(--bg-side); }
+.login-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .login-body { width: 100%; max-width: 360px; margin: auto 0; padding: 40px 0; }
 .login-body h1 { margin: 0 0 28px; font-size: 28px; font-weight: 600; letter-spacing: -.01em; }
 .login-body label { margin: 0; }

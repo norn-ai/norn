@@ -18,7 +18,6 @@ function AgentRow({ agent }: { agent: ListedAgent }) {
   const tone = statusTone(agent.status);
   return (
     <div className="agent-row">
-      <i className={`agent-dot ${tone}`} aria-hidden="true" />
       <span className="agent-main">
         <strong>{agent.name || agent.kind || 'Agent'}</strong>
         <small>{`${agent.ref} · ${agent.cwd || ''}`}</small>
@@ -83,9 +82,11 @@ function MachineCard({
           >
             {m.enabled ? '断开' : '连接'}
           </ActionButton>
-          <ActionButton run={connect} onError={(message) => toast(message, 'error')}>
-            刷新
-          </ActionButton>
+          {m.enabled && (
+            <ActionButton run={connect} onError={(message) => toast(message, 'error')}>
+              刷新
+            </ActionButton>
+          )}
           <button type="button" className="secondary" onClick={() => openToken(m)}>
             {m.hasToken ? '重新生成 token' : '生成 token'}
           </button>
