@@ -3,6 +3,7 @@ import { request } from '../api.ts';
 import { ActionButton } from '../components/ActionButton.tsx';
 import { AppAvatar } from '../components/AppAvatar.tsx';
 import { StatusBadge } from '../components/Badge.tsx';
+import { EmptyState } from '../components/EmptyState.tsx';
 import { Icon } from '../components/Icon.tsx';
 import {
   AutoTextarea,
@@ -542,7 +543,9 @@ export function PlatformsPage(props: Props) {
   ) : active ? (
     <AppDetail key={active.id} {...props} app={active} />
   ) : (
-    <div className="md-empty-detail">用列表标题右边的 + 连接飞书应用。</div>
+    <div className="md-detail-empty">
+      <EmptyState icon="chat" title="用列表标题右边的 + 连接飞书应用。" />
+    </div>
   );
 
   return (
@@ -551,7 +554,7 @@ export function PlatformsPage(props: Props) {
       createLabel="添加飞书"
       onCreate={openRegistration}
       list={list}
-      listEmpty={state.apps.length ? undefined : <div className="empty-state">暂无飞书应用</div>}
+      listEmpty={state.apps.length ? undefined : <p className="md-items-empty">暂无飞书应用</p>}
       detail={detail}
     />
   );

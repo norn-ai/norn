@@ -3,6 +3,7 @@ import type { Skill } from '../../../state.ts';
 import { request } from '../api.ts';
 import { ActionButton } from '../components/ActionButton.tsx';
 import { Badge } from '../components/Badge.tsx';
+import { EmptyState } from '../components/EmptyState.tsx';
 import { Icon } from '../components/Icon.tsx';
 import { AutoTextarea, PropRow, PropSection } from '../components/InlineFields.tsx';
 import { MarkdownSection } from '../components/MarkdownSection.tsx';
@@ -268,7 +269,9 @@ export function SkillsPage(props: MasterDetailPageProps) {
   ) : active ? (
     <SkillDetail key={active.name} {...props} skill={active} />
   ) : (
-    <div className="md-empty-detail">用列表标题右边的 + 新建 skill。</div>
+    <div className="md-detail-empty">
+      <EmptyState icon="skill" title="用列表标题右边的 + 新建 skill。" />
+    </div>
   );
 
   return (
@@ -277,7 +280,7 @@ export function SkillsPage(props: MasterDetailPageProps) {
       createLabel="新建 skill"
       onCreate={onStartCreate}
       list={list}
-      listEmpty={state.skills.length ? undefined : <div className="empty-state">暂无 skill</div>}
+      listEmpty={state.skills.length ? undefined : <p className="md-items-empty">暂无 skill</p>}
       detail={detail}
     />
   );

@@ -5,6 +5,7 @@ import type { Machine } from '../../../state.ts';
 import { request } from '../api.ts';
 import { ActionButton } from '../components/ActionButton.tsx';
 import { Badge, StatusBadge } from '../components/Badge.tsx';
+import { EmptyState } from '../components/EmptyState.tsx';
 import { Icon } from '../components/Icon.tsx';
 import { InlineText, PropRow, PropSection } from '../components/InlineFields.tsx';
 import { CreateFooter, DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
@@ -247,7 +248,9 @@ export function MachinesPage(props: Props) {
   ) : active ? (
     <MachineDetail key={active.id} {...props} machine={active} />
   ) : (
-    <div className="md-empty-detail">用列表标题右边的 + 添加机器连接。</div>
+    <div className="md-detail-empty">
+      <EmptyState icon="server" title="用列表标题右边的 + 添加机器连接。" />
+    </div>
   );
 
   return (
@@ -256,7 +259,7 @@ export function MachinesPage(props: Props) {
       createLabel="添加机器"
       onCreate={onStartCreate}
       list={list}
-      listEmpty={state.machines.length ? undefined : <div className="empty-state">暂无机器</div>}
+      listEmpty={state.machines.length ? undefined : <p className="md-items-empty">暂无机器</p>}
       detail={detail}
     />
   );

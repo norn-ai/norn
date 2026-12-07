@@ -2,6 +2,7 @@ import type { Binding } from '../../../state.ts';
 import { request } from '../api.ts';
 import { AppAvatar } from '../components/AppAvatar.tsx';
 import { Badge } from '../components/Badge.tsx';
+import { EmptyState } from '../components/EmptyState.tsx';
 import { Icon } from '../components/Icon.tsx';
 import { InlineSelect, InlineSwitch, PropRow, PropSection } from '../components/InlineFields.tsx';
 import { DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
@@ -219,14 +220,16 @@ export function BindingsPage(props: Props) {
   const detail = active ? (
     <BindingDetail key={active.id} {...props} binding={active} />
   ) : (
-    <div className="md-empty-detail">在飞书群里 @ 机器人或发私聊消息后，绑定会出现在这里。</div>
+    <div className="md-detail-empty">
+      <EmptyState icon="route" title="在飞书群里 @ 机器人或发私聊消息后，绑定会出现在这里。" />
+    </div>
   );
 
   return (
     <MasterDetail
       title="会话绑定"
       list={list}
-      listEmpty={state.bindings.length ? undefined : <div className="empty-state">暂无会话绑定</div>}
+      listEmpty={state.bindings.length ? undefined : <p className="md-items-empty">暂无会话绑定</p>}
       detail={detail}
     />
   );

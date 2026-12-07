@@ -243,17 +243,34 @@ test('empty pages show only a short status', async () => {
   const user = userEvent.setup();
   render(<App />);
   await screen.findByRole('button', { name: '添加飞书' });
-  expect(document.querySelector('.empty-state')!.textContent).toBe('暂无飞书应用');
+  expect(document.querySelector('.md-list .md-items-empty')!.textContent).toBe('暂无飞书应用');
+  expect(document.querySelector('.md-detail-empty .empty-state')!.textContent).toBe(
+    '用列表标题右边的 + 连接飞书应用。',
+  );
   await user.click(nav('机器连接'));
-  expect(document.querySelector('.empty-state')!.textContent).toBe('暂无机器');
+  expect(document.querySelector('.md-list .md-items-empty')!.textContent).toBe('暂无机器');
+  expect(document.querySelector('.md-detail-empty .empty-state')!.textContent).toBe(
+    '用列表标题右边的 + 添加机器连接。',
+  );
   await user.click(nav('会话绑定'));
-  expect(document.querySelector('.empty-state')!.textContent).toBe('暂无会话绑定');
+  expect(document.querySelector('.md-list .md-items-empty')!.textContent).toBe('暂无会话绑定');
+  expect(document.querySelector('.md-detail-empty .empty-state')!.textContent).toBe(
+    '在飞书群里 @ 机器人或发私聊消息后，绑定会出现在这里。',
+  );
   await user.click(nav('项目'));
-  expect(document.querySelector('.empty-state')!.textContent).toBe('暂无项目');
+  expect(document.querySelector('.md-list .md-items-empty')!.textContent).toBe('暂无项目');
+  expect(document.querySelector('.md-detail-empty .empty-state')!.textContent).toBe('暂无项目');
   await user.click(nav('Agent 配置'));
-  expect(document.querySelector('.empty-state')!.textContent).toBe('暂无 Agent 配置');
+  expect(document.querySelector('.md-list .md-items-empty')!.textContent).toBe('暂无配置');
+  expect(document.querySelector('.md-detail-empty .empty-state')!.textContent).toBe('暂无 Agent 配置');
   await user.click(nav('Skills'));
-  expect(document.querySelector('.empty-state')!.textContent).toBe('暂无 skill');
+  expect(document.querySelector('.md-list .md-items-empty')!.textContent).toBe('暂无 skill');
+  expect(document.querySelector('.md-detail-empty .empty-state')!.textContent).toBe('用列表标题右边的 + 新建 skill。');
+  await user.click(
+    within(document.querySelector<HTMLElement>('.sidebar')!).getByRole('button', { name: /^会话\s*\d*$/ }),
+  );
+  expect(document.querySelector('.md-list .md-items-empty')!.textContent).toBe('没有未结束的会话');
+  expect(document.querySelector('.md-detail-empty .empty-state')!.textContent).toBe('当前没有未结束的会话。');
   await user.click(nav('连接日志'));
   expect(document.querySelector('.stream-empty')!.textContent).toBe('暂无事件');
 });

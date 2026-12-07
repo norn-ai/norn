@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { ConsoleTopic, ConsoleTopicDetail, TopicTranscript } from '../../../console-state.ts';
 import { request } from '../api.ts';
 import { Badge } from '../components/Badge.tsx';
+import { EmptyState } from '../components/EmptyState.tsx';
 import { Icon } from '../components/Icon.tsx';
 import { DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
 import { formatDateTime, formatTranscriptTime, taskStatus, topicStatus } from '../model.ts';
@@ -230,7 +231,9 @@ export function SessionsPage({ state, selectedId, onSelect, bindingId, onBinding
   const detail = active ? (
     <SessionDetail key={active.id} topic={active} />
   ) : (
-    <div className="md-empty-detail">{scope === 'open' ? '当前没有未结束的会话。' : '暂无会话记录。'}</div>
+    <div className="md-detail-empty">
+      <EmptyState icon="thread" title={scope === 'open' ? '当前没有未结束的会话。' : '暂无会话记录。'} />
+    </div>
   );
 
   return (
@@ -240,7 +243,7 @@ export function SessionsPage({ state, selectedId, onSelect, bindingId, onBinding
       list={list}
       listEmpty={
         filtered.length ? undefined : (
-          <div className="empty-state">{scope === 'open' ? '没有未结束的会话' : '暂无会话'}</div>
+          <p className="md-items-empty">{scope === 'open' ? '没有未结束的会话' : '暂无会话'}</p>
         )
       }
       detail={detail}
