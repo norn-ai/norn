@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { clientSocket, send } from './client.ts';
 import type { Output } from './client.ts';
 import { callingAgent } from './command-agent.ts';
@@ -22,13 +23,13 @@ export const usage = `用法：
   bridge-knowledge bases [--json]
   bridge-knowledge search <词>... [--base <名称>] [--kind <类型>] [--include-superseded] [--limit <数>] [--json]
   bridge-knowledge read <条目 ID> [--json]
-  bridge-knowledge add --base <名称> --title <标题> --summary <摘要> --body <正文> --kind <类型> [--confidence <可信度>] [--message <消息 ID>]... [--note <说明>] [--json]
-  bridge-knowledge update <条目 ID> [--title <标题>] [--summary <摘要>] [--body <正文>] [--kind <类型>] [--confidence <可信度>] [--message <消息 ID>]... [--note <说明>] [--json]
+  bridge-knowledge add --base <名称> --title <标题> --summary <摘要> (--body <正文> | --body-file <路径>) --kind <类型> --confidence <可信度> [--message <消息 ID>]... [--note <说明>] [--json]
+  bridge-knowledge update <条目 ID> [--title <标题>] [--summary <摘要>] [--body <正文> | --body-file <路径>] [--kind <类型>] [--confidence <可信度>] [--message <消息 ID>]... [--note <说明>] [--json]
   bridge-knowledge supersede <条目 ID> --reason <原因> [--by <新条目 ID>] [--json]
   bridge-knowledge history <条目 ID> [--limit <数>] [--json]
 
 读写当前项目可用的 Bridge 知识库。命令只连本机的 Bridge 客户端，由客户端转给 Bridge，只能在 Bridge 的飞书话题或自动化任务运行的 Agent 里运行，
-且只能读写当前项目挂载的知识库以及「所有项目都用」的知识库。写入和修改时，Bridge 会自动补上当前聊天、触发消息和说话人作为来源。
+且只能读写当前项目挂载的知识库以及「所有项目都用」的知识库。写入和修改时，Bridge 会自动补上当前聊天和话题/定时任务运行信息作为来源，具体消息用 --message 给出。
 
 操作：
   bases       列出当前能用的知识库：名称、范围、有效条目数和说明。
@@ -41,7 +42,7 @@ export const usage = `用法：
 
 取值：
   --kind        fact（事实）、convention（约定）、constraint（限制）、qa（问答）、owner（负责人）
-  --confidence  confirmed（已确认，默认）、single_source（只有一个人说过）
+  --confidence  confirmed（已确认）、single_source（只有一个人说过）；add 必须显式指定，不设默认值
 
 选项：
   --base <名称>          search：限定在某一个知识库里搜；add：必填，写入哪个知识库。
@@ -50,8 +51,9 @@ export const usage = `用法：
   --limit <数>           search、history：返回条数上限（最多 200）。
   --title <标题>         add 必填，update 选填，最多 200 个字符。
   --summary <摘要>       add 必填，update 选填，一句话结论，最多 500 个字符。
-  --body <正文>          add 必填，update 选填，完整内容，最多 50000 个字符，换行会保留。
-  --confidence <可信度>  add、update 选填，默认 confirmed。
+  --body <正文>          add 与 --body-file 二选一，update 选填，最多 50000 个字符，换行会保留。
+  --body-file <路径>     从文件读取正文，传 - 表示从标准输入读取，适合长正文，避免命令行参数长度上限；不能与 --body 同时使用。
+  --confidence <可信度>  add 必填，update 选填。
   --message <消息 ID>    add、update 选填，补充相关的消息 ID，可重复给出多次。
   --note <说明>          add、update 选填，记在修改记录里的简短说明。
   --reason <原因>        supersede 必填，说明为什么失效。
@@ -78,8 +80,8 @@ const operations: Record<Op, readonly string[]> = {
   bases: [],
   search: ['--base', '--kind', '--include-superseded', '--limit'],
   read: [],
-  add: ['--base', '--title', '--summary', '--body', '--kind', '--confidence', '--message', '--note'],
-  update: ['--title', '--summary', '--body', '--kind', '--confidence', '--message', '--note'],
+  add: ['--base', '--title', '--summary', '--body', '--body-file', '--kind', '--confidence', '--message', '--note'],
+  update: ['--title', '--summary', '--body', '--body-file', '--kind', '--confidence', '--message', '--note'],
   supersede: ['--reason', '--by'],
   history: ['--limit'],
 };
@@ -91,6 +93,7 @@ const valued = new Set([
   '--title',
   '--summary',
   '--body',
+  '--body-file',
   '--confidence',
   '--message',
   '--note',
@@ -109,6 +112,7 @@ type Parsed = {
   title?: string;
   summary?: string;
   body?: string;
+  bodyFile?: string;
   confidence?: string;
   messageIds: string[];
   note?: string;
@@ -180,6 +184,9 @@ export function parse(args: string[]): Parsed {
         case '--body':
           out.body = val;
           break;
+        case '--body-file':
+          out.bodyFile = val;
+          break;
         case '--confidence':
           out.confidence = val;
           break;
@@ -234,17 +241,23 @@ export function parse(args: string[]): Parsed {
       if (!out.base) throw usageError('add 需要 --base');
       if (!out.title) throw usageError('add 需要 --title');
       if (!out.summary) throw usageError('add 需要 --summary');
-      if (!out.body) throw usageError('add 需要 --body');
+      if (out.body !== undefined && out.bodyFile !== undefined) throw usageError('--body 和 --body-file 不能同时使用');
+      if (out.body === undefined && out.bodyFile === undefined) throw usageError('add 需要 --body 或 --body-file');
       if (!out.kind) throw usageError('add 需要 --kind');
+      if (!out.confidence) throw usageError('add 需要 --confidence（confirmed 或 single_source）');
       break;
   }
 
+  if (op === 'update' && out.body !== undefined && out.bodyFile !== undefined) {
+    throw usageError('--body 和 --body-file 不能同时使用');
+  }
   if (op === 'supersede' && !out.reason) throw usageError('supersede 需要 --reason');
   if (
     op === 'update' &&
     out.title === undefined &&
     out.summary === undefined &&
     out.body === undefined &&
+    out.bodyFile === undefined &&
     out.kind === undefined &&
     out.confidence === undefined &&
     !out.messageIds.length &&
@@ -298,8 +311,12 @@ function formatActor(actor: KnowledgeActor) {
 function formatSource(s: KnowledgeSource) {
   const parts = [
     s.chatName || s.chatId,
+    s.topicTitle || s.topicId ? `话题：${s.topicTitle || s.topicId}` : undefined,
+    s.opener ? `话题发起人：${s.opener}` : undefined,
+    s.scheduleId ? `自动化任务：${s.scheduleId}${s.scheduleRun != null ? ` 第 ${s.scheduleRun} 次` : ''}` : undefined,
     s.speaker ? `说话人：${s.speaker}` : undefined,
     s.messageId ? `消息：${s.messageId}` : undefined,
+    s.at != null ? formatTime(s.at) : undefined,
     s.note,
   ].filter(Boolean);
   return parts.join(' · ');
@@ -348,13 +365,29 @@ function formatRevisionLine(r: KnowledgeRevision) {
   return r.note ? `${base}\n  说明：${r.note}` : base;
 }
 
+async function readBodyFromFile(filePath: string, stdin: AsyncIterable<Buffer | string>): Promise<string> {
+  if (filePath === '-') {
+    const chunks: Buffer[] = [];
+    for await (const chunk of stdin) {
+      chunks.push(typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk);
+    }
+    return Buffer.concat(chunks).toString('utf8');
+  }
+  try {
+    return await fs.promises.readFile(filePath, 'utf8');
+  } catch (e) {
+    throw Error(`读不到正文文件 ${filePath}：${e.message}`);
+  }
+}
+
 export async function main(
   argv: string[],
   {
     env = process.env,
     stdout = process.stdout,
     stderr = process.stderr,
-  }: { env?: NodeJS.ProcessEnv; stdout?: Output; stderr?: Output } = {},
+    stdin = process.stdin,
+  }: { env?: NodeJS.ProcessEnv; stdout?: Output; stderr?: Output; stdin?: AsyncIterable<Buffer | string> } = {},
 ) {
   try {
     const parsed = parse(argv);
@@ -401,14 +434,15 @@ export async function main(
         break;
       }
       case 'add': {
+        const body = parsed.bodyFile !== undefined ? await readBodyFromFile(parsed.bodyFile, stdin) : parsed.body!;
         const r = await send(socket, '/knowledge/add', {
           agent,
           base: parsed.base!,
           title: parsed.title!,
           summary: parsed.summary!,
-          body: parsed.body!,
+          body,
           kind: parsed.kind!,
-          ...(parsed.confidence && { confidence: parsed.confidence }),
+          confidence: parsed.confidence!,
           ...(parsed.messageIds.length && { messageIds: parsed.messageIds }),
           ...(parsed.note && { note: parsed.note }),
         });
@@ -417,12 +451,13 @@ export async function main(
         break;
       }
       case 'update': {
+        const body = parsed.bodyFile !== undefined ? await readBodyFromFile(parsed.bodyFile, stdin) : parsed.body;
         const r = await send(socket, '/knowledge/update', {
           agent,
           id: parsed.positional[0],
           ...(parsed.title !== undefined && { title: parsed.title }),
           ...(parsed.summary !== undefined && { summary: parsed.summary }),
-          ...(parsed.body !== undefined && { body: parsed.body }),
+          ...(body !== undefined && { body }),
           ...(parsed.kind !== undefined && { kind: parsed.kind }),
           ...(parsed.confidence !== undefined && { confidence: parsed.confidence }),
           ...(parsed.messageIds.length && { messageIds: parsed.messageIds }),

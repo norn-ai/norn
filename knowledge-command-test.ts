@@ -230,3 +230,114 @@ test('bridge-knowledge supports bases, add, search, read, update, supersede, his
     await f.close();
   }
 });
+
+test('bridge-knowledge add requires --confidence and supports --body-file (file path and stdin -)', async () => {
+  const f = await cliFixture();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-kb-body-'));
+  try {
+    // Missing --confidence is a usage error (exit 2).
+    const noConf = capture();
+    assert.equal(
+      await main(
+        [
+          'add',
+          '--agent',
+          'pane-1',
+          '--base',
+          '研发库',
+          '--title',
+          't',
+          '--summary',
+          's',
+          '--body',
+          'b',
+          '--kind',
+          'fact',
+        ],
+        { env: f.env, stdout: noConf.stdout, stderr: noConf.stderr },
+      ),
+      2,
+    );
+    assert.match(noConf.err(), /--confidence/);
+
+    // Both --body and --body-file is a usage error (exit 2).
+    const both = capture();
+    assert.equal(
+      await main(
+        [
+          'add',
+          '--agent',
+          'pane-1',
+          '--base',
+          '研发库',
+          '--title',
+          't',
+          '--summary',
+          's',
+          '--body',
+          'b',
+          '--body-file',
+          '-',
+          '--kind',
+          'fact',
+          '--confidence',
+          'confirmed',
+        ],
+        { env: f.env, stdout: both.stdout, stderr: both.stderr },
+      ),
+      2,
+    );
+    assert.match(both.err(), /不能同时使用/);
+
+    // --body-file <path> reads file content.
+    const bodyFile = path.join(tmpDir, 'long.md');
+    fs.writeFileSync(bodyFile, '第一行长正文\n第二行长正文\n', 'utf8');
+    const fromFile = capture();
+    assert.equal(
+      await main(
+        [
+          'add',
+          '--agent',
+          'pane-1',
+          '--base',
+          '研发库',
+          '--title',
+          '文件正文条目',
+          '--summary',
+          '从文件读取正文',
+          '--body-file',
+          bodyFile,
+          '--kind',
+          'fact',
+          '--confidence',
+          'confirmed',
+          '--json',
+        ],
+        { env: f.env, stdout: fromFile.stdout, stderr: fromFile.stderr },
+      ),
+      0,
+    );
+    const created = JSON.parse(fromFile.out()).entry;
+    assert.equal(created.body, '第一行长正文\n第二行长正文');
+
+    // update with --body-file - reads stdin.
+    const fromStdin = capture();
+    async function* fakeStdin() {
+      yield Buffer.from('来自标准输入的新正文');
+    }
+    assert.equal(
+      await main(['update', created.id, '--agent', 'pane-1', '--body-file', '-', '--json'], {
+        env: f.env,
+        stdout: fromStdin.stdout,
+        stderr: fromStdin.stderr,
+        stdin: fakeStdin(),
+      }),
+      0,
+    );
+    const updated = JSON.parse(fromStdin.out()).entry;
+    assert.equal(updated.body, '来自标准输入的新正文');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    await f.close();
+  }
+});

@@ -98,8 +98,9 @@ export function readConfig(file: string): Config {
     ...(c.services !== undefined && { services: parseServices(file, c.services) }),
   };
 }
-// The Unix socket on which the client takes the requests of bridge-schedule, bridge-skill and bridge-message: BRIDGE_CLIENT_SOCKET, else
-// herdr-bridge/client.sock in ~/.local/state. They all find it from the home directory alone, not from XDG_RUNTIME_DIR or XDG_STATE_HOME:
+// The Unix socket on which the client takes the requests of bridge-schedule, bridge-skill, bridge-message, bridge-task, bridge-call and
+// bridge-knowledge: BRIDGE_CLIENT_SOCKET, else herdr-bridge/client.sock in ~/.local/state. They all find it from the home directory alone,
+// not from XDG_RUNTIME_DIR or XDG_STATE_HOME:
 // the user service of the client and the panes of Herdr where agents run the commands may have different values of them, or only one of
 // them may have one.
 export const clientSocket = (env = process.env) =>
@@ -369,8 +370,8 @@ export async function main(env = process.env) {
     process.exitCode = 1;
     return;
   }
-  // Without its socket the client runs on, and only bridge-schedule, bridge-skill and bridge-message fail on this machine. The runtime
-  // joins the agent network under the name of the machine that each hello gives.
+  // Without its socket the client runs on, and only bridge-schedule, bridge-skill, bridge-message, bridge-task, bridge-call and
+  // bridge-knowledge fail on this machine. The runtime joins the agent network under the name of the machine that each hello gives.
   const socket = clientSocket(env);
   const peer = run(
     { ...config, ownerChannel: ownerChannel?.name, runtime: runtime.name },
@@ -383,6 +384,8 @@ export async function main(env = process.env) {
     (machine) => runtime.network?.join(machine.name, () => peer()),
   );
   serve(socket, peer).catch((e) =>
-    log(`没能打开 bridge-schedule、bridge-skill 和 bridge-message 用的 socket ${socket}：${e.message}`),
+    log(
+      `没能打开 bridge-schedule、bridge-skill、bridge-message、bridge-task、bridge-call 和 bridge-knowledge 用的 socket ${socket}：${e.message}`,
+    ),
   );
 }
