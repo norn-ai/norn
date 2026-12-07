@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { AgentSchedules } from './agent-schedules.ts';
+import { ApiSetup } from './api-setup.ts';
 import { Store } from './core.ts';
 import { Platforms } from './platform.ts';
 import { format, usage } from './schedule-command.ts';
 import { Schedules } from './schedules.ts';
+import type { ConsoleState } from './console-state.ts';
 import type { MachineRuntime } from './machine-runtime.ts';
 import type { AgentReply, ListedAgent } from './runtime.ts';
 import type { App, Binding, Machine, TriggerMessage } from './state.ts';
@@ -704,4 +708,222 @@ test('Platforms.receive routes other bots in enabled bound groups to onBotMessag
   });
   assert.equal(botMsgs.length, 3);
   assert.equal(unboundMsgs.length, 0);
+});
+
+test('ApiSetup.createSchedule accepts message-triggered tasks and rejects invalid mode or non-group binding', async () => {
+  const f = setup('api-setup-msg');
+  const apiSetup = new ApiSetup(f.store, {
+    schedules: f.schedules,
+    chatName: async () => '巡检测试群',
+  });
+
+  const ok = await apiSetup.answerSchedule({
+    bindingId: 'b1',
+    trigger: 'message',
+    senderIds: ['cli_alert_bot'],
+    task: '收到告警卡片后核查',
+  });
+  assert.equal(ok.status, 200);
+  const id = (ok.body as { scheduleId: string }).scheduleId;
+  const saved = f.store.data.schedules.find((x) => x.id === id)!;
+  assert.equal(saved.trigger, 'message');
+  assert.equal(saved.mode, 'run');
+  assert.deepEqual(saved.senderIds, ['cli_alert_bot']);
+
+  const badMode = await apiSetup.answerSchedule({
+    bindingId: 'b1',
+    trigger: 'message',
+    mode: 'into',
+    task: '不支持发进话题',
+  });
+  assert.equal(badMode.status, 400);
+  assert.equal((badMode.body as { code: string }).code, 'invalid_request');
+
+  const badChat = await apiSetup.answerSchedule({
+    bindingId: 'b_dm',
+    trigger: 'message',
+    task: '私聊不能建消息触发',
+  });
+  assert.equal(badChat.status, 400);
+  assert.equal((badChat.body as { code: string }).code, 'invalid_request');
+});
+
+async function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.listen(0, '127.0.0.1', () => {
+      const addr = s.address() as net.AddressInfo;
+      s.close(() => resolve(addr.port));
+    });
+    s.on('error', reject);
+  });
+}
+
+async function startServer(stateDir: string, port: number) {
+  const child = spawn(process.execPath, ['server.ts'], {
+    cwd: process.cwd(),
+    env: { ...process.env, BRIDGE_STATE: stateDir, PORT: String(port), BIND: '127.0.0.1', BRIDGE_URL: '' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  await new Promise<void>((resolve, reject) => {
+    let out = '';
+    const onData = (buf: Buffer) => {
+      out += buf.toString();
+      if (out.includes('herdr-bridge listening')) {
+        child.stdout.off('data', onData);
+        resolve();
+      }
+    };
+    child.stdout.on('data', onData);
+    child.stderr.on('data', (b) => {
+      out += b.toString();
+    });
+    child.on('exit', (code) => reject(Error(`server exited early (${code}): ${out}`)));
+  });
+  return {
+    stop: () =>
+      new Promise<void>((resolve) => {
+        child.once('exit', () => resolve());
+        child.kill('SIGTERM');
+      }),
+  };
+}
+
+test('console schedule management HTTP endpoints accept console sessions and bearer keys, validate inputs, and update state', async () => {
+  const dir = fs.mkdtempSync(path.join(root, 'http-'));
+  const stateDir = path.join(dir, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(stateDir, 'state.json'),
+    JSON.stringify({
+      machines: [{ id: 'm1', name: 'worker-a', enabled: true }],
+      apps: [{ id: 'a1', name: '协作助手', appId: 'cli_bridge', allowedUsers: ['ou_owner'], enabled: false }],
+      projects: [{ id: 'p1', name: 'ops', description: '', repos: [], skills: [], workMode: 'isolated' }],
+      agentConfigs: [{ id: 'c1', name: 'worker-a · Codex', machineId: 'm1', kind: 'codex' }],
+      defaultAgentConfigId: 'c1',
+      bindings: [
+        {
+          id: 'b1',
+          name: '巡检测试群',
+          appId: 'a1',
+          chatId: 'oc_group1',
+          chatType: 'group',
+          requireMention: true,
+          enabled: true,
+          defaultProjectId: 'p1',
+          seenBots: [{ id: 'cli_bot_a', name: '告警助手', lastSeenAt: 1700000000000 }],
+        },
+        {
+          id: 'b_off',
+          name: '停用群',
+          appId: 'a1',
+          chatId: 'oc_off',
+          chatType: 'group',
+          requireMention: true,
+          enabled: false,
+          defaultProjectId: 'p1',
+        },
+      ],
+    }),
+  );
+
+  const port = await freePort();
+  const origin = `http://127.0.0.1:${port}`;
+  const server = await startServer(stateDir, port);
+  try {
+    const key = fs.readFileSync(path.join(stateDir, 'access-key'), 'utf8').trim();
+    const bearer = { authorization: 'Bearer ' + key };
+    const login = await fetch(`${origin}/api/login`, {
+      method: 'POST',
+      headers: { origin },
+      body: JSON.stringify({ key }),
+    });
+    const session = { cookie: login.headers.get('set-cookie')!.split(';')[0], origin };
+    const post = async (p: string, headers: Record<string, string>, body: object) => {
+      const r = await fetch(`${origin}/api/${p}`, { method: 'POST', headers, body: JSON.stringify(body) });
+      return { status: r.status, body: (await r.json()) as Record<string, any> };
+    };
+
+    // Unauthenticated request is rejected.
+    assert.equal((await post('schedules/save', { origin }, {})).status, 401);
+
+    // Create message-triggered task via console session.
+    const createdMsg = await post('schedules/save', session, {
+      bindingId: 'b1',
+      trigger: 'message',
+      senderIds: ['cli_bot_a'],
+      task: '检查告警卡片',
+    });
+    assert.equal(createdMsg.status, 200);
+    assert.ok(createdMsg.body.id);
+
+    // Create cron task via bearer key.
+    const createdCron = await post('schedules/save', bearer, {
+      bindingId: 'b1',
+      trigger: 'cron',
+      cron: '0 9 * * *',
+      timeZone: 'Asia/Shanghai',
+      task: '每日汇总',
+    });
+    assert.equal(createdCron.status, 200);
+
+    // Reject mode: 'into' on console create, and disabled binding.
+    assert.equal(
+      (
+        await post('schedules/save', session, {
+          bindingId: 'b1',
+          mode: 'into',
+          cron: '0 9 * * *',
+          timeZone: 'Asia/Shanghai',
+          task: 'x',
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (await post('schedules/save', session, { bindingId: 'b_off', trigger: 'message', task: 'x' })).status,
+      400,
+    );
+
+    // Edit message task: task + clear senderIds succeeds; changing trigger or bindingId or adding cron fails.
+    const edited = await post('schedules/save', session, {
+      id: createdMsg.body.id,
+      task: '检查告警卡片（更新）',
+      senderIds: [],
+    });
+    assert.equal(edited.status, 200);
+    assert.equal(
+      (await post('schedules/save', session, { id: createdMsg.body.id, trigger: 'cron', task: 'x' })).status,
+      400,
+    );
+    assert.equal(
+      (await post('schedules/save', session, { id: createdMsg.body.id, bindingId: 'b_off', task: 'x' })).status,
+      400,
+    );
+    assert.equal((await post('schedules/save', session, { id: createdMsg.body.id, cron: '0 9 * * *' })).status, 400);
+
+    // Pause and resume.
+    assert.equal((await post('schedules/pause', session, { id: createdMsg.body.id })).status, 200);
+    assert.equal((await post('schedules/pause', session, { id: 'missing' })).status, 400);
+    assert.equal((await post('schedules/resume', session, { id: createdMsg.body.id })).status, 200);
+    assert.equal((await post('schedules/resume', session, { id: 'missing' })).status, 400);
+
+    // Run now (machine offline so run will record failure asynchronously, but endpoint accepts immediately; unknown id fails).
+    assert.equal((await post('schedules/run', session, { id: createdMsg.body.id })).status, 200);
+    assert.equal((await post('schedules/run', session, { id: 'missing' })).status, 400);
+
+    // State reflects trigger, phrase, seenBots.
+    const stateRes = (await (await fetch(`${origin}/api/state`, { headers: session })).json()) as ConsoleState;
+    assert.equal(stateRes.bindings.find((b) => b.id === 'b1')?.seenBots?.[0]?.name, '告警助手');
+    const msgEntry = stateRes.schedules.find((s) => s.id === createdMsg.body.id)!;
+    assert.equal(msgEntry.trigger, 'message');
+    assert.equal(msgEntry.phrase, '群里其他机器人');
+    assert.equal(msgEntry.task, '检查告警卡片（更新）');
+
+    // Remove.
+    assert.equal((await post('schedules/remove', session, { id: createdMsg.body.id })).status, 200);
+    assert.equal((await post('schedules/remove', session, { id: createdMsg.body.id })).status, 400);
+  } finally {
+    await server.stop();
+  }
 });

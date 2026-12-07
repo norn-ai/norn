@@ -106,18 +106,29 @@ export class ApiSetup {
     }
   }
 
-  // Adds a schedule on a binding that is on, active from now on, and resolves to {scheduleId}. mode (run or into), cron, timeZone and task
-  // are checked as bridge-schedule add checks them (see Schedules.add), and a schedule of mode into needs the topicId of a running topic of
-  // the binding. The schedule says that the API made it (see createdBy in state.ts). Nothing is posted and no confirm card is made.
-  // Rejects with the code invalid_request, unknown_binding or binding_disabled.
+  // Adds an automation task (cron or message-triggered) on a binding that is on, active from now on, and resolves to {scheduleId}.
+  // Cron tasks require mode, cron, timeZone and task (and topicId for mode into); message-triggered tasks (trigger: 'message') run in
+  // mode run on a group binding with optional senderIds. The record says that the API made it (see createdBy in state.ts). Nothing is
+  // posted and no confirm card is made. Rejects with the code invalid_request, unknown_binding or binding_disabled.
   createSchedule(request: Record<string, unknown>) {
-    const { bindingId, mode, cron, timeZone, task } = request,
+    const { bindingId, trigger, cron, timeZone, senderIds, task } = request,
+      mode = trigger === 'message' && request.mode == null ? 'run' : request.mode,
       topicId = optional('topicId', request.topicId);
     const binding = this.store.data.bindings.find((b) => b.id === bindingId);
     if (!binding) throw refused('unknown_binding', '会话绑定不存在');
     if (!binding.enabled) throw refused('binding_disabled', '会话绑定已停用');
     const added = this.validated(() =>
-      this.schedules.add({ bindingId, mode, topicId, cron, timeZone, task, createdBy: { api: true } }),
+      this.schedules.add({
+        bindingId,
+        mode,
+        topicId,
+        trigger,
+        cron,
+        timeZone,
+        senderIds,
+        task,
+        createdBy: { api: true },
+      }),
     );
     return { scheduleId: added.id };
   }
