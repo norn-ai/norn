@@ -1,5 +1,13 @@
 import type { ClientStatus } from '../../clients.ts';
 import type { ConsoleRun, ConsoleSchedule, ConsoleState } from '../../console-state.ts';
+import type {
+  KnowledgeActor,
+  KnowledgeConfidence,
+  KnowledgeKind,
+  KnowledgeRevision,
+  KnowledgeRevisionAction,
+  KnowledgeStatus,
+} from '../../knowledge.ts';
 import type { Skills } from '../../skills.ts';
 import type { Binding, Kind, PermissionMode, WorkMode } from '../../state.ts';
 import type { BridgeState } from './useBridge.ts';
@@ -306,4 +314,73 @@ export function registrationView(
     configure: setup,
     manual: !completed,
   };
+}
+
+export const knowledgeKinds: { id: KnowledgeKind; label: string }[] = [
+  { id: 'fact', label: '事实' },
+  { id: 'convention', label: '约定' },
+  { id: 'constraint', label: '限制' },
+  { id: 'qa', label: '问答' },
+  { id: 'owner', label: '负责人' },
+];
+
+export const knowledgeKindLabel = (kind: KnowledgeKind) => knowledgeKinds.find((k) => k.id === kind)?.label ?? kind;
+
+export const knowledgeConfidences: { id: KnowledgeConfidence; label: string }[] = [
+  { id: 'confirmed', label: '已确认' },
+  { id: 'single_source', label: '只有一个人说过' },
+];
+
+export const knowledgeConfidenceLabel = (confidence: KnowledgeConfidence) =>
+  knowledgeConfidences.find((c) => c.id === confidence)?.label ?? confidence;
+
+export function knowledgeStatusInfo(status: KnowledgeStatus): { tone: Tone; label: string } {
+  return status === 'superseded' ? { tone: 'neutral', label: '已失效' } : { tone: 'ok', label: '有效' };
+}
+
+// Human-readable label for who created or updated a knowledge entry, written from the owner's point of view.
+export function knowledgeActorLabel(actor: KnowledgeActor): string {
+  if (actor.kind === 'owner') return '你';
+  if (actor.kind === 'topic') {
+    if (actor.title) return `话题「${actor.title}」`;
+    if (actor.chatName) return `${actor.chatName} 话题 Agent`;
+    return '话题 Agent';
+  }
+  if (actor.kind === 'schedule') {
+    const run = actor.run != null ? `（第 ${actor.run} 次）` : '';
+    return actor.chatName ? `${actor.chatName} 自动化任务${run}` : `自动化任务${run}`;
+  }
+  return actor.source ? `导入（${actor.source}）` : '导入';
+}
+
+const revisionActionLabels: Record<KnowledgeRevisionAction, string> = {
+  create: '新建',
+  update: '修改',
+  supersede: '标记失效',
+  import_create: '导入新建',
+  import_update: '导入更新',
+  delete: '删除',
+};
+
+export const knowledgeRevisionActionLabel = (action: KnowledgeRevisionAction) => revisionActionLabels[action] ?? action;
+
+// Summarizes which fields changed in a single revision for the revision history list.
+export function knowledgeRevisionSummary(rev: KnowledgeRevision): string {
+  if (rev.action === 'create' || rev.action === 'import_create') return '创建了这条知识';
+  if (rev.action === 'delete') return '删除了这条知识';
+  if (rev.action === 'supersede') {
+    return rev.note ? `标记为已失效：${rev.note}` : '标记为已失效';
+  }
+  if (!rev.before || !rev.after) return rev.note || '更新了内容';
+  const changed: string[] = [];
+  if (rev.before.base !== rev.after.base) changed.push('知识库');
+  if (rev.before.title !== rev.after.title) changed.push('标题');
+  if (rev.before.summary !== rev.after.summary) changed.push('摘要');
+  if (rev.before.body !== rev.after.body) changed.push('正文');
+  if (rev.before.kind !== rev.after.kind) changed.push('类型');
+  if (rev.before.confidence !== rev.after.confidence) changed.push('可信度');
+  if (rev.before.status !== rev.after.status) changed.push('状态');
+  if (JSON.stringify(rev.before.sources) !== JSON.stringify(rev.after.sources)) changed.push('来源');
+  const fields = changed.length ? `修改了${changed.join('、')}` : '更新了内容';
+  return rev.note ? `${fields}（${rev.note}）` : fields;
 }

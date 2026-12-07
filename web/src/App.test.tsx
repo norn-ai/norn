@@ -164,7 +164,7 @@ test('the sidebar groups the pages into connections, work configuration and what
   ]);
   expect(groups).toEqual([
     ['连接管理', ['平台连接2', '机器连接5', '会话绑定1']],
-    ['工作配置', ['项目2', 'Agent 配置2', 'Skills2']],
+    ['工作配置', ['项目2', 'Agent 配置2', 'Skills2', '知识库']],
     ['运行情况', ['会话2', '自动化任务0', '连接日志']],
   ]);
 });
@@ -2479,4 +2479,81 @@ test('skill create disables submit when empty or pending and shows backend dupli
   save.resolve(reply({ error: 'skill 已存在：deploy-notes' }, 400));
   expect(await screen.findByText('skill 已存在：deploy-notes')).toBeTruthy();
   expect(createBtn.disabled).toBe(false);
+});
+
+test('projects page lists non-shared knowledge bases, sends full project record with knowledgeBases on toggle and create', async () => {
+  const state = sampleState();
+  const bases = [
+    {
+      name: 'aurora-eng',
+      description: '工程知识',
+      shared: false,
+      activeCount: 3,
+      totalCount: 4,
+      createdAt: 1,
+      updatedAt: 1,
+    },
+    {
+      name: 'team-handbook',
+      description: '团队通用',
+      shared: true,
+      activeCount: 2,
+      totalCount: 2,
+      createdAt: 1,
+      updatedAt: 1,
+    },
+  ];
+  const fetch = stubFetch({
+    '/api/state': () => structuredClone(state),
+    '/api/knowledge/bases': () => ({ bases }),
+    '/api/projects/save': (body: ConsoleState['projects'][number]) => {
+      if (body.id) {
+        state.projects = state.projects.map((p) => (p.id === body.id ? { ...p, ...body } : p));
+        return { id: body.id };
+      }
+      state.projects.push({ ...body, id: 'p-kb', adopted: false });
+      return { id: 'p-kb' };
+    },
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByRole('heading', { level: 1, name: '平台连接' });
+  await user.click(nav('项目'));
+  const detail = () => document.querySelector<HTMLElement>('.md-detail')!;
+
+  // Only non-shared base aurora-eng is offered; shared team-handbook is omitted.
+  expect(await within(detail()).findByLabelText('aurora-eng')).toBeTruthy();
+  expect(within(detail()).queryByLabelText('team-handbook')).toBeNull();
+
+  // Toggling aurora-eng sends the full project record including knowledgeBases.
+  await user.click(within(detail()).getByLabelText('aurora-eng'));
+  await waitFor(() =>
+    expect(bodyOf(fetch, '/api/projects/save')).toEqual({
+      id: 'p-1',
+      name: 'webapp',
+      description: '示例服务',
+      prompt: '',
+      repos: ['git@github.com:example/webapp.git'],
+      workMode: 'isolated',
+      skills: [],
+      knowledgeBases: ['aurora-eng'],
+    }),
+  );
+
+  // Creating a new project with aurora-eng checked sends knowledgeBases in payload.
+  await user.click(screen.getByRole('button', { name: '新建项目' }));
+  await user.type(within(detail()).getByLabelText('项目名称'), 'kb-proj');
+  await user.click(within(detail()).getByLabelText('aurora-eng'));
+  await user.click(within(detail()).getByRole('button', { name: '创建' }));
+  await waitFor(() =>
+    expect(bodyOf(fetch, '/api/projects/save')).toEqual({
+      name: 'kb-proj',
+      description: '',
+      prompt: '',
+      repos: [],
+      workMode: 'isolated',
+      skills: [],
+      knowledgeBases: ['aurora-eng'],
+    }),
+  );
 });

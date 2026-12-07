@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ConsoleProject } from '../../../console-state.ts';
+import type { KnowledgeBaseSummary } from '../../../knowledge.ts';
 import type { Skill, WorkMode } from '../../../state.ts';
 import { request } from '../api.ts';
 import { EmptyState } from '../components/EmptyState.tsx';
@@ -22,11 +23,13 @@ const parseRepos = (text: string) => text.split(/\s+/).filter(Boolean);
 
 function CreateProjectPane({
   skills,
+  knowledgeBases,
   onCancel,
   onCreated,
   onDirtyChange,
 }: {
   skills: Skill[];
+  knowledgeBases: KnowledgeBaseSummary[];
   onCancel: () => void;
   onCreated: (id: string) => Promise<void>;
   onDirtyChange: (key: string, dirty: boolean) => void;
@@ -37,22 +40,27 @@ function CreateProjectPane({
   const [repos, setRepos] = useState('');
   const [workMode, setWorkMode] = useState<WorkMode>('isolated');
   const [picked, setPicked] = useState<string[]>([]);
+  const [pickedBases, setPickedBases] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  const dirty = Boolean(name || description || prompt || repos || workMode !== 'isolated' || picked.length);
+  const dirty = Boolean(
+    name || description || prompt || repos || workMode !== 'isolated' || picked.length || pickedBases.length,
+  );
   useEffect(() => {
     onDirtyChange('create:project', dirty);
     return () => onDirtyChange('create:project', false);
   }, [dirty, onDirtyChange]);
 
   const offered = skills.filter((s) => !s.preload);
+  const offeredBases = knowledgeBases.filter((b) => !b.shared);
   const canCreate = Boolean(name.trim());
 
   async function submit() {
     setBusy(true);
     setError('');
     try {
+      const selectedBases = knowledgeBases.filter((b) => pickedBases.includes(b.name)).map((b) => b.name);
       const result = await request<{ id: string }>('/projects/save', {
         name: name.trim(),
         description,
@@ -60,6 +68,7 @@ function CreateProjectPane({
         repos: parseRepos(repos),
         workMode,
         skills: skills.filter((s) => picked.includes(s.name)).map((s) => s.name),
+        ...(selectedBases.length ? { knowledgeBases: selectedBases } : {}),
       });
       await onCreated(result.id);
     } catch (e) {
@@ -107,6 +116,26 @@ function CreateProjectPane({
                       }
                     />
                     <span>{s.name}</span>
+                  </label>
+                ))}
+              </div>
+            </PropRow>
+          )}
+          {offeredBases.length > 0 && (
+            <PropRow label="知识库">
+              <div className="inline-check-group">
+                {offeredBases.map((b) => (
+                  <label key={b.name} className="checkbox inline-check">
+                    <input
+                      type="checkbox"
+                      checked={pickedBases.includes(b.name)}
+                      onChange={() =>
+                        setPickedBases((list) =>
+                          list.includes(b.name) ? list.filter((x) => x !== b.name) : [...list, b.name],
+                        )
+                      }
+                    />
+                    <span>{b.name}</span>
                   </label>
                 ))}
               </div>
@@ -161,6 +190,21 @@ export function ProjectsPage({
   onDeleted,
   onDirtyChange,
 }: MasterDetailPageProps) {
+  const [knowledgeBases, setKnowledgeBases] = useState<KnowledgeBaseSummary[]>([]);
+
+  useEffect(() => {
+    let stale = false;
+    request<{ bases: KnowledgeBaseSummary[] }>('/knowledge/bases').then(
+      (data) => {
+        if (!stale && Array.isArray(data?.bases)) setKnowledgeBases(data.bases);
+      },
+      () => {},
+    );
+    return () => {
+      stale = true;
+    };
+  }, []);
+
   const selected = !creating ? (state.projects.find((p) => p.id === selectedId) ?? state.projects[0] ?? null) : null;
 
   async function saveField(
@@ -172,8 +216,10 @@ export function ProjectsPage({
       repos: string[];
       workMode: WorkMode;
       skills: string[];
+      knowledgeBases: string[];
     }>,
   ) {
+    const nextBases = patch.knowledgeBases ?? p.knowledgeBases;
     await request('/projects/save', {
       id: p.id,
       name: patch.name ?? p.name,
@@ -182,6 +228,9 @@ export function ProjectsPage({
       repos: patch.repos ?? p.repos,
       workMode: patch.workMode ?? p.workMode,
       skills: patch.skills ?? p.skills,
+      ...(patch.knowledgeBases !== undefined || (nextBases && nextBases.length > 0)
+        ? { knowledgeBases: nextBases ?? [] }
+        : {}),
     });
     await refresh();
   }
@@ -205,6 +254,7 @@ export function ProjectsPage({
     detail = (
       <CreateProjectPane
         skills={state.skills}
+        knowledgeBases={knowledgeBases}
         onCancel={onCancelCreate}
         onCreated={onCreated}
         onDirtyChange={onDirtyChange}
@@ -218,6 +268,8 @@ export function ProjectsPage({
     );
   } else {
     const offered = state.skills.filter((s) => !s.preload || selected.skills.includes(s.name));
+    const selectedBases = selected.knowledgeBases ?? [];
+    const offeredBases = knowledgeBases.filter((b) => !b.shared || selectedBases.includes(b.name));
     const modeLabel = workModes.find((m) => m.id === selected.workMode)?.name;
 
     detail = (
@@ -323,6 +375,21 @@ export function ProjectsPage({
                   onSave={(skills) =>
                     saveField(selected, {
                       skills: state.skills.filter((s) => skills.includes(s.name)).map((s) => s.name),
+                    })
+                  }
+                  onError={(msg) => toast(msg, 'error')}
+                />
+              </PropSection>
+            )}
+
+            {offeredBases.length > 0 && (
+              <PropSection title="知识库">
+                <InlineCheckGroup
+                  options={offeredBases.map((b) => ({ id: b.name, label: b.name }))}
+                  selected={selectedBases}
+                  onSave={(pickedBases) =>
+                    saveField(selected, {
+                      knowledgeBases: knowledgeBases.filter((b) => pickedBases.includes(b.name)).map((b) => b.name),
                     })
                   }
                   onError={(msg) => toast(msg, 'error')}
