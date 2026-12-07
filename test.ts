@@ -6607,7 +6607,6 @@ test('what the agent attaches and drafts through bridge-message lands in the sam
       owner: () => owner,
       channel: () => 'fake-chat',
       call,
-      reply: f.deps.reply,
       send: async () => 'om_unused',
       judgments: noJudgments,
       updateCard: f.deps.updateCard,
@@ -20239,6 +20238,49 @@ test('a message that comes while the resident session of yesterday writes its ha
       next.handbacks?.map((h) => h.text),
       ['[Bridge] 昨天的交接：\n王五在等周报的数据。'],
     );
+  } finally {
+    f.close();
+  }
+});
+test('what a resident session brings in through bridge-message shows in the main flow of the direct chat, quoting the owner message of the turn, like its replies', async () => {
+  const f = residentFixture();
+  try {
+    await f.send({ messageId: 'om_1', content: '把群里那条消息带进来' });
+    const call = loose<Call>(async (_m, method) =>
+      method === 'ownerMessage'
+        ? {
+            chatId: 'oc_x',
+            chatName: '群',
+            chatType: 'group',
+            messageId: 'om_x',
+            sender: { id: 'u', name: '某人' },
+            at: 1,
+            text: '原文',
+            link: 'l',
+          }
+        : {},
+    );
+    const messages = new Messages(f.store, {
+      tasks: f.tasks,
+      topics: f.topics,
+      app: f.deps.app,
+      owner: () => f.m,
+      channel: () => 'fake-chat',
+      call,
+      send: async () => 'om_unused',
+      judgments: noJudgments,
+      updateCard: f.deps.updateCard,
+      outbox: new Outbox(path.join(f.store.dir, 'outbox')),
+      prefix: false,
+    });
+    await messages.call(f.m, 'attach', { agent: 'a1', messageId: 'om_x' });
+    await later(20);
+    assert.deepEqual(f.replies, []);
+    assert.deepEqual(
+      f.quotes.map((q) => q[2]),
+      ['om_1'],
+    );
+    assert.ok(f.store.data.topics[0].resident?.posted.includes('om_bot_1'));
   } finally {
     f.close();
   }

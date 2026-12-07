@@ -59,20 +59,19 @@ export type MessageOps = { [K in Op]: { request: MessageRequest; answer: Answers
 // tasks is the task core, whose only sink is that of ownerSink; topics are those of the bindings (see topics.ts); app(id) returns an app or
 // throws; owner() is the machine whose client has the owner channel, null when no machine offers one, and it throws when several do; channel() is
 // the channel's name as it was last announced, which stays while the machine is offline, or null when none ever was; call reaches the client of a machine
-// (see Clients.call); reply(app,chatId,rootId,{card}) posts a card into the thread of a topic and resolves to its message id, send(app,chatId,{card})
-// does it at the top level of a chat, and
+// (see Clients.call); topics.post(topic,{card}) posts a card where a topic talks (its thread, or the main flow of the direct chat for the
+// resident agent) and resolves to its message id, send(app,chatId,{card}) posts one at the top level of a chat, and
 // updateCard(app,messageId,card) replaces it; outbox keeps the bytes of attachments and the progress of sends, shared with ownerSink; now()
 // is the clock; prefix says whether the text of a draft goes out behind the agent prefix (see agentPrefixFrom).
 type Deps = {
   tasks: Tasks;
-  topics: Pick<Topics, 'caller' | 'queue' | 'task' | 'hold' | 'openedByOwner'>;
+  topics: Pick<Topics, 'caller' | 'queue' | 'task' | 'hold' | 'openedByOwner' | 'post'>;
   judgments: Judgments;
   judge?: { timeoutMs: number };
   app: (id: string) => App;
   owner: () => Machine | null;
   channel: () => string | null;
   call: Call;
-  reply: Platforms['reply'];
   send: Platforms['send'];
   updateCard: Platforms['updateCard'];
   outbox: Outbox;
@@ -423,7 +422,7 @@ export class Messages {
   progress(d: Delivery): Progress | undefined {
     return (d.body as Body).attachments?.length ? this.deps.outbox.progress(d.key) : undefined;
   }
-  // What a record changes in the thread: a task that ended or reopened gets a notice with the reason; an input that is a message gets its source card; an awaiting delivery gets its draft card, or a
+  // What a record changes where the topic talks (see Topics.post): a task that ended or reopened gets a notice with the reason; an input that is a message gets its source card; an awaiting delivery gets its draft card, or a
   // redrawn one when a retry made it await again; delivered, failed and rejected deliveries redraw it as sent, pending with the reason, and dropped.
   async show(r: JournalRecord): Promise<void> {
     const latest = topicOfTask(this.store.data.topics, r.task);
@@ -434,17 +433,12 @@ export class Messages {
         : r.type === 'task.reopened'
           ? '任务已重新打开'
           : '';
-    if (ended)
-      return void (await this.deps.reply(this.deps.app(latest.appId), latest.chatId, latest.rootId, {
-        card: notice(ended),
-      }));
+    if (ended) return void (await this.deps.topics.post(latest, { card: notice(ended) }));
     if (r.type === 'input.added') {
       const input = this.deps.tasks.get(r.task).inputs.find((i) => i.id === r.data.input);
       const prefix = this.refOf('');
       if (prefix && typeof input?.ref === 'string' && input.ref.startsWith(prefix))
-        await this.deps.reply(this.deps.app(latest.appId), latest.chatId, latest.rootId, {
-          card: sourceCard(input.body as OwnerMessage, this.deps.now()),
-        });
+        await this.deps.topics.post(latest, { card: sourceCard(input.body as OwnerMessage, this.deps.now()) });
       return;
     }
     const d = this.deps.tasks.get(r.task).deliveries.find((x) => x.id === r.data.delivery);
@@ -590,10 +584,10 @@ export class Messages {
   async postPending(t: Topic, d: Delivery): Promise<void> {
     await this.post(t, d.id, this.cardOf(t, d, 'pending'));
   }
-  // The record of a draft that the judgment sent, in the thread of t: the owner has nothing to decide, and can say that it should have been asked.
+  // The record of a draft that the judgment sent, where t talks (see Topics.post): the owner has nothing to decide, and can say that it should have been asked.
   async postRecord(t: Topic, d: Delivery): Promise<void> {
     const card = this.cardOf(t, d, 'direct'),
-      cardId = await this.deps.reply(this.deps.app(t.appId), t.chatId, t.rootId, { card });
+      cardId = await this.deps.topics.post(t, { card });
     (t.deliveryCards ??= {})[d.id] = cardId;
     this.store.save();
   }
@@ -624,13 +618,13 @@ export class Messages {
     }
   }
   // Posts card, the card of delivery id of topic t, where the owner will see it and notice it: at the top level of the owner's direct chat when
-  // the app has one (see ownerChat), else in the thread of t, and records where it went. Rejects when Feishu refuses it.
+  // the app has one (see ownerChat), else where t talks (see Topics.post), and records where it went. Rejects when Feishu refuses it.
   async post(t: Topic, id: string, card: object): Promise<void> {
     const app = this.deps.app(t.appId);
     const direct = this.ownerChat(t.appId);
     let cardId: string;
     if (direct) cardId = await this.deps.send(app, direct.chatId, { card });
-    else cardId = await this.deps.reply(app, t.chatId, t.rootId, { card });
+    else cardId = await this.deps.topics.post(t, { card });
     (t.deliveryCards ??= {})[id] = cardId;
     if (direct && !t.cardsInOwnerChat?.includes(id)) (t.cardsInOwnerChat ??= []).push(id);
     this.store.save();

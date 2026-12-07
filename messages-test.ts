@@ -144,9 +144,10 @@ function fixture(
     calls.push({ machine, method, params });
     return handler(method, params);
   });
-  const reply: Deps['reply'] = async (a, chatId, rootId, { card }) => {
+  // The topic's cards go into its thread, as Topics.post posts those of a work topic.
+  const post: Deps['topics']['post'] = async (t, { card }) => {
     if (rejectReply) throw rejectReply;
-    replies.push({ app: a, chatId, rootId, card });
+    replies.push({ app, chatId: t.chatId, rootId: t.rootId, card });
     return 'om_card_' + replies.length;
   };
   const send: Deps['send'] = async (a, chatId, { card }) => {
@@ -183,12 +184,11 @@ function fixture(
     tasks,
     judgments,
     ...(options.judge && { judge: { timeoutMs: 300000 } }),
-    topics: { caller, queue, task, hold, openedByOwner: () => !options.memberOpened },
+    topics: { caller, queue, task, hold, post, openedByOwner: () => !options.memberOpened },
     app: () => app,
     owner: ownerOf,
     channel: () => options.channel ?? channelName,
     call,
-    reply,
     send,
     updateCard,
     outbox,

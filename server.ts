@@ -247,7 +247,6 @@ const messages = new Messages(store, {
   owner,
   channel,
   call,
-  reply: (...args) => platforms.reply(...args),
   send: (...args) => platforms.send(...args),
   updateCard: (...args) => platforms.updateCard(...args),
   outbox,
