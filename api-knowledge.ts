@@ -1,5 +1,6 @@
 import type { Store } from './core.ts';
 import type { KnowledgeActor, KnowledgeStore } from './knowledge.ts';
+import type { Project } from './state.ts';
 
 // Console and batch-import HTTP handlers for knowledge bases, entries, and revision history.
 // Console endpoints are called under authorized(req) (session or access key); batch import is restricted to bearer(req) (access key only)
@@ -22,21 +23,32 @@ export class ApiKnowledge {
 
   saveBase(b: Record<string, unknown>) {
     const oldName = typeof b.oldName === 'string' && b.oldName.trim() ? b.oldName.trim() : undefined;
-    const base = this.knowledge.saveBase({
-      oldName,
-      name: b.name,
-      description: b.description,
-      shared: b.shared,
-    });
-    if (oldName && oldName !== base.name) {
-      let changed = false;
-      for (const project of this.store.data.projects) {
-        if (!project.knowledgeBases?.includes(oldName)) continue;
-        project.knowledgeBases = project.knowledgeBases.map((name) => (name === oldName ? base.name : name));
-        changed = true;
-      }
-      if (changed) this.store.save();
-    }
+    const base = this.knowledge.saveBase(
+      {
+        oldName,
+        name: b.name,
+        description: b.description,
+        shared: b.shared,
+      },
+      {
+        onBeforeCommit: (prev, next) => {
+          if (!prev || prev === next) return;
+          const snapshots: { project: Project; before: string[] }[] = [];
+          for (const project of this.store.data.projects) {
+            if (!project.knowledgeBases?.includes(prev)) continue;
+            snapshots.push({ project, before: [...project.knowledgeBases] });
+            project.knowledgeBases = project.knowledgeBases.map((name) => (name === prev ? next : name));
+          }
+          if (!snapshots.length) return;
+          try {
+            this.store.save();
+          } catch (e) {
+            for (const { project, before } of snapshots) project.knowledgeBases = before;
+            throw e;
+          }
+        },
+      },
+    );
     this.store.log('知识库', oldName ? `修改了知识库「${base.name}」` : `新建了知识库「${base.name}」`);
     return { base };
   }
@@ -47,7 +59,7 @@ export class ApiKnowledge {
     if (used.length) {
       throw Error(`请先从项目「${used.map((p) => p.name).join('、')}」移除这个知识库`);
     }
-    this.knowledge.removeBase(existing.name);
+    this.knowledge.removeBase(existing.name, { kind: 'owner' });
     this.store.log('知识库', `删除了知识库「${existing.name}」`);
     return { ok: true };
   }
@@ -109,7 +121,7 @@ export class ApiKnowledge {
     const result = this.knowledge.importEntries(b.entries, actor);
     this.store.log(
       '知识库',
-      `批量导入${source ? `（${source}）` : ''}：新增 ${result.created} 条，更新 ${result.updated} 条，无变化 ${result.unchanged} 条`,
+      `批量导入${source ? `（${source}）` : ''}：新增 ${result.created} 条，更新 ${result.updated} 条，无变化 ${result.unchanged} 条，跳过 ${result.skipped} 条`,
     );
     return result;
   }
