@@ -98,9 +98,24 @@ import type { FakeHook, FakeHost, FakeRuntimes } from './fake-runtime.ts';
 import type { RuntimeMethods } from './runtime-client.ts';
 import type { AgentRequest, AgentState, AgentStatus, ListedAgent, ToolCall } from './runtime.ts';
 import { herdrSocket } from './runtimes/herdr/relay.ts';
+import { takeIntoInbox } from './resident.ts';
 import { fakeHerdrApi } from './runtimes/herdr/fake-herdr-api.ts';
 import { fakeHerdrProgram } from './runtimes/herdr/fake-herdr-program.ts';
-import type { App, Binding, Machine, Topic, Kind, State, Schedule, Skill, Log, AgentConfig, Project } from './state.ts';
+import type {
+  App,
+  Binding,
+  Machine,
+  Topic,
+  Kind,
+  State,
+  Schedule,
+  Skill,
+  Log,
+  AgentConfig,
+  Project,
+  InboxMessage,
+  ResidentInbox,
+} from './state.ts';
 import type { ConsoleMachine, ConsoleTopic } from './console-state.ts';
 import type { ClientStatus } from './clients.ts';
 import type { Operations, Call } from './core.ts';
@@ -21346,4 +21361,149 @@ test('when the resident cannot take what waits in its inbox, the direct chat hea
   } finally {
     f.close();
   }
+});
+// A message of the owner in the direct chat of fixture f, to the Topics of a restart of it (see topicFixture).
+const sendAfterRestart = (restarted: { store: Store; topics: Topics }, msg: Partial<NormalizedMessage>) =>
+  restarted.topics.handle(allowed, restarted.store.data.bindings[0], {
+    senderType: 'user',
+    senderId: 'ou_user',
+    chatId: 'oc_1',
+    rawContentType: 'text',
+    ...msg,
+  } as NormalizedMessage);
+// The lines of the log of the resident agent in store.
+const residentLogs = (store: Store) =>
+  store.data.logs.filter((l) => l.kind === '常驻 Agent').map((l) => [l.level, l.message]);
+test('a prompt to the resident that the runtime took just before Bridge stopped, before Bridge recorded that, counts as given after the restart: what it carried is not sent again, and a line of the log names it', async () => {
+  const f = residentFixture();
+  try {
+    await f.send({ messageId: 'om_1', content: '早' });
+    await f.topics.sync(f.m, turnEndedList(f, 2));
+    // Bridge stops as soon as the runtime has the prompt of the next message: the state file stays as it was then.
+    const file = path.join(f.dir, 'state.json');
+    let atPrompt!: string;
+    f.rt.on.prompt = (params, run) => {
+      atPrompt = fs.readFileSync(file, 'utf8');
+      return run(params);
+    };
+    await f.send({ messageId: 'om_2', content: '在吗' });
+    f.store.save = () => {};
+    fs.writeFileSync(file, atPrompt);
+    const restarted = f.restart();
+    const [t] = restarted.store.data.topics;
+    assert.deepEqual([waitingFor(restarted), t.messageIds], [[], ['om_1', 'om_2']]);
+    assert.deepEqual(residentLogs(restarted.store).at(-1), [
+      'info',
+      `${t.agentName}：Bridge 重启前已经发给 Agent、还没等到运行时确认的 1 条按已交出处理，不再重发：om_2`,
+    ]);
+    await restarted.topics.sync(f.m, turnEndedList(f, 3));
+    assert.deepEqual(promptsTo(f, 'a1'), [firstOfDay('早'), '在吗']);
+  } finally {
+    f.close();
+  }
+});
+test('what a prompt to the resident carried, when the runtime refused it before the agent got it, waits at the head of the inbox without the mark of a prompt under way, so that a restart gives it to the agent instead of counting it as given', async () => {
+  const f = residentFixture();
+  try {
+    await f.send({ messageId: 'om_1', content: '早' });
+    await f.topics.sync(f.m, turnEndedList(f, 2));
+    f.rt.on.prompt = () => {
+      throw coded('agent_blocked', '等待确认');
+    };
+    await f.send({ messageId: 'om_2', content: '在吗' });
+    const restarted = f.restart();
+    assert.deepEqual(waitingFor(restarted), ['在吗']);
+    assert.deepEqual(
+      restarted.store.data.residentInboxes[0].items.map((item) => item.inFlight),
+      [undefined],
+    );
+    await restarted.topics.sync(f.m, turnEndedList(f, 3));
+    assert.deepEqual(promptsTo(f, 'a1'), [firstOfDay('早'), '在吗', '在吗']);
+    assert.deepEqual(waitingFor(restarted), []);
+  } finally {
+    f.close();
+  }
+});
+test('the handoff joins the inbox before the session of yesterday closes its agent, so that Bridge stopping in between loses nothing: the next session gets it', async () => {
+  const f = residentFixture();
+  try {
+    await f.send({ messageId: 'om_1', content: '早' });
+    await f.topics.sync(f.m, turnEndedList(f, 2));
+    f.clock.now = localTime(8, 4);
+    await f.topics.sync(f.m, turnEndedList(f, 2));
+    f.rt.replies['a1'] = [{ seq: 1, text: '王五在等周报的数据。' }];
+    // Bridge stops as soon as the runtime closes the agent of the session: the state file stays as it was then.
+    const file = path.join(f.dir, 'state.json');
+    let atClose!: string;
+    f.rt.on.close = (params, run) => {
+      atClose = fs.readFileSync(file, 'utf8');
+      return run(params);
+    };
+    await f.topics.sync(f.m, turnEndedList(f, 3, 1));
+    f.store.save = () => {};
+    fs.writeFileSync(file, atClose);
+    const restarted = f.restart();
+    await restarted.topics.sync(f.m, f.rt.agents);
+    assert.equal(restarted.store.data.topics[0].state, 'closed');
+    f.clock.now = localTime(8, 9);
+    await sendAfterRestart(restarted, { messageId: 'om_2', content: '今天有什么安排' });
+    assert.equal(
+      promptsOf(f).at(-1),
+      '[Bridge] 这是今天新的会话。\n\n昨天的交接：\n王五在等周报的数据。\n\n你开过、还没结束的话题：没有。\n\n今天有什么安排',
+    );
+  } finally {
+    f.close();
+  }
+});
+test('a session that ended with a handoff that never joined the inbox, as one that a Bridge from before ended just before it stopped, puts it there once Bridge starts again: once, and not after a session got it', async () => {
+  const f = residentFixture();
+  try {
+    await f.send({ messageId: 'om_1', content: '早' });
+    await f.topics.sync(f.m, turnEndedList(f, 2));
+    f.clock.now = localTime(8, 4);
+    await f.topics.sync(f.m, turnEndedList(f, 2));
+    f.rt.replies['a1'] = [{ seq: 1, text: '王五在等周报的数据。' }];
+    await f.topics.sync(f.m, turnEndedList(f, 3, 1));
+    const [old] = f.store.data.topics;
+    assert.equal(old.state, 'closed');
+    const handoffId = 'handoff:' + old.id;
+    f.store.save = () => {};
+    // The state as a Bridge from before left it: the session ended, and its handoff is nowhere in the inbox.
+    const lost = new Store(f.dir);
+    const inbox = lost.data.residentInboxes[0];
+    inbox.items = [];
+    inbox.seen = inbox.seen.filter((id) => id !== handoffId);
+    delete lost.data.topics[0].resident!.handoffQueued;
+    lost.save();
+    const restarted = f.restart();
+    assert.deepEqual(waitingFor(restarted), ['王五在等周报的数据。']);
+    assert.deepEqual(residentLogs(restarted.store).at(-1), [
+      'info',
+      `${old.agentName}：会话结束时交接没有进收件箱，已补上`,
+    ]);
+    const again = f.restart();
+    assert.deepEqual(waitingFor(again), ['王五在等周报的数据。']);
+    f.clock.now = localTime(8, 9);
+    await sendAfterRestart(again, { messageId: 'om_2', content: '今天有什么安排' });
+    assert.equal(
+      promptsOf(f).at(-1),
+      '[Bridge] 这是今天新的会话。\n\n昨天的交接：\n王五在等周报的数据。\n\n你开过、还没结束的话题：没有。\n\n今天有什么安排',
+    );
+    // A session got the handoff, and the inbox no longer remembers its id: a Bridge from before did not record that it passed it on.
+    again.store.save = () => {};
+    const got = new Store(f.dir);
+    got.data.residentInboxes[0].seen = [];
+    delete got.data.topics[0].resident!.handoffQueued;
+    got.save();
+    assert.deepEqual(waitingFor(f.restart()), []);
+  } finally {
+    f.close();
+  }
+});
+test('an inbox does not take an item whose id waits in it, also once the ids that it took since pushed that id out of the ones it remembers', () => {
+  const waiting: InboxMessage = { kind: 'message', id: 'om_1', at: 1, message: { messageId: 'om_1', content: '早' } };
+  const seen = Array.from({ length: 200 }, (_, i) => 'opened:t' + i);
+  const inbox: ResidentInbox = { bindingId: 'b', items: [waiting], seen };
+  assert.deepEqual(takeIntoInbox(inbox, { ...waiting, at: 2 }), { taken: false, dropped: 0 });
+  assert.deepEqual([inbox.items, inbox.seen], [[waiting], seen]);
 });

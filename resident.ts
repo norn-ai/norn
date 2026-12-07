@@ -75,11 +75,14 @@ const isHandoff = (item: InboxItem): item is InboxNotice => item.kind === 'hando
 // Items that may go when too many wait (see maxWaitingNotices).
 const isDroppable = (item: InboxItem) => item.kind === 'notice' || item.kind === 'digest';
 
-// Takes item into inbox, behind what waits: an item whose id the inbox took before is dropped, and a notice about an opened topic takes the
-// place of the notices about that topic that still wait, since it tells how the topic stands now (for example that its agent exited after it
-// waited in the terminal). Returns whether it took item, and how many of the oldest notices went to keep maxWaitingNotices.
+// Takes item into inbox, behind what waits: an item whose id waits in the inbox or that the inbox took before is dropped, and a notice about
+// an opened topic takes the place of the notices about that topic that still wait, since it tells how the topic stands now (for example that
+// its agent exited after it waited in the terminal). What waits is looked at as well as seen because seen keeps only the latest seenLimit
+// ids, and an item may wait longer than that many others take to come. Returns whether it took item, and how many of the oldest notices went
+// to keep maxWaitingNotices.
 export function takeIntoInbox(inbox: ResidentInbox, item: InboxItem) {
-  if (inbox.seen.includes(item.id)) return { taken: false, dropped: 0 };
+  const waiting = inbox.items.some((x) => x.id === item.id);
+  if (waiting || inbox.seen.includes(item.id)) return { taken: false, dropped: 0 };
   const opened = item.kind === 'message' ? undefined : item.opened;
   const superseded = (x: InboxItem) => opened != null && x.kind === 'notice' && x.opened === opened;
   let items = [...inbox.items.filter((x) => !superseded(x)), item];

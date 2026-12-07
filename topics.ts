@@ -73,6 +73,7 @@ import type {
   ResidentInbox,
   InboxItem,
   InboxMessage,
+  InboxNotice,
 } from './state.ts';
 import type { Platforms } from './platform.ts';
 import type { Click } from './request-cards.ts';
@@ -456,6 +457,8 @@ export class Topics {
     for (const t of interrupted)
       Object.assign(t, { state: 'failed', error: 'Bridge 重启时 Agent 启动未完成', endedAt: this.now() });
     if (interrupted.length) store.save();
+    this.settleInFlight();
+    this.recoverHandoffs();
     // The end of the task of a topic that an agent opened is told to the topic that opened it (see observeTask). The task core keeps where the
     // observer got to, so an end is told once, also across a restart.
     tasks.observe('opener-notices', (r) => this.observeTask(r));
@@ -549,7 +552,11 @@ export class Topics {
   }
   // The sessions of the resident agent of binding b, of every day, in the order of the state.
   residentSessions(b: Binding) {
-    return this.store.data.topics.filter((t) => t.bindingId === b.id && t.resident);
+    return this.residentSessionsOf(b.id);
+  }
+  // The sessions of the resident agent of the binding with id bindingId, like residentSessions, also when the binding is gone.
+  residentSessionsOf(bindingId: string) {
+    return this.store.data.topics.filter((t) => t.bindingId === bindingId && t.resident);
   }
   // The session of the resident agent of binding b that takes what waits for the resident now (see takesInbox), or undefined when there is
   // none: the loop of the inbox then begins one (see drain).
@@ -771,9 +778,12 @@ export class Topics {
   }
   // Gives the agent of resident session t of binding b the items at the head of inbox as one prompt (see nextBatch): the opening of its day
   // first while it has not had one (see sessionPreamble), then each item as the resident reads it. The items leave the inbox only once the
-  // runtime took the prompt (see consume). When the agent turns out to be gone, the session ends quietly and they wait for the next session
-  // ('gone'); when it waits for a confirmation or the client of its machine is offline, they wait for the next try ('later'). After any other
-  // failure it is not known whether the agent got them, and like a message of any topic they are not given twice. Resolves to 'given' else.
+  // runtime took the prompt (see consume). At most once, like a message of a work topic, whose id is on disk before the runtime is called
+  // (see handle): the items carry the mark of the prompt (inFlight) on disk while the runtime has not answered, and a restart counts what
+  // carries it as given (see settleInFlight). When the runtime says that the agent did not get the prompt, the items lose the mark and stay
+  // at the head of the inbox: when the agent turns out to be gone, the session ends quietly and they wait for the next session ('gone'); when
+  // it waits for a confirmation or the client of its machine is offline, they wait for the next try ('later'). After any other failure it is
+  // not known whether the agent got them, and like a message of any topic they are not given twice. Resolves to 'given' else.
   async promptInbox(a: App, b: Binding, t: Topic, inbox: ResidentInbox) {
     const preamble = !t.resident!.preambleTaken;
     const batch = nextBatch(inbox.items, preamble);
@@ -793,31 +803,66 @@ export class Topics {
       previous = item.kind;
     }
     const taken = [...(batch.handoff ? [batch.handoff] : []), ...batch.items];
+    this.markInFlight(taken, t.id);
     let prompted;
     try {
       prompted = await this.runtime.prompt(this.target(t), t.agent, parts.join('\n\n'));
     } catch (e) {
+      const notReceived = ['agent_not_found', 'agent_blocked', 'client_offline'].includes(e.code);
+      if (notReceived) this.markInFlight(taken, undefined);
       if (e.code === 'agent_not_found') {
         await this.lost(a, t);
         return 'gone';
       }
       this.store.log('消息投递', `${a.name} → ${b.name}：${brief(e)}`, 'error');
       if (e.code === 'client_offline') await this.tellResidentDown(b, t, inbox, residentOffline);
-      if (e.code === 'agent_blocked' || e.code === 'client_offline') return 'later';
-      await this.consume(a, t, taken, undefined);
+      if (notReceived) return 'later';
+      await this.consume(t, taken, undefined);
       return 'given';
     }
     this.store.log('消息投递', `${a.name} → ${b.name}：已发送到 ${t.agentName}`);
     this.residentUp(inbox);
-    await this.consume(a, t, taken, prompted);
+    await this.consume(t, taken, prompted);
     return 'given';
+  }
+  // Marks items, which a prompt to resident session sessionId carries, as on their way to its agent, or takes the mark off them when
+  // sessionId is undefined; on disk either way (see promptInbox).
+  markInFlight(items: InboxItem[], sessionId: string | undefined) {
+    for (const item of items) {
+      if (sessionId) item.inFlight = sessionId;
+      else delete item.inFlight;
+    }
+    this.store.save();
+  }
+  // Counts the items of the inboxes that a prompt to a resident session carried when Bridge stopped, before the runtime answered (see
+  // promptInbox), as given to that session (see consume), and logs a line that names them: the agent may have got them, and they are not
+  // given twice. Runs as Bridge starts, when no prompt of its own can be under way. Items whose session no longer exists only leave the inbox.
+  settleInFlight() {
+    for (const inbox of this.store.data.residentInboxes) {
+      const carried = inbox.items.filter((item) => item.inFlight);
+      for (const [sessionId, items] of Map.groupBy(carried, (item) => item.inFlight!)) {
+        const t = this.store.data.topics.find((x) => x.id === sessionId);
+        const ids = items.map((item) => item.id).join('、');
+        const line = `Bridge 重启前已经发给 Agent、还没等到运行时确认的 ${items.length} 条按已交出处理，不再重发：${ids}`;
+        if (!t) {
+          inbox.items = inbox.items.filter((item) => !items.includes(item));
+          this.store.save();
+          this.store.log(residentKind, line);
+          continue;
+        }
+        this.store.log(residentKind, `${t.agentName}：${line}`);
+        this.consume(t, items, undefined).catch((e) =>
+          this.store.log(residentKind, `${t.agentName}：${brief(e)}`, 'error'),
+        );
+      }
+    }
   }
   // Takes items, which a prompt to the agent of resident session t carried, off the inbox of its chat: agent is the agent as the runtime
   // returned it once it took the prompt, and missing when that is not known. They become inputs of the task of t (see recordInbox), the
   // messages of the owner join those of t, by which a reply to one of them reaches the resident (see inResidentConversation), and the
   // session has had the opening of its day. The reaction of a message moves to the session and marks it until its turn ends (see sync),
   // unless its COT takes its place (see openCot); that of a prompt that may not have arrived goes.
-  async consume(a: App, t: Topic, items: InboxItem[], agent: AgentState | undefined) {
+  async consume(t: Topic, items: InboxItem[], agent: AgentState | undefined) {
     const inbox = this.inboxOf(t.bindingId);
     const given = new Set(items);
     inbox.items = inbox.items.filter((item) => !given.has(item));
@@ -834,7 +879,7 @@ export class Topics {
       this.update(t, { reactions: [...(t.reactions || []), kept] });
       if (!agent) await this.dropReaction(t, kept);
     }
-    if (agent && messages.length) await this.openCot(a, t, messages[0].id, agent);
+    if (agent && messages.length) await this.openCot(this.app(t.appId), t, messages[0].id, agent);
   }
   // Records items, which reached the agent of resident session t, as inputs of its task: a message of the owner like that of any topic (see
   // record), anything else under its ref (see inputRef). The session answers what Bridge hands it like a message of the owner, and its
@@ -1593,6 +1638,7 @@ export class Topics {
           }).catch((e) => this.store.log('话题通知', `${t.agentName}：${brief(e)}`, 'error'));
         }),
     );
+    this.recoverHandoffs();
     const due = this.store.data.residentInboxes.filter((inbox) => this.inboxDue(m, agents, inbox));
     await Promise.all(due.map((inbox) => this.drainOf(inbox)));
   }
@@ -2279,25 +2325,69 @@ export class Topics {
     this.update(t, { resident: { ...t.resident!, handoff: text } });
     this.store.log(residentKind, `${t.agentName}：Agent 写好了交接`);
   }
-  // Ends resident session t at the end of its day, quietly: its agent on machine m is closed, and the session ends like a topic whose agent
-  // is gone, without a notice (see end). A close that fails is only logged: the session ends all the same, so that the next message begins
-  // a new one, and the agent drops its claim once it exits. The handoff that it wrote joins the inbox of its chat: a session that began
-  // while it was being written gets it as it comes, and else the opening of the day of the next session carries it (see nextBatch); it
-  // begins no session by itself (see wakes).
+  // Ends resident session t at the end of its day, quietly: the handoff that it wrote joins the inbox of its chat first (see queueHandoff),
+  // so that Bridge stopping while the session ends loses nothing; then its agent on machine m is closed, and the session ends like a topic
+  // whose agent is gone, without a notice (see end). A close that fails is only logged: the session ends all the same, so that the next
+  // message begins a new one, and the agent drops its claim once it exits. Once the session ended, the loop of the inbox runs for the
+  // handoff (see drainInbox).
   async retire(m: Machine, t: Topic) {
+    const b = this.queueHandoff(t);
     try {
       await this.runtime.close(m, t.agent);
     } catch (e) {
       this.store.log(residentKind, `${t.agentName}：没能关闭 Agent，${brief(e)}`, 'error');
     }
-    const { handoff } = t.resident!;
     await this.end(this.app(t.appId), t, undefined, '常驻 Agent 换了新的会话');
-    this.store.log(
-      residentKind,
-      `${t.agentName}：今天的会话已结束，${handoff != null ? '交接留给下一个会话' : '没有交接'}`,
+    const handoff = t.resident!.handoff != null ? '交接留给下一个会话' : '没有交接';
+    this.store.log(residentKind, `${t.agentName}：今天的会话已结束，${handoff}`);
+    if (b) void this.drainInbox(b);
+  }
+  // Puts the handoff that resident session t wrote at the end of its day into the inbox of its chat, under handoff:<id of t>, once: the
+  // session records that it did (handoffQueued) on disk with the item, so that the handoff goes there once whatever happens after, also once
+  // the inbox no longer holds it because a session got it or the resident was turned off. A handoff begins no session by itself (see
+  // wakes): a session that began while it was being written gets it once its agent is free, and else the opening of the day of the next
+  // session carries it (see nextBatch). Returns the binding of t when the inbox took the handoff.
+  queueHandoff(t: Topic) {
+    const { handoff, handoffQueued } = t.resident!;
+    if (handoff == null || handoffQueued) return;
+    t.resident = { ...t.resident!, handoffQueued: true };
+    const b = this.keepForResident(t, this.handoffItem(t), residentKind);
+    this.store.save();
+    return b;
+  }
+  // The handoff of resident session t as an item of the inbox of its chat, under an id of its own.
+  handoffItem(t: Topic): InboxNotice {
+    return { kind: 'handoff', id: 'handoff:' + t.id, at: this.now(), text: t.resident!.handoff! };
+  }
+  // Puts into the inbox of its chat the handoff of each resident session that ended before its handoff got there (see queueHandoff), with a
+  // line of the log: a session that a Bridge from before ended and then stopped before the handoff joined the inbox, or one whose agent
+  // exited after it wrote its handoff and before the session retired. A handoff that another session of the chat got already, which a Bridge
+  // from before did not record as queued, is only recorded (see handoffTaken). Runs as Bridge starts and with each list, before the inboxes
+  // run their loop.
+  recoverHandoffs() {
+    const lost = this.store.data.topics.filter(
+      (t) => t.state === 'closed' && t.resident?.handoff != null && !t.resident.handoffQueued,
     );
-    if (handoff == null) return;
-    this.toResidentInbox(t, { kind: 'handoff', id: 'handoff:' + t.id, at: this.now(), text: handoff }, residentKind);
+    for (const t of lost) {
+      if (this.handoffTaken(t)) {
+        this.update(t, { resident: { ...t.resident!, handoffQueued: true } });
+        continue;
+      }
+      if (this.queueHandoff(t)) this.store.log(residentKind, `${t.agentName}：会话结束时交接没有进收件箱，已补上`);
+    }
+  }
+  // Whether another session of the chat of resident session t got the handoff of t: it is an input of the task of that session (see
+  // recordInbox). A task that cannot be read counts as one without it.
+  handoffTaken(t: Topic) {
+    const ref = inputRef(this.handoffItem(t));
+    const others = this.residentSessionsOf(t.bindingId).filter((x) => x !== t && x.taskId);
+    return others.some((x) => {
+      try {
+        return this.tasks.get(x.taskId!).inputs.some((input) => input.ref === ref);
+      } catch {
+        return false;
+      }
+    });
   }
   // What the asked topic is called to the agent that asked it.
   askedAs(asked: Topic): Asked {
@@ -2376,22 +2466,29 @@ export class Topics {
     if (this.tasks.get(this.task(to)).state !== 'open') return drop('这个话题的任务已经结束');
     this.keepHandback(to, handback);
   }
-  // Puts item, which is for resident session session, into the inbox of its chat, whichever session it was meant for, and runs the loop of
-  // the inbox (see drainInbox), which gives it to the session that takes what waits for the resident now, or begins one; its replies go out
-  // as plain messages, since no owner message started its turn. The item is dropped, with a line of kind, when the chat no longer has the
-  // resident, and when the inbox took it before. Returns whether the inbox took it.
+  // Puts item, which is for resident session session, into the inbox of its chat (see keepForResident), and runs the loop of the inbox (see
+  // drainInbox), which gives it to the session that takes what waits for the resident now, or begins one; its replies go out as plain
+  // messages, since no owner message started its turn. Returns whether the inbox took it.
   toResidentInbox(session: Topic, item: InboxItem, kind: string) {
+    const b = this.keepForResident(session, item, kind);
+    if (!b) return false;
+    void this.drainInbox(b);
+    return true;
+  }
+  // Puts item, which is for resident session session, into the inbox of its chat, whichever session it was meant for. The item is dropped,
+  // with a line of kind, when the chat no longer has the resident, and when the inbox took it before. Returns the binding of the chat when
+  // the inbox took it.
+  keepForResident(session: Topic, item: InboxItem, kind: string) {
     const b = this.store.data.bindings.find((x) => x.id === session.bindingId);
     if (!b?.enabled || !b.resident) {
       this.store.log(kind, `${session.agentName}：这个聊天已经没有常驻 Agent，要交给它的消息已丢弃`);
-      return false;
+      return;
     }
     if (!this.receive(b, item)) {
       this.store.log(kind, `${b.name}：要交给常驻 Agent 的消息已经收下过，没有再记一次`);
-      return false;
+      return;
     }
-    void this.drainInbox(b);
-    return true;
+    return b;
   }
   // Adds handback to what waits for the agent of topic t, in the order it came (see waitingInOrder), keeping the latest maxHandbacks. One
   // with the id of a handback that waits already is the same event told again and changes nothing; a notice about an opened topic takes the

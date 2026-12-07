@@ -172,8 +172,9 @@ export type Topic = {
 // once the runtime took a prompt that opened the day of the session (see sessionPreamble), which every prompt carries until then;
 // handoffAskedAt, when Bridge began to ask its agent for the handoff at the end of its day, which is on disk before the request goes out
 // and from which on the session takes nothing from the inbox; handoffSeq, the stateSeq of the prompt that asked, once the runtime took it;
-// and handoff, what its agent wrote then, which goes to the inbox for the session after it. A session holds nothing that waits for the
-// resident: that is in the inbox of its chat (see ResidentInbox).
+// handoff, what its agent wrote then, which goes to the inbox for the session after it; and handoffQueued, once the handoff went there (or
+// was dropped because the chat no longer has the resident), so that it goes there once (see Topics.queueHandoff). A session holds nothing
+// that waits for the resident: that is in the inbox of its chat (see ResidentInbox).
 export type Resident = {
   replyTo?: string;
   posted: string[];
@@ -181,11 +182,13 @@ export type Resident = {
   handoffAskedAt?: number;
   handoffSeq?: number;
   handoff?: string;
+  handoffQueued?: true;
 };
 // What waits for the resident agent of a direct chat (see Binding.resident), whichever session of it will get it: one inbox per binding,
 // whose loop is the only place that gives it to a session (see Topics.drainInbox). items is what waits, in the order Bridge took it, which
-// leaves the inbox only once the runtime took a prompt that carried it. seen holds the ids of the latest items the inbox took, by which an
-// item that comes again is dropped: Feishu delivering a message twice, or the task core reading the end of a task again after a restart.
+// leaves the inbox only once the runtime took a prompt that carried it, or a restart found it on its way (see Topics.settleInFlight). seen
+// holds the ids of the latest items the inbox took; an item whose id is there or waits in items is dropped when it comes again: Feishu
+// delivering a message twice, or the task core reading the end of a task again after a restart.
 // startFailedAt is when the latest start of a session for the inbox failed, until a later item comes or a session starts: until then the
 // inbox tries no other start before restartAfterMs (see resident.ts), so that a start that keeps failing does not spin. ownerTold marks
 // that the direct chat was told that the resident cannot take what waits now, until a start or a delivery goes through, so that a run of
@@ -202,7 +205,8 @@ export type ResidentInbox = {
 // tell the resident: a notice about a topic that it opened (with opened, the id of that topic, whose later notices take its place while it
 // waits) or the reply or failure of a topic that it asked, under the id of its event (see Topics.tellOpener and Topics.handBack); a
 // digest, under digest:<key> (see Topics.hold); or the handoff of a session that ended at the end of its day, under handoff:<session id>,
-// which waits for a session that something else begins (see Topics.retire).
+// which waits for a session that something else begins (see Topics.retire). An item that a prompt carries has inFlight, the id of the
+// session that the prompt goes to, from just before the runtime is called until the runtime answered (see Topics.promptInbox).
 export type InboxItem = InboxMessage | InboxNotice;
 export type InboxMessage = {
   kind: 'message';
@@ -210,6 +214,7 @@ export type InboxMessage = {
   at: number;
   message: { messageId: string; content: string; resources?: ResourceDescriptor[]; sender?: Person };
   reaction?: Reaction;
+  inFlight?: string;
 };
 export type InboxNotice = {
   kind: 'notice' | 'digest' | 'handoff';
@@ -217,6 +222,7 @@ export type InboxNotice = {
   at: number;
   text: string;
   opened?: string;
+  inFlight?: string;
 };
 // What another topic gave back to a topic: the reply or the failure of a topic that it asked (see Topics.handBack), or what happened to a
 // topic that it opened (see Topics.tellOpener). Its text as the agent reads it, the line that the thread of the topic shows when it is
