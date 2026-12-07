@@ -64,10 +64,9 @@ export type ScheduleOps = { [K in keyof Answers]: { request: ScheduleRequest; an
 type Received = { [K in keyof ScheduleRequest]?: unknown };
 const ops: (keyof Answers)[] = ['add', 'list', 'runs', 'update', 'pause', 'resume', 'remove', 'send'];
 type Deps = {
-  topics: Pick<Topics, 'queue' | 'alive' | 'caller' | 'callerAgent'>;
+  topics: Pick<Topics, 'queue' | 'alive' | 'caller' | 'callerAgent' | 'post'>;
   schedules: Schedules;
   app: (id: string) => App;
-  reply: Platforms['reply'];
   updateCard: Platforms['updateCard'];
   now?: () => number;
   every?: number;
@@ -77,21 +76,19 @@ export class AgentSchedules {
   declare topics: Deps['topics'];
   declare schedules: Schedules;
   declare app: Deps['app'];
-  declare reply: Deps['reply'];
   declare updateCard: Deps['updateCard'];
   declare now: () => number;
   declare every: number;
   declare timer: NodeJS.Timeout | null;
   declare drawing: Map<string, Promise<void>>;
-  // topics and schedules are those of the bindings (see topics.ts and schedules.ts); app(id) returns an app or throws; reply(app,chatId,
-  // rootId,{card}) posts a card into the thread of a topic and resolves to its message id, and updateCard(app,messageId,card) replaces it.
-  // now() is the clock, and every the milliseconds between two checks for cards that expired.
-  constructor(store: Store, { topics, schedules, app, reply, updateCard, now = Date.now, every = 30000 }: Deps) {
+  // topics and schedules are those of the bindings (see topics.ts and schedules.ts); a card goes where the messages of its topic go (see
+  // Topics.post). app(id) returns an app or throws, and updateCard(app,messageId,card) replaces a card. now() is the clock, and every the
+  // milliseconds between two checks for cards that expired.
+  constructor(store: Store, { topics, schedules, app, updateCard, now = Date.now, every = 30000 }: Deps) {
     this.store = store;
     this.topics = topics;
     this.schedules = schedules;
     this.app = app;
-    this.reply = reply;
     this.updateCard = updateCard;
     this.now = now;
     this.every = every;
@@ -218,10 +215,11 @@ export class AgentSchedules {
       this.schedules.list(t.bindingId).find((s) => s.id === id)!,
     );
   }
-  // Posts the card that asks to confirm proposal p ({kind, scheduleId?, before?, fields}) into the thread of topic t, which holds one such
-  // card at a time: while one waits another is refused, and one that expired is settled as such first. The record is on the topic before
-  // the card is posted, so that a request meanwhile is refused, and it goes again when the card cannot be posted. Resolves to the proposal
-  // as the agent reads it.
+  // Posts the card that asks to confirm proposal p ({kind, scheduleId?, before?, fields}) where the messages of topic t go: into its thread,
+  // or for a session of the resident agent of a direct chat into the main flow of the chat, which is the only place it has (see Topics.post).
+  // The topic holds one such card at a time: while one waits another is refused, and one that expired is settled as such first. The record
+  // is on the topic before the card is posted, so that a request meanwhile is refused, and it goes again when the card cannot be posted.
+  // Resolves to the proposal as the agent reads it.
   async propose(t: Topic, p: Submission): Promise<{ proposal: Proposed }> {
     const now = this.now(),
       waiting = t.proposal,
@@ -239,7 +237,7 @@ export class AgentSchedules {
     t.proposal = proposal;
     this.store.save();
     try {
-      proposal.messageId = await this.reply(this.app(t.appId), t.chatId, t.rootId, { card });
+      proposal.messageId = await this.topics.post(t, { card });
       this.store.save();
     } catch (e) {
       if (t.proposal === proposal) {

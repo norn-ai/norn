@@ -156,7 +156,7 @@ type Asked = {
 };
 
 type Deps = {
-  topics: Pick<Topics, 'queue' | 'alive' | 'prompt' | 'notify' | 'topicOfAgent'>;
+  topics: Pick<Topics, 'queue' | 'alive' | 'prompt' | 'notify' | 'post' | 'topicOfAgent'>;
   runtime: MachineRuntime;
   askModel: AskModel;
   prepareWorkspace: Operations['prepareWorkspace'];
@@ -168,7 +168,6 @@ type Deps = {
   online: (m: Machine) => boolean;
   app: (id: string) => App;
   send: Platforms['send'];
-  reply: Platforms['reply'];
   members: Platforms['members'];
   now?: () => number;
   every?: number;
@@ -190,7 +189,6 @@ export class Schedules {
   declare online: Deps['online'];
   declare app: Deps['app'];
   declare send: Platforms['send'];
-  declare reply: Platforms['reply'];
   declare members: Deps['members'];
   declare now: () => number;
   declare every: number;
@@ -216,7 +214,6 @@ export class Schedules {
       online,
       app,
       send,
-      reply,
       members,
       now = Date.now,
       every = 10000,
@@ -237,7 +234,6 @@ export class Schedules {
     this.online = online;
     this.app = app;
     this.send = send;
-    this.reply = reply;
     this.members = members;
     this.now = now;
     this.every = every;
@@ -1087,7 +1083,8 @@ export class Schedules {
     }
   }
 
-  // Mode into: unchanged.
+  // Mode into: the card of the run goes where the messages of the topic go (see Topics.post), which for a session of the resident agent of a
+  // direct chat is the main flow of the chat, and the task goes to the topic's agent like a message of the chat.
   async into(s: Schedule, due: number, at: number) {
     const t = this.store.data.topics.find((x) => x.id === s.topicId);
     const b = t && this.binding(t.bindingId);
@@ -1100,7 +1097,7 @@ export class Schedules {
       const n = s.count + 1;
       let card: string;
       try {
-        card = await this.reply(a, t.chatId, t.rootId, runCard(s, n, due));
+        card = await this.topics.post(t, runCard(s, n, due));
       } catch (e) {
         this.record(s, { due, at, outcome: 'failed', reason: '未能在话题里发出这次运行的消息' });
         this.log(s, `定时任务 ${short(s)} 未能发出运行的消息，${brief(e)}`, 'error');

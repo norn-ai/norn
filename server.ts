@@ -225,7 +225,6 @@ const schedules = new Schedules(store, {
   online: (m) => clients.online(m.id),
   app: (id) => platforms.app(id),
   send: (...args) => platforms.send(...args),
-  reply: (...args) => platforms.reply(...args),
   members: (...args) => platforms.members(...args),
 });
 const apiTopics = new ApiTopics(store, {
@@ -266,7 +265,6 @@ const agentSchedules = new AgentSchedules(store, {
   topics,
   schedules,
   app: (id) => platforms.app(id),
-  reply: (...args) => platforms.reply(...args),
   updateCard: (...args) => platforms.updateCard(...args),
 });
 function state(): ConsoleState {

@@ -1462,7 +1462,6 @@ test('AgentKnowledge with real Topics.alive and Schedules.activeScheduleOfAgent 
       online: () => true,
       app: () => app,
       send: async () => 'om_send',
-      reply: async () => 'om_reply',
       members: async () => [],
     });
 

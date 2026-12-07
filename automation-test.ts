@@ -139,6 +139,7 @@ function setup(name: string) {
         alive: async () => undefined,
         prompt: async () => undefined,
         notify: async () => {},
+        post: async () => 'om_reply_1',
         topicOfAgent: () => undefined,
       },
       runtime,
@@ -162,7 +163,6 @@ function setup(name: string) {
         posted.push({ chatId, card: content.card });
         return 'om_sent_' + posted.length;
       },
-      reply: async () => 'om_reply_1',
       members: async () => [],
       now: () => nowMs,
     });
@@ -448,13 +448,13 @@ test('AgentSchedules lists, shows runs, pauses, resumes, removes, and updates ta
       alive: async () => undefined,
       caller: async () => topic,
       callerAgent: () => topic.agent,
+      post: async (_t, content) => {
+        cards.push(content.card);
+        return 'om_card_' + cards.length;
+      },
     },
     schedules: f.schedules,
     app: () => f.app,
-    reply: async (_a, _c, _r, content) => {
-      cards.push(content.card);
-      return 'om_card_' + cards.length;
-    },
     updateCard: async (_a, _id, card) => {
       cards.push(card);
     },

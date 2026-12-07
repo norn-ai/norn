@@ -10364,7 +10364,6 @@ function scheduleFixture(options: TopicOptions = {}) {
       if (f.postFails) throw f.postFails;
       return 'om_post_' + ++n;
     },
-    reply: (...args) => f.topics.reply(...args),
     members: async () => f.chatMembers ?? [],
     now: () => clock.now,
   });
@@ -10996,7 +10995,6 @@ test('restarting Bridge fails a schedule run interrupted while starting, and con
       online: f.topics.online,
       app: () => allowed,
       send: async () => 'om_x',
-      reply: async () => 'om_y',
       members: async () => [],
       now: () => f.clock.now,
     });
@@ -12845,7 +12843,6 @@ function agentFixture(options: TopicOptions = {}) {
       if (id !== allowed.id) throw Error('应用不存在');
       return allowed;
     },
-    reply: (...args) => f.topics.reply(...args),
     updateCard: (...args) => f.topics.updateCard(...args),
     now: () => f.clock.now,
   };
@@ -13425,7 +13422,6 @@ test('a card waiting for its click survives a restart of Bridge: the click is an
         online: topics.online,
         app: f.deps.app,
         send: async () => 'om_post',
-        reply: f.deps.reply,
         members: async () => [],
         now: f.deps.now,
       });
@@ -20301,6 +20297,54 @@ test('what a resident session brings in through bridge-message shows in the main
       ['om_1'],
     );
     assert.ok(f.store.data.topics[0].resident?.posted.includes('om_bot_1'));
+  } finally {
+    f.close();
+  }
+});
+test('the confirmation card of a schedule and the card of a run into the topic go where a resident session talks, also in a session that a notice began, which has no message of the chat as its root', async () => {
+  const f = agentFixture({ binding: { ...direct, resident: residentSetting } });
+  try {
+    // Feishu refuses a reply to a message that does not exist, such as the root of a session that a notice began.
+    const reply = f.topics.reply;
+    f.topics.reply = async (a, chatId, rootId, content) => {
+      if (rootId.startsWith('bridge:')) throw Error('飞书接口错误 230011：消息不存在');
+      return reply(a, chatId, rootId, content);
+    };
+    await f.send({ messageId: 'om_1', content: '开个话题修登录页' });
+    const first = f.store.data.topics[0];
+    f.rt.agents.length = 0;
+    await f.topics.sync(f.m, []);
+    // A topic that the first session opened waits in the terminal; with no session to hear of it, a new one begins.
+    const opened: Topic = {
+      ...first,
+      id: 't-opened',
+      rootId: 'om_root',
+      title: '修登录',
+      resident: undefined,
+      openedBy: first.id,
+      taskId: undefined,
+    };
+    f.store.data.topics.push(opened);
+    f.topics.tellOpener(opened, { kind: 'blocked' });
+    const session = f.store.data.topics.at(-1)!;
+    await f.topics.queue(session, async () => {});
+    assert.deepEqual(
+      [Boolean(session.resident), session.state, session.rootId.startsWith('bridge:')],
+      [true, 'ready', true],
+    );
+    await f.call('add', weekdays930, session);
+    const card = session.proposal?.messageId;
+    assert.ok(card && session.resident!.posted.includes(card), 'the confirmation card is in the main flow');
+    f.schedules.add({ ...daily, mode: 'into', topicId: session.id, cron: '*/5 * * * *', task: '回复当前时间' });
+    f.at('2026-11-06T08:05:00+08:00');
+    await f.schedules.tick();
+    const [run] = f.schedules.runs(f.store.data.schedules.at(-1)!.id);
+    assert.equal(run.outcome, 'started');
+    assert.ok(session.resident!.posted.length >= 2, 'the run card is in the main flow');
+    assert.deepEqual(
+      f.replies.filter((r) => r[2].startsWith('bridge:')),
+      [],
+    );
   } finally {
     f.close();
   }
