@@ -146,7 +146,7 @@ test('navigation switches the title, breadcrumb and page action, and closes the 
   await user.click(nav('Skills'));
   expect(pageTitle()).toBe('Skills');
   expect(nav('Skills').querySelector('b')!.textContent).toBe('2');
-  expect(screen.getByRole('button', { name: '+ 新建 skill' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: '新建 skill' })).toBeTruthy();
 
   await user.click(nav('连接日志'));
   expect(pageTitle()).toBe('连接日志');
@@ -218,7 +218,8 @@ test('page headings hold only their titles and the page action without redundant
   expect(screen.getByRole('heading', { level: 1, name: 'Agent 配置' })).toBeTruthy();
   expect(screen.getByRole('button', { name: '新建 Agent 配置' })).toBeTruthy();
   await user.click(nav('Skills'));
-  expect(headings()).toEqual(['Skills+ 新建 skill']);
+  expect(screen.getByRole('heading', { level: 1, name: 'Skills' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: '新建 skill' })).toBeTruthy();
   await user.click(nav('自动化任务'));
   expect(screen.getByRole('heading', { level: 1, name: '自动化任务' })).toBeTruthy();
   expect(screen.getByRole('button', { name: '新建自动化任务' })).toBeTruthy();
@@ -928,9 +929,10 @@ test('clicking a session opens its detail dialog with task, location, Feishu lin
   }
 });
 
-test('skill cards show the name, the description and whether the skill is loaded by default or read on demand; the card switches between the two, only a skill read on demand can be removed, and editing reads the skill before its form opens', async () => {
+test('skills master-detail toggles preload, deletes on-demand skills, reads and inline-edits SKILL.md, lists other files, and creates skills inline', async () => {
   const state = sampleState();
-  const text = '---\nname: deploy-notes\ndescription: 部署前后要检查的事项。\n---\n先看 CI。\n';
+  const scheduleText = '---\nname: bridge-schedule\ndescription: 在飞书话题里用定时任务做事时使用。\n---\n说明。\n';
+  let notesText = '---\nname: deploy-notes\ndescription: 部署前后要检查的事项。\n---\n先看 CI。\n';
   const fetch = stubFetch({
     '/api/state': () => state,
     '/api/skills/preload': ({ name, preload }: Pick<Skill, 'name' | 'preload'>) => {
@@ -941,70 +943,89 @@ test('skill cards show the name, the description and whether the skill is loaded
       state.skills = state.skills.filter((s) => s.name !== name);
       return { ok: true };
     },
-    '/api/skills/read?name=deploy-notes': {
-      ...state.skills[1],
-      files: { 'SKILL.md': base64(text), 'scripts/check.sh': base64('echo\n') },
-    },
-  });
-  const user = userEvent.setup();
-  render(<App />);
-  await user.click(await screen.findByRole('button', { name: /^Skills/ }));
-  const toast = () => screen.getByRole('status').textContent;
-
-  const schedule = card('bridge-schedule');
-  expect(schedule.querySelector('.card-icon use')!.getAttribute('href')).toBe('#i-skill');
-  expect(within(schedule).getByText('在飞书话题里用定时任务做事时使用。')).toBeTruthy();
-  expect(within(schedule).getByText('默认加载').className).toBe('badge');
-  expect(within(schedule).getByRole('button', { name: '设为按需读取' })).toBeTruthy();
-  expect(within(schedule).queryByRole('button', { name: '删除' })).toBeNull();
-  const notes = card('deploy-notes');
-  expect(within(notes).getByText('按需读取').classList.contains('neutral')).toBe(true);
-  expect(within(notes).getByRole('button', { name: '删除' })).toBeTruthy();
-
-  await user.click(within(notes).getByRole('button', { name: '设为默认加载' }));
-  expect(bodyOf(fetch, '/api/skills/preload')).toEqual({ name: 'deploy-notes', preload: true });
-  await waitFor(() => expect(within(card('deploy-notes')).getByText('默认加载')).toBeTruthy());
-  expect(toast()).toBe('deploy-notes 已设为默认加载');
-  await user.click(within(card('bridge-schedule')).getByRole('button', { name: '设为按需读取' }));
-  expect(bodyOf(fetch, '/api/skills/preload')).toEqual({ name: 'bridge-schedule', preload: false });
-  await waitFor(() => expect(toast()).toBe('bridge-schedule 已设为按需读取'));
-  await user.click(await within(card('bridge-schedule')).findByRole('button', { name: '删除' }));
-  await user.click(within(dialog()).getByRole('button', { name: '删除' }));
-  await waitFor(() => expect(dialog()).toBeNull());
-  expect(bodyOf(fetch, '/api/skills/remove')).toEqual({ name: 'bridge-schedule' });
-  await waitFor(() => expect(screen.queryByText('bridge-schedule')).toBeNull());
-
-  await user.click(within(card('deploy-notes')).getByRole('button', { name: '编辑' }));
-  expect(await screen.findByRole('heading', { name: '编辑 deploy-notes' })).toBeTruthy();
-  expect(screen.getByLabelText<HTMLTextAreaElement>('SKILL.md').value).toBe(text);
-  expect(within(dialog()).getByText('scripts/check.sh')).toBeTruthy();
-});
-
-test('adding a skill saves it as a new one, closes the form and fetches the skills again', async () => {
-  const state = sampleState();
-  const fetch = stubFetch({
-    '/api/state': () => state,
-    '/api/skills/save': ({ name }: Pick<Skill, 'name'>) => {
-      state.skills = [...state.skills, { name, description: '新的', preload: false, digest: 'c'.repeat(64) }];
+    '/api/skills/read?name=bridge-schedule': () => ({
+      ...state.skills.find((s) => s.name === 'bridge-schedule')!,
+      files: { 'SKILL.md': base64(scheduleText) },
+    }),
+    '/api/skills/read?name=deploy-notes': () => ({
+      ...state.skills.find((s) => s.name === 'deploy-notes')!,
+      files: { 'SKILL.md': base64(notesText), 'scripts/check.sh': base64('echo\n') },
+    }),
+    '/api/skills/read?name=release-check': () => ({
+      ...state.skills.find((s) => s.name === 'release-check')!,
+      files: { 'SKILL.md': base64('---\nname: \ndescription: \n---\n') },
+    }),
+    '/api/skills/save': ({ name, text, create }: { name: string; text: string; create: boolean }) => {
+      if (create) {
+        state.skills = [...state.skills, { name, description: '新的', preload: false, digest: 'c'.repeat(64) }];
+      } else {
+        notesText = text;
+      }
       return { ok: true };
     },
   });
   const user = userEvent.setup();
   render(<App />);
-  await user.click(await screen.findByRole('button', { name: /^Skills/ }));
-  await user.click(screen.getByRole('button', { name: '+ 新建 skill' }));
-  expect(within(dialog()).getByRole('heading', { name: '新建 skill' })).toBeTruthy();
-  await user.type(screen.getByLabelText('skill 名称'), 'release-check');
-  const before = callsTo(fetch, '/api/state');
-  await user.click(within(dialog()).getByRole('button', { name: '保存' }));
+  await screen.findByRole('heading', { level: 1, name: '平台连接' });
+  await user.click(nav('Skills'));
+  const detail = () => document.querySelector<HTMLElement>('.md-detail')!;
+
+  // First skill (bridge-schedule) is selected: preloaded, cannot delete.
+  expect(within(detail()).getByRole('heading', { level: 2, name: 'bridge-schedule' })).toBeTruthy();
+  expect(within(detail()).getByText('默认加载').className).toBe('badge');
+  expect(within(detail()).getByRole('button', { name: '设为按需读取' })).toBeTruthy();
+  expect(within(detail()).queryByRole('button', { name: '删除' })).toBeNull();
+  expect(await within(detail()).findByText(/说明。/)).toBeTruthy();
+
+  // Select deploy-notes: reads SKILL.md + lists scripts/check.sh + inline edit SKILL.md.
+  await user.click(screen.getByRole('button', { name: /deploy-notes/ }));
+  expect(window.location.hash).toBe('#skills/deploy-notes');
+  expect(await within(detail()).findByText('scripts/check.sh')).toBeTruthy();
+  expect(within(detail()).getByText('按需读取').classList.contains('neutral')).toBe(true);
+  expect(within(detail()).getByRole('button', { name: '删除' })).toBeTruthy();
+
+  // Edit SKILL.md inline.
+  await user.click(within(detail()).getByRole('button', { name: 'SKILL.md' }));
+  const editor = within(detail()).getByLabelText<HTMLTextAreaElement>('SKILL.md');
+  expect(editor.value).toBe(notesText);
+  const updated = notesText.replace('先看 CI。', '先看 CI，再看告警。');
+  await user.clear(editor);
+  await user.click(editor);
+  await user.paste(updated);
+  await user.click(within(detail()).getByRole('button', { name: '保存' }));
+  await waitFor(() =>
+    expect(bodyOf(fetch, '/api/skills/save')).toEqual({ name: 'deploy-notes', text: updated, create: false }),
+  );
+
+  // Toggle preload on deploy-notes, then switch bridge-schedule to on-demand and delete it.
+  await user.click(within(detail()).getByRole('button', { name: '设为默认加载' }));
+  expect(bodyOf(fetch, '/api/skills/preload')).toEqual({ name: 'deploy-notes', preload: true });
+  await waitFor(() => expect(screen.getByRole('status').textContent).toBe('deploy-notes 已设为默认加载'));
+
+  await user.click(screen.getByRole('button', { name: /bridge-schedule/ }));
+  await user.click(within(detail()).getByRole('button', { name: '设为按需读取' }));
+  expect(bodyOf(fetch, '/api/skills/preload')).toEqual({ name: 'bridge-schedule', preload: false });
+  await user.click(await within(detail()).findByRole('button', { name: '删除' }));
+  await user.click(within(dialog()).getByRole('button', { name: '删除' }));
   await waitFor(() => expect(dialog()).toBeNull());
-  expect(bodyOf(fetch, '/api/skills/save')).toEqual({
-    name: 'release-check',
-    text: '---\nname: \ndescription: \n---\n',
-    create: true,
-  });
-  await waitFor(() => expect(callsTo(fetch, '/api/state')).toBe(before + 1));
-  expect(within(card('release-check')).getByText('新的')).toBeTruthy();
+  expect(bodyOf(fetch, '/api/skills/remove')).toEqual({ name: 'bridge-schedule' });
+
+  // Inline create a new skill.
+  await user.click(screen.getByRole('button', { name: '新建 skill' }));
+  expect(within(detail()).getByRole('heading', { level: 2, name: '新建 skill' })).toBeTruthy();
+  await user.type(within(detail()).getByLabelText('skill 名称'), 'release-check');
+  expect(within(detail()).getByLabelText<HTMLTextAreaElement>('SKILL.md').value).toBe(
+    '---\nname: \ndescription: \n---\n',
+  );
+  await user.click(within(detail()).getByRole('button', { name: '创建' }));
+  await waitFor(() =>
+    expect(bodyOf(fetch, '/api/skills/save')).toEqual({
+      name: 'release-check',
+      text: '---\nname: \ndescription: \n---\n',
+      create: true,
+    }),
+  );
+  expect(window.location.hash).toBe('#skills/release-check');
 });
 
 test('only disabled apps and machines offer configure/edit and remove', async () => {

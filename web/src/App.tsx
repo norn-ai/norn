@@ -12,9 +12,7 @@ import { ConfirmDialog } from './dialogs/ConfirmDialog.tsx';
 import type { ConfirmRequest } from './dialogs/ConfirmDialog.tsx';
 import { RegistrationDialog } from './dialogs/RegistrationDialog.tsx';
 import { SessionDetailDialog } from './dialogs/SessionDetailDialog.tsx';
-import { SkillDialog } from './dialogs/SkillDialog.tsx';
 import { assign, reload } from './location.ts';
-import type { SkillWithFiles } from './model.ts';
 import { AgentConfigsPage } from './pages/AgentConfigsPage.tsx';
 import { BindingsPage } from './pages/BindingsPage.tsx';
 import { LoginPage } from './pages/LoginPage.tsx';
@@ -31,10 +29,9 @@ import { useBridge } from './useBridge.ts';
 
 // The dialogs, and the props they open with (see openDialog): the machine, app, skill, project, agent configuration or binding a dialog is
 // about, or for registration the id of the registration before it. A project and an agent configuration are also created in their dialogs.
-type DialogKind = 'client-token' | 'skill' | 'registration' | 'session' | 'confirm';
+type DialogKind = 'client-token' | 'registration' | 'session' | 'confirm';
 type DialogProps = {
   machine?: ConsoleMachine | SavedMachine;
-  skill?: SkillWithFiles;
   topic?: ConsoleTopic;
   previousId?: string;
   confirm?: ConfirmRequest;
@@ -81,10 +78,6 @@ export function App() {
     [],
   );
   const closeDialog = useCallback(() => setDialog(null), []);
-  const saved = () => {
-    setDialog(null);
-    refresh();
-  };
 
   const onDirtyChange = useCallback((key: string, dirty: boolean) => {
     if (dirty) dirtyKeys.current.add(key);
@@ -239,10 +232,7 @@ export function App() {
   if (!authed) return <LoginPage onLogin={refresh} />;
 
   const info = pageInfo[page];
-  const pageActions: { [P in Page]?: () => void } = {
-    skills: () => openDialog('skill'),
-  };
-  const splitPages: Page[] = ['schedules', 'agentConfigs', 'projects', 'bindings', 'machines', 'platforms'];
+  const splitPages: Page[] = ['schedules', 'agentConfigs', 'projects', 'bindings', 'machines', 'platforms', 'skills'];
   const isSplit = splitPages.includes(page);
   const pageProps: PageProps = {
     state,
@@ -276,14 +266,12 @@ export function App() {
                 <MachinesPage {...masterDetailProps} openToken={(machine) => openDialog('client-token', { machine })} />
               )}
               {page === 'platforms' && <PlatformsPage {...masterDetailProps} openRegistration={openRegistration} />}
+              {page === 'skills' && <SkillsPage {...masterDetailProps} />}
             </div>
           ) : (
             <div className="page-scroll">
               <div className="content">
-                <PageHeading info={info} onAction={pageActions[page]} />
-                {page === 'skills' && (
-                  <SkillsPage {...pageProps} openSkill={(skill) => openDialog('skill', { skill })} />
-                )}
+                <PageHeading info={info} />
                 {page === 'sessions' && (
                   <SessionsPage
                     state={state}
@@ -301,9 +289,6 @@ export function App() {
       {/* !: client-token always opens with a machine. */}
       {dialog?.kind === 'client-token' && (
         <ClientTokenDialog key={dialog.key} machine={dialog.machine!} onClose={closeDialog} onIssued={refresh} />
-      )}
-      {dialog?.kind === 'skill' && (
-        <SkillDialog key={dialog.key} skill={dialog.skill} onClose={closeDialog} onSaved={saved} />
       )}
       {dialog?.kind === 'registration' && (
         <RegistrationDialog
