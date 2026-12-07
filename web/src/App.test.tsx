@@ -1880,3 +1880,120 @@ test('switching agent kind away from Claude confirms before clearing Claude-only
   expect(document.querySelector('dialog')).toBeNull();
   await waitFor(() => expect(kindSelect.value).toBe('agy'));
 });
+
+test('deleting the selected item updates URL hash and selection to the next item or clears hash when empty', async () => {
+  const state = sampleState();
+  stubFetch({
+    '/api/state': () => structuredClone(state),
+    '/api/projects/remove': ({ id }: { id: string }) => {
+      state.projects = state.projects.filter((p) => p.id !== id);
+      return { ok: true };
+    },
+  });
+  const user = userEvent.setup();
+  window.history.replaceState(null, '', '/#projects/p-1');
+  render(<App />);
+  expect(await screen.findByRole('heading', { level: 2, name: 'webapp' })).toBeTruthy();
+
+  // Delete p-1 -> hash and detail move to next item p-2 (test).
+  await user.click(screen.getByRole('button', { name: '删除' }));
+  await user.click(within(dialog()).getByRole('button', { name: '删除' }));
+  await waitFor(() => expect(window.location.hash).toBe('#projects/p-2'));
+  expect(screen.getByRole('heading', { level: 2, name: 'test' })).toBeTruthy();
+
+  // Delete the last remaining item p-2 -> hash clears to #projects.
+  await user.click(screen.getByRole('button', { name: '删除' }));
+  await user.click(within(dialog()).getByRole('button', { name: '删除' }));
+  await waitFor(() => expect(window.location.hash).toBe('#projects'));
+});
+
+test('unsaved draft in create pane guards switching items, pages, and browser hash navigation', async () => {
+  stubFetch({ '/api/state': () => sampleState() });
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByRole('heading', { level: 1, name: '平台连接' });
+  await user.click(nav('项目'));
+  await user.click(screen.getByRole('button', { name: '新建项目' }));
+  await user.type(screen.getByLabelText('项目名称'), 'draft-proj');
+
+  // Switching to another item asks confirmation; cancelling preserves draft.
+  await user.click(screen.getByRole('button', { name: /webapp/ }));
+  expect(within(dialog()).getByRole('heading', { name: '放弃尚未保存的修改？' })).toBeTruthy();
+  await user.click(within(dialog()).getByRole('button', { name: '取消' }));
+  expect(screen.getByLabelText<HTMLInputElement>('项目名称').value).toBe('draft-proj');
+
+  // Browser back/hashchange also asks confirmation; cancelling stays on create pane.
+  window.history.pushState(null, '', '#machines');
+  window.dispatchEvent(new PopStateEvent('popstate'));
+  expect(await screen.findByRole('heading', { name: '放弃尚未保存的修改？' })).toBeTruthy();
+  await user.click(within(dialog()).getByRole('button', { name: '取消' }));
+  expect(screen.getByLabelText<HTMLInputElement>('项目名称').value).toBe('draft-proj');
+
+  // Confirming discards draft and switches page.
+  await user.click(nav('机器连接'));
+  await user.click(within(dialog()).getByRole('button', { name: '放弃修改' }));
+  expect(await screen.findByRole('heading', { level: 1, name: '机器连接' })).toBeTruthy();
+});
+
+test('pausing an automation task under the active filter keeps that task shown in the detail pane', async () => {
+  const state = sampleState();
+  state.schedules = [
+    {
+      id: 's-1',
+      bindingId: 'b-1',
+      mode: 'run',
+      trigger: 'cron',
+      cron: '0 * * * *',
+      timeZone: 'Asia/Shanghai',
+      task: '每小时巡检',
+      paused: false,
+      createdBy: {},
+      createdAt: Date.UTC(2026, 10, 6, 0, 0),
+      handledUntil: Date.UTC(2026, 10, 6, 1, 0),
+      count: 1,
+      phrase: '每小时整点',
+      next: Date.UTC(2026, 10, 6, 2, 0),
+      active: false,
+      runs: [],
+    },
+    {
+      id: 's-2',
+      bindingId: 'b-1',
+      mode: 'run',
+      trigger: 'cron',
+      cron: '0 9 * * *',
+      timeZone: 'Asia/Shanghai',
+      task: '每日晨报',
+      paused: false,
+      createdBy: {},
+      createdAt: Date.UTC(2026, 10, 5, 0, 0),
+      handledUntil: Date.UTC(2026, 10, 6, 1, 0),
+      count: 1,
+      phrase: '每天 09:00',
+      next: Date.UTC(2026, 10, 7, 1, 0),
+      active: false,
+      runs: [],
+    },
+  ];
+  stubFetch({
+    '/api/state': () => structuredClone(state),
+    '/api/schedules/pause': ({ id }: { id: string }) => {
+      const s = state.schedules.find((x) => x.id === id);
+      if (s) s.paused = true;
+      return { ok: true };
+    },
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByRole('heading', { level: 1, name: '平台连接' });
+  await user.click(nav('自动化任务'));
+
+  // Filter to 启用, then pause the currently selected task s-1.
+  await user.click(screen.getByRole('button', { name: '启用' }));
+  expect(screen.getByRole('heading', { level: 2, name: '每小时巡检' })).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: '暂停' }));
+
+  // Detail pane must STILL show 每小时巡检 (now paused) instead of jumping to 每日晨报.
+  await waitFor(() => expect(screen.getByRole('button', { name: '恢复' })).toBeTruthy());
+  expect(screen.getByRole('heading', { level: 2, name: '每小时巡检' })).toBeTruthy();
+});

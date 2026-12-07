@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { ConsoleRun, ConsoleSchedule } from '../../../console-state.ts';
 import { parseCron, phrase, upcoming, when, zone } from '../../../cron.ts';
 import type { Binding, TriggerKind } from '../../../state.ts';
@@ -25,6 +25,7 @@ import {
   scheduleRunMeta,
   scheduleStatus,
 } from '../model.ts';
+import { nextAfterDelete } from './pageInfo.ts';
 import type { MasterDetailPageProps } from './pageInfo.ts';
 
 type StatusFilter = 'all' | 'enabled' | 'paused';
@@ -124,10 +125,12 @@ function CreateSchedulePane({
   bindings,
   onCancel,
   onCreated,
+  onDirtyChange,
 }: {
   bindings: Binding[];
   onCancel: () => void;
   onCreated: (id: string) => Promise<void>;
+  onDirtyChange: (key: string, dirty: boolean) => void;
 }) {
   const groupBindings = useMemo(() => bindings.filter((b) => b.enabled && b.chatType === 'group'), [bindings]);
   const [bindingId, setBindingId] = useState(groupBindings[0]?.id ?? '');
@@ -138,6 +141,12 @@ function CreateSchedulePane({
   const [task, setTask] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+
+  const dirty = Boolean(trigger !== 'cron' || cron || timeZone !== 'Asia/Shanghai' || pickedSenders.length || task);
+  useEffect(() => {
+    onDirtyChange('create:schedule', dirty);
+    return () => onDirtyChange('create:schedule', false);
+  }, [dirty, onDirtyChange]);
 
   const currentBinding = bindings.find((b) => b.id === bindingId);
   const seenBots = currentBinding?.seenBots ?? [];
@@ -268,6 +277,7 @@ export function SchedulesPage({
   onStartCreate,
   onCancelCreate,
   onCreated,
+  onDeleted,
   onDirtyChange,
 }: MasterDetailPageProps) {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
@@ -278,7 +288,11 @@ export function SchedulesPage({
     .filter((s) => (statusFilter === 'enabled' ? !s.paused : statusFilter === 'paused' ? s.paused : true))
     .filter((s) => (bindingFilter ? s.bindingId === bindingFilter : true));
 
-  const selected = !creating ? (filtered.find((s) => s.id === selectedId) ?? filtered[0] ?? null) : null;
+  // Keep the explicitly selected schedule visible in the detail pane even if toggling pause/resume moves it out of
+  // the active filter, so the user does not lose the item they just acted on.
+  const selected = !creating
+    ? ((selectedId ? state.schedules.find((s) => s.id === selectedId) : undefined) ?? filtered[0] ?? null)
+    : null;
 
   async function act(id: string, path: string, message?: string) {
     await request(path, { id });
@@ -370,7 +384,14 @@ export function SchedulesPage({
 
   let detail;
   if (creating) {
-    detail = <CreateSchedulePane bindings={state.bindings} onCancel={onCancelCreate} onCreated={onCreated} />;
+    detail = (
+      <CreateSchedulePane
+        bindings={state.bindings}
+        onCancel={onCancelCreate}
+        onCreated={onCreated}
+        onDirtyChange={onDirtyChange}
+      />
+    );
   } else if (!selected) {
     detail = (
       <div className="md-detail-empty">
@@ -415,13 +436,14 @@ export function SchedulesPage({
               <ActionButton
                 className="icon"
                 title={selected.paused ? '恢复' : '暂停'}
-                run={() =>
-                  act(
+                run={async () => {
+                  if (selectedId !== selected.id) onSelect(selected.id);
+                  await act(
                     selected.id,
                     selected.paused ? '/schedules/resume' : '/schedules/pause',
                     selected.paused ? '任务已恢复' : '任务已暂停',
-                  )
-                }
+                  );
+                }}
                 onError={(msg) => toast(msg, 'error')}
               >
                 <span className="sr-only">{selected.paused ? '恢复' : '暂停'}</span>
@@ -437,7 +459,14 @@ export function SchedulesPage({
                     title: '删除自动化任务？',
                     body: `${sourceName} · ${shortId} 删除后不再运行，运行记录一并删除。`,
                     confirmLabel: '删除',
-                    onConfirm: () => act(selected.id, '/schedules/remove'),
+                    onConfirm: async () => {
+                      const nextId = nextAfterDelete(
+                        filtered.map((s) => s.id),
+                        selected.id,
+                      );
+                      await act(selected.id, '/schedules/remove');
+                      onDeleted(nextId);
+                    },
                   })
                 }
               >

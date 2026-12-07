@@ -41,5 +41,13 @@ export type MasterDetailPageProps = PageProps & {
   onStartCreate: () => void;
   onCancelCreate: () => void;
   onCreated: (id: string) => Promise<void>;
+  onDeleted: (nextId: string) => void;
   onDirtyChange: (key: string, dirty: boolean) => void;
 };
+
+// Picks the next item to select after removing deletedId: the following item, or the previous one, or empty.
+export function nextAfterDelete(ids: string[], deletedId: string) {
+  const index = ids.indexOf(deletedId);
+  if (index < 0) return ids[0] ?? '';
+  return ids[index + 1] ?? ids[index - 1] ?? '';
+}

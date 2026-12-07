@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ConsoleProject } from '../../../console-state.ts';
 import type { Skill, WorkMode } from '../../../state.ts';
 import { request } from '../api.ts';
@@ -15,6 +15,7 @@ import {
 } from '../components/InlineFields.tsx';
 import { CreateFooter, DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
 import { repoName, workModes } from '../model.ts';
+import { nextAfterDelete } from './pageInfo.ts';
 import type { MasterDetailPageProps } from './pageInfo.ts';
 
 const parseRepos = (text: string) => text.split(/\s+/).filter(Boolean);
@@ -23,10 +24,12 @@ function CreateProjectPane({
   skills,
   onCancel,
   onCreated,
+  onDirtyChange,
 }: {
   skills: Skill[];
   onCancel: () => void;
   onCreated: (id: string) => Promise<void>;
+  onDirtyChange: (key: string, dirty: boolean) => void;
 }) {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -36,6 +39,12 @@ function CreateProjectPane({
   const [picked, setPicked] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+
+  const dirty = Boolean(name || description || prompt || repos || workMode !== 'isolated' || picked.length);
+  useEffect(() => {
+    onDirtyChange('create:project', dirty);
+    return () => onDirtyChange('create:project', false);
+  }, [dirty, onDirtyChange]);
 
   const offered = skills.filter((s) => !s.preload);
   const canCreate = Boolean(name.trim());
@@ -149,6 +158,7 @@ export function ProjectsPage({
   onStartCreate,
   onCancelCreate,
   onCreated,
+  onDeleted,
   onDirtyChange,
 }: MasterDetailPageProps) {
   const selected = !creating ? (state.projects.find((p) => p.id === selectedId) ?? state.projects[0] ?? null) : null;
@@ -192,7 +202,14 @@ export function ProjectsPage({
 
   let detail;
   if (creating) {
-    detail = <CreateProjectPane skills={state.skills} onCancel={onCancelCreate} onCreated={onCreated} />;
+    detail = (
+      <CreateProjectPane
+        skills={state.skills}
+        onCancel={onCancelCreate}
+        onCreated={onCreated}
+        onDirtyChange={onDirtyChange}
+      />
+    );
   } else if (!selected) {
     detail = (
       <div className="md-detail-empty">
@@ -220,8 +237,13 @@ export function ProjectsPage({
                   body: `删除「${selected.name}」后无法恢复。`,
                   confirmLabel: '删除',
                   onConfirm: async () => {
+                    const nextId = nextAfterDelete(
+                      state.projects.map((p) => p.id),
+                      selected.id,
+                    );
                     await request('/projects/remove', { id: selected.id });
                     await refresh();
+                    onDeleted(nextId);
                   },
                 })
               }

@@ -8,6 +8,7 @@ import { AutoTextarea, InlineTextarea, PropRow, PropSection } from '../component
 import { CreateFooter, DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
 import { skillText } from '../model.ts';
 import type { SkillWithFiles } from '../model.ts';
+import { nextAfterDelete } from './pageInfo.ts';
 import type { MasterDetailPageProps } from './pageInfo.ts';
 
 // What a new skill's SKILL.md starts from: the frontmatter that every skill needs.
@@ -16,7 +17,15 @@ const blank = '---\nname: \ndescription: \n---\n';
 // How a skill reaches agents, as the UI names it.
 const loadingLabel = (preload: boolean) => (preload ? '默认加载' : '按需读取');
 
-function SkillDetail({ skill: s, refresh, toast, confirm, onDirtyChange }: MasterDetailPageProps & { skill: Skill }) {
+function SkillDetail({
+  skill: s,
+  state,
+  refresh,
+  toast,
+  confirm,
+  onDeleted,
+  onDirtyChange,
+}: MasterDetailPageProps & { skill: Skill }) {
   const [loaded, setLoaded] = useState<SkillWithFiles | null>(null);
   const [text, setText] = useState('');
   const [readError, setReadError] = useState('');
@@ -84,7 +93,14 @@ function SkillDetail({ skill: s, refresh, toast, confirm, onDirtyChange }: Maste
                     title: '删除 skill？',
                     body: `删除「${s.name}」后，所有机器上的这份 skill 都会被移走。`,
                     confirmLabel: '删除',
-                    onConfirm: () => act('/skills/remove', { name: s.name }),
+                    onConfirm: async () => {
+                      const nextId = nextAfterDelete(
+                        state.skills.map((x) => x.name),
+                        s.name,
+                      );
+                      await act('/skills/remove', { name: s.name });
+                      onDeleted(nextId);
+                    },
                   })
                 }
               >
@@ -129,11 +145,17 @@ function SkillDetail({ skill: s, refresh, toast, confirm, onDirtyChange }: Maste
   );
 }
 
-function SkillCreate({ onCancelCreate, onCreated }: MasterDetailPageProps) {
+function SkillCreate({ onCancelCreate, onCreated, onDirtyChange }: MasterDetailPageProps) {
   const [name, setName] = useState('');
   const [text, setText] = useState(blank);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+
+  const dirty = Boolean(name || text !== blank);
+  useEffect(() => {
+    onDirtyChange('create:skill', dirty);
+    return () => onDirtyChange('create:skill', false);
+  }, [dirty, onDirtyChange]);
 
   const canCreate = Boolean(name.trim() && text.trim());
 

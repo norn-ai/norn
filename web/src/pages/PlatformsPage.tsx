@@ -14,6 +14,7 @@ import {
 } from '../components/InlineFields.tsx';
 import { CreateFooter, DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
 import type { ConsoleApp } from '../model.ts';
+import { nextAfterDelete } from './pageInfo.ts';
 import type { MasterDetailPageProps } from './pageInfo.ts';
 
 type Props = MasterDetailPageProps & {
@@ -144,7 +145,7 @@ function InlineCredentials({
   );
 }
 
-function AppDetail({ app, state, refresh, toast, confirm, onDirtyChange }: Props & { app: ConsoleApp }) {
+function AppDetail({ app, state, refresh, toast, confirm, onDeleted, onDirtyChange }: Props & { app: ConsoleApp }) {
   const isCustomDomain = app.domain.startsWith('https://');
   const savedPlatform = isCustomDomain ? 'custom' : app.domain === 'lark' ? 'lark' : 'feishu';
   const [editingCustom, setEditingCustom] = useState(false);
@@ -234,7 +235,14 @@ function AppDetail({ app, state, refresh, toast, confirm, onDirtyChange }: Props
                     title: '移除飞书应用？',
                     body: `移除「${app.name}」后，这个应用的凭证和配置会一并清除。`,
                     confirmLabel: '移除',
-                    onConfirm: () => act('/apps/remove', { id: app.id }),
+                    onConfirm: async () => {
+                      const nextId = nextAfterDelete(
+                        state.apps.map((a) => a.id),
+                        app.id,
+                      );
+                      await act('/apps/remove', { id: app.id });
+                      onDeleted(nextId);
+                    },
                   })
                 }
               >
@@ -395,7 +403,7 @@ function AppDetail({ app, state, refresh, toast, confirm, onDirtyChange }: Props
   );
 }
 
-function AppCreate({ onCancelCreate, onCreated }: Props) {
+function AppCreate({ onCancelCreate, onCreated, onDirtyChange }: Props) {
   const [name, setName] = useState('');
   const [appId, setAppId] = useState('');
   const [platform, setPlatform] = useState('feishu');
@@ -404,6 +412,12 @@ function AppCreate({ onCancelCreate, onCreated }: Props) {
   const [allowedUsers, setAllowedUsers] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+
+  const dirty = Boolean(name || appId || platform !== 'feishu' || address || appSecret || allowedUsers);
+  useEffect(() => {
+    onDirtyChange('create:app', dirty);
+    return () => onDirtyChange('create:app', false);
+  }, [dirty, onDirtyChange]);
 
   const canCreate = Boolean(name.trim() && appId.trim() && (platform !== 'custom' || address.trim()));
 

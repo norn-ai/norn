@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ConsoleMachine, RuntimeStatus } from '../../../console-state.ts';
 import type { ListedAgent } from '../../../runtime.ts';
 import type { Machine } from '../../../state.ts';
@@ -10,6 +10,7 @@ import { InlineText, PropRow, PropSection } from '../components/InlineFields.tsx
 import { CreateFooter, DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
 import type { SavedMachine } from '../dialogs/ClientTokenDialog.tsx';
 import { agentStatusLabel, clientStatus, statusTone } from '../model.ts';
+import { nextAfterDelete } from './pageInfo.ts';
 import type { MasterDetailPageProps } from './pageInfo.ts';
 
 type Props = MasterDetailPageProps & {
@@ -38,9 +39,11 @@ const connectMessages: { [state: string]: string } = { connected: '机器已连�
 
 function MachineDetail({
   machine: m,
+  state,
   refresh,
   toast,
   confirm,
+  onDeleted,
   onDirtyChange,
   openToken,
 }: Props & { machine: ConsoleMachine }) {
@@ -96,7 +99,14 @@ function MachineDetail({
                     title: '移除机器？',
                     body: `移除「${m.name}」后，这台机器的客户端 token 会失效。`,
                     confirmLabel: '移除',
-                    onConfirm: () => act('/machines/remove'),
+                    onConfirm: async () => {
+                      const nextId = nextAfterDelete(
+                        state.machines.map((x) => x.id),
+                        m.id,
+                      );
+                      await act('/machines/remove');
+                      onDeleted(nextId);
+                    },
                   })
                 }
               >
@@ -152,10 +162,15 @@ function MachineDetail({
   );
 }
 
-function MachineCreate({ onCancelCreate, onCreated, openToken }: Props) {
+function MachineCreate({ onCancelCreate, onCreated, onDirtyChange, openToken }: Props) {
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    onDirtyChange('create:machine', Boolean(name));
+    return () => onDirtyChange('create:machine', false);
+  }, [name, onDirtyChange]);
 
   async function create() {
     const trimmed = name.trim();

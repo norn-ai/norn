@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ConsoleMachine } from '../../../console-state.ts';
 import type { AgentConfig, Kind, PermissionMode } from '../../../state.ts';
 import { request } from '../api.ts';
@@ -17,6 +17,7 @@ import {
 } from '../components/InlineFields.tsx';
 import { CreateFooter, DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
 import { agentKinds, configName, permissionModes } from '../model.ts';
+import { nextAfterDelete } from './pageInfo.ts';
 import type { MasterDetailPageProps } from './pageInfo.ts';
 
 const parseCommands = (text: string) => text.split(/[\s,]+/).filter(Boolean);
@@ -69,10 +70,12 @@ function CreateAgentConfigPane({
   machines,
   onCancel,
   onCreated,
+  onDirtyChange,
 }: {
   machines: ConsoleMachine[];
   onCancel: () => void;
   onCreated: (id: string) => Promise<void>;
+  onDirtyChange: (key: string, dirty: boolean) => void;
 }) {
   const initialMachine = machines[0]?.id || '';
   const nameFor = (mId: string, k: Kind, m: string) =>
@@ -92,6 +95,22 @@ function CreateAgentConfigPane({
   const [openToMembers, setOpenToMembers] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+
+  const initialName = nameFor(initialMachine, 'claude', '');
+  const dirty = Boolean(
+    machineId !== initialMachine ||
+    kind !== 'claude' ||
+    model ||
+    name !== initialName ||
+    permissionMode !== 'default' ||
+    allowedCommands ||
+    description ||
+    openToMembers,
+  );
+  useEffect(() => {
+    onDirtyChange('create:agentConfig', dirty);
+    return () => onDirtyChange('create:agentConfig', false);
+  }, [dirty, onDirtyChange]);
 
   function updateAutoName(nextMachineId: string, nextKind: Kind, nextModel: string) {
     if (name === nameFor(machineId, kind, model)) setName(nameFor(nextMachineId, nextKind, nextModel));
@@ -240,6 +259,7 @@ export function AgentConfigsPage({
   onStartCreate,
   onCancelCreate,
   onCreated,
+  onDeleted,
   onDirtyChange,
 }: MasterDetailPageProps) {
   const selected = !creating
@@ -270,7 +290,14 @@ export function AgentConfigsPage({
 
   let detail;
   if (creating) {
-    detail = <CreateAgentConfigPane machines={state.machines} onCancel={onCancelCreate} onCreated={onCreated} />;
+    detail = (
+      <CreateAgentConfigPane
+        machines={state.machines}
+        onCancel={onCancelCreate}
+        onCreated={onCreated}
+        onDirtyChange={onDirtyChange}
+      />
+    );
   } else if (!selected) {
     detail = (
       <div className="md-detail-empty">
@@ -308,8 +335,13 @@ export function AgentConfigsPage({
                     body: `删除「${selected.name}」后无法恢复。`,
                     confirmLabel: '删除',
                     onConfirm: async () => {
+                      const nextId = nextAfterDelete(
+                        state.agentConfigs.map((c) => c.id),
+                        selected.id,
+                      );
                       await request('/agent-configs/remove', { id: selected.id });
                       await refresh();
+                      onDeleted(nextId);
                     },
                   })
                 }

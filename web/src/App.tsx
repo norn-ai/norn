@@ -63,6 +63,8 @@ export function App() {
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const sequence = useRef(0);
   const dirtyKeys = useRef(new Set<string>());
+  const currentRoute = useRef({ page, selectedId });
+  currentRoute.current = { page, selectedId };
   const { state, online, authed, refresh } = useBridge({ fastPoll: dialog?.kind === 'registration' });
 
   const showToast = useCallback(
@@ -107,7 +109,19 @@ export function App() {
   useEffect(() => {
     function syncFromHash() {
       const next = routeFromHash(window.location.hash);
-      dirtyKeys.current.clear();
+      const cur = currentRoute.current;
+      if (dirtyKeys.current.size > 0) {
+        const curHash = hashOfRoute(cur.page, cur.selectedId);
+        if (window.location.hash !== curHash) window.history.pushState(null, '', curHash);
+        guardDirty(() => {
+          setPage(next.page);
+          setSelectedId(next.itemId);
+          setCreating(false);
+          const target = hashOfRoute(next.page, next.itemId);
+          if (window.location.hash !== target) window.history.replaceState(null, '', target);
+        });
+        return;
+      }
       setPage(next.page);
       setSelectedId(next.itemId);
       setCreating(false);
@@ -118,7 +132,7 @@ export function App() {
       window.removeEventListener('hashchange', syncFromHash);
       window.removeEventListener('popstate', syncFromHash);
     };
-  }, []);
+  }, [guardDirty]);
 
   function pushRouteHash(nextPage: Page, nextId = '') {
     const target = hashOfRoute(nextPage, nextId);
@@ -170,6 +184,13 @@ export function App() {
     setCreating(false);
     setSelectedId(id);
     pushRouteHash(page, id);
+  }
+
+  function deletedItem(nextId: string) {
+    dirtyKeys.current.clear();
+    setSelectedId(nextId);
+    const target = hashOfRoute(page, nextId);
+    if (window.location.hash !== target) window.history.replaceState(null, '', target);
   }
 
   function openSessionsForBinding(bindingId: string) {
@@ -244,6 +265,7 @@ export function App() {
     onStartCreate: startCreate,
     onCancelCreate: cancelCreate,
     onCreated: createdItem,
+    onDeleted: deletedItem,
     onDirtyChange,
   };
   return (

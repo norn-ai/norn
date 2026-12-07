@@ -6,6 +6,7 @@ import { Icon } from '../components/Icon.tsx';
 import { InlineSelect, InlineSwitch, PropRow, PropSection } from '../components/InlineFields.tsx';
 import { DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
 import { bindingStatus, chatTypeLabel } from '../model.ts';
+import { nextAfterDelete } from './pageInfo.ts';
 import type { MasterDetailPageProps } from './pageInfo.ts';
 
 type Props = MasterDetailPageProps & {
@@ -21,7 +22,15 @@ type SavePatch = {
 
 // The chat a binding is for, with per-field inline routing controls for groups. A direct chat has no project or fixed
 // configuration: each of its topics gets the ones that fit its task.
-function BindingDetail({ binding: b, state, refresh, toast, confirm, openSessions }: Props & { binding: Binding }) {
+function BindingDetail({
+  binding: b,
+  state,
+  refresh,
+  toast,
+  confirm,
+  onDeleted,
+  openSessions,
+}: Props & { binding: Binding }) {
   const app = state.apps.find((a) => a.id === b.appId);
   const status = bindingStatus(b, state);
   const group = b.chatType === 'group';
@@ -48,8 +57,13 @@ function BindingDetail({ binding: b, state, refresh, toast, confirm, openSession
   }
 
   async function remove() {
+    const nextId = nextAfterDelete(
+      state.bindings.map((x) => x.id),
+      b.id,
+    );
     await request('/bindings/remove', { id: b.id });
     await refresh();
+    onDeleted(nextId);
   }
 
   return (
