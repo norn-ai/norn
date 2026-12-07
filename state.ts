@@ -187,8 +187,16 @@ export type Resident = {
 // leaves the inbox only once the runtime took a prompt that carried it. seen holds the ids of the latest items the inbox took, by which an
 // item that comes again is dropped: Feishu delivering a message twice, or the task core reading the end of a task again after a restart.
 // startFailedAt is when the latest start of a session for the inbox failed, until a later item comes or a session starts: until then the
-// inbox tries no other start before restartAfterMs (see resident.ts), so that a start that keeps failing does not spin.
-export type ResidentInbox = { bindingId: string; items: InboxItem[]; seen: string[]; startFailedAt?: number };
+// inbox tries no other start before restartAfterMs (see resident.ts), so that a start that keeps failing does not spin. ownerTold marks
+// that the direct chat was told that the resident cannot take what waits now, until a start or a delivery goes through, so that a run of
+// failures is told once, also across a restart (see Topics.tellResidentDown).
+export type ResidentInbox = {
+  bindingId: string;
+  items: InboxItem[];
+  seen: string[];
+  startFailedAt?: number;
+  ownerTold?: true;
+};
 // One thing that waits for the resident, with its id and when Bridge took it. A message of the owner (message) has the message id as its
 // id, what its prompt needs, and the reaction that marks it while it waits, once Feishu added it. Anything else is text that Bridge has to
 // tell the resident: a notice about a topic that it opened (with opened, the id of that topic, whose later notices take its place while it

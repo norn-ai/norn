@@ -36,6 +36,8 @@ import {
   nextBatch,
   inputRef,
   restartAfterMs,
+  residentDown,
+  residentOffline,
 } from './resident.ts';
 import { statusWords, waitingWord, taskWords, openedNotice, openedHandoverNotice } from './opened-topics.ts';
 import type { OpenedTopic, OpenedEvent, OpenerChat } from './opened-topics.ts';
@@ -105,6 +107,14 @@ const unstartedNotices: Record<string, string> = {
   configs_offline: `${noConfigOnline}，话题没有启动，请稍后重发消息。`,
   no_member_configs: `${noConfigForMembers}，话题没有启动。`,
 };
+// Why the resident agent cannot take what waits in its inbox, as the direct chat is told (see residentDown), from the error of a start
+// that failed or of a delivery: its machine is offline, its configuration cannot run, which the error names, or the start failed, whose
+// details stay in the console and the log like those of any topic.
+function residentDownReason(e: (Error & { code?: string }) | undefined) {
+  if (e?.code === 'client_offline' || e?.code === 'fixed_config_offline') return residentOffline;
+  if (e && fixedConfigCodes.includes(e.code)) return e.message;
+  return '启动失败，请在 Bridge 管理台查看原因';
+}
 // What a topic that starts again says when it could not resume the agent session it recorded (see open), and when a live agent outside it
 // holds that session (see heldElsewhere).
 const notResumed = '未能恢复之前的 Agent 会话，已启动新的会话',
@@ -248,8 +258,10 @@ const toast = (type: string, content: string) => ({ toast: { type, content } });
 // What bind needs besides the agent: the topic's title, and how to post its root message.
 type Bind = { title: string; post: () => Promise<string> };
 type Link = { name: string; title: string; picker?: string };
-// What a start or a delivery says when it failed: the notice for the thread, and whatever else the message that met it is owed (see Topics.forward).
-type Failure = (text: string) => Promise<void>;
+// What a start or a delivery says when it failed: the notice for the thread, and whatever else the message that met it is owed (see
+// Topics.forward). cause is the error of a start that failed, from which a session of the resident agent says why in its own words (see
+// Topics.beginResident).
+type Failure = (text: string, cause?: Error & { code?: string }) => Promise<void>;
 // What a new topic may get besides its title and its message (see Topics.newTopic).
 type TopicFields = Pick<
   Topic,
@@ -695,24 +707,48 @@ export class Topics {
     });
   }
   // In the queue of new resident session t of binding b: starts its agent (see open) and gives it its first prompt (see promptInbox). A start
-  // that fails says why where the session talks, quoting the owner message that the start was for (see post), unless it is quiet. Resolves
-  // to 'unstarted' when the agent did not start, and else like promptInbox: the agent of a new session gets its first prompt whatever it is
-  // doing.
+  // that fails tells the direct chat why and that the messages stay (see tellResidentDown) instead of the notice of a topic, which asks for
+  // the message again; a quiet one, a retry that no new item asked for, only logs. Resolves to 'unstarted' when the agent did not start, and
+  // else like promptInbox: the agent of a new session gets its first prompt whatever it is doing.
   async beginResident(b: Binding, t: Topic, inbox: ResidentInbox, quiet: boolean) {
     const a = this.app(b.appId);
     const first = nextBatch(inbox.items, true).items.find((item) => item.kind === 'message');
     this.update(t, { resident: { ...t.resident!, replyTo: first?.id } });
-    const fail: Failure = quiet ? async () => {} : (text) => this.notify(a, t, text);
+    const fail: Failure = async (_text, cause) => {
+      if (!quiet) await this.tellResidentDown(b, t, inbox, residentDownReason(cause));
+    };
     if (!(await this.open(a, b, t, fail))) return 'unstarted';
+    this.residentUp(inbox);
     return this.promptInbox(a, b, t, inbox);
+  }
+  // Tells the direct chat of binding b that the resident cannot take what waits in inbox now, and why (see residentDown), once in a run of
+  // failures: inbox.ownerTold is on disk before the message goes, so that a restart does not repeat it, and only a start or a delivery that
+  // went through clears it (see residentUp). The message is plain, in the main flow, and counts as one that resident session t posted, so
+  // that a reply to it reaches the resident. Never rejects.
+  async tellResidentDown(b: Binding, t: Topic, inbox: ResidentInbox, reason: string) {
+    if (inbox.ownerTold) return;
+    inbox.ownerTold = true;
+    this.store.save();
+    try {
+      const id = await this.send(this.app(b.appId), b.chatId, { card: notice(residentDown(reason)) });
+      this.keepPosted(t, id);
+    } catch (e) {
+      this.store.log('话题通知', `${b.name}：${brief(e)}`, 'error');
+    }
+  }
+  // A start or a delivery for inbox went through: the next failure is told again (see tellResidentDown).
+  residentUp(inbox: ResidentInbox) {
+    if (!inbox.ownerTold) return;
+    delete inbox.ownerTold;
+    this.store.save();
   }
   // In the queue of resident session t of binding b, which the loop found current: checks it again, now that the queue reached it, and gives
   // it the items at the head of inbox (see promptInbox). The session may have stopped taking them since: Bridge began to ask for its
   // handoff, or it ended, or a fresh list shows that its agent is gone, which ends it quietly (see alive); this resolves to 'gone' then, and
   // the loop looks for the session after it. A message of the owner goes at once, as in any topic, with the items before it; text alone waits
   // for the agent to be free, so that it cuts no turn short, and once the day of the session ended (see rotationAt) for the next session.
-  // Nothing goes to an agent that waits in the terminal, which a notice in the chat tells the owner (see sync), or that cannot be reached.
-  // Resolves to 'later' when the items have to wait.
+  // Nothing goes to an agent that waits in the terminal, which a notice in the chat tells the owner (see sync), or that cannot be reached,
+  // which the chat hears of when its client is offline (see tellResidentDown). Resolves to 'later' when the items have to wait.
   async deliverInbox(b: Binding, t: Topic, inbox: ResidentInbox) {
     const a = this.app(b.appId);
     if (!this.takesInbox(t)) return 'gone';
@@ -724,6 +760,7 @@ export class Topics {
       agent = await this.alive(a, t);
     } catch (e) {
       this.store.log('消息投递', `${a.name} → ${b.name}：${brief(e)}`, 'error');
+      if (e.code === 'client_offline') await this.tellResidentDown(b, t, inbox, residentOffline);
       return 'later';
     }
     if (!agent) return 'gone';
@@ -765,11 +802,13 @@ export class Topics {
         return 'gone';
       }
       this.store.log('消息投递', `${a.name} → ${b.name}：${brief(e)}`, 'error');
+      if (e.code === 'client_offline') await this.tellResidentDown(b, t, inbox, residentOffline);
       if (e.code === 'agent_blocked' || e.code === 'client_offline') return 'later';
       await this.consume(a, t, taken, undefined);
       return 'given';
     }
     this.store.log('消息投递', `${a.name} → ${b.name}：已发送到 ${t.agentName}`);
+    this.residentUp(inbox);
     await this.consume(a, t, taken, prompted);
     return 'given';
   }
@@ -1392,7 +1431,7 @@ export class Topics {
           : fixedConfigCodes.includes(e.code)
             ? `Agent 启动失败：${e.message}`
             : (unstartedNotices[e.code] ?? '启动失败，请在 Bridge 管理台查看原因');
-      await fail(notice);
+      await fail(notice, e);
       this.tellOpener(t, { kind: 'unstarted', reason: notice }, t.endedAt!);
       return false;
     }

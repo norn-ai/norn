@@ -36,6 +36,12 @@ export function residentTitle(startedAt: number) {
 export const handoffPrompt =
   '[Bridge] 今天的会话要结束了。用几行写下还没收尾的事：谁在等什么、哪个话题在等结果、你答应了所有者什么。这段话会原样交给明天的你，不用回复所有者。';
 
+// What the direct chat is told when the resident cannot take what waits in its inbox, with reason: the inbox keeps it and gives it on its
+// own once the resident runs, and a message sent again would reach it twice. The reason when the machine of the resident is offline.
+export const residentDown = (reason: string) =>
+  `管家暂时起不来：${reason}。你的消息先留着，它起来后会自动交给它，不用重发。`;
+export const residentOffline = '它所在的机器不在线';
+
 // The handoff of the session of yesterday, for a session that began while it was being written and so did not get it in its first prompt.
 export const lateHandoff = (handoff: string) => `[Bridge] 昨天的交接：\n${handoff}`;
 

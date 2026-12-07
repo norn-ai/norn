@@ -21263,14 +21263,15 @@ test('a session of the resident agent that cannot start is tried again at once b
     await f.send({ messageId: 'om_1', content: '早' });
     const sessions = () => f.store.data.topics.filter((t) => t.resident).length;
     assert.equal(sessions(), 1);
-    const notices = f.quotes.length;
+    const notices = f.posted.length;
+    assert.equal(notices, 1);
     for (let i = 0; i < 3; i++) await f.topics.sync(f.m, f.rt.agents);
     assert.equal(sessions(), 1, 'the lists that follow begin no session');
     f.clock.now += 10 * 60 * 1000;
     await f.topics.sync(f.m, f.rt.agents);
     await f.topics.sync(f.m, f.rt.agents);
     assert.deepEqual(
-      [sessions(), f.quotes.length],
+      [sessions(), f.posted.length],
       [2, notices],
       'ten minutes later one list tries once more, quietly',
     );
@@ -21302,6 +21303,46 @@ test('a digest for a session of the resident agent waits in the inbox of the cha
       ['feishu:om_1', 'digest:k1'],
     );
     assert.deepEqual([t.digests, waitingFor(f)], [undefined, []]);
+  } finally {
+    f.close();
+  }
+});
+test('when the resident cannot take what waits in its inbox, the direct chat hears once per failure that the messages stay and need not be sent again: two starts that fail in a row tell it once, an offline client after a session started tells it again, and a restart does not repeat it', async () => {
+  const f = residentFixture();
+  try {
+    const down = (reason: string) =>
+      notice(`管家暂时起不来：${reason}。你的消息先留着，它起来后会自动交给它，不用重发。`);
+    f.fake.fail.launch = Error('启动参数错误');
+    await f.send({ messageId: 'om_1', content: '早' });
+    await f.send({ messageId: 'om_2', content: '在吗' });
+    assert.deepEqual(
+      f.posted.map((p) => p[2]),
+      [down('启动失败，请在 Bridge 管理台查看原因')],
+    );
+    assert.deepEqual(f.quotes, [], 'nothing asks the owner to send the message again');
+    delete f.fake.fail.launch;
+    await f.send({ messageId: 'om_3', content: '还在吗' });
+    const t = f.store.data.topics.at(-1)!;
+    assert.deepEqual(promptsTo(f, t.agent), [firstOfDay('早'), '在吗', '还在吗']);
+    // The session runs, and then the client of its machine goes offline.
+    f.rt.down = Object.assign(Error('机器 machine-b 离线：它的 Bridge 客户端没有连上'), { code: 'client_offline' });
+    await f.send({ messageId: 'om_4', content: '今天有什么安排' });
+    await f.send({ messageId: 'om_5', content: '还有呢' });
+    assert.deepEqual(
+      f.posted.map((p) => p[2]),
+      [down('启动失败，请在 Bridge 管理台查看原因'), down('它所在的机器不在线')],
+    );
+    assert.deepEqual(waitingFor(f), ['今天有什么安排', '还有呢']);
+    const restarted = f.restart();
+    await restarted.topics.handle(allowed, restarted.store.data.bindings[0], {
+      senderType: 'user',
+      senderId: 'ou_user',
+      chatId: 'oc_1',
+      rawContentType: 'text',
+      messageId: 'om_6',
+      content: '在线了吗',
+    } as NormalizedMessage);
+    assert.equal(f.posted.length, 2, 'Bridge told the owner before it restarted');
   } finally {
     f.close();
   }
