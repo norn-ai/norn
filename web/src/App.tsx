@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ConsoleMachine, ConsoleProject, ConsoleTopic } from '../../console-state.ts';
-import type { AgentConfig, Binding } from '../../state.ts';
+import type { Binding } from '../../state.ts';
 import { onUnauthorized, request } from './api.ts';
 import { PageHeading } from './components/PageHeading.tsx';
 import { Sidebar } from './components/Sidebar.tsx';
@@ -8,7 +8,6 @@ import { Toast } from './components/Toast.tsx';
 import type { ToastMessage, ToastTone } from './components/Toast.tsx';
 import { Topbar } from './components/Topbar.tsx';
 import { AppDialog } from './dialogs/AppDialog.tsx';
-import { AgentConfigDialog } from './dialogs/AgentConfigDialog.tsx';
 import { BindingDialog } from './dialogs/BindingDialog.tsx';
 import { ClientTokenDialog } from './dialogs/ClientTokenDialog.tsx';
 import { ConfirmDialog } from './dialogs/ConfirmDialog.tsx';
@@ -38,22 +37,12 @@ import { useBridge } from './useBridge.ts';
 // The dialogs, and the props they open with (see openDialog): the machine, app, skill, project, agent configuration or binding a dialog is
 // about, or for registration the id of the registration before it. A project and an agent configuration are also created in their dialogs.
 type DialogKind =
-  | 'machine'
-  | 'client-token'
-  | 'app'
-  | 'skill'
-  | 'project'
-  | 'agent-config'
-  | 'binding'
-  | 'registration'
-  | 'session'
-  | 'confirm';
+  'machine' | 'client-token' | 'app' | 'skill' | 'project' | 'binding' | 'registration' | 'session' | 'confirm';
 type DialogProps = {
   machine?: ConsoleMachine | SavedMachine;
   app?: ConsoleApp;
   skill?: SkillWithFiles;
   project?: ConsoleProject;
-  agentConfig?: AgentConfig;
   binding?: Binding;
   topic?: ConsoleTopic;
   previousId?: string;
@@ -272,10 +261,9 @@ export function App() {
     platforms: openRegistration,
     machines: () => openDialog('machine'),
     projects: () => openDialog('project'),
-    agentConfigs: () => openDialog('agent-config'),
     skills: () => openDialog('skill'),
   };
-  const splitPages: Page[] = ['schedules'];
+  const splitPages: Page[] = ['schedules', 'agentConfigs'];
   const isSplit = splitPages.includes(page);
   const pageProps: PageProps = {
     state,
@@ -300,7 +288,10 @@ export function App() {
         <main>
           <Topbar page={page} onMenu={() => setMenuOpen((open) => !open)} />
           {isSplit ? (
-            <div className="page-split">{page === 'schedules' && <SchedulesPage {...masterDetailProps} />}</div>
+            <div className="page-split">
+              {page === 'schedules' && <SchedulesPage {...masterDetailProps} />}
+              {page === 'agentConfigs' && <AgentConfigsPage {...masterDetailProps} />}
+            </div>
           ) : (
             <div className="page-scroll">
               <div className="content">
@@ -322,12 +313,6 @@ export function App() {
                 )}
                 {page === 'projects' && (
                   <ProjectsPage {...pageProps} openProject={(project) => openDialog('project', { project })} />
-                )}
-                {page === 'agentConfigs' && (
-                  <AgentConfigsPage
-                    {...pageProps}
-                    openConfig={(agentConfig) => openDialog('agent-config', { agentConfig })}
-                  />
                 )}
                 {page === 'skills' && (
                   <SkillsPage {...pageProps} openSkill={(skill) => openDialog('skill', { skill })} />
@@ -362,15 +347,6 @@ export function App() {
           key={dialog.key}
           project={dialog.project}
           skills={state.skills}
-          onClose={closeDialog}
-          onSaved={saved}
-        />
-      )}
-      {dialog?.kind === 'agent-config' && (
-        <AgentConfigDialog
-          key={dialog.key}
-          config={dialog.agentConfig}
-          machines={state.machines}
           onClose={closeDialog}
           onSaved={saved}
         />

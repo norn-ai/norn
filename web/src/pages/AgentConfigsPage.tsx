@@ -1,108 +1,433 @@
-import type { AgentConfig } from '../../../state.ts';
+import { useState } from 'react';
+import type { ConsoleMachine } from '../../../console-state.ts';
+import type { AgentConfig, Kind, PermissionMode } from '../../../state.ts';
 import { request } from '../api.ts';
 import { ActionButton } from '../components/ActionButton.tsx';
 import { Badge } from '../components/Badge.tsx';
 import { EmptyState } from '../components/EmptyState.tsx';
 import { Icon } from '../components/Icon.tsx';
-import { agentKinds, configName } from '../model.ts';
-import type { PageProps } from './pageInfo.ts';
+import {
+  AutoTextarea,
+  InlineSelect,
+  InlineSwitch,
+  InlineText,
+  InlineTextarea,
+  PropRow,
+  PropSection,
+} from '../components/InlineFields.tsx';
+import { CreateFooter, DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
+import { agentKinds, configName, permissionModes } from '../model.ts';
+import type { MasterDetailPageProps } from './pageInfo.ts';
 
-type Props = PageProps & { openConfig: (config: AgentConfig) => void };
+const parseCommands = (text: string) => text.split(/[\s,]+/).filter(Boolean);
 
-// An agent configuration: the kind of agent, its model and, for Claude, its permission mode and the commands it is limited to, on one machine.
-// A name other than the one that machine, kind and model would give is followed by those. The default configuration cannot be deleted while
-// others exist, nor one that has topics running; the refusal comes back as a toast.
-function ConfigCard({ config: c, state, refresh, toast, confirm, openConfig }: Props & { config: AgentConfig }) {
-  const machine = state.machines.find((m) => m.id === c.machineId);
-  const details = [machine?.name, agentKinds.find((k) => k.id === c.kind)?.name, c.model].filter(Boolean);
-  const isDefault = state.defaultAgentConfigId === c.id;
-  async function makeDefault() {
-    await request('/agent-configs/default', { id: c.id });
-    await refresh();
+// Builds the full /api/agent-configs/save payload so single-field edits never drop other fields.
+function buildConfigPayload(
+  c: AgentConfig,
+  machines: ConsoleMachine[],
+  patch: Partial<{
+    name: string;
+    machineId: string;
+    kind: Kind;
+    model: string;
+    permissionMode: PermissionMode;
+    allowedCommands: string[];
+    description: string;
+    openToMembers: boolean;
+  }>,
+) {
+  const prevMachine = machines.find((m) => m.id === c.machineId);
+  const autoName = configName(prevMachine, c.kind, c.model || '');
+  const nextMachineId = patch.machineId ?? c.machineId;
+  const nextKind = patch.kind ?? c.kind;
+  const nextModel = (patch.model !== undefined ? patch.model : c.model || '').trim();
+  const nextMachine = machines.find((m) => m.id === nextMachineId);
+  const nextName =
+    patch.name !== undefined ? patch.name : c.name === autoName ? configName(nextMachine, nextKind, nextModel) : c.name;
+
+  const claude =
+    nextKind === 'claude'
+      ? {
+          permissionMode: patch.permissionMode ?? c.permissionMode ?? 'default',
+          allowedCommands: patch.allowedCommands ?? c.allowedCommands ?? [],
+        }
+      : {};
+
+  return {
+    id: c.id,
+    name: nextName,
+    machineId: nextMachineId,
+    kind: nextKind,
+    ...(nextModel && { model: nextModel }),
+    ...claude,
+    description: patch.description ?? c.description ?? '',
+    openToMembers: patch.openToMembers ?? Boolean(c.openToMembers),
+  };
+}
+
+function CreateAgentConfigPane({
+  machines,
+  onCancel,
+  onCreated,
+}: {
+  machines: ConsoleMachine[];
+  onCancel: () => void;
+  onCreated: (id: string) => void;
+}) {
+  const initialMachine = machines[0]?.id || '';
+  const nameFor = (mId: string, k: Kind, m: string) =>
+    configName(
+      machines.find((x) => x.id === mId),
+      k,
+      m.trim(),
+    );
+
+  const [machineId, setMachineId] = useState(initialMachine);
+  const [kind, setKind] = useState<Kind>('claude');
+  const [model, setModel] = useState('');
+  const [name, setName] = useState(() => nameFor(initialMachine, 'claude', ''));
+  const [permissionMode, setPermissionMode] = useState<PermissionMode>('default');
+  const [allowedCommands, setAllowedCommands] = useState('');
+  const [description, setDescription] = useState('');
+  const [openToMembers, setOpenToMembers] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  function updateAutoName(nextMachineId: string, nextKind: Kind, nextModel: string) {
+    if (name === nameFor(machineId, kind, model)) setName(nameFor(nextMachineId, nextKind, nextModel));
   }
-  async function remove() {
-    await request('/agent-configs/remove', { id: c.id });
-    await refresh();
+
+  const canCreate = Boolean(name.trim() && machineId);
+
+  async function submit() {
+    setBusy(true);
+    setError('');
+    try {
+      const trimmedModel = model.trim();
+      const claude = kind === 'claude' ? { permissionMode, allowedCommands: parseCommands(allowedCommands) } : {};
+      const result = await request<{ id: string }>('/agent-configs/save', {
+        name: name.trim(),
+        machineId,
+        kind,
+        ...(trimmedModel && { model: trimmedModel }),
+        ...claude,
+        description,
+        openToMembers,
+      });
+      onCreated(result.id);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
   }
+
   return (
-    <article className="card">
-      <div className="card-head">
-        <span className="card-icon card-icon--generic">
-          <Icon name="terminal" />
-        </span>
-        <div className="card-title">
-          <div className="card-title-row">
-            <strong>{c.name}</strong>
-            {isDefault && <Badge tone="ok">默认</Badge>}
-            {c.permissionMode && <span className="meta-tag mono">{c.permissionMode}</span>}
-            {c.openToMembers && <span className="meta-tag">成员可用</span>}
-          </div>
-          {c.name !== configName(machine, c.kind, c.model || '') && (
-            <p>
-              {details.map((text) => (
-                <span key={text}>{text}</span>
+    <>
+      <DetailHeader title="新建 Agent 配置" />
+      <div className="md-detail-scroll">
+        <PropSection title="基本配置">
+          <PropRow label="配置名称">
+            <input aria-label="配置名称" value={name} onChange={(e) => setName(e.target.value)} />
+          </PropRow>
+          <PropRow label="机器">
+            <select
+              aria-label="机器"
+              value={machineId}
+              onChange={(e) => {
+                updateAutoName(e.target.value, kind, model);
+                setMachineId(e.target.value);
+              }}
+            >
+              {machines.length === 0 && <option value="">请先添加机器</option>}
+              {machines.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                </option>
               ))}
-            </p>
+            </select>
+          </PropRow>
+          <PropRow label="Agent 类型">
+            <select
+              aria-label="Agent 类型"
+              value={kind}
+              onChange={(e) => {
+                const nextKind = e.target.value as Kind;
+                updateAutoName(machineId, nextKind, model);
+                setKind(nextKind);
+              }}
+            >
+              {agentKinds.map((k) => (
+                <option key={k.id} value={k.id}>
+                  {k.name}
+                </option>
+              ))}
+            </select>
+          </PropRow>
+          <PropRow label="模型">
+            <input
+              className="mono"
+              aria-label="模型"
+              placeholder="例如：sonnet"
+              value={model}
+              onChange={(e) => {
+                updateAutoName(machineId, kind, e.target.value);
+                setModel(e.target.value);
+              }}
+            />
+          </PropRow>
+          {kind === 'claude' && (
+            <>
+              <PropRow label="权限模式">
+                <select
+                  aria-label="权限模式"
+                  value={permissionMode}
+                  onChange={(e) => setPermissionMode(e.target.value as PermissionMode)}
+                >
+                  {permissionModes.map((m) => (
+                    <option key={m.id} value={m.id}>{`${m.id}：${m.note}`}</option>
+                  ))}
+                </select>
+              </PropRow>
+              <PropRow label="只允许执行的命令">
+                <AutoTextarea
+                  aria-label="只允许执行的命令"
+                  className="mono"
+                  minRows={2}
+                  placeholder="每行一个，例如：helper"
+                  value={allowedCommands}
+                  onChange={setAllowedCommands}
+                />
+              </PropRow>
+            </>
           )}
-        </div>
-        <div className="card-actions">
-          {!isDefault && (
-            <ActionButton run={makeDefault} onError={(message) => toast(message, 'error')}>
-              设为默认
-            </ActionButton>
-          )}
-          <button type="button" className="secondary" onClick={() => openConfig(c)}>
-            编辑
-          </button>
-          <button
-            type="button"
-            className="text-button danger"
-            onClick={() =>
-              confirm({
-                title: '删除 Agent 配置？',
-                body: `删除「${c.name}」后无法恢复。`,
-                confirmLabel: '删除',
-                onConfirm: remove,
-              })
-            }
-          >
-            删除
-          </button>
-        </div>
+          <PropRow label="成员可用" hint="群里开放给成员的绑定中，成员开的话题只在打开了这一项的配置里选">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={openToMembers}
+              aria-label="成员开的话题可以用"
+              className={openToMembers ? 'switch on' : 'switch'}
+              onClick={() => setOpenToMembers((v) => !v)}
+            >
+              <span className="switch-thumb" />
+            </button>
+          </PropRow>
+        </PropSection>
+        <PropSection title="说明">
+          <AutoTextarea
+            aria-label="说明"
+            minRows={3}
+            placeholder="什么样的任务用这套配置，开话题时给模型看，例如：写代码和改需求"
+            value={description}
+            onChange={setDescription}
+          />
+        </PropSection>
       </div>
-      {c.description && (
-        <div className="card-detail">
-          <span>{c.description}</span>
-        </div>
-      )}
-      {c.allowedCommands && (
-        <div className="card-detail">
-          <span>只允许执行的命令</span>
-          <span className="facts command-list">
-            {c.allowedCommands.map((command) => (
-              <span key={command}>
-                <b>{command}</b>
-              </span>
-            ))}
-          </span>
-        </div>
-      )}
-    </article>
+      <CreateFooter canCreate={canCreate} busy={busy} error={error} onCancel={onCancel} onCreate={submit} />
+    </>
   );
 }
 
-export function AgentConfigsPage(props: Props) {
-  const { state } = props;
-  return (
-    <section className="page">
-      <p className="page-note">开话题时按任务自动选择 Agent 配置，选不出来时用默认的那套。</p>
-      <div className="stack">
-        {state.agentConfigs.length ? (
-          state.agentConfigs.map((c) => <ConfigCard key={c.id} config={c} {...props} />)
-        ) : (
-          <EmptyState icon="terminal" title="暂无 Agent 配置" />
-        )}
+export function AgentConfigsPage({
+  state,
+  refresh,
+  toast,
+  confirm,
+  selectedId,
+  onSelect,
+  creating,
+  onStartCreate,
+  onCancelCreate,
+  onCreated,
+  onDirtyChange,
+}: MasterDetailPageProps) {
+  const selected = !creating
+    ? (state.agentConfigs.find((c) => c.id === selectedId) ?? state.agentConfigs[0] ?? null)
+    : null;
+
+  async function saveField(c: AgentConfig, patch: Parameters<typeof buildConfigPayload>[2]) {
+    await request('/agent-configs/save', buildConfigPayload(c, state.machines, patch));
+    await refresh();
+  }
+
+  const listItems = state.agentConfigs.map((c) => {
+    const machine = state.machines.find((m) => m.id === c.machineId);
+    const kindName = agentKinds.find((k) => k.id === c.kind)?.name || c.kind;
+    const isDefault = state.defaultAgentConfigId === c.id;
+    return (
+      <MasterItem
+        key={c.id}
+        active={selected?.id === c.id}
+        onClick={() => onSelect(c.id)}
+        title={c.name}
+        badge={isDefault ? <Badge tone="ok">默认</Badge> : undefined}
+        meta={[machine?.name, kindName, c.model].filter(Boolean).join(' · ')}
+        aside={c.openToMembers ? '成员可用' : undefined}
+      />
+    );
+  });
+
+  let detail;
+  if (creating) {
+    detail = <CreateAgentConfigPane machines={state.machines} onCancel={onCancelCreate} onCreated={onCreated} />;
+  } else if (!selected) {
+    detail = (
+      <div className="md-detail-empty">
+        <EmptyState icon="terminal" title="暂无 Agent 配置" />
       </div>
-    </section>
+    );
+  } else {
+    const isDefault = state.defaultAgentConfigId === selected.id;
+    detail = (
+      <div key={selected.id} className="md-detail">
+        <DetailHeader
+          title={selected.name}
+          badge={isDefault ? <Badge tone="ok">默认</Badge> : undefined}
+          actions={
+            <>
+              {!isDefault && (
+                <ActionButton
+                  run={async () => {
+                    await request('/agent-configs/default', { id: selected.id });
+                    await refresh();
+                  }}
+                  onError={(msg) => toast(msg, 'error')}
+                >
+                  设为默认
+                </ActionButton>
+              )}
+              <button
+                type="button"
+                className="icon danger"
+                aria-label="删除"
+                title="删除"
+                onClick={() =>
+                  confirm({
+                    title: '删除 Agent 配置？',
+                    body: `删除「${selected.name}」后无法恢复。`,
+                    confirmLabel: '删除',
+                    onConfirm: async () => {
+                      await request('/agent-configs/remove', { id: selected.id });
+                      await refresh();
+                    },
+                  })
+                }
+              >
+                <Icon name="trash" />
+              </button>
+            </>
+          }
+        />
+        <div className="md-detail-split">
+          <div className="md-detail-main">
+            <PropSection title="说明">
+              <InlineTextarea
+                fieldKey={`config-desc-${selected.id}`}
+                ariaLabel="说明"
+                value={selected.description || ''}
+                placeholder="什么样的任务用这套配置，开话题时给模型看"
+                minRows={3}
+                onSave={(description) => saveField(selected, { description })}
+                onDirtyChange={onDirtyChange}
+              />
+            </PropSection>
+            {selected.kind === 'claude' && (
+              <PropSection title="只允许执行的命令">
+                <InlineTextarea
+                  fieldKey={`config-cmds-${selected.id}`}
+                  ariaLabel="只允许执行的命令"
+                  mono
+                  value={selected.allowedCommands?.join('\n') || ''}
+                  placeholder="每行一个程序名，留空表示不限制"
+                  minRows={2}
+                  onSave={(text) => saveField(selected, { allowedCommands: parseCommands(text) })}
+                  onDirtyChange={onDirtyChange}
+                />
+              </PropSection>
+            )}
+          </div>
+
+          <aside className="md-detail-props">
+            <PropSection title="执行">
+              <PropRow label="配置名称">
+                <InlineText
+                  fieldKey={`config-name-${selected.id}`}
+                  ariaLabel="配置名称"
+                  value={selected.name}
+                  onSave={(name) => saveField(selected, { name: name.trim() })}
+                  onDirtyChange={onDirtyChange}
+                />
+              </PropRow>
+              <PropRow label="机器">
+                <InlineSelect
+                  ariaLabel="机器"
+                  value={selected.machineId}
+                  options={state.machines.map((m) => ({ value: m.id, label: m.name }))}
+                  onSave={(machineId) => saveField(selected, { machineId })}
+                  onError={(msg) => toast(msg, 'error')}
+                />
+              </PropRow>
+              <PropRow label="Agent 类型">
+                <InlineSelect
+                  ariaLabel="Agent 类型"
+                  value={selected.kind}
+                  options={agentKinds.map((k) => ({ value: k.id, label: k.name }))}
+                  onSave={(kind) => saveField(selected, { kind: kind as Kind })}
+                  onError={(msg) => toast(msg, 'error')}
+                />
+              </PropRow>
+              <PropRow label="模型">
+                <InlineText
+                  fieldKey={`config-model-${selected.id}`}
+                  ariaLabel="模型"
+                  mono
+                  value={selected.model || ''}
+                  placeholder="默认模型"
+                  onSave={(model) => saveField(selected, { model })}
+                  onDirtyChange={onDirtyChange}
+                />
+              </PropRow>
+              {selected.kind === 'claude' && (
+                <PropRow label="权限模式">
+                  <InlineSelect
+                    ariaLabel="权限模式"
+                    value={selected.permissionMode || 'default'}
+                    options={permissionModes.map((m) => ({ value: m.id, label: m.id }))}
+                    onSave={(permissionMode) =>
+                      saveField(selected, { permissionMode: permissionMode as PermissionMode })
+                    }
+                    onError={(msg) => toast(msg, 'error')}
+                  />
+                </PropRow>
+              )}
+            </PropSection>
+
+            <PropSection title="权限">
+              <PropRow label="成员可用" hint="群里开放给成员的绑定中，成员开的话题只在打开了这一项的配置里选">
+                <InlineSwitch
+                  label="成员开的话题可以用"
+                  checked={Boolean(selected.openToMembers)}
+                  onSave={(openToMembers) => saveField(selected, { openToMembers })}
+                  onError={(msg) => toast(msg, 'error')}
+                />
+              </PropRow>
+            </PropSection>
+          </aside>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <MasterDetail
+      title="Agent 配置"
+      createLabel="新建 Agent 配置"
+      onCreate={onStartCreate}
+      filters={<p className="prop-hint">开话题时按任务自动选择 Agent 配置，选不出来时用默认的那套。</p>}
+      list={listItems}
+      listEmpty={state.agentConfigs.length === 0 ? <p className="md-items-empty">暂无配置</p> : undefined}
+      detail={detail}
+    />
   );
 }

@@ -140,7 +140,7 @@ test('navigation switches the title, breadcrumb and page action, and closes the 
   await user.click(nav('Agent 配置'));
   expect(pageTitle()).toBe('Agent 配置');
   expect(nav('Agent 配置').querySelector('b')!.textContent).toBe('2');
-  expect(screen.getByRole('button', { name: '+ 新建 Agent 配置' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: '新建 Agent 配置' })).toBeTruthy();
 
   await user.click(nav('Skills'));
   expect(pageTitle()).toBe('Skills');
@@ -211,7 +211,8 @@ test('page headings hold only their titles and the page action without redundant
   await user.click(nav('项目'));
   expect(headings()).toEqual(['项目+ 新建项目']);
   await user.click(nav('Agent 配置'));
-  expect(headings()).toEqual(['Agent 配置+ 新建 Agent 配置']);
+  expect(screen.getByRole('heading', { level: 1, name: 'Agent 配置' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: '新建 Agent 配置' })).toBeTruthy();
   await user.click(nav('Skills'));
   expect(headings()).toEqual(['Skills+ 新建 skill']);
   await user.click(nav('自动化任务'));
@@ -621,7 +622,7 @@ test('project cards show the name, how the topics share the directory, the descr
   await waitFor(() => expect(screen.queryByText('portal')).toBeNull());
 });
 
-test('agent configuration cards show the machine, type, model, permission mode, description, members marker, default tag and allowed commands; they are created, edited, made default and deleted from the page', async () => {
+test('agent configurations master-detail supports selection, hash sync, per-field inline editing keeping other fields, default toggle, inline creation, and delete confirmation', async () => {
   const state = sampleState();
   state.agentConfigs[0].model = 'Seed';
   state.agentConfigs[0].allowedCommands = ['helper'];
@@ -650,64 +651,44 @@ test('agent configuration cards show the machine, type, model, permission mode, 
   await user.click(await screen.findByRole('button', { name: /^Agent 配置/ }));
 
   expect(screen.getByText('开话题时按任务自动选择 Agent 配置，选不出来时用默认的那套。')).toBeTruthy();
+  expect(screen.getByRole('heading', { level: 2, name: 'machine-b · Claude' })).toBeTruthy();
+  expect(screen.getByText('写代码和改需求')).toBeTruthy();
+  expect(screen.getByText('helper')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '设为默认' })).toBeNull();
 
-  const claude = card('machine-b · Claude');
-  expect(claude.querySelector('.card-icon use')!.getAttribute('href')).toBe('#i-terminal');
-  expect([...claude.querySelectorAll('.card-title p span')].map((s) => s.textContent)).toEqual([
-    'machine-b',
-    'Claude',
-    'Seed',
-  ]);
-  expect(within(claude).getByText('默认').className).toBe('badge');
-  expect(within(claude).queryByRole('button', { name: '设为默认' })).toBeNull();
-  expect(within(claude).getByText('default')).toBeTruthy();
-  expect(within(claude).getByText('成员可用')).toBeTruthy();
-  expect(within(claude).getByText('写代码和改需求')).toBeTruthy();
-  expect(within(claude).getByText('只允许执行的命令')).toBeTruthy();
-  expect(within(claude).getByText('helper')).toBeTruthy();
-  const codex = card('machine-b · Codex');
-  expect(codex.querySelector('.card-title p')).toBeNull(); // Its name already says machine and kind.
-  expect(codex.querySelector('.badge')).toBeNull();
-  expect(within(codex).queryByText('成员可用')).toBeNull();
-  expect(within(codex).getByRole('button', { name: '设为默认' })).toBeTruthy();
-  expect(within(codex).queryByText('只允许执行的命令')).toBeNull();
+  // Toggling openToMembers saves immediately and preserves all other fields (model, permissionMode, allowedCommands, description).
+  await user.click(screen.getByRole('switch', { name: '成员开的话题可以用' }));
+  expect(bodyOf(fetch, '/api/agent-configs/save')).toEqual({
+    id: 'c-1',
+    name: 'machine-b · Claude',
+    machineId: 'm-1',
+    kind: 'claude',
+    model: 'Seed',
+    permissionMode: 'default',
+    allowedCommands: ['helper'],
+    description: '写代码和改需求',
+    openToMembers: false,
+  });
 
-  await user.click(within(claude).getByRole('button', { name: '删除' }));
+  // Deleting default config asks confirmation and shows server refusal as error toast.
+  await user.click(screen.getByRole('button', { name: '删除' }));
   await user.click(within(dialog()).getByRole('button', { name: '删除' }));
   await waitFor(() => expect(dialog()).toBeNull());
   expect(bodyOf(fetch, '/api/agent-configs/remove')).toEqual({ id: 'c-1' });
   expect((await screen.findByRole('alert')).textContent).toBe('这是默认的 Agent 配置，先把另一套设为默认再删除。');
 
-  const beforeDefault = callsTo(fetch, '/api/state');
-  await user.click(within(codex).getByRole('button', { name: '设为默认' }));
+  // Switch to Codex config: URL hash updates and can make default.
+  await user.click(screen.getByRole('button', { name: /machine-b · Codex/ }));
+  expect(window.location.hash).toBe('#agentConfigs/c-2');
+  expect(screen.getByRole('heading', { level: 2, name: 'machine-b · Codex' })).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: '设为默认' }));
   expect(bodyOf(fetch, '/api/agent-configs/default')).toEqual({ id: 'c-2' });
-  await waitFor(() => expect(callsTo(fetch, '/api/state')).toBe(beforeDefault + 1));
-  expect(within(card('machine-b · Codex')).getByText('默认').className).toBe('badge');
-  expect(within(card('machine-b · Codex')).queryByRole('button', { name: '设为默认' })).toBeNull();
-  expect(within(card('machine-b · Claude')).getByRole('button', { name: '设为默认' })).toBeTruthy();
 
-  await user.click(screen.getByRole('button', { name: '+ 新建 Agent 配置' }));
-  await user.selectOptions(screen.getByLabelText('机器'), 'machine-c');
-  const before = callsTo(fetch, '/api/state');
-  await user.click(within(dialog()).getByRole('button', { name: '保存' }));
-  await waitFor(() => expect(dialog()).toBeNull());
-  expect(bodyOf(fetch, '/api/agent-configs/save')).toEqual({
-    name: 'machine-c · Claude',
-    machineId: 'm-2',
-    kind: 'claude',
-    permissionMode: 'default',
-    allowedCommands: [],
-    description: '',
-    openToMembers: false,
-  });
-  await waitFor(() => expect(callsTo(fetch, '/api/state')).toBe(before + 1));
-  expect(card('machine-c · Claude')).toBeTruthy();
-
-  await user.click(within(card('machine-b · Codex')).getByRole('button', { name: '编辑' }));
-  expect(within(dialog()).getByRole('heading', { name: '编辑 Agent 配置' })).toBeTruthy();
-  await user.type(screen.getByLabelText('模型'), 'gpt-5');
-  await user.click(within(dialog()).getByRole('button', { name: '保存' }));
-  await waitFor(() => expect(dialog()).toBeNull());
+  // Inline edit model on Codex (omits Claude-only fields).
+  await user.click(screen.getByRole('button', { name: '模型' }));
+  const modelInput = screen.getByRole('textbox', { name: '模型' });
+  await user.type(modelInput, 'gpt-5');
+  await user.click(screen.getByRole('button', { name: '保存' }));
   expect(bodyOf(fetch, '/api/agent-configs/save')).toEqual({
     id: 'c-2',
     name: 'machine-b · Codex · gpt-5',
@@ -718,11 +699,27 @@ test('agent configuration cards show the machine, type, model, permission mode, 
     openToMembers: false,
   });
 
-  await user.click(within(card('machine-c · Claude')).getByRole('button', { name: '删除' }));
+  // Inline create a new config (no modal): selects the created item.
+  await user.click(screen.getByRole('button', { name: '新建 Agent 配置' }));
+  expect(document.querySelector('dialog')).toBeNull();
+  await user.selectOptions(screen.getByLabelText('机器'), 'm-2');
+  await user.click(screen.getByRole('button', { name: '创建' }));
+  expect(bodyOf(fetch, '/api/agent-configs/save')).toEqual({
+    name: 'machine-c · Claude',
+    machineId: 'm-2',
+    kind: 'claude',
+    permissionMode: 'default',
+    allowedCommands: [],
+    description: '',
+    openToMembers: false,
+  });
+  await waitFor(() => expect(window.location.hash).toBe('#agentConfigs/c-9'));
+
+  // Delete the newly created config.
+  await user.click(screen.getByRole('button', { name: '删除' }));
   await user.click(within(dialog()).getByRole('button', { name: '删除' }));
   await waitFor(() => expect(dialog()).toBeNull());
   expect(bodyOf(fetch, '/api/agent-configs/remove')).toEqual({ id: 'c-9' });
-  await waitFor(() => expect(screen.queryByText('machine-c · Claude')).toBeNull());
 });
 
 test('sessions page defaults to non-closed topics, switches to all, filters by source, and shows empty states', async () => {
