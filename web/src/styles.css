@@ -331,9 +331,9 @@ td code { display: block; margin-top: 2px; font: var(--text-xs)/1.5 var(--mono);
 .binding-source { min-width: 0; }
 .binding-source strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 td .muted-cell { color: var(--faint); }
-td small.app-name { display: flex; align-items: center; gap: 6px; min-width: 0; }
-td small.app-name span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.app-name .avatar, .app-name .i { width: 15px; height: 15px; border-radius: 4px; }
+.app-name { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; vertical-align: top; }
+.app-name > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-name .avatar, .app-name .i { width: 16px; height: 16px; flex: none; border-radius: 4px; }
 td.row-action { text-align: right; vertical-align: top; white-space: nowrap; }
 td.row-action .secondary { height: 28px; padding: 0 10px; font-size: var(--text-xs); }
 td.row-action .text-button { height: 28px; padding: 0 8px; margin-left: 4px; font-size: var(--text-xs); }
