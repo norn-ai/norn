@@ -164,7 +164,7 @@ test('the sidebar groups the pages into connections, work configuration and what
   expect(groups).toEqual([
     ['连接管理', ['平台连接2', '机器连接5', '会话绑定1']],
     ['工作配置', ['项目2', 'Agent 配置2', 'Skills2']],
-    ['运行情况', ['会话2', '定时任务0', '连接日志']],
+    ['运行情况', ['会话2', '自动化任务0', '连接日志']],
   ]);
 });
 
@@ -214,8 +214,8 @@ test('page headings hold only their titles and the page action without redundant
   expect(headings()).toEqual(['Agent 配置+ 新建 Agent 配置']);
   await user.click(nav('Skills'));
   expect(headings()).toEqual(['Skills+ 新建 skill']);
-  await user.click(nav('定时任务'));
-  expect(headings()).toEqual(['定时任务']);
+  await user.click(nav('自动化任务'));
+  expect(headings()).toEqual(['自动化任务+ 新建自动化任务']);
   await user.click(nav('连接日志'));
   expect(headings()).toEqual(['连接日志']);
 });
@@ -1144,8 +1144,8 @@ test('schedules page shows empty state and renders schedules with run outcomes a
   const user = userEvent.setup();
   const { unmount } = render(<App />);
   await screen.findByText('工作助手');
-  await user.click(nav('定时任务'));
-  expect(screen.getByText(/暂无定时任务/)).toBeTruthy();
+  await user.click(nav('自动化任务'));
+  expect(screen.getByText('还没有自动化任务')).toBeTruthy();
   unmount();
   window.history.replaceState(null, '', '/');
 
@@ -1189,12 +1189,13 @@ test('schedules page shows empty state and renders schedules with run outcomes a
   stubFetch({ '/api/state': populated });
   render(<App />);
   await screen.findByText('工作助手');
-  await user.click(nav('定时任务'));
+  await user.click(nav('自动化任务'));
   expect(screen.getByText('每小时巡检告警')).toBeTruthy();
   expect(screen.getByText('独立运行')).toBeTruthy();
   expect(screen.getByText('已完成')).toBeTruthy();
   expect(screen.getByText('发现 1 条 5xx 告警并已发群通知')).toBeTruthy();
-  expect(screen.getByText('失败')).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: '查看全部记录（2）' }));
+  expect(within(dialog()).getByText('失败')).toBeTruthy();
   expect(screen.getByText('运行超过 30 分钟超时，已中止')).toBeTruthy();
 });
 
@@ -1394,4 +1395,170 @@ test('disabled machines hide refresh, direct-chat bindings hide edit, empty sess
   await user.click(nav('连接日志'));
   const logTime = document.querySelector('.log time')!.textContent!;
   expect(logTime).toMatch(/^\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2}$/);
+});
+
+test('automation tasks page filters, displays message-triggered and pending states, opens detail dialog, and runs management actions', async () => {
+  const state = sampleState();
+  state.bindings.push({
+    id: 'b-2',
+    name: '超时告警群',
+    appId: 'app-1',
+    chatId: 'oc_2',
+    chatType: 'group',
+    requireMention: true,
+    enabled: true,
+  });
+  state.schedules = [
+    {
+      id: '11111111-0000-4000-8000-000000000001',
+      bindingId: 'b-1',
+      mode: 'run',
+      trigger: 'cron',
+      cron: '0 * * * *',
+      timeZone: 'Asia/Shanghai',
+      task: '每小时巡检告警',
+      paused: false,
+      createdBy: {},
+      createdAt: Date.UTC(2026, 10, 6, 0, 0),
+      handledUntil: Date.UTC(2026, 10, 6, 1, 0),
+      count: 2,
+      phrase: '每小时整点',
+      next: Date.UTC(2026, 10, 6, 2, 0),
+      active: false,
+      runs: [
+        {
+          due: Date.UTC(2026, 10, 6, 0, 0),
+          at: Date.UTC(2026, 10, 6, 0, 0),
+          outcome: 'failed',
+          n: 1,
+          reason: '运行超过 30 分钟超时，已中止',
+        },
+        {
+          due: Date.UTC(2026, 10, 6, 1, 0),
+          at: Date.UTC(2026, 10, 6, 1, 0),
+          outcome: 'done',
+          n: 2,
+          manual: true,
+          sentCount: 1,
+          conclusion: '发现 1 条 5xx 告警并已发群通知',
+        },
+      ],
+    },
+    {
+      id: '22222222-0000-4000-8000-000000000002',
+      bindingId: 'b-2',
+      mode: 'run',
+      trigger: 'message',
+      senderIds: ['bot-1'],
+      task: '收到超时卡片后核对任务明细',
+      paused: false,
+      createdBy: { api: true },
+      createdAt: Date.UTC(2026, 10, 6, 0, 0),
+      handledUntil: Date.UTC(2026, 10, 6, 1, 0),
+      count: 1,
+      phrase: '只认 巡检助手',
+      next: null,
+      active: true,
+      pendingCount: 2,
+      runs: [
+        {
+          due: Date.UTC(2026, 10, 6, 1, 5),
+          at: Date.UTC(2026, 10, 6, 1, 5),
+          outcome: 'done',
+          n: 1,
+          messageCount: 2,
+          conclusion: '已核对 2 张卡片，无需打扰',
+        },
+      ],
+    },
+    {
+      id: '33333333-0000-4000-8000-000000000003',
+      bindingId: 'b-1',
+      mode: 'run',
+      trigger: 'cron',
+      cron: '0 9 * * 1-5',
+      timeZone: 'Asia/Shanghai',
+      task: '工作日早上汇总提交',
+      paused: true,
+      createdBy: {},
+      createdAt: Date.UTC(2026, 10, 5, 0, 0),
+      handledUntil: Date.UTC(2026, 10, 5, 1, 0),
+      count: 0,
+      phrase: '每周一至周五 09:00',
+      next: null,
+      active: false,
+      runs: [],
+    },
+  ];
+  const fetch = stubFetch({
+    '/api/state': () => state,
+    '/api/schedules/run': { ok: true },
+    '/api/schedules/pause': ({ id }: { id: string }) => {
+      const s = state.schedules.find((x) => x.id === id);
+      if (s) s.paused = true;
+      return { ok: true };
+    },
+    '/api/schedules/resume': ({ id }: { id: string }) => {
+      const s = state.schedules.find((x) => x.id === id);
+      if (s) s.paused = false;
+      return { ok: true };
+    },
+    '/api/schedules/remove': ({ id }: { id: string }) => {
+      state.schedules = state.schedules.filter((x) => x.id !== id);
+      return { ok: true };
+    },
+  });
+  const user = userEvent.setup();
+  window.history.replaceState(null, '', '/#schedules');
+  render(<App />);
+  expect(await screen.findByRole('heading', { level: 1, name: '自动化任务' })).toBeTruthy();
+
+  // Message-triggered card shows trigger summary, pendingCount, and disabled 立即运行 while active.
+  const msgCard = screen.getByText('收到超时卡片后核对任务明细').closest('article')!;
+  expect(within(msgCard).getByText('收到消息时 · 只认 巡检助手')).toBeTruthy();
+  expect(within(msgCard).getByText('还有 2 条消息等这次运行结束')).toBeTruthy();
+  const activeRunBtn = within(msgCard).getByRole('button', { name: '立即运行' }) as HTMLButtonElement;
+  expect(activeRunBtn.disabled).toBe(true);
+  expect(activeRunBtn.title).toBe('正在运行');
+
+  // Cron card shows only the latest run, and detail dialog shows all runs including failed reason styling.
+  const cronCard = () => screen.getByText('每小时巡检告警').closest('article')!;
+  expect(within(cronCard()).getByText('定时 · 每小时整点（Asia/Shanghai）')).toBeTruthy();
+  expect(within(cronCard()).getByText('发现 1 条 5xx 告警并已发群通知')).toBeTruthy();
+  expect(within(cronCard()).queryByText('运行超过 30 分钟超时，已中止')).toBeNull();
+  await user.click(within(cronCard()).getByRole('button', { name: '查看全部记录（2）' }));
+  expect(within(dialog()).getByText('运行超过 30 分钟超时，已中止').className).toBe('schedule-run-error');
+  expect(within(dialog()).getByText(/手动运行/)).toBeTruthy();
+  await user.click(within(dialog()).getByRole('button', { name: '关闭' }));
+
+  // Filter by status and source.
+  await user.click(screen.getByRole('button', { name: '已暂停' }));
+  expect(screen.getByText('工作日早上汇总提交')).toBeTruthy();
+  expect(screen.queryByText('每小时巡检告警')).toBeNull();
+  await user.click(screen.getByRole('button', { name: '全部' }));
+  await user.selectOptions(screen.getByLabelText('来源'), 'b-2');
+  expect(screen.getByText('收到超时卡片后核对任务明细')).toBeTruthy();
+  expect(screen.queryByText('每小时巡检告警')).toBeNull();
+  await user.selectOptions(screen.getByLabelText('来源'), '');
+
+  // Run now, pause, resume, and delete (cancel then confirm).
+  await user.click(within(cronCard()).getByRole('button', { name: '立即运行' }));
+  expect(bodyOf(fetch, '/api/schedules/run')).toEqual({ id: '11111111-0000-4000-8000-000000000001' });
+
+  await user.click(within(cronCard()).getByRole('button', { name: '暂停' }));
+  expect(bodyOf(fetch, '/api/schedules/pause')).toEqual({ id: '11111111-0000-4000-8000-000000000001' });
+  await waitFor(() => expect(within(cronCard()).getByRole('button', { name: '恢复' })).toBeTruthy());
+
+  await user.click(within(cronCard()).getByRole('button', { name: '恢复' }));
+  expect(bodyOf(fetch, '/api/schedules/resume')).toEqual({ id: '11111111-0000-4000-8000-000000000001' });
+
+  await user.click(within(cronCard()).getByRole('button', { name: '删除' }));
+  expect(within(dialog()).getByRole('heading', { name: '删除自动化任务？' })).toBeTruthy();
+  await user.click(within(dialog()).getByRole('button', { name: '取消' }));
+  expect(callsTo(fetch, '/api/schedules/remove')).toBe(0);
+
+  await user.click(within(cronCard()).getByRole('button', { name: '删除' }));
+  await user.click(within(dialog()).getByRole('button', { name: '删除' }));
+  await waitFor(() => expect(dialog()).toBeNull());
+  expect(bodyOf(fetch, '/api/schedules/remove')).toEqual({ id: '11111111-0000-4000-8000-000000000001' });
 });

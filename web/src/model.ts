@@ -1,5 +1,5 @@
 import type { ClientStatus } from '../../clients.ts';
-import type { ConsoleSchedule, ConsoleState } from '../../console-state.ts';
+import type { ConsoleRun, ConsoleSchedule, ConsoleState } from '../../console-state.ts';
 import type { Skills } from '../../skills.ts';
 import type { Binding, Kind, PermissionMode, WorkMode } from '../../state.ts';
 import type { BridgeState } from './useBridge.ts';
@@ -165,6 +165,25 @@ export function formatTranscriptTime(at?: string) {
 export function scheduleModeLabel(mode: string, topicTitle?: string | null) {
   if (mode === 'run') return '独立运行';
   return topicTitle ? `发进话题「${topicTitle}」` : '发进话题';
+}
+
+// One-line summary of how an automation task triggers: cron schedule with time zone, or message trigger phrase.
+export function scheduleTriggerLabel(s: Pick<ConsoleSchedule, 'trigger' | 'phrase' | 'timeZone'>) {
+  if (s.trigger === 'message') return `收到消息时 · ${s.phrase}`;
+  return s.timeZone ? `定时 · ${s.phrase}（${s.timeZone}）` : `定时 · ${s.phrase}`;
+}
+
+// Secondary metadata of one automation run: sequence number, manual/message trigger origin, sent messages, bound topic.
+export function scheduleRunMeta(run: ConsoleRun) {
+  return [
+    run.n != null ? `第 ${run.n} 次` : '',
+    run.manual ? '手动运行' : '',
+    run.messageCount ? `由 ${run.messageCount} 条消息触发` : '',
+    run.sentCount ? `发了 ${run.sentCount} 条消息` : '',
+    run.outcome === 'done' && run.topicId ? '已绑定话题' : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
 }
 
 // Badge of a schedule's overall status.
