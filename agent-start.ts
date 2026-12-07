@@ -22,10 +22,17 @@ export const launchTimeoutMs = 60000;
 
 const brief = (e: Error) => publicText(e.message).split('\n')[0].slice(0, 200);
 
+export type LaunchKnowledgeBase = { name: string; description: string; activeCount: number };
+
 // Builds the standing prompt passed to prepareLaunch for a project: when a project has two or more repositories, the agent starts in the
 // parent directory above their checkouts or worktrees rather than inside a repository, so Bridge prepends one generated line naming those
-// directories and how they are arranged before the owner's own prompt. Projects with zero or one repository get only the owner's prompt.
-export function projectLaunchPrompt(project: Project | undefined, branch?: string) {
+// directories and how they are arranged; when the project (or all projects) has knowledge bases, Bridge also prepends a short section
+// listing those knowledge bases and telling the agent to search them before acting, before the owner's own prompt.
+export function projectLaunchPrompt(
+  project: Project | undefined,
+  branch?: string,
+  knowledgeBases: LaunchKnowledgeBase[] = [],
+) {
   let layout: string | undefined;
   if (project && project.repos.length >= 2) {
     const dirs = repoDirNames(project.repos)
@@ -37,8 +44,20 @@ export function projectLaunchPrompt(project: Project | undefined, branch?: strin
       layout = `当前目录下有这些仓库：${dirs}，都在分支 ${branch} 上。`;
     }
   }
+  let knowledgeSection: string | undefined;
+  if (knowledgeBases.length) {
+    const lines = knowledgeBases.map((kb) =>
+      kb.description
+        ? `- ${kb.name}（${kb.activeCount} 条有效条目）：${kb.description}`
+        : `- ${kb.name}（${kb.activeCount} 条有效条目）`,
+    );
+    knowledgeSection = [
+      '当前可用的知识库（做事前先用 bridge-knowledge search 查阅，具体用法见 bridge-knowledge --help）：',
+      ...lines,
+    ].join('\n');
+  }
   const owner = project?.prompt?.trim() || undefined;
-  const parts = [layout, owner].filter((part): part is string => Boolean(part));
+  const parts = [layout, knowledgeSection, owner].filter((part): part is string => Boolean(part));
   return parts.length ? parts.join('\n') : undefined;
 }
 
@@ -139,6 +158,7 @@ function chooseConfig(
 export type StartDeps = Pick<Operations, 'prepareWorkspace' | 'prepareLaunch'> & {
   runtime: MachineRuntime;
   placeSkills?: (m: Machine, cwd: string, kind: Kind, skills: string[]) => Promise<string[]>;
+  knowledgeForProject?: (project: Project | undefined) => LaunchKnowledgeBase[];
 };
 
 // Prepares the workspace (unless existingCwd is given for a legacy non-routed topic), places project skills, prepares the launch command,
@@ -200,7 +220,8 @@ export async function startAgentSession(
     }
   }
 
-  const prompt = projectLaunchPrompt(project, branch);
+  const knowledgeBases = deps.knowledgeForProject?.(project) ?? [];
+  const prompt = projectLaunchPrompt(project, branch, knowledgeBases);
 
   const launch = async (sessionToResume?: string): Promise<{ agent: string; resumed: boolean }> => {
     const { args, resumed } = await deps.prepareLaunch(

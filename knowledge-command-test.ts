@@ -1,0 +1,232 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { serve } from './client.ts';
+import type { ControlApi, Peer } from './link.ts';
+import { Store } from './core.ts';
+import { KnowledgeStore } from './knowledge.ts';
+import { AgentKnowledge } from './agent-knowledge.ts';
+import { saveProject } from './projects.ts';
+import { main, usage } from './knowledge-command.ts';
+import type { App, Binding, Machine, Topic } from './state.ts';
+
+function capture() {
+  let out = '';
+  let err = '';
+  return {
+    stdout: { write: (s: string) => (out += s) },
+    stderr: { write: (s: string) => (err += s) },
+    out: () => out,
+    err: () => err,
+  };
+}
+
+async function cliFixture() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-kb-cli-'));
+  const sock = path.join(dir, 'client.sock');
+  const store = new Store(dir);
+  const ks = new KnowledgeStore(path.join(dir, 'tasks.db'));
+
+  const machine: Machine = { id: 'm1', name: 'worker-a', enabled: true };
+  const app: App = {
+    id: 'a1',
+    name: '助手',
+    appId: 'cli_a',
+    appSecret: 'sec',
+    domain: 'feishu',
+    allowedUsers: ['ou_owner'],
+    enabled: true,
+    verifiedAt: 1,
+  };
+  const project = saveProject(store, { name: '研发项目', repos: [], knowledgeBases: ['研发库'] }, ['研发库']);
+  const binding: Binding = {
+    id: 'b1',
+    name: '研发群',
+    appId: app.id,
+    chatId: 'oc_1',
+    chatType: 'group',
+    requireMention: true,
+    enabled: true,
+    defaultProjectId: project.id,
+  };
+  const topic: Topic = {
+    id: 't1',
+    bindingId: binding.id,
+    appId: app.id,
+    chatId: binding.chatId,
+    rootId: 'om_root',
+    machineId: machine.id,
+    agent: 'pane-1',
+    agentName: 'agent-1',
+    title: '排查问题',
+    state: 'ready',
+    error: '',
+    messageIds: ['om_root'],
+    replySeq: 0,
+    reactions: [],
+    cards: [],
+    createdAt: 1000,
+    projectId: project.id,
+    opener: { id: 'ou_owner', name: '所有者', owner: true },
+  };
+  store.data.machines.push(machine);
+  store.data.apps.push(app);
+  store.data.bindings.push(binding);
+  store.data.topics.push(topic);
+  ks.saveBase({ name: '研发库', description: '研发团队事实和约定', shared: false });
+
+  const handler = new AgentKnowledge(store, ks, {
+    callerAgent: (m, req, command) => {
+      if (typeof req.agent !== 'string' || !req.agent)
+        throw Error(`缺少 Agent 的引用：${command} 要由运行时里的 Agent 运行`);
+      return req.agent;
+    },
+    resolveTopic: async (m, agent) =>
+      store.data.topics.find((t) => t.machineId === m.id && t.agent === agent && t.state === 'ready'),
+    resolveSchedule: () => undefined,
+  });
+
+  const peer: Peer<ControlApi> = {
+    call: (async (method: string, params: { op: string; body: unknown }) => {
+      assert.equal(method, 'knowledge');
+      return handler.call(machine, params.op, params.body);
+    }) as Peer<ControlApi>['call'],
+  };
+
+  const server = await serve(sock, () => peer);
+  const env = { BRIDGE_CLIENT_SOCKET: sock };
+
+  return {
+    env,
+    ks,
+    close: async () => {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      ks.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+test('bridge-knowledge --help prints usage and invalid args exit with code 2', async () => {
+  const h = capture();
+  assert.equal(await main(['--help'], { stdout: h.stdout, stderr: h.stderr }), 0);
+  assert.equal(h.out(), usage);
+  assert.equal(h.err(), '');
+
+  const bad = capture();
+  assert.equal(await main(['unknown-op'], { stdout: bad.stdout, stderr: bad.stderr }), 2);
+  assert.match(bad.err(), /未知的操作/);
+});
+
+test('bridge-knowledge supports bases, add, search, read, update, supersede, history and --json over client socket', async () => {
+  const f = await cliFixture();
+  try {
+    // bases
+    const b = capture();
+    assert.equal(await main(['bases', '--agent', 'pane-1'], { env: f.env, stdout: b.stdout, stderr: b.stderr }), 0);
+    assert.match(b.out(), /研发库/);
+
+    // add with --json and repeatable --message
+    const added = capture();
+    assert.equal(
+      await main(
+        [
+          'add',
+          '--agent',
+          'pane-1',
+          '--base',
+          '研发库',
+          '--title',
+          '灰度发布比例',
+          '--summary',
+          '灰度默认先放 5% 流量',
+          '--body',
+          '灰度观察 30 分钟无异常再放全量。',
+          '--kind',
+          'convention',
+          '--confidence',
+          'confirmed',
+          '--message',
+          'om_m1',
+          '--message',
+          'om_m2',
+          '--json',
+        ],
+        { env: f.env, stdout: added.stdout, stderr: added.stderr },
+      ),
+      0,
+    );
+    const created = JSON.parse(added.out()).entry;
+    assert.equal(created.title, '灰度发布比例');
+    assert.equal(created.sources.length, 3);
+
+    // search (Chinese 2-char substring)
+    const searched = capture();
+    assert.equal(
+      await main(['search', '灰度', '--agent', 'pane-1'], {
+        env: f.env,
+        stdout: searched.stdout,
+        stderr: searched.stderr,
+      }),
+      0,
+    );
+    assert.match(searched.out(), /灰度发布比例/);
+    assert.match(searched.out(), new RegExp(created.id));
+
+    // read
+    const read = capture();
+    assert.equal(
+      await main(['read', created.id, '--agent', 'pane-1'], { env: f.env, stdout: read.stdout, stderr: read.stderr }),
+      0,
+    );
+    assert.match(read.out(), /灰度观察 30 分钟无异常再放全量/);
+
+    // update
+    const updated = capture();
+    assert.equal(
+      await main(
+        ['update', created.id, '--agent', 'pane-1', '--summary', '灰度默认先放 10% 流量', '--note', '群里改为 10%'],
+        { env: f.env, stdout: updated.stdout, stderr: updated.stderr },
+      ),
+      0,
+    );
+    assert.match(updated.out(), /已更新/);
+
+    // supersede
+    const sup = capture();
+    assert.equal(
+      await main(['supersede', created.id, '--agent', 'pane-1', '--reason', '改为按机房灰度'], {
+        env: f.env,
+        stdout: sup.stdout,
+        stderr: sup.stderr,
+      }),
+      0,
+    );
+    assert.match(sup.out(), /已标记失效/);
+
+    // history
+    const hist = capture();
+    assert.equal(
+      await main(['history', created.id, '--agent', 'pane-1'], {
+        env: f.env,
+        stdout: hist.stdout,
+        stderr: hist.stderr,
+      }),
+      0,
+    );
+    assert.match(hist.out(), /标记失效/);
+    assert.match(hist.out(), /群里改为 10%/);
+
+    // non-topic agent rejected with exit code 1
+    const denied = capture();
+    assert.equal(
+      await main(['bases', '--agent', 'pane-other'], { env: f.env, stdout: denied.stdout, stderr: denied.stderr }),
+      1,
+    );
+    assert.match(denied.err(), /不属于任何进行中的飞书话题或自动化任务运行/);
+  } finally {
+    await f.close();
+  }
+});
