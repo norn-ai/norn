@@ -23,7 +23,8 @@ const pageTitle = () => screen.getByRole('heading', { level: 1 }).textContent;
 // In these tests, ! after a DOM query marks an element that the test has just rendered; the open dialog is one too, except where a test
 // expects none and checks that with toBeNull.
 const card = (name: string) => screen.getByText(name).closest('article')!;
-const nav = (name: string) => screen.getByRole('button', { name: new RegExp(`^${name}`) });
+const nav = (name: string) =>
+  within(document.querySelector<HTMLElement>('.sidebar')!).getByRole('button', { name: new RegExp(`^${name}`) });
 const dialog = () => document.querySelector('dialog')!;
 const avatar = '/api/apps/avatar?id=app-1&v=1700000000000';
 
@@ -135,7 +136,7 @@ test('navigation switches the title, breadcrumb and page action, and closes the 
   await user.click(nav('项目'));
   expect(pageTitle()).toBe('项目');
   expect(nav('项目').querySelector('b')!.textContent).toBe('2');
-  expect(screen.getByRole('button', { name: '+ 新建项目' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: '新建项目' })).toBeTruthy();
 
   await user.click(nav('Agent 配置'));
   expect(pageTitle()).toBe('Agent 配置');
@@ -209,7 +210,8 @@ test('page headings hold only their titles and the page action without redundant
   await user.click(nav('会话绑定'));
   expect(headings()).toEqual(['会话绑定']);
   await user.click(nav('项目'));
-  expect(headings()).toEqual(['项目+ 新建项目']);
+  expect(screen.getByRole('heading', { level: 1, name: '项目' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: '新建项目' })).toBeTruthy();
   await user.click(nav('Agent 配置'));
   expect(screen.getByRole('heading', { level: 1, name: 'Agent 配置' })).toBeTruthy();
   expect(screen.getByRole('button', { name: '新建 Agent 配置' })).toBeTruthy();
@@ -562,9 +564,10 @@ test('editing a binding changes its defaults by its id, closes the form and fetc
   expect(within(row).getByText('Agent 配置：machine-b · Codex')).toBeTruthy();
 });
 
-test('project cards show the name, how the topics share the directory, the description and what the project holds; they are created, edited and deleted from the page', async () => {
+test('projects master-detail supports selection, hash sync, per-field inline editing keeping other fields, inline creation, and delete confirmation', async () => {
   const state = sampleState();
   state.projects[0].skills = ['deploy-notes'];
+  state.projects[0].prompt = '只读，不改代码';
   const fetch = stubFetch({
     '/api/state': () => state,
     '/api/projects/save': (body: ConsoleState['projects'][number]) => {
@@ -578,48 +581,53 @@ test('project cards show the name, how the topics share the directory, the descr
       return { ok: true };
     },
   });
-  const projectCard = (name: string) => screen.getByText(name, { selector: 'strong' }).closest('article')!;
   const user = userEvent.setup();
   render(<App />);
   await user.click(await screen.findByRole('button', { name: /^项目/ }));
 
-  const webapp = projectCard('webapp');
-  expect(webapp.querySelector('.card-icon use')!.getAttribute('href')).toBe('#i-folder');
-  expect(within(webapp).getByText('每个话题独立')).toBeTruthy();
-  expect(within(webapp).getByText('示例服务')).toBeTruthy();
-  expect(within(webapp).getByText('个仓库').querySelector('b')!.textContent).toBe('1');
-  expect(within(webapp).getByText('个 skill').querySelector('b')!.textContent).toBe('1');
-  expect(within(projectCard('test')).getByText('所有话题共用')).toBeTruthy();
-  expect(within(projectCard('test')).getByText('个仓库').querySelector('b')!.textContent).toBe('0');
+  expect(screen.getByRole('heading', { level: 2, name: 'webapp' })).toBeTruthy();
+  expect(screen.getByText('示例服务')).toBeTruthy();
+  expect(screen.getByText('只读，不改代码')).toBeTruthy();
 
-  await user.click(screen.getByRole('button', { name: '+ 新建项目' }));
-  await user.type(screen.getByLabelText('项目名称'), 'portal');
-  const before = callsTo(fetch, '/api/state');
-  await user.click(within(dialog()).getByRole('button', { name: '保存' }));
-  await waitFor(() => expect(dialog()).toBeNull());
-  expect(bodyOf(fetch, '/api/projects/save')).toMatchObject({ name: 'portal', workMode: 'isolated' });
-  await waitFor(() => expect(callsTo(fetch, '/api/state')).toBe(before + 1));
-  expect(within(projectCard('portal')).getByText('每个话题独立')).toBeTruthy();
+  // Instant-save workMode preserves description, prompt, repos, and skills.
+  await user.selectOptions(screen.getByLabelText('工作目录'), 'shared');
+  expect(bodyOf(fetch, '/api/projects/save')).toEqual({
+    id: 'p-1',
+    name: 'webapp',
+    description: '示例服务',
+    prompt: '只读，不改代码',
+    repos: ['git@github.com:example/webapp.git'],
+    workMode: 'shared',
+    skills: ['deploy-notes'],
+  });
 
-  await user.click(within(projectCard('test')).getByRole('button', { name: '编辑' }));
-  expect(within(dialog()).getByRole('heading', { name: '编辑项目' })).toBeTruthy();
-  await user.type(screen.getByLabelText('描述'), '测试用');
-  await user.click(within(dialog()).getByRole('button', { name: '保存' }));
-  await waitFor(() => expect(dialog()).toBeNull());
-  expect(bodyOf(fetch, '/api/projects/save')).toMatchObject({ id: 'p-2', description: '测试用' });
-  expect(await screen.findByText('测试用')).toBeTruthy();
-
-  await user.click(within(projectCard('webapp')).getByRole('button', { name: '删除' }));
+  // Deleting p-1 asks confirmation and shows refusal as error toast.
+  await user.click(screen.getByRole('button', { name: '删除' }));
   await user.click(within(dialog()).getByRole('button', { name: '删除' }));
   await waitFor(() => expect(dialog()).toBeNull());
   expect(bodyOf(fetch, '/api/projects/remove')).toEqual({ id: 'p-1' });
   expect((await screen.findByRole('alert')).textContent).toBe('请先修改使用该项目的会话绑定');
-  expect(projectCard('webapp')).toBeTruthy();
-  await user.click(within(projectCard('portal')).getByRole('button', { name: '删除' }));
+
+  // Switch to test project and inline-edit description.
+  await user.click(screen.getByRole('button', { name: /test/ }));
+  expect(window.location.hash).toBe('#projects/p-2');
+  await user.click(screen.getByRole('button', { name: '描述' }));
+  await user.type(screen.getByRole('textbox', { name: '描述' }), '测试用');
+  await user.click(screen.getByRole('button', { name: '保存' }));
+  expect(bodyOf(fetch, '/api/projects/save')).toMatchObject({ id: 'p-2', description: '测试用' });
+
+  // Inline create a new project (no modal) and then delete it.
+  await user.click(screen.getByRole('button', { name: '新建项目' }));
+  expect(document.querySelector('dialog')).toBeNull();
+  await user.type(screen.getByLabelText('项目名称'), 'portal');
+  await user.click(screen.getByRole('button', { name: '创建' }));
+  expect(bodyOf(fetch, '/api/projects/save')).toMatchObject({ name: 'portal', workMode: 'isolated' });
+  await waitFor(() => expect(window.location.hash).toBe('#projects/p-9'));
+
+  await user.click(screen.getByRole('button', { name: '删除' }));
   await user.click(within(dialog()).getByRole('button', { name: '删除' }));
   await waitFor(() => expect(dialog()).toBeNull());
   expect(bodyOf(fetch, '/api/projects/remove')).toEqual({ id: 'p-9' });
-  await waitFor(() => expect(screen.queryByText('portal')).toBeNull());
 });
 
 test('agent configurations master-detail supports selection, hash sync, per-field inline editing keeping other fields, default toggle, inline creation, and delete confirmation', async () => {
@@ -1384,9 +1392,8 @@ test('disabled machines hide refresh, direct-chat bindings hide edit, empty sess
   expect(p2pRow.querySelector('td[data-label="会话"]')!.textContent).toBe('—');
 
   await user.click(nav('项目'));
-  const webapp = screen.getByText('webapp', { selector: 'strong' }).closest('article')!;
-  expect(within(webapp).getByText('deploy-notes')).toBeTruthy();
-  expect(within(webapp).getByText('含 Agent 说明')).toBeTruthy();
+  expect(screen.getByLabelText('deploy-notes')).toBeTruthy();
+  expect(screen.getByText('只读，不改代码')).toBeTruthy();
 
   await user.click(nav('连接日志'));
   const logTime = document.querySelector('.log time')!.textContent!;
