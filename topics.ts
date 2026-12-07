@@ -179,6 +179,22 @@ function splitHandbacks(handbacks: Handback[]) {
   }
   return { taken: handbacks.slice(0, count), left: handbacks.slice(count) };
 }
+// What waits for an agent, from handbacks: in the order Bridge kept them, each event once (a handback with the id of an earlier one is
+// that event told again), and of the notices about one opened topic only the latest, since it tells how that topic stands now, such as
+// that its agent exited after it waited in the terminal.
+function waitingInOrder(handbacks: Handback[]) {
+  const sorted = [...handbacks].sort((x, y) => x.at - y.at);
+  const seen = new Set<string>();
+  const once: Handback[] = [];
+  for (const handback of sorted) {
+    if (seen.has(handback.id)) continue;
+    seen.add(handback.id);
+    once.push(handback);
+  }
+  const superseded = (handback: Handback, i: number) =>
+    handback.opened != null && once.slice(i + 1).some((later) => later.opened === handback.opened);
+  return once.filter((handback, i) => !superseded(handback, i));
+}
 // What the agent gets when it is free: the digests, framed as ever, and then each handback, which frames itself.
 const handoverPrompt = (digests: Digest[], dropped: number, handbacks: Handback[]) =>
   [...(digests.length ? [digestPrompt(digests, dropped)] : []), ...handbacks.map((handback) => handback.text)].join(
@@ -545,21 +561,33 @@ export class Topics {
     return this.giveResident(a, b, msg, { reaction: r ? r.messageId : undefined });
   }
   // Begins a session of the resident agent of binding b, which runs in the project and as the configuration of the binding (see
-  // routeResident), and gives it message msg: the message of the owner that found no session, or what Bridge has to tell the resident when
-  // it has no session. Its first prompt opens the day (see sessionPreamble), and what waited for the sessions before it goes to it (see
-  // moveWaiting). reaction is as for begin. Returns {topic, delivered} like begin.
-  beginResident(a: App, b: Binding, msg: Message, { reaction }: { reaction?: string } = {}) {
+  // routeResident). Its first prompt opens the day (see sessionPreamble), then carries what waits for the resident (see forward), and ends
+  // with msg, the message of the owner that found no session. Without msg, Bridge begins the session to give it handback, what it has to
+  // tell the resident when the resident has no session; such a session has no message of the chat, and its root is a made-up id.
+  //
+  // What waited for the sessions before it moves to the new session (see moveWaiting), and handback joins it, before anything is awaited:
+  // the delivery of the first prompt is queued (see deliver), so all of it is on the session, on disk, before the agent starts. It leaves
+  // the session only once the runtime took the prompt; a session that cannot start keeps it, and the next session that begins takes it
+  // over. reaction is as for begin. Returns {topic, delivered} like begin.
+  beginResident(
+    a: App,
+    b: Binding,
+    msg: Message | undefined,
+    { reaction, handback }: { reaction?: string; handback?: Omit<Handback, 'at'> } = {},
+  ) {
     const { resident } = b;
     if (!resident) throw Error('这个聊天没有开启常驻 Agent');
-    const context = [this.residentPreamble(b), msg.context].filter(Boolean).join('\n\n');
-    const started = this.begin(a, b, msg.messageId, {
+    const first = msg ?? { messageId: 'bridge:' + uuid(), content: '' };
+    const context = [this.residentPreamble(b), first.context].filter(Boolean).join('\n\n');
+    const started = this.begin(a, b, first.messageId, {
       title: residentTitle(this.now()),
-      msg: { ...msg, context },
+      msg: { ...first, context },
       reaction,
       fields: { resident: { posted: [] }, projectId: resident.projectId, agentConfigId: resident.agentConfigId },
     });
     for (const earlier of this.residentSessions(b))
       if (['failed', 'closed'].includes(earlier.state)) this.moveWaiting(earlier, started.topic);
+    if (handback) this.keepHandback(started.topic, handback);
     return started;
   }
   // What the first prompt of a new session of the resident agent of binding b says before its message (see sessionPreamble): the handoff of
@@ -880,13 +908,17 @@ export class Topics {
     }
     // A failure that keeps the message from the agent is told to the thread, and to the topic that asked when the message is its own.
     const fail = (text: string) => this.notifyFailure(a, t, text, msg);
+    const opening = !agent;
     if (!agent && !(await this.open(a, b, t, fail))) return;
     // An adopted topic that gets here is ready, with its agent.
     const cwd = t.adopted ? agent!.cwd : t.cwd;
     const signed = this.signed(b, msg, await this.attach(a, t, msg, cwd));
     const thread = msg.inThread ? await this.threadContext(a, b, t, msg, cwd) : undefined;
-    const context = [msg.context, thread?.text].filter(Boolean).join('\n\n');
-    const text = context ? `${context}\n\n${signed}` : signed;
+    // The first prompt of a session of the resident agent carries what waits for the resident (see beginResident), in the order it came,
+    // between the opening of the day and the message that began the session, as much as fits one prompt (see splitHandbacks).
+    const waiting = t.resident && opening ? splitHandbacks(t.handbacks ?? []).taken : [];
+    const parts = [msg.context, thread?.text, ...waiting.map((handback) => handback.text), signed];
+    const text = parts.filter(Boolean).join('\n\n');
     let prompted;
     try {
       prompted = await this.runtime.prompt(this.target(t), t.agent, text);
@@ -897,6 +929,9 @@ export class Topics {
       return;
     }
     this.store.log('消息投递', `${a.name} → ${b.name}：已发送到 ${t.agentName}`);
+    // Only now that the runtime took the prompt: until then they stay on the session, for a later turn of it (see give) or, when it ends,
+    // for the next session.
+    if (waiting.length) this.handedOver(t, waiting);
     if (thread?.seenUntil && thread.seenUntil > (t.contextAt ?? t.createdAt))
       this.update(t, { contextAt: thread.seenUntil });
     return prompted;
@@ -1025,7 +1060,7 @@ export class Topics {
     if (!agent && t.state === 'ready') {
       const text = t.adopted ? adoptedGone : t.routed ? undefined : endedNotice;
       await this.end(a, t, text, 'Agent 会话已退出');
-      if (this.taskState(t) === 'open') this.tellOpener(t, { kind: 'exited' });
+      if (this.taskState(t) === 'open') this.tellOpener(t, { kind: 'exited' }, t.endedAt!);
     }
     return agent;
   }
@@ -1144,7 +1179,7 @@ export class Topics {
             ? `Agent 启动失败：${e.message}`
             : (unstartedNotices[e.code] ?? '启动失败，请在 Bridge 管理台查看原因');
       await fail(notice);
-      this.tellOpener(t, { kind: 'unstarted', reason: notice });
+      this.tellOpener(t, { kind: 'unstarted', reason: notice }, t.endedAt!);
       return false;
     }
     this.update(t, { state: 'ready' });
@@ -1321,7 +1356,7 @@ export class Topics {
   markBlocked(t: Topic, seq: number) {
     if (t.blockedSeq === seq) return;
     this.update(t, { blockedSeq: seq });
-    this.tellOpener(t, { kind: 'blocked' });
+    this.tellOpener(t, { kind: 'blocked' }, seq);
   }
   // A blocked agent without requests waits on something that Feishu cannot answer, such as a Codex question, any Antigravity approval or
   // question, or a trust prompt. Resolves to the stateSeq of such a blocked episode once two lists in a row report it and no
@@ -1896,13 +1931,22 @@ export class Topics {
       this.store.log('话题任务', `${t.agentName}：未能记录所问话题的回复，${brief(e)}`, 'error');
     }
   }
-  // What came meanwhile stays behind these, and so does the count of what the cap took away.
+  // Takes handbacks, which the runtime has just taken in a prompt to the agent of topic t, off what waits for it, and records them as inputs
+  // of its task. What came while the prompt was on its way stays.
+  handedOver(t: Topic, handbacks: Handback[]) {
+    const given = new Set(handbacks.map((handback) => handback.id));
+    this.update(t, { handbacks: (t.handbacks ?? []).filter((handback) => !given.has(handback.id)) });
+    this.recordHandbacks(t, handbacks);
+    this.store.log(askKind, `${t.agentName}：已把 ${handbacks.length} 条别的话题交回的消息交给 Agent`);
+  }
+  // What came meanwhile stays behind these, and so does the count of what the cap took away. A notice that came meanwhile about the same
+  // opened topic takes the place of one put back (see waitingInOrder).
   putBack(t: Topic, digests: Digest[], dropped: number, handbacks: Handback[]) {
     if (digests.length) {
       const now = t.digests!;
       this.update(t, { digests: { ...now, pending: [...digests, ...now.pending], dropped: now.dropped + dropped } });
     }
-    if (handbacks.length) this.update(t, { handbacks: [...handbacks, ...(t.handbacks ?? [])] });
+    if (handbacks.length) this.update(t, { handbacks: waitingInOrder([...handbacks, ...(t.handbacks ?? [])]) });
   }
   digestsNotGiven(t: Topic, count: number, kept: boolean, e: Error) {
     const outcome = kept ? '稍后再试' : '已丢弃';
@@ -1990,13 +2034,14 @@ export class Topics {
     if (!next || next === t) return;
     const { handoff } = t.resident!;
     if (handoff != null) {
-      const late: Handback = { id: uuid(), text: lateHandoff(handoff), notice: '', at: this.now() };
+      const late: Handback = { id: 'handoff:' + t.id, text: lateHandoff(handoff), notice: '', at: this.now() };
       this.update(t, { handbacks: [...(t.handbacks ?? []), late] });
     }
     this.moveWaiting(t, next);
   }
-  // Moves the digests and the replies of asked topics that wait for the agent of resident session from to the agent of session to, before
-  // what waits there, within the caps of what may wait (see capped and maxHandbacks).
+  // Moves the digests and the handbacks that wait for the agent of resident session from to the agent of session to, within the caps of
+  // what may wait (see capped and maxHandbacks). The digests go before those that wait there; the handbacks join them in the order Bridge
+  // kept them, whichever session they waited on, so that the resident hears of events in the order they happened (see waitingInOrder).
   moveWaiting(from: Topic, to: Topic) {
     const digests = from.digests?.pending ?? [],
       handbacks = from.handbacks ?? [];
@@ -2009,12 +2054,12 @@ export class Topics {
       this.update(from, { digests: { ...from.digests!, pending: [], dropped: 0 } });
     }
     if (handbacks.length) {
-      this.update(to, { handbacks: [...handbacks, ...(to.handbacks ?? [])].slice(-maxHandbacks) });
+      this.update(to, { handbacks: waitingInOrder([...handbacks, ...(to.handbacks ?? [])]).slice(-maxHandbacks) });
       this.update(from, { handbacks: [] });
     }
     this.store.log(
       residentKind,
-      `${from.agentName}：还没有交给 Agent 的 ${digests.length} 份摘要和 ${handbacks.length} 条回复转给下一个会话 ${to.agentName}`,
+      `${from.agentName}：还没有交给 Agent 的 ${digests.length} 份摘要和 ${handbacks.length} 条别的话题交回的消息转给下一个会话 ${to.agentName}`,
     );
   }
   // What the asked topic is called to the agent that asked it.
@@ -2040,9 +2085,10 @@ export class Topics {
     const asker = this.store.data.topics.find((x) => x.id === asked.askedBy);
     if (!asker) return;
     const as = this.askedAs(asked);
+    // Each reply and each failure is handed back once where it happens (see relay and notifyFailure), so a fresh id names it.
     this.handOver(
       asker,
-      { text: text(as), notice: handbackNotice(as) },
+      { id: uuid(), text: text(as), notice: handbackNotice(as) },
       {
         kind: askKind,
         notGiven: (why) => `话题「${as.title}」的回复没有交给它：${why}，回复还在「${as.chat}」的话题里`,
@@ -2052,13 +2098,21 @@ export class Topics {
   // Tells the topic that opened topic t with bridge-task open (see openedBy) what happened to t (see openedNotice), once the agent of that
   // topic is free to hear it (see handOver). Each event is told once, where it happens: the end of the task as the observer of the task
   // core reads it (see observeTask), a blocked episode when it is first noticed (see markBlocked), an exit when the topic ends for it (see
-  // alive) and a start that failed (see open).
-  tellOpener(t: Topic, event: OpenedEvent) {
+  // alive) and a start that failed (see open). occurrence tells this event from another of its kind: the seq of the journal record of an
+  // end, the stateSeq of a blocked episode, the time the topic ended for an exit or a failed start. With the topic and the kind it makes the
+  // id of the notice, so that the same event told again, as the observer does when Bridge stopped before the task core moved its cursor
+  // on, is kept once (see keepHandback).
+  tellOpener(t: Topic, event: OpenedEvent, occurrence: number) {
     const opener = this.store.data.topics.find((x) => x.id === t.openedBy);
     if (!opener) return;
     this.handOver(
       opener,
-      { text: openedNotice(t, opener, event), notice: openedHandoverNotice(t, opener) },
+      {
+        id: `opened:${t.id}:${event.kind}:${occurrence}`,
+        text: openedNotice(t, opener, event),
+        notice: openedHandoverNotice(t, opener),
+        opened: t.id,
+      },
       { kind: openerKind, notGiven: (why) => `话题「${t.title}」的进展没有交给它：${why}` },
     );
   }
@@ -2068,7 +2122,7 @@ export class Topics {
   // line of kind.
   handOver(
     to: Topic,
-    handback: Pick<Handback, 'text' | 'notice'>,
+    handback: Omit<Handback, 'at'>,
     { kind, notGiven }: { kind: string; notGiven: (why: string) => string },
   ) {
     if (to.resident) return this.handOverToResident(to, handback, kind);
@@ -2079,9 +2133,10 @@ export class Topics {
   }
   // What is for a session of the resident agent of a direct chat goes to the session that takes the resident's messages now (see
   // currentResident), whichever session it was meant for. With none, such as after that session ended at the end of its day or its agent
-  // exited, a new session begins with the handback as its first message (see beginResident), which no owner message started, so that its
-  // replies go out as plain messages. It is dropped, with a line of kind, only when the chat no longer has the resident.
-  handOverToResident(session: Topic, handback: Pick<Handback, 'text' | 'notice'>, kind: string) {
+  // exited, a new session begins with the handback waiting on it, on disk before the session starts, and its first prompt carries it (see
+  // beginResident); a session that cannot start leaves it to the next one. Such a turn was not started by an owner message, so its replies
+  // go out as plain messages. The handback is dropped, with a line of kind, only when the chat no longer has the resident.
+  handOverToResident(session: Topic, handback: Omit<Handback, 'at'>, kind: string) {
     const b = this.store.data.bindings.find((x) => x.id === session.bindingId);
     if (!b?.enabled || !b.resident) {
       this.store.log(kind, `${session.agentName}：这个聊天已经没有常驻 Agent，要交给它的消息已丢弃`);
@@ -2090,24 +2145,29 @@ export class Topics {
     const current = this.currentResident(b);
     if (current) return this.keepHandback(current, handback);
     try {
-      const notice: Message = { messageId: 'bridge:' + uuid(), content: handback.text };
-      const { topic } = this.beginResident(this.app(b.appId), b, notice);
+      const { topic } = this.beginResident(this.app(b.appId), b, undefined, { handback });
       this.store.log(kind, `${b.name}：常驻 Agent 现在没有会话，起了新会话 ${topic.agentName} 来接要交给它的消息`);
     } catch (e) {
       this.store.log(kind, `${b.name}：没能起常驻 Agent 的新会话，要交给它的消息已丢弃：${brief(e)}`, 'error');
     }
   }
-  // Adds handback to what waits for the agent of topic t, keeping the latest maxHandbacks.
-  keepHandback(t: Topic, handback: Pick<Handback, 'text' | 'notice'>) {
-    const kept = [...(t.handbacks ?? []), { id: uuid(), ...handback, at: this.now() }];
+  // Adds handback to what waits for the agent of topic t, in the order it came (see waitingInOrder), keeping the latest maxHandbacks. One
+  // with the id of a handback that waits already is the same event told again and changes nothing; a notice about an opened topic takes the
+  // place of the older ones about that topic that still wait.
+  keepHandback(t: Topic, handback: Omit<Handback, 'at'>) {
+    const waiting = t.handbacks ?? [];
+    if (waiting.some((x) => x.id === handback.id)) {
+      this.store.log(askKind, `${t.agentName}：要交给 Agent 的消息已经在等着了，没有再记一次`);
+      return;
+    }
+    const kept = waitingInOrder([...waiting, { ...handback, at: this.now() }]);
     if (kept.length > maxHandbacks)
       this.store.log(askKind, `${t.agentName}：等着交给 Agent 的消息超过 ${maxHandbacks} 条，最早的已丢弃`);
     this.update(t, { handbacks: kept.slice(-maxHandbacks) });
   }
   // The observer opener-notices of the task core (see the constructor): the end of the task of a topic that an agent opened is told to the
   // topic that opened it, with how and why it ended and the beginning of the topic's last reply where the two topics share a chat (see
-  // tellOpener and openedNotice). Never throws, so that a
-  // record that cannot be told does not hold up the ones after it.
+  // tellOpener and openedNotice). Never throws, so that a record that cannot be told does not hold up the ones after it.
   observeTask(r: JournalRecord) {
     if (r.type !== 'task.ended') return;
     try {
@@ -2115,7 +2175,7 @@ export class Topics {
       if (!t?.openedBy) return;
       const outcome = r.data.outcome === 'achieved' ? 'achieved' : 'dropped';
       const reason = String(r.data.reason ?? '');
-      this.tellOpener(t, { kind: 'ended', outcome, reason, lastReply: this.lastReply(t) });
+      this.tellOpener(t, { kind: 'ended', outcome, reason, lastReply: this.lastReply(t) }, r.seq);
     } catch (e) {
       this.store.log(openerKind, `没能把话题的任务结束交给开它的话题：${brief(e)}`, 'error');
     }

@@ -20163,22 +20163,29 @@ test('a resident agent that exits ends its session quietly; what waits for it go
     await f.topics.sync(f.m, []);
     assert.deepEqual([old.state, old.handbacks], ['closed', [handback]]);
     assert.deepEqual([f.replies, f.quotes, f.posted], [[], [], []]);
+    // The next session's first prompt carries what waited, before the message of the owner.
     await f.send({ messageId: 'om_2', content: '在吗' });
     const next = f.store.data.topics.at(-1)!;
     assert.equal(
       promptsOf(f).at(-1),
-      '[Bridge] 这是今天新的会话。\n\n你开过、还没结束的话题：\n- 修复登录页（话题 ID t-running，运行中）\n- 整理周报（话题 ID t-gone，Agent 已退出）\n\n在吗',
+      '[Bridge] 这是今天新的会话。\n\n你开过、还没结束的话题：\n- 修复登录页（话题 ID t-running，运行中）\n- 整理周报（话题 ID t-gone，Agent 已退出）\n\n[Bridge] 你开的话题有结果了\n\n在吗',
     );
-    assert.deepEqual([old.handbacks, next.handbacks], [[], [handback]]);
-    // Handed over once the agent is free, as a turn that no owner message started: nothing in the chat says so, and the reply is a plain
-    // message.
+    assert.deepEqual([old.handbacks, next.handbacks], [[], []]);
+    f.rt.replies['a2'] = [{ seq: 1, text: '在的，登录页的话题有结果了。' }];
+    await f.topics.sync(f.m, turnEndedList(f, 2, 1));
+    assert.deepEqual(f.quotes.at(-1), ['a', 'oc_1', 'om_2', replyOf('在的，登录页的话题有结果了。')]);
+    // What comes later is handed over once the agent is free, as a turn that no owner message started: nothing in the chat says so, and the
+    // reply is a plain message.
+    f.topics.tellOpener(running, { kind: 'blocked' }, 5);
     f.rt.calls.length = 0;
-    await f.topics.sync(f.m, turnEndedList(f, 2));
-    assert.deepEqual(promptsOf(f), ['[Bridge] 你开的话题有结果了']);
-    f.rt.replies['a2'] = [{ seq: 1, text: '登录页的话题有结果了：已修好。' }];
     await f.topics.sync(f.m, turnEndedList(f, 3, 1));
-    assert.deepEqual([f.replies, f.quotes], [[], []]);
-    assert.deepEqual(f.posted, [['a', 'oc_1', replyOf('登录页的话题有结果了：已修好。')]]);
+    assert.deepEqual(promptsOf(f), [
+      '[Bridge] 你开的话题「修复登录页」（话题 ID t-running）：Agent 正在终端里等待操作，要所有者到终端里处理。',
+    ]);
+    f.rt.replies['a2'].push({ seq: 2, text: '登录页的话题在等你到终端里处理。' });
+    await f.topics.sync(f.m, turnEndedList(f, 4, 2));
+    assert.deepEqual(f.replies, []);
+    assert.deepEqual(f.posted, [['a', 'oc_1', replyOf('登录页的话题在等你到终端里处理。')]]);
   } finally {
     f.close();
   }
@@ -20443,7 +20450,7 @@ test('the confirmation card of a schedule and the card of a run into the topic g
       taskId: undefined,
     };
     f.store.data.topics.push(opened);
-    f.topics.tellOpener(opened, { kind: 'blocked' });
+    f.topics.tellOpener(opened, { kind: 'blocked' }, 5);
     const session = f.store.data.topics.at(-1)!;
     await f.topics.queue(session, async () => {});
     assert.deepEqual(
@@ -20617,6 +20624,9 @@ test('an opened topic whose agent waits in the terminal tells the opening topic 
     await f.sync();
     assert.deepEqual(f.notices(), [elsewhereBlocked(t.id)]);
     assert.ok(f.replies.some((r) => r[1] === 'oc_dm' && r[2] === t.rootId && cardText(r[3].card).includes('终端')));
+    await f.free();
+    assert.deepEqual(f.prompts('a1'), [elsewhereBlocked(t.id)]);
+    f.agent.status = 'working';
     // It goes on and waits again; this time a message of the owner meets it first.
     Object.assign(f.agentOf(t), { status: 'working', stateSeq: 6 });
     await f.sync();
@@ -20640,7 +20650,9 @@ test('an opened topic whose agent waits in the terminal tells the opening topic 
     await f.topics.queue(t, async () => {});
     await f.sync();
     await f.sync();
-    assert.deepEqual(f.notices(), [elsewhereBlocked(t.id), elsewhereBlocked(t.id)]);
+    assert.deepEqual(f.notices(), [elsewhereBlocked(t.id)]);
+    await f.free();
+    assert.deepEqual(f.prompts('a1'), [elsewhereBlocked(t.id), elsewhereBlocked(t.id)]);
   } finally {
     f.close();
   }
@@ -20804,7 +20816,7 @@ function residentOpener() {
   };
   return { ...f, api, settled };
 }
-test('what happens to a topic that the resident agent opened goes to the session that takes its messages now, and with none, to a new session that begins with it as its first message', async () => {
+test('what happens to a topic that the resident agent opened goes to the session that takes its messages now, and with none, to a new session whose first prompt carries it; a later notice of the same topic takes the place of one that still waits', async () => {
   const f = residentOpener();
   try {
     await f.send({ messageId: 'om_1', content: '开个话题修登录页' });
@@ -20821,7 +20833,8 @@ test('what happens to a topic that the resident agent opened goes to the session
       session.handbacks?.map((h) => h.text),
       [openedBlocked('修登录', t.id)],
     );
-    // The agent of the session exits, and then that of the opened topic: a new session begins to hear of it.
+    // The agent of the session exits, and then that of the opened topic: a new session begins to hear of it. That the topic exited is
+    // what the resident needs to know now; that it waited in the terminal no longer is.
     f.rt.agents = f.rt.agents.filter((x) => x.ref !== 'a1');
     await f.topics.sync(f.m, f.rt.agents);
     f.rt.agents = f.rt.agents.filter((x) => x.ref !== 'a2');
@@ -20832,18 +20845,110 @@ test('what happens to a topic that the resident agent opened goes to the session
       promptsOf(f).at(-1),
       `[Bridge] 这是今天新的会话。\n\n你开过、还没结束的话题：\n- 修登录（话题 ID ${t.id}，Agent 已退出）\n\n${openedExited('修登录', t.id)}`,
     );
-    assert.deepEqual(
-      next.handbacks?.map((h) => h.text),
-      [openedBlocked('修登录', t.id)],
-    );
+    assert.deepEqual([session.handbacks, next.handbacks], [[], []]);
     // The new session takes what comes next.
+    f.rt.agents.find((x) => x.ref === next.agent)!.status = 'working';
     f.tasks.end(t.taskId!, 'dropped', '所有者说不用了');
     await f.tasks.settled();
     assert.deepEqual(
       next.handbacks?.map((h) => h.text),
-      [openedBlocked('修登录', t.id), `${openedHeading('修登录', t.id)}：任务已放弃。所有者说不用了`],
+      [`${openedHeading('修登录', t.id)}：任务已放弃。所有者说不用了`],
     );
     assert.equal(f.store.data.topics.filter((x) => x.resident).length, 2);
+  } finally {
+    f.close();
+  }
+});
+test('a notice that begins a session of the resident agent is on disk before the session starts and leaves it only once the runtime took the first prompt: a session that cannot start leaves it to the next one', async () => {
+  const f = residentOpener();
+  try {
+    await f.send({ messageId: 'om_1', content: '开个话题修登录页' });
+    await f.api.call(f.m, 'open', { agent: 'a1', title: '修登录', prompt: '把登录页的报错修掉' });
+    const t = await f.settled(f.store.data.topics[1]);
+    // The agent of the session exits. Then the opened topic waits in the terminal, and the session that begins to hear of it cannot start.
+    f.rt.agents = f.rt.agents.filter((x) => x.ref !== 'a1');
+    await f.topics.sync(f.m, f.rt.agents);
+    f.fake.fail.launch = Error('启动参数错误');
+    Object.assign(f.rt.agents[0], { status: 'blocked', stateSeq: 5 });
+    await f.topics.sync(f.m, f.rt.agents);
+    await f.topics.sync(f.m, f.rt.agents);
+    const failed = await f.settled(f.store.data.topics.at(-1)!);
+    assert.deepEqual([Boolean(failed.resident), failed.state], [true, 'failed']);
+    assert.deepEqual(
+      new Store(f.dir).data.topics.find((x) => x.id === failed.id)?.handbacks?.map((h) => h.text),
+      [openedBlocked('修登录', t.id)],
+    );
+    // The owner writes: the next session starts, and its first prompt carries the notice, after the opening of the day and before the
+    // message.
+    delete f.fake.fail.launch;
+    await f.send({ messageId: 'om_2', content: '在吗' });
+    const next = f.store.data.topics.at(-1)!;
+    assert.equal(
+      promptsOf(f).at(-1),
+      `[Bridge] 这是今天新的会话。\n\n你开过、还没结束的话题：\n- 修登录（话题 ID ${t.id}，等待操作）\n\n${openedBlocked('修登录', t.id)}\n\n在吗`,
+    );
+    assert.deepEqual([failed.handbacks, next.handbacks], [[], []]);
+  } finally {
+    f.close();
+  }
+});
+test('the first prompt of a new session of the resident agent carries what waited for the resident in the order it happened, with only the latest notice of each opened topic', async () => {
+  const f = residentOpener();
+  try {
+    await f.send({ messageId: 'om_1', content: '开两个话题' });
+    await f.api.call(f.m, 'open', { agent: 'a1', title: '修登录', prompt: '把登录页的报错修掉' });
+    const login = await f.settled(f.store.data.topics[1]);
+    await f.api.call(f.m, 'open', { agent: 'a1', title: '整理周报', prompt: '把这周的周报整理出来' });
+    const report = await f.settled(f.store.data.topics[2]);
+    const agentOf = (t: Topic) => f.rt.agents.find((x) => x.ref === t.agent)!;
+    // The session is busy while both topics wait in the terminal, one after the other.
+    f.rt.agents[0].status = 'working';
+    Object.assign(agentOf(login), { status: 'blocked', stateSeq: 5 });
+    await f.topics.sync(f.m, f.rt.agents);
+    await f.topics.sync(f.m, f.rt.agents);
+    f.clock.now += 60000;
+    Object.assign(agentOf(report), { status: 'blocked', stateSeq: 6 });
+    await f.topics.sync(f.m, f.rt.agents);
+    await f.topics.sync(f.m, f.rt.agents);
+    // The agent of the session exits, and later that of 修登录: a new session begins to hear of it.
+    f.clock.now += 60000;
+    f.rt.agents = f.rt.agents.filter((x) => x.ref !== 'a1');
+    await f.topics.sync(f.m, f.rt.agents);
+    f.clock.now += 60000;
+    f.rt.agents = f.rt.agents.filter((x) => x.ref !== login.agent);
+    await f.topics.sync(f.m, f.rt.agents);
+    const next = await f.settled(f.store.data.topics.at(-1)!);
+    assert.equal(
+      promptsOf(f).at(-1),
+      [
+        '[Bridge] 这是今天新的会话。',
+        `你开过、还没结束的话题：\n- 修登录（话题 ID ${login.id}，Agent 已退出）\n- 整理周报（话题 ID ${report.id}，等待操作）`,
+        openedBlocked('整理周报', report.id),
+        openedExited('修登录', login.id),
+      ].join('\n\n'),
+    );
+    assert.deepEqual(next.handbacks, []);
+  } finally {
+    f.close();
+  }
+});
+test('the end of an opened topic that the observer of the task core reads again, as after a restart that came before its cursor moved on, is told once', async () => {
+  const f = await openerFixture();
+  try {
+    const t = await f.open({ chat: '个人助手' });
+    f.agent.status = 'working';
+    f.tasks.end(t.taskId!, 'achieved', '登录页已修好');
+    await f.tasks.settled();
+    assert.equal(f.notices().length, 1);
+    // Bridge stopped after the notice was on disk and before the task core moved the cursor of the observer on, so that it reads the end
+    // again after the restart.
+    const ended = f.tasks.journal(t.taskId!).findLast((r) => r.type === 'task.ended')!;
+    const restarted = f.restart();
+    restarted.topics.observeTask(ended);
+    assert.deepEqual(
+      restarted.store.data.topics[0].handbacks?.map((h) => h.text),
+      [`${openedHeading('修登录', t.id)}：任务已完成。登录页已修好`],
+    );
   } finally {
     f.close();
   }

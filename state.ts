@@ -180,9 +180,11 @@ export type Resident = {
   handoff?: string;
 };
 // What another topic gave back to a topic: the reply or the failure of a topic that it asked (see Topics.handBack), or what happened to a
-// topic that it opened (see Topics.tellOpener). Its text as the agent reads it, and the line that the thread of the topic shows when it is
-// handed over. id names it among the inputs of the task of the topic.
-export type Handback = { id: string; text: string; notice: string; at: number };
+// topic that it opened (see Topics.tellOpener). Its text as the agent reads it, the line that the thread of the topic shows when it is
+// handed over, and when Bridge kept it, which orders what waits. id names it among the inputs of the task of the topic; for what happened
+// to an opened topic it names the event itself, so that an event told twice is kept once. opened is the id of the opened topic that a
+// notice is about, whose later notices take its place while it waits.
+export type Handback = { id: string; text: string; notice: string; at: number; opened?: string };
 // What a trusted caller handed the agent of a topic (see Topics.hold): pending, the digests that wait for the agent to be free, in
 // the order they came; dropped, how many older ones the cap took away since the agent last got any, which it is told; and keys, those of
 // the latest digests accepted, which answer a repeated request.
