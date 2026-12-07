@@ -89,7 +89,7 @@ test('a 401 from any request closes open dialogs and shows the login page', asyn
   let authed = true;
   stubFetch({
     '/api/state': () => (authed ? sampleState() : reply({ error: '请先登录' }, 401)),
-    '/api/machines/save': () => {
+    '/api/machines/token': () => {
       authed = false;
       return reply({ error: '请先登录' }, 401);
     },
@@ -101,9 +101,9 @@ test('a 401 from any request closes open dialogs and shows the login page', asyn
   const user = userEvent.setup();
   render(<App />);
   await user.click(await screen.findByRole('button', { name: /^机器连接/ }));
-  await user.click(screen.getByRole('button', { name: '+ 添加机器' }));
-  await user.type(screen.getByLabelText('机器名称'), 'cpu9');
-  await user.click(screen.getByRole('button', { name: '下一步' }));
+  await user.click(screen.getByRole('button', { name: '重新生成 token' }));
+  expect(document.querySelector('dialog')).toBeTruthy();
+  await user.click(within(dialog()).getByRole('button', { name: '重新生成' }));
 
   expect(await screen.findByRole('heading', { name: '登录管理台' })).toBeTruthy();
   expect(document.querySelector('dialog')).toBeNull();
@@ -127,7 +127,7 @@ test('navigation switches the title, breadcrumb and page action, and closes the 
   expect(document.querySelector('.sidebar')!.classList.contains('open')).toBe(false);
   expect(pageTitle()).toBe('机器连接');
   expect(document.querySelector('.crumbs strong')!.textContent).toBe('机器连接');
-  expect(screen.getByRole('button', { name: '+ 添加机器' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: '添加机器' })).toBeTruthy();
 
   await user.click(nav('会话绑定'));
   expect(pageTitle()).toBe('会话绑定');
@@ -206,7 +206,8 @@ test('page headings hold only their titles and the page action without redundant
   const headings = () => [...document.querySelectorAll('.heading, .section-heading')].map((el) => el.textContent);
   expect(headings()).toEqual(['平台连接+ 添加飞书']);
   await user.click(nav('机器连接'));
-  expect(headings()).toEqual(['机器连接+ 添加机器']);
+  expect(screen.getByRole('heading', { level: 1, name: '机器连接' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: '添加机器' })).toBeTruthy();
   await user.click(nav('会话绑定'));
   expect(screen.getByRole('heading', { level: 1, name: '会话绑定' })).toBeTruthy();
   await user.click(nav('项目'));
@@ -255,91 +256,22 @@ test('empty pages show only a short status', async () => {
   expect(document.querySelector('.stream-empty')!.textContent).toBe('暂无事件');
 });
 
-test('machine cards list runtime agents with their status, mark agents without a session identity and offer no session actions', async () => {
-  stubFetch({ '/api/state': sampleState() });
-  const user = userEvent.setup();
-  render(<App />);
-  await user.click(await screen.findByRole('button', { name: /^机器连接/ }));
-
-  const machineB = card('machine-b');
-  const [reviewer, codex, blocked] = machineB.querySelectorAll<HTMLElement>('.agent-row');
-  expect(within(reviewer).getByText('reviewer')).toBeTruthy();
-  expect(within(reviewer).getByText('w1:p2 · /work')).toBeTruthy();
-  expect(within(reviewer).getByText('运行中').classList.contains('warn')).toBe(true);
-  expect(within(reviewer).queryByText('未识别 Agent 会话')).toBeNull();
-  expect(within(codex).getByText('codex')).toBeTruthy();
-  expect(within(codex).getByText('空闲').classList.contains('neutral')).toBe(true);
-  expect(within(codex).getByText('未识别 Agent 会话')).toBeTruthy();
-  expect(within(blocked).getByText('等待确认')).toBeTruthy();
-  expect(machineB.querySelector('.facts')!.textContent).toBe('3个 Agentmachine-b-host上的客户端');
-  expect(within(machineB).queryByRole('button', { name: '查看连接' })).toBeNull();
-  expect(within(machineB).queryByRole('button', { name: /适配器/ })).toBeNull();
-  expect(screen.getByText('Agent', { selector: '.metric span' }).nextElementSibling!.textContent).toBe('3');
-});
-
-test('machine cards show the runtime of the client and the status Bridge gets through it, with no connection type, address or session', async () => {
-  stubFetch({ '/api/state': sampleState() });
-  const user = userEvent.setup();
-  render(<App />);
-  await user.click(await screen.findByRole('button', { name: /^机器连接/ }));
-
-  const names = ['machine-b', 'machine-c', 'laptop', 'cpu3', 'machine-d'];
-  expect(names.map((name) => card(name).querySelector('.card-title p')?.textContent)).toEqual([
-    '运行时 herdr',
-    '运行时 herdr',
-    undefined,
-    undefined,
-    undefined,
-  ]);
-  expect(names.map((name) => card(name).querySelector('.card-icon use')!.getAttribute('href'))).toEqual(
-    names.map(() => '#i-server'),
-  );
-  expect(within(card('machine-b')).getByText('已连接').className).toBe('badge');
-  expect(within(card('laptop')).getByText('已停用').classList.contains('neutral')).toBe(true);
-  // A refused client leaves the runtime offline: the refusal is the only error on the card.
-  const cpu3 = card('cpu3');
-  expect(within(cpu3).getByText('离线').classList.contains('neutral')).toBe(true);
-  expect([...cpu3.querySelectorAll('.card-error')].map((e) => e.textContent)).toEqual([
-    '版本不一致：控制面协议 1，客户端协议 2',
-  ]);
-  // An online client whose runtime poll failed shows the failure.
-  const machineD = card('machine-d');
-  expect(within(machineD).getByText('连接失败').classList.contains('error')).toBe(true);
-  expect(within(machineD).getByText('客户端在线')).toBeTruthy();
-  expect(within(machineD).getByText('herdr: session default not found').className).toBe('card-error');
-  expect(screen.getByText('机器在线', { selector: '.metric span' }).nextElementSibling!.textContent).toBe('3 / 5');
-});
-
-test('connecting or refreshing a machine reports whether the runtime connected, the client is still awaited, or the poll failed', async () => {
+test('machines master-detail lists runtime agents, shows client status/errors, connects/refreshes, renames disabled machine inline, and creates machine leading to token dialog', async () => {
+  const state = sampleState();
+  const config = '{\n  "url": "ws://bridge-host:8080/api/client",\n  "token": "secret"\n}\n';
   const results: { [id: string]: RuntimeStatus } = {
     'm-1': { state: 'connected', agents: [] },
     'm-3': { state: 'offline', agents: [] },
     'm-5': { state: 'error', error: 'herdr: session default not found', agents: [] },
   };
   const fetch = stubFetch({
-    '/api/state': sampleState(),
-    '/api/machines/connect': ({ id }: Pick<Machine, 'id'>) => results[id],
-  });
-  const user = userEvent.setup();
-  render(<App />);
-  await user.click(await screen.findByRole('button', { name: /^机器连接/ }));
-  const toast = () => screen.getByRole('status').textContent;
-
-  await user.click(within(card('laptop')).getByRole('button', { name: '连接' }));
-  expect(bodyOf(fetch, '/api/machines/connect')).toEqual({ id: 'm-3' });
-  await waitFor(() => expect(toast()).toBe('机器已启用，等待客户端连接'));
-  await user.click(within(card('machine-b')).getByRole('button', { name: '刷新' }));
-  await waitFor(() => expect(toast()).toBe('机器已连接'));
-  await user.click(within(card('machine-d')).getByRole('button', { name: '刷新' }));
-  await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('连接未成功，查看错误信息'));
-});
-
-test('adding a machine saves its name, then goes straight on to generating the token of its client', async () => {
-  const state = sampleState();
-  const config = '{\n  "url": "ws://bridge-host:8080/api/client",\n  "token": "secret"\n}\n';
-  const fetch = stubFetch({
     '/api/state': () => state,
-    '/api/machines/save': ({ name, enabled }: Pick<Machine, 'name' | 'enabled'>) => {
+    '/api/machines/connect': ({ id }: Pick<Machine, 'id'>) => results[id],
+    '/api/machines/save': ({ id, name, enabled }: Partial<Pick<Machine, 'id'>> & Pick<Machine, 'name' | 'enabled'>) => {
+      if (id) {
+        state.machines = state.machines.map((m) => (m.id === id ? { ...m, name, enabled } : m));
+        return { id };
+      }
       state.machines.push({
         id: 'm-6',
         name,
@@ -351,99 +283,89 @@ test('adding a machine saves its name, then goes straight on to generating the t
       });
       return { id: 'm-6' };
     },
-    '/api/machines/token': () => {
-      state.machines[5] = { ...state.machines[5], hasToken: true };
+    '/api/machines/token': ({ id }: Pick<Machine, 'id'>) => {
+      state.machines = state.machines.map((m) =>
+        m.id === id ? { ...m, hasToken: true, client: { state: 'offline' }, state: 'offline', agents: [] } : m,
+      );
       return { config };
     },
   });
   const user = userEvent.setup();
   render(<App />);
-  await user.click(await screen.findByRole('button', { name: /^机器连接/ }));
-  await user.click(screen.getByRole('button', { name: '+ 添加机器' }));
-  await user.type(screen.getByLabelText('机器名称'), 'cpu9');
-  const before = callsTo(fetch, '/api/state');
-  await user.click(screen.getByRole('button', { name: '下一步' }));
+  await screen.findByText('工作助手');
+  await user.click(nav('机器连接'));
 
+  // machine-b is selected by default; shows runtime agents and client host.
+  const detail = () => document.querySelector<HTMLElement>('.md-detail')!;
+  expect(within(detail()).getByRole('heading', { level: 2, name: 'machine-b' })).toBeTruthy();
+  expect(within(detail()).getByText('运行时 herdr')).toBeTruthy();
+  expect(within(detail()).getByText('已连接')).toBeTruthy();
+  expect(within(detail()).getByText('客户端在线')).toBeTruthy();
+  expect(within(detail()).getByText('machine-b-host')).toBeTruthy();
+  const [reviewer, codex, blocked] = detail().querySelectorAll<HTMLElement>('.agent-row');
+  expect(within(reviewer).getByText('reviewer')).toBeTruthy();
+  expect(within(reviewer).getByText('w1:p2 · /work')).toBeTruthy();
+  expect(within(reviewer).getByText('运行中').classList.contains('warn')).toBe(true);
+  expect(within(reviewer).queryByText('未识别 Agent 会话')).toBeNull();
+  expect(within(codex).getByText('codex')).toBeTruthy();
+  expect(within(codex).getByText('空闲').classList.contains('neutral')).toBe(true);
+  expect(within(codex).getByText('未识别 Agent 会话')).toBeTruthy();
+  expect(within(blocked).getByText('等待确认')).toBeTruthy();
+  expect(screen.getByText('Agent', { selector: '.metric span' }).nextElementSibling!.textContent).toBe('3');
+  expect(screen.getByText('机器在线', { selector: '.metric span' }).nextElementSibling!.textContent).toBe('3 / 5');
+
+  // Refresh enabled machine.
+  await user.click(within(detail()).getByRole('button', { name: '刷新' }));
+  await waitFor(() => expect(screen.getByRole('status').textContent).toBe('机器已连接'));
+
+  // Select cpu3 (refused client) and machine-d (runtime poll error).
+  await user.click(screen.getByRole('button', { name: /cpu3/ }));
+  expect(window.location.hash).toBe('#machines/m-4');
+  expect(within(detail()).getByText('客户端被拒绝').classList.contains('error')).toBe(true);
+  expect(within(detail()).getByText('版本不一致：控制面协议 1，客户端协议 2')).toBeTruthy();
+
+  await user.click(screen.getByRole('button', { name: /machine-d/ }));
+  expect(within(detail()).getByText('连接失败').classList.contains('error')).toBe(true);
+  expect(within(detail()).getByText('herdr: session default not found')).toBeTruthy();
+  await user.click(within(detail()).getByRole('button', { name: '刷新' }));
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('连接未成功，查看错误信息'));
+
+  // Select disabled laptop: rename inline (keeps enabled: false), connect, and generate token.
+  await user.click(screen.getByRole('button', { name: /laptop/ }));
+  expect(within(detail()).getByRole('button', { name: '生成 token' })).toBeTruthy();
+  await user.click(within(detail()).getByRole('button', { name: '机器名称' }));
+  const nameInput = within(detail()).getByLabelText<HTMLInputElement>('机器名称');
+  await user.clear(nameInput);
+  await user.type(nameInput, 'laptop2{Enter}');
+  await waitFor(() =>
+    expect(bodyOf(fetch, '/api/machines/save')).toEqual({ id: 'm-3', name: 'laptop2', enabled: false }),
+  );
+  await user.click(within(detail()).getByRole('button', { name: '连接' }));
+  expect(bodyOf(fetch, '/api/machines/connect')).toEqual({ id: 'm-3' });
+  await waitFor(() => expect(screen.getByRole('status').textContent).toBe('机器已启用，等待客户端连接'));
+
+  // Regenerate token on machine-b via ClientTokenDialog (one-time content).
+  await user.click(screen.getByRole('button', { name: /machine-b/ }));
+  await user.click(within(detail()).getByRole('button', { name: '重新生成 token' }));
+  expect(screen.getByRole('heading', { name: '重新生成客户端 token' })).toBeTruthy();
+  await user.click(within(dialog()).getByRole('button', { name: '重新生成' }));
+  expect((await screen.findByLabelText<HTMLTextAreaElement>('客户端配置')).value).toBe(config);
+  expect(bodyOf(fetch, '/api/machines/token')).toEqual({ id: 'm-1' });
+  await user.click(within(dialog()).getByRole('button', { name: '关闭' }));
+  expect(dialog()).toBeNull();
+
+  // Inline create a new machine -> saves with enabled: true, selects it, and opens ClientTokenDialog.
+  await user.click(screen.getByRole('button', { name: '添加机器' }));
+  await user.type(within(detail()).getByLabelText('机器名称'), 'cpu9');
+  await user.click(within(detail()).getByRole('button', { name: '下一步' }));
   expect(await screen.findByRole('heading', { name: '生成客户端 token' })).toBeTruthy();
-  expect(document.querySelectorAll('dialog')).toHaveLength(1);
   expect(bodyOf(fetch, '/api/machines/save')).toEqual({ name: 'cpu9', enabled: true });
-  await waitFor(() => expect(callsTo(fetch, '/api/state')).toBe(before + 1));
-  expect(within(card('cpu9')).getByText('离线')).toBeTruthy();
-  expect(within(card('cpu9')).getByText('客户端离线')).toBeTruthy();
-
+  expect(window.location.hash).toBe('#machines/m-6');
   await user.click(within(dialog()).getByRole('button', { name: '生成' }));
   expect((await screen.findByLabelText<HTMLTextAreaElement>('客户端配置')).value).toBe(config);
   expect(bodyOf(fetch, '/api/machines/token')).toEqual({ id: 'm-6' });
-  expect(document.querySelector('.dialog-head')!.textContent).toBe('cpu9 的客户端配置');
-  await waitFor(() => expect(within(card('cpu9')).getByRole('button', { name: '重新生成 token' })).toBeTruthy());
-});
-
-test('editing a disabled machine saves it by its id, closes the dialog and fetches the machines again', async () => {
-  const state = sampleState();
-  const fetch = stubFetch({
-    '/api/state': () => state,
-    '/api/machines/save': ({ id, name, enabled }: Pick<Machine, 'id' | 'name' | 'enabled'>) => {
-      state.machines[2] = { ...state.machines[2], name, enabled, state: 'offline' };
-      return { id };
-    },
-  });
-  const user = userEvent.setup();
-  render(<App />);
-  await user.click(await screen.findByRole('button', { name: /^机器连接/ }));
-  await user.click(within(card('laptop')).getByRole('button', { name: '编辑' }));
-  expect(screen.getByRole('heading', { name: '编辑机器' })).toBeTruthy();
-  await user.clear(screen.getByLabelText('机器名称'));
-  await user.type(screen.getByLabelText('机器名称'), 'laptop2');
-  await user.click(screen.getByRole('button', { name: '保存并连接' }));
-
-  await waitFor(() => expect(dialog()).toBeNull());
-  expect(bodyOf(fetch, '/api/machines/save')).toEqual({ id: 'm-3', name: 'laptop2', enabled: true });
-  await waitFor(() => expect(within(card('laptop2')).getByText('离线')).toBeTruthy());
-});
-
-test('machine cards show the connection of their client, online with its host, refused with the reason or offline, and generate its token; a new token comes after a warning, and the machines are fetched again', async () => {
-  const state = sampleState();
-  const config = '{\n  "url": "ws://bridge-host:8080/api/client",\n  "token": "secret"\n}\n';
-  const fetch = stubFetch({
-    '/api/state': () => state,
-    '/api/machines/token': () => {
-      state.machines[0] = {
-        ...state.machines[0],
-        client: { state: 'offline' },
-        state: 'offline',
-        agents: [],
-      };
-      return { config };
-    },
-  });
-  const user = userEvent.setup();
-  render(<App />);
-  await user.click(await screen.findByRole('button', { name: /^机器连接/ }));
-  const machineB = card('machine-b');
-  expect(within(machineB).getByText('客户端在线').className).toBe('badge');
-  expect(within(machineB.querySelector<HTMLElement>('.facts')!).getByText('machine-b-host').tagName).toBe('B');
-  expect(within(card('machine-c')).getByText('客户端在线')).toBeTruthy();
-  expect(card('machine-c').querySelector('.facts')!.textContent).toBe('0个 Agentmachine-c-host上的客户端');
-  expect(within(card('laptop')).getByText('客户端离线').classList.contains('neutral')).toBe(true);
-  expect(card('laptop').querySelector('.facts')!.textContent).toBe('0个 Agent');
-  const cpu3 = card('cpu3');
-  expect(within(cpu3).getByText('客户端被拒绝').classList.contains('error')).toBe(true);
-  expect(within(cpu3).getByText('版本不一致：控制面协议 1，客户端协议 2').className).toBe('card-error');
-  expect(within(card('laptop')).getByRole('button', { name: '生成 token' })).toBeTruthy();
-  expect(within(card('machine-c')).getByRole('button', { name: '重新生成 token' })).toBeTruthy();
-  expect(within(cpu3).getByRole('button', { name: '重新生成 token' })).toBeTruthy();
-
-  await user.click(within(machineB).getByRole('button', { name: '重新生成 token' }));
-  expect(screen.getByRole('heading', { name: '重新生成客户端 token' })).toBeTruthy();
-  const before = callsTo(fetch, '/api/state');
-  await user.click(screen.getByRole('button', { name: '重新生成' }));
-  expect((await screen.findByLabelText<HTMLTextAreaElement>('客户端配置')).value).toBe(config);
-  expect(bodyOf(fetch, '/api/machines/token')).toEqual({ id: 'm-1' });
-  await waitFor(() => expect(within(card('machine-b')).getByText('客户端离线')).toBeTruthy());
-  expect(within(card('machine-b')).getByText('离线')).toBeTruthy();
-  expect(callsTo(fetch, '/api/state')).toBe(before + 1);
   await user.click(within(dialog()).getByRole('button', { name: '关闭' }));
-  expect(dialog()).toBeNull();
+  expect(within(detail()).getByRole('button', { name: '重新生成 token' })).toBeTruthy();
 });
 
 test('bindings master-detail shows group and direct chats, instant-saves routing fields preserving others, shows member warnings, and supports unbinding', async () => {
@@ -1105,11 +1027,13 @@ test('only disabled apps and machines offer configure/edit and remove', async ()
   expect(document.querySelector('dialog')).toBeNull();
 
   await user.click(nav('机器连接'));
-  expect(within(card('machine-b')).queryByRole('button', { name: '编辑' })).toBeNull();
-  expect(within(card('machine-b')).getByRole('button', { name: '断开' })).toBeTruthy();
-  expect(within(card('laptop')).getByRole('button', { name: '编辑' })).toBeTruthy();
-  expect(within(card('laptop')).getByRole('button', { name: '移除' })).toBeTruthy();
-  expect(within(card('laptop')).getByRole('button', { name: '连接' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '机器名称' })).toBeNull();
+  expect(screen.getByRole('button', { name: '断开' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '移除' })).toBeNull();
+  await user.click(screen.getByRole('button', { name: /laptop/ }));
+  expect(screen.getByRole('button', { name: '机器名称' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: '移除' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: '连接' })).toBeTruthy();
 });
 
 test('card actions disable their button while pending; a new toast replaces the old one and hides after 6.5s', async () => {
@@ -1288,11 +1212,12 @@ test('destructive actions ask for confirmation before sending a request, and can
 
   // Cancelling machine removal sends no request; confirming sends it.
   await user.click(nav('机器连接'));
-  await user.click(within(card('laptop')).getByRole('button', { name: '移除' }));
+  await user.click(screen.getByRole('button', { name: /laptop/ }));
+  await user.click(screen.getByRole('button', { name: '移除' }));
   expect(within(dialog()).getByRole('heading', { name: '移除机器？' })).toBeTruthy();
   await user.click(within(dialog()).getByRole('button', { name: '取消' }));
   expect(callsTo(fetch, '/api/machines/remove')).toBe(0);
-  await user.click(within(card('laptop')).getByRole('button', { name: '移除' }));
+  await user.click(screen.getByRole('button', { name: '移除' }));
   await user.click(within(dialog()).getByRole('button', { name: '移除' }));
   await waitFor(() => expect(document.querySelector('dialog')).toBeNull());
   expect(bodyOf(fetch, '/api/machines/remove')).toEqual({ id: 'm-3' });
@@ -1386,8 +1311,9 @@ test('disabled machines hide refresh, direct-chat bindings hide edit, empty sess
   await screen.findByText('工作助手');
 
   await user.click(nav('机器连接'));
-  expect(within(card('machine-b')).getByRole('button', { name: '刷新' })).toBeTruthy();
-  expect(within(card('laptop')).queryByRole('button', { name: '刷新' })).toBeNull();
+  expect(screen.getByRole('button', { name: '刷新' })).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: /laptop/ }));
+  expect(screen.queryByRole('button', { name: '刷新' })).toBeNull();
 
   await user.click(nav('会话绑定'));
   await user.click(screen.getByRole('button', { name: /私聊用户/ }));

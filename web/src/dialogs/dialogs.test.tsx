@@ -6,7 +6,6 @@ import { expect, test, vi } from 'vitest';
 import type { ConsoleState } from '../../../console-state.ts';
 import { AppDialog } from './AppDialog.tsx';
 import { ClientTokenDialog } from './ClientTokenDialog.tsx';
-import { MachineDialog } from './MachineDialog.tsx';
 import { RegistrationDialog } from './RegistrationDialog.tsx';
 import { SkillDialog } from './SkillDialog.tsx';
 import { base64, bodyOf, deferred, reply, sampleState, stubFetch } from '../test/fixtures.ts';
@@ -25,7 +24,6 @@ test('form dialogs head with their title next to the close button and hold no ex
   const state = sampleState();
   const forms: [ReactElement, string, string[]][] = [
     [<AppDialog onClose={vi.fn()} onSaved={vi.fn()} />, '应用配置', []],
-    [<MachineDialog onClose={vi.fn()} onSaved={vi.fn()} />, '添加机器', []],
     [<SkillDialog onClose={vi.fn()} onSaved={vi.fn()} />, '新建 skill', []],
     [
       <SkillDialog
@@ -46,40 +44,6 @@ test('form dialogs head with their title next to the close button and hold no ex
     expect(prose()).toEqual(notes);
     view.unmount();
   }
-});
-
-test('machine form asks only for the name and saves with enabled:true; a failed save shows the error in the dialog and re-enables the button', async () => {
-  const save = deferred();
-  const fetch = stubFetch({ '/api/machines/save': () => save.promise });
-  const onSaved = vi.fn();
-  const user = userEvent.setup();
-  render(<MachineDialog onClose={vi.fn()} onSaved={onSaved} />);
-  expect(screen.getByRole('heading', { name: '添加机器' })).toBeTruthy();
-  expect([...document.querySelectorAll('dialog label')].map((label) => label.textContent)).toEqual(['机器名称']);
-  expect(document.querySelectorAll('dialog input, dialog select, dialog textarea')).toHaveLength(1);
-
-  await user.type(screen.getByLabelText('机器名称'), 'cpu9');
-  const submit = screen.getByRole<HTMLButtonElement>('button', { name: '下一步' });
-  await user.click(submit);
-  expect(submit.disabled).toBe(true);
-  expect(bodyOf(fetch, '/api/machines/save')).toEqual({ name: 'cpu9', enabled: true });
-
-  save.resolve(reply({ error: '机器名称已存在' }, 400));
-  expect(await screen.findByText('机器名称已存在')).toBeTruthy();
-  expect(submit.disabled).toBe(false);
-  expect(onSaved).not.toHaveBeenCalled();
-});
-
-test('machine form edits a machine by its id and hands the saved machine to the caller', async () => {
-  const fetch = stubFetch({ '/api/machines/save': { id: 'm-3' } });
-  const onSaved = vi.fn();
-  const user = userEvent.setup();
-  render(<MachineDialog machine={sampleState().machines[2]} onClose={vi.fn()} onSaved={onSaved} />);
-  expect(screen.getByRole('heading', { name: '编辑机器' })).toBeTruthy();
-  expect(screen.getByLabelText<HTMLInputElement>('机器名称').value).toBe('laptop');
-  await user.click(screen.getByRole('button', { name: '保存并连接' }));
-  await waitFor(() => expect(onSaved).toHaveBeenCalledWith({ id: 'm-3', name: 'laptop' }));
-  expect(bodyOf(fetch, '/api/machines/save')).toEqual({ id: 'm-3', name: 'laptop', enabled: true });
 });
 
 test('the client token dialog warns that a new token replaces the old one, then shows the config of the client once; a first token needs no warning and a failure stays in the dialog', async () => {

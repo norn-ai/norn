@@ -8,10 +8,9 @@ import type { ToastMessage, ToastTone } from './components/Toast.tsx';
 import { Topbar } from './components/Topbar.tsx';
 import { AppDialog } from './dialogs/AppDialog.tsx';
 import { ClientTokenDialog } from './dialogs/ClientTokenDialog.tsx';
+import type { SavedMachine } from './dialogs/ClientTokenDialog.tsx';
 import { ConfirmDialog } from './dialogs/ConfirmDialog.tsx';
 import type { ConfirmRequest } from './dialogs/ConfirmDialog.tsx';
-import { MachineDialog } from './dialogs/MachineDialog.tsx';
-import type { SavedMachine } from './dialogs/MachineDialog.tsx';
 import { RegistrationDialog } from './dialogs/RegistrationDialog.tsx';
 import { SessionDetailDialog } from './dialogs/SessionDetailDialog.tsx';
 import { SkillDialog } from './dialogs/SkillDialog.tsx';
@@ -33,7 +32,7 @@ import { useBridge } from './useBridge.ts';
 
 // The dialogs, and the props they open with (see openDialog): the machine, app, skill, project, agent configuration or binding a dialog is
 // about, or for registration the id of the registration before it. A project and an agent configuration are also created in their dialogs.
-type DialogKind = 'machine' | 'client-token' | 'app' | 'skill' | 'registration' | 'session' | 'confirm';
+type DialogKind = 'client-token' | 'app' | 'skill' | 'registration' | 'session' | 'confirm';
 type DialogProps = {
   machine?: ConsoleMachine | SavedMachine;
   app?: ConsoleApp;
@@ -88,16 +87,6 @@ export function App() {
     setDialog(null);
     refresh();
   };
-
-  // A new machine cannot connect before its client has a token, so adding goes straight on to generating one.
-  function machineSaved(machine: SavedMachine) {
-    if (dialog!.machine)
-      saved(); // !: only the open machine dialog calls this.
-    else {
-      openDialog('client-token', { machine });
-      refresh();
-    }
-  }
 
   const onDirtyChange = useCallback((key: string, dirty: boolean) => {
     if (dirty) dirtyKeys.current.add(key);
@@ -253,10 +242,9 @@ export function App() {
   const info = pageInfo[page];
   const pageActions: { [P in Page]?: () => void } = {
     platforms: openRegistration,
-    machines: () => openDialog('machine'),
     skills: () => openDialog('skill'),
   };
-  const splitPages: Page[] = ['schedules', 'agentConfigs', 'projects', 'bindings'];
+  const splitPages: Page[] = ['schedules', 'agentConfigs', 'projects', 'bindings', 'machines'];
   const isSplit = splitPages.includes(page);
   const pageProps: PageProps = {
     state,
@@ -286,19 +274,15 @@ export function App() {
               {page === 'agentConfigs' && <AgentConfigsPage {...masterDetailProps} />}
               {page === 'projects' && <ProjectsPage {...masterDetailProps} />}
               {page === 'bindings' && <BindingsPage {...masterDetailProps} openSessions={openSessionsForBinding} />}
+              {page === 'machines' && (
+                <MachinesPage {...masterDetailProps} openToken={(machine) => openDialog('client-token', { machine })} />
+              )}
             </div>
           ) : (
             <div className="page-scroll">
               <div className="content">
                 <PageHeading info={info} onAction={pageActions[page]} />
                 {page === 'platforms' && <PlatformsPage {...pageProps} openApp={(app) => openDialog('app', { app })} />}
-                {page === 'machines' && (
-                  <MachinesPage
-                    {...pageProps}
-                    openMachine={(machine) => openDialog('machine', { machine })}
-                    openToken={(machine) => openDialog('client-token', { machine })}
-                  />
-                )}
                 {page === 'skills' && (
                   <SkillsPage {...pageProps} openSkill={(skill) => openDialog('skill', { skill })} />
                 )}
@@ -317,9 +301,6 @@ export function App() {
         </main>
       </div>
       {/* !: client-token always opens with a machine. */}
-      {dialog?.kind === 'machine' && (
-        <MachineDialog key={dialog.key} machine={dialog.machine} onClose={closeDialog} onSaved={machineSaved} />
-      )}
       {dialog?.kind === 'client-token' && (
         <ClientTokenDialog key={dialog.key} machine={dialog.machine!} onClose={closeDialog} onIssued={refresh} />
       )}

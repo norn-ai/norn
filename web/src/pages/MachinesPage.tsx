@@ -1,16 +1,19 @@
+import { useState } from 'react';
 import type { ConsoleMachine, RuntimeStatus } from '../../../console-state.ts';
 import type { ListedAgent } from '../../../runtime.ts';
+import type { Machine } from '../../../state.ts';
 import { request } from '../api.ts';
 import { ActionButton } from '../components/ActionButton.tsx';
 import { Badge, StatusBadge } from '../components/Badge.tsx';
-import { EmptyState } from '../components/EmptyState.tsx';
 import { Icon } from '../components/Icon.tsx';
+import { InlineText, PropRow, PropSection } from '../components/InlineFields.tsx';
+import { CreateFooter, DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
+import type { SavedMachine } from '../dialogs/ClientTokenDialog.tsx';
 import { agentStatusLabel, clientStatus, statusTone } from '../model.ts';
-import type { PageProps } from './pageInfo.ts';
+import type { MasterDetailPageProps } from './pageInfo.ts';
 
-type Props = PageProps & {
-  openMachine: (machine: ConsoleMachine) => void;
-  openToken: (machine: ConsoleMachine) => void;
+type Props = MasterDetailPageProps & {
+  openToken: (machine: SavedMachine & Partial<Pick<ConsoleMachine, 'hasToken'>>) => void;
 };
 
 // An agent as the runtime reports it. Without a session identity the runtime cannot tell which conversation the agent runs.
@@ -33,133 +36,215 @@ function AgentRow({ agent }: { agent: ListedAgent }) {
 // Toast after connecting or refreshing a machine, by the runtime status it reached; any other status is a failed listing.
 const connectMessages: { [state: string]: string } = { connected: '机器已连接', offline: '机器已启用，等待客户端连接' };
 
-// Bridge reaches a machine only through its client, which connects with the machine's token (shown once when generated).
-// The card shows that connection, the runtime that the client loaded and the status Bridge gets through it: offline while the client is
-// not connected.
-function MachineCard({
+function MachineDetail({
   machine: m,
   refresh,
   toast,
   confirm,
-  openMachine,
+  onDirtyChange,
   openToken,
-}: Omit<Props, 'state'> & { machine: ConsoleMachine }) {
+}: Props & { machine: ConsoleMachine }) {
   const client = clientStatus(m.client);
-  const hasProblem = Boolean((m.error && m.enabled) || m.client?.state === 'refused' || m.state === 'error');
-  const cardTone = hasProblem ? 'problem' : !m.enabled ? 'muted' : 'default';
+  const showError = (msg: string) => toast(msg, 'error');
+
   async function connect() {
     const result = await request<RuntimeStatus>('/machines/connect', { id: m.id });
     const message = connectMessages[result.state];
     toast(message || '连接未成功，查看错误信息', message ? 'info' : 'error');
     await refresh();
   }
+
   async function act(path: string, message?: string) {
     await request(path, { id: m.id });
     if (message) toast(message);
     await refresh();
   }
+
+  async function saveName(next: string) {
+    await request('/machines/save', { id: m.id, name: next.trim(), enabled: m.enabled });
+    await refresh();
+  }
+
   return (
-    <article className={`card machine-card${cardTone === 'default' ? '' : ` card--${cardTone}`}`}>
-      <div className="card-head machine-head">
-        <span className="card-icon card-icon--generic">
-          <Icon name="server" />
-        </span>
-        <div className="card-title machine-title">
-          <div className="card-title-row">
-            <strong className="mono">{m.name}</strong>
-            <StatusBadge status={m.state} />
-          </div>
-          {m.runtime && (
-            <p>
-              <span>{`运行时 ${m.runtime}`}</span>
-            </p>
-          )}
-        </div>
-        <div className="card-actions machine-actions">
-          <ActionButton
-            run={m.enabled ? () => act('/machines/disconnect') : connect}
-            onError={(message) => toast(message, 'error')}
-          >
-            {m.enabled ? '断开' : '连接'}
-          </ActionButton>
-          {m.enabled && (
-            <ActionButton run={connect} onError={(message) => toast(message, 'error')}>
-              刷新
+    <>
+      <DetailHeader
+        icon={<Icon name="server" />}
+        title={<span className="mono">{m.name}</span>}
+        subtitle={m.runtime ? `运行时 ${m.runtime}` : undefined}
+        badge={<StatusBadge status={m.state} />}
+        actions={
+          <>
+            <ActionButton run={m.enabled ? () => act('/machines/disconnect') : connect} onError={showError}>
+              {m.enabled ? '断开' : '连接'}
             </ActionButton>
-          )}
-          <button type="button" className="secondary" onClick={() => openToken(m)}>
-            {m.hasToken ? '重新生成 token' : '生成 token'}
-          </button>
-          {!m.enabled && (
-            <button type="button" className="secondary" onClick={() => openMachine(m)}>
-              编辑
+            {m.enabled && (
+              <ActionButton run={connect} onError={showError}>
+                刷新
+              </ActionButton>
+            )}
+            <button type="button" className="secondary" onClick={() => openToken(m)}>
+              {m.hasToken ? '重新生成 token' : '生成 token'}
             </button>
-          )}
-          {!m.enabled && (
-            <button
-              type="button"
-              className="text-button danger"
-              onClick={() =>
-                confirm({
-                  title: '移除机器？',
-                  body: `移除「${m.name}」后，这台机器的客户端 token 会失效。`,
-                  confirmLabel: '移除',
-                  onConfirm: () => act('/machines/remove'),
-                })
-              }
-            >
-              移除
-            </button>
-          )}
-        </div>
-      </div>
-      <div className="card-detail machine-meta">
-        <span className="facts">
-          <span>
-            <b>{m.agents?.length || 0}</b>个 Agent
-          </span>
-          {m.client?.state === 'online' && (
-            <span>
-              <b>{m.client.host}</b>上的客户端
+            {!m.enabled && (
+              <button
+                type="button"
+                className="icon-btn danger"
+                aria-label="移除"
+                title="移除机器"
+                onClick={() =>
+                  confirm({
+                    title: '移除机器？',
+                    body: `移除「${m.name}」后，这台机器的客户端 token 会失效。`,
+                    confirmLabel: '移除',
+                    onConfirm: () => act('/machines/remove'),
+                  })
+                }
+              >
+                <svg className="icon" aria-hidden="true">
+                  <use href="#i-trash" />
+                </svg>
+              </button>
+            )}
+          </>
+        }
+      />
+
+      <div className="md-detail-body">
+        {m.error && m.enabled && <div className="card-error">{m.error}</div>}
+        {m.client?.state === 'refused' && <div className="card-error">{m.client.error}</div>}
+
+        <PropSection title="基本配置">
+          <PropRow label="机器名称" hint={m.enabled ? '断开连接后可修改名称。' : undefined}>
+            {m.enabled ? (
+              <span className="mono">{m.name}</span>
+            ) : (
+              <InlineText
+                fieldKey={`machine:${m.id}:name`}
+                ariaLabel="机器名称"
+                value={m.name}
+                placeholder="例如：machine-b"
+                mono
+                onSave={saveName}
+                onDirtyChange={onDirtyChange}
+              />
+            )}
+          </PropRow>
+          <PropRow label="客户端">
+            <span className="inline-control">
+              <Badge tone={client.tone}>{client.label}</Badge>
+              {m.client?.state === 'online' && <span className="mono">{m.client.host}</span>}
             </span>
+          </PropRow>
+          <PropRow label="运行时">{m.runtime || <span className="muted-cell">—</span>}</PropRow>
+        </PropSection>
+
+        <PropSection title={`运行中的 Agent${m.agents?.length ? ` (${m.agents.length})` : ''}`}>
+          {m.agents?.length ? (
+            <div className="agents machine-agents">
+              {m.agents.map((agent) => (
+                <AgentRow key={agent.ref} agent={agent} />
+              ))}
+            </div>
+          ) : (
+            <p className="muted-cell">暂无运行中的 Agent</p>
           )}
-        </span>
-        <Badge tone={client.tone}>{client.label}</Badge>
+        </PropSection>
       </div>
-      {m.error && m.enabled && <div className="card-error">{m.error}</div>}
-      {m.client?.state === 'refused' && <div className="card-error">{m.client.error}</div>}
-      {/* The server leaves agents out while the first poll connects: undefined > 0 is false then, but TypeScript wants the two ! here. */}
-      {m.agents?.length! > 0 && (
-        <div className="agents machine-agents">
-          {m.agents!.map((agent) => (
-            <AgentRow key={agent.ref} agent={agent} />
-          ))}
-        </div>
-      )}
-    </article>
+    </>
   );
 }
 
-export function MachinesPage({ state, refresh, toast, confirm, openMachine, openToken }: Props) {
+function MachineCreate({ onCancelCreate, onCreated, openToken }: Props) {
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  async function create() {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    setBusy(true);
+    setError('');
+    try {
+      const { id } = await request<Pick<Machine, 'id'>>('/machines/save', { name: trimmed, enabled: true });
+      onCreated(id);
+      openToken({ id, name: trimmed });
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
-    <section className="page page-machines">
-      <div className="stack machine-stack">
-        {state.machines.length ? (
-          state.machines.map((m) => (
-            <MachineCard
-              key={m.id}
-              machine={m}
-              refresh={refresh}
-              toast={toast}
-              confirm={confirm}
-              openMachine={openMachine}
-              openToken={openToken}
+    <>
+      <DetailHeader title="添加机器" />
+      <div className="md-detail-body">
+        <PropSection title="基本配置">
+          <PropRow label="机器名称">
+            <input
+              aria-label="机器名称"
+              className="mono"
+              placeholder="例如：machine-b"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
             />
-          ))
-        ) : (
-          <EmptyState icon="server" title="暂无机器" />
-        )}
+          </PropRow>
+        </PropSection>
       </div>
-    </section>
+      <CreateFooter
+        canCreate={Boolean(name.trim())}
+        busy={busy}
+        error={error}
+        createLabel="下一步"
+        onCancel={onCancelCreate}
+        onCreate={create}
+      />
+    </>
+  );
+}
+
+export function MachinesPage(props: Props) {
+  const { state, selectedId, onSelect, creating, onStartCreate } = props;
+  const active = state.machines.find((m) => m.id === selectedId) ?? state.machines[0];
+
+  const list = state.machines.length
+    ? state.machines.map((m) => {
+        const client = clientStatus(m.client);
+        const hasProblem = Boolean((m.error && m.enabled) || m.client?.state === 'refused' || m.state === 'error');
+        const meta = m.client?.state === 'online' ? `${client.label} · ${m.client.host}` : client.label;
+        return (
+          <MasterItem
+            key={m.id}
+            active={!creating && active?.id === m.id}
+            muted={!m.enabled}
+            problem={hasProblem}
+            icon={<Icon name="server" />}
+            title={<span className="mono">{m.name}</span>}
+            badge={<StatusBadge status={m.state} />}
+            meta={meta}
+            aside={`${m.agents?.length || 0} 个 Agent`}
+            onClick={() => onSelect(m.id)}
+          />
+        );
+      })
+    : null;
+
+  const detail = creating ? (
+    <MachineCreate {...props} />
+  ) : active ? (
+    <MachineDetail key={active.id} {...props} machine={active} />
+  ) : (
+    <div className="md-empty-detail">点击左上角「+」添加机器连接。</div>
+  );
+
+  return (
+    <MasterDetail
+      title="机器连接"
+      createLabel="添加机器"
+      onCreate={onStartCreate}
+      list={list}
+      listEmpty={state.machines.length ? undefined : <div className="empty-state">暂无机器</div>}
+      detail={detail}
+    />
   );
 }
