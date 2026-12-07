@@ -2020,7 +2020,7 @@ export class Topics {
     if (!opener) return;
     this.handOver(
       opener,
-      { text: openedNotice(t, event), notice: openedHandoverNotice(t, opener) },
+      { text: openedNotice(t, opener, event), notice: openedHandoverNotice(t, opener) },
       { kind: openerKind, notGiven: (why) => `话题「${t.title}」的进展没有交给它：${why}` },
     );
   }
@@ -2067,7 +2067,8 @@ export class Topics {
     this.update(t, { handbacks: kept.slice(-maxHandbacks) });
   }
   // The observer opener-notices of the task core (see the constructor): the end of the task of a topic that an agent opened is told to the
-  // topic that opened it, with how and why it ended and the beginning of the topic's last reply (see tellOpener). Never throws, so that a
+  // topic that opened it, with how and why it ended and the beginning of the topic's last reply where the two topics share a chat (see
+  // tellOpener and openedNotice). Never throws, so that a
   // record that cannot be told does not hold up the ones after it.
   observeTask(r: JournalRecord) {
     if (r.type !== 'task.ended') return;

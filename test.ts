@@ -20316,6 +20316,9 @@ const openedBlocked = (title: string, id: string) =>
   `${openedHeading(title, id)}：Agent 正在终端里等待操作，要所有者到终端里处理。`;
 const openedExited = (title: string, id: string) =>
   `${openedHeading(title, id)}：Agent 意外退出了，任务还没有结束。所有者在那个话题里再发一条消息，Bridge 会重新启动它。`;
+// The heading of a notice about a topic that was opened in another chat than the topic that opened it, which names the topic by its id only.
+const elsewhereHeading = (id: string) => `[Bridge] 你在另一个聊天里开的话题（话题 ID ${id}）`;
+const elsewhereBlocked = (id: string) => `${elsewhereHeading(id)}：Agent 正在终端里等待操作，要所有者到终端里处理。`;
 async function openerFixture() {
   const f = await askFixture();
   f.store.data.bindings.push({
@@ -20405,10 +20408,10 @@ test('bridge-task open refuses a project or an agent configuration that routing 
     f.close();
   }
 });
-test('when the task of an opened topic ends, the opening topic gets how and why with the beginning of its last reply once its agent is free, without cutting a turn short; each end is told once', async () => {
+test('when the task of an opened topic in the same chat ends, the opening topic gets how and why with the beginning of its last reply once its agent is free, without cutting a turn short; each end is told once', async () => {
   const f = await openerFixture();
   try {
-    const t = await f.open();
+    const t = await f.open({ chat: '个人助手' });
     f.agent.status = 'working';
     await f.api.call(f.m, 'end', { agent: t.agent, outcome: 'achieved', reason: '登录页已修好' });
     f.agentOf(t).stateSeq = 2;
@@ -20423,7 +20426,7 @@ test('when the task of an opened topic ends, the opening topic gets how and why 
     assert.deepEqual(f.prompts('a1'), [done]);
     assert.deepEqual(
       f.replies.map((r) => [r[2], r[3]]),
-      [['om_1', notice('已把另一个聊天里开的话题的进展交给 Agent')]],
+      [['om_1', notice('已把话题「修登录」的进展交给 Agent')]],
     );
     await f.free();
     await f.sync();
@@ -20450,7 +20453,7 @@ test('an opened topic whose agent waits in the terminal tells the opening topic 
     await f.sync();
     await f.sync();
     await f.sync();
-    assert.deepEqual(f.notices(), [openedBlocked('修登录', t.id)]);
+    assert.deepEqual(f.notices(), [elsewhereBlocked(t.id)]);
     assert.ok(f.replies.some((r) => r[1] === 'oc_dm' && r[2] === t.rootId && cardText(r[3].card).includes('终端')));
     // It goes on and waits again; this time a message of the owner meets it first.
     Object.assign(f.agentOf(t), { status: 'working', stateSeq: 6 });
@@ -20475,7 +20478,7 @@ test('an opened topic whose agent waits in the terminal tells the opening topic 
     await f.topics.queue(t, async () => {});
     await f.sync();
     await f.sync();
-    assert.deepEqual(f.notices(), [openedBlocked('修登录', t.id), openedBlocked('修登录', t.id)]);
+    assert.deepEqual(f.notices(), [elsewhereBlocked(t.id), elsewhereBlocked(t.id)]);
   } finally {
     f.close();
   }
@@ -20483,8 +20486,8 @@ test('an opened topic whose agent waits in the terminal tells the opening topic 
 test('an opened topic whose agent exits before its task ended tells the opening topic once, and one that cannot start says why; one whose task ended tells only the end', async () => {
   const f = await openerFixture();
   try {
-    const t = await f.open();
-    const ended = await f.open({ title: '整理周报' });
+    const t = await f.open({ chat: '个人助手' });
+    const ended = await f.open({ chat: '个人助手', title: '整理周报' });
     f.agent.status = 'working';
     f.tasks.end(ended.taskId!, 'achieved', '周报已发');
     await f.tasks.settled();
@@ -20493,13 +20496,50 @@ test('an opened topic whose agent exits before its task ended tells the opening 
     await f.sync();
     assert.deepEqual([t.state, ended.state], ['closed', 'closed']);
     f.fake.fail.launch = Error('启动参数错误');
-    const failed = await f.open({ title: '起不来' });
+    const failed = await f.open({ chat: '个人助手', title: '起不来' });
     assert.equal(failed.state, 'failed');
     assert.deepEqual(f.notices(), [
       `${openedHeading('整理周报', ended.id)}：任务已完成。周报已发`,
       openedExited('修登录', t.id),
       `${openedHeading('起不来', failed.id)}：Agent 没能启动。启动失败，请在 Bridge 管理台查看原因`,
     ]);
+  } finally {
+    f.close();
+  }
+});
+test('an opened topic in another chat tells the opening topic only what happened, how its task stands and its id: not its title, the reason of its end, its last reply or why it could not start', async () => {
+  const f = await openerFixture();
+  try {
+    // The opening topic is in the group 个人助手, and f.open opens topics in the owner's direct chat, whose words the group must not read.
+    const done = await f.open({ title: '私下的事' });
+    const dropped = await f.open({ title: '另一件私下的事' });
+    const blocked = await f.open({ title: '卡住的事' });
+    const gone = await f.open({ title: '退出的事' });
+    f.agent.status = 'working';
+    await f.says(done, 1, '所有者周五请假，已经替他发了邮件。');
+    f.tasks.end(done.taskId!, 'achieved', '已经替所有者请好假');
+    f.tasks.end(dropped.taskId!, 'dropped', '所有者说私事不用办了');
+    await f.tasks.settled();
+    Object.assign(f.agentOf(blocked), { status: 'blocked', stateSeq: 5 });
+    await f.sync();
+    await f.sync();
+    f.rt.agents = f.rt.agents.filter((x) => x.ref !== gone.agent);
+    await f.sync();
+    f.fake.fail.launch = Error('启动参数错误');
+    const failed = await f.open({ title: '起不来的事' });
+    assert.deepEqual(f.notices(), [
+      `${elsewhereHeading(done.id)}：任务已完成。`,
+      `${elsewhereHeading(dropped.id)}：任务已放弃。`,
+      elsewhereBlocked(blocked.id),
+      `${elsewhereHeading(gone.id)}：Agent 意外退出了，任务还没有结束。所有者在那个话题里再发一条消息，Bridge 会重新启动它。`,
+      `${elsewhereHeading(failed.id)}：Agent 没能启动。`,
+    ]);
+    f.replies.length = 0;
+    await f.free();
+    assert.deepEqual(
+      f.replies.map((r) => [r[2], r[3]]),
+      [['om_1', notice('已把另一个聊天里开的话题的进展交给 Agent')]],
+    );
   } finally {
     f.close();
   }

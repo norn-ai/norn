@@ -40,23 +40,48 @@ function replyLead(reply: string) {
   return characters.slice(0, replyLeadLimit).join('') + '……';
 }
 
-// What happened to topic, as the agent of the topic that opened it reads it: a line that names the topic by its title and its id, which
-// bridge-task list shows too, and what happened to it. The agent reads it; the owner is told what the agent makes of it.
-export function openedNotice(topic: Pick<Topic, 'title' | 'id'>, event: OpenedEvent) {
-  const heading = `[Bridge] 你开的话题「${topic.title}」（话题 ID ${topic.id}）`;
+// The fixed words of what happened to an opened topic. They repeat nothing that the chat of the opened topic said.
+function eventWords(event: OpenedEvent) {
+  switch (event.kind) {
+    case 'ended':
+      return event.outcome === 'achieved' ? '任务已完成。' : '任务已放弃。';
+    case 'blocked':
+      return 'Agent 正在终端里等待操作，要所有者到终端里处理。';
+    case 'exited':
+      return 'Agent 意外退出了，任务还没有结束。所有者在那个话题里再发一条消息，Bridge 会重新启动它。';
+    case 'unstarted':
+      return 'Agent 没能启动。';
+  }
+}
+
+// What happened to topic opened, as the agent of topic opener, which opened it, reads it. The agent reads it; the owner is told what the
+// agent makes of it.
+//
+// When both topics are in the same chat, the notice names the opened topic by its title and its id, which bridge-task list shows too, and
+// says what happened in full: the reason of an end with the beginning of the last reply, and why a start failed.
+//
+// When the opened topic is in another chat, the notice says only what happened and how the task stands, with the id. The title, the
+// reason, the reply and the start failure all come from that chat, whose members may not be those of the opener's chat, and an agent
+// repeats what it is told where it talks: a group's agent that opened a topic in the owner's direct chat would pass the owner's words on to
+// the group.
+export function openedNotice(
+  opened: Pick<Topic, 'title' | 'id' | 'chatId'>,
+  opener: Pick<Topic, 'chatId'>,
+  event: OpenedEvent,
+) {
+  const words = eventWords(event);
+  if (opened.chatId !== opener.chatId) return `[Bridge] 你在另一个聊天里开的话题（话题 ID ${opened.id}）：${words}`;
+  const heading = `[Bridge] 你开的话题「${opened.title}」（话题 ID ${opened.id}）`;
   switch (event.kind) {
     case 'ended': {
-      const ended = event.outcome === 'achieved' ? '任务已完成' : '任务已放弃';
-      const lines = [`${heading}：${ended}。${event.reason}`];
+      const lines = [`${heading}：${words}${event.reason}`];
       if (event.lastReply?.trim()) lines.push(`最后一条回复的开头：\n${replyLead(event.lastReply)}`);
       return lines.join('\n\n');
     }
-    case 'blocked':
-      return `${heading}：Agent 正在终端里等待操作，要所有者到终端里处理。`;
-    case 'exited':
-      return `${heading}：Agent 意外退出了，任务还没有结束。所有者在那个话题里再发一条消息，Bridge 会重新启动它。`;
     case 'unstarted':
-      return `${heading}：Agent 没能启动。${event.reason}`;
+      return `${heading}：${words}${event.reason}`;
+    default:
+      return `${heading}：${words}`;
   }
 }
 
