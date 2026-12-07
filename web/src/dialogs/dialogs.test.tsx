@@ -32,6 +32,7 @@ test('the client token dialog warns that a new token replaces the old one, then 
   const field = await screen.findByLabelText<HTMLTextAreaElement>('客户端配置');
   expect(field.value).toBe(config);
   expect(field.readOnly).toBe(true);
+  expect(field.rows).toBe(5);
   expect(document.querySelector('.dialog-head')!.textContent).toBe('machine-b 的客户端配置');
   expect(prose()).toEqual(['只显示这一次。保存为那台机器上的 ~/.config/herdr-bridge/client.json，权限 600。']);
   expect(onIssued).toHaveBeenCalledTimes(1);

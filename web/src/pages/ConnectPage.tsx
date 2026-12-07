@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ConsoleState } from '../../../console-state.ts';
 import { callApi } from '../api.ts';
+import { Logo } from '../components/Logo.tsx';
 import { replace } from '../location.ts';
 
 const feishuHosts = ['open.feishu.cn', 'open.larkoffice.com', 'open.larksuite.com'];
@@ -64,19 +65,7 @@ export function ConnectPage() {
   return (
     <>
       <div className="pair" aria-hidden="true">
-        <span className="logo">
-          <svg viewBox="0 0 32 32">
-            <rect width="32" height="32" fill="#d9dad8" />
-            <path
-              d="M10 8v16m0-8.5c1.6-2 3.4-3 5.5-3 3 0 4.5 1.9 4.5 5V24"
-              fill="none"
-              stroke="#303438"
-              strokeWidth="3.4"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-        </span>
+        <Logo />
         <span className="wire-h" />
         <span className="feishu-mark">
           <svg viewBox="0 0 48 48">
