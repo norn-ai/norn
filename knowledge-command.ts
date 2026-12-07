@@ -1,0 +1,470 @@
+import { clientSocket, send } from './client.ts';
+import type { Output } from './client.ts';
+import { callingAgent } from './command-agent.ts';
+import type { KnowledgeOps } from './agent-knowledge.ts';
+import type {
+  KnowledgeActor,
+  KnowledgeBaseSummary,
+  KnowledgeConfidence,
+  KnowledgeEntry,
+  KnowledgeEntrySummary,
+  KnowledgeKind,
+  KnowledgeRevision,
+  KnowledgeRevisionAction,
+  KnowledgeSource,
+} from './knowledge.ts';
+
+// bridge-knowledge, the command line through which agents in a Feishu topic or an active automation task run search, read, write,
+// update, supersede and inspect history in Bridge's knowledge bases (see agent-knowledge.ts). Requests go over the local client socket
+// with the agent's runtime reference (see command-agent.ts), and run on Node alone without node_modules.
+
+export const usage = `用法：
+  bridge-knowledge bases [--json]
+  bridge-knowledge search <词>... [--base <名称>] [--kind <类型>] [--include-superseded] [--limit <数>] [--json]
+  bridge-knowledge read <条目 ID> [--json]
+  bridge-knowledge add --base <名称> --title <标题> --summary <摘要> --body <正文> --kind <类型> [--confidence <可信度>] [--message <消息 ID>]... [--note <说明>] [--json]
+  bridge-knowledge update <条目 ID> [--title <标题>] [--summary <摘要>] [--body <正文>] [--kind <类型>] [--confidence <可信度>] [--message <消息 ID>]... [--note <说明>] [--json]
+  bridge-knowledge supersede <条目 ID> --reason <原因> [--by <新条目 ID>] [--json]
+  bridge-knowledge history <条目 ID> [--limit <数>] [--json]
+
+读写当前项目可用的 Bridge 知识库。命令只连本机的 Bridge 客户端，由客户端转给 Bridge，只能在 Bridge 的飞书话题或自动化任务运行的 Agent 里运行，
+且只能读写当前项目挂载的知识库以及「所有项目都用」的知识库。写入和修改时，Bridge 会自动补上当前聊天、触发消息和说话人作为来源。
+
+操作：
+  bases       列出当前能用的知识库：名称、范围、有效条目数和说明。
+  search      按关键词搜索条目（支持中文子串，多个词须同时命中，标题命中优先），默认只返回有效条目。
+  read        阅读一条知识条目的全文、来源和状态。
+  add         新增一条知识条目。一条只写一件事，标题要容易被搜到，摘要一句话说清结论。
+  update      修改已有条目的部分字段，并追加本次来源和修改记录。
+  supersede   将已有条目标记为已失效，写明原因；如果已有新条目取代它，用 --by 指向新条目 ID。
+  history     查看一条知识条目的修改记录。
+
+取值：
+  --kind        fact（事实）、convention（约定）、constraint（限制）、qa（问答）、owner（负责人）
+  --confidence  confirmed（已确认，默认）、single_source（只有一个人说过）
+
+选项：
+  --base <名称>          search：限定在某一个知识库里搜；add：必填，写入哪个知识库。
+  --kind <类型>          search：按类型筛选；add：必填；update：选填。
+  --include-superseded   search：同时包含已失效的条目（默认不返回已失效条目）。
+  --limit <数>           search、history：返回条数上限（最多 200）。
+  --title <标题>         add 必填，update 选填，最多 200 个字符。
+  --summary <摘要>       add 必填，update 选填，一句话结论，最多 500 个字符。
+  --body <正文>          add 必填，update 选填，完整内容，最多 50000 个字符，换行会保留。
+  --confidence <可信度>  add、update 选填，默认 confirmed。
+  --message <消息 ID>    add、update 选填，补充相关的消息 ID，可重复给出多次。
+  --note <说明>          add、update 选填，记在修改记录里的简短说明。
+  --reason <原因>        supersede 必填，说明为什么失效。
+  --by <新条目 ID>       supersede 选填，取代旧条目的新条目 ID。
+  --json                 原样输出 Bridge 返回的 JSON，而不是给 Agent 读的文字。
+  --agent <引用>         Agent 的引用，由这台机器的运行时给出；默认由运行时按当前环境找出。
+  -h, --help             显示这段说明。
+  选项可以写成 --title '标题' 或 --title='标题'；选项后面的值原样使用，以 -- 开头也一样。
+
+退出码：0 成功；1 Bridge 拒绝了请求或者连不上，原因在标准错误里；2 用法错误，同时打印这段用法。
+
+出错时：
+  连不上本机的 Bridge 客户端、本机的 Bridge 客户端没有连上控制面：这台机器的客户端没有运行或者没有连上 Bridge。告诉所有者，不要反复重试。
+  没有权限连接本机的 Bridge 客户端，或者 Operation not permitted：命令在 Agent 的沙箱里被拦住了，按所在工具的方式申请在沙箱外运行这一条命令。
+  这个 Agent 不属于任何进行中的飞书话题或自动化任务运行：命令只能在 Bridge 的飞书话题或自动化任务运行里使用，不要用 --agent 换成别的 Agent 绕过。
+  当前项目不能访问知识库「…」：这个知识库没有挂到当前项目上，也不是所有项目都用的；先用 bases 看能用的知识库。
+  知识库不存在 / 条目不存在：名称或 ID 写错了，用 bases 或 search 确认。
+  其他拒绝：按 Bridge 输出的原因改正后再试。
+`;
+
+type Op = keyof KnowledgeOps;
+
+const operations: Record<Op, readonly string[]> = {
+  bases: [],
+  search: ['--base', '--kind', '--include-superseded', '--limit'],
+  read: [],
+  add: ['--base', '--title', '--summary', '--body', '--kind', '--confidence', '--message', '--note'],
+  update: ['--title', '--summary', '--body', '--kind', '--confidence', '--message', '--note'],
+  supersede: ['--reason', '--by'],
+  history: ['--limit'],
+};
+
+const valued = new Set([
+  '--base',
+  '--kind',
+  '--limit',
+  '--title',
+  '--summary',
+  '--body',
+  '--confidence',
+  '--message',
+  '--note',
+  '--reason',
+  '--by',
+  '--agent',
+]);
+
+type Parsed = {
+  op?: Op;
+  positional: string[];
+  base?: string;
+  kind?: string;
+  includeSuperseded: boolean;
+  limit?: number;
+  title?: string;
+  summary?: string;
+  body?: string;
+  confidence?: string;
+  messageIds: string[];
+  note?: string;
+  reason?: string;
+  by?: string;
+  agent?: string;
+  json: boolean;
+  help: boolean;
+};
+
+const usageError = (message: string) => Object.assign(Error(message), { usage: true });
+
+function isOp(v: unknown): v is Op {
+  return typeof v === 'string' && Object.prototype.hasOwnProperty.call(operations, v);
+}
+
+export function parse(args: string[]): Parsed {
+  const out: Parsed = {
+    positional: [],
+    includeSuperseded: false,
+    messageIds: [],
+    json: false,
+    help: false,
+  };
+  const given: string[] = [];
+  let op: string | undefined;
+
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--help' || a === '-h') {
+      out.help = true;
+      continue;
+    }
+    if (a === '--json') {
+      out.json = true;
+      continue;
+    }
+    if (a === '--include-superseded') {
+      out.includeSuperseded = true;
+      given.push(a);
+      continue;
+    }
+    if (/^--[a-z-]+(?:=[\s\S]*)?$/.test(a)) {
+      const eq = a.indexOf('=');
+      const flag = eq === -1 ? a : a.slice(0, eq);
+      if (!valued.has(flag)) throw usageError('未知的参数：' + flag);
+      const val = eq === -1 ? args[++i] : a.slice(eq + 1);
+      if (val === undefined) throw usageError(`参数 ${flag} 缺少值`);
+      if (flag !== '--agent') given.push(flag);
+      switch (flag) {
+        case '--base':
+          out.base = val;
+          break;
+        case '--kind':
+          out.kind = val;
+          break;
+        case '--limit': {
+          const n = Number(val);
+          if (!Number.isInteger(n) || n < 1) throw usageError('--limit 必须是正整数');
+          out.limit = n;
+          break;
+        }
+        case '--title':
+          out.title = val;
+          break;
+        case '--summary':
+          out.summary = val;
+          break;
+        case '--body':
+          out.body = val;
+          break;
+        case '--confidence':
+          out.confidence = val;
+          break;
+        case '--message':
+          out.messageIds.push(val);
+          break;
+        case '--note':
+          out.note = val;
+          break;
+        case '--reason':
+          out.reason = val;
+          break;
+        case '--by':
+          out.by = val;
+          break;
+        case '--agent':
+          out.agent = val;
+          break;
+      }
+      continue;
+    }
+    if (/^-./.test(a)) throw usageError('未知的参数：' + a);
+    if (op === undefined) op = a;
+    else out.positional.push(a);
+  }
+
+  if (out.help) return out;
+  if (!isOp(op)) throw usageError(op ? '未知的操作：' + op : '缺少操作');
+  out.op = op;
+
+  const allowed = operations[op];
+  for (const flag of given) {
+    if (!allowed.includes(flag)) throw usageError(`${op} 不接受参数 ${flag}`);
+  }
+
+  switch (op) {
+    case 'bases':
+      if (out.positional.length) throw usageError('多余的参数：' + out.positional.join(' '));
+      break;
+    case 'search':
+      if (!out.positional.length) throw usageError('缺少要搜索的词');
+      break;
+    case 'read':
+    case 'update':
+    case 'supersede':
+    case 'history':
+      if (!out.positional.length) throw usageError('缺少条目 ID');
+      if (out.positional.length > 1) throw usageError('多余的参数：' + out.positional.slice(1).join(' '));
+      break;
+    case 'add':
+      if (out.positional.length) throw usageError('多余的参数：' + out.positional.join(' '));
+      if (!out.base) throw usageError('add 需要 --base');
+      if (!out.title) throw usageError('add 需要 --title');
+      if (!out.summary) throw usageError('add 需要 --summary');
+      if (!out.body) throw usageError('add 需要 --body');
+      if (!out.kind) throw usageError('add 需要 --kind');
+      break;
+  }
+
+  if (op === 'supersede' && !out.reason) throw usageError('supersede 需要 --reason');
+  if (
+    op === 'update' &&
+    out.title === undefined &&
+    out.summary === undefined &&
+    out.body === undefined &&
+    out.kind === undefined &&
+    out.confidence === undefined &&
+    !out.messageIds.length &&
+    out.note === undefined
+  ) {
+    throw usageError('update 至少要提供一个要修改的字段');
+  }
+
+  return out;
+}
+
+const kindLabels: Record<KnowledgeKind, string> = {
+  fact: '事实',
+  convention: '约定',
+  constraint: '限制',
+  qa: '问答',
+  owner: '负责人',
+};
+
+const confidenceLabels: Record<KnowledgeConfidence, string> = {
+  confirmed: '已确认',
+  single_source: '只有一个人说过',
+};
+
+const actionLabels: Record<KnowledgeRevisionAction, string> = {
+  create: '创建',
+  update: '修改',
+  supersede: '标记失效',
+  import_create: '导入创建',
+  import_update: '导入更新',
+  delete: '删除',
+};
+
+function formatTime(ms: number) {
+  return new Date(ms).toISOString();
+}
+
+function formatActor(actor: KnowledgeActor) {
+  switch (actor.kind) {
+    case 'owner':
+      return '所有者';
+    case 'topic':
+      return `话题「${actor.title || actor.topicId}」${actor.chatName ? `（${actor.chatName}）` : ''}`;
+    case 'schedule':
+      return `自动化任务 ${actor.scheduleId}${actor.run != null ? ` 第 ${actor.run} 次` : ''}${actor.chatName ? `（${actor.chatName}）` : ''}`;
+    case 'import':
+      return `导入${actor.source ? `（${actor.source}）` : ''}`;
+  }
+}
+
+function formatSource(s: KnowledgeSource) {
+  const parts = [
+    s.chatName || s.chatId,
+    s.speaker ? `说话人：${s.speaker}` : undefined,
+    s.messageId ? `消息：${s.messageId}` : undefined,
+    s.note,
+  ].filter(Boolean);
+  return parts.join(' · ');
+}
+
+function formatBaseLine(b: KnowledgeBaseSummary) {
+  const scope = b.shared ? '所有项目' : '当前项目';
+  const head = `${b.name} · ${scope} · ${b.activeCount} 条有效（共 ${b.totalCount} 条）`;
+  return b.description ? `${head}\n  ${b.description}` : head;
+}
+
+function formatEntryBrief(e: KnowledgeEntrySummary) {
+  const status = e.status === 'superseded' ? ' · 已失效' : '';
+  return [
+    `[${e.id}] ${e.title}（${e.base} · ${kindLabels[e.kind]} · ${confidenceLabels[e.confidence]}${status}）`,
+    `  ${e.summary}`,
+  ].join('\n');
+}
+
+function formatEntryDetail(e: KnowledgeEntry) {
+  const lines = [
+    `ID：${e.id}`,
+    `知识库：${e.base}`,
+    `标题：${e.title}`,
+    `类型：${kindLabels[e.kind]}`,
+    `可信度：${confidenceLabels[e.confidence]}`,
+    `状态：${e.status === 'active' ? '有效' : '已失效'}`,
+  ];
+  if (e.status === 'superseded') {
+    if (e.supersededReason) lines.push(`失效原因：${e.supersededReason}`);
+    if (e.supersededBy) lines.push(`取代条目：${e.supersededBy}`);
+  }
+  lines.push(`摘要：${e.summary}`);
+  lines.push(`创建：${formatTime(e.createdAt)} · ${formatActor(e.createdBy)}`);
+  lines.push(`修改：${formatTime(e.updatedAt)} · ${formatActor(e.updatedBy)}`);
+  if (e.sources.length) {
+    lines.push('来源：');
+    for (const s of e.sources) lines.push(`  - ${formatSource(s)}`);
+  }
+  lines.push('', e.body);
+  return lines.join('\n');
+}
+
+function formatRevisionLine(r: KnowledgeRevision) {
+  const base = `#${r.id} · ${formatTime(r.at)} · ${actionLabels[r.action]} · ${formatActor(r.actor)}`;
+  return r.note ? `${base}\n  说明：${r.note}` : base;
+}
+
+export async function main(
+  argv: string[],
+  {
+    env = process.env,
+    stdout = process.stdout,
+    stderr = process.stderr,
+  }: { env?: NodeJS.ProcessEnv; stdout?: Output; stderr?: Output } = {},
+) {
+  try {
+    const parsed = parse(argv);
+    if (parsed.help) {
+      stdout.write(usage);
+      return 0;
+    }
+    const op = parsed.op!;
+    const { agent } = await callingAgent(env, parsed.agent);
+    const socket = clientSocket(env);
+
+    let answer: unknown;
+    let formatted: string;
+
+    switch (op) {
+      case 'bases': {
+        const r = await send(socket, '/knowledge/bases', { agent });
+        answer = r;
+        formatted = r.bases.length
+          ? [`当前可用的知识库有 ${r.bases.length} 个：`, ...r.bases.map(formatBaseLine)].join('\n')
+          : '当前项目没有可用的知识库。';
+        break;
+      }
+      case 'search': {
+        const query = parsed.positional.join(' ');
+        const r = await send(socket, '/knowledge/search', {
+          agent,
+          query,
+          ...(parsed.base && { base: parsed.base }),
+          ...(parsed.kind && { kind: parsed.kind }),
+          ...(parsed.includeSuperseded && { includeSuperseded: true }),
+          ...(parsed.limit && { limit: parsed.limit }),
+        });
+        answer = r;
+        formatted = r.entries.length
+          ? [`匹配「${query}」的条目有 ${r.entries.length} 条：`, ...r.entries.map(formatEntryBrief)].join('\n')
+          : `没有匹配「${query}」的条目。`;
+        break;
+      }
+      case 'read': {
+        const r = await send(socket, '/knowledge/read', { agent, id: parsed.positional[0] });
+        answer = r;
+        formatted = formatEntryDetail(r.entry);
+        break;
+      }
+      case 'add': {
+        const r = await send(socket, '/knowledge/add', {
+          agent,
+          base: parsed.base!,
+          title: parsed.title!,
+          summary: parsed.summary!,
+          body: parsed.body!,
+          kind: parsed.kind!,
+          ...(parsed.confidence && { confidence: parsed.confidence }),
+          ...(parsed.messageIds.length && { messageIds: parsed.messageIds }),
+          ...(parsed.note && { note: parsed.note }),
+        });
+        answer = r;
+        formatted = `已新增条目 [${r.entry.id}] ${r.entry.title}（${r.entry.base}）`;
+        break;
+      }
+      case 'update': {
+        const r = await send(socket, '/knowledge/update', {
+          agent,
+          id: parsed.positional[0],
+          ...(parsed.title !== undefined && { title: parsed.title }),
+          ...(parsed.summary !== undefined && { summary: parsed.summary }),
+          ...(parsed.body !== undefined && { body: parsed.body }),
+          ...(parsed.kind !== undefined && { kind: parsed.kind }),
+          ...(parsed.confidence !== undefined && { confidence: parsed.confidence }),
+          ...(parsed.messageIds.length && { messageIds: parsed.messageIds }),
+          ...(parsed.note !== undefined && { note: parsed.note }),
+        });
+        answer = r;
+        formatted = `已更新条目 [${r.entry.id}] ${r.entry.title}`;
+        break;
+      }
+      case 'supersede': {
+        const r = await send(socket, '/knowledge/supersede', {
+          agent,
+          id: parsed.positional[0],
+          reason: parsed.reason!,
+          ...(parsed.by && { supersededBy: parsed.by }),
+        });
+        answer = r;
+        formatted = `已标记失效 [${r.entry.id}] ${r.entry.title}${r.entry.supersededBy ? `（由 ${r.entry.supersededBy} 取代）` : ''}`;
+        break;
+      }
+      case 'history': {
+        const r = await send(socket, '/knowledge/history', {
+          agent,
+          id: parsed.positional[0],
+          ...(parsed.limit && { limit: parsed.limit }),
+        });
+        answer = r;
+        formatted = r.revisions.length
+          ? [
+              `条目 [${r.entry.id}] ${r.entry.title} 的修改记录（${r.revisions.length} 条）：`,
+              ...r.revisions.map(formatRevisionLine),
+            ].join('\n')
+          : `条目 [${r.entry.id}] 暂无修改记录。`;
+        break;
+      }
+    }
+
+    const text = parsed.json ? JSON.stringify(answer, null, 2) : formatted;
+    stdout.write(text.endsWith('\n') ? text : text + '\n');
+    return 0;
+  } catch (e) {
+    stderr.write(`bridge-knowledge: ${e.message}\n${e.usage ? usage : ''}`);
+    return e.usage ? 2 : 1;
+  }
+}
