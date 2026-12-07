@@ -7,14 +7,8 @@ import { ActionButton } from '../components/ActionButton.tsx';
 import { Badge } from '../components/Badge.tsx';
 import { EmptyState } from '../components/EmptyState.tsx';
 import { Icon } from '../components/Icon.tsx';
-import {
-  AutoTextarea,
-  InlineCheckGroup,
-  InlineText,
-  InlineTextarea,
-  PropRow,
-  PropSection,
-} from '../components/InlineFields.tsx';
+import { AutoTextarea, InlineCheckGroup, InlineText, PropRow, PropSection } from '../components/InlineFields.tsx';
+import { MarkdownSection } from '../components/MarkdownSection.tsx';
 import { CreateFooter, DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
 import {
   formatDateTime,
@@ -477,19 +471,20 @@ export function SchedulesPage({
         />
         <div className="md-detail-split">
           <div className="md-detail-main">
-            <PropSection title="说明">
-              <InlineTextarea
-                fieldKey={`schedule-task-${selected.id}`}
-                ariaLabel="任务文字"
-                value={selected.task}
-                minRows={4}
-                onSave={(task) => saveField(selected, { task })}
-                onDirtyChange={onDirtyChange}
-              />
-              {selected.pendingCount ? (
-                <p className="prop-hint schedule-pending">{`还有 ${selected.pendingCount} 条消息等这次运行结束`}</p>
-              ) : null}
-            </PropSection>
+            <MarkdownSection
+              title="说明"
+              fieldKey={`schedule-task-${selected.id}`}
+              ariaLabel="任务文字"
+              value={selected.task}
+              minRows={4}
+              onSave={(task) => saveField(selected, { task })}
+              onDirtyChange={onDirtyChange}
+              after={
+                selected.pendingCount ? (
+                  <p className="prop-hint schedule-pending">{`还有 ${selected.pendingCount} 条消息等这次运行结束`}</p>
+                ) : undefined
+              }
+            />
 
             <PropSection title="最近运行" action={<span className="run-count-pill">{runs.length}</span>}>
               {runs.length > 0 ? (

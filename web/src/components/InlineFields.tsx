@@ -222,36 +222,42 @@ export function InlineCheckGroup({
   );
 }
 
-// Click-to-edit single-line text field: Enter or ✓ saves, Esc or ✕ cancels, errors stay inline.
-export function InlineText({
+// Shared editing state for inline text, textarea, and Markdown fields: tracks draft, saving, error, and dirty status.
+export function useInlineDraft({
   fieldKey,
   value,
-  placeholder = '点击编辑',
-  mono,
   disabled,
-  ariaLabel,
   onSave,
   onDirtyChange,
-  renderPreview,
+  onEditingChange,
 }: {
   fieldKey: string;
   value: string;
-  placeholder?: string;
-  mono?: boolean;
   disabled?: boolean;
-  ariaLabel: string;
   onSave: (next: string) => Promise<void>;
   onDirtyChange?: (key: string, dirty: boolean) => void;
-  renderPreview?: (draft: string) => ReactNode;
+  onEditingChange?: (editing: boolean) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
+  // Reset to view mode whenever the field switches to another record.
+  useEffect(() => {
+    setEditing(false);
+    setDraft(value);
+    setError('');
+    setSaving(false);
+  }, [fieldKey]);
+
   useEffect(() => {
     if (!editing) setDraft(value);
   }, [value, editing]);
+
+  useEffect(() => {
+    onEditingChange?.(editing);
+  }, [editing, onEditingChange]);
 
   useEffect(() => {
     onDirtyChange?.(fieldKey, editing && draft !== value);
@@ -282,11 +288,98 @@ export function InlineText({
       await onSave(draft);
       setEditing(false);
     } catch (e) {
-      setError(e.message);
+      setError((e as Error).message);
     } finally {
       setSaving(false);
     }
   }
+
+  return { editing, draft, setDraft, saving, error, start, cancel, submit };
+}
+
+// Shared multi-line editor body with auto-growing textarea, inline error, and Cancel / Save buttons.
+export function InlineTextareaEditor({
+  value,
+  onChange,
+  minRows = 3,
+  mono,
+  placeholder,
+  saving,
+  error,
+  ariaLabel,
+  onCancel,
+  onSubmit,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  minRows?: number;
+  mono?: boolean;
+  placeholder?: string;
+  saving: boolean;
+  error: string;
+  ariaLabel: string;
+  onCancel: () => void;
+  onSubmit: () => void;
+}) {
+  return (
+    <div className="inline-textarea-edit">
+      <AutoTextarea
+        value={value}
+        onChange={onChange}
+        minRows={minRows}
+        className={mono ? 'mono' : ''}
+        placeholder={placeholder}
+        disabled={saving}
+        autoFocus
+        spellCheck={!mono}
+        aria-label={ariaLabel}
+      />
+      <div className="inline-textarea-footer">
+        <span className="inline-error" role={error ? 'alert' : undefined}>
+          {error}
+        </span>
+        <div className="inline-textarea-actions">
+          <button type="button" className="secondary" disabled={saving} onClick={onCancel}>
+            取消
+          </button>
+          <button type="button" className="primary" disabled={saving} onClick={onSubmit}>
+            {saving ? '保存中…' : '保存'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Click-to-edit single-line text field: Enter or ✓ saves, Esc or ✕ cancels, errors stay inline.
+export function InlineText({
+  fieldKey,
+  value,
+  placeholder = '点击编辑',
+  mono,
+  disabled,
+  ariaLabel,
+  onSave,
+  onDirtyChange,
+  renderPreview,
+}: {
+  fieldKey: string;
+  value: string;
+  placeholder?: string;
+  mono?: boolean;
+  disabled?: boolean;
+  ariaLabel: string;
+  onSave: (next: string) => Promise<void>;
+  onDirtyChange?: (key: string, dirty: boolean) => void;
+  renderPreview?: (draft: string) => ReactNode;
+}) {
+  const { editing, draft, setDraft, saving, error, start, cancel, submit } = useInlineDraft({
+    fieldKey,
+    value,
+    disabled,
+    onSave,
+    onDirtyChange,
+  });
 
   function onKeyDown(e: KeyboardEvent<HTMLInputElement>) {
     if (e.key === 'Enter') {
@@ -372,53 +465,14 @@ export function InlineTextarea({
   onDirtyChange?: (key: string, dirty: boolean) => void;
   onEditingChange?: (editing: boolean) => void;
 }) {
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(value);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    if (!editing) setDraft(value);
-  }, [value, editing]);
-
-  useEffect(() => {
-    onEditingChange?.(editing);
-  }, [editing, onEditingChange]);
-
-  useEffect(() => {
-    onDirtyChange?.(fieldKey, editing && draft !== value);
-    return () => onDirtyChange?.(fieldKey, false);
-  }, [fieldKey, editing, draft, value, onDirtyChange]);
-
-  function start() {
-    if (disabled) return;
-    setDraft(value);
-    setError('');
-    setEditing(true);
-  }
-
-  function cancel() {
-    setDraft(value);
-    setError('');
-    setEditing(false);
-  }
-
-  async function submit() {
-    if (draft === value) {
-      setEditing(false);
-      return;
-    }
-    setSaving(true);
-    setError('');
-    try {
-      await onSave(draft);
-      setEditing(false);
-    } catch (e) {
-      setError(e.message);
-    } finally {
-      setSaving(false);
-    }
-  }
+  const { editing, draft, setDraft, saving, error, start, cancel, submit } = useInlineDraft({
+    fieldKey,
+    value,
+    disabled,
+    onSave,
+    onDirtyChange,
+    onEditingChange,
+  });
 
   if (!editing) {
     return (
@@ -435,31 +489,17 @@ export function InlineTextarea({
   }
 
   return (
-    <div className="inline-textarea-edit">
-      <AutoTextarea
-        value={draft}
-        onChange={setDraft}
-        minRows={minRows}
-        className={mono ? 'mono' : ''}
-        placeholder={placeholder}
-        disabled={saving}
-        autoFocus
-        spellCheck={!mono}
-        aria-label={ariaLabel}
-      />
-      <div className="inline-textarea-footer">
-        <span className="inline-error" role={error ? 'alert' : undefined}>
-          {error}
-        </span>
-        <div className="inline-textarea-actions">
-          <button type="button" className="secondary" disabled={saving} onClick={cancel}>
-            取消
-          </button>
-          <button type="button" className="primary" disabled={saving} onClick={submit}>
-            {saving ? '保存中…' : '保存'}
-          </button>
-        </div>
-      </div>
-    </div>
+    <InlineTextareaEditor
+      value={draft}
+      onChange={setDraft}
+      minRows={minRows}
+      mono={mono}
+      placeholder={placeholder}
+      saving={saving}
+      error={error}
+      ariaLabel={ariaLabel}
+      onCancel={cancel}
+      onSubmit={submit}
+    />
   );
 }

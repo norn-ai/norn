@@ -983,7 +983,7 @@ test('skills master-detail toggles preload, deletes on-demand skills, reads and 
   expect(within(detail()).getByRole('button', { name: '删除' })).toBeTruthy();
 
   // Edit SKILL.md inline.
-  await user.click(within(detail()).getByRole('button', { name: 'SKILL.md' }));
+  await user.click(within(detail()).getByRole('button', { name: '编辑' }));
   const editor = within(detail()).getByLabelText<HTMLTextAreaElement>('SKILL.md');
   expect(editor.value).toBe(notesText);
   const updated = notesText.replace('先看 CI。', '先看 CI，再看告警。');
@@ -2030,7 +2030,7 @@ test('skill editor preserves unsaved draft with warning on external digest chang
   const initialReads = readCalls;
 
   // Open SKILL.md editor and type an unsaved draft.
-  fireEvent.click(within(detail()).getByRole('button', { name: 'SKILL.md' }));
+  fireEvent.click(within(detail()).getByRole('button', { name: '编辑' }));
   const editor = within(detail()).getByLabelText<HTMLTextAreaElement>('SKILL.md');
   fireEvent.change(editor, { target: { value: skillContent + '未保存草稿\n' } });
 
@@ -2249,10 +2249,12 @@ test('automation tasks create enforces enabled group sources, live cron/tz previ
   expect([...sourceSelect.options].map((o) => o.textContent)).toEqual(['个人助手', '机器人告警群']);
 
   // Cron preview in create pane updates when cron or timeZone changes.
-  await user.type(within(detail()).getByLabelText('时间（cron 表达式）'), '0 9 * * *');
+  await user.type(within(detail()).getByLabelText('时间（cron 表达式）'), '0 * * * *');
+  const tzInput = within(detail()).getByLabelText('时区');
+  await user.clear(tzInput);
+  await user.type(tzInput, 'Asia/Shanghai');
   const firstPreview = detail().querySelector('.schedule-preview-list')!.textContent;
   expect(firstPreview).toBeTruthy();
-  const tzInput = within(detail()).getByLabelText('时区');
   await user.clear(tzInput);
   await user.type(tzInput, 'UTC');
   expect(detail().querySelector('.schedule-preview-list')!.textContent).not.toBe(firstPreview);

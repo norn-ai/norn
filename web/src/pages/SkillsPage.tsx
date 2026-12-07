@@ -4,7 +4,8 @@ import { request } from '../api.ts';
 import { ActionButton } from '../components/ActionButton.tsx';
 import { Badge } from '../components/Badge.tsx';
 import { Icon } from '../components/Icon.tsx';
-import { AutoTextarea, InlineTextarea, PropRow, PropSection } from '../components/InlineFields.tsx';
+import { AutoTextarea, PropRow, PropSection } from '../components/InlineFields.tsx';
+import { MarkdownSection } from '../components/MarkdownSection.tsx';
 import { CreateFooter, DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
 import { skillText } from '../model.ts';
 import type { SkillWithFiles } from '../model.ts';
@@ -151,30 +152,31 @@ function SkillDetail({
       />
 
       <div className="md-detail-body">
-        <PropSection title="SKILL.md">
-          {externalUpdate && (
-            <p className="dialog-note" role="status">
-              这个 skill 在别处更新过，保存会覆盖那次更新
-            </p>
-          )}
-          {reading ? (
-            <p className="muted-cell">正在读取 SKILL.md…</p>
-          ) : readError ? (
-            <div className="card-error">{readError}</div>
-          ) : (
-            <InlineTextarea
-              fieldKey={`skill:${s.name}:text`}
-              ariaLabel="SKILL.md"
-              value={text}
-              placeholder={blank}
-              mono
-              minRows={14}
-              onSave={saveText}
-              onDirtyChange={onDirtyChange}
-              onEditingChange={handleEditingChange}
-            />
-          )}
-        </PropSection>
+        {reading || readError ? (
+          <PropSection title="SKILL.md">
+            {reading ? <p className="muted-cell">正在读取 SKILL.md…</p> : <div className="card-error">{readError}</div>}
+          </PropSection>
+        ) : (
+          <MarkdownSection
+            title="SKILL.md"
+            fieldKey={`skill:${s.name}:text`}
+            ariaLabel="SKILL.md"
+            value={text}
+            placeholder={blank}
+            mono
+            minRows={14}
+            before={
+              externalUpdate ? (
+                <p className="dialog-note" role="status">
+                  这个 skill 在别处更新过，保存会覆盖那次更新
+                </p>
+              ) : undefined
+            }
+            onSave={saveText}
+            onDirtyChange={onDirtyChange}
+            onEditingChange={handleEditingChange}
+          />
+        )}
 
         {others.length > 0 && (
           <PropSection title="其他文件">
