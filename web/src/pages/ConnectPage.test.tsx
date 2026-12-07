@@ -19,7 +19,9 @@ test('polls once a second and redirects to an allowed Feishu URL once the regist
   });
   render(<ConnectPage />);
   await flush();
-  expect(document.querySelector('.pair .logo svg')?.getAttribute('viewBox')).toBe('0 0 512 512');
+  const mark = document.querySelector('.pair .logo img');
+  expect(mark?.getAttribute('src')).toMatch(/norn-mark\.svg$/);
+  expect(mark?.getAttribute('alt')).toBe('');
   expect(screen.getByRole('heading', { name: '正在打开飞书' })).toBeTruthy();
   expect(bodyOf(fetch, '/api/apps/registration/start')).toEqual({});
   expect(replace).not.toHaveBeenCalled();
