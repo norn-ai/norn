@@ -73,6 +73,17 @@ function skillList(v: unknown, known: Pick<State, 'skills'>['skills']) {
     if (typeof s !== 'string' || !known.some((x) => x.name === s)) throw Error('skill 不存在：' + String(s));
   return names as string[];
 }
+function knowledgeBaseList(v: unknown, known?: readonly string[]) {
+  if (v == null) return [];
+  if (!Array.isArray(v)) throw Error('知识库不存在：' + String(v));
+  const names = [...new Set<unknown>(v)];
+  for (const k of names) {
+    if (typeof k !== 'string' || !k.trim() || (known && !known.includes(k))) {
+      throw Error('知识库不存在：' + String(k));
+    }
+  }
+  return names as string[];
+}
 // The project that b describes, once checked: a new one, or old changed. Repositories come as a list of URLs without duplicates (by
 // repoKey) and skills as names of the platform. A project that adopted a directory (migrated) keeps it, unless the change gives it
 // repositories or isolated topics, which a directory of its own cannot serve: Bridge manages its directories from then on, and the old
@@ -84,11 +95,13 @@ export function normalizeProject(
     prompt?: unknown;
     repos?: unknown;
     skills?: unknown;
+    knowledgeBases?: unknown;
     workMode?: unknown;
     [field: string]: unknown;
   },
   data: Pick<State, 'projects' | 'skills'>,
   old?: Project,
+  knownKnowledgeBases?: readonly string[],
 ): Project {
   const name = text(b.name, 60);
   if (data.projects.some((p) => p.id !== old?.id && p.name === name)) throw Error('已有同名的项目');
@@ -96,6 +109,10 @@ export function normalizeProject(
   const mode = b.workMode === undefined ? (old?.workMode ?? 'isolated') : b.workMode;
   if (!oneOf(workModes, mode)) throw Error('工作目录选项无效');
   const instructions = prompt(b.prompt);
+  const knowledgeBases =
+    b.knowledgeBases === undefined
+      ? (old?.knowledgeBases ?? [])
+      : knowledgeBaseList(b.knowledgeBases, knownKnowledgeBases);
   const adopted = old?.adopted && !repos.length && mode === 'shared' ? old.adopted : undefined;
   return {
     id: old?.id || uuid(),
@@ -104,18 +121,24 @@ export function normalizeProject(
     ...(instructions && { prompt: instructions }),
     repos,
     skills: skillList(b.skills, data.skills),
+    ...(knowledgeBases.length && { knowledgeBases }),
     workMode: mode,
     ...(adopted && { adopted }),
   };
 }
 // Creates the project that b describes, or changes the one that b.id names (see normalizeProject), and saves it. Resolves to the project.
-export function saveProject(store: Store, b: Parameters<typeof normalizeProject>[0]) {
+export function saveProject(
+  store: Store,
+  b: Parameters<typeof normalizeProject>[0],
+  knownKnowledgeBases?: readonly string[],
+) {
   const old = b.id === undefined ? undefined : store.data.projects.find((p) => p.id === b.id);
   if (b.id !== undefined && !old) throw Error('项目不存在');
-  const project = normalizeProject(b, store.data, old);
+  const project = normalizeProject(b, store.data, old, knownKnowledgeBases);
   if (old) {
     delete old.adopted;
     delete old.prompt;
+    delete old.knowledgeBases;
     Object.assign(old, project);
   } else store.data.projects.push(project);
   store.save();

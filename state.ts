@@ -44,6 +44,7 @@ export type Project = {
   prompt?: string;
   repos: string[];
   skills: string[];
+  knowledgeBases?: string[];
   workMode: WorkMode;
   adopted?: { machineId: string; dir: string; inspected?: true };
 };
@@ -232,6 +233,7 @@ export type ActiveRun = {
   cwd?: string;
   stateSeq?: number;
   replySeq?: number;
+  triggerMessages?: { messageId: string; senderId?: string; senderName?: string }[];
 };
 // An automation task of a binding (internally named Schedule; see Schedules.add). Covers both cron-triggered tasks (trigger omitted or
 // 'cron', with cron and timeZone) and message-triggered tasks (trigger === 'message', with optional senderIds and queued pendingMessages).
