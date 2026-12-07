@@ -1,10 +1,10 @@
 import { uuid, publicText, oneOf, isRecord } from './core.ts';
 import { parseCron, upcoming, when, phrase } from './cron.ts';
-import { isMode, short } from './schedules.ts';
+import { isMode, isMessageSchedule, short, triggerOf } from './schedules.ts';
 import { pendingCard, settledCard } from './schedule-cards.ts';
 import { fits } from './message-cards.ts';
 import type { Store } from './core.ts';
-import type { App, Machine, Topic, Proposal, Submission, Schedule, Run } from './state.ts';
+import type { App, Machine, Topic, Proposal, Submission, Schedule, Run, TriggerKind } from './state.ts';
 import type { Topics } from './topics.ts';
 import type { Schedules, Listed } from './schedules.ts';
 import type { Platforms } from './platform.ts';
@@ -43,6 +43,7 @@ type Proposed = {
   id: string;
   kind: Proposal['kind'];
   scheduleId?: string;
+  trigger?: TriggerKind;
   expiresAt: number;
   timeZone: string;
   phrase: string;
@@ -158,9 +159,22 @@ export class AgentSchedules {
       fields: { mode, ...(mode === 'into' && { topicId: t.id }), ...this.schedules.check({ cron, timeZone, task }) },
     });
   }
-  // The mode stays, and so does the topic of mode into.
+  // The mode stays, and so does the topic of mode into. Message-triggered tasks only allow updating task text.
   update(t: Topic, { id, cron, timeZone, task }: Received): Promise<Answers['update']> {
     const s = this.own(t, id);
+    if (isMessageSchedule(s)) {
+      if (cron != null || timeZone != null) {
+        throw Error('收到消息时触发的任务没有定时时间，不能修改 cron 或时区；只能用 --task 修改任务文字');
+      }
+      if (task == null) throw Error('没有要修改的内容：请用 --task 给出新的任务文字');
+      const checkedTask = this.schedules.checkTask(task);
+      return this.propose(t, {
+        kind: 'update',
+        scheduleId: s.id,
+        before: { task: s.task },
+        fields: { mode: s.mode, trigger: 'message', task: checkedTask },
+      });
+    }
     if (cron == null && timeZone == null && task == null)
       throw Error('没有要修改的内容：请给出新的 cron、时区或任务文字');
     const fields = {
@@ -183,11 +197,17 @@ export class AgentSchedules {
     if (!found.length) throw Error('定时任务不存在');
     return found[0];
   }
-  // Schedule s as listed (see Schedules.list) with its time in words, and for mode into whether it goes into topic t and the title of its topic.
+  // Schedule s as listed (see Schedules.list) with its trigger phrase, and for mode into whether it goes into topic t and the title of its topic.
   entry(t: Topic, s: Listed): Entry {
+    const stored = this.store.data.schedules.find((x) => x.id === s.id);
+    const cronPhrase = stored
+      ? this.schedules.describeSchedule(stored, this.now()).cronPhrase
+      : isMessageSchedule(s)
+        ? '群里其他机器人'
+        : phrase(parseCron(s.cron));
     return {
       ...s,
-      phrase: phrase(parseCron(s.cron)),
+      phrase: cronPhrase,
       ...(s.mode === 'into' && { here: s.topicId === t.id, topicTitle: this.topic(s.topicId)?.title ?? null }),
     };
   }
@@ -204,14 +224,15 @@ export class AgentSchedules {
   // as the agent reads it.
   async propose(t: Topic, p: Submission): Promise<{ proposal: Proposed }> {
     const now = this.now(),
-      waiting = t.proposal;
+      waiting = t.proposal,
+      localTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
     if (waiting && waiting.expiresAt > now)
       throw Error(
-        `这个话题已有一张等待确认的定时任务卡片，到 ${when(waiting.expiresAt, waiting.fields.timeZone, { weekday: true })} 过期。请所有者先在卡片上点确认或取消，再重新提交`,
+        `这个话题已有一张等待确认的定时任务卡片，到 ${when(waiting.expiresAt, waiting.fields.timeZone ?? localTz, { weekday: true })} 过期。请所有者先在卡片上点确认或取消，再重新提交`,
       );
     if (waiting) this.close(t, waiting, { result: 'expired' });
     const proposal: Proposal = { id: uuid(), ...p, messageId: '', expiresAt: now + wait },
-      { timeZone } = p.fields,
+      timeZone = p.fields.timeZone ?? localTz,
       v = this.view(t, proposal, now);
     const card = pendingCard(v.card, proposal.id, when(proposal.expiresAt, timeZone, { weekday: true }));
     if (!fits(card)) throw Error('任务文字太长，确认卡片放不下，请缩短后重新提交');
@@ -238,10 +259,11 @@ export class AgentSchedules {
         id: proposal.id,
         kind: p.kind,
         ...(p.scheduleId && { scheduleId: p.scheduleId }),
+        ...(p.fields.trigger && { trigger: p.fields.trigger }),
         expiresAt: proposal.expiresAt,
         timeZone,
         phrase: v.card.phrase,
-        next: v.next!,
+        next: v.next ?? [],
       },
     };
   }
@@ -319,17 +341,42 @@ export class AgentSchedules {
   view(t: Topic, p: Proposal, from?: number): { next: number[] | undefined; card: View } {
     const f = p.fields,
       b = this.binding(t),
-      changed = p.before && (p.before.cron !== f.cron || p.before.timeZone !== f.timeZone);
-    const next = from == null ? undefined : upcoming(parseCron(f.cron), f.timeZone, from, shown);
+      messageTriggered = f.trigger === 'message';
+    if (messageTriggered) {
+      const existing = p.scheduleId ? this.store.data.schedules.find((x) => x.id === p.scheduleId) : undefined;
+      const triggerPhrase = existing
+        ? this.schedules.describeSchedule(existing, this.now()).cronPhrase
+        : '群里其他机器人';
+      return {
+        next: undefined,
+        card: {
+          kind: p.kind,
+          ...(p.scheduleId && { scheduleId: short({ id: p.scheduleId }) }),
+          trigger: 'message',
+          phrase: triggerPhrase,
+          task: f.task,
+          taskChanged: !!p.before && p.before.task !== f.task,
+          mode: f.mode,
+          here: f.topicId === t.id,
+          topicTitle: this.topic(f.topicId)?.title,
+          binding: b?.name ?? '已删除的绑定',
+        },
+      };
+    }
+    const cron = f.cron!,
+      timeZone = f.timeZone!,
+      changed = p.before && (p.before.cron !== cron || p.before.timeZone !== timeZone);
+    const next = from == null ? undefined : upcoming(parseCron(cron), timeZone, from, shown);
     return {
       next,
       card: {
         kind: p.kind,
         ...(p.scheduleId && { scheduleId: short({ id: p.scheduleId }) }),
-        phrase: phrase(parseCron(f.cron)),
-        cron: f.cron,
-        timeZone: f.timeZone,
-        ...(next && { next: next.map((x) => when(x, f.timeZone, { weekday: true })) }),
+        trigger: triggerOf(f),
+        phrase: phrase(parseCron(cron)),
+        cron,
+        timeZone,
+        ...(next && { next: next.map((x) => when(x, timeZone, { weekday: true })) }),
         task: f.task,
         taskChanged: !!p.before && p.before.task !== f.task,
         mode: f.mode,
@@ -337,9 +384,11 @@ export class AgentSchedules {
         topicTitle: this.topic(f.topicId)?.title,
         binding: b?.name ?? '已删除的绑定',
         // Only a change has a time before.
-        ...(changed && {
-          before: { phrase: phrase(parseCron(p.before!.cron)), cron: p.before!.cron, timeZone: p.before!.timeZone },
-        }),
+        ...(changed &&
+          p.before?.cron &&
+          p.before?.timeZone && {
+            before: { phrase: phrase(parseCron(p.before.cron)), cron: p.before.cron, timeZone: p.before.timeZone },
+          }),
       },
     };
   }

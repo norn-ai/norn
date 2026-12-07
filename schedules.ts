@@ -8,7 +8,19 @@ import { workspaceOf } from './workspaces.ts';
 import { routeTask, startAgentSession, workspaceTimeoutMs } from './agent-start.ts';
 import { startableConfigs, chosenConfigText } from './agent-configs.ts';
 import type { Store, Operations } from './core.ts';
-import type { ActiveRun, App, Binding, Kind, Machine, Mode, Run, Schedule, Topic } from './state.ts';
+import type {
+  ActiveRun,
+  App,
+  Binding,
+  Kind,
+  Machine,
+  Mode,
+  Run,
+  Schedule,
+  Topic,
+  TriggerKind,
+  TriggerMessage,
+} from './state.ts';
 import type { Routed } from './agent-start.ts';
 import type { ConsoleSchedule } from './console-state.ts';
 import type { Topics } from './topics.ts';
@@ -26,11 +38,31 @@ export const modes: Record<Mode, string> = { run: '独立运行', into: '发进�
 // Whether v names a mode: a string that is the name of a property of modes.
 export const isMode = (v: unknown): v is Mode => typeof v === 'string' && Object.hasOwn(modes, v);
 
+// Whether v names a trigger kind: cron (default on legacy schedules) or message.
+export const isTriggerKind = (v: unknown): v is TriggerKind => v === 'cron' || v === 'message';
+export const triggerOf = (s: Pick<Schedule, 'trigger'>): TriggerKind => (s.trigger === 'message' ? 'message' : 'cron');
+export const isMessageSchedule = (s: Pick<Schedule, 'trigger'>): boolean => s.trigger === 'message';
+
+// Validates an optional list of bot sender IDs for a message-triggered task. Returns undefined when empty or omitted.
+export function normalizeSenderIds(value: unknown): string[] | undefined {
+  if (value == null) return undefined;
+  if (!Array.isArray(value)) throw Error('限定发送者应为字符串列表');
+  const cleaned: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string' || !item.trim()) throw Error('限定发送者列表包含无效的 ID');
+    const trimmed = item.trim();
+    if (!cleaned.includes(trimmed)) cleaned.push(trimmed);
+  }
+  return cleaned.length ? cleaned : undefined;
+}
+
 // The latest time due runs only when it is at most this late; earlier times left while Bridge was down are recorded as missed.
 const graceMs = 2 * 3600000;
 const defaultRunTimeoutMs = 30 * 60000;
 const historyLimit = 20;
 const sentHistoryLimit = 50;
+const seenMessageLimit = 200;
+const triggerMessageContentLimit = 4000;
 const conclusionLimit = 2000;
 
 // What cards and logs call schedule s: the first 8 characters of its id, which bridge-schedule also takes.
@@ -53,34 +85,70 @@ const isBlocked = (agent: AgentState) => agent.status === 'blocked' || agent.req
 const turnEnded = (seq: number | undefined, agent: AgentState) =>
   !isBlocked(agent) && ['idle', 'done'].includes(agent.status) && seq != null && agent.stateSeq > seq;
 
+const localTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+const runTimeText = (s: Schedule, due: number) => when(due, s.timeZone ?? localTimeZone());
+
 // The card of run n of schedule s in mode into, due at due: which schedule, which run, when, and its task.
 const runCard = (s: Schedule, n: number, due: number) => ({
-  card: notice(`定时任务 ${short(s)} · 第 ${n} 次运行 · ${when(due, s.timeZone)}\n${clip(s.task, 300)}`),
+  card: notice(`定时任务 ${short(s)} · 第 ${n} 次运行 · ${runTimeText(s, due)}\n${clip(s.task, 300)}`),
 });
 
+type RunOptions = { messages?: TriggerMessage[]; manual?: boolean };
+
+function formatTriggerMessages(b: Binding, messages: TriggerMessage[]): string[] {
+  const lines = ['', `触发消息（共 ${messages.length} 条）：`];
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    const sender = m.senderName
+      ? m.senderId
+        ? `${m.senderName}（${m.senderId}）`
+        : m.senderName
+      : m.senderId || '未知机器人';
+    const time = new Date(m.createTime).toISOString();
+    const content = m.content
+      ? clip(m.content, triggerMessageContentLimit)
+      : '（无文字内容，请按消息 ID 读取完整内容）';
+    lines.push(
+      `${i + 1}. 发送者：${sender} | 时间：${time} | 聊天：${b.name}（${m.chatId}） | 消息 ID：${m.messageId} | 类型：${m.contentType || '未知'}`,
+      `   内容：${content}`,
+    );
+  }
+  return lines;
+}
+
 // The prompt given to the agent of a topic-less run (mode run).
-function runPrompt(s: Schedule, b: Binding, n: number, due: number): string {
+function runPrompt(s: Schedule, b: Binding, n: number, due: number, options: RunOptions = {}): string {
+  const header = options.manual
+    ? `[${isMessageSchedule(s) ? '自动化任务' : '定时任务'} ${short(s)} · 第 ${n} 次运行 · 手动立即运行]`
+    : options.messages?.length
+      ? `[自动化任务 ${short(s)} · 第 ${n} 次运行 · 收到 ${options.messages.length} 条消息]`
+      : `[定时任务 ${short(s)} · 第 ${n} 次运行 · ${runTimeText(s, due)}]`;
   return [
-    `[定时任务 ${short(s)} · 第 ${n} 次运行 · ${when(due, s.timeZone)}]`,
-    '你在定时任务的独立运行中，没有飞书话题，你的最终回复不会发到飞书群里，只会被 Bridge 记为这次运行的结论；本轮结束后你的会话会被关闭。',
+    header,
+    '你在自动化任务的一次独立运行中，没有飞书话题，你的最终回复不会发到飞书群里，只会被 Bridge 记为这次运行的结论；本轮结束后你的会话会被关闭。',
     `- 有需要通知聊天成员的内容时，运行 \`bridge-schedule send --text <正文>\` 以机器人身份发到绑定聊天「${b.name}」（正文里写 \`@名字\` 会变成真正的 @）；没有需要通知的内容就什么都不要发，直接简短写出结论结束即可。`,
     `- 如果这件事需要持续跟进或和所有者交互，可以运行 \`bridge-task bind --chat "${b.name}" --title <标题>\` 给自己绑定一个飞书话题；绑定后你的会话不会在本次运行结束时关闭，后续回复会发到那个话题里。`,
     '',
     '任务：',
     s.task,
+    ...(options.messages?.length ? formatTriggerMessages(b, options.messages) : []),
   ].join('\n');
 }
 
-// A schedule as list returns it: without its runs, active state or sent buffer, with the time of its next run.
-export type Listed = Omit<Schedule, 'runs' | 'active' | 'sent'> & { next: number | null };
+// A schedule as list returns it: without its runs, active state, sent buffer or message queue, with the time of its next run.
+export type Listed = Omit<Schedule, 'runs' | 'active' | 'sent' | 'pendingMessages' | 'seenMessageIds'> & {
+  next: number | null;
+};
 
 // A schedule as add takes it, every field still to be checked.
 type Asked = {
   bindingId: unknown;
   mode: unknown;
   topicId?: unknown;
-  cron: unknown;
-  timeZone: unknown;
+  trigger?: unknown;
+  cron?: unknown;
+  timeZone?: unknown;
+  senderIds?: unknown;
   task: unknown;
   createdBy?: Record<string, unknown>;
 };
@@ -126,6 +194,7 @@ export class Schedules {
   declare memberWaitMs: number;
   declare queues: Map<string, Promise<unknown>>;
   declare blockedSeen: Map<string, number>;
+  declare startingNow: Set<string>;
   declare timer: NodeJS.Timeout | null;
 
   constructor(
@@ -170,6 +239,7 @@ export class Schedules {
     this.memberWaitMs = memberWaitMs;
     this.queues = new Map();
     this.blockedSeen = new Map();
+    this.startingNow = new Set();
     this.timer = null;
 
     // A start interrupted by a restart cannot be resumed; mark it failed and notify the owner.
@@ -198,16 +268,56 @@ export class Schedules {
     this.timer = null;
   }
 
-  add({ bindingId, mode, topicId, cron, timeZone, task, createdBy }: Asked) {
+  add({ bindingId, mode, topicId, trigger, cron, timeZone, senderIds, task, createdBy }: Asked) {
     const b = this.binding(bindingId);
     if (!b) throw Error('会话绑定不存在');
+    if (trigger != null && !isTriggerKind(trigger)) {
+      throw Error('触发方式无效，应为 cron 或 message');
+    }
+    const resolvedTrigger: TriggerKind = trigger ?? 'cron';
     if (!isMode(mode)) throw Error('模式无效，应为 run 或 into');
+
+    const now = this.now();
+    const author: Schedule['createdBy'] = {
+      ...(typeof createdBy?.topicId === 'string' && { topicId: createdBy.topicId }),
+      ...(typeof createdBy?.openId === 'string' && { openId: createdBy.openId }),
+      ...(createdBy?.api === true && { api: true as const }),
+    };
+
+    if (resolvedTrigger === 'message') {
+      if (b.chatType !== 'group') throw Error('收到消息时触发的任务只能建在群聊绑定上');
+      if (mode !== 'run') throw Error('收到消息时触发的任务只支持独立运行模式（run）');
+      if (cron != null && cron !== '') throw Error('收到消息时触发的任务不需要设置 cron 或时区');
+      if (timeZone != null && timeZone !== '') throw Error('收到消息时触发的任务不需要设置 cron 或时区');
+      const checkedTask = this.checkTask(task);
+      const senders = normalizeSenderIds(senderIds);
+      const s: Schedule = {
+        id: uuid(),
+        bindingId: b.id,
+        mode: 'run',
+        trigger: 'message',
+        ...(senders && { senderIds: senders }),
+        task: checkedTask,
+        paused: false,
+        createdBy: author,
+        createdAt: now,
+        handledUntil: now,
+        count: 0,
+        runs: [],
+      };
+      this.store.data.schedules.push(s);
+      this.store.save();
+      const scope = senders ? `限定 ${senders.length} 个发送者` : '群里其他机器人';
+      this.log(s, `已添加自动化任务 ${short(s)}（收到消息时，${scope}，${modes[mode]}）`);
+      return structuredClone(s);
+    }
+
+    if (senderIds != null) throw Error('定时触发的任务不能设置限定发送者');
     const topic = mode === 'into' ? this.store.data.topics.find((t) => t.id === topicId && t.bindingId === b.id) : null;
     if (mode === 'into' && !topic) throw Error('话题不存在');
     // A schedule into a topic whose agent session has ended would never run, whoever asks for it.
     if (topic && topic.state !== 'ready')
       throw Error('该话题当前没有运行中的 Agent 会话，不能添加发进这个话题的定时任务');
-    const now = this.now();
     const s: Schedule = {
       id: uuid(),
       bindingId: b.id,
@@ -215,12 +325,7 @@ export class Schedules {
       ...(topic && { topicId: topic.id }),
       ...this.check({ cron, timeZone, task }),
       paused: false,
-      createdBy: {
-        ...Object.fromEntries(
-          ['topicId', 'openId'].filter((k) => typeof createdBy?.[k] === 'string').map((k) => [k, createdBy?.[k]]),
-        ),
-        ...(createdBy?.api === true && { api: true }),
-      },
+      createdBy: author,
       createdAt: now,
       handledUntil: now,
       count: 0,
@@ -232,21 +337,52 @@ export class Schedules {
     return structuredClone(s);
   }
 
-  check({ cron, timeZone, task }: { cron: unknown; timeZone: unknown; task: unknown }) {
-    const c = parseCron(cron);
-    const tz = zone(timeZone);
+  checkTask(task: unknown): string {
     if (typeof task !== 'string' || !task.trim() || task.trim().length > promptLimit) {
       throw Error(`任务文字为空或超过 ${promptLimit} 字`);
     }
+    return task.trim();
+  }
+
+  check({ cron, timeZone, task }: { cron: unknown; timeZone: unknown; task: unknown }) {
+    const c = parseCron(cron);
+    const tz = zone(timeZone);
+    const checkedTask = this.checkTask(task);
     if (next(c, tz, this.now()) == null) throw Error('这个时间表达式不会再运行');
-    return { cron: String(cron).trim().split(/\s+/).join(' '), timeZone: tz, task: task.trim() };
+    return { cron: String(cron).trim().split(/\s+/).join(' '), timeZone: tz, task: checkedTask };
   }
 
   update(
     id: string,
-    { cron, timeZone, task }: { cron?: unknown; timeZone?: unknown; task?: unknown; [field: string]: unknown } = {},
+    fields: {
+      trigger?: unknown;
+      cron?: unknown;
+      timeZone?: unknown;
+      senderIds?: unknown;
+      task?: unknown;
+      [field: string]: unknown;
+    } = {},
   ) {
     const s = this.get(id);
+    const { trigger, cron, timeZone, senderIds, task } = fields;
+    if (trigger != null && trigger !== triggerOf(s)) {
+      throw Error('触发方式创建后不能修改');
+    }
+    if (isMessageSchedule(s)) {
+      if (cron != null || timeZone != null) {
+        throw Error('收到消息时触发的任务没有定时时间，不能修改 cron 或时区');
+      }
+      const nextTask = task != null ? this.checkTask(task) : s.task;
+      const hasSenders = Object.hasOwn(fields, 'senderIds');
+      const nextSenders = hasSenders ? normalizeSenderIds(senderIds) : s.senderIds;
+      s.task = nextTask;
+      if (nextSenders) s.senderIds = nextSenders;
+      else delete s.senderIds;
+      this.store.save();
+      this.log(s, `自动化任务 ${short(s)} 已修改`);
+      return structuredClone(s);
+    }
+    if (senderIds != null) throw Error('定时触发的任务不能设置限定发送者');
     Object.assign(s, this.check({ cron: cron ?? s.cron, timeZone: timeZone ?? s.timeZone, task: task ?? s.task }), {
       handledUntil: this.now(),
     });
@@ -279,15 +415,21 @@ export class Schedules {
     this.log(s, `定时任务 ${short(s)} 已删除`);
   }
 
-  // Computes the human-readable cron phrase and next run timestamp for schedule s.
-  // When a stored schedule's cron or time zone can no longer be parsed (e.g. removed IANA zone), returns nextRun: null explicitly.
+  // Computes the human-readable trigger phrase and next run timestamp for schedule s.
+  // Message-triggered tasks have no next run time; cron tasks whose cron or time zone can no longer be parsed return nextRun: null.
   describeSchedule(s: Schedule, now: number): { cronPhrase: string; nextRun: number | null } {
+    if (isMessageSchedule(s)) {
+      if (!s.senderIds?.length) return { cronPhrase: '群里其他机器人', nextRun: null };
+      const seen = this.binding(s.bindingId)?.seenBots ?? [];
+      const names = s.senderIds.map((id) => seen.find((x) => x.id === id)?.name || id);
+      return { cronPhrase: '只认 ' + names.join('、'), nextRun: null };
+    }
     try {
       const parsed = parseCron(s.cron);
-      const nextRun = s.paused ? null : next(parsed, s.timeZone, Math.max(now, s.handledUntil));
+      const nextRun = s.paused ? null : next(parsed, s.timeZone!, Math.max(now, s.handledUntil));
       return { cronPhrase: phrase(parsed), nextRun };
     } catch {
-      return { cronPhrase: s.cron, nextRun: null };
+      return { cronPhrase: s.cron ?? '', nextRun: null };
     }
   }
 
@@ -296,7 +438,7 @@ export class Schedules {
     return this.store.data.schedules
       .filter((s) => !bindingId || s.bindingId === bindingId)
       .map((s) => {
-        const { runs, active, sent, ...rest } = s;
+        const { runs, active, sent, pendingMessages, seenMessageIds, ...rest } = s;
         return {
           ...structuredClone(rest),
           next: this.describeSchedule(s, now).nextRun,
@@ -304,17 +446,19 @@ export class Schedules {
       });
   }
 
-  // Schedules shaped for the console (/api/state): includes runs, phrase, next run, active flag and topic title, without sent message bodies.
+  // Schedules shaped for the console (/api/state): includes runs, trigger, phrase, next run, active flag and topic title, without sent or queued message bodies.
   consoleList(): ConsoleSchedule[] {
     const now = this.now();
     return this.store.data.schedules.map((s) => {
-      const { active, sent, ...rest } = s;
+      const { active, sent, pendingMessages, seenMessageIds, ...rest } = s;
       const { cronPhrase, nextRun } = this.describeSchedule(s, now);
       return {
         ...structuredClone(rest),
+        trigger: triggerOf(s),
         phrase: cronPhrase,
         next: nextRun,
         active: Boolean(active),
+        ...(pendingMessages?.length ? { pendingCount: pendingMessages.length } : {}),
         ...(s.mode === 'into' && {
           topicTitle: this.store.data.topics.find((t) => t.id === s.topicId)?.title ?? null,
         }),
@@ -352,6 +496,12 @@ export class Schedules {
     }
 
     for (const s of this.store.data.schedules.filter((x) => !x.paused)) {
+      if (isMessageSchedule(s)) {
+        if (!s.active && s.pendingMessages?.length) {
+          tasks.push(enqueue(this.queues, s.id, () => this.drainPending(s)));
+        }
+        continue;
+      }
       let due: number | undefined;
       try {
         due = this.due(s, now);
@@ -367,6 +517,87 @@ export class Schedules {
     }
 
     return Promise.all(tasks);
+  }
+
+  // Delivers a bot message from a bound group to any matching non-paused message-triggered tasks. Messages arriving while a run is active
+  // are persisted in pendingMessages so a restart does not lose them and they merge into the next run once the active one ends.
+  receiveMessage(bindingId: string, msg: TriggerMessage) {
+    const tasks: Promise<unknown>[] = [];
+    for (const s of this.store.data.schedules) {
+      if (s.bindingId !== bindingId || !isMessageSchedule(s) || s.paused) continue;
+      if (s.senderIds?.length && (!msg.senderId || !s.senderIds.includes(msg.senderId))) continue;
+      if (s.seenMessageIds?.includes(msg.messageId)) continue;
+      s.seenMessageIds = [...(s.seenMessageIds ?? []), msg.messageId].slice(-seenMessageLimit);
+      s.pendingMessages = [...(s.pendingMessages ?? []), msg];
+      this.store.save();
+      tasks.push(enqueue(this.queues, s.id, () => this.drainPending(s)));
+    }
+    return Promise.all(tasks);
+  }
+
+  // Starts one merged run for all messages queued on schedule s when it is idle and not paused.
+  async drainPending(s: Schedule) {
+    if (s.paused || !this.store.data.schedules.includes(s) || s.active || !s.pendingMessages?.length) return;
+    const messages = s.pendingMessages;
+    delete s.pendingMessages;
+    this.store.save();
+    const now = this.now();
+    try {
+      await this.startRun(s, now, now, { messages });
+    } catch (e) {
+      const reason = '运行出错，详见连接日志';
+      this.record(s, {
+        due: now,
+        at: now,
+        outcome: 'failed',
+        reason,
+        endedAt: this.now(),
+        messageCount: messages.length,
+      });
+      this.log(s, `自动化任务 ${short(s)} 运行出错，${brief(e)}`, 'error');
+      await this.notifyFailure(s, this.binding(s.bindingId), undefined, now, reason);
+    }
+  }
+
+  scheduleDrain(s: Schedule) {
+    if (isMessageSchedule(s) && !s.paused && !s.active && s.pendingMessages?.length) {
+      void enqueue(this.queues, s.id, () => this.drainPending(s));
+    }
+  }
+
+  // Triggers an immediate manual run of schedule id. Validation throws synchronously so HTTP callers get 400 immediately; the run itself
+  // executes asynchronously on the schedule's queue.
+  triggerNow(id: string): Promise<void> {
+    const s = this.get(id);
+    const b = this.binding(s.bindingId);
+    if (!b) throw Error('会话绑定不存在');
+    if (!b.enabled) throw Error('会话绑定已停用');
+    if (s.active) this.reconcileBound(s);
+    if (s.active || this.startingNow.has(s.id)) throw Error('该任务正在运行');
+    if (s.mode === 'into') {
+      const t = this.store.data.topics.find((x) => x.id === s.topicId);
+      if (!t || !['starting', 'ready'].includes(t.state)) {
+        throw Error('该话题当前没有运行中的 Agent 会话');
+      }
+    }
+    this.startingNow.add(s.id);
+    const now = this.now();
+    return enqueue(this.queues, s.id, async () => {
+      try {
+        if (!this.store.data.schedules.includes(s)) return;
+        if (s.mode === 'into') await this.into(s, now, now);
+        else await this.startRun(s, now, now, { manual: true });
+      } catch (e) {
+        const reason = '运行出错，详见连接日志';
+        this.record(s, { due: now, at: now, outcome: 'failed', reason, endedAt: this.now(), manual: true });
+        this.log(s, `定时任务 ${short(s)} 运行出错，${brief(e)}`, 'error');
+        if (s.mode === 'run') {
+          await this.notifyFailure(s, this.binding(s.bindingId), undefined, now, reason);
+        }
+      } finally {
+        this.startingNow.delete(s.id);
+      }
+    });
   }
 
   // Follows active topic-less runs on machine m from each 5-second poll (see refresh in server.ts). Never rejects.
@@ -471,13 +702,13 @@ export class Schedules {
 
   due(s: Schedule, now: number) {
     const c = parseCron(s.cron);
-    const first = next(c, s.timeZone, s.handledUntil);
+    const first = next(c, s.timeZone!, s.handledUntil);
     if (first == null || first > now) return;
-    const latest = previous(c, s.timeZone, now + 1)!;
+    const latest = previous(c, s.timeZone!, now + 1)!;
     const late = now - latest > graceMs;
     s.handledUntil = latest;
     if (late || first < latest) {
-      const last = late ? latest : previous(c, s.timeZone, latest)!;
+      const last = late ? latest : previous(c, s.timeZone!, latest)!;
       this.record(s, { due: first, ...(last > first && { last }), at: now, outcome: 'missed', reason: missedReason });
     } else {
       this.store.save();
@@ -504,7 +735,7 @@ export class Schedules {
   // project of the binding, or in a direct chat the one the model picks, and the agent configuration that the model picks among those that
   // can run it now, or the one that the binding fixes. A schedule counts as the owner's, so every configuration is a candidate. A run that
   // no configuration can run fails with the reason, and the owner is told (see recordStartFailure).
-  async startRun(s: Schedule, due: number, at: number) {
+  async startRun(s: Schedule, due: number, at: number, options: RunOptions = {}) {
     const b = this.binding(s.bindingId);
     if (!b) {
       s.paused = true;
@@ -538,7 +769,7 @@ export class Schedules {
       });
       m = this.machine(routed.config.machineId);
     } catch (e) {
-      await this.recordStartFailure(s, b, n, due, at, `Agent 启动失败：${brief(e)}`);
+      await this.recordStartFailure(s, b, n, due, at, `Agent 启动失败：${brief(e)}`, options);
       return;
     }
     const { project, branch, config } = routed;
@@ -547,7 +778,14 @@ export class Schedules {
     const workspaceId = `schedule-${s.id}-${n}`;
 
     s.count = n;
-    const run = this.record(s, { due, at, outcome: 'running', n });
+    const run = this.record(s, {
+      due,
+      at,
+      outcome: 'running',
+      n,
+      ...(options.messages?.length ? { messageCount: options.messages.length } : {}),
+      ...(options.manual ? { manual: true } : {}),
+    });
     const active: ActiveRun = {
       n,
       due,
@@ -605,7 +843,7 @@ export class Schedules {
 
     let prompted: AgentState;
     try {
-      prompted = await this.runtime.prompt(m, active.agent, runPrompt(s, b, n, due));
+      prompted = await this.runtime.prompt(m, active.agent, runPrompt(s, b, n, due, options));
     } catch (e) {
       const reason = e.code === 'agent_blocked' ? runBlockedReason : '任务没有发给 Agent';
       await this.closeAgentQuietly(s, m, active.agent);
@@ -647,6 +885,7 @@ export class Schedules {
     }
     this.store.save();
     this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次运行已绑定到话题「${topic.title}」`);
+    this.scheduleDrain(s);
     return true;
   }
 
@@ -683,6 +922,7 @@ export class Schedules {
     else this.store.save();
     this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次运行的 Agent 意外退出`, 'error');
     await this.notifyFailure(s, this.binding(s.bindingId), active.n, active.due, runExitedReason);
+    await this.drainPending(s);
   }
 
   // Completes a topic-less run once its agent's turn has ended: records conclusion, closes agent, removes temporary workspace.
@@ -717,6 +957,7 @@ export class Schedules {
     }
     this.store.save();
     this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次独立运行已完成`);
+    await this.drainPending(s);
   }
 
   // Stops a timed-out or blocked run. Even if closing the agent fails (e.g. machine offline), records failure and clears active.
@@ -743,6 +984,7 @@ export class Schedules {
     else this.store.save();
     this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次运行已中止：${reason}`, 'error');
     await this.notifyFailure(s, b, active.n, active.due, reason);
+    await this.drainPending(s);
   }
 
   async closeAgentQuietly(s: Schedule, m: Machine, agentRef: string) {
@@ -773,9 +1015,26 @@ export class Schedules {
     }
   }
 
-  async recordStartFailure(s: Schedule, b: Binding, n: number, due: number, at: number, reason: string) {
+  async recordStartFailure(
+    s: Schedule,
+    b: Binding,
+    n: number,
+    due: number,
+    at: number,
+    reason: string,
+    options: RunOptions = {},
+  ) {
     s.count = n;
-    this.record(s, { due, at, outcome: 'failed', n, reason, endedAt: this.now() });
+    this.record(s, {
+      due,
+      at,
+      outcome: 'failed',
+      n,
+      reason,
+      endedAt: this.now(),
+      ...(options.messages?.length ? { messageCount: options.messages.length } : {}),
+      ...(options.manual ? { manual: true } : {}),
+    });
     this.log(s, `定时任务 ${short(s)} 第 ${n} 次运行失败，${reason}`, 'error');
     await this.notifyFailure(s, b, n, due, reason);
   }
@@ -798,7 +1057,7 @@ export class Schedules {
       return;
     }
     const runPart = n != null ? ` · 第 ${n} 次` : '';
-    const text = `定时任务 ${short(s)} 运行失败（${b.name}${runPart} · ${when(due, s.timeZone)}）：${reason}`;
+    const text = `定时任务 ${short(s)} 运行失败（${b.name}${runPart} · ${runTimeText(s, due)}）：${reason}`;
     try {
       await this.send(this.app(b.appId), direct[0].chatId, { card: notice(text) });
     } catch (e) {

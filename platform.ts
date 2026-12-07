@@ -12,7 +12,7 @@ import { text, uuid } from './core.ts';
 import type { Store } from './core.ts';
 import { registerCommands } from './commands.ts';
 import { isOwner, openToMembers } from './access.ts';
-import type { App, AppDomain, Binding, State } from './state.ts';
+import type { App, AppDomain, Binding, SeenBot, State, TriggerMessage } from './state.ts';
 import type { Click } from './request-cards.ts';
 import type { Attachment } from './attachments.ts';
 import { threadMessageOf } from './thread-messages.ts';
@@ -264,6 +264,51 @@ export function changeBinding(binding: Binding, b: BindingFields, data: BindingD
 // Bridge takes every message of a person. Mentions are left to routing and topic handling.
 export const routable = (msg: Pick<NormalizedMessage, 'senderType' | 'senderId'>) =>
   msg.senderType === 'user' && Boolean(msg.senderId);
+// Whether a message came from a bot or app (Feishu events use 'bot' or 'app').
+export const isBotMessage = (msg: Pick<NormalizedMessage, 'senderType'>) =>
+  msg.senderType === 'bot' || msg.senderType === 'app';
+
+type RawSender = { sender?: { id?: unknown; sender_id?: { open_id?: unknown; app_id?: unknown } } };
+
+// Extracts the best available sender ID from a normalized bot message, checking the raw Feishu event when @larksuite/channel left senderId
+// empty (for instance when sender_id only carries app_id).
+export function botSenderId(msg: Pick<NormalizedMessage, 'senderId' | 'raw'>): string {
+  if (msg.senderId) return msg.senderId;
+  const raw = msg.raw as RawSender | undefined;
+  const id = raw?.sender?.sender_id?.open_id ?? raw?.sender?.sender_id?.app_id ?? raw?.sender?.id;
+  return typeof id === 'string' ? id : '';
+}
+
+// Whether a bot message was sent by Bridge's own Feishu app (matching either its bot open_id or its cli_ app_id).
+export function isOwnBot(
+  a: Pick<App, 'appId' | 'botOpenId'>,
+  senderId: string,
+  msg?: Pick<NormalizedMessage, 'raw'>,
+): boolean {
+  if (senderId && (senderId === a.botOpenId || senderId === a.appId)) return true;
+  const raw = msg?.raw as RawSender | undefined;
+  const ids = [raw?.sender?.sender_id?.open_id, raw?.sender?.sender_id?.app_id, raw?.sender?.id];
+  return ids.some((id) => typeof id === 'string' && Boolean(id) && (id === a.botOpenId || id === a.appId));
+}
+
+const seenBotLimit = 50;
+
+// Records another bot observed posting in a bound group so the owner can restrict message-triggered tasks to specific bots.
+function recordSeenBot(store: Store, b: Binding, id: string, name: string | undefined, at: number) {
+  if (!id) return;
+  const trimmedName = name?.trim() || undefined;
+  const list: SeenBot[] = [...(b.seenBots ?? [])];
+  const existing = list.find((x) => x.id === id);
+  if (existing) {
+    existing.lastSeenAt = at;
+    if (trimmedName) existing.name = trimmedName;
+  } else {
+    list.push({ id, ...(trimmedName && { name: trimmedName }), lastSeenAt: at });
+  }
+  list.sort((x, y) => y.lastSeenAt - x.lastSeenAt);
+  b.seenBots = list.slice(0, seenBotLimit);
+  store.save();
+}
 // The kinds of messages whose content Bridge can hand to an agent: text, and rich text with its images and files, an image and a file (see
 // attachments.ts). Bridge gets nothing out of the others, such as stickers, merged forwards and cards.
 export const supported = (msg: Pick<NormalizedMessage, 'rawContentType'>) =>
@@ -314,6 +359,7 @@ type Deps = {
   onMessage: (app: App, binding: Binding, msg: NormalizedMessage) => unknown;
   onUnbound: (app: App, msg: NormalizedMessage) => unknown;
   onCardAction: (app: App, evt: Click) => CardActionResponse | Promise<CardActionResponse>;
+  onBotMessage?: (app: App, binding: Binding, msg: TriggerMessage) => unknown;
   channelFactory?: (options: LarkChannelOptions) => LarkChannel;
   fetch?: typeof globalThis.fetch;
 };
@@ -322,19 +368,29 @@ export class Platforms {
   declare onMessage: Deps['onMessage'];
   declare onUnbound: Deps['onUnbound'];
   declare onCardAction: Deps['onCardAction'];
+  declare onBotMessage: Deps['onBotMessage'];
   declare channelFactory: NonNullable<Deps['channelFactory']>;
   declare fetch: typeof globalThis.fetch;
   declare runtime: Map<string, Runtime>;
   // onMessage(app,binding,msg) receives every allowed message of a bound chat; onUnbound(app,msg) the ones that ask for a binding;
-  // onCardAction(app,evt) every card click of a person on the allowlist and returns the callback response. fetch downloads bot avatars.
+  // onCardAction(app,evt) every card click of a person on the allowlist and returns the callback response; onBotMessage receives messages
+  // from other bots in enabled bound groups. fetch downloads bot avatars.
   constructor(
     store: Store,
-    { onMessage, onUnbound, onCardAction, channelFactory = createLarkChannel, fetch = globalThis.fetch }: Deps,
+    {
+      onMessage,
+      onUnbound,
+      onCardAction,
+      onBotMessage,
+      channelFactory = createLarkChannel,
+      fetch = globalThis.fetch,
+    }: Deps,
   ) {
     this.store = store;
     this.onMessage = onMessage;
     this.onUnbound = onUnbound;
     this.onCardAction = onCardAction;
+    this.onBotMessage = onBotMessage;
     this.channelFactory = channelFactory;
     this.fetch = fetch;
     this.runtime = new Map();
@@ -369,6 +425,8 @@ export class Platforms {
       cache: channelCache(),
       httpTimeoutMs: 10000,
       connectTimeoutMs: 15000,
+      // Keep raw event payload so bot messages that omit sender_id.open_id can still read sender_id.app_id.
+      includeRawEvent: true,
       // The names of the senders are read from the chat's members, which needs the app's permission to read them; without it a sender is
       // shown by id (see senderTag).
       resolveSenderNames: true,
@@ -589,19 +647,50 @@ export class Platforms {
     }
   }
   // A message of an owner goes to the chat's binding, or asks for one; a message of anyone else only to a binding that is open to the members
-  // of its group (see openToMembers). Direct chats and chats without a binding are the owners' alone.
+  // of its group (see openToMembers). Direct chats and chats without a binding are the owners' alone. Messages from other bots in enabled
+  // bound groups are routed to onBotMessage (never opening topics or counting as human messages) and recorded in the binding's seenBots.
   receive(a: App, msg: NormalizedMessage) {
-    if (!a.enabled || !routable(msg)) return;
-    const owner = isOwner(a, msg.senderId),
-      b = this.store.data.bindings.find((x) => x.appId === a.id && x.chatId === msg.chatId);
-    // A bound chat takes what an agent can be prompted with, a bare mention in a thread, and the kinds that Bridge cannot forward, which get a
-    // notice (see Topics.handle).
-    if (b) {
-      if (!owner && !openToMembers(b)) return;
-      if (b.enabled && (forwardable(msg) || bareMention(msg) || !supported(msg))) this.onMessage(a, b, msg);
+    if (!a.enabled) return;
+    if (routable(msg)) {
+      const owner = isOwner(a, msg.senderId),
+        b = this.store.data.bindings.find((x) => x.appId === a.id && x.chatId === msg.chatId);
+      // A bound chat takes what an agent can be prompted with, a bare mention in a thread, and the kinds that Bridge cannot forward, which get a
+      // notice (see Topics.handle).
+      if (b) {
+        if (!owner && !openToMembers(b)) return;
+        if (b.enabled && (forwardable(msg) || bareMention(msg) || !supported(msg))) this.onMessage(a, b, msg);
+      }
+      // A chat without a binding asks for one, whatever the message holds: a direct chat with any message, a group only by mentioning the bot.
+      else if (owner && (msg.chatType === 'p2p' || msg.mentionedBot)) this.onUnbound(a, msg);
+      return;
     }
-    // A chat without a binding asks for one, whatever the message holds: a direct chat with any message, a group only by mentioning the bot.
-    else if (owner && (msg.chatType === 'p2p' || msg.mentionedBot)) this.onUnbound(a, msg);
+    if (!isBotMessage(msg) || !msg.messageId) return;
+    const b = this.store.data.bindings.find((x) => x.appId === a.id && x.chatId === msg.chatId);
+    if (!b || !b.enabled || b.chatType !== 'group') return;
+    const initialId = botSenderId(msg);
+    if (isOwnBot(a, initialId, msg)) return;
+    const dispatch = (senderId: string) => {
+      if (isOwnBot(a, senderId, msg)) return;
+      const at = msg.createTime || Date.now();
+      recordSeenBot(this.store, b, senderId, msg.senderName, at);
+      this.onBotMessage?.(a, b, {
+        messageId: msg.messageId,
+        chatId: msg.chatId,
+        senderId,
+        ...(msg.senderName?.trim() && { senderName: msg.senderName.trim() }),
+        createTime: at,
+        contentType: msg.rawContentType || '',
+        content: (msg.content || '').trim(),
+      });
+    };
+    if (initialId) {
+      dispatch(initialId);
+      return;
+    }
+    // Feishu bot message events sometimes omit sender_id.open_id; look up the message API to recover sender.id (cli_...) when possible.
+    void this.getMessage(a, msg.messageId)
+      .then((item) => dispatch(item?.sender?.id ?? ''))
+      .catch(() => dispatch(''));
   }
   // Every card of Bridge asks for a decision of an owner: a permission request, a draft, a schedule, an adoption, a binding. A click of anyone
   // else, who can click in a chat that is open to its members, is answered here with a toast, before any card handler sees it. The value of

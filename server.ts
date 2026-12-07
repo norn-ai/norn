@@ -174,6 +174,7 @@ const topics = new Topics(store, {
 const platforms = new Platforms(store, {
     onMessage: (...args) => topics.handle(...args),
     onUnbound: (...args) => chatBindings.open(...args),
+    onBotMessage: (_a, b, msg) => void schedules.receiveMessage(b.id, msg),
     onCardAction: (a, evt) =>
       (evt.action?.value?.bind
         ? chatBindings
@@ -548,6 +549,38 @@ const server = http.createServer(async (req, res) => {
       store.data.bindings = store.data.bindings.filter((x) => x.id !== b.id);
       store.save();
       topics.unbind(b.id);
+    } else if (p === '/api/schedules/save') {
+      if (typeof b.id === 'string' && b.id.trim()) {
+        const existing = schedules.get(b.id.trim());
+        if (b.bindingId != null && b.bindingId !== existing.bindingId) throw Error('来源创建后不能修改');
+        if (b.mode != null && b.mode !== existing.mode) throw Error('模式创建后不能修改');
+        const updated = schedules.update(existing.id, b);
+        result = { id: updated.id };
+      } else {
+        const target = binding(b.bindingId);
+        if (!target.enabled) throw Error('会话绑定已停用');
+        if (b.mode != null && b.mode !== 'run') throw Error('控制台只支持新建独立运行模式（run）的自动化任务');
+        const added = schedules.add({
+          bindingId: target.id,
+          mode: 'run',
+          trigger: b.trigger,
+          cron: b.cron,
+          timeZone: b.timeZone,
+          senderIds: b.senderIds,
+          task: b.task,
+          createdBy: { api: true },
+        });
+        result = { id: added.id };
+      }
+    } else if (p === '/api/schedules/pause') {
+      schedules.pause(String(b.id ?? ''));
+    } else if (p === '/api/schedules/resume') {
+      schedules.resume(String(b.id ?? ''));
+    } else if (p === '/api/schedules/remove') {
+      schedules.remove(String(b.id ?? ''));
+    } else if (p === '/api/schedules/run') {
+      // Validation throws synchronously; the run itself proceeds in the background on the schedule's queue.
+      void schedules.triggerNow(String(b.id ?? ''));
     }
     // A topic that a trusted caller opens in a chat (see ApiTopics), whose refusals answer with their own status and code for the caller to react to.
     else if (p === '/api/topics/open') {

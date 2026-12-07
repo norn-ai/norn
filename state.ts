@@ -65,13 +65,16 @@ export type AgentConfig = {
 // A person who wrote to the bot, in the ids of the open platform: id and name as Feishu gives them (the name is missing when Bridge cannot read
 // the chat's members), and whether the person is an owner of the app (see isOwner in access.ts).
 export type Person = { id: string; name?: string; owner: boolean };
+// Another bot that Bridge saw post in a bound group (see Platforms.receive).
+export type SeenBot = { id: string; name?: string; lastSeenAt: number };
 // A binding of one chat of an app (see normalizeBinding in platform.ts): what the topics of the chat default to. name is the chat's name in
 // Feishu, which Bridge keeps current. A group has a default project and every topic of its chat works on it; a direct chat has none and
 // each of its topics gets the project that fits its task. A binding has no agent configuration of its own: each topic and each run of a
 // schedule gets one when it starts (see Topics.route), unless a group's binding fixes one with agentConfigId, which every start of the
 // chat then uses and nothing else is tried; a direct chat never fixes one. access says who may write to the bot in a group: only the
 // owners of the app, or every member of the group (see openToMembers in access.ts); a binding without it is for the owners only, and a
-// direct chat always is. A members binding only fixes a configuration that is open to members.
+// direct chat always is. A members binding only fixes a configuration that is open to members. seenBots records other bots observed in a
+// bound group for message-triggered automation tasks.
 export type Binding = {
   id: string;
   name: string;
@@ -83,6 +86,7 @@ export type Binding = {
   access?: 'members';
   defaultProjectId?: string;
   agentConfigId?: string;
+  seenBots?: SeenBot[];
 };
 // How an agent asked its topic's task to end: as outcome with reason, in the turn after which the agent had stateSeq (see AgentState in
 // runtime.ts; null when it reported none, so that only the end of the topic applies it).
@@ -178,10 +182,30 @@ export type Submission =
   | {
       kind: 'update';
       scheduleId: string;
-      before: { cron: string; timeZone: string; task: string };
+      before: { cron?: string; timeZone?: string; task: string };
       fields: ScheduleFields;
     };
-export type ScheduleFields = { mode: Mode; topicId?: string; cron: string; timeZone: string; task: string };
+export type ScheduleFields = {
+  mode: Mode;
+  topicId?: string;
+  trigger?: TriggerKind;
+  cron?: string;
+  timeZone?: string;
+  task: string;
+};
+// How an automation task (internally named Schedule) is triggered: 'cron' on a schedule (the default when omitted on legacy records),
+// or 'message' when another bot posts in the bound group.
+export type TriggerKind = 'cron' | 'message';
+// One bot message that triggered or queued for a message-triggered automation task (see Schedules.receiveMessage).
+export type TriggerMessage = {
+  messageId: string;
+  chatId: string;
+  senderId: string;
+  senderName?: string;
+  createTime: number;
+  contentType: string;
+  content: string;
+};
 // The modes of a schedule (see schedules.ts): run starts an agent without a topic, into prompts an existing topic.
 export type Mode = 'run' | 'into';
 // A bot message sent into the schedule's bound chat during a topic-less run (see Schedules.sendByAgent), kept so a later thread reply can
@@ -209,17 +233,20 @@ export type ActiveRun = {
   stateSeq?: number;
   replySeq?: number;
 };
-// A schedule of a binding (see Schedules.add).
+// An automation task of a binding (internally named Schedule; see Schedules.add). Covers both cron-triggered tasks (trigger omitted or
+// 'cron', with cron and timeZone) and message-triggered tasks (trigger === 'message', with optional senderIds and queued pendingMessages).
 export type Schedule = {
   id: string;
   bindingId: string;
   mode: Mode;
   topicId?: string;
-  cron: string;
-  timeZone: string;
+  trigger?: TriggerKind;
+  cron?: string;
+  timeZone?: string;
+  senderIds?: string[];
   task: string;
   paused: boolean;
-  // Who confirmed the schedule on the card of which topic, or api when the owner's script made it through POST /api/schedules/add.
+  // Who confirmed the schedule on the card of which topic, or api when created via API or console.
   createdBy: { topicId?: string; openId?: string; api?: true };
   createdAt: number;
   handledUntil: number;
@@ -227,6 +254,8 @@ export type Schedule = {
   runs: Run[];
   active?: ActiveRun;
   sent?: SentScheduleMessage[];
+  pendingMessages?: TriggerMessage[];
+  seenMessageIds?: string[];
 };
 export type Run = {
   due: number;
@@ -239,6 +268,8 @@ export type Run = {
   endedAt?: number;
   conclusion?: string;
   sentCount?: number;
+  messageCount?: number;
+  manual?: true;
 };
 // The index entry of a skill of the platform (see skills.ts).
 export type Skill = { name: string; description: string; preload: boolean; digest: string };

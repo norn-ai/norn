@@ -1155,6 +1155,7 @@ test('schedules page shows empty state and renders schedules with run outcomes a
       id: '11111111-0000-4000-8000-000000000001',
       bindingId: 'b-1',
       mode: 'run',
+      trigger: 'cron',
       cron: '0 * * * *',
       timeZone: 'Asia/Shanghai',
       task: '每小时巡检告警',
