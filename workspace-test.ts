@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { methods } from './machine.ts';
+import { workspaceMethods } from './workspace.ts';
 import type { WorkspaceProject } from './link.ts';
 // The workspace methods of the client (see workspace.ts) against real Git: bare repositories in a temporary directory stand for the origins,
 // which ssh://git@example.com/team/<name>.git reaches through an insteadOf of a Git config of the test. The client reads the home directory
@@ -390,4 +391,84 @@ test('describing repositories reads the README of each repository, cloning a rep
   assert.deepEqual([long.name, long.text.length], ['long', 4000]);
   await assert.rejects(describe(client, [url('bare')]), /README/);
   await assert.rejects(describe(client, []), (e: { code?: string }) => e.code === 'invalid_params');
+});
+test('clone passes --filter=blob:none for both isolated repo caches and shared project checkouts', async () => {
+  const calls: string[][] = [];
+  const fakeGit = async (_cwd: string, args: string[]) => {
+    calls.push(args);
+    if (args[0] === 'clone') {
+      const target = args.at(-1)!;
+      fs.mkdirSync(path.join(target, '.git'), { recursive: true });
+      return { code: 0, stdout: '', stderr: '' };
+    }
+    if (args[0] === 'symbolic-ref') return { code: 0, stdout: 'origin/main\n', stderr: '' };
+    if (args[0] === 'show-ref') return { code: 1, stdout: '', stderr: '' };
+    if (args[0] === 'worktree' && args[1] === 'add') {
+      const target = args.find((a) => a.includes(path.sep + 'topics' + path.sep))!;
+      fs.mkdirSync(target, { recursive: true });
+      fs.writeFileSync(path.join(target, '.git'), 'gitdir: fake\n');
+      return { code: 0, stdout: '', stderr: '' };
+    }
+    return { code: 0, stdout: '', stderr: '' };
+  };
+  const ws = workspaceMethods(fakeGit);
+  await ws.prepareWorkspace({
+    project: { id: 'pf-iso', repos: [url('blobless-iso')], workMode: 'isolated' },
+    topicId: 't-blobless-iso',
+    branch: 'topic/blobless',
+  });
+  await ws.prepareWorkspace({
+    project: { id: 'pf-shared', repos: [url('blobless-shared')], workMode: 'shared' },
+    topicId: 't-blobless-shared',
+  });
+  const clonesMade = calls.filter((a) => a[0] === 'clone');
+  assert.equal(clonesMade.length, 2);
+  for (const args of clonesMade) {
+    assert.deepEqual(args.slice(0, 3), ['clone', '--filter=blob:none', '--']);
+  }
+});
+test('a real blobless partial clone over file:// supports fetch, worktrees, and on-demand reading of historical blobs', async () => {
+  const work = origin('partial', { 'history.txt': 'v1\n' });
+  const firstCommit = head(work);
+  fs.writeFileSync(path.join(work, 'history.txt'), 'v2\n');
+  git(work, 'add', '.');
+  git(work, 'commit', '-q', '-m', 'update history');
+  git(work, 'push', '-q', 'origin', 'main');
+  const bare = path.join(origins, 'partial.git');
+  git(bare, 'config', 'uploadpack.allowFilter', 'true');
+
+  // Use file:// in a dedicated gitconfig so Git performs a real partial clone instead of ignoring --filter on a local path.
+  const partialConfig = path.join(root, 'gitconfig-partial');
+  fs.writeFileSync(
+    partialConfig,
+    `[user]\n name = t\n email = t@example.com\n[init]\n defaultBranch = main\n[protocol "file"]\n allow = always\n[url "file://${origins}/"]\n insteadOf = ssh://git@example.com/partial/\n`,
+  );
+  const partialEnv = { ...env, GIT_CONFIG_GLOBAL: partialConfig };
+  const partialGit = (cwd: string, ...args: string[]) =>
+    execFileSync('git', args, { cwd, env: partialEnv, encoding: 'utf8' }).trim();
+  const partialClient = methods({ env: partialEnv });
+  const repoUrl = 'ssh://git@example.com/partial/partial.git';
+  const { dir } = await partialClient.prepareWorkspace({
+    project: { id: 'p-partial', repos: [repoUrl], workMode: 'isolated' },
+    topicId: 't-partial-1',
+    branch: 'topic/partial-a',
+    timeoutMs: 60000,
+  });
+  const cacheDir = path.join(data, 'repos/example.com__partial__partial');
+  assert.equal(partialGit(cacheDir, 'config', '--get', 'remote.origin.promisor'), 'true');
+  assert.equal(partialGit(cacheDir, 'config', '--get', 'remote.origin.partialclonefilter'), 'blob:none');
+  assert.equal(fs.readFileSync(path.join(dir, 'history.txt'), 'utf8'), 'v2\n');
+  // Historical blob is fetched on demand from origin when accessed.
+  assert.equal(partialGit(dir, 'show', `${firstCommit}:history.txt`), 'v1');
+
+  // Subsequent fetch + worktree add on the partial clone work without extra flags.
+  const thirdCommit = advance('partial', 'later.txt');
+  const second = await partialClient.prepareWorkspace({
+    project: { id: 'p-partial', repos: [repoUrl], workMode: 'isolated' },
+    topicId: 't-partial-2',
+    branch: 'topic/partial-b',
+    timeoutMs: 60000,
+  });
+  assert.equal(head(second.dir), thirdCommit);
+  assert.equal(fs.readFileSync(path.join(second.dir, 'later.txt'), 'utf8'), 'later.txt');
 });
