@@ -27,13 +27,15 @@ function BindingRow({ binding: b, state, refresh, confirm, openBinding, openSess
   return (
     <tr className={status.tone === 'neutral' ? 'binding-row binding-row--muted' : 'binding-row'}>
       <td data-label="来源">
-        <div>
-          <strong>{b.name}</strong>
-          <small className="app-name">
+        <div className="binding-source">
+          <strong title={b.name}>{b.name}</strong>
+          <small className="app-name" title={app?.name}>
             <AppAvatar app={app} />
-            {app?.name}
+            <span>{app?.name}</span>
           </small>
-          <code>{`${chatTypeLabel(b.chatType)} · ${b.chatId}`}</code>
+          <code
+            title={`${chatTypeLabel(b.chatType)} · ${b.chatId}`}
+          >{`${chatTypeLabel(b.chatType)} · ${b.chatId}`}</code>
         </div>
       </td>
       <td data-label="默认项目">
@@ -94,7 +96,7 @@ export function BindingsPage({ state, refresh, toast, confirm, openBinding, open
   return (
     <section className="page">
       <div className="table-wrap">
-        <table>
+        <table className="bindings-table">
           <thead>
             <tr>
               <th>来源</th>

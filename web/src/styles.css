@@ -312,13 +312,14 @@ p.error:empty { display: none; }
 /* ---------- routes table ---------- */
 .table-wrap { overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); box-shadow: 0 1px 2px var(--shadow-soft); }
 table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); text-align: left; }
+.bindings-table { table-layout: fixed; }
 th { padding: 9px var(--space-4); border-bottom: 1px solid var(--line); background: var(--wash); font: 500 var(--text-xs)/1.4 var(--sans); color: var(--faint); white-space: nowrap; }
-th:nth-child(1) { width: 30%; }
-th:nth-child(2) { width: 25%; }
-th:nth-child(3) { width: 13%; }
-th:nth-child(4) { width: 11%; }
-th:nth-child(5) { width: 11%; }
-th:nth-child(6) { width: 10%; }
+.bindings-table th:nth-child(1) { width: 31%; }
+.bindings-table th:nth-child(2) { width: 19%; }
+.bindings-table th:nth-child(3) { width: 13%; }
+.bindings-table th:nth-child(4) { width: 13%; }
+.bindings-table th:nth-child(5) { width: 12%; }
+.bindings-table th:nth-child(6) { width: 12%; }
 td { padding: 12px var(--space-4); border-top: 1px solid var(--line); color: var(--ink-2); vertical-align: top; }
 tbody tr:first-child td { border-top: 0; }
 tbody tr.binding-row:hover td { background: var(--wash); }
@@ -326,9 +327,12 @@ tbody tr.binding-row--muted td { opacity: .82; }
 tbody tr.binding-row--muted:hover td { opacity: 1; }
 td strong { display: block; font-size: var(--text-base); font-weight: 600; color: var(--ink); }
 td small { display: block; margin-top: 3px; font-size: var(--text-xs); color: var(--muted); }
-td code { display: block; margin-top: 2px; font: var(--text-xs)/1.5 var(--mono); color: var(--faint); overflow-wrap: anywhere; }
+td code { display: block; margin-top: 2px; font: var(--text-xs)/1.5 var(--mono); color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.binding-source { min-width: 0; }
+.binding-source strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 td .muted-cell { color: var(--faint); }
-td small.app-name { display: flex; align-items: center; gap: 6px; }
+td small.app-name { display: flex; align-items: center; gap: 6px; min-width: 0; }
+td small.app-name span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-name .avatar, .app-name .i { width: 15px; height: 15px; border-radius: 4px; }
 td.row-action { text-align: right; vertical-align: top; white-space: nowrap; }
 td.row-action .secondary { height: 28px; padding: 0 10px; font-size: var(--text-xs); }
@@ -345,12 +349,14 @@ td.table-empty { padding: 44px 16px; text-align: center; color: var(--muted); }
 .segmented-button:hover { color: var(--ink); }
 .segmented-button.active { background: var(--panel); color: var(--ink); box-shadow: 0 1px 2px var(--shadow-soft); }
 .sessions-source-filter { width: auto; min-width: 160px; max-width: 260px; height: 32px; margin-top: 0; font-size: var(--text-xs); }
+.sessions-table { table-layout: fixed; }
 .sessions-table th:nth-child(1) { width: 11%; }
-.sessions-table th:nth-child(2) { width: 32%; }
-.sessions-table th:nth-child(3) { width: 18%; }
-.sessions-table th:nth-child(4) { width: 17%; }
+.sessions-table th:nth-child(2) { width: 31%; }
+.sessions-table th:nth-child(3) { width: 20%; }
+.sessions-table th:nth-child(4) { width: 16%; }
 .sessions-table th:nth-child(5) { width: 11%; }
 .sessions-table th:nth-child(6) { width: 11%; }
+.session-source span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 tbody tr.session-row { cursor: pointer; }
 tbody tr.session-row:hover td { background: var(--wash); }
 tbody tr.session-row--closed td { opacity: .82; }
@@ -546,6 +552,14 @@ dialog h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; }
   .content { padding: 16px 20px 48px; }
   .card-head { flex-wrap: wrap; }
   .card-actions { margin-left: auto; }
+  th { padding: 9px 10px; }
+  td { padding: 11px 10px; }
+  .bindings-table th:nth-child(1) { width: 29%; }
+  .bindings-table th:nth-child(2) { width: 17%; }
+  .bindings-table th:nth-child(3) { width: 13%; }
+  .bindings-table th:nth-child(4) { width: 14%; }
+  .bindings-table th:nth-child(5) { width: 13%; }
+  .bindings-table th:nth-child(6) { width: 14%; }
 }
 @media (max-width: 900px) {
   .login { grid-template-columns: 1fr; }
