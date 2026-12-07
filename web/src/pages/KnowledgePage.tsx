@@ -20,6 +20,7 @@ import {
   PropRow,
   PropSection,
 } from '../components/InlineFields.tsx';
+import { MarkdownSection } from '../components/MarkdownSection.tsx';
 import { CreateFooter, DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
 import {
   formatDateTime,
@@ -816,17 +817,16 @@ export function KnowledgePage({
               />
             </PropSection>
 
-            <PropSection title="正文">
-              <InlineTextarea
-                fieldKey={`kb-body-${detailEntry.id}`}
-                ariaLabel="正文"
-                value={detailEntry.body}
-                placeholder="写清背景、细节和适用条件"
-                minRows={8}
-                onSave={(body) => saveEntryField(detailEntry, { body: body.trim() })}
-                onDirtyChange={onDirtyChange}
-              />
-            </PropSection>
+            <MarkdownSection
+              title="正文"
+              fieldKey={`kb-body-${detailEntry.id}`}
+              ariaLabel="正文"
+              value={detailEntry.body}
+              placeholder="写清背景、细节和适用条件"
+              minRows={8}
+              onSave={(body) => saveEntryField(detailEntry, { body: body.trim() })}
+              onDirtyChange={onDirtyChange}
+            />
 
             <PropSection title="来源">
               {detailEntry.sources.length === 0 ? (

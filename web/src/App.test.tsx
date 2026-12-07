@@ -983,7 +983,7 @@ test('skills master-detail toggles preload, deletes on-demand skills, reads and 
   expect(within(detail()).getByRole('button', { name: '删除' })).toBeTruthy();
 
   // Edit SKILL.md inline.
-  await user.click(within(detail()).getByRole('button', { name: 'SKILL.md' }));
+  await user.click(within(detail()).getByRole('button', { name: '编辑' }));
   const editor = within(detail()).getByLabelText<HTMLTextAreaElement>('SKILL.md');
   expect(editor.value).toBe(notesText);
   const updated = notesText.replace('先看 CI。', '先看 CI，再看告警。');
@@ -2030,7 +2030,7 @@ test('skill editor preserves unsaved draft with warning on external digest chang
   const initialReads = readCalls;
 
   // Open SKILL.md editor and type an unsaved draft.
-  fireEvent.click(within(detail()).getByRole('button', { name: 'SKILL.md' }));
+  fireEvent.click(within(detail()).getByRole('button', { name: '编辑' }));
   const editor = within(detail()).getByLabelText<HTMLTextAreaElement>('SKILL.md');
   fireEvent.change(editor, { target: { value: skillContent + '未保存草稿\n' } });
 
