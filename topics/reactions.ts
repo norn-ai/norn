@@ -1,4 +1,5 @@
-import { brief, turnEnded } from './topic-state.ts';
+import { turnEnded } from './agent-status.ts';
+import { brief } from './notices.ts';
 import type { Store } from '../store/core.ts';
 import type { App, Reaction, Topic } from '../store/state.ts';
 import type { AgentState } from '../machines/runtime.ts';
@@ -19,7 +20,8 @@ export type ReactionsDeps = {
   update: (t: Topic, fields: Partial<Topic>) => void;
 };
 
-// Manages the OneSecond message reactions that mark accepted topic messages until their turn ends or a COT takes over.
+// Tracks the OneSecond reactions that mark accepted messages of a topic until their turn ends or a COT takes their place. It is kept
+// separate from Topics because adding and removing reactions only depends on the Feishu reaction API and topic persistence.
 export class Reactions {
   declare private deps: ReactionsDeps;
 

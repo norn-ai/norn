@@ -252,7 +252,7 @@ export type Mention = { id: string; name: string };
 // A message of a person that the topic marked, with the stateSeq of the agent that the prompt returned once it was prompted (see
 // Reactions.add).
 export type Reaction = { messageId: string; reactionId: string; stateSeq: number | null };
-// The card of a request the agent waits on (see RequestCards.sync).
+// The card of a request the agent waits on (see RequestCards.reconcile).
 export type RequestCard = { requestId: number; messageId: string; title: string };
 // The open COT of a topic, with what it shows (see Cot.open).
 export type TopicCot = Cot & { origin: string; stateSeq: number; toolSeq: number; waiting: boolean };

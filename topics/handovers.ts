@@ -5,7 +5,8 @@ import { promptLimit } from '../feishu/platform.ts';
 import { threadSinkName } from './thread-sink.ts';
 import { residentKind } from './resident.ts';
 import { statusWords, waitingWord, taskWords, openedNotice, openedHandoverNotice } from './opened-topics.ts';
-import { brief, free } from './topic-state.ts';
+import { free } from './agent-status.ts';
+import { brief } from './notices.ts';
 import type { Store } from '../store/core.ts';
 import type { App, Binding, Digest, Handback, InboxItem, InboxNotice, Machine, Topic } from '../store/state.ts';
 import type { MachineRuntime } from '../machines/machine-runtime.ts';
@@ -165,8 +166,9 @@ export type HandoversDeps = {
   residentSessions: (b: Binding) => Topic[];
 };
 
-// Manages cross-topic handovers: assistant digests, bridge-task ask reply/failure handbacks, bridge-task open progress notices, the
-// opener-notices task observer, and listing opened topics for bridge-task list and resident session preambles.
+// Coordinates cross-topic handovers: assistant digests, bridge-task ask reply and failure handbacks, bridge-task open progress notices,
+// the opener-notices task observer, and listing opened topics for bridge-task list and resident session preambles. It is separate from
+// Topics because queued digests and handbacks are delivered only when an agent becomes idle and share their own framing and cap rules.
 export class Handovers {
   declare private deps: HandoversDeps;
 
@@ -295,6 +297,7 @@ export class Handovers {
     if (origin) await this.deps.openCot(a, t, origin, prompted);
   }
 
+  // Records delivered digests as inputs of the task of topic t, logging any failure without rejecting.
   recordDigests(t: Topic, digests: Digest[]) {
     if (!digests.length) return;
     try {
@@ -305,6 +308,7 @@ export class Handovers {
     }
   }
 
+  // Records delivered handbacks as inputs of the task of topic t, logging any failure without rejecting.
   recordHandbacks(t: Topic, handbacks: Handback[]) {
     if (!handbacks.length) return;
     try {
@@ -327,6 +331,7 @@ export class Handovers {
     if (handbacks.length) this.deps.update(t, { handbacks: waitingInOrder([...handbacks, ...(t.handbacks ?? [])]) });
   }
 
+  // Logs that count digests were not given to topic t, saying whether they were kept for retry or dropped.
   digestsNotGiven(t: Topic, count: number, kept: boolean, e: Error) {
     const outcome = kept ? '稍后再试' : '已丢弃';
     this.deps.store.log(
@@ -336,6 +341,7 @@ export class Handovers {
     );
   }
 
+  // Logs that count handbacks were not given to topic t, saying whether they were kept for retry or dropped.
   handbacksNotGiven(t: Topic, count: number, kept: boolean, e: Error) {
     const outcome = kept ? '稍后再试' : '已丢弃';
     this.deps.store.log(

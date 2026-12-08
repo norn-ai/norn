@@ -9,7 +9,8 @@ import { openToMembers, senderOf, senderTag } from './access.ts';
 import { threadSinkName } from './thread-sink.ts';
 import { rotationAt } from './resident.ts';
 import type { LaunchKnowledgeBase } from './agent-start.ts';
-import { brief, offline, linked, turnEnded, idleAgent, free, askerTag } from './topic-state.ts';
+import { linked, turnEnded, idleAgent, free } from './agent-status.ts';
+import { brief, offline } from './notices.ts';
 import { Reactions, endedReactions } from './reactions.ts';
 import { Cot, hasCotNews } from './cot.ts';
 import { Attachments } from './attachments.ts';
@@ -19,7 +20,7 @@ import { Adoption } from './adoption.ts';
 import { Handovers, waitingHandovers } from './handovers.ts';
 import { ResidentSessions } from './resident-sessions.ts';
 import { Lifecycle } from './lifecycle.ts';
-import type { TopicFields, Message, Inbound } from './topic-state.ts';
+import type { TopicFields, Message, Inbound } from './inbound.ts';
 import type { Store, Operations } from '../store/core.ts';
 import type { MachineRuntime } from '../machines/machine-runtime.ts';
 import type { AgentReply, AgentState } from '../machines/runtime.ts';
@@ -34,6 +35,9 @@ import type { TaskState } from '../tasks/task-types.ts';
 // the project's workspace, the launch of an agent, attachments and Bridge's skills need on the machine; all of it through the client of
 // the machine (see operations in core.ts).
 const unsupportedNotice = '暂不支持这类消息，目前只能转发文字、图片和文件';
+// The tag of a message that the agent of an asking topic sends into the topic it asked (see AgentTasks.ask). It is fixed text, so that no
+// name of a person can pass for it.
+const askerTag = '[发起话题的 Agent]';
 // How many of the messages that a resident session posted it keeps, to know a reply to one of them (see Topics.post). A day of turns posts a
 // COT and a reply or two each, well within this.
 const postedLimit = 500;
@@ -109,11 +113,11 @@ export class Topics {
   declare reactions: Reactions;
   declare cot: Cot;
   declare attachments: Attachments;
-  declare context: ThreadContext;
+  declare threadContext: ThreadContext;
   declare requestCards: RequestCards;
   declare adoption: Adoption;
   declare handovers: Handovers;
-  declare resident: ResidentSessions;
+  declare residentSessions: ResidentSessions;
   declare lifecycle: Lifecycle;
   // On machine m, through its client (see operations in core.ts): runtime reaches the runtime of m (see machine-runtime.ts); storeFile(m,root,dir,name,body)
   // writes a file and resolves to its absolute path, and removeDirectory(m,dir) removes such a directory; askModel(prompt)
@@ -222,7 +226,7 @@ export class Topics {
       update: (t, fields) => this.update(t, fields),
       notify: (a, t, text) => this.notify(a, t, text),
     });
-    this.context = new ThreadContext({
+    this.threadContext = new ThreadContext({
       store,
       threadMessages: (...args) => this.threadMessages(...args),
       replyChain: (...args) => this.replyChain(...args),
@@ -276,11 +280,11 @@ export class Topics {
       openCot: (a, t, origin, agent) => this.cot.open(a, t, origin, agent),
       taskId: (t) => this.task(t),
       taskState: (t) => this.taskState(t),
-      toResidentInbox: (session, item, kind) => this.resident.toInbox(session, item, kind),
+      toResidentInbox: (session, item, kind) => this.residentSessions.toInbox(session, item, kind),
       isBlocked: (t) => this.requestCards.isBlocked(t),
-      residentSessions: (b) => this.resident.sessions(b),
+      residentSessions: (b) => this.residentSessions.sessions(b),
     });
-    this.resident = new ResidentSessions({
+    this.residentSessions = new ResidentSessions({
       store,
       prompt: (m, agent, text) => this.runtime.prompt(m, agent, text),
       close: (m, agent) => this.runtime.close(m, agent),
@@ -339,7 +343,7 @@ export class Topics {
       dropReactions: (t) => this.reactions.dropAll(t),
       dropCards: (a, t) => this.requestCards.dropAll(a, t),
       cleanAttachments: (t) => this.attachments.clean(t),
-      dropResidentInbox: (bindingId) => this.resident.dropForUnbind(bindingId),
+      dropResidentInbox: (bindingId) => this.residentSessions.removeInbox(bindingId),
     });
     // A start interrupted by a restart cannot be resumed; the next message in the topic retries it.
     const interrupted = store.data.topics.filter((t) => t.state === 'starting');
@@ -347,8 +351,8 @@ export class Topics {
     for (const t of interrupted)
       Object.assign(t, { state: 'failed', error: 'Bridge 重启时 Agent 启动未完成', endedAt: this.now() });
     if (interrupted.length) store.save();
-    this.resident.settleInFlight();
-    this.resident.recoverHandoffs();
+    this.residentSessions.settleInFlight();
+    this.residentSessions.recoverHandoffs();
     // The end of the task of a topic that an agent opened is told to the topic that opened it (see Handovers.observeTask). The task core keeps where the
     // observer got to, so an end is told once, also across a restart.
     tasks.observe('opener-notices', (r) => this.handovers.observeTask(r));
@@ -377,7 +381,7 @@ export class Topics {
       t = drafted ?? this.workTopic(b, rootId);
     // A reply to a draft card is the owner talking in the topic of the draft, whose binding may be another chat's.
     if (drafted) b = this.store.data.bindings.find((x) => x.id === drafted.bindingId) ?? b;
-    if (this.resident.goesToResident(b, msg, t)) return this.resident.handle(a, b, msg);
+    if (this.residentSessions.goesToResident(b, msg, t)) return this.residentSessions.handle(a, b, msg);
     // A message in a thread has earlier messages of the thread that its agent may not have seen. A reply to a draft card is in the thread of
     // the card in the owner's direct chat, which is not the thread of the topic.
     if (place.inThread && !drafted) msg = { ...msg, inThread: true };
@@ -407,7 +411,7 @@ export class Topics {
       // names it when it has been read.
       const title = bare ? bareMentionTitle : titleOf(msg);
       const { topic, delivered } = this.begin(a, b, rootId, { title, msg: opened, reaction: msg.messageId });
-      if (bare) void this.context.nameFromRoot(a, b, topic, place.chainRoot ?? rootId);
+      if (bare) void this.threadContext.nameFromRoot(a, b, topic, place.chainRoot ?? rootId);
       return delivered;
     }
     // At most once: the id is on disk before the runtime is called, and a message seen before is dropped.
@@ -625,8 +629,8 @@ export class Topics {
     // An adopted topic that gets here is ready, with its agent.
     const cwd = t.adopted ? agent!.cwd : t.cwd;
     const signed = this.signed(b, msg, await this.attachments.attach(a, t, msg, cwd));
-    const thread = msg.inThread ? await this.context.thread(a, b, t, msg, cwd) : undefined;
-    const chain = msg.inReplyChain ? await this.context.chain(a, b, t, msg, cwd) : undefined;
+    const thread = msg.inThread ? await this.threadContext.thread(a, b, t, msg, cwd) : undefined;
+    const chain = msg.inReplyChain ? await this.threadContext.chain(a, b, t, msg, cwd) : undefined;
     const text = [msg.context, thread?.text, chain, signed].filter(Boolean).join('\n\n');
     let prompted;
     try {
@@ -661,7 +665,7 @@ export class Topics {
   // the seq of its latest reply (none for a runtime that keeps no replies), stateSeq, which grows with every status change, requestIds, and
   // its agent session, which the topic records right away (see keepSession). In the topic's queue, so that they never overlap with prompts:
   // new replies are fetched and then the reactions of ended turns removed (a failed fetch keeps the reactions for the next list); the cards
-  // follow the requests (see RequestCards.sync); a blocked agent gets its notice (see RequestCards.blocked); and last, so that it never holds back any of these, the
+  // follow the requests (see RequestCards.reconcile); a blocked agent gets its notice (see RequestCards.blocked); and last, so that it never holds back any of these, the
   // open COT follows the agent (see Cot.advance), after which an agent that is free gets the digests that wait for it (see Handovers.give), and a
   // resident session whose day has ended moves towards its end (see ResidentSessions.rotate). A topic without its linked agent in the list waits on no
   // request, and ends when a list read in its queue confirms that the agent is gone: this list may have been read before the topic claimed
@@ -699,7 +703,7 @@ export class Topics {
             return;
           return enqueue(this.topicQueues, t.id, async () => {
             if (!agent) {
-              if (cards) await this.requestCards.sync(m, t, ids);
+              if (cards) await this.requestCards.reconcile(m, t, ids);
               await this.lifecycle.alive(this.app(t.appId), t);
               return;
             }
@@ -711,19 +715,19 @@ export class Topics {
             } catch (e) {
               this.store.log('回复转发', `${t.agentName}：${brief(e)}`, 'error');
             }
-            if (cards) await this.requestCards.sync(m, t, ids);
+            if (cards) await this.requestCards.reconcile(m, t, ids);
             if (blocked != null && t.state === 'ready' && t.blockedSeq !== blocked) {
               this.requestCards.markBlocked(t, blocked);
               await this.notify(this.app(t.appId), t, `Agent ${t.agentName} 正在终端里等待操作，请到终端里打开它处理`);
             }
             if (cot) await this.cot.advance(m, t, agent);
             if (give && t.state === 'ready' && free(t, agent)) await this.handovers.give(m, t);
-            if (rotating && t.state === 'ready') await this.resident.rotate(m, t, agent);
+            if (rotating && t.state === 'ready') await this.residentSessions.rotate(m, t, agent);
           }).catch((e) => this.store.log('话题通知', `${t.agentName}：${brief(e)}`, 'error'));
         }),
     );
-    this.resident.recoverHandoffs();
-    await this.resident.syncInboxes(m, agents);
+    this.residentSessions.recoverHandoffs();
+    await this.residentSessions.syncInboxes(m, agents);
   }
   // Records the agent session that agent, linked to topic t, reports, when it is not the one recorded (Claude's /clear starts another).
   // Recorded for all agent kinds so the console can locate transcripts even after a topic ends; whether a later start resumes it still
@@ -801,7 +805,7 @@ export class Topics {
         // Once the handoff is asked, nothing reaches the agent of a resident session any more (see ResidentSessions.takesInbox): what it says is the
         // handoff.
         if (t.resident?.handoffAskedAt != null) {
-          this.resident.keepHandoff(t, r.text);
+          this.residentSessions.keepHandoff(t, r.text);
           continue;
         }
         try {

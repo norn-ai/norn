@@ -1,4 +1,4 @@
-import { publicText } from '../store/core.ts';
+import { brief } from './notices.ts';
 import { topicOfTask } from '../tasks/task-topic.ts';
 import { replyCards } from '../feishu/message-cards.ts';
 import { openToMembers } from './access.ts';
@@ -12,7 +12,6 @@ import type { Sink } from '../tasks/task-types.ts';
 // task id, from which it finds the topic, and what it sends is a reply ({text, truncated?}).
 export const threadSinkName = 'thread';
 // The first line of what an error says, as the logs show it.
-const brief = (e: Error) => publicText(e.message).split('\n')[0].slice(0, 200);
 // The sink of the topics in store: app(id) is the app of a topic and post(topic,{card}) posts where the topic talks and resolves to the id
 // of the card's message (see Topics.post). members(app,chatId) lists the members of a chat; in a topic of a binding that is
 // open to its members (see openToMembers), an @name in a reply that matches exactly one of them goes out as a mention (see mentionMembers),

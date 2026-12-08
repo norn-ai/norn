@@ -1,5 +1,6 @@
 import { title, check, answered, pending, answerOf, settled, expired, failed } from '../feishu/request-cards.ts';
-import { brief, linked, toast } from './topic-state.ts';
+import { linked } from './agent-status.ts';
+import { brief, toast } from './notices.ts';
 import type { Store } from '../store/core.ts';
 import type { App, Machine, RequestCard, Topic } from '../store/state.ts';
 import type { MachineRuntime } from '../machines/machine-runtime.ts';
@@ -23,8 +24,9 @@ export type RequestCardsDeps = {
   onBlocked: (t: Topic, seq: number) => void;
 };
 
-// Manages permission and question request cards for a topic's agent, handles Feishu card clicks outside the topic queue, and detects
-// unanswerable terminal-blocked episodes after two consecutive polls.
+// Posts and updates Feishu permission and question cards for a topic's agent, handles card clicks outside the topic queue, and detects
+// unanswerable terminal-blocked episodes after two consecutive polls. It is kept separate from Topics because its in-flight click map and
+// blocked-episode tracking have their own lifecycle independent of topic prompts.
 export class RequestCards {
   declare private deps: RequestCardsDeps;
   // In memory: the clicks being handled as '<topic id> <request id>' → the promise of their handling; per topic the stateSeq of a blocked
@@ -85,10 +87,12 @@ export class RequestCards {
     return (t.cards || []).filter((c) => !ids.includes(c.requestId) && !this.answering.has(t.id + ' ' + c.requestId));
   }
 
+  // Request ids that the agent waits on and that do not have a card yet.
   fresh(t: Topic, ids: number[]) {
     return ids.filter((id) => !(t.cards || []).some((c) => c.requestId === id));
   }
 
+  // Whether the cards of topic t differ from ids, the requests the agent waits on.
   hasChanges(t: Topic, ids: number[]) {
     return this.gone(t, ids).length > 0 || this.fresh(t, ids).length > 0;
   }
@@ -96,7 +100,7 @@ export class RequestCards {
   // Brings the cards of topic t in line with ids, the requests its agent waits on in the list: the card of a request that is gone shows
   // 已失效, and a new request gets a card in the thread. Only requests of the list get one: an older list that is queued after this one
   // then cannot find a card of a request it has not seen. Never rejects.
-  async sync(m: Machine, t: Topic, ids: number[]) {
+  async reconcile(m: Machine, t: Topic, ids: number[]) {
     try {
       if (t.state !== 'ready') return;
       const a = this.deps.app(t.appId);

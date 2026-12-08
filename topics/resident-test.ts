@@ -232,7 +232,7 @@ test('a resident agent that exits ends its session quietly; what waits for it go
       { id: 'h1', text: '[Bridge] 你开的话题有结果了', notice: '' },
       { kind: '话题进展', notGiven: (why) => why },
     );
-    await f.topics.resident.drainInbox(f.b);
+    await f.topics.residentSessions.drainInbox(f.b);
     f.rt.agents.length = 0;
     await f.topics.sync(f.m, []);
     // The session ends quietly, and what waited begins the next session, whose first prompt carries it.
@@ -538,7 +538,7 @@ test('the confirmation card of a schedule goes where a resident session talks, a
     };
     f.store.data.topics.push(opened);
     f.topics.handovers.tellOpener(opened, { kind: 'blocked' }, 5);
-    await f.topics.resident.drainInbox(f.b);
+    await f.topics.residentSessions.drainInbox(f.b);
     const session = f.store.data.topics.at(-1)!;
     await f.topics.queue(session, async () => {});
     assert.deepEqual(

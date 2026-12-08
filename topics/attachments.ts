@@ -1,10 +1,10 @@
 import { attachmentsOf, promptOf, fileName, limits, label, reason } from '../feishu/attachments.ts';
 import { attachmentFolder } from '../machines/machine.ts';
-import { brief } from './topic-state.ts';
+import { brief } from './notices.ts';
 import type { Operations, Store } from '../store/core.ts';
 import type { App, Machine, Topic } from '../store/state.ts';
 import type { Platforms } from '../feishu/platform.ts';
-import type { Message } from './topic-state.ts';
+import type { Message } from './inbound.ts';
 
 // Where the images and files of a topic go, under the working directory of its agent.
 const attachmentRoot = (cwd: string) => cwd.replace(/\/+$/, '') + '/' + attachmentFolder;

@@ -246,7 +246,7 @@ const apiTopics = new ApiTopics(store, {
   }),
   apiSetup = new ApiSetup(store, { schedules, chatName: (...args) => platforms.chatName(...args) }),
   apiDigests = new ApiDigests(store, { handovers: topics.handovers, tasks, judgments, channel }),
-  apiResident = new ApiResident(store, { residentSessions: topics.resident }),
+  apiResident = new ApiResident(store, { residentSessions: topics.residentSessions }),
   topicDetail = new TopicDetail(store, {
     tasks,
     getMessage: (app, messageId) => platforms.getMessage(app, messageId),
@@ -619,7 +619,7 @@ const server = http.createServer(async (req, res) => {
       changeBinding(x, b, store.data);
       store.save();
       store.log('会话绑定', `${x.name}：${bindingTarget(x, store.data)}，之后新开的话题生效`);
-      void topics.resident.bindingChanged(x);
+      void topics.residentSessions.bindingChanged(x);
     } else if (p === '/api/bindings/remove') {
       store.data.bindings = store.data.bindings.filter((x) => x.id !== b.id);
       store.save();

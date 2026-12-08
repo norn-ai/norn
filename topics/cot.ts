@@ -1,5 +1,6 @@
 import { createCot, updateCot, completeCot, runStarted, runFinished, runError, status, steps } from '../feishu/cot.ts';
-import { brief, turnEnded, waits } from './topic-state.ts';
+import { turnEnded, waits } from './agent-status.ts';
+import { brief } from './notices.ts';
 import type { Store } from '../store/core.ts';
 import type { App, Machine, Reaction, Topic } from '../store/state.ts';
 import type { AgentState, Runtime } from '../machines/runtime.ts';
@@ -27,8 +28,9 @@ export type CotDeps = {
   dropReaction: (t: Topic, r?: Reaction | null | '') => Promise<void>;
 };
 
-// Manages the Chain-of-Thought (COT) execution progress message of a topic turn: creating it on prompt, streaming tool-call steps and
-// confirmation status lines during polling, and completing it when the turn finishes, is interrupted, or the topic ends.
+// Drives the Chain-of-Thought (COT) execution progress message for each turn of a topic: creating it when a prompt is accepted, streaming
+// tool-call steps and waiting states during polls, and closing it when the turn ends, is interrupted, or the topic closes. It is separate
+// from Topics so the Feishu COT OpenAPI protocol and its per-turn state stay self-contained.
 export class Cot {
   declare private deps: CotDeps;
 

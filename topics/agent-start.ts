@@ -1,4 +1,4 @@
-import { publicText } from '../store/core.ts';
+import { brief } from './notices.ts';
 import { permissionMode, fallbackConfig, chosenConfigText } from './agent-configs.ts';
 import { repoDirNames } from './projects.ts';
 import { nameTask } from './routing.ts';
@@ -19,8 +19,6 @@ export const groupLabel = (b: Binding) => '飞书 · ' + b.name;
 // How long preparing a workspace (a clone and a fetch) and a launch may take.
 export const workspaceTimeoutMs = 600000;
 export const launchTimeoutMs = 60000;
-
-const brief = (e: Error) => publicText(e.message).split('\n')[0].slice(0, 200);
 
 export type LaunchKnowledgeBase = { name: string; description: string; activeCount: number };
 

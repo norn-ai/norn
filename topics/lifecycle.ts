@@ -14,7 +14,8 @@ import {
   residentConfig,
   chosenConfig,
 } from './agent-configs.ts';
-import { brief, offline, linked } from './topic-state.ts';
+import { linked } from './agent-status.ts';
+import { brief, offline } from './notices.ts';
 import type { Operations, Store } from '../store/core.ts';
 import type { App, AgentConfig, Binding, Kind, Machine, Project, Topic } from '../store/state.ts';
 import type { MachineRuntime } from '../machines/machine-runtime.ts';
@@ -24,7 +25,7 @@ import type { AskModel } from './model.ts';
 import type { LaunchKnowledgeBase, Routed } from './agent-start.ts';
 import type { TaskState } from '../tasks/task-types.ts';
 import type { OpenedEvent } from './opened-topics.ts';
-import type { Failure, Inbound } from './topic-state.ts';
+import type { Failure, Inbound } from './inbound.ts';
 
 const endedNotice = '该话题所在的 Agent 会话已退出，请发起新话题',
   adoptedGone = '被接管的 Agent 已退出、已被替换或所在的终端已关闭，话题已结束接管';
@@ -73,8 +74,9 @@ export type LifecycleDeps = {
   dropResidentInbox: (bindingId: string) => void;
 };
 
-// Manages the lifecycle of a topic's agent session: routing, opening/resuming, liveness checks, ending and wrapping up, 7-day workspace
-// sweeping, binding removal cleanup, and /stop interruption.
+// Owns the lifecycle of a topic's agent session: routing, opening and resuming, liveness checks, ending and wrapping up, 7-day workspace
+// sweeping, binding-removal cleanup, and /stop interruption. It is separate from Topics so session startup, teardown, and workspace
+// housekeeping stay independent of message routing and polling.
 export class Lifecycle {
   declare private deps: LifecycleDeps;
 

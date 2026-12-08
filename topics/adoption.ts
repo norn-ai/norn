@@ -2,7 +2,7 @@ import { uuid } from '../store/core.ts';
 import { picker, adoptedPicker, intro, nameOf, stillChosen, chosen, isOffered } from '../feishu/adoption.ts';
 import { latest } from '../tasks/task-topic.ts';
 import { slash } from './commands.ts';
-import { brief, toast } from './topic-state.ts';
+import { brief, toast } from './notices.ts';
 import type { Store } from '../store/core.ts';
 import type { App, Binding, Machine, Topic } from '../store/state.ts';
 import type { MachineRuntime } from '../machines/machine-runtime.ts';
@@ -12,7 +12,7 @@ import type { Click } from '../feishu/request-cards.ts';
 import type { Choice, Offered, Group } from '../feishu/adoption.ts';
 import type { Tasks } from '../tasks/task-core.ts';
 import type { Delivery } from '../tasks/task-types.ts';
-import type { Inbound } from './topic-state.ts';
+import type { Inbound } from './inbound.ts';
 
 const unchosen = '请选择要接管的 Agent';
 
@@ -43,8 +43,9 @@ export type AdoptionDeps = {
   now: () => number;
 };
 
-// Manages adopting a running agent (/adopt), self-binding an agent (bridge-task bind), tracking claimed/held agents, and releasing an
-// adopted agent (/release).
+// Handles adopting an already-running agent (/adopt), self-binding an agent (bridge-task bind), tracking claimed/held agents, and
+// releasing an adopted agent (/release). It is separate from Topics so picker click handling, claim deduplication, and linking rules stay
+// isolated from regular topic delivery.
 export class Adoption {
   declare private deps: AdoptionDeps;
   // In memory: the picker submissions being handled as '<topic id> adopt' → the promise of their handling; the agents being adopted or bound
@@ -115,7 +116,7 @@ export class Adoption {
     const binding = this.deps.store.data.bindings.find((y) => y.id === t.bindingId)?.name || a.name;
     let lastReply = null;
     try {
-      lastReply = await this.latest(m, x);
+      lastReply = await this.latestReply(m, x);
     } catch (e) {
       this.deps.store.log('话题接管', `${binding}：未能读取最近一条回复，${brief(e)}`, 'error');
     }
@@ -156,7 +157,7 @@ export class Adoption {
     if (this.heldByTopic(m.id, agent)) throw Error('这个 Agent 已经属于一个飞书话题，不用再绑定');
     const x = agents.find((y) => y.ref === agent);
     if (!x || !isOffered(x)) throw Error(`${agent} 不是能绑定的 Agent：只支持 Claude、Codex 和 Antigravity`);
-    const called = nameOf(this.free(m, agents), x);
+    const called = nameOf(this.adoptable(m, agents), x);
     const hold = m.id + ' ' + agent;
     this.claims.add(hold);
     try {
@@ -195,7 +196,7 @@ export class Adoption {
             this.deps.store.log('话题接管', `${machine.name}：${brief(e)}`, 'error');
             return { machine, failed: true, agents: [] };
           }
-          const offered = this.free(machine, agents);
+          const offered = this.adoptable(machine, agents);
           return { machine, failed: false, agents: offered.map((x) => ({ agent: x, name: nameOf(offered, x) })) };
         }),
     );
@@ -204,12 +205,12 @@ export class Adoption {
   // The agents of list agents of machine m that a topic can adopt: those with an agent kind that no topic holds and that the runtime does
   // not hide, since nobody needs to watch a scheduled run or a helper. bind does not use this to find its agent: an agent may bind itself
   // whether or not it is hidden.
-  free(m: Machine, agents: ListedAgent[]) {
+  adoptable(m: Machine, agents: ListedAgent[]) {
     return agents.filter((x): x is Offered => isOffered(x) && !x.hidden && !this.held(m.id, x.ref));
   }
 
   // The latest reply of agent x from the list of machine m, or null.
-  async latest(m: Machine, x: AgentState) {
+  async latestReply(m: Machine, x: AgentState) {
     if (x.replySeq == null) return null;
     const replies = await this.deps.replies(m, x.ref, x.replySeq - 1);
     return replies.at(-1) || null;
@@ -262,7 +263,7 @@ export class Adoption {
       const x = agents.find((y) => y.ref === v.agent);
       if (!x || !stillChosen(v, x)) return await this.redraw(a, t, '所选的 Agent 已退出或已被替换，请重新选择');
       if (this.held(m.id, x.ref)) return await this.redraw(a, t, '所选的 Agent 已被其他话题接管，请重新选择');
-      const called = nameOf(this.free(m, agents), x);
+      const called = nameOf(this.adoptable(m, agents), x);
       // Held from here until the ready topic holds it, so that another selection cannot take it while the runtime is called.
       hold = m.id + ' ' + x.ref;
       this.claims.add(hold);

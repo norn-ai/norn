@@ -24,7 +24,8 @@ import {
 import { fixedConfigCodes, residentConfig } from './agent-configs.ts';
 import { reactionEmoji } from './reactions.ts';
 import { digestLead } from './handovers.ts';
-import { brief, linked, free } from './topic-state.ts';
+import { linked, free } from './agent-status.ts';
+import { brief } from './notices.ts';
 import type { Store } from '../store/core.ts';
 import type {
   App,
@@ -42,7 +43,7 @@ import type { AgentState } from '../machines/runtime.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Tasks } from '../tasks/task-core.ts';
 import type { OpenedTopic } from './opened-topics.ts';
-import type { Failure, Inbound, Message, TopicFields } from './topic-state.ts';
+import type { Failure, Inbound, Message, TopicFields } from './inbound.ts';
 
 // Why the resident agent cannot take what waits in its inbox, as the direct chat is told (see residentDown), from the error of a start
 // that failed or of a delivery: its machine is offline, its configuration cannot run, which the error names, or the start failed, whose
@@ -85,8 +86,9 @@ export type ResidentSessionsDeps = {
   workCots: (b: Binding) => Topic[];
 };
 
-// Manages the resident agent of direct chats: routing messages into its conversation, queuing and draining its durable inbox, settling
-// in-flight items on restart, daily 04:00 rotation and handoff, and /stop routing for resident chats.
+// Runs the resident agent of direct chats: routing messages into its conversation, queuing and draining its durable inbox, settling
+// in-flight items after a restart, daily 04:00 rotation and handoff, and /stop handling for resident chats. It is separate from Topics
+// because a resident agent outlives individual daily sessions and serializes delivery per binding rather than per topic.
 export class ResidentSessions {
   declare private deps: ResidentSessionsDeps;
   declare private inboxQueues: Map<string, Promise<unknown>>;
@@ -300,8 +302,8 @@ export class ResidentSessions {
     }
   }
 
-  // Drops any resident inbox for a removed binding without unreacting (the binding record is already gone).
-  dropForUnbind(bindingId: string) {
+  // Removes any resident inbox record for bindingId without unreacting, for when the binding record is already gone.
+  removeInbox(bindingId: string) {
     this.deps.store.data.residentInboxes = this.deps.store.data.residentInboxes.filter(
       (x) => x.bindingId !== bindingId,
     );

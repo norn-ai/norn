@@ -1,4 +1,5 @@
 import { enqueue, publicText, oneOf } from '../store/core.ts';
+import { brief } from './notices.ts';
 import { normalizeBinding, addBinding, chatLabel, groupLabel, promptLimit } from '../feishu/platform.ts';
 import { notice } from '../feishu/message-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
@@ -28,7 +29,6 @@ const keyLimit = 200,
   titleLimit = 60,
   rootTextLimit = 100;
 // The first line of what failed, for a log line and the refusal.
-const brief = (e: Error) => publicText(e.message).split('\n')[0].slice(0, 200);
 // v, a field of the request that is a text when given: undefined when it is absent or null.
 export function optional(name: string, v: unknown) {
   if (v == null) return undefined;

@@ -118,7 +118,7 @@ test('draft results reach both a normal topic and a resident session without dig
       target: { sink: 'as-owner', to: { chatId: 'oc_prod', chatName: '产品讨论', chatType: 'group' } },
     } as Parameters<Messages['tell']>[1];
     messages.tell(session, delivery, 'judge');
-    await resident.topics.resident.drainInbox(resident.b);
+    await resident.topics.residentSessions.drainInbox(resident.b);
     const prompt = promptsTo(resident, session.agent).at(-1)!;
     assert.equal(prompt, '[Bridge] 你起草发到「产品讨论」的消息：助手判断后直接发出了');
     assert.ok(!prompt.includes('以下是助手整理的飞书消息摘要'));

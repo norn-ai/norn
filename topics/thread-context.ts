@@ -12,12 +12,12 @@ import {
   within,
 } from '../feishu/thread-context.ts';
 import { isOwner } from './access.ts';
-import { brief } from './topic-state.ts';
+import { brief } from './notices.ts';
 import type { Store } from '../store/core.ts';
 import type { App, Binding, Topic } from '../store/state.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { ThreadMessage } from '../feishu/thread-messages.ts';
-import type { Message } from './topic-state.ts';
+import type { Message } from './inbound.ts';
 
 // What the agent is given for a message that only mentions the bot, which arrives without any text (see bareMention), and the title of a
 // topic that such a message opens when the root post of its thread has no text to name it.
