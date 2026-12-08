@@ -1,6 +1,6 @@
 import { uuid, enqueue, oneOf } from '../store/core.ts';
 import { resumableKinds } from '../machines/link.ts';
-import { title, check, answered, pending, answerOf, settled, expired, failed, clip } from '../feishu/request-cards.ts';
+import { clip } from '../feishu/request-cards.ts';
 import { picker, adoptedPicker, intro, nameOf, stillChosen, chosen, isOffered } from '../feishu/adoption.ts';
 import { latest, topicOfTask } from '../tasks/task-topic.ts';
 import { notice } from '../feishu/message-cards.ts';
@@ -47,6 +47,7 @@ import { Reactions, reactionEmoji, endedReactions } from './reactions.ts';
 import { Cot, hasCotNews } from './cot.ts';
 import { Attachments } from './attachments.ts';
 import { ThreadContext, bareMentionText, bareMentionTitle } from './thread-context.ts';
+import { RequestCards, requestIds } from './request-cards.ts';
 import type { Failure, TopicFields, Message, Inbound } from './topic-state.ts';
 import type { Store, Operations } from '../store/core.ts';
 import type { MachineRuntime } from '../machines/machine-runtime.ts';
@@ -58,7 +59,6 @@ import type {
   Machine,
   Topic,
   Reaction,
-  RequestCard,
   Kind,
   Project,
   AgentConfig,
@@ -102,8 +102,6 @@ function residentDownReason(e: (Error & { code?: string }) | undefined) {
 // holds that session (see heldElsewhere).
 const notResumed = '未能恢复之前的 Agent 会话，已启动新的会话',
   sessionElsewhere = `该话题的 Agent 会话正在 Bridge 之外的终端里运行，没有再启动一个。要在飞书里继续，请在聊天里发送 ${slash.adopt} 接管它`;
-// Ids of the requests an agent of the list waits on.
-const requestIds = (agent: AgentState | undefined) => agent?.requestIds ?? [];
 const waitingDigests = (t: Topic) => t.digests?.pending.length ?? 0;
 // Past either cap the oldest digests go. With the lead line and the note of what went, the rest stays within what a person
 // can prompt an agent with (see promptLimit in platform.ts).
@@ -304,10 +302,10 @@ export class Topics {
   declare cot: Cot;
   declare attachments: Attachments;
   declare context: ThreadContext;
+  declare requestCards: RequestCards;
   declare inboxQueues: Map<string, Promise<unknown>>;
   declare reacting: Map<string, Promise<Reaction | null>>;
-  declare answering: Map<string, Promise<unknown>>;
-  declare blockedSeen: Map<string, number>;
+  declare adoptAnswering: Map<string, Promise<unknown>>;
   declare renders: number;
   declare claims: Set<string>;
   // On machine m, through its client (see operations in core.ts): runtime reaches the runtime of m (see machine-runtime.ts); storeFile(m,root,dir,name,body)
@@ -427,15 +425,25 @@ export class Topics {
       attach: (a, t, msg, cwd) => this.attachments.attach(a, t, msg, cwd),
       update: (t, fields) => this.update(t, fields),
     });
+    this.requestCards = new RequestCards({
+      store,
+      list: (m) => this.runtime.list(m),
+      requests: (m, agent) => this.runtime.requests(m, agent),
+      answer: (m, agent, requestId, answer) => this.runtime.answer(m, agent, requestId, answer),
+      app: (id) => this.app(id),
+      target: (t) => this.target(t),
+      post: (t, content) => this.post(t, content),
+      updateCard: (...args) => this.updateCard(...args),
+      update: (t, fields) => this.update(t, fields),
+      onBlocked: (t, seq) => this.tellOpener(t, { kind: 'blocked' }, seq),
+    });
     // In memory: the runs of the loop of the inbox of each resident agent, by binding id (see drainInbox), and the reactions that Feishu
     // has not answered yet of the messages that its inbox took, by message id (see reactInInbox).
     this.inboxQueues = new Map();
     this.reacting = new Map();
-    // In memory: the clicks being handled as '<topic id> <request id>' or '<topic id> adopt' → the promise of their handling; per topic the
-    // stateSeq of a blocked agent without requests in the latest list; a counter that numbers card drawings; and the agents being
-    // adopted as '<machine id> <reference>' (see held).
-    this.answering = new Map();
-    this.blockedSeen = new Map();
+    // In memory: the adopt picker clicks being handled as '<topic id> adopt' → the promise of their handling; a counter that numbers picker
+    // card drawings; and the agents being adopted as '<machine id> <reference>' (see held).
+    this.adoptAnswering = new Map();
     this.renders = 0;
     this.claims = new Set();
     // A start interrupted by a restart cannot be resumed; the next message in the topic retries it.
@@ -449,6 +457,10 @@ export class Topics {
     // The end of the task of a topic that an agent opened is told to the topic that opened it (see observeTask). The task core keeps where the
     // observer got to, so an end is told once, also across a restart.
     tasks.observe('opener-notices', (r) => this.observeTask(r));
+  }
+  // In-flight card click promises across request cards and adopt pickers.
+  get answering(): Map<string, Promise<unknown>> {
+    return new Map([...this.requestCards.answering, ...this.adoptAnswering]);
   }
   // A routed message. Never rejects: failures end up as topic states, notices in the thread or error logs.
   async handle(a: App, b: Binding, msg: Inbound) {
@@ -962,7 +974,7 @@ export class Topics {
   // ready topic whose agent waits for the owner, blocked as the latest list of its machine showed (see blocked) or on a request card, says
   // that it waits.
   describeOpened(t: Topic): OpenedTopic {
-    const waiting = t.state === 'ready' && (this.blockedSeen.has(t.id) || Boolean(t.cards?.length));
+    const waiting = t.state === 'ready' && (this.requestCards.isBlocked(t) || Boolean(t.cards?.length));
     return {
       title: t.title,
       topicId: t.id,
@@ -1164,7 +1176,7 @@ export class Topics {
     } catch (e) {
       if (e.code !== 'agent_blocked') throw e;
       await fail(`Agent ${t.agentName} 正在等待确认，请到终端里打开它，处理后重发这条消息`);
-      await this.noticed(t);
+      await this.requestCards.noticed(t);
       return;
     }
     this.store.log('消息投递', `${a.name} → ${b.name}：已发送到 ${t.agentName}`);
@@ -1186,17 +1198,6 @@ export class Topics {
   // counts as opened by an owner.
   openedByOwner(t: Topic) {
     return t.opener?.owner !== false;
-  }
-  // The notice of a prompt that met a blocked agent covers the blocked episode the agent is in, so sync does not post its own for it.
-  // The prompt error carries no stateSeq; it is read from a new list.
-  async noticed(t: Topic) {
-    try {
-      const agents = await this.runtime.list(this.target(t));
-      const agent = linked(t, agents);
-      if (agent?.status === 'blocked') this.markBlocked(t, agent.stateSeq);
-    } catch (e) {
-      this.store.log('话题通知', `${t.agentName}：${brief(e)}`, 'error');
-    }
   }
   // Reads the agent list of the topic's machine and ends a ready topic whose agent is no longer linked to it (see lost). Resolves to the
   // linked agent, or to nothing when the topic ended or was no longer ready.
@@ -1232,7 +1233,7 @@ export class Topics {
     this.dropHandbacks(t, reason);
     await this.cot.closeError(t, reason);
     await this.reactions.dropAll(t);
-    for (const c of this.gone(t, [])) await this.dropCard(a, t, c);
+    await this.requestCards.dropAll(a, t);
     await this.attachments.clean(t);
   }
   // Whether a message that comes into topic t reaches an agent: t has one or starts one for it, which is not so for a topic that waits for the
@@ -1444,8 +1445,8 @@ export class Topics {
             fetch = seq != null && seq !== (t.replySeq || 0);
           this.keepSession(t, agent);
           const ids = requestIds(agent),
-            cards = this.gone(t, ids).length > 0 || this.fresh(t, ids).length > 0,
-            blocked = this.blocked(t, agent, ids),
+            cards = this.requestCards.hasChanges(t, ids),
+            blocked = this.requestCards.blocked(t, agent, ids),
             cot = agent && hasCotNews(t, agent);
           // A resident session whose day has ended writes its handoff and ends (see rotate); what waits for the resident goes to the
           // session after it (see deliverInbox).
@@ -1466,7 +1467,7 @@ export class Topics {
             return;
           return enqueue(this.topicQueues, t.id, async () => {
             if (!agent) {
-              if (cards) await this.cards(m, t, ids);
+              if (cards) await this.requestCards.sync(m, t, ids);
               await this.alive(this.app(t.appId), t);
               return;
             }
@@ -1478,9 +1479,9 @@ export class Topics {
             } catch (e) {
               this.store.log('回复转发', `${t.agentName}：${brief(e)}`, 'error');
             }
-            if (cards) await this.cards(m, t, ids);
+            if (cards) await this.requestCards.sync(m, t, ids);
             if (blocked != null && t.state === 'ready' && t.blockedSeq !== blocked) {
-              this.markBlocked(t, blocked);
+              this.requestCards.markBlocked(t, blocked);
               await this.notify(this.app(t.appId), t, `Agent ${t.agentName} 正在终端里等待操作，请到终端里打开它处理`);
             }
             if (cot) await this.cot.advance(m, t, agent);
@@ -1528,69 +1529,6 @@ export class Topics {
     if (t.adopted || !kind || !id || (t.session?.agent === kind && t.session.id === id)) return;
     this.update(t, { session: { agent: kind, id } });
   }
-  // Records that the agent of ready topic t is in blocked episode seq (see blocked), which a notice in its thread covers, and tells the topic
-  // that opened t: once an episode, whichever of a list and a prompt that met the blocked agent (see noticed) came to it first.
-  markBlocked(t: Topic, seq: number) {
-    if (t.blockedSeq === seq) return;
-    this.update(t, { blockedSeq: seq });
-    this.tellOpener(t, { kind: 'blocked' }, seq);
-  }
-  // A blocked agent without requests waits on something that Feishu cannot answer, such as a Codex question, any Antigravity approval or
-  // question, or a trust prompt. Resolves to the stateSeq of such a blocked episode once two lists in a row report it and no
-  // notice covers it yet, else to nothing.
-  blocked(t: Topic, agent: AgentState | undefined, ids: number[]) {
-    const seq = agent?.status === 'blocked' && !ids.length ? agent.stateSeq : undefined,
-      previous = this.blockedSeen.get(t.id);
-    if (seq == null) {
-      this.blockedSeen.delete(t.id);
-      return;
-    }
-    this.blockedSeen.set(t.id, seq);
-    return previous === seq && t.blockedSeq !== seq ? seq : undefined;
-  }
-  // Records of requests that are no longer in ids, except those being answered from Feishu (see click); and ids without a record.
-  gone(t: Topic, ids: number[]) {
-    return (t.cards || []).filter((c) => !ids.includes(c.requestId) && !this.answering.has(t.id + ' ' + c.requestId));
-  }
-  fresh(t: Topic, ids: number[]) {
-    return ids.filter((id) => !(t.cards || []).some((c) => c.requestId === id));
-  }
-  // Brings the cards of topic t in line with ids, the requests its agent waits on in the list: the card of a request that is gone shows
-  // 已失效, and a new request gets a card in the thread. Only requests of the list get one: an older list that is queued after this one then
-  // cannot find a card of a request it has not seen. Never rejects.
-  async cards(m: Machine, t: Topic, ids: number[]) {
-    try {
-      if (t.state !== 'ready') return;
-      const a = this.app(t.appId);
-      for (const c of this.gone(t, ids)) await this.dropCard(a, t, c);
-      if (!this.fresh(t, ids).length) return;
-      const requests = await this.runtime.requests(m, t.agent);
-      for (const r of requests)
-        if (this.fresh(t, ids).includes(r.id)) {
-          // At least once: the record is saved only after Feishu took the card, and a failed send is tried again with the next list.
-          // A missing card could keep the agent waiting for hours; a second one costs little.
-          try {
-            const messageId = await this.post(t, { card: pending(r, ++this.renders) });
-            this.update(t, { cards: [...(t.cards || []), { requestId: r.id, messageId, title: title(r) }] });
-            this.store.log('请求卡片', `${t.agentName}：已发送请求 #${r.id} 的卡片`);
-          } catch (e) {
-            this.store.log('请求卡片', `${t.agentName}：请求 #${r.id} 的卡片未发出，${brief(e)}`, 'error');
-          }
-        }
-    } catch (e) {
-      this.store.log('请求卡片', `${t.agentName}：${brief(e)}`, 'error');
-    }
-  }
-  // Drops record c and shows its last card: 已失效 unless given another. At most once, like reactions: the record is dropped before
-  // Feishu is called, and a failed update is only logged.
-  async dropCard(a: App, t: Topic, c: RequestCard, card: object = expired(c.title)) {
-    this.update(t, { cards: (t.cards || []).filter((x) => x !== c) });
-    try {
-      await this.updateCard(a, c.messageId, card);
-    } catch (e) {
-      this.store.log('请求卡片', `${t.agentName}：请求 #${c.requestId} 的卡片未能更新，${brief(e)}`, 'error');
-    }
-  }
   // Removes the workspace that topic t was prepared, on its machine, with the branch it keeps where it has commits (see removeWorkspace in
   // link.ts). Nothing was prepared for a topic that is not routed. Rejects when the client fails or the project is gone, which the caller logs.
   async removeWorkspaceOf(t: Topic) {
@@ -1604,52 +1542,10 @@ export class Topics {
       { timeoutMs: workspaceTimeoutMs },
     );
   }
-  // A click on a request card by someone on the app's allowlist (see Platforms), which waits for the returned callback response: Feishu
-  // gives it a few seconds, and the runtime of another machine can take longer. The answer goes to the runtime afterwards and outside the topic queue, where a
-  // message may be starting the agent for a minute; the card then shows how it ended.
+  // A click on a request card or adopt picker card by someone on the app's allowlist (see Platforms).
   click(a: App, evt: Click) {
     if (evt.action?.value?.adopt) return this.choose(a, evt);
-    const v = evt.action?.value || {},
-      t = this.store.data.topics.find((x) => x.appId === a.id && x.cards?.some((c) => c.messageId === evt.messageId)),
-      c = t?.cards.find((x) => x.messageId === evt.messageId && x.requestId === v.request);
-    if (!t || !c) return toast('info', '这个请求已失效');
-    const key = t.id + ' ' + c.requestId;
-    if (this.answering.has(key)) return toast('info', '正在提交，请稍候');
-    const complete = v.decision != null || answered(v.questions, evt.action.formValue);
-    this.answering.set(
-      key,
-      this.settle(a, t, c, evt, complete).finally(() => this.answering.delete(key)),
-    );
-    return t.state !== 'ready'
-      ? toast('info', '这个请求已失效')
-      : complete
-        ? toast('info', '正在提交')
-        : toast('warning', '请回答所有问题');
-  }
-  // Answers record c from a click, or draws its card again when a question is left unanswered. The request is read from the runtime first:
-  // the card must still show it, and the record keeps only its title. Never rejects.
-  async settle(a: App, t: Topic, c: RequestCard, { operator, action }: Click, complete: boolean) {
-    try {
-      if (t.state !== 'ready') return await this.dropCard(a, t, c);
-      const m = this.target(t);
-      const requests = await this.runtime.requests(m, t.agent);
-      const r = requests.find((x) => x.id === c.requestId);
-      if (!r || check(r) !== action.value!.check) return await this.dropCard(a, t, c);
-      const answer = complete && answerOf(r, action);
-      if (!answer) return await this.updateCard(a, c.messageId, pending(r, ++this.renders, action.formValue));
-      try {
-        await this.runtime.answer(m, t.agent, r.id, answer);
-      } catch (e) {
-        if (e.code === 'request_not_found') return await this.dropCard(a, t, c);
-        throw e;
-      }
-      this.store.log('请求卡片', `${t.agentName}：请求 #${r.id} 已在飞书中回答`);
-      await this.dropCard(a, t, c, settled(r, answer, operator.openId));
-    } catch (e) {
-      // Whether the runtime took the answer is unknown. Without its record, the next list sends a new card if the request still waits.
-      this.store.log('请求卡片', `${t.agentName}：请求 #${c.requestId} 未能回答，${brief(e)}`, 'error');
-      if (t.cards?.includes(c)) await this.dropCard(a, t, c, failed(c.title));
-    }
+    return this.requestCards.click(a, evt);
   }
   // /adopt: the command message opens a topic that waits for an agent to adopt (state choosing), and the bot answers in its thread with the
   // picker of the agents on every connected machine that no topic holds. adopted marks such a topic: it holds the picker's message id, and
@@ -1816,12 +1712,12 @@ export class Topics {
     if (!t) return toast('info', `这张卡片已失效，请重新发送 ${slash.adopt}`);
     if (t.state !== 'choosing') return toast('info', '这个话题已接管 Agent，不能再选择');
     const key = t.id + ' adopt';
-    if (this.answering.has(key)) return toast('info', '正在接管，请稍候');
+    if (this.adoptAnswering.has(key)) return toast('info', '正在接管，请稍候');
     const v = chosen(evt.action.formValue);
-    this.answering.set(
+    this.adoptAnswering.set(
       key,
       enqueue(this.topicQueues, t.id, () => this.adopt(a, t, v, evt.operator)).finally(() =>
-        this.answering.delete(key),
+        this.adoptAnswering.delete(key),
       ),
     );
     return v ? toast('info', '正在接管') : toast('warning', unchosen);
