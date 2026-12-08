@@ -247,7 +247,7 @@ export class Topics {
       post: (t, content) => this.post(t, content),
       updateCard: (...args) => this.updateCard(...args),
       update: (t, fields) => this.update(t, fields),
-      onBlocked: (t, seq) => this.handovers.tellOpener(t, { kind: 'blocked' }, seq),
+      onBlocked: (t, seq) => this.handovers.tellProgress(t, { kind: 'blocked' }, seq),
     });
     this.adoption = new Adoption({
       store,
@@ -336,7 +336,7 @@ export class Topics {
       openedByOwner: (t) => this.openedByOwner(t),
       taskState: (t) => this.taskState(t),
       finishTask: (t) => this.finish(t),
-      tellOpener: (t, event, occurrence) => this.handovers.tellOpener(t, event, occurrence),
+      tellProgress: (t, event, occurrence) => this.handovers.tellProgress(t, event, occurrence),
       dropDigests: (t, reason) => this.handovers.dropDigests(t, reason),
       dropHandbacks: (t, reason) => this.handovers.dropHandbacks(t, reason),
       closeCotError: (t, reason) => this.cot.closeError(t, reason),

@@ -70,7 +70,7 @@ export type LifecycleDeps = {
   openedByOwner: (t: Topic) => boolean;
   taskState: (t: Topic) => TaskState;
   finishTask: (t: Topic) => Promise<void>;
-  tellOpener: (t: Topic, event: OpenedEvent, occurrence: number) => void;
+  tellProgress: (t: Topic, event: OpenedEvent, occurrence: number) => void;
   dropDigests: (t: Topic, reason: string) => void;
   dropHandbacks: (t: Topic, reason: string) => void;
   closeCotError: (t: Topic, reason: string) => Promise<void>;
@@ -103,11 +103,12 @@ export class Lifecycle {
 
   // Ends ready topic t, whose agent is gone: an adopted topic and one of before the projects say so in their thread, any other one ends
   // quietly, and the next message starts it again (see continuable). An agent that went before its task ended went unexpectedly, which the
-  // topic that opened this one hears of (see Handovers.tellOpener); an end that the agent asked for in its last turn is applied first (see end).
+  // topic that opened this one, or asked it in the background, hears of (see Handovers.tellProgress); an end that the agent asked for in its
+  // last turn is applied first (see end).
   async lost(a: App, t: Topic) {
     const text = t.adopted ? adoptedGone : t.routed ? undefined : endedNotice;
     await this.end(a, t, text, 'Agent 会话已退出');
-    if (this.deps.taskState(t) === 'open') this.deps.tellOpener(t, { kind: 'exited' }, t.endedAt!);
+    if (this.deps.taskState(t) === 'open') this.deps.tellProgress(t, { kind: 'exited' }, t.endedAt!);
   }
 
   // Ends a ready topic, posting text when given; its open COT shows the run failed, its reactions are removed, its cards show 已失效 and
@@ -230,7 +231,7 @@ export class Lifecycle {
             ? `Agent 启动失败：${e.message}`
             : (unstartedNotices[e.code] ?? '启动失败，请在 Bridge 管理台查看原因');
       await fail(text, e);
-      this.deps.tellOpener(t, { kind: 'unstarted', reason: text }, t.endedAt!);
+      this.deps.tellProgress(t, { kind: 'unstarted', reason: text }, t.endedAt!);
       return false;
     }
     this.deps.update(t, { state: 'ready' });

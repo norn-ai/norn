@@ -1,5 +1,5 @@
 import { title, check, answered, pending, answerOf, settled, expired, failed } from '../feishu/request-cards.ts';
-import { linked } from './agent-status.ts';
+import { linked, waits } from './agent-status.ts';
 import { brief, toast } from './notices.ts';
 import type { Store } from '../store/core.ts';
 import type { App, Machine, RequestCard, Topic } from '../store/state.ts';
@@ -69,10 +69,12 @@ export class RequestCards {
   }
 
   // A blocked agent without requests waits on something that Feishu cannot answer, such as a Codex question, any Antigravity approval or
-  // question, or a trust prompt. Resolves to the stateSeq of such a blocked episode once two lists in a row report it and no notice covers
-  // it yet, else to nothing.
+  // question, or a trust prompt. The agent of a topic in the background gets no cards (see hasChanges), so a request that it waits on is
+  // such a wait too. Resolves to the stateSeq of such a blocked episode once two lists in a row report it and no notice covers it yet, else
+  // to nothing.
   blocked(t: Topic, agent: AgentState | undefined, ids: number[]) {
-    const seq = agent?.status === 'blocked' && !ids.length ? agent.stateSeq : undefined,
+    const unanswered = agent && (t.background ? waits(agent) : agent.status === 'blocked' && !ids.length);
+    const seq = unanswered ? agent.stateSeq : undefined,
       previous = this.blockedSeen.get(t.id);
     if (seq == null) {
       this.blockedSeen.delete(t.id);

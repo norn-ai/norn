@@ -4,7 +4,14 @@ import { notice } from '../feishu/message-cards.ts';
 import { promptLimit } from '../feishu/platform.ts';
 import { threadSinkName } from './thread-sink.ts';
 import { residentKind } from './resident.ts';
-import { statusWords, waitingWord, taskWords, openedNotice, openedHandoverNotice } from './opened-topics.ts';
+import {
+  statusWords,
+  waitingWord,
+  taskWords,
+  openedNotice,
+  openedHandoverNotice,
+  eventWords,
+} from './opened-topics.ts';
 import { free } from './agent-status.ts';
 import { brief } from './notices.ts';
 import type { Store } from '../store/core.ts';
@@ -42,7 +49,8 @@ const listedAfterEndMs = 7 * 24 * 60 * 60 * 1000;
 
 // Log lines of this kind name the topics that were asked, never what they said.
 const askKind = '话题提问';
-// Log lines of this kind follow what the topics that agents opened tell the topics that opened them (see tellOpener), never what was said.
+// Log lines of this kind follow what the topics that agents opened or asked in the background tell the topics that opened or asked them
+// (see tellProgress), never what was said.
 const openerKind = '话题进展';
 // Log lines of this kind name how many digests, never what they say.
 const digestKind = '助手转交';
@@ -72,6 +80,13 @@ const askedFailure = (asked: Asked, reason: string) => `${askedHeading(asked)}�
 const handbackNotice = ({ chat, title }: Asked) =>
   chat ? `已把「${chat}」话题「${title}」的回复交给 Agent` : `已把后台话题「${title}」的回复交给 Agent`;
 
+// What happened to a topic asked in the background (see Topic.background), as the agent that asked it reads it: the words that the agent
+// that opened a topic reads (see eventWords), with where the owner finds its agent, which runs on machine as agentName, and how the asking
+// agent starts it again, since no thread shows either. The line of the asking topic's thread says only that it came.
+const askedProgress = (asked: Asked, event: OpenedEvent, machine: string, agentName: string) =>
+  `${askedHeading(asked)}：${eventWords(event, { topicId: asked.id, agentName, machine })}`;
+const progressNotice = ({ title }: Asked) => `已把后台话题「${title}」的进展交给 Agent`;
+
 // The handbacks that one prompt carries: the oldest ones, as many as fit maxHandbackChars, and at least one. left is what waits for the
 // next.
 function splitHandbacks(handbacks: Handback[]) {
@@ -86,8 +101,8 @@ function splitHandbacks(handbacks: Handback[]) {
 }
 
 // What waits for an agent, from handbacks: in the order Bridge kept them, each event once (a handback with the id of an earlier one is
-// that event told again), and of the notices about one opened topic only the latest, since it tells how that topic stands now, such as
-// that its agent exited after it waited in the terminal.
+// that event told again), and of the notices about one topic that it opened or asked in the background only the latest, since it tells how
+// that topic stands now, such as that its agent exited after it waited in the terminal.
 function waitingInOrder(handbacks: Handback[]) {
   const sorted = [...handbacks].sort((x, y) => x.at - y.at);
   const seen = new Set<string>();
@@ -417,30 +432,46 @@ export class Handovers {
     );
   }
 
-  // Tells the topic that opened topic t with bridge-task open (see openedBy) what happened to t (see openedNotice), once the agent of that
-  // topic is free to hear it (see handOver). Each event is told once, where it happens: the end of the task as the observer of the task
-  // core reads it (see observeTask), a blocked episode when it is first noticed (see RequestCards.markBlocked), an exit when the topic ends for it (see
-  // Lifecycle.alive) and a start that failed (see Lifecycle.open). occurrence tells this event from another of its kind: the seq of the journal record of an
-  // end, the stateSeq of a blocked episode, the time the topic ended for an exit or a failed start. With the topic and the kind it makes
-  // the id of the notice, so that the same event told again, as the observer does when Bridge stopped before the task core moved its cursor
-  // on, is kept once (see keepHandback and takeIntoInbox).
-  tellOpener(t: Topic, event: OpenedEvent, occurrence: number) {
-    const opener = this.deps.store.data.topics.find((x) => x.id === t.openedBy);
-    if (!opener) return;
-    // How much the notice says depends on who reads the chat of the opener (see OpenerChat). An opener whose binding is gone counts as a
-    // group, which is told the least.
-    const binding = this.deps.store.data.bindings.find((x) => x.id === opener.bindingId);
-    const chat: OpenerChat = { chatId: opener.chatId, direct: binding?.chatType === 'p2p' };
+  // Tells the topic that follows topic t what happened to t (see progressOf), once the agent of that topic is free to hear it, the way that
+  // the replies of an asked topic take (see handOver). Each event is told once, where it happens: the end of the task as the observer of the
+  // task core reads it (see observeTask), a blocked episode when it is first noticed (see RequestCards.markBlocked), an exit when the topic ends
+  // for it (see Lifecycle.alive) and a start that failed (see Lifecycle.open). occurrence tells this event from another of its kind: the seq of
+  // the journal record of an end, the stateSeq of a blocked episode, the time the topic ended for an exit or a failed start. With the topic and
+  // the kind it makes the id of the event, so that the same event told again, as the observer does when Bridge stopped before the task core
+  // moved its cursor on, is kept once (see keepHandback and takeIntoInbox).
+  tellProgress(t: Topic, event: OpenedEvent, occurrence: number) {
+    const told = this.progressOf(t, event);
+    if (!told) return;
     this.handOver(
-      opener,
-      {
-        id: `opened:${t.id}:${event.kind}:${occurrence}`,
-        text: openedNotice(t, chat, event),
-        notice: openedHandoverNotice(t, chat),
-        opened: t.id,
-      },
+      told.to,
+      { id: `opened:${t.id}:${event.kind}:${occurrence}`, text: told.text, notice: told.notice, opened: t.id },
       { kind: openerKind, notGiven: (why) => `话题「${t.title}」的进展没有交给它：${why}` },
     );
+  }
+
+  // The topic that hears of event of topic t, with what its agent reads and what its thread says, or nothing when none does. The topic that
+  // opened t with bridge-task open (see openedBy) hears of every event (see openedNotice): a handover tells it nothing else. The topic that
+  // asked t in the background (see Topic.background) hears that the agent of t waits in the terminal or exited (see askedProgress), which no
+  // thread shows the owner and which would leave the asking agent waiting for a reply that does not come; the replies of t, which say how its
+  // task went, and the failures of its messages, a start that failed among them, already come back to it (see handBack). A topic that was
+  // asked in a chat shows all of it in its thread, which its cards answer, and the asking topic is not told.
+  progressOf(t: Topic, event: OpenedEvent): { to: Topic; text: string; notice: string } | undefined {
+    const { topics, bindings, machines } = this.deps.store.data;
+    if (t.openedBy) {
+      const opener = topics.find((x) => x.id === t.openedBy);
+      if (!opener) return;
+      // How much the notice says depends on who reads the chat of the opener (see OpenerChat). An opener whose binding is gone counts as a
+      // group, which is told the least.
+      const binding = bindings.find((x) => x.id === opener.bindingId);
+      const chat: OpenerChat = { chatId: opener.chatId, direct: binding?.chatType === 'p2p' };
+      return { to: opener, text: openedNotice(t, chat, event), notice: openedHandoverNotice(t, chat) };
+    }
+    if (!t.background || (event.kind !== 'blocked' && event.kind !== 'exited')) return;
+    const asker = topics.find((x) => x.id === t.askedBy);
+    if (!asker) return;
+    const asked = this.askedAs(t);
+    const machine = machines.find((m) => m.id === t.machineId)?.name ?? t.machineId;
+    return { to: asker, text: askedProgress(asked, event, machine, t.agentName), notice: progressNotice(asked) };
   }
 
   // Keeps handback, what another topic has to tell topic to, until the agent of to is free to get it (see give). A session of the resident
@@ -478,17 +509,19 @@ export class Handovers {
     this.deps.update(t, { handbacks: kept.slice(-maxHandbacks) });
   }
 
-  // The observer opener-notices of the task core: the end of the task of a topic that an agent opened is told to the topic that opened it,
-  // with how and why it ended and the beginning of the topic's last reply where the two topics share a chat (see tellOpener and
-  // openedNotice). Never throws, so that a record that cannot be told does not hold up the ones after it.
+  // The observer opener-notices of the task core: the end of the task of a topic is told to the topic that follows it, which is the topic
+  // that opened it, with how and why it ended and the beginning of the topic's last reply where the two topics share a chat (see tellProgress
+  // and openedNotice). Never throws, so that a record that cannot be told does not hold up the ones after it.
   observeTask(r: JournalRecord) {
     if (r.type !== 'task.ended') return;
     try {
       const t = topicOfTask(this.deps.store.data.topics, r.task);
+      // Only the topic that opened t hears that its task ended (see progressOf), and the last reply costs a read of the task, so a topic
+      // that no agent opened stops here.
       if (!t?.openedBy) return;
       const outcome = r.data.outcome === 'achieved' ? 'achieved' : 'dropped';
       const reason = String(r.data.reason ?? '');
-      this.tellOpener(t, { kind: 'ended', outcome, reason, lastReply: this.lastReply(t) }, r.seq);
+      this.tellProgress(t, { kind: 'ended', outcome, reason, lastReply: this.lastReply(t) }, r.seq);
     } catch (e) {
       this.deps.store.log(openerKind, `没能把话题的任务结束交给开它的话题：${brief(e)}`, 'error');
     }

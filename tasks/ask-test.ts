@@ -370,16 +370,107 @@ test('a topic in the background sends nothing to Feishu while its agent replies,
     assert.deepEqual(f.prompts(b.agent), ['[发起话题的 Agent] 再看一遍测试']);
     await f.says(b, 2, '测试也没问题');
     assert.deepEqual(f.feishu(), []);
-    // The asking agent, once free, gets all of it, and its own thread says that a topic in the background replied.
+    // The asking agent, once free, gets all of it in order, the exit in place of the wait before it, and its own thread says that a topic in
+    // the background replied and how it went.
     await f.free();
     assert.deepEqual(f.prompts('a1'), [
       [
         `${heading}回复了：\n结论：通过`,
         `${heading}没能处理你的消息：Agent ${b.agentName} 正在等待确认，请到终端里打开它，处理后重发这条消息`,
+        `${heading}：Agent 意外退出了，任务还没有结束。要接着做，用 bridge-task ask --topic ${b.id} 再问一次，Bridge 会重新启动它并恢复之前的会话。`,
         `${heading}回复了：\n测试也没问题`,
       ].join('\n\n'),
     ]);
-    assert.deepEqual(f.replies, [['a', 'oc_1', 'om_1', notice('已把后台话题「评审 MR」的回复交给 Agent')]]);
+    assert.deepEqual(f.replies, [
+      [
+        'a',
+        'oc_1',
+        'om_1',
+        notice(
+          '已把后台话题「评审 MR」的回复交给 Agent\n已把后台话题「评审 MR」的进展交给 Agent',
+          '已把后台话题「评审 MR」的回复交给 Agent 已把后台话题「评审 MR」的进展交给 Agent',
+        ),
+      ],
+    ]);
+  } finally {
+    f.close();
+  }
+});
+test('the agent of a topic in the background that waits mid-turn on a request or in the terminal, or exits or is replaced, tells the asking topic once each, saying where the owner finds it and how to go on, through the way that its replies take; a topic asked in a chat, and the end of the task, tell nothing', async () => {
+  const f = await askFixture();
+  try {
+    f.agent.status = 'working';
+    await f.ask({ chat: undefined, agentConfig: '评审用' });
+    const b = await f.asked();
+    const heading = `[Bridge] 你在后台问的话题「评审 MR」（话题 ID ${b.id}）`;
+    const waits =
+      `${heading}：Agent 正在终端里等待操作，要所有者到终端里处理。` +
+      `它是 machine-b 上 Herdr 里名为 ${b.agentName} 的 Agent，管理台「会话」里也能找到这个话题。`;
+    const exited = `${heading}：Agent 意外退出了，任务还没有结束。要接着做，用 bridge-task ask --topic ${b.id} 再问一次，Bridge 会重新启动它并恢复之前的会话。`;
+    const agentOf = () => f.rt.agents.find((x) => x.ref === b.agent)!;
+    const notices = () => (f.t.handbacks ?? []).map((x) => x.text);
+    // In the middle of a turn, a request that no card shows is a wait: told once two lists show it, and once only.
+    Object.assign(agentOf(), { status: 'working', requestIds: [1], stateSeq: agentOf().stateSeq + 1 });
+    f.rt.requests[b.agent] = [bash];
+    await f.topics.sync(f.m, f.list());
+    assert.deepEqual(notices(), []);
+    await f.topics.sync(f.m, f.list());
+    await f.topics.sync(f.m, f.list());
+    assert.deepEqual(notices(), [waits]);
+    // The asking agent gets it like a reply, once, and its thread says that the progress of the topic in the background came.
+    await f.free();
+    assert.deepEqual(f.prompts('a1'), [waits]);
+    assert.deepEqual(f.replies, [['a', 'oc_1', 'om_1', notice('已把后台话题「评审 MR」的进展交给 Agent')]]);
+    await f.free();
+    assert.deepEqual(f.prompts('a1'), [waits], 'not told twice');
+    // A wait in the terminal after the request was answered there is another one.
+    f.agent.status = 'working';
+    Object.assign(agentOf(), { status: 'blocked', requestIds: [], stateSeq: agentOf().stateSeq + 1 });
+    f.rt.requests[b.agent] = [];
+    await f.topics.sync(f.m, f.list());
+    await f.topics.sync(f.m, f.list());
+    assert.deepEqual(notices(), [waits]);
+    // Its agent replaced in the pane, the topic ends, and the exit takes the place of the wait that still waits.
+    agentOf().claimed = false;
+    await f.topics.sync(f.m, f.list());
+    assert.equal(b.state, 'closed');
+    assert.deepEqual(notices(), [exited]);
+    assert.deepEqual(
+      new Store(f.dir).data.topics.find((x) => x.id === f.t.id)!.handbacks!.map((x) => x.text),
+      [exited],
+      'kept on disk',
+    );
+    // An asking topic that ended hears nothing, as for a reply, and the log says so.
+    await f.ask({ chat: undefined, title: '再评审' });
+    const d = await f.asked();
+    f.t.state = 'closed';
+    f.rt.agents.find((x) => x.ref === d.agent)!.claimed = false;
+    await f.topics.sync(f.m, f.list());
+    assert.equal(d.state, 'closed');
+    assert.ok(
+      f.store.data.logs.some(
+        (l) =>
+          l.kind === '话题进展' && l.message === `${f.t.agentName}：话题「再评审」的进展没有交给它：这个话题已经结束`,
+      ),
+    );
+    f.t.state = 'ready';
+    f.t.handbacks = [];
+    // The end of its task is told to nobody: the asking agent has its replies.
+    f.tasks.end(b.taskId!, 'achieved', '评审完了');
+    await f.tasks.settled();
+    assert.deepEqual(notices(), []);
+    // A topic asked in a chat shows its waits and its exit in its thread, and tells the asking topic nothing of them.
+    await f.ask();
+    const c = await f.asked();
+    const agentOfC = f.rt.agents.find((x) => x.ref === c.agent)!;
+    Object.assign(agentOfC, { status: 'blocked', stateSeq: agentOfC.stateSeq + 1 });
+    await f.topics.sync(f.m, f.list());
+    await f.topics.sync(f.m, f.list());
+    agentOfC.claimed = false;
+    await f.topics.sync(f.m, f.list());
+    assert.equal(c.state, 'closed');
+    assert.deepEqual(notices(), []);
+    assert.ok(f.replies.some((r) => r[1] === 'oc_review' && JSON.stringify(r[3]).includes('正在终端里等待操作')));
   } finally {
     f.close();
   }

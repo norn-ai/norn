@@ -28,7 +28,7 @@ import type { Platforms } from '../feishu/platform.ts';
 // Adoption.bind): the one way an agent gets a topic by its own doing.
 //
 // open hands work to a new agent in a new topic; targets lists the projects and the agent configurations that open and ask can name, and
-// list the topics that the agent's topic opened, which hears how they go (see Handovers.tellOpener).
+// list the topics that the agent's topic opened, which hears how they go (see Handovers.tellProgress).
 // What every request carries: the reference of the agent, as its runtime gave it (see Runtime.caller).
 export type AgentRequestFields = { agent?: string };
 // What bridge-task sends through the client of its machine to end a task: how it ends and why.
@@ -217,7 +217,7 @@ export class AgentTasks {
   // exactly or else the owner's direct chat, as if the owner had written the prompt there as a new message (see beginPrompted), in the project
   // and with the agent configuration that the request names, if it does (see choice). The calling agent is not linked to the new topic and
   // need not have a topic of its own; when it has one, the new topic records it as openedBy, which hears how the new topic goes (see
-  // Handovers.tellOpener). The new topic has the opener of that topic, when it has an opener, so that what a member's agent opens stays a
+  // Handovers.tellProgress). The new topic has the opener of that topic, when it has an opener, so that what a member's agent opens stays a
   // member's (see Topics.openedByOwner); otherwise it has none and counts as opened by the owner. Nothing is left behind when a check fails
   // or the bot cannot post.
   async open(m: Machine, request: Record<string, unknown>): Promise<OpenAnswer> {

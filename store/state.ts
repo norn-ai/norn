@@ -129,7 +129,7 @@ export type EndRequest = { outcome: Outcome; reason: string; stateSeq: number | 
 // AgentTasks.ask), and the console shows it with the topic that asked it. A topic of before it has none and has a thread.
 // A topic that is one day's session of the resident agent of a direct chat has resident (see Resident). openedBy names the topic whose
 // agent opened this one with bridge-task open: that topic hears when the task of this one ends, its agent waits in the terminal, exits or
-// cannot start (see Handovers.tellOpener), and bridge-task list and the first prompt of a resident session list this one (see
+// cannot start (see Handovers.tellProgress), and bridge-task list and the first prompt of a resident session list this one (see
 // Handovers.openedByCaller). A topic that an agent opened with bridge-task open or ask may have its project and its agent configuration
 // before its first start routes it: those that the agent chose, which routing takes as they are (see Lifecycle.route).
 export type Topic = {
@@ -215,11 +215,12 @@ export type ResidentInbox = {
 };
 // One thing that waits for the resident, with its id and when Bridge took it. A message of the owner (message) has the message id as its
 // id, what its prompt needs, and the reaction that marks it while it waits, once Feishu added it. Anything else is text that Bridge has to
-// tell the resident: a notice about a topic that it opened (with opened, the id of that topic, whose later notices take its place while it
-// waits) or the reply or failure of a topic that it asked, under the id of its event (see Handovers.tellOpener and Handovers.handBack); a
-// digest, under digest:<key> (see Handovers.hold); or the handoff of a session that ended at the end of its day, under handoff:<session id>,
-// which waits for a session that something else begins (see ResidentSessions.retire). An item that a prompt carries has inFlight, the id of the
-// session that the prompt goes to, from just before the runtime is called until the runtime answered (see ResidentSessions.promptInbox).
+// tell the resident: a notice about a topic that it opened or asked in the background (with opened, the id of that topic, whose later notices
+// take its place while it waits) or the reply or failure of a topic that it asked, under the id of its event (see Handovers.tellProgress and
+// Handovers.handBack); a digest, under digest:<key> (see Handovers.hold); or the handoff of a session that ended at the end of its day, under
+// handoff:<session id>, which waits for a session that something else begins (see ResidentSessions.retire). An item that a prompt carries
+// has inFlight, the id of the session that the prompt goes to, from just before the runtime is called until the runtime answered (see
+// ResidentSessions.promptInbox).
 export type InboxItem = InboxMessage | InboxNotice;
 export type InboxMessage = {
   kind: 'message';
@@ -238,10 +239,11 @@ export type InboxNotice = {
   inFlight?: string;
 };
 // What another topic gave back to a topic: the reply or the failure of a topic that it asked (see Handovers.handBack), or what happened to a
-// topic that it opened (see Handovers.tellOpener). Its text as the agent reads it, the line that the thread of the topic shows when it is
-// handed over, and when Bridge kept it, which orders what waits. id names it among the inputs of the task of the topic; for what happened
-// to an opened topic it names the event itself, so that an event told twice is kept once. opened is the id of the opened topic that a
-// notice is about, whose later notices take its place while it waits.
+// topic that it opened, or asked in the background (see Handovers.tellProgress). Its text as the agent reads it, the line that the thread
+// of the topic shows when it is handed over, and when Bridge kept it, which orders what waits. id names it among the inputs of the task of
+// the topic; for what happened to a topic it names the event itself, so that an event told twice is kept once. opened is the id of the
+// topic that such a notice is about, whose later notices take its place while it waits: the field keeps the name it had when only opened
+// topics were told.
 export type Handback = { id: string; text: string; notice: string; at: number; opened?: string };
 // What a trusted caller handed the agent of a topic (see Handovers.hold): pending, the digests that wait for the agent to be free, in
 // the order they came; dropped, how many older ones the cap took away since the agent last got any, which it is told; and keys, those of

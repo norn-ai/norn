@@ -253,7 +253,7 @@ test('a resident agent that exits ends its session quietly; what waits for it go
     assert.deepEqual(f.quotes.at(-1), ['a', 'oc_1', 'om_2', replyOf('在的，登录页的话题有结果了。')]);
     // What comes later is handed over once the agent is free, as a turn that no owner message started: nothing in the chat says so, and the
     // reply is a plain message.
-    f.topics.handovers.tellOpener(running, { kind: 'blocked' }, 5);
+    f.topics.handovers.tellProgress(running, { kind: 'blocked' }, 5);
     f.rt.calls.length = 0;
     await f.topics.sync(f.m, turnEndedList(f, 3, 1));
     assert.deepEqual(promptsOf(f), [
@@ -587,7 +587,7 @@ test('the confirmation card of a schedule goes where a resident session talks, a
       taskId: undefined,
     };
     f.store.data.topics.push(opened);
-    f.topics.handovers.tellOpener(opened, { kind: 'blocked' }, 5);
+    f.topics.handovers.tellProgress(opened, { kind: 'blocked' }, 5);
     await f.topics.residentSessions.drainInbox(f.b);
     const session = f.store.data.topics.at(-1)!;
     await f.topics.queue(session, async () => {});

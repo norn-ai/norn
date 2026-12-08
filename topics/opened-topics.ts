@@ -1,8 +1,9 @@
 import type { Outcome, TaskState } from '../tasks/task-types.ts';
 import type { Topic } from '../store/state.ts';
 // The topics that an agent opened with bridge-task open (see Topic.openedBy), from the side of the topic that opened them: what Bridge tells
-// that topic when something happens to one of them (see Handovers.tellOpener), and how bridge-task list and the first prompt of a resident
-// session name them (see Handovers.openedByCaller). This file holds the words; Handovers decides when they are said.
+// that topic when something happens to one of them (see Handovers.tellProgress), and how bridge-task list and the first prompt of a resident
+// session name them (see Handovers.openedByCaller). The words of what happened serve a topic that an agent asked in the background too
+// (see eventWords). This file holds the words; Handovers decides when they are said and to whom.
 
 // A topic that an agent opened, as bridge-task list shows it and the first prompt of a resident session lists it: its title, its id, the
 // name of its chat, what its agent is doing (see statusWords) and how its task stands (see taskWords).
@@ -40,15 +41,31 @@ function replyLead(reply: string) {
   return characters.slice(0, replyLeadLimit).join('') + '……';
 }
 
-// The fixed words of what happened to an opened topic. They repeat nothing that the chat of the opened topic said.
-function eventWords(event: OpenedEvent) {
+// A topic in the background (see Topic.background) as the words of what happened to it name it: it has no thread where the owner sees its
+// agent wait or sends it the message that starts it again, so they say where its agent is, as the console and Herdr show it, and how the
+// asking agent starts it again.
+export type Background = { topicId: string; agentName: string; machine: string };
+
+// The fixed words of what happened to an opened topic, or to a topic in the background when background names it. They repeat nothing that
+// the chat of the opened topic said.
+export function eventWords(event: OpenedEvent, background?: Background) {
   switch (event.kind) {
     case 'ended':
       return event.outcome === 'achieved' ? '任务已完成。' : '任务已放弃。';
     case 'blocked':
-      return 'Agent 正在终端里等待操作，要所有者到终端里处理。';
+      return (
+        'Agent 正在终端里等待操作，要所有者到终端里处理。' +
+        (background
+          ? `它是 ${background.machine} 上 Herdr 里名为 ${background.agentName} 的 Agent，管理台「会话」里也能找到这个话题。`
+          : '')
+      );
     case 'exited':
-      return 'Agent 意外退出了，任务还没有结束。所有者在那个话题里再发一条消息，Bridge 会重新启动它。';
+      return (
+        'Agent 意外退出了，任务还没有结束。' +
+        (background
+          ? `要接着做，用 bridge-task ask --topic ${background.topicId} 再问一次，Bridge 会重新启动它并恢复之前的会话。`
+          : '所有者在那个话题里再发一条消息，Bridge 会重新启动它。')
+      );
     case 'unstarted':
       return 'Agent 没能启动。';
   }
