@@ -1381,7 +1381,7 @@ test('startAgentSession delivers knowledge base launch prompt through real prepa
   }
 });
 
-test('AgentKnowledge with real Topics.alive and Schedules.activeScheduleOfAgent handles dead topic, bound schedule run, and cron run without triggerMessages', async () => {
+test('AgentKnowledge with real Lifecycle.alive and Schedules.activeScheduleOfAgent handles dead topic, bound schedule run, and cron run without triggerMessages', async () => {
   const db = tempDb();
   try {
     const store = new Store(db.dir);
@@ -1477,7 +1477,7 @@ test('AgentKnowledge with real Topics.alive and Schedules.activeScheduleOfAgent 
       resolveSchedule: (m, agent) => schedules.activeScheduleOfAgent(m, agent),
     });
 
-    // 1. Dead topic: agent is no longer in runtime list, so topics.alive ends it and rejects caller.
+    // 1. Dead topic: agent is no longer in runtime list, so lifecycle.alive ends it and rejects caller.
     store.data.topics.push({
       id: 't-dead',
       bindingId: binding.id,

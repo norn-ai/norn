@@ -143,7 +143,7 @@ skill 放在两种地方，都经客户端的 `placeSkills` 请求：
 - 每台机器的全局 skill 目录放默认加载的 skill（`Skills.sync`，见「和平台对齐」）。
 - 话题的工作目录放项目的 skill（`Skills.place`）。
 
-`Topics.open` 在准备好工作目录、开好 tab 之后、`agent start` 之前，调用 `Skills.place`，向那台机器的客户端发一次 `placeSkills` 请求。每次开话题发一次，内容没变时也是这一次。请求里有：
+`Lifecycle.open`（`topics/lifecycle.ts`）在准备好工作目录、开好 tab 之后、`agent start` 之前，调用 `Skills.place`，向那台机器的客户端发一次 `placeSkills` 请求。每次开话题发一次，内容没变时也是这一次。请求里有：
 
 - 此刻话题所属项目的 skill 的名称、摘要和全部文件（「相对路径 → base64 内容」）。项目里写着、平台上已经没有的名称跳过；默认加载的也跳过，会话已经从全局目录读到它们。
 - 存放目录、这种 Agent 读 skill 的位置和放法（链接或复制）。

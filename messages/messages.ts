@@ -598,7 +598,7 @@ export class Messages {
     const output = this.deps.tasks.get(d.task).outputs.find((o) => o.id === d.output);
     return (d.body as Body).text !== (output?.body as Body | undefined)?.text;
   }
-  // Tells the agent of topic t how draft d ended, with the judgment on: via Topics.hold with its own thread notice so a normal topic
+  // Tells the agent of topic t how draft d ended, with the judgment on: via Handovers.hold with its own thread notice so a normal topic
   // keeps hold's delivery (even if the task already ended) and key dedupe without Feishu digest framing, and a resident session gets it
   // in its inbox as a notice. A non-resident topic whose agent is gone has nobody to tell.
   tell(t: Topic, d: Delivery, how: 'judge' | 'confirmed' | 'edited' | 'dropped' | 'failed') {

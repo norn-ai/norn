@@ -692,7 +692,7 @@ const server = http.createServer(async (req, res) => {
 const poll = setInterval(() => {
   for (const m of store.data.machines) if (m.enabled && clients.online(m.id)) refresh(m);
 }, 5000);
-// The workspaces of topics that ended long ago are removed once a day (see Topics.sweep); the first sweep waits for the clients to connect.
+// The workspaces of topics that ended long ago are removed once a day (see Lifecycle.sweep); the first sweep waits for the clients to connect.
 // Held drafts whose time is up go to the owner, and cards that could not be posted are tried again (see Messages.sweep).
 const judging = setInterval(() => void messages.sweep(), 5000);
 const sweeping = setInterval(() => topics.lifecycle.sweep(), 24 * 3600000),

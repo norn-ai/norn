@@ -3,7 +3,7 @@ import { slash } from '../topics/commands.ts';
 import type { Machine } from '../store/state.ts';
 import type { Form } from './request-cards.ts';
 import type { ListedAgent } from '../machines/runtime.ts';
-// What Feishu shows when a topic adopts an agent that already runs on a machine (see Topics.offer and Topics.adopt): the picker card, the
+// What Feishu shows when a topic adopts an agent that already runs on a machine (see Adoption.offer and Adoption.adopt): the picker card, the
 // picker once an agent was adopted, and the intro of the adopted topic. An agent is one of the list of the runtime of its machine (see
 // ListedAgent in runtime.ts); text from the runtime and the agent is shown as plain text, never as markdown.
 // Agent states as the console labels them.

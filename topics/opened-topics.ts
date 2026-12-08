@@ -1,8 +1,8 @@
 import type { Outcome, TaskState } from '../tasks/task-types.ts';
 import type { Topic } from '../store/state.ts';
 // The topics that an agent opened with bridge-task open (see Topic.openedBy), from the side of the topic that opened them: what Bridge tells
-// that topic when something happens to one of them (see Topics.tellOpener), and how bridge-task list and the first prompt of a resident
-// session name them (see Topics.openedByCaller). This file holds the words; Topics decides when they are said.
+// that topic when something happens to one of them (see Handovers.tellOpener), and how bridge-task list and the first prompt of a resident
+// session name them (see Handovers.openedByCaller). This file holds the words; Handovers decides when they are said.
 
 // A topic that an agent opened, as bridge-task list shows it and the first prompt of a resident session lists it: its title, its id, the
 // name of its chat, what its agent is doing (see statusWords) and how its task stands (see taskWords).

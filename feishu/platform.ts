@@ -186,7 +186,7 @@ function residentOf(chatType: Binding['chatType'], resident: unknown, data: Bind
   return { resident: { projectId: projectId as string, agentConfigId: agentConfigId as string } };
 }
 // A binding routes one chat of an app to a default project, a group's; every topic in that chat gets an agent of its own, whose
-// configuration routing picks (see Topics.route), unless the binding fixes one. app, chat and its type come from Feishu, never from the
+// configuration routing picks (see Lifecycle.route), unless the binding fixes one. app, chat and its type come from Feishu, never from the
 // client, and a direct chat needs no mention.
 export function normalizeBinding(
   b: BindingFields,

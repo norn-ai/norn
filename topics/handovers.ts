@@ -392,7 +392,7 @@ export class Handovers {
     const asker = this.deps.store.data.topics.find((x) => x.id === asked.askedBy);
     if (!asker) return;
     const as = this.askedAs(asked);
-    // Each reply and each failure is handed back once where it happens (see relay and notifyFailure), so a fresh id names it.
+    // Each reply and each failure is handed back once where it happens (see Topics.relay and Topics.notifyFailure), so a fresh id names it.
     this.handOver(
       asker,
       { id: uuid(), text: text(as), notice: handbackNotice(as) },
@@ -405,8 +405,8 @@ export class Handovers {
 
   // Tells the topic that opened topic t with bridge-task open (see openedBy) what happened to t (see openedNotice), once the agent of that
   // topic is free to hear it (see handOver). Each event is told once, where it happens: the end of the task as the observer of the task
-  // core reads it (see observeTask), a blocked episode when it is first noticed (see markBlocked), an exit when the topic ends for it (see
-  // alive) and a start that failed (see open). occurrence tells this event from another of its kind: the seq of the journal record of an
+  // core reads it (see observeTask), a blocked episode when it is first noticed (see RequestCards.markBlocked), an exit when the topic ends for it (see
+  // Lifecycle.alive) and a start that failed (see Lifecycle.open). occurrence tells this event from another of its kind: the seq of the journal record of an
   // end, the stateSeq of a blocked episode, the time the topic ended for an exit or a failed start. With the topic and the kind it makes
   // the id of the notice, so that the same event told again, as the observer does when Bridge stopped before the task core moved its cursor
   // on, is kept once (see keepHandback and takeIntoInbox).
@@ -431,7 +431,7 @@ export class Handovers {
 
   // Keeps handback, what another topic has to tell topic to, until the agent of to is free to get it (see give). A session of the resident
   // agent of a direct chat stands for the resident, which outlives its sessions: what is for it waits in the inbox of its chat (see
-  // toResidentInbox). Any other topic must be live: ready, with an open task. For one that is not, such as a topic that ended, nothing is
+  // ResidentSessions.toInbox). Any other topic must be live: ready, with an open task. For one that is not, such as a topic that ended, nothing is
   // started or reopened: notGiven(why) is logged as a line of kind.
   handOver(
     to: Topic,
@@ -480,7 +480,7 @@ export class Handovers {
     }
   }
 
-  // The text of the latest reply of the agent of topic t that went to its thread (see relay), if any. The drafts that the agent wrote are
+  // The text of the latest reply of the agent of topic t that went to its thread (see Topics.relay), if any. The drafts that the agent wrote are
   // outputs of the task too, and are left out: they went to the owner, not to the topic.
   lastReply(t: Topic) {
     const view = this.deps.tasks.get(this.deps.taskId(t));

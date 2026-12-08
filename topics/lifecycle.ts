@@ -94,7 +94,7 @@ export class Lifecycle {
 
   // Ends ready topic t, whose agent is gone: an adopted topic and one of before the projects say so in their thread, any other one ends
   // quietly, and the next message starts it again (see continuable). An agent that went before its task ended went unexpectedly, which the
-  // topic that opened this one hears of (see tellOpener); an end that the agent asked for in its last turn is applied first (see end).
+  // topic that opened this one hears of (see Handovers.tellOpener); an end that the agent asked for in its last turn is applied first (see end).
   async lost(a: App, t: Topic) {
     const text = t.adopted ? adoptedGone : t.routed ? undefined : endedNotice;
     await this.end(a, t, text, 'Agent 会话已退出');
@@ -165,7 +165,7 @@ export class Lifecycle {
   // Starts the agent of topic t: decides its project, branch and agent configuration (see route), prepares the workspace on the machine of
   // that configuration, places Bridge's skills in it, prepares the launch, and starts the agent through the runtime, which then gets claimed.
   // The agent resumes the session that the topic recorded when it can; a topic that recorded one and starts a new session forgets it and
-  // says so once it is ready, and the new agent's session is recorded as it reports it (see sync). Returns false when that failed; the
+  // says so once it is ready, and the new agent's session is recorded as it reports it (see Topics.sync). Returns false when that failed; the
   // topic is then failed and notified. Returns false too, with the topic as it was, when a live agent outside it holds the session it would
   // resume (see heldElsewhere).
   async open(a: App, b: Binding, t: Topic, fail: Failure = (text) => this.deps.notify(a, t, text)) {
@@ -319,7 +319,7 @@ export class Lifecycle {
     });
   }
 
-  // A resident session runs in the project and as the configuration that its binding set when it began (see beginResident), under the rules
+  // A resident session runs in the project and as the configuration that its binding set when it began (see ResidentSessions.beginResident), under the rules
   // of a configuration that a binding fixes: nothing is asked of the model. A project whose worktrees need a branch gets a random one.
   routeResident(t: Topic): Routed {
     const config = residentConfig(this.deps.store.data, this.deps.online, t.agentConfigId!);

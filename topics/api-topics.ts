@@ -12,7 +12,7 @@ import type { Platforms } from '../feishu/platform.ts';
 // of its own), and the topic opens under it with the prompt as its first message (see Topics.begin), as the run of a schedule does. The
 // topic, its tab and its task are named by the title only: the root text is what the people in the chat read. A chat without a
 // binding gets one first, with the project that the caller chose and the chat's name, like one made from the binding card; a bound chat
-// keeps its own. The agent configuration of the topic is routed like that of any topic (see Topics.route). What to start and where, and
+// keeps its own. The agent configuration of the topic is routed like that of any topic (see Lifecycle.route). What to start and where, and
 // what the root message says, is the caller's, who holds more context than Bridge has.
 // The codes of a refusal, which the caller reacts to, with the HTTP status of each. Only bot_cannot_post may pass by itself: the bot is
 // not in the chat yet, or its app is not connected, so the caller may send the same request again a little later.
@@ -84,7 +84,7 @@ export async function postRoot(store: Store, send: Platforms['send'], a: App, ch
 // that asks (see AgentTasks.ask) passes its topic as asker: the new topic records it, to give its replies back, and its first message is the
 // asker's, which its agent reads tagged as such. An agent that opens a topic (see AgentTasks.open) passes its topic as openedBy, which hears
 // how the new topic goes, and the project and the agent configuration that it chose, which routing then takes as they are (see
-// Topics.route).
+// Lifecycle.route).
 export function beginPrompted(
   topics: Pick<Topics, 'begin'>,
   a: App,

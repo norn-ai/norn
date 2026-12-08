@@ -343,13 +343,13 @@ export class Topics {
     });
     // A start interrupted by a restart cannot be resumed; the next message in the topic retries it.
     const interrupted = store.data.topics.filter((t) => t.state === 'starting');
-    // It ended now, so that the sweep removes the workspace it may have prepared (see sweepable).
+    // It ended now, so that the sweep removes the workspace it may have prepared (see Lifecycle.sweep).
     for (const t of interrupted)
       Object.assign(t, { state: 'failed', error: 'Bridge 重启时 Agent 启动未完成', endedAt: this.now() });
     if (interrupted.length) store.save();
     this.resident.settleInFlight();
     this.resident.recoverHandoffs();
-    // The end of the task of a topic that an agent opened is told to the topic that opened it (see observeTask). The task core keeps where the
+    // The end of the task of a topic that an agent opened is told to the topic that opened it (see Handovers.observeTask). The task core keeps where the
     // observer got to, so an end is told once, also across a restart.
     tasks.observe('opener-notices', (r) => this.handovers.observeTask(r));
   }
@@ -419,7 +419,7 @@ export class Topics {
       );
     if (t.state === 'ready' && text === slash.stop)
       return enqueue(this.topicQueues, t.id, () => this.lifecycle.stop(a, t));
-    // The commands mean nothing to a topic whose agent is gone, which any other message starts again (see continuable).
+    // The commands mean nothing to a topic whose agent is gone, which any other message starts again (see Lifecycle.continuable).
     if (t.state === 'closed' && [slash.stop, slash.release].includes(text)) return;
     return this.deliver(a, b, t, msg, { reaction: msg.messageId });
   }
@@ -428,7 +428,7 @@ export class Topics {
   // that Feishu names, and a message without one is its own root. A quote reply in the main flow of a group, which has the root of its chain
   // as rootId and no threadId, goes on in the topic that the root of its chain or the message it quotes is the root of, and otherwise it is
   // the root of a new topic, so that the replies and the COT go under the message that was written and not under the first of the chain;
-  // chainRoot is then the root of the chain it quotes, which the topic is given as context (see chainContext).
+  // chainRoot is then the root of the chain it quotes, which the topic is given as context (see ThreadContext.chain).
   topicPlace(b: Binding, msg: Inbound): { rootId: string; inThread: boolean; chainRoot?: string } {
     const named = msg.rootId || msg.messageId;
     if (b.chatType === 'p2p' || msg.threadId) return { rootId: named, inThread: Boolean(msg.rootId) };
@@ -458,7 +458,7 @@ export class Topics {
   // a person's message, a schedule's run and a caller of the API alike (see schedules.ts and api-topics.ts). The record is on disk before the
   // first await, so messages arriving meanwhile join this topic instead of opening another tab; it holds the id of msg, which is not handled
   // again, and fields, such as the schedule run that opened it or the key of the request of the API. It has no agent configuration and no
-  // machine until its first start routes it (see route). Returns {topic, delivered}: the record, and what deliver resolves to.
+  // machine until its first start routes it (see Lifecycle.route). Returns {topic, delivered}: the record, and what deliver resolves to.
   begin(
     a: App,
     b: Binding,
@@ -469,8 +469,8 @@ export class Topics {
     return { topic, delivered: this.deliver(a, b, topic, msg, { reaction }) };
   }
   // The record of a new topic of binding b whose root is message rootId, titled title, with fields, on disk with its task: starting, and
-  // without an agent until it starts (see open). msg is the message that opens it, which it holds; a session of the resident agent has none,
-  // since what it gets comes from the inbox of its chat (see newResident).
+  // without an agent until it starts (see Lifecycle.open). msg is the message that opens it, which it holds; a session of the resident agent has none,
+  // since what it gets comes from the inbox of its chat (see ResidentSessions.newResident).
   newTopic(
     a: App,
     b: Binding,
@@ -547,7 +547,7 @@ export class Topics {
     return this.store.data.topics.find((x) => x.machineId === m.id && x.agent === agent && x.state === 'ready');
   }
   // The ready topic of the agent that a request names (see callerAgent), whose agent is still linked: read in the topic's queue,
-  // where a topic whose agent is gone ends (see alive). Rejects with what to tell the agent, naming command; with the code no_topic when the
+  // where a topic whose agent is gone ends (see Lifecycle.alive). Rejects with what to tell the agent, naming command; with the code no_topic when the
   // agent works in no such topic.
   async caller(m: Machine, request: { agent?: unknown }, command: string) {
     const t = this.topicOfAgent(m, this.callerAgent(m, request, command));
@@ -558,9 +558,9 @@ export class Topics {
     return t;
   }
   // In the queue of topic t: sends message msg to its agent (see forward), opening the topic first when it is new or failed, and opens the
-  // COT of the turn under msg. A message with reacted, the promise of its reaction record (see addReaction), keeps its reaction until its turn
-  // ends (see sync) or its COT takes its place, when it was prompted; any other message loses it now. The messages of the owner for the
-  // resident agent of a direct chat do not come this way but through its inbox (see toResident), and no schedule goes into a session of the
+  // COT of the turn under msg. A message with reacted, the promise of its reaction record (see Reactions.add), keeps its reaction until its turn
+  // ends (see Topics.sync) or its COT takes its place, when it was prompted; any other message loses it now. The messages of the owner for the
+  // resident agent of a direct chat do not come this way but through its inbox (see ResidentSessions.handle), and no schedule goes into a session of the
   // resident (see Schedules.checkInto). Resolves to the prompted agent, or to nothing; rejects when the runtime fails.
   async prompt(
     a: App,
@@ -605,7 +605,7 @@ export class Topics {
   }
   // Sends message msg to the topic's agent, opening the topic first when it is new or failed, or when it ended and Bridge started it: a
   // reply continues the topic in its project, on its branch and with its agent configuration as it is now, resuming the agent session it
-  // recorded where it can (see open), and its workspace is prepared again, which restores one that the sweep removed (see sweep). A topic still waiting for an agent to adopt, and an adopted one that ended, prompt nothing. The images and files of the message are written under the agent's working directory first (see attach): the topic's
+  // recorded where it can (see Lifecycle.open), and its workspace is prepared again, which restores one that the sweep removed (see Lifecycle.sweep). A topic still waiting for an agent to adopt, and an adopted one that ended, prompt nothing. The images and files of the message are written under the agent's working directory first (see Attachments.attach): the topic's
   // own for a topic that Bridge started, and for an adopted one what the runtime reports for the agent. Resolves to the prompted agent, or
   // to nothing when the message was not prompted.
   async forward(a: App, b: Binding, t: Topic, msg: Message) {
@@ -661,9 +661,9 @@ export class Topics {
   // the seq of its latest reply (none for a runtime that keeps no replies), stateSeq, which grows with every status change, requestIds, and
   // its agent session, which the topic records right away (see keepSession). In the topic's queue, so that they never overlap with prompts:
   // new replies are fetched and then the reactions of ended turns removed (a failed fetch keeps the reactions for the next list); the cards
-  // follow the requests (see cards); a blocked agent gets its notice (see blocked); and last, so that it never holds back any of these, the
-  // open COT follows the agent (see advance), after which an agent that is free gets the digests that wait for it (see give), and a
-  // resident session whose day has ended moves towards its end (see rotate). A topic without its linked agent in the list waits on no
+  // follow the requests (see RequestCards.sync); a blocked agent gets its notice (see RequestCards.blocked); and last, so that it never holds back any of these, the
+  // open COT follows the agent (see Cot.advance), after which an agent that is free gets the digests that wait for it (see Handovers.give), and a
+  // resident session whose day has ended moves towards its end (see ResidentSessions.rotate). A topic without its linked agent in the list waits on no
   // request, and ends when a list read in its queue confirms that the agent is gone: this list may have been read before the topic claimed
   // its agent. Once that is done, the inboxes of the resident agents whose items this list may let through run their loop (see
   // inboxDue). Never rejects; resolves when the work it queued is done.
@@ -680,8 +680,8 @@ export class Topics {
             cards = this.requestCards.hasChanges(t, ids),
             blocked = this.requestCards.blocked(t, agent, ids),
             cot = agent && hasCotNews(t, agent);
-          // A resident session whose day has ended writes its handoff and ends (see rotate); what waits for the resident goes to the
-          // session after it (see deliverInbox).
+          // A resident session whose day has ended writes its handoff and ends (see ResidentSessions.rotate); what waits for the resident goes to the
+          // session after it (see ResidentSessions.deliverInbox).
           const rotating = Boolean(t.resident) && this.now() >= rotationAt(t.createdAt);
           // Digests wait for an agent that may be free once the work above is done, which closes the COT of a turn that ended.
           const give = agent && waitingHandovers(t) > 0 && idleAgent(agent);
@@ -727,8 +727,8 @@ export class Topics {
   }
   // Records the agent session that agent, linked to topic t, reports, when it is not the one recorded (Claude's /clear starts another).
   // Recorded for all agent kinds so the console can locate transcripts even after a topic ends; whether a later start resumes it still
-  // depends on resumableKinds (see resumable). Outside the queue, since it waits for nothing and prompts do not read it. An adopted topic
-  // keeps the session it adopted (see adopt).
+  // depends on resumableKinds (see Lifecycle.resumable). Outside the queue, since it waits for nothing and prompts do not read it. An adopted topic
+  // keeps the session it adopted (see Adoption.adopt).
   keepSession(t: Topic, agent: AgentState | undefined) {
     const id = agent?.session;
     const kind = agent?.kind;
@@ -798,7 +798,7 @@ export class Topics {
       if (!reset || r.seq <= seq) {
         // At most once, like messages: the seq is on disk before the delivery, and a failed one is not sent again.
         this.update(t, { replySeq: r.seq });
-        // Once the handoff is asked, nothing reaches the agent of a resident session any more (see takesInbox): what it says is the
+        // Once the handoff is asked, nothing reaches the agent of a resident session any more (see ResidentSessions.takesInbox): what it says is the
         // handoff.
         if (t.resident?.handoffAskedAt != null) {
           this.resident.keepHandoff(t, r.text);
@@ -814,7 +814,7 @@ export class Topics {
       }
   }
   // Records reply r of the agent of topic t as an output of its task and delivers it to the thread sink, which posts it as cards (see
-  // threadSink); a topic that was asked also gives the reply to the topic that asked it (see handBack). Resolves to the delivery, failed when a card
+  // threadSink); a topic that was asked also gives the reply to the topic that asked it (see Handovers.handBack). Resolves to the delivery, failed when a card
   // did not go out. A reply is never delivered twice: the caller keeps its seq.
   relay(t: Topic, r: Pick<AgentReply, 'text' | 'truncated'>) {
     // First, so that the topic that asked still hears of a reply that the thread could not take.
@@ -833,7 +833,7 @@ export class Topics {
     this.store.save();
   }
   // Notices the thread of topic t of a failure that kept message msg from its agent. When the message is the asking agent's, the same words go to
-  // the topic that asked (see handBack).
+  // the topic that asked (see Handovers.handBack).
   async notifyFailure(a: App, t: Topic, text: string, msg: Message) {
     await this.notify(a, t, text);
     if (msg.fromAsker) this.handovers.handBackFailure(t, text);

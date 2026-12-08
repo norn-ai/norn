@@ -594,7 +594,7 @@ test('the confirmation card of a schedule goes where a resident session talks, a
   }
 });
 // The resident agent's inbox: what waits for the resident is kept per direct chat, in the order it came, and one loop per chat picks the
-// session that gets it (see Topics.drainInbox). These follow the switches between sessions: an agent that exited, a session that writes its
+// session that gets it (see ResidentSessions.drainInbox). These follow the switches between sessions: an agent that exited, a session that writes its
 // handoff and a first prompt that the agent refused.
 test('a message that comes while the resident session whose agent exited is being ended waits behind the message that found it gone, so that the next session gets both in the order the owner sent them', async () => {
   const f = residentFixture();

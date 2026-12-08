@@ -47,6 +47,9 @@ export type AdoptionDeps = {
 // adopted agent (/release).
 export class Adoption {
   declare private deps: AdoptionDeps;
+  // In memory: the picker submissions being handled as '<topic id> adopt' → the promise of their handling; the agents being adopted or bound
+  // as '<machine id> <reference>' (see held); and a counter that numbers picker drawings (separate from RequestCards's counter, which is safe
+  // because Feishu dedupes clicks by card message, operator and button value, and adopt pickers and request cards are different messages).
   declare readonly answering: Map<string, Promise<unknown>>;
   declare private claims: Set<string>;
   declare private renders: number;

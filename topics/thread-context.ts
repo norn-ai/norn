@@ -60,7 +60,7 @@ export class ThreadContext {
 
   // The context of message msg, which is in a thread: the messages of the thread that the agent of topic t was not given before, as the
   // text to put in front of the message, and the time up to which the thread is given with it (the topic records it once the message has
-  // reached the agent). The attachments of those messages are written like those of msg (see attach). Resolves to nothing when reading the
+  // reached the agent). The attachments of those messages are written like those of msg (see Attachments.attach). Resolves to nothing when reading the
   // thread fails or takes too long, which is logged once: the message is given to the agent without context. Never rejects.
   async thread(a: App, b: Binding, t: Topic, msg: Message, cwd: string | undefined) {
     try {
@@ -95,7 +95,7 @@ export class ThreadContext {
   // of the chain, and the replies of the chain before msg as far as the limits of the context allow, as the text to put in front of the
   // message. The root is always given, since it is usually the question itself; the limits apply to the replies. The root and the replies
   // are left out when they are the post of a schedule that msg.context holds already. The attachments of the messages are written like
-  // those of msg (see attach). Resolves to nothing when the chain has nothing but msg or cannot be read in time, which is logged once: the
+  // those of msg (see Attachments.attach). Resolves to nothing when the chain has nothing but msg or cannot be read in time, which is logged once: the
   // message is given to the agent without context. Never rejects.
   async chain(a: App, b: Binding, t: Topic, msg: Message, cwd: string | undefined) {
     const { rootId, before } = msg.inReplyChain!;

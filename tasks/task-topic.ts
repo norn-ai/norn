@@ -6,5 +6,5 @@ export function latest(topics: Topic[]): Topic | undefined {
   return last;
 }
 // The topic of task id among topics: the latest one that holds it. Several topics hold one task when a later topic adopted the same agent
-// session as an earlier one (see Topics.adopt), and the thread that the owner is in now is the latest.
+// session as an earlier one (see Adoption.adopt), and the thread that the owner is in now is the latest.
 export const topicOfTask = (topics: Topic[], id: string) => latest(topics.filter((t) => t.taskId === id));

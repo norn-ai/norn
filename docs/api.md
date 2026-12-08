@@ -169,7 +169,7 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 
 ## 助手转交的飞书消息
 
-这组接口给助手服务用。例如一个助手服务每 10 分钟让一个 Agent 看一段时间里所有者新来的飞书消息，判断哪些和哪个进行中的话题有关，给相关的话题各写一段简短的摘要，交给话题里的 Agent。Bridge 这边是 `topics/api-digests.ts` 的 `ApiDigests`，以及 `topics/topics.ts` 的 `Topics.hold` 和 `Topics.give`。
+这组接口给助手服务用。例如一个助手服务每 10 分钟让一个 Agent 看一段时间里所有者新来的飞书消息，判断哪些和哪个进行中的话题有关，给相关的话题各写一段简短的摘要，交给话题里的 Agent。Bridge 这边是 `topics/api-digests.ts` 的 `ApiDigests`，以及 `topics/handovers.ts` 的 `Handovers.hold` 和 `Handovers.give`。
 
 哪条消息和哪个话题有关由调用方决定，它读得到全部消息；Bridge 只保证摘要不打断 Agent，并且说明它是什么。
 
@@ -303,8 +303,8 @@ prompt 的第一行是固定的：
 | --- | --- |
 | `POST /api/topics/open` | `topics/api-topics.ts` 的 `ApiTopics`，经 `Platforms.send`、`addBinding`、`Topics.begin`；`prompt` 的长度上限是 `feishu/platform.ts` 的 `promptLimit`。 |
 | `POST /api/bindings/add`、`POST /api/schedules/add` | `server/api-setup.ts` 的 `ApiSetup`，复用 `normalizeBinding`、`addBinding` 和 `Schedules.add`。 |
-| `GET /api/topics/context`、`POST /api/topics/digest` | `topics/api-digests.ts` 的 `ApiDigests`，交付用 `topics/topics.ts` 的 `Topics.hold` 和 `Topics.give`。 |
-| `POST /api/resident/notice` | `topics/api-resident.ts` 的 `ApiResident`，目标用 `topics/resident.ts` 的 `findOwnerChat`，进收件箱用 `Topics.receive` / `Topics.drainInbox`。 |
+| `GET /api/topics/context`、`POST /api/topics/digest` | `topics/api-digests.ts` 的 `ApiDigests`，交付用 `topics/handovers.ts` 的 `Handovers.hold` 和 `Handovers.give`。 |
+| `POST /api/resident/notice` | `topics/api-resident.ts` 的 `ApiResident`，目标用 `topics/resident.ts` 的 `findOwnerChat`，进收件箱用 `ResidentSessions.receive` / `ResidentSessions.drainInbox`（`topics/resident-sessions.ts`）。 |
 
 设计上的几个选择，原因已经写在各节里：
 

@@ -318,7 +318,7 @@ export class ResidentSessions {
     });
   }
 
-  // In the queue of new resident session t of binding b: starts its agent (see open) and gives it its first prompt (see promptInbox). A
+  // In the queue of new resident session t of binding b: starts its agent (see Lifecycle.open) and gives it its first prompt (see promptInbox). A
   // start that fails tells the direct chat why and that the messages stay (see tellResidentDown) instead of the notice of a topic, which
   // asks for the message again; a quiet one, a retry that no new item asked for, only logs. Resolves to 'unstarted' when the agent did not
   // start, and else like promptInbox: the agent of a new session gets its first prompt whatever it is doing.
@@ -362,10 +362,10 @@ export class ResidentSessions {
 
   // In the queue of resident session t of binding b, which the loop found current: checks it again, now that the queue reached it, and gives
   // it the items at the head of inbox (see promptInbox). The session may have stopped taking them since: Bridge began to ask for its
-  // handoff, or it ended, or a fresh list shows that its agent is gone, which ends it quietly (see alive); this resolves to 'gone' then,
+  // handoff, or it ended, or a fresh list shows that its agent is gone, which ends it quietly (see Lifecycle.alive); this resolves to 'gone' then,
   // and the loop looks for the session after it. A message of the owner goes at once, as in any topic, with the items before it; text alone
   // waits for the agent to be free, so that it cuts no turn short, and once the day of the session ended (see rotationAt) for the next
-  // session. Nothing goes to an agent that waits in the terminal, which a notice in the chat tells the owner (see sync), or that cannot be
+  // session. Nothing goes to an agent that waits in the terminal, which a notice in the chat tells the owner (see Topics.sync), or that cannot be
   // reached, which the chat hears of when its client is offline (see tellResidentDown). Resolves to 'later' when the items have to wait.
   async deliverInbox(b: Binding, t: Topic, inbox: ResidentInbox) {
     const a = this.deps.app(b.appId);
@@ -401,7 +401,7 @@ export class ResidentSessions {
     const batch = nextBatch(inbox.items, preamble);
     const message = batch.items.find((item): item is InboxMessage => item.kind === 'message');
     // A turn that an owner message starts answers it in the chat, and its replies quote it; one that only text starts answers no message of
-    // the chat, and its replies go out as plain messages (see post).
+    // the chat, and its replies go out as plain messages (see Topics.post).
     this.deps.update(t, { resident: { ...t.resident!, replyTo: message?.id } });
     // When a resident prompt carries anything besides owner messages (preamble, notices, digests, or handoff),
     // prefix each owner message with [所有者] so the agent can always tell what the owner wrote apart from notices.
@@ -487,8 +487,8 @@ export class ResidentSessions {
   // Takes items, which a prompt to the agent of resident session t carried, off the inbox of its chat: agent is the agent as the runtime
   // returned it once it took the prompt, and missing when that is not known. They become inputs of the task of t (see recordInbox), the
   // messages of the owner join those of t, by which a reply to one of them reaches the resident (see inResidentConversation), and the
-  // session has had the opening of its day. The reaction of a message moves to the session and marks it until its turn ends (see sync),
-  // unless its COT takes its place (see openCot); that of a prompt that may not have arrived goes.
+  // session has had the opening of its day. The reaction of a message moves to the session and marks it until its turn ends (see Topics.sync),
+  // unless its COT takes its place (see Cot.open); that of a prompt that may not have arrived goes.
   async consume(t: Topic, items: InboxItem[], agent: AgentState | undefined) {
     const inbox = this.inboxOf(t.bindingId);
     const given = new Set(items);
@@ -565,7 +565,7 @@ export class ResidentSessions {
 
   // /stop for the resident agent of binding b, a direct chat: it stops the turn of the current session. The stop button of the COT of a
   // work topic in the chat sends /stop as a top-level message too, so while the resident has no turn under a COT and a work topic has one,
-  // the /stop is for that topic (see stopChat). Never rejects.
+  // the /stop is for that topic (see Lifecycle.stopChat). Never rejects.
   stop(a: App, b: Binding, msg: Inbound) {
     const current = this.current(b);
     if (current?.state === 'ready' && (current.cot || !this.deps.workCots(b).length))
@@ -583,13 +583,13 @@ export class ResidentSessions {
   }
 
   // Asks the agent of resident session t, which a fresh list confirms free and whose replies have all gone out, for the handoff of its day
-  // (see handoffPrompt). The turn answers no message of the chat; its reply is the handoff (see pull). A prompt that fails is only logged,
+  // (see handoffPrompt). The turn answers no message of the chat; its reply is the handoff (see Topics.pull). A prompt that fails is only logged,
   // and the next list that finds the agent free asks again. Never rejects.
   async askHandoff(t: Topic) {
     try {
       const agent = await this.deps.alive(this.deps.app(t.appId), t);
       if (!agent || !free(t, agent)) return;
-      // A reply of an earlier turn that is still to be fetched would be taken for the handoff (see pull): the next list fetches it first.
+      // A reply of an earlier turn that is still to be fetched would be taken for the handoff (see Topics.pull): the next list fetches it first.
       if (agent.replySeq != null && agent.replySeq !== (t.replySeq || 0)) return;
       // On disk before the request goes out. From here on the session takes no message (see retiring), so that a message that comes while
       // the runtime has not answered yet goes to the next session instead of into this turn, and every reply after this is the handoff.
@@ -612,7 +612,7 @@ export class ResidentSessions {
 
   // Ends resident session t at the end of its day, quietly: the handoff that it wrote joins the inbox of its chat first (see queueHandoff),
   // so that Bridge stopping while the session ends loses nothing; then its agent on machine m is closed, and the session ends like a topic
-  // whose agent is gone, without a notice (see end). A close that fails is only logged: the session ends all the same, so that the next
+  // whose agent is gone, without a notice (see Lifecycle.end). A close that fails is only logged: the session ends all the same, so that the next
   // message begins a new one, and the agent drops its claim once it exits. Once the session ended, the loop of the inbox runs for the
   // handoff (see drainInbox).
   async retire(m: Machine, t: Topic) {

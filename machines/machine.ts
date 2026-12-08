@@ -17,7 +17,7 @@ import type { RuntimeMethods } from './runtime-client.ts';
 // a method only does its part and returns the raw result, such as {code, stdout, stderr} of a command whatever its exit status, which the
 // control plane reads. It uses only Node's built-in modules, like the client.
 
-// The directories under working directories that Bridge owns: those of the attachments of topics (see Topics.attach). The client stores
+// The directories under working directories that Bridge owns: those of the attachments of topics (see Attachments.attach). The client stores
 // attachments and removes directories only there.
 export const attachmentFolder = '.herdr-bridge';
 // env without the HERDR_* variables, which would make Herdr and the hooks of agents report to the pane of whoever started the client (see

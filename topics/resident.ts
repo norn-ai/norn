@@ -1,7 +1,7 @@
 import type { OpenedTopic } from './opened-topics.ts';
 import type { Binding, InboxItem, InboxNotice, ResidentInbox } from '../store/state.ts';
 // The resident agent of a direct chat (see Binding.resident): one agent that takes the owner's messages there, which Topics runs as a topic
-// a day (see Topics.toResident). This file holds what does not need the topics: when a day ends, the words that Bridge gives the agent, and
+// a day (see ResidentSessions.handle). This file holds what does not need the topics: when a day ends, the words that Bridge gives the agent, and
 // what the inbox of the chat takes and gives (see ResidentInbox in state.ts).
 
 // Log lines of this kind follow the sessions of the resident agent of a direct chat, never what was said in them.
@@ -81,7 +81,7 @@ export function findOwnerChat(bindings: Binding[]): OwnerChatLookup {
 }
 
 // What the first prompt of a session says before the message that started it: that the session is new, the handoff of the session before
-// it when that one wrote one, and the topics that the resident opened and whose task has not ended (see Topics.openedByResident).
+// it when that one wrote one, and the topics that the resident opened and whose task has not ended (see Handovers.openedByResident).
 export function sessionPreamble({ handoff, opened }: { handoff?: string; opened: OpenedTopic[] }) {
   const parts = ['[Bridge] 这是今天新的会话。'];
   if (handoff) parts.push(`昨天的交接：\n${handoff}`);

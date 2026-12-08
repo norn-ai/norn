@@ -10,7 +10,7 @@ import type { App, Binding, Project, State } from '../store/state.ts';
 import type { Click } from './request-cards.ts';
 // A chat that writes to an app before it has a binding gets a card in the chat to make one. A group needs its project, which Bridge cannot
 // know but can guess, by the model from the group's name; it is a dropdown, so a wrong guess costs one click. A direct chat has nothing to
-// choose: each of its topics gets its project, and every topic gets its agent configuration, from routing (see Topics.route). 绑定 creates
+// choose: each of its topics gets its project, and every topic gets its agent configuration, from routing (see Lifecycle.route). 绑定 creates
 // the binding and starts the message that asked for it as the first task. Only people on the app's allowlist write here or click (see
 // Platforms.receive and Platforms.cardAction). What a card waits for is in memory: a restart forgets it, and the next message gets a new card.
 const lifetime = 30 * 60000;

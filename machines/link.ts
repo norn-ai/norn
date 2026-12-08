@@ -47,7 +47,7 @@ import type {
 // 17: readTranscript reads recent conversation entries from the local transcript file of an agent session; a client of 16 lacks it and is refused.
 // 18: every client passes the requests of bridge-knowledge on (knowledge); a client of 17 rejects /knowledge/<op> on its local socket and is refused.
 export const protocol = 18;
-// The kinds of agent whose sessions prepareLaunch can resume (see ClientApi and Topics.resumable). Antigravity is not one: agy --conversation <id>
+// The kinds of agent whose sessions prepareLaunch can resume (see ClientApi and Lifecycle.resumable). Antigravity is not one: agy --conversation <id>
 // takes an id, but one it lacks starts a new conversation with only a warning on the screen, and where a conversation ran is in the binary records
 // of its database alone, so no client can tell that it ran in the directory of the topic (agy 1.5.15, 2026-11-23).
 export const resumableKinds: readonly Kind[] = ['claude', 'codex'];

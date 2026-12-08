@@ -14,7 +14,7 @@ import type { Address, Body, Receipt } from '../feishu/outbound-cards.ts';
 // How a trusted caller hands a live topic's agent the owner's Feishu messages that concern its work. The caller reads the live topics
 // (GET /api/topics/context, one of them with ?topicId=), decides which messages matter to which topic, and hands a topic a
 // short digest (POST /api/topics/digest). Bridge decides nothing here: it keeps the digest from interrupting the agent and
-// frames it as other people's words (see Topics.hold and Topics.give).
+// frames it as other people's words (see Handovers.hold and Handovers.give).
 
 // The refusals of this API and their HTTP statuses.
 const statuses = { invalid_request: 400, unknown_topic: 404, topic_not_live: 409 };
@@ -26,7 +26,7 @@ function refused(code: Refusal, message: string) {
   return Object.assign(Error(message), { code });
 }
 
-// A digest is a few lines about a few messages; those that wait together must still fit one prompt (see Topics.hold).
+// A digest is a few lines about a few messages; those that wait together must still fit one prompt (see Handovers.hold).
 const keyLimit = 200;
 const textLimit = 2000;
 
@@ -124,7 +124,7 @@ export class ApiDigests {
     return answered(() => this.give(request));
   }
 
-  // Hands digest text to the agent of a topic under key (see Topics.hold). A key the topic accepted before changes
+  // Hands digest text to the agent of a topic under key (see Handovers.hold). A key the topic accepted before changes
   // nothing and is no refusal, even once the topic has ended, so that asking again is safe.
   give(request: Record<string, unknown>): Held {
     const { topicId, key, text } = request;

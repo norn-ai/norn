@@ -80,7 +80,7 @@ const runTimeoutReason = '运行超过 30 分钟超时，已中止';
 const runExitedReason = 'Agent 会话意外退出';
 const runInterruptedReason = 'Bridge 重启时 Agent 启动未完成';
 const endedReason = '话题当前没有运行中的 Agent 会话，定时任务已暂停';
-// A session of the resident agent of a direct chat ends every day, and the resident goes on in the next one (see Topics.rotate): a schedule
+// A session of the resident agent of a direct chat ends every day, and the resident goes on in the next one (see ResidentSessions.rotate): a schedule
 // into one session would stop with it, so none is taken, and one that Bridge took before is paused when it runs.
 const residentIntoReason = '常驻 Agent 每天换新会话，不能把定时任务投进它的会话；请用独立运行（run）模式';
 const unboundReason = '会话绑定已移除，定时任务已暂停';

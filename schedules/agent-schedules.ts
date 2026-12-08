@@ -12,7 +12,7 @@ import type { Click } from '../feishu/request-cards.ts';
 import type { View, Outcome } from '../feishu/schedule-cards.ts';
 // Schedules as the agent of a topic manages them with bridge-schedule (see schedule-command.ts). The agent is known by its machine, the one
 // whose client passed its request on (see Clients), and its pane, which resolve to a ready topic whose agent is still linked (see
-// Topics.alive), and it reaches only the schedules of that topic's binding. Listing, the runs, pausing, resuming and removing act at once:
+// Lifecycle.alive), and it reaches only the schedules of that topic's binding. Listing, the runs, pausing, resuming and removing act at once:
 // they can only make schedules run less. Adding one or changing its time or task posts a card into the topic's thread, and takes effect
 // only when a person on the app's allowlist clicks 确认 on it (see Platforms): the agent may have misread the time, or have been talked
 // into it by what it read, and a click reaches Bridge from Feishu, past the agent. The token of the client proves the machine, but no
@@ -115,7 +115,7 @@ export class AgentSchedules {
     }
     return this[op](await this.topics.caller(m, request, 'bridge-schedule'), request);
   }
-  // A ready topic belongs to a binding (see Topics.unbind).
+  // A ready topic belongs to a binding (see Lifecycle.unbind).
   list(t: Topic): Answers['list'] {
     const b = this.binding(t)!;
     return {

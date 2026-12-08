@@ -1,5 +1,5 @@
 import type { ResourceDescriptor } from '@larksuite/channel';
-// The images and files of a Feishu message that Bridge hands to an agent (see Topics.attach): which resources of the message count, how
+// The images and files of a Feishu message that Bridge hands to an agent (see Attachments.attach): which resources of the message count, how
 // the file of each is named, and how the prompt names them. The SDK leaves markup in the content of a message where a resource was:
 // ![image](<key>) for an image of rich text or an image message, <file key="<key>" name="<name>"/> for a file message or a file of rich text,
 // and <file key="<key>"/> for a video of rich text, which Feishu serves as a file.
@@ -7,7 +7,7 @@ const markup = /!\[.*?\]\(([^)]+)\)|<file key="([^"]+)"(?: name="[^"]*")?\/>/g;
 // The most that Bridge downloads of an image and of a file, in bytes.
 export const limits = { image: 10 * 1024 * 1024, file: 30 * 1024 * 1024 };
 const kinds: { [type: string]: string } = { image: '图片', file: '文件' };
-// An image or a file of a message (see attachmentsOf), with the path where it was written, or why it was not (see Topics.attach).
+// An image or a file of a message (see attachmentsOf), with the path where it was written, or why it was not (see Attachments.attach).
 export type Attachment = {
   type: 'image' | 'file';
   fileKey: string;

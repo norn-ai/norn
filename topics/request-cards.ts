@@ -27,6 +27,9 @@ export type RequestCardsDeps = {
 // unanswerable terminal-blocked episodes after two consecutive polls.
 export class RequestCards {
   declare private deps: RequestCardsDeps;
+  // In memory: the clicks being handled as '<topic id> <request id>' → the promise of their handling; per topic the stateSeq of a blocked
+  // agent without requests in the latest list; and a counter that numbers card drawings (separate from Adoption's counter, which is safe
+  // because Feishu dedupes clicks by card message, operator and button value, and request cards and adopt pickers are different messages).
   declare readonly answering: Map<string, Promise<unknown>>;
   declare private blockedSeen: Map<string, number>;
   declare private renders: number;

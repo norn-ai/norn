@@ -38,7 +38,7 @@ const refused = '用户在飞书中拒绝了这次操作';
 export const title = (r: AgentRequest) => (r.kind === 'question' ? 'Agent 提问' : '权限确认 · ' + r.toolName);
 // What a card shows. A runtime may count request ids from 1 again after a restart, as herdr does, so an id alone can name another request.
 // The fields go in the order and the places that they had before the runtime interface, so that the cards of permissions posted then keep
-// their check; those of questions, whose questions changed shape, are drawn again once they are clicked (see Topics.settle).
+// their check; those of questions, whose questions changed shape, are drawn again once they are clicked (see RequestCards.settle).
 export function check(r: AgentRequest) {
   const choices = r.kind === 'question' ? [undefined, r.questions] : [r.decisions, undefined];
   const shown = [r.kind, r.toolName, r.description, r.inputPreview, ...choices];

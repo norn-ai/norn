@@ -907,7 +907,7 @@ test('reply and send on an ended task are refused with a readable message and dr
   assert.equal(f.deliveries().length, 0);
   assert.equal(f.tasks.get(f.topic.taskId!).outputs.length, 0);
 });
-// The fixture's topic and a later one that holds the same task, as a re-adopted agent session does (see Topics.adopt).
+// The fixture's topic and a later one that holds the same task, as a re-adopted agent session does (see Adoption.adopt).
 function later(f: ReturnType<typeof fixture>) {
   const t: Topic = {
     ...f.topic,

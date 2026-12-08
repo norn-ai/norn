@@ -113,7 +113,7 @@ export function saveAgentConfig(store: Store, b: Parameters<typeof normalizeAgen
   return old ?? config;
 }
 // Why a start has no configuration to run as (see startableConfigs), as its error says it. A topic's thread adds what that meant for it (see
-// Topics.open), and the run of a schedule records it as its failure (see Schedules.startRun).
+// Lifecycle.open), and the run of a schedule records it as its failure (see Schedules.startRun).
 export const noConfigOnline = '能用的 Agent 配置所在的机器都不在线';
 export const noConfigForMembers = '所有者还没有开放给成员使用的 Agent 配置';
 export const noConfigUnattended =
@@ -157,7 +157,7 @@ export function residentConfig(
   return fixedConfig(data, online, id, false, '常驻 Agent 的配置');
 }
 // The configuration that the agent that opened a topic chose for it with bridge-task open --agent-config (see AgentTasks.open), which the
-// start of the topic runs as (see Topics.route). It is checked when the agent asks and again when the topic starts, under the rules of any
+// start of the topic runs as (see Lifecycle.route). It is checked when the agent asks and again when the topic starts, under the rules of any
 // candidate (see startableConfigs), and is never replaced by another: in a chat whose binding fixes a configuration (fixedConfigId) only that
 // one can be chosen, a topic that a member opened (members) only gets one that is open to members, and its machine must be enabled and
 // online. Throws with one of fixedConfigCodes and a message that names the configuration.
