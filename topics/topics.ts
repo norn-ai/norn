@@ -1,8 +1,7 @@
 import { uuid, enqueue, oneOf } from '../store/core.ts';
 import { resumableKinds } from '../machines/link.ts';
 import { clip } from '../feishu/request-cards.ts';
-import { picker, adoptedPicker, intro, nameOf, stillChosen, chosen, isOffered } from '../feishu/adoption.ts';
-import { latest, topicOfTask } from '../tasks/task-topic.ts';
+import { topicOfTask } from '../tasks/task-topic.ts';
 import { notice } from '../feishu/message-cards.ts';
 import { bareMention, supported, promptLimit, mayHaveSent } from '../feishu/platform.ts';
 import { titleOf } from '../feishu/attachments.ts';
@@ -42,16 +41,18 @@ import {
   residentConfig,
   chosenConfig,
 } from './agent-configs.ts';
-import { brief, offline, linked, turnEnded, idleAgent, free, askerTag, toast } from './topic-state.ts';
+import { brief, offline, linked, turnEnded, idleAgent, free, askerTag } from './topic-state.ts';
 import { Reactions, reactionEmoji, endedReactions } from './reactions.ts';
 import { Cot, hasCotNews } from './cot.ts';
 import { Attachments } from './attachments.ts';
 import { ThreadContext, bareMentionText, bareMentionTitle } from './thread-context.ts';
 import { RequestCards, requestIds } from './request-cards.ts';
+import { Adoption } from './adoption.ts';
+import type { Bind } from './adoption.ts';
 import type { Failure, TopicFields, Message, Inbound } from './topic-state.ts';
 import type { Store, Operations } from '../store/core.ts';
 import type { MachineRuntime } from '../machines/machine-runtime.ts';
-import type { AgentReply, AgentState, ListedAgent } from '../machines/runtime.ts';
+import type { AgentReply, AgentState } from '../machines/runtime.ts';
 import type { AskModel } from './model.ts';
 import type {
   App,
@@ -71,7 +72,6 @@ import type {
 } from '../store/state.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Click } from '../feishu/request-cards.ts';
-import type { Choice, Offered, Group } from '../feishu/adoption.ts';
 import type { Routed } from './agent-start.ts';
 import type { Tasks } from '../tasks/task-core.ts';
 import type { JournalRecord, TaskState } from '../tasks/task-types.ts';
@@ -80,8 +80,7 @@ import type { JournalRecord, TaskState } from '../tasks/task-types.ts';
 // the project's workspace, the launch of an agent, attachments and Bridge's skills need on the machine; all of it through the client of
 // the machine (see operations in core.ts).
 const endedNotice = '该话题所在的 Agent 会话已退出，请发起新话题',
-  adoptedGone = '被接管的 Agent 已退出、已被替换或所在的终端已关闭，话题已结束接管',
-  unchosen = '请选择要接管的 Agent';
+  adoptedGone = '被接管的 Agent 已退出、已被替换或所在的终端已关闭，话题已结束接管';
 const unsupportedNotice = '暂不支持这类消息，目前只能转发文字、图片和文件';
 // What a new topic says when no agent configuration can run it (see startableConfigs), by the code of the error: none whose machine is
 // online, which a later message may find, or none that the owner opened to members, which only the owner can change. A chat whose binding
@@ -227,10 +226,6 @@ function capped(digests: Digest[]) {
 }
 // Whether the end that the agent of topic t asked for (see AgentTasks) is due: the turn in which it asked has ended.
 const ending = (t: Topic, agent: AgentState) => t.endRequest != null && turnEnded(t.endRequest.stateSeq, agent);
-// How a topic is linked to the agent that it adopts or that binds itself to it (see Topics.link).
-// What bind needs besides the agent: the topic's title, and how to post its root message.
-type Bind = { title: string; post: () => Promise<string> };
-type Link = { name: string; title: string; picker?: string };
 type Deps = Pick<
   Operations,
   'storeFile' | 'removeDirectory' | 'prepareWorkspace' | 'removeWorkspace' | 'prepareLaunch'
@@ -303,11 +298,9 @@ export class Topics {
   declare attachments: Attachments;
   declare context: ThreadContext;
   declare requestCards: RequestCards;
+  declare adoption: Adoption;
   declare inboxQueues: Map<string, Promise<unknown>>;
   declare reacting: Map<string, Promise<Reaction | null>>;
-  declare adoptAnswering: Map<string, Promise<unknown>>;
-  declare renders: number;
-  declare claims: Set<string>;
   // On machine m, through its client (see operations in core.ts): runtime reaches the runtime of m (see machine-runtime.ts); storeFile(m,root,dir,name,body)
   // writes a file and resolves to its absolute path, and removeDirectory(m,dir) removes such a directory; askModel(prompt)
   // asks the model (see routing.ts); prepareWorkspace, removeWorkspace and prepareLaunch take the params of their ClientApi entry (see
@@ -437,15 +430,30 @@ export class Topics {
       update: (t, fields) => this.update(t, fields),
       onBlocked: (t, seq) => this.tellOpener(t, { kind: 'blocked' }, seq),
     });
+    this.adoption = new Adoption({
+      store,
+      list: (m) => this.runtime.list(m),
+      replies: (m, agent, after) => this.runtime.replies(m, agent, after),
+      claim: (m, agent) => this.runtime.claim(m, agent),
+      release: (m, agent) => this.runtime.release(m, agent),
+      tasks,
+      machine: (id) => this.machine(id),
+      target: (t) => this.target(t),
+      reply: (...args) => this.reply(...args),
+      updateCard: (...args) => this.updateCard(...args),
+      isHeldBySchedule: (machineId, ref) => Boolean(this.isHeldBySchedule?.(machineId, ref)),
+      queue: (t, task) => this.queue(t, task),
+      update: (t, fields) => this.update(t, fields),
+      notify: (a, t, text) => this.notify(a, t, text),
+      relay: (t, r) => this.relay(t, r),
+      alive: (a, t) => this.alive(a, t),
+      end: (a, t, text, reason) => this.end(a, t, text, reason),
+      now: () => this.now(),
+    });
     // In memory: the runs of the loop of the inbox of each resident agent, by binding id (see drainInbox), and the reactions that Feishu
     // has not answered yet of the messages that its inbox took, by message id (see reactInInbox).
     this.inboxQueues = new Map();
     this.reacting = new Map();
-    // In memory: the adopt picker clicks being handled as '<topic id> adopt' → the promise of their handling; a counter that numbers picker
-    // card drawings; and the agents being adopted as '<machine id> <reference>' (see held).
-    this.adoptAnswering = new Map();
-    this.renders = 0;
-    this.claims = new Set();
     // A start interrupted by a restart cannot be resumed; the next message in the topic retries it.
     const interrupted = store.data.topics.filter((t) => t.state === 'starting');
     // It ended now, so that the sweep removes the workspace it may have prepared (see sweepable).
@@ -460,7 +468,7 @@ export class Topics {
   }
   // In-flight card click promises across request cards and adopt pickers.
   get answering(): Map<string, Promise<unknown>> {
-    return new Map([...this.requestCards.answering, ...this.adoptAnswering]);
+    return new Map([...this.requestCards.answering, ...this.adoption.answering]);
   }
   // A routed message. Never rejects: failures end up as topic states, notices in the thread or error logs.
   async handle(a: App, b: Binding, msg: Inbound) {
@@ -496,7 +504,7 @@ export class Topics {
       // A command in the message that would be the root of its topic is a command of the chat; in a topic's thread or chain it is a message to
       // the agent like any other.
       const isRoot = rootId === msg.messageId;
-      if (isRoot && text === slash.adopt) return this.offer(a, b, msg);
+      if (isRoot && text === slash.adopt) return this.adoption.offer(a, b, msg);
       if (isRoot && text === slash.stop) return this.stopChat(a, b, msg);
       const repliedIds = [msg.rootId, msg.replyToMessageId].filter((x): x is string => Boolean(x));
       const sent = repliedIds.length ? this.findScheduleMessage?.(b.id, repliedIds) : undefined;
@@ -523,7 +531,7 @@ export class Topics {
     t.messageIds = [...t.messageIds, msg.messageId].slice(-50);
     this.store.save();
     if (t.adopted && t.state === 'ready' && text === slash.release)
-      return enqueue(this.topicQueues, t.id, () => this.release(a, b, t)).catch((e) =>
+      return enqueue(this.topicQueues, t.id, () => this.adoption.release(a, b, t)).catch((e) =>
         this.store.log('话题接管', `${b.name}：${brief(e)}`, 'error'),
       );
     if (t.state === 'ready' && text === slash.stop) return enqueue(this.topicQueues, t.id, () => this.stop(a, t));
@@ -1544,237 +1552,17 @@ export class Topics {
   }
   // A click on a request card or adopt picker card by someone on the app's allowlist (see Platforms).
   click(a: App, evt: Click) {
-    if (evt.action?.value?.adopt) return this.choose(a, evt);
+    if (evt.action?.value?.adopt) return this.adoption.choose(a, evt);
     return this.requestCards.click(a, evt);
   }
-  // /adopt: the command message opens a topic that waits for an agent to adopt (state choosing), and the bot answers in its thread with the
-  // picker of the agents on every connected machine that no topic holds. adopted marks such a topic: it holds the picker's message id, and
-  // once an agent is adopted also the agent's kind and its session where the agent reports one. Never rejects.
-  offer(a: App, b: Binding, msg: Inbound) {
-    const t = this.unlinked(a, b, msg.messageId);
-    this.store.data.topics.push(t);
-    this.store.save();
-    return enqueue(this.topicQueues, t.id, async () => {
-      const card = picker(await this.candidates(), ++this.renders);
-      try {
-        this.update(t, { adopted: { picker: await this.reply(a, t.chatId, t.rootId, { card }) } });
-        this.store.log('话题接管', `${b.name}：已发送可接管的 Agent 列表`);
-      } catch (e) {
-        // Without a picker nothing can be adopted: the topic ends, and later messages in its thread are dropped like in any closed topic.
-        this.update(t, { state: 'closed' });
-        this.store.log('话题接管', `${b.name}：可接管的 Agent 列表未发出，${brief(e)}`, 'error');
-      }
-    }).catch((e) => this.store.log('话题接管', `${b.name}：${brief(e)}`, 'error'));
+  bind(a: App, b: Binding, m: Machine, agent: string, opts: Bind) {
+    return this.adoption.bind(a, b, m, agent, opts);
   }
-  // A topic of binding b under root message rootId that holds no agent yet: it waits for one to adopt (see offer), or a bind has posted its root
-  // (see bind) and is about to link it.
-  unlinked(a: App, b: Binding, rootId: string): Topic {
-    return {
-      id: uuid(),
-      bindingId: b.id,
-      appId: a.id,
-      chatId: b.chatId,
-      rootId,
-      machineId: '',
-      agent: '',
-      agentName: '',
-      title: '接管 Agent',
-      state: 'choosing',
-      error: '',
-      messageIds: [rootId],
-      replySeq: 0,
-      reactions: [],
-      cards: [],
-      adopted: {},
-      createdAt: this.now(),
-    };
+  candidates() {
+    return this.adoption.candidates();
   }
-  // Links topic t, which holds no agent, to agent x of machine m, which Bridge has claimed: the topic is ready under the agent's reference,
-  // named name and titled title, it continues the open task of the same agent session (see continued), and the intro with the agent's latest
-  // reply goes into the thread. picker is the message of the picker that chose the agent, for a topic of /adopt. The agent stays where it
-  // runs. Never rejects.
-  async link(a: App, t: Topic, m: Machine, x: Offered, { name, title, picker }: Link) {
-    const binding = this.store.data.bindings.find((y) => y.id === t.bindingId)?.name || a.name;
-    let latest = null;
-    try {
-      latest = await this.latest(m, x);
-    } catch (e) {
-      this.store.log('话题接管', `${binding}：未能读取最近一条回复，${brief(e)}`, 'error');
-    }
-    const earlier = this.continued(t, m.id, x);
-    // The reply shown in the intro is not forwarded again.
-    this.update(t, {
-      ...(earlier && { taskId: earlier }),
-      machineId: m.id,
-      agent: x.ref,
-      agentName: name,
-      title,
-      state: 'ready',
-      replySeq: latest?.seq ?? x.replySeq ?? 0,
-      adopted: { ...(picker && { picker }), kind: x.kind, ...(x.session && { session: x.session }) },
-    });
-    this.store.log(
-      '话题接管',
-      `${binding}：已接管 ${m.name} 上的 ${t.agentName}${earlier ? '，延续此前话题的任务' : ''}`,
-    );
-    await this.notify(a, t, intro(m, x, name, latest));
-    if (!latest) return;
-    try {
-      const d = await this.relay(t, latest);
-      if (d.state === 'failed') this.store.log('话题通知', `${a.name}：${d.error}`, 'error');
-    } catch (e) {
-      this.store.log('话题通知', `${a.name}：${brief(e)}`, 'error');
-    }
-  }
-  // bridge-task bind: agent agent of machine m, which no topic holds, gets a topic of binding b: Bridge claims it, post() posts the root
-  // message of the topic and resolves to its id, and the topic is linked to the agent under title like one that adopts it from a picker (see
-  // link), which is done when this resolves to it. The agent is held from the check that no topic holds it until the ready topic does, so
-  // that of two binds, or a bind and a picker, for one agent only one gets it. Rejects with what to tell the agent, and leaves nothing
-  // behind: when post() rejects, the agent is released again.
-  async bind(a: App, b: Binding, m: Machine, agent: string, { title, post }: Bind): Promise<Topic> {
-    const agents = await this.runtime.list(m);
-    // Nothing is awaited between this check and the hold.
-    if (this.heldByTopic(m.id, agent)) throw Error('这个 Agent 已经属于一个飞书话题，不用再绑定');
-    const x = agents.find((y) => y.ref === agent);
-    if (!x || !isOffered(x)) throw Error(`${agent} 不是能绑定的 Agent：只支持 Claude、Codex 和 Antigravity`);
-    const called = nameOf(this.free(m, agents), x);
-    const hold = m.id + ' ' + agent;
-    this.claims.add(hold);
-    try {
-      await this.runtime.claim(m, agent);
-      let root: string;
-      try {
-        root = await post();
-      } catch (e) {
-        await this.runtime
-          .release(m, agent)
-          .catch((off) => this.store.log('话题接管', `${b.name}：未能释放 Agent，${brief(off)}`, 'error'));
-        throw e;
-      }
-      const t = this.unlinked(a, b, root);
-      this.store.data.topics.push(t);
-      this.store.save();
-      await this.queue(t, () => this.link(a, t, m, x, { name: called, title }));
-      return t;
-    } finally {
-      this.claims.delete(hold);
-    }
-  }
-  // The agents a topic can adopt, per connected machine in store order: {machine, failed, agents:[{agent, name}]}, where name is what
-  // the person calls the agent (see nameOf). The list of each machine carries the labels that name its agents. A machine whose list fails
-  // is failed. Never rejects.
-  candidates(): Promise<Group[]> {
-    return Promise.all(
-      this.store.data.machines
-        .filter((m) => m.enabled)
-        .map(async (machine) => {
-          let agents;
-          try {
-            agents = await this.runtime.list(machine);
-          } catch (e) {
-            this.store.log('话题接管', `${machine.name}：${brief(e)}`, 'error');
-            return { machine, failed: true, agents: [] };
-          }
-          const offered = this.free(machine, agents);
-          return { machine, failed: false, agents: offered.map((x) => ({ agent: x, name: nameOf(offered, x) })) };
-        }),
-    );
-  }
-  // The agents of list agents of machine m that a topic can adopt: those with an agent kind that no topic holds and that the runtime does
-  // not hide, since nobody needs to watch a scheduled run or a helper. bind does not use this to find its agent: an agent may bind itself
-  // whether or not it is hidden.
-  free(m: Machine, agents: ListedAgent[]) {
-    return agents.filter((x): x is Offered => isOffered(x) && !x.hidden && !this.held(m.id, x.ref));
-  }
-  // The latest reply of agent x from the list of machine m, or null.
-  async latest(m: Machine, x: AgentState) {
-    if (x.replySeq == null) return null;
-    const replies = await this.runtime.replies(m, x.ref, x.replySeq - 1);
-    return replies.at(-1) || null;
-  }
-  // Whether a topic or an ongoing bind/adopt holds agent ref of machine m.
-  heldByTopic(m: string, ref: string) {
-    return (
-      this.claims.has(m + ' ' + ref) ||
-      this.store.data.topics.some(
-        (t) => ['starting', 'ready'].includes(t.state) && t.machineId === m && t.agent === ref,
-      )
-    );
-  }
-  // Whether a topic, an ongoing bind/adopt, or an active topic-less schedule run holds agent ref of machine m.
   held(m: string, ref: string) {
-    return this.heldByTopic(m, ref) || Boolean(this.isHeldBySchedule?.(m, ref));
-  }
-  // A submission of a picker by someone on the app's allowlist (see click). The chosen agent is adopted afterwards in the topic's queue;
-  // a submission without a choice draws the picker again, so that the next one is not dropped as a repeat.
-  choose(a: App, evt: Click) {
-    const t = this.store.data.topics.find((x) => x.appId === a.id && x.adopted?.picker === evt.messageId);
-    if (!t) return toast('info', `这张卡片已失效，请重新发送 ${slash.adopt}`);
-    if (t.state !== 'choosing') return toast('info', '这个话题已接管 Agent，不能再选择');
-    const key = t.id + ' adopt';
-    if (this.adoptAnswering.has(key)) return toast('info', '正在接管，请稍候');
-    const v = chosen(evt.action.formValue);
-    this.adoptAnswering.set(
-      key,
-      enqueue(this.topicQueues, t.id, () => this.adopt(a, t, v, evt.operator)).finally(() =>
-        this.adoptAnswering.delete(key),
-      ),
-    );
-    return v ? toast('info', '正在接管') : toast('warning', unchosen);
-  }
-  // Adopts agent v that the person operator chose on a picker when its reference still names that agent and no topic holds it: Bridge
-  // claims it, then the topic is linked and ready under the agent's name, and the intro with the agent's latest reply goes into the
-  // thread. The agent stays where it runs. Otherwise, also without a choice, the picker is drawn again with the reason. Never rejects.
-  async adopt(a: App, t: Topic, v: Choice | null, operator: Click['operator']) {
-    const b = this.store.data.bindings.find((x) => x.id === t.bindingId),
-      name = b?.name || a.name;
-    let hold;
-    try {
-      if (t.state !== 'choosing') return;
-      if (!v) return await this.redraw(a, t, unchosen);
-      const m = this.store.data.machines.find((x) => x.id === v.machine);
-      if (!m?.enabled) return await this.redraw(a, t, '所选的机器已断开，请重新选择');
-      const agents = await this.runtime.list(m);
-      const x = agents.find((y) => y.ref === v.agent);
-      if (!x || !stillChosen(v, x)) return await this.redraw(a, t, '所选的 Agent 已退出或已被替换，请重新选择');
-      if (this.held(m.id, x.ref)) return await this.redraw(a, t, '所选的 Agent 已被其他话题接管，请重新选择');
-      const called = nameOf(this.free(m, agents), x);
-      // Held from here until the ready topic holds it, so that another selection cannot take it while the runtime is called.
-      hold = m.id + ' ' + x.ref;
-      this.claims.add(hold);
-      await this.runtime.claim(m, x.ref);
-      await this.link(a, t, m, x, { name: called, title: '接管 · ' + called, picker: t.adopted!.picker });
-      try {
-        await this.updateCard(a, t.adopted!.picker!, adoptedPicker(m, x, called, operator.openId));
-      } catch (e) {
-        this.store.log('话题接管', `${name}：接管卡片未能更新，${brief(e)}`, 'error');
-      }
-    } catch (e) {
-      this.store.log('话题接管', `${name}：接管失败，${brief(e)}`, 'error');
-      if (t.state === 'choosing') await this.redraw(a, t, '接管失败，请稍后重试');
-    } finally {
-      if (hold) this.claims.delete(hold);
-    }
-  }
-  // The task that topic t continues when it adopts agent x of machine machineId: the task of the latest earlier topic that adopted the same
-  // agent session (same machine, kind and session), if that task is still open. Nothing for an agent that reports no session, for a session no
-  // topic adopted before, and for a task that has ended, which leave topic t its own task (see task).
-  continued(t: Topic, machineId: string, x: AgentState): string | undefined {
-    if (!x.session) return;
-    const same = this.store.data.topics.filter(
-      (o) => o !== t && o.machineId === machineId && o.adopted?.kind === x.kind && o.adopted?.session === x.session,
-    );
-    const last = latest(same);
-    if (last?.taskId && this.tasks.get(last.taskId).state === 'open') return last.taskId;
-  }
-  // Draws the picker of topic t again, led by notice. Never rejects.
-  async redraw(a: App, t: Topic, notice: string) {
-    // The picker was posted: a click on it got here.
-    try {
-      await this.updateCard(a, t.adopted!.picker!, picker(await this.candidates(), ++this.renders, notice));
-    } catch (e) {
-      this.store.log('话题接管', `${a.name}：接管卡片未能更新，${brief(e)}`, 'error');
-    }
+    return this.adoption.held(m, ref);
   }
   // /stop in ready topic t: interrupts the turn of its agent (see Runtime.interrupt), and the open COT shows the run interrupted; without one
   // a notice says that the turn stops. Only an agent that works or waits for a confirmation is interrupted: at an idle prompt the Esc of an
@@ -1816,20 +1604,6 @@ export class Topics {
     if (current?.state === 'ready' && (current.cot || !this.workCots(b).length))
       return this.queue(current, () => this.stop(a, current));
     return this.stopChat(a, b, msg);
-  }
-  // /release in an adopted topic: Bridge releases the agent and the topic ends; the agent keeps running where it runs. When it cannot be
-  // released, the topic stays linked unless its agent turns out to be gone already.
-  async release(a: App, b: Binding, t: Topic) {
-    if (t.state !== 'ready') return;
-    try {
-      await this.runtime.release(this.target(t), t.agent);
-    } catch (e) {
-      this.store.log('话题接管', `${b.name}：未能结束接管，${brief(e)}`, 'error');
-      if (await this.alive(a, t).catch(() => true)) await this.notify(a, t, '未能结束接管，请稍后重试');
-      return;
-    }
-    this.store.log('话题接管', `${b.name}：已结束接管 ${this.machine(t.machineId).name} 上的 ${t.agentName}`);
-    await this.end(a, t, '已结束接管。Agent 仍在终端里运行，话题里的消息不再发给它', '已结束接管');
   }
   // Drops the topics of a removed binding. Their agents keep running; those of ready topics are released and stop waiting for Feishu's
   // answers, and their open COT shows the run failed. The directories of their attachments are removed, also those that an ended topic
