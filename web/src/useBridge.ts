@@ -10,6 +10,8 @@ export type BridgeState = Omit<ConsoleState, 'version' | 'apps'> & {
 
 const emptyState: BridgeState = {
   host: '',
+  release: null,
+  update: null,
   registration: null,
   machines: [],
   apps: [],

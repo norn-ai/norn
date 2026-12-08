@@ -94,7 +94,7 @@ test('the client connection of a machine is online, refused or offline, which is
 test('online machines are the enabled ones whose client is connected, whatever their last runtime poll returned', () => {
   const state = sampleState();
   expect(onlineMachines(state).map((m) => m.id)).toEqual(['m-1', 'm-2', 'm-5']);
-  state.machines[2].client = { state: 'online', host: 'laptop-host', since: 1 };
+  state.machines[2].client = { state: 'online', host: 'laptop-host', since: 1, release: null, failedReleases: [] };
   state.machines[0].client = { state: 'offline' };
   expect(onlineMachines(state).map((m) => m.id)).toEqual(['m-2', 'm-5']);
 });

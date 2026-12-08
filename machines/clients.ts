@@ -6,6 +6,8 @@ import type { WebSocket } from 'ws';
 import { link, protocol, closeCodes } from './link.ts';
 import { serviceName } from './services.ts';
 import type { ClientApi, ControlApi, Methods, Peer } from './link.ts';
+import { isReleaseId } from '../releases/release.ts';
+import type { Release } from '../releases/release.ts';
 import type { Store } from '../store/core.ts';
 import type { Machine } from '../store/state.ts';
 // The clients of the machines (see client.ts). Each dials the console's port at /api/client with its machine's token in an
@@ -30,6 +32,7 @@ export type Asked = {
 };
 type Options = {
   allowedHost?: (req: IncomingMessage) => boolean;
+  release?: () => Release | null;
   methods?: Asked;
   joined?: (m: Machine) => void;
   heartbeatMs?: number;
@@ -46,10 +49,15 @@ type Live = {
   services: string[];
   ownerChannel?: string;
   runtime?: string;
+  release: string | null;
+  failedReleases: string[];
 };
-// The connection of a machine's client as the console shows it (see status).
+// The connection of a machine's client as the console shows it (see status), with the release that the client runs (null when it does not
+// run an installed release) and, while it is in, the releases that did not come up on its machine.
 export type ClientStatus =
-  { state: 'online'; host: string; since: number } | { state: 'refused'; error: string } | { state: 'offline' };
+  | { state: 'online'; host: string; since: number; release: string | null; failedReleases: string[] }
+  | { state: 'refused'; error: string; release: string | null }
+  | { state: 'offline' };
 // What is wrong when machines offer the owner channel together.
 const overlap = (machines: Machine[]) =>
   `所有者通道同时由 ${machines
@@ -66,16 +74,22 @@ const announcedChannel = (name: unknown) =>
   typeof name === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(name) ? name : undefined;
 // The name of the runtime in a hello: one that is a runtime name (see Runtime), else none.
 const announcedRuntime = announcedChannel;
+// The release of a hello: the id of a release (see release.ts), else null, which a client says that runs no installed release.
+const announcedRelease = (release: unknown) => (isReleaseId(release) ? release : null);
+// The failed releases of a hello: the ids of releases, each once, no more than a launcher keeps (see launcher.mts).
+const announcedFailures = (failed: unknown) =>
+  Array.isArray(failed) ? [...new Set(failed.filter(isReleaseId))].slice(-20) : [];
 export class Clients {
   declare store: Store;
   declare allowedHost: NonNullable<Options['allowedHost']>;
+  declare release: NonNullable<Options['release']>;
   declare methods: Asked;
   declare joined: NonNullable<Options['joined']>;
   declare heartbeatMs: number;
   declare helloMs: number;
   declare graceMs: number;
   declare live: Map<string, Live>;
-  declare refusals: Map<string, string>;
+  declare refusals: Map<string, { error: string; release: string | null }>;
   declare lastChannel: string | null;
   declare server: WebSocketServer;
   declare timer: NodeJS.Timeout;
@@ -83,10 +97,12 @@ export class Clients {
   // plane once it said hello, by name (see link.ts): functions of the machine of its connection, as the state has it then, and the params.
   // Every heartbeatMs the control plane pings each client, which must answer within the next heartbeatMs; a connection must say hello within
   // helloMs. joined(m) is called with the machine of each client that got in. A request of call waits graceMs longer than its timeout.
+  // release() is the release that the control plane runs, which the answer to a hello names.
   constructor(
     store: Store,
     {
       allowedHost = () => true,
+      release = () => null,
       methods = {},
       joined = () => {},
       heartbeatMs = 15000,
@@ -94,7 +110,7 @@ export class Clients {
       graceMs = 5000,
     }: Options = {},
   ) {
-    Object.assign(this, { store, allowedHost, methods, joined, heartbeatMs, helloMs, graceMs });
+    Object.assign(this, { store, allowedHost, release, methods, joined, heartbeatMs, helloMs, graceMs });
     this.live = new Map();
     this.refusals = new Map();
     this.lastChannel = null;
@@ -139,6 +155,10 @@ export class Clients {
   online(id: string) {
     return this.live.has(id);
   }
+  // The machines whose client is in, enabled or not: each of them follows the release of the control plane.
+  connected() {
+    return this.store.data.machines.filter((m) => this.live.has(m.id));
+  }
   // The machines that are enabled and whose client is in, with the names of the services that each announced in its hello (see ServiceCalls).
   offers() {
     return this.store.data.machines.flatMap((machine) => {
@@ -165,9 +185,10 @@ export class Clients {
   // online with the host the client runs on and since when; else refused with why its last hello failed; else offline.
   status(id: string): ClientStatus {
     const c = this.live.get(id);
-    if (c) return { state: 'online', host: c.host, since: c.since };
-    const error = this.refusals.get(id);
-    return error ? { state: 'refused', error } : { state: 'offline' };
+    if (c)
+      return { state: 'online', host: c.host, since: c.since, release: c.release, failedReleases: c.failedReleases };
+    const refusal = this.refusals.get(id);
+    return refusal ? { state: 'refused', ...refusal } : { state: 'offline' };
   }
   // The http server's upgrade event: only /api/client becomes a WebSocket. Neither the socket of an upgrade request nor a WebSocket of
   // the ws package has a listener for its error event, which would then end the process: a peer that resets the connection or sends a
@@ -213,7 +234,15 @@ export class Clients {
     token: string,
     ws: WebSocket,
     peer: Peer<ClientApi>,
-    { protocol: version, host, services, ownerChannel, runtime }: ControlApi['hello']['params'],
+    {
+      protocol: version,
+      host,
+      services,
+      ownerChannel,
+      runtime,
+      release,
+      failedReleases,
+    }: ControlApi['hello']['params'],
   ) {
     const m = this.machineOf(token);
     if (!m) {
@@ -223,8 +252,9 @@ export class Clients {
     if (this.idOn(ws) != null) throw Error('已经完成握手');
     if (version !== protocol) {
       const reason = `版本不一致：控制面协议 ${protocol}，客户端协议 ${Number.isSafeInteger(version) ? version : '未知'}`;
-      if (this.refusals.get(m.id) !== reason) this.store.log('机器连接', `${m.name}：客户端被拒绝，${reason}`, 'error');
-      this.refusals.set(m.id, reason);
+      if (this.refusals.get(m.id)?.error !== reason)
+        this.store.log('机器连接', `${m.name}：客户端被拒绝，${reason}`, 'error');
+      this.refusals.set(m.id, { error: reason, release: announcedRelease(release) });
       ws.close(closeCodes.version, reason);
       throw Error(reason);
     }
@@ -238,6 +268,8 @@ export class Clients {
         services: announced(services),
         ownerChannel: announcedChannel(ownerChannel),
         runtime: announcedRuntime(runtime),
+        release: announcedRelease(release),
+        failedReleases: announcedFailures(failedReleases),
       };
     this.live.set(m.id, c);
     this.refusals.delete(m.id);
@@ -260,7 +292,7 @@ export class Clients {
       if (others.length) this.store.log('所有者通道', overlap([m, ...others]), 'error');
     }
     this.joined(m);
-    return { machine: { id: m.id, name: m.name }, heartbeatMs: this.heartbeatMs };
+    return { machine: { id: m.id, name: m.name }, heartbeatMs: this.heartbeatMs, release: this.release() };
   }
   // The id of the machine whose client is in on ws, if any.
   idOn(ws: WebSocket) {

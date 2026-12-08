@@ -2,6 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import type { ReadableStream } from 'node:stream/web';
 import { layout, entries, currentRelease, readTrial, roles, upFileVariable } from './launcher.mts';
 import type { Role } from './launcher.mts';
 // A release on a machine (see docs/releases.md): how a release is named, whether the running code is one, and how a machine stages, checks
@@ -70,6 +73,11 @@ export async function digestOf(file: string) {
   for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
   return hash.digest('hex');
 }
+// Writes the body of res, a response of fetch, to file: the asset of a release, which is too large to hold in memory.
+export async function saveBody(res: Response, file: string) {
+  if (!res.body) throw Error('回答没有内容');
+  await pipeline(Readable.fromWeb(res.body as ReadableStream), fs.createWriteStream(file));
+}
 // The text of norn-<id>.tar.gz.sha256, as sha256sum writes it, which the workflow publishes and the installation keeps.
 export const digestText = (release: Release) => `${release.sha256}  ${assetName(release.id)}\n`;
 
@@ -134,6 +142,13 @@ export async function stage(root: string, release: Release, fetchAsset: (file: s
   }
   fs.writeFileSync(asset + '.sha256', digestText(release));
   return dir;
+}
+
+// Tells the launcher that started this process that it runs release and is up (see upFileVariable in launcher.mts): the client once its
+// hello succeeded, the control plane once it listens. A process that no launcher started has no one to tell.
+export function signalUp(release: string, env: NodeJS.ProcessEnv = process.env) {
+  const file = env[upFileVariable];
+  if (file) fs.writeFileSync(file, release);
 }
 
 // Checks that the release in dir loads on this machine for role: its entry with --check loads every module that the role runs and exits

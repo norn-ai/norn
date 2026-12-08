@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { bridgeDir, git } from './fixtures.ts';
@@ -111,5 +113,69 @@ export function fakeNpm() {
     env: { ...process.env, PATH: `${dir}:${process.env.PATH}` },
     log: () => fs.readFileSync(path.join(dir, 'npm.log'), 'utf8'),
     remove: () => fs.rmSync(dir, { recursive: true }),
+  };
+}
+// A release that fakeGitHub publishes: its id, and its asset as body or as the file, else a text that names it. missing leaves out one of
+// its two assets, and digest replaces what its .sha256 holds.
+export type Published = { id: string; body?: string; file?: string; missing?: 'asset' | 'sha256'; digest?: string };
+// GitHub for the releases of norn-ai/norn on a port of this machine: the API that the control plane asks (the latest release, the list),
+// and downloads that answer with a redirect to another path, as GitHub's go to its storage. The last of releases is the latest; other names
+// tags of releases that are not norn's. requests are what it was asked, with the User-Agent of each; digest(id) is the SHA-256 of an asset.
+export async function fakeGitHub(releases: Published[], { other = [] }: { other?: string[] } = {}) {
+  const repo = 'norn-ai/norn',
+    requests: { url: string; userAgent?: string }[] = [];
+  const find = (id: string) => releases.find((r) => r.id === id);
+  const bodyOf = (r: Published) => (r.file ? fs.readFileSync(r.file) : Buffer.from(r.body ?? 'asset of ' + r.id));
+  const digest = (id: string) =>
+    crypto
+      .createHash('sha256')
+      .update(bodyOf(find(id)!))
+      .digest('hex');
+  const server = http.createServer((req, res) => {
+    requests.push({ url: req.url!, userAgent: req.headers['user-agent'] });
+    const url = new URL(req.url!, base);
+    const json = (code: number, data: unknown) => {
+      res.writeHead(code, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(data));
+    };
+    const asset = (r: Published, name: string) => ({
+      name,
+      browser_download_url: `${base}/download/norn-${r.id}/${name}`,
+    });
+    const described = (r: Published) => ({
+      tag_name: `norn-${r.id}`,
+      draft: false,
+      prerelease: false,
+      assets: [
+        ...(r.missing === 'asset' ? [] : [asset(r, `norn-${r.id}.tar.gz`)]),
+        ...(r.missing === 'sha256' ? [] : [asset(r, `norn-${r.id}.tar.gz.sha256`)]),
+      ],
+    });
+    if (url.pathname === `/repos/${repo}/releases/latest`)
+      return releases.length ? json(200, described(releases.at(-1)!)) : json(404, { message: 'Not Found' });
+    if (url.pathname === `/repos/${repo}/releases`)
+      return json(200, [
+        ...[...releases].reverse().map(described),
+        ...other.map((tag) => ({ tag_name: tag, draft: false, prerelease: false, assets: [] })),
+      ]);
+    const download = /^\/download\/norn-[0-9a-f]{12}\/(.+)$/.exec(url.pathname);
+    if (download) {
+      res.writeHead(302, { location: `${base}/objects/${download[1]}` });
+      return res.end();
+    }
+    const stored = /^\/objects\/norn-([0-9a-f]{12})\.tar\.gz(\.sha256)?$/.exec(url.pathname),
+      r = stored && find(stored[1]);
+    if (!stored || !r) return json(404, { message: 'Not Found' });
+    if (stored[2]) return res.end(r.digest ?? `${digest(r.id)}  norn-${r.id}.tar.gz\n`);
+    res.end(bodyOf(r));
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return {
+    url: base,
+    source: { repo, api: base },
+    requests,
+    digest,
+    close: () => server.close(),
   };
 }

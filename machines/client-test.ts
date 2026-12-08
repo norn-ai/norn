@@ -97,6 +97,8 @@ test('the client loads the owner channel module of its config, names the channel
       services: [],
       ownerChannel: 'fake-chat',
       runtime: 'herdr',
+      release: null,
+      failedReleases: [],
     });
     reply(c, h);
     c.ws.send(
@@ -113,7 +115,14 @@ test('the client loads the owner channel module of its config, names the channel
     );
     const plain = await until(() => connections[1], 'a second connection'),
       hp = await plain.frames.wait((x) => x.method === 'hello');
-    assert.deepEqual(hp.params, { protocol, host: os.hostname(), services: [], runtime: 'herdr' });
+    assert.deepEqual(hp.params, {
+      protocol,
+      host: os.hostname(),
+      services: [],
+      runtime: 'herdr',
+      release: null,
+      failedReleases: [],
+    });
     reply(plain, hp);
     plain.ws.send(JSON.stringify({ id: 6, method: 'ownerChat', params: { chatId: 'c' } }));
     const refused = await plain.frames.wait((x) => x.id === 6 && !x.method);
@@ -170,7 +179,14 @@ test('the client announces the names of the services of its config in its hello 
   try {
     const c = await until(() => connections[0], 'a connection'),
       h = await c.frames.wait((x) => x.method === 'hello');
-    assert.deepEqual(h.params, { protocol, host: os.hostname(), services: ['notes'], runtime: 'herdr' });
+    assert.deepEqual(h.params, {
+      protocol,
+      host: os.hostname(),
+      services: ['notes'],
+      runtime: 'herdr',
+      release: null,
+      failedReleases: [],
+    });
     c.ws.send(JSON.stringify({ id: h.id, result: { machine: { id: 'm', name: 'machine-b' }, heartbeatMs: 60000 } }));
     c.ws.send(
       JSON.stringify({
@@ -226,7 +242,14 @@ test('the client dials the URL of its config with its token, says hello with its
     assert.equal(c.req.url, '/api/client');
     assert.equal(c.req.headers.authorization, 'Bearer machine-token');
     let h = await c.frames.wait((x) => x.method === 'hello');
-    assert.deepEqual(h.params, { protocol, host: os.hostname(), services: [], runtime: 'herdr' });
+    assert.deepEqual(h.params, {
+      protocol,
+      host: os.hostname(),
+      services: [],
+      runtime: 'herdr',
+      release: null,
+      failedReleases: [],
+    });
     welcome(c, h, 60000);
     await until(() => client.log.includes('已连接控制面，机器「machine-b」'), 'the client says it is connected');
     c.ws.send(JSON.stringify({ id: 1, method: 'ping', params: {} }));
@@ -419,7 +442,14 @@ test('the client loads the runtime module of its config, names the runtime in it
   try {
     const c = await until(() => connections[0], 'a connection'),
       h = await c.frames.wait((x) => x.method === 'hello');
-    assert.deepEqual(h.params, { protocol, host: os.hostname(), services: [], runtime: 'fake-runtime' });
+    assert.deepEqual(h.params, {
+      protocol,
+      host: os.hostname(),
+      services: [],
+      runtime: 'fake-runtime',
+      release: null,
+      failedReleases: [],
+    });
     c.ws.send(JSON.stringify({ id: h.id, result: { machine: { id: 'm', name: 'machine-b' }, heartbeatMs: 60000 } }));
     await until(() => fs.existsSync(joins), 'the runtime joins the network');
     assert.equal(fs.readFileSync(joins, 'utf8'), 'machine-b:false\n');
@@ -570,6 +600,7 @@ test("the client, bridge-schedule, bridge-skill, bridge-message and bridge-call 
       'topics/projects.ts',
       'machines/runtime-client.ts',
       'machines/runtime.ts',
+      'releases/follow.ts',
       'releases/launcher.mts',
       'releases/release.ts',
       'runtimes/herdr/herdr.ts',

@@ -52,6 +52,9 @@ import { Network } from '../machines/network.ts';
 import { machineRuntime } from '../machines/machine-runtime.ts';
 import { closeCodes } from '../machines/link.ts';
 import { configText, consoleUrl } from '../machines/client.ts';
+import { installation, signalUp } from '../releases/release.ts';
+import { Updates, releasePath } from '../releases/updates.ts';
+import { findRelease, downloadTo, sourceFrom } from '../releases/github.ts';
 import type { Call } from '../store/core.ts';
 import type { Machine, Topic } from '../store/state.ts';
 import type { Policy } from '../tasks/task-types.ts';
@@ -60,7 +63,8 @@ import type { RuntimeStatus, ConsoleState } from './console-state.ts';
 // every module that the control plane runs has loaded, and it stops before it reads its settings, touches its state directory or listens.
 if (process.argv.includes('--check')) process.exit(0);
 const bridgeUrl = consoleUrl(process.env.BRIDGE_URL),
-  dir = stateDir(),
+  installed = installation(),
+  dir = stateDir(process.env, installed),
   store = new Store(dir),
   live = new Map<string, RuntimeStatus>(),
   refreshes = new Map<string, Promise<void>>();
@@ -291,6 +295,8 @@ function state(): ConsoleState {
   return {
     host: os.hostname(),
     version: '0.1.0',
+    release: installed && { id: installed.release, commit: installed.commit },
+    update: updates.status(),
     registration: registrations.status(),
     machines: store.data.machines.map(({ tokenHash, ...m }) => ({
       ...m,
@@ -362,8 +368,21 @@ const network = new Network(store, {
   online: (m) => clients.online(m.id),
   now: Date.now,
 });
+// Updates of the control plane and the machines to a release on GitHub, which the owner asks for (see updates.ts).
+const releases = sourceFrom(process.env);
+const updates = new Updates({
+  installed,
+  file: path.join(dir, 'update.json'),
+  find: (to) => findRelease(releases, to),
+  download: downloadTo,
+  connected: () => clients.connected(),
+  prepare: (m, release, timeoutMs) => clients.call(m, 'prepareRelease', { release }, { timeoutMs }),
+  restart: () => stop(),
+  log: (message, level) => store.log('更新', message, level),
+});
 const clients = new Clients(store, {
   allowedHost,
+  release: () => updates.running(),
   joined: (m) => {
     if (m.enabled) refresh(m);
     void skills.align(m);
@@ -426,6 +445,12 @@ const server = http.createServer(async (req, res) => {
     const asset = req.method === 'GET' && staticFile(p);
     if (asset) return sendStatic(res, asset);
     if (p === '/health') return json(res, 200, { ok: true, service: 'herdr-bridge' });
+    // The release endpoints of the clients take the token of a machine, and nothing else: no client has the access key (see answerRelease).
+    if (req.method === 'GET' && (p === releasePath || p.startsWith(releasePath + '/'))) {
+      if (!clients.machineOf(req.headers.authorization?.replace(/^Bearer /, '') || ''))
+        return json(res, 401, { error: 'token 无效' });
+      return updates.answerRelease(p, res);
+    }
     if (
       req.method === 'POST' &&
       !req.headers.authorization &&
@@ -558,6 +583,12 @@ const server = http.createServer(async (req, res) => {
     // The config of the machine's client with a new token, shown once: for the control plane at BRIDGE_URL, else where the browser reached it.
     else if (p === '/api/machines/token') {
       result = { config: configText(bridgeUrl || 'http://' + req.headers.host, clients.issue(machine(b.id))) };
+    }
+    // An update to the latest release or to that of commit to, which only the owner asks for: the access key or the console, never the
+    // token of a machine or an agent (see updates.ts). It answers once the control plane staged the release; the rest goes on after.
+    else if (p === '/api/update') {
+      if (b.to != null && typeof b.to !== 'string') throw Error('to 应为提交哈希');
+      result = await updates.start(b.to ?? undefined);
     } else if (p === '/api/apps/registration/start') {
       result = registrations.start(b);
     } else if (p === '/api/apps/registration/cancel') {
@@ -710,10 +741,13 @@ for (const a of store.data.apps)
 schedules.start();
 agentSchedules.start();
 server.on('upgrade', (req, socket, head) => clients.upgrade(req, socket, head));
-server.listen(Number(process.env.PORT || 8080), process.env.BIND || '0.0.0.0', () =>
-  console.log('herdr-bridge listening on ' + (process.env.PORT || 8080)),
-);
-process.on('SIGTERM', () => {
+server.listen(Number(process.env.PORT || 8080), process.env.BIND || '0.0.0.0', () => {
+  console.log('herdr-bridge listening on ' + (process.env.PORT || 8080));
+  // Listening is what the launcher waits for before a release on trial passes (see launcher.mts).
+  if (installed) signalUp(installed.release);
+});
+// Stops the control plane and exits, on SIGTERM and when an update switched the release (see updates.ts): the service starts it again.
+function stop() {
   clearInterval(poll);
   clearInterval(sweeping);
   clearInterval(judging);
@@ -725,4 +759,5 @@ process.on('SIGTERM', () => {
   clients.close();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 2000).unref();
-});
+}
+process.on('SIGTERM', stop);

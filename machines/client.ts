@@ -19,6 +19,8 @@ import { parseServices } from './services.ts';
 import type { Service } from './services.ts';
 import type { ServiceOps } from './service-calls.ts';
 import type { KnowledgeOps } from '../knowledge/agent-knowledge.ts';
+import { ClientRelease, releaseUrl } from '../releases/follow.ts';
+import { installation, releaseOf } from '../releases/release.ts';
 // The Bridge client of a machine (bin/bridge-client.ts runs it, one per machine, as a user service). It dials the control plane at
 // the url of its config with the machine's token and stays connected over one WebSocket (see link.ts and clients.ts), does on this
 // machine what the control plane asks of it with a fixed set of methods (see machine.ts), and passes the requests of bridge-schedule,
@@ -238,7 +240,9 @@ export function send<P extends keyof Requests>(socket: string, path: P, body: Re
 // one token would otherwise take the machine from each other again and again. It ends the process then with process.exit, which unlike closing
 // the server of serve leaves its socket where it is: the client that replaced it may run on this machine and have put its own socket at
 // that path already. methods are what the control plane may ask of the client (see link.ts), and joined is called with the machine that
-// each successful hello names. Returns a function that returns the link of the connection while one is in, else null (see serve).
+// each successful hello names. release keeps the client to the release that the control plane runs (see ClientRelease): the hello says
+// what it runs, each successful hello tells it the release of the control plane, and each refusal for another protocol has it ask for
+// that release outside the protocol. Returns a function that returns the link of the connection while one is in, else null (see serve).
 export function run(
   {
     url,
@@ -249,6 +253,7 @@ export function run(
   }: Pick<Config, 'url' | 'token' | 'services'> & { ownerChannel?: string; runtime: string },
   log: (s: string) => void,
   methods: Methods<ClientApi>,
+  release: Pick<ClientRelease, 'hello' | 'connected' | 'refused'>,
   joined: (machine: ControlApi['hello']['result']['machine']) => void = () => {},
 ) {
   let wait = 1000,
@@ -289,6 +294,7 @@ export function run(
             services: Object.keys(services),
             ...(ownerChannel && { ownerChannel }),
             runtime,
+            ...release.hello(),
           },
           { timeoutMs: 10000 },
         );
@@ -298,6 +304,7 @@ export function run(
         current = { ws, peer };
         log(`已连接控制面，机器「${r.machine.name}」`);
         joined(r.machine);
+        release.connected(r.release);
       } catch {
         ws.close();
       }
@@ -312,7 +319,9 @@ export function run(
         clearTimeout(timer);
         log(what + '，不再重连');
         process.exit(0);
-      } else again(what);
+      }
+      if (e.code === closeCodes.version) void release.refused();
+      again(what);
     });
   };
   connect();
@@ -412,6 +421,15 @@ export async function main(argv: string[], env = process.env) {
   // Without its socket the client runs on, and only bridge-schedule, bridge-skill, bridge-message, bridge-task, bridge-call and
   // bridge-knowledge fail on this machine. The runtime joins the agent network under the name of the machine that each hello gives.
   const socket = clientSocket(env);
+  // The client of an installed release follows the release of the control plane and exits to switch to it, for its service to start it
+  // again (see follow.ts); one that runs from a checkout never updates itself.
+  const release = new ClientRelease({
+    installed: installation(),
+    base: releaseUrl(config.url),
+    token: config.token,
+    log,
+    exit: () => process.exit(0),
+  });
   const peer = run(
     { ...config, ownerChannel: ownerChannel?.name, runtime: runtime.name },
     log,
@@ -419,7 +437,13 @@ export async function main(argv: string[], env = process.env) {
       ping: () => ({}),
       ...methods({ env: shellEnv, ownerChannel, services: config.services }),
       ...runtimeMethods(runtime),
+      prepareRelease: ({ release: named }) => {
+        const valid = releaseOf(named);
+        if (!valid) throw Object.assign(Error('发布版无效'), { code: 'invalid_params' });
+        return release.prepare(valid);
+      },
     },
+    release,
     (machine) => runtime.network?.join(machine.name, () => peer()),
   );
   serve(socket, peer).catch((e) =>

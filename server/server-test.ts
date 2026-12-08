@@ -231,9 +231,11 @@ test('the server changes the defaults of a binding that exists and creates none,
       'machines',
       'projects',
       'registration',
+      'release',
       'schedules',
       'skills',
       'topics',
+      'update',
       'version',
     ]);
     assert.deepEqual(s.projects, [
@@ -1265,6 +1267,47 @@ test('the server keeps skills for the console and the access key alone: the stat
     assert.deepEqual(await api('skills/remove', { name: 'alpha' }), { status: 200, body: { ok: true } });
     assert.deepEqual((await api('state')).body.skills, []);
     assert.deepEqual(await api('skills/read?name=alpha'), { status: 400, body: { error: 'skill 不存在：alpha' } });
+  } finally {
+    await server.stop();
+    fs.rmSync(dir, { recursive: true });
+  }
+});
+test("an update is the owner's alone: the access key or the console may ask for one, a machine token may not, and a control plane that runs from a checkout refuses it; the release endpoints take only a machine token, and the state names no release and no update", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-')),
+    state = path.join(dir, 'state'),
+    port = await freePort(),
+    origin = `http://127.0.0.1:${port}`;
+  fs.mkdirSync(state);
+  fs.writeFileSync(
+    path.join(state, 'state.json'),
+    JSON.stringify({ machines: [{ id: 'm', name: 'machine-b', enabled: true }] }),
+  );
+  const server = await bridgeServer(state, port, { BRIDGE_URL: '' });
+  try {
+    const key = fs.readFileSync(path.join(state, 'access-key'), 'utf8').trim();
+    const call = async (p: string, token: string, body?: object): Promise<Answer> => {
+      const r = await fetch(origin + p, {
+        method: body ? 'POST' : 'GET',
+        headers: token ? { authorization: 'Bearer ' + token } : {},
+        body: body && JSON.stringify(body),
+      });
+      return { status: r.status, body: await r.json() };
+    };
+    const { token } = JSON.parse((await call('/api/machines/token', key, { id: 'm' })).body.config);
+    for (const who of [token, 'wrong'])
+      assert.deepEqual(await call('/api/update', who, {}), { status: 401, body: { error: '请先登录' } }, who);
+    assert.deepEqual(await call('/api/update', key, { to: 7 }), { status: 400, body: { error: 'to 应为提交哈希' } });
+    assert.deepEqual(await call('/api/update', key, {}), {
+      status: 400,
+      body: { error: '控制面不是按发布版安装的（见 docs/releases.md），不能自己更新' },
+    });
+    for (const who of ['', key, 'wrong'])
+      for (const p of ['/api/client/release', '/api/client/release/0f9e8d7c6b5a'])
+        assert.deepEqual(await call(p, who), { status: 401, body: { error: 'token 无效' } }, `${p} ${who}`);
+    assert.equal((await call('/api/client/release', token)).status, 404);
+    assert.equal((await call('/api/client/release/0f9e8d7c6b5a', token)).status, 404);
+    const { release, update } = (await call('/api/state', key)).body;
+    assert.deepEqual([release, update], [null, null]);
   } finally {
     await server.stop();
     fs.rmSync(dir, { recursive: true });

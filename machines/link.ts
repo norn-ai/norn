@@ -6,6 +6,7 @@
 
 import type { Kind, PermissionMode, WorkMode } from '../store/state.ts';
 import type { OwnerApi, Timed } from '../messages/owner-channel.ts';
+import type { Release } from '../releases/release.ts';
 import type {
   AgentReply,
   AgentRequest,
@@ -49,7 +50,18 @@ import type {
 // 19: removeWorkspace keeps the whole workspace of a topic while one of its worktrees has changes that are not committed and rejects with
 // code uncommitted_changes, where a client of 18 removes them with it. Topics whose agent sat idle end since (see Lifecycle.exitIdle), so
 // the daily sweep reaches far more workspaces, and a control plane that ends them must not meet a client that would lose such work.
-export const protocol = 19;
+// 20: machines update themselves to the release that the control plane runs (see docs/releases.md). The hello names the release that the
+// client runs and those that did not come up on its machine (release, failedReleases), and its answer the release that the control plane
+// runs (release), to which the client switches when it differs from its own; prepareRelease has a client stage a release before the
+// control plane switches to it. A client of 19 has none of it: it is refused, dials again and again, and never updates itself, so the
+// first move of a machine to the release layout is done by hand. From 20 on, a client that is refused for another protocol still learns
+// the release of the control plane and fetches it outside this protocol, which is why that part must never change, for any client of any
+// later version to find its way: GET <url of its config, http(s) for ws(s)>/release with Authorization: Bearer <its machine token>
+// answers {id, sha256}, the release that the control plane runs, and GET <same>/release/<id> answers the asset of a release that the
+// control plane holds, which the client checks against that SHA-256 (see releaseUrl in follow.ts and answerRelease in updates.ts). The
+// asset carries release.json, and the client starts its entries with --check, and a switch is a trial that the launcher reads (see
+// launcher.mts): those do not change either.
+export const protocol = 20;
 // The kinds of agent whose sessions a topic resumes when it starts again. Both sides read it: the control plane asks the client to resume
 // only a session of one of these kinds, after it checked that no live agent holds it (see Lifecycle.resumable and heldElsewhere), and the
 // client resumes only such a session (see prepareLaunch in ClientApi). Adding Antigravity changed neither the params nor the result of
@@ -239,19 +251,33 @@ export type ClientApi = OwnerApi & {
   deliverNotice: { params: Timed<{ notice: CallNotice }>; result: { response: object } };
   // networkAgents: the agents of the runtime as the network lists them to other machines (see AgentNetwork.agents), with the same codes.
   networkAgents: { params: Timed<{}>; result: { agents: object[] } };
+  // prepareRelease: stages release on this machine from the control plane and checks that it loads (see ClientRelease.prepare in
+  // follow.ts), without switching to it: the client switches once the control plane runs it. It rejects with code not_installed on a
+  // machine that does not run an installed release, release_failed for a release that did not come up here before, and with why otherwise.
+  prepareRelease: { params: Timed<{ release: Release }>; result: {} };
 };
 // What the client of a machine asks of the control plane (see Clients): the hello with which its connection gets in, and the requests of
 // bridge-schedule, bridge-skill, bridge-message, bridge-task and bridge-call, which the client passes on without looking into them (see serve in client.ts).
 // The hello names the services of the client's config (services; the names only), the owner channel that it loaded (ownerChannel, the
-// channel's name, left out when it has none) and the runtime that it loaded (runtime, the runtime's name), and its answer the machine.
+// channel's name, left out when it has none), the runtime that it loaded (runtime, the runtime's name), the release that it runs (release,
+// null when it does not run an installed release) and the releases that did not come up on its machine (failedReleases), and its answer
+// the machine and the release that the control plane runs (null when it does not run an installed release).
 // forward, listAgents and notice are what the Herdr of the client's machine hands its relay (see Network): forward runs request on the
 // Herdr of machine and resolves to its response; listAgents resolves to the agents of every machine in the network, each with its machine;
 // notice delivers notice to the calling agent on machine, or keeps it to deliver later. They reject with code unknown_machine for a machine
 // that Bridge does not know, and offline when the machine is not in the network now or its Herdr did not answer, why in the message.
 export type ControlApi = {
   hello: {
-    params: { protocol: number; host: string; services: string[]; ownerChannel?: string; runtime: string };
-    result: { machine: { id: string; name: string }; heartbeatMs: number };
+    params: {
+      protocol: number;
+      host: string;
+      services: string[];
+      ownerChannel?: string;
+      runtime: string;
+      release: string | null;
+      failedReleases: string[];
+    };
+    result: { machine: { id: string; name: string }; heartbeatMs: number; release: Release | null };
   };
   forward: { params: { machine: string; request: object }; result: { response: object } };
   listAgents: { params: {}; result: { agents: object[] } };

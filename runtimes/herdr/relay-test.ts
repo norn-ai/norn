@@ -405,7 +405,14 @@ async function networkFixture(t: TestContext) {
         ...relayMethods(session, env),
         networkAgents,
       });
-      const hello = await peer.call('hello', { protocol, host: name, services: [], runtime: 'herdr' });
+      const hello = await peer.call('hello', {
+        protocol,
+        host: name,
+        services: [],
+        runtime: 'herdr',
+        release: null,
+        failedReleases: [],
+      });
       current = { ws, peer };
       relay.follow({ name: hello.machine.name, session });
     }

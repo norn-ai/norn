@@ -34,6 +34,8 @@ npm start
 | `BRIDGE_DRAFT_JUDGE` | `off` | 以所有者名义起草的消息是否先交给助手判断（见 [以所有者身份发消息](messages.md)的「助手判断」）：`on` 或 `off`，其他值 Bridge 不会启动 |
 | `BRIDGE_DRAFT_JUDGE_TIMEOUT_S` | `300` | 判断没有到达时，草稿等多少秒后交给所有者确认；正整数，只在 `BRIDGE_DRAFT_JUDGE=on` 时看 |
 | `BRIDGE_URL` | 空 | 管理台对外地址，例如 `http://host:8080`，生成客户端配置时作为控制面地址。只能是 http(s) 地址，不带路径、查询参数和 `#`，末尾的 `/` 会去掉；格式不对时 Bridge 不会启动 |
+| `BRIDGE_RELEASE_REPO` | `norn-ai/norn` | 更新时从哪个 GitHub 仓库的 release 取发布版（见 [发布和更新](releases.md)），给 fork 用 |
+| `BRIDGE_GITHUB_API` | `https://api.github.com` | GitHub API 的地址，给测试和 GitHub Enterprise 用 |
 
 默认允许 localhost、127.0.0.1 和当前主机名访问。通过其他地址访问时配置 `BRIDGE_HOSTS`；`BRIDGE_URL` 中的主机名也需要在允许范围内。当前管理台采用单用户密钥登录；公网部署需要 HTTPS 反向代理。
 

@@ -38,6 +38,47 @@ function framesOf(ws: { addEventListener(type: 'message', listener: (e: { data: 
   });
 }
 const hello = (ws: WebSocket, params: object) => ws.send(JSON.stringify({ id: 1, method: 'hello', params }));
+test('a hello names the release that the client runs and the releases that did not come up on its machine, which the status of the machine shows, and its answer the release that the control plane runs; a refused client shows its release too, and the connected machines are those whose client is in, enabled or not', async () => {
+  const running = { id: '0f9e8d7c6b5a', sha256: 'e'.repeat(64) },
+    f = await clientsFixture({ release: () => running });
+  try {
+    const other = { id: 'm2', name: 'machine-c', enabled: false };
+    f.store.data.machines.push(other);
+    const otherToken = f.clients.issue(other);
+    assert.deepEqual(f.clients.connected(), []);
+    const stale = await dial(f.url, f.token),
+      closed = closeOf(stale);
+    hello(stale, { protocol: protocol + 1, host: 'old', release: '111111111111' });
+    await closed;
+    assert.equal((f.clients.status('m') as Extract<ClientStatus, { state: 'refused' }>).release, '111111111111');
+    const ws = await dial(f.url, f.token),
+      frames = framesOf(ws);
+    hello(ws, {
+      protocol,
+      host: 'machine-b-host',
+      release: '222222222222',
+      failedReleases: ['333333333333', 'not a release', 4, '../444444444444'],
+    });
+    assert.deepEqual((await frames.wait((x) => x.id === 1)).result.release, running);
+    const s = f.clients.status('m') as Extract<ClientStatus, { state: 'online' }>;
+    assert.deepEqual([s.release, s.failedReleases], ['222222222222', ['333333333333']]);
+    const plain = await dial(f.url, otherToken),
+      plainFrames = framesOf(plain);
+    hello(plain, { protocol, host: 'machine-c-host', release: 'checkout' });
+    await plainFrames.wait((x) => x.id === 1);
+    const c = f.clients.status('m2') as Extract<ClientStatus, { state: 'online' }>;
+    assert.deepEqual([c.release, c.failedReleases], [null, []]);
+    assert.deepEqual(
+      f.clients.connected().map((m) => m.id),
+      ['m', 'm2'],
+    );
+    ws.close();
+    plain.close();
+    await until(() => !f.clients.connected().length, 'no client is in');
+  } finally {
+    f.close();
+  }
+});
 test("the control plane takes a client at /api/client only from an allowed Host, with its machine's token and after a hello with its protocol; it refuses with a close code and a reason, and a machine keeps the reason of a refused version, logged once, until a client gets in", async () => {
   let hostAllowed = false;
   const f = await clientsFixture({ allowedHost: () => hostAllowed, helloMs: 200 });
@@ -55,7 +96,7 @@ test("the control plane takes a client at /api/client only from an allowed Host,
       hello(ws, { protocol: p, host: 'old' });
       assert.deepEqual(await closed, [closeCodes.version, refused(typeof p === 'number' ? p : '未知')]);
     }
-    assert.deepEqual(f.clients.status('m'), { state: 'refused', error: refused(protocol + 1) });
+    assert.deepEqual(f.clients.status('m'), { state: 'refused', error: refused(protocol + 1), release: null });
     assert.deepEqual(f.clients.status('other'), { state: 'offline' });
     assert.deepEqual(
       f.store.data.logs.filter((l) => l.level === 'error').map((l) => l.message),
@@ -66,7 +107,7 @@ test("the control plane takes a client at /api/client only from an allowed Host,
     hello(ws, { protocol, host: 'machine-b-host' });
     assert.deepEqual(await frames.wait((x) => x.id === 1), {
       id: 1,
-      result: { machine: { id: 'm', name: 'machine-b' }, heartbeatMs: 15000 },
+      result: { machine: { id: 'm', name: 'machine-b' }, heartbeatMs: 15000, release: null },
     });
     // Online, which the line checks.
     const s = f.clients.status('m') as Extract<ClientStatus, { state: 'online' }>;
@@ -233,6 +274,8 @@ test('a peer that sends a frame no client may send, with or without the right to
       host: 'h',
       services: [],
       runtime: 'herdr',
+      release: null,
+      failedReleases: [],
     });
     assert.equal(f.clients.status('m').state, 'online');
     ws.close();
@@ -250,6 +293,8 @@ test('the control plane pings each client every heartbeat and drops one that doe
         host: 'a',
         services: [],
         runtime: 'herdr',
+        release: null,
+        failedReleases: [],
       });
     assert.equal(result.heartbeatMs, 100);
     await later(450);
@@ -335,7 +380,7 @@ test("a machine's client gets in with the token that the console generates and t
       mismatch = `版本不一致：控制面协议 ${protocol}，客户端协议 ${protocol + 1}`;
     hello(stale, { protocol: protocol + 1, host: 'old' });
     assert.deepEqual(await staleClosed, [closeCodes.version, mismatch]);
-    assert.deepEqual((await machine()).client, { state: 'refused', error: mismatch });
+    assert.deepEqual((await machine()).client, { state: 'refused', error: mismatch, release: null });
     // The client with the token gets in; one with another token does not.
     const config = configFile(dir, 'client.json', issued.body.config),
       first = start(config);

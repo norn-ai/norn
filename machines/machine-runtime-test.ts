@@ -99,7 +99,7 @@ test('a command that runs past the timeout the control plane gave it is killed b
         got.push(params);
         return new Promise(() => {});
       },
-    }).call('hello', { protocol, host: 'h', services: [], runtime: 'herdr' });
+    }).call('hello', { protocol, host: 'h', services: [], runtime: 'herdr', release: null, failedReleases: [] });
     const started = Date.now();
     await assert.rejects(
       g.clients.call(g.store.data.machines[0], 'agentList', {}, { timeoutMs: 200 }),

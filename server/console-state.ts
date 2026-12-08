@@ -16,6 +16,7 @@ import type { ListedAgent } from '../machines/runtime.ts';
 import type { ClientStatus } from '../machines/clients.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Registrations } from '../feishu/registration.ts';
+import type { UpdateRecord } from '../releases/updates.ts';
 // What the console reads from /api/state (see state in server.ts, and web/src). Types only: the server builds it and the console reads it,
 // both with these types.
 
@@ -96,6 +97,11 @@ export type ConsoleSchedule = Omit<Schedule, 'active' | 'sent' | 'pendingMessage
 export type ConsoleState = {
   host: string;
   version: string;
+  // The release that the control plane runs, null when it runs from a checkout (see release.ts); the release of each machine is in the
+  // status of its client.
+  release: { id: string; commit: string } | null;
+  // The latest update to a release and how it went, null before the first (see updates.ts).
+  update: UpdateRecord | null;
   registration: ReturnType<Registrations['status']>;
   machines: ConsoleMachine[];
   apps: ReturnType<Platforms['status']>[];
