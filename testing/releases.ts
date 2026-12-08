@@ -170,3 +170,24 @@ export async function fakeGitHub(releases: Published[], options: { latest?: stri
     close: () => server.close(),
   };
 }
+// An HTTP proxy on a port of this machine, in front of fakeGitHub. A client that uses a proxy asks it for an http:// address with the
+// whole address in the request line, and the proxy makes the request itself and passes the answer back; an https:// address would be asked
+// for with CONNECT instead, which the plain http:// fakeGitHub never needs. requests are the addresses it was asked for, in order.
+export async function fakeProxy() {
+  const requests: string[] = [];
+  const server = http.createServer((req, res) => {
+    requests.push(req.url!);
+    const forwarded = http.request(req.url!, { method: req.method, headers: req.headers }, (answer) => {
+      res.writeHead(answer.statusCode!, answer.headers);
+      answer.pipe(res);
+    });
+    forwarded.on('error', () => res.destroy());
+    req.pipe(forwarded);
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    requests,
+    close: () => server.close(),
+  };
+}

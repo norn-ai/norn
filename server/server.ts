@@ -374,7 +374,7 @@ const updates = new Updates({
   installed,
   file: path.join(dir, 'update.json'),
   find: (to) => findRelease(releases, to),
-  download: downloadTo,
+  download: (url, file) => downloadTo(releases, url, file),
   connected: () => clients.connected(),
   prepare: (m, release, timeoutMs) => clients.call(m, 'prepareRelease', { release }, { timeoutMs }),
   restart: () => stop(),

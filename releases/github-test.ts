@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { findRelease, downloadTo, sourceFrom } from './github.ts';
 import { assert, type Thrown } from '../testing/fixtures.ts';
-import { fakeGitHub, fakeRoot } from '../testing/releases.ts';
+import { fakeGitHub, fakeProxy, fakeRoot } from '../testing/releases.ts';
 const [a, b] = ['0f9e8d7c6b5a', '0000000bbbbb'];
 test('the latest release is the tag that github.com redirects /releases/latest to, read without following the redirect and without the GitHub API; its .sha256 and its asset come from the download address of that tag, through the redirect to storage', async () => {
   const github = await fakeGitHub([
@@ -19,7 +19,7 @@ test('the latest release is the tag that github.com redirects /releases/latest t
       url: `${github.url}/norn-ai/norn/releases/download/norn-${b}/norn-${b}.tar.gz`,
     });
     const file = path.join(root, 'asset');
-    await downloadTo(latest.url, file);
+    await downloadTo(github.source, latest.url, file);
     assert.equal(fs.readFileSync(file, 'utf8'), 'asset of b');
     assert.ok(github.requests.every((r) => r.userAgent === 'norn'));
     assert.ok(github.requests.some((r) => r.url.startsWith('/objects/')));
@@ -59,7 +59,7 @@ test('a repository without releases, a latest release that is not norn’s, a re
     await assert.rejects(findRelease(foreign.source), /最新的发布版 v1.0 不是 norn 的发布版/);
     await assert.rejects(findRelease(partial.source), new RegExp(`发布版 norn-${a} 缺少 .sha256`));
     const release = await findRelease(assetless.source);
-    await assert.rejects(downloadTo(release.url, path.join(root, 'asset')), /回答 404/);
+    await assert.rejects(downloadTo(assetless.source, release.url, path.join(root, 'asset')), /回答 404/);
     await assert.rejects(findRelease(bad.source), new RegExp(`norn-${a} 的 .sha256 不是 SHA-256`));
     await assert.rejects(findRelease(limited.source), /GitHub 对 .*\/releases\/latest 回答 429/);
   } finally {
@@ -67,10 +67,50 @@ test('a repository without releases, a latest release that is not norn’s, a re
     fs.rmSync(root, { recursive: true });
   }
 });
-test('the repository and the address of GitHub come from BRIDGE_RELEASE_REPO and BRIDGE_GITHUB_URL, for a fork or a test, else norn-ai/norn on github.com', () => {
-  assert.deepEqual(sourceFrom({}), { repo: 'norn-ai/norn', site: 'https://github.com' });
-  assert.deepEqual(sourceFrom({ BRIDGE_RELEASE_REPO: 'someone/norn', BRIDGE_GITHUB_URL: 'http://127.0.0.1:9/' }), {
-    repo: 'someone/norn',
-    site: 'http://127.0.0.1:9',
-  });
+test('with BRIDGE_GITHUB_PROXY the requests to GitHub go through that proxy: the latest redirect, the .sha256 and the asset, with their redirects to storage; without it they go straight, and the other requests of the process never go through it', async () => {
+  const github = await fakeGitHub([{ id: a, body: 'asset of a' }]);
+  const proxy = await fakeProxy();
+  const root = fakeRoot();
+  try {
+    const proxied = sourceFrom({ BRIDGE_GITHUB_URL: github.url, BRIDGE_GITHUB_PROXY: proxy.url });
+    const release = await findRelease(proxied);
+    await downloadTo(proxied, release.url, path.join(root, 'asset'));
+    assert.equal(fs.readFileSync(path.join(root, 'asset'), 'utf8'), 'asset of a');
+    assert.deepEqual(proxy.requests, [
+      `${github.url}/norn-ai/norn/releases/latest`,
+      `${release.url}.sha256`,
+      `${github.url}/objects/norn-${a}.tar.gz.sha256`,
+      release.url,
+      `${github.url}/objects/norn-${a}.tar.gz`,
+    ]);
+    assert.ok(github.requests.every((r) => r.userAgent === 'norn'));
+
+    await (await fetch(`${github.url}/elsewhere`)).text();
+    const direct = sourceFrom({ BRIDGE_GITHUB_URL: github.url });
+    await downloadTo(direct, (await findRelease(direct)).url, path.join(root, 'direct'));
+    assert.equal(fs.readFileSync(path.join(root, 'direct'), 'utf8'), 'asset of a');
+    assert.equal(github.requests.length, 11);
+    assert.equal(proxy.requests.length, 5, 'nothing else went through the proxy');
+  } finally {
+    proxy.close();
+    github.close();
+    fs.rmSync(root, { recursive: true });
+  }
+});
+test('the repository, the address of GitHub and the proxy to it come from BRIDGE_RELEASE_REPO, BRIDGE_GITHUB_URL and BRIDGE_GITHUB_PROXY, else norn-ai/norn on github.com, reached straight; a proxy that is no http(s) address is refused, since Node would go around it', () => {
+  assert.deepEqual(sourceFrom({}), { repo: 'norn-ai/norn', site: 'https://github.com', proxy: undefined });
+  assert.deepEqual(
+    sourceFrom({
+      BRIDGE_RELEASE_REPO: 'someone/norn',
+      BRIDGE_GITHUB_URL: 'http://127.0.0.1:9/',
+      BRIDGE_GITHUB_PROXY: 'http://proxy.example:3128',
+    }),
+    { repo: 'someone/norn', site: 'http://127.0.0.1:9', proxy: 'http://proxy.example:3128' },
+  );
+  for (const proxy of ['proxy.example:3128', 'socks5://proxy.example:1080', 'no address'])
+    assert.throws(
+      () => sourceFrom({ BRIDGE_GITHUB_PROXY: proxy }),
+      /BRIDGE_GITHUB_PROXY 应为代理的 http\(s\) 地址/,
+      proxy,
+    );
 });

@@ -33,7 +33,7 @@ async function controlPlane({ plan = {}, answers = {} }: { plan?: Plan; answers?
       installed: { root, release, commit: release },
       file: path.join(root, 'state', 'update.json'),
       find: (to) => findRelease(github.source, to),
-      download: downloadTo,
+      download: (url, file) => downloadTo(github.source, url, file),
       connected: () => machines,
       prepare: async (m, release, timeoutMs) => {
         prepared.push({ machine: m.name, release, timeoutMs });
