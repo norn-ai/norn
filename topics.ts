@@ -223,17 +223,25 @@ function waitingInOrder(handbacks: Handback[]) {
     handback.opened != null && once.slice(i + 1).some((later) => later.opened === handback.opened);
   return once.filter((handback, i) => !superseded(handback, i));
 }
-// What the agent gets when it is free: Feishu digests framed with digestLead, then self-framed held notices (such as draft outcomes),
-// and then each handback, which frames itself.
+// What the agent gets when it is free: held items in the order they arrived, with digestLead before each run of consecutive
+// Feishu digests (not before self-framed Bridge notices), followed by any overflow note and handbacks.
 function handoverPrompt(digests: Digest[], dropped: number, handbacks: Handback[]) {
-  const feishuDigests = digests.filter((item) => !item.notice);
-  const heldNotices = digests.filter((item) => item.notice);
   const parts: string[] = [];
-  if (feishuDigests.length || dropped) {
-    parts.push(digestPrompt(feishuDigests, dropped));
+  let inDigestRun = false;
+  for (const item of digests) {
+    if (item.notice) {
+      inDigestRun = false;
+      parts.push(item.text);
+    } else {
+      if (!inDigestRun) {
+        parts.push(digestLead);
+        inDigestRun = true;
+      }
+      parts.push(item.text);
+    }
   }
-  for (const item of heldNotices) {
-    parts.push(item.text);
+  if (dropped) {
+    parts.push(droppedNote(dropped));
   }
   for (const handback of handbacks) {
     parts.push(handback.text);
@@ -249,7 +257,7 @@ function handoverNotice(digests: Digest[], handbacks: Handback[]) {
     '\n',
   );
 }
-const droppedNote = (count: number) => `（更早的 ${count} 份摘要太多，没有转交）`;
+const droppedNote = (count: number) => `（更早的 ${count} 条消息太多，没有转交）`;
 // The thread says only how many: the members of the topic's chat see it.
 const handedOver = (count: number) => `助手转来 ${count} 份相关的新消息摘要，已交给 Agent`;
 // Log lines of this kind name how many digests, never what they say.
@@ -264,11 +272,6 @@ function capped(digests: Digest[]) {
     dropped++;
   }
   return { kept, dropped };
-}
-function digestPrompt(digests: Digest[], dropped: number) {
-  const parts = digests.length ? [digestLead, ...digests.map((digest) => digest.text)] : [];
-  if (dropped) parts.push(droppedNote(dropped));
-  return parts.join('\n\n');
 }
 // Whether the end that the agent of topic t asked for (see AgentTasks) is due: the turn in which it asked has ended.
 const ending = (t: Topic, agent: AgentState) => t.endRequest != null && turnEnded(t.endRequest.stateSeq, agent);
