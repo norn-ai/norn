@@ -150,6 +150,23 @@ test('returns task, location, Feishu thread link, and transcript for a running t
   }
 });
 
+test('a topic in the background has no link to Feishu, where it has no thread', async () => {
+  const f = setup('background');
+  try {
+    f.addTopic({ background: true, rootId: '', askedBy: 't0' });
+    const detail = new TopicDetail(f.store, {
+      tasks: f.tasks,
+      getMessage: async () => assert.fail('a topic in the background has no root message to read'),
+      readTranscript: async () => ({ found: true, incomplete: false, entries: [] }),
+    });
+    const answer = await detail.get('t1');
+    assert.equal(answer.status, 200);
+    assert.ok(answer.status === 200 && !('feishuUrl' in answer.body) && !('feishuUrlKind' in answer.body));
+  } finally {
+    f.close();
+  }
+});
+
 test('reads transcript for closed topics and adopted topics via session id', async () => {
   const f = setup('closed-and-adopted');
   try {

@@ -1,5 +1,5 @@
 import type { ClientStatus } from '../../machines/clients.ts';
-import type { ConsoleRun, ConsoleSchedule, ConsoleState } from '../../server/console-state.ts';
+import type { ConsoleRun, ConsoleSchedule, ConsoleState, ConsoleTopic } from '../../server/console-state.ts';
 import type {
   KnowledgeActor,
   KnowledgeConfidence,
@@ -149,6 +149,16 @@ const topicStates: Badges = {
 export function topicStatus(state: string) {
   const [tone, label] = topicStates[state] || ['neutral', state];
   return { tone, label };
+}
+
+// Where a topic comes from, as the session list and detail name it: the binding of its chat, or, for a topic that an agent asked in the
+// background and that no chat shows, that it is such a call and which topic asked it.
+export function topicSource(topic: ConsoleTopic, topics: ConsoleTopic[], bindings: Binding[]) {
+  if (topic.background) {
+    const asker = topics.find((t) => t.id === topic.askedBy);
+    return asker ? `后台调用 · 由「${asker.title}」发起` : '后台调用';
+  }
+  return bindings.find((b) => b.id === topic.bindingId)?.name || topic.chatId;
 }
 
 const taskStates: Badges = {

@@ -167,8 +167,9 @@ Agent 要把一件事交给新的 Agent 另外做时，`bridge-task open` 在 `-
 - 本来要发到线程里的提示（启动失败、Agent 在终端里等待操作、未能恢复会话、任务没有结束等）记进控制台日志，类别是「话题通知」，写作「<Agent 名>（后台）：<提示>」，所有者在管理台的日志里看得到。
 - 不给后台话题加新的权限处理：Agent 停在确认界面上时没有卡片，Agent 在终端里等着；提请求的 Agent 的消息遇到它在等确认时，「没能处理你的消息：Agent … 正在等待确认……」照常交回去。要人处理时，所有者去管理台或 Herdr 的 pane 里看。
 - 后台话题里的 Agent 不能用 `bridge-message` 和 `bridge-schedule`，拒绝时告诉它把要说的写进回复：起草的消息和提交的定时任务都要所有者在卡片上确认，后台话题没有发卡片的地方。发进话题的定时任务（`into`）也不能指向后台话题。`bridge-task` 照常能用，包括再用 `ask` 请别的 Agent，那时交回来的提示同样不发。
+- 管理台「会话」页的列表里，后台话题的来源写作「后台调用 · 由「<提请求的话题的标题>」发起」，详情里同样写明，能读对话记录，没有「在飞书中打开」的链接。
 
-**实现。** 标记在话题上，几处发东西的地方各自跳过：`Topics.relay` 不把回复交给 thread sink（回复仍记为任务的输出），`Topics.notify` 改记日志，`Topics.turnOrigin` 不开 COT，`RequestCards.hasChanges` 不发审批和提问卡片，`Handovers.give` 不发交出时的提示，`Messages.show` 不发任务结束和重新打开的提示，`AgentTasks.continueAsked` 不在线程里发消息。`Topics.post` 对后台话题直接拒绝（错误码 `no_thread`），所以漏掉的地方会失败、记日志，而不是发到飞书。
+**实现。** 标记在话题上，几处发东西的地方各自跳过：`Topics.relay` 不把回复交给 thread sink（回复仍记为任务的输出），`Topics.notify` 改记日志，`Topics.turnOrigin` 不开 COT，`RequestCards.hasChanges` 不发审批和提问卡片，`Handovers.give` 不发交出时的提示，`Messages.show` 不发任务结束和重新打开的提示，`AgentTasks.continueAsked` 不在线程里发消息，`TopicDetail.feishuLink` 不给链接。`Topics.post` 对后台话题直接拒绝（错误码 `no_thread`），所以漏掉的地方会失败、记日志，而不是发到飞书。
 
 选话题上的标记，而不是另造一种不往外发的聊天，是因为后台话题要沿用话题的全部机制（接着问、恢复会话、交回回复和失败、工作目录的生命周期），这些都挂在话题上；而聊天是绑定，管理台的绑定页、`bridge-task chats` 和路由都会把一个不往外发的假聊天当成真的列出来、用起来。也没有像定时任务的独立运行那样另写一个执行器：独立运行一轮就关掉 Agent，接不上话。
 

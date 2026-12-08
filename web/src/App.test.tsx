@@ -842,6 +842,53 @@ test('sessions page defaults to non-closed topics, switches to all, filters by s
   ]);
 });
 
+test('sessions page marks a topic that an agent asked in the background with the topic that asked it, in the list and the detail, which has no Feishu link', async () => {
+  const state = sampleState();
+  state.topics.push({
+    id: 't-bg',
+    bindingId: 'b-1',
+    appId: 'app-1',
+    chatId: 'oc_1',
+    rootId: '',
+    machineId: 'm-1',
+    agent: 'w1:p9',
+    agentName: 'feishu-tbg',
+    title: '评审登录改动',
+    state: 'ready',
+    error: '',
+    replySeq: 0,
+    createdAt: Date.UTC(2026, 8, 30, 1, 0),
+    projectId: 'p-1',
+    background: true,
+    askedBy: 't-1',
+  });
+  stubFetch({
+    '/api/state': state,
+    '/api/topics/detail?id=t-bg': {
+      id: 't-bg',
+      title: '评审登录改动',
+      state: 'ready',
+      error: '',
+      createdAt: Date.UTC(2026, 8, 30, 1, 0),
+      chatName: '个人助手',
+      machineName: 'machine-b',
+      agentName: 'feishu-tbg',
+      agent: 'w1:p9',
+      adopted: false,
+      transcript: { status: 'no_session' },
+    },
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await screen.findByRole('button', { name: /^会话\d/ }));
+  const item = screen.getByRole('button', { name: /评审登录改动/ });
+  expect(item.querySelector('.md-item-meta')!.textContent).toBe('后台调用 · 由「修复登录页」发起 · webapp');
+  await user.click(item);
+  const detail = document.querySelector<HTMLElement>('.md-detail')!;
+  expect(await within(detail).findByText('后台调用 · 由「修复登录页」发起')).toBeTruthy();
+  expect(within(detail).queryByRole('link', { name: /在飞书中打开/ })).toBeNull();
+});
+
 test('bindings page shows session counts and jumps to sessions page pre-filtered by that binding', async () => {
   const state = sampleState();
   state.bindings.push({
