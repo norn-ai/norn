@@ -116,12 +116,14 @@ export function fakeNpm() {
   };
 }
 // A release that fakeGitHub publishes: its id, and its asset as body or as the file, else a text that names it. missing leaves out one of
-// its two assets, and digest replaces what its .sha256 holds.
+// its two files, and digest replaces what its .sha256 holds.
 export type Published = { id: string; body?: string; file?: string; missing?: 'asset' | 'sha256'; digest?: string };
-// GitHub for the releases of norn-ai/norn on a port of this machine: the API that the control plane asks (the latest release, the list),
-// and downloads that answer with a redirect to another path, as GitHub's go to its storage. The last of releases is the latest; other names
-// tags of releases that are not norn's. requests are what it was asked, with the User-Agent of each; digest(id) is the SHA-256 of an asset.
-export async function fakeGitHub(releases: Published[], { other = [] }: { other?: string[] } = {}) {
+// github.com for the releases of norn-ai/norn on a port of this machine, as the control plane reads it. /releases/latest redirects to the
+// page of the tag of the latest release, the last of releases (or latest, such as a tag that is not norn's), and without releases to the
+// list of releases; a download redirects to another path, as GitHub's go to its storage. status, when given, is what every request is
+// answered with, as a GitHub that refuses. requests are what it was asked, with the User-Agent of each; digest(id) is the SHA-256 of an
+// asset.
+export async function fakeGitHub(releases: Published[], options: { latest?: string; status?: number } = {}) {
   const repo = 'norn-ai/norn',
     requests: { url: string; userAgent?: string }[] = [];
   const find = (id: string) => releases.find((r) => r.id === id);
@@ -133,39 +135,28 @@ export async function fakeGitHub(releases: Published[], { other = [] }: { other?
       .digest('hex');
   const server = http.createServer((req, res) => {
     requests.push({ url: req.url!, userAgent: req.headers['user-agent'] });
-    const url = new URL(req.url!, base);
-    const json = (code: number, data: unknown) => {
-      res.writeHead(code, { 'content-type': 'application/json' });
-      res.end(JSON.stringify(data));
+    const { pathname } = new URL(req.url!, base);
+    const answer = (status: number, location?: string) => {
+      res.writeHead(status, location ? { location } : { 'content-type': 'text/html' });
+      res.end(location ? '' : '<html>a page</html>');
     };
-    const asset = (r: Published, name: string) => ({
-      name,
-      browser_download_url: `${base}/download/norn-${r.id}/${name}`,
-    });
-    const described = (r: Published) => ({
-      tag_name: `norn-${r.id}`,
-      draft: false,
-      prerelease: false,
-      assets: [
-        ...(r.missing === 'asset' ? [] : [asset(r, `norn-${r.id}.tar.gz`)]),
-        ...(r.missing === 'sha256' ? [] : [asset(r, `norn-${r.id}.tar.gz.sha256`)]),
-      ],
-    });
-    if (url.pathname === `/repos/${repo}/releases/latest`)
-      return releases.length ? json(200, described(releases.at(-1)!)) : json(404, { message: 'Not Found' });
-    if (url.pathname === `/repos/${repo}/releases`)
-      return json(200, [
-        ...[...releases].reverse().map(described),
-        ...other.map((tag) => ({ tag_name: tag, draft: false, prerelease: false, assets: [] })),
-      ]);
-    const download = /^\/download\/norn-[0-9a-f]{12}\/(.+)$/.exec(url.pathname);
-    if (download) {
-      res.writeHead(302, { location: `${base}/objects/${download[1]}` });
-      return res.end();
+    if (options.status) return answer(options.status);
+    if (pathname === `/${repo}/releases/latest`) {
+      const tag = options.latest ?? (releases.length ? `norn-${releases.at(-1)!.id}` : null);
+      return answer(302, tag ? `${base}/${repo}/releases/tag/${tag}` : `${base}/${repo}/releases`);
     }
-    const stored = /^\/objects\/norn-([0-9a-f]{12})\.tar\.gz(\.sha256)?$/.exec(url.pathname),
+    const download =
+      /^\/norn-ai\/norn\/releases\/download\/norn-([0-9a-f]{12})\/(norn-([0-9a-f]{12})\.tar\.gz(\.sha256)?)$/.exec(
+        pathname,
+      );
+    if (download) {
+      const r = find(download[1]);
+      const published = r && download[3] === r.id && r.missing !== (download[4] ? 'sha256' : 'asset');
+      return published ? answer(302, `${base}/objects/${download[2]}`) : answer(404);
+    }
+    const stored = /^\/objects\/norn-([0-9a-f]{12})\.tar\.gz(\.sha256)?$/.exec(pathname),
       r = stored && find(stored[1]);
-    if (!stored || !r) return json(404, { message: 'Not Found' });
+    if (!stored || !r) return answer(404);
     if (stored[2]) return res.end(r.digest ?? `${digest(r.id)}  norn-${r.id}.tar.gz\n`);
     res.end(bodyOf(r));
   });
@@ -173,7 +164,7 @@ export async function fakeGitHub(releases: Published[], { other = [] }: { other?
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return {
     url: base,
-    source: { repo, api: base },
+    source: { repo, site: base },
     requests,
     digest,
     close: () => server.close(),

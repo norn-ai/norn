@@ -78,7 +78,7 @@ npm start
    WantedBy=default.target
    ```
 
-   `PORT`、`BRIDGE_URL`、`BRIDGE_HOSTS` 这类设置写在 `~/.config/systemd/user/herdr-bridge.service.d/` 下的 drop-in 里（`[Service]` 里加 `Environment=...`）；不需要设置 `BRIDGE_STATE`，按发布版安装的控制面默认用 `~/apps/norn/state`。`Restart=always` 让服务在任何退出之后都再启动：控制面切换发布版正是以退出完成的，`RestartSec=2` 让切换只停两秒。控制面要能访问 `api.github.com` 和 GitHub 下载 release 用的地址；需要经代理时，在 drop-in 里设置 `https_proxy` 和 `NODE_USE_ENV_PROXY=1`（只影响控制面自己的请求，客户端不经代理）。
+   `PORT`、`BRIDGE_URL`、`BRIDGE_HOSTS` 这类设置写在 `~/.config/systemd/user/herdr-bridge.service.d/` 下的 drop-in 里（`[Service]` 里加 `Environment=...`）；不需要设置 `BRIDGE_STATE`，按发布版安装的控制面默认用 `~/apps/norn/state`。`Restart=always` 让服务在任何退出之后都再启动：控制面切换发布版正是以退出完成的，`RestartSec=2` 让切换只停两秒。控制面要能访问 `github.com` 和 GitHub 下载 release 时跳转到的存储地址（不用 GitHub API）；需要经代理时，在 drop-in 里设置 `https_proxy` 和 `NODE_USE_ENV_PROXY=1`（只影响控制面自己的请求，客户端不经代理）。
 
 4. 每台运行 Agent 的机器（包括控制面所在的那台）：用 systemd 用户服务或者 launchd 运行客户端，见下面「客户端的 systemd 服务」和「macOS 上的 launchd」，再放好包装脚本（见下面「Agent 命令的包装脚本」）。
 
@@ -97,7 +97,7 @@ npm start
 | `BRIDGE_DRAFT_JUDGE_TIMEOUT_S` | `300` | 判断没有到达时，草稿等多少秒后交给所有者确认；正整数，只在 `BRIDGE_DRAFT_JUDGE=on` 时看 |
 | `BRIDGE_URL` | 空 | 管理台对外地址，例如 `http://host:8080`，生成客户端配置时作为控制面地址。只能是 http(s) 地址，不带路径、查询参数和 `#`，末尾的 `/` 会去掉；格式不对时 Bridge 不会启动 |
 | `BRIDGE_RELEASE_REPO` | `norn-ai/norn` | 更新时从哪个 GitHub 仓库的 release 取发布版（见 [发布和更新](releases.md)），给 fork 用 |
-| `BRIDGE_GITHUB_API` | `https://api.github.com` | GitHub API 的地址，给测试和 GitHub Enterprise 用 |
+| `BRIDGE_GITHUB_URL` | `https://github.com` | GitHub 的地址，更新时从这里的 release 页面和下载地址取发布版，给测试和 GitHub Enterprise 用 |
 
 默认允许 localhost、127.0.0.1 和当前主机名访问。通过其他地址访问时配置 `BRIDGE_HOSTS`；`BRIDGE_URL` 中的主机名也需要在允许范围内。当前管理台采用单用户密钥登录；公网部署需要 HTTPS 反向代理。
 

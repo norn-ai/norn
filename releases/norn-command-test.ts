@@ -80,14 +80,14 @@ test('norn update asks the control plane of this host for the update with the ac
     return [200, states.length > 1 ? states.shift() : states[0]];
   });
   try {
-    const run = await norn(['update', '--to', 'bbbbbbb'], {
+    const run = await norn(['update', '--to', x], {
       env: { BRIDGE_STATE: state, PORT: String(cp.port) },
     });
     assert.equal(run.status, 0, run.err);
     assert.deepEqual(cp.requests[0], {
       method: 'POST',
       path: '/api/update',
-      body: { to: 'bbbbbbb' },
+      body: { to: x },
       authorization: 'Bearer the-key',
     });
     assert.equal(

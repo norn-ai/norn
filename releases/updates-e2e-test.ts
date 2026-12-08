@@ -104,7 +104,7 @@ test('with two real releases, a control plane and the clients of two machines in
       HOME: home,
       PORT: String(port),
       BIND: '127.0.0.1',
-      BRIDGE_GITHUB_API: github.url,
+      BRIDGE_GITHUB_URL: github.url,
     }),
     client(host, 'a'),
     client(elsewhere, 'b'),
@@ -155,7 +155,7 @@ test('with two real releases, a control plane and the clients of two machines in
     // The owner rolls back with norn on the host of the control plane, which follows the update to its end.
     const rollback = await spawned(
       process.execPath,
-      [path.join(host, 'current', 'bin', 'norn.ts'), 'update', '--to', first.id.slice(0, 7)],
+      [path.join(host, 'current', 'bin', 'norn.ts'), 'update', '--to', first.id],
       { ...outside, HOME: home, PORT: String(port) },
     );
     assert.equal(rollback.status, 0, rollback.stderr);

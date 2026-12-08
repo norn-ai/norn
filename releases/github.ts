@@ -1,69 +1,75 @@
 import { assetName, isReleaseId, saveBody } from './release.ts';
 import type { Release } from './release.ts';
-// Where the control plane finds the releases that the workflow published (see docs/releases.md): the GitHub releases of the repository,
-// read through the GitHub API without a token, which a public repository needs no more than the 60 requests an hour that it allows. Only
-// the control plane comes here, and only when the owner asks for an update: clients fetch releases from the control plane.
+// Where the control plane finds the releases that the workflow published (see docs/releases.md): the release pages and downloads of the
+// repository on github.com. Not the GitHub API: without a token it allows 60 requests an hour per address, and a control plane whose
+// address others share finds them used up. Only the control plane comes here, and only when the owner asks for an update: clients fetch
+// releases from the control plane.
 
-// The repository (owner/name) and the address of the GitHub API: BRIDGE_RELEASE_REPO and BRIDGE_GITHUB_API, for a fork or a test.
-export type Source = { repo: string; api: string };
+// The repository (owner/name) and the address of GitHub: BRIDGE_RELEASE_REPO and BRIDGE_GITHUB_URL, for a fork or a test.
+export type Source = { repo: string; site: string };
 export const sourceFrom = (env: NodeJS.ProcessEnv): Source => ({
   repo: env.BRIDGE_RELEASE_REPO || 'norn-ai/norn',
-  api: (env.BRIDGE_GITHUB_API || 'https://api.github.com').replace(/\/$/, ''),
+  site: (env.BRIDGE_GITHUB_URL || 'https://github.com').replace(/\/$/, ''),
 });
 // A release as GitHub publishes it: its id, the SHA-256 that its .sha256 holds, and where its asset downloads from.
 export type Published = Release & { url: string };
-type Described = { tag_name?: unknown; assets?: { name?: unknown; browser_download_url?: unknown }[] };
 
-const headers = { accept: 'application/vnd.github+json', 'user-agent': 'norn' };
-
-async function get(url: string, timeoutMs = 30000) {
-  const res = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
-  if (!res.ok) {
-    const answer = await res.text().catch(() => '');
-    throw Object.assign(Error(`GitHub 回答 ${res.status}：${answer.slice(0, 200)}`), { status: res.status });
+type Options = { timeoutMs?: number; redirect?: 'follow' | 'manual' };
+// GETs url. An answer of 400 or more rejects with its status, and the page that comes with it is left out: GitHub answers with HTML.
+async function get(url: string, { timeoutMs = 30000, redirect = 'follow' }: Options = {}) {
+  const res = await fetch(url, {
+    headers: { 'user-agent': 'norn' },
+    redirect,
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (res.status >= 400) {
+    await res.body?.cancel();
+    throw Object.assign(Error(`GitHub 对 ${url} 回答 ${res.status}`), { status: res.status });
   }
   return res;
 }
 
-// The release to update to: the latest one when to is not given, else the one of commit to, the whole hash or a prefix of at least seven
-// hex digits, among the 100 latest releases. Rejects with why when there is none, or several, or the release lacks its asset or its
-// .sha256.
+// The release to update to: the latest one when to is not given, else the one of commit to, the whole hash or its first 12 hex digits at
+// least, which name its tag. Rejects with why when there is none, or it lacks its .sha256, or that holds no SHA-256.
 export async function findRelease(source: Source, to?: string): Promise<Published> {
-  const releases = `${source.api}/repos/${source.repo}/releases`;
-  if (to === undefined) {
-    try {
-      return await published((await (await get(`${releases}/latest`)).json()) as Described);
-    } catch (e) {
-      throw e.status === 404 ? Error(`仓库 ${source.repo} 还没有发布版`) : e;
-    }
+  let id: string;
+  if (to === undefined) id = await latestRelease(source);
+  else if (/^[0-9a-f]{12,40}$/.test(to)) id = to.slice(0, 12);
+  else throw Error(`--to 应为提交哈希，至少 12 位小写十六进制数字：${to.slice(0, 50)}`);
+  const url = `${source.site}/${source.repo}/releases/download/norn-${id}/${assetName(id)}`;
+  let text: string;
+  try {
+    text = await (await get(url + '.sha256')).text();
+  } catch (e) {
+    if (e.status !== 404) throw e;
+    throw Error(
+      to === undefined
+        ? `发布版 norn-${id} 缺少 .sha256`
+        : `GitHub 上没有提交 ${to} 的发布版 norn-${id}，或者它缺少 .sha256`,
+    );
   }
-  if (!/^[0-9a-f]{7,40}$/.test(to)) throw Error(`--to 应为提交哈希，至少 7 位小写十六进制数字：${to.slice(0, 50)}`);
-  const listed = (await (await get(`${releases}?per_page=100`)).json()) as Described[],
-    tag = `norn-${to.slice(0, 12)}`,
-    found = listed.filter((r) => typeof r.tag_name === 'string' && r.tag_name.startsWith(tag));
-  if (!found.length) throw Error(`没有找到提交 ${to} 的发布版（在最近 100 个发布版里找的）`);
-  if (found.length > 1) throw Error(`${to} 对应不止一个发布版，请多写几位提交哈希`);
-  return published(found[0]);
+  const sha256 = text.split(/\s/)[0];
+  if (!/^[0-9a-f]{64}$/.test(sha256)) throw Error(`发布版 norn-${id} 的 .sha256 不是 SHA-256`);
+  return { id, sha256, url };
 }
 
-// The release that GitHub describes, with the SHA-256 that its .sha256 holds.
-async function published(described: Described): Promise<Published> {
-  const tag = String(described.tag_name),
-    id = tag.replace(/^norn-/, '');
-  if (!isReleaseId(id)) throw Error(`${tag} 不是 norn 的发布版`);
-  const url = (name: string) => {
-    const asset = described.assets?.find((a) => a.name === name)?.browser_download_url;
-    return typeof asset === 'string' ? asset : null;
-  };
-  const asset = url(assetName(id)),
-    digestUrl = url(assetName(id) + '.sha256');
-  if (!asset || !digestUrl) throw Error(`发布版 ${tag} 缺少安装包或它的 .sha256`);
-  const sha256 = (await (await get(digestUrl)).text()).split(/\s/)[0];
-  if (!/^[0-9a-f]{64}$/.test(sha256)) throw Error(`发布版 ${tag} 的 .sha256 不是 SHA-256`);
-  return { id, sha256, url: asset };
+// The id of the latest release. github.com answers /releases/latest with a redirect to the page of the tag of the latest release, which
+// names it, so the redirect is read and not followed; a repository without releases redirects to its list of releases instead.
+async function latestRelease(source: Source) {
+  const url = `${source.site}/${source.repo}/releases/latest`;
+  const res = await get(url, { redirect: 'manual' });
+  await res.body?.cancel();
+  const location = res.headers.get('location');
+  if (res.status < 300 || !location) throw Error(`GitHub 对 ${url} 回答 ${res.status}，没有指向最新的发布版`);
+  const tag = /\/releases\/tag\/([^/]+)$/.exec(new URL(location, url).pathname)?.[1];
+  if (!tag) throw Error(`仓库 ${source.repo} 还没有发布版`);
+  const name = decodeURIComponent(tag),
+    id = name.replace(/^norn-/, '');
+  if (!name.startsWith('norn-') || !isReleaseId(id)) throw Error(`最新的发布版 ${name} 不是 norn 的发布版`);
+  return id;
 }
 
 // Downloads url, following GitHub's redirect to its storage, into file.
 export async function downloadTo(url: string, file: string) {
-  await saveBody(await get(url, 600000), file);
+  await saveBody(await get(url, { timeoutMs: 600000 }), file);
 }
