@@ -21,3 +21,10 @@ test('both HTML entry pages share the norn mark favicon and drop the old herdr d
   expect(connectHtml).not.toContain('data:image/svg+xml');
   expect(existsSync(join(webRoot, indexIcon!.slice(1)))).toBe(true);
 });
+
+test('norn-mark.svg is norn’s own 512x512 mark rather than herdr’s sheep', () => {
+  const mark = readFileSync(join(webRoot, 'src', 'norn-mark.svg'), 'utf8');
+
+  expect(mark).toContain('viewBox="0 0 512 512"');
+  expect(mark).not.toContain('M2794 3710');
+});
