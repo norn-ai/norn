@@ -1,4 +1,5 @@
-// A fake of the JSON API of a Herdr server, for the tests of the relay (relay-test.ts and test.ts): a Unix socket that speaks one JSON
+// A fake of the JSON API of a Herdr server, for the tests of the relay (relay-test.ts, machines/client-test.ts and
+// machines/agent-network-test.ts): a Unix socket that speaks one JSON
 // object per line, as Herdr's server does (see "Relay protocol" in docs/next/website/src/content/docs/socket-api.mdx). The first request
 // on a connection decides what it is. server.relay.register makes it the connection of the relay, answered with what register(machine)
 // gives, ok by default; after that, what the test sends goes to the relay, and each line the relay writes is kept in replies. Any other

@@ -21,7 +21,6 @@
     "skipLibCheck": true
   },
   "include": [
-    "*.ts",
     "bin/*.ts",
     "server/**/*.ts",
     "state/**/*.ts",

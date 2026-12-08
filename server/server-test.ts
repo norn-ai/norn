@@ -1,0 +1,1172 @@
+import test from 'node:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import net from 'node:net';
+import http from 'node:http';
+import { skillLimit } from '../skill-platform/skills.ts';
+import type { AddressInfo } from 'node:net';
+import { fakeHerdrProgram } from '../runtimes/herdr/fake-herdr-program.ts';
+import type { Binding, Skill, Log, AgentConfig, Project } from '../state/state.ts';
+import type { ConsoleMachine, ConsoleTopic } from './console-state.ts';
+import {
+  type Answer,
+  assert,
+  bridgeClient,
+  bridgeDir,
+  bridgeServer,
+  type ClientProcess,
+  configFile,
+  encoded,
+  freePort,
+  git,
+  type Json,
+  later,
+  oldBinding,
+  scriptedHerdr,
+  skillText,
+  spawned,
+  until,
+} from '../testing/fixtures.ts';
+const png = Buffer.from('89504e470d0a1a0a0000', 'hex');
+test('the server changes the defaults of a binding that exists and creates none, lists projects and agent configurations, serves app avatars and reports topics without message ids, the task text, reactions, request cards, COT, a schedule waiting for confirmation, or the sources and drafts of messages sent as the owner', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-')),
+    state = path.join(dir, 'state'),
+    agents = [{ agent: 'claude', pane_id: 'w1:p1', agent_status: 'idle', agent_session: { value: 's-1' } }];
+  fs.mkdirSync(path.join(state, 'avatars'), { recursive: true });
+  fs.writeFileSync(path.join(state, 'avatars', 'app-avatar'), png);
+  fs.writeFileSync(path.join(state, 'avatars', 'app-gone'), png);
+  const topic = {
+    bindingId: 'b-old',
+    appId: 'x',
+    chatId: 'oc_9',
+    rootId: 'om_1',
+    machineId: 'm',
+    workspaceId: 'w1',
+    tabId: 'w1:t1',
+    paneId: 'w1:p1',
+    agentName: 'feishu-1',
+    title: 't',
+    error: '',
+    messageIds: ['om_1'],
+    task: { messageId: 'om_1', content: '密码是 hunter2' },
+    reactions: [{ messageId: 'om_1', reactionId: 'r_1', stateSeq: 1 }],
+    cards: [{ requestId: 1, messageId: 'om_card', title: '权限确认 · Bash' }],
+    cot: { cotId: 'c1', messageId: 'om_cot', origin: 'om_1', stateSeq: 1, toolSeq: 0, waiting: false },
+    proposal: {
+      id: 'p1',
+      kind: 'add',
+      fields: { mode: 'run', cron: '0 9 * * *', timeZone: 'UTC', task: 'x' },
+      messageId: 'om_p',
+      expiresAt: 1,
+    },
+    createdAt: 1,
+    sources: [
+      {
+        chatId: '7001',
+        chatName: '孙栎倩',
+        chatType: 'p2p',
+        messageId: '7002',
+        sender: { id: 'u1', name: '孙栎倩' },
+        at: 1,
+        cardId: 'om_s',
+      },
+    ],
+    drafts: [
+      {
+        id: 'd1',
+        chatId: '7001',
+        chatName: '孙栎倩',
+        chatType: 'p2p',
+        replyTo: '7002',
+        mentions: [],
+        text: '密码是 hunter2',
+        clientId: '00000000-0000-4000-8000-000000000001',
+        state: 'pending',
+        cardId: 'om_d',
+        createdAt: 1,
+      },
+    ],
+  };
+  const app = {
+    name: 'bot',
+    appId: 'cli_test',
+    appSecret: 'secret',
+    domain: 'feishu',
+    allowedUsers: [],
+    enabled: false,
+  };
+  const project = { description: '', repos: [], skills: [], workMode: 'shared' },
+    projects = [
+      { ...project, id: 'p-1', name: 'work', adopted: { machineId: 'm', dir: '~/work' } },
+      { ...project, id: 'p-2', name: 'other' },
+    ];
+  const agentConfigs = [
+    { id: 'c-1', name: 'machine-b · Claude', machineId: 'm', kind: 'claude', permissionMode: 'default' },
+    { id: 'c-2', name: 'machine-b · Codex', machineId: 'm', kind: 'codex' },
+  ];
+  const group = {
+    id: 'b-group',
+    name: '群',
+    appId: 'x',
+    chatId: 'oc_8',
+    chatType: 'group',
+    requireMention: false,
+    enabled: true,
+    defaultProjectId: 'p-1',
+  };
+  const direct = {
+    id: 'b-direct',
+    name: '私聊',
+    appId: 'x',
+    chatId: 'oc_7',
+    chatType: 'p2p',
+    requireMention: false,
+    enabled: true,
+    resident: { projectId: 'p-1', agentConfigId: 'c-1' },
+  };
+  // What waits for the resident agent of the direct chat: a handoff, which begins no session by itself.
+  const handoff = { kind: 'handoff', id: 'handoff:t-old', at: 1, text: '王五在等周报的数据。' };
+  fs.writeFileSync(
+    path.join(state, 'state.json'),
+    JSON.stringify({
+      apps: [
+        { ...app, id: 'app-avatar', avatar: { type: 'image/png', updatedAt: 5 } },
+        { ...app, id: 'app-plain', appId: 'cli_plain' },
+        { ...app, id: 'app-gone', appId: 'cli_gone', avatar: { type: 'image/png', updatedAt: 5 } },
+      ],
+      projects,
+      agentConfigs,
+      // The bindings name their agent configurations, as in a state file of before routed configurations, which the control plane
+      // migrates when it starts (see migrateBindingConfigs).
+      bindings: [
+        {
+          id: 'b-old',
+          name: '旧',
+          appId: 'x',
+          chatId: 'oc_9',
+          chatType: 'group',
+          requireMention: true,
+          enabled: true,
+          defaultProjectId: 'p-1',
+        },
+        group,
+        direct,
+      ].map((b) => ({ ...b, defaultAgentConfigId: 'c-2' })),
+      lastAgentConfigId: 'c-1',
+      topics: [
+        { ...topic, id: 't1', state: 'starting' },
+        { ...topic, id: 't2', bindingId: 'b-keep', state: 'ready' },
+      ],
+      residentInboxes: [{ bindingId: 'b-direct', items: [handoff], seen: [handoff.id] }],
+    }),
+  );
+  const program = fakeHerdrProgram(dir),
+    herdr = program.bin;
+  program.answer(['api', 'snapshot'], {
+    result: {
+      type: 'session_snapshot',
+      snapshot: { agents, panes: [{ pane_id: 'w1:p1', label: '评审' }], tabs: [], workspaces: [] },
+    },
+  });
+  const port = await new Promise<number>((r) => {
+    const s = net.createServer().listen(0, '127.0.0.1', () => {
+      const { port } = s.address() as AddressInfo;
+      s.close(() => r(port));
+    });
+  });
+  const server = spawn(process.execPath, ['server/server.ts'], {
+    cwd: bridgeDir,
+    env: {
+      ...process.env,
+      BRIDGE_STATE: state,
+      PORT: String(port),
+      BIND: '127.0.0.1',
+      BRIDGE_URL: 'http://127.0.0.1:' + port + '/',
+    },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  let client: ClientProcess | undefined;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.stdout.on('data', (d) => {
+        if (String(d).includes('listening')) resolve();
+      });
+      server.on('exit', () => reject(Error('server exited')));
+    });
+    const key = fs.readFileSync(path.join(state, 'access-key'), 'utf8').trim();
+    const api = async (p: string, body?: object): Promise<Answer> => {
+      const r = await fetch(`http://127.0.0.1:${port}/api/${p}`, {
+        method: body ? 'POST' : 'GET',
+        headers: { authorization: 'Bearer ' + key },
+        body: body && JSON.stringify(body),
+      });
+      return { status: r.status, body: await r.json() };
+    };
+    // A first start adds no machine; a new one is offline until its client is in, and connecting it then reports that.
+    assert.deepEqual((await api('state')).body.machines, []);
+    const machineId = (
+      await api('machines/save', { name: 'fake', session: 'default', type: 'local', binary: herdr, enabled: true })
+    ).body.id;
+    const offline = { state: 'offline', agents: [] };
+    assert.deepEqual(await api('machines/connect', { id: machineId }), { status: 200, body: offline });
+    let [m] = (await api('state')).body.machines;
+    assert.deepEqual(m, {
+      id: machineId,
+      name: 'fake',
+      enabled: true,
+      hasToken: false,
+      client: { state: 'offline' },
+      ...offline,
+    });
+    const s = (await api('state')).body;
+    assert.deepEqual(Object.keys(s).sort(), [
+      'agentConfigs',
+      'apps',
+      'bindings',
+      'defaultAgentConfigId',
+      'host',
+      'logs',
+      'machines',
+      'projects',
+      'registration',
+      'schedules',
+      'skills',
+      'topics',
+      'version',
+    ]);
+    assert.deepEqual(s.projects, [
+      { ...project, id: 'p-1', name: 'work', adopted: true },
+      { ...project, id: 'p-2', name: 'other', adopted: false },
+    ]);
+    assert.deepEqual([s.agentConfigs, s.defaultAgentConfigId], [agentConfigs, 'c-1']);
+    assert.deepEqual(
+      s.bindings.map((b: Binding) => b.id),
+      ['b-old', 'b-group', 'b-direct'],
+    );
+    assert.deepEqual(s.bindings.slice(1), [group, direct]);
+    assert.deepEqual(s.apps[0].avatar, { type: 'image/png', updatedAt: 5 });
+    // The topic of the older state file names its agent by the reference that was its pane (see migrateAgentReferences).
+    const {
+      workspaceId,
+      tabId,
+      paneId,
+      messageIds,
+      task,
+      reactions,
+      cards,
+      cot,
+      proposal,
+      sources,
+      drafts,
+      ...listed
+    } = {
+      ...topic,
+      agent: topic.paneId,
+      id: 't1',
+      state: 'failed',
+      error: 'Bridge 重启时 Agent 启动未完成',
+      endedAt: s.topics[0].endedAt,
+    };
+    assert.deepEqual(s.topics[0], listed);
+    assert.equal(typeof s.topics[0].endedAt, 'number');
+    for (const key of ['messageIds', 'task', 'reactions', 'cards', 'cot', 'proposal', 'sources', 'drafts'])
+      assert.equal(key in s.topics[1], false, key);
+    assert.ok(!JSON.stringify(s).includes('hunter2'));
+    // The console only changes the defaults of a binding: other fields sent along are ignored, an agent configuration among them, and a
+    // refused change keeps the saved bindings as they are.
+    assert.deepEqual(
+      await api('bindings/save', {
+        id: 'b-group',
+        defaultProjectId: 'p-2',
+        defaultAgentConfigId: 'c-2',
+        requireMention: true,
+        name: '改名',
+        chatId: 'oc_x',
+        chatType: 'p2p',
+        workspaces: {},
+      }),
+      { status: 200, body: { ok: true } },
+    );
+    for (const [body, error] of [
+      [{ id: 'b-group', defaultProjectId: 'gone' }, '项目不存在'],
+      [{ id: 'b-direct', defaultProjectId: 'p-1' }, '私聊不固定项目'],
+      [{ id: 'b-group', enabled: 'no' }, '字段无效：enabled'],
+      [{ id: 'unknown', defaultAgentConfigId: 'c-1' }, '会话绑定不存在'],
+      [{ chatId: 'oc_new', name: '新', defaultAgentConfigId: 'c-1', defaultProjectId: 'p-1' }, '会话绑定不存在'],
+    ] satisfies [object, string][])
+      assert.deepEqual(await api('bindings/save', body), { status: 400, body: { error } }, JSON.stringify(body));
+    const changed = { ...group, defaultProjectId: 'p-2', requireMention: true };
+    assert.deepEqual((await api('state')).body.bindings.slice(1), [changed, direct]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(state, 'state.json'), 'utf8')).bindings.slice(1), [
+      changed,
+      direct,
+    ]);
+    assert.deepEqual(
+      (await api('state')).body.logs.filter((l: Log) => l.kind === '会话绑定').map((l: Log) => l.message),
+      ['群：other，之后新开的话题生效'],
+    );
+    // Turning the resident agent of the direct chat off drops what waits for it as the binding is saved.
+    const inboxes = () => JSON.parse(fs.readFileSync(path.join(state, 'state.json'), 'utf8')).residentInboxes;
+    assert.deepEqual(inboxes(), [{ bindingId: 'b-direct', items: [handoff], seen: [handoff.id] }]);
+    assert.deepEqual(await api('bindings/save', { id: 'b-direct', resident: null }), {
+      status: 200,
+      body: { ok: true },
+    });
+    assert.deepEqual(inboxes(), []);
+    assert.equal((await api('bindings/remove', { id: 'b-old' })).status, 200);
+    assert.deepEqual(
+      (await api('state')).body.topics.map((t: ConsoleTopic) => t.id),
+      ['t2'],
+    );
+    // A caller opens a topic with the access key: among three apps it names one, and an app that is not connected cannot post, which binds nothing.
+    assert.deepEqual(await api('topics/open', { chatId: 'oc_8', prompt: 'x' }), {
+      status: 400,
+      body: { error: 'Bridge 有多个应用，需要用 appId 指明', code: 'invalid_request' },
+    });
+    assert.deepEqual(
+      await api('topics/open', {
+        appId: 'cli_plain',
+        chatId: 'oc_new',
+        prompt: 'x',
+        projectId: 'p-1',
+        agentConfigId: 'c-1',
+      }),
+      { status: 409, body: { error: '机器人未能在这个聊天里发消息：飞书未连接', code: 'bot_cannot_post' } },
+    );
+    assert.deepEqual(
+      (await api('state')).body.bindings.map((b: Binding) => b.id),
+      ['b-group', 'b-direct'],
+    );
+    const avatar = async (id: string, headers: Record<string, string> = { authorization: 'Bearer ' + key }) =>
+      fetch(`http://127.0.0.1:${port}/api/apps/avatar?id=${encodeURIComponent(id)}`, { headers });
+    const image = await avatar('app-avatar');
+    assert.equal(image.status, 200);
+    assert.equal(image.headers.get('content-type'), 'image/png');
+    assert.equal(image.headers.get('cache-control'), 'private, max-age=300');
+    assert.deepEqual(Buffer.from(await image.arrayBuffer()), png);
+    assert.equal((await avatar('app-avatar', {})).status, 401);
+    for (const id of ['app-plain', 'unknown', '../state.json']) assert.equal((await avatar(id)).status, 404, id);
+    assert.equal((await api('apps/remove', { id: 'app-gone' })).status, 200);
+    assert.equal(fs.existsSync(path.join(state, 'avatars', 'app-gone')), false);
+    assert.ok(fs.existsSync(path.join(state, 'avatars', 'app-avatar')));
+    assert.equal((await api('apps/remove', { id: '../avatars/app-avatar' })).status, 400);
+    assert.ok(fs.existsSync(path.join(state, 'avatars', 'app-avatar')));
+    // Once the client of the machine is in, Bridge lists the agents there through its runtime, the herdr of the client's config.
+    const { config } = (await api('machines/token', { id: machineId })).body;
+    client = bridgeClient(
+      configFile(dir, 'client.json', JSON.stringify({ ...JSON.parse(config), runtime: { settings: { bin: herdr } } })),
+      {
+        BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock'),
+      },
+    );
+    m = await until(async () => {
+      const [x] = (await api('state')).body.machines;
+      return x.state === 'connected' && x;
+    }, 'the agents of the machine are listed');
+    assert.deepEqual(m.agents, [
+      {
+        ref: 'w1:p1',
+        kind: 'claude',
+        labels: ['评审'],
+        status: 'idle',
+        claimed: false,
+        session: 's-1',
+        requestIds: [],
+        stateSeq: 0,
+      },
+    ]);
+    assert.deepEqual(Object.keys(m).sort(), [
+      'agents',
+      'checkedAt',
+      'client',
+      'enabled',
+      'hasToken',
+      'id',
+      'name',
+      'runtime',
+      'state',
+    ]);
+    assert.equal(m.runtime, 'herdr');
+    assert.deepEqual([m.client.state, m.hasToken], ['online', true]);
+    assert.equal((await api('machines/connect', { id: machineId })).body.state, 'connected');
+    // Disconnected from bridging, the machine is disabled whatever its client does; once its client is gone, it is offline.
+    assert.equal((await api('machines/disconnect', { id: machineId })).status, 200);
+    assert.deepEqual((({ state, agents }) => ({ state, agents }))((await api('state')).body.machines[0]), {
+      state: 'disabled',
+      agents: [],
+    });
+    assert.equal((await api('machines/connect', { id: machineId })).body.state, 'connected');
+    client.kill();
+    await client.exited;
+    await until(
+      async () => (await api('state')).body.machines[0].state === 'offline',
+      'the machine is offline without its client',
+    );
+    assert.equal((await api('machines/install', { id: machineId })).status, 404);
+  } finally {
+    client?.kill();
+    server.kill();
+    if (server.exitCode === null && server.signalCode === null) await new Promise((r) => server.once('exit', r));
+    fs.rmSync(dir, { recursive: true });
+  }
+});
+test("the server migrates machines of an older state file at start and lists the agents of each machine through the runtime of its client; it hands every refreshed agent list to the topics, which forward new replies, remove the reactions of ended turns and send cards for new requests; the topic's agent reaches it with bridge-schedule through the client of its machine, and the same agent on another machine does not; removing the binding releases the claim on its topic and removes its attachment directory", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-')),
+    state = path.join(dir, 'state'),
+    attachments = path.join(dir, 'work', '.herdr-bridge', 't');
+  const agent = {
+    agent: 'claude',
+    name: 'feishu-1',
+    pane_id: 'w1:p1',
+    agent_status: 'idle',
+    state_change_seq: 2,
+    reply_seq: 1,
+    request_ids: [1],
+    remote_answers: true,
+  };
+  // The herdr of both machines: the snapshot holds that agent, which has one reply and waits on one permission request.
+  const program = fakeHerdrProgram(dir),
+    herdr = program.bin;
+  program.answer(['api', 'snapshot'], {
+    result: { type: 'session_snapshot', snapshot: { agents: [agent], panes: [], tabs: [], workspaces: [] } },
+  });
+  program.answer(['agent', 'replies'], {
+    result: { type: 'agent_replies', agent, replies: [{ seq: 1, text: 'hi' }] },
+  });
+  program.answer(['agent', 'requests'], {
+    result: {
+      type: 'agent_requests',
+      agent,
+      requests: [{ id: 1, kind: 'permission', tool_name: 'Bash', input_preview: 'ls -la', decisions: ['allow'] }],
+    },
+  });
+  program.answer([], { result: { type: 'ok' } });
+  // The commands of the fake as the test reads them, without the session that comes first.
+  const commands = () => program.calls().map((c) => c.args.slice(2).join(' '));
+  fs.mkdirSync(state);
+  fs.writeFileSync(
+    path.join(state, 'state.json'),
+    JSON.stringify({
+      machines: [
+        { id: 'm', name: 'fake', type: 'local', session: 'default', binary: herdr, enabled: true },
+        { id: 'm2', name: 'other', type: 'local', session: 'default', binary: herdr, enabled: true },
+      ],
+      apps: [
+        {
+          id: 'app',
+          name: 'bot',
+          appId: 'cli_test',
+          appSecret: 'secret',
+          domain: 'feishu',
+          allowedUsers: [],
+          enabled: false,
+        },
+      ],
+      projects: [
+        {
+          id: 'p',
+          name: 'work',
+          description: '',
+          repos: [],
+          skills: [],
+          workMode: 'shared',
+          adopted: { machineId: 'm', dir: '~/work' },
+        },
+      ],
+      agentConfigs: [{ id: 'c', name: 'fake · Claude', machineId: 'm', kind: 'claude', permissionMode: 'default' }],
+      defaultAgentConfigId: 'c',
+      bindings: [
+        {
+          id: 'b',
+          name: '助手',
+          appId: 'app',
+          chatId: 'oc_1',
+          chatType: 'group',
+          requireMention: false,
+          enabled: true,
+          defaultProjectId: 'p',
+        },
+      ],
+      topics: [
+        {
+          id: 't',
+          bindingId: 'b',
+          appId: 'app',
+          chatId: 'oc_1',
+          rootId: 'om_1',
+          machineId: 'm',
+          workspaceId: 'w1',
+          tabId: 'w1:t1',
+          paneId: 'w1:p1',
+          agentName: 'feishu-1',
+          title: 't',
+          state: 'ready',
+          error: '',
+          messageIds: ['om_1'],
+          reactions: [{ messageId: 'om_1', reactionId: 'r_1', stateSeq: 1 }],
+          attachmentDir: attachments,
+          createdAt: 1,
+        },
+      ],
+    }),
+  );
+  fs.mkdirSync(attachments, { recursive: true });
+  fs.writeFileSync(path.join(attachments, 'om_1-1.png'), 'png');
+  const port = await new Promise<number>((r) => {
+      const s = net.createServer().listen(0, '127.0.0.1', () => {
+        const { port } = s.address() as AddressInfo;
+        s.close(() => r(port));
+      });
+    }),
+    clients: ClientProcess[] = [];
+  const server = spawn(process.execPath, ['server/server.ts'], {
+    cwd: bridgeDir,
+    env: { ...process.env, BRIDGE_STATE: state, PORT: String(port), BIND: '127.0.0.1', BRIDGE_URL: '' },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.stdout.on('data', (d) => {
+        if (String(d).includes('listening')) resolve();
+      });
+      server.on('exit', () => reject(Error('server exited')));
+    });
+    const key = fs.readFileSync(path.join(state, 'access-key'), 'utf8').trim(),
+      api = async (p: string): Promise<Json> =>
+        (await fetch(`http://127.0.0.1:${port}/api/${p}`, { headers: { authorization: 'Bearer ' + key } })).json();
+    // The machines lost what only SSH needed, and the log names the Herdr path that the clients have to be told.
+    const saved = JSON.parse(fs.readFileSync(path.join(state, 'state.json'), 'utf8'));
+    assert.deepEqual(saved.machines, [
+      { id: 'm', name: 'fake', enabled: true },
+      { id: 'm2', name: 'other', enabled: true },
+    ]);
+    assert.deepEqual(
+      saved.logs.map((l: Log) => l.message),
+      [
+        `机器改为经客户端连接，去掉了 fake、other 的连接方式、地址、端口和 Herdr 路径；fake 的 Herdr 在 ${herdr}，other 的 Herdr 在 ${herdr}，请写进对应机器客户端配置的 runtime.settings.bin`,
+        '1 个话题改为用运行时给的引用指明 Agent，0 个会话绑定不再记录各机器上的工作区，2 台机器的 Herdr session 改为写在机器客户端配置的 runtime.settings.session',
+      ],
+    );
+    // Nothing is polled until the client of a machine is in; each machine has a client with its own token and socket, and the Herdr of its config.
+    const post = async (p: string, body: object): Promise<Json> =>
+      (
+        await fetch(`http://127.0.0.1:${port}/api/${p}`, {
+          method: 'POST',
+          headers: { authorization: 'Bearer ' + key },
+          body: JSON.stringify(body),
+        })
+      ).json();
+    const [own, other] = ['m', 'm2'].map((id) => path.join(dir, id + '.sock'));
+    await later(300);
+    assert.deepEqual(commands(), []);
+    const configs: Record<string, string> = {};
+    for (const [id, socket] of [
+      ['m', own],
+      ['m2', other],
+    ]) {
+      configs[socket] = configFile(
+        dir,
+        id + '.json',
+        JSON.stringify({
+          ...JSON.parse((await post('machines/token', { id })).config),
+          runtime: { settings: { bin: herdr } },
+        }),
+      );
+      clients.push(bridgeClient(configs[socket], { BRIDGE_CLIENT_SOCKET: socket }));
+    }
+    await until(
+      async () => (await api('state')).machines.every((m: ConsoleMachine) => m.client.state === 'online'),
+      'both clients are online',
+    );
+    // The app is not connected, so the forward, the removal and the card fail and are logged; no Feishu request is made.
+    let s: Json;
+    for (let i = 0; i < 100; i++) {
+      s = await api('state');
+      if (s.logs.some((l: Log) => l.kind === '请求卡片')) break;
+      await later(50);
+    }
+    assert.equal(s.topics[0].replySeq, 1);
+    assert.deepEqual(
+      s.logs
+        .filter((l: Log) => ['回复转发', '消息表情', '请求卡片'].includes(l.kind))
+        .map((l: Log) => [l.level, l.message]),
+      [
+        ['error', '助手：feishu-1 的回复未发出，飞书未连接'],
+        ['error', 'feishu-1：未能取消表情，飞书未连接'],
+        ['error', 'feishu-1：请求 #1 的卡片未发出，飞书未连接'],
+      ],
+    );
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(state, 'state.json'), 'utf8')).topics[0].reactions, []);
+    assert.deepEqual(
+      commands().filter((c) => c.includes('replies') || c.includes('requests')),
+      ['agent replies w1:p1 --after 0', 'agent requests w1:p1'],
+    );
+    // The agent of the topic reaches Bridge with bridge-schedule through the client of its machine, on a socket that only its user can open;
+    // Bridge takes the machine from the client's connection.
+    assert.equal(fs.statSync(own).mode & 0o777, 0o600);
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(([k]) => !k.startsWith('HERDR_') && !k.startsWith('BRIDGE_')),
+    );
+    const cli = (socket: string, ...args: string[]) =>
+      spawned(process.execPath, [path.join(bridgeDir, 'bin', 'bridge-schedule.ts'), ...args], {
+        ...env,
+        BRIDGE_CLIENT_SOCKET: socket,
+        BRIDGE_CLIENT_CONFIG: configs[socket],
+        HERDR_PANE_ID: 'w1:p1',
+      });
+    assert.deepEqual(await cli(own, 'list'), { status: 0, stdout: '绑定「助手」上没有定时任务。\n', stderr: '' });
+    // The app is not connected, so the card cannot be posted; another pane is no topic's agent, and neither is the same pane on another machine.
+    assert.deepEqual(await cli(own, 'add', '--cron', '0 9 * * *', '--mode', 'run', '--task', 'x'), {
+      status: 1,
+      stdout: '',
+      stderr: 'bridge-schedule: 确认卡片没有发出去，请稍后重试\n',
+    });
+    const notTopic = {
+      status: 1,
+      stdout: '',
+      stderr: 'bridge-schedule: 这个 Agent 不属于任何进行中的飞书话题：bridge-schedule 只能由飞书话题里的 Agent 运行\n',
+    };
+    assert.deepEqual(await cli(own, 'list', '--agent', 'w1:p9'), notTopic);
+    assert.deepEqual(await cli(other, 'list'), notTopic);
+    // An agent of another herdr session is refused by the runtime of its machine, before the request leaves the machine.
+    assert.deepEqual(
+      await spawned(process.execPath, [path.join(bridgeDir, 'bin', 'bridge-schedule.ts'), 'list'], {
+        ...env,
+        BRIDGE_CLIENT_SOCKET: own,
+        BRIDGE_CLIENT_CONFIG: configs[own],
+        HERDR_PANE_ID: 'w1:p1',
+        HERDR_SESSION: 'other',
+      }),
+      {
+        status: 1,
+        stdout: '',
+        stderr:
+          'bridge-schedule: 这个 Agent 在 Herdr session other 里，这台机器的 Bridge 客户端用的是 session default\n',
+      },
+    );
+    const removed = await fetch(`http://127.0.0.1:${port}/api/bindings/remove`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + key },
+      body: JSON.stringify({ id: 'b' }),
+    });
+    assert.equal(removed.status, 200);
+    const off = () => commands().filter((c) => c.includes('remote-answers'));
+    for (let i = 0; i < 100 && !off().length; i++) await later(50);
+    assert.deepEqual(off(), ['pane remote-answers w1:p1 off']);
+    assert.deepEqual((await api('state')).topics, []);
+    for (let i = 0; i < 100 && fs.existsSync(attachments); i++) await later(50);
+    assert.equal(fs.existsSync(attachments), false);
+    assert.ok(fs.existsSync(path.dirname(attachments)));
+  } finally {
+    for (const c of clients) c.kill();
+    server.kill();
+    if (server.exitCode === null && server.signalCode === null) await new Promise((r) => server.once('exit', r));
+    fs.rmSync(dir, { recursive: true });
+  }
+});
+test('the server refuses to start with a BRIDGE_URL that is not an http(s) origin', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-'));
+  try {
+    const server = spawn(process.execPath, ['server/server.ts'], {
+      cwd: bridgeDir,
+      env: {
+        ...process.env,
+        BRIDGE_STATE: dir,
+        PORT: '0',
+        BIND: '127.0.0.1',
+        BRIDGE_URL: 'http://bridge.example/admin',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let err = '';
+    server.stderr.on('data', (d) => {
+      err += d;
+    });
+    const timer = setTimeout(() => server.kill(), 5000);
+    const code = await new Promise((r) => server.once('exit', r));
+    clearTimeout(timer);
+    assert.notEqual(code, 0);
+    assert.match(err, /BRIDGE_URL/);
+    assert.equal(fs.existsSync(path.join(dir, 'access-key')), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true });
+  }
+});
+test('the server migrates the bindings of an older state file at start, and once the client of their machine is in it turns a project whose directory is the root of a repository with an origin into a repository project', async () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-'))),
+    state = path.join(dir, 'state'),
+    home = path.join(dir, 'home'),
+    app = path.join(home, 'code', 'app'),
+    port = await freePort(),
+    origin = `http://127.0.0.1:${port}`;
+  fs.mkdirSync(app, { recursive: true });
+  fs.mkdirSync(path.join(home, 'code', 'plain'));
+  git(app, 'init', '-q');
+  git(app, 'remote', 'add', 'origin', 'git@example.com:team/app.git');
+  fs.mkdirSync(state);
+  fs.writeFileSync(
+    path.join(state, 'state.json'),
+    JSON.stringify({
+      machines: [{ id: 'm', name: 'machine-a', enabled: true }],
+      bindings: [
+        oldBinding('b1', { machineId: 'm', cwd: '~/code/app', kind: 'claude' }),
+        oldBinding('b2', { machineId: 'm', cwd: '~/code/plain', kind: 'codex' }),
+      ],
+    }),
+  );
+  const server = await bridgeServer(state, port, { BRIDGE_URL: '' });
+  let client: ClientProcess | undefined;
+  try {
+    const key = fs.readFileSync(path.join(state, 'access-key'), 'utf8').trim(),
+      admin = { authorization: 'Bearer ' + key };
+    const api = async (p: string, body?: object): Promise<Answer> => {
+      const r = await fetch(`${origin}/api/${p}`, {
+        method: body ? 'POST' : 'GET',
+        headers: admin,
+        body: body && JSON.stringify(body),
+      });
+      return { status: r.status, body: await r.json() };
+    };
+    const shown = async () => (await api('state')).body;
+    let s = await shown();
+    assert.deepEqual(
+      s.projects.map((p: Project) => [p.name, p.workMode, p.adopted]),
+      [
+        ['app', 'shared', true],
+        ['plain', 'shared', true],
+      ],
+    );
+    assert.deepEqual(
+      s.agentConfigs.map((c: AgentConfig) => c.name),
+      ['machine-a · Claude', 'machine-a · Codex'],
+    );
+    assert.deepEqual(
+      s.bindings.map((b: Binding) => [b.id, b.chatType, b.defaultProjectId === s.projects[b.id === 'b1' ? 0 : 1].id]),
+      [
+        ['b1', 'group', true],
+        ['b2', 'group', true],
+      ],
+    );
+    const disk = JSON.parse(fs.readFileSync(path.join(state, 'state.json'), 'utf8'));
+    assert.deepEqual(disk.projects[0].adopted, { machineId: 'm', dir: '~/code/app' });
+    assert.equal('cwd' in disk.bindings[0], false);
+    const { config } = (await api('machines/token', { id: 'm' })).body;
+    client = bridgeClient(
+      configFile(
+        dir,
+        'client.json',
+        JSON.stringify({ ...JSON.parse(config), runtime: { settings: { bin: scriptedHerdr(dir).bin } } }),
+      ),
+      { HOME: home, BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock') },
+    );
+    s = await until(async () => {
+      const x = await shown();
+      return x.projects[0].repos.length && x;
+    }, 'the project of the repository is converted');
+    assert.deepEqual(
+      s.projects.map((p: Project) => [p.name, p.repos, p.workMode, p.adopted]),
+      [
+        ['app', ['git@example.com:team/app.git'], 'isolated', false],
+        ['plain', [], 'shared', true],
+      ],
+    );
+    const saved = JSON.parse(fs.readFileSync(path.join(state, 'state.json'), 'utf8'));
+    await until(
+      () => JSON.parse(fs.readFileSync(path.join(state, 'state.json'), 'utf8')).projects[1].adopted.inspected,
+      'the other directory is marked as asked',
+    );
+    assert.equal('adopted' in saved.projects[0], false);
+  } finally {
+    client?.kill();
+    await server.stop();
+    fs.rmSync(dir, { recursive: true });
+  }
+});
+test('the server creates, changes and removes projects and agent configurations, refuses what is invalid or still in use, and only reads requests that are JSON objects; a project saved with repositories asks a machine to describe them, which fails harmlessly when the repository cannot be cloned', async () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-'))),
+    state = path.join(dir, 'state'),
+    home = path.join(dir, 'home'),
+    port = await freePort(),
+    origin = `http://127.0.0.1:${port}`;
+  fs.mkdirSync(home);
+  fs.mkdirSync(state);
+  fs.writeFileSync(
+    path.join(state, 'state.json'),
+    JSON.stringify({ machines: [{ id: 'm', name: 'machine-a', enabled: true }] }),
+  );
+  const server = await bridgeServer(state, port, { BRIDGE_URL: '' });
+  let client: ClientProcess | undefined;
+  try {
+    const key = fs.readFileSync(path.join(state, 'access-key'), 'utf8').trim();
+    const api = async (p: string, body?: object | string): Promise<Answer> => {
+      const r = await fetch(`${origin}/api/${p}`, {
+        method: body === undefined ? 'GET' : 'POST',
+        headers: { authorization: 'Bearer ' + key },
+        body: typeof body === 'string' ? body : body && JSON.stringify(body),
+      });
+      return { status: r.status, body: await r.json() };
+    };
+    const shown = async () => (await api('state')).body;
+    for (const bad of ['[]', 'null', '"x"', '5', '{']) assert.equal((await api('projects/save', bad)).status, 400, bad);
+    assert.deepEqual(await api('projects/save', '[]'), { status: 400, body: { error: '请求内容无效' } });
+    // Projects: created, changed in place and refused when invalid.
+    const created = await api('projects/save', {
+      name: 'webapp',
+      description: '示例',
+      repos: ['git@github.com:example/webapp.git'],
+      skills: [],
+      workMode: 'isolated',
+    });
+    assert.equal(created.status, 200);
+    const id = created.body.id as string;
+    assert.match(id, /^[0-9a-f-]{36}$/);
+    assert.deepEqual((await shown()).projects, [
+      {
+        id,
+        name: 'webapp',
+        description: '示例',
+        repos: ['git@github.com:example/webapp.git'],
+        skills: [],
+        workMode: 'isolated',
+        adopted: false,
+      },
+    ]);
+    assert.deepEqual(
+      await api('projects/save', {
+        id,
+        name: 'webapp',
+        description: '示例服务',
+        repos: ['git@github.com:example/webapp.git', 'https://github.com/a/b'],
+        skills: ['gone'],
+      }),
+      { status: 400, body: { error: 'skill 不存在：gone' } },
+    );
+    assert.equal((await api('projects/save', { id, name: 'webapp', description: '', repos: 'a b' })).status, 400);
+    assert.deepEqual(
+      await api('projects/save', {
+        id,
+        name: 'webapp',
+        description: '示例服务',
+        prompt: '只读，不改代码',
+        repos: [],
+        workMode: 'shared',
+      }),
+      { status: 200, body: { id } },
+    );
+    assert.deepEqual(
+      (await shown()).projects.map((p: Project) => [p.name, p.description, p.prompt, p.repos, p.workMode]),
+      [['webapp', '示例服务', '只读，不改代码', [], 'shared']],
+    );
+    assert.deepEqual(await api('projects/save', { id: 'gone', name: 'x' }), {
+      status: 400,
+      body: { error: '项目不存在' },
+    });
+    // Agent configurations: machine, kind, model, mode and commands; the name defaults, and a name is not taken twice.
+    const made = await api('agent-configs/save', {
+      machineId: 'm',
+      kind: 'claude',
+      model: 'sonnet',
+      permissionMode: 'auto',
+      allowedCommands: ['helper'],
+    });
+    assert.equal(made.status, 200);
+    const config = made.body.id as string;
+    assert.deepEqual((await shown()).agentConfigs, [
+      {
+        id: config,
+        name: 'machine-a · Claude · sonnet',
+        machineId: 'm',
+        kind: 'claude',
+        model: 'sonnet',
+        permissionMode: 'auto',
+        allowedCommands: ['helper'],
+      },
+    ]);
+    for (const [body, error] of [
+      [{ machineId: 'gone', kind: 'claude' }, '机器连接不存在'],
+      [{ machineId: 'm', kind: 'bash' }, 'Agent 类型无效'],
+      [{ machineId: 'm', kind: 'codex', allowedCommands: ['helper'] }, '只有 Claude 可以限制可执行的命令'],
+      [{ name: 'machine-a · Claude · sonnet', machineId: 'm', kind: 'codex' }, '已有同名的 Agent 配置'],
+      [{ id: 'gone', machineId: 'm', kind: 'codex' }, 'Agent 配置不存在'],
+    ] satisfies [object, string][])
+      assert.deepEqual(await api('agent-configs/save', body), { status: 400, body: { error } }, JSON.stringify(body));
+    assert.deepEqual(
+      await api('agent-configs/save', {
+        id: config,
+        name: '助手',
+        machineId: 'm',
+        kind: 'claude',
+        allowedCommands: ['helper'],
+      }),
+      { status: 200, body: { id: config } },
+    );
+    // The first configuration is the default; another one with a description and open to members can become it, and the default stays
+    // while there is another.
+    assert.equal((await shown()).defaultAgentConfigId, config);
+    const second = await api('agent-configs/save', {
+      machineId: 'm',
+      kind: 'codex',
+      description: '写代码和改需求',
+      openToMembers: true,
+    });
+    assert.deepEqual(
+      (await shown()).agentConfigs.find((c: AgentConfig) => c.id === second.body.id),
+      {
+        id: second.body.id,
+        name: 'machine-a · Codex',
+        machineId: 'm',
+        kind: 'codex',
+        description: '写代码和改需求',
+        openToMembers: true,
+      },
+    );
+    assert.deepEqual(await api('agent-configs/remove', { id: config }), {
+      status: 400,
+      body: { error: '这是默认的 Agent 配置，先把另一套设为默认再删除。' },
+    });
+    assert.deepEqual(await api('agent-configs/default', { id: 'gone' }), {
+      status: 400,
+      body: { error: 'Agent 配置不存在' },
+    });
+    assert.deepEqual(await api('agent-configs/default', { id: second.body.id }), { status: 200, body: { ok: true } });
+    assert.equal((await shown()).defaultAgentConfigId, second.body.id);
+    assert.deepEqual(await api('agent-configs/default', { id: config }), { status: 200, body: { ok: true } });
+    assert.deepEqual(await api('agent-configs/remove', { id: second.body.id }), { status: 200, body: { ok: true } });
+    // A machine that has a configuration stays.
+    assert.deepEqual(await api('machines/remove', { id: 'm' }), {
+      status: 400,
+      body: { error: '请先移除该机器上的 Agent 配置' },
+    });
+    // Without a client the machine is offline: the project that asks for a description finds none to ask, and nothing is logged.
+    assert.deepEqual(
+      (await shown()).logs.filter((l: Log) => l.kind === '项目'),
+      [],
+    );
+    const { config: text } = (await api('machines/token', { id: 'm' })).body;
+    client = bridgeClient(
+      configFile(
+        dir,
+        'client.json',
+        JSON.stringify({ ...JSON.parse(text), runtime: { settings: { bin: scriptedHerdr(dir).bin } } }),
+      ),
+      { HOME: home, BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock') },
+    );
+    await until(async () => (await shown()).machines[0].client.state === 'online', 'the client is online');
+    const other = await api('projects/save', {
+      name: 'portal',
+      repos: ['ssh://git@127.0.0.1:1/example/portal.git'],
+    });
+    assert.equal(other.status, 200);
+    const log = await until(
+      async () => (await shown()).logs.find((l: Log) => l.kind === '项目'),
+      'the failed description is logged',
+    );
+    assert.equal(log.level, 'error');
+    assert.match(log.message, /^portal：未能从仓库生成描述，git clone /);
+    assert.equal((await shown()).projects.find((p: Project) => p.name === 'portal').description, '');
+    assert.deepEqual(await api('projects/remove', { id: other.body.id }), { status: 200, body: { ok: true } });
+    assert.deepEqual(await api('projects/remove', { id: other.body.id }), {
+      status: 400,
+      body: { error: '项目不存在' },
+    });
+    assert.deepEqual(await api('agent-configs/remove', { id: config }), { status: 200, body: { ok: true } });
+    assert.deepEqual(await api('agent-configs/remove', { id: config }), {
+      status: 400,
+      body: { error: 'Agent 配置不存在' },
+    });
+    assert.deepEqual((await shown()).agentConfigs, []);
+  } finally {
+    client?.kill();
+    await server.stop();
+    fs.rmSync(dir, { recursive: true });
+  }
+});
+test('a machine whose client is in but whose first list of its runtime is still running is connecting, with the empty list of agents that the console counts', async () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-'))),
+    state = path.join(dir, 'state'),
+    port = await freePort(),
+    origin = `http://127.0.0.1:${port}`;
+  fs.mkdirSync(state);
+  fs.writeFileSync(
+    path.join(state, 'state.json'),
+    JSON.stringify({ machines: [{ id: 'm', name: 'machine-a', enabled: true }] }),
+  );
+  const program = fakeHerdrProgram(dir),
+    herdr = program.bin;
+  program.answer(
+    ['api', 'snapshot'],
+    {
+      result: {
+        type: 'session_snapshot',
+        snapshot: {
+          agents: [{ agent: 'claude', pane_id: 'w1:p1', agent_status: 'idle' }],
+          panes: [],
+          tabs: [],
+          workspaces: [],
+        },
+      },
+    },
+    { sleepMs: 1500 },
+  );
+  const server = await bridgeServer(state, port, { BRIDGE_URL: '' });
+  let client: ClientProcess | undefined;
+  try {
+    const key = fs.readFileSync(path.join(state, 'access-key'), 'utf8').trim(),
+      api = async (p: string, body?: object): Promise<Json> =>
+        (
+          await fetch(`${origin}/api/${p}`, {
+            method: body ? 'POST' : 'GET',
+            headers: { authorization: 'Bearer ' + key },
+            body: body && JSON.stringify(body),
+          })
+        ).json();
+    const { config } = await api('machines/token', { id: 'm' });
+    client = bridgeClient(
+      configFile(dir, 'client.json', JSON.stringify({ ...JSON.parse(config), runtime: { settings: { bin: herdr } } })),
+      {
+        BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock'),
+      },
+    );
+    const connecting = await until(async () => {
+      const [m] = (await api('state')).machines;
+      return m.client.state === 'online' && m;
+    }, 'the client is online');
+    assert.deepEqual([connecting.state, connecting.agents], ['connecting', []]);
+    const connected = await until(async () => {
+      const [m] = (await api('state')).machines;
+      return m.state === 'connected' && m;
+    }, 'the first poll is done');
+    assert.equal(connected.agents.length, 1);
+  } finally {
+    client?.kill();
+    await server.stop();
+    fs.rmSync(dir, { recursive: true });
+  }
+});
+test('the server keeps skills for the console and the access key alone: the state lists their index without their files; it reads a skill with its files, creates and edits its SKILL.md, imports a whole directory past the limit of other requests up to that of a skill, sets whether it is loaded by default and removes it', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-')),
+    state = path.join(dir, 'state'),
+    port = await freePort(),
+    origin = `http://127.0.0.1:${port}`;
+  const server = await bridgeServer(state, port, { BRIDGE_URL: '' });
+  try {
+    const key = fs.readFileSync(path.join(state, 'access-key'), 'utf8').trim(),
+      admin = { authorization: 'Bearer ' + key };
+    const api = async (p: string, body?: object, headers: Record<string, string> = admin): Promise<Answer> => {
+      const r = await fetch(`${origin}/api/${p}`, {
+        method: body ? 'POST' : 'GET',
+        headers,
+        body: body && JSON.stringify(body),
+      });
+      return { status: r.status, body: await r.json() };
+    };
+    // Without the login or the access key nothing is read or written, also from the console's own origin.
+    assert.deepEqual(await api('skills/read?name=alpha', undefined, {}), { status: 401, body: { error: '请先登录' } });
+    for (const p of ['skills/save', 'skills/import', 'skills/preload', 'skills/remove'])
+      assert.deepEqual(
+        await api(p, { name: 'alpha', text: skillText('alpha', 'a'), create: true }, { origin }),
+        { status: 401, body: { error: '请先登录' } },
+        p,
+      );
+    assert.deepEqual((await api('state')).body.skills, []);
+    const text = skillText('alpha', '用来测试', 'secret-body\n');
+    assert.deepEqual(await api('skills/save', { name: 'alpha', text, create: true }), {
+      status: 200,
+      body: { ok: true },
+    });
+    let s = (await api('state')).body;
+    assert.deepEqual(
+      s.skills.map((x: Skill) => Object.keys(x).sort()),
+      [['description', 'digest', 'name', 'preload']],
+    );
+    const [entry] = s.skills;
+    assert.deepEqual(entry, { name: 'alpha', description: '用来测试', preload: false, digest: entry.digest });
+    assert.ok(!JSON.stringify(s).includes('secret-body'));
+    assert.deepEqual(await api('skills/read?name=alpha'), {
+      status: 200,
+      body: { ...entry, files: encoded({ 'SKILL.md': text }) },
+    });
+    assert.deepEqual(await api('skills/save', { name: 'alpha', text, create: true }), {
+      status: 400,
+      body: { error: 'skill 已存在：alpha' },
+    });
+    // A directory larger than other requests may be; other requests keep their limit.
+    const big = 'x'.repeat(200000);
+    assert.deepEqual(
+      await api('skills/import', { name: 'alpha', files: encoded({ 'SKILL.md': text, 'ref/big.txt': big }) }),
+      { status: 200, body: { ok: true } },
+    );
+    assert.deepEqual(await api('bindings/permission-mode', { id: 'x', pad: big }), {
+      status: 400,
+      body: { error: '请求内容过大' },
+    });
+    assert.deepEqual(
+      await api('skills/import', { name: 'alpha', files: encoded({ 'SKILL.md': text, big: 'x'.repeat(skillLimit) }) }),
+      {
+        status: 400,
+        body: { error: `skill 的文件合计 ${skillLimit + Buffer.byteLength(text)} 字节，超过上限 ${skillLimit} 字节` },
+      },
+    );
+    // An edit of SKILL.md keeps the other files; a body that arrives in pieces, one of them ending inside a character, is read as the text it is.
+    const edited = skillText('alpha', '改过的描述', `${'中文'.repeat(40000)}\n`),
+      raw = Buffer.from(JSON.stringify({ name: 'alpha', text: edited })),
+      cut = raw.indexOf(Buffer.from('中')) + 1;
+    const saved = await new Promise((resolve, reject) => {
+      const req = http.request(
+        `${origin}/api/skills/save`,
+        { method: 'POST', headers: { ...admin, 'content-length': raw.length } },
+        (res) => {
+          let b = '';
+          res.on('data', (d) => {
+            b += d;
+          });
+          res.on('end', () => resolve([res.statusCode, JSON.parse(b)]));
+        },
+      );
+      req.on('error', reject);
+      req.write(raw.subarray(0, cut));
+      setTimeout(() => req.end(raw.subarray(cut)), 50);
+    });
+    assert.deepEqual(saved, [200, { ok: true }]);
+    assert.deepEqual(
+      (await api('skills/read?name=alpha')).body.files,
+      encoded({ 'SKILL.md': edited, 'ref/big.txt': big }),
+    );
+    assert.deepEqual(await api('skills/preload', { name: 'alpha', preload: true }), {
+      status: 200,
+      body: { ok: true },
+    });
+    s = (await api('state')).body;
+    assert.deepEqual(
+      s.skills.map((x: Skill) => [x.name, x.description, x.preload]),
+      [['alpha', '改过的描述', true]],
+    );
+    assert.deepEqual(await api('skills/preload', { name: 'alpha', preload: false }), {
+      status: 200,
+      body: { ok: true },
+    });
+    s = (await api('state')).body;
+    assert.deepEqual(
+      s.skills.map((x: Skill) => [x.name, x.preload]),
+      [['alpha', false]],
+    );
+    assert.deepEqual(
+      s.logs.filter((l: Log) => l.kind === 'skill').map((l: Log) => l.message),
+      [
+        '新建了 skill alpha',
+        '导入了 skill alpha',
+        '修改了 skill alpha 的 SKILL.md',
+        'skill alpha 已设为默认加载，每台机器上之后启动的 Agent 会话都会加载它',
+        'skill alpha 已设为按需读取，Agent 需要时用 bridge-skill 读取',
+      ],
+    );
+    assert.deepEqual(await api('skills/remove', { name: 'alpha' }), { status: 200, body: { ok: true } });
+    assert.deepEqual((await api('state')).body.skills, []);
+    assert.deepEqual(await api('skills/read?name=alpha'), { status: 400, body: { error: 'skill 不存在：alpha' } });
+  } finally {
+    await server.stop();
+    fs.rmSync(dir, { recursive: true });
+  }
+});

@@ -1,0 +1,566 @@
+import test from 'node:test';
+import { Readable } from 'node:stream';
+import { normalizeApp, routable, supported, forwardable, channelCache } from './platform.ts';
+import { normalize } from '@larksuite/channel';
+import type { App } from '../state/state.ts';
+import type { NormalizedMessage, LarkChannelOptions } from '@larksuite/channel';
+import {
+  allowed,
+  assert,
+  fakeChannel,
+  type Handlers,
+  imageOf,
+  inbound,
+  platformFixture,
+  route,
+  runtimeOf,
+  sticker,
+  type Thrown,
+} from '../testing/fixtures.ts';
+const imageMessage = { ...inbound, messageId: 'om_image', ...imageOf('img_1') },
+  stickerMessage = { ...inbound, messageId: 'om_sticker', ...sticker };
+// A response body that counts its reads; chunks are strings or buffers.
+function body(chunks: string[]) {
+  const s: Readable & { reads: number } = Object.assign(
+    new Readable({
+      read() {
+        s.reads++;
+        this.push(chunks.length ? Buffer.from(chunks.shift()!) : null);
+      },
+    }),
+    { reads: 0 },
+  );
+  return s;
+}
+test('Bridge takes every message of a person; it can forward text, rich text, images and files with content of at most 16000 characters, and no other kind; mentions are left to topic handling', async () => {
+  const raw: Parameters<typeof normalize>[0] = {
+    sender: { sender_type: 'user', sender_id: { open_id: 'ou_user' } },
+    message: {
+      message_id: 'om_message',
+      chat_id: 'oc_1',
+      chat_type: 'group',
+      root_id: 'om_root',
+      message_type: 'text',
+      content: '{"text":"@_user_1 hi"}',
+      mentions: [{ key: '@_user_1', id: { open_id: 'ou_bot' }, name: 'bot' }],
+    },
+  };
+  const e = await normalize(raw, { botIdentity: { openId: 'ou_bot', name: 'bot' } }),
+    of = (message_type: string, content: object) =>
+      normalize(
+        { ...raw, message: { ...raw.message, message_type, content: JSON.stringify(content) } },
+        { botIdentity: { openId: 'ou_bot', name: 'bot' } },
+      );
+  assert.equal(e.content.trim(), 'hi');
+  assert.equal(e.chatType, 'group');
+  assert.equal(e.mentionedBot, true);
+  assert.equal(routable(e), true);
+  assert.equal(routable({ ...e, senderType: 'bot' }), false);
+  assert.equal(routable({ ...e, senderId: '' }), false);
+  const other = await normalize(
+    {
+      ...raw,
+      message: { ...raw.message, mentions: [{ key: '@_user_1', id: { open_id: 'ou_other' }, name: 'other' }] },
+    },
+    { botIdentity: { openId: 'ou_bot', name: 'bot' } },
+  );
+  assert.equal(other.mentionedBot, false);
+  assert.equal(routable(other), true);
+  const dm = await normalize(
+    { ...raw, message: { ...raw.message, chat_type: 'p2p', root_id: undefined, mentions: [] } },
+    { botIdentity: { openId: 'ou_bot', name: 'bot' } },
+  );
+  assert.equal(dm.chatType, 'p2p');
+  assert.equal(routable(dm), true);
+  const kinds = (x: NormalizedMessage) => [routable(x), supported(x), forwardable(x)];
+  const image = await of('image', { image_key: 'img_1' }),
+    file = await of('file', { file_key: 'file_1', file_name: 'a.pdf' }),
+    post = await of('post', {
+      content: [
+        [
+          { tag: 'text', text: '看图' },
+          { tag: 'img', image_key: 'img_2' },
+        ],
+      ],
+    });
+  assert.deepEqual(
+    [image.resources, file.resources, post.resources],
+    [
+      [{ type: 'image', fileKey: 'img_1' }],
+      [{ type: 'file', fileKey: 'file_1', fileName: 'a.pdf' }],
+      [{ type: 'image', fileKey: 'img_2' }],
+    ],
+  );
+  for (const x of [e, dm, image, file, post]) assert.deepEqual(kinds(x), [true, true, true], x.rawContentType);
+  // Stickers, merged forwards, cards and every other kind carry nothing Bridge can hand to an agent, whatever their content.
+  for (const [type, content] of [
+    ['sticker', { file_key: 'stk_1' }],
+    ['merge_forward', {}],
+    ['interactive', { elements: [] }],
+    ['audio', { file_key: 'file_a' }],
+    ['media', { file_key: 'file_v' }],
+    ['share_chat', { chat_id: 'oc_x' }],
+  ] satisfies [string, object][]) {
+    const x = await of(type, content);
+    assert.ok(x.content, type);
+    assert.deepEqual(kinds(x), [true, false, false], type);
+  }
+  // Only the mention, blank, or more than 16000 characters: nothing to forward.
+  const mention = await of('text', { text: '@_user_1' });
+  assert.equal(mention.content, '');
+  assert.deepEqual(kinds(mention), [true, true, false]);
+  assert.equal(forwardable({ ...e, content: '  ' }), false);
+  assert.equal(forwardable({ ...e, content: 'x'.repeat(16000) }), true);
+  assert.equal(forwardable({ ...e, content: 'x'.repeat(16001) }), false);
+  assert.equal(forwardable({ ...e, senderType: 'bot' } as NormalizedMessage), true);
+});
+test('secrets are preserved only for the same application and are not part of the app status', () => {
+  const old = { id: 'a', appId: 'cli_old', appSecret: 'saved' } as App;
+  assert.equal(normalizeApp({ name: 'bot', appId: 'cli_old', allowedUsers: [] }, old).appSecret, 'saved');
+  assert.throws(() => normalizeApp({ name: 'bot', appId: 'cli_new', allowedUsers: [] }, old));
+  const f = platformFixture();
+  try {
+    assert.ok(!('appSecret' in JSON.parse(JSON.stringify(f.platforms.status({ ...old, allowedUsers: [] })))));
+  } finally {
+    f.close();
+  }
+});
+test('a routed message goes to the topic handler with its app and binding, whether or not it mentions the bot', () => {
+  const f = platformFixture();
+  try {
+    f.store.data.bindings = [{ ...route, requireMention: true }];
+    f.platforms.receive(allowed, inbound);
+    assert.deepEqual(f.messages, [[allowed, f.store.data.bindings[0], inbound]]);
+    assert.deepEqual(f.store.data.logs, []);
+  } finally {
+    f.close();
+  }
+});
+test('messages from outside the allowlist, to a disabled app or from a bot are not passed on; a bound chat gets what can be forwarded and the kinds that cannot, but no empty or overlong message', () => {
+  const f = platformFixture();
+  try {
+    f.store.data.bindings = [route];
+    const dm: NormalizedMessage = { ...inbound, chatId: 'oc_2', chatType: 'p2p' };
+    for (const [app, msg] of [
+      [allowed, { ...inbound, senderId: 'ou_other' }],
+      [allowed, { ...dm, senderId: 'ou_other' }],
+      [{ ...allowed, enabled: false }, inbound],
+      [{ ...allowed, enabled: false }, dm],
+      [allowed, { ...dm, senderType: 'bot' }],
+      [allowed, { ...imageMessage, senderType: 'bot' }],
+      [allowed, { ...inbound, content: '  ' }],
+      [allowed, { ...inbound, content: 'x'.repeat(16001) }],
+    ] satisfies [App, NormalizedMessage][])
+      f.platforms.receive(app, msg);
+    assert.deepEqual([f.messages, f.unbound], [[], []]);
+    // A sticker goes on whatever its content, so that the topic handler can say that it is not supported.
+    for (const msg of [imageMessage, stickerMessage, { ...stickerMessage, messageId: 'om_empty_sticker', content: '' }])
+      f.platforms.receive(allowed, msg);
+    assert.deepEqual(
+      f.messages.map(([a, b, msg]) => [a.id, b.id, msg.messageId]),
+      [
+        ['a', 'b', 'om_image'],
+        ['a', 'b', 'om_sticker'],
+        ['a', 'b', 'om_empty_sticker'],
+      ],
+    );
+    assert.deepEqual(f.unbound, []);
+  } finally {
+    f.close();
+  }
+});
+test('a message that only mentions the bot, whose content the SDK left empty, goes on when it is in a thread, and not at the root of the chat or without the mention', () => {
+  const f = platformFixture();
+  try {
+    f.store.data.bindings = [{ ...route, requireMention: true }];
+    const bare = { ...inbound, content: '', mentionedBot: true };
+    for (const msg of [
+      // Nothing to refer to at the root of the chat, and no request without the mention.
+      { ...bare, messageId: 'om_root_level' },
+      { ...bare, messageId: 'om_no_mention', rootId: 'om_root', mentionedBot: false },
+      // Kinds that Bridge cannot forward are answered as before, whatever the content.
+      { ...bare, messageId: 'om_sticker', rootId: 'om_root', rawContentType: 'sticker' },
+      { ...bare, messageId: 'om_in_thread', rootId: 'om_root' },
+    ])
+      f.platforms.receive(allowed, msg);
+    assert.deepEqual(
+      f.messages.map(([, , msg]) => msg.messageId),
+      ['om_sticker', 'om_in_thread'],
+    );
+  } finally {
+    f.close();
+  }
+});
+test('a chat without a binding asks for one on any direct message and on any group message that mentions the bot, whether empty, with an image or of a kind Bridge cannot forward; a disabled binding blocks both', () => {
+  const f = platformFixture();
+  try {
+    f.store.data.bindings = [route, { ...route, id: 'off', chatId: 'oc_off', enabled: false }];
+    const dm: NormalizedMessage = { ...inbound, chatId: 'oc_dm', chatType: 'p2p' },
+      group: NormalizedMessage = { ...inbound, chatId: 'oc_group', chatType: 'group', mentionedBot: false },
+      mentioned = { ...group, messageId: 'om_2', mentionedBot: true };
+    for (const [app, msg] of [
+      [allowed, dm],
+      [allowed, group],
+      [allowed, mentioned],
+      [allowed, { ...mentioned, chatId: 'oc_off' }],
+      [allowed, { ...dm, chatId: 'oc_off' }],
+      [
+        { ...allowed, id: 'other' },
+        { ...inbound, chatType: 'p2p' },
+      ],
+    ] satisfies [App, NormalizedMessage][])
+      f.platforms.receive(app, msg);
+    assert.deepEqual(f.unbound, [
+      [allowed, dm],
+      [allowed, mentioned],
+      [
+        { ...allowed, id: 'other' },
+        { ...inbound, chatType: 'p2p' },
+      ],
+    ]);
+    assert.deepEqual(f.messages, []);
+    // Only the mention, an image, a sticker: in a direct chat, or in a group with the mention.
+    const variants = (msg: NormalizedMessage) => [
+      { ...msg, messageId: msg.messageId + '-empty', content: '' },
+      {
+        ...imageMessage,
+        chatId: msg.chatId,
+        chatType: msg.chatType,
+        mentionedBot: msg.mentionedBot,
+        messageId: msg.messageId + '-image',
+      },
+      {
+        ...stickerMessage,
+        chatId: msg.chatId,
+        chatType: msg.chatType,
+        mentionedBot: msg.mentionedBot,
+        messageId: msg.messageId + '-sticker',
+      },
+    ];
+    f.unbound.length = 0;
+    for (const msg of [dm, group, mentioned].flatMap(variants)) f.platforms.receive(allowed, msg);
+    assert.deepEqual(
+      f.unbound.map(([, msg]) => msg.messageId),
+      ['om_1-empty', 'om_1-image', 'om_1-sticker', 'om_2-empty', 'om_2-image', 'om_2-sticker'],
+    );
+    assert.deepEqual(f.messages, []);
+  } finally {
+    f.close();
+  }
+});
+test('platform channels listen for messages, card clicks, group renames and connection events only, take clicks in their own queue and never retry a send', () => {
+  let options!: LarkChannelOptions;
+  const handlers: Handlers = {},
+    raw: string[] = [],
+    f = platformFixture({
+      channelFactory: (o) => {
+        options = o;
+        return fakeChannel({
+          on: (name: string, fn: Handlers[string]) => {
+            handlers[name] = fn;
+          },
+          onRawEvent: (type: string) => {
+            raw.push(type);
+          },
+        });
+      },
+    });
+  try {
+    f.platforms.channel({
+      id: 'a',
+      name: 'bot',
+      appId: 'cli_test',
+      appSecret: 'private',
+      allowedUsers: ['ou_owner'],
+      domain: 'feishu',
+    } as App);
+    assert.deepEqual(Object.keys(handlers).sort(), ['cardAction', 'error', 'message', 'reconnected', 'reconnecting']);
+    assert.deepEqual(raw, ['im.chat.updated_v1']);
+    assert.deepEqual(options.outbound, { retry: { maxAttempts: 1 } });
+    // A click must not wait behind the chat's messages.
+    assert.deepEqual(options.safety!.chatQueue, { enabled: true, mergeWhileBusy: false, cardActions: 'separate' });
+  } finally {
+    f.close();
+  }
+});
+test('replies go into the topic thread as cards, resolve to their message id and fail without a connected channel; cards are updated the same way', async () => {
+  const f = platformFixture(),
+    sent: unknown[][] = [],
+    updates: unknown[][] = [];
+  try {
+    await assert.rejects(f.platforms.reply(allowed, 'oc_1', 'om_1', { card: { schema: '2.0' } }), /飞书未连接/);
+    await assert.rejects(f.platforms.updateCard(allowed, 'om_card', { schema: '2.0' }), /飞书未连接/);
+    f.platforms.runtime.set(
+      'a',
+      runtimeOf({
+        getConnectionStatus: () => ({ state: 'connected' }),
+        send: async (...args: unknown[]) => {
+          sent.push(args);
+          return { messageId: 'om_r' + sent.length };
+        },
+        updateCard: async (...args: unknown[]) => {
+          updates.push(args);
+        },
+      }),
+    );
+    assert.equal(await f.platforms.reply(allowed, 'oc_1', 'om_1', { card: { schema: '2.0' } }), 'om_r1');
+    assert.equal(await f.platforms.reply(allowed, 'oc_1', 'om_1', { card: { schema: '2.0', body: {} } }), 'om_r2');
+    assert.deepEqual(sent, [
+      ['oc_1', { card: { schema: '2.0' } }, { replyTo: 'om_1', replyInThread: true }],
+      ['oc_1', { card: { schema: '2.0', body: {} } }, { replyTo: 'om_1', replyInThread: true }],
+    ]);
+    assert.equal(await f.platforms.updateCard(allowed, 'om_r2', { schema: '2.0', body: {} }), undefined);
+    assert.deepEqual(updates, [['om_r2', { schema: '2.0', body: {} }]]);
+  } finally {
+    f.close();
+  }
+});
+test('a message of the bot outside any thread goes into the chat as a card without replyTo and resolves to its message id, which can root a topic; it fails without a connected channel', async () => {
+  const f = platformFixture(),
+    sent: unknown[][] = [];
+  try {
+    await assert.rejects(f.platforms.send(allowed, 'oc_1', { card: { schema: '2.0' } }), /飞书未连接/);
+    f.platforms.runtime.set(
+      'a',
+      runtimeOf({
+        getConnectionStatus: () => ({ state: 'connected' }),
+        send: async (...args: unknown[]) => {
+          sent.push(args);
+          return { messageId: 'om_root' };
+        },
+      }),
+    );
+    assert.equal(await f.platforms.send(allowed, 'oc_1', { card: { schema: '2.0' } }), 'om_root');
+    assert.deepEqual(sent, [['oc_1', { card: { schema: '2.0' } }]]);
+  } finally {
+    f.close();
+  }
+});
+test('a card click reaches the card handler with its app, whose answer goes back to Feishu; people outside the allowlist and clicks on a disabled app get a toast', () => {
+  const handlers: Handlers = {},
+    clicks: unknown[][] = [],
+    f = platformFixture({
+      channelFactory: () =>
+        fakeChannel({
+          on: (name: string, fn: Handlers[string]) => {
+            handlers[name] = fn;
+          },
+          onRawEvent() {},
+        }),
+      onCardAction: (...args) => {
+        clicks.push(args);
+        return { toast: { type: 'info', content: '正在提交' } };
+      },
+    });
+  try {
+    const a: App = { ...allowed, appId: 'cli_test', appSecret: 'private', domain: 'feishu' };
+    f.platforms.channel(a);
+    const click = (openId: string) => ({
+      messageId: 'om_card',
+      chatId: 'oc_1',
+      operator: { openId },
+      action: { tag: 'button', value: { request: 1 } },
+    });
+    assert.deepEqual(handlers.cardAction(click('ou_user')), { toast: { type: 'info', content: '正在提交' } });
+    assert.deepEqual(clicks, [[a, click('ou_user')]]);
+    const refused = { toast: { type: 'error', content: '只有机器人的所有者可以操作' } };
+    assert.deepEqual(handlers.cardAction(click('ou_other')), refused);
+    assert.deepEqual(handlers.cardAction({ ...click('ou_user'), operator: undefined }), refused);
+    a.enabled = false;
+    assert.deepEqual(handlers.cardAction(click('ou_user')), refused);
+    assert.equal(clicks.length, 1);
+  } finally {
+    f.close();
+  }
+});
+test('message reactions are added and removed through the connected channel and fail without one', async () => {
+  const f = platformFixture(),
+    calls: unknown[][] = [];
+  try {
+    await assert.rejects(f.platforms.react(allowed, 'om_1', 'OneSecond'), /飞书未连接/);
+    await assert.rejects(f.platforms.unreact(allowed, 'om_1', 'r_1'), /飞书未连接/);
+    const channel = {
+      getConnectionStatus: () => ({ state: 'reconnecting' }),
+      addReaction: async (...args: unknown[]) => {
+        calls.push(['add', ...args]);
+        return 'r_1';
+      },
+      removeReaction: async (...args: unknown[]) => {
+        calls.push(['remove', ...args]);
+      },
+    };
+    f.platforms.runtime.set('a', runtimeOf(channel));
+    await assert.rejects(f.platforms.react(allowed, 'om_1', 'OneSecond'), /飞书未连接/);
+    await assert.rejects(f.platforms.unreact(allowed, 'om_1', 'r_1'), /飞书未连接/);
+    assert.deepEqual(calls, []);
+    channel.getConnectionStatus = () => ({ state: 'connected' });
+    assert.equal(await f.platforms.react(allowed, 'om_1', 'OneSecond'), 'r_1');
+    assert.equal(await f.platforms.unreact(allowed, 'om_1', 'r_1'), undefined);
+    assert.deepEqual(calls, [
+      ['add', 'om_1', 'OneSecond'],
+      ['remove', 'om_1', 'r_1'],
+    ]);
+  } finally {
+    f.close();
+  }
+});
+test('a resource of a received message is downloaded through the connected channel with its content type; one whose length exceeds the limit is refused before its body is read, and a Feishu error keeps its code', async () => {
+  const f = platformFixture(),
+    calls: unknown[] = [],
+    answers: (() => unknown)[] = [];
+  try {
+    await assert.rejects(f.platforms.download(allowed, 'om_1', { type: 'image', fileKey: 'img_1' }, 10), /飞书未连接/);
+    f.platforms.runtime.set(
+      'a',
+      runtimeOf({
+        getConnectionStatus: () => ({ state: 'connected' }),
+        rawClient: {
+          im: {
+            v1: {
+              messageResource: {
+                get: async (o: unknown) => {
+                  calls.push(o);
+                  return answers.shift()!();
+                },
+              },
+            },
+          },
+        },
+      }),
+    );
+    const ok = body(['ab', 'cd']);
+    answers.push(() => ({
+      headers: { 'content-type': 'image/PNG; charset=binary', 'content-length': '4' },
+      getReadableStream: () => ok,
+    }));
+    assert.deepEqual(await f.platforms.download(allowed, 'om_1', { type: 'image', fileKey: 'img_1' }, 10), {
+      body: Buffer.from('abcd'),
+      type: 'image/png',
+    });
+    assert.deepEqual(calls, [{ path: { message_id: 'om_1', file_key: 'img_1' }, params: { type: 'image' } }]);
+    // The length says too much: nothing of the body is read.
+    const big = body(['x'.repeat(11)]);
+    answers.push(() => ({
+      headers: { 'content-type': 'application/pdf', 'content-length': '11' },
+      getReadableStream: () => big,
+    }));
+    await assert.rejects(
+      f.platforms.download(allowed, 'om_2', { type: 'file', fileKey: 'file_1', fileName: 'a.pdf' }, 10),
+      (e: Thrown) => e.code === 'too_large',
+    );
+    assert.deepEqual(
+      [big.reads, big.destroyed, calls[1]],
+      [0, true, { path: { message_id: 'om_2', file_key: 'file_1' }, params: { type: 'file' } }],
+    );
+    // Without a length, or with a wrong one, the body counts as it comes.
+    for (const headers of [{}, { 'content-length': '3' }]) {
+      const s = body(['123456', '78901']);
+      answers.push(() => ({ headers, getReadableStream: () => s }));
+      await assert.rejects(
+        f.platforms.download(allowed, 'om_3', { type: 'image', fileKey: 'img_3' }, 10),
+        (e: Thrown) => e.code === 'too_large',
+        JSON.stringify(headers),
+      );
+      assert.equal(s.destroyed, true);
+    }
+    const exact = body(['1234567890']);
+    answers.push(() => ({ headers: {}, getReadableStream: () => exact }));
+    assert.deepEqual(await f.platforms.download(allowed, 'om_4', { type: 'image', fileKey: 'img_4' }, 10), {
+      body: Buffer.from('1234567890'),
+      type: '',
+    });
+    // Feishu answers an error with a JSON body, which the stream response carries as a stream.
+    answers.push(() => {
+      throw Object.assign(Error('Request failed with status code 400'), {
+        response: { status: 400, data: Readable.from([JSON.stringify({ code: 234003, msg: 'File not in msg.' })]) },
+      });
+    });
+    await assert.rejects(
+      f.platforms.download(allowed, 'om_5', { type: 'image', fileKey: 'img_x' }, 10),
+      (e: Thrown) => e.code === 234003 && e.message === '飞书接口错误 234003：File not in msg.',
+    );
+    answers.push(() => {
+      throw Error('timeout of 10000ms exceeded');
+    });
+    await assert.rejects(
+      f.platforms.download(allowed, 'om_6', { type: 'image', fileKey: 'img_6' }, 10),
+      /^Error: timeout of 10000ms exceeded$/,
+    );
+  } finally {
+    f.close();
+  }
+});
+test('SDK cache isolates apps and honors namespaces and absolute expiry', async () => {
+  const a = channelCache(),
+    b = channelCache();
+  await a.set('same', 'seen', Date.now() + 60000, { namespace: 'dedup' });
+  assert.equal(await a.get('same', { namespace: 'dedup' }), 'seen');
+  assert.equal(await b.get('same', { namespace: 'dedup' }), undefined);
+  assert.equal(await a.get('same', { namespace: 'token' }), undefined);
+  await a.set('expired', 'old', Date.now() - 1);
+  assert.equal(await a.get('expired'), undefined);
+});
+test('Platforms takes a message of a member only in a group binding that is open to members; the owner is always taken', () => {
+  const f = platformFixture(),
+    members = { ...route, access: 'members' as const },
+    from = (senderId: string, msg: object = {}) => ({ ...inbound, senderId, ...msg }) as NormalizedMessage;
+  try {
+    f.store.data.bindings = [route];
+    f.platforms.receive(allowed, from('ou_member'));
+    assert.deepEqual(f.messages, []);
+    f.store.data.bindings = [members];
+    f.platforms.receive(allowed, from('ou_member'));
+    f.platforms.receive(allowed, from('ou_user'));
+    assert.deepEqual(
+      f.messages.map(([, , msg]) => msg.senderId),
+      ['ou_member', 'ou_user'],
+    );
+    f.messages.length = 0;
+    // A direct chat is the owner's alone, whatever its binding says; an unbound chat asks only the owner to bind.
+    f.store.data.bindings = [{ ...members, chatType: 'p2p' }];
+    f.platforms.receive(allowed, from('ou_member', { chatType: 'p2p' }));
+    f.platforms.receive(allowed, from('ou_member', { chatId: 'oc_unbound', chatType: 'p2p' }));
+    f.platforms.receive(allowed, from('ou_member', { chatId: 'oc_unbound', chatType: 'group', mentionedBot: true }));
+    assert.deepEqual([f.messages, f.unbound], [[], []]);
+    f.platforms.receive(allowed, from('ou_user', { chatId: 'oc_unbound', chatType: 'group', mentionedBot: true }));
+    assert.equal(f.unbound.length, 1);
+  } finally {
+    f.close();
+  }
+});
+test('a member who clicks any card gets a toast that only the owner decides, and nothing reaches the card handlers', () => {
+  const handlers: Handlers = {},
+    clicks: unknown[][] = [],
+    f = platformFixture({
+      channelFactory: () =>
+        fakeChannel({
+          on: (name: string, fn: Handlers[string]) => {
+            handlers[name] = fn;
+          },
+          onRawEvent() {},
+        }),
+      onCardAction: (...args) => {
+        clicks.push(args);
+        return {};
+      },
+    });
+  try {
+    f.store.data.bindings = [{ ...route, access: 'members' }];
+    f.platforms.channel({ ...allowed, appId: 'cli_test', appSecret: 'x', domain: 'feishu' } as App);
+    const click = (openId: string, value: object) => ({
+      messageId: 'om_card',
+      chatId: 'oc_1',
+      operator: { openId },
+      action: { tag: 'button', value },
+    });
+    const refused = { toast: { type: 'error', content: '只有机器人的所有者可以操作' } };
+    // A request, an adoption, a binding, a schedule and a draft.
+    for (const value of [{ request: 1 }, { adopt: true }, { bind: true }, { schedule: true }, { draft: 'send' }]) {
+      assert.deepEqual(handlers.cardAction(click('ou_member', value)), refused);
+      assert.deepEqual(handlers.cardAction(click('ou_user', value)), {});
+    }
+    assert.equal(clicks.length, 5);
+  } finally {
+    f.close();
+  }
+});
