@@ -7,12 +7,12 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import net from 'node:net';
 import http from 'node:http';
 import { Readable } from 'node:stream';
-import { normalizeMachine, saveMachine, migrateMachines, operations, Store, publicText } from './core.ts';
-import { gitRunner } from './machine-tools.ts';
-import { Skills, frontmatter, skillLimit } from './skills.ts';
-import { nameTask } from './routing.ts';
-import { modelFrom } from './model.ts';
-import type { AskModel } from './model.ts';
+import { normalizeMachine, saveMachine, migrateMachines, operations, Store, publicText } from './state/core.ts';
+import { gitRunner } from './machines/machine-tools.ts';
+import { Skills, frontmatter, skillLimit } from './skill-platform/skills.ts';
+import { nameTask } from './topics/routing.ts';
+import { modelFrom } from './topics/model.ts';
+import type { AskModel } from './topics/model.ts';
 import {
   namingPrompt,
   parseBranch,
@@ -22,7 +22,7 @@ import {
   randomBranch,
   continueBranch,
   worktreePath,
-} from './worktree-branch.mjs';
+} from './topics/worktree-branch.mjs';
 import {
   normalizeApp,
   normalizeBinding,
@@ -34,22 +34,22 @@ import {
   forwardable,
   Platforms,
   channelCache,
-} from './platform.ts';
-import { Topics } from './topics.ts';
-import { threadSink, threadSinkName } from './thread-sink.ts';
-import { Tasks } from './task-core.ts';
-import { Messages } from './messages.ts';
-import { Outbox } from './outbox.ts';
-import { attachmentsOf, promptOf, fileName, titleOf, limits } from './attachments.ts';
+} from './feishu/platform.ts';
+import { Topics } from './topics/topics.ts';
+import { threadSink, threadSinkName } from './topics/thread-sink.ts';
+import { Tasks } from './tasks/task-core.ts';
+import { Messages } from './messages/messages.ts';
+import { Outbox } from './messages/outbox.ts';
+import { attachmentsOf, promptOf, fileName, titleOf, limits } from './feishu/attachments.ts';
 import {
   migrateBindings,
   convertAdopted,
   migrateAgentReferences,
   migrateSchedules,
   migrateBindingConfigs,
-} from './migration.ts';
-import { Judgments } from './draft-judgments.ts';
-import type { BindingFields } from './platform.ts';
+} from './state/migration.ts';
+import { Judgments } from './messages/draft-judgments.ts';
+import type { BindingFields } from './feishu/platform.ts';
 import {
   normalizeAgentConfig,
   configName,
@@ -57,7 +57,7 @@ import {
   removeAgentConfig,
   setDefaultAgentConfig,
   startableConfigs,
-} from './agent-configs.ts';
+} from './topics/agent-configs.ts';
 import {
   normalizeProject,
   repoKey,
@@ -66,41 +66,41 @@ import {
   saveProject,
   removeProject,
   fillDescription,
-} from './projects.ts';
-import { ChatBindings } from './chat-bindings.ts';
-import { AgentTasks } from './agent-tasks.ts';
-import { ApiTopics } from './api-topics.ts';
-import { ApiSetup } from './api-setup.ts';
-import { ApiDigests } from './api-digests.ts';
-import { ApiResident } from './api-resident.ts';
-import { registerCommands, commands } from './commands.ts';
-import { parseCron, zone, next, previous, upcoming, when, phrase } from './cron.ts';
-import { Schedules, isMode } from './schedules.ts';
-import { AgentSchedules } from './agent-schedules.ts';
-import { main as runCommand, parse as parseCommand, usage } from './schedule-command.ts';
-import { main as runSkill, parse as parseSkill, usage as skillUsage } from './skill-command.ts';
-import { check, card, plain } from './request-cards.ts';
-import { fits, notice as noticeCard } from './message-cards.ts';
-import { nameOf } from './adoption.ts';
-import { Registrations } from './registration.ts';
-import { staticFile, sendStatic } from './web-assets.ts';
+} from './topics/projects.ts';
+import { ChatBindings } from './feishu/chat-bindings.ts';
+import { AgentTasks } from './tasks/agent-tasks.ts';
+import { ApiTopics } from './topics/api-topics.ts';
+import { ApiSetup } from './server/api-setup.ts';
+import { ApiDigests } from './topics/api-digests.ts';
+import { ApiResident } from './topics/api-resident.ts';
+import { registerCommands, commands } from './topics/commands.ts';
+import { parseCron, zone, next, previous, upcoming, when, phrase } from './schedules/cron.ts';
+import { Schedules, isMode } from './schedules/schedules.ts';
+import { AgentSchedules } from './schedules/agent-schedules.ts';
+import { main as runCommand, parse as parseCommand, usage } from './schedules/schedule-command.ts';
+import { main as runSkill, parse as parseSkill, usage as skillUsage } from './skill-platform/skill-command.ts';
+import { check, card, plain } from './feishu/request-cards.ts';
+import { fits, notice as noticeCard } from './feishu/message-cards.ts';
+import { nameOf } from './feishu/adoption.ts';
+import { Registrations } from './feishu/registration.ts';
+import { staticFile, sendStatic } from './server/web-assets.ts';
 import { fileURLToPath } from 'node:url';
 import { normalize } from '@larksuite/channel';
 import crypto from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import type { WebSocket as WsSocket } from 'ws';
 import type { AddressInfo } from 'node:net';
-import { link, protocol, closeCodes } from './link.ts';
-import type { Api, ControlApi, Peer } from './link.ts';
-import { Clients } from './clients.ts';
-import { configText, serve, consoleUrl, readConfig } from './client.ts';
-import { fakeRuntimeConfig, fakeRuntimes } from './fake-runtime.ts';
-import { machineRuntime } from './machine-runtime.ts';
-import type { FakeHook, FakeHost, FakeRuntimes } from './fake-runtime.ts';
-import type { RuntimeMethods } from './runtime-client.ts';
-import type { AgentRequest, AgentState, AgentStatus, ListedAgent, ToolCall } from './runtime.ts';
+import { link, protocol, closeCodes } from './machines/link.ts';
+import type { Api, ControlApi, Peer } from './machines/link.ts';
+import { Clients } from './machines/clients.ts';
+import { configText, serve, consoleUrl, readConfig } from './machines/client.ts';
+import { fakeRuntimeConfig, fakeRuntimes } from './testing/fake-runtime.ts';
+import { machineRuntime } from './machines/machine-runtime.ts';
+import type { FakeHook, FakeHost, FakeRuntimes } from './testing/fake-runtime.ts';
+import type { RuntimeMethods } from './machines/runtime-client.ts';
+import type { AgentRequest, AgentState, AgentStatus, ListedAgent, ToolCall } from './machines/runtime.ts';
 import { herdrSocket } from './runtimes/herdr/relay.ts';
-import { takeIntoInbox, automationNoticeLead, automationNoticeEnd } from './resident.ts';
+import { takeIntoInbox, automationNoticeLead, automationNoticeEnd } from './topics/resident.ts';
 import { fakeHerdrApi } from './runtimes/herdr/fake-herdr-api.ts';
 import { fakeHerdrProgram } from './runtimes/herdr/fake-herdr-program.ts';
 import type {
@@ -117,16 +117,16 @@ import type {
   Project,
   InboxMessage,
   ResidentInbox,
-} from './state.ts';
-import type { ConsoleMachine, ConsoleTopic } from './console-state.ts';
-import type { ClientStatus } from './clients.ts';
-import type { Operations, Call } from './core.ts';
-import type { Message } from './topics.ts';
-import type { ThreadMessage } from './thread-messages.ts';
-import type { ScheduleOps } from './agent-schedules.ts';
-import type { Ran, ClientApi } from './link.ts';
-import type { Click } from './request-cards.ts';
-import type { RequestCard } from './state.ts';
+} from './state/state.ts';
+import type { ConsoleMachine, ConsoleTopic } from './server/console-state.ts';
+import type { ClientStatus } from './machines/clients.ts';
+import type { Operations, Call } from './state/core.ts';
+import type { Message } from './topics/topics.ts';
+import type { ThreadMessage } from './feishu/thread-messages.ts';
+import type { ScheduleOps } from './schedules/agent-schedules.ts';
+import type { Ran, ClientApi } from './machines/link.ts';
+import type { Click } from './feishu/request-cards.ts';
+import type { RequestCard } from './state/state.ts';
 import type {
   NormalizedMessage,
   ResourceDescriptor,
@@ -14780,7 +14780,7 @@ test('the server changes the defaults of a binding that exists and creates none,
       s.close(() => r(port));
     });
   });
-  const server = spawn(process.execPath, ['server.ts'], {
+  const server = spawn(process.execPath, ['server/server.ts'], {
     cwd: path.dirname(fileURLToPath(import.meta.url)),
     env: {
       ...process.env,
@@ -15125,7 +15125,7 @@ test("the server migrates machines of an older state file at start and lists the
       });
     }),
     clients: ClientProcess[] = [];
-  const server = spawn(process.execPath, ['server.ts'], {
+  const server = spawn(process.execPath, ['server/server.ts'], {
     cwd: path.dirname(fileURLToPath(import.meta.url)),
     env: { ...process.env, BRIDGE_STATE: state, PORT: String(port), BIND: '127.0.0.1', BRIDGE_URL: '' },
     stdio: ['ignore', 'pipe', 'inherit'],
@@ -15273,7 +15273,7 @@ test("the server migrates machines of an older state file at start and lists the
 test('the server refuses to start with a BRIDGE_URL that is not an http(s) origin', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-'));
   try {
-    const server = spawn(process.execPath, ['server.ts'], {
+    const server = spawn(process.execPath, ['server/server.ts'], {
       cwd: path.dirname(fileURLToPath(import.meta.url)),
       env: {
         ...process.env,
@@ -16258,7 +16258,7 @@ function bridgeClient(config: string, env: Record<string, string>) {
 type ClientProcess = ReturnType<typeof bridgeClient>;
 // Bridge (server.ts) on port with the state directory state, once it listens; stop() ends it.
 async function bridgeServer(state: string, port: number, env: Record<string, string> = {}) {
-  const server = spawn(process.execPath, ['server.ts'], {
+  const server = spawn(process.execPath, ['server/server.ts'], {
     cwd: bridgeDir,
     env: { ...process.env, BRIDGE_STATE: state, PORT: String(port), BIND: '127.0.0.1', ...env },
     stdio: ['ignore', 'pipe', 'inherit'],
@@ -17170,24 +17170,24 @@ test("the client, bridge-schedule, bridge-skill, bridge-message and bridge-call 
     return [...seen].map((f) => path.relative(bridgeDir, f)).sort();
   };
   const client = [
-      'client.ts',
-      'core.ts',
-      'launch.ts',
-      'link.ts',
-      'machine-tools.ts',
-      'machine.ts',
-      'owner-channel-client.ts',
-      'projects.ts',
-      'runtime-client.ts',
-      'runtime.ts',
+      'machines/client.ts',
+      'state/core.ts',
+      'machines/launch.ts',
+      'machines/link.ts',
+      'machines/machine-tools.ts',
+      'machines/machine.ts',
+      'messages/owner-channel-client.ts',
+      'topics/projects.ts',
+      'machines/runtime-client.ts',
+      'machines/runtime.ts',
       'runtimes/herdr/herdr.ts',
       'runtimes/herdr/mapping.ts',
       'runtimes/herdr/program.ts',
       'runtimes/herdr/relay.ts',
-      'services.ts',
-      'state.ts',
-      'transcript.ts',
-      'workspace.ts',
+      'machines/services.ts',
+      'state/state.ts',
+      'machines/transcript.ts',
+      'machines/workspace.ts',
     ],
     sorted = (files: string[]) => [...files, ...client].sort();
   assert.deepEqual(imports('bridge-client.ts'), sorted(['bin/bridge-client.ts']));
@@ -17195,25 +17195,25 @@ test("the client, bridge-schedule, bridge-skill, bridge-message and bridge-call 
     imports('bridge-schedule.ts'),
     sorted([
       'bin/bridge-schedule.ts',
-      'card-text.ts',
-      'command-agent.ts',
-      'cron.ts',
-      'request-cards.ts',
-      'schedule-command.ts',
+      'feishu/card-text.ts',
+      'machines/command-agent.ts',
+      'schedules/cron.ts',
+      'feishu/request-cards.ts',
+      'schedules/schedule-command.ts',
     ]),
   );
-  assert.deepEqual(imports('bridge-skill.ts'), sorted(['bin/bridge-skill.ts', 'skill-command.ts']));
-  assert.deepEqual(imports('bridge-call.ts'), sorted(['bin/bridge-call.ts', 'service-command.ts']));
+  assert.deepEqual(imports('bridge-skill.ts'), sorted(['bin/bridge-skill.ts', 'skill-platform/skill-command.ts']));
+  assert.deepEqual(imports('bridge-call.ts'), sorted(['bin/bridge-call.ts', 'machines/service-command.ts']));
   assert.deepEqual(
     imports('bridge-message.ts'),
     sorted([
       'bin/bridge-message.ts',
-      'card-text.ts',
-      'command-agent.ts',
-      'message-cards.ts',
-      'message-command.ts',
-      'outbound-cards.ts',
-      'request-cards.ts',
+      'feishu/card-text.ts',
+      'machines/command-agent.ts',
+      'feishu/message-cards.ts',
+      'messages/message-command.ts',
+      'feishu/outbound-cards.ts',
+      'feishu/request-cards.ts',
     ]),
   );
 });

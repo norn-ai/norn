@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { loadOwnerChannel, ownerChannelMethods, parseOwnerChannel } from './owner-channel-client.ts';
-import type { OwnerChannel } from './owner-channel.ts';
+import { loadOwnerChannel, ownerChannelMethods, parseOwnerChannel } from './messages/owner-channel-client.ts';
+import type { OwnerChannel } from './messages/owner-channel.ts';
 
 const file = '/etc/bridge/client.json';
 const sent = { messageId: 's1', at: 5, owner: '所有者账号' };

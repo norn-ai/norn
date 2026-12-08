@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { ConsoleState } from '../../../console-state.ts';
+import type { ConsoleState } from '../../../server/console-state.ts';
 import { CloseButton, Dialog } from '../components/Dialog.tsx';
 import { registrationView } from '../model.ts';
 import type { ConsoleApp } from '../model.ts';

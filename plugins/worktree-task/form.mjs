@@ -2,7 +2,7 @@
 // runs the task script. Herdr opens it from the start action with the context of the focused pane.
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {spawn} from 'node:child_process';import {fileURLToPath} from 'node:url';
 import {StringDecoder} from 'node:string_decoder';
-import {field,insert,backspace,del,left,right,home,end,up,down,layout,width,clip} from './text-field.mjs';import {repoOf} from '../../worktree-branch.mjs';import {git} from './repo.mjs';
+import {field,insert,backspace,del,left,right,home,end,up,down,layout,width,clip} from './text-field.mjs';import {repoOf} from '../../topics/worktree-branch.mjs';import {git} from './repo.mjs';
 const here=path.dirname(fileURLToPath(import.meta.url));
 // focus 0 is the description, 1 the branch, 2 the agent. paste collects a bracketed paste until it ends.
 export const newForm=()=>({desc:field(),branch:field(),kind:'claude',focus:0,paste:null,error:''});

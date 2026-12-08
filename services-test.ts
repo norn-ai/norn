@@ -6,9 +6,9 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { serviceMethods, serviceUrl, serviceName, readCap } from './services.ts';
-import type { Service } from './services.ts';
-import { readConfig } from './client.ts';
+import { serviceMethods, serviceUrl, serviceName, readCap } from './machines/services.ts';
+import type { Service } from './machines/services.ts';
+import { readConfig } from './machines/client.ts';
 
 const secret = 'svc-token-secret';
 // A request that the fake service received.

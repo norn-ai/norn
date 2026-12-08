@@ -1,10 +1,10 @@
 // Tests of outbound-cards.ts (see package.json); run with node --test.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { sourceLine, sourceCard, draftCard, reasonLimit } from './outbound-cards.ts';
-import type { Address, Body } from './outbound-cards.ts';
-import type { OwnerMessage } from './owner-channel.ts';
-import type { Delivery } from './task-types.ts';
+import { sourceLine, sourceCard, draftCard, reasonLimit } from './feishu/outbound-cards.ts';
+import type { Address, Body } from './feishu/outbound-cards.ts';
+import type { OwnerMessage } from './messages/owner-channel.ts';
+import type { Delivery } from './tasks/task-types.ts';
 
 // Local wall times keep the same-day cases independent of the machine's time zone.
 const local = (year: number, month: number, day: number, hour: number, minute: number) =>

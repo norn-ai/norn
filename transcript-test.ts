@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { clipText, hasClaudeSession, hasCodexSession, readTranscript } from './transcript.ts';
+import { clipText, hasClaudeSession, hasCodexSession, readTranscript } from './machines/transcript.ts';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-transcript-test-'));
 after(() => fs.rmSync(root, { recursive: true, force: true }));

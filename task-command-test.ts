@@ -4,10 +4,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { serve } from './client.ts';
-import { fakeRuntimeConfig } from './fake-runtime.ts';
-import { main, usage } from './task-command.ts';
-import type { ControlApi, Peer } from './link.ts';
+import { serve } from './machines/client.ts';
+import { fakeRuntimeConfig } from './testing/fake-runtime.ts';
+import { main, usage } from './tasks/task-command.ts';
+import type { ControlApi, Peer } from './machines/link.ts';
 
 // The answer of the control plane: the task, and the outcome and reason that it was asked for.
 const echo = (_op: string, body: unknown) => ({

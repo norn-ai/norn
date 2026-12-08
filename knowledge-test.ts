@@ -5,20 +5,20 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { KnowledgeStore } from './knowledge.ts';
-import type { KnowledgeActor } from './knowledge.ts';
-import { ApiKnowledge } from './api-knowledge.ts';
-import { AgentKnowledge } from './agent-knowledge.ts';
-import { Store } from './core.ts';
-import { normalizeProject, saveProject } from './projects.ts';
-import { projectLaunchPrompt, startAgentSession } from './agent-start.ts';
-import { launchMethods } from './launch.ts';
-import { Topics } from './topics.ts';
-import { Schedules } from './schedules.ts';
-import { Tasks } from './task-core.ts';
-import { fakeRuntimes } from './fake-runtime.ts';
-import { machineRuntime } from './machine-runtime.ts';
-import type { App, Binding, Machine, Schedule, Topic } from './state.ts';
+import { KnowledgeStore } from './knowledge/knowledge.ts';
+import type { KnowledgeActor } from './knowledge/knowledge.ts';
+import { ApiKnowledge } from './knowledge/api-knowledge.ts';
+import { AgentKnowledge } from './knowledge/agent-knowledge.ts';
+import { Store } from './state/core.ts';
+import { normalizeProject, saveProject } from './topics/projects.ts';
+import { projectLaunchPrompt, startAgentSession } from './topics/agent-start.ts';
+import { launchMethods } from './machines/launch.ts';
+import { Topics } from './topics/topics.ts';
+import { Schedules } from './schedules/schedules.ts';
+import { Tasks } from './tasks/task-core.ts';
+import { fakeRuntimes } from './testing/fake-runtime.ts';
+import { machineRuntime } from './machines/machine-runtime.ts';
+import type { App, Binding, Machine, Schedule, Topic } from './state/state.ts';
 
 function tempDb() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-knowledge-'));
@@ -1134,7 +1134,7 @@ test('server.ts enforces HTTP auth on console and import knowledge APIs and body
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-kb-http-'));
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
-  const server = spawn(process.execPath, ['server.ts'], {
+  const server = spawn(process.execPath, ['server/server.ts'], {
     cwd: process.cwd(),
     env: { ...process.env, BRIDGE_STATE: dir, PORT: String(port), BIND: '127.0.0.1', BRIDGE_URL: '' },
     stdio: ['ignore', 'pipe', 'inherit'],

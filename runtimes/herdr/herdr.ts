@@ -2,8 +2,8 @@
 // machine. An agent's reference is the id of its pane. Each agent starts in a hidden workspace of its own, labelled "<group> · <title>".
 // Claiming an agent turns on the remote answers of its pane, which herdr turns off when the agent exits, is released or another agent takes
 // the pane.
-import { invalid, local, string } from '../../machine-tools.ts';
-import { decisions, runtimeErrorCodes } from '../../runtime.ts';
+import { invalid, local, string } from '../../machines/machine-tools.ts';
+import { decisions, runtimeErrorCodes } from '../../machines/runtime.ts';
 import type {
   AgentNetwork,
   NetworkCenter,
@@ -12,7 +12,7 @@ import type {
   RuntimeContext,
   RuntimeErrorCode,
   StartParams,
-} from '../../runtime.ts';
+} from '../../machines/runtime.ts';
 import { herdrResult, runHerdr } from './program.ts';
 import { agentState, answerArguments, listedAgents, reply, request, toolCall } from './mapping.ts';
 import type { HerdrAgent, HerdrReply, HerdrRequest, HerdrSnapshot, HerdrToolCall } from './mapping.ts';

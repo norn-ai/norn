@@ -1,5 +1,5 @@
 import { vi } from 'vitest';
-import type { ConsoleState } from '../../../console-state.ts';
+import type { ConsoleState } from '../../../server/console-state.ts';
 import themeScript from '../../public/theme.js?raw';
 
 // Runs public/theme.js the way the pages' <head> does: as a classic script, before the app renders.

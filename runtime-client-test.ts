@@ -6,8 +6,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { loadRuntime, parseRuntime, runtimeMethods } from './runtime-client.ts';
-import type { AgentState, Runtime, RuntimeContext } from './runtime.ts';
+import { loadRuntime, parseRuntime, runtimeMethods } from './machines/runtime-client.ts';
+import type { AgentState, Runtime, RuntimeContext } from './machines/runtime.ts';
 
 const file = '/etc/bridge/client.json';
 const context: RuntimeContext = { env: {}, log: () => {} };

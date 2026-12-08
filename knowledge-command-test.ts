@@ -3,14 +3,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { serve } from './client.ts';
-import type { ControlApi, Peer } from './link.ts';
-import { Store } from './core.ts';
-import { KnowledgeStore } from './knowledge.ts';
-import { AgentKnowledge } from './agent-knowledge.ts';
-import { saveProject } from './projects.ts';
-import { main, usage } from './knowledge-command.ts';
-import type { App, Binding, Machine, Topic } from './state.ts';
+import { serve } from './machines/client.ts';
+import type { ControlApi, Peer } from './machines/link.ts';
+import { Store } from './state/core.ts';
+import { KnowledgeStore } from './knowledge/knowledge.ts';
+import { AgentKnowledge } from './knowledge/agent-knowledge.ts';
+import { saveProject } from './topics/projects.ts';
+import { main, usage } from './knowledge/command.ts';
+import type { App, Binding, Machine, Topic } from './state/state.ts';
 
 function capture() {
   let out = '';

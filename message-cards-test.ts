@@ -1,9 +1,9 @@
 // Tests of how cards keep addresses from tripping Feishu's content audit (see card-text.ts and message-cards.ts); run with node --test.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { hideAddressesInMarkdown, hideAddressesInPlainText } from './card-text.ts';
-import { replyCards, notice, fits } from './message-cards.ts';
-import { plain } from './request-cards.ts';
+import { hideAddressesInMarkdown, hideAddressesInPlainText } from './feishu/card-text.ts';
+import { replyCards, notice, fits } from './feishu/message-cards.ts';
+import { plain } from './feishu/request-cards.ts';
 
 // The audit rejects text that a typical address detector matches, so every card text is checked against this one.
 const looksLikeAddress = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;

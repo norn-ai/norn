@@ -1,0 +1,371 @@
+import type { ResourceDescriptor } from '@larksuite/channel';
+import type { Cot } from '../feishu/cot.ts';
+import type { Outcome } from '../tasks/task-types.ts';
+import type { CallNotice } from '../machines/link.ts';
+// What Bridge keeps in its state file, collection by collection (see Store in core.ts). Types only: every module that reads or writes a
+// collection takes its shape from here.
+
+// A machine of Bridge (see normalizeMachine in core.ts). tokenHash is the SHA-256 of its client's token (see Clients.issue).
+export type Machine = { id: string; name: string; enabled: boolean; tokenHash?: string };
+// The open platform that an app uses: Feishu, Lark, or the https address of a custom one.
+export type AppDomain = 'feishu' | 'lark' | `https://${string}`;
+// A Feishu app (see normalizeApp in platform.ts). Feishu names the app and its bot (see Platforms.syncBot), whose avatar is stored beside
+// the state file; createdVia marks an app that the registration flow added (see Registrations).
+export type App = {
+  id: string;
+  name: string;
+  appId: string;
+  appSecret: string;
+  domain: AppDomain;
+  allowedUsers: string[];
+  enabled: boolean;
+  verifiedAt: number | null;
+  botOpenId?: string;
+  avatar?: { type: string; updatedAt: number };
+  createdVia?: 'registration';
+};
+// The agent kinds that a binding starts in its topics, and the permission modes of a Claude binding (see platform.ts).
+export const agentKinds = ['claude', 'codex', 'agy'] as const;
+export type Kind = (typeof agentKinds)[number];
+export type PermissionMode = 'default' | 'auto' | 'bypassPermissions';
+// How the topics of a project share its directory: each in a directory of its own, or all in one.
+export type WorkMode = 'isolated' | 'shared';
+// A project (see projects.ts): a name, a one-line description for routing, an optional standing prompt for every agent started in the
+// project, the URLs of its git repositories (none or more), the names of the skills of the platform that its topics get besides those
+// loaded by default, and how its topics share their directory. The machines hold its repositories and directories, which the client
+// decides (see prepareWorkspace in link.ts), never the user. A project that a migrated binding became adopts that binding's directory on
+// one machine: its topics work in it as before, until inspected tells that the control plane asked the machine whether it is the root of a
+// repository, and either made the project a repository project, which has no adopted directory, or left it. A project with an adopted
+// directory is shared and has no repos.
+export type Project = {
+  id: string;
+  name: string;
+  description: string;
+  prompt?: string;
+  repos: string[];
+  skills: string[];
+  knowledgeBases?: string[];
+  workMode: WorkMode;
+  adopted?: { machineId: string; dir: string; inspected?: true };
+};
+// An agent configuration (see agent-configs.ts): the kind of agent, its model and, for Claude, its permission mode and the commands it may
+// run, on one machine. The machine is what selects the model environment. A Claude configuration always has a permission mode. description
+// says what tasks it is for, which the model reads when it picks the configuration of a start (see routing.ts); openToMembers marks one that
+// a topic opened by a member of a group may run as.
+export type AgentConfig = {
+  id: string;
+  name: string;
+  machineId: string;
+  kind: Kind;
+  model?: string;
+  permissionMode?: PermissionMode;
+  allowedCommands?: string[];
+  description?: string;
+  openToMembers?: true;
+};
+// A person who wrote to the bot, in the ids of the open platform: id and name as Feishu gives them (the name is missing when Bridge cannot read
+// the chat's members), and whether the person is an owner of the app (see isOwner in access.ts).
+export type Person = { id: string; name?: string; owner: boolean };
+// Another bot that Bridge saw post in a bound group (see Platforms.receive).
+export type SeenBot = { id: string; name?: string; lastSeenAt: number };
+// A binding of one chat of an app (see normalizeBinding in platform.ts): what the topics of the chat default to. name is the chat's name in
+// Feishu, which Bridge keeps current. A group has a default project and every topic of its chat works on it; a direct chat has none and
+// each of its topics gets the project that fits its task. A binding has no agent configuration of its own: each topic and each run of a
+// schedule gets one when it starts (see Topics.route), unless a group's binding fixes one with agentConfigId, which every start of the
+// chat then uses and nothing else is tried; a direct chat never fixes one. access says who may write to the bot in a group: only the
+// owners of the app, or every member of the group (see openToMembers in access.ts); a binding without it is for the owners only, and a
+// direct chat always is. A members binding only fixes a configuration that is open to members. seenBots records other bots observed in a
+// bound group for message-triggered automation tasks. A direct chat may have a resident agent (resident): the project and the
+// configuration of the one agent that takes the owner's messages there, a session a day (see Topics.toResident); a binding without it
+// opens a topic for each top-level message, as every binding of before it does.
+export type Binding = {
+  id: string;
+  name: string;
+  appId: string;
+  chatId: string;
+  chatType: 'p2p' | 'group';
+  requireMention: boolean;
+  enabled: boolean;
+  access?: 'members';
+  defaultProjectId?: string;
+  agentConfigId?: string;
+  seenBots?: SeenBot[];
+  resident?: ResidentSetting;
+};
+// The resident agent of a direct chat: the project it runs in and the agent configuration it runs as, both of which exist.
+export type ResidentSetting = { projectId: string; agentConfigId: string };
+// How an agent asked its topic's task to end: as outcome with reason, in the turn after which the agent had stateSeq (see AgentState in
+// runtime.ts; null when it reported none, so that only the end of the topic applies it).
+export type EndRequest = { outcome: Outcome; reason: string; stateSeq: number | null };
+// A topic of a binding (see topics.ts). agent is the reference of its agent, as the runtime of its machine gave it (see runtime.ts), or ''
+// while it has none. An adopted topic waits for an agent to adopt while choosing. A topic of an agent that submitted a schedule holds its
+// proposal until the card is clicked or expires (see AgentSchedules). A topic that Bridge started has the message that opened it (task), the
+// project and the agent configuration it started with (with the configuration's machine; none until its first start routes it), the branch of
+// its worktrees (a project with repos that is isolated) and the directory its agent started in, which is what a reply needs to restore its
+// workspace; an adopted topic has none of them. routed tells that the project, the branch and the configuration are decided (see Topics.route), which a topic of before the projects never was: it keeps the directory it has. A topic that ended or failed has endedAt, and swept once its
+// workspace was removed (see Topics.sweep). Its agent brings messages in and drafts messages to send as the owner (see Messages), which are
+// the inputs and the deliveries of its task (taskId, in the task database; a topic gets it when it begins, an older or adopted one when something first needs it), and deliveryCards holds the
+// card of each delivery that the thread shows, by delivery id. cardsInOwnerChat holds the ids of the deliveries whose card is not in the thread but at
+// the top level of the owner's direct chat with the app (see Messages.ownerChat); a state from before has none, and every card of it is in a thread. endRequest is the end that its agent asked for with bridge-task, until the agent's turn has ended (see Topics.sync).
+// A topic that a caller opened through the API with an idempotency key keeps it as openKey, which answers a repeated request (see ApiTopics).
+// A topic that Bridge started keeps session, the agent session that its agent last reported (the agent's kind and the session's id; see
+// Topics.sync), which the next start of the topic resumes when it can (see Topics.open); a topic of before it has none. opener is the person
+// whose message opened a topic of the bot path (see Topics.begin); a topic without one, such as one of before it, a schedule's or a caller of
+// the API's, counts as opened by an owner (see Topics.openedByOwner). A ready topic that a
+// trusted caller handed digests of Feishu messages keeps digests until its agent is free to get them (see Topics.hold).
+// A topic that an agent opened with bridge-task ask records that agent's topic as askedBy, to which it gives its final replies and the
+// failures it meets; the asking topic keeps what was given back as handbacks until its agent is free to get it (see Topics.handBack).
+// A topic that is one day's session of the resident agent of a direct chat has resident (see Resident). openedBy names the topic whose
+// agent opened this one with bridge-task open: that topic hears when the task of this one ends, its agent waits in the terminal, exits or
+// cannot start (see Topics.tellOpener), and bridge-task list and the first prompt of a resident session list this one (see
+// Topics.openedByCaller). Such a topic may have its project and its agent configuration before its first start routes it: those that the
+// agent chose, which routing takes as they are (see Topics.route).
+export type Topic = {
+  id: string;
+  bindingId: string;
+  appId: string;
+  chatId: string;
+  rootId: string;
+  machineId: string;
+  agent: string;
+  agentName: string;
+  title: string;
+  state: 'starting' | 'ready' | 'failed' | 'closed' | 'choosing';
+  error: string;
+  messageIds: string[];
+  replySeq: number;
+  reactions: Reaction[];
+  cards: RequestCard[];
+  createdAt: number;
+  adopted?: { picker?: string; kind?: string; session?: string };
+  task?: { messageId: string; content: string; resources?: ResourceDescriptor[] };
+  projectId?: string;
+  agentConfigId?: string;
+  branch?: string;
+  cwd?: string;
+  routed?: true;
+  endedAt?: number;
+  swept?: true;
+  cot?: TopicCot;
+  proposal?: Proposal;
+  attachmentDir?: string;
+  blockedSeq?: number;
+  taskId?: string;
+  endRequest?: EndRequest;
+  deliveryCards?: Record<string, string>;
+  cardsInOwnerChat?: string[];
+  openKey?: string;
+  session?: { agent: string; id: string };
+  opener?: Person;
+  digests?: TopicDigests;
+  // The creation time of the newest thread message that the agent was given, as the message or as context (see Topics.threadContext); 0 for
+  // a topic that a message in a thread opened, whose agent gets the thread from its root. A topic without it counts from its creation.
+  contextAt?: number;
+  askedBy?: string;
+  handbacks?: Handback[];
+  resident?: Resident;
+  openedBy?: string;
+};
+// What a session of the resident agent keeps (see Topics.toResident): replyTo, the owner message that the current turn of its agent
+// answers, which its replies quote in the main flow of the direct chat (none for a turn that Bridge started, whose replies go out as plain
+// messages); posted, the ids of the latest messages it posted there, by which a reply to one of them reaches the resident; preambleTaken,
+// once the runtime took a prompt that opened the day of the session (see sessionPreamble), which every prompt carries until then;
+// handoffAskedAt, when Bridge began to ask its agent for the handoff at the end of its day, which is on disk before the request goes out
+// and from which on the session takes nothing from the inbox; handoffSeq, the stateSeq of the prompt that asked, once the runtime took it;
+// handoff, what its agent wrote then, which goes to the inbox for the session after it; and handoffQueued, once the handoff went there (or
+// was dropped because the chat no longer has the resident), so that it goes there once (see Topics.queueHandoff). A session holds nothing
+// that waits for the resident: that is in the inbox of its chat (see ResidentInbox).
+export type Resident = {
+  replyTo?: string;
+  posted: string[];
+  preambleTaken?: true;
+  handoffAskedAt?: number;
+  handoffSeq?: number;
+  handoff?: string;
+  handoffQueued?: true;
+};
+// What waits for the resident agent of a direct chat (see Binding.resident), whichever session of it will get it: one inbox per binding,
+// whose loop is the only place that gives it to a session (see Topics.drainInbox). items is what waits, in the order Bridge took it, which
+// leaves the inbox only once the runtime took a prompt that carried it, or a restart found it on its way (see Topics.settleInFlight). seen
+// holds the ids of the latest items the inbox took; an item whose id is there or waits in items is dropped when it comes again: Feishu
+// delivering a message twice, or the task core reading the end of a task again after a restart.
+// startFailedAt is when the latest start of a session for the inbox failed, until a later item comes or a session starts: until then the
+// inbox tries no other start before restartAfterMs (see resident.ts), so that a start that keeps failing does not spin. ownerTold marks
+// that the direct chat was told that the resident cannot take what waits now, until a start or a delivery goes through or Feishu refused the
+// message, so that a run of failures is told once, also across a restart (see Topics.tellResidentDown).
+export type ResidentInbox = {
+  bindingId: string;
+  items: InboxItem[];
+  seen: string[];
+  startFailedAt?: number;
+  ownerTold?: true;
+};
+// One thing that waits for the resident, with its id and when Bridge took it. A message of the owner (message) has the message id as its
+// id, what its prompt needs, and the reaction that marks it while it waits, once Feishu added it. Anything else is text that Bridge has to
+// tell the resident: a notice about a topic that it opened (with opened, the id of that topic, whose later notices take its place while it
+// waits) or the reply or failure of a topic that it asked, under the id of its event (see Topics.tellOpener and Topics.handBack); a
+// digest, under digest:<key> (see Topics.hold); or the handoff of a session that ended at the end of its day, under handoff:<session id>,
+// which waits for a session that something else begins (see Topics.retire). An item that a prompt carries has inFlight, the id of the
+// session that the prompt goes to, from just before the runtime is called until the runtime answered (see Topics.promptInbox).
+export type InboxItem = InboxMessage | InboxNotice;
+export type InboxMessage = {
+  kind: 'message';
+  id: string;
+  at: number;
+  message: { messageId: string; content: string; resources?: ResourceDescriptor[]; sender?: Person };
+  reaction?: Reaction;
+  inFlight?: string;
+};
+export type InboxNotice = {
+  kind: 'notice' | 'digest' | 'handoff';
+  id: string;
+  at: number;
+  text: string;
+  opened?: string;
+  inFlight?: string;
+};
+// What another topic gave back to a topic: the reply or the failure of a topic that it asked (see Topics.handBack), or what happened to a
+// topic that it opened (see Topics.tellOpener). Its text as the agent reads it, the line that the thread of the topic shows when it is
+// handed over, and when Bridge kept it, which orders what waits. id names it among the inputs of the task of the topic; for what happened
+// to an opened topic it names the event itself, so that an event told twice is kept once. opened is the id of the opened topic that a
+// notice is about, whose later notices take its place while it waits.
+export type Handback = { id: string; text: string; notice: string; at: number; opened?: string };
+// What a trusted caller handed the agent of a topic (see Topics.hold): pending, the digests that wait for the agent to be free, in
+// the order they came; dropped, how many older ones the cap took away since the agent last got any, which it is told; and keys, those of
+// the latest digests accepted, which answer a repeated request.
+export type TopicDigests = { pending: Digest[]; dropped: number; keys: string[] };
+// One item held for a topic until its agent is free (see Topics.hold): the key of its request, its text, and when Bridge accepted it.
+// A Feishu digest has no notice field and is framed with digestLead; a Bridge-generated notice (such as a draft outcome) sets notice
+// to the thread line shown when handed over and carries its own framing without digestLead.
+export type Digest = { key: string; text: string; at: number; notice?: string };
+// A chat as the owner channel reads it (see owner-channel.ts), with the channel's id, which is not the open platform's id of the bot:
+// chatName is the group's name, or the other person's for a direct chat (p2p).
+export type OwnerChat = { chatId: string; chatName: string; chatType: 'p2p' | 'group' };
+// A person mentioned in a message sent as the owner: the owner channel's id of the user, and the name, which the text holds as @<name>.
+export type Mention = { id: string; name: string };
+// A message of a person that the topic marked, with the stateSeq of the agent that the prompt returned once it was prompted (see
+// Topics.addReaction).
+export type Reaction = { messageId: string; reactionId: string; stateSeq: number | null };
+// The card of a request the agent waits on (see Topics.cards).
+export type RequestCard = { requestId: number; messageId: string; title: string };
+// The open COT of a topic, with what it shows (see Topics.openCot).
+export type TopicCot = Cot & { origin: string; stateSeq: number; toolSeq: number; waiting: boolean };
+// A schedule that the agent of a topic submitted, or a change to schedule scheduleId, which had the time and the task of before, waiting for
+// its card to be clicked (see AgentSchedules.propose).
+export type Proposal = { id: string; messageId: string; expiresAt: number } & Submission;
+export type Submission =
+  | { kind: 'add'; fields: ScheduleFields; scheduleId?: undefined; before?: undefined }
+  | {
+      kind: 'update';
+      scheduleId: string;
+      before: { cron?: string; timeZone?: string; task: string };
+      fields: ScheduleFields;
+    };
+export type ScheduleFields = {
+  mode: Mode;
+  topicId?: string;
+  trigger?: TriggerKind;
+  cron?: string;
+  timeZone?: string;
+  task: string;
+};
+// How an automation task (internally named Schedule) is triggered: 'cron' on a schedule (the default when omitted on legacy records),
+// or 'message' when another bot posts in the bound group.
+export type TriggerKind = 'cron' | 'message';
+// One bot message that triggered or queued for a message-triggered automation task (see Schedules.receiveMessage).
+export type TriggerMessage = {
+  messageId: string;
+  chatId: string;
+  senderId: string;
+  senderName?: string;
+  createTime: number;
+  contentType: string;
+  content: string;
+};
+// The modes of a schedule (see schedules.ts): run starts an agent without a topic, into prompts an existing topic.
+export type Mode = 'run' | 'into';
+// A bot message sent into the schedule's bound chat during a topic-less run (see Schedules.sendByAgent), kept so a later thread reply can
+// carry it as context for the new topic's agent.
+export type SentScheduleMessage = {
+  messageIds: string[];
+  text: string;
+  at: number;
+};
+// The in-progress state of a topic-less schedule run (mode run), persisted so Bridge can keep following a running agent across restarts
+// and fail one interrupted mid-start.
+export type ActiveRun = {
+  n: number;
+  due: number;
+  at: number;
+  startedAt: number;
+  state: 'starting' | 'running';
+  machineId: string;
+  agent: string;
+  agentName: string;
+  agentConfigId: string;
+  projectId?: string;
+  branch?: string;
+  cwd?: string;
+  stateSeq?: number;
+  replySeq?: number;
+  triggerMessages?: { messageId: string; senderId?: string; senderName?: string; createTime?: number }[];
+};
+// An automation task of a binding (internally named Schedule; see Schedules.add). Covers both cron-triggered tasks (trigger omitted or
+// 'cron', with cron and timeZone) and message-triggered tasks (trigger === 'message', with optional senderIds and queued pendingMessages).
+export type Schedule = {
+  id: string;
+  bindingId: string;
+  mode: Mode;
+  topicId?: string;
+  trigger?: TriggerKind;
+  cron?: string;
+  timeZone?: string;
+  senderIds?: string[];
+  task: string;
+  paused: boolean;
+  // Who confirmed the schedule on the card of which topic, or api when created via API or console.
+  createdBy: { topicId?: string; openId?: string; api?: true };
+  createdAt: number;
+  handledUntil: number;
+  count: number;
+  runs: Run[];
+  active?: ActiveRun;
+  sent?: SentScheduleMessage[];
+  pendingMessages?: TriggerMessage[];
+  seenMessageIds?: string[];
+};
+export type Run = {
+  due: number;
+  at: number;
+  outcome: 'running' | 'done' | 'started' | 'skipped' | 'missed' | 'failed';
+  n?: number;
+  topicId?: string;
+  reason?: string;
+  last?: number;
+  endedAt?: number;
+  conclusion?: string;
+  sentCount?: number;
+  messageCount?: number;
+  manual?: true;
+};
+// The index entry of a skill of the platform (see skills.ts).
+export type Skill = { name: string; description: string; preload: boolean; digest: string };
+export type Log = { at: number; kind: string; message: string; level: 'info' | 'error' };
+// A notice of a call between machines that the control plane keeps for machine machineId, which it could not deliver to then, since keptAt
+// (see Network.notice).
+export type KeptNotice = { machineId: string; notice: CallNotice; keptAt: number };
+// defaultAgentConfigId is the configuration that a start falls back to when routing picks none (see agent-configs.ts).
+export type State = {
+  machines: Machine[];
+  apps: App[];
+  projects: Project[];
+  agentConfigs: AgentConfig[];
+  bindings: Binding[];
+  topics: Topic[];
+  schedules: Schedule[];
+  skills: Skill[];
+  logs: Log[];
+  notices: KeptNotice[];
+  residentInboxes: ResidentInbox[];
+  defaultAgentConfigId?: string;
+};

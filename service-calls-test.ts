@@ -1,10 +1,10 @@
 // Tests of service-calls.ts (see package.json); run with node --test.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ServiceCalls } from './service-calls.ts';
-import type { Machine } from './state.ts';
-import type { Call } from './core.ts';
-import type { ServiceAnswer } from './link.ts';
+import { ServiceCalls } from './machines/service-calls.ts';
+import type { Machine } from './state/state.ts';
+import type { Call } from './state/core.ts';
+import type { ServiceAnswer } from './machines/link.ts';
 
 const machine = (name: string) => ({ id: name, name, session: 'default', enabled: true }) as Machine,
   machineA = machine('machine-a'),

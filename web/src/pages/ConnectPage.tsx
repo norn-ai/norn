@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { ConsoleState } from '../../../console-state.ts';
+import type { ConsoleState } from '../../../server/console-state.ts';
 import { callApi } from '../api.ts';
 import { Logo } from '../components/Logo.tsx';
 import { replace } from '../location.ts';

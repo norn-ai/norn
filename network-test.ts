@@ -4,12 +4,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Network, noticeKeepMs } from './network.ts';
-import { Store } from './core.ts';
-import { forwardLimitMs } from './link.ts';
-import type { Call } from './core.ts';
-import type { CallNotice } from './link.ts';
-import type { Machine } from './state.ts';
+import { Network, noticeKeepMs } from './machines/network.ts';
+import { Store } from './state/core.ts';
+import { forwardLimitMs } from './machines/link.ts';
+import type { Call } from './state/core.ts';
+import type { CallNotice } from './machines/link.ts';
+import type { Machine } from './state/state.ts';
 
 const hour = 3600000;
 // An error as an assertion reads it, with the code that Bridge puts on it.

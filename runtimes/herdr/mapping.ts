@@ -1,6 +1,6 @@
 // herdr's JSON as the herdr module reads it, and how it maps onto norn's runtime types (see runtime.ts). herdr leaves out empty lists,
 // false flags and missing values, and older herdr versions leave out what they do not keep: reply_seq, request_ids and tool_call_seq.
-import { agentStatuses } from '../../runtime.ts';
+import { agentStatuses } from '../../machines/runtime.ts';
 import type {
   AgentReply,
   AgentRequest,
@@ -11,7 +11,7 @@ import type {
   Question,
   RequestAnswer,
   ToolCall,
-} from '../../runtime.ts';
+} from '../../machines/runtime.ts';
 
 // An agent of `herdr agent list`, which `herdr api snapshot` and `herdr agent prompt` report too. The agent of norn's reference runs in
 // pane pane_id: herdr names an agent by its pane.

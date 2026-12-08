@@ -4,9 +4,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { serve } from './client.ts';
-import { main, usage } from './service-command.ts';
-import type { ControlApi, Peer, ServiceAnswer } from './link.ts';
+import { serve } from './machines/client.ts';
+import { main, usage } from './machines/service-command.ts';
+import type { ControlApi, Peer, ServiceAnswer } from './machines/link.ts';
 
 type Call = [string, { op: string; body: any }, { timeoutMs: number } | undefined];
 // A Bridge client on its real Unix-socket server, with a fake control-plane peer; calls records what the command forwards.

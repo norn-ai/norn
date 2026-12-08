@@ -3,11 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { Store } from './core.ts';
-import type { TranscriptResult } from './link.ts';
-import type { App, Machine, Topic } from './state.ts';
-import { Tasks } from './task-core.ts';
-import { TopicDetail } from './topic-detail.ts';
+import { Store } from './state/core.ts';
+import type { TranscriptResult } from './machines/link.ts';
+import type { App, Machine, Topic } from './state/state.ts';
+import { Tasks } from './tasks/task-core.ts';
+import { TopicDetail } from './topics/topic-detail.ts';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-topic-detail-test-'));
 after(() => fs.rmSync(root, { recursive: true, force: true }));

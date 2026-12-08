@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
-import type { ClientStatus } from '../../clients.ts';
-import type { ConsoleState } from '../../console-state.ts';
-import type { ListedAgent } from '../../runtime.ts';
+import type { ClientStatus } from '../../machines/clients.ts';
+import type { ConsoleState } from '../../server/console-state.ts';
+import type { ListedAgent } from '../../machines/runtime.ts';
 import {
   agentStatusLabel,
   avatarUrl,

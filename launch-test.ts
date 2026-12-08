@@ -4,9 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { methods } from './machine.ts';
-import { denial } from './command-guard.ts';
-import type { Kind, PermissionMode } from './state.ts';
+import { methods } from './machines/machine.ts';
+import { denial } from './machines/command-guard.ts';
+import type { Kind, PermissionMode } from './state/state.ts';
 // The launch preparation of the client (see launch.ts) and the hook that restricts the commands of Claude (see command-guard.ts). The client
 // reads the home directory from the environment of the process, so the tests set HOME once, before any of them runs. The environment of
 // the client has none of the developer's CLAUDE_CONFIG_DIR and CODEX_HOME, which would lead it past that home to their Claude and Codex.
@@ -96,7 +96,7 @@ test('the hook lets through exactly the commands that are an allowed command wit
 });
 test('the hook program answers a PreToolUse event of Bash with the decision on stdout, and says nothing for another tool', () => {
   const run = (input: object | string, ...allowed: string[]) =>
-    spawnSync(process.execPath, [path.join(import.meta.dirname, 'command-guard.ts'), ...allowed], {
+    spawnSync(process.execPath, [path.join(import.meta.dirname, 'machines', 'command-guard.ts'), ...allowed], {
       input: typeof input === 'string' ? input : JSON.stringify(input),
       encoding: 'utf8',
     });
@@ -187,7 +187,7 @@ test('Claude with commands to run is limited to Bash, Skill and Read, allowed on
   // The program of the hook is installed and is the one in the source; running its command as Claude does decides.
   assert.equal(
     fs.readFileSync(guard, 'utf8'),
-    fs.readFileSync(path.join(import.meta.dirname, 'command-guard.ts'), 'utf8'),
+    fs.readFileSync(path.join(import.meta.dirname, 'machines', 'command-guard.ts'), 'utf8'),
   );
   const decide = (command: string, hook = entry.hooks[0].command) => {
     const r = spawnSync('sh', ['-c', hook], {

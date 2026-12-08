@@ -20,5 +20,21 @@
     "allowJs": true,
     "skipLibCheck": true
   },
-  "include": ["*.ts", "bin/*.ts", "runtimes/**/*.ts", "worktree-branch.mjs"]
+  "include": [
+    "*.ts",
+    "bin/*.ts",
+    "server/**/*.ts",
+    "state/**/*.ts",
+    "feishu/**/*.ts",
+    "topics/**/*.ts",
+    "topics/*.mjs",
+    "tasks/**/*.ts",
+    "messages/**/*.ts",
+    "schedules/**/*.ts",
+    "knowledge/**/*.ts",
+    "skill-platform/**/*.ts",
+    "machines/**/*.ts",
+    "testing/**/*.ts",
+    "runtimes/**/*.ts"
+  ]
 }

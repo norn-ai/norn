@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import type { Log } from '../../../state.ts';
+import type { Log } from '../../../state/state.ts';
 import { formatLogTime } from '../model.ts';
 
 // Event list; newest first is up to the caller.

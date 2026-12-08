@@ -11,11 +11,11 @@ import net from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { Relay, herdrSocket, relayMethods } from './relay.ts';
 import { fakeHerdrApi } from './fake-herdr-api.ts';
-import { Network } from '../../network.ts';
-import { Clients } from '../../clients.ts';
-import { Store } from '../../core.ts';
-import { link, protocol, forwardLimitMs } from '../../link.ts';
-import type { ClientApi, ControlApi, Peer, CallNotice } from '../../link.ts';
+import { Network } from '../../machines/network.ts';
+import { Clients } from '../../machines/clients.ts';
+import { Store } from '../../state/core.ts';
+import { link, protocol, forwardLimitMs } from '../../machines/link.ts';
+import type { ClientApi, ControlApi, Peer, CallNotice } from '../../machines/link.ts';
 
 // JSON as the tests read it.
 type Json = any;

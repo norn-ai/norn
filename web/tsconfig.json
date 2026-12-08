@@ -18,5 +18,5 @@
     "allowJs": true,
     "skipLibCheck": true
   },
-  "include": ["src", "../array-includes.d.ts"]
+  "include": ["src", "../state/array-includes.d.ts"]
 }

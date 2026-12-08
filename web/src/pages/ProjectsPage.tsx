@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import type { ConsoleProject } from '../../../console-state.ts';
-import type { KnowledgeBaseSummary } from '../../../knowledge.ts';
-import type { Skill, WorkMode } from '../../../state.ts';
+import type { ConsoleProject } from '../../../server/console-state.ts';
+import type { KnowledgeBaseSummary } from '../../../knowledge/knowledge.ts';
+import type { Skill, WorkMode } from '../../../state/state.ts';
 import { request } from '../api.ts';
 import { EmptyState } from '../components/EmptyState.tsx';
 import { Icon } from '../components/Icon.tsx';

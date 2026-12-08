@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import type { ConsoleMachine } from '../../../console-state.ts';
-import type { Machine } from '../../../state.ts';
+import type { ConsoleMachine } from '../../../server/console-state.ts';
+import type { Machine } from '../../../state/state.ts';
 import { request } from '../api.ts';
 import { CloseButton, Dialog } from '../components/Dialog.tsx';
 import { FormDialog } from './FormDialog.tsx';

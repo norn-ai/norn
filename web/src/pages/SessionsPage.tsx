@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { ConsoleTopic, ConsoleTopicDetail, TopicTranscript } from '../../../console-state.ts';
+import type { ConsoleTopic, ConsoleTopicDetail, TopicTranscript } from '../../../server/console-state.ts';
 import { request } from '../api.ts';
 import { Badge } from '../components/Badge.tsx';
 import { EmptyState } from '../components/EmptyState.tsx';

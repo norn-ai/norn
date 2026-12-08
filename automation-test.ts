@@ -5,16 +5,16 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { AgentSchedules } from './agent-schedules.ts';
-import { ApiSetup } from './api-setup.ts';
-import { Store } from './core.ts';
-import { Platforms } from './platform.ts';
-import { format, usage } from './schedule-command.ts';
-import { Schedules } from './schedules.ts';
-import type { ConsoleState } from './console-state.ts';
-import type { MachineRuntime } from './machine-runtime.ts';
-import type { AgentReply, ListedAgent } from './runtime.ts';
-import type { App, Binding, Machine, TriggerMessage } from './state.ts';
+import { AgentSchedules } from './schedules/agent-schedules.ts';
+import { ApiSetup } from './server/api-setup.ts';
+import { Store } from './state/core.ts';
+import { Platforms } from './feishu/platform.ts';
+import { format, usage } from './schedules/schedule-command.ts';
+import { Schedules } from './schedules/schedules.ts';
+import type { ConsoleState } from './server/console-state.ts';
+import type { MachineRuntime } from './machines/machine-runtime.ts';
+import type { AgentReply, ListedAgent } from './machines/runtime.ts';
+import type { App, Binding, Machine, TriggerMessage } from './state/state.ts';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-automation-test-'));
 after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -765,7 +765,7 @@ async function freePort(): Promise<number> {
 }
 
 async function startServer(stateDir: string, port: number) {
-  const child = spawn(process.execPath, ['server.ts'], {
+  const child = spawn(process.execPath, ['server/server.ts'], {
     cwd: process.cwd(),
     env: { ...process.env, BRIDGE_STATE: stateDir, PORT: String(port), BIND: '127.0.0.1', BRIDGE_URL: '' },
     stdio: ['ignore', 'pipe', 'pipe'],

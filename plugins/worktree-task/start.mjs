@@ -1,6 +1,6 @@
 import fs from 'node:fs';import path from 'node:path';
 import {herdr} from './herdr.mjs';
-import {repoOf,worktreePath,validRefName,localBranch,randomBranch} from '../../worktree-branch.mjs';
+import {repoOf,worktreePath,validRefName,localBranch,randomBranch} from '../../topics/worktree-branch.mjs';
 import {git} from './repo.mjs';
 import {nameBranch,agentName} from './naming.mjs';
 // herdr agent prompt takes the description as one command-line argument, which Linux caps at 128 KiB.

@@ -1,4 +1,4 @@
-import type { Binding } from '../../../state.ts';
+import type { Binding } from '../../../state/state.ts';
 import { request } from '../api.ts';
 import { AppAvatar } from '../components/AppAvatar.tsx';
 import { Badge } from '../components/Badge.tsx';

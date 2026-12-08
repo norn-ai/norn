@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { expect, test, vi } from 'vitest';
-import type { ConsoleState } from '../../../console-state.ts';
+import type { ConsoleState } from '../../../server/console-state.ts';
 import { ClientTokenDialog } from './ClientTokenDialog.tsx';
 import { RegistrationDialog } from './RegistrationDialog.tsx';
 import { bodyOf, deferred, reply, sampleState, stubFetch } from '../test/fixtures.ts';

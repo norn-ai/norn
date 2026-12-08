@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Tasks } from './task-core.ts';
-import type { Verdict, Target, JournalRecord } from './task-types.ts';
+import { Tasks } from './tasks/task-core.ts';
+import type { Verdict, Target, JournalRecord } from './tasks/task-types.ts';
 // A sink that records its calls; fail makes the next calls reject, receipt numbers them.
 function fakeSink() {
   const calls: { to: unknown; body: unknown; key: string }[] = [];

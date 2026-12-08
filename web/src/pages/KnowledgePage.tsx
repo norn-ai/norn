@@ -7,7 +7,7 @@ import type {
   KnowledgeKind,
   KnowledgeRevision,
   KnowledgeSource,
-} from '../../../knowledge.ts';
+} from '../../../knowledge/knowledge.ts';
 import { request } from '../api.ts';
 import { Badge } from '../components/Badge.tsx';
 import { EmptyState } from '../components/EmptyState.tsx';

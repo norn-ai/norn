@@ -4,13 +4,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { serve } from './client.ts';
-import { fakeRuntimeConfig } from './fake-runtime.ts';
-import { main, usage } from './message-command.ts';
-import { sourceLine } from './outbound-cards.ts';
-import type { ControlApi, Peer } from './link.ts';
-import type { Delivery, Input } from './task-types.ts';
-import type { OwnerMessage } from './owner-channel.ts';
+import { serve } from './machines/client.ts';
+import { fakeRuntimeConfig } from './testing/fake-runtime.ts';
+import { main, usage } from './messages/message-command.ts';
+import { sourceLine } from './feishu/outbound-cards.ts';
+import type { ControlApi, Peer } from './machines/link.ts';
+import type { Delivery, Input } from './tasks/task-types.ts';
+import type { OwnerMessage } from './messages/owner-channel.ts';
 
 // An input that is a message and a delivery of a draft, as the control plane answers bridge-message with them.
 const body: OwnerMessage = {

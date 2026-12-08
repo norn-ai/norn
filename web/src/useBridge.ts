@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ConsoleState } from '../../console-state.ts';
+import type { ConsoleState } from '../../server/console-state.ts';
 import { onUnauthorized, request } from './api.ts';
 
 // The state the console shows: what /api/state answers, or before the first answer the empty state, which has no version (nothing reads it).

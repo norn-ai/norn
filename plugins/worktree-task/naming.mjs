@@ -1,5 +1,5 @@
 import {run} from './herdr.mjs';
-import {namingPrompt,branchOf} from '../../worktree-branch.mjs';
+import {namingPrompt,branchOf} from '../../topics/worktree-branch.mjs';
 // Asks Claude haiku for a branch name for desc and resolves to {branch}, or to {reason} when there is none in time. claude runs without
 // the HERDR_* variables: its Herdr hook reports to the pane in HERDR_PANE_ID, which is the pane that started the task.
 export async function nameBranch(desc,{cwd,timeoutMs}){

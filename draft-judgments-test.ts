@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Judgments } from './draft-judgments.ts';
+import { Judgments } from './messages/draft-judgments.ts';
 
 test('a held draft is judging until its judgment or a change of state, and holding it again changes nothing', () => {
   const j = new Judgments(':memory:');

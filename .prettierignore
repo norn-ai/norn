@@ -1,5 +1,9 @@
 node_modules
-state
+# Bridge's runtime state directory (see stateDir in state/core.ts) sits at this same path, state/, as the state/ module's own source
+# files; ignore its data files by name instead of the whole directory, so the source files in state/ still get checked.
+state/*
+!state/*.ts
+!state/*.d.ts
 web/dist
 dist
 package-lock.json

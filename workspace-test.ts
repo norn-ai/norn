@@ -4,9 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { methods } from './machine.ts';
-import { workspaceMethods } from './workspace.ts';
-import type { WorkspaceProject } from './link.ts';
+import { methods } from './machines/machine.ts';
+import { workspaceMethods } from './machines/workspace.ts';
+import type { WorkspaceProject } from './machines/link.ts';
 // The workspace methods of the client (see workspace.ts) against real Git: bare repositories in a temporary directory stand for the origins,
 // which ssh://git@example.com/team/<name>.git reaches through an insteadOf of a Git config of the test. The client reads the home directory
 // from the environment of the process, so the tests set HOME once, before any of them runs.

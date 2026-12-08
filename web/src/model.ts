@@ -1,5 +1,5 @@
-import type { ClientStatus } from '../../clients.ts';
-import type { ConsoleRun, ConsoleSchedule, ConsoleState } from '../../console-state.ts';
+import type { ClientStatus } from '../../machines/clients.ts';
+import type { ConsoleRun, ConsoleSchedule, ConsoleState } from '../../server/console-state.ts';
 import type {
   KnowledgeActor,
   KnowledgeConfidence,
@@ -7,9 +7,9 @@ import type {
   KnowledgeRevision,
   KnowledgeRevisionAction,
   KnowledgeStatus,
-} from '../../knowledge.ts';
-import type { Skills } from '../../skills.ts';
-import type { Binding, Kind, PermissionMode, WorkMode } from '../../state.ts';
+} from '../../knowledge/knowledge.ts';
+import type { Skills } from '../../skill-platform/skills.ts';
+import type { Binding, Kind, PermissionMode, WorkMode } from '../../state/state.ts';
 import type { BridgeState } from './useBridge.ts';
 
 // Pure display derivations from the /api/state payload. No DOM, no requests.
