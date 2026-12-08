@@ -105,6 +105,13 @@ const carryMs = 30000;
 const listMs = 15000;
 const noticeMs = 60000;
 const maxRetryMs = 30000;
+// How long a message waits for the client to be connected to the control plane before it is refused as offline. A deploy restarts the
+// client and then the control plane, which leaves the client without a control plane for some seconds; an agent whose call to another
+// machine came then read it as that machine being offline (2026-12-08). Herdr waits for the relay's reply as long as the relay stays
+// registered, so the wait costs the caller only time.
+const reconnectWaitMs = 30000;
+// How often a waiting message looks whether the client is connected again.
+const reconnectPollMs = 200;
 // The machine as the hello names it: its name in Bridge, under which the relay registers, and its Herdr session.
 type Machine = { name: string; session: string };
 type Options = {
@@ -112,6 +119,7 @@ type Options = {
   center: () => NetworkCenter | null;
   log: (line: string) => void;
   retryMs?: number;
+  reconnectWaitMs?: number;
 };
 // A message of Herdr's relay protocol, as the relay reads it.
 type Message = Record<string, unknown> & { id: number };
@@ -128,15 +136,17 @@ export class Relay {
   declare log: (line: string) => void;
   declare retryMs: number;
   declare waitMs: number;
+  declare reconnectWaitMs: number;
   declare machine: Machine | null;
   declare connection: net.Socket | null;
   declare timer: NodeJS.Timeout | undefined;
-  constructor({ env, center, log, retryMs = 1000 }: Options) {
+  constructor({ env, center, log, retryMs = 1000, reconnectWaitMs: reconnectWait = reconnectWaitMs }: Options) {
     this.env = env;
     this.center = center;
     this.log = log;
     this.retryMs = retryMs;
     this.waitMs = retryMs;
+    this.reconnectWaitMs = reconnectWait;
     this.machine = null;
     this.connection = null;
     this.timer = undefined;
@@ -241,10 +251,11 @@ export class Relay {
   }
 
   // The reply to message, which it never rejects: what the relay cannot carry is refused, as offline unless the control plane named the
-  // machine unknown. The control plane checks the fields of a forward and a notice (see Network).
+  // machine unknown. A message that comes while the client is not connected to the control plane waits up to reconnectWaitMs for it to be
+  // connected again. The control plane checks the fields of a forward and a notice (see Network).
   async reply(message: Message): Promise<object> {
     const id = message.id;
-    const center = this.center();
+    const center = await this.connectedCenter();
     if (!center) return { type: 'refused', id, reason: 'offline', message: '本机的 Bridge 客户端没有连上控制面' };
     try {
       if (message.type === 'forward') {
@@ -267,6 +278,17 @@ export class Relay {
     } catch (e) {
       return { type: 'refused', id, ...refusal(e) };
     }
+  }
+
+  // The link to the control plane, once the client is connected to it, or null when it is still not after reconnectWaitMs.
+  async connectedCenter(): Promise<NetworkCenter | null> {
+    const deadline = Date.now() + this.reconnectWaitMs;
+    let center = this.center();
+    while (!center && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, reconnectPollMs));
+      center = this.center();
+    }
+    return center;
   }
 }
 

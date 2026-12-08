@@ -48,10 +48,15 @@ const notice: CallNotice = {
 // The relay's reply to message id, once it came.
 const replyTo = (herdr: { replies: Json[] }, id: number) =>
   until(() => herdr.replies.find((r) => r.id === id), 'the reply to ' + id);
-// A Relay for env whose log lines go to logs, with short waits between attempts; it stops when the test ends.
-function relayFor(t: TestContext, env: NodeJS.ProcessEnv, center: () => Peer<ControlApi> | null = () => null) {
+// A Relay for env whose log lines go to logs, with short waits between attempts and for the control plane; it stops when the test ends.
+function relayFor(
+  t: TestContext,
+  env: NodeJS.ProcessEnv,
+  center: () => Peer<ControlApi> | null = () => null,
+  reconnectWaitMs = 50,
+) {
   const logs: string[] = [];
-  const relay = new Relay({ env, center, log: (line) => logs.push(line), retryMs: 20 });
+  const relay = new Relay({ env, center, log: (line) => logs.push(line), retryMs: 20, reconnectWaitMs });
   t.after(() => relay.stop());
   return { relay, logs };
 }
@@ -272,7 +277,7 @@ test('the relay carries what its Herdr hands it to the control plane: forwards, 
   ]);
 });
 
-test('the relay refuses what it cannot carry: at once as offline while the client is not connected, as unknown_machine when the control plane says so, as offline for every other failure, and a message of a type it does not know', async (t) => {
+test('the relay refuses what it cannot carry: as offline when the client is still not connected after the wait, as unknown_machine when the control plane says so, as offline for every other failure, and a message of a type it does not know', async (t) => {
   const env = envIn(tempDir(t));
   const herdr = await fakeHerdrApi(herdrSocket('default', env));
   t.after(() => herdr.close());
@@ -322,6 +327,25 @@ test('the relay refuses what it cannot carry: at once as offline while the clien
   herdr.send({ type: 'forward', machine: 'machine-a', request: read });
   await until(() => logs.filter((l) => l.startsWith('本机 Herdr 发来的 relay 消息无效')).length === 2, 'two log lines');
   assert.equal(herdr.replies.length, 14);
+});
+
+test('a message that comes while the client is reconnecting to the control plane waits for it, so a restart of the control plane or of this client is not an offline machine', async (t) => {
+  const env = envIn(tempDir(t));
+  const herdr = await fakeHerdrApi(herdrSocket('default', env));
+  t.after(() => herdr.close());
+  let center: Peer<ControlApi> | null = null;
+  const { relay } = relayFor(t, env, () => center, 5000);
+  relay.follow({ name: 'machine-b', session: 'default' });
+  await until(() => herdr.relay, 'the relay registers');
+  herdr.send({ type: 'forward', id: 1, machine: 'machine-a', request: read });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(herdr.replies.length, 0, 'no refusal while the client reconnects');
+  center = fakeCenter(async () => ({ response: { id: 'cli:agent:read', result: { type: 'ok' } } })).center;
+  assert.deepEqual(await replyTo(herdr, 1), {
+    type: 'answer',
+    id: 1,
+    response: { id: 'cli:agent:read', result: { type: 'ok' } },
+  });
 });
 
 // The control plane in this process, wired as server.ts wires it (Clients with the methods of Network), with machines machine-a and

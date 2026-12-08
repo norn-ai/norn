@@ -86,7 +86,7 @@ socket 的位置和 `herdr --session <session>` 找的一样（session 取自 `r
 
 Herdr 的 live handoff 会换掉 server 进程、断开这条连接，这是正常情况：客户端 1 秒后重新注册。连不上（socket 不存在、server 没有运行）或者 Herdr 拒绝注册（例如另一个 relay 还占着，`relay_already_registered`；还不支持 relay 的旧版 Herdr）时，客户端在日志里写明原因，等待时间每次加倍，最长 30 秒，一直重试。
 
-Herdr 不接受机器名称（`invalid_machine_name`）时，客户端只记一行日志、不再重试，这台机器不参加跨机器调用，直到在管理台改名。客户端和控制面断开期间注册照样保持，Herdr 交来的请求都回答 offline。
+Herdr 不接受机器名称（`invalid_machine_name`）时，客户端只记一行日志、不再重试，这台机器不参加跨机器调用，直到在管理台改名。客户端和控制面断开期间注册照样保持。这时 Herdr 交来的请求先等客户端重新连上控制面，最多等 30 秒，连上了照常转发，等不到才回答 offline（「本机的 Bridge 客户端没有连上控制面」）。部署时先重启客户端、再重启控制面，中间有几秒客户端连不上控制面，以前这几秒里的跨机器调用会被当作对方机器离线；Herdr 等 relay 的回答没有时限，所以等待只让调用方多花一点时间。
 
 ### 请求
 
