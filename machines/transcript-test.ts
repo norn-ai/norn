@@ -315,10 +315,11 @@ test('Antigravity keeps the end of a long owner input and the start of a long ag
 
 // A listing in the layout of `agy conversations list --limit 0` of agy 1.5.26 (2026-12-08). The first three rows are as agy printed them; the
 // last two, whose titles hold the words of a status, are made up for the test, and so is the footer that the next test adds.
+const agyHeader = 'ID                                    SIZE      MODIFIED          STATUS  TITLE';
 const agyListing = [
   'Saved conversations: 243 (total 515.7 MB)',
   '',
-  'ID                                    SIZE      MODIFIED          STATUS  TITLE',
+  agyHeader,
   '71958c8e-badb-460a-8a66-ef78c49a1e07  116.0 KB  2026-08-24 15:26  idle    Reply with exact',
   '9e07557a-7d69-4c07-8082-4285af3a370d  1.8 MB    2026-12-08 17:02  active  Remember the code word',
   '2019b94d-b268-4dea-b3f4-1073b7d57aea  136.0 KB  2026-08-27 13:09  idle    你好',
@@ -365,12 +366,15 @@ test('only a line that starts with a UUID is a conversation, and one whose statu
     ),
     new Map(),
   );
-  // Another word, no status at all, a translated status and a coloured one: none of them says that no agy runs the conversation.
+  // Another word, no status at all, an empty status before a title that starts with idle, a translated status and a coloured one: none
+  // of them says that no agy runs the conversation.
   assert.deepEqual(
     agyConversations(
       [
+        agyHeader,
         '71958c8e-badb-460a-8a66-ef78c49a1e07  116.0 KB  2026-08-24 15:26  paused  Reply with exact\r',
         '9e07557a-7d69-4c07-8082-4285af3a370d  1.8 MB    2026-12-08 17:02',
+        '8a7b6c5d-4e3f-4a1b-8c9d-0e1f2a3b4c5d  640.0 KB  2026-12-08 16:55          idle timeout notes',
         '2019b94d-b268-4dea-b3f4-1073b7d57aea  136.0 KB  2026-08-27 13:09  空闲    你好',
         '5d2c1a90-3e4f-4b6a-9c8d-7e6f5a4b3c2d  2.4 MB    2026-12-07 09:41  \x1b[32midle\x1b[0m  keep going',
       ].join('\n'),
@@ -378,8 +382,50 @@ test('only a line that starts with a UUID is a conversation, and one whose statu
     new Map([
       ['71958c8e-badb-460a-8a66-ef78c49a1e07', { idle: false }],
       ['9e07557a-7d69-4c07-8082-4285af3a370d', { idle: false }],
+      ['8a7b6c5d-4e3f-4a1b-8c9d-0e1f2a3b4c5d', { idle: false }],
       ['2019b94d-b268-4dea-b3f4-1073b7d57aea', { idle: false }],
       ['5d2c1a90-3e4f-4b6a-9c8d-7e6f5a4b3c2d', { idle: false }],
+    ]),
+  );
+});
+
+// A conversation that the fixture does not have, for a row that a test adds to it.
+const addedConversation = 'c4e1f7a2-6b3d-4e8f-9a0c-2d5b7e9f1a3c';
+
+test('a conversation whose status is a word other than idle is not idle, even when its title says idle', () => {
+  const listing = `${agyListing}\n${addedConversation}  640.0 KB  2026-12-08 16:55  paused  investigate idle timeout\n`;
+  assert.deepEqual(agyConversations(listing).get(addedConversation), { idle: false });
+});
+
+test('a conversation whose status agy prints as active in colour is not idle, even when its title says idle', () => {
+  const listing = `${agyListing}\n${addedConversation}  640.0 KB  2026-12-08 16:55  \x1b[32mactive\x1b[0m  investigate idle timeout\n`;
+  assert.deepEqual(agyConversations(listing).get(addedConversation), { idle: false });
+});
+
+// agy pads each column to what the listing holds: in this layout, which agy 1.5.26 printed into a pipe on 2026-12-08 (with another id and
+// title), SIZE is one character narrower than in agyListing, so STATUS starts one column earlier.
+test('the STATUS column is where the header of the listing puts it, whatever the width of the columns before it', () => {
+  const listing = [
+    'Saved conversations: 247 (total 510.4 MB)',
+    '',
+    'ID                                    SIZE     MODIFIED          STATUS  TITLE',
+    `${addedConversation}  38.3 MB  2026-12-07 16:36  idle    Audit the brief`,
+    '',
+    'Showing 1 of 247 conversations (use --limit 0 to show all).',
+  ].join('\n');
+  assert.deepEqual(agyConversations(listing + '\n'), new Map([[addedConversation, { idle: true }]]));
+});
+
+test('the rows of a listing without the header have no STATUS column to read, so none of them is idle', () => {
+  const rows = agyListing.split('\n').slice(3).join('\n');
+  assert.deepEqual(
+    agyConversations(rows + '\n'),
+    new Map([
+      ['71958c8e-badb-460a-8a66-ef78c49a1e07', { idle: false }],
+      ['9e07557a-7d69-4c07-8082-4285af3a370d', { idle: false }],
+      ['2019b94d-b268-4dea-b3f4-1073b7d57aea', { idle: false }],
+      ['5d2c1a90-3e4f-4b6a-9c8d-7e6f5a4b3c2d', { idle: false }],
+      ['8a7b6c5d-4e3f-4a1b-8c9d-0e1f2a3b4c5d', { idle: false }],
     ]),
   );
 });

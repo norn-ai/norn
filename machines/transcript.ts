@@ -173,22 +173,42 @@ async function findCodexTranscript(env: NodeJS.ProcessEnv, id: string) {
 }
 
 // The conversations in the output of `agy conversations list`, by id, each idle when agy says that no agy process runs it. agy 1.5.26 prints
-// a summary line, a blank line and a header, then one row per conversation in fixed-width columns: ID, SIZE (a number and a unit), MODIFIED
-// (a date and a time), STATUS (active or idle) and TITLE, which is free text; with a limit below the total, a footer follows. A row is a
-// line whose first field is a UUID, and every other line is left out, so that a change of the lines around the rows does not matter. The
-// status of a row is the first field after the id that is exactly active or idle: SIZE and MODIFIED never are, and the title comes after
-// STATUS, so the words of a title do not count. A row is idle only when that status is idle. A row without either word, such as one whose
-// status agy prints in another word, translated or coloured, is not idle: a format that this does not know makes the check fail towards
-// a new conversation that the topic tells of, never towards resuming a conversation that may be running.
+// a summary line, a blank line and a header, then one row per conversation in columns padded with spaces: ID, SIZE (a number and a unit),
+// MODIFIED (a date and a time), STATUS (active or idle) and TITLE, which is free text; with a limit below the total, a footer follows. The
+// width of a column depends on what the listing holds (SIZE was 10 wide in one listing and 9 in another), so only the header tells where a
+// column is. It prints the same, header included and without colours, when its output is a pipe, as it is for the client (2026-12-08). A
+// row is a line whose first field is a UUID, and every other line is left out, so that a change of the lines around the rows does not matter.
+// The status of a row is read from its STATUS column only: the word that starts at the column where STATUS starts in the last header above
+// it. A row is idle only when that word is exactly idle; with no header above it, with a blank or the middle of another word at the column,
+// or with another word there, such as active, a translation or a coloured idle, it is not idle.
+// The column comes from the header rather than from counting fields after the id because counting fails towards idle when the format
+// changes: an empty STATUS cell, or a SIZE or MODIFIED printed as one field, moves the first word of the title into the place of the status,
+// so a title that starts with idle would make a running conversation look idle. With the header, those changes leave a blank or part of
+// another word at the column. So do colour codes or wide characters before STATUS, which move a row against its header, and a listing
+// without a header has no column, so none of its conversations is idle. The known limit is a change that moves a row against its header
+// so that a word idle of its title starts exactly at the column, which agy's layout gives no reason for. Whatever this does not read makes
+// the check fail towards a new conversation that the topic tells of, never towards resuming a conversation that may be running.
 export function agyConversations(listing: string) {
   const conversations = new Map<string, { idle: boolean }>();
+  let statusColumn = -1;
   for (const line of listing.split('\n')) {
-    const [id, ...fields] = line.trim().split(/\s+/);
-    if (!isSessionUuid(id)) continue;
-    const status = fields.find((field) => field === 'active' || field === 'idle');
-    conversations.set(id, { idle: status === 'idle' });
+    const [first] = line.trim().split(/\s+/);
+    if (first === 'ID') {
+      statusColumn = line.search(/(?<!\S)STATUS(?!\S)/);
+      continue;
+    }
+    if (!isSessionUuid(first)) continue;
+    const status = statusColumn < 0 ? '' : wordAt(line, statusColumn);
+    conversations.set(first, { idle: status === 'idle' });
   }
   return conversations;
+}
+
+// The word of line that starts at column, or '' when column is not the start of a word. A column inside a word means that the line does
+// not line up with its header, and then the end of that word must not pass for a status.
+function wordAt(line: string, column: number) {
+  if (/\S/.test(line.charAt(column - 1))) return '';
+  return line.slice(column).split(/\s/, 1)[0];
 }
 
 // Whether agy on this machine lists conversation id as idle, that is, no agy process runs it, which is when prepareLaunch resumes it. It
