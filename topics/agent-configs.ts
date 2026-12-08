@@ -85,6 +85,10 @@ export function normalizeAgentConfig(
 const bindingsFixing = (data: Pick<State, 'bindings'>, config: AgentConfig) =>
   data.bindings.filter((x) => x.agentConfigId === config.id);
 const bindingNames = (bindings: { name: string }[]) => bindings.map((x) => x.name).join('、');
+// The apps whose unboundGroups default fixes configuration config, which an automatic binding of theirs would run as.
+const appsFixing = (data: Pick<State, 'apps'>, config: AgentConfig) =>
+  data.apps.filter((a) => a.unboundGroups?.agentConfigId === config.id);
+const appNames = (apps: { name: string }[]) => apps.map((a) => a.name).join('、');
 // Creates the configuration that b describes, or changes the one that b.id names (see normalizeAgentConfig), and saves it. Resolves to it.
 // A configuration created while there is no default becomes the default, so that there is one whenever there is a configuration.
 export function saveAgentConfig(store: Store, b: Parameters<typeof normalizeAgentConfig>[0]) {
@@ -94,6 +98,8 @@ export function saveAgentConfig(store: Store, b: Parameters<typeof normalizeAgen
   if (old?.openToMembers && !config.openToMembers) {
     const fixing = bindingsFixing(store.data, old).filter((x) => x.access === 'members');
     if (fixing.length) throw Error(`${bindingNames(fixing)} 固定用这个配置，不能取消对群成员开放`);
+    const apps = appsFixing(store.data, old).filter((a) => a.unboundGroups?.access === 'members');
+    if (apps.length) throw Error(`${appNames(apps)} 的「未绑定的群」设置固定用这个配置，不能取消对群成员开放`);
   }
   if (old) {
     for (const k of ['model', 'permissionMode', 'allowedCommands', 'description', 'openToMembers'] as const)
@@ -231,8 +237,8 @@ export function setDefaultAgentConfig(store: Store, id: unknown) {
   store.data.defaultAgentConfigId = config.id;
   store.save();
 }
-// Removes a configuration, unless a binding fixes it, the resident agent of a direct chat runs as it, or a topic of it is starting or
-// running, which still need it. The default goes only
+// Removes a configuration, unless a binding fixes it, an app's unboundGroups default fixes it, the resident agent of a direct chat runs
+// as it, or a topic of it is starting or running, which still need it. The default goes only
 // as the last configuration; while there are others, one of them has to become the default first.
 export function removeAgentConfig(store: Store, id: unknown) {
   const { data } = store;
@@ -240,6 +246,8 @@ export function removeAgentConfig(store: Store, id: unknown) {
   if (!config) throw Error('Agent 配置不存在');
   const fixing = bindingsFixing(data, config);
   if (fixing.length) throw Error(`${bindingNames(fixing)} 固定用这个配置，不能删除`);
+  const apps = appsFixing(data, config);
+  if (apps.length) throw Error(`${appNames(apps)} 的「未绑定的群」设置固定用这个配置，不能删除`);
   const resident = data.bindings.filter((x) => x.resident?.agentConfigId === config.id);
   if (resident.length) throw Error(`${bindingNames(resident)}的常驻 Agent 用这个配置，不能删除`);
   const isDefault = data.defaultAgentConfigId === config.id;

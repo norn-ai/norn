@@ -205,7 +205,7 @@ exec "$HOME/.local/share/fnm/node-versions/v24.13.0/installation/bin/node" "$HOM
 
 发送和更新卡片使用发消息的权限（`im:message:send_as_bot`），不需要另加权限。COT（见 [话题](topics.md)的「执行过程」）接口的文档没有写所需权限，Bridge 按发消息的权限使用；如果实测需要别的权限，COT 创建会失败并退回表情，日志里有飞书返回的错误码。
 
-官方接入流程已订阅卡片回调和群信息变更事件，并申请斜杠命令的读写权限、`im:message:readonly` 和 `im:chat:readonly`；已有应用需要在开发者后台开通这些权限、订阅事件并发布新版本。缺少 `im:message:readonly` 时图片和文件下载失败，话题里会提示，读不到话题里的其他消息（读话题用同一个权限，已有 `im:message.history:readonly` 也可以），消息不带上下文发给 Agent，日志里有一行原因；缺少 `im:chat:readonly` 时读不到群名，绑定保持原名（建绑定卡片上的群聊叫「群聊」），连接日志里有一条说明。
+官方接入流程已订阅卡片回调和群信息变更事件，并申请斜杠命令的读写权限、`im:message:readonly` 和 `im:chat:readonly`；已有应用需要在开发者后台开通这些权限、订阅事件并发布新版本。缺少 `im:message:readonly` 时图片和文件下载失败，话题里会提示，读不到话题里的其他消息（读话题用同一个权限，已有 `im:message.history:readonly` 也可以），消息不带上下文发给 Agent，日志里有一行原因；缺少 `im:chat:readonly` 时读不到群名，绑定保持原名（建绑定卡片上的群聊叫「群聊」），连接日志里有一条说明；按「未绑定的群」默认配置自动绑定时同样读不到群名，建出来的绑定也叫「群聊」。
 
 ## 管理台
 

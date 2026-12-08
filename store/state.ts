@@ -9,6 +9,11 @@ import type { CallNotice } from '../machines/link.ts';
 export type Machine = { id: string; name: string; enabled: boolean; tokenHash?: string };
 // The open platform that an app uses: Feishu, Lark, or the https address of a custom one.
 export type AppDomain = 'feishu' | 'lark' | `https://${string}`;
+// What a group of this app gets the first time someone allowed to write to the bot (see access below) @-mentions it before any binding of
+// the chat exists: a binding to projectId, with agentConfigId fixed when given (otherwise routed per topic, like any binding) and access
+// deciding who may trigger it and then write to the bot there, under the same rule as Binding.access ('members', or the owner alone when
+// left out). Without this field, the chat gets the binding card instead (see normalizeUnboundGroups and Platforms.receive in platform.ts).
+export type UnboundGroupDefault = { projectId: string; agentConfigId?: string; access?: 'members' };
 // A Feishu app (see normalizeApp in platform.ts). Feishu names the app and its bot (see Platforms.syncBot), whose avatar is stored beside
 // the state file; createdVia marks an app that the registration flow added (see Registrations).
 export type App = {
@@ -23,6 +28,7 @@ export type App = {
   botOpenId?: string;
   avatar?: { type: string; updatedAt: number };
   createdVia?: 'registration';
+  unboundGroups?: UnboundGroupDefault;
 };
 // The agent kinds that a binding starts in its topics, and the permission modes of a Claude binding (see platform.ts).
 export const agentKinds = ['claude', 'codex', 'agy'] as const;

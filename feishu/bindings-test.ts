@@ -3,11 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Store } from '../store/core.ts';
-import { normalizeBinding, addBinding, changeBinding, bindingTarget } from './platform.ts';
+import { normalizeBinding, normalizeUnboundGroups, addBinding, changeBinding, bindingTarget } from './platform.ts';
 import type { BindingFields } from './platform.ts';
 import { saveAgentConfig, removeAgentConfig, setDefaultAgentConfig } from '../topics/agent-configs.ts';
-import { normalizeProject } from '../topics/projects.ts';
-import type { Binding, AgentConfig } from '../store/state.ts';
+import { normalizeProject, saveProject, removeProject } from '../topics/projects.ts';
+import type { Binding, AgentConfig, App } from '../store/state.ts';
 import { assert, managedStore, route, routeProject } from '../testing/fixtures.ts';
 const bindingData = (bindings: Binding[] = [], agentConfigs: AgentConfig[] = []) => ({
   bindings,
@@ -206,6 +206,35 @@ test('a binding fixes an agent configuration of a group, which must exist, is le
     changeBinding(b, { agentConfigId: 'c1' }, data());
   }
 });
+test("an app's unboundGroups default needs a group's project like any binding, may fix an agent configuration under the same members rule, and may open itself to the members of the group it binds", () => {
+  const configs: AgentConfig[] = [
+    { id: 'c1', name: '私用', machineId: 'm', kind: 'claude' },
+    { id: 'c2', name: '成员可用', machineId: 'm', kind: 'claude', openToMembers: true },
+  ];
+  const data = bindingData([], configs);
+  assert.deepEqual(normalizeUnboundGroups({ projectId: 'p' }, data), { projectId: 'p' });
+  assert.deepEqual(normalizeUnboundGroups({ projectId: 'p', agentConfigId: 'c1' }, data), {
+    projectId: 'p',
+    agentConfigId: 'c1',
+  });
+  assert.deepEqual(normalizeUnboundGroups({ projectId: 'p', access: 'members', agentConfigId: 'c2' }, data), {
+    projectId: 'p',
+    agentConfigId: 'c2',
+    access: 'members',
+  });
+  // The project is required: there is no chat yet to fall back to being routed per topic.
+  for (const projectId of ['gone', '', undefined, null])
+    assert.throws(() => normalizeUnboundGroups({ projectId }, data), /^Error: 项目不存在$/, String(projectId));
+  assert.throws(
+    () => normalizeUnboundGroups({ projectId: 'p', agentConfigId: 'gone' }, data),
+    /^Error: Agent 配置不存在$/,
+  );
+  assert.throws(
+    () => normalizeUnboundGroups({ projectId: 'p', access: 'members', agentConfigId: 'c1' }, data),
+    /^Error: 这个群允许群成员说话，只能固定对群成员开放的 Agent 配置$/,
+  );
+  assert.throws(() => normalizeUnboundGroups({ projectId: 'p', access: 'all' }, data), /字段无效：access/);
+});
 test('an agent configuration that a binding fixes cannot be removed, and one that a members binding fixes cannot be closed to members, with the names of the bindings in the error; other changes to it go through', () => {
   const f = managedStore();
   try {
@@ -245,6 +274,47 @@ test('an agent configuration that a binding fixes cannot be removed, and one tha
     saveAgentConfig(f.store, { id: config.id, name: '告警', machineId: 'm1', kind: 'claude' });
     assert.equal('openToMembers' in config, false);
     f.store.data.bindings = f.store.data.bindings.filter((b) => b.agentConfigId !== config.id);
+    setDefaultAgentConfig(f.store, other.id);
+    removeAgentConfig(f.store, config.id);
+    assert.deepEqual(
+      f.store.data.agentConfigs.map((c) => c.id),
+      [other.id],
+    );
+  } finally {
+    f.close();
+  }
+});
+test("an app's unboundGroups default that fixes a project or an agent configuration blocks their removal, and one open to members blocks closing the configuration to members, named by the app", () => {
+  const f = managedStore();
+  try {
+    const project = saveProject(f.store, { name: 'webapp' });
+    const config = saveAgentConfig(f.store, { name: '告警', machineId: 'm1', kind: 'claude', openToMembers: true });
+    const app: App = {
+      id: 'app-1',
+      name: 'GEO 协作小助手',
+      appId: 'cli_geo',
+      appSecret: 's',
+      domain: 'feishu',
+      allowedUsers: [],
+      enabled: false,
+      verifiedAt: null,
+      unboundGroups: { projectId: project.id, agentConfigId: config.id, access: 'members' },
+    };
+    f.store.data.apps = [app];
+    assert.throws(() => removeProject(f.store, project.id), /^Error: 请先修改使用该项目的应用的「未绑定的群」设置$/);
+    assert.throws(
+      () => saveAgentConfig(f.store, { id: config.id, name: '告警', machineId: 'm1', kind: 'claude' }),
+      /^Error: GEO 协作小助手 的「未绑定的群」设置固定用这个配置，不能取消对群成员开放$/,
+    );
+    assert.equal(config.openToMembers, true);
+    assert.throws(
+      () => removeAgentConfig(f.store, config.id),
+      /^Error: GEO 协作小助手 的「未绑定的群」设置固定用这个配置，不能删除$/,
+    );
+    // Clearing the default lets both go.
+    delete app.unboundGroups;
+    removeProject(f.store, project.id);
+    const other = saveAgentConfig(f.store, { name: '其他', machineId: 'm2', kind: 'codex' });
     setDefaultAgentConfig(f.store, other.id);
     removeAgentConfig(f.store, config.id);
     assert.deepEqual(

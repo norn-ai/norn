@@ -13,7 +13,7 @@ import {
   enqueue,
   isRecord,
 } from '../store/core.ts';
-import { Platforms, normalizeApp, changeBinding, bindingTarget } from '../feishu/platform.ts';
+import { Platforms, normalizeApp, normalizeUnboundGroups, changeBinding, bindingTarget } from '../feishu/platform.ts';
 import { modelFrom } from '../topics/model.ts';
 import { saveProject, removeProject, fillDescription } from '../topics/projects.ts';
 import { saveAgentConfig, removeAgentConfig, setDefaultAgentConfig } from '../topics/agent-configs.ts';
@@ -582,6 +582,14 @@ const server = http.createServer(async (req, res) => {
     } else if (p === '/api/apps/remove') {
       if (store.data.bindings.some((x) => x.appId === b.id)) throw Error('请先移除该应用的会话绑定');
       await platforms.remove(b.id);
+    } else if (p === '/api/apps/unbound-groups') {
+      const a = platforms.app(b.id);
+      if (b.unboundGroups == null) delete a.unboundGroups;
+      else {
+        if (!isRecord(b.unboundGroups)) throw Error('请求内容无效');
+        a.unboundGroups = normalizeUnboundGroups(b.unboundGroups, store.data);
+      }
+      store.save();
     } else if (p === '/api/projects/save') {
       const x = saveProject(store, b, knowledge.baseNames());
       result = { id: x.id };

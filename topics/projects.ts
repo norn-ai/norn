@@ -144,13 +144,15 @@ export function saveProject(
   store.save();
   return old ?? project;
 }
-// Removes a project, unless a binding has it as its default or as the project of its resident agent, or a topic of it is starting or
-// running: those still need it.
+// Removes a project, unless a binding has it as its default or as the project of its resident agent, an app's unboundGroups default has
+// it as the project an automatic binding would use, or a topic of it is starting or running: those still need it.
 export function removeProject(store: Store, id: unknown) {
   const project = store.data.projects.find((p) => p.id === id);
   if (!project) throw Error('项目不存在');
   const used = (b: Binding) => b.defaultProjectId === project.id || b.resident?.projectId === project.id;
   if (store.data.bindings.some(used)) throw Error('请先修改使用该项目的会话绑定');
+  if (store.data.apps.some((a) => a.unboundGroups?.projectId === project.id))
+    throw Error('请先修改使用该项目的应用的「未绑定的群」设置');
   if (store.data.topics.some((t) => t.projectId === project.id && ['starting', 'ready'].includes(t.state)))
     throw Error('该项目还有进行中的话题');
   store.data.projects = store.data.projects.filter((p) => p !== project);

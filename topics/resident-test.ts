@@ -316,7 +316,7 @@ test('a direct chat may have a resident agent, with a project and a configuratio
   assert.equal('resident' in b, false);
   // The project and the configuration of a resident agent stay while it uses them.
   changeBinding(b, { resident: residentSetting }, data());
-  const store = { data: { ...data(), bindings: [b], topics: [] }, save() {} } as unknown as Store;
+  const store = { data: { ...data(), apps: [], bindings: [b], topics: [] }, save() {} } as unknown as Store;
   assert.throws(() => removeProject(store, 'p'), /^Error: 请先修改使用该项目的会话绑定$/);
   assert.throws(() => removeAgentConfig(store, 'c'), /^Error: 私聊的常驻 Agent 用这个配置，不能删除$/);
 });

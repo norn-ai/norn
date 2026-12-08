@@ -983,6 +983,106 @@ test('the server creates, changes and removes projects and agent configurations,
     fs.rmSync(dir, { recursive: true });
   }
 });
+test("the server reads and writes an app's unboundGroups default through its own endpoint, without touching apps/save's requirement to stop the app first, reports it in /api/state without any secret, and refuses to remove a project or an agent configuration that the default still uses", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-')),
+    state = path.join(dir, 'state'),
+    port = await freePort(),
+    origin = `http://127.0.0.1:${port}`;
+  const server = await bridgeServer(state, port, { BRIDGE_URL: '' });
+  try {
+    const key = fs.readFileSync(path.join(state, 'access-key'), 'utf8').trim();
+    const api = async (p: string, body?: object | string): Promise<Answer> => {
+      const r = await fetch(`${origin}/api/${p}`, {
+        method: body === undefined ? 'GET' : 'POST',
+        headers: { authorization: 'Bearer ' + key },
+        body: typeof body === 'string' ? body : body && JSON.stringify(body),
+      });
+      return { status: r.status, body: await r.json() };
+    };
+    const shown = async () => (await api('state')).body;
+    const project = (await api('projects/save', { name: 'webapp', description: '示例', repos: [], skills: [] })).body
+      .id as string;
+    await api('machines/save', { name: 'machine-a' });
+    const machine = (await shown()).machines[0].id as string;
+    const privateConfig = (await api('agent-configs/save', { machineId: machine, kind: 'claude' })).body.id as string;
+    const memberConfig = (await api('agent-configs/save', { machineId: machine, kind: 'codex', openToMembers: true }))
+      .body.id as string;
+    const app = (await api('apps/save', { name: 'bot', appId: 'cli_unbound', appSecret: 'secret', allowedUsers: [] }))
+      .body.id as string;
+    // No app has the default yet, and /api/state never carries the secret regardless.
+    assert.deepEqual(
+      (await shown()).apps.map((a: Json) => a.unboundGroups),
+      [undefined],
+    );
+    assert.ok(!JSON.stringify(await shown()).includes('secret'));
+    // Turning it on needs no id other than the app's, and it does not ask the app to stop first the way apps/save does.
+    assert.deepEqual(await api('apps/unbound-groups', { id: app, unboundGroups: { projectId: project } }), {
+      status: 200,
+      body: { ok: true },
+    });
+    assert.deepEqual((await shown()).apps[0].unboundGroups, { projectId: project });
+    // A fixed configuration needs one that exists, and only one open to members when access is members too.
+    assert.deepEqual(
+      await api('apps/unbound-groups', {
+        id: app,
+        unboundGroups: { projectId: project, agentConfigId: 'gone' },
+      }),
+      { status: 400, body: { error: 'Agent 配置不存在' } },
+    );
+    assert.deepEqual(
+      await api('apps/unbound-groups', {
+        id: app,
+        unboundGroups: { projectId: project, access: 'members', agentConfigId: privateConfig },
+      }),
+      { status: 400, body: { error: '这个群允许群成员说话，只能固定对群成员开放的 Agent 配置' } },
+    );
+    assert.deepEqual(await api('apps/unbound-groups', { id: app, unboundGroups: { projectId: 'gone' } }), {
+      status: 400,
+      body: { error: '项目不存在' },
+    });
+    assert.deepEqual(await api('apps/unbound-groups', { id: 'gone', unboundGroups: { projectId: project } }), {
+      status: 400,
+      body: { error: '应用不存在' },
+    });
+    assert.deepEqual(await api('apps/unbound-groups', { id: app, unboundGroups: 'members' }), {
+      status: 400,
+      body: { error: '请求内容无效' },
+    });
+    // A valid access and fixed configuration are kept, and removing a project or a configuration that the default uses is refused until
+    // the app's setting is changed first.
+    assert.deepEqual(
+      await api('apps/unbound-groups', {
+        id: app,
+        unboundGroups: { projectId: project, agentConfigId: memberConfig, access: 'members' },
+      }),
+      { status: 200, body: { ok: true } },
+    );
+    assert.deepEqual((await shown()).apps[0].unboundGroups, {
+      projectId: project,
+      agentConfigId: memberConfig,
+      access: 'members',
+    });
+    assert.deepEqual(await api('projects/remove', { id: project }), {
+      status: 400,
+      body: { error: '请先修改使用该项目的应用的「未绑定的群」设置' },
+    });
+    assert.deepEqual(await api('agent-configs/remove', { id: memberConfig }), {
+      status: 400,
+      body: { error: 'bot 的「未绑定的群」设置固定用这个配置，不能删除' },
+    });
+    // null turns the default off again, back to the binding card, and then both removals go through.
+    assert.deepEqual(await api('apps/unbound-groups', { id: app, unboundGroups: null }), {
+      status: 200,
+      body: { ok: true },
+    });
+    assert.equal('unboundGroups' in (await shown()).apps[0], false);
+    assert.deepEqual(await api('agent-configs/remove', { id: memberConfig }), { status: 200, body: { ok: true } });
+    assert.deepEqual(await api('projects/remove', { id: project }), { status: 200, body: { ok: true } });
+  } finally {
+    await server.stop();
+    fs.rmSync(dir, { recursive: true });
+  }
+});
 test('a machine whose client is in but whose first list of its runtime is still running is connecting, with the empty list of agents that the console counts', async () => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-'))),
     state = path.join(dir, 'state'),

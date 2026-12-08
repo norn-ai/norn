@@ -19,13 +19,15 @@
 | `POST /api/agent-configs/default` | `{id}` | 把这套配置设为默认。 |
 | `POST /api/bindings/save` | `{id, defaultProjectId?, agentConfigId?, requireMention?, access?, enabled?, resident?}` | 只改给出的字段。 |
 | `POST /api/bindings/remove` | `{id}` | 删除绑定。 |
+| `POST /api/apps/unbound-groups` | `{id, unboundGroups}` | 改应用「被 @ 时」自动绑定未绑定群的默认配置，见下。 |
 
 这组接口自己的行为：
 
 - `/api/projects/save`：接管的目录不能经接口设置，只有改成带仓库或每个话题独立时才会放掉。
 - `/api/agent-configs/save`：改已有的配置时，没有给出的可选字段会去掉。
+- `/api/apps/unbound-groups`：`unboundGroups` 是 `{projectId, agentConfigId?, access?}`（和 `Binding` 的同名字段一样检查，`projectId` 必填）或 `null`（改回给没有绑定的聊天发绑定卡片，即没有这个字段时的行为）。改动立即生效，不要求先停用应用，和 `/api/apps/save` 不同。见 [话题](topics.md) 的「在飞书里绑定聊天」。
 
-字段本身的限制（私聊不能设为 `members`、不能固定 Agent 配置、不能设常驻 Agent；配置被「群里所有人」的绑定固定时不能取消 `openToMembers`；被绑定固定的配置、被进行中话题使用的项目和配置不能删除等）和管理台共用，见 [话题](topics.md) 的「保存和删除时的检查」。
+字段本身的限制（私聊不能设为 `members`、不能固定 Agent 配置、不能设常驻 Agent；配置被「群里所有人」的绑定或应用的 `unboundGroups` 固定时不能取消 `openToMembers`；被绑定、`unboundGroups` 固定的配置、被进行中话题使用的项目和配置不能删除等）和管理台共用，见 [话题](topics.md) 的「保存和删除时的检查」。
 
 `GET /api/state` 回答的内容里和这组接口有关的部分：
 
@@ -33,6 +35,7 @@
 - `agentConfigs`：带 `description` 和 `openToMembers`。
 - `defaultAgentConfigId`：没有配置时没有这一项。
 - `bindings`：不含 `workspaces`；固定了配置的群聊绑定带 `agentConfigId`。
+- `apps`：设了自动绑定默认配置的应用带 `unboundGroups`，不含任何密钥。
 
 `GET /api/state` 没有待绑定聊天的列表。
 

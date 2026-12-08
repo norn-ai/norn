@@ -13,6 +13,8 @@ import {
   inbound,
   platformFixture,
   route,
+  routeConfig,
+  routeProject,
   runtimeOf,
   sticker,
   type Thrown,
@@ -560,6 +562,136 @@ test('a member who clicks any card gets a toast that only the owner decides, and
       assert.deepEqual(handlers.cardAction(click('ou_user', value)), {});
     }
     assert.equal(clicks.length, 5);
+  } finally {
+    f.close();
+  }
+});
+test("an app's unboundGroups default binds an unbound group the moment someone it allows mentions the bot, and the message that triggered it starts right away; without the default, or for someone it does not allow, the chat is unaffected, and a direct chat never gets the automatic default", async () => {
+  const f = platformFixture(),
+    app: App = { ...allowed, unboundGroups: { projectId: routeProject.id } };
+  f.store.data.projects = [routeProject];
+  f.platforms.runtime.set(
+    'a',
+    runtimeOf({
+      getConnectionStatus: () => ({ state: 'connected' }),
+      getChatInfo: async () => ({ name: '产品群' }),
+    }),
+  );
+  try {
+    const mentioned: NormalizedMessage = {
+      ...inbound,
+      chatId: 'oc_new',
+      chatType: 'group',
+      mentionedBot: true,
+      senderId: 'ou_user',
+    };
+    await f.platforms.receive(app, mentioned);
+    assert.equal(f.store.data.bindings.length, 1);
+    const binding = f.store.data.bindings[0];
+    assert.deepEqual(
+      [
+        binding.name,
+        binding.chatType,
+        binding.requireMention,
+        binding.enabled,
+        binding.defaultProjectId,
+        binding.access,
+      ],
+      ['产品群', 'group', true, true, routeProject.id, undefined],
+    );
+    assert.deepEqual(f.messages, [[app, binding, mentioned]]);
+    assert.deepEqual(
+      f.store.data.logs.map((l) => l.message),
+      ['产品群 → work', 'bot：群「产品群」被 @，按默认配置绑定（项目 work）'],
+    );
+    // Someone outside the app's allowlist cannot trigger it when the default stays with the owner alone (access omitted): the chat is
+    // left exactly as it was, not even a binding card, since the default replaces the card entirely.
+    const memberMentioned: NormalizedMessage = {
+      ...mentioned,
+      chatId: 'oc_member',
+      senderId: 'ou_other',
+      messageId: 'om_2',
+    };
+    await f.platforms.receive(app, memberMentioned);
+    assert.equal(f.store.data.bindings.length, 1);
+    assert.equal(f.messages.length, 1);
+    assert.deepEqual(f.unbound, []);
+    // A direct chat is never bound automatically, even when the app has the default: only a group has a project for it to use.
+    const dm: NormalizedMessage = { ...inbound, chatId: 'oc_dm', chatType: 'p2p', senderId: 'ou_user' };
+    await f.platforms.receive(app, dm);
+    assert.deepEqual(f.unbound, [[app, dm]]);
+    // Without the default at all, a group mention goes back to asking the owner to bind through the card, as before this feature.
+    f.unbound.length = 0;
+    const noDefault: NormalizedMessage = { ...mentioned, chatId: 'oc_other', messageId: 'om_3' };
+    await f.platforms.receive(allowed, noDefault);
+    assert.deepEqual(f.unbound, [[allowed, noDefault]]);
+    assert.equal(f.store.data.bindings.length, 1);
+  } finally {
+    f.close();
+  }
+});
+test("an app's unboundGroups default that is open to the members of a group lets any member trigger it too, and the binding it makes carries the default's access and fixed agent configuration", async () => {
+  const f = platformFixture(),
+    config = { ...routeConfig, openToMembers: true as const },
+    app: App = {
+      ...allowed,
+      unboundGroups: { projectId: routeProject.id, agentConfigId: config.id, access: 'members' },
+    };
+  f.store.data.projects = [routeProject];
+  f.store.data.agentConfigs = [config];
+  f.platforms.runtime.set(
+    'a',
+    runtimeOf({
+      getConnectionStatus: () => ({ state: 'connected' }),
+      getChatInfo: async () => ({ name: '同事群' }),
+    }),
+  );
+  try {
+    const memberMentioned: NormalizedMessage = {
+      ...inbound,
+      chatId: 'oc_colleague',
+      chatType: 'group',
+      mentionedBot: true,
+      senderId: 'ou_other',
+    };
+    await f.platforms.receive(app, memberMentioned);
+    assert.equal(f.store.data.bindings.length, 1);
+    const binding = f.store.data.bindings[0];
+    assert.deepEqual([binding.access, binding.agentConfigId], ['members', config.id]);
+    assert.deepEqual(f.messages, [[app, binding, memberMentioned]]);
+  } finally {
+    f.close();
+  }
+});
+test("two @-mentions of the same unbound group that arrive before its name is read back from Feishu both land in the one binding the app's default makes for it, not two", async () => {
+  const f = platformFixture(),
+    app: App = { ...allowed, unboundGroups: { projectId: routeProject.id } };
+  f.store.data.projects = [routeProject];
+  let resolveChat!: (v: { name?: string }) => void;
+  const chatInfo = new Promise<{ name?: string }>((r) => (resolveChat = r));
+  f.platforms.runtime.set(
+    'a',
+    runtimeOf({ getConnectionStatus: () => ({ state: 'connected' }), getChatInfo: () => chatInfo }),
+  );
+  try {
+    const first: NormalizedMessage = {
+      ...inbound,
+      chatId: 'oc_race',
+      chatType: 'group',
+      mentionedBot: true,
+      messageId: 'om_1',
+    };
+    const second: NormalizedMessage = { ...first, messageId: 'om_2' };
+    const p1 = f.platforms.receive(app, first),
+      p2 = f.platforms.receive(app, second);
+    resolveChat({ name: '产品群' });
+    await Promise.all([p1, p2]);
+    assert.equal(f.store.data.bindings.length, 1);
+    assert.deepEqual(
+      f.messages.map(([, , msg]) => msg.messageId),
+      ['om_1', 'om_2'],
+    );
+    assert.equal(f.store.data.logs.filter((l) => l.message.includes('被 @，按默认配置绑定')).length, 1);
   } finally {
     f.close();
   }
