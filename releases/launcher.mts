@@ -182,16 +182,17 @@ export function launch(
     return exited;
   }
 
-  // Whether the entry signalled up within limitMs and kept running for settleMs after that.
+  // Whether the entry signalled up within limitMs and kept running for settleMs after that. The time is taken from a monotonic clock, which
+  // stands still while the machine sleeps: the time of day jumps ahead when a Mac wakes, and a release that was coming up would fail for it.
   async function settled() {
     let finished = false;
     void exited.then(() => {
       finished = true;
     });
-    const start = Date.now();
+    const start = performance.now();
     let upAt: number | null = null;
     while (!finished && !stopping) {
-      const now = Date.now();
+      const now = performance.now();
       if (upAt === null && fs.existsSync(files.up(role))) upAt = now;
       if (upAt !== null && now - upAt >= settleMs) return true;
       if (upAt === null && now - start >= limitMs) return false;

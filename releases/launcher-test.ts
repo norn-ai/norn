@@ -81,6 +81,28 @@ test('a release on trial that signals up and keeps running for the settling time
     fs.rmSync(root, { recursive: true });
   }
 });
+test('a trial is timed by a monotonic clock: when the time of day jumps ahead, as it does when a Mac wakes from sleep, a release that is still coming up does not fail for it', async (t) => {
+  const root = fakeRoot();
+  try {
+    fakeRelease(root, a);
+    fakeRelease(root, b);
+    startTrial(root, 'client', { release: a, previous: b });
+    // Every reading of the time of day is ten minutes after the one before, far beyond the limit of the trial. until() reads the time of
+    // day too, so the test waits with a plain timer.
+    const timeOfDay = Date.now;
+    let jumps = 0;
+    t.mock.method(Date, 'now', () => timeOfDay() + 600000 * ++jumps);
+    const run = launch(root, 'client', { ...quick, limitMs: 60000 });
+    await new Promise((r) => setTimeout(r, 700));
+    assert.deepEqual(failedReleases(root, 'client'), []);
+    assert.equal(currentRelease(root), a);
+    assert.deepEqual(readTrial(root, 'client'), { release: a, previous: b });
+    run.stop('SIGTERM');
+    await run.done;
+  } finally {
+    fs.rmSync(root, { recursive: true });
+  }
+});
 test('a release on trial that exits before it signals up, exits while it settles, or does not signal up within the limit fails: current goes back to the release before it, which the role remembers as failed, and the launcher exits 1 for the service to start the one before', async () => {
   for (const [plan, what] of [
     [{ exit: 1, after: 50 }, 'exits before it is up'],
@@ -145,6 +167,6 @@ test('the launcher stays as it is: every installed machine keeps the copy it was
   const launcher = fs.readFileSync(path.join(import.meta.dirname, 'launcher.mts'));
   assert.equal(
     crypto.createHash('sha256').update(launcher).digest('hex'),
-    '5adf65fcdb6263abd8e0badc00613ed399adb278f6e15e4458e67271aa32e3c1',
+    'e58d977d7c68ae171993fccf76ed9d1c102fc15644bd00bd8fe228e13f31a412',
   );
 });
