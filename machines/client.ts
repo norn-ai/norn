@@ -328,10 +328,44 @@ function envProxy(env: NodeJS.ProcessEnv) {
       ? '--use-env-proxy'
       : '';
 }
+// The usage of bridge-client (see main): what it is, where its config and socket come from, and the rule that a second client on the
+// same machine replaces the one already running, which is why it must never dial the control plane just to show this text.
+const usage = `用法：
+  bridge-client
+  bridge-client -h | --help
+
+每台运行 Agent 的机器上的 Bridge 客户端，一台机器一份，通常由该机器上的 systemd 用户服务启动。不带参数时，它读配置文件，
+连上控制面，并把自己登记为这台机器现在的客户端；运行期间按控制面的要求在这台机器上做事，并把 bridge-schedule、
+bridge-skill、bridge-message、bridge-task、bridge-call 和 bridge-knowledge 的请求转给控制面。
+
+同一台机器上，用同一份配置再启动一份客户端，会替换掉正在运行的那一份：被替换的那一份收到控制面的断开，退出且不再重连，
+这台机器会离线到替换它的那一份连上为止。在确认没有正在运行的客户端需要保留之前，不要在这台机器上再启动一份。
+
+配置文件：BRIDGE_CLIENT_CONFIG 指定的路径；不设时为 \${XDG_CONFIG_HOME:-~/.config}/herdr-bridge/client.json。
+
+其他环境变量：
+  BRIDGE_CLIENT_SOCKET  本机 socket 的路径，bridge-schedule 等命令连它来找这台机器的客户端；不设时为 ~/.local/state/herdr-bridge/client.sock。
+  NODE_USE_ENV_PROXY=1，或者 NODE_OPTIONS 里带 --use-env-proxy  客户端必须直接连接控制面，不能经过代理；设了会拒绝启动，提示去掉它。
+
+-h, --help  只打印这段说明，退出码 0，不读配置文件，不连接控制面。
+
+带其他任何参数都是用法错误：这段说明打印到标准错误，退出码 2，同样不读配置文件，不连接控制面。
+`;
 // The commands of the methods run with the environment of the user's shell, which the client takes once, at its start (see
 // loginEnvironment): a change of the shell's startup files reaches them once the client restarts. When the shell fails, they run with the
 // client's own environment, where Herdr is still found at its path, but programs that only the shell's PATH has, such as git, may not be.
-export async function main(env = process.env) {
+export async function main(argv: string[], env = process.env) {
+  // --help and -h must win before anything else touches the config or the network: this command is often run only to see its usage, and
+  // running it with the real config would otherwise replace the real client of this machine (see usage above).
+  if (argv.length === 1 && (argv[0] === '-h' || argv[0] === '--help')) {
+    process.stdout.write(usage);
+    return;
+  }
+  if (argv.length) {
+    process.stderr.write(`bridge-client: 未知的参数：${argv.join(' ')}\n${usage}`);
+    process.exitCode = 2;
+    return;
+  }
   const log = (s: string) => console.error('bridge-client: ' + s),
     proxy = envProxy(env);
   if (proxy) {

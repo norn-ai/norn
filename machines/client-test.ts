@@ -500,6 +500,47 @@ test('the client finds its owner channel in its config file as ownerChannel: the
     fs.rmSync(dir, { recursive: true });
   }
 });
+test('bridge-client --help and -h print its usage and exit 0 without reading the config file or connecting to the control plane; any other argument is a usage error on exit 2, also without connecting', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-client-')),
+    wss = new WebSocketServer({ port: 0, host: '127.0.0.1' }),
+    connections: WsSocket[] = [];
+  await new Promise((r) => wss.once('listening', r));
+  wss.on('connection', (ws) => connections.push(ws));
+  // The config points at a server that is actually listening, so that a client which ignored --help and dialed it anyway would show up
+  // in connections: the point of this test is that it never does.
+  const config = configFile(
+    dir,
+    'client.json',
+    configText(`http://127.0.0.1:${(wss.address() as AddressInfo).port}`, 't'),
+  );
+  const run = (args: string[]) =>
+    spawnSync(process.execPath, [path.join(bridgeDir, 'bin', 'bridge-client.ts'), ...args], {
+      env: clientEnv({ BRIDGE_CLIENT_CONFIG: config, HOME: dir }),
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+  try {
+    for (const flag of ['--help', '-h']) {
+      const r = run([flag]);
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.stderr, '');
+      assert.match(r.stdout, /^用法：/);
+      assert.match(r.stdout, /BRIDGE_CLIENT_CONFIG/);
+      assert.match(r.stdout, /BRIDGE_CLIENT_SOCKET/);
+      assert.match(r.stdout, /替换/);
+    }
+    const bad = run(['--bogus']);
+    assert.equal(bad.status, 2, bad.stdout);
+    assert.equal(bad.stdout, '');
+    assert.match(bad.stderr, /^bridge-client: /);
+    assert.match(bad.stderr, /用法：/);
+  } finally {
+    // Nothing ever dialed wss, not even the real client would have taken this long to say hello.
+    assert.equal(connections.length, 0);
+    wss.close();
+    fs.rmSync(dir, { recursive: true });
+  }
+});
 test("the client, bridge-schedule, bridge-skill, bridge-message and bridge-call run on Node alone: bin/bridge-client.ts, bin/bridge-schedule.ts, bin/bridge-skill.ts, bin/bridge-message.ts, bin/bridge-call.ts and everything they import load only Node's built-in modules and each other, never a package", () => {
   // Node erases the type-only imports of a .ts file, which load nothing.
   const imports = (bin: string) => {
