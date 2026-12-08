@@ -64,9 +64,9 @@ export type ListAnswer = { topics: OpenedTopic[]; earlier: number };
 export type TargetProject = { name: string; description: string };
 export type TargetConfig = { name: string; machine: string; kind: string; description: string };
 export type TargetsAnswer = { projects: TargetProject[]; configs: TargetConfig[] };
-// What ask asks: as open does, the exact name of the binding of the chat (the owner's direct chat when absent), the title of the topic and the
-// exact names of the project and the agent configuration, each of which routing decides when absent; and the text of the request, which
-// the chat reads and which is the first message of the topic's agent.
+// What ask asks: the exact name of the binding of the chat, which reads the request, or none for a request in the background (see
+// Topic.background); as open does, the title of the topic and the exact names of the project and the agent configuration, each of which
+// routing decides when absent; and the text of the request, which is the first message of the topic's agent.
 export type AskRequest = AgentRequestFields & {
   chat?: unknown;
   title?: unknown;
@@ -74,12 +74,19 @@ export type AskRequest = AgentRequestFields & {
   project?: unknown;
   agentConfig?: unknown;
 };
-// What ask resolves to: the same as open does.
-export type AskAnswer = BindAnswer;
+// What ask resolves to: the topic and its title, and where the request went: the name of the chat and the id of the root message that the
+// bot posted there, or that it went to an agent in the background, with the name of the agent configuration when the request named one;
+// otherwise routing chooses one when the topic starts.
+export type AskAnswer = { topicId: string; title: string } & (
+  { chat: string; rootMessageId: string } | { background: true; agentConfig?: string }
+);
 // What continue asks: the id of the topic that the agent asked and the text of the message to it.
 export type ContinueRequest = AgentRequestFields & { topic?: unknown; text?: unknown };
-// What continue resolves to: the topic, the name of its chat, its title and the id of the message that the bot posted in its thread.
-export type ContinueAnswer = { topicId: string; chat: string; title: string; messageId: string };
+// What continue resolves to: the topic and its title, and where the message went: the name of the chat and the id of the message that the
+// bot posted in the topic's thread, or that it went to the agent of a topic in the background, which has no thread.
+export type ContinueAnswer = { topicId: string; title: string } & (
+  { chat: string; messageId: string } | { background: true }
+);
 const outcomes: readonly Outcome[] = ['achieved', 'dropped'];
 // What end tells the resident agent of a direct chat, and what it does instead.
 const residentEndRefusal =
@@ -219,7 +226,7 @@ export class AgentTasks {
     const opener = caller?.opener;
     const title = clip(text(request.title, 'title（话题的标题）'), titleLimit),
       prompt = promptOf(request.prompt);
-    const b = this.chatOf(request, '开话题');
+    const b = this.chatOf(request);
     const chosen = this.choice(b, opener, request);
     const a = this.deps.app(b.appId);
     const root = await postRoot(this.store, this.deps.send, a, b.chatId, rootText(title));
@@ -315,17 +322,19 @@ export class AgentTasks {
       throw e;
     }
   }
-  // ask: opens a topic as open does, in the chat of the binding that request.chat names exactly or else the owner's direct chat, and in the
-  // project and with the agent configuration that the request names, if it does (see choice), but for a request that the chat reads: the
-  // root message shows the text with the title, and the topic that the calling agent has records it (see beginPrompted), so that the replies of
-  // the new topic and the failures that it meets come back to the calling agent. The calling agent must have a topic to get them in, and one
-  // that the owner opened: a topic that a member of a group opened would let that member's message make the bot post into another chat. Every
+  // ask: opens a topic for a request of the calling agent, in the project and with the agent configuration that the request names, if it does
+  // (see choice), and the topic that the calling agent has records it (see beginPrompted), so that the replies of the new topic and the
+  // failures that it meets come back to the calling agent. With request.chat, the topic opens as open's does in the chat of the binding that
+  // it names exactly, for a request that the chat reads: the root message shows the text with the title. Without one, it runs in the
+  // background (see askInBackground). The calling agent must have a topic to get the replies in, and one that the owner opened: a topic that
+  // a member of a group opened would let that member's message make the bot post into another chat, or start an agent as the owner. Every
   // check comes before the root is posted, so nothing is left behind when one fails or the bot cannot post.
   async ask(m: Machine, request: Record<string, unknown>): Promise<AskAnswer> {
     const asker = await this.askingTopic(m, request);
     const title = clip(text(request.title, 'title（话题的标题）'), titleLimit),
       body = askText(request.text);
-    const b = this.chatOf(request, '提请求');
+    if (request.chat == null) return this.askInBackground(asker, title, body, request);
+    const b = this.binding(text(request.chat, 'chat（聊天的名称，bridge-task chats 里列出的）'), '提请求');
     const chosen = this.choice(b, asker.opener, request);
     const a = this.deps.app(b.appId);
     const root = await postRoot(this.store, this.deps.send, a, b.chatId, askRootText(title, body));
@@ -339,9 +348,30 @@ export class AgentTasks {
     this.store.log('开话题', `${b.name}：Agent 提了请求，开了话题「${title}」`);
     return { topicId: topic.id, chat: b.name, title, rootMessageId: root };
   }
-  // continue: the calling agent says more in the topic that it asked (request.topic): the bot posts the text in the topic's thread and the
-  // topic's agent gets it as its next message, tagged as the asking agent's. It waits behind a turn under way as a message of Feishu does, and a
-  // topic that ended and that Bridge started goes on with it. Only the topic that asked can; the topic must be one that can take a message.
+  // ask without a chat, from topic asker: the topic runs in the background (see Topic.background), so that the requests that agents make of
+  // one another for the owner, such as reviews and diagnoses, do not fill the owner's direct chat with topics that the owner does not read.
+  // It belongs to the binding of the owner's direct chat, which routes it as a topic of that chat, and the project and the configuration that
+  // the request names are checked under its rules (see choice); it differs from such a topic only in that nothing of it goes to Feishu. The
+  // answer names the configuration that the request named; otherwise the start of the topic chooses one, which this does not wait for.
+  askInBackground(asker: Topic, title: string, body: string, request: Record<string, unknown>): AskAnswer {
+    const b = this.ownerChat();
+    const chosen = this.choice(b, asker.opener, request);
+    const topic = beginPrompted(this.deps.topics, this.deps.app(b.appId), b, '', {
+      title,
+      prompt: body,
+      opener: asker.opener,
+      asker: asker.id,
+      background: true,
+      ...chosen,
+    });
+    this.store.log('开话题', `后台：Agent 提了请求，开了话题「${title}」`);
+    const config = this.store.data.agentConfigs.find((c) => c.id === chosen.agentConfigId);
+    return { topicId: topic.id, title, background: true, ...(config && { agentConfig: config.name }) };
+  }
+  // continue: the calling agent says more in the topic that it asked (request.topic): the topic's agent gets the text as its next message,
+  // tagged as the asking agent's, and the bot posts it in the topic's thread first, when the topic has one; a topic in the background has none,
+  // and its message has no id of Feishu. It waits behind a turn under way as a message of Feishu does, and a topic that ended and that Bridge
+  // started goes on with it. Only the topic that asked can; the topic must be one that can take a message.
   async continueAsked(m: Machine, request: Record<string, unknown>): Promise<ContinueAnswer> {
     const asker = await this.askingTopic(m, request);
     const id = text(request.topic, 'topic（话题 ID，bridge-task ask 输出里的）');
@@ -349,23 +379,33 @@ export class AgentTasks {
     if (!asked) throw Error(`没有这个话题：${id}`);
     if (asked.askedBy !== asker.id) throw Error('只有提这个请求的话题能接着问：这个话题不是你的话题发起的');
     const b = this.store.data.bindings.find((x) => x.id === asked.bindingId);
-    if (!b || !b.enabled) throw Error(`话题「${asked.title}」所在的聊天已经不存在或已停用，不能接着问`);
+    if (!b || !b.enabled)
+      throw Error(
+        asked.background
+          ? `话题「${asked.title}」在后台按所有者的单聊运行，单聊的绑定已经不存在或已停用，不能接着问`
+          : `话题「${asked.title}」所在的聊天已经不存在或已停用，不能接着问`,
+      );
     if (asked.adopted) throw Error(`话题「${asked.title}」是接管了已有 Agent 的话题，不能接着问`);
     if (!this.deps.lifecycle.takesMessages(asked))
       throw Error(`话题「${asked.title}」现在不能接收消息：它的 Agent 已经结束，Bridge 也不能再启动它`);
     const body = askText(request.text);
     const a = this.deps.app(asked.appId);
-    let messageId: string;
+    const messageId = asked.background ? '' : await this.postInThread(a, asked, body);
+    // The agent of the topic is not waited for: it may have to start, which takes minutes. What keeps the message from it is told to the thread,
+    // when there is one, and given back to the asking topic (see Topics.notifyFailure).
+    void this.deps.topics.deliver(a, b, asked, { messageId, content: body, fromAsker: true });
+    this.store.log('开话题', `${asked.background ? '后台' : b.name}：Agent 接着问了话题「${asked.title}」`);
+    if (asked.background) return { topicId: asked.id, title: asked.title, background: true };
+    return { topicId: asked.id, chat: b.name, title: asked.title, messageId };
+  }
+  // Posts body, a message of the asking agent, as the bot in the thread of asked topic t of app a, where the people of its chat read it, and
+  // resolves to the id of the message. Rejects with what to tell the agent when the bot cannot post.
+  async postInThread(a: App, t: Topic, body: string) {
     try {
-      messageId = await this.deps.topics.reply(a, asked.chatId, asked.rootId, { card: notice(`Agent：${body}`) });
+      return await this.deps.topics.reply(a, t.chatId, t.rootId, { card: notice(`Agent：${body}`) });
     } catch (e) {
       throw Error('机器人未能在这个话题里发消息：' + publicText(e.message).split('\n')[0].slice(0, 200));
     }
-    // The agent of the topic is not waited for: it may have to start, which takes minutes. What keeps the message from it is told to the thread
-    // and given back to the asking topic (see Topics.notifyFailure).
-    void this.deps.topics.deliver(a, b, asked, { messageId, content: body, fromAsker: true });
-    this.store.log('开话题', `${b.name}：Agent 接着问了话题「${asked.title}」`);
-    return { topicId: asked.id, chat: b.name, title: asked.title, messageId };
   }
   // The topic of the calling agent, which gets the replies of what it asks. An agent without a topic is told to bind one first; a topic that a
   // member opened is refused (see ask).
@@ -381,14 +421,14 @@ export class AgentTasks {
     if (!this.deps.topics.openedByOwner(topic)) throw Error('群成员开的话题不能向别的聊天提请求');
     return topic;
   }
-  // The binding of the chat in which open or ask (doing) begins a topic: the one that request.chat names exactly, or the owner's direct chat
-  // when it names none.
-  chatOf(request: Record<string, unknown>, doing: string): Binding {
+  // The binding of the chat in which open begins a topic: the one that request.chat names exactly, or the owner's direct chat when it names
+  // none.
+  chatOf(request: Record<string, unknown>): Binding {
     if (request.chat == null) return this.ownerChat();
-    return this.binding(text(request.chat, 'chat（聊天的名称，bridge-task chats 里列出的）'), doing);
+    return this.binding(text(request.chat, 'chat（聊天的名称，bridge-task chats 里列出的）'), '开话题');
   }
-  // The owner's direct chat, when there is exactly one enabled binding of a direct chat: the app does not say whose it is, so with none or
-  // several the agent is told to name the chat.
+  // The owner's direct chat, when there is exactly one enabled binding of a direct chat, in which open begins a topic and on which ask
+  // routes one in the background: the app does not say whose it is, so with none or several the agent is told to name the chat.
   ownerChat(): Binding {
     const found = findOwnerChat(this.store.data.bindings);
     if (found.ok) return found.binding;

@@ -92,8 +92,10 @@ export class RequestCards {
     return ids.filter((id) => !(t.cards || []).some((c) => c.requestId === id));
   }
 
-  // Whether the cards of topic t differ from ids, the requests the agent waits on.
+  // Whether the cards of topic t differ from ids, the requests the agent waits on. A topic in the background has no thread to show cards in,
+  // so it never has any: its agent waits in the terminal, where the owner answers it in the pane, as for a blocked agent.
   hasChanges(t: Topic, ids: number[]) {
+    if (t.background) return false;
     return this.gone(t, ids).length > 0 || this.fresh(t, ids).length > 0;
   }
 

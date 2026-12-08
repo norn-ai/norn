@@ -3,6 +3,7 @@ import { parseCron, upcoming, when, phrase } from './cron.ts';
 import { isMode, isMessageSchedule, short, triggerOf } from './schedules.ts';
 import { pendingCard, settledCard } from '../feishu/schedule-cards.ts';
 import { fits } from '../feishu/message-cards.ts';
+import { refuseInBackground } from '../topics/background.ts';
 import type { Store } from '../store/core.ts';
 import type { App, Machine, Topic, Proposal, Submission, Schedule, Run, TriggerKind } from '../store/state.ts';
 import type { Topics } from '../topics/topics.ts';
@@ -113,7 +114,9 @@ export class AgentSchedules {
       const agent = this.topics.callerAgent(m, request, 'bridge-schedule');
       return this.schedules.sendByAgent(m, agent, request.text);
     }
-    return this[op](await this.topics.caller(m, request, 'bridge-schedule'), request);
+    const t = await this.topics.caller(m, request, 'bridge-schedule');
+    refuseInBackground(t, 'bridge-schedule');
+    return this[op](t, request);
   }
   // A ready topic belongs to a binding (see Lifecycle.unbind).
   list(t: Topic): Answers['list'] {

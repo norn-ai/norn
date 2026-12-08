@@ -295,6 +295,23 @@ test('an agent outside a live topic is refused with the caller error unchanged',
   assert.equal(f.replies.length, 0);
   assert.equal(f.tasks.list().length, 0);
 });
+test('bridge-message is refused in a topic in the background, which has no thread for its cards, and the task of such a topic shows nothing in Feishu when it ends or opens again', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.topic.background = true;
+  for (const op of ['attach', 'send'] as const)
+    await assert.rejects(
+      invoke(f, op, { messageId: 'message-1', text: '你好' }),
+      /bridge-message 不能在后台的话题里用.*写进回复/s,
+    );
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.tasks.list().length, 0);
+  const task = f.deps.topics.task(f.topic);
+  f.tasks.end(task, 'achieved', '好了');
+  f.tasks.reopen(task, 'the owner wrote again');
+  await f.flush();
+  assert.deepEqual(f.replies, []);
+});
 test('every operation needs a machine that offers the owner channel', async (t) => {
   const f = fixture({ owner: null });
   t.after(f.close);

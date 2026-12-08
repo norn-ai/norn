@@ -3,6 +3,7 @@ import { sourceCard, draftCard, oversized, links, outgoingText, reasonLimit } fr
 import { topicOfTask } from '../tasks/task-topic.ts';
 import { fits, notice } from '../feishu/message-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
+import { refuseInBackground } from '../topics/background.ts';
 import type { Store, Call } from '../store/core.ts';
 import type { Judgments, DraftRow } from './draft-judgments.ts';
 import type { App, Binding, Machine, Topic, Mention } from '../store/state.ts';
@@ -231,8 +232,9 @@ export class Messages {
   async call(m: Machine, op: string, request: unknown): Promise<Answers[Op]> {
     if (!oneOf(ops, op)) throw Error('未知的操作：' + op);
     if (!isRecord(request)) throw Error('请求内容无效');
-    const t = await this.deps.topics.caller(m, request, 'bridge-message'),
-      owner = this.deps.owner();
+    const t = await this.deps.topics.caller(m, request, 'bridge-message');
+    refuseInBackground(t, 'bridge-message');
+    const owner = this.deps.owner();
     if (!owner) throw Error(`${noChannel}：请所有者在一台机器的客户端配置里加上 ownerChannel`);
     // One operation at a time in a topic also keeps its task from being made twice.
     switch (op) {
@@ -426,9 +428,10 @@ export class Messages {
   }
   // What a record changes where the topic talks (see Topics.post): a task that ended or reopened gets a notice with the reason; an input that is a message gets its source card; an awaiting delivery gets its draft card, or a
   // redrawn one when a retry made it await again; delivered, failed and rejected deliveries redraw it as sent, pending with the reason, and dropped.
+  // A topic in the background has no thread to show any of it in, and its agent cannot draft (see refuseInBackground).
   async show(r: JournalRecord): Promise<void> {
     const latest = topicOfTask(this.store.data.topics, r.task);
-    if (!latest) return;
+    if (!latest || latest.background) return;
     const ended =
       r.type === 'task.ended'
         ? (r.data.outcome === 'achieved' ? '任务已完成：' : '任务已放弃：') + String(r.data.reason)

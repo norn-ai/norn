@@ -345,10 +345,12 @@ export class Schedules {
   }
 
   // Throws when topic, the topic of a schedule of mode into that the binding has (none when it has no such topic), cannot take one: it is a
-  // session of the resident agent (see residentIntoReason), or its agent session has ended, so that the schedule would never run.
+  // session of the resident agent (see residentIntoReason), it runs in the background, where a run would have no thread for its card (see
+  // Topic.background), or its agent session has ended, so that the schedule would never run.
   checkInto(topic: Topic | null | undefined) {
     if (!topic) throw Error('话题不存在');
     if (topic.resident) throw Error(residentIntoReason);
+    if (topic.background) throw Error('后台的话题没有飞书线程，不能添加发进它的定时任务');
     if (topic.state !== 'ready') throw Error('该话题当前没有运行中的 Agent 会话，不能添加发进这个话题的定时任务');
   }
 

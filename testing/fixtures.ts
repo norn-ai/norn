@@ -1307,6 +1307,8 @@ export async function askFixture() {
   f.topics.app = (id) => (id === otherApp.id ? otherApp : originalApp(id));
   const posted: [string, string, any][] = [],
     post = { failing: null as Error | null };
+  // What the topics posted in the main flow of a chat, which g.posted below no longer names: it is what the agent tasks posted.
+  const postedByTopics = f.posted;
   const api = new AgentTasks(f.store, {
     topics: f.topics,
     lifecycle: f.topics.lifecycle,
@@ -1327,8 +1329,9 @@ export async function askFixture() {
   };
   await free();
   f.rt.calls.length = 0;
-  f.replies.length = 0;
   f.naming.length = 0;
+  // What the asking topic sent to Feishu until now, its first message marked and its turn's COT done, is not what a test looks at.
+  for (const sent of [f.replies, f.quotes, postedByTopics, f.reacted, f.unreacted, f.updated, f.api]) sent.length = 0;
   const seqs: Record<string, number> = {};
   const g = {
     ...f,
@@ -1360,6 +1363,18 @@ export async function askFixture() {
     prompts: (agent: string) =>
       f.rt.calls.filter((c) => c[0] === 'prompt' && c[1].agent === agent).map((c) => String(c[1].text)),
     logs: () => f.store.data.logs.filter((l) => l.kind === '话题提问').map((l) => [l.level, l.message]),
+    // Every call to Feishu that sends something, of the agent tasks and of the topics: root messages, messages in a thread or in the main
+    // flow, reactions added and removed, cards updated, and the requests of the COT.
+    feishu: () => [
+      ...posted,
+      ...postedByTopics,
+      ...f.replies,
+      ...f.quotes,
+      ...f.reacted,
+      ...f.unreacted,
+      ...f.updated,
+      ...f.api,
+    ],
   };
   return g;
 }

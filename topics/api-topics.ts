@@ -82,9 +82,10 @@ export async function postRoot(store: Store, send: Platforms['send'], a: App, ch
 // when given, is kept on the topic as openKey. opener, when given, is kept on the topic as its opener: it goes in the fields and not in
 // the message, so that the prompt is not signed with it (see Topics.signed), as it is the prompt of an agent and not of that person. An agent
 // that asks (see AgentTasks.ask) passes its topic as asker: the new topic records it, to give its replies back, and its first message is the
-// asker's, which its agent reads tagged as such. An agent that opens a topic (see AgentTasks.open) passes its topic as openedBy, which hears
-// how the new topic goes. Either agent passes the project and the agent configuration that it chose, which routing then takes as they are
-// (see Lifecycle.route).
+// asker's, which its agent reads tagged as such; one that asks without a chat passes background, and an empty root, as the topic then runs
+// in the background and the bot posted nothing (see Topic.background). An agent that opens a topic (see AgentTasks.open) passes its topic as
+// openedBy, which hears how the new topic goes. Either agent passes the project and the agent configuration that it chose, which routing
+// then takes as they are (see Lifecycle.route).
 export function beginPrompted(
   topics: Pick<Topics, 'begin'>,
   a: App,
@@ -96,6 +97,7 @@ export function beginPrompted(
     key,
     opener,
     asker,
+    background,
     openedBy,
     projectId,
     agentConfigId,
@@ -105,6 +107,7 @@ export function beginPrompted(
     key?: string;
     opener?: Person;
     asker?: string;
+    background?: true;
     openedBy?: string;
     projectId?: string;
     agentConfigId?: string;
@@ -117,6 +120,7 @@ export function beginPrompted(
       ...(key != null && { openKey: key }),
       ...(opener && { opener }),
       ...(asker && { askedBy: asker }),
+      ...(background && { background }),
       ...(openedBy && { openedBy }),
       ...(projectId && { projectId }),
       ...(agentConfigId && { agentConfigId }),

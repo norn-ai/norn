@@ -11,6 +11,7 @@ import { rotationAt } from './resident.ts';
 import type { LaunchKnowledgeBase } from './agent-start.ts';
 import { linked, turnEnded, idleAgent, free } from './agent-status.ts';
 import { brief, offline } from './notices.ts';
+import { noThread } from './background.ts';
 import { Reactions, endedReactions } from './reactions.ts';
 import { Cot, hasCotNews } from './cot.ts';
 import { Attachments } from './attachments.ts';
@@ -594,8 +595,9 @@ export class Topics {
   }
   // The message that the turn of message msg in topic t answers in the chat, under which its COT goes: msg itself. In a resident session it
   // is only a message of the owner: what Bridge tells the resident is no message of the chat, and the replies of its turn go out as plain
-  // messages (see post).
+  // messages (see post). A topic in the background has no thread, and so no COT.
   turnOrigin(t: Topic, msg: Message) {
+    if (t.background) return undefined;
     if (t.resident && !msg.sender) return undefined;
     return msg.messageId;
   }
@@ -771,11 +773,10 @@ export class Topics {
       if (this.tasks.get(task).state !== 'open') this.tasks.reopen(task, 'the owner wrote again');
       if (t.endRequest) this.update(t, { endRequest: undefined });
       const recordedText = msg.context ? `${msg.context}\n\n${msg.content}` : msg.content;
-      this.tasks.addInput(
-        task,
-        { text: recordedText, ...(msg.resources && { resources: msg.resources }) },
-        'feishu:' + msg.messageId,
-      );
+      // A message of Feishu is an input once, under its id, as Feishu may deliver it twice. A message of a topic in the background is none:
+      // it has no id, and nothing delivers it twice.
+      const ref = msg.messageId ? 'feishu:' + msg.messageId : undefined;
+      this.tasks.addInput(task, { text: recordedText, ...(msg.resources && { resources: msg.resources }) }, ref);
     } catch (e) {
       this.store.log('话题任务', `${t.agentName}：未能记录消息，${brief(e)}`, 'error');
     }
@@ -816,7 +817,9 @@ export class Topics {
         }
         try {
           const d = await this.relay(t, r);
-          if (d.state === 'failed') this.store.log('回复转发', `${b.name}：${t.agentName} 的回复${d.error}`, 'error');
+          if (!d) this.store.log('回复转发', `后台：已把 ${t.agentName} 的回复交给提请求的话题`);
+          else if (d.state === 'failed')
+            this.store.log('回复转发', `${b.name}：${t.agentName} 的回复${d.error}`, 'error');
           else this.store.log('回复转发', `${b.name}：已转发 ${t.agentName} 的回复`);
         } catch (e) {
           this.store.log('回复转发', `${b.name}：${t.agentName} 的回复未发出，${brief(e)}`, 'error');
@@ -825,12 +828,14 @@ export class Topics {
   }
   // Records reply r of the agent of topic t as an output of its task and delivers it to the thread sink, which posts it as cards (see
   // threadSink); a topic that was asked also gives the reply to the topic that asked it (see Handovers.handBack). Resolves to the delivery, failed when a card
-  // did not go out. A reply is never delivered twice: the caller keeps its seq.
-  relay(t: Topic, r: Pick<AgentReply, 'text' | 'truncated'>) {
+  // did not go out, or to nothing for a topic in the background, which has no thread: the topic that asked it is the only one to get its
+  // replies. A reply is never delivered twice: the caller keeps its seq.
+  async relay(t: Topic, r: Pick<AgentReply, 'text' | 'truncated'>) {
     // First, so that the topic that asked still hears of a reply that the thread could not take.
     if (t.askedBy) this.handovers.handBackReply(t, r.text);
     const task = this.task(t),
       output = this.tasks.addOutput(task, { text: r.text, ...(r.truncated && { truncated: true }) });
+    if (t.background) return undefined;
     return this.tasks.deliver(output.id, { sink: threadSinkName, to: task });
   }
   target(t: Topic) {
@@ -848,7 +853,11 @@ export class Topics {
     await this.notify(a, t, text);
     if (msg.fromAsker) this.handovers.handBackFailure(t, text);
   }
+  // Posts text as a notice where the messages of topic t go (see post). A topic in the background has no thread, and the log keeps what
+  // it would have said, where the owner reads it in the console; what its asking agent needs to know of a failure is given back to it (see
+  // notifyFailure).
   async notify(a: App, t: Topic, text: string) {
+    if (t.background) return this.store.log('话题通知', `${t.agentName}（后台）：${text}`);
     try {
       await this.post(t, { card: notice(text) });
     } catch (e) {
@@ -859,8 +868,10 @@ export class Topics {
   // session of the resident agent into the main flow of the direct chat, quoting the owner message that the current turn answers (the one
   // under its open COT, else the latest that the owner gave it) and as a plain message when the turn answers none (see turnOrigin). A
   // resident session records the message, so that a reply to it reaches the resident (see inResidentConversation). Rejects when Feishu
-  // refuses it.
+  // refuses it, and with the code no_thread for a topic in the background, which has nowhere to post: what would show in its thread is left
+  // out before it gets here (see background.ts), and anything else fails rather than reach Feishu.
   async post(t: Topic, content: { card: object }) {
+    if (t.background) throw Object.assign(Error(noThread), { code: 'no_thread' });
     const a = this.app(t.appId);
     if (!t.resident) return this.reply(a, t.chatId, t.rootId, content);
     const answered = t.cot?.origin ?? t.resident.replyTo;

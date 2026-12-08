@@ -568,6 +568,8 @@ Agent 停在飞书回答不了的交互上时（MCP 表单、Claude 的计划确
 
 Agent 自己绑定话题（`bridge-task bind`）、另开话题（`open`）和请别的 Agent 做事（`ask`），以及 `list`、`targets`，都由 `bridge-task` 提供，见 [任务](tasks.md)。
 
+`ask` 不写聊天时开的是后台话题：它挂在所有者单聊的绑定上，按单聊的规则选项目和 Agent 配置，启动、继续、恢复会话和清理都和别的话题一样，但飞书里没有它的线程，本文档里发到话题里的东西（回复卡片、COT、表情、审批和提问卡片、各种提示）它一样都不发，提示只记进日志。见 [任务](tasks.md) 的「后台话题」。
+
 ## 停止当前一轮
 
 在已就绪的话题里发一条只有 `/stop` 的消息（绑定要求 @机器人 的群里是「@机器人 /stop」，没有 @机器人 的 `/stop` 被忽略；点 COT 的停止按钮也会发送它），Bridge 执行 `agent send-keys <pane> esc`，相当于在终端里按 Esc（Claude、Codex 和 Antigravity 都用 Esc 中断当前一轮）。

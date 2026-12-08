@@ -37,7 +37,7 @@ export type AdoptionDeps = {
   queue: <T>(t: Topic, task: () => T | Promise<T>) => Promise<T>;
   update: (t: Topic, fields: Partial<Topic>) => void;
   notify: (a: App, t: Topic, text: string) => Promise<void>;
-  relay: (t: Topic, r: Pick<AgentReply, 'text' | 'truncated'>) => Promise<Delivery>;
+  relay: (t: Topic, r: Pick<AgentReply, 'text' | 'truncated'>) => Promise<Delivery | undefined>;
   alive: (a: App, t: Topic) => Promise<AgentState | undefined>;
   end: (a: App, t: Topic, text: string | undefined, reason: string) => Promise<void>;
   now: () => number;
@@ -140,7 +140,7 @@ export class Adoption {
     if (!lastReply) return;
     try {
       const d = await this.deps.relay(t, lastReply);
-      if (d.state === 'failed') this.deps.store.log('话题通知', `${a.name}：${d.error}`, 'error');
+      if (d?.state === 'failed') this.deps.store.log('话题通知', `${a.name}：${d.error}`, 'error');
     } catch (e) {
       this.deps.store.log('话题通知', `${a.name}：${brief(e)}`, 'error');
     }

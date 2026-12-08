@@ -47,17 +47,21 @@ const openerKind = '话题进展';
 // Log lines of this kind name how many digests, never what they say.
 const digestKind = '助手转交';
 
-// What a topic that was asked is called to the agent that asked it: its chat, its title and its id, which the agent continues it by.
-type Asked = { chat: string; title: string; id: string };
-const askedHeading = ({ chat, title, id }: Asked) => `[Bridge] 你在「${chat}」问的话题「${title}」（话题 ID ${id}）`;
+// What a topic that was asked is called to the agent that asked it: its chat, its title and its id, which the agent continues it by. A topic
+// in the background has no chat.
+type Asked = { chat?: string; title: string; id: string };
+const askedHeading = ({ chat, title, id }: Asked) =>
+  `[Bridge] 你${chat ? `在「${chat}」` : '在后台'}问的话题「${title}」（话题 ID ${id}）`;
 
-// The reply of the asked topic as the agent that asked reads it: a reply past promptLimit characters is cut, and says where the rest is.
+// The reply of the asked topic as the agent that asked reads it: a reply past promptLimit characters is cut, and says where the rest is:
+// in the thread of the asked topic, or for a topic in the background, which has none, with the asked agent, whom the asking agent can ask
+// for it.
 function askedReply(asked: Asked, reply: string) {
   const characters = [...reply];
-  const body =
-    characters.length > promptLimit
-      ? `${characters.slice(0, promptLimit).join('')}\n（回复太长，后面的内容在「${asked.chat}」的话题里）`
-      : reply;
+  const rest = asked.chat
+    ? `（回复太长，后面的内容在「${asked.chat}」的话题里）`
+    : `（回复太长，后面的内容没有交给你；需要的话用 bridge-task ask --topic ${asked.id} 请它把后面的部分再发一次）`;
+  const body = characters.length > promptLimit ? `${characters.slice(0, promptLimit).join('')}\n${rest}` : reply;
   return `${askedHeading(asked)}回复了：\n${body}`;
 }
 
@@ -65,7 +69,8 @@ const askedFailure = (asked: Asked, reason: string) => `${askedHeading(asked)}�
 
 // The line of the asking topic's thread when it hands a reply over: the members of the chat read it, and it says no more than where the
 // reply comes from.
-const handbackNotice = ({ chat, title }: Asked) => `已把「${chat}」话题「${title}」的回复交给 Agent`;
+const handbackNotice = ({ chat, title }: Asked) =>
+  chat ? `已把「${chat}」话题「${title}」的回复交给 Agent` : `已把后台话题「${title}」的回复交给 Agent`;
 
 // The handbacks that one prompt carries: the oldest ones, as many as fit maxHandbackChars, and at least one. left is what waits for the
 // next.
@@ -288,6 +293,8 @@ export class Handovers {
       this.deps.store.log(digestKind, `${t.agentName}：已把助手转来的 ${digests.length} 份消息交给 Agent`);
     if (taken.length)
       this.deps.store.log(askKind, `${t.agentName}：已把 ${taken.length} 条别的话题交回的消息交给 Agent`);
+    // A topic in the background has no thread to say where they come from in, and so no COT for the turn that they start.
+    if (t.background) return;
     let origin;
     try {
       origin = await this.deps.post(t, { card: notice(handoverNotice(digests, taken)) });
@@ -373,7 +380,7 @@ export class Handovers {
 
   // What the asked topic is called to the agent that asked it.
   askedAs(asked: Topic): Asked {
-    return { chat: this.chatOf(asked), title: asked.title, id: asked.id };
+    return { ...(!asked.background && { chat: this.chatOf(asked) }), title: asked.title, id: asked.id };
   }
 
   // The name of the chat of topic t, as its binding names it.
@@ -404,7 +411,8 @@ export class Handovers {
       { id: uuid(), text: text(as), notice: handbackNotice(as) },
       {
         kind: askKind,
-        notGiven: (why) => `话题「${as.title}」的回复没有交给它：${why}，回复还在「${as.chat}」的话题里`,
+        notGiven: (why) =>
+          `话题「${as.title}」的回复没有交给它：${why}` + (as.chat ? `，回复还在「${as.chat}」的话题里` : ''),
       },
     );
   }

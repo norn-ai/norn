@@ -434,19 +434,26 @@ test('bridge-task ask --chat sends the chat, the title, the text and the agent t
     await client.close();
   }
 });
-test('bridge-task ask without --chat leaves the chat out, sends --project and --agent-config as project and agentConfig, and prints where the request went', async () => {
-  const answer = { topicId: 't4', chat: '私聊', title: '评审 MR', rootMessageId: 'om_root' },
-    client = await fakeClient(() => answer);
+test('bridge-task ask without --chat leaves the chat out, sends --project and --agent-config as project and agentConfig, and prints that the request went to an agent in the background, naming its agent configuration when the request did', async () => {
+  let answer: object = { topicId: 't4', title: '评审 MR', background: true, agentConfig: '评审用' };
+  const client = await fakeClient(() => answer);
   try {
     const args = ['ask', '--project', 'webapp', '--agent-config=评审用', '--title', '评审 MR', '--text', '请评审'];
     assert.deepEqual(await run(client.socket, args), {
       code: 0,
       out:
-        '已在「私聊」发出请求，话题「评审 MR」，话题 ID t4。对方 Agent 的每次回复都会自动交给你，不要用 ol 去读；' +
-        '要接着说，用 bridge-task ask --topic t4 --text <消息>。\n',
+        '已在后台把请求交给 Agent 配置「评审用」，话题「评审 MR」，话题 ID t4。飞书里不会出现这个话题。' +
+        '对方 Agent 的每次回复都会自动交给你，不要用 ol 去读；要接着说，用 bridge-task ask --topic t4 --text <消息>。\n',
       err: '',
     });
-    assert.equal((await run(client.socket, ['ask', '--title', 't', '--text', 'x'])).code, 0);
+    answer = { topicId: 't5', title: 't', background: true };
+    assert.deepEqual(await run(client.socket, ['ask', '--title', 't', '--text', 'x']), {
+      code: 0,
+      out:
+        '已在后台提出请求，Bridge 会按请求选一套 Agent 配置，话题「t」，话题 ID t5。飞书里不会出现这个话题。' +
+        '对方 Agent 的每次回复都会自动交给你，不要用 ol 去读；要接着说，用 bridge-task ask --topic t5 --text <消息>。\n',
+      err: '',
+    });
     assert.deepEqual(client.calls, [
       [
         'tasks',
@@ -462,17 +469,24 @@ test('bridge-task ask without --chat leaves the chat out, sends --project and --
     await client.close();
   }
 });
-test('bridge-task ask --topic sends the topic and the text to /tasks/continue and prints that the replies come by themselves', async () => {
-  const answer = { topicId: 't3', chat: '评审群', title: '评审 MR', messageId: 'om_1' },
-    client = await fakeClient(() => answer);
+test('bridge-task ask --topic sends the topic and the text to /tasks/continue and prints where the message went and that the replies come by themselves', async () => {
+  let answer: object = { topicId: 't3', chat: '评审群', title: '评审 MR', messageId: 'om_1' };
+  const client = await fakeClient(() => answer);
   try {
     assert.deepEqual(await run(client.socket, ['ask', '--topic', 't3', '--text', '继续']), {
       code: 0,
       out: '已发到「评审群」的话题「评审 MR」。回复会自动交给你。\n',
       err: '',
     });
+    answer = { topicId: 't4', title: '评审 MR', background: true };
+    assert.deepEqual(await run(client.socket, ['ask', '--topic', 't4', '--text', '继续']), {
+      code: 0,
+      out: '已交给后台话题「评审 MR」的 Agent。回复会自动交给你。\n',
+      err: '',
+    });
     assert.deepEqual(client.calls, [
       ['tasks', { op: 'continue', body: { topic: 't3', text: '继续', agent: 'w1:p1' } }, { timeoutMs: 60000 }],
+      ['tasks', { op: 'continue', body: { topic: 't4', text: '继续', agent: 'w1:p1' } }, { timeoutMs: 60000 }],
     ]);
   } finally {
     await client.close();
@@ -511,11 +525,16 @@ test('bridge-task ask reports a form that is neither of its two, a missing or bl
     await client.close();
   }
 });
-test('bridge-task --help describes ask: both forms, that it takes the chat, the project and the configuration as open does, that the text is public to the chat, that the replies arrive by themselves and only the asker continues, and what to do on each refusal', () => {
+test('bridge-task --help describes ask: both forms, that without a chat it asks in the background where Feishu shows nothing, that it takes the chat, the project and the configuration as open does, that the text is public to a chat, that the replies arrive by themselves and only the asker continues, and what to do on each refusal', () => {
   for (const fact of [
     '  bridge-task ask [--chat <聊天名称>] [--project <项目名称>] [--agent-config <配置名称>] --title <标题> --text <请求>',
     '  bridge-task ask --topic <话题 ID> --text <消息>',
-    '--chat <聊天名称> open、ask：选填',
+    '--chat <聊天名称> open：选填',
+    '--chat <聊天名称> ask：选填',
+    '不写 --chat：请求在后台交给一个新的 Agent',
+    '飞书里不出现这个话题',
+    '「[Bridge] 你在后台问的话题「…」（话题 ID …）回复了：」',
+    '管理台的「会话」',
     '--project <项目名称>       open、ask：选填',
     '--agent-config <配置名称>  open、ask：选填',
     'targets 列出 open 和 ask 的 --project',

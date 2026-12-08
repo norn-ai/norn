@@ -95,6 +95,23 @@ test('an agent is known by the machine whose client passed its request on and by
     f.close();
   }
 });
+test('bridge-schedule is refused in a topic in the background, which has no thread for its cards, and a schedule cannot go into such a topic', async () => {
+  const f = agentFixture();
+  try {
+    const t = await f.open('om_1');
+    t.background = true;
+    for (const op of ['list', 'add'])
+      await assert.rejects(f.call(op, weekdays930), /bridge-schedule 不能在后台的话题里用.*写进回复/s, op);
+    assert.throws(
+      () => f.schedules.add({ ...daily, mode: 'into', topicId: t.id, createdBy: {} }),
+      /后台的话题没有飞书线程/,
+    );
+    assert.deepEqual(f.replies, []);
+    assert.deepEqual(f.store.data.schedules, []);
+  } finally {
+    f.close();
+  }
+});
 test("list, runs, pause, resume and remove act at once on the schedules of the binding of the agent's topic, named by their id or its first characters; another binding's schedules do not exist for it", async () => {
   const f = agentFixture();
   try {
