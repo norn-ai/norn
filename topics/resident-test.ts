@@ -227,7 +227,7 @@ test('a resident agent that exits ends its session quietly; what waits for it go
     // The opened topics run on another machine. Something waits for the resident while its agent is busy, and then the agent exits.
     running.machineId = 'elsewhere';
     f.rt.agents[0].status = 'working';
-    f.topics.handOver(
+    f.topics.handovers.handOver(
       old,
       { id: 'h1', text: '[Bridge] 你开的话题有结果了', notice: '' },
       { kind: '话题进展', notGiven: (why) => why },
@@ -251,7 +251,7 @@ test('a resident agent that exits ends its session quietly; what waits for it go
     assert.deepEqual(f.quotes.at(-1), ['a', 'oc_1', 'om_2', replyOf('在的，登录页的话题有结果了。')]);
     // What comes later is handed over once the agent is free, as a turn that no owner message started: nothing in the chat says so, and the
     // reply is a plain message.
-    f.topics.tellOpener(running, { kind: 'blocked' }, 5);
+    f.topics.handovers.tellOpener(running, { kind: 'blocked' }, 5);
     f.rt.calls.length = 0;
     await f.topics.sync(f.m, turnEndedList(f, 3, 1));
     assert.deepEqual(promptsOf(f), [
@@ -531,7 +531,7 @@ test('the confirmation card of a schedule goes where a resident session talks, a
       taskId: undefined,
     };
     f.store.data.topics.push(opened);
-    f.topics.tellOpener(opened, { kind: 'blocked' }, 5);
+    f.topics.handovers.tellOpener(opened, { kind: 'blocked' }, 5);
     await f.topics.drainInbox(f.b);
     const session = f.store.data.topics.at(-1)!;
     await f.topics.queue(session, async () => {});

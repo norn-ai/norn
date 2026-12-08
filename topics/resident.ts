@@ -4,6 +4,9 @@ import type { Binding, InboxItem, InboxNotice, ResidentInbox } from '../store/st
 // a day (see Topics.toResident). This file holds what does not need the topics: when a day ends, the words that Bridge gives the agent, and
 // what the inbox of the chat takes and gives (see ResidentInbox in state.ts).
 
+// Log lines of this kind follow the sessions of the resident agent of a direct chat, never what was said in them.
+export const residentKind = '常驻 Agent';
+
 // The hour of the control plane's local time at which the session of a day ends, and the hour by which it ends without a handoff when its
 // agent never became free to write one.
 const rotationHour = 4;

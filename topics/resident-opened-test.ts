@@ -169,7 +169,7 @@ test('the end of an opened topic that the observer of the task core reads again,
     // again after the restart.
     const ended = f.tasks.journal(t.taskId!).findLast((r) => r.type === 'task.ended')!;
     const restarted = f.restart();
-    restarted.topics.observeTask(ended);
+    restarted.topics.handovers.observeTask(ended);
     assert.deepEqual(
       restarted.store.data.topics[0].handbacks?.map((h) => h.text),
       [`${openedHeading('修登录', t.id)}：任务已完成。登录页已修好`],
@@ -248,7 +248,7 @@ test('bridge-task list leaves out the opened topics whose task ended more than 7
       earlier: 1,
     });
     assert.deepEqual(
-      f.topics.openedByResident(f.b).map((t) => t.title),
+      f.topics.handovers.openedByResident(f.b).map((t) => t.title),
       ['一直开着'],
     );
   } finally {
