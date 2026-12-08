@@ -14,7 +14,7 @@ import {
   PropSection,
 } from '../components/InlineFields.tsx';
 import { CreateFooter, DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
-import type { ConsoleApp } from '../model.ts';
+import type { ConsoleApp, UnboundGroupDefault } from '../model.ts';
 import { nextAfterDelete } from './pageInfo.ts';
 import type { MasterDetailPageProps } from './pageInfo.ts';
 
@@ -33,6 +33,18 @@ type SavePatch = {
 // What the UI says of the open platform of an app: Lark, the address of a custom one, or Feishu.
 const domainName = (domain: string) =>
   domain === 'lark' ? 'Lark 国际版' : domain.startsWith('https://') ? domain : '飞书开放平台';
+
+// Builds the unbound-group default payload without empty optional fields (automatic config and owner-only access are omitted).
+function buildUnboundGroups(next: {
+  projectId: string;
+  agentConfigId?: string;
+  access?: 'members';
+}): UnboundGroupDefault {
+  const value: UnboundGroupDefault = { projectId: next.projectId };
+  if (next.agentConfigId) value.agentConfigId = next.agentConfigId;
+  if (next.access === 'members') value.access = 'members';
+  return value;
+}
 
 // Combined inline editor for App ID and App Secret: changing App ID requires providing a new App Secret in the same
 // save because the backend rejects an App ID change without a secret. Always clears the secret input after submit.
@@ -155,6 +167,13 @@ function AppDetail({ app, state, refresh, toast, confirm, onDeleted, onDirtyChan
   const [customError, setCustomError] = useState('');
   const showError = (msg: string) => toast(msg, 'error');
   const bindingCount = state.bindings.filter((b) => b.appId === app.id).length;
+  const unboundGroups = app.unboundGroups;
+  const unboundAccess = unboundGroups?.access === 'members' ? 'members' : 'owner';
+  const memberConfigs = state.agentConfigs.filter((c) => c.openToMembers);
+  const selectableConfigs =
+    unboundAccess === 'members'
+      ? state.agentConfigs.filter((c) => c.openToMembers || c.id === unboundGroups?.agentConfigId)
+      : state.agentConfigs;
 
   useEffect(() => {
     setEditingCustom(false);
@@ -184,6 +203,21 @@ function AppDetail({ app, state, refresh, toast, confirm, onDeleted, onDirtyChan
       allowedUsers: patch.allowedUsers ?? app.allowedUsers,
     });
     await refresh();
+  }
+
+  async function saveUnboundGroups(next: UnboundGroupDefault | null) {
+    await request('/apps/unbound-groups', { id: app.id, unboundGroups: next });
+    await refresh();
+  }
+
+  async function saveUnboundMode(mode: string) {
+    if (mode === 'card') {
+      await saveUnboundGroups(null);
+      return;
+    }
+    const projectId = state.projects[0]?.id;
+    if (!projectId) throw Error('还没有项目，请先新建项目');
+    await saveUnboundGroups({ projectId });
   }
 
   async function saveCustomDomain() {
@@ -398,6 +432,84 @@ function AppDetail({ app, state, refresh, toast, confirm, onDeleted, onDirtyChan
               />
             )}
           </PropRow>
+        </PropSection>
+
+        <PropSection title="未绑定的群">
+          <p className="prop-hint">
+            {
+              '群里有人 @ 机器人时，按这里的设置建好绑定并开始处理这条消息，群里不发卡片。谁的 @ 会触发由「谁可以 @ 机器人」决定。私聊不受影响。'
+            }
+          </p>
+          <PropRow label="被 @ 时">
+            <InlineSelect
+              ariaLabel="被 @ 时"
+              value={unboundGroups ? 'auto' : 'card'}
+              options={[
+                { value: 'card', label: '发绑定卡片给我' },
+                { value: 'auto', label: '按默认配置自动绑定' },
+              ]}
+              onSave={saveUnboundMode}
+              onError={showError}
+            />
+          </PropRow>
+          {unboundGroups && (
+            <>
+              <PropRow label="默认项目">
+                <InlineSelect
+                  ariaLabel="默认项目"
+                  value={unboundGroups.projectId}
+                  options={state.projects.map((p) => ({ value: p.id, label: p.name }))}
+                  onSave={(projectId) => saveUnboundGroups(buildUnboundGroups({ ...unboundGroups, projectId }))}
+                  onError={showError}
+                />
+              </PropRow>
+              <PropRow label="Agent 配置">
+                <InlineSelect
+                  ariaLabel="Agent 配置"
+                  value={unboundGroups.agentConfigId || ''}
+                  options={[
+                    { value: '', label: '按任务自动选' },
+                    ...selectableConfigs.map((c) => ({ value: c.id, label: c.name })),
+                  ]}
+                  onSave={(agentConfigId) =>
+                    saveUnboundGroups(
+                      buildUnboundGroups({ ...unboundGroups, agentConfigId: agentConfigId || undefined }),
+                    )
+                  }
+                  onError={showError}
+                />
+              </PropRow>
+              <PropRow label="谁可以 @ 机器人">
+                <InlineSelect
+                  ariaLabel="谁可以 @ 机器人"
+                  value={unboundAccess}
+                  options={[
+                    { value: 'owner', label: '只有我' },
+                    { value: 'members', label: '群里所有人' },
+                  ]}
+                  onSave={(next) =>
+                    saveUnboundGroups(
+                      buildUnboundGroups({
+                        ...unboundGroups,
+                        access: next === 'members' ? 'members' : undefined,
+                      }),
+                    )
+                  }
+                  onError={showError}
+                />
+              </PropRow>
+              {unboundAccess === 'members' && (
+                <div className="prop-notes">
+                  <p className="dialog-note">群成员的消息会交给 Agent 处理，Agent 可能会修改代码。</p>
+                  <p className="dialog-note">
+                    {memberConfigs.length
+                      ? `成员开的话题只会用这些 Agent 配置：${memberConfigs.map((c) => c.name).join('、')}。`
+                      : '还没有对成员开放的 Agent 配置，成员开的话题不会启动。在「Agent 配置」里打开「成员开的话题可以用」。'}
+                  </p>
+                </div>
+              )}
+            </>
+          )}
         </PropSection>
       </div>
     </>

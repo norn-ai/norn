@@ -1503,6 +1503,144 @@ test('platforms credentials edit requires secret when App ID changes, clears sec
   expect(within(detail()).getByLabelText<HTMLInputElement>('App Secret').value).toBe('');
 });
 
+test('platforms app detail edits unbound group auto-binding inline and saves each change to /api/apps/unbound-groups', async () => {
+  const state = sampleState();
+  const fetch = stubFetch({
+    '/api/state': () => structuredClone(state),
+    '/api/apps/unbound-groups': (body: {
+      id: string;
+      unboundGroups: { projectId: string; agentConfigId?: string; access?: 'members' } | null;
+    }) => {
+      state.apps = state.apps.map((a) =>
+        a.id === body.id ? { ...a, unboundGroups: body.unboundGroups ?? undefined } : a,
+      );
+      return { ok: true };
+    },
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByRole('heading', { level: 1, name: '平台连接' });
+  const detail = () => document.querySelector<HTMLElement>('.md-detail')!;
+
+  // Enabled app (工作助手) starts with card mode: explanation is shown and default-binding fields are hidden.
+  expect(within(detail()).getByRole('heading', { level: 3, name: '未绑定的群' })).toBeTruthy();
+  expect(
+    within(detail()).getByText(
+      '群里有人 @ 机器人时，按这里的设置建好绑定并开始处理这条消息，群里不发卡片。谁的 @ 会触发由「谁可以 @ 机器人」决定。私聊不受影响。',
+    ),
+  ).toBeTruthy();
+  expect(within(detail()).getByLabelText<HTMLSelectElement>('被 @ 时').value).toBe('card');
+  expect(within(detail()).queryByLabelText('默认项目')).toBeNull();
+  expect(within(detail()).queryByLabelText('Agent 配置')).toBeNull();
+  expect(within(detail()).queryByLabelText('谁可以 @ 机器人')).toBeNull();
+
+  // Switch to auto-binding: saves first project and reveals default-binding fields.
+  await user.selectOptions(within(detail()).getByLabelText('被 @ 时'), '按默认配置自动绑定');
+  await waitFor(() =>
+    expect(bodyOf(fetch, '/api/apps/unbound-groups')).toEqual({
+      id: 'app-1',
+      unboundGroups: { projectId: 'p-1' },
+    }),
+  );
+  expect(within(detail()).getByLabelText<HTMLSelectElement>('默认项目').value).toBe('p-1');
+  expect(within(detail()).getByLabelText<HTMLSelectElement>('Agent 配置').value).toBe('');
+  expect(within(detail()).getByLabelText<HTMLSelectElement>('谁可以 @ 机器人').value).toBe('owner');
+
+  // Change default project.
+  await user.selectOptions(within(detail()).getByLabelText('默认项目'), 'test');
+  await waitFor(() =>
+    expect(bodyOf(fetch, '/api/apps/unbound-groups')).toEqual({
+      id: 'app-1',
+      unboundGroups: { projectId: 'p-2' },
+    }),
+  );
+
+  // Pick a fixed agent config, then switch back to automatic (omits agentConfigId).
+  await user.selectOptions(within(detail()).getByLabelText('Agent 配置'), 'machine-b · Codex');
+  await waitFor(() =>
+    expect(bodyOf(fetch, '/api/apps/unbound-groups')).toEqual({
+      id: 'app-1',
+      unboundGroups: { projectId: 'p-2', agentConfigId: 'c-2' },
+    }),
+  );
+  await user.selectOptions(within(detail()).getByLabelText('Agent 配置'), '按任务自动选');
+  await waitFor(() =>
+    expect(bodyOf(fetch, '/api/apps/unbound-groups')).toEqual({
+      id: 'app-1',
+      unboundGroups: { projectId: 'p-2' },
+    }),
+  );
+
+  // Switch access to members, then back to owner (omits access).
+  await user.selectOptions(within(detail()).getByLabelText('谁可以 @ 机器人'), '群里所有人');
+  await waitFor(() =>
+    expect(bodyOf(fetch, '/api/apps/unbound-groups')).toEqual({
+      id: 'app-1',
+      unboundGroups: { projectId: 'p-2', access: 'members' },
+    }),
+  );
+  await user.selectOptions(within(detail()).getByLabelText('谁可以 @ 机器人'), '只有我');
+  await waitFor(() =>
+    expect(bodyOf(fetch, '/api/apps/unbound-groups')).toEqual({
+      id: 'app-1',
+      unboundGroups: { projectId: 'p-2' },
+    }),
+  );
+
+  // Switch back to card mode: saves null and hides default-binding fields.
+  await user.selectOptions(within(detail()).getByLabelText('被 @ 时'), '发绑定卡片给我');
+  await waitFor(() =>
+    expect(bodyOf(fetch, '/api/apps/unbound-groups')).toEqual({
+      id: 'app-1',
+      unboundGroups: null,
+    }),
+  );
+  expect(within(detail()).queryByLabelText('默认项目')).toBeNull();
+});
+
+test('platforms unbound group settings filter agent configs to member-open ones when access is members and surface save errors', async () => {
+  const state = sampleState();
+  state.agentConfigs[0].openToMembers = true;
+  state.apps[0].unboundGroups = { projectId: 'p-1', access: 'members' };
+  let failMessage = '';
+  const fetch = stubFetch({
+    '/api/state': () => structuredClone(state),
+    '/api/apps/unbound-groups': (body: {
+      id: string;
+      unboundGroups: { projectId: string; agentConfigId?: string; access?: 'members' } | null;
+    }) => {
+      if (failMessage) return reply({ error: failMessage }, 400);
+      state.apps = state.apps.map((a) =>
+        a.id === body.id ? { ...a, unboundGroups: body.unboundGroups ?? undefined } : a,
+      );
+      return { ok: true };
+    },
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByRole('heading', { level: 1, name: '平台连接' });
+  const detail = () => document.querySelector<HTMLElement>('.md-detail')!;
+
+  // Only configs open to members are listed when access is members.
+  const configSelect = within(detail()).getByLabelText<HTMLSelectElement>('Agent 配置');
+  expect([...configSelect.options].map((o) => o.textContent)).toEqual(['按任务自动选', 'machine-b · Claude']);
+
+  // Picking a member-open config preserves projectId and access.
+  await user.selectOptions(configSelect, 'machine-b · Claude');
+  await waitFor(() =>
+    expect(bodyOf(fetch, '/api/apps/unbound-groups')).toEqual({
+      id: 'app-1',
+      unboundGroups: { projectId: 'p-1', agentConfigId: 'c-1', access: 'members' },
+    }),
+  );
+
+  // Request failure shows error toast and leaves the saved value unchanged.
+  failMessage = '项目不存在';
+  await user.selectOptions(within(detail()).getByLabelText('默认项目'), 'test');
+  expect(await screen.findByText('项目不存在')).toBeTruthy();
+  expect(within(detail()).getByLabelText<HTMLSelectElement>('默认项目').value).toBe('p-1');
+});
+
 test('destructive actions ask for confirmation before sending a request, and cancelling sends nothing', async () => {
   const state = sampleState();
   const fetch = stubFetch({

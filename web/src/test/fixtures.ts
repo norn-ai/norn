@@ -1,5 +1,6 @@
 import { vi } from 'vitest';
 import type { ConsoleState } from '../../../server/console-state.ts';
+import type { ConsoleApp } from '../model.ts';
 import themeScript from '../../public/theme.js?raw';
 
 // Runs public/theme.js the way the pages' <head> does: as a classic script, before the app renders.
@@ -213,5 +214,5 @@ export function sampleState() {
     ],
     schedules: [] as ConsoleState['schedules'],
     logs: [{ at: 1, kind: '机器连接', message: 'machine-b 已连接', level: 'info' }],
-  } as unknown as ConsoleState;
+  } as unknown as Omit<ConsoleState, 'apps'> & { apps: ConsoleApp[] };
 }
