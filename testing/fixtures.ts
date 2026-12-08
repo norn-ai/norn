@@ -1280,9 +1280,12 @@ export function scriptedHerdr(dir: string) {
 // A session of herdr without agents, as its snapshot prints it.
 export const emptySession = { agents: [], panes: [], tabs: [], workspaces: [] };
 // bridge-task ask: the agent of a ready topic A asks a bound chat for work, and the asked topic B gives its final replies and its failures back.
+// Besides the groups that A may ask, the owner's direct chat (私聊) is bound, the projects webapp and notes exist, and a configuration is on
+// machine-d, which is disabled, so that a request can name a project and an agent configuration as open does, and be refused one.
 // f.t is A, whose agent is free; the bot posts roots as om_root_<n>, recorded in f.posted as [app id, chat id, card]; f.ask(request) and
 // f.again(request) are the two requests as bridge-task sends them from A's agent; f.asked() resolves to the topic that the latest request
-// opened, once its start went through; f.says(b, seq, text) makes the agent of b reply, as an agent list reports it.
+// opened, once its start went through; f.says(b, seq, text) makes the agent of b reply, as an agent list reports it; f.naming records
+// what routing asked the model since.
 const otherApp = { ...allowed, id: 'a2', name: 'other-bot' } as App;
 export async function askFixture() {
   const f = await readyTopic();
@@ -1294,7 +1297,11 @@ export async function askFixture() {
     { ...route, id: 'off', name: '停用群', chatId: 'oc_off', enabled: false },
     { ...route, id: 'twin1', name: '同名群', chatId: 'oc_twin1' },
     { ...route, id: 'twin2', name: '同名群', chatId: 'oc_twin2' },
+    { ...route, id: 'dm', name: '私聊', chatId: 'oc_dm', chatType: 'p2p', defaultProjectId: undefined },
   );
+  f.store.data.projects.push(webapp, notes);
+  f.store.data.machines.push({ id: 'm4', name: 'machine-d', enabled: false } as Machine);
+  f.store.data.agentConfigs.push({ ...routeConfig, id: 'c-off', name: '停用机器上的', machineId: 'm4' });
   const originalApp = f.topics.app;
   f.topics.app = (id) => (id === otherApp.id ? otherApp : originalApp(id));
   const posted: [string, string, any][] = [],
@@ -1320,6 +1327,7 @@ export async function askFixture() {
   await free();
   f.rt.calls.length = 0;
   f.replies.length = 0;
+  f.naming.length = 0;
   const seqs: Record<string, number> = {};
   const g = {
     ...f,
@@ -1372,28 +1380,16 @@ export const turnEndedList = (f: { rt: FakeRuntimes }, stateSeq: number, replySe
 export const promptsTo = (f: { rt: FakeRuntimes }, agent: string) =>
   f.rt.calls.filter((c) => c[0] === 'prompt' && c[1].agent === agent).map((c) => String(c[1].text));
 // bridge-task open, from the side of the topic that opens: the agent may name the project and the agent configuration of the new topic, and
-// Bridge tells the opening topic when the opened one ends its task, waits in the terminal, exits or cannot start. The fixture is askFixture
-// with the owner's direct chat (私聊) bound as well, the projects webapp and notes, and a configuration on machine-d, which is disabled. f.t is
-// the opening topic; f.open(request) opens a topic as its agent, by default in the direct chat, and resolves to the new topic once its start
-// went through. f.agentOf(t) is the agent of topic t as the runtime lists it, which a test changes before f.sync(); f.notices() are the texts
-// that wait for the agent of f.t, and f.progressLogs() the log lines of what was not given to it.
+// Bridge tells the opening topic when the opened one ends its task, waits in the terminal, exits or cannot start. The fixture is askFixture,
+// whose direct chat, projects and configurations open can name as well. f.t is the opening topic; f.open(request) opens a topic as its
+// agent, by default in the direct chat, and resolves to the new topic once its start went through. f.agentOf(t) is the agent of topic t as
+// the runtime lists it, which a test changes before f.sync(); f.notices() are the texts that wait for the agent of f.t, and
+// f.progressLogs() the log lines of what was not given to it.
 export const openedHeading = (title: string, id: string) => `[Bridge] 你开的话题「${title}」（话题 ID ${id}）`;
 export const openedExited = (title: string, id: string) =>
   `${openedHeading(title, id)}：Agent 意外退出了，任务还没有结束。所有者在那个话题里再发一条消息，Bridge 会重新启动它。`;
 export async function openerFixture() {
   const f = await askFixture();
-  f.store.data.bindings.push({
-    ...route,
-    id: 'dm',
-    name: '私聊',
-    chatId: 'oc_dm',
-    chatType: 'p2p',
-    defaultProjectId: undefined,
-  });
-  f.store.data.projects.push(webapp, notes);
-  f.store.data.machines.push({ id: 'm4', name: 'machine-d', enabled: false } as Machine);
-  f.store.data.agentConfigs.push({ ...routeConfig, id: 'c-off', name: '停用机器上的', machineId: 'm4' });
-  f.naming.length = 0;
   return {
     ...f,
     async open(request: object = {}) {

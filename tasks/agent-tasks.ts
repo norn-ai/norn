@@ -27,8 +27,8 @@ import type { Platforms } from '../feishu/platform.ts';
 // to Bridge, and bind opens a topic in one of them with the agent linked to it, as if the owner had adopted the agent from a card (see
 // Adoption.bind): the one way an agent gets a topic by its own doing.
 //
-// open hands work to a new agent in a new topic; targets lists the projects and the agent configurations that open can name, and list the
-// topics that the agent's topic opened, which hears how they go (see Handovers.tellOpener).
+// open hands work to a new agent in a new topic; targets lists the projects and the agent configurations that open and ask can name, and
+// list the topics that the agent's topic opened, which hears how they go (see Handovers.tellOpener).
 // What every request carries: the reference of the agent, as its runtime gave it (see Runtime.caller).
 export type AgentRequestFields = { agent?: string };
 // What bridge-task sends through the client of its machine to end a task: how it ends and why.
@@ -59,14 +59,21 @@ export type OpenAnswer = BindAnswer & { notifies: boolean };
 // What list resolves to: the topics that the topic of the calling agent opened and that are still of interest, and how many earlier ones
 // are left out (see Handovers.openedByCaller).
 export type ListAnswer = { topics: OpenedTopic[]; earlier: number };
-// What targets resolves to: the projects that open can name, with their descriptions, and the agent configurations that can start a topic
-// of the calling agent now, with the machine, the kind of agent and the description of each. A description is '' when there is none.
+// What targets resolves to: the projects that open and ask can name, with their descriptions, and the agent configurations that can start a
+// topic of the calling agent now, with the machine, the kind of agent and the description of each. A description is '' when there is none.
 export type TargetProject = { name: string; description: string };
 export type TargetConfig = { name: string; machine: string; kind: string; description: string };
 export type TargetsAnswer = { projects: TargetProject[]; configs: TargetConfig[] };
-// What ask asks: the exact name of the binding of the chat, the title of the topic and the text of the request, which the chat reads and which is
-// the first message of the topic's agent.
-export type AskRequest = AgentRequestFields & { chat?: unknown; title?: unknown; text?: unknown };
+// What ask asks: as open does, the exact name of the binding of the chat (the owner's direct chat when absent), the title of the topic and the
+// exact names of the project and the agent configuration, each of which routing decides when absent; and the text of the request, which
+// the chat reads and which is the first message of the topic's agent.
+export type AskRequest = AgentRequestFields & {
+  chat?: unknown;
+  title?: unknown;
+  text?: unknown;
+  project?: unknown;
+  agentConfig?: unknown;
+};
 // What ask resolves to: the same as open does.
 export type AskAnswer = BindAnswer;
 // What continue asks: the id of the topic that the agent asked and the text of the message to it.
@@ -212,10 +219,7 @@ export class AgentTasks {
     const opener = caller?.opener;
     const title = clip(text(request.title, 'title（话题的标题）'), titleLimit),
       prompt = promptOf(request.prompt);
-    const b =
-      request.chat == null
-        ? this.ownerChat()
-        : this.binding(text(request.chat, 'chat（聊天的名称，bridge-task chats 里列出的）'), '开话题');
+    const b = this.chatOf(request, '开话题');
     const chosen = this.choice(b, opener, request);
     const a = this.deps.app(b.appId);
     const root = await postRoot(this.store, this.deps.send, a, b.chatId, rootText(title));
@@ -229,10 +233,10 @@ export class AgentTasks {
     this.store.log('开话题', `${b.name}：Agent 开了话题「${title}」`);
     return { topicId: topic.id, chat: b.name, title, rootMessageId: root, notifies: Boolean(caller) };
   }
-  // The project and the agent configuration that request names for a topic of binding b that opener's agent opens, checked under the rules of
-  // routing, so that what the start of the topic would refuse is refused now, before anything is posted: the project must exist, and a group
-  // whose binding has a project works only in that one; the configuration must be one that the start may run as (see chosenConfig). Each is
-  // left out when the request does not name it, for routing to decide.
+  // The project and the agent configuration that request names for a topic of binding b that opener's agent opens or asks, checked under the
+  // rules of routing, so that what the start of the topic would refuse is refused now, before anything is posted: the project must exist,
+  // and a group whose binding has a project works only in that one; the configuration must be one that the start may run as (see
+  // chosenConfig). Each is left out when the request does not name it, for routing to decide.
   choice(b: Binding, opener: Person | undefined, request: Record<string, unknown>) {
     const chosen: { projectId?: string; agentConfigId?: string } = {};
     if (request.project != null) chosen.projectId = this.projectNamed(b, request.project);
@@ -284,9 +288,9 @@ export class AgentTasks {
     }
     return this.deps.handovers.openedByCaller(topic);
   }
-  // targets: what open can name. Every project can be named, though a group works only in its own; the agent configurations are those that
-  // can start a topic of the calling agent now, under the rules of routing, as the topics of a member's agent only get those open to
-  // members (see startableConfigs). None can start when no machine of them is online.
+  // targets: what open and ask can name. Every project can be named, though a group works only in its own; the agent configurations are
+  // those that can start a topic of the calling agent now, under the rules of routing, as the topics of a member's agent only get those
+  // open to members (see startableConfigs). None can start when no machine of them is online.
   targets(m: Machine, request: Record<string, unknown>): TargetsAnswer {
     const agent = this.deps.topics.callerAgent(m, request, 'bridge-task');
     const opener = this.deps.topics.topicOfAgent(m, agent)?.opener;
@@ -311,16 +315,18 @@ export class AgentTasks {
       throw e;
     }
   }
-  // ask: opens a topic in the chat of the binding that request.chat names exactly, as open does, but for a request that the chat reads: the
+  // ask: opens a topic as open does, in the chat of the binding that request.chat names exactly or else the owner's direct chat, and in the
+  // project and with the agent configuration that the request names, if it does (see choice), but for a request that the chat reads: the
   // root message shows the text with the title, and the topic that the calling agent has records it (see beginPrompted), so that the replies of
   // the new topic and the failures that it meets come back to the calling agent. The calling agent must have a topic to get them in, and one
-  // that the owner opened: a topic that a member of a group opened would let that member's message make the bot post into another chat. Nothing
-  // is left behind when a check fails or the bot cannot post.
+  // that the owner opened: a topic that a member of a group opened would let that member's message make the bot post into another chat. Every
+  // check comes before the root is posted, so nothing is left behind when one fails or the bot cannot post.
   async ask(m: Machine, request: Record<string, unknown>): Promise<AskAnswer> {
     const asker = await this.askingTopic(m, request);
     const title = clip(text(request.title, 'title（话题的标题）'), titleLimit),
       body = askText(request.text);
-    const b = this.binding(text(request.chat, 'chat（聊天的名称，bridge-task chats 里列出的）'), '提请求');
+    const b = this.chatOf(request, '提请求');
+    const chosen = this.choice(b, asker.opener, request);
     const a = this.deps.app(b.appId);
     const root = await postRoot(this.store, this.deps.send, a, b.chatId, askRootText(title, body));
     const topic = beginPrompted(this.deps.topics, a, b, root, {
@@ -328,6 +334,7 @@ export class AgentTasks {
       prompt: body,
       opener: asker.opener,
       asker: asker.id,
+      ...chosen,
     });
     this.store.log('开话题', `${b.name}：Agent 提了请求，开了话题「${title}」`);
     return { topicId: topic.id, chat: b.name, title, rootMessageId: root };
@@ -373,6 +380,12 @@ export class AgentTasks {
     }
     if (!this.deps.topics.openedByOwner(topic)) throw Error('群成员开的话题不能向别的聊天提请求');
     return topic;
+  }
+  // The binding of the chat in which open or ask (doing) begins a topic: the one that request.chat names exactly, or the owner's direct chat
+  // when it names none.
+  chatOf(request: Record<string, unknown>, doing: string): Binding {
+    if (request.chat == null) return this.ownerChat();
+    return this.binding(text(request.chat, 'chat（聊天的名称，bridge-task chats 里列出的）'), doing);
   }
   // The owner's direct chat, when there is exactly one enabled binding of a direct chat: the app does not say whose it is, so with none or
   // several the agent is told to name the chat.

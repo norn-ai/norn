@@ -124,8 +124,8 @@ export type EndRequest = { outcome: Outcome; reason: string; stateSeq: number | 
 // A topic that is one day's session of the resident agent of a direct chat has resident (see Resident). openedBy names the topic whose
 // agent opened this one with bridge-task open: that topic hears when the task of this one ends, its agent waits in the terminal, exits or
 // cannot start (see Handovers.tellOpener), and bridge-task list and the first prompt of a resident session list this one (see
-// Handovers.openedByCaller). Such a topic may have its project and its agent configuration before its first start routes it: those that the
-// agent chose, which routing takes as they are (see Lifecycle.route).
+// Handovers.openedByCaller). A topic that an agent opened with bridge-task open or ask may have its project and its agent configuration
+// before its first start routes it: those that the agent chose, which routing takes as they are (see Lifecycle.route).
 export type Topic = {
   id: string;
   bindingId: string;

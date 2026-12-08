@@ -434,6 +434,34 @@ test('bridge-task ask --chat sends the chat, the title, the text and the agent t
     await client.close();
   }
 });
+test('bridge-task ask without --chat leaves the chat out, sends --project and --agent-config as project and agentConfig, and prints where the request went', async () => {
+  const answer = { topicId: 't4', chat: '私聊', title: '评审 MR', rootMessageId: 'om_root' },
+    client = await fakeClient(() => answer);
+  try {
+    const args = ['ask', '--project', 'webapp', '--agent-config=评审用', '--title', '评审 MR', '--text', '请评审'];
+    assert.deepEqual(await run(client.socket, args), {
+      code: 0,
+      out:
+        '已在「私聊」发出请求，话题「评审 MR」，话题 ID t4。对方 Agent 的每次回复都会自动交给你，不要用 ol 去读；' +
+        '要接着说，用 bridge-task ask --topic t4 --text <消息>。\n',
+      err: '',
+    });
+    assert.equal((await run(client.socket, ['ask', '--title', 't', '--text', 'x'])).code, 0);
+    assert.deepEqual(client.calls, [
+      [
+        'tasks',
+        {
+          op: 'ask',
+          body: { title: '评审 MR', text: '请评审', project: 'webapp', agentConfig: '评审用', agent: 'w1:p1' },
+        },
+        { timeoutMs: 60000 },
+      ],
+      ['tasks', { op: 'ask', body: { title: 't', text: 'x', agent: 'w1:p1' } }, { timeoutMs: 60000 }],
+    ]);
+  } finally {
+    await client.close();
+  }
+});
 test('bridge-task ask --topic sends the topic and the text to /tasks/continue and prints that the replies come by themselves', async () => {
   const answer = { topicId: 't3', chat: '评审群', title: '评审 MR', messageId: 'om_1' },
     client = await fakeClient(() => answer);
@@ -454,14 +482,19 @@ test('bridge-task ask reports a form that is neither of its two, a missing or bl
   const client = await fakeClient(() => ({}));
   try {
     const cases: [string[], RegExp][] = [
-      [['ask', '--text', 'x'], /ask 要给出 --chat 和 --title，或者 --topic/],
+      [['ask', '--text', 'x'], /ask 提请求要给出 --title，接着问要给出 --topic/],
       [['ask', '--chat', 'c', '--text', 'x'], /ask 需要 --title/],
-      [['ask', '--title', 't', '--text', 'x'], /ask 需要 --chat/],
+      [['ask', '--agent-config', 'c', '--text', 'x'], /ask 需要 --title/],
       [['ask', '--chat', 'c', '--title', 't'], /ask 需要 --text/],
       [['ask', '--chat', 'c', '--title', 't', '--text', ' '], /--text 不能为空/],
+      [['ask', '--title', 't', '--text', 'x', '--chat', ' '], /--chat 不能为空/],
+      [['ask', '--title', 't', '--text', 'x', '--project', ' '], /--project 不能为空/],
+      [['ask', '--title', 't', '--text', 'x', '--agent-config', ' '], /--agent-config 不能为空/],
       [['ask', '--topic', ' ', '--text', 'x'], /--topic 不能为空/],
-      [['ask', '--topic', 't', '--text', 'x', '--chat', 'c'], /--topic 不能和 --chat、--title 一起用/],
-      [['ask', '--topic', 't', '--text', 'x', '--title', 'c'], /--topic 不能和 --chat、--title 一起用/],
+      ...['--chat', '--title', '--project', '--agent-config'].map((flag): [string[], RegExp] => [
+        ['ask', '--topic', 't', '--text', 'x', flag, 'c'],
+        /--topic 不能和 --chat、--title、--project、--agent-config 一起用/,
+      ]),
       [['ask', '--topic', 't'], /ask 需要 --text/],
       [['ask', '--chat', 'c', '--title', 't', '--text', 'x', '--prompt', 'y'], /ask 不接受 --prompt/],
       [['open', '--title', 't', '--prompt', 'x', '--text', 'y'], /open 不接受 --text/],
@@ -478,10 +511,16 @@ test('bridge-task ask reports a form that is neither of its two, a missing or bl
     await client.close();
   }
 });
-test('bridge-task --help describes ask: both forms, that the text is public to the chat, that the replies arrive by themselves and only the asker continues, and what to do on each refusal', () => {
+test('bridge-task --help describes ask: both forms, that it takes the chat, the project and the configuration as open does, that the text is public to the chat, that the replies arrive by themselves and only the asker continues, and what to do on each refusal', () => {
   for (const fact of [
-    '  bridge-task ask --chat <聊天名称> --title <标题> --text <请求>',
+    '  bridge-task ask [--chat <聊天名称>] [--project <项目名称>] [--agent-config <配置名称>] --title <标题> --text <请求>',
     '  bridge-task ask --topic <话题 ID> --text <消息>',
+    '--chat <聊天名称> open、ask：选填',
+    '--project <项目名称>       open、ask：选填',
+    '--agent-config <配置名称>  open、ask：选填',
+    'targets 列出 open 和 ask 的 --project',
+    '有 N 个单聊、没有可用的单聊（open、ask）',
+    '没有名为「…」的项目、没有名为「…」的 Agent 配置（open、ask）',
     '聊天里的人都能看到',
     '不要带所有者私下的对话',
     '不要用 ol 去读',
@@ -492,6 +531,8 @@ test('bridge-task --help describes ask: both forms, that the text is public to t
     '不能接着问',
   ])
     assert.ok(usage.includes(fact), fact);
+  // A request that cannot be continued is asked again in whichever chat fits, not necessarily one named with --chat.
+  assert.ok(!usage.includes('ask --chat'), 'ask --chat');
 });
 test('bridge-task open sends --project and --agent-config as project and agentConfig, and says whether Bridge tells the caller how the new topic goes', async () => {
   let notifies = true;
@@ -567,7 +608,7 @@ test('bridge-task list asks /tasks/list and prints each topic that the caller op
     await client.close();
   }
 });
-test('bridge-task targets asks /tasks/targets and prints the projects and the agent configurations that open can name, or that none can start', async () => {
+test('bridge-task targets asks /tasks/targets and prints the projects and the agent configurations that open and ask can name, or that none can start', async () => {
   let configs = [
     { name: 'machine-b · Claude', machine: 'machine-b', kind: 'Claude', description: '' },
     { name: '评审用', machine: 'machine-b', kind: 'Codex', description: '评审合并请求' },
@@ -581,10 +622,10 @@ test('bridge-task targets asks /tasks/targets and prints the projects and the ag
     assert.deepEqual(await run(client.socket, ['targets']), {
       code: 0,
       out: [
-        'open 的 --project 可以用的项目（写完整的名称）：',
+        'open 和 ask 的 --project 可以用的项目（写完整的名称）：',
         '  「work」',
         '  「webapp」  示例应用',
-        'open 的 --agent-config 现在能启动的 Agent 配置（写完整的名称）：',
+        'open 和 ask 的 --agent-config 现在能启动的 Agent 配置（写完整的名称）：',
         '  「machine-b · Claude」  machine-b 上的 Claude',
         '  「评审用」  machine-b 上的 Codex：评审合并请求',
         '',
@@ -592,7 +633,10 @@ test('bridge-task targets asks /tasks/targets and prints the projects and the ag
       err: '',
     });
     configs = [];
-    assert.match((await run(client.socket, ['targets'])).out, /现在没有能启动的 Agent 配置：.*告诉所有者/);
+    assert.match(
+      (await run(client.socket, ['targets'])).out,
+      /现在没有能启动的 Agent 配置：.*open 和 ask 开的话题也启动不了，告诉所有者/,
+    );
     assert.deepEqual(client.calls[0], ['tasks', { op: 'targets', body: { agent: 'w1:p1' } }, { timeoutMs: 60000 }]);
   } finally {
     await client.close();

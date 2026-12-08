@@ -2,7 +2,17 @@ import test from 'node:test';
 import { Store } from '../store/core.ts';
 import { card } from '../feishu/request-cards.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
-import { allowed, askFixture, assert, notice, replyOf, taskView } from '../testing/fixtures.ts';
+import {
+  allowed,
+  askFixture,
+  assert,
+  coded,
+  notice,
+  replyOf,
+  route,
+  routeConfig,
+  taskView,
+} from '../testing/fixtures.ts';
 const askedPrompt = (chat: string, title: string, id: string, reply: string) =>
   `[Bridge] 你在「${chat}」问的话题「${title}」（话题 ID ${id}）回复了：\n${reply}`;
 const askNotice = (chat: string, title: string) => notice(`已把「${chat}」话题「${title}」的回复交给 Agent`);
@@ -259,7 +269,7 @@ test('bridge-task ask refuses, with a reason the agent can act on and nothing le
     await assert.rejects(f.ask({ chat: '不存在' }), /没有名为「不存在」的聊天.*「评审群」/s);
     await assert.rejects(f.ask({ chat: '同名群' }), /有 2 个聊天叫「同名群」.*不能确定/s);
     await assert.rejects(f.ask({ chat: '停用群' }), /「停用群」已停用，不能提请求/);
-    await assert.rejects(f.ask({ chat: undefined }), /需要 chat/);
+    await assert.rejects(f.ask({ chat: 7 }), /需要 chat/);
     for (const request of [{ title: undefined }, { title: ' ' }, { title: 7 }])
       await assert.rejects(f.ask(request), /需要 title/);
     for (const request of [{ text: undefined }, { text: ' \n' }, { text: 7 }])
@@ -274,6 +284,100 @@ test('bridge-task ask refuses, with a reason the agent can act on and nothing le
     assert.equal(f.store.data.topics.length, held);
     f.t.opener = undefined;
     assert.equal((await f.ask({ text: '长'.repeat(3000), title: '长'.repeat(80) })).title, '长'.repeat(59) + '…');
+  } finally {
+    f.close();
+  }
+});
+test("bridge-task ask without a chat asks in the owner's direct chat, as open does: the root there shows the request, and the replies of the topic come back to the asking topic", async () => {
+  const f = await askFixture();
+  try {
+    const answer = await f.ask({ chat: undefined });
+    const b = await f.asked();
+    assert.deepEqual(answer, { topicId: b.id, chat: '私聊', title: '评审 MR', rootMessageId: 'om_root_1' });
+    assert.deepEqual(f.posted, [
+      ['a', 'oc_dm', notice('Agent：评审 MR\n\n请评审 MR !12', 'Agent：评审 MR 请评审 MR !12').card],
+    ]);
+    assert.deepEqual([b.bindingId, b.chatId, b.askedBy, b.state], ['dm', 'oc_dm', f.t.id, 'ready']);
+    assert.deepEqual(f.prompts(b.agent), ['[发起话题的 Agent] 请评审 MR !12']);
+    await f.says(b, 1, '结论：通过');
+    assert.deepEqual(
+      f.t.handbacks!.map((x) => x.text),
+      [askedPrompt('私聊', '评审 MR', b.id, '结论：通过')],
+    );
+  } finally {
+    f.close();
+  }
+});
+test('bridge-task ask --project and --agent-config start the asked topic in that project and with that configuration, the model is asked only what is left, and the replies still come back', async () => {
+  const f = await askFixture();
+  try {
+    await f.ask({ chat: undefined, project: 'webapp', agentConfig: '评审用' });
+    const b = await f.asked();
+    assert.deepEqual(
+      [b.bindingId, b.projectId, b.agentConfigId, b.machineId, b.branch, b.askedBy, b.state],
+      ['dm', 'g', 'c-review', 'm', 'feat/add-login', f.t.id, 'ready'],
+    );
+    // Only the branch was left: the model got the prompt that names a branch alone.
+    assert.equal(f.naming.length, 1);
+    assert.doesNotMatch(f.naming[0].prompt, /PROJECT=|AGENT=/);
+    assert.ok(f.store.data.logs.some((l) => l.message.includes('指定了 Agent 配置「评审用」')));
+    assert.deepEqual(f.prompts(b.agent), ['[发起话题的 Agent] 请评审 MR !12']);
+    await f.says(b, 1, '结论：通过');
+    assert.deepEqual(
+      f.t.handbacks!.map((x) => x.text),
+      [askedPrompt('私聊', '评审 MR', b.id, '结论：通过')],
+    );
+    // A configuration alone leaves the project to the model.
+    f.naming.length = 0;
+    await f.ask({ chat: undefined, agentConfig: 'machine-b · Claude' });
+    const alone = await f.asked();
+    assert.equal(alone.agentConfigId, 'c');
+    assert.match(f.naming[0].prompt, /PROJECT=/);
+    assert.doesNotMatch(f.naming[0].prompt, /AGENT=/);
+    // A group works in its own project and with its own configuration, which may be named.
+    await f.ask({ project: 'work', agentConfig: '评审用' });
+    const inGroup = await f.asked();
+    assert.deepEqual([inGroup.bindingId, inGroup.projectId, inGroup.agentConfigId], ['review', 'p', 'c-review']);
+  } finally {
+    f.close();
+  }
+});
+test("bridge-task ask refuses, before anything is posted and with nothing left behind, a project or an agent configuration that open would refuse: a group's own project or configuration, a configuration whose machine is disabled or whose client is not connected, a name that targets does not list; and no chat when the owner's direct chat is not one", async () => {
+  const f = await askFixture();
+  try {
+    const held = f.store.data.topics.length;
+    // A machine that is enabled but whose client is not connected: the disabled machine of the fixture would be refused before its client
+    // is looked at, so it alone would not show that ask checks whether the client is online.
+    f.store.data.machines.push({ id: 'm5', name: 'machine-e', enabled: true });
+    f.store.data.agentConfigs.push({ ...routeConfig, id: 'c-disconnected', name: '断线机器上的', machineId: 'm5' });
+    f.rt.hosts.m5 = {
+      agents: [],
+      replies: {},
+      toolCalls: {},
+      requests: {},
+      down: coded('client_offline', '机器 machine-e 离线：它的 Bridge 客户端没有连上'),
+    };
+    const cases: [object, RegExp][] = [
+      [{ project: 'webapp' }, /「评审群」的话题都在项目「work」里.*--project/s],
+      [{ agentConfig: 'machine-b · Claude' }, /这个群固定用 Agent 配置「评审用」/],
+      [
+        { chat: undefined, agentConfig: '停用机器上的' },
+        /指定的 Agent 配置「停用机器上的」所在的机器不在线.*bridge-task targets/s,
+      ],
+      [
+        { chat: undefined, agentConfig: '断线机器上的' },
+        /指定的 Agent 配置「断线机器上的」所在的机器不在线.*bridge-task targets/s,
+      ],
+      [{ chat: undefined, project: '不存在' }, /没有名为「不存在」的项目.*bridge-task targets/s],
+      [{ chat: undefined, agentConfig: '不存在' }, /没有名为「不存在」的 Agent 配置.*bridge-task targets/s],
+      [{ project: 7 }, /需要 project/],
+      [{ agentConfig: ' ' }, /需要 agentConfig/],
+    ];
+    for (const [request, error] of cases) await assert.rejects(f.ask(request), error, JSON.stringify(request));
+    f.store.data.bindings.push({ ...route, id: 'dm2', name: '私聊二', chatId: 'oc_dm2', chatType: 'p2p' });
+    await assert.rejects(f.ask({ chat: undefined }), /有 2 个单聊.*--chat/s);
+    assert.deepEqual(f.posted, []);
+    assert.equal(f.store.data.topics.length, held);
   } finally {
     f.close();
   }

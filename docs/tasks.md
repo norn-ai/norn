@@ -13,13 +13,13 @@ bridge-task bind --chat <聊天名称> --title <标题>
 bridge-task open [--chat <聊天名称>] [--project <项目名称>] [--agent-config <配置名称>] --title <标题> --prompt <交接>
 bridge-task list
 bridge-task targets
-bridge-task ask --chat <聊天名称> --title <标题> --text <请求>
+bridge-task ask [--chat <聊天名称>] [--project <项目名称>] [--agent-config <配置名称>] --title <标题> --text <请求>
 bridge-task ask --topic <话题 ID> --text <消息>
 ```
 
-`chats` 和 `bind` 给还没有话题的 Agent 用：`chats` 列出可以绑定的聊天，`bind` 把当前 Agent 绑定到一个新话题，和所有者用 `/adopt` 接管一样，是 Agent 自己绑定的那条路。`open` 和 `targets` 谁都能用：`open` 把一件事交给新的 Agent 另开一个话题去做，`targets` 列出 `open` 能指定的项目和 Agent 配置。`list` 要在话题里用，列出这个话题开过的话题及其进展。`ask` 要在自己有话题的 Agent 里用，向另一个聊天里的 Agent 提请求并等它的回复。`end` 只能在话题里用，结束当前话题的任务。
+`chats` 和 `bind` 给还没有话题的 Agent 用：`chats` 列出可以绑定的聊天，`bind` 把当前 Agent 绑定到一个新话题，和所有者用 `/adopt` 接管一样，是 Agent 自己绑定的那条路。`open` 和 `targets` 谁都能用：`open` 把一件事交给新的 Agent 另开一个话题去做，`targets` 列出 `open` 和 `ask` 能指定的项目和 Agent 配置。`list` 要在话题里用，列出这个话题开过的话题及其进展。`ask` 要在自己有话题的 Agent 里用，请另一个 Agent 做一件事并等它的回复，和 `open` 一样可以指定聊天、项目和 Agent 配置。`end` 只能在话题里用，结束当前话题的任务。
 
-没有话题的 Agent 用不了 `bridge-message`、`bridge-task` 和 `bridge-schedule`，因为 Bridge 按 Agent 找话题。除了所有者在话题里发 `/adopt` 接管（见[话题](topics.md)），Agent 也可以用 `bind` 自己绑定，用 `open` 另开话题，用 `ask` 向别的聊天提请求。本文档讲这些命令和任务的结束、重新打开，以及控制面的处理。
+没有话题的 Agent 用不了 `bridge-message`、`bridge-task` 和 `bridge-schedule`，因为 Bridge 按 Agent 找话题。除了所有者在话题里发 `/adopt` 接管（见[话题](topics.md)），Agent 也可以用 `bind` 自己绑定，用 `open` 另开话题，用 `ask` 请别的 Agent 做事。本文档讲这些命令和任务的结束、重新打开，以及控制面的处理。
 
 ## 结束任务（`end`）
 
@@ -135,25 +135,28 @@ Agent 要把一件事交给新的 Agent 另外做时，`bridge-task open` 在 `-
 
 ## 能指定什么（`targets`）
 
-`bridge-task targets` 列出 `--project` 能写的项目（名称和说明）和 `--agent-config` 能写的 Agent 配置（名称、机器、Agent 类型和说明）。
+`bridge-task targets` 列出 `open` 和 `ask` 的 `--project` 能写的项目（名称和说明）和 `--agent-config` 能写的 Agent 配置（名称、机器、Agent 类型和说明）。
 
 - 配置只列现在能启动的（`startableConfigs`：机器已启用、客户端在线）。
 - 调用方所在的话题是群成员开的时，只列对成员开放的。
 - 都不能启动时列表为空，命令提示告诉所有者。
 
-## Agent 向另一个聊天提请求（`ask`）
+## Agent 请另一个 Agent 做事（`ask`）
 
-`open` 是交接：提示词不公开，开话题的一方只知道它结束、卡住或者退出，拿不到它的回复。`ask` 是请另一个聊天里的 Agent 做一件事（例如群里的评审 Agent 评审一个合并请求）并拿到它的回复，请求的全文是公开的。分成独立的命令而不是 `open` 的选项，是因为同一个 `--prompt` 有时私下、有时发给一个群去读，容易泄露。
+`open` 是交接：提示词不公开，开话题的一方只知道它结束、卡住或者退出，拿不到它的回复。`ask` 是请另一个 Agent 做一件事并拿到它的回复，例如请群里的评审 Agent 评审一个合并请求，或者请某套 Agent 配置的 Agent 做一次评审或诊断；请求的全文是公开的。分成独立的命令而不是 `open` 的选项，是因为同一个 `--prompt` 有时私下、有时发给一个群去读，容易泄露。
 
 ### 请求
 
-`bridge-task ask --chat <聊天名称> --title <标题> --text <请求>`。
+`bridge-task ask [--chat <聊天名称>] [--project <项目名称>] [--agent-config <配置名称>] --title <标题> --text <请求>`。
 
-- 机器人在名称完全一致的聊天里发根消息，开头是「Agent：<标题>」，空一行后是请求的全文，所以群里能看到谁请求了什么。
-- 话题开在它下面，和有人在那个聊天里发了这条消息一样，项目、Agent 配置和机器按绑定和路由决定（绑定固定了 Agent 配置就用它）。
+- 机器人在名称完全一致的聊天里发根消息，开头是「Agent：<标题>」，空一行后是请求的全文，所以聊天里的人能看到谁请求了什么。
+- 不写 `--chat` 时和 `open` 一样用所有者的单聊（没有或有多个就拒绝并要求用 `--chat`）。按 Agent 配置请 Agent 做的，多是所有者自己的评审和诊断：单聊只有所有者看得到，请求的全文显示在根消息里也不会公开给别人。代价是单聊里的话题会变多。
+- 话题开在根消息下面，和有人在那个聊天里发了这条消息一样；没有用 `--project`、`--agent-config` 指定的，项目、Agent 配置和机器按绑定和路由决定（绑定固定了 Agent 配置就用它）。
+- `--project` 和 `--agent-config` 和 `open` 的完全一样（见上面的「指定项目和配置」）：名称照 `targets` 列出的写，群里固定的项目和配置不能换，配置要现在能启动，指定了的那一项不再交给模型。
 - 请求的全文是新话题 Agent 的第一条消息，前面带固定的标记「[发起话题的 Agent]」，和「[所有者]」「[名字（群成员）]」区分开。标记是固定文字，不含名字，群成员的显示名冒充不了。
 - 聊天可以属于另一个飞书应用。
-- `AgentTasks.ask` 和 `open` 共用 `postRoot` 和 `beginPrompted`。`open` 的根消息只有标题，提示词不带「[发起话题的 Agent]」标记，新话题记的是开它的话题（`openedBy`）而不是 `askedBy`，所以它的回复不交回去。
+- 所有检查（提请求的话题、标题、正文、聊天、项目和配置）都在发根消息之前做，不通过就拒绝，什么也不留下。
+- `AgentTasks.ask` 和 `open` 共用找聊天的 `chatOf`、检查项目和配置的 `choice`、发根消息的 `postRoot` 和开话题的 `beginPrompted`。`open` 的根消息只有标题，提示词不带「[发起话题的 Agent]」标记，新话题记的是开它的话题（`openedBy`）而不是 `askedBy`，所以它的回复不交回去。
 
 ### 长度
 
@@ -199,6 +202,7 @@ Agent 要把一件事交给新的 Agent 另外做时，`bridge-task open` 在 `-
 
 `bridge-task ask --topic <话题 ID> --text <消息>`（控制面的操作名是 `continue`）：
 
+- 不能和 `--chat`、`--title`、`--project`、`--agent-config` 一起用：话题已经开了，聊天、项目和配置都定了。这由命令按用法错误拒绝；控制面的 `continue` 不读这些字段，和它不读别的操作的字段一样。
 - 机器人在那个话题的线程里发「Agent：<消息>」，话题的 Agent 经和飞书消息、定时任务的 `into` 模式同一条路（`Topics.deliver`）收到它，带「[发起话题的 Agent]」标记。
 - Agent 在忙就排在后面，和飞书消息一样；话题已经结束、而且是 Bridge 启动的（`continuable`）就重新启动并恢复会话。
 - 只有提请求的话题才能接着问。以下情况拒绝：话题不存在、不是它问的、接管了已有 Agent 的话题（`adopted`）、等人选择 Agent 的话题、已经结束又不能重新启动的话题、绑定已删除或停用、机器人发不出消息。
@@ -207,11 +211,12 @@ Agent 要把一件事交给新的 Agent 另外做时，`bridge-task open` 在 `-
 ### 重启和协议
 
 - `askedBy` 和 `handbacks` 都在状态文件里，没有迁移（缺省就是「没有人问过」）。管理台的话题列表不显示 `handbacks`，因为里面是别的话题的回复原文。
-- `bridge-task` 经客户端的 `tasks` 请求把操作名当字符串转给控制面，所以 `ask`、`continue` 这样的新操作不需要客户端升级；`list`、`targets` 和 `open` 的字段 `project`、`agentConfig` 也原样转给控制面。但命令本身在调用方的机器上运行，那台机器上的 `bridge-task` 要更新才认识新选项和新操作。旧控制面收到不认识的操作会回答未知的操作，新命令在这样的控制面上会直接报这个错。
+- `bridge-task` 经客户端的 `tasks` 请求把操作名当字符串转给控制面，所以 `ask`、`continue` 这样的新操作不需要客户端升级；`list`、`targets`，以及 `open` 和 `ask` 的字段 `project`、`agentConfig` 也原样转给控制面，协议版本不用变。但命令本身在调用方的机器上运行，那台机器上的 `bridge-task` 要更新才认识新选项和新操作。旧控制面收到不认识的操作会回答未知的操作，新命令在这样的控制面上会直接报这个错。
+- 旧控制面收到不写 `chat` 的 `ask` 会回答需要 chat；收到写了 `project`、`agentConfig` 的 `ask` 不看这两项，照聊天的设置开话题。所以控制面和各机器的客户端要一起更新。
 
 ### 使用
 
-什么时候提由 `bridge` skill 说明：所有者要求，或所有者的长期要求里写明某类事（如评审）要请某个群的 Agent 做。请求是公开的，不能带所有者私下的对话。回复会自己到，不要用 `ol` 去读，也不要反复查看。
+什么时候提由 `bridge` skill 说明：所有者要求，或所有者的长期要求里写明某类事（如评审）要请某个群或某套 Agent 配置的 Agent 做。请求是公开的，不能带所有者私下的对话。Bridge 只认项目，不给对方传目录：要对方看的文件在请求里写绝对路径，对方在另一台机器上时读不到。回复会自己到，不要用 `ol` 去读，也不要反复查看。
 
 ## 实现
 

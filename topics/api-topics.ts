@@ -83,8 +83,8 @@ export async function postRoot(store: Store, send: Platforms['send'], a: App, ch
 // the message, so that the prompt is not signed with it (see Topics.signed), as it is the prompt of an agent and not of that person. An agent
 // that asks (see AgentTasks.ask) passes its topic as asker: the new topic records it, to give its replies back, and its first message is the
 // asker's, which its agent reads tagged as such. An agent that opens a topic (see AgentTasks.open) passes its topic as openedBy, which hears
-// how the new topic goes, and the project and the agent configuration that it chose, which routing then takes as they are (see
-// Lifecycle.route).
+// how the new topic goes. Either agent passes the project and the agent configuration that it chose, which routing then takes as they are
+// (see Lifecycle.route).
 export function beginPrompted(
   topics: Pick<Topics, 'begin'>,
   a: App,
