@@ -21880,3 +21880,72 @@ test('POST /api/resident/notice answers the access key only, not a console sessi
     fs.rmSync(dir, { recursive: true });
   }
 });
+test('draft results reach both a normal topic and a resident session without digest framing', async () => {
+  // Normal work topic: draft result is delivered when the agent is free, with no digest lead and with a draft-result thread notice.
+  const work = residentFixture({});
+  try {
+    await work.send({ messageId: 'om_1', content: '起草一条回复' });
+    await work.topics.sync(work.m, turnEndedList(work, 2));
+    const [topic] = work.store.data.topics;
+    const messages = new Messages(work.store, {
+      tasks: work.tasks,
+      topics: work.topics,
+      app: work.deps.app,
+      owner: () => work.m,
+      channel: () => 'fake-chat',
+      call: loose<Call>(async () => ({})),
+      send: async () => 'om_unused',
+      judgments: noJudgments,
+      judge: { timeoutMs: 60000 },
+      updateCard: work.deps.updateCard,
+      outbox: new Outbox(path.join(work.store.dir, 'outbox')),
+      prefix: false,
+    });
+    const delivery = {
+      id: 'del-work-1',
+      target: { sink: 'as-owner', to: { chatId: 'oc_prod', chatName: '产品讨论', chatType: 'group' } },
+    } as Parameters<Messages['tell']>[1];
+    messages.tell(topic, delivery, 'confirmed');
+    await work.topics.sync(work.m, turnEndedList(work, 2));
+    const prompt = promptsTo(work, topic.agent).at(-1)!;
+    assert.equal(prompt, '[Bridge] 你起草发到「产品讨论」的消息：所有者确认后发出了');
+    assert.ok(!prompt.includes('以下是助手整理的飞书消息摘要'));
+    const lastReplyCard = JSON.stringify(work.replies.at(-1)?.[3]);
+    assert.ok(lastReplyCard.includes('已把草稿的处理结果交给 Agent'));
+    assert.ok(!lastReplyCard.includes('新消息摘要'));
+  } finally {
+    work.close();
+  }
+  // Resident session: draft result enters the resident inbox as a notice, delivered without digest framing.
+  const resident = residentFixture();
+  try {
+    await resident.send({ messageId: 'om_1', content: '起草一条回复' });
+    await resident.topics.sync(resident.m, turnEndedList(resident, 2));
+    const [session] = resident.store.data.topics;
+    const messages = new Messages(resident.store, {
+      tasks: resident.tasks,
+      topics: resident.topics,
+      app: resident.deps.app,
+      owner: () => resident.m,
+      channel: () => 'fake-chat',
+      call: loose<Call>(async () => ({})),
+      send: async () => 'om_unused',
+      judgments: noJudgments,
+      judge: { timeoutMs: 60000 },
+      updateCard: resident.deps.updateCard,
+      outbox: new Outbox(path.join(resident.store.dir, 'outbox')),
+      prefix: false,
+    });
+    const delivery = {
+      id: 'del-resident-1',
+      target: { sink: 'as-owner', to: { chatId: 'oc_prod', chatName: '产品讨论', chatType: 'group' } },
+    } as Parameters<Messages['tell']>[1];
+    messages.tell(session, delivery, 'judge');
+    await resident.topics.drainInbox(resident.b);
+    const prompt = promptsTo(resident, session.agent).at(-1)!;
+    assert.equal(prompt, '[Bridge] 你起草发到「产品讨论」的消息：助手判断后直接发出了');
+    assert.ok(!prompt.includes('以下是助手整理的飞书消息摘要'));
+  } finally {
+    resident.close();
+  }
+});

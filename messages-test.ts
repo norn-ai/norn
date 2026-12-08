@@ -176,15 +176,14 @@ function fixture(
     }
     return t.taskId;
   };
-  const hold: Deps['topics']['hold'] = (t, { key, text }) => {
-    held.push({ topic: t.id, key, text });
-    return { created: true, pending: held.length };
+  const handOver: Deps['topics']['handOver'] = (t, { id, text }) => {
+    held.push({ topic: t.id, key: id, text });
   };
   const deps: Deps = {
     tasks,
     judgments,
     ...(options.judge && { judge: { timeoutMs: 300000 } }),
-    topics: { caller, queue, task, hold, post, openedByOwner: () => !options.memberOpened },
+    topics: { caller, queue, task, handOver, post, openedByOwner: () => !options.memberOpened },
     app: () => app,
     owner: ownerOf,
     channel: () => options.channel ?? channelName,
