@@ -1,4 +1,4 @@
-import { failedReleases, failures, markFailed, startTrial } from './launcher.mts';
+import { failedReleases, failures, forgetFailed, markFailed, startTrial } from './launcher.mts';
 import { stage, check, prune, releaseOf, signalUp, saveBody } from './release.ts';
 import type { Installation, Release } from './release.ts';
 // How the client of a machine keeps to the release that the control plane runs (see docs/releases.md). It learns that release from the
@@ -133,13 +133,14 @@ export class ClientRelease {
     startTrial(installed.root, 'client', { release: release.id, previous: installed.release });
     this.deps.exit();
   }
-  // Stages release from the control plane, without switching to it, for the control plane that is about to switch (see Updates).
+  // Stages release from the control plane, without switching to it, for the control plane that is about to switch (see Updates). The
+  // update is the owner's decision to try the release, so one that failed here before is tried again: its failure is forgotten, and the
+  // client follows it once the control plane runs it. One that does not load here fails again, and stops the update.
   async prepare(release: Release) {
     const { installed } = this.deps;
     if (!installed) throw coded('not_installed', '这台机器的客户端不是按发布版安装的，不会自己更新');
     if (release.id === installed.release) return {};
-    if (failedReleases(installed.root, 'client').includes(release.id))
-      throw coded('release_failed', failedHere(release.id));
+    forgetFailed(installed.root, 'client', release.id);
     await this.ready(installed, release);
     return {};
   }

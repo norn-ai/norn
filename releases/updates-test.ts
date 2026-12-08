@@ -98,7 +98,7 @@ test('a release that does not load on the control plane fails the update before 
 });
 test('a client that cannot prepare the release stops the update, which says which and why; a client that does not answer in time is not waited for, and one that runs no installed release is passed over', async () => {
   const refusing = await controlPlane({
-    answers: { 'machine-b': coded('release_failed', `${x} 之前在这台机器上没能正常运行`) },
+    answers: { 'machine-b': Error(`${x} 在这台机器上加载不了：cannot load ${x}`) },
   });
   try {
     const updates = refusing.updates();
@@ -110,7 +110,7 @@ test('a client that cannot prepare the release stops the update, which says whic
       id: 'm2',
       name: 'machine-b',
       state: 'failed',
-      error: `${x} 之前在这台机器上没能正常运行`,
+      error: `${x} 在这台机器上加载不了：cannot load ${x}`,
     });
     assert.deepEqual(refusing.restarts, []);
     assert.equal(currentRelease(refusing.root), w);

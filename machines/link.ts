@@ -252,8 +252,9 @@ export type ClientApi = OwnerApi & {
   // networkAgents: the agents of the runtime as the network lists them to other machines (see AgentNetwork.agents), with the same codes.
   networkAgents: { params: Timed<{}>; result: { agents: object[] } };
   // prepareRelease: stages release on this machine from the control plane and checks that it loads (see ClientRelease.prepare in
-  // follow.ts), without switching to it: the client switches once the control plane runs it. It rejects with code not_installed on a
-  // machine that does not run an installed release, release_failed for a release that did not come up here before, and with why otherwise.
+  // follow.ts), without switching to it: the client switches once the control plane runs it. A release that did not come up here before is
+  // tried again, since the owner asked for the update. It rejects with code not_installed on a machine that does not run an installed
+  // release, and with why when the release cannot be fetched, does not match its digest or does not load here.
   prepareRelease: { params: Timed<{ release: Release }>; result: {} };
 };
 // What the client of a machine asks of the control plane (see Clients): the hello with which its connection gets in, and the requests of

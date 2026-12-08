@@ -4,7 +4,7 @@ import path from 'node:path';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { ClientRelease, releaseUrl, announcedRelease } from './follow.ts';
-import { currentRelease, failures, layout, markFailed, pointCurrent, readTrial } from './launcher.mts';
+import { currentRelease, failedReleases, failures, layout, markFailed, pointCurrent, readTrial } from './launcher.mts';
 import { assetFile } from './release.ts';
 import { assert, type Thrown } from '../testing/fixtures.ts';
 import { fakeRoot, fakeRelease, idOf, packedRelease } from '../testing/releases.ts';
@@ -172,7 +172,7 @@ test('a client that the control plane refuses follows a release that failed on i
     fs.rmSync(f.root, { recursive: true });
   }
 });
-test('a client prepares a release that the control plane names without switching to it; it refuses one that did not come up here, and a client that runs no installed release prepares nothing and never follows', async () => {
+test('a client prepares a release that the control plane names without switching to it; one that failed here before is tried again, since the owner asked for the update, and a client that runs no installed release prepares nothing and never follows', async () => {
   const packed = packedRelease(x),
     broken = packedRelease(y, { check: 'fail' }),
     cp = await fakeControlPlane({ [x]: packed.file, [y]: broken.file });
@@ -186,10 +186,14 @@ test('a client prepares a release that the control plane names without switching
     assert.equal(readTrial(f.root, 'client'), null);
     assert.deepEqual(f.exits, []);
     await assert.rejects(f.release.prepare(broken.release), (e: Thrown) => e.message.includes('加载不了'));
-    await assert.rejects(
-      f.release.prepare(broken.release),
-      (e: Thrown) => e.code === 'release_failed' && e.message === `${y} 之前在这台机器上没能正常运行`,
-    );
+    assert.deepEqual(failedReleases(f.root, 'client'), [y]);
+    // An update that the owner asked for tries a release that failed here again: one that still does not load fails the prepare again,
+    // and one that failed its trial before is prepared, and is no longer failed here.
+    await assert.rejects(f.release.prepare(broken.release), (e: Thrown) => e.message.includes('加载不了'));
+    assert.equal(cp.downloads, 2);
+    markFailed(f.root, 'client', x);
+    assert.deepEqual(await f.release.prepare(packed.release), {});
+    assert.deepEqual(failedReleases(f.root, 'client'), [y]);
     const checkout = new ClientRelease({
       installed: null,
       base: cp.base,
