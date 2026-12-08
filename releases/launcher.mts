@@ -12,7 +12,7 @@
 //   versions/<release>/          one directory per release, as its asset unpacks
 //   current                      a link to versions/<release>, relative, which the services run
 //   update/trial-<role>.json     {release, previous}: a role switched to release and has not shown yet that it comes up
-//   update/failed-<role>.json    the releases that did not come up for the role here, newest last
+//   update/failed-<role>.json    [{release, at}]: the releases whose latest trial failed for the role here, latest failure last
 //   update/up-<role>             what the running entry of the role writes once it is up (see upFileVariable)
 import fs from 'node:fs';
 import path from 'node:path';
@@ -28,6 +28,9 @@ export const entries: Record<Role, string> = { client: 'bin/bridge-client.ts', s
 export const upFileVariable = 'NORN_UP_FILE';
 // A switch that has not shown yet that it comes up: the release the role switched to, and the one it ran before, which it goes back to.
 export type Trial = { release: string; previous: string };
+// A release whose latest trial failed here, and when, in milliseconds since 1970: a refused client tries it again after a while (see
+// follow.ts), since the failure may have come from outside the release, such as a network that was down.
+export type Failure = { release: string; at: number };
 // The most failed releases that a role remembers.
 const failedLimit = 20;
 
@@ -94,20 +97,25 @@ function endTrial(root: string, role: Role, release: string) {
   if (readTrial(root, role)?.release === release) fs.rmSync(layout(root).trial(role), { force: true });
 }
 
-export function failedReleases(root: string, role: Role): string[] {
+// The releases whose latest trial failed for role here, each with the time of that failure, the latest failure last.
+export function failures(root: string, role: Role): Failure[] {
   const failed = readJson(layout(root).failed(role));
-  return Array.isArray(failed) ? failed.filter((r): r is string => typeof r === 'string') : [];
+  if (!Array.isArray(failed)) return [];
+  return failed.filter((f): f is Failure => typeof f?.release === 'string' && Number.isFinite(f.at));
 }
 
-export function markFailed(root: string, role: Role, release: string) {
-  const failed = failedReleases(root, role).filter((r) => r !== release);
-  writeJson(layout(root).failed(role), [...failed, release].slice(-failedLimit));
+export const failedReleases = (root: string, role: Role) => failures(root, role).map((f) => f.release);
+
+// Remembers that release failed for role here at the time at, in place of an earlier failure of it.
+export function markFailed(root: string, role: Role, release: string, at = Date.now()) {
+  const others = failures(root, role).filter((f) => f.release !== release);
+  writeJson(layout(root).failed(role), [...others, { release, at }].slice(-failedLimit));
 }
 
 export function forgetFailed(root: string, role: Role, release: string) {
   writeJson(
     layout(root).failed(role),
-    failedReleases(root, role).filter((r) => r !== release),
+    failures(root, role).filter((f) => f.release !== release),
   );
 }
 
@@ -166,6 +174,8 @@ export function launch(
   async function watch(trial: Trial) {
     const passed = await settled();
     if (passed) {
+      // A release that came up here is no longer failed here, whatever made it fail before.
+      forgetFailed(root, role, trial.release);
       endTrial(root, role, trial.release);
       log(`${trial.release} 已经正常运行`);
       return exited;

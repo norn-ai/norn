@@ -10,6 +10,7 @@ import {
   readTrial,
   startTrial,
   failedReleases,
+  failures,
   markFailed,
   forgetFailed,
 } from './launcher.mts';
@@ -31,11 +32,17 @@ test('current names the running release by a relative link that a switch replace
     assert.equal(currentRelease(root), c);
     assert.deepEqual(readTrial(root, 'client'), { release: c, previous: b });
     assert.equal(readTrial(root, 'server'), null);
-    for (let n = 0; n < 25; n++) markFailed(root, 'client', idOf(n));
-    markFailed(root, 'client', idOf(24));
-    const failed = failedReleases(root, 'client');
+    for (let n = 0; n < 25; n++) markFailed(root, 'client', idOf(n), 1000 + n);
+    markFailed(root, 'client', idOf(24), 2000);
+    const failed = [
+      ...[...Array(19).keys()].map((n) => ({ release: idOf(n + 5), at: 1005 + n })),
+      { release: idOf(24), at: 2000 },
+    ];
+    assert.deepEqual(failures(root, 'client'), failed);
+    // The file is read by every later release (see docs/releases.md): an array of {release, at}, the latest failure last.
+    assert.deepEqual(JSON.parse(fs.readFileSync(layout(root).failed('client'), 'utf8')), failed);
     assert.deepEqual(
-      failed,
+      failedReleases(root, 'client'),
       [...Array(20).keys()].map((n) => idOf(n + 5)),
     );
     forgetFailed(root, 'client', idOf(7));
@@ -64,11 +71,12 @@ test('the launcher copied to the root of an installation runs the entry of its r
     fs.rmSync(root, { recursive: true });
   }
 });
-test('a release on trial that signals up and keeps running for the settling time passes: its trial ends and it keeps running until it is stopped', async () => {
+test('a release on trial that signals up and keeps running for the settling time passes: its trial ends, a failure of it here before is forgotten, and it keeps running until it is stopped', async () => {
   const root = fakeRoot();
   try {
     fakeRelease(root, a, { up: true });
     fakeRelease(root, b);
+    markFailed(root, 'client', a, 1);
     startTrial(root, 'client', { release: a, previous: b });
     const run = launch(root, 'client', quick);
     await until(() => !fs.existsSync(layout(root).trial('client')), 'the trial passed');
@@ -116,9 +124,12 @@ test('a release on trial that exits before it signals up, exits while it settles
       startTrial(root, 'server', { release: a, previous: b });
       // An up signal left by an earlier run does not count.
       fs.writeFileSync(layout(root).up('server'), a);
+      const before = Date.now();
       assert.equal(await launch(root, 'server', quick).done, 1, what);
       assert.equal(currentRelease(root), b, what);
-      assert.deepEqual(failedReleases(root, 'server'), [a], what);
+      const [failure, ...more] = failures(root, 'server');
+      assert.deepEqual([failure.release, more], [a, []], what);
+      assert.ok(failure.at >= before && failure.at <= Date.now(), `${what}: the failure has its time`);
       assert.equal(readTrial(root, 'server'), null, what);
       if (what === 'never signals up') assert.deepEqual(stopsOf(root, a), ['SIGTERM']);
     } finally {
@@ -167,6 +178,6 @@ test('the launcher stays as it is: every installed machine keeps the copy it was
   const launcher = fs.readFileSync(path.join(import.meta.dirname, 'launcher.mts'));
   assert.equal(
     crypto.createHash('sha256').update(launcher).digest('hex'),
-    'e58d977d7c68ae171993fccf76ed9d1c102fc15644bd00bd8fe228e13f31a412',
+    'c977b633ff838b5346ec82648d6f462d19866ad1fa14c7f5ce29045f7a8d2bd2',
   );
 });

@@ -4,7 +4,7 @@ import path from 'node:path';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { ClientRelease, releaseUrl, announcedRelease } from './follow.ts';
-import { currentRelease, failedReleases, layout, markFailed, pointCurrent, readTrial } from './launcher.mts';
+import { currentRelease, failures, layout, markFailed, pointCurrent, readTrial } from './launcher.mts';
 import { assetFile } from './release.ts';
 import { assert, type Thrown } from '../testing/fixtures.ts';
 import { fakeRoot, fakeRelease, idOf, packedRelease } from '../testing/releases.ts';
@@ -100,7 +100,7 @@ test('a release that does not load on the machine is not switched to and counts 
   const f = installed(cp.base, () => now);
   try {
     await f.release.follow(broken.release);
-    assert.deepEqual(failedReleases(f.root, 'client'), [x]);
+    assert.deepEqual(failures(f.root, 'client'), [{ release: x, at: 0 }]);
     assert.equal(currentRelease(f.root), w);
     assert.deepEqual(f.exits, []);
     assert.match(
@@ -133,6 +133,37 @@ test('a client refused for another protocol asks the control plane for its relea
     cp.running = packed.release;
     assert.deepEqual(await announcedRelease(cp.base, 'tok'), packed.release);
     await f.release.refused();
+    assert.equal(currentRelease(f.root), x);
+    assert.deepEqual(f.exits, [1]);
+  } finally {
+    cp.close();
+    packed.remove();
+    fs.rmSync(f.root, { recursive: true });
+  }
+});
+test('a client that the control plane refuses follows a release that failed on its machine again, 30 minutes after its last failure there at the soonest, since its own release cannot work with that control plane anyway; a client that is let in keeps passing it over', async () => {
+  const packed = packedRelease(x),
+    cp = await fakeControlPlane({ [x]: packed.file });
+  let now = 10_000_000;
+  const f = installed(cp.base, () => now);
+  try {
+    cp.running = packed.release;
+    markFailed(f.root, 'client', x, now);
+    now += 29 * 60000;
+    await f.release.refused();
+    await f.release.refused();
+    assert.equal(currentRelease(f.root), w);
+    assert.equal(cp.downloads, 0);
+    assert.equal(
+      f.logged.filter((line) => line.includes(`${x} 之前在这台机器上没能正常运行，失败 30 分钟后再试`)).length,
+      1,
+    );
+    now += 2 * 60000;
+    await f.release.follow(packed.release);
+    assert.equal(currentRelease(f.root), w, 'a client that is let in does not take it again');
+    await f.release.refused();
+    assert.equal(cp.downloads, 1);
+    assert.deepEqual(readTrial(f.root, 'client'), { release: x, previous: w });
     assert.equal(currentRelease(f.root), x);
     assert.deepEqual(f.exits, [1]);
   } finally {

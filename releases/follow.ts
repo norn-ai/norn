@@ -1,4 +1,4 @@
-import { failedReleases, markFailed, startTrial } from './launcher.mts';
+import { failedReleases, failures, markFailed, startTrial } from './launcher.mts';
 import { stage, check, prune, releaseOf, signalUp, saveBody } from './release.ts';
 import type { Installation, Release } from './release.ts';
 // How the client of a machine keeps to the release that the control plane runs (see docs/releases.md). It learns that release from the
@@ -57,6 +57,9 @@ type Deps = {
 // How long a release that could not be fetched or staged waits before the client tries it again: a refused client asks at every
 // reconnect, every 30 seconds at most, and should not download the asset that often.
 const retryMs = 5 * 60000;
+// How long after its latest failure here a client that the control plane refuses tries that release again (see follow): long enough that
+// a release that cannot run here does not keep the machine switching back and forth, short enough that a passing outage strands no one.
+const retryFailedMs = 30 * 60000;
 export class ClientRelease {
   declare deps: Required<Deps>;
   declare following: Promise<void> | null;
@@ -86,19 +89,29 @@ export class ClientRelease {
   async refused() {
     if (!this.deps.installed) return;
     try {
-      await this.follow(await announcedRelease(this.deps.base, this.deps.token));
+      await this.follow(await announcedRelease(this.deps.base, this.deps.token), { refused: true });
     } catch (e) {
       this.deps.log(`没能向控制面问到它运行的发布版：${e.message}`);
     }
   }
   // Switches to release, the one that the control plane runs, when it is another than this client's: it stages and checks it, starts its
-  // trial (see launcher.mts) and exits. It never switches to a release that did not come up here, and one switch runs at a time.
-  follow(release: Release | null) {
+  // trial (see launcher.mts) and exits; one switch runs at a time. A release whose latest trial here failed is passed over by a client that
+  // the control plane lets in, which works as it is. A client that the control plane refuses cannot work at all with its own release, and
+  // the failure may have come from outside the release (a network that was down, a control plane that went back during the trial), so it
+  // tries the release again once retryFailedMs passed since that failure.
+  follow(release: Release | null, { refused = false } = {}) {
     const { installed, log, now } = this.deps;
     if (!installed || !release || release.id === installed.release) return Promise.resolve();
-    if (failedReleases(installed.root, 'client').includes(release.id)) {
-      if (!this.reported.has(release.id)) log(`控制面运行 ${release.id}，${failedHere(release.id)}，不切换过去`);
-      this.reported.add(release.id);
+    const failure = failures(installed.root, 'client').find((f) => f.release === release.id);
+    if (failure && !(refused && now() - failure.at >= retryFailedMs)) {
+      const key = `${failure.release} ${failure.at} ${refused}`;
+      if (!this.reported.has(key))
+        log(
+          refused
+            ? `控制面运行 ${release.id}，拒绝了这台机器的客户端；${failedHere(release.id)}，失败 30 分钟后再试`
+            : `控制面运行 ${release.id}，${failedHere(release.id)}，不切换过去`,
+        );
+      this.reported.add(key);
       return Promise.resolve();
     }
     if (this.following) return this.following;
@@ -137,7 +150,7 @@ export class ClientRelease {
     try {
       await check(dir, 'client');
     } catch (e) {
-      markFailed(installed.root, 'client', release.id);
+      markFailed(installed.root, 'client', release.id, this.deps.now());
       throw e;
     }
     prune(installed.root);
