@@ -309,6 +309,23 @@ export type Card = {
 };
 // An OpenAPI request of Bridge as a test reads it.
 export type ApiRequest = { method: string; url: string; data: Record<string, any>; params?: Record<string, any> };
+// A message of a thread: sent at time at by ou_<who> (or by the app when who is cli_bot), with content text.
+export const threadMessage = (
+  messageId: string,
+  at: number,
+  who: string,
+  content: string,
+  fields: Partial<ThreadMessage> = {},
+) =>
+  ({
+    messageId,
+    createdAt: at,
+    senderId: who === 'cli_bot' ? 'cli_a' : 'ou_' + who,
+    senderType: who === 'cli_bot' ? 'app' : 'user',
+    content,
+    resources: [],
+    ...fields,
+  }) as ThreadMessage;
 // The thread of a topic fixture (see f.thread): its messages in any order, the members of the chat, f.thread.fail to refuse the reading
 // with, and the readings as [app id, message id, after, limit].
 type ThreadFake = {

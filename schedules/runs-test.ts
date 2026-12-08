@@ -234,6 +234,7 @@ test('bridge-schedule send posts a bot message with real @ mentions into the bou
     await f.send({
       messageId: 'om_reply_1',
       rootId: 'om_post_1',
+      threadId: 'omt_post_1',
       replyToMessageId: 'om_post_1',
       senderId: 'ou_zhang',
       senderName: '张三',

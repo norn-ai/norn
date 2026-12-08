@@ -312,7 +312,12 @@ export type Message = Pick<NormalizedMessage, 'messageId' | 'content'> & {
 // owner, Topics works out from senderId and senderName (see senderOf).
 export type Inbound = Message &
   Pick<NormalizedMessage, 'rawContentType'> &
-  Partial<Pick<NormalizedMessage, 'rootId' | 'replyToMessageId' | 'mentionedBot' | 'senderId' | 'senderName'>>;
+  Partial<
+    Pick<
+      NormalizedMessage,
+      'rootId' | 'threadId' | 'replyToMessageId' | 'mentionedBot' | 'senderId' | 'senderName' | 'createTime'
+    >
+  >;
 type Deps = Pick<
   Operations,
   'storeFile' | 'removeDirectory' | 'prepareWorkspace' | 'removeWorkspace' | 'prepareLaunch'
@@ -504,7 +509,8 @@ export class Topics {
       );
       return;
     }
-    const rootId = msg.rootId || msg.messageId,
+    const place = this.topicPlace(b, msg),
+      { rootId } = place,
       drafted = this.topicOfDraftCard(a, b, msg),
       t = drafted ?? this.workTopic(b, rootId);
     // A reply to a draft card is the owner talking in the topic of the draft, whose binding may be another chat's.
@@ -512,13 +518,15 @@ export class Topics {
     if (this.goesToResident(b, msg, t)) return this.toResident(a, b, msg);
     // A message in a thread has earlier messages of the thread that its agent may not have seen. A reply to a draft card is in the thread of
     // the card in the owner's direct chat, which is not the thread of the topic.
-    if (msg.rootId && !drafted) msg = { ...msg, inThread: true };
+    if (place.inThread && !drafted) msg = { ...msg, inThread: true };
     if (!msg.messageId || t?.messageIds.includes(msg.messageId)) return;
     const text = msg.content.trim();
     if (!t) {
-      // A root message has no root id; in a thread the command is a message to the agent like any other.
-      if (!msg.rootId && text === slash.adopt) return this.offer(a, b, msg);
-      if (!msg.rootId && text === slash.stop) return this.stopChat(a, b, msg);
+      // A command in the message that would be the root of its topic is a command of the chat; in a topic's thread or chain it is a message to
+      // the agent like any other.
+      const isRoot = rootId === msg.messageId;
+      if (isRoot && text === slash.adopt) return this.offer(a, b, msg);
+      if (isRoot && text === slash.stop) return this.stopChat(a, b, msg);
       const repliedIds = [msg.rootId, msg.replyToMessageId].filter((x): x is string => Boolean(x));
       const sent = repliedIds.length ? this.findScheduleMessage?.(b.id, repliedIds) : undefined;
       const openingMsg: Message = sent
@@ -548,6 +556,19 @@ export class Topics {
     // The commands mean nothing to a topic whose agent is gone, which any other message starts again (see continuable).
     if (t.state === 'closed' && [slash.stop, slash.release].includes(text)) return;
     return this.deliver(a, b, t, msg, { reaction: msg.messageId });
+  }
+  // Where message msg of binding b belongs, the one place that decides which message is the root of its topic: rootId, and whether the
+  // message is in a thread that has messages before it (inThread, see Message). In a direct chat, and in a Feishu thread, the root is the one
+  // that Feishu names, and a message without one is its own root. A quote reply in the main flow of a group, which has the root of its chain
+  // as rootId and no threadId, goes on in the topic that the root of its chain or the message it quotes is the root of, and otherwise it is
+  // the root of a new topic, so that the replies and the COT go under the message that was written and not under the first of the chain.
+  topicPlace(b: Binding, msg: Inbound) {
+    const named = msg.rootId || msg.messageId;
+    if (b.chatType === 'p2p' || msg.threadId) return { rootId: named, inThread: Boolean(msg.rootId) };
+    const quoted = [msg.rootId, msg.replyToMessageId].filter((id): id is string => Boolean(id));
+    const joined = quoted.find((id) => this.workTopic(b, id));
+    if (joined) return { rootId: joined, inThread: true };
+    return { rootId: msg.messageId, inThread: false };
   }
   // The topic of binding b whose thread has root rootId: a work topic, since the resident agent of a direct chat has no thread of its own.
   workTopic(b: Binding, rootId: string) {
@@ -1232,7 +1253,7 @@ export class Topics {
   // A message of a kind that Bridge cannot forward gets a notice in its thread, which opens no topic. Never rejects.
   async unsupported(a: App, b: Binding, msg: Inbound) {
     try {
-      await this.reply(a, b.chatId, msg.rootId || msg.messageId, { card: notice(unsupportedNotice) });
+      await this.reply(a, b.chatId, this.topicPlace(b, msg).rootId, { card: notice(unsupportedNotice) });
     } catch (e) {
       this.store.log('话题通知', `${b.name}：${brief(e)}`, 'error');
     }
