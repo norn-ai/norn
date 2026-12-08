@@ -5,7 +5,7 @@ import { bareMention, supported } from '../feishu/platform.ts';
 import { titleOf } from '../feishu/attachments.ts';
 import { slash } from './commands.ts';
 import { readTimeoutMs } from '../feishu/thread-context.ts';
-import { openToMembers, senderOf, senderTag } from './access.ts';
+import { openToMembers, roleOf, senderOf, senderTag } from './access.ts';
 import { threadSinkName } from './thread-sink.ts';
 import { rotationAt } from './resident.ts';
 import type { LaunchKnowledgeBase } from './agent-start.ts';
@@ -368,11 +368,12 @@ export class Topics {
     if (bare) msg = { ...msg, content: bareMentionText };
     const sender = senderOf(a, msg);
     if (sender) msg = { ...msg, sender };
-    // The commands decide about topics and agents, which only an owner does: a member's is neither run nor passed on to the agent.
+    // The commands decide about topics and agents, which only an owner does: a member's, or another bot's, is neither run nor passed on to
+    // the agent.
     if (sender && !sender.owner && [slash.adopt, slash.release, slash.stop].includes(msg.content.trim())) {
       this.store.log(
         '话题命令',
-        `${b.name}：忽略了群成员 ${sender.name ?? sender.id} 的 ${msg.content.trim()}，命令只有所有者可以用`,
+        `${b.name}：忽略了${roleOf(sender)} ${sender.name ?? sender.id} 的 ${msg.content.trim()}，命令只有所有者可以用`,
       );
       return;
     }

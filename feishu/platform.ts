@@ -11,7 +11,7 @@ import type {
 import { text, uuid, enqueue } from '../store/core.ts';
 import type { Store } from '../store/core.ts';
 import { registerCommands } from '../topics/commands.ts';
-import { isOwner, openToMembers } from '../topics/access.ts';
+import { isBotMessage, isOwner, openToMembers } from '../topics/access.ts';
 import type { App, AppDomain, Binding, SeenBot, State, TriggerMessage } from '../store/state.ts';
 import type { Click } from './request-cards.ts';
 import type { Attachment } from './attachments.ts';
@@ -310,9 +310,6 @@ export const mayHaveSent = (e: { code?: unknown }) => e.code === 'send_timeout' 
 // Bridge takes every message of a person. Mentions are left to routing and topic handling.
 export const routable = (msg: Pick<NormalizedMessage, 'senderType' | 'senderId'>) =>
   msg.senderType === 'user' && Boolean(msg.senderId);
-// Whether a message came from a bot or app (Feishu events use 'bot' or 'app').
-export const isBotMessage = (msg: Pick<NormalizedMessage, 'senderType'>) =>
-  msg.senderType === 'bot' || msg.senderType === 'app';
 
 type RawSender = { sender?: { id?: unknown; sender_id?: { open_id?: unknown; app_id?: unknown } } };
 
@@ -376,6 +373,9 @@ export function bareMention(
 ) {
   return supported(msg) && !msg.content?.trim() && Boolean(msg.mentionedBot) && Boolean(msg.rootId);
 }
+// Whether the topics of a bound chat take message msg: what an agent can be prompted with, a bare mention in a thread, and the kinds that
+// Bridge cannot forward, which get a notice (see Topics.handle). An empty message at the root of the chat and an overlong one are dropped.
+const takenByTopics = (msg: NormalizedMessage) => forwardable(msg) || bareMention(msg) || !supported(msg);
 // A failed download of a message resource: Feishu answers with a JSON body, which a stream response carries as a stream. Keeps Feishu's
 // code like openApi; any other failure stays as it is.
 async function resourceError(e: Error & { response?: { data?: any } }) {
@@ -422,9 +422,9 @@ export class Platforms {
   // name from Feishu; see autoBind, which uses it through enqueue so that two @-mentions that arrive before the first is done share one
   // binding instead of making two.
   declare autoBinding: Map<string, Promise<unknown>>;
-  // onMessage(app,binding,msg) receives every allowed message of a bound chat; onUnbound(app,msg) the ones that ask for a binding;
-  // onCardAction(app,evt) every card click of a person on the allowlist and returns the callback response; onBotMessage receives messages
-  // from other bots in enabled bound groups. fetch downloads bot avatars.
+  // onMessage(app,binding,msg) receives every allowed message of a bound chat, a person's or another bot's that @-mentions the bot;
+  // onUnbound(app,msg) the ones that ask for a binding; onCardAction(app,evt) every card click of a person on the allowlist and returns the
+  // callback response; onBotMessage receives every message of other bots in enabled bound groups. fetch downloads bot avatars.
   constructor(
     store: Store,
     {
@@ -720,71 +720,80 @@ export class Platforms {
       return binding;
     });
   }
-  // A message of an owner goes to the chat's binding, or asks for one; a message of anyone else only to a binding that is open to the members
-  // of its group (see openToMembers), or that triggers an app's unboundGroups default under the same access rule, which is checked before
-  // falling back to the binding card (see autoBind). Direct chats never get the automatic default: only a group can have a project, and
-  // only the owner talks in a direct chat anyway. Chats without a binding are otherwise the owners' alone. Messages from other bots in
-  // enabled bound groups are routed to onBotMessage (never opening topics or counting as human messages) and recorded in the binding's
-  // seenBots.
+  // A message to app a from a person (see receiveFromPerson) or from another bot (see receiveFromBot); a disabled app takes neither.
   receive(a: App, msg: NormalizedMessage) {
     if (!a.enabled) return;
-    if (routable(msg)) {
-      const owner = isOwner(a, msg.senderId),
-        b = this.store.data.bindings.find((x) => x.appId === a.id && x.chatId === msg.chatId);
-      // A bound chat takes what an agent can be prompted with, a bare mention in a thread, and the kinds that Bridge cannot forward, which get a
-      // notice (see Topics.handle).
-      if (b) {
-        if (!owner && !openToMembers(b)) return;
-        if (b.enabled && (forwardable(msg) || bareMention(msg) || !supported(msg))) this.onMessage(a, b, msg);
-      }
-      // An unbound group whose app has an unboundGroups default gets its binding the moment someone it allows mentions the bot, and the
-      // message that triggered it starts right away, like any message of a chat that was already bound.
-      else if (
-        msg.chatType === 'group' &&
-        msg.mentionedBot &&
-        a.unboundGroups &&
-        (owner || a.unboundGroups.access === 'members')
-      ) {
-        // Returned, not fired and forgotten, so a caller that awaits receive (such as a test) sees the binding and the message land
-        // before it goes on; the event handler that calls receive otherwise never awaits it.
-        return this.autoBind(a, msg.chatId)
-          .then((bound) => {
-            if (bound.enabled && (forwardable(msg) || bareMention(msg) || !supported(msg)))
-              this.onMessage(a, bound, msg);
-          })
-          .catch((e) => this.store.log('会话绑定', `${a.name}：按默认配置绑定未能完成，${e.message}`, 'error'));
-      }
-      // A chat without a binding asks for one, whatever the message holds: a direct chat with any message, a group only by mentioning the bot.
-      else if (owner && (msg.chatType === 'p2p' || msg.mentionedBot)) this.onUnbound(a, msg);
-      return;
+    if (routable(msg)) return this.receiveFromPerson(a, msg);
+    if (isBotMessage(msg) && msg.messageId) return this.receiveFromBot(a, msg);
+  }
+  // A message of an owner goes to the chat's binding, or asks for one; a message of anyone else only to a binding that is open to the members
+  // of its group (see toTopics), or that triggers an app's unboundGroups default under the same access rule, which is checked before
+  // falling back to the binding card (see autoBind). Direct chats never get the automatic default: only a group can have a project, and
+  // only the owner talks in a direct chat anyway. Chats without a binding are otherwise the owners' alone.
+  receiveFromPerson(a: App, msg: NormalizedMessage) {
+    const owner = isOwner(a, msg.senderId),
+      b = this.store.data.bindings.find((x) => x.appId === a.id && x.chatId === msg.chatId);
+    if (b) return this.toTopics(a, b, msg, owner);
+    // An unbound group whose app has an unboundGroups default gets its binding the moment someone it allows mentions the bot, and the
+    // message that triggered it starts right away, like any message of a chat that was already bound.
+    if (
+      msg.chatType === 'group' &&
+      msg.mentionedBot &&
+      a.unboundGroups &&
+      (owner || a.unboundGroups.access === 'members')
+    ) {
+      // Returned, not fired and forgotten, so a caller that awaits receive (such as a test) sees the binding and the message land
+      // before it goes on; the event handler that calls receive otherwise never awaits it.
+      return this.autoBind(a, msg.chatId)
+        .then((bound) => this.toTopics(a, bound, msg, owner))
+        .catch((e) => this.store.log('会话绑定', `${a.name}：按默认配置绑定未能完成，${e.message}`, 'error'));
     }
-    if (!isBotMessage(msg) || !msg.messageId) return;
+    // A chat without a binding asks for one, whatever the message holds: a direct chat with any message, a group only by mentioning the bot.
+    if (owner && (msg.chatType === 'p2p' || msg.mentionedBot)) this.onUnbound(a, msg);
+  }
+  // Passes message msg of bound chat b to its topics (see Topics.handle), the one way there for a person and another bot alike: when its
+  // sender may write to the bot in the chat, which an owner always may and anyone else only where the binding is open to the members of its
+  // group (see openToMembers), and when the binding is on and the topics take the message (see takenByTopics).
+  toTopics(a: App, b: Binding, msg: NormalizedMessage, owner: boolean) {
+    if (!owner && !openToMembers(b)) return;
+    if (b.enabled && takenByTopics(msg)) this.onMessage(a, b, msg);
+  }
+  // A message of another bot in an enabled group binding, which Feishu delivers only to an app that may read the messages of bots in
+  // groups; other chats ignore it. Its sender comes from the event (see botSenderId), else from the message API, since Feishu's events
+  // for bots sometimes carry no sender id. The read of the message API is returned, not fired and forgotten, so that a caller that
+  // awaits receive (such as a test) sees where the message went.
+  receiveFromBot(a: App, msg: NormalizedMessage) {
     const b = this.store.data.bindings.find((x) => x.appId === a.id && x.chatId === msg.chatId);
     if (!b || !b.enabled || b.chatType !== 'group') return;
-    const initialId = botSenderId(msg);
-    if (isOwnBot(a, initialId, msg)) return;
-    const dispatch = (senderId: string) => {
-      if (isOwnBot(a, senderId, msg)) return;
-      const at = msg.createTime || Date.now();
-      recordSeenBot(this.store, b, senderId, msg.senderName, at);
-      this.onBotMessage?.(a, b, {
-        messageId: msg.messageId,
-        chatId: msg.chatId,
-        senderId,
-        ...(msg.senderName?.trim() && { senderName: msg.senderName.trim() }),
-        createTime: at,
-        contentType: msg.rawContentType || '',
-        content: (msg.content || '').trim(),
-      });
-    };
-    if (initialId) {
-      dispatch(initialId);
-      return;
-    }
-    // Feishu bot message events sometimes omit sender_id.open_id; look up the message API to recover sender.id (cli_...) when possible.
-    void this.getMessage(a, msg.messageId)
-      .then((item) => dispatch(item?.sender?.id ?? ''))
-      .catch(() => dispatch(''));
+    const known = botSenderId(msg);
+    if (known) return this.dispatchFromBot(a, b, msg, known);
+    return this.getMessage(a, msg.messageId)
+      .then(
+        (item) => item?.sender?.id ?? '',
+        () => '',
+      )
+      .then((senderId) => this.dispatchFromBot(a, b, msg, senderId));
+  }
+  // A message of another bot in group binding b, sent by senderId, which is empty when Bridge could not tell who sent it. The bot's own
+  // messages are dropped. Every other one, whatever its kind, cards too, goes to the automations that wait for messages of bots (see
+  // Schedules.receiveMessage) and is recorded in the binding's seenBots. One that @-mentions the bot is also a request to it, as a
+  // member's would be: it takes a member's way to the topics (see toTopics), so the binding's access decides whether it opens a topic
+  // or speaks in one, and Topics tags it as another bot (see senderOf). One without a known sender stays out of the topics, where a
+  // message without a sender would count as the owner's.
+  dispatchFromBot(a: App, b: Binding, msg: NormalizedMessage, senderId: string) {
+    if (isOwnBot(a, senderId, msg)) return;
+    const at = msg.createTime || Date.now();
+    recordSeenBot(this.store, b, senderId, msg.senderName, at);
+    this.onBotMessage?.(a, b, {
+      messageId: msg.messageId,
+      chatId: msg.chatId,
+      senderId,
+      ...(msg.senderName?.trim() && { senderName: msg.senderName.trim() }),
+      createTime: at,
+      contentType: msg.rawContentType || '',
+      content: (msg.content || '').trim(),
+    });
+    if (msg.mentionedBot && senderId) this.toTopics(a, b, { ...msg, senderId }, false);
   }
   // Every card of Bridge asks for a decision of an owner: a permission request, a draft, a schedule, an adoption, a binding. A click of anyone
   // else, who can click in a chat that is open to its members, is answered here with a toast, before any card handler sees it. The value of

@@ -1,6 +1,9 @@
 import test from 'node:test';
 import type { FakeRuntimes } from '../testing/fake-runtime.ts';
-import { assert, topicFixture } from '../testing/fixtures.ts';
+import type { NormalizedMessage } from '@larksuite/channel';
+import type { TriggerMessage } from '../store/state.ts';
+import { Platforms } from '../feishu/platform.ts';
+import { allowed, assert, topicFixture, until } from '../testing/fixtures.ts';
 // The bot path for colleagues: a binding that is open to the members of its group lets them write to the bot, and only the owner decides.
 const member = { senderId: 'ou_member', senderName: '赵六' };
 const prompts = (f: { rt: FakeRuntimes }) => f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text);
@@ -87,6 +90,71 @@ test('/stop, /release and /adopt from a member do nothing, in a thread and at th
     // The owner's command still works.
     await f.send({ messageId: 'om_o', rootId: 'om_1', content: '/stop' });
     assert.ok(f.rt.calls.length > calls);
+  } finally {
+    f.close();
+  }
+});
+// Another bot that @-mentions the bot counts as a member of the group: it takes the path of a member's message, and never the owner's.
+const reviewBot = { senderType: 'bot', senderId: 'ou_review_bot', senderName: '评审助手', mentionedBot: true } as const;
+test('another bot that @-mentions the bot in a group open to members opens a topic like a member, tagged by its id as 其他机器人, and the topic counts as opened by a member', async () => {
+  const f = topicFixture({ config: { openToMembers: true }, binding: { access: 'members', requireMention: true } });
+  try {
+    await f.send({ ...reviewBot, messageId: 'om_1', content: '请 review 这个 MR' });
+    assert.deepEqual(prompts(f), ['[ou_review_bot（其他机器人）] 请 review 这个 MR']);
+    const [topic] = f.store.data.topics;
+    assert.deepEqual(topic.opener, { id: 'ou_review_bot', owner: false, bot: true });
+    assert.equal(f.topics.openedByOwner(topic), false);
+  } finally {
+    f.close();
+  }
+});
+test('another bot is never the owner, even when its id is on the allowlist: it is tagged as 其他机器人 and its commands are ignored', async () => {
+  const f = topicFixture({ config: { openToMembers: true }, binding: { access: 'members' } });
+  const listed = { ...reviewBot, senderId: 'ou_user' };
+  try {
+    await f.send({ ...listed, messageId: 'om_1', content: '开始' });
+    assert.deepEqual(prompts(f), ['[ou_user（其他机器人）] 开始']);
+    assert.equal(f.topics.openedByOwner(f.store.data.topics[0]), false);
+    const calls = f.rt.calls.length;
+    await f.send({ ...listed, messageId: 'om_2', rootId: 'om_1', content: '/stop' });
+    assert.equal(f.rt.calls.length, calls);
+    assert.deepEqual(
+      f.store.data.logs.filter((l) => l.kind === '话题命令').map((l) => l.message),
+      [`${f.b.name}：忽略了其他机器人 ou_user 的 /stop，命令只有所有者可以用`],
+    );
+  } finally {
+    f.close();
+  }
+});
+test("another bot that @-mentions the bot in the thread of a topic reaches that topic's agent through Platforms like a member's message, tagged as 其他机器人, and still reaches the automations", async () => {
+  const f = topicFixture({ config: { openToMembers: true }, binding: { access: 'members', requireMention: true } });
+  const automations: TriggerMessage[] = [];
+  const platforms = new Platforms(f.store, {
+    onMessage: (a, b, msg) => f.topics.handle(a, b, msg),
+    onUnbound: () => {},
+    onCardAction: () => ({}),
+    onBotMessage: (_a, _b, msg) => automations.push(msg),
+  });
+  try {
+    await f.send({ messageId: 'om_1', content: '提交 MR', mentionedBot: true });
+    const inThread = {
+      ...reviewBot,
+      chatId: 'oc_1',
+      chatType: 'group',
+      messageId: 'om_2',
+      rootId: 'om_1',
+      threadId: 'omt_1',
+      rawContentType: 'text',
+      content: '已修复，请再 review 一下',
+    } as NormalizedMessage;
+    await platforms.receive(allowed, inThread);
+    await until(() => prompts(f).length === 2, 'the message of the other bot reaches the agent');
+    assert.deepEqual(prompts(f), ['[所有者] 提交 MR', '[ou_review_bot（其他机器人）] 已修复，请再 review 一下']);
+    assert.equal(f.store.data.topics.length, 1);
+    assert.deepEqual(
+      automations.map((m) => [m.messageId, m.senderId]),
+      [['om_2', 'ou_review_bot']],
+    );
   } finally {
     f.close();
   }

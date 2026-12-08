@@ -265,16 +265,17 @@ Bridge 启动 Codex 时不设沙箱、不要求批准，具体参数和原因见
 
 ### 收到其他机器人的消息
 
-飞书只在应用有「获取群组中用户和机器人消息」（`im:message.group_msg.include_bot:read`）权限时，才把别的机器人在群里发的消息推给它；没有这个权限，「收到消息时」的任务不会触发，绑定的 `seenBots` 也一直是空的（见 [部署和配置](setup.md) 里飞书应用的权限）。
+飞书只在应用有「获取群组中用户和机器人消息」（`im:message.group_msg.include_bot:read`）权限时，才把别的机器人在群里发的消息推给它；没有这个权限，「收到消息时」的任务不会触发，绑定的 `seenBots` 也一直是空的，别的机器人 @ 机器人也不会进话题（见 [部署和配置](setup.md) 里飞书应用的权限）。
 
-`Platforms.receive` 对人的消息（`senderType === 'user'`）照旧走 `routable` 之后的路径。对机器人消息（`senderType` 为 `bot` 或 `app`）且落在已启用群聊绑定里的，按下面的步骤处理：
+`Platforms.receive` 对人的消息（`senderType === 'user'`）照旧走 `routable` 之后的路径（`receiveFromPerson`）。对机器人消息（`senderType` 为 `bot` 或 `app`）且落在已启用群聊绑定里的，`receiveFromBot` 按下面的步骤处理：
 
 1. 取出发送者 ID：先按 `msg.senderId`、原始事件的 `sender.sender_id.app_id`（`includeRawEvent: true`），必要时再查一次 `GET /open-apis/im/v1/messages/<消息 ID>` 的 `sender.id`。
 2. 排除 Bridge 自己应用（`botOpenId` 或 `appId`）发出的消息。
 3. 把见过的其他机器人记在绑定的 `seenBots` 里（最多 50 个，按最近出现时间排序）。
 4. 交给 `Schedules.receiveMessage`。
+5. 消息 @ 了机器人、而且知道发送者 ID 时，再按群成员的消息交给话题：和人的消息走同一个入口 `Platforms.toTopics`，由绑定的「谁可以 @ 机器人」决定收不收，见 [话题](topics.md) 的「谁能说话」。
 
-机器人的消息不经过 `supported` 过滤（卡片事件照样触发），也永远不开话题、不算所有者或成员说话。
+交给自动化任务时，机器人的消息不经过 `supported` 过滤（卡片事件照样触发），每一条都交，不管有没有 @ 机器人。没有 @ 机器人的消息只交给自动化任务，不开话题，也不发给话题里的 Agent。@ 了机器人的消息交给话题时和群成员的消息完全一样：经过同样的消息类型过滤，算群成员、永远不算所有者，只有所有者能用的绑定里被忽略。不知道发送者 ID 的消息不交给话题，因为话题把没有发送人的消息当作所有者的。两个机器人互相 @ 时 Bridge 不拦截，和两个群成员来回 @ 机器人一样处理。
 
 ### cron 表达式
 

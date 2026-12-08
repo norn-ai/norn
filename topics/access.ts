@@ -2,7 +2,7 @@ import type { App, Binding, Person } from '../store/state.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
 // Who may do what on the bot path. The owners of an app are the people on its allowlist. They alone decide: they click the cards that ask for a
 // decision and use the commands /adopt, /release and /stop. Everyone else in a chat can at most write to the bot, and only where a binding
-// is open to the members of its group.
+// is open to the members of its group. Another bot that @-mentions the bot counts as one of those members, never as an owner.
 
 // Whether the user with open id userId is an owner of app a.
 export const isOwner = (a: Pick<App, 'allowedUsers'>, userId: string | undefined) =>
@@ -10,25 +10,37 @@ export const isOwner = (a: Pick<App, 'allowedUsers'>, userId: string | undefined
 // Whether every member of the chat of binding b may write to the bot: only a group binding can be open, a direct chat never is.
 export const openToMembers = (b: Pick<Binding, 'chatType' | 'access'>) =>
   b.chatType === 'group' && b.access === 'members';
-// The sender of message msg as Topics reads it; none for a message without a sender, which does not come from a person on the bot path.
+// Whether a message came from a bot or an app rather than a person (Feishu's events say 'bot' or 'app').
+export const isBotMessage = (msg: Partial<Pick<NormalizedMessage, 'senderType'>>) =>
+  msg.senderType === 'bot' || msg.senderType === 'app';
+// The sender of message msg as Topics reads it; none for a message without a sender, which comes from neither a person nor another bot on
+// the bot path. Another bot (see Platforms.receive) is never an owner, whatever its id, and is known by its id alone. Feishu's events carry
+// no name for any sender: the channel library takes the names from the chat's member list, which Feishu gives without its bots, and it
+// knows a bot's name only when someone @-mentioned that bot in the chat a few minutes before. A name that one message of a bot has and the
+// next lacks would give the same bot two tags in one topic, while its id comes with every message and is the id under which the console
+// lists the bots seen in the group (see Binding.seenBots).
 export function senderOf(
   a: Pick<App, 'allowedUsers'>,
-  msg: Partial<Pick<NormalizedMessage, 'senderId' | 'senderName'>>,
-) {
+  msg: Partial<Pick<NormalizedMessage, 'senderId' | 'senderName' | 'senderType'>>,
+): Person | undefined {
   if (!msg.senderId) return undefined;
+  if (isBotMessage(msg)) return { id: msg.senderId, owner: false, bot: true };
   const person: Person = { id: msg.senderId, owner: isOwner(a, msg.senderId) };
   if (msg.senderName) person.name = msg.senderName;
   return person;
 }
 // How a prompt names the owner when sender tags are needed.
 export const ownerTag = '[所有者]';
-// How a prompt names its sender: 所有者 for an owner, else the name (the id when Feishu gave none) and 群成员. A name is only text that Feishu
-// holds for a person, so brackets and line breaks are taken out of it, and it is cut short: it must not pass for another tag or for an owner.
+// What a sender who is not an owner is, as a prompt and the log name it: a member of the group, or another bot.
+export const roleOf = (p: Person) => (p.bot ? '其他机器人' : '群成员');
+// How a prompt names its sender: 所有者 for an owner, else the name (the id when there is none, which is always so for another bot) and what
+// the sender is (see roleOf). A name is only text that Feishu holds for a person, so brackets and line breaks are taken out of it, and it is
+// cut short: it must not pass for another tag or for an owner.
 export function senderTag(p: Person) {
   if (p.owner) return ownerTag;
   const name = (p.name ?? '')
     .replace(/[\[\]（）()]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
-  return `[${[...(name || p.id)].slice(0, 40).join('')}（群成员）]`;
+  return `[${[...(name || p.id)].slice(0, 40).join('')}（${roleOf(p)}）]`;
 }

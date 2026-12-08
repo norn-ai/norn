@@ -2,7 +2,7 @@ import test from 'node:test';
 import { Readable } from 'node:stream';
 import { normalizeApp, routable, supported, forwardable, channelCache } from './platform.ts';
 import { normalize } from '@larksuite/channel';
-import type { App } from '../store/state.ts';
+import type { App, TriggerMessage } from '../store/state.ts';
 import type { NormalizedMessage, LarkChannelOptions } from '@larksuite/channel';
 import {
   allowed,
@@ -526,6 +526,123 @@ test('Platforms takes a message of a member only in a group binding that is open
     assert.deepEqual([f.messages, f.unbound], [[], []]);
     f.platforms.receive(allowed, from('ou_user', { chatId: 'oc_unbound', chatType: 'group', mentionedBot: true }));
     assert.equal(f.unbound.length, 1);
+  } finally {
+    f.close();
+  }
+});
+// A message of another bot in the group of route, as the SDK makes it: a bot with an open id of its own, which does not mention the bot
+// unless msg says so.
+const fromBot = (msg: Partial<NormalizedMessage>) =>
+  ({ ...inbound, senderType: 'bot', senderId: 'ou_review_bot', chatType: 'group', ...msg }) as NormalizedMessage;
+// A fixture whose automations record every message of another bot that they are given.
+function botFixture() {
+  const automations: TriggerMessage[] = [];
+  const f = platformFixture({ onBotMessage: (_a, _b, msg) => automations.push(msg) });
+  return { ...f, automations };
+}
+test('another bot that @-mentions the bot in a group binding open to members goes to the topics like a member, in a thread and at the root; without the @ it only reaches the automations, which get every message of it', async () => {
+  const f = botFixture();
+  try {
+    f.store.data.bindings = [{ ...route, access: 'members' }];
+    await f.platforms.receive(
+      allowed,
+      fromBot({ messageId: 'om_thread', rootId: 'om_root', threadId: 'omt_1', mentionedBot: true, content: '已修复' }),
+    );
+    await f.platforms.receive(
+      allowed,
+      fromBot({ messageId: 'om_root_level', mentionedBot: true, content: '请 review' }),
+    );
+    await f.platforms.receive(allowed, fromBot({ messageId: 'om_no_mention', rootId: 'om_root', content: '构建完成' }));
+    assert.deepEqual(
+      f.messages.map(([a, b, msg]) => [a.id, b.id, msg.messageId, msg.senderType, msg.senderId]),
+      [
+        ['a', 'b', 'om_thread', 'bot', 'ou_review_bot'],
+        ['a', 'b', 'om_root_level', 'bot', 'ou_review_bot'],
+      ],
+    );
+    assert.deepEqual(
+      f.automations.map((m) => m.messageId),
+      ['om_thread', 'om_root_level', 'om_no_mention'],
+    );
+    assert.ok(f.store.data.bindings[0].seenBots?.some((x) => x.id === 'ou_review_bot'));
+  } finally {
+    f.close();
+  }
+});
+test("another bot's @ in a group binding for the owner only is ignored like a member's, even when its id is on the allowlist, and still reaches the automations", async () => {
+  const f = botFixture();
+  try {
+    f.store.data.bindings = [route];
+    await f.platforms.receive(
+      allowed,
+      fromBot({ messageId: 'om_root_level', mentionedBot: true, content: '请 review' }),
+    );
+    await f.platforms.receive(
+      allowed,
+      fromBot({ messageId: 'om_thread', rootId: 'om_root', threadId: 'omt_1', mentionedBot: true, content: '已修复' }),
+    );
+    // A bot is never an owner, so an id on the allowlist does not let it in.
+    await f.platforms.receive(allowed, fromBot({ messageId: 'om_listed', senderId: 'ou_user', mentionedBot: true }));
+    assert.deepEqual(f.messages, []);
+    assert.deepEqual(
+      f.automations.map((m) => m.messageId),
+      ['om_root_level', 'om_thread', 'om_listed'],
+    );
+  } finally {
+    f.close();
+  }
+});
+test("the bot's own messages are ignored, @ or not; another bot's @ goes to the topics with the sender id read from the raw event, and not at all when Bridge cannot tell who sent it", async () => {
+  const f = botFixture();
+  try {
+    f.store.data.bindings = [{ ...route, access: 'members' }];
+    const own = { ...allowed, botOpenId: 'ou_own_bot' };
+    for (const senderId of ['ou_own_bot', 'cli_a'])
+      await f.platforms.receive(own, fromBot({ messageId: 'om_' + senderId, senderId, mentionedBot: true }));
+    assert.deepEqual([f.messages, f.automations], [[], []]);
+    const raw = { sender: { sender_id: { app_id: 'cli_review_app' }, sender_type: 'app' } };
+    await f.platforms.receive(
+      own,
+      fromBot({ messageId: 'om_raw', senderType: 'app', senderId: '', raw, mentionedBot: true }),
+    );
+    // Neither the event nor the message API, which this fixture cannot reach, names the sender: the automations get the message as
+    // before, and the topics do not, since a message without a sender would count as the owner's.
+    await f.platforms.receive(own, fromBot({ messageId: 'om_nameless', senderId: '', mentionedBot: true }));
+    assert.deepEqual(
+      f.messages.map(([, , msg]) => [msg.messageId, msg.senderType, msg.senderId]),
+      [['om_raw', 'app', 'cli_review_app']],
+    );
+    assert.deepEqual(
+      f.automations.map((m) => [m.messageId, m.senderId]),
+      [
+        ['om_raw', 'cli_review_app'],
+        ['om_nameless', ''],
+      ],
+    );
+  } finally {
+    f.close();
+  }
+});
+test("another bot's @ goes to the topics under the same filter as a person's: what can be forwarded, a bare mention in a thread and the kinds Bridge cannot forward, but no empty message at the root or overlong one; the automations get them all", async () => {
+  const f = botFixture();
+  try {
+    f.store.data.bindings = [{ ...route, access: 'members' }];
+    for (const msg of [
+      { messageId: 'om_text', content: '请 review' },
+      { messageId: 'om_bare', rootId: 'om_root', content: '' },
+      { messageId: 'om_card', rawContentType: 'interactive', content: '' },
+      { messageId: 'om_bare_root', content: '' },
+      { messageId: 'om_long', content: 'x'.repeat(16001) },
+    ])
+      await f.platforms.receive(allowed, fromBot({ ...msg, mentionedBot: true }));
+    assert.deepEqual(
+      f.messages.map(([, , msg]) => msg.messageId),
+      ['om_text', 'om_bare', 'om_card'],
+    );
+    assert.deepEqual(
+      f.automations.map((m) => m.messageId),
+      ['om_text', 'om_bare', 'om_card', 'om_bare_root', 'om_long'],
+    );
   } finally {
     f.close();
   }

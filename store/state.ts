@@ -70,8 +70,9 @@ export type AgentConfig = {
   openToMembers?: true;
 };
 // A person who wrote to the bot, in the ids of the open platform: id and name as Feishu gives them (the name is missing when Bridge cannot read
-// the chat's members), and whether the person is an owner of the app (see isOwner in access.ts).
-export type Person = { id: string; name?: string; owner: boolean };
+// the chat's members), and whether the person is an owner of the app (see isOwner in access.ts). Another bot that @-mentioned the bot is
+// written the same way with bot: it counts as a member of the group, is never an owner and has no name (see senderOf in access.ts).
+export type Person = { id: string; name?: string; owner: boolean; bot?: true };
 // Another bot that Bridge saw post in a bound group (see Platforms.receive).
 export type SeenBot = { id: string; name?: string; lastSeenAt: number };
 // A binding of one chat of an app (see normalizeBinding in platform.ts): what the topics of the chat default to. name is the chat's name in

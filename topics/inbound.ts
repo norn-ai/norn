@@ -29,13 +29,21 @@ export type Message = Pick<NormalizedMessage, 'messageId' | 'content'> & {
   fromAsker?: true;
 };
 
-// A message of a person in a bound chat, as Topics reads it; a missing mention, root or sender counts as none. Who the sender is, and whether
-// an owner, Topics works out from senderId and senderName (see senderOf).
+// A message of a person, or of another bot that @-mentioned the bot, in a bound chat, as Topics reads it; a missing mention, root or sender
+// counts as none. Who the sender is, whether a bot, and whether an owner, Topics works out from senderId, senderName and senderType (see
+// senderOf).
 export type Inbound = Message &
   Pick<NormalizedMessage, 'rawContentType'> &
   Partial<
     Pick<
       NormalizedMessage,
-      'rootId' | 'threadId' | 'replyToMessageId' | 'mentionedBot' | 'senderId' | 'senderName' | 'createTime'
+      | 'rootId'
+      | 'threadId'
+      | 'replyToMessageId'
+      | 'mentionedBot'
+      | 'senderId'
+      | 'senderName'
+      | 'senderType'
+      | 'createTime'
     >
   >;
