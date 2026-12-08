@@ -66,6 +66,12 @@ test('norn update asks the control plane of this host for the update with the ac
     { release: { id: w }, update: update('preparing', ['ready', 'preparing']), machines: machines(w, w) },
     { release: { id: w }, update: update('switching', ['ready', 'ready']), machines: machines(w, w) },
     { release: { id: x }, update: update('done', ['ready', 'ready']), machines: machines(x, w) },
+    // machine-b, which prepared the release, is restarting into it: norn waits for it rather than call it offline.
+    {
+      release: { id: x },
+      update: update('done', ['ready', 'ready']),
+      machines: [machines(x, x)[0], { name: 'machine-b', client: { state: 'offline' } }],
+    },
     { release: { id: x }, update: update('done', ['ready', 'ready']), machines: machines(x, x) },
   ];
   const cp = await fakeServer((method, p) => {

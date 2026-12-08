@@ -164,7 +164,8 @@ async function update(to: string | undefined, deps: Deps) {
       }
       if (progress.state === 'done') {
         deps.out.write(`控制面已运行 ${release}\n`);
-        return followMachines(release, call, deps);
+        const ready = progress.machines.filter((m) => m.state === 'ready').map((m) => m.name);
+        return followMachines(release, new Set(ready), call, deps);
       }
     }
     await deps.sleep(pollMs);
@@ -173,14 +174,19 @@ async function update(to: string | undefined, deps: Deps) {
 }
 
 type Client = State['machines'][number]['client'];
-// Waits up to two minutes for the machines whose client is online to run release or to have failed it, then writes where each one is.
-async function followMachines(release: string, call: ReturnType<typeof controlPlane>, deps: Deps) {
+// Waits up to two minutes until every machine runs release or failed it there, then writes where each one is. A machine that prepared the
+// release (ready) is waited for also while its client is not online, since it is restarting into the release; a machine that did not
+// prepare it is waited for only while its client is online, because one that is not online follows the release whenever it comes back.
+async function followMachines(release: string, ready: Set<string>, call: ReturnType<typeof controlPlane>, deps: Deps) {
   let machines: State['machines'] = [];
+  const settled = ({ name, client }: State['machines'][number]) => {
+    if (client.state !== 'online') return !ready.has(name);
+    return client.release === release || client.failedReleases.includes(release);
+  };
   for (let round = 0; round < 60; round++) {
     const state = await call<State>('/api/state').catch(() => null);
     if (state) machines = state.machines;
-    const settled = (c: Client) => c.state !== 'online' || c.release === release || c.failedReleases.includes(release);
-    if (state && machines.every((m) => settled(m.client))) break;
+    if (state && machines.every(settled)) break;
     await deps.sleep(pollMs);
   }
   let failed = false;
