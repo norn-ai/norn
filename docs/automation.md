@@ -264,6 +264,8 @@ Bridge 启动 Codex 时不设沙箱、不要求批准，具体参数和原因见
 
 ### 收到其他机器人的消息
 
+飞书只在应用有「获取群组中用户和机器人消息」（`im:message.group_msg.include_bot:read`）权限时，才把别的机器人在群里发的消息推给它；没有这个权限，「收到消息时」的任务不会触发，绑定的 `seenBots` 也一直是空的（见 [安装和部署](setup.md) 的飞书应用权限）。
+
 `Platforms.receive` 对人的消息（`senderType === 'user'`）照旧走 `routable` 之后的路径。对机器人消息（`senderType` 为 `bot` 或 `app`）且落在已启用群聊绑定里的，按下面的步骤处理：
 
 1. 取出发送者 ID：先按 `msg.senderId`、原始事件的 `sender.sender_id.app_id`（`includeRawEvent: true`），必要时再查一次 `GET /open-apis/im/v1/messages/<消息 ID>` 的 `sender.id`。

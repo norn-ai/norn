@@ -200,6 +200,7 @@ exec "$HOME/.local/share/fnm/node-versions/v24.13.0/installation/bin/node" "$HOM
 - 发送和删除消息表情回复的权限（`im:message.reactions:write_only`）；
 - 斜杠命令的读写权限（`application:app_slash_command:read`、`application:app_slash_command:write`）；
 - 读取群名称的权限（`im:chat:readonly`）；
+- 要用「收到消息时」触发的自动化任务（见 [自动化任务](automation.md)），还需要「获取群组中用户和机器人消息」（`im:message.group_msg.include_bot:read`）：没有它，飞书不把别的机器人在群里发的消息推给应用，这类任务永远不会触发。「获取群组中所有消息」（`im:message.group_msg`）只含用户的消息，不够；
 - 消息事件 `im.message.receive_v1` 和群信息变更事件 `im.chat.updated_v1`（群改名后绑定跟着改名），通过长连接接收事件；
 - 审批与提问卡片还需要订阅卡片回调 `card.action.trigger`（在开放平台「事件与回调」的回调配置中选择长连接接收），然后发布应用。
 
