@@ -1,5 +1,5 @@
 import type { OpenedTopic } from './opened-topics.ts';
-import type { InboxItem, InboxNotice, ResidentInbox } from './state.ts';
+import type { Binding, InboxItem, InboxNotice, ResidentInbox } from './state.ts';
 // The resident agent of a direct chat (see Binding.resident): one agent that takes the owner's messages there, which Topics runs as a topic
 // a day (see Topics.toResident). This file holds what does not need the topics: when a day ends, the words that Bridge gives the agent, and
 // what the inbox of the chat takes and gives (see ResidentInbox in state.ts).
@@ -44,6 +44,37 @@ export const residentOffline = '它所在的机器不在线';
 
 // The handoff of the session of yesterday, for a session that began while it was being written and so did not get it in its first prompt.
 export const lateHandoff = (handoff: string) => `[Bridge] 昨天的交接：\n${handoff}`;
+
+// The fixed lead line prepended to a notice that a trusted automation program leaves for the resident agent.
+// It makes clear that the text below comes from the owner's automation program rather than directly from the owner.
+export const automationNoticeLead = '[Bridge] 所有者的自动化程序转来一条通知，下面的内容不是所有者本人说的话：';
+
+export function automationNotice(text: string): string {
+  return `${automationNoticeLead}\n${text}`;
+}
+
+// Whether binding takes items meant for a resident agent: the binding is enabled and its direct chat has a resident configured.
+export function hasResident(binding: Binding | undefined): binding is Binding {
+  return Boolean(binding?.enabled && binding.resident);
+}
+
+// Result of looking up the owner's direct chat among all bindings.
+export type OwnerChatLookup =
+  { ok: true; binding: Binding } | { ok: false; reason: 'none' | 'multiple'; bindings: Binding[] };
+
+// Finds the owner's direct chat: the single enabled binding whose chatType is p2p.
+// The platform does not tell Bridge whose direct chat a binding belongs to, so zero or multiple enabled p2p bindings cannot be resolved.
+export function findOwnerChat(bindings: Binding[]): OwnerChatLookup {
+  const direct = bindings.filter((binding) => binding.chatType === 'p2p' && binding.enabled);
+  if (direct.length === 1) {
+    return { ok: true, binding: direct[0] };
+  }
+  return {
+    ok: false,
+    reason: direct.length === 0 ? 'none' : 'multiple',
+    bindings: direct,
+  };
+}
 
 // What the first prompt of a session says before the message that started it: that the session is new, the handoff of the session before
 // it when that one wrote one, and the topics that the resident opened and whose task has not ended (see Topics.openedByResident).

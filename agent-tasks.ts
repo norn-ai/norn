@@ -4,6 +4,7 @@ import { promptLimit } from './platform.ts';
 import { clip } from './request-cards.ts';
 import { postRoot, beginPrompted } from './api-topics.ts';
 import { chosenConfig, startableConfigs } from './agent-configs.ts';
+import { findOwnerChat } from './resident.ts';
 import { kinds } from './adoption.ts';
 import type { Store } from './core.ts';
 import type { App, Binding, Machine, Person, Topic } from './state.ts';
@@ -374,10 +375,13 @@ export class AgentTasks {
   // The owner's direct chat, when there is exactly one enabled binding of a direct chat: the app does not say whose it is, so with none or
   // several the agent is told to name the chat.
   ownerChat(): Binding {
-    const direct = this.store.data.bindings.filter((b) => b.chatType === 'p2p' && b.enabled);
-    if (direct.length === 1) return direct[0];
-    const found = direct.length ? `有 ${direct.length} 个单聊（${names(direct)}），不能确定是哪一个` : '没有可用的单聊';
-    throw Error(`${found}：用 --chat 指定聊天。现有的聊天：${names(this.store.data.bindings)}`);
+    const found = findOwnerChat(this.store.data.bindings);
+    if (found.ok) return found.binding;
+    const detail =
+      found.reason === 'multiple'
+        ? `有 ${found.bindings.length} 个单聊（${names(found.bindings)}），不能确定是哪一个`
+        : '没有可用的单聊';
+    throw Error(`${detail}：用 --chat 指定聊天。现有的聊天：${names(this.store.data.bindings)}`);
   }
   // The one enabled binding named name exactly. Throws with the names that can be chosen when none or several are named so, and when the
   // binding is disabled.

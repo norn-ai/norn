@@ -38,6 +38,8 @@ import {
   restartAfterMs,
   residentDown,
   residentOffline,
+  hasResident,
+  automationNotice,
 } from './resident.ts';
 import { statusWords, waitingWord, taskWords, openedNotice, openedHandoverNotice } from './opened-topics.ts';
 import type { OpenedTopic, OpenedEvent, OpenerChat } from './opened-topics.ts';
@@ -176,8 +178,6 @@ const waitingHandovers = (t: Topic) => waitingDigests(t) + waitingHandbacks(t);
 const askKind = '话题提问';
 // Log lines of this kind follow the sessions of the resident agent of a direct chat, never what was said in them.
 const residentKind = '常驻 Agent';
-// Whether binding b takes what is for the resident agent: it is on, and its direct chat has the resident (see Binding.resident).
-const hasResident = (b: Binding | undefined): b is Binding => Boolean(b?.enabled && b.resident);
 // Log lines of this kind follow what the topics that agents opened tell the topics that opened them (see tellOpener), never what was said.
 const openerKind = '话题进展';
 // What a topic that was asked is called to the agent that asked it: its chat, its title and its id, which the agent continues it by.
@@ -2477,6 +2477,22 @@ export class Topics {
     if (to.state !== 'ready') return drop('这个话题已经结束');
     if (this.tasks.get(this.task(to)).state !== 'open') return drop('这个话题的任务已经结束');
     this.keepHandback(to, handback);
+  }
+  // Puts a notice from a trusted automation program into the inbox of direct chat binding b and drains the inbox so a session wakes or
+  // receives it when free. Returns true if the inbox accepted the notice, or false if the key is already waiting or was seen recently.
+  noticeResident(b: Binding, { key, text }: { key: string; text: string }): boolean {
+    const item: InboxNotice = {
+      kind: 'notice',
+      id: `notice:${key}`,
+      at: this.now(),
+      text: automationNotice(text),
+    };
+    if (!this.receive(b, item)) {
+      return false;
+    }
+    this.store.log(residentKind, `${b.name}：收到自动化程序转来的通知，等常驻 Agent 空闲时交给它`);
+    void this.drainInbox(b);
+    return true;
   }
   // Puts item, which is for resident session session, into the inbox of its chat (see keepForResident), and runs the loop of the inbox (see
   // drainInbox), which gives it to the session that takes what waits for the resident now, or begins one; its replies go out as plain

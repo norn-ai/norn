@@ -23,6 +23,7 @@ import { Schedules } from './schedules.ts';
 import { ApiTopics } from './api-topics.ts';
 import { ApiSetup } from './api-setup.ts';
 import { ApiDigests } from './api-digests.ts';
+import { ApiResident } from './api-resident.ts';
 import { TopicDetail } from './topic-detail.ts';
 import { Messages, ownerSink, sinkName, agentPrefixFrom, judgeFrom } from './messages.ts';
 import { Judgments } from './draft-judgments.ts';
@@ -234,6 +235,7 @@ const apiTopics = new ApiTopics(store, {
   }),
   apiSetup = new ApiSetup(store, { schedules, chatName: (...args) => platforms.chatName(...args) }),
   apiDigests = new ApiDigests(store, { topics, tasks, judgments, channel }),
+  apiResident = new ApiResident(store, { topics }),
   topicDetail = new TopicDetail(store, {
     tasks,
     getMessage: (app, messageId) => platforms.getMessage(app, messageId),
@@ -443,6 +445,14 @@ const server = http.createServer(async (req, res) => {
         return json(res, status, answer);
       }
       return json(res, 404, { error: '接口不存在' });
+    }
+    // Lets a trusted automation program leave a notice for the resident agent of the owner's direct chat (see ApiResident),
+    // with the access key only: the console never calls it.
+    if (p === '/api/resident/notice') {
+      if (!bearer(req)) return json(res, 401, { error: '这个接口只接受访问密钥' });
+      if (req.method !== 'POST') return json(res, 404, { error: '接口不存在' });
+      const { status, body: answer } = apiResident.answer(await body(req));
+      return json(res, status, answer);
     }
     // The setup of a group that the owner's scripts do without posting in it (see ApiSetup), with the access key only: a schedule made here
     // skips the owner's confirm card, so only the owner's own key may do it, and the console has no use for it.
