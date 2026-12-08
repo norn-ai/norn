@@ -421,10 +421,14 @@ function json(res: http.ServerResponse, code: number, data: unknown) {
 async function body(req: http.IncomingMessage, limit = 100000): Promise<any> {
   let s = '';
   req.setEncoding('utf8');
-  for await (const b of req) {
-    s += b;
-    if (s.length > limit) throw Error('请求内容过大');
+  // A body over the limit is still read to its end, and what comes past the limit is dropped as it arrives. Leaving the loop early would
+  // destroy the request, and Node then stops reading the connection while the rest of the body is still coming: the connection, which
+  // the answer keeps alive, stalls until its keep-alive timer closes it with the rest unread, and the client gets a reset instead of an
+  // answer for the next request it sends on it.
+  for await (const piece of req) {
+    if (s.length <= limit) s += piece;
   }
+  if (s.length > limit) throw Error('请求内容过大');
   const v = JSON.parse(s || '{}');
   if (!isRecord(v)) throw Error('请求内容无效');
   return v;

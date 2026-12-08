@@ -1272,6 +1272,55 @@ test('the server keeps skills for the console and the access key alone: the stat
     fs.rmSync(dir, { recursive: true });
   }
 });
+test('a request whose body is over the limit is refused with an answer, also while the rest of its body is still arriving, and the next request on the same kept-alive connection is answered too', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-')),
+    state = path.join(dir, 'state'),
+    port = await freePort(),
+    origin = `http://127.0.0.1:${port}`;
+  const server = await bridgeServer(state, port, { BRIDGE_URL: '' });
+  // One connection that is kept alive carries both requests, as the pool of fetch does.
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+  try {
+    const key = fs.readFileSync(path.join(state, 'access-key'), 'utf8').trim();
+    const read = (res: http.IncomingMessage) =>
+      new Promise<[number | undefined, unknown]>((resolve, reject) => {
+        let b = '';
+        res.setEncoding('utf8');
+        res.on('data', (d) => {
+          b += d;
+        });
+        res.on('end', () => resolve([res.statusCode, JSON.parse(b)]));
+        res.on('error', reject);
+      });
+    // A body of 150,000 characters against the limit of 100,000, sent in three pieces. The first is already over the limit. The second
+    // goes once the server has answered, or after a pause if it waits for the whole body, so that it arrives after the server has decided
+    // to refuse. The last goes after another pause, so that the server would have to read the socket again to get it.
+    const raw = Buffer.from(JSON.stringify({ id: 'x', pad: 'x'.repeat(150000) }));
+    const req = http.request(`${origin}/api/bindings/permission-mode`, {
+      method: 'POST',
+      agent,
+      headers: { authorization: 'Bearer ' + key, 'content-type': 'application/json', 'content-length': raw.length },
+    });
+    const refused = new Promise<[number | undefined, unknown]>((resolve, reject) => {
+      req.on('response', (res) => read(res).then(resolve, reject));
+      req.on('error', reject);
+    });
+    req.write(raw.subarray(0, 120000));
+    await Promise.race([refused.catch(() => {}), later(200)]);
+    req.write(raw.subarray(120000, 135000));
+    await later(100);
+    req.end(raw.subarray(135000));
+    assert.deepEqual(await refused, [400, { error: '请求内容过大' }]);
+    const next = await new Promise<[number | undefined, unknown]>((resolve, reject) => {
+      http.get(`${origin}/health`, { agent }, (res) => read(res).then(resolve, reject)).on('error', reject);
+    });
+    assert.deepEqual(next, [200, { ok: true, service: 'herdr-bridge' }]);
+  } finally {
+    agent.destroy();
+    await server.stop();
+    fs.rmSync(dir, { recursive: true });
+  }
+});
 test("an update is the owner's alone: the access key or the console may ask for one, a machine token may not, and a control plane that runs from a checkout refuses it; the release endpoints take only a machine token, and the state names no release and no update", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-')),
     state = path.join(dir, 'state'),
