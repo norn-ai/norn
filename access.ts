@@ -20,10 +20,12 @@ export function senderOf(
   if (msg.senderName) person.name = msg.senderName;
   return person;
 }
+// How a prompt names the owner when sender tags are needed.
+export const ownerTag = '[所有者]';
 // How a prompt names its sender: 所有者 for an owner, else the name (the id when Feishu gave none) and 群成员. A name is only text that Feishu
 // holds for a person, so brackets and line breaks are taken out of it, and it is cut short: it must not pass for another tag or for an owner.
 export function senderTag(p: Person) {
-  if (p.owner) return '[所有者]';
+  if (p.owner) return ownerTag;
   const name = (p.name ?? '')
     .replace(/[\[\]（）()]/g, '')
     .replace(/\s+/g, ' ')

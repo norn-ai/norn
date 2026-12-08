@@ -100,7 +100,7 @@ import type { FakeHook, FakeHost, FakeRuntimes } from './fake-runtime.ts';
 import type { RuntimeMethods } from './runtime-client.ts';
 import type { AgentRequest, AgentState, AgentStatus, ListedAgent, ToolCall } from './runtime.ts';
 import { herdrSocket } from './runtimes/herdr/relay.ts';
-import { takeIntoInbox, automationNoticeLead } from './resident.ts';
+import { takeIntoInbox, automationNoticeLead, automationNoticeEnd } from './resident.ts';
 import { fakeHerdrApi } from './runtimes/herdr/fake-herdr-api.ts';
 import { fakeHerdrProgram } from './runtimes/herdr/fake-herdr-program.ts';
 import type {
@@ -20107,7 +20107,8 @@ const turnEndedList = (f: { rt: FakeRuntimes }, stateSeq: number, replySeq?: num
 const promptsTo = (f: { rt: FakeRuntimes }, agent: string) =>
   f.rt.calls.filter((c) => c[0] === 'prompt' && c[1].agent === agent).map((c) => String(c[1].text));
 // The first prompt of a session that an owner message began, when nothing waits and the resident opened no topic.
-const firstOfDay = (message: string) => `[Bridge] 这是今天新的会话。\n\n你开过、还没结束的话题：没有。\n\n${message}`;
+const firstOfDay = (message: string) =>
+  `[Bridge] 这是今天新的会话。\n\n你开过、还没结束的话题：没有。\n\n[所有者] ${message}`;
 const handoffRequest =
   '[Bridge] 今天的会话要结束了。用几行写下还没收尾的事：谁在等什么、哪个话题在等结果、你答应了所有者什么。这段话会原样交给明天的你，不用回复所有者。';
 test('a direct chat with the resident agent on gives its top-level messages to one resident session, which runs in the project and with the configuration of the binding without asking the model; its first prompt opens the day', async () => {
@@ -20123,7 +20124,7 @@ test('a direct chat with the resident agent on gives its top-level messages to o
     );
     assert.deepEqual(f.naming, []);
     assert.deepEqual(promptsOf(f), [
-      '[Bridge] 这是今天新的会话。\n\n你开过、还没结束的话题：没有。\n\n帮我看看今天的日程',
+      '[Bridge] 这是今天新的会话。\n\n你开过、还没结束的话题：没有。\n\n[所有者] 帮我看看今天的日程',
       '再问一件事',
     ]);
     assert.equal(f.tasks.get(t.taskId!).goal, '常驻 Agent · 2026-12-07');
@@ -20228,7 +20229,7 @@ test('at 04:00 the resident session is asked for a handoff once its agent is fre
     assert.deepEqual([next.resident?.handoff, next.state, next.title], [undefined, 'ready', '常驻 Agent · 2026-12-08']);
     assert.equal(
       promptsOf(f).at(-1),
-      '[Bridge] 这是今天新的会话。\n\n昨天的交接：\n王五在等周报的数据。\n\n你开过、还没结束的话题：没有。\n\n今天有什么安排',
+      '[Bridge] 这是今天新的会话。\n\n昨天的交接：\n王五在等周报的数据。\n\n你开过、还没结束的话题：没有。\n\n[所有者] 今天有什么安排',
     );
   } finally {
     f.close();
@@ -20253,7 +20254,7 @@ test('a resident session whose agent is not free by 06:00 ends without a handoff
     const [old] = f.store.data.topics;
     assert.deepEqual([old.state, old.resident?.handoff, old.messageIds], ['closed', undefined, ['om_1', 'om_2']]);
     await f.send({ messageId: 'om_3', content: '早' });
-    assert.equal(promptsOf(f).at(-1), '[Bridge] 这是今天新的会话。\n\n你开过、还没结束的话题：没有。\n\n早');
+    assert.equal(promptsOf(f).at(-1), '[Bridge] 这是今天新的会话。\n\n你开过、还没结束的话题：没有。\n\n[所有者] 早');
   } finally {
     f.close();
   }
@@ -20387,7 +20388,10 @@ test('a message that comes while the resident session of yesterday writes its ha
     await f.send({ messageId: 'om_2', content: '这么早还有事' });
     const [old, next] = f.store.data.topics;
     assert.deepEqual([old.state, next.state, next.agent], ['ready', 'ready', 'a2']);
-    assert.equal(promptsOf(f).at(-1), '[Bridge] 这是今天新的会话。\n\n你开过、还没结束的话题：没有。\n\n这么早还有事');
+    assert.equal(
+      promptsOf(f).at(-1),
+      '[Bridge] 这是今天新的会话。\n\n你开过、还没结束的话题：没有。\n\n[所有者] 这么早还有事',
+    );
     f.rt.replies['a1'] = [{ seq: 1, text: '王五在等周报的数据。' }];
     await f.topics.sync(f.m, [
       { ...f.rt.agents[0], status: 'idle', stateSeq: 3, replySeq: 1 },
@@ -21082,7 +21086,7 @@ test('a notice that begins a session of the resident agent is on disk before the
     const next = f.store.data.topics.at(-1)!;
     assert.equal(
       promptsOf(f).at(-1),
-      `[Bridge] 这是今天新的会话。\n\n你开过、还没结束的话题：\n- 修登录（话题 ID ${t.id}，等待操作）\n\n${openedBlocked('修登录', t.id)}\n\n在吗`,
+      `[Bridge] 这是今天新的会话。\n\n你开过、还没结束的话题：\n- 修登录（话题 ID ${t.id}，等待操作）\n\n${openedBlocked('修登录', t.id)}\n\n[所有者] 在吗`,
     );
     assert.deepEqual([next.state, waitingFor(f)], ['ready', []]);
   } finally {
@@ -21625,7 +21629,7 @@ test('the handoff joins the inbox before the session of yesterday closes its age
     await sendAfterRestart(restarted, { messageId: 'om_2', content: '今天有什么安排' });
     assert.equal(
       promptsOf(f).at(-1),
-      '[Bridge] 这是今天新的会话。\n\n昨天的交接：\n王五在等周报的数据。\n\n你开过、还没结束的话题：没有。\n\n今天有什么安排',
+      '[Bridge] 这是今天新的会话。\n\n昨天的交接：\n王五在等周报的数据。\n\n你开过、还没结束的话题：没有。\n\n[所有者] 今天有什么安排',
     );
   } finally {
     f.close();
@@ -21663,7 +21667,7 @@ test('a session that ended with a handoff that never joined the inbox, as one th
     await sendAfterRestart(again, { messageId: 'om_2', content: '今天有什么安排' });
     assert.equal(
       promptsOf(f).at(-1),
-      '[Bridge] 这是今天新的会话。\n\n昨天的交接：\n王五在等周报的数据。\n\n你开过、还没结束的话题：没有。\n\n今天有什么安排',
+      '[Bridge] 这是今天新的会话。\n\n昨天的交接：\n王五在等周报的数据。\n\n你开过、还没结束的话题：没有。\n\n[所有者] 今天有什么安排',
     );
     // A session got the handoff, and the inbox no longer remembers its id: a Bridge from before did not record that it passed it on.
     again.store.save = () => {};
@@ -21780,8 +21784,10 @@ test('ApiResident wakes a resident session with the lead line, dedupes by key wh
     const [session] = f.store.data.topics;
     assert.ok(session?.resident);
     assert.equal(session.state, 'ready');
-    const expectedText = `${automationNoticeLead}\n新需求群「计费改造」建议接手`;
-    assert.deepEqual(promptsTo(f, session.agent), [firstOfDay(expectedText)]);
+    const expectedText = `${automationNoticeLead}\n新需求群「计费改造」建议接手\n${automationNoticeEnd}`;
+    assert.deepEqual(promptsTo(f, session.agent), [
+      `[Bridge] 这是今天新的会话。\n\n你开过、还没结束的话题：没有。\n\n${expectedText}`,
+    ]);
     // Duplicate key after delivery is still recognized via seen.
     const dupAfterDelivery = api.answer({ key: 'proposal:1', text: '再发一次' });
     assert.deepEqual(dupAfterDelivery, { status: 200, body: { created: false, bindingId: f.b.id } });
@@ -21808,9 +21814,42 @@ test('ApiResident wakes a resident session with the lead line, dedupes by key wh
     assert.equal(promptsTo(f, session.agent).length, 2);
     assert.equal(
       promptsTo(f, session.agent)[1],
-      `${automationNoticeLead}\n第二条通知\n\n${automationNoticeLead}\n第三条通知`,
+      `${automationNoticeLead}\n第二条通知\n${automationNoticeEnd}\n\n${automationNoticeLead}\n第三条通知\n${automationNoticeEnd}`,
     );
     assert.ok(!promptsTo(f, session.agent)[1].includes('以下是助手整理的飞书消息摘要'));
+  } finally {
+    f.close();
+  }
+});
+test('a resident prompt that mixes a notice and an owner reply marks where the notice ends and prefixes the owner message, while an owner-only prompt stays unprefixed', async () => {
+  const f = residentFixture();
+  try {
+    const api = new ApiResident(f.store, { topics: f.topics });
+    // First prompt of the day has the session preamble (Bridge text) + owner message, so the owner message is prefixed.
+    await f.send({ messageId: 'om_1', content: '早' });
+    const [session] = f.store.data.topics;
+    assert.equal(
+      promptsTo(f, session.agent)[0],
+      '[Bridge] 这是今天新的会话。\n\n你开过、还没结束的话题：没有。\n\n[所有者] 早',
+    );
+    await f.topics.sync(f.m, turnEndedList(f, 2));
+    // Owner-only prompt (no preamble, no notice/digest/handoff) stays unprefixed.
+    await f.send({ messageId: 'om_2', content: '继续' });
+    assert.equal(promptsTo(f, session.agent)[1], '继续');
+    // While the agent is busy, an automation notice whose last line mimics an owner reply waits,
+    // then the owner sends a message: both go in one prompt with a clear closing line and [所有者] prefix.
+    f.rt.agents[0].status = 'working';
+    assert.deepEqual(api.answer({ key: 'proposal:boundary', text: '新需求群「计费改造」\n接上' }), {
+      status: 200,
+      body: { created: true, bindingId: f.b.id },
+    });
+    await f.topics.drainInbox(f.b);
+    assert.equal(promptsTo(f, session.agent).length, 2);
+    await f.send({ messageId: 'om_3', content: '先等等' });
+    assert.equal(
+      promptsTo(f, session.agent)[2],
+      `${automationNoticeLead}\n新需求群「计费改造」\n接上\n${automationNoticeEnd}\n\n[所有者] 先等等`,
+    );
   } finally {
     f.close();
   }

@@ -45,12 +45,13 @@ export const residentOffline = '它所在的机器不在线';
 // The handoff of the session of yesterday, for a session that began while it was being written and so did not get it in its first prompt.
 export const lateHandoff = (handoff: string) => `[Bridge] 昨天的交接：\n${handoff}`;
 
-// The fixed lead line prepended to a notice that a trusted automation program leaves for the resident agent.
-// It makes clear that the text below comes from the owner's automation program rather than directly from the owner.
+// The fixed lead and closing lines wrapped around a notice that a trusted automation program leaves for the resident agent.
+// They mark both where the notice starts and where it ends so its trailing lines cannot be mistaken for an owner reply.
 export const automationNoticeLead = '[Bridge] 所有者的自动化程序转来一条通知，下面的内容不是所有者本人说的话：';
+export const automationNoticeEnd = '[Bridge] 通知到此为止。';
 
 export function automationNotice(text: string): string {
-  return `${automationNoticeLead}\n${text}`;
+  return `${automationNoticeLead}\n${text}\n${automationNoticeEnd}`;
 }
 
 // Whether binding takes items meant for a resident agent: the binding is enabled and its direct chat has a resident configured.

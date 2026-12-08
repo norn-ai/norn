@@ -18,7 +18,7 @@ import {
   unseenMessages,
   within,
 } from './thread-context.ts';
-import { isOwner, openToMembers, senderOf, senderTag } from './access.ts';
+import { isOwner, openToMembers, ownerTag, senderOf, senderTag } from './access.ts';
 import { createCot, updateCot, completeCot, runStarted, runFinished, runError, status, steps } from './cot.ts';
 import { attachmentFolder } from './machine.ts';
 import { threadSinkName } from './thread-sink.ts';
@@ -803,15 +803,24 @@ export class Topics {
     // A turn that an owner message starts answers it in the chat, and its replies quote it; one that only text starts answers no message of
     // the chat, and its replies go out as plain messages (see post).
     this.update(t, { resident: { ...t.resident!, replyTo: message?.id } });
+    // When a resident prompt carries anything besides owner messages (preamble, notices, digests, or handoff),
+    // prefix each owner message with [所有者] so the agent can always tell what the owner wrote apart from notices.
+    const mixed = preamble || batch.items.some((item) => item.kind !== 'message');
     const parts = preamble ? [sessionPreamble({ handoff: batch.handoff?.text, opened: this.openedByResident(b) })] : [];
     let previous: InboxItem['kind'] | undefined;
     for (const item of batch.items) {
-      if (item.kind === 'message')
-        parts.push(this.signed(b, item.message, await this.attach(a, t, item.message, t.cwd)));
-      else if (item.kind === 'handoff') parts.push(lateHandoff(item.text));
-      // Digests that come one after another share the frame of digests (see digestLead).
-      else if (item.kind === 'digest' && previous !== 'digest') parts.push(digestLead, item.text);
-      else parts.push(item.text);
+      if (item.kind === 'message') {
+        const body = await this.attach(a, t, item.message, t.cwd);
+        const text = this.signed(b, item.message, body);
+        parts.push(mixed ? `${ownerTag} ${text}` : text);
+      } else if (item.kind === 'handoff') {
+        parts.push(lateHandoff(item.text));
+      } else if (item.kind === 'digest' && previous !== 'digest') {
+        // Digests that come one after another share the frame of digests (see digestLead).
+        parts.push(digestLead, item.text);
+      } else {
+        parts.push(item.text);
+      }
       previous = item.kind;
     }
     const taken = [...(batch.handoff ? [batch.handoff] : []), ...batch.items];
