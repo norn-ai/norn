@@ -1,6 +1,6 @@
 import test from 'node:test';
-import { Store } from '../state/core.ts';
-import type { App, Binding } from '../state/state.ts';
+import { Store } from '../store/core.ts';
+import type { App, Binding } from '../store/state.ts';
 import {
   type ApiRequest,
   assert,

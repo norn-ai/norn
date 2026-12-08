@@ -4,7 +4,7 @@ import { when } from './cron.ts';
 import { clip } from '../feishu/request-cards.ts';
 import type { Output } from '../machines/client.ts';
 import type { ScheduleOps, ScheduleRequest } from './agent-schedules.ts';
-import type { Run } from '../state/state.ts';
+import type { Run } from '../store/state.ts';
 // bridge-schedule, the command line through which the agent of a Feishu topic manages the schedules of the topic's binding (see
 // AgentSchedules). It sends each request to the Bridge client of the machine it runs on (see client.ts), which passes it on to the control
 // plane over its connection; the control plane takes the machine from that connection, so the command names none. It runs on Node alone,

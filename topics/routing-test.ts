@@ -1,9 +1,9 @@
 import test from 'node:test';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import { nameTask } from './routing.ts';
 import type { AskModel } from './model.ts';
 import { namingPrompt } from './worktree-branch.mjs';
-import type { AgentConfig, Project } from '../state/state.ts';
+import type { AgentConfig, Project } from '../store/state.ts';
 import {
   assert,
   configsFixture,

@@ -1,10 +1,10 @@
 import test from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import { namingPrompt } from './worktree-branch.mjs';
 import type { FakeHook } from '../testing/fake-runtime.ts';
-import type { Topic, Kind, AgentConfig, Project } from '../state/state.ts';
+import type { Topic, Kind, AgentConfig, Project } from '../store/state.ts';
 import type { Click } from '../feishu/request-cards.ts';
 import {
   allowed,

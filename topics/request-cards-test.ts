@@ -1,8 +1,8 @@
 import test from 'node:test';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import { check } from '../feishu/request-cards.ts';
 import type { AgentRequest, AgentStatus } from '../machines/runtime.ts';
-import type { RequestCard } from '../state/state.ts';
+import type { RequestCard } from '../store/state.ts';
 import {
   assert,
   bash,

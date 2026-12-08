@@ -8,7 +8,7 @@ import http from 'node:http';
 import { skillLimit } from '../skill-platform/skills.ts';
 import type { AddressInfo } from 'node:net';
 import { fakeHerdrProgram } from '../runtimes/herdr/fake-herdr-program.ts';
-import type { Binding, Skill, Log, AgentConfig, Project } from '../state/state.ts';
+import type { Binding, Skill, Log, AgentConfig, Project } from '../store/state.ts';
 import type { ConsoleMachine, ConsoleTopic } from './console-state.ts';
 import {
   type Answer,

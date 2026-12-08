@@ -1,6 +1,6 @@
-import type { Store } from '../state/core.ts';
+import type { Store } from '../store/core.ts';
 import type { KnowledgeActor, KnowledgeStore } from './knowledge.ts';
-import type { Project } from '../state/state.ts';
+import type { Project } from '../store/state.ts';
 
 // Console and batch-import HTTP handlers for knowledge bases, entries, and revision history.
 // Console endpoints are called under authorized(req) (session or access key); batch import is restricted to bearer(req) (access key only)

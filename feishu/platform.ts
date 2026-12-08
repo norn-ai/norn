@@ -8,11 +8,11 @@ import type {
   CardActionEvent,
   CardActionResponse,
 } from '@larksuite/channel';
-import { text, uuid } from '../state/core.ts';
-import type { Store } from '../state/core.ts';
+import { text, uuid } from '../store/core.ts';
+import type { Store } from '../store/core.ts';
 import { registerCommands } from '../topics/commands.ts';
 import { isOwner, openToMembers } from '../topics/access.ts';
-import type { App, AppDomain, Binding, SeenBot, State, TriggerMessage } from '../state/state.ts';
+import type { App, AppDomain, Binding, SeenBot, State, TriggerMessage } from '../store/state.ts';
 import type { Click } from './request-cards.ts';
 import type { Attachment } from './attachments.ts';
 import { threadMessageOf } from './thread-messages.ts';

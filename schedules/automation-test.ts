@@ -7,14 +7,14 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { AgentSchedules } from './agent-schedules.ts';
 import { ApiSetup } from '../server/api-setup.ts';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import { Platforms } from '../feishu/platform.ts';
 import { format, usage } from './schedule-command.ts';
 import { Schedules } from './schedules.ts';
 import type { ConsoleState } from '../server/console-state.ts';
 import type { MachineRuntime } from '../machines/machine-runtime.ts';
 import type { AgentReply, ListedAgent } from '../machines/runtime.ts';
-import type { App, Binding, Machine, TriggerMessage } from '../state/state.ts';
+import type { App, Binding, Machine, TriggerMessage } from '../store/state.ts';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-automation-test-'));
 after(() => fs.rmSync(root, { recursive: true, force: true }));

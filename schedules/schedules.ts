@@ -1,4 +1,4 @@
-import { uuid, enqueue, publicText } from '../state/core.ts';
+import { uuid, enqueue, publicText } from '../store/core.ts';
 import { parseCron, zone, next, previous, when, phrase } from './cron.ts';
 import { notice, replyCards } from '../feishu/message-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
@@ -8,7 +8,7 @@ import { workspaceOf } from '../topics/workspaces.ts';
 import { routeTask, startAgentSession, workspaceTimeoutMs } from '../topics/agent-start.ts';
 import type { LaunchKnowledgeBase } from '../topics/agent-start.ts';
 import { startableConfigs, chosenConfigText } from '../topics/agent-configs.ts';
-import type { Store, Operations } from '../state/core.ts';
+import type { Store, Operations } from '../store/core.ts';
 import type {
   ActiveRun,
   App,
@@ -22,7 +22,7 @@ import type {
   Topic,
   TriggerKind,
   TriggerMessage,
-} from '../state/state.ts';
+} from '../store/state.ts';
 import type { Routed } from '../topics/agent-start.ts';
 import type { ConsoleSchedule } from '../server/console-state.ts';
 import type { Topics } from '../topics/topics.ts';

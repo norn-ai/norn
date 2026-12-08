@@ -1,8 +1,8 @@
 import test from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
-import { Store } from '../state/core.ts';
-import type { Topic } from '../state/state.ts';
+import { Store } from '../store/core.ts';
+import type { Topic } from '../store/state.ts';
 import {
   assert,
   type Card,
@@ -394,7 +394,7 @@ test('/wt is a message like any other: a root message that starts with it is the
     const moduleDirs = [
       'bin',
       'server',
-      'state',
+      'store',
       'feishu',
       'topics',
       'tasks',

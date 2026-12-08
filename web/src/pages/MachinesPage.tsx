@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ConsoleMachine, RuntimeStatus } from '../../../server/console-state.ts';
 import type { ListedAgent } from '../../../machines/runtime.ts';
-import type { Machine } from '../../../state/state.ts';
+import type { Machine } from '../../../store/state.ts';
 import { request } from '../api.ts';
 import { ActionButton } from '../components/ActionButton.tsx';
 import { Badge, StatusBadge } from '../components/Badge.tsx';

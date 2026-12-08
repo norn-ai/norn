@@ -2,10 +2,10 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import { ChatBindings } from './chat-bindings.ts';
 import { card } from './request-cards.ts';
-import type { App, Binding, Machine, AgentConfig, Project } from '../state/state.ts';
+import type { App, Binding, Machine, AgentConfig, Project } from '../store/state.ts';
 import type { Click } from './request-cards.ts';
 import type { NormalizedMessage, CardActionEvent } from '@larksuite/channel';
 import {

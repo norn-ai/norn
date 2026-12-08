@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import {
   normalizeProject,
   repoKey,
@@ -9,7 +9,7 @@ import {
   removeProject,
   fillDescription,
 } from './projects.ts';
-import type { Machine, Topic, Skill, Project } from '../state/state.ts';
+import type { Machine, Topic, Skill, Project } from '../store/state.ts';
 import { assert, later, managedStore, route } from '../testing/fixtures.ts';
 const projectData = (projects: Project[] = []) => ({
   projects,

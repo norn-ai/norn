@@ -9,7 +9,7 @@ import { KnowledgeStore } from './knowledge.ts';
 import type { KnowledgeActor } from './knowledge.ts';
 import { ApiKnowledge } from './api-knowledge.ts';
 import { AgentKnowledge } from './agent-knowledge.ts';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import { normalizeProject, saveProject } from '../topics/projects.ts';
 import { projectLaunchPrompt, startAgentSession } from '../topics/agent-start.ts';
 import { launchMethods } from '../machines/launch.ts';
@@ -18,7 +18,7 @@ import { Schedules } from '../schedules/schedules.ts';
 import { Tasks } from '../tasks/task-core.ts';
 import { fakeRuntimes } from '../testing/fake-runtime.ts';
 import { machineRuntime } from '../machines/machine-runtime.ts';
-import type { App, Binding, Machine, Schedule, Topic } from '../state/state.ts';
+import type { App, Binding, Machine, Schedule, Topic } from '../store/state.ts';
 
 function tempDb() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-knowledge-'));

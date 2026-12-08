@@ -1,6 +1,6 @@
 import test from 'node:test';
 import path from 'node:path';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import { normalizeBinding, changeBinding } from '../feishu/platform.ts';
 import { Messages } from '../messages/messages.ts';
 import { Outbox } from '../messages/outbox.ts';
@@ -8,8 +8,8 @@ import { removeAgentConfig } from './agent-configs.ts';
 import { removeProject } from './projects.ts';
 import { ApiSetup } from '../server/api-setup.ts';
 import { ApiDigests } from './api-digests.ts';
-import type { Binding, Topic, Schedule, AgentConfig } from '../state/state.ts';
-import type { Call } from '../state/core.ts';
+import type { Binding, Topic, Schedule, AgentConfig } from '../store/state.ts';
+import type { Call } from '../store/core.ts';
 import {
   agentFixture,
   assert,

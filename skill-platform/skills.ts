@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { enqueue, isRecord, oneOf } from '../state/core.ts';
-import type { Store, Call } from '../state/core.ts';
+import { enqueue, isRecord, oneOf } from '../store/core.ts';
+import type { Store, Call } from '../store/core.ts';
 import { skillMark } from '../machines/machine.ts';
-import type { Machine, Skill, Kind } from '../state/state.ts';
+import type { Machine, Skill, Kind } from '../store/state.ts';
 import type { SkillFiles } from '../machines/link.ts';
 
 // The skills of the platform, which the console's Skills page manages. Each is a directory named after it under skills/ in the state

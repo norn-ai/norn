@@ -1,4 +1,4 @@
-import { uuid, publicText, enqueue, oneOf } from '../state/core.ts';
+import { uuid, publicText, enqueue, oneOf } from '../store/core.ts';
 import { resumableKinds } from '../machines/link.ts';
 import { title, check, answered, pending, answerOf, settled, expired, failed, clip } from '../feishu/request-cards.ts';
 import { picker, adoptedPicker, intro, nameOf, stillChosen, chosen, isOffered } from '../feishu/adoption.ts';
@@ -55,7 +55,7 @@ import {
   chosenConfig,
 } from './agent-configs.ts';
 import type { NormalizedMessage, ResourceDescriptor } from '@larksuite/channel';
-import type { Store, Operations } from '../state/core.ts';
+import type { Store, Operations } from '../store/core.ts';
 import type { MachineRuntime } from '../machines/machine-runtime.ts';
 import type { AgentReply, AgentState, ListedAgent } from '../machines/runtime.ts';
 import type { AskModel } from './model.ts';
@@ -76,7 +76,7 @@ import type {
   InboxItem,
   InboxMessage,
   InboxNotice,
-} from '../state/state.ts';
+} from '../store/state.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Click } from '../feishu/request-cards.ts';
 import type { Choice, Offered, Group } from '../feishu/adoption.ts';

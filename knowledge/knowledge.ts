@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
-import { isRecord, oneOf, text, uuid } from '../state/core.ts';
-import type { Project } from '../state/state.ts';
+import { isRecord, oneOf, text, uuid } from '../store/core.ts';
+import type { Project } from '../store/state.ts';
 
 // The knowledge base store of Bridge, living in tables of its own inside tasks.db (alongside the task core and draft judgments).
 // Knowledge entries and revision history stay out of state.json because state.json is rewritten whole on almost every event and polled

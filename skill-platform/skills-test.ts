@@ -1,7 +1,7 @@
 import test from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import { frontmatter, skillLimit } from './skills.ts';
 import { assert, encoded, skillsFixture, skillText, tree } from '../testing/fixtures.ts';
 test('the platform keeps a skill as a directory of files under the state directory and only its index in the state file: the name, the description of its frontmatter, whether it is loaded by default and the digest of its files', () => {

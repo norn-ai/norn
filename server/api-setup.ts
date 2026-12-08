@@ -1,7 +1,7 @@
-import { enqueue, publicText, oneOf } from '../state/core.ts';
+import { enqueue, publicText, oneOf } from '../store/core.ts';
 import { normalizeBinding, addBinding, chatLabel, groupLabel } from '../feishu/platform.ts';
 import { appOf, invalid, optional } from '../topics/api-topics.ts';
-import type { Store } from '../state/core.ts';
+import type { Store } from '../store/core.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Schedules } from '../schedules/schedules.ts';
 

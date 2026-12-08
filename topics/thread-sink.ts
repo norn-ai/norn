@@ -1,10 +1,10 @@
-import { publicText } from '../state/core.ts';
+import { publicText } from '../store/core.ts';
 import { topicOfTask } from '../tasks/task-topic.ts';
 import { replyCards } from '../feishu/message-cards.ts';
 import { openToMembers } from './access.ts';
 import { mentionMembers, membersOrNone, defaultMemberWaitMs } from '../feishu/mentions.ts';
-import type { Store } from '../state/core.ts';
-import type { App, Topic } from '../state/state.ts';
+import type { Store } from '../store/core.ts';
+import type { App, Topic } from '../store/state.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Sink } from '../tasks/task-types.ts';
 // The sink that shows a task's output where the topic whose task it is talks: the agent's replies go there as cards (see Topics.pull), into

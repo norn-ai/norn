@@ -2,7 +2,7 @@ import test from 'node:test';
 import { Readable } from 'node:stream';
 import { normalizeApp, routable, supported, forwardable, channelCache } from './platform.ts';
 import { normalize } from '@larksuite/channel';
-import type { App } from '../state/state.ts';
+import type { App } from '../store/state.ts';
 import type { NormalizedMessage, LarkChannelOptions } from '@larksuite/channel';
 import {
   allowed,

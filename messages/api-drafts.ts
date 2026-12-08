@@ -1,7 +1,7 @@
-import { publicText } from '../state/core.ts';
+import { publicText } from '../store/core.ts';
 import { sinkName } from './messages.ts';
 import { topicOfTask } from '../tasks/task-topic.ts';
-import type { Store } from '../state/core.ts';
+import type { Store } from '../store/core.ts';
 import type { Messages } from './messages.ts';
 import type { Tasks } from '../tasks/task-core.ts';
 import type { Judgments, Judgment } from './draft-judgments.ts';

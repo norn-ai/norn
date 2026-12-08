@@ -4,8 +4,8 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { invalid } from './machine-tools.ts';
 import type { ClientApi, Methods, TranscriptEntry, TranscriptResult } from './link.ts';
-import { agentKinds } from '../state/state.ts';
-import type { Kind } from '../state/state.ts';
+import { agentKinds } from '../store/state.ts';
+import type { Kind } from '../store/state.ts';
 
 // Finds and reads local JSONL transcript files for Claude Code, Codex and Antigravity CLI sessions.
 // Used both by prepareLaunch (to check whether a session ran in a directory before resuming) and by the

@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import { titleOf } from '../feishu/attachments.ts';
 import { ApiTopics } from './api-topics.ts';
 import {

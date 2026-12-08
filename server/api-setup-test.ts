@@ -2,9 +2,9 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import { ApiSetup } from './api-setup.ts';
-import type { Binding } from '../state/state.ts';
+import type { Binding } from '../store/state.ts';
 import {
   allowed,
   type Answer,

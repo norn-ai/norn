@@ -1,9 +1,9 @@
 import test from 'node:test';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import { nameOf } from '../feishu/adoption.ts';
 import type { FakeRuntimes } from '../testing/fake-runtime.ts';
 import type { ListedAgent } from '../machines/runtime.ts';
-import type { Topic } from '../state/state.ts';
+import type { Topic } from '../store/state.ts';
 import {
   adoptFixture,
   assert,

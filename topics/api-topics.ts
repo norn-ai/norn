@@ -1,10 +1,10 @@
-import { enqueue, publicText, oneOf } from '../state/core.ts';
+import { enqueue, publicText, oneOf } from '../store/core.ts';
 import { normalizeBinding, addBinding, chatLabel, groupLabel, promptLimit } from '../feishu/platform.ts';
 import { notice } from '../feishu/message-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
 import { titleOf } from '../feishu/attachments.ts';
-import type { Store } from '../state/core.ts';
-import type { App, Binding, Person, Topic } from '../state/state.ts';
+import type { Store } from '../store/core.ts';
+import type { App, Binding, Person, Topic } from '../store/state.ts';
 import type { Topics } from './topics.ts';
 import type { Platforms } from '../feishu/platform.ts';
 // Topics that a trusted caller opens in a chat through POST /api/topics/open, such as an assistant starting the work of a group that the

@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import type { AgentStatus } from '../machines/runtime.ts';
 import { assert, coded, cotLog, notice, readyTopic } from '../testing/fixtures.ts';
 // COT. The events of the run of the ready topic om_1 that its first message started, as cotLog shows them: a step per tool call that

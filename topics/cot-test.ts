@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import type { AgentState, ListedAgent, ToolCall } from '../machines/runtime.ts';
 import {
   type ApiRequest,

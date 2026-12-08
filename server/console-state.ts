@@ -10,7 +10,7 @@ import type {
   Run,
   Kind,
   TriggerKind,
-} from '../state/state.ts';
+} from '../store/state.ts';
 import type { TranscriptEntry } from '../machines/link.ts';
 import type { ListedAgent } from '../machines/runtime.ts';
 import type { ClientStatus } from '../machines/clients.ts';

@@ -1,4 +1,4 @@
-import { oneOf, isRecord, publicText } from '../state/core.ts';
+import { oneOf, isRecord, publicText } from '../store/core.ts';
 import { notice } from '../feishu/message-cards.ts';
 import { promptLimit } from '../feishu/platform.ts';
 import { clip } from '../feishu/request-cards.ts';
@@ -6,8 +6,8 @@ import { postRoot, beginPrompted } from '../topics/api-topics.ts';
 import { chosenConfig, startableConfigs } from '../topics/agent-configs.ts';
 import { findOwnerChat } from '../topics/resident.ts';
 import { kinds } from '../feishu/adoption.ts';
-import type { Store } from '../state/core.ts';
-import type { App, Binding, Machine, Person, Topic } from '../state/state.ts';
+import type { Store } from '../store/core.ts';
+import type { App, Binding, Machine, Person, Topic } from '../store/state.ts';
 import type { OpenedTopic } from '../topics/opened-topics.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { Tasks } from './task-core.ts';

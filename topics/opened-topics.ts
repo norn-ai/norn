@@ -1,5 +1,5 @@
 import type { Outcome, TaskState } from '../tasks/task-types.ts';
-import type { Topic } from '../state/state.ts';
+import type { Topic } from '../store/state.ts';
 // The topics that an agent opened with bridge-task open (see Topic.openedBy), from the side of the topic that opened them: what Bridge tells
 // that topic when something happens to one of them (see Topics.tellOpener), and how bridge-task list and the first prompt of a resident
 // session name them (see Topics.openedByCaller). This file holds the words; Topics decides when they are said.

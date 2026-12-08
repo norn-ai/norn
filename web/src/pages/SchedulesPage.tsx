@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { ConsoleRun, ConsoleSchedule } from '../../../server/console-state.ts';
 import { parseCron, phrase, upcoming, when, zone } from '../../../schedules/cron.ts';
-import type { Binding, TriggerKind } from '../../../state/state.ts';
+import type { Binding, TriggerKind } from '../../../store/state.ts';
 import { request } from '../api.ts';
 import { ActionButton } from '../components/ActionButton.tsx';
 import { Badge } from '../components/Badge.tsx';

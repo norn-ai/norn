@@ -2,7 +2,7 @@ import { plain, submitForm, clip } from './request-cards.ts';
 import { untitled } from './message-cards.ts';
 import type { ButtonValue } from './request-cards.ts';
 import { hideAddressesInPlainText } from './card-text.ts';
-import type { Mention, OwnerChat } from '../state/state.ts';
+import type { Mention, OwnerChat } from '../store/state.ts';
 import type { OwnerMessage, Sent, DocGrant } from '../messages/owner-channel.ts';
 import type { Delivery } from '../tasks/task-types.ts';
 import type { Progress } from '../messages/outbox.ts';

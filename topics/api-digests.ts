@@ -1,8 +1,8 @@
-import { publicText, oneOf } from '../state/core.ts';
+import { publicText, oneOf } from '../store/core.ts';
 import { clip } from '../feishu/request-cards.ts';
 import { sinkName } from '../messages/messages.ts';
-import type { Store } from '../state/core.ts';
-import type { Topic } from '../state/state.ts';
+import type { Store } from '../store/core.ts';
+import type { Topic } from '../store/state.ts';
 import type { Topics } from './topics.ts';
 import type { Tasks } from '../tasks/task-core.ts';
 import type { Judgments } from '../messages/draft-judgments.ts';

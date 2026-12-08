@@ -12,7 +12,7 @@ import {
   stateDir,
   enqueue,
   isRecord,
-} from '../state/core.ts';
+} from '../store/core.ts';
 import { Platforms, normalizeApp, changeBinding, bindingTarget } from '../feishu/platform.ts';
 import { modelFrom } from '../topics/model.ts';
 import { saveProject, removeProject, fillDescription } from '../topics/projects.ts';
@@ -25,7 +25,7 @@ import {
   convertAdopted,
   migrateAgentReferences,
   migrateSchedules,
-} from '../state/migration.ts';
+} from '../store/migration.ts';
 import { Topics } from '../topics/topics.ts';
 import { Skills, requestLimit } from '../skill-platform/skills.ts';
 import { Schedules } from '../schedules/schedules.ts';
@@ -52,8 +52,8 @@ import { Network } from '../machines/network.ts';
 import { machineRuntime } from '../machines/machine-runtime.ts';
 import { closeCodes } from '../machines/link.ts';
 import { configText, consoleUrl } from '../machines/client.ts';
-import type { Call } from '../state/core.ts';
-import type { Machine, Topic } from '../state/state.ts';
+import type { Call } from '../store/core.ts';
+import type { Machine, Topic } from '../store/state.ts';
 import type { Policy } from '../tasks/task-types.ts';
 import type { RuntimeStatus, ConsoleState } from './console-state.ts';
 const bridgeUrl = consoleUrl(process.env.BRIDGE_URL),

@@ -2,8 +2,8 @@
 // client of m with the link method of that operation (see ClientApi in link.ts). This is the one place that names those methods and how
 // long each may take. Every operation rejects with the code of the runtime's error, or with client_offline while the client of m is
 // offline (see Clients.call).
-import type { Call } from '../state/core.ts';
-import type { Machine } from '../state/state.ts';
+import type { Call } from '../store/core.ts';
+import type { Machine } from '../store/state.ts';
 import type { RequestAnswer, StartParams } from './runtime.ts';
 
 // A start opens the agent's place, may wait for a busy shell and waits for the agent to be ready (see Runtime.start); any other operation

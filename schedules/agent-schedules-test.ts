@@ -2,10 +2,10 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import { Schedules } from './schedules.ts';
 import { AgentSchedules } from './agent-schedules.ts';
-import type { Machine, Schedule } from '../state/state.ts';
+import type { Machine, Schedule } from '../store/state.ts';
 import type { Click } from '../feishu/request-cards.ts';
 import type { CardActionEvent } from '@larksuite/channel';
 import {

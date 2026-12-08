@@ -2,12 +2,12 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import { Topics } from './topics.ts';
 import { Tasks } from '../tasks/task-core.ts';
 import { Judgments } from '../messages/draft-judgments.ts';
 import { ApiDigests } from './api-digests.ts';
-import type { Topic } from '../state/state.ts';
+import type { Topic } from '../store/state.ts';
 import {
   type Answer,
   assert,

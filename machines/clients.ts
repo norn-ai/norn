@@ -6,8 +6,8 @@ import type { WebSocket } from 'ws';
 import { link, protocol, closeCodes } from './link.ts';
 import { serviceName } from './services.ts';
 import type { ClientApi, ControlApi, Methods, Peer } from './link.ts';
-import type { Store } from '../state/core.ts';
-import type { Machine } from '../state/state.ts';
+import type { Store } from '../store/core.ts';
+import type { Machine } from '../store/state.ts';
 // The clients of the machines (see client.ts). Each dials the console's port at /api/client with its machine's token in an
 // Authorization header and stays connected over one WebSocket (see link.ts). A token is shown once, when the console generates it; the
 // machine keeps only its SHA-256 (tokenHash), and a new token drops the connection that used the old one. A connection gets in after a

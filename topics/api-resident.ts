@@ -1,6 +1,6 @@
-import { oneOf, publicText } from '../state/core.ts';
+import { oneOf, publicText } from '../store/core.ts';
 import { findOwnerChat, hasResident } from './resident.ts';
-import type { Store } from '../state/core.ts';
+import type { Store } from '../store/core.ts';
 import type { Topics } from './topics.ts';
 
 // Lets a trusted automation program leave a notice in the inbox of the owner's direct chat resident agent

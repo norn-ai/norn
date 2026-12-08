@@ -2,9 +2,9 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import { Topics } from './topics.ts';
-import type { Binding, Topic } from '../state/state.ts';
+import type { Binding, Topic } from '../store/state.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
 import { allowed, assert, coded, cotLog, type DepsOf, route, startOf, topicFixture } from '../testing/fixtures.ts';
 test('a binding that requires the mention ignores every message without it, a follow-up in a topic thread too: it is not recorded and gets no reaction, prompt, notice or COT', async () => {

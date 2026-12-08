@@ -1,10 +1,10 @@
-import { uuid, publicText, oneOf, isRecord } from '../state/core.ts';
+import { uuid, publicText, oneOf, isRecord } from '../store/core.ts';
 import { parseCron, upcoming, when, phrase } from './cron.ts';
 import { isMode, isMessageSchedule, short, triggerOf } from './schedules.ts';
 import { pendingCard, settledCard } from '../feishu/schedule-cards.ts';
 import { fits } from '../feishu/message-cards.ts';
-import type { Store } from '../state/core.ts';
-import type { App, Machine, Topic, Proposal, Submission, Schedule, Run, TriggerKind } from '../state/state.ts';
+import type { Store } from '../store/core.ts';
+import type { App, Machine, Topic, Proposal, Submission, Schedule, Run, TriggerKind } from '../store/state.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { Schedules, Listed } from './schedules.ts';
 import type { Platforms } from '../feishu/platform.ts';

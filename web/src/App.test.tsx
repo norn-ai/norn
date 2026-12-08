@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
 import type { ConsoleState, RuntimeStatus } from '../../server/console-state.ts';
-import type { Machine, Skill } from '../../state/state.ts';
+import type { Machine, Skill } from '../../store/state.ts';
 import { App } from './App.tsx';
 import { assign } from './location.ts';
 import { base64, bodyOf, callsTo, deferred, reply, sampleState, stubFetch } from './test/fixtures.ts';

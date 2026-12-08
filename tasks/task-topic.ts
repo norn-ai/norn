@@ -1,4 +1,4 @@
-import type { Topic } from '../state/state.ts';
+import type { Topic } from '../store/state.ts';
 // The latest of topics by createdAt; of equal times, the one that comes later in the list.
 export function latest(topics: Topic[]): Topic | undefined {
   let last: Topic | undefined;

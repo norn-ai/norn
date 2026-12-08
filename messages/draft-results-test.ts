@@ -2,7 +2,7 @@ import test from 'node:test';
 import path from 'node:path';
 import { Messages } from './messages.ts';
 import { Outbox } from './outbox.ts';
-import type { Call } from '../state/core.ts';
+import type { Call } from '../store/core.ts';
 import {
   assert,
   loose,

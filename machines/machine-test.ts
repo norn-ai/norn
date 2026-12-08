@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { gitRunner } from './machine-tools.ts';
-import type { Machine } from '../state/state.ts';
-import type { Operations } from '../state/core.ts';
+import type { Machine } from '../store/state.ts';
+import type { Operations } from '../store/core.ts';
 import { assert, git, machineFixture, type Thrown } from '../testing/fixtures.ts';
 const mode = (p: string) => fs.statSync(p).mode & 0o777;
 // Sets the modification time of directory p to n days ago.

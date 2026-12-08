@@ -1,9 +1,9 @@
-import { oneOf, publicText } from '../state/core.ts';
-import type { Store } from '../state/core.ts';
+import { oneOf, publicText } from '../store/core.ts';
+import type { Store } from '../store/core.ts';
 import type { ConsoleTopicDetail, TopicTaskInfo, TopicTranscript } from '../server/console-state.ts';
 import type { ClientApi, TranscriptResult } from '../machines/link.ts';
-import { agentKinds } from '../state/state.ts';
-import type { App, Kind, Machine, Topic } from '../state/state.ts';
+import { agentKinds } from '../store/state.ts';
+import type { App, Kind, Machine, Topic } from '../store/state.ts';
 import type { Tasks } from '../tasks/task-core.ts';
 
 // Builds the read-only detail payload for GET /api/topics/detail?id=<topicId>: task goal/state from tasks.db,

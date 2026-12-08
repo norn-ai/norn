@@ -9,7 +9,7 @@ import type {
   KnowledgeStatus,
 } from '../../knowledge/knowledge.ts';
 import type { Skills } from '../../skill-platform/skills.ts';
-import type { Binding, Kind, PermissionMode, WorkMode } from '../../state/state.ts';
+import type { Binding, Kind, PermissionMode, WorkMode } from '../../store/state.ts';
 import type { BridgeState } from './useBridge.ts';
 
 // Pure display derivations from the /api/state payload. No DOM, no requests.

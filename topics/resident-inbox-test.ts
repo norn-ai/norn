@@ -1,11 +1,11 @@
 import test from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import { changeBinding } from '../feishu/platform.ts';
 import { Topics } from './topics.ts';
 import { takeIntoInbox } from './resident.ts';
-import type { InboxMessage, ResidentInbox } from '../state/state.ts';
+import type { InboxMessage, ResidentInbox } from '../store/state.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
 import {
   allowed,

@@ -3,9 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import type { TranscriptResult } from '../machines/link.ts';
-import type { App, Machine, Topic } from '../state/state.ts';
+import type { App, Machine, Topic } from '../store/state.ts';
 import { Tasks } from '../tasks/task-core.ts';
 import { TopicDetail } from './topic-detail.ts';
 

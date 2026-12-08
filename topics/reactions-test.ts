@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import type { AgentState, AgentStatus } from '../machines/runtime.ts';
 import { assert, coded, cotLog, later, list, notice, readyTopic, topicFixture } from '../testing/fixtures.ts';
 const onDisk = (f: { dir: string }) => new Store(f.dir).data.topics[0].reactions;

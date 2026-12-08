@@ -2,10 +2,10 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import { normalizeApp, Platforms } from './platform.ts';
 import { Registrations } from './registration.ts';
-import type { App, Binding } from '../state/state.ts';
+import type { App, Binding } from '../store/state.ts';
 import type { LarkChannel, LarkChannelOptions } from '@larksuite/channel';
 import {
   allowed,

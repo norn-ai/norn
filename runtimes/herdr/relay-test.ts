@@ -13,7 +13,7 @@ import { Relay, herdrSocket, relayMethods } from './relay.ts';
 import { fakeHerdrApi } from './fake-herdr-api.ts';
 import { Network } from '../../machines/network.ts';
 import { Clients } from '../../machines/clients.ts';
-import { Store } from '../../state/core.ts';
+import { Store } from '../../store/core.ts';
 import { link, protocol, forwardLimitMs } from '../../machines/link.ts';
 import type { ClientApi, ControlApi, Peer, CallNotice } from '../../machines/link.ts';
 

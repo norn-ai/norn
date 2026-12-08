@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import type { ThreadMessage } from './thread-messages.ts';
 import { allowed, assert, coded, promptsOf, taskView, topicFixture, type TopicOptions } from '../testing/fixtures.ts';
 // A message of a thread: sent at time at by ou_<who> (or by the app when who is cli_bot), with content text.

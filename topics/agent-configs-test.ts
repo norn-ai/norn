@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import {
   normalizeAgentConfig,
   configName,
@@ -7,7 +7,7 @@ import {
   removeAgentConfig,
   setDefaultAgentConfig,
 } from './agent-configs.ts';
-import type { Machine, Topic, AgentConfig } from '../state/state.ts';
+import type { Machine, Topic, AgentConfig } from '../store/state.ts';
 import { assert, managedStore, route } from '../testing/fixtures.ts';
 const configData = (configs: AgentConfig[] = []) => ({
   machines: [

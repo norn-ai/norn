@@ -520,7 +520,7 @@ test("the client, bridge-schedule, bridge-skill, bridge-message and bridge-call 
   };
   const client = [
       'machines/client.ts',
-      'state/core.ts',
+      'store/core.ts',
       'machines/launch.ts',
       'machines/link.ts',
       'machines/machine-tools.ts',
@@ -534,7 +534,7 @@ test("the client, bridge-schedule, bridge-skill, bridge-message and bridge-call 
       'runtimes/herdr/program.ts',
       'runtimes/herdr/relay.ts',
       'machines/services.ts',
-      'state/state.ts',
+      'store/state.ts',
       'machines/transcript.ts',
       'machines/workspace.ts',
     ],

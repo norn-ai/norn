@@ -1,7 +1,7 @@
-import { text, uuid, oneOf } from '../state/core.ts';
-import type { Store } from '../state/core.ts';
+import { text, uuid, oneOf } from '../store/core.ts';
+import type { Store } from '../store/core.ts';
 import type { AskModel } from './model.ts';
-import type { Binding, Machine, Project, State, WorkMode } from '../state/state.ts';
+import type { Binding, Machine, Project, State, WorkMode } from '../store/state.ts';
 // Projects (see Project in state.ts): the repositories, skills and work mode that a topic works with, apart from the chat it comes from and
 // the agent that runs it.
 const workModes: WorkMode[] = ['isolated', 'shared'];

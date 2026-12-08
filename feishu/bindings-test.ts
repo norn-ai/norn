@@ -2,12 +2,12 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import { normalizeBinding, addBinding, changeBinding, bindingTarget } from './platform.ts';
 import type { BindingFields } from './platform.ts';
 import { saveAgentConfig, removeAgentConfig, setDefaultAgentConfig } from '../topics/agent-configs.ts';
 import { normalizeProject } from '../topics/projects.ts';
-import type { Binding, AgentConfig } from '../state/state.ts';
+import type { Binding, AgentConfig } from '../store/state.ts';
 import { assert, managedStore, route, routeProject } from '../testing/fixtures.ts';
 const bindingData = (bindings: Binding[] = [], agentConfigs: AgentConfig[] = []) => ({
   bindings,

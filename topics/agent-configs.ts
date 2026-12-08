@@ -1,9 +1,9 @@
-import { text, uuid, oneOf, isRecord } from '../state/core.ts';
+import { text, uuid, oneOf, isRecord } from '../store/core.ts';
 import { kinds } from '../feishu/adoption.ts';
 import { descriptionText } from './projects.ts';
-import type { Store } from '../state/core.ts';
-import { agentKinds } from '../state/state.ts';
-import type { Machine, AgentConfig, Kind, PermissionMode, State } from '../state/state.ts';
+import type { Store } from '../store/core.ts';
+import { agentKinds } from '../store/state.ts';
+import type { Machine, AgentConfig, Kind, PermissionMode, State } from '../store/state.ts';
 // Agent configurations (see AgentConfig in state.ts): what a topic's agent runs as, on which machine. The machine selects the model
 // environment, so the configuration, not the project, names it.
 // Claude permission modes: default sends the confirmations Claude asks for to Feishu as cards, auto lets Claude decide and rarely asks.

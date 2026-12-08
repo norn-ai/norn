@@ -1,7 +1,7 @@
 import test from 'node:test';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import { limits } from '../feishu/attachments.ts';
-import type { Topic } from '../state/state.ts';
+import type { Topic } from '../store/state.ts';
 import { assert, coded, cotLog, imageOf, notice, sticker, topicFixture } from '../testing/fixtures.ts';
 const unsupportedText = '暂不支持这类消息，目前只能转发文字、图片和文件';
 const attachmentLogs = (f: { store: Store }) =>

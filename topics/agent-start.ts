@@ -1,13 +1,13 @@
-import { publicText } from '../state/core.ts';
+import { publicText } from '../store/core.ts';
 import { permissionMode, fallbackConfig, chosenConfigText } from './agent-configs.ts';
 import { repoDirNames } from './projects.ts';
 import { nameTask } from './routing.ts';
 import { workspaceOf, hasBranch, freeBranch } from './workspaces.ts';
 import { randomBranch } from './worktree-branch.mjs';
-import type { Store, Operations } from '../state/core.ts';
+import type { Store, Operations } from '../store/core.ts';
 import type { MachineRuntime } from '../machines/machine-runtime.ts';
 import type { AskModel } from './model.ts';
-import type { AgentConfig, Binding, Kind, Machine, Project, Topic } from '../state/state.ts';
+import type { AgentConfig, Binding, Kind, Machine, Project, Topic } from '../store/state.ts';
 import type { Named, Question } from './routing.ts';
 import type { ConfigChoice } from './agent-configs.ts';
 

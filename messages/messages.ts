@@ -1,11 +1,11 @@
-import { publicText, oneOf, isRecord } from '../state/core.ts';
+import { publicText, oneOf, isRecord } from '../store/core.ts';
 import { sourceCard, draftCard, oversized, links, outgoingText, reasonLimit } from '../feishu/outbound-cards.ts';
 import { topicOfTask } from '../tasks/task-topic.ts';
 import { fits, notice } from '../feishu/message-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
-import type { Store, Call } from '../state/core.ts';
+import type { Store, Call } from '../store/core.ts';
 import type { Judgments, DraftRow } from './draft-judgments.ts';
-import type { App, Binding, Machine, Topic, Mention } from '../state/state.ts';
+import type { App, Binding, Machine, Topic, Mention } from '../store/state.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Click } from '../feishu/request-cards.ts';

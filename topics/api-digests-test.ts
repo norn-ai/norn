@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import { ApiDigests } from './api-digests.ts';
 import type { ListedAgent } from '../machines/runtime.ts';
 import {

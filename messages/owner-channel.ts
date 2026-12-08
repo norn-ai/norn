@@ -13,7 +13,7 @@
 // - invalid_params: the params are not as described here.
 // The third error of the channel, channel_unconfigured, is not the module's: the client answers it for a machine that has no module.
 
-import type { Mention, OwnerChat } from '../state/state.ts';
+import type { Mention, OwnerChat } from '../store/state.ts';
 
 // The ref of the input of a task that is message messageId of the channel named channel. A ref that is no message of the channel does not
 // start with <name>:, so the refs of a channel stay valid while its name stays.

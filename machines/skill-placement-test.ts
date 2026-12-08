@@ -2,10 +2,10 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import { Skills } from '../skill-platform/skills.ts';
-import type { Machine, Kind } from '../state/state.ts';
-import type { Call } from '../state/core.ts';
+import type { Machine, Kind } from '../store/state.ts';
+import type { Call } from '../store/core.ts';
 import { assert, encoded, git, machineFixture, skillSource, skillText, tree } from '../testing/fixtures.ts';
 // What placing the skills of a project, named in project, from a platform with its state in dir/state through call (see Skills.place) does
 // on machine m, whose home directory is dir/home.

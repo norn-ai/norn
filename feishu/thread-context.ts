@@ -1,6 +1,6 @@
 import { isOwner, senderTag } from '../topics/access.ts';
 import { clip } from './request-cards.ts';
-import type { App, Topic } from '../state/state.ts';
+import type { App, Topic } from '../store/state.ts';
 import type { ThreadMessage } from './thread-messages.ts';
 // The messages of a Feishu thread that an agent has not seen, as context in front of the message that is given to it (see Topics.forward).
 // At most this many messages and characters of them are given, the newest ones; one message is cut to lineCharacters. At most fetched

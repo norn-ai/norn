@@ -1,11 +1,11 @@
 import test from 'node:test';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import { Topics } from '../topics/topics.ts';
 import { threadSinkName } from '../topics/thread-sink.ts';
 import { Tasks } from './task-core.ts';
 import { AgentTasks } from './agent-tasks.ts';
 import { notice as noticeCard } from '../feishu/message-cards.ts';
-import type { App, Machine } from '../state/state.ts';
+import type { App, Machine } from '../store/state.ts';
 import { assert, list, readyTopic, taskView } from '../testing/fixtures.ts';
 // bridge-task end: the request of the agent is kept on its topic and applied when its turn ends.
 const taskRequests = (f: {

@@ -1,4 +1,4 @@
-import type { App, Binding, Person } from '../state/state.ts';
+import type { App, Binding, Person } from '../store/state.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
 // Who may do what on the bot path. The owners of an app are the people on its allowlist. They alone decide: they click the cards that ask for a
 // decision and use the commands /adopt, /release and /stop. Everyone else in a chat can at most write to the bot, and only where a binding

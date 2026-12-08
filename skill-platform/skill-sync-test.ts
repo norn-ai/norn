@@ -1,7 +1,7 @@
 import test from 'node:test';
 import { Skills } from './skills.ts';
-import type { Machine } from '../state/state.ts';
-import type { Call } from '../state/core.ts';
+import type { Machine } from '../store/state.ts';
+import type { Call } from '../store/core.ts';
 import type { ClientApi } from '../machines/link.ts';
 import {
   assert,

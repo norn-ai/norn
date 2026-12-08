@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import { card } from '../feishu/request-cards.ts';
 import type { FakeRuntimes } from '../testing/fake-runtime.ts';
 import type { NormalizedMessage } from '@larksuite/channel';

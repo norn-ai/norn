@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import { threadSink } from './thread-sink.ts';
 import type { ResourceDescriptor } from '@larksuite/channel';
 import { assert, daily, readyTopic, scheduleFixture, taskView, topicFixture } from '../testing/fixtures.ts';

@@ -1,5 +1,5 @@
-import { isRecord, oneOf } from '../state/core.ts';
-import type { Store } from '../state/core.ts';
+import { isRecord, oneOf } from '../store/core.ts';
+import type { Store } from '../store/core.ts';
 import type {
   KnowledgeActor,
   KnowledgeBaseSummary,
@@ -9,7 +9,7 @@ import type {
   KnowledgeSource,
   KnowledgeStore,
 } from './knowledge.ts';
-import type { Binding, Machine, Project, Schedule, Topic } from '../state/state.ts';
+import type { Binding, Machine, Project, Schedule, Topic } from '../store/state.ts';
 
 // What an agent of a Feishu topic or an active automation task run asks of Bridge with bridge-knowledge (see knowledge-command.ts).
 // The caller is resolved by the machine whose client forwarded the request and the agent's runtime reference. Access is restricted to the

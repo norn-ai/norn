@@ -5,7 +5,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { skillLimit } from './skills.ts';
 import { protocol } from '../machines/link.ts';
-import type { Skill, Log } from '../state/state.ts';
+import type { Skill, Log } from '../store/state.ts';
 import {
   assert,
   bridgeClient,

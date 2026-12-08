@@ -1,4 +1,4 @@
-import type { Project, Schedule, Topic } from '../state/state.ts';
+import type { Project, Schedule, Topic } from '../store/state.ts';
 import type { WorkspaceProject } from '../machines/link.ts';
 // The project of a topic that has none (a direct chat that found none) works in an empty directory of its own, as a project without
 // repositories whose topics are isolated; none is no id of a real project, which are uuids.

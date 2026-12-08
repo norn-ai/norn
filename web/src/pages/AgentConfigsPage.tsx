@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ConsoleMachine } from '../../../server/console-state.ts';
-import type { AgentConfig, Kind, PermissionMode } from '../../../state/state.ts';
+import type { AgentConfig, Kind, PermissionMode } from '../../../store/state.ts';
 import { request } from '../api.ts';
 import { ActionButton } from '../components/ActionButton.tsx';
 import { Badge } from '../components/Badge.tsx';

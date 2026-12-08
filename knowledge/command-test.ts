@@ -5,12 +5,12 @@ import path from 'node:path';
 import test from 'node:test';
 import { serve } from '../machines/client.ts';
 import type { ControlApi, Peer } from '../machines/link.ts';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import { KnowledgeStore } from './knowledge.ts';
 import { AgentKnowledge } from './agent-knowledge.ts';
 import { saveProject } from '../topics/projects.ts';
 import { main, usage } from './command.ts';
-import type { App, Binding, Machine, Topic } from '../state/state.ts';
+import type { App, Binding, Machine, Topic } from '../store/state.ts';
 
 function capture() {
   let out = '';

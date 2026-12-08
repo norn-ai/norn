@@ -1,8 +1,8 @@
-import { enqueue, isRecord } from '../state/core.ts';
+import { enqueue, isRecord } from '../store/core.ts';
 import { forwardLimitMs, callNoticeOf } from './link.ts';
-import type { Call, Store } from '../state/core.ts';
+import type { Call, Store } from '../store/core.ts';
 import type { CallNotice } from './link.ts';
-import type { Machine, KeptNotice } from '../state/state.ts';
+import type { Machine, KeptNotice } from '../store/state.ts';
 // The control plane's side of the agent network. Each machine's Herdr server hands what it cannot do itself to its relay, the Bridge client
 // of that machine (see runtimes/herdr/relay.ts), which asks the control plane here: a request for an agent on another machine (forward), the agents of
 // every machine (listAgents), and a notice of a call for an agent on another machine (notice). The control plane routes them by machine

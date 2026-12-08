@@ -1,6 +1,6 @@
 import { card, plain, by } from './request-cards.ts';
 import type { ButtonValue } from './request-cards.ts';
-import type { Mode, TriggerKind } from '../state/state.ts';
+import type { Mode, TriggerKind } from '../store/state.ts';
 // Feishu cards (JSON 2.0) that ask a person to confirm a schedule that the agent of a topic submitted, or a change to one (see
 // AgentSchedules), and what they show once clicked or expired, without buttons. A card shows a view of the schedule: {kind add|update,
 // scheduleId (the short id, once there is one), phrase, cron, timeZone, next (wall times of the next runs, when they are shown), task,

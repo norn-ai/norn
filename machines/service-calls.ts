@@ -1,6 +1,6 @@
-import { isRecord } from '../state/core.ts';
-import type { Call } from '../state/core.ts';
-import type { Machine } from '../state/state.ts';
+import { isRecord } from '../store/core.ts';
+import type { Call } from '../store/core.ts';
+import type { Machine } from '../store/state.ts';
 import type { ServiceRequest, ServiceAnswer } from './link.ts';
 // What bridge-call asks of the control plane, by operation: call makes a request of a service of a machine, list names the services there are.
 export type ServiceOps = {

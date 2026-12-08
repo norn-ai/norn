@@ -1,5 +1,5 @@
 import type { OpenedTopic } from './opened-topics.ts';
-import type { Binding, InboxItem, InboxNotice, ResidentInbox } from '../state/state.ts';
+import type { Binding, InboxItem, InboxNotice, ResidentInbox } from '../store/state.ts';
 // The resident agent of a direct chat (see Binding.resident): one agent that takes the owner's messages there, which Topics runs as a topic
 // a day (see Topics.toResident). This file holds what does not need the topics: when a day ends, the words that Bridge gives the agent, and
 // what the inbox of the chat takes and gives (see ResidentInbox in state.ts).

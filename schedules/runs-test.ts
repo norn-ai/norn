@@ -1,9 +1,9 @@
 import test from 'node:test';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import { namingPrompt } from '../topics/worktree-branch.mjs';
 import { startableConfigs } from '../topics/agent-configs.ts';
 import { Schedules } from './schedules.ts';
-import type { Binding, Schedule, AgentConfig, Project } from '../state/state.ts';
+import type { Binding, Schedule, AgentConfig, Project } from '../store/state.ts';
 import {
   allowed,
   assert,

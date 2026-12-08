@@ -126,8 +126,8 @@ export function publicText(s: unknown) {
     .replace(/((?:api[_-]?key|token|secret|password|authorization)\s*[:=]\s*)[^\s,;]+/gi, '$1[已隐藏]')
     .replace(/(\b[a-z][a-z0-9+.-]*:\/\/[^\s/@:]+:)[^\s/@]+@/gi, '$1[已隐藏]@');
 }
-// Bridge's state directory: BRIDGE_STATE of env, else state in the Bridge directory. This file lives in state/ itself, one level under
-// the Bridge directory, so the default climbs out of state/ before going back into it.
+// Bridge's state directory: BRIDGE_STATE of env, else state in the Bridge directory. This file lives in store/, one level under
+// the Bridge directory, so the default climbs out of store/ before going into the runtime state/ directory beside it.
 export const stateDir = (env = process.env) =>
   env.BRIDGE_STATE || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'state');
 // Persisted collections. Keys of older state files outside this list are dropped on load; a collection they lack loads empty. The file

@@ -1,12 +1,12 @@
-import { publicText } from '../state/core.ts';
+import { publicText } from '../store/core.ts';
 import { addBinding, chatLabel } from './platform.ts';
 import { notice, untitled } from './message-cards.ts';
 import { plain, option, select, submitForm } from './request-cards.ts';
 import type { NormalizedMessage, CardActionResponse } from '@larksuite/channel';
-import type { Store } from '../state/core.ts';
+import type { Store } from '../store/core.ts';
 import type { AskModel } from '../topics/model.ts';
 import type { Platforms } from './platform.ts';
-import type { App, Binding, Project, State } from '../state/state.ts';
+import type { App, Binding, Project, State } from '../store/state.ts';
 import type { Click } from './request-cards.ts';
 // A chat that writes to an app before it has a binding gets a card in the chat to make one. A group needs its project, which Bridge cannot
 // know but can guess, by the model from the group's name; it is a dropdown, so a wrong guess costs one click. A direct chat has nothing to

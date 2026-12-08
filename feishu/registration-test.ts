@@ -1,7 +1,7 @@
 import test from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
-import { Store } from '../state/core.ts';
+import { Store } from '../store/core.ts';
 import { assert, type RegisterApp, registrationFixture } from '../testing/fixtures.ts';
 const ready = (o: Parameters<RegisterApp>[0]) =>
   o.onQRCodeReady({ url: 'https://open.feishu.cn/page/launcher?user_code=test', expireIn: 600 });

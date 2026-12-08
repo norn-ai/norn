@@ -3,7 +3,7 @@ import path from 'node:path';
 import { clientSocket, send } from '../machines/client.ts';
 import type { Output } from '../machines/client.ts';
 import type { Skills, SkillReads } from './skills.ts';
-import type { Skill } from '../state/state.ts';
+import type { Skill } from '../store/state.ts';
 import { environments } from '../machines/machine.ts';
 // bridge-skill, the command line through which agents on a machine find and read the skills of the platform (see Skills), and through
 // which the owner manages them. Reads go to the Bridge client of the machine it runs on (see client.ts), which passes them on to the
