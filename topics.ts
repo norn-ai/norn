@@ -223,17 +223,32 @@ function waitingInOrder(handbacks: Handback[]) {
     handback.opened != null && once.slice(i + 1).some((later) => later.opened === handback.opened);
   return once.filter((handback, i) => !superseded(handback, i));
 }
-// What the agent gets when it is free: the digests, framed as ever, and then each handback, which frames itself.
-const handoverPrompt = (digests: Digest[], dropped: number, handbacks: Handback[]) =>
-  [...(digests.length ? [digestPrompt(digests, dropped)] : []), ...handbacks.map((handback) => handback.text)].join(
-    '\n\n',
+// What the agent gets when it is free: Feishu digests framed with digestLead, then self-framed held notices (such as draft outcomes),
+// and then each handback, which frames itself.
+function handoverPrompt(digests: Digest[], dropped: number, handbacks: Handback[]) {
+  const feishuDigests = digests.filter((item) => !item.notice);
+  const heldNotices = digests.filter((item) => item.notice);
+  const parts: string[] = [];
+  if (feishuDigests.length || dropped) {
+    parts.push(digestPrompt(feishuDigests, dropped));
+  }
+  for (const item of heldNotices) {
+    parts.push(item.text);
+  }
+  for (const handback of handbacks) {
+    parts.push(handback.text);
+  }
+  return parts.join('\n\n');
+}
+// What the thread says of them: how many Feishu digests, plus the distinct thread lines of held notices and handbacks.
+function handoverNotice(digests: Digest[], handbacks: Handback[]) {
+  const feishuCount = digests.filter((item) => !item.notice).length;
+  const heldNotices = digests.map((item) => item.notice).filter((line): line is string => Boolean(line));
+  const handbackNotices = handbacks.map((handback) => handback.notice);
+  return [...(feishuCount ? [handedOver(feishuCount)] : []), ...new Set([...heldNotices, ...handbackNotices])].join(
+    '\n',
   );
-// What the thread says of them: how many digests, and where each of the handbacks comes from.
-const handoverNotice = (digests: Digest[], handbacks: Handback[]) =>
-  [
-    ...(digests.length ? [handedOver(digests.length)] : []),
-    ...new Set(handbacks.map((handback) => handback.notice)),
-  ].join('\n');
+}
 const droppedNote = (count: number) => `（更早的 ${count} 份摘要太多，没有转交）`;
 // The thread says only how many: the members of the topic's chat see it.
 const handedOver = (count: number) => `助手转来 ${count} 份相关的新消息摘要，已交给 Agent`;
@@ -250,8 +265,11 @@ function capped(digests: Digest[]) {
   }
   return { kept, dropped };
 }
-const digestPrompt = (digests: Digest[], dropped: number) =>
-  [digestLead, ...digests.map((digest) => digest.text), ...(dropped ? [droppedNote(dropped)] : [])].join('\n\n');
+function digestPrompt(digests: Digest[], dropped: number) {
+  const parts = digests.length ? [digestLead, ...digests.map((digest) => digest.text)] : [];
+  if (dropped) parts.push(droppedNote(dropped));
+  return parts.join('\n\n');
+}
 // Whether the end that the agent of topic t asked for (see AgentTasks) is due: the turn in which it asked has ended.
 const ending = (t: Topic, agent: AgentState) => t.endRequest != null && turnEnded(t.endRequest.stateSeq, agent);
 // The AG-UI run of the open COT of topic t.
@@ -2182,23 +2200,23 @@ export class Topics {
       await this.notify(this.app(t.appId), t, `任务没有结束：${brief(e)}`);
     }
   }
-  // Holds a digest that a trusted caller handed the agent of ready topic t, until a list finds the agent free (see give).
-  // A key the topic accepted before changes nothing. Returns whether this call held it, and how many wait. A digest for a session of the
-  // resident agent of a direct chat is for the resident, and waits in the inbox of the chat like anything else for it (see
-  // toResidentInbox), where the key of a digest that the inbox took before changes nothing.
-  hold(t: Topic, { key, text }: { key: string; text: string }) {
+  // Holds a digest or self-framed Bridge notice (when notice is set) for ready topic t until a list finds the agent free (see give).
+  // A key the topic accepted before changes nothing. Returns whether this call held it, and how many wait. For a session of the resident
+  // agent of a direct chat, it waits in the chat's inbox (as a notice when self-framed, else as a digest), where a previously seen key
+  // changes nothing.
+  hold(t: Topic, { key, text, notice }: { key: string; text: string; notice?: string }) {
     if (t.resident) {
-      const created = this.toResidentInbox(
-        t,
-        { kind: 'digest', id: 'digest:' + key, at: this.now(), text },
-        digestKind,
-      );
+      const item: InboxNotice = notice
+        ? { kind: 'notice', id: key, at: this.now(), text }
+        : { kind: 'digest', id: 'digest:' + key, at: this.now(), text };
+      const created = this.toResidentInbox(t, item, notice ? residentKind : digestKind);
       const pending = this.store.data.residentInboxes.find((x) => x.bindingId === t.bindingId)?.items.length ?? 0;
       return { created, pending };
     }
     const held = t.digests ?? { pending: [], dropped: 0, keys: [] };
     if (held.keys.includes(key)) return { created: false, pending: held.pending.length };
-    const { kept, dropped } = capped([...held.pending, { key, text, at: this.now() }]);
+    const entry: Digest = { key, text, at: this.now(), ...(notice && { notice }) };
+    const { kept, dropped } = capped([...held.pending, entry]);
     const keys = [...held.keys, key].slice(-digestKeys);
     this.update(t, { digests: { pending: kept, dropped: held.dropped + dropped, keys } });
     this.store.log(

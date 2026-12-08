@@ -21988,3 +21988,47 @@ test('draft results reach both a normal topic and a resident session without dig
     resident.close();
   }
 });
+test('draft results still reach a ready topic after its task ended, dedupe after delivery, and skip digest framing', async () => {
+  const work = residentFixture({});
+  try {
+    await work.send({ messageId: 'om_1', content: '起草一条回复' });
+    await work.topics.sync(work.m, turnEndedList(work, 2));
+    const [topic] = work.store.data.topics;
+    const taskId = work.topics.task(topic);
+    work.tasks.end(taskId, 'achieved', '已完成');
+    assert.equal(work.tasks.get(taskId).state, 'achieved');
+    const messages = new Messages(work.store, {
+      tasks: work.tasks,
+      topics: work.topics,
+      app: work.deps.app,
+      owner: () => work.m,
+      channel: () => 'fake-chat',
+      call: loose<Call>(async () => ({})),
+      send: async () => 'om_unused',
+      judgments: noJudgments,
+      judge: { timeoutMs: 60000 },
+      updateCard: work.deps.updateCard,
+      outbox: new Outbox(path.join(work.store.dir, 'outbox')),
+      prefix: false,
+    });
+    const delivery = {
+      id: 'del-ended-1',
+      target: { sink: 'as-owner', to: { chatId: 'oc_prod', chatName: '产品讨论', chatType: 'group' } },
+    } as Parameters<Messages['tell']>[1];
+    messages.tell(topic, delivery, 'confirmed');
+    await work.topics.sync(work.m, turnEndedList(work, 2));
+    assert.equal(promptsTo(work, topic.agent).length, 2);
+    assert.equal(promptsTo(work, topic.agent)[1], '[Bridge] 你起草发到「产品讨论」的消息：所有者确认后发出了');
+    assert.ok(!promptsTo(work, topic.agent)[1].includes('以下是助手整理的飞书消息摘要'));
+    assert.equal(work.tasks.get(taskId).state, 'achieved', 'ended task is not reopened');
+    const lastReplyCard = JSON.stringify(work.replies.at(-1)?.[3]);
+    assert.ok(lastReplyCard.includes('已把草稿的处理结果交给 Agent'));
+    assert.ok(!lastReplyCard.includes('新消息摘要'));
+    // Telling the exact same draft outcome again after delivery is deduped and not queued again.
+    messages.tell(topic, delivery, 'confirmed');
+    await work.topics.sync(work.m, turnEndedList(work, 3));
+    assert.equal(promptsTo(work, topic.agent).length, 2);
+  } finally {
+    work.close();
+  }
+});

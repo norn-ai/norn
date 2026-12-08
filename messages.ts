@@ -65,7 +65,7 @@ export type MessageOps = { [K in Op]: { request: MessageRequest; answer: Answers
 // is the clock; prefix says whether the text of a draft goes out behind the agent prefix (see agentPrefixFrom).
 type Deps = {
   tasks: Tasks;
-  topics: Pick<Topics, 'caller' | 'queue' | 'task' | 'handOver' | 'openedByOwner' | 'post'>;
+  topics: Pick<Topics, 'caller' | 'queue' | 'task' | 'hold' | 'openedByOwner' | 'post'>;
   judgments: Judgments;
   judge?: { timeoutMs: number };
   app: (id: string) => App;
@@ -596,9 +596,9 @@ export class Messages {
     const output = this.deps.tasks.get(d.task).outputs.find((o) => o.id === d.output);
     return (d.body as Body).text !== (output?.body as Body | undefined)?.text;
   }
-  // Tells the agent of topic t how draft d ended, with the judgment on: via Topics.handOver so a normal topic gets it as a
-  // self-framed notice when free and a resident session gets it in its inbox as a notice, without Feishu message digest framing.
-  // The id deduplicates a record seen twice. A non-resident topic whose agent is gone has nobody to tell.
+  // Tells the agent of topic t how draft d ended, with the judgment on: via Topics.hold with its own thread notice so a normal topic
+  // keeps hold's delivery (even if the task already ended) and key dedupe without Feishu digest framing, and a resident session gets it
+  // in its inbox as a notice. A non-resident topic whose agent is gone has nobody to tell.
   tell(t: Topic, d: Delivery, how: 'judge' | 'confirmed' | 'edited' | 'dropped' | 'failed') {
     if (!this.deps.judge || (!t.resident && t.state !== 'ready')) return;
     const to = (d.target as { to: Address }).to;
@@ -610,15 +610,11 @@ export class Messages {
       failed: `发送失败（${clip(String(d.error), 100)}），等所有者处理`,
     }[how];
     try {
-      this.deps.topics.handOver(
-        t,
-        {
-          id: `draft-${how}:${d.id}`,
-          text: `[Bridge] 你起草发到「${to.chatName}」的消息：${ended}`,
-          notice: '已把草稿的处理结果交给 Agent',
-        },
-        { kind: '消息', notGiven: (why) => `草稿的结果没有交给它：${why}` },
-      );
+      this.deps.topics.hold(t, {
+        key: `draft-${how}:${d.id}`,
+        text: `[Bridge] 你起草发到「${to.chatName}」的消息：${ended}`,
+        notice: '已把草稿的处理结果交给 Agent',
+      });
     } catch (e) {
       this.store.log('消息', `草稿的结果没有告诉 Agent：${brief(e)}`, 'error');
     }

@@ -234,8 +234,10 @@ export type Handback = { id: string; text: string; notice: string; at: number; o
 // the order they came; dropped, how many older ones the cap took away since the agent last got any, which it is told; and keys, those of
 // the latest digests accepted, which answer a repeated request.
 export type TopicDigests = { pending: Digest[]; dropped: number; keys: string[] };
-// One digest: the key of its request, its text and when Bridge accepted it.
-export type Digest = { key: string; text: string; at: number };
+// One item held for a topic until its agent is free (see Topics.hold): the key of its request, its text, and when Bridge accepted it.
+// A Feishu digest has no notice field and is framed with digestLead; a Bridge-generated notice (such as a draft outcome) sets notice
+// to the thread line shown when handed over and carries its own framing without digestLead.
+export type Digest = { key: string; text: string; at: number; notice?: string };
 // A chat as the owner channel reads it (see owner-channel.ts), with the channel's id, which is not the open platform's id of the bot:
 // chatName is the group's name, or the other person's for a direct chat (p2p).
 export type OwnerChat = { chatId: string; chatName: string; chatType: 'p2p' | 'group' };
