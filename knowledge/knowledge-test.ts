@@ -1336,7 +1336,7 @@ test('startAgentSession delivers knowledge base launch prompt through real prepa
           workspaceId: `t-${kind}`,
           agentName: `agent-${kind}`,
           title: '启动测试',
-          ...(opts.resume && { resume: opts.resume }),
+          ...(opts.resume && { resume: { id: opts.resume, dir: workDir } }),
         },
       );
       return { workDir, startedCommands, receivedPrompt };

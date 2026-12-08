@@ -733,11 +733,17 @@ export class Topics {
   // Recorded for all agent kinds so the console can locate transcripts even after a topic ends; whether a later start resumes it still
   // depends on resumableKinds (see Lifecycle.resumable). Outside the queue, since it waits for nothing and prompts do not read it. An adopted topic
   // keeps the session it adopted (see Adoption.adopt).
+  // The record holds the directory of the session, which a later start compares with its own before it resumes the session (see
+  // startAgentSession): t.cwd, because only a ready topic is synced, and the start that made it ready wrote the directory that it prepared
+  // into t.cwd before it launched this agent there (see Lifecycle.open), or launched it in the t.cwd that a topic of before the projects
+  // has. The directory that Herdr reports for the agent is not used, as it can be that of the shell in the pane and move with it. A report
+  // of the session recorded changes nothing, so its directory never changes, and a record without one stays without: a later start
+  // writes its own directory into t.cwd, which says nothing about where that session ran.
   keepSession(t: Topic, agent: AgentState | undefined) {
     const id = agent?.session;
     const kind = agent?.kind;
     if (t.adopted || !kind || !id || (t.session?.agent === kind && t.session.id === id)) return;
-    this.update(t, { session: { agent: kind, id } });
+    this.update(t, { session: { agent: kind, id, ...(t.cwd && { dir: t.cwd }) } });
   }
   // A click on a request card or adopt picker card by someone on the app's allowlist (see Platforms).
   click(a: App, evt: Click) {

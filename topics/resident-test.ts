@@ -279,14 +279,17 @@ for (const kind of agentKinds)
       await f.send({ messageId: 'om_1', content: '早' });
       await f.topics.sync(f.m, list(f, { status: 'idle', stateSeq: 2, session: 's-1' }));
       const [first] = f.store.data.topics;
-      assert.deepEqual(first.session, { agent: kind, id: 's-1' });
+      assert.deepEqual(first.session, { agent: kind, id: 's-1', dir: '~/work' });
       // The agent exits during the day, and the next message begins another session.
       f.rt.agents = [];
       await f.topics.sync(f.m, []);
       await f.send({ messageId: 'om_2', content: '在吗' });
       const second = f.store.data.topics.at(-1)!;
       await f.topics.sync(f.m, list(f, { status: 'idle', stateSeq: 2, session: 's-2' }));
-      assert.deepEqual([first.state, second.state, second.session], ['closed', 'ready', { agent: kind, id: 's-2' }]);
+      assert.deepEqual(
+        [first.state, second.state, second.session],
+        ['closed', 'ready', { agent: kind, id: 's-2', dir: '~/work' }],
+      );
       // At 04:00 that session writes its handoff and ends, and the first message of the day begins another.
       f.clock.now = localTime(8, 4);
       await f.topics.sync(f.m, list(f, { status: 'idle', stateSeq: 2, session: 's-2' }));

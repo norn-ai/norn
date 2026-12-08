@@ -114,8 +114,10 @@ export type EndRequest = { outcome: Outcome; reason: string; stateSeq: number | 
 // card of each delivery that the thread shows, by delivery id. cardsInOwnerChat holds the ids of the deliveries whose card is not in the thread but at
 // the top level of the owner's direct chat with the app (see Messages.ownerChat); a state from before has none, and every card of it is in a thread. endRequest is the end that its agent asked for with bridge-task, until the agent's turn has ended (see Topics.sync).
 // A topic that a caller opened through the API with an idempotency key keeps it as openKey, which answers a repeated request (see ApiTopics).
-// A topic that Bridge started keeps session, the agent session that its agent last reported (the agent's kind and the session's id; see
-// Topics.sync), which the next start of the topic resumes when it can (see Lifecycle.open); a topic of before it has none. opener is the person
+// A topic that Bridge started keeps session, the agent session that its agent last reported (the agent's kind, the session's id and dir,
+// the directory that Bridge prepared and started that agent in; see Topics.keepSession), which the next start of the topic resumes when it
+// can, and only in that directory (see Lifecycle.resumable and startAgentSession); a topic of before it has none, and a session recorded
+// before Bridge recorded directories has no dir, which then is unknown. opener is the person
 // whose message opened a topic of the bot path (see Topics.begin); a topic without one, such as one of before it, a schedule's or a caller of
 // the API's, counts as opened by an owner (see Topics.openedByOwner). A ready topic that a
 // trusted caller handed digests of Feishu messages keeps digests until its agent is free to get them (see Handovers.hold).
@@ -161,7 +163,7 @@ export type Topic = {
   deliveryCards?: Record<string, string>;
   cardsInOwnerChat?: string[];
   openKey?: string;
-  session?: { agent: string; id: string };
+  session?: { agent: string; id: string; dir?: string };
   opener?: Person;
   digests?: TopicDigests;
   // The creation time of the newest thread message that the agent was given, as the message or as context (see ThreadContext.thread); 0 for

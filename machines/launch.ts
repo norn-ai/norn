@@ -209,10 +209,11 @@ export function launchMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, 
       // agy 1.5.15 only warned and started a new conversation, and agy 1.5.26 in print mode exits with an error, which `herdr agent start`
       // would only see as its 60 s timeout, as it would for Claude and Codex; interactive mode, which Herdr starts, was not checked again on
       // 1.5.26. The check is what keeps resumed true only for a conversation that resumes. Unlike for Claude and Codex, the directory is not
-      // checked: where a conversation ran is only in agy's own database, which the client cannot read. That is enough because the session
-      // of a topic comes from the agent that Bridge started for it in its workspace, whose path is the same at every start of the topic,
-      // and because agy resumes a conversation in the directory where it first ran (agy 1.5.26, 2026-12-08): one that came from elsewhere
-      // works on the files that its context is about, not on those here.
+      // checked here: where a conversation ran is only in agy's own database, which the client cannot read. agy resumes a conversation in
+      // the directory where it first ran (agy 1.5.26, 2026-12-08), not in dir, so the control plane asks to resume only a conversation that
+      // it recorded with the directory of this start, and none whose directory it did not record (see Lifecycle.resumable and
+      // startAgentSession): the directory of a topic can change between its starts, as when its project becomes shared or gets other
+      // repositories.
       if (kind === 'agy') {
         await syncAgyPrompt(git, real, instructions, timeoutMs);
         const options = [

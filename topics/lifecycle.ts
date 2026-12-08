@@ -43,6 +43,13 @@ const unstartedNotices: Record<string, string> = {
 const notResumed = '未能恢复之前的 Agent 会话，已启动新的会话',
   sessionElsewhere = `该话题的 Agent 会话正在 Bridge 之外的终端里运行，没有再启动一个。要在飞书里继续，请在聊天里发送 ${slash.adopt} 接管它`;
 
+// The kinds whose sessions a topic resumes even without a recorded directory, which no session recorded before Bridge recorded directories
+// has (see Topics.keepSession): the client resumes a Claude or Codex session only when that session ran in the directory of the start,
+// which it reads from the session's own files (see prepareLaunch in ClientApi). It cannot read where an Antigravity conversation ran, and
+// agy resumes a conversation in the directory where it first ran, so a conversation whose directory is unknown is not resumed: the topic
+// starts a new one and says so.
+const clientChecksDir: readonly Kind[] = ['claude', 'codex'];
+
 export type LifecycleDeps = {
   store: Store;
   runtime: MachineRuntime;
@@ -166,10 +173,11 @@ export class Lifecycle {
 
   // Starts the agent of topic t: decides its project, branch and agent configuration (see route), prepares the workspace on the machine of
   // that configuration, places Bridge's skills in it, prepares the launch, and starts the agent through the runtime, which then gets claimed.
-  // The agent resumes the session that the topic recorded when it can; a topic that recorded one and starts a new session forgets it and
-  // says so once it is ready, and the new agent's session is recorded as it reports it (see Topics.sync). Returns false when that failed; the
-  // topic is then failed and notified. Returns false too, with the topic as it was, when a live agent outside it holds the session it would
-  // resume (see heldElsewhere).
+  // The agent resumes the session that the topic recorded when it can: the start resumes only one that ran in the directory it prepared
+  // (see resumable and startAgentSession), and the client only one that it can resume there. A topic that recorded one and starts a new
+  // session forgets it and says so once it is ready, and the new agent's session is recorded as it reports it (see Topics.sync). Returns
+  // false when that failed; the topic is then failed and notified. Returns false too, with the topic as it was, when a live agent outside
+  // it holds the session it would resume (see heldElsewhere).
   async open(a: App, b: Binding, t: Topic, fail: Failure = (text) => this.deps.notify(a, t, text)) {
     let m: Machine,
       config: AgentConfig,
@@ -203,7 +211,7 @@ export class Lifecycle {
           existingCwd: t.routed ? undefined : t.cwd,
           agentName: t.agentName,
           title: t.title,
-          resume: this.resumable(t)?.id,
+          resume: this.resumable(t),
           onWorkspace: (dir) => this.deps.update(t, { cwd: dir }),
           onAgent: (agent) => this.deps.update(t, { agent }),
         },
@@ -239,19 +247,22 @@ export class Lifecycle {
   }
 
   // The session that the start of topic t resumes: the one it recorded, while its kind is resumable and matches the current agent
-  // configuration.
+  // configuration, and while its directory is known or the client checks it (see clientChecksDir). The start still resumes it only in the
+  // directory where it ran (see startAgentSession).
   resumable(t: Topic) {
     const s = t.session;
-    return s &&
-      oneOf(resumableKinds, s.agent) &&
-      this.deps.store.data.agentConfigs.find((c) => c.id === t.agentConfigId)?.kind === s.agent
-      ? s
-      : undefined;
+    if (!s || !oneOf(resumableKinds, s.agent)) return undefined;
+    if (this.deps.store.data.agentConfigs.find((c) => c.id === t.agentConfigId)?.kind !== s.agent) return undefined;
+    if (s.dir === undefined && !oneOf(clientChecksDir, s.agent)) return undefined;
+    return s;
   }
 
   // Whether a live agent on the machine of topic t holds the session that the start of t would resume, such as one that the owner resumed
   // by hand in a terminal: the topic then says so, and Bridge starts no second agent on the session. Only a topic that started before has a
-  // session, and with it a machine. Rejects when the runtime fails.
+  // session, and with it a machine. It runs before the workspace is prepared, so before the directory of this start is known: a session
+  // that a live agent holds keeps the topic from starting even when it ran in another directory, and one that no agent holds and that ran
+  // in another directory leads to a new session once the directory is known. A session that the start would not resume is not looked
+  // for. Rejects when the runtime fails.
   async heldElsewhere(_a: App, t: Topic, fail: Failure) {
     const s = this.resumable(t);
     if (!s) return false;

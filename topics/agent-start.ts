@@ -173,8 +173,17 @@ export type StartDeps = Pick<Operations, 'prepareWorkspace' | 'prepareLaunch'> &
   knowledgeForProject?: (project: Project | undefined) => LaunchKnowledgeBase[];
 };
 
+// Whether a start in directory dir may ask the client to resume session: only when the session ran there. The client cannot see where an
+// Antigravity conversation ran, and agy resumes a conversation in the directory where it first ran, while Bridge puts the project's
+// instructions and the attachments in dir; so for every kind the directory recorded with the session (see Topics.keepSession) must be
+// this one. A session recorded without a directory is left to the client, which checks the directory of a Claude or Codex session itself;
+// such a session of Antigravity never gets here (see Lifecycle.resumable). The paths are compared as the client gave them, so a directory
+// that the client gives in another form counts as another one and leads to a new session, never to one that resumes elsewhere.
+const ranIn = (session: { dir?: string }, dir: string) => session.dir === undefined || session.dir === dir;
+
 // Prepares the workspace (unless existingCwd is given for a legacy non-routed topic), places project skills, prepares the launch command,
-// starts the agent through the runtime (retrying once without resume if resuming fails), and claims the agent.
+// starts the agent through the runtime (retrying once without resume if resuming fails), and claims the agent. resume is the recorded
+// session that the start resumes when it ran in this start's directory (see ranIn); otherwise the start logs why and starts a new one.
 export async function startAgentSession(
   store: Store,
   deps: StartDeps,
@@ -201,7 +210,7 @@ export async function startAgentSession(
     existingCwd?: string;
     agentName: string;
     title: string;
-    resume?: string;
+    resume?: { id: string; dir?: string };
     onWorkspace?: (dir: string) => void;
     onAgent?: (ref: string) => void;
   },
@@ -265,7 +274,16 @@ export async function startAgentSession(
     }
   };
 
-  const { agent, resumed } = await launch(resume);
+  let toResume: string | undefined;
+  if (resume && ranIn(resume, dir)) {
+    toResume = resume.id;
+  } else if (resume) {
+    store.log(
+      'Agent 会话',
+      `${agentName}：Agent 会话 ${resume.id} 是在 ${resume.dir} 运行的，这次的工作目录是 ${dir}，改为启动新的会话`,
+    );
+  }
+  const { agent, resumed } = await launch(toResume);
   await deps.runtime.claim(machine, agent);
   return { dir, agent, resumed };
 }
