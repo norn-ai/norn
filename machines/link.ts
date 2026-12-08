@@ -46,7 +46,10 @@ import type {
 // 16: prepareLaunch takes the project's standing prompt (prompt), which a client of 15 would ignore and start the agent without it.
 // 17: readTranscript reads recent conversation entries from the local transcript file of an agent session; a client of 16 lacks it and is refused.
 // 18: every client passes the requests of bridge-knowledge on (knowledge); a client of 17 rejects /knowledge/<op> on its local socket and is refused.
-export const protocol = 18;
+// 19: removeWorkspace keeps the whole workspace of a topic while one of its worktrees has changes that are not committed and rejects with
+// code uncommitted_changes, where a client of 18 removes them with it. Topics whose agent sat idle end since (see Lifecycle.exitIdle), so
+// the daily sweep reaches far more workspaces, and a control plane that ends them must not meet a client that would lose such work.
+export const protocol = 19;
 // The kinds of agent whose sessions a topic resumes when it starts again. Both sides read it: the control plane asks the client to resume
 // only a session of one of these kinds, after it checked that no live agent holds it (see Lifecycle.resumable and heldElsewhere), and the
 // client resumes only such a session (see prepareLaunch in ClientApi). Adding Antigravity changed neither the params nor the result of
@@ -168,7 +171,8 @@ export type ClientApi = OwnerApi & {
   // removeWorkspace: removes what prepareWorkspace made for the topic (its directory and the worktrees in it), never the fixed directory of a
   // shared project or an adoptedDir. It deletes branch in each repo when the branch has no commit of its own (nothing beyond the default
   // branch) and keeps it otherwise; branchKept tells whether it kept the branch in any repo. Called again for a workspace that is gone, it
-  // succeeds.
+  // succeeds. While a worktree has changes that are not committed (files that Git does not track among them, what it ignores not), it
+  // removes nothing and rejects with code uncommitted_changes, naming those repos.
   // prepareLaunch: the setup that an agent of kind needs on this machine before it starts in dir: its trust of the directory (for Claude, the
   // trust of the main checkout of the repository that holds dir is registered, and a worktree follows its main checkout), for Claude with
   // allowedCommands the hook that lets only those commands through, and when prompt is given, the project's standing instructions delivered

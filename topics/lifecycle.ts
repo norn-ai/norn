@@ -148,9 +148,10 @@ export class Lifecycle {
   }
 
   // Removes the workspace of the topics that ended or failed more than 7 days ago (see sweepable), once each, in their queues; the next
-  // message of such a topic prepares it again. A removal that fails, such as one on a machine whose client is offline, is logged and tried
-  // again by the next sweep; a topic whose project is gone has nothing to remove it by and counts as swept. Never rejects; resolves when
-  // all are done.
+  // message of such a topic prepares it again. A workspace with changes that are not committed stays whole (see removeWorkspace in
+  // link.ts): the log says so, and every later sweep looks at it again, so that it goes once the changes are committed or gone. A removal
+  // that fails, such as one on a machine whose client is offline, is logged and tried again by the next sweep; a topic whose project is
+  // gone has nothing to remove it by and counts as swept. Never rejects; resolves when all are done.
   sweep() {
     return Promise.all(
       this.deps.store.data.topics
@@ -164,6 +165,8 @@ export class Lifecycle {
               this.deps.update(t, { swept: true });
               this.deps.store.log('话题清理', `${t.agentName}：已删除工作目录`);
             } catch (e) {
+              if (e.code === 'uncommitted_changes')
+                return this.deps.store.log('话题清理', `${t.agentName}：保留了工作目录，${brief(e)}，下次清理时再看`);
               if (e.code === 'project_gone') this.deps.update(t, { swept: true });
               this.deps.store.log('话题清理', `${t.agentName}：未能删除工作目录，${brief(e)}`, 'error');
             }

@@ -210,6 +210,19 @@ async function pristine(git: Git, dir: string, branch: string) {
     return false;
   }
 }
+// The names of repos whose worktree in the directory dir of a topic has changes that are not committed, files that Git does not track
+// among them; what Git ignores, such as the attachments that Bridge puts there, does not count. A worktree that Git cannot read counts as
+// changed, so that what cannot be checked is kept.
+async function uncommitted(git: Git, dir: string, repos: Repo[], timeoutMs?: number) {
+  const changed: string[] = [];
+  for (const r of repos) {
+    const target = path.join(dir, r.name);
+    if (!(await checkedOut(target))) continue;
+    const status = await git(target, ['status', '--porcelain'], timeoutMs);
+    if (status.code !== 0 || status.stdout.trim()) changed.push(r.name);
+  }
+  return changed;
+}
 // The README of the repository in dir, up to what a prompt may hold.
 const readmeLimit = 4000;
 async function readme(dir: string) {
@@ -253,14 +266,17 @@ export function workspaceMethods(
       }
       return { dir: project.repos.length === 1 ? path.join(dir, project.repos[0].name) : dir };
     },
-    // See ClientApi in link.ts. The worktrees go with the directory of the topic, also when they have changes that are not committed: the work
-    // that is worth keeping is on the branch.
+    // See ClientApi in link.ts. Nothing goes while a worktree has changes that are not committed: removing it would lose them, and the
+    // control plane asks again later (see Lifecycle.sweep).
     async removeWorkspace({ project: given, topicId, branch: wanted, timeoutMs }) {
       const project = projectOf(given),
         id = name(topicId, 'topicId');
       if (project.adoptedDir || project.workMode === 'shared') return { branchKept: false };
       const dir = path.join(dataRoot(), 'topics', id),
         branch = wanted === undefined ? undefined : await branchName(git, wanted);
+      const changed = await uncommitted(git, dir, project.repos, timeoutMs);
+      if (changed.length)
+        throw Object.assign(Error(`${changed.join('、')} 里有未提交的改动`), { code: 'uncommitted_changes' });
       let kept = false;
       for (const r of project.repos) {
         await serial(r.clone, async () => {

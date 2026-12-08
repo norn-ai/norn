@@ -143,8 +143,6 @@ test('removing a workspace deletes the directory of the topic and the branch of 
   fs.writeFileSync(path.join(dir, 'right/work.txt'), 'w');
   git(path.join(dir, 'right'), 'add', '.');
   git(path.join(dir, 'right'), 'commit', '-q', '-m', 'work');
-  // Work that is not committed goes with the directory.
-  fs.writeFileSync(path.join(dir, 'left/draft.txt'), 'd');
   assert.deepEqual(await remove(p, 't5', 'topic/split'), { branchKept: true });
   assert.equal(fs.existsSync(dir), false);
   assert.deepEqual(branches('example.com__team__left'), ['main']);
@@ -155,6 +153,33 @@ test('removing a workspace deletes the directory of the topic and the branch of 
   await prepare(p, 't6', 'topic/empty');
   assert.deepEqual(await remove(p, 't6', 'topic/empty'), { branchKept: false });
   assert.deepEqual(await remove(p, 't7', 'topic/never'), { branchKept: false });
+});
+test('removing a workspace keeps all of it while a worktree has changes that are not committed, files that Git does not track among them, and names those repositories; what Git ignores does not count', async () => {
+  origin('wip-a');
+  origin('wip-b');
+  origin('wip-c');
+  const p = project('p4b', ['wip-a', 'wip-b', 'wip-c'], 'isolated');
+  const { dir } = await prepare(p, 't5b', 'topic/wip');
+  fs.writeFileSync(path.join(dir, 'wip-a/README.md'), 'changed');
+  fs.writeFileSync(path.join(dir, 'wip-b/draft.txt'), 'd');
+  // What Bridge puts into a worktree for the agent, such as the attachments of a topic, is ignored and does not count.
+  fs.mkdirSync(path.join(dir, 'wip-c/.herdr-bridge/t5b'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'wip-c/.herdr-bridge/.gitignore'), '*');
+  fs.writeFileSync(path.join(dir, 'wip-c/.herdr-bridge/t5b/image.png'), 'png');
+  await assert.rejects(remove(p, 't5b', 'topic/wip'), {
+    code: 'uncommitted_changes',
+    message: 'wip-a、wip-b 里有未提交的改动',
+  });
+  for (const n of ['wip-a', 'wip-b', 'wip-c']) {
+    assert.ok(fs.existsSync(path.join(dir, n, '.git')), n);
+    assert.deepEqual(branches(`example.com__team__${n}`), ['main', 'topic/wip'], n);
+  }
+  assert.equal(fs.readFileSync(path.join(dir, 'wip-b/draft.txt'), 'utf8'), 'd');
+  // Committed in one and taken away in the other, the work leaves nothing to keep.
+  git(path.join(dir, 'wip-a'), 'commit', '-q', '-am', 'change');
+  fs.rmSync(path.join(dir, 'wip-b/draft.txt'));
+  assert.deepEqual(await remove(p, 't5b', 'topic/wip'), { branchKept: true });
+  assert.equal(fs.existsSync(dir), false);
 });
 test('a shared project works in a directory of its own with its repositories cloned into it, the checkout itself when it has one repository; what is not in Git stays, and removing a topic leaves the directory', async () => {
   origin('shop');

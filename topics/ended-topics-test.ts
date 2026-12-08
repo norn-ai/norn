@@ -532,6 +532,33 @@ test('the sweep leaves alone the topics that run, ended 7 days ago or less, are 
     f.close();
   }
 });
+test('the sweep keeps the workspace of a topic that has changes that are not committed, says so in the log, and looks at it again with every later sweep until it can remove it', async () => {
+  const f = await endedTopic(),
+    { t } = f;
+  try {
+    f.fake.fail.remove = coded('uncommitted_changes', 'webapp 里有未提交的改动');
+    f.clock.at += 7 * day + 1;
+    await f.topics.lifecycle.sweep();
+    assert.deepEqual([f.dropped.length, t.swept, t.state], [1, undefined, 'closed']);
+    {
+      const { at, ...log } = f.store.data.logs.at(-1)!;
+      assert.deepEqual(log, {
+        kind: '话题清理',
+        message: `${t.agentName}：保留了工作目录，webapp 里有未提交的改动，下次清理时再看`,
+        level: 'info',
+      });
+    }
+    f.clock.at += day;
+    await f.topics.lifecycle.sweep();
+    assert.deepEqual([f.dropped.length, t.swept], [2, undefined]);
+    delete f.fake.fail.remove;
+    f.clock.at += day;
+    await f.topics.lifecycle.sweep();
+    assert.deepEqual([f.dropped.length, t.swept], [3, true]);
+  } finally {
+    f.close();
+  }
+});
 test('/wt is a message like any other: a root message that starts with it is the task, and nothing of Bridge still reads it', async () => {
   const f = topicFixture();
   try {
