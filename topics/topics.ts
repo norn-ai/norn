@@ -5,7 +5,7 @@ import { picker, adoptedPicker, intro, nameOf, stillChosen, chosen, isOffered } 
 import { latest, topicOfTask } from '../tasks/task-topic.ts';
 import { notice } from '../feishu/message-cards.ts';
 import { bareMention, supported, promptLimit, mayHaveSent } from '../feishu/platform.ts';
-import { attachmentsOf, promptOf, fileName, titleOf, limits, label, reason } from '../feishu/attachments.ts';
+import { titleOf } from '../feishu/attachments.ts';
 import { slash } from './commands.ts';
 import {
   contextBlock,
@@ -21,7 +21,6 @@ import {
   within,
 } from '../feishu/thread-context.ts';
 import { isOwner, openToMembers, ownerTag, senderOf, senderTag } from './access.ts';
-import { attachmentFolder } from '../machines/machine.ts';
 import { threadSinkName } from './thread-sink.ts';
 import { workspaceOf, sweepable, unused, hasBranch, freeBranch } from './workspaces.ts';
 import { randomBranch } from './worktree-branch.mjs';
@@ -58,6 +57,7 @@ import {
 import { brief, offline, linked, turnEnded, idleAgent, free, askerTag, toast } from './topic-state.ts';
 import { Reactions, reactionEmoji, endedReactions } from './reactions.ts';
 import { Cot, hasCotNews } from './cot.ts';
+import { Attachments } from './attachments.ts';
 import type { Failure, TopicFields, Message, Inbound } from './topic-state.ts';
 import type { Store, Operations } from '../store/core.ts';
 import type { MachineRuntime } from '../machines/machine-runtime.ts';
@@ -114,8 +114,6 @@ function residentDownReason(e: (Error & { code?: string }) | undefined) {
 // holds that session (see heldElsewhere).
 const notResumed = '未能恢复之前的 Agent 会话，已启动新的会话',
   sessionElsewhere = `该话题的 Agent 会话正在 Bridge 之外的终端里运行，没有再启动一个。要在飞书里继续，请在聊天里发送 ${slash.adopt} 接管它`;
-// Where the images and files of a topic go, under the working directory of its agent (see attach).
-const attachmentRoot = (cwd: string) => cwd.replace(/\/+$/, '') + '/' + attachmentFolder;
 // Ids of the requests an agent of the list waits on.
 const requestIds = (agent: AgentState | undefined) => agent?.requestIds ?? [];
 const waitingDigests = (t: Topic) => t.digests?.pending.length ?? 0;
@@ -320,6 +318,7 @@ export class Topics {
   declare topicQueues: Map<string, Promise<unknown>>;
   declare reactions: Reactions;
   declare cot: Cot;
+  declare attachments: Attachments;
   declare inboxQueues: Map<string, Promise<unknown>>;
   declare reacting: Map<string, Promise<Reaction | null>>;
   declare answering: Map<string, Promise<unknown>>;
@@ -423,6 +422,15 @@ export class Topics {
       update: (t, fields) => this.update(t, fields),
       keepPosted: (t, id) => this.keepPosted(t, id),
       dropReaction: (t, r) => this.reactions.drop(t, r),
+    });
+    this.attachments = new Attachments({
+      store,
+      download: (...args) => this.download(...args),
+      storeFile: (...args) => this.storeFile(...args),
+      removeDirectory: (...args) => this.removeDirectory(...args),
+      target: (t) => this.target(t),
+      update: (t, fields) => this.update(t, fields),
+      notify: (a, t, text) => this.notify(a, t, text),
     });
     // In memory: the runs of the loop of the inbox of each resident agent, by binding id (see drainInbox), and the reactions that Feishu
     // has not answered yet of the messages that its inbox took, by message id (see reactInInbox).
@@ -816,7 +824,7 @@ export class Topics {
     let previous: InboxItem['kind'] | undefined;
     for (const item of batch.items) {
       if (item.kind === 'message') {
-        const body = await this.attach(a, t, item.message, t.cwd);
+        const body = await this.attachments.attach(a, t, item.message, t.cwd);
         const text = this.signed(b, item.message, body);
         parts.push(mixed ? `${ownerTag} ${text}` : text);
       } else if (item.kind === 'handoff') {
@@ -1164,7 +1172,7 @@ export class Topics {
     if (!agent && !(await this.open(a, b, t, fail))) return;
     // An adopted topic that gets here is ready, with its agent.
     const cwd = t.adopted ? agent!.cwd : t.cwd;
-    const signed = this.signed(b, msg, await this.attach(a, t, msg, cwd));
+    const signed = this.signed(b, msg, await this.attachments.attach(a, t, msg, cwd));
     const thread = msg.inThread ? await this.threadContext(a, b, t, msg, cwd) : undefined;
     const chain = msg.inReplyChain ? await this.chainContext(a, b, t, msg, cwd) : undefined;
     const text = [msg.context, thread?.text, chain, signed].filter(Boolean).join('\n\n');
@@ -1203,7 +1211,7 @@ export class Topics {
       const tag = (m: ThreadMessage) => speakerTag(a, m, names);
       const { chosen, omitted } = newestWithinLimits(unseen, (m) => contextLine(tag(m), m.content));
       const lines: string[] = [];
-      for (const m of chosen) lines.push(contextLine(tag(m), await this.attach(a, t, m, cwd)));
+      for (const m of chosen) lines.push(contextLine(tag(m), await this.attachments.attach(a, t, m, cwd)));
       return {
         text: lines.length
           ? contextBlock(lines, { header: threadHeader, omitted, truncated: read.truncated })
@@ -1232,7 +1240,7 @@ export class Topics {
       const replies = read.messages.filter(given).reverse();
       const names = await this.writersOf(a, t, root ? [root, ...replies] : replies);
       const tag = (m: ThreadMessage) => speakerTag(a, m, names);
-      const line = async (m: ThreadMessage) => contextLine(tag(m), await this.attach(a, t, m, cwd));
+      const line = async (m: ThreadMessage) => contextLine(tag(m), await this.attachments.attach(a, t, m, cwd));
       const { chosen, omitted } = newestWithinLimits(replies, (m) => contextLine(tag(m), m.content));
       const first = root && (await line(root));
       const lines: string[] = [];
@@ -1270,51 +1278,6 @@ export class Topics {
   // counts as opened by an owner.
   openedByOwner(t: Topic) {
     return t.opener?.owner !== false;
-  }
-  // Resolves to the prompt of message msg in topic t: each image and file of the message is downloaded and written, before the prompt, as
-  // <cwd>/.herdr-bridge/<topic id>/<file name> on the topic's machine, and the prompt names it by its absolute path (see promptOf). The topic
-  // records the directory for its clean-up (see clean). One that cannot be downloaded or written is named as failed, and the topic gets one
-  // notice that lists them; the details are only logged. Never rejects.
-  async attach(a: App, t: Topic, msg: Message, cwd: string | undefined) {
-    const list = attachmentsOf(msg);
-    for (const x of list) {
-      let stage = '下载';
-      try {
-        const m = this.target(t);
-        if (!cwd) {
-          stage = '写入';
-          throw Error('Agent 的工作目录未知');
-        }
-        const { body, type } = await this.download(a, msg.messageId, x, limits[x.type]);
-        stage = '写入';
-        const file = await this.storeFile(m, attachmentRoot(cwd), t.id, fileName(msg.messageId, x, type), body),
-          dir = file.slice(0, file.lastIndexOf('/'));
-        if (t.attachmentDir !== dir) this.update(t, { attachmentDir: dir });
-        x.path = file;
-      } catch (e) {
-        x.reason = reason(x, stage, e);
-        this.store.log('附件', `${t.agentName}：${label(x)} ${x.reason}，${brief(e)}`, 'error');
-      }
-    }
-    const failed = list.filter((x) => x.reason);
-    if (failed.length)
-      await this.notify(a, t, '未能把附件交给 Agent：' + failed.map((x) => `${label(x)} ${x.reason}`).join('，'));
-    return promptOf(msg, list);
-  }
-  // Removes the directory of topic t's attachments on its machine. Never rejects: a failure is only logged, and the record stays for another
-  // try when the binding is removed.
-  async clean(t: Topic) {
-    const dir = t.attachmentDir;
-    if (!dir) return;
-    try {
-      await this.removeDirectory(this.target(t), dir);
-      if (t.attachmentDir === dir) {
-        delete t.attachmentDir;
-        this.store.save();
-      }
-    } catch (e) {
-      this.store.log('附件', `${t.agentName}：未能删除附件目录，${brief(e)}`, 'error');
-    }
   }
   // The notice of a prompt that met a blocked agent covers the blocked episode the agent is in, so sync does not post its own for it.
   // The prompt error carries no stateSeq; it is read from a new list.
@@ -1362,7 +1325,7 @@ export class Topics {
     await this.cot.closeError(t, reason);
     await this.reactions.dropAll(t);
     for (const c of this.gone(t, [])) await this.dropCard(a, t, c);
-    await this.clean(t);
+    await this.attachments.clean(t);
   }
   // Whether a message that comes into topic t reaches an agent: t has one or starts one for it, which is not so for a topic that waits for the
   // owner to choose an agent to adopt, an adopted one (its agent is the owner's, outside Bridge) or one that ended without Bridge being able
@@ -2094,7 +2057,7 @@ export class Topics {
           }
           await this.cot.closeError(t, '会话绑定已移除');
         }
-        await this.clean(t);
+        await this.attachments.clean(t);
       }),
     );
   }
