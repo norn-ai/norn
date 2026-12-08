@@ -11,6 +11,7 @@ import { Platforms } from '../feishu/platform.ts';
 import { Topics } from '../topics/topics.ts';
 import { threadSink, threadSinkName } from '../topics/thread-sink.ts';
 import { Tasks } from '../tasks/task-core.ts';
+import { sinkName as ownerSinkName } from '../messages/messages.ts';
 import { Judgments } from '../messages/draft-judgments.ts';
 import { AgentTasks } from '../tasks/agent-tasks.ts';
 import { Schedules } from '../schedules/schedules.ts';
@@ -341,7 +342,7 @@ type ThreadFake = {
   fail?: Error;
 };
 type Fake = {
-  fail: { prepare?: Error; remove?: Error; launch?: Error; kept?: boolean };
+  fail: { prepare?: Error; remove?: Error; launch?: Error; kept?: boolean; ownerSend?: Error };
   model: (prompt: string) => string | Error;
   sessions: string[];
   placing?: string[] | Error;
@@ -547,8 +548,9 @@ export function topicFixture({ binding, config, project, machine, machines = [],
     },
     ...(now && { now }),
   };
-  // The task core of the topics, on the clock of the topics: its only sink posts where the topic talks through topics.post, which posts into
-  // the topic's thread through topics.reply; tests may replace either.
+  // The task core of the topics, on the clock of the topics: the thread sink posts where the topic talks through topics.post, which posts
+  // into the topic's thread through topics.reply; tests may replace either. What goes out as the owner waits for the owner's approval, as
+  // the policy of server.ts has it, and then goes nowhere, failing with fake.fail.ownerSend when a test sets it.
   const tasks = new Tasks(':memory:', {
     sinks: {
       [threadSinkName]: threadSink({
@@ -557,8 +559,17 @@ export function topicFixture({ binding, config, project, machine, machines = [],
         post: (...args) => topics.post(...args),
         members: async () => [],
       }),
+      [ownerSinkName]: {
+        send: async () => {
+          if (fake.fail.ownerSend) throw fake.fail.ownerSend;
+          return {};
+        },
+      },
     },
-    policy: { deliver: () => 'allow', end: () => 'allow' },
+    policy: {
+      deliver: (_task, _output, target) => ('sink' in target && target.sink === ownerSinkName ? 'approve' : 'allow'),
+      end: () => 'allow',
+    },
     now: now ?? Date.now,
   });
   deps.tasks = tasks;

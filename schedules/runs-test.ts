@@ -759,6 +759,53 @@ test('a schedule in mode into whose topic has ended skips the time and pauses, w
     f.close();
   }
 });
+test('a schedule in mode into gives its run to a topic whose agent exited idle as a message of a person would: the run brings the agent back in the session it recorded, also when it comes while the agent is being closed', async () => {
+  for (const during of [false, true]) {
+    const f = scheduleFixture();
+    try {
+      withProjects(f, webapp);
+      f.b.defaultProjectId = 'g';
+      f.fake.sessions.push('s-1');
+      await f.send({ messageId: 'om_1', content: 'one' });
+      const t = f.store.data.topics[0];
+      Object.assign(f.rt.agents[0], { session: 's-1', status: 'done', stateSeq: 2 });
+      await f.topics.sync(f.m, f.rt.agents);
+      for (const sent of [f.rt.calls, f.replies, f.launched]) sent.length = 0;
+      const s = f.schedules.add({ ...daily, mode: 'into', topicId: t.id, cron: '0 13 * * *', task: '回复当前时间' });
+      let ticked: Promise<unknown> | undefined;
+      if (during)
+        f.rt.on.close = async (params, run) => {
+          ticked = f.schedules.tick();
+          await null;
+          return run(params);
+        };
+      f.at(during ? '2026-11-06T13:00:00+08:00' : '2026-11-06T10:00:00+08:00');
+      await f.topics.sync(f.m, f.rt.agents);
+      if (!during) {
+        assert.equal(t.state, 'closed');
+        f.at('2026-11-06T13:00:00+08:00');
+        await f.schedules.tick();
+      }
+      await ticked;
+      assert.deepEqual(
+        [t.state, t.agent, f.launched.map((l) => (l[1] as { resume?: string }).resume)],
+        ['ready', 'a2', ['s-1']],
+        String(during),
+      );
+      assert.deepEqual(
+        f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => [c[1].agent, c[1].text]),
+        [['a2', '回复当前时间']],
+      );
+      assert.deepEqual(
+        [f.schedules.runs(s.id).map((r) => [r.outcome, r.n]), f.store.data.schedules[0].paused],
+        [[['started', 1]], false],
+      );
+      assert.deepEqual(f.replies, [['a', 'oc_1', 'om_1', runNotice(s, 1, '2026-11-06 13:00')]]);
+    } finally {
+      f.close();
+    }
+  }
+});
 test('a schedule in mode new whose binding was removed skips the time and pauses', async () => {
   const f = scheduleFixture();
   try {

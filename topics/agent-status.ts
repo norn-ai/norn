@@ -18,6 +18,11 @@ export const waits = (agent: AgentState) => agent.status === 'blocked' || agent.
 // An agent that reports idle or done and waits for no confirmation. A turn of its topic may still be under way (see free).
 export const idleAgent = (agent: AgentState) => ['idle', 'done'].includes(agent.status) && !waits(agent);
 
+// Whether the linked agent of topic t, whose latest reply has seq replySeq (none for a runtime that keeps no replies), has replies that
+// the topic has not relayed yet (see Topics.pull).
+export const hasNewReplies = (t: Topic, replySeq: number | undefined): replySeq is number =>
+  replySeq != null && replySeq !== (t.replySeq || 0);
+
 // Whether the agent of topic t can get digests or handbacks now: idle, and no turn of the topic under way, which an open COT or a
 // marked message shows whatever the status says.
 export const free = (t: Topic, agent: AgentState) => idleAgent(agent) && !t.cot && !t.reactions?.length;

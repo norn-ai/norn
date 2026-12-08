@@ -161,7 +161,7 @@ type Asked = {
 
 type Deps = {
   topics: Pick<Topics, 'queue' | 'prompt' | 'notify' | 'post' | 'topicOfAgent'>;
-  lifecycle: Pick<Lifecycle, 'alive'>;
+  lifecycle: Pick<Lifecycle, 'alive' | 'continuable' | 'comesBack'>;
   runtime: MachineRuntime;
   askModel: AskModel;
   prepareWorkspace: Operations['prepareWorkspace'];
@@ -1103,18 +1103,20 @@ export class Schedules {
   }
 
   // Mode into: the card of the run goes into the thread of the topic (see Topics.post), and the task goes to the topic's agent like a message
-  // of the chat. A schedule into a session of the resident agent, which Bridge took before it refused them (see checkInto), is paused
-  // instead, like one whose topic ended.
+  // of the chat, which starts the agent again in its session when it went and comes back so (see comesBack). A schedule into a session of
+  // the resident agent, which Bridge took before it refused them (see checkInto), is paused instead, like one whose topic ended.
   async into(s: Schedule, due: number, at: number) {
     const t = this.store.data.topics.find((x) => x.id === s.topicId);
     const b = t && this.binding(t.bindingId);
     if (t?.resident) return this.pauseResidentInto(s, { due, at });
-    if (!t || !b || !['starting', 'ready'].includes(t.state)) return this.ended(s, t, { due, at });
+    if (!t || !b || !(['starting', 'ready'].includes(t.state) || this.comesBack(t)))
+      return this.ended(s, t, { due, at });
     await this.topics.queue(t, async () => {
       const a = this.app(t.appId);
+      // Read in the queue: the agent may have exited idle while the run waited (see Lifecycle.exitIdle).
       const agent = await this.lifecycle.alive(a, t);
-      if (!agent) return this.ended(s, t, { due, at });
-      if (agent.status === 'blocked') return this.record(s, { due, at, outcome: 'skipped', reason: blockedReason });
+      if (!agent && !this.comesBack(t)) return this.ended(s, t, { due, at });
+      if (agent?.status === 'blocked') return this.record(s, { due, at, outcome: 'skipped', reason: blockedReason });
       const n = s.count + 1;
       let card: string;
       try {
@@ -1134,6 +1136,13 @@ export class Schedules {
       }
       if (!agentPrompted) this.failRun(run, '任务没有发给 Agent');
     });
+  }
+
+  // Whether topic t, which ended, takes a run like a message: the run starts its agent again, and the agent comes back in the session that
+  // t recorded (see Lifecycle.comesBack), as one that exited idle does. A topic whose agent would start without that session pauses the
+  // schedule instead (see ended): a new agent would not know what the runs before it did.
+  comesBack(t: Topic) {
+    return this.lifecycle.continuable(t) && this.lifecycle.comesBack(t);
   }
 
   async ended(s: Schedule, t: Topic | undefined, run: { due: number; at: number }) {

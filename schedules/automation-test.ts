@@ -143,6 +143,8 @@ function setup(name: string) {
       },
       lifecycle: {
         alive: async () => undefined,
+        continuable: () => false,
+        comesBack: () => false,
       },
       runtime,
       askModel: async () => '',

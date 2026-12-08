@@ -184,6 +184,7 @@ export type HandoversDeps = {
   toResidentInbox: (session: Topic, item: InboxItem, kind: string) => boolean;
   isBlocked: (t: Topic) => boolean;
   residentSessions: (b: Binding) => Topic[];
+  notIdle: (t: Topic) => void;
 };
 
 // Coordinates cross-topic handovers: assistant digests, bridge-task ask reply and failure handbacks, bridge-task open progress notices,
@@ -268,9 +269,9 @@ export class Handovers {
   }
 
   // In the queue of ready topic t, whose agent a list found free: a fresh list confirms it, then what waits for the agent goes to it as
-  // one prompt, and a notice in the thread, which the turn's COT answers, says where it comes from: the waiting digests, and as many of
-  // the replies of asked topics (see handBack) as fit one prompt. Each is an input of the topic's task, and none reopens an ended task:
-  // the owner did not write. Never rejects.
+  // one prompt, which starts its idle time again (see Lifecycle.notIdle), and a notice in the thread, which the turn's COT answers, says
+  // where it comes from: the waiting digests, and as many of the replies of asked topics (see handBack) as fit one prompt. Each is an
+  // input of the topic's task, and none reopens an ended task: the owner did not write. Never rejects.
   async give(m: Machine, t: Topic) {
     const a = this.deps.app(t.appId);
     let agent;
@@ -304,6 +305,7 @@ export class Handovers {
       if (kept) this.putBack(t, digests, dropped, taken);
       return;
     }
+    this.deps.notIdle(t);
     if (digests.length)
       this.deps.store.log(digestKind, `${t.agentName}：已把助手转来的 ${digests.length} 份消息交给 Agent`);
     if (taken.length)

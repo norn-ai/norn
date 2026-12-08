@@ -14,7 +14,8 @@ import {
   residentConfig,
   chosenConfig,
 } from './agent-configs.ts';
-import { linked } from './agent-status.ts';
+import { linked, idleAgent, free, hasNewReplies } from './agent-status.ts';
+import { waitingHandovers } from './handovers.ts';
 import { brief, offline } from './notices.ts';
 import type { Operations, Store } from '../store/core.ts';
 import type { App, AgentConfig, Binding, Kind, Machine, Project, Topic } from '../store/state.ts';
@@ -42,6 +43,12 @@ const unstartedNotices: Record<string, string> = {
 // holds that session (see heldElsewhere).
 const notResumed = '未能恢复之前的 Agent 会话，已启动新的会话',
   sessionElsewhere = `该话题的 Agent 会话正在 Bridge 之外的终端里运行，没有再启动一个。要在飞书里继续，请在聊天里发送 ${slash.adopt} 接管它`;
+
+// How long the agent of a topic may sit idle, with nothing happening in the topic, before Bridge closes it (see exitIdle). It is long enough
+// that an agent the owner comes back to within a working session stays, and short enough that the agents of the topics of a day do not
+// pile up: the next message brings the agent back in its session anyway.
+export const idleExitMs = 2 * 3600000;
+const idleHours = idleExitMs / 3600000;
 
 // The kinds whose sessions a topic resumes even without a recorded directory, which no session recorded before Bridge recorded directories
 // has (see Topics.keepSession): the client resumes a Claude or Codex session only when that session ran in the directory of the start,
@@ -79,11 +86,12 @@ export type LifecycleDeps = {
   dropCards: (a: App, t: Topic) => Promise<void>;
   cleanAttachments: (t: Topic) => Promise<void>;
   dropResidentInbox: (bindingId: string) => void;
+  draftsWaiting: (t: Topic) => boolean;
 };
 
-// Owns the lifecycle of a topic's agent session: routing, opening and resuming, liveness checks, ending and wrapping up, 7-day workspace
-// sweeping, binding-removal cleanup, and /stop interruption. It is separate from Topics so session startup, teardown, and workspace
-// housekeeping stay independent of message routing and polling.
+// Owns the lifecycle of a topic's agent session: routing, opening and resuming, liveness checks, ending and wrapping up, closing an agent
+// that sat idle, 7-day workspace sweeping, binding-removal cleanup, and /stop interruption. It is separate from Topics so session startup,
+// teardown, and workspace housekeeping stay independent of message routing and polling.
 export class Lifecycle {
   declare private deps: LifecycleDeps;
 
@@ -141,17 +149,114 @@ export class Lifecycle {
     return t.state !== 'closed' || this.continuable(t);
   }
 
-  // Whether topic t, which ended, starts again with the next message: Bridge started it, with a workspace of its project. A session of the
-  // resident agent never does: the next message for the resident begins another session.
+  // Whether topic t, which ended, starts again with the next message (see restarts).
   continuable(t: Topic) {
-    return t.state === 'closed' && Boolean(t.routed) && !t.adopted && !t.resident;
+    return t.state === 'closed' && this.restarts(t);
   }
 
-  // Removes the workspace of the topics that ended or failed more than 7 days ago (see sweepable), once each, in their queues; the next
-  // message of such a topic prepares it again. A workspace with changes that are not committed stays whole (see removeWorkspace in
-  // link.ts): the log says so, and every later sweep looks at it again, so that it goes once the changes are committed or gone. A removal
-  // that fails, such as one on a machine whose client is offline, is logged and tried again by the next sweep; a topic whose project is
-  // gone has nothing to remove it by and counts as swept. Never rejects; resolves when all are done.
+  // Whether Bridge starts the agent of topic t again when a message comes after the agent went: Bridge started it, with a workspace of its
+  // project. A session of the resident agent never starts again: the next message for the resident begins another session.
+  restarts(t: Topic) {
+    return Boolean(t.routed) && !t.adopted && !t.resident;
+  }
+
+  // Whether the agent of topic t comes back with its context when Bridge starts it again: Bridge does (see restarts), and the start
+  // resumes the agent session that t recorded (see resumable).
+  comesBack(t: Topic) {
+    return this.restarts(t) && Boolean(this.resumable(t));
+  }
+
+  // Records since when the agent of ready topic t has been idle, from agent, as a list shows it (none when the list lacks it): the time
+  // that a list first showed it idle, waiting for nothing (see idleAgent), at its stateSeq, with every reply of its turns relayed. Every
+  // change of the agent changes its stateSeq and so starts the time again, which covers a turn that someone typed into its terminal too;
+  // the prompts of Bridge start it again where they are given (see notIdle). A turn counts until its reply is relayed, which hands the
+  // reply to the topic that asked t, if any, so that topic never sees t idle before it has the reply (see awaitsTopic). On disk, so that
+  // a restart of Bridge does not start the time again.
+  watchIdle(t: Topic, agent: AgentState | undefined) {
+    if (!agent || !idleAgent(agent) || hasNewReplies(t, agent.replySeq)) return this.notIdle(t);
+    if (t.idleSince?.stateSeq !== agent.stateSeq)
+      this.deps.update(t, { idleSince: { stateSeq: agent.stateSeq, at: this.deps.now() } });
+  }
+
+  // The agent of topic t is not idle: a list showed it otherwise, or Bridge gave it something to do (see Topics.forward and Handovers.give).
+  // A prompt says so by itself, since a list right after it may still show the agent as it was before, and a topic in the background has
+  // no COT or reaction that would show the turn.
+  notIdle(t: Topic) {
+    if (!t.idleSince) return;
+    delete t.idleSince;
+    this.deps.store.save();
+  }
+
+  // Whether the agent of ready topic t, as agent shows it, is due to exit (see exitIdle): t comes back with its context (see comesBack),
+  // the agent has been idle for idleExitMs (see watchIdle), and nothing waits on it (see waitsOnAgent).
+  idleExitDue(t: Topic, agent: AgentState) {
+    if (t.state !== 'ready' || !this.comesBack(t)) return false;
+    const since = t.idleSince;
+    if (!since || since.stateSeq !== agent.stateSeq || this.deps.now() - since.at < idleExitMs) return false;
+    return !this.waitsOnAgent(t, agent);
+  }
+
+  // Whether something waits on the agent of ready topic t, as agent shows it, which closing the agent would drop or leave without the
+  // agent it is for: a turn under way or a confirmation (see free), a request card, digests or what other topics gave back (see
+  // waitingHandovers), an end that the agent asked for, a reply that is not relayed yet, a schedule that it submitted and whose card can
+  // still be clicked, a topic that it asked or opened and that works on something that it will tell t of (see awaitsTopic), or a draft
+  // that the owner still decides on, whose outcome goes back to the agent (see draftsWaiting). The drafts are read from the task core,
+  // so they come last.
+  waitsOnAgent(t: Topic, agent: AgentState) {
+    if (!free(t, agent) || t.cards?.length || waitingHandovers(t) || t.endRequest) return true;
+    if (hasNewReplies(t, agent.replySeq)) return true;
+    if (t.proposal && this.deps.now() < t.proposal.expiresAt) return true;
+    return this.awaitsTopic(t) || this.deps.draftsWaiting(t);
+  }
+
+  // Whether a topic that topic t asked (see Topic.askedBy) or opened (see Topic.openedBy) works on something that it will tell t of: it
+  // starts, or it is ready and the latest list of its machine did not find its agent idle (see watchIdle). Once that agent is idle, what
+  // the topic says next comes from a turn that someone else starts, which t need not stay for.
+  awaitsTopic(t: Topic) {
+    return this.deps.store.data.topics.some(
+      (x) =>
+        (x.askedBy === t.id || x.openedBy === t.id) &&
+        (x.state === 'starting' || (x.state === 'ready' && !x.idleSince)),
+    );
+  }
+
+  // In the queue of ready topic t, whose agent a list found due to exit (see idleExitDue): a fresh list confirms it, then the agent is
+  // closed through the runtime and the topic ends quietly, so that the next message starts it again in its session (see continuable).
+  // Nothing waits on the agent, so nothing is dropped (see wrapUp). Neither its thread nor the topic that opened or asked it hears of it,
+  // since the agent did not go unexpectedly (see lost), and its task stays open. Its attachments stay for the session that comes back,
+  // until the sweep removes them with its workspace. An agent that the fresh list no longer has went by itself, which lost tells as
+  // before. A message that comes meanwhile waits in the queue and then starts the agent again.
+  async exitIdle(a: App, t: Topic) {
+    const agent = await this.alive(a, t);
+    if (!agent || !this.idleExitDue(t, agent)) return;
+    if (!(await this.closeIdle(t, agent))) return;
+    this.deps.update(t, { state: 'closed', endedAt: this.deps.now() });
+    this.deps.store.log('Agent 会话', `${t.agentName}：空闲 ${idleHours} 小时，Agent 已退出，下一条消息会恢复会话`);
+  }
+
+  // Closes agent, the idle agent of topic t, and resolves to whether it went. A close that failed went all the same when a list no longer
+  // has the agent, as after a close that timed out; otherwise the failure is logged and the idle time starts again, so that a runtime
+  // that refuses is asked once per idleExitMs and not with every list.
+  async closeIdle(t: Topic, agent: AgentState) {
+    const m = this.deps.target(t);
+    try {
+      await this.deps.runtime.close(m, t.agent);
+      return true;
+    } catch (e) {
+      const agents = await this.deps.runtime.list(m).catch(() => undefined);
+      if (agents && !linked(t, agents)) return true;
+      this.deps.store.log('Agent 会话', `${t.agentName}：空闲 ${idleHours} 小时，未能关闭 Agent，${brief(e)}`, 'error');
+      this.deps.update(t, { idleSince: { stateSeq: agent.stateSeq, at: this.deps.now() } });
+      return false;
+    }
+  }
+
+  // Removes the workspace of the topics that ended or failed more than 7 days ago (see sweepable), once each, in their queues, with the
+  // attachments that a topic whose agent exited idle kept (see exitIdle); the next message of such a topic prepares it again. A workspace
+  // with changes that are not committed stays whole (see removeWorkspace in link.ts): the log says so, and every later sweep looks at it
+  // again, so that it goes once the changes are committed or gone. A removal that fails, such as one on a machine whose client is offline,
+  // is logged and tried again by the next sweep; a topic whose project is gone has nothing to remove it by and counts as swept. Never
+  // rejects; resolves when all are done.
   sweep() {
     return Promise.all(
       this.deps.store.data.topics
@@ -170,6 +275,7 @@ export class Lifecycle {
               if (e.code === 'project_gone') this.deps.update(t, { swept: true });
               this.deps.store.log('话题清理', `${t.agentName}：未能删除工作目录，${brief(e)}`, 'error');
             }
+            if (t.swept) await this.deps.cleanAttachments(t);
           }),
         ),
     );
@@ -189,10 +295,11 @@ export class Lifecycle {
       resumed = false;
     try {
       if (await this.heldElsewhere(a, t, fail)) return false;
-      // The agent of an earlier start is gone: its reference may name another agent by now.
+      // The agent of an earlier start is gone: its reference may name another agent by now, and its idle time is not that of the next.
       this.deps.update(t, { state: 'starting', error: '', agent: '' });
       delete t.endedAt;
       delete t.swept;
+      delete t.idleSince;
       routed = await this.route(b, t);
       config = this.agentConfig(t);
       m = this.deps.target(t);

@@ -9,9 +9,10 @@ import { openToMembers, roleOf, senderOf, senderTag } from './access.ts';
 import { threadSinkName } from './thread-sink.ts';
 import { rotationAt } from './resident.ts';
 import type { LaunchKnowledgeBase } from './agent-start.ts';
-import { linked, turnEnded, idleAgent, free } from './agent-status.ts';
+import { linked, turnEnded, idleAgent, free, hasNewReplies } from './agent-status.ts';
 import { brief, offline } from './notices.ts';
 import { noThread } from './background.ts';
+import { sinkName as ownerSinkName } from '../messages/messages.ts';
 import { Reactions, endedReactions } from './reactions.ts';
 import { Cot, hasCotNews } from './cot.ts';
 import { Attachments } from './attachments.ts';
@@ -284,6 +285,7 @@ export class Topics {
       toResidentInbox: (session, item, kind) => this.residentSessions.toInbox(session, item, kind),
       isBlocked: (t) => this.requestCards.isBlocked(t),
       residentSessions: (b) => this.residentSessions.sessions(b),
+      notIdle: (t) => this.lifecycle.notIdle(t),
     });
     this.residentSessions = new ResidentSessions({
       store,
@@ -345,6 +347,7 @@ export class Topics {
       dropCards: (a, t) => this.requestCards.dropAll(a, t),
       cleanAttachments: (t) => this.attachments.clean(t),
       dropResidentInbox: (bindingId) => this.residentSessions.removeInbox(bindingId),
+      draftsWaiting: (t) => this.draftsWaiting(t),
     });
     // A start interrupted by a restart cannot be resumed; the next message in the topic retries it.
     const interrupted = store.data.topics.filter((t) => t.state === 'starting');
@@ -644,6 +647,7 @@ export class Topics {
       await this.requestCards.noticed(t);
       return;
     }
+    this.lifecycle.notIdle(t);
     this.store.log('消息投递', `${a.name} → ${b.name}：已发送到 ${t.agentName}`);
     if (thread?.seenUntil && thread.seenUntil > (t.contextAt ?? t.createdAt))
       this.update(t, { contextAt: thread.seenUntil });
@@ -666,14 +670,15 @@ export class Topics {
   }
   // Takes the agent list of machine m after each refresh (see AgentState in runtime.ts). The linked agent of a ready topic reports replySeq,
   // the seq of its latest reply (none for a runtime that keeps no replies), stateSeq, which grows with every status change, requestIds, and
-  // its agent session, which the topic records right away (see keepSession). In the topic's queue, so that they never overlap with prompts:
-  // new replies are fetched and then the reactions of ended turns removed (a failed fetch keeps the reactions for the next list); the cards
-  // follow the requests (see RequestCards.reconcile); a blocked agent gets its notice (see RequestCards.blocked); and last, so that it never holds back any of these, the
-  // open COT follows the agent (see Cot.advance), after which an agent that is free gets the digests that wait for it (see Handovers.give), and a
-  // resident session whose day has ended moves towards its end (see ResidentSessions.rotate). A topic without its linked agent in the list waits on no
-  // request, and ends when a list read in its queue confirms that the agent is gone: this list may have been read before the topic claimed
-  // its agent. Once that is done, the inboxes of the resident agents whose items this list may let through run their loop (see
-  // inboxDue). Never rejects; resolves when the work it queued is done.
+  // its agent session, which the topic records right away (see keepSession), like how long the agent has been idle (see
+  // Lifecycle.watchIdle). In the topic's queue, so that they never overlap with prompts: new replies are fetched and then the reactions of
+  // ended turns removed (a failed fetch keeps the reactions for the next list); the cards follow the requests (see RequestCards.reconcile);
+  // a blocked agent gets its notice (see RequestCards.blocked); and last, so that it never holds back any of these, the open COT follows the
+  // agent (see Cot.advance), after which an agent that is free gets the digests that wait for it (see Handovers.give), a resident session
+  // whose day has ended moves towards its end (see ResidentSessions.rotate), and an agent that has sat idle long enough exits (see
+  // Lifecycle.exitIdle). A topic without its linked agent in the list waits on no request, and ends when a list read in its queue confirms
+  // that the agent is gone: this list may have been read before the topic claimed its agent. Once that is done, the inboxes of the resident
+  // agents whose items this list may let through run their loop (see inboxDue). Never rejects; resolves when the work it queued is done.
   async sync(m: Machine, agents: AgentState[]) {
     await Promise.all(
       this.store.data.topics
@@ -681,8 +686,9 @@ export class Topics {
         .map((t) => {
           const agent = linked(t, agents),
             seq = agent?.replySeq,
-            fetch = seq != null && seq !== (t.replySeq || 0);
+            fetch = hasNewReplies(t, seq);
           this.keepSession(t, agent);
+          this.lifecycle.watchIdle(t, agent);
           const ids = requestIds(agent),
             cards = this.requestCards.hasChanges(t, ids),
             blocked = this.requestCards.blocked(t, agent, ids),
@@ -692,6 +698,7 @@ export class Topics {
           const rotating = Boolean(t.resident) && this.now() >= rotationAt(t.createdAt);
           // Digests wait for an agent that may be free once the work above is done, which closes the COT of a turn that ended.
           const give = agent && waitingHandovers(t) > 0 && idleAgent(agent);
+          const idle = agent && this.lifecycle.idleExitDue(t, agent);
           if (
             agent &&
             !fetch &&
@@ -701,7 +708,8 @@ export class Topics {
             !cot &&
             !ending(t, agent) &&
             !give &&
-            !rotating
+            !rotating &&
+            !idle
           )
             return;
           return enqueue(this.topicQueues, t.id, async () => {
@@ -726,6 +734,7 @@ export class Topics {
             if (cot) await this.cot.advance(m, t, agent);
             if (give && t.state === 'ready' && free(t, agent)) await this.handovers.give(m, t);
             if (rotating && t.state === 'ready') await this.residentSessions.rotate(m, t, agent);
+            if (idle && t.state === 'ready') await this.lifecycle.exitIdle(this.app(t.appId), t);
           }).catch((e) => this.store.log('话题通知', `${t.agentName}：${brief(e)}`, 'error'));
         }),
     );
@@ -781,6 +790,17 @@ export class Topics {
     } catch (e) {
       this.store.log('话题任务', `${t.agentName}：未能记录消息，${brief(e)}`, 'error');
     }
+  }
+  // Whether a draft that the agent of topic t wrote to go out as the owner (see Messages.draft) waits for the owner: for the decision, being
+  // sent, or failed and waiting to be sent again. How it ends goes back to the agent (see Messages.tell).
+  draftsWaiting(t: Topic) {
+    if (!t.taskId) return false;
+    return this.tasks
+      .get(t.taskId)
+      .deliveries.some(
+        (d) =>
+          'sink' in d.target && d.target.sink === ownerSinkName && ['awaiting', 'sending', 'failed'].includes(d.state),
+      );
   }
   // Applies the end that the agent of topic t asked for (see AgentTasks) and forgets the request, whatever comes of it: a task that cannot end
   // (a draft became pending meanwhile, the policy refused) stays open, the failure is logged and the thread says why. Never rejects.

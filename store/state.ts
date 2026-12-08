@@ -179,6 +179,10 @@ export type Topic = {
   handbacks?: Handback[];
   resident?: Resident;
   openedBy?: string;
+  // Since when the agent of a ready topic has been idle: at, when a list first showed it idle and waiting for nothing at its stateSeq. A
+  // list that shows it otherwise, and a prompt of Bridge, take it away (see Lifecycle.watchIdle), and the agent exits once it is old
+  // enough (see Lifecycle.exitIdle).
+  idleSince?: { stateSeq: number; at: number };
 };
 // What a session of the resident agent keeps (see ResidentSessions.handle): replyTo, the owner message that the current turn of its agent
 // answers, which its replies quote in the main flow of the direct chat (none for a turn that Bridge started, whose replies go out as plain

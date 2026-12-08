@@ -60,6 +60,7 @@ test('sync removes the reaction of a turn that has ended: the agent is idle or d
     const agent = (status: AgentStatus, stateSeq: number) => [{ ...f.rt.agents[0], status, stateSeq }];
     // A message still waiting for its prompt keeps its reaction whatever the agent does.
     f.t.reactions.push({ messageId: 'om_waiting', reactionId: 'r_waiting', stateSeq: null });
+    f.store.save();
     for (const snapshot of [
       agent('working', 5),
       agent('blocked', 5),
@@ -73,7 +74,7 @@ test('sync removes the reaction of a turn that has ended: the agent is idle or d
     assert.deepEqual(f.unreacted, []);
     assert.deepEqual(
       onDisk(f).map((r) => r.messageId),
-      ['om_1'],
+      ['om_1', 'om_waiting'],
     );
     assert.equal(f.t.reactions.length, 2);
     await f.topics.sync(f.m, agent('done', 2));

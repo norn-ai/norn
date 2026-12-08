@@ -177,7 +177,7 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 
 ### `GET /api/topics/context`
 
-回答 `{topics}`，每个 `ready` 的工作话题一项。私聊常驻 Agent 的会话不在里面：所有者直接和它说话，分派消息的调用方不用管它，见 [常驻 Agent](resident.md)。每一项的字段：
+回答 `{topics}`，每个 `ready` 的工作话题一项。Agent 空闲 2 小时后被 Bridge 关掉的话题（见 [空闲的 Agent 退出](topics.md#空闲的-agent-退出)）不是 `ready`，不在里面，对它的 `/api/topics/digest` 回答 `topic_not_live`；话题里来了新消息、Agent 恢复以后又会出现。私聊常驻 Agent 的会话不在里面：所有者直接和它说话，分派消息的调用方不用管它，见 [常驻 Agent](resident.md)。每一项的字段：
 
 | 字段 | 说明 |
 | --- | --- |
