@@ -56,6 +56,7 @@ import {
   saveAgentConfig,
   removeAgentConfig,
   setDefaultAgentConfig,
+  startableConfigs,
 } from './agent-configs.ts';
 import {
   normalizeProject,
@@ -10358,6 +10359,8 @@ function scheduleFixture(options: TopicOptions = {}) {
       chatMembers?: { openId: string; name: string }[];
     } = topicFixture({
       ...options,
+      // A run in the background cannot be routed to a configuration that asks before each command (see startableConfigs).
+      config: { permissionMode: 'auto', ...options.config },
       now: () => clock.now,
     }),
     posted: unknown[][] = [];
@@ -10869,6 +10872,98 @@ test('a schedule of a binding that fixes an agent configuration runs as it witho
     const reason = 'Agent 启动失败：这个群固定的 Agent 配置「machine-c · Codex」所在的机器不在线';
     assert.deepEqual([failed.outcome, failed.reason, f.naming.length, s.id === later.id], ['failed', reason, 0, false]);
     assert.ok(f.posted.some((p) => p[1] === 'oc_dm' && JSON.stringify(p).includes(reason)));
+  } finally {
+    f.close();
+  }
+});
+// The configurations that a run in the background may be routed to: Claude in the default permission mode stops at a prompt in the terminal
+// for every command that is not allowed in advance, and nobody is there to answer it.
+const unattendedFixture = (modes: Record<string, AgentConfig['permissionMode']>) => {
+  const f = scheduleFixture({ machines: [{ id: 'n', name: 'machine-c', enabled: true }] });
+  f.store.data.agentConfigs = [
+    { id: 'c', name: 'Claude 询问', machineId: 'm', kind: 'claude', permissionMode: modes.c },
+    { id: 'c2', name: 'Claude 自动', machineId: 'n', kind: 'claude', permissionMode: modes.c2 },
+    { id: 'c3', name: 'Claude 跳过', machineId: 'n', kind: 'claude', permissionMode: modes.c3 },
+    { id: 'c4', name: 'Codex', machineId: 'n', kind: 'codex' },
+    { id: 'c5', name: 'Agy', machineId: 'n', kind: 'agy' },
+  ];
+  f.store.data.defaultAgentConfigId = 'c';
+  f.store.data.bindings.push({
+    id: 'dm',
+    name: '私聊',
+    appId: allowed.id,
+    chatId: 'oc_dm',
+    chatType: 'p2p',
+    requireMention: false,
+    enabled: true,
+  });
+  return f;
+};
+test('a run of a schedule never offers the model a Claude configuration that asks before each command, but keeps the others', async () => {
+  const f = unattendedFixture({ c: 'default', c2: 'auto', c3: 'bypassPermissions' });
+  f.fake.model = () => 'AGENT=x';
+  try {
+    f.at('2026-11-06T08:30:00+08:00');
+    f.schedules.add(daily);
+    f.at('2026-11-06T09:00:00+08:00');
+    await f.schedules.tick();
+    const offered = f.naming[0].prompt;
+    for (const name of ['Claude 自动', 'Claude 跳过', 'Codex', 'Agy']) assert.match(offered, new RegExp(name), name);
+    assert.doesNotMatch(offered, /Claude 询问/);
+    // The default configuration cannot run it, so the first that can does.
+    assert.equal(f.store.data.schedules[0].active!.agentConfigId, 'c2');
+  } finally {
+    f.close();
+  }
+});
+test('a Claude configuration without a permission mode counts as the default one, so a run of a schedule does not route to it', async () => {
+  const f = unattendedFixture({ c: undefined, c2: undefined, c3: undefined });
+  f.store.data.agentConfigs = f.store.data.agentConfigs.slice(0, 3);
+  try {
+    f.at('2026-11-06T08:30:00+08:00');
+    f.schedules.add(daily);
+    f.at('2026-11-06T09:00:00+08:00');
+    await f.schedules.tick();
+    const failed = f.schedules.runs(f.store.data.schedules[0].id).at(-1)!;
+    assert.deepEqual([failed.outcome, f.launched.length], ['failed', 0]);
+  } finally {
+    f.close();
+  }
+});
+test('a run of a schedule whose only configurations ask before each command fails with the reason, tells the owner, and a topic still gets them', async () => {
+  const f = unattendedFixture({ c: 'default', c2: 'default', c3: 'default' });
+  f.store.data.agentConfigs = f.store.data.agentConfigs.slice(0, 3);
+  const reason =
+    'Agent 启动失败：没有不用确认就能运行的 Agent 配置：独立运行没有人回答权限请求，权限模式为 default 的 Claude 配置不会被选';
+  try {
+    f.at('2026-11-06T08:30:00+08:00');
+    f.schedules.add(daily);
+    f.at('2026-11-06T09:00:00+08:00');
+    await f.schedules.tick();
+    const failed = f.schedules.runs(f.store.data.schedules[0].id).at(-1)!;
+    assert.deepEqual([failed.outcome, failed.reason, f.naming.length, f.launched.length], ['failed', reason, 0, 0]);
+    assert.ok(f.posted.some((p) => p[1] === 'oc_dm' && JSON.stringify(p).includes(reason)));
+    const online = () => true;
+    assert.deepEqual(
+      startableConfigs(f.store.data, online, { members: false }).map((c) => c.id),
+      ['c', 'c2', 'c3'],
+    );
+    assert.throws(() => startableConfigs(f.store.data, online, { members: false, unattended: true }), {
+      code: 'no_unattended_configs',
+    });
+  } finally {
+    f.close();
+  }
+});
+test('a schedule of a binding that fixes a configuration that asks before each command still runs as it', async () => {
+  const f = scheduleFixture({ binding: { agentConfigId: 'c' }, config: { permissionMode: 'default' } });
+  f.fake.model = () => Error('the model must not be asked');
+  try {
+    f.at('2026-11-06T08:30:00+08:00');
+    f.schedules.add(daily);
+    f.at('2026-11-06T09:00:00+08:00');
+    await f.schedules.tick();
+    assert.equal(f.store.data.schedules[0].active!.agentConfigId, 'c');
   } finally {
     f.close();
   }

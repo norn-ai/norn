@@ -781,7 +781,11 @@ export class Schedules {
         binding: b,
         task: s.task,
         projectId: b.defaultProjectId,
-        candidates: startableConfigs(this.store.data, this.online, { members: false, fixedConfigId: b.agentConfigId }),
+        candidates: startableConfigs(this.store.data, this.online, {
+          members: false,
+          fixedConfigId: b.agentConfigId,
+          unattended: true,
+        }),
         randomPrefix: 'schedule',
       });
       m = this.machine(routed.config.machineId);

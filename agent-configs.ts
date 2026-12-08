@@ -110,6 +110,8 @@ export function saveAgentConfig(store: Store, b: Parameters<typeof normalizeAgen
 // Topics.open), and the run of a schedule records it as its failure (see Schedules.startRun).
 export const noConfigOnline = '能用的 Agent 配置所在的机器都不在线';
 export const noConfigForMembers = '所有者还没有开放给成员使用的 Agent 配置';
+export const noConfigUnattended =
+  '没有不用确认就能运行的 Agent 配置：独立运行没有人回答权限请求，权限模式为 default 的 Claude 配置不会被选';
 // Why a start whose configuration was settled before it, by the binding of its chat (see Binding in state.ts), by the resident setting of a
 // direct chat or by the agent that opened the topic (see chosenConfig), cannot run, by the code of the error: the configuration is gone, its
 // machine is disabled or offline, a member opened the topic and it is not open to members, or the binding of the chat fixes another one.
@@ -169,12 +171,14 @@ export function chosenConfig(
 // connected (online), since a start on any other machine fails; for a topic that a member of a group opened (members), only those that the
 // owner opened to members, so that what a member writes cannot get an agent that the owner keeps to themself. Throws with the code
 // no_member_configs when the owner opened none to members, and with the code configs_offline when none of them can run now, which waiting
-// may change. When the binding of the chat fixes a configuration (fixedConfigId), that one is the only candidate, or the start throws with
-// one of fixedConfigCodes.
+// may change. A start that nobody watches (unattended) leaves out the Claude configurations in the default permission mode, which stop at a
+// prompt in the terminal for every command that is not allowed in advance; when that leaves none of those that can run, it throws with the
+// code no_unattended_configs. When the binding of the chat fixes a configuration (fixedConfigId), that one is the only candidate, even for
+// an unattended start since the owner chose it, or the start throws with one of fixedConfigCodes.
 export function startableConfigs(
   data: Pick<State, 'agentConfigs' | 'machines'>,
   online: (m: Machine) => boolean,
-  { members, fixedConfigId }: { members: boolean; fixedConfigId?: string },
+  { members, fixedConfigId, unattended = false }: { members: boolean; fixedConfigId?: string; unattended?: boolean },
 ) {
   if (fixedConfigId) return [fixedConfig(data, online, fixedConfigId, members)];
   const allowed = members ? data.agentConfigs.filter((c) => c.openToMembers) : data.agentConfigs;
@@ -184,7 +188,10 @@ export function startableConfigs(
     return Boolean(machine?.enabled && online(machine));
   });
   if (!startable.length) throw Object.assign(Error(noConfigOnline), { code: 'configs_offline' });
-  return startable;
+  if (!unattended) return startable;
+  const withoutPrompts = startable.filter((c) => !(c.kind === 'claude' && permissionMode(c) === 'default'));
+  if (!withoutPrompts.length) throw Object.assign(Error(noConfigUnattended), { code: 'no_unattended_configs' });
+  return withoutPrompts;
 }
 // How the configuration of a start was chosen (see routeTask in agent-start.ts): the model picked it; the model picked none and it is the
 // default; the model picked none, the default cannot run it, and it is the first that can; it was the only one that can, and nobody was
