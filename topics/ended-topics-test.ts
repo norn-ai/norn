@@ -235,57 +235,76 @@ test("a session that cannot be resumed gives way to a new one, which the topic s
     }
   }
 });
-test("a topic of Antigravity records its agent's session for transcript lookup, but never resumes it: the machine is not asked for its agents, even one that runs the old conversation, and the new session starts without a notice", async () => {
-  const f = await endedTopic({ session: 's-1', config: { kind: 'agy', permissionMode: undefined } }),
-    { t } = f;
-  try {
-    assert.deepEqual(t.session, { agent: 'agy', id: 's-1' });
-    f.fake.sessions = ['s-1'];
-    f.rt.agents = [listed('w1:p1', { kind: 'agy', stateSeq: 3, session: 's-1' })];
-    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
-    assert.deepEqual(
-      f.rt.calls.map((c) => c[0]),
-      ['start', 'claim', 'prompt'],
-    );
-    assert.deepEqual(
-      [resumes(f), f.rt.calls.find((c) => c[0] === 'start')![1].kind, t.state, t.session, f.replies],
-      [[undefined], 'agy', 'ready', undefined, []],
-    );
-    assert.deepEqual(f.rt.calls.at(-1), ['prompt', { agent: 'a2', text: '接着做' }]);
-  } finally {
-    f.close();
+test('a reply in a finished topic of Antigravity resumes the conversation it recorded, as one of Claude does: the machine is asked first whether a live agent holds it, and a client that cannot resume it starts a new one, which the topic says, and the record goes', async () => {
+  const agy = { kind: 'agy', permissionMode: undefined } as const;
+  {
+    const f = await endedTopic({ session: 's-1', config: agy }),
+      { t } = f;
+    try {
+      assert.deepEqual(t.session, { agent: 'agy', id: 's-1' });
+      f.fake.sessions = ['s-1'];
+      await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
+      assert.deepEqual(
+        f.rt.calls.map((c) => c[0]),
+        ['list', 'start', 'claim', 'prompt'],
+      );
+      assert.deepEqual(
+        [resumes(f), startCommands(f)[0].slice(-2), t.state, t.session, f.replies],
+        [['s-1'], ['--conversation', 's-1'], 'ready', { agent: 'agy', id: 's-1' }, []],
+      );
+      assert.match(f.store.data.logs.map((l) => l.message).join('\n'), /启动 .*，恢复了之前的 Agent 会话/);
+      assert.deepEqual(f.rt.calls.at(-1), ['prompt', { agent: 'a2', text: '接着做' }]);
+    } finally {
+      f.close();
+    }
+  }
+  {
+    const f = await endedTopic({ session: 's-1', config: agy }),
+      { t } = f;
+    try {
+      await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
+      assert.deepEqual(
+        [resumes(f), startCommands(f)[0].includes('--conversation'), t.state, t.session, f.replies.map((r) => r[3])],
+        [['s-1'], false, 'ready', undefined, [notResumed]],
+      );
+    } finally {
+      f.close();
+    }
   }
 });
-test('a session that a live agent on the machine holds, such as one that the owner resumed in a terminal, is not launched again: the topic says where it runs and how to adopt it, and stays as it was until that agent is gone', async () => {
-  const f = await endedTopic({ session: 's-1' }),
-    { t } = f;
-  try {
-    f.fake.sessions = ['s-1'];
-    // The owner resumed the session by hand where the topic's agent ran: the runtime reports it, unclaimed.
-    f.rt.agents = [listed('a1', { kind: 'claude', stateSeq: 3, session: 's-1' })];
-    f.unreacted.length = 0;
-    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
-    assert.deepEqual(
-      [f.rt.calls, f.prepared, f.launched, t.state, f.replies.map((r) => r[3])],
-      [[['list', {}]], [], [], 'closed', [heldElsewhere]],
-    );
-    assert.deepEqual(
-      f.unreacted.map((u) => u[1]),
-      ['om_2'],
-    );
-    // The same id of an agent of another kind holds nothing; once the owner's agent is gone the next reply resumes the session.
-    f.rt.agents = [listed('a1', { kind: 'codex', stateSeq: 3, session: 's-1' })];
-    f.rt.calls.length = 0;
-    f.replies.length = 0;
-    await f.send({ messageId: 'om_3', rootId: 'om_1', content: '再试一次' });
-    assert.deepEqual(
-      [t.state, resumes(f), f.replies, f.rt.calls.at(-1)],
-      ['ready', ['s-1'], [], ['prompt', { agent: 'a2', text: '再试一次' }]],
-    );
-  } finally {
-    f.close();
-  }
-});
+// The agent configurations of the kinds whose sessions a topic resumes, each of which a live agent elsewhere may hold.
+const resumingConfigs = [{ kind: 'claude' }, { kind: 'agy', permissionMode: undefined }] as const;
+for (const config of resumingConfigs)
+  test(`a session of ${config.kind} that a live agent on the machine holds, such as one that the owner resumed in a terminal, is not launched again: the topic says where it runs and how to adopt it, and stays as it was until that agent is gone`, async () => {
+    const f = await endedTopic({ session: 's-1', config }),
+      { t } = f;
+    try {
+      f.fake.sessions = ['s-1'];
+      // The owner resumed the session by hand where the topic's agent ran: the runtime reports it, unclaimed.
+      f.rt.agents = [listed('a1', { kind: config.kind, stateSeq: 3, session: 's-1' })];
+      f.unreacted.length = 0;
+      await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
+      assert.deepEqual(
+        [f.rt.calls, f.prepared, f.launched, t.state, f.replies.map((r) => r[3])],
+        [[['list', {}]], [], [], 'closed', [heldElsewhere]],
+      );
+      assert.deepEqual(
+        f.unreacted.map((u) => u[1]),
+        ['om_2'],
+      );
+      // The same id of an agent of another kind holds nothing; once the owner's agent is gone the next reply resumes the session.
+      f.rt.agents = [listed('a1', { kind: 'codex', stateSeq: 3, session: 's-1' })];
+      f.rt.calls.length = 0;
+      f.replies.length = 0;
+      await f.send({ messageId: 'om_3', rootId: 'om_1', content: '再试一次' });
+      assert.deepEqual(
+        [t.state, resumes(f), f.replies, f.rt.calls.at(-1)],
+        ['ready', ['s-1'], [], ['prompt', { agent: 'a2', text: '再试一次' }]],
+      );
+    } finally {
+      f.close();
+    }
+  });
 test('a daily sweep removes the workspace of a topic that ended or failed more than 7 days ago, once, and a reply after that restores it from the branch', async () => {
   const f = await endedTopic(),
     { t } = f;

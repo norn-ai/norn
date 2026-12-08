@@ -47,10 +47,13 @@ import type {
 // 17: readTranscript reads recent conversation entries from the local transcript file of an agent session; a client of 16 lacks it and is refused.
 // 18: every client passes the requests of bridge-knowledge on (knowledge); a client of 17 rejects /knowledge/<op> on its local socket and is refused.
 export const protocol = 18;
-// The kinds of agent whose sessions prepareLaunch can resume (see ClientApi and Lifecycle.resumable). Antigravity is not one: agy --conversation <id>
-// takes an id, but one it lacks starts a new conversation with only a warning on the screen, and where a conversation ran is in the binary records
-// of its database alone, so no client can tell that it ran in the directory of the topic (agy 1.5.15, 2026-11-23).
-export const resumableKinds: readonly Kind[] = ['claude', 'codex'];
+// The kinds of agent whose sessions a topic resumes when it starts again. Both sides read it: the control plane asks the client to resume
+// only a session of one of these kinds, after it checked that no live agent holds it (see Lifecycle.resumable and heldElsewhere), and the
+// client resumes only such a session (see prepareLaunch in ClientApi). Adding Antigravity changed neither the params nor the result of
+// prepareLaunch, so the protocol stayed as it was: a client with the older list answers resumed false for a session of Antigravity, which
+// is true of it, and the control plane then starts a new session and says in the topic that it could not resume the one before; a control
+// plane with the older list never asks a client to resume one.
+export const resumableKinds: readonly Kind[] = ['claude', 'codex', 'agy'];
 // Close codes with which the control plane refuses or ends a client connection; a short reason goes with each, and the client logs both.
 export const closeCodes = { token: 4001, version: 4002, host: 4003, replaced: 4004, hello: 4005, changed: 4006 };
 // What one side may ask of the other: the params of each method and what it resolves to. A side's methods (see link) are async functions
@@ -173,7 +176,8 @@ export type ClientApi = OwnerApi & {
   // for Antigravity; a stale Antigravity rule file is removed when prompt is absent). It resolves to the extra arguments of the agent command
   // (those after the -- of `herdr agent start`) for model, permissionMode, prompt and the trust of Codex and Antigravity. Calling it again is
   // fine. resume is the id of an agent session to resume: the arguments resume it, and resumed is true, when kind is one of resumableKinds
-  // and this machine has that session as one that ran in dir; otherwise they are those without resume, and resumed is false.
+  // and this machine can resume it here: for Claude and Codex, it has that session as one that ran in dir; for Antigravity, agy on this
+  // machine lists that conversation as idle, which no agy runs. Otherwise they are those without resume, and resumed is false.
   // describeRepos: the README of each repository, cloned when missing, up to 4000 characters, for the control plane to describe the project
   // from; a repository that cannot be cloned or has no README is left out, and it fails only when none is left.
   prepareWorkspace: {

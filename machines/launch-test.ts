@@ -6,6 +6,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { methods } from './machine.ts';
 import { denial } from './command-guard.ts';
+import { hasAgyConversation } from './transcript.ts';
 import type { Kind, PermissionMode } from '../store/state.ts';
 // The launch preparation of the client (see launch.ts) and the hook that restricts the commands of Claude (see command-guard.ts). The client
 // reads the home directory from the environment of the process, so the tests set HOME once, before any of them runs. The environment of
@@ -14,9 +15,36 @@ const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-launc
   home = path.join(root, 'home');
 fs.mkdirSync(home);
 process.env.HOME = home;
+// The client asks agy for its conversations before it resumes one (see hasAgyConversation in transcript.ts), and it finds agy on the PATH
+// of its environment. The agy of the developer's machine must never run here, so every environment of this file puts a fake agy in front
+// of the inherited PATH: it appends its arguments as one line to agyCalls, prints agyListing and exits with the status in agyStatus, which
+// fakeAgy sets for a test.
+const fakeBin = path.join(root, 'bin'),
+  agyCalls = path.join(root, 'agy-calls'),
+  agyListing = path.join(root, 'agy-listing'),
+  agyStatus = path.join(root, 'agy-status');
+fs.mkdirSync(fakeBin);
+fs.writeFileSync(
+  path.join(fakeBin, 'agy'),
+  [
+    '#!/bin/sh',
+    `printf '%s\\n' "$*" >> '${agyCalls}'`,
+    `cat '${agyListing}' 2>/dev/null`,
+    `exit "$(cat '${agyStatus}' 2>/dev/null || echo 0)"`,
+  ].join('\n') + '\n',
+  { mode: 0o755 },
+);
+function fakeAgy(listing: string, status = 0) {
+  fs.writeFileSync(agyListing, listing);
+  fs.writeFileSync(agyStatus, String(status));
+  fs.rmSync(agyCalls, { force: true });
+}
+const agyCallsMade = () =>
+  fs.existsSync(agyCalls) ? fs.readFileSync(agyCalls, 'utf8').split('\n').filter(Boolean) : [];
 const { CLAUDE_CONFIG_DIR: _claude, CODEX_HOME: _codex, ...inherited } = process.env;
 const env = {
   ...inherited,
+  PATH: `${fakeBin}:${inherited.PATH}`,
   LC_ALL: 'C',
   GIT_CONFIG_GLOBAL: path.join(root, 'gitconfig'),
   GIT_CONFIG_SYSTEM: '/dev/null',
@@ -440,7 +468,7 @@ test('Claude resumes the session to resume when its transcript is under the key 
   assert.equal((await prepare({ kind: 'claude', dir: real, resume: sessionId(6) }, elsewhere)).resumed, true);
   assert.equal((await prepare({ kind: 'claude', dir: real, resume: id }, elsewhere)).resumed, false);
 });
-test('Codex resumes the session to resume with its resume command before its options when its rollout says it ran in the real path of the directory; otherwise it starts as without one; Antigravity never resumes', async () => {
+test('Codex resumes the session to resume with its resume command before its options when its rollout says it ran in the real path of the directory; otherwise it starts as without one', async () => {
   const real = dir('resume-codex'),
     link = path.join(root, 'resume-codex-link');
   fs.symlinkSync(real, link);
@@ -479,17 +507,93 @@ test('Codex resumes the session to resume with its resume command before its opt
   codexSession(real, sessionId(15), { codexHome });
   assert.equal((await prepare({ kind: 'codex', dir: real, resume: sessionId(15) }, elsewhere)).resumed, true);
   assert.equal((await prepare({ kind: 'codex', dir: real, resume: id }, elsewhere)).resumed, false);
-  const agy = dir('resume-agy');
-  assert.deepEqual(await prepare({ kind: 'agy', dir: agy, resume: sessionId(16) }), {
-    args: ['--settings', JSON.stringify({ trustedWorkspaces: [agy], toolPermission: 'always-proceed' })],
+});
+// A listing of agy conversations in the layout of agy 1.5.26 (see agyConversations in transcript.ts), of the given ids, each with its status:
+// idle or active as agy prints them, or another word that a test makes up.
+const agyListingOf = (conversations: [string, string][]) =>
+  [
+    `Saved conversations: ${conversations.length} (total 1.0 MB)`,
+    '',
+    'ID                                    SIZE      MODIFIED          STATUS  TITLE',
+    ...conversations.map(([id, status]) => `${id}  116.0 KB  2026-12-08 15:26  ${status.padEnd(6)}  修复登录页`),
+  ].join('\n') + '\n';
+test('Antigravity resumes the conversation to resume with --conversation after its other arguments when agy on this machine lists it as idle; otherwise it starts as without one, and says so', async () => {
+  assert.equal(
+    execFileSync('sh', ['-c', 'command -v agy'], { env, encoding: 'utf8' }).trim(),
+    path.join(fakeBin, 'agy'),
+    'the tests reach the fake agy, never the real one',
+  );
+  const real = dir('resume-agy'),
+    link = path.join(root, 'resume-agy-link');
+  fs.symlinkSync(real, link);
+  const base = [
+    '--model',
+    'gemini-3',
+    '--settings',
+    JSON.stringify({ trustedWorkspaces: [link, real], toolPermission: 'always-proceed' }),
+  ];
+  const idle = sessionId(16),
+    active = sessionId(17),
+    missing = sessionId(18),
+    paused = sessionId(20);
+  const listing = agyListingOf([
+    [idle, 'idle'],
+    [active, 'active'],
+    [paused, 'paused'],
+  ]);
+  fakeAgy(listing);
+  assert.deepEqual(await prepare({ kind: 'agy', model: 'gemini-3', dir: link, resume: idle }), {
+    args: [...base, '--conversation', idle],
+    resumed: true,
+  });
+  assert.deepEqual(agyCallsMade(), ['conversations list --limit 0']);
+  // A conversation that agy does not list; one that an agy runs, which agy would let a second agy resume as well; and one whose status is
+  // not one that agy 1.5.26 prints, which does not say that no agy runs it.
+  for (const resume of [missing, active, paused])
+    assert.deepEqual(
+      await prepare({ kind: 'agy', model: 'gemini-3', dir: link, resume }),
+      { args: base, resumed: false },
+      resume,
+    );
+  // An agy that fails says nothing about its conversations, even when it printed them.
+  fakeAgy(listing, 1);
+  assert.deepEqual(await prepare({ kind: 'agy', model: 'gemini-3', dir: link, resume: idle }), {
+    args: base,
     resumed: false,
   });
+  // With nothing to resume, agy is not asked.
+  fakeAgy(listing);
+  assert.deepEqual(await prepare({ kind: 'agy', model: 'gemini-3', dir: link }), { args: base, resumed: false });
+  assert.deepEqual(agyCallsMade(), []);
+});
+test('a machine without agy on its PATH starts Antigravity without resuming a conversation that agy would resume, and the launch goes on', async () => {
+  const d = dir('resume-agy-missing'),
+    id = sessionId(19),
+    noAgy = methods({ env: { ...env, PATH: dir('bin-without-agy') } }),
+    args = ['--settings', JSON.stringify({ trustedWorkspaces: [d], toolPermission: 'always-proceed' })];
+  fakeAgy(agyListingOf([[id, 'idle']]));
+  assert.deepEqual(await prepare({ kind: 'agy', dir: d, resume: id }), {
+    args: [...args, '--conversation', id],
+    resumed: true,
+  });
+  assert.deepEqual(await prepare({ kind: 'agy', dir: d, resume: id }, noAgy), { args, resumed: false });
+});
+test('an agy that does not list its conversations within the time given counts as one without the conversation', async () => {
+  // An agy that hangs, alone on its PATH: the path of sleep is written into it, as nothing else is on that PATH.
+  const slowBin = dir('bin-slow-agy'),
+    sleep = execFileSync('sh', ['-c', 'command -v sleep'], { env, encoding: 'utf8' }).trim();
+  fs.writeFileSync(path.join(slowBin, 'agy'), `#!/bin/sh\nexec '${sleep}' 5\n`, { mode: 0o755 });
+  const started = Date.now();
+  assert.equal(await hasAgyConversation({ ...env, PATH: slowBin }, sessionId(21), 300), false);
+  const took = Date.now() - started;
+  assert.ok(took < 2000, `the check took ${took} ms`);
 });
 test('a session to resume is looked up only as a UUID, which no option and no path can be taken for: another string is a session this machine does not have, which Herdr may report as an agent likes; anything else is refused', async () => {
   const d = dir('resume-checked'),
     escape = dir('resume-checked-escape');
   claudeSession(d, '../x');
   claudeSession(d, '-x');
+  fakeAgy('-x  1.0 KB  2026-12-08 15:26  idle    x\n' + 'x'.repeat(36) + '  1.0 KB  2026-12-08 15:26  idle    x\n');
   for (const resume of ['-x', '../x', 'a b', '', '0b1c2d3e-0000-4000-8000-00000000001/', 'x'.repeat(36)]) {
     assert.deepEqual(
       await prepare({ kind: 'claude', dir: d, resume }),
@@ -497,7 +601,10 @@ test('a session to resume is looked up only as a UUID, which no option and no pa
       JSON.stringify(resume),
     );
     assert.deepEqual((await prepare({ kind: 'codex', dir: escape, resume })).resumed, false, JSON.stringify(resume));
+    assert.deepEqual((await prepare({ kind: 'agy', dir: escape, resume })).resumed, false, JSON.stringify(resume));
   }
+  // agy is not even asked about such a session, which its listing could not hold anyway.
+  assert.deepEqual(agyCallsMade(), []);
   for (const resume of [5, null, {}] as unknown as string[])
     await assert.rejects(
       async () => prepare({ kind: 'claude', dir: d, resume }),

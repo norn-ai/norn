@@ -2,14 +2,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
-import { invalid } from './machine-tools.ts';
+import { invalid, run } from './machine-tools.ts';
 import type { ClientApi, Methods, TranscriptEntry, TranscriptResult } from './link.ts';
 import { agentKinds } from '../store/state.ts';
 import type { Kind } from '../store/state.ts';
 
-// Finds and reads local JSONL transcript files for Claude Code, Codex and Antigravity CLI sessions.
-// Used both by prepareLaunch (to check whether a session ran in a directory before resuming) and by the
-// readTranscript client method (to show conversation history in the console). Uses only Node built-ins.
+// Finds and reads local JSONL transcript files for Claude Code, Codex and Antigravity CLI sessions, and asks agy for the conversations it
+// has. Used both by prepareLaunch (to check whether a session can be resumed before resuming it) and by the readTranscript client method
+// (to show conversation history in the console). Uses only Node built-ins.
 
 const DEFAULT_LIMIT = 100;
 const MAX_LIMIT = 100;
@@ -22,6 +22,10 @@ const CLAUDE_NON_OWNER_ORIGINS = ['task-notification', 'peer'];
 const AGY_REQUEST_OPEN = '<USER_REQUEST>';
 const AGY_REQUEST_CLOSE = '</USER_REQUEST>';
 const PLAIN_SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Listing its conversations takes agy a fraction of a second. The limit keeps an agy that hangs from using up the time of prepareLaunch,
+// so that the launch goes on with a new conversation instead of failing.
+const AGY_LIST_TIMEOUT_MS = 10000;
 
 type RawEntry = {
   from: 'owner' | 'agent';
@@ -45,6 +49,13 @@ const homeDir = (env: NodeJS.ProcessEnv) => env.HOME || os.homedir();
 // Session ids become path components, so only plain identifier characters are accepted.
 export function isPlainSessionId(id: string) {
   return PLAIN_SESSION_ID.test(id);
+}
+
+// Whether id is a UUID, which the sessions of Claude, Codex and Antigravity are. prepareLaunch looks a session up only by such an id, which
+// no option and no path can be taken for, since it goes into a file name and an argument; and a row of the listing of agy conversations
+// starts with one.
+export function isSessionUuid(id: string) {
+  return SESSION_UUID.test(id);
 }
 
 async function isFile(filePath: string) {
@@ -159,6 +170,45 @@ async function findCodexTranscript(env: NodeJS.ProcessEnv, id: string) {
     }
   }
   return null;
+}
+
+// The conversations in the output of `agy conversations list`, by id, each idle when agy says that no agy process runs it. agy 1.5.26 prints
+// a summary line, a blank line and a header, then one row per conversation in fixed-width columns: ID, SIZE (a number and a unit), MODIFIED
+// (a date and a time), STATUS (active or idle) and TITLE, which is free text; with a limit below the total, a footer follows. A row is a
+// line whose first field is a UUID, and every other line is left out, so that a change of the lines around the rows does not matter. The
+// status of a row is the first field after the id that is exactly active or idle: SIZE and MODIFIED never are, and the title comes after
+// STATUS, so the words of a title do not count. A row is idle only when that status is idle. A row without either word, such as one whose
+// status agy prints in another word, translated or coloured, is not idle: a format that this does not know makes the check fail towards
+// a new conversation that the topic tells of, never towards resuming a conversation that may be running.
+export function agyConversations(listing: string) {
+  const conversations = new Map<string, { idle: boolean }>();
+  for (const line of listing.split('\n')) {
+    const [id, ...fields] = line.trim().split(/\s+/);
+    if (!isSessionUuid(id)) continue;
+    const status = fields.find((field) => field === 'active' || field === 'idle');
+    conversations.set(id, { idle: status === 'idle' });
+  }
+  return conversations;
+}
+
+// Whether agy on this machine lists conversation id as idle, that is, no agy process runs it, which is when prepareLaunch resumes it. It
+// runs the agy that the PATH of env finds (on a client, the environment it took from the login shell, in which the runtime and git run
+// too), for at most timeoutMs and never more than AGY_LIST_TIMEOUT_MS. A conversation that runs, or whose status agy does not print as
+// idle, counts as one that cannot be resumed: agy lets a second process resume a running conversation, and one that runs outside the
+// runtime is not among the agents that Bridge checks before it resumes a session (see Lifecycle.heldElsewhere), so the topic gets a new
+// conversation and says so rather than two agents working on one conversation. Resolves false when agy cannot be run, fails, does not
+// finish in time or does not list id as idle; it never rejects, so that the check never fails a launch.
+export async function hasAgyConversation(env: NodeJS.ProcessEnv, id: string, timeoutMs = AGY_LIST_TIMEOUT_MS) {
+  try {
+    const listed = await run('agy', ['conversations', 'list', '--limit', '0'], {
+      env,
+      timeoutMs: Math.min(timeoutMs, AGY_LIST_TIMEOUT_MS),
+    });
+    if (listed.code !== 0) return false;
+    return agyConversations(listed.stdout).get(id)?.idle === true;
+  } catch {
+    return false;
+  }
 }
 
 async function findAgyTranscript(env: NodeJS.ProcessEnv, id: string) {

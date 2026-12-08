@@ -8,6 +8,7 @@ import { removeAgentConfig } from './agent-configs.ts';
 import { removeProject } from './projects.ts';
 import { ApiSetup } from '../server/api-setup.ts';
 import { ApiDigests } from './api-digests.ts';
+import { agentKinds } from '../store/state.ts';
 import type { Binding, Topic, Schedule, AgentConfig } from '../store/state.ts';
 import type { Call } from '../store/core.ts';
 import {
@@ -18,6 +19,7 @@ import {
   daily,
   direct,
   later,
+  list,
   localTime,
   loose,
   noJudgments,
@@ -265,6 +267,51 @@ test('a resident agent that exits ends its session quietly; what waits for it go
     f.close();
   }
 });
+// Each session of the resident agent is a topic of its own that records no agent session when it begins (see newResident), so a session
+// never resumes the agent session of the one before it, whatever the kind of the agent: also not for a kind whose sessions a topic resumes.
+for (const kind of agentKinds)
+  test(`every session of a resident agent of ${kind} starts a new agent session: neither the session after an agent that exited during the day nor the first one of the next day resumes the agent session of the session before`, async () => {
+    const f = residentFixture();
+    try {
+      Object.assign(f.config, { kind, permissionMode: kind === 'claude' ? 'default' : undefined });
+      // The client would resume these sessions if it were asked to.
+      f.fake.sessions = ['s-1', 's-2'];
+      await f.send({ messageId: 'om_1', content: '早' });
+      await f.topics.sync(f.m, list(f, { status: 'idle', stateSeq: 2, session: 's-1' }));
+      const [first] = f.store.data.topics;
+      assert.deepEqual(first.session, { agent: kind, id: 's-1' });
+      // The agent exits during the day, and the next message begins another session.
+      f.rt.agents = [];
+      await f.topics.sync(f.m, []);
+      await f.send({ messageId: 'om_2', content: '在吗' });
+      const second = f.store.data.topics.at(-1)!;
+      await f.topics.sync(f.m, list(f, { status: 'idle', stateSeq: 2, session: 's-2' }));
+      assert.deepEqual([first.state, second.state, second.session], ['closed', 'ready', { agent: kind, id: 's-2' }]);
+      // At 04:00 that session writes its handoff and ends, and the first message of the day begins another.
+      f.clock.now = localTime(8, 4);
+      await f.topics.sync(f.m, list(f, { status: 'idle', stateSeq: 2, session: 's-2' }));
+      f.rt.replies[second.agent] = [{ seq: 1, text: '没有要交接的事。' }];
+      await f.topics.sync(f.m, list(f, { status: 'idle', stateSeq: 3, replySeq: 1, session: 's-2' }));
+      assert.deepEqual([second.state, second.resident?.handoff], ['closed', '没有要交接的事。']);
+      f.clock.now = localTime(8, 9);
+      await f.send({ messageId: 'om_3', content: '今天有什么安排' });
+      const sessions = f.store.data.topics.filter((t) => t.resident);
+      assert.deepEqual(
+        sessions.map((t) => t.state),
+        ['closed', 'closed', 'ready'],
+      );
+      assert.deepEqual(
+        f.launched.map((l) => (l[1] as { kind: string; resume?: string }).kind),
+        [kind, kind, kind],
+      );
+      assert.deepEqual(
+        f.launched.map((l) => (l[1] as { resume?: string }).resume),
+        [undefined, undefined, undefined],
+      );
+    } finally {
+      f.close();
+    }
+  });
 test('the live topics that a trusted caller reads leave out the resident sessions', async () => {
   const f = residentFixture();
   try {

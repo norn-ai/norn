@@ -333,14 +333,13 @@ Claude 的权限模式：
 2. 按 Agent 配置现在的设置启动 Agent，恢复之前的会话。
 3. 只把这条消息发给它，和话题还在运行时一样。
 
-所以之前的上下文还在，改过的权限模式等配置也生效。例如想把 `auto` 换成 `bypassPermissions`：先改 Agent 配置，再在话题里发 `/stop`（或者直接退出 Agent），然后在话题里回复。恢复用的是 `claude --resume <会话 ID>` 和 `codex resume <会话 ID>`，只在会话是在同一个目录里运行的时候恢复（见下面「实现」的 [恢复会话](#恢复会话)）。
+所以之前的上下文还在，改过的权限模式等配置也生效。例如想把 `auto` 换成 `bypassPermissions`：先改 Agent 配置，再在话题里发 `/stop`（或者直接退出 Agent），然后在话题里回复。恢复用的是 `claude --resume <会话 ID>`、`codex resume <会话 ID>` 和 `agy --conversation <会话 ID>`。Claude 和 Codex 只在会话是在同一个目录里运行的时候恢复，Antigravity 只在机器上的 agy 把这个对话列为空闲（`idle`，没有 agy 在运行它）的时候恢复（见下面「实现」的 [恢复会话](#恢复会话)）。
 
 几种特殊情况：
 
-- 记着会话却恢复不了时（Agent 配置换成了别的类型、机器上没有这个会话或者它不是在这个目录里运行的、恢复的启动失败），Bridge 启动一个新的会话，话题里回复一句「未能恢复之前的 Agent 会话，已启动新的会话」。
+- 记着会话却恢复不了时（Agent 配置换成了别的类型、机器上没有这个会话、Claude 或 Codex 的会话不是在这个目录里运行的、agy 没有把 Antigravity 的对话列为 `idle`（例如它正在 Herdr 之外的 agy 里运行）、恢复的启动失败），Bridge 启动一个新的会话，话题里回复一句「未能恢复之前的 Agent 会话，已启动新的会话」。
 - 没有记下会话的话题照旧启动，不提示。
-- Antigravity 的会话不能恢复，Bridge 也不记它，所以 Antigravity 的话题和以前完全一样，启动新的会话，不检查也不提示。
-- 这个会话正在同一台机器的另一个终端里运行时（例如所有者在终端里手动恢复了它），Bridge 不再启动一个，话题保持结束，回复「该话题的 Agent 会话正在 Bridge 之外的终端里运行，没有再启动一个。要在飞书里继续，请在聊天里发送 /adopt 接管它」。
+- 这个会话正在同一台机器上 Herdr 的另一个 pane 里运行时（例如所有者在 Herdr 的终端里手动恢复了它，Bridge 从那台机器的 `agent list` 里看到它），Bridge 不再启动一个，话题保持结束，回复「该话题的 Agent 会话正在 Bridge 之外的终端里运行，没有再启动一个。要在飞书里继续，请在聊天里发送 /adopt 接管它」。在 Herdr 之外运行的会话不在 `agent list` 里，这一条管不到；Antigravity 的对话这时按上面第一条处理，启动新的会话并提示「未能恢复」。
 - 话题一直用开始时的项目和 Agent 配置，不能中途换；要换一套 Agent，结束这个话题，发一条新消息并在里面写明要用哪个 Agent。
 - `/stop`、`/release` 不会重新启动话题。被接管的话题和升级前开的话题不会重新启动。
 
@@ -691,7 +690,7 @@ Codex 的 `.codex/config.toml` 的处理：
 
 Bridge 开的话题在记录里保存 `session`（Agent 的类型和会话 ID）。来源是 Herdr 在 `agent list` 里为这个 Agent 报告的 `agent_session`，凡是运行时报出会话 ID 的类型（Claude、Codex、Antigravity）都会记录，供管理台按会话 ID 读取对话记录。
 
-- 只有 `machines/link.ts` 的 `resumableKinds`（Claude 和 Codex）会在再次启动时尝试恢复（`topics/lifecycle.ts` 的 `Lifecycle.resumable` 和客户端的 `prepareLaunch` 都按它判断）。
+- `machines/link.ts` 的 `resumableKinds`（Claude、Codex 和 Antigravity）决定哪些类型的会话在再次启动时尝试恢复（`topics/lifecycle.ts` 的 `Lifecycle.resumable` 和客户端的 `prepareLaunch` 都按它判断）。Antigravity 加进这个列表时协议版本没有变，因为 `prepareLaunch` 的参数和返回都没有变：还没更新的客户端对 Antigravity 的会话回答 `resumed` 为 false，话题回复「未能恢复」的提示并启动新的会话，这和实际情况相符；还没更新的控制面不会让客户端恢复 Antigravity 的会话。
 - 控制面每次轮询（`Topics.sync`）发现它和记下的不同就更新。被接管的话题仍然只用自己的 `adopted.session`。
 - 这个字段是可选的，旧的状态文件不用迁移，没有它的话题照旧启动新的会话。
 
@@ -705,7 +704,7 @@ Bridge 开的话题在记录里保存 `session`（Agent 的类型和会话 ID）
 
 会话 ID 要放进文件名和命令参数，所以客户端只查 UUID 形式的 ID，Herdr 转来的其他 ID 直接算作恢复不了，不让启动失败。
 
-判断放在客户端，是因为会话文件在那台机器上，而且只有在会话确实是在这个目录里运行时才应该恢复：Claude 按 ID 能恢复任何目录里的会话，但会在当前目录里接着运行，之前的上下文指向的却是另一个目录的文件。找记录文件的逻辑集中在 `machines/transcript.ts`，恢复会话和读对话记录共用。
+判断放在客户端，是因为能不能恢复只有那台机器知道。Claude 和 Codex 的会话文件在那台机器上，而且只有在会话确实是在这个目录里运行时才应该恢复：Claude 按 ID 能恢复任何目录里的会话，但会在当前目录里接着运行，之前的上下文指向的却是另一个目录的文件。Antigravity 看的是那台机器上 agy 自己列出的对话。这些查找逻辑集中在 `machines/transcript.ts`，恢复会话和读对话记录共用。
 
 #### 各类 Agent 怎么恢复
 
@@ -717,15 +716,24 @@ Bridge 开的话题在记录里保存 `session`（Agent 的类型和会话 ID）
 
 **Codex**：会话保存在 `<CODEX_HOME 或 ~/.codex>/sessions/<年>/<月>/<日>/rollout-<时间>-<会话 ID>.jsonl`，第一行的 `payload.cwd` 是会话运行的目录的真实路径。客户端找到这个文件并核对目录后，把参数换成 `resume <原来的全部选项> <会话 ID>`（`codex resume --help` 列出的选项和 `codex` 本身相同）。
 
-**Antigravity**：不恢复。`agy --conversation <ID>` 能按 ID 恢复，但 ID 不存在时只在屏幕上警告一句就开始新的对话，会话在哪个目录运行也只记在它数据库里的二进制记录中，客户端没有可靠的办法核对。它的话题虽然记录了会话 ID 供读对话记录，但再次启动时不属于 `resumableKinds`，所以既不检查别的 pane（新的对话不会和旧的同时运行同一个会话），也不发「未能恢复」的提示，直接清空旧记录并启动新会话。
+**Antigravity**：客户端在原来的全部参数（`--model`、`--settings`）之后加 `--conversation <会话 ID>`，agy 按 ID 接着之前的对话。加之前，客户端在那台机器上运行 `agy conversations list --limit 0`（`--limit 0` 列出全部对话，不带它只列 20 个），只有列表里有这个 ID、而且它的状态是 `idle` 时才恢复。agy 不在 PATH 里、命令失败或超时、列表里没有这个 ID、它的状态不是 `idle`，都算作恢复不了：启动新的会话，不让启动失败。
 
-#### 为什么事先检查文件
+- 运行的是客户端运行命令用的环境（客户端启动时从登录 shell 取得，Herdr 和 git 也在这份环境里运行，见 [客户端运行命令的环境](setup.md#客户端运行命令的环境)）的 PATH 上找到的 agy。所以 agy 要在登录 shell 设置的 PATH 上（zsh 是 `~/.zshenv` 或 `~/.zprofile`，bash 是 `~/.bash_profile` 或 `~/.profile`）；只在 `~/.zshrc` 里把它加进 PATH 的机器，Herdr 的 pane 里找得到 agy，客户端却找不到，这台机器上每个再次启动的 Antigravity 话题都会收到「未能恢复」的提示。列表一般在零点几秒内返回，客户端最多等 10 秒，免得一个卡住的 agy 占满 `prepareLaunch` 的时间。
+- 列表的开头是一行汇总（`Saved conversations: …`）、一个空行和表头，之后每个对话一行，按固定宽度分成 ID、大小、修改时间、状态和标题几列；用正数的 `--limit` 截断时，结尾还有一个空行和一行提示。客户端只认第一列是 UUID 的行，其他行都跳过。状态取 ID 之后第一个恰好是 `active` 或 `idle` 的字段：大小和修改时间不会是这两个词，标题在状态之后，所以标题里出现这两个词也不影响。只有状态是 `idle` 的对话才恢复；`active`，以及两个词都没有的行（例如状态缺了、换成了别的词、被翻译或带了颜色），都算作恢复不了。这样 agy 的输出格式变了时，结果是话题如实提示「未能恢复」并启动新的会话，而不是悄悄失去「没有 agy 在运行它」这项检查、把一个可能正在运行的对话再恢复一次。
+- 要求对话不在运行，是因为 agy 不拒绝恢复一个正在运行的对话，第二个 agy 进程会和第一个同时在同一个对话上工作；而在 Herdr 之外运行的 agy 不在 `agent list` 里，上面的 [再次启动时的检查](#再次启动时的检查) 看不到它。这时话题启动新的会话并如实提示「未能恢复」，而不是让两个 Agent 用同一个对话。`active` 只在有 agy 进程运行这个对话时出现，进程被 `kill -9` 之后立刻变回 `idle`，不会残留。
+- 不核对目录，因为对话在哪个目录运行只记在 agy 自己的数据库里，客户端读不到（对话记录 `transcript.jsonl` 里也没有记目录的字段）。这样可以接受有两个原因：一是话题记下的会话来自 Bridge 为这个话题在它的工作目录里启动的 Agent，而同一个话题每次启动的工作目录路径都相同（见 [工作目录](#工作目录)）；二是 agy 恢复的对话在它第一次运行的目录里工作，而不是当前目录，所以即使记下的对话来自别处（例如所有者在 pane 里手动换过对话），它的上下文也不会指着另一个目录的文件、却在这里改文件，这正是 Claude 要核对目录的原因。代价是这样的对话会回到它原来的目录里工作；对 Bridge 自己启动的对话，这两个目录是同一个。
+
+以上行为是 2026-12-08 用 agy 1.5.26 实测的。
+
+#### 为什么事先检查
 
 之所以事先检查文件，而不是直接带上 `--resume` 再看启动结果，是因为会话不存在时 Claude 和 Codex 会打印一行错误后立即退出，而 `herdr agent start` 要等满 60 秒的超时才报 `timeout`，这个错误码也分不清是会话的问题还是 Agent 启动慢（2026-11-23 用 claude 2.1.323、codex-cli 0.169.0 和 Herdr 0.9.1 实测）。
 
+Antigravity 事先查 agy 的对话列表，原因相同：ID 不存在时，agy 1.5.26 的非交互模式打印 `error: conversation "<ID>" not found` 后以状态 1 退出，不新建对话，`herdr agent start` 同样只能等到超时；交互模式的 agy 1.5.15 只在屏幕上警告一句就开始新的对话，Bridge 根本看不出没有恢复（交互模式在 1.5.26 上没有再实测）。不事先检查，`resumed` 就说不准。
+
 #### 恢复失败的处理
 
-- 文件检查通过、带着恢复参数的启动仍然失败时（`agent_not_ready` 除外，它表示 Agent 已经起来、只是在等确认），Bridge 记一条日志，在同一个 pane 里不带恢复参数再启动一次。
+- 客户端的检查通过、带着恢复参数的启动仍然失败时（`agent_not_ready` 除外，它表示 Agent 已经起来、只是在等确认），Bridge 记一条日志，在同一个 pane 里不带恢复参数再启动一次。
 - 只要话题记着可恢复类型的会话、最后却启动了新的会话，话题就绪后 Bridge 删掉记录，回复「未能恢复之前的 Agent 会话，已启动新的会话」，之后的轮询会记下新 Agent 的会话。
 - 换项目或换 Agent 配置重新开始时先删掉记录。
 

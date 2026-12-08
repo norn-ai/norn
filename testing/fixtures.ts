@@ -286,8 +286,8 @@ export const cotPath = '/open-apis/im/v1/message_cot';
 // when the machine is down (see FakeHost). f.prepared records prepareWorkspace as [machine id, params, timeoutMs], and its dir is the adopted
 // directory, else /ws/<project id> for a shared project and /ws/<project id>/<topic id> for an isolated one; f.dropped records
 // removeWorkspace the same way, and f.launched prepareLaunch as [machine id, params], which answers with the model and permission mode
-// as flags of the agent, and resumes a session to resume of Claude or Codex that f.fake.sessions holds, as the client resumes one whose
-// transcript it finds (see prepareLaunch in launch.ts). f.fail.prepare, .remove and .launch, when set, make that operation reject with it; f.fail.kept is what
+// as flags of the agent, and resumes a session to resume that f.fake.sessions holds, as the client resumes one that it finds on its
+// machine (see prepareLaunch in launch.ts). f.fail.prepare, .remove and .launch, when set, make that operation reject with it; f.fail.kept is what
 // removeWorkspace reports as branchKept. f.model answers askModel from its prompt, by default a PROJECT=NONE line when the prompt asks
 // for a project and BRANCH=feat/add-login, as text or an Error to reject with; f.naming records the prompt of each call.
 export type TopicOptions = {
@@ -479,10 +479,7 @@ export function topicFixture({ binding, config, project, machine, machines = [],
       await null;
       reach(m);
       if (fake.fail.launch) throw fake.fail.launch;
-      const resume =
-          params.kind !== 'agy' && params.resume !== undefined && fake.sessions.includes(params.resume)
-            ? params.resume
-            : undefined,
+      const resume = params.resume !== undefined && fake.sessions.includes(params.resume) ? params.resume : undefined,
         resumed = resume !== undefined;
       if (params.kind === 'codex')
         return {
@@ -497,7 +494,11 @@ export function topicFixture({ binding, config, project, machine, machines = [],
         };
       if (params.kind === 'agy')
         return {
-          args: ['--settings', JSON.stringify({ trustedWorkspaces: [params.dir], toolPermission: 'always-proceed' })],
+          args: [
+            '--settings',
+            JSON.stringify({ trustedWorkspaces: [params.dir], toolPermission: 'always-proceed' }),
+            ...(resumed ? ['--conversation', resume] : []),
+          ],
           resumed,
         };
       return {

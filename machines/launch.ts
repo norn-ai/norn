@@ -8,18 +8,16 @@ import type { Git } from './machine-tools.ts';
 import { resumableKinds } from './link.ts';
 import type { Methods, ClientApi } from './link.ts';
 import { agentKinds } from '../store/state.ts';
-import { hasClaudeSession, hasCodexSession } from './transcript.ts';
+import { hasAgyConversation, hasClaudeSession, hasCodexSession, isSessionUuid } from './transcript.ts';
 // prepareLaunch (see ClientApi in link.ts): what an agent needs on this machine before the runtime starts it in a directory, and the arguments
-// that make it use the model, the permission mode, the limits and the trust of the directory that its configuration names, and resume a
-// session that ran in the directory when there is one to resume. The trust is
+// that make it use the model, the permission mode, the limits and the trust of the directory that its configuration names, and resume the
+// session to resume when this machine can resume it there. The trust is
 // what keeps the agent from asking whoever is on the other side of a Feishu topic to confirm a folder, which no one there could answer.
 // Verified on the real CLIs on 2026-11-09. It uses only Node's built-in modules, like the client.
 
 // What goes after --model and in a settings file, and what a command is called: names, never an option or something a shell would split.
-// A session is looked up only as a UUID, as the sessions of Claude, Codex and Antigravity are: it goes into a file name and an argument.
 const modelName = /^[A-Za-z0-9][\w.:/@+[\]-]*$/,
-  commandName = /^[A-Za-z0-9_][\w.+-]*$/,
-  sessionId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  commandName = /^[A-Za-z0-9_][\w.+-]*$/;
 // Claude reads the folder trust from here. A running Claude rewrites the file whenever it likes, so this changes it in one step that
 // reads it and replaces it, and writes nothing when the trust is there.
 const claudeFile = (env: NodeJS.ProcessEnv) => path.join(env.CLAUDE_CONFIG_DIR || os.homedir(), '.claude.json');
@@ -170,7 +168,7 @@ export function launchMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, 
       if (prompt !== undefined && typeof prompt !== 'string') throw invalid('prompt');
       const instructions = prompt?.trim() ?? '';
       const session =
-        resume !== undefined && resumableKinds.includes(kind) && sessionId.test(resume) ? resume : undefined;
+        resume !== undefined && resumableKinds.includes(kind) && isSessionUuid(resume) ? resume : undefined;
       const dir = local(given, 'dir'),
         real = await fs.promises.realpath(dir).catch(() => {
           throw invalid(`dir 不存在：${dir}`);
@@ -205,20 +203,28 @@ export function launchMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, 
       // Antigravity compares the path with $PWD, which holds either the path as it is given or the real one, depending on how the terminal
       // was started (seen on 2026-12-04 with a home directory that is a link), so both are trusted. Its default toolPermission asks before the
       // first shell command, and that prompt cannot reach Feishu (no permission hook), so always-proceed runs actions without asking while
-      // deny and ask rules in the settings still apply. It never resumes (see resumableKinds in link.ts).
+      // deny and ask rules in the settings still apply.
+      // `agy --conversation <id>` after the other arguments resumes a conversation. It is resumed only when agy on this machine lists it as
+      // idle, which no agy runs (see hasAgyConversation), because agy does not tell Bridge in a usable way that it lacks the id: interactive
+      // agy 1.5.15 only warned and started a new conversation, and agy 1.5.26 in print mode exits with an error, which `herdr agent start`
+      // would only see as its 60 s timeout, as it would for Claude and Codex; interactive mode, which Herdr starts, was not checked again on
+      // 1.5.26. The check is what keeps resumed true only for a conversation that resumes. Unlike for Claude and Codex, the directory is not
+      // checked: where a conversation ran is only in agy's own database, which the client cannot read. That is enough because the session
+      // of a topic comes from the agent that Bridge started for it in its workspace, whose path is the same at every start of the topic,
+      // and because agy resumes a conversation in the directory where it first ran (agy 1.5.26, 2026-12-08): one that came from elsewhere
+      // works on the files that its context is about, not on those here.
       if (kind === 'agy') {
         await syncAgyPrompt(git, real, instructions, timeoutMs);
-        return {
-          args: [
-            ...(model ? ['--model', model] : []),
-            '--settings',
-            JSON.stringify({
-              trustedWorkspaces: dir === real ? [dir] : [dir, real],
-              toolPermission: 'always-proceed',
-            }),
-          ],
-          resumed: false,
-        };
+        const options = [
+          ...(model ? ['--model', model] : []),
+          '--settings',
+          JSON.stringify({
+            trustedWorkspaces: dir === real ? [dir] : [dir, real],
+            toolPermission: 'always-proceed',
+          }),
+        ];
+        const resumed = session !== undefined && (await hasAgyConversation(env, session, timeoutMs));
+        return { args: resumed ? [...options, '--conversation', session] : options, resumed };
       }
       const main = await mainCheckout(git, real, timeoutMs);
       // Outside Git a directory inherits the trust of an ancestor, such as the home directory; it is registered itself only when none has it.

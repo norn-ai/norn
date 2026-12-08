@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { clipText, hasClaudeSession, hasCodexSession, readTranscript } from './transcript.ts';
+import { agyConversations, clipText, hasClaudeSession, hasCodexSession, readTranscript } from './transcript.ts';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-transcript-test-'));
 after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -311,6 +311,77 @@ test('Antigravity keeps the end of a long owner input and the start of a long ag
   assert.equal(result.entries[1].truncated, 'end');
   assert.equal(result.entries[1].text.startsWith('answer starts here '), true);
   assert.equal(Array.from(result.entries[1].text).length, 30);
+});
+
+// A listing in the layout of `agy conversations list --limit 0` of agy 1.5.26 (2026-12-08). The first three rows are as agy printed them; the
+// last two, whose titles hold the words of a status, are made up for the test, and so is the footer that the next test adds.
+const agyListing = [
+  'Saved conversations: 243 (total 515.7 MB)',
+  '',
+  'ID                                    SIZE      MODIFIED          STATUS  TITLE',
+  '71958c8e-badb-460a-8a66-ef78c49a1e07  116.0 KB  2026-08-24 15:26  idle    Reply with exact',
+  '9e07557a-7d69-4c07-8082-4285af3a370d  1.8 MB    2026-12-08 17:02  active  Remember the code word',
+  '2019b94d-b268-4dea-b3f4-1073b7d57aea  136.0 KB  2026-08-27 13:09  idle    你好',
+  '5d2c1a90-3e4f-4b6a-9c8d-7e6f5a4b3c2d  2.4 MB    2026-12-07 09:41  idle    keep the active branch',
+  '8a7b6c5d-4e3f-4a1b-8c9d-0e1f2a3b4c5d  640.0 KB  2026-12-08 16:55  active  修复 登录页 的 idle 超时',
+].join('\n');
+
+test('the listing of agy conversations gives each conversation by its id, idle exactly when its status is idle, whatever its title says', () => {
+  assert.deepEqual(
+    agyConversations(agyListing + '\n'),
+    new Map([
+      ['71958c8e-badb-460a-8a66-ef78c49a1e07', { idle: true }],
+      ['9e07557a-7d69-4c07-8082-4285af3a370d', { idle: false }],
+      ['2019b94d-b268-4dea-b3f4-1073b7d57aea', { idle: true }],
+      ['5d2c1a90-3e4f-4b6a-9c8d-7e6f5a4b3c2d', { idle: true }],
+      ['8a7b6c5d-4e3f-4a1b-8c9d-0e1f2a3b4c5d', { idle: false }],
+    ]),
+  );
+});
+
+test('the listing of agy conversations with a limit below the total has a footer, which is no conversation', () => {
+  const limited = agyListing.split('\n').slice(0, 6).join('\n');
+  assert.deepEqual(
+    agyConversations(limited + '\n\nShowing 3 of 243 conversations (use --limit 0 to show all).\n'),
+    new Map([
+      ['71958c8e-badb-460a-8a66-ef78c49a1e07', { idle: true }],
+      ['9e07557a-7d69-4c07-8082-4285af3a370d', { idle: false }],
+      ['2019b94d-b268-4dea-b3f4-1073b7d57aea', { idle: true }],
+    ]),
+  );
+});
+
+test('only a line that starts with a UUID is a conversation, and one whose status is not recognised is not idle', () => {
+  assert.deepEqual(agyConversations(''), new Map());
+  assert.deepEqual(
+    agyConversations(
+      [
+        'error: conversation "71958c8e-badb-460a-8a66-ef78c49a1e07" not found',
+        'Usage: agy [options] [command]',
+        '71958c8e-badb-460a-8a66-ef78c49a1e07x  116.0 KB  2026-08-24 15:26  idle    Not an id',
+        'conversation 9e07557a-7d69-4c07-8082-4285af3a370d active',
+        'Saved conversations: 0 (total 0 B)',
+      ].join('\n'),
+    ),
+    new Map(),
+  );
+  // Another word, no status at all, a translated status and a coloured one: none of them says that no agy runs the conversation.
+  assert.deepEqual(
+    agyConversations(
+      [
+        '71958c8e-badb-460a-8a66-ef78c49a1e07  116.0 KB  2026-08-24 15:26  paused  Reply with exact\r',
+        '9e07557a-7d69-4c07-8082-4285af3a370d  1.8 MB    2026-12-08 17:02',
+        '2019b94d-b268-4dea-b3f4-1073b7d57aea  136.0 KB  2026-08-27 13:09  空闲    你好',
+        '5d2c1a90-3e4f-4b6a-9c8d-7e6f5a4b3c2d  2.4 MB    2026-12-07 09:41  \x1b[32midle\x1b[0m  keep going',
+      ].join('\n'),
+    ),
+    new Map([
+      ['71958c8e-badb-460a-8a66-ef78c49a1e07', { idle: false }],
+      ['9e07557a-7d69-4c07-8082-4285af3a370d', { idle: false }],
+      ['2019b94d-b268-4dea-b3f4-1073b7d57aea', { idle: false }],
+      ['5d2c1a90-3e4f-4b6a-9c8d-7e6f5a4b3c2d', { idle: false }],
+    ]),
+  );
 });
 
 // ---- limits, clipping, tail reading, errors ----
