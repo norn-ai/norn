@@ -56,6 +56,9 @@ import type { Call } from '../store/core.ts';
 import type { Machine, Topic } from '../store/state.ts';
 import type { Policy } from '../tasks/task-types.ts';
 import type { RuntimeStatus, ConsoleState } from './console-state.ts';
+// A machine that stages a release checks that its control plane loads (see check in release.ts) by starting it with --check: by this line
+// every module that the control plane runs has loaded, and it stops before it reads its settings, touches its state directory or listens.
+if (process.argv.includes('--check')) process.exit(0);
 const bridgeUrl = consoleUrl(process.env.BRIDGE_URL),
   dir = stateDir(),
   store = new Store(dir),

@@ -333,6 +333,7 @@ function envProxy(env: NodeJS.ProcessEnv) {
 const usage = `用法：
   bridge-client
   bridge-client -h | --help
+  bridge-client --check
 
 每台运行 Agent 的机器上的 Bridge 客户端，一台机器一份，通常由该机器上的 systemd 用户服务启动。不带参数时，它读配置文件，
 连上控制面，并把自己登记为这台机器现在的客户端；运行期间按控制面的要求在这台机器上做事，并把 bridge-schedule、
@@ -348,6 +349,7 @@ bridge-skill、bridge-message、bridge-task、bridge-call 和 bridge-knowledge �
   NODE_USE_ENV_PROXY=1，或者 NODE_OPTIONS 里带 --use-env-proxy  客户端必须直接连接控制面，不能经过代理；设了会拒绝启动，提示去掉它。
 
 -h, --help  只打印这段说明，退出码 0，不读配置文件，不连接控制面。
+--check     只加载客户端的代码，加载成功时退出码 0，不读配置文件，不连接控制面；机器准备一个发布版时用它检查发布版能不能在这台机器上运行。
 
 带其他任何参数都是用法错误：这段说明打印到标准错误，退出码 2，同样不读配置文件，不连接控制面。
 `;
@@ -361,6 +363,9 @@ export async function main(argv: string[], env = process.env) {
     process.stdout.write(usage);
     return;
   }
+  // A machine that stages a release checks that it loads (see check in release.ts): by now every module that the client runs has loaded,
+  // the built-in runtime among them.
+  if (argv.length === 1 && argv[0] === '--check') return;
   if (argv.length) {
     process.stderr.write(`bridge-client: 未知的参数：${argv.join(' ')}\n${usage}`);
     process.exitCode = 2;

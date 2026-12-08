@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { installation } from '../releases/release.ts';
 import type { ClientApi } from '../machines/link.ts';
 import type { Machine, State, Log } from './state.ts';
 export function text(v: unknown, max = 200) {
@@ -126,10 +127,14 @@ export function publicText(s: unknown) {
     .replace(/((?:api[_-]?key|token|secret|password|authorization)\s*[:=]\s*)[^\s,;]+/gi, '$1[已隐藏]')
     .replace(/(\b[a-z][a-z0-9+.-]*:\/\/[^\s/@:]+:)[^\s/@]+@/gi, '$1[已隐藏]@');
 }
-// Bridge's state directory: BRIDGE_STATE of env, else state in the Bridge directory. This file lives in store/, one level under
-// the Bridge directory, so the default climbs out of store/ before going into the runtime state/ directory beside it.
-export const stateDir = (env = process.env) =>
-  env.BRIDGE_STATE || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'state');
+// Bridge's state directory: BRIDGE_STATE of env, else state in the root of the installation when this code is an installed release (see
+// release.ts), which keeps it outside the releases that come and go, else state in the Bridge directory. This file lives in store/, one
+// level under the Bridge directory, so that default climbs out of store/ before going into the state/ directory beside it.
+export const stateDir = (env = process.env, installed = installation()) =>
+  env.BRIDGE_STATE ||
+  (installed
+    ? path.join(installed.root, 'state')
+    : path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'state'));
 // Persisted collections. Keys of older state files outside this list are dropped on load; a collection they lack loads empty. The file
 // is Bridge's own: what it holds is taken for the collections as Bridge wrote them.
 const collections = [

@@ -570,6 +570,8 @@ test("the client, bridge-schedule, bridge-skill, bridge-message and bridge-call 
       'topics/projects.ts',
       'machines/runtime-client.ts',
       'machines/runtime.ts',
+      'releases/launcher.mts',
+      'releases/release.ts',
       'runtimes/herdr/herdr.ts',
       'runtimes/herdr/mapping.ts',
       'runtimes/herdr/program.ts',

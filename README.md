@@ -88,6 +88,7 @@ npm start
 | 文档 | 内容 |
 | --- | --- |
 | [setup.md](docs/setup.md) | 部署、配置、客户端、运行时、所有者通道、升级 |
+| [releases.md](docs/releases.md) | 发布版、机器上的安装布局、启动器和回退 |
 | [topics.md](docs/topics.md) | 话题：开话题、挑项目和配置、消息怎么交给 Agent、卡片、接管和停止 |
 | [resident.md](docs/resident.md) | 私聊管家：常驻会话、每日交接、收件箱、通知 |
 | [tasks.md](docs/tasks.md) | 任务和 `bridge-task`：结束、另开话题、向别的聊天提请求 |

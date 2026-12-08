@@ -1,0 +1,40 @@
+# Every commit pushed to main becomes a release (see docs/releases.md): once npm test passes, releases/pack.ts packs the commit with the
+# built console and the production packages, and the asset goes to a GitHub release named norn-<first 12 hex digits of the commit>,
+# with its SHA-256 beside it. Machines never fetch from here on their own: the control plane fetches a release when the owner runs
+# `norn update`, and the clients fetch it from the control plane.
+name: release
+
+on:
+  push:
+    branches: [main]
+
+# Creating the release and its tag needs write access to the contents of the repository, and nothing else.
+permissions:
+  contents: write
+
+# Two pushes of one commit (a force push back to it) would race to create the same release.
+concurrency:
+  group: release-${{ github.sha }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # npm test also builds the console into web/dist, which the asset carries.
+      - run: npm test
+      - name: Pack
+        id: pack
+        run: echo "id=$(node releases/pack.ts dist)" >> "$GITHUB_OUTPUT"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ID: ${{ steps.pack.outputs.id }}
+        run: >-
+          gh release create "norn-$ID" "dist/norn-$ID.tar.gz" "dist/norn-$ID.tar.gz.sha256"
+          --target "$GITHUB_SHA" --title "norn-$ID" --notes "Commit $GITHUB_SHA"
