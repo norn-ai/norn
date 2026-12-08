@@ -571,7 +571,7 @@ test('bridge-client --help and -h print its usage and exit 0 without reading the
     fs.rmSync(dir, { recursive: true });
   }
 });
-test("the client, bridge-schedule, bridge-skill, bridge-message and bridge-call run on Node alone: bin/bridge-client.ts, bin/bridge-schedule.ts, bin/bridge-skill.ts, bin/bridge-message.ts, bin/bridge-call.ts and everything they import load only Node's built-in modules and each other, never a package", () => {
+test("the client, bridge-schedule, bridge-skill, bridge-message, bridge-call and norn run on Node alone: bin/bridge-client.ts, bin/bridge-schedule.ts, bin/bridge-skill.ts, bin/bridge-message.ts, bin/bridge-call.ts, bin/norn.ts and everything they import load only Node's built-in modules and each other, never a package", () => {
   // Node erases the type-only imports of a .ts file, which load nothing.
   const imports = (bin: string) => {
     const seen = new Set<string>(),
@@ -627,6 +627,7 @@ test("the client, bridge-schedule, bridge-skill, bridge-message and bridge-call 
   );
   assert.deepEqual(imports('bridge-skill.ts'), sorted(['bin/bridge-skill.ts', 'skill-platform/skill-command.ts']));
   assert.deepEqual(imports('bridge-call.ts'), sorted(['bin/bridge-call.ts', 'machines/service-command.ts']));
+  assert.deepEqual(imports('norn.ts'), sorted(['bin/norn.ts', 'releases/norn-command.ts']));
   assert.deepEqual(
     imports('bridge-message.ts'),
     sorted([

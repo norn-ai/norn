@@ -9,7 +9,7 @@ import { pack } from './pack.ts';
 import { stage } from './release.ts';
 import { currentRelease, failedReleases, pointCurrent, readTrial } from './launcher.mts';
 import type { Role } from './launcher.mts';
-import { assert, bridgeDir, clientEnv, freePort, until, type Json } from '../testing/fixtures.ts';
+import { assert, bridgeDir, clientEnv, freePort, spawned, until, type Json } from '../testing/fixtures.ts';
 import { fakeGitHub, fakeNpm, fakeRoot, workingTreeRepo } from '../testing/releases.ts';
 // Installs the release packed in file into a new installation, as a machine is installed by hand: the release staged with its asset,
 // current pointing at it, and the launcher at the root.
@@ -152,10 +152,21 @@ test('with two real releases, a control plane and the clients of two machines in
     );
     // The asset came from GitHub's storage once, for the control plane: the machine elsewhere fetched it from the control plane.
     assert.equal(github.requests.filter((r) => r.url === `/objects/norn-${second.id}.tar.gz`).length, 1);
-    assert.deepEqual(await update({ to: first.id.slice(0, 7) }), {
-      status: 200,
-      body: { release: first.id, from: second.id, machines: ['machine-a', 'machine-b'] },
-    });
+    // The owner rolls back with norn on the host of the control plane, which follows the update to its end.
+    const rollback = await spawned(
+      process.execPath,
+      [path.join(host, 'current', 'bin', 'norn.ts'), 'update', '--to', first.id.slice(0, 7)],
+      { ...outside, HOME: home, PORT: String(port) },
+    );
+    assert.equal(rollback.status, 0, rollback.stderr);
+    assert.match(
+      rollback.stdout,
+      new RegExp(`^控制面准备好了 ${first.id}（现在运行 ${second.id}），请 machine-a、machine-b 准备\n`),
+    );
+    assert.match(
+      rollback.stdout,
+      new RegExp(`控制面已运行 ${first.id}\nmachine-a：已运行 ${first.id}\nmachine-b：已运行 ${first.id}\n$`),
+    );
     await until(all(first.id), 'everything is back on the first release', 90000);
     for (const root of [host, elsewhere]) assert.deepEqual(failedReleases(root, 'client'), []);
     assert.deepEqual(failedReleases(host, 'server'), []);
