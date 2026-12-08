@@ -1,0 +1,256 @@
+# 机器和客户端
+
+Bridge 要在一台机器上做任何事——开话题、起停 Agent、读写文件、调用本机服务——都要经那台机器上运行的客户端。机器在管理台里添加和改名的操作见 [部署和配置](setup.md)。这份文档写客户端能替 Bridge 做哪些操作、客户端和控制面之间的连接协议、以及建立在这条连接上的两个跨机器能力：`bridge-call`（调用某台机器上的本机服务）和跨机器调用 Agent。
+
+## 怎么用
+
+- 调用一个机器上的服务：`bridge-call <服务名> <方法> <路径> [JSON | @文件] [--url-query <名>=<值>]... [-H '<名>: <值>']... [-o <文件>]`，列出当前能用的服务用 `bridge-call --list`。机器可以把某个服务的调用包装成更短的命令，见下面「给一个服务放一个短命令」。
+- 调用另一台机器上的 Agent：在目标里写 `<目标>@<机器名称>`，例如 `herdr agent call reviewer@machine-a ...`；列出所有机器上的 Agent 用 `herdr agent list --network`。
+- 这两个命令都由 Herdr 转给本机的 Bridge 客户端，客户端把请求交给控制面，控制面按机器名称转发，细节见下面对应的两节。
+
+## 机器上的服务（`bridge-call`）
+
+一台机器的客户端可以把本机的 HTTP 服务按名字提供给所有机器上的 Agent 调用。Agent 的请求先到自己机器的客户端，再到控制面，由控制面转给提供这个服务的机器的客户端；这个客户端用配置里的 token 向本机服务发出请求，把回答带回去。服务的地址和 token 只在提供它的机器的客户端配置里，不会离开那台机器，也不会出现在控制面、日志、错误或 Agent 的环境里。
+
+### 配置
+
+提供服务的机器在 `client.json` 里加 `services`，名字到 `{url, token, methods?, headers?}`：
+
+| 字段 | 说明 |
+| --- | --- |
+| 名字 | 匹配 `[a-z][a-z0-9-]{0,31}` |
+| `url` | 本机（`127.0.0.1`、`[::1]` 或 `localhost`）上服务的 http(s) 地址；它的路径是服务的根路径，不带查询参数和 `#` |
+| `token` | 作为 `Authorization: Bearer <token>` 发给服务 |
+| `methods` | 允许 Agent 使用的 HTTP 方法，默认 `["GET","HEAD"]` |
+| `headers` | 允许 Agent 传的请求头的小写名字，默认没有；`authorization`、`host`、`content-type` 等由客户端自己设置的头不能列入 |
+
+例如：
+
+```json
+{"services": {"notes": {"url": "http://127.0.0.1:8081/v1", "token": "<服务的 token>", "methods": ["GET", "POST"], "headers": ["x-lang"]}}}
+```
+
+### 路由
+
+客户端连上控制面时在 hello 里报出服务名（只有名字）。控制面把调用转给在线、已启用、报了这个名字的机器；两台机器报同一个名字是配置错误，控制面记一条错误日志，并拒绝对这个名字的调用，直到只剩一台。调用不经过话题，也不碰任务：任何机器上客户端已连接的 Agent 都可以调用，服务能做什么由提供它的机器的配置和服务自己的 token 决定。
+
+### 命令
+
+`bridge-call <服务> <方法> <路径> [JSON | @文件] [--url-query <名>=<值>]... [-H '<名>: <值>']... [-o <文件>]`，`bridge-call --list` 列出服务名。
+
+- 路径相对服务的根路径，可以带查询字符串；路径 `/` 就是服务的根地址本身，不会多出结尾的 `/`（根是 `http://127.0.0.1:8081/v1` 时 `/` 请求的是 `/v1`）。
+- POST、PUT、PATCH 带 JSON 请求体，没有时发 `{}`。
+- 回答的文本原样打印；不是文本的回答必须用 `-o` 写到文件。
+
+退出码：
+
+| 情况 | 退出码 |
+| --- | --- |
+| HTTP 状态低于 400 | 0 |
+| HTTP 状态 400 以上（打印错误内容） | 1 |
+| 用法错误 | 2 |
+| Bridge 这边的失败（客户端没连上、没有这个服务、方法或请求头不被允许、服务没有响应，标准错误里写一行原因） | 1 |
+
+所有选项和报错处理由 `bridge-call --help` 写全。
+
+### 提供服务的客户端的限制
+
+- 方法必须在这个服务的 `methods` 里，请求头必须在它的 `headers` 里，其余请求头由客户端自己构造。
+- 路径必须以 `/` 开头，不能含 scheme、以 `//` 开头、含反斜杠、`?` 或 `#`，不能有 `.` 或 `..` 段（包括百分号编码和再次编码的写法），拼出的 URL 必须仍在服务的根路径之下；不合格的在发出任何请求之前拒绝。
+- 重定向不跟随，原样当作回答；token 只会发给配置的地址。
+- 回答超过 20 MB 时拒绝并说明。
+- 一次请求最多 45 秒（控制面等 50 秒，命令等 60 秒），服务的 25 秒左右的长轮询可以通过。
+
+### 给一个服务放一个短命令
+
+机器可以在 PATH 上放一个包装脚本，把某个服务的调用写短。例如给上面的 `notes` 服务放 `~/.local/bin/notes`：
+
+```sh
+#!/bin/sh
+exec bridge-call notes "$@"
+```
+
+这样 Agent 写 `notes GET /items --url-query 'q=中文'`，与 `bridge-call notes GET /items --url-query 'q=中文'` 相同。包装脚本也可以把环境变量转成请求头，例如在 `exec` 前把 `$NOTES_LANG` 用 `-H "x-lang: $NOTES_LANG"` 传给服务（该头要在服务的 `headers` 里）。`bridge-call` 本身的包装脚本与 `bridge-message` 的写法相同，把 `bridge-message.ts` 换成 `bridge-call.ts`。
+
+## 跨机器调用 Agent
+
+每台机器的运行时只管自己机器上的 Agent。一台机器上的 Agent 要调用、读取、启动另一台机器上的 Agent（目标写作 `<目标>@<机器名称>`，例如 `herdr agent call reviewer@machine-a ...`），或者列出所有机器上的 Agent（`herdr agent list --network`）时，Herdr 把请求交给它的 relay，也就是这台机器的 Bridge 客户端；客户端交给控制面，控制面按机器名称转给目标机器的客户端，由它交给那台机器的 Herdr。同一台机器上的调用不经过 Bridge。
+
+Herdr 这一侧的命令和协议见 Herdr 文档 `socket-api` 的「Agents on other machines」。控制面只负责按名称转发，不碰机器；只有客户端和运行时打交道：运行时用 `network` 接入这个网络，Herdr 运行时的实现是 `runtimes/herdr/relay.ts`，`machines/network.ts` 是控制面这一侧。没有 `network` 的运行时不参加跨机器调用，其他功能不受影响。
+
+### 注册
+
+客户端连上控制面、从 hello 的回答拿到机器名称之后，Herdr 运行时按自己的 `settings.session` 连接本机 Herdr 的 JSON API，发 `server.relay.register`（`machine` 是 Bridge 里的机器名称），注册为这个 Herdr server 的 relay；注册在这条连接断开之前一直有效。
+
+socket 的位置和 `herdr --session <session>` 找的一样（session 取自 `runtime.settings.session`）：在 `$XDG_CONFIG_HOME/herdr/`（没有设置时 `~/.config/herdr/`）下，session 是 `default` 时为 `herdr.sock`，其他为 `sessions/<session>/herdr.sock`；`XDG_CONFIG_HOME` 和 `HOME` 取自客户端启动时拿到的登录 shell 环境（见 [部署和配置](setup.md) 的「客户端运行命令的环境」），所以客户端和 Herdr server 要用同一份设置（见 [部署和配置](setup.md) 的「启动」）。
+
+Herdr 的 live handoff 会换掉 server 进程、断开这条连接，这是正常情况：客户端 1 秒后重新注册。连不上（socket 不存在、server 没有运行）或者 Herdr 拒绝注册（例如另一个 relay 还占着，`relay_already_registered`；还不支持 relay 的旧版 Herdr）时，客户端在日志里写明原因，等待时间每次加倍，最长 30 秒，一直重试。
+
+Herdr 不接受机器名称（`invalid_machine_name`）时，客户端只记一行日志、不再重试，这台机器不参加跨机器调用，直到在管理台改名。客户端和控制面断开期间注册照样保持，Herdr 交来的请求都回答 offline。
+
+### 请求
+
+Herdr 交来的 `forward`，客户端交给控制面（`forward`），控制面转给目标机器的客户端（`runRequest`），后者在一条新的 JSON API 连接上把请求原样发给本机 Herdr，读回一行回答，原样带回；多个请求可以同时进行，回答按完成的先后返回。
+
+请求不排队：
+
+| 情况 | 回答 |
+| --- | --- |
+| Bridge 不认识目标机器 | `unknown_machine` |
+| 目标机器已停用（管理台的「断开」）或者客户端不在线 | `offline`（原因写在 `message` 里，Herdr 把它附在错误信息后面） |
+| 发起请求的机器自己已停用 | `offline` |
+| 请求进行中任何一边的客户端和控制面断开，或者目标机器的 Herdr 没有回答就关闭了连接（例如正在 live handoff） | 立即回答 `offline` |
+
+### 请求的时限
+
+Bridge 不用固定的短超时截断还在正常进行的请求，而是按请求自己写的时限：
+
+- 请求带时限时（`agent start --cwd` 的 `timeout_ms`、`agent prompt --wait --timeout` 的 `wait.timeout_ms`），是这个时限再加 1 分钟，让 Herdr 自己的超时先回答。
+- `agent prompt --wait` 不带时限时最多一天（在本机它会一直等到 Agent 停下）。
+- 其他请求在正常工作的 Herdr 上立即回答，最多 5 分钟。
+- 任何情况都不超过一天；到时目标机器的客户端断开和 Herdr 的连接，回答 offline。
+
+各段连接是否还活着靠已有的心跳判断（控制面每 15 秒 ping 一次客户端，客户端连续 45 秒收不到消息就重连），连接一断就结束请求，不等时限。
+
+### 列出所有 Agent
+
+Herdr 的 `list_agents`，控制面直接用每 5 秒一次轮询得到的结果回答，不再去问每台机器：只列启用、客户端在线的机器，每个 Agent 多一个 `machine` 字段。
+
+### 调用通知
+
+被调用的 Agent 一轮结束、等待确认或者离开时，它所在机器的 Herdr 把通知交给 relay（`notice`），客户端交给控制面，控制面交给调用方机器的客户端（`deliverNotice`），后者用 `agent.deliver_call_notice` 交给本机 Herdr，Herdr 等调用方空闲时把通知打进它的 pane。
+
+调用方的 Herdr 回答之后（成功或者错误都算；错误说明这条通知永远送不到，例如 pane 已经关了，控制面记一条错误日志），控制面才让客户端回答 `accepted`。调用方机器已停用、客户端不在线，或者客户端连不上本机 Herdr 时，控制面把通知存进状态文件（`state.json` 的 `notices`），同样回答 `accepted`；控制面重启后通知还在。
+
+之后每次轮询这台机器成功（客户端重新连上后立即轮询一次），控制面按先后顺序送出留下的通知，一条送不出去就停下，下次轮询再试；这台机器已经有留下的通知时，新的通知排在后面，不先送。留了一天还没送出的通知被丢弃，记一条日志。开始为一台机器留通知时记一条日志，写明原因。
+
+控制面不认识调用方机器时回答 `unknown_machine`，Herdr 丢弃这条通知；客户端连不上控制面时回答 offline，Herdr 10 秒后重发。通知至少送达一次：送到之后、回答 `accepted` 之前连接断开时，Herdr 会重发，调用方可能收到两次同一条通知；Bridge 不去重。
+
+### 权限
+
+和 `bridge-call` 一样不另加权限：任何连着的机器上的 Agent 都能调用、读取、启动和回答其他机器上的 Agent，这些机器本来就能互相 SSH。
+
+## 实现
+
+### 机器上的操作
+
+Bridge 在机器上做的事都经那台机器的客户端完成，客户端的方法是固定的几种（`machines/machine.ts`；运行时的操作另外由 `machines/runtime-client.ts` 转给运行时），没有「执行任意命令」这种方法，运行哪个程序由方法本身决定，Bridge 只给参数。这让 Bridge 能要求的事情有明确的范围，但不是防范控制面被攻破的边界：运行时能往 Agent 的终端里输入命令，git 的参数（例如 `-c`）也能让 git 执行命令，客户端信任它连上的控制面。
+
+方法：
+
+| 方法 | 用途 |
+| --- | --- |
+| `storeFile`、`removeDirectory` | 写入和删除附件，见 [话题](topics.md) 的「图片和文件」 |
+| `inspectDirectory` | 判断路径是不是 git 仓库的根，是的话返回它的 origin 地址，升级迁移用 |
+| `prepareWorkspace`、`removeWorkspace`、`prepareLaunch`、`describeRepos` | 项目的话题目录、Agent 的启动准备和仓库描述；每个方法的参数和语义写在 `machines/link.ts`；开话题、换设置、继续做和清理调用前三个，见 [话题](topics.md) 的「开话题」 |
+| `readTranscript` | 按 Agent 类型、会话 ID 和启动目录读取本机 Agent 对话记录文件末尾的最近条目，供管理台「会话」页经控制面只读接口 `GET /api/topics/detail` 展示；见 `machines/transcript.ts` 和 `topics/topic-detail.ts` |
+| `placeSkills` | 放置 skill，见 [Skill](skills.md) 的「放置 skill」 |
+| `stockSkill` | 把一个 skill 放进存放目录：Agent 用 `bridge-skill read` 读的，或者对齐时缺的、变了的 |
+| `compareSkills`、`pruneSkills` | 对齐存放目录，见 [Skill](skills.md) 的「和平台对齐」 |
+
+Bridge 给的路径是绝对路径或 `~/` 开头，`~/` 由客户端按它所在机器的 home 展开。运行命令的方法返回原始结果（退出码、标准输出和标准错误的最后 2000 个字符），解析运行时的错误码（`agent_blocked`、`agent_not_ready`、`dirty_worktree_requires_force` 等）、决定什么时候做什么，都只在 Bridge 里（`store/core.ts` 的 `operations`、`topics/topics.ts`、`topics/routing.ts`）。
+
+运行时的方法由 `runtime.module` 指定的模块实现：`agentStart`、`agentList`、`agentPrompt`、`agentReplies`、`agentToolCalls`、`agentRequests`、`agentAnswer`、`agentInterrupt`、`agentClose`、`agentClaim`、`agentRelease` 和 `networkAgents`，约定见 `machines/runtime.ts`，客户端的转发见 `machines/runtime-client.ts`。
+
+协议里只有这些方法和 Agent 的引用（`agent`，Herdr 运行时里是 pane 的 ID），没有 Herdr 的概念。
+
+下面是默认的 Herdr 运行时（`runtimes/herdr/herdr.ts`）用到的 Herdr CLI 命令：
+
+- `api snapshot` 读取机器上的终端与 Agent（隐藏工作区里的 Agent 在运行时的列表里带 `hidden` 标记，Herdr 对可见的 Agent 不写这个字段，列表也不写）。
+- `agent start --cwd … --hidden --label "<group> · <title>"`、`agent prompt` 为每个 Agent 新开隐藏工作区、启动 Agent 并发送消息，`agent start` 末尾总是带 `--` 和 `prepareLaunch` 返回的参数（权限模式、模型、目录信任等），由 Herdr 传给 Agent。
+  - Codex 的参数里固定有 `--no-daemon --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust -c tools.experimental_request_user_input.enabled=false`：
+    - `--no-daemon` 让 Codex 在话题 pane 里运行，而不是连到共享的后台服务（后台服务里的 hook 带的是启动它的那个 pane 的 Herdr 环境变量，session、回复和审批都会报到错误的 pane）。
+    - `--dangerously-bypass-approvals-and-sandbox` 让 Codex 不设沙箱、不要求批准（Bridge 启动的 Codex 的审批只能在飞书卡片里回答，Codex 对等不到回答的审批会自己放弃，所以让它不经沙箱和审批运行，这样 `bridge-schedule` 也能一直连上本机的客户端，见 [自动化任务](automation.md) 的「安装」）。
+    - `-c tools.experimental_request_user_input.enabled=false` 关掉 Codex 在终端里提问的工具（开着时模型一调用它，Codex 就弹出一个问题面板、自己继续运行，运行时只能把 Agent 报成阻塞，问题本身到不了话题里；关掉以后模型把问题写进回复，由 Bridge 照常转发；一样留着的一次性通知工具 `send_message_to_user_async` 不受影响）。
+    - `--dangerously-bypass-hook-trust` 让 Codex 不经确认就运行 `~/.codex/hooks.json` 里启用的 hook（hooks.json 里有新增或改动的 hook 时，例如 Herdr 更新了它的集成之后，Codex 启动时停在「Hooks need review」界面等人确认，飞书话题回答不了这个界面，话题就一直不能就绪；在 Codex 0.159.2 上实测；这些 hook 是所有者自己的）。
+  - Herdr 原样传递只含字母、数字和 `@%_+=:,./-` 的参数，这些参数不需要加引号。
+- `agent replies` 取回 Agent 的回复。
+- `agent requests`、`agent answer` 读取并回答 Agent 等待中的审批和提问。
+- `agent tool-calls` 取回 Agent 的工具调用记录（COT 的步骤）。
+- `agent send-keys <pane> esc` 执行 `/stop`。
+- `pane remote-answers <pane> on|off` 打开和关闭 pane 的外部回答设置（Bridge 只看命令成功与否）。
+- `pane close <pane>` 关闭定时任务较早运行的话题里 Agent 的 pane（见 [自动化任务](automation.md)），也用于换设置时结束当前的 Agent。
+
+Herdr 遇到不存在的 `--cwd` 会退回 home 目录，所以话题的工作目录一定是 `prepareWorkspace` 返回的、已经存在的目录；保存绑定时不创建目录。
+
+### 客户端连接
+
+客户端（`machines/client.ts`，`bin/bridge-client.ts` 运行它）用 Node.js 自带的 WebSocket 连接 `/api/client`，token 放在 `Authorization: Bearer <token>` 里；控制面用 `ws` 库接受连接（`machines/clients.ts`），升级请求同样要求 Host 在允许范围内。
+
+连接上传 JSON 文本帧（`machines/link.ts`），两个方向都可以同时有多个请求：请求是 `{id, method, params}`，回答带同一个 `id` 和 `result` 或者 `error: {message, code}`，两边各自给自己的请求编号，带 `method` 的帧是对方的请求，不带的是对自己请求的回答。不在对方方法集合里的请求得到 `unknown_method` 错误，客户端没有「执行任意命令」这种方法；每个请求有超时，连接断开时进行中的请求立即失败。
+
+#### 握手
+
+连上后客户端发 `hello`，带上协议版本、主机名、服务名、所有者通道名和运行时的名称。控制面先按 token 重新找一次机器（升级之后 token 可能刚被重新生成），再比较协议版本：相同时登记这条连接，回答机器的 ID、名称和心跳间隔（15 秒）；不同时以关闭码断开，在机器上记下原因，原因变化时记一条日志。10 秒内没有 `hello` 的连接被断开。
+
+#### 拒绝和断开
+
+拒绝和断开都用 WebSocket 的关闭码和一句原因，而不是 HTTP 错误码，因为客户端看不到升级失败的原因：
+
+| 关闭码 | 原因 |
+| --- | --- |
+| 4001 | token 无效、token 已重新生成或者机器已移除 |
+| 4002 | 版本不一致 |
+| 4003 | Host 不允许 |
+| 4004 | 被同一台机器的新连接替换 |
+| 4005 | 没有及时握手 |
+| 4006 | 机器的名称或 Herdr session 已修改（客户端重连后按新的注册 relay） |
+
+#### 存活
+
+控制面每个心跳间隔向每个客户端发一次 `ping` 请求，下一个间隔内没有回答就断开；客户端连续三个心跳间隔没有收到任何消息，就放弃这条连接重新连接。重连在断开或连接失败后 1 秒开始，每次加倍，最长 30 秒，握手成功后从 1 秒重新算；被拒绝时也照样重试。
+
+#### 替换
+
+同一台机器的第二个连接握手成功后替换前一个，前一个以 4004 断开，它的客户端退出、不再重连。新的优先，是为了让重启的客户端立即接替还没有超时的旧连接；旧的退出，是为了让配置了同一个 token 的两个客户端不会反复互相顶替。
+
+#### 本机命令的 socket
+
+客户端还在本机打开一个 Unix socket（`~/.local/state/herdr-bridge/client.sock`，环境变量 `BRIDGE_CLIENT_SOCKET` 可以另外指定路径），接收这台机器上 `bridge-schedule`、`bridge-skill`、`bridge-message`、`bridge-task`、`bridge-call` 和 `bridge-knowledge` 的请求，经客户端连接转给 Bridge：命令不直接连 Bridge，只连本机的客户端。
+
+socket 的创建：所在目录不存在时以权限 0700 创建，socket 本身权限 0600；客户端启动时先删除之前的客户端留下的文件；打不开时（例如路径超过 socket 路径的长度上限）只在日志里记一行，客户端照常连接 Bridge，只是这台机器上这些命令用不了。
+
+请求怎么走：
+
+- 命令向本机客户端发 JSON，客户端不看请求内容，把 `{op, body}` 作为对应资源的请求经客户端连接转给控制面，由 Bridge 按连接所属的机器调用处理这类请求的模块。
+- 客户端回答 200 和结果，Bridge 拒绝时回答 400 和 `{error}`；客户端没有连上 Bridge 时立即回答 503 和「本机的 Bridge 客户端没有连上控制面」。
+- 客户端等 Bridge 回答最多 60 秒，超时回答「控制面 60 秒内没有回答」；命令等客户端最多 65 秒，多出的 5 秒留给客户端的超时回答，所以 Agent 看到的等待时间和以前直接连 Bridge 时一样是 60 秒。
+- socket 不存在或者没有进程在听时，命令提示「连不上本机的 Bridge 客户端」；没有权限连接时提示可能是 Agent 的沙箱不允许连接。
+
+请求和响应默认最多 100000 个字符；`bridge-message` 的请求带着草稿的图片和文件，放宽到最多 72 MiB 个字符，经连接转发给控制面时仍在控制面一帧 100 MiB 的上限以内。
+
+为什么用 Unix socket：只有和客户端同一用户的进程能连，它不在网络上，浏览器也发不了请求，所以不需要另发密钥，机器的身份由客户端的 token 保证。比较过的其他做法：
+
+- 在网络上开放接口：不发密钥的话，网络上的任何人都能列出任务文字、暂停和删除定时任务、往话题里发卡片；发密钥又要解决怎么交给三种 Agent。
+- 让 Agent 把请求写进 Herdr 的 pane 信息、由 5 秒一次的轮询读取：命令拿不到同步的结果，还要 Herdr 新增功能。
+- 以前的做法：Bridge 在状态目录里打开 `agent.sock`，别的机器上的 Agent 经 ssh 到 Bridge 主机上调用。机器名由调用方用 `--machine` 自己填，没有保证，还依赖从数据面机器 ssh 回控制面的凭据。
+
+客户端被同一台机器的新客户端替换时，用 `process.exit` 直接退出，不关闭这个 socket：关闭会按路径删除 socket 文件，而新客户端可能在同一台机器上、已经在这个路径上打开了自己的 socket。
+
+#### 客户端到 Bridge 的请求
+
+握手之后客户端可以调用 Bridge 的 `schedules`（转发 `bridge-schedule` 的请求，见上面「本机命令的 socket」，以及 [自动化任务](automation.md) 的「`bridge-schedule` 的请求」）和 `skills`（转发 `bridge-skill` 的读请求，`{op, body}`，Bridge 只回答 `list`、`search` 和 `read`，见 [Skill](skills.md)），以及跨机器调用的 `forward`、`listAgents` 和 `notice`（见上面「跨机器调用 Agent」）。
+
+Bridge 按这条连接在登记里找到机器，交给处理函数的是状态里这台机器当前的记录，不读请求里写的机器；握手之前的请求得到「客户端还没有完成握手」，机器已被移除时得到「机器连接不存在」。协议版本不一致的客户端会被拒绝，管理台显示「客户端被拒绝」和原因，而不是显示在线、这台机器上的命令却用不了（见下面「这些机器侧方法随着功能一个个加上」）。
+
+#### Bridge 到客户端的请求
+
+Bridge 在机器上的操作（见上面「机器上的操作」）都是对那台机器客户端的请求（`Clients.call`）。每个请求带上这次操作的超时：
+
+| 操作 | 超时 |
+| --- | --- |
+| 默认 | 12 秒 |
+| `agent start` | 70 秒 |
+| 写附件 | 60 秒 |
+| 准备和删除话题的工作目录 | 10 分钟 |
+| 准备 Agent 的启动 | 60 秒 |
+
+客户端运行的命令在自己的进程组里，到时客户端向整个进程组发 SIGKILL，连同它启动的子进程（例如 `git fetch` 的远程助手）一起结束，回答超时；Bridge 比这个超时多等 5 秒，留给客户端的超时回答，客户端一直不回答时 Bridge 自己按超时处理。机器没有在线的客户端时请求立即失败（错误码 `client_offline`，「机器 <名称> 离线：它的 Bridge 客户端没有连上」），不等超时；请求进行中连接断开时请求立即失败，命令在客户端那边照样受超时限制。机器的轮询只对启用、客户端在线的机器进行，客户端连上时立即轮询一次。
+
+这些机器侧方法随着功能一个个加上，每加一批就提升一次协议版本；版本不一致的客户端在握手阶段就会被拒绝（见上面「拒绝和断开」的 4002），所以每次都要求控制面和所有机器的客户端一起部署（先升级哪一边都可以，版本一致后客户端自己重连）。每个版本具体加上了什么、旧客户端会怎样，见 `machines/link.ts` 里 `protocol` 变量上方的注释。
+
+那份注释里没有写全的两处细节：版本 5 把项目和 Agent 配置迁到新的机器侧方法时，去掉了旧的 `mkdir`、`git`、`exists`；版本 6 的 `describeRepos` 不再运行模型，改为返回各仓库的 README，形状是 `{readmes:[{name,text}]}`。
+
+#### token
+
+token 是 32 字节随机数的 base64url，状态文件里的机器只保存它的 SHA-256 摘要 `tokenHash`，`/api/state` 不返回摘要，只返回 `hasToken`。重新生成 token 替换摘要，并以 4001 断开正在连接的客户端；移除机器同样断开它的客户端。

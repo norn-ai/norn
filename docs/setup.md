@@ -1,0 +1,263 @@
+# 部署和配置
+
+Bridge 是 norn 的控制面：它经每台机器上的 Bridge 客户端连接那台机器的运行时（默认是 Herdr），把飞书聊天路由到运行时里的 Agent。每个飞书话题对应运行时里的一个 Agent 会话，细节见 [话题](topics.md)。这份文档讲怎么把 Bridge 和客户端跑起来、需要配置什么：依赖、启动控制面、环境变量、模型服务、机器上的客户端（安装、配置、systemd、运行命令的环境、代理）、所有者通道、Agent 命令的包装脚本、飞书应用、状态目录、管理台，以及目前支持的消息和卡片类型。
+
+## 依赖
+
+Bridge 和每台机器上的客户端都需要 Node.js 24+。运行 Agent 的机器需要安装运行时，默认的运行时是 Herdr（别的运行时模块见下面「机器上的客户端」），以及 Agent 配置所选 Agent 的命令行工具（Claude Code、Codex 或 Antigravity CLI `agy`）。项目带仓库时，那台机器还需要 Git 2.31+ 和拉取仓库的权限；起分支名和在私聊里挑项目还需要在那台机器上已登录的 Claude Code CLI，见 [话题](topics.md)。
+
+默认运行时 Herdr 的设置：每台机器上的 Bridge 客户端必须与那台机器的 Herdr server 使用同一用户和相同的 `HOME`、`XDG_CONFIG_HOME`。`herdr --session <name>` 按 `$XDG_CONFIG_HOME/herdr/sessions/<name>/herdr.sock` 查找 server，未设置 `XDG_CONFIG_HOME` 时使用 `$HOME/.config/herdr/sessions/<name>/herdr.sock`。
+
+客户端运行 Herdr 用的是用户的 shell 作为登录 shell 设置的环境（见下面「客户端运行命令的环境」），所以 `XDG_CONFIG_HOME` 要么不设置，要么设置在登录 shell 会读的配置里，例如 zsh 的 `~/.zshenv` 或 `~/.zprofile`、bash 的 `~/.profile`。
+
+## 启动控制面
+
+```bash
+cd norn
+npm ci
+npm start
+```
+
+`npm start` 先用 Vite 构建管理台（输出到 `web/dist/`），构建失败则不会启动。只支持安装完整依赖的源码部署：使用 `npm ci`，不要加 `--omit=dev`，构建工具在开发依赖中。Bridge 目录需要可写。前端未构建时 `/` 与 `/connect` 返回 503。
+
+打开 `http://localhost:8080`。首次启动生成 `state/access-key`，使用该文件中的访问密钥登录。状态目录包含应用凭证和会话配置，不应提交到 Git。
+
+## 环境变量
+
+| 环境变量 | 默认值 | 用途 |
+| --- | --- | --- |
+| `PORT` | `8080` | HTTP 端口 |
+| `BIND` | `0.0.0.0` | 监听地址 |
+| `BRIDGE_HOSTS` | 空 | 允许访问的额外域名或 IP，逗号分隔，不含端口 |
+| `BRIDGE_STATE` | `state` | 状态目录 |
+| `BRIDGE_AGENT_MESSAGE_PREFIX` | `on` | 所有者确认的 Agent 草稿发出时，正文开头是否加「【Agent 消息】」：`on` 或 `off`，其他值 Bridge 不会启动 |
+| `BRIDGE_DRAFT_JUDGE` | `off` | 以所有者名义起草的消息是否先交给助手判断（见 [以所有者身份发消息](messages.md)的「助手判断」）：`on` 或 `off`，其他值 Bridge 不会启动 |
+| `BRIDGE_DRAFT_JUDGE_TIMEOUT_S` | `300` | 判断没有到达时，草稿等多少秒后交给所有者确认；正整数，只在 `BRIDGE_DRAFT_JUDGE=on` 时看 |
+| `BRIDGE_URL` | 空 | 管理台对外地址，例如 `http://host:8080`，生成客户端配置时作为控制面地址。只能是 http(s) 地址，不带路径、查询参数和 `#`，末尾的 `/` 会去掉；格式不对时 Bridge 不会启动 |
+
+默认允许 localhost、127.0.0.1 和当前主机名访问。通过其他地址访问时配置 `BRIDGE_HOSTS`；`BRIDGE_URL` 中的主机名也需要在允许范围内。当前管理台采用单用户密钥登录；公网部署需要 HTTPS 反向代理。
+
+## 模型服务
+
+Bridge 用一个便宜的模型做几件小事：给话题的分支起名、私聊话题挑项目、给话题和定时任务的运行挑 Agent 配置（这三件是同一次调用；群聊的绑定固定了配置时不挑配置）、在绑定卡片上猜群的项目、从项目仓库的 README 写一句项目描述。它们由控制面直接调用一个 OpenAI 兼容的服务，所有机器用同一个，和机器上的 Claude 配置无关。服务由控制面进程的三个环境变量配置：
+
+| 环境变量 | 用途 |
+| --- | --- |
+| `BRIDGE_MODEL_BASE_URL` | 服务的地址，到 `/chat/completions` 之前，例如 `http://127.0.0.1:18080/v1` |
+| `BRIDGE_MODEL_API_KEY` | 密钥，作为 `Authorization: Bearer` 发送 |
+| `BRIDGE_MODEL_NAME` | 请求里的 `model` |
+| `BRIDGE_MODEL_REASONING_EFFORT` | 可选，请求里的 `reasoning_effort`，不设时是 `minimal`；设成空值就不发送，给不接受这个参数的模型用 |
+
+请求是 `POST <地址>/chat/completions`，请求体 `{model, reasoning_effort, messages:[{role:'user',content:提示词}]}`。这些回答只有一行，先思考的模型要 10 到 20 秒，`minimal` 让它不思考（2026-11-09 用 seed-evolving-auto 实测：`minimal` 约 2 秒，`low` 约 11 秒）。回答取 `choices[0].message.content`(`reasoning_content` 忽略),20 秒超时，用 Node.js 自带的 `fetch`。
+
+三项缺一项、请求失败、超时、返回非 2xx 或没有文字，都当作这次调用失败，调用方各自退回：分支用随机名，私聊话题在一个空目录里开始，Agent 配置用默认的那套，绑定卡片不预选项目，项目描述留空；原因记在日志里，日志、错误信息、状态文件和 `/api/state` 里都没有密钥。
+
+部署时把三项写进状态目录里的 `state/model.env`（权限 600，不提交到 Git），每行一项：
+
+```
+BRIDGE_MODEL_BASE_URL=http://127.0.0.1:18080/v1
+BRIDGE_MODEL_API_KEY=<密钥>
+BRIDGE_MODEL_NAME=<模型名>
+```
+
+再在控制面的 systemd 用户服务（`herdr-bridge`）的 `[Service]` 里加一行 `EnvironmentFile=-%h/apps/herdr-bridge/state/model.env`（路径按实际部署目录写；开头的 `-` 让文件不存在时服务照常启动，只是没有模型服务），然后 `systemctl --user daemon-reload` 并重启服务。改了这个文件也要重启服务。
+
+## 机器上的客户端
+
+每台运行 Agent 的机器（包括 Bridge 所在的这台）运行一个 Bridge 客户端 `bin/bridge-client.ts`。客户端用这台机器自己的 token 主动连接 Bridge 的 HTTP 端口（WebSocket，路径 `/api/client`），保持一条长连接，断开后自己重连。客户端只用 Node.js 自带的模块，机器上有 Node.js 24 就能运行，不需要 `npm install`，也不需要构建管理台：把 Bridge 目录复制过去即可，不用带 `node_modules` 和 `state/`。
+
+Bridge 在机器上做的每件事（调用 Herdr CLI、建目录、写入和删除附件、准备和删除话题的工作目录、准备 Agent 的启动、起分支名和挑项目、放置 skill）都经这条连接交给客户端，由客户端在本机完成，见 [机器和客户端](machines.md)的「机器上的操作」。Bridge 自己不执行 ssh，也不在本机直接操作机器，所以 Bridge 所在的这台机器同样要装客户端。
+
+客户端还在本机打开一个 Unix socket，把这台机器上 `bridge-schedule`、`bridge-skill`、`bridge-message`、`bridge-task`、`bridge-call` 和 `bridge-knowledge` 的请求转给 Bridge。socket 的位置、权限、字符上限和请求怎么走，见 [机器和客户端](machines.md) 的「本机命令的 socket」；这几个命令各自的行为分别见 [自动化任务](automation.md)、[以所有者身份发消息](messages.md)、[Skill 平台](skills.md)和 [知识库](knowledge.md)。
+
+客户端也注册为本机 Herdr server 的 relay，把 Herdr 交给它的跨机器请求和调用通知经这条连接转给 Bridge，见 [机器和客户端](machines.md)的「跨机器调用 Agent」。
+
+安装步骤：
+
+1. 在管理台的「机器连接」页选中机器，在详情顶栏点「生成 token」，确认后对话框显示这台机器的客户端配置：
+
+   ```json
+   {
+     "url": "ws://<Bridge 的地址>:8080/api/client",
+     "token": "<token>"
+   }
+   ```
+
+   配置只显示这一次，Bridge 只保存 token 的 SHA-256 摘要。`url` 取 `BRIDGE_URL`，没有配置时取浏览器打开管理台用的地址，https 对应 `wss://`。这台机器访问 Bridge 要用别的地址时（例如只能用 IP），把 `url` 改成那个地址；它的主机名或 IP 要在 Bridge 允许的 Host 范围内（见上面的 `BRIDGE_HOSTS`），否则 Bridge 以「不允许的 Host」拒绝连接。配置丢了就点「重新生成 token」：旧 token 立即失效，正在用它连接的客户端被断开。
+
+2. 在那台机器上把配置保存为 `~/.config/herdr-bridge/client.json`，权限 600（`chmod 600`）。文件里有 token，其他用户能读到它时客户端拒绝启动。位置可以用环境变量 `BRIDGE_CLIENT_CONFIG` 另外指定；设置了 `XDG_CONFIG_HOME` 时默认位置在它下面。
+
+   运行这台机器上 Agent 的是配置里的 `runtime` 项：`module` 是运行时模块文件的绝对路径或 `~/` 开头的路径（`~/` 是这台机器的 home 目录），`settings` 是原样交给模块的对象，两项都可以省略；整个 `runtime` 省略时用自带的 Herdr 运行时（`runtimes/herdr/`）。
+
+   Herdr 运行时的 `settings` 有两项：`bin` 是 Herdr 程序的路径，默认 `~/.local/bin/herdr`，装在别处时写绝对路径或 `~/` 开头的路径；`session` 是它连接的 Herdr session，默认 `default`，例如 `"runtime": {"settings": {"bin": "~/bin/herdr", "session": "work"}}`。Herdr 的路径和 session 只写在这台机器自己的配置里，管理台不再设置 session。
+
+   配置里旧的顶层 `herdr` 项已经不用，客户端遇到它拒绝启动，并说明怎样改成 `runtime.settings.bin`。
+
+3. 用 systemd 用户服务运行客户端，例如保存为 `~/.config/systemd/user/herdr-bridge-client.service`：
+
+   ```ini
+   [Unit]
+   Description=Herdr Bridge client
+   After=network-online.target
+
+   [Service]
+   ExecStart=%h/.local/share/fnm/node-versions/v24.13.0/installation/bin/node %h/<Bridge 目录相对 home 的路径>/bin/bridge-client.ts
+   Restart=on-failure
+   RestartSec=10
+
+   [Install]
+   WantedBy=default.target
+   ```
+
+   systemd 不读 shell 的配置，用 fnm 安装的 Node.js 不在服务的 PATH 上，所以 `ExecStart` 写 Node.js 的绝对路径（`%h` 是 home 目录），版本号换成这台机器上装的 24.x。`fnm exec --using=24 -- node -e 'console.log(process.execPath)'` 可以查到这个路径；不要用 `fnm env` 设置的 `fnm_multishells` 下的路径，那是某一次 shell 会话的临时链接。
+
+   然后执行 `systemctl --user daemon-reload && systemctl --user enable --now herdr-bridge-client`；退出登录后也要运行时，执行一次 `loginctl enable-linger`。日志在 `journalctl --user -u herdr-bridge-client`。
+
+客户端直接连接 `url` 里的地址，不经过 `http_proxy`、`https_proxy` 这类变量设置的代理：Node.js 24 自带的 WebSocket 默认不读这些变量。设置了 `NODE_USE_ENV_PROXY=1` 或者 `--use-env-proxy`（让 Node.js 使用这些变量）时，客户端拒绝启动。
+
+读不到配置文件、配置文件权限不对或者内容无效时，客户端以状态 1 退出，systemd 隔 10 秒再启动它。同一台机器的另一个客户端连上 Bridge 时，旧的那个以状态 0 退出，`Restart=on-failure` 不会再拉起它，见 [机器和客户端](machines.md)的「客户端连接」。
+
+所以不要为了试一下而在已经运行着客户端的机器上再运行 `bin/bridge-client.ts`：它会顶掉正在运行的那个，这台机器离线到有人重启服务为止。`bin/bridge-client.ts --help`（或 `-h`）只打印用法，带其他任何参数时打印用法错误并以状态 2 退出；这两种情况都不读配置文件、不连接 Bridge。只有不带参数时它才连接。
+
+客户端和 Bridge 要用同一版本的代码，协议版本不同时 Bridge 拒绝连接，管理台的机器卡片显示「客户端被拒绝」和原因；客户端会一直按间隔重试，所以先升级客户端、再升级 Bridge 时，Bridge 升级后客户端自己就能连上。token 不对、Host 不在允许范围内时 Bridge 不知道是哪台机器，原因只出现在客户端的日志里。
+
+## 客户端运行命令的环境
+
+systemd 不读 shell 的配置，服务的 PATH 里通常没有 `~/.local/bin`，也没有 fnm、nvm 这类工具加的目录，按服务自己的 PATH 有时找不到 `git`。客户端启动时用用户的 shell(`$SHELL`，没有时取 passwd 里登记的 shell)作为登录 shell、不带终端运行一次 Node.js，参数固定（`<shell> -l -c 'exec "$@"' sh <node> -e <打印环境的代码>`，不拼接命令字符串），取得这个 shell 设置好的环境；之后 Herdr 和 git 都在这份环境里直接运行，不经过 shell，参数原样传递。
+
+zsh 读 `~/.zshenv` 和 `~/.zprofile`，bash 读 `~/.bash_profile` 或 `~/.profile`，所以 unit 文件里不写 PATH，`git` 要在这些文件设置的 PATH 上。用登录方式，是因为 bash 不以登录方式运行时一个启动文件都不读：以前 Bridge 经 SSH 执行命令时，sshd 用的是非登录的 `<shell> -c`,zsh 读 `~/.zshenv` 就够了；登录 shell 是 bash 的机器，`git` 以前只能靠 Bridge 服务自己的 PATH 找到，现在从 `~/.profile` 取。
+
+这份环境去掉所有 `HERDR_*` 变量（否则 Herdr 和 Agent 的 hook 会把状态报到启动客户端的那个 pane 上），也去掉 shell 给自己设置的 `PWD`、`OLDPWD`、`SHLVL` 和 `_`。shell 的启动文件打印的内容不影响结果：Node.js 在一个 NUL 字符之后才输出环境，客户端只读这之后的部分。
+
+环境只在客户端启动时取一次，改了 `~/.zshenv` 之后要重启客户端（`systemctl --user restart herdr-bridge-client`）。shell 运行失败或者 10 秒内没有结束时，客户端在日志里记一行原因，命令改用客户端自己的环境（同样去掉 `HERDR_*`）运行：配置里的 Herdr 按路径照样能找到，只在 shell 的 PATH 上才有的程序（例如 `git`）找不到，clone 和 worktree 会失败。
+
+比较过的做法：每条命令都经 `<shell> -c` 执行，环境总是最新的，但每 5 秒一次的轮询要多启动两次 shell,shell 启动文件打印的内容还会混进 Herdr 输出的 JSON；在 unit 文件里写死 PATH，每台机器要单独维护一份，而且会和 shell 的配置不一致；不用登录方式，登录 shell 是 bash 的机器拿不到任何 PATH。
+
+## 所有者通道
+
+Bridge 以所有者身份读飞书消息和聊天、并在所有者确认后发消息，都经一个「所有者通道」接口完成，Bridge 本身不含任何具体实现。接口的定义在 `messages/owner-channel.ts`，通道有一个名字（`name`），以及这些方法：
+
+- 读一条消息（`message`）、读一个聊天（`chat`）；
+- 带 @ 的文字消息在幂等键（`clientId`）下发送或引用回复（`send`、`reply`，回复可以发进话题）；
+- 发图片（`image`，同一个 `clientId` 只发一次）；
+- 发文件（`file`，不幂等，每次调用都会再发一次，所以发送进度由 Bridge 的 outbox 记录）；
+- 可选的给聊天开放文档权限（`docAccess`）。
+
+出错用带 `code` 的错误：
+
+| 错误码 | 含义 |
+| --- | --- |
+| `channel_unreachable` | 没有连上或超时，发送可能已经发出也可能没有 |
+| `channel_refused` | 通道回答了错误，错误信息是给 Agent 和所有者看的说明，不含凭据 |
+| `invalid_params` | 传给通道方法的参数不符合 `messages/owner-channel.ts` 里对应方法的参数定义，由通道的模块自己抛出 |
+| `channel_unconfigured` | 由客户端回答，表示这台机器没有配置所有者通道 |
+
+聊天 ID、消息 ID 和用户 ID 是通道自己的 ID，与机器人开放平台的 `oc_…`、`om_…` 不是同一套，Bridge 只把它们当数据保存。
+
+通道是一个模块文件，由所在机器的客户端按自己的配置加载。模块的默认导出是一个函数，参数是配置里的 `settings`，返回（或异步返回）一个实现了上述接口的对象；模块只引用 `messages/owner-channel.ts` 的类型，运行时不依赖 Bridge 的任何文件，可以放在 Bridge 仓库之外。在那台机器的 `~/.config/herdr-bridge/client.json` 里加一项：
+
+```json
+"ownerChannel": {"module": "/绝对路径/channel.ts", "settings": {…}}
+```
+
+`module` 是模块文件的绝对路径，或者以 `~/` 开头的路径；`settings` 是任意对象，原样交给模块，可以省略。`settings` 里的凭据只写在这个文件里（配置文件权限仍是 600），控制面的配置和日志、Herdr、Agent 以及客户端运行的程序的环境里都没有它。
+
+通道名只能是小写字母、数字和连字符，字母开头，最多 32 个字符；Bridge 把通道读来的消息记为任务的来源，引用写成 `<通道名>:<消息 ID>`，通道改名后，旧的引用就认不出来了。客户端启动时导入模块并创建通道，模块读不到、没有默认导出函数、通道缺 `name` 或缺方法时，客户端在日志里写明原因并以状态 1 退出。没有这一项的机器不提供所有者通道，它的客户端对所有者通道的请求回答 `channel_unconfigured`。
+
+客户端连接控制面的握手里带上通道名（`ownerChannel`）。控制面把所有者通道的请求发给「已启用、客户端在线、握手里带了通道名」的那一台机器；没有这样的机器时，来源读取、起草和发送分别给出「没有机器配置所有者通道」，有两台以上时给出「所有者通道同时由 … 提供，配置有误」并在日志里记一行，都不会改走机器人身份发送。通道名在控制面进程里记到下一次握手之前，所以提供通道的机器暂时离线时，已有来源的引用仍然认得出。控制面不需要为此设置环境变量；换一台机器提供通道，只要在新机器的 `client.json` 加上这一项、在旧机器上去掉。
+
+## Agent 命令的包装脚本
+
+每台运行相关 Agent 的机器像 `bridge-schedule` 一样，在 PATH 上放一个 `bridge-message` 包装脚本，例如保存为 `~/.local/bin/bridge-message` 并 `chmod +x`；Node.js 路径和客户端的 systemd 服务用同一个：
+
+```sh
+#!/bin/sh
+exec "$HOME/.local/share/fnm/node-versions/v24.13.0/installation/bin/node" "$HOME/<Bridge 目录相对 home 的路径>/bin/bridge-message.ts" "$@"
+```
+
+`bridge-task` 同样放一个包装脚本，例如 `~/.local/bin/bridge-task`，内容与上面相同，只把 `bridge-message.ts` 换成 `bridge-task.ts`。
+
+## 机器连接
+
+在「机器连接」页点列表标题右侧的 `+` 添加机器，只填名称；保存后直接进入生成 token 的对话框，按上面「机器上的客户端」把配置装到那台机器上。机器名称不能和别的机器重复，只能由 1 到 64 个英文字母、数字、`-`、`_` 或 `.` 组成（Herdr 对 relay 机器名的要求），否则保存时被拒绝：其他机器上的 Agent 用 `<Agent>@<机器名称>` 指明这台机器上的 Agent，见 [机器和客户端](machines.md)的「跨机器调用 Agent」。
+
+改了名称之后，Bridge 以关闭码 4006 断开这台机器的客户端，客户端重新连上，从 hello 的回答拿到新的名称，运行时按新的名称重新加入跨机器调用的网络（Herdr 运行时重新注册 relay）。已有的机器不做迁移：升级前名称重复或者不合规则的，先在管理台改名。
+
+机器是否在线就是它的客户端是否连着：列表项与详情的「基本配置」里显示「客户端在线」和客户端所在的主机名，没有连着时显示「客户端离线」，协议版本不一致时显示「客户端被拒绝」和原因。客户端在线时，Bridge 每 5 秒经它读取一次 Herdr 的终端和 Agent，详情里显示 Herdr 的状态（已连接，或者连接失败和原因）、运行中的 Agent 数量以及 Agent 列表；客户端不在线时 Herdr 状态显示「离线」。
+
+「断开」让 Bridge 停止使用这台机器：不再轮询，不再在上面开话题、发消息、接管 Agent 或者接受 `bridge-schedule` 的请求，客户端照样连着，Herdr 里的 Agent 继续运行；「连接」恢复。保留这个开关，是为了不用登录那台机器、停掉客户端，就能在管理台让 Bridge 暂时不碰它。改名和移除需要先断开，生成和重新生成 token 不需要。
+
+机器离线时，往它的绑定发消息，话题里会提示「机器 <名称> 离线：它的 Bridge 客户端没有连上」：新话题不启动，之后重发消息会再试；进行中的话题这条消息不发给 Agent,Agent 在 Herdr 里继续运行，客户端重新连上后的下一次轮询照常取回它的回复（Herdr 为每个 Agent 保留最近 8 条）。
+
+## 飞书应用
+
+在「平台连接」页点击添加飞书，在官方页面新建或选择已有应用。确认后自动保存凭证并建立长连接。新应用创建者自动加入允许名单；也支持手动填写已有应用凭证。连接成功和验证凭证后，应用名称和头像以飞书机器人为准。
+
+手动添加飞书应用时，需要配置：
+
+- 机器人收发消息的权限；
+- 下载消息里图片和文件的权限（`im:message:readonly`，已有 `im:message` 或 `im:message.history:readonly` 也可以）；
+- 发送和删除消息表情回复的权限（`im:message.reactions:write_only`）；
+- 斜杠命令的读写权限（`application:app_slash_command:read`、`application:app_slash_command:write`）；
+- 读取群名称的权限（`im:chat:readonly`）；
+- 消息事件 `im.message.receive_v1` 和群信息变更事件 `im.chat.updated_v1`（群改名后绑定跟着改名），通过长连接接收事件；
+- 审批与提问卡片还需要订阅卡片回调 `card.action.trigger`（在开放平台「事件与回调」的回调配置中选择长连接接收），然后发布应用。
+
+发送和更新卡片使用发消息的权限（`im:message:send_as_bot`），不需要另加权限。COT（见 [话题](topics.md)的「执行过程」）接口的文档没有写所需权限，Bridge 按发消息的权限使用；如果实测需要别的权限，COT 创建会失败并退回表情，日志里有飞书返回的错误码。
+
+官方接入流程已订阅卡片回调和群信息变更事件，并申请斜杠命令的读写权限、`im:message:readonly` 和 `im:chat:readonly`；已有应用需要在开发者后台开通这些权限、订阅事件并发布新版本。缺少 `im:message:readonly` 时图片和文件下载失败，话题里会提示，读不到话题里的其他消息（读话题用同一个权限，已有 `im:message.history:readonly` 也可以），消息不带上下文发给 Agent，日志里有一行原因；缺少 `im:chat:readonly` 时读不到群名，绑定保持原名（建绑定卡片上的群聊叫「群聊」），连接日志里有一条说明。
+
+## 管理台
+
+管理台默认跟随系统的浅色或深色，顶栏的主题按钮在跟随系统、浅色、深色之间切换，选择保存在浏览器的 localStorage，存储不可用时跟随系统。选择浅色或深色时写到 `<html data-theme>`，样式表中这个属性优先于系统设置。
+
+管理接口要求登录，校验 Host/Origin；应用 Secret 不回传浏览器。关闭或重启 Bridge 不会停止 Herdr 与其中的 Agent。
+
+## 支持的消息类型和卡片
+
+当前支持文本、富文本（包括其中的图片、附件和视频）、图片和文件消息，其他类型回复「暂不支持这类消息」。
+
+Bridge 在飞书里发的消息都是卡片：
+
+- 自己的状态（未绑定聊天的绑定提示、启动失败、会话已结束、Agent 等待确认或等待终端操作、接管的说明和结束）是不带标题的纯文本卡片，绑定提示里的链接可以点击；
+- Agent 每轮的最终回复是不带标题的 markdown 卡片；
+- 定时任务的运行卡片和自动暂停的说明也是不带标题的纯文本卡片，见 [自动化任务](automation.md)；
+- 另有带标题的审批、提问和接管卡片，定时任务带「确认」「取消」按钮的确认卡片，以及话题的第一张卡片（带「换项目」「换 Agent 配置」两个下拉框），细节见 [话题](topics.md);
+- 从飞书开始的一轮以 COT 显示状态和工具步骤，其他处理中的消息以表情标记；不转发 Agent 的中间文字、思考内容和工具输出，细节见 [话题](topics.md)的「执行过程」。
+
+解除绑定会删除它的话题记录，并关闭其中已就绪话题的 pane 的外部回答设置，但不会关闭 Herdr 中的 tab 或 pane;Bridge 只关闭定时任务较早运行的话题里 Agent 的 pane，见 [自动化任务](automation.md)。
+
+其他话题的自动关闭、把 Agent 产出的图片或文件发回飞书、流式输出和独立手机客户端尚未实现。
+
+## 实现
+
+后端是 TypeScript,Node.js 24 直接运行 `.ts` 文件（只去掉类型注解，没有构建步骤），`tsc` 只做类型检查；`topics/worktree-branch.mjs` 仍是 JavaScript，因为 worktree-task 插件按这个文件名导入它，它的类型写在 JSDoc 里。
+
+状态文件各集合的结构定义在 `store/state.ts`，控制面和客户端之间的请求定义在 `machines/link.ts`，管理台读的 `/api/state` 定义在 `server/console-state.ts`，两端都从这里导入。管理台为 React + Vite(`web/`)，构建产物为同源 JS/CSS，满足服务端 CSP（不允许内联脚本、内联样式与外部资源）。
+
+主题按钮的实现：`web/public/theme.js` 是同源的经典脚本（CSP 不允许内联脚本），在两个页面的 `<head>` 中先于样式和应用同步运行，首次绘制前就应用保存的选择，并通过 `window.bridgeTheme` 供主题按钮读取和修改；构建时原样复制为 `dist/theme.js`，服务端以 `/theme.js` 提供（`no-cache`）。
+
+飞书应用的实现：`@larksuite/channel` 负责应用注册、连接、消息规范化和话题内回复；各应用使用独立 Channel 和缓存。连接成功和验证凭证后，Bridge 通过 `/open-apis/bot/v3/info` 读取机器人名称、open_id 和头像地址。
+
+头像只接受 https、1 MB 以内、类型为 `image/png`、`image/jpeg`、`image/gif` 或 `image/webp` 的响应（不接受 SVG，因为 SVG 可以携带脚本，而头像与控制台同源），保存在状态目录的 `avatars/` 下，由需要登录的 `/api/apps/avatar` 提供；下载失败只记录日志，保留旧头像，不影响连接。删除应用时一并删除头像。
+
+状态目录保存机器、应用、项目、Agent 配置、默认的 Agent 配置、绑定、话题、定时任务（见 [自动化任务](automation.md)的「存储」，包括任务文字）、skill(`skills/` 下的文件和状态文件里的索引，见 [Skill 平台](skills.md)的「存储」)、连接日志和机器人头像。
+
+话题只保存：
+
+- 首条消息的前 24 个字符作为标题；
+- 最近 50 个消息 ID，用于去重；
+- 已转发回复的最新序号；
+- 尚未取消的表情（消息 ID、表情 ID 和发送时的 `state_change_seq`）；
+- 等待中请求的卡片（请求 ID、卡片消息 ID 和卡片标题，例如「权限确认 · Bash」）；
+- 已提示过的阻塞的 `state_change_seq`；
+- 接管来的话题的 `adopted`（卡片消息 ID、接管的 Agent 类型和会话 ID）；
+- 进行中的 COT（`cot`：COT ID、COT 消息 ID、它回复的消息 ID、prompt 时的 `state_change_seq`、已显示到的工具调用序号、是否显示为等待确认；旧记录没有这个字段，按没有进行中的 COT 处理）；
+- 写过附件的话题的附件目录（`attachmentDir`，绝对路径，删除后去掉；接管来的 Agent 结束时 Bridge 已经问不到它的工作目录，所以记下来）；
+- 定时任务开的话题的 `scheduled`（定时任务 ID `id`、运行序号 `n`，有人在话题里发过消息后还有最近一条的时间 `messageAt`）；
+- 经接口开的话题的幂等键 `openKey`（请求带了 `key` 时）；
+- 调用方转交、还在等 Agent 空闲的摘要 `digests`（摘要的键、文字和收到的时间，去掉的份数和最近接受的键，见 [API](api.md)的「助手转交的飞书消息」）；
+- 等待确认的定时任务卡片 `proposal`（这次提交的 ID、`kind` 为 `add` 或 `update`、修改时的定时任务 ID `scheduleId` 和修改前的时间、时区与任务文字 `before`、卡片上的 `fields`（模式、`into` 的话题、表达式、时区和任务文字）、卡片消息 ID 和过期时间；确认、取消或过期后删除）；
+- 话题开始时的根消息 `task`（文字和附件的描述，换设置时重新开始用）。
+
+不保存其他消息内容、图片和文件的内容、回复内容、请求内容和工具调用标题；日志不记录回复内容和请求内容。消息 ID、表情记录、卡片记录、COT 记录、等待确认的定时任务卡片和调用方转交的摘要不返回浏览器。
