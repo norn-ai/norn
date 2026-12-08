@@ -33,6 +33,8 @@
 
 工作流只需要往仓库写 release 和 tag 的权限（`permissions: contents: write`），用的是 Actions 自带的 `GITHUB_TOKEN`。
 
+工作流同一时间只运行一次，按推送的先后排队。GitHub 把最后建的 release 当作「最新的」，`norn update` 不带 `--to` 时更新到它；如果两次运行重叠，先推送的提交可能后发布，成了「最新的」。排队时又来了更新的推送，GitHub 只留最新的那次等着，被取代的推送不再运行：`main` 很快走过的提交可能没有自己的发布版，`norn update --to` 指定它时会说找不到。
+
 ## 安装布局
 
 每台机器把 norn 装在 `~/apps/norn`（下面叫安装目录）：

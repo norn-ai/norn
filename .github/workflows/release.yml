@@ -12,9 +12,12 @@ on:
 permissions:
   contents: write
 
-# Two pushes of one commit (a force push back to it) would race to create the same release.
+# One run at a time, in the order of the pushes. The release that GitHub calls latest is the one created last, and `norn update` without
+# --to goes to it, so runs that overlapped could make an older commit the latest one. A push that waits in the queue is dropped when a
+# newer push arrives (GitHub keeps one waiting run per group), so a commit that main passed quickly may get no release of its own.
 concurrency:
-  group: release-${{ github.sha }}
+  group: release
+  cancel-in-progress: false
 
 jobs:
   release:
