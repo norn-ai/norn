@@ -1,7 +1,7 @@
 import { oneOf, publicText } from '../store/core.ts';
 import { findOwnerChat, hasResident } from './resident.ts';
 import type { Store } from '../store/core.ts';
-import type { Topics } from './topics.ts';
+import type { ResidentSessions } from './resident-sessions.ts';
 
 // Lets a trusted automation program leave a notice in the inbox of the owner's direct chat resident agent
 // (POST /api/resident/notice). Bridge does not interpret the notice; it validates the payload, resolves the
@@ -56,7 +56,7 @@ function answered(handle: () => object): Answer {
 }
 
 type Deps = {
-  topics: Pick<Topics, 'noticeResident'>;
+  residentSessions: Pick<ResidentSessions, 'notice'>;
 };
 
 export type NoticeResult = {
@@ -66,11 +66,11 @@ export type NoticeResult = {
 
 export class ApiResident {
   store: Store;
-  topics: Deps['topics'];
+  residentSessions: Deps['residentSessions'];
 
-  constructor(store: Store, { topics }: Deps) {
+  constructor(store: Store, { residentSessions }: Deps) {
     this.store = store;
-    this.topics = topics;
+    this.residentSessions = residentSessions;
   }
 
   // POST /api/resident/notice: returns 200 with { created, bindingId } or a structured refusal.
@@ -99,7 +99,7 @@ export class ApiResident {
       throw refused('no_resident', '私聊绑定还没有开启常驻 Agent');
     }
 
-    const created = this.topics.noticeResident(binding, { key, text: trimmed });
+    const created = this.residentSessions.notice(binding, { key, text: trimmed });
     return { created, bindingId: binding.id };
   }
 }

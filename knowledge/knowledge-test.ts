@@ -1453,6 +1453,7 @@ test('AgentKnowledge with real Topics.alive and Schedules.activeScheduleOfAgent 
 
     const schedules = new Schedules(store, {
       topics,
+      lifecycle: topics.lifecycle,
       runtime,
       askModel: async () => '',
       prepareWorkspace: async () => ({ dir: db.dir }),
@@ -1471,7 +1472,7 @@ test('AgentKnowledge with real Topics.alive and Schedules.activeScheduleOfAgent 
       resolveTopic: async (m, agent) => {
         const t = topics.topicOfAgent(m, agent);
         if (!t) return undefined;
-        return (await topics.queue(t, () => topics.alive(app, t))) ? t : undefined;
+        return (await topics.queue(t, () => topics.lifecycle.alive(app, t))) ? t : undefined;
       },
       resolveSchedule: (m, agent) => schedules.activeScheduleOfAgent(m, agent),
     });

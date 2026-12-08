@@ -263,11 +263,11 @@ test('an active schedule run agent is held for /adopt, can bind itself a topic w
     f.at('2026-11-06T09:05:00+08:00');
     await f.schedules.tick();
     // /adopt candidates must exclude the active schedule agent
-    const groups = await f.topics.candidates();
+    const groups = await f.topics.adoption.candidates();
     assert.deepEqual(groups[0].agents, []);
-    assert.equal(f.topics.held(f.m.id, 'a1'), true);
+    assert.equal(f.topics.adoption.held(f.m.id, 'a1'), true);
     // The schedule agent binds itself a topic
-    const boundTopic = await f.topics.bind(allowed, f.b, f.m, 'a1', {
+    const boundTopic = await f.topics.adoption.bind(allowed, f.b, f.m, 'a1', {
       title: '持续跟进告警',
       post: async () => 'om_bind_root',
     });
@@ -568,6 +568,7 @@ test('restarting Bridge fails a schedule run interrupted while starting, and con
     f.store.save();
     const restarted = new Schedules(new Store(f.dir), {
       topics: f.topics,
+      lifecycle: f.topics.lifecycle,
       runtime: f.topics.runtime,
       askModel: f.topics.askModel,
       prepareWorkspace: f.topics.prepareWorkspace,
@@ -727,7 +728,7 @@ test('a schedule in mode into whose topic has ended skips the time and pauses, w
     );
     // Removing the binding drops its topics; the schedule keeps its binding id and pauses at its next time, without a thread to tell.
     const c = f.schedules.add({ ...daily, mode: 'into', topicId: unbound.id, cron: '*/5 * * * *' });
-    await f.topics.unbind('b');
+    await f.topics.lifecycle.unbind('b');
     f.replies.length = 0;
     f.at('2026-11-06T10:10:00+08:00');
     await f.schedules.tick();

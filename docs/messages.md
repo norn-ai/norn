@@ -184,7 +184,7 @@ bridge-message withdraw <草稿 ID>
 
 ## 结果通知 Agent
 
-判断打开时，每条草稿有了结果，Bridge 用 `Topics.hold` 带自带提示文字的方式告诉起草的 Agent。
+判断打开时，每条草稿有了结果，Bridge 用 `Handovers.hold`（`topics/handovers.ts`）带自带提示文字的方式告诉起草的 Agent。
 
 - 普通话题保留 `hold` 的投递与按 key 去重：即使任务已经结束，只要 Agent 还在运行，照样在空闲时原样交给它，记为任务输入且不重新打开任务，话题里提示「已把草稿的处理结果交给 Agent」。
 - 常驻 Agent 进收件箱作 `notice`，见 [常驻 Agent](resident.md)。

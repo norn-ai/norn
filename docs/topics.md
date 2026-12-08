@@ -756,7 +756,7 @@ Bridge 开的话题在记录里保存 `session`（Agent 的类型和会话 ID）
 
 其他：
 
-- `Lifecycle.sweep`（`topics/lifecycle.ts`，经 `Topics.sweep` 调用）清理。
+- `Lifecycle.sweep`（`topics/lifecycle.ts`）清理。
 - `topics/workspaces.ts` 放着这些共用的纯函数：`workspaceOf` 把项目转成客户端要的形状，没有项目时是 ID 为 `none` 的空项目；`sweepable` 是清理的判断。
 - 话题记录新增 `task`、`routed`、`endedAt`（结束或启动失败的时间）和 `swept`。
 

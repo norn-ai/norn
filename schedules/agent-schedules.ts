@@ -64,7 +64,7 @@ export type ScheduleOps = { [K in keyof Answers]: { request: ScheduleRequest; an
 type Received = { [K in keyof ScheduleRequest]?: unknown };
 const ops: (keyof Answers)[] = ['add', 'list', 'runs', 'update', 'pause', 'resume', 'remove', 'send'];
 type Deps = {
-  topics: Pick<Topics, 'queue' | 'alive' | 'caller' | 'callerAgent' | 'post'>;
+  topics: Pick<Topics, 'caller' | 'callerAgent' | 'post'>;
   schedules: Schedules;
   app: (id: string) => App;
   updateCard: Platforms['updateCard'];

@@ -337,7 +337,7 @@ test('a click gets its toast at once; the decision then goes to Herdr outside th
     assert.deepEqual(cardLogs(f).at(-1), ['info', `${f.t.agentName}：请求 #1 已在飞书中回答`]);
     release();
     await message;
-    assert.equal(f.topics.answering.size, 0);
+    assert.equal(f.topics.requestCards.answering.size, 0);
   } finally {
     f.close();
   }

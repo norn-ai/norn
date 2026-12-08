@@ -17,7 +17,7 @@ import {
 test('ApiResident validates the body and refuses when there is no unique enabled direct chat or no resident agent', () => {
   const f = residentFixture();
   try {
-    const api = new ApiResident(f.store, { topics: f.topics });
+    const api = new ApiResident(f.store, { residentSessions: f.topics.resident });
     assert.deepEqual(api.answer({ key: '', text: 'hi' }), {
       status: 400,
       body: { error: 'key 应为 1 到 200 个字符', code: 'invalid_request' },
@@ -72,14 +72,14 @@ test('ApiResident validates the body and refuses when there is no unique enabled
 test('ApiResident wakes a resident session with the lead line, dedupes by key while waiting and after delivery, and does not supersede other notices', async () => {
   const f = residentFixture();
   try {
-    const api = new ApiResident(f.store, { topics: f.topics });
+    const api = new ApiResident(f.store, { residentSessions: f.topics.resident });
     const first = api.answer({ key: 'proposal:1', text: '  新需求群「计费改造」建议接手  ' });
     assert.deepEqual(first, { status: 200, body: { created: true, bindingId: f.b.id } });
     // Duplicate key while waiting or right after entering the inbox.
     const dupWhileWaiting = api.answer({ key: 'proposal:1', text: '不同文字也去重' });
     assert.deepEqual(dupWhileWaiting, { status: 200, body: { created: false, bindingId: f.b.id } });
     // Wait for the drained inbox to start the resident session and prompt it.
-    await f.topics.drainInbox(f.b);
+    await f.topics.resident.drainInbox(f.b);
     const [session] = f.store.data.topics;
     assert.ok(session?.resident);
     assert.equal(session.state, 'ready');
@@ -104,7 +104,7 @@ test('ApiResident wakes a resident session with the lead line, dedupes by key wh
       status: 200,
       body: { created: true, bindingId: f.b.id },
     });
-    await f.topics.drainInbox(f.b);
+    await f.topics.resident.drainInbox(f.b);
     assert.equal(promptsTo(f, session.agent).length, 1, 'busy agent is not interrupted');
     assert.equal(waitingFor(f).length, 2, 'both notices wait without superseding');
     // Agent finishes its turn and becomes free: both notices are delivered in order, with no digest lead.
@@ -123,7 +123,7 @@ test('ApiResident wakes a resident session with the lead line, dedupes by key wh
 test('a resident prompt that mixes a notice and an owner reply marks where the notice ends and prefixes the owner message, while an owner-only prompt stays unprefixed', async () => {
   const f = residentFixture();
   try {
-    const api = new ApiResident(f.store, { topics: f.topics });
+    const api = new ApiResident(f.store, { residentSessions: f.topics.resident });
     // First prompt of the day has the session preamble (Bridge text) + owner message, so the owner message is prefixed.
     await f.send({ messageId: 'om_1', content: '早' });
     const [session] = f.store.data.topics;
@@ -142,7 +142,7 @@ test('a resident prompt that mixes a notice and an owner reply marks where the n
       status: 200,
       body: { created: true, bindingId: f.b.id },
     });
-    await f.topics.drainInbox(f.b);
+    await f.topics.resident.drainInbox(f.b);
     assert.equal(promptsTo(f, session.agent).length, 2);
     await f.send({ messageId: 'om_3', content: '先等等' });
     assert.equal(

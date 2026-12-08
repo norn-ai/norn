@@ -7,6 +7,7 @@ import type { Store, Call } from '../store/core.ts';
 import type { Judgments, DraftRow } from './draft-judgments.ts';
 import type { App, Binding, Machine, Topic, Mention } from '../store/state.ts';
 import type { Topics } from '../topics/topics.ts';
+import type { Handovers } from '../topics/handovers.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Click } from '../feishu/request-cards.ts';
 import type { Address, Attachment, Body, DraftView, DocRole, Receipt } from '../feishu/outbound-cards.ts';
@@ -65,7 +66,8 @@ export type MessageOps = { [K in Op]: { request: MessageRequest; answer: Answers
 // is the clock; prefix says whether the text of a draft goes out behind the agent prefix (see agentPrefixFrom).
 type Deps = {
   tasks: Tasks;
-  topics: Pick<Topics, 'caller' | 'queue' | 'task' | 'hold' | 'openedByOwner' | 'post'>;
+  topics: Pick<Topics, 'caller' | 'queue' | 'task' | 'openedByOwner' | 'post'>;
+  handovers: Pick<Handovers, 'hold'>;
   judgments: Judgments;
   judge?: { timeoutMs: number };
   app: (id: string) => App;
@@ -610,7 +612,7 @@ export class Messages {
       failed: `发送失败（${clip(String(d.error), 100)}），等所有者处理`,
     }[how];
     try {
-      this.deps.topics.hold(t, {
+      this.deps.handovers.hold(t, {
         key: `draft-${how}:${d.id}`,
         text: `[Bridge] 你起草发到「${to.chatName}」的消息：${ended}`,
         notice: '已把草稿的处理结果交给 Agent',

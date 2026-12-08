@@ -3,7 +3,7 @@ import { clip } from '../feishu/request-cards.ts';
 import { sinkName } from '../messages/messages.ts';
 import type { Store } from '../store/core.ts';
 import type { Topic } from '../store/state.ts';
-import type { Topics } from './topics.ts';
+import type { Handovers } from './handovers.ts';
 import type { Tasks } from '../tasks/task-core.ts';
 import type { Judgments } from '../messages/draft-judgments.ts';
 import type { Delivery, DeliveryState, Input, TaskView } from '../tasks/task-types.ts';
@@ -84,7 +84,7 @@ export type Held = { topicId: string; key: string; created: boolean; pending: nu
 
 // channel() is the name of the owner channel as it was last announced, or null when none ever was (see Messages).
 type Deps = {
-  topics: Pick<Topics, 'hold'>;
+  handovers: Pick<Handovers, 'hold'>;
   tasks: Pick<Tasks, 'get'>;
   judgments: Pick<Judgments, 'get'>;
   channel: () => string | null;
@@ -92,15 +92,15 @@ type Deps = {
 
 export class ApiDigests {
   declare store: Store;
-  declare topics: Deps['topics'];
+  declare handovers: Deps['handovers'];
   declare tasks: Deps['tasks'];
   declare judgments: Deps['judgments'];
   declare channel: Deps['channel'];
-  constructor(store: Store, { topics, tasks, judgments, channel }: Deps) {
+  constructor(store: Store, { handovers, tasks, judgments, channel }: Deps) {
     this.judgments = judgments;
     this.channel = channel;
     this.store = store;
-    this.topics = topics;
+    this.handovers = handovers;
     this.tasks = tasks;
   }
 
@@ -137,7 +137,7 @@ export class ApiDigests {
     if (topic.digests?.keys.includes(key))
       return { topicId, key, created: false, pending: topic.digests.pending.length };
     checkLive(topic);
-    return { topicId, key, ...this.topics.hold(topic, { key, text: trimmed }) };
+    return { topicId, key, ...this.handovers.hold(topic, { key, text: trimmed }) };
   }
 
   knownTopic(topicId: string) {

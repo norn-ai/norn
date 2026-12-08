@@ -767,7 +767,7 @@ test('removing a binding drops its topics, releases the claim on those linked to
     f.rt.calls.length = 0;
     f.rt.machines.length = 0;
     f.api.length = 0;
-    await f.topics.unbind('b');
+    await f.topics.lifecycle.unbind('b');
     assert.deepEqual(f.store.data.topics, [other]);
     assert.deepEqual(
       new Store(f.dir).data.topics.map((t) => t.id),
@@ -785,7 +785,7 @@ test('removing a binding drops its topics, releases the claim on those linked to
     f.rt.on.release = () => {
       throw Error('连接超时，请检查机器客户端');
     };
-    await f.topics.unbind('other');
+    await f.topics.lifecycle.unbind('other');
     assert.deepEqual(f.store.data.topics, []);
     assert.match(f.store.data.logs.at(-1)!.message, /未能释放 Agent，连接超时/);
   } finally {
@@ -805,7 +805,7 @@ test('removing a binding removes the workspaces of its topics that ended or fail
     ended.endedAt = 1;
     failed.state = 'failed';
     failed.endedAt = 1;
-    await f.topics.unbind('b');
+    await f.topics.lifecycle.unbind('b');
     const params = (t: Topic) => [
       'm',
       { project: { id: 'g', repos: webapp.repos, workMode: 'isolated' }, topicId: t.id, branch: t.branch },
@@ -828,7 +828,7 @@ test('removing a binding removes the workspaces of its topics that ended or fail
       t.state = 'closed';
       t.endedAt = 1;
       g.fake.fail.remove = Error('机器 machine-b 离线');
-      await g.topics.unbind('b');
+      await g.topics.lifecycle.unbind('b');
       assert.deepEqual(
         g.store.data.logs.filter((l) => l.level === 'error').map((l) => l.message),
         [`${t.agentName}：未能删除工作目录，机器 machine-b 离线`],

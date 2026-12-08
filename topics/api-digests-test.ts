@@ -20,7 +20,12 @@ import {
 async function digestFixture(options?: TopicOptions) {
   const f = await readyTopic(options),
     agent = f.rt.agents[0],
-    digests = new ApiDigests(f.store, { channel, judgments: noJudgments, topics: f.topics, tasks: f.tasks });
+    digests = new ApiDigests(f.store, {
+      channel,
+      judgments: noJudgments,
+      handovers: f.topics.handovers,
+      tasks: f.tasks,
+    });
   const free = async (fields: Partial<ListedAgent> = {}) => {
     Object.assign(agent, { status: 'idle', stateSeq: agent.stateSeq + 1, ...fields });
     await f.topics.sync(f.m, f.rt.agents);
@@ -195,7 +200,7 @@ test('a repeated key changes nothing, while the digest waits, once it was given 
       ['第一次'],
     );
     const { store, topics } = f.restart(),
-      again = new ApiDigests(store, { channel, judgments: noJudgments, topics, tasks: f.tasks });
+      again = new ApiDigests(store, { channel, judgments: noJudgments, handovers: topics.handovers, tasks: f.tasks });
     assert.deepEqual(
       store.data.topics[0].digests!.pending.map((d) => [d.key, d.text]),
       [['route:7', '第一次']],

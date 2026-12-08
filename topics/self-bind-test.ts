@@ -155,7 +155,7 @@ test('bridge-task bind where the bot cannot post leaves no topic, releases the c
         ['release', { agent: 'w2:p1' }],
       ],
     );
-    assert.equal(f.topics.held('m', 'w2:p1'), false);
+    assert.equal(f.topics.adoption.held('m', 'w2:p1'), false);
     f.post.failing = null;
     assert.equal((await f.bind({})).rootMessageId, 'om_root_1');
   } finally {

@@ -287,7 +287,7 @@ test("取消 drops a submitted schedule, a mode into schedule goes into the agen
     // The topic ends while its card waits: confirming adds nothing and the card says why.
     await f.call('add', { ...weekdays930, mode: 'into', task: '再看一次' });
     const late = t!.proposal;
-    await f.topics.end(allowed, t, '结束', 'Agent 会话已退出');
+    await f.topics.lifecycle.end(allowed, t, '结束', 'Agent 会话已退出');
     assert.deepEqual(f.click(late!.id, 'confirm'), {
       toast: { type: 'error', content: '没有生效：该话题当前没有运行中的 Agent 会话，不能添加发进这个话题的定时任务' },
     });
@@ -308,7 +308,7 @@ test("取消 drops a submitted schedule, a mode into schedule goes into the agen
     const n = await f.open('om_2');
     await f.call('add', weekdays930, n);
     const later = n!.proposal;
-    await f.topics.end(allowed, n, '结束', 'Agent 会话已退出');
+    await f.topics.lifecycle.end(allowed, n, '结束', 'Agent 会话已退出');
     f.click(later!.id, 'confirm');
     await f.drawn();
     assert.deepEqual(
@@ -566,6 +566,7 @@ test('a card waiting for its click survives a restart of Bridge: the click is an
     const { store, topics } = f.restart(),
       schedules = new Schedules(store, {
         topics,
+        lifecycle: topics.lifecycle,
         runtime: topics.runtime,
         askModel: topics.askModel,
         prepareWorkspace: topics.prepareWorkspace,

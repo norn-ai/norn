@@ -208,7 +208,7 @@ test('the attachment directory of a topic is removed when the topic ends and whe
       f.removed.push([m.id, dir]);
     };
     f.rt.calls.length = 0;
-    await f.topics.unbind('b');
+    await f.topics.lifecycle.unbind('b');
     assert.deepEqual(
       f.removed.slice(1).sort(),
       [

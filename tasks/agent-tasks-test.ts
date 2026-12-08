@@ -17,6 +17,9 @@ const taskRequests = (f: {
 }) => {
   return new AgentTasks(f.store, {
     topics: f.topics,
+    lifecycle: f.topics.lifecycle,
+    adoption: f.topics.adoption,
+    handovers: f.topics.handovers,
     tasks: f.tasks,
     app: f.deps.app,
     online: f.deps.online,

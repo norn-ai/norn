@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Store } from '../store/core.ts';
-import { Topics } from './topics.ts';
+import type { Handovers } from './handovers.ts';
 import { Tasks } from '../tasks/task-core.ts';
 import { Judgments } from '../messages/draft-judgments.ts';
 import { ApiDigests } from './api-digests.ts';
@@ -139,7 +139,12 @@ test('the context of the live topics: title, goal, chat, the machine and pane of
       to: { chatId: '7001', chatName: '火山发文平台映射', chatType: 'group', replyTo: '7301', thread: true },
     });
     const before = tasks.list().length,
-      { topics } = new ApiDigests(f.store, { channel, judgments: noJudgments, topics: {} as Topics, tasks }).context(),
+      { topics } = new ApiDigests(f.store, {
+        channel,
+        judgments: noJudgments,
+        handovers: {} as Handovers,
+        tasks,
+      }).context(),
       at = f.at;
     assert.deepEqual(topics, [
       {
@@ -213,7 +218,7 @@ test('the context says whether a draft that went out was sent by the judgment or
     judgments.judge(byJudge.id, { send: true, reason: '通知', dryRun: false, at: 2 }, 'sent');
     const byOwner = await send('所有者点的');
     judgments.judge(byOwner.id, { send: false, reason: '要问', dryRun: false, at: 2 }, 'asked');
-    const [c] = new ApiDigests(f.store, { channel, judgments, topics: {} as Topics, tasks }).context().topics;
+    const [c] = new ApiDigests(f.store, { channel, judgments, handovers: {} as Handovers, tasks }).context().topics;
     const sentBy = (text: string) => c.drafts.find((d) => d.text === text)?.sentBy;
     assert.deepEqual([sentBy('判断发的'), sentBy('所有者点的')], ['judge', 'owner']);
   } finally {
@@ -270,8 +275,12 @@ test('the context keeps the latest 10 sources and 10 drafts of a topic, each tex
     );
     await slow.decide(sent.id, true);
     f.store.data.topics[0].taskId = s.id;
-    let [c] = new ApiDigests(f.store, { channel, judgments: noJudgments, topics: {} as Topics, tasks: slow }).context()
-      .topics;
+    let [c] = new ApiDigests(f.store, {
+      channel,
+      judgments: noJudgments,
+      handovers: {} as Handovers,
+      tasks: slow,
+    }).context().topics;
     assert.deepEqual(
       c.drafts.map((d) => [d.text, d.state, d.sent]),
       [
@@ -281,7 +290,12 @@ test('the context keeps the latest 10 sources and 10 drafts of a topic, each tex
     );
     assert.equal(awaiting.state, 'awaiting');
     f.store.data.topics[0].taskId = task.id;
-    [c] = new ApiDigests(f.store, { channel, judgments: noJudgments, topics: {} as Topics, tasks }).context().topics;
+    [c] = new ApiDigests(f.store, {
+      channel,
+      judgments: noJudgments,
+      handovers: {} as Handovers,
+      tasks,
+    }).context().topics;
     assert.equal('exchanges' in c, false, 'the conversation is read from the agent, not from Bridge');
     assert.deepEqual(
       c.sources.map((x) => x.messageId),
@@ -297,7 +311,12 @@ test('one live topic is read with a longer stretch than the list shows: the late
   const f = contextFixture();
   try {
     await longConversation(f, 12);
-    const digests = new ApiDigests(f.store, { channel, judgments: noJudgments, topics: {} as Topics, tasks: f.tasks }),
+    const digests = new ApiDigests(f.store, {
+        channel,
+        judgments: noJudgments,
+        handovers: {} as Handovers,
+        tasks: f.tasks,
+      }),
       answer: Answer = digests.topic('t1');
     assert.equal(answer.status, 200);
     const topic = answer.body.topic;
@@ -325,7 +344,7 @@ test('one topic of more than 20 sources and drafts shows the latest 20 of each',
     const { body }: Answer = new ApiDigests(f.store, {
         channel,
         judgments: noJudgments,
-        topics: {} as Topics,
+        handovers: {} as Handovers,
         tasks: f.tasks,
       }).topic('t1'),
       { topic } = body;
@@ -340,7 +359,12 @@ test('one topic of more than 20 sources and drafts shows the latest 20 of each',
 test('reading one topic refuses what is not a live topic: 404 unknown_topic, 409 topic_not_live for one that ended, 400 invalid_request without an id; a topic without a task is read without making one', () => {
   const f = contextFixture();
   try {
-    const digests = new ApiDigests(f.store, { channel, judgments: noJudgments, topics: {} as Topics, tasks: f.tasks }),
+    const digests = new ApiDigests(f.store, {
+        channel,
+        judgments: noJudgments,
+        handovers: {} as Handovers,
+        tasks: f.tasks,
+      }),
       before = f.tasks.list().length;
     assert.deepEqual(digests.topic('gone'), { status: 404, body: { error: '话题不存在', code: 'unknown_topic' } });
     assert.deepEqual(digests.topic('t2'), {

@@ -10,6 +10,9 @@ import type { Store } from '../store/core.ts';
 import type { App, Binding, Machine, Person, Topic } from '../store/state.ts';
 import type { OpenedTopic } from '../topics/opened-topics.ts';
 import type { Topics } from '../topics/topics.ts';
+import type { Lifecycle } from '../topics/lifecycle.ts';
+import type { Adoption } from '../topics/adoption.ts';
+import type { Handovers } from '../topics/handovers.ts';
 import type { Tasks } from './task-core.ts';
 import type { Outcome } from './task-types.ts';
 import type { Platforms } from '../feishu/platform.ts';
@@ -96,20 +99,19 @@ type Deps = {
   topics: Pick<
     Topics,
     | 'queue'
-    | 'alive'
     | 'caller'
     | 'callerAgent'
     | 'topicOfAgent'
-    | 'bind'
     | 'begin'
     | 'task'
     | 'update'
     | 'deliver'
     | 'reply'
-    | 'takesMessages'
     | 'openedByOwner'
-    | 'openedByCaller'
   >;
+  lifecycle: Pick<Lifecycle, 'alive' | 'takesMessages'>;
+  adoption: Pick<Adoption, 'bind'>;
+  handovers: Pick<Handovers, 'openedByCaller'>;
   tasks: Pick<Tasks, 'get'>;
   app: (id: string) => App;
   online: (m: Machine) => boolean;
@@ -170,7 +172,7 @@ export class AgentTasks {
     if (view.state !== 'open') throw Error('任务已经结束，不用再结束');
     if (outcome === 'achieved' && view.deliveries.some((d) => d.state === 'awaiting' || d.state === 'sending'))
       throw Error('还有草稿在等所有者确认：等所有者处理完再以 achieved 结束，或者所有者说不要了就用 dropped');
-    const agent = await this.deps.topics.alive(this.deps.app(t.appId), t);
+    const agent = await this.deps.lifecycle.alive(this.deps.app(t.appId), t);
     this.deps.topics.update(t, { endRequest: { outcome, reason, stateSeq: agent?.stateSeq ?? null } });
     return { task, outcome, reason };
   }
@@ -191,7 +193,7 @@ export class AgentTasks {
       title = clip(text(request.title, 'title（话题的标题）'), titleLimit);
     const b = this.binding(name);
     const a = this.deps.app(b.appId);
-    const t = await this.deps.topics.bind(a, b, m, agent, {
+    const t = await this.deps.adoption.bind(a, b, m, agent, {
       title,
       post: () => postRoot(this.store, this.deps.send, a, b.chatId, rootText(title)),
     });
@@ -280,7 +282,7 @@ export class AgentTasks {
         '这个 Agent 不属于任何进行中的飞书话题，Bridge 只记得话题里的 Agent 开的话题：你没有开过能列出的话题',
       );
     }
-    return this.deps.topics.openedByCaller(topic);
+    return this.deps.handovers.openedByCaller(topic);
   }
   // targets: what open can name. Every project can be named, though a group works only in its own; the agent configurations are those that
   // can start a topic of the calling agent now, under the rules of routing, as the topics of a member's agent only get those open to
@@ -342,7 +344,7 @@ export class AgentTasks {
     const b = this.store.data.bindings.find((x) => x.id === asked.bindingId);
     if (!b || !b.enabled) throw Error(`话题「${asked.title}」所在的聊天已经不存在或已停用，不能接着问`);
     if (asked.adopted) throw Error(`话题「${asked.title}」是接管了已有 Agent 的话题，不能接着问`);
-    if (!this.deps.topics.takesMessages(asked))
+    if (!this.deps.lifecycle.takesMessages(asked))
       throw Error(`话题「${asked.title}」现在不能接收消息：它的 Agent 已经结束，Bridge 也不能再启动它`);
     const body = askText(request.text);
     const a = this.deps.app(asked.appId);

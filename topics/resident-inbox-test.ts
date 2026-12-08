@@ -43,9 +43,9 @@ test('a digest for a session of the resident agent waits in the inbox of the cha
   try {
     await f.send({ messageId: 'om_1', content: '早' });
     const [t] = f.store.data.topics;
-    assert.deepEqual(f.topics.hold(t, { key: 'k1', text: '群里有人问周报' }), { created: true, pending: 1 });
-    assert.deepEqual(f.topics.hold(t, { key: 'k1', text: '群里有人问周报' }), { created: false, pending: 1 });
-    await f.topics.drainInbox(f.b);
+    assert.deepEqual(f.topics.handovers.hold(t, { key: 'k1', text: '群里有人问周报' }), { created: true, pending: 1 });
+    assert.deepEqual(f.topics.handovers.hold(t, { key: 'k1', text: '群里有人问周报' }), { created: false, pending: 1 });
+    await f.topics.resident.drainInbox(f.b);
     assert.deepEqual(promptsTo(f, 'a1'), [firstOfDay('早')], 'the turn of the owner message is under way');
     await f.topics.sync(f.m, turnEndedList(f, 2));
     assert.equal(promptsTo(f, 'a1').at(-1), `${digestLead}\n\n群里有人问周报`);
@@ -266,7 +266,7 @@ test('turning the resident agent of a direct chat off drops what waits for it at
     await f.send({ messageId: 'om_2', content: '在吗' });
     assert.deepEqual(waitingFor(f), ['早', '在吗']);
     changeBinding(f.b, { resident: null }, f.store.data);
-    await f.topics.bindingChanged(f.b);
+    await f.topics.resident.bindingChanged(f.b);
     assert.deepEqual(waitingFor({ store: new Store(f.dir) }), []);
     assert.deepEqual(
       f.unreacted.map((u) => u[1]),
@@ -277,7 +277,7 @@ test('turning the resident agent of a direct chat off drops what waits for it at
       '个人助手：这个聊天已经没有常驻 Agent，在等它的 2 条消息已丢弃',
     ]);
     changeBinding(f.b, { resident: residentSetting }, f.store.data);
-    await f.topics.bindingChanged(f.b);
+    await f.topics.resident.bindingChanged(f.b);
     delete f.fake.fail.launch;
     await f.send({ messageId: 'om_3', content: '今天有什么安排' });
     const t = f.store.data.topics.at(-1)!;

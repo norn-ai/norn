@@ -26,6 +26,7 @@ import type {
 import type { Routed } from '../topics/agent-start.ts';
 import type { ConsoleSchedule } from '../server/console-state.ts';
 import type { Topics } from '../topics/topics.ts';
+import type { Lifecycle } from '../topics/lifecycle.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { MachineRuntime } from '../machines/machine-runtime.ts';
 import type { AgentState } from '../machines/runtime.ts';
@@ -159,7 +160,8 @@ type Asked = {
 };
 
 type Deps = {
-  topics: Pick<Topics, 'queue' | 'alive' | 'prompt' | 'notify' | 'post' | 'topicOfAgent'>;
+  topics: Pick<Topics, 'queue' | 'prompt' | 'notify' | 'post' | 'topicOfAgent'>;
+  lifecycle: Pick<Lifecycle, 'alive'>;
   runtime: MachineRuntime;
   askModel: AskModel;
   prepareWorkspace: Operations['prepareWorkspace'];
@@ -181,6 +183,7 @@ type Deps = {
 export class Schedules {
   declare store: Store;
   declare topics: Deps['topics'];
+  declare lifecycle: Deps['lifecycle'];
   declare runtime: MachineRuntime;
   declare askModel: AskModel;
   declare prepareWorkspace: Operations['prepareWorkspace'];
@@ -206,6 +209,7 @@ export class Schedules {
     store: Store,
     {
       topics,
+      lifecycle,
       runtime,
       askModel,
       prepareWorkspace,
@@ -226,6 +230,7 @@ export class Schedules {
   ) {
     this.store = store;
     this.topics = topics;
+    this.lifecycle = lifecycle;
     this.runtime = runtime;
     this.askModel = askModel;
     this.prepareWorkspace = prepareWorkspace;
@@ -1105,7 +1110,7 @@ export class Schedules {
     if (!t || !b || !['starting', 'ready'].includes(t.state)) return this.ended(s, t, { due, at });
     await this.topics.queue(t, async () => {
       const a = this.app(t.appId);
-      const agent = await this.topics.alive(a, t);
+      const agent = await this.lifecycle.alive(a, t);
       if (!agent) return this.ended(s, t, { due, at });
       if (agent.status === 'blocked') return this.record(s, { due, at, outcome: 'skipped', reason: blockedReason });
       const n = s.count + 1;

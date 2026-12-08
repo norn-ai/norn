@@ -225,6 +225,7 @@ const platforms = new Platforms(store, {
 // Its first check comes one interval after the start, once the apps have had time to connect.
 const schedules = new Schedules(store, {
   topics,
+  lifecycle: topics.lifecycle,
   runtime,
   askModel,
   prepareWorkspace: ops.prepareWorkspace,
@@ -244,8 +245,8 @@ const apiTopics = new ApiTopics(store, {
     chatName: (...args) => platforms.chatName(...args),
   }),
   apiSetup = new ApiSetup(store, { schedules, chatName: (...args) => platforms.chatName(...args) }),
-  apiDigests = new ApiDigests(store, { topics, tasks, judgments, channel }),
-  apiResident = new ApiResident(store, { topics }),
+  apiDigests = new ApiDigests(store, { handovers: topics.handovers, tasks, judgments, channel }),
+  apiResident = new ApiResident(store, { residentSessions: topics.resident }),
   topicDetail = new TopicDetail(store, {
     tasks,
     getMessage: (app, messageId) => platforms.getMessage(app, messageId),
@@ -254,6 +255,7 @@ const apiTopics = new ApiTopics(store, {
 const messages = new Messages(store, {
   tasks,
   topics,
+  handovers: topics.handovers,
   app: (id) => platforms.app(id),
   owner,
   channel,
@@ -268,6 +270,9 @@ const messages = new Messages(store, {
 const apiDrafts = new ApiDrafts(store, { tasks, judgments, messages });
 const agentTasks = new AgentTasks(store, {
   topics,
+  lifecycle: topics.lifecycle,
+  adoption: topics.adoption,
+  handovers: topics.handovers,
   tasks,
   app: (id) => platforms.app(id),
   online: (m) => clients.online(m.id),
@@ -336,7 +341,7 @@ const agentKnowledge = new AgentKnowledge(store, knowledge, {
   resolveTopic: async (m, agent) => {
     const t = topics.topicOfAgent(m, agent);
     if (!t) return undefined;
-    return (await topics.queue(t, () => topics.alive(platforms.app(t.appId), t))) ? t : undefined;
+    return (await topics.queue(t, () => topics.lifecycle.alive(platforms.app(t.appId), t))) ? t : undefined;
   },
   resolveSchedule: (m, agent) => schedules.activeScheduleOfAgent(m, agent),
   messageTime: (topic, messageId) => {
@@ -614,11 +619,11 @@ const server = http.createServer(async (req, res) => {
       changeBinding(x, b, store.data);
       store.save();
       store.log('会话绑定', `${x.name}：${bindingTarget(x, store.data)}，之后新开的话题生效`);
-      void topics.bindingChanged(x);
+      void topics.resident.bindingChanged(x);
     } else if (p === '/api/bindings/remove') {
       store.data.bindings = store.data.bindings.filter((x) => x.id !== b.id);
       store.save();
-      topics.unbind(b.id);
+      topics.lifecycle.unbind(b.id);
     } else if (p === '/api/schedules/save') {
       if (typeof b.id === 'string' && b.id.trim()) {
         const existing = schedules.get(b.id.trim());
@@ -690,8 +695,8 @@ const poll = setInterval(() => {
 // The workspaces of topics that ended long ago are removed once a day (see Topics.sweep); the first sweep waits for the clients to connect.
 // Held drafts whose time is up go to the owner, and cards that could not be posted are tried again (see Messages.sweep).
 const judging = setInterval(() => void messages.sweep(), 5000);
-const sweeping = setInterval(() => topics.sweep(), 24 * 3600000),
-  firstSweep = setTimeout(() => topics.sweep(), 5 * 60000);
+const sweeping = setInterval(() => topics.lifecycle.sweep(), 24 * 3600000),
+  firstSweep = setTimeout(() => topics.lifecycle.sweep(), 5 * 60000);
 for (const a of store.data.apps)
   if (a.enabled)
     platforms

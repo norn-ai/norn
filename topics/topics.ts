@@ -19,7 +19,6 @@ import { Adoption } from './adoption.ts';
 import { Handovers, waitingHandovers } from './handovers.ts';
 import { ResidentSessions } from './resident-sessions.ts';
 import { Lifecycle } from './lifecycle.ts';
-import type { Bind } from './adoption.ts';
 import type { TopicFields, Message, Inbound } from './topic-state.ts';
 import type { Store, Operations } from '../store/core.ts';
 import type { MachineRuntime } from '../machines/machine-runtime.ts';
@@ -261,8 +260,8 @@ export class Topics {
       update: (t, fields) => this.update(t, fields),
       notify: (a, t, text) => this.notify(a, t, text),
       relay: (t, r) => this.relay(t, r),
-      alive: (a, t) => this.alive(a, t),
-      end: (a, t, text, reason) => this.end(a, t, text, reason),
+      alive: (a, t) => this.lifecycle.alive(a, t),
+      end: (a, t, text, reason) => this.lifecycle.end(a, t, text, reason),
       now: () => this.now(),
     });
     this.handovers = new Handovers({
@@ -271,7 +270,7 @@ export class Topics {
       tasks,
       app: (id) => this.app(id),
       now: () => this.now(),
-      alive: (a, t) => this.alive(a, t),
+      alive: (a, t) => this.lifecycle.alive(a, t),
       update: (t, fields) => this.update(t, fields),
       post: (t, content) => this.post(t, content),
       openCot: (a, t, origin, agent) => this.cot.open(a, t, origin, agent),
@@ -353,10 +352,6 @@ export class Topics {
     // The end of the task of a topic that an agent opened is told to the topic that opened it (see observeTask). The task core keeps where the
     // observer got to, so an end is told once, also across a restart.
     tasks.observe('opener-notices', (r) => this.handovers.observeTask(r));
-  }
-  // In-flight card click promises across request cards and adopt pickers.
-  get answering(): Map<string, Promise<unknown>> {
-    return new Map([...this.requestCards.answering, ...this.adoption.answering]);
   }
   // A routed message. Never rejects: failures end up as topic states, notices in the thread or error logs.
   async handle(a: App, b: Binding, msg: Inbound) {
@@ -445,18 +440,6 @@ export class Topics {
   // The topic of binding b whose thread has root rootId: a work topic, since the resident agent of a direct chat has no thread of its own.
   workTopic(b: Binding, rootId: string) {
     return this.store.data.topics.find((x) => x.bindingId === b.id && x.rootId === rootId && !x.resident);
-  }
-  drainInbox(b: Binding) {
-    return this.resident.drainInbox(b);
-  }
-  bindingChanged(b: Binding) {
-    return this.resident.bindingChanged(b);
-  }
-  noticeResident(b: Binding, opts: { key: string; text: string }) {
-    return this.resident.notice(b, opts);
-  }
-  openedByCaller(t: Topic) {
-    return this.handovers.openedByCaller(t);
   }
   // How the task of topic t stands; a topic that has no task yet counts as open.
   taskState(t: Topic): TaskState {
@@ -568,7 +551,7 @@ export class Topics {
   // agent works in no such topic.
   async caller(m: Machine, request: { agent?: unknown }, command: string) {
     const t = this.topicOfAgent(m, this.callerAgent(m, request, command));
-    if (!t || !(await this.queue(t, () => this.alive(this.app(t.appId), t))))
+    if (!t || !(await this.queue(t, () => this.lifecycle.alive(this.app(t.appId), t))))
       throw Object.assign(Error(`这个 Agent 不属于任何进行中的飞书话题：${command} 只能由飞书话题里的 Agent 运行`), {
         code: 'no_topic',
       });
@@ -674,21 +657,6 @@ export class Topics {
   openedByOwner(t: Topic) {
     return t.opener?.owner !== false;
   }
-  alive(a: App, t: Topic) {
-    return this.lifecycle.alive(a, t);
-  }
-  end(a: App, t: Topic, text: string | undefined, reason: string) {
-    return this.lifecycle.end(a, t, text, reason);
-  }
-  takesMessages(t: Topic) {
-    return this.lifecycle.takesMessages(t);
-  }
-  sweep() {
-    return this.lifecycle.sweep();
-  }
-  unbind(bindingId: string) {
-    return this.lifecycle.unbind(bindingId);
-  }
   // Takes the agent list of machine m after each refresh (see AgentState in runtime.ts). The linked agent of a ready topic reports replySeq,
   // the seq of its latest reply (none for a runtime that keeps no replies), stateSeq, which grows with every status change, requestIds, and
   // its agent session, which the topic records right away (see keepSession). In the topic's queue, so that they never overlap with prompts:
@@ -732,7 +700,7 @@ export class Topics {
           return enqueue(this.topicQueues, t.id, async () => {
             if (!agent) {
               if (cards) await this.requestCards.sync(m, t, ids);
-              await this.alive(this.app(t.appId), t);
+              await this.lifecycle.alive(this.app(t.appId), t);
               return;
             }
             try {
@@ -771,15 +739,6 @@ export class Topics {
   click(a: App, evt: Click) {
     if (evt.action?.value?.adopt) return this.adoption.choose(a, evt);
     return this.requestCards.click(a, evt);
-  }
-  bind(a: App, b: Binding, m: Machine, agent: string, opts: Bind) {
-    return this.adoption.bind(a, b, m, agent, opts);
-  }
-  candidates() {
-    return this.adoption.candidates();
-  }
-  held(m: string, ref: string) {
-    return this.adoption.held(m, ref);
   }
   // The id of the task of topic t, which it gets now if it has none: its goal is the message that opened the topic, or its title when that has
   // no text (or 'Feishu topic' when the title is empty too). A topic that began before tasks, and an adopted one, get theirs the first time something needs it.
@@ -823,9 +782,6 @@ export class Topics {
       this.store.log('话题任务', `${t.agentName}：任务没有结束，${brief(e)}`, 'error');
       await this.notify(this.app(t.appId), t, `任务没有结束：${brief(e)}`);
     }
-  }
-  hold(t: Topic, opts: { key: string; text: string; notice?: string }) {
-    return this.handovers.hold(t, opts);
   }
   // Sends the agent's replies after t.replySeq, up to seq from the agent list, into the thread.
   async pull(m: Machine, t: Topic, seq: number) {

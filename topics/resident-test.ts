@@ -232,7 +232,7 @@ test('a resident agent that exits ends its session quietly; what waits for it go
       { id: 'h1', text: '[Bridge] 你开的话题有结果了', notice: '' },
       { kind: '话题进展', notGiven: (why) => why },
     );
-    await f.topics.drainInbox(f.b);
+    await f.topics.resident.drainInbox(f.b);
     f.rt.agents.length = 0;
     await f.topics.sync(f.m, []);
     // The session ends quietly, and what waited begins the next session, whose first prompt carries it.
@@ -271,7 +271,12 @@ test('the live topics that a trusted caller reads leave out the resident session
     await f.send({ messageId: 'om_1', content: '你好' });
     f.b.resident = undefined;
     await f.send({ messageId: 'om_2', content: '修一下登录页' });
-    const digests = new ApiDigests(f.store, { channel, judgments: noJudgments, topics: f.topics, tasks: f.tasks });
+    const digests = new ApiDigests(f.store, {
+      channel,
+      judgments: noJudgments,
+      handovers: f.topics.handovers,
+      tasks: f.tasks,
+    });
     assert.deepEqual(
       digests.context().topics.map((t) => t.title),
       ['修一下登录页'],
@@ -485,6 +490,7 @@ test('what a resident session brings in through bridge-message shows in the main
     const messages = new Messages(f.store, {
       tasks: f.tasks,
       topics: f.topics,
+      handovers: f.topics.handovers,
       app: f.deps.app,
       owner: () => f.m,
       channel: () => 'fake-chat',
@@ -532,7 +538,7 @@ test('the confirmation card of a schedule goes where a resident session talks, a
     };
     f.store.data.topics.push(opened);
     f.topics.handovers.tellOpener(opened, { kind: 'blocked' }, 5);
-    await f.topics.drainInbox(f.b);
+    await f.topics.resident.drainInbox(f.b);
     const session = f.store.data.topics.at(-1)!;
     await f.topics.queue(session, async () => {});
     assert.deepEqual(

@@ -136,11 +136,13 @@ function setup(name: string) {
     return new Schedules(s, {
       topics: {
         queue: async (_t, fn) => fn(),
-        alive: async () => undefined,
         prompt: async () => undefined,
         notify: async () => {},
         post: async () => 'om_reply_1',
         topicOfAgent: () => undefined,
+      },
+      lifecycle: {
+        alive: async () => undefined,
       },
       runtime,
       askModel: async () => '',
@@ -444,8 +446,6 @@ test('AgentSchedules lists, shows runs, pauses, resumes, removes, and updates ta
   const cards: object[] = [];
   const agentSchedules = new AgentSchedules(f.store, {
     topics: {
-      queue: async (_t, fn) => fn(),
-      alive: async () => undefined,
       caller: async () => topic,
       callerAgent: () => topic.agent,
       post: async (_t, content) => {

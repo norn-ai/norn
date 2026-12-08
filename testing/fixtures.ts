@@ -755,7 +755,7 @@ export async function requestTopic(...requests: AgentRequest[]) {
         operator: { openId },
         action: { tag: 'button', value, formValue },
       } as Click),
-    settled: () => Promise.all(f.topics.answering.values()),
+    settled: () => Promise.all([...f.topics.requestCards.answering.values(), ...f.topics.adoption.answering.values()]),
   };
 }
 // The prompts that the agents of fixture f were given, in order.
@@ -823,7 +823,7 @@ export async function adoptFixture(binding?: Partial<Binding>) {
         operator: { openId },
         action: { tag: 'button', name: 'submit', value: { adopt: true, render }, formValue: formValue(adopt) },
       } as Click),
-    settled: () => Promise.all(f.topics.answering.values()),
+    settled: () => Promise.all([...f.topics.requestCards.answering.values(), ...f.topics.adoption.answering.values()]),
     // Sends /adopt, which mentions the bot, and submits agent adopt on its picker, which is reply om_bot_<n>.
     async adopt(rootId: string, adopt: unknown, n = 1) {
       await f.send({ messageId: rootId, content: '/adopt', mentionedBot: true });
@@ -833,7 +833,7 @@ export async function adoptFixture(binding?: Partial<Binding>) {
         operator: { openId: 'ou_user' },
         action: { tag: 'button', name: 'submit', value: { adopt: true, render: n }, formValue: formValue(adopt) },
       } as Click);
-      await Promise.all(f.topics.answering.values());
+      await Promise.all([...f.topics.requestCards.answering.values(), ...f.topics.adoption.answering.values()]);
       return f.store.data.topics.find((t) => t.rootId === rootId);
     },
   };
@@ -852,6 +852,9 @@ export async function selfBindFixture() {
     post = { failing: null as Error | null };
   const api = new AgentTasks(f.store, {
     topics: f.topics,
+    lifecycle: f.topics.lifecycle,
+    adoption: f.topics.adoption,
+    handovers: f.topics.handovers,
     tasks: f.tasks,
     app: f.deps.app,
     online: f.deps.online,
@@ -898,6 +901,7 @@ export function scheduleFixture(options: TopicOptions = {}) {
   let n = 0;
   const schedules = new Schedules(f.store, {
     topics: f.topics,
+    lifecycle: f.topics.lifecycle,
     runtime: f.topics.runtime,
     askModel: f.topics.askModel,
     prepareWorkspace: f.topics.prepareWorkspace,
@@ -1297,6 +1301,9 @@ export async function askFixture() {
     post = { failing: null as Error | null };
   const api = new AgentTasks(f.store, {
     topics: f.topics,
+    lifecycle: f.topics.lifecycle,
+    adoption: f.topics.adoption,
+    handovers: f.topics.handovers,
     tasks: f.tasks,
     app: (id) => f.topics.app(id),
     online: f.deps.online,
@@ -1405,6 +1412,9 @@ export function residentOpener() {
   const f = residentFixture();
   const api = new AgentTasks(f.store, {
     topics: f.topics,
+    lifecycle: f.topics.lifecycle,
+    adoption: f.topics.adoption,
+    handovers: f.topics.handovers,
     tasks: f.tasks,
     app: f.deps.app,
     online: f.deps.online,

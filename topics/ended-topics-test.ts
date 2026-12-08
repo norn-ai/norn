@@ -291,10 +291,10 @@ test('a daily sweep removes the workspace of a topic that ended or failed more t
     { t } = f;
   try {
     f.clock.at += 7 * day;
-    await f.topics.sweep();
+    await f.topics.lifecycle.sweep();
     assert.deepEqual([f.dropped, t.swept], [[], undefined]);
     f.clock.at += 1;
-    await f.topics.sweep();
+    await f.topics.lifecycle.sweep();
     assert.deepEqual(f.dropped, [
       [
         'm',
@@ -309,7 +309,7 @@ test('a daily sweep removes the workspace of a topic that ended or failed more t
     }
     assert.equal(new Store(f.dir).data.topics[0].swept, true);
     f.clock.at += day;
-    await f.topics.sweep();
+    await f.topics.lifecycle.sweep();
     assert.equal(f.dropped.length, 1);
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
     assert.deepEqual(
@@ -320,10 +320,10 @@ test('a daily sweep removes the workspace of a topic that ended or failed more t
     f.rt.agents = [];
     await f.topics.sync(f.m, []);
     f.clock.at += 7 * day;
-    await f.topics.sweep();
+    await f.topics.lifecycle.sweep();
     assert.equal(f.dropped.length, 1);
     f.clock.at += 1;
-    await f.topics.sweep();
+    await f.topics.lifecycle.sweep();
     assert.equal(f.dropped.length, 2);
   } finally {
     f.close();
@@ -351,7 +351,7 @@ test('the sweep leaves alone the topics that run, ended 7 days ago or less, are 
     f.clock.at += 8 * day;
     const offline = '机器 machine-b 离线：它的 Bridge 客户端没有连上';
     f.fake.fail.remove = coded('client_offline', offline);
-    await f.topics.sweep();
+    await f.topics.lifecycle.sweep();
     const tried = () => f.dropped.map((d) => (d[1] as Sent).topicId).sort();
     assert.deepEqual(tried(), [failed.id, t.id].sort());
     assert.deepEqual([t.swept, failed.swept, gone.swept], [undefined, undefined, true]);
@@ -368,7 +368,7 @@ test('the sweep leaves alone the topics that run, ended 7 days ago or less, are 
     );
     delete f.fake.fail.remove;
     f.dropped.length = 0;
-    await f.topics.sweep();
+    await f.topics.lifecycle.sweep();
     assert.deepEqual(tried(), [failed.id, t.id].sort());
     assert.deepEqual(
       [t.swept, failed.swept, running.swept, adopted.swept, legacy.swept],
