@@ -84,11 +84,11 @@ Agent 查找和阅读平台上的 skill，所有者在命令行管理 skill，�
 
 ### 安装
 
-在 Agent 的 PATH 上放一个 `bridge-skill`，用 Node.js 24 运行 Bridge 目录里的 `bin/bridge-skill.ts`，例如保存为 `~/.local/bin/bridge-skill` 并 `chmod +x`：
+在 Agent 的 PATH 上放一个 `bridge-skill`，用 Node.js 24 运行 `current` 指向的发布版里的 `bin/bridge-skill.ts`（见 [部署和配置](setup.md) 的「Agent 命令的包装脚本」），例如保存为 `~/.local/bin/bridge-skill` 并 `chmod +x`：
 
 ```sh
 #!/bin/sh
-exec "$HOME/.local/share/fnm/node-versions/v24.13.0/installation/bin/node" "$HOME/<Bridge 目录相对 home 的路径>/bin/bridge-skill.ts" "$@"
+exec "$HOME/.local/share/fnm/node-versions/v24.13.0/installation/bin/node" "$HOME/apps/norn/current/bin/bridge-skill.ts" "$@"
 ```
 
 和 `bridge-schedule` 的一样：Node.js 的路径和客户端的 systemd 服务用同一个，只用 Node.js 自带的模块，读操作要这台机器运行客户端。Codex 没有沙箱（见 [自动化任务](automation.md) 的「Codex 没有沙箱」），`bridge-skill` 同样能连上客户端；`read` 放进存放目录的文件由客户端写，不受 Agent 沙箱的限制。

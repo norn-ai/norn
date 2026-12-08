@@ -29,5 +29,8 @@
 ## 提交和部署
 
 - 提交用小写的 conventional commit（`feat`、`fix`、`refactor`、`docs`、`test` 加 scope），一个提交只做一件事，正文写清为什么。
-- 分支：日常改动在 `dev` 上，测试通过后推到 origin。`main` 是线上正在运行的版本：每次部署后把 `main` 快进到这次部署的提交并推送，回滚时以 `main` 为准。功能分支和 worktree 合进 `dev` 后删掉。
-- 部署前先备份每台机器上的安装目录和控制面的状态文件。协议版本变了时，先更新各机器的客户端，再更新控制面：旧控制面会拒绝新客户端，控制面更新后客户端自己重连。
+- 分支：日常改动在 `dev` 上，测试通过后推到 origin。功能分支和 worktree 合进 `dev` 后删掉。
+- `main` 是发布的线：推到 `main` 的每个提交都由 GitHub Actions 跑完测试后打包成发布版 `norn-<提交的前 12 位>`（见 `docs/releases.md`）。只把要上线的提交快进到 `main`，不在 `main` 上做别的提交，也不让它倒退。
+- 部署：把 `main` 快进到要上线的提交并推送，等工作流发布出这个发布版，在控制面所在的机器上运行 `norn update`。它让控制面和所有机器一起换过去，协议版本变了也不用分先后。运行之前备份控制面的状态目录（`~/apps/norn/state`）：新的发布版可能迁移状态文件。
+- 回滚：`norn update --to <提交>`，旧的发布版还在每台机器上时不用重新下载。`main` 不跟着倒退；修好之后照常推新的提交到 `main` 再更新。
+- 协议版本变了时在 `machines/link.ts` 的历史里写清旧客户端会怎样；发布版接口（`GET /api/client/release` 和 `/api/client/release/<ID>`）、安装包的格式、入口的 `--check` 和 `releases/launcher.mts` 是不同版本之间的衔接，不能改，见 `docs/releases.md` 的「不随版本变化的部分」。

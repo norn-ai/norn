@@ -1,6 +1,6 @@
 # 部署和配置
 
-Bridge 是 norn 的控制面：它经每台机器上的 Bridge 客户端连接那台机器的运行时（默认是 Herdr），把飞书聊天路由到运行时里的 Agent。每个飞书话题对应运行时里的一个 Agent 会话，细节见 [话题](topics.md)。这份文档讲怎么把 Bridge 和客户端跑起来、需要配置什么：依赖、启动控制面、环境变量、模型服务、机器上的客户端（安装、配置、systemd、运行命令的环境、代理）、所有者通道、Agent 命令的包装脚本、飞书应用、状态目录、管理台，以及目前支持的消息和卡片类型。
+Bridge 是 norn 的控制面：它经每台机器上的 Bridge 客户端连接那台机器的运行时（默认是 Herdr），把飞书聊天路由到运行时里的 Agent。每个飞书话题对应运行时里的一个 Agent 会话，细节见 [话题](topics.md)。这份文档讲怎么把 Bridge 和客户端跑起来、需要配置什么：依赖、启动控制面、按发布版安装一台机器（服务、launchd、包装脚本）、环境变量、模型服务、机器上的客户端（配置、运行命令的环境、代理）、所有者通道、Agent 命令的包装脚本、飞书应用、状态目录、管理台，以及目前支持的消息和卡片类型。安装之后怎样更新和回滚，见 [发布和更新](releases.md)。
 
 ## 依赖
 
@@ -18,9 +18,71 @@ npm ci
 npm start
 ```
 
-`npm start` 先用 Vite 构建管理台（输出到 `web/dist/`），构建失败则不会启动。只支持安装完整依赖的源码部署：使用 `npm ci`，不要加 `--omit=dev`，构建工具在开发依赖中。Bridge 目录需要可写。前端未构建时 `/` 与 `/connect` 返回 503。
+`npm start` 先用 Vite 构建管理台（输出到 `web/dist/`），构建失败则不会启动。从源码运行时使用 `npm ci`，不要加 `--omit=dev`，构建工具在开发依赖中。Bridge 目录需要可写。前端未构建时 `/` 与 `/connect` 返回 503。这样从检出目录运行的控制面和客户端适合开发和试用，它们从不自己更新；长期运行的机器按下面「按发布版安装一台机器」安装。
 
 打开 `http://localhost:8080`。首次启动生成 `state/access-key`，使用该文件中的访问密钥登录。状态目录包含应用凭证和会话配置，不应提交到 Git。
+
+## 按发布版安装一台机器
+
+长期运行的每台机器（控制面所在的机器，和每台运行 Agent 的机器）都装成 [发布和更新](releases.md) 里的布局：`~/apps/norn` 下有各个发布版的 `versions/<ID>`、指向正在运行的那个的 `current`、发布版的安装包 `assets/`，以及启动器 `launcher.mts`；控制面的状态目录是 `~/apps/norn/state`。服务运行的是启动器，之后的更新由 `norn update` 完成，不需要再登录机器。下面是第一次安装的步骤，`<ID>` 是发布版的 ID（GitHub 上 release `norn-<ID>` 的那 12 位），Node.js 路径换成这台机器上装的 24.x（怎样查见下面「客户端的 systemd 服务」）。
+
+1. 取发布版的安装包和它的 SHA-256。控制面所在的机器从 GitHub 取：
+
+   ```bash
+   ID=<发布版 ID>
+   mkdir -p ~/norn-download && cd ~/norn-download
+   curl -fLO "https://github.com/norn-ai/norn/releases/download/norn-$ID/norn-$ID.tar.gz"
+   curl -fLO "https://github.com/norn-ai/norn/releases/download/norn-$ID/norn-$ID.tar.gz.sha256"
+   sha256sum -c "norn-$ID.tar.gz.sha256"   # macOS 上是 shasum -a 256 -c
+   ```
+
+   已经有客户端 token 的机器也可以从控制面取控制面正在运行的发布版，不需要访问 GitHub：
+
+   ```bash
+   CP=http://<控制面地址>:8080/api/client/release
+   TOKEN=<这台机器的 token>
+   curl -fsS -H "Authorization: Bearer $TOKEN" "$CP"   # 回答 {"id": "<ID>", "sha256": "<SHA-256>"}
+   curl -fsS -H "Authorization: Bearer $TOKEN" -o "norn-$ID.tar.gz" "$CP/$ID"
+   echo "<SHA-256>  norn-$ID.tar.gz" > "norn-$ID.tar.gz.sha256"
+   sha256sum -c "norn-$ID.tar.gz.sha256"
+   ```
+
+2. 解开，建好布局，检查它能在这台机器上加载：
+
+   ```bash
+   mkdir -p ~/apps/norn/versions/"$ID" ~/apps/norn/assets
+   tar -xzf "norn-$ID.tar.gz" -C ~/apps/norn/versions/"$ID"
+   cp "norn-$ID.tar.gz" "norn-$ID.tar.gz.sha256" ~/apps/norn/assets/
+   ln -sfn "versions/$ID" ~/apps/norn/current
+   cp ~/apps/norn/versions/"$ID"/releases/launcher.mts ~/apps/norn/launcher.mts
+   node ~/apps/norn/current/bin/bridge-client.ts --check   # 控制面所在的机器再检查 bin/bridge-server.ts --check
+   ```
+
+   控制面要有它正在运行的发布版的安装包（`assets/` 里），客户端才能从它取；其他机器留着也无妨。启动器装好以后不随发布版更新，只有它本身变了才需要在每台机器上重新复制（见 [发布和更新](releases.md) 的「启动器」）。
+
+3. 控制面所在的机器：用 systemd 用户服务运行控制面，保存为 `~/.config/systemd/user/herdr-bridge.service`（服务名沿用以前的）：
+
+   ```ini
+   [Unit]
+   Description=norn control plane
+   After=network-online.target
+
+   [Service]
+   WorkingDirectory=%h/apps/norn
+   ExecStart=%h/.local/share/fnm/node-versions/v24.13.0/installation/bin/node %h/apps/norn/launcher.mts server
+   EnvironmentFile=-%h/apps/norn/state/model.env
+   Restart=always
+   RestartSec=2
+
+   [Install]
+   WantedBy=default.target
+   ```
+
+   `PORT`、`BRIDGE_URL`、`BRIDGE_HOSTS` 这类设置写在 `~/.config/systemd/user/herdr-bridge.service.d/` 下的 drop-in 里（`[Service]` 里加 `Environment=...`）；不需要设置 `BRIDGE_STATE`，按发布版安装的控制面默认用 `~/apps/norn/state`。`Restart=always` 让服务在任何退出之后都再启动：控制面切换发布版正是以退出完成的，`RestartSec=2` 让切换只停两秒。控制面要能访问 `api.github.com` 和 GitHub 下载 release 用的地址；需要经代理时，在 drop-in 里设置 `https_proxy` 和 `NODE_USE_ENV_PROXY=1`（只影响控制面自己的请求，客户端不经代理）。
+
+4. 每台运行 Agent 的机器（包括控制面所在的那台）：用 systemd 用户服务或者 launchd 运行客户端，见下面「客户端的 systemd 服务」和「macOS 上的 launchd」，再放好包装脚本（见下面「Agent 命令的包装脚本」）。
+
+5. Linux 上执行 `systemctl --user daemon-reload && systemctl --user enable --now <服务名>`（macOS 上见 launchd 一节），看日志确认启动器运行了这个发布版、客户端连上了控制面。
 
 ## 环境变量
 
@@ -62,11 +124,11 @@ BRIDGE_MODEL_API_KEY=<密钥>
 BRIDGE_MODEL_NAME=<模型名>
 ```
 
-再在控制面的 systemd 用户服务（`herdr-bridge`）的 `[Service]` 里加一行 `EnvironmentFile=-%h/apps/herdr-bridge/state/model.env`（路径按实际部署目录写；开头的 `-` 让文件不存在时服务照常启动，只是没有模型服务），然后 `systemctl --user daemon-reload` 并重启服务。改了这个文件也要重启服务。
+控制面的 systemd 用户服务（`herdr-bridge`）的 `[Service]` 里有一行 `EnvironmentFile=-%h/apps/norn/state/model.env`（见上面「按发布版安装一台机器」；开头的 `-` 让文件不存在时服务照常启动，只是没有模型服务）。改了这个文件要重启服务。
 
 ## 机器上的客户端
 
-每台运行 Agent 的机器（包括 Bridge 所在的这台）运行一个 Bridge 客户端 `bin/bridge-client.ts`。客户端用这台机器自己的 token 主动连接 Bridge 的 HTTP 端口（WebSocket，路径 `/api/client`），保持一条长连接，断开后自己重连。客户端只用 Node.js 自带的模块，机器上有 Node.js 24 就能运行，不需要 `npm install`，也不需要构建管理台：把 Bridge 目录复制过去即可，不用带 `node_modules` 和 `state/`。
+每台运行 Agent 的机器（包括 Bridge 所在的这台）运行一个 Bridge 客户端 `bin/bridge-client.ts`，由启动器运行（见上面「按发布版安装一台机器」）。客户端用这台机器自己的 token 主动连接 Bridge 的 HTTP 端口（WebSocket，路径 `/api/client`），保持一条长连接，断开后自己重连，并跟着控制面运行的发布版更新自己（见 [发布和更新](releases.md)）。客户端只用 Node.js 自带的模块，机器上有 Node.js 24 就能运行，不需要 `npm install`，也不需要构建管理台。
 
 Bridge 在机器上做的每件事（调用 Herdr CLI、建目录、写入和删除附件、准备和删除话题的工作目录、准备 Agent 的启动、起分支名和挑项目、放置 skill）都经这条连接交给客户端，由客户端在本机完成，见 [机器和客户端](machines.md)的「机器上的操作」。Bridge 自己不执行 ssh，也不在本机直接操作机器，所以 Bridge 所在的这台机器同样要装客户端。
 
@@ -95,33 +157,72 @@ Bridge 在机器上做的每件事（调用 Herdr CLI、建目录、写入和删
 
    配置里旧的顶层 `herdr` 项已经不用，客户端遇到它拒绝启动，并说明怎样改成 `runtime.settings.bin`。
 
-3. 用 systemd 用户服务运行客户端，例如保存为 `~/.config/systemd/user/herdr-bridge-client.service`：
+3. 用 systemd 用户服务运行客户端（macOS 见下面「macOS 上的 launchd」）。
 
-   ```ini
-   [Unit]
-   Description=Herdr Bridge client
-   After=network-online.target
+### 客户端的 systemd 服务
 
-   [Service]
-   ExecStart=%h/.local/share/fnm/node-versions/v24.13.0/installation/bin/node %h/<Bridge 目录相对 home 的路径>/bin/bridge-client.ts
-   Restart=on-failure
-   RestartSec=10
+保存为 `~/.config/systemd/user/herdr-bridge-client.service`（服务名沿用以前的）：
 
-   [Install]
-   WantedBy=default.target
-   ```
+```ini
+[Unit]
+Description=norn client
+After=network-online.target
 
-   systemd 不读 shell 的配置，用 fnm 安装的 Node.js 不在服务的 PATH 上，所以 `ExecStart` 写 Node.js 的绝对路径（`%h` 是 home 目录），版本号换成这台机器上装的 24.x。`fnm exec --using=24 -- node -e 'console.log(process.execPath)'` 可以查到这个路径；不要用 `fnm env` 设置的 `fnm_multishells` 下的路径，那是某一次 shell 会话的临时链接。
+[Service]
+ExecStart=%h/.local/share/fnm/node-versions/v24.13.0/installation/bin/node %h/apps/norn/launcher.mts client
+Restart=always
+RestartSec=5
 
-   然后执行 `systemctl --user daemon-reload && systemctl --user enable --now herdr-bridge-client`；退出登录后也要运行时，执行一次 `loginctl enable-linger`。日志在 `journalctl --user -u herdr-bridge-client`。
+[Install]
+WantedBy=default.target
+```
+
+systemd 不读 shell 的配置，用 fnm 安装的 Node.js 不在服务的 PATH 上，所以 `ExecStart` 写 Node.js 的绝对路径（`%h` 是 home 目录），版本号换成这台机器上装的 24.x。`fnm exec --using=24 -- node -e 'console.log(process.execPath)'` 可以查到这个路径；不要用 `fnm env` 设置的 `fnm_multishells` 下的路径，那是某一次 shell 会话的临时链接。启动器用同一个 Node.js 运行发布版的入口，准备发布版时的 `--check` 也用它检查。
+
+`Restart=always` 让服务在任何退出之后都再启动：客户端切换发布版时以状态 0 退出，启动器试运行失败时以状态 1 退出，都要再启动。然后执行 `systemctl --user daemon-reload && systemctl --user enable --now herdr-bridge-client`；退出登录后也要运行时，执行一次 `loginctl enable-linger`。日志在 `journalctl --user -u herdr-bridge-client`，启动器的日志以 `norn-launcher:` 开头。
+
+### macOS 上的 launchd
+
+保存为 `~/Library/LaunchAgents/dev.herdr.bridge-client.plist`（Label 沿用以前的）。launchd 不展开 `~` 和 `$HOME`，路径都写绝对路径，`<用户名>` 换成这台 Mac 的用户名，Node.js 路径换成这台机器上装的 24.x：
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dev.herdr.bridge-client</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/<用户名>/.local/share/fnm/node-versions/v24.13.0/installation/bin/node</string>
+    <string>/Users/<用户名>/apps/norn/launcher.mts</string>
+    <string>client</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>/Users/<用户名>/apps/norn</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+  <key>StandardOutPath</key>
+  <string>/Users/<用户名>/Library/Logs/herdr-bridge/client.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/<用户名>/Library/Logs/herdr-bridge/client.log</string>
+</dict>
+</plist>
+```
+
+`KeepAlive` 为 true 时 launchd 在任何退出之后都再启动它，和 systemd 的 `Restart=always` 一样；`ThrottleInterval` 是两次启动之间至少隔的秒数。日志目录要先建好（`mkdir -p ~/Library/Logs/herdr-bridge`）。加载：`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.herdr.bridge-client.plist`；改了 plist 之后先 `launchctl bootout gui/$(id -u)/dev.herdr.bridge-client` 再加载；手动重启客户端：`launchctl kickstart -k gui/$(id -u)/dev.herdr.bridge-client`（`norn client update` 也是这样重启的）。
 
 客户端直接连接 `url` 里的地址，不经过 `http_proxy`、`https_proxy` 这类变量设置的代理：Node.js 24 自带的 WebSocket 默认不读这些变量。设置了 `NODE_USE_ENV_PROXY=1` 或者 `--use-env-proxy`（让 Node.js 使用这些变量）时，客户端拒绝启动。
 
-读不到配置文件、配置文件权限不对或者内容无效时，客户端以状态 1 退出，systemd 隔 10 秒再启动它。同一台机器的另一个客户端连上 Bridge 时，旧的那个以状态 0 退出，`Restart=on-failure` 不会再拉起它，见 [机器和客户端](machines.md)的「客户端连接」。
+读不到配置文件、配置文件权限不对或者内容无效时，客户端以状态 1 退出，服务隔几秒再启动它。同一台机器的另一个客户端连上 Bridge 时，旧的那个以状态 0 退出、不再重连；服务在任何退出之后都再启动它，再启动的客户端又顶掉新的那个，见 [机器和客户端](machines.md)的「客户端连接」。
 
-所以不要为了试一下而在已经运行着客户端的机器上再运行 `bin/bridge-client.ts`：它会顶掉正在运行的那个，这台机器离线到有人重启服务为止。`bin/bridge-client.ts --help`（或 `-h`）只打印用法，`--check` 只加载客户端的代码（准备发布版时用，见 [发布和更新](releases.md)），带其他任何参数时打印用法错误并以状态 2 退出；这几种情况都不读配置文件、不连接 Bridge。只有不带参数时它才连接。
+所以不要为了试一下而在已经运行着客户端的机器上再运行 `bin/bridge-client.ts`：它会顶掉正在运行的那个，几秒后服务再启动的客户端又把它顶掉，中间这台机器的连接断一下。两台机器配置了同一个 token 时，两边的服务会这样一直轮流顶掉对方，管理台的日志里每隔几秒有一条「替换了之前的连接」，这是配置错误。`bin/bridge-client.ts --help`（或 `-h`）只打印用法，`--check` 只加载客户端的代码（准备发布版时用，见 [发布和更新](releases.md)），带其他任何参数时打印用法错误并以状态 2 退出；这几种情况都不读配置文件、不连接 Bridge。只有不带参数时它才连接。
 
-客户端和 Bridge 要用同一版本的代码，协议版本不同时 Bridge 拒绝连接，管理台的机器卡片显示「客户端被拒绝」和原因；客户端会一直按间隔重试，所以先升级客户端、再升级 Bridge 时，Bridge 升级后客户端自己就能连上。token 不对、Host 不在允许范围内时 Bridge 不知道是哪台机器，原因只出现在客户端的日志里。
+客户端和 Bridge 的协议版本不同时 Bridge 拒绝连接，管理台的机器卡片显示「客户端被拒绝」和原因。按发布版安装的客户端会跟着控制面运行的发布版更新自己，被拒绝时也会（见 [发布和更新](releases.md)），所以更新只需要在控制面所在的机器上运行 `norn update`。token 不对、Host 不在允许范围内时 Bridge 不知道是哪台机器，原因只出现在客户端的日志里。
 
 ## 客户端运行命令的环境
 
@@ -170,14 +271,14 @@ Bridge 以所有者身份读飞书消息和聊天、并在所有者确认后发�
 
 ## Agent 命令的包装脚本
 
-每台运行相关 Agent 的机器像 `bridge-schedule` 一样，在 PATH 上放一个 `bridge-message` 包装脚本，例如保存为 `~/.local/bin/bridge-message` 并 `chmod +x`；Node.js 路径和客户端的 systemd 服务用同一个：
+每台运行 Agent 的机器在 PATH 上为 `bridge-task`、`bridge-message`、`bridge-schedule`、`bridge-skill`、`bridge-call`、`bridge-knowledge` 和 `norn` 各放一个包装脚本，例如 `~/.local/bin/bridge-message`，并 `chmod +x`。它们运行 `current` 指向的发布版里的命令，所以发布版更新之后命令跟着更新，包装脚本不用改；Node.js 路径和客户端的服务用同一个：
 
 ```sh
 #!/bin/sh
-exec "$HOME/.local/share/fnm/node-versions/v24.13.0/installation/bin/node" "$HOME/<Bridge 目录相对 home 的路径>/bin/bridge-message.ts" "$@"
+exec "$HOME/.local/share/fnm/node-versions/v24.13.0/installation/bin/node" "$HOME/apps/norn/current/bin/bridge-message.ts" "$@"
 ```
 
-`bridge-task` 同样放一个包装脚本，例如 `~/.local/bin/bridge-task`，内容与上面相同，只把 `bridge-message.ts` 换成 `bridge-task.ts`。
+其他命令的包装脚本内容相同，只把 `bridge-message.ts` 换成 `bridge-task.ts`、`bridge-schedule.ts`、`bridge-skill.ts`、`bridge-call.ts`、`bridge-knowledge.ts` 或 `norn.ts`。
 
 ## 机器连接
 
@@ -244,7 +345,7 @@ Bridge 在飞书里发的消息都是卡片：
 
 头像只接受 https、1 MB 以内、类型为 `image/png`、`image/jpeg`、`image/gif` 或 `image/webp` 的响应（不接受 SVG，因为 SVG 可以携带脚本，而头像与控制台同源），保存在状态目录的 `avatars/` 下，由需要登录的 `/api/apps/avatar` 提供；下载失败只记录日志，保留旧头像，不影响连接。删除应用时一并删除头像。
 
-状态目录保存机器、应用、项目、Agent 配置、默认的 Agent 配置、绑定、话题、定时任务（见 [自动化任务](automation.md)的「存储」，包括任务文字）、skill(`skills/` 下的文件和状态文件里的索引，见 [Skill 平台](skills.md)的「存储」)、连接日志和机器人头像。
+状态目录（按发布版安装的控制面是 `~/apps/norn/state`，从检出目录运行时是其中的 `state/`，`BRIDGE_STATE` 可以另外指定）保存机器、应用、项目、Agent 配置、默认的 Agent 配置、绑定、话题、定时任务（见 [自动化任务](automation.md)的「存储」，包括任务文字）、skill(`skills/` 下的文件和状态文件里的索引，见 [Skill 平台](skills.md)的「存储」)、连接日志和机器人头像。
 
 话题只保存：
 

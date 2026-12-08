@@ -189,16 +189,16 @@ Bridge 不给 Agent 发密钥：
 
 ### 命令
 
-在 Agent 的 PATH 上放一个 `bridge-schedule`，用 Node.js 24 运行 Bridge 目录里的 `bin/bridge-schedule.ts`。例如保存为 `~/.local/bin/bridge-schedule` 并 `chmod +x`：
+在 Agent 的 PATH 上放一个 `bridge-schedule`，用 Node.js 24 运行 `current` 指向的发布版里的 `bin/bridge-schedule.ts`（见 [部署和配置](setup.md) 的「Agent 命令的包装脚本」）。例如保存为 `~/.local/bin/bridge-schedule` 并 `chmod +x`：
 
 ```sh
 #!/bin/sh
-exec "$HOME/.local/share/fnm/node-versions/v24.13.0/installation/bin/node" "$HOME/<Bridge 目录相对 home 的路径>/bin/bridge-schedule.ts" "$@"
+exec "$HOME/.local/share/fnm/node-versions/v24.13.0/installation/bin/node" "$HOME/apps/norn/current/bin/bridge-schedule.ts" "$@"
 ```
 
 - Node.js 的路径和客户端的 systemd 服务用同一个（见 [部署和配置](setup.md) 的「机器上的客户端」），不依赖 Agent 所在 shell 的 PATH 里有没有 Node.js、有的是哪个版本。
-- 和客户端一样，这个命令只用 Node.js 自带的模块，Bridge 目录不需要 `node_modules`。
-- 脚本里没有哪台机器自己的值：每台机器把 Bridge 目录和 Node.js 放在 home 下的同一个位置（例如都是 `~/apps/herdr-bridge`）时，所有机器用同一个文件。
+- 和客户端一样，这个命令只用 Node.js 自带的模块。
+- 脚本里没有哪台机器自己的值：每台机器都装在 `~/apps/norn`，Node.js 放在 home 下的同一个位置时，所有机器用同一个文件。
 - 命令和客户端都从 home 目录找 socket，不看 `XDG_RUNTIME_DIR` 和 `XDG_STATE_HOME`，因为 systemd 用户服务和 Herdr 的 pane 里这两个变量可能不同，或者只有一边有。需要放在别处时，客户端服务和 Agent 的环境里都设置同一个 `BRIDGE_CLIENT_SOCKET`。
 
 ### Codex 没有沙箱

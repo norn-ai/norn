@@ -65,21 +65,23 @@ flowchart LR
 - 一个飞书自建应用（在管理台里按官方流程创建或填入已有应用）。
 - 一个 OpenAI 兼容的模型服务，用来做几件小事：给话题的分支起名、挑项目和 Agent 配置、猜群对应的项目。
 
-启动控制面：
+试用时从检出目录启动控制面：
 
 ```bash
 npm ci
 npm start
 ```
 
-`npm start` 先构建管理台，再在 8080 端口启动服务。第一次启动会生成 `state/access-key`，用里面的访问密钥登录管理台。之后在管理台里依次：
+`npm start` 先构建管理台，再在 8080 端口启动服务。第一次启动会生成 `state/access-key`，用里面的访问密钥登录管理台。长期运行的机器从 GitHub 上的发布版安装到 `~/apps/norn`，由 systemd 或 launchd 运行一个固定的启动器（见 [docs/setup.md](docs/setup.md) 的「按发布版安装一台机器」）。之后在管理台里依次：
 
-1. 在「机器连接」添加机器，生成 token，把客户端配置装到那台机器上，用 systemd 用户服务运行 `bin/bridge-client.ts`；
+1. 在「机器连接」添加机器，生成 token，把客户端配置装到那台机器上，按发布版安装并用 systemd 或 launchd 运行客户端；
 2. 在「平台连接」添加飞书应用；
 3. 在「项目」和「Agent 配置」里建好项目和配置；
 4. 在飞书里给机器人发消息或把它拉进群，按提示绑定。
 
-环境变量、客户端配置、运行时、所有者通道、Agent 命令的安装和升级步骤，详见 [docs/setup.md](docs/setup.md)。
+更新：把要上线的提交推到 `main`，GitHub Actions 打包出发布版后，在控制面所在的机器上运行 `norn update`，控制面和所有机器一起换过去；回滚用 `norn update --to <提交>`，见 [docs/releases.md](docs/releases.md)。
+
+环境变量、客户端配置、运行时、所有者通道、Agent 命令的安装步骤，详见 [docs/setup.md](docs/setup.md)。
 
 ## 文档
 
@@ -87,7 +89,7 @@ npm start
 
 | 文档 | 内容 |
 | --- | --- |
-| [setup.md](docs/setup.md) | 部署、配置、客户端、运行时、所有者通道、升级 |
+| [setup.md](docs/setup.md) | 部署、按发布版安装一台机器、配置、客户端、运行时、所有者通道 |
 | [releases.md](docs/releases.md) | 发布版、机器上的安装布局、启动器、更新和回滚 |
 | [topics.md](docs/topics.md) | 话题：开话题、挑项目和配置、消息怎么交给 Agent、卡片、接管和停止 |
 | [resident.md](docs/resident.md) | 私聊管家：常驻会话、每日交接、收件箱、通知 |

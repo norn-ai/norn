@@ -236,8 +236,9 @@ export function send<P extends keyof Requests>(socket: string, path: P, body: Re
 // Connects and stays connected until the process ends. After a connection ends or fails it dials again 1 s later, doubling the wait up
 // to 30 s, and from 1 s again once a hello succeeds. It dials again after a refusal too (a wrong token or another protocol version), so
 // it gets in by itself once the other side is fixed. A connection on which nothing arrives for three heartbeats, which the control plane
-// names in its answer to the hello, is given up as dead. A client that another client of its machine replaced stops: two clients with
-// one token would otherwise take the machine from each other again and again. It ends the process then with process.exit, which unlike closing
+// names in its answer to the hello, is given up as dead. A client that another client of its machine replaced stops instead of dialing
+// again at once, so that two clients with one token do not take the machine from each other in a tight loop; its service starts it again
+// a few seconds later (see the units in docs/setup.md). It ends the process then with process.exit, which unlike closing
 // the server of serve leaves its socket where it is: the client that replaced it may run on this machine and have put its own socket at
 // that path already. methods are what the control plane may ask of the client (see link.ts), and joined is called with the machine that
 // each successful hello names. release keeps the client to the release that the control plane runs (see ClientRelease): the hello says
