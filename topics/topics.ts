@@ -21,7 +21,6 @@ import {
   within,
 } from '../feishu/thread-context.ts';
 import { isOwner, openToMembers, ownerTag, senderOf, senderTag } from './access.ts';
-import { createCot, updateCot, completeCot, runStarted, runFinished, runError, status, steps } from '../feishu/cot.ts';
 import { attachmentFolder } from '../machines/machine.ts';
 import { threadSinkName } from './thread-sink.ts';
 import { workspaceOf, sweepable, unused, hasBranch, freeBranch } from './workspaces.ts';
@@ -56,8 +55,9 @@ import {
   residentConfig,
   chosenConfig,
 } from './agent-configs.ts';
-import { brief, offline, linked, turnEnded, waits, idleAgent, free, askerTag, toast } from './topic-state.ts';
+import { brief, offline, linked, turnEnded, idleAgent, free, askerTag, toast } from './topic-state.ts';
 import { Reactions, reactionEmoji, endedReactions } from './reactions.ts';
+import { Cot, hasCotNews } from './cot.ts';
 import type { Failure, TopicFields, Message, Inbound } from './topic-state.ts';
 import type { Store, Operations } from '../store/core.ts';
 import type { MachineRuntime } from '../machines/machine-runtime.ts';
@@ -86,7 +86,6 @@ import type { Choice, Offered, Group } from '../feishu/adoption.ts';
 import type { Routed } from './agent-start.ts';
 import type { Tasks } from '../tasks/task-core.ts';
 import type { JournalRecord, TaskState } from '../tasks/task-types.ts';
-import type { Event } from '../feishu/cot.ts';
 import type { ThreadMessage } from '../feishu/thread-messages.ts';
 // One Feishu topic = one agent of the runtime of a machine (see runtime.ts): one that the topic starts, or one that already runs on any
 // machine and that the topic adopted (/adopt). Everything goes through the runtime of the machine (see machine-runtime.ts), besides what
@@ -119,13 +118,6 @@ const notResumed = '未能恢复之前的 Agent 会话，已启动新的会话',
 const attachmentRoot = (cwd: string) => cwd.replace(/\/+$/, '') + '/' + attachmentFolder;
 // Ids of the requests an agent of the list waits on.
 const requestIds = (agent: AgentState | undefined) => agent?.requestIds ?? [];
-// Whether the open COT of topic t has news in agent of a list: tool calls after the seq it shows (a runtime that keeps no tool calls has
-// no toolCallSeq), a change between running and waiting for a confirmation, or the end of its turn.
-const news = (t: Topic, agent: AgentState) =>
-  !!t.cot &&
-  ((agent.toolCallSeq != null && agent.toolCallSeq !== (t.cot.toolSeq || 0)) ||
-    waits(agent) !== Boolean(t.cot.waiting) ||
-    turnEnded(t.cot.stateSeq, agent));
 const waitingDigests = (t: Topic) => t.digests?.pending.length ?? 0;
 // Past either cap the oldest digests go. With the lead line and the note of what went, the rest stays within what a person
 // can prompt an agent with (see promptLimit in platform.ts).
@@ -251,8 +243,6 @@ function capped(digests: Digest[]) {
 }
 // Whether the end that the agent of topic t asked for (see AgentTasks) is due: the turn in which it asked has ended.
 const ending = (t: Topic, agent: AgentState) => t.endRequest != null && turnEnded(t.endRequest.stateSeq, agent);
-// The AG-UI run of the open COT of topic t.
-const run = (t: Topic) => ({ threadId: t.rootId, runId: t.cot!.origin });
 // How a topic is linked to the agent that it adopts or that binds itself to it (see Topics.link).
 // What bind needs besides the agent: the topic's title, and how to post its root message.
 type Bind = { title: string; post: () => Promise<string> };
@@ -329,6 +319,7 @@ export class Topics {
   declare now: () => number;
   declare topicQueues: Map<string, Promise<unknown>>;
   declare reactions: Reactions;
+  declare cot: Cot;
   declare inboxQueues: Map<string, Promise<unknown>>;
   declare reacting: Map<string, Promise<Reaction | null>>;
   declare answering: Map<string, Promise<unknown>>;
@@ -423,6 +414,15 @@ export class Topics {
       react: (...args) => this.react(...args),
       unreact: (...args) => this.unreact(...args),
       update: (t, fields) => this.update(t, fields),
+    });
+    this.cot = new Cot({
+      store,
+      toolCalls: (m, agent, after) => this.runtime.toolCalls(m, agent, after),
+      app: (id) => this.app(id),
+      request: (...args) => this.request(...args),
+      update: (t, fields) => this.update(t, fields),
+      keepPosted: (t, id) => this.keepPosted(t, id),
+      dropReaction: (t, r) => this.reactions.drop(t, r),
     });
     // In memory: the runs of the loop of the inbox of each resident agent, by binding id (see drainInbox), and the reactions that Feishu
     // has not answered yet of the messages that its inbox took, by message id (see reactInInbox).
@@ -906,7 +906,7 @@ export class Topics {
       this.update(t, { reactions: [...(t.reactions || []), kept] });
       if (!agent) await this.reactions.drop(t, kept);
     }
-    if (agent && messages.length) await this.openCot(this.app(t.appId), t, messages[0].id, agent);
+    if (agent && messages.length) await this.cot.open(this.app(t.appId), t, messages[0].id, agent);
   }
   // Records items, which reached the agent of resident session t, as inputs of its task: a message of the owner like that of any topic (see
   // record), anything else under its ref (see inputRef). The session answers what Bridge hands it like a message of the owner, and its
@@ -1125,7 +1125,7 @@ export class Topics {
         this.store.save();
       } else await this.reactions.drop(t, r);
     }
-    if (agent && origin) await this.openCot(a, t, origin, agent);
+    if (agent && origin) await this.cot.open(a, t, origin, agent);
     return agent;
   }
   // The message that the turn of message msg in topic t answers in the chat, under which its COT goes: msg itself. In a resident session it
@@ -1134,85 +1134,6 @@ export class Topics {
   turnOrigin(t: Topic, msg: Message) {
     if (t.resident && !msg.sender) return undefined;
     return msg.messageId;
-  }
-  // A prompted message gets a COT in the thread, unless the topic has one open: messages prompted meanwhile keep their reactions. The COT
-  // of a resident session is in the main flow of the direct chat, where the resident talks, and counts as one of its messages. Its record
-  // holds the COT, the message it answers, the prompt's stateSeq that tells when the turn ends (see turnEnded), the seq of the latest
-  // tool call it shows, from those after the prompt, and whether it shows the agent waiting for a confirmation. The COT takes the place of
-  // the message's reaction; one that cannot be created leaves the reaction. Never rejects.
-  async openCot(a: App, t: Topic, origin: string, agent: AgentState) {
-    if (t.cot || t.state !== 'ready') return;
-    let cot;
-    try {
-      cot = await createCot((o) => this.request(a, o), t.chatId, origin, { inThread: !t.resident });
-    } catch (e) {
-      this.store.log('执行过程', `${t.agentName}：未能创建 COT，${brief(e)}`, 'error');
-      return;
-    }
-    if (t.resident) this.keepPosted(t, cot.messageId);
-    this.update(t, {
-      cot: { ...cot, origin, stateSeq: agent.stateSeq, toolSeq: agent.toolCallSeq ?? 0, waiting: false },
-    });
-    const r = t.reactions?.find((x) => x.messageId === origin);
-    if (r) await this.reactions.drop(t, r);
-    await this.showCot(t, t.cot!, [runStarted(run(t))]);
-  }
-  // Brings the open COT of topic t in line with agent of the list of machine m: once the agent runs again after waiting for a confirmation,
-  // a line that says so; its new tool calls as steps; once it waits, a line that says so after the steps that led there; and once its turn
-  // has ended, RUN_FINISHED and completion. Tool calls after the stored seq are fetched like replies (see pull), and one that cannot be
-  // fetched is fetched again with the next list; the seq is on disk before the update, which is not repeated. Never rejects.
-  async advance(m: Machine, t: Topic, agent: AgentState) {
-    const cot = t.cot;
-    if (t.state !== 'ready' || !cot) return;
-    let walked: Event[] = [];
-    try {
-      const seq = agent.toolCallSeq,
-        last = cot.toolSeq || 0;
-      if (seq != null && seq !== last) {
-        // A seq below the stored one means the runtime counts from 1 again, as herdr does after a restart or a handoff: take its tool
-        // calls up to seq.
-        const reset = seq < last;
-        const fetched = await this.runtime.toolCalls(m, t.agent, reset ? undefined : last);
-        const calls = fetched.filter((c) => !reset || c.seq <= seq);
-        walked = steps(calls);
-        cot.toolSeq = calls.at(-1)?.seq ?? seq;
-      }
-    } catch (e) {
-      this.store.log('执行过程', `${t.agentName}：未能读取工具调用，${brief(e)}`, 'error');
-    }
-    const waiting = waits(agent),
-      finished = turnEnded(cot.stateSeq, agent);
-    const line =
-      !finished && waiting !== Boolean(cot.waiting)
-        ? status('status-' + agent.stateSeq, waiting ? '等待确认' : '继续运行')
-        : [];
-    cot.waiting = waiting;
-    this.store.save();
-    const events = waiting ? [...walked, ...line] : [...line, ...walked];
-    if (finished) return this.closeCot(t, [...events, runFinished(run(t), 'done')], 'done');
-    if (events.length) await this.showCot(t, cot, events);
-  }
-  // Sends events to COT cot of topic t. Never rejects: a failure is only logged.
-  async showCot(t: Topic, cot: NonNullable<Topic['cot']>, events: Event[]) {
-    try {
-      await updateCot((o) => this.request(this.app(t.appId), o), cot, events);
-    } catch (e) {
-      this.store.log('执行过程', `${t.agentName}：COT 未能更新，${brief(e)}`, 'error');
-    }
-  }
-  // Ends the open COT of topic t with its last events and reason done or error; it is completed even when the events fail. At most once: the
-  // record is dropped before Feishu is called, and failures are only logged. Never rejects.
-  async closeCot(t: Topic, events: Event[], reason: 'done' | 'error') {
-    const cot = t.cot;
-    if (!cot) return;
-    delete t.cot;
-    this.store.save();
-    await this.showCot(t, cot, events);
-    try {
-      await completeCot((o) => this.request(this.app(t.appId), o), cot, reason);
-    } catch (e) {
-      this.store.log('执行过程', `${t.agentName}：COT 未能完成，${brief(e)}`, 'error');
-    }
   }
   // A message of a kind that Bridge cannot forward gets a notice in its thread, which opens no topic. Never rejects.
   async unsupported(a: App, b: Binding, msg: Inbound) {
@@ -1438,7 +1359,7 @@ export class Topics {
   async wrapUp(a: App, t: Topic, reason: string) {
     this.dropDigests(t, reason);
     this.dropHandbacks(t, reason);
-    if (t.cot) await this.closeCot(t, [runError(reason)], 'error');
+    await this.cot.closeError(t, reason);
     await this.reactions.dropAll(t);
     for (const c of this.gone(t, [])) await this.dropCard(a, t, c);
     await this.clean(t);
@@ -1654,7 +1575,7 @@ export class Topics {
           const ids = requestIds(agent),
             cards = this.gone(t, ids).length > 0 || this.fresh(t, ids).length > 0,
             blocked = this.blocked(t, agent, ids),
-            cot = agent && news(t, agent);
+            cot = agent && hasCotNews(t, agent);
           // A resident session whose day has ended writes its handoff and ends (see rotate); what waits for the resident goes to the
           // session after it (see deliverInbox).
           const rotating = Boolean(t.resident) && this.now() >= rotationAt(t.createdAt);
@@ -1691,7 +1612,7 @@ export class Topics {
               this.markBlocked(t, blocked);
               await this.notify(this.app(t.appId), t, `Agent ${t.agentName} 正在终端里等待操作，请到终端里打开它处理`);
             }
-            if (cot) await this.advance(m, t, agent);
+            if (cot) await this.cot.advance(m, t, agent);
             if (give && t.state === 'ready' && free(t, agent)) await this.give(m, t);
             if (rotating && t.state === 'ready') await this.rotate(m, t, agent);
           }).catch((e) => this.store.log('话题通知', `${t.agentName}：${brief(e)}`, 'error'));
@@ -2102,7 +2023,7 @@ export class Topics {
       return await this.notify(a, t, '未能停止 Agent，请稍后重试');
     }
     this.store.log('话题停止', `${t.agentName}：已发送停止`);
-    if (t.cot) await this.closeCot(t, [runFinished(run(t), 'interrupted')], 'error');
+    if (t.cot) await this.cot.closeInterrupted(t);
     else await this.notify(a, t, '已停止 Agent 当前的工作');
   }
   // /stop as a root message of binding b, which the stop button of a COT sends in a direct chat: it stops the one ready topic of the chat
@@ -2171,7 +2092,7 @@ export class Topics {
           } catch (e) {
             this.store.log('Agent 会话', `${t.agentName}：未能释放 Agent，${brief(e)}`, 'error');
           }
-          if (t.cot) await this.closeCot(t, [runError('会话绑定已移除')], 'error');
+          await this.cot.closeError(t, '会话绑定已移除');
         }
         await this.clean(t);
       }),
@@ -2290,7 +2211,7 @@ export class Topics {
     } catch (e) {
       this.store.log('话题通知', `${a.name}：${brief(e)}`, 'error');
     }
-    if (origin) await this.openCot(a, t, origin, prompted);
+    if (origin) await this.cot.open(a, t, origin, prompted);
   }
   recordDigests(t: Topic, digests: Digest[]) {
     if (!digests.length) return;
