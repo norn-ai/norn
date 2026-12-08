@@ -7,20 +7,8 @@ import { notice } from '../feishu/message-cards.ts';
 import { bareMention, supported, promptLimit, mayHaveSent } from '../feishu/platform.ts';
 import { titleOf } from '../feishu/attachments.ts';
 import { slash } from './commands.ts';
-import {
-  contextBlock,
-  chainHeader,
-  threadHeader,
-  contextLine,
-  contextLimits,
-  newestWithinLimits,
-  readTimeoutMs,
-  seenUntil,
-  speakerTag,
-  unseenMessages,
-  within,
-} from '../feishu/thread-context.ts';
-import { isOwner, openToMembers, ownerTag, senderOf, senderTag } from './access.ts';
+import { readTimeoutMs } from '../feishu/thread-context.ts';
+import { openToMembers, ownerTag, senderOf, senderTag } from './access.ts';
 import { threadSinkName } from './thread-sink.ts';
 import { workspaceOf, sweepable, unused, hasBranch, freeBranch } from './workspaces.ts';
 import { randomBranch } from './worktree-branch.mjs';
@@ -58,6 +46,7 @@ import { brief, offline, linked, turnEnded, idleAgent, free, askerTag, toast } f
 import { Reactions, reactionEmoji, endedReactions } from './reactions.ts';
 import { Cot, hasCotNews } from './cot.ts';
 import { Attachments } from './attachments.ts';
+import { ThreadContext, bareMentionText, bareMentionTitle } from './thread-context.ts';
 import type { Failure, TopicFields, Message, Inbound } from './topic-state.ts';
 import type { Store, Operations } from '../store/core.ts';
 import type { MachineRuntime } from '../machines/machine-runtime.ts';
@@ -86,7 +75,6 @@ import type { Choice, Offered, Group } from '../feishu/adoption.ts';
 import type { Routed } from './agent-start.ts';
 import type { Tasks } from '../tasks/task-core.ts';
 import type { JournalRecord, TaskState } from '../tasks/task-types.ts';
-import type { ThreadMessage } from '../feishu/thread-messages.ts';
 // One Feishu topic = one agent of the runtime of a machine (see runtime.ts): one that the topic starts, or one that already runs on any
 // machine and that the topic adopted (/adopt). Everything goes through the runtime of the machine (see machine-runtime.ts), besides what
 // the project's workspace, the launch of an agent, attachments and Bridge's skills need on the machine; all of it through the client of
@@ -245,10 +233,6 @@ const ending = (t: Topic, agent: AgentState) => t.endRequest != null && turnEnde
 // What bind needs besides the agent: the topic's title, and how to post its root message.
 type Bind = { title: string; post: () => Promise<string> };
 type Link = { name: string; title: string; picker?: string };
-// What the agent is given for a message that only mentions the bot, which arrives without any text (see bareMention), and the title of a topic
-// that such a message opens when the root post of its thread has no text to name it.
-const bareMentionText = '（只 @ 了机器人，没有写别的：请根据上面话题里的消息处理）';
-const bareMentionTitle = '话题里的消息';
 type Deps = Pick<
   Operations,
   'storeFile' | 'removeDirectory' | 'prepareWorkspace' | 'removeWorkspace' | 'prepareLaunch'
@@ -319,6 +303,7 @@ export class Topics {
   declare reactions: Reactions;
   declare cot: Cot;
   declare attachments: Attachments;
+  declare context: ThreadContext;
   declare inboxQueues: Map<string, Promise<unknown>>;
   declare reacting: Map<string, Promise<Reaction | null>>;
   declare answering: Map<string, Promise<unknown>>;
@@ -432,6 +417,16 @@ export class Topics {
       update: (t, fields) => this.update(t, fields),
       notify: (a, t, text) => this.notify(a, t, text),
     });
+    this.context = new ThreadContext({
+      store,
+      threadMessages: (...args) => this.threadMessages(...args),
+      replyChain: (...args) => this.replyChain(...args),
+      message: (...args) => this.message(...args),
+      members: (...args) => this.members(...args),
+      threadTimeoutMs: () => this.threadTimeoutMs,
+      attach: (a, t, msg, cwd) => this.attachments.attach(a, t, msg, cwd),
+      update: (t, fields) => this.update(t, fields),
+    });
     // In memory: the runs of the loop of the inbox of each resident agent, by binding id (see drainInbox), and the reactions that Feishu
     // has not answered yet of the messages that its inbox took, by message id (see reactInInbox).
     this.inboxQueues = new Map();
@@ -509,7 +504,7 @@ export class Topics {
       // names it when it has been read.
       const title = bare ? bareMentionTitle : titleOf(msg);
       const { topic, delivered } = this.begin(a, b, rootId, { title, msg: opened, reaction: msg.messageId });
-      if (bare) void this.nameFromRoot(a, b, topic, place.chainRoot ?? rootId);
+      if (bare) void this.context.nameFromRoot(a, b, topic, place.chainRoot ?? rootId);
       return delivered;
     }
     // At most once: the id is on disk before the runtime is called, and a message seen before is dropped.
@@ -980,19 +975,6 @@ export class Topics {
   taskState(t: Topic): TaskState {
     return t.taskId ? this.tasks.get(t.taskId).state : 'open';
   }
-  // Names topic t, which a bare mention in a thread opened under the fixed title, after what the root post of the thread says, in the way a
-  // message names a topic (see titleOf). The title stays when the post has no text, when it cannot be read in time, and when something else
-  // renamed the topic meanwhile. The launch of the agent may start before the post is read and then shows the fixed title as its label; that
-  // is accepted, because preparing the workspace normally takes far longer than reading one message. Never rejects.
-  async nameFromRoot(a: App, b: Binding, t: Topic, postId: string) {
-    try {
-      const root = await within(this.threadTimeoutMs, this.message(a, postId));
-      const title = root && titleOf(root);
-      if (title && t.title === bareMentionTitle) this.update(t, { title });
-    } catch (e) {
-      this.store.log('话题上下文', `${a.name} → ${b.name}：没有读到话题的首条消息，${brief(e)}`, 'error');
-    }
-  }
   // The topic whose draft card is the message that msg replies to in the owner's direct chat b, where Messages posts the cards of drafts that
   // wait for the owner (see Messages.post); undefined for any other message.
   topicOfDraftCard(a: App, b: Binding, msg: Inbound): Topic | undefined {
@@ -1173,8 +1155,8 @@ export class Topics {
     // An adopted topic that gets here is ready, with its agent.
     const cwd = t.adopted ? agent!.cwd : t.cwd;
     const signed = this.signed(b, msg, await this.attachments.attach(a, t, msg, cwd));
-    const thread = msg.inThread ? await this.threadContext(a, b, t, msg, cwd) : undefined;
-    const chain = msg.inReplyChain ? await this.chainContext(a, b, t, msg, cwd) : undefined;
+    const thread = msg.inThread ? await this.context.thread(a, b, t, msg, cwd) : undefined;
+    const chain = msg.inReplyChain ? await this.context.chain(a, b, t, msg, cwd) : undefined;
     const text = [msg.context, thread?.text, chain, signed].filter(Boolean).join('\n\n');
     let prompted;
     try {
@@ -1189,80 +1171,6 @@ export class Topics {
     if (thread?.seenUntil && thread.seenUntil > (t.contextAt ?? t.createdAt))
       this.update(t, { contextAt: thread.seenUntil });
     return prompted;
-  }
-  // The context of message msg, which is in a thread: the messages of the thread that the agent of topic t was not given before, as the
-  // text to put in front of the message, and the time up to which the thread is given with it (the topic records it once the message has
-  // reached the agent). The attachments of those messages are written like those of msg (see attach). Resolves to nothing when reading the
-  // thread fails or takes too long, which is logged once: the message is given to the agent without context. Never rejects.
-  async threadContext(a: App, b: Binding, t: Topic, msg: Message, cwd: string | undefined) {
-    try {
-      const after = t.contextAt ?? t.createdAt;
-      const read = await within(
-        this.threadTimeoutMs,
-        this.threadMessages(a, msg.messageId, { after, limit: contextLimits.fetched }),
-      );
-      const unseen = unseenMessages(read.messages, a, t, {
-        messageId: msg.messageId,
-        after,
-        held: t.messageIds,
-        alreadyInContext: msg.contextMessageId,
-      });
-      const names = await this.writersOf(a, t, unseen);
-      const tag = (m: ThreadMessage) => speakerTag(a, m, names);
-      const { chosen, omitted } = newestWithinLimits(unseen, (m) => contextLine(tag(m), m.content));
-      const lines: string[] = [];
-      for (const m of chosen) lines.push(contextLine(tag(m), await this.attachments.attach(a, t, m, cwd)));
-      return {
-        text: lines.length
-          ? contextBlock(lines, { header: threadHeader, omitted, truncated: read.truncated })
-          : undefined,
-        seenUntil: seenUntil(read.messages, msg.messageId, chosen),
-      };
-    } catch (e) {
-      this.store.log('话题上下文', `${a.name} → ${b.name}：没有读到话题里的其他消息，${brief(e)}`, 'error');
-    }
-  }
-  // The context of message msg, which opens topic t by quoting a chain of replies outside any thread (see Message.inReplyChain): the root of
-  // the chain, and the replies of the chain before msg as far as the limits of the context allow, as the text to put in front of the
-  // message. The root is always given, since it is usually the question itself; the limits apply to the replies. The root and the replies
-  // are left out when they are the post of a schedule that msg.context holds already. The attachments of the messages are written like
-  // those of msg (see attach). Resolves to nothing when the chain has nothing but msg or cannot be read in time, which is logged once: the
-  // message is given to the agent without context. Never rejects.
-  async chainContext(a: App, b: Binding, t: Topic, msg: Message, cwd: string | undefined) {
-    const { rootId, before } = msg.inReplyChain!;
-    try {
-      const read = await within(
-        this.threadTimeoutMs,
-        this.replyChain(a, t.chatId, rootId, { before, limit: contextLimits.messages }),
-      );
-      const given = (m: ThreadMessage) => m.messageId !== msg.messageId && m.messageId !== msg.contextMessageId;
-      const root = read.root && given(read.root) ? read.root : undefined;
-      const replies = read.messages.filter(given).reverse();
-      const names = await this.writersOf(a, t, root ? [root, ...replies] : replies);
-      const tag = (m: ThreadMessage) => speakerTag(a, m, names);
-      const line = async (m: ThreadMessage) => contextLine(tag(m), await this.attachments.attach(a, t, m, cwd));
-      const { chosen, omitted } = newestWithinLimits(replies, (m) => contextLine(tag(m), m.content));
-      const first = root && (await line(root));
-      const lines: string[] = [];
-      for (const m of chosen) lines.push(await line(m));
-      if (!first && !lines.length) return undefined;
-      return contextBlock(lines, { header: chainHeader, omitted, truncated: read.truncated, first });
-    } catch (e) {
-      this.store.log('话题上下文', `${a.name} → ${b.name}：没有读到回复链里的其他消息，${brief(e)}`, 'error');
-    }
-  }
-  // The names of the people who wrote messages, by open id, from the members of the chat of topic t; without the permission to read the
-  // members, or when it fails, they are named by id (see speakerTag). Never rejects.
-  async writersOf(a: App, t: Topic, messages: ThreadMessage[]) {
-    const names = new Map<string, string>();
-    if (!messages.some((m) => m.senderType === 'user' && !isOwner(a, m.senderId))) return names;
-    try {
-      for (const member of await within(this.threadTimeoutMs, this.members(a, t.chatId)))
-        names.set(member.openId, member.name);
-    } catch (e) {
-      this.store.log('话题上下文', `${t.agentName}：没有读到群成员的名字，${brief(e)}`, 'error');
-    }
-    return names;
   }
   // The prompt of message msg of binding b, with its sender in front where an agent can meet more than the owner: in a binding that is open to
   // its members every message names its sender, the owner as 所有者, and anywhere a message of a non-owner does. Without a sender, as for the
