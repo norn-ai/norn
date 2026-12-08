@@ -57,6 +57,7 @@ import {
   chosenConfig,
 } from './agent-configs.ts';
 import { brief, offline, linked, turnEnded, waits, idleAgent, free, askerTag, toast } from './topic-state.ts';
+import { Reactions, reactionEmoji, endedReactions } from './reactions.ts';
 import type { Failure, TopicFields, Message, Inbound } from './topic-state.ts';
 import type { Store, Operations } from '../store/core.ts';
 import type { MachineRuntime } from '../machines/machine-runtime.ts';
@@ -116,10 +117,6 @@ const notResumed = '未能恢复之前的 Agent 会话，已启动新的会话',
   sessionElsewhere = `该话题的 Agent 会话正在 Bridge 之外的终端里运行，没有再启动一个。要在飞书里继续，请在聊天里发送 ${slash.adopt} 接管它`;
 // Where the images and files of a topic go, under the working directory of its agent (see attach).
 const attachmentRoot = (cwd: string) => cwd.replace(/\/+$/, '') + '/' + attachmentFolder;
-// Marks a message from the moment a topic accepts it until the agent's turn for it ends, unless a COT takes its place (see openCot).
-const reaction = 'OneSecond';
-// Reactions of prompted messages whose turn has ended.
-const ended = (t: Topic, agent: AgentState) => (t.reactions || []).filter((r) => turnEnded(r.stateSeq, agent));
 // Ids of the requests an agent of the list waits on.
 const requestIds = (agent: AgentState | undefined) => agent?.requestIds ?? [];
 // Whether the open COT of topic t has news in agent of a list: tool calls after the seq it shows (a runtime that keeps no tool calls has
@@ -331,6 +328,7 @@ export class Topics {
   declare threadTimeoutMs: number;
   declare now: () => number;
   declare topicQueues: Map<string, Promise<unknown>>;
+  declare reactions: Reactions;
   declare inboxQueues: Map<string, Promise<unknown>>;
   declare reacting: Map<string, Promise<Reaction | null>>;
   declare answering: Map<string, Promise<unknown>>;
@@ -419,6 +417,13 @@ export class Topics {
     this.threadTimeoutMs = threadTimeoutMs;
     this.now = now;
     this.topicQueues = new Map();
+    this.reactions = new Reactions({
+      store,
+      app: (id) => this.app(id),
+      react: (...args) => this.react(...args),
+      unreact: (...args) => this.unreact(...args),
+      update: (t, fields) => this.update(t, fields),
+    });
     // In memory: the runs of the loop of the inbox of each resident agent, by binding id (see drainInbox), and the reactions that Feishu
     // has not answered yet of the messages that its inbox took, by message id (see reactInInbox).
     this.inboxQueues = new Map();
@@ -615,7 +620,11 @@ export class Topics {
   reactInInbox(a: App, b: Binding, item: InboxMessage) {
     const added = (async () => {
       try {
-        const r: Reaction = { messageId: item.id, reactionId: await this.react(a, item.id, reaction), stateSeq: null };
+        const r: Reaction = {
+          messageId: item.id,
+          reactionId: await this.react(a, item.id, reactionEmoji),
+          stateSeq: null,
+        };
         if (this.inboxOf(b.id).items.includes(item)) {
           item.reaction = r;
           this.store.save();
@@ -895,7 +904,7 @@ export class Topics {
       if (!r) continue;
       const kept: Reaction = { ...r, stateSeq: agent ? agent.stateSeq : null };
       this.update(t, { reactions: [...(t.reactions || []), kept] });
-      if (!agent) await this.dropReaction(t, kept);
+      if (!agent) await this.reactions.drop(t, kept);
     }
     if (agent && messages.length) await this.openCot(this.app(t.appId), t, messages[0].id, agent);
   }
@@ -1044,7 +1053,7 @@ export class Topics {
   // minute. A message that did not reach the agent since the client of its machine is offline gets a notice that says so. Resolves to the
   // prompted agent, or to nothing. Never rejects.
   deliver(a: App, b: Binding, t: Topic, msg: Message, { reaction }: { reaction?: string } = {}) {
-    const reacted = reaction && this.addReaction(a, t, reaction);
+    const reacted = reaction && this.reactions.add(a, t, reaction);
     return enqueue(this.topicQueues, t.id, () => this.promptOrNotify(a, b, t, msg, reacted));
   }
   // prompt for a message that deliver gives, in the queue of topic t: a failure is logged, and a client that is offline gets a
@@ -1114,7 +1123,7 @@ export class Topics {
       if (agent && r) {
         r.stateSeq = agent.stateSeq;
         this.store.save();
-      } else await this.dropReaction(t, r);
+      } else await this.reactions.drop(t, r);
     }
     if (agent && origin) await this.openCot(a, t, origin, agent);
     return agent;
@@ -1145,7 +1154,7 @@ export class Topics {
       cot: { ...cot, origin, stateSeq: agent.stateSeq, toolSeq: agent.toolCallSeq ?? 0, waiting: false },
     });
     const r = t.reactions?.find((x) => x.messageId === origin);
-    if (r) await this.dropReaction(t, r);
+    if (r) await this.reactions.drop(t, r);
     await this.showCot(t, t.cot!, [runStarted(run(t))]);
   }
   // Brings the open COT of topic t in line with agent of the list of machine m: once the agent runs again after waiting for a confirmation,
@@ -1430,7 +1439,7 @@ export class Topics {
     this.dropDigests(t, reason);
     this.dropHandbacks(t, reason);
     if (t.cot) await this.closeCot(t, [runError(reason)], 'error');
-    for (const r of t.reactions || []) await this.dropReaction(t, r);
+    await this.reactions.dropAll(t);
     for (const c of this.gone(t, [])) await this.dropCard(a, t, c);
     await this.clean(t);
   }
@@ -1654,7 +1663,7 @@ export class Topics {
           if (
             agent &&
             !fetch &&
-            !ended(t, agent).length &&
+            !endedReactions(t, agent).length &&
             !cards &&
             blocked == null &&
             !cot &&
@@ -1671,7 +1680,7 @@ export class Topics {
             }
             try {
               if (fetch) await this.pull(m, t, seq);
-              for (const r of ended(t, agent)) await this.dropReaction(t, r);
+              await this.reactions.dropEnded(t, agent);
               // Only after the replies up to this list went out: one that failed to be fetched leaves the end for the next list.
               if (ending(t, agent) && t.state === 'ready') await this.finish(t);
             } catch (e) {
@@ -2634,27 +2643,6 @@ export class Topics {
     const task = this.task(t),
       output = this.tasks.addOutput(task, { text: r.text, ...(r.truncated && { truncated: true }) });
     return this.tasks.deliver(output.id, { sink: threadSinkName, to: task });
-  }
-  // Resolves to the record kept in t.reactions, or to null when Feishu refused the reaction; delivery goes on either way.
-  async addReaction(a: App, t: Topic, messageId: string) {
-    try {
-      const r: Reaction = { messageId, reactionId: await this.react(a, messageId, reaction), stateSeq: null };
-      this.update(t, { reactions: [...(t.reactions || []), r] });
-      return r;
-    } catch (e) {
-      this.store.log('消息表情', `${t.agentName}：未能贴上表情，${brief(e)}`, 'error');
-      return null;
-    }
-  }
-  // At most once: the record is dropped before Feishu is called, and a failed removal is only logged.
-  async dropReaction(t: Topic, r?: Reaction | null | '') {
-    if (!r || !t.reactions?.includes(r)) return;
-    this.update(t, { reactions: t.reactions.filter((x) => x !== r) });
-    try {
-      await this.unreact(this.app(t.appId), r.messageId, r.reactionId);
-    } catch (e) {
-      this.store.log('消息表情', `${t.agentName}：未能取消表情，${brief(e)}`, 'error');
-    }
   }
   target(t: Topic) {
     const m = this.machine(t.machineId);
