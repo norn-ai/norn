@@ -359,7 +359,9 @@ test('the run record of a schedule keeps its latest 20 runs', async () => {
     f.close();
   }
 });
-test('the timer of the schedules checks them every interval from start until stop; starting twice keeps one timer', async () => {
+test('the timer of the schedules checks them every interval from start until stop; starting twice keeps one timer', (t) => {
+  // The clock is mocked: a real 5 ms interval ticks unevenly on a busy machine, which made the count of ticks flaky.
+  t.mock.timers.enable({ apis: ['setInterval'] });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-schedules-'));
   try {
     // Only the timer runs.
@@ -370,12 +372,12 @@ test('the timer of the schedules checks them every interval from start until sto
     });
     schedules.start();
     schedules.start();
-    await later(40);
+    t.mock.timers.tick(20);
+    // One timer ticks four times in 20 ms; a second one would make it eight.
+    assert.equal(ticks, 4);
     schedules.stop();
-    const seen = ticks;
-    assert.ok(seen >= 2 && seen <= 10, String(seen));
-    await later(30);
-    assert.equal(ticks, seen);
+    t.mock.timers.tick(20);
+    assert.equal(ticks, 4);
   } finally {
     fs.rmSync(dir, { recursive: true });
   }

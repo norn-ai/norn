@@ -608,7 +608,9 @@ test('a card waiting for its click survives a restart of Bridge: the click is an
     f.close();
   }
 });
-test('the timer of the agent schedules checks for expired cards every interval from start until stop; starting twice keeps one timer', async () => {
+test('the timer of the agent schedules checks for expired cards every interval from start until stop; starting twice keeps one timer', (t) => {
+  // The clock is mocked: a real 5 ms interval ticks unevenly on a busy machine, which made the count of checks flaky.
+  t.mock.timers.enable({ apis: ['setInterval'] });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-agent-schedules-'));
   try {
     // Only the timer runs.
@@ -619,12 +621,12 @@ test('the timer of the agent schedules checks for expired cards every interval f
     });
     agents.start();
     agents.start();
-    await later(40);
+    t.mock.timers.tick(20);
+    // One timer checks four times in 20 ms; a second one would make it eight.
+    assert.equal(checks, 4);
     agents.stop();
-    const seen = checks;
-    assert.ok(seen >= 2 && seen <= 10, String(seen));
-    await later(30);
-    assert.equal(checks, seen);
+    t.mock.timers.tick(20);
+    assert.equal(checks, 4);
   } finally {
     fs.rmSync(dir, { recursive: true });
   }
