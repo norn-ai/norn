@@ -691,13 +691,13 @@ Codex 的 `.codex/config.toml` 的处理：
 
 Bridge 开的话题在记录里保存 `session`（Agent 的类型和会话 ID）。来源是 Herdr 在 `agent list` 里为这个 Agent 报告的 `agent_session`，凡是运行时报出会话 ID 的类型（Claude、Codex、Antigravity）都会记录，供管理台按会话 ID 读取对话记录。
 
-- 只有 `machines/link.ts` 的 `resumableKinds`（Claude 和 Codex）会在再次启动时尝试恢复（`Topics.resumable` 和客户端的 `prepareLaunch` 都按它判断）。
+- 只有 `machines/link.ts` 的 `resumableKinds`（Claude 和 Codex）会在再次启动时尝试恢复（`topics/lifecycle.ts` 的 `Lifecycle.resumable` 和客户端的 `prepareLaunch` 都按它判断）。
 - 控制面每次轮询（`Topics.sync`）发现它和记下的不同就更新。被接管的话题仍然只用自己的 `adopted.session`。
 - 这个字段是可选的，旧的状态文件不用迁移，没有它的话题照旧启动新的会话。
 
 #### 再次启动时的检查
 
-话题再次启动（`Topics.open`）时，记下的会话属于 `resumableKinds` 且和 Agent 配置现在的类型相同，就先读一次那台机器的 `agent list`：
+话题再次启动（`topics/lifecycle.ts` 的 `Lifecycle.open`）时，记下的会话属于 `resumableKinds` 且和 Agent 配置现在的类型相同，就先读一次那台机器的 `agent list`：
 
 - 有一个正在运行的同类型 Agent 报告了同一个会话 ID，说明会话已经在别的 pane 里运行（通常是所有者在终端里手动恢复的）。Bridge 不再启动，话题保持原来的状态并回复提示。
 - 读不到列表按启动失败处理。
@@ -739,7 +739,7 @@ Bridge 开的话题在记录里保存 `session`（Agent 的类型和会话 ID）
 - 话题记录同时记下这条根消息（`task`），换设置时用它重新开始。
 - 已有话题里的消息走 `Topics.deliver`，它和 `begin` 都在话题队列里用 `Topics.prompt` 投递：必要时开 tab 并启动 Agent、写附件、`agent prompt`、开 COT。
 
-`Topics.open` 在话题队列里依次做这几步：
+`topics/lifecycle.ts` 的 `Lifecycle.open` 在话题队列里依次做这几步：
 
 1. `route`：决定项目、分支和 Agent 配置。
 2. `workspace`：`prepareWorkspace`，记下 `cwd`。升级前开的话题没有 `routed`、已有 `cwd`，沿用它。
@@ -756,7 +756,7 @@ Bridge 开的话题在记录里保存 `session`（Agent 的类型和会话 ID）
 
 其他：
 
-- `Topics.sweep` 清理。
+- `Lifecycle.sweep`（`topics/lifecycle.ts`，经 `Topics.sweep` 调用）清理。
 - `topics/workspaces.ts` 放着这些共用的纯函数：`workspaceOf` 把项目转成客户端要的形状，没有项目时是 ID 为 `none` 的空项目；`sweepable` 是清理的判断。
 - 话题记录新增 `task`、`routed`、`endedAt`（结束或启动失败的时间）和 `swept`。
 
@@ -773,7 +773,7 @@ Bridge 开的话题在记录里保存 `session`（Agent 的类型和会话 ID）
 
 ### 消息表情
 
-Bridge 收下消息后立即贴 `OneSecond` 表情，不在话题队列里排队，并在话题上记录表情 ID。表情先贴上，是为了在话题还在启动 Agent 或排在前一条消息之后时也能立即标记收到。
+实现在 `topics/reactions.ts`（`Reactions`）。Bridge 收下消息后立即贴 `OneSecond` 表情，不在话题队列里排队，并在话题上记录表情 ID。表情先贴上，是为了在话题还在启动 Agent 或排在前一条消息之后时也能立即标记收到。
 
 - `agent prompt` 成功后记下返回的 Agent `state_change_seq`（Agent 状态每变化一次就增加）。
 - 这条消息随后有了 COT 时取消表情。
@@ -817,7 +817,7 @@ Antigravity 的回复由 antigravity-cli 集成的 Stop hook 上报，需要装�
 
 ### COT
 
-COT 的三个接口不在飞书 SDK 里，Bridge 通过 Channel 的原始客户端（`rawClient.request`）调用。响应 `code` 不为 0 或 HTTP 状态出错时按失败处理，日志带飞书的错误码。
+话题侧的 COT 生命周期在 `topics/cot.ts`（`Cot`），COT 的三个接口不在飞书 SDK 里，Bridge 通过 Channel 的原始客户端（`rawClient.request`）调用。响应 `code` 不为 0 或 HTTP 状态出错时按失败处理，日志带飞书的错误码。
 
 **创建。** `agent prompt` 成功且话题没有进行中的 COT 时：
 
@@ -849,7 +849,7 @@ COT 的三个接口不在飞书 SDK 里，Bridge 通过 Channel 的原始客户�
 
 ### 图片和文件的下载与存放
 
-`Platforms.download` 通过 Channel 原始客户端的 `im.v1.messageResource.get`（`GET /open-apis/im/v1/messages/<消息 ID>/resources/<file_key>?type=image|file`，视频按 `file` 下载）取回资源。
+话题侧的附件下载、落盘和清理在 `topics/attachments.ts`（`Attachments`）。`Platforms.download` 通过 Channel 原始客户端的 `im.v1.messageResource.get`（`GET /open-apis/im/v1/messages/<消息 ID>/resources/<file_key>?type=image|file`，视频按 `file` 下载）取回资源。
 
 - 先看响应头的 `content-length`，超过上限时不读响应体；没有长度或长度不对时边读边计数，超过上限就中止。
 - 飞书的错误响应体是 JSON，Bridge 读出其中的错误码记入日志，例如：234003 资源不属于这条消息，234038 被数据防泄漏拦截，234043 合并转发或卡片里的资源，234009 外部群。
@@ -873,7 +873,7 @@ Claude Code 粘贴文字时，会把以图片扩展名结尾、指向已有文�
 2. `GET /open-apis/im/v1/messages?container_id_type=thread&container_id=<thread_id>&sort_type=ByCreateTimeDesc`（每页最多 50 条）从新往旧翻页，翻到创建时间不晚于话题记录的 `contextAt`（旧话题没有这个字段时是 `createdAt`）、条数到上限（读 100 条）或没有下一页为止。
 3. 用的是 `Platforms.request` 的 `openApi`。每条消息的内容 JSON 由 `feishu/thread-messages.ts` 转成和 SDK 一样的标记（`![image](key)`、`<file key= name=/>`），所以 `feishu/attachments.ts` 原样处理。
 
-`Topics.forward` 在话题就绪、消息自己的附件写好之后调用 `Topics.threadContext`：
+`Topics.forward` 在话题就绪、消息自己的附件写好之后调用 `topics/thread-context.ts` 的 `ThreadContext.thread`（引用回复链调用 `ThreadContext.chain`）：
 
 - 只对 `handle` 标了 `inThread` 的消息，即带 `rootId` 且不是回复草稿卡片的消息；`Topics.begin` 对这样的消息给新话题记 `contextAt: 0`。
 - 挑选和截断是 `feishu/thread-context.ts` 里的纯函数。
@@ -885,11 +885,11 @@ Claude Code 粘贴文字时，会把以图片扩展名结尾、指向已有文�
 
 - `Platforms.receive` 用 `bareMention`（支持的消息类型、内容为空、@ 了机器人、带 `rootId`）放行它，`Topics.handle` 把它的内容换成上面那句话。
 - 新话题先记录再读：`Topics.handle` 不等待就用固定标题调用 `begin`（同一话题里紧接着的第二条 @ 因此进入同一个话题）。
-- 再由 `Topics.nameFromRoot` 用 `Platforms.message`（`GET /open-apis/im/v1/messages/<根消息 ID>`，和读话题用同一个权限）读根消息，按开话题的消息取标题的规则（`titleOf`）取标题，话题的标题仍是固定标题时才改。这一次读取失败只记一行日志。
+- 再由 `topics/thread-context.ts` 的 `ThreadContext.nameFromRoot` 用 `Platforms.message`（`GET /open-apis/im/v1/messages/<根消息 ID>`，和读话题用同一个权限）读根消息，按开话题的消息取标题的规则（`titleOf`）取标题，话题的标题仍是固定标题时才改。这一次读取失败只记一行日志。
 
 ### 审批与提问卡片
 
-Claude 和 Codex 的 `PermissionRequest` hook 总是把请求交给 Herdr。Bridge 启动的 Codex 不用沙箱、不要求批准，实际不会走到这里；接管的 Codex 会话仍按它自己的启动参数审批。
+话题侧的请求卡片同步、点击处理和终端阻塞检测在 `topics/request-cards.ts`（`RequestCards`）。Claude 和 Codex 的 `PermissionRequest` hook 总是把请求交给 Herdr。Bridge 启动的 Codex 不用沙箱、不要求批准，实际不会走到这里；接管的 Codex 会话仍按它自己的启动参数审批。
 
 pane 当前的 Agent 打开了外部回答设置时，Herdr 让 hook 等待答案，否则立即结束请求，终端照常弹出确认框。
 
@@ -943,7 +943,7 @@ Claude 在 auto 模式下由分类器直接放行或拒绝大多数操作，仍�
 
 ### 接管的实现
 
-`/adopt` 的话题记录在发卡片之前创建（状态 `choosing`，消息 ID 落盘去重），卡片的消息 ID 记在 `adopted.picker`。
+实现在 `topics/adoption.ts`（`Adoption`）。`/adopt` 的话题记录在发卡片之前创建（状态 `choosing`，消息 ID 落盘去重），卡片的消息 ID 记在 `adopted.picker`。
 
 **卡片内容。** 来自每台启用机器的一次 `api snapshot`：它在同一时刻给出 `agent list` 的全部条目，以及 pane、tab 和 workspace 的列表。名称就从这三者的 `label` 里取（`agent list` 的条目不带 pane 的名称），每台机器只调用一次 Herdr。
 
@@ -969,7 +969,7 @@ Claude 在 auto 模式下由分类器直接放行或拒绝大多数操作，仍�
 
 ### `/stop` 和斜杠命令的实现
 
-`/stop` 排在话题队列里，先读一次 `agent list`（Agent 不再关联时按会话结束处理），Agent 为 `working` 或 `blocked` 时才执行 `agent send-keys <pane> esc`。
+`/stop` 在 `topics/lifecycle.ts`（`Lifecycle.stop` / `stopChat`），排在话题队列里，先读一次 `agent list`（Agent 不再关联时按会话结束处理），Agent 为 `working` 或 `blocked` 时才执行 `agent send-keys <pane> esc`。
 
 斜杠命令在 `Platforms.start` 连接成功、读取机器人信息之后同步：
 

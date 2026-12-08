@@ -84,7 +84,7 @@ Agent 要把一件事交给新的 Agent 另外做时，`bridge-task open` 在 `-
 
 - 项目要存在。群里的话题都在群绑定的项目里，所以群里只能写那个项目。
 - 配置要存在，按 `chosenConfig` 检查：机器已启用、客户端在线；成员开的话题（也就是调用方所在的话题是成员开的）只能用对成员开放的；群聊绑定固定了配置时只能是那一套。
-- 话题启动时 `Topics.route` 再用 `chosenConfig` 检查一次，这期间机器掉线就按启动失败处理，不改用别的配置。
+- 话题启动时 `topics/lifecycle.ts` 的 `Lifecycle.route` 再用 `chosenConfig` 检查一次，这期间机器掉线就按启动失败处理，不改用别的配置。
 
 ### 开话题的一方知道结果
 
@@ -113,10 +113,10 @@ Agent 要把一件事交给新的 Agent 另外做时，`bridge-task open` 在 `-
 
 | 事件 | 来源 |
 | --- | --- |
-| 任务结束 | 任务日志的观察者 `opener-notices`（`Topics.observeTask`），游标由任务核心保存，重启后不重发。 |
-| 卡住 | `Topics.sync` 里「终端里等待操作」那个分支，和发消息时遇到阻塞的那条路。同一次阻塞（同一个 `stateSeq`）只通知一次（`markBlocked`）。 |
-| 退出 | `alive` 发现 Agent 不在了、而任务还开着。 |
-| 没能启动 | `Topics.open` 的失败。 |
+| 任务结束 | 任务日志的观察者 `opener-notices`（`topics/handovers.ts` 的 `Handovers.observeTask`），游标由任务核心保存，重启后不重发。 |
+| 卡住 | `Topics.sync` 里「终端里等待操作」那个分支，和发消息时遇到阻塞的那条路。同一次阻塞（同一个 `stateSeq`）只通知一次（`topics/request-cards.ts` 的 `RequestCards.markBlocked`）。 |
+| 退出 | `Lifecycle.alive` 发现 Agent 不在了、而任务还开着。 |
+| 没能启动 | `Lifecycle.open`（`topics/lifecycle.ts`）的失败。 |
 
 每条通知有一个由事件本身决定的 ID（话题 ID、事件种类，加上任务日志记录的 `seq`、阻塞的 `stateSeq` 或话题结束的时间）。在等的通知里已经有同一个 ID 时不再记一次。这样，观察者记下通知（状态文件）之后、任务核心移动游标（任务数据库）之前 Bridge 停了，重启后会再读到同一条任务结束，也只通知一次。
 
@@ -130,7 +130,7 @@ Agent 要把一件事交给新的 Agent 另外做时，`bridge-task open` 在 `-
 
 - 只列任务还开着的，和任务在最近 7 天里结束的（结束的时间取任务日志里最后一条 `task.ended`）。更早结束的不列出，回答里的 `earlier` 是它们的个数，命令最后一行写「另有 N 个更早结束的话题没有列出。」。这样，一个开了几个月话题的常驻 Agent 拿到的列表也不会太长。
 - 「等待操作」是 Agent 在运行、而最近一次列表里它卡在终端里，或者有审批、提问卡片在等。
-- 常驻 Agent 调用时，范围是这个私聊所有天的常驻会话开过的话题，和新会话第一条消息里的列表出自同一组函数：`Topics.openedByCaller` 和 `openedByResident`，后者只取任务还没结束的，不管多久以前开的。
+- 常驻 Agent 调用时，范围是这个私聊所有天的常驻会话开过的话题，和新会话第一条消息里的列表出自同一组函数：`topics/handovers.ts` 的 `Handovers.openedByCaller` 和 `Handovers.openedByResident`，后者只取任务还没结束的，不管多久以前开的。
 - 不在话题里的 Agent 调用时拒绝，告诉它没有记下的话题。
 
 ## 能指定什么（`targets`）
@@ -172,8 +172,8 @@ Agent 要把一件事交给新的 Agent 另外做时，`bridge-task open` 在 `-
 
 新话题记下提请求的话题（`askedBy`）。新话题的 Agent 每发一条最终回复，`Topics.relay` 除了照旧发到新话题的线程、记为它任务的输出，还交给提请求的话题。所有最终回复，包括终端里手敲的、回应群成员追问的，都从 `Topics.relay` 过。
 
-1. `handBack` 先记在提请求话题上的 `handbacks`（落盘）。
-2. `Topics.sync` 发现它的 Agent 空闲时，由 `give` 作为一条消息交给 Agent，复用摘要的空闲交付：记为提请求话题任务的输入（引用 `asked:<编号>`，不会重新打开已结束的任务），先落盘再交给 Agent（不会交两次），在它的线程里发一条「已把「<聊天>」话题「<标题>」的回复交给 Agent」。Agent 的这一轮和别的一样有 COT。
+1. `topics/handovers.ts` 的 `Handovers.handBack` 先记在提请求话题上的 `handbacks`（落盘）。
+2. `Topics.sync` 发现它的 Agent 空闲时，由 `Handovers.give` 作为一条消息交给 Agent，复用摘要的空闲交付：记为提请求话题任务的输入（引用 `asked:<编号>`，不会重新打开已结束的任务），先落盘再交给 Agent（不会交两次），在它的线程里发一条「已把「<聊天>」话题「<标题>」的回复交给 Agent」。Agent 的这一轮和别的一样有 COT。
 
 内容是「[Bridge] 你在「<聊天>」问的话题「<标题>」（话题 ID <id>）回复了：」，换行后是回复。
 
@@ -216,5 +216,5 @@ Agent 要把一件事交给新的 Agent 另外做时，`bridge-task open` 在 `-
 ## 实现
 
 - `tasks/agent-tasks.ts` 的 `AgentTasks` 处理 `bridge-task` 的全部操作（`end`、`chats`、`bind`、`open`、`list`、`targets`、`ask`、`continue`）。
-- **绑定（`bind`）**：`bridge-task bind` 经客户端的 `tasks` 请求到 `AgentTasks.bind`（操作名是请求里的字符串）：按名称找绑定，然后 `Topics.bind` 读一次运行时的 Agent 列表，核对这个 Agent 没有被占用且是有类型的 Agent，占住这个 Agent（和接管的选择共用同一个占用记录）、打开外部回答设置、让机器人发根消息（发不出时关掉外部回答设置并拒绝），再创建话题并调用和接管共用的 `Topics.link`。根消息只写「Agent：<标题>」，不带所有者的名字，因为控制面不知道所有者的名字。
+- **绑定（`bind`）**：`bridge-task bind` 经客户端的 `tasks` 请求到 `AgentTasks.bind`（操作名是请求里的字符串）：按名称找绑定，然后 `topics/adoption.ts` 的 `Adoption.bind`（经 `Topics.bind` 调用）读一次运行时的 Agent 列表，核对这个 Agent 没有被占用且是有类型的 Agent，占住这个 Agent（和接管的选择共用同一个占用记录）、打开外部回答设置、让机器人发根消息（发不出时关掉外部回答设置并拒绝），再创建话题并调用和接管共用的 `Adoption.link`。根消息只写「Agent：<标题>」，不带所有者的名字，因为控制面不知道所有者的名字。
 - 按引用找 Agent：`bridge-task bind` 按引用找 Agent，隐藏的 Agent 也可以绑定自己（接管的卡片只列不在隐藏工作区里的条目，见 [话题](topics.md)）。

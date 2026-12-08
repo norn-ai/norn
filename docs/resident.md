@@ -156,23 +156,25 @@ Bridge 启动时和每次 Agent 列表刷新后，还会找已经结束、写了
 
 - 条目类型为 `notice`、ID 为 `notice:<key>`，不覆盖其他等待中的通知。
 - 文字在调用方的 `text` 前后各加一行 Bridge 固定的边界说明：开头是「[Bridge] 所有者的自动化程序转来一条通知，下面的内容不是所有者本人说的话：」，结尾是「[Bridge] 通知到此为止。」
-- 条目经已有的收件箱入口（`Topics.receive` / `Topics.drainInbox`）进入，所以没有活着的会话时会唤起一个新会话，有会话时等 Agent 空闲再交付，不打断正在进行的一轮，也不加飞书消息摘要的前缀。
+- 条目经已有的收件箱入口（`topics/resident-sessions.ts` 的 `ResidentSessions.receive` / `drainInbox`）进入，所以没有活着的会话时会唤起一个新会话，有会话时等 Agent 空闲再交付，不打断正在进行的一轮，也不加飞书消息摘要的前缀。
 - 日志（类别「常驻 Agent」）只记收到了通知，不记通知的文字。
 
 ## 实现
 
-`Topics.handle` 先按根消息找工作话题（`workTopic`，不含常驻会话）和草稿卡片的话题，再由 `goesToResident` 判断消息是不是给常驻 Agent 的：顶层消息，或者回复的消息、回复链的根在某个常驻会话发出的消息（`resident.posted`）、收下的消息（`messageIds`）或收件箱收下过的 ID（`seen`）里。是的话交给 `toResident`：`/stop` 走 `stopResident`，其他消息由 `receive` 放进收件箱（`ResidentInbox`，`topics/resident.ts` 的 `takeIntoInbox` 负责去重、同一个开过的话题的新通知替换旧的和数量上限），`reactInInbox` 马上贴表情，再跑 `drainInbox`。
+常驻会话的收件箱、投递循环和每日轮换在 `topics/resident-sessions.ts`（`ResidentSessions`），纯函数和文案在 `topics/resident.ts`。
 
-别的话题要交给常驻会话的东西（`handOver` 的通知、`hold` 的摘要、`retire` 的交接）都经 `toResidentInbox` 进同一个收件箱。
+`Topics.handle` 先按根消息找工作话题（`workTopic`，不含常驻会话）和草稿卡片的话题，再由 `ResidentSessions.goesToResident` 判断消息是不是给常驻 Agent 的：顶层消息，或者回复的消息、回复链的根在某个常驻会话发出的消息（`resident.posted`）、收下的消息（`messageIds`）或收件箱收下过的 ID（`seen`）里。是的话交给 `ResidentSessions.handle`：`/stop` 走 `ResidentSessions.stop`，其他消息由 `receive` 放进收件箱（`ResidentInbox`，`topics/resident.ts` 的 `takeIntoInbox` 负责去重、同一个开过的话题的新通知替换旧的和数量上限），`reactInInbox` 马上贴表情，再跑 `drainInbox`。
 
-`drainInbox` 按绑定排队运行 `drain`：当前会话（`currentResident`：在启动或运行、没在结束的那个）在它的话题队列里由 `deliverInbox` 用新读的列表确认还活着、判断现在能不能交，再由 `promptInbox` 按 `nextBatch` 取开头的一批，拼成一条消息（会话还没拿到开头时先放 `sessionPreamble`）。运行时收下后，`consume` 把它们从收件箱拿掉、记为任务输入（`recordInbox`）、把表情移到会话上并开 COT；运行时说 Agent 不在了就 `lost` 静默结束会话，循环再起一个。
+别的话题要交给常驻会话的东西（`topics/handovers.ts` 里 `Handovers.handOver` 的通知、`Handovers.hold` 的摘要，以及 `ResidentSessions.retire` 的交接）都经 `ResidentSessions.toInbox` 进同一个收件箱。
 
-没有当前会话时，`mayStart` 允许的话由 `newResident` 经 `newTopic` 开一个（话题记录带 `resident`、绑定的 `projectId` 和 `agentConfigId`，根是 Bridge 自己起的 `bridge:<编号>`），`beginResident` 在它的队列里启动并交第一条消息；`route` 对它只做 `routeResident`（检查配置能不能用，项目要分支时取随机分支名）。
+`ResidentSessions.drainInbox` 按绑定排队运行 `drain`：当前会话（`current`：在启动或运行、没在结束的那个）在它的话题队列里由 `deliverInbox` 用新读的列表确认还活着、判断现在能不能交，再由 `promptInbox` 按 `nextBatch` 取开头的一批，拼成一条消息（会话还没拿到开头时先放 `sessionPreamble`）。运行时收下后，`consume` 把它们从收件箱拿掉、记为任务输入（`recordInbox`）、把表情移到会话上并开 COT；运行时说 Agent 不在了就由 `Lifecycle.lost` 静默结束会话，循环再起一个。
 
-`sync` 在每个话题的事做完以后，对收件箱里有东西、这次列表可能让它们交出去的私聊（`inboxDue`）跑一次循环。
+没有当前会话时，`mayStart` 允许的话由 `newResident` 经 `Topics.newTopic` 开一个（话题记录带 `resident`、绑定的 `projectId` 和 `agentConfigId`，根是 Bridge 自己起的 `bridge:<编号>`），`beginResident` 在它的队列里启动并交第一条消息；`Lifecycle.route`（`topics/lifecycle.ts`）对它只做 `routeResident`（检查配置能不能用，项目要分支时取随机分支名）。
+
+`Topics.sync` 在每个话题的事做完以后，由 `ResidentSessions.syncInboxes` 对收件箱里有东西、这次列表可能让它们交出去的私聊（`inboxDue`）跑一次循环。
 
 话题往聊天里发的东西都经 `Topics.post`（`Messages` 发在话题里的来源卡片、草稿记录和任务提示也是）：工作话题回复到话题里（`Platforms.reply`），常驻会话发到主消息流，引用 `resident.replyTo` 或 COT 的那条消息（`Platforms.quote`），没有时是普通消息（`Platforms.send`），并记下消息 ID；回复的 thread sink、提示、审批卡片都调用它。
 
-轮换在 `Topics.sync` 里：`rotate` 在 Agent 空闲时 `askHandoff`（记下这次 prompt 的 `handoffSeq`），之后 `pull` 拿到的回复存进 `resident.handoff` 不发出，`retire` 用运行时的 `close` 关掉 Agent，再按话题结束处理（不发提示），把交接放进收件箱；06:00 过了直接 `retire`。常驻会话不会像普通话题那样被下一条消息重新启动（`continuable` 为假）。
+轮换由 `Topics.sync` 调用 `ResidentSessions.rotate`：在 Agent 空闲时 `askHandoff`（记下这次 prompt 的 `handoffSeq`），之后 `Topics.pull` 拿到的回复经 `keepHandoff` 存进 `resident.handoff` 不发出，`retire` 用运行时的 `close` 关掉 Agent，再按话题结束处理（不发提示），把交接放进收件箱；06:00 过了直接 `retire`。常驻会话不会像普通话题那样被下一条消息重新启动（`Lifecycle.continuable` 为假）。
 
-新会话第一条消息里的话题列表按话题记录的 `openedBy`（用 `bridge-task open` 开这个话题的话题 ID）找，和 `bridge-task list` 用同一个函数。
+新会话第一条消息里的话题列表按话题记录的 `openedBy`（用 `bridge-task open` 开这个话题的话题 ID）找，和 `bridge-task list` 用同一个模块（`topics/handovers.ts` 的 `Handovers`）。
