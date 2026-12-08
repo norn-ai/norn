@@ -9,6 +9,8 @@ import { attachmentsOf, promptOf, fileName, titleOf, limits, label, reason } fro
 import { slash } from './commands.ts';
 import {
   contextBlock,
+  chainHeader,
+  threadHeader,
   contextLine,
   contextLimits,
   newestWithinLimits,
@@ -306,6 +308,9 @@ export type Message = Pick<NormalizedMessage, 'messageId' | 'content'> & {
   contextMessageId?: string;
   // The message is in a thread of the chat, so that the thread has messages that the agent has not seen (see Topics.threadContext).
   inThread?: true;
+  // The message quotes a chain of replies that is not in a thread, whose root is rootId, and opens the topic: the chain before time before
+  // is the context of its first prompt (see Topics.chainContext).
+  inReplyChain?: { rootId: string; before?: number };
   fromAsker?: true;
 };
 // A message of a person in a bound chat, as Topics reads it; a missing mention, root or sender counts as none. Who the sender is, and whether an
@@ -333,6 +338,7 @@ type Deps = Pick<
     | 'request'
     | 'download'
     | 'threadMessages'
+    | 'replyChain'
     | 'message'
     | 'members'
   > & {
@@ -378,6 +384,7 @@ export class Topics {
   declare isHeldBySchedule: Deps['isHeldBySchedule'];
   declare findScheduleMessage: Deps['findScheduleMessage'];
   declare threadMessages: Deps['threadMessages'];
+  declare replyChain: Deps['replyChain'];
   declare message: Deps['message'];
   declare members: Deps['members'];
   declare threadTimeoutMs: number;
@@ -403,7 +410,8 @@ export class Topics {
   // that the SDK lacks, such as the COT calls, and resolves to its data. download(app,messageId,resource,limit) resolves to {body, type} of
   // a resource of a received message, or rejects with code too_large past limit bytes. threadMessages(app,messageId,{after,limit}) reads the
   // thread that a message is in and members(app,chatId) the people of a chat, which name the writers of the thread (see
-  // Platforms.threadMessages); message(app,messageId) reads one message back, which names a topic that a bare mention opens (see
+  // Platforms.threadMessages); replyChain(app,chatId,rootId,{before,limit}) reads a chain of quoted replies out of the chat (see
+  // Platforms.replyChain); message(app,messageId) reads one message back, which names a topic that a bare mention opens (see
   // nameFromRoot); threadTimeoutMs is how long the thread may be read. now() is the clock.
   constructor(
     store: Store,
@@ -432,6 +440,7 @@ export class Topics {
       isHeldBySchedule,
       findScheduleMessage,
       threadMessages,
+      replyChain,
       message,
       members,
       threadTimeoutMs = readTimeoutMs,
@@ -463,6 +472,7 @@ export class Topics {
     this.isHeldBySchedule = isHeldBySchedule;
     this.findScheduleMessage = findScheduleMessage;
     this.threadMessages = threadMessages;
+    this.replyChain = replyChain;
     this.message = message;
     this.members = members;
     this.threadTimeoutMs = threadTimeoutMs;
@@ -538,11 +548,14 @@ export class Topics {
               clip(sent.text, 4000),
           }
         : msg;
+      const opened: Message = place.chainRoot
+        ? { ...openingMsg, inReplyChain: { rootId: place.chainRoot, before: msg.createTime } }
+        : openingMsg;
       // The topic is recorded before anything is awaited (see begin), so a bare mention opens it under the fixed title, and the root post
       // names it when it has been read.
       const title = bare ? bareMentionTitle : titleOf(msg);
-      const { topic, delivered } = this.begin(a, b, rootId, { title, msg: openingMsg, reaction: msg.messageId });
-      if (bare) void this.nameFromRoot(a, b, topic);
+      const { topic, delivered } = this.begin(a, b, rootId, { title, msg: opened, reaction: msg.messageId });
+      if (bare) void this.nameFromRoot(a, b, topic, place.chainRoot ?? rootId);
       return delivered;
     }
     // At most once: the id is on disk before the runtime is called, and a message seen before is dropped.
@@ -561,14 +574,15 @@ export class Topics {
   // message is in a thread that has messages before it (inThread, see Message). In a direct chat, and in a Feishu thread, the root is the one
   // that Feishu names, and a message without one is its own root. A quote reply in the main flow of a group, which has the root of its chain
   // as rootId and no threadId, goes on in the topic that the root of its chain or the message it quotes is the root of, and otherwise it is
-  // the root of a new topic, so that the replies and the COT go under the message that was written and not under the first of the chain.
-  topicPlace(b: Binding, msg: Inbound) {
+  // the root of a new topic, so that the replies and the COT go under the message that was written and not under the first of the chain;
+  // chainRoot is then the root of the chain it quotes, which the topic is given as context (see chainContext).
+  topicPlace(b: Binding, msg: Inbound): { rootId: string; inThread: boolean; chainRoot?: string } {
     const named = msg.rootId || msg.messageId;
     if (b.chatType === 'p2p' || msg.threadId) return { rootId: named, inThread: Boolean(msg.rootId) };
     const quoted = [msg.rootId, msg.replyToMessageId].filter((id): id is string => Boolean(id));
     const joined = quoted.find((id) => this.workTopic(b, id));
     if (joined) return { rootId: joined, inThread: true };
-    return { rootId: msg.messageId, inThread: false };
+    return { rootId: msg.messageId, inThread: false, chainRoot: msg.rootId };
   }
   // The topic of binding b whose thread has root rootId: a work topic, since the resident agent of a direct chat has no thread of its own.
   workTopic(b: Binding, rootId: string) {
@@ -1012,9 +1026,9 @@ export class Topics {
   // message names a topic (see titleOf). The title stays when the post has no text, when it cannot be read in time, and when something else
   // renamed the topic meanwhile. The launch of the agent may start before the post is read and then shows the fixed title as its label; that
   // is accepted, because preparing the workspace normally takes far longer than reading one message. Never rejects.
-  async nameFromRoot(a: App, b: Binding, t: Topic) {
+  async nameFromRoot(a: App, b: Binding, t: Topic, postId: string) {
     try {
-      const root = await within(this.threadTimeoutMs, this.message(a, t.rootId));
+      const root = await within(this.threadTimeoutMs, this.message(a, postId));
       const title = root && titleOf(root);
       if (title && t.title === bareMentionTitle) this.update(t, { title });
     } catch (e) {
@@ -1281,7 +1295,8 @@ export class Topics {
     const cwd = t.adopted ? agent!.cwd : t.cwd;
     const signed = this.signed(b, msg, await this.attach(a, t, msg, cwd));
     const thread = msg.inThread ? await this.threadContext(a, b, t, msg, cwd) : undefined;
-    const text = [msg.context, thread?.text, signed].filter(Boolean).join('\n\n');
+    const chain = msg.inReplyChain ? await this.chainContext(a, b, t, msg, cwd) : undefined;
+    const text = [msg.context, thread?.text, chain, signed].filter(Boolean).join('\n\n');
     let prompted;
     try {
       prompted = await this.runtime.prompt(this.target(t), t.agent, text);
@@ -1319,11 +1334,42 @@ export class Topics {
       const lines: string[] = [];
       for (const m of chosen) lines.push(contextLine(tag(m), await this.attach(a, t, m, cwd)));
       return {
-        text: lines.length ? contextBlock(lines, { omitted, truncated: read.truncated }) : undefined,
+        text: lines.length
+          ? contextBlock(lines, { header: threadHeader, omitted, truncated: read.truncated })
+          : undefined,
         seenUntil: seenUntil(read.messages, msg.messageId, chosen),
       };
     } catch (e) {
       this.store.log('话题上下文', `${a.name} → ${b.name}：没有读到话题里的其他消息，${brief(e)}`, 'error');
+    }
+  }
+  // The context of message msg, which opens topic t by quoting a chain of replies outside any thread (see Message.inReplyChain): the root of
+  // the chain, and the replies of the chain before msg as far as the limits of the context allow, as the text to put in front of the
+  // message. The root is always given, since it is usually the question itself; the limits apply to the replies. The root and the replies
+  // are left out when they are the post of a schedule that msg.context holds already. The attachments of the messages are written like
+  // those of msg (see attach). Resolves to nothing when the chain has nothing but msg or cannot be read in time, which is logged once: the
+  // message is given to the agent without context. Never rejects.
+  async chainContext(a: App, b: Binding, t: Topic, msg: Message, cwd: string | undefined) {
+    const { rootId, before } = msg.inReplyChain!;
+    try {
+      const read = await within(
+        this.threadTimeoutMs,
+        this.replyChain(a, t.chatId, rootId, { before, limit: contextLimits.messages }),
+      );
+      const given = (m: ThreadMessage) => m.messageId !== msg.messageId && m.messageId !== msg.contextMessageId;
+      const root = read.root && given(read.root) ? read.root : undefined;
+      const replies = read.messages.filter(given).reverse();
+      const names = await this.writersOf(a, t, root ? [root, ...replies] : replies);
+      const tag = (m: ThreadMessage) => speakerTag(a, m, names);
+      const line = async (m: ThreadMessage) => contextLine(tag(m), await this.attach(a, t, m, cwd));
+      const { chosen, omitted } = newestWithinLimits(replies, (m) => contextLine(tag(m), m.content));
+      const first = root && (await line(root));
+      const lines: string[] = [];
+      for (const m of chosen) lines.push(await line(m));
+      if (!first && !lines.length) return undefined;
+      return contextBlock(lines, { header: chainHeader, omitted, truncated: read.truncated, first });
+    } catch (e) {
+      this.store.log('话题上下文', `${a.name} → ${b.name}：没有读到回复链里的其他消息，${brief(e)}`, 'error');
     }
   }
   // The names of the people who wrote messages, by open id, from the members of the chat of topic t; without the permission to read the

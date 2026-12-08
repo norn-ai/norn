@@ -4,6 +4,9 @@ import type { ResourceDescriptor } from '@larksuite/channel';
 // name="<name>"/>, the same markup that the SDK leaves in the content of a message it delivers, so that attachments.ts handles both alike.
 export type ThreadMessage = {
   messageId: string;
+  // The root of the chain of quoted replies that the message is in, as Feishu gives it: the root itself and a message that quotes nothing
+  // have none.
+  rootId?: string;
   createdAt: number;
   senderId: string;
   senderType: 'user' | 'app' | 'other';
@@ -17,6 +20,7 @@ export type FeishuMessage = {
   msg_type?: string;
   deleted?: boolean;
   thread_id?: string;
+  root_id?: string;
   sender?: { id?: string; sender_type?: string };
   mentions?: { key?: string; name?: string }[];
   body?: { content?: string };
@@ -109,6 +113,7 @@ export function threadMessageOf(item: FeishuMessage): ThreadMessage | undefined 
   if (item.deleted || !item.message_id || !Number.isFinite(createdAt)) return undefined;
   return {
     messageId: item.message_id,
+    ...(item.root_id && { rootId: item.root_id }),
     createdAt,
     senderId: item.sender?.id ?? '',
     senderType: senderKinds[item.sender?.sender_type ?? ''] ?? 'other',

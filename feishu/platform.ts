@@ -18,6 +18,8 @@ import type { Attachment } from './attachments.ts';
 import { threadMessageOf } from './thread-messages.ts';
 import type { FeishuMessage, ThreadMessage } from './thread-messages.ts';
 const avatarLimit = 1024 * 1024;
+// How many messages of a chat are read to find the replies of one chain (see Platforms.replyChain).
+const maxScanned = 500;
 // The address of the open platform that an app domain stands for: Feishu, Lark, or the https address that the domain is. A domain that is
 // none of them, such as one that an older version stored, is Feishu.
 function openPlatformUrl(domain: string) {
@@ -786,6 +788,50 @@ export class Platforms {
       pageToken = page?.has_more ? page.page_token : undefined;
     } while (pageToken);
     return { messages, truncated: false };
+  }
+  // The chain of quoted replies that has root message rootId, as read from the chat chatId: { root, messages, truncated }. root is the
+  // root message, or nothing when it is gone; messages are the replies of the chain created before the time before, when given, newest
+  // first and at most limit of them. Feishu lists the messages of a chat and not the replies to one message, so the chat is read from the
+  // time of the root to the time of the end, and the replies are picked out by their root_id; at most maxScanned messages are read. truncated
+  // says that older replies that fit neither were left out, or that the chat had more messages in between than were read. Rejects when
+  // Feishu refuses, for example without the permission to read the messages of the chat.
+  async replyChain(
+    a: App,
+    chatId: string,
+    rootId: string,
+    { before = Infinity, limit }: { before?: number; limit: number },
+  ) {
+    const rootItem = await this.getMessage(a, rootId);
+    const root = rootItem && threadMessageOf(rootItem);
+    const messages: ThreadMessage[] = [];
+    if (!root) return { root, messages, truncated: false };
+    let scanned = 0,
+      pageToken: string | undefined;
+    do {
+      const page = await this.request(a, {
+        url: '/open-apis/im/v1/messages',
+        method: 'GET',
+        params: {
+          container_id_type: 'chat',
+          container_id: chatId,
+          sort_type: 'ByCreateTimeDesc',
+          page_size: 50,
+          start_time: String(Math.floor(root.createdAt / 1000)),
+          ...(before !== Infinity && { end_time: String(Math.ceil(before / 1000)) }),
+          ...(pageToken && { page_token: pageToken }),
+        },
+      });
+      for (const item of (page?.items ?? []) as FeishuMessage[]) {
+        scanned++;
+        const message = threadMessageOf(item);
+        if (!message || message.rootId !== rootId || message.createdAt >= before) continue;
+        if (messages.length === limit) return { root, messages, truncated: true };
+        messages.push(message);
+      }
+      if (scanned >= maxScanned && page?.has_more) return { root, messages, truncated: true };
+      pageToken = page?.has_more ? page.page_token : undefined;
+    } while (pageToken);
+    return { root, messages, truncated: false };
   }
   // A message of the bot in the chat itself, outside any thread, which can be the root of a topic (see schedules.ts). content is {card} like
   // for reply; resolves to the id of the message sent. Whether a message whose send failed may still have gone out is told by mayHaveSent.

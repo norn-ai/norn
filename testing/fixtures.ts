@@ -309,7 +309,7 @@ export type Card = {
 };
 // An OpenAPI request of Bridge as a test reads it.
 export type ApiRequest = { method: string; url: string; data: Record<string, any>; params?: Record<string, any> };
-// A message of a thread: sent at time at by ou_<who> (or by the app when who is cli_bot), with content text.
+// A message of a thread or of the chat: sent at time at by ou_<who> (or by the app when who is cli_bot), with content text.
 export const threadMessage = (
   messageId: string,
   at: number,
@@ -330,6 +330,10 @@ export const threadMessage = (
 // with, and the readings as [app id, message id, after, limit].
 type ThreadFake = {
   messages: ThreadMessage[];
+  // The messages of the chat that are not in a thread, with the root of their reply chain in rootId, in any order (see
+  // Platforms.replyChain), and the readings of a chain as [app id, chat id, root id, before, limit].
+  chat: ThreadMessage[];
+  chainCalls: unknown[][];
   members: { openId: string; name: string }[];
   calls: unknown[][];
   // The reads of one message for a title, as [app id, message id].
@@ -363,7 +367,7 @@ export function topicFixture({ binding, config, project, machine, machines = [],
     dropped: unknown[][] = [],
     launched: unknown[][] = [],
     naming: { prompt: string }[] = [],
-    thread: ThreadFake = { messages: [], members: [], calls: [], titleReads: [] };
+    thread: ThreadFake = { messages: [], chat: [], chainCalls: [], members: [], calls: [], titleReads: [] };
   const fake: Fake = {
     fail: {},
     model: (prompt) => (prompt.includes('PROJECT=') ? 'PROJECT=NONE\n' : '') + 'BRANCH=feat/add-login\n',
@@ -414,12 +418,27 @@ export function topicFixture({ binding, config, project, machine, machines = [],
       const wanted = thread.messages.filter((x) => x.createdAt > after).sort((x, y) => y.createdAt - x.createdAt);
       return { messages: wanted.slice(0, limit), truncated: wanted.length > limit };
     },
-    // The message of the thread of the test with that id, as Platforms.message reads it.
+    // The chat of the test answers like Platforms.replyChain: the root, and the messages whose rootId is it, newest first, before the time
+    // given, at most limit of them.
+    replyChain: async (a, chatId, rootId, { before = Infinity, limit }) => {
+      thread.chainCalls.push([a.id, chatId, rootId, before === Infinity ? undefined : before, limit]);
+      await null;
+      if (thread.fail) throw thread.fail;
+      const wanted = thread.chat
+        .filter((x) => x.rootId === rootId && x.createdAt < before)
+        .sort((x, y) => y.createdAt - x.createdAt);
+      return {
+        root: thread.chat.find((x) => x.messageId === rootId),
+        messages: wanted.slice(0, limit),
+        truncated: wanted.length > limit,
+      };
+    },
+    // The message of the thread or the chat of the test with that id, as Platforms.message reads it.
     message: async (a, messageId) => {
       thread.titleReads.push([a.id, messageId]);
       await null;
       if (thread.fail) throw thread.fail;
-      return thread.messages.find((x) => x.messageId === messageId);
+      return [...thread.messages, ...thread.chat].find((x) => x.messageId === messageId);
     },
     members: async () => thread.members,
     storeFile: async (m, root, dir, name, body) => {

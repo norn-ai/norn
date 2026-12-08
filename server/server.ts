@@ -180,6 +180,7 @@ const topics = new Topics(store, {
     unreact: (...args) => platforms.unreact(...args),
     request: (...args) => platforms.request(...args),
     threadMessages: (...args) => platforms.threadMessages(...args),
+    replyChain: (...args) => platforms.replyChain(...args),
     message: (...args) => platforms.message(...args),
     members: (...args) => platforms.members(...args),
     isHeldBySchedule: (machineId, ref) => schedules.isActiveAgent(machineId, ref),

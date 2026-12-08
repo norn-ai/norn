@@ -1446,6 +1446,7 @@ test('AgentKnowledge with real Topics.alive and Schedules.activeScheduleOfAgent 
       request: async () => ({}),
       download: async () => ({ body: Buffer.alloc(0), type: 'text/plain' }),
       threadMessages: async () => ({ messages: [], truncated: false }),
+      replyChain: async () => ({ root: undefined, messages: [], truncated: false }),
       message: async () => undefined,
       members: async () => [],
     });

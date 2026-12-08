@@ -199,3 +199,92 @@ test('the thread is read page by page until a message at or before the given tim
     f.close();
   }
 });
+test('the replies of a chain are picked out of the chat by their root, between the time of the root and the end time, newest first, with the root read on its own', async () => {
+  const f = platformFixture();
+  const inChain = (id: string, at: number, text: string) => ({
+    ...feishuItem(id, at, 'text', { text }),
+    root_id: 'om_a',
+  });
+  const items = [
+    // Created after the message that is being opened: left out whatever its root.
+    inChain('om_late', 9000, '后来的'),
+    inChain('om_c', 5000, '看看'),
+    // Top-level messages and replies of other chains in between are not part of the chain.
+    feishuItem('om_top', 4500, 'text', { text: '顶层的话' }),
+    { ...feishuItem('om_other', 4200, 'text', { text: '别的链' }), root_id: 'om_z' },
+    inChain('om_answer', 4000, '答案'),
+    inChain('om_b', 3000, '你知道吗'),
+    feishuItem('om_a', 1000, 'text', { text: '怎么配置' }),
+  ];
+  const { channel, requests } = threadChannel((o) =>
+    o.url === '/open-apis/im/v1/messages/om_a'
+      ? { code: 0, data: { items: [items[6]] } }
+      : { code: 0, data: { items, has_more: false } },
+  );
+  try {
+    f.platforms.runtime.set('a', runtimeOf(channel));
+    const chain = await f.platforms.replyChain(allowed, 'oc_1', 'om_a', { before: 5000, limit: 50 });
+    assert.deepEqual(
+      [chain.root?.messageId, chain.messages.map((m) => m.messageId), chain.truncated],
+      ['om_a', ['om_answer', 'om_b'], false],
+    );
+    assert.deepEqual(requests, [
+      { url: '/open-apis/im/v1/messages/om_a', method: 'GET' },
+      {
+        url: '/open-apis/im/v1/messages',
+        method: 'GET',
+        params: {
+          container_id_type: 'chat',
+          container_id: 'oc_1',
+          sort_type: 'ByCreateTimeDesc',
+          page_size: 50,
+          start_time: '1',
+          end_time: '5',
+        },
+      },
+    ]);
+  } finally {
+    f.close();
+  }
+});
+test('reading a chain stops at the limit of replies and at the number of messages scanned, and says that more were left out; a gone root has no chain', async () => {
+  const f = platformFixture();
+  const reply = (n: number) => ({ ...feishuItem('om_' + n, n * 10, 'text', { text: String(n) }), root_id: 'om_a' });
+  const root = feishuItem('om_a', 1000, 'text', { text: '怎么配置' });
+  try {
+    const limited = threadChannel((o) =>
+      o.url === '/open-apis/im/v1/messages/om_a'
+        ? { code: 0, data: { items: [root] } }
+        : { code: 0, data: { items: [reply(5), reply(4), reply(3)], has_more: false } },
+    );
+    f.platforms.runtime.set('a', runtimeOf(limited.channel));
+    const two = await f.platforms.replyChain(allowed, 'oc_1', 'om_a', { limit: 2 });
+    assert.deepEqual([two.messages.map((m) => m.messageId), two.truncated], [['om_5', 'om_4'], true]);
+    // A chat of unrelated messages is read up to a bound, however many pages it has.
+    let pages = 0;
+    const busy = threadChannel((o) => {
+      if (o.url === '/open-apis/im/v1/messages/om_a') return { code: 0, data: { items: [root] } };
+      pages++;
+      const items = Array.from({ length: 50 }, (_, i) =>
+        feishuItem(`om_x${pages}_${i}`, 900 - pages, 'text', { text: 'x' }),
+      );
+      return { code: 0, data: { items, has_more: true, page_token: 'next' } };
+    });
+    f.platforms.runtime.set('a', runtimeOf(busy.channel));
+    const scanned = await f.platforms.replyChain(allowed, 'oc_1', 'om_a', { limit: 50 });
+    assert.deepEqual([scanned.messages, scanned.truncated, pages], [[], true, 10]);
+    f.platforms.runtime.set('a', runtimeOf(threadChannel(() => ({ code: 0, data: { items: [] } })).channel));
+    assert.deepEqual(await f.platforms.replyChain(allowed, 'oc_1', 'om_a', { limit: 50 }), {
+      root: undefined,
+      messages: [],
+      truncated: false,
+    });
+    f.platforms.runtime.set('a', runtimeOf(threadChannel(() => ({ code: 99991672, msg: 'Access denied' })).channel));
+    await assert.rejects(
+      f.platforms.replyChain(allowed, 'oc_1', 'om_a', { limit: 50 }),
+      (e: Thrown) => e.code === 99991672,
+    );
+  } finally {
+    f.close();
+  }
+});
