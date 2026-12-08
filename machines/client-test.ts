@@ -784,9 +784,12 @@ test('a client passes bridge-schedule on over its connection, and the control pl
     const a = start('a', f.token),
       b = start('b', f.clients.issue(m2)),
       wrong = start('wrong', 'not-the-token');
+    // A client opens its socket while it connects, so being online does not mean that its socket is there yet.
     await until(
-      () => ['m', 'm2'].every((id) => f.clients.status(id).state === 'online') && fs.existsSync(wrong.socket),
-      'both clients are online and the third has its socket',
+      () =>
+        ['m', 'm2'].every((id) => f.clients.status(id).state === 'online') &&
+        [a, b, wrong].every((c) => fs.existsSync(c.socket)),
+      'both clients are online and all three have their sockets',
     );
     const listed = (name: string) => ({
       code: 0,
