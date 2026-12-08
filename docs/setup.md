@@ -260,6 +260,7 @@ Bridge 在飞书里发的消息都是卡片：
 - 调用方转交、还在等 Agent 空闲的摘要 `digests`（摘要的键、文字和收到的时间，去掉的份数和最近接受的键，见 [API](api.md)的「助手转交的飞书消息」）；
 - 等待确认的定时任务卡片 `proposal`（这次提交的 ID、`kind` 为 `add` 或 `update`、修改时的定时任务 ID `scheduleId` 和修改前的时间、时区与任务文字 `before`、卡片上的 `fields`（模式、`into` 的话题、表达式、时区和任务文字）、卡片消息 ID 和过期时间；确认、取消或过期后删除）；
 - 话题开始时的根消息 `task`（文字和附件的描述，换设置时重新开始用）；
-- Agent 从什么时候起空闲 `idleSince`（那时 Agent 的 `state_change_seq` 和时间，用来在空闲 2 小时后关掉它，见 [空闲的 Agent 退出](topics.md#空闲的-agent-退出)）。
+- Agent 从什么时候起空闲 `idleSince`（那时 Agent 的 `state_change_seq` 和时间，用来在空闲 2 小时后关掉它，见 [空闲的 Agent 退出](topics.md#空闲的-agent-退出)）；
+- Agent 因为空闲被 Bridge 关掉的话题的 `idleExited`（重新启动时去掉；有它的话题照样接收摘要和交回的内容，并为它们重新启动 Agent）。
 
 不保存其他消息内容、图片和文件的内容、回复内容、请求内容和工具调用标题；日志不记录回复内容和请求内容。消息 ID、表情记录、卡片记录、COT 记录、等待确认的定时任务卡片和调用方转交的摘要不返回浏览器。

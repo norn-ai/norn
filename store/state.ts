@@ -183,6 +183,9 @@ export type Topic = {
   // list that shows it otherwise, and a prompt of Bridge, take it away (see Lifecycle.watchIdle), and the agent exits once it is old
   // enough (see Lifecycle.exitIdle).
   idleSince?: { stateSeq: number; at: number };
+  // Set on a topic whose agent Bridge closed for sitting idle (see Lifecycle.exitIdle), until it starts again: what is handed to such a
+  // topic is kept on it as on a ready one, and its agent starts again to get it (see takesHandovers and Lifecycle.wake).
+  idleExited?: true;
 };
 // What a session of the resident agent keeps (see ResidentSessions.handle): replyTo, the owner message that the current turn of its agent
 // answers, which its replies quote in the main flow of the direct chat (none for a turn that Bridge started, whose replies go out as plain

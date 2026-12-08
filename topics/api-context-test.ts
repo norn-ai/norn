@@ -158,6 +158,7 @@ test('the context of the live topics: title, goal, chat, the machine and pane of
         pending: 0,
         machine: 'machine-b',
         agent: 'w1:p1',
+        running: true,
         sources: [
           {
             messageId: '7301',
@@ -194,6 +195,7 @@ test('the context of the live topics: title, goal, chat, the machine and pane of
         pending: 1,
         machine: 'machine-b',
         agent: 'w1:p1',
+        running: true,
         sources: [],
         drafts: [],
       },

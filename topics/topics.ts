@@ -676,9 +676,10 @@ export class Topics {
   // a blocked agent gets its notice (see RequestCards.blocked); and last, so that it never holds back any of these, the open COT follows the
   // agent (see Cot.advance), after which an agent that is free gets the digests that wait for it (see Handovers.give), a resident session
   // whose day has ended moves towards its end (see ResidentSessions.rotate), and an agent that has sat idle long enough exits (see
-  // Lifecycle.exitIdle). A topic without its linked agent in the list waits on no request, and ends when a list read in its queue confirms
-  // that the agent is gone: this list may have been read before the topic claimed its agent. Once that is done, the inboxes of the resident
-  // agents whose items this list may let through run their loop (see inboxDue). Never rejects; resolves when the work it queued is done.
+  // Lifecycle.exitIdle); then a topic whose agent exited idle and that was handed something starts again (see Lifecycle.wake). A topic
+  // without its linked agent in the list waits on no request, and ends when a list read in its queue confirms that the agent is gone:
+  // this list may have been read before the topic claimed its agent. Once that is done, the inboxes of the resident agents whose items
+  // this list may let through run their loop (see inboxDue). Never rejects; resolves when the work it queued is done.
   async sync(m: Machine, agents: AgentState[]) {
     await Promise.all(
       this.store.data.topics
@@ -737,6 +738,12 @@ export class Topics {
             if (idle && t.state === 'ready') await this.lifecycle.exitIdle(this.app(t.appId), t);
           }).catch((e) => this.store.log('话题通知', `${t.agentName}：${brief(e)}`, 'error'));
         }),
+    );
+    // After the work above, which may have handed something to such a topic, as the reply of a topic that it asked.
+    await Promise.all(
+      this.store.data.topics
+        .filter((t) => t.machineId === m.id && t.idleExited)
+        .map((t) => this.lifecycle.wake(t, agents)),
     );
     this.residentSessions.recoverHandoffs();
     await this.residentSessions.syncInboxes(m, agents);

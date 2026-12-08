@@ -177,7 +177,7 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 
 ### `GET /api/topics/context`
 
-回答 `{topics}`，每个 `ready` 的工作话题一项。Agent 空闲 2 小时后被 Bridge 关掉的话题（见 [空闲的 Agent 退出](topics.md#空闲的-agent-退出)）不是 `ready`，不在里面，对它的 `/api/topics/digest` 回答 `topic_not_live`；话题里来了新消息、Agent 恢复以后又会出现。私聊常驻 Agent 的会话不在里面：所有者直接和它说话，分派消息的调用方不用管它，见 [常驻 Agent](resident.md)。每一项的字段：
+回答 `{topics}`，每个进行中的工作话题一项：话题是 `ready` 的，或者 Agent 空闲 2 小时后被 Bridge 关掉的（见 [空闲的 Agent 退出](topics.md#空闲的-agent-退出)）。后一种话题照样接受摘要，`running` 是 false；交给它摘要以后，Bridge 恢复它的会话重新启动 Agent，Agent 空闲时拿到摘要。别的原因结束的话题（Agent 意外退出、所有者 `/release` 等）不在里面。私聊常驻 Agent 的会话不在里面：所有者直接和它说话，分派消息的调用方不用管它，见 [常驻 Agent](resident.md)。每一项的字段：
 
 | 字段 | 说明 |
 | --- | --- |
@@ -189,7 +189,8 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 | `adopted` | 是否接管来的。 |
 | `pending` | 在等的摘要份数。 |
 | `machine` | Agent 所在机器的名称。 |
-| `agent` | Agent 在那台机器运行时里的引用，调用方可以用它读 Agent 的对话。 |
+| `agent` | Agent 在那台机器运行时里的引用，调用方可以用它读 Agent 的对话。Agent 空闲退出的话题里是退出前的引用。 |
+| `running` | Agent 现在是否在运行：空闲退出的话题是 false，重新启动后是 true。 |
 | `sources` | 从任务里读出的来源，最近 10 个 attach 进来的：所有者通道的消息 ID、聊天 ID 和名称、发送人、时间，是 thread 里的回复时有 `inThread`。 |
 | `drafts` | 最近 10 份以所有者身份起草的消息：聊天、回复的消息 `replyTo`、`thread`、交付状态、时间；发出去了的有 `sent`，内容是发出的消息、它所在 thread 的根和附件的所有者通道 ID；多一个 `sentBy`（`judge` 或 `owner`），调用方能看出是不是判断方判断后发的，见 [以所有者身份发消息](messages.md)。 |
 
@@ -203,7 +204,7 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 | --- | --- | --- |
 | 400 | `invalid_request` | `topicId` 是空的。 |
 | 404 | `unknown_topic` | 话题不存在。 |
-| 409 | `topic_not_live` | 话题不是 `ready`。 |
+| 409 | `topic_not_live` | 话题不在上面的列表里：不是 `ready`，也不是 Agent 空闲退出的。 |
 
 ### `POST /api/topics/digest`
 
@@ -218,7 +219,7 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 | --- | --- | --- |
 | 400 | `invalid_request` | 请求体不合格。 |
 | 404 | `unknown_topic` | 话题不存在。 |
-| 409 | `topic_not_live` | 话题不是 `ready`，摘要永远到不了 Agent。 |
+| 409 | `topic_not_live` | 话题不在 `GET /api/topics/context` 的列表里，摘要永远到不了 Agent。 |
 
 ### 摘要怎样交给 Agent
 

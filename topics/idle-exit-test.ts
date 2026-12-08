@@ -1,9 +1,24 @@
 import test from 'node:test';
+import path from 'node:path';
 import { Store } from '../store/core.ts';
 import { idleExitMs } from './lifecycle.ts';
-import { coded, later, topicFixture, withProjects, webapp, assert } from '../testing/fixtures.ts';
+import { ApiDigests } from './api-digests.ts';
+import { Messages } from '../messages/messages.ts';
+import { Outbox } from '../messages/outbox.ts';
+import {
+  coded,
+  later,
+  listed,
+  loose,
+  noJudgments,
+  topicFixture,
+  withProjects,
+  webapp,
+  assert,
+} from '../testing/fixtures.ts';
 import type { TopicOptions } from '../testing/fixtures.ts';
 import type { ListedAgent } from '../machines/runtime.ts';
+import type { Call } from '../store/core.ts';
 import type { Topic } from '../store/state.ts';
 
 // The agent of a topic that Bridge started exits once it has been idle for 2 hours with nothing happening in its topic, and the next
@@ -424,6 +439,176 @@ test('a topic that comes back counts its 2 hours from its new agent, also when n
     assert.deepEqual([t.state, f.closed()], ['ready', ['a1']]);
     await f.idleFor(1);
     assert.deepEqual([t.state, f.closed()], ['closed', ['a1', 'a2']]);
+  } finally {
+    f.close();
+  }
+});
+
+// What Bridge hands to a topic whose agent exited idle reaches it as if the agent had stayed: it is kept on the topic, and the agent starts
+// again in its session and gets it once free (see Lifecycle.wake).
+
+// The prompts that the agents of fixture f got, as [agent, text], and the sessions that its launches resumed.
+const prompts = (f: { rt: { calls: [string, Record<string, any>][] } }) =>
+  f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => [c[1].agent, String(c[1].text)]);
+const resumes = (f: { launched: unknown[][] }) => f.launched.map((l) => (l[1] as { resume?: string }).resume);
+
+test('the assistant still sees a topic whose agent exited idle and hands it digests: the digest is kept, the agent starts again in its session and gets it once free; a topic that ended any other way is neither listed nor takes one', async () => {
+  const f = await idleFixture();
+  const { t } = f;
+  try {
+    const api = new ApiDigests(f.store, {
+      handovers: f.topics.handovers,
+      tasks: f.tasks,
+      judgments: noJudgments,
+      channel: () => null,
+    });
+    await f.idleFor(2 * hour);
+    assert.equal(t.state, 'closed');
+    assert.deepEqual(
+      api.context().topics.map((c) => [c.id, c.running]),
+      [[t.id, false]],
+    );
+    const one = api.topic(t.id);
+    assert.deepEqual([one.status, (one.body as { topic: { running: boolean } }).topic.running], [200, false]);
+    assert.deepEqual(api.answer({ topicId: t.id, key: 'k1', text: '群里有人问登录页什么时候好' }), {
+      status: 200,
+      body: { topicId: t.id, key: 'k1', created: true, pending: 1 },
+    });
+    // The next list starts the agent again, which resumes the session; nothing is said in the thread.
+    await f.sync();
+    assert.deepEqual([t.state, t.agent, resumes(f), f.replies], ['ready', 'a2', ['s-1'], []]);
+    assert.deepEqual([t.idleExited, api.context().topics[0].running], [undefined, true]);
+    // Once free, it gets the digest, like any agent.
+    await f.sync();
+    assert.deepEqual(
+      prompts(f).map(([agent, text]) => [agent, text.includes('群里有人问登录页什么时候好')]),
+      [['a2', true]],
+    );
+    // Its agent goes unexpectedly now: the topic ended like any other, which the assistant no longer sees nor hands digests to.
+    f.rt.agents = [];
+    await f.topics.sync(f.m, []);
+    assert.deepEqual([t.state, api.context().topics], ['closed', []]);
+    assert.deepEqual(api.answer({ topicId: t.id, key: 'k2', text: '又有人问' }), {
+      status: 409,
+      body: { error: '话题当前没有运行中的 Agent 会话', code: 'topic_not_live' },
+    });
+  } finally {
+    f.close();
+  }
+});
+
+test('a topic that asked another and whose agent exited idle gets the reply of a later turn of the other: the owner continues the asked topic in its thread, its reply is kept on the asking topic, and that agent starts again to get it', async () => {
+  const f = await idleFixture();
+  try {
+    const asker = f.t;
+    await f.send({ messageId: 'om_2', content: '请评审 MR' });
+    const asked = f.store.data.topics[1];
+    asked.askedBy = asker.id;
+    f.fake.sessions.push('s-2');
+    Object.assign(f.rt.agents[1], { session: 's-2', status: 'done', stateSeq: 2 });
+    await f.sync();
+    await f.idleFor(2 * hour);
+    assert.deepEqual([f.closed(), asker.state, asked.state], [['a1', 'a2'], 'closed', 'closed']);
+    f.rt.calls.length = 0;
+    await f.send({ messageId: 'om_3', rootId: 'om_2', content: '再看一眼' });
+    assert.deepEqual([asked.state, asked.agent], ['ready', 'a3']);
+    f.rt.replies.a3 = [{ seq: 1, text: '看过了，可以合并' }];
+    Object.assign(f.rt.agents[0], { status: 'done', stateSeq: 2, replySeq: 1 });
+    await f.sync();
+    assert.equal(asker.handbacks?.length, 1);
+    await f.sync();
+    assert.deepEqual([asker.state, asker.agent], ['ready', 'a4']);
+    await f.sync();
+    assert.deepEqual(
+      prompts(f).map(([agent, text]) => [agent, text.includes('看过了，可以合并')]),
+      [
+        ['a3', false],
+        ['a4', true],
+      ],
+    );
+  } finally {
+    f.close();
+  }
+});
+
+test('a topic that opened another and whose agent exited idle hears what happens to the other, and the outcome of a draft reaches a topic whose agent exited idle too: each is kept and starts the agent again', async () => {
+  const f = await idleFixture();
+  const { t } = f;
+  try {
+    await f.idleFor(2 * hour);
+    await f.send({ messageId: 'om_2', content: '另一件事' });
+    const opened = f.store.data.topics[1];
+    opened.openedBy = t.id;
+    f.topics.handovers.tellProgress(opened, { kind: 'blocked' }, 5);
+    const messages = new Messages(f.store, {
+      tasks: f.tasks,
+      topics: f.topics,
+      handovers: f.topics.handovers,
+      app: f.deps.app,
+      owner: () => f.m,
+      channel: () => 'fake-chat',
+      call: loose<Call>(async () => ({})),
+      send: async () => 'om_unused',
+      judgments: noJudgments,
+      judge: { timeoutMs: 60000 },
+      updateCard: f.deps.updateCard,
+      outbox: new Outbox(path.join(f.store.dir, 'outbox')),
+      prefix: false,
+    });
+    const delivery = {
+      id: 'del-1',
+      target: { sink: 'as-owner', to: { chatId: 'oc_prod', chatName: '产品讨论', chatType: 'group' } },
+    } as Parameters<Messages['tell']>[1];
+    messages.tell(t, delivery, 'confirmed');
+    assert.deepEqual([t.state, t.handbacks?.length, t.digests?.pending.length], ['closed', 1, 1]);
+    f.rt.calls.length = 0;
+    await f.sync();
+    assert.equal(t.state, 'ready');
+    await f.sync();
+    const given = prompts(f)
+      .filter(([agent]) => agent === t.agent)
+      .map(([, text]) => text);
+    assert.equal(given.length, 1);
+    assert.ok(given[0].includes('你起草发到「产品讨论」的消息：所有者确认后发出了'));
+    assert.ok(given[0].includes(`你开的话题「另一件事」（话题 ID ${opened.id}）`));
+  } finally {
+    f.close();
+  }
+});
+
+test('a topic whose agent exited idle is not started for what came while its session runs in another terminal of the machine, which the start would refuse with every list; a start that fails says nothing in the thread and keeps what came for the next start', async () => {
+  const f = await idleFixture();
+  const { t } = f;
+  try {
+    await f.idleFor(2 * hour);
+    f.topics.handovers.hold(t, { key: 'k1', text: '摘要一' });
+    // The owner resumed the session by hand in a pane of the machine.
+    f.rt.agents.push(listed('w9:p1', { kind: 'claude', session: 's-1' }));
+    f.rt.calls.length = 0;
+    await f.sync();
+    await f.sync();
+    assert.deepEqual([t.state, f.rt.calls, f.replies], ['closed', [], []]);
+    f.rt.agents = [];
+    f.fake.fail.launch = Error('准备启动失败');
+    await f.sync();
+    assert.deepEqual([t.state, t.digests?.pending.length, f.replies], ['failed', 1, []]);
+    // Failed, it waits for a message like any topic whose start failed, and its agent then gets what came.
+    delete f.fake.fail.launch;
+    await f.sync();
+    assert.equal(t.state, 'failed');
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
+    // Both the start that failed and this one resume the session.
+    assert.deepEqual([t.state, t.agent, resumes(f)], ['ready', 'a2', ['s-1', 's-1']]);
+    // Once the turn of that message ends, the agent gets the digest.
+    Object.assign(f.rt.agents[0], { status: 'done', stateSeq: 2 });
+    await f.sync();
+    assert.deepEqual(
+      prompts(f).map(([agent, text]) => [agent, text.includes('摘要一')]),
+      [
+        ['a2', false],
+        ['a2', true],
+      ],
+    );
   } finally {
     f.close();
   }

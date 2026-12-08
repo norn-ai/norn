@@ -4,6 +4,7 @@ import { topicOfTask } from '../tasks/task-topic.ts';
 import { fits, notice } from '../feishu/message-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
 import { refuseInBackground } from '../topics/background.ts';
+import { takesHandovers } from '../topics/agent-status.ts';
 import type { Store, Call } from '../store/core.ts';
 import type { Judgments, DraftRow } from './draft-judgments.ts';
 import type { App, Binding, Machine, Topic, Mention } from '../store/state.ts';
@@ -603,9 +604,10 @@ export class Messages {
   }
   // Tells the agent of topic t how draft d ended, with the judgment on: via Handovers.hold with its own thread notice so a normal topic
   // keeps hold's delivery (even if the task already ended) and key dedupe without Feishu digest framing, and a resident session gets it
-  // in its inbox as a notice. A non-resident topic whose agent is gone has nobody to tell.
+  // in its inbox as a notice. A non-resident topic that takes nothing (see takesHandovers), its agent gone, has nobody to tell; one whose
+  // agent exited idle keeps it and starts the agent again for it.
   tell(t: Topic, d: Delivery, how: 'judge' | 'confirmed' | 'edited' | 'dropped' | 'failed') {
-    if (!this.deps.judge || (!t.resident && t.state !== 'ready')) return;
+    if (!this.deps.judge || (!t.resident && !takesHandovers(t))) return;
     const to = (d.target as { to: Address }).to;
     const ended = {
       judge: '助手判断后直接发出了',

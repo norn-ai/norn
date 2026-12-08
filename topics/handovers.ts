@@ -12,7 +12,7 @@ import {
   openedHandoverNotice,
   eventWords,
 } from './opened-topics.ts';
-import { free } from './agent-status.ts';
+import { free, takesHandovers } from './agent-status.ts';
 import { brief } from './notices.ts';
 import type { Store } from '../store/core.ts';
 import type { App, Binding, Digest, Handback, InboxItem, InboxNotice, Machine, Topic } from '../store/state.ts';
@@ -478,8 +478,9 @@ export class Handovers {
 
   // Keeps handback, what another topic has to tell topic to, until the agent of to is free to get it (see give). A session of the resident
   // agent of a direct chat stands for the resident, which outlives its sessions: what is for it waits in the inbox of its chat (see
-  // ResidentSessions.toInbox). Any other topic must be live: ready, with an open task. For one that is not, such as a topic that ended, nothing is
-  // started or reopened: notGiven(why) is logged as a line of kind.
+  // ResidentSessions.toInbox). Any other topic must take it (see takesHandovers): ready, or one whose agent exited idle, which starts
+  // again to get it (see Lifecycle.wake); and its task must be open. For one that does not, such as a topic that ended otherwise, nothing
+  // is started or reopened: notGiven(why) is logged as a line of kind.
   handOver(
     to: Topic,
     handback: Omit<Handback, 'at'>,
@@ -491,7 +492,7 @@ export class Handovers {
       return;
     }
     const drop = (why: string) => this.deps.store.log(kind, `${to.agentName}：${notGiven(why)}`);
-    if (to.state !== 'ready') return drop('这个话题已经结束');
+    if (!takesHandovers(to)) return drop('这个话题已经结束');
     if (this.deps.tasks.get(this.deps.taskId(to)).state !== 'open') return drop('这个话题的任务已经结束');
     this.keepHandback(to, handback);
   }

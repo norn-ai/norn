@@ -50,6 +50,11 @@ const notResumed = '未能恢复之前的 Agent 会话，已启动新的会话',
 export const idleExitMs = 2 * 3600000;
 const idleHours = idleExitMs / 3600000;
 
+// Whether one of agents, as a list of a machine shows them, runs session s, the agent session that a topic recorded: then that live agent
+// holds it, and Bridge starts no second agent on it (see heldElsewhere).
+const holdsSession = (agents: AgentState[], s: { agent: string; id: string }) =>
+  agents.some((x) => x.kind === s.agent && x.session === s.id);
+
 // The kinds whose sessions a topic resumes even without a recorded directory, which no session recorded before Bridge recorded directories
 // has (see Topics.keepSession): the client resumes a Claude or Codex session only when that session ran in the directory of the start,
 // which it reads from the session's own files (see prepareLaunch in ClientApi). It cannot read where an Antigravity conversation ran, and
@@ -224,13 +229,14 @@ export class Lifecycle {
   // closed through the runtime and the topic ends quietly, so that the next message starts it again in its session (see continuable).
   // Nothing waits on the agent, so nothing is dropped (see wrapUp). Neither its thread nor the topic that opened or asked it hears of it,
   // since the agent did not go unexpectedly (see lost), and its task stays open. Its attachments stay for the session that comes back,
-  // until the sweep removes them with its workspace. An agent that the fresh list no longer has went by itself, which lost tells as
+  // until the sweep removes them with its workspace. The topic is marked (see Topic.idleExited), so that what is handed to it later still
+  // reaches it as if the agent had stayed (see wake). An agent that the fresh list no longer has went by itself, which lost tells as
   // before. A message that comes meanwhile waits in the queue and then starts the agent again.
   async exitIdle(a: App, t: Topic) {
     const agent = await this.alive(a, t);
     if (!agent || !this.idleExitDue(t, agent)) return;
     if (!(await this.closeIdle(t, agent))) return;
-    this.deps.update(t, { state: 'closed', endedAt: this.deps.now() });
+    this.deps.update(t, { state: 'closed', endedAt: this.deps.now(), idleExited: true });
     this.deps.store.log('Agent 会话', `${t.agentName}：空闲 ${idleHours} 小时，Agent 已退出，下一条消息会恢复会话`);
   }
 
@@ -248,6 +254,31 @@ export class Lifecycle {
       this.deps.store.log('Agent 会话', `${t.agentName}：空闲 ${idleHours} 小时，未能关闭 Agent，${brief(e)}`, 'error');
       this.deps.update(t, { idleSince: { stateSeq: agent.stateSeq, at: this.deps.now() } });
       return false;
+    }
+  }
+
+  // Starts again the agent of topic t, which Bridge closed for sitting idle (see exitIdle), once something was handed to it and waits for it
+  // (see waitingHandovers and takesHandovers): in its queue, through open, the way a message brings it back in its session, and then it
+  // gets what waits once free (see Handovers.give), as it would have if it had stayed. agents is the latest list of the machine of t,
+  // which every list calls this with (see Topics.sync), so a topic whose machine is offline waits until it is back. While a live agent
+  // there holds the session, as one that the owner resumed in a terminal, the start would only refuse, so it is not tried. A start that
+  // fails leaves the topic failed, as one that a message started, with what waits kept for its next start; nobody wrote in the thread, so
+  // the thread hears nothing of it, and the log says why (see open). Never rejects.
+  async wake(t: Topic, agents: AgentState[]) {
+    if (t.state !== 'closed' || !t.idleExited || !waitingHandovers(t)) return;
+    const s = this.resumable(t);
+    if (s && holdsSession(agents, s)) return;
+    const b = this.deps.store.data.bindings.find((x) => x.id === t.bindingId);
+    if (!b) return;
+    try {
+      await this.deps.queue(t, async () => {
+        // Checked again in the queue: a message may have started the topic meanwhile.
+        if (t.state !== 'closed' || !t.idleExited) return;
+        this.deps.store.log('Agent 会话', `${t.agentName}：有内容要交给空闲退出的 Agent，正在重新启动它`);
+        await this.open(this.deps.app(t.appId), b, t, async () => {});
+      });
+    } catch (e) {
+      this.deps.store.log('Agent 会话', `${t.agentName}：未能重新启动空闲退出的 Agent，${brief(e)}`, 'error');
     }
   }
 
@@ -300,6 +331,7 @@ export class Lifecycle {
       delete t.endedAt;
       delete t.swept;
       delete t.idleSince;
+      delete t.idleExited;
       routed = await this.route(b, t);
       config = this.agentConfig(t);
       m = this.deps.target(t);
@@ -379,7 +411,7 @@ export class Lifecycle {
     if (!s) return false;
     const m = this.deps.target(t);
     const agents = await this.deps.runtime.list(m);
-    if (!agents.some((x) => x.kind === s.agent && x.session === s.id)) return false;
+    if (!holdsSession(agents, s)) return false;
     this.deps.store.log('Agent 会话', `${t.agentName}：Agent 会话 ${s.id} 正在 ${m.name} 的其他终端里运行，没有启动`);
     await fail(sessionElsewhere);
     return true;

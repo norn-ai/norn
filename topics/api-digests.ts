@@ -1,6 +1,7 @@
 import { publicText, oneOf } from '../store/core.ts';
 import { clip } from '../feishu/request-cards.ts';
 import { sinkName } from '../messages/messages.ts';
+import { takesHandovers } from './agent-status.ts';
 import type { Store } from '../store/core.ts';
 import type { Topic } from '../store/state.ts';
 import type { Handovers } from './handovers.ts';
@@ -62,7 +63,8 @@ type Draft = {
 // What the caller reads of a live topic: what it is about (title, and the goal of its task, or the title when it has
 // none), its chat (Feishu's open chat id and the binding's name), how many digests wait for its agent, where that agent
 // runs (the machine's name, and the agent's reference in the runtime there, by which the caller reads its conversation, such as with
-// `herdr agent history <agent>@<machine>` for the default runtime), and of its
+// `herdr agent history <agent>@<machine>` for the default runtime), whether the agent runs now (running: false for a topic whose agent
+// exited idle, whose reference is then that of the agent it had, and which a digest starts again, see Lifecycle.wake), and of its
 // task the messages it brought in and the messages it drafted as the owner, with the ids of the owner channel that the caller needs to
 // tie Feishu messages to them.
 export type TopicContext = {
@@ -76,6 +78,7 @@ export type TopicContext = {
   pending: number;
   machine: string;
   agent: string;
+  running: boolean;
   sources: Source[];
   drafts: Draft[];
 };
@@ -104,10 +107,11 @@ export class ApiDigests {
     this.tasks = tasks;
   }
 
-  // GET /api/topics/context: every live work topic, in the order of the state. The sessions of the resident agent of a direct chat are left
-  // out: the owner talks to the resident directly, and a caller that decides which work a message concerns has no business with it.
+  // GET /api/topics/context: every live work topic, in the order of the state: one that takes digests (see takesHandovers), its agent
+  // running or exited idle. The sessions of the resident agent of a direct chat are left out: the owner talks to the resident directly,
+  // and a caller that decides which work a message concerns has no business with it.
   context(): { topics: TopicContext[] } {
-    const live = this.store.data.topics.filter((topic) => topic.state === 'ready' && !topic.resident);
+    const live = this.store.data.topics.filter((topic) => takesHandovers(topic) && !topic.resident);
     return { topics: live.map((topic) => this.contextOf(topic, listLimits)) };
   }
 
@@ -168,6 +172,7 @@ export class ApiDigests {
       pending: topic.digests?.pending.length ?? 0,
       machine: this.store.data.machines.find((candidate) => candidate.id === topic.machineId)?.name ?? '',
       agent: topic.agent,
+      running: topic.state === 'ready',
       sources: task ? sourcesOf(task, this.channel(), limits) : [],
       drafts: task ? draftsOf(task, limits, this.judgments) : [],
     };
@@ -189,9 +194,10 @@ function checkTopicId(topicId: unknown): asserts topicId is string {
   if (typeof topicId !== 'string' || !topicId) throw refused('invalid_request', 'topicId 应为话题的 ID');
 }
 
-// A topic that is not ready has no agent session (gone, starting, or not adopted yet) and would never get a digest.
+// A topic that takes no digests (see takesHandovers) has no agent session that a digest would reach: its agent went otherwise than idle,
+// it is starting, or it is not adopted yet.
 function checkLive(topic: Topic) {
-  if (topic.state !== 'ready') throw refused('topic_not_live', '话题当前没有运行中的 Agent 会话');
+  if (!takesHandovers(topic)) throw refused('topic_not_live', '话题当前没有运行中的 Agent 会话');
 }
 
 function sourcesOf(task: TaskView, channel: string | null, limits: Limits): Source[] {
