@@ -217,7 +217,9 @@ function wordAt(line: string, column: number) {
 // idle, counts as one that cannot be resumed: agy lets a second process resume a running conversation, and one that runs outside the
 // runtime is not among the agents that Bridge checks before it resumes a session (see Lifecycle.heldElsewhere), so the topic gets a new
 // conversation and says so rather than two agents working on one conversation. Resolves false when agy cannot be run, fails, does not
-// finish in time or does not list id as idle; it never rejects, so that the check never fails a launch.
+// finish in time or does not list id as idle; it never rejects, so that the check never fails a launch. The answer holds only when agy
+// lists: the agent starts in a later request of the control plane, and an agy that someone starts on the conversation in between, outside
+// the runtime, still shares it, since agy (1.5.26) offers no way to hold a conversation.
 export async function hasAgyConversation(env: NodeJS.ProcessEnv, id: string, timeoutMs = AGY_LIST_TIMEOUT_MS) {
   try {
     const listed = await run('agy', ['conversations', 'list', '--limit', '0'], {
