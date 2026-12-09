@@ -75,7 +75,7 @@ export function platformFixture(options?: Partial<DepsOf<typeof Platforms>>) {
       ...options,
     } as DepsOf<typeof Platforms>),
     close() {
-      fs.rmSync(dir, { recursive: true });
+      removeDir(dir);
     },
   };
 }
@@ -152,7 +152,7 @@ export function registrationFixture(
     registrations,
     close() {
       registrations.stop();
-      fs.rmSync(dir, { recursive: true });
+      removeDir(dir);
     },
   };
 }
@@ -180,7 +180,7 @@ export function managedStore() {
     dir,
     store,
     close() {
-      fs.rmSync(dir, { recursive: true });
+      removeDir(dir);
     },
   };
 }
@@ -213,7 +213,7 @@ export function skillsFixture(call?: Call) {
     store,
     skills: new Skills(store, call as Call),
     close() {
-      fs.rmSync(dir, { recursive: true });
+      removeDir(dir);
     },
   };
 }
@@ -655,7 +655,7 @@ export function topicFixture({ binding, config, project, machine, machines = [],
       // Work that a test leaves running, such as the loop of an inbox that a notice ran, has no state file to write any more.
       store.save = () => {};
       void tasks.close();
-      fs.rmSync(dir, { recursive: true });
+      removeDir(dir);
     },
   };
 }
@@ -1073,7 +1073,7 @@ export async function fakeClient(
     close: () =>
       new Promise<void>((r) =>
         server.close(() => {
-          fs.rmSync(dir, { recursive: true });
+          removeDir(dir);
           r();
         }),
       ),
@@ -1239,7 +1239,7 @@ export function bridgeClient(config: string, env: Record<string, string>) {
     }),
     { log: '' },
   );
-  if (!env.HOME) p.once('exit', () => fs.rmSync(home, { recursive: true, force: true }));
+  if (!env.HOME) p.once('exit', () => removeDir(home));
   p.stderr.on('data', (d) => {
     p.log += d;
   });
@@ -1284,7 +1284,7 @@ export async function clientsFixture(options?: DepsOf<typeof Clients>) {
     close() {
       clients.close();
       server.close();
-      fs.rmSync(dir, { recursive: true });
+      removeDir(dir);
     },
   };
 }
@@ -1323,7 +1323,7 @@ export async function machineFixture({ herdr, env = {} }: { herdr?: string; env?
     ops: operations(call),
     async close() {
       await stopClients(f, [client]);
-      fs.rmSync(dir, { recursive: true });
+      removeDir(dir);
     },
   };
 }
@@ -1509,3 +1509,9 @@ export const waitingFor = (f: { store: Store }) =>
   (f.store.data.residentInboxes[0]?.items ?? []).map((item) =>
     item.kind === 'message' ? item.message.content : item.text,
   );
+// Removes a test directory. A process that was just stopped, or a child of it, can still be writing into the directory while it goes,
+// which makes the removal fail with ENOTEMPTY or EBUSY; Node retries those two errors when it is given maxRetries, so a short wait is
+// enough. Wait for the processes of the test to exit before calling this; the retries only cover what that cannot.
+export function removeDir(dir: string) {
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+}

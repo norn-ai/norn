@@ -5,7 +5,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { PNG } from 'pngjs';
 import jpeg from 'jpeg-js';
-import { assert, machineFixture, type Thrown } from '../testing/fixtures.ts';
+import { assert, machineFixture, type Thrown, removeDir } from '../testing/fixtures.ts';
 import { maxImageBytes, maxOriginalImageBytes } from './read-image.ts';
 
 // The first bytes of each format that a reply may show, followed by some content.
@@ -24,7 +24,7 @@ async function withFiles(check: (read: (p: string) => Promise<{ body: string }>,
     await check((p) => f.ops.readImage(f.m, p), dir);
   } finally {
     await f.close();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 }
 const refusedWith = (message: RegExp) => (e: Thrown) => e.code === 'refused' && message.test(e.message);

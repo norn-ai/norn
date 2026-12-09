@@ -5,7 +5,7 @@ import path from 'node:path';
 import { gitRunner } from './machine-tools.ts';
 import type { Machine } from '../store/state.ts';
 import type { Operations } from '../store/core.ts';
-import { assert, git, machineFixture, type Thrown } from '../testing/fixtures.ts';
+import { assert, git, machineFixture, type Thrown, removeDir } from '../testing/fixtures.ts';
 const mode = (p: string) => fs.statSync(p).mode & 0o777;
 // Sets the modification time of directory p to n days ago.
 const age = (p: string, n: number) => {
@@ -170,7 +170,7 @@ test('the client stores attachments only under a .herdr-bridge directory and rem
     await removeDirectory(m, '~/work/.herdr-bridge/t9');
   } finally {
     await f.close();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test('the client says whether a directory is the root of a Git repository and what its origin is: nothing for a directory that is not a root, one that is missing or a repository without origin', async () => {
@@ -208,7 +208,7 @@ test('the client says whether a directory is the root of a Git repository and wh
     assert.deepEqual(await inspect('~/code/topic'), { origin: 'git@example.com:team/app.git' });
   } finally {
     await f.close();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test("the client runs commands with the environment that the user's shell sets up as a login shell without a terminal, captured once at its start and without the HERDR_* variables: they find programs on the PATH of the shell's startup files, which the client's own PATH lacks, whatever those files print; git never prompts and speaks English, and Herdr is ~/.local/bin/herdr unless the config says otherwise; a shell that fails leaves the client its own environment", async () => {
@@ -271,6 +271,6 @@ test("the client runs commands with the environment that the user's shell sets u
     assert.match(g.client.log, /没能取得登录 shell 的环境，命令按客户端自己的环境运行：.*退出码 3：broken/);
   } finally {
     await g.close();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });

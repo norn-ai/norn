@@ -16,6 +16,7 @@ import {
   scriptedHerdr,
   type Thrown,
   until,
+  removeDir,
 } from '../testing/fixtures.ts';
 // Whether no process has id pid any more.
 const gone = (pid: number) => {
@@ -48,7 +49,7 @@ test('the runtime operations of the control plane run on the machine through the
     await f.call(m, 'agentInterrupt', { agent: 'w1:p1' }, { timeoutMs: 5000 });
   } finally {
     await f.close();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test('a client that a test starts without a HOME runs in a temporary home of its own, removed once it exits, and without the CLAUDE_CONFIG_DIR and CODEX_HOME of the test: the control plane writes and prunes under ~/ of a client, and the home of the developer holds the skill store of the client of this machine, which the agents here link to', async () => {
@@ -68,7 +69,7 @@ test('a client that a test starts without a HOME runs in a temporary home of its
     assert.deepEqual([seen.env.CLAUDE_CONFIG_DIR, seen.env.CODEX_HOME], [undefined, undefined]);
   } finally {
     await f.close();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
   assert.equal(fs.existsSync(home), false);
 });
@@ -86,7 +87,7 @@ test('a command that runs past the timeout the control plane gave it is killed b
     await until(() => pids.every(gone), 'the command and its child are gone');
   } finally {
     await f.close();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
   // A client that never answers: the request carries its timeout, and the control plane gives up graceMs after it.
   const g = await clientsFixture({ graceMs: 300 });
@@ -139,6 +140,6 @@ test('a request for a machine whose client is not in fails at once and says that
     await until(() => pids.every(gone), 'the command and its child are gone', 5000);
   } finally {
     await g.close();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });

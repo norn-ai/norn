@@ -13,6 +13,7 @@ import {
   residentFixture,
   turnEndedList,
   waitingFor,
+  removeDir,
 } from '../testing/fixtures.ts';
 test('ApiResident validates the body and refuses when there is no unique enabled direct chat or no resident agent', () => {
   const f = residentFixture();
@@ -215,6 +216,6 @@ test('POST /api/resident/notice answers the access key only, not a console sessi
     });
   } finally {
     await server.stop();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });

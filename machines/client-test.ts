@@ -28,6 +28,7 @@ import {
   spawned,
   stopClients,
   until,
+  removeDir,
 } from '../testing/fixtures.ts';
 // The frames that arrive on ws, parsed; wait(check) resolves to the first one that check accepts.
 type Frames = Json[] & { wait: (check: (frame: Json) => unknown) => Promise<Json> };
@@ -130,7 +131,7 @@ test('the client loads the owner channel module of its config, names the channel
   } finally {
     for (const client of clients) client.kill();
     wss.close();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test('a client whose owner channel module cannot be loaded logs why and exits without connecting', () => {
@@ -152,7 +153,7 @@ test('a client whose owner channel module cannot be loaded logs why and exits wi
     assert.equal(r.status, 1, r.stderr);
     assert.match(r.stderr, /bridge-client: 没能加载所有者通道的模块 .*gone\.mjs：/);
   } finally {
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test('the client announces the names of the services of its config in its hello and answers callService for them', async () => {
@@ -212,7 +213,7 @@ test('the client announces the names of the services of its config in its hello 
     client.kill();
     wss.close();
     service.close();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test('the client dials the URL of its config with its token, says hello with its protocol and host, answers pings and refuses other methods; it reconnects after the control plane drops it or goes silent, logs why, ignores proxy variables and exits once another client of its machine replaces it', async () => {
@@ -277,7 +278,7 @@ test('the client dials the URL of its config with its token, says hello with its
   } finally {
     client.kill();
     wss.close();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test("the client registers as the relay of its machine's Herdr, at the socket of the session that its hello names under the XDG_CONFIG_HOME of its login shell, again after Herdr ends that connection, and under the new name once the control plane drops it for a rename; it runs the requests of other machines on that Herdr", async () => {
@@ -315,7 +316,7 @@ test("the client registers as the relay of its machine's Herdr, at the socket of
     await until(() => f.clients.status('m').state !== 'online', 'the client is gone');
     await herdr.close();
     f.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    removeDir(dir);
   }
 });
 test("the client does not start without a config file it can use or with Node's proxy support turned on; the config the console hands out points at the client endpoint of the control plane", () => {
@@ -374,7 +375,7 @@ test("the client does not start without a config file it can use or with Node's 
       assert.ok(stderr.startsWith('bridge-client: ') && stderr.includes(error), stderr);
     }
   } finally {
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test('the client finds its runtime in its config file as runtime: a module, settings or both; a config without it has none, and the old herdr key is refused with where to move it', () => {
@@ -401,7 +402,7 @@ test('the client finds its runtime in its config file as runtime: a module, sett
       message: `配置文件 ${file} 的 herdr 已经不用了：把它移到 runtime.settings.bin，写成 "runtime": {"settings": {"bin": "/opt/herdr/bin/herdr"}}`,
     });
   } finally {
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test('the client loads the runtime module of its config, names the runtime in its hello, answers the runtime methods through it with its error codes, and joins the agent network of the module under the name that each hello gives', async () => {
@@ -477,7 +478,7 @@ test('the client loads the runtime module of its config, names the runtime in it
   } finally {
     client.kill();
     wss.close();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test('a client whose runtime module cannot be loaded, or whose config still has the herdr key, logs why and exits without connecting', () => {
@@ -504,7 +505,7 @@ test('a client whose runtime module cannot be loaded, or whose config still has 
     assert.equal(old.status, 1, old.stderr);
     assert.match(old.stderr, /bridge-client: 配置文件 .* 的 herdr 已经不用了：把它移到 runtime\.settings\.bin/);
   } finally {
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test('the client finds its owner channel in its config file as ownerChannel: the module and the settings it takes; a config without it has none', () => {
@@ -527,7 +528,7 @@ test('the client finds its owner channel in its config file as ownerChannel: the
       message: `配置文件 ${file} 的 ownerChannel.module 必须是模块文件的绝对路径或 ~/ 开头的路径`,
     });
   } finally {
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test('bridge-client --help and -h print its usage and exit 0 without reading the config file or connecting to the control plane; any other argument is a usage error on exit 2, also without connecting', async () => {
@@ -568,7 +569,7 @@ test('bridge-client --help and -h print its usage and exit 0 without reading the
     // Nothing ever dialed wss, not even the real client would have taken this long to say hello.
     assert.equal(connections.length, 0);
     wss.close();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test("the client, bridge-schedule, bridge-skill, bridge-message, bridge-call and norn run on Node alone: bin/bridge-client.ts, bin/bridge-schedule.ts, bin/bridge-skill.ts, bin/bridge-message.ts, bin/bridge-call.ts, bin/norn.ts and everything they import load only Node's built-in modules and each other, never a package", () => {
@@ -751,7 +752,7 @@ test('the client answers bridge-schedule and bridge-skill on its socket, 0600 in
     assert.deepEqual(calls.at(-1)![1], { op: 'add', body: { task: '定时任务' } });
   } finally {
     server.close();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test('a client passes bridge-schedule on over its connection, and the control plane answers it for the machine of that connection: the clients of two machines each reach their own, what the control plane refuses comes back as it is, a connection must say hello first, and a client that is not connected says so', async () => {
@@ -815,7 +816,7 @@ test('a client passes bridge-schedule on over its connection, and the control pl
     ]);
   } finally {
     await stopClients(f, started);
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test('without BRIDGE_CLIENT_SOCKET the client and bridge-schedule find the socket from the home directory alone, so that the service and the panes of Herdr agree whatever XDG_RUNTIME_DIR or XDG_STATE_HOME each has; a client that cannot open its socket logs why and stays connected', async () => {
@@ -868,6 +869,6 @@ test('without BRIDGE_CLIENT_SOCKET the client and bridge-schedule find the socke
     assert.equal(f.clients.status('m').state, 'online');
   } finally {
     await stopClients(f, started);
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });

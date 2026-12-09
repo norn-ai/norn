@@ -14,6 +14,7 @@ import {
   freePort,
   type Json,
   until,
+  removeDir,
 } from '../testing/fixtures.ts';
 test('the agent network with a real Bridge and the real clients of two machines: a forward goes from the Herdr of machine-b to that of machine-a, the listing holds the agents that the runtime of each machine lists, a notice for a machine whose client is not in is kept across a restart of Bridge and delivered after the first poll once it is back, and a renamed machine registers its relay under the new name; a name that another machine has is refused', async () => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-network-'))),
@@ -128,6 +129,6 @@ test('the agent network with a real Bridge and the real clients of two machines:
     await server.stop();
     await machineA.herdr.close();
     await machineB.herdr.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    removeDir(dir);
   }
 });

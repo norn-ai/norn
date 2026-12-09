@@ -28,6 +28,7 @@ import {
   skillText,
   spawned,
   until,
+  removeDir,
 } from '../testing/fixtures.ts';
 const png = Buffer.from('89504e470d0a1a0a0000', 'hex');
 test('the server changes the defaults of a binding that exists and creates none, lists projects and agent configurations, serves app avatars and reports topics without message ids, the task text, reactions, request cards, COT, a schedule waiting for confirmation, or the sources and drafts of messages sent as the owner', async () => {
@@ -412,7 +413,7 @@ test('the server changes the defaults of a binding that exists and creates none,
     await client?.exited;
     server.kill();
     if (server.exitCode === null && server.signalCode === null) await new Promise((r) => server.once('exit', r));
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test("the server migrates machines of an older state file at start and lists the agents of each machine through the runtime of its client; it hands every refreshed agent list to the topics, which forward new replies, remove the reactions of ended turns and send cards for new requests; the topic's agent reaches it with bridge-schedule through the client of its machine, and the same agent on another machine does not; removing the binding releases the claim on its topic and removes its attachment directory", async () => {
@@ -664,9 +665,10 @@ test("the server migrates machines of an older state file at start and lists the
     assert.ok(fs.existsSync(path.dirname(attachments)));
   } finally {
     for (const c of clients) c.kill();
+    await Promise.all(clients.map((c) => c.exited));
     server.kill();
     if (server.exitCode === null && server.signalCode === null) await new Promise((r) => server.once('exit', r));
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test('the server refuses to start with a BRIDGE_URL that is not an http(s) origin', async () => {
@@ -694,7 +696,7 @@ test('the server refuses to start with a BRIDGE_URL that is not an http(s) origi
     assert.match(err, /BRIDGE_URL/);
     assert.equal(fs.existsSync(path.join(dir, 'access-key')), false);
   } finally {
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test('the server migrates the bindings of an older state file at start, and once the client of their machine is in it turns a project whose directory is the root of a repository with an origin into a repository project', async () => {
@@ -786,7 +788,7 @@ test('the server migrates the bindings of an older state file at start, and once
     client?.kill();
     await client?.exited;
     await server.stop();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test('the server creates, changes and removes projects and agent configurations, refuses what is invalid or still in use, and only reads requests that are JSON objects; a project saved with repositories asks a machine to describe them, which fails harmlessly when the repository cannot be cloned', async () => {
@@ -1014,7 +1016,7 @@ test('the server creates, changes and removes projects and agent configurations,
     client?.kill();
     await client?.exited;
     await server.stop();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test("the server reads and writes an app's unboundGroups default through its own endpoint, without touching apps/save's requirement to stop the app first, reports it in /api/state without any secret, and refuses to remove a project or an agent configuration that the default still uses", async () => {
@@ -1114,7 +1116,7 @@ test("the server reads and writes an app's unboundGroups default through its own
     assert.deepEqual(await api('projects/remove', { id: project }), { status: 200, body: { ok: true } });
   } finally {
     await server.stop();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test('a machine whose client is in but whose first list of its runtime is still running is connecting, with the empty list of agents that the console counts', async () => {
@@ -1178,7 +1180,7 @@ test('a machine whose client is in but whose first list of its runtime is still 
     client?.kill();
     await client?.exited;
     await server.stop();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test('the server keeps skills for the console and the access key alone: the state lists their index without their files; it reads a skill with its files, creates and edits its SKILL.md, imports a whole directory past the limit of other requests up to that of a skill, sets whether it is loaded by default and removes it', async () => {
@@ -1303,7 +1305,7 @@ test('the server keeps skills for the console and the access key alone: the stat
     assert.deepEqual(await api('skills/read?name=alpha'), { status: 400, body: { error: 'skill 不存在：alpha' } });
   } finally {
     await server.stop();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test('a request whose body is over the limit is refused with an answer, also while the rest of its body is still arriving, and the next request on the same kept-alive connection is answered too', async () => {
@@ -1352,7 +1354,7 @@ test('a request whose body is over the limit is refused with an answer, also whi
   } finally {
     agent.destroy();
     await server.stop();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test("an update is the owner's alone: the access key or the console may ask for one, a machine token may not, and a control plane that runs from a checkout refuses it; the release endpoints take only a machine token, and the state names no release and no update", async () => {
@@ -1393,7 +1395,7 @@ test("an update is the owner's alone: the access key or the console may ask for 
     assert.deepEqual([release, update], [null, null]);
   } finally {
     await server.stop();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test('runs through the interface are for the access key and the console alone: a machine token or nothing is refused, and the key reaches submitting, listing, waiting for and reading a run with their refusals as codes', async () => {
@@ -1460,6 +1462,6 @@ test('runs through the interface are for the access key and the console alone: a
     assert.deepEqual(await call('/api/runs', '', undefined, { cookie }), { status: 200, body: { runs: [] } });
   } finally {
     await server.stop();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });

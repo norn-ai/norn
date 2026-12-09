@@ -22,6 +22,7 @@ import {
   spawned,
   tree,
   until,
+  removeDir,
 } from '../testing/fixtures.ts';
 test('bridge-skill with a real Bridge and the real client of a machine: the access key imports a skill directory, sets it to load by default, exports it as it was imported and removes it; agents on the machine list, search and read it through the client, which puts its other files into the store of the machine; the socket of the client takes no write whatever it sends, and the management commands need the right key', async () => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-skill-cli-'))),
@@ -185,7 +186,7 @@ test('bridge-skill with a real Bridge and the real client of a machine: the acce
   } finally {
     client?.kill();
     await server.stop();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test('bridge-skill import leaves out the environments and caches of the machine it reads from, at any depth, and names those it left out; nothing is named when there were none', async () => {
@@ -269,7 +270,7 @@ test('bridge-skill import leaves out the environments and caches of the machine 
     );
   } finally {
     await server.stop();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test('a skill of almost 32 MiB goes into the platform over HTTP and is read on the real client of a machine, whose store gets all of it; one byte over the limit is refused', async () => {
@@ -329,7 +330,7 @@ test('a skill of almost 32 MiB goes into the platform over HTTP and is read on t
   } finally {
     client?.kill();
     await server.stop();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test('with a real Bridge and the real client of a machine, its store of skills follows the platform: it is aligned when the client joins, a new, changed or removed skill reaches it at once and keeps what the machine built in it, and a client that was away gets what it missed when it is back', async () => {
@@ -417,6 +418,6 @@ test('with a real Bridge and the real client of a machine, its store of skills f
   } finally {
     client?.kill();
     await server.stop();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });

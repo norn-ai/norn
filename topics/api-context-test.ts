@@ -17,6 +17,7 @@ import {
   type Json,
   noJudgments,
   route,
+  removeDir,
 } from '../testing/fixtures.ts';
 // Topics for the context (see ApiDigests.context): ready t1 with a task, t2 that ended with the same task, and ready t3 that adopted an agent,
 // has no task and has a digest waiting. tasks has the sinks of the thread and of the owner, which resolve at once, and its clock is at(n), n ms
@@ -78,7 +79,7 @@ function contextFixture() {
     },
     close() {
       void tasks.close();
-      fs.rmSync(dir, { recursive: true });
+      removeDir(dir);
     },
   };
 }
@@ -450,7 +451,7 @@ test('GET /api/topics/context?topicId= answers one topic to the access key only:
     );
   } finally {
     await server.stop();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test('GET /api/topics/context and POST /api/topics/digest answer the access key only, not a console session; /api/state shows no digests', async () => {
@@ -535,6 +536,6 @@ test('GET /api/topics/context and POST /api/topics/digest answer the access key 
     );
   } finally {
     await server.stop();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });

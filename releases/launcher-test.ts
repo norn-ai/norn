@@ -14,7 +14,7 @@ import {
   markFailed,
   forgetFailed,
 } from './launcher.mts';
-import { assert, bridgeDir, spawned, until } from '../testing/fixtures.ts';
+import { assert, bridgeDir, spawned, until, removeDir } from '../testing/fixtures.ts';
 import { fakeRoot, fakeRelease, idOf, startsOf, stopsOf } from '../testing/releases.ts';
 const [a, b, c] = [idOf(10), idOf(11), idOf(12)];
 // A trial short enough for a test: up within limitMs, then running for settleMs.
@@ -49,7 +49,7 @@ test('current names the running release by a relative link that a switch replace
     assert.equal(failedReleases(root, 'client').includes(idOf(7)), false);
     assert.deepEqual(failedReleases(root, 'server'), []);
   } finally {
-    fs.rmSync(root, { recursive: true });
+    removeDir(root);
   }
 });
 test('the launcher copied to the root of an installation runs the entry of its role in the release that current names, gives it NORN_UP_FILE and exits as it exits; without a role it is a usage error', async () => {
@@ -68,7 +68,7 @@ test('the launcher copied to the root of an installation runs the entry of its r
       assert.match(wrong.stderr, /用法：/);
     }
   } finally {
-    fs.rmSync(root, { recursive: true });
+    removeDir(root);
   }
 });
 test('a release on trial that signals up and keeps running for the settling time passes: its trial ends, a failure of it here before is forgotten, and it keeps running until it is stopped', async () => {
@@ -86,7 +86,7 @@ test('a release on trial that signals up and keeps running for the settling time
     await run.done;
     assert.deepEqual(stopsOf(root, a), ['SIGTERM']);
   } finally {
-    fs.rmSync(root, { recursive: true });
+    removeDir(root);
   }
 });
 test('a trial is timed by a monotonic clock: when the time of day jumps ahead, as it does when a Mac wakes from sleep, a release that is still coming up does not fail for it', async (t) => {
@@ -108,7 +108,7 @@ test('a trial is timed by a monotonic clock: when the time of day jumps ahead, a
     run.stop('SIGTERM');
     await run.done;
   } finally {
-    fs.rmSync(root, { recursive: true });
+    removeDir(root);
   }
 });
 test('a release on trial that exits before it signals up, exits while it settles, or does not signal up within the limit fails: current goes back to the release before it, which the role remembers as failed, and the launcher exits 1 for the service to start the one before', async () => {
@@ -133,7 +133,7 @@ test('a release on trial that exits before it signals up, exits while it settles
       assert.equal(readTrial(root, 'server'), null, what);
       if (what === 'never signals up') assert.deepEqual(stopsOf(root, a), ['SIGTERM']);
     } finally {
-      fs.rmSync(root, { recursive: true });
+      removeDir(root);
     }
   }
 });
@@ -161,7 +161,7 @@ test('a release on trial that starts a switch of its own exits without failing, 
     assert.equal(readTrial(root, 'client'), null);
     assert.deepEqual(failedReleases(root, 'client'), []);
   } finally {
-    fs.rmSync(root, { recursive: true });
+    removeDir(root);
   }
 });
 test('without current the launcher logs why and exits 1', async () => {
@@ -171,7 +171,7 @@ test('without current the launcher logs why and exits 1', async () => {
     assert.equal(await launch(root, 'client', { ...quick, log: (s) => logged.push(s) }).done, 1);
     assert.match(logged.join('\n'), /没有 current/);
   } finally {
-    fs.rmSync(root, { recursive: true });
+    removeDir(root);
   }
 });
 test('the launcher stays as it is: every installed machine keeps the copy it was installed with, which reads what releases write with their own copy, so a change here comes with installing the new launcher on every machine by hand (see docs/releases.md), and with this digest', () => {

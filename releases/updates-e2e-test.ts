@@ -9,7 +9,7 @@ import { pack } from './pack.ts';
 import { stage } from './release.ts';
 import { currentRelease, failedReleases, pointCurrent, readTrial } from './launcher.mts';
 import type { Role } from './launcher.mts';
-import { assert, bridgeDir, clientEnv, freePort, spawned, until, type Json } from '../testing/fixtures.ts';
+import { assert, bridgeDir, clientEnv, freePort, spawned, until, type Json, removeDir } from '../testing/fixtures.ts';
 import { fakeGitHub, fakeNpm, fakeRoot, workingTreeRepo } from '../testing/releases.ts';
 // Installs the release packed in file into a new installation, as a machine is installed by hand: the release staged with its asset,
 // current pointing at it, and the launcher at the root.
@@ -177,6 +177,6 @@ test('with two real releases, a control plane and the clients of two machines in
     await Promise.all(services.map((s) => s.stop()));
     github.close();
     for (const done of [repo.remove, npm.remove]) done();
-    for (const dir of [out, home, host, elsewhere]) fs.rmSync(dir, { recursive: true, force: true });
+    for (const dir of [out, home, host, elsewhere]) removeDir(dir);
   }
 });

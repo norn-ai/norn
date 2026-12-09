@@ -24,6 +24,7 @@ import {
   later,
   schedule,
   until,
+  removeDir,
 } from '../testing/fixtures.ts';
 // The code and the reason with which ws closes.
 const closeOf = (ws: WebSocket) =>
@@ -432,7 +433,7 @@ test("a machine's client gets in with the token that the console generates and t
   } finally {
     for (const c of clients) c.kill();
     await server.stop();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test('a machine has been offline since its connection ended, or since the control plane started when no client came in yet, and not at all while its client is in', async () => {

@@ -17,6 +17,7 @@ import {
   routeConfig,
   routeProject,
   scheduleFixture,
+  removeDir,
 } from '../testing/fixtures.ts';
 // The setup that the owner's scripts do through POST /api/bindings/add and POST /api/schedules/add (see ApiSetup) over a schedule fixture
 // (see scheduleFixture): its app a, project p and configuration c, and its binding b of chat oc_1. Besides them there is project p2 and
@@ -322,6 +323,6 @@ test('POST /api/bindings/add and POST /api/schedules/add answer the access key o
     );
   } finally {
     await server.stop();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });

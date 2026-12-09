@@ -6,7 +6,7 @@ import { Store } from '../store/core.ts';
 import { Skills } from '../skill-platform/skills.ts';
 import type { Machine, Kind } from '../store/state.ts';
 import type { Call } from '../store/core.ts';
-import { assert, encoded, git, machineFixture, skillSource, skillText, tree } from '../testing/fixtures.ts';
+import { assert, encoded, git, machineFixture, skillSource, skillText, tree, removeDir } from '../testing/fixtures.ts';
 // What placing the skills of a project, named in project, from a platform with its state in dir/state through call (see Skills.place) does
 // on machine m, whose home directory is dir/home.
 async function placeSkillsBehaves(call: Call, m: Machine, dir: string) {
@@ -179,7 +179,7 @@ test("placing skills through the client links Claude's and Codex's skills to the
     await placeSkillsBehaves(f.call, f.m, dir);
   } finally {
     await f.close();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test("aligning a machine through its client puts the skills loaded by default into the global skill directories under its home: links to the store in ~/.claude/skills and ~/.agents/skills, copies in ~/.gemini/config/skills; ~/.codex/skills loses what is Bridge's; a link into the store made by hand is Bridge's, same-name skills of others stay, and a skill set to read on demand or removed goes from all of them", async () => {
@@ -260,7 +260,7 @@ test("aligning a machine through its client puts the skills loaded by default in
     );
   } finally {
     await f.close();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test('a home without global skill directories and without skills loaded by default gets none of those directories when its machine is aligned', async () => {
@@ -276,7 +276,7 @@ test('a home without global skill directories and without skills loaded by defau
     assert.ok(skills.store.data.logs.every((l) => l.level !== 'error'));
   } finally {
     await f.close();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test("the client puts a skill that an agent reads into the store of its machine, with Bridge's marker holding its digest, and leaves it as it is while the digest stays", async () => {
@@ -305,7 +305,7 @@ test("the client puts a skill that an agent reads into the store of its machine,
     assert.deepEqual(fs.readdirSync(kept), ['alpha']);
   } finally {
     await f.close();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
 test('the client keeps the .venv and node_modules of a skill when it puts a new version in its place, at any depth and only what the new version does not bring itself; it compares digests with the store and takes away the skills of Bridge that are no longer wanted, and nothing else', async () => {
@@ -381,6 +381,6 @@ test('the client keeps the .venv and node_modules of a skill when it puts a new 
     );
   } finally {
     await f.close();
-    fs.rmSync(dir, { recursive: true });
+    removeDir(dir);
   }
 });
