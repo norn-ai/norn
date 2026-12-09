@@ -291,7 +291,7 @@ test("an app's unboundGroups default that fixes a project or an agent configurat
     const config = saveAgentConfig(f.store, { name: '告警', machineId: 'm1', kind: 'claude', openToMembers: true });
     const app: App = {
       id: 'app-1',
-      name: 'GEO 协作小助手',
+      name: '示例协作助手',
       appId: 'cli_geo',
       appSecret: 's',
       domain: 'feishu',
@@ -304,12 +304,12 @@ test("an app's unboundGroups default that fixes a project or an agent configurat
     assert.throws(() => removeProject(f.store, project.id), /^Error: 请先修改使用该项目的应用的「未绑定的群」设置$/);
     assert.throws(
       () => saveAgentConfig(f.store, { id: config.id, name: '告警', machineId: 'm1', kind: 'claude' }),
-      /^Error: GEO 协作小助手 的「未绑定的群」设置固定用这个配置，不能取消对群成员开放$/,
+      /^Error: 示例协作助手 的「未绑定的群」设置固定用这个配置，不能取消对群成员开放$/,
     );
     assert.equal(config.openToMembers, true);
     assert.throws(
       () => removeAgentConfig(f.store, config.id),
-      /^Error: GEO 协作小助手 的「未绑定的群」设置固定用这个配置，不能删除$/,
+      /^Error: 示例协作助手 的「未绑定的群」设置固定用这个配置，不能删除$/,
     );
     // Clearing the default lets both go.
     delete app.unboundGroups;
