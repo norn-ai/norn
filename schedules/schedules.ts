@@ -4,10 +4,20 @@ import { notice, replyCards } from '../feishu/message-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
 import { promptLimit } from '../feishu/platform.ts';
 import { mentionMembers, membersOrNone, defaultMemberWaitMs } from '../feishu/mentions.ts';
-import { workspaceOf } from '../topics/workspaces.ts';
-import { routeTask, startAgentSession, workspaceTimeoutMs } from '../topics/agent-start.ts';
+import { routeTask, startAgentSession } from '../topics/agent-start.ts';
 import type { LaunchKnowledgeBase } from '../topics/agent-start.ts';
 import { startableConfigs, chosenConfigText } from '../topics/agent-configs.ts';
+import {
+  BlockedWatch,
+  agentGone,
+  blockedReason as runBlockedReason,
+  closeAgentQuietly,
+  conclusionLimit,
+  exitedReason as runExitedReason,
+  finalReply,
+  removeTemporaryWorkspace,
+  turnEnded,
+} from '../topics/independent-run.ts';
 import type { Store, Operations } from '../store/core.ts';
 import type {
   ActiveRun,
@@ -66,7 +76,6 @@ const historyLimit = 20;
 const sentHistoryLimit = 50;
 const seenMessageLimit = 200;
 const triggerMessageContentLimit = 4000;
-const conclusionLimit = 2000;
 
 // What cards and logs call schedule s: the first 8 characters of its id, which bridge-schedule also takes.
 export const short = (s: { id: string }) => s.id.slice(0, 8);
@@ -75,9 +84,7 @@ const brief = (e: Error | undefined) => publicText(e?.message).split('\n')[0].sl
 
 const busyReason = '上一次运行还没有结束';
 const blockedReason = 'Agent 在等确认，这一次没有发';
-const runBlockedReason = 'Agent 在等待确认（权限请求或终端里的提示），没有人能回答，已中止';
 const runTimeoutReason = '运行超过 30 分钟超时，已中止';
-const runExitedReason = 'Agent 会话意外退出';
 const runInterruptedReason = 'Bridge 重启时 Agent 启动未完成';
 const endedReason = '话题当前没有运行中的 Agent 会话，定时任务已暂停';
 // A session of the resident agent of a direct chat ends every day, and the resident goes on in the next one (see ResidentSessions.rotate): a schedule
@@ -85,11 +92,6 @@ const endedReason = '话题当前没有运行中的 Agent 会话，定时任务�
 const residentIntoReason = '常驻 Agent 每天换新会话，不能把定时任务投进它的会话；请用独立运行（run）模式';
 const unboundReason = '会话绑定已移除，定时任务已暂停';
 const missedReason = 'Bridge 当时没有运行';
-
-const isBlocked = (agent: AgentState) => agent.status === 'blocked' || agent.requestIds.length > 0;
-
-const turnEnded = (seq: number | undefined, agent: AgentState) =>
-  !isBlocked(agent) && ['idle', 'done'].includes(agent.status) && seq != null && agent.stateSeq > seq;
 
 const localTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const runTimeText = (s: Schedule, due: number) => when(due, s.timeZone ?? localTimeZone());
@@ -201,7 +203,7 @@ export class Schedules {
   declare runTimeoutMs: number;
   declare memberWaitMs: number;
   declare queues: Map<string, Promise<unknown>>;
-  declare blockedSeen: Map<string, number>;
+  declare blocked: BlockedWatch;
   declare startingNow: Set<string>;
   declare timer: NodeJS.Timeout | null;
 
@@ -248,7 +250,7 @@ export class Schedules {
     this.runTimeoutMs = runTimeoutMs;
     this.memberWaitMs = memberWaitMs;
     this.queues = new Map();
-    this.blockedSeen = new Map();
+    this.blocked = new BlockedWatch();
     this.startingNow = new Set();
     this.timer = null;
 
@@ -427,7 +429,7 @@ export class Schedules {
   remove(id: string) {
     const s = this.get(id);
     this.store.data.schedules = this.store.data.schedules.filter((x) => x !== s);
-    this.blockedSeen.delete(s.id);
+    this.blocked.forget(s.id);
     this.store.save();
     this.log(s, `定时任务 ${short(s)} 已删除`);
   }
@@ -628,7 +630,7 @@ export class Schedules {
         const agent = agents.find((x) => x.ref === active.agent && x.claimed);
         const bound = Boolean(this.topics.topicOfAgent(m, active.agent));
         const timedOut = this.now() - active.startedAt >= this.runTimeoutMs;
-        const blocked = agent ? this.checkBlocked(s, agent) : false;
+        const blocked = agent ? this.blocked.blocked(s.id, agent) : false;
         const finished = agent ? turnEnded(active.stateSeq, agent) : false;
 
         if (agent && !bound && !timedOut && !blocked && !finished) return;
@@ -913,7 +915,7 @@ export class Schedules {
     if (!topic) return false;
     const run = this.findActiveRun(s, active);
     delete s.active;
-    this.blockedSeen.delete(s.id);
+    this.blocked.forget(s.id);
     if (run) {
       run.outcome = 'done';
       run.topicId = topic.id;
@@ -926,35 +928,18 @@ export class Schedules {
     return true;
   }
 
-  // Requires two consecutive polls seeing the same blocked stateSeq to avoid transient flicker.
-  checkBlocked(s: Schedule, agent: AgentState): boolean {
-    if (!isBlocked(agent)) {
-      this.blockedSeen.delete(s.id);
-      return false;
-    }
-    const previousSeq = this.blockedSeen.get(s.id);
-    this.blockedSeen.set(s.id, agent.stateSeq);
-    return previousSeq === agent.stateSeq;
-  }
-
   // Confirms with a fresh runtime.list before failing a run whose agent was missing from a poll.
   async handleMissingAgent(s: Schedule, m: Machine) {
     const active = s.active;
     if (!active || active.state !== 'running') return;
-    let agents: AgentState[];
-    try {
-      agents = await this.runtime.list(m);
-    } catch {
-      return;
-    }
+    const gone = await agentGone(this.runtime, m, active.agent);
     if (s.active !== active) return;
     if (this.reconcileBound(s)) return;
-    const stillHere = agents.find((x) => x.ref === active.agent && x.claimed);
-    if (stillHere) return;
+    if (!gone) return;
     await this.cleanupWorkspace(s, active);
     const run = this.findActiveRun(s, active);
     delete s.active;
-    this.blockedSeen.delete(s.id);
+    this.blocked.forget(s.id);
     if (run) this.failRun(run, runExitedReason);
     else this.store.save();
     this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次运行的 Agent 意外退出`, 'error');
@@ -968,17 +953,7 @@ export class Schedules {
     if (!active || active.state !== 'running') return;
     let conclusion = '';
     try {
-      const seq = agent.replySeq;
-      const last = active.replySeq ?? 0;
-      if (seq != null && seq !== last) {
-        const reset = seq < last;
-        const replies = await this.runtime.replies(m, active.agent, reset ? undefined : last);
-        const filtered = reset ? replies.filter((r) => r.seq <= seq) : replies;
-        const latest = filtered.at(-1);
-        if (latest?.text.trim()) {
-          conclusion = clip(latest.text.trim(), conclusionLimit);
-        }
-      }
+      conclusion = await finalReply(this.runtime, m, active.agent, agent, active.replySeq ?? 0, conclusionLimit);
     } catch (e) {
       this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次运行未能读取最终回复，${brief(e)}`, 'error');
     }
@@ -986,7 +961,7 @@ export class Schedules {
     await this.cleanupWorkspace(s, active);
     const run = this.findActiveRun(s, active);
     delete s.active;
-    this.blockedSeen.delete(s.id);
+    this.blocked.forget(s.id);
     if (run) {
       run.outcome = 'done';
       run.endedAt = this.now();
@@ -1016,7 +991,7 @@ export class Schedules {
       await this.cleanupWorkspace(s, active);
     }
     delete s.active;
-    this.blockedSeen.delete(s.id);
+    this.blocked.forget(s.id);
     if (run) this.failRun(run, reason);
     else this.store.save();
     this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次运行已中止：${reason}`, 'error');
@@ -1024,31 +999,26 @@ export class Schedules {
     await this.drainPending(s);
   }
 
-  async closeAgentQuietly(s: Schedule, m: Machine, agentRef: string) {
-    try {
-      await this.runtime.close(m, agentRef);
-    } catch (e) {
-      this.log(s, `定时任务 ${short(s)} 未能关闭 Agent ${agentRef}，${brief(e)}`, 'error');
-    }
+  closeAgentQuietly(s: Schedule, m: Machine, agentRef: string) {
+    return closeAgentQuietly(this.runtime, m, agentRef, (e) =>
+      this.log(s, `定时任务 ${short(s)} 未能关闭 Agent ${agentRef}，${brief(e)}`, 'error'),
+    );
   }
 
   async cleanupWorkspace(s: Schedule, active: ActiveRun) {
     const project = active.projectId ? this.store.data.projects.find((p) => p.id === active.projectId) : undefined;
     if (active.projectId && !project) return;
-    if (project && (project.workMode === 'shared' || project.adopted)) return;
+    const onError = (e: Error) => this.log(s, `定时任务 ${short(s)} 未能清理临时工作目录，${brief(e)}`, 'error');
     try {
       const m = this.machine(active.machineId);
-      await this.removeWorkspace(
+      await removeTemporaryWorkspace(
+        this.removeWorkspace,
         m,
-        {
-          project: workspaceOf(project, m.id),
-          topicId: `schedule-${s.id}-${active.n}`,
-          ...(active.branch && { branch: active.branch }),
-        },
-        { timeoutMs: workspaceTimeoutMs },
+        { project, workspaceId: `schedule-${s.id}-${active.n}`, branch: active.branch },
+        onError,
       );
     } catch (e) {
-      this.log(s, `定时任务 ${short(s)} 未能清理临时工作目录，${brief(e)}`, 'error');
+      onError(e);
     }
   }
 
