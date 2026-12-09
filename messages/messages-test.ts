@@ -65,7 +65,7 @@ const chat = { chatId: 'chat-2', chatName: '产品讨论', chatType: 'group' } a
 const sent: Sent = { messageId: 'sent-1', at: now + 1000, owner: '所有者' };
 // A doc that the owner channel found in a sent message and gave the chat access to.
 const doc = { url: 'https://example.feishu.cn/docx/abc', title: '方案', granted: true };
-// An image and a file as bridge-message sends them, and a text that links the doc.
+// An image and a file as norn message sends them, and a text that links the doc.
 const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]),
   pdf = Buffer.from('%PDF-1.7 报告');
 const files = [
@@ -283,7 +283,7 @@ test('call rejects an unknown operation and a non-object request before looking 
   await assert.rejects(invoke(f, 'send', null), /请求内容无效/);
 });
 test('an agent outside a live topic is refused with the caller error unchanged', async (t) => {
-  const reason = '这个 Agent 不属于任何进行中的飞书话题：bridge-message 只能由飞书话题里的 Agent 运行';
+  const reason = '这个 Agent 不属于任何进行中的飞书话题：norn message 只能由飞书话题里的 Agent 运行';
   const f = fixture({
     caller: async () => {
       throw Error(reason);
@@ -295,14 +295,14 @@ test('an agent outside a live topic is refused with the caller error unchanged',
   assert.equal(f.replies.length, 0);
   assert.equal(f.tasks.list().length, 0);
 });
-test('bridge-message is refused in a topic in the background, which has no thread for its cards, and the task of such a topic shows nothing in Feishu when it ends or opens again', async (t) => {
+test('norn message is refused in a topic in the background, which has no thread for its cards, and the task of such a topic shows nothing in Feishu when it ends or opens again', async (t) => {
   const f = fixture();
   t.after(f.close);
   f.topic.background = true;
   for (const op of ['attach', 'send'] as const)
     await assert.rejects(
       invoke(f, op, { messageId: 'message-1', text: '你好' }),
-      /bridge-message 不能在后台的话题里用.*写进回复/s,
+      /norn message 不能在后台的话题里用.*写进回复/s,
     );
   assert.equal(f.calls.length, 0);
   assert.equal(f.tasks.list().length, 0);

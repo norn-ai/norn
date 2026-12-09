@@ -43,7 +43,7 @@ const validName = (n: unknown): n is string =>
 // The most that the files of a skill hold together, in bytes, and the most that a request writing one carries: their base64 in JSON, with
 // room for the rest. Skills come with scripts, references, fonts and the like, and the 100,000 characters of other requests are too few for
 // them. A skill of 32 MiB is ~43 MB as base64 in JSON, under the 128 MiB that Node's WebSocket takes per message on the client (the ws
-// package of the control plane takes 100 MiB, and only small messages come that way); the client's socket for bridge-skill takes small
+// package of the control plane takes 100 MiB, and only small messages come that way); the client's socket for norn skill takes small
 // requests only, since a skill goes to the machine from the control plane. A message carries one skill (see sync), but placeSkills
 // carries all the skills loaded by default, so a few near the limit loaded by default together would not fit one.
 export const skillLimit = 32 << 20,
@@ -117,7 +117,7 @@ function checked(name: unknown, files: unknown) {
       .digest('hex'),
   };
 }
-// What bridge-skill reads through the client of its machine (see answer and skill-command.ts): the request of each read and its answer.
+// What norn skill reads through the client of its machine (see answer and skill-command.ts): the request of each read and its answer.
 export type SkillReads = {
   list: { request: {}; answer: { skills: Skill[] } };
   search: { request: { query: string }; answer: { skills: Skill[] } };
@@ -224,7 +224,7 @@ export class Skills {
     this.store.save();
     this.store.log(
       'skill',
-      `skill ${name} 已设为${s.preload ? '默认加载，每台机器上之后启动的 Agent 会话都会加载它' : '按需读取，Agent 需要时用 bridge-skill 读取'}`,
+      `skill ${name} 已设为${s.preload ? '默认加载，每台机器上之后启动的 Agent 会话都会加载它' : '按需读取，Agent 需要时用 norn skill 读取'}`,
     );
     this.push();
     return s;
@@ -327,7 +327,7 @@ export class Skills {
   push() {
     for (const m of this.store.data.machines) void this.align(m);
   }
-  // Answers request op with body of bridge-skill on machine m, which comes through the client of m (see Clients): list, the index; search,
+  // Answers request op with body of norn skill on machine m, which comes through the client of m (see Clients): list, the index; search,
   // the entries that match body.query; read, skill body.name with the text of its SKILL.md and the paths of its other files, which the
   // client of m puts into its store first, after the placements queued there, so that the answer also has their directory there, path. The
   // socket of that client takes the commands of any agent of m, and what the platform holds goes into every later agent: nothing else is

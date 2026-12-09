@@ -269,7 +269,7 @@ export type ClientApi = OwnerApi & {
   prepareRelease: { params: Timed<{ release: Release }>; result: {} };
 };
 // What the client of a machine asks of the control plane (see Clients): the hello with which its connection gets in, and the requests of
-// bridge-schedule, bridge-skill, bridge-message, bridge-task and bridge-call, which the client passes on without looking into them (see serve in client.ts).
+// norn schedule, norn skill, norn message, norn task and norn call, which the client passes on without looking into them (see serve in client.ts).
 // The hello names the services of the client's config (services; the names only), the owner channel that it loaded (ownerChannel, the
 // channel's name, left out when it has none), the runtime that it loaded (runtime, the runtime's name), the release that it runs (release,
 // null when it does not run an installed release) and the releases that did not come up on its machine (failedReleases), and its answer

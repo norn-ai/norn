@@ -43,7 +43,7 @@ export type AdoptionDeps = {
   now: () => number;
 };
 
-// Handles adopting an already-running agent (/adopt), self-binding an agent (bridge-task bind), tracking claimed/held agents, and
+// Handles adopting an already-running agent (/adopt), self-binding an agent (norn task bind), tracking claimed/held agents, and
 // releasing an adopted agent (/release). It is separate from Topics so picker click handling, claim deduplication, and linking rules stay
 // isolated from regular topic delivery.
 export class Adoption {
@@ -146,7 +146,7 @@ export class Adoption {
     }
   }
 
-  // bridge-task bind: agent agent of machine m, which no topic holds, gets a topic of binding b: Bridge claims it, post() posts the root
+  // norn task bind: agent agent of machine m, which no topic holds, gets a topic of binding b: Bridge claims it, post() posts the root
   // message of the topic and resolves to its id, and the topic is linked to the agent under title like one that adopts it from a picker
   // (see link), which is done when this resolves to it. The agent is held from the check that no topic holds it until the ready topic does,
   // so that of two binds, or a bind and a picker, for one agent only one gets it. Rejects with what to tell the agent, and leaves nothing

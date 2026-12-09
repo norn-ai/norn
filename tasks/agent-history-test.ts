@@ -1,4 +1,4 @@
-// Tests of agent-history.ts: bridge-task agents and history, which show an agent what other agents on the connected machines are doing.
+// Tests of agent-history.ts: norn task agents and history, which show an agent what other agents on the connected machines are doing.
 import test from 'node:test';
 import { agentHistoryOf, assert, listed, selfBindFixture, readyTopic, residentFixture } from '../testing/fixtures.ts';
 import type { ClientApi, TranscriptResult } from '../machines/link.ts';

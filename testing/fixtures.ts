@@ -197,7 +197,7 @@ export const imageOf = (key: string): Received => ({
     content: '<sticker key="stk_1"/>',
     resources: [{ type: 'sticker', fileKey: 'stk_1' }],
   };
-// Skills on the control plane (skills.ts). The files of a skill as the console and bridge-skill send them, {relative path: base64}; a
+// Skills on the control plane (skills.ts). The files of a skill as the console and norn skill send them, {relative path: base64}; a
 // SKILL.md with a frontmatter of name and description.
 export const encoded = (files: Record<string, string>) =>
   Object.fromEntries(Object.entries(files).map(([p, text]) => [p, Buffer.from(text).toString('base64')]));
@@ -884,7 +884,7 @@ export async function adoptFixture(binding?: Partial<Binding>) {
     },
   };
 }
-// The AgentHistory of fixture f (see bridge-task agents and history): it lists the agents of the fake runtime, no agent holds an automation
+// The AgentHistory of fixture f (see norn task agents and history): it lists the agents of the fake runtime, no agent holds an automation
 // run, every machine that the runtime reaches is online, and reading a transcript fails, unless overrides say otherwise.
 export function agentHistoryOf(
   f: { store: Store; topics: Topics; tasks: Tasks; rt: FakeRuntimes; deps: { online: (m: Machine) => boolean } },
@@ -902,7 +902,7 @@ export function agentHistoryOf(
     ...overrides,
   });
 }
-// bridge-task chats and bind: an agent in a pane that no topic holds binds itself to a new topic in a bound chat. The fake bot posts the root
+// norn task chats and bind: an agent in a pane that no topic holds binds itself to a new topic in a bound chat. The fake bot posts the root
 // messages as om_root_<n>; posted records them as [app id, chat id, card], and failing makes the next posts reject.
 export async function selfBindFixture() {
   const f = await adoptFixture();
@@ -1048,7 +1048,7 @@ export function agentFixture(options: TopicOptions = {}) {
     },
   });
 }
-// The Bridge client of a machine as bridge-schedule sees it: an HTTP server on a Unix socket in a directory of its own, where answer(op,body)
+// The Bridge client of a machine as norn schedule sees it: an HTTP server on a Unix socket in a directory of its own, where answer(op,body)
 // returns [status, data]. f.requests records each request as [method, path, content type, body].
 export async function fakeClient(
   answer: (op: string, body: unknown) => [number, unknown] | Promise<[number, unknown]>,
@@ -1079,7 +1079,7 @@ export async function fakeClient(
       ),
   };
 }
-// Runs bridge-schedule with args in env (the socket that of client, its pane w1:p1) and resolves to {code, out, err}.
+// Runs norn schedule with args in env (the socket that of client, its pane w1:p1) and resolves to {code, out, err}.
 export async function schedule(
   client: { socket: string },
   args: string[],
@@ -1344,11 +1344,11 @@ export function scriptedHerdr(dir: string) {
 }
 // A session of herdr without agents, as its snapshot prints it.
 export const emptySession = { agents: [], panes: [], tabs: [], workspaces: [] };
-// bridge-task ask: the agent of a ready topic A asks a bound chat for work, and the asked topic B gives its final replies and its failures back.
+// norn task ask: the agent of a ready topic A asks a bound chat for work, and the asked topic B gives its final replies and its failures back.
 // Besides the groups that A may ask, the owner's direct chat (私聊) is bound, the projects webapp and notes exist, and a configuration is on
 // machine-d, which is disabled, so that a request can name a project and an agent configuration as open does, and be refused one.
 // f.t is A, whose agent is free; the bot posts roots as om_root_<n>, recorded in f.posted as [app id, chat id, card]; f.ask(request) and
-// f.again(request) are the two requests as bridge-task sends them from A's agent; f.asked() resolves to the topic that the latest request
+// f.again(request) are the two requests as norn task sends them from A's agent; f.asked() resolves to the topic that the latest request
 // opened, once its start went through; f.says(b, seq, text) makes the agent of b reply, as an agent list reports it; f.naming records
 // what routing asked the model since.
 const otherApp = { ...allowed, id: 'a2', name: 'other-bot' } as App;
@@ -1460,7 +1460,7 @@ export const turnEndedList = (f: { rt: FakeRuntimes }, stateSeq: number, replySe
 // The prompts that agent got in fixture f, in order.
 export const promptsTo = (f: { rt: FakeRuntimes }, agent: string) =>
   f.rt.calls.filter((c) => c[0] === 'prompt' && c[1].agent === agent).map((c) => String(c[1].text));
-// bridge-task open, from the side of the topic that opens: the agent may name the project and the agent configuration of the new topic, and
+// norn task open, from the side of the topic that opens: the agent may name the project and the agent configuration of the new topic, and
 // Bridge tells the opening topic when the opened one ends its task, waits in the terminal, exits or cannot start. The fixture is askFixture,
 // whose direct chat, projects and configurations open can name as well. f.t is the opening topic; f.open(request) opens a topic as its
 // agent, by default in the direct chat, and resolves to the new topic once its start went through. f.agentOf(t) is the agent of topic t as

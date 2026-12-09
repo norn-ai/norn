@@ -11,7 +11,7 @@ import type {
 } from './knowledge.ts';
 import type { Binding, Machine, Project, Schedule, Topic } from '../store/state.ts';
 
-// What an agent of a Feishu topic or an active automation task run asks of Bridge with bridge-knowledge (see knowledge-command.ts).
+// What an agent of a Feishu topic or an active automation task run asks of Bridge with norn knowledge (see knowledge-command.ts).
 // The caller is resolved by the machine whose client forwarded the request and the agent's runtime reference. Access is restricted to the
 // knowledge bases mounted on the caller's project plus those marked shared (所有项目都用). Every write automatically records only what is
 // certain about the caller (for a topic: chat, topic, and opener; for a schedule run: chat, schedule, and run number). Specific messages
@@ -146,7 +146,7 @@ export class AgentKnowledge {
   }
 
   async #resolveCaller(m: Machine, request: Record<string, unknown>): Promise<CallerContext> {
-    const agent = this.deps.callerAgent(m, request, 'bridge-knowledge');
+    const agent = this.deps.callerAgent(m, request, 'norn knowledge');
 
     const topic = await this.deps.resolveTopic(m, agent);
     if (topic) {
@@ -213,7 +213,7 @@ export class AgentKnowledge {
 
     throw Object.assign(
       Error(
-        '这个 Agent 不属于任何进行中的飞书话题或自动化任务运行：bridge-knowledge 只能由飞书话题或自动化任务运行里的 Agent 运行',
+        '这个 Agent 不属于任何进行中的飞书话题或自动化任务运行：norn knowledge 只能由飞书话题或自动化任务运行里的 Agent 运行',
       ),
       { code: 'no_topic' },
     );

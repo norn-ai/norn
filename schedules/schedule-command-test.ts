@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { parse as parseCommand, usage } from './schedule-command.ts';
 import { assert, at, fakeClient, schedule } from '../testing/fixtures.ts';
 const sid = (n: number) => `${n}0000000-0000-4000-8000-00000000000${n}`.slice(0, 36);
-test('bridge-schedule reads its operation, the id and options in any order, with a value after the option or after =; anything else is a usage error', () => {
+test('norn schedule reads its operation, the id and options in any order, with a value after the option or after =; anything else is a usage error', () => {
   assert.deepEqual(
     parseCommand(['add', '--cron', '30 9 * * 1-5', '--mode=run', '--task', '--看起来像选项', '--tz', 'UTC', '--json']),
     { op: 'add', json: true, cron: '30 9 * * 1-5', mode: 'run', task: '--看起来像选项', timeZone: 'UTC' },
@@ -32,7 +32,7 @@ test('bridge-schedule reads its operation, the id and options in any order, with
   ] satisfies [string[], RegExp][])
     assert.throws(() => parseCommand(args), error, args.join(' '));
 });
-test('bridge-schedule sends its request to the Bridge client of its machine with the pane and the Herdr session of its agent and the time zone of its machine, and prints what Bridge answers for the agent to read, or the answer itself with --json', async () => {
+test('norn schedule sends its request to the Bridge client of its machine with the pane and the Herdr session of its agent and the time zone of its machine, and prints what Bridge answers for the agent to read, or the answer itself with --json', async () => {
   const due = (iso: string) => at(iso);
   const list = {
     binding: { id: 'b', name: '个人助手' },
@@ -239,31 +239,31 @@ test('bridge-schedule sends its request to the Bridge client of its machine with
     await client.close();
   }
 });
-test('bridge-schedule reports the reason of the runtime when no agent runs it, and sends nothing', async () => {
+test('norn schedule reports the reason of the runtime when no agent runs it, and sends nothing', async () => {
   const client = await fakeClient(() => [200, {}]);
   try {
     assert.deepEqual(await schedule(client, ['list'], { env: { FAKE_AGENT: '' } }), {
       code: 1,
       out: '',
-      err: 'bridge-schedule: no agent runs this command\n',
+      err: 'norn schedule: no agent runs this command\n',
     });
     assert.deepEqual(client.requests, []);
   } finally {
     await client.close();
   }
 });
-test('bridge-schedule prints what was refused and exits 1, a usage error with the usage and exits 2, and names the Bridge client of its machine when it cannot reach it: no socket, a socket nothing listens on, or one it may not open', async () => {
+test('norn schedule prints what was refused and exits 1, a usage error with the usage and exits 2, and names the Bridge client of its machine when it cannot reach it: no socket, a socket nothing listens on, or one it may not open', async () => {
   const client = await fakeClient(() => [400, { error: '定时任务不存在' }]);
   try {
     assert.deepEqual(await schedule(client, ['pause', 'x']), {
       code: 1,
       out: '',
-      err: 'bridge-schedule: 定时任务不存在\n',
+      err: 'norn schedule: 定时任务不存在\n',
     });
     for (const args of [[], ['loop'], ['list', '--loop'], ['send'], ['send', '--text', '  ']]) {
       const r = await schedule(client, args);
       assert.equal(r.code, 2, args.join(' '));
-      assert.match(r.err, /用法：\n  bridge-schedule add --cron/);
+      assert.match(r.err, /用法：\n  norn schedule add --cron/);
     }
     const help = await schedule(client, ['--help']);
     assert.equal(help.code, 0);
@@ -286,7 +286,7 @@ test('bridge-schedule prints what was refused and exits 1, a usage error with th
         {
           code: 1,
           out: '',
-          err: `bridge-schedule: 连不上本机的 Bridge 客户端（${c.socket}）：客户端没有运行，或者没有打开这个 socket\n`,
+          err: `norn schedule: 连不上本机的 Bridge 客户端（${c.socket}）：客户端没有运行，或者没有打开这个 socket\n`,
         },
         c.socket,
       );
@@ -296,13 +296,13 @@ test('bridge-schedule prints what was refused and exits 1, a usage error with th
       assert.deepEqual(await schedule(client, ['list']), {
         code: 1,
         out: '',
-        err: `bridge-schedule: 没有权限连接本机的 Bridge 客户端（${client.socket}）：如果命令运行在 Agent 的沙箱里，需要在沙箱外运行这条命令\n`,
+        err: `norn schedule: 没有权限连接本机的 Bridge 客户端（${client.socket}）：如果命令运行在 Agent 的沙箱里，需要在沙箱外运行这条命令\n`,
       });
   } finally {
     await client.close();
   }
 });
-test('bridge-schedule --help is complete on its own, since the skill that tells agents when to use it leaves the details to it: every operation with what it does, every option with its values, the syntax of a cron expression, the exit codes and what to do on each error that the agent has to handle', async () => {
+test('norn schedule --help is complete on its own, since the skill that tells agents when to use it leaves the details to it: every operation with what it does, every option with its values, the syntax of a cron expression, the exit codes and what to do on each error that the agent has to handle', async () => {
   const client = await fakeClient(() => [200, {}]);
   try {
     const { code, out } = await schedule(client, ['--help']);
@@ -310,7 +310,7 @@ test('bridge-schedule --help is complete on its own, since the skill that tells 
     assert.equal(out, usage);
     assert.deepEqual(client.requests, []);
     for (const op of ['add', 'list', 'runs', 'update', 'pause', 'resume', 'remove']) {
-      assert.ok(out.includes('  bridge-schedule ' + op), op);
+      assert.ok(out.includes('  norn schedule ' + op), op);
       assert.match(out, new RegExp(`^  ${op} +\\S`, 'm'), op);
     }
     for (const option of ['--cron', '--tz', '--mode', '--task', '--json', '--agent', '--help'])

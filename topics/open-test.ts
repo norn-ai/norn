@@ -20,7 +20,7 @@ const prompts = (f: { rt: FakeRuntimes }) => f.rt.calls.filter((c) => c[0] === '
 // The heading of a notice about a topic that was opened in another chat than the topic that opened it, which names the topic by its id only.
 const elsewhereHeading = (id: string) => `[Bridge] 你在另一个聊天里开的话题（话题 ID ${id}）`;
 const elsewhereBlocked = (id: string) => `${elsewhereHeading(id)}：Agent 正在终端里等待操作，要所有者到终端里处理。`;
-test("bridge-task open in a group posts the root as 'Agent：<title>' and begins a topic of the binding with the prompt as its first message, without linking the calling pane, which may hold a topic itself", async () => {
+test("norn task open in a group posts the root as 'Agent：<title>' and begins a topic of the binding with the prompt as its first message, without linking the calling pane, which may hold a topic itself", async () => {
   const f = await selfBindFixture();
   try {
     const held = f.store.data.topics.length;
@@ -61,7 +61,7 @@ test("bridge-task open in a group posts the root as 'Agent：<title>' and begins
     f.close();
   }
 });
-test('bridge-task open gives the new topic the opener of the topic that the calling agent works in, so a topic of a member has only member-opened offspring, and the prompt is not signed', async () => {
+test('norn task open gives the new topic the opener of the topic that the calling agent works in, so a topic of a member has only member-opened offspring, and the prompt is not signed', async () => {
   const f = await selfBindFixture();
   try {
     const caller = f.store.data.topics[0];
@@ -96,7 +96,7 @@ test('bridge-task open gives the new topic the opener of the topic that the call
     f.close();
   }
 });
-test("bridge-task open without a chat opens in the owner's direct chat, and says so when there is not exactly one enabled direct chat; a title is cut to 60 characters", async () => {
+test("norn task open without a chat opens in the owner's direct chat, and says so when there is not exactly one enabled direct chat; a title is cut to 60 characters", async () => {
   const f = await selfBindFixture();
   try {
     const answer = await f.open({ chat: undefined, title: '长'.repeat(80) });
@@ -111,7 +111,7 @@ test("bridge-task open without a chat opens in the owner's direct chat, and says
     f.close();
   }
 });
-test('bridge-task open refuses, with a reason the agent can act on and nothing left behind, for a chat that matches no binding or several or a disabled one, a bad title or prompt, a request that is not from a pane of a connected machine, and a bot that cannot post', async () => {
+test('norn task open refuses, with a reason the agent can act on and nothing left behind, for a chat that matches no binding or several or a disabled one, a bad title or prompt, a request that is not from a pane of a connected machine, and a bot that cannot post', async () => {
   const f = await selfBindFixture();
   try {
     const before = JSON.stringify(f.store.data.topics);
@@ -136,7 +136,7 @@ test('bridge-task open refuses, with a reason the agent can act on and nothing l
     f.close();
   }
 });
-test('bridge-task open --project and --agent-config open the topic in that project and with that configuration, the model is asked only what is left, and the topic records the topic that opened it', async () => {
+test('norn task open --project and --agent-config open the topic in that project and with that configuration, the model is asked only what is left, and the topic records the topic that opened it', async () => {
   const f = await openerFixture();
   try {
     const answer = await f.api.call(f.m, 'open', {
@@ -176,16 +176,16 @@ test('bridge-task open --project and --agent-config open the topic in that proje
     f.close();
   }
 });
-test('bridge-task open refuses a project or an agent configuration that routing would not take, with a reason the agent can act on, before anything is posted', async () => {
+test('norn task open refuses a project or an agent configuration that routing would not take, with a reason the agent can act on, before anything is posted', async () => {
   const f = await openerFixture();
   try {
     const count = f.store.data.topics.length;
     f.store.data.agentConfigs.push({ ...routeConfig, id: 'c-api', name: '接口用', apiOnly: true });
     const cases: [object, RegExp][] = [
-      [{ project: '不存在' }, /没有名为「不存在」的项目.*bridge-task targets/s],
-      [{ agentConfig: '不存在' }, /没有名为「不存在」的 Agent 配置.*bridge-task targets/s],
-      [{ agentConfig: '停用机器上的' }, /指定的 Agent 配置「停用机器上的」所在的机器不在线.*bridge-task targets/s],
-      [{ agentConfig: '接口用' }, /Agent 配置「接口用」只给接口运行用，话题不能用它.*bridge-task targets/s],
+      [{ project: '不存在' }, /没有名为「不存在」的项目.*norn task targets/s],
+      [{ agentConfig: '不存在' }, /没有名为「不存在」的 Agent 配置.*norn task targets/s],
+      [{ agentConfig: '停用机器上的' }, /指定的 Agent 配置「停用机器上的」所在的机器不在线.*norn task targets/s],
+      [{ agentConfig: '接口用' }, /Agent 配置「接口用」只给接口运行用，话题不能用它.*norn task targets/s],
       [{ chat: '评审群', agentConfig: 'machine-b · Claude' }, /这个群固定用 Agent 配置「评审用」/],
       [{ chat: '个人助手', project: 'webapp' }, /「个人助手」的话题都在项目「work」里.*--project/s],
       [{ project: 7 }, /需要 project/],
@@ -366,7 +366,7 @@ test('what an opened topic has to tell is logged and dropped when the opening to
     f.close();
   }
 });
-test('bridge-task list shows the topics that the calling topic opened, with their chat, what their agent is doing and how their task stands; an agent without a topic is told it has none', async () => {
+test('norn task list shows the topics that the calling topic opened, with their chat, what their agent is doing and how their task stands; an agent without a topic is told it has none', async () => {
   const f = await openerFixture();
   try {
     const running = await f.open({ title: '修登录' });
@@ -393,7 +393,7 @@ test('bridge-task list shows the topics that the calling topic opened, with thei
     f.close();
   }
 });
-test('bridge-task targets lists the projects that open can name and the agent configurations that can start now, with machine, kind and description; a topic that a member opened sees only those open to members', async () => {
+test('norn task targets lists the projects that open can name and the agent configurations that can start now, with machine, kind and description; a topic that a member opened sees only those open to members', async () => {
   const f = await openerFixture();
   try {
     f.store.data.agentConfigs[1].description = '评审合并请求';

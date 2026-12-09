@@ -416,7 +416,7 @@ test('the server changes the defaults of a binding that exists and creates none,
     removeDir(dir);
   }
 });
-test("the server migrates machines of an older state file at start and lists the agents of each machine through the runtime of its client; it hands every refreshed agent list to the topics, which forward new replies, remove the reactions of ended turns and send cards for new requests; the topic's agent reaches it with bridge-schedule through the client of its machine, and the same agent on another machine does not; removing the binding releases the claim on its topic and removes its attachment directory", async () => {
+test("the server migrates machines of an older state file at start and lists the agents of each machine through the runtime of its client; it hands every refreshed agent list to the topics, which forward new replies, remove the reactions of ended turns and send cards for new requests; the topic's agent reaches it with norn schedule through the client of its machine, and the same agent on another machine does not; removing the binding releases the claim on its topic and removes its attachment directory", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-')),
     state = path.join(dir, 'state'),
     attachments = path.join(dir, 'work', '.herdr-bridge', 't');
@@ -607,7 +607,7 @@ test("the server migrates machines of an older state file at start and lists the
       commands().filter((c) => c.includes('replies') || c.includes('requests')),
       ['agent replies w1:p1 --after 0', 'agent requests w1:p1'],
     );
-    // The agent of the topic reaches Bridge with bridge-schedule through the client of its machine, on a socket that only its user can open;
+    // The agent of the topic reaches Bridge with norn schedule through the client of its machine, on a socket that only its user can open;
     // Bridge takes the machine from the client's connection.
     assert.equal(fs.statSync(own).mode & 0o777, 0o600);
     const env = Object.fromEntries(
@@ -625,12 +625,12 @@ test("the server migrates machines of an older state file at start and lists the
     assert.deepEqual(await cli(own, 'add', '--cron', '0 9 * * *', '--mode', 'run', '--task', 'x'), {
       status: 1,
       stdout: '',
-      stderr: 'bridge-schedule: 确认卡片没有发出去，请稍后重试\n',
+      stderr: 'norn schedule: 确认卡片没有发出去，请稍后重试\n',
     });
     const notTopic = {
       status: 1,
       stdout: '',
-      stderr: 'bridge-schedule: 这个 Agent 不属于任何进行中的飞书话题：bridge-schedule 只能由飞书话题里的 Agent 运行\n',
+      stderr: 'norn schedule: 这个 Agent 不属于任何进行中的飞书话题：norn schedule 只能由飞书话题里的 Agent 运行\n',
     };
     assert.deepEqual(await cli(own, 'list', '--agent', 'w1:p9'), notTopic);
     assert.deepEqual(await cli(other, 'list'), notTopic);
@@ -646,8 +646,7 @@ test("the server migrates machines of an older state file at start and lists the
       {
         status: 1,
         stdout: '',
-        stderr:
-          'bridge-schedule: 这个 Agent 在 Herdr session other 里，这台机器的 Bridge 客户端用的是 session default\n',
+        stderr: 'norn schedule: 这个 Agent 在 Herdr session other 里，这台机器的 Bridge 客户端用的是 session default\n',
       },
     );
     const removed = await fetch(`http://127.0.0.1:${port}/api/bindings/remove`, {
@@ -1297,7 +1296,7 @@ test('the server keeps skills for the console and the access key alone: the stat
         '导入了 skill alpha',
         '修改了 skill alpha 的 SKILL.md',
         'skill alpha 已设为默认加载，每台机器上之后启动的 Agent 会话都会加载它',
-        'skill alpha 已设为按需读取，Agent 需要时用 bridge-skill 读取',
+        'skill alpha 已设为按需读取，Agent 需要时用 norn skill 读取',
       ],
     );
     assert.deepEqual(await api('skills/remove', { name: 'alpha' }), { status: 200, body: { ok: true } });

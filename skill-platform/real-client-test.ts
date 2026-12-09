@@ -24,7 +24,7 @@ import {
   until,
   removeDir,
 } from '../testing/fixtures.ts';
-test('bridge-skill with a real Bridge and the real client of a machine: the access key imports a skill directory, sets it to load by default, exports it as it was imported and removes it; agents on the machine list, search and read it through the client, which puts its other files into the store of the machine; the socket of the client takes no write whatever it sends, and the management commands need the right key', async () => {
+test('norn skill with a real Bridge and the real client of a machine: the access key imports a skill directory, sets it to load by default, exports it as it was imported and removes it; agents on the machine list, search and read it through the client, which puts its other files into the store of the machine; the socket of the client takes no write whatever it sends, and the management commands need the right key', async () => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-skill-cli-'))),
     state = path.join(dir, 'state'),
     home = path.join(dir, 'home'),
@@ -140,33 +140,33 @@ test('bridge-skill with a real Bridge and the real client of a machine: the acce
     assert.deepEqual(await cli(admin, 'export', 'deploy-notes', out), {
       status: 1,
       stdout: '',
-      stderr: `bridge-skill: ${path.join(out, 'deploy-notes')} 已经存在\n`,
+      stderr: `norn skill: ${path.join(out, 'deploy-notes')} 已经存在\n`,
     });
     // A wrong key, a directory with a link, a path that is no directory, and a skill that the platform refuses.
     assert.deepEqual(await cli({ ...admin, BRIDGE_ACCESS_KEY: 'wrong' }, 'remove', 'deploy-notes'), {
       status: 1,
       stdout: '',
-      stderr: 'bridge-skill: 请先登录\n',
+      stderr: 'norn skill: 请先登录\n',
     });
     fs.symlinkSync(path.join(src, 'SKILL.md'), path.join(src, 'scripts', 'link'));
     assert.deepEqual(await cli(admin, 'import', src), {
       status: 1,
       stdout: '',
-      stderr: 'bridge-skill: 只能导入普通文件和目录：scripts/link\n',
+      stderr: 'norn skill: 只能导入普通文件和目录：scripts/link\n',
     });
     fs.rmSync(path.join(src, 'scripts', 'link'));
     assert.deepEqual(await cli(admin, 'import', path.join(dir, 'none')), {
       status: 1,
       stdout: '',
-      stderr: `bridge-skill: 不是目录：${path.join(dir, 'none')}\n`,
+      stderr: `norn skill: 不是目录：${path.join(dir, 'none')}\n`,
     });
     const bad = path.join(dir, 'src', 'Bad');
     fs.mkdirSync(bad);
     fs.writeFileSync(path.join(bad, 'SKILL.md'), skillText('Bad', 'x'));
-    assert.match((await cli(admin, 'import', bad)).stderr, /^bridge-skill: skill 名称无效：Bad，/);
+    assert.match((await cli(admin, 'import', bad)).stderr, /^norn skill: skill 名称无效：Bad，/);
     assert.deepEqual(await cli(admin, 'preload', 'deploy-notes', 'off'), {
       status: 0,
-      stdout: '已把 skill deploy-notes 设为按需读取，Agent 需要时用 bridge-skill 读取。\n',
+      stdout: '已把 skill deploy-notes 设为按需读取，Agent 需要时用 norn skill 读取。\n',
       stderr: '',
     });
     await until(
@@ -181,7 +181,7 @@ test('bridge-skill with a real Bridge and the real client of a machine: the acce
     assert.deepEqual(await cli({}, 'read', 'deploy-notes'), {
       status: 1,
       stdout: '',
-      stderr: 'bridge-skill: skill 不存在：deploy-notes\n',
+      stderr: 'norn skill: skill 不存在：deploy-notes\n',
     });
   } finally {
     client?.kill();
@@ -189,7 +189,7 @@ test('bridge-skill with a real Bridge and the real client of a machine: the acce
     removeDir(dir);
   }
 });
-test('bridge-skill import leaves out the environments and caches of the machine it reads from, at any depth, and names those it left out; nothing is named when there were none', async () => {
+test('norn skill import leaves out the environments and caches of the machine it reads from, at any depth, and names those it left out; nothing is named when there were none', async () => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-skill-skip-'))),
     state = path.join(dir, 'state'),
     port = await freePort(),
@@ -262,7 +262,7 @@ test('bridge-skill import leaves out the environments and caches of the machine 
     assert.deepEqual(await cli('import', clean), {
       status: 1,
       stdout: '',
-      stderr: 'bridge-skill: 只能导入普通文件和目录：link\n',
+      stderr: 'norn skill: 只能导入普通文件和目录：link\n',
     });
     assert.match(
       (await cli('--help')).stdout,
@@ -325,7 +325,7 @@ test('a skill of almost 32 MiB goes into the platform over HTTP and is read on t
     assert.deepEqual(await cli(admin, 'import', src), {
       status: 1,
       stdout: '',
-      stderr: `bridge-skill: skill 的文件合计 ${skillLimit + 1} 字节，超过上限 ${skillLimit} 字节\n`,
+      stderr: `norn skill: skill 的文件合计 ${skillLimit + 1} 字节，超过上限 ${skillLimit} 字节\n`,
     });
   } finally {
     client?.kill();

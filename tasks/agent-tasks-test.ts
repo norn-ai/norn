@@ -8,7 +8,7 @@ import { notice as noticeCard } from '../feishu/message-cards.ts';
 import type { App, Machine } from '../store/state.ts';
 import type { FakeRuntimes } from '../testing/fake-runtime.ts';
 import { agentHistoryOf, assert, list, readyTopic, taskView } from '../testing/fixtures.ts';
-// bridge-task end: the request of the agent is kept on its topic and applied when its turn ends.
+// norn task end: the request of the agent is kept on its topic and applied when its turn ends.
 const taskRequests = (f: {
   store: Store;
   topics: Topics;
@@ -40,7 +40,7 @@ async function stuckDelivery(f: { tasks: Tasks; topics: Topics; store: Store }) 
   void f.tasks.deliver(f.tasks.addOutput(id, { text: '卡在路上' }).id, { sink: threadSinkName, to: id });
   await new Promise((resolve) => setImmediate(resolve));
 }
-test("bridge-task end keeps the request on the topic with the seq of the agent's turn and answers that the task ends with the turn, leaving it open", async () => {
+test("norn task end keeps the request on the topic with the seq of the agent's turn and answers that the task ends with the turn, leaving it open", async () => {
   const f = await readyTopic();
   try {
     const answer = await taskRequests(f).call(f.m, 'end', endAsk);
@@ -54,7 +54,7 @@ test("bridge-task end keeps the request on the topic with the seq of the agent's
     f.close();
   }
 });
-test("bridge-task end refuses an unknown operation, a bad outcome or reason, a pane that is no topic's, a task that has ended, and achieved while a delivery is unsettled", async () => {
+test("norn task end refuses an unknown operation, a bad outcome or reason, a pane that is no topic's, a task that has ended, and achieved while a delivery is unsettled", async () => {
   const f = await readyTopic();
   try {
     const api = taskRequests(f);
@@ -63,10 +63,7 @@ test("bridge-task end refuses an unknown operation, a bad outcome or reason, a p
     await assert.rejects(api.call(f.m, 'end', { ...endAsk, outcome: 'done' }), /结果无效/);
     for (const reason of [undefined, '  ', 7])
       await assert.rejects(api.call(f.m, 'end', { ...endAsk, reason }), /需要说明原因/);
-    await assert.rejects(
-      api.call(f.m, 'end', { ...endAsk, agent: 'w9:p9' }),
-      /不属于任何进行中的飞书话题：bridge-task/,
-    );
+    await assert.rejects(api.call(f.m, 'end', { ...endAsk, agent: 'w9:p9' }), /不属于任何进行中的飞书话题：norn task/);
     await stuckDelivery(f);
     await assert.rejects(api.call(f.m, 'end', endAsk), /还有草稿在等所有者确认/);
     assert.equal(f.t.endRequest, undefined);

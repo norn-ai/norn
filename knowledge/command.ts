@@ -15,19 +15,19 @@ import type {
   KnowledgeSource,
 } from './knowledge.ts';
 
-// bridge-knowledge, the command line through which agents in a Feishu topic or an active automation task run search, read, write,
+// norn knowledge, the command line through which agents in a Feishu topic or an active automation task run search, read, write,
 // update, supersede and inspect history in Bridge's knowledge bases (see agent-knowledge.ts). Requests go over the local client socket
 // with the agent's runtime reference (see command-agent.ts), and run on Node alone without node_modules.
 
 export const usage = `用法：
-  bridge-knowledge bases [--json]
-  bridge-knowledge search <词>... [--base <名称>] [--kind <类型>] [--include-superseded] [--limit <数>] [--json]
-  bridge-knowledge list [--base <名称>] [--kind <类型>] [--include-superseded] [--limit <数>] [--offset <数>] [--json]
-  bridge-knowledge read <条目 ID> [--json]
-  bridge-knowledge add --base <名称> --title <标题> --summary <摘要> (--body <正文> | --body-file <路径>) --kind <类型> --confidence <可信度> [--message <消息 ID>]... [--note <说明>] [--json]
-  bridge-knowledge update <条目 ID> [--title <标题>] [--summary <摘要>] [--body <正文> | --body-file <路径>] [--kind <类型>] [--confidence <可信度>] [--message <消息 ID>]... [--note <说明>] [--json]
-  bridge-knowledge supersede <条目 ID> --reason <原因> [--by <新条目 ID>] [--json]
-  bridge-knowledge history <条目 ID> [--limit <数>] [--json]
+  norn knowledge bases [--json]
+  norn knowledge search <词>... [--base <名称>] [--kind <类型>] [--include-superseded] [--limit <数>] [--json]
+  norn knowledge list [--base <名称>] [--kind <类型>] [--include-superseded] [--limit <数>] [--offset <数>] [--json]
+  norn knowledge read <条目 ID> [--json]
+  norn knowledge add --base <名称> --title <标题> --summary <摘要> (--body <正文> | --body-file <路径>) --kind <类型> --confidence <可信度> [--message <消息 ID>]... [--note <说明>] [--json]
+  norn knowledge update <条目 ID> [--title <标题>] [--summary <摘要>] [--body <正文> | --body-file <路径>] [--kind <类型>] [--confidence <可信度>] [--message <消息 ID>]... [--note <说明>] [--json]
+  norn knowledge supersede <条目 ID> --reason <原因> [--by <新条目 ID>] [--json]
+  norn knowledge history <条目 ID> [--limit <数>] [--json]
 
 读写当前项目可用的 Bridge 知识库。命令只连本机的 Bridge 客户端，由客户端转给 Bridge，只能在 Bridge 的飞书话题或自动化任务运行的 Agent 里运行，
 且只能读写当前项目挂载的知识库以及「所有项目都用」的知识库。写入和修改时，Bridge 会自动补上当前聊天和话题/定时任务运行信息作为来源，具体消息用 --message 给出。
@@ -539,7 +539,7 @@ export async function main(
     stdout.write(text.endsWith('\n') ? text : text + '\n');
     return 0;
   } catch (e) {
-    stderr.write(`bridge-knowledge: ${e.message}\n${e.usage ? usage : ''}`);
+    stderr.write(`norn knowledge: ${e.message}\n${e.usage ? usage : ''}`);
     return e.usage ? 2 : 1;
   }
 }

@@ -2,7 +2,7 @@ import test from 'node:test';
 import path from 'node:path';
 import { main as runSkill, parse as parseSkill, usage as skillUsage } from './skill-command.ts';
 import { assert, fakeClient, freePort, type Thrown } from '../testing/fixtures.ts';
-// Runs bridge-skill with args in env (the socket that of client) and resolves to {code, out, err}.
+// Runs norn skill with args in env (the socket that of client) and resolves to {code, out, err}.
 async function skill(client: { socket: string }, args: string[], { env = {} }: { env?: NodeJS.ProcessEnv } = {}) {
   let out = '',
     err = '';
@@ -21,7 +21,7 @@ async function skill(client: { socket: string }, args: string[], { env = {} }: {
   });
   return { code, out, err };
 }
-test('bridge-skill reads its operation and the arguments that each takes, the words of a search, and --json for the reads; anything else is a usage error', () => {
+test('norn skill reads its operation and the arguments that each takes, the words of a search, and --json for the reads; anything else is a usage error', () => {
   assert.deepEqual(parseSkill(['list', '--json']), { op: 'list', args: [], json: true });
   assert.deepEqual(parseSkill(['search', '部署', 'CI']), { op: 'search', args: ['部署', 'CI'], json: false });
   assert.deepEqual(parseSkill(['read', 'alpha']), { op: 'read', args: ['alpha'], json: false });
@@ -52,7 +52,7 @@ test('bridge-skill reads its operation and the arguments that each takes, the wo
       args.join(' '),
     );
 });
-test('bridge-skill lists, searches and reads skills through the Bridge client of its machine and prints them for the agent to read, or the answer itself with --json; a skill with other files comes with the directory of this machine that holds them', async () => {
+test('norn skill lists, searches and reads skills through the Bridge client of its machine and prints them for the agent to read, or the answer itself with --json; a skill with other files comes with the directory of this machine that holds them', async () => {
   const index = [
     { name: 'bridge-schedule', description: '定时任务\n第二行', preload: true, digest: 'a'.repeat(64) },
     { name: 'deploy-notes', description: '部署前后要检查的事项。', preload: false, digest: 'b'.repeat(64) },
@@ -117,14 +117,14 @@ test('bridge-skill lists, searches and reads skills through the Bridge client of
     await empty.close();
   }
 });
-test('bridge-skill prints what was refused and exits 1, a usage error with the usage and exits 2, names the Bridge client of its machine when it cannot reach it, and does not manage skills without the address and the access key of the console', async () => {
+test('norn skill prints what was refused and exits 1, a usage error with the usage and exits 2, names the Bridge client of its machine when it cannot reach it, and does not manage skills without the address and the access key of the console', async () => {
   const client = await fakeClient(() => [400, { error: 'skill 不存在：x' }]);
   try {
-    assert.deepEqual(await skill(client, ['read', 'x']), { code: 1, out: '', err: 'bridge-skill: skill 不存在：x\n' });
+    assert.deepEqual(await skill(client, ['read', 'x']), { code: 1, out: '', err: 'norn skill: skill 不存在：x\n' });
     for (const args of [[], ['make'], ['read']]) {
       const r = await skill(client, args);
       assert.equal(r.code, 2, args.join(' '));
-      assert.match(r.err, /用法：\n  bridge-skill list/);
+      assert.match(r.err, /用法：\n  norn skill list/);
     }
     const help = await skill(client, ['--help']);
     assert.equal(help.code, 0);
@@ -133,10 +133,10 @@ test('bridge-skill prints what was refused and exits 1, a usage error with the u
     assert.deepEqual(await skill(gone, ['list']), {
       code: 1,
       out: '',
-      err: `bridge-skill: 连不上本机的 Bridge 客户端（${gone.socket}）：客户端没有运行，或者没有打开这个 socket\n`,
+      err: `norn skill: 连不上本机的 Bridge 客户端（${gone.socket}）：客户端没有运行，或者没有打开这个 socket\n`,
     });
     const needed =
-      'bridge-skill: 管理 skill 要设置 BRIDGE_URL（管理台的地址，例如 http://<控制面>:8080）和 BRIDGE_ACCESS_KEY（管理台的访问密钥）\n';
+      'norn skill: 管理 skill 要设置 BRIDGE_URL（管理台的地址，例如 http://<控制面>:8080）和 BRIDGE_ACCESS_KEY（管理台的访问密钥）\n';
     for (const [args, env] of [
       [['import', '.'], {}],
       [['export', 'x'], { BRIDGE_URL: 'http://127.0.0.1:9' }],
@@ -148,7 +148,7 @@ test('bridge-skill prints what was refused and exits 1, a usage error with the u
     assert.deepEqual(await skill(client, ['remove', 'x'], { env: { BRIDGE_URL: closed, BRIDGE_ACCESS_KEY: 'k' } }), {
       code: 1,
       out: '',
-      err: `bridge-skill: 连不上控制面 ${closed}：ECONNREFUSED\n`,
+      err: `norn skill: 连不上控制面 ${closed}：ECONNREFUSED\n`,
     });
     assert.deepEqual(
       client.requests.map((r) => r[1]),
@@ -158,12 +158,12 @@ test('bridge-skill prints what was refused and exits 1, a usage error with the u
     await client.close();
   }
 });
-test('bridge-skill --help is complete on its own, since the entry skill that tells agents about the platform leaves the details to it: every operation with what it does and what it takes, where the files of a skill go, what the management commands need, the exit codes and what to do on each error that the agent has to handle', async () => {
+test('norn skill --help is complete on its own, since the entry skill that tells agents about the platform leaves the details to it: every operation with what it does and what it takes, where the files of a skill go, what the management commands need, the exit codes and what to do on each error that the agent has to handle', async () => {
   const { code, out, err } = await skill({ socket: '/nonexistent' }, ['--help']);
   assert.deepEqual([code, err], [0, '']);
   assert.equal(out, skillUsage);
   for (const op of ['list', 'search', 'read', 'import', 'export', 'preload', 'remove']) {
-    assert.ok(out.includes('  bridge-skill ' + op), op);
+    assert.ok(out.includes('  norn skill ' + op), op);
     assert.match(out, new RegExp(`^  ${op} +\\S`, 'm'), op);
   }
   for (const fact of [

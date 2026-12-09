@@ -511,7 +511,7 @@ export class ResidentSessions {
 
   // Records items, which reached the agent of resident session t, as inputs of its task: a message of the owner like that of any topic (see
   // record), anything else under its ref (see inputRef). The session answers what Bridge hands it like a message of the owner, and its
-  // replies are outputs of its task, which a task that ended refuses: its task does not end by bridge-task end (see AgentTasks.endTask), so
+  // replies are outputs of its task, which a task that ended refuses: its task does not end by norn task end (see AgentTasks.endTask), so
   // reopening only mends one that ended anyway. Never throws: a task that cannot take them is only logged.
   recordInbox(t: Topic, items: InboxItem[]) {
     for (const item of items) {

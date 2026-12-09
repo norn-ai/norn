@@ -77,8 +77,8 @@ test('at its time a schedule in mode run starts an agent without a topic or chat
     );
     const promptText = (f.rt.calls.at(-1)![1] as { text: string }).text;
     assert.match(promptText, /不会发到飞书群里/);
-    assert.match(promptText, /bridge-schedule send --text/);
-    assert.match(promptText, /bridge-task bind/);
+    assert.match(promptText, /norn schedule send --text/);
+    assert.match(promptText, /norn task bind/);
     assert.match(promptText, /总结昨天的提交/);
     assert.equal(f.store.data.schedules[0].active?.state, 'running');
     assert.equal(f.schedules.runs(s.id)[0].outcome, 'running');
@@ -207,7 +207,7 @@ test('a schedule in mode run skips a time while its previous run is still active
     f.close();
   }
 });
-test('bridge-schedule send posts a bot message with real @ mentions into the bound chat only, and replying to it opens a topic with the bot message as context, which a member opens like any topic of a member', async () => {
+test('norn schedule send posts a bot message with real @ mentions into the bound chat only, and replying to it opens a topic with the bot message as context, which a member opens like any topic of a member', async () => {
   const f = scheduleFixture({ config: { openToMembers: true } });
   f.b.access = 'members';
   f.chatMembers = [{ openId: 'ou_zhang', name: '张三' }];
@@ -253,7 +253,7 @@ test('bridge-schedule send posts a bot message with real @ mentions into the bou
     f.close();
   }
 });
-test('an active schedule run agent is held for /adopt, can bind itself a topic with bridge-task bind, and Schedules hands off without closing it or removing its workspace', async () => {
+test('an active schedule run agent is held for /adopt, can bind itself a topic with norn task bind, and Schedules hands off without closing it or removing its workspace', async () => {
   const f = scheduleFixture();
   withProjects(f, webapp);
   f.b.defaultProjectId = 'g';

@@ -5,21 +5,21 @@ import { clip } from '../feishu/request-cards.ts';
 import type { Output } from '../machines/client.ts';
 import type { ScheduleOps, ScheduleRequest } from './agent-schedules.ts';
 import type { Run } from '../store/state.ts';
-// bridge-schedule, the command line through which the agent of a Feishu topic manages the schedules of the topic's binding (see
+// norn schedule, the command line through which the agent of a Feishu topic manages the schedules of the topic's binding (see
 // AgentSchedules). It sends each request to the Bridge client of the machine it runs on (see client.ts), which passes it on to the control
 // plane over its connection; the control plane takes the machine from that connection, so the command names none. It runs on Node alone,
 // like the client. The agent is the reference that the runtime of the machine gives it (see command-agent.ts). Reads print text for the agent, or with --json Bridge's
 // answer.
 // Its help is complete on its own: the skill that tells agents when to use it leaves the details of the command to it.
 export const usage = `用法：
-  bridge-schedule add --cron <cron 表达式> --mode run|into --task <任务文字> [--tz <IANA 时区>]
-  bridge-schedule list
-  bridge-schedule runs <ID>
-  bridge-schedule update <ID> [--cron <cron 表达式>] [--tz <IANA 时区>] [--task <任务文字>]
-  bridge-schedule pause <ID>
-  bridge-schedule resume <ID>
-  bridge-schedule remove <ID>
-  bridge-schedule send --text <正文>
+  norn schedule add --cron <cron 表达式> --mode run|into --task <任务文字> [--tz <IANA 时区>]
+  norn schedule list
+  norn schedule runs <ID>
+  norn schedule update <ID> [--cron <cron 表达式>] [--tz <IANA 时区>] [--task <任务文字>]
+  norn schedule pause <ID>
+  norn schedule resume <ID>
+  norn schedule remove <ID>
+  norn schedule send --text <正文>
 
 管理定时任务的操作由 Bridge 开的飞书话题里的 Agent 运行，管理这个话题所在绑定上的定时任务；send 由独立运行（run 模式）中的定时任务 Agent 运行，以机器人身份往绑定聊天发消息。命令只连本机的 Bridge 客户端，由客户端转给 Bridge。
 
@@ -44,7 +44,7 @@ export const usage = `用法：
   --tz <时区>       IANA 时区名，例如 Asia/Shanghai、America/New_York。add 不给时取这台机器的时区。
   --mode run|into   run：独立运行。每次运行由新的 Agent 在后台执行，Agent 配置和新话题一样按任务文字自动选（任务里写明要用哪个 Agent
                     时照着选），不开飞书话题，最终回复记为这次运行的结论，本轮结束后会话自动关闭；有需要通知聊天成员的内容时用
-                    bridge-schedule send 发消息，无话可说则不发；需要持续跟进时可用 bridge-task bind 绑定话题。单次运行上限 30 分钟，
+                    norn schedule send 发消息，无话可说则不发；需要持续跟进时可用 norn task bind 绑定话题。单次运行上限 30 分钟，
                     到点时上一次还没结束就跳过这一次。
                     into：每次运行把任务发进这个话题，交给这里的 Agent，像所有者发了一条消息；这个话题结束后定时任务自动暂停。
                     到点时 Agent 正在工作也照发，它做完手上的再处理；Agent 在等确认时跳过这一次。私聊里常驻 Agent 的会话
@@ -204,7 +204,7 @@ const formats: { [K in Op]: (r: Answer<K>) => string } = {
   send: (r) => `已以机器人身份发到「${r.chat}」。`,
 };
 export const format = <K extends Op>(op: K, r: Answer<K>) => formats[op](r);
-// Runs bridge-schedule with argv in env, and resolves to its exit status: 0, 1 when Bridge refused or cannot be reached, 2 for a usage
+// Runs norn schedule with argv in env, and resolves to its exit status: 0, 1 when Bridge refused or cannot be reached, 2 for a usage
 // error. timeZone is that of a new schedule without --tz: the machine's.
 export async function main(
   argv: string[],
@@ -233,7 +233,7 @@ export async function main(
     stdout.write((json ? JSON.stringify(r, null, 2) : format(op, r)) + '\n');
     return 0;
   } catch (e) {
-    stderr.write(`bridge-schedule: ${e.message}\n${e.usage ? usage : ''}`);
+    stderr.write(`norn schedule: ${e.message}\n${e.usage ? usage : ''}`);
     return e.usage ? 2 : 1;
   }
 }

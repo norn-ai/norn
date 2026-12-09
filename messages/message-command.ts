@@ -5,16 +5,16 @@ import { callingAgent } from '../machines/command-agent.ts';
 import { sourceLine, oversized } from '../feishu/outbound-cards.ts';
 import type { Output } from '../machines/client.ts';
 import type { MessageOps, MessageRequest } from './messages.ts';
-// bridge-message, the command line through which the agent of a Feishu topic brings a Feishu message into its topic and drafts messages
-// that the owner sends as themselves after a click on the draft's card, or takes back such a draft (see Messages). Like bridge-schedule (see schedule-command.ts), it
+// norn message, the command line through which the agent of a Feishu topic brings a Feishu message into its topic and drafts messages
+// that the owner sends as themselves after a click on the draft's card, or takes back such a draft (see Messages). Like norn schedule (see schedule-command.ts), it
 // sends each request to the Bridge client of the machine it runs on, which passes it on to the control plane, with the agent's reference,
 // which the runtime of the machine gives it (see command-agent.ts); it runs on Node alone, like the client, and prints text for the agent, or with --json
 // Bridge's answer. Its help is complete on its own: the skill that tells agents when to use it leaves the details of the command to it.
 export const usage = `用法：
-  bridge-message attach <消息 ID>
-  bridge-message reply <消息 ID> --text <正文> [--mention <用户 ID>=<名字>]... [--image <路径>]... [--file <路径>]... [--doc-access view|edit]
-  bridge-message send <聊天 ID> --text <正文> [--mention <用户 ID>=<名字>]... [--image <路径>]... [--file <路径>]... [--doc-access view|edit]
-  bridge-message withdraw <草稿 ID>
+  norn message attach <消息 ID>
+  norn message reply <消息 ID> --text <正文> [--mention <用户 ID>=<名字>]... [--image <路径>]... [--file <路径>]... [--doc-access view|edit]
+  norn message send <聊天 ID> --text <正文> [--mention <用户 ID>=<名字>]... [--image <路径>]... [--file <路径>]... [--doc-access view|edit]
+  norn message withdraw <草稿 ID>
 
 由 Bridge 开的飞书话题里的 Agent 运行，把一条飞书消息放进这个话题作为来源，起草以所有者身份发出的飞书消息，或者撤回还在等所有者
 确认的草稿。命令只连本机的 Bridge 客户端，由客户端转给 Bridge。消息 ID 和聊天 ID 都是所有者通道的 ID，不是机器人开放平台的 om_…、oc_… ID；
@@ -86,7 +86,7 @@ type Parsed = Omit<MessageRequest, 'attachments' | 'docAccess'> & {
   docAccess?: string;
 };
 const ops: Op[] = ['attach', 'reply', 'send', 'withdraw'];
-// The start of a draft's id that the command prints and withdraw accepts, as bridge-schedule shortens the ids of schedules.
+// The start of a draft's id that the command prints and withdraw accepts, as norn schedule shortens the ids of schedules.
 const short = (id: string) => id.slice(0, 8);
 // Whether v is an operation. The command loads only its own modules and the client's, so it does without oneOf of core.ts.
 const isOp = (v: unknown): v is Op => ops.includes(v as Op);
@@ -153,7 +153,7 @@ function attachments(files: Given[]) {
     return { kind: f.kind, name: f.name, data };
   });
 }
-// Runs bridge-message with argv, printing to stdout and stderr; resolves to the exit code. It reaches the client at clientSocket(env).
+// Runs norn message with argv, printing to stdout and stderr; resolves to the exit code. It reaches the client at clientSocket(env).
 export async function main(
   argv: string[],
   {
@@ -205,7 +205,7 @@ export async function main(
     stdout.write((json ? JSON.stringify(r, null, 2) : text) + '\n');
     return 0;
   } catch (e) {
-    stderr.write(`bridge-message: ${e.message}\n${e.usage ? usage : ''}`);
+    stderr.write(`norn message: ${e.message}\n${e.usage ? usage : ''}`);
     return e.usage ? 2 : 1;
   }
 }

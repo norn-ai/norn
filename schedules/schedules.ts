@@ -45,7 +45,7 @@ import type { AskModel } from '../topics/model.ts';
 // Schedules: besides a person's message, the other way that work reaches the agents of a binding. At each time of its cron expression in
 // its time zone (see cron.ts) a schedule either runs a fresh agent without a Feishu topic (mode run: Bridge follows the agent to the end
 // of its turn, records its final reply as the run's conclusion, closes the agent and cleans up its temporary workspace; the agent posts to
-// the bound chat only when it calls bridge-schedule send) or gives its task to the agent of one topic of the binding (mode into).
+// the bound chat only when it calls norn schedule send) or gives its task to the agent of one topic of the binding (mode into).
 export const modes: Record<Mode, string> = { run: '独立运行', into: '发进话题' };
 
 // Whether v names a mode: a string that is the name of a property of modes.
@@ -77,7 +77,7 @@ const sentHistoryLimit = 50;
 const seenMessageLimit = 200;
 const triggerMessageContentLimit = 4000;
 
-// What cards and logs call schedule s: the first 8 characters of its id, which bridge-schedule also takes.
+// What cards and logs call schedule s: the first 8 characters of its id, which norn schedule also takes.
 export const short = (s: { id: string }) => s.id.slice(0, 8);
 
 const brief = (e: Error | undefined) => publicText(e?.message).split('\n')[0].slice(0, 200);
@@ -134,8 +134,8 @@ function runPrompt(s: Schedule, b: Binding, n: number, due: number, options: Run
   return [
     header,
     '你在自动化任务的一次独立运行中，没有飞书话题，你的最终回复不会发到飞书群里，只会被 Bridge 记为这次运行的结论；本轮结束后你的会话会被关闭。',
-    `- 有需要通知聊天成员的内容时，运行 \`bridge-schedule send --text <正文>\` 以机器人身份发到绑定聊天「${b.name}」（正文里写 \`@名字\` 会变成真正的 @）；没有需要通知的内容就什么都不要发，直接简短写出结论结束即可。`,
-    `- 如果这件事需要持续跟进或和所有者交互，可以运行 \`bridge-task bind --chat "${b.name}" --title <标题>\` 给自己绑定一个飞书话题；绑定后你的会话不会在本次运行结束时关闭，后续回复会发到那个话题里。`,
+    `- 有需要通知聊天成员的内容时，运行 \`norn schedule send --text <正文>\` 以机器人身份发到绑定聊天「${b.name}」（正文里写 \`@名字\` 会变成真正的 @）；没有需要通知的内容就什么都不要发，直接简短写出结论结束即可。`,
+    `- 如果这件事需要持续跟进或和所有者交互，可以运行 \`norn task bind --chat "${b.name}" --title <标题>\` 给自己绑定一个飞书话题；绑定后你的会话不会在本次运行结束时关闭，后续回复会发到那个话题里。`,
     '',
     '任务：',
     s.task,
@@ -691,7 +691,7 @@ export class Schedules {
     return s;
   }
 
-  // bridge-schedule send: posts text as the bot into the bound chat of the active topic-less run that agent belongs to.
+  // norn schedule send: posts text as the bot into the bound chat of the active topic-less run that agent belongs to.
   async sendByAgent(m: Machine, agent: string, rawText: unknown): Promise<{ chat: string; messageIds: string[] }> {
     if (typeof rawText !== 'string' || !rawText.trim()) {
       throw Error('消息正文不能为空');
@@ -703,7 +703,7 @@ export class Schedules {
     const s = this.activeScheduleOfAgent(m, agent);
     if (!s || !s.active) {
       throw Error(
-        '当前 Agent 不是正在运行的独立定时任务：只有在定时任务独立运行时才能用 bridge-schedule send 往绑定的聊天发消息',
+        '当前 Agent 不是正在运行的独立定时任务：只有在定时任务独立运行时才能用 norn schedule send 往绑定的聊天发消息',
       );
     }
     const b = this.binding(s.bindingId);

@@ -50,7 +50,7 @@ export function projectLaunchPrompt(
         : `- ${kb.name}（${kb.activeCount} 条有效条目）`,
     );
     knowledgeSection = [
-      '当前可用的知识库（做事前先用 bridge-knowledge search 查阅，具体用法见 bridge-knowledge --help）：',
+      '当前可用的知识库（做事前先用 norn knowledge search 查阅，具体用法见 norn knowledge --help）：',
       ...lines,
     ].join('\n');
   }

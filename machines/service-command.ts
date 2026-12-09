@@ -3,13 +3,13 @@ import { clientSocket, send } from './client.ts';
 import { serviceName } from './services.ts';
 import type { Output } from './client.ts';
 import type { ServiceRequest } from './link.ts';
-// bridge-call, the command line through which any agent on a machine calls a local HTTP service that some machine's Bridge client offers (see
-// services.ts and ServiceCalls). Like bridge-schedule (see schedule-command.ts), it sends the request to the Bridge client of the machine it
+// norn call, the command line through which any agent on a machine calls a local HTTP service that some machine's Bridge client offers (see
+// services.ts and ServiceCalls). Like norn schedule (see schedule-command.ts), it sends the request to the Bridge client of the machine it
 // runs on, which passes it on to the control plane, which sends it to the client that offers the service; the token of the service stays in
 // that client's config. It runs on Node alone, like the client, and prints what the service answers. Its help is complete on its own.
 export const usage = `用法：
-  bridge-call <服务> <方法> <路径> [JSON | @文件] [--url-query <名>=<值>]... [-H '<名>: <值>']... [-o <文件>]
-  bridge-call --list
+  norn call <服务> <方法> <路径> [JSON | @文件] [--url-query <名>=<值>]... [-H '<名>: <值>']... [-o <文件>]
+  norn call --list
 
 经 Bridge 调用某台机器的客户端提供的本地 HTTP 服务。服务的地址和 token 只在提供它的那台机器的客户端配置里，命令不接触；
 命令只连本机的 Bridge 客户端，由客户端转给 Bridge，再转给提供这个服务的机器。服务允许哪些方法和请求头，由提供它的机器的配置决定。
@@ -135,7 +135,7 @@ function requestOf(o: Parsed): ServiceRequest {
     ...(Object.keys(o.headers).length && { headers: o.headers }),
   };
 }
-// Runs bridge-call with argv, printing to stdout and stderr; resolves to the exit code. It reaches the client at clientSocket(env).
+// Runs norn call with argv, printing to stdout and stderr; resolves to the exit code. It reaches the client at clientSocket(env).
 export async function main(
   argv: string[],
   {
@@ -154,7 +154,7 @@ export async function main(
     if (o.list) {
       const { services } = await send(socket, '/services/list', {});
       if (services.length) stdout.write(services.join('\n') + '\n');
-      else stderr.write('bridge-call: 现在没有任何服务\n');
+      else stderr.write('norn call: 现在没有任何服务\n');
       return 0;
     }
     const request = requestOf(o),
@@ -165,7 +165,7 @@ export async function main(
       throw Error(`服务回答 HTTP ${answer.status}，内容不是文本（${answer.contentType || '没有 content-type'}）`);
     if (failed) {
       stdout.write(answer.body);
-      stderr.write(`bridge-call: HTTP ${answer.status}\n`);
+      stderr.write(`norn call: HTTP ${answer.status}\n`);
       return 1;
     }
     if (o.output !== undefined) fs.writeFileSync(o.output, bytes);
@@ -176,7 +176,7 @@ export async function main(
     else stdout.write(answer.body);
     return 0;
   } catch (e) {
-    stderr.write(`bridge-call: ${e.message}\n${e.usage ? usage : ''}`);
+    stderr.write(`norn call: ${e.message}\n${e.usage ? usage : ''}`);
     return e.usage ? 2 : 1;
   }
 }

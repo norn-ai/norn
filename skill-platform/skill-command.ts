@@ -5,21 +5,21 @@ import type { Output } from '../machines/client.ts';
 import type { Skills, SkillReads } from './skills.ts';
 import type { Skill } from '../store/state.ts';
 import { environments } from '../machines/machine.ts';
-// bridge-skill, the command line through which agents on a machine find and read the skills of the platform (see Skills), and through
+// norn skill, the command line through which agents on a machine find and read the skills of the platform (see Skills), and through
 // which the owner manages them. Reads go to the Bridge client of the machine it runs on (see client.ts), which passes them on to the
-// control plane like the requests of bridge-schedule: any agent of the machine may run them, and the control plane answers nothing else
+// control plane like the requests of norn schedule: any agent of the machine may run them, and the control plane answers nothing else
 // that comes that way (see Skills.answer). Management goes to the console's API with its access key (BRIDGE_URL and BRIDGE_ACCESS_KEY), as
 // the console's own requests do, from wherever the owner runs it. It runs on Node alone, like the client. Reads print text for the agent,
 // or with --json Bridge's answer.
 // Its help is complete on its own: the entry skill that tells agents about the platform leaves the details of the command to it.
 export const usage = `用法：
-  bridge-skill list [--json]
-  bridge-skill search <词>... [--json]
-  bridge-skill read <名称> [--json]
-  bridge-skill import <目录>
-  bridge-skill export <名称> [<目录>]
-  bridge-skill preload <名称> on|off
-  bridge-skill remove <名称>
+  norn skill list [--json]
+  norn skill search <词>... [--json]
+  norn skill read <名称> [--json]
+  norn skill import <目录>
+  norn skill export <名称> [<目录>]
+  norn skill preload <名称> on|off
+  norn skill remove <名称>
 
 查找、阅读和管理 Bridge 平台上的 skill。平台上的 skill 由所有者在 Bridge 管理台的 Skills 页或者用这个命令维护，分两种：「默认加载」的，
 Bridge 放进每台机器的全局 skill 目录（~/.claude/skills、~/.agents/skills、~/.gemini/config/skills），机器上的 Agent 会话不管是
@@ -205,13 +205,13 @@ async function manage(op: Exclude<Op, Read>, [first, second]: string[], env: Nod
     }
     case 'preload':
       await api('skills/preload', { name: first, preload: second === 'on' });
-      return `已把 skill ${first} 设为${second === 'on' ? '默认加载，每台机器上之后启动的 Agent 会话都会加载它' : '按需读取，Agent 需要时用 bridge-skill 读取'}。`;
+      return `已把 skill ${first} 设为${second === 'on' ? '默认加载，每台机器上之后启动的 Agent 会话都会加载它' : '按需读取，Agent 需要时用 norn skill 读取'}。`;
     default:
       await api('skills/remove', { name: first });
       return `已删除 skill ${first}。`;
   }
 }
-// Runs bridge-skill with argv in env, and resolves to its exit status: 0, 1 when Bridge refused or cannot be reached, 2 for a usage error.
+// Runs norn skill with argv in env, and resolves to its exit status: 0, 1 when Bridge refused or cannot be reached, 2 for a usage error.
 export async function main(
   argv: string[],
   {
@@ -240,7 +240,7 @@ export async function main(
     stdout.write(text.endsWith('\n') ? text : text + '\n');
     return 0;
   } catch (e) {
-    stderr.write(`bridge-skill: ${e.message}\n${e.usage ? usage : ''}`);
+    stderr.write(`norn skill: ${e.message}\n${e.usage ? usage : ''}`);
     return e.usage ? 2 : 1;
   }
 }

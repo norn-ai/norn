@@ -2,17 +2,17 @@ import { isRecord } from '../store/core.ts';
 import type { Call } from '../store/core.ts';
 import type { Machine } from '../store/state.ts';
 import type { ServiceRequest, ServiceAnswer } from './link.ts';
-// What bridge-call asks of the control plane, by operation: call makes a request of a service of a machine, list names the services there are.
+// What norn call asks of the control plane, by operation: call makes a request of a service of a machine, list names the services there are.
 export type ServiceOps = {
   call: { request: ServiceRequest; answer: ServiceAnswer };
   list: { request: {}; answer: { services: string[] } };
 };
 // The machines whose client is in, enabled, with the names of the services that each announced in its hello.
 type Offers = () => { machine: Machine; services: string[] }[];
-// How long the control plane lets the offering client take for one request: above the client's own limit (see services.ts), below what bridge-call waits.
+// How long the control plane lets the offering client take for one request: above the client's own limit (see services.ts), below what norn call waits.
 const forwardMs = 50000;
 const ops = ['call', 'list'];
-// The reason a call failed, as the one line that bridge-call prints. A message of the client's own is for the agent and carries no token.
+// The reason a call failed, as the one line that norn call prints. A message of the client's own is for the agent and carries no token.
 function reason(m: Machine, service: string, e: any) {
   if (e?.code === 'client_offline') return `${m.name} 的 Bridge 客户端不在线`;
   if (e?.code === 'unknown_method') return `${m.name} 的 Bridge 客户端不支持调用服务，需要升级`;
@@ -22,7 +22,7 @@ function reason(m: Machine, service: string, e: any) {
     .split('\n')[0]
     .slice(0, 300);
 }
-// The control plane's side of bridge-call: it routes a request to the connected, enabled machine that offers the service named in it, passes it on
+// The control plane's side of norn call: it routes a request to the connected, enabled machine that offers the service named in it, passes it on
 // to that machine's client without looking into it, and resolves to the answer. A name that two machines offer is a config error: it is logged
 // and its calls are refused until one machine drops it. Which machine asks does not matter: any agent may call a service, and what a service
 // allows is bounded by the config of the machine that offers it.

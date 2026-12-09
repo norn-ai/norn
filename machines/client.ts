@@ -23,8 +23,8 @@ import { ClientRelease, releaseUrl } from '../releases/follow.ts';
 import { installation, releaseOf } from '../releases/release.ts';
 // The Bridge client of a machine (bin/bridge-client.ts runs it, one per machine, as a user service). It dials the control plane at
 // the url of its config with the machine's token and stays connected over one WebSocket (see link.ts and clients.ts), does on this
-// machine what the control plane asks of it with a fixed set of methods (see machine.ts), and passes the requests of bridge-schedule,
-// bridge-skill and bridge-message on this machine on to the control plane (see serve). It uses only Node's built-in modules, Node's own
+// machine what the control plane asks of it with a fixed set of methods (see machine.ts), and passes the requests of norn schedule,
+// norn skill and norn message on this machine on to the control plane (see serve). It uses only Node's built-in modules, Node's own
 // WebSocket among them, so a copy of the Bridge directory without node_modules runs it. It logs to stderr.
 
 // The config file: BRIDGE_CLIENT_CONFIG, else herdr-bridge/client.json in the user's config directory.
@@ -100,8 +100,8 @@ export function readConfig(file: string): Config {
     ...(c.services !== undefined && { services: parseServices(file, c.services) }),
   };
 }
-// The Unix socket on which the client takes the requests of bridge-schedule, bridge-skill, bridge-message, bridge-task, bridge-call and
-// bridge-knowledge: BRIDGE_CLIENT_SOCKET, else herdr-bridge/client.sock in ~/.local/state. They all find it from the home directory alone,
+// The Unix socket on which the client takes the requests of norn schedule, norn skill, norn message, norn task, norn call and
+// norn knowledge: BRIDGE_CLIENT_SOCKET, else herdr-bridge/client.sock in ~/.local/state. They all find it from the home directory alone,
 // not from XDG_RUNTIME_DIR or XDG_STATE_HOME:
 // the user service of the client and the panes of Herdr where agents run the commands may have different values of them, or only one of
 // them may have one.
@@ -110,12 +110,12 @@ export const clientSocket = (env = process.env) =>
 // How long the client waits for the control plane to answer a request of a command; the command waits a little longer for the client.
 export const forwardMs = 60000;
 const notConnected = '本机的 Bridge 客户端没有连上控制面：请稍后重试，一直这样时请所有者查看这台机器上客户端的日志';
-// The most that a request of a command may carry, in characters: one of bridge-message carries the images and files of a draft as base64,
+// The most that a request of a command may carry, in characters: one of norn message carries the images and files of a draft as base64,
 // up to 50 MiB of them (see draftLimits in outbound-cards.ts), which stays under the 100 MiB that the control plane takes in one frame; the
 // others carry short text only.
 const requestLimit = (kind: string) =>
   kind === 'messages' ? 72 * 1024 * 1024 : kind === 'knowledge' ? 256 * 1024 : 100000;
-// Takes the requests of bridge-schedule, bridge-skill, bridge-message and bridge-task on socket, which only this user may open, in a directory that it
+// Takes the requests of norn schedule, norn skill, norn message and norn task on socket, which only this user may open, in a directory that it
 // creates 0700: POST /schedules/<op>, /skills/<op>, /messages/<op>, /tasks/<op> and /services/<op> with a JSON body. While the client is connected (peer() returns the
 // link of its connection, else null), each goes to the control plane as the request schedules, skills, messages, tasks or services {op, body}, which the
 // control plane answers for the machine of that connection (see Clients); the client does not look into it, so what it may ask is up to
@@ -173,8 +173,8 @@ export async function serve(socket: string, peer: () => Peer<ControlApi> | null)
   fs.chmodSync(socket, 0o600);
   return server;
 }
-// What the commands ask by path (see serve): the request and the answer of each operation of bridge-schedule, bridge-message and bridge-task and of each
-// read of bridge-skill, as Bridge defines them.
+// What the commands ask by path (see serve): the request and the answer of each operation of norn schedule, norn message and norn task and of each
+// read of norn skill, as Bridge defines them.
 type Requests = { [K in keyof ScheduleOps as `/schedules/${K}`]: ScheduleOps[K] } & {
   [K in keyof SkillReads as `/skills/${K}`]: SkillReads[K];
 } & { [K in keyof MessageOps as `/messages/${K}`]: MessageOps[K] } & {
@@ -346,8 +346,8 @@ const usage = `用法：
   bridge-client --check
 
 每台运行 Agent 的机器上的 Bridge 客户端，一台机器一份，通常由该机器上的 systemd 用户服务启动。不带参数时，它读配置文件，
-连上控制面，并把自己登记为这台机器现在的客户端；运行期间按控制面的要求在这台机器上做事，并把 bridge-schedule、
-bridge-skill、bridge-message、bridge-task、bridge-call 和 bridge-knowledge 的请求转给控制面。
+连上控制面，并把自己登记为这台机器现在的客户端；运行期间按控制面的要求在这台机器上做事，并把 norn schedule、
+norn skill、norn message、norn task、norn call 和 norn knowledge 的请求转给控制面。
 
 同一台机器上，用同一份配置再启动一份客户端，会替换掉正在运行的那一份：被替换的那一份收到控制面的断开，退出且不再重连，
 这台机器会离线到替换它的那一份连上为止。在确认没有正在运行的客户端需要保留之前，不要在这台机器上再启动一份。
@@ -355,7 +355,7 @@ bridge-skill、bridge-message、bridge-task、bridge-call 和 bridge-knowledge �
 配置文件：BRIDGE_CLIENT_CONFIG 指定的路径；不设时为 \${XDG_CONFIG_HOME:-~/.config}/herdr-bridge/client.json。
 
 其他环境变量：
-  BRIDGE_CLIENT_SOCKET  本机 socket 的路径，bridge-schedule 等命令连它来找这台机器的客户端；不设时为 ~/.local/state/herdr-bridge/client.sock。
+  BRIDGE_CLIENT_SOCKET  本机 socket 的路径，norn schedule 等命令连它来找这台机器的客户端；不设时为 ~/.local/state/herdr-bridge/client.sock。
   NODE_USE_ENV_PROXY=1，或者 NODE_OPTIONS 里带 --use-env-proxy  客户端必须直接连接控制面，不能经过代理；设了会拒绝启动，提示去掉它。
 
 -h, --help  只打印这段说明，退出码 0，不读配置文件，不连接控制面。
@@ -419,8 +419,8 @@ export async function main(argv: string[], env = process.env) {
     process.exitCode = 1;
     return;
   }
-  // Without its socket the client runs on, and only bridge-schedule, bridge-skill, bridge-message, bridge-task, bridge-call and
-  // bridge-knowledge fail on this machine. The runtime joins the agent network under the name of the machine that each hello gives.
+  // Without its socket the client runs on, and only norn schedule, norn skill, norn message, norn task, norn call and
+  // norn knowledge fail on this machine. The runtime joins the agent network under the name of the machine that each hello gives.
   const socket = clientSocket(env);
   // The client of an installed release follows the release of the control plane and exits to switch to it, for its service to start it
   // again (see follow.ts); one that runs from a checkout never updates itself.
@@ -449,7 +449,7 @@ export async function main(argv: string[], env = process.env) {
   );
   serve(socket, peer).catch((e) =>
     log(
-      `没能打开 bridge-schedule、bridge-skill、bridge-message、bridge-task、bridge-call 和 bridge-knowledge 用的 socket ${socket}：${e.message}`,
+      `没能打开 norn schedule、norn skill、norn message、norn task、norn call 和 norn knowledge 用的 socket ${socket}：${e.message}`,
     ),
   );
 }

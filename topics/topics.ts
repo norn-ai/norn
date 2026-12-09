@@ -40,7 +40,7 @@ const unsupportedNotice = '暂不支持这类消息，目前只能转发文字�
 // The tag of a message that the agent of an asking topic sends into the topic it asked (see AgentTasks.ask). It is fixed text, so that no
 // name of a person can pass for it.
 const askerTag = '[发起话题的 Agent]';
-// The tag of a message that bridge-task ask --topic sends into a topic that did not ask it (see AgentTasks.continueAsked): it names the
+// The tag of a message that norn task ask --topic sends into a topic that did not ask it (see AgentTasks.continueAsked): it names the
 // title of the sender's own topic, since this target never opened that topic and the tag must not read as if it had.
 const otherAgentTag = (title: string) => `[来自话题「${title}」的 Agent]`;
 // The tag that msg.fromAsker carries into the prompt of its target (see Topics.signed).
@@ -661,7 +661,7 @@ export class Topics {
   queue<T>(t: Topic, task: () => T | Promise<T>) {
     return enqueue(this.topicQueues, t.id, task);
   }
-  // The reference of the agent that a request of an agent command (bridge-schedule, bridge-message, bridge-task) names, as machine m, whose
+  // The reference of the agent that a request of an agent command (norn schedule, norn message, norn task) names, as machine m, whose
   // client passed the request on, reaches it: m must be connected. The client's runtime found the reference in the environment of the command
   // and checked that the agent runs in the runtime that the client uses (see Runtime.caller). Throws with what to tell the agent, naming
   // command.

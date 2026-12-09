@@ -11,7 +11,7 @@ import type { Schedules, Listed } from './schedules.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Click } from '../feishu/request-cards.ts';
 import type { View, Outcome } from '../feishu/schedule-cards.ts';
-// Schedules as the agent of a topic manages them with bridge-schedule (see schedule-command.ts). The agent is known by its machine, the one
+// Schedules as the agent of a topic manages them with norn schedule (see schedule-command.ts). The agent is known by its machine, the one
 // whose client passed its request on (see Clients), and its pane, which resolve to a ready topic whose agent is still linked (see
 // Lifecycle.alive), and it reaches only the schedules of that topic's binding. Listing, the runs, pausing, resuming and removing act at once:
 // they can only make schedules run less. Adding one or changing its time or task posts a card into the topic's thread, and takes effect
@@ -27,7 +27,7 @@ const wait = 30 * 60000;
 const shown = 5;
 const toast = (type: string, content: string) => ({ toast: { type, content } });
 const brief = (e: Error | undefined) => publicText(e?.message).split('\n')[0].slice(0, 200);
-// What bridge-schedule sends through the client of its machine (see call and schedule-command.ts): the options that it was given and the id,
+// What norn schedule sends through the client of its machine (see call and schedule-command.ts): the options that it was given and the id,
 // with the agent's pane and session, whatever the operation; and the answer of each operation. A schedule is listed as entry shows it, and
 // a proposal as propose returns it.
 export type ScheduleRequest = {
@@ -111,11 +111,11 @@ export class AgentSchedules {
     if (!oneOf(ops, op)) throw Error('未知的操作：' + op);
     if (!isRecord(request)) throw Error('请求内容无效');
     if (op === 'send') {
-      const agent = this.topics.callerAgent(m, request, 'bridge-schedule');
+      const agent = this.topics.callerAgent(m, request, 'norn schedule');
       return this.schedules.sendByAgent(m, agent, request.text);
     }
-    const t = await this.topics.caller(m, request, 'bridge-schedule');
-    refuseInBackground(t, 'bridge-schedule');
+    const t = await this.topics.caller(m, request, 'norn schedule');
+    refuseInBackground(t, 'norn schedule');
     return this[op](t, request);
   }
   // A ready topic belongs to a binding (see Lifecycle.unbind).
@@ -150,7 +150,7 @@ export class AgentSchedules {
   add(t: Topic, { mode, cron, timeZone, task }: Received): Promise<Answers['add']> {
     if (mode === 'new') {
       throw Error(
-        '模式 new 已改为 run（独立运行，不开飞书话题；有需要通知的内容时由 Agent 用 bridge-schedule send 发消息）。请先运行 bridge-schedule --help 查看新写法，再改用 --mode run 或 --mode into 重新提交',
+        '模式 new 已改为 run（独立运行，不开飞书话题；有需要通知的内容时由 Agent 用 norn schedule send 发消息）。请先运行 norn schedule --help 查看新写法，再改用 --mode run 或 --mode into 重新提交',
       );
     }
     if (!isMode(mode)) throw Error('模式无效，应为 run（独立运行）或 into（发进这个话题）');

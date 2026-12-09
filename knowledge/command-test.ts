@@ -109,7 +109,7 @@ async function cliFixture() {
   };
 }
 
-test('bridge-knowledge --help prints usage and invalid args exit with code 2', async () => {
+test('norn knowledge --help prints usage and invalid args exit with code 2', async () => {
   const h = capture();
   assert.equal(await main(['--help'], { stdout: h.stdout, stderr: h.stderr }), 0);
   assert.equal(h.out(), usage);
@@ -120,7 +120,7 @@ test('bridge-knowledge --help prints usage and invalid args exit with code 2', a
   assert.match(bad.err(), /未知的操作/);
 });
 
-test('bridge-knowledge supports bases, add, search, read, update, supersede, history and --json over client socket', async () => {
+test('norn knowledge supports bases, add, search, read, update, supersede, history and --json over client socket', async () => {
   const f = await cliFixture();
   try {
     // bases
@@ -231,7 +231,7 @@ test('bridge-knowledge supports bases, add, search, read, update, supersede, his
   }
 });
 
-test('bridge-knowledge list enumerates entries without a query and reports a total for paging', async () => {
+test('norn knowledge list enumerates entries without a query and reports a total for paging', async () => {
   const f = await cliFixture();
   try {
     const first = capture();
@@ -359,7 +359,7 @@ test('bridge-knowledge list enumerates entries without a query and reports a tot
   }
 });
 
-test('bridge-knowledge add requires --confidence and supports --body-file (file path and stdin -)', async () => {
+test('norn knowledge add requires --confidence and supports --body-file (file path and stdin -)', async () => {
   const f = await cliFixture();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-kb-body-'));
   try {

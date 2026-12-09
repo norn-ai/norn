@@ -1,5 +1,5 @@
 import type { Methods, ClientApi, ServiceRequest, ServiceAnswer } from './link.ts';
-// The local HTTP services that a machine's client offers its agents through Bridge (see ServiceCalls and bridge-call). The client config
+// The local HTTP services that a machine's client offers its agents through Bridge (see ServiceCalls and norn call). The client config
 // names each service and gives its root URL, the token that the client sends to it, the methods an agent may use and the request headers an
 // agent may pass. An agent names only the service, method, path, query, body and those headers: this module builds the URL under the root and
 // every other header, and the token never leaves the machine, nor appears in an error or an answer. It uses only Node's built-in modules, like

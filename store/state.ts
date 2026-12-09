@@ -69,7 +69,7 @@ export type Project = {
 // run, on one machine. The machine is what selects the model environment. A Claude configuration always has a permission mode. description
 // says what tasks it is for, which the model reads when it picks the configuration of a start (see routing.ts); openToMembers marks one that
 // a topic opened by a member of a group may run as. apiOnly marks one that only a run through the interface may use (see ApiRuns): routing,
-// bridge-task, bindings, the default and the resident agent never pick or fix it.
+// norn task, bindings, the default and the resident agent never pick or fix it.
 export type AgentConfig = {
   id: string;
   name: string;
@@ -126,7 +126,7 @@ export type EndRequest = { outcome: Outcome; reason: string; stateSeq: number | 
 // workspace was removed (see Lifecycle.sweep). Its agent brings messages in and drafts messages to send as the owner (see Messages), which are
 // the inputs and the deliveries of its task (taskId, in the task database; a topic gets it when it begins, an older or adopted one when something first needs it), and deliveryCards holds the
 // card of each delivery that the thread shows, by delivery id. cardsInOwnerChat holds the ids of the deliveries whose card is not in the thread but at
-// the top level of the owner's direct chat with the app (see Messages.ownerChat); a state from before has none, and every card of it is in a thread. endRequest is the end that its agent asked for with bridge-task, until the agent's turn has ended (see Topics.sync).
+// the top level of the owner's direct chat with the app (see Messages.ownerChat); a state from before has none, and every card of it is in a thread. endRequest is the end that its agent asked for with norn task, until the agent's turn has ended (see Topics.sync).
 // A topic that a caller opened through the API with an idempotency key keeps it as openKey, which answers a repeated request (see ApiTopics).
 // A topic that Bridge started keeps session, the agent session that its agent last reported (the agent's kind, the session's id and dir,
 // the directory that Bridge prepared and started that agent in; see Topics.keepSession), which the next start of the topic resumes when it
@@ -135,21 +135,21 @@ export type EndRequest = { outcome: Outcome; reason: string; stateSeq: number | 
 // whose message opened a topic of the bot path (see Topics.begin); a topic without one, such as one of before it, a schedule's or a caller of
 // the API's, counts as opened by an owner (see Topics.openedByOwner). A ready topic that a
 // trusted caller handed digests of Feishu messages keeps digests until its agent is free to get them (see Handovers.hold).
-// A topic that an agent opened with bridge-task ask records that agent's topic as askedBy, to which it gives its final replies and the
+// A topic that an agent opened with norn task ask records that agent's topic as askedBy, to which it gives its final replies and the
 // failures it meets; the asking topic keeps what was given back as handbacks until its agent is free to get it (see Handovers.handBack).
-// A topic that got a message of bridge-task ask --topic from an agent that did not ask it (see AgentTasks.continueAsked) owes that
+// A topic that got a message of norn task ask --topic from an agent that did not ask it (see AgentTasks.continueAsked) owes that
 // agent's topic its next final reply or the failure it meets, once, and keeps its id at the end of pendingHandbacks until then; a topic
 // that gets more than one such message before it answers the first keeps every sender's id, in the order the messages came, and answers
 // them in that order. This is besides askedBy, which a topic with one answers every later reply to for as long as it is asked, whether or
 // not it also owes a reply here (see Topics.handbackTargets).
-// A topic that bridge-task ask opened without naming a chat runs in the background: it has no thread in Feishu, so it has no root (rootId
+// A topic that norn task ask opened without naming a chat runs in the background: it has no thread in Feishu, so it has no root (rootId
 // is empty, and so is the id of each message that its agent gets), and nothing of it goes to Feishu: its replies and failures go only to
 // the topic that asked it. It belongs to the binding of the owner's direct chat, which routes it as it routes a topic of that chat (see
 // AgentTasks.ask), and the console shows it with the topic that asked it. A topic of before it has none and has a thread.
 // A topic that is one day's session of the resident agent of a direct chat has resident (see Resident). openedBy names the topic whose
-// agent opened this one with bridge-task open: that topic hears when the task of this one ends, its agent waits in the terminal, exits or
-// cannot start (see Handovers.tellProgress), and bridge-task list and the first prompt of a resident session list this one (see
-// Handovers.openedByCaller). A topic that an agent opened with bridge-task open or ask may have its project and its agent configuration
+// agent opened this one with norn task open: that topic hears when the task of this one ends, its agent waits in the terminal, exits or
+// cannot start (see Handovers.tellProgress), and norn task list and the first prompt of a resident session list this one (see
+// Handovers.openedByCaller). A topic that an agent opened with norn task open or ask may have its project and its agent configuration
 // before its first start routes it: those that the agent chose, which routing takes as they are (see Lifecycle.route).
 export type Topic = {
   id: string;

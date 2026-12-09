@@ -335,7 +335,7 @@ test("a machine's client gets in with the token that the console generates and t
     JSON.stringify({ machines: [{ id: 'm', name: 'machine-b', enabled: false }] }),
   );
   let server = await bridgeServer(state, port, { BRIDGE_URL: '' });
-  // The clients of the machine run on this one host, where bridge-schedule finds the socket of the one that is in.
+  // The clients of the machine run on this one host, where norn schedule finds the socket of the one that is in.
   const socket = path.join(dir, 'client.sock'),
     start = (config: string, env: Record<string, string> = { BRIDGE_CLIENT_SOCKET: socket }) => {
       const c = bridgeClient(config, env);
@@ -402,7 +402,7 @@ test("a machine's client gets in with the token that the console generates and t
     assert.deepEqual(await schedule({ socket }, ['list']), {
       code: 1,
       out: '',
-      err: 'bridge-schedule: Bridge 已断开机器 machine-b 的桥接\n',
+      err: 'norn schedule: Bridge 已断开机器 machine-b 的桥接\n',
     });
     // A new token drops the client of the old one, which is refused from then on.
     const renewed = JSON.parse((await api('machines/token', { id: 'm' })).body.config);

@@ -10,7 +10,7 @@ const claudeChoice = { machine: 'm', agent: 'w2:p1', kind: 'claude', name: 'revi
   codexChoice = { machine: 'm', agent: 'w2:p2', kind: 'codex' };
 const adoptLogs = (f: { store: Store }) =>
   f.store.data.logs.filter((l) => l.kind === '话题接管').map((l) => [l.level, l.message]);
-test('bridge-task chats lists the bound chats with their kind and whether they are enabled, for any agent of a pane on a connected machine', async () => {
+test('norn task chats lists the bound chats with their kind and whether they are enabled, for any agent of a pane on a connected machine', async () => {
   const f = await selfBindFixture();
   try {
     assert.deepEqual(await f.api.call(f.m, 'chats', { agent: 'w2:p1' }), {
@@ -27,7 +27,7 @@ test('bridge-task chats lists the bound chats with their kind and whether they a
     f.close();
   }
 });
-test('bridge-task bind posts the root through the bot, turns on remote answers and links a ready topic to the pane like an adoption from a card, marked adopted with the agent kind and session and without a picker, with the intro and the latest reply in its thread', async () => {
+test('norn task bind posts the root through the bot, turns on remote answers and links a ready topic to the pane like an adoption from a card, marked adopted with the agent kind and session and without a picker, with the intro and the latest reply in its thread', async () => {
   const f = await selfBindFixture();
   try {
     f.rt.calls.length = 0;
@@ -71,8 +71,8 @@ test('bridge-task bind posts the root through the bot, turns on remote answers a
       ],
     );
     assert.deepEqual(adoptLogs(f).at(-1), ['info', '个人助手：已接管 machine-b 上的 示例重构']);
-    // The pane is held now: bridge-task and bridge-message find the topic by it, and /release ends it like any adopted topic.
-    assert.equal((await f.topics.caller(f.m, { agent: 'w2:p1' }, 'bridge-task')).id, id);
+    // The pane is held now: norn task and norn message find the topic by it, and /release ends it like any adopted topic.
+    assert.equal((await f.topics.caller(f.m, { agent: 'w2:p1' }, 'norn task')).id, id);
     await f.send({ messageId: 'om_rel', rootId: 'om_root_1', content: '/release' });
     assert.equal(t.state, 'closed');
     assert.deepEqual(f.rt.calls.at(-1), ['release', { agent: 'w2:p1' }]);
@@ -80,7 +80,7 @@ test('bridge-task bind posts the root through the bot, turns on remote answers a
     f.close();
   }
 });
-test("bridge-task bind in the owner's direct chat posts there, and a message in the thread of the root reaches the pane", async () => {
+test("norn task bind in the owner's direct chat posts there, and a message in the thread of the root reaches the pane", async () => {
   const f = await selfBindFixture();
   try {
     await f.bind({ chat: '私聊', title: '回复同事' });
@@ -107,7 +107,7 @@ test("bridge-task bind in the owner's direct chat posts there, and a message in 
     f.close();
   }
 });
-test('bridge-task bind refuses with a reason the agent can act on, and changes nothing, for a chat that matches no binding or several (naming the chats), a disabled binding, a bad request, a pane that a topic holds, a pane that runs no agent that Herdr recognises and a machine or session that Bridge does not reach', async () => {
+test('norn task bind refuses with a reason the agent can act on, and changes nothing, for a chat that matches no binding or several (naming the chats), a disabled binding, a bad request, a pane that a topic holds, a pane that runs no agent that Herdr recognises and a machine or session that Bridge does not reach', async () => {
   const f = await selfBindFixture();
   try {
     const before = JSON.stringify(f.store.data.topics);
@@ -141,7 +141,7 @@ test('bridge-task bind refuses with a reason the agent can act on, and changes n
     f.close();
   }
 });
-test('bridge-task bind where the bot cannot post leaves no topic, releases the claim again and says the bot could not post', async () => {
+test('norn task bind where the bot cannot post leaves no topic, releases the claim again and says the bot could not post', async () => {
   const f = await selfBindFixture();
   try {
     f.post.failing = Error('机器人不在群里');
@@ -179,7 +179,7 @@ test('two binds for one pane at once make one topic and one root message: the ot
     f.close();
   }
 });
-test("bridge-task bind in a pane whose agent session an earlier topic adopted continues that topic's task if it is open, and gives a task of its own when it ended or the session is not reported", async () => {
+test("norn task bind in a pane whose agent session an earlier topic adopted continues that topic's task if it is open, and gives a task of its own when it ended or the session is not reported", async () => {
   const f = await selfBindFixture();
   try {
     const one = await f.adopt('om_cmd', claudeChoice),

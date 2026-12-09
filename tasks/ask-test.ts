@@ -17,7 +17,7 @@ import {
 const askedPrompt = (chat: string, title: string, id: string, reply: string) =>
   `[Bridge] 你在「${chat}」问的话题「${title}」（话题 ID ${id}）回复了：\n${reply}`;
 const askNotice = (chat: string, title: string) => notice(`已把「${chat}」话题「${title}」的回复交给 Agent`);
-test("bridge-task ask posts 'Agent：<title>' and the request text as the root in the named chat, also in one of another app, and begins a topic there that records the asking topic, whose agent gets the text tagged as from the asking agent, with the binding's own agent configuration", async () => {
+test("norn task ask posts 'Agent：<title>' and the request text as the root in the named chat, also in one of another app, and begins a topic there that records the asking topic, whose agent gets the text tagged as from the asking agent, with the binding's own agent configuration", async () => {
   const f = await askFixture();
   try {
     const answer = await f.ask({ text: '  请评审 MR !12\n重点看登录\n' });
@@ -261,11 +261,11 @@ test('the link of the asked topic and the replies waiting for the asking topic s
     f.close();
   }
 });
-test('bridge-task ask refuses, with a reason the agent can act on and nothing left behind, without a topic (and says to bind), from a topic that a member opened, for a chat that matches no binding or several or a disabled one, a bad title or text, and a bot that cannot post', async () => {
+test('norn task ask refuses, with a reason the agent can act on and nothing left behind, without a topic (and says to bind), from a topic that a member opened, for a chat that matches no binding or several or a disabled one, a bad title or text, and a bot that cannot post', async () => {
   const f = await askFixture();
   try {
     const held = f.store.data.topics.length;
-    await assert.rejects(f.ask({ agent: 'w9' }), /还没有飞书话题.*bridge-task bind/s);
+    await assert.rejects(f.ask({ agent: 'w9' }), /还没有飞书话题.*norn task bind/s);
     await assert.rejects(f.ask({ agent: undefined }), /缺少 Agent 的引用/);
     await assert.rejects(f.ask({ chat: '不存在' }), /没有名为「不存在」的聊天.*「评审群」/s);
     await assert.rejects(f.ask({ chat: '同名群' }), /有 2 个聊天叫「同名群」.*不能确定/s);
@@ -289,7 +289,7 @@ test('bridge-task ask refuses, with a reason the agent can act on and nothing le
     f.close();
   }
 });
-test("bridge-task ask without a chat opens its topic in the background, on the owner's direct chat, which routes it: the bot posts no root, nothing goes to Feishu, its agent gets the request tagged as from the asking agent, and the answer names the agent configuration when the request did", async () => {
+test("norn task ask without a chat opens its topic in the background, on the owner's direct chat, which routes it: the bot posts no root, nothing goes to Feishu, its agent gets the request tagged as from the asking agent, and the answer names the agent configuration when the request did", async () => {
   const f = await askFixture();
   try {
     const answer = await f.ask({ chat: undefined });
@@ -377,7 +377,7 @@ test('a topic in the background sends nothing to Feishu while its agent replies,
       [
         `${heading}回复了：\n结论：通过`,
         `${heading}没能处理你的消息：Agent ${b.agentName} 正在等待确认，请到终端里打开它，处理后重发这条消息`,
-        `${heading}：Agent 意外退出了，任务还没有结束。要接着做，用 bridge-task ask --topic ${b.id} 再问一次，Bridge 会重新启动它并恢复之前的会话。`,
+        `${heading}：Agent 意外退出了，任务还没有结束。要接着做，用 norn task ask --topic ${b.id} 再问一次，Bridge 会重新启动它并恢复之前的会话。`,
         `${heading}回复了：\n测试也没问题`,
       ].join('\n\n'),
     ]);
@@ -405,8 +405,8 @@ test('the agent of a topic in the background that waits mid-turn on a request or
     const heading = `[Bridge] 你在后台问的话题「评审 MR」（话题 ID ${b.id}）`;
     const waits =
       `${heading}：Agent 正在终端里等待操作，要所有者到终端里处理。` +
-      `用 bridge-task agents 和 bridge-task history ${b.id} 查看它的情况，管理台「会话」里也能找到这个话题。`;
-    const exited = `${heading}：Agent 意外退出了，任务还没有结束。要接着做，用 bridge-task ask --topic ${b.id} 再问一次，Bridge 会重新启动它并恢复之前的会话。`;
+      `用 norn task agents 和 norn task history ${b.id} 查看它的情况，管理台「会话」里也能找到这个话题。`;
+    const exited = `${heading}：Agent 意外退出了，任务还没有结束。要接着做，用 norn task ask --topic ${b.id} 再问一次，Bridge 会重新启动它并恢复之前的会话。`;
     const agentOf = () => f.rt.agents.find((x) => x.ref === b.agent)!;
     const notices = () => (f.t.handbacks ?? []).map((x) => x.text);
     // In the middle of a turn, a request that no card shows is a wait: told once two lists show it, and once only.
@@ -506,7 +506,7 @@ test('a reply of a topic in the background that is too long is cut with a note t
     assert.equal(
       f.t.handbacks![0].text,
       `[Bridge] 你在后台问的话题「评审 MR」（话题 ID ${b.id}）回复了：\n${'长'.repeat(16000)}\n` +
-        `（回复太长，后面的内容没有交给你；需要的话用 bridge-task ask --topic ${b.id} 请它把后面的部分再发一次）`,
+        `（回复太长，后面的内容没有交给你；需要的话用 norn task ask --topic ${b.id} 请它把后面的部分再发一次）`,
     );
     f.t.state = 'closed';
     await f.says(b, 2, '又一条');
@@ -515,7 +515,7 @@ test('a reply of a topic in the background that is too long is cut with a note t
     f.close();
   }
 });
-test('bridge-task ask --project and --agent-config start the asked topic in that project and with that configuration, the model is asked only what is left, and the replies still come back', async () => {
+test('norn task ask --project and --agent-config start the asked topic in that project and with that configuration, the model is asked only what is left, and the replies still come back', async () => {
   const f = await askFixture();
   try {
     await f.ask({ chat: undefined, project: 'webapp', agentConfig: '评审用' });
@@ -549,7 +549,7 @@ test('bridge-task ask --project and --agent-config start the asked topic in that
     f.close();
   }
 });
-test("bridge-task ask refuses, before anything is posted and with nothing left behind, a project or an agent configuration that open would refuse: a group's own project or configuration, a configuration whose machine is disabled or whose client is not connected, a name that targets does not list; and no chat when the owner's direct chat is not one", async () => {
+test("norn task ask refuses, before anything is posted and with nothing left behind, a project or an agent configuration that open would refuse: a group's own project or configuration, a configuration whose machine is disabled or whose client is not connected, a name that targets does not list; and no chat when the owner's direct chat is not one", async () => {
   const f = await askFixture();
   try {
     const held = f.store.data.topics.length;
@@ -567,18 +567,18 @@ test("bridge-task ask refuses, before anything is posted and with nothing left b
     f.store.data.agentConfigs.push({ ...routeConfig, id: 'c-api', name: '接口用', apiOnly: true });
     const cases: [object, RegExp][] = [
       [{ project: 'webapp' }, /「评审群」的话题都在项目「work」里.*--project/s],
-      [{ chat: undefined, agentConfig: '接口用' }, /Agent 配置「接口用」只给接口运行用.*bridge-task targets/s],
+      [{ chat: undefined, agentConfig: '接口用' }, /Agent 配置「接口用」只给接口运行用.*norn task targets/s],
       [{ agentConfig: 'machine-b · Claude' }, /这个群固定用 Agent 配置「评审用」/],
       [
         { chat: undefined, agentConfig: '停用机器上的' },
-        /指定的 Agent 配置「停用机器上的」所在的机器不在线.*bridge-task targets/s,
+        /指定的 Agent 配置「停用机器上的」所在的机器不在线.*norn task targets/s,
       ],
       [
         { chat: undefined, agentConfig: '断线机器上的' },
-        /指定的 Agent 配置「断线机器上的」所在的机器不在线.*bridge-task targets/s,
+        /指定的 Agent 配置「断线机器上的」所在的机器不在线.*norn task targets/s,
       ],
-      [{ chat: undefined, project: '不存在' }, /没有名为「不存在」的项目.*bridge-task targets/s],
-      [{ chat: undefined, agentConfig: '不存在' }, /没有名为「不存在」的 Agent 配置.*bridge-task targets/s],
+      [{ chat: undefined, project: '不存在' }, /没有名为「不存在」的项目.*norn task targets/s],
+      [{ chat: undefined, agentConfig: '不存在' }, /没有名为「不存在」的 Agent 配置.*norn task targets/s],
       [{ project: 7 }, /需要 project/],
       [{ agentConfig: ' ' }, /需要 agentConfig/],
     ];
@@ -591,7 +591,7 @@ test("bridge-task ask refuses, before anything is posted and with nothing left b
     f.close();
   }
 });
-test('bridge-task ask --topic posts the message in the thread of the asked topic as the bot, and its agent gets it tagged as from the asking agent; a reply to it reaches the asking topic', async () => {
+test('norn task ask --topic posts the message in the thread of the asked topic as the bot, and its agent gets it tagged as from the asking agent; a reply to it reaches the asking topic', async () => {
   const f = await askFixture();
   try {
     await f.ask();
@@ -619,7 +619,7 @@ test('bridge-task ask --topic posts the message in the thread of the asked topic
     f.close();
   }
 });
-test('bridge-task ask --topic goes to a busy agent like a message of Feishu, starts an ended topic that Bridge started again, and refuses a topic that cannot take messages', async () => {
+test('norn task ask --topic goes to a busy agent like a message of Feishu, starts an ended topic that Bridge started again, and refuses a topic that cannot take messages', async () => {
   const f = await askFixture();
   try {
     await f.ask();
@@ -648,7 +648,7 @@ test('bridge-task ask --topic goes to a busy agent like a message of Feishu, sta
     f.close();
   }
 });
-test('bridge-task ask --topic refuses a caller in a group topic that did not ask, a topic that does not exist, a caller without a topic, a bad text, a chat that is gone and a bot that cannot post', async () => {
+test('norn task ask --topic refuses a caller in a group topic that did not ask, a topic that does not exist, a caller without a topic, a bad text, a chat that is gone and a bot that cannot post', async () => {
   const f = await askFixture();
   try {
     await f.ask();
@@ -663,7 +663,7 @@ test('bridge-task ask --topic refuses a caller in a group topic that did not ask
     );
     await assert.rejects(f.again({ topic: f.t.id }), /群聊的话题里的 Agent 不能用 ask --topic 向没问过的话题发消息/);
     await assert.rejects(f.again({ topic: 'nope' }), /没有这个话题/);
-    await assert.rejects(f.again({ agent: 'w9', topic: b.id }), /还没有飞书话题.*bridge-task bind/s);
+    await assert.rejects(f.again({ agent: 'w9', topic: b.id }), /还没有飞书话题.*norn task bind/s);
     await assert.rejects(f.again({ topic: b.id, text: ' ' }), /需要 text/);
     await assert.rejects(f.again({ topic: b.id, text: '长'.repeat(3001) }), /text 超过 3000 个字符/);
     const prompted = f.prompts(b.agent).length;
@@ -678,7 +678,7 @@ test('bridge-task ask --topic refuses a caller in a group topic that did not ask
     f.close();
   }
 });
-test('bridge-task open stays as it was: its topic records no asker, its agent gets the prompt unsigned and its replies are not given back', async () => {
+test('norn task open stays as it was: its topic records no asker, its agent gets the prompt unsigned and its replies are not given back', async () => {
   const f = await askFixture();
   try {
     await f.api.call(f.m, 'open', { agent: 'a1', chat: '评审群', title: '修登录', prompt: '私下的交接' });

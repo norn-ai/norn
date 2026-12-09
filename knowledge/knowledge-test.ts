@@ -595,7 +595,7 @@ test('projectLaunchPrompt includes accessible knowledge bases with active counts
     { name: '团队通用', description: '', activeCount: 3 },
   ]);
   assert.ok(withKb);
-  assert.match(withKb, /bridge-knowledge search/);
+  assert.match(withKb, /norn knowledge search/);
   assert.match(withKb, /产品研发（12 条有效条目）：产品与研发约定/);
   assert.match(withKb, /团队通用（3 条有效条目）/);
   assert.ok(withKb.endsWith('补充规则。'));
@@ -1350,7 +1350,7 @@ test('startAgentSession delivers knowledge base launch prompt through real prepa
     const promptFlagIdx = claude.startedCommands[0].indexOf('--append-system-prompt-file');
     assert.ok(promptFlagIdx >= 0);
     const promptFile = claude.startedCommands[0][promptFlagIdx + 1];
-    assert.match(fs.readFileSync(promptFile, 'utf8'), /bridge-knowledge search/);
+    assert.match(fs.readFileSync(promptFile, 'utf8'), /norn knowledge search/);
 
     // 2. Claude resume also delivers the knowledge prompt.
     const claudeResume = await runOne('claude', project, { resume: '11111111-1111-1111-1111-111111111111' });
@@ -1360,13 +1360,13 @@ test('startAgentSession delivers knowledge base launch prompt through real prepa
     // 3. Codex writes .codex/config.toml with developer_instructions containing the knowledge section.
     const codex = await runOne('codex', project);
     const codexToml = fs.readFileSync(path.join(codex.workDir, '.codex', 'config.toml'), 'utf8');
-    assert.match(codexToml, /bridge-knowledge search/);
+    assert.match(codexToml, /norn knowledge search/);
     assert.match(codexToml, /研发库（1 条有效条目）/);
 
     // 4. Antigravity writes .agents/rules/herdr-bridge-project.md containing the knowledge section.
     const agy = await runOne('agy', project);
     const agyRule = fs.readFileSync(path.join(agy.workDir, '.agents', 'rules', 'herdr-bridge-project.md'), 'utf8');
-    assert.match(agyRule, /bridge-knowledge search/);
+    assert.match(agyRule, /norn knowledge search/);
     assert.match(agyRule, /研发库（1 条有效条目）/);
 
     // 5. Project with no accessible knowledge bases and no owner prompt passes no prompt at all.

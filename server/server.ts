@@ -361,7 +361,7 @@ function state(): ConsoleState {
   };
 }
 // Whether the Host of a request is one the console answers to; the clients' WebSocket checks it too (see Clients). A client passes on the
-// requests of bridge-schedule and bridge-skill on its machine (see client.ts), which are answered for the machine of its connection: the
+// requests of norn schedule and norn skill on its machine (see client.ts), which are answered for the machine of its connection: the
 // schedules of its agents, and reads of the skills of the platform alone (see Skills.answer). What the agent reads of a refusal goes through
 // publicText, like the console's errors.
 const allowedHost = (req: http.IncomingMessage) =>
@@ -577,7 +577,7 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': avatar.type, 'Cache-Control': 'private, max-age=300' });
       return res.end(avatar.body);
     }
-    // A skill with its files, which the console edits and bridge-skill exports; the state has only the index of the skills.
+    // A skill with its files, which the console edits and norn skill exports; the state has only the index of the skills.
     if (p === '/api/skills/read' && req.method === 'GET')
       return json(res, 200, skills.read(url.searchParams.get('name')));
     // Full detail of a single topic for the console: task, location, Feishu link, and recent transcript read from its machine.

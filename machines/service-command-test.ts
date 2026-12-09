@@ -62,7 +62,7 @@ async function run(socket: string, args: string[]) {
   return { code, out, err };
 }
 
-test('bridge-call sends service, method, path without its query, query pairs, headers and body as services call, and prints the body as it is', async (t) => {
+test('norn call sends service, method, path without its query, query pairs, headers and body as services call, and prints the body as it is', async (t) => {
   const c = await fakeClient(() => text('{"items":[]}'));
   t.after(() => c.close());
   let r = await run(c.socket, [
@@ -119,7 +119,7 @@ test('bridge-call sends service, method, path without its query, query pairs, he
   assert.equal(c.calls[6][1].body.path, 'me');
 });
 
-test('bridge-call reads a body from @file', async (t) => {
+test('norn call reads a body from @file', async (t) => {
   const c = await fakeClient(() => text('{}'));
   t.after(() => c.close());
   const file = path.join(c.dir, 'body.json');
@@ -132,7 +132,7 @@ test('bridge-call reads a body from @file', async (t) => {
   assert.equal(c.calls.length, 1);
 });
 
-test('bridge-call exits 1 and prints the error body at HTTP 400 or above, and 0 below', async (t) => {
+test('norn call exits 1 and prints the error body at HTTP 400 or above, and 0 below', async (t) => {
   const c = await fakeClient((_op, b) => (b.path === '/r' ? text('{"moved":1}', 302) : text('{"error":"no"}', 403)));
   t.after(() => c.close());
   let r = await run(c.socket, ['notes', 'POST', '/items', '{}']);
@@ -144,7 +144,7 @@ test('bridge-call exits 1 and prints the error body at HTTP 400 or above, and 0 
   assert.equal(r.out, '{"moved":1}');
 });
 
-test('bridge-call writes a binary body only with -o, and says so otherwise', async (t) => {
+test('norn call writes a binary body only with -o, and says so otherwise', async (t) => {
   const bytes = Buffer.from([0, 255, 1, 2, 200]),
     c = await fakeClient((_op, b) =>
       b.path === '/t'
@@ -174,7 +174,7 @@ test('bridge-call writes a binary body only with -o, and says so otherwise', asy
   assert.equal(fs.existsSync(e), false);
 });
 
-test('bridge-call --list prints the names of the services, one per line, and says when there are none', async (t) => {
+test('norn call --list prints the names of the services, one per line, and says when there are none', async (t) => {
   let names = ['notes', 'wiki'];
   const c = await fakeClient(() => ({ services: names }));
   t.after(() => c.close());
@@ -188,7 +188,7 @@ test('bridge-call --list prints the names of the services, one per line, and say
   assert.equal((await run(c.socket, ['--list', 'notes'])).code, 2);
 });
 
-test('bridge-call refuses what it does not know with exit 2 and the usage, and sends nothing', async (t) => {
+test('norn call refuses what it does not know with exit 2 and the usage, and sends nothing', async (t) => {
   const c = await fakeClient(() => text('{}'));
   t.after(() => c.close());
   const bad = [
@@ -221,7 +221,7 @@ test('bridge-call refuses what it does not know with exit 2 and the usage, and s
   assert.equal(c.calls.length, 0);
 });
 
-test('bridge-call --help prints the usage and sends nothing', async (t) => {
+test('norn call --help prints the usage and sends nothing', async (t) => {
   const c = await fakeClient(() => text('{}'));
   t.after(() => c.close());
   assert.deepEqual(await run(c.socket, ['--help']), { code: 0, out: usage, err: '' });
@@ -232,11 +232,11 @@ test('bridge-call --help prints the usage and sends nothing', async (t) => {
   assert.match(usage, /-o/);
 });
 
-test('bridge-call prints one line and exits 1 when Bridge refuses, the client is not connected or there is no socket', async (t) => {
+test('norn call prints one line and exits 1 when Bridge refuses, the client is not connected or there is no socket', async (t) => {
   const c = await fakeClient(() => Error('没有机器提供服务「notes」'));
   t.after(() => c.close());
   let r = await run(c.socket, ['notes', 'GET', '/me']);
-  assert.deepEqual(r, { code: 1, out: '', err: 'bridge-call: 没有机器提供服务「notes」\n' });
+  assert.deepEqual(r, { code: 1, out: '', err: 'norn call: 没有机器提供服务「notes」\n' });
   c.disconnect();
   r = await run(c.socket, ['notes', 'GET', '/me']);
   assert.equal(r.code, 1);

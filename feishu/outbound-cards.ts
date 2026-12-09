@@ -11,7 +11,7 @@ import type { Judgment } from '../messages/draft-judgments.ts';
 // status cards of Bridge (see message-cards.ts): the card of a message that the agent brought in, and the card of a message that it drafted
 // to send as the owner. They name people and chats by their names only, never 他 or 她. A time shows as HH:mm on the day of now, else as
 // M月D日 HH:mm, in the time zone of the process. Message bodies from Feishu or the agent are shown as plain text, never as markdown; a draft
-// title uses the card's markdown only for bold, with its chat name escaped. bridge-message imports this module too (see sourceLine and
+// title uses the card's markdown only for bold, with its chat name escaped. norn message imports this module too (see sourceLine and
 // oversized), so it loads only Node's built-in modules and the modules above.
 
 // A plain-text block with a documented JSON 2.0 text style, used here for grey notes.
@@ -71,7 +71,7 @@ export const outgoingText = (text: string, prefix: boolean) => (prefix ? agentPr
 // The most a draft may carry, in bytes: each image or file, all of them together, and an image, which the owner channel takes as base64 of at most
 // 10 MiB characters.
 export const draftLimits = { each: 20 * 1024 * 1024, draft: 50 * 1024 * 1024, image: 7.5 * 1024 * 1024 };
-// Why images and files of these kinds, names and sizes cannot go with one draft, or undefined when they can. bridge-message asks this before it
+// Why images and files of these kinds, names and sizes cannot go with one draft, or undefined when they can. norn message asks this before it
 // reads the files, and Bridge again for what it received.
 export function oversized(list: { kind: string; name: string; size: number }[]): string | undefined {
   for (const a of list) {
@@ -136,7 +136,7 @@ function time(at: number, now: number) {
   return same ? clock : `${date.getMonth() + 1}月${date.getDate()}日 ${clock}`;
 }
 // Where source s came from, in one line: <sender> · <the chat's name, or 私聊 for a direct chat> · <time>, such as 孙栎倩 · 私聊 · 12:45 or
-// 赵六 · 示例小组 · 10:49. The source card shows it, and bridge-message prints it.
+// 赵六 · 示例小组 · 10:49. The source card shows it, and norn message prints it.
 export function sourceLine(s: Pick<OwnerMessage, 'sender' | 'chatName' | 'chatType' | 'at'>, now: number): string {
   return `${s.sender.name} · ${s.chatType === 'p2p' ? '私聊' : s.chatName} · ${time(s.at, now)}`;
 }

@@ -19,14 +19,14 @@ import type { Outbox, Progress } from './outbox.ts';
 import type { Tasks } from '../tasks/task-core.ts';
 import type { Delivery, Input, JournalRecord, Sink } from '../tasks/task-types.ts';
 import type { CardActionResponse } from '@larksuite/channel';
-// bridge-message on the control plane (see message-command.ts), built on the task core (see task-core.ts). The topic of the agent is a task (see Topics.task): a message that the agent brings in (attach) is an input of it, read by its id through the owner's
+// norn message on the control plane (see message-command.ts), built on the task core (see task-core.ts). The topic of the agent is a task (see Topics.task): a message that the agent brings in (attach) is an input of it, read by its id through the owner's
 // channel so that where it came from is what Feishu says, not what the agent tells; a message that it drafts to send as the owner, a reply that
 // quotes an input in its chat (reply) or a message to a chat (send), is an output delivered to the sink as-owner, whose policy asks for approval.
 // The sink sends through the owner channel, on the machine whose client loaded one (see owner-channel.ts), once someone on the app's allowlist clicks
 // send on the draft's card in the topic's thread: what goes out in the owner's name is theirs to decide, and a click reaches Bridge from Feishu,
 // past the agent. The thread shows all this as an observer of the task's journal (thread-cards): the source cards and the draft cards are drawn
 // from the records, and clicks turn into decisions of the core. The requests come through the client of the agent's machine like those of
-// bridge-schedule, and the topic is that of the agent's pane (see Topics.caller). Every message sent, and every send that failed, is logged as 消息.
+// norn schedule, and the topic is that of the agent's pane (see Topics.caller). Every message sent, and every send that failed, is logged as 消息.
 // The agent can take back (withdraw) a draft of its topic that still waits for the owner, which ends it as the owner's 不发 does. A draft
 // can carry images and files, which go out after its text, each as a message of its own, and ask for its chat to get access to the docs it
 // links once it is sent; their bytes wait in the outbox (see outbox.ts) until the draft is sent or not sent.
@@ -35,7 +35,7 @@ const ops = ['attach', 'reply', 'send', 'withdraw'] as const;
 type Op = (typeof ops)[number];
 // The sink of the owner's messages, as the task core names it.
 export const sinkName = 'as-owner';
-// A request of bridge-message as the client of the agent's machine passes it on: the agent's reference, whatever the op; attach and
+// A request of norn message as the client of the agent's machine passes it on: the agent's reference, whatever the op; attach and
 // reply name a message by its id in the owner channel (messageId; that of reply is an input of the topic's task), send a chat (chatId), and reply and send
 // carry the text, with @<name> in it for each of mentions, the images and files that go out after it (attachments, their bytes as base64) and
 // docAccess, the role on the linked docs that the chat gets. withdraw names a draft by its delivery's id or a unique start of it (draftId).
@@ -50,7 +50,7 @@ export type MessageRequest = {
   docAccess?: DocRole;
   draftId?: string;
 };
-// What each op resolves to, for bridge-message to print (see message-command.ts): the input it added, whose body is the message as read, or the
+// What each op resolves to, for norn message to print (see message-command.ts): the input it added, whose body is the message as read, or the
 // delivery whose card it posted or that it withdrew.
 export type Answers = {
   attach: { input: Input & { body: OwnerMessage } };
@@ -233,8 +233,8 @@ export class Messages {
   async call(m: Machine, op: string, request: unknown): Promise<Answers[Op]> {
     if (!oneOf(ops, op)) throw Error('未知的操作：' + op);
     if (!isRecord(request)) throw Error('请求内容无效');
-    const t = await this.deps.topics.caller(m, request, 'bridge-message');
-    refuseInBackground(t, 'bridge-message');
+    const t = await this.deps.topics.caller(m, request, 'norn message');
+    refuseInBackground(t, 'norn message');
     const owner = this.deps.owner();
     if (!owner) throw Error(`${noChannel}：请所有者在一台机器的客户端配置里加上 ownerChannel`);
     // One operation at a time in a topic also keeps its task from being made twice.

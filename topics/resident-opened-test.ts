@@ -202,7 +202,7 @@ test('a reply to what the resident agent asked reaches the resident after the se
     f.close();
   }
 });
-test('bridge-task list of a resident session shows what every session of its chat opened, as the first prompt of a session does', async () => {
+test('norn task list of a resident session shows what every session of its chat opened, as the first prompt of a session does', async () => {
   const f = residentOpener();
   try {
     await f.send({ messageId: 'om_1', content: '开个话题修登录页' });
@@ -225,7 +225,7 @@ test('bridge-task list of a resident session shows what every session of its cha
     f.close();
   }
 });
-test('bridge-task list leaves out the opened topics whose task ended more than 7 days ago and counts them; those whose task is open stay however old, and the first prompt of a session lists only those', async () => {
+test('norn task list leaves out the opened topics whose task ended more than 7 days ago and counts them; those whose task is open stay however old, and the first prompt of a session lists only those', async () => {
   const f = residentOpener();
   try {
     await f.send({ messageId: 'om_1', content: '开几个话题' });
@@ -255,7 +255,7 @@ test('bridge-task list leaves out the opened topics whose task ended more than 7
     f.close();
   }
 });
-test('bridge-task end refuses a resident session, whose day ends by itself; a session whose task ended anyway opens it again when it is handed what waited for it, so that its reply goes out', async () => {
+test('norn task end refuses a resident session, whose day ends by itself; a session whose task ended anyway opens it again when it is handed what waited for it, so that its reply goes out', async () => {
   const f = residentOpener();
   try {
     await f.send({ messageId: 'om_1', content: '开个话题修登录页' });

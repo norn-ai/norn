@@ -175,7 +175,7 @@ export function residentConfig(
 ) {
   return fixedConfig(data, online, id, false, '常驻 Agent 的配置');
 }
-// The configuration that the agent that opened a topic chose for it with --agent-config of bridge-task open or ask (see AgentTasks.choice),
+// The configuration that the agent that opened a topic chose for it with --agent-config of norn task open or ask (see AgentTasks.choice),
 // which the start of the topic runs as (see Lifecycle.route). It is checked when the agent asks and again when the topic starts, under the
 // rules of any candidate (see startableConfigs), and is never replaced by another: in a chat whose binding fixes a configuration
 // (fixedConfigId) only that one can be chosen, a topic that a member opened (members) only gets one that is open to members, and its

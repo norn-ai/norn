@@ -8,7 +8,7 @@ import type { Schedules } from '../schedules/schedules.ts';
 // What the owner's scripts and agents do through POST /api/bindings/add and POST /api/schedules/add to set a group up without posting
 // anything in it: the group gets its binding, and the binding gets a schedule that is active at once. Both reuse what the chat does: the
 // binding is made by the same functions as the one of the binding card and of POST /api/topics/open (see addBinding), and the schedule by
-// Schedules.add, which the confirm card of bridge-schedule add ends in, so that the same rules decide what is accepted. What a caller may
+// Schedules.add, which the confirm card of norn schedule add ends in, so that the same rules decide what is accepted. What a caller may
 // not do through the card, such as a schedule without the owner's click, is why these endpoints take the access key only (see server.ts).
 
 // The codes of a refusal, which the caller reacts to, with the HTTP status of each. A chat that is bound already is not changed here: the

@@ -225,7 +225,7 @@ test('a schedule of mode into needs a topic of the binding that is running, as t
     f.close();
   }
 });
-test('a schedule that is refused is not stored: the mode, cron expression, time zone and task are checked as bridge-schedule add checks them, and a binding that is unknown or off is 404 unknown_binding or 409 binding_disabled', async () => {
+test('a schedule that is refused is not stored: the mode, cron expression, time zone and task are checked as norn schedule add checks them, and a binding that is unknown or off is 404 unknown_binding or 409 binding_disabled', async () => {
   const f = setupFixture();
   try {
     const good = { bindingId: 'b', mode: 'run', cron: '0 9 * * *', timeZone: 'UTC', task: '巡检' };

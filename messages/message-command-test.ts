@@ -12,7 +12,7 @@ import type { ControlApi, Peer } from '../machines/link.ts';
 import type { Delivery, Input } from '../tasks/task-types.ts';
 import type { OwnerMessage } from './owner-channel.ts';
 
-// An input that is a message and a delivery of a draft, as the control plane answers bridge-message with them.
+// An input that is a message and a delivery of a draft, as the control plane answers norn message with them.
 const body: OwnerMessage = {
   messageId: 'm1',
   chatId: 'c1',
@@ -80,7 +80,7 @@ async function fakeClient(
     },
   };
 }
-// Runs bridge-message against socket and captures its two output streams and exit status.
+// Runs norn message against socket and captures its two output streams and exit status.
 async function run(socket: string, args: string[], env: NodeJS.ProcessEnv = {}) {
   let out = '',
     err = '';
@@ -100,7 +100,7 @@ async function run(socket: string, args: string[], env: NodeJS.ProcessEnv = {}) 
   return { code, out, err };
 }
 
-test('bridge-message sends attach, reply, send and withdraw to /messages/<op> with their ids, text, repeated mentions and the agent', async () => {
+test('norn message sends attach, reply, send and withdraw to /messages/<op> with their ids, text, repeated mentions and the agent', async () => {
   const client = await fakeClient();
   try {
     const before = Date.now(),
@@ -180,7 +180,7 @@ test('bridge-message sends attach, reply, send and withdraw to /messages/<op> wi
   }
 });
 
-test('bridge-message prints the source or confirmation text and the untouched JSON answer for every operation', async () => {
+test('norn message prints the source or confirmation text and the untouched JSON answer for every operation', async () => {
   const client = await fakeClient();
   try {
     for (const op of ['reply', 'send'] as const) {
@@ -205,7 +205,7 @@ test('bridge-message prints the source or confirmation text and the untouched JS
   }
 });
 
-test('bridge-message reports malformed command lines with the complete usage and status 2 without calling Bridge', async () => {
+test('norn message reports malformed command lines with the complete usage and status 2 without calling Bridge', async () => {
   const client = await fakeClient();
   try {
     const cases: [string[], RegExp][] = [
@@ -322,7 +322,7 @@ test('a file that cannot be read, is no file or is over the limits is refused wi
       assert.deepEqual(await run(client.socket, ['send', 'c1', '--text', '正文', ...args]), {
         code: 1,
         out: '',
-        err: `bridge-message: ${message}
+        err: `norn message: ${message}
 `,
       });
     await refused(['--file', missing], `读不到 ${missing}：ENOENT`);
@@ -339,7 +339,7 @@ test('a file that cannot be read, is no file or is over the limits is refused wi
   }
 });
 
-test('bridge-message prints why Bridge refused and exits 1, and explains a client that is disconnected or absent', async () => {
+test('norn message prints why Bridge refused and exits 1, and explains a client that is disconnected or absent', async () => {
   const reason = '这条消息不在本话题的来源里，先用 attach 放进来',
     client = await fakeClient(() => {
       throw Error(reason);
@@ -348,44 +348,44 @@ test('bridge-message prints why Bridge refused and exits 1, and explains a clien
     assert.deepEqual(await run(client.socket, ['reply', 'm9', '--text', '正文']), {
       code: 1,
       out: '',
-      err: `bridge-message: ${reason}\n`,
+      err: `norn message: ${reason}\n`,
     });
     client.disconnect();
     assert.deepEqual(await run(client.socket, ['attach', 'm1']), {
       code: 1,
       out: '',
-      err: 'bridge-message: 本机的 Bridge 客户端没有连上控制面：请稍后重试，一直这样时请所有者查看这台机器上客户端的日志\n',
+      err: 'norn message: 本机的 Bridge 客户端没有连上控制面：请稍后重试，一直这样时请所有者查看这台机器上客户端的日志\n',
     });
     const absent = path.join(client.dir, 'absent.sock');
     assert.deepEqual(await run(absent, ['attach', 'm1']), {
       code: 1,
       out: '',
-      err: `bridge-message: 连不上本机的 Bridge 客户端（${absent}）：客户端没有运行，或者没有打开这个 socket\n`,
+      err: `norn message: 连不上本机的 Bridge 客户端（${absent}）：客户端没有运行，或者没有打开这个 socket\n`,
     });
   } finally {
     await client.close();
   }
 });
 
-test('bridge-message reports the reason of the runtime when no agent runs it, and sends nothing', async () => {
+test('norn message reports the reason of the runtime when no agent runs it, and sends nothing', async () => {
   const client = await fakeClient();
   try {
     assert.deepEqual(await run(client.socket, ['withdraw', 'd1e2f3a4'], { FAKE_AGENT: '' }), {
       code: 1,
       out: '',
-      err: 'bridge-message: no agent runs this command\n',
+      err: 'norn message: no agent runs this command\n',
     });
     assert.deepEqual(client.calls, []);
   } finally {
     await client.close();
   }
 });
-test('bridge-message --help is complete on its own and does not call Bridge', async () => {
+test('norn message --help is complete on its own and does not call Bridge', async () => {
   const client = await fakeClient();
   try {
     for (const flag of ['--help', '-h'])
       assert.deepEqual(await run(client.socket, [flag]), { code: 0, out: usage, err: '' });
-    for (const op of ['attach', 'reply', 'send', 'withdraw']) assert.ok(usage.includes(`  bridge-message ${op} `), op);
+    for (const op of ['attach', 'reply', 'send', 'withdraw']) assert.ok(usage.includes(`  norn message ${op} `), op);
     for (const fact of [
       '--text',
       '--mention',

@@ -2,7 +2,7 @@ import test from 'node:test';
 import type { NormalizedMessage } from '@larksuite/channel';
 import { AgentTasks } from './agent-tasks.ts';
 import { allowed, agentHistoryOf, askFixture, assert, notice } from '../testing/fixtures.ts';
-// bridge-task ask --topic, widened so that an agent of the owner's direct chat may send one message into a topic it did not ask (see
+// norn task ask --topic, widened so that an agent of the owner's direct chat may send one message into a topic it did not ask (see
 // AgentTasks.messagingTopic): who may send, which targets, how the target reads it, and how the one reply or failure that answers it comes
 // back. askFixture gives f.t a topic of a group chat and an asked topic b in another group chat; the tests below also open a topic of the
 // fixture's p2p chat ('dm'), which is the only chat this widened form may send from.
@@ -66,7 +66,7 @@ test('a failure that keeps the message of the p2p chat from the target is handed
     f.close();
   }
 });
-test('bridge-task ask --topic refuses a target that is the caller itself and a resident session, even from the p2p chat', async () => {
+test('norn task ask --topic refuses a target that is the caller itself and a resident session, even from the p2p chat', async () => {
   const f = await askFixture();
   try {
     await f.ask();
@@ -85,7 +85,7 @@ test('bridge-task ask --topic refuses a target that is the caller itself and a r
     f.close();
   }
 });
-test('bridge-task ask --topic refuses an agent of a background topic or of an automation run that did not ask, with the risk worded for sending rather than for agents and history', async () => {
+test('norn task ask --topic refuses an agent of a background topic or of an automation run that did not ask, with the risk worded for sending rather than for agents and history', async () => {
   const f = await askFixture();
   try {
     await f.ask();

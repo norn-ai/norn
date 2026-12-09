@@ -6,7 +6,7 @@ import { runtimeMethods } from '../machines/runtime-client.ts';
 import type { RuntimeMethods } from '../machines/runtime-client.ts';
 import type { AgentReply, AgentRequest, ListedAgent, Runtime, ToolCall } from '../machines/runtime.ts';
 
-// A runtime module for tests of the commands (bridge-task, bridge-message, bridge-schedule), which ask the runtime of the client's config
+// A runtime module for tests of the commands (norn task, norn message, norn schedule), which ask the runtime of the client's config
 // file which agent runs them (see command-agent.ts). The agent it finds is the one in FAKE_AGENT of the command's environment; without
 // it the runtime says there is none. The other operations are never called.
 const moduleSource = `

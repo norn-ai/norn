@@ -1,7 +1,7 @@
 import os from 'node:os';
 import { configPath, readConfig } from './client.ts';
 import { loadRuntime } from './runtime-client.ts';
-// The agent that runs a command of an agent (bridge-schedule, bridge-message, bridge-task): the reference that the runtime of this machine
+// The agent that runs a command of an agent (norn schedule, norn message, norn task): the reference that the runtime of this machine
 // gives it. The runtime is the one in the config file that the client of this machine reads (see readConfig), and only it knows how an
 // agent finds out where it runs (see Runtime.caller).
 

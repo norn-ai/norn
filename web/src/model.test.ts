@@ -341,8 +341,8 @@ test('permission modes include dontAsk with its owner-facing explanation', () =>
 });
 
 test('parseAllowedCommands accepts one multi-word command per line and rejects invalid syntax or excess items', () => {
-  expect(parseAllowedCommands('butler route messages\n\n  mkdir -p images  \nbridge-skill read\n')).toEqual({
-    commands: ['butler route messages', 'mkdir -p images', 'bridge-skill read'],
+  expect(parseAllowedCommands('butler route messages\n\n  mkdir -p images  \nnorn skill read\n')).toEqual({
+    commands: ['butler route messages', 'mkdir -p images', 'norn skill read'],
   });
   expect(parseAllowedCommands('')).toEqual({ commands: [] });
   expect(parseAllowedCommands('mkdir -p images; rm -rf /').error).toContain('第 1 行');

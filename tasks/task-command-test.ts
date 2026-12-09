@@ -43,7 +43,7 @@ async function fakeClient(reply: (op: string, body: unknown) => unknown = echo) 
     },
   };
 }
-// Runs bridge-task against socket and captures its two output streams and exit status.
+// Runs norn task against socket and captures its two output streams and exit status.
 async function run(socket: string, args: string[], env: NodeJS.ProcessEnv = {}) {
   let out = '',
     err = '';
@@ -63,7 +63,7 @@ async function run(socket: string, args: string[], env: NodeJS.ProcessEnv = {}) 
   return { code, out, err };
 }
 
-test('bridge-task end sends the outcome, the reason and the agent to /tasks/end', async () => {
+test('norn task end sends the outcome, the reason and the agent to /tasks/end', async () => {
   const client = await fakeClient();
   try {
     assert.deepEqual(await run(client.socket, ['end', '--achieved', '--reason', '周报已整理'], {}), {
@@ -102,7 +102,7 @@ test('bridge-task end sends the outcome, the reason and the agent to /tasks/end'
   }
 });
 
-test('bridge-task prints the dropped wording for a dropped task', async () => {
+test('norn task prints the dropped wording for a dropped task', async () => {
   const client = await fakeClient();
   try {
     assert.deepEqual(await run(client.socket, ['end', '--dropped', '--reason', '不用了']), {
@@ -115,7 +115,7 @@ test('bridge-task prints the dropped wording for a dropped task', async () => {
   }
 });
 
-test('bridge-task reports malformed command lines with the complete usage and status 2 without calling Bridge', async () => {
+test('norn task reports malformed command lines with the complete usage and status 2 without calling Bridge', async () => {
   const client = await fakeClient();
   try {
     const cases: [string[], RegExp][] = [
@@ -143,7 +143,7 @@ test('bridge-task reports malformed command lines with the complete usage and st
   }
 });
 
-test('bridge-task prints why Bridge refused and exits 1, and explains a client that is disconnected or absent', async () => {
+test('norn task prints why Bridge refused and exits 1, and explains a client that is disconnected or absent', async () => {
   const reason = '还有草稿在等所有者确认',
     client = await fakeClient(() => {
       throw Error(reason);
@@ -152,39 +152,39 @@ test('bridge-task prints why Bridge refused and exits 1, and explains a client t
     assert.deepEqual(await run(client.socket, ['end', '--achieved', '--reason', 'x']), {
       code: 1,
       out: '',
-      err: `bridge-task: ${reason}\n`,
+      err: `norn task: ${reason}\n`,
     });
     client.disconnect();
     assert.deepEqual(await run(client.socket, ['end', '--achieved', '--reason', 'x']), {
       code: 1,
       out: '',
-      err: 'bridge-task: 本机的 Bridge 客户端没有连上控制面：请稍后重试，一直这样时请所有者查看这台机器上客户端的日志\n',
+      err: 'norn task: 本机的 Bridge 客户端没有连上控制面：请稍后重试，一直这样时请所有者查看这台机器上客户端的日志\n',
     });
     const absent = path.join(client.dir, 'absent.sock');
     assert.deepEqual(await run(absent, ['end', '--achieved', '--reason', 'x']), {
       code: 1,
       out: '',
-      err: `bridge-task: 连不上本机的 Bridge 客户端（${absent}）：客户端没有运行，或者没有打开这个 socket\n`,
+      err: `norn task: 连不上本机的 Bridge 客户端（${absent}）：客户端没有运行，或者没有打开这个 socket\n`,
     });
   } finally {
     await client.close();
   }
 });
 
-test('bridge-task reports the reason of the runtime when no agent runs it, and sends nothing; --agent names the agent without the runtime', async () => {
+test('norn task reports the reason of the runtime when no agent runs it, and sends nothing; --agent names the agent without the runtime', async () => {
   const client = await fakeClient();
   try {
     const none = { FAKE_AGENT: '' };
     assert.deepEqual(await run(client.socket, ['end', '--achieved', '--reason', '好了'], none), {
       code: 1,
       out: '',
-      err: 'bridge-task: no agent runs this command\n',
+      err: 'norn task: no agent runs this command\n',
     });
     assert.equal((await run(client.socket, ['chats'], none)).code, 1);
     assert.deepEqual(client.calls, []);
     const missing = await run(client.socket, ['chats'], { ...none, BRIDGE_CLIENT_CONFIG: '/nonexistent/client.json' });
     assert.equal(missing.code, 1);
-    assert.match(missing.err, /^bridge-task: 读不到配置文件 \/nonexistent\/client\.json/);
+    assert.match(missing.err, /^norn task: 读不到配置文件 \/nonexistent\/client\.json/);
     const named = await run(client.socket, ['end', '--dropped', '--reason', 'x', '--agent', 'w5:p5'], {
       ...none,
       BRIDGE_CLIENT_CONFIG: '/nonexistent/client.json',
@@ -197,12 +197,12 @@ test('bridge-task reports the reason of the runtime when no agent runs it, and s
     await client.close();
   }
 });
-test('bridge-task --help is complete on its own and does not call Bridge', async () => {
+test('norn task --help is complete on its own and does not call Bridge', async () => {
   const client = await fakeClient();
   try {
     for (const flag of ['--help', '-h'])
       assert.deepEqual(await run(client.socket, [flag]), { code: 0, out: usage, err: '' });
-    assert.ok(usage.includes('  bridge-task end '));
+    assert.ok(usage.includes('  norn task end '));
     for (const fact of [
       '--achieved',
       '--dropped',
@@ -230,7 +230,7 @@ const chatList = {
     { name: '停用群', chatType: 'group', enabled: false },
   ],
 };
-test("bridge-task chats prints each bound chat with its kind in words an agent cannot misread, the owner's direct chat apart from groups, and marks disabled ones; --json prints Bridge's answer", async () => {
+test("norn task chats prints each bound chat with its kind in words an agent cannot misread, the owner's direct chat apart from groups, and marks disabled ones; --json prints Bridge's answer", async () => {
   const client = await fakeClient(() => chatList);
   try {
     const text = await run(client.socket, ['chats'], {});
@@ -259,14 +259,14 @@ test("bridge-task chats prints each bound chat with its kind in words an agent c
     await client.close();
   }
 });
-test('bridge-task bind sends the chat, the title and the agent to /tasks/bind and prints what became of it', async () => {
+test('norn task bind sends the chat, the title and the agent to /tasks/bind and prints what became of it', async () => {
   const answer = { topicId: 't1', chat: '私聊', title: '回复同事', rootMessageId: 'om_root' },
     client = await fakeClient(() => answer);
   try {
     const text = await run(client.socket, ['bind', '--chat', '私聊', '--title=回复同事'], {});
     assert.equal(text.code, 0);
     assert.match(text.out, /已绑定：话题「回复同事」在「私聊」里/);
-    assert.match(text.out, /bridge-message attach/);
+    assert.match(text.out, /norn message attach/);
     assert.equal(text.err, '');
     assert.deepEqual(await run(client.socket, ['bind', '--chat', '私聊', '--title', '--chat', '--json']), {
       code: 0,
@@ -281,7 +281,7 @@ test('bridge-task bind sends the chat, the title and the agent to /tasks/bind an
     await client.close();
   }
 });
-test('bridge-task open sends the chat, the title, the prompt and the agent to /tasks/open, leaves the chat out when none is given, and prints where the work went', async () => {
+test('norn task open sends the chat, the title, the prompt and the agent to /tasks/open, leaves the chat out when none is given, and prints where the work went', async () => {
   const answer = { topicId: 't2', chat: '私聊', title: '修登录问题', rootMessageId: 'om_root' },
     client = await fakeClient(() => answer);
   try {
@@ -310,7 +310,7 @@ test('bridge-task open sends the chat, the title, the prompt and the agent to /t
     await client.close();
   }
 });
-test('bridge-task open reports a missing or blank title or prompt and options of other operations with the usage and status 2 without calling Bridge', async () => {
+test('norn task open reports a missing or blank title or prompt and options of other operations with the usage and status 2 without calling Bridge', async () => {
   const client = await fakeClient(() => ({}));
   try {
     const cases: [string[], RegExp][] = [
@@ -334,9 +334,9 @@ test('bridge-task open reports a missing or blank title or prompt and options of
     await client.close();
   }
 });
-test('bridge-task --help describes open: its options, that the work goes to a new agent in a new topic, and what to do on each refusal', () => {
+test('norn task --help describes open: its options, that the work goes to a new agent in a new topic, and what to do on each refusal', () => {
   for (const fact of [
-    '  bridge-task open [--chat <聊天名称>] [--project <项目名称>] [--agent-config <配置名称>] --title <标题> --prompt <交接>',
+    '  norn task open [--chat <聊天名称>] [--project <项目名称>] [--agent-config <配置名称>] --title <标题> --prompt <交接>',
     '--prompt',
     '所有者自己和机器人的单聊',
     '不要再运行 open',
@@ -347,7 +347,7 @@ test('bridge-task --help describes open: its options, that the work goes to a ne
   ])
     assert.ok(usage.includes(fact), fact);
 });
-test('bridge-task chats and bind report options that do not belong to them with the usage and status 2 without calling Bridge, and a refusal of Bridge with status 1', async () => {
+test('norn task chats and bind report options that do not belong to them with the usage and status 2 without calling Bridge, and a refusal of Bridge with status 1', async () => {
   const client = await fakeClient(() => {
     throw Error('没有名为「x」的聊天。现有的聊天：「私聊」');
   });
@@ -375,16 +375,16 @@ test('bridge-task chats and bind report options that do not belong to them with 
     assert.deepEqual(await run(client.socket, ['bind', '--chat', 'x', '--title', 'y']), {
       code: 1,
       out: '',
-      err: 'bridge-task: 没有名为「x」的聊天。现有的聊天：「私聊」\n',
+      err: 'norn task: 没有名为「x」的聊天。现有的聊天：「私聊」\n',
     });
   } finally {
     await client.close();
   }
 });
-test('bridge-task --help describes chats and bind: their options, what to do on each refusal, and that they work in a pane that no topic holds', () => {
+test('norn task --help describes chats and bind: their options, what to do on each refusal, and that they work in a pane that no topic holds', () => {
   for (const fact of [
-    '  bridge-task chats',
-    '  bridge-task bind --chat <聊天名称> --title <标题>',
+    '  norn task chats',
+    '  norn task bind --chat <聊天名称> --title <标题>',
     '--chat',
     '--title',
     '没有名为',
@@ -393,12 +393,12 @@ test('bridge-task --help describes chats and bind: their options, what to do on 
     '已经属于一个飞书话题',
     '不是能绑定的 Agent',
     '机器人未能在这个聊天里发消息',
-    'bridge-message attach',
+    'norn message attach',
     '所有者自己和机器人的单聊',
   ])
     assert.ok(usage.includes(fact), fact);
 });
-test('bridge-task ask --chat sends the chat, the title, the text and the agent to /tasks/ask and prints where the request went and that the replies come by themselves', async () => {
+test('norn task ask --chat sends the chat, the title, the text and the agent to /tasks/ask and prints where the request went and that the replies come by themselves', async () => {
   const answer = { topicId: 't3', chat: '评审群', title: '评审 MR', rootMessageId: 'om_root' },
     client = await fakeClient(() => answer);
   try {
@@ -411,7 +411,7 @@ test('bridge-task ask --chat sends the chat, the title, the text and the agent t
       code: 0,
       out:
         '已在「评审群」发出请求，话题「评审 MR」，话题 ID t3。对方 Agent 的每次回复都会自动交给你，不要用 ol 去读；' +
-        '要接着说，用 bridge-task ask --topic t3 --text <消息>。\n',
+        '要接着说，用 norn task ask --topic t3 --text <消息>。\n',
       err: '',
     });
     assert.deepEqual(await run(client.socket, ['ask', '--chat', 'c', '--title', 't', '--text', '--chat', '--json']), {
@@ -434,7 +434,7 @@ test('bridge-task ask --chat sends the chat, the title, the text and the agent t
     await client.close();
   }
 });
-test('bridge-task ask without --chat leaves the chat out, sends --project and --agent-config as project and agentConfig, and prints that the request went to an agent in the background, naming its agent configuration when the request did', async () => {
+test('norn task ask without --chat leaves the chat out, sends --project and --agent-config as project and agentConfig, and prints that the request went to an agent in the background, naming its agent configuration when the request did', async () => {
   let answer: object = { topicId: 't4', title: '评审 MR', background: true, agentConfig: '评审用' };
   const client = await fakeClient(() => answer);
   try {
@@ -443,7 +443,7 @@ test('bridge-task ask without --chat leaves the chat out, sends --project and --
       code: 0,
       out:
         '已在后台把请求交给 Agent 配置「评审用」，话题「评审 MR」，话题 ID t4。飞书里不会出现这个话题。' +
-        '对方 Agent 的每次回复都会自动交给你，不要用 ol 去读；要接着说，用 bridge-task ask --topic t4 --text <消息>。\n',
+        '对方 Agent 的每次回复都会自动交给你，不要用 ol 去读；要接着说，用 norn task ask --topic t4 --text <消息>。\n',
       err: '',
     });
     answer = { topicId: 't5', title: 't', background: true };
@@ -451,7 +451,7 @@ test('bridge-task ask without --chat leaves the chat out, sends --project and --
       code: 0,
       out:
         '已在后台提出请求，Bridge 会按请求选一套 Agent 配置，话题「t」，话题 ID t5。飞书里不会出现这个话题。' +
-        '对方 Agent 的每次回复都会自动交给你，不要用 ol 去读；要接着说，用 bridge-task ask --topic t5 --text <消息>。\n',
+        '对方 Agent 的每次回复都会自动交给你，不要用 ol 去读；要接着说，用 norn task ask --topic t5 --text <消息>。\n',
       err: '',
     });
     assert.deepEqual(client.calls, [
@@ -469,7 +469,7 @@ test('bridge-task ask without --chat leaves the chat out, sends --project and --
     await client.close();
   }
 });
-test('bridge-task ask --topic sends the topic and the text to /tasks/continue and prints where the message went and that the replies come by themselves', async () => {
+test('norn task ask --topic sends the topic and the text to /tasks/continue and prints where the message went and that the replies come by themselves', async () => {
   let answer: object = { topicId: 't3', chat: '评审群', title: '评审 MR', messageId: 'om_1' };
   const client = await fakeClient(() => answer);
   try {
@@ -492,7 +492,7 @@ test('bridge-task ask --topic sends the topic and the text to /tasks/continue an
     await client.close();
   }
 });
-test('bridge-task ask reports a form that is neither of its two, a missing or blank option and options of other operations with the usage and status 2 without calling Bridge', async () => {
+test('norn task ask reports a form that is neither of its two, a missing or blank option and options of other operations with the usage and status 2 without calling Bridge', async () => {
   const client = await fakeClient(() => ({}));
   try {
     const cases: [string[], RegExp][] = [
@@ -525,10 +525,10 @@ test('bridge-task ask reports a form that is neither of its two, a missing or bl
     await client.close();
   }
 });
-test('bridge-task --help describes ask: both forms, that without a chat it asks in the background where Feishu shows nothing, that it takes the chat, the project and the configuration as open does, that the text is public to a chat, that the replies arrive by themselves and only the asker keeps hearing every one, and what to do on each refusal', () => {
+test('norn task --help describes ask: both forms, that without a chat it asks in the background where Feishu shows nothing, that it takes the chat, the project and the configuration as open does, that the text is public to a chat, that the replies arrive by themselves and only the asker keeps hearing every one, and what to do on each refusal', () => {
   for (const fact of [
-    '  bridge-task ask [--chat <聊天名称>] [--project <项目名称>] [--agent-config <配置名称>] --title <标题> --text <请求>',
-    '  bridge-task ask --topic <话题 ID> --text <消息>',
+    '  norn task ask [--chat <聊天名称>] [--project <项目名称>] [--agent-config <配置名称>] --title <标题> --text <请求>',
+    '  norn task ask --topic <话题 ID> --text <消息>',
     '--chat <聊天名称> open：选填',
     '--chat <聊天名称> ask：选填',
     '不写 --chat：请求在后台交给一个新的 Agent',
@@ -549,13 +549,13 @@ test('bridge-task --help describes ask: both forms, that without a chat it asks 
     '不能接着问',
     // The widened --topic: it can reach a topic the caller never asked, taking its id from agents or list; who may send follows the
     // same line as agents and history; the sender's own tag names its topic instead of claiming it opened the target; only the one
-    // reply that answers this message comes back, once; a group thread shows it to everyone; and it must not stand in for bridge-message.
-    '--topic --text 的形式：给一个话题的 Agent 发一条消息，话题 ID 用 bridge-task agents 或 list 列出的那个，不限于你自己问过的话题',
+    // reply that answers this message comes back, once; a group thread shows it to everyone; and it must not stand in for norn message.
+    '--topic --text 的形式：给一个话题的 Agent 发一条消息，话题 ID 用 norn task agents 或 list 列出的那个，不限于你自己问过的话题',
     '[来自话题「<你的话题标题>」的 Agent]',
     '只有回应这条消息的那一条回复（或者没能处理的原因）交给你一次',
     '不能把消息发给自己所在的话题，也不能发给常驻 Agent 的会话',
-    '给你没问过的话题发消息时，谁能发和 bridge-task agents、history 是同一条线',
-    '不要用 bridge-message：那是以所有者的身份发消息，给另一个 Agent 下指示不该冒充所有者',
+    '给你没问过的话题发消息时，谁能发和 norn task agents、history 是同一条线',
+    '不要用 norn message：那是以所有者的身份发消息，给另一个 Agent 下指示不该冒充所有者',
     '没有这个话题（ask --topic）',
     '不能把消息发给自己所在的话题（ask --topic）',
     '常驻 Agent 的会话不能作为目标（ask --topic）',
@@ -567,7 +567,7 @@ test('bridge-task --help describes ask: both forms, that without a chat it asks 
   // A request that cannot be continued is asked again in whichever chat fits, not necessarily one named with --chat.
   assert.ok(!usage.includes('ask --chat'), 'ask --chat');
 });
-test('bridge-task open sends --project and --agent-config as project and agentConfig, and says whether Bridge tells the caller how the new topic goes', async () => {
+test('norn task open sends --project and --agent-config as project and agentConfig, and says whether Bridge tells the caller how the new topic goes', async () => {
   let notifies = true;
   const answer = () => ({ topicId: 't2', chat: '私聊', title: '修登录问题', rootMessageId: 'om_root', notifies });
   const client = await fakeClient(answer);
@@ -602,7 +602,7 @@ test('bridge-task open sends --project and --agent-config as project and agentCo
     await client.close();
   }
 });
-test('bridge-task list asks /tasks/list and prints each topic that the caller opened with its chat, id, state and task, or that there is none', async () => {
+test('norn task list asks /tasks/list and prints each topic that the caller opened with its chat, id, state and task, or that there is none', async () => {
   let topics = [
     { title: '修登录', topicId: 't1', chat: '私聊', status: '运行中', task: '进行中' },
     { title: '写周报', topicId: 't2', chat: '产品群', status: 'Agent 已退出', task: '已完成' },
@@ -641,7 +641,7 @@ test('bridge-task list asks /tasks/list and prints each topic that the caller op
     await client.close();
   }
 });
-test('bridge-task targets asks /tasks/targets and prints the projects and the agent configurations that open and ask can name, or that none can start', async () => {
+test('norn task targets asks /tasks/targets and prints the projects and the agent configurations that open and ask can name, or that none can start', async () => {
   let configs = [
     { name: 'machine-b · Claude', machine: 'machine-b', kind: 'Claude', description: '' },
     { name: '评审用', machine: 'machine-b', kind: 'Codex', description: '评审合并请求' },
@@ -675,10 +675,10 @@ test('bridge-task targets asks /tasks/targets and prints the projects and the ag
     await client.close();
   }
 });
-test('bridge-task --help describes --project, --agent-config, list and targets, the notices that an opening agent gets, and what to do on each refusal', () => {
+test('norn task --help describes --project, --agent-config, list and targets, the notices that an opening agent gets, and what to do on each refusal', () => {
   for (const fact of [
-    '  bridge-task list [--json]',
-    '  bridge-task targets [--json]',
+    '  norn task list [--json]',
+    '  norn task targets [--json]',
     '--project <项目名称>',
     '--agent-config <配置名称>',
     '[Bridge] 你开的话题',
@@ -699,7 +699,7 @@ const entry = (from: 'owner' | 'agent', at: string, text: string, truncated: fal
   text,
   truncated,
 });
-test('bridge-task agents asks /tasks/agents and prints one line per agent with its id, machine, kind and status, and the topic or the name and directory', async () => {
+test('norn task agents asks /tasks/agents and prints one line per agent with its id, machine, kind and status, and the topic or the name and directory', async () => {
   let agents: object[] = [
     {
       id: 'k7',
@@ -730,7 +730,7 @@ test('bridge-task agents asks /tasks/agents and prints one line per agent with i
     await client.close();
   }
 });
-test('bridge-task history asks /tasks/history with the id and the limit and prints the entries oldest first with their time, who said them and that a text was cut', async () => {
+test('norn task history asks /tasks/history with the id and the limit and prints the entries oldest first with their time, who said them and that a text was cut', async () => {
   const entries = [
     entry('owner', '2026-12-09T10:00:00.000Z', '修一下登录页'),
     entry('agent', '2026-12-09T10:05:00.000Z', '已经修好了', 'end'),
@@ -763,7 +763,7 @@ test('bridge-task history asks /tasks/history with the id and the limit and prin
     await client.close();
   }
 });
-test('bridge-task history says when a session has no conversation yet, and when the client could not read as far back as the limit', async () => {
+test('norn task history says when a session has no conversation yet, and when the client could not read as far back as the limit', async () => {
   let answer = { id: 'k7', machine: 'machine-b', kind: 'Claude', entries: [] as object[], incomplete: false };
   const client = await fakeClient(() => answer);
   try {
@@ -774,7 +774,7 @@ test('bridge-task history says when a session has no conversation yet, and when 
     await client.close();
   }
 });
-test('bridge-task history and agents send the request without an agent when the runtime cannot tell which agent runs the command, which the other operations refuse before they reach Bridge', async () => {
+test('norn task history and agents send the request without an agent when the runtime cannot tell which agent runs the command, which the other operations refuse before they reach Bridge', async () => {
   const client = await fakeClient((op) =>
     op === 'agents'
       ? { agents: [] }
@@ -793,14 +793,14 @@ test('bridge-task history and agents send the request without an agent when the 
     );
     for (const op of ['chats', 'targets', 'list']) {
       const refused = await run(client.socket, [op], unknown);
-      assert.deepEqual([refused.code, refused.err], [1, 'bridge-task: no agent runs this command\n']);
+      assert.deepEqual([refused.code, refused.err], [1, 'norn task: no agent runs this command\n']);
     }
     assert.equal(client.calls.length, 2);
   } finally {
     await client.close();
   }
 });
-test('bridge-task history reports a missing id, a limit that is not 1 to 100 and options of other operations with the usage and status 2 without calling Bridge', async () => {
+test('norn task history reports a missing id, a limit that is not 1 to 100 and options of other operations with the usage and status 2 without calling Bridge', async () => {
   const client = await fakeClient();
   try {
     const cases: [string[], RegExp][] = [
@@ -825,10 +825,10 @@ test('bridge-task history reports a missing id, a limit that is not 1 to 100 and
     await client.close();
   }
 });
-test('bridge-task --help describes agents and history: what they are for, the ids, the limit, who may use them, and what to do on each refusal', () => {
+test('norn task --help describes agents and history: what they are for, the ids, the limit, who may use them, and what to do on each refusal', () => {
   for (const fact of [
-    '  bridge-task agents [--json]',
-    '  bridge-task history <话题 ID | Agent ID> [--limit <N>] [--json]',
+    '  norn task agents [--json]',
+    '  norn task history <话题 ID | Agent ID> [--limit <N>] [--json]',
     '--limit <N>',
     '不要为了等结果反复运行',
     '群聊的话题里的 Agent 不能用 agents 和 history',

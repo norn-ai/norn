@@ -519,7 +519,7 @@ test('a message to a resident session whose agent exited before a list showed it
     f.close();
   }
 });
-test('what a resident session brings in through bridge-message shows in the main flow of the direct chat, quoting the owner message of the turn, like its replies', async () => {
+test('what a resident session brings in through norn message shows in the main flow of the direct chat, quoting the owner message of the turn, like its replies', async () => {
   const f = residentFixture();
   try {
     await f.send({ messageId: 'om_1', content: '把群里那条消息带进来' });
@@ -602,7 +602,7 @@ test('the confirmation card of a schedule goes where a resident session talks, a
       f.replies.filter((r) => r[2].startsWith('bridge:')),
       [],
     );
-    // The resident begins a new session every day, which a schedule into a session would not follow: bridge-schedule add refuses it, and
+    // The resident begins a new session every day, which a schedule into a session would not follow: norn schedule add refuses it, and
     // so do Schedules.add, which a click on a card from before goes through, and the API.
     const intoSession = { ...daily, mode: 'into', topicId: session.id, cron: '*/5 * * * *', task: '回复当前时间' };
     await assert.rejects(f.call('add', { ...weekdays930, mode: 'into' }, session), residentInto);

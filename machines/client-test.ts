@@ -39,9 +39,9 @@ function framesOf(ws: { addEventListener(type: 'message', listener: (e: { data: 
     wait: (check: (frame: Json) => unknown) => until(() => frames.find(check), 'a frame'),
   });
 }
-// What bridge-schedule prints while the client of its machine is not connected to the control plane.
+// What norn schedule prints while the client of its machine is not connected to the control plane.
 const notConnected =
-  'bridge-schedule: 本机的 Bridge 客户端没有连上控制面：请稍后重试，一直这样时请所有者查看这台机器上客户端的日志\n';
+  'norn schedule: 本机的 Bridge 客户端没有连上控制面：请稍后重试，一直这样时请所有者查看这台机器上客户端的日志\n';
 test('BRIDGE_URL must be an http(s) origin; a trailing slash is dropped', () => {
   for (const [v, origin] of [
     ['http://bridge.example:8080/', 'http://bridge.example:8080'],
@@ -641,7 +641,7 @@ test("the client and norn run on Node alone: bin/bridge-client.ts, bin/norn.ts a
     ]),
   );
 });
-test('the client answers bridge-schedule and bridge-skill on its socket, 0600 in a directory 0700 that it creates and in place of a socket left by an earlier client: POST /schedules/<op> and /skills/<op> with a JSON body go to the control plane as the requests schedules and skills {op, body} with 60 seconds to answer; it answers 200 with the result, 400 with what the control plane refused or when it did not answer in time, 503 while the client is not connected, and 404 for anything else', async () => {
+test('the client answers norn schedule and norn skill on its socket, 0600 in a directory 0700 that it creates and in place of a socket left by an earlier client: POST /schedules/<op> and /skills/<op> with a JSON body go to the control plane as the requests schedules and skills {op, body} with 60 seconds to answer; it answers 200 with the result, 400 with what the control plane refused or when it did not answer in time, 503 while the client is not connected, and 404 for anything else', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-client-')),
     socket = path.join(dir, 'state', 'herdr-bridge', 'client.sock'),
     stale = path.join(dir, 'stale.sock'),
@@ -696,7 +696,7 @@ test('the client answers bridge-schedule and bridge-skill on its socket, 0600 in
     assert.deepEqual(await schedule({ socket }, ['pause', 'x']), {
       code: 1,
       out: '',
-      err: 'bridge-schedule: 定时任务不存在\n',
+      err: 'norn schedule: 定时任务不存在\n',
     });
     answer = () => {
       throw Object.assign(Error('请求超时：schedules'), { timedOut: true });
@@ -704,7 +704,7 @@ test('the client answers bridge-schedule and bridge-skill on its socket, 0600 in
     assert.deepEqual(await schedule({ socket }, ['list']), {
       code: 1,
       out: '',
-      err: 'bridge-schedule: 控制面 60 秒内没有回答\n',
+      err: 'norn schedule: 控制面 60 秒内没有回答\n',
     });
     for (const [method, p] of [
       ['GET', '/schedules/list'],
@@ -720,7 +720,7 @@ test('the client answers bridge-schedule and bridge-skill on its socket, 0600 in
       assert.deepEqual(await raw(method, p, '{}'), [404, { error: '接口不存在' }], method + ' ' + p);
     assert.deepEqual(await raw('POST', '/schedules/list', 'not json'), [400, { error: '请求内容不是 JSON' }]);
     assert.deepEqual(await raw('POST', '/schedules/list', 'x'.repeat(100001)), [400, { error: '请求内容过大' }]);
-    // bridge-message carries up to 50 MiB of images and files as base64, so its requests may be larger than the others, up to their own limit.
+    // norn message carries up to 50 MiB of images and files as base64, so its requests may be larger than the others, up to their own limit.
     answer = () => ({ ok: true });
     assert.deepEqual(await raw('POST', '/messages/reply', JSON.stringify({ data: 'x'.repeat(70 * 1024 * 1024) })), [
       200,
@@ -750,7 +750,7 @@ test('the client answers bridge-schedule and bridge-skill on its socket, 0600 in
     removeDir(dir);
   }
 });
-test('a client passes bridge-schedule on over its connection, and the control plane answers it for the machine of that connection: the clients of two machines each reach their own, what the control plane refuses comes back as it is, a connection must say hello first, and a client that is not connected says so', async () => {
+test('a client passes norn schedule on over its connection, and the control plane answers it for the machine of that connection: the clients of two machines each reach their own, what the control plane refuses comes back as it is, a connection must say hello first, and a client that is not connected says so', async () => {
   const seen: unknown[] = [],
     f = await clientsFixture({
       methods: {
@@ -801,7 +801,7 @@ test('a client passes bridge-schedule on over its connection, and the control pl
     assert.deepEqual(await schedule(b, ['pause', 'gone']), {
       code: 1,
       out: '',
-      err: 'bridge-schedule: 定时任务不存在\n',
+      err: 'norn schedule: 定时任务不存在\n',
     });
     assert.deepEqual(await schedule(wrong, ['list']), { code: 1, out: '', err: notConnected });
     assert.deepEqual(seen, [
@@ -814,7 +814,7 @@ test('a client passes bridge-schedule on over its connection, and the control pl
     removeDir(dir);
   }
 });
-test('without BRIDGE_CLIENT_SOCKET the client and bridge-schedule find the socket from the home directory alone, so that the service and the panes of Herdr agree whatever XDG_RUNTIME_DIR or XDG_STATE_HOME each has; a client that cannot open its socket logs why and stays connected', async () => {
+test('without BRIDGE_CLIENT_SOCKET the client and norn schedule find the socket from the home directory alone, so that the service and the panes of Herdr agree whatever XDG_RUNTIME_DIR or XDG_STATE_HOME each has; a client that cannot open its socket logs why and stays connected', async () => {
   const f = await clientsFixture({
       methods: { schedules: (m) => ({ binding: { id: 'b', name: m.name }, topicId: 't', schedules: [] }) },
     }),
@@ -857,7 +857,7 @@ test('without BRIDGE_CLIENT_SOCKET the client and bridge-schedule find the socke
     await until(
       () =>
         second.log.includes(
-          `bridge-client: 没能打开 bridge-schedule、bridge-skill、bridge-message、bridge-task、bridge-call 和 bridge-knowledge 用的 socket ${long}：`,
+          `bridge-client: 没能打开 norn schedule、norn skill、norn message、norn task、norn call 和 norn knowledge 用的 socket ${long}：`,
         ),
       'the second client logs why it has no socket',
     );

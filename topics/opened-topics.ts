@@ -1,11 +1,11 @@
 import type { Outcome, TaskState } from '../tasks/task-types.ts';
 import type { Topic } from '../store/state.ts';
-// The topics that an agent opened with bridge-task open (see Topic.openedBy), from the side of the topic that opened them: what Bridge tells
-// that topic when something happens to one of them (see Handovers.tellProgress), and how bridge-task list and the first prompt of a resident
+// The topics that an agent opened with norn task open (see Topic.openedBy), from the side of the topic that opened them: what Bridge tells
+// that topic when something happens to one of them (see Handovers.tellProgress), and how norn task list and the first prompt of a resident
 // session name them (see Handovers.openedByCaller). The words of what happened serve a topic that an agent asked in the background too
 // (see eventWords). This file holds the words; Handovers decides when they are said and to whom.
 
-// A topic that an agent opened, as bridge-task list shows it and the first prompt of a resident session lists it: its title, its id, the
+// A topic that an agent opened, as norn task list shows it and the first prompt of a resident session lists it: its title, its id, the
 // name of its chat, what its agent is doing (see statusWords) and how its task stands (see taskWords).
 export type OpenedTopic = { title: string; topicId: string; chat: string; status: string; task: string };
 
@@ -62,14 +62,14 @@ export function eventWords(event: OpenedEvent, background?: Background) {
       return (
         'Agent 正在终端里等待操作，要所有者到终端里处理。' +
         (background
-          ? `用 bridge-task agents 和 bridge-task history ${background.topicId} 查看它的情况，管理台「会话」里也能找到这个话题。`
+          ? `用 norn task agents 和 norn task history ${background.topicId} 查看它的情况，管理台「会话」里也能找到这个话题。`
           : '')
       );
     case 'exited':
       return (
         'Agent 意外退出了，任务还没有结束。' +
         (background
-          ? `要接着做，用 bridge-task ask --topic ${background.topicId} 再问一次，Bridge 会重新启动它并恢复之前的会话。`
+          ? `要接着做，用 norn task ask --topic ${background.topicId} 再问一次，Bridge 会重新启动它并恢复之前的会话。`
           : '所有者在那个话题里再发一条消息，Bridge 会重新启动它。')
       );
     case 'unstarted':
@@ -92,7 +92,7 @@ function mayRead(opened: Pick<Topic, 'chatId'>, opener: OpenerChat) {
 // what the agent makes of it.
 //
 // Where the opener may read the chat of opened (see mayRead), the notice names the opened topic by its title and its id, which
-// bridge-task list shows too, and says what happened in full: the reason of an end with the beginning of the last reply, and why a start
+// norn task list shows too, and says what happened in full: the reason of an end with the beginning of the last reply, and why a start
 // failed. Elsewhere it says only what happened and how the task stands, with the id: the title, the reason, the reply and the start failure
 // all come from the chat of opened.
 export function openedNotice(opened: Pick<Topic, 'title' | 'id' | 'chatId'>, opener: OpenerChat, event: OpenedEvent) {

@@ -11,7 +11,7 @@ import type { Topics } from '../topics/topics.ts';
 import type { Tasks } from './task-core.ts';
 import type { AgentRequestFields } from './agent-tasks.ts';
 
-// bridge-task agents and history: what an agent reads of the other agents that Bridge sees, to know what they are doing. agents lists the
+// norn task agents and history: what an agent reads of the other agents that Bridge sees, to know what they are doing. agents lists the
 // agents of the machines whose client is online, each with the id that history takes; history reads the recent conversation of the current
 // session of one of them from the transcript file on its machine, through the client method readTranscript (see transcript.ts), which is also
 // what the console shows of a topic.
@@ -167,7 +167,7 @@ export class AgentHistory {
   }
   // Where the session of the agent that id names is read: a topic's id first, else an agent's, which names its machine and its reference.
   resolve(id: unknown) {
-    if (typeof id !== 'string' || !id.trim()) throw Error('需要话题 ID 或 Agent ID（bridge-task agents 列出的 ID）');
+    if (typeof id !== 'string' || !id.trim()) throw Error('需要话题 ID 或 Agent ID（norn task agents 列出的 ID）');
     const wanted = id.trim();
     const topic = this.store.data.topics.find((t) => t.id === wanted);
     if (topic) return this.ofTopic(topic);
@@ -177,7 +177,7 @@ export class AgentHistory {
       const agent = this.deps.agentsOf(machine).find((a) => a.ref === wanted.slice(prefix.length));
       if (agent) return this.ofAgent(machine, agent, wanted);
     }
-    throw Error(`没有这个话题或 Agent：${wanted}。用 bridge-task agents 看有哪些，照列出的 ID 写`);
+    throw Error(`没有这个话题或 Agent：${wanted}。用 norn task agents 看有哪些，照列出的 ID 写`);
   }
   ofTopic(topic: Topic) {
     const machine = this.store.data.machines.find((x) => x.id === topic.machineId);

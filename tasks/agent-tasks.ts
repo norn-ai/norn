@@ -17,8 +17,8 @@ import type { Tasks } from './task-core.ts';
 import type { AgentHistory, AgentsAnswer, HistoryAnswer, HistoryRequest } from './agent-history.ts';
 import type { Outcome } from './task-types.ts';
 import type { Platforms } from '../feishu/platform.ts';
-// What the agent of a Feishu topic asks of Bridge with bridge-task (see task-command.ts). The agent is known as it is to bridge-schedule and
-// bridge-message: by the machine whose client passed its request on and by the reference of the agent (see Topics.caller).
+// What the agent of a Feishu topic asks of Bridge with norn task (see task-command.ts). The agent is known as it is to norn schedule and
+// norn message: by the machine whose client passed its request on and by the reference of the agent (see Topics.caller).
 //
 // end ends the task of its topic. Only the agent can tell that the goal of the task is met, so it ends the task itself; the end is not applied
 // here but recorded on the topic, because the agent usually writes a last reply after running the command, and that reply is an output of the
@@ -34,9 +34,9 @@ import type { Platforms } from '../feishu/platform.ts';
 // agents and history show what the other agents are doing and what they said lately; AgentHistory answers them, and says who may ask.
 // What every request carries: the reference of the agent, as its runtime gave it (see Runtime.caller).
 export type AgentRequestFields = { agent?: string };
-// What bridge-task sends through the client of its machine to end a task: how it ends and why.
+// What norn task sends through the client of its machine to end a task: how it ends and why.
 export type TaskRequest = AgentRequestFields & { outcome?: string; reason?: string };
-// What end resolves to, for bridge-task to print: the task, and how and why it is going to end.
+// What end resolves to, for norn task to print: the task, and how and why it is going to end.
 export type EndAnswer = { task: string; outcome: Outcome; reason: string };
 // A chat that is bound to Bridge, as chats lists it: the binding's name, whether the chat is a group or the owner's direct chat (p2p), and
 // whether the binding is enabled; a topic can only be opened in an enabled one.
@@ -185,7 +185,7 @@ export class AgentTasks {
     const { outcome, reason } = request;
     if (!oneOf(outcomes, outcome)) throw Error('结果无效，应为 achieved（已完成）或 dropped（已放弃）');
     if (typeof reason !== 'string' || !reason.trim()) throw Error('需要说明原因：用一两句话写结果，或者为什么放弃');
-    const t = await this.deps.topics.caller(m, request, 'bridge-task');
+    const t = await this.deps.topics.caller(m, request, 'norn task');
     if (t.resident) throw Error(residentEndRefusal);
     return this.deps.topics.queue(t, () => this.end(t, outcome, reason.trim()));
   }
@@ -204,7 +204,7 @@ export class AgentTasks {
   // chats: the bindings, in store order, as the agent reads them to choose a chat. The agent is checked only so that a request that does not
   // come from an agent of a connected machine is refused like any other.
   chats(m: Machine, request: Record<string, unknown>): ChatsAnswer {
-    this.deps.topics.callerAgent(m, request, 'bridge-task');
+    this.deps.topics.callerAgent(m, request, 'norn task');
     return {
       chats: this.store.data.bindings.map((b) => ({ name: b.name, chatType: b.chatType, enabled: b.enabled })),
     };
@@ -213,8 +213,8 @@ export class AgentTasks {
   // root message says that an agent works there, and the topic is linked to the agent (see Adoption.bind). Nothing is left behind when a
   // check fails or the bot cannot post.
   async bind(m: Machine, request: Record<string, unknown>): Promise<BindAnswer> {
-    const agent = this.deps.topics.callerAgent(m, request, 'bridge-task');
-    const name = text(request.chat, 'chat（聊天的名称，bridge-task chats 里列出的）'),
+    const agent = this.deps.topics.callerAgent(m, request, 'norn task');
+    const name = text(request.chat, 'chat（聊天的名称，norn task chats 里列出的）'),
       title = clip(text(request.title, 'title（话题的标题）'), titleLimit);
     const b = this.binding(name);
     const a = this.deps.app(b.appId);
@@ -232,7 +232,7 @@ export class AgentTasks {
   // member's (see Topics.openedByOwner); otherwise it has none and counts as opened by the owner. Nothing is left behind when a check fails
   // or the bot cannot post.
   async open(m: Machine, request: Record<string, unknown>): Promise<OpenAnswer> {
-    const agent = this.deps.topics.callerAgent(m, request, 'bridge-task');
+    const agent = this.deps.topics.callerAgent(m, request, 'norn task');
     const caller = this.deps.topics.topicOfAgent(m, agent);
     const opener = caller?.opener;
     const title = clip(text(request.title, 'title（话题的标题）'), titleLimit),
@@ -263,10 +263,10 @@ export class AgentTasks {
   }
   // The id of the project that name names exactly, for a topic of binding b.
   projectNamed(b: Binding, name: unknown) {
-    const named = text(name, 'project（项目的名称，bridge-task targets 列出的）');
+    const named = text(name, 'project（项目的名称，norn task targets 列出的）');
     const { projects } = this.store.data;
     const project = projects.find((p) => p.name === named);
-    if (!project) throw Error(`没有名为「${named}」的项目。用 bridge-task targets 看有哪些项目，照列出的名称写`);
+    if (!project) throw Error(`没有名为「${named}」的项目。用 norn task targets 看有哪些项目，照列出的名称写`);
     if (b.defaultProjectId && b.defaultProjectId !== project.id) {
       const own = projects.find((p) => p.id === b.defaultProjectId);
       throw Error(
@@ -277,12 +277,12 @@ export class AgentTasks {
   }
   // The id of the agent configuration that name names exactly, for a topic of binding b that opener's agent opens.
   configNamed(b: Binding, opener: Person | undefined, name: unknown) {
-    const named = text(name, 'agentConfig（Agent 配置的名称，bridge-task targets 列出的）');
+    const named = text(name, 'agentConfig（Agent 配置的名称，norn task targets 列出的）');
     const config = this.store.data.agentConfigs.find((c) => c.name === named);
     if (!config)
-      throw Error(`没有名为「${named}」的 Agent 配置。用 bridge-task targets 看现在能启动的配置，照列出的名称写`);
+      throw Error(`没有名为「${named}」的 Agent 配置。用 norn task targets 看现在能启动的配置，照列出的名称写`);
     if (config.apiOnly)
-      throw Error(`Agent 配置「${named}」只给接口运行用，话题不能用它。用 bridge-task targets 看现在能启动的配置`);
+      throw Error(`Agent 配置「${named}」只给接口运行用，话题不能用它。用 norn task targets 看现在能启动的配置`);
     try {
       chosenConfig(this.store.data, this.deps.online, {
         id: config.id,
@@ -290,7 +290,7 @@ export class AgentTasks {
         fixedConfigId: b.agentConfigId,
       });
     } catch (e) {
-      throw Error(`${e.message}。用 bridge-task targets 看现在能启动的配置，或者不写 --agent-config`);
+      throw Error(`${e.message}。用 norn task targets 看现在能启动的配置，或者不写 --agent-config`);
     }
     return config.id;
   }
@@ -299,7 +299,7 @@ export class AgentTasks {
   async list(m: Machine, request: Record<string, unknown>): Promise<ListAnswer> {
     let topic: Topic;
     try {
-      topic = await this.deps.topics.caller(m, request, 'bridge-task');
+      topic = await this.deps.topics.caller(m, request, 'norn task');
     } catch (e) {
       if (e.code !== 'no_topic') throw e;
       throw Error(
@@ -312,7 +312,7 @@ export class AgentTasks {
   // those that can start a topic of the calling agent now, under the rules of routing, as the topics of a member's agent only get those
   // open to members (see startableConfigs). None can start when no machine of them is online.
   targets(m: Machine, request: Record<string, unknown>): TargetsAnswer {
-    const agent = this.deps.topics.callerAgent(m, request, 'bridge-task');
+    const agent = this.deps.topics.callerAgent(m, request, 'norn task');
     const opener = this.deps.topics.topicOfAgent(m, agent)?.opener;
     const { projects, machines } = this.store.data;
     return {
@@ -347,7 +347,7 @@ export class AgentTasks {
     const title = clip(text(request.title, 'title（话题的标题）'), titleLimit),
       body = askText(request.text);
     if (request.chat == null) return this.askInBackground(asker, title, body, request);
-    const b = this.binding(text(request.chat, 'chat（聊天的名称，bridge-task chats 里列出的）'), '提请求');
+    const b = this.binding(text(request.chat, 'chat（聊天的名称，norn task chats 里列出的）'), '提请求');
     const chosen = this.choice(b, asker.opener, request);
     const a = this.deps.app(b.appId);
     const root = await postRoot(this.store, this.deps.send, a, b.chatId, askRootText(title, body));
@@ -390,8 +390,8 @@ export class AgentTasks {
   // reply or the failure that answers this one message (see Topic.pendingHandbacks and Topics.handbackTargets), after which it owes it
   // nothing more.
   async continueAsked(m: Machine, request: Record<string, unknown>): Promise<ContinueAnswer> {
-    const agent = this.deps.topics.callerAgent(m, request, 'bridge-task');
-    const id = text(request.topic, 'topic（话题 ID，bridge-task ask、agents 或 list 列出的）');
+    const agent = this.deps.topics.callerAgent(m, request, 'norn task');
+    const id = text(request.topic, 'topic（话题 ID，norn task ask、agents 或 list 列出的）');
     const asked = this.store.data.topics.find((t) => t.id === id);
     if (!asked) throw Error(`没有这个话题：${id}`);
     const callerTopic = this.deps.topics.topicOfAgent(m, agent);
@@ -427,7 +427,7 @@ export class AgentTasks {
     return { topicId: asked.id, chat: b.name, title: asked.title, messageId };
   }
   // The caller's own topic, for a message to asked, a topic that the caller did not ask: who may send one follows the same rule as
-  // bridge-task agents and history (see AgentHistory.allowCaller), since the risk is the same, that what the caller puts into another
+  // norn task agents and history (see AgentHistory.allowCaller), since the risk is the same, that what the caller puts into another
   // topic may be seen where it should not be, by the members of a group topic, or by the agent that asked a background topic or that
   // runs an automation run and reads this one back as if it were its own. The caller must already have a topic of its own for the reply to
   // come back to (see Handovers.handBackReply): an agent without one is told to bind one, as asking a new topic does (see askingTopic). It
@@ -441,10 +441,10 @@ export class AgentTasks {
     }
     let topic: Topic;
     try {
-      topic = await this.deps.topics.caller(m, request, 'bridge-task');
+      topic = await this.deps.topics.caller(m, request, 'norn task');
     } catch (e) {
       if (e.code !== 'no_topic') throw e;
-      throw Error('这个 Agent 还没有飞书话题，对方的回复没有地方交给它：先用 bridge-task bind 绑定一个话题，再发消息');
+      throw Error('这个 Agent 还没有飞书话题，对方的回复没有地方交给它：先用 norn task bind 绑定一个话题，再发消息');
     }
     if (topic.id === asked.id) throw Error('不能把消息发给自己所在的话题');
     return topic;
@@ -461,13 +461,13 @@ export class AgentTasks {
   // The topic of the calling agent, which gets the replies of what it asks. An agent without a topic is told to bind one first; a topic that a
   // member opened is refused (see ask).
   async askingTopic(m: Machine, request: Record<string, unknown>): Promise<Topic> {
-    this.deps.topics.callerAgent(m, request, 'bridge-task');
+    this.deps.topics.callerAgent(m, request, 'norn task');
     let topic: Topic;
     try {
-      topic = await this.deps.topics.caller(m, request, 'bridge-task');
+      topic = await this.deps.topics.caller(m, request, 'norn task');
     } catch (e) {
       if (e.code !== 'no_topic') throw e;
-      throw Error('这个 Agent 还没有飞书话题，对方的回复没有地方交给它：先用 bridge-task bind 绑定一个话题，再提请求');
+      throw Error('这个 Agent 还没有飞书话题，对方的回复没有地方交给它：先用 norn task bind 绑定一个话题，再提请求');
     }
     if (!this.deps.topics.openedByOwner(topic)) throw Error('群成员开的话题不能向别的聊天提请求');
     return topic;
@@ -476,7 +476,7 @@ export class AgentTasks {
   // none.
   chatOf(request: Record<string, unknown>): Binding {
     if (request.chat == null) return this.ownerChat();
-    return this.binding(text(request.chat, 'chat（聊天的名称，bridge-task chats 里列出的）'), '开话题');
+    return this.binding(text(request.chat, 'chat（聊天的名称，norn task chats 里列出的）'), '开话题');
   }
   // The owner's direct chat, when there is exactly one enabled binding of a direct chat, in which open begins a topic and on which ask
   // routes one in the background: the app does not say whose it is, so with none or several the agent is told to name the chat.
@@ -512,7 +512,7 @@ function askText(v: unknown) {
   if (body.length > askTextLimit) throw Error(`text 超过 ${askTextLimit} 个字符，缩短后再试`);
   return body;
 }
-// Why an agent that AgentHistory.allowCaller refuses may not send a message to a topic it did not ask, worded for bridge-task ask --topic
+// Why an agent that AgentHistory.allowCaller refuses may not send a message to a topic it did not ask, worded for norn task ask --topic
 // instead of for agents and history: where names the same kind of agent that allowCaller already found (a group topic, a background
 // topic or an automation run), each with the risk of using this from there, in its style.
 const messagingRisks: Record<string, string> = {
