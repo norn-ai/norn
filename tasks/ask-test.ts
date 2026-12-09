@@ -405,7 +405,7 @@ test('the agent of a topic in the background that waits mid-turn on a request or
     const heading = `[Bridge] 你在后台问的话题「评审 MR」（话题 ID ${b.id}）`;
     const waits =
       `${heading}：Agent 正在终端里等待操作，要所有者到终端里处理。` +
-      `它是 machine-b 上 Herdr 里名为 ${b.agentName} 的 Agent，管理台「会话」里也能找到这个话题。`;
+      `用 bridge-task agents 和 bridge-task history ${b.id} 查看它的情况，管理台「会话」里也能找到这个话题。`;
     const exited = `${heading}：Agent 意外退出了，任务还没有结束。要接着做，用 bridge-task ask --topic ${b.id} 再问一次，Bridge 会重新启动它并恢复之前的会话。`;
     const agentOf = () => f.rt.agents.find((x) => x.ref === b.agent)!;
     const notices = () => (f.t.handbacks ?? []).map((x) => x.text);

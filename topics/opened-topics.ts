@@ -42,9 +42,9 @@ function replyLead(reply: string) {
 }
 
 // A topic in the background (see Topic.background) as the words of what happened to it name it: it has no thread where the owner sees its
-// agent wait or sends it the message that starts it again, so they say where its agent is, as the console and Herdr show it, and how the
-// asking agent starts it again.
-export type Background = { topicId: string; agentName: string; machine: string };
+// agent wait or sends it the message that starts it again, so they say how to look up its state, with its id, and how the asking agent
+// starts it again.
+export type Background = { topicId: string };
 
 // The fixed words of what happened to an opened topic, or to a topic in the background when background names it. They repeat nothing that
 // the chat of the opened topic said.
@@ -56,7 +56,7 @@ export function eventWords(event: OpenedEvent, background?: Background) {
       return (
         'Agent 正在终端里等待操作，要所有者到终端里处理。' +
         (background
-          ? `它是 ${background.machine} 上 Herdr 里名为 ${background.agentName} 的 Agent，管理台「会话」里也能找到这个话题。`
+          ? `用 bridge-task agents 和 bridge-task history ${background.topicId} 查看它的情况，管理台「会话」里也能找到这个话题。`
           : '')
       );
     case 'exited':

@@ -82,10 +82,10 @@ const handbackNotice = ({ chat, title }: Asked) =>
   chat ? `已把「${chat}」话题「${title}」的回复交给 Agent` : `已把后台话题「${title}」的回复交给 Agent`;
 
 // What happened to a topic asked in the background (see Topic.background), as the agent that asked it reads it: the words that the agent
-// that opened a topic reads (see eventWords), with where the owner finds its agent, which runs on machine as agentName, and how the asking
-// agent starts it again, since no thread shows either. The line of the asking topic's thread says only that it came.
-const askedProgress = (asked: Asked, event: OpenedEvent, machine: string, agentName: string) =>
-  `${askedHeading(asked)}：${eventWords(event, { topicId: asked.id, agentName, machine })}`;
+// that opened a topic reads (see eventWords), with how to look up its state and how the asking agent starts it again, since no thread
+// shows either. The line of the asking topic's thread says only that it came.
+const askedProgress = (asked: Asked, event: OpenedEvent) =>
+  `${askedHeading(asked)}：${eventWords(event, { topicId: asked.id })}`;
 const progressNotice = ({ title }: Asked) => `已把后台话题「${title}」的进展交给 Agent`;
 
 // The handbacks that one prompt carries: the oldest ones, as many as fit maxHandbackChars, and at least one. left is what waits for the
@@ -474,7 +474,7 @@ export class Handovers {
   // task went, and the failures of its messages, a start that failed among them, already come back to it (see handBack). A topic that was
   // asked in a chat shows all of it in its thread, which its cards answer, and the asking topic is not told.
   progressOf(t: Topic, event: OpenedEvent): { to: Topic; text: string; notice: string } | undefined {
-    const { topics, bindings, machines } = this.deps.store.data;
+    const { topics, bindings } = this.deps.store.data;
     if (t.openedBy) {
       const opener = topics.find((x) => x.id === t.openedBy);
       if (!opener) return;
@@ -488,8 +488,7 @@ export class Handovers {
     const asker = topics.find((x) => x.id === t.askedBy);
     if (!asker) return;
     const asked = this.askedAs(t);
-    const machine = machines.find((m) => m.id === t.machineId)?.name ?? t.machineId;
-    return { to: asker, text: askedProgress(asked, event, machine, t.agentName), notice: progressNotice(asked) };
+    return { to: asker, text: askedProgress(asked, event), notice: progressNotice(asked) };
   }
 
   // Keeps handback, what another topic has to tell topic to, until the agent of to is free to get it (see give). A session of the resident
