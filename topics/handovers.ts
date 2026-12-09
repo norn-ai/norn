@@ -13,6 +13,7 @@ import {
   eventWords,
 } from './opened-topics.ts';
 import { free, takesHandovers } from './agent-status.ts';
+import { openToMembers } from './access.ts';
 import { brief } from './notices.ts';
 import type { Store } from '../store/core.ts';
 import type { App, Binding, Digest, Handback, InboxItem, InboxNotice, Machine, Topic } from '../store/state.ts';
@@ -283,6 +284,13 @@ export class Handovers {
       return;
     }
     if (!agent || !waitingHandovers(t) || !free(t, agent)) return;
+    // A digest carries the owner's other chats and direct messages. A topic whose binding lets every member of its chat @ the bot (see
+    // openToMembers) answers that chat's members, so none of this may reach it; whatever waits here, held before the owner opened the
+    // binding to members or by a caller that missed the refusal ApiDigests now gives, is dropped instead of delivered (see
+    // bindingOpenToMembers in ApiDigests, which the same rule governs for the reading and writing side of this interface).
+    if (waitingDigests(t) && this.opensToMembers(t))
+      this.dropDigests(t, '这个群允许所有人 @ 机器人，摘要不会转交给它的 Agent');
+    if (!waitingHandovers(t)) return;
     const held = t.digests,
       digests = held?.pending ?? [],
       dropped = held?.dropped ?? 0,
@@ -403,6 +411,13 @@ export class Handovers {
   // The name of the chat of topic t, as its binding names it.
   chatOf(t: Topic) {
     return this.deps.store.data.bindings.find((x) => x.id === t.bindingId)?.name ?? '聊天';
+  }
+
+  // Whether the binding of topic t lets every member of its chat @ the bot (see openToMembers), judged by its access as it stands now:
+  // there is nothing to migrate when the owner changes it later.
+  opensToMembers(t: Topic) {
+    const binding = this.deps.store.data.bindings.find((x) => x.id === t.bindingId);
+    return Boolean(binding && openToMembers(binding));
   }
 
   // Gives reply, a final reply of the agent of asked topic (one that bridge-task ask opened), to the topic that asked it.

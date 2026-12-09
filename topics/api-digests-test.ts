@@ -255,6 +255,45 @@ test('a digest for a topic that is not live is refused: 404 unknown_topic, 409 t
     f.close();
   }
 });
+test('a topic whose binding lets every member of its chat @ the bot is left out of the list, and both GET ?topicId= and POST /digest refuse it: 409 topic_open_to_members', async () => {
+  const f = await digestFixture({ binding: { access: 'members' } });
+  try {
+    const t = f.t;
+    assert.deepEqual(f.digests.context(), { topics: [] }, 'the list leaves out a topic open to its members');
+    assert.deepEqual(f.digests.topic(t.id), {
+      status: 409,
+      body: { error: '这个群允许群里所有人 @ 机器人，摘要不会转交给这样的话题', code: 'topic_open_to_members' },
+    });
+    assert.deepEqual(f.give({ topicId: t.id, key: 'k', text: 'x' }), {
+      status: 409,
+      body: { error: '这个群允许群里所有人 @ 机器人，摘要不会转交给这样的话题', code: 'topic_open_to_members' },
+    });
+    assert.equal(t.digests, undefined, 'the refused request held nothing');
+  } finally {
+    f.close();
+  }
+});
+test('a digest held before a binding opened to its members, or given to a topic the caller should have seen refused, is dropped rather than delivered once the topic becomes free, with a log line; a handback waiting alongside it still goes', async () => {
+  const f = await digestFixture({ binding: { access: 'members' } });
+  try {
+    const t = f.t;
+    // held directly, bypassing the refusal of ApiDigests.give, the way a digest from before the binding opened to members would already
+    // be on disk.
+    Object.assign(t, { digests: { pending: [{ key: 'k', text: '某人的话', at: 0 }], dropped: 0, keys: ['k'] } });
+    f.topics.handovers.keepHandback(t, { id: 'h1', text: '话题进展', notice: '已把后台话题的进展交给 Agent' });
+    f.agent.status = 'working';
+    await f.topics.sync(f.m, f.rt.agents);
+    await f.free();
+    assert.deepEqual(f.prompts(), ['话题进展'], 'the digest is dropped, and the handback alone goes to the agent');
+    assert.equal(t.digests!.pending.length, 0);
+    assert.deepEqual(digestLogs(f).at(-1), [
+      'info',
+      `${t.agentName}：还没有交给 Agent 的 1 份助手转来的消息已丢弃（这个群允许所有人 @ 机器人，摘要不会转交给它的 Agent）`,
+    ]);
+  } finally {
+    f.close();
+  }
+});
 test('a topic that ends drops the digests that wait, with a log line; a prompt that meets a blocked agent or an offline machine keeps them for the next list, and any other failure drops them with a log line', async () => {
   const f = await digestFixture();
   try {
