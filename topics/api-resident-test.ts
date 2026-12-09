@@ -85,7 +85,7 @@ test('ApiResident wakes a resident session with the lead line, dedupes by key wh
     assert.equal(session.state, 'ready');
     const expectedText = `${automationNoticeLead}\n新需求群「计费改造」建议接手\n${automationNoticeEnd}`;
     assert.deepEqual(promptsTo(f, session.agent), [
-      `[Bridge] 这是今天新的会话。\n\n你开过、还没结束的话题：没有。\n\n${expectedText}`,
+      `[Bridge] 这是今天新的会话。\n\n这个私聊里还没结束的话题：没有。\n\n${expectedText}`,
     ]);
     // Duplicate key after delivery is still recognized via seen.
     const dupAfterDelivery = api.answer({ key: 'proposal:1', text: '再发一次' });
@@ -129,7 +129,7 @@ test('a resident prompt that mixes a notice and an owner reply marks where the n
     const [session] = f.store.data.topics;
     assert.equal(
       promptsTo(f, session.agent)[0],
-      '[Bridge] 这是今天新的会话。\n\n你开过、还没结束的话题：没有。\n\n[所有者] 早',
+      '[Bridge] 这是今天新的会话。\n\n这个私聊里还没结束的话题：没有。\n\n[所有者] 早',
     );
     await f.topics.sync(f.m, turnEndedList(f, 2));
     // Owner-only prompt (no preamble, no notice/digest/handoff) stays unprefixed.

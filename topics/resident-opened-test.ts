@@ -44,7 +44,7 @@ test('what happens to a topic that the resident agent opened goes to the session
     assert.ok(next.resident && next !== session);
     assert.equal(
       promptsOf(f).at(-1),
-      `[Bridge] 这是今天新的会话。\n\n你开过、还没结束的话题：\n- 修登录（话题 ID ${t.id}，Agent 已退出）\n\n${openedExited('修登录', t.id)}`,
+      `[Bridge] 这是今天新的会话。\n\n这个私聊里还没结束的话题：\n- 修登录（话题 ID ${t.id}，你开的，Agent 已退出）\n\n${openedExited('修登录', t.id)}`,
     );
     assert.deepEqual(waitingFor(f), []);
     // The new session takes what comes next, once it is free.
@@ -109,7 +109,7 @@ test('a notice that begins a session of the resident agent is on disk before the
     const next = f.store.data.topics.at(-1)!;
     assert.equal(
       promptsOf(f).at(-1),
-      `[Bridge] 这是今天新的会话。\n\n你开过、还没结束的话题：\n- 修登录（话题 ID ${t.id}，等待操作）\n\n${openedBlocked('修登录', t.id)}\n\n[所有者] 在吗`,
+      `[Bridge] 这是今天新的会话。\n\n这个私聊里还没结束的话题：\n- 修登录（话题 ID ${t.id}，你开的，等待操作）\n\n${openedBlocked('修登录', t.id)}\n\n[所有者] 在吗`,
     );
     assert.deepEqual([next.state, waitingFor(f)], ['ready', []]);
   } finally {
@@ -147,7 +147,7 @@ test('the first prompt of a new session of the resident agent carries what waite
       promptsOf(f).at(-1),
       [
         '[Bridge] 这是今天新的会话。',
-        `你开过、还没结束的话题：\n- 修登录（话题 ID ${login.id}，Agent 已退出）\n- 整理周报（话题 ID ${report.id}，等待操作）`,
+        `这个私聊里还没结束的话题：\n- 修登录（话题 ID ${login.id}，你开的，Agent 已退出）\n- 整理周报（话题 ID ${report.id}，你开的，等待操作）`,
         openedBlocked('整理周报', report.id),
         openedExited('修登录', login.id),
       ].join('\n\n'),
@@ -196,7 +196,7 @@ test('a reply to what the resident agent asked reaches the resident after the se
     assert.ok(next.resident);
     assert.equal(
       promptsOf(f).at(-1),
-      `[Bridge] 这是今天新的会话。\n\n你开过、还没结束的话题：没有。\n\n${askedPrompt('评审群', '评审 MR', asked.id, '结论：通过')}`,
+      `[Bridge] 这是今天新的会话。\n\n这个私聊里还没结束的话题：没有。\n\n${askedPrompt('评审群', '评审 MR', asked.id, '结论：通过')}`,
     );
   } finally {
     f.close();
@@ -248,7 +248,7 @@ test('bridge-task list leaves out the opened topics whose task ended more than 7
       earlier: 1,
     });
     assert.deepEqual(
-      f.topics.handovers.openedByResident(f.b).map((t) => t.title),
+      f.topics.handovers.openInChat(f.b).topics.map((t) => t.title),
       ['一直开着'],
     );
   } finally {

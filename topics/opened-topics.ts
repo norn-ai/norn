@@ -19,6 +19,12 @@ export const statusWords: Record<Topic['state'], string> = {
   choosing: '等待接管',
 };
 export const waitingWord = '等待操作';
+// What it says of a ready topic whose agent has finished its turn and waits for nothing (see Topic.idleSince).
+export const idleWord = '空闲';
+// An open topic of a direct chat as the first prompt of a resident session lists it, with who opened it (see Handovers.openInChat).
+export type ChatTopic = OpenedTopic & { opener: string };
+// How many topics of a direct chat that prompt lists; the rest is counted.
+export const maxListedInChat = 20;
 export const taskWords: Record<TaskState, string> = { open: '进行中', achieved: '已完成', dropped: '已放弃' };
 
 // What happened to an opened topic, which Bridge tells the topic that opened it: its task ended, with how and why and its last reply, when

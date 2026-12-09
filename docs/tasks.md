@@ -134,7 +134,7 @@ Agent 要把一件事交给新的 Agent 另外做时，`bridge-task open` 在 `-
 
 - 只列任务还开着的，和任务在最近 7 天里结束的（结束的时间取任务日志里最后一条 `task.ended`）。更早结束的不列出，回答里的 `earlier` 是它们的个数，命令最后一行写「另有 N 个更早结束的话题没有列出。」。这样，一个开了几个月话题的常驻 Agent 拿到的列表也不会太长。
 - 「等待操作」是 Agent 在运行、而最近一次列表里它卡在终端里，或者有审批、提问卡片在等。
-- 常驻 Agent 调用时，范围是这个私聊所有天的常驻会话开过的话题，和新会话第一条消息里的列表出自同一组函数：`topics/handovers.ts` 的 `Handovers.openedByCaller` 和 `Handovers.openedByResident`，后者只取任务还没结束的，不管多久以前开的。
+- 常驻 Agent 调用时，范围是这个私聊所有天的常驻会话开过的话题，用 `topics/handovers.ts` 的 `Handovers.openedByCaller`。新会话第一条消息里的列表不同，它列私聊里所有任务还没结束的话题，不限于常驻 Agent 开的（见 [常驻 Agent](resident.md)）。
 - 不在话题里的 Agent 调用时拒绝，告诉它没有记下的话题。
 
 ## 能指定什么（`targets`）

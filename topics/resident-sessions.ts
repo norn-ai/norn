@@ -42,7 +42,7 @@ import type { MachineRuntime } from '../machines/machine-runtime.ts';
 import type { AgentState } from '../machines/runtime.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Tasks } from '../tasks/task-core.ts';
-import type { OpenedTopic } from './opened-topics.ts';
+import type { ChatTopic } from './opened-topics.ts';
 import type { Failure, Inbound, Message, TopicFields } from './inbound.ts';
 
 // Why the resident agent cannot take what waits in its inbox, as the direct chat is told (see residentDown), from the error of a start
@@ -80,7 +80,7 @@ export type ResidentSessionsDeps = {
   openCot: (a: App, t: Topic, origin: string, agent: AgentState) => Promise<void>;
   dropReaction: (t: Topic, r?: Reaction | null | '') => Promise<void>;
   keepPosted: (t: Topic, id: string) => void;
-  openedByResident: (b: Binding) => OpenedTopic[];
+  openInChat: (b: Binding) => { topics: ChatTopic[]; more: number };
   stopTopic: (a: App, t: Topic) => Promise<void>;
   stopChat: (a: App, b: Binding, msg: Inbound) => Promise<void>;
   workCots: (b: Binding) => Topic[];
@@ -408,9 +408,7 @@ export class ResidentSessions {
     // When a resident prompt carries anything besides owner messages (preamble, notices, digests, or handoff),
     // prefix each owner message with [所有者] so the agent can always tell what the owner wrote apart from notices.
     const mixed = preamble || batch.items.some((item) => item.kind !== 'message');
-    const parts = preamble
-      ? [sessionPreamble({ handoff: batch.handoff?.text, opened: this.deps.openedByResident(b) })]
-      : [];
+    const parts = preamble ? [sessionPreamble({ handoff: batch.handoff?.text, chat: this.deps.openInChat(b) })] : [];
     let previous: InboxItem['kind'] | undefined;
     for (const item of batch.items) {
       if (item.kind === 'message') {

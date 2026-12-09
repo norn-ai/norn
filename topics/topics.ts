@@ -334,7 +334,7 @@ export class Topics {
       openCot: (a, t, origin, agent) => this.cot.open(a, t, origin, agent),
       dropReaction: (t, r) => this.reactions.drop(t, r),
       keepPosted: (t, id) => this.keepPosted(t, id),
-      openedByResident: (b) => this.handovers.openedByResident(b),
+      openInChat: (b) => this.handovers.openInChat(b),
       stopTopic: (a, t) => this.lifecycle.stop(a, t),
       stopChat: (a, b, msg) => this.lifecycle.stopChat(a, b, msg),
       workCots: (b) => this.lifecycle.workCots(b),

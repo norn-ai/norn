@@ -1,4 +1,4 @@
-import type { OpenedTopic } from './opened-topics.ts';
+import type { ChatTopic } from './opened-topics.ts';
 import type { Binding, InboxItem, InboxNotice, ResidentInbox } from '../store/state.ts';
 // The resident agent of a direct chat (see Binding.resident): one agent that takes the owner's messages there, which Topics runs as a topic
 // a day (see ResidentSessions.handle). This file holds what does not need the topics: when a day ends, the words that Bridge gives the agent, and
@@ -37,7 +37,7 @@ export function residentTitle(startedAt: number) {
 
 // What Bridge asks the session of a day for once the day has ended. Its reply goes to the next session, not to the owner.
 export const handoffPrompt =
-  '[Bridge] 今天的会话要结束了。用几行写下还没收尾的事：谁在等什么、哪个话题在等结果、你答应了所有者什么。这段话会原样交给明天的你，不用回复所有者。';
+  '[Bridge] 今天的会话要结束了。用几行写下：还没收尾的事（谁在等什么、哪个话题在等结果、你答应了所有者什么）；今天所有者纠正过你什么，哪些已经记进 butler notes 或知识库，哪些还没记。这段话会原样交给明天的你，不用回复所有者。';
 
 // What the direct chat is told when the resident cannot take what waits in its inbox, with reason: the inbox keeps it and gives it on its
 // own once the resident runs, and a message sent again would reach it twice. The reason when the machine of the resident is offline.
@@ -81,15 +81,19 @@ export function findOwnerChat(bindings: Binding[]): OwnerChatLookup {
 }
 
 // What the first prompt of a session says before the message that started it: that the session is new, the handoff of the session before
-// it when that one wrote one, and the topics that the resident opened and whose task has not ended (see Handovers.openedByResident).
-export function sessionPreamble({ handoff, opened }: { handoff?: string; opened: OpenedTopic[] }) {
+// it when that one wrote one, and the topics of the direct chat whose task has not ended, whoever opened them (see Handovers.openInChat),
+// with how many more there are than are listed.
+export function sessionPreamble({ handoff, chat }: { handoff?: string; chat: { topics: ChatTopic[]; more: number } }) {
   const parts = ['[Bridge] 这是今天新的会话。'];
   if (handoff) parts.push(`昨天的交接：\n${handoff}`);
-  if (opened.length) {
-    const lines = opened.map((topic) => `- ${topic.title}（话题 ID ${topic.topicId}，${topic.status}）`);
-    parts.push(['你开过、还没结束的话题：', ...lines].join('\n'));
+  if (chat.topics.length) {
+    const lines = chat.topics.map(
+      (topic) => `- ${topic.title}（话题 ID ${topic.topicId}，${topic.opener}，${topic.status}）`,
+    );
+    if (chat.more) lines.push(`另外还有 ${chat.more} 个更早活动的话题没有列出。`);
+    parts.push(['这个私聊里还没结束的话题：', ...lines].join('\n'));
   } else {
-    parts.push('你开过、还没结束的话题：没有。');
+    parts.push('这个私聊里还没结束的话题：没有。');
   }
   return parts.join('\n\n');
 }
