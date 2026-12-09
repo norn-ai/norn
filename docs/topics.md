@@ -285,7 +285,7 @@ Claude 的权限模式：
 - 有回复还没转发到话题里；
 - Agent 提交的定时任务卡片还没过期；
 - Agent 起草的以所有者身份发出的消息还在等所有者（等确认、正在发送，或者发送失败等所有者处理），它的结果要交回给 Agent（见 [以所有者身份发消息](messages.md)）；
-- 它用 `bridge-task ask` 问的或者用 `bridge-task open` 开的话题还在做事：在启动，或者 Agent 不空闲。那个话题的 Agent 空闲以后，它再说什么都要等别人让它开始新的一轮，就不再等它。
+- 它用 `bridge-task ask` 问的、用 `bridge-task open` 开的，或者用 `bridge-task ask --topic` 发过一条消息、还没拿到回复的话题还在做事：在启动，或者 Agent 不空闲。那个话题的 Agent 空闲以后，它再说什么都要等别人让它开始新的一轮，就不再等它。
 
 **关掉之后。** Bridge 经运行时关掉 Agent，话题结束：
 
@@ -1037,7 +1037,7 @@ Claude 在 auto 模式下由分类器直接放行或拒绝大多数操作，仍�
 
 Bridge 自己给 Agent 发 prompt 时也去掉（`Lifecycle.notIdle`，在 `Topics.forward` 和 `Handovers.give` 发出之后）：prompt 刚发出时的列表里 Agent 可能还是原来的状态和 `stateSeq`，而后台话题没有 COT 和表情能说明这一轮在进行。话题重新启动时（`Lifecycle.open`）也去掉，新的 Agent 从头算。`idleSince` 存在状态文件里，Bridge 重启后接着算；旧的状态文件没有它，从升级后的第一次轮询算起。
 
-**判断。** `idleExitDue` 要满足：话题 `ready`；`comesBack`（`restarts`：经过路由、不是接管、不是常驻会话，和 `continuable` 用同一个判断；而且 `resumable` 能拿出记下的会话）；`idleSince` 的 `stateSeq` 等于这次列表里的、时间已经满 2 小时；`waitsOnAgent` 为否。`waitsOnAgent` 依次看：`free`（空闲、没有请求、没有 COT、没有表情）、请求卡片、`waitingHandovers`（摘要和 `handbacks`）、`endRequest`、`replySeq` 和话题已转发的序号是否相同、没过期的 `proposal`、`awaitsTopic`（`askedBy` 或 `openedBy` 是这个话题、状态是 `starting`，或者 `ready` 而没有 `idleSince`），最后是 `Topics.draftsWaiting`：话题任务里发往 `as-owner` 的交付是 `awaiting`、`sending` 或 `failed`。草稿要读任务库，所以放在最后，只有空闲满 2 小时的话题才读到这一步。
+**判断。** `idleExitDue` 要满足：话题 `ready`；`comesBack`（`restarts`：经过路由、不是接管、不是常驻会话，和 `continuable` 用同一个判断；而且 `resumable` 能拿出记下的会话）；`idleSince` 的 `stateSeq` 等于这次列表里的、时间已经满 2 小时；`waitsOnAgent` 为否。`waitsOnAgent` 依次看：`free`（空闲、没有请求、没有 COT、没有表情）、请求卡片、`waitingHandovers`（摘要和 `handbacks`）、`endRequest`、`replySeq` 和话题已转发的序号是否相同、没过期的 `proposal`、`awaitsTopic`（`askedBy`、`openedBy` 或 `pendingHandbacks` 里有这个话题的 ID、状态是 `starting`，或者 `ready` 而没有 `idleSince`），最后是 `Topics.draftsWaiting`：话题任务里发往 `as-owner` 的交付是 `awaiting`、`sending` 或 `failed`。草稿要读任务库，所以放在最后，只有空闲满 2 小时的话题才读到这一步。
 
 `awaitsTopic` 看的是另一个话题最近一次轮询记下的 `idleSince`，那个话题可能在另一台机器上。它的 `idleSince` 要等这一轮的回复转发完才记下，而转发时回复已经交回到这个话题的 `handbacks` 上，这时这个话题就有东西在等；所以不会出现「它已经空闲、回复却还没交回来」的时刻，问它的话题不会在这之间被关掉。
 

@@ -83,7 +83,8 @@ export type AskRequest = AgentRequestFields & {
 export type AskAnswer = { topicId: string; title: string } & (
   { chat: string; rootMessageId: string } | { background: true; agentConfig?: string }
 );
-// What continue asks: the id of the topic that the agent asked and the text of the message to it.
+// What continue asks: the id of a topic, which the agent asked or which it did not (see AgentTasks.continueAsked), and the text of the
+// message to it.
 export type ContinueRequest = AgentRequestFields & { topic?: unknown; text?: unknown };
 // What continue resolves to: the topic and its title, and where the message went: the name of the chat and the id of the message that the
 // bot posted in the topic's thread, or that it went to the agent of a topic in the background, which has no thread.
@@ -132,7 +133,7 @@ type Deps = {
   adoption: Pick<Adoption, 'bind'>;
   handovers: Pick<Handovers, 'openedByCaller'>;
   tasks: Pick<Tasks, 'get'>;
-  history: Pick<AgentHistory, 'agents' | 'history'>;
+  history: Pick<AgentHistory, 'agents' | 'history' | 'allowCaller'>;
   app: (id: string) => App;
   online: (m: Machine) => boolean;
   send: Platforms['send'];
@@ -380,16 +381,23 @@ export class AgentTasks {
     const config = this.store.data.agentConfigs.find((c) => c.id === chosen.agentConfigId);
     return { topicId: topic.id, title, background: true, ...(config && { agentConfig: config.name }) };
   }
-  // continue: the calling agent says more in the topic that it asked (request.topic): the topic's agent gets the text as its next message,
-  // tagged as the asking agent's, and the bot posts it in the topic's thread first, when the topic has one; a topic in the background has none,
-  // and its message has no id of Feishu. It waits behind a turn under way as a message of Feishu does, and a topic that ended and that Bridge
-  // started goes on with it. Only the topic that asked can; the topic must be one that can take a message.
+  // continue: the calling agent says more in a topic, either one it asked (request.topic matches that topic's askedBy) or one it did not
+  // (see messagingTopic, which only an agent in a topic of the owner's direct chat, or one Bridge has no record of, may do): the target's
+  // agent gets the text as its next message, tagged as coming from another agent (see signed), and the bot posts it in the target's thread
+  // first, when it has one; a topic in the background has none, and its message has no id of Feishu. It waits behind a turn under way as a
+  // message of Feishu does, and a topic that ended and that Bridge started goes on with it. The target must be one that can take a message.
+  // A topic the caller asked keeps answering every later final reply to it (see Topic.askedBy); a topic it did not ask owes it only the
+  // reply or the failure that answers this one message (see Topic.pendingHandbacks and Topics.handbackTargets), after which it owes it
+  // nothing more.
   async continueAsked(m: Machine, request: Record<string, unknown>): Promise<ContinueAnswer> {
-    const asker = await this.askingTopic(m, request);
-    const id = text(request.topic, 'topic（话题 ID，bridge-task ask 输出里的）');
+    const agent = this.deps.topics.callerAgent(m, request, 'bridge-task');
+    const id = text(request.topic, 'topic（话题 ID，bridge-task ask、agents 或 list 列出的）');
     const asked = this.store.data.topics.find((t) => t.id === id);
     if (!asked) throw Error(`没有这个话题：${id}`);
-    if (asked.askedBy !== asker.id) throw Error('只有提这个请求的话题能接着问：这个话题不是你的话题发起的');
+    const callerTopic = this.deps.topics.topicOfAgent(m, agent);
+    const asking = Boolean(callerTopic && asked.askedBy === callerTopic.id);
+    const caller = asking ? await this.askingTopic(m, request) : await this.messagingTopic(m, request, asked);
+    if (asked.resident) throw Error('常驻 Agent 的会话不能作为目标：它是所有者和它自己的会话，不能当作话题去问');
     const b = this.store.data.bindings.find((x) => x.id === asked.bindingId);
     if (!b || !b.enabled)
       throw Error(
@@ -403,12 +411,43 @@ export class AgentTasks {
     const body = askText(request.text);
     const a = this.deps.app(asked.appId);
     const messageId = asked.background ? '' : await this.postInThread(a, asked, body);
-    // The agent of the topic is not waited for: it may have to start, which takes minutes. What keeps the message from it is told to the thread,
-    // when there is one, and given back to the asking topic (see Topics.notifyFailure).
-    void this.deps.topics.deliver(a, b, asked, { messageId, content: body, fromAsker: true });
-    this.store.log('开话题', `${asked.background ? '后台' : b.name}：Agent 接着问了话题「${asked.title}」`);
+    // Recorded before the message goes to the agent, so that a reply that comes back before this call returns still finds it (see
+    // Topics.handbackTargets): the topic that asked keeps answering through askedBy, which this never touches; one that did not ask is owed
+    // this one reply, in the order its messages came relative to any others that did not ask either.
+    if (!asking) this.deps.topics.update(asked, { pendingHandbacks: [...(asked.pendingHandbacks ?? []), caller.id] });
+    // The agent of the topic is not waited for: it may have to start, which takes minutes. What keeps the message from it is told to the
+    // thread, when there is one, and given back to the topic that is owed it (see Topics.notifyFailure).
+    const fromAsker = asking ? (true as const) : { title: caller.title };
+    void this.deps.topics.deliver(a, b, asked, { messageId, content: body, fromAsker });
+    this.store.log(
+      '开话题',
+      `${asked.background ? '后台' : b.name}：Agent ${asking ? '接着问了' : '发了消息给'}话题「${asked.title}」`,
+    );
     if (asked.background) return { topicId: asked.id, title: asked.title, background: true };
     return { topicId: asked.id, chat: b.name, title: asked.title, messageId };
+  }
+  // The caller's own topic, for a message to asked, a topic that the caller did not ask: who may send one follows the same rule as
+  // bridge-task agents and history (see AgentHistory.allowCaller), since the risk is the same, that what the caller puts into another
+  // topic may be seen where it should not be, by the members of a group topic, or by the agent that asked a background topic or that
+  // runs an automation run and reads this one back as if it were its own. The caller must already have a topic of its own for the reply to
+  // come back to (see Handovers.handBackReply): an agent without one is told to bind one, as asking a new topic does (see askingTopic). It
+  // must not be asked itself: a message a topic sends to itself would never leave its own queue.
+  async messagingTopic(m: Machine, request: Record<string, unknown>, asked: Topic): Promise<Topic> {
+    try {
+      this.deps.history.allowCaller(m, request);
+    } catch (e) {
+      if (!('where' in e)) throw e;
+      throw messagingRefusal(e.where);
+    }
+    let topic: Topic;
+    try {
+      topic = await this.deps.topics.caller(m, request, 'bridge-task');
+    } catch (e) {
+      if (e.code !== 'no_topic') throw e;
+      throw Error('这个 Agent 还没有飞书话题，对方的回复没有地方交给它：先用 bridge-task bind 绑定一个话题，再发消息');
+    }
+    if (topic.id === asked.id) throw Error('不能把消息发给自己所在的话题');
+    return topic;
   }
   // Posts body, a message of the asking agent, as the bot in the thread of asked topic t of app a, where the people of its chat read it, and
   // resolves to the id of the message. Rejects with what to tell the agent when the bot cannot post.
@@ -473,6 +512,16 @@ function askText(v: unknown) {
   if (body.length > askTextLimit) throw Error(`text 超过 ${askTextLimit} 个字符，缩短后再试`);
   return body;
 }
+// Why an agent that AgentHistory.allowCaller refuses may not send a message to a topic it did not ask, worded for bridge-task ask --topic
+// instead of for agents and history: where names the same kind of agent that allowCaller already found (a group topic, a background
+// topic or an automation run), each with the risk of using this from there, in its style.
+const messagingRisks: Record<string, string> = {
+  群聊的话题里: '群里的人都能看到发出的消息，也看得到对方的回复',
+  后台话题里: '它自己的回复另有地方去，不该再向别的话题发消息',
+  自动化任务运行里: '它的输出该发到任务的聊天里，不该转去向别的话题发消息',
+};
+const messagingRefusal = (where: string) =>
+  Error(`${where}的 Agent 不能用 ask --topic 向没问过的话题发消息：${messagingRisks[where] ?? '不合适'}`);
 // The names of bindings, as the agent is told to choose from them; a disabled one is marked.
 const names = (bindings: Binding[]) =>
   bindings.map((b) => `「${b.name}」${b.enabled ? '' : '（已停用）'}`).join('、') || '没有';

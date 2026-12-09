@@ -136,6 +136,11 @@ export type EndRequest = { outcome: Outcome; reason: string; stateSeq: number | 
 // trusted caller handed digests of Feishu messages keeps digests until its agent is free to get them (see Handovers.hold).
 // A topic that an agent opened with bridge-task ask records that agent's topic as askedBy, to which it gives its final replies and the
 // failures it meets; the asking topic keeps what was given back as handbacks until its agent is free to get it (see Handovers.handBack).
+// A topic that got a message of bridge-task ask --topic from an agent that did not ask it (see AgentTasks.continueAsked) owes that
+// agent's topic its next final reply or the failure it meets, once, and keeps its id at the end of pendingHandbacks until then; a topic
+// that gets more than one such message before it answers the first keeps every sender's id, in the order the messages came, and answers
+// them in that order. This is besides askedBy, which a topic with one answers every later reply to for as long as it is asked, whether or
+// not it also owes a reply here (see Topics.handbackTargets).
 // A topic that bridge-task ask opened without naming a chat runs in the background: it has no thread in Feishu, so it has no root (rootId
 // is empty, and so is the id of each message that its agent gets), and nothing of it goes to Feishu: its replies and failures go only to
 // the topic that asked it. It belongs to the binding of the owner's direct chat, which routes it as it routes a topic of that chat (see
@@ -187,6 +192,7 @@ export type Topic = {
   // a topic that a message in a thread opened, whose agent gets the thread from its root. A topic without it counts from its creation.
   contextAt?: number;
   askedBy?: string;
+  pendingHandbacks?: string[];
   background?: true;
   handbacks?: Handback[];
   resident?: Resident;

@@ -420,21 +420,22 @@ export class Handovers {
     return Boolean(binding && openToMembers(binding));
   }
 
-  // Gives reply, a final reply of the agent of asked topic (one that bridge-task ask opened), to the topic that asked it.
-  handBackReply(asked: Topic, reply: string) {
-    this.handBack(asked, (as) => askedReply(as, reply));
+  // Gives reply, a final reply of the agent of asked topic, to askerId, the topic that is owed it (see Topics.handbackTargets): the topic
+  // that bridge-task ask opened it for, or one that sent it a message it did not ask for.
+  handBackReply(asked: Topic, reply: string, askerId: string) {
+    this.handBack(asked, askerId, (as) => askedReply(as, reply));
   }
 
-  // Gives reason, the failure that the thread of asked topic shows, to the topic that asked it, so that its agent does not wait for a
-  // reply that cannot come.
-  handBackFailure(asked: Topic, reason: string) {
-    this.handBack(asked, (as) => askedFailure(as, reason));
+  // Gives reason, the failure that the thread of asked topic shows, to askerId, the topic that is owed it (see Topics.handbackTargets), so
+  // that its agent does not wait for a reply that cannot come.
+  handBackFailure(asked: Topic, reason: string, askerId: string) {
+    this.handBack(asked, askerId, (as) => askedFailure(as, reason));
   }
 
-  // Keeps what the asked topic has to tell the topic that asked it (see askedBy) until the agent of that topic is free to get it (see
-  // handOver). What is not kept is still in the thread of the asked topic.
-  handBack(asked: Topic, text: (as: Asked) => string) {
-    const asker = this.deps.store.data.topics.find((x) => x.id === asked.askedBy);
+  // Keeps what asked topic has to tell the topic askerId names until the agent of that topic is free to get it (see handOver). What is
+  // not kept is still in the thread of the asked topic.
+  handBack(asked: Topic, askerId: string, text: (as: Asked) => string) {
+    const asker = this.deps.store.data.topics.find((x) => x.id === askerId);
     if (!asker) return;
     const as = this.askedAs(asked);
     // Each reply and each failure is handed back once where it happens (see Topics.relay and Topics.notifyFailure), so a fresh id names it.

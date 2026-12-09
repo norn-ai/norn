@@ -40,6 +40,12 @@ const unsupportedNotice = '暂不支持这类消息，目前只能转发文字�
 // The tag of a message that the agent of an asking topic sends into the topic it asked (see AgentTasks.ask). It is fixed text, so that no
 // name of a person can pass for it.
 const askerTag = '[发起话题的 Agent]';
+// The tag of a message that bridge-task ask --topic sends into a topic that did not ask it (see AgentTasks.continueAsked): it names the
+// title of the sender's own topic, since this target never opened that topic and the tag must not read as if it had.
+const otherAgentTag = (title: string) => `[来自话题「${title}」的 Agent]`;
+// The tag that msg.fromAsker carries into the prompt of its target (see Topics.signed).
+const askerTagOf = (fromAsker: true | { title: string }) =>
+  fromAsker === true ? askerTag : otherAgentTag(fromAsker.title);
 // How many of the messages that a resident session posted it keeps, to know a reply to one of them (see Topics.post). A day of turns posts a
 // COT and a reply or two each, well within this.
 const postedLimit = 500;
@@ -534,7 +540,9 @@ export class Topics {
       this.store.log('消息投递', `${a.name} → ${b.name}：${brief(e)}`, 'error');
       if (e.code === 'client_offline')
         await this.notifyFailure(a, t, offline(e, '这条消息没有发给 Agent，请稍后重发'), msg);
-      else if (msg.fromAsker) this.handovers.handBackFailure(t, '消息没有发给 Agent：' + brief(e));
+      else if (msg.fromAsker)
+        for (const to of this.handbackTargets(t))
+          this.handovers.handBackFailure(t, '消息没有发给 Agent：' + brief(e), to);
     }
   }
   // Runs task in the queue of topic t, after what is queued there, and resolves or rejects like it.
@@ -658,7 +666,7 @@ export class Topics {
   // run of a schedule, and for the owner in a binding for the owner only, the prompt is as it is. A message of the asking agent is always
   // tagged, since a member of the thread may write in it too.
   signed(b: Binding, msg: Message, prompt: string) {
-    if (msg.fromAsker) return `${askerTag} ${prompt}`;
+    if (msg.fromAsker) return `${askerTagOf(msg.fromAsker)} ${prompt}`;
     const { sender } = msg;
     return sender && (!sender.owner || openToMembers(b)) ? `${senderTag(sender)} ${prompt}` : prompt;
   }
@@ -859,12 +867,22 @@ export class Topics {
   // did not go out, or to nothing for a topic in the background, which has no thread: the topic that asked it is the only one to get its
   // replies. A reply is never delivered twice: the caller keeps its seq.
   async relay(t: Topic, r: Pick<AgentReply, 'text' | 'truncated'>) {
-    // First, so that the topic that asked still hears of a reply that the thread could not take.
-    if (t.askedBy) this.handovers.handBackReply(t, r.text);
+    // First, so that every topic that is owed this reply still hears of it when the thread could not take it.
+    for (const to of this.handbackTargets(t)) this.handovers.handBackReply(t, r.text, to);
     const task = this.task(t),
       output = this.tasks.addOutput(task, { text: r.text, ...(r.truncated && { truncated: true }) });
     if (t.background) return undefined;
     return this.tasks.deliver(output.id, { sink: threadSinkName, to: task });
+  }
+  // The topics that are owed the next final reply or failure of topic t: the topic that asked it, for as long as it keeps asking
+  // (t.askedBy, which this leaves as it is, since every later reply goes to the same place), and the first of pendingHandbacks, the
+  // topics that sent t a message it did not ask for (see AgentTasks.continueAsked), which this takes off the list, since each is owed
+  // only once; a topic that asked t and also sent it such a message still gets this reply twice, once for each. Both lists are usually
+  // empty, so this is usually nothing.
+  handbackTargets(t: Topic): string[] {
+    const [next, ...rest] = t.pendingHandbacks ?? [];
+    if (next !== undefined) this.update(t, { pendingHandbacks: rest });
+    return [...(t.askedBy ? [t.askedBy] : []), ...(next !== undefined ? [next] : [])];
   }
   target(t: Topic) {
     const m = this.machine(t.machineId);
@@ -879,7 +897,7 @@ export class Topics {
   // the topic that asked (see Handovers.handBack).
   async notifyFailure(a: App, t: Topic, text: string, msg: Message) {
     await this.notify(a, t, text);
-    if (msg.fromAsker) this.handovers.handBackFailure(t, text);
+    if (msg.fromAsker) for (const to of this.handbackTargets(t)) this.handovers.handBackFailure(t, text, to);
   }
   // Posts text as a notice where the messages of topic t go (see post). A topic in the background has no thread, and the log keeps what
   // it would have said, where the owner reads it in the console; what its asking agent needs to know of a failure is given back to it (see

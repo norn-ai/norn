@@ -648,15 +648,20 @@ test('bridge-task ask --topic goes to a busy agent like a message of Feishu, sta
     f.close();
   }
 });
-test('bridge-task ask --topic refuses a caller that is not the asker, a topic that does not exist, a caller without a topic, a bad text, a chat that is gone and a bot that cannot post', async () => {
+test('bridge-task ask --topic refuses a caller in a group topic that did not ask, a topic that does not exist, a caller without a topic, a bad text, a chat that is gone and a bot that cannot post', async () => {
   const f = await askFixture();
   try {
     await f.ask();
     const b = await f.asked();
     await f.send({ messageId: 'om_2', content: '另一个话题', mentionedBot: true });
     const other = f.store.data.topics.find((t) => t.rootId === 'om_2')!;
-    await assert.rejects(f.again({ agent: other.agent, topic: b.id }), /只有提这个请求的话题能接着问/);
-    await assert.rejects(f.again({ topic: f.t.id }), /只有提这个请求的话题能接着问/);
+    // Neither other nor f.t asked b, and both are group topics, so sending to b is refused like agents and history refuse reading from
+    // a group topic, whoever opened it; f.t sending to itself meets the same refusal first.
+    await assert.rejects(
+      f.again({ agent: other.agent, topic: b.id }),
+      /群聊的话题里的 Agent 不能用 ask --topic 向没问过的话题发消息/,
+    );
+    await assert.rejects(f.again({ topic: f.t.id }), /群聊的话题里的 Agent 不能用 ask --topic 向没问过的话题发消息/);
     await assert.rejects(f.again({ topic: 'nope' }), /没有这个话题/);
     await assert.rejects(f.again({ agent: 'w9', topic: b.id }), /还没有飞书话题.*bridge-task bind/s);
     await assert.rejects(f.again({ topic: b.id, text: ' ' }), /需要 text/);

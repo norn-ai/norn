@@ -525,7 +525,7 @@ test('bridge-task ask reports a form that is neither of its two, a missing or bl
     await client.close();
   }
 });
-test('bridge-task --help describes ask: both forms, that without a chat it asks in the background where Feishu shows nothing, that it takes the chat, the project and the configuration as open does, that the text is public to a chat, that the replies arrive by themselves and only the asker continues, and what to do on each refusal', () => {
+test('bridge-task --help describes ask: both forms, that without a chat it asks in the background where Feishu shows nothing, that it takes the chat, the project and the configuration as open does, that the text is public to a chat, that the replies arrive by themselves and only the asker keeps hearing every one, and what to do on each refusal', () => {
   for (const fact of [
     '  bridge-task ask [--chat <聊天名称>] [--project <项目名称>] [--agent-config <配置名称>] --title <标题> --text <请求>',
     '  bridge-task ask --topic <话题 ID> --text <消息>',
@@ -541,15 +541,29 @@ test('bridge-task --help describes ask: both forms, that without a chat it asks 
     '有 N 个单聊、没有可用的单聊（open、ask）',
     '没有名为「…」的项目、没有名为「…」的 Agent 配置（open、ask）',
     '聊天里的人都能看到',
-    '不要带所有者私下的对话',
+    '不要带所有者私下单聊里的内容',
     '不要用 ol 去读',
-    '只有提出请求的话题',
     '3000',
     '还没有飞书话题',
     '群成员开的话题不能向别的聊天提请求',
     '不能接着问',
+    // The widened --topic: it can reach a topic the caller never asked, taking its id from agents or list; who may send follows the
+    // same line as agents and history; the sender's own tag names its topic instead of claiming it opened the target; only the one
+    // reply that answers this message comes back, once; a group thread shows it to everyone; and it must not stand in for bridge-message.
+    '--topic --text 的形式：给一个话题的 Agent 发一条消息，话题 ID 用 bridge-task agents 或 list 列出的那个，不限于你自己问过的话题',
+    '[来自话题「<你的话题标题>」的 Agent]',
+    '只有回应这条消息的那一条回复（或者没能处理的原因）交给你一次',
+    '不能把消息发给自己所在的话题，也不能发给常驻 Agent 的会话',
+    '给你没问过的话题发消息时，谁能发和 bridge-task agents、history 是同一条线',
+    '不要用 bridge-message：那是以所有者的身份发消息，给另一个 Agent 下指示不该冒充所有者',
+    '没有这个话题（ask --topic）',
+    '不能把消息发给自己所在的话题（ask --topic）',
+    '常驻 Agent 的会话不能作为目标（ask --topic）',
+    '不能用 ask --topic 向没问过的话题发消息',
   ])
     assert.ok(usage.includes(fact), fact);
+  // The old blanket refusal (only the asking topic may continue) no longer applies: the widened form may send to a topic it never asked.
+  assert.ok(!usage.includes('只有提这个请求的话题能接着问'), '只有提这个请求的话题能接着问');
   // A request that cannot be continued is asked again in whichever chat fits, not necessarily one named with --chat.
   assert.ok(!usage.includes('ask --chat'), 'ask --chat');
 });

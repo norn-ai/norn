@@ -214,13 +214,14 @@ export class Lifecycle {
     return this.awaitsTopic(t) || this.deps.draftsWaiting(t);
   }
 
-  // Whether a topic that topic t asked (see Topic.askedBy) or opened (see Topic.openedBy) works on something that it will tell t of: it
-  // starts, or it is ready and the latest list of its machine did not find its agent idle (see watchIdle). Once that agent is idle, what
-  // the topic says next comes from a turn that someone else starts, which t need not stay for.
+  // Whether a topic that topic t asked (see Topic.askedBy), opened (see Topic.openedBy) or sent a message that it did not ask for (see
+  // Topic.pendingHandbacks and AgentTasks.continueAsked) works on something that it will tell t of: it starts, or it is ready and the
+  // latest list of its machine did not find its agent idle (see watchIdle). Once that agent is idle, what the topic says next comes from a
+  // turn that someone else starts, which t need not stay for.
   awaitsTopic(t: Topic) {
     return this.deps.store.data.topics.some(
       (x) =>
-        (x.askedBy === t.id || x.openedBy === t.id) &&
+        (x.askedBy === t.id || x.openedBy === t.id || x.pendingHandbacks?.includes(t.id)) &&
         (x.state === 'starting' || (x.state === 'ready' && !x.idleSince)),
     );
   }

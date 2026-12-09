@@ -197,8 +197,10 @@ export class AgentHistory {
 // The id of an agent that works in no topic: its machine's name and its reference.
 const agentId = (m: Machine, ref: string) => `${m.name}/${ref}`;
 const offline = (m: Machine) => Error(`机器 ${m.name} 的客户端不在线，读不了它上面的对话`);
+// Tagged with where, the kind of agent that is refused, so that a caller that reuses allowCaller for a reason of its own (see
+// AgentTasks.messagingTopic) can tell what was refused apart from any other error and word its own refusal around it.
 const refusal = (where: string, risk: string) =>
-  Error(`${where}的 Agent 不能用 agents 和 history：读到的内容可能被${risk}`);
+  Object.assign(Error(`${where}的 Agent 不能用 agents 和 history：读到的内容可能被${risk}`), { where });
 // The number of entries that history asks, within 1 and historyMost.
 function limitOf(v: unknown) {
   if (v === undefined) return historyDefault;
