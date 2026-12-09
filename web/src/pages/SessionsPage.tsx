@@ -121,7 +121,9 @@ function SessionDetail({ topic, source }: { topic: ConsoleTopic; source: string 
                   <dd className="mono">{detail.branch || '—'}</dd>
                 </div>
               </dl>
-              {detail.state === 'failed' && detail.error && <p className="detail-error">{detail.error}</p>}
+              {['failed', 'closed'].includes(detail.state) && detail.error && (
+                <p className="detail-error">{detail.error}</p>
+              )}
             </PropSection>
 
             <PropSection

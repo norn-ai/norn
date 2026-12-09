@@ -133,6 +133,25 @@ export class Lifecycle {
     await this.wrapUp(a, t, reason);
   }
 
+  // Ends ready topic t because its root message was withdrawn before Bridge could use it: creating its COT or replying under it is
+  // refused by Feishu, and @larksuite/channel would otherwise answer a reply by falling back to a new top-level message in the chat,
+  // under nobody's eyes (see isRootWithdrawn and reply in platform.ts). Closes the agent of t too, since nothing it says can reach the
+  // owner through this topic any more; the chat gets nothing, since there is no message left to answer under, and the reason shows in
+  // t.error and the log for the console. Idempotent: a topic that is not ready any more (already ending, or ended by an earlier call for
+  // the same reason) is left alone, since the message that was withdrawn cannot be withdrawn twice. Never rejects.
+  async abandonWithdrawnRoot(a: App, t: Topic) {
+    if (t.state !== 'ready') return;
+    const reason = '发起的消息已撤回';
+    try {
+      await this.deps.runtime.close(this.deps.target(t), t.agent);
+    } catch (e) {
+      this.deps.store.log('话题结束', `${t.agentName}：${reason}，未能关闭 Agent，${brief(e)}`, 'error');
+    }
+    this.deps.update(t, { error: reason });
+    await this.end(a, t, undefined, reason);
+    this.deps.store.log('话题结束', `${t.agentName}：${reason}，已结束话题`);
+  }
+
   // What a topic leaves behind when its agent is gone, ended or replaced: the digests and what other topics gave back that wait for it are
   // dropped, its open COT shows the run failed with reason, its reactions are removed, its request cards show 已失效 and the directory of
   // its attachments is removed. A session of the resident agent holds none of what waits for the resident, which its inbox keeps for the

@@ -1,11 +1,12 @@
 import test from 'node:test';
 import { Readable } from 'node:stream';
-import { normalizeApp, routable, supported, forwardable, channelCache } from './platform.ts';
+import { normalizeApp, routable, supported, forwardable, channelCache, isRootWithdrawn } from './platform.ts';
 import { normalize } from '@larksuite/channel';
 import type { App, TriggerMessage } from '../store/state.ts';
 import type { NormalizedMessage, LarkChannelOptions } from '@larksuite/channel';
 import {
   allowed,
+  type ApiRequest,
   assert,
   fakeChannel,
   type Handlers,
@@ -285,9 +286,9 @@ test('platform channels listen for messages, card clicks, group renames and conn
     f.close();
   }
 });
-test('replies go into the topic thread as cards, resolve to their message id and fail without a connected channel; cards are updated the same way', async () => {
+test('replies go into the topic thread as a card through the raw reply OpenAPI, resolve to their message id and fail without a connected channel; cards are updated the same way', async () => {
   const f = platformFixture(),
-    sent: unknown[][] = [],
+    requests: ApiRequest[] = [],
     updates: unknown[][] = [];
   try {
     await assert.rejects(f.platforms.reply(allowed, 'oc_1', 'om_1', { card: { schema: '2.0' } }), /飞书未连接/);
@@ -296,9 +297,11 @@ test('replies go into the topic thread as cards, resolve to their message id and
       'a',
       runtimeOf({
         getConnectionStatus: () => ({ state: 'connected' }),
-        send: async (...args: unknown[]) => {
-          sent.push(args);
-          return { messageId: 'om_r' + sent.length };
+        rawClient: {
+          request: async (o: ApiRequest) => {
+            requests.push(o);
+            return { code: 0, data: { message_id: 'om_r' + requests.length } };
+          },
         },
         updateCard: async (...args: unknown[]) => {
           updates.push(args);
@@ -307,15 +310,66 @@ test('replies go into the topic thread as cards, resolve to their message id and
     );
     assert.equal(await f.platforms.reply(allowed, 'oc_1', 'om_1', { card: { schema: '2.0' } }), 'om_r1');
     assert.equal(await f.platforms.reply(allowed, 'oc_1', 'om_1', { card: { schema: '2.0', body: {} } }), 'om_r2');
-    assert.deepEqual(sent, [
-      ['oc_1', { card: { schema: '2.0' } }, { replyTo: 'om_1', replyInThread: true }],
-      ['oc_1', { card: { schema: '2.0', body: {} } }, { replyTo: 'om_1', replyInThread: true }],
+    assert.deepEqual(requests, [
+      {
+        method: 'POST',
+        url: '/open-apis/im/v1/messages/om_1/reply',
+        data: { content: JSON.stringify({ schema: '2.0' }), msg_type: 'interactive', reply_in_thread: true },
+      },
+      {
+        method: 'POST',
+        url: '/open-apis/im/v1/messages/om_1/reply',
+        data: {
+          content: JSON.stringify({ schema: '2.0', body: {} }),
+          msg_type: 'interactive',
+          reply_in_thread: true,
+        },
+      },
     ]);
     assert.equal(await f.platforms.updateCard(allowed, 'om_r2', { schema: '2.0', body: {} }), undefined);
     assert.deepEqual(updates, [['om_r2', { schema: '2.0', body: {} }]]);
   } finally {
     f.close();
   }
+});
+test('a reply whose root message was withdrawn rejects as Feishu answered it, instead of channel.send falling back to a plain top-level message in the chat', async () => {
+  const f = platformFixture(),
+    requests: ApiRequest[] = [];
+  try {
+    f.platforms.runtime.set(
+      'a',
+      runtimeOf({
+        getConnectionStatus: () => ({ state: 'connected' }),
+        rawClient: {
+          request: async (o: ApiRequest) => {
+            requests.push(o);
+            throw Object.assign(Error('request failed'), {
+              response: { status: 400, data: { code: 230011, msg: 'The message was withdrawn.' } },
+            });
+          },
+        },
+      }),
+    );
+    await assert.rejects(
+      f.platforms.reply(allowed, 'oc_1', 'om_1', { card: { schema: '2.0' } }),
+      (e: unknown) => isRootWithdrawn(e) && e instanceof Error && (e as { code?: unknown }).code === 230011,
+    );
+    // Only the reply itself was called: no fallback request without replyTo went out to post a plain message.
+    assert.equal(requests.length, 1);
+  } finally {
+    f.close();
+  }
+});
+test('isRootWithdrawn recognizes every shape Feishu uses to say a root message was withdrawn, and nothing else', () => {
+  assert.equal(isRootWithdrawn(Object.assign(Error('x'), { code: 10011 })), true);
+  assert.equal(isRootWithdrawn(Object.assign(Error('x'), { code: 230011 })), true);
+  assert.equal(isRootWithdrawn(Object.assign(Error('x'), { code: 230017 })), true);
+  assert.equal(isRootWithdrawn(Object.assign(Error('x'), { code: 230020 })), true);
+  assert.equal(isRootWithdrawn(Error('飞书接口错误 10011：The message was withdrawn, ext=…')), true);
+  assert.equal(isRootWithdrawn({ response: { data: { msg: 'The message was withdrawn.' } } }), true);
+  assert.equal(isRootWithdrawn(Object.assign(Error('x'), { code: 99991672 })), false);
+  assert.equal(isRootWithdrawn(Error('飞书未连接')), false);
+  assert.equal(isRootWithdrawn(null), false);
 });
 test('a message of the bot outside any thread goes into the chat as a card without replyTo and resolves to its message id, which can root a topic; it fails without a connected channel', async () => {
   const f = platformFixture(),

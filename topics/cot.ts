@@ -1,4 +1,5 @@
 import { createCot, updateCot, completeCot, runStarted, runFinished, runError, status, steps } from '../feishu/cot.ts';
+import { isRootWithdrawn } from '../feishu/platform.ts';
 import { turnEnded, waits } from './agent-status.ts';
 import { brief } from './notices.ts';
 import type { Store } from '../store/core.ts';
@@ -26,6 +27,7 @@ export type CotDeps = {
   update: (t: Topic, fields: Partial<Topic>) => void;
   keepPosted: (t: Topic, id: string) => void;
   dropReaction: (t: Topic, r?: Reaction | null | '') => Promise<void>;
+  abandonWithdrawnRoot: (a: App, t: Topic) => Promise<void>;
 };
 
 // Drives the Chain-of-Thought (COT) execution progress message for each turn of a topic: creating it when a prompt is accepted, streaming
@@ -42,13 +44,16 @@ export class Cot {
   // of a resident session is in the main flow of the direct chat, where the resident talks, and counts as one of its messages. Its record
   // holds the COT, the message it answers, the prompt's stateSeq that tells when the turn ends (see turnEnded), the seq of the latest
   // tool call it shows, from those after the prompt, and whether it shows the agent waiting for a confirmation. The COT takes the place of
-  // the message's reaction; one that cannot be created leaves the reaction. Never rejects.
+  // the message's reaction; one that cannot be created leaves the reaction. A root message that was withdrawn before the COT could be
+  // created abandons the topic instead (see isRootWithdrawn and Lifecycle.abandonWithdrawnRoot): Feishu refuses every call under it, so
+  // nothing Bridge does from here on can reach the chat anyway. Never rejects.
   async open(a: App, t: Topic, origin: string, agent: AgentState) {
     if (t.cot || t.state !== 'ready') return;
     let cot;
     try {
       cot = await createCot((o) => this.deps.request(a, o), t.chatId, origin, { inThread: !t.resident });
     } catch (e) {
+      if (isRootWithdrawn(e)) return this.deps.abandonWithdrawnRoot(a, t);
       this.deps.store.log('执行过程', `${t.agentName}：未能创建 COT，${brief(e)}`, 'error');
       return;
     }

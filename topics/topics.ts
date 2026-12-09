@@ -1,7 +1,7 @@
 import { uuid, enqueue } from '../store/core.ts';
 import { clip } from '../feishu/request-cards.ts';
 import { notice } from '../feishu/message-cards.ts';
-import { bareMention, supported } from '../feishu/platform.ts';
+import { bareMention, isRootWithdrawn, supported } from '../feishu/platform.ts';
 import { titleOf } from '../feishu/attachments.ts';
 import { slash } from './commands.ts';
 import { readTimeoutMs } from '../feishu/thread-context.ts';
@@ -224,6 +224,7 @@ export class Topics {
       update: (t, fields) => this.update(t, fields),
       keepPosted: (t, id) => this.keepPosted(t, id),
       dropReaction: (t, r) => this.reactions.drop(t, r),
+      abandonWithdrawnRoot: (a, t) => this.lifecycle.abandonWithdrawnRoot(a, t),
     });
     this.attachments = new Attachments({
       store,
@@ -915,11 +916,20 @@ export class Topics {
   // under its open COT, else the latest that the owner gave it) and as a plain message when the turn answers none (see turnOrigin). A
   // resident session records the message, so that a reply to it reaches the resident (see inResidentConversation). Rejects when Feishu
   // refuses it, and with the code no_thread for a topic in the background, which has nowhere to post: what would show in its thread is left
-  // out before it gets here (see background.ts), and anything else fails rather than reach Feishu.
+  // out before it gets here (see background.ts), and anything else fails rather than reach Feishu. A topic's root message that was
+  // withdrawn is abandoned instead of retried elsewhere (see isRootWithdrawn and Lifecycle.abandonWithdrawnRoot); the rejection still goes
+  // to the caller, so a failed delivery is logged as it always is.
   async post(t: Topic, content: { card: object }) {
     if (t.background) throw Object.assign(Error(noThread), { code: 'no_thread' });
     const a = this.app(t.appId);
-    if (!t.resident) return this.reply(a, t.chatId, t.rootId, content);
+    if (!t.resident) {
+      try {
+        return await this.reply(a, t.chatId, t.rootId, content);
+      } catch (e) {
+        if (isRootWithdrawn(e)) await this.lifecycle.abandonWithdrawnRoot(a, t);
+        throw e;
+      }
+    }
     const answered = t.cot?.origin ?? t.resident.replyTo;
     const id = answered ? await this.quote(a, t.chatId, answered, content) : await this.send(a, t.chatId, content);
     this.keepPosted(t, id);

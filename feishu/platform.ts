@@ -63,6 +63,21 @@ export async function openApi(channel: LarkChannel, options: OpenApiOptions) {
     throw Object.assign(Error(`飞书接口错误 ${d.code}：${d.msg || ''}`), { code: d.code });
   return d?.data ?? d;
 }
+// Feishu's codes for a call whose root message was already withdrawn: creating a COT under it answers 10011 (see createCot in cot.ts),
+// replying under it one of 230011, 230017 or 230020. Some answers carry no business code at all, only an HTTP 400 whose body says "The
+// message was withdrawn" in English, so isRootWithdrawn also checks the message text, in whichever field carries it: the message of an
+// error that openApi already unwrapped into its own {飞书接口错误 code：msg} shape, or the raw response body of one it could not (see
+// openApi, which rethrows as it came when the body has no numeric code).
+const withdrawnRootCodes = new Set([10011, 230011, 230017, 230020]);
+export function isRootWithdrawn(e: unknown): boolean {
+  const code = (e as { code?: unknown } | null)?.code;
+  if (typeof code === 'number' && withdrawnRootCodes.has(code)) return true;
+  const message = [
+    (e as { message?: unknown } | null)?.message,
+    (e as { response?: { data?: { msg?: unknown } } } | null)?.response?.data?.msg,
+  ].find((m): m is string => typeof m === 'string');
+  return message != null && /withdrawn/i.test(message);
+}
 // Raster types only: an SVG can carry script and avatars are served from the console's own origin.
 const avatarTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 // SDK event IDs can be identical when a message mentions two apps. Keep their caches separate.
@@ -807,9 +822,19 @@ export class Platforms {
     return this.onCardAction(a, evt as Click);
   }
   // A reply inside the topic thread; replying in thread is what turns a plain group message into a topic. content is {card} with a card
-  // JSON, which goes out as one message whatever its size; resolves to the id of the message sent.
+  // JSON, which goes out as one message whatever its size; resolves to the id of the message sent. Calls the OpenAPI directly (see
+  // openApi), not channel's own send: channel's sendOneWithFallback drops replyTo and falls back to a plain top-level message in the chat
+  // when rootId's message was withdrawn, which would answer where nobody is looking any more and, for a topic, duplicate whatever else
+  // already answered the same event. Bridge instead lets the rejection through, so the caller can end the topic instead of posting
+  // anywhere (see isRootWithdrawn and Lifecycle.abandonWithdrawnRoot).
   async reply(a: App, chatId: string, rootId: string, content: { card: object }) {
-    return (await this.connected(a).send(chatId, content, { replyTo: rootId, replyInThread: true })).messageId;
+    const d = await openApi(this.connected(a), {
+      method: 'POST',
+      url: `/open-apis/im/v1/messages/${encodeURIComponent(rootId)}/reply`,
+      data: { content: JSON.stringify(content.card), msg_type: 'interactive', reply_in_thread: true },
+    });
+    if (!d?.message_id) throw Error('飞书未返回 message_id');
+    return d.message_id as string;
   }
   // A reply in the main flow of the chat that quotes message messageId, without opening a thread under it, which is how the resident agent
   // of a direct chat answers (see Topics.post). content is {card} like for reply; resolves to the id of the message sent.
