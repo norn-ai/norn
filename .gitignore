@@ -7,3 +7,6 @@
 /web/dist/
 
 /.local/
+
+# Worktrees that Claude Code creates for subagents inside the repository.
+/.claude/worktrees/
