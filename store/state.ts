@@ -383,6 +383,38 @@ export type Run = {
   messageCount?: number;
   manual?: true;
 };
+// Why a run that a service asked for through the interface failed (see ApiRuns): the agent did not start, the run took longer than its time
+// allows, the agent waited for an answer that nobody can give, the agent exited or was gone, or the control plane restarted meanwhile.
+export const apiRunFailures = ['start_failed', 'timeout', 'blocked', 'exited', 'interrupted'] as const;
+export type ApiRunFailure = (typeof apiRunFailures)[number];
+// A run that a service asked for through the interface (see ApiRuns): a fresh agent of an agent configuration that does one prompt and ends.
+// The record keeps the name of the configuration and the machine and kind of the agent, so that it outlives a change of the configuration,
+// and what it takes to read the conversation after the temporary workspace is gone (machine, kind, session, cwd). stateSeq and replySeq are
+// the position of the agent when it was prompted. leftover marks a run that failed while Bridge was down: its agent and workspace are not
+// released yet.
+export type ApiRun = {
+  id: string;
+  configId: string;
+  configName: string;
+  label?: string;
+  machineId: string;
+  kind: Kind;
+  state: 'starting' | 'running' | 'done' | 'failed';
+  startedAt: number;
+  endedAt?: number;
+  timeoutMs: number;
+  reply?: string;
+  failure?: ApiRunFailure;
+  reason?: string;
+  agent?: string;
+  agentName: string;
+  workspaceId: string;
+  cwd?: string;
+  session?: string;
+  stateSeq?: number;
+  replySeq?: number;
+  leftover?: true;
+};
 // The index entry of a skill of the platform (see skills.ts).
 export type Skill = { name: string; description: string; preload: boolean; digest: string };
 export type Log = { at: number; kind: string; message: string; level: 'info' | 'error' };
@@ -402,5 +434,6 @@ export type State = {
   logs: Log[];
   notices: KeptNotice[];
   residentInboxes: ResidentInbox[];
+  apiRuns: ApiRun[];
   defaultAgentConfigId?: string;
 };

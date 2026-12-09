@@ -1389,3 +1389,70 @@ test("an update is the owner's alone: the access key or the console may ask for 
     fs.rmSync(dir, { recursive: true });
   }
 });
+test('runs through the interface are for the access key and the console alone: a machine token or nothing is refused, and the key reaches submitting, listing, waiting for and reading a run with their refusals as codes', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-')),
+    state = path.join(dir, 'state'),
+    port = await freePort(),
+    origin = `http://127.0.0.1:${port}`;
+  fs.mkdirSync(state);
+  fs.writeFileSync(
+    path.join(state, 'state.json'),
+    JSON.stringify({ machines: [{ id: 'm', name: 'machine-b', enabled: true }] }),
+  );
+  const server = await bridgeServer(state, port, { BRIDGE_URL: '' });
+  try {
+    const key = fs.readFileSync(path.join(state, 'access-key'), 'utf8').trim();
+    const call = async (
+      p: string,
+      token: string,
+      body?: object,
+      headers: Record<string, string> = {},
+    ): Promise<Answer> => {
+      const r = await fetch(origin + p, {
+        method: body ? 'POST' : 'GET',
+        headers: { ...(token && { authorization: 'Bearer ' + token }), ...headers },
+        body: body && JSON.stringify(body),
+      });
+      return { status: r.status, body: await r.json() };
+    };
+    const { token } = JSON.parse((await call('/api/machines/token', key, { id: 'm' })).body.config);
+    const unauthorized = { status: 401, body: { error: '请先登录' } };
+    for (const who of ['', token, 'wrong']) {
+      assert.deepEqual(await call('/api/runs', who), unauthorized, `list ${who}`);
+      assert.deepEqual(
+        await call('/api/runs', who, { config: 'x', prompt: 'y' }, { origin }),
+        unauthorized,
+        `submit ${who}`,
+      );
+      assert.deepEqual(await call('/api/runs/abc?wait=1', who), unauthorized, `get ${who}`);
+      assert.deepEqual(await call('/api/runs/abc/conversation', who), unauthorized, `conversation ${who}`);
+    }
+    assert.deepEqual(await call('/api/runs', key), { status: 200, body: { runs: [] } });
+    assert.deepEqual(await call('/api/runs?limit=0', key), {
+      status: 400,
+      body: { error: 'limit 应为 1 到 200 的整数', code: 'invalid_request' },
+    });
+    assert.deepEqual(await call('/api/runs', key, { config: 'x', prompt: ' ' }), {
+      status: 400,
+      body: { error: 'prompt 不能为空', code: 'invalid_request' },
+    });
+    assert.deepEqual(await call('/api/runs', key, { config: '没有这套', prompt: '你好' }), {
+      status: 404,
+      body: { error: '没有名为「没有这套」的 Agent 配置', code: 'config_not_found' },
+    });
+    assert.equal((await call('/api/runs/abc?wait=61', key)).body.code, 'invalid_request');
+    assert.equal((await call('/api/runs/abc?wait=1', key)).body.code, 'run_not_found');
+    assert.equal((await call('/api/runs/abc/conversation?limit=5', key)).status, 404);
+    // The console reaches them with its session.
+    const login = await fetch(origin + '/api/login', {
+      method: 'POST',
+      headers: { origin },
+      body: JSON.stringify({ key }),
+    });
+    const cookie = login.headers.get('set-cookie')!.split(';')[0];
+    assert.deepEqual(await call('/api/runs', '', undefined, { cookie }), { status: 200, body: { runs: [] } });
+  } finally {
+    await server.stop();
+    fs.rmSync(dir, { recursive: true });
+  }
+});

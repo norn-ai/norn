@@ -14,7 +14,7 @@ import type { ConfigChoice } from './agent-configs.ts';
 // Shared routing and agent startup pipeline used by both Topics and Schedules.
 
 // The group under which the runtime keeps the agents of a binding, such as the workspace of herdr.
-export const groupLabel = (b: Binding) => '飞书 · ' + b.name;
+export const groupLabel = (b: Pick<Binding, 'name'>) => '飞书 · ' + b.name;
 
 // How long preparing a workspace (a clone and a fetch) and a launch may take.
 export const workspaceTimeoutMs = 600000;
@@ -198,11 +198,12 @@ export async function startAgentSession(
     agentName,
     title,
     resume,
+    group,
     onWorkspace,
     onAgent,
   }: {
     machine: Machine;
-    binding: Binding;
+    binding: Pick<Binding, 'name'>;
     config: AgentConfig;
     project: Project | undefined;
     workspaceId: string;
@@ -211,6 +212,8 @@ export async function startAgentSession(
     agentName: string;
     title: string;
     resume?: { id: string; dir?: string };
+    // The group that the runtime keeps the agent under, the binding's by default; a run that belongs to no chat names its own.
+    group?: string;
     onWorkspace?: (dir: string) => void;
     onAgent?: (ref: string) => void;
   },
@@ -258,7 +261,14 @@ export async function startAgentSession(
       },
       { timeoutMs: launchTimeoutMs },
     );
-    const start = { kind: config.kind, name: agentName, cwd: dir, group: groupLabel(binding), title, command: args };
+    const start = {
+      kind: config.kind,
+      name: agentName,
+      cwd: dir,
+      group: group ?? groupLabel(binding),
+      title,
+      command: args,
+    };
     try {
       const agent = await deps.runtime.start(machine, start);
       onAgent?.(agent);

@@ -30,6 +30,7 @@ import { Topics } from '../topics/topics.ts';
 import { Skills, requestLimit } from '../skill-platform/skills.ts';
 import { Schedules } from '../schedules/schedules.ts';
 import { ApiTopics } from '../topics/api-topics.ts';
+import { ApiRuns } from '../topics/api-runs.ts';
 import { ApiSetup } from './api-setup.ts';
 import { ApiDigests } from '../topics/api-digests.ts';
 import { ApiResident } from '../topics/api-resident.ts';
@@ -121,6 +122,7 @@ async function refresh(m: Machine) {
       // Topic agents' new replies and requests go back to Feishu; this does not wait for them and never throws.
       topics.sync(m, agents);
       schedules.sync(m, agents);
+      apiRuns.sync(m, agents);
       // Its runtime answers now: the notices kept for it go (see Network.flush), which never rejects.
       void network.flush(m);
     } catch (e) {
@@ -191,7 +193,7 @@ const topics = new Topics(store, {
     replyChain: (...args) => platforms.replyChain(...args),
     message: (...args) => platforms.message(...args),
     members: (...args) => platforms.members(...args),
-    isHeldBySchedule: (machineId, ref) => schedules.isActiveAgent(machineId, ref),
+    isHeldBySchedule: (machineId, ref) => schedules.isActiveAgent(machineId, ref) || apiRuns.holds(machineId, ref),
     findScheduleMessage: (bindingId, messageIds) => schedules.findSentMessage(bindingId, messageIds),
   }),
   chatBindings = new ChatBindings(store, {
@@ -246,6 +248,18 @@ const schedules = new Schedules(store, {
   app: (id) => platforms.app(id),
   send: (...args) => platforms.send(...args),
   members: (...args) => platforms.members(...args),
+});
+// The runs that services ask for through the interface, which follow the same polls as the runs of schedules.
+const apiRuns = new ApiRuns(store, {
+  runtime,
+  prepareWorkspace: ops.prepareWorkspace,
+  removeWorkspace: ops.removeWorkspace,
+  prepareLaunch: ops.prepareLaunch,
+  placeSkills: (...args) => skills.place(...args),
+  knowledgeForProject,
+  machine,
+  online: (m) => clients.online(m.id),
+  readTranscript: (m, params, options) => ops.readTranscript(m, params, options),
 });
 const apiTopics = new ApiTopics(store, {
     topics,
@@ -511,6 +525,17 @@ const server = http.createServer(async (req, res) => {
       const { status, body: answer } = apiResident.answer(await body(req));
       return json(res, status, answer);
     }
+    // The runs that a service asks for (see ApiRuns), for the access key and the console alike, and never for an agent or a machine: they have
+    // neither, and what a run does is whatever its configuration allows.
+    if (p === '/api/runs' || p.startsWith('/api/runs/')) {
+      const { status, body: answer } = await apiRuns.answer(
+        req.method!,
+        p.slice('/api/runs'.length),
+        url.searchParams,
+        () => body(req, 200000),
+      );
+      return json(res, status, answer);
+    }
     // The setup of a group that the owner's scripts do without posting in it (see ApiSetup), with the access key only: a schedule made here
     // skips the owner's confirm card, so only the owner's own key may do it, and the console has no use for it.
     if (p === '/api/bindings/add' || p === '/api/schedules/add') {
@@ -743,6 +768,8 @@ const poll = setInterval(() => {
 // The workspaces of topics that ended long ago are removed once a day (see Lifecycle.sweep); the first sweep waits for the clients to connect.
 // Held drafts whose time is up go to the owner, and cards that could not be posted are tried again (see Messages.sweep).
 const judging = setInterval(() => void messages.sweep(), 5000);
+// Runs through the interface that took too long, were interrupted by a restart or are old are looked at every 10 seconds (see ApiRuns.tick).
+const runTicking = setInterval(() => void apiRuns.tick(), 10000);
 const sweeping = setInterval(() => topics.lifecycle.sweep(), 24 * 3600000),
   firstSweep = setTimeout(() => topics.lifecycle.sweep(), 5 * 60000);
 for (const a of store.data.apps)
@@ -765,6 +792,7 @@ function stop() {
   clearInterval(poll);
   clearInterval(sweeping);
   clearInterval(judging);
+  clearInterval(runTicking);
   clearTimeout(firstSweep);
   schedules.stop();
   agentSchedules.stop();

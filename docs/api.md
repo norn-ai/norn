@@ -1,6 +1,6 @@
 # HTTP 接口
 
-这份文档列出控制面给脚本和外部程序用的 HTTP 接口：管理项目、Agent 配置、绑定、自动化任务和 skill 的接口，经接口开话题和配置群的接口，助手服务转交飞书消息的接口，给常驻 Agent 留通知的接口，以及更新到一个发布版的接口。管理台本身也是通过其中一部分接口工作的。
+这份文档列出控制面给脚本和外部程序用的 HTTP 接口：管理项目、Agent 配置、绑定、自动化任务和 skill 的接口，经接口开话题和配置群的接口，助手服务转交飞书消息的接口，给常驻 Agent 留通知的接口，让服务起一个 Agent 跑一轮的接口运行，以及更新到一个发布版的接口。管理台本身也是通过其中一部分接口工作的。
 
 所有 `/api/*` 接口都要求登录（管理台的会话）或访问密钥，请求体必须是 JSON 对象。程序调用时带 `Authorization: Bearer <访问密钥>`。有几个接口只接受访问密钥，管理台的登录会话得到 401，文中会逐个写明。这些接口背后的行为在各自的模块文档里：话题见 [话题](topics.md)，常驻 Agent 见 [常驻 Agent](resident.md)，自动化任务见 [自动化任务](automation.md)，skill 见 [Skill 平台](skills.md)。
 
@@ -277,6 +277,74 @@ prompt 的第一行是固定的：
 
 通知进了收件箱以后是什么样子、怎样交给常驻 Agent，见 [常驻 Agent](resident.md)。
 
+## 接口运行
+
+接口运行（实现是 `topics/api-runs.ts` 的 `ApiRuns`）让持有访问密钥的服务提交「Agent 配置 + 提示」，Bridge 新起一个 Agent 跑完这一轮，把最终回复交还给服务，然后关掉 Agent、删掉临时工作目录。一次运行就是一轮，没有续问；需要多轮的服务再提交一次运行。它和自动化任务的独立运行是同一种运行：新起的 Agent 不属于任何飞书话题，用临时的空工作目录（没有项目），跟到一轮结束，取最终回复，关掉 Agent，删掉工作目录。两者共用的步骤在 `topics/independent-run.ts`（跟随一轮、取最终回复、关 Agent、删临时目录），不同的是配置由调用方指定、不走路由，也不发飞书消息。
+
+这组接口要求访问密钥或管理台的登录，和其他 `/api/*` 一样；机器的 token 和 Agent 都没有这两样，所以触发不了运行，也读不到运行的记录和对话。
+
+用哪套配置由调用方说了算：`config` 写配置的名称或 ID，可以是任何一套配置，通常是打开了「只给接口运行用」的那套（见 [话题](topics.md) 的 Agent 配置）。权限模式为 `default` 的 Claude 配置会在终端里等确认，没人回答，运行会以 `blocked` 失败，所以接口运行用的配置应该选 `dontAsk` 或 `bypassPermissions`。
+
+| 接口 | 说明 |
+| --- | --- |
+| `POST /api/runs` | 提交一次运行，回答 202 和 `{id}`。 |
+| `GET /api/runs/<id>?wait=<秒>` | 取一次运行的结果，最多等 `wait` 秒（0 到 60，默认 0，不等）。 |
+| `GET /api/runs?config=<名称或 ID>&limit=<n>` | 列出最近 7 天的运行，最新的在前。 |
+| `GET /api/runs/<id>/conversation?limit=<n>` | 读这次运行的对话。 |
+
+### 提交
+
+请求体是 JSON 对象：
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `config` | 是 | Agent 配置的名称，或者它的 ID。 |
+| `prompt` | 是 | Agent 收到的唯一一条消息，去掉首尾空白后不能为空，最多 80000 个字符。 |
+| `label` | 否 | 给人看的标签，最多 100 个字符，只用于列表和 Agent 的标题。 |
+| `timeoutSeconds` | 否 | 这次运行最长多久，10 到 1800 的整数，默认 900（15 分钟）。从提交开始算，包括准备工作目录和启动 Agent 的时间。 |
+
+提交时 Bridge 检查配置存在、它所在的机器已启用且客户端在线，然后记下这次运行并回答；Agent 在后台启动，启动失败也是运行的失败，在运行的结果里看。
+
+### 取结果和等待
+
+服务拿到 `id` 后用 `GET /api/runs/<id>?wait=30` 取结果，反复取到 `state` 是 `done` 或 `failed`。`wait` 让这次请求最多挂起这么多秒，运行一结束就立刻回答，到时间还没结束就回答它当时的样子。不用一个请求挂到运行结束，因为控制面重启或中间的代理会断开长时间的请求；一次最多等 60 秒，断了再取。
+
+回答是 `{id, config, label?, state, startedAt, endedAt?, reply?, failure?, reason?}`：
+
+- `state`：`starting`（还在准备和启动）、`running`、`done` 或 `failed`。
+- `reply`：`done` 时 Agent 这一轮的最终回复，最多 16000 个字符，超出的部分截掉并以 `…` 结尾；Agent 没有回复文字时没有这一项。
+- `failure` 和 `reason`：`failed` 时的原因，`failure` 是固定的代码，`reason` 是给人看的说明。
+
+| `failure` | 原因 |
+| --- | --- |
+| `start_failed` | 工作目录、启动参数或 Agent 没能启动，或者提示没能发给 Agent。 |
+| `timeout` | 超过了 `timeoutSeconds`。 |
+| `blocked` | Agent 在等没有人能回答的确认（权限请求或终端里的提示），连续两次轮询都是这样。 |
+| `exited` | Agent 意外退出，或者从机器的 Agent 列表里消失。 |
+| `interrupted` | 控制面重启时这次运行还没有结束。 |
+
+失败的运行同样先关掉 Agent、删掉临时工作目录。控制面重启时，没结束的运行在启动时就标记为 `interrupted`，它们的 Agent 和工作目录在机器的客户端能连上时释放（每 10 秒看一次）。定时任务的运行不同：重启后它们接着跟下去，只有启动到一半的才失败。接口运行不接着跟，因为等它的服务已经随连接一起丢了，由服务重新提交。
+
+### 列表和记录
+
+每次运行留一条记录，保留到结束后 7 天，到期删除；还没结束的运行不删。记录有配置的名称和机器、类型、开始和结束时间、状态、回复和失败原因，也有读对话需要的会话 ID 和工作目录，所以工作目录删掉以后仍然读得到对话。记录不保存提示。
+
+`GET /api/runs` 回答 `{runs: [...]}`，每项和上面的回答一样，只是用 `replyHead`（回复的前 200 个字符）代替 `reply`。`config` 按名称或 ID 筛选，`limit` 是 1 到 200，默认 50。
+
+`GET /api/runs/<id>/conversation` 回答 `{id, entries, incomplete}`，用客户端的 `readTranscript` 读这次运行的会话（见 [机器](machines.md) 里 `readTranscript` 一行），`limit` 是 1 到 100，默认 100，`entries` 最旧的在前。运行还没有会话、或者机器上找不到会话文件时是 404 `no_conversation`。
+
+### 拒绝
+
+拒绝时是 `{error, code}`：
+
+| 状态 | `code` | 原因 |
+| --- | --- | --- |
+| 400 | `invalid_request` | 字段缺失、类型不对、超出范围，或者 `wait`、`limit` 不是范围内的整数。 |
+| 404 | `config_not_found` | 没有这套 Agent 配置。 |
+| 404 | `run_not_found` | 没有这次运行，或者记录已过期。 |
+| 404 | `no_conversation` | 这次运行没有可读的对话。 |
+| 409 | `machine_offline` | 配置所在的机器停用或客户端不在线，或者读对话时机器的客户端不在线。 |
+
 ## 更新
 
 `POST /api/update` 让控制面和所有机器更新到一个发布版，整个过程见 [发布和更新](releases.md)的「更新」。它要求访问密钥或管理台的登录，和其他 `/api/*` 一样；机器的 token 得到 401，客户端转给控制面的请求（`bridge-*` 命令）里也没有它，所以机器和 Agent 都触发不了更新。
@@ -318,6 +386,7 @@ prompt 的第一行是固定的：
 | `POST /api/topics/open` | `topics/api-topics.ts` 的 `ApiTopics`，经 `Platforms.send`、`addBinding`、`Topics.begin`；`prompt` 的长度上限是 `feishu/platform.ts` 的 `promptLimit`。 |
 | `POST /api/bindings/add`、`POST /api/schedules/add` | `server/api-setup.ts` 的 `ApiSetup`，复用 `normalizeBinding`、`addBinding` 和 `Schedules.add`。 |
 | `GET /api/topics/context`、`POST /api/topics/digest` | `topics/api-digests.ts` 的 `ApiDigests`，交付用 `topics/handovers.ts` 的 `Handovers.hold` 和 `Handovers.give`。 |
+| `POST /api/runs`、`GET /api/runs…` | `topics/api-runs.ts` 的 `ApiRuns`，起 Agent 用 `topics/agent-start.ts` 的 `startAgentSession`，跟随一轮和收尾用 `topics/independent-run.ts`，每次轮询由 `server/server.ts` 的 `refresh` 交给 `ApiRuns.sync`。 |
 | `POST /api/resident/notice` | `topics/api-resident.ts` 的 `ApiResident`，目标用 `topics/resident.ts` 的 `findOwnerChat`，进收件箱用 `ResidentSessions.receive` / `ResidentSessions.drainInbox`（`topics/resident-sessions.ts`）。 |
 
 设计上的几个选择，原因已经写在各节里：

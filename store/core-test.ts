@@ -183,7 +183,7 @@ test('the store keeps projects and agent configurations beside the other collect
     fs.rmSync(dir, { recursive: true });
   }
 });
-test('a state file with legacy message queues loads only the collections of the state; one from before schedules, skills, projects, agent configurations, kept notices and the inboxes of resident agents loads none', () => {
+test('a state file with legacy message queues loads only the collections of the state; one from before schedules, skills, projects, agent configurations, kept notices, the inboxes of resident agents and runs through the interface loads none', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-store-'));
   try {
     fs.writeFileSync(
@@ -210,6 +210,7 @@ test('a state file with legacy message queues loads only the collections of the 
       logs: [{ kind: 'x' }],
       notices: [],
       residentInboxes: [],
+      apiRuns: [],
     });
     store.data.schedules.push({ id: 's' } as Schedule);
     store.data.skills.push({ name: 'k' } as Skill);
