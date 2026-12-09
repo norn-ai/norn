@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { invalid, refused, local, gitRunner, excludeFromGit } from './machine-tools.ts';
+import { invalid, refused, local, gitRunner, excludeFromGit, replaceFile } from './machine-tools.ts';
 import type { Git } from './machine-tools.ts';
 import { resumableKinds } from './link.ts';
 import type { Methods, ClientApi } from './link.ts';
@@ -47,10 +47,8 @@ function trust(file: string, at: (projects: Record<string, unknown>) => string |
   if (dir === null) return;
   const entry = isRecord(projects[dir]) ? projects[dir] : {};
   const next = { ...config, projects: { ...projects, [dir]: { ...entry, hasTrustDialogAccepted: true } } };
-  const mode = text === null ? 0o600 : fs.statSync(target).mode & 0o777,
-    temporary = `${target}.${process.pid}.tmp`;
-  fs.writeFileSync(temporary, JSON.stringify(next, null, 2) + '\n', { mode });
-  fs.renameSync(temporary, target);
+  const mode = text === null ? 0o600 : fs.statSync(target).mode & 0o777;
+  replaceFile(target, JSON.stringify(next, null, 2) + '\n', mode);
 }
 const trusted = (projects: Record<string, unknown>, dir: string) =>
   isRecord(projects[dir]) && projects[dir].hasTrustDialogAccepted === true;
@@ -74,9 +72,7 @@ async function installGuard(commandsFile: string) {
     file = path.join(dir, 'command-guard.ts');
   if (!(await fs.promises.readFile(file).catch(() => null))?.equals(body)) {
     await fs.promises.mkdir(dir, { recursive: true });
-    const temporary = `${file}.${process.pid}.tmp`;
-    await fs.promises.writeFile(temporary, body);
-    await fs.promises.rename(temporary, file);
+    replaceFile(file, body);
   }
   return `${[process.execPath, file, commandsFile].map(quoted).join(' ')} || exit 2`;
 }
@@ -92,9 +88,7 @@ async function writeContentAddressed(kind: string, extension: string, body: stri
   const file = path.join(dir, `${hash}.${extension}`);
   if ((await fs.promises.readFile(file, 'utf8').catch(() => null)) !== body) {
     await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
-    const temporary = `${file}.${process.pid}.tmp`;
-    await fs.promises.writeFile(temporary, body, { mode: 0o600 });
-    await fs.promises.rename(temporary, file);
+    replaceFile(file, body, 0o600);
   }
   return file;
 }
@@ -105,9 +99,7 @@ const writeClaudePrompt = (instructions: string) => writeContentAddressed('promp
 async function writeIfChanged(file: string, body: string) {
   if ((await fs.promises.readFile(file, 'utf8').catch(() => null)) === body) return;
   await fs.promises.mkdir(path.dirname(file), { recursive: true });
-  const temporary = `${file}.${process.pid}.tmp`;
-  await fs.promises.writeFile(temporary, body, 'utf8');
-  await fs.promises.rename(temporary, file);
+  replaceFile(file, body);
 }
 // Antigravity has no system-prompt flag, so a project's standing prompt goes into an always-on rule file under `.agents/rules/` in the
 // working directory and is added to the repository's info/exclude. Clearing the prompt removes the stale rule file without creating the directory.

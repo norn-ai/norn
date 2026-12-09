@@ -620,6 +620,18 @@ test('a session to resume is looked up only as a UUID, which no option and no pa
       JSON.stringify(resume),
     );
 });
+test('two launches in one process that write the same prompt at the same time both succeed and leave the whole file', async () => {
+  const dirs = [dir('prompt-race-a'), dir('prompt-race-b')];
+  const prompt = '并发启动共用的说明。\n'.repeat(2000);
+  const results = await Promise.all(dirs.map((d) => launch({ kind: 'claude', dir: d, prompt })));
+  const files = results.map((args) => args[args.indexOf('--append-system-prompt-file') + 1]);
+  assert.equal(files[0], files[1]);
+  assert.equal(fs.readFileSync(files[0], 'utf8'), prompt.trim() + '\n');
+  assert.deepEqual(
+    fs.readdirSync(path.dirname(files[0])).filter((n) => n.endsWith('.tmp')),
+    [],
+  );
+});
 test('Claude writes a project prompt to a Bridge-owned file outside the working directory and passes snapshot off on prompt starts and every resume; a new start without a prompt adds neither flag', async () => {
   const d = dir('prompt-claude');
   const complex = '第一行：只读，不改代码。\n第二行：保留 "引号"、\'单引号\'、\\反斜杠 和 $HOME。';

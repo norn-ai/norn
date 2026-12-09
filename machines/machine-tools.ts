@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -109,5 +110,19 @@ export async function excludeFromGit(git: Git, dir: string, names: string[], tim
     if (text.split('\n').includes(line)) continue;
     await fs.promises.mkdir(path.dirname(exclude), { recursive: true });
     await fs.promises.appendFile(exclude, (text && !text.endsWith('\n') ? '\n' : '') + line + '\n');
+  }
+}
+// Replaces file with body through a temporary file and a rename, so that a reader never sees half a file. The temporary name carries random
+// bytes as well as the process id: launches of one process that write the same content at the same time (two runs that share a prompt) would
+// otherwise share one temporary file, and the first rename would take it from the second. Whoever renames last leaves a whole file, and all
+// of them have the same content or are replacing the file as a whole.
+export function replaceFile(file: string, body: string | Uint8Array, mode?: number) {
+  const temporary = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(temporary, body, mode === undefined ? undefined : { mode });
+    fs.renameSync(temporary, file);
+  } catch (e) {
+    fs.rmSync(temporary, { force: true });
+    throw e;
   }
 }
