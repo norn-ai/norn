@@ -409,6 +409,7 @@ test('the server changes the defaults of a binding that exists and creates none,
     assert.equal((await api('machines/install', { id: machineId })).status, 404);
   } finally {
     client?.kill();
+    await client?.exited;
     server.kill();
     if (server.exitCode === null && server.signalCode === null) await new Promise((r) => server.once('exit', r));
     fs.rmSync(dir, { recursive: true });
@@ -781,7 +782,9 @@ test('the server migrates the bindings of an older state file at start, and once
     );
     assert.equal('adopted' in saved.projects[0], false);
   } finally {
+    // The client may still be writing under its home in dir while it exits, so it is awaited before dir goes.
     client?.kill();
+    await client?.exited;
     await server.stop();
     fs.rmSync(dir, { recursive: true });
   }
@@ -1007,7 +1010,9 @@ test('the server creates, changes and removes projects and agent configurations,
     });
     assert.deepEqual((await shown()).agentConfigs, []);
   } finally {
+    // The client may still be writing under its home in dir while it exits, so it is awaited before dir goes.
     client?.kill();
+    await client?.exited;
     await server.stop();
     fs.rmSync(dir, { recursive: true });
   }
@@ -1169,7 +1174,9 @@ test('a machine whose client is in but whose first list of its runtime is still 
     }, 'the first poll is done');
     assert.equal(connected.agents.length, 1);
   } finally {
+    // The client may still be writing under its home in dir while it exits, so it is awaited before dir goes.
     client?.kill();
+    await client?.exited;
     await server.stop();
     fs.rmSync(dir, { recursive: true });
   }
