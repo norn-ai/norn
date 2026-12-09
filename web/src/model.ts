@@ -9,7 +9,8 @@ import type {
   KnowledgeStatus,
 } from '../../knowledge/knowledge.ts';
 import type { Skills } from '../../skill-platform/skills.ts';
-import type { Binding, Kind, PermissionMode, WorkMode } from '../../store/state.ts';
+import { allowedCommandLength, allowedCommandLimit, isAllowedCommand } from '../../store/state.ts';
+import type { ApiRun, ApiRunFailure, Binding, Kind, PermissionMode, WorkMode } from '../../store/state.ts';
 export type { UnboundGroupDefault } from '../../store/state.ts';
 import type { BridgeState } from './useBridge.ts';
 
@@ -94,7 +95,7 @@ export function bindingStatus(binding: Binding, state: BridgeState): { tone: Ton
   const online = onlineMachines(state);
   const configs = binding.agentConfigId
     ? state.agentConfigs.filter((c) => c.id === binding.agentConfigId)
-    : state.agentConfigs;
+    : state.agentConfigs.filter((c) => !c.apiOnly);
   if (!configs.some((c) => online.some((m) => m.id === c.machineId))) return { tone: 'neutral', label: '机器未连接' };
   return { tone: 'ok', label: '可用' };
 }
@@ -115,7 +116,49 @@ export const permissionModes: { id: PermissionMode; note: string }[] = [
   { id: 'default', note: '需要确认的操作在飞书里发确认卡片' },
   { id: 'auto', note: '由 Claude 自动决定，很少需要确认' },
   { id: 'bypassPermissions', note: '所有操作直接执行，不发确认卡片' },
+  { id: 'dontAsk', note: '不询问：没放行的操作一律拒绝' },
 ];
+
+// Parses and validates the one-command-per-line editor text for Claude's allowedCommands.
+// Each non-empty line must match the same rule as store/state.ts (program name plus optional fixed words,
+// up to 8 words, 200 chars, single spaces, no shell metacharacters, quotes, or globs), with at most 60 entries.
+export function parseAllowedCommands(text: string): { commands: string[]; error?: string } {
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length > allowedCommandLimit) {
+    return {
+      commands: lines,
+      error: `最多只能填 ${allowedCommandLimit} 条命令（当前 ${lines.length} 条）`,
+    };
+  }
+  for (let i = 0; i < lines.length; i += 1) {
+    const cmd = lines[i];
+    if (isAllowedCommand(cmd as unknown)) continue;
+    const lineNo = i + 1;
+    if (cmd.length > allowedCommandLength) {
+      return { commands: lines, error: `第 ${lineNo} 行超过 ${allowedCommandLength} 个字符` };
+    }
+    if (/[;&|`$<>()\\'"*]/.test(cmd)) {
+      return {
+        commands: lines,
+        error: `第 ${lineNo} 行「${cmd}」包含不允许的符号（不能有 ; & | \` $ < > ( ) \\、引号和星号）`,
+      };
+    }
+    if (/\s{2,}|\t/.test(cmd)) {
+      return { commands: lines, error: `第 ${lineNo} 行「${cmd}」词之间只能有一个空格` };
+    }
+    if (cmd.split(' ').length > 8) {
+      return { commands: lines, error: `第 ${lineNo} 行「${cmd}」超过 8 个词` };
+    }
+    return {
+      commands: lines,
+      error: `第 ${lineNo} 行「${cmd}」格式无效（每条以程序名开头，词里只能用字母、数字和 _ . + = : @ / , -）`,
+    };
+  }
+  return { commands: [...new Set(lines)] };
+}
 
 // How the topics of a project share its directory.
 export const workModes: { id: WorkMode; name: string }[] = [
@@ -225,6 +268,48 @@ const runOutcomes: Badges = {
 export function runOutcomeStatus(outcome: string) {
   const [tone, label] = runOutcomes[outcome] || ['neutral', outcome];
   return { tone, label };
+}
+
+const apiRunStates: Badges = {
+  starting: ['warn', '运行中'],
+  running: ['warn', '运行中'],
+  done: ['ok', '完成'],
+  failed: ['error', '失败'],
+};
+
+// Badge of an interface run's state.
+export function apiRunStatus(state: ApiRun['state'] | string): { tone: Tone; label: string } {
+  const [tone, label] = apiRunStates[state] || ['neutral', state];
+  return { tone, label };
+}
+
+const apiRunFailureLabels: Record<ApiRunFailure, string> = {
+  start_failed: '没能启动',
+  timeout: '超时',
+  blocked: '停在等操作',
+  exited: 'Agent 意外退出',
+  interrupted: 'Bridge 重启时中断',
+};
+
+// Human-readable Chinese label for an interface run's failure code.
+export function apiRunFailureLabel(failure?: ApiRunFailure | string): string {
+  if (!failure) return '';
+  return apiRunFailureLabels[failure as ApiRunFailure] || failure;
+}
+
+// Formats a duration in milliseconds as a concise Chinese string (e.g. "< 1 秒", "12 秒", "1 分 23 秒").
+export function formatDuration(ms: number): string {
+  const clamped = Math.max(0, ms);
+  const totalSeconds = Math.floor(clamped / 1000);
+  if (totalSeconds < 1) return '< 1 秒';
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const parts: string[] = [];
+  if (hours > 0) parts.push(`${hours} 小时`);
+  if (minutes > 0) parts.push(`${minutes} 分`);
+  if (seconds > 0 || parts.length === 0) parts.push(`${seconds} 秒`);
+  return parts.join(' ');
 }
 
 // Label of a Feishu chat type: p2p is a direct chat, anything else a group.

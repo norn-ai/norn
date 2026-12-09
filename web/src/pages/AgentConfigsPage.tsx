@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ConsoleMachine } from '../../../server/console-state.ts';
+import { allowedCommandLimit } from '../../../store/state.ts';
 import type { AgentConfig, Kind, PermissionMode } from '../../../store/state.ts';
 import { request } from '../api.ts';
 import { ActionButton } from '../components/ActionButton.tsx';
@@ -16,11 +17,13 @@ import {
   PropSection,
 } from '../components/InlineFields.tsx';
 import { CreateFooter, DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
-import { agentKinds, configName, permissionModes } from '../model.ts';
+import { agentKinds, configName, parseAllowedCommands, permissionModes } from '../model.ts';
 import { nextAfterDelete } from './pageInfo.ts';
 import type { MasterDetailPageProps } from './pageInfo.ts';
 
-const parseCommands = (text: string) => text.split(/[\s,]+/).filter(Boolean);
+const allowedCommandsHint =
+  '每行一条，留空表示不限制，最多 60 条。每条放行这条命令本身以及它后面再跟参数（如 mkdir -p images）；词之间一个空格，最多 8 个词，不能有 ; & | ` $ < > ( ) \\、引号、星号和换行。';
+const apiOnlyHint = '打开后，这套配置只给服务经接口运行用：话题、定时任务和其他 Agent 都不会选到它。';
 
 // Builds the full /api/agent-configs/save payload so single-field edits never drop other fields.
 function buildConfigPayload(
@@ -35,6 +38,7 @@ function buildConfigPayload(
     allowedCommands: string[];
     description: string;
     openToMembers: boolean;
+    apiOnly: boolean;
   }>,
 ) {
   const prevMachine = machines.find((m) => m.id === c.machineId);
@@ -63,6 +67,7 @@ function buildConfigPayload(
     ...claude,
     description: patch.description ?? c.description ?? '',
     openToMembers: patch.openToMembers ?? Boolean(c.openToMembers),
+    apiOnly: patch.apiOnly ?? Boolean(c.apiOnly),
   };
 }
 
@@ -93,6 +98,7 @@ function CreateAgentConfigPane({
   const [allowedCommands, setAllowedCommands] = useState('');
   const [description, setDescription] = useState('');
   const [openToMembers, setOpenToMembers] = useState(false);
+  const [apiOnly, setApiOnly] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -105,7 +111,8 @@ function CreateAgentConfigPane({
     permissionMode !== 'default' ||
     allowedCommands ||
     description ||
-    openToMembers,
+    openToMembers ||
+    apiOnly,
   );
   useEffect(() => {
     onDirtyChange('create:agentConfig', dirty);
@@ -119,11 +126,20 @@ function CreateAgentConfigPane({
   const canCreate = Boolean(name.trim() && machineId);
 
   async function submit() {
-    setBusy(true);
     setError('');
+    let parsedCommands: string[] = [];
+    if (kind === 'claude') {
+      const parsed = parseAllowedCommands(allowedCommands);
+      if (parsed.error) {
+        setError(parsed.error);
+        return;
+      }
+      parsedCommands = parsed.commands;
+    }
+    setBusy(true);
     try {
       const trimmedModel = model.trim();
-      const claude = kind === 'claude' ? { permissionMode, allowedCommands: parseCommands(allowedCommands) } : {};
+      const claude = kind === 'claude' ? { permissionMode, allowedCommands: parsedCommands } : {};
       const result = await request<{ id: string }>('/agent-configs/save', {
         name: name.trim(),
         machineId,
@@ -132,10 +148,11 @@ function CreateAgentConfigPane({
         ...claude,
         description,
         openToMembers,
+        apiOnly,
       });
       await onCreated(result.id);
     } catch (e) {
-      setError(e.message);
+      setError((e as Error).message);
     } finally {
       setBusy(false);
     }
@@ -208,12 +225,12 @@ function CreateAgentConfigPane({
                   ))}
                 </select>
               </PropRow>
-              <PropRow label="只允许执行的命令">
+              <PropRow label="只允许执行的命令" hint={allowedCommandsHint}>
                 <AutoTextarea
                   aria-label="只允许执行的命令"
                   className="mono"
-                  minRows={2}
-                  placeholder="每行一个，例如：helper"
+                  minRows={3}
+                  placeholder="每行一条，例如：butler route messages"
                   value={allowedCommands}
                   onChange={setAllowedCommands}
                 />
@@ -228,6 +245,18 @@ function CreateAgentConfigPane({
               aria-label="成员开的话题可以用"
               className={openToMembers ? 'switch on' : 'switch'}
               onClick={() => setOpenToMembers((v) => !v)}
+            >
+              <span className="switch-thumb" />
+            </button>
+          </PropRow>
+          <PropRow label="只给接口运行用" hint={apiOnlyHint}>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={apiOnly}
+              aria-label="只给接口运行用"
+              className={apiOnly ? 'switch on' : 'switch'}
+              onClick={() => setApiOnly((v) => !v)}
             >
               <span className="switch-thumb" />
             </button>
@@ -275,13 +304,18 @@ export function AgentConfigsPage({
     const machine = state.machines.find((m) => m.id === c.machineId);
     const kindName = agentKinds.find((k) => k.id === c.kind)?.name || c.kind;
     const isDefault = state.defaultAgentConfigId === c.id;
+    const badge = isDefault ? (
+      <Badge tone="ok">默认</Badge>
+    ) : c.apiOnly ? (
+      <Badge tone="neutral">仅接口运行</Badge>
+    ) : undefined;
     return (
       <MasterItem
         key={c.id}
         active={selected?.id === c.id}
         onClick={() => onSelect(c.id)}
         title={c.name}
-        badge={isDefault ? <Badge tone="ok">默认</Badge> : undefined}
+        badge={badge}
         meta={[machine?.name, kindName, c.model].filter(Boolean).join(' · ')}
         aside={c.openToMembers ? '成员可用' : undefined}
       />
@@ -306,14 +340,19 @@ export function AgentConfigsPage({
     );
   } else {
     const isDefault = state.defaultAgentConfigId === selected.id;
+    const detailBadge = isDefault ? (
+      <Badge tone="ok">默认</Badge>
+    ) : selected.apiOnly ? (
+      <Badge tone="neutral">仅接口运行</Badge>
+    ) : undefined;
     detail = (
       <div key={selected.id} className="md-detail">
         <DetailHeader
           title={selected.name}
-          badge={isDefault ? <Badge tone="ok">默认</Badge> : undefined}
+          badge={detailBadge}
           actions={
             <>
-              {!isDefault && (
+              {!isDefault && !selected.apiOnly && (
                 <ActionButton
                   run={async () => {
                     await request('/agent-configs/default', { id: selected.id });
@@ -365,15 +404,27 @@ export function AgentConfigsPage({
               />
             </PropSection>
             {selected.kind === 'claude' && (
-              <PropSection title="只允许执行的命令">
+              <PropSection
+                title="只允许执行的命令"
+                action={
+                  <span className="detail-hint">
+                    {selected.allowedCommands?.length ?? 0} / {allowedCommandLimit} 条
+                  </span>
+                }
+              >
+                <p className="prop-hint">{allowedCommandsHint}</p>
                 <InlineTextarea
                   fieldKey={`config-cmds-${selected.id}`}
                   ariaLabel="只允许执行的命令"
                   mono
                   value={selected.allowedCommands?.join('\n') || ''}
-                  placeholder="每行一个程序名，留空表示不限制"
-                  minRows={2}
-                  onSave={(text) => saveField(selected, { allowedCommands: parseCommands(text) })}
+                  placeholder="每行一条，例如：butler route messages，留空表示不限制"
+                  minRows={3}
+                  onSave={async (text) => {
+                    const parsed = parseAllowedCommands(text);
+                    if (parsed.error) throw new Error(parsed.error);
+                    await saveField(selected, { allowedCommands: parsed.commands });
+                  }}
                   onDirtyChange={onDirtyChange}
                 />
               </PropSection>
@@ -445,7 +496,7 @@ export function AgentConfigsPage({
                   <InlineSelect
                     ariaLabel="权限模式"
                     value={selected.permissionMode || 'default'}
-                    options={permissionModes.map((m) => ({ value: m.id, label: m.id }))}
+                    options={permissionModes.map((m) => ({ value: m.id, label: `${m.id}：${m.note}` }))}
                     onSave={(permissionMode) =>
                       saveField(selected, { permissionMode: permissionMode as PermissionMode })
                     }
@@ -461,6 +512,14 @@ export function AgentConfigsPage({
                   label="成员开的话题可以用"
                   checked={Boolean(selected.openToMembers)}
                   onSave={(openToMembers) => saveField(selected, { openToMembers })}
+                  onError={(msg) => toast(msg, 'error')}
+                />
+              </PropRow>
+              <PropRow label="只给接口运行用" hint={apiOnlyHint}>
+                <InlineSwitch
+                  label="只给接口运行用"
+                  checked={Boolean(selected.apiOnly)}
+                  onSave={(apiOnly) => saveField(selected, { apiOnly })}
                   onError={(msg) => toast(msg, 'error')}
                 />
               </PropRow>

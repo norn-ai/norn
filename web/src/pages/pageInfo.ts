@@ -13,6 +13,7 @@ export const pageInfo = {
   knowledge: { icon: 'book', title: '知识库' },
   sessions: { icon: 'thread', title: '会话' },
   schedules: { icon: 'clock', title: '自动化任务' },
+  runs: { icon: 'play', title: '接口运行' },
   logs: { icon: 'log', title: '连接日志' },
 };
 
@@ -22,7 +23,7 @@ export type Page = keyof typeof pageInfo;
 export const pageGroups: { label: string; pages: Page[] }[] = [
   { label: '连接管理', pages: ['platforms', 'machines', 'bindings'] },
   { label: '工作配置', pages: ['projects', 'agentConfigs', 'skills', 'knowledge'] },
-  { label: '运行情况', pages: ['sessions', 'schedules', 'logs'] },
+  { label: '运行情况', pages: ['sessions', 'schedules', 'runs', 'logs'] },
 ];
 export const groupOf = (page: Page) => pageGroups.find((g) => g.pages.includes(page))!.label;
 

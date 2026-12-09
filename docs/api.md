@@ -338,6 +338,8 @@ prompt 的第一行是固定的：
 
 `GET /api/runs/<id>/conversation` 回答 `{id, entries, incomplete}`，用客户端的 `readTranscript` 读这次运行的会话（见 [机器](machines.md) 里 `readTranscript` 一行），`limit` 是 1 到 100，默认 100，`entries` 最旧的在前。运行还没有会话、或者机器上找不到会话文件时是 404 `no_conversation`。
 
+管理台侧栏的「运行情况」分组里有「接口运行」页（左列表加右详情）：按 Agent 配置筛选最近 7 天的运行记录，每行显示开始时间、配置、标签、状态（运行中、完成、失败）、用时和回复开头或失败原因；选中一条在右侧查看运行信息、完整回复、失败代码（`start_failed`「没能启动」、`timeout`「超时」、`blocked`「停在等操作」、`exited`「Agent 意外退出」、`interrupted`「Bridge 重启时中断」）与 `reason` 原文，以及复用会话页对话组件的对话记录。列表里有运行中的条目时每 3 秒自动刷新一次状态。
+
 ### 拒绝
 
 拒绝时是 `{error, code}`：

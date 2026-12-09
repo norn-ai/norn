@@ -6,14 +6,8 @@ import { EmptyState } from '../components/EmptyState.tsx';
 import { Icon } from '../components/Icon.tsx';
 import { PropSection } from '../components/InlineFields.tsx';
 import { DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
-import {
-  formatDateTime,
-  formatRelativeTime,
-  formatTranscriptTime,
-  taskStatus,
-  topicSource,
-  topicStatus,
-} from '../model.ts';
+import { TranscriptList } from '../components/TranscriptList.tsx';
+import { formatDateTime, formatRelativeTime, taskStatus, topicSource, topicStatus } from '../model.ts';
 import type { BridgeState } from '../useBridge.ts';
 
 type Scope = 'open' | 'all';
@@ -136,27 +130,8 @@ function SessionDetail({ topic, source }: { topic: ConsoleTopic; source: string 
             >
               {detail.transcript.status !== 'ok' ? (
                 <p className="detail-empty">{transcriptEmptyMessage(detail.transcript)}</p>
-              ) : detail.transcript.entries.length === 0 ? (
-                <p className="detail-empty">暂无对话记录</p>
               ) : (
-                <ol className="transcript-list">
-                  {detail.transcript.entries.map((entry, index) => (
-                    <li
-                      key={`${entry.from}-${entry.at ?? index}-${index}`}
-                      className={entry.from === 'owner' ? 'transcript-item owner' : 'transcript-item agent'}
-                    >
-                      <div className="transcript-meta">
-                        <span className="transcript-role">{entry.from === 'owner' ? '收到' : '回复'}</span>
-                        {entry.at && <time dateTime={entry.at}>{formatTranscriptTime(entry.at)}</time>}
-                      </div>
-                      <p className="transcript-text">
-                        {entry.truncated === 'start' && <span className="transcript-truncated">（前面已截断）</span>}
-                        {entry.text}
-                        {entry.truncated === 'end' && <span className="transcript-truncated">（已截断）</span>}
-                      </p>
-                    </li>
-                  ))}
-                </ol>
+                <TranscriptList entries={detail.transcript.entries} incomplete={detail.transcript.incomplete} />
               )}
             </PropSection>
           </>

@@ -165,7 +165,7 @@ test('the sidebar groups the pages into connections, work configuration and what
   expect(groups).toEqual([
     ['连接管理', ['平台连接2', '机器连接5', '会话绑定1']],
     ['工作配置', ['项目2', 'Agent 配置2', 'Skills2', '知识库']],
-    ['运行情况', ['会话2', '自动化任务0', '连接日志']],
+    ['运行情况', ['会话2', '自动化任务0', '接口运行', '连接日志']],
   ]);
 });
 
@@ -711,6 +711,7 @@ test('agent configurations master-detail supports selection, hash sync, per-fiel
     allowedCommands: ['helper'],
     description: '写代码和改需求',
     openToMembers: false,
+    apiOnly: false,
   });
 
   // Deleting default config asks confirmation and shows server refusal as error toast.
@@ -740,6 +741,7 @@ test('agent configurations master-detail supports selection, hash sync, per-fiel
     model: 'gpt-5',
     description: '',
     openToMembers: false,
+    apiOnly: false,
   });
 
   // Inline create a new config (no modal): selects the created item.
@@ -755,6 +757,7 @@ test('agent configurations master-detail supports selection, hash sync, per-fiel
     allowedCommands: [],
     description: '',
     openToMembers: false,
+    apiOnly: false,
   });
   await waitFor(() => expect(window.location.hash).toBe('#agentConfigs/c-9'));
 
@@ -2168,6 +2171,7 @@ test('switching agent kind away from Claude confirms before clearing Claude-only
     kind: 'codex',
     description: '',
     openToMembers: false,
+    apiOnly: false,
   });
 
   // Switch back to Claude (now has no Claude-only settings), then to Antigravity -> no confirmation dialog.
@@ -2705,6 +2709,7 @@ test('agent configs single-field saves preserve full record, Codex create omits 
       allowedCommands: [],
       description: '',
       openToMembers: false,
+      apiOnly: false,
     }),
   );
 
@@ -2752,6 +2757,7 @@ test('agent configs single-field saves preserve full record, Codex create omits 
       model: 'gpt-5',
       description: '',
       openToMembers: false,
+      apiOnly: false,
     }),
   );
 });
@@ -3203,4 +3209,249 @@ test('knowledge page supports hash selection, filters/search, per-field inline s
       shared: false,
     }),
   );
+});
+
+test('agent configurations: dontAsk only for Claude, multi-word commands validation, apiOnly switch and preserving all fields on edit', async () => {
+  const state = sampleState();
+  state.agentConfigs.push({
+    id: 'c-api',
+    name: 'worker · Claude · 受限',
+    machineId: 'm-1',
+    kind: 'claude',
+    model: 'sonnet',
+    permissionMode: 'dontAsk',
+    allowedCommands: ['butler route messages', 'mkdir -p images', 'bridge-skill read'],
+    description: '旧说明',
+    apiOnly: true,
+  });
+  const fetch = stubFetch({
+    '/api/state': () => state,
+    '/api/agent-configs/save': (body: ConsoleState['agentConfigs'][number]) => {
+      if (body.id === 'c-1' && body.apiOnly) {
+        return reply({ error: '这是默认的 Agent 配置，不能改成「只给接口运行用」' }, 400);
+      }
+      state.agentConfigs = state.agentConfigs.map((c) => (c.id === body.id ? { ...body, id: c.id } : c));
+      return { id: body.id || 'c-new' };
+    },
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await screen.findByRole('button', { name: /^Agent 配置/ }));
+  const detail = () => document.querySelector<HTMLElement>('.md-detail')!;
+
+  // List marks apiOnly configs with a badge.
+  const apiItem = screen.getByRole('button', { name: /worker · Claude · 受限/ });
+  expect(within(apiItem).getByText('仅接口运行')).toBeTruthy();
+
+  // Attempting to enable apiOnly on the default config shows the backend refusal.
+  await user.click(within(detail()).getByRole('switch', { name: '只给接口运行用' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('这是默认的 Agent 配置，不能改成「只给接口运行用」');
+
+  // Switch to the apiOnly Claude config: dontAsk is shown, 设为默认 is hidden.
+  await user.click(apiItem);
+  expect(within(detail()).queryByRole('button', { name: '设为默认' })).toBeNull();
+  const modeSelect = within(detail()).getByLabelText<HTMLSelectElement>('权限模式');
+  expect(modeSelect.value).toBe('dontAsk');
+  expect(
+    [...modeSelect.options].some((o) => o.value === 'dontAsk' && o.text.includes('不询问：没放行的操作一律拒绝')),
+  ).toBe(true);
+
+  // Editing description preserves apiOnly, permissionMode, and multi-word allowedCommands.
+  await user.click(within(detail()).getByRole('button', { name: '说明' }));
+  const descInput = within(detail()).getByLabelText('说明');
+  await user.clear(descInput);
+  await user.type(descInput, '只跑分派步骤');
+  await user.click(within(detail()).getByRole('button', { name: '保存' }));
+  await waitFor(() =>
+    expect(bodyOf(fetch, '/api/agent-configs/save')).toEqual({
+      id: 'c-api',
+      name: 'worker · Claude · 受限',
+      machineId: 'm-1',
+      kind: 'claude',
+      model: 'sonnet',
+      permissionMode: 'dontAsk',
+      allowedCommands: ['butler route messages', 'mkdir -p images', 'bridge-skill read'],
+      description: '只跑分派步骤',
+      openToMembers: false,
+      apiOnly: true,
+    }),
+  );
+
+  // Editing allowedCommands rejects shell metacharacters before sending, and saves valid multi-word commands.
+  await user.click(within(detail()).getByRole('button', { name: '只允许执行的命令' }));
+  const cmdInput = within(detail()).getByLabelText('只允许执行的命令');
+  await user.clear(cmdInput);
+  await user.type(cmdInput, 'mkdir -p images; rm -rf /');
+  await user.click(within(detail()).getByRole('button', { name: '保存' }));
+  expect(within(detail()).getByRole('alert').textContent).toContain('不允许的符号');
+
+  await user.clear(cmdInput);
+  await user.type(cmdInput, 'butler route messages{Enter}mkdir -p images');
+  await user.click(within(detail()).getByRole('button', { name: '保存' }));
+  await waitFor(() =>
+    expect(bodyOf(fetch, '/api/agent-configs/save')).toMatchObject({
+      id: 'c-api',
+      allowedCommands: ['butler route messages', 'mkdir -p images'],
+      apiOnly: true,
+    }),
+  );
+
+  // Switching to Codex config does not show permissionMode / dontAsk.
+  await user.click(screen.getByRole('button', { name: /machine-b · Codex/ }));
+  expect(within(detail()).queryByLabelText('权限模式')).toBeNull();
+});
+
+test('api runs page: lists runs, filters by config, shows full reply, failure code and reason, conversation transcript, and polls active runs', async () => {
+  const state = sampleState();
+  state.agentConfigs.push({
+    id: 'c-api',
+    name: 'worker · Claude · 分派',
+    machineId: 'm-1',
+    kind: 'claude',
+    permissionMode: 'dontAsk',
+    apiOnly: true,
+  });
+  const now = Date.now();
+  const runs = [
+    {
+      id: 'run-done',
+      config: 'worker · Claude · 分派',
+      label: '分派第 12 轮',
+      state: 'done' as const,
+      startedAt: now - 65_000,
+      endedAt: now - 50_000,
+      replyHead: '已完成分派，共处理 3 条消息',
+    },
+    {
+      id: 'run-failed',
+      config: 'machine-b · Claude',
+      label: '超时测试',
+      state: 'failed' as const,
+      startedAt: now - 120_000,
+      endedAt: now - 60_000,
+      failure: 'timeout' as const,
+      reason: '超过 15 分钟没有结束',
+    },
+  ];
+  const requestedUrls: string[] = [];
+  stubFetch({
+    '/api/state': () => state,
+    '/api/runs': (_body: unknown, url: string) => {
+      requestedUrls.push(url);
+      const parsed = new URL(url, 'http://localhost');
+      const config = parsed.searchParams.get('config');
+      const filtered = config
+        ? runs.filter((r) => r.config === config || (config === 'c-api' && r.config === 'worker · Claude · 分派'))
+        : runs;
+      return { runs: filtered };
+    },
+    '/api/runs/run-done': () => ({
+      ...runs[0],
+      reply: '已完成分派，共处理 3 条消息。\n\n详细结论：全部路由到对应话题。',
+    }),
+    '/api/runs/run-done/conversation': () => ({
+      id: 'run-done',
+      entries: [
+        { from: 'owner', at: '2026-12-09T04:00:00.000Z', text: '请分派最近消息' },
+        { from: 'agent', at: '2026-12-09T04:00:15.000Z', text: '已完成分派，共处理 3 条消息。' },
+      ],
+      incomplete: false,
+    }),
+    '/api/runs/run-failed': () => runs[1],
+    '/api/runs/run-failed/conversation': () =>
+      reply({ error: '这次运行还没有会话，没有对话可读', code: 'no_conversation' }, 404),
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await screen.findByRole('button', { name: /^接口运行/ }));
+  const detail = () => document.querySelector<HTMLElement>('.md-detail')!;
+
+  // Retention notice and list items appear.
+  expect(screen.getByText(/保留 7 天/)).toBeTruthy();
+  expect(await screen.findByRole('button', { name: /分派第 12 轮/ })).toBeTruthy();
+  expect(screen.getByRole('button', { name: /超时测试/ })).toBeTruthy();
+
+  // First item is selected by default: full reply and conversation transcript render.
+  expect(await within(detail()).findByText(/详细结论：全部路由到对应话题/)).toBeTruthy();
+  expect(await within(detail()).findByText('请分派最近消息')).toBeTruthy();
+
+  // Select failed run: shows localized failure label, code, raw reason, and conversation 404 message.
+  await user.click(screen.getByRole('button', { name: /超时测试/ }));
+  expect(await within(detail()).findByText('超时')).toBeTruthy();
+  expect(within(detail()).getByText('timeout')).toBeTruthy();
+  expect(within(detail()).getByText('超过 15 分钟没有结束')).toBeTruthy();
+  expect(await within(detail()).findByText('这次运行还没有会话，没有对话可读')).toBeTruthy();
+
+  // Filter by Agent configuration.
+  await user.selectOptions(screen.getByLabelText('Agent 配置'), 'c-api');
+  await waitFor(() => expect(requestedUrls.some((u) => u.includes('config=c-api'))).toBe(true));
+  expect(screen.queryByRole('button', { name: /超时测试/ })).toBeNull();
+  expect(screen.getByRole('button', { name: /分派第 12 轮/ })).toBeTruthy();
+});
+
+test('api runs page polls while a run is active and stops polling once it finishes', async () => {
+  vi.useFakeTimers();
+  const state = sampleState();
+  const startedAt = Date.now() - 5000;
+  let finished = false;
+  const fetch = stubFetch({
+    '/api/state': () => state,
+    '/api/runs': () => ({
+      runs: [
+        finished
+          ? {
+              id: 'run-live',
+              config: 'machine-b · Claude',
+              label: '实时轮询测试',
+              state: 'done',
+              startedAt,
+              endedAt: startedAt + 8000,
+              replyHead: '运行已完成',
+            }
+          : {
+              id: 'run-live',
+              config: 'machine-b · Claude',
+              label: '实时轮询测试',
+              state: 'running',
+              startedAt,
+            },
+      ],
+    }),
+    '/api/runs/run-live': () =>
+      finished
+        ? {
+            id: 'run-live',
+            config: 'machine-b · Claude',
+            label: '实时轮询测试',
+            state: 'done',
+            startedAt,
+            endedAt: startedAt + 8000,
+            reply: '运行已完成，这是最终回复。',
+          }
+        : {
+            id: 'run-live',
+            config: 'machine-b · Claude',
+            label: '实时轮询测试',
+            state: 'running',
+            startedAt,
+          },
+    '/api/runs/run-live/conversation': () => ({ id: 'run-live', entries: [], incomplete: false }),
+  });
+
+  window.history.replaceState(null, '', '#runs');
+  render(<App />);
+  await flush();
+  expect(screen.getByRole('heading', { level: 1, name: '接口运行' })).toBeTruthy();
+  expect(screen.getByText('正在运行…')).toBeTruthy();
+  const initialRunsCalls = callsTo(fetch, '/api/runs?limit=50');
+  expect(initialRunsCalls).toBe(1);
+
+  finished = true;
+  await flush(3000);
+  expect(callsTo(fetch, '/api/runs?limit=50')).toBe(2);
+  expect(screen.getByText('运行已完成，这是最终回复。')).toBeTruthy();
+
+  // Once all runs are finished, polling stops.
+  await flush(6000);
+  expect(callsTo(fetch, '/api/runs?limit=50')).toBe(2);
 });

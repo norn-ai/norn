@@ -4,13 +4,18 @@ import type { ConsoleState } from '../../server/console-state.ts';
 import type { ListedAgent } from '../../machines/runtime.ts';
 import {
   agentStatusLabel,
+  apiRunFailureLabel,
+  apiRunStatus,
   avatarUrl,
   bindingStatus,
   chatTypeLabel,
   clientStatus,
   configName,
+  formatDuration,
   metrics,
   onlineMachines,
+  parseAllowedCommands,
+  permissionModes,
   registrationView,
   repoName,
   runOutcomeStatus,
@@ -326,4 +331,50 @@ test('registration view: while opening, the previous finished registration is ig
 test('the SKILL.md of a skill read with its files is its UTF-8 text', () => {
   const text = '---\nname: deploy-notes\ndescription: 部署前后要检查的事项。\n---\n先看 CI 🚦\n';
   expect(skillText({ files: { 'SKILL.md': base64(text), 'scripts/run.sh': base64('echo\n') } })).toBe(text);
+});
+
+test('permission modes include dontAsk with its owner-facing explanation', () => {
+  expect(permissionModes.find((m) => m.id === 'dontAsk')).toEqual({
+    id: 'dontAsk',
+    note: '不询问：没放行的操作一律拒绝',
+  });
+});
+
+test('parseAllowedCommands accepts one multi-word command per line and rejects invalid syntax or excess items', () => {
+  expect(parseAllowedCommands('butler route messages\n\n  mkdir -p images  \nbridge-skill read\n')).toEqual({
+    commands: ['butler route messages', 'mkdir -p images', 'bridge-skill read'],
+  });
+  expect(parseAllowedCommands('')).toEqual({ commands: [] });
+  expect(parseAllowedCommands('mkdir -p images; rm -rf /').error).toContain('第 1 行');
+  expect(parseAllowedCommands('echo $(whoami)').error).toContain('第 1 行');
+  expect(parseAllowedCommands('a b c d e f g h i').error).toContain('8 个词');
+  expect(parseAllowedCommands('git  status').error).toContain('一个空格');
+  const sixtyOne = Array.from({ length: 61 }, (_, i) => `cmd-${i}`).join('\n');
+  expect(parseAllowedCommands(sixtyOne).error).toContain('60');
+});
+
+test('apiRunStatus, apiRunFailureLabel and formatDuration map API run display values', () => {
+  expect(['starting', 'running', 'done', 'failed'].map(apiRunStatus)).toEqual([
+    { tone: 'warn', label: '运行中' },
+    { tone: 'warn', label: '运行中' },
+    { tone: 'ok', label: '完成' },
+    { tone: 'error', label: '失败' },
+  ]);
+  expect(['start_failed', 'timeout', 'blocked', 'exited', 'interrupted'].map(apiRunFailureLabel)).toEqual([
+    '没能启动',
+    '超时',
+    '停在等操作',
+    'Agent 意外退出',
+    'Bridge 重启时中断',
+  ]);
+  expect(formatDuration(500)).toBe('< 1 秒');
+  expect(formatDuration(12_000)).toBe('12 秒');
+  expect(formatDuration(83_000)).toBe('1 分 23 秒');
+  expect(formatDuration(3_661_000)).toBe('1 小时 1 分 1 秒');
+});
+
+test('bindingStatus ignores apiOnly agent configurations when routing per task', () => {
+  const state = sampleState();
+  state.agentConfigs = [{ ...state.agentConfigs[0], id: 'c-api', machineId: 'm-1', apiOnly: true }];
+  expect(bindingStatus(state.bindings[0], state)).toEqual({ tone: 'neutral', label: '机器未连接' });
 });

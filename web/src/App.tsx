@@ -13,6 +13,7 @@ import type { ConfirmRequest } from './dialogs/ConfirmDialog.tsx';
 import { RegistrationDialog } from './dialogs/RegistrationDialog.tsx';
 import { assign, reload } from './location.ts';
 import { AgentConfigsPage } from './pages/AgentConfigsPage.tsx';
+import { ApiRunsPage } from './pages/ApiRunsPage.tsx';
 import { BindingsPage } from './pages/BindingsPage.tsx';
 import { KnowledgePage } from './pages/KnowledgePage.tsx';
 import { LoginPage } from './pages/LoginPage.tsx';
@@ -296,6 +297,7 @@ export function App() {
                   onBindingChange={setSessionBindingFilter}
                 />
               )}
+              {page === 'runs' && <ApiRunsPage state={state} selectedId={selectedId} onSelect={selectItem} />}
             </div>
           ) : (
             <div className="page-scroll">

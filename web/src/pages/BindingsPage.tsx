@@ -38,11 +38,12 @@ function BindingDetail({
   const access = b.access ?? 'owner';
   const topics = state.topics.filter((t) => t.bindingId === b.id);
   const runningCount = topics.filter((t) => t.state === 'ready').length;
-  const memberConfigs = state.agentConfigs.filter((c) => c.openToMembers);
+  const topicConfigs = state.agentConfigs.filter((c) => !c.apiOnly);
+  const memberConfigs = topicConfigs.filter((c) => c.openToMembers);
   const selectableConfigs =
     access === 'members'
-      ? state.agentConfigs.filter((c) => c.openToMembers || c.id === b.agentConfigId)
-      : state.agentConfigs;
+      ? topicConfigs.filter((c) => c.openToMembers || c.id === b.agentConfigId)
+      : state.agentConfigs.filter((c) => !c.apiOnly || c.id === b.agentConfigId);
 
   const showError = (msg: string) => toast(msg, 'error');
 
@@ -205,7 +206,9 @@ function BindingDetail({
                 value={b.resident?.agentConfigId ?? ''}
                 options={[
                   { value: '', label: '不开启（每条消息开一个话题）' },
-                  ...state.agentConfigs.map((c) => ({ value: c.id, label: c.name })),
+                  ...state.agentConfigs
+                    .filter((c) => !c.apiOnly || c.id === b.resident?.agentConfigId)
+                    .map((c) => ({ value: c.id, label: c.name })),
                 ]}
                 onSave={saveResidentConfig}
                 onError={showError}

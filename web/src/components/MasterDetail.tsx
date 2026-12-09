@@ -60,6 +60,7 @@ export function MasterItem({
   badge,
   meta,
   aside,
+  summary,
 }: {
   active: boolean;
   muted?: boolean;
@@ -70,6 +71,7 @@ export function MasterItem({
   badge?: ReactNode;
   meta?: ReactNode;
   aside?: ReactNode;
+  summary?: ReactNode;
 }) {
   const classes = ['md-item', active && 'active', muted && 'md-item--muted', problem && 'md-item--problem']
     .filter(Boolean)
@@ -88,6 +90,7 @@ export function MasterItem({
             {aside && <span className="md-item-aside">{aside}</span>}
           </span>
         )}
+        {summary && <span className="md-item-summary">{summary}</span>}
       </span>
     </button>
   );

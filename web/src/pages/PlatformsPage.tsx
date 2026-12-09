@@ -169,11 +169,12 @@ function AppDetail({ app, state, refresh, toast, confirm, onDeleted, onDirtyChan
   const bindingCount = state.bindings.filter((b) => b.appId === app.id).length;
   const unboundGroups = app.unboundGroups;
   const unboundAccess = unboundGroups?.access === 'members' ? 'members' : 'owner';
-  const memberConfigs = state.agentConfigs.filter((c) => c.openToMembers);
+  const topicConfigs = state.agentConfigs.filter((c) => !c.apiOnly);
+  const memberConfigs = topicConfigs.filter((c) => c.openToMembers);
   const selectableConfigs =
     unboundAccess === 'members'
-      ? state.agentConfigs.filter((c) => c.openToMembers || c.id === unboundGroups?.agentConfigId)
-      : state.agentConfigs;
+      ? topicConfigs.filter((c) => c.openToMembers || c.id === unboundGroups?.agentConfigId)
+      : state.agentConfigs.filter((c) => !c.apiOnly || c.id === unboundGroups?.agentConfigId);
 
   useEffect(() => {
     setEditingCustom(false);
