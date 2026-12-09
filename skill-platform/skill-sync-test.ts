@@ -76,7 +76,11 @@ function syncFixture() {
       .map(
         (c) => c[1] + (c[1] === 'stockSkill' ? ' ' + c[2].skill.name : c[1] === 'placeSkills' ? ' ' + c[2].dir : ''),
       );
-  return { ...f, stores, homes, calls, down, state, logs, methods, join, most: () => most };
+  // Waits until no alignment or placement is queued or running on any machine. A change of the platform starts the alignments of the
+  // machines and does not wait for them (see Skills.push), and how long they take depends on how busy the machine that runs the tests is, so
+  // a test waits for them to finish rather than for a fixed time.
+  const settled = () => until(() => !f.skills.queues.size, 'the alignments of the machines are done');
+  return { ...f, stores, homes, calls, down, state, logs, methods, join, settled, most: () => most };
 }
 // The placements of an alignment as the sync fixture names them: one into each global skill directory of the machine, in this order.
 const globalPlacements = [
@@ -312,7 +316,7 @@ test("an alignment puts the skills loaded by default, as they are when it runs a
     f.calls.length = 0;
     f.skills.put('alpha', encoded({ 'SKILL.md': skillText('alpha', 'changed') }));
     f.skills.flag('gamma', true);
-    await later(150);
+    await f.settled();
     assert.deepEqual(
       placed()
         .slice(-4)
@@ -331,10 +335,7 @@ test('a change of the platform goes to every machine that is online and in use: 
   const f = syncFixture();
   try {
     f.join();
-    const settle = async () => {
-        await later(150);
-      },
-      [, m2] = f.store.data.machines,
+    const [, m2] = f.store.data.machines,
       sent = () =>
         Object.fromEntries(
           ['m1', 'm2', 'm3'].map((id) => [
@@ -343,7 +344,7 @@ test('a change of the platform goes to every machine that is online and in use: 
           ]),
         );
     f.skills.put('alpha', encoded({ 'SKILL.md': skillText('alpha', 'a') }));
-    await settle();
+    await f.settled();
     assert.deepEqual(sent(), { m1: ['stockSkill alpha'], m2: ['stockSkill alpha'], m3: [] });
     assert.deepEqual(f.logs(), [
       'machine-a：skill 副本已和平台一致，更新 1 个，删除 0 个',
@@ -351,11 +352,11 @@ test('a change of the platform goes to every machine that is online and in use: 
     ]);
     f.calls.length = 0;
     f.skills.save('alpha', skillText('alpha', '改过'));
-    await settle();
+    await f.settled();
     assert.deepEqual(sent(), { m1: ['stockSkill alpha'], m2: ['stockSkill alpha'], m3: [] });
     f.calls.length = 0;
     f.skills.flag('alpha', true);
-    await settle();
+    await f.settled();
     for (const id of ['m1', 'm2'])
       assert.deepEqual(f.methods(id), ['compareSkills', 'pruneSkills', ...globalPlacements], id);
     assert.deepEqual(f.methods('m3'), []);
@@ -364,7 +365,7 @@ test('a change of the platform goes to every machine that is online and in use: 
     f.down.add('m2');
     f.skills.put('beta', encoded({ 'SKILL.md': skillText('beta', 'b') }));
     f.skills.flag('beta', true);
-    await settle();
+    await f.settled();
     assert.deepEqual(f.stores, {
       m1: { alpha: f.skills.entry('alpha').digest, beta: f.skills.entry('beta').digest },
       m2: { alpha: f.stores.m2.alpha },
@@ -377,12 +378,12 @@ test('a change of the platform goes to every machine that is online and in use: 
     assert.deepEqual(f.stores.m2, f.stores.m1);
     assert.deepEqual(f.homes.m2, globalDirs('alpha', 'beta'));
     f.skills.flag('beta', false);
-    await settle();
+    await f.settled();
     assert.deepEqual(f.homes, { m1: globalDirs('alpha'), m2: globalDirs('alpha'), m3: {} });
     // A skill loaded by default that is removed goes from the store and the global skill directories.
     f.calls.length = 0;
     f.skills.remove('alpha');
-    await settle();
+    await f.settled();
     assert.deepEqual(f.stores, {
       m1: { beta: f.skills.entry('beta').digest },
       m2: { beta: f.skills.entry('beta').digest },
