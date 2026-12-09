@@ -1,14 +1,14 @@
 # 机器和客户端
 
-Bridge 要在一台机器上做任何事——开话题、起停 Agent、读写文件、调用本机服务——都要经那台机器上运行的客户端。机器在管理台里添加和改名的操作见 [部署和配置](setup.md)。这份文档写客户端能替 Bridge 做哪些操作、客户端和控制面之间的连接协议、以及建立在这条连接上的两个跨机器能力：`bridge-call`（调用某台机器上的本机服务）和跨机器调用 Agent。
+Bridge 要在一台机器上做任何事——开话题、起停 Agent、读写文件、调用本机服务——都要经那台机器上运行的客户端。机器在管理台里添加和改名的操作见 [部署和配置](setup.md)。这份文档写客户端能替 Bridge 做哪些操作、客户端和控制面之间的连接协议、以及建立在这条连接上的两个跨机器能力：`norn call`（调用某台机器上的本机服务）和跨机器调用 Agent。
 
 ## 怎么用
 
-- 调用一个机器上的服务：`bridge-call <服务名> <方法> <路径> [JSON | @文件] [--url-query <名>=<值>]... [-H '<名>: <值>']... [-o <文件>]`，列出当前能用的服务用 `bridge-call --list`。机器可以把某个服务的调用包装成更短的命令，见下面「给一个服务放一个短命令」。
+- 调用一个机器上的服务：`norn call <服务名> <方法> <路径> [JSON | @文件] [--url-query <名>=<值>]... [-H '<名>: <值>']... [-o <文件>]`，列出当前能用的服务用 `norn call --list`。机器可以把某个服务的调用包装成更短的命令，见下面「给一个服务放一个短命令」。
 - 调用另一台机器上的 Agent：在目标里写 `<目标>@<机器名称>`，例如 `herdr agent call reviewer@machine-a ...`；列出所有机器上的 Agent 用 `herdr agent list --network`。
 - 这两个命令都由 Herdr 转给本机的 Bridge 客户端，客户端把请求交给控制面，控制面按机器名称转发，细节见下面对应的两节。
 
-## 机器上的服务（`bridge-call`）
+## 机器上的服务（`norn call`）
 
 一台机器的客户端可以把本机的 HTTP 服务按名字提供给所有机器上的 Agent 调用。Agent 的请求先到自己机器的客户端，再到控制面，由控制面转给提供这个服务的机器的客户端；这个客户端用配置里的 token 向本机服务发出请求，把回答带回去。服务的地址和 token 只在提供它的机器的客户端配置里，不会离开那台机器，也不会出现在控制面、日志、错误或 Agent 的环境里。
 
@@ -36,7 +36,7 @@ Bridge 要在一台机器上做任何事——开话题、起停 Agent、读写�
 
 ### 命令
 
-`bridge-call <服务> <方法> <路径> [JSON | @文件] [--url-query <名>=<值>]... [-H '<名>: <值>']... [-o <文件>]`，`bridge-call --list` 列出服务名。
+`norn call <服务> <方法> <路径> [JSON | @文件] [--url-query <名>=<值>]... [-H '<名>: <值>']... [-o <文件>]`，`norn call --list` 列出服务名。
 
 - 路径相对服务的根路径，可以带查询字符串；路径 `/` 就是服务的根地址本身，不会多出结尾的 `/`（根是 `http://127.0.0.1:8081/v1` 时 `/` 请求的是 `/v1`）。
 - POST、PUT、PATCH 带 JSON 请求体，没有时发 `{}`。
@@ -51,7 +51,7 @@ Bridge 要在一台机器上做任何事——开话题、起停 Agent、读写�
 | 用法错误 | 2 |
 | Bridge 这边的失败（客户端没连上、没有这个服务、方法或请求头不被允许、服务没有响应，标准错误里写一行原因） | 1 |
 
-所有选项和报错处理由 `bridge-call --help` 写全。
+所有选项和报错处理由 `norn call --help` 写全。
 
 ### 提供服务的客户端的限制
 
@@ -67,10 +67,10 @@ Bridge 要在一台机器上做任何事——开话题、起停 Agent、读写�
 
 ```sh
 #!/bin/sh
-exec bridge-call notes "$@"
+exec norn call notes "$@"
 ```
 
-这样 Agent 写 `notes GET /items --url-query 'q=中文'`，与 `bridge-call notes GET /items --url-query 'q=中文'` 相同。包装脚本也可以把环境变量转成请求头，例如在 `exec` 前把 `$NOTES_LANG` 用 `-H "x-lang: $NOTES_LANG"` 传给服务（该头要在服务的 `headers` 里）。`bridge-call` 本身的包装脚本与 `bridge-message` 的写法相同，把 `bridge-message.ts` 换成 `bridge-call.ts`。
+这样 Agent 写 `notes GET /items --url-query 'q=中文'`，与 `norn call notes GET /items --url-query 'q=中文'` 相同。包装脚本也可以把环境变量转成请求头，例如在 `exec` 前把 `$NOTES_LANG` 用 `-H "x-lang: $NOTES_LANG"` 传给服务（该头要在服务的 `headers` 里）。`norn call` 本身是 `norn` 的子命令，装好 `norn` 的包装脚本就能用，不用单独装。
 
 ## 跨机器调用 Agent
 
@@ -128,7 +128,7 @@ Herdr 的 `list_agents`，控制面直接用每 5 秒一次轮询得到的结果
 
 ### 权限
 
-和 `bridge-call` 一样不另加权限：任何连着的机器上的 Agent 都能调用、读取、启动和回答其他机器上的 Agent，这些机器本来就能互相 SSH。
+和 `norn call` 一样不另加权限：任何连着的机器上的 Agent 都能调用、读取、启动和回答其他机器上的 Agent，这些机器本来就能互相 SSH。
 
 ## 实现
 
@@ -143,9 +143,9 @@ Bridge 在机器上做的事都经那台机器的客户端完成，客户端的�
 | `storeFile`、`removeDirectory` | 写入和删除附件，见 [话题](topics.md) 的「图片和文件」 |
 | `inspectDirectory` | 判断路径是不是 git 仓库的根，是的话返回它的 origin 地址，升级迁移用 |
 | `prepareWorkspace`、`removeWorkspace`、`prepareLaunch`、`describeRepos` | 项目的话题目录、Agent 的启动准备和仓库描述；每个方法的参数和语义写在 `machines/link.ts`；开话题、换设置、继续做和清理调用前三个，见 [话题](topics.md) 的「开话题」 |
-| `readTranscript` | 按 Agent 类型、会话 ID 和启动目录读取本机 Agent 对话记录文件末尾的最近条目，供管理台「会话」页经控制面只读接口 `GET /api/topics/detail` 展示，也供 `bridge-task history` 读别的 Agent 的对话（见 [任务](tasks.md)）；见 `machines/transcript.ts` 和 `topics/topic-detail.ts` |
+| `readTranscript` | 按 Agent 类型、会话 ID 和启动目录读取本机 Agent 对话记录文件末尾的最近条目，供管理台「会话」页经控制面只读接口 `GET /api/topics/detail` 展示，也供 `norn task history` 读别的 Agent 的对话（见 [任务](tasks.md)）；见 `machines/transcript.ts` 和 `topics/topic-detail.ts` |
 | `placeSkills` | 放置 skill，见 [Skill](skills.md) 的「放置 skill」 |
-| `stockSkill` | 把一个 skill 放进存放目录：Agent 用 `bridge-skill read` 读的，或者对齐时缺的、变了的 |
+| `stockSkill` | 把一个 skill 放进存放目录：Agent 用 `norn skill read` 读的，或者对齐时缺的、变了的 |
 | `compareSkills`、`pruneSkills` | 对齐存放目录，见 [Skill](skills.md) 的「和平台对齐」 |
 | `prepareRelease` | 从控制面准备一个发布版并检查它能加载，不切换，见 [发布和更新](releases.md) 的「更新」 |
 
@@ -161,7 +161,7 @@ Bridge 给的路径是绝对路径或 `~/` 开头，`~/` 由客户端按它所�
 - `agent start --cwd … --hidden --label "<group> · <title>"`、`agent prompt` 为每个 Agent 新开隐藏工作区、启动 Agent 并发送消息，`agent start` 末尾总是带 `--` 和 `prepareLaunch` 返回的参数（权限模式、模型、目录信任等），由 Herdr 传给 Agent。
   - Codex 的参数里固定有 `--no-daemon --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust -c tools.experimental_request_user_input.enabled=false`：
     - `--no-daemon` 让 Codex 在话题 pane 里运行，而不是连到共享的后台服务（后台服务里的 hook 带的是启动它的那个 pane 的 Herdr 环境变量，session、回复和审批都会报到错误的 pane）。
-    - `--dangerously-bypass-approvals-and-sandbox` 让 Codex 不设沙箱、不要求批准（Bridge 启动的 Codex 的审批只能在飞书卡片里回答，Codex 对等不到回答的审批会自己放弃，所以让它不经沙箱和审批运行，这样 `bridge-schedule` 也能一直连上本机的客户端，见 [自动化任务](automation.md) 的「安装」）。
+    - `--dangerously-bypass-approvals-and-sandbox` 让 Codex 不设沙箱、不要求批准（Bridge 启动的 Codex 的审批只能在飞书卡片里回答，Codex 对等不到回答的审批会自己放弃，所以让它不经沙箱和审批运行，这样 `norn schedule` 也能一直连上本机的客户端，见 [自动化任务](automation.md) 的「安装」）。
     - `-c tools.experimental_request_user_input.enabled=false` 关掉 Codex 在终端里提问的工具（开着时模型一调用它，Codex 就弹出一个问题面板、自己继续运行，运行时只能把 Agent 报成阻塞，问题本身到不了话题里；关掉以后模型把问题写进回复，由 Bridge 照常转发；一样留着的一次性通知工具 `send_message_to_user_async` 不受影响）。
     - `--dangerously-bypass-hook-trust` 让 Codex 不经确认就运行 `~/.codex/hooks.json` 里启用的 hook（hooks.json 里有新增或改动的 hook 时，例如 Herdr 更新了它的集成之后，Codex 启动时停在「Hooks need review」界面等人确认，飞书话题回答不了这个界面，话题就一直不能就绪；在 Codex 0.159.2 上实测；这些 hook 是所有者自己的）。
   - Herdr 原样传递只含字母、数字和 `@%_+=:,./-` 的参数，这些参数不需要加引号。
@@ -207,7 +207,7 @@ Herdr 遇到不存在的 `--cwd` 会退回 home 目录，所以话题的工作�
 
 #### 本机命令的 socket
 
-客户端还在本机打开一个 Unix socket（`~/.local/state/herdr-bridge/client.sock`，环境变量 `BRIDGE_CLIENT_SOCKET` 可以另外指定路径），接收这台机器上 `bridge-schedule`、`bridge-skill`、`bridge-message`、`bridge-task`、`bridge-call` 和 `bridge-knowledge` 的请求，经客户端连接转给 Bridge：命令不直接连 Bridge，只连本机的客户端。
+客户端还在本机打开一个 Unix socket（`~/.local/state/herdr-bridge/client.sock`，环境变量 `BRIDGE_CLIENT_SOCKET` 可以另外指定路径），接收这台机器上 `norn schedule`、`norn skill`、`norn message`、`norn task`、`norn call` 和 `norn knowledge` 的请求，经客户端连接转给 Bridge：命令不直接连 Bridge，只连本机的客户端。
 
 socket 的创建：所在目录不存在时以权限 0700 创建，socket 本身权限 0600；客户端启动时先删除之前的客户端留下的文件；打不开时（例如路径超过 socket 路径的长度上限）只在日志里记一行，客户端照常连接 Bridge，只是这台机器上这些命令用不了。
 
@@ -218,7 +218,7 @@ socket 的创建：所在目录不存在时以权限 0700 创建，socket 本身
 - 客户端等 Bridge 回答最多 60 秒，超时回答「控制面 60 秒内没有回答」；命令等客户端最多 65 秒，多出的 5 秒留给客户端的超时回答，所以 Agent 看到的等待时间和以前直接连 Bridge 时一样是 60 秒。
 - socket 不存在或者没有进程在听时，命令提示「连不上本机的 Bridge 客户端」；没有权限连接时提示可能是 Agent 的沙箱不允许连接。
 
-请求和响应默认最多 100000 个字符；`bridge-message` 的请求带着草稿的图片和文件，放宽到最多 72 MiB 个字符，经连接转发给控制面时仍在控制面一帧 100 MiB 的上限以内。
+请求和响应默认最多 100000 个字符；`norn message` 的请求带着草稿的图片和文件，放宽到最多 72 MiB 个字符，经连接转发给控制面时仍在控制面一帧 100 MiB 的上限以内。
 
 为什么用 Unix socket：只有和客户端同一用户的进程能连，它不在网络上，浏览器也发不了请求，所以不需要另发密钥，机器的身份由客户端的 token 保证。比较过的其他做法：
 
@@ -230,7 +230,7 @@ socket 的创建：所在目录不存在时以权限 0700 创建，socket 本身
 
 #### 客户端到 Bridge 的请求
 
-握手之后客户端可以调用 Bridge 的 `schedules`（转发 `bridge-schedule` 的请求，见上面「本机命令的 socket」，以及 [自动化任务](automation.md) 的「`bridge-schedule` 的请求」）和 `skills`（转发 `bridge-skill` 的读请求，`{op, body}`，Bridge 只回答 `list`、`search` 和 `read`，见 [Skill](skills.md)），以及跨机器调用的 `forward`、`listAgents` 和 `notice`（见上面「跨机器调用 Agent」）。
+握手之后客户端可以调用 Bridge 的 `schedules`（转发 `norn schedule` 的请求，见上面「本机命令的 socket」，以及 [自动化任务](automation.md) 的「`norn schedule` 的请求」）和 `skills`（转发 `norn skill` 的读请求，`{op, body}`，Bridge 只回答 `list`、`search` 和 `read`，见 [Skill](skills.md)），以及跨机器调用的 `forward`、`listAgents` 和 `notice`（见上面「跨机器调用 Agent」）。
 
 Bridge 按这条连接在登记里找到机器，交给处理函数的是状态里这台机器当前的记录，不读请求里写的机器；握手之前的请求得到「客户端还没有完成握手」，机器已被移除时得到「机器连接不存在」。协议版本不一致的客户端会被拒绝，管理台显示「客户端被拒绝」和原因，而不是显示在线、这台机器上的命令却用不了（见下面「这些机器侧方法随着功能一个个加上」）。
 

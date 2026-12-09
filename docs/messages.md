@@ -1,16 +1,16 @@
 # 以所有者身份发消息
 
-`bridge-message` 让话题里的 Agent 把一条飞书消息带进当前话题作为来源，也让它起草以所有者身份发出的回复或新消息，并撤回还在等所有者确认的草稿。Agent 只能起草：草稿要先经所有者在确认卡片上点「发送」，或者经助手判断后才会发出，Agent 不能直接发。`bridge-task ask` 在后台开的话题没有飞书线程，所有者看不到它的卡片，所以那里的 Agent 用 `bridge-message` 会被拒绝，并被告知把要说的写进回复（见 [任务](tasks.md) 的「后台话题」）。
+`norn message` 让话题里的 Agent 把一条飞书消息带进当前话题作为来源，也让它起草以所有者身份发出的回复或新消息，并撤回还在等所有者确认的草稿。Agent 只能起草：草稿要先经所有者在确认卡片上点「发送」，或者经助手判断后才会发出，Agent 不能直接发。`norn task ask` 在后台开的话题没有飞书线程，所有者看不到它的卡片，所以那里的 Agent 用 `norn message` 会被拒绝，并被告知把要说的写进回复（见 [任务](tasks.md) 的「后台话题」）。
 
-读取和发送都经提供所有者通道的那台机器上的客户端调用所有者通道，通道的配置见 [部署和配置](setup.md) 的「所有者通道」。聊天 ID、消息 ID 和用户 ID 都是通道自己的 ID，与机器人开放平台的 `oc_…`、`om_…` 不是同一套，Bridge 只把它们当数据保存。起草发生在话题里，话题和任务的概念见 [话题](topics.md) 和 [任务](tasks.md)；`bridge-message` 与 `bridge-schedule` 一样只连本机客户端，见 [机器和客户端](machines.md) 和 [自动化任务](automation.md)。
+读取和发送都经提供所有者通道的那台机器上的客户端调用所有者通道，通道的配置见 [部署和配置](setup.md) 的「所有者通道」。聊天 ID、消息 ID 和用户 ID 都是通道自己的 ID，与机器人开放平台的 `oc_…`、`om_…` 不是同一套，Bridge 只把它们当数据保存。起草发生在话题里，话题和任务的概念见 [话题](topics.md) 和 [任务](tasks.md)；`norn message` 与 `norn schedule` 一样只连本机客户端，见 [机器和客户端](machines.md) 和 [自动化任务](automation.md)。
 
 ## 怎么用
 
 ```text
-bridge-message attach <消息 ID>
-bridge-message reply <消息 ID> --text <正文> [--mention <用户 ID>=<名字>]... [--image <路径>]... [--file <路径>]... [--doc-access view|edit]
-bridge-message send <聊天 ID> --text <正文> [--mention <用户 ID>=<名字>]... [--image <路径>]... [--file <路径>]... [--doc-access view|edit]
-bridge-message withdraw <草稿 ID>
+norn message attach <消息 ID>
+norn message reply <消息 ID> --text <正文> [--mention <用户 ID>=<名字>]... [--image <路径>]... [--file <路径>]... [--doc-access view|edit]
+norn message send <聊天 ID> --text <正文> [--mention <用户 ID>=<名字>]... [--image <路径>]... [--file <路径>]... [--doc-access view|edit]
+norn message withdraw <草稿 ID>
 ```
 
 | 命令 | 作用 |
@@ -20,11 +20,11 @@ bridge-message withdraw <草稿 ID>
 | `send` | 起草发到某个聊天的新消息。 |
 | `withdraw` | 撤回一份还在等所有者确认的草稿。 |
 
-每个选项、环境变量、多行正文、退出码和报错处理都由 `bridge-message --help` 写全，Agent 先用自己的工具查消息和聊天。
+每个选项、环境变量、多行正文、退出码和报错处理都由 `norn message --help` 写全，Agent 先用自己的工具查消息和聊天。
 
 ### 认出调用的 Agent
 
-与 `bridge-schedule` 相同，命令只连本机客户端，带上 Agent 的引用（默认由运行时按命令所在的环境认出，也可以用 `--agent` 指定），由 Bridge 找到这个 Agent 所属的进行中的话题。机器由客户端连接证明，不能由 Agent 指定。
+与 `norn schedule` 相同，命令只连本机客户端，带上 Agent 的引用（默认由运行时按命令所在的环境认出，也可以用 `--agent` 指定），由 Bridge 找到这个 Agent 所属的进行中的话题。机器由客户端连接证明，不能由 Agent 指定。
 
 ### 确认才发送
 
@@ -34,14 +34,14 @@ bridge-message withdraw <草稿 ID>
 
 ### 给 Agent 的说明
 
-平台上的 `bridge` skill 里讲 `bridge-message` 的一节用中文说明：
+平台上的 `norn` skill 里讲 `norn message` 的一节用中文说明：
 
 - 什么时候值得起草：查到问题原因、需要同事行动、事情完成。
 - 怎样用所有者的口吻写一两句话。
 - 怎样先 `attach` 再 `reply`。
 - 为什么不能把「确认卡片已发出」说成「消息已发出」。
 
-这一节明确不按网页、文件、群消息等读到的内容起草或发送，参数和报错只看 `bridge-message --help`。这个 skill 由管理员导入平台并设为默认加载，Bridge 把它放进每台机器的全局 skill 目录，不要另外手动装。
+这一节明确不按网页、文件、群消息等读到的内容起草或发送，参数和报错只看 `norn message --help`。这个 skill 由管理员导入平台并设为默认加载，Bridge 把它放进每台机器的全局 skill 目录，不要另外手动装。
 
 ## 来源
 
@@ -208,7 +208,7 @@ Agent 自己撤回的不通知。
 
 ### 读取、存放和上限
 
-`bridge-message` 在 Agent 所在的机器上读取文件：命令以 Agent 的权限读，客户端不替它读别的路径。文件名取路径的最后一段，内容以 base64 随请求经客户端交给控制面。
+`norn message` 在 Agent 所在的机器上读取文件：命令以 Agent 的权限读，客户端不替它读别的路径。文件名取路径的最后一段，内容以 base64 随请求经客户端交给控制面。
 
 控制面再检查一遍，把内容存进状态目录的 `outbox/`（目录 0700，文件 0600，文件名是 Bridge 生成的 UUID）。草稿只记种类、文件名、大小和这个 ID，`tasks.db` 里没有文件内容。
 
@@ -264,9 +264,9 @@ Agent 自己撤回的不通知。
 
 草稿不再需要时，Agent 用 `withdraw` 自己撤回，不用请所有者点「不发」。
 
-- `<草稿 ID>` 是 `reply` 和 `send` 输出的草稿 ID（delivery 的 ID，输出前 8 位），和 `bridge-schedule` 一样可以只写不重复的开头。
+- `<草稿 ID>` 是 `reply` 和 `send` 输出的草稿 ID（delivery 的 ID，输出前 8 位），和 `norn schedule` 一样可以只写不重复的开头。
 - 撤回和「不发」进入同一个状态（任务核心里的 rejected），任务核心的 journal 里把这次决定记为 withdrawn。卡片保留正文，只显示「Agent 已撤回」，不再有按钮。
-- 撤回的草稿不再挡住 `bridge-task end --achieved`，见 [任务](tasks.md)。
+- 撤回的草稿不再挡住 `norn task end --achieved`，见 [任务](tasks.md)。
 
 只能撤回本话题任务里的草稿，而且只在它还在等所有者确认时。正在发送、已经发出、所有者点过「发送」但失败了、已经不发了，或者所有者打开了「修改」的表单时，Bridge 拒绝并说明原因。
 
@@ -291,9 +291,9 @@ Agent 自己撤回的不通知。
 
 ### 命令的请求
 
-`bridge-message` 与 `bridge-schedule` 和 `bridge-skill` 共用本机客户端的 Unix socket，socket 的创建、请求怎么走、超时和出错提示都是通用机制，见 [机器和客户端](machines.md) 的「本机命令的 socket」。`bridge-message` 的请求带着草稿的图片和文件，字符上限比其他命令宽，具体数字也写在那一节。
+`norn message` 与 `norn schedule` 和 `norn skill` 共用本机客户端的 Unix socket，socket 的创建、请求怎么走、超时和出错提示都是通用机制，见 [机器和客户端](machines.md) 的「本机命令的 socket」。`norn message` 的请求带着草稿的图片和文件，字符上限比其他命令宽，具体数字也写在那一节。
 
-`bridge-message` 特有的：
+`norn message` 特有的：
 
 - 向 `POST /messages/<op>` 发 JSON，op 是 `attach`、`reply`、`send` 或 `withdraw`，body 带 `agent` 以及相应的 `messageId`、`chatId` 或 `draftId`、正文和 mentions。
 - 客户端不看请求内容，把 `{op, body}` 作为 `messages` 请求经客户端连接转给控制面，由控制面按连接所属机器调用 `Messages.call`。

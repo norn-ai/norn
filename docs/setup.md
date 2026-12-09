@@ -133,7 +133,7 @@ BRIDGE_MODEL_NAME=<模型名>
 
 Bridge 在机器上做的每件事（调用 Herdr CLI、建目录、写入和删除附件、准备和删除话题的工作目录、准备 Agent 的启动、起分支名和挑项目、放置 skill）都经这条连接交给客户端，由客户端在本机完成，见 [机器和客户端](machines.md)的「机器上的操作」。Bridge 自己不执行 ssh，也不在本机直接操作机器，所以 Bridge 所在的这台机器同样要装客户端。
 
-客户端还在本机打开一个 Unix socket，把这台机器上 `bridge-schedule`、`bridge-skill`、`bridge-message`、`bridge-task`、`bridge-call` 和 `bridge-knowledge` 的请求转给 Bridge。socket 的位置、权限、字符上限和请求怎么走，见 [机器和客户端](machines.md) 的「本机命令的 socket」；这几个命令各自的行为分别见 [自动化任务](automation.md)、[以所有者身份发消息](messages.md)、[Skill 平台](skills.md)和 [知识库](knowledge.md)。
+客户端还在本机打开一个 Unix socket，把这台机器上 `norn schedule`、`norn skill`、`norn message`、`norn task`、`norn call` 和 `norn knowledge` 的请求转给 Bridge。socket 的位置、权限、字符上限和请求怎么走，见 [机器和客户端](machines.md) 的「本机命令的 socket」；这几个命令各自的行为分别见 [自动化任务](automation.md)、[以所有者身份发消息](messages.md)、[Skill 平台](skills.md)和 [知识库](knowledge.md)。
 
 客户端也注册为本机 Herdr server 的 relay，把 Herdr 交给它的跨机器请求和调用通知经这条连接转给 Bridge，见 [机器和客户端](machines.md)的「跨机器调用 Agent」。
 
@@ -272,14 +272,12 @@ Bridge 以所有者身份读飞书消息和聊天、并在所有者确认后发�
 
 ## Agent 命令的包装脚本
 
-每台运行 Agent 的机器在 PATH 上为 `bridge-task`、`bridge-message`、`bridge-schedule`、`bridge-skill`、`bridge-call`、`bridge-knowledge` 和 `norn` 各放一个包装脚本，例如 `~/.local/bin/bridge-message`，并 `chmod +x`。它们运行 `current` 指向的发布版里的命令，所以发布版更新之后命令跟着更新，包装脚本不用改；Node.js 路径和客户端的服务用同一个：
+每台运行 Agent 的机器在 PATH 上放一个 `norn` 包装脚本，例如 `~/.local/bin/norn`，并 `chmod +x`。给 Agent 用的 `task`、`message`、`schedule`、`skill`、`knowledge` 和 `call`，以及运维用的 `update`，都是 `norn` 的子命令，一个包装脚本够用。它运行 `current` 指向的发布版里的命令，所以发布版更新之后命令跟着更新，包装脚本不用改；Node.js 路径和客户端的服务用同一个：
 
 ```sh
 #!/bin/sh
-exec "$HOME/.local/share/fnm/node-versions/v24.13.0/installation/bin/node" "$HOME/apps/norn/current/bin/bridge-message.ts" "$@"
+exec "$HOME/.local/share/fnm/node-versions/v24.13.0/installation/bin/node" "$HOME/apps/norn/current/bin/norn.ts" "$@"
 ```
-
-其他命令的包装脚本内容相同，只把 `bridge-message.ts` 换成 `bridge-task.ts`、`bridge-schedule.ts`、`bridge-skill.ts`、`bridge-call.ts`、`bridge-knowledge.ts` 或 `norn.ts`。
 
 ## 机器连接
 
@@ -289,7 +287,7 @@ exec "$HOME/.local/share/fnm/node-versions/v24.13.0/installation/bin/node" "$HOM
 
 机器是否在线就是它的客户端是否连着：列表项与详情的「基本配置」里显示「客户端在线」和客户端所在的主机名，没有连着时显示「客户端离线」，协议版本不一致时显示「客户端被拒绝」和原因。客户端在线时，Bridge 每 5 秒经它读取一次 Herdr 的终端和 Agent，详情里显示 Herdr 的状态（已连接，或者连接失败和原因）、运行中的 Agent 数量以及 Agent 列表；客户端不在线时 Herdr 状态显示「离线」。
 
-「断开」让 Bridge 停止使用这台机器：不再轮询，不再在上面开话题、发消息、接管 Agent 或者接受 `bridge-schedule` 的请求，客户端照样连着，Herdr 里的 Agent 继续运行；「连接」恢复。保留这个开关，是为了不用登录那台机器、停掉客户端，就能在管理台让 Bridge 暂时不碰它。改名和移除需要先断开，生成和重新生成 token 不需要。
+「断开」让 Bridge 停止使用这台机器：不再轮询，不再在上面开话题、发消息、接管 Agent 或者接受 `norn schedule` 的请求，客户端照样连着，Herdr 里的 Agent 继续运行；「连接」恢复。保留这个开关，是为了不用登录那台机器、停掉客户端，就能在管理台让 Bridge 暂时不碰它。改名和移除需要先断开，生成和重新生成 token 不需要。
 
 机器离线时，往它的绑定发消息，话题里会提示「机器 <名称> 离线：它的 Bridge 客户端没有连上」：新话题不启动，之后重发消息会再试；进行中的话题这条消息不发给 Agent,Agent 在 Herdr 里继续运行，客户端重新连上后的下一次轮询照常取回它的回复（Herdr 为每个 Agent 保留最近 8 条）。
 

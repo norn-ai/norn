@@ -2,11 +2,11 @@
 
 Bridge 维护一个和 [skill](skills.md) 并列的团队知识库，用来存放会随时间变化的事实、约定、限制、问答和负责人。不同的 Agent、不同的机器、话题和自动化任务的运行共享同一份知识库，并且都能往里沉淀内容。
 
-Agent 用 `bridge-knowledge` 命令查阅和写入；所有者在管理台的「知识库」页管理；脚本和外部程序用 `/api/knowledge/*` 接口。数据存放在控制面的 SQLite 里。项目可以挂载知识库，开话题时 Bridge 会把可用的知识库告诉 Agent（见 [话题](topics.md)）。
+Agent 用 `norn knowledge` 命令查阅和写入；所有者在管理台的「知识库」页管理；脚本和外部程序用 `/api/knowledge/*` 接口。数据存放在控制面的 SQLite 里。项目可以挂载知识库，开话题时 Bridge 会把可用的知识库告诉 Agent（见 [话题](topics.md)）。
 
 ## 怎么用
 
-### Agent：`bridge-knowledge` 命令
+### Agent：`norn knowledge` 命令
 
 命令走本机客户端的 Unix socket（`/knowledge/<op>`）。它只在进行中的飞书话题或独立运行的自动化任务里可用。支持 `--json` 和 `--help`。
 
@@ -34,7 +34,7 @@ Agent 用 `bridge-knowledge` 命令查阅和写入；所有者在管理台的「
 
 写入和修改时，控制面只自动记录确定的来源：话题里记聊天、话题和话题发起人；自动化任务的运行里记聊天、任务和运行序号。具体是哪条消息，由 Agent 用 `--message` 给出。能查到消息时间时记消息时间，不记写入时间。
 
-包装脚本 `bridge-knowledge` 的安装方式和 `bridge-skill` 相同（见 [Skill 平台](skills.md) 的「安装」），指向 `bin/bridge-knowledge.ts`。
+`norn knowledge` 是 `norn` 的子命令，和 `norn skill` 一样，装好 `norn` 的包装脚本就能用（见 [Skill 平台](skills.md) 的「安装」）。
 
 ### 所有者：管理台
 
@@ -86,7 +86,7 @@ Agent 用 `bridge-knowledge` 命令查阅和写入；所有者在管理台的「
 - 删除知识库之前检查是否仍有项目挂载它。
 - 知识库改名时，在 SQLite 事务里同步更新项目的引用并保存 `state.json`。保存失败时回滚，保持两边一致。
 
-`projectLaunchPrompt` 在有可用的知识库（项目挂载的，加上标了 `shared` 的）时，自动生成一段说明：列出各知识库的名称、有效条目数和说明，并提示 Agent 做事之前先用 `bridge-knowledge search` 查阅。没有可用的知识库时，什么都不加。
+`projectLaunchPrompt` 在有可用的知识库（项目挂载的，加上标了 `shared` 的）时，自动生成一段说明：列出各知识库的名称、有效条目数和说明，并提示 Agent 做事之前先用 `norn knowledge search` 查阅。没有可用的知识库时，什么都不加。
 
 ## HTTP 接口
 
@@ -120,5 +120,5 @@ Agent 用 `bridge-knowledge` 命令查阅和写入；所有者在管理台的「
 
 - `knowledge/knowledge.ts`：存储和搜索，`KnowledgeStore` 提供 `listEntries` 等操作，数据在 `state/tasks.db`。
 - `knowledge/api-knowledge.ts`：上面的 HTTP 接口。
-- `bin/bridge-knowledge.ts`：命令。命令经本机客户端的 Unix socket（`/knowledge/<op>`）转给控制面的 `knowledge` 方法，所以只在有客户端的机器上、话题或自动化任务运行里可用。
+- `knowledge/command.ts`：命令，`bin/norn.ts` 把 `norn knowledge` 分发到它的 `main`。命令经本机客户端的 Unix socket（`/knowledge/<op>`）转给控制面的 `knowledge` 方法，所以只在有客户端的机器上、话题或自动化任务运行里可用。
 - 数据不放进 `state.json`，放在 `state/tasks.db`。

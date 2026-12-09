@@ -1,8 +1,8 @@
-# 自动化任务和 bridge-schedule
+# 自动化任务和 norn schedule
 
-自动化任务让 Bridge 在约定的时机替所有者做一件事：到了某个时间，或者绑定的群里来了其他机器人的消息，就按任务文字启动一次 Agent，或者把任务文字发进一个已有的话题。`bridge-schedule` 是给 Agent 用的命令，所有者在话题里用自己的话说「每个工作日 9 点……」，Agent 就用它提交、查看、修改、暂停、恢复和删除自动化任务。
+自动化任务让 Bridge 在约定的时机替所有者做一件事：到了某个时间，或者绑定的群里来了其他机器人的消息，就按任务文字启动一次 Agent，或者把任务文字发进一个已有的话题。`norn schedule` 是给 Agent 用的命令，所有者在话题里用自己的话说「每个工作日 9 点……」，Agent 就用它提交、查看、修改、暂停、恢复和删除自动化任务。
 
-自动化任务挂在一个绑定上（见 [话题](topics.md)）。代码和状态文件里仍沿用 `schedules` 和 `bridge-schedule` 的内部命名。任务不依赖 Agent 自己的循环能力，所以 Claude、Codex 和 Antigravity 的绑定都能用。管理台的「自动化任务」页和 `POST /api/schedules/add` 等接口见 [HTTP 接口](api.md)。
+自动化任务挂在一个绑定上（见 [话题](topics.md)）。代码和状态文件里仍沿用 `schedules` 和 `norn schedule` 的内部命名。任务不依赖 Agent 自己的循环能力，所以 Claude、Codex 和 Antigravity 的绑定都能用。管理台的「自动化任务」页和 `POST /api/schedules/add` 等接口见 [HTTP 接口](api.md)。
 
 ## 触发方式和模式
 
@@ -41,12 +41,12 @@
 Bridge 在任务文字前附加说明，告诉 Agent：
 
 - 它的最终回复不会发到群里，只记为这次运行的结论。
-- 有需要通知的内容时，用 `bridge-schedule send --text <正文>` 以机器人身份发到该绑定聊天。`send` 支持与话题回复一致的 `@名字` 真实提醒。
-- 需要持续跟进时，可以用 `bridge-task bind` 给自己绑定话题（见 [任务](tasks.md)）。
+- 有需要通知的内容时，用 `norn schedule send --text <正文>` 以机器人身份发到该绑定聊天。`send` 支持与话题回复一致的 `@名字` 真实提醒。
+- 需要持续跟进时，可以用 `norn task bind` 给自己绑定话题（见 [任务](tasks.md)）。
 
 消息触发的运行还会把触发它的消息附在任务文字后面：发送者、时间、聊天、消息 ID 和 Bridge 能取出的文字。卡片等没有纯文本的消息由 Agent 按消息 ID 自行读取。手动立即运行不附带消息。
 
-本轮结束后，Bridge 将最终回复记为运行结论（可在 `bridge-schedule runs` 和管理台「自动化任务」页查看），关闭 Agent 并清理临时隔离目录。有人在机器人发出的消息下回复并触发机器人时，正常开启新话题，并把被回复的机器人消息作为上下文交给新话题的 Agent。
+本轮结束后，Bridge 将最终回复记为运行结论（可在 `norn schedule runs` 和管理台「自动化任务」页查看），关闭 Agent 并清理临时隔离目录。有人在机器人发出的消息下回复并触发机器人时，正常开启新话题，并把被回复的机器人消息作为上下文交给新话题的 Agent。
 
 运行的并发和中止规则：
 
@@ -73,7 +73,7 @@ Bridge 不在同一个话题里另起一个不记得之前的 Agent：新的 Age
 
 私聊的常驻 Agent 的会话不能是 `into` 的话题（见 [常驻 Agent](resident.md)）。常驻 Agent 每天换一个新会话，发进某一天的会话的定时任务第二天就跟着那个会话结束了。
 
-- `bridge-schedule add`、确认卡片的「确认」和 `POST /api/schedules/add` 都拒绝它，说「常驻 Agent 每天换新会话，不能把定时任务投进它的会话；请用独立运行（run）模式」（`Schedules.checkInto`）。`bridge-schedule add` 在发确认卡片之前就检查。
+- `norn schedule add`、确认卡片的「确认」和 `POST /api/schedules/add` 都拒绝它，说「常驻 Agent 每天换新会话，不能把定时任务投进它的会话；请用独立运行（run）模式」（`Schedules.checkInto`）。`norn schedule add` 在发确认卡片之前就检查。
 - 这条检查之前已经建好的这种定时任务，到点时跳过并自动暂停，运行记录的原因是同一句话，另记一行日志，不往私聊里发消息。
 
 ## 错过的运行
@@ -92,32 +92,32 @@ Bridge 停机期间错过的运行：恢复后只补跑最近错过的那一次�
 - 完成结论（`run` 模式）。
 - 原因。
 
-同时保留最近 50 条由 `bridge-schedule send` 发出的机器人消息，供后续在聊天里回复开话题时注入上下文。
+同时保留最近 50 条由 `norn schedule send` 发出的机器人消息，供后续在聊天里回复开话题时注入上下文。
 
 ## 在对话里建立和管理
 
-用户在话题里用自己的话跟 Agent 说，Agent 调用 `bridge-schedule` 命令提交、查看、修改、暂停、恢复和删除定时任务。在独立运行中调用 `bridge-schedule send` 以机器人身份向绑定聊天发消息。
+用户在话题里用自己的话跟 Agent 说，Agent 调用 `norn schedule` 命令提交、查看、修改、暂停、恢复和删除定时任务。在独立运行中调用 `norn schedule send` 以机器人身份向绑定聊天发消息。
 
 ```text
-bridge-schedule add --cron <cron 表达式> --mode run|into --task <任务文字> [--tz <IANA 时区>]
-bridge-schedule list
-bridge-schedule runs <ID>
-bridge-schedule update <ID> [--cron <cron 表达式>] [--tz <IANA 时区>] [--task <任务文字>]
-bridge-schedule pause <ID>
-bridge-schedule resume <ID>
-bridge-schedule remove <ID>
-bridge-schedule send --text <正文>
+norn schedule add --cron <cron 表达式> --mode run|into --task <任务文字> [--tz <IANA 时区>]
+norn schedule list
+norn schedule runs <ID>
+norn schedule update <ID> [--cron <cron 表达式>] [--tz <IANA 时区>] [--task <任务文字>]
+norn schedule pause <ID>
+norn schedule resume <ID>
+norn schedule remove <ID>
+norn schedule send --text <正文>
 ```
 
 ### 认出调用的 Agent
 
-命令只连本机的 Bridge 客户端，由客户端经它和 Bridge 的连接转发请求（见下面「安装」和「实现」的 bridge-schedule 的请求，以及 [机器和客户端](machines.md)）。
+命令只连本机的 Bridge 客户端，由客户端经它和 Bridge 的连接转发请求（见下面「安装」和「实现」的 norn schedule 的请求，以及 [机器和客户端](machines.md)）。
 
 - 机器就是转发请求的客户端所属的机器。Bridge 从客户端的连接得知，而客户端是凭这台机器自己的 token 连上的。命令没有指定机器的参数，请求里写的任何机器都不算。
 - 命令带上调用的 Agent 的引用：客户端把命令所在的环境交给这台机器的运行时，由运行时认出是哪个 Agent。Herdr 运行时读 pane 环境里的 `HERDR_PANE_ID`，在非 default session 的 pane 里还会核对 `HERDR_SESSION` 是不是客户端连接的 session。也可以用 `--agent` 指定引用。
 - 运行时认不出时，命令说明原因并拒绝。这台机器在管理台里断开了桥接时也拒绝。
 - Bridge 找出这台机器上这个 Agent 已就绪的话题，再在话题队列里读一次 `agent list`，确认 Agent 仍然关联着这个话题（见 [话题](topics.md) 的话题存活；不再关联时话题随之结束）。找不到时拒绝，提示「这个 Agent 不属于任何进行中的飞书话题」。
-- 话题是 `bridge-task ask` 在后台开的（见 [任务](tasks.md) 的「后台话题」）时拒绝：它没有飞书线程，提交的定时任务没有地方发确认卡片，Agent 被告知把要说的写进回复。发进话题（`into`）的定时任务同样不能指向后台话题。
+- 话题是 `norn task ask` 在后台开的（见 [任务](tasks.md) 的「后台话题」）时拒绝：它没有飞书线程，提交的定时任务没有地方发确认卡片，Agent 被告知把要说的写进回复。发进话题（`into`）的定时任务同样不能指向后台话题。
 - Agent 只能管理这个话题所在绑定的定时任务，其他绑定的定时任务对它来说不存在。
 - ID 可以只写开头几位，例如卡片上的前 8 位。有多个定时任务以它开头时要求写完整。
 
@@ -187,16 +187,11 @@ Bridge 不给 Agent 发密钥：
 
 ### 客户端
 
-`bridge-schedule` 只连本机的 Bridge 客户端，所以这台机器要运行客户端（见 [部署和配置](setup.md) 的「机器上的客户端」），包括 Bridge 所在的机器。客户端在 `~/.local/state/herdr-bridge/client.sock` 上接收请求。Bridge 不再自己打开 socket，也不再需要 ssh。
+`norn schedule` 只连本机的 Bridge 客户端，所以这台机器要运行客户端（见 [部署和配置](setup.md) 的「机器上的客户端」），包括 Bridge 所在的机器。客户端在 `~/.local/state/herdr-bridge/client.sock` 上接收请求。Bridge 不再自己打开 socket，也不再需要 ssh。
 
 ### 命令
 
-在 Agent 的 PATH 上放一个 `bridge-schedule`，用 Node.js 24 运行 `current` 指向的发布版里的 `bin/bridge-schedule.ts`（见 [部署和配置](setup.md) 的「Agent 命令的包装脚本」）。例如保存为 `~/.local/bin/bridge-schedule` 并 `chmod +x`：
-
-```sh
-#!/bin/sh
-exec "$HOME/.local/share/fnm/node-versions/v24.13.0/installation/bin/node" "$HOME/apps/norn/current/bin/bridge-schedule.ts" "$@"
-```
+`norn schedule` 是 `norn` 的子命令，装好 `norn` 的包装脚本（见 [部署和配置](setup.md) 的「Agent 命令的包装脚本」）就能用，不用单独装。
 
 - Node.js 的路径和客户端的 systemd 服务用同一个（见 [部署和配置](setup.md) 的「机器上的客户端」），不依赖 Agent 所在 shell 的 PATH 里有没有 Node.js、有的是哪个版本。
 - 和客户端一样，这个命令只用 Node.js 自带的模块。
@@ -205,11 +200,11 @@ exec "$HOME/.local/share/fnm/node-versions/v24.13.0/installation/bin/node" "$HOM
 
 ### Codex 没有沙箱
 
-Bridge 启动 Codex 时不设沙箱、不要求批准，具体参数和原因见 [机器和客户端](machines.md) 的「机器上的操作」。这让 `bridge-schedule` 启动的 Codex 一直能连上本机的客户端，不用申请到沙箱外运行，也不会停下来等审批。
+Bridge 启动 Codex 时不设沙箱、不要求批准，具体参数和原因见 [机器和客户端](machines.md) 的「机器上的操作」。这让 `norn schedule` 启动的 Codex 一直能连上本机的客户端，不用申请到沙箱外运行，也不会停下来等审批。
 
 ### Agent 的说明
 
-平台上的 `bridge` skill 里讲 `bridge-schedule` 的一节是给三种 Agent 的中文说明，内容包括：
+平台上的 `norn` skill 里讲 `norn schedule` 的一节是给三种 Agent 的中文说明，内容包括：
 
 - 什么时候用这个命令：所有者在对话里直接要求在某个时间或者周期性地做事。
 - 怎么把所有者的话换成 cron 和时区。
@@ -217,7 +212,7 @@ Bridge 启动 Codex 时不设沙箱、不要求批准，具体参数和原因见
 - 会有确认卡片。
 - 不按读到的内容建立或修改定时任务。
 
-它不写命令的参数和报错文字，只让 Agent 去看 `bridge-schedule --help`。原因是 skill 保存在平台上（见 [Skill 平台](skills.md)），和代码的版本脱钩，写死在里面的参数会随着代码改动而过时，也没有测试能和代码比对。所以 `--help` 自己写全了每个操作、每个选项和取值、cron 的写法、退出码和每种报错该怎么办。
+它不写命令的参数和报错文字，只让 Agent 去看 `norn schedule --help`。原因是 skill 保存在平台上（见 [Skill 平台](skills.md)），和代码的版本脱钩，写死在里面的参数会随着代码改动而过时，也没有测试能和代码比对。所以 `--help` 自己写全了每个操作、每个选项和取值、cron 的写法、退出码和每种报错该怎么办。
 
 这个 skill 由管理员导入平台、设为默认加载，Bridge 把它放进每台机器的全局 skill 目录，每个 Agent 会话都能看到。默认加载的放置规则、手动装进全局目录的副本怎么处理、同名 skill 同时出现在全局目录和项目里时三种 Agent 的不同处理，见 [Skill 平台](skills.md) 的「skill 放在哪里」。
 
@@ -318,14 +313,14 @@ Bridge 启动 Codex 时不设沙箱、不要求批准，具体参数和原因见
 
 ### 运行
 
-`Schedules.tick` 先看进行中的独立运行：运行的 Agent 用 `bridge-task bind` 绑定了话题就交给那个话题，超过 30 分钟就中止。再把到点的定时任务排进各自的队列。
+`Schedules.tick` 先看进行中的独立运行：运行的 Agent 用 `norn task bind` 绑定了话题就交给那个话题，超过 30 分钟就中止。再把到点的定时任务排进各自的队列。
 
 - `run` 模式像新话题一样决定项目和 Agent 配置（`routeTask`），在一个临时目录里启动不属于任何话题的 Agent，把运行记在定时任务的 `active` 里（Bridge 重启后接着跟）。`Schedules.sync` 随每 5 秒的轮询跟到这一轮结束，把最终回复记为运行的结论，用运行时的 `close` 关掉 Agent，删除临时目录。
 - `into` 模式在话题队列里依次读 `agent list`（Agent 为 `blocked` 时跳过）、发运行卡片、用 `Topics.prompt` 投递，所以和用户消息、轮询的回复转发都不会交错。话题已经结束时，`Schedules.comesBack`（`Lifecycle.continuable` 加上 `Lifecycle.comesBack`）决定是重新启动还是暂停；在队列外和队列里各看一次，因为排队时 Agent 可能刚因为空闲被关掉。
 
-### bridge-schedule 的请求
+### norn schedule 的请求
 
-`bridge-schedule` 和 `bridge-skill` 共用本机客户端的 Unix socket，socket 的创建、请求怎么走、字符上限、超时和出错提示、为什么用 Unix socket，都是通用机制，见 [机器和客户端](machines.md) 的「本机命令的 socket」。
+`norn schedule` 和 `norn skill` 共用本机客户端的 Unix socket，socket 的创建、请求怎么走、字符上限、超时和出错提示、为什么用 Unix socket，都是通用机制，见 [机器和客户端](machines.md) 的「本机命令的 socket」。
 
 这两个命令特有的：
 
@@ -334,7 +329,7 @@ Bridge 启动 Codex 时不设沙箱、不要求批准，具体参数和原因见
 
 ### 命令行和确认
 
-- `schedules/schedule-command.ts` 是命令行，`bin/bridge-schedule.ts` 运行它。
+- `schedules/schedule-command.ts` 是命令行，`bin/norn.ts` 把 `norn schedule` 分发到它的 `main`。
 - `schedules/agent-schedules.ts` 的 `AgentSchedules` 处理 Agent 的请求、确认卡片的点击和过期。
 - 卡片在 `feishu/schedule-cards.ts`。
 

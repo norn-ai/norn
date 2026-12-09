@@ -1,46 +1,46 @@
-# 任务和 bridge-task
+# 任务和 norn task
 
 每个[话题](topics.md)都有一个任务。话题和任务不是一回事：Agent 退出时话题结束，下一条消息会再起一个 Agent，任务仍然开着；只有 Agent 判断目标达成、产出已经交付，或者所有者说不做了，才由 Agent 自己结束任务。
 
-`bridge-task` 是 Agent 用来管理任务、绑定话题、向别的聊天交接或提请求的命令。
+`norn task` 是 Agent 用来管理任务、绑定话题、向别的聊天交接或提请求的命令。
 
 ## 怎么用
 
 ```text
-bridge-task end (--achieved | --dropped) --reason <原因>
-bridge-task chats
-bridge-task bind --chat <聊天名称> --title <标题>
-bridge-task open [--chat <聊天名称>] [--project <项目名称>] [--agent-config <配置名称>] --title <标题> --prompt <交接>
-bridge-task list
-bridge-task targets
-bridge-task ask [--chat <聊天名称>] [--project <项目名称>] [--agent-config <配置名称>] --title <标题> --text <请求>
-bridge-task ask --topic <话题 ID> --text <消息>
-bridge-task agents
-bridge-task history <话题 ID | Agent ID> [--limit <N>]
+norn task end (--achieved | --dropped) --reason <原因>
+norn task chats
+norn task bind --chat <聊天名称> --title <标题>
+norn task open [--chat <聊天名称>] [--project <项目名称>] [--agent-config <配置名称>] --title <标题> --prompt <交接>
+norn task list
+norn task targets
+norn task ask [--chat <聊天名称>] [--project <项目名称>] [--agent-config <配置名称>] --title <标题> --text <请求>
+norn task ask --topic <话题 ID> --text <消息>
+norn task agents
+norn task history <话题 ID | Agent ID> [--limit <N>]
 ```
 
 `chats` 和 `bind` 给还没有话题的 Agent 用：`chats` 列出可以绑定的聊天，`bind` 把当前 Agent 绑定到一个新话题，和所有者用 `/adopt` 接管一样，是 Agent 自己绑定的那条路。`open` 和 `targets` 谁都能用：`open` 把一件事交给新的 Agent 另开一个话题去做，`targets` 列出 `open` 和 `ask` 能指定的项目和 Agent 配置。`list` 要在话题里用，列出这个话题开过的话题及其进展。`ask` 要在自己有话题的 Agent 里用，请另一个 Agent 做一件事并等它的回复，和 `open` 一样可以指定聊天、项目和 Agent 配置。`end` 只能在话题里用，结束当前话题的任务。`agents` 和 `history` 让 Agent 看别的 Agent 在做什么，见下面的「看别的 Agent」。
 
-没有话题的 Agent 用不了 `bridge-message`、`bridge-task` 和 `bridge-schedule`，因为 Bridge 按 Agent 找话题。除了所有者在话题里发 `/adopt` 接管（见[话题](topics.md)），Agent 也可以用 `bind` 自己绑定，用 `open` 另开话题，用 `ask` 请别的 Agent 做事。本文档讲这些命令和任务的结束、重新打开，以及控制面的处理。
+没有话题的 Agent 用不了 `norn message`、`norn task` 和 `norn schedule`，因为 Bridge 按 Agent 找话题。除了所有者在话题里发 `/adopt` 接管（见[话题](topics.md)），Agent 也可以用 `bind` 自己绑定，用 `open` 另开话题，用 `ask` 请别的 Agent 做事。本文档讲这些命令和任务的结束、重新打开，以及控制面的处理。
 
 ## 结束任务（`end`）
 
-- **命令**：包装脚本 `bridge-task`（见[机器和客户端](machines.md)），与 `bridge-message` 一样只连本机客户端，带上 Agent 的引用（`--agent` 或由运行时按环境认出）。`--achieved` 和 `--dropped` 必须给一个且只能给一个，`--reason` 必填，一两句话写结果或放弃的原因。所有选项、退出码和报错处理由 `bridge-task --help` 写全。
-- **控制面的处理**：由 `AgentTasks` 按 pane 找到话题（与 `bridge-message` 相同的认人规则），在话题队列里处理。
+- **命令**：`norn task`（见[机器和客户端](machines.md)），与 `norn message` 一样只连本机客户端，带上 Agent 的引用（`--agent` 或由运行时按环境认出）。`--achieved` 和 `--dropped` 必须给一个且只能给一个，`--reason` 必填，一两句话写结果或放弃的原因。所有选项、退出码和报错处理由 `norn task --help` 写全。
+- **控制面的处理**：由 `AgentTasks` 按 pane 找到话题（与 `norn message` 相同的认人规则），在话题队列里处理。
   - 私聊的常驻 Agent 的会话拒绝，回答「常驻 Agent 的会话不用结束任务：每天 04:00 会自动换新会话。这一件事做完了，直接回复所有者就行。」：会话是一天的对话，到点自己轮换，任务结束了反而会让之后几轮的回复发不出去（任务核心拒绝已结束任务的产出）。
   - 任务已经结束时拒绝。
   - `--achieved` 时任务还有等所有者确认或正在发送的交付（草稿）时拒绝，并告诉 Agent 草稿还在等所有者。
   - 否则把结束请求记在话题上，回答任务会在当前这一轮结束时结束。
 - **什么时候生效**：Agent 通常在运行命令之后还会写最后一条回复，它是任务的产出，而任务核心拒绝已结束任务的产出，所以不立即结束。`Topics.sync` 在提出请求的那一轮结束、并且到这一轮为止的回复都已转发之后，才用记下的结果和原因结束任务并清掉请求；Agent 先退出时，在话题结束时生效。结束失败（期间出现了待确认的草稿、策略拒绝）时请求被清掉，记一条错误日志，话题里发一条「任务没有结束：<原因>」。请求之后所有者又发了消息，请求作废。
 - **话题里的显示**：任务结束时发「任务已完成：<原因>」或「任务已放弃：<原因>」，重新打开时发「任务已重新打开」，都是普通提示卡片。
-- **重新打开**：所有者的下一条消息（包括所有者的定时任务发进话题的那一条）在记为输入之前先重新打开已结束的任务；用 `bridge-message attach` 带进来的同事消息不会。已结束的任务上 `bridge-message reply` 和 `send` 被拒绝，提示任务已经结束。
-- **Agent 的说明**：平台上的 `bridge` skill 里讲 `bridge-task` 的一节说明什么时候结束任务（目标达成且产出已交付，或者所有者说放弃）、结束在当前这一轮结束时生效，以及原因写一两句话。这个 skill 由管理员导入平台并设为默认加载。
+- **重新打开**：所有者的下一条消息（包括所有者的定时任务发进话题的那一条）在记为输入之前先重新打开已结束的任务；用 `norn message attach` 带进来的同事消息不会。已结束的任务上 `norn message reply` 和 `send` 被拒绝，提示任务已经结束。
+- **Agent 的说明**：平台上的 `norn` skill 里讲 `norn task` 的一节说明什么时候结束任务（目标达成且产出已交付，或者所有者说放弃）、结束在当前这一轮结束时生效，以及原因写一两句话。这个 skill 由管理员导入平台并设为默认加载。
 
 ## Agent 自己绑定（`bind`）
 
-`bridge-task chats` 列出可以绑定的聊天：每个绑定一行，写明是群聊还是所有者自己和机器人的单聊，已停用的标出来。名为「私聊」的绑定是所有者和机器人的单聊，列表里写成这个意思。
+`norn task chats` 列出可以绑定的聊天：每个绑定一行，写明是群聊还是所有者自己和机器人的单聊，已停用的标出来。名为「私聊」的绑定是所有者和机器人的单聊，列表里写成这个意思。
 
-`bridge-task bind --chat <聊天名称> --title <标题>` 在名称完全一致的那个聊天里由机器人发一条根消息「Agent：<标题>」，并把这个 Agent 关联到新话题。
+`norn task bind --chat <聊天名称> --title <标题>` 在名称完全一致的那个聊天里由机器人发一条根消息「Agent：<标题>」，并把这个 Agent 关联到新话题。
 
 - 根消息和需求群里开的话题同样走机器人发根消息，发不出时返回 `bot_cannot_post` 的同一类原因。
 - 之后的状态和接管卡片选择后一样：外部回答设置打开，话题标题是 Agent 给的标题，话题里有同样的接管说明和最近一条回复。
@@ -56,11 +56,11 @@ bridge-task history <话题 ID | Agent ID> [--limit <N>]
 - 它不是能绑定的 Agent（只支持 Claude、Codex 和 Antigravity）。
 - 机器人发不出根消息。这时什么也不留下，已打开的外部回答设置会关掉。
 
-两个 `bind` 同时绑定一个 Agent 时只有一个成功。不需要所有者确认：所有者在聊天里看得到根消息，可以发 `/release` 结束它。什么时候绑定、选哪个聊天由 `bridge` skill 说明，不在代码里。
+两个 `bind` 同时绑定一个 Agent 时只有一个成功。不需要所有者确认：所有者在聊天里看得到根消息，可以发 `/release` 结束它。什么时候绑定、选哪个聊天由 `norn` skill 说明，不在代码里。
 
 ## Agent 另开话题（`open`）
 
-Agent 要把一件事交给新的 Agent 另外做时，`bridge-task open` 在 `--chat` 指定的聊天（和 `bind` 一样要完全一致的名称）里由机器人发根消息「Agent：<标题>」，话题开在它下面。`--prompt` 是新 Agent 的第一条消息，就像所有者在那个聊天里发了一条新消息：
+Agent 要把一件事交给新的 Agent 另外做时，`norn task open` 在 `--chat` 指定的聊天（和 `bind` 一样要完全一致的名称）里由机器人发根消息「Agent：<标题>」，话题开在它下面。`--prompt` 是新 Agent 的第一条消息，就像所有者在那个聊天里发了一条新消息：
 
 - 项目、分支和 worktree、Agent 配置和机器，和新消息一样由路由决定。群里用绑定的项目；所有者的单聊里由模型从所有项目里选；Agent 配置见 [话题](topics.md) 里的「Agent 配置的选择」，群聊的绑定固定了配置时就用它。
 - 不写 `--chat` 时用所有者的单聊，即所有绑定里恰好一个启用的 p2p 绑定；没有或有多个就拒绝并要求用 `--chat`。
@@ -74,7 +74,7 @@ Agent 要把一件事交给新的 Agent 另外做时，`bridge-task open` 在 `-
 - 项目或配置不能用（见下一节）。
 - 机器人发不出根消息（什么也不留下）。
 
-输出新话题的标题、聊天和话题 ID，以及开话题的一方会不会收到通知，并提示 Agent 告诉所有者。什么时候开由 `bridge` skill 说明（只在所有者要求时）。
+输出新话题的标题、聊天和话题 ID，以及开话题的一方会不会收到通知，并提示 Agent 告诉所有者。什么时候开由 `norn` skill 说明（只在所有者要求时）。
 
 ### 指定项目和配置
 
@@ -82,7 +82,7 @@ Agent 要把一件事交给新的 Agent 另外做时，`bridge-task open` 在 `-
 
 选它而不是让 Agent 把想用哪个写进 `--prompt` 再由便宜模型重挑，是因为调用的 Agent 带着对话的上下文做判断，再挑一次只会更差。
 
-名称要和 `bridge-task targets` 列出的完全一致。检查用路由的同一套规则，在发根消息之前做，不通过就拒绝，什么也不留下：
+名称要和 `norn task targets` 列出的完全一致。检查用路由的同一套规则，在发根消息之前做，不通过就拒绝，什么也不留下：
 
 - 项目要存在。群里的话题都在群绑定的项目里，所以群里只能写那个项目。
 - 配置要存在，按 `chosenConfig` 检查：机器已启用、客户端在线；成员开的话题（也就是调用方所在的话题是成员开的）只能用对成员开放的；群聊绑定固定了配置时只能是那一套。
@@ -130,7 +130,7 @@ Agent 要把一件事交给新的 Agent 另外做时，`bridge-task open` 在 `-
 
 ## 列出开过的话题（`list`）
 
-`bridge-task list` 列出调用方所在的话题开过的话题，每个一行：标题、话题 ID、所在的聊天、状态（启动中、运行中、等待操作、Agent 已退出、启动失败）和任务的状态（进行中、已完成、已放弃）。
+`norn task list` 列出调用方所在的话题开过的话题，每个一行：标题、话题 ID、所在的聊天、状态（启动中、运行中、等待操作、Agent 已退出、启动失败）和任务的状态（进行中、已完成、已放弃）。
 
 - 只列任务还开着的，和任务在最近 7 天里结束的（结束的时间取任务日志里最后一条 `task.ended`）。更早结束的不列出，回答里的 `earlier` 是它们的个数，命令最后一行写「另有 N 个更早结束的话题没有列出。」。这样，一个开了几个月话题的常驻 Agent 拿到的列表也不会太长。
 - 「等待操作」是 Agent 在运行、而最近一次列表里它卡在终端里，或者有审批、提问卡片在等。
@@ -139,7 +139,7 @@ Agent 要把一件事交给新的 Agent 另外做时，`bridge-task open` 在 `-
 
 ## 能指定什么（`targets`）
 
-`bridge-task targets` 列出 `open` 和 `ask` 的 `--project` 能写的项目（名称和说明）和 `--agent-config` 能写的 Agent 配置（名称、机器、Agent 类型和说明）。
+`norn task targets` 列出 `open` 和 `ask` 的 `--project` 能写的项目（名称和说明）和 `--agent-config` 能写的 Agent 配置（名称、机器、Agent 类型和说明）。
 
 - 配置只列现在能启动的（`startableConfigs`：机器已启用、客户端在线）。
 - 调用方所在的话题是群成员开的时，只列对成员开放的。
@@ -151,7 +151,7 @@ Agent 要把一件事交给新的 Agent 另外做时，`bridge-task open` 在 `-
 
 ### 请求
 
-`bridge-task ask [--chat <聊天名称>] [--project <项目名称>] [--agent-config <配置名称>] --title <标题> --text <请求>`。
+`norn task ask [--chat <聊天名称>] [--project <项目名称>] [--agent-config <配置名称>] --title <标题> --text <请求>`。
 
 - 写了 `--chat` 时，机器人在名称完全一致的聊天里发根消息，开头是「Agent：<标题>」，空一行后是请求的全文，所以聊天里的人能看到谁请求了什么。话题开在根消息下面，和有人在那个聊天里发了这条消息一样；没有用 `--project`、`--agent-config` 指定的，项目、Agent 配置和机器按绑定和路由决定（绑定固定了 Agent 配置就用它）。聊天可以属于另一个飞书应用。
 - 不写 `--chat` 时，话题在后台运行，见下面的「后台话题」。
@@ -171,16 +171,16 @@ Agent 要把一件事交给新的 Agent 另外做时，`bridge-task open` 在 `-
 - 本来要发到线程里的提示（启动失败、Agent 在终端里等待操作、未能恢复会话、任务没有结束等）记进控制台日志，类别是「话题通知」，写作「<Agent 名>（后台）：<提示>」，所有者在管理台的日志里看得到。
 - 不给后台话题加新的权限处理：Agent 停在确认界面上时没有卡片，Agent 在终端里等着；提请求的 Agent 的消息遇到它在等确认时，「没能处理你的消息：Agent … 正在等待确认……」照常交回去。要人处理时，所有者去管理台或 Herdr 的 pane 里看。
 - 没有线程，所有者看不到 Agent 卡住或退出，提请求的 Agent 也会一直等一条不会来的回复，所以这两件事交回提请求的话题，用的是 `open` 通知开话题的一方的同一套判断和措辞（`Handovers.tellProgress`，见上面的「开话题的一方知道结果」）：
-  - 一轮中间停在确认界面：和别的话题的「终端里等待操作」一样，连续两次轮询看到同一次阻塞才算，同一次阻塞只交一次。后台话题没有卡片，所以 Agent 在等一个审批或提问的请求也算。内容是「[Bridge] 你在后台问的话题「<标题>」（话题 ID <id>）：Agent 正在终端里等待操作，要所有者到终端里处理。用 bridge-task agents 和 bridge-task history <id> 查看它的情况，管理台「会话」里也能找到这个话题。」
-  - 意外退出或被替换（Agent 不在了而任务还开着）：「[Bridge] 你在后台问的话题「<标题>」（话题 ID <id>）：Agent 意外退出了，任务还没有结束。要接着做，用 bridge-task ask --topic <id> 再问一次，Bridge 会重新启动它并恢复之前的会话。」空闲 2 小时被 Bridge 关掉的不算，不交回。
+  - 一轮中间停在确认界面：和别的话题的「终端里等待操作」一样，连续两次轮询看到同一次阻塞才算，同一次阻塞只交一次。后台话题没有卡片，所以 Agent 在等一个审批或提问的请求也算。内容是「[Bridge] 你在后台问的话题「<标题>」（话题 ID <id>）：Agent 正在终端里等待操作，要所有者到终端里处理。用 norn task agents 和 norn task history <id> 查看它的情况，管理台「会话」里也能找到这个话题。」
+  - 意外退出或被替换（Agent 不在了而任务还开着）：「[Bridge] 你在后台问的话题「<标题>」（话题 ID <id>）：Agent 意外退出了，任务还没有结束。要接着做，用 norn task ask --topic <id> 再问一次，Bridge 会重新启动它并恢复之前的会话。」空闲 2 小时被 Bridge 关掉的不算，不交回。
   - 交回的路和回复、失败相同：记在提请求的话题的 `handbacks` 上，空闲时交给 Agent，线程里写「已把后台话题「<标题>」的进展交给 Agent」；事件 ID 和 `open` 的通知一样由事件决定，同一件事不交两次；还在等的通知里，同一个话题后来的进展取代先前的（例如先卡住、后退出）。提请求的话题已经结束、失败或任务已经结束时不交，记一行「话题进展」日志；Agent 空闲退出的提请求的话题不算结束，和下面「提请求的话题不在了」一样照样交。
   - 没能启动不另外通知，它已经作为「没能处理你的消息」交回去；任务结束也不通知，提请求的 Agent 从回复里知道结果。写了 `--chat` 的请求开的话题有卡片和线程，这些事在线程里显示，不交给提请求的话题，和以前一样。
-- 后台话题里的 Agent 不能用 `bridge-message` 和 `bridge-schedule`，拒绝时告诉它把要说的写进回复：起草的消息和提交的定时任务都要所有者在卡片上确认，后台话题没有发卡片的地方。发进话题的定时任务（`into`）也不能指向后台话题。`bridge-task` 照常能用，包括再用 `ask` 请别的 Agent，那时交回来的提示同样不发。
+- 后台话题里的 Agent 不能用 `norn message` 和 `norn schedule`，拒绝时告诉它把要说的写进回复：起草的消息和提交的定时任务都要所有者在卡片上确认，后台话题没有发卡片的地方。发进话题的定时任务（`into`）也不能指向后台话题。`norn task` 照常能用，包括再用 `ask` 请别的 Agent，那时交回来的提示同样不发。
 - 管理台「会话」页的列表里，后台话题的来源写作「后台调用 · 由「<提请求的话题的标题>」发起」，详情里同样写明，能读对话记录，没有「在飞书中打开」的链接。
 
 **实现。** 标记在话题上，几处发东西的地方各自跳过：`Topics.relay` 不把回复交给 thread sink（回复仍记为任务的输出），`Topics.notify` 改记日志，`Topics.turnOrigin` 不开 COT，`RequestCards.hasChanges` 不发审批和提问卡片，`Handovers.give` 不发交出时的提示，`Messages.show` 不发任务结束和重新打开的提示，`AgentTasks.continueAsked` 不在线程里发消息，`TopicDetail.feishuLink` 不给链接。卡住和退出交回提请求的话题由 `Handovers.progressOf` 决定交给谁（开它的话题，或在后台问它的话题），措辞共用 `topics/opened-topics.ts` 的 `eventWords`；`RequestCards.blocked` 对后台话题把在等的请求也算作卡住。`Topics.post` 对后台话题直接拒绝（错误码 `no_thread`），所以漏掉的地方会失败、记日志，而不是发到飞书。
 
-选话题上的标记，而不是另造一种不往外发的聊天，是因为后台话题要沿用话题的全部机制（接着问、恢复会话、交回回复和失败、工作目录的生命周期），这些都挂在话题上；而聊天是绑定，管理台的绑定页、`bridge-task chats` 和路由都会把一个不往外发的假聊天当成真的列出来、用起来。也没有像定时任务的独立运行那样另写一个执行器：独立运行一轮就关掉 Agent，接不上话。
+选话题上的标记，而不是另造一种不往外发的聊天，是因为后台话题要沿用话题的全部机制（接着问、恢复会话、交回回复和失败、工作目录的生命周期），这些都挂在话题上；而聊天是绑定，管理台的绑定页、`norn task chats` 和路由都会把一个不往外发的假聊天当成真的列出来、用起来。也没有像定时任务的独立运行那样另写一个执行器：独立运行一轮就关掉 Agent，接不上话。
 
 ### 长度
 
@@ -190,7 +190,7 @@ Agent 要把一件事交给新的 Agent 另外做时，`bridge-task open` 在 `-
 
 ### 谁能提
 
-- 调用的 Agent 必须在一个进行中的话题里（回复要有地方交给它），没有就拒绝并提示先 `bridge-task bind`。
+- 调用的 Agent 必须在一个进行中的话题里（回复要有地方交给它），没有就拒绝并提示先 `norn task bind`。
 - 这个话题必须是所有者开的，群成员开的话题（`opener` 不是所有者）不能提，否则同事在一个群里的消息就能让机器人在另一个群里发消息、起 Agent。
 - 没有给每个聊天加一个「允许 Agent 提请求」的开关：`open` 本来就能向任何已绑定的聊天发消息，不需要开关。
 - 新话题和 `open` 一样带着提请求的话题的 `opener`（这里一定是所有者开的，或没有记录）。
@@ -206,7 +206,7 @@ Agent 要把一件事交给新的 Agent 另外做时，`bridge-task open` 在 `-
 
 内容是「[Bridge] 你在「<聊天>」问的话题「<标题>」（话题 ID <id>）回复了：」，换行后是回复；后台话题写作「[Bridge] 你在后台问的话题「<标题>」（话题 ID <id>）回复了：」。
 
-- 超过 16000 个字符就截断，末尾写「（回复太长，后面的内容在「<聊天>」的话题里）」。后台话题没有线程，写「（回复太长，后面的内容没有交给你；需要的话用 bridge-task ask --topic <id> 请它把后面的部分再发一次）」。
+- 超过 16000 个字符就截断，末尾写「（回复太长，后面的内容在「<聊天>」的话题里）」。后台话题没有线程，写「（回复太长，后面的内容没有交给你；需要的话用 norn task ask --topic <id> 请它把后面的部分再发一次）」。
 - 等着的回复最多 10 条，更早的丢弃并记日志。
 - 一条消息里放不下的（超过 24000 个字符，至少放一条）留到下一轮。
 - 新话题的 Agent 的中间进展不交给提请求的 Agent。
@@ -227,7 +227,7 @@ Agent 要把一件事交给新的 Agent 另外做时，`bridge-task open` 在 `-
 
 ### 接着问
 
-`bridge-task ask --topic <话题 ID> --text <消息>`（控制面的操作名是 `continue`）：
+`norn task ask --topic <话题 ID> --text <消息>`（控制面的操作名是 `continue`）：
 
 - 不能和 `--chat`、`--title`、`--project`、`--agent-config` 一起用：话题已经开了，聊天、项目和配置都定了。这由命令按用法错误拒绝；控制面的 `continue` 不读这些字段，和它不读别的操作的字段一样。
 - 机器人在那个话题的线程里发「Agent：<消息>」，话题的 Agent 经和飞书消息、定时任务的 `into` 模式同一条路（`Topics.deliver`）收到它。后台话题没有线程，机器人什么也不发，消息直接交给 Agent，输出写「已交给后台话题「<标题>」的 Agent」。
@@ -246,35 +246,35 @@ Agent 要把一件事交给新的 Agent 另外做时，`bridge-task open` 在 `-
 
 - `askedBy`、`pendingHandbacks`、`background` 和 `handbacks` 都在状态文件里，没有迁移（缺省就是「没有人问过」、没有排队的一次性消息、普通话题）。已经在所有者单聊里开出来的 ask 话题仍是普通话题，不受影响。管理台的话题列表不显示 `handbacks` 和 `pendingHandbacks`，因为里面是别的话题的 ID 和回复原文。
 - `agents` 和 `history` 也是这样转发的，协议版本不变：新增的只是控制面的两个操作，读对话用的 `readTranscript` 早在协议 17 就有。旧控制面收到它们回答未知的操作。这两个命令在认不出调用方时不带引用发请求，别的操作不这样做。
-- `bridge-task` 经客户端的 `tasks` 请求把操作名当字符串转给控制面，所以 `ask`、`continue` 这样的新操作不需要客户端升级；`list`、`targets`，以及 `open` 和 `ask` 的字段 `project`、`agentConfig` 也原样转给控制面，协议版本不用变。但命令本身在调用方的机器上运行，那台机器上的 `bridge-task` 要更新才认识新选项和新操作。旧控制面收到不认识的操作会回答未知的操作，新命令在这样的控制面上会直接报这个错。
+- `norn task` 经客户端的 `tasks` 请求把操作名当字符串转给控制面，所以 `ask`、`continue` 这样的新操作不需要客户端升级；`list`、`targets`，以及 `open` 和 `ask` 的字段 `project`、`agentConfig` 也原样转给控制面，协议版本不用变。但命令本身在调用方的机器上运行，那台机器上的 `norn task` 要更新才认识新选项和新操作。旧控制面收到不认识的操作会回答未知的操作，新命令在这样的控制面上会直接报这个错。
 - 旧控制面收到不写 `chat` 的 `ask` 会回答需要 chat；收到写了 `project`、`agentConfig` 的 `ask` 不看这两项，照聊天的设置开话题。所以控制面和各机器的客户端要一起更新。
-- 后台话题改变了 `ask` 和 `continue` 的回答：后台的请求回答 `{topicId, title, background: true, agentConfig?}`，后台话题的接着问回答 `{topicId, title, background: true}`，没有 `chat`、`rootMessageId` 和 `messageId`。客户端照样原样转发，协议版本不变。还没更新的 `bridge-task` 读不到 `chat`，会把后台请求的输出写成「已在「undefined」发出请求」，请求本身照常发出；所以各机器的命令和控制面一起更新。还没更新的控制面收到不写 `chat` 的 `ask` 照旧开在所有者的单聊里，新的命令按回答里有 `chat` 照旧输出。
+- 后台话题改变了 `ask` 和 `continue` 的回答：后台的请求回答 `{topicId, title, background: true, agentConfig?}`，后台话题的接着问回答 `{topicId, title, background: true}`，没有 `chat`、`rootMessageId` 和 `messageId`。客户端照样原样转发，协议版本不变。还没更新的 `norn task` 读不到 `chat`，会把后台请求的输出写成「已在「undefined」发出请求」，请求本身照常发出；所以各机器的命令和控制面一起更新。还没更新的控制面收到不写 `chat` 的 `ask` 照旧开在所有者的单聊里，新的命令按回答里有 `chat` 照旧输出。
 
 ### 使用
 
-什么时候提由 `bridge` skill 说明：所有者要求，或所有者的长期要求里写明某类事（如评审）要请某个群或某套 Agent 配置的 Agent 做。写了聊天的请求是公开的，不能带所有者私下的对话。Bridge 只认项目，不给对方传目录：要对方看的文件在请求里写绝对路径，对方在另一台机器上时读不到。回复会自己到，不要用 `ol` 去读，也不要反复查看。
+什么时候提由 `norn` skill 说明：所有者要求，或所有者的长期要求里写明某类事（如评审）要请某个群或某套 Agent 配置的 Agent 做。写了聊天的请求是公开的，不能带所有者私下的对话。Bridge 只认项目，不给对方传目录：要对方看的文件在请求里写绝对路径，对方在另一台机器上时读不到。回复会自己到，不要用 `ol` 去读，也不要反复查看。
 
 ## 看别的 Agent：agents 和 history
 
 业务 Agent 不直接用 `herdr`：它太底层（窗格、会话、机器），也绕过 Bridge。要知道别的话题和 Agent 在做什么、最近说了什么，用这两个操作。
 
-`bridge-task agents` 列出 Bridge 现在看得到的 Agent：每台启用且客户端在线的机器上，最近一次轮询列出的所有 Agent（和管理台「机器」页的列表同一份数据，不另外查询）。每个 Agent 一行：ID、机器名、Agent 类型、状态（空闲、工作中、等待操作、状态未知），然后是它的话题（标题、所在的聊天、任务状态），或者不在任何话题里时的名称和工作目录。ID 在 Agent 属于一个进行中的话题时是话题 ID，否则是「<机器名>/<Agent 引用>」。
+`norn task agents` 列出 Bridge 现在看得到的 Agent：每台启用且客户端在线的机器上，最近一次轮询列出的所有 Agent（和管理台「机器」页的列表同一份数据，不另外查询）。每个 Agent 一行：ID、机器名、Agent 类型、状态（空闲、工作中、等待操作、状态未知），然后是它的话题（标题、所在的聊天、任务状态），或者不在任何话题里时的名称和工作目录。ID 在 Agent 属于一个进行中的话题时是话题 ID，否则是「<机器名>/<Agent 引用>」。
 
-`bridge-task history <话题 ID | Agent ID> [--limit <N>]` 读那个 Agent 当前会话最近的对话，从旧到新，每条有来源（所有者：它收到的，包括终端里输入的、从飞书转来的和摘要；Agent：它的最终回复）和时间，不含工具调用，每条文字客户端最多保留 1000 个字符并标明截掉了哪一端。`--limit` 是 1 到 100，默认 10。话题 ID 优先：话题记录的机器和会话（接管的话题用接管时的会话）就是要读的，所以话题的 Agent 空闲退出之后，只要会话还记着也读得到；找不到话题 ID 时再按「<机器名>/<Agent 引用>」在那台机器上最近一次列表里找 Agent，用它列出的类型和会话。读的方式是控制面对目标所在的机器调客户端的 `readTranscript`（协议 17，管理台的话题详情读对话用的也是它），不经过 `herdr`。
+`norn task history <话题 ID | Agent ID> [--limit <N>]` 读那个 Agent 当前会话最近的对话，从旧到新，每条有来源（所有者：它收到的，包括终端里输入的、从飞书转来的和摘要；Agent：它的最终回复）和时间，不含工具调用，每条文字客户端最多保留 1000 个字符并标明截掉了哪一端。`--limit` 是 1 到 100，默认 10。话题 ID 优先：话题记录的机器和会话（接管的话题用接管时的会话）就是要读的，所以话题的 Agent 空闲退出之后，只要会话还记着也读得到；找不到话题 ID 时再按「<机器名>/<Agent 引用>」在那台机器上最近一次列表里找 Agent，用它列出的类型和会话。读的方式是控制面对目标所在的机器调客户端的 `readTranscript`（协议 17，管理台的话题详情读对话用的也是它），不经过 `herdr`。
 
 错误都写明原因：ID 不认识；目标所在的机器客户端不在线（`readTranscript` 报 `client_offline` 也一样）；Agent 不是 Claude、Codex 或 Antigravity；还没有会话；机器上没有找到那个会话的记录文件；`--limit` 超出范围。
 
 ### 谁能用
 
-读到的内容可能被调用的 Agent 发到它的输出去的地方，所以按调用方的输出会去哪里决定。判断复用别的操作认调用方的办法：命令带着运行时给出的 Agent 引用，控制面按「机器 + 引用」找它的话题（`Topics.topicOfAgent`），找不到再问定时任务有没有这次运行占着它（`Schedules.isActiveAgent`，`bridge-schedule send` 认自动化任务运行用的也是它）。
+读到的内容可能被调用的 Agent 发到它的输出去的地方，所以按调用方的输出会去哪里决定。判断复用别的操作认调用方的办法：命令带着运行时给出的 Agent 引用，控制面按「机器 + 引用」找它的话题（`Topics.topicOfAgent`），找不到再问定时任务有没有这次运行占着它（`Schedules.isActiveAgent`，`norn schedule send` 认自动化任务运行用的也是它）。
 
-- 能用：所有者和机器人单聊里的话题的 Agent，包括常驻 Agent 每天的会话（它们都是单聊绑定下的话题，`resident` 只是话题上的标记）和 `bridge-task open` 开在单聊里的话题；Bridge 没有记录的 Agent（所有者在终端里自己运行的，Bridge 的内部 Agent）。
+- 能用：所有者和机器人单聊里的话题的 Agent，包括常驻 Agent 每天的会话（它们都是单聊绑定下的话题，`resident` 只是话题上的标记）和 `norn task open` 开在单聊里的话题；Bridge 没有记录的 Agent（所有者在终端里自己运行的，Bridge 的内部 Agent）。
 - 不能用：群聊里的话题的 Agent，不管话题是谁开的（读到的可能被发到群里，和 `ask` 拒绝群成员开的话题是同一个顾虑，这里更严：连所有者开的群话题也拒绝）；后台话题（`ask` 不写 `--chat` 开的）的 Agent，它的输出交给提请求的 Agent；自动化任务运行里的 Agent，它的输出发到任务的聊天里。
 - 运行时认不出调用方时也能用：例如辅助 Agent 在另一个 herdr 会话里运行，客户端按环境变量找不到它。别的操作（`chats`、`open`、`targets`、`list`、`ask`……）在这种情况下由命令在本机直接拒绝，不到控制面；`agents` 和 `history` 的命令改为不带引用把请求发过去，控制面当作 Bridge 没有记录的 Agent 回答。这没有增加暴露：这台机器上这个用户的任何进程本来就能读会话文件。
-- `bridge-task ask --topic` 给没问过的话题发消息时也用这条规则判断谁能发（见上面「接着问」），但它还要把回复交回调用方的话题，所以调用方必须已经有自己的话题；运行时认不出调用方、或者调用方没有话题时，`ask --topic` 直接拒绝并提示先 `bind`，不像这里一样当作「没有记录」放行。
+- `norn task ask --topic` 给没问过的话题发消息时也用这条规则判断谁能发（见上面「接着问」），但它还要把回复交回调用方的话题，所以调用方必须已经有自己的话题；运行时认不出调用方、或者调用方没有话题时，`ask --topic` 直接拒绝并提示先 `bind`，不像这里一样当作「没有记录」放行。
 
 ## 实现
 
-- `tasks/agent-tasks.ts` 的 `AgentTasks` 处理 `bridge-task` 的全部操作（`end`、`chats`、`bind`、`open`、`list`、`targets`、`ask`、`continue`、`agents`、`history`）；后两个交给 `tasks/agent-history.ts` 的 `AgentHistory`（调用方检查、ID 的解析、列表和对话的读取都在那里）。服务端把它接在 `/api/state` 用的同一份最近一次的 Agent 列表和客户端的 `readTranscript` 上。
-- **绑定（`bind`）**：`bridge-task bind` 经客户端的 `tasks` 请求到 `AgentTasks.bind`（操作名是请求里的字符串）：按名称找绑定，然后 `topics/adoption.ts` 的 `Adoption.bind` 读一次运行时的 Agent 列表，核对这个 Agent 没有被占用且是有类型的 Agent，占住这个 Agent（和接管的选择共用同一个占用记录）、打开外部回答设置、让机器人发根消息（发不出时关掉外部回答设置并拒绝），再创建话题并调用和接管共用的 `Adoption.link`。根消息只写「Agent：<标题>」，不带所有者的名字，因为控制面不知道所有者的名字。
-- 按引用找 Agent：`bridge-task bind` 按引用找 Agent，隐藏的 Agent 也可以绑定自己（接管的卡片只列不在隐藏工作区里的条目，见 [话题](topics.md)）。
+- `tasks/agent-tasks.ts` 的 `AgentTasks` 处理 `norn task` 的全部操作（`end`、`chats`、`bind`、`open`、`list`、`targets`、`ask`、`continue`、`agents`、`history`）；后两个交给 `tasks/agent-history.ts` 的 `AgentHistory`（调用方检查、ID 的解析、列表和对话的读取都在那里）。服务端把它接在 `/api/state` 用的同一份最近一次的 Agent 列表和客户端的 `readTranscript` 上。
+- **绑定（`bind`）**：`norn task bind` 经客户端的 `tasks` 请求到 `AgentTasks.bind`（操作名是请求里的字符串）：按名称找绑定，然后 `topics/adoption.ts` 的 `Adoption.bind` 读一次运行时的 Agent 列表，核对这个 Agent 没有被占用且是有类型的 Agent，占住这个 Agent（和接管的选择共用同一个占用记录）、打开外部回答设置、让机器人发根消息（发不出时关掉外部回答设置并拒绝），再创建话题并调用和接管共用的 `Adoption.link`。根消息只写「Agent：<标题>」，不带所有者的名字，因为控制面不知道所有者的名字。
+- 按引用找 Agent：`norn task bind` 按引用找 Agent，隐藏的 Agent 也可以绑定自己（接管的卡片只列不在隐藏工作区里的条目，见 [话题](topics.md)）。

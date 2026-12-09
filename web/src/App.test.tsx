@@ -3220,7 +3220,7 @@ test('agent configurations: dontAsk only for Claude, multi-word commands validat
     kind: 'claude',
     model: 'sonnet',
     permissionMode: 'dontAsk',
-    allowedCommands: ['butler route messages', 'mkdir -p images', 'bridge-skill read'],
+    allowedCommands: ['butler route messages', 'mkdir -p images', 'norn skill read'],
     description: '旧说明',
     apiOnly: true,
   });
@@ -3270,7 +3270,7 @@ test('agent configurations: dontAsk only for Claude, multi-word commands validat
       kind: 'claude',
       model: 'sonnet',
       permissionMode: 'dontAsk',
-      allowedCommands: ['butler route messages', 'mkdir -p images', 'bridge-skill read'],
+      allowedCommands: ['butler route messages', 'mkdir -p images', 'norn skill read'],
       description: '只跑分派步骤',
       openToMembers: false,
       apiOnly: true,

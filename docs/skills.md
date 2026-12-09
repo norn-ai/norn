@@ -1,11 +1,11 @@
 # Skill 平台
 
-Bridge 保存一组给 Agent 用的 skill，并把它们放到每台机器和每个话题的工作目录里，让不同机器上、不同种类的 Agent（Claude、Codex、Antigravity）都能读到。skill 是平台上的数据，在管理台或用 `bridge-skill` 命令管理，不是仓库里的文件。
+Bridge 保存一组给 Agent 用的 skill，并把它们放到每台机器和每个话题的工作目录里，让不同机器上、不同种类的 Agent（Claude、Codex、Antigravity）都能读到。skill 是平台上的数据，在管理台或用 `norn skill` 命令管理，不是仓库里的文件。
 
 skill 分两种加载方式：
 
 - **默认加载**：放进每台有客户端的机器的全局 skill 目录，每个 Agent 会话都能看到。
-- **按需读取**：不自动放进会话，Agent 需要时用 `bridge-skill` 搜索和阅读。
+- **按需读取**：不自动放进会话，Agent 需要时用 `norn skill` 搜索和阅读。
 
 和 skill 并列的团队知识库见 [知识库](knowledge.md)。skill 的管理接口见 [HTTP 接口](api.md)。放置 skill 的请求走 [机器和客户端](machines.md) 里的连接。
 
@@ -16,7 +16,7 @@ skill 分两种加载方式：
 - **列表**：左侧列出名称、描述，以及是「默认加载」还是「按需读取」。
 - **新建**：点列表标题右侧的 `+`，在详情区行内新建 skill，填名称和 SKILL.md（预先填好 frontmatter 的 `name` 和 `description` 两行）。
 - **查看和编辑**：选中已有 skill 后，详情区按 Markdown 渲染 SKILL.md，不解释原始 HTML。点标题右侧的「编辑」，原地切换成文本框。
-- **其他文件**：skill 的其他文件列在 SKILL.md 下面。网页里不编辑它们；按目录整体导入用 `bridge-skill import`。
+- **其他文件**：skill 的其他文件列在 SKILL.md 下面。网页里不编辑它们；按目录整体导入用 `norn skill import`。
 - **切换加载方式**：详情顶栏的「设为默认加载」「设为按需读取」在两者之间切换。
 - **删除**：只有按需读取的 skill 有「删除」。要删除默认加载的 skill，先把它设为按需读取。这样一次误点不会让所有会话都失去它。
 
@@ -46,13 +46,13 @@ Codex 也读 `~/.codex/skills`。Bridge 不往那里放，只把它以前放在�
 
 切换加载方式、导入、修改和删除 skill 时，Bridge 马上让每台连着的机器和平台一致：新设为默认加载的放进去，内容变了的更新，改为按需读取或者删除的移走。客户端没有连上的机器，在连上时补上。做法见下面「实现」的「放置 skill」和「和平台对齐」。
 
-## `bridge-skill` 命令
+## `norn skill` 命令
 
-Agent 查找和阅读平台上的 skill，所有者在命令行管理 skill，都用这个命令。`bridge-skill --help` 写全了每个操作、需要的环境变量、退出码和每种报错该怎么办。
+Agent 查找和阅读平台上的 skill，所有者在命令行管理 skill，都用这个命令。`norn skill --help` 写全了每个操作、需要的环境变量、退出码和每种报错该怎么办。
 
 ### 读：`list`、`search`、`read`
 
-读的操作和 `bridge-schedule` 一样，只连本机的 Bridge 客户端，由客户端经它的连接转给 Bridge，不需要密钥。加 `--json` 输出 Bridge 返回的 JSON。
+读的操作和 `norn schedule` 一样，只连本机的 Bridge 客户端，由客户端经它的连接转给 Bridge，不需要密钥。加 `--json` 输出 Bridge 返回的 JSON。
 
 - `list`：列出 skill。
 - `search <词>...`：找名称、描述或 SKILL.md 正文里包含所有这些词的 skill。不分大小写，名称或描述里包含的排在前面。
@@ -84,18 +84,11 @@ Agent 查找和阅读平台上的 skill，所有者在命令行管理 skill，�
 
 ### 安装
 
-在 Agent 的 PATH 上放一个 `bridge-skill`，用 Node.js 24 运行 `current` 指向的发布版里的 `bin/bridge-skill.ts`（见 [部署和配置](setup.md) 的「Agent 命令的包装脚本」），例如保存为 `~/.local/bin/bridge-skill` 并 `chmod +x`：
-
-```sh
-#!/bin/sh
-exec "$HOME/.local/share/fnm/node-versions/v24.13.0/installation/bin/node" "$HOME/apps/norn/current/bin/bridge-skill.ts" "$@"
-```
-
-和 `bridge-schedule` 的一样：Node.js 的路径和客户端的 systemd 服务用同一个，只用 Node.js 自带的模块，读操作要这台机器运行客户端。Codex 没有沙箱（见 [自动化任务](automation.md) 的「Codex 没有沙箱」），`bridge-skill` 同样能连上客户端；`read` 放进存放目录的文件由客户端写，不受 Agent 沙箱的限制。
+`norn skill` 是 `norn` 的子命令，装好 `norn` 的包装脚本（见 [部署和配置](setup.md) 的「Agent 命令的包装脚本」）就能用，不用单独装。和 `norn schedule` 的一样：Node.js 的路径和客户端的 systemd 服务用同一个，只用 Node.js 自带的模块，读操作要这台机器运行客户端。Codex 没有沙箱（见 [自动化任务](automation.md) 的「Codex 没有沙箱」），`norn skill` 同样能连上客户端；`read` 放进存放目录的文件由客户端写，不受 Agent 沙箱的限制。
 
 ### 给 Agent 的入口
 
-平台上的 `bridge` skill 里讲 `bridge-skill` 的一节，告诉 Agent 平台上还有按需读取的 skill、什么时候该查、怎么用 `bridge-skill` 找和读；参数和报错只让 Agent 看 `bridge-skill --help`。这个 skill 由管理员导入、设为默认加载，Agent 一启动就能看到它。
+平台上的 `norn` skill 里讲 `norn skill` 的一节，告诉 Agent 平台上还有按需读取的 skill、什么时候该查、怎么用 `norn skill` 找和读；参数和报错只让 Agent 看 `norn skill --help`。这个 skill 由管理员导入、设为默认加载，Agent 一启动就能看到它。
 
 ## 谁能修改 skill
 
@@ -157,7 +150,7 @@ skill 放在两种地方，都经客户端的 `placeSkills` 请求：
 - 每个 skill 的目录里有一个 `.herdr-bridge-skill`，记着它的摘要。
 - 和请求里的摘要不同时，客户端才把这个 skill 的文件写到存放目录里的一个临时目录（以 `.` 开头），最后写入摘要，再替换这个 skill 的目录。相同时什么都不写。所以软链接看到的总是一个完整的 skill。
 - 放置本身不清理存放目录，清理由「和平台对齐」做。
-- 更新一个 skill 的目录时，客户端把旧目录里的 `.venv` 和 `node_modules`（任何一层目录里的，新版本自己带着同名路径的除外）移进新目录再替换。这是机器上装好的运行环境，和系统、架构绑定，导入时不进平台（见 `bridge-skill import`），每改一个字就重装一遍依赖不值得。
+- 更新一个 skill 的目录时，客户端把旧目录里的 `.venv` 和 `node_modules`（任何一层目录里的，新版本自己带着同名路径的除外）移进新目录再替换。这是机器上装好的运行环境，和系统、架构绑定，导入时不进平台（见 `norn skill import`），每改一个字就重装一遍依赖不值得。
 
 #### 和平台对齐
 
