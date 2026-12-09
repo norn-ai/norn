@@ -15,9 +15,11 @@ bridge-task list
 bridge-task targets
 bridge-task ask [--chat <聊天名称>] [--project <项目名称>] [--agent-config <配置名称>] --title <标题> --text <请求>
 bridge-task ask --topic <话题 ID> --text <消息>
+bridge-task agents
+bridge-task history <话题 ID | Agent ID> [--limit <N>]
 ```
 
-`chats` 和 `bind` 给还没有话题的 Agent 用：`chats` 列出可以绑定的聊天，`bind` 把当前 Agent 绑定到一个新话题，和所有者用 `/adopt` 接管一样，是 Agent 自己绑定的那条路。`open` 和 `targets` 谁都能用：`open` 把一件事交给新的 Agent 另开一个话题去做，`targets` 列出 `open` 和 `ask` 能指定的项目和 Agent 配置。`list` 要在话题里用，列出这个话题开过的话题及其进展。`ask` 要在自己有话题的 Agent 里用，请另一个 Agent 做一件事并等它的回复，和 `open` 一样可以指定聊天、项目和 Agent 配置。`end` 只能在话题里用，结束当前话题的任务。
+`chats` 和 `bind` 给还没有话题的 Agent 用：`chats` 列出可以绑定的聊天，`bind` 把当前 Agent 绑定到一个新话题，和所有者用 `/adopt` 接管一样，是 Agent 自己绑定的那条路。`open` 和 `targets` 谁都能用：`open` 把一件事交给新的 Agent 另开一个话题去做，`targets` 列出 `open` 和 `ask` 能指定的项目和 Agent 配置。`list` 要在话题里用，列出这个话题开过的话题及其进展。`ask` 要在自己有话题的 Agent 里用，请另一个 Agent 做一件事并等它的回复，和 `open` 一样可以指定聊天、项目和 Agent 配置。`end` 只能在话题里用，结束当前话题的任务。`agents` 和 `history` 让 Agent 看别的 Agent 在做什么，见下面的「看别的 Agent」。
 
 没有话题的 Agent 用不了 `bridge-message`、`bridge-task` 和 `bridge-schedule`，因为 Bridge 按 Agent 找话题。除了所有者在话题里发 `/adopt` 接管（见[话题](topics.md)），Agent 也可以用 `bind` 自己绑定，用 `open` 另开话题，用 `ask` 请别的 Agent 做事。本文档讲这些命令和任务的结束、重新打开，以及控制面的处理。
 
@@ -234,6 +236,7 @@ Agent 要把一件事交给新的 Agent 另外做时，`bridge-task open` 在 `-
 ### 重启和协议
 
 - `askedBy`、`background` 和 `handbacks` 都在状态文件里，没有迁移（缺省就是「没有人问过」、普通话题）。已经在所有者单聊里开出来的 ask 话题仍是普通话题，不受影响。管理台的话题列表不显示 `handbacks`，因为里面是别的话题的回复原文。
+- `agents` 和 `history` 也是这样转发的，协议版本不变（没有升到 21）：新增的只是控制面的两个操作，读对话用的 `readTranscript` 早在协议 17 就有。旧控制面收到它们回答未知的操作。这两个命令在认不出调用方时不带引用发请求，别的操作不这样做。
 - `bridge-task` 经客户端的 `tasks` 请求把操作名当字符串转给控制面，所以 `ask`、`continue` 这样的新操作不需要客户端升级；`list`、`targets`，以及 `open` 和 `ask` 的字段 `project`、`agentConfig` 也原样转给控制面，协议版本不用变。但命令本身在调用方的机器上运行，那台机器上的 `bridge-task` 要更新才认识新选项和新操作。旧控制面收到不认识的操作会回答未知的操作，新命令在这样的控制面上会直接报这个错。
 - 旧控制面收到不写 `chat` 的 `ask` 会回答需要 chat；收到写了 `project`、`agentConfig` 的 `ask` 不看这两项，照聊天的设置开话题。所以控制面和各机器的客户端要一起更新。
 - 后台话题改变了 `ask` 和 `continue` 的回答：后台的请求回答 `{topicId, title, background: true, agentConfig?}`，后台话题的接着问回答 `{topicId, title, background: true}`，没有 `chat`、`rootMessageId` 和 `messageId`。客户端照样原样转发，协议版本不变。还没更新的 `bridge-task` 读不到 `chat`，会把后台请求的输出写成「已在「undefined」发出请求」，请求本身照常发出；所以各机器的命令和控制面一起更新。还没更新的控制面收到不写 `chat` 的 `ask` 照旧开在所有者的单聊里，新的命令按回答里有 `chat` 照旧输出。
@@ -242,8 +245,26 @@ Agent 要把一件事交给新的 Agent 另外做时，`bridge-task open` 在 `-
 
 什么时候提由 `bridge` skill 说明：所有者要求，或所有者的长期要求里写明某类事（如评审）要请某个群或某套 Agent 配置的 Agent 做。写了聊天的请求是公开的，不能带所有者私下的对话。Bridge 只认项目，不给对方传目录：要对方看的文件在请求里写绝对路径，对方在另一台机器上时读不到。回复会自己到，不要用 `ol` 去读，也不要反复查看。
 
+## 看别的 Agent：agents 和 history
+
+业务 Agent 不直接用 `herdr`：它太底层（窗格、会话、机器），也绕过 Bridge。要知道别的话题和 Agent 在做什么、最近说了什么，用这两个操作。
+
+`bridge-task agents` 列出 Bridge 现在看得到的 Agent：每台启用且客户端在线的机器上，最近一次轮询列出的所有 Agent（和管理台「机器」页的列表同一份数据，不另外查询）。每个 Agent 一行：ID、机器名、Agent 类型、状态（空闲、工作中、等待操作、状态未知），然后是它的话题（标题、所在的聊天、任务状态），或者不在任何话题里时的名称和工作目录。ID 在 Agent 属于一个进行中的话题时是话题 ID，否则是「<机器名>/<Agent 引用>」。
+
+`bridge-task history <话题 ID | Agent ID> [--limit <N>]` 读那个 Agent 当前会话最近的对话，从旧到新，每条有来源（所有者：它收到的，包括终端里输入的、从飞书转来的和摘要；Agent：它的最终回复）和时间，不含工具调用，每条文字客户端最多保留 1000 个字符并标明截掉了哪一端。`--limit` 是 1 到 100，默认 10。话题 ID 优先：话题记录的机器和会话（接管的话题用接管时的会话）就是要读的，所以话题的 Agent 空闲退出之后，只要会话还记着也读得到；找不到话题 ID 时再按「<机器名>/<Agent 引用>」在那台机器上最近一次列表里找 Agent，用它列出的类型和会话。读的方式是控制面对目标所在的机器调客户端的 `readTranscript`（协议 17，管理台的话题详情读对话用的也是它），不经过 `herdr`。
+
+错误都写明原因：ID 不认识；目标所在的机器客户端不在线（`readTranscript` 报 `client_offline` 也一样）；Agent 不是 Claude、Codex 或 Antigravity；还没有会话；机器上没有找到那个会话的记录文件；`--limit` 超出范围。
+
+### 谁能用
+
+读到的内容可能被调用的 Agent 发到它的输出去的地方，所以按调用方的输出会去哪里决定。判断复用别的操作认调用方的办法：命令带着运行时给出的 Agent 引用，控制面按「机器 + 引用」找它的话题（`Topics.topicOfAgent`），找不到再问定时任务有没有这次运行占着它（`Schedules.isActiveAgent`，`bridge-schedule send` 认自动化任务运行用的也是它）。
+
+- 能用：所有者和机器人单聊里的话题的 Agent，包括常驻 Agent 每天的会话（它们都是单聊绑定下的话题，`resident` 只是话题上的标记）和 `bridge-task open` 开在单聊里的话题；Bridge 没有记录的 Agent（所有者在终端里自己运行的，Bridge 的内部 Agent）。
+- 不能用：群聊里的话题的 Agent，不管话题是谁开的（读到的可能被发到群里，和 `ask` 拒绝群成员开的话题是同一个顾虑，这里更严：连所有者开的群话题也拒绝）；后台话题（`ask` 不写 `--chat` 开的）的 Agent，它的输出交给提请求的 Agent；自动化任务运行里的 Agent，它的输出发到任务的聊天里。
+- 运行时认不出调用方时也能用：例如辅助 Agent 在另一个 herdr 会话里运行，客户端按环境变量找不到它。别的操作（`chats`、`open`、`targets`、`list`、`ask`……）在这种情况下由命令在本机直接拒绝，不到控制面；`agents` 和 `history` 的命令改为不带引用把请求发过去，控制面当作 Bridge 没有记录的 Agent 回答。这没有增加暴露：这台机器上这个用户的任何进程本来就能读会话文件。
+
 ## 实现
 
-- `tasks/agent-tasks.ts` 的 `AgentTasks` 处理 `bridge-task` 的全部操作（`end`、`chats`、`bind`、`open`、`list`、`targets`、`ask`、`continue`）。
+- `tasks/agent-tasks.ts` 的 `AgentTasks` 处理 `bridge-task` 的全部操作（`end`、`chats`、`bind`、`open`、`list`、`targets`、`ask`、`continue`、`agents`、`history`）；后两个交给 `tasks/agent-history.ts` 的 `AgentHistory`（调用方检查、ID 的解析、列表和对话的读取都在那里）。服务端把它接在 `/api/state` 用的同一份最近一次的 Agent 列表和客户端的 `readTranscript` 上。
 - **绑定（`bind`）**：`bridge-task bind` 经客户端的 `tasks` 请求到 `AgentTasks.bind`（操作名是请求里的字符串）：按名称找绑定，然后 `topics/adoption.ts` 的 `Adoption.bind` 读一次运行时的 Agent 列表，核对这个 Agent 没有被占用且是有类型的 Agent，占住这个 Agent（和接管的选择共用同一个占用记录）、打开外部回答设置、让机器人发根消息（发不出时关掉外部回答设置并拒绝），再创建话题并调用和接管共用的 `Adoption.link`。根消息只写「Agent：<标题>」，不带所有者的名字，因为控制面不知道所有者的名字。
 - 按引用找 Agent：`bridge-task bind` 按引用找 Agent，隐藏的 Agent 也可以绑定自己（接管的卡片只列不在隐藏工作区里的条目，见 [话题](topics.md)）。

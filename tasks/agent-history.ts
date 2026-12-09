@@ -1,0 +1,208 @@
+import { oneOf } from '../store/core.ts';
+import { agentKinds } from '../store/state.ts';
+import { sessionOf } from '../topics/topic-detail.ts';
+import { kinds } from '../feishu/adoption.ts';
+import { taskWords } from '../topics/opened-topics.ts';
+import type { Store } from '../store/core.ts';
+import type { Machine, Topic } from '../store/state.ts';
+import type { ListedAgent } from '../machines/runtime.ts';
+import type { ClientApi, TranscriptEntry, TranscriptResult } from '../machines/link.ts';
+import type { Topics } from '../topics/topics.ts';
+import type { Tasks } from './task-core.ts';
+import type { AgentRequestFields } from './agent-tasks.ts';
+
+// bridge-task agents and history: what an agent reads of the other agents that Bridge sees, to know what they are doing. agents lists the
+// agents of the machines whose client is online, each with the id that history takes; history reads the recent conversation of the current
+// session of one of them from the transcript file on its machine, through the client method readTranscript (see transcript.ts), which is also
+// what the console shows of a topic.
+//
+// What an agent reads here may be said by it where its output goes, so who may ask depends on where that is. An agent in a topic of the owner's
+// direct chat, which includes every session of the resident agent, may: only the owner reads that chat. An agent that Bridge has no record of,
+// such as one in the owner's terminal or a helper of Bridge's own, may too, and so may a command that the runtime could not tell the agent of
+// (a helper that runs in another session of the runtime than the client drives): anything that runs as the user of the machine can read the
+// transcript files anyway. An agent in a topic of a group chat may not, whoever opened it, as the people of the group read what it posts there;
+// nor may one of a topic in the background, which a request of another agent opened and whose output goes back to that agent, or one of an
+// automation run, whose output goes to the chat of the automation task.
+
+// The most entries that history reads and its default, which is also what a transcript read gives without a limit of its own.
+const historyDefault = 10;
+const historyMost = 100;
+// How long the control plane waits for the client to read the transcript.
+const readTimeoutMs = 15000;
+
+// An agent as agents lists it. id is what history takes: the id of its topic when it works in one, else its machine's name and its reference
+// as the runtime gives it, joined by a slash. A topic's agent has its topic; another has its name and directory when the runtime knows them.
+export type AgentEntry = {
+  id: string;
+  machine: string;
+  kind: string;
+  status: string;
+  topic?: { title: string; chat: string; topicId: string; task: string };
+  name?: string;
+  cwd?: string;
+};
+export type AgentsAnswer = { agents: AgentEntry[] };
+// What history asks: the id of a topic or of an agent, and how many entries at most (1 to 100, 10 when absent).
+export type HistoryRequest = AgentRequestFields & { target?: unknown; limit?: unknown };
+// What history resolves to: the id asked, the machine and the kind of the agent, and its latest entries, oldest first, each text cut by the
+// client at a length it says so with truncated. incomplete says that the client did not read far enough back to find that many entries.
+export type HistoryAnswer = {
+  id: string;
+  machine: string;
+  kind: string;
+  entries: TranscriptEntry[];
+  incomplete: boolean;
+};
+
+// What an agent is doing, as agents says it. Done and idle both mean that it waits for a message.
+const statusWords: Record<ListedAgent['status'], string> = {
+  idle: '空闲',
+  done: '空闲',
+  working: '工作中',
+  blocked: '等待操作',
+  unknown: '状态未知',
+};
+const kindName = (kind: string | undefined) => (kind && kinds[kind]) || kind || '未知类型';
+
+type Deps = {
+  topics: Pick<Topics, 'topicOfAgent'>;
+  tasks: Pick<Tasks, 'get'>;
+  // The agents that machine m lists, as the latest poll found them.
+  agentsOf: (m: Machine) => ListedAgent[];
+  online: (m: Machine) => boolean;
+  // Whether the agent with reference ref on the machine holds an automation run (see Schedules.isActiveAgent).
+  isScheduleAgent: (machineId: string, ref: string) => boolean;
+  readTranscript: (
+    m: Machine,
+    params: ClientApi['readTranscript']['params'],
+    options?: { timeoutMs?: number },
+  ) => Promise<TranscriptResult>;
+};
+
+export class AgentHistory {
+  declare store: Store;
+  declare deps: Deps;
+  constructor(store: Store, deps: Deps) {
+    this.store = store;
+    this.deps = deps;
+  }
+  // agents: every agent of an enabled machine whose client is online, in the order of the machines and of their lists, as agent m may list.
+  agents(m: Machine, request: AgentRequestFields): AgentsAnswer {
+    this.allowCaller(m, request);
+    const agents: AgentEntry[] = [];
+    for (const machine of this.store.data.machines) {
+      if (!machine.enabled || !this.deps.online(machine)) continue;
+      for (const agent of this.deps.agentsOf(machine)) agents.push(this.entry(machine, agent));
+    }
+    return { agents };
+  }
+  // history: the latest entries of the session of the agent that request.target names, which is a topic's id or an agent's (see AgentEntry),
+  // read on the machine that runs it. Rejects with what to tell the agent.
+  async history(m: Machine, request: HistoryRequest): Promise<HistoryAnswer> {
+    this.allowCaller(m, request);
+    const limit = limitOf(request.limit);
+    const target = this.resolve(request.target);
+    if (!this.deps.online(target.machine)) throw offline(target.machine);
+    let result: TranscriptResult;
+    try {
+      result = await this.deps.readTranscript(
+        target.machine,
+        { kind: target.kind, sessionId: target.session, ...(target.cwd && { cwd: target.cwd }), limit },
+        { timeoutMs: readTimeoutMs },
+      );
+    } catch (e) {
+      if (e.code === 'client_offline') throw offline(target.machine);
+      throw e;
+    }
+    if (!result.found) throw Error(`没有找到这个会话的对话记录：${target.id} 的会话文件不在 ${target.machine.name} 上`);
+    return {
+      id: target.id,
+      machine: target.machine.name,
+      kind: kindName(target.kind),
+      entries: result.entries,
+      incomplete: result.incomplete,
+    };
+  }
+  // Throws unless the caller may read other agents (see the top of this file). A caller whose request names no agent is one that the runtime
+  // could not identify, and counts as an agent that Bridge has no record of.
+  allowCaller(m: Machine, { agent }: AgentRequestFields) {
+    if (!m.enabled) throw Error(`Bridge 已断开机器 ${m.name} 的桥接`);
+    if (!agent) return;
+    const topic = this.deps.topics.topicOfAgent(m, agent);
+    if (topic) return this.allowTopic(topic);
+    if (this.deps.isScheduleAgent(m.id, agent)) throw refusal('自动化任务运行里', '发到自动化任务的聊天里');
+  }
+  allowTopic(topic: Topic) {
+    if (topic.background) throw refusal('后台话题里', '交给提请求的 Agent');
+    const binding = this.store.data.bindings.find((b) => b.id === topic.bindingId);
+    if (binding?.chatType !== 'p2p') throw refusal('群聊的话题里', '发到群里');
+  }
+  // The agent as agents lists it, on machine m.
+  entry(m: Machine, agent: ListedAgent): AgentEntry {
+    const base = { machine: m.name, kind: kindName(agent.kind), status: statusWords[agent.status] };
+    const topic = this.deps.topics.topicOfAgent(m, agent.ref);
+    if (topic) {
+      const chat = this.store.data.bindings.find((b) => b.id === topic.bindingId)?.name ?? '';
+      return {
+        id: topic.id,
+        ...base,
+        topic: { title: topic.title, chat, topicId: topic.id, task: this.taskOf(topic) },
+      };
+    }
+    return {
+      id: agentId(m, agent.ref),
+      ...base,
+      ...(agent.name && { name: agent.name }),
+      ...(agent.cwd && { cwd: agent.cwd }),
+    };
+  }
+  // How the task of topic t stands in words, or none for a topic without a task, such as a session of the resident agent.
+  taskOf(t: Topic) {
+    if (!t.taskId) return '';
+    try {
+      return taskWords[this.deps.tasks.get(t.taskId).state];
+    } catch {
+      return '';
+    }
+  }
+  // Where the session of the agent that id names is read: a topic's id first, else an agent's, which names its machine and its reference.
+  resolve(id: unknown) {
+    if (typeof id !== 'string' || !id.trim()) throw Error('需要话题 ID 或 Agent ID（bridge-task agents 列出的 ID）');
+    const wanted = id.trim();
+    const topic = this.store.data.topics.find((t) => t.id === wanted);
+    if (topic) return this.ofTopic(topic);
+    for (const machine of this.store.data.machines) {
+      const prefix = machine.name + '/';
+      if (!wanted.startsWith(prefix)) continue;
+      const agent = this.deps.agentsOf(machine).find((a) => a.ref === wanted.slice(prefix.length));
+      if (agent) return this.ofAgent(machine, agent, wanted);
+    }
+    throw Error(`没有这个话题或 Agent：${wanted}。用 bridge-task agents 看有哪些，照列出的 ID 写`);
+  }
+  ofTopic(topic: Topic) {
+    const machine = this.store.data.machines.find((x) => x.id === topic.machineId);
+    if (!machine) throw Error(`话题 ${topic.id} 所在的机器已经不存在`);
+    const config = this.store.data.agentConfigs.find((c) => c.id === topic.agentConfigId);
+    const { kind, sessionId } = sessionOf(topic, config?.kind);
+    if (!kind || !sessionId) throw Error(`话题 ${topic.id} 的 Agent 还没有会话，没有对话可读`);
+    return { id: topic.id, machine, kind, session: sessionId, cwd: topic.cwd };
+  }
+  ofAgent(machine: Machine, agent: ListedAgent, id: string) {
+    if (!oneOf(agentKinds, agent.kind))
+      throw Error(`${id} 是 ${kindName(agent.kind)}：只能读 Claude、Codex 和 Antigravity 的对话`);
+    if (!agent.session) throw Error(`${id} 还没有会话，没有对话可读`);
+    return { id, machine, kind: agent.kind, session: agent.session, cwd: agent.cwd };
+  }
+}
+// The id of an agent that works in no topic: its machine's name and its reference.
+const agentId = (m: Machine, ref: string) => `${m.name}/${ref}`;
+const offline = (m: Machine) => Error(`机器 ${m.name} 的客户端不在线，读不了它上面的对话`);
+const refusal = (where: string, risk: string) =>
+  Error(`${where}的 Agent 不能用 agents 和 history：读到的内容可能被${risk}`);
+// The number of entries that history asks, within 1 and historyMost.
+function limitOf(v: unknown) {
+  if (v === undefined) return historyDefault;
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < 1 || v > historyMost)
+    throw Error(`limit 要在 1 到 ${historyMost} 之间`);
+  return v;
+}

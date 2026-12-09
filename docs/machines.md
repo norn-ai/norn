@@ -143,7 +143,7 @@ Bridge 在机器上做的事都经那台机器的客户端完成，客户端的�
 | `storeFile`、`removeDirectory` | 写入和删除附件，见 [话题](topics.md) 的「图片和文件」 |
 | `inspectDirectory` | 判断路径是不是 git 仓库的根，是的话返回它的 origin 地址，升级迁移用 |
 | `prepareWorkspace`、`removeWorkspace`、`prepareLaunch`、`describeRepos` | 项目的话题目录、Agent 的启动准备和仓库描述；每个方法的参数和语义写在 `machines/link.ts`；开话题、换设置、继续做和清理调用前三个，见 [话题](topics.md) 的「开话题」 |
-| `readTranscript` | 按 Agent 类型、会话 ID 和启动目录读取本机 Agent 对话记录文件末尾的最近条目，供管理台「会话」页经控制面只读接口 `GET /api/topics/detail` 展示；见 `machines/transcript.ts` 和 `topics/topic-detail.ts` |
+| `readTranscript` | 按 Agent 类型、会话 ID 和启动目录读取本机 Agent 对话记录文件末尾的最近条目，供管理台「会话」页经控制面只读接口 `GET /api/topics/detail` 展示，也供 `bridge-task history` 读别的 Agent 的对话（见 [任务](tasks.md)）；见 `machines/transcript.ts` 和 `topics/topic-detail.ts` |
 | `placeSkills` | 放置 skill，见 [Skill](skills.md) 的「放置 skill」 |
 | `stockSkill` | 把一个 skill 放进存放目录：Agent 用 `bridge-skill read` 读的，或者对齐时缺的、变了的 |
 | `compareSkills`、`pruneSkills` | 对齐存放目录，见 [Skill](skills.md) 的「和平台对齐」 |

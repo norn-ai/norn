@@ -32,7 +32,7 @@ function applinkHost(domain: App['domain']): string | undefined {
   return undefined;
 }
 
-function sessionOf(topic: Topic, configKind?: Kind): { kind?: Kind; sessionId?: string } {
+export function sessionOf(topic: Topic, configKind?: Kind): { kind?: Kind; sessionId?: string } {
   if (topic.adopted) {
     const kind = oneOf(agentKinds, topic.adopted.kind) ? topic.adopted.kind : undefined;
     return { kind, sessionId: topic.adopted.session };

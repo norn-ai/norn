@@ -62,8 +62,8 @@ type Draft = {
 };
 // What the caller reads of a live topic: what it is about (title, and the goal of its task, or the title when it has
 // none), its chat (Feishu's open chat id and the binding's name), how many digests wait for its agent, where that agent
-// runs (the machine's name, and the agent's reference in the runtime there, by which the caller reads its conversation, such as with
-// `herdr agent history <agent>@<machine>` for the default runtime), whether the agent runs now (running: false for a topic whose agent
+// runs (the machine's name, and the agent's reference in the runtime there; an agent reads the conversation of a topic with
+// `bridge-task history <topic id>`, see AgentHistory), whether the agent runs now (running: false for a topic whose agent
 // exited idle, whose reference is then that of the agent it had, and which a digest starts again, see Lifecycle.wake), and of its
 // task the messages it brought in and the messages it drafted as the owner, with the ids of the owner channel that the caller needs to
 // tie Feishu messages to them.

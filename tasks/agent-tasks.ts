@@ -14,6 +14,7 @@ import type { Lifecycle } from '../topics/lifecycle.ts';
 import type { Adoption } from '../topics/adoption.ts';
 import type { Handovers } from '../topics/handovers.ts';
 import type { Tasks } from './task-core.ts';
+import type { AgentHistory, AgentsAnswer, HistoryAnswer, HistoryRequest } from './agent-history.ts';
 import type { Outcome } from './task-types.ts';
 import type { Platforms } from '../feishu/platform.ts';
 // What the agent of a Feishu topic asks of Bridge with bridge-task (see task-command.ts). The agent is known as it is to bridge-schedule and
@@ -29,6 +30,8 @@ import type { Platforms } from '../feishu/platform.ts';
 //
 // open hands work to a new agent in a new topic; targets lists the projects and the agent configurations that open and ask can name, and
 // list the topics that the agent's topic opened, which hears how they go (see Handovers.tellProgress).
+//
+// agents and history show what the other agents are doing and what they said lately; AgentHistory answers them, and says who may ask.
 // What every request carries: the reference of the agent, as its runtime gave it (see Runtime.caller).
 export type AgentRequestFields = { agent?: string };
 // What bridge-task sends through the client of its machine to end a task: how it ends and why.
@@ -91,7 +94,7 @@ const outcomes: readonly Outcome[] = ['achieved', 'dropped'];
 // What end tells the resident agent of a direct chat, and what it does instead.
 const residentEndRefusal =
   '常驻 Agent 的会话不用结束任务：每天 04:00 会自动换新会话。这一件事做完了，直接回复所有者就行。';
-const ops = ['end', 'chats', 'bind', 'open', 'list', 'targets', 'ask', 'continue'] as const;
+const ops = ['end', 'chats', 'bind', 'open', 'list', 'targets', 'ask', 'continue', 'agents', 'history'] as const;
 export type TaskOps = {
   end: { request: TaskRequest; answer: EndAnswer };
   chats: { request: AgentRequestFields; answer: ChatsAnswer };
@@ -101,6 +104,8 @@ export type TaskOps = {
   targets: { request: AgentRequestFields; answer: TargetsAnswer };
   ask: { request: AskRequest; answer: AskAnswer };
   continue: { request: ContinueRequest; answer: ContinueAnswer };
+  agents: { request: AgentRequestFields; answer: AgentsAnswer };
+  history: { request: HistoryRequest; answer: HistoryAnswer };
 };
 // The longest title of a topic that an agent binds; a longer one is cut.
 const titleLimit = 60;
@@ -127,6 +132,7 @@ type Deps = {
   adoption: Pick<Adoption, 'bind'>;
   handovers: Pick<Handovers, 'openedByCaller'>;
   tasks: Pick<Tasks, 'get'>;
+  history: Pick<AgentHistory, 'agents' | 'history'>;
   app: (id: string) => App;
   online: (m: Machine) => boolean;
   send: Platforms['send'];
@@ -165,6 +171,10 @@ export class AgentTasks {
         return this.ask(m, request);
       case 'continue':
         return this.continueAsked(m, request);
+      case 'agents':
+        return this.deps.history.agents(m, request);
+      case 'history':
+        return this.deps.history.history(m, request);
     }
   }
   // end: checks the outcome and the reason, then records the end on the agent's topic, in the topic's queue. A session of the resident agent

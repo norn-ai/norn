@@ -45,6 +45,7 @@ import { Tasks } from '../tasks/task-core.ts';
 import { threadSink, threadSinkName } from '../topics/thread-sink.ts';
 import { AgentSchedules } from '../schedules/agent-schedules.ts';
 import { AgentTasks } from '../tasks/agent-tasks.ts';
+import { AgentHistory } from '../tasks/agent-history.ts';
 import { ServiceCalls } from '../machines/service-calls.ts';
 import { staticFile, sendStatic } from './web-assets.ts';
 import { Clients } from '../machines/clients.ts';
@@ -275,12 +276,21 @@ const messages = new Messages(store, {
   ...(judge && { judge }),
 });
 const apiDrafts = new ApiDrafts(store, { tasks, judgments, messages });
+const agentHistory = new AgentHistory(store, {
+  topics,
+  tasks,
+  agentsOf: (m) => live.get(m.id)?.agents ?? [],
+  online: (m) => clients.online(m.id),
+  isScheduleAgent: (machineId, ref) => schedules.isActiveAgent(machineId, ref),
+  readTranscript: (m, params, options) => ops.readTranscript(m, params, options),
+});
 const agentTasks = new AgentTasks(store, {
   topics,
   lifecycle: topics.lifecycle,
   adoption: topics.adoption,
   handovers: topics.handovers,
   tasks,
+  history: agentHistory,
   app: (id) => platforms.app(id),
   online: (m) => clients.online(m.id),
   send: (...args) => platforms.send(...args),

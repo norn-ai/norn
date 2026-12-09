@@ -6,12 +6,14 @@ import { Tasks } from './task-core.ts';
 import { AgentTasks } from './agent-tasks.ts';
 import { notice as noticeCard } from '../feishu/message-cards.ts';
 import type { App, Machine } from '../store/state.ts';
-import { assert, list, readyTopic, taskView } from '../testing/fixtures.ts';
+import type { FakeRuntimes } from '../testing/fake-runtime.ts';
+import { agentHistoryOf, assert, list, readyTopic, taskView } from '../testing/fixtures.ts';
 // bridge-task end: the request of the agent is kept on its topic and applied when its turn ends.
 const taskRequests = (f: {
   store: Store;
   topics: Topics;
   tasks: Tasks;
+  rt: FakeRuntimes;
   m: Machine;
   deps: { app: (id: string) => App; online: (m: Machine) => boolean };
 }) => {
@@ -21,6 +23,7 @@ const taskRequests = (f: {
     adoption: f.topics.adoption,
     handovers: f.topics.handovers,
     tasks: f.tasks,
+    history: agentHistoryOf(f),
     app: f.deps.app,
     online: f.deps.online,
     send: async () => 'om_root',

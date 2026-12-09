@@ -14,6 +14,7 @@ import { Tasks } from '../tasks/task-core.ts';
 import { sinkName as ownerSinkName } from '../messages/messages.ts';
 import { Judgments } from '../messages/draft-judgments.ts';
 import { AgentTasks } from '../tasks/agent-tasks.ts';
+import { AgentHistory } from '../tasks/agent-history.ts';
 import { Schedules } from '../schedules/schedules.ts';
 import { AgentSchedules } from '../schedules/agent-schedules.ts';
 import { main as runCommand } from '../schedules/schedule-command.ts';
@@ -850,6 +851,24 @@ export async function adoptFixture(binding?: Partial<Binding>) {
     },
   };
 }
+// The AgentHistory of fixture f (see bridge-task agents and history): it lists the agents of the fake runtime, no agent holds an automation
+// run, every machine that the runtime reaches is online, and reading a transcript fails, unless overrides say otherwise.
+export function agentHistoryOf(
+  f: { store: Store; topics: Topics; tasks: Tasks; rt: FakeRuntimes; deps: { online: (m: Machine) => boolean } },
+  overrides: Partial<DepsOf<typeof AgentHistory>> = {},
+) {
+  return new AgentHistory(f.store, {
+    topics: f.topics,
+    tasks: f.tasks,
+    agentsOf: () => f.rt.agents,
+    online: f.deps.online,
+    isScheduleAgent: () => false,
+    readTranscript: async () => {
+      throw Error('no transcript in this test');
+    },
+    ...overrides,
+  });
+}
 // bridge-task chats and bind: an agent in a pane that no topic holds binds itself to a new topic in a bound chat. The fake bot posts the root
 // messages as om_root_<n>; posted records them as [app id, chat id, card], and failing makes the next posts reject.
 export async function selfBindFixture() {
@@ -868,6 +887,7 @@ export async function selfBindFixture() {
     adoption: f.topics.adoption,
     handovers: f.topics.handovers,
     tasks: f.tasks,
+    history: agentHistoryOf(f),
     app: f.deps.app,
     online: f.deps.online,
     send: async (a, chatId, content) => {
@@ -1326,6 +1346,7 @@ export async function askFixture() {
     adoption: f.topics.adoption,
     handovers: f.topics.handovers,
     tasks: f.tasks,
+    history: agentHistoryOf(f),
     app: (id) => f.topics.app(id),
     online: f.deps.online,
     send: async (a, chatId, content) => {
@@ -1439,6 +1460,7 @@ export function residentOpener() {
     adoption: f.topics.adoption,
     handovers: f.topics.handovers,
     tasks: f.tasks,
+    history: agentHistoryOf(f),
     app: f.deps.app,
     online: f.deps.online,
     send: async () => 'om_root_' + f.store.data.topics.length,

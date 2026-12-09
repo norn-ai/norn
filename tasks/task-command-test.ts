@@ -679,3 +679,150 @@ test('bridge-task --help describes --project, --agent-config, list and targets, 
   ])
     assert.ok(usage.includes(fact), fact);
 });
+const entry = (from: 'owner' | 'agent', at: string, text: string, truncated: false | 'end' = false) => ({
+  from,
+  at,
+  text,
+  truncated,
+});
+test('bridge-task agents asks /tasks/agents and prints one line per agent with its id, machine, kind and status, and the topic or the name and directory', async () => {
+  let agents: object[] = [
+    {
+      id: 'k7',
+      machine: 'machine-b',
+      kind: 'Claude',
+      status: '工作中',
+      topic: { title: '修登录', chat: '个人助手', topicId: 'k7', task: '进行中' },
+    },
+    { id: 'machine-b/w2:p3', machine: 'machine-b', kind: 'Codex', status: '空闲', name: 'review', cwd: '/srv/tools' },
+    { id: 'machine-c/w1:p1', machine: 'machine-c', kind: '未知类型', status: '状态未知' },
+  ];
+  const client = await fakeClient(() => ({ agents }));
+  try {
+    assert.deepEqual(await run(client.socket, ['agents']), {
+      code: 0,
+      out:
+        'Bridge 现在看到的 Agent（history 要写最前面的 ID）：\n' +
+        '  k7  machine-b 上的 Claude，工作中；话题「修登录」，在「个人助手」，任务进行中\n' +
+        '  machine-b/w2:p3  machine-b 上的 Codex，空闲；名称 review，目录 /srv/tools\n' +
+        '  machine-c/w1:p1  machine-c 上的 未知类型，状态未知\n',
+      err: '',
+    });
+    assert.deepEqual(client.calls[0], ['tasks', { op: 'agents', body: { agent: 'w1:p1' } }, { timeoutMs: 60000 }]);
+    assert.equal((await run(client.socket, ['agents', '--json'])).out, JSON.stringify({ agents }, null, 2) + '\n');
+    agents = [];
+    assert.match((await run(client.socket, ['agents'])).out, /现在没有看到在线机器上的 Agent/);
+  } finally {
+    await client.close();
+  }
+});
+test('bridge-task history asks /tasks/history with the id and the limit and prints the entries oldest first with their time, who said them and that a text was cut', async () => {
+  const entries = [
+    entry('owner', '2026-12-09T10:00:00.000Z', '修一下登录页'),
+    entry('agent', '2026-12-09T10:05:00.000Z', '已经修好了', 'end'),
+  ];
+  const client = await fakeClient(() => ({
+    id: 'k7',
+    machine: 'machine-b',
+    kind: 'Claude',
+    entries,
+    incomplete: false,
+  }));
+  try {
+    assert.deepEqual(await run(client.socket, ['history', 'k7', '--limit', '5']), {
+      code: 0,
+      out:
+        'k7（machine-b 上的 Claude）最近 2 条对话，从旧到新：\n\n' +
+        '[2026-12-09T10:00:00.000Z] 所有者：\n修一下登录页\n\n' +
+        '[2026-12-09T10:05:00.000Z] Agent：\n已经修好了\n（这条太长，只显示了开头）\n',
+      err: '',
+    });
+    assert.deepEqual(client.calls[0], [
+      'tasks',
+      { op: 'history', body: { target: 'k7', limit: 5, agent: 'w1:p1' } },
+      { timeoutMs: 60000 },
+    ]);
+    await run(client.socket, ['history', 'machine-b/w2:p3']);
+    assert.deepEqual(client.calls[1][1], { op: 'history', body: { target: 'machine-b/w2:p3', agent: 'w1:p1' } });
+    assert.equal((await run(client.socket, ['history', 'k7', '--json'])).out.includes('"incomplete": false'), true);
+  } finally {
+    await client.close();
+  }
+});
+test('bridge-task history says when a session has no conversation yet, and when the client could not read as far back as the limit', async () => {
+  let answer = { id: 'k7', machine: 'machine-b', kind: 'Claude', entries: [] as object[], incomplete: false };
+  const client = await fakeClient(() => answer);
+  try {
+    assert.match((await run(client.socket, ['history', 'k7'])).out, /这个会话里还没有对话/);
+    answer = { ...answer, entries: [entry('owner', '2026-12-09T10:00:00.000Z', '你好')], incomplete: true };
+    assert.match((await run(client.socket, ['history', 'k7'])).out, /没有读满 10 条：.*只读了/);
+  } finally {
+    await client.close();
+  }
+});
+test('bridge-task history and agents send the request without an agent when the runtime cannot tell which agent runs the command, which the other operations refuse before they reach Bridge', async () => {
+  const client = await fakeClient((op) =>
+    op === 'agents'
+      ? { agents: [] }
+      : { id: 'k7', machine: 'machine-b', kind: 'Claude', entries: [], incomplete: false },
+  );
+  try {
+    const unknown = { FAKE_AGENT: '' };
+    assert.equal((await run(client.socket, ['agents'], unknown)).code, 0);
+    assert.equal((await run(client.socket, ['history', 'k7'], unknown)).code, 0);
+    assert.deepEqual(
+      client.calls.map((c) => c[1]),
+      [
+        { op: 'agents', body: {} },
+        { op: 'history', body: { target: 'k7' } },
+      ],
+    );
+    for (const op of ['chats', 'targets', 'list']) {
+      const refused = await run(client.socket, [op], unknown);
+      assert.deepEqual([refused.code, refused.err], [1, 'bridge-task: no agent runs this command\n']);
+    }
+    assert.equal(client.calls.length, 2);
+  } finally {
+    await client.close();
+  }
+});
+test('bridge-task history reports a missing id, a limit that is not 1 to 100 and options of other operations with the usage and status 2 without calling Bridge', async () => {
+  const client = await fakeClient();
+  try {
+    const cases: [string[], RegExp][] = [
+      [['history'], /history 需要 话题 ID 或 Agent ID/],
+      [['history', 'k7', 'k8'], /多余的参数：k8/],
+      [['history', 'k7', '--limit', '0'], /--limit 要是 1 到 100 的整数/],
+      [['history', 'k7', '--limit', '101'], /--limit 要是 1 到 100 的整数/],
+      [['history', 'k7', '--limit', '3x'], /--limit 要是 1 到 100 的整数/],
+      [['history', 'k7', '--chat', 'x'], /history 不接受 --chat/],
+      [['agents', 'k7'], /多余的参数：k7/],
+      [['agents', '--limit', '3'], /agents 不接受 --limit/],
+      [['end', '--achieved', '--reason', 'x', 'k7'], /多余的参数：k7/],
+    ];
+    for (const [args, error] of cases) {
+      const result = await run(client.socket, args);
+      assert.equal(result.code, 2, args.join(' '));
+      assert.match(result.err, error, args.join(' '));
+      assert.ok(result.err.endsWith(usage), args.join(' '));
+    }
+    assert.deepEqual(client.calls, []);
+  } finally {
+    await client.close();
+  }
+});
+test('bridge-task --help describes agents and history: what they are for, the ids, the limit, who may use them, and what to do on each refusal', () => {
+  for (const fact of [
+    '  bridge-task agents [--json]',
+    '  bridge-task history <话题 ID | Agent ID> [--limit <N>] [--json]',
+    '--limit <N>',
+    '不要为了等结果反复运行',
+    '群聊的话题里的 Agent 不能用 agents 和 history',
+    '后台话题里的 Agent 不能用 agents 和 history',
+    '自动化任务运行里的 Agent 不能用 agents 和 history',
+    '没有这个话题或 Agent',
+    '客户端不在线',
+    '没有找到这个会话的对话记录',
+  ])
+    assert.ok(usage.includes(fact), fact);
+});
