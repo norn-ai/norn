@@ -23,6 +23,8 @@ export const registrationAddons = {
       'im:message:readonly',
       // Bindings are named after the chat in Feishu and follow the rename of a group (see Platforms.syncNames).
       'im:chat:readonly',
+      // The images that an agent writes into a reply are uploaded by the bot (see withUploadedImages).
+      'im:resource',
       // Automations that run when another bot posts in a group (see Schedules.receiveMessage) only get those messages with this scope:
       // im:message.group_msg covers the messages of people alone.
       'im:message.group_msg.include_bot:read',

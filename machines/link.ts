@@ -64,7 +64,9 @@ import type {
 // 21: prepareLaunch accepts the permission mode dontAsk (Claude only) and commands with fixed words after the program name, such as
 // `mkdir -p images`, which the agent configurations of runs through the interface use (apiOnly). A client of 20 rejects both with
 // invalid_params, so a start with such a configuration would fail on it; the three machines update together, so none is left behind.
-export const protocol = 21;
+// 22: readImage reads one image file of the machine for the control plane to show it in the reply of an agent (see read-image.ts). A client
+// of 21 lacks it and is refused, so that the control plane never meets a machine that answers every image of a reply with unknown_method.
+export const protocol = 22;
 // The kinds of agent whose sessions a topic resumes when it starts again. Both sides read it: the control plane asks the client to resume
 // only a session of one of these kinds, after it checked that no live agent holds it (see Lifecycle.resumable and heldElsewhere), and the
 // client resumes only such a session (see prepareLaunch in ClientApi). Adding Antigravity changed neither the params nor the result of
@@ -225,6 +227,11 @@ export type ClientApi = OwnerApi & {
     params: Timed<{ kind: Kind; sessionId: string; cwd?: string; limit?: number }>;
     result: TranscriptResult;
   };
+  // readImage reads the file at path, an absolute path of this machine, which an agent named in its reply as a Markdown image, and resolves to
+  // its content as base64. It rejects with code refused, whose message says why, for a path that is no regular file (a missing one, a symbolic
+  // link, a directory, a device), a file over 10 MB and a file that is not a PNG, JPEG, GIF or WebP image by its first bytes; nothing of such
+  // a file crosses the link.
+  readImage: { params: Timed<{ path: string }>; result: { body: string } };
   placeSkills: {
     params: Timed<{ store: string; skills: SkillFiles[]; dir: string; as: 'link' | 'copy'; cwd: string }>;
     result: string[];

@@ -2,7 +2,7 @@ import test from 'node:test';
 import { Store } from '../store/core.ts';
 import { threadSink } from './thread-sink.ts';
 import type { ResourceDescriptor } from '@larksuite/channel';
-import { assert, daily, readyTopic, scheduleFixture, taskView, topicFixture } from '../testing/fixtures.ts';
+import { assert, daily, noImages, readyTopic, scheduleFixture, taskView, topicFixture } from '../testing/fixtures.ts';
 const forwarded = (f: { store: Store }) =>
   f.store.data.logs.filter((l) => l.kind === '回复转发').map((l) => [l.level, l.message]);
 test('a topic has a task from the moment it begins: its goal and first input are its first message, and the title is the goal of a message without content', async () => {
@@ -162,6 +162,7 @@ test('the thread sink rejects for a task that no topic has', async () => {
       app: f.deps.app,
       post: (t, c) => f.topics.post(t, c),
       members: async () => [],
+      ...noImages,
     });
     await assert.rejects(sink.send('missing', { text: 'x' }, 'k'), /没有这个任务的话题/);
   } finally {

@@ -596,6 +596,7 @@ test("the client, bridge-schedule, bridge-skill, bridge-message, bridge-call and
       'machines/link.ts',
       'machines/machine-tools.ts',
       'machines/machine.ts',
+      'machines/read-image.ts',
       'messages/owner-channel-client.ts',
       'topics/projects.ts',
       'machines/runtime-client.ts',

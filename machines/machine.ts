@@ -5,6 +5,7 @@ import { invalid, refused, string, local, inside, name, run, gitRunner, excludeF
 import { workspaceMethods } from './workspace.ts';
 import { launchMethods } from './launch.ts';
 import { transcriptMethods } from './transcript.ts';
+import { readImageMethods } from './read-image.ts';
 import { ownerChannelMethods } from '../messages/owner-channel-client.ts';
 import { serviceMethods } from './services.ts';
 import { withoutHerdrVariables } from '../runtimes/herdr/program.ts';
@@ -314,6 +315,7 @@ export function methods({
     ...workspaceMethods(git),
     ...launchMethods(env),
     ...transcriptMethods(env),
+    ...readImageMethods(),
     ...ownerChannelMethods(ownerChannel),
     ...serviceMethods(services),
   };

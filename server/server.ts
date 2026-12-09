@@ -160,6 +160,8 @@ const tasks = new Tasks(path.join(dir, 'tasks.db'), {
       app: (id) => platforms.app(id),
       post: (...args) => topics.post(...args),
       members: (...args) => platforms.members(...args),
+      readImage: async (t, path) => Buffer.from((await ops.readImage(topics.target(t), path)).body, 'base64'),
+      uploadImage: (...args) => platforms.uploadImage(...args),
     }),
   },
   policy: taskPolicy,

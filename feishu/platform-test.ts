@@ -867,3 +867,49 @@ test("two @-mentions of the same unbound group that arrive before its name is re
     f.close();
   }
 });
+test('an image is uploaded for messages through the connected channel and resolves to its key; a missing permission and other Feishu errors are named', async () => {
+  const f = platformFixture(),
+    calls: unknown[] = [],
+    answers: (() => unknown)[] = [];
+  try {
+    await assert.rejects(f.platforms.uploadImage(allowed, Buffer.from('x')), /飞书未连接/);
+    f.platforms.runtime.set(
+      'a',
+      runtimeOf({
+        getConnectionStatus: () => ({ state: 'connected' }),
+        rawClient: {
+          im: {
+            v1: {
+              image: {
+                create: async (o: unknown) => {
+                  calls.push(o);
+                  return answers.shift()!();
+                },
+              },
+            },
+          },
+        },
+      }),
+    );
+    answers.push(() => ({ image_key: 'img_v3_1' }));
+    assert.equal(await f.platforms.uploadImage(allowed, Buffer.from('png')), 'img_v3_1');
+    assert.deepEqual(calls, [{ data: { image_type: 'message', image: Buffer.from('png') } }]);
+    const refused = (code: number, msg: string) => () => {
+      throw Object.assign(Error('Request failed with status code 400'), { response: { data: { code, msg } } });
+    };
+    answers.push(refused(99991672, 'Access denied. One of the following scopes is required: [im:resource]'));
+    await assert.rejects(
+      f.platforms.uploadImage(allowed, Buffer.from('png')),
+      (e: Error & { code?: number }) => e.code === 99991672 && /应用缺少权限 im:resource/.test(e.message),
+    );
+    answers.push(refused(234001, 'Invalid request param'));
+    await assert.rejects(
+      f.platforms.uploadImage(allowed, Buffer.from('png')),
+      /飞书接口错误 234001：Invalid request param/,
+    );
+    answers.push(() => null);
+    await assert.rejects(f.platforms.uploadImage(allowed, Buffer.from('png')), /没有返回 image_key/);
+  } finally {
+    f.close();
+  }
+});

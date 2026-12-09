@@ -1,7 +1,7 @@
 import test from 'node:test';
 import { threadSink } from './thread-sink.ts';
 import { fits } from '../feishu/message-cards.ts';
-import { assert, type Card, readyTopic } from '../testing/fixtures.ts';
+import { assert, type Card, noImages, readyTopic } from '../testing/fixtures.ts';
 const markdownIn = (card: object): string => (card as Card).body.elements[0].content;
 // The bot @s people: an @名字 in a reply that matches one member of the chat becomes a mention in the card.
 const chatMembers = [
@@ -19,6 +19,7 @@ async function mentioned(text: string, members: () => Promise<typeof chatMembers
       app: f.deps.app,
       post: (t, c) => f.topics.post(t, c),
       members,
+      ...noImages,
       ...(options.limit && { memberWaitMs: options.limit }),
     });
     await sink.send(f.t.taskId, { text }, 'k');
@@ -84,6 +85,7 @@ test('a long reply with mentions still splits within the size limit', async () =
       app: f.deps.app,
       post: (t, c) => f.topics.post(t, c),
       members: async () => chatMembers,
+      ...noImages,
     });
     await sink.send(f.t.taskId, { text }, 'k');
     assert.ok(f.replies.length > 1);
@@ -102,7 +104,13 @@ test('in a binding that is only for the owner an @name stays text and the member
       lookups++;
       return chatMembers;
     };
-    const sink = threadSink({ store: f.store, app: f.deps.app, post: (t, c) => f.topics.post(t, c), members });
+    const sink = threadSink({
+      store: f.store,
+      app: f.deps.app,
+      post: (t, c) => f.topics.post(t, c),
+      members,
+      ...noImages,
+    });
     const text = '草稿里提到了 @赵六 和 @孙小七';
     await sink.send(f.t.taskId, { text }, 'k');
     assert.deepEqual(
@@ -123,7 +131,13 @@ test('in a topic whose binding is gone an @name stays text and the members are n
       lookups++;
       return chatMembers;
     };
-    const sink = threadSink({ store: f.store, app: f.deps.app, post: (t, c) => f.topics.post(t, c), members });
+    const sink = threadSink({
+      store: f.store,
+      app: f.deps.app,
+      post: (t, c) => f.topics.post(t, c),
+      members,
+      ...noImages,
+    });
     await sink.send(f.t.taskId, { text: '@赵六 请看' }, 'k');
     assert.deepEqual(
       f.replies.map((r) => markdownIn(r[3].card)),

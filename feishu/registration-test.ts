@@ -21,6 +21,7 @@ test('registration stores credentials server-side, uses minimal bot scopes and a
       'application:app_slash_command:write',
       'im:message:readonly',
       'im:chat:readonly',
+      'im:resource',
       'im:message.group_msg.include_bot:read',
     ]);
     ready(o);

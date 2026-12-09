@@ -118,6 +118,7 @@ export function operations(call: Call) {
       call(m, 'describeRepos', params, options),
     readTranscript: (m: Machine, params: ClientApi['readTranscript']['params'], options?: Options) =>
       call(m, 'readTranscript', params, options),
+    readImage: (m: Machine, path: string) => call(m, 'readImage', { path }, { timeoutMs: 60000 }),
   };
 }
 // The text without what must not reach a log or the console: the value of a setting that names a secret, and the password in the address of a

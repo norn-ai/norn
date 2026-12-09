@@ -241,6 +241,15 @@ export const tree = (dir: string) =>
         return [path.relative(dir, p), fs.readFileSync(p, 'utf8')];
       }),
   );
+// The files and the upload of a thread sink in a test that shows no images: nothing reads or uploads any.
+export const noImages = {
+  readImage: async (): Promise<Buffer> => {
+    throw Error('no image in this test');
+  },
+  uploadImage: async (): Promise<string> => {
+    throw Error('no image in this test');
+  },
+};
 export const coded = (code: unknown, message: string) => Object.assign(Error(message), { code });
 // Git for the throwaway repositories of the tests: without the user's or the system's configuration and the HERDR_* variables, in English.
 const gitEnv = {
@@ -347,6 +356,10 @@ type Fake = {
   model: (prompt: string) => string | Error;
   sessions: string[];
   placing?: string[] | Error;
+  // The files of the machine of a topic that a reply may show as images, by path (an Error is what reading it fails with), and the failure
+  // of the next uploads to Feishu.
+  images: Record<string, Buffer | Error>;
+  uploadFail?: Error;
 };
 export function topicFixture({ binding, config, project, machine, machines = [], cot = true, now }: TopicOptions = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-topics-')),
@@ -369,11 +382,14 @@ export function topicFixture({ binding, config, project, machine, machines = [],
     dropped: unknown[][] = [],
     launched: unknown[][] = [],
     naming: { prompt: string }[] = [],
+    imageReads: [string, string][] = [],
+    uploads: Buffer[] = [],
     thread: ThreadFake = { messages: [], chat: [], chainCalls: [], members: [], calls: [], titleReads: [] };
   const fake: Fake = {
     fail: {},
     model: (prompt) => (prompt.includes('PROJECT=') ? 'PROJECT=NONE\n' : '') + 'BRANCH=feat/add-login\n',
     sessions: [],
+    images: {},
   };
   store.data.machines = [m, ...machines];
   store.data.projects = [{ ...routeProject, ...project }];
@@ -559,6 +575,21 @@ export function topicFixture({ binding, config, project, machine, machines = [],
         app: deps.app,
         post: (...args) => topics.post(...args),
         members: async () => [],
+        // Reads a file of fake.images as the client of the machine would, and uploads as Feishu would: the n-th upload gets the key img_n.
+        readImage: async (t, file) => {
+          imageReads.push([t.machineId, file]);
+          await null;
+          const found = fake.images[file];
+          if (found instanceof Error) throw found;
+          if (!found) throw Error('文件不存在');
+          return found;
+        },
+        uploadImage: async (_a, body) => {
+          await null;
+          if (fake.uploadFail) throw fake.uploadFail;
+          uploads.push(body);
+          return 'img_' + uploads.length;
+        },
       }),
       [ownerSinkName]: {
         send: async () => {
@@ -613,6 +644,8 @@ export function topicFixture({ binding, config, project, machine, machines = [],
     dropped,
     launched,
     naming,
+    imageReads,
+    uploads,
     fake,
     deps,
     b,

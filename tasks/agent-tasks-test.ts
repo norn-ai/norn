@@ -32,11 +32,13 @@ const taskRequests = (f: {
 const endAsk = { agent: 'a1', outcome: 'achieved', reason: '周报已整理并发给了所有者' };
 const journalTypes = (f: { tasks: Tasks; store: Store }) =>
   f.tasks.journal(f.store.data.topics[0].taskId!).map((r) => r.type);
-// A delivery of the task that stays sending, as a draft waiting on its card does not settle either.
-function stuckDelivery(f: { tasks: Tasks; topics: Topics; store: Store }) {
+// A delivery of the task that stays sending, as a draft waiting on its card does not settle either. It resolves once the delivery is
+// waiting on its card, which takes a few turns of the event loop: the sink looks for the images of the reply first.
+async function stuckDelivery(f: { tasks: Tasks; topics: Topics; store: Store }) {
   f.topics.reply = () => new Promise<string>(() => {});
   const id = f.store.data.topics[0].taskId!;
   void f.tasks.deliver(f.tasks.addOutput(id, { text: '卡在路上' }).id, { sink: threadSinkName, to: id });
+  await new Promise((resolve) => setImmediate(resolve));
 }
 test("bridge-task end keeps the request on the topic with the seq of the agent's turn and answers that the task ends with the turn, leaving it open", async () => {
   const f = await readyTopic();
@@ -65,7 +67,7 @@ test("bridge-task end refuses an unknown operation, a bad outcome or reason, a p
       api.call(f.m, 'end', { ...endAsk, agent: 'w9:p9' }),
       /不属于任何进行中的飞书话题：bridge-task/,
     );
-    stuckDelivery(f);
+    await stuckDelivery(f);
     await assert.rejects(api.call(f.m, 'end', endAsk), /还有草稿在等所有者确认/);
     assert.equal(f.t.endRequest, undefined);
     assert.equal((await api.call(f.m, 'end', { ...endAsk, outcome: 'dropped' })).outcome, 'dropped');
@@ -153,7 +155,7 @@ test('an end that the core refuses clears the request, is logged and leaves a no
   const f = await readyTopic();
   try {
     await taskRequests(f).call(f.m, 'end', endAsk);
-    stuckDelivery(f);
+    await stuckDelivery(f);
     const sent: object[] = [];
     f.topics.reply = async (_a, _c, _r, content) => {
       sent.push((content as { card: object }).card);

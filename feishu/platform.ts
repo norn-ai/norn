@@ -45,6 +45,8 @@ function domainOf(value: unknown): AppDomain {
 }
 // Feishu codes of a call that the app has no scope for.
 const missingScope = [99991672, 99991640];
+// What the note of an image says when Feishu refuses the upload for want of the permission.
+export const missingImagePermission = '应用缺少权限 im:resource，请所有者在飞书开发者后台开通并发布新版本';
 // An OpenAPI call that the SDK does not cover, through the raw client of channel. Resolves to the data of a response with code 0, or to the
 // body of one without that envelope; rejects with Feishu's code otherwise, also for an HTTP error status, which the client throws with the
 // body attached.
@@ -953,6 +955,25 @@ export class Platforms {
   // An OpenAPI call that the SDK does not cover, such as the COT calls (see openApi).
   async request(a: App, options: OpenApiOptions) {
     return openApi(this.connected(a), options);
+  }
+  // Uploads content, the bytes of an image, as an image for messages of app a, and resolves to its image_key, which a card shows (see
+  // withUploadedImages). The SDK sends it as multipart. Rejects with Feishu's code (see openApi); for an app that lacks the permission
+  // im:resource, whose answer Feishu gives with the code of a missing scope, the message names it, so that the owner reads at once what to
+  // open in the developer console.
+  async uploadImage(a: App, content: Buffer) {
+    let key;
+    try {
+      key = (await this.connected(a).rawClient.im.v1.image.create({ data: { image_type: 'message', image: content } }))
+        ?.image_key;
+    } catch (e) {
+      const body = e.response?.data;
+      if (missingScope.includes(body?.code)) throw Object.assign(Error(missingImagePermission), { code: body.code });
+      if (body?.code != null)
+        throw Object.assign(Error(`飞书接口错误 ${body.code}：${body.msg || ''}`), { code: body.code });
+      throw e;
+    }
+    if (!key) throw Error('飞书没有返回 image_key');
+    return key;
   }
   // Resource r ({type, fileKey}, type image or file) of message messageId, received by app a, as {body, type}, type its content type without
   // parameters. A body over limit bytes is refused with code too_large: by the length the response announces before any of the body is read,

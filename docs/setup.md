@@ -302,6 +302,7 @@ exec "$HOME/.local/share/fnm/node-versions/v24.13.0/installation/bin/node" "$HOM
 - 机器人收发消息的权限；
 - 下载消息里图片和文件的权限（`im:message:readonly`，已有 `im:message` 或 `im:message.history:readonly` 也可以）；
 - 发送和删除消息表情回复的权限（`im:message.reactions:write_only`）；
+- 上传图片的权限（`im:resource`）：Agent 在回复里写的图片（见 [话题](topics.md) 的「Agent 在回复里发图」）由机器人上传到飞书。没有它时上传被飞书拒绝，卡片里原来写图片的地方换成「[图片未能发送：应用缺少权限 im:resource，请所有者在飞书开发者后台开通并发布新版本]」，其余内容照常发出；
 - 斜杠命令的读写权限（`application:app_slash_command:read`、`application:app_slash_command:write`）；
 - 读取群名称的权限（`im:chat:readonly`）；
 - 要用「收到消息时」触发的自动化任务（见 [自动化任务](automation.md)），或者让群里别的机器人 @ 机器人开话题、在话题里说话（见 [话题](topics.md) 的「谁能说话」），还需要「获取群组中用户和机器人消息」（`im:message.group_msg.include_bot:read`）：没有它，飞书不把别的机器人在群里发的消息推给应用，这类任务永远不会触发，别的机器人的 @ 也收不到。「获取群组中所有消息」（`im:message.group_msg`）只含用户的消息，不够；
@@ -310,7 +311,7 @@ exec "$HOME/.local/share/fnm/node-versions/v24.13.0/installation/bin/node" "$HOM
 
 发送和更新卡片使用发消息的权限（`im:message:send_as_bot`），不需要另加权限。COT（见 [话题](topics.md)的「执行过程」）接口的文档没有写所需权限，Bridge 按发消息的权限使用；如果实测需要别的权限，COT 创建会失败并退回表情，日志里有飞书返回的错误码。
 
-官方接入流程已订阅卡片回调和群信息变更事件，并申请斜杠命令的读写权限、`im:message:readonly`、`im:chat:readonly` 和 `im:message.group_msg.include_bot:read`（这一项在有的租户里要管理员审批，批下来之前「收到消息时」的任务不会触发）；已有应用需要在开发者后台开通这些权限、订阅事件并发布新版本。缺少 `im:message:readonly` 时图片和文件下载失败，话题里会提示，读不到话题里的其他消息（读话题用同一个权限，已有 `im:message.history:readonly` 也可以），消息不带上下文发给 Agent，日志里有一行原因；缺少 `im:chat:readonly` 时读不到群名，绑定保持原名（建绑定卡片上的群聊叫「群聊」），连接日志里有一条说明；按「未绑定的群」默认配置自动绑定时同样读不到群名，建出来的绑定也叫「群聊」。
+官方接入流程已订阅卡片回调和群信息变更事件，并申请斜杠命令的读写权限、`im:resource`、`im:message:readonly`、`im:chat:readonly` 和 `im:message.group_msg.include_bot:read`（这一项在有的租户里要管理员审批，批下来之前「收到消息时」的任务不会触发）；已有应用需要在开发者后台开通这些权限、订阅事件并发布新版本。缺少 `im:message:readonly` 时图片和文件下载失败，话题里会提示，读不到话题里的其他消息（读话题用同一个权限，已有 `im:message.history:readonly` 也可以），消息不带上下文发给 Agent，日志里有一行原因；缺少 `im:chat:readonly` 时读不到群名，绑定保持原名（建绑定卡片上的群聊叫「群聊」），连接日志里有一条说明；按「未绑定的群」默认配置自动绑定时同样读不到群名，建出来的绑定也叫「群聊」。
 
 ## 管理台
 
@@ -332,7 +333,7 @@ Bridge 在飞书里发的消息都是卡片：
 
 解除绑定会删除它的话题记录，并关闭其中已就绪话题的 pane 的外部回答设置，但不会关闭 Herdr 中的 tab 或 pane;Bridge 只关闭定时任务较早运行的话题里 Agent 的 pane，见 [自动化任务](automation.md)。
 
-其他话题的自动关闭、把 Agent 产出的图片或文件发回飞书、流式输出和独立手机客户端尚未实现。
+其他话题的自动关闭、把 Agent 产出的文件发回飞书（图片可以在回复里用 Markdown 图片写法发，见 [话题](topics.md) 的「Agent 在回复里发图」）、流式输出和独立手机客户端尚未实现。
 
 ## 实现
 
