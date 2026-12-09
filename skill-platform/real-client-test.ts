@@ -343,6 +343,16 @@ test('with a real Bridge and the real client of a machine, its store of skills f
   fs.mkdirSync(home);
   const kept = path.join(home, '.local/share/herdr-bridge/skills'),
     server = await bridgeServer(state, port, { BRIDGE_URL: '' });
+  // The text of file p, or null while there is none: the client replaces the directory of a skill in the store as a whole (see stock in
+  // machine.ts), so for a moment between the old version and the new the directory is not there.
+  const textOf = (p: string) => {
+    try {
+      return fs.readFileSync(p, 'utf8');
+    } catch (e) {
+      if (e.code === 'ENOENT') return null;
+      throw e;
+    }
+  };
   let client: ClientProcess | undefined;
   try {
     assert.equal(protocol, 22);
@@ -391,7 +401,7 @@ test('with a real Bridge and the real client of a machine, its store of skills f
     fs.writeFileSync(path.join(kept, 'alpha', '.venv', 'pyvenv.cfg'), 'cfg');
     await api('skills/save', { name: 'alpha', text: skillText('alpha', '改过') });
     await until(
-      () => fs.readFileSync(path.join(kept, 'alpha', 'SKILL.md'), 'utf8') === skillText('alpha', '改过'),
+      () => textOf(path.join(kept, 'alpha', 'SKILL.md')) === skillText('alpha', '改过'),
       'the change arrives',
     );
     assert.equal(fs.readFileSync(path.join(kept, 'alpha', '.venv', 'pyvenv.cfg'), 'utf8'), 'cfg');
@@ -400,6 +410,12 @@ test('with a real Bridge and the real client of a machine, its store of skills f
     await api('skills/remove', { name: 'beta' });
     await until(() => !fs.existsSync(path.join(kept, 'beta')), 'the removed skill goes');
     assert.ok(fs.existsSync(path.join(kept, 'mine')));
+    // The alignment of the removal goes on after the store, with the global skill directories. The client goes away only once it is done:
+    // an alignment that the client leaves half way is logged as failed (see Skills.align), which is not what this test is about.
+    await until(
+      async () => (await logs()).includes('machine-b：skill 副本已和平台一致，更新 0 个，删除 1 个'),
+      'the alignment of the removal is done',
+    );
     // A client that is away misses changes, and gets them when it joins again.
     client!.kill();
     await client!.exited;
