@@ -167,7 +167,7 @@ test('waiting for a run returns when it ends, or after the wait with what it is 
   }
 });
 
-test('a run that does not end in its time fails with the timeout, closes the agent and removes the workspace; the default time is 15 minutes and a time over 30 minutes is refused', async () => {
+test('a run that does not end in its time fails with the timeout, closes the agent and removes the workspace; the default time is 15 minutes and a time over 4 hours is refused', async () => {
   const f = runFixture();
   try {
     const { id } = await submit(f);
@@ -183,10 +183,12 @@ test('a run that does not end in its time fails with the timeout, closes the age
       ['failed', 'timeout', '运行超过 15 分钟超时，已中止'],
     );
     assert.deepEqual([closed(f), f.dropped.length], [['a1'], 1]);
-    for (const timeoutSeconds of [0, 9, 1801, 1.5, '60'])
+    for (const timeoutSeconds of [0, 9, 14401, 1.5, '60'])
       await assert.rejects(submit(f, { timeoutSeconds }), { code: 'invalid_request' }, String(timeoutSeconds));
     const short = await submit(f, { timeoutSeconds: 10 });
     assert.equal(stored(f, short.id).timeoutMs, 10000);
+    const long = await submit(f, { timeoutSeconds: 14400 });
+    assert.equal(stored(f, long.id).timeoutMs, 14400000);
   } finally {
     f.close();
   }

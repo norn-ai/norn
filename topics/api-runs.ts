@@ -30,7 +30,7 @@ import type { LaunchKnowledgeBase } from './agent-start.ts';
 // restart interrupts fails as interrupted, and its agent and workspace are released when the machine can be reached.
 
 export const defaultTimeoutMs = 15 * 60000;
-export const maxTimeoutMs = 30 * 60000;
+export const maxTimeoutMs = 4 * 60 * 60000;
 const minTimeoutMs = 10000;
 export const replyLimit = 16000;
 const replyHeadLimit = 200;
