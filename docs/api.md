@@ -323,11 +323,11 @@ prompt 的第一行是固定的：
 | `exited` | Agent 意外退出，或者从机器的 Agent 列表里消失。 |
 | `interrupted` | 控制面重启时这次运行还没有结束。 |
 
-失败的运行同样先关掉 Agent、删掉临时工作目录。控制面重启时，没结束的运行在启动时就标记为 `interrupted`，它们的 Agent 和工作目录在机器的客户端能连上时释放（每 10 秒看一次）。定时任务的运行不同：重启后它们接着跟下去，只有启动到一半的才失败。接口运行不接着跟，因为等它的服务已经随连接一起丢了，由服务重新提交。
+失败的运行同样先关掉 Agent、删掉临时工作目录。控制面重启时，没结束的运行在启动时就在表里标记为 `interrupted`，它们的 Agent 和工作目录在机器的客户端能连上时释放（每 10 秒看一次；还没释放的标记 `leftover` 也在表里，所以再次重启也不丢）。定时任务的运行不同：重启后它们接着跟下去，只有启动到一半的才失败。接口运行不接着跟，因为等它的服务已经随连接一起丢了，由服务重新提交。
 
 ### 列表和记录
 
-每次运行留一条记录，保留到结束后 7 天，到期删除；还没结束的运行不删。记录有配置的名称和机器、类型、开始和结束时间、状态、回复和失败原因，也有读对话需要的会话 ID 和工作目录，所以工作目录删掉以后仍然读得到对话。记录不保存提示。
+每次运行留一条记录，保留到结束后 7 天，到期删除；还没结束的运行不删。记录放在控制面状态目录的 `tasks.db` 里（`api_runs` 表，`topics/api-run-records.ts` 的 `ApiRunRecords`），不放进 `state.json`：它每次保存都整份重写，而记录会随运行越积越多，每条还带最长 16000 个字符的回复。表按开始时间、（配置，开始时间）、状态和结束时间建了索引，供列表、按配置筛选、找没结束的运行和清理用；完整的回复也存在表里。记录有配置的名称和机器、类型、开始和结束时间、状态、回复和失败原因，也有读对话需要的会话 ID 和工作目录，所以工作目录删掉以后仍然读得到对话。记录不保存提示。
 
 `GET /api/runs` 回答 `{runs: [...]}`，每项和上面的回答一样，只是用 `replyHead`（回复的前 200 个字符）代替 `reply`。`config` 按名称或 ID 筛选，`limit` 是 1 到 200，默认 50。
 
@@ -386,7 +386,7 @@ prompt 的第一行是固定的：
 | `POST /api/topics/open` | `topics/api-topics.ts` 的 `ApiTopics`，经 `Platforms.send`、`addBinding`、`Topics.begin`；`prompt` 的长度上限是 `feishu/platform.ts` 的 `promptLimit`。 |
 | `POST /api/bindings/add`、`POST /api/schedules/add` | `server/api-setup.ts` 的 `ApiSetup`，复用 `normalizeBinding`、`addBinding` 和 `Schedules.add`。 |
 | `GET /api/topics/context`、`POST /api/topics/digest` | `topics/api-digests.ts` 的 `ApiDigests`，交付用 `topics/handovers.ts` 的 `Handovers.hold` 和 `Handovers.give`。 |
-| `POST /api/runs`、`GET /api/runs…` | `topics/api-runs.ts` 的 `ApiRuns`，起 Agent 用 `topics/agent-start.ts` 的 `startAgentSession`，跟随一轮和收尾用 `topics/independent-run.ts`，每次轮询由 `server/server.ts` 的 `refresh` 交给 `ApiRuns.sync`。 |
+| `POST /api/runs`、`GET /api/runs…` | `topics/api-runs.ts` 的 `ApiRuns`，记录存取是 `topics/api-run-records.ts`，起 Agent 用 `topics/agent-start.ts` 的 `startAgentSession`，跟随一轮和收尾用 `topics/independent-run.ts`，每次轮询由 `server/server.ts` 的 `refresh` 交给 `ApiRuns.sync`。 |
 | `POST /api/resident/notice` | `topics/api-resident.ts` 的 `ApiResident`，目标用 `topics/resident.ts` 的 `findOwnerChat`，进收件箱用 `ResidentSessions.receive` / `ResidentSessions.drainInbox`（`topics/resident-sessions.ts`）。 |
 
 设计上的几个选择，原因已经写在各节里：

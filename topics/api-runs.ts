@@ -11,6 +11,7 @@ import {
   turnEnded,
 } from './independent-run.ts';
 import type { Operations, Store } from '../store/core.ts';
+import type { ApiRunRecords } from './api-run-records.ts';
 import type { ApiRun, ApiRunFailure, AgentConfig, Kind, Machine, Project } from '../store/state.ts';
 import type { MachineRuntime } from '../machines/machine-runtime.ts';
 import type { AgentState } from '../machines/runtime.ts';
@@ -118,6 +119,7 @@ function checked(body: Record<string, unknown>): Fields {
 }
 
 type Deps = {
+  records: ApiRunRecords;
   runtime: MachineRuntime;
   prepareWorkspace: Operations['prepareWorkspace'];
   removeWorkspace: Operations['removeWorkspace'];
@@ -140,6 +142,7 @@ export class ApiRuns {
   declare now: () => number;
   declare queues: Map<string, Promise<unknown>>;
   declare starts: Map<string, Promise<unknown>>;
+  declare live: Map<string, ApiRun>;
   declare waiters: Map<string, Set<() => void>>;
   declare blocked: BlockedWatch;
 
@@ -149,6 +152,7 @@ export class ApiRuns {
     this.now = deps.now ?? Date.now;
     this.queues = new Map();
     this.starts = new Map();
+    this.live = new Map();
     this.waiters = new Map();
     this.blocked = new BlockedWatch();
     this.interrupt();
@@ -157,13 +161,15 @@ export class ApiRuns {
   // A run that was starting or running when the control plane stopped is over: the caller that waited is gone with the connection, and the
   // state of the agent is not followed any more. Its agent and workspace are released by tick, once the machine can be reached.
   interrupt() {
-    const open = this.store.data.apiRuns.filter((r) => !isOver(r));
-    for (const run of open) {
-      Object.assign(run, { state: 'failed', failure: 'interrupted', reason: interruptedReason, endedAt: this.now() });
-      if (run.agent || run.cwd) run.leftover = true;
-      this.store.log('接口运行', `接口运行 ${run.id.slice(0, 8)} 在 Bridge 重启时被中断，已标记失败`, 'error');
+    for (const run of this.deps.records.unfinished()) {
+      if (!isOver(run)) {
+        Object.assign(run, { state: 'failed', failure: 'interrupted', reason: interruptedReason, endedAt: this.now() });
+        if (run.agent || run.cwd) run.leftover = true;
+        this.deps.records.save(run);
+        this.store.log('接口运行', `接口运行 ${run.id.slice(0, 8)} 在 Bridge 重启时被中断，已标记失败`, 'error');
+      }
+      if (run.leftover) this.live.set(run.id, run);
     }
-    if (open.length) this.store.save();
   }
 
   // submit: records a run of the configuration that body.config names, by name or ID, and starts its agent in the background. Resolves to the
@@ -194,8 +200,8 @@ export class ApiRuns {
       agentName: `api-run-${id.slice(0, 8)}`,
       workspaceId: `api-run-${id}`,
     };
-    this.store.data.apiRuns.push(run);
-    this.store.save();
+    this.live.set(id, run);
+    this.deps.records.save(run);
     this.starts.set(
       id,
       enqueue(this.queues, id, () => this.start(run, config, machine, fields.prompt)).catch((e) =>
@@ -234,11 +240,11 @@ export class ApiRuns {
           title: run.label || config.name,
           onWorkspace: (dir) => {
             run.cwd = dir;
-            this.store.save();
+            this.deps.records.save(run);
           },
           onAgent: (ref) => {
             run.agent = ref;
-            this.store.save();
+            this.deps.records.save(run);
           },
         },
       );
@@ -254,19 +260,19 @@ export class ApiRuns {
     }
     Object.assign(run, { state: 'running', stateSeq: prompted.stateSeq, replySeq: prompted.replySeq ?? 0 });
     if (prompted.session) run.session = prompted.session;
-    this.store.save();
+    this.deps.records.save(run);
   }
 
   // Follows the running runs of machine m from each poll of its agents (see refresh in server.ts), which also tells the session of each agent
   // so that the conversation can be read whatever becomes of the run. Never rejects.
   sync(m: Machine, agents: AgentState[]) {
-    const running = this.store.data.apiRuns.filter((r) => r.state === 'running' && r.machineId === m.id);
+    const running = [...this.live.values()].filter((r) => r.state === 'running' && r.machineId === m.id);
     return Promise.all(
       running.map((run) => {
         const agent = agents.find((x) => x.ref === run.agent && x.claimed);
         if (agent?.session && agent.session !== run.session) {
           run.session = agent.session;
-          this.store.save();
+          this.deps.records.save(run);
         }
         const timedOut = this.now() - run.startedAt >= run.timeoutMs;
         const blocked = agent ? this.blocked.blocked(run.id, agent) : false;
@@ -335,7 +341,8 @@ export class ApiRuns {
 
   // A run is over: whoever waits for it is answered, and the record is saved.
   settle(run: ApiRun) {
-    this.store.save();
+    this.deps.records.save(run);
+    if (!run.leftover) this.live.delete(run.id);
     for (const wake of this.waiters.get(run.id) ?? []) wake();
   }
 
@@ -344,7 +351,7 @@ export class ApiRuns {
   tick() {
     this.prune();
     const tasks: Promise<unknown>[] = [];
-    for (const run of this.store.data.apiRuns) {
+    for (const run of this.live.values()) {
       const m = this.store.data.machines.find((x) => x.id === run.machineId);
       if (!m) continue;
       if (!isOver(run) && this.now() - run.startedAt >= run.timeoutMs) {
@@ -359,7 +366,8 @@ export class ApiRuns {
             if (!run.leftover) return;
             delete run.leftover;
             await this.release(run, m);
-            this.store.save();
+            this.deps.records.save(run);
+            this.live.delete(run.id);
           }),
         );
       }
@@ -370,20 +378,16 @@ export class ApiRuns {
   }
 
   prune() {
-    const before = this.store.data.apiRuns.length;
-    this.store.data.apiRuns = this.store.data.apiRuns.filter(
-      (r) => !isOver(r) || this.now() - (r.endedAt ?? r.startedAt) <= retentionMs,
-    );
-    if (this.store.data.apiRuns.length !== before) this.store.save();
+    this.deps.records.prune(this.now() - retentionMs);
   }
 
   // Whether the agent with reference ref on machine machineId belongs to a run, which no topic may adopt.
   holds(machineId: string, ref: string) {
-    return this.store.data.apiRuns.some((r) => r.machineId === machineId && r.agent === ref);
+    return [...this.live.values()].some((r) => r.machineId === machineId && r.agent === ref);
   }
 
   record(id: string) {
-    const run = this.store.data.apiRuns.find((r) => r.id === id);
+    const run = this.live.get(id) ?? this.deps.records.find(id);
     if (!run) throw refused('run_not_found', `没有这次运行：${id}（运行记录只保留 7 天）`);
     return run;
   }
@@ -414,9 +418,8 @@ export class ApiRuns {
     if (config !== undefined && typeof config !== 'string') throw refused('invalid_request', 'config 应为文字');
     if (limit !== undefined && (!Number.isInteger(limit) || (limit as number) < 1 || (limit as number) > listMost))
       throw refused('invalid_request', `limit 应为 1 到 ${listMost} 的整数`);
-    const wanted = this.store.data.apiRuns.filter((r) => !config || r.configName === config || r.configId === config);
-    const newest = wanted.toSorted((a, b) => b.startedAt - a.startedAt);
-    return { runs: newest.slice(0, (limit as number | undefined) ?? listDefault).map(listedOf) };
+    const newest = this.deps.records.list(config || undefined, (limit as number | undefined) ?? listDefault);
+    return { runs: newest.map((r) => listedOf(this.live.get(r.id) ?? r)) };
   }
 
   // conversation: the latest entries of the conversation of run id, oldest first, read on its machine from the session that the record kept.

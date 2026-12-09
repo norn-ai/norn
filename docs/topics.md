@@ -27,7 +27,7 @@ Agent 配置是一台机器上的 Agent。机器只由 Agent 配置决定，所�
 | 类型 | Claude、Codex 或 Antigravity。 |
 | 模型 | 可选。 |
 | 权限模式 | 只有 Claude 有，见下表。没有这个字段的 Claude 配置按 default 处理。 |
-| 只允许执行的命令 | 可选的列表，每项是程序名，或者程序名加固定的几个词，例如 `helper`、`mkdir -p images`。最多 20 项，每项最多 200 个字符、8 个词，词之间只有一个空格，词里只能有字母、数字和 `_ . + = : @ / , -`，所以没有 shell 元字符、星号和引号。Codex 和 Antigravity 不能设置。 |
+| 只允许执行的命令 | 可选的列表，每项是程序名，或者程序名加固定的几个词，例如 `helper`、`mkdir -p images`。最多 60 项，每项最多 200 个字符、8 个词，词之间只有一个空格，词里只能有字母、数字和 `_ . + = : @ / , -`，所以没有 shell 元字符、星号和引号。Codex 和 Antigravity 不能设置。 |
 | 名称 | 默认是「机器 · 类型 · 模型」，例如「machine-a · Claude · Seed」。可以改，不能重名。 |
 | 说明 | 可选的一句话，写什么样的任务用这套配置。和项目的描述一样最多 500 个字符，去掉首尾空白。 |
 | 成员开的话题可以用 | 开关，缺省是关。 |
@@ -715,10 +715,12 @@ clone 使用 blobless partial clone（`git clone --filter=blob:none`），保留
 
 #### 只允许执行的命令
 
-Claude 配置了「只允许执行的命令」时，再加 `--tools Bash,Skill,Read --allowedTools "Bash(<命令> *)" --strict-mcp-config`，以及一个 PreToolUse hook。`<命令>` 是配置里的整项，带固定词时就是整段，例如 `Bash(mkdir -p images *)`。Claude Code 的规则里结尾的空格加 `*` 也匹配不带参数的命令本身，所以 `mkdir -p images` 单独一条也放行，而 `mkdir -p imagesX` 不放行。例如权限模式 dontAsk 加命令 `butler route messages` 的配置，参数是 `--permission-mode dontAsk --tools Bash,Skill,Read --allowedTools "Bash(butler route messages *)" --strict-mcp-config --settings <含 hook 的 JSON>`。几项设置合并成一个 `--settings` 的 JSON。
+Claude 配置了「只允许执行的命令」时，再加 `--tools Bash,Skill,Read --strict-mcp-config`，并且 `--settings` 指向一个设置文件，里面有每条命令一条放行规则 `permissions.allow`（`Bash(<命令> *)`）和一个 PreToolUse hook。`<命令>` 是配置里的整项，带固定词时就是整段，例如 `Bash(mkdir -p images *)`。Claude Code 的规则里结尾的空格加 `*` 也匹配不带参数的命令本身，所以 `mkdir -p images` 单独一条也放行，而 `mkdir -p imagesX` 不放行。例如权限模式 dontAsk 加命令 `butler route messages` 的配置，参数是 `--permission-mode dontAsk --tools Bash,Skill,Read --strict-mcp-config --settings <设置文件>`。
+
+命令和设置放在文件里而不放在参数里，是因为 herdr 把整条启动命令敲进终端，终端一行最多保留 4095 个字节，而一套配置最多可以有 60 条、每条 200 个字符的命令；放进参数（放行规则和 hook 各一份）会超长而被截断。设置文件是 `~/.local/share/herdr-bridge/settings/<内容的 SHA-256>.json`，hook 读的命令列表是 `commands/<SHA-256>.json`，都按内容命名，同时启动的不同配置不会互相覆盖。这样参数的长度和命令的条数无关（没有命令限制的配置，`--settings` 仍是内联的 JSON，只有模型）。
 
 - 不带 `--disable-slash-commands`：它会连 Skill 工具和所有 skill 一起去掉，限制了命令的 Agent 就拿不到分配给它的 skill（2.1.311 实测）。
-- 客户端把 `machines/command-guard.ts` 安装到 `~/.local/share/herdr-bridge/hooks/`。hook 只放行恰好是允许的命令（整项，包括固定词）、后面可以跟参数的 Bash 调用，命令后面紧跟的不是空格或制表符的（例如允许 `mkdir -p images` 时的 `mkdir -p images/a`）不放行：参数里不能有 `; & | \` $ < > ( ) \` 和换行，命令和参数之间只能是空格或制表符。其余一律拒绝，不弹确认，任何权限模式下都有效。
+- 客户端把 `machines/command-guard.ts` 安装到 `~/.local/share/herdr-bridge/hooks/`，hook 的参数是命令列表文件的路径。hook 只放行恰好是允许的命令（整项，包括固定词）、后面可以跟参数的 Bash 调用，命令后面紧跟的不是空格或制表符的（例如允许 `mkdir -p images` 时的 `mkdir -p images/a`）不放行：参数里不能有 `; & | \` $ < > ( ) \` 和换行，命令和参数之间只能是空格或制表符。其余一律拒绝，不弹确认，任何权限模式下都有效。
 - hook 命令末尾是 `|| exit 2`：hook 运行不起来（程序被删、Node.js 换了位置）时工具调用被阻止，而不是当作没有 hook 放行。
 - Codex 和 Antigravity 不能限制命令，带 `allowedCommands` 的请求会被拒绝。
 

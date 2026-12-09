@@ -124,7 +124,7 @@ test('an agent configuration is a kind of agent with a model on a machine, and f
     ['a $x'],
     ['a *'],
     ['a'.repeat(201)],
-    Array(21).fill('a'),
+    Array(61).fill('a'),
   ])
     assert.throws(
       () => normalizeAgentConfig({ machineId: 'm', kind: 'claude', allowedCommands }, configData()),
@@ -284,4 +284,17 @@ test('a configuration for runs through the interface only cannot be fixed by a b
   } finally {
     f.close();
   }
+});
+
+test('an agent configuration may have 60 commands, and not more', () => {
+  const many = (n: number) => Array.from({ length: n }, (_, i) => `tool${i} sub`);
+  assert.equal(
+    normalizeAgentConfig({ machineId: 'm', kind: 'claude', allowedCommands: many(60) }, configData()).allowedCommands
+      ?.length,
+    60,
+  );
+  assert.throws(
+    () => normalizeAgentConfig({ machineId: 'm', kind: 'claude', allowedCommands: many(61) }, configData()),
+    /^Error: 可执行的命令无效$/,
+  );
 });

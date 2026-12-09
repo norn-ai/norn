@@ -68,7 +68,7 @@ async function mainCheckout(git: Git, dir: string, timeoutMs?: number) {
 // (the program gone, Node moved) would otherwise let the call through as if there were no hook.
 const guardSource = fileURLToPath(new URL('./command-guard.ts', import.meta.url));
 const quoted = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
-async function installGuard(commands: string[]) {
+async function installGuard(commandsFile: string) {
   const body = await fs.promises.readFile(guardSource),
     dir = path.join(os.homedir(), '.local', 'share', 'herdr-bridge', 'hooks'),
     file = path.join(dir, 'command-guard.ts');
@@ -78,19 +78,18 @@ async function installGuard(commands: string[]) {
     await fs.promises.writeFile(temporary, body);
     await fs.promises.rename(temporary, file);
   }
-  return `${[process.execPath, file, ...commands].map(quoted).join(' ')} || exit 2`;
+  return `${[process.execPath, file, commandsFile].map(quoted).join(' ')} || exit 2`;
 }
 // Encodes text as a single-line TOML basic string for the `developer_instructions` of Codex's config file: JSON.stringify matches TOML
 // basic string escaping except U+007F (DEL).
 const tomlString = (text: string) => JSON.stringify(text).replaceAll('\x7f', '\\u007f');
-// Writes a project's standing prompt to a Bridge-owned file outside the working directory so Claude can read it with
-// `--append-system-prompt-file` without putting newlines in launch arguments or touching the repository. Content-addressed so concurrent
-// launches of different projects never overwrite each other.
-async function writeClaudePrompt(instructions: string) {
-  const dir = path.join(os.homedir(), '.local', 'share', 'herdr-bridge', 'prompts');
-  const hash = crypto.createHash('sha256').update(instructions).digest('hex');
-  const file = path.join(dir, `${hash}.txt`);
-  const body = instructions + '\n';
+// Writes body to a Bridge-owned file named by its content in the directory `kind` of Bridge's data directory, outside the working directory,
+// so that the agent reads it from there without long text in its launch arguments or a change to the repository. Content-addressed so
+// concurrent launches of different projects never overwrite each other. Resolves to the path.
+async function writeContentAddressed(kind: string, extension: string, body: string) {
+  const dir = path.join(os.homedir(), '.local', 'share', 'herdr-bridge', kind);
+  const hash = crypto.createHash('sha256').update(body).digest('hex');
+  const file = path.join(dir, `${hash}.${extension}`);
   if ((await fs.promises.readFile(file, 'utf8').catch(() => null)) !== body) {
     await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
     const temporary = `${file}.${process.pid}.tmp`;
@@ -99,6 +98,8 @@ async function writeClaudePrompt(instructions: string) {
   }
   return file;
 }
+// A project's standing prompt, which Claude reads with `--append-system-prompt-file`.
+const writeClaudePrompt = (instructions: string) => writeContentAddressed('prompts', 'txt', instructions + '\n');
 // Writes body to file, creating its directory, through a temporary file and a rename so that a reader never sees half a file. A file that
 // already has this content is left alone, which keeps its modification time and avoids needless writes at every start.
 async function writeIfChanged(file: string, body: string) {
@@ -238,14 +239,33 @@ export function launchMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, 
         }
       });
       // No --disable-slash-commands: it takes the Skill tool and every skill with it, and the skill is what a restricted agent is started for.
-      const settings = {
-        ...(model && { availableModels: [model] }),
-        ...(commands.length && {
-          hooks: {
-            PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: await installGuard(commands) }] }],
-          },
-        }),
-      };
+      // The commands go to the hook and to the permission rules through files: herdr types the whole command line into a terminal that keeps
+      // at most 4095 bytes of it (see syncCodexPrompt), and a configuration may have 60 commands of 200 characters, which as arguments, twice,
+      // would not fit. The settings of a restricted agent are a file for the same reason; the hook reads its commands from another.
+      const restricted = commands.length
+        ? {
+            permissions: { allow: commands.map((c) => `Bash(${c} *)`) },
+            hooks: {
+              PreToolUse: [
+                {
+                  matcher: 'Bash',
+                  hooks: [
+                    {
+                      type: 'command',
+                      command: await installGuard(
+                        await writeContentAddressed('commands', 'json', JSON.stringify(commands) + '\n'),
+                      ),
+                    },
+                  ],
+                },
+              ],
+            },
+          }
+        : {};
+      const settings = { ...(model && { availableModels: [model] }), ...restricted };
+      const settingsArgument = commands.length
+        ? await writeContentAddressed('settings', 'json', JSON.stringify(settings) + '\n')
+        : JSON.stringify(settings);
       // Turning off the system-prompt snapshot ensures an edited prompt file reaches a resumed Claude session instead of replaying the
       // first start. Every Claude resume also passes it even when no prompt is set now, so clearing a project's prompt stops a resumed
       // session from replaying the old prompt that was recorded when it started; a new start without a prompt stays unchanged.
@@ -257,16 +277,8 @@ export function launchMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, 
           '--permission-mode',
           permissionMode ?? 'default',
           ...(model ? ['--model', model] : []),
-          ...(commands.length
-            ? [
-                '--tools',
-                'Bash,Skill,Read',
-                '--allowedTools',
-                commands.map((c) => `Bash(${c} *)`).join(','),
-                '--strict-mcp-config',
-              ]
-            : []),
-          ...(Object.keys(settings).length ? ['--settings', JSON.stringify(settings)] : []),
+          ...(commands.length ? ['--tools', 'Bash,Skill,Read', '--strict-mcp-config'] : []),
+          ...(Object.keys(settings).length ? ['--settings', settingsArgument] : []),
           ...(promptFile ? ['--append-system-prompt-file', promptFile] : []),
           ...(promptFile || resumed ? ['--system-prompt-snapshot', 'off'] : []),
           ...(resumed ? ['--resume', session] : []),

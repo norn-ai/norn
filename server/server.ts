@@ -30,6 +30,7 @@ import { Topics } from '../topics/topics.ts';
 import { Skills, requestLimit } from '../skill-platform/skills.ts';
 import { Schedules } from '../schedules/schedules.ts';
 import { ApiTopics } from '../topics/api-topics.ts';
+import { ApiRunRecords } from '../topics/api-run-records.ts';
 import { ApiRuns } from '../topics/api-runs.ts';
 import { ApiSetup } from './api-setup.ts';
 import { ApiDigests } from '../topics/api-digests.ts';
@@ -251,6 +252,7 @@ const schedules = new Schedules(store, {
 });
 // The runs that services ask for through the interface, which follow the same polls as the runs of schedules.
 const apiRuns = new ApiRuns(store, {
+  records: new ApiRunRecords(path.join(dir, 'tasks.db')),
   runtime,
   prepareWorkspace: ops.prepareWorkspace,
   removeWorkspace: ops.removeWorkspace,

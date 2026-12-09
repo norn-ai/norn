@@ -1,6 +1,10 @@
 import test from 'node:test';
 import { Store } from '../store/core.ts';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { ApiRuns } from './api-runs.ts';
+import { ApiRunRecords } from './api-run-records.ts';
 import { assert, coded, topicFixture } from '../testing/fixtures.ts';
 import type { ClientApi } from '../machines/link.ts';
 import type { ApiRun } from '../store/state.ts';
@@ -21,8 +25,10 @@ function runFixture(options: Parameters<typeof topicFixture>[0] = {}) {
     >,
     fail: undefined as Error | undefined,
   };
-  const make = (store: Store) =>
+  const records = new ApiRunRecords(':memory:');
+  const make = (store: Store, kept = records) =>
     new ApiRuns(store, {
+      records: kept,
       runtime: f.topics.runtime,
       prepareWorkspace: f.topics.prepareWorkspace,
       removeWorkspace: f.topics.removeWorkspace,
@@ -40,6 +46,7 @@ function runFixture(options: Parameters<typeof topicFixture>[0] = {}) {
   const runs = make(f.store);
   return Object.assign(f, {
     runs,
+    records,
     make,
     clock,
     transcripts,
@@ -64,7 +71,9 @@ function runFixture(options: Parameters<typeof topicFixture>[0] = {}) {
 const submit = (f: ReturnType<typeof runFixture>, body: Record<string, unknown> = {}) =>
   f.runs.submit({ config: f.config.name, prompt: '按要求处理这一段', ...body });
 const closed = (f: ReturnType<typeof runFixture>) => f.rt.calls.filter((c) => c[0] === 'close').map((c) => c[1].agent);
-const stored = (f: ReturnType<typeof runFixture>): ApiRun => f.store.data.apiRuns[0];
+const stored = (f: ReturnType<typeof runFixture>, id?: string): ApiRun =>
+  f.records.find(id ?? f.runs.list({}).runs.at(-1)!.id)!;
+const recorded = (f: ReturnType<typeof runFixture>) => f.runs.list({ limit: 200 }).runs;
 
 test('a run starts a fresh agent of the named configuration in a temporary workspace without a project, gives it the prompt, and follows it to the end of its turn: the final reply is the result, the agent is closed and the workspace is removed', async () => {
   const f = runFixture();
@@ -177,7 +186,7 @@ test('a run that does not end in its time fails with the timeout, closes the age
     for (const timeoutSeconds of [0, 9, 1801, 1.5, '60'])
       await assert.rejects(submit(f, { timeoutSeconds }), { code: 'invalid_request' }, String(timeoutSeconds));
     const short = await submit(f, { timeoutSeconds: 10 });
-    assert.equal(f.store.data.apiRuns.find((r) => r.id === short.id)?.timeoutMs, 10000);
+    assert.equal(stored(f, short.id).timeoutMs, 10000);
   } finally {
     f.close();
   }
@@ -262,11 +271,11 @@ test('a submission is refused with a code for a configuration that is gone, a ma
     f.rt.down = undefined;
     f.m.enabled = false;
     await assert.rejects(submit(f), { code: 'machine_offline' });
-    assert.deepEqual(f.store.data.apiRuns, []);
+    assert.deepEqual(recorded(f), []);
     // The id of the configuration works as well as its name.
     f.m.enabled = true;
     const { id } = await submit(f, { config: f.config.id });
-    assert.equal(f.store.data.apiRuns.find((r) => r.id === id)?.configName, f.config.name);
+    assert.equal(stored(f, id).configName, f.config.name);
   } finally {
     f.close();
   }
@@ -343,8 +352,10 @@ test('the list shows the runs of the last 7 days, newest first, filtered by conf
     // The old run ended 6 days ago; a day later it is more than 7 days old and goes, while the runs that are not over are never pruned.
     f.advance(24 * 3600000 + 1);
     await f.runs.tick();
-    assert.deepEqual(f.store.data.apiRuns.map((r) => r.id).sort(), [fresh.id, middle.id].sort());
-    assert.equal(f.store.data.apiRuns.length, 2);
+    assert.deepEqual(
+      recorded(f).map((r) => r.id),
+      [fresh.id, middle.id],
+    );
     await assert.rejects(async () => f.runs.get(old.id), { code: 'run_not_found' });
     assert.throws(() => f.runs.list({ limit: 0 }), { code: 'invalid_request' });
     assert.throws(() => f.runs.list({ limit: 201 }), { code: 'invalid_request' });
@@ -404,6 +415,29 @@ test('a run holds its agent until it ends, so that the agent is not adopted or t
     await f.poll();
     assert.equal(f.runs.holds('m', 'a1'), false);
   } finally {
+    f.close();
+  }
+});
+
+test('the records are in the database, with the whole reply, and survive a new ApiRuns over the same file; the state file holds none', async () => {
+  const f = runFixture();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-runs-'));
+  try {
+    const file = path.join(dir, 'tasks.db');
+    const records = new ApiRunRecords(file);
+    const runs = f.make(f.store, records);
+    const { id } = await runs.submit({ config: f.config.name, prompt: '按要求处理这一段', label: '分级' });
+    await runs.started(id);
+    f.finish('乙'.repeat(15000));
+    await runs.sync(f.m, f.rt.agents);
+    const again = f.make(f.store, new ApiRunRecords(file));
+    const run = again.get(id);
+    assert.deepEqual([run.state, run.reply?.length, run.label], ['done', 15000, '分级']);
+    assert.equal(again.list({ config: f.config.name }).runs.length, 1);
+    assert.equal('apiRuns' in f.store.data, false);
+    assert.equal(fs.readFileSync(path.join(f.dir, 'state.json'), 'utf8').includes('乙'), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true });
     f.close();
   }
 });

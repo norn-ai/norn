@@ -40,7 +40,7 @@ export type PermissionMode = (typeof permissionModes)[number];
 // mkdir -p images, single-spaced and without a character that a shell or the permission rule of Claude would read as more than a word. The
 // control plane checks it when a configuration is saved and the client again when it starts the agent, so both share this one definition.
 export const allowedCommandPattern = /^[A-Za-z0-9_][\w.+-]*(?: [\w.+=:@/,-]+){0,7}$/;
-export const allowedCommandLimit = 20;
+export const allowedCommandLimit = 60;
 export const allowedCommandLength = 200;
 export const isAllowedCommand = (c: unknown): c is string =>
   typeof c === 'string' && c.length <= allowedCommandLength && allowedCommandPattern.test(c);
@@ -434,6 +434,5 @@ export type State = {
   logs: Log[];
   notices: KeptNotice[];
   residentInboxes: ResidentInbox[];
-  apiRuns: ApiRun[];
   defaultAgentConfigId?: string;
 };

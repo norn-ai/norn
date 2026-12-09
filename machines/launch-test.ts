@@ -79,6 +79,8 @@ function repo(name: string) {
   git(main, 'worktree', 'add', '-q', '-b', 'topic', tree);
   return { main, tree };
 }
+// The settings of a restricted Claude, which the launch arguments name as a file: the file is the content of the settings.
+const settingsOf = (args: string[]) => JSON.parse(fs.readFileSync(args[args.indexOf('--settings') + 1], 'utf8'));
 const guard = path.join(home, '.local/share/herdr-bridge/hooks/command-guard.ts');
 
 test('the hook lets through exactly the commands that are an allowed command with arguments that have no shell metacharacter, and says why for the others', () => {
@@ -123,13 +125,15 @@ test('the hook lets through exactly the commands that are an allowed command wit
   assert.equal(typeof denial('helper x', []), 'string');
 });
 test('the hook program answers a PreToolUse event of Bash with the decision on stdout, and says nothing for another tool', () => {
-  const run = (input: object | string, ...allowed: string[]) =>
-    spawnSync(process.execPath, [path.join(import.meta.dirname, 'command-guard.ts'), ...allowed], {
+  const commandsFile = path.join(root, 'guard-commands.json');
+  fs.writeFileSync(commandsFile, JSON.stringify(['helper']));
+  const run = (input: object | string) =>
+    spawnSync(process.execPath, [path.join(import.meta.dirname, 'command-guard.ts'), commandsFile], {
       input: typeof input === 'string' ? input : JSON.stringify(input),
       encoding: 'utf8',
     });
   const decide = (command: string) => {
-    const r = run({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } }, 'helper');
+    const r = run({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } });
     assert.equal(r.status, 0, r.stderr);
     return JSON.parse(r.stdout).hookSpecificOutput;
   };
@@ -144,14 +148,11 @@ test('the hook program answers a PreToolUse event of Bash with the decision on s
     assert.equal(d.permissionDecision, 'deny', c);
     assert.match(d.permissionDecisionReason, /helper/, c);
   }
-  const other = run(
-    { hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { file_path: '/etc/passwd' } },
-    'helper',
-  );
+  const other = run({ hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { file_path: '/etc/passwd' } });
   assert.equal(other.status, 0);
   assert.equal(other.stdout, '');
   // An event that is not JSON blocks the tool by the exit status, which Claude reads as a refusal.
-  const bad = run('not json', 'helper');
+  const bad = run('not json');
   assert.equal(bad.status, 2);
   assert.notEqual(bad.stderr, '');
 });
@@ -182,7 +183,7 @@ test('bypassPermissions is passed as it is, and a hook that denies a command sti
   });
   assert.deepEqual(args.slice(0, 2), ['--permission-mode', 'bypassPermissions']);
   assert.equal(args[args.indexOf('--tools') + 1], 'Bash,Skill,Read');
-  const hook = JSON.parse(args[args.indexOf('--settings') + 1]).hooks.PreToolUse[0].hooks[0].command;
+  const hook = settingsOf(args).hooks.PreToolUse[0].hooks[0].command;
   const r = spawnSync('sh', ['-c', hook], {
     input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'rm -rf x' } }),
     encoding: 'utf8',
@@ -201,12 +202,13 @@ test('Claude with commands to run is limited to Bash, Skill and Read, allowed on
   const at = (flag: string) => args[args.indexOf(flag) + 1];
   assert.deepEqual(args.slice(0, 4), ['--permission-mode', 'default', '--model', 'sonnet']);
   assert.equal(at('--tools'), 'Bash,Skill,Read');
-  assert.equal(at('--allowedTools'), 'Bash(helper *)');
+  assert.deepEqual(settingsOf(args).permissions.allow, ['Bash(helper *)']);
+  assert.equal(args.includes('--allowedTools'), false);
   // --disable-slash-commands would take the Skill tool and every skill away (checked with claude 2.1.311: tools Bash,Read and no skills), and with them the skill the restricted agent is started for.
   assert.ok(args.includes('--strict-mcp-config'));
   assert.ok(!args.includes('--disable-slash-commands'));
   assert.equal(args.filter((a) => a === '--settings').length, 1);
-  const settings = JSON.parse(at('--settings'));
+  const settings = settingsOf(args);
   assert.deepEqual(settings.availableModels, ['sonnet']);
   const [entry] = settings.hooks.PreToolUse;
   assert.equal(entry.matcher, 'Bash');
@@ -232,8 +234,8 @@ test('Claude with commands to run is limited to Bash, Skill and Read, allowed on
   assert.equal(decide('helper --help').status, 2);
   // The next launch installs it again, once, and several commands are several patterns and several arguments of the hook.
   const two = await launch({ kind: 'claude', allowedCommands: ['helper', 'lark-cli'], dir: d });
-  assert.equal(two[two.indexOf('--allowedTools') + 1], 'Bash(helper *),Bash(lark-cli *)');
-  const hook = JSON.parse(two[two.indexOf('--settings') + 1]).hooks.PreToolUse[0].hooks[0].command;
+  assert.deepEqual(settingsOf(two).permissions.allow, ['Bash(helper *)', 'Bash(lark-cli *)']);
+  const hook = settingsOf(two).hooks.PreToolUse[0].hooks[0].command;
   assert.deepEqual(decide('lark-cli docs', hook), { status: 0, decision: 'allow' });
   assert.deepEqual(decide('helper x', hook), { status: 0, decision: 'allow' });
   assert.deepEqual(decide('rm x', hook), { status: 0, decision: 'deny' });
@@ -798,8 +800,8 @@ test('dontAsk with commands that carry fixed words: the permission rule is the w
   const at = (flag: string) => args[args.indexOf(flag) + 1];
   assert.deepEqual(args.slice(0, 2), ['--permission-mode', 'dontAsk']);
   assert.equal(at('--tools'), 'Bash,Skill,Read');
-  assert.equal(at('--allowedTools'), 'Bash(butler route messages *),Bash(mkdir -p images *)');
-  const hook = JSON.parse(at('--settings')).hooks.PreToolUse[0].hooks[0].command;
+  assert.deepEqual(settingsOf(args).permissions.allow, ['Bash(butler route messages *)', 'Bash(mkdir -p images *)']);
+  const hook = settingsOf(args).hooks.PreToolUse[0].hooks[0].command;
   const decide = (command: string) => {
     const r = spawnSync('sh', ['-c', hook], {
       input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } }),
@@ -829,4 +831,30 @@ test('dontAsk with commands that carry fixed words: the permission rule is the w
     'ls',
   ])
     assert.deepEqual(decide(denied), { status: 0, decision: 'deny' }, denied);
+});
+
+test('a configuration with the most commands, each as long as one may be, still starts: the arguments stay short because settings and commands are files, and the hook and the rules cover every command', async () => {
+  const d = dir('sixty');
+  const commands = Array.from(
+    { length: 60 },
+    (_, i) => `tool${i} ${'sub-'.repeat(7)}${'x'.repeat(200 - 5 - 28 - String(i).length)}`,
+  );
+  for (const c of commands) assert.equal(c.length, 200, c);
+  const args = await launch({ kind: 'claude', permissionMode: 'dontAsk', allowedCommands: commands, dir: d });
+  // herdr types the command line into a terminal that keeps 4095 bytes of it, with the program and its quoting.
+  assert.ok(`claude ${args.map((a) => `'${a}'`).join(' ')}`.length < 1000, args.join(' ').length + ' bytes');
+  const settings = settingsOf(args);
+  assert.equal(settings.permissions.allow.length, 60);
+  const hook = settings.hooks.PreToolUse[0].hooks[0].command;
+  const decide = (command: string) => {
+    const r = spawnSync('sh', ['-c', hook], {
+      input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } }),
+      encoding: 'utf8',
+    });
+    return { status: r.status, decision: JSON.parse(r.stdout).hookSpecificOutput.permissionDecision };
+  };
+  for (const c of [commands[0], commands[59] + ' --json', commands[30] + ' a b'])
+    assert.deepEqual(decide(c), { status: 0, decision: 'allow' }, c.slice(0, 20));
+  for (const c of [commands[59] + '; ls', 'tool60 ' + commands[0].slice(7), commands[1].slice(0, 100)])
+    assert.deepEqual(decide(c), { status: 0, decision: 'deny' }, c.slice(0, 20));
 });
