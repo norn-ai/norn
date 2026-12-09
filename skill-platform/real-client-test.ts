@@ -63,7 +63,7 @@ test('bridge-skill with a real Bridge and the real client of a machine: the acce
     const cli = (env: Record<string, string>, ...args: string[]) =>
       spawned(
         process.execPath,
-        [path.join(bridgeDir, 'bin', 'bridge-skill.ts'), ...args],
+        [path.join(bridgeDir, 'bin', 'norn.ts'), 'skill', ...args],
         clientEnv({ BRIDGE_CLIENT_SOCKET: socket, ...env }),
       );
     // A skill directory with a file in a subdirectory.
@@ -199,7 +199,7 @@ test('bridge-skill import leaves out the environments and caches of the machine 
     const key = fs.readFileSync(path.join(state, 'access-key'), 'utf8').trim(),
       env = { BRIDGE_URL: origin, BRIDGE_ACCESS_KEY: key };
     const cli = (...args: string[]) =>
-      spawned(process.execPath, [path.join(bridgeDir, 'bin', 'bridge-skill.ts'), ...args], clientEnv(env));
+      spawned(process.execPath, [path.join(bridgeDir, 'bin', 'norn.ts'), 'skill', ...args], clientEnv(env));
     const files = async (name: string) =>
       Object.keys(
         (
@@ -304,7 +304,7 @@ test('a skill of almost 32 MiB goes into the platform over HTTP and is read on t
     const cli = (env: Record<string, string>, ...args: string[]) =>
       spawned(
         process.execPath,
-        [path.join(bridgeDir, 'bin', 'bridge-skill.ts'), ...args],
+        [path.join(bridgeDir, 'bin', 'norn.ts'), 'skill', ...args],
         clientEnv({ BRIDGE_CLIENT_SOCKET: socket, ...env }),
       );
     // Two files that together are as big as a skill may be, with the SKILL.md.

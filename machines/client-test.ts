@@ -572,8 +572,10 @@ test('bridge-client --help and -h print its usage and exit 0 without reading the
     removeDir(dir);
   }
 });
-test("the client, bridge-schedule, bridge-skill, bridge-message, bridge-call and norn run on Node alone: bin/bridge-client.ts, bin/bridge-schedule.ts, bin/bridge-skill.ts, bin/bridge-message.ts, bin/bridge-call.ts, bin/norn.ts and everything they import load only Node's built-in modules and each other, never a package", () => {
-  // Node erases the type-only imports of a .ts file, which load nothing.
+test("the client and norn run on Node alone: bin/bridge-client.ts, bin/norn.ts and everything they import, including the agent commands that norn dispatches to (task, message, schedule, skill, knowledge and call) through its dynamic import, load only Node's built-in modules and each other, never a package", () => {
+  // Node erases the type-only imports of a .ts file, which load nothing. A dynamic import('...') counts here as an import of its
+  // target too, since norn-command.ts reaches each agent command that way (see Deps.commands in norn-command.ts): a machine without
+  // node_modules must still be able to run every one of these commands, not only norn update and norn client update.
   const imports = (bin: string) => {
     const seen = new Set<string>(),
       visit = (file: string) => {
@@ -620,29 +622,22 @@ test("the client, bridge-schedule, bridge-skill, bridge-message, bridge-call and
     sorted = (files: string[]) => [...files, ...client].sort();
   assert.deepEqual(imports('bridge-client.ts'), sorted(['bin/bridge-client.ts']));
   assert.deepEqual(
-    imports('bridge-schedule.ts'),
+    imports('norn.ts'),
     sorted([
-      'bin/bridge-schedule.ts',
-      'feishu/card-text.ts',
+      'bin/norn.ts',
+      'releases/norn-command.ts',
+      'tasks/task-command.ts',
       'machines/command-agent.ts',
-      'schedules/cron.ts',
-      'feishu/request-cards.ts',
-      'schedules/schedule-command.ts',
-    ]),
-  );
-  assert.deepEqual(imports('bridge-skill.ts'), sorted(['bin/bridge-skill.ts', 'skill-platform/skill-command.ts']));
-  assert.deepEqual(imports('bridge-call.ts'), sorted(['bin/bridge-call.ts', 'machines/service-command.ts']));
-  assert.deepEqual(imports('norn.ts'), sorted(['bin/norn.ts', 'releases/norn-command.ts']));
-  assert.deepEqual(
-    imports('bridge-message.ts'),
-    sorted([
-      'bin/bridge-message.ts',
-      'feishu/card-text.ts',
-      'machines/command-agent.ts',
-      'feishu/message-cards.ts',
       'messages/message-command.ts',
       'feishu/outbound-cards.ts',
       'feishu/request-cards.ts',
+      'feishu/message-cards.ts',
+      'feishu/card-text.ts',
+      'schedules/schedule-command.ts',
+      'schedules/cron.ts',
+      'skill-platform/skill-command.ts',
+      'knowledge/command.ts',
+      'machines/service-command.ts',
     ]),
   );
 });
@@ -840,7 +835,7 @@ test('without BRIDGE_CLIENT_SOCKET the client and bridge-schedule find the socke
     );
     const r = await spawned(
       process.execPath,
-      [path.join(bridgeDir, 'bin', 'bridge-schedule.ts'), 'list'],
+      [path.join(bridgeDir, 'bin', 'norn.ts'), 'schedule', 'list'],
       clientEnv({
         HOME: dir,
         XDG_RUNTIME_DIR: path.join(dir, 'run-pane'),

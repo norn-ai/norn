@@ -38,15 +38,31 @@ async function fakeServer(
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   return { port: (server.address() as AddressInfo).port, requests, close: () => server.close() };
 }
-test('norn prints its usage with --help and exits 0, and takes anything else that it does not know as a usage error, exit 2', async () => {
+test('norn prints its usage with --help and exits 0, listing every subcommand, and takes anything else that it does not know as a usage error, exit 2', async () => {
   const help = await norn(['--help'], {});
   assert.equal(help.status, 0);
   assert.match(help.out, /norn update \[--to <提交>\]/);
   assert.match(help.out, /norn client update/);
+  for (const name of ['task', 'message', 'schedule', 'skill', 'knowledge', 'call'])
+    assert.match(help.out, new RegExp(`norn ${name}\\b`), name);
   for (const argv of [[], ['deploy'], ['update', '--to'], ['update', 'now'], ['client'], ['client', 'update', 'x']]) {
     const wrong = await norn(argv, {});
     assert.equal(wrong.status, 2, argv.join(' '));
     assert.match(wrong.err, /用法：/);
+  }
+});
+test('norn dispatches task, message, schedule, skill, knowledge and call to the main of their own module, passing the rest of argv as it is and resolving to its exit code', async () => {
+  for (const name of ['task', 'message', 'schedule', 'skill', 'knowledge', 'call']) {
+    const calls: string[][] = [];
+    const commands: Deps['commands'] = {
+      [name]: async (argv: string[]) => {
+        calls.push(argv);
+        return 7;
+      },
+    };
+    const run = await norn([name, 'foo', '--bar', 'baz'], { commands });
+    assert.equal(run.status, 7, name);
+    assert.deepEqual(calls, [['foo', '--bar', 'baz']], name);
   }
 });
 test('norn update asks the control plane of this host for the update with the access key from its state directory, then follows it to the end: what each machine answered, the restart of the control plane, and which machines run the release', async () => {

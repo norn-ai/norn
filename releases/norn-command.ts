@@ -10,11 +10,13 @@ import type { Installation } from './release.ts';
 import type { ConsoleState } from '../server/console-state.ts';
 import type { MachineUpdate } from './updates.ts';
 // The norn command (bin/norn.ts), for the owner on a machine (see docs/releases.md): `norn update` on the host of the control plane, and
-// `norn client update` on any installed machine. It uses only Node's built-in modules, like the client, so that it runs on every machine.
+// `norn client update` on any installed machine. It also dispatches the commands that agents use (task, message, schedule, skill,
+// knowledge and call) to the main of their own module, each loaded with a dynamic import so that running update or client update never
+// loads them. It uses only Node's built-in modules itself, like the client, so that it runs on every machine.
 
 export type Output = { write(text: string): unknown };
 // What the command uses of its surroundings, which a test replaces: where it writes, how it waits, the installation that it runs from,
-// and how it restarts the client of this machine.
+// how it restarts the client of this machine, and the agent commands it dispatches to, keyed by their subcommand name.
 export type Deps = {
   env: NodeJS.ProcessEnv;
   out: Output;
@@ -22,11 +24,24 @@ export type Deps = {
   sleep: (ms: number) => Promise<void>;
   installed: Installation | null;
   restartClient: () => Promise<void>;
+  commands: Record<string, (argv: string[]) => Promise<number>>;
+};
+
+// The agent commands, each behind a dynamic import so that norn update and norn client update, which every machine must be able to run
+// without node_modules, never load a subcommand's own dependencies.
+const defaultCommands: Deps['commands'] = {
+  task: async (argv) => (await import('../tasks/task-command.ts')).main(argv),
+  message: async (argv) => (await import('../messages/message-command.ts')).main(argv),
+  schedule: async (argv) => (await import('../schedules/schedule-command.ts')).main(argv),
+  skill: async (argv) => (await import('../skill-platform/skill-command.ts')).main(argv),
+  knowledge: async (argv) => (await import('../knowledge/command.ts')).main(argv),
+  call: async (argv) => (await import('../machines/service-command.ts')).main(argv),
 };
 
 const usage = `用法：
   norn update [--to <提交>]
   norn client update
+  norn task | message | schedule | skill | knowledge | call ...
   norn -h | --help
 
 norn update         在控制面所在的机器上运行：让控制面和所有机器更新到最新的发布版，或者 --to 给出的提交的发布版
@@ -35,6 +50,8 @@ norn update         在控制面所在的机器上运行：让控制面和所有
 norn client update  让这台机器的客户端跟上控制面运行的发布版，不管客户端是否在运行、是否连着控制面，也包括以前在这台
                     机器上没能运行起来的发布版：从控制面取来并检查能加载，再让 systemd（Linux）或 launchd（macOS）
                     以它重启客户端，等到客户端连上控制面。
+norn task、norn message、norn schedule、norn skill、norn knowledge、norn call
+                    给 Agent 用的命令：各自的用法见 norn <子命令> --help。
 
 退出码：0 成功；1 失败，标准错误里写一行原因；2 用法错误。
 `;
@@ -64,12 +81,14 @@ export async function main(argv: string[], given: Partial<Deps> = {}) {
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     installed: installation(),
     restartClient: restartClientService,
+    commands: defaultCommands,
     ...given,
   };
   if (argv.length === 1 && (argv[0] === '-h' || argv[0] === '--help')) {
     deps.out.write(usage);
     return 0;
   }
+  if (argv.length >= 1 && argv[0] in deps.commands) return deps.commands[argv[0]](argv.slice(1));
   const command = parse(argv);
   if (!command) {
     deps.err.write(usage);

@@ -614,7 +614,7 @@ test("the server migrates machines of an older state file at start and lists the
       Object.entries(process.env).filter(([k]) => !k.startsWith('HERDR_') && !k.startsWith('BRIDGE_')),
     );
     const cli = (socket: string, ...args: string[]) =>
-      spawned(process.execPath, [path.join(bridgeDir, 'bin', 'bridge-schedule.ts'), ...args], {
+      spawned(process.execPath, [path.join(bridgeDir, 'bin', 'norn.ts'), 'schedule', ...args], {
         ...env,
         BRIDGE_CLIENT_SOCKET: socket,
         BRIDGE_CLIENT_CONFIG: configs[socket],
@@ -636,7 +636,7 @@ test("the server migrates machines of an older state file at start and lists the
     assert.deepEqual(await cli(other, 'list'), notTopic);
     // An agent of another herdr session is refused by the runtime of its machine, before the request leaves the machine.
     assert.deepEqual(
-      await spawned(process.execPath, [path.join(bridgeDir, 'bin', 'bridge-schedule.ts'), 'list'], {
+      await spawned(process.execPath, [path.join(bridgeDir, 'bin', 'norn.ts'), 'schedule', 'list'], {
         ...env,
         BRIDGE_CLIENT_SOCKET: own,
         BRIDGE_CLIENT_CONFIG: configs[own],
