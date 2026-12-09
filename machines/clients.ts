@@ -38,6 +38,7 @@ type Options = {
   heartbeatMs?: number;
   helloMs?: number;
   graceMs?: number;
+  now?: () => number;
 };
 // The client of a machine that is in, on WebSocket ws.
 type Live = {
@@ -88,6 +89,9 @@ export class Clients {
   declare heartbeatMs: number;
   declare helloMs: number;
   declare graceMs: number;
+  declare now: () => number;
+  declare startedAt: number;
+  declare lostAt: Map<string, number>;
   declare live: Map<string, Live>;
   declare refusals: Map<string, { error: string; release: string | null }>;
   declare lastChannel: string | null;
@@ -108,9 +112,12 @@ export class Clients {
       heartbeatMs = 15000,
       helloMs = 10000,
       graceMs = 5000,
+      now = Date.now,
     }: Options = {},
   ) {
-    Object.assign(this, { store, allowedHost, release, methods, joined, heartbeatMs, helloMs, graceMs });
+    Object.assign(this, { store, allowedHost, release, methods, joined, heartbeatMs, helloMs, graceMs, now });
+    this.startedAt = now();
+    this.lostAt = new Map();
     this.live = new Map();
     this.refusals = new Map();
     this.lastChannel = null;
@@ -154,6 +161,14 @@ export class Clients {
   }
   online(id: string) {
     return this.live.has(id);
+  }
+  // Since when the client of machine id has been out, or undefined while it is in: from when its connection ended, and for a machine whose
+  // client has not been in since the control plane started, from the start, since every client was out when the control plane began and
+  // dials again (as it does after an update, which restarts the control plane and then the clients). What waits for a client that is
+  // expected back uses it to tell a client that just dropped from one that is gone (see Topics.holdable).
+  offlineSince(id: string) {
+    if (this.live.has(id)) return undefined;
+    return this.lostAt.get(id) ?? this.startedAt;
   }
   // The machines whose client is in, enabled or not: each of them follows the release of the control plane.
   connected() {
@@ -226,6 +241,7 @@ export class Clients {
         if (id == null) return;
         this.store.log('机器连接', this.live.get(id)!.name + ' 的客户端已断开');
         this.live.delete(id);
+        this.lostAt.set(id, this.now());
       });
     });
   }
@@ -273,6 +289,7 @@ export class Clients {
       };
     this.live.set(m.id, c);
     this.refusals.delete(m.id);
+    this.lostAt.delete(m.id);
     old?.ws.close(closeCodes.replaced, '这台机器的另一个客户端已连接');
     this.store.log('机器连接', `${m.name} 的客户端已连接（${c.host}）${old ? '，替换了之前的连接' : ''}`);
     for (const name of c.services) {

@@ -2,6 +2,7 @@ import type { ResourceDescriptor } from '@larksuite/channel';
 import type { Cot } from '../feishu/cot.ts';
 import type { Outcome } from '../tasks/task-types.ts';
 import type { CallNotice } from '../machines/link.ts';
+import type { Message } from '../topics/inbound.ts';
 // What Bridge keeps in its state file, collection by collection (see Store in core.ts). Types only: every module that reads or writes a
 // collection takes its shape from here.
 
@@ -204,6 +205,10 @@ export type Topic = {
   // Set on a topic whose agent Bridge closed for sitting idle (see Lifecycle.exitIdle), until it starts again: what is handed to such a
   // topic is kept on it as on a ready one, and its agent starts again to get it (see takesHandovers and Lifecycle.wake).
   idleExited?: true;
+  // Messages for the agent of this topic that wait for the client of its machine, which is expected back (see Topics.holdable), in the
+  // order they came: they go to the agent once it is in, and a topic that has some takes every later message into the same list, so that
+  // none passes another (see Topics.releaseHeld). They are on disk, so that a restart of the control plane keeps them.
+  held?: Message[];
 };
 // What a session of the resident agent keeps (see ResidentSessions.handle): replyTo, the owner message that the current turn of its agent
 // answers, which its replies quote in the main flow of the direct chat (none for a turn that Bridge started, whose replies go out as plain

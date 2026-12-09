@@ -22,7 +22,7 @@ import { Adoption } from './adoption.ts';
 import { Handovers, waitingHandovers } from './handovers.ts';
 import { ResidentSessions } from './resident-sessions.ts';
 import { Lifecycle } from './lifecycle.ts';
-import type { TopicFields, Message, Inbound } from './inbound.ts';
+import type { TopicFields, Message, Inbound, Failure } from './inbound.ts';
 import type { Store, Operations } from '../store/core.ts';
 import type { MachineRuntime } from '../machines/machine-runtime.ts';
 import type { AgentReply, AgentState } from '../machines/runtime.ts';
@@ -49,6 +49,12 @@ const askerTagOf = (fromAsker: true | { title: string }) =>
 // How many of the messages that a resident session posted it keeps, to know a reply to one of them (see Topics.post). A day of turns posts a
 // COT and a reply or two each, well within this.
 const postedLimit = 500;
+// How long Bridge keeps a message for a machine whose client is out and expected back before it says that the machine is offline: five
+// minutes. A client that restarts with an update, or whose connection dropped, is back within a minute or two; a machine that is still
+// out after five is likely to stay out for longer than a person waits, who would rather be told to try later than wait for no word.
+export const holdMs = 5 * 60000;
+// The codes of the errors of a start that mean that no machine of the configurations was reachable, which a held message may outlast.
+const unreachable = ['client_offline', 'configs_offline'];
 // Whether the end that the agent of topic t asked for (see AgentTasks) is due: the turn in which it asked has ended.
 const ending = (t: Topic, agent: AgentState) => t.endRequest != null && turnEnded(t.endRequest.stateSeq, agent);
 type Deps = Pick<
@@ -77,6 +83,7 @@ type Deps = Pick<
     knowledgeForProject?: (project: Project | undefined) => LaunchKnowledgeBase[];
     machine: (id: string) => Machine;
     online: (m: Machine) => boolean;
+    offlineSince?: (m: Machine) => number | undefined;
     app: (id: string) => App;
     isHeldBySchedule?: (machineId: string, ref: string) => boolean;
     findScheduleMessage?: (
@@ -92,6 +99,8 @@ export class Topics {
   declare tasks: Tasks;
   declare machine: Deps['machine'];
   declare online: Deps['online'];
+  declare offlineSince: NonNullable<Deps['offlineSince']>;
+  declare reheld: Set<Message>;
   declare app: Deps['app'];
   declare reply: Deps['reply'];
   declare quote: Deps['quote'];
@@ -133,7 +142,9 @@ export class Topics {
   // link.ts). Each rejects with the code client_offline while the client of m is offline. placeSkills(m,cwd,kind,skills)
   // places the skills of a project, named in skills, other than those loaded by default, where an agent of binding kind kind reads them in directory cwd on machine m, takes away those
   // that Bridge placed there before and that are no longer wanted, and resolves to the paths of same-name skills of others (see Skills.place). machine(id) and app(id) return a machine or an app, or throw;
-  // online(m) says whether the client of machine m is connected, which a new topic's agent configuration needs (see startableConfigs); reply(app,chatId,rootId,{card})
+  // online(m) says whether the client of machine m is connected, which a new topic's agent configuration needs (see startableConfigs);
+  // offlineSince(m) says since when it has not been, or nothing while it is (see Clients.offlineSince), which decides whether a message waits
+  // for it (see holdable); reply(app,chatId,rootId,{card})
   // answers in the topic thread with a card and resolves to the message id, and quote(app,chatId,messageId,{card}) and send(app,chatId,{card})
   // post one in the main flow of the chat, quoting a message or not, which the resident agent does (see post); updateCard(app,messageId,card)
   // replaces a card sent that way;
@@ -159,6 +170,7 @@ export class Topics {
       knowledgeForProject,
       machine,
       online,
+      offlineSince = () => undefined,
       app,
       reply,
       quote,
@@ -183,6 +195,8 @@ export class Topics {
     this.tasks = tasks;
     this.machine = machine;
     this.online = online;
+    this.offlineSince = offlineSince;
+    this.reheld = new Set();
     this.app = app;
     this.reply = reply;
     this.quote = quote;
@@ -535,16 +549,113 @@ export class Topics {
   // prompt for a message that deliver gives, in the queue of topic t: a failure is logged, and a client that is offline gets a
   // notice that says so. Resolves to the prompted agent, or to nothing. Never rejects.
   async promptOrNotify(a: App, b: Binding, t: Topic, msg: Message, reacted?: Promise<Reaction | null> | '') {
+    // What waits for the machine goes first: a message that came after it joins the list, and the list is tried in order.
+    if (t.held?.length) {
+      await this.reactions.drop(t, await reacted);
+      await this.hold(a, t, msg);
+      // A topic that has no machine yet waits for a client to join, since each try runs its start (see settleHeld).
+      if (t.machineId && this.online(this.machine(t.machineId))) await this.releaseHeld(a, b, t);
+      return;
+    }
     try {
       return await this.prompt(a, b, t, msg, { reacted });
     } catch (e) {
-      this.store.log('消息投递', `${a.name} → ${b.name}：${brief(e)}`, 'error');
-      if (e.code === 'client_offline')
-        await this.notifyFailure(a, t, offline(e, '这条消息没有发给 Agent，请稍后重发'), msg);
-      else if (msg.fromAsker)
-        for (const to of this.handbackTargets(t))
-          this.handovers.handBackFailure(t, '消息没有发给 Agent：' + brief(e), to);
+      await this.deliveryFailed(a, b, t, msg, e);
     }
+  }
+  // What a message that the runtime did not take meets: it is logged; one that found the client of its machine out is kept while the machine is
+  // expected back (see holdable), and else the thread is told; the asking agent of any other failure hears of it.
+  async deliveryFailed(a: App, b: Binding, t: Topic, msg: Message, e: Error & { code?: string }) {
+    this.store.log('消息投递', `${a.name} → ${b.name}：${brief(e)}`, 'error');
+    if (e.code === 'client_offline' && this.holdable(t)) await this.hold(a, t, msg);
+    else if (e.code === 'client_offline')
+      await this.notifyFailure(a, t, offline(e, '这条消息没有发给 Agent，请稍后重发'), msg);
+    else if (msg.fromAsker)
+      for (const to of this.handbackTargets(t))
+        this.handovers.handBackFailure(t, '消息没有发给 Agent：' + brief(e), to);
+  }
+  // The machines whose client message of topic t waits for: its own machine, or while it has none, every enabled machine.
+  machinesWaitedFor(t: Topic) {
+    return this.store.data.machines.filter((m) => m.enabled && (!t.machineId || m.id === t.machineId));
+  }
+  // Whether the machine of topic t is expected back soon: the client of one of them is out, and has been for less than holdMs. A message
+  // for a topic like that is kept (see hold) instead of being refused.
+  holdable(t: Topic) {
+    return this.machinesWaitedFor(t).some((m) => {
+      const since = this.offlineSince(m);
+      return since != null && this.now() - since < holdMs;
+    });
+  }
+  // Keeps message msg for topic t until its machine is back (see releaseHeld), on disk, at the end of what already waits. The first message
+  // of a run says in the thread that it waits, so that no one sends it again. A message that is already on the list, which a release tried and
+  // met the offline client again, stays where it is.
+  async hold(a: App, t: Topic, msg: Message) {
+    if (t.held?.includes(msg)) {
+      this.reheld.add(msg);
+      return;
+    }
+    const first = !t.held?.length;
+    this.update(t, { held: [...(t.held ?? []), msg] });
+    this.store.log('消息投递', `${t.agentName}：机器不在线，消息先留着，等它连回来`);
+    if (first) await this.notify(a, t, this.heldNotice(t));
+  }
+  // What the thread of topic t hears when its first message starts to wait.
+  heldNotice(t: Topic) {
+    const name = t.machineId ? this.machine(t.machineId).name : '';
+    const where = name ? `机器 ${name} ` : '能用的 Agent 配置所在的机器都';
+    return `${where}暂时不在线，这条消息先留着，机器连上后会自动交给 Agent，不用重发。`;
+  }
+  // What the thread of topic t hears when its messages waited longer than holdMs for a machine that did not come back.
+  expiredNotice(t: Topic) {
+    if (!t.machineId) return '能用的 Agent 配置所在的机器都不在线，话题没有启动，请稍后重发消息。';
+    return `机器 ${this.machine(t.machineId).name} 离线超过 ${holdMs / 60000} 分钟，它的 Bridge 客户端没有连回来。这条消息没有发给 Agent，请稍后重发`;
+  }
+  // Settles the messages that wait for a machine, on every tick and when a client joins (joined): a topic whose machine is in gets them, in
+  // order; one whose machine is out for longer than holdMs is told that it is offline, and loses them. A topic that has no machine yet,
+  // since no start routed it, is tried when a client joins and not on a tick, since each try runs the start. Never rejects.
+  async settleHeld(joined?: Machine) {
+    const waiting = this.store.data.topics.filter((t) => t.held?.length);
+    await Promise.all(
+      waiting.map((t) =>
+        this.queue(t, async () => {
+          if (!t.held?.length) return;
+          const b = this.store.data.bindings.find((x) => x.id === t.bindingId);
+          if (!b) return;
+          try {
+            const a = this.app(t.appId);
+            const machine = t.machineId ? this.machine(t.machineId) : undefined;
+            const reachable = machine ? this.online(machine) : Boolean(joined);
+            if (reachable) await this.releaseHeld(a, b, t);
+            else if (!this.holdable(t)) await this.expireHeld(a, t);
+          } catch (e) {
+            this.store.log('消息投递', `${t.agentName}：${brief(e)}`, 'error');
+          }
+        }),
+      ),
+    );
+  }
+  // In the queue of topic t: gives its held messages to its agent one at a time, in order, each leaving the list once it is delivered. It
+  // stops at the first that meets an offline client again, which stays on the list with those after it.
+  async releaseHeld(a: App, b: Binding, t: Topic) {
+    while (t.held?.length) {
+      const [msg] = t.held;
+      this.reheld.delete(msg);
+      try {
+        await this.prompt(a, b, t, msg);
+      } catch (e) {
+        await this.deliveryFailed(a, b, t, msg, e);
+      }
+      if (this.reheld.delete(msg)) return;
+      this.update(t, { held: t.held.slice(1) });
+    }
+    this.update(t, { held: undefined });
+  }
+  // In the queue of topic t: tells its thread that its held messages did not reach the agent, and drops them.
+  async expireHeld(a: App, t: Topic) {
+    const held = t.held ?? [];
+    this.update(t, { held: undefined });
+    const text = this.expiredNotice(t);
+    for (const msg of held) await this.notifyFailure(a, t, text, msg);
   }
   // Runs task in the queue of topic t, after what is queued there, and resolves or rejects like it.
   queue<T>(t: Topic, task: () => T | Promise<T>) {
@@ -639,7 +750,11 @@ export class Topics {
       if (!agent && !this.lifecycle.continuable(t)) return;
     }
     // A failure that keeps the message from the agent is told to the thread, and to the topic that asked when the message is its own.
-    const fail = (text: string) => this.notifyFailure(a, t, text, msg);
+    // A start that found no client of the machine in keeps the message for it, when the machine is expected back (see holdable).
+    const fail: Failure = (text, cause) =>
+      cause && unreachable.includes(cause.code!) && this.holdable(t)
+        ? this.hold(a, t, msg)
+        : this.notifyFailure(a, t, text, msg);
     if (!agent && !(await this.lifecycle.open(a, b, t, fail))) return;
     // An adopted topic that gets here is ready, with its agent.
     const cwd = t.adopted ? agent!.cwd : t.cwd;

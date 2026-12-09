@@ -435,3 +435,21 @@ test("a machine's client gets in with the token that the console generates and t
     fs.rmSync(dir, { recursive: true });
   }
 });
+test('a machine has been offline since its connection ended, or since the control plane started when no client came in yet, and not at all while its client is in', async () => {
+  const clock = { at: 1000 },
+    f = await clientsFixture({ now: () => clock.at });
+  try {
+    assert.equal(f.clients.offlineSince('m'), 1000, 'a client that never came in counts from the start');
+    clock.at = 5000;
+    const a = await dial(f.url, f.token);
+    hello(a, { protocol, host: 'a', services: [] });
+    await framesOf(a).wait((x) => x.id === 1);
+    assert.equal(f.clients.offlineSince('m'), undefined);
+    clock.at = 9000;
+    a.close();
+    await until(() => f.clients.status('m').state === 'offline', 'the client is gone');
+    assert.equal(f.clients.offlineSince('m'), 9000);
+  } finally {
+    f.close();
+  }
+});

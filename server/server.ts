@@ -182,6 +182,7 @@ const topics = new Topics(store, {
     download: (...args) => platforms.download(...args),
     machine,
     online: (m) => clients.online(m.id),
+    offlineSince: (m) => clients.offlineSince(m.id),
     app: (id) => platforms.app(id),
     reply: (...args) => platforms.reply(...args),
     quote: (...args) => platforms.quote(...args),
@@ -411,6 +412,7 @@ const clients = new Clients(store, {
   release: () => updates.running(),
   joined: (m) => {
     if (m.enabled) refresh(m);
+    void topics.settleHeld(m);
     void skills.align(m);
     enqueue(conversions, 'adopted', () => convertAdopted(store, m, ops.inspectDirectory));
   },
@@ -769,6 +771,8 @@ const poll = setInterval(() => {
 }, 5000);
 // The workspaces of topics that ended long ago are removed once a day (see Lifecycle.sweep); the first sweep waits for the clients to connect.
 // Held drafts whose time is up go to the owner, and cards that could not be posted are tried again (see Messages.sweep).
+// Messages that wait for a machine whose client is out go to its agent once it is in, or are given up on after holdMs (see Topics.settleHeld).
+const holding = setInterval(() => void topics.settleHeld(), 5000);
 const judging = setInterval(() => void messages.sweep(), 5000);
 // Runs through the interface that took too long, were interrupted by a restart or are old are looked at every 10 seconds (see ApiRuns.tick).
 const runTicking = setInterval(() => void apiRuns.tick(), 10000);
@@ -793,6 +797,7 @@ server.listen(Number(process.env.PORT || 8080), process.env.BIND || '0.0.0.0', (
 function stop() {
   clearInterval(poll);
   clearInterval(sweeping);
+  clearInterval(holding);
   clearInterval(judging);
   clearInterval(runTicking);
   clearTimeout(firstSweep);
