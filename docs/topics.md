@@ -477,8 +477,8 @@ Bridge 先从飞书下载，写到 Agent 所在机器上、Agent 工作目录下
 ### 限制和失败
 
 - 格式只收 PNG、JPEG、GIF、WebP，由客户端按文件开头的字节判断，不看扩展名。
-- 单张不超过 10 MB（飞书上传图片的上限）。
-- 每条回复最多处理 6 张：每张都要经机器的连接读回来（最多 10 MB），在第一张卡片发出之前依次上传，6 张把一条回复的等待和传输量限制在约 60 MB 以内，又够一次讲几张截图或图表；更多的图请 Agent 分几条回复发。
+- 单张不超过 10 MB（飞书上传图片的上限）。PNG 和 JPEG 超过 10 MB 时，客户端在 Agent 所在的机器上自动压缩后再传回来：先缩到长边最多 2560 像素，转成 JPEG（质量 85，有透明通道的 PNG 铺白底），还超 10 MB 就依次降到（长边，质量）(2560, 70)、(1920, 60)、(1600, 50)、(1280, 40)，直到不超；这样连接上传的始终是压缩后的数据。10 MB 以内的图原样发，不重新编码。GIF 和 WebP 超过 10 MB 不压缩，直接拒绝；原始文件超过 50 MB 或像素超过 6400 万的也拒绝，避免读入巨大的文件。解码、缩放和编码用纯 JavaScript 的库（`pngjs`、`jpeg-js`），随发布版的 `node_modules` 一起打包，Linux 和 macOS 通用；客户端在第一次压缩时才加载它们，没有 `node_modules` 的客户端只是发不出这样的图（占位文字写明没有装依赖）。JPEG 的 EXIF 方向信息压缩后不保留。
+- 每条回复最多处理 6 张：每张都要经机器的连接读回来（压缩后最多 10 MB），在第一张卡片发出之前依次上传，6 张把一条回复的等待和传输量限制在约 60 MB 以内，又够一次讲几张截图或图表；更多的图请 Agent 分几条回复发。
 - 超出数量、文件不存在、不是普通文件（符号链接、目录、设备文件都不读）、格式不对、太大、上传失败，那一处换成一行「[图片未能发送：原因]」，其余文字和图片照常发出。原因例如：
 
 | 情况 | 卡片里的文字 |
@@ -488,7 +488,9 @@ Bridge 先从飞书下载，写到 Agent 所在机器上、Agent 工作目录下
 | 符号链接 | `[图片未能发送：是符号链接，不读]` |
 | 目录、设备文件等 | `[图片未能发送：不是普通文件]` |
 | 格式不对 | `[图片未能发送：不是 PNG、JPEG、GIF 或 WebP 图片]` |
-| 太大 | `[图片未能发送：超过 10 MB]` |
+| GIF、WebP 太大 | `[图片未能发送：GIF 和 WebP 超过 10 MB，无法压缩]` |
+| 原始文件超过 50 MB | `[图片未能发送：超过 50 MB]` |
+| 压缩失败（损坏、像素太多、压到最小仍超 10 MB） | `[图片未能发送：超过 10 MB，无法压缩：<原因>]` |
 | 飞书应用没开权限 | `[图片未能发送：应用缺少权限 im:resource，请所有者在飞书开发者后台开通并发布新版本]` |
 | 其他上传失败 | `[图片未能发送：飞书接口错误 <错误码>：<说明>]` |
 | 机器的客户端不在线 | `[图片未能发送：<连接错误>]` |
@@ -936,7 +938,7 @@ Antigravity 事先查 agy 的对话列表，原因相同：ID 不存在时，agy
 **回复里的图片。** `threadSink` 在做卡片之前调用 `topics/reply-images.ts` 的 `withUploadedImages`，按行扫描回复文字，跳过围栏代码块和行内代码，对每个 `![说明](/绝对路径)`：
 
 1. 超过 `maxReplyImages`（6）的直接换成说明，不读文件；
-2. 其余经 `operations.readImage`（客户端方法 `readImage`，见 `machines/read-image.ts`）读回文件。客户端用 `lstat` 和带 `O_NOFOLLOW` 的 `open` 再用打开的句柄检查：不是普通文件、是符号链接、超过 10 MB（`maxImageBytes`）、开头的字节不是 PNG、JPEG、GIF、WebP 的都直接拒绝（错误码 `refused`，消息就是卡片里的原因），不把内容传回来；
+2. 其余经 `operations.readImage`（客户端方法 `readImage`，见 `machines/read-image.ts`）读回文件。客户端用 `lstat` 和带 `O_NOFOLLOW` 的 `open` 再用打开的句柄检查：不是普通文件、是符号链接、超过 50 MB（`maxOriginalImageBytes`）、开头的字节不是 PNG、JPEG、GIF、WebP、是 GIF 或 WebP 而超过 10 MB（`maxImageBytes`）的都直接拒绝（错误码 `refused`，消息就是卡片里的原因），不把内容传回来；PNG 和 JPEG 超过 10 MB 时由 `machines/compress-image.ts` 的 `compressImage` 压成 10 MB 以内的 JPEG 再传回；
 3. 经 `Platforms.uploadImage` 上传：SDK 的 `im.v1.image.create`（`POST /open-apis/im/v1/images`，`image_type=message`，multipart），返回 `image_key`。飞书以缺少权限的错误码（99991672、99991640）拒绝时，错误消息写明缺 `im:resource`；
 4. 在原来的位置写成 `![说明](image_key)`。卡片已经是 JSON 2.0，它的 markdown 组件支持这种写法（飞书开放平台「卡片 JSON 2.0 的富文本（Markdown）组件」里，图片语法是 `![hover_text](image_key)`），所以不用拆成 `img` 组件，图和文字的位置就是 Agent 写的位置。
 

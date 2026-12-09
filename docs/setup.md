@@ -129,7 +129,7 @@ BRIDGE_MODEL_NAME=<模型名>
 
 ## 机器上的客户端
 
-每台运行 Agent 的机器（包括 Bridge 所在的这台）运行一个 Bridge 客户端 `bin/bridge-client.ts`，由启动器运行（见上面「按发布版安装一台机器」）。客户端用这台机器自己的 token 主动连接 Bridge 的 HTTP 端口（WebSocket，路径 `/api/client`），保持一条长连接，断开后自己重连，并跟着控制面运行的发布版更新自己（见 [发布和更新](releases.md)）。客户端只用 Node.js 自带的模块，机器上有 Node.js 24 就能运行，不需要 `npm install`，也不需要构建管理台。
+每台运行 Agent 的机器（包括 Bridge 所在的这台）运行一个 Bridge 客户端 `bin/bridge-client.ts`，由启动器运行（见上面「按发布版安装一台机器」）。客户端用这台机器自己的 token 主动连接 Bridge 的 HTTP 端口（WebSocket，路径 `/api/client`），保持一条长连接，断开后自己重连，并跟着控制面运行的发布版更新自己（见 [发布和更新](releases.md)）。客户端只用 Node.js 自带的模块，机器上有 Node.js 24 就能运行，不需要 `npm install`，也不需要构建管理台。唯一的例外是压缩超过 10 MB 的图片（见 [话题](topics.md) 的「Agent 在回复里发图」）：它在第一次用到时才加载 `pngjs` 和 `jpeg-js`，发布版自带；不是从发布版运行、没有 `node_modules` 的客户端只是发不出这样的图，其他功能不受影响。
 
 Bridge 在机器上做的每件事（调用 Herdr CLI、建目录、写入和删除附件、准备和删除话题的工作目录、准备 Agent 的启动、起分支名和挑项目、放置 skill）都经这条连接交给客户端，由客户端在本机完成，见 [机器和客户端](machines.md)的「机器上的操作」。Bridge 自己不执行 ssh，也不在本机直接操作机器，所以 Bridge 所在的这台机器同样要装客户端。
 

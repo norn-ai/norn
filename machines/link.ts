@@ -229,8 +229,9 @@ export type ClientApi = OwnerApi & {
   };
   // readImage reads the file at path, an absolute path of this machine, which an agent named in its reply as a Markdown image, and resolves to
   // its content as base64. It rejects with code refused, whose message says why, for a path that is no regular file (a missing one, a symbolic
-  // link, a directory, a device), a file over 10 MB and a file that is not a PNG, JPEG, GIF or WebP image by its first bytes; nothing of such
-  // a file crosses the link.
+  // link, a directory, a device), a file that is not a PNG, JPEG, GIF or WebP image by its first bytes, a file over 50 MB and a GIF or WebP
+  // over 10 MB; nothing of such a file crosses the link. A PNG or JPEG over 10 MB is compressed by the client into a JPEG of at most 10 MB,
+  // so the content is always at most 10 MB; the params and the result did not change for it, and so the protocol did not either.
   readImage: { params: Timed<{ path: string }>; result: { body: string } };
   placeSkills: {
     params: Timed<{ store: string; skills: SkillFiles[]; dir: string; as: 'link' | 'copy'; cwd: string }>;

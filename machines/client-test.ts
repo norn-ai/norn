@@ -582,6 +582,8 @@ test("the client, bridge-schedule, bridge-skill, bridge-message, bridge-call and
           .readFileSync(file, 'utf8')
           .matchAll(/(?:^import\b(?!\s+type\b)[^'"]*?|\bimport\s*\(\s*)['"]([^'"]+)['"]/gm)) {
           if (spec.startsWith('node:')) continue;
+          // The image compression loads its two plain JavaScript libraries on first use, so that a client without node_modules still runs.
+          if (file.endsWith('machines/compress-image.ts') && ['pngjs', 'jpeg-js'].includes(spec)) continue;
           assert.ok(/^\.\.?\//.test(spec), `${path.relative(bridgeDir, file)} imports ${spec}`);
           visit(path.resolve(path.dirname(file), spec));
         }
@@ -596,6 +598,7 @@ test("the client, bridge-schedule, bridge-skill, bridge-message, bridge-call and
       'machines/link.ts',
       'machines/machine-tools.ts',
       'machines/machine.ts',
+      'machines/compress-image.ts',
       'machines/read-image.ts',
       'messages/owner-channel-client.ts',
       'topics/projects.ts',
