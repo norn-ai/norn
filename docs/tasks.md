@@ -236,7 +236,7 @@ Agent 要把一件事交给新的 Agent 另外做时，`bridge-task open` 在 `-
 ### 重启和协议
 
 - `askedBy`、`background` 和 `handbacks` 都在状态文件里，没有迁移（缺省就是「没有人问过」、普通话题）。已经在所有者单聊里开出来的 ask 话题仍是普通话题，不受影响。管理台的话题列表不显示 `handbacks`，因为里面是别的话题的回复原文。
-- `agents` 和 `history` 也是这样转发的，协议版本不变（没有升到 21）：新增的只是控制面的两个操作，读对话用的 `readTranscript` 早在协议 17 就有。旧控制面收到它们回答未知的操作。这两个命令在认不出调用方时不带引用发请求，别的操作不这样做。
+- `agents` 和 `history` 也是这样转发的，协议版本不变：新增的只是控制面的两个操作，读对话用的 `readTranscript` 早在协议 17 就有。旧控制面收到它们回答未知的操作。这两个命令在认不出调用方时不带引用发请求，别的操作不这样做。
 - `bridge-task` 经客户端的 `tasks` 请求把操作名当字符串转给控制面，所以 `ask`、`continue` 这样的新操作不需要客户端升级；`list`、`targets`，以及 `open` 和 `ask` 的字段 `project`、`agentConfig` 也原样转给控制面，协议版本不用变。但命令本身在调用方的机器上运行，那台机器上的 `bridge-task` 要更新才认识新选项和新操作。旧控制面收到不认识的操作会回答未知的操作，新命令在这样的控制面上会直接报这个错。
 - 旧控制面收到不写 `chat` 的 `ask` 会回答需要 chat；收到写了 `project`、`agentConfig` 的 `ask` 不看这两项，照聊天的设置开话题。所以控制面和各机器的客户端要一起更新。
 - 后台话题改变了 `ask` 和 `continue` 的回答：后台的请求回答 `{topicId, title, background: true, agentConfig?}`，后台话题的接着问回答 `{topicId, title, background: true}`，没有 `chat`、`rootMessageId` 和 `messageId`。客户端照样原样转发，协议版本不变。还没更新的 `bridge-task` 读不到 `chat`，会把后台请求的输出写成「已在「undefined」发出请求」，请求本身照常发出；所以各机器的命令和控制面一起更新。还没更新的控制面收到不写 `chat` 的 `ask` 照旧开在所有者的单聊里，新的命令按回答里有 `chat` 照旧输出。

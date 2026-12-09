@@ -27,10 +27,11 @@ Agent 配置是一台机器上的 Agent。机器只由 Agent 配置决定，所�
 | 类型 | Claude、Codex 或 Antigravity。 |
 | 模型 | 可选。 |
 | 权限模式 | 只有 Claude 有，见下表。没有这个字段的 Claude 配置按 default 处理。 |
-| 只允许执行的命令 | 可选，程序名的列表。Codex 和 Antigravity 不能设置。 |
+| 只允许执行的命令 | 可选的列表，每项是程序名，或者程序名加固定的几个词，例如 `helper`、`mkdir -p images`。最多 20 项，每项最多 200 个字符、8 个词，词之间只有一个空格，词里只能有字母、数字和 `_ . + = : @ / , -`，所以没有 shell 元字符、星号和引号。Codex 和 Antigravity 不能设置。 |
 | 名称 | 默认是「机器 · 类型 · 模型」，例如「machine-a · Claude · Seed」。可以改，不能重名。 |
 | 说明 | 可选的一句话，写什么样的任务用这套配置。和项目的描述一样最多 500 个字符，去掉首尾空白。 |
 | 成员开的话题可以用 | 开关，缺省是关。 |
+| 只给接口运行用 | 开关，缺省是关。打开后这套配置只供经接口发起的运行使用（见 [HTTP 接口](api.md) 的「接口运行」），话题、定时任务、`bridge-task open` 和 `ask` 都不会选它，也不出现在 `bridge-task targets` 里；绑定、应用的「未绑定的群」设置、常驻 Agent 和默认配置都不能引用它，已经被它们引用的配置不能改成只给接口运行用。 |
 
 Claude 的权限模式：
 
@@ -39,6 +40,7 @@ Claude 的权限模式：
 | default | 需要确认的操作在飞书里发确认卡片。没有设置时按 default。 |
 | auto | 由 Claude 自动决定，很少需要确认。 |
 | bypassPermissions | 所有操作直接执行，不发确认卡片。 |
+| dontAsk | 没有预先允许的操作直接拒绝，不询问任何人。只有 Claude 有，Codex 和 Antigravity 设它会被拒绝。没人回答确认的运行用它，所以独立运行会选它。 |
 
 所有配置里有一套是默认的（状态文件顶层的 `defaultAgentConfigId`）：
 
@@ -713,10 +715,10 @@ clone 使用 blobless partial clone（`git clone --filter=blob:none`），保留
 
 #### 只允许执行的命令
 
-Claude 配置了「只允许执行的命令」时，再加 `--tools Bash,Skill,Read --allowedTools "Bash(<命令> *)" --strict-mcp-config`，以及一个 PreToolUse hook。几项设置合并成一个 `--settings` 的 JSON。
+Claude 配置了「只允许执行的命令」时，再加 `--tools Bash,Skill,Read --allowedTools "Bash(<命令> *)" --strict-mcp-config`，以及一个 PreToolUse hook。`<命令>` 是配置里的整项，带固定词时就是整段，例如 `Bash(mkdir -p images *)`。Claude Code 的规则里结尾的空格加 `*` 也匹配不带参数的命令本身，所以 `mkdir -p images` 单独一条也放行，而 `mkdir -p imagesX` 不放行。例如权限模式 dontAsk 加命令 `butler route messages` 的配置，参数是 `--permission-mode dontAsk --tools Bash,Skill,Read --allowedTools "Bash(butler route messages *)" --strict-mcp-config --settings <含 hook 的 JSON>`。几项设置合并成一个 `--settings` 的 JSON。
 
 - 不带 `--disable-slash-commands`：它会连 Skill 工具和所有 skill 一起去掉，限制了命令的 Agent 就拿不到分配给它的 skill（2.1.311 实测）。
-- 客户端把 `machines/command-guard.ts` 安装到 `~/.local/share/herdr-bridge/hooks/`。hook 只放行恰好是允许的命令、后面可以跟参数的 Bash 调用：参数里不能有 `; & | \` $ < > ( ) \` 和换行，命令和参数之间只能是空格或制表符。其余一律拒绝，不弹确认，任何权限模式下都有效。
+- 客户端把 `machines/command-guard.ts` 安装到 `~/.local/share/herdr-bridge/hooks/`。hook 只放行恰好是允许的命令（整项，包括固定词）、后面可以跟参数的 Bash 调用，命令后面紧跟的不是空格或制表符的（例如允许 `mkdir -p images` 时的 `mkdir -p images/a`）不放行：参数里不能有 `; & | \` $ < > ( ) \` 和换行，命令和参数之间只能是空格或制表符。其余一律拒绝，不弹确认，任何权限模式下都有效。
 - hook 命令末尾是 `|| exit 2`：hook 运行不起来（程序被删、Node.js 换了位置）时工具调用被阻止，而不是当作没有 hook 放行。
 - Codex 和 Antigravity 不能限制命令，带 `allowedCommands` 的请求会被拒绝。
 
@@ -999,7 +1001,7 @@ pane 当前的 Agent 打开了外部回答设置时，Herdr 让 hook 等待答�
 
 Claude 在 auto 模式下由分类器直接放行或拒绝大多数操作，仍然弹出的确认框（例如读工作目录外的文件）带 `personOnly` 标记，不交给 `PermissionRequest` hook，所以话题里几乎不出现审批卡片。有的机器上 Claude Code 默认就是 auto（例如 2.1.285），所以 Bridge 启动 Claude 时总是明确传入 Agent 配置的权限模式。
 
-- Agent 配置支持 default、auto 和 bypassPermissions。bypassPermissions 下所有操作直接执行，不发确认卡片；「只允许执行的命令」仍然有效，因为限制命令的 PreToolUse hook 在任何权限模式下都会拒绝。
+- Agent 配置支持 default、auto、bypassPermissions 和 dontAsk（只有 Claude）。dontAsk 下没有预先允许的操作直接被拒绝，不弹确认，也不发确认卡片。bypassPermissions 下所有操作直接执行，不发确认卡片；「只允许执行的命令」仍然有效，因为限制命令的 PreToolUse hook 在任何权限模式下都会拒绝。
 - 没有这个字段的 Claude 配置按 default 处理。
 - 权限模式是 Agent 配置的字段，用 `POST /api/agent-configs/save` 修改（见 [HTTP 接口](api.md)），不影响已经在运行的 Agent。
 

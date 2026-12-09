@@ -78,7 +78,7 @@ test('an agent configuration is a kind of agent with a model on a machine, and f
     configData(),
   );
   assert.deepEqual(plain, { name: 'machine-b · Claude', machineId: 'n', kind: 'claude', permissionMode: 'default' });
-  for (const permissionMode of ['acceptEdits', 'plan', 'dontAsk', 'AUTO', 1])
+  for (const permissionMode of ['acceptEdits', 'plan', 'AUTO', 1])
     assert.throws(
       () => normalizeAgentConfig({ machineId: 'm', kind: 'claude', permissionMode }, configData()),
       /^Error: 权限模式无效$/,
@@ -113,7 +113,19 @@ test('an agent configuration is a kind of agent with a model on a machine, and f
       /^Error: 模型名称无效$/,
       String(model),
     );
-  for (const allowedCommands of ['helper', ['helper bash'], [''], ['../x'], ['a;b'], [1], Array(21).fill('a')])
+  for (const allowedCommands of [
+    'helper',
+    ['helper;'],
+    [''],
+    ['../x'],
+    ['a;b'],
+    [1],
+    ['a  b'],
+    ['a $x'],
+    ['a *'],
+    ['a'.repeat(201)],
+    Array(21).fill('a'),
+  ])
     assert.throws(
       () => normalizeAgentConfig({ machineId: 'm', kind: 'claude', allowedCommands }, configData()),
       /^Error: 可执行的命令无效$/,
@@ -207,6 +219,68 @@ test('the first agent configuration saved becomes the default, which any other c
     assert.equal('defaultAgentConfigId' in new Store(f.dir).data, false);
     const third = saveAgentConfig(f.store, { machineId: 'm1', kind: 'agy' });
     assert.equal(f.store.data.defaultAgentConfigId, third.id);
+  } finally {
+    f.close();
+  }
+});
+
+test('dontAsk is a permission mode of Claude only, and a command may carry fixed words after the program name', () => {
+  const claude = normalizeAgentConfig(
+    {
+      machineId: 'm',
+      kind: 'claude',
+      permissionMode: 'dontAsk',
+      allowedCommands: ['butler route messages', 'mkdir -p images', 'helper'],
+    },
+    configData(),
+  );
+  assert.equal(claude.permissionMode, 'dontAsk');
+  assert.deepEqual(claude.allowedCommands, ['butler route messages', 'mkdir -p images', 'helper']);
+  for (const kind of ['codex', 'agy'])
+    assert.throws(
+      () => normalizeAgentConfig({ machineId: 'm', kind, permissionMode: 'dontAsk' }, configData()),
+      /^Error: 只有 Claude 可以用 dontAsk 权限模式$/,
+      kind,
+    );
+});
+test('an agent configuration may be for runs through the interface only, which is left out when off', () => {
+  const on = normalizeAgentConfig({ machineId: 'm', kind: 'claude', apiOnly: true }, configData());
+  assert.equal(on.apiOnly, true);
+  const off = normalizeAgentConfig({ machineId: 'm', kind: 'claude', apiOnly: false }, configData());
+  assert.ok(!('apiOnly' in off));
+  assert.throws(
+    () => normalizeAgentConfig({ machineId: 'm', kind: 'claude', apiOnly: 'yes' }, configData()),
+    /^Error: 字段无效：apiOnly$/,
+  );
+});
+test('a configuration for runs through the interface only cannot be fixed by a binding, an app, the resident agent or the default, and one that they fix cannot become it', () => {
+  const f = managedStore();
+  try {
+    const plain = saveAgentConfig(f.store, { name: '日常', machineId: 'm1', kind: 'claude' });
+    const only = saveAgentConfig(f.store, { name: '接口用', machineId: 'm1', kind: 'claude', apiOnly: true });
+    // The first configuration became the default; the one for the interface can never be.
+    assert.throws(
+      () => setDefaultAgentConfig(f.store, only.id),
+      /^Error: 「只给接口运行用」的 Agent 配置不能设为默认$/,
+    );
+    setDefaultAgentConfig(f.store, plain.id);
+    f.store.data.bindings = [{ ...route, agentConfigId: plain.id }];
+    assert.throws(
+      () => saveAgentConfig(f.store, { id: plain.id, name: '日常', machineId: 'm1', kind: 'claude', apiOnly: true }),
+      /^Error: .*固定用这个配置，不能改成「只给接口运行用」$/,
+    );
+    f.store.data.bindings = [];
+    assert.throws(
+      () => saveAgentConfig(f.store, { id: plain.id, name: '日常', machineId: 'm1', kind: 'claude', apiOnly: true }),
+      /^Error: 这是默认的 Agent 配置，不能改成「只给接口运行用」$/,
+    );
+    const second = saveAgentConfig(f.store, { name: '另一个', machineId: 'm1', kind: 'claude' });
+    setDefaultAgentConfig(f.store, second.id);
+    f.store.data.bindings = [{ ...route, resident: { projectId: 'p', agentConfigId: second.id } }];
+    assert.throws(
+      () => saveAgentConfig(f.store, { id: second.id, name: '另一个', machineId: 'm1', kind: 'claude', apiOnly: true }),
+      /常驻 Agent 用这个配置，不能改成「只给接口运行用」$/,
+    );
   } finally {
     f.close();
   }

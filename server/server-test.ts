@@ -933,6 +933,33 @@ test('the server creates, changes and removes projects and agent configurations,
       body: { error: 'Agent 配置不存在' },
     });
     assert.deepEqual(await api('agent-configs/default', { id: second.body.id }), { status: 200, body: { ok: true } });
+    // A configuration for runs through the interface only has its own field, with a mode and commands for an agent that nobody watches, and
+    // is never the default.
+    const forRuns = await api('agent-configs/save', {
+      name: '接口用',
+      machineId: 'm',
+      kind: 'claude',
+      permissionMode: 'dontAsk',
+      allowedCommands: ['helper run', 'mkdir -p images'],
+      apiOnly: true,
+    });
+    assert.deepEqual(
+      (await shown()).agentConfigs.find((c: AgentConfig) => c.id === forRuns.body.id),
+      {
+        id: forRuns.body.id,
+        name: '接口用',
+        machineId: 'm',
+        kind: 'claude',
+        permissionMode: 'dontAsk',
+        allowedCommands: ['helper run', 'mkdir -p images'],
+        apiOnly: true,
+      },
+    );
+    assert.deepEqual(await api('agent-configs/default', { id: forRuns.body.id }), {
+      status: 400,
+      body: { error: '「只给接口运行用」的 Agent 配置不能设为默认' },
+    });
+    await api('agent-configs/remove', { id: forRuns.body.id });
     assert.equal((await shown()).defaultAgentConfigId, second.body.id);
     assert.deepEqual(await api('agent-configs/default', { id: config }), { status: 200, body: { ok: true } });
     assert.deepEqual(await api('agent-configs/remove', { id: second.body.id }), { status: 200, body: { ok: true } });

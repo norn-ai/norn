@@ -824,3 +824,20 @@ test('a schedule in mode new whose binding was removed skips the time and pauses
     f.close();
   }
 });
+
+test('startableConfigs leaves out a configuration that is for runs through the interface only, and refuses it as a fixed or chosen one', () => {
+  const f = unattendedFixture({ c: 'dontAsk', c2: 'dontAsk', c3: 'dontAsk' });
+  try {
+    f.store.data.agentConfigs[0].apiOnly = true;
+    const online = () => true;
+    const ids = (unattended: boolean) =>
+      startableConfigs(f.store.data, online, { members: false, unattended }).map((c) => c.id);
+    assert.deepEqual([ids(false).includes('c'), ids(true).includes('c')], [false, false]);
+    assert.throws(() => startableConfigs(f.store.data, online, { members: false, fixedConfigId: 'c' }), {
+      code: 'fixed_config_missing',
+      message: /只给接口运行用/,
+    });
+  } finally {
+    f.close();
+  }
+});

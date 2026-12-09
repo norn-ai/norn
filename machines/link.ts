@@ -61,7 +61,10 @@ import type {
 // control plane holds, which the client checks against that SHA-256 (see releaseUrl in follow.ts and answerRelease in updates.ts). The
 // asset carries release.json, and the client starts its entries with --check, and a switch is a trial that the launcher reads (see
 // launcher.mts): those do not change either.
-export const protocol = 20;
+// 21: prepareLaunch accepts the permission mode dontAsk (Claude only) and commands with fixed words after the program name, such as
+// `mkdir -p images`, which the agent configurations of runs through the interface use (apiOnly). A client of 20 rejects both with
+// invalid_params, so a start with such a configuration would fail on it; the three machines update together, so none is left behind.
+export const protocol = 21;
 // The kinds of agent whose sessions a topic resumes when it starts again. Both sides read it: the control plane asks the client to resume
 // only a session of one of these kinds, after it checked that no live agent holds it (see Lifecycle.resumable and heldElsewhere), and the
 // client resumes only such a session (see prepareLaunch in ClientApi). Adding Antigravity changed neither the params nor the result of

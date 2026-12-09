@@ -375,7 +375,13 @@ test('the params are checked: the kind, a model or a command that could be taken
     [{ model: 'a b' }, 'model'],
     [{ model: '' }, 'model'],
     [{ permissionMode: 'yolo' as PermissionMode }, 'permissionMode'],
-    [{ allowedCommands: ['but ler'] }, 'command'],
+    [{ kind: 'codex', permissionMode: 'dontAsk' }, 'dontAsk of codex'],
+    [{ kind: 'agy', permissionMode: 'dontAsk' }, 'dontAsk of agy'],
+    [{ allowedCommands: ['but  ler'] }, 'two spaces'],
+    [{ allowedCommands: ['butler $x'] }, 'command'],
+    [{ allowedCommands: ['butler *'] }, 'glob'],
+    [{ allowedCommands: ['butler route;x'] }, 'command'],
+    [{ allowedCommands: ['butler route '] }, 'trailing space'],
     [{ allowedCommands: ['helper;x'] }, 'command'],
     [{ allowedCommands: ['-x'] }, 'command'],
     [{ allowedCommands: [''] }, 'command'],
@@ -779,4 +785,48 @@ test('prepareLaunch refuses a non-string prompt', async () => {
       (e: { code?: string }) => e.code === 'invalid_params',
       JSON.stringify(prompt),
     );
+});
+
+test('dontAsk with commands that carry fixed words: the permission rule is the whole prefix, and the hook allows the prefix alone or with arguments, never a chained or substituted command, and denies every other command without asking', async () => {
+  const d = dir('dont-ask');
+  const args = await launch({
+    kind: 'claude',
+    permissionMode: 'dontAsk',
+    allowedCommands: ['butler route messages', 'mkdir -p images'],
+    dir: d,
+  });
+  const at = (flag: string) => args[args.indexOf(flag) + 1];
+  assert.deepEqual(args.slice(0, 2), ['--permission-mode', 'dontAsk']);
+  assert.equal(at('--tools'), 'Bash,Skill,Read');
+  assert.equal(at('--allowedTools'), 'Bash(butler route messages *),Bash(mkdir -p images *)');
+  const hook = JSON.parse(at('--settings')).hooks.PreToolUse[0].hooks[0].command;
+  const decide = (command: string) => {
+    const r = spawnSync('sh', ['-c', hook], {
+      input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } }),
+      encoding: 'utf8',
+    });
+    return { status: r.status, decision: JSON.parse(r.stdout).hookSpecificOutput.permissionDecision };
+  };
+  for (const allowed of [
+    'mkdir -p images',
+    'mkdir -p images a',
+    'butler route messages',
+    'butler route messages --json x',
+  ])
+    assert.deepEqual(decide(allowed), { status: 0, decision: 'allow' }, allowed);
+  for (const denied of [
+    'mkdir -p',
+    'mkdir -p imagesX',
+    'mkdir -p images/a',
+    'mkdir images',
+    'butler route',
+    'butler route messagesX',
+    'butler routes messages',
+    'mkdir -p images; rm x',
+    'mkdir -p images && ls',
+    'butler route messages $(id)',
+    'butler route messages > f',
+    'ls',
+  ])
+    assert.deepEqual(decide(denied), { status: 0, decision: 'deny' }, denied);
 });

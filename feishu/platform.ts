@@ -165,6 +165,7 @@ function fixedAgentConfig(
   if (chatType === 'p2p') throw Error('私聊不固定 Agent 配置');
   const config = data.agentConfigs.find((c) => c.id === configId);
   if (!config) throw Error('Agent 配置不存在');
+  if (config.apiOnly) throw Error('「只给接口运行用」的 Agent 配置不能固定给群');
   if (access === 'members' && !config.openToMembers)
     throw Error('这个群允许群成员说话，只能固定对群成员开放的 Agent 配置');
   return { agentConfigId: config.id };
@@ -182,7 +183,9 @@ function residentOf(chatType: Binding['chatType'], resident: unknown, data: Bind
   if (chatType !== 'p2p') throw Error('群聊不能设置常驻 Agent');
   if (!project || !config) throw Error('常驻 Agent 要同时选项目和 Agent 配置');
   if (!data.projects.some((p) => p.id === projectId)) throw Error('项目不存在');
-  if (!data.agentConfigs.some((c) => c.id === agentConfigId)) throw Error('Agent 配置不存在');
+  const configured = data.agentConfigs.find((c) => c.id === agentConfigId);
+  if (!configured) throw Error('Agent 配置不存在');
+  if (configured.apiOnly) throw Error('「只给接口运行用」的 Agent 配置不能做常驻 Agent');
   return { resident: { projectId: projectId as string, agentConfigId: agentConfigId as string } };
 }
 // A binding routes one chat of an app to a default project, a group's; every topic in that chat gets an agent of its own, whose

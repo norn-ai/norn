@@ -33,7 +33,17 @@ export type App = {
 // The agent kinds that a binding starts in its topics, and the permission modes of a Claude binding (see platform.ts).
 export const agentKinds = ['claude', 'codex', 'agy'] as const;
 export type Kind = (typeof agentKinds)[number];
-export type PermissionMode = 'default' | 'auto' | 'bypassPermissions';
+// dontAsk refuses what is not allowed in advance without asking, which an agent that nobody watches needs; only Claude has it.
+export const permissionModes = ['default', 'auto', 'bypassPermissions', 'dontAsk'] as const;
+export type PermissionMode = (typeof permissionModes)[number];
+// A command that a Claude configuration may run (see allowedCommands of AgentConfig): a program name followed by fixed words, such as helper or
+// mkdir -p images, single-spaced and without a character that a shell or the permission rule of Claude would read as more than a word. The
+// control plane checks it when a configuration is saved and the client again when it starts the agent, so both share this one definition.
+export const allowedCommandPattern = /^[A-Za-z0-9_][\w.+-]*(?: [\w.+=:@/,-]+){0,7}$/;
+export const allowedCommandLimit = 20;
+export const allowedCommandLength = 200;
+export const isAllowedCommand = (c: unknown): c is string =>
+  typeof c === 'string' && c.length <= allowedCommandLength && allowedCommandPattern.test(c);
 // How the topics of a project share its directory: each in a directory of its own, or all in one.
 export type WorkMode = 'isolated' | 'shared';
 // A project (see projects.ts): a name, a one-line description for routing, an optional standing prompt for every agent started in the
@@ -57,7 +67,8 @@ export type Project = {
 // An agent configuration (see agent-configs.ts): the kind of agent, its model and, for Claude, its permission mode and the commands it may
 // run, on one machine. The machine is what selects the model environment. A Claude configuration always has a permission mode. description
 // says what tasks it is for, which the model reads when it picks the configuration of a start (see routing.ts); openToMembers marks one that
-// a topic opened by a member of a group may run as.
+// a topic opened by a member of a group may run as. apiOnly marks one that only a run through the interface may use (see ApiRuns): routing,
+// bridge-task, bindings, the default and the resident agent never pick or fix it.
 export type AgentConfig = {
   id: string;
   name: string;
@@ -68,6 +79,7 @@ export type AgentConfig = {
   allowedCommands?: string[];
   description?: string;
   openToMembers?: true;
+  apiOnly?: true;
 };
 // A person who wrote to the bot, in the ids of the open platform: id and name as Feishu gives them (the name is missing when Bridge cannot read
 // the chat's members), and whether the person is an owner of the app (see isOwner in access.ts). Another bot that @-mentioned the bot is

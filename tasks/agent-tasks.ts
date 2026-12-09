@@ -280,6 +280,8 @@ export class AgentTasks {
     const config = this.store.data.agentConfigs.find((c) => c.name === named);
     if (!config)
       throw Error(`没有名为「${named}」的 Agent 配置。用 bridge-task targets 看现在能启动的配置，照列出的名称写`);
+    if (config.apiOnly)
+      throw Error(`Agent 配置「${named}」只给接口运行用，话题不能用它。用 bridge-task targets 看现在能启动的配置`);
     try {
       chosenConfig(this.store.data, this.deps.online, {
         id: config.id,

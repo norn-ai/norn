@@ -564,8 +564,10 @@ test("bridge-task ask refuses, before anything is posted and with nothing left b
       requests: {},
       down: coded('client_offline', '机器 machine-e 离线：它的 Bridge 客户端没有连上'),
     };
+    f.store.data.agentConfigs.push({ ...routeConfig, id: 'c-api', name: '接口用', apiOnly: true });
     const cases: [object, RegExp][] = [
       [{ project: 'webapp' }, /「评审群」的话题都在项目「work」里.*--project/s],
+      [{ chat: undefined, agentConfig: '接口用' }, /Agent 配置「接口用」只给接口运行用.*bridge-task targets/s],
       [{ agentConfig: 'machine-b · Claude' }, /这个群固定用 Agent 配置「评审用」/],
       [
         { chat: undefined, agentConfig: '停用机器上的' },

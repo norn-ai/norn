@@ -2,14 +2,13 @@ import { text, uuid, oneOf, isRecord } from '../store/core.ts';
 import { kinds } from '../feishu/adoption.ts';
 import { descriptionText } from './projects.ts';
 import type { Store } from '../store/core.ts';
-import { agentKinds } from '../store/state.ts';
+import { agentKinds, permissionModes, isAllowedCommand, allowedCommandLimit } from '../store/state.ts';
 import type { Machine, AgentConfig, Kind, PermissionMode, State } from '../store/state.ts';
 // Agent configurations (see AgentConfig in state.ts): what a topic's agent runs as, on which machine. The machine selects the model
 // environment, so the configuration, not the project, names it.
-// Claude permission modes: default sends the confirmations Claude asks for to Feishu as cards, auto lets Claude decide and rarely asks.
-// Codex and Antigravity (agy) have none.
-const permissionModes: PermissionMode[] = ['default', 'auto', 'bypassPermissions'];
-function claudeMode(v: unknown) {
+// Claude permission modes: default sends the confirmations Claude asks for to Feishu as cards, auto lets Claude decide and rarely asks, and
+// dontAsk refuses whatever the allowed commands and tools do not cover without asking anyone. Codex and Antigravity (agy) have none.
+function claudeMode(v: unknown): PermissionMode {
   if (!oneOf(permissionModes, v)) throw Error('权限模式无效');
   return v;
 }
@@ -20,30 +19,29 @@ export const configName = (m: Pick<Machine, 'name'>, kind: Kind, model?: string)
   [m.name, kinds[kind], model].filter(Boolean).join(' · ');
 // A model is named as the agent takes it on its command line, such as sonnet or gpt-5.1-codex, and never starts with a dash.
 const modelName = /^[A-Za-z0-9][A-Za-z0-9._:\/[\]-]{0,99}$/;
-// A command is one program name, such as helper: the commands that may run are those of this name followed by anything.
-const commandName = /^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/;
-const commandLimit = 20;
 function model(v: unknown) {
   if (v == null || v === '') return undefined;
   if (typeof v !== 'string' || !modelName.test(v.trim())) throw Error('模型名称无效');
   return v.trim();
 }
+// The commands that a configuration may run (see isAllowedCommand): each is a program name, such as helper, or a program name with fixed words,
+// such as mkdir -p images. What may run is that command, with or without more arguments.
 function commands(v: unknown) {
   if (v == null) return [];
-  if (!Array.isArray(v) || v.length > commandLimit || v.some((x) => typeof x !== 'string' || !commandName.test(x)))
+  if (!Array.isArray(v) || v.length > allowedCommandLimit || !v.every(isAllowedCommand))
     throw Error('可执行的命令无效');
   return [...new Set<string>(v)];
 }
-// Whether the switch 成员开的话题可以用 is on. Leaving it out means off.
-function openToMembers(v: unknown) {
+// Whether the switch that field names is on, such as 成员开的话题可以用 (openToMembers) or 只给接口运行用 (apiOnly). Leaving it out means off.
+function switchOf(v: unknown, field: string) {
   if (v == null) return false;
-  if (typeof v !== 'boolean') throw Error('字段无效：openToMembers');
+  if (typeof v !== 'boolean') throw Error(`字段无效：${field}`);
   return v;
 }
 // The configuration that b describes, once checked: a new one, or old changed. A Claude configuration has a permission mode, default
 // without one, and may restrict the commands its agent runs (the client enforces it, see prepareLaunch in link.ts); a mode that comes with
-// another kind is dropped, commands are refused. The name defaults to configName and is unique. The description is checked like a project's,
-// since the model reads both when it routes a task; an empty description and a members switch that is off are left out.
+// another kind is dropped, except dontAsk, which is refused, and commands are refused too. The name defaults to configName and is unique. The description is checked like a project's,
+// since the model reads both when it routes a task; an empty description and a switch that is off are left out.
 export function normalizeAgentConfig(
   b: {
     name?: unknown;
@@ -54,6 +52,7 @@ export function normalizeAgentConfig(
     allowedCommands?: unknown;
     description?: unknown;
     openToMembers?: unknown;
+    apiOnly?: unknown;
     [field: string]: unknown;
   },
   data: Pick<State, 'machines' | 'agentConfigs'>,
@@ -66,7 +65,9 @@ export function normalizeAgentConfig(
   const allowed = commands(b.allowedCommands);
   if (allowed.length && b.kind !== 'claude') throw Error('只有 Claude 可以限制可执行的命令');
   const description = descriptionText(b.description);
-  const forMembers = openToMembers(b.openToMembers);
+  const forMembers = switchOf(b.openToMembers, 'openToMembers');
+  const forApiOnly = switchOf(b.apiOnly, 'apiOnly');
+  if (b.kind !== 'claude' && b.permissionMode === 'dontAsk') throw Error('只有 Claude 可以用 dontAsk 权限模式');
   const name = b.name == null || b.name === '' ? configName(machine, b.kind, named) : text(b.name, 60);
   if (data.agentConfigs.some((c) => c.id !== old?.id && c.name === name)) throw Error('已有同名的 Agent 配置');
   return {
@@ -79,6 +80,7 @@ export function normalizeAgentConfig(
     ...(allowed.length && { allowedCommands: allowed }),
     ...(description && { description }),
     ...(forMembers && { openToMembers: true }),
+    ...(forApiOnly && { apiOnly: true }),
   };
 }
 // The bindings that fix configuration config, which every start of their chats runs as.
@@ -89,8 +91,23 @@ const bindingNames = (bindings: { name: string }[]) => bindings.map((x) => x.nam
 const appsFixing = (data: Pick<State, 'apps'>, config: AgentConfig) =>
   data.apps.filter((a) => a.unboundGroups?.agentConfigId === config.id);
 const appNames = (apps: { name: string }[]) => apps.map((a) => a.name).join('、');
+// Refuses to make a configuration that something already runs as one for the interface only: a binding or an app that fixes it, the resident
+// agent of a direct chat, or the default. What they fix would stop starting topics, and a topic of a chat must never run as it.
+function refuseApiOnlyWhenReferenced(
+  data: Pick<State, 'bindings' | 'apps' | 'defaultAgentConfigId'>,
+  config: AgentConfig,
+) {
+  const fixing = bindingsFixing(data, config);
+  if (fixing.length) throw Error(`${bindingNames(fixing)} 固定用这个配置，不能改成「只给接口运行用」`);
+  const apps = appsFixing(data, config);
+  if (apps.length) throw Error(`${appNames(apps)} 的「未绑定的群」设置固定用这个配置，不能改成「只给接口运行用」`);
+  const resident = data.bindings.filter((x) => x.resident?.agentConfigId === config.id);
+  if (resident.length) throw Error(`${bindingNames(resident)}的常驻 Agent 用这个配置，不能改成「只给接口运行用」`);
+  if (data.defaultAgentConfigId === config.id) throw Error('这是默认的 Agent 配置，不能改成「只给接口运行用」');
+}
 // Creates the configuration that b describes, or changes the one that b.id names (see normalizeAgentConfig), and saves it. Resolves to it.
-// A configuration created while there is no default becomes the default, so that there is one whenever there is a configuration.
+// A configuration created while there is no default becomes the default, so that there is one whenever there is a configuration, unless it is
+// for the interface only, which is never the default.
 export function saveAgentConfig(store: Store, b: Parameters<typeof normalizeAgentConfig>[0]) {
   const old = b.id === undefined ? undefined : store.data.agentConfigs.find((c) => c.id === b.id);
   if (b.id !== undefined && !old) throw Error('Agent 配置不存在');
@@ -101,13 +118,14 @@ export function saveAgentConfig(store: Store, b: Parameters<typeof normalizeAgen
     const apps = appsFixing(store.data, old).filter((a) => a.unboundGroups?.access === 'members');
     if (apps.length) throw Error(`${appNames(apps)} 的「未绑定的群」设置固定用这个配置，不能取消对群成员开放`);
   }
+  if (config.apiOnly && !old?.apiOnly) refuseApiOnlyWhenReferenced(store.data, config);
   if (old) {
-    for (const k of ['model', 'permissionMode', 'allowedCommands', 'description', 'openToMembers'] as const)
+    for (const k of ['model', 'permissionMode', 'allowedCommands', 'description', 'openToMembers', 'apiOnly'] as const)
       delete old[k];
     Object.assign(old, config);
   } else {
     store.data.agentConfigs.push(config);
-    if (!store.data.defaultAgentConfigId) store.data.defaultAgentConfigId = config.id;
+    if (!store.data.defaultAgentConfigId && !config.apiOnly) store.data.defaultAgentConfigId = config.id;
   }
   store.save();
   return old ?? config;
@@ -141,6 +159,7 @@ function fixedConfig(
   const config = data.agentConfigs.find((c) => c.id === fixedId);
   if (!config) throw fixedConfigError('fixed_config_missing', `${holder}不存在`);
   const named = `${holder}「${config.name}」`;
+  if (config.apiOnly) throw fixedConfigError('fixed_config_missing', `${named}只给接口运行用，话题不能用它`);
   if (members && !config.openToMembers)
     throw fixedConfigError('fixed_config_not_for_members', `${named}没有对群成员开放`);
   const machine = data.machines.find((m) => m.id === config.machineId);
@@ -187,7 +206,8 @@ export function startableConfigs(
   { members, fixedConfigId, unattended = false }: { members: boolean; fixedConfigId?: string; unattended?: boolean },
 ) {
   if (fixedConfigId) return [fixedConfig(data, online, fixedConfigId, members)];
-  const allowed = members ? data.agentConfigs.filter((c) => c.openToMembers) : data.agentConfigs;
+  const topicConfigs = data.agentConfigs.filter((c) => !c.apiOnly);
+  const allowed = members ? topicConfigs.filter((c) => c.openToMembers) : topicConfigs;
   if (members && !allowed.length) throw Object.assign(Error(noConfigForMembers), { code: 'no_member_configs' });
   const startable = allowed.filter((c) => {
     const machine = data.machines.find((m) => m.id === c.machineId);
@@ -234,12 +254,14 @@ export function chosenConfigText(config: AgentConfig, choice?: ConfigChoice) {
 export function setDefaultAgentConfig(store: Store, id: unknown) {
   const config = store.data.agentConfigs.find((c) => c.id === id);
   if (!config) throw Error('Agent 配置不存在');
+  if (config.apiOnly) throw Error('「只给接口运行用」的 Agent 配置不能设为默认');
   store.data.defaultAgentConfigId = config.id;
   store.save();
 }
 // Removes a configuration, unless a binding fixes it, an app's unboundGroups default fixes it, the resident agent of a direct chat runs
 // as it, or a topic of it is starting or running, which still need it. The default goes only
-// as the last configuration; while there are others, one of them has to become the default first.
+// as the last configuration; while there are others that can be the default (those that are not for the interface only), one of them has to
+// become the default first.
 export function removeAgentConfig(store: Store, id: unknown) {
   const { data } = store;
   const config = data.agentConfigs.find((c) => c.id === id);
@@ -251,7 +273,8 @@ export function removeAgentConfig(store: Store, id: unknown) {
   const resident = data.bindings.filter((x) => x.resident?.agentConfigId === config.id);
   if (resident.length) throw Error(`${bindingNames(resident)}的常驻 Agent 用这个配置，不能删除`);
   const isDefault = data.defaultAgentConfigId === config.id;
-  if (isDefault && data.agentConfigs.length > 1) throw Error('这是默认的 Agent 配置，先把另一套设为默认再删除。');
+  if (isDefault && data.agentConfigs.some((c) => c !== config && !c.apiOnly))
+    throw Error('这是默认的 Agent 配置，先把另一套设为默认再删除。');
   if (data.topics.some((t) => t.agentConfigId === config.id && ['starting', 'ready'].includes(t.state)))
     throw Error('该 Agent 配置还有进行中的话题');
   data.agentConfigs = data.agentConfigs.filter((c) => c !== config);

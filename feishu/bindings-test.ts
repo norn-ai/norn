@@ -325,3 +325,26 @@ test("an app's unboundGroups default that fixes a project or an agent configurat
     f.close();
   }
 });
+
+test('a binding, the unboundGroups default of an app and the resident agent of a direct chat refuse an agent configuration that is for runs through the interface only', () => {
+  const configs: AgentConfig[] = [{ id: 'c-api', name: '接口用', machineId: 'm', kind: 'claude', apiOnly: true }];
+  const data = bindingData([], configs);
+  const chat = { appId: 'a', chatId: 'oc_1', chatType: 'group' as const };
+  assert.throws(
+    () => normalizeBinding({ name: '群', defaultProjectId: 'p', agentConfigId: 'c-api' }, chat, data),
+    /^Error: 「只给接口运行用」的 Agent 配置不能固定给群$/,
+  );
+  assert.throws(
+    () => normalizeUnboundGroups({ projectId: 'p', agentConfigId: 'c-api' }, data),
+    /^Error: 「只给接口运行用」的 Agent 配置不能固定给群$/,
+  );
+  assert.throws(
+    () =>
+      normalizeBinding(
+        { name: '私聊', resident: { projectId: 'p', agentConfigId: 'c-api' } },
+        { ...chat, chatType: 'p2p' },
+        data,
+      ),
+    /^Error: 「只给接口运行用」的 Agent 配置不能做常驻 Agent$/,
+  );
+});

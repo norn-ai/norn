@@ -7,7 +7,7 @@ import { invalid, refused, local, gitRunner, excludeFromGit } from './machine-to
 import type { Git } from './machine-tools.ts';
 import { resumableKinds } from './link.ts';
 import type { Methods, ClientApi } from './link.ts';
-import { agentKinds } from '../store/state.ts';
+import { agentKinds, permissionModes, isAllowedCommand } from '../store/state.ts';
 import { hasAgyConversation, hasClaudeSession, hasCodexSession, isSessionUuid } from './transcript.ts';
 // prepareLaunch (see ClientApi in link.ts): what an agent needs on this machine before the runtime starts it in a directory, and the arguments
 // that make it use the model, the permission mode, the limits and the trust of the directory that its configuration names, and resume the
@@ -15,9 +15,8 @@ import { hasAgyConversation, hasClaudeSession, hasCodexSession, isSessionUuid } 
 // what keeps the agent from asking whoever is on the other side of a Feishu topic to confirm a folder, which no one there could answer.
 // Verified on the real CLIs on 2026-11-09. It uses only Node's built-in modules, like the client.
 
-// What goes after --model and in a settings file, and what a command is called: names, never an option or something a shell would split.
-const modelName = /^[A-Za-z0-9][\w.:/@+[\]-]*$/,
-  commandName = /^[A-Za-z0-9_][\w.+-]*$/;
+// What goes after --model and in a settings file: a name, never an option or something a shell would split.
+const modelName = /^[A-Za-z0-9][\w.:/@+[\]-]*$/;
 // Claude reads the folder trust from here. A running Claude rewrites the file whenever it likes, so this changes it in one step that
 // reads it and replaces it, and writes nothing when the trust is there.
 const claudeFile = (env: NodeJS.ProcessEnv) => path.join(env.CLAUDE_CONFIG_DIR || os.homedir(), '.claude.json');
@@ -154,11 +153,13 @@ export function launchMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, 
     async prepareLaunch({ kind, model, permissionMode, allowedCommands, dir: given, resume, prompt, timeoutMs }) {
       if (!agentKinds.includes(kind)) throw invalid('kind');
       if (model !== undefined && (typeof model !== 'string' || !modelName.test(model))) throw invalid('model');
-      if (permissionMode !== undefined && !['default', 'auto', 'bypassPermissions'].includes(permissionMode))
+      if (permissionMode !== undefined && !(permissionModes as readonly string[]).includes(permissionMode))
         throw invalid('permissionMode');
+      if (permissionMode === 'dontAsk' && kind !== 'claude')
+        throw invalid('permissionMode：只有 Claude 可以用 dontAsk');
       if (
         allowedCommands !== undefined &&
-        (!Array.isArray(allowedCommands) || !allowedCommands.every((c) => typeof c === 'string' && commandName.test(c)))
+        (!Array.isArray(allowedCommands) || !allowedCommands.every(isAllowedCommand))
       )
         throw invalid('allowedCommands');
       const commands = allowedCommands ?? [];

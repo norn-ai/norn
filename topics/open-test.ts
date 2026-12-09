@@ -11,6 +11,7 @@ import {
   openedExited,
   openedHeading,
   openerFixture,
+  routeConfig,
   route,
   selfBindFixture,
 } from '../testing/fixtures.ts';
@@ -179,10 +180,12 @@ test('bridge-task open refuses a project or an agent configuration that routing 
   const f = await openerFixture();
   try {
     const count = f.store.data.topics.length;
+    f.store.data.agentConfigs.push({ ...routeConfig, id: 'c-api', name: '接口用', apiOnly: true });
     const cases: [object, RegExp][] = [
       [{ project: '不存在' }, /没有名为「不存在」的项目.*bridge-task targets/s],
       [{ agentConfig: '不存在' }, /没有名为「不存在」的 Agent 配置.*bridge-task targets/s],
       [{ agentConfig: '停用机器上的' }, /指定的 Agent 配置「停用机器上的」所在的机器不在线.*bridge-task targets/s],
+      [{ agentConfig: '接口用' }, /Agent 配置「接口用」只给接口运行用，话题不能用它.*bridge-task targets/s],
       [{ chat: '评审群', agentConfig: 'machine-b · Claude' }, /这个群固定用 Agent 配置「评审用」/],
       [{ chat: '个人助手', project: 'webapp' }, /「个人助手」的话题都在项目「work」里.*--project/s],
       [{ project: 7 }, /需要 project/],
@@ -394,6 +397,8 @@ test('bridge-task targets lists the projects that open can name and the agent co
   const f = await openerFixture();
   try {
     f.store.data.agentConfigs[1].description = '评审合并请求';
+    // A configuration for runs through the interface only is not a target, though its machine is online.
+    f.store.data.agentConfigs.push({ ...routeConfig, id: 'c-api', name: '接口用', apiOnly: true });
     assert.deepEqual(await f.api.call(f.m, 'targets', { agent: 'a1' }), {
       projects: [
         { name: 'work', description: '' },
