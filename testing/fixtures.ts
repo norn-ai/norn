@@ -907,6 +907,9 @@ export function agentHistoryOf(
     ...overrides,
   });
 }
+// The runs of automation tasks that the agent tasks of a fixture without schedules see: no agent does one, so norn task end from an agent
+// without a topic is refused.
+export const noRuns = { reportByAgent: () => undefined };
 // norn task chats and bind: an agent in a pane that no topic holds binds itself to a new topic in a bound chat. The fake bot posts the root
 // messages as om_root_<n>; posted records them as [app id, chat id, card], and failing makes the next posts reject.
 export async function selfBindFixture() {
@@ -926,6 +929,7 @@ export async function selfBindFixture() {
     handovers: f.topics.handovers,
     tasks: f.tasks,
     history: agentHistoryOf(f),
+    runs: noRuns,
     app: f.deps.app,
     online: f.deps.online,
     send: async (a, chatId, content) => {
@@ -1376,6 +1380,7 @@ export async function askFixture() {
     handovers: f.topics.handovers,
     tasks: f.tasks,
     history: agentHistoryOf(f),
+    runs: noRuns,
     app: (id) => f.topics.app(id),
     online: f.deps.online,
     send: async (a, chatId, content) => {
@@ -1490,6 +1495,7 @@ export function residentOpener() {
     handovers: f.topics.handovers,
     tasks: f.tasks,
     history: agentHistoryOf(f),
+    runs: noRuns,
     app: f.deps.app,
     online: f.deps.online,
     send: async () => 'om_root_' + f.store.data.topics.length,

@@ -238,6 +238,7 @@ test('a message-triggered task runs on a bot message with message metadata attac
 
   // Finish the run.
   const activeAgent = f.store.data.schedules[0].active!.agent;
+  f.schedules.reportByAgent(f.machine, activeAgent, 'achieved', '已核查，无需通知');
   f.finishAgent(activeAgent, '已核查，无需通知');
   await f.schedules.sync(f.machine, await f.runtime.list(f.machine));
   assert.equal(f.schedules.runs(s.id)[0].outcome, 'done');

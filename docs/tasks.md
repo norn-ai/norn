@@ -19,9 +19,9 @@ norn task agents
 norn task history <话题 ID | Agent ID> [--limit <N>]
 ```
 
-`chats` 和 `bind` 给还没有话题的 Agent 用：`chats` 列出可以绑定的聊天，`bind` 把当前 Agent 绑定到一个新话题，和所有者用 `/adopt` 接管一样，是 Agent 自己绑定的那条路。`open` 和 `targets` 谁都能用：`open` 把一件事交给新的 Agent 另开一个话题去做，`targets` 列出 `open` 和 `ask` 能指定的项目和 Agent 配置。`list` 要在话题里用，列出这个话题开过的话题及其进展。`ask` 要在自己有话题的 Agent 里用，请另一个 Agent 做一件事并等它的回复，和 `open` 一样可以指定聊天、项目和 Agent 配置。`end` 只能在话题里用，结束当前话题的任务。`agents` 和 `history` 让 Agent 看别的 Agent 在做什么，见下面的「看别的 Agent」。
+`chats` 和 `bind` 给还没有话题的 Agent 用：`chats` 列出可以绑定的聊天，`bind` 把当前 Agent 绑定到一个新话题，和所有者用 `/adopt` 接管一样，是 Agent 自己绑定的那条路。`open` 和 `targets` 谁都能用：`open` 把一件事交给新的 Agent 另开一个话题去做，`targets` 列出 `open` 和 `ask` 能指定的项目和 Agent 配置。`list` 要在话题里用，列出这个话题开过的话题及其进展。`ask` 要在自己有话题的 Agent 里用，请另一个 Agent 做一件事并等它的回复，和 `open` 一样可以指定聊天、项目和 Agent 配置。`end` 在话题里结束当前话题的任务，在自动化任务的独立运行里报告这次运行的结果。`agents` 和 `history` 让 Agent 看别的 Agent 在做什么，见下面的「看别的 Agent」。
 
-没有话题的 Agent 用不了 `norn message`、`norn task` 和 `norn schedule`，因为 Bridge 按 Agent 找话题。除了所有者在话题里发 `/adopt` 接管（见[话题](topics.md)），Agent 也可以用 `bind` 自己绑定，用 `open` 另开话题，用 `ask` 请别的 Agent 做事。本文档讲这些命令和任务的结束、重新打开，以及控制面的处理。
+没有话题的 Agent 用不了 `norn message`、`norn task end` 和 `norn schedule`，因为 Bridge 按 Agent 找话题；自动化任务独立运行里的 Agent 例外，它可以用 `norn task end` 报告运行的结果，用 `norn schedule send` 以机器人身份发消息（见 [自动化任务](automation.md)）。除了所有者在话题里发 `/adopt` 接管（见[话题](topics.md)），Agent 也可以用 `bind` 自己绑定，用 `open` 另开话题，用 `ask` 请别的 Agent 做事。本文档讲这些命令和任务的结束、重新打开，以及控制面的处理。
 
 ## 结束任务（`end`）
 
@@ -31,11 +31,24 @@ norn task history <话题 ID | Agent ID> [--limit <N>]
   - 任务已经结束时拒绝。
   - `--achieved` 时任务还有等所有者确认或正在发送的交付（草稿）时拒绝，并告诉 Agent 草稿还在等所有者。
   - 否则把结束请求记在话题上，回答任务会在当前这一轮结束时结束。
+  - 调用的 Agent 没有话题时，看它是不是正在做一次自动化任务的独立运行（`Schedules.reportByAgent`，按「机器 + 引用」找，和 `norn schedule send` 一样）。是的话，把结果和原因记在这次运行上，回答这次运行会在当前这一轮结束时记为完成，或者记为失败并通知所有者，见下面的「独立运行里的 `end`」。都不是时拒绝，回答「这个 Agent 不属于任何进行中的飞书话题或自动化任务运行：norn task end 只能由飞书话题或自动化任务独立运行里的 Agent 运行」。
 - **什么时候生效**：Agent 通常在运行命令之后还会写最后一条回复，它是任务的产出，而任务核心拒绝已结束任务的产出，所以不立即结束。`Topics.sync` 在提出请求的那一轮结束、并且到这一轮为止的回复都已转发之后，才用记下的结果和原因结束任务并清掉请求；Agent 先退出时，在话题结束时生效。结束失败（期间出现了待确认的草稿、策略拒绝）时请求被清掉，记一条错误日志，话题里发一条「任务没有结束：<原因>」。请求之后所有者又发了消息，请求作废。
 - **助手转来的摘要**：任务结束时，话题上还在等的飞书摘要丢弃；任务结束以后，话题不在 `GET /api/topics/context` 的列表里，`POST /api/topics/digest` 回答 409 `topic_not_live`，直到所有者的下一条消息重新打开任务（见 [助手转交的飞书消息](api.md#助手转交的飞书消息)）。工作已经做完，摘要只会让 Agent 多花一轮处理没有人会跟进的事。
 - **话题里的显示**：任务结束时发「任务已完成：<原因>」或「任务已放弃：<原因>」，重新打开时发「任务已重新打开」，都是普通提示卡片。
 - **重新打开**：所有者的下一条消息（包括所有者的定时任务发进话题的那一条）在记为输入之前先重新打开已结束的任务；用 `norn message attach` 带进来的同事消息不会。已结束的任务上 `norn message reply` 和 `send` 被拒绝，提示任务已经结束。
 - **Agent 的说明**：平台上的 `norn` skill 里讲 `norn task` 的一节说明什么时候结束任务（目标达成且产出已交付，或者所有者说放弃）、结束在当前这一轮结束时生效，以及原因写一两句话。这个 skill 由管理员导入平台并设为默认加载。
+
+### 独立运行里的 `end`
+
+自动化任务的独立运行（见 [自动化任务](automation.md)）没有话题，也没有任务，`end` 在这里是 Agent 报告这次运行做没做成：
+
+- `--achieved`：做完了，检查后发现没有要做的事也算。这一轮结束时运行记为完成，原因记 Agent 写的结果。
+- `--dropped`：做不成。这一轮结束时运行记为失败，原因是「Agent 放弃了：<Agent 写的原因>」，并像别的失败一样通知所有者。
+- 不报告就结束这一轮的，运行记为失败，原因是「Agent 没有说明结果就结束了」，同样通知所有者。
+
+和话题里一样，报告不马上生效，也不停下 Agent：它之后照常写最终回复，最终回复在三种情况下都记为运行的结论。同一轮里报告多次，以最后一次为准。报告记在运行的 `active.report` 上，运行结束时用掉。Agent 用 `bind` 绑定了话题之后，这次运行交给了那个话题，`end` 结束的是那个话题的任务。
+
+由 Agent 报告，而不是由 Bridge 看这一轮有没有正常结束来判断，原因见 [自动化任务](automation.md) 的「独立运行」：一轮正常结束不说明事情做成了，Bridge 也不去判断回复的文字。
 
 ## Agent 自己绑定（`bind`）
 

@@ -314,6 +314,7 @@ const agentTasks = new AgentTasks(store, {
   handovers: topics.handovers,
   tasks,
   history: agentHistory,
+  runs: schedules,
   app: (id) => platforms.app(id),
   online: (m) => clients.online(m.id),
   send: (...args) => platforms.send(...args),

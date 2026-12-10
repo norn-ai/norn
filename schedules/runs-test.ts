@@ -3,9 +3,12 @@ import { Store } from '../store/core.ts';
 import { namingPrompt } from '../topics/worktree-branch.mjs';
 import { startableConfigs } from '../topics/agent-configs.ts';
 import { Schedules } from './schedules.ts';
+import { AgentTasks } from '../tasks/agent-tasks.ts';
 import type { Binding, Schedule, AgentConfig, Project } from '../store/state.ts';
+import type { Outcome } from '../tasks/task-types.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
 import {
+  agentHistoryOf,
   allowed,
   assert,
   at,
@@ -34,6 +37,29 @@ const runNotice = (s: Schedule, n: number, time: string) => {
   const text = `定时任务 ${s.id.slice(0, 8)} · 第 ${n} 次运行 · ${time}\n${s.task}`;
   return notice(text, text.replace(/\s+/g, ' '));
 };
+// norn task end as agent sends it through the client of machine f.m: the agent tasks of schedule fixture f, which find the run that the
+// agent does through f.schedules.
+function endAs(f: ReturnType<typeof scheduleFixture>, agent: string, outcome: Outcome, reason: string) {
+  const api = new AgentTasks(f.store, {
+    topics: f.topics,
+    lifecycle: f.topics.lifecycle,
+    adoption: f.topics.adoption,
+    handovers: f.topics.handovers,
+    tasks: f.tasks,
+    history: agentHistoryOf(f),
+    runs: f.schedules,
+    app: f.deps.app,
+    online: f.deps.online,
+    send: async () => 'om_root',
+  });
+  return api.call(f.m, 'end', { agent, outcome, reason });
+}
+// The agent of the first run of schedule fixture f ends its turn with text as its final reply, as the runtime then lists it.
+function endTurn(f: ReturnType<typeof scheduleFixture>, text: string) {
+  const [agent] = f.rt.agents;
+  f.rt.replies[agent.ref] = [{ seq: 1, text, truncated: false }];
+  Object.assign(agent, { replySeq: 1, status: 'done', stateSeq: agent.stateSeq + 1 });
+}
 // The configurations that a run in the background may be routed to: Claude in the default permission mode stops at a prompt in the terminal
 // for every command that is not allowed in advance, and nobody is there to answer it.
 const unattendedFixture = (modes: Record<string, AgentConfig['permissionMode']>) => {
@@ -57,7 +83,7 @@ const unattendedFixture = (modes: Record<string, AgentConfig['permissionMode']>)
   });
   return f;
 };
-test('at its time a schedule in mode run starts an agent without a topic or chat message, records its final reply as conclusion when the turn ends, closes the agent and cleans up its isolated workspace', async () => {
+test('at its time a schedule in mode run starts an agent without a topic or chat message, and once the agent reported the job done and its turn ended, records the run as done with its final reply as conclusion, closes the agent and cleans up its isolated workspace', async () => {
   const f = scheduleFixture();
   withProjects(f, webapp);
   f.b.defaultProjectId = 'g';
@@ -80,9 +106,12 @@ test('at its time a schedule in mode run starts an agent without a topic or chat
     assert.match(promptText, /不会发到飞书群里/);
     assert.match(promptText, /norn schedule send --text/);
     assert.match(promptText, /norn task bind/);
+    assert.match(promptText, /norn task end --achieved --reason/);
+    assert.match(promptText, /norn task end --dropped --reason/);
     assert.match(promptText, /总结昨天的提交/);
     assert.equal(f.store.data.schedules[0].active?.state, 'running');
     assert.equal(f.schedules.runs(s.id)[0].outcome, 'running');
+    await endAs(f, 'a1', 'achieved', '检查过了，一切正常');
     // Simulate agent finishing its turn with a reply.
     f.rt.replies['a1'] = [{ seq: 1, text: '一切正常，无需通知', truncated: false }];
     f.rt.agents[0].replySeq = 1;
@@ -104,9 +133,108 @@ test('at its time a schedule in mode run starts an agent without a topic or chat
         outcome: 'done',
         n: 1,
         endedAt: at('2026-11-06T09:01:00+08:00'),
+        reason: '检查过了，一切正常',
         conclusion: '一切正常，无需通知',
       },
     ]);
+  } finally {
+    f.close();
+  }
+});
+test('a run whose agent reported with norn task end that the job cannot be done fails with its reason once its turn ends, keeps its final reply, and its owner is told, never the group', async () => {
+  const f = scheduleFixture();
+  try {
+    f.at('2026-11-06T09:00:00+08:00');
+    const s = f.schedules.add({ ...daily, cron: '*/5 * * * *' });
+    f.at('2026-11-06T09:05:00+08:00');
+    await f.schedules.tick();
+    // The latest report of the agent counts.
+    await endAs(f, 'a1', 'achieved', '周报写好了');
+    assert.deepEqual(await endAs(f, 'a1', 'dropped', '周报目录没有写权限'), {
+      schedule: s.id,
+      run: 1,
+      outcome: 'dropped',
+      reason: '周报目录没有写权限',
+    });
+    // The report does not stop the agent: the run goes on until the turn ends.
+    assert.equal(f.schedules.runs(s.id)[0].outcome, 'running');
+    assert.deepEqual(
+      f.rt.calls.filter((c) => c[0] === 'close'),
+      [],
+    );
+    endTurn(f, '没能写入周报目录，权限被拒绝');
+    await f.schedules.sync(f.m, f.rt.agents);
+    const [run] = f.schedules.runs(s.id);
+    assert.deepEqual([run.outcome, run.conclusion], ['failed', '没能写入周报目录，权限被拒绝']);
+    assert.match(run.reason!, /周报目录没有写权限/);
+    assert.deepEqual(
+      f.posted.map(([appId, to]) => [appId, to]),
+      [[allowed.id, 'ou_user']],
+    );
+    assert.match(JSON.stringify(f.posted[0][2]), /运行失败（个人助手 · 第 1 次[^"]*周报目录没有写权限/);
+  } finally {
+    f.close();
+  }
+});
+test('a run whose agent ends its turn without reporting the outcome with norn task end fails for that reason, keeps its final reply, and its owner is told', async () => {
+  const f = scheduleFixture();
+  try {
+    f.at('2026-11-06T09:00:00+08:00');
+    const s = f.schedules.add({ ...daily, cron: '*/5 * * * *' });
+    f.at('2026-11-06T09:05:00+08:00');
+    await f.schedules.tick();
+    endTurn(f, '所有命令都被拒绝了，什么也没有写');
+    await f.schedules.sync(f.m, f.rt.agents);
+    const [run] = f.schedules.runs(s.id);
+    assert.deepEqual(
+      [run.outcome, run.reason, run.conclusion],
+      ['failed', 'Agent 没有说明结果就结束了', '所有命令都被拒绝了，什么也没有写'],
+    );
+    assert.equal(f.store.data.schedules[0].active, undefined);
+    assert.deepEqual(
+      f.posted.map(([appId, to]) => [appId, to]),
+      [[allowed.id, 'ou_user']],
+    );
+    assert.match(JSON.stringify(f.posted[0][2]), /运行失败（个人助手 · 第 1 次[^"]*Agent 没有说明结果就结束了/);
+  } finally {
+    f.close();
+  }
+});
+test('a run whose agent reported the job done but then went away fails as one whose agent exited, and its owner is told', async () => {
+  const f = scheduleFixture();
+  try {
+    f.at('2026-11-06T09:00:00+08:00');
+    const s = f.schedules.add({ ...daily, cron: '*/5 * * * *' });
+    f.at('2026-11-06T09:05:00+08:00');
+    await f.schedules.tick();
+    await endAs(f, 'a1', 'achieved', '周报写好了');
+    f.rt.agents = [];
+    await f.schedules.sync(f.m, f.rt.agents);
+    const [run] = f.schedules.runs(s.id);
+    assert.deepEqual([run.outcome, run.reason], ['failed', 'Agent 会话意外退出']);
+    assert.deepEqual(
+      f.posted.map(([appId, to]) => [appId, to]),
+      [[allowed.id, 'ou_user']],
+    );
+  } finally {
+    f.close();
+  }
+});
+test('norn task end from an agent that has neither a topic nor a run is refused, and so is one from the agent of a run that has ended', async () => {
+  const f = scheduleFixture();
+  try {
+    f.at('2026-11-06T09:00:00+08:00');
+    const s = f.schedules.add({ ...daily, cron: '*/5 * * * *' });
+    f.at('2026-11-06T09:05:00+08:00');
+    await f.schedules.tick();
+    const refusal = /这个 Agent 不属于任何进行中的飞书话题或自动化任务运行/;
+    await assert.rejects(endAs(f, 'a9', 'achieved', '周报写好了'), refusal);
+    await endAs(f, 'a1', 'achieved', '周报写好了');
+    endTurn(f, '周报写好了');
+    await f.schedules.sync(f.m, f.rt.agents);
+    assert.equal(f.schedules.runs(s.id)[0].outcome, 'done');
+    await assert.rejects(endAs(f, 'a1', 'dropped', '不做了'), refusal);
+    assert.equal(f.schedules.runs(s.id)[0].outcome, 'done');
   } finally {
     f.close();
   }
@@ -191,6 +319,7 @@ test('a schedule in mode run skips a time while its previous run is still active
       ],
     );
     // Finish run 1
+    await endAs(f, 'a1', 'achieved', '第一次已经做完');
     f.rt.agents[0].status = 'done';
     f.rt.agents[0].stateSeq += 1;
     await f.schedules.sync(f.m, f.rt.agents);
@@ -227,6 +356,7 @@ test('norn schedule send posts a bot message with real @ mentions into the bound
     // Non-schedule agent cannot call sendByAgent
     await assert.rejects(f.schedules.sendByAgent(f.m, 'other', 'hi'), /当前 Agent 不是正在运行的独立定时任务/);
     // Finish run 1
+    await endAs(f, 'a1', 'achieved', '已提醒张三');
     f.rt.agents[0].status = 'done';
     f.rt.agents[0].stateSeq += 1;
     await f.schedules.sync(f.m, f.rt.agents);

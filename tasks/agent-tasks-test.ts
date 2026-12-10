@@ -7,7 +7,7 @@ import { AgentTasks } from './agent-tasks.ts';
 import { notice as noticeCard } from '../feishu/message-cards.ts';
 import type { App, Machine } from '../store/state.ts';
 import type { FakeRuntimes } from '../testing/fake-runtime.ts';
-import { agentHistoryOf, assert, list, readyTopic, taskView } from '../testing/fixtures.ts';
+import { agentHistoryOf, assert, list, noRuns, readyTopic, taskView } from '../testing/fixtures.ts';
 // norn task end: the request of the agent is kept on its topic and applied when its turn ends.
 const taskRequests = (f: {
   store: Store;
@@ -24,6 +24,7 @@ const taskRequests = (f: {
     handovers: f.topics.handovers,
     tasks: f.tasks,
     history: agentHistoryOf(f),
+    runs: noRuns,
     app: f.deps.app,
     online: f.deps.online,
     send: async () => 'om_root',
@@ -63,7 +64,10 @@ test("norn task end refuses an unknown operation, a bad outcome or reason, a pan
     await assert.rejects(api.call(f.m, 'end', { ...endAsk, outcome: 'done' }), /结果无效/);
     for (const reason of [undefined, '  ', 7])
       await assert.rejects(api.call(f.m, 'end', { ...endAsk, reason }), /需要说明原因/);
-    await assert.rejects(api.call(f.m, 'end', { ...endAsk, agent: 'w9:p9' }), /不属于任何进行中的飞书话题：norn task/);
+    await assert.rejects(
+      api.call(f.m, 'end', { ...endAsk, agent: 'w9:p9' }),
+      /不属于任何进行中的飞书话题或自动化任务运行/,
+    );
     await stuckDelivery(f);
     await assert.rejects(api.call(f.m, 'end', endAsk), /还有草稿在等所有者确认/);
     assert.equal(f.t.endRequest, undefined);

@@ -29,11 +29,13 @@ import type {
   Mode,
   Project,
   Run,
+  RunReport,
   Schedule,
   Topic,
   TriggerKind,
   TriggerMessage,
 } from '../store/state.ts';
+import type { Outcome } from '../tasks/task-types.ts';
 import type { Routed } from '../topics/agent-start.ts';
 import type { ConsoleSchedule } from '../server/console-state.ts';
 import type { Topics } from '../topics/topics.ts';
@@ -46,7 +48,8 @@ import type { AskModel } from '../topics/model.ts';
 // Schedules: besides a person's message, the other way that work reaches the agents of a binding. At each time of its cron expression in
 // its time zone (see cron.ts) a schedule either runs a fresh agent without a Feishu topic (mode run: Bridge follows the agent to the end
 // of its turn, records its final reply as the run's conclusion, closes the agent and cleans up its temporary workspace; the agent posts to
-// the bound chat only when it calls norn schedule send) or gives its task to the agent of one topic of the binding (mode into).
+// the bound chat only when it calls norn schedule send, and says with norn task end whether the job was done, which alone decides whether
+// the run is done or failed) or gives its task to the agent of one topic of the binding (mode into).
 export const modes: Record<Mode, string> = { run: '独立运行', into: '发进话题' };
 
 // Whether v names a mode: a string that is the name of a property of modes.
@@ -95,6 +98,18 @@ const endedReason = '话题当前没有运行中的 Agent 会话，定时任务�
 const residentIntoReason = '常驻 Agent 每天换新会话，不能把定时任务投进它的会话；请用独立运行（run）模式';
 const unboundReason = '会话绑定已移除，定时任务已暂停';
 const missedReason = 'Bridge 当时没有运行';
+// Why a topic-less run whose turn ended fails when its agent did not report the outcome with norn task end: an agent that could do nothing,
+// such as one whose every command was refused, ends its turn as normally as one that did the job, and only the agent knows which it was.
+const unreportedReason = 'Agent 没有说明结果就结束了';
+const droppedReason = (reason: string) => `Agent 放弃了：${reason}`;
+
+// How a topic-less run whose turn ended ends, by the latest report of its agent: done with the result that the agent wrote when it reported
+// the job achieved, failed with the agent's reason when it reported it dropped, and failed with unreportedReason when it reported nothing.
+function settledBy(report: RunReport | undefined): { outcome: 'done' | 'failed'; reason: string } {
+  if (!report) return { outcome: 'failed', reason: unreportedReason };
+  if (report.outcome === 'achieved') return { outcome: 'done', reason: report.reason };
+  return { outcome: 'failed', reason: droppedReason(report.reason) };
+}
 
 const localTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const runTimeText = (s: Schedule, due: number) => when(due, s.timeZone ?? localTimeZone());
@@ -137,8 +152,9 @@ function runPrompt(s: Schedule, b: Binding, n: number, due: number, options: Run
   return [
     header,
     '你在自动化任务的一次独立运行中，没有飞书话题，你的最终回复不会发到飞书群里，只会被 Bridge 记为这次运行的结论；本轮结束后你的会话会被关闭。',
-    `- 有需要通知聊天成员的内容时，运行 \`norn schedule send --text <正文>\` 以机器人身份发到绑定聊天「${b.name}」（正文里写 \`@名字\` 会变成真正的 @）；没有需要通知的内容就什么都不要发，直接简短写出结论结束即可。`,
-    `- 如果这件事需要持续跟进或和所有者交互，可以运行 \`norn task bind --chat "${b.name}" --title <标题>\` 给自己绑定一个飞书话题；绑定后你的会话不会在本次运行结束时关闭，后续回复会发到那个话题里。`,
+    `- 有需要通知聊天成员的内容时，运行 \`norn schedule send --text <正文>\` 以机器人身份发到绑定聊天「${b.name}」（正文里写 \`@名字\` 会变成真正的 @）；没有需要通知的内容就什么都不要发。`,
+    '- 结束这一轮之前，报告这次运行的结果：做完了运行 `norn task end --achieved --reason <一两句话写结果>`，检查后发现没有要做的事也算做完；做不成（例如命令被拒绝、没有权限）运行 `norn task end --dropped --reason <原因>`。报告之后照常写最终回复。Bridge 只按你报告的结果记这次运行：--achieved 记为完成，--dropped 记为失败并通知所有者；没有报告就结束，这次运行也记为失败。',
+    `- 如果这件事需要持续跟进或和所有者交互，可以运行 \`norn task bind --chat "${b.name}" --title <标题>\` 给自己绑定一个飞书话题；绑定后你的会话不会在本次运行结束时关闭，后续回复会发到那个话题里，这次运行也就交给了那个话题，不用再报告它的结果。`,
     '',
     '任务：',
     s.task,
@@ -729,6 +745,22 @@ export class Schedules {
     return { chat: b.name, messageIds };
   }
 
+  // norn task end from the agent of an active topic-less run (see AgentTasks.endTask): records on the run how the agent says the job went.
+  // It does not stop the agent, which still writes its final reply after it; finishRun applies the report when the turn ends, and a later
+  // report replaces an earlier one. Returns the schedule and the number of the run, or nothing when the agent does no active run.
+  reportByAgent(
+    m: Machine,
+    agent: string,
+    outcome: Outcome,
+    reason: string,
+  ): { schedule: string; run: number } | undefined {
+    const s = this.activeScheduleOfAgent(m, agent);
+    if (!s?.active) return undefined;
+    s.active.report = { outcome, reason };
+    this.store.save();
+    return { schedule: s.id, run: s.active.n };
+  }
+
   due(s: Schedule, now: number) {
     const c = parseCron(s.cron);
     const first = next(c, s.timeZone!, s.handledUntil);
@@ -950,7 +982,9 @@ export class Schedules {
     await this.drainPending(s);
   }
 
-  // Completes a topic-less run once its agent's turn has ended: records conclusion, closes agent, removes temporary workspace.
+  // Completes a topic-less run once its agent's turn has ended: records the final reply as the conclusion, closes the agent and removes its
+  // temporary workspace. How the run ends is what the agent reported with norn task end (see settledBy); a run that fails tells the owners
+  // like any other failed run (see notifyFailure).
   async finishRun(s: Schedule, m: Machine, agent: AgentState) {
     const active = s.active;
     if (!active || active.state !== 'running') return;
@@ -965,13 +999,20 @@ export class Schedules {
     const run = this.findActiveRun(s, active);
     delete s.active;
     this.blocked.forget(s.id);
+    const { outcome, reason } = settledBy(active.report);
     if (run) {
-      run.outcome = 'done';
+      run.outcome = outcome;
+      run.reason = reason;
       run.endedAt = this.now();
       if (conclusion) run.conclusion = conclusion;
     }
     this.store.save();
-    this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次独立运行已完成`);
+    if (outcome === 'done') {
+      this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次独立运行已完成`);
+    } else {
+      this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次独立运行失败：${reason}`, 'error');
+      await this.notifyFailure(s, this.binding(s.bindingId), active.n, active.due, reason);
+    }
     await this.drainPending(s);
   }
 

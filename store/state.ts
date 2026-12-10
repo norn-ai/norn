@@ -343,8 +343,11 @@ export type SentScheduleMessage = {
   text: string;
   at: number;
 };
+// How the agent of a topic-less schedule run says the job went, with norn task end (see Schedules.reportByAgent): achieved, also when it
+// checked and found nothing to do, or dropped when the job cannot be done, and why in a sentence or two.
+export type RunReport = { outcome: Outcome; reason: string };
 // The in-progress state of a topic-less schedule run (mode run), persisted so Bridge can keep following a running agent across restarts
-// and fail one interrupted mid-start.
+// and fail one interrupted mid-start. report is the latest report of its agent, which decides how the run ends when the turn ends.
 export type ActiveRun = {
   n: number;
   due: number;
@@ -361,6 +364,7 @@ export type ActiveRun = {
   stateSeq?: number;
   replySeq?: number;
   triggerMessages?: { messageId: string; senderId?: string; senderName?: string; createTime?: number }[];
+  report?: RunReport;
 };
 // An automation task of a binding (internally named Schedule; see Schedules.add). Covers both cron-triggered tasks (trigger omitted or
 // 'cron', with cron and timeZone) and message-triggered tasks (trigger === 'message', with optional senderIds and queued pendingMessages).

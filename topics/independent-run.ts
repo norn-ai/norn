@@ -8,8 +8,8 @@ import type { AgentState } from '../machines/runtime.ts';
 
 // The steps that every independent run shares: a run of an automation task (see Schedules.startRun) and a run that a service asks for
 // through the interface (see ApiRuns). Both start a fresh agent that belongs to no Feishu topic, follow it until its turn ends, take its
-// final reply as the result, close it and remove its temporary workspace. What differs is what they record and whom they tell; the steps
-// themselves are here, once.
+// final reply as the result, close it and remove its temporary workspace. What differs is what they record and whom they tell, and for a
+// schedule whether the run counts as done, which its agent reports (see Schedules.finishRun); the steps themselves are here, once.
 
 // The longest result that a schedule records for a run: the start of the final reply.
 export const conclusionLimit = 2000;

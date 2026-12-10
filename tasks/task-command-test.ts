@@ -115,6 +115,29 @@ test('norn task prints the dropped wording for a dropped task', async () => {
   }
 });
 
+test('norn task end from the agent of an automation run prints how the run will be recorded when its turn ends', async () => {
+  const client = await fakeClient((_op, body) => ({
+    schedule: 's1',
+    run: 3,
+    outcome: (body as { outcome: string }).outcome,
+    reason: (body as { reason: string }).reason,
+  }));
+  try {
+    assert.deepEqual(await run(client.socket, ['end', '--achieved', '--reason', '检查过了，没有要处理的告警']), {
+      code: 0,
+      out: '这次运行会在当前这一轮结束时记为完成：检查过了，没有要处理的告警\n',
+      err: '',
+    });
+    assert.deepEqual(await run(client.socket, ['end', '--dropped', '--reason', '没有权限读告警列表']), {
+      code: 0,
+      out: '这次运行会在当前这一轮结束时记为失败，并通知所有者：没有权限读告警列表\n',
+      err: '',
+    });
+  } finally {
+    await client.close();
+  }
+});
+
 test('norn task reports malformed command lines with the complete usage and status 2 without calling Bridge', async () => {
   const client = await fakeClient();
   try {
@@ -215,6 +238,8 @@ test('norn task --help is complete on its own and does not call Bridge', async (
       '还有草稿在等所有者确认',
       '任务已经结束',
       '不属于任何进行中的飞书话题',
+      '自动化任务的独立运行',
+      'Agent 没有说明结果就结束了',
     ])
       assert.ok(usage.includes(fact), fact);
     assert.deepEqual(client.calls, []);

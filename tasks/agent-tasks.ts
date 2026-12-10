@@ -14,6 +14,7 @@ import type { Lifecycle } from '../topics/lifecycle.ts';
 import type { Adoption } from '../topics/adoption.ts';
 import type { Handovers } from '../topics/handovers.ts';
 import type { Tasks } from './task-core.ts';
+import type { Schedules } from '../schedules/schedules.ts';
 import type { AgentHistory, AgentsAnswer, HistoryAnswer, HistoryRequest } from './agent-history.ts';
 import type { Outcome } from './task-types.ts';
 import type { Platforms } from '../feishu/platform.ts';
@@ -23,6 +24,8 @@ import type { Platforms } from '../feishu/platform.ts';
 // end ends the task of its topic. Only the agent can tell that the goal of the task is met, so it ends the task itself; the end is not applied
 // here but recorded on the topic, because the agent usually writes a last reply after running the command, and that reply is an output of the
 // task, which the core refuses once the task has ended. Topics.sync applies the end when the agent's turn has ended and its replies have gone out.
+// The agent of a run of an automation task has no topic and no task; for it, end reports how the job of the run went, which the run applies
+// when the turn ends (see Schedules.reportByAgent), since only the agent can tell whether a turn that ended did anything.
 //
 // chats and bind are for an agent that no topic holds, which has no topic to run the others in. chats lists the chats that are bound
 // to Bridge, and bind opens a topic in one of them with the agent linked to it, as if the owner had adopted the agent from a card (see
@@ -36,8 +39,9 @@ import type { Platforms } from '../feishu/platform.ts';
 export type AgentRequestFields = { agent?: string };
 // What norn task sends through the client of its machine to end a task: how it ends and why.
 export type TaskRequest = AgentRequestFields & { outcome?: string; reason?: string };
-// What end resolves to, for norn task to print: the task, and how and why it is going to end.
-export type EndAnswer = { task: string; outcome: Outcome; reason: string };
+// What end resolves to, for norn task to print: how and why the work is going to end, and what ends: the task of the agent's topic, or the
+// run of an automation task that the agent does, by the id of its schedule and its number.
+export type EndAnswer = { outcome: Outcome; reason: string } & ({ task: string } | { schedule: string; run: number });
 // A chat that is bound to Bridge, as chats lists it: the binding's name, whether the chat is a group or the owner's direct chat (p2p), and
 // whether the binding is enabled; a topic can only be opened in an enabled one.
 export type ChatEntry = { name: string; chatType: Binding['chatType']; enabled: boolean };
@@ -95,6 +99,9 @@ const outcomes: readonly Outcome[] = ['achieved', 'dropped'];
 // What end tells the resident agent of a direct chat, and what it does instead.
 const residentEndRefusal =
   '常驻 Agent 的会话不用结束任务：每天 04:00 会自动换新会话。这一件事做完了，直接回复所有者就行。';
+// What end tells an agent that has neither a topic nor a run of an automation task: it has nothing to end.
+const nothingToEnd =
+  '这个 Agent 不属于任何进行中的飞书话题或自动化任务运行：norn task end 只能由飞书话题或自动化任务独立运行里的 Agent 运行';
 const ops = ['end', 'chats', 'bind', 'open', 'list', 'targets', 'ask', 'continue', 'agents', 'history'] as const;
 export type TaskOps = {
   end: { request: TaskRequest; answer: EndAnswer };
@@ -134,6 +141,7 @@ type Deps = {
   handovers: Pick<Handovers, 'openedByCaller'>;
   tasks: Pick<Tasks, 'get'>;
   history: Pick<AgentHistory, 'agents' | 'history' | 'allowCaller'>;
+  runs: Pick<Schedules, 'reportByAgent'>;
   app: (id: string) => App;
   online: (m: Machine) => boolean;
   send: Platforms['send'];
@@ -141,9 +149,10 @@ type Deps = {
 export class AgentTasks {
   declare store: Store;
   declare deps: Deps;
-  // topics resolve the caller and keep its end request; tasks is the task core; app(id) returns an app or throws; online(m) says whether the
-  // client of machine m is connected, which an agent configuration that open names needs; send(app,chatId,{card}) posts a message of the bot
-  // into a chat outside any thread and resolves to its id, which is the root of a bound topic.
+  // topics resolve the caller and keep its end request; tasks is the task core; runs keep the report of the agent of a run of an automation
+  // task; app(id) returns an app or throws; online(m) says whether the client of machine m is connected, which an agent configuration that
+  // open names needs; send(app,chatId,{card}) posts a message of the bot into a chat outside any thread and resolves to its id, which is the
+  // root of a bound topic.
   constructor(store: Store, deps: Deps) {
     this.store = store;
     this.deps = deps;
@@ -178,16 +187,31 @@ export class AgentTasks {
         return this.deps.history.history(m, request);
     }
   }
-  // end: checks the outcome and the reason, then records the end on the agent's topic, in the topic's queue. A session of the resident agent
-  // of a direct chat has no task to end: it is a day of the resident's conversation with the owner, which ends at 04:00 by itself (see
-  // ResidentSessions.rotate), and a task that ended would refuse the replies of its later turns.
+  // end: checks the outcome and the reason, then records the end on the agent's topic, in the topic's queue, or for an agent without a topic
+  // records the report on its run (see reportRun). A session of the resident agent of a direct chat has no task to end: it is a day of the
+  // resident's conversation with the owner, which ends at 04:00 by itself (see ResidentSessions.rotate), and a task that ended would refuse
+  // the replies of its later turns.
   async endTask(m: Machine, request: Record<string, unknown>): Promise<EndAnswer> {
     const { outcome, reason } = request;
     if (!oneOf(outcomes, outcome)) throw Error('结果无效，应为 achieved（已完成）或 dropped（已放弃）');
     if (typeof reason !== 'string' || !reason.trim()) throw Error('需要说明原因：用一两句话写结果，或者为什么放弃');
-    const t = await this.deps.topics.caller(m, request, 'norn task');
+    let t: Topic;
+    try {
+      t = await this.deps.topics.caller(m, request, 'norn task');
+    } catch (e) {
+      if (e.code !== 'no_topic') throw e;
+      return this.reportRun(m, request, outcome, reason.trim());
+    }
     if (t.resident) throw Error(residentEndRefusal);
     return this.deps.topics.queue(t, () => this.end(t, outcome, reason.trim()));
+  }
+  // end from an agent without a topic: the agent of an active run of an automation task reports how the job went, which the run applies when
+  // the turn ends (see Schedules.reportByAgent). An agent that does no such run has nothing to end.
+  reportRun(m: Machine, request: Record<string, unknown>, outcome: Outcome, reason: string): EndAnswer {
+    const agent = this.deps.topics.callerAgent(m, request, 'norn task');
+    const run = this.deps.runs.reportByAgent(m, agent, outcome, reason);
+    if (!run) throw Error(nothingToEnd);
+    return { ...run, outcome, reason };
   }
   // In the queue of topic t: records the end on the topic, with the state_change_seq of the agent that asks, whose turn it ends with. The latest
   // request of a turn wins. A task that has ended cannot end again, and an achieved task has no draft waiting for the owner or still being sent.
