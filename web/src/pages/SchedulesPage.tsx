@@ -106,7 +106,8 @@ function RunItem({ run }: { run: ConsoleRun }) {
           {run.reason && (
             <p className={run.outcome === 'failed' ? 'schedule-run-error' : 'schedule-run-note'}>{run.reason}</p>
           )}
-          {run.outcome === 'done' && (
+          {/* A failed independent run keeps the final reply of its agent too, which tells the owner what the agent ran into. */}
+          {(run.outcome === 'done' || run.conclusion) && (
             <p className="schedule-run-conclusion">{run.conclusion ? run.conclusion : '（无回复）'}</p>
           )}
         </div>

@@ -1307,6 +1307,47 @@ test('schedules page shows empty state and renders schedules with run outcomes a
   expect(document.querySelector('.schedule-run-error')!.textContent).toBe('运行超过 30 分钟超时，已中止');
 });
 
+test('a failed run of a schedule shows why it failed, and once opened, the final reply of its agent', async () => {
+  const state = sampleState();
+  state.schedules = [
+    {
+      id: '11111111-0000-4000-8000-000000000002',
+      bindingId: 'b-1',
+      mode: 'run',
+      trigger: 'cron',
+      cron: '0 9 * * *',
+      timeZone: 'Asia/Shanghai',
+      task: '每天整理周报',
+      paused: false,
+      createdBy: {},
+      createdAt: Date.UTC(2026, 10, 6, 0, 0),
+      handledUntil: Date.UTC(2026, 10, 6, 1, 0),
+      count: 1,
+      phrase: '每天 09:00',
+      next: Date.UTC(2026, 10, 7, 1, 0),
+      active: false,
+      runs: [
+        {
+          due: Date.UTC(2026, 10, 6, 1, 0),
+          at: Date.UTC(2026, 10, 6, 1, 0),
+          outcome: 'failed',
+          n: 1,
+          reason: 'Agent 没有说明结果就结束了',
+          conclusion: '所有命令都被拒绝了，什么也没有写',
+        },
+      ],
+    },
+  ];
+  stubFetch({ '/api/state': state });
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByRole('heading', { level: 1, name: '平台连接' });
+  await user.click(nav('自动化任务'));
+  await user.click(screen.getByText('Agent 没有说明结果就结束了').closest('button')!);
+  expect(document.querySelector('.schedule-run-error')!.textContent).toBe('Agent 没有说明结果就结束了');
+  expect(document.querySelector('.schedule-run-conclusion')!.textContent).toBe('所有命令都被拒绝了，什么也没有写');
+});
+
 test('adding Feishu opens /connect synchronously in the click and falls back to same-tab navigation when the popup is blocked', async () => {
   vi.useFakeTimers();
   stubFetch({ '/api/state': sampleState() });

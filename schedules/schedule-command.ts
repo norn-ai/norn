@@ -131,7 +131,7 @@ const outcomes: { [outcome: string]: string } = {
   failed: '失败',
 };
 // Run r of schedule s as lines: when it was due (and the last time missed with it), what happened, which run, when it ran late,
-// and for completed topic-less runs, the conclusion on an indented second line.
+// and for topic-less runs that ended, completed or failed, the conclusion on an indented second line.
 function run(s: Entry, r: Run) {
   const tz = tzOf(s);
   const due = at(r.due, tz) + (r.last ? ' 至 ' + at(r.last, tz) : '');
@@ -143,12 +143,15 @@ function run(s: Entry, r: Run) {
     const sent = r.sentCount ? ` · 发了 ${r.sentCount} 条消息` : '';
     const bound = r.topicId ? ' · 已绑定话题' : '';
     const head = `${due} · 已完成${n}${trigger}${late}${sent}${bound}`;
-    const summary = r.conclusion ? clip(r.conclusion.replace(/\s+/g, ' ').trim(), 300) : '（无回复）';
-    return `${head}\n  结论：${summary}`;
+    return `${head}\n  结论：${conclusionOf(r)}`;
   }
   if (r.outcome === 'started') return `${due} · 已运行${n}${trigger}${late}`;
-  return `${due} · ${outcomes[r.outcome] ?? r.outcome}：${r.reason}${n}${trigger}`;
+  const head = `${due} · ${outcomes[r.outcome] ?? r.outcome}：${r.reason}${n}${trigger}`;
+  // A failed topic-less run keeps the final reply of its agent too, which says what the agent ran into.
+  return r.conclusion ? `${head}\n  结论：${conclusionOf(r)}` : head;
 }
+// The conclusion of run r on one line, clipped.
+const conclusionOf = (r: Run) => (r.conclusion ? clip(r.conclusion.replace(/\s+/g, ' ').trim(), 300) : '（无回复）');
 function proposed(p: Proposed) {
   if (p.trigger === 'message') {
     return `已在这个话题里发了修改自动化任务 ${short(p.scheduleId!)} 的确认卡片（收到消息时 · ${p.phrase}）。所有者在卡片上点「确认」后才生效；到 ${at(p.expiresAt, p.timeZone)} 还没有确认就作废。`;
