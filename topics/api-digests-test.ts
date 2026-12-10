@@ -10,8 +10,10 @@ import {
   noJudgments,
   notice,
   readyTopic,
+  residentFixture,
   taskView,
   type TopicOptions,
+  waitingFor,
 } from '../testing/fixtures.ts';
 // The digests that a trusted caller hands to the agent of a topic through POST /api/topics/digest (see ApiDigests) over a ready topic (see
 // readyTopic) whose first turn has ended, so that its agent, f.agent, is free: f.give(request) answers like the endpoint, f.free(fields)
@@ -49,12 +51,11 @@ const digestLead =
 const handedOver = (n: number) => notice(`助手转来 ${n} 份相关的新消息摘要，已交给 Agent`);
 const digestLogs = (f: { store: Store }) =>
   f.store.data.logs.filter((l) => l.kind === '助手转交').map((l) => [l.level, l.message]);
-test('a digest for a ready topic is held until an agent list finds its agent free; then the agent gets it after the fixed lead line, the thread gets a notice of how many were handed over, without what they say, which the COT of the turn answers, and the task records it as an input without reopening', async () => {
+test('a digest for a ready topic is held until an agent list finds its agent free; then the agent gets it after the fixed lead line, the thread gets a notice of how many were handed over, without what they say, which the COT of the turn answers, and the task records it as an input', async () => {
   const f = await digestFixture();
   try {
     const t = f.t,
       text = '赵六 11-26 15:03 在「火山发文平台映射」群里回复了草稿：接口已经改好（消息 7300000000000000001）';
-    f.tasks.end(t.taskId!, 'achieved', '周报已发');
     assert.deepEqual(f.give({ topicId: t.id, key: 'route:1', text: ` ${text}\n` }), {
       status: 200,
       body: { topicId: t.id, key: 'route:1', created: true, pending: 1 },
@@ -86,7 +87,7 @@ test('a digest for a ready topic is held until an agent list finds its agent fre
     assert.deepEqual(t.digests, { pending: [], dropped: 0, keys: ['route:1'] });
     assert.deepEqual(new Store(f.dir).data.topics[0].digests!.pending, []);
     const v = taskView(f);
-    assert.deepEqual([v.state, v.inputs.at(-1)!.ref, v.inputs.at(-1)!.body], ['achieved', 'digest:route:1', { text }]);
+    assert.deepEqual([v.inputs.at(-1)!.ref, v.inputs.at(-1)!.body], ['digest:route:1', { text }]);
     assert.deepEqual(digestLogs(f), [
       ['info', `${t.agentName}：收到助手转来的消息，等 Agent 空闲时交给它（在等的有 1 份）`],
       ['info', `${t.agentName}：已把助手转来的 1 份消息交给 Agent`],
@@ -290,6 +291,115 @@ test('a digest held before a binding opened to its members, or given to a topic 
       'info',
       `${t.agentName}：还没有交给 Agent 的 1 份助手转来的消息已丢弃（这个群允许所有人 @ 机器人，摘要不会转交给它的 Agent）`,
     ]);
+  } finally {
+    f.close();
+  }
+});
+// What the API answers, as the status and the code of a refusal.
+const refusalOf = (answer: { status: number; body: object }) => [
+  answer.status,
+  (answer.body as { code?: string }).code,
+];
+// A Bridge notice that waits with the digests: how a draft of the agent ended (see Messages.tell).
+const draftOutcome = {
+  key: 'draft-confirmed:d1',
+  text: '[Bridge] 你起草发到「产品讨论」的消息：所有者确认后发出了',
+  notice: '已把草稿的处理结果交给 Agent',
+};
+test('a topic whose task has ended is left out of the list, and both GET ?topicId= and POST /digest refuse it with 409 topic_not_live; once the owner writes again and so reopens the task, it is listed and takes digests again', async () => {
+  const f = await digestFixture();
+  try {
+    const t = f.t;
+    f.tasks.end(t.taskId!, 'achieved', '周报已发');
+    assert.deepEqual(f.digests.context(), { topics: [] }, 'the list leaves out a topic whose task ended');
+    assert.deepEqual(refusalOf(f.digests.topic(t.id)), [409, 'topic_not_live']);
+    assert.deepEqual(refusalOf(f.give({ topicId: t.id, key: 'k1', text: '赵六：周报的数据错了' })), [
+      409,
+      'topic_not_live',
+    ]);
+    assert.equal(t.digests, undefined, 'the refused request held nothing');
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '数据还要再核对一下' });
+    assert.equal(taskView(f).state, 'open');
+    assert.deepEqual(
+      f.digests.context().topics.map((x) => x.id),
+      [t.id],
+    );
+    assert.equal(f.digests.topic(t.id).status, 200);
+    assert.equal(f.give({ topicId: t.id, key: 'k1', text: '赵六：周报的数据错了' }).status, 200);
+    await f.free();
+    assert.equal(f.prompts().at(-1), `${digestLead}\n\n赵六：周报的数据错了`);
+  } finally {
+    f.close();
+  }
+});
+test('digests that wait when the end the agent asked for takes effect are dropped then, and never reach the agent, also after the owner reopens the task; a draft outcome and a handback that wait with them still go', async () => {
+  const f = await digestFixture();
+  try {
+    const t = f.t;
+    // The agent runs norn task end in a turn, during which a digest, the outcome of a draft and a handback come.
+    Object.assign(f.agent, { status: 'working', stateSeq: f.agent.stateSeq + 1 });
+    f.topics.update(t, { endRequest: { outcome: 'achieved', reason: '周报已发', stateSeq: f.agent.stateSeq } });
+    assert.equal(f.give({ topicId: t.id, key: 'route:1', text: '赵六：周报收到了' }).status, 200);
+    f.topics.handovers.hold(t, draftOutcome);
+    f.topics.handovers.keepHandback(t, { id: 'h1', text: '话题进展', notice: '已把后台话题的进展交给 Agent' });
+    // The turn ends with a request card waiting, so the agent is not free yet: the end takes effect, and nothing is handed over.
+    await f.free({ requestIds: [3] });
+    assert.equal(taskView(f).state, 'achieved');
+    assert.deepEqual(
+      t.digests!.pending.map((d) => d.key),
+      [draftOutcome.key],
+      'the digest is dropped as the task ends; the draft outcome waits',
+    );
+    assert.deepEqual(f.prompts(), []);
+    await f.free({ requestIds: [] });
+    assert.deepEqual(f.prompts(), [`${draftOutcome.text}\n\n话题进展`]);
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '再补一句' });
+    assert.equal(taskView(f).state, 'open');
+    await f.free();
+    assert.deepEqual(
+      f.prompts().filter((p) => p.includes('赵六')),
+      [],
+    );
+  } finally {
+    f.close();
+  }
+});
+test('a digest held before the task ended is not delivered to the ended task once the agent is free, also when nothing dropped it as the task ended, nor after the task reopens; a handback that waits with it still goes', async () => {
+  const f = await digestFixture();
+  try {
+    const t = f.t;
+    f.agent.status = 'working';
+    assert.equal(f.give({ topicId: t.id, key: 'route:1', text: '赵六：周报收到了' }).status, 200);
+    f.topics.handovers.keepHandback(t, { id: 'h1', text: '话题进展', notice: '已把后台话题的进展交给 Agent' });
+    // Ended in the task core itself rather than at the end of a turn (see Topics.finish), so the digest still waits.
+    f.tasks.end(t.taskId!, 'dropped', '所有者说不用了');
+    await f.free();
+    assert.deepEqual(f.prompts(), ['话题进展']);
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '还是要做' });
+    assert.equal(taskView(f).state, 'open');
+    await f.free();
+    assert.deepEqual(
+      f.prompts().filter((p) => p.includes('赵六')),
+      [],
+    );
+  } finally {
+    f.close();
+  }
+});
+test('a digest for a session of the resident agent goes to the inbox of its chat as before, even when the task of that session has ended', async () => {
+  const f = residentFixture();
+  try {
+    await f.send({ messageId: 'om_1', content: '早' });
+    const [t] = f.store.data.topics;
+    f.tasks.end(f.topics.task(t), 'achieved', '这一件事做完了');
+    const digests = new ApiDigests(f.store, {
+      channel,
+      judgments: noJudgments,
+      handovers: f.topics.handovers,
+      tasks: f.tasks,
+    });
+    assert.equal(digests.answer({ topicId: t.id, key: 'k1', text: '群里有人问周报' }).status, 200);
+    assert.deepEqual(waitingFor(f), ['群里有人问周报']);
   } finally {
     f.close();
   }

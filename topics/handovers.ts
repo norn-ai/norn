@@ -335,6 +335,8 @@ export class Handovers {
     // bindingOpenToMembers in ApiDigests, which the same rule governs for the reading and writing side of this interface).
     if (waitingDigests(t) && this.opensToMembers(t))
       this.dropDigests(t, '这个群允许所有人 @ 机器人，摘要不会转交给它的 Agent');
+    // Nor does a digest reach a task that has ended (see dropForEndedTask).
+    if (waitingDigests(t) && this.deps.taskState(t) !== 'open') this.dropForEndedTask(t);
     if (!waitingHandovers(t)) return;
     const held = t.digests,
       digests = held?.pending ?? [],
@@ -431,11 +433,22 @@ export class Handovers {
   }
 
   // Drops the digests that wait for the agent of topic t, which is gone or replaced: another agent would not know what they are part of.
-  dropDigests(t: Topic, reason: string) {
-    const count = waitingDigests(t);
+  // Given which, only the digests it picks go (see dropForEndedTask); the count of what the cap took away goes once nothing waits.
+  dropDigests(t: Topic, reason: string, which: (digest: Digest) => boolean = () => true) {
+    const pending = t.digests?.pending ?? [];
+    const kept = pending.filter((digest) => !which(digest));
+    const count = pending.length - kept.length;
     if (!count) return;
-    this.deps.update(t, { digests: { ...t.digests!, pending: [], dropped: 0 } });
+    this.deps.update(t, { digests: { ...t.digests!, pending: kept, dropped: kept.length ? t.digests!.dropped : 0 } });
     this.deps.store.log(digestKind, `${t.agentName}：还没有交给 Agent 的 ${count} 份助手转来的消息已丢弃（${reason}）`);
+  }
+
+  // Drops the Feishu digests that wait for the agent of topic t, whose task has ended: they concern work that is done, and the agent would
+  // spend a turn on something nobody acts on (see taskEnded in ApiDigests, which keeps new ones away). Bridge's own notices that wait with
+  // them, such as how a draft of the agent ended (see Messages.tell), still go to the agent. Topics.finish calls it as the task ends, and
+  // give before it hands anything over, for digests that an end by any other path left waiting.
+  dropForEndedTask(t: Topic) {
+    this.dropDigests(t, '任务已经结束', (digest) => !digest.notice);
   }
 
   // Drops what other topics gave back that waits for the agent of topic t, for the same reason. It is still in the threads of those

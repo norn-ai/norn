@@ -338,7 +338,7 @@ Bridge 回复话题线程（`Platforms.reply`）直接调用飞书的回复接�
 - 日志里记一行「<Agent 名>：空闲 2 小时，Agent 已退出，下一条消息会恢复会话」。
 - 话题的附件留着，恢复的会话里提到的文件还在；和工作目录一起在 7 天后清理（见 [清理](#清理)）。
 - 下一条消息（包括定时任务的运行和 `norn task ask --topic`）照常重新启动 Agent 并恢复会话，见 [继续做](#继续做)。会话恢复不了时和别的结束的话题一样，启动新的会话并提示「未能恢复」。
-- 之后交给这个话题的东西照样交得到，和 Agent 还开着时一样：助手转来的摘要（`/api/topics/context` 照样列出这个话题，见 [助手转交的飞书消息](api.md#助手转交的飞书消息)）、它问的话题的回复、它开的话题的进展通知、它起草的消息的结果。这些先存在话题上，Bridge 随后恢复会话、重新启动 Agent，Agent 空闲时交给它；话题里不发提示，因为没有人在话题里说话。例如助手把同事的消息转给一个 3 小时前就安静下来的话题，或者 A 问过 B、两个都退出了，后来所有者在 B 的话题里接着做，B 的新回复交回给 A。
+- 之后交给这个话题的东西照样交得到，和 Agent 还开着时一样：助手转来的摘要（任务还开着时 `/api/topics/context` 照样列出这个话题，见 [助手转交的飞书消息](api.md#助手转交的飞书消息)）、它问的话题的回复、它开的话题的进展通知、它起草的消息的结果。这些先存在话题上，Bridge 随后恢复会话、重新启动 Agent，Agent 空闲时交给它；话题里不发提示，因为没有人在话题里说话。例如助手把同事的消息转给一个 3 小时前就安静下来的话题，或者 A 问过 B、两个都退出了，后来所有者在 B 的话题里接着做，B 的新回复交回给 A。
 - 为这些东西重新启动失败时，话题和别的启动失败的话题一样等下一条消息，存着的东西留到那时交给 Agent；话题里同样不提示，原因在日志里。别的原因结束的话题（Agent 意外退出、所有者 `/release` 等）不接收这些东西，和以前一样。
 
 ## 开话题
@@ -1151,7 +1151,7 @@ Bridge 自己给 Agent 发 prompt 时也去掉（`Lifecycle.notIdle`，在 `Topi
 
 - `Handovers.handOver`：交回的回复和 `tellProgress` 的进展通知存到 `handbacks` 上；不满足时照旧丢掉并记日志。
 - `Messages.tell`：草稿的结果存到 `handbacks` 上，交给 Agent；不满足时不交（常驻会话例外，和以前一样）。
-- `ApiDigests`：`GET /api/topics/context` 列出、`?topicId=` 读得到、`POST /api/topics/digest` 接受这样的话题；每一项多一个 `running`（`state` 是 `ready`）。
+- `ApiDigests`：`GET /api/topics/context` 列出、`?topicId=` 读得到、`POST /api/topics/digest` 接受这样的话题，任务已经结束的除外（`ApiDigests.live`）；每一项多一个 `running`（`state` 是 `ready`）。
 
 `Lifecycle.wake` 是重新启动的唯一入口。`Topics.sync` 每次轮询在 `ready` 话题的工作（转发回复、COT、交摘要）之后，对这台机器上每个有 `idleExited` 的话题调用它：这次轮询里转发的回复可能刚交回给一个空闲退出的话题。`wake` 要满足 `closed`、有 `idleExited`、`waitingHandovers` 为真；然后在话题队列里再看一次状态（一条消息可能已经让它启动了），经 `open` 启动，和消息带回话题走同一条路，启动后 Agent 空闲时由 `Handovers.give` 交给它。从轮询触发而不是在交东西的地方触发，是因为交东西的地方很多（`handOver`、`hold`、`tell`），而轮询本来就每 5 秒看一次每个话题；机器离线时不轮询，就等它回来；Bridge 重启后存着的东西也照样会被看到。
 

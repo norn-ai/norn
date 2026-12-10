@@ -16,7 +16,8 @@ import type { Address, Body, Receipt } from '../feishu/outbound-cards.ts';
 // How a trusted caller hands a live topic's agent the owner's Feishu messages that concern its work. The caller reads the live topics
 // (GET /api/topics/context, one of them with ?topicId=), decides which messages matter to which topic, and hands a topic a
 // short digest (POST /api/topics/digest). Bridge decides nothing here: it keeps the digest from interrupting the agent and
-// frames it as other people's words (see Handovers.hold and Handovers.give).
+// frames it as other people's words (see Handovers.hold and Handovers.give). A topic whose task has ended is not live: its work is done
+// (see taskEnded), and the digests that wait for it are dropped as the task ends (see Handovers.dropForEndedTask).
 //
 // The owner's standing rule (2026-12-09): none of this reaches a topic whose binding lets every member of its chat @ the bot (see
 // openToMembers in access.ts). A digest carries the owner's other chats and direct messages, and an agent in such a topic answers that
@@ -115,14 +116,13 @@ export class ApiDigests {
     this.tasks = tasks;
   }
 
-  // GET /api/topics/context: every live work topic, in the order of the state: one that takes digests (see takesHandovers), its agent
-  // running or exited idle. The sessions of the resident agent of a direct chat are left out: the owner talks to the resident directly,
-  // and a caller that decides which work a message concerns has no business with it. So is a topic whose binding lets every member of
-  // its chat @ the bot (see openToMembers): its digests would carry the owner's other chats and direct messages to an agent that answers
-  // that chat's members, which the owner does not want.
+  // GET /api/topics/context: every live work topic, in the order of the state (see live). The sessions of the resident agent of a direct
+  // chat are left out: the owner talks to the resident directly, and a caller that decides which work a message concerns has no business
+  // with it. So is a topic whose binding lets every member of its chat @ the bot (see openToMembers): its digests would carry the owner's
+  // other chats and direct messages to an agent that answers that chat's members, which the owner does not want.
   context(): { topics: TopicContext[] } {
     const live = this.store.data.topics.filter(
-      (topic) => takesHandovers(topic) && !topic.resident && !this.bindingOpenToMembers(topic),
+      (topic) => this.live(topic) && !topic.resident && !this.bindingOpenToMembers(topic),
     );
     return { topics: live.map((topic) => this.contextOf(topic, listLimits)) };
   }
@@ -152,7 +152,7 @@ export class ApiDigests {
     const topic = this.knownTopic(topicId);
     if (topic.digests?.keys.includes(key))
       return { topicId, key, created: false, pending: topic.digests.pending.length };
-    checkLive(topic);
+    this.checkLive(topic);
     this.checkNotOpenToMembers(topic);
     return { topicId, key, ...this.handovers.hold(topic, { key, text: trimmed }) };
   }
@@ -166,9 +166,31 @@ export class ApiDigests {
   liveTopic(topicId: unknown) {
     checkTopicId(topicId);
     const topic = this.knownTopic(topicId);
-    checkLive(topic);
+    this.checkLive(topic);
     this.checkNotOpenToMembers(topic);
     return topic;
+  }
+
+  // Whether a digest for topic would reach its agent: the topic takes digests (see takesHandovers), its agent running or exited idle, and
+  // its task has not ended (see taskEnded).
+  live(topic: Topic): boolean {
+    return takesHandovers(topic) && !this.taskEnded(topic);
+  }
+
+  // Refuses a topic that is not live (see live). A topic that takes no digests has no agent session that a digest would reach: its agent
+  // went otherwise than idle, it is starting, or it is not adopted yet.
+  checkLive(topic: Topic) {
+    if (!takesHandovers(topic)) throw refused('topic_not_live', '话题当前没有运行中的 Agent 会话');
+    if (this.taskEnded(topic)) throw refused('topic_not_live', '话题的任务已经结束，摘要不会交给它的 Agent');
+  }
+
+  // Whether the task of topic has ended, achieved or dropped. Its work is done, and a digest would only have the agent spend a turn on
+  // something nobody acts on, so the topic is not live until the owner's next message reopens the task (see Topics.record). A topic
+  // without a task, such as an adopted one, has nothing that ended. Nor has a session of the resident agent: what reaches it waits in the
+  // inbox of its chat for the resident, which outlives the task of any one session (see ResidentSessions.recordInbox).
+  taskEnded(topic: Topic): boolean {
+    if (topic.resident || !topic.taskId) return false;
+    return this.tasks.get(topic.taskId).state !== 'open';
   }
 
   // Whether topic's binding lets every member of its chat @ the bot (see openToMembers), judged by the binding's access as it stands now:
@@ -219,12 +241,6 @@ function answered(handle: () => object): Answer {
 
 function checkTopicId(topicId: unknown): asserts topicId is string {
   if (typeof topicId !== 'string' || !topicId) throw refused('invalid_request', 'topicId 应为话题的 ID');
-}
-
-// A topic that takes no digests (see takesHandovers) has no agent session that a digest would reach: its agent went otherwise than idle,
-// it is starting, or it is not adopted yet.
-function checkLive(topic: Topic) {
-  if (!takesHandovers(topic)) throw refused('topic_not_live', '话题当前没有运行中的 Agent 会话');
 }
 
 function sourcesOf(task: TaskView, channel: string | null, limits: Limits): Source[] {

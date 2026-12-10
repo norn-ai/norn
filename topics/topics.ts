@@ -940,17 +940,21 @@ export class Topics {
       );
   }
   // Applies the end that the agent of topic t asked for (see AgentTasks) and forgets the request, whatever comes of it: a task that cannot end
-  // (a draft became pending meanwhile, the policy refused) stays open, the failure is logged and the thread says why. Never rejects.
+  // (a draft became pending meanwhile, the policy refused) stays open, the failure is logged and the thread says why. A task that ended
+  // drops the Feishu digests that wait for the agent (see Handovers.dropForEndedTask). Never rejects.
   async finish(t: Topic) {
     const r = t.endRequest;
     if (!r) return;
     this.update(t, { endRequest: undefined });
+    let task;
     try {
-      this.tasks.end(this.task(t), r.outcome, r.reason);
+      task = this.tasks.end(this.task(t), r.outcome, r.reason);
     } catch (e) {
       this.store.log('话题任务', `${t.agentName}：任务没有结束，${brief(e)}`, 'error');
       await this.notify(this.app(t.appId), t, `任务没有结束：${brief(e)}`);
+      return;
     }
+    if (task.state !== 'open') this.handovers.dropForEndedTask(t);
   }
   // Sends the agent's replies after t.replySeq, up to seq from the agent list, into the thread.
   async pull(m: Machine, t: Topic, seq: number) {
