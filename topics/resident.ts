@@ -62,24 +62,6 @@ export function hasResident(binding: Binding | undefined): binding is Binding {
   return Boolean(binding?.enabled && binding.resident);
 }
 
-// Result of looking up the owner's direct chat among all bindings.
-export type OwnerChatLookup =
-  { ok: true; binding: Binding } | { ok: false; reason: 'none' | 'multiple'; bindings: Binding[] };
-
-// Finds the owner's direct chat: the single enabled binding whose chatType is p2p.
-// The platform does not tell Bridge whose direct chat a binding belongs to, so zero or multiple enabled p2p bindings cannot be resolved.
-export function findOwnerChat(bindings: Binding[]): OwnerChatLookup {
-  const direct = bindings.filter((binding) => binding.chatType === 'p2p' && binding.enabled);
-  if (direct.length === 1) {
-    return { ok: true, binding: direct[0] };
-  }
-  return {
-    ok: false,
-    reason: direct.length === 0 ? 'none' : 'multiple',
-    bindings: direct,
-  };
-}
-
 // What the first prompt of a session says before the message that started it: that the session is new, the handoff of the session before
 // it when that one wrote one, and the topics of the direct chat whose task has not ended, whoever opened them (see Handovers.openInChat),
 // with how many more there are than are listed.

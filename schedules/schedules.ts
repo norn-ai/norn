@@ -7,6 +7,7 @@ import { mentionMembers, membersOrNone, defaultMemberWaitMs } from '../feishu/me
 import { routeTask, startAgentSession } from '../topics/agent-start.ts';
 import type { LaunchKnowledgeBase } from '../topics/agent-start.ts';
 import { startableConfigs, chosenConfigText } from '../topics/agent-configs.ts';
+import { ownerChats } from '../topics/owner-chat.ts';
 import {
   BlockedWatch,
   agentGone,
@@ -74,6 +75,8 @@ const graceMs = 2 * 3600000;
 const defaultRunTimeoutMs = 30 * 60000;
 const historyLimit = 20;
 const sentHistoryLimit = 50;
+// How many notices to the owners a topic keeps, to know a reply to one of them (see Schedules.notifyFailure).
+const noticesKept = 50;
 const seenMessageLimit = 200;
 const triggerMessageContentLimit = 4000;
 
@@ -1046,30 +1049,41 @@ export class Schedules {
     await this.notifyFailure(s, b, n, due, reason);
   }
 
-  // Notifies the owner of a failed run in the app's single enabled direct chat (p2p). Never posts to group chats.
-  // Logs an error when the app has no enabled direct chat or multiple direct chats so the console shows why notification was skipped.
+  // Notifies the owners of the app of binding b of a failed run of schedule s in their direct chats with its bot (see ownerChats), and never
+  // in a group, whose people must not read why it failed. A notice that Feishu refuses, as for an owner outside the availability of the app,
+  // is logged and goes nowhere else. The topic of the schedule keeps the notices that went out (see noticeTopic), so that a reply to one in
+  // a direct chat without a binding reaches it (see Topics.handleUnbound).
   async notifyFailure(s: Schedule, b: Binding | undefined, n: number | undefined, due: number, reason: string) {
     if (!b) return;
-    const direct = this.store.data.bindings.filter((x) => x.appId === b.appId && x.chatType === 'p2p' && x.enabled);
-    if (direct.length === 0) {
-      this.log(s, `定时任务 ${short(s)} 运行失败，但应用没有启用的所有者单聊，未能通知所有者：${reason}`, 'error');
-      return;
-    }
-    if (direct.length > 1) {
-      this.log(
-        s,
-        `定时任务 ${short(s)} 运行失败，但应用有 ${direct.length} 个启用的所有者单聊，无法确定通知哪一个：${reason}`,
-        'error',
-      );
-      return;
-    }
     const runPart = n != null ? ` · 第 ${n} 次` : '';
     const text = `定时任务 ${short(s)} 运行失败（${b.name}${runPart} · ${runTimeText(s, due)}）：${reason}`;
+    let a: App;
     try {
-      await this.send(this.app(b.appId), direct[0].chatId, { card: notice(text) });
+      a = this.app(b.appId);
     } catch (e) {
-      this.log(s, `定时任务 ${short(s)} 的失败通知未能发到所有者单聊，${brief(e)}`, 'error');
+      this.log(s, `定时任务 ${short(s)} 运行失败，但未能通知所有者，${brief(e)}：${reason}`, 'error');
+      return;
     }
+    const chats = ownerChats(this.store.data.bindings, a);
+    if (!chats.length) this.log(s, `定时任务 ${short(s)} 运行失败，但应用没有所有者，未能通知：${reason}`, 'error');
+    const t = this.noticeTopic(s);
+    for (const to of chats) {
+      try {
+        const id = await this.send(a, to, { card: notice(text) });
+        if (t) {
+          t.ownerNotices = [...(t.ownerNotices ?? []), id].slice(-noticesKept);
+          this.store.save();
+        }
+      } catch (e) {
+        this.log(s, `定时任务 ${short(s)} 的失败通知未能发给所有者，${brief(e)}`, 'error');
+      }
+    }
+  }
+  // The topic that a notice about schedule s belongs to: the topic that it goes into, else the one whose agent submitted it, while that
+  // topic is still there; none for a schedule that was made through the interface.
+  noticeTopic(s: Schedule): Topic | undefined {
+    const id = s.topicId ?? s.createdBy.topicId;
+    return id ? this.store.data.topics.find((t) => t.id === id) : undefined;
   }
 
   // Mode into: the card of the run goes into the thread of the topic (see Topics.post), and the task goes to the topic's agent like a message

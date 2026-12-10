@@ -11,6 +11,7 @@ import {
   openedExited,
   openedHeading,
   openerFixture,
+  otherApp,
   routeConfig,
   route,
   selfBindFixture,
@@ -96,16 +97,31 @@ test('norn task open gives the new topic the opener of the topic that the callin
     f.close();
   }
 });
-test("norn task open without a chat opens in the owner's direct chat, and says so when there is not exactly one enabled direct chat; a title is cut to 60 characters", async () => {
+test("norn task open without a chat opens in the owner's direct chat of the app of the calling agent's topic, which a direct chat of another app does not change; it says so when that app has not exactly one, and when the agent has no topic; a title is cut to 60 characters", async () => {
   const f = await selfBindFixture();
   try {
-    const answer = await f.open({ chat: undefined, title: '长'.repeat(80) });
+    const caller = f.store.data.topics[0];
+    caller.state = 'ready';
+    caller.agent = 'w1:p1';
+    f.store.data.bindings.push({
+      ...route,
+      id: 'dm-other',
+      name: '私聊',
+      appId: otherApp.id,
+      chatId: 'oc_dm_other',
+      chatType: 'p2p',
+      defaultProjectId: undefined,
+    });
+    const answer = await f.open({ agent: 'w1:p1', chat: undefined, title: '长'.repeat(80) });
     assert.deepEqual([answer.chat, answer.title], ['私聊', '长'.repeat(59) + '…']);
     assert.deepEqual(f.posted, [['a', 'oc_dm', notice('Agent：' + '长'.repeat(59) + '…').card]]);
+    assert.equal(f.store.data.topics.at(-1)!.bindingId, 'dm');
+    // An agent without a topic has no app to go by.
+    await assert.rejects(f.open({ agent: 'w2:p1', chat: undefined }), /没有飞书话题.*--chat/s);
     f.store.data.bindings.push({ ...route, id: 'dm2', name: '私聊二', chatId: 'oc_dm2', chatType: 'p2p' });
-    await assert.rejects(f.open({ chat: undefined }), /有 2 个单聊.*--chat/s);
-    f.store.data.bindings = f.store.data.bindings.filter((b) => b.chatType !== 'p2p');
-    await assert.rejects(f.open({ chat: undefined }), /没有可用的单聊.*--chat/s);
+    await assert.rejects(f.open({ agent: 'w1:p1', chat: undefined }), /有 2 个单聊.*--chat/s);
+    f.store.data.bindings = f.store.data.bindings.filter((b) => b.chatType !== 'p2p' || b.appId !== allowed.id);
+    await assert.rejects(f.open({ agent: 'w1:p1', chat: undefined }), /没有可用的单聊.*--chat/s);
     assert.equal(f.posted.length, 1);
   } finally {
     f.close();
@@ -168,8 +184,13 @@ test('norn task open --project and --agent-config open the topic in that project
     assert.doesNotMatch(f.naming[0].prompt, /PROJECT=/);
     // A group works in its own project, which may be named.
     assert.equal((await f.open({ chat: '个人助手', project: 'work' })).projectId, 'p');
-    // An agent that works in no topic has nobody to tell: nothing is recorded.
-    const unheard = await f.api.call(f.m, 'open', { agent: 'zz', title: '修登录', prompt: '把登录页的报错修掉' });
+    // An agent that works in no topic has nobody to tell: nothing is recorded. It has no bot to go by either, so it names the chat.
+    const unheard = await f.api.call(f.m, 'open', {
+      agent: 'zz',
+      chat: '私聊',
+      title: '修登录',
+      prompt: '把登录页的报错修掉',
+    });
     assert.equal(unheard.notifies, false);
     assert.equal((await f.asked()).openedBy, undefined);
   } finally {

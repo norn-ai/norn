@@ -443,8 +443,9 @@ export class Platforms {
   // binding instead of making two.
   declare autoBinding: Map<string, Promise<unknown>>;
   // onMessage(app,binding,msg) receives every allowed message of a bound chat, a person's or another bot's that @-mentions the bot;
-  // onUnbound(app,msg) the ones that ask for a binding; onCardAction(app,evt) every card click of a person on the allowlist and returns the
-  // callback response; onBotMessage receives every message of other bots in enabled bound groups. fetch downloads bot avatars.
+  // onUnbound(app,msg) those of an owner in a chat without a binding, which ask for one unless they reply to a card of a topic (see
+  // Topics.handleUnbound); onCardAction(app,evt) every card click of a person on the allowlist and returns the callback response;
+  // onBotMessage receives every message of other bots in enabled bound groups. fetch downloads bot avatars.
   constructor(
     store: Store,
     {
@@ -936,10 +937,13 @@ export class Platforms {
     } while (pageToken);
     return { root, messages, truncated: false };
   }
-  // A message of the bot in the chat itself, outside any thread, which can be the root of a topic (see schedules.ts). content is {card} like
-  // for reply; resolves to the id of the message sent. Whether a message whose send failed may still have gone out is told by mayHaveSent.
-  async send(a: App, chatId: string, content: { card: object }) {
-    return (await this.connected(a).send(chatId, content)).messageId;
+  // A message of the bot in the chat itself, outside any thread, which can be the root of a topic (see schedules.ts). to is the id of the
+  // chat (oc_…), or the open_id of a person (ou_…), whose direct chat with the bot gets it, whether or not it has a binding (see
+  // ownerChats); the channel sends by the receive_id_type that the prefix says. content is {card} like for reply; resolves to the id of the
+  // message sent. Feishu refuses a person outside the availability of the app. Whether a message whose send failed may still have gone out
+  // is told by mayHaveSent.
+  async send(a: App, to: string, content: { card: object }) {
+    return (await this.connected(a).send(to, content)).messageId;
   }
   // Replaces the whole content of a card the bot sent.
   async updateCard(a: App, messageId: string, card: object) {

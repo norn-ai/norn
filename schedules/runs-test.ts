@@ -4,6 +4,7 @@ import { namingPrompt } from '../topics/worktree-branch.mjs';
 import { startableConfigs } from '../topics/agent-configs.ts';
 import { Schedules } from './schedules.ts';
 import type { Binding, Schedule, AgentConfig, Project } from '../store/state.ts';
+import type { NormalizedMessage } from '@larksuite/channel';
 import {
   allowed,
   assert,
@@ -503,30 +504,131 @@ test('timeout, blocked agent (permission or terminal prompt) and startup failure
     assert.equal(run2.reason, 'Agent 在等待确认（权限请求或终端里的提示），没有人能回答，已中止');
     assert.equal(f.posted.length, 2);
     assert.equal(f.posted[1][1], 'oc_dm');
-    // 3) Without a p2p binding, failure NEVER posts to the group chat (oc_1)
+    // 3) With two enabled p2p bindings of the app, each of them is told, and the group chat (oc_1) never is
     f.store.data.bindings = f.store.data.bindings.filter((x) => x.id !== 'dm');
+    f.store.data.bindings.push({ ...dm, id: 'dm1', chatId: 'oc_dm1' }, { ...dm, id: 'dm2', chatId: 'oc_dm2' });
     f.posted.length = 0;
     f.rt.on.start = () => {
       throw coded('runtime_refused', 'no live terminal');
     };
     f.at('2026-11-06T09:40:00+08:00');
     await f.schedules.tick();
-    assert.deepEqual(f.posted, []);
     assert.equal(f.schedules.runs(s.id).at(-1)!.outcome, 'failed');
     assert.match(f.schedules.runs(s.id).at(-1)!.reason!, /Agent 启动失败/);
-    // Error log explicitly states why the owner could not be notified (no direct chat)
-    const noDmLog = scheduleLogs(f).find((l) => l[0] === 'error' && l[1].includes('没有启用的所有者单聊'));
-    assert.ok(noDmLog);
-    // 4) With two enabled p2p bindings, also logs at error level and posts nothing
-    f.store.data.bindings.push({ ...dm, id: 'dm1', chatId: 'oc_dm1' }, { ...dm, id: 'dm2', chatId: 'oc_dm2' });
+    assert.deepEqual(
+      f.posted.map(([appId, to]) => [appId, to]),
+      [
+        [allowed.id, 'oc_dm1'],
+        [allowed.id, 'oc_dm2'],
+      ],
+    );
+  } finally {
+    f.close();
+  }
+});
+test('a failed run in a group of an app without a direct chat binding notifies its owner directly by open_id through the same app, never the group', async () => {
+  const f = scheduleFixture();
+  try {
+    f.at('2026-11-06T09:00:00+08:00');
+    const s = f.schedules.add({ ...daily, cron: '*/5 * * * *' });
     f.rt.on.start = () => {
       throw coded('runtime_refused', 'no live terminal');
     };
-    f.at('2026-11-06T09:45:00+08:00');
+    f.at('2026-11-06T09:05:00+08:00');
     await f.schedules.tick();
-    assert.deepEqual(f.posted, []);
-    const multiDmLog = scheduleLogs(f).find((l) => l[0] === 'error' && l[1].includes('2 个启用的所有者单聊'));
-    assert.ok(multiDmLog);
+    assert.equal(f.schedules.runs(s.id).at(-1)!.outcome, 'failed');
+    assert.deepEqual(
+      f.posted.map(([appId, to]) => [appId, to]),
+      [[allowed.id, 'ou_user']],
+    );
+    assert.match(JSON.stringify(f.posted[0][2]), /定时任务 \w+ 运行失败（个人助手 · 第 1 次/);
+  } finally {
+    f.close();
+  }
+});
+test('every owner of an app without a direct chat binding gets the failure notice, and one that Feishu refuses, such as an owner outside the availability of the app, is only logged and goes nowhere else', async () => {
+  const f = scheduleFixture();
+  const owners = allowed.allowedUsers;
+  allowed.allowedUsers = ['ou_user', 'ou_second'];
+  try {
+    f.at('2026-11-06T09:00:00+08:00');
+    const s = f.schedules.add({ ...daily, cron: '*/5 * * * *' });
+    f.rt.on.start = () => {
+      throw coded('runtime_refused', 'no live terminal');
+    };
+    f.at('2026-11-06T09:05:00+08:00');
+    await f.schedules.tick();
+    assert.deepEqual(
+      f.posted.map(([appId, to]) => [appId, to]),
+      [
+        [allowed.id, 'ou_user'],
+        [allowed.id, 'ou_second'],
+      ],
+    );
+    // Feishu refuses every post now: each owner is tried once, and nothing goes to the group instead.
+    f.posted.length = 0;
+    f.postFails = coded(230013, 'Bot has NO availability to this user.');
+    f.rt.on.start = () => {
+      throw coded('runtime_refused', 'no live terminal');
+    };
+    f.at('2026-11-06T09:10:00+08:00');
+    await f.schedules.tick();
+    assert.equal(f.schedules.runs(s.id).at(-1)!.outcome, 'failed');
+    assert.deepEqual(
+      f.posted.map(([appId, to]) => [appId, to]),
+      [
+        [allowed.id, 'ou_user'],
+        [allowed.id, 'ou_second'],
+      ],
+    );
+  } finally {
+    allowed.allowedUsers = owners;
+    f.close();
+  }
+});
+test('a reply to the failure notice in a direct chat of the owner that has no binding goes to the topic whose agent submitted the schedule, and opens no topic and no binding card', async () => {
+  const f = scheduleFixture();
+  try {
+    await f.send({ messageId: 'om_1', content: '每 5 分钟检查一次' });
+    const [topic] = f.store.data.topics;
+    f.at('2026-11-06T09:00:00+08:00');
+    const s = f.schedules.add({ ...daily, cron: '*/5 * * * *', createdBy: { topicId: topic.id, openId: 'ou_user' } });
+    f.rt.on.start = () => {
+      throw coded('runtime_refused', 'no live terminal');
+    };
+    f.at('2026-11-06T09:05:00+08:00');
+    await f.schedules.tick();
+    assert.equal(f.schedules.runs(s.id).at(-1)!.outcome, 'failed');
+    const [[, to]] = f.posted;
+    assert.equal(to, 'ou_user');
+    f.rt.on.start = undefined;
+    f.rt.calls.length = 0;
+    const reply = {
+      senderType: 'user',
+      senderId: 'ou_user',
+      chatId: 'oc_owner',
+      chatType: 'p2p',
+      rawContentType: 'text',
+      messageId: 'om_2',
+      rootId: 'om_post_1',
+      replyToMessageId: 'om_post_1',
+      content: '为什么失败了',
+    } as NormalizedMessage;
+    assert.equal(f.topics.handleUnbound(allowed, reply), true);
+    await f.topics.queue(topic, () => {});
+    assert.deepEqual(
+      f.store.data.topics.map((t) => t.id),
+      [topic.id],
+    );
+    assert.deepEqual(
+      f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text),
+      ['为什么失败了'],
+    );
+    // Any other message of that chat is not for the topics, and gets the binding card as before.
+    assert.equal(
+      f.topics.handleUnbound(allowed, { ...reply, messageId: 'om_3', rootId: '', replyToMessageId: '' }),
+      false,
+    );
   } finally {
     f.close();
   }

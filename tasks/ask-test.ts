@@ -289,9 +289,18 @@ test('norn task ask refuses, with a reason the agent can act on and nothing left
     f.close();
   }
 });
-test("norn task ask without a chat opens its topic in the background, on the owner's direct chat, which routes it: the bot posts no root, nothing goes to Feishu, its agent gets the request tagged as from the asking agent, and the answer names the agent configuration when the request did", async () => {
+test("norn task ask without a chat opens its topic in the background, on the owner's direct chat of the app of the asking topic, which routes it and which a direct chat of another app does not change: the bot posts no root, nothing goes to Feishu, its agent gets the request tagged as from the asking agent, and the answer names the agent configuration when the request did", async () => {
   const f = await askFixture();
   try {
+    f.store.data.bindings.push({
+      ...route,
+      id: 'dm-other',
+      name: '私聊',
+      appId: 'a2',
+      chatId: 'oc_dm_other',
+      chatType: 'p2p',
+      defaultProjectId: undefined,
+    });
     const answer = await f.ask({ chat: undefined });
     const b = await f.asked();
     assert.deepEqual(answer, { topicId: b.id, title: '评审 MR', background: true });
@@ -585,6 +594,9 @@ test("norn task ask refuses, before anything is posted and with nothing left beh
     for (const [request, error] of cases) await assert.rejects(f.ask(request), error, JSON.stringify(request));
     f.store.data.bindings.push({ ...route, id: 'dm2', name: '私聊二', chatId: 'oc_dm2', chatType: 'p2p' });
     await assert.rejects(f.ask({ chat: undefined }), /有 2 个单聊.*--chat/s);
+    // The app of the asking topic has no direct chat: one of another app is not the owner's direct chat for it.
+    f.store.data.bindings = f.store.data.bindings.map((b) => (b.chatType === 'p2p' ? { ...b, appId: 'a2' } : b));
+    await assert.rejects(f.ask({ chat: undefined }), /没有可用的单聊.*--chat/s);
     assert.deepEqual(f.posted, []);
     assert.equal(f.store.data.topics.length, held);
   } finally {

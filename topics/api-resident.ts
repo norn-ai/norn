@@ -1,11 +1,11 @@
 import { oneOf, publicText } from '../store/core.ts';
-import { findOwnerChat, hasResident } from './resident.ts';
+import { hasResident } from './resident.ts';
 import type { Store } from '../store/core.ts';
 import type { ResidentSessions } from './resident-sessions.ts';
 
 // Lets a trusted automation program leave a notice in the inbox of the owner's direct chat resident agent
-// (POST /api/resident/notice). Bridge does not interpret the notice; it validates the payload, resolves the
-// owner's unique enabled direct chat, verifies that a resident agent is enabled there, dedupes by key via the
+// (POST /api/resident/notice). Bridge does not interpret the notice; it validates the payload, finds the one
+// enabled binding that has a resident agent, which is the owner's own setting, dedupes by key via the
 // existing resident inbox, and prepends a fixed lead line stating that the text did not come from the owner.
 
 const statuses = {
@@ -78,27 +78,18 @@ export class ApiResident {
     return answered(() => this.notice(request));
   }
 
-  // Validates the notice request, resolves the owner's direct chat with an enabled resident agent,
-  // and enqueues the notice into its inbox.
+  // Validates the notice request, finds the one enabled binding that has a resident agent (see hasResident), whatever other direct chats
+  // the apps have, and enqueues the notice into its inbox. None, or several with nothing to tell them apart, is refused.
   notice(request: Record<string, unknown>): NoticeResult {
     const { key, text } = request;
     checkKey(key);
     const trimmed = checkText(text);
 
-    const found = findOwnerChat(this.store.data.bindings);
-    if (!found.ok) {
-      const message =
-        found.reason === 'multiple'
-          ? `有 ${found.bindings.length} 个启用的私聊绑定，不能确定是哪一个`
-          : '没有启用的私聊绑定';
-      throw refused('no_owner_chat', message);
-    }
-
-    const binding = found.binding;
-    if (!hasResident(binding)) {
-      throw refused('no_resident', '私聊绑定还没有开启常驻 Agent');
-    }
-
+    const residents = this.store.data.bindings.filter(hasResident);
+    if (!residents.length) throw refused('no_resident', '没有开启常驻 Agent 的私聊绑定');
+    if (residents.length > 1)
+      throw refused('no_owner_chat', `有 ${residents.length} 个私聊绑定开启了常驻 Agent，不能确定是哪一个`);
+    const binding = residents[0];
     const created = this.residentSessions.notice(binding, { key, text: trimmed });
     return { created, bindingId: binding.id };
   }

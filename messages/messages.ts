@@ -5,9 +5,10 @@ import { fits, notice } from '../feishu/message-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
 import { refuseInBackground } from '../topics/background.ts';
 import { takesHandovers } from '../topics/agent-status.ts';
+import { ownerChats } from '../topics/owner-chat.ts';
 import type { Store, Call } from '../store/core.ts';
 import type { Judgments, DraftRow } from './draft-judgments.ts';
-import type { App, Binding, Machine, Topic, Mention } from '../store/state.ts';
+import type { App, Machine, Topic, Mention } from '../store/state.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { Handovers } from '../topics/handovers.ts';
 import type { Platforms } from '../feishu/platform.ts';
@@ -23,7 +24,7 @@ import type { CardActionResponse } from '@larksuite/channel';
 // channel so that where it came from is what Feishu says, not what the agent tells; a message that it drafts to send as the owner, a reply that
 // quotes an input in its chat (reply) or a message to a chat (send), is an output delivered to the sink as-owner, whose policy asks for approval.
 // The sink sends through the owner channel, on the machine whose client loaded one (see owner-channel.ts), once someone on the app's allowlist clicks
-// send on the draft's card in the topic's thread: what goes out in the owner's name is theirs to decide, and a click reaches Bridge from Feishu,
+// send on the draft's card in their direct chat with the bot (see Messages.post): what goes out in the owner's name is theirs to decide, and a click reaches Bridge from Feishu,
 // past the agent. The thread shows all this as an observer of the task's journal (thread-cards): the source cards and the draft cards are drawn
 // from the records, and clicks turn into decisions of the core. The requests come through the client of the agent's machine like those of
 // norn schedule, and the topic is that of the agent's pane (see Topics.caller). Every message sent, and every send that failed, is logged as 消息.
@@ -35,6 +36,12 @@ const ops = ['attach', 'reply', 'send', 'withdraw'] as const;
 type Op = (typeof ops)[number];
 // The sink of the owner's messages, as the task core names it.
 export const sinkName = 'as-owner';
+// The ids of the messages that show the card of delivery id of topic t: the card (see Topic.deliveryCards) and its copies for the other
+// owners of the app (see Topic.cardCopies), none when it has no card yet.
+export function cardsOf(t: Topic, id: string): string[] {
+  const card = t.deliveryCards?.[id];
+  return card ? [card, ...(t.cardCopies?.[id] ?? [])] : [];
+}
 // A request of norn message as the client of the agent's machine passes it on: the agent's reference, whatever the op; attach and
 // reply name a message by its id in the owner channel (messageId; that of reply is an input of the topic's task), send a chat (chatId), and reply and send
 // carry the text, with @<name> in it for each of mentions, the images and files that go out after it (attachments, their bytes as base64) and
@@ -626,30 +633,36 @@ export class Messages {
       this.store.log('消息', `草稿的结果没有告诉 Agent：${brief(e)}`, 'error');
     }
   }
-  // Posts card, the card of delivery id of topic t, where the owner will see it and notice it: at the top level of the owner's direct chat when
-  // the app has one (see ownerChat), else where t talks (see Topics.post), and records where it went. Rejects when Feishu refuses it.
+  // Posts card, the card of delivery id of topic t, where the owners of the topic's app see it and notice it: at the top level of the direct
+  // chat of each of them with the bot (see ownerChats), never in the thread of the topic or in a group, whose people must not read what the
+  // owner is asked to send, and records where it went: the first copy as the card of the delivery, the others as its copies (see cardsOf). A
+  // copy that Feishu refuses, as for an owner outside the availability of the app, is logged and the others go on. Rejects when no copy
+  // went out.
   async post(t: Topic, id: string, card: object): Promise<void> {
-    const app = this.deps.app(t.appId);
-    const direct = this.ownerChat(t.appId);
-    let cardId: string;
-    if (direct) cardId = await this.deps.send(app, direct.chatId, { card });
-    else cardId = await this.deps.topics.post(t, { card });
-    (t.deliveryCards ??= {})[id] = cardId;
-    if (direct && !t.cardsInOwnerChat?.includes(id)) (t.cardsInOwnerChat ??= []).push(id);
+    const a = this.deps.app(t.appId);
+    const posted: string[] = [],
+      refused: Error[] = [];
+    for (const to of ownerChats(this.store.data.bindings, a)) {
+      try {
+        posted.push(await this.deps.send(a, to, { card }));
+      } catch (e) {
+        refused.push(e);
+      }
+    }
+    if (!posted.length) throw refused[0] ?? Error('应用没有所有者，确认卡片没有地方发');
+    for (const e of refused) this.store.log('消息', `确认卡片没有发给其中一位所有者：${brief(e)}`, 'error');
+    (t.deliveryCards ??= {})[id] = posted[0];
+    if (posted.length > 1) (t.cardCopies ??= {})[id] = posted.slice(1);
+    else if (t.cardCopies) delete t.cardCopies[id];
+    if (!t.cardsInOwnerChat?.includes(id)) (t.cardsInOwnerChat ??= []).push(id);
     this.store.save();
   }
-  // The owner's direct chat with app appId: its binding of chat type p2p, when there is exactly one that is enabled. The app does not say
-  // whose direct chat a binding is, so with none or several Bridge does not guess, and cards stay in the topic's thread as they always were.
-  ownerChat(appId: string): Binding | undefined {
-    const direct = this.store.data.bindings.filter((b) => b.appId === appId && b.chatType === 'p2p' && b.enabled);
-    return direct.length === 1 ? direct[0] : undefined;
-  }
-  // At start, once app a is connected: the cards of drafts that still wait for the owner and sit in a thread are posted again in the owner's
-  // direct chat, and the old ones say that they moved (see 'moved' in draftCard). Drafts that were decided have nothing left to click, so their
-  // cards stay. A card that cannot be posted stays where it is, to be moved by a later start. Running it again moves nothing, since a card that
-  // moved is recorded in cardsInOwnerChat. Never rejects.
+  // At start, once app a is connected: the cards of drafts that still wait for the owner and sit in a thread, as an earlier version posted
+  // them, are posted again in the direct chats of the owners (see post), and the old ones say that they moved (see 'moved' in draftCard).
+  // Drafts that were decided have nothing left to click, so their cards stay. A card that cannot be posted stays where it is, to be moved by a
+  // later start. Running it again moves nothing, since a card that moved is recorded in cardsInOwnerChat. Never rejects.
   async moveCards(a: App): Promise<void> {
-    if (!this.ownerChat(a.id)) return;
+    if (!ownerChats(this.store.data.bindings, a).length) return;
     for (const t of this.store.data.topics.filter((x) => x.appId === a.id && x.taskId && x.deliveryCards)) {
       for (const d of this.deps.tasks.get(t.taskId!).deliveries) {
         const old = t.deliveryCards![d.id];
@@ -694,26 +707,31 @@ export class Messages {
       ...(judgment && { judgment }),
     });
   }
-  // Replaces the card of delivery d in the thread of t as view, with failure above its text when given. A delivery that has no card yet is not
-  // drawn. A failed replacement is only logged: in particular, it never turns a successful send into a retry.
+  // Replaces the card of delivery d of topic t, and each of its copies (see cardsOf), as view, with failure above its text when given. A
+  // delivery that has no card yet is not drawn. A failed replacement is only logged: in particular, it never turns a successful send into a
+  // retry.
   async draw(t: Topic, d: Delivery, view: DraftView, failure?: string): Promise<void> {
-    const cardId = t.deliveryCards?.[d.id];
-    if (!cardId) return;
-    try {
-      await this.deps.updateCard(this.deps.app(t.appId), cardId, this.cardOf(t, d, view, failure));
-    } catch (e) {
-      this.store.log('消息', `确认卡片未能更新：${brief(e)}`, 'error');
+    const cards = cardsOf(t, d.id);
+    if (!cards.length) return;
+    const card = this.cardOf(t, d, view, failure);
+    for (const cardId of cards) {
+      try {
+        await this.deps.updateCard(this.deps.app(t.appId), cardId, card);
+      } catch (e) {
+        this.store.log('消息', `确认卡片未能更新：${brief(e)}`, 'error');
+      }
     }
   }
-  // The topic and the delivery of delivery id, for an app, for a click on the card with message id messageId. Of the topics that hold the task of
-  // the delivery, the topic is the one whose thread has the card, so that a card of an earlier thread is still redrawn there, else (the click came
-  // before the reply that posted it returned) the topic of the task (see topicOfTask). A click on a card of before the task core, or of another app, finds none.
+  // The topic and the delivery of delivery id, for an app, for a click on the card, or a copy of it, with message id messageId. Of the topics
+  // that hold the task of the delivery, the topic is the one that has the card, so that a card of an earlier thread is still redrawn there,
+  // else (the click came before the post that posted it returned) the topic of the task (see topicOfTask). A click on a card of before the
+  // task core, or of another app, finds none.
   find(a: App, id: string, messageId: string): { topic: Topic; delivery: Delivery } | undefined {
     const held = this.store.data.topics.filter(
       (x) => x.appId === a.id && x.taskId && this.deps.tasks.get(x.taskId).deliveries.some((d) => d.id === id),
     );
     const topic =
-      held.find((x) => x.deliveryCards?.[id] === messageId) ?? (held[0] && topicOfTask(held, held[0].taskId!));
+      held.find((x) => cardsOf(x, id).includes(messageId)) ?? (held[0] && topicOfTask(held, held[0].taskId!));
     if (!topic) return;
     return { topic, delivery: this.deps.tasks.get(topic.taskId!).deliveries.find((d) => d.id === id)! };
   }

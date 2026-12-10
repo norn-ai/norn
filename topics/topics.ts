@@ -12,7 +12,7 @@ import type { LaunchKnowledgeBase } from './agent-start.ts';
 import { linked, turnEnded, idleAgent, free, hasNewReplies } from './agent-status.ts';
 import { brief, offline } from './notices.ts';
 import { noThread } from './background.ts';
-import { sinkName as ownerSinkName } from '../messages/messages.ts';
+import { sinkName as ownerSinkName, cardsOf } from '../messages/messages.ts';
 import { Reactions, endedReactions } from './reactions.ts';
 import { Cot, hasCotNews } from './cot.ts';
 import { Attachments } from './attachments.ts';
@@ -30,6 +30,7 @@ import type { AskModel } from './model.ts';
 import type { App, Binding, Machine, Topic, Reaction, Kind, Project } from '../store/state.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Click } from '../feishu/request-cards.ts';
+import type { NormalizedMessage } from '@larksuite/channel';
 import type { Tasks } from '../tasks/task-core.ts';
 import type { TaskState } from '../tasks/task-types.ts';
 // One Feishu topic = one agent of the runtime of a machine (see runtime.ts): one that the topic starts, or one that already runs on any
@@ -61,6 +62,8 @@ const notStartedNotice = (t: Topic) =>
   `Agent ${t.agentName} 没有开始处理这条消息，可能没有收到。它一直没有回复的话，请重发这条消息`;
 // Whether the end that the agent of topic t asked for (see AgentTasks) is due: the turn in which it asked has ended.
 const ending = (t: Topic, agent: AgentState) => t.endRequest != null && turnEnded(t.endRequest.stateSeq, agent);
+// The messages that msg replies to: the one it quotes and the root of its thread.
+const repliedIds = (msg: Inbound) => [msg.replyToMessageId, msg.rootId].filter((id): id is string => Boolean(id));
 type Deps = Pick<
   Operations,
   'storeFile' | 'removeDirectory' | 'prepareWorkspace' | 'removeWorkspace' | 'prepareLaunch'
@@ -392,6 +395,24 @@ export class Topics {
   async handle(a: App, b: Binding, msg: Inbound) {
     // A binding that requires the mention drops every message without it, in a topic thread and its commands too, as if it never came.
     if (b.requireMention && !msg.mentionedBot) return;
+    return this.take(a, b, msg, b.chatType === 'p2p' ? this.draftCardTopic(a, msg) : undefined);
+  }
+  // A message of an owner in a direct chat of app a that has no binding (see Platforms.receiveFromPerson), where the bot writes to the owners
+  // of an app that has no binding of a direct chat (see ownerChats). A reply to a draft card there, or to a notice about a schedule of a topic
+  // (see Topic.ownerNotices), goes to the topic of that card or notice, as a reply to a draft card in a bound direct chat does, and true is
+  // returned. Anything else is not for the topics, and false is returned, so that the chat is asked for a binding as before. A bound direct
+  // chat does not look at the notices: a reply to one there opens a topic of that chat, which an unbound chat cannot.
+  handleUnbound(a: App, msg: NormalizedMessage): boolean {
+    if (msg.chatType !== 'p2p') return false;
+    const t = this.draftCardTopic(a, msg) ?? this.noticeTopic(a, msg);
+    const b = t && this.store.data.bindings.find((x) => x.id === t.bindingId);
+    if (!t || !b) return false;
+    void this.take(a, b, msg, t).catch((e) => this.store.log('消息投递', `${a.name}：${brief(e)}`, 'error'));
+    return true;
+  }
+  // Message msg of binding b, or, when the owner replied to a card of topic drafted in a direct chat (see draftCardTopic and handleUnbound),
+  // of that topic.
+  async take(a: App, b: Binding, msg: Inbound, drafted?: Topic) {
     if (!supported(msg)) return this.unsupported(a, b, msg);
     // The agent is not given an empty message: a bare mention is a request to look at the thread, which the stand-in says.
     const bare = bareMention(msg);
@@ -409,7 +430,6 @@ export class Topics {
     }
     const place = this.topicPlace(b, msg),
       { rootId } = place,
-      drafted = this.topicOfDraftCard(a, b, msg),
       t = drafted ?? this.workTopic(b, rootId);
     // A reply to a draft card is the owner talking in the topic of the draft, whose binding may be another chat's.
     if (drafted) b = this.store.data.bindings.find((x) => x.id === drafted.bindingId) ?? b;
@@ -481,14 +501,19 @@ export class Topics {
   taskState(t: Topic): TaskState {
     return t.taskId ? this.tasks.get(t.taskId).state : 'open';
   }
-  // The topic whose draft card is the message that msg replies to in the owner's direct chat b, where Messages posts the cards of drafts that
-  // wait for the owner (see Messages.post); undefined for any other message.
-  topicOfDraftCard(a: App, b: Binding, msg: Inbound): Topic | undefined {
-    if (b.chatType !== 'p2p') return;
-    const replied = [msg.replyToMessageId, msg.rootId].filter(Boolean);
+  // The topic of app a one of whose draft cards, or a copy of it, is the message that msg replies to in a direct chat of an owner, where
+  // Messages posts the cards of drafts that wait for the owner (see Messages.post); undefined for any other message.
+  draftCardTopic(a: App, msg: Inbound): Topic | undefined {
+    const replied = repliedIds(msg);
     return this.store.data.topics.find(
-      (t) => t.appId === a.id && t.cardsInOwnerChat?.some((id) => replied.includes(t.deliveryCards?.[id])),
+      (t) => t.appId === a.id && t.cardsInOwnerChat?.some((id) => cardsOf(t, id).some((x) => replied.includes(x))),
     );
+  }
+  // The topic of app a one of whose notices to the owners (see Topic.ownerNotices) is the message that msg replies to; undefined for any other
+  // message.
+  noticeTopic(a: App, msg: Inbound): Topic | undefined {
+    const replied = repliedIds(msg);
+    return this.store.data.topics.find((t) => t.appId === a.id && t.ownerNotices?.some((x) => replied.includes(x)));
   }
   // Opens a topic of binding b whose root is message rootId and gives its agent message msg (see deliver): the one way into a new topic, for
   // a person's message, a schedule's run and a caller of the API alike (see schedules.ts and api-topics.ts). The record is on disk before the

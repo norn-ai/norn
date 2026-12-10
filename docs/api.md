@@ -267,7 +267,7 @@ prompt 的第一行是固定的：
 - `key`：必填，1 到 200 个字符，用来去重。
 - `text`：必填，去掉首尾空白后 1 到 2000 个字符。
 
-目标按与 `norn task open` 不写 `--chat` 时相同的规则（`topics/resident.ts` 的 `findOwnerChat`）找所有者唯一的启用私聊绑定。
+目标是开启了常驻 Agent 的那个启用的绑定（常驻 Agent 只能开在私聊上，是所有者明确的设置）。别的私聊绑定，不管属于哪个应用，都不影响它。
 
 ### 回答
 
@@ -278,8 +278,8 @@ prompt 的第一行是固定的：
 | 状态 | `code` | 原因 |
 | --- | --- | --- |
 | 400 | `invalid_request` | 字段缺失、类型不对或超出长度。 |
-| 409 | `no_owner_chat` | 没有启用的私聊绑定，或有多个启用的私聊绑定，错误文字写明是哪一种。 |
-| 409 | `no_resident` | 私聊绑定没有开启常驻 Agent，调用方可以稍后再试。 |
+| 409 | `no_owner_chat` | 有多个启用的绑定开启了常驻 Agent，不能确定是哪一个。 |
+| 409 | `no_resident` | 没有启用的绑定开启了常驻 Agent，调用方可以稍后再试。 |
 
 通知进了收件箱以后是什么样子、怎样交给常驻 Agent，见 [常驻 Agent](resident.md)。
 
@@ -395,7 +395,7 @@ prompt 的第一行是固定的：
 | `POST /api/bindings/add`、`POST /api/schedules/add` | `server/api-setup.ts` 的 `ApiSetup`，复用 `normalizeBinding`、`addBinding` 和 `Schedules.add`。 |
 | `GET /api/topics/context`、`POST /api/topics/digest` | `topics/api-digests.ts` 的 `ApiDigests`，交付用 `topics/handovers.ts` 的 `Handovers.hold` 和 `Handovers.give`。 |
 | `POST /api/runs`、`GET /api/runs…` | `topics/api-runs.ts` 的 `ApiRuns`，记录存取是 `topics/api-run-records.ts`，起 Agent 用 `topics/agent-start.ts` 的 `startAgentSession`，跟随一轮和收尾用 `topics/independent-run.ts`，每次轮询由 `server/server.ts` 的 `refresh` 交给 `ApiRuns.sync`。 |
-| `POST /api/resident/notice` | `topics/api-resident.ts` 的 `ApiResident`，目标用 `topics/resident.ts` 的 `findOwnerChat`，进收件箱用 `ResidentSessions.receive` / `ResidentSessions.drainInbox`（`topics/resident-sessions.ts`）。 |
+| `POST /api/resident/notice` | `topics/api-resident.ts` 的 `ApiResident`，目标是唯一一个开启了常驻 Agent 的启用绑定（`topics/resident.ts` 的 `hasResident`），进收件箱用 `ResidentSessions.receive` / `ResidentSessions.drainInbox`（`topics/resident-sessions.ts`）。 |
 
 设计上的几个选择，原因已经写在各节里：
 

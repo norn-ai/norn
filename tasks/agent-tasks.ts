@@ -4,7 +4,7 @@ import { promptLimit } from '../feishu/platform.ts';
 import { clip } from '../feishu/request-cards.ts';
 import { postRoot, beginPrompted } from '../topics/api-topics.ts';
 import { chosenConfig, startableConfigs } from '../topics/agent-configs.ts';
-import { findOwnerChat } from '../topics/resident.ts';
+import { directBindings } from '../topics/owner-chat.ts';
 import { kinds } from '../feishu/adoption.ts';
 import type { Store } from '../store/core.ts';
 import type { App, Binding, Machine, Person, Topic } from '../store/state.ts';
@@ -225,19 +225,19 @@ export class AgentTasks {
     return { topicId: t.id, chat: b.name, title, rootMessageId: t.rootId };
   }
   // open: opens a topic with a new agent for the work that request.prompt describes, in the chat of the binding that request.chat names
-  // exactly or else the owner's direct chat, as if the owner had written the prompt there as a new message (see beginPrompted), in the project
-  // and with the agent configuration that the request names, if it does (see choice). The calling agent is not linked to the new topic and
-  // need not have a topic of its own; when it has one, the new topic records it as openedBy, which hears how the new topic goes (see
-  // Handovers.tellProgress). The new topic has the opener of that topic, when it has an opener, so that what a member's agent opens stays a
-  // member's (see Topics.openedByOwner); otherwise it has none and counts as opened by the owner. Nothing is left behind when a check fails
-  // or the bot cannot post.
+  // exactly or else the owner's direct chat with the bot of the calling agent's topic (see chatOf), as if the owner had written the prompt
+  // there as a new message (see beginPrompted), in the project and with the agent configuration that the request names, if it does (see
+  // choice). The calling agent is not linked to the new topic and need not have a topic of its own, unless it names no chat; when it has
+  // one, the new topic records it as openedBy, which hears how the new topic goes (see Handovers.tellProgress). The new topic has the opener
+  // of that topic, when it has an opener, so that what a member's agent opens stays a member's (see Topics.openedByOwner); otherwise it has
+  // none and counts as opened by the owner. Nothing is left behind when a check fails or the bot cannot post.
   async open(m: Machine, request: Record<string, unknown>): Promise<OpenAnswer> {
     const agent = this.deps.topics.callerAgent(m, request, 'norn task');
     const caller = this.deps.topics.topicOfAgent(m, agent);
     const opener = caller?.opener;
     const title = clip(text(request.title, 'title（话题的标题）'), titleLimit),
       prompt = promptOf(request.prompt);
-    const b = this.chatOf(request);
+    const b = this.chatOf(request, caller);
     const chosen = this.choice(b, opener, request);
     const a = this.deps.app(b.appId);
     const root = await postRoot(this.store, this.deps.send, a, b.chatId, rootText(title));
@@ -363,11 +363,12 @@ export class AgentTasks {
   }
   // ask without a chat, from topic asker: the topic runs in the background (see Topic.background), so that the requests that agents make of
   // one another for the owner, such as reviews and diagnoses, do not fill the owner's direct chat with topics that the owner does not read.
-  // It belongs to the binding of the owner's direct chat, which routes it as a topic of that chat, and the project and the configuration that
-  // the request names are checked under its rules (see choice); it differs from such a topic only in that nothing of it goes to Feishu. The
-  // answer names the configuration that the request named; otherwise the start of the topic chooses one, which this does not wait for.
+  // It belongs to the binding of the owner's direct chat with the bot of the asking topic (see ownerChat), which routes it as a topic of that
+  // chat, and the project and the configuration that the request names are checked under its rules (see choice); it differs from such a
+  // topic only in that nothing of it goes to Feishu. The answer names the configuration that the request named; otherwise the start of the
+  // topic chooses one, which this does not wait for.
   askInBackground(asker: Topic, title: string, body: string, request: Record<string, unknown>): AskAnswer {
-    const b = this.ownerChat();
+    const b = this.ownerChat(asker.appId);
     const chosen = this.choice(b, asker.opener, request);
     const topic = beginPrompted(this.deps.topics, this.deps.app(b.appId), b, '', {
       title,
@@ -472,21 +473,27 @@ export class AgentTasks {
     if (!this.deps.topics.openedByOwner(topic)) throw Error('群成员开的话题不能向别的聊天提请求');
     return topic;
   }
-  // The binding of the chat in which open begins a topic: the one that request.chat names exactly, or the owner's direct chat when it names
-  // none.
-  chatOf(request: Record<string, unknown>): Binding {
-    if (request.chat == null) return this.ownerChat();
-    return this.binding(text(request.chat, 'chat（聊天的名称，norn task chats 里列出的）'), '开话题');
+  // The binding of the chat in which open begins a topic: the one that request.chat names exactly, or when it names none, the owner's direct
+  // chat with the bot of caller, the topic of the calling agent (see ownerChat). An agent without a topic has no bot to go by, and no bot
+  // stands for the others, so it is told to name the chat.
+  chatOf(request: Record<string, unknown>, caller: Topic | undefined): Binding {
+    if (request.chat != null)
+      return this.binding(text(request.chat, 'chat（聊天的名称，norn task chats 里列出的）'), '开话题');
+    if (!caller)
+      throw Error(
+        `这个 Agent 没有飞书话题，不写 --chat 时不知道开在哪个机器人的单聊里：用 --chat 指定聊天。现有的聊天：${names(this.store.data.bindings)}`,
+      );
+    return this.ownerChat(caller.appId);
   }
-  // The owner's direct chat, when there is exactly one enabled binding of a direct chat, in which open begins a topic and on which ask
-  // routes one in the background: the app does not say whose it is, so with none or several the agent is told to name the chat.
-  ownerChat(): Binding {
-    const found = findOwnerChat(this.store.data.bindings);
-    if (found.ok) return found.binding;
-    const detail =
-      found.reason === 'multiple'
-        ? `有 ${found.bindings.length} 个单聊（${names(found.bindings)}），不能确定是哪一个`
-        : '没有可用的单聊';
+  // The owner's direct chat with the bot of app appId, in which open begins a topic and on which ask routes one in the background: the one
+  // enabled binding of a direct chat of that app. The app does not say whose direct chat a binding is, so with none or several the agent is
+  // told to name the chat; a direct chat of another app is another bot's, and not the owner's direct chat for this one.
+  ownerChat(appId: string): Binding {
+    const direct = directBindings(this.store.data.bindings, appId);
+    if (direct.length === 1) return direct[0];
+    const detail = direct.length
+      ? `这个话题的机器人有 ${direct.length} 个单聊（${names(direct)}），不能确定是哪一个`
+      : '这个话题的机器人没有可用的单聊';
     throw Error(`${detail}：用 --chat 指定聊天。现有的聊天：${names(this.store.data.bindings)}`);
   }
   // The one enabled binding named name exactly. Throws with the names that can be chosen when none or several are named so, and when the

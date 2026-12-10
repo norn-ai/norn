@@ -119,7 +119,9 @@ function fixture(
     replies: ReplyRecord[] = [],
     sends: SendRecord[] = [],
     updates: UpdateRecord[] = [],
-    held: { topic: string; key: string; text: string }[] = [];
+    held: { topic: string; key: string; text: string }[] = [],
+    // What Feishu answers a post to someone with, by the chat id or open id, such as an owner outside the availability of the app.
+    refused: Record<string, Error> = {};
   let clock = now,
     owner = options.owner === undefined ? ownerMachine : options.owner,
     rejectReply: Error | null = null,
@@ -152,6 +154,7 @@ function fixture(
   };
   const send: Deps['send'] = async (a, chatId, { card }) => {
     if (rejectReply) throw rejectReply;
+    if (refused[chatId]) throw refused[chatId];
     sends.push({ app: a, chatId, card });
     return 'om_dm_' + sends.length;
   };
@@ -236,6 +239,7 @@ function fixture(
     failReply(e: Error | null) {
       rejectReply = e;
     },
+    refused,
     failUpdate(e: Error | null) {
       rejectUpdate = e;
     },
@@ -436,10 +440,10 @@ test('send drafts for the chat the owner channel reports rather than the chat th
     f.tasks.get(f.topic.taskId!).outputs.map((o) => [o.id, o.body]),
     [[d.output, { text: '正文', mentions: [] }]],
   );
-  assert.deepEqual(f.replies[0].card, draftCard(d, 'pending', { topic: '话题', render: 1, now }));
-  assert.equal(f.replies[0].chatId, 'oc_topic');
-  assert.equal(f.replies[0].rootId, 'om_root');
-  assert.deepEqual(f.topic.deliveryCards, { [d.id]: 'om_card_1' });
+  assert.deepEqual(f.sends[0].card, draftCard(d, 'pending', { topic: '话题', render: 1, now }));
+  assert.equal(f.sends[0].chatId, 'ou_owner');
+  assert.deepEqual(f.replies, []);
+  assert.deepEqual(f.topic.deliveryCards, { [d.id]: 'om_dm_1' });
   assert.equal(
     f.calls.some((c) => c.method === 'ownerSend'),
     false,
@@ -474,7 +478,7 @@ test('reply uses the chat of its input and quotes it, then sends through ownerRe
     sink: 'as-owner',
     to: { chatId: 'chat-1', chatName: '示例小组', chatType: 'group', replyTo: 'message-1' },
   });
-  assert.deepEqual(f.replies[1].card, draftCard(d, 'pending', { topic: '话题', render: 1, now, quoted: message }));
+  assert.deepEqual(f.sends[0].card, draftCard(d, 'pending', { topic: '话题', render: 1, now, quoted: message }));
   assert.deepEqual(f.messages.click(app, click(d, 'send')), toast('正在发送'));
   await f.flush();
   assert.deepEqual(f.calls.at(-1), {
@@ -487,7 +491,7 @@ test('reply uses the chat of its input and quotes it, then sends through ownerRe
   assert.deepEqual(after.receipt, sent);
   assert.deepEqual(f.updates.at(-1), {
     app,
-    messageId: 'om_card_2',
+    messageId: 'om_dm_1',
     card: draftCard(after, 'sent', { topic: '话题', render: 2, now, quoted: message }),
   });
 });
@@ -508,8 +512,8 @@ test('a reply to a message inside a thread goes into that thread, and its card s
     sink: 'as-owner',
     to: { chatId: 'chat-1', chatName: '示例小组', chatType: 'group', replyTo: 'message-1', thread: true },
   });
-  assert.deepEqual(f.replies[1].card, draftCard(d, 'pending', { topic: '话题', render: 1, now, quoted: threaded }));
-  assert.match(JSON.stringify(f.replies[1].card), /，发在话题里/);
+  assert.deepEqual(f.sends[0].card, draftCard(d, 'pending', { topic: '话题', render: 1, now, quoted: threaded }));
+  assert.match(JSON.stringify(f.sends[0].card), /，发在话题里/);
   f.messages.click(app, click(d, 'send'));
   await f.flush();
   assert.deepEqual(f.calls.at(-1), {
@@ -533,7 +537,7 @@ test('a successful send logs the owner, chat and clipped text and redraws the ca
   });
   assert.deepEqual(f.updates.at(-1), {
     app,
-    messageId: 'om_card_1',
+    messageId: 'om_dm_1',
     card: draftCard(current(f, d), 'sent', { topic: '话题', render: 2, now }),
   });
   assert.deepEqual(lastLog(f), {
@@ -598,7 +602,7 @@ test('withdraw takes back an awaiting draft of the topic by a unique prefix of i
   await f.flush();
   assert.deepEqual(f.updates.at(-1), {
     app,
-    messageId: 'om_card_1',
+    messageId: 'om_dm_1',
     card: draftCard(current(f, d), 'withdrawn', { topic: '话题', render: 2, now }),
   });
   assert.deepEqual(f.messages.click(app, click(d, 'send')), toast('这条消息已取消发送'));
@@ -965,12 +969,12 @@ test('a click on a draft card that an earlier topic of the task posted redraws t
   const { delivery: d } = await invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '正文', mentions: [] });
   later(f);
   f.store.data.topics.reverse();
-  assert.deepEqual(f.messages.click(app, click(d, 'send', undefined, 'om_card_1')), toast('正在发送'));
+  assert.deepEqual(f.messages.click(app, click(d, 'send', undefined, 'om_dm_1')), toast('正在发送'));
   await f.flush();
   assert.equal(current(f, d).state, 'delivered');
   assert.deepEqual(
     f.updates.map((u) => u.messageId),
-    ['om_card_1'],
+    ['om_dm_1'],
   );
   assert.equal(f.store.data.topics.find((x) => x.id === 't2')!.deliveryCards, undefined);
 });
@@ -982,10 +986,7 @@ test('a draft that is made after the task moved to a later topic is drawn in tha
   f.topic.deliveryCards = undefined;
   f.replies.length = 0;
   const { delivery: d } = await invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '正文', mentions: [] });
-  assert.deepEqual(
-    f.replies.map((r) => r.rootId),
-    ['om_root2'],
-  );
+  assert.deepEqual(f.replies, []);
   assert.deepEqual(Object.keys(second.deliveryCards ?? {}), [d.id]);
   delete second.deliveryCards![d.id];
   f.messages.click(app, click(d, 'edit', undefined, 'om_early'));
@@ -1020,7 +1021,7 @@ test('a draft keeps the bytes of its images and files in the outbox and only the
   assert.deepEqual(f.outbox.read(ids[1]), pdf);
   assert.equal(fs.statSync(f.outbox.dir).mode & 0o777, 0o700);
   for (const id of ids) assert.equal(fs.statSync(path.join(f.outbox.dir, id)).mode & 0o777, 0o600);
-  assert.deepEqual(f.replies[0].card, draftCard(d, 'pending', { topic: '话题', render: 1, now }));
+  assert.deepEqual(f.sends[0].card, draftCard(d, 'pending', { topic: '话题', render: 1, now }));
   assert.equal(
     f.calls.some((c) => c.method === 'ownerImage' || c.method === 'ownerFile'),
     false,
@@ -1374,7 +1375,7 @@ test('an edited body is sent with the prefix once, and the edit form does not ho
   const f = fixture({ prefix: true });
   t.after(f.close);
   const { delivery: d } = await invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '原正文', mentions: [] });
-  assert.match(JSON.stringify(f.replies.at(-1)!.card), /【Agent 消息】原正文/);
+  assert.match(JSON.stringify(f.sends.at(-1)!.card), /【Agent 消息】原正文/);
   f.messages.click(app, click(d, 'edit'));
   await f.flush();
   assert.doesNotMatch(JSON.stringify(f.updates.at(-1)!.card), /【Agent 消息】/);
@@ -1423,25 +1424,81 @@ test('with exactly one direct chat binding for the app, the draft card goes to t
   assert.deepEqual(f.topic.deliveryCards, { [d.id]: 'om_dm_1' });
   assert.deepEqual(f.topic.cardsInOwnerChat, [d.id]);
 });
-test('without a direct chat binding, or with several, the draft card goes into the thread as before', async (t) => {
-  for (const bindings of [[], [binding('dm1', 'p2p'), binding('dm2', 'p2p')]]) {
-    const f = fixture();
-    t.after(f.close);
-    f.store.data.bindings.push(...bindings);
-    const d = await draftOfSend(f);
-    assert.deepEqual(f.sends, []);
-    assert.equal(f.replies[0].rootId, 'om_root');
-    assert.deepEqual(f.topic.deliveryCards, { [d.id]: 'om_card_1' });
-    assert.equal(f.topic.cardsInOwnerChat, undefined);
-  }
-});
-test('a card that Feishu refuses in the direct chat rejects the delivery like one in the thread', async (t) => {
+test('without a direct chat binding, the draft card goes to the owner of the app by open_id through the app, and never into the thread', async (t) => {
   const f = fixture();
   t.after(f.close);
-  f.store.data.bindings.push(binding('dm', 'p2p'));
-  f.failReply(Error('没有权限'));
+  f.store.data.bindings.push(binding('group', 'group'), binding('elsewhere', 'p2p', 'b'));
+  const d = await draftOfSend(f);
+  assert.deepEqual(f.replies, []);
+  assert.deepEqual(
+    f.sends.map((x) => [x.app.id, x.chatId]),
+    [[app.id, 'ou_owner']],
+  );
+  assert.deepEqual(f.sends[0].card, draftCard(d, 'pending', { topic: '话题', render: 1, now }));
+  assert.deepEqual(f.topic.deliveryCards, { [d.id]: 'om_dm_1' });
+  assert.deepEqual(f.topic.cardsInOwnerChat, [d.id]);
+});
+test('with several owners, each gets the draft card, a click on any copy decides the draft once, and every copy is redrawn', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const owners = app.allowedUsers;
+  app.allowedUsers = ['ou_owner', 'ou_second'];
+  t.after(() => {
+    app.allowedUsers = owners;
+  });
+  const d = await draftOfSend(f);
+  assert.deepEqual(
+    f.sends.map((x) => x.chatId),
+    ['ou_owner', 'ou_second'],
+  );
+  assert.deepEqual(f.messages.click(app, click(d, 'edit', undefined, 'om_dm_2')), toast('请修改正文'));
+  await f.flush();
+  assert.deepEqual(
+    f.updates.map((u) => u.messageId),
+    ['om_dm_1', 'om_dm_2'],
+  );
+  assert.deepEqual(f.messages.click(app, click(d, 'send', '改过的正文', 'om_dm_2')), toast('正在发送'));
+  assert.deepEqual(f.messages.click(app, click(d, 'send', undefined, 'om_dm_1')), toast('正在发送，请稍候'));
+  await f.flush();
+  assert.equal(current(f, d).state, 'delivered');
+  assert.equal(f.calls.filter((c) => c.method === 'ownerSend').length, 1);
+  const sentViews = f.updates.filter((u) => JSON.stringify(u.card).includes('已发送给'));
+  assert.deepEqual(
+    sentViews.map((u) => u.messageId),
+    ['om_dm_1', 'om_dm_2'],
+  );
+  assert.deepEqual(f.replies, []);
+});
+test('with several direct chat bindings of the app, each gets the draft card', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.store.data.bindings.push(binding('dm1', 'p2p'), binding('dm2', 'p2p'));
+  await draftOfSend(f);
+  assert.deepEqual(
+    f.sends.map((x) => x.chatId),
+    ['oc_dm1', 'oc_dm2'],
+  );
+  assert.deepEqual(f.replies, []);
+});
+test('a draft card that Feishu refuses for one owner still reaches the others, and one that reaches nobody rejects the delivery without going into the thread', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const owners = app.allowedUsers;
+  app.allowedUsers = ['ou_owner', 'ou_outside'];
+  t.after(() => {
+    app.allowedUsers = owners;
+  });
+  f.refused.ou_outside = Object.assign(Error('Bot has NO availability to this user.'), { code: 230013 });
+  const d = await draftOfSend(f);
+  assert.deepEqual(
+    f.sends.map((x) => x.chatId),
+    ['ou_owner'],
+  );
+  assert.deepEqual(f.topic.deliveryCards, { [d.id]: 'om_dm_1' });
+  f.refused.ou_owner = Error('没有权限');
   await assert.rejects(draftOfSend(f), /确认卡片没有发出去/);
-  assert.equal(f.topic.cardsInOwnerChat, undefined);
+  assert.deepEqual(f.replies, []);
+  assert.deepEqual(f.topic.cardsInOwnerChat, [d.id]);
 });
 test('clicks on a card in the direct chat send, edit and drop, and the redraws go to that card', async (t) => {
   const f = fixture();
@@ -1473,47 +1530,66 @@ test('a failed send redraws the card in the direct chat with the reason', async 
   assert.equal(current(f, d).state, 'failed');
   assert.equal(f.updates.at(-1)!.messageId, 'om_dm_1');
 });
+// Makes the card of draft d of the topic of f one that an earlier version posted in the topic's thread, as message id.
+const inThread = (f: ReturnType<typeof fixture>, d: Delivery, id: string) => {
+  f.topic.deliveryCards![d.id] = id;
+  f.topic.cardsInOwnerChat = f.topic.cardsInOwnerChat?.filter((x) => x !== d.id);
+};
 test('at start, a draft still waiting whose card is in the thread gets a card in the direct chat, and the old card says it moved; a second start does nothing', async (t) => {
   const f = fixture();
   t.after(f.close);
+  f.store.data.bindings.push(binding('dm', 'p2p'));
   const waiting = await draftOfSend(f),
     sent = await draftOfSend(f);
-  f.messages.click(app, click(sent, 'send', undefined, 'om_card_2'));
+  f.messages.click(app, click(sent, 'send', undefined, 'om_dm_2'));
   await f.flush();
-  f.store.data.bindings.push(binding('dm', 'p2p'));
+  inThread(f, waiting, 'om_card_old1');
+  inThread(f, sent, 'om_card_old2');
+  const before = f.sends.length;
   f.updates.length = 0;
   await f.messages.moveCards(app);
-  assert.equal(f.sends.length, 1);
-  assert.equal(f.sends[0].chatId, 'oc_dm');
-  const moved = JSON.stringify(f.sends[0].card);
+  const posted = f.sends.slice(before);
+  assert.deepEqual(
+    posted.map((x) => x.chatId),
+    ['oc_dm'],
+  );
+  const moved = JSON.stringify(posted[0].card);
   assert.match(moved, new RegExp(`"draft":"send","deliveryId":"${waiting.id}"`));
   assert.match(moved, /话题：话题/);
   assert.deepEqual(
     f.updates.map((u) => [u.messageId, JSON.stringify(u.card).includes('已移到私聊')]),
-    [['om_card_1', true]],
+    [['om_card_old1', true]],
   );
   assert.equal(JSON.stringify(f.updates[0].card).includes('"draft"'), false);
-  assert.equal(f.topic.deliveryCards![waiting.id], 'om_dm_1');
-  assert.equal(f.topic.deliveryCards![sent.id], 'om_card_2');
+  assert.equal(f.topic.deliveryCards![waiting.id], 'om_dm_3');
+  assert.equal(f.topic.deliveryCards![sent.id], 'om_card_old2');
   assert.deepEqual(f.topic.cardsInOwnerChat, [waiting.id]);
   await f.messages.moveCards(app);
-  assert.equal(f.sends.length, 1);
+  assert.equal(f.sends.length, before + 1);
   assert.equal(f.updates.length, 1);
 });
-test('at start, nothing moves without exactly one direct chat binding, and a card that cannot be posted stays where it is', async (t) => {
+test('at start, a waiting card in the thread of an app without a direct chat binding moves to its owner by open_id, and a card that cannot be posted stays where it is', async (t) => {
   const f = fixture();
   t.after(f.close);
   const d = await draftOfSend(f);
-  await f.messages.moveCards(app);
-  f.store.data.bindings.push(binding('dm1', 'p2p'), binding('dm2', 'p2p'));
-  await f.messages.moveCards(app);
-  assert.deepEqual([f.sends, f.updates], [[], []]);
-  f.store.data.bindings.pop();
+  inThread(f, d, 'om_card_old');
+  const before = f.sends.length;
   f.failReply(Error('没有权限'));
   await f.messages.moveCards(app);
-  assert.equal(f.topic.deliveryCards![d.id], 'om_card_1');
-  assert.equal(f.topic.cardsInOwnerChat, undefined);
+  assert.equal(f.topic.deliveryCards![d.id], 'om_card_old');
   assert.equal(f.updates.length, 0);
+  f.failReply(null);
+  await f.messages.moveCards(app);
+  assert.deepEqual(
+    f.sends.slice(before).map((x) => [x.app.id, x.chatId]),
+    [[app.id, 'ou_owner']],
+  );
+  assert.deepEqual(
+    f.updates.map((u) => u.messageId),
+    ['om_card_old'],
+  );
+  assert.equal(f.topic.deliveryCards![d.id], 'om_dm_2');
+  assert.deepEqual(f.replies, []);
 });
 
 // ---- the judgment of drafts (see Messages.hold)
@@ -1781,13 +1857,13 @@ test('a failed send is told to the agent with its reason, and a draft of a topic
   f.respond(() => {
     throw Error('boom');
   });
-  f.messages.click(app, click(d, 'send', undefined, 'om_card_1'));
+  f.messages.click(app, click(d, 'send', undefined, 'om_dm_1'));
   await f.flush();
   assert.equal(f.held.length, 1);
   assert.match(f.held[0].text, /发送失败（.+），等所有者处理/);
   f.topic.state = 'closed';
   f.respond(() => sent);
-  f.messages.click(app, click(d, 'send', undefined, 'om_card_1'));
+  f.messages.click(app, click(d, 'send', undefined, 'om_dm_1'));
   await f.flush();
   assert.equal(f.held.length, 1);
 });
@@ -1866,7 +1942,7 @@ test('the history shows a draft of a task that was dropped, and one from before 
   t.after(f.close);
   const a = await draftOfSend(f);
   await draftOfSend(f);
-  f.messages.click(app, click(a, 'send', undefined, 'om_card_1'));
+  f.messages.click(app, click(a, 'send', undefined, 'om_dm_1'));
   await f.flush();
   f.tasks.end(f.topic.taskId!, 'dropped', '不做了');
   await f.flush();

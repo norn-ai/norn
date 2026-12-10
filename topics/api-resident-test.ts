@@ -15,7 +15,7 @@ import {
   waitingFor,
   removeDir,
 } from '../testing/fixtures.ts';
-test('ApiResident validates the body and refuses when there is no unique enabled direct chat or no resident agent', () => {
+test('ApiResident validates the body and targets the one enabled binding with the resident agent, whatever other direct chats there are, and refuses when there is none or several', () => {
   const f = residentFixture();
   try {
     const api = new ApiResident(f.store, { residentSessions: f.topics.residentSessions });
@@ -39,7 +39,7 @@ test('ApiResident validates the body and refuses when there is no unique enabled
       status: 400,
       body: { error: 'text 为空或超过 2000 个字符', code: 'invalid_request' },
     });
-    // Zero enabled direct chats (disabled p2p + enabled group).
+    // No enabled binding has the resident agent (its direct chat is disabled; an enabled group is not one).
     f.b.enabled = false;
     f.store.data.bindings.push({
       ...f.b,
@@ -51,19 +51,29 @@ test('ApiResident validates the body and refuses when there is no unique enabled
     });
     const none = api.answer({ key: 'k1', text: '新群提议' });
     assert.equal(none.status, 409);
-    assert.equal((none.body as { code: string }).code, 'no_owner_chat');
-    assert.match((none.body as { error: string }).error, /没有/);
-    // Several enabled direct chats.
+    assert.equal((none.body as { code: string }).code, 'no_resident');
+    // Several enabled bindings have one, and nothing tells which.
     f.b.enabled = true;
     f.store.data.bindings.push({ ...f.b, id: 'b-2', chatId: 'oc_p2', name: '私聊二', chatType: 'p2p', enabled: true });
     const several = api.answer({ key: 'k1', text: '新群提议' });
     assert.equal(several.status, 409);
     assert.equal((several.body as { code: string }).code, 'no_owner_chat');
     assert.match((several.body as { error: string }).error, /2 个/);
-    // Single enabled direct chat, but resident is turned off.
+    // A direct chat of another app without the resident agent does not stand in the way.
     f.store.data.bindings.pop();
+    f.store.data.bindings.push({
+      ...f.b,
+      id: 'b-other',
+      appId: 'a2',
+      chatId: 'oc_other',
+      name: '私聊',
+      resident: undefined,
+    });
+    const beside = api.answer({ key: 'k1', text: '新群提议' });
+    assert.deepEqual(beside, { status: 200, body: { created: true, bindingId: f.b.id } });
+    // The resident agent is turned off.
     delete f.b.resident;
-    const off = api.answer({ key: 'k1', text: '新群提议' });
+    const off = api.answer({ key: 'k2', text: '新群提议' });
     assert.equal(off.status, 409);
     assert.equal((off.body as { code: string }).code, 'no_resident');
   } finally {

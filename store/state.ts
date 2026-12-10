@@ -126,7 +126,11 @@ export type EndRequest = { outcome: Outcome; reason: string; stateSeq: number | 
 // workspace was removed (see Lifecycle.sweep). Its agent brings messages in and drafts messages to send as the owner (see Messages), which are
 // the inputs and the deliveries of its task (taskId, in the task database; a topic gets it when it begins, an older or adopted one when something first needs it), and deliveryCards holds the
 // card of each delivery that the thread shows, by delivery id. cardsInOwnerChat holds the ids of the deliveries whose card is not in the thread but at
-// the top level of the owner's direct chat with the app (see Messages.ownerChat); a state from before has none, and every card of it is in a thread. endRequest is the end that its agent asked for with norn task, until the agent's turn has ended (see Topics.sync).
+// the top level of the direct chats of the owners of the app (see Messages.post); a state from before has none, and every card of it is in a thread.
+// cardCopies holds, by delivery id, the further copies of such a card when the app has more than one owner to post it to; the first is in
+// deliveryCards. ownerNotices holds the ids of the latest notices that went to the direct chats of the owners about a schedule that the
+// topic submitted or that goes into it (see Schedules.notifyFailure), so that a reply to one of them reaches the topic (see
+// Topics.handleUnbound). endRequest is the end that its agent asked for with norn task, until the agent's turn has ended (see Topics.sync).
 // A topic that a caller opened through the API with an idempotency key keeps it as openKey, which answers a repeated request (see ApiTopics).
 // A topic that Bridge started keeps session, the agent session that its agent last reported (the agent's kind, the session's id and dir,
 // the directory that Bridge prepared and started that agent in; see Topics.keepSession), which the next start of the topic resumes when it
@@ -185,6 +189,8 @@ export type Topic = {
   endRequest?: EndRequest;
   deliveryCards?: Record<string, string>;
   cardsInOwnerChat?: string[];
+  cardCopies?: Record<string, string[]>;
+  ownerNotices?: string[];
   openKey?: string;
   session?: { agent: string; id: string; dir?: string };
   opener?: Person;

@@ -223,8 +223,11 @@ test('after Bridge was down, a schedule runs only its latest missed time, and on
         ['2026-11-08 11:00', undefined, 'running'],
       ],
     );
-    // Topic-less runs post nothing to the group chat.
-    assert.equal(f.posted.length, 0);
+    // Topic-less runs post nothing to the group chat; the two runs that timed out are told to the owner of the app, in a direct chat.
+    assert.deepEqual(
+      f.posted.map(([, to]) => to),
+      ['ou_user', 'ou_user'],
+    );
     // One missed time alone has no last.
     f.at('2026-11-09T11:01:00+08:00');
     await f.schedules.tick();

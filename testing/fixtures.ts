@@ -121,6 +121,14 @@ export const noJudgments = new Judgments(':memory:');
 // The name of the owner channel that the fake channel of these tests has, and the function that says it.
 export const channel = () => 'fake-chat';
 export const allowed = { id: 'a', appId: 'cli_a', name: 'bot', enabled: true, allowedUsers: ['ou_user'] } as App;
+// A second app of the same owner, whose chats a test binds besides those of allowed.
+export const otherApp = { ...allowed, id: 'a2', name: 'other-bot' } as App;
+// The app of the fixtures with Bridge's id id, as Platforms.app finds one; throws for any other, as that does for an app that is gone.
+export function fixtureApp(id: string) {
+  const a = [allowed, otherApp].find((x) => x.id === id);
+  if (!a) throw Error('应用不存在');
+  return a;
+}
 export const plainText = (content: string) => ({ tag: 'div', text: { tag: 'plain_text', content } });
 // What Bridge posts into a thread besides request and adoption cards: cards without a header whose summary, which the chat list and
 // notifications show, is the beginning of the text, the whole text unless given. A notice shows plain text, a reply its markdown in the
@@ -417,10 +425,7 @@ export function topicFixture({ binding, config, project, machine, machines = [],
       const { down } = rt.hosts[m.id] ?? rt;
       return !(down instanceof Error && (down as Thrown).code === 'client_offline');
     },
-    app: (id) => {
-      if (id !== allowed.id) throw Error('应用不存在');
-      return allowed;
-    },
+    app: fixtureApp,
     download: async (a, messageId, r, limit) => {
       downloads.push([a.id, messageId, r.type, r.fileKey, limit]);
       await null;
@@ -975,10 +980,7 @@ export function scheduleFixture(options: TopicOptions = {}) {
     placeSkills: f.topics.placeSkills,
     machine: f.topics.machine,
     online: f.topics.online,
-    app: (id) => {
-      if (id !== allowed.id) throw Error('应用不存在');
-      return allowed;
-    },
+    app: fixtureApp,
     send: async (a, chatId, content) => {
       posted.push([a.id, chatId, content]);
       await null;
@@ -1017,10 +1019,7 @@ export function agentFixture(options: TopicOptions = {}) {
   const deps: DepsOf<typeof AgentSchedules> = {
     topics: f.topics,
     schedules: f.schedules,
-    app: (id) => {
-      if (id !== allowed.id) throw Error('应用不存在');
-      return allowed;
-    },
+    app: fixtureApp,
     updateCard: (...args) => f.topics.updateCard(...args),
     now: () => f.clock.now,
   };
@@ -1351,7 +1350,6 @@ export const emptySession = { agents: [], panes: [], tabs: [], workspaces: [] };
 // f.again(request) are the two requests as norn task sends them from A's agent; f.asked() resolves to the topic that the latest request
 // opened, once its start went through; f.says(b, seq, text) makes the agent of b reply, as an agent list reports it; f.naming records
 // what routing asked the model since.
-const otherApp = { ...allowed, id: 'a2', name: 'other-bot' } as App;
 export async function askFixture() {
   const f = await readyTopic();
   const agent = f.rt.agents[0];
@@ -1367,8 +1365,6 @@ export async function askFixture() {
   f.store.data.projects.push(webapp, notes);
   f.store.data.machines.push({ id: 'm4', name: 'machine-d', enabled: false } as Machine);
   f.store.data.agentConfigs.push({ ...routeConfig, id: 'c-off', name: '停用机器上的', machineId: 'm4' });
-  const originalApp = f.topics.app;
-  f.topics.app = (id) => (id === otherApp.id ? otherApp : originalApp(id));
   const posted: [string, string, any][] = [],
     post = { failing: null as Error | null };
   // What the topics posted in the main flow of a chat, which g.posted below no longer names: it is what the agent tasks posted.

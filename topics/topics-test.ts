@@ -6,7 +6,17 @@ import { Store } from '../store/core.ts';
 import { Topics } from './topics.ts';
 import type { Binding, Topic } from '../store/state.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
-import { allowed, assert, coded, cotLog, type DepsOf, route, startOf, topicFixture } from '../testing/fixtures.ts';
+import {
+  allowed,
+  assert,
+  coded,
+  cotLog,
+  type DepsOf,
+  otherApp,
+  route,
+  startOf,
+  topicFixture,
+} from '../testing/fixtures.ts';
 test('a binding that requires the mention ignores every message without it, a follow-up in a topic thread too: it is not recorded and gets no reaction, prompt, notice or COT', async () => {
   const f = topicFixture({ binding: { requireMention: true } });
   try {
@@ -168,6 +178,53 @@ test('a reply in the direct chat to a draft card goes to the topic of that draft
       content: '别的事',
     } as NormalizedMessage);
     assert.equal(f.store.data.topics.length, 2);
+  } finally {
+    f.close();
+  }
+});
+test('in a direct chat of an owner that has no binding, where the bot writes to an app without one, a reply to any copy of a draft card goes to the topic of that draft and asks for no binding; any other message is left to the binding card', async () => {
+  const f = topicFixture();
+  try {
+    await f.send({ messageId: 'om_1', content: '整理周报' });
+    const [topic] = f.store.data.topics;
+    // The card of draft d1 went to two owners by open_id (see Messages.post).
+    topic.deliveryCards = { d1: 'om_dm_card' };
+    topic.cardCopies = { d1: ['om_dm_copy'] };
+    topic.cardsInOwnerChat = ['d1'];
+    f.rt.calls.length = 0;
+    const reply = (messageId: string, card: string, content: string) =>
+      ({
+        senderType: 'user',
+        senderId: 'ou_user',
+        chatId: 'oc_owner',
+        chatType: 'p2p',
+        rawContentType: 'text',
+        messageId,
+        rootId: card,
+        replyToMessageId: card,
+        content,
+      }) as NormalizedMessage;
+    assert.equal(f.topics.handleUnbound(allowed, reply('om_2', 'om_dm_card', '语气软一点')), true);
+    await f.topics.queue(topic, () => {});
+    assert.equal(f.topics.handleUnbound(allowed, reply('om_3', 'om_dm_copy', '再短一点')), true);
+    await f.topics.queue(topic, () => {});
+    assert.deepEqual(
+      f.store.data.topics.map((t) => t.id),
+      [topic.id],
+    );
+    assert.deepEqual(topic.messageIds, ['om_1', 'om_2', 'om_3']);
+    assert.deepEqual(
+      f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text),
+      ['语气软一点', '再短一点'],
+    );
+    // A reply to another message, a reply that came through another app, and a message in a group are not for the topics.
+    assert.equal(f.topics.handleUnbound(allowed, reply('om_4', 'om_other', '别的事')), false);
+    assert.equal(f.topics.handleUnbound(otherApp, reply('om_5', 'om_dm_card', '语气软一点')), false);
+    assert.equal(
+      f.topics.handleUnbound(allowed, { ...reply('om_6', 'om_dm_card', '语气软一点'), chatType: 'group' }),
+      false,
+    );
+    assert.deepEqual(topic.messageIds, ['om_1', 'om_2', 'om_3']);
   } finally {
     f.close();
   }

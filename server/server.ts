@@ -209,7 +209,11 @@ const topics = new Topics(store, {
   });
 const platforms = new Platforms(store, {
     onMessage: (...args) => topics.handle(...args),
-    onUnbound: (...args) => chatBindings.open(...args),
+    // A reply in an owner's direct chat without a binding to a card or a notice of a topic goes to that topic (see Topics.handleUnbound);
+    // anything else asks for a binding.
+    onUnbound: (a, msg) => {
+      if (!topics.handleUnbound(a, msg)) void chatBindings.open(a, msg);
+    },
     onBotMessage: (_a, b, msg) => void schedules.receiveMessage(b.id, msg),
     onCardAction: (a, evt) =>
       (evt.action?.value?.bind
