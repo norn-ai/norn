@@ -74,7 +74,7 @@ Agent 通过它和 Bridge 的飞书话题打交道。命令只连本机的 Bridg
          读不到你这台机器上的文件。
          对方 Agent 之后的每一条最终回复（写了 --chat 时也包括它回应聊天里别人的追问），以及话题没能启动、消息没能送到的原因，都会自动交给你：
          等你空闲时作为一条以「[Bridge] 你在后台问的话题「…」（话题 ID …）回复了：」（写了 --chat 时是「你在「…」问的话题」）或「…没能处理你的消息：」
-         开头的消息出现在这个对话里，你不用也不要用 ol 去读，也不用反复查看。过程里的进展不会交给你。
+         开头的消息出现在这个对话里，你不用也不要用读所有者飞书的 skill 去读，也不用反复查看。过程里的进展不会交给你。
          --topic --text 的形式：给一个话题的 Agent 发一条消息，话题 ID 用 norn task agents 或 list 列出的那个，不限于你自己问过的话题。
          对方 Agent 当作下一条消息收到；它还在忙就排在后面，已经结束但 Bridge 能重新启动的话题会重新启动，并恢复之前的会话。写了 --chat 的话题里
          机器人还会在话题里发「Agent：<消息>」，那个聊天里的人都能看到，不要带所有者私下单聊里的内容。你要先有自己的飞书话题（没有就先 bind），
@@ -356,7 +356,7 @@ const asked = (r: AskAnswer) => {
         `，话题「${r.title}」，话题 ID ${r.topicId}。飞书里不会出现这个话题。`;
   return (
     where +
-    `对方 Agent 的每次回复都会自动交给你，不要用 ol 去读；要接着说，用 norn task ask --topic ${r.topicId} --text <消息>。`
+    `对方 Agent 的每次回复都会自动交给你，不要用读所有者飞书的 skill 去读；要接着说，用 norn task ask --topic ${r.topicId} --text <消息>。`
   );
 };
 // What ask --topic prints once the message is in the topic, or with the agent of a topic in the background.

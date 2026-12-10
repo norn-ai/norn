@@ -410,7 +410,7 @@ test('norn task ask --chat sends the chat, the title, the text and the agent to 
     assert.deepEqual(text, {
       code: 0,
       out:
-        '已在「评审群」发出请求，话题「评审 MR」，话题 ID t3。对方 Agent 的每次回复都会自动交给你，不要用 ol 去读；' +
+        '已在「评审群」发出请求，话题「评审 MR」，话题 ID t3。对方 Agent 的每次回复都会自动交给你，不要用读所有者飞书的 skill 去读；' +
         '要接着说，用 norn task ask --topic t3 --text <消息>。\n',
       err: '',
     });
@@ -443,7 +443,7 @@ test('norn task ask without --chat leaves the chat out, sends --project and --ag
       code: 0,
       out:
         '已在后台把请求交给 Agent 配置「评审用」，话题「评审 MR」，话题 ID t4。飞书里不会出现这个话题。' +
-        '对方 Agent 的每次回复都会自动交给你，不要用 ol 去读；要接着说，用 norn task ask --topic t4 --text <消息>。\n',
+        '对方 Agent 的每次回复都会自动交给你，不要用读所有者飞书的 skill 去读；要接着说，用 norn task ask --topic t4 --text <消息>。\n',
       err: '',
     });
     answer = { topicId: 't5', title: 't', background: true };
@@ -451,7 +451,7 @@ test('norn task ask without --chat leaves the chat out, sends --project and --ag
       code: 0,
       out:
         '已在后台提出请求，Bridge 会按请求选一套 Agent 配置，话题「t」，话题 ID t5。飞书里不会出现这个话题。' +
-        '对方 Agent 的每次回复都会自动交给你，不要用 ol 去读；要接着说，用 norn task ask --topic t5 --text <消息>。\n',
+        '对方 Agent 的每次回复都会自动交给你，不要用读所有者飞书的 skill 去读；要接着说，用 norn task ask --topic t5 --text <消息>。\n',
       err: '',
     });
     assert.deepEqual(client.calls, [
@@ -542,7 +542,7 @@ test('norn task --help describes ask: both forms, that without a chat it asks in
     '没有名为「…」的项目、没有名为「…」的 Agent 配置（open、ask）',
     '聊天里的人都能看到',
     '不要带所有者私下单聊里的内容',
-    '不要用 ol 去读',
+    '不要用读所有者飞书的 skill 去读',
     '3000',
     '还没有飞书话题',
     '群成员开的话题不能向别的聊天提请求',
