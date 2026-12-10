@@ -1,15 +1,20 @@
 import test from 'node:test';
 import path from 'node:path';
 import { Messages } from './messages.ts';
+import { Judgments } from './draft-judgments.ts';
 import { Outbox } from './outbox.ts';
 import type { Call } from '../store/core.ts';
+import type { Binding } from '../store/state.ts';
+import type { NormalizedMessage } from '@larksuite/channel';
 import {
+  allowed,
   assert,
   loose,
   noJudgments,
   promptsTo,
   readyTopic,
   residentFixture,
+  route,
   taskView,
   turnEndedList,
 } from '../testing/fixtures.ts';
@@ -51,6 +56,77 @@ test('what the agent attaches and drafts through norn message lands in the same 
       taskView(f).inputs.map((i) => i.ref),
       ['feishu:om_1', 'fake-chat:om_x'],
     );
+  } finally {
+    f.close();
+  }
+});
+test('the record of a draft that the judgment sent from a group topic goes to the owner direct chat, not the thread, and a reply to it there, bound or not, goes to that topic', async () => {
+  const f = await readyTopic();
+  try {
+    const chat = { chatId: 'oc_prod', chatName: '产品讨论', chatType: 'group' };
+    const messages = new Messages(f.store, {
+      tasks: f.tasks,
+      topics: f.topics,
+      handovers: f.topics.handovers,
+      app: f.deps.app,
+      owner: () => f.m,
+      channel: () => 'fake-chat',
+      call: loose<Call>(async (_m, method) => (method === 'ownerChat' ? chat : {})),
+      send: f.deps.send,
+      judgments: new Judgments(':memory:'),
+      judge: { timeoutMs: 60000 },
+      updateCard: f.deps.updateCard,
+      outbox: new Outbox(path.join(f.store.dir, 'outbox')),
+      prefix: false,
+    });
+    // The agent of the topic drafts text, the judgment sends it, and the message id of the record card is returned.
+    const sendDirectly = async (text: string) => {
+      const answer = await messages.call(f.m, 'send', { agent: 'a1', chatId: 'oc_prod', text });
+      const id = (answer as { delivery: { id: string } }).delivery.id;
+      await messages.judge(id, { send: true, reason: '这类通知所有者一直原样发出', dryRun: false });
+      for (let i = 0; i < 4; i++) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        await f.tasks.settled();
+      }
+      return f.t.deliveryCards![id];
+    };
+    const reply = (messageId: string, card: string, content: string, chatId = 'oc_owner') =>
+      ({
+        senderType: 'user',
+        senderId: 'ou_user',
+        chatId,
+        chatType: 'p2p',
+        rawContentType: 'text',
+        messageId,
+        rootId: card,
+        replyToMessageId: card,
+        content,
+      }) as NormalizedMessage;
+    const inThread = () => JSON.stringify(f.replies);
+
+    // The app has no binding of a direct chat: the record goes to its owner by open_id.
+    const unboundCard = await sendDirectly('周报已更新');
+    assert.deepEqual(
+      f.posted.map(([appId, chatId]) => [appId, chatId]),
+      [['a', 'ou_user']],
+    );
+    assert.ok(JSON.stringify(f.posted[0][2]).includes('已直接发给 产品讨论'));
+    assert.equal(inThread().includes('周报已更新'), false);
+    assert.equal(inThread().includes('已直接发给'), false);
+    assert.equal(f.topics.handleUnbound(allowed, reply('om_2', unboundCard, '这条以后先问我')), true);
+    await f.topics.queue(f.t, () => {});
+    assert.ok(f.t.messageIds.includes('om_2'));
+
+    // With a bound direct chat of the app, the record goes there, and a reply in it goes to the topic rather than opening one.
+    const dm: Binding = { ...route, id: 'dm', chatId: 'oc_dm', chatType: 'p2p' };
+    f.store.data.bindings.push(dm);
+    const boundCard = await sendDirectly('周报已发出');
+    assert.deepEqual(f.posted.at(-1)!.slice(0, 2), ['a', 'oc_dm']);
+    assert.equal(inThread().includes('周报已发出'), false);
+    await f.topics.handle(allowed, dm, reply('om_3', boundCard, '这条也该先问我', 'oc_dm'));
+    await f.topics.queue(f.t, () => {});
+    assert.equal(f.store.data.topics.length, 1);
+    assert.ok(f.t.messageIds.includes('om_3'));
   } finally {
     f.close();
   }

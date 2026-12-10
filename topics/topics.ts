@@ -398,7 +398,7 @@ export class Topics {
     return this.take(a, b, msg, b.chatType === 'p2p' ? this.draftCardTopic(a, msg) : undefined);
   }
   // A message of an owner in a direct chat of app a that has no binding (see Platforms.receiveFromPerson), where the bot writes to the owners
-  // of an app that has no binding of a direct chat (see ownerChats). A reply to a draft card there, or to a notice about a schedule of a topic
+  // of an app that has no binding of a direct chat (see ownerChats). A reply to a draft card there (a confirm card or a record of a direct send, see draftCardTopic), or to a notice about a schedule of a topic
   // (see Topic.ownerNotices), goes to the topic of that card or notice, as a reply to a draft card in a bound direct chat does, and true is
   // returned. Anything else is not for the topics, and false is returned, so that the chat is asked for a binding as before. A bound direct
   // chat does not look at the notices: a reply to one there opens a topic of that chat, which an unbound chat cannot.
@@ -502,7 +502,8 @@ export class Topics {
     return t.taskId ? this.tasks.get(t.taskId).state : 'open';
   }
   // The topic of app a one of whose draft cards, or a copy of it, is the message that msg replies to in a direct chat of an owner, where
-  // Messages posts the cards of drafts that wait for the owner (see Messages.post); undefined for any other message.
+  // Messages posts the cards of drafts that wait for the owner and the records of drafts that the judgment sent (see Messages.post);
+  // undefined for any other message.
   draftCardTopic(a: App, msg: Inbound): Topic | undefined {
     const replied = repliedIds(msg);
     return this.store.data.topics.find(

@@ -434,8 +434,9 @@ export class Messages {
   progress(d: Delivery): Progress | undefined {
     return (d.body as Body).attachments?.length ? this.deps.outbox.progress(d.key) : undefined;
   }
-  // What a record changes where the topic talks (see Topics.post): a task that ended or reopened gets a notice with the reason; an input that is a message gets its source card; an awaiting delivery gets its draft card, or a
-  // redrawn one when a retry made it await again; delivered, failed and rejected deliveries redraw it as sent, pending with the reason, and dropped.
+  // What a record changes where the topic talks (see Topics.post): a task that ended or reopened gets a notice with the reason; an input that is a message gets its source card. The cards of
+  // deliveries are for the owners alone (see post): an awaiting delivery gets its draft card, or a redrawn one when a retry made it await again;
+  // delivered, failed and rejected deliveries redraw it as sent, pending with the reason, and dropped; one that the judgment sent gets its record.
   // A topic in the background has no thread to show any of it in, and its agent cannot draft (see refuseInBackground).
   async show(r: JournalRecord): Promise<void> {
     const latest = topicOfTask(this.store.data.topics, r.task);
@@ -530,7 +531,7 @@ export class Messages {
       return d?.state === 'awaiting' && !this.overdue(row);
     });
   }
-  // Applies a judgment to the draft with delivery id: to send it goes out as the owner, with a record card in the thread; to ask, or
+  // Applies a judgment to the draft with delivery id: to send it goes out as the owner, with a record card for the owners (see postRecord); to ask, or
   // as a dry run, the owner gets the confirm card. Rejects with code unknown_draft for a draft that Bridge never made as the owner, and
   // not_judging for one that is not held any more (judged, up, or taken back). Resolves to the state of the delivery.
   async judge(id: string, { send, reason, dryRun }: { send: boolean; reason: string; dryRun: boolean }) {
@@ -597,12 +598,16 @@ export class Messages {
   async postPending(t: Topic, d: Delivery): Promise<void> {
     await this.post(t, d.id, this.cardOf(t, d, 'pending'));
   }
-  // The record of a draft that the judgment sent, where t talks (see Topics.post): the owner has nothing to decide, and can say that it should have been asked.
+  // The record of a draft that the judgment sent, where the owners see it and nobody else does (see post): it shows the text that went out in
+  // the owner's name, where it went and why the judge sent it, which the people of the topic's group must not read. The owner has nothing to
+  // decide, and can say that it should have been asked. A record that reaches no owner is only logged: the message already went out, and
+  // nothing about the send is retried or undone. Never rejects.
   async postRecord(t: Topic, d: Delivery): Promise<void> {
-    const card = this.cardOf(t, d, 'direct'),
-      cardId = await this.deps.topics.post(t, { card });
-    (t.deliveryCards ??= {})[d.id] = cardId;
-    this.store.save();
+    try {
+      await this.post(t, d.id, this.cardOf(t, d, 'direct'));
+    } catch (e) {
+      this.store.log('消息', `直接发出的记录卡片没有发给所有者：${brief(e)}`, 'error');
+    }
   }
   // Whether the owner changed the text of draft d before it went out.
   edited(d: Delivery): boolean {
@@ -633,11 +638,12 @@ export class Messages {
       this.store.log('消息', `草稿的结果没有告诉 Agent：${brief(e)}`, 'error');
     }
   }
-  // Posts card, the card of delivery id of topic t, where the owners of the topic's app see it and notice it: at the top level of the direct
-  // chat of each of them with the bot (see ownerChats), never in the thread of the topic or in a group, whose people must not read what the
-  // owner is asked to send, and records where it went: the first copy as the card of the delivery, the others as its copies (see cardsOf). A
-  // copy that Feishu refuses, as for an owner outside the availability of the app, is logged and the others go on. Rejects when no copy
-  // went out.
+  // Posts card, the card of delivery id of topic t (its confirm card, or the record of a send that the judgment made), where the owners of the
+  // topic's app see it and notice it: at the top level of the direct chat of each of them with the bot (see ownerChats), never in the thread
+  // of the topic or in a group, whose people must not read what goes out in the owner's name, and records where it went: the first copy as
+  // the card of the delivery, the others as its copies (see cardsOf), so that a click on any copy finds it and a reply to any copy reaches
+  // the topic (see Topics.draftCardTopic). A copy that Feishu refuses, as for an owner outside the availability of the app, is logged and the
+  // others go on. Rejects when no copy went out.
   async post(t: Topic, id: string, card: object): Promise<void> {
     const a = this.deps.app(t.appId);
     const posted: string[] = [],
@@ -649,8 +655,8 @@ export class Messages {
         refused.push(e);
       }
     }
-    if (!posted.length) throw refused[0] ?? Error('应用没有所有者，确认卡片没有地方发');
-    for (const e of refused) this.store.log('消息', `确认卡片没有发给其中一位所有者：${brief(e)}`, 'error');
+    if (!posted.length) throw refused[0] ?? Error('应用没有所有者，卡片没有地方发');
+    for (const e of refused) this.store.log('消息', `卡片没有发给其中一位所有者：${brief(e)}`, 'error');
     (t.deliveryCards ??= {})[id] = posted[0];
     if (posted.length > 1) (t.cardCopies ??= {})[id] = posted.slice(1);
     else if (t.cardCopies) delete t.cardCopies[id];

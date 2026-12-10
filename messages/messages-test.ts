@@ -1658,25 +1658,27 @@ test('a draft that is held can still be withdrawn, and then it is no longer judg
   assert.deepEqual([answer.status, answer.body], [409, { error: 'not_judging' }]);
   assert.deepEqual([f.sends, f.replies], [[], []]);
 });
-test('a judgment to send goes out as the owner at once and leaves a record card in the thread, not a confirm card in the direct chat', async (t) => {
+test('a judgment to send goes out as the owner at once and leaves its record card in the owner direct chat of the app, never in the thread of the group topic', async (t) => {
   const f = fixture({ judge: true });
   t.after(f.close);
-  f.store.data.bindings.push(binding('dm', 'p2p'));
+  f.store.data.bindings.push(binding('group', 'group'), binding('dm', 'p2p'));
   const { delivery: d } = await invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '正文', mentions: [] });
   const answer = await judge(f, d);
   await f.flush();
   assert.equal(answer.status, 200);
   assert.equal(current(f, d).state, 'delivered');
   assert.equal(sendCalls(f).length, 1);
-  assert.deepEqual(f.sends, []);
-  assert.equal(f.replies.length, 1);
-  assert.deepEqual([f.replies[0].chatId, f.replies[0].rootId], ['oc_topic', 'om_root']);
-  const record = json(f.replies[0].card);
+  assert.deepEqual(f.replies, []);
+  assert.deepEqual(
+    f.sends.map((x) => [x.app.id, x.chatId]),
+    [[app.id, 'oc_dm']],
+  );
+  const record = json(f.sends[0].card);
   for (const line of ['话题：话题', '正文', '已直接发给 产品讨论', `助手：${reason}`, '这条该先问我'])
     assert.ok(record.includes(line), line);
   assert.equal(record.includes('"draft":"send"'), false);
-  assert.deepEqual(f.topic.deliveryCards, { [d.id]: 'om_card_1' });
-  assert.equal(f.topic.cardsInOwnerChat, undefined);
+  assert.deepEqual(f.topic.deliveryCards, { [d.id]: 'om_dm_1' });
+  assert.deepEqual(f.topic.cardsInOwnerChat, [d.id]);
   assert.equal(f.judgments.get(d.id)?.state, 'sent');
 });
 test('clicking 这条该先问我 on the record card records a correction, redraws the card without the button, and does not change what was sent', async (t) => {
@@ -1686,7 +1688,7 @@ test('clicking 这条该先问我 on the record card records a correction, redra
   await judge(f, d);
   await f.flush();
   f.advance(5000);
-  assert.deepEqual(f.messages.click(app, click(d, 'correct', undefined, 'om_card_1')), toast('已记下'));
+  assert.deepEqual(f.messages.click(app, click(d, 'correct', undefined, 'om_dm_1')), toast('已记下'));
   await f.flush();
   assert.equal(f.judgments.get(d.id)?.correctedAt, now + 5000);
   const redrawn = json(f.updates.at(-1)!.card);
@@ -1694,8 +1696,62 @@ test('clicking 这条该先问我 on the record card records a correction, redra
   assert.equal(redrawn.includes('这条该先问我'), false);
   assert.equal(current(f, d).state, 'delivered');
   f.advance(5000);
-  f.messages.click(app, click(d, 'correct', undefined, 'om_card_1'));
+  f.messages.click(app, click(d, 'correct', undefined, 'om_dm_1'));
   assert.equal(f.judgments.get(d.id)?.correctedAt, now + 5000);
+});
+test('with several owners, each gets the record card, and 这条该先问我 on any copy records the correction once and redraws every copy', async (t) => {
+  const f = fixture({ judge: true });
+  t.after(f.close);
+  const owners = app.allowedUsers;
+  app.allowedUsers = ['ou_owner', 'ou_second'];
+  t.after(() => {
+    app.allowedUsers = owners;
+  });
+  const { delivery: d } = await invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '正文', mentions: [] });
+  await judge(f, d);
+  await f.flush();
+  assert.deepEqual(
+    f.sends.map((x) => x.chatId),
+    ['ou_owner', 'ou_second'],
+  );
+  assert.deepEqual(f.replies, []);
+  f.advance(5000);
+  assert.deepEqual(f.messages.click(app, click(d, 'correct', undefined, 'om_dm_2')), toast('已记下'));
+  await f.flush();
+  assert.equal(f.judgments.get(d.id)?.correctedAt, now + 5000);
+  assert.deepEqual(
+    f.updates.map((u) => [u.messageId, json(u.card).includes('已记下：这条该先问你')]),
+    [
+      ['om_dm_1', true],
+      ['om_dm_2', true],
+    ],
+  );
+  f.advance(5000);
+  f.messages.click(app, click(d, 'correct', undefined, 'om_dm_1'));
+  await f.flush();
+  assert.equal(f.judgments.get(d.id)?.correctedAt, now + 5000);
+  assert.equal(current(f, d).state, 'delivered');
+  assert.equal(sendCalls(f).length, 1);
+});
+test('a record card that reaches no owner goes nowhere else, and the message that went out stays sent, is not sent again and is still told to the agent', async (t) => {
+  const f = fixture({ judge: true });
+  t.after(f.close);
+  f.store.data.bindings.push(binding('dm', 'p2p'));
+  const { delivery: d } = await invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '正文', mentions: [] });
+  f.refused.oc_dm = Error('Bot has NO availability to this user.');
+  await judge(f, d);
+  await f.flush();
+  await f.messages.sweep();
+  await f.flush();
+  assert.equal(current(f, d).state, 'delivered');
+  assert.equal(sendCalls(f).length, 1);
+  assert.deepEqual([f.sends, f.replies], [[], []]);
+  assert.equal(f.topic.deliveryCards?.[d.id], undefined);
+  assert.equal(f.judgments.get(d.id)?.state, 'sent');
+  assert.deepEqual(
+    f.held.map((h) => h.text),
+    ['[Bridge] 你起草发到「产品讨论」的消息：助手判断后直接发出了'],
+  );
 });
 test('a judgment to ask puts the confirm card in the direct chat with the reason of the judgment, and nothing is sent', async (t) => {
   const f = fixture({ judge: true });
@@ -1897,13 +1953,13 @@ test('the history tells each draft: its outcome, who decided, the judgment and t
   f.messages.click(app, click(rejected, 'drop', undefined, 'om_dm_3'));
   await invoke(f, 'withdraw', { pane: 'pane', draftId: withdrawn.id });
   await f.flush();
-  f.messages.click(app, click(direct, 'correct', undefined, 'om_card_1'));
+  f.messages.click(app, click(direct, 'correct', undefined, 'om_dm_6'));
   await judge(f, failed, { send: false });
   f.respond((method) => {
     if (method === 'ownerChat') return { chatId: 'chat-2', chatName: '群 chat-2', chatType: 'group' };
     throw Error('boom');
   });
-  f.messages.click(app, click(failed, 'send', undefined, 'om_dm_6'));
+  f.messages.click(app, click(failed, 'send', undefined, 'om_dm_7'));
   await f.flush();
 
   const { drafts } = f.api.history();
