@@ -158,7 +158,10 @@ export type ClientApi = OwnerApi & {
   // The runtime of the client's machine (see runtime.ts, where each operation and its params are described). Each method is the operation of
   // that name with its params, and rejects with the code of the runtime's error. The results are objects: agentStart resolves to the new
   // agent's reference, and the operations that list resolve to their list under the name of the list. agentStart takes up to 90 s unless
-  // timeoutMs says otherwise, so a caller gives it more than that.
+  // timeoutMs says otherwise, so a caller gives it more than that. agentPrompt resolves once the agent started on the prompt, and rejects
+  // with prompt_not_started when the runtime did not see it start (see Runtime.prompt). Its params and its result did not change for that,
+  // and so the protocol did not either: a client of before answers once the text is in the terminal, as every client answered before, and
+  // a control plane of before takes prompt_not_started like any other failure of a prompt.
   agentStart: { params: Timed<StartParams>; result: { agent: string } };
   agentList: { params: Timed<{}>; result: { agents: ListedAgent[] } };
   agentPrompt: { params: Timed<{ agent: string; text: string }>; result: AgentState };

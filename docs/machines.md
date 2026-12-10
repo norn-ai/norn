@@ -158,14 +158,14 @@ Bridge 给的路径是绝对路径或 `~/` 开头，`~/` 由客户端按它所�
 下面是默认的 Herdr 运行时（`runtimes/herdr/herdr.ts`）用到的 Herdr CLI 命令：
 
 - `api snapshot` 读取机器上的终端与 Agent（隐藏工作区里的 Agent 在运行时的列表里带 `hidden` 标记，Herdr 对可见的 Agent 不写这个字段，列表也不写）。
-- `agent start --cwd … --hidden --label "<group> · <title>"`、`agent prompt` 为每个 Agent 新开隐藏工作区、启动 Agent 并发送消息，`agent start` 末尾总是带 `--` 和 `prepareLaunch` 返回的参数（权限模式、模型、目录信任等），由 Herdr 传给 Agent。
+- `agent start --cwd … --hidden --label "<group> · <title>"` 为每个 Agent 新开隐藏工作区并启动 Agent，末尾总是带 `--` 和 `prepareLaunch` 返回的参数（权限模式、模型、目录信任等），由 Herdr 传给 Agent。
   - Codex 的参数里固定有 `--no-daemon --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust -c tools.experimental_request_user_input.enabled=false`：
     - `--no-daemon` 让 Codex 在话题 pane 里运行，而不是连到共享的后台服务（后台服务里的 hook 带的是启动它的那个 pane 的 Herdr 环境变量，session、回复和审批都会报到错误的 pane）。
     - `--dangerously-bypass-approvals-and-sandbox` 让 Codex 不设沙箱、不要求批准（Bridge 启动的 Codex 的审批只能在飞书卡片里回答，Codex 对等不到回答的审批会自己放弃，所以让它不经沙箱和审批运行，这样 `norn schedule` 也能一直连上本机的客户端，见 [自动化任务](automation.md) 的「安装」）。
     - `-c tools.experimental_request_user_input.enabled=false` 关掉 Codex 在终端里提问的工具（开着时模型一调用它，Codex 就弹出一个问题面板、自己继续运行，运行时只能把 Agent 报成阻塞，问题本身到不了话题里；关掉以后模型把问题写进回复，由 Bridge 照常转发；一样留着的一次性通知工具 `send_message_to_user_async` 不受影响）。
     - `--dangerously-bypass-hook-trust` 让 Codex 不经确认就运行 `~/.codex/hooks.json` 里启用的 hook（hooks.json 里有新增或改动的 hook 时，例如 Herdr 更新了它的集成之后，Codex 启动时停在「Hooks need review」界面等人确认，飞书话题回答不了这个界面，话题就一直不能就绪；在 Codex 0.159.2 上实测；这些 hook 是所有者自己的）。
   - Herdr 原样传递只含字母、数字和 `@%_+=:,./-` 的参数，这些参数不需要加引号。
-- `agent replies` 取回 Agent 的回复。
+- `agent prompt <pane> <文字> --wait --until working --until blocked --timeout <毫秒>` 发送消息。不带 `--wait` 时 Herdr 在文字进了终端就回答，不管 Agent 有没有开始；带上之后，Herdr 看见 Agent 开始工作或停下来等确认才回答，等 5 秒还没看见就回答 `agent_prompt_stalled`，运行时报成 `prompt_not_started`（Bridge 怎么处理见 [话题](topics.md) 的「Agent 没有开始处理的消息」）。`--timeout` 是这次调用的时限减 2 秒（默认 12 秒的调用是 10 秒），让 Herdr 的回答先于调用的时限到；Herdr 的时限不到 5 秒时它回答 `timeout` 而不是 `agent_prompt_stalled`。等的时候 Agent 退出了，Herdr 回答 `agent_not_running`，运行时报成 `agent_not_found`。运行时返回的 Agent 的 `stateSeq` 是 Herdr 报告的 `state_change_seq` 减一，原因见 [话题](topics.md) 的「COT」。`--wait` 等 Agent 开始、等不到时回答 `agent_prompt_stalled` 的这一步，Herdr 0.7.5 起就有。
 - `agent requests`、`agent answer` 读取并回答 Agent 等待中的审批和提问。
 - `agent tool-calls` 取回 Agent 的工具调用记录（COT 的步骤）。
 - `agent send-keys <pane> esc` 执行 `/stop`。

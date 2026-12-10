@@ -9,11 +9,16 @@ import { fileURLToPath } from 'node:url';
 // - error: prints {"id","error":{"code","message"}} on stderr and exits 1, as herdr does for a request that failed;
 // - stdout, stderr and exit: prints them as they are and exits with exit, 0 when not given;
 // - hang: starts a child that sleeps for 30 s and waits for it, after writing the child's pid to <dir>/child and its own to <dir>/pid.
+// - prompted: answers `agent prompt` as herdr does once the text is in the terminal of agent, herdr's JSON of the agent as it is then.
+//   Without --wait herdr answers at once with that agent, whatever the agent does next. With --wait it answers once the agent starts on
+//   the text (starts), with the agent working at the next state_change_seq; an agent that does not start gets agent_prompt_stalled, which
+//   herdr gives after waiting 5 s for a start (the fake does not wait).
 export type FakeAnswer =
   | { result: unknown }
   | { error: { code: string; message: string; pane_id?: string; workspace_id?: string } }
   | { stdout?: string; stderr?: string; exit?: number }
-  | { hang: true };
+  | { hang: true }
+  | { prompted: { agent_status: string; state_change_seq: number; [field: string]: unknown }; starts: boolean };
 // An answer for the commands whose arguments after --session <name> start with args. times, when given, is how many calls it answers
 // before the next rule that matches takes over; sleepMs delays the answer.
 export type FakeRule = { args: string[]; answer: FakeAnswer; times?: number; sleepMs?: number };

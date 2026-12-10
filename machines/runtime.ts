@@ -15,6 +15,8 @@
 // - agent_not_found: no agent has the reference.
 // - agent_blocked: the agent waits for a confirmation in its terminal, and takes no prompt until someone gives it there.
 // - agent_not_ready: the agent cannot take a prompt now: it is still starting, or something else runs in its place.
+// - prompt_not_started: the agent showed no sign of starting on a prompt within the runtime's wait. The text may be in its terminal or
+//   not, so typing it in again could give it to the agent twice.
 // - request_not_found: the agent no longer waits on the request.
 // - runtime_unreachable: the runtime does not run on this machine or could not be reached.
 // - runtime_invalid_response: what the runtime answered could not be read.
@@ -30,6 +32,7 @@ export const runtimeErrorCodes = [
   'agent_not_found',
   'agent_blocked',
   'agent_not_ready',
+  'prompt_not_started',
   'request_not_found',
   'runtime_unreachable',
   'runtime_invalid_response',
@@ -150,7 +153,12 @@ export type Runtime = {
   start(params: Timed<StartParams>): Promise<string>;
   // The agents that run now.
   list(params?: Timed<{}>): Promise<ListedAgent[]>;
-  // Types text into agent agent as a prompt and resolves to the agent as it is once the prompt went in.
+  // Types text into agent agent as a prompt and resolves once the agent started on it: working, or blocked on a confirmation that the turn
+  // raised. An agent that works already takes the text as its terminal does, and the prompt resolves at once. When the runtime does not
+  // see the agent start within its wait, the prompt rejects with prompt_not_started. It resolves to the agent once it started, with a
+  // stateSeq lower than that of any later state of the agent and not lower than that of a state in which the agent was idle or done before
+  // the prompt: the turn of the prompt has ended once the agent is idle or done with a greater stateSeq (see turnEnded in
+  // topics/agent-status.ts).
   prompt(params: Timed<{ agent: string; text: string }>): Promise<AgentState>;
   // The replies and the tool call events of agent agent after seq after, or all that the runtime keeps without after, oldest first.
   replies(params: Timed<{ agent: string; after?: number }>): Promise<AgentReply[]>;

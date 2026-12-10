@@ -294,7 +294,7 @@ test('a digest held before a binding opened to its members, or given to a topic 
     f.close();
   }
 });
-test('a topic that ends drops the digests that wait, with a log line; a prompt that meets a blocked agent or an offline machine keeps them for the next list, and any other failure drops them with a log line', async () => {
+test('a topic that ends drops the digests that wait, with a log line; a prompt that meets a blocked agent or an offline machine keeps them for the next list, and any other failure drops them with a log line and a notice in the thread, since they may have reached the agent', async () => {
   const f = await digestFixture();
   try {
     f.rt.on.prompt = () => {
@@ -320,6 +320,11 @@ test('a topic that ends drops the digests that wait, with a log line; a prompt t
     };
     await f.topics.sync(f.m, f.rt.agents);
     assert.deepEqual(f.t.digests!.pending, []);
+    const lines = ['助手转来 1 份相关的新消息摘要，已交给 Agent', '交给 Agent 时出错，它可能没有收到：herdr 崩了'];
+    assert.deepEqual(
+      f.replies.map((r) => r[3]),
+      [notice(lines.join('\n'), lines.join(' '))],
+    );
     assert.deepEqual(
       digestLogs(f).filter((l) => l[0] === 'error'),
       [

@@ -23,6 +23,7 @@ setTimeout(() => respond(rule?.answer ?? unanswered), rule?.sleepMs ?? 0);
 
 function respond(answer: FakeAnswer) {
   if ('hang' in answer) return hang();
+  if ('prompted' in answer) return respond(promptAnswer(answer));
   if ('result' in answer) {
     process.stdout.write(JSON.stringify({ id: 'fake', result: answer.result }) + '\n');
     return;
@@ -35,6 +36,17 @@ function respond(answer: FakeAnswer) {
   process.stdout.write(answer.stdout ?? '');
   process.stderr.write(answer.stderr ?? '');
   process.exitCode = answer.exit ?? 0;
+}
+
+// What herdr answers to `agent prompt <target> <text> [options]` for the prompt that answer describes (see FakeAnswer).
+function promptAnswer({ prompted, starts }: Extract<FakeAnswer, { prompted: unknown }>): FakeAnswer {
+  if (!command.slice(4).includes('--wait')) return { result: { type: 'agent_prompted', agent: prompted } };
+  if (!starts) {
+    const message = `agent prompt produced no observed working or blocked state within 5000 ms; current status is ${prompted.agent_status}`;
+    return { error: { code: 'agent_prompt_stalled', message } };
+  }
+  const working = { ...prompted, agent_status: 'working', state_change_seq: prompted.state_change_seq + 1 };
+  return { result: { type: 'agent_prompted', agent: working } };
 }
 
 // Node waits for the child, which shares this process group, before it exits.

@@ -370,7 +370,7 @@ Bridge 在飞书里发的消息都是卡片：
 - 等待中请求的卡片（请求 ID、卡片消息 ID 和卡片标题，例如「权限确认 · Bash」）；
 - 已提示过的阻塞的 `state_change_seq`；
 - 接管来的话题的 `adopted`（卡片消息 ID、接管的 Agent 类型和会话 ID）；
-- 进行中的 COT（`cot`：COT ID、COT 消息 ID、它回复的消息 ID、prompt 时的 `state_change_seq`、已显示到的工具调用序号、是否显示为等待确认；旧记录没有这个字段，按没有进行中的 COT 处理）；
+- 进行中的 COT（`cot`：COT ID、COT 消息 ID、它回复的消息 ID、prompt 返回的状态序号、已显示到的工具调用序号、是否显示为等待确认；旧记录没有这个字段，按没有进行中的 COT 处理）；
 - 写过附件的话题的附件目录（`attachmentDir`，绝对路径，删除后去掉；接管来的 Agent 结束时 Bridge 已经问不到它的工作目录，所以记下来）；
 - 定时任务开的话题的 `scheduled`（定时任务 ID `id`、运行序号 `n`，有人在话题里发过消息后还有最近一条的时间 `messageAt`）；
 - 经接口开的话题的幂等键 `openKey`（请求带了 `key` 时）；

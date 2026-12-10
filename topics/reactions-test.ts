@@ -115,6 +115,7 @@ test('a message that is not prompted loses its reaction: failed start, blocked a
       [
         notice('启动失败，请在 Bridge 管理台查看原因'),
         notice(`Agent ${f.store.data.topics[0].agentName} 正在等待确认，请到终端里打开它，处理后重发这条消息`),
+        notice('消息没有发给 Agent：pty closed'),
       ],
     );
     assert.deepEqual(f.unreacted, [

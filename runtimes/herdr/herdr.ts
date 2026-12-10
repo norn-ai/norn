@@ -52,6 +52,11 @@ type HerdrCommand = <T>(args: string[], timeoutMs?: number) => Promise<T>;
 const readyTimeoutMs = 60000;
 const startTimeoutMs = 90000;
 const busyPollMs = 250;
+// How long a prompt takes at most unless the call says otherwise, as any call, and how much of that herdr's own wait for the agent to
+// start leaves for herdr to answer, so that herdr's answer comes before the call runs out. herdr waits up to 5 s for the start, and says
+// agent_prompt_stalled only when its own timeout leaves it those 5 s; with less it says timeout.
+const promptTimeoutMs = 12000;
+const promptAnswerMs = 2000;
 
 // The time left until a deadline timeoutMs from now, which each command of a start gets as its own timeout.
 function countdown(timeoutMs: number) {
@@ -132,10 +137,18 @@ export function herdrRuntime({ bin, session, env, log, busyWaitMs = 10000 }: Her
       const { snapshot } = await herdrCommand<{ snapshot: HerdrSnapshot }>(['api', 'snapshot'], timeoutMs);
       return listedAgents(snapshot);
     }),
-    prompt: neutral(async ({ agent, text, timeoutMs }) => {
-      const args = ['agent', 'prompt', string(agent, 'agent'), string(text, 'text')];
+    // herdr answers a prompt without --wait as soon as the text is in the terminal, whether the agent takes it or not. With --wait until
+    // working or blocked it answers once it sees the agent start, or with agent_prompt_stalled after 5 s without a start; the text may be
+    // in the terminal then, so nothing types it in again. herdr matches the start as it happens but reports the agent as its next look
+    // finds it, and a turn that ended within that look leaves the status of the start with the seq of the end. One less is lower than any
+    // later seq and, since the start was a change after the prompt, not lower than the seq before it (see Runtime.prompt).
+    prompt: neutral(async ({ agent, text, timeoutMs = promptTimeoutMs }) => {
+      const waitMs = Math.max(timeoutMs - promptAnswerMs, 0);
+      const waits = ['--wait', '--until', 'working', '--until', 'blocked', '--timeout', String(waitMs)];
+      const args = ['agent', 'prompt', string(agent, 'agent'), string(text, 'text'), ...waits];
       const prompted = await herdrCommand<{ agent: HerdrAgent }>(args, timeoutMs);
-      return agentState(prompted.agent);
+      const state = agentState(prompted.agent);
+      return { ...state, stateSeq: Math.max(state.stateSeq - 1, 0) };
     }),
     replies: neutral(async ({ agent, after, timeoutMs }) => {
       const args = ['agent', 'replies', string(agent, 'agent'), ...afterArguments(after)];
@@ -222,6 +235,8 @@ const coded = (code: RuntimeErrorCode, message: string) => Object.assign(Error(m
 // code of herdr is runtime_refused.
 const herdrCodes: Record<string, RuntimeErrorCode> = {
   pane_not_found: 'agent_not_found',
+  agent_not_running: 'agent_not_found',
+  agent_prompt_stalled: 'prompt_not_started',
   server_not_running: 'runtime_unreachable',
   herdr_unreachable: 'runtime_unreachable',
   herdr_invalid_response: 'runtime_invalid_response',

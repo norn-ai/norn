@@ -55,6 +55,10 @@ const postedLimit = 500;
 export const holdMs = 5 * 60000;
 // The codes of the errors of a start that mean that no machine of the configurations was reachable, which a held message may outlast.
 const unreachable = ['client_offline', 'configs_offline'];
+// What the thread of topic t says of a message whose prompt its agent never started on (see Runtime.prompt): the agent may still have it,
+// and may answer late, so the message is sent again only once the agent does not answer.
+const notStartedNotice = (t: Topic) =>
+  `Agent ${t.agentName} 没有开始处理这条消息，可能没有收到。它一直没有回复的话，请重发这条消息`;
 // Whether the end that the agent of topic t asked for (see AgentTasks) is due: the turn in which it asked has ended.
 const ending = (t: Topic, agent: AgentState) => t.endRequest != null && turnEnded(t.endRequest.stateSeq, agent);
 type Deps = Pick<
@@ -300,6 +304,7 @@ export class Topics {
       alive: (a, t) => this.lifecycle.alive(a, t),
       update: (t, fields) => this.update(t, fields),
       post: (t, content) => this.post(t, content),
+      notify: (a, t, text) => this.notify(a, t, text),
       openCot: (a, t, origin, agent) => this.cot.open(a, t, origin, agent),
       taskId: (t) => this.task(t),
       taskState: (t) => this.taskState(t),
@@ -332,6 +337,7 @@ export class Topics {
       record: (t, msg) => this.record(t, msg),
       taskId: (t) => this.task(t),
       openCot: (a, t, origin, agent) => this.cot.open(a, t, origin, agent),
+      notify: (a, t, text) => this.notify(a, t, text),
       dropReaction: (t, r) => this.reactions.drop(t, r),
       keepPosted: (t, id) => this.keepPosted(t, id),
       openInChat: (b) => this.handovers.openInChat(b),
@@ -564,15 +570,15 @@ export class Topics {
     }
   }
   // What a message that the runtime did not take meets: it is logged; one that found the client of its machine out is kept while the machine is
-  // expected back (see holdable), and else the thread is told; the asking agent of any other failure hears of it.
+  // expected back (see holdable). Any other is not given again, since it may be in the agent's terminal already, as when the agent never
+  // started on it (prompt_not_started): the thread is told, and so is the asking agent when the message is its own (see notifyFailure).
   async deliveryFailed(a: App, b: Binding, t: Topic, msg: Message, e: Error & { code?: string }) {
     this.store.log('消息投递', `${a.name} → ${b.name}：${brief(e)}`, 'error');
     if (e.code === 'client_offline' && this.holdable(t)) await this.hold(a, t, msg);
     else if (e.code === 'client_offline')
       await this.notifyFailure(a, t, offline(e, '这条消息没有发给 Agent，请稍后重发'), msg);
-    else if (msg.fromAsker)
-      for (const to of this.handbackTargets(t))
-        this.handovers.handBackFailure(t, '消息没有发给 Agent：' + brief(e), to);
+    else if (e.code === 'prompt_not_started') await this.notifyFailure(a, t, notStartedNotice(t), msg);
+    else await this.notifyFailure(a, t, '消息没有发给 Agent：' + brief(e), msg);
   }
   // The machines whose client message of topic t waits for: its own machine, or while it has none, every enabled machine.
   machinesWaitedFor(t: Topic) {

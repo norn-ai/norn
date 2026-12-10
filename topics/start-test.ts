@@ -821,7 +821,7 @@ test('while the client of its machine is offline, a new topic does not start and
     f.close();
   }
 });
-test('a topic whose agent waits for a confirmation once it started, such as a trust prompt, is ready and claimed: the prompt that meets the blocked agent sends a notice; other prompt errors are only logged', async () => {
+test('a topic whose agent waits for a confirmation once it started, such as a trust prompt, is ready and claimed: the prompt that meets the blocked agent sends a notice; another prompt error is logged and the thread says that the message did not go to the agent', async () => {
   const f = topicFixture();
   try {
     f.rt.on.prompt = () => {
@@ -845,7 +845,10 @@ test('a topic whose agent waits for a confirmation once it started, such as a tr
     f.replies.length = 0;
     const logs = f.store.data.logs.length;
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
-    assert.deepEqual(f.replies, []);
+    assert.deepEqual(
+      f.replies.map((r) => r[3]),
+      [notice('消息没有发给 Agent：pty closed')],
+    );
     assert.equal(f.rt.calls.filter((c) => c[0] === 'prompt').length, 2);
     assert.equal(f.store.data.topics[0].state, 'ready');
     const errors = f.store.data.logs.slice(logs);

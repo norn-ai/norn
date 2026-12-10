@@ -54,6 +54,18 @@ function residentDownReason(e: (Error & { code?: string }) | undefined) {
   return '启动失败，请在 Bridge 管理台查看原因';
 }
 
+// What the direct chat is told when a prompt to the resident may not have reached it (see promptInbox): that the agent never started on
+// it (see Runtime.prompt), or the error; and, when it carried a message of the owner, which the notice quotes, that the owner sends it
+// again only once the resident does not answer, since it may answer late.
+function residentNotGiven(e: Error & { code?: string }, ownerMessage: boolean) {
+  const what = ownerMessage ? '这条消息' : '刚交给它的内容';
+  const outcome =
+    e.code === 'prompt_not_started'
+      ? `管家没有开始处理${what}，可能没有收到。`
+      : `${what}可能没有交给管家：${brief(e)}。`;
+  return ownerMessage ? `${outcome}它一直没有回复的话，请再发一次。` : outcome;
+}
+
 export type ResidentSessionsDeps = {
   store: Store;
   prompt: MachineRuntime['prompt'];
@@ -78,6 +90,7 @@ export type ResidentSessionsDeps = {
   record: (t: Topic, msg: Message) => void;
   taskId: (t: Topic) => string;
   openCot: (a: App, t: Topic, origin: string, agent: AgentState) => Promise<void>;
+  notify: (a: App, t: Topic, text: string) => Promise<void>;
   dropReaction: (t: Topic, r?: Reaction | null | '') => Promise<void>;
   keepPosted: (t: Topic, id: string) => void;
   openInChat: (b: Binding) => { topics: ChatTopic[]; more: number };
@@ -396,8 +409,9 @@ export class ResidentSessions {
   // the items carry the mark of the prompt (inFlight) on disk while the runtime has not answered, and a restart counts what carries it as
   // given (see settleInFlight). When the runtime says that the agent did not get the prompt, the items lose the mark and stay at the head
   // of the inbox: when the agent turns out to be gone, the session ends quietly and they wait for the next session ('gone'); when it waits
-  // for a confirmation or the client of its machine is offline, they wait for the next try ('later'). After any other failure it is not
-  // known whether the agent got them, and like a message of any topic they are not given twice. Resolves to 'given' else.
+  // for a confirmation or the client of its machine is offline, they wait for the next try ('later'). After any other failure, the agent
+  // never starting on the prompt among them (see Runtime.prompt), it is not known whether the agent got them, and like a message of any
+  // topic they are not given twice: the chat is told, quoting the owner message that they carried, if any. Resolves to 'given' else.
   async promptInbox(a: App, b: Binding, t: Topic, inbox: ResidentInbox) {
     const preamble = !t.resident!.preambleTaken;
     const batch = nextBatch(inbox.items, preamble);
@@ -441,6 +455,7 @@ export class ResidentSessions {
       if (e.code === 'client_offline') await this.tellResidentDown(b, t, inbox, residentOffline);
       if (notReceived) return 'later';
       await this.consume(t, taken, undefined);
+      await this.deps.notify(a, t, residentNotGiven(e, Boolean(message)));
       return 'given';
     }
     this.deps.store.log('消息投递', `${a.name} → ${b.name}：已发送到 ${t.agentName}`);

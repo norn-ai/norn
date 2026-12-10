@@ -38,7 +38,9 @@ export function fakeRuntimeConfig() {
 // does not name; hosts[machine id] is the runtime of another machine. Every operation is recorded in calls as [operation, params without
 // timeoutMs], its timeoutMs in timeouts and its machine in machines.
 // - start adds an idle, unclaimed agent with stateSeq 1 under the next reference a1, a2…, labelled with its title and group.
-// - list gives the agents as they are, and prompt the agent as it is; both are the objects that the test can change.
+// - list gives the agents as they are, and prompt the agent as it is; both are the objects that the test can change. An agent whose
+//   reference is in stalled takes the text of a prompt into its terminal but never starts on it, so that prompt rejects with
+//   prompt_not_started, as the runtime says it must (see Runtime.prompt).
 // - replies and toolCalls give those of the agent after the cursor, requests those it waits on, and answer removes the request it answers,
 //   or rejects with request_not_found.
 // - interrupt only succeeds, close removes the agent, claim marks it claimed or rejects with agent_not_found when there is none, and
@@ -46,11 +48,14 @@ export function fakeRuntimeConfig() {
 // - on[operation] replaces the next call of that operation: it gets the params and run, which does what the runtime does otherwise.
 // - a runtime with down rejects every operation with that message, or with down itself when it is an Error, such as the error of a client
 //   that is offline.
+// runtimes[machine id], when set, is a runtime that answers for that machine in place of the in-memory one, such as the herdr runtime over
+// a fake herdr program (see fake-herdr-program.ts); its operations are not recorded in calls.
 export type FakeHost = {
   agents: ListedAgent[];
   replies: Record<string, FakeReply[]>;
   toolCalls: Record<string, FakeToolCall[]>;
   requests: Record<string, AgentRequest[]>;
+  stalled?: string[];
   down?: string | Error;
 };
 // A reply or a tool call as a test writes it: one that says nothing about truncated or failed is neither.
@@ -70,15 +75,17 @@ export function fakeRuntimes() {
     replies: {} as FakeHost['replies'],
     toolCalls: {} as FakeHost['toolCalls'],
     requests: {} as FakeHost['requests'],
+    stalled: [] as string[],
     down: undefined as FakeHost['down'],
     hosts: {} as Record<string, FakeHost>,
+    runtimes: {} as Record<string, Runtime>,
     calls: [] as [Operation, Params][],
     timeouts: [] as (number | undefined)[],
     machines: [] as string[],
     started: 0,
     on: {} as Partial<Record<Operation, FakeHook>>,
     // The link methods of the runtime of machine machineId, as its client answers them.
-    client: (machineId: string): RuntimeMethods => runtimeMethods(runtimeOf(machineId)),
+    client: (machineId: string): RuntimeMethods => runtimeMethods(fake.runtimes[machineId] ?? runtimeOf(machineId)),
   };
 
   function operations(host: FakeHost): Record<Operation, (params: Params) => Promise<unknown>> {
@@ -104,7 +111,12 @@ export function fakeRuntimes() {
         return ref;
       },
       list: async () => host.agents,
-      prompt: async ({ agent }) => agentOf(agent),
+      async prompt({ agent }) {
+        const prompted = agentOf(agent);
+        if (host.stalled?.includes(agent))
+          throw coded('prompt_not_started', `agent ${agent} did not start on the prompt`);
+        return prompted;
+      },
       replies: async ({ agent, after: seq }) =>
         after(host.replies[agent] ?? [], seq).map((r) => ({ truncated: false, ...r })),
       toolCalls: async ({ agent, after: seq }) =>

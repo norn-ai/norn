@@ -160,6 +160,16 @@ function handoverNotice(digests: Digest[], handbacks: Handback[]) {
   );
 }
 
+// What the thread says of them when the prompt that carried them failed in a way that leaves them with the agent or not (see give): what
+// they were, as handoverNotice says it, and what came of the prompt, an agent that never started on it (see Runtime.prompt) or the error.
+function notGivenNotice(digests: Digest[], handbacks: Handback[], e: Error & { code?: string }) {
+  const outcome =
+    e.code === 'prompt_not_started'
+      ? 'Agent 没有开始处理，可能没有收到'
+      : `交给 Agent 时出错，它可能没有收到：${brief(e)}`;
+  return `${handoverNotice(digests, handbacks)}\n${outcome}`;
+}
+
 // Keeps the newest digests within the caps; returns them and how many of the oldest went.
 function capped(digests: Digest[]) {
   const kept = [...digests];
@@ -181,6 +191,7 @@ export type HandoversDeps = {
   alive: (a: App, t: Topic) => Promise<AgentState | undefined>;
   update: (t: Topic, fields: Partial<Topic>) => void;
   post: (t: Topic, content: { card: object }) => Promise<string>;
+  notify: (a: App, t: Topic, text: string) => Promise<void>;
   openCot: (a: App, t: Topic, origin: string, agent: AgentState) => Promise<void>;
   taskId: (t: Topic) => string;
   taskState: (t: Topic) => TaskState;
@@ -305,7 +316,8 @@ export class Handovers {
   // In the queue of ready topic t, whose agent a list found free: a fresh list confirms it, then what waits for the agent goes to it as
   // one prompt, which starts its idle time again (see Lifecycle.notIdle), and a notice in the thread, which the turn's COT answers, says
   // where it comes from: the waiting digests, and as many of the replies of asked topics (see handBack) as fit one prompt. Each is an
-  // input of the topic's task, and none reopens an ended task: the owner did not write. Never rejects.
+  // input of the topic's task, and none reopens an ended task: the owner did not write. A prompt that the agent never started on, or that
+  // failed after it may have reached the terminal, opens no COT and is not given again: the notice says so instead. Never rejects.
   async give(m: Machine, t: Topic) {
     const a = this.deps.app(t.appId);
     let agent;
@@ -339,11 +351,13 @@ export class Handovers {
     try {
       prompted = await this.deps.prompt(m, t.agent, handoverPrompt(digests, dropped, taken));
     } catch (e) {
-      // A blocked agent or an offline machine can take them on a later list; any other failure drops them.
+      // A blocked agent or an offline machine never got the text and can take them on a later list. After any other failure the text may
+      // be in the agent's terminal, so they are dropped rather than typed in twice, and the thread says so.
       const kept = e.code === 'agent_blocked' || e.code === 'client_offline';
       if (digests.length) this.digestsNotGiven(t, digests.length, kept, e);
       if (taken.length) this.handbacksNotGiven(t, taken.length, kept, e);
       if (kept) this.putBack(t, digests, dropped, taken);
+      else await this.deps.notify(a, t, notGivenNotice(digests, taken, e));
       return;
     }
     this.deps.notIdle(t);

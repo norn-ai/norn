@@ -177,29 +177,78 @@ test('list marks an agent hidden when herdr reports it in a hidden workspace and
   assert.equal('hidden' in agents[1], false);
 });
 
-test("prompt types the text into the agent's pane and resolves to the agent as herdr reports it after the prompt; herdr's refusals keep their meaning", async (t) => {
+test("prompt types the text into the agent's pane and resolves once herdr sees the agent start on it, to the agent as herdr reports it then; herdr's own wait ends 2 s before the call's, so that herdr answers first; herdr's refusals keep their meaning", async (t) => {
   const { runtime, program, commands } = fixture(t);
-  program.answer(['agent', 'prompt', 'w2:p3'], { result: { type: 'agent_prompted', agent: older } });
+  program.answer(['agent', 'prompt', 'w2:p3'], { prompted: older, starts: true });
   program.answer(['agent', 'prompt', 'w1:p1'], {
     error: { code: 'agent_blocked', message: 'agent w1:p1 is blocked and requires interactive input' },
   });
   program.answer(['agent', 'prompt', 'w1:p2'], { error: { code: 'agent_not_ready', message: 'not active' } });
   program.answer(['agent', 'prompt', 'w1:p3'], { error: { code: 'agent_not_found', message: 'not found' } });
   program.answer(['agent', 'prompt', 'w1:p4'], { error: { code: 'pane_not_found', message: 'pane not found' } });
+  program.answer(['agent', 'prompt', 'w1:p5'], {
+    error: { code: 'agent_not_running', message: 'agent is no longer running in the target pane' },
+  });
+  // The agent started at state_change_seq 2; its stateSeq is one below (see the test of stateSeq below).
   assert.deepEqual(await runtime.prompt({ agent: 'w2:p3', text: 'hello there' }), {
     ref: 'w2:p3',
     kind: 'codex',
     cwd: '/srv',
-    status: 'idle',
+    status: 'working',
     claimed: false,
     requestIds: [],
     stateSeq: 1,
   });
+  await runtime.prompt({ agent: 'w2:p3', text: 'again', timeoutMs: 20000 });
   await assert.rejects(runtime.prompt({ agent: 'w1:p1', text: 'x' }), rejectsWith('agent_blocked', /is blocked/));
   await assert.rejects(runtime.prompt({ agent: 'w1:p2', text: 'x' }), rejectsWith('agent_not_ready'));
   await assert.rejects(runtime.prompt({ agent: 'w1:p3', text: 'x' }), rejectsWith('agent_not_found'));
   await assert.rejects(runtime.prompt({ agent: 'w1:p4', text: 'x' }), rejectsWith('agent_not_found', /pane not found/));
-  assert.deepEqual(commands()[0], ['agent', 'prompt', 'w2:p3', 'hello there']);
+  await assert.rejects(
+    runtime.prompt({ agent: 'w1:p5', text: 'x' }),
+    rejectsWith('agent_not_found', /no longer running/),
+  );
+  const waits = (timeoutMs: string) => ['--wait', '--until', 'working', '--until', 'blocked', '--timeout', timeoutMs];
+  assert.deepEqual(commands().slice(0, 2), [
+    ['agent', 'prompt', 'w2:p3', 'hello there', ...waits('10000')],
+    ['agent', 'prompt', 'w2:p3', 'again', ...waits('18000')],
+  ]);
+});
+
+test('a prompt whose text herdr typed into the terminal but that the agent never started on rejects with prompt_not_started, instead of resolving as if the agent had taken it', async (t) => {
+  const { runtime, program } = fixture(t);
+  program.answer(['agent', 'prompt', 'w1:p1'], { prompted: { ...reviewer, agent_status: 'idle' }, starts: false });
+  await assert.rejects(
+    runtime.prompt({ agent: 'w1:p1', text: '话题「评审 MR」回复了' }),
+    rejectsWith('prompt_not_started', /no observed working or blocked state/),
+  );
+});
+
+test('the agent of a prompt has a stateSeq below the one that herdr reports with the start, so that the first list after the prompt that shows the agent idle or done shows the end of its turn: herdr matches the start as it happens, but reports the seq of its next look at the agent, which a short turn may already have ended by', async (t) => {
+  const { runtime, program } = fixture(t);
+  // herdr saw the agent start, and looked again after the turn had ended: the status is the one that matched, the seq that of the end.
+  // Without --wait, herdr answers with the agent as it was once the text went in.
+  program.answer(['agent', 'prompt', 'w1:p1', 'x', '--wait'], {
+    result: { type: 'agent_prompted', agent: { ...reviewer, agent_status: 'working', state_change_seq: 7 } },
+  });
+  program.answer(['agent', 'prompt', 'w1:p1'], {
+    result: { type: 'agent_prompted', agent: { ...reviewer, agent_status: 'idle', state_change_seq: 6 } },
+  });
+  program.answer(['api', 'snapshot'], {
+    result: {
+      type: 'session_snapshot',
+      snapshot: {
+        agents: [{ ...reviewer, agent_status: 'idle', state_change_seq: 7 }],
+        panes: [],
+        tabs: [],
+        workspaces: [],
+      },
+    },
+  });
+  const prompted = await runtime.prompt({ agent: 'w1:p1', text: 'x' });
+  const [listed] = await runtime.list();
+  assert.equal(listed.status, 'idle');
+  assert.ok(prompted.stateSeq < listed.stateSeq, `${prompted.stateSeq} < ${listed.stateSeq}`);
 });
 
 test('replies and tool calls are read after a cursor, or all that herdr keeps without one, and map onto norn names', async (t) => {
