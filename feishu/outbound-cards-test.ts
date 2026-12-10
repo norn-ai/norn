@@ -602,6 +602,23 @@ test('the card of a draft that moved to the private chat says so and has no butt
   assert.match(json, /话题：整理周报/);
   assert.doesNotMatch(json, /"draft"|"tag":"button"/);
 });
+test('the card that a moved draft leaves in the thread shows nothing of what the owner is asked to send: no text, no attachments or docs, no judgment and no failure', () => {
+  const card = draftCard(attached, 'moved', {
+    topic: '整理周报',
+    render: 1,
+    now,
+    failure: '所有者通道没有响应',
+    judgment: { send: false, reason: '要发给外部群', dryRun: true, at: now },
+  });
+  assert.deepEqual((card as any).body.elements, [
+    heading('发到 示例小组'),
+    grey('话题：整理周报'),
+    plain('已移到私聊'),
+  ]);
+  const json = JSON.stringify(card);
+  for (const shown of ['方案见', '截图.png', '季度报告.pdf', 'docx/abc', '要发给外部群', '所有者通道没有响应'])
+    assert.equal(json.includes(shown), false, shown);
+});
 
 // ---- the cards of the judgment
 

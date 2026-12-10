@@ -163,7 +163,7 @@ export function sourceCard(m: OwnerMessage, now: number): object {
   );
 }
 // How the card of a draft shows it: as its delivery's state has it (pending while awaiting or failed, sent, dropped when the owner did not send
-// it, withdrawn when the agent took it back), or editing while the owner changes its text, or moved when the card was posted again in the owner's direct chat, which leaves this one without buttons.
+// it, withdrawn when the agent took it back), or editing while the owner changes its text, or moved when the card was posted again in the owner's direct chat, which leaves this one with nothing but where the draft went.
 // direct and corrected are the record of a draft that the judgment sent (see Judgment): what went out, to whom, and the judge's reason, with the button 这条该先问我 on direct, which corrected replaces with a note that the click was recorded.
 // Every view names the topic of the draft (topic, its title) under the heading, since a card in the direct chat is not in the topic's thread.
 export type DraftView = 'pending' | 'sent' | 'dropped' | 'withdrawn' | 'editing' | 'moved' | 'direct' | 'corrected';
@@ -249,6 +249,10 @@ export function draftCard(
     else record.push(plain('已记下：这条该先问你'));
     return untitled(title, record, { update_multi: true });
   }
+  // The card left in a thread once the draft moved to the owner's direct chat says only that: the people of the chat of the thread must not
+  // read what the owner is asked to send, so it has neither the text nor what it carries, the judgment or the failure.
+  if (view === 'moved')
+    return untitled(title, [heading(title), topicLine, plain('已移到私聊')], { update_multi: true });
   const verdict = judgmentLine(judgment);
   const elements: object[] = [
     heading(title),
@@ -278,6 +282,5 @@ export function draftCard(
   if (view === 'dropped')
     elements.push(plain(went === undefined ? '未发送' : `已发出正文${went ? `和 ${went} 个附件` : ''}，其余未发送`));
   if (view === 'withdrawn') elements.push(plain('Agent 已撤回'));
-  if (view === 'moved') elements.push(plain('已移到私聊'));
   return untitled(title, elements, { update_multi: true });
 }
