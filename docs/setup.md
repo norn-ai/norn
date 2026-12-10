@@ -1,6 +1,6 @@
 # 部署和配置
 
-Bridge 是 norn 的控制面：它经每台机器上的 Bridge 客户端连接那台机器的运行时（默认是 Herdr），把飞书聊天路由到运行时里的 Agent。每个飞书话题对应运行时里的一个 Agent 会话，细节见 [话题](topics.md)。这份文档讲怎么把 Bridge 和客户端跑起来、需要配置什么：依赖、启动控制面、按发布版安装一台机器（服务、launchd、包装脚本）、环境变量、模型服务、机器上的客户端（配置、运行命令的环境、代理）、所有者通道、Agent 命令的包装脚本、飞书应用、状态目录、管理台，以及目前支持的消息和卡片类型。安装之后怎样更新和回滚，见 [发布和更新](releases.md)。
+Bridge 是 norn 的控制面：它经每台机器上的 Bridge 客户端连接那台机器的运行时（默认是 Herdr），把飞书聊天路由到运行时里的 Agent。每个飞书话题对应运行时里的一个 Agent 会话，细节见 [话题](topics.md)。这份文档讲怎么把 Bridge 和客户端跑起来、需要配置什么：依赖、启动控制面、按发布版安装一台机器（服务、launchd）、环境变量、模型服务、机器上的客户端（配置、运行命令的环境、代理）、所有者通道、Agent 命令的包装脚本、飞书应用、状态目录、管理台，以及目前支持的消息和卡片类型。安装之后怎样更新和回滚，见 [发布和更新](releases.md)。
 
 ## 依赖
 
@@ -80,9 +80,9 @@ npm start
 
    `PORT`、`BRIDGE_URL`、`BRIDGE_HOSTS` 这类设置写在 `~/.config/systemd/user/herdr-bridge.service.d/` 下的 drop-in 里（`[Service]` 里加 `Environment=...`）；不需要设置 `BRIDGE_STATE`，按发布版安装的控制面默认用 `~/apps/norn/state`。`Restart=always` 让服务在任何退出之后都再启动：控制面切换发布版正是以退出完成的，`RestartSec=2` 让切换只停两秒。控制面要能访问 `github.com` 和 GitHub 下载 release 时跳转到的存储地址（不用 GitHub API）；只能经代理访问时，在 drop-in 里设置 `BRIDGE_GITHUB_PROXY`，例如 `Environment=BRIDGE_GITHUB_PROXY=http://proxy.example:3128`。这样只有访问 GitHub 的请求经这个代理：找最新的发布版、读 `.sha256`、下载安装包，以及下载跳转到存储地址的那一次。不要用 `https_proxy` 加 `NODE_USE_ENV_PROXY=1`：这个开关作用于整个控制面进程，飞书 SDK 的 HTTP 和 WebSocket 连接、模型服务的请求也会全部经代理。
 
-4. 每台运行 Agent 的机器（包括控制面所在的那台）：用 systemd 用户服务或者 launchd 运行客户端，见下面「客户端的 systemd 服务」和「macOS 上的 launchd」，再放好包装脚本（见下面「Agent 命令的包装脚本」）。
+4. 每台运行 Agent 的机器（包括控制面所在的那台）：用 systemd 用户服务或者 launchd 运行客户端，见下面「客户端的 systemd 服务」和「macOS 上的 launchd」。客户端启动时会写好 `norn` 命令的包装脚本 `~/.local/bin/norn`，不用手写（见下面「Agent 命令的包装脚本」）。
 
-5. Linux 上执行 `systemctl --user daemon-reload && systemctl --user enable --now <服务名>`（macOS 上见 launchd 一节），看日志确认启动器运行了这个发布版、客户端连上了控制面。
+5. Linux 上执行 `systemctl --user daemon-reload && systemctl --user enable --now <服务名>`（macOS 上见 launchd 一节），看日志确认启动器运行了这个发布版、客户端连上了控制面，`~/.local/bin/norn` 已经写好。
 
 ## 环境变量
 
@@ -272,12 +272,26 @@ Bridge 以所有者身份读飞书消息和聊天、并在所有者确认后发�
 
 ## Agent 命令的包装脚本
 
-每台运行 Agent 的机器在 PATH 上放一个 `norn` 包装脚本，例如 `~/.local/bin/norn`，并 `chmod +x`。给 Agent 用的 `task`、`message`、`schedule`、`skill`、`knowledge` 和 `call`，以及运维用的 `update`，都是 `norn` 的子命令，一个包装脚本够用。它运行 `current` 指向的发布版里的命令，所以发布版更新之后命令跟着更新，包装脚本不用改；Node.js 路径和客户端的服务用同一个：
+给 Agent 用的 `task`、`message`、`schedule`、`skill`、`knowledge` 和 `call`，以及运维用的 `update`，都是 `norn` 的子命令，经每台机器上的 `~/.local/bin/norn` 这一个包装脚本运行。这个脚本由按发布版安装的客户端生成和维护，不用手写。客户端每次启动时检查它：
+
+- 文件不存在时，客户端写出它，权限 755；没有 `~/.local/bin` 时先建这个目录。
+- 文件带下面的标记行，但内容和客户端要写的不同时，客户端重写它。写的时候先写临时文件再改名，Agent 不会运行到写了一半的脚本。
+- 文件不带标记行时，那是另外写的，客户端不动它，只在日志里记一行。要自己维护这个文件，删掉标记行就行。
+- 从仓库检出直接运行的客户端（开发时、测试里）不碰这个文件：它不在安装目录里，脚本没有可以指向的发布版。
+
+写出的脚本是这样的，第二行就是标记行，客户端只认这一整行：
 
 ```sh
 #!/bin/sh
-exec "$HOME/.local/share/fnm/node-versions/v24.13.0/installation/bin/node" "$HOME/apps/norn/current/bin/norn.ts" "$@"
+# 由 norn 客户端生成和维护，改动会被覆盖；要自己维护这个文件，删掉这一行。
+exec '<node>' '<安装目录>/current/bin/norn.ts' "$@"
 ```
+
+`<node>` 是客户端自己用的 Node.js（`process.execPath`），也就是客户端的服务里写的那个；`<安装目录>` 是客户端所在的安装目录，通常是 `~/apps/norn`（见上面「按发布版安装一台机器」）。两个路径都放在单引号里，路径里有空格、引号或 `$` 也原样传给 Node.js。
+
+脚本运行 `current` 指向的发布版里的命令，所以更新和回滚之后命令跟着换，脚本不用重写；回滚到还不维护脚本的旧发布版时，脚本照常能用，每个发布版里都有 `bin/norn.ts`。Node.js 换了路径（例如升级）之后，把客户端的服务改成新的路径并重启，客户端启动时就把脚本里的路径也改过来。
+
+以前按这份文档手写的脚本没有标记行，客户端不会改它。要交给客户端维护，给它加上标记行，或者删掉这个文件，客户端下次启动时就会重写。客户端不改 PATH：`~/.local/bin` 要在 Agent 所在 shell 的 PATH 上。
 
 ## 机器连接
 

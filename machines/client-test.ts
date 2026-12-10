@@ -609,6 +609,7 @@ test("the client and norn run on Node alone: bin/bridge-client.ts, bin/norn.ts a
       'machines/runtime.ts',
       'releases/follow.ts',
       'releases/launcher.mts',
+      'releases/norn-wrapper.ts',
       'releases/release.ts',
       'runtimes/herdr/herdr.ts',
       'runtimes/herdr/mapping.ts',

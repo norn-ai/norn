@@ -112,6 +112,8 @@ export async function excludeFromGit(git: Git, dir: string, names: string[], tim
     await fs.promises.appendFile(exclude, (text && !text.endsWith('\n') ? '\n' : '') + line + '\n');
   }
 }
+// s as one word of a POSIX shell command line, whatever characters it has: in single quotes, each single quote closed, escaped and opened again.
+export const shellQuoted = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
 // Replaces file with body through a temporary file and a rename, so that a reader never sees half a file. The temporary name carries random
 // bytes as well as the process id: launches of one process that write the same content at the same time (two runs that share a prompt) would
 // otherwise share one temporary file, and the first rename would take it from the second. Whoever renames last leaves a whole file, and all

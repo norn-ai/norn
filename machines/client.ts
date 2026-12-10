@@ -21,6 +21,7 @@ import type { ServiceOps } from './service-calls.ts';
 import type { KnowledgeOps } from '../knowledge/agent-knowledge.ts';
 import { ClientRelease, releaseUrl } from '../releases/follow.ts';
 import { installation, releaseOf } from '../releases/release.ts';
+import { keepNornWrapper } from '../releases/norn-wrapper.ts';
 // The Bridge client of a machine (bin/bridge-client.ts runs it, one per machine, as a user service). It dials the control plane at
 // the url of its config with the machine's token and stays connected over one WebSocket (see link.ts and clients.ts), does on this
 // machine what the control plane asks of it with a fixed set of methods (see machine.ts), and passes the requests of norn schedule,
@@ -382,7 +383,11 @@ export async function main(argv: string[], env = process.env) {
     return;
   }
   const log = (s: string) => console.error('bridge-client: ' + s),
-    proxy = envProxy(env);
+    proxy = envProxy(env),
+    installed = installation();
+  // The norn command on the PATH of this machine runs the installed release with this client's Node.js (see norn-wrapper.ts). It is kept
+  // before anything that may stop the client, since norn update and norn client update work without a running client.
+  keepNornWrapper(installed, { home: os.homedir(), node: process.execPath, log });
   if (proxy) {
     log(`客户端要直接连接控制面，不能经过代理：去掉 ${proxy} 再启动`);
     process.exitCode = 1;
@@ -425,7 +430,7 @@ export async function main(argv: string[], env = process.env) {
   // The client of an installed release follows the release of the control plane and exits to switch to it, for its service to start it
   // again (see follow.ts); one that runs from a checkout never updates itself.
   const release = new ClientRelease({
-    installed: installation(),
+    installed,
     base: releaseUrl(config.url),
     token: config.token,
     log,

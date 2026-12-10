@@ -11,7 +11,7 @@
 - 回滚：`norn update --to <提交>`，提交哈希写完整的或者至少前 12 位。
 - 某台机器没有跟上（例如它的发布版在那里没能运行起来，之后又修好了那台机器），在那台机器上运行 `norn client update`。
 
-`norn` 经包装脚本运行（见 [部署和配置](setup.md)），用法和退出码由 `norn --help` 写全：0 成功，1 失败（标准错误里写一行原因），2 用法错误。
+`norn` 经客户端维护的包装脚本 `~/.local/bin/norn` 运行（见 [部署和配置](setup.md) 的「Agent 命令的包装脚本」），用法和退出码由 `norn --help` 写全：0 成功，1 失败（标准错误里写一行原因），2 用法错误。
 
 ## 发布版
 
@@ -150,3 +150,4 @@
 - 安装包是 gzip 压缩的 tar，顶层就是发布版的文件，其中有 `release.json`（`release` 和 `commit`）；`.sha256` 的格式和 `sha256sum` 的输出相同。
 - 入口是 `bin/bridge-client.ts` 和 `bin/bridge-server.ts`，都接受 `--check`，加载成功时以 0 退出、不做别的事。
 - 安装布局（`versions/<ID>`、`current`、`assets/`、`update/`），`update/` 里试运行记录（`{"release", "previous"}`）、失败记录（`[{"release", "at"}]`）和「起来了」文件（发布版 ID）的格式，以及环境变量 `NORN_UP_FILE`，都定义在 `releases/launcher.mts` 里，这个文件本身不变（见上面「启动器」）。
+- 客户端写的 `~/.local/bin/norn` 的标记行（`releases/norn-wrapper.ts`），和脚本运行的 `current/bin/norn.ts`。客户端只重写带这一行的脚本：标记行变了，新的客户端就不再维护以前的客户端写的脚本；回滚到还不维护脚本的发布版时，留下的脚本靠 `bin/norn.ts` 照常运行。

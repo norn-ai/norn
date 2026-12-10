@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { invalid, refused, local, gitRunner, excludeFromGit, replaceFile } from './machine-tools.ts';
+import { invalid, refused, local, gitRunner, excludeFromGit, replaceFile, shellQuoted } from './machine-tools.ts';
 import type { Git } from './machine-tools.ts';
 import { resumableKinds } from './link.ts';
 import type { Methods, ClientApi } from './link.ts';
@@ -65,7 +65,6 @@ async function mainCheckout(git: Git, dir: string, timeoutMs?: number) {
 // and resolves to the command that runs it for these commands. The command ends in exit 2, which blocks the tool: a hook that cannot run
 // (the program gone, Node moved) would otherwise let the call through as if there were no hook.
 const guardSource = fileURLToPath(new URL('./command-guard.ts', import.meta.url));
-const quoted = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
 async function installGuard(commandsFile: string) {
   const body = await fs.promises.readFile(guardSource),
     dir = path.join(os.homedir(), '.local', 'share', 'herdr-bridge', 'hooks'),
@@ -74,7 +73,7 @@ async function installGuard(commandsFile: string) {
     await fs.promises.mkdir(dir, { recursive: true });
     replaceFile(file, body);
   }
-  return `${[process.execPath, file, commandsFile].map(quoted).join(' ')} || exit 2`;
+  return `${[process.execPath, file, commandsFile].map(shellQuoted).join(' ')} || exit 2`;
 }
 // Encodes text as a single-line TOML basic string for the `developer_instructions` of Codex's config file: JSON.stringify matches TOML
 // basic string escaping except U+007F (DEL).

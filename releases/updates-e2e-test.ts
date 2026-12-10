@@ -64,7 +64,8 @@ test('with two real releases, a control plane and the clients of two machines in
   const repo = workingTreeRepo(),
     npm = fakeNpm(),
     out = fakeRoot(),
-    home = fakeRoot();
+    home = fakeRoot(),
+    elsewhereHome = fakeRoot();
   const first = await pack(repo.dir, out, npm.env);
   repo.commit('another release');
   const second = await pack(repo.dir, out, npm.env);
@@ -87,7 +88,8 @@ test('with two real releases, a control plane and the clients of two machines in
     }),
   );
   const outside = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(BRIDGE_|HERDR_|NORN_)/.test(k)));
-  const client = (root: string, name: string) => {
+  // Each machine has its own home, where its client keeps the norn command.
+  const client = (root: string, name: string, machineHome: string) => {
     const config = path.join(root, 'client.json');
     fs.writeFileSync(config, JSON.stringify({ url: `ws://127.0.0.1:${port}/api/client`, token: 'token-' + name }), {
       mode: 0o600,
@@ -95,7 +97,11 @@ test('with two real releases, a control plane and the clients of two machines in
     return service(
       root,
       'client',
-      clientEnv({ BRIDGE_CLIENT_CONFIG: config, BRIDGE_CLIENT_SOCKET: path.join(root, 'client.sock'), HOME: home }),
+      clientEnv({
+        BRIDGE_CLIENT_CONFIG: config,
+        BRIDGE_CLIENT_SOCKET: path.join(root, 'client.sock'),
+        HOME: machineHome,
+      }),
     );
   };
   const services = [
@@ -106,8 +112,8 @@ test('with two real releases, a control plane and the clients of two machines in
       BIND: '127.0.0.1',
       BRIDGE_GITHUB_URL: github.url,
     }),
-    client(host, 'a'),
-    client(elsewhere, 'b'),
+    client(host, 'a', home),
+    client(elsewhere, 'b', elsewhereHome),
   ];
   const state = async (): Promise<Json> => {
     const key = fs.readFileSync(path.join(host, 'state', 'access-key'), 'utf8').trim();
@@ -152,12 +158,13 @@ test('with two real releases, a control plane and the clients of two machines in
     );
     // The asset came from GitHub's storage once, for the control plane: the machine elsewhere fetched it from the control plane.
     assert.equal(github.requests.filter((r) => r.url === `/objects/norn-${second.id}.tar.gz`).length, 1);
-    // The owner rolls back with norn on the host of the control plane, which follows the update to its end.
-    const rollback = await spawned(
-      process.execPath,
-      [path.join(host, 'current', 'bin', 'norn.ts'), 'update', '--to', first.id],
-      { ...outside, HOME: home, PORT: String(port) },
-    );
+    // The owner rolls back with norn on the host of the control plane, which follows the update to its end. It is the norn command that the
+    // client of the host keeps on its PATH, as the owner runs it.
+    const rollback = await spawned(path.join(home, '.local', 'bin', 'norn'), ['update', '--to', first.id], {
+      ...outside,
+      HOME: home,
+      PORT: String(port),
+    });
     assert.equal(rollback.status, 0, rollback.stderr);
     assert.match(
       rollback.stdout,
@@ -177,6 +184,6 @@ test('with two real releases, a control plane and the clients of two machines in
     await Promise.all(services.map((s) => s.stop()));
     github.close();
     for (const done of [repo.remove, npm.remove]) done();
-    for (const dir of [out, home, host, elsewhere]) removeDir(dir);
+    for (const dir of [out, home, elsewhereHome, host, elsewhere]) removeDir(dir);
   }
 });
