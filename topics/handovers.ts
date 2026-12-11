@@ -3,7 +3,7 @@ import { topicOfTask } from '../tasks/task-topic.ts';
 import { notice } from '../feishu/message-cards.ts';
 import { promptLimit } from '../feishu/platform.ts';
 import { threadSinkName } from './thread-sink.ts';
-import { residentKind } from './resident.ts';
+import { residentKind, hasResident } from './resident.ts';
 import {
   statusWords,
   waitingWord,
@@ -24,6 +24,7 @@ import type { AgentState } from '../machines/runtime.ts';
 import type { Tasks } from '../tasks/task-core.ts';
 import type { JournalRecord, TaskState } from '../tasks/task-types.ts';
 import type { ChatTopic, OpenedTopic, OpenedEvent, OpenerChat } from './opened-topics.ts';
+import type { OpenTopic, UnansweredAsk } from '../tasks/waiting.ts';
 
 const waitingDigests = (t: Topic) => t.digests?.pending.length ?? 0;
 const waitingHandbacks = (t: Topic) => t.handbacks?.length ?? 0;
@@ -224,12 +225,74 @@ export class Handovers {
       .map((t) => ({ t, activeAt: this.activeAt(t) }))
       .sort((x, y) => y.activeAt - x.activeAt)
       .slice(0, maxListedInChat);
-    const topics = newestFirst.map(({ t }) => {
-      const described = this.describeOpened(t);
-      const idle = t.state === 'ready' && t.idleSince && described.status === statusWords.ready;
-      return { ...described, status: idle ? idleWord : described.status, opener: this.openerWords(t) };
-    });
+    const topics = newestFirst.map(({ t }) => ({
+      ...this.describeOpened(t),
+      status: this.statusOf(t),
+      opener: this.openerWords(t),
+    }));
     return { topics, more: open.length - topics.length };
+  }
+
+  // The topics of the owner's direct chats whose task has not ended, whoever opened them, which the owner waits on: what each agent is doing,
+  // and when it last did something. A session of the resident agent is the owner's conversation with it, not work that the owner waits on,
+  // and a topic in the background is not in the chat: the owner waits on it only while the agent that asked it waits for its answer (see
+  // unansweredAsks).
+  openInDirectChats(): OpenTopic[] {
+    const direct = new Set(this.deps.store.data.bindings.filter((b) => b.chatType === 'p2p').map((b) => b.id));
+    return this.deps.store.data.topics
+      .filter((t) => direct.has(t.bindingId) && !t.resident && !t.background && this.deps.taskState(t) === 'open')
+      .map((t) => ({ kind: 'topic', topic: t, status: this.statusOf(t), activeAt: this.activeAt(t) }));
+  }
+
+  // The requests of norn task ask whose answer has not come back, which the owner waits on: a topic that an agent asked (see Topic.askedBy)
+  // or sent a message that it owes a reply (see Topic.pendingHandbacks), whose own task is open and whose agent still owes a reply (see
+  // owesReply): every final reply goes back to the asking topics (see Topics.relay). An asking topic counts while it still takes what comes
+  // back (see stillAsks). Each with what the asked agent is doing, and since when: the last time that something was given to it.
+  unansweredAsks(): UnansweredAsk[] {
+    const topics = this.deps.store.data.topics;
+    const asks: UnansweredAsk[] = [];
+    for (const t of topics) {
+      const askerIds = new Set([...(t.askedBy ? [t.askedBy] : []), ...(t.pendingHandbacks ?? [])]);
+      const askers = topics.filter((x) => askerIds.has(x.id) && this.stillAsks(x));
+      if (!askers.length || this.deps.taskState(t) !== 'open' || !this.owesReply(t)) continue;
+      asks.push({ kind: 'ask', topic: t, askers, status: this.statusOf(t), since: this.lastGiven(t) });
+    }
+    return asks;
+  }
+
+  // Whether the agent of topic t owes a reply to what it was last given: the topic starts, messages for it wait for the client of its
+  // machine (see Topic.held), or its agent works on a turn (it has not been seen idle since Bridge last gave it something, see
+  // Topic.idleSince) and the latest input of its task came after its latest output. The order of the two in the journal answers at once
+  // when a reply comes, which the poll that takes the reply relays before any poll sees the agent idle; a turn that ends without a reply
+  // ends the wait too, since nothing more comes back from it.
+  owesReply(t: Topic) {
+    if (t.state === 'starting' || t.held?.length) return true;
+    if (t.state !== 'ready' || t.idleSince || !t.taskId) return false;
+    const journal = this.deps.tasks.journal(t.taskId);
+    const lastInput = journal.findLast((r) => r.type === 'input.added')?.seq ?? 0;
+    const lastOutput = journal.findLast((r) => r.type === 'output.added')?.seq ?? 0;
+    return lastInput > lastOutput;
+  }
+
+  // Whether topic asker still takes what comes back from the topics that it asked: a session of the resident agent while its chat has the
+  // resident, whose inbox takes it whichever session asked (see handBack), and any other topic while it takes handovers (see
+  // takesHandovers) and its task is open, since what comes back to one that ended is dropped and nobody waits for it.
+  stillAsks(asker: Topic) {
+    if (asker.resident) return hasResident(this.deps.store.data.bindings.find((b) => b.id === asker.bindingId));
+    return takesHandovers(asker) && this.deps.taskState(asker) === 'open';
+  }
+
+  // What the agent of topic t is doing, as the view of what waits on the owner says it: as norn task list says it (see describeOpened), and
+  // idle for a ready topic whose agent finished its turn and waits for nothing (see Topic.idleSince).
+  statusOf(t: Topic) {
+    const { status } = this.describeOpened(t);
+    return t.state === 'ready' && t.idleSince && status === statusWords.ready ? idleWord : status;
+  }
+
+  // When something was last given to the agent of topic t: the latest input of its task, or its creation when it has none.
+  lastGiven(t: Topic) {
+    const last = t.taskId ? this.deps.tasks.get(t.taskId).inputs.at(-1) : undefined;
+    return Math.max(t.createdAt, last?.at ?? 0);
   }
 
   // When topic t last did something: the latest record of its task, or its creation when it has none.

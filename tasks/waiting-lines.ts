@@ -1,0 +1,50 @@
+import { wallTime } from '../feishu/outbound-cards.ts';
+import type { OnOwner, OwnerOn, Place, Shown, WaitingView } from './waiting.ts';
+
+// The words of what waits on the owner and what the owner waits on (see waiting.ts), as norn task waiting prints them. norn task loads this
+// on the machine of the agent, apart from the view, which the control plane puts together.
+
+// The view as the agent reads it, with the times of its items as wall times on the day of now: what waits on the owner, then what the owner
+// waits on, each line naming the topic by its title, its chat and its id.
+export function waitingLines(view: WaitingView, now: number) {
+  const time = (at: number) => wallTime(at, now);
+  const onOwner = (item: Shown<OnOwner>) => {
+    const topic = `话题${placeText(item.topic)}`;
+    switch (item.kind) {
+      case 'blocked':
+        return `${topic}的 Agent 正在终端里等待操作，要所有者到终端里处理。`;
+      case 'request':
+        return `${topic}有一张「${item.request}」卡片在等所有者点。`;
+      case 'draft': {
+        const to = item.direct ? `发给${item.to}的私聊` : `发到「${item.to}」`;
+        const failure = item.failure != null ? `上次发送失败：${item.failure}。` : '';
+        return `${topic}起草的消息在等所有者确认：${to}，「${item.text}」，${time(item.since)} 起草。${failure}`;
+      }
+      case 'proposal': {
+        const what = item.change ? `修改定时任务 ${item.change}` : '新建';
+        return `${topic}提交的定时任务在等所有者点确认：${what}，${item.schedule}，「${item.task}」，${time(item.since)} 发出卡片，${time(item.expiresAt)} 过期。`;
+      }
+    }
+  };
+  const ownerOn = (item: Shown<OwnerOn>) => {
+    const topic = `话题${placeText(item.topic)}`;
+    if (item.kind === 'topic') return `${topic}：${item.status}，最近活动 ${time(item.activeAt)}。`;
+    const askers = item.askers.map((asker) => `话题${placeText(asker)}的 Agent`).join('、');
+    return `${askers} 请${topic}做的事还没有回复：${item.status}，最近一次交给它消息是 ${time(item.since)}。`;
+  };
+  return [group('在等所有者处理的事', view.onOwner, onOwner), group('所有者在等的事', view.ownerOn, ownerOn)].join(
+    '\n\n',
+  );
+}
+
+// A topic in a line of the view: its title, then its chat, or that it runs in the background, and its id.
+const placeText = ({ topicId, title, chat }: Place) =>
+  `「${title}」（${chat ? `在「${chat}」` : '后台'}，话题 ID ${topicId}）`;
+
+// One group of the view under its heading, a line per item, and how many more there are; or that there is nothing.
+function group<T>(heading: string, { items, more }: { items: T[]; more: number }, line: (item: T) => string) {
+  if (!items.length) return `${heading}：没有。`;
+  const lines = [`${heading}：`, ...items.map((item) => `- ${line(item)}`)];
+  if (more) lines.push(`另外还有 ${more} 项没有列出。`);
+  return lines.join('\n');
+}

@@ -18,6 +18,7 @@ import { ownerRef } from './owner-channel.ts';
 import type { OwnerMessage, Sent } from './owner-channel.ts';
 import type { Outbox, Progress } from './outbox.ts';
 import type { Tasks } from '../tasks/task-core.ts';
+import type { DraftWait } from '../tasks/waiting.ts';
 import type { Delivery, Input, JournalRecord, Sink } from '../tasks/task-types.ts';
 import type { CardActionResponse } from '@larksuite/channel';
 // norn message on the control plane (see message-command.ts), built on the task core (see task-core.ts). The topic of the agent is a task (see Topics.task): a message that the agent brings in (attach) is an input of it, read by its id through the owner's
@@ -33,6 +34,8 @@ import type { CardActionResponse } from '@larksuite/channel';
 // links once it is sent; their bytes wait in the outbox (see outbox.ts) until the draft is sent or not sent.
 
 const ops = ['attach', 'reply', 'send', 'withdraw'] as const;
+// How many characters of the text of a draft the view of what waits on the owner shows (see waitingDrafts): enough to tell the drafts apart.
+const draftTextShown = 80;
 type Op = (typeof ops)[number];
 // The sink of the owner's messages, as the task core names it.
 export const sinkName = 'as-owner';
@@ -530,6 +533,37 @@ export class Messages {
       const d = this.deliveryOf(row);
       return d?.state === 'awaiting' && !this.overdue(row);
     });
+  }
+  // The drafts that wait for an owner to click 发送 on their card: of a task that is open, awaiting the decision or failed and waiting to be
+  // sent again (an ended task refuses both), and not held for the judgment, which decides on them before any owner sees them (see holding).
+  // Each with the topic that shows it (see topicOf), whom it goes to, the beginning of its text, why its last send failed, and since when
+  // it waits: when the agent drafted it.
+  waitingDrafts(): DraftWait[] {
+    const judging = new Set(this.holding().map((row) => row.delivery));
+    const taskIds = new Set(this.store.data.topics.flatMap((t) => (t.taskId ? [t.taskId] : [])));
+    const drafts: DraftWait[] = [];
+    for (const taskId of taskIds) {
+      const task = this.deps.tasks.get(taskId);
+      if (task.state !== 'open') continue;
+      for (const d of task.deliveries) {
+        const asOwner = 'sink' in d.target && d.target.sink === sinkName;
+        if (!asOwner || !['awaiting', 'failed'].includes(d.state) || judging.has(d.id)) continue;
+        const topic = this.topicOf(taskId, d.id);
+        if (!topic) continue;
+        const to = (d.target as { to: Address }).to;
+        drafts.push({
+          kind: 'draft',
+          topic,
+          draftId: d.id,
+          to: to.chatName,
+          direct: to.chatType === 'p2p',
+          text: clip((d.body as Body).text, draftTextShown),
+          ...(d.state === 'failed' && { failure: d.error ?? '' }),
+          since: d.createdAt,
+        });
+      }
+    }
+    return drafts;
   }
   // Applies a judgment to the draft with delivery id: to send it goes out as the owner, with a record card for the owners (see postRecord); to ask, or
   // as a dry run, the owner gets the confirm card. Rejects with code unknown_draft for a draft that Bridge never made as the owner, and

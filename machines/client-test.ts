@@ -628,6 +628,7 @@ test("the client and norn run on Node alone: bin/bridge-client.ts, bin/norn.ts a
       'bin/norn.ts',
       'releases/norn-command.ts',
       'tasks/task-command.ts',
+      'tasks/waiting-lines.ts',
       'machines/command-agent.ts',
       'messages/message-command.ts',
       'feishu/outbound-cards.ts',

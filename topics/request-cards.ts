@@ -8,6 +8,7 @@ import type { MachineRuntime } from '../machines/machine-runtime.ts';
 import type { AgentState } from '../machines/runtime.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Click } from '../feishu/request-cards.ts';
+import type { BlockedWait, RequestWait } from '../tasks/waiting.ts';
 
 // Ids of the requests an agent of the list waits on.
 export const requestIds = (agent: AgentState | undefined) => agent?.requestIds ?? [];
@@ -48,6 +49,28 @@ export class RequestCards {
   // Whether the latest poll saw topic t blocked in the terminal without request cards.
   isBlocked(t: Topic) {
     return this.blockedWatch.waiting(t.id);
+  }
+
+  // The ready topics whose agent waits in its terminal for something that only the owner can do there (see blocked): the latest poll saw
+  // it wait at the very episode whose notice was given (see markBlocked), so that a flicker that one poll saw does not count, nor an episode
+  // that ended. Bridge does not record when the agent began to wait.
+  stuckAgents(): BlockedWait[] {
+    return this.deps.store.data.topics
+      .filter((t) => t.state === 'ready' && t.blockedSeq != null && this.blockedWatch.waitingAt(t.id) === t.blockedSeq)
+      .map((t) => ({ kind: 'blocked', topic: t }));
+  }
+
+  // The cards of the ready topics whose request nobody answered yet: a card stays recorded until its request is answered or gone (see
+  // reconcile and settle), and one that a click is answering now (see answering) waits for nobody. Bridge does not record when a card
+  // went out.
+  waitingCards(): RequestWait[] {
+    return this.deps.store.data.topics
+      .filter((t) => t.state === 'ready')
+      .flatMap((t) =>
+        (t.cards ?? [])
+          .filter((c) => !this.answering.has(t.id + ' ' + c.requestId))
+          .map((c) => ({ kind: 'request' as const, topic: t, request: c.title })),
+      );
   }
 
   // The notice of a prompt that met a blocked agent covers the blocked episode the agent is in, so sync does not post its own for it.

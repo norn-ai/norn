@@ -16,6 +16,7 @@ import { sinkName as ownerSinkName } from '../messages/messages.ts';
 import { Judgments } from '../messages/draft-judgments.ts';
 import { AgentTasks } from '../tasks/agent-tasks.ts';
 import { AgentHistory } from '../tasks/agent-history.ts';
+import { Waiting } from '../tasks/waiting.ts';
 import { Schedules } from '../schedules/schedules.ts';
 import { AgentSchedules } from '../schedules/agent-schedules.ts';
 import { main as runCommand } from '../schedules/schedule-command.ts';
@@ -915,6 +916,17 @@ export function agentHistoryOf(
     ...overrides,
   });
 }
+// What waits on the owner and what the owner waits on (see norn task waiting) over the topics of fixture f: their stuck agents and unanswered
+// request cards, the open topics of the direct chats and the requests of norn task ask. A fixture without Messages and agent schedules has
+// no drafts and no schedule cards to list.
+export function waitingOf(f: { store: Store; topics: Topics }) {
+  return new Waiting(f.store, {
+    onOwner: [() => f.topics.requestCards.stuckAgents(), () => f.topics.requestCards.waitingCards()],
+    ownerOn: [() => f.topics.handovers.openInDirectChats(), () => f.topics.handovers.unansweredAsks()],
+    ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
+    readyTopic: (owner) => f.topics.readyTopic(owner),
+  });
+}
 // The runs of automation tasks that the agent tasks of a fixture without schedules see: no agent does one, so norn task end from an agent
 // without a topic is refused.
 export const noRuns = { report: () => undefined };
@@ -937,6 +949,7 @@ export async function selfBindFixture() {
     handovers: f.topics.handovers,
     tasks: f.tasks,
     history: agentHistoryOf(f),
+    waiting: waitingOf(f),
     runs: noRuns,
     ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
     app: f.deps.app,
@@ -1393,6 +1406,7 @@ export async function askFixture() {
     handovers: f.topics.handovers,
     tasks: f.tasks,
     history: agentHistoryOf(f),
+    waiting: waitingOf(f),
     runs: noRuns,
     ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
     app: (id) => f.topics.app(id),
@@ -1509,6 +1523,7 @@ export function residentOpener() {
     handovers: f.topics.handovers,
     tasks: f.tasks,
     history: agentHistoryOf(f),
+    waiting: waitingOf(f),
     runs: noRuns,
     ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
     app: f.deps.app,

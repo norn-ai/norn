@@ -1,7 +1,7 @@
 import test from 'node:test';
 import type { NormalizedMessage } from '@larksuite/channel';
 import { AgentTasks } from './agent-tasks.ts';
-import { allowed, agentHistoryOf, askFixture, assert, noRuns, notice } from '../testing/fixtures.ts';
+import { allowed, agentHistoryOf, askFixture, assert, noRuns, notice, waitingOf } from '../testing/fixtures.ts';
 // norn task ask --topic, widened so that an agent of the owner's direct chat may send one message into a topic it did not ask (see
 // AgentTasks.messagingTopic): who may send, which targets, how the target reads it, and how the one reply or failure that answers it comes
 // back. askFixture gives f.t a topic of a group chat and an asked topic b in another group chat; the tests below also open a topic of the
@@ -108,6 +108,7 @@ test('norn task ask --topic refuses an agent of a background topic or of an auto
         ownerOf: (machineId, ref) =>
           ref === 'sched-ref' ? { kind: 'schedule-run', scheduleId: 's', run: 1 } : f.topics.ownerOf(machineId, ref),
       }),
+      waiting: waitingOf(f),
       runs: noRuns,
       ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
       app: (id) => f.topics.app(id),

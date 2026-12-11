@@ -9,6 +9,7 @@ import type { Outcome } from '../tasks/task-types.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
 import {
   agentHistoryOf,
+  waitingOf,
   allowed,
   assert,
   at,
@@ -47,6 +48,7 @@ function endAs(f: ReturnType<typeof scheduleFixture>, agent: string, outcome: Ou
     handovers: f.topics.handovers,
     tasks: f.tasks,
     history: agentHistoryOf(f),
+    waiting: waitingOf(f),
     runs: f.schedules,
     ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
     app: f.deps.app,

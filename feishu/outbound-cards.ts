@@ -124,8 +124,9 @@ function opened(role: DocRole, { docs = [], docsError }: Receipt): string {
     ...docs.filter((d) => !d.granted).map((d) => `没有开放：${d.title || d.url}：${d.reason}`),
   ].join('\n');
 }
-// The local wall time of at, with its month and day when now falls on another local day.
-function time(at: number, now: number) {
+// The local wall time of at, with its month and day when now falls on another local day. The cards here show it, and so does what an agent
+// is told of what waits on the owner (see waitingLines).
+export function wallTime(at: number, now: number) {
   const date = new Date(at),
     current = new Date(now),
     clock = String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0');
@@ -138,7 +139,7 @@ function time(at: number, now: number) {
 // Where source s came from, in one line: <sender> · <the chat's name, or 私聊 for a direct chat> · <time>, such as 孙栎倩 · 私聊 · 12:45 or
 // 赵六 · 示例小组 · 10:49. The source card shows it, and norn message prints it.
 export function sourceLine(s: Pick<OwnerMessage, 'sender' | 'chatName' | 'chatType' | 'at'>, now: number): string {
-  return `${s.sender.name} · ${s.chatType === 'p2p' ? '私聊' : s.chatName} · ${time(s.at, now)}`;
+  return `${s.sender.name} · ${s.chatType === 'p2p' ? '私聊' : s.chatName} · ${wallTime(s.at, now)}`;
 }
 // The card of message m that an agent brought into its topic: sourceLine in grey, what m says, and 查看原消息 linking to m.link when there is one.
 export function sourceCard(m: OwnerMessage, now: number): object {
@@ -215,7 +216,7 @@ export function draftCard(
   const destination = to.chatType === 'p2p' ? `发到你和 ${to.chatName} 的私聊，以你的身份发送` : '以你的身份发送';
   const about =
     destination +
-    (quoted ? `，引用 ${quoted.sender.name} ${time(quoted.at, now)} 的消息` : '') +
+    (quoted ? `，引用 ${quoted.sender.name} ${wallTime(quoted.at, now)} 的消息` : '') +
     (to.thread ? '，发在话题里' : '');
   const topicLine = grey(`话题：${topic}`);
   const send: ButtonValue = { draft: 'send', deliveryId, render };
@@ -236,7 +237,7 @@ export function draftCard(
       topicLine,
       quote(outgoingText(text, Boolean(receipt.prefixed))),
       ...carried(body),
-      plain(`已直接发给 ${to.chatName} · ${time(receipt.at, now)}`),
+      plain(`已直接发给 ${to.chatName} · ${wallTime(receipt.at, now)}`),
       plain(`助手：${clip(judgment?.reason ?? '', reasonLimit)}`),
     ];
     if (body.docAccess) record.push(plain(opened(body.docAccess, receipt)));
@@ -276,7 +277,7 @@ export function draftCard(
     });
   if (view === 'sent') {
     const receipt = d.receipt as Receipt;
-    elements.push(plain(`已发送给 ${to.chatName} · ${time(receipt.at, now)}`));
+    elements.push(plain(`已发送给 ${to.chatName} · ${wallTime(receipt.at, now)}`));
     if (body.docAccess) elements.push(plain(opened(body.docAccess, receipt)));
   }
   if (view === 'dropped')

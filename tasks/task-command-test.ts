@@ -718,6 +718,100 @@ test('norn task --help describes --project, --agent-config, list and targets, th
   ])
     assert.ok(usage.includes(fact), fact);
 });
+test('norn task waiting asks /tasks/waiting and prints what waits on the owner and what the owner waits on, each item with its topic and its time, or that there is nothing', async () => {
+  // A day long past, so that each time is printed with its date, whatever day the test runs on.
+  const at = new Date(2020, 0, 2, 9, 30).getTime();
+  const alarms = { topicId: 't1', title: '排查告警', chat: '个人助手' },
+    review = { topicId: 't2', title: '评审改动', chat: '' };
+  let view = {
+    onOwner: {
+      items: [
+        { kind: 'blocked', topic: alarms },
+        { kind: 'request', topic: alarms, request: '权限确认 · Bash' },
+        {
+          kind: 'draft',
+          topic: alarms,
+          draftId: 'd1',
+          to: '王五',
+          direct: true,
+          text: '周报今天发',
+          failure: '所有者通道没有响应',
+          since: at,
+        },
+        {
+          kind: 'draft',
+          topic: alarms,
+          draftId: 'd2',
+          to: 'GEO 小分队',
+          direct: false,
+          text: '告警已经恢复',
+          since: at,
+        },
+        {
+          kind: 'proposal',
+          topic: alarms,
+          change: 's1234567',
+          schedule: '每天 09:00',
+          task: '整理日报',
+          since: at,
+          expiresAt: at + 30 * 60000,
+        },
+      ],
+      more: 2,
+    },
+    ownerOn: {
+      items: [
+        { kind: 'ask', topic: review, askers: [alarms], status: '运行中', since: at },
+        { kind: 'topic', topic: { topicId: 't3', title: '整理周报', chat: '私聊' }, status: '空闲', activeAt: at },
+      ],
+      more: 0,
+    },
+  };
+  const client = await fakeClient(() => view);
+  try {
+    assert.deepEqual(await run(client.socket, ['waiting']), {
+      code: 0,
+      out: [
+        '在等所有者处理的事：',
+        '- 话题「排查告警」（在「个人助手」，话题 ID t1）的 Agent 正在终端里等待操作，要所有者到终端里处理。',
+        '- 话题「排查告警」（在「个人助手」，话题 ID t1）有一张「权限确认 · Bash」卡片在等所有者点。',
+        '- 话题「排查告警」（在「个人助手」，话题 ID t1）起草的消息在等所有者确认：发给王五的私聊，「周报今天发」，1月2日 09:30 起草。上次发送失败：所有者通道没有响应。',
+        '- 话题「排查告警」（在「个人助手」，话题 ID t1）起草的消息在等所有者确认：发到「GEO 小分队」，「告警已经恢复」，1月2日 09:30 起草。',
+        '- 话题「排查告警」（在「个人助手」，话题 ID t1）提交的定时任务在等所有者点确认：修改定时任务 s1234567，每天 09:00，「整理日报」，1月2日 09:30 发出卡片，1月2日 10:00 过期。',
+        '另外还有 2 项没有列出。',
+        '',
+        '所有者在等的事：',
+        '- 话题「排查告警」（在「个人助手」，话题 ID t1）的 Agent 请话题「评审改动」（后台，话题 ID t2）做的事还没有回复：运行中，最近一次交给它消息是 1月2日 09:30。',
+        '- 话题「整理周报」（在「私聊」，话题 ID t3）：空闲，最近活动 1月2日 09:30。',
+        '',
+      ].join('\n'),
+      err: '',
+    });
+    assert.deepEqual(client.calls[0], ['tasks', { op: 'waiting', body: { agent: 'w1:p1' } }, { timeoutMs: 60000 }]);
+    assert.equal((await run(client.socket, ['waiting', '--json'])).out, JSON.stringify(view, null, 2) + '\n');
+    view = { onOwner: { items: [], more: 0 }, ownerOn: { items: [], more: 0 } };
+    assert.equal((await run(client.socket, ['waiting'])).out, '在等所有者处理的事：没有。\n\n所有者在等的事：没有。\n');
+    const wrong = await run(client.socket, ['waiting', '--title', 'x']);
+    assert.equal(wrong.code, 2);
+    assert.match(wrong.err, /waiting 不接受 --title/);
+  } finally {
+    await client.close();
+  }
+});
+test('norn task --help describes waiting: what it lists, when to use it, that it is a snapshot, who may use it and what to do on each refusal', () => {
+  for (const fact of [
+    '  norn task waiting [--json]',
+    '卡在终端里等待操作的 Agent',
+    '还没有回复的请求',
+    '提醒',
+    '不要为了等结果反复运行',
+    '群成员都能 @机器人 的群的话题里的 Agent 不能用 norn task waiting',
+    '后台话题里的 Agent 不能用 norn task waiting',
+    '自动化任务运行里的 Agent 不能用 norn task waiting',
+    '接口运行里的 Agent 不能用 norn task waiting',
+  ])
+    assert.ok(usage.includes(fact), fact);
+});
 const entry = (from: 'owner' | 'agent', at: string, text: string, truncated: false | 'end' = false) => ({
   from,
   at,

@@ -3,6 +3,7 @@ import { parseCron, upcoming, when, phrase } from './cron.ts';
 import { isMode, isMessageSchedule, short, triggerOf } from './schedules.ts';
 import { pendingCard, settledCard } from '../feishu/schedule-cards.ts';
 import { fits } from '../feishu/message-cards.ts';
+import { clip } from '../feishu/request-cards.ts';
 import { refuseInBackground } from '../topics/background.ts';
 import { callerRef } from '../sessions/owners.ts';
 import type { Store } from '../store/core.ts';
@@ -13,6 +14,7 @@ import type { Platforms } from '../feishu/platform.ts';
 import type { Click } from '../feishu/request-cards.ts';
 import type { OwnerLookup } from '../sessions/owners.ts';
 import type { View, Outcome } from '../feishu/schedule-cards.ts';
+import type { ProposalWait } from '../tasks/waiting.ts';
 // Schedules as the agent of a topic manages them with norn schedule (see schedule-command.ts). The agent is known by its machine, the one
 // whose client passed its request on (see Clients), and its pane, which resolve to a ready topic whose agent is still linked (see
 // Lifecycle.alive), and it reaches only the schedules of that topic's binding. Listing, the runs, pausing, resuming and removing act at once:
@@ -25,6 +27,8 @@ import type { View, Outcome } from '../feishu/schedule-cards.ts';
 // still lie ahead, that a card left alone soon stops blocking the next submission of its topic, and that a card the agent was talked into
 // does not stay clickable for long.
 const wait = 30 * 60000;
+// How many characters of the task of a proposal the view of what waits on the owner shows (see waitingProposals).
+const taskShown = 80;
 // The runs a card lists.
 const shown = 5;
 const toast = (type: string, content: string) => ({ toast: { type, content } });
@@ -313,6 +317,27 @@ export class AgentSchedules {
     const s = this.store.data.schedules.find((x) => x.id === p.scheduleId);
     if (s?.bindingId !== t.bindingId) throw Error('定时任务不存在');
     return this.schedules.update(s.id, p.fields);
+  }
+  // The proposals whose card waits for an owner's click: posted, and not expired yet, whether or not the timer drew them as expired (see
+  // expire). Each with its topic, the schedule that it changes (none for a new one), when it runs, its task, when its card went out (it
+  // lives for wait, see propose) and when it expires.
+  waitingProposals(): ProposalWait[] {
+    const now = this.now();
+    return this.store.data.topics.flatMap((t) => {
+      const p = t.proposal;
+      if (!p?.messageId || p.expiresAt <= now) return [];
+      return [
+        {
+          kind: 'proposal' as const,
+          topic: t,
+          ...(p.kind === 'update' && { change: short({ id: p.scheduleId }) }),
+          schedule: this.view(t, p).card.phrase,
+          task: clip(p.fields.task, taskShown),
+          since: p.expiresAt - wait,
+          expiresAt: p.expiresAt,
+        },
+      ];
+    });
   }
   // Draws the cards of the proposals that expired without a click as expired. Never rejects; resolves once they are drawn.
   expire() {

@@ -7,7 +7,7 @@ import { AgentSchedules } from '../schedules/agent-schedules.ts';
 import { AgentKnowledge } from '../knowledge/agent-knowledge.ts';
 import { KnowledgeStore } from '../knowledge/knowledge.ts';
 import { ownerLookup } from './owners.ts';
-import { assert, fixtureApp, scheduleFixture } from '../testing/fixtures.ts';
+import { assert, fixtureApp, scheduleFixture, waitingOf } from '../testing/fixtures.ts';
 import type { Thrown } from '../testing/fixtures.ts';
 
 // Who holds an agent: a topic, a run of an automation task or a run that a service asked for through the interface. The agent commands of
@@ -54,6 +54,7 @@ async function commandsFixture() {
     handovers: f.topics.handovers,
     tasks: f.tasks,
     history,
+    waiting: waitingOf(f),
     runs: f.schedules,
     ownerOf,
     app: f.deps.app,

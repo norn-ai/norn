@@ -49,6 +49,7 @@ import { threadSink, threadSinkName } from '../topics/thread-sink.ts';
 import { AgentSchedules } from '../schedules/agent-schedules.ts';
 import { AgentTasks } from '../tasks/agent-tasks.ts';
 import { AgentHistory } from '../tasks/agent-history.ts';
+import { Waiting } from '../tasks/waiting.ts';
 import { ServiceCalls } from '../machines/service-calls.ts';
 import { staticFile, sendStatic } from './web-assets.ts';
 import { Clients } from '../machines/clients.ts';
@@ -316,6 +317,20 @@ const agentHistory = new AgentHistory(store, {
   ownerOf,
   readTranscript: (m, params, options) => ops.readTranscript(m, params, options),
 });
+// What waits on the owner and what the owner waits on (see tasks/waiting.ts), from the records of the modules that keep them: the agents
+// stuck in their terminal and the unanswered request cards of the topics, the drafts that wait for the owner's confirmation, the schedules
+// whose card waits for a click; the open topics of the owner's direct chats and the requests of norn task ask whose answer has not come back.
+const waiting = new Waiting(store, {
+  onOwner: [
+    () => topics.requestCards.stuckAgents(),
+    () => topics.requestCards.waitingCards(),
+    () => messages.waitingDrafts(),
+    () => agentSchedules.waitingProposals(),
+  ],
+  ownerOn: [() => topics.handovers.openInDirectChats(), () => topics.handovers.unansweredAsks()],
+  ownerOf,
+  readyTopic: (owner) => topics.readyTopic(owner),
+});
 const agentTasks = new AgentTasks(store, {
   topics,
   lifecycle: topics.lifecycle,
@@ -323,6 +338,7 @@ const agentTasks = new AgentTasks(store, {
   handovers: topics.handovers,
   tasks,
   history: agentHistory,
+  waiting,
   runs: schedules,
   ownerOf,
   app: (id) => platforms.app(id),

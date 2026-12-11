@@ -84,6 +84,11 @@ export class BlockedWatch {
     return this.seen.has(key);
   }
 
+  // The state sequence at which the latest poll saw the agent followed under key waiting, confirmed or not, or nothing when it did not.
+  waitingAt(key: string) {
+    return this.seen.get(key);
+  }
+
   forget(key: string) {
     this.seen.delete(key);
   }

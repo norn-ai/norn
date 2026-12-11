@@ -17,6 +17,7 @@ import type { Handovers } from '../topics/handovers.ts';
 import type { Tasks } from './task-core.ts';
 import type { Schedules } from '../schedules/schedules.ts';
 import type { AgentHistory, AgentsAnswer, HistoryAnswer, HistoryRequest } from './agent-history.ts';
+import type { Waiting, WaitingView } from './waiting.ts';
 import type { Outcome } from './task-types.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Owner, OwnerLookup } from '../sessions/owners.ts';
@@ -38,6 +39,7 @@ import type { Owner, OwnerLookup } from '../sessions/owners.ts';
 // list the topics that the agent's topic opened, which hears how they go (see Handovers.tellProgress).
 //
 // agents and history show what the other agents are doing and what they said lately; AgentHistory answers them, and says who may ask.
+// waiting shows what waits on the owner and what the owner waits on; Waiting answers it, and says who may ask.
 // What every request carries: the reference of the agent, as its runtime gave it (see Runtime.caller).
 export type AgentRequestFields = { agent?: string };
 // What norn task sends through the client of its machine to end a task: how it ends and why.
@@ -105,7 +107,19 @@ const residentEndRefusal =
 // What end tells an agent that has neither a topic nor a run of an automation task: it has nothing to end.
 const nothingToEnd =
   '这个 Agent 不属于任何进行中的飞书话题或自动化任务运行：norn task end 只能由飞书话题或自动化任务独立运行里的 Agent 运行';
-const ops = ['end', 'chats', 'bind', 'open', 'list', 'targets', 'ask', 'continue', 'agents', 'history'] as const;
+const ops = [
+  'end',
+  'chats',
+  'bind',
+  'open',
+  'list',
+  'targets',
+  'ask',
+  'continue',
+  'agents',
+  'history',
+  'waiting',
+] as const;
 export type TaskOps = {
   end: { request: TaskRequest; answer: EndAnswer };
   chats: { request: AgentRequestFields; answer: ChatsAnswer };
@@ -117,6 +131,7 @@ export type TaskOps = {
   continue: { request: ContinueRequest; answer: ContinueAnswer };
   agents: { request: AgentRequestFields; answer: AgentsAnswer };
   history: { request: HistoryRequest; answer: HistoryAnswer };
+  waiting: { request: AgentRequestFields; answer: WaitingView };
 };
 // The longest title of a topic that an agent binds; a longer one is cut.
 const titleLimit = 60;
@@ -144,6 +159,7 @@ type Deps = {
   handovers: Pick<Handovers, 'openedByCaller'>;
   tasks: Pick<Tasks, 'get'>;
   history: Pick<AgentHistory, 'agents' | 'history' | 'allowCaller'>;
+  waiting: Pick<Waiting, 'read'>;
   runs: Pick<Schedules, 'report'>;
   ownerOf: OwnerLookup;
   app: (id: string) => App;
@@ -189,6 +205,8 @@ export class AgentTasks {
         return this.deps.history.agents(m, request);
       case 'history':
         return this.deps.history.history(m, request);
+      case 'waiting':
+        return this.deps.waiting.read(m, request);
     }
   }
   // end: checks the outcome and the reason, then records the end on the topic of the agent, in the topic's queue, whose agent must still be
