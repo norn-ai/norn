@@ -12,7 +12,8 @@ import type { Thrown } from '../testing/fixtures.ts';
 
 // Who holds an agent: a topic, a run of an automation task or a run that a service asked for through the interface. The agent commands of
 // the fixture are wired as the composition root wires them (see server.ts), over a topic fixture with schedules, and an agent of a run through
-// the interface, which the fixture starts as a1. f.refused(promise) is the message and code of the error that a command rejects with.
+// the interface, which the fixture starts as a1. f.refused(promise) is the message and code of the error that a command rejects with, and
+// f.roots the chats in which the agent commands had the bot post a root message.
 async function commandsFixture() {
   const f = scheduleFixture();
   const apiRuns = new ApiRuns(f.store, {
@@ -45,6 +46,7 @@ async function commandsFixture() {
       throw Error('no transcript in this test');
     },
   });
+  const roots: string[] = [];
   const tasks = new AgentTasks(f.store, {
     topics: f.topics,
     lifecycle: f.topics.lifecycle,
@@ -56,7 +58,10 @@ async function commandsFixture() {
     ownerOf,
     app: f.deps.app,
     online: f.deps.online,
-    send: async () => 'om_root',
+    send: async (_a, chatId) => {
+      roots.push(chatId);
+      return 'om_root';
+    },
   });
   const schedules = new AgentSchedules(f.store, {
     topics: f.topics,
@@ -75,6 +80,7 @@ async function commandsFixture() {
   return Object.assign(f, {
     apiRuns,
     runId: id,
+    roots,
     tasks: Object.assign(f.tasks, { commands: tasks }),
     schedulesApi: schedules,
     knowledge,
@@ -161,6 +167,25 @@ test('the agent of a run through the interface is refused, in the same words as 
         '这个 Agent 不属于任何进行中的飞书话题或自动化任务运行：norn knowledge 只能由飞书话题或自动化任务运行里的 Agent 运行',
       code: 'no_topic',
     });
+    assert.equal(f.apiRuns.get(f.runId).state, 'running');
+  } finally {
+    f.close();
+  }
+});
+
+test('the agent of a run through the interface cannot bind itself a topic, since it ends with its run; nothing is posted and the run goes on', async () => {
+  const f = await commandsFixture();
+  try {
+    assert.deepEqual(
+      await f.refused(f.tasks.commands.call(f.m, 'bind', { agent: 'a1', chat: '个人助手', title: '接着做' })),
+      {
+        message: '这个 Agent 属于服务经接口发起的一次运行，会随这次运行一起结束，不能绑定到话题',
+        code: undefined,
+      },
+    );
+    assert.deepEqual(f.store.data.topics, []);
+    assert.deepEqual(f.roots, []);
+    assert.deepEqual(f.topics.ownerOf(f.m.id, 'a1'), { kind: 'api-run', runId: f.runId });
     assert.equal(f.apiRuns.get(f.runId).state, 'running');
   } finally {
     f.close();

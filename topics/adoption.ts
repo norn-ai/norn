@@ -155,10 +155,14 @@ export class Adoption {
   // behind: when post() rejects, the agent is released again.
   async bind(a: App, b: Binding, m: Machine, agent: string, { title, post }: Bind): Promise<Topic> {
     const agents = await this.deps.list(m);
-    // Nothing is awaited between this check and the hold. An agent that a run holds may bind itself: that is how the agent of a run of an
-    // automation task moves to a topic (see Schedules.reconcileBound).
-    if (this.claiming(m.id, agent) || this.deps.ownerOf(m.id, agent)?.kind === 'topic')
+    // Nothing is awaited between these checks and the hold. The agent of a run of an automation task may bind itself: the run hands it over
+    // to the topic (see Schedules.reconcileBound). The agent of a run through the interface may not: that run closes its agent once the turn
+    // ends, which would leave the topic without one.
+    const owner = this.deps.ownerOf(m.id, agent);
+    if (this.claiming(m.id, agent) || owner?.kind === 'topic')
       throw Error('这个 Agent 已经属于一个飞书话题，不用再绑定');
+    if (owner?.kind === 'api-run')
+      throw Error('这个 Agent 属于服务经接口发起的一次运行，会随这次运行一起结束，不能绑定到话题');
     const x = agents.find((y) => y.ref === agent);
     if (!x || !isOffered(x)) throw Error(`${agent} 不是能绑定的 Agent：只支持 Claude、Codex 和 Antigravity`);
     const called = nameOf(this.adoptable(m, agents), x);
