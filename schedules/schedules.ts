@@ -17,8 +17,8 @@ import {
   exitedReason as runExitedReason,
   finalReply,
   removeTemporaryWorkspace,
-  turnEnded,
 } from '../topics/independent-run.ts';
+import { turnEnded } from '../sessions/agent-state.ts';
 import type { Store, Operations } from '../store/core.ts';
 import type {
   ActiveRun,

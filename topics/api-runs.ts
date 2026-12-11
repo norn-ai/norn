@@ -8,8 +8,8 @@ import {
   exitedReason,
   finalReply,
   removeTemporaryWorkspace,
-  turnEnded,
 } from './independent-run.ts';
+import { turnEnded } from '../sessions/agent-state.ts';
 import type { Operations, Store } from '../store/core.ts';
 import type { ApiRunRecords } from './api-run-records.ts';
 import type { ApiRun, ApiRunFailure, AgentConfig, Kind, Machine, Project } from '../store/state.ts';

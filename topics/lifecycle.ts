@@ -14,7 +14,8 @@ import {
   residentConfig,
   chosenConfig,
 } from './agent-configs.ts';
-import { linked, idleAgent, free, hasNewReplies } from './agent-status.ts';
+import { idleAgent } from '../sessions/agent-state.ts';
+import { linked, free, hasNewReplies } from './agent-status.ts';
 import { waitingHandovers } from './handovers.ts';
 import { brief, offline } from './notices.ts';
 import type { Operations, Store } from '../store/core.ts';

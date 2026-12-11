@@ -295,6 +295,22 @@ test('while the agent waits for a confirmation, on a request card or blocked wit
     f.close();
   }
 });
+test('an agent that reports idle while a request still waits for its answer has not ended its turn: the COT stays open and says that it waits, and completes once the agent is idle with no request left', async () => {
+  const f = await requestTopic(bash);
+  try {
+    await f.topics.sync(f.m, f.pending([1], { status: 'idle', stateSeq: 3 }));
+    assert.deepEqual(cotLog(f), [['update', 'c1', ...said('status-3', '等待确认')]]);
+    assert.equal(new Store(f.dir).data.topics[0].cot?.cotId, 'c1');
+    f.api.length = 0;
+    await f.topics.sync(f.m, f.pending([], { status: 'idle', stateSeq: 4 }));
+    assert.deepEqual(cotLog(f), [
+      ['update', 'c1', ['RUN_FINISHED', { ...run, status: 'done' }]],
+      ['complete', 'c1', 'done'],
+    ]);
+  } finally {
+    f.close();
+  }
+});
 test('once its turn ends the COT shows its last steps, finishes as done and is completed, after the replies went out as cards; the next prompted message gets a new COT', async () => {
   const f = await readyTopic();
   try {

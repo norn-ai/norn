@@ -1,6 +1,6 @@
 import { createCot, updateCot, completeCot, runStarted, runFinished, runError, status, steps } from '../feishu/cot.ts';
 import { isRootWithdrawn } from '../feishu/platform.ts';
-import { turnEnded, waits } from './agent-status.ts';
+import { turnEnded, waits } from '../sessions/agent-state.ts';
 import { brief } from './notices.ts';
 import type { Store } from '../store/core.ts';
 import type { App, Machine, Reaction, Topic } from '../store/state.ts';

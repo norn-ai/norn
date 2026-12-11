@@ -1,3 +1,4 @@
+import { idleAgent } from '../sessions/agent-state.ts';
 import type { AgentState } from '../machines/runtime.ts';
 import type { Topic } from '../store/state.ts';
 
@@ -7,16 +8,6 @@ import type { Topic } from '../store/state.ts';
 // of an agent that keeps running. The runtime drops the claim when the agent exits, is released or another agent takes its place, so a ready
 // topic is linked to its agent for as long as the agent reports the claim.
 export const linked = (t: Topic, agents: AgentState[]) => agents.find((x) => x.ref === t.agent && x.claimed);
-
-// Whether the turn that a prompt with stateSeq seq started has ended: the agent is idle or done and has changed state since.
-export const turnEnded = (seq: number | null | undefined, agent: AgentState) =>
-  ['idle', 'done'].includes(agent.status) && seq != null && agent.stateSeq > seq;
-
-// Whether agent waits for a confirmation: on a request card, or blocked on something that gets the blocked notice.
-export const waits = (agent: AgentState) => agent.status === 'blocked' || agent.requestIds.length > 0;
-
-// An agent that reports idle or done and waits for no confirmation. A turn of its topic may still be under way (see free).
-export const idleAgent = (agent: AgentState) => ['idle', 'done'].includes(agent.status) && !waits(agent);
 
 // Whether the linked agent of topic t, whose latest reply has seq replySeq (none for a runtime that keeps no replies), has replies that
 // the topic has not relayed yet (see Topics.pull).

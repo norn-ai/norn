@@ -103,7 +103,7 @@ npm start
 
 ## 开发
 
-代码按模块分目录：`topics/`、`tasks/`、`messages/`、`schedules/`、`knowledge/`、`skill-platform/`、`machines/`、`feishu/`、`store/`（状态的读写）、`server/`，入口在 `bin/`，管理台在 `web/`，Herdr 运行时在 `runtimes/herdr/`。每个模块的测试放在模块目录里，文件名以 `-test.ts` 结尾；几个模块共用的测试夹具在 `testing/`。
+代码按模块分目录：`sessions/`（话题、常驻会话、自动化任务的运行和接口运行共用的 Agent 会话判断）、`topics/`、`tasks/`、`messages/`、`schedules/`、`knowledge/`、`skill-platform/`、`machines/`、`feishu/`、`store/`（状态的读写）、`server/`，入口在 `bin/`，管理台在 `web/`，Herdr 运行时在 `runtimes/herdr/`。每个模块的测试放在模块目录里，文件名以 `-test.ts` 结尾；几个模块共用的测试夹具在 `testing/`。
 
 `npm test` 依次跑格式检查、类型检查、管理台构建、后端测试和管理台测试，提交前必须全部通过。改动的约定见 [AGENTS.md](AGENTS.md)。
 

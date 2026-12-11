@@ -342,16 +342,13 @@ test('digests that wait when the end the agent asked for takes effect are droppe
     assert.equal(f.give({ topicId: t.id, key: 'route:1', text: '赵六：周报收到了' }).status, 200);
     f.topics.handovers.hold(t, draftOutcome);
     f.topics.handovers.keepHandback(t, { id: 'h1', text: '话题进展', notice: '已把后台话题的进展交给 Agent' });
-    // The turn ends with a request card waiting, so the agent is not free yet: the end takes effect, and nothing is handed over.
+    // An agent that reports idle while a request waits for its answer has not ended its turn: the end waits, and nothing is handed over.
     await f.free({ requestIds: [3] });
-    assert.equal(taskView(f).state, 'achieved');
-    assert.deepEqual(
-      t.digests!.pending.map((d) => d.key),
-      [draftOutcome.key],
-      'the digest is dropped as the task ends; the draft outcome waits',
-    );
+    assert.equal(taskView(f).state, 'open');
     assert.deepEqual(f.prompts(), []);
+    // The turn ends: the end takes effect and drops the digest, and then the draft outcome and the handback go to the agent, which is free.
     await f.free({ requestIds: [] });
+    assert.equal(taskView(f).state, 'achieved');
     assert.deepEqual(f.prompts(), [`${draftOutcome.text}\n\n话题进展`]);
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '再补一句' });
     assert.equal(taskView(f).state, 'open');

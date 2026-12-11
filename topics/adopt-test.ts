@@ -584,12 +584,29 @@ test('an adopted topic prompts its pane, forwards only the replies after the one
       ['replies', { agent: 'w2:p1', after: 2 }],
       ['requests', { agent: 'w2:p1' }],
     ]);
+    assert.deepEqual(t!.cards, [{ requestId: 1, messageId: 'om_bot_5', title: '权限确认 · Bash' }]);
+    // The agent reports done while the request waits for its answer, so its turn goes on and the COT says that it waits.
     assert.deepEqual(cotLog(f).slice(2), [
+      [
+        'update',
+        'c2',
+        ['TEXT_MESSAGE_START', { messageId: 'status-9', role: 'assistant' }],
+        ['TEXT_MESSAGE_CONTENT', { messageId: 'status-9', delta: '等待确认' }],
+        ['TEXT_MESSAGE_END', { messageId: 'status-9' }],
+      ],
+    ]);
+    assert.equal(t!.cot?.cotId, 'c2');
+    // Once nothing waits for an answer any more, the turn has ended.
+    f.rt.requests['w2:p1'] = [];
+    await f.topics.sync(
+      f.m,
+      f.rt.agents.map((a) => (a === agent ? { ...a, replySeq: 3, requestIds: [], status: 'done', stateSeq: 10 } : a)),
+    );
+    assert.deepEqual(cotLog(f).slice(3), [
       ['update', 'c2', ['RUN_FINISHED', { threadId: 'om_cmd', runId: 'om_2', status: 'done' }]],
       ['complete', 'c2', 'done'],
     ]);
     assert.equal(t!.cot, undefined);
-    assert.deepEqual(t!.cards, [{ requestId: 1, messageId: 'om_bot_5', title: '权限确认 · Bash' }]);
   } finally {
     f.close();
   }

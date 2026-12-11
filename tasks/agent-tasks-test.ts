@@ -116,6 +116,20 @@ test('a recorded end is applied only after the turn that asked for it has ended,
     f.close();
   }
 });
+test('a recorded end waits while the agent reports idle but still waits for the answer to a request, which it goes on from, and is applied once the agent is idle with no request left', async () => {
+  const f = await readyTopic();
+  try {
+    await taskRequests(f).call(f.m, 'end', endAsk);
+    await f.topics.sync(f.m, list(f, { status: 'idle', stateSeq: 3, requestIds: [1] }));
+    assert.equal(taskView(f).state, 'open');
+    assert.ok(f.t.endRequest);
+    await f.topics.sync(f.m, list(f, { status: 'idle', stateSeq: 4, requestIds: [] }));
+    assert.equal(taskView(f).state, 'achieved');
+    assert.equal(f.t.endRequest, undefined);
+  } finally {
+    f.close();
+  }
+});
 test('a recorded end whose reply could not be fetched waits for the next list instead of losing the reply', async () => {
   const f = await readyTopic();
   try {

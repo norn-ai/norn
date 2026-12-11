@@ -27,6 +27,7 @@
     "feishu/**/*.ts",
     "topics/**/*.ts",
     "topics/*.mjs",
+    "sessions/**/*.ts",
     "tasks/**/*.ts",
     "messages/**/*.ts",
     "schedules/**/*.ts",

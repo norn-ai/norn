@@ -1,4 +1,5 @@
 import { clip } from '../feishu/request-cards.ts';
+import { waits } from '../sessions/agent-state.ts';
 import { workspaceOf } from './workspaces.ts';
 import { workspaceTimeoutMs } from './agent-start.ts';
 import type { Operations } from '../store/core.ts';
@@ -18,13 +19,6 @@ export const conclusionLimit = 2000;
 export const blockedReason = 'Agent 在等待确认（权限请求或终端里的提示），没有人能回答，已中止';
 export const exitedReason = 'Agent 会话意外退出';
 
-// Whether the agent waits for an answer: it is blocked, or it has requests that nobody answered.
-export const isBlocked = (agent: AgentState) => agent.status === 'blocked' || agent.requestIds.length > 0;
-
-// Whether the turn that began at state sequence seq has ended: the agent is idle or done, waits for no answer, and its state changed since.
-export const turnEnded = (seq: number | undefined, agent: AgentState) =>
-  !isBlocked(agent) && ['idle', 'done'].includes(agent.status) && seq != null && agent.stateSeq > seq;
-
 // Tells when an agent is really blocked: a block that two polls in a row see at the same state sequence, so that a flicker between two
 // states, which the runtime reports now and then, does not stop a run. It follows one run per key.
 export class BlockedWatch {
@@ -33,7 +27,7 @@ export class BlockedWatch {
     this.seen = new Map();
   }
   blocked(key: string, agent: AgentState) {
-    if (!isBlocked(agent)) {
+    if (!waits(agent)) {
       this.seen.delete(key);
       return false;
     }

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import { Store } from '../store/core.ts';
 import type { AgentState, AgentStatus } from '../machines/runtime.ts';
-import { assert, coded, cotLog, later, list, notice, readyTopic, topicFixture } from '../testing/fixtures.ts';
+import { assert, bash, coded, cotLog, later, list, notice, readyTopic, topicFixture } from '../testing/fixtures.ts';
 const onDisk = (f: { dir: string }) => new Store(f.dir).data.topics[0].reactions;
 test('every message a topic accepts gets a OneSecond reaction at once, even while an earlier message is still starting the agent; the first one prompted trades it for its COT; no start notice is sent', async () => {
   const f = topicFixture();
@@ -91,6 +91,24 @@ test('sync removes the reaction of a turn that has ended: the agent is idle or d
       f.rt.calls.filter((c) => c[0] === 'replies'),
       [],
     );
+  } finally {
+    f.close();
+  }
+});
+test('a prompted message keeps its reaction while its agent reports idle but still waits for the answer to a request, and loses it once the agent is idle with no request left', async () => {
+  const f = await readyTopic({ cot: false });
+  try {
+    f.rt.requests['a1'] = [bash];
+    await f.topics.sync(f.m, list(f, { status: 'idle', stateSeq: 5, requestIds: [1] }));
+    assert.deepEqual(f.unreacted, []);
+    assert.deepEqual(
+      onDisk(f).map((r) => r.messageId),
+      ['om_1'],
+    );
+    f.rt.requests['a1'] = [];
+    await f.topics.sync(f.m, list(f, { status: 'idle', stateSeq: 6, requestIds: [] }));
+    assert.deepEqual(f.unreacted, [['a', 'om_1', 'r_om_1']]);
+    assert.deepEqual(onDisk(f), []);
   } finally {
     f.close();
   }

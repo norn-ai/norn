@@ -416,7 +416,7 @@ test('the server changes the defaults of a binding that exists and creates none,
     removeDir(dir);
   }
 });
-test("the server migrates machines of an older state file at start and lists the agents of each machine through the runtime of its client; it hands every refreshed agent list to the topics, which forward new replies, remove the reactions of ended turns and send cards for new requests; the topic's agent reaches it with norn schedule through the client of its machine, and the same agent on another machine does not; removing the binding releases the claim on its topic and removes its attachment directory", async () => {
+test("the server migrates machines of an older state file at start and lists the agents of each machine through the runtime of its client; it hands every refreshed agent list to the topics, which forward new replies and send cards for new requests, and keep the reaction of a turn whose agent waits for the answer to a request; the topic's agent reaches it with norn schedule through the client of its machine, and the same agent on another machine does not; removing the binding releases the claim on its topic and removes its attachment directory", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-')),
     state = path.join(dir, 'state'),
     attachments = path.join(dir, 'work', '.herdr-bridge', 't');
@@ -584,7 +584,8 @@ test("the server migrates machines of an older state file at start and lists the
       async () => (await api('state')).machines.every((m: ConsoleMachine) => m.client.state === 'online'),
       'both clients are online',
     );
-    // The app is not connected, so the forward, the removal and the card fail and are logged; no Feishu request is made.
+    // The app is not connected, so the forward and the card fail and are logged; no Feishu request is made. The agent reports idle while
+    // its request waits for an answer, so its turn has not ended and the reaction stays.
     let s: Json;
     for (let i = 0; i < 100; i++) {
       s = await api('state');
@@ -598,11 +599,12 @@ test("the server migrates machines of an older state file at start and lists the
         .map((l: Log) => [l.level, l.message]),
       [
         ['error', '助手：feishu-1 的回复未发出，飞书未连接'],
-        ['error', 'feishu-1：未能取消表情，飞书未连接'],
         ['error', 'feishu-1：请求 #1 的卡片未发出，飞书未连接'],
       ],
     );
-    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(state, 'state.json'), 'utf8')).topics[0].reactions, []);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(state, 'state.json'), 'utf8')).topics[0].reactions, [
+      { messageId: 'om_1', reactionId: 'r_1', stateSeq: 1 },
+    ]);
     assert.deepEqual(
       commands().filter((c) => c.includes('replies') || c.includes('requests')),
       ['agent replies w1:p1 --after 0', 'agent requests w1:p1'],
