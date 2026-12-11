@@ -418,6 +418,8 @@ export function topicFixture({ binding, config, project, machine, machines = [],
   // schedules.
   const deps: Omit<DepsOf<typeof Topics>, 'tasks'> & { tasks?: Tasks } = {
     ownerOf: ownerLookup([(machineId, ref) => topics.holding(machineId, ref)]),
+    // What a session of the resident agent opens with: what waits on the owner among the topics of the fixture (see waitingOf).
+    waiting: () => waitingOf({ store, topics }).view(),
     runtime: machineRuntime(runtimeCall(rt)),
     machine: (id) => {
       const x = store.data.machines.find((y) => y.id === id);
@@ -628,6 +630,7 @@ export function topicFixture({ binding, config, project, machine, machines = [],
     const restarted: Topics = new Topics(s, {
       ...deps,
       ownerOf: ownerLookup([(machineId, ref) => restarted.holding(machineId, ref)]),
+      waiting: () => waitingOf({ store: s, topics: restarted }).view(),
     } as DepsOf<typeof Topics>);
     return { store: s, topics: restarted };
   };

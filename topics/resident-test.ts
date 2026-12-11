@@ -48,7 +48,7 @@ const stopped = (f: { store: Store }) =>
 const weekdays930 = { cron: '30 9 * * 1-5', timeZone: 'Asia/Shanghai', task: '总结昨天的提交', mode: 'run' };
 // The first prompt of a session that an owner message began, when nothing waits and the resident opened no topic.
 const firstOfDay = (message: string) =>
-  `[Bridge] 这是今天新的会话。\n\n这个私聊里还没结束的话题：没有。\n\n[所有者] ${message}`;
+  `[Bridge] 这是今天新的会话。\n\n在等所有者处理的事：没有。\n\n所有者在等的事：没有。\n\n[所有者] ${message}`;
 const handoffRequest = handoffPrompt;
 // What Bridge says of a schedule into a session of the resident agent.
 const residentIntoText = '常驻 Agent 每天换新会话，不能把定时任务投进它的会话；请用独立运行（run）模式';
@@ -68,7 +68,7 @@ test('a direct chat with the resident agent on gives its top-level messages to o
     );
     assert.deepEqual(f.naming, []);
     assert.deepEqual(promptsOf(f), [
-      '[Bridge] 这是今天新的会话。\n\n这个私聊里还没结束的话题：没有。\n\n[所有者] 帮我看看今天的日程',
+      '[Bridge] 这是今天新的会话。\n\n在等所有者处理的事：没有。\n\n所有者在等的事：没有。\n\n[所有者] 帮我看看今天的日程',
       '再问一件事',
     ]);
     assert.equal(f.tasks.get(t.taskId!).goal, '常驻 Agent · 2026-12-07');
@@ -173,7 +173,7 @@ test('at 04:00 the resident session is asked for a handoff once its agent is fre
     assert.deepEqual([next.resident?.handoff, next.state, next.title], [undefined, 'ready', '常驻 Agent · 2026-12-08']);
     assert.equal(
       promptsOf(f).at(-1),
-      '[Bridge] 这是今天新的会话。\n\n昨天的交接：\n王五在等周报的数据。\n\n这个私聊里还没结束的话题：没有。\n\n[所有者] 今天有什么安排',
+      '[Bridge] 这是今天新的会话。\n\n昨天的交接：\n王五在等周报的数据。\n\n在等所有者处理的事：没有。\n\n所有者在等的事：没有。\n\n[所有者] 今天有什么安排',
     );
   } finally {
     f.close();
@@ -198,12 +198,55 @@ test('a resident session whose agent is not free by 06:00 ends without a handoff
     const [old] = f.store.data.topics;
     assert.deepEqual([old.state, old.resident?.handoff, old.messageIds], ['closed', undefined, ['om_1', 'om_2']]);
     await f.send({ messageId: 'om_3', content: '早' });
-    assert.equal(promptsOf(f).at(-1), '[Bridge] 这是今天新的会话。\n\n这个私聊里还没结束的话题：没有。\n\n[所有者] 早');
+    assert.equal(
+      promptsOf(f).at(-1),
+      '[Bridge] 这是今天新的会话。\n\n在等所有者处理的事：没有。\n\n所有者在等的事：没有。\n\n[所有者] 早',
+    );
   } finally {
     f.close();
   }
 });
-test('a resident agent that exits ends its session quietly; what waits for it goes to the next session, whose first prompt lists the topics that the resident opened and that have not ended, and has no handoff', async () => {
+test('the first prompt of a new session of the resident agent opens with what waits on the owner and what the owner waits on, in place of a list of the open topics of its chat', async () => {
+  const f = residentFixture();
+  try {
+    await f.send({ messageId: 'om_1', content: '开个话题修登录页' });
+    await f.topics.sync(f.m, turnEndedList(f, 2));
+    const [old] = f.store.data.topics;
+    // A work topic of the chat, whose agent runs on another machine and waits on a card that nobody answered.
+    f.store.data.topics.push({
+      ...old,
+      id: 't-login',
+      rootId: 'om_root_login',
+      title: '修登录',
+      resident: undefined,
+      idleSince: undefined,
+      machineId: 'elsewhere',
+      taskId: f.tasks.create('修登录').id,
+      cards: [{ requestId: 1, messageId: 'om_card', title: '权限确认 · Bash' }],
+    });
+    // The agent of the session exits, and the next message of the owner begins a new session.
+    f.rt.agents.length = 0;
+    await f.topics.sync(f.m, []);
+    await f.send({ messageId: 'om_2', content: '早' });
+    assert.equal(
+      promptsOf(f).at(-1),
+      [
+        '[Bridge] 这是今天新的会话。',
+        '',
+        '在等所有者处理的事：',
+        '- 话题「修登录」（在「个人助手」，话题 ID t-login）有一张「权限确认 · Bash」卡片在等所有者点。',
+        '',
+        '所有者在等的事：',
+        '- 话题「修登录」（在「个人助手」，话题 ID t-login）：等待操作，最近活动 10:00。',
+        '',
+        '[所有者] 早',
+      ].join('\n'),
+    );
+  } finally {
+    f.close();
+  }
+});
+test('a resident agent that exits ends its session quietly; what waits for it goes to the next session, whose first prompt says what the owner waits on, and has no handoff', async () => {
   const f = residentFixture();
   try {
     await f.send({ messageId: 'om_1', content: '开个话题修登录页' });
@@ -243,7 +286,7 @@ test('a resident agent that exits ends its session quietly; what waits for it go
     assert.deepEqual([f.replies, f.quotes, f.posted], [[], [], []]);
     assert.equal(
       promptsOf(f).at(-1),
-      '[Bridge] 这是今天新的会话。\n\n这个私聊里还没结束的话题：\n- 修复登录页（话题 ID t-running，你开的，空闲）\n- 整理周报（话题 ID t-gone，你开的，Agent 已退出）\n\n[Bridge] 你开的话题有结果了',
+      '[Bridge] 这是今天新的会话。\n\n在等所有者处理的事：没有。\n\n所有者在等的事：\n- 话题「修复登录页」（在「个人助手」，话题 ID t-running）：空闲，最近活动 10:00。\n- 话题「整理周报」（在「个人助手」，话题 ID t-gone）：Agent 已退出，最近活动 10:00。\n\n[Bridge] 你开的话题有结果了',
     );
     // The message of the owner goes to that session.
     await f.send({ messageId: 'om_2', content: '在吗' });
@@ -387,7 +430,7 @@ test('a message that comes while the resident session of yesterday writes its ha
     assert.deepEqual([old.state, next.state, next.agent], ['ready', 'ready', 'a2']);
     assert.equal(
       promptsOf(f).at(-1),
-      '[Bridge] 这是今天新的会话。\n\n这个私聊里还没结束的话题：没有。\n\n[所有者] 这么早还有事',
+      '[Bridge] 这是今天新的会话。\n\n在等所有者处理的事：没有。\n\n所有者在等的事：没有。\n\n[所有者] 这么早还有事',
     );
     f.rt.replies['a1'] = [{ seq: 1, text: '王五在等周报的数据。' }];
     await f.topics.sync(f.m, [
@@ -733,7 +776,7 @@ test('a notice for the resident whose agent exited before a list showed it begin
     assert.equal(sessions.length, 2);
     const next = await f.settled(sessions[1]);
     assert.deepEqual(promptsTo(f, next.agent), [
-      `[Bridge] 这是今天新的会话。\n\n这个私聊里还没结束的话题：没有。\n\n${openedHeading('修登录', t.id)}：任务已完成。修好了`,
+      `[Bridge] 这是今天新的会话。\n\n在等所有者处理的事：没有。\n\n所有者在等的事：没有。\n\n${openedHeading('修登录', t.id)}：任务已完成。修好了`,
     ]);
   } finally {
     f.close();
@@ -787,7 +830,7 @@ test('a session of the resident agent whose first prompt its agent refused gets 
     await f.topics.sync(f.m, f.rt.agents);
     const next = await f.settled(f.store.data.topics.at(-1)!);
     assert.ok(next.resident);
-    const first = `[Bridge] 这是今天新的会话。\n\n这个私聊里还没结束的话题：\n- 修登录（话题 ID ${t.id}，你开的，等待操作）\n\n${openedBlocked('修登录', t.id)}`;
+    const first = `[Bridge] 这是今天新的会话。\n\n在等所有者处理的事：\n- 话题「修登录」（在「个人助手」，话题 ID ${t.id}）的 Agent 正在终端里等待操作，要所有者到终端里处理。\n\n所有者在等的事：\n- 话题「修登录」（在「个人助手」，话题 ID ${t.id}）：等待操作，最近活动 10:00。\n\n${openedBlocked('修登录', t.id)}`;
     assert.deepEqual(promptsTo(f, next.agent), [first]);
     // The owner confirms in the terminal, and the agent is free.
     Object.assign(

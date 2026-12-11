@@ -1428,6 +1428,8 @@ test('AgentKnowledge with real Lifecycle.alive and the owner lookup of the compo
 
     const topics = new Topics(store, {
       ownerOf: (machineId, ref) => ownerOf(machineId, ref),
+      // No session of the resident agent opens here, so nothing reads what waits on the owner.
+      waiting: () => ({ onOwner: { items: [], more: 0 }, ownerOn: { items: [], more: 0 } }),
       runtime,
       tasks,
       storeFile: async () => '',

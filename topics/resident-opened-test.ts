@@ -18,6 +18,10 @@ const askedPrompt = (chat: string, title: string, id: string, reply: string) =>
   `[Bridge] 你在「${chat}」问的话题「${title}」（话题 ID ${id}）回复了：\n${reply}`;
 const openedBlocked = (title: string, id: string) =>
   `${openedHeading(title, id)}：Agent 正在终端里等待操作，要所有者到终端里处理。`;
+// What the opening of a new session says of the topic 修登录 with id, of the chat 个人助手, whose agent waits in the terminal.
+const stuckLogin = (id: string) =>
+  `在等所有者处理的事：\n- 话题「修登录」（在「个人助手」，话题 ID ${id}）的 Agent 正在终端里等待操作，要所有者到终端里处理。\n\n` +
+  `所有者在等的事：\n- 话题「修登录」（在「个人助手」，话题 ID ${id}）：等待操作，最近活动 10:00。`;
 test('what happens to a topic that the resident agent opened goes to the session that takes its messages now, and with none, to a new session whose first prompt carries it; a later notice of the same topic takes the place of one that still waits', async () => {
   const f = residentOpener();
   try {
@@ -44,7 +48,7 @@ test('what happens to a topic that the resident agent opened goes to the session
     assert.ok(next.resident && next !== session);
     assert.equal(
       promptsOf(f).at(-1),
-      `[Bridge] 这是今天新的会话。\n\n这个私聊里还没结束的话题：\n- 修登录（话题 ID ${t.id}，你开的，Agent 已退出）\n\n${openedExited('修登录', t.id)}`,
+      `[Bridge] 这是今天新的会话。\n\n在等所有者处理的事：没有。\n\n所有者在等的事：\n- 话题「修登录」（在「个人助手」，话题 ID ${t.id}）：Agent 已退出，最近活动 10:00。\n\n${openedExited('修登录', t.id)}`,
     );
     assert.deepEqual(waitingFor(f), []);
     // The new session takes what comes next, once it is free.
@@ -109,7 +113,7 @@ test('a notice that begins a session of the resident agent is on disk before the
     const next = f.store.data.topics.at(-1)!;
     assert.equal(
       promptsOf(f).at(-1),
-      `[Bridge] 这是今天新的会话。\n\n这个私聊里还没结束的话题：\n- 修登录（话题 ID ${t.id}，你开的，等待操作）\n\n${openedBlocked('修登录', t.id)}\n\n[所有者] 在吗`,
+      `[Bridge] 这是今天新的会话。\n\n${stuckLogin(t.id)}\n\n${openedBlocked('修登录', t.id)}\n\n[所有者] 在吗`,
     );
     assert.deepEqual([next.state, waitingFor(f)], ['ready', []]);
   } finally {
@@ -147,7 +151,8 @@ test('the first prompt of a new session of the resident agent carries what waite
       promptsOf(f).at(-1),
       [
         '[Bridge] 这是今天新的会话。',
-        `这个私聊里还没结束的话题：\n- 修登录（话题 ID ${login.id}，你开的，Agent 已退出）\n- 整理周报（话题 ID ${report.id}，你开的，等待操作）`,
+        `在等所有者处理的事：\n- 话题「整理周报」（在「个人助手」，话题 ID ${report.id}）的 Agent 正在终端里等待操作，要所有者到终端里处理。`,
+        `所有者在等的事：\n- 话题「修登录」（在「个人助手」，话题 ID ${login.id}）：Agent 已退出，最近活动 10:00。\n- 话题「整理周报」（在「个人助手」，话题 ID ${report.id}）：等待操作，最近活动 10:00。`,
         openedBlocked('整理周报', report.id),
         openedExited('修登录', login.id),
       ].join('\n\n'),
@@ -196,7 +201,7 @@ test('a reply to what the resident agent asked reaches the resident after the se
     assert.ok(next.resident);
     assert.equal(
       promptsOf(f).at(-1),
-      `[Bridge] 这是今天新的会话。\n\n这个私聊里还没结束的话题：没有。\n\n${askedPrompt('评审群', '评审 MR', asked.id, '结论：通过')}`,
+      `[Bridge] 这是今天新的会话。\n\n在等所有者处理的事：没有。\n\n所有者在等的事：没有。\n\n${askedPrompt('评审群', '评审 MR', asked.id, '结论：通过')}`,
     );
   } finally {
     f.close();
@@ -225,7 +230,7 @@ test('norn task list of a resident session shows what every session of its chat 
     f.close();
   }
 });
-test('norn task list leaves out the opened topics whose task ended more than 7 days ago and counts them; those whose task is open stay however old, and the first prompt of a session lists only those', async () => {
+test('norn task list leaves out the opened topics whose task ended more than 7 days ago and counts them; those whose task is open stay however old, and the owner waits only on those', async () => {
   const f = residentOpener();
   try {
     await f.send({ messageId: 'om_1', content: '开几个话题' });
@@ -248,7 +253,7 @@ test('norn task list leaves out the opened topics whose task ended more than 7 d
       earlier: 1,
     });
     assert.deepEqual(
-      f.topics.handovers.openInChat(f.b).topics.map((t) => t.title),
+      f.topics.handovers.openInDirectChats().map((t) => t.topic.title),
       ['一直开着'],
     );
   } finally {

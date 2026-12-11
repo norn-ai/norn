@@ -1,4 +1,5 @@
-import type { ChatTopic } from './opened-topics.ts';
+import { waitingLines } from '../tasks/waiting-lines.ts';
+import type { WaitingView } from '../tasks/waiting.ts';
 import type { Binding, InboxItem, InboxNotice, ResidentInbox } from '../store/state.ts';
 // The resident agent of a direct chat (see Binding.resident): one agent that takes the owner's messages there, which Topics runs as a topic
 // a day (see ResidentSessions.handle). This file holds what does not need the topics: when a day ends, the words that Bridge gives the agent, and
@@ -63,20 +64,14 @@ export function hasResident(binding: Binding | undefined): binding is Binding {
 }
 
 // What the first prompt of a session says before the message that started it: that the session is new, the handoff of the session before
-// it when that one wrote one, and the topics of the direct chat whose task has not ended, whoever opened them (see Handovers.openInChat),
-// with how many more there are than are listed.
-export function sessionPreamble({ handoff, chat }: { handoff?: string; chat: { topics: ChatTopic[]; more: number } }) {
+// it when that one wrote one, and what waits on the owner and what the owner waits on (see tasks/waiting.ts), with the times as wall times
+// on the day of now. The resident agent knows only what it did itself; the cards, the drafts and the topics of everything else, such as a
+// topic that the owner started in the chat or that a group's assistant opened there, would otherwise be unknown to it when the owner asks
+// what is on.
+export function sessionPreamble({ handoff, waiting, now }: { handoff?: string; waiting: WaitingView; now: number }) {
   const parts = ['[Bridge] 这是今天新的会话。'];
   if (handoff) parts.push(`昨天的交接：\n${handoff}`);
-  if (chat.topics.length) {
-    const lines = chat.topics.map(
-      (topic) => `- ${topic.title}（话题 ID ${topic.topicId}，${topic.opener}，${topic.status}）`,
-    );
-    if (chat.more) lines.push(`另外还有 ${chat.more} 个更早活动的话题没有列出。`);
-    parts.push(['这个私聊里还没结束的话题：', ...lines].join('\n'));
-  } else {
-    parts.push('这个私聊里还没结束的话题：没有。');
-  }
+  parts.push(waitingLines(waiting, now));
   return parts.join('\n\n');
 }
 

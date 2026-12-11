@@ -36,6 +36,7 @@ import type { Click } from '../feishu/request-cards.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
 import type { Tasks } from '../tasks/task-core.ts';
 import type { TaskState } from '../tasks/task-types.ts';
+import type { WaitingView } from '../tasks/waiting.ts';
 // One Feishu topic = one agent of the runtime of a machine (see runtime.ts): one that the topic starts, or one that already runs on any
 // machine and that the topic adopted (/adopt). Everything goes through the runtime of the machine (see machine-runtime.ts), besides what
 // the project's workspace, the launch of an agent, attachments and Bridge's skills need on the machine; all of it through the client of
@@ -96,6 +97,7 @@ type Deps = Pick<
     offlineSince?: (m: Machine) => number | undefined;
     app: (id: string) => App;
     ownerOf: OwnerLookup;
+    waiting: () => WaitingView;
     findScheduleMessage?: (
       bindingId: string,
       messageIds: string[],
@@ -129,6 +131,7 @@ export class Topics {
   declare placeSkills: Deps['placeSkills'];
   declare knowledgeForProject: Deps['knowledgeForProject'];
   declare ownerOf: OwnerLookup;
+  declare waiting: Deps['waiting'];
   declare findScheduleMessage: Deps['findScheduleMessage'];
   declare threadMessages: Deps['threadMessages'];
   declare replyChain: Deps['replyChain'];
@@ -164,7 +167,9 @@ export class Topics {
   // thread that a message is in and members(app,chatId) the people of a chat, which name the writers of the thread (see
   // Platforms.threadMessages); replyChain(app,chatId,rootId,{before,limit}) reads a chain of quoted replies out of the chat (see
   // Platforms.replyChain); message(app,messageId) reads one message back, which names a topic that a bare mention opens (see
-  // nameFromRoot); threadTimeoutMs is how long the thread may be read. now() is the clock.
+  // nameFromRoot); threadTimeoutMs is how long the thread may be read. ownerOf tells who holds an agent (see sessions/owners.ts), and
+  // waiting() is what waits on the owner and what the owner waits on, with which a session of the resident agent opens its day (see
+  // tasks/waiting.ts). now() is the clock.
   constructor(
     store: Store,
     {
@@ -191,6 +196,7 @@ export class Topics {
       request,
       download,
       ownerOf,
+      waiting,
       findScheduleMessage,
       threadMessages,
       replyChain,
@@ -225,6 +231,7 @@ export class Topics {
     this.placeSkills = placeSkills;
     this.knowledgeForProject = knowledgeForProject;
     this.ownerOf = ownerOf;
+    this.waiting = waiting;
     this.findScheduleMessage = findScheduleMessage;
     this.threadMessages = threadMessages;
     this.replyChain = replyChain;
@@ -346,7 +353,7 @@ export class Topics {
       notify: (a, t, text) => this.notify(a, t, text),
       dropReaction: (t, r) => this.reactions.drop(t, r),
       keepPosted: (t, id) => this.keepPosted(t, id),
-      openInChat: (b) => this.handovers.openInChat(b),
+      waiting: () => this.waiting(),
       stopTopic: (a, t) => this.lifecycle.stop(a, t),
       stopChat: (a, b, msg) => this.lifecycle.stopChat(a, b, msg),
       workCots: (b) => this.lifecycle.workCots(b),

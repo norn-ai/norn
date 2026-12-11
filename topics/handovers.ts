@@ -8,7 +8,6 @@ import {
   statusWords,
   waitingWord,
   idleWord,
-  maxListedInChat,
   taskWords,
   openedNotice,
   openedHandoverNotice,
@@ -23,7 +22,7 @@ import type { MachineRuntime } from '../machines/machine-runtime.ts';
 import type { AgentState } from '../machines/runtime.ts';
 import type { Tasks } from '../tasks/task-core.ts';
 import type { JournalRecord, TaskState } from '../tasks/task-types.ts';
-import type { ChatTopic, OpenedTopic, OpenedEvent, OpenerChat } from './opened-topics.ts';
+import type { OpenedTopic, OpenedEvent, OpenerChat } from './opened-topics.ts';
 import type { OpenTopic, UnansweredAsk } from '../tasks/waiting.ts';
 
 const waitingDigests = (t: Topic) => t.digests?.pending.length ?? 0;
@@ -203,34 +202,14 @@ export type HandoversDeps = {
 };
 
 // Coordinates cross-topic handovers: assistant digests, norn task ask reply and failure handbacks, norn task open progress notices,
-// the opener-notices task observer, and listing opened topics for norn task list and resident session preambles. It is separate from
-// Topics because queued digests and handbacks are delivered only when an agent becomes idle and share their own framing and cap rules.
+// the opener-notices task observer, listing opened topics for norn task list, and the open topics of the owner's direct chats and the
+// unanswered asks that the owner waits on (see tasks/waiting.ts). It is separate from Topics because queued digests and handbacks are
+// delivered only when an agent becomes idle and share their own framing and cap rules.
 export class Handovers {
   declare private deps: HandoversDeps;
 
   constructor(deps: HandoversDeps) {
     this.deps = deps;
-  }
-
-  // The topics of the direct chat of binding b whose task has not ended, whoever opened them, as the first prompt of a resident session
-  // lists them: the newest activity first, at most maxListedInChat of them, with how many more there are. The resident agent knows only
-  // what it opened itself; the topics that the owner started in the chat and those that an agent of another chat or topic opened there (a
-  // group's assistant that sends a repair topic to the owner, for example) would otherwise be unknown to it when the owner asks who is on
-  // what.
-  openInChat(b: Binding): { topics: ChatTopic[]; more: number } {
-    const open = this.deps.store.data.topics.filter(
-      (t) => t.bindingId === b.id && !t.resident && this.deps.taskState(t) === 'open',
-    );
-    const newestFirst = open
-      .map((t) => ({ t, activeAt: this.activeAt(t) }))
-      .sort((x, y) => y.activeAt - x.activeAt)
-      .slice(0, maxListedInChat);
-    const topics = newestFirst.map(({ t }) => ({
-      ...this.describeOpened(t),
-      status: this.statusOf(t),
-      opener: this.openerWords(t),
-    }));
-    return { topics, more: open.length - topics.length };
   }
 
   // The topics of the owner's direct chats whose task has not ended, whoever opened them, which the owner waits on: what each agent is doing,
@@ -299,18 +278,6 @@ export class Handovers {
   activeAt(t: Topic) {
     const last = t.taskId ? this.deps.tasks.journal(t.taskId).at(-1) : undefined;
     return Math.max(t.createdAt, last?.at ?? 0);
-  }
-
-  // Who opened topic t, as the resident agent reads it: itself, the owner, or the agent of another topic, named with its title and, when
-  // it is in another chat, that chat. The opener is the topic that opened t with norn task open or ask.
-  openerWords(t: Topic) {
-    const openerId = t.openedBy ?? t.askedBy;
-    if (!openerId) return '所有者开的';
-    const opener = this.deps.store.data.topics.find((x) => x.id === openerId);
-    if (!opener) return '别的话题的 Agent 开的';
-    if (opener.resident) return '你开的';
-    if (opener.bindingId === t.bindingId) return `话题「${opener.title}」的 Agent 开的`;
-    return `「${this.chatOf(opener)}」里话题「${opener.title}」的 Agent 开的`;
   }
 
   // The topics that the agent of topic t opened with norn task open, as norn task list shows them: those whose task is open, and those

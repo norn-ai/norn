@@ -208,6 +208,7 @@ const topics = new Topics(store, {
     message: (...args) => platforms.message(...args),
     members: (...args) => platforms.members(...args),
     ownerOf,
+    waiting: () => waiting.view(),
     findScheduleMessage: (bindingId, messageIds) => schedules.findSentMessage(bindingId, messageIds),
   }),
   chatBindings = new ChatBindings(store, {

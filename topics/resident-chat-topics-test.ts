@@ -28,9 +28,15 @@ async function newSession(f: Fixture) {
   return promptsOf(f).at(-1)!;
 }
 
-const listedLines = (prompt: string) => prompt.split('\n').filter((line) => line.startsWith('- '));
+// The lines of what the owner waits on in prompt, the opening of a session.
+const waitedOn = (prompt: string) =>
+  prompt
+    .split('\n\n')
+    .find((part) => part.startsWith('所有者在等的事：'))!
+    .split('\n')
+    .filter((line) => line.startsWith('- '));
 
-test('the first prompt of a new session lists the open topics of the direct chat that others opened, naming who opened each', async () => {
+test('the first prompt of a new session says that the owner waits on the open topics of the direct chat, whoever opened them', async () => {
   const f = residentOpener();
   try {
     const mine = await residentWithOpenedTopic(f);
@@ -45,20 +51,18 @@ test('the first prompt of a new session lists the open topics of the direct chat
     otherTopic(f, mine, { id: 'r1', title: '修复登录告警', agent: 'r1-agent', openedBy: groupTopic.id });
     otherTopic(f, mine, { id: 'o1', title: '整理周报', agent: 'o1-agent' });
     const prompt = await newSession(f);
-    assert.match(prompt, /^\[Bridge\] 这是今天新的会话。\n\n这个私聊里还没结束的话题：\n/);
-    const lines = listedLines(prompt);
-    assert.equal(lines.length, 3);
-    assert.ok(lines.includes(`- 修登录（话题 ID ${mine.id}，你开的，空闲）`));
-    assert.ok(
-      lines.includes('- 修复登录告警（话题 ID r1，「GEO 群」里话题「告警群处理」的 Agent 开的，Agent 已退出）'),
-    );
-    assert.ok(lines.includes('- 整理周报（话题 ID o1，所有者开的，Agent 已退出）'));
+    assert.match(prompt, /^\[Bridge\] 这是今天新的会话。\n\n在等所有者处理的事：没有。\n\n所有者在等的事：\n/);
+    assert.deepEqual(waitedOn(prompt), [
+      `- 话题「修登录」（在「个人助手」，话题 ID ${mine.id}）：空闲，最近活动 10:00。`,
+      '- 话题「修复登录告警」（在「个人助手」，话题 ID r1）：Agent 已退出，最近活动 10:00。',
+      '- 话题「整理周报」（在「个人助手」，话题 ID o1）：Agent 已退出，最近活动 10:00。',
+    ]);
   } finally {
     f.close();
   }
 });
 
-test('the list of a new session leaves out ended topics, topics of other chats and the sessions of the resident, and says so when there are none', async () => {
+test('what the owner waits on at the start of a new session leaves out ended topics, topics of groups and the sessions of the resident', async () => {
   const f = residentOpener();
   try {
     const mine = await residentWithOpenedTopic(f);
@@ -68,24 +72,26 @@ test('the list of a new session leaves out ended topics, topics of other chats a
     f.tasks.end(ended.taskId!, 'achieved', '做完了');
     await f.tasks.settled();
     const prompt = await newSession(f);
-    assert.deepEqual(listedLines(prompt), [`- 修登录（话题 ID ${mine.id}，你开的，空闲）`]);
+    assert.deepEqual(waitedOn(prompt), [
+      `- 话题「修登录」（在「个人助手」，话题 ID ${mine.id}）：空闲，最近活动 10:00。`,
+    ]);
   } finally {
     f.close();
   }
 });
 
-test('the list of a new session shows the latest 20 topics by activity and counts the rest', async () => {
+test('what the owner waits on at the start of a new session shows the latest 20 topics by activity and counts the rest', async () => {
   const f = residentOpener();
   try {
     const mine = await residentWithOpenedTopic(f);
     for (let i = 1; i <= 22; i++)
       otherTopic(f, mine, { id: `t${i}`, title: `话题${i}`, createdAt: mine.createdAt + i * 1000 });
     const prompt = await newSession(f);
-    const lines = listedLines(prompt);
+    const lines = waitedOn(prompt);
     assert.equal(lines.length, 20);
-    assert.ok(lines[0].startsWith('- 话题22（'));
-    assert.ok(lines[19].startsWith('- 话题3（'));
-    assert.ok(prompt.includes('另外还有 3 个更早活动的话题没有列出。'));
+    assert.ok(lines[0].startsWith('- 话题「话题22」（'));
+    assert.ok(lines[19].startsWith('- 话题「话题3」（'));
+    assert.ok(prompt.includes('另外还有 3 项没有列出。'));
   } finally {
     f.close();
   }

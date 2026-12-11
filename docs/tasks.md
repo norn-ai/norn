@@ -150,7 +150,7 @@ Agent 要把一件事交给新的 Agent 另外做时，`norn task open` 在 `--c
 
 - 只列任务还开着的，和任务在最近 7 天里结束的（结束的时间取任务日志里最后一条 `task.ended`）。更早结束的不列出，回答里的 `earlier` 是它们的个数，命令最后一行写「另有 N 个更早结束的话题没有列出。」。这样，一个开了几个月话题的常驻 Agent 拿到的列表也不会太长。
 - 「等待操作」是 Agent 在运行、而最近一次列表里它卡在终端里，或者有审批、提问卡片在等。
-- 常驻 Agent 调用时，范围是这个私聊所有天的常驻会话开过的话题，用 `topics/handovers.ts` 的 `Handovers.openedByCaller`。新会话第一条消息里的列表不同，它列私聊里所有任务还没结束的话题，不限于常驻 Agent 开的（见 [常驻 Agent](resident.md)）。
+- 常驻 Agent 调用时，范围是这个私聊所有天的常驻会话开过的话题，用 `topics/handovers.ts` 的 `Handovers.openedByCaller`。新会话第一条消息里的不同，它是 `waiting` 的视图，列所有者单聊里所有任务还没结束的话题，不限于常驻 Agent 开的（见下面的「什么在等所有者，所有者在等什么」和 [常驻 Agent](resident.md)）。
 - 不在话题里的 Agent 调用时拒绝，告诉它没有记下的话题。
 
 ## 能指定什么（`targets`）
@@ -324,6 +324,8 @@ Agent 要把一件事交给新的 Agent 另外做时，`norn task open` 在 `--c
 ### 实现
 
 `tasks/waiting.ts` 的 `Waiting` 把各模块的回答放在一起，不引用它们的类，和 `sessions/owners.ts` 一样由组合根（`server/server.ts`）把来源按顺序交给它：在等所有者的是 `RequestCards.stuckAgents` 和 `RequestCards.waitingCards`（`topics/request-cards.ts`）、`Messages.waitingDrafts`（`messages/messages.ts`）、`AgentSchedules.waitingProposals`（`schedules/agent-schedules.ts`）；所有者在等的是 `Handovers.openInDirectChats` 和 `Handovers.unansweredAsks`（`topics/handovers.ts`）。每个模块只回答自己的记录。`Waiting.counts` 判断一个话题算不算来源，`Waiting.allowCaller` 判断调用方。Agent 读到的文字是 `tasks/waiting-lines.ts` 的 `waitingLines`，单独成一个文件，是因为 `norn task` 在 Agent 的机器上运行，只要文字，不要控制面上的视图和调用方检查。卡住的判断用 `BlockedWatch.waitingAt`（`sessions/agent-state.ts`）：最近一次轮询看到的阻塞的 `stateSeq` 等于话题上记下的、已经提示过的 `blockedSeq`。
+
+常驻 Agent 每个新会话的第一条消息带着同一份视图（见 [常驻 Agent](resident.md) 的「新会话的第一条消息」），由 `Topics` 的依赖 `waiting` 取 `Waiting.view`，不经过调用方检查：那是 Bridge 自己交给常驻会话的。
 
 `waiting` 是控制面上 `tasks` 请求的一个新操作，客户端把操作名原样转发，所以协议版本不变；旧控制面收到它回答未知的操作。时间按运行命令的机器的本地时间写，当天的只写时分。
 

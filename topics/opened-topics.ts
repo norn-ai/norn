@@ -1,12 +1,12 @@
 import type { Outcome, TaskState } from '../tasks/task-types.ts';
 import type { Topic } from '../store/state.ts';
 // The topics that an agent opened with norn task open (see Topic.openedBy), from the side of the topic that opened them: what Bridge tells
-// that topic when something happens to one of them (see Handovers.tellProgress), and how norn task list and the first prompt of a resident
-// session name them (see Handovers.openedByCaller). The words of what happened serve a topic that an agent asked in the background too
+// that topic when something happens to one of them (see Handovers.tellProgress), and how norn task list names them (see
+// Handovers.openedByCaller). The words of what happened serve a topic that an agent asked in the background too
 // (see eventWords). This file holds the words; Handovers decides when they are said and to whom.
 
-// A topic that an agent opened, as norn task list shows it and the first prompt of a resident session lists it: its title, its id, the
-// name of its chat, what its agent is doing (see statusWords) and how its task stands (see taskWords).
+// A topic that an agent opened, as norn task list shows it: its title, its id, the name of its chat, what its agent is doing (see
+// statusWords) and how its task stands (see taskWords).
 export type OpenedTopic = { title: string; topicId: string; chat: string; status: string; task: string };
 
 // What the record of an opened topic says its agent is doing. A ready topic whose agent waits for the owner, in the terminal or on a card,
@@ -21,10 +21,6 @@ export const statusWords: Record<Topic['state'], string> = {
 export const waitingWord = '等待操作';
 // What it says of a ready topic whose agent has finished its turn and waits for nothing (see Topic.idleSince).
 export const idleWord = '空闲';
-// An open topic of a direct chat as the first prompt of a resident session lists it, with who opened it (see Handovers.openInChat).
-export type ChatTopic = OpenedTopic & { opener: string };
-// How many topics of a direct chat that prompt lists; the rest is counted.
-export const maxListedInChat = 20;
 export const taskWords: Record<TaskState, string> = { open: '进行中', achieved: '已完成', dropped: '已放弃' };
 
 // What happened to an opened topic, which Bridge tells the topic that opened it: its task ended, with how and why and its last reply, when
