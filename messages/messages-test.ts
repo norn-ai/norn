@@ -125,7 +125,9 @@ function fixture(
   let clock = now,
     owner = options.owner === undefined ? ownerMachine : options.owner,
     rejectReply: Error | null = null,
-    rejectUpdate: Error | null = null;
+    rejectUpdate: Error | null = null,
+    // While set, a card send does not return, as a slow Feishu would leave it.
+    sendGate: Promise<void> | null = null;
   // The owner as the control plane gives it: the machine, null, or a refusal while two machines offer the channel.
   const ownerOf = () => {
     if (options.ownerError) throw options.ownerError;
@@ -155,6 +157,7 @@ function fixture(
   const send: Deps['send'] = async (a, chatId, { card }) => {
     if (rejectReply) throw rejectReply;
     if (refused[chatId]) throw refused[chatId];
+    await sendGate;
     sends.push({ app: a, chatId, card });
     return 'om_dm_' + sends.length;
   };
@@ -240,6 +243,12 @@ function fixture(
       rejectReply = e;
     },
     refused,
+    // Makes card sends wait until the returned function is called.
+    holdSends() {
+      let release!: () => void;
+      sendGate = new Promise<void>((resolve) => (release = resolve));
+      return release;
+    },
     failUpdate(e: Error | null) {
       rejectUpdate = e;
     },
@@ -1835,6 +1844,19 @@ test('a card that cannot be posted when time ran out is tried again by the next 
   assert.equal(f.store.data.logs.filter((l) => l.message.includes('确认卡片没有发出去')).length, 1);
   f.failReply(null);
   await f.messages.sweep();
+  assert.equal(f.sends.length, 1);
+});
+test('a confirm card is posted once when a sweep runs while the judgment is still posting it', async (t) => {
+  const f = fixture({ judge: true });
+  t.after(f.close);
+  f.store.data.bindings.push(binding('dm', 'p2p'));
+  const d = await draftOfSend(f);
+  const release = f.holdSends();
+  const judging = judge(f, d, { send: false });
+  const sweeping = f.messages.sweep();
+  release();
+  await Promise.all([judging, sweeping]);
+  await f.flush();
   assert.equal(f.sends.length, 1);
 });
 test('a judgment is refused for a draft that was judged, and for one that is not known', async (t) => {

@@ -224,6 +224,7 @@ export class Messages {
   declare deps: Omit<Required<Deps>, 'judge'> & Pick<Deps, 'judge'>;
   declare unposted: Set<string>;
   declare sweeping: boolean;
+  declare posting: Set<string>;
   declare renders: number;
   declare refused: Map<string, string>;
   declare editing: Set<string>;
@@ -236,6 +237,7 @@ export class Messages {
     this.editing = new Set();
     this.unposted = new Set();
     this.sweeping = false;
+    this.posting = new Set();
     deps.tasks.observe('thread-cards', (r) => this.view(r));
   }
   // Request op of the agent agent on machine m, the machine whose client passed the request on:
@@ -592,8 +594,18 @@ export class Messages {
       );
   }
   // Posts the confirm card of the draft in row, which needs the owner, and records that it is posted. A card that cannot be posted is logged
-  // once and tried again by the next sweep; the draft stays as it is. Never rejects.
+  // once and tried again by the next sweep; the draft stays as it is. A call for a draft whose card is being posted returns at once: the card
+  // is only recorded when its send returns, so without this a sweep that runs meanwhile would post a second card. Never rejects.
   async ask(row: DraftRow): Promise<void> {
+    if (this.posting.has(row.delivery)) return;
+    this.posting.add(row.delivery);
+    try {
+      await this.askOnce(row);
+    } finally {
+      this.posting.delete(row.delivery);
+    }
+  }
+  async askOnce(row: DraftRow): Promise<void> {
     const d = this.deliveryOf(row),
       t = this.topicOf(row.task, row.delivery);
     if (!d || !t || (d.state !== 'awaiting' && d.state !== 'failed') || t.deliveryCards?.[d.id]) {
