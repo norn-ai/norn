@@ -4,12 +4,14 @@ import { isMode, isMessageSchedule, short, triggerOf } from './schedules.ts';
 import { pendingCard, settledCard } from '../feishu/schedule-cards.ts';
 import { fits } from '../feishu/message-cards.ts';
 import { refuseInBackground } from '../topics/background.ts';
+import { callerRef } from '../sessions/owners.ts';
 import type { Store } from '../store/core.ts';
 import type { App, Machine, Topic, Proposal, Submission, Schedule, Run, TriggerKind } from '../store/state.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { Schedules, Listed } from './schedules.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Click } from '../feishu/request-cards.ts';
+import type { OwnerLookup } from '../sessions/owners.ts';
 import type { View, Outcome } from '../feishu/schedule-cards.ts';
 // Schedules as the agent of a topic manages them with norn schedule (see schedule-command.ts). The agent is known by its machine, the one
 // whose client passed its request on (see Clients), and its pane, which resolve to a ready topic whose agent is still linked (see
@@ -65,7 +67,8 @@ export type ScheduleOps = { [K in keyof Answers]: { request: ScheduleRequest; an
 type Received = { [K in keyof ScheduleRequest]?: unknown };
 const ops: (keyof Answers)[] = ['add', 'list', 'runs', 'update', 'pause', 'resume', 'remove', 'send'];
 type Deps = {
-  topics: Pick<Topics, 'caller' | 'callerAgent' | 'post'>;
+  topics: Pick<Topics, 'caller' | 'post'>;
+  ownerOf: OwnerLookup;
   schedules: Schedules;
   app: (id: string) => App;
   updateCard: Platforms['updateCard'];
@@ -75,6 +78,7 @@ type Deps = {
 export class AgentSchedules {
   declare store: Store;
   declare topics: Deps['topics'];
+  declare ownerOf: OwnerLookup;
   declare schedules: Schedules;
   declare app: Deps['app'];
   declare updateCard: Deps['updateCard'];
@@ -83,11 +87,12 @@ export class AgentSchedules {
   declare timer: NodeJS.Timeout | null;
   declare drawing: Map<string, Promise<void>>;
   // topics and schedules are those of the bindings (see topics.ts and schedules.ts); a card goes where the messages of its topic go (see
-  // Topics.post). app(id) returns an app or throws, and updateCard(app,messageId,card) replaces a card. now() is the clock, and every the
-  // milliseconds between two checks for cards that expired.
-  constructor(store: Store, { topics, schedules, app, updateCard, now = Date.now, every = 30000 }: Deps) {
+  // Topics.post). ownerOf tells who holds the calling agent (see sessions/owners.ts). app(id) returns an app or throws, and
+  // updateCard(app,messageId,card) replaces a card. now() is the clock, and every the milliseconds between two checks for cards that expired.
+  constructor(store: Store, { topics, ownerOf, schedules, app, updateCard, now = Date.now, every = 30000 }: Deps) {
     this.store = store;
     this.topics = topics;
+    this.ownerOf = ownerOf;
     this.schedules = schedules;
     this.app = app;
     this.updateCard = updateCard;
@@ -111,8 +116,8 @@ export class AgentSchedules {
     if (!oneOf(ops, op)) throw Error('未知的操作：' + op);
     if (!isRecord(request)) throw Error('请求内容无效');
     if (op === 'send') {
-      const agent = this.topics.callerAgent(m, request, 'norn schedule');
-      return this.schedules.sendByAgent(m, agent, request.text);
+      const owner = this.ownerOf(m.id, callerRef(m, request, 'norn schedule'));
+      return this.schedules.sendFromRun(owner, request.text);
     }
     const t = await this.topics.caller(m, request, 'norn schedule');
     refuseInBackground(t, 'norn schedule');

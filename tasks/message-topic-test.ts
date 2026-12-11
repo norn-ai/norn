@@ -97,15 +97,19 @@ test('norn task ask --topic refuses an agent of a background topic or of an auto
       /后台话题里的 Agent 不能用 ask --topic 向没问过的话题发消息/,
     );
     // An agent that no topic holds, but that a schedule run occupies, is refused the same way, under the same gate that agents and
-    // history use (see AgentHistory.allowCaller), wired here with its own isScheduleAgent so that no real run has to be set up.
+    // history use (see AgentHistory.allowCaller), wired here with an owner lookup of its own so that no real run has to be set up.
     const api2 = new AgentTasks(f.store, {
       topics: f.topics,
       lifecycle: f.topics.lifecycle,
       adoption: f.topics.adoption,
       handovers: f.topics.handovers,
       tasks: f.tasks,
-      history: agentHistoryOf(f, { isScheduleAgent: (_machineId, ref) => ref === 'sched-ref' }),
+      history: agentHistoryOf(f, {
+        ownerOf: (machineId, ref) =>
+          ref === 'sched-ref' ? { kind: 'schedule-run', scheduleId: 's', run: 1 } : f.topics.ownerOf(machineId, ref),
+      }),
       runs: noRuns,
+      ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
       app: (id) => f.topics.app(id),
       online: f.deps.online,
       send: async () => 'om',

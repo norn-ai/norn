@@ -78,14 +78,13 @@ async function cliFixture() {
   ks.saveBase({ name: '研发库', description: '研发团队事实和约定', shared: false });
 
   const handler = new AgentKnowledge(store, ks, {
-    callerAgent: (m, req, command) => {
-      if (typeof req.agent !== 'string' || !req.agent)
-        throw Error(`缺少 Agent 的引用：${command} 要由运行时里的 Agent 运行`);
-      return req.agent;
+    ownerOf: (machineId, ref) => {
+      const t = store.data.topics.find((x) => x.machineId === machineId && x.agent === ref && x.state === 'ready');
+      return t && { kind: 'topic', topicId: t.id };
     },
-    resolveTopic: async (m, agent) =>
-      store.data.topics.find((t) => t.machineId === m.id && t.agent === agent && t.state === 'ready'),
-    resolveSchedule: () => undefined,
+    liveTopic: async (owner) =>
+      owner?.kind === 'topic' ? store.data.topics.find((t) => t.id === owner.topicId) : undefined,
+    activeRun: () => undefined,
   });
 
   const peer: Peer<ControlApi> = {

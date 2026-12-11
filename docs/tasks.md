@@ -31,7 +31,7 @@ norn task history <话题 ID | Agent ID> [--limit <N>]
   - 任务已经结束时拒绝。
   - `--achieved` 时任务还有等所有者确认或正在发送的交付（草稿）时拒绝，并告诉 Agent 草稿还在等所有者。
   - 否则把结束请求记在话题上，回答任务会在当前这一轮结束时结束。
-  - 调用的 Agent 没有话题时，看它是不是正在做一次自动化任务的独立运行（`Schedules.reportByAgent`，按「机器 + 引用」找，和 `norn schedule send` 一样）。是的话，把结果和原因记在这次运行上，回答这次运行会在当前这一轮结束时记为完成，或者记为失败并通知所有者，见下面的「独立运行里的 `end`」。都不是时拒绝，回答「这个 Agent 不属于任何进行中的飞书话题或自动化任务运行：norn task end 只能由飞书话题或自动化任务独立运行里的 Agent 运行」。
+  - 调用的 Agent 没有话题时，看它是不是正在做一次自动化任务的独立运行（按「机器 + 引用」问谁占着它，和 `norn schedule send` 一样，见下面「实现」里的「调用方是谁」）。是的话，把结果和原因记在这次运行上，回答这次运行会在当前这一轮结束时记为完成，或者记为失败并通知所有者，见下面的「独立运行里的 `end`」。都不是时拒绝，回答「这个 Agent 不属于任何进行中的飞书话题或自动化任务运行：norn task end 只能由飞书话题或自动化任务独立运行里的 Agent 运行」。
 - **什么时候生效**：Agent 通常在运行命令之后还会写最后一条回复，它是任务的产出，而任务核心拒绝已结束任务的产出，所以不立即结束。`Topics.sync` 在提出请求的那一轮结束（Agent 还有没回答的审批或提问请求时不算结束，见 [话题](topics.md) 的「消息表情」）、并且到这一轮为止的回复都已转发之后，才用记下的结果和原因结束任务并清掉请求；Agent 先退出时，在话题结束时生效。结束失败（期间出现了待确认的草稿、策略拒绝）时请求被清掉，记一条错误日志，话题里发一条「任务没有结束：<原因>」。请求之后所有者又发了消息，请求作废。
 - **助手转来的摘要**：任务结束时，话题上还在等的飞书摘要丢弃；任务结束以后，话题不在 `GET /api/topics/context` 的列表里，`POST /api/topics/digest` 回答 409 `topic_not_live`，直到所有者的下一条消息重新打开任务（见 [助手转交的飞书消息](api.md#助手转交的飞书消息)）。工作已经做完，摘要只会让 Agent 多花一轮处理没有人会跟进的事。
 - **话题里的显示**：任务结束时发「任务已完成：<原因>」或「任务已放弃：<原因>」，重新打开时发「任务已重新打开」，都是普通提示卡片。
@@ -280,9 +280,9 @@ Agent 要把一件事交给新的 Agent 另外做时，`norn task open` 在 `--c
 
 ### 谁能用
 
-读到的内容可能被调用的 Agent 发到它的输出去的地方，所以按调用方的输出会去哪里决定。判断复用别的操作认调用方的办法：命令带着运行时给出的 Agent 引用，控制面按「机器 + 引用」找它的话题（`Topics.topicOfAgent`），找不到再问定时任务有没有这次运行占着它（`Schedules.isActiveAgent`，`norn schedule send` 认自动化任务运行用的也是它）。
+读到的内容可能被调用的 Agent 发到它的输出去的地方，所以按调用方的输出会去哪里决定。判断复用别的操作认调用方的办法：命令带着运行时给出的 Agent 引用，控制面按「机器 + 引用」问谁占着这个 Agent（见下面「实现」里的「调用方是谁」）。占着它的是就绪的话题，就按这个话题判断；是自动化任务的一次运行，就拒绝。
 
-- 能用：所有者和机器人单聊里的话题的 Agent，包括常驻 Agent 每天的会话（它们都是单聊绑定下的话题，`resident` 只是话题上的标记）和 `norn task open` 开在单聊里的话题；Bridge 没有记录的 Agent（所有者在终端里自己运行的，Bridge 的内部 Agent）。
+- 能用：所有者和机器人单聊里的话题的 Agent，包括常驻 Agent 每天的会话（它们都是单聊绑定下的话题，`resident` 只是话题上的标记）和 `norn task open` 开在单聊里的话题；不在话题里、也不在自动化任务的运行里的 Agent（所有者在终端里自己运行的，Bridge 的内部 Agent，以及接口运行的 Agent）。
 - 不能用：群聊里的话题的 Agent，不管话题是谁开的（读到的可能被发到群里，和 `ask` 拒绝群成员开的话题是同一个顾虑，这里更严：连所有者开的群话题也拒绝）；后台话题（`ask` 不写 `--chat` 开的）的 Agent，它的输出交给提请求的 Agent；自动化任务运行里的 Agent，它的输出发到任务的聊天里。
 - 运行时认不出调用方时也能用：例如辅助 Agent 在另一个 herdr 会话里运行，客户端按环境变量找不到它。别的操作（`chats`、`open`、`targets`、`list`、`ask`……）在这种情况下由命令在本机直接拒绝，不到控制面；`agents` 和 `history` 的命令改为不带引用把请求发过去，控制面当作 Bridge 没有记录的 Agent 回答。这没有增加暴露：这台机器上这个用户的任何进程本来就能读会话文件。
 - `norn task ask --topic` 给没问过的话题发消息时也用这条规则判断谁能发（见上面「接着问」），但它还要把回复交回调用方的话题，所以调用方必须已经有自己的话题；运行时认不出调用方、或者调用方没有话题时，`ask --topic` 直接拒绝并提示先 `bind`，不像这里一样当作「没有记录」放行。
@@ -292,3 +292,4 @@ Agent 要把一件事交给新的 Agent 另外做时，`norn task open` 在 `--c
 - `tasks/agent-tasks.ts` 的 `AgentTasks` 处理 `norn task` 的全部操作（`end`、`chats`、`bind`、`open`、`list`、`targets`、`ask`、`continue`、`agents`、`history`）；后两个交给 `tasks/agent-history.ts` 的 `AgentHistory`（调用方检查、ID 的解析、列表和对话的读取都在那里）。服务端把它接在 `/api/state` 用的同一份最近一次的 Agent 列表和客户端的 `readTranscript` 上。
 - **绑定（`bind`）**：`norn task bind` 经客户端的 `tasks` 请求到 `AgentTasks.bind`（操作名是请求里的字符串）：按名称找绑定，然后 `topics/adoption.ts` 的 `Adoption.bind` 读一次运行时的 Agent 列表，核对这个 Agent 没有被占用且是有类型的 Agent，占住这个 Agent（和接管的选择共用同一个占用记录）、打开外部回答设置、让机器人发根消息（发不出时关掉外部回答设置并拒绝），再创建话题并调用和接管共用的 `Adoption.link`。根消息只写「Agent：<标题>」，不带所有者的名字，因为控制面不知道所有者的名字。
 - 按引用找 Agent：`norn task bind` 按引用找 Agent，隐藏的 Agent 也可以绑定自己（接管的卡片只列不在隐藏工作区里的条目，见 [话题](topics.md)）。
+- **调用方是谁**：Agent 运行 `norn task`、`norn message`、`norn schedule`、`norn knowledge` 时，命令先问本机的运行时是哪个 Agent 在运行它（`Runtime.caller`），把 Agent 的引用放进请求；控制面从客户端的连接知道是哪台机器，所以 Agent 只能以本机的 Agent 的身份说话（`sessions/owners.ts` 的 `callerRef`）。「这台机器上的这个引用归谁」只有一个回答，`sessions/owners.ts` 的 `ownerOf`：组合根（`server/server.ts`）把三份记录按顺序交给它，先问话题（`Topics.holding`：就绪的话题，或者正在启动它的话题），再问定时任务（`Schedules.holding`：正在启动或运行的那次运行），最后问接口运行（`ApiRuns.holding`：没结束的运行，以及重启打断、Agent 还没释放的运行）。回答只是 ID（话题 ID；定时任务 ID 加运行序号；接口运行 ID），每次调用时从这些记录现推，不另存一份，所以不会和记录对不上。话题排在最前，是因为 `norn task bind` 把自动化任务运行的 Agent 交给话题之后、下一次轮询结束那次运行之前，两份记录都写着这个 Agent，这时它已经属于话题。接管的卡片、`bind` 的检查（只拒绝已经属于话题的 Agent，运行的 Agent 可以绑定自己）、`norn task end` 和 `norn schedule send` 认自动化任务的运行、`norn knowledge` 认话题和运行、`agents` 和 `history` 的调用方检查都用它。接口运行的 Agent 被认出来，但除了不需要话题的操作（`chats`、`targets`、写了 `--chat` 的 `open`、`agents`、`history`）都和以前一样被拒绝，提示文字不变。

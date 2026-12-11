@@ -9,6 +9,7 @@ import { operations, Store } from '../store/core.ts';
 import { Skills } from '../skill-platform/skills.ts';
 import { Platforms } from '../feishu/platform.ts';
 import { Topics } from '../topics/topics.ts';
+import { ownerLookup } from '../sessions/owners.ts';
 import { threadSink, threadSinkName } from '../topics/thread-sink.ts';
 import { Tasks } from '../tasks/task-core.ts';
 import { sinkName as ownerSinkName } from '../messages/messages.ts';
@@ -412,8 +413,10 @@ export function topicFixture({ binding, config, project, machine, machines = [],
     if (down) throw down instanceof Error ? down : Error(down);
   };
   // Every reply, in a thread or in the main flow of the chat (quote and send, which f.quotes and f.posted record), resolves to the next
-  // message id om_bot_<n>.
+  // message id om_bot_<n>. Without runs, only the topics hold agents (see sessions/owners.ts); scheduleFixture adds the runs of its
+  // schedules.
   const deps: Omit<DepsOf<typeof Topics>, 'tasks'> & { tasks?: Tasks } = {
+    ownerOf: ownerLookup([(machineId, ref) => topics.holding(machineId, ref)]),
     runtime: machineRuntime(runtimeCall(rt)),
     machine: (id) => {
       const x = store.data.machines.find((y) => y.id === id);
@@ -621,7 +624,11 @@ export function topicFixture({ binding, config, project, machine, machines = [],
     } as NormalizedMessage);
   const restart = () => {
     const s = new Store(dir);
-    return { store: s, topics: new Topics(s, deps as DepsOf<typeof Topics>) };
+    const restarted: Topics = new Topics(s, {
+      ...deps,
+      ownerOf: ownerLookup([(machineId, ref) => restarted.holding(machineId, ref)]),
+    } as DepsOf<typeof Topics>);
+    return { store: s, topics: restarted };
   };
   return {
     dir,
@@ -889,8 +896,9 @@ export async function adoptFixture(binding?: Partial<Binding>) {
     },
   };
 }
-// The AgentHistory of fixture f (see norn task agents and history): it lists the agents of the fake runtime, no agent holds an automation
-// run, every machine that the runtime reaches is online, and reading a transcript fails, unless overrides say otherwise.
+// The AgentHistory of fixture f (see norn task agents and history): it lists the agents of the fake runtime, the holders of the agents are
+// those of the topics of f (see Topics.ownerOf), every machine that the runtime reaches is online, and reading a transcript fails, unless
+// overrides say otherwise.
 export function agentHistoryOf(
   f: { store: Store; topics: Topics; tasks: Tasks; rt: FakeRuntimes; deps: { online: (m: Machine) => boolean } },
   overrides: Partial<DepsOf<typeof AgentHistory>> = {},
@@ -900,7 +908,7 @@ export function agentHistoryOf(
     tasks: f.tasks,
     agentsOf: () => f.rt.agents,
     online: f.deps.online,
-    isScheduleAgent: () => false,
+    ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
     readTranscript: async () => {
       throw Error('no transcript in this test');
     },
@@ -909,7 +917,7 @@ export function agentHistoryOf(
 }
 // The runs of automation tasks that the agent tasks of a fixture without schedules see: no agent does one, so norn task end from an agent
 // without a topic is refused.
-export const noRuns = { reportByAgent: () => undefined };
+export const noRuns = { report: () => undefined };
 // norn task chats and bind: an agent in a pane that no topic holds binds itself to a new topic in a bound chat. The fake bot posts the root
 // messages as om_root_<n>; posted records them as [app id, chat id, card], and failing makes the next posts reject.
 export async function selfBindFixture() {
@@ -930,6 +938,7 @@ export async function selfBindFixture() {
     tasks: f.tasks,
     history: agentHistoryOf(f),
     runs: noRuns,
+    ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
     app: f.deps.app,
     online: f.deps.online,
     send: async (a, chatId, content) => {
@@ -994,7 +1003,10 @@ export function scheduleFixture(options: TopicOptions = {}) {
     members: async () => f.chatMembers ?? [],
     now: () => clock.now,
   });
-  f.topics.isHeldBySchedule = (machineId, ref) => schedules.isActiveAgent(machineId, ref);
+  f.topics.ownerOf = ownerLookup([
+    (machineId, ref) => f.topics.holding(machineId, ref),
+    (machineId, ref) => schedules.holding(machineId, ref),
+  ]);
   f.topics.findScheduleMessage = (bindingId, ids) => schedules.findSentMessage(bindingId, ids);
   return Object.assign(f, {
     schedules,
@@ -1022,6 +1034,7 @@ export function agentFixture(options: TopicOptions = {}) {
   const f = scheduleFixture(options);
   const deps: DepsOf<typeof AgentSchedules> = {
     topics: f.topics,
+    ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
     schedules: f.schedules,
     app: fixtureApp,
     updateCard: (...args) => f.topics.updateCard(...args),
@@ -1381,6 +1394,7 @@ export async function askFixture() {
     tasks: f.tasks,
     history: agentHistoryOf(f),
     runs: noRuns,
+    ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
     app: (id) => f.topics.app(id),
     online: f.deps.online,
     send: async (a, chatId, content) => {
@@ -1496,6 +1510,7 @@ export function residentOpener() {
     tasks: f.tasks,
     history: agentHistoryOf(f),
     runs: noRuns,
+    ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
     app: f.deps.app,
     online: f.deps.online,
     send: async () => 'om_root_' + f.store.data.topics.length,

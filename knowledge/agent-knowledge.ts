@@ -1,4 +1,5 @@
 import { isRecord, oneOf } from '../store/core.ts';
+import { callerRef } from '../sessions/owners.ts';
 import type { Store } from '../store/core.ts';
 import type {
   KnowledgeActor,
@@ -10,6 +11,7 @@ import type {
   KnowledgeStore,
 } from './knowledge.ts';
 import type { Binding, Machine, Project, Schedule, Topic } from '../store/state.ts';
+import type { Owner, OwnerLookup } from '../sessions/owners.ts';
 
 // What an agent of a Feishu topic or an active automation task run asks of Bridge with norn knowledge (see knowledge-command.ts).
 // The caller is resolved by the machine whose client forwarded the request and the agent's runtime reference. Access is restricted to the
@@ -89,10 +91,12 @@ type CallerContext = {
   resolveMessageTime: (messageId: string) => number | undefined;
 };
 
+// How the caller is found: ownerOf tells who holds the calling agent (see sessions/owners.ts); liveTopic is the topic of such an owner while
+// its agent is still there (see Topics.liveTopic), and activeRun the schedule whose active run it is (see Schedules.activeRun).
 type Deps = {
-  callerAgent: (m: Machine, request: { agent?: unknown }, command: string) => string;
-  resolveTopic: (m: Machine, agent: string) => Promise<Topic | undefined>;
-  resolveSchedule: (m: Machine, agent: string) => Schedule | undefined;
+  ownerOf: OwnerLookup;
+  liveTopic: (owner: Owner | undefined) => Promise<Topic | undefined>;
+  activeRun: (owner: Owner | undefined) => Schedule | undefined;
   messageTime?: (topic: Topic, messageId: string) => number | undefined;
 };
 
@@ -146,9 +150,9 @@ export class AgentKnowledge {
   }
 
   async #resolveCaller(m: Machine, request: Record<string, unknown>): Promise<CallerContext> {
-    const agent = this.deps.callerAgent(m, request, 'norn knowledge');
+    const owner = this.deps.ownerOf(m.id, callerRef(m, request, 'norn knowledge'));
 
-    const topic = await this.deps.resolveTopic(m, agent);
+    const topic = await this.deps.liveTopic(owner);
     if (topic) {
       const binding = this.#binding(topic.bindingId);
       const chatId = topic.chatId || binding?.chatId;
@@ -178,7 +182,7 @@ export class AgentKnowledge {
       };
     }
 
-    const schedule = this.deps.resolveSchedule(m, agent);
+    const schedule = this.deps.activeRun(owner);
     if (schedule?.active) {
       const binding = this.#binding(schedule.bindingId);
       const chatId = binding?.chatId;

@@ -15,6 +15,7 @@ import { projectLaunchPrompt, startAgentSession } from '../topics/agent-start.ts
 import { launchMethods } from '../machines/launch.ts';
 import { Topics } from '../topics/topics.ts';
 import { Schedules } from '../schedules/schedules.ts';
+import { ownerLookup } from '../sessions/owners.ts';
 import { Tasks } from '../tasks/task-core.ts';
 import { fakeRuntimes } from '../testing/fake-runtime.ts';
 import { machineRuntime } from '../machines/machine-runtime.ts';
@@ -810,16 +811,17 @@ function agentFixture() {
   store.data.schedules.push(schedule);
 
   const handler = new AgentKnowledge(store, ks, {
-    callerAgent: (m, req, command) => {
-      if (typeof req.agent !== 'string' || !req.agent)
-        throw Error(`缺少 Agent 的引用：${command} 要由运行时里的 Agent 运行`);
-      if (!m.enabled) throw Error(`Bridge 已断开机器 ${m.name} 的桥接`);
-      return req.agent;
+    // The topics hold their agents first, then the runs of the schedules, as in the composition root (see server.ts).
+    ownerOf: (machineId, ref) => {
+      const t = store.data.topics.find((x) => x.machineId === machineId && x.agent === ref && x.state === 'ready');
+      if (t) return { kind: 'topic', topicId: t.id };
+      const s = store.data.schedules.find((x) => x.active?.machineId === machineId && x.active.agent === ref);
+      return s?.active && { kind: 'schedule-run', scheduleId: s.id, run: s.active.n };
     },
-    resolveTopic: async (m, agent) =>
-      store.data.topics.find((t) => t.machineId === m.id && t.agent === agent && t.state === 'ready'),
-    resolveSchedule: (m, agent) =>
-      store.data.schedules.find((s) => s.active?.machineId === m.id && s.active.agent === agent),
+    liveTopic: async (owner) =>
+      owner?.kind === 'topic' ? store.data.topics.find((t) => t.id === owner.topicId) : undefined,
+    activeRun: (owner) =>
+      owner?.kind === 'schedule-run' ? store.data.schedules.find((s) => s.id === owner.scheduleId) : undefined,
     messageTime: (_topic, messageId) => (messageId === 'om_known_msg' ? 1700000555000 : undefined),
   });
 
@@ -1381,7 +1383,7 @@ test('startAgentSession delivers knowledge base launch prompt through real prepa
   }
 });
 
-test('AgentKnowledge with real Lifecycle.alive and Schedules.activeScheduleOfAgent handles dead topic, bound schedule run, and cron run without triggerMessages', async () => {
+test('AgentKnowledge with real Lifecycle.alive and the owner lookup of the composition root handles dead topic, bound schedule run, and cron run without triggerMessages', async () => {
   const db = tempDb();
   try {
     const store = new Store(db.dir);
@@ -1425,6 +1427,7 @@ test('AgentKnowledge with real Lifecycle.alive and Schedules.activeScheduleOfAge
     store.data.bindings.push(binding);
 
     const topics = new Topics(store, {
+      ownerOf: (machineId, ref) => ownerOf(machineId, ref),
       runtime,
       tasks,
       storeFile: async () => '',
@@ -1467,14 +1470,14 @@ test('AgentKnowledge with real Lifecycle.alive and Schedules.activeScheduleOfAge
       members: async () => [],
     });
 
+    const ownerOf = ownerLookup([
+      (machineId, ref) => topics.holding(machineId, ref),
+      (machineId, ref) => schedules.holding(machineId, ref),
+    ]);
     const handler = new AgentKnowledge(store, ks, {
-      callerAgent: (m, req, command) => topics.callerAgent(m, req, command),
-      resolveTopic: async (m, agent) => {
-        const t = topics.topicOfAgent(m, agent);
-        if (!t) return undefined;
-        return (await topics.queue(t, () => topics.lifecycle.alive(app, t))) ? t : undefined;
-      },
-      resolveSchedule: (m, agent) => schedules.activeScheduleOfAgent(m, agent),
+      ownerOf,
+      liveTopic: (owner) => topics.liveTopic(owner),
+      activeRun: (owner) => schedules.activeRun(owner),
     });
 
     // 1. Dead topic: agent is no longer in runtime list, so lifecycle.alive ends it and rejects caller.

@@ -10,6 +10,8 @@ import { threadSinkName } from './thread-sink.ts';
 import { rotationAt } from './resident.ts';
 import type { LaunchKnowledgeBase } from './agent-start.ts';
 import { readNew, turnEnded, idleAgent } from '../sessions/agent-state.ts';
+import { callerRef } from '../sessions/owners.ts';
+import type { Owner, OwnerLookup } from '../sessions/owners.ts';
 import { linked, free, hasNewReplies } from './agent-status.ts';
 import { brief, offline } from './notices.ts';
 import { noThread } from './background.ts';
@@ -93,7 +95,7 @@ type Deps = Pick<
     online: (m: Machine) => boolean;
     offlineSince?: (m: Machine) => number | undefined;
     app: (id: string) => App;
-    isHeldBySchedule?: (machineId: string, ref: string) => boolean;
+    ownerOf: OwnerLookup;
     findScheduleMessage?: (
       bindingId: string,
       messageIds: string[],
@@ -126,7 +128,7 @@ export class Topics {
   declare prepareLaunch: Deps['prepareLaunch'];
   declare placeSkills: Deps['placeSkills'];
   declare knowledgeForProject: Deps['knowledgeForProject'];
-  declare isHeldBySchedule: Deps['isHeldBySchedule'];
+  declare ownerOf: OwnerLookup;
   declare findScheduleMessage: Deps['findScheduleMessage'];
   declare threadMessages: Deps['threadMessages'];
   declare replyChain: Deps['replyChain'];
@@ -188,7 +190,7 @@ export class Topics {
       unreact,
       request,
       download,
-      isHeldBySchedule,
+      ownerOf,
       findScheduleMessage,
       threadMessages,
       replyChain,
@@ -222,7 +224,7 @@ export class Topics {
     this.prepareLaunch = prepareLaunch;
     this.placeSkills = placeSkills;
     this.knowledgeForProject = knowledgeForProject;
-    this.isHeldBySchedule = isHeldBySchedule;
+    this.ownerOf = ownerOf;
     this.findScheduleMessage = findScheduleMessage;
     this.threadMessages = threadMessages;
     this.replyChain = replyChain;
@@ -290,7 +292,7 @@ export class Topics {
       target: (t) => this.target(t),
       reply: (...args) => this.reply(...args),
       updateCard: (...args) => this.updateCard(...args),
-      isHeldBySchedule: (machineId, ref) => Boolean(this.isHeldBySchedule?.(machineId, ref)),
+      ownerOf: (machineId, ref) => this.ownerOf(machineId, ref),
       queue: (t, task) => this.queue(t, task),
       update: (t, fields) => this.update(t, fields),
       notify: (a, t, text) => this.notify(a, t, text),
@@ -694,26 +696,39 @@ export class Topics {
   queue<T>(t: Topic, task: () => T | Promise<T>) {
     return enqueue(this.topicQueues, t.id, task);
   }
-  // The reference of the agent that a request of an agent command (norn schedule, norn message, norn task) names, as machine m, whose
-  // client passed the request on, reaches it: m must be connected. The client's runtime found the reference in the environment of the command
-  // and checked that the agent runs in the runtime that the client uses (see Runtime.caller). Throws with what to tell the agent, naming
-  // command.
-  callerAgent(m: Machine, { agent }: { agent?: unknown }, command: string) {
-    if (typeof agent !== 'string' || !agent) throw Error(`缺少 Agent 的引用：${command} 要由运行时里的 Agent 运行`);
-    if (!m.enabled) throw Error(`Bridge 已断开机器 ${m.name} 的桥接`);
-    return agent;
+  // The topics' answer to who holds the agent with reference ref on machine machineId (see sessions/owners.ts): the topic that is ready
+  // with it, or that starts it, since a start claims its agent before the topic is ready (see Lifecycle.open); or nothing. An empty
+  // reference names no agent: a topic that starts has none until its agent runs.
+  holding(machineId: string, ref: string): Owner | undefined {
+    if (!ref) return undefined;
+    const t = this.store.data.topics.find(
+      (x) => x.machineId === machineId && x.agent === ref && ['starting', 'ready'].includes(x.state),
+    );
+    return t && { kind: 'topic', topicId: t.id };
   }
-  // The ready topic that the agent with reference agent, on machine m, works in, or nothing when it has none. Whether its agent is still
-  // alive is not looked at (see caller).
+  // The ready topic that owner names, or nothing: owner is no topic, or its topic starts or has ended. Whether its agent is still alive is not
+  // looked at (see liveTopic).
+  readyTopic(owner: Owner | undefined) {
+    if (owner?.kind !== 'topic') return undefined;
+    return this.store.data.topics.find((x) => x.id === owner.topicId && x.state === 'ready');
+  }
+  // The ready topic that owner names whose agent is still linked: read in the topic's queue, where a topic whose agent is gone ends (see
+  // Lifecycle.alive). Nothing for any other owner. Rejects when the runtime cannot be read.
+  async liveTopic(owner: Owner | undefined) {
+    const t = this.readyTopic(owner);
+    if (!t || !(await this.queue(t, () => this.lifecycle.alive(this.app(t.appId), t)))) return undefined;
+    return t;
+  }
+  // The ready topic that the agent with reference agent on machine m works in, or nothing when it has none. A run of an automation task
+  // asks it about its own agent, which norn task bind can move to a topic (see Schedules.reconcileBound).
   topicOfAgent(m: Machine, agent: string) {
-    return this.store.data.topics.find((x) => x.machineId === m.id && x.agent === agent && x.state === 'ready');
+    return this.readyTopic(this.holding(m.id, agent));
   }
-  // The ready topic of the agent that a request names (see callerAgent), whose agent is still linked: read in the topic's queue,
-  // where a topic whose agent is gone ends (see Lifecycle.alive). Rejects with what to tell the agent, naming command; with the code no_topic when the
-  // agent works in no such topic.
+  // The topic of the agent that a request of an agent command names (see callerRef), whose agent is still linked (see liveTopic). Rejects
+  // with what to tell the agent, naming command; with the code no_topic when no such topic holds the agent.
   async caller(m: Machine, request: { agent?: unknown }, command: string) {
-    const t = this.topicOfAgent(m, this.callerAgent(m, request, command));
-    if (!t || !(await this.queue(t, () => this.lifecycle.alive(this.app(t.appId), t))))
+    const t = await this.liveTopic(this.ownerOf(m.id, callerRef(m, request, command)));
+    if (!t)
       throw Object.assign(Error(`这个 Agent 不属于任何进行中的飞书话题：${command} 只能由飞书话题里的 Agent 运行`), {
         code: 'no_topic',
       });

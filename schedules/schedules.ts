@@ -18,6 +18,7 @@ import {
 } from '../topics/independent-run.ts';
 import { BlockedWatch, claimedAgent, confirmedGone, turnEnded, waits } from '../sessions/agent-state.ts';
 import type { Store, Operations } from '../store/core.ts';
+import type { Owner } from '../sessions/owners.ts';
 import type {
   ActiveRun,
   App,
@@ -677,11 +678,12 @@ export class Schedules {
     );
   }
 
-  // Whether an active topic-less schedule run holds agent ref on machineId.
-  isActiveAgent(machineId: string, ref: string): boolean {
-    return this.store.data.schedules.some(
-      (s) => s.active?.machineId === machineId && s.active.agent !== '' && s.active.agent === ref,
-    );
+  // The schedules' answer to who holds the agent with reference ref on machine machineId (see sessions/owners.ts): the active run of a
+  // schedule, starting or running, once it has its agent; or nothing.
+  holding(machineId: string, ref: string): Owner | undefined {
+    if (!ref) return undefined;
+    const s = this.store.data.schedules.find((x) => x.active?.machineId === machineId && x.active.agent === ref);
+    return s?.active && { kind: 'schedule-run', scheduleId: s.id, run: s.active.n };
   }
 
   // Finds a recent bot message sent by a schedule of bindingId matching any of messageIds.
@@ -701,17 +703,16 @@ export class Schedules {
     return undefined;
   }
 
-  // Returns the schedule whose active topic-less run owns agent on machine m, after reconciling any bound topic.
-  activeScheduleOfAgent(m: Machine, agent: string): Schedule | undefined {
-    const s = this.store.data.schedules.find(
-      (x) => x.active?.machineId === m.id && x.active.agent === agent && x.active.agent !== '',
-    );
-    if (!s || this.reconcileBound(s) || !s.active) return undefined;
-    return s;
+  // The schedule whose active run owner names, or nothing: owner is no run of a schedule, or that run has ended.
+  activeRun(owner: Owner | undefined): Schedule | undefined {
+    if (owner?.kind !== 'schedule-run') return undefined;
+    const s = this.store.data.schedules.find((x) => x.id === owner.scheduleId);
+    return s?.active?.n === owner.run ? s : undefined;
   }
 
-  // norn schedule send: posts text as the bot into the bound chat of the active topic-less run that agent belongs to.
-  async sendByAgent(m: Machine, agent: string, rawText: unknown): Promise<{ chat: string; messageIds: string[] }> {
+  // norn schedule send: posts text as the bot into the bound chat of the active run that owner, the holder of the calling agent (see
+  // sessions/owners.ts), names. Only the agent of such a run may send.
+  async sendFromRun(owner: Owner | undefined, rawText: unknown): Promise<{ chat: string; messageIds: string[] }> {
     if (typeof rawText !== 'string' || !rawText.trim()) {
       throw Error('消息正文不能为空');
     }
@@ -719,8 +720,8 @@ export class Schedules {
     if (body.length > promptLimit) {
       throw Error(`消息正文超过 ${promptLimit} 个字符，请缩短后再发送`);
     }
-    const s = this.activeScheduleOfAgent(m, agent);
-    if (!s || !s.active) {
+    const s = this.activeRun(owner);
+    if (!s?.active) {
       throw Error(
         '当前 Agent 不是正在运行的独立定时任务：只有在定时任务独立运行时才能用 norn schedule send 往绑定的聊天发消息',
       );
@@ -745,16 +746,11 @@ export class Schedules {
     return { chat: b.name, messageIds };
   }
 
-  // norn task end from the agent of an active topic-less run (see AgentTasks.endTask): records on the run how the agent says the job went.
-  // It does not stop the agent, which still writes its final reply after it; finishRun applies the report when the turn ends, and a later
-  // report replaces an earlier one. Returns the schedule and the number of the run, or nothing when the agent does no active run.
-  reportByAgent(
-    m: Machine,
-    agent: string,
-    outcome: Outcome,
-    reason: string,
-  ): { schedule: string; run: number } | undefined {
-    const s = this.activeScheduleOfAgent(m, agent);
+  // norn task end from the agent of an active run (see AgentTasks.endTask), which owner names: records on the run how the agent says the job
+  // went. It does not stop the agent, which still writes its final reply after it; finishRun applies the report when the turn ends, and a
+  // later report replaces an earlier one. Returns the schedule and the number of the run, or nothing when owner names no active run.
+  report(owner: Owner, outcome: Outcome, reason: string): { schedule: string; run: number } | undefined {
+    const s = this.activeRun(owner);
     if (!s?.active) return undefined;
     s.active.report = { outcome, reason };
     this.store.save();

@@ -25,6 +25,7 @@ const taskRequests = (f: {
     tasks: f.tasks,
     history: agentHistoryOf(f),
     runs: noRuns,
+    ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
     app: f.deps.app,
     online: f.deps.online,
     send: async () => 'om_root',

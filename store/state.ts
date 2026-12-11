@@ -336,14 +336,14 @@ export type TriggerMessage = {
 };
 // The modes of a schedule (see schedules.ts): run starts an agent without a topic, into prompts an existing topic.
 export type Mode = 'run' | 'into';
-// A bot message sent into the schedule's bound chat during a topic-less run (see Schedules.sendByAgent), kept so a later thread reply can
+// A bot message sent into the schedule's bound chat during a topic-less run (see Schedules.sendFromRun), kept so a later thread reply can
 // carry it as context for the new topic's agent.
 export type SentScheduleMessage = {
   messageIds: string[];
   text: string;
   at: number;
 };
-// How the agent of a topic-less schedule run says the job went, with norn task end (see Schedules.reportByAgent): achieved, also when it
+// How the agent of a topic-less schedule run says the job went, with norn task end (see Schedules.report): achieved, also when it
 // checked and found nothing to do, or dropped when the job cannot be done, and why in a sentence or two.
 export type RunReport = { outcome: Outcome; reason: string };
 // The in-progress state of a topic-less schedule run (mode run), persisted so Bridge can keep following a running agent across restarts

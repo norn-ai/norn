@@ -13,6 +13,7 @@ import type { Choice, Offered, Group } from '../feishu/adoption.ts';
 import type { Tasks } from '../tasks/task-core.ts';
 import type { Delivery } from '../tasks/task-types.ts';
 import type { Inbound } from './inbound.ts';
+import type { OwnerLookup } from '../sessions/owners.ts';
 
 const unchosen = '请选择要接管的 Agent';
 
@@ -33,7 +34,7 @@ export type AdoptionDeps = {
   target: (t: Topic) => Machine;
   reply: Platforms['reply'];
   updateCard: Platforms['updateCard'];
-  isHeldBySchedule: (machineId: string, ref: string) => boolean;
+  ownerOf: OwnerLookup;
   queue: <T>(t: Topic, task: () => T | Promise<T>) => Promise<T>;
   update: (t: Topic, fields: Partial<Topic>) => void;
   notify: (a: App, t: Topic, text: string) => Promise<void>;
@@ -49,8 +50,9 @@ export type AdoptionDeps = {
 export class Adoption {
   declare private deps: AdoptionDeps;
   // In memory: the picker submissions being handled as '<topic id> adopt' → the promise of their handling; the agents being adopted or bound
-  // as '<machine id> <reference>' (see held); and a counter that numbers picker drawings (separate from RequestCards's counter, which is safe
-  // because Feishu dedupes clicks by card message, operator and button value, and adopt pickers and request cards are different messages).
+  // as '<machine id> <reference>' (see claiming); and a counter that numbers picker drawings (separate from RequestCards's counter, which is
+  // safe because Feishu dedupes clicks by card message, operator and button value, and adopt pickers and request cards are different
+  // messages).
   declare readonly answering: Map<string, Promise<unknown>>;
   declare private claims: Set<string>;
   declare private renders: number;
@@ -153,8 +155,10 @@ export class Adoption {
   // behind: when post() rejects, the agent is released again.
   async bind(a: App, b: Binding, m: Machine, agent: string, { title, post }: Bind): Promise<Topic> {
     const agents = await this.deps.list(m);
-    // Nothing is awaited between this check and the hold.
-    if (this.heldByTopic(m.id, agent)) throw Error('这个 Agent 已经属于一个飞书话题，不用再绑定');
+    // Nothing is awaited between this check and the hold. An agent that a run holds may bind itself: that is how the agent of a run of an
+    // automation task moves to a topic (see Schedules.reconcileBound).
+    if (this.claiming(m.id, agent) || this.deps.ownerOf(m.id, agent)?.kind === 'topic')
+      throw Error('这个 Agent 已经属于一个飞书话题，不用再绑定');
     const x = agents.find((y) => y.ref === agent);
     if (!x || !isOffered(x)) throw Error(`${agent} 不是能绑定的 Agent：只支持 Claude、Codex 和 Antigravity`);
     const called = nameOf(this.adoptable(m, agents), x);
@@ -202,9 +206,9 @@ export class Adoption {
     );
   }
 
-  // The agents of list agents of machine m that a topic can adopt: those with an agent kind that no topic holds and that the runtime does
-  // not hide, since nobody needs to watch a scheduled run or a helper. bind does not use this to find its agent: an agent may bind itself
-  // whether or not it is hidden.
+  // The agents of list agents of machine m that a topic can adopt: those with an agent kind that nothing holds (see held) and that the
+  // runtime does not hide, since nobody needs to watch a scheduled run or a helper. bind does not use this to find its agent: an agent may
+  // bind itself whether or not it is hidden.
   adoptable(m: Machine, agents: ListedAgent[]) {
     return agents.filter((x): x is Offered => isOffered(x) && !x.hidden && !this.held(m.id, x.ref));
   }
@@ -216,19 +220,14 @@ export class Adoption {
     return replies.at(-1) || null;
   }
 
-  // Whether a topic or an ongoing bind/adopt holds agent ref of machine m.
-  heldByTopic(m: string, ref: string) {
-    return (
-      this.claims.has(m + ' ' + ref) ||
-      this.deps.store.data.topics.some(
-        (t) => ['starting', 'ready'].includes(t.state) && t.machineId === m && t.agent === ref,
-      )
-    );
+  // Whether an adopt or a bind is taking agent ref of machine m now, before a topic holds it.
+  claiming(m: string, ref: string) {
+    return this.claims.has(m + ' ' + ref);
   }
 
-  // Whether a topic, an ongoing bind/adopt, or an active topic-less schedule run holds agent ref of machine m.
+  // Whether agent ref of machine m is taken: an adopt or a bind is taking it, or a topic or a run holds it (see sessions/owners.ts).
   held(m: string, ref: string) {
-    return this.heldByTopic(m, ref) || this.deps.isHeldBySchedule(m, ref);
+    return this.claiming(m, ref) || Boolean(this.deps.ownerOf(m, ref));
   }
 
   // A submission of a picker by someone on the app's allowlist (see Topics.click). The chosen agent is adopted afterwards in the topic's

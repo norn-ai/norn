@@ -15,6 +15,7 @@ import type { MachineRuntime } from '../machines/machine-runtime.ts';
 import type { AgentState } from '../machines/runtime.ts';
 import type { ClientApi, TranscriptResult } from '../machines/link.ts';
 import type { LaunchKnowledgeBase } from './agent-start.ts';
+import type { Owner } from '../sessions/owners.ts';
 
 // Runs that a service asks for through the interface (POST /api/runs): the service names an agent configuration and gives a prompt, Bridge
 // starts a fresh agent of that configuration in a temporary workspace, follows it to the end of its turn, and hands back its final reply, or
@@ -381,9 +382,11 @@ export class ApiRuns {
     this.deps.records.prune(this.now() - retentionMs);
   }
 
-  // Whether the agent with reference ref on machine machineId belongs to a run, which no topic may adopt.
-  holds(machineId: string, ref: string) {
-    return [...this.live.values()].some((r) => r.machineId === machineId && r.agent === ref);
+  // The runs' answer to who holds the agent with reference ref on machine machineId (see sessions/owners.ts): the run that starts or runs
+  // it, or that a restart interrupted before its agent was released (see interrupt); or nothing. No topic may adopt such an agent.
+  holding(machineId: string, ref: string): Owner | undefined {
+    const run = [...this.live.values()].find((r) => r.machineId === machineId && r.agent === ref);
+    return run && { kind: 'api-run', runId: run.id };
   }
 
   record(id: string) {

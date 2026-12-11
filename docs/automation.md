@@ -331,7 +331,7 @@ Bridge 启动 Codex 时不设沙箱、不要求批准，具体参数和原因见
 
 `Schedules.tick` 先看进行中的独立运行：运行的 Agent 用 `norn task bind` 绑定了话题就交给那个话题，超过 30 分钟就中止。再把到点的定时任务排进各自的队列。
 
-- `run` 模式像新话题一样决定项目和 Agent 配置（`routeTask`），在一个临时目录里启动不属于任何话题的 Agent，把运行记在定时任务的 `active` 里（Bridge 重启后接着跟）。`Schedules.sync` 随每 5 秒的轮询跟到这一轮结束，把最终回复记为运行的结论，用运行时的 `close` 关掉 Agent，删除临时目录。Agent 用 `norn task end` 报告的结果由 `AgentTasks` 交给 `Schedules.reportByAgent`，记在 `active.report` 上（随状态文件保存，Bridge 重启后还在），`Schedules.finishRun` 在这一轮结束时按它把运行记为完成或失败。
+- `run` 模式像新话题一样决定项目和 Agent 配置（`routeTask`），在一个临时目录里启动不属于任何话题的 Agent，把运行记在定时任务的 `active` 里（Bridge 重启后接着跟）。`Schedules.sync` 随每 5 秒的轮询跟到这一轮结束，把最终回复记为运行的结论，用运行时的 `close` 关掉 Agent，删除临时目录。Agent 用 `norn task end` 报告的结果由 `AgentTasks` 交给 `Schedules.report`（先按「机器 + 引用」问出占着这个 Agent 的是哪次运行，见 [任务](tasks.md) 的「调用方是谁」），记在 `active.report` 上（随状态文件保存，Bridge 重启后还在），`Schedules.finishRun` 在这一轮结束时按它把运行记为完成或失败。
 - `into` 模式在话题队列里依次读 `agent list`（Agent 为 `blocked` 时跳过）、发运行卡片、用 `Topics.prompt` 投递，所以和用户消息、轮询的回复转发都不会交错。话题已经结束时，`Schedules.comesBack`（`Lifecycle.continuable` 加上 `Lifecycle.comesBack`）决定是重新启动还是暂停；在队列外和队列里各看一次，因为排队时 Agent 可能刚因为空闲被关掉。
 
 ### norn schedule 的请求

@@ -469,11 +469,11 @@ test('a run holds its agent until it ends, so that the agent is not adopted or t
   try {
     const { id } = await submit(f);
     await f.runs.started(id);
-    assert.equal(f.runs.holds('m', 'a1'), true);
-    assert.equal(f.runs.holds('m', 'a2'), false);
+    assert.deepEqual(f.runs.holding('m', 'a1'), { kind: 'api-run', runId: id });
+    assert.equal(f.runs.holding('m', 'a2'), undefined);
     f.finish('好了');
     await f.poll();
-    assert.equal(f.runs.holds('m', 'a1'), false);
+    assert.equal(f.runs.holding('m', 'a1'), undefined);
   } finally {
     f.close();
   }

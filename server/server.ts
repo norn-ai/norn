@@ -32,6 +32,7 @@ import { Schedules } from '../schedules/schedules.ts';
 import { ApiTopics } from '../topics/api-topics.ts';
 import { ApiRunRecords } from '../topics/api-run-records.ts';
 import { ApiRuns } from '../topics/api-runs.ts';
+import { ownerLookup } from '../sessions/owners.ts';
 import { ApiSetup } from './api-setup.ts';
 import { ApiDigests } from '../topics/api-digests.ts';
 import { ApiResident } from '../topics/api-resident.ts';
@@ -174,6 +175,14 @@ const knowledge = new KnowledgeStore(path.join(dir, 'tasks.db'));
 const apiKnowledge = new ApiKnowledge(store, knowledge);
 const knowledgeForProject = (project: Parameters<KnowledgeStore['basesForProject']>[0]) =>
   knowledge.basesForProject(project).map(({ name, description, activeCount }) => ({ name, description, activeCount }));
+// Who holds an agent (see sessions/owners.ts), from the records of the topics, the runs of the schedules and the runs through the interface,
+// asked in that order. The topics come first: while norn task bind moves the agent of a run of a schedule to a topic, both name the agent
+// until the next poll ends the run (see Schedules.reconcileBound), and the agent belongs to the topic from the bind on.
+const ownerOf = ownerLookup([
+  (machineId, ref) => topics.holding(machineId, ref),
+  (machineId, ref) => schedules.holding(machineId, ref),
+  (machineId, ref) => apiRuns.holding(machineId, ref),
+]);
 const topics = new Topics(store, {
     ...ops,
     runtime,
@@ -197,7 +206,7 @@ const topics = new Topics(store, {
     replyChain: (...args) => platforms.replyChain(...args),
     message: (...args) => platforms.message(...args),
     members: (...args) => platforms.members(...args),
-    isHeldBySchedule: (machineId, ref) => schedules.isActiveAgent(machineId, ref) || apiRuns.holds(machineId, ref),
+    ownerOf,
     findScheduleMessage: (bindingId, messageIds) => schedules.findSentMessage(bindingId, messageIds),
   }),
   chatBindings = new ChatBindings(store, {
@@ -304,7 +313,7 @@ const agentHistory = new AgentHistory(store, {
   tasks,
   agentsOf: (m) => live.get(m.id)?.agents ?? [],
   online: (m) => clients.online(m.id),
-  isScheduleAgent: (machineId, ref) => schedules.isActiveAgent(machineId, ref),
+  ownerOf,
   readTranscript: (m, params, options) => ops.readTranscript(m, params, options),
 });
 const agentTasks = new AgentTasks(store, {
@@ -315,12 +324,14 @@ const agentTasks = new AgentTasks(store, {
   tasks,
   history: agentHistory,
   runs: schedules,
+  ownerOf,
   app: (id) => platforms.app(id),
   online: (m) => clients.online(m.id),
   send: (...args) => platforms.send(...args),
 });
 const agentSchedules = new AgentSchedules(store, {
   topics,
+  ownerOf,
   schedules,
   app: (id) => platforms.app(id),
   updateCard: (...args) => platforms.updateCard(...args),
@@ -380,13 +391,9 @@ const refusal = (e: Error) => {
 const conversions = new Map<string, Promise<unknown>>();
 const serviceCalls = new ServiceCalls({ offers: () => clients.offers(), call, log: (...args) => store.log(...args) });
 const agentKnowledge = new AgentKnowledge(store, knowledge, {
-  callerAgent: (m, req, command) => topics.callerAgent(m, req, command),
-  resolveTopic: async (m, agent) => {
-    const t = topics.topicOfAgent(m, agent);
-    if (!t) return undefined;
-    return (await topics.queue(t, () => topics.lifecycle.alive(platforms.app(t.appId), t))) ? t : undefined;
-  },
-  resolveSchedule: (m, agent) => schedules.activeScheduleOfAgent(m, agent),
+  ownerOf,
+  liveTopic: (owner) => topics.liveTopic(owner),
+  activeRun: (owner) => schedules.activeRun(owner),
   messageTime: (topic, messageId) => {
     if (!topic.taskId) return undefined;
     try {

@@ -238,7 +238,7 @@ test('a message-triggered task runs on a bot message with message metadata attac
 
   // Finish the run.
   const activeAgent = f.store.data.schedules[0].active!.agent;
-  f.schedules.reportByAgent(f.machine, activeAgent, 'achieved', '已核查，无需通知');
+  f.schedules.report(f.schedules.holding(f.machine.id, activeAgent)!, 'achieved', '已核查，无需通知');
   f.finishAgent(activeAgent, '已核查，无需通知');
   await f.schedules.sync(f.machine, await f.runtime.list(f.machine));
   assert.equal(f.schedules.runs(s.id)[0].outcome, 'done');
@@ -450,12 +450,13 @@ test('AgentSchedules lists, shows runs, pauses, resumes, removes, and updates ta
   const agentSchedules = new AgentSchedules(f.store, {
     topics: {
       caller: async () => topic,
-      callerAgent: () => topic.agent,
       post: async (_t, content) => {
         cards.push(content.card);
         return 'om_card_' + cards.length;
       },
     },
+    // The agent of this test works in a topic.
+    ownerOf: () => ({ kind: 'topic', topicId: topic.id }),
     schedules: f.schedules,
     app: () => f.app,
     updateCard: async (_a, _id, card) => {

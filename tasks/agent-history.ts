@@ -10,6 +10,7 @@ import type { ClientApi, TranscriptEntry, TranscriptResult } from '../machines/l
 import type { Topics } from '../topics/topics.ts';
 import type { Tasks } from './task-core.ts';
 import type { AgentRequestFields } from './agent-tasks.ts';
+import type { OwnerLookup } from '../sessions/owners.ts';
 
 // norn task agents and history: what an agent reads of the other agents that Bridge sees, to know what they are doing. agents lists the
 // agents of the machines whose client is online, each with the id that history takes; history reads the recent conversation of the current
@@ -17,12 +18,13 @@ import type { AgentRequestFields } from './agent-tasks.ts';
 // what the console shows of a topic.
 //
 // What an agent reads here may be said by it where its output goes, so who may ask depends on where that is. An agent in a topic of the owner's
-// direct chat, which includes every session of the resident agent, may: only the owner reads that chat. An agent that Bridge has no record of,
-// such as one in the owner's terminal or a helper of Bridge's own, may too, and so may a command that the runtime could not tell the agent of
-// (a helper that runs in another session of the runtime than the client drives): anything that runs as the user of the machine can read the
-// transcript files anyway. An agent in a topic of a group chat may not, whoever opened it, as the people of the group read what it posts there;
-// nor may one of a topic in the background, which a request of another agent opened and whose output goes back to that agent, or one of an
-// automation run, whose output goes to the chat of the automation task.
+// direct chat, which includes every session of the resident agent, may: only the owner reads that chat. An agent that no topic or run of an
+// automation task holds, such as one in the owner's terminal, a helper of Bridge's own or the agent of a run through the interface, may too,
+// and so may a command that the runtime could not tell the agent of (a helper that runs in another session of the runtime than the client
+// drives): anything that runs as the user of the machine can read the transcript files anyway. An agent in a topic of a group chat may not,
+// whoever opened it, as the people of the group read what it posts there; nor may one of a topic in the background, which a request of
+// another agent opened and whose output goes back to that agent, or one of an automation run, whose output goes to the chat of the
+// automation task.
 
 // The most entries that history reads and its default, which is also what a transcript read gives without a limit of its own.
 const historyDefault = 10;
@@ -65,13 +67,13 @@ const statusWords: Record<ListedAgent['status'], string> = {
 const kindName = (kind: string | undefined) => (kind && kinds[kind]) || kind || '未知类型';
 
 type Deps = {
-  topics: Pick<Topics, 'topicOfAgent'>;
+  topics: Pick<Topics, 'readyTopic'>;
+  // Who holds an agent (see sessions/owners.ts).
+  ownerOf: OwnerLookup;
   tasks: Pick<Tasks, 'get'>;
   // The agents that machine m lists, as the latest poll found them.
   agentsOf: (m: Machine) => ListedAgent[];
   online: (m: Machine) => boolean;
-  // Whether the agent with reference ref on the machine holds an automation run (see Schedules.isActiveAgent).
-  isScheduleAgent: (machineId: string, ref: string) => boolean;
   readTranscript: (
     m: Machine,
     params: ClientApi['readTranscript']['params'],
@@ -128,9 +130,10 @@ export class AgentHistory {
   allowCaller(m: Machine, { agent }: AgentRequestFields) {
     if (!m.enabled) throw Error(`Bridge 已断开机器 ${m.name} 的桥接`);
     if (!agent) return;
-    const topic = this.deps.topics.topicOfAgent(m, agent);
+    const owner = this.deps.ownerOf(m.id, agent);
+    const topic = this.deps.topics.readyTopic(owner);
     if (topic) return this.allowTopic(topic);
-    if (this.deps.isScheduleAgent(m.id, agent)) throw refusal('自动化任务运行里', '发到自动化任务的聊天里');
+    if (owner?.kind === 'schedule-run') throw refusal('自动化任务运行里', '发到自动化任务的聊天里');
   }
   allowTopic(topic: Topic) {
     if (topic.background) throw refusal('后台话题里', '交给提请求的 Agent');
@@ -140,7 +143,7 @@ export class AgentHistory {
   // The agent as agents lists it, on machine m.
   entry(m: Machine, agent: ListedAgent): AgentEntry {
     const base = { machine: m.name, kind: kindName(agent.kind), status: statusWords[agent.status] };
-    const topic = this.deps.topics.topicOfAgent(m, agent.ref);
+    const topic = this.deps.topics.readyTopic(this.deps.ownerOf(m.id, agent.ref));
     if (topic) {
       const chat = this.store.data.bindings.find((b) => b.id === topic.bindingId)?.name ?? '';
       return {

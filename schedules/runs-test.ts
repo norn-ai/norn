@@ -48,6 +48,7 @@ function endAs(f: ReturnType<typeof scheduleFixture>, agent: string, outcome: Ou
     tasks: f.tasks,
     history: agentHistoryOf(f),
     runs: f.schedules,
+    ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
     app: f.deps.app,
     online: f.deps.online,
     send: async () => 'om_root',
@@ -346,15 +347,18 @@ test('norn schedule send posts a bot message with real @ mentions into the bound
     const s = f.schedules.add({ ...daily, cron: '*/5 * * * *' });
     f.at('2026-11-06T09:05:00+08:00');
     await f.schedules.tick();
-    const sent = await f.schedules.sendByAgent(f.m, 'a1', '线上接口 5xx 升高，@张三 看一下');
+    const sent = await f.schedules.sendFromRun(f.topics.ownerOf(f.m.id, 'a1'), '线上接口 5xx 升高，@张三 看一下');
     assert.deepEqual(sent, { chat: '个人助手', messageIds: ['om_post_1'] });
     assert.equal(f.posted.length, 1);
     assert.equal(f.posted[0][1], 'oc_1');
     const cardJson = JSON.stringify(f.posted[0][2]);
     assert.match(cardJson, /<at id=ou_zhang><\/at>/);
     assert.equal(f.schedules.runs(s.id)[0].sentCount, 1);
-    // Non-schedule agent cannot call sendByAgent
-    await assert.rejects(f.schedules.sendByAgent(f.m, 'other', 'hi'), /当前 Agent 不是正在运行的独立定时任务/);
+    // An agent that no run of a schedule holds cannot send.
+    await assert.rejects(
+      f.schedules.sendFromRun(f.topics.ownerOf(f.m.id, 'other'), 'hi'),
+      /当前 Agent 不是正在运行的独立定时任务/,
+    );
     // Finish run 1
     await endAs(f, 'a1', 'achieved', '已提醒张三');
     f.rt.agents[0].status = 'done';
@@ -403,6 +407,12 @@ test('an active schedule run agent is held for /adopt, can bind itself a topic w
       post: async () => 'om_bind_root',
     });
     assert.equal(boundTopic.state, 'ready');
+    // From the bind on the agent belongs to the topic, also before the next poll ends the run: it can no longer send as the run.
+    assert.deepEqual(f.topics.ownerOf(f.m.id, 'a1'), { kind: 'topic', topicId: boundTopic.id });
+    await assert.rejects(
+      f.schedules.sendFromRun(f.topics.ownerOf(f.m.id, 'a1'), 'hi'),
+      /当前 Agent 不是正在运行的独立定时任务/,
+    );
     // Schedules.sync detects topicOfAgent and hands off without closing or removing workspace
     f.rt.calls.length = 0;
     await f.schedules.sync(f.m, f.rt.agents);
@@ -415,8 +425,11 @@ test('an active schedule run agent is held for /adopt, can bind itself a topic w
     assert.deepEqual(f.schedules.runs(s.id)[0].outcome, 'done');
     assert.equal(f.schedules.runs(s.id)[0].topicId, boundTopic.id);
     assert.equal(f.schedules.runs(s.id)[0].conclusion, '已绑定到话题「持续跟进告警」');
-    // Calling sendByAgent after bind is rejected
-    await assert.rejects(f.schedules.sendByAgent(f.m, 'a1', 'hi'), /当前 Agent 不是正在运行的独立定时任务/);
+    // Sending after the run ended is refused as well.
+    await assert.rejects(
+      f.schedules.sendFromRun(f.topics.ownerOf(f.m.id, 'a1'), 'hi'),
+      /当前 Agent 不是正在运行的独立定时任务/,
+    );
   } finally {
     f.close();
   }

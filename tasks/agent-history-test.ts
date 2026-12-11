@@ -23,7 +23,10 @@ function historyOf(f: Awaited<ReturnType<typeof readyTopic>> | ReturnType<typeof
     offline = new Set<string>();
   const history = agentHistoryOf(f, {
     online: (m) => !offline.has(m.id),
-    isScheduleAgent: (machineId, ref) => scheduleAgents.has(`${machineId}/${ref}`),
+    // An agent in scheduleAgents is held by the run of a schedule, as the lookup of the composition root would find it after the topics.
+    ownerOf: (machineId, ref) =>
+      f.topics.ownerOf(machineId, ref) ??
+      (scheduleAgents.has(`${machineId}/${ref}`) ? { kind: 'schedule-run', scheduleId: 's', run: 1 } : undefined),
     readTranscript: async (m, params) => {
       reads.push([m.id, params]);
       if (reading.result instanceof Error) throw reading.result;
