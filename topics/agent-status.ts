@@ -1,4 +1,4 @@
-import { idleAgent } from '../sessions/agent-state.ts';
+import { claimedAgent, idleAgent } from '../sessions/agent-state.ts';
 import type { AgentState } from '../machines/runtime.ts';
 import type { Topic } from '../store/state.ts';
 
@@ -6,8 +6,8 @@ import type { Topic } from '../store/state.ts';
 // from Feishu (see RequestCards); Antigravity has no such hooks, so its questions and the approvals its ask rules raise get the blocked notice;
 // it is launched with always-proceed, so it asks nothing else. Bridge claims the agent before a topic is ready and releases it when it lets go
 // of an agent that keeps running. The runtime drops the claim when the agent exits, is released or another agent takes its place, so a ready
-// topic is linked to its agent for as long as the agent reports the claim.
-export const linked = (t: Topic, agents: AgentState[]) => agents.find((x) => x.ref === t.agent && x.claimed);
+// topic is linked to its agent for as long as the agent reports the claim (see claimedAgent).
+export const linked = (t: Topic, agents: AgentState[]) => claimedAgent(agents, t.agent);
 
 // Whether the linked agent of topic t, whose latest reply has seq replySeq (none for a runtime that keeps no replies), has replies that
 // the topic has not relayed yet (see Topics.pull).

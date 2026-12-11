@@ -9,7 +9,7 @@ import { openToMembers, roleOf, senderOf, senderTag } from './access.ts';
 import { threadSinkName } from './thread-sink.ts';
 import { rotationAt } from './resident.ts';
 import type { LaunchKnowledgeBase } from './agent-start.ts';
-import { turnEnded, idleAgent } from '../sessions/agent-state.ts';
+import { readNew, turnEnded, idleAgent } from '../sessions/agent-state.ts';
 import { linked, free, hasNewReplies } from './agent-status.ts';
 import { brief, offline } from './notices.ts';
 import { noThread } from './background.ts';
@@ -989,31 +989,28 @@ export class Topics {
       b = this.store.data.bindings.find((x) => x.id === t.bindingId);
     // Checked again in the queue: an earlier sync of the same list may have sent them, a message may have closed the topic or the binding is gone.
     if (!b || t.state !== 'ready' || seq === last) return;
-    // A seq below the stored one means the runtime counts from 1 again, as herdr does after a restart or a handoff: take its replies up to
-    // seq.
+    // Read across a restart of the runtime, which counts from 1 again (see readNew).
     const a = this.app(t.appId),
-      reset = seq < last,
-      replies = await this.runtime.replies(m, t.agent, reset ? undefined : last);
-    for (const r of replies)
-      if (!reset || r.seq <= seq) {
-        // At most once, like messages: the seq is on disk before the delivery, and a failed one is not sent again.
-        this.update(t, { replySeq: r.seq });
-        // Once the handoff is asked, nothing reaches the agent of a resident session any more (see ResidentSessions.takesInbox): what it says is the
-        // handoff.
-        if (t.resident?.handoffAskedAt != null) {
-          this.residentSessions.keepHandoff(t, r.text);
-          continue;
-        }
-        try {
-          const d = await this.relay(t, r);
-          if (!d) this.store.log('回复转发', `后台：已把 ${t.agentName} 的回复交给提请求的话题`);
-          else if (d.state === 'failed')
-            this.store.log('回复转发', `${b.name}：${t.agentName} 的回复${d.error}`, 'error');
-          else this.store.log('回复转发', `${b.name}：已转发 ${t.agentName} 的回复`);
-        } catch (e) {
-          this.store.log('回复转发', `${b.name}：${t.agentName} 的回复未发出，${brief(e)}`, 'error');
-        }
+      replies = await readNew(seq, last, (after) => this.runtime.replies(m, t.agent, after));
+    for (const r of replies) {
+      // At most once, like messages: the seq is on disk before the delivery, and a failed one is not sent again.
+      this.update(t, { replySeq: r.seq });
+      // Once the handoff is asked, nothing reaches the agent of a resident session any more (see ResidentSessions.takesInbox): what it says is the
+      // handoff.
+      if (t.resident?.handoffAskedAt != null) {
+        this.residentSessions.keepHandoff(t, r.text);
+        continue;
       }
+      try {
+        const d = await this.relay(t, r);
+        if (!d) this.store.log('回复转发', `后台：已把 ${t.agentName} 的回复交给提请求的话题`);
+        else if (d.state === 'failed')
+          this.store.log('回复转发', `${b.name}：${t.agentName} 的回复${d.error}`, 'error');
+        else this.store.log('回复转发', `${b.name}：已转发 ${t.agentName} 的回复`);
+      } catch (e) {
+        this.store.log('回复转发', `${b.name}：${t.agentName} 的回复未发出，${brief(e)}`, 'error');
+      }
+    }
   }
   // Records reply r of the agent of topic t as an output of its task and delivers it to the thread sink, which posts it as cards (see
   // threadSink); a topic that was asked also gives the reply to the topic that asked it (see Handovers.handBack). Resolves to the delivery, failed when a card

@@ -21,7 +21,7 @@
 
 触发时在后台启动一个新的 Agent，不开飞书话题，也不在聊天里发任何消息。任务文字就是要路由的文字。
 
-独立运行的跟随和收尾（跟到一轮结束、取最终回复、关 Agent、删临时目录）和服务经接口发起的运行共用 `topics/independent-run.ts`，见 [HTTP 接口](api.md) 的「接口运行」。一轮什么时候算结束，和话题用的是同一个判断（`sessions/agent-state.ts` 的 `turnEnded`）。
+独立运行的收尾（取最终回复、关 Agent、删临时目录）和服务经接口发起的运行共用 `topics/independent-run.ts`，见 [HTTP 接口](api.md) 的「接口运行」。跟随一轮用的判断和话题相同，都在 `sessions/agent-state.ts`：一轮什么时候算结束（`turnEnded`）、连续两次轮询看到同一次等待才算卡住（`BlockedWatch`）、轮询里找不到 Agent 时再读一次列表确认它已经不在（`confirmedGone`），以及运行时重启后回复的序号从 1 重新计数时怎么读（`readNew`）。
 
 项目和 Agent 配置像新话题一样决定（见 [话题](topics.md) 的「开话题」）：
 

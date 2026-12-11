@@ -9,8 +9,6 @@ import type { LaunchKnowledgeBase } from '../topics/agent-start.ts';
 import { startableConfigs, chosenConfigText } from '../topics/agent-configs.ts';
 import { ownerChats } from '../topics/owner-chat.ts';
 import {
-  BlockedWatch,
-  agentGone,
   blockedReason as runBlockedReason,
   closeAgentQuietly,
   conclusionLimit,
@@ -18,7 +16,7 @@ import {
   finalReply,
   removeTemporaryWorkspace,
 } from '../topics/independent-run.ts';
-import { turnEnded } from '../sessions/agent-state.ts';
+import { BlockedWatch, claimedAgent, confirmedGone, turnEnded, waits } from '../sessions/agent-state.ts';
 import type { Store, Operations } from '../store/core.ts';
 import type {
   ActiveRun,
@@ -646,10 +644,12 @@ export class Schedules {
     return Promise.all(
       activeSchedules.map((s) => {
         const active = s.active!;
-        const agent = agents.find((x) => x.ref === active.agent && x.claimed);
+        const agent = claimedAgent(agents, active.agent);
         const bound = Boolean(this.topics.topicOfAgent(m, active.agent));
         const timedOut = this.now() - active.startedAt >= this.runTimeoutMs;
-        const blocked = agent ? this.blocked.blocked(s.id, agent) : false;
+        // A run has nobody to answer anything, so every wait for an answer counts.
+        const waitSeq = agent && waits(agent) ? agent.stateSeq : undefined;
+        const blocked = agent ? this.blocked.confirmed(s.id, waitSeq) : false;
         const finished = agent ? turnEnded(active.stateSeq, agent) : false;
 
         if (agent && !bound && !timedOut && !blocked && !finished) return;
@@ -967,7 +967,7 @@ export class Schedules {
   async handleMissingAgent(s: Schedule, m: Machine) {
     const active = s.active;
     if (!active || active.state !== 'running') return;
-    const gone = await agentGone(this.runtime, m, active.agent);
+    const gone = await confirmedGone(this.runtime, m, active.agent);
     if (s.active !== active) return;
     if (this.reconcileBound(s)) return;
     if (!gone) return;

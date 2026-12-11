@@ -14,7 +14,7 @@ import {
   residentConfig,
   chosenConfig,
 } from './agent-configs.ts';
-import { idleAgent } from '../sessions/agent-state.ts';
+import { confirmedGone, heldAgent, idleAgent } from '../sessions/agent-state.ts';
 import { linked, free, hasNewReplies } from './agent-status.ts';
 import { waitingHandovers } from './handovers.ts';
 import { brief, offline } from './notices.ts';
@@ -109,8 +109,7 @@ export class Lifecycle {
   // linked agent, or to nothing when the topic ended or was no longer ready.
   async alive(a: App, t: Topic) {
     if (t.state !== 'ready') return;
-    const agents = await this.deps.runtime.list(this.deps.target(t));
-    const agent = linked(t, agents);
+    const agent = await heldAgent(this.deps.runtime, this.deps.target(t), t.agent);
     if (!agent && t.state === 'ready') await this.lost(a, t);
     return agent;
   }
@@ -261,17 +260,16 @@ export class Lifecycle {
     this.deps.store.log('Agent 会话', `${t.agentName}：空闲 ${idleHours} 小时，Agent 已退出，下一条消息会恢复会话`);
   }
 
-  // Closes agent, the idle agent of topic t, and resolves to whether it went. A close that failed went all the same when a list no longer
-  // has the agent, as after a close that timed out; otherwise the failure is logged and the idle time starts again, so that a runtime
-  // that refuses is asked once per idleExitMs and not with every list.
+  // Closes agent, the idle agent of topic t, and resolves to whether it went. A close that failed went all the same when a fresh list
+  // confirms that the agent is gone (see confirmedGone), as after a close that timed out; otherwise the failure is logged and the idle
+  // time starts again, so that a runtime that refuses is asked once per idleExitMs and not with every list.
   async closeIdle(t: Topic, agent: AgentState) {
     const m = this.deps.target(t);
     try {
       await this.deps.runtime.close(m, t.agent);
       return true;
     } catch (e) {
-      const agents = await this.deps.runtime.list(m).catch(() => undefined);
-      if (agents && !linked(t, agents)) return true;
+      if (await confirmedGone(this.deps.runtime, m, t.agent)) return true;
       this.deps.store.log('Agent 会话', `${t.agentName}：空闲 ${idleHours} 小时，未能关闭 Agent，${brief(e)}`, 'error');
       this.deps.update(t, { idleSince: { stateSeq: agent.stateSeq, at: this.deps.now() } });
       return false;

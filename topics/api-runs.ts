@@ -1,15 +1,13 @@
 import { enqueue, publicText, uuid } from '../store/core.ts';
 import { startAgentSession } from './agent-start.ts';
 import {
-  BlockedWatch,
-  agentGone,
   blockedReason,
   closeAgentQuietly,
   exitedReason,
   finalReply,
   removeTemporaryWorkspace,
 } from './independent-run.ts';
-import { turnEnded } from '../sessions/agent-state.ts';
+import { BlockedWatch, claimedAgent, confirmedGone, turnEnded, waits } from '../sessions/agent-state.ts';
 import type { Operations, Store } from '../store/core.ts';
 import type { ApiRunRecords } from './api-run-records.ts';
 import type { ApiRun, ApiRunFailure, AgentConfig, Kind, Machine, Project } from '../store/state.ts';
@@ -269,20 +267,22 @@ export class ApiRuns {
     const running = [...this.live.values()].filter((r) => r.state === 'running' && r.machineId === m.id);
     return Promise.all(
       running.map((run) => {
-        const agent = agents.find((x) => x.ref === run.agent && x.claimed);
+        const agent = run.agent ? claimedAgent(agents, run.agent) : undefined;
         if (agent?.session && agent.session !== run.session) {
           run.session = agent.session;
           this.deps.records.save(run);
         }
         const timedOut = this.now() - run.startedAt >= run.timeoutMs;
-        const blocked = agent ? this.blocked.blocked(run.id, agent) : false;
+        // A run has nobody to answer anything, so every wait for an answer counts.
+        const waitSeq = agent && waits(agent) ? agent.stateSeq : undefined;
+        const blocked = agent ? this.blocked.confirmed(run.id, waitSeq) : false;
         const finished = agent ? turnEnded(run.stateSeq, agent) : false;
         if (agent && !timedOut && !blocked && !finished) return;
         return enqueue(this.queues, run.id, async () => {
           if (run.state !== 'running') return;
           if (this.now() - run.startedAt >= run.timeoutMs) return this.timeOut(run, m);
           if (!agent) {
-            if (await agentGone(this.deps.runtime, m, run.agent!)) await this.fail(run, m, 'exited', exitedReason);
+            if (await confirmedGone(this.deps.runtime, m, run.agent!)) await this.fail(run, m, 'exited', exitedReason);
             return;
           }
           if (blocked) return this.fail(run, m, 'blocked', blockedReason);

@@ -285,7 +285,7 @@ prompt 的第一行是固定的：
 
 ## 接口运行
 
-接口运行（实现是 `topics/api-runs.ts` 的 `ApiRuns`）让持有访问密钥的服务提交「Agent 配置 + 提示」，Bridge 新起一个 Agent 跑完这一轮，把最终回复交还给服务，然后关掉 Agent、删掉临时工作目录。一次运行就是一轮，没有续问；需要多轮的服务再提交一次运行。它和自动化任务的独立运行是同一种运行：新起的 Agent 不属于任何飞书话题，用临时的空工作目录（没有项目），跟到一轮结束，取最终回复，关掉 Agent，删掉工作目录。两者共用的步骤在 `topics/independent-run.ts`（跟随一轮、取最终回复、关 Agent、删临时目录），不同的是配置由调用方指定、不走路由，也不发飞书消息；自动化任务的运行还要 Agent 用 `norn task end` 报告做没做成，才记为完成（见 [自动化任务](automation.md)），接口运行不看这个报告，这一轮结束就算完成。
+接口运行（实现是 `topics/api-runs.ts` 的 `ApiRuns`）让持有访问密钥的服务提交「Agent 配置 + 提示」，Bridge 新起一个 Agent 跑完这一轮，把最终回复交还给服务，然后关掉 Agent、删掉临时工作目录。一次运行就是一轮，没有续问；需要多轮的服务再提交一次运行。它和自动化任务的独立运行是同一种运行：新起的 Agent 不属于任何飞书话题，用临时的空工作目录（没有项目），跟到一轮结束，取最终回复，关掉 Agent，删掉工作目录。两者共用的收尾步骤在 `topics/independent-run.ts`（取最终回复、关 Agent、删临时目录），跟随一轮的判断（一轮结束、卡住、退出）和话题共用 `sessions/agent-state.ts`，不同的是配置由调用方指定、不走路由，也不发飞书消息；自动化任务的运行还要 Agent 用 `norn task end` 报告做没做成，才记为完成（见 [自动化任务](automation.md)），接口运行不看这个报告，这一轮结束就算完成。
 
 这组接口要求访问密钥或管理台的登录，和其他 `/api/*` 一样；机器的 token 和 Agent 都没有这两样，所以触发不了运行，也读不到运行的记录和对话。
 
@@ -394,7 +394,7 @@ prompt 的第一行是固定的：
 | `POST /api/topics/open` | `topics/api-topics.ts` 的 `ApiTopics`，经 `Platforms.send`、`addBinding`、`Topics.begin`；`prompt` 的长度上限是 `feishu/platform.ts` 的 `promptLimit`。 |
 | `POST /api/bindings/add`、`POST /api/schedules/add` | `server/api-setup.ts` 的 `ApiSetup`，复用 `normalizeBinding`、`addBinding` 和 `Schedules.add`。 |
 | `GET /api/topics/context`、`POST /api/topics/digest` | `topics/api-digests.ts` 的 `ApiDigests`，交付用 `topics/handovers.ts` 的 `Handovers.hold` 和 `Handovers.give`。 |
-| `POST /api/runs`、`GET /api/runs…` | `topics/api-runs.ts` 的 `ApiRuns`，记录存取是 `topics/api-run-records.ts`，起 Agent 用 `topics/agent-start.ts` 的 `startAgentSession`，跟随一轮和收尾用 `topics/independent-run.ts`，每次轮询由 `server/server.ts` 的 `refresh` 交给 `ApiRuns.sync`。 |
+| `POST /api/runs`、`GET /api/runs…` | `topics/api-runs.ts` 的 `ApiRuns`，记录存取是 `topics/api-run-records.ts`，起 Agent 用 `topics/agent-start.ts` 的 `startAgentSession`，跟随一轮用 `sessions/agent-state.ts`，收尾用 `topics/independent-run.ts`，每次轮询由 `server/server.ts` 的 `refresh` 交给 `ApiRuns.sync`。 |
 | `POST /api/resident/notice` | `topics/api-resident.ts` 的 `ApiResident`，目标是唯一一个开启了常驻 Agent 的启用绑定（`topics/resident.ts` 的 `hasResident`），进收件箱用 `ResidentSessions.receive` / `ResidentSessions.drainInbox`（`topics/resident-sessions.ts`）。 |
 
 设计上的几个选择，原因已经写在各节里：

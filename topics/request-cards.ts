@@ -1,5 +1,5 @@
 import { title, check, answered, pending, answerOf, settled, expired, failed } from '../feishu/request-cards.ts';
-import { waits } from '../sessions/agent-state.ts';
+import { BlockedWatch, waits } from '../sessions/agent-state.ts';
 import { linked } from './agent-status.ts';
 import { brief, toast } from './notices.ts';
 import type { Store } from '../store/core.ts';
@@ -30,23 +30,24 @@ export type RequestCardsDeps = {
 // blocked-episode tracking have their own lifecycle independent of topic prompts.
 export class RequestCards {
   declare private deps: RequestCardsDeps;
-  // In memory: the clicks being handled as '<topic id> <request id>' → the promise of their handling; per topic the stateSeq of a blocked
-  // agent without requests in the latest list; and a counter that numbers card drawings (separate from Adoption's counter, which is safe
-  // because Feishu dedupes clicks by card message, operator and button value, and request cards and adopt pickers are different messages).
+  // In memory: the clicks being handled as '<topic id> <request id>' → the promise of their handling; per topic the wait of its agent that
+  // nobody answers, as the latest list showed it (see blocked); and a counter that numbers card drawings (separate from Adoption's counter,
+  // which is safe because Feishu dedupes clicks by card message, operator and button value, and request cards and adopt pickers are
+  // different messages).
   declare readonly answering: Map<string, Promise<unknown>>;
-  declare private blockedSeen: Map<string, number>;
+  declare private blockedWatch: BlockedWatch;
   declare private renders: number;
 
   constructor(deps: RequestCardsDeps) {
     this.deps = deps;
     this.answering = new Map();
-    this.blockedSeen = new Map();
+    this.blockedWatch = new BlockedWatch();
     this.renders = 0;
   }
 
   // Whether the latest poll saw topic t blocked in the terminal without request cards.
   isBlocked(t: Topic) {
-    return this.blockedSeen.has(t.id);
+    return this.blockedWatch.waiting(t.id);
   }
 
   // The notice of a prompt that met a blocked agent covers the blocked episode the agent is in, so sync does not post its own for it.
@@ -71,18 +72,13 @@ export class RequestCards {
 
   // A blocked agent without requests waits on something that Feishu cannot answer, such as a Codex question, any Antigravity approval or
   // question, or a trust prompt. The agent of a topic in the background gets no cards (see hasChanges), so a request that it waits on is
-  // such a wait too. Resolves to the stateSeq of such a blocked episode once two lists in a row report it and no notice covers it yet, else
-  // to nothing.
+  // such a wait too. Resolves to the stateSeq of such a blocked episode once two lists in a row report it (see BlockedWatch) and no notice
+  // covers it yet, else to nothing.
   blocked(t: Topic, agent: AgentState | undefined, ids: number[]) {
     const unanswered = agent && (t.background ? waits(agent) : agent.status === 'blocked' && !ids.length);
-    const seq = unanswered ? agent.stateSeq : undefined,
-      previous = this.blockedSeen.get(t.id);
-    if (seq == null) {
-      this.blockedSeen.delete(t.id);
-      return;
-    }
-    this.blockedSeen.set(t.id, seq);
-    return previous === seq && t.blockedSeq !== seq ? seq : undefined;
+    const seq = unanswered ? agent.stateSeq : undefined;
+    if (!this.blockedWatch.confirmed(t.id, seq)) return;
+    return t.blockedSeq !== seq ? seq : undefined;
   }
 
   // Records of requests that are no longer in ids, except those being answered from Feishu (see click); and ids without a record.

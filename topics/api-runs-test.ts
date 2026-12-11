@@ -219,6 +219,64 @@ test('a run whose agent waits for an answer for two polls fails as blocked, and 
   }
 });
 
+test('a wait that a later poll sees at another state sequence starts over, so a run fails as blocked only once two polls in a row see the same wait; a request that nobody answers is such a wait too', async () => {
+  const f = runFixture();
+  try {
+    const { id } = await submit(f);
+    await f.runs.started(id);
+    Object.assign(f.agent(), { status: 'blocked', stateSeq: 5 });
+    await f.poll();
+    Object.assign(f.agent(), { status: 'blocked', stateSeq: 6 });
+    await f.poll();
+    Object.assign(f.agent(), { status: 'idle', stateSeq: 7, requestIds: [1] });
+    await f.poll();
+    assert.equal(f.runs.get(id).state, 'running');
+    await f.poll();
+    assert.deepEqual([f.runs.get(id).state, f.runs.get(id).failure], ['failed', 'blocked']);
+  } finally {
+    f.close();
+  }
+});
+
+test('a run whose agent a poll misses keeps running while a fresh list cannot be read or still shows the agent, and fails as exited once a fresh list confirms that it is gone', async () => {
+  const f = runFixture();
+  try {
+    const { id } = await submit(f);
+    await f.runs.started(id);
+    f.rt.on.list = () => {
+      throw coded('timed_out', '连接超时');
+    };
+    await f.runs.sync(f.m, []);
+    assert.equal(f.runs.get(id).state, 'running');
+    await f.runs.sync(f.m, []);
+    assert.equal(f.runs.get(id).state, 'running');
+    f.rt.agents = [];
+    await f.runs.sync(f.m, []);
+    assert.deepEqual([f.runs.get(id).state, f.runs.get(id).failure], ['failed', 'exited']);
+  } finally {
+    f.close();
+  }
+});
+
+test('a run whose runtime counted its replies from 1 again, as herdr does after a restart, returns the last reply up to the one that the agent reports', async () => {
+  const f = runFixture();
+  try {
+    f.rt.on.prompt = async (params, run) => ({ ...((await run(params)) as object), replySeq: 5 });
+    const { id } = await submit(f);
+    await f.runs.started(id);
+    f.rt.replies['a1'] = [
+      { seq: 1, text: '先看了一下' },
+      { seq: 2, text: '结论在这里' },
+      { seq: 3, text: '下一轮才说的话' },
+    ];
+    Object.assign(f.agent(), { status: 'done', stateSeq: f.agent().stateSeq + 1, replySeq: 2 });
+    await f.poll();
+    assert.deepEqual([f.runs.get(id).state, f.runs.get(id).reply], ['done', '结论在这里']);
+  } finally {
+    f.close();
+  }
+});
+
 test('a run whose agent cannot start fails with the reason and leaves nothing behind', async () => {
   const f = runFixture();
   try {

@@ -377,6 +377,25 @@ test('a close that fails ends the topic quietly when the agent went all the same
   }
 });
 
+test('a close that fails leaves the topic as it is when no fresh list can be read to tell whether the agent went', async () => {
+  const f = await idleFixture();
+  const { t } = f;
+  try {
+    f.rt.on.close = async () => {
+      f.rt.on.list = () => {
+        throw coded('timed_out', '连接超时');
+      };
+      throw coded('runtime_refused', '关不掉');
+    };
+    await f.idleFor(2 * hour);
+    assert.deepEqual([f.closed(), t.state], [['a1'], 'ready']);
+    await f.idleFor(2 * hour - 1);
+    assert.deepEqual(f.closed(), ['a1']);
+  } finally {
+    f.close();
+  }
+});
+
 test('an agent that is gone by the time Bridge would close it went unexpectedly, which the topic that opened its topic hears as before', async () => {
   const f = await idleFixture();
   try {

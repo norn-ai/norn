@@ -1,5 +1,5 @@
 import { clip } from '../feishu/request-cards.ts';
-import { waits } from '../sessions/agent-state.ts';
+import { readNew } from '../sessions/agent-state.ts';
 import { workspaceOf } from './workspaces.ts';
 import { workspaceTimeoutMs } from './agent-start.ts';
 import type { Operations } from '../store/core.ts';
@@ -10,7 +10,8 @@ import type { AgentState } from '../machines/runtime.ts';
 // The steps that every independent run shares: a run of an automation task (see Schedules.startRun) and a run that a service asks for
 // through the interface (see ApiRuns). Both start a fresh agent that belongs to no Feishu topic, follow it until its turn ends, take its
 // final reply as the result, close it and remove its temporary workspace. What differs is what they record and whom they tell, and for a
-// schedule whether the run counts as done, which its agent reports (see Schedules.finishRun); the steps themselves are here, once.
+// schedule whether the run counts as done, which its agent reports (see Schedules.finishRun); the steps themselves are here, once. How a
+// turn ends, when an agent is stuck and when it is gone are what topics ask of their agents too, and are in sessions/agent-state.ts.
 
 // The longest result that a schedule records for a run: the start of the final reply.
 export const conclusionLimit = 2000;
@@ -19,30 +20,8 @@ export const conclusionLimit = 2000;
 export const blockedReason = 'Agent 在等待确认（权限请求或终端里的提示），没有人能回答，已中止';
 export const exitedReason = 'Agent 会话意外退出';
 
-// Tells when an agent is really blocked: a block that two polls in a row see at the same state sequence, so that a flicker between two
-// states, which the runtime reports now and then, does not stop a run. It follows one run per key.
-export class BlockedWatch {
-  declare seen: Map<string, number>;
-  constructor() {
-    this.seen = new Map();
-  }
-  blocked(key: string, agent: AgentState) {
-    if (!waits(agent)) {
-      this.seen.delete(key);
-      return false;
-    }
-    const previous = this.seen.get(key);
-    this.seen.set(key, agent.stateSeq);
-    return previous === agent.stateSeq;
-  }
-  forget(key: string) {
-    this.seen.delete(key);
-  }
-}
-
 // The final reply of the turn that ended, clipped to limit: the last reply of the agent after the one the run knew of when it prompted the
-// agent (lastSeq), or an empty text when there is none. A runtime that counts replies from the start again (a sequence that went back) is read
-// whole and cut at the sequence that the agent reports now.
+// agent (lastSeq), also across a restart of the runtime (see readNew), or an empty text when there is none.
 export async function finalReply(
   runtime: MachineRuntime,
   m: Machine,
@@ -51,11 +30,8 @@ export async function finalReply(
   lastSeq: number,
   limit: number,
 ) {
-  const seq = agent.replySeq;
-  if (seq == null || seq === lastSeq) return '';
-  const reset = seq < lastSeq;
-  const replies = await runtime.replies(m, ref, reset ? undefined : lastSeq);
-  const latest = (reset ? replies.filter((r) => r.seq <= seq) : replies).at(-1);
+  const replies = await readNew(agent.replySeq, lastSeq, (after) => runtime.replies(m, ref, after));
+  const latest = replies.at(-1);
   return latest?.text.trim() ? clip(latest.text.trim(), limit) : '';
 }
 
@@ -85,16 +61,5 @@ export async function removeTemporaryWorkspace(
     );
   } catch (e) {
     onError(e);
-  }
-}
-
-// Whether the agent is really gone: a fresh list of the runtime has no claimed agent of this reference. A list that cannot be read says
-// nothing, so the agent counts as still there.
-export async function agentGone(runtime: MachineRuntime, m: Machine, ref: string) {
-  try {
-    const agents = await runtime.list(m);
-    return !agents.some((x) => x.ref === ref && x.claimed);
-  } catch {
-    return false;
   }
 }

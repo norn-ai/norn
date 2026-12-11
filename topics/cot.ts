@@ -1,6 +1,6 @@
 import { createCot, updateCot, completeCot, runStarted, runFinished, runError, status, steps } from '../feishu/cot.ts';
 import { isRootWithdrawn } from '../feishu/platform.ts';
-import { turnEnded, waits } from '../sessions/agent-state.ts';
+import { readNew, turnEnded, waits } from '../sessions/agent-state.ts';
 import { brief } from './notices.ts';
 import type { Store } from '../store/core.ts';
 import type { App, Machine, Reaction, Topic } from '../store/state.ts';
@@ -75,14 +75,9 @@ export class Cot {
     if (t.state !== 'ready' || !cot) return;
     let walked: Event[] = [];
     try {
-      const seq = agent.toolCallSeq,
-        last = cot.toolSeq || 0;
-      if (seq != null && seq !== last) {
-        // A seq below the stored one means the runtime counts from 1 again, as herdr does after a restart or a handoff: take its tool
-        // calls up to seq.
-        const reset = seq < last;
-        const fetched = await this.deps.toolCalls(m, t.agent, reset ? undefined : last);
-        const calls = fetched.filter((c) => !reset || c.seq <= seq);
+      const seq = agent.toolCallSeq;
+      if (seq != null) {
+        const calls = await readNew(seq, cot.toolSeq || 0, (after) => this.deps.toolCalls(m, t.agent, after));
         walked = steps(calls);
         cot.toolSeq = calls.at(-1)?.seq ?? seq;
       }
