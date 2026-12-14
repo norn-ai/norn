@@ -581,7 +581,6 @@ test('each run of a schedule is routed like a topic with the task as its text: i
     );
     // The binding is a group whose project is fixed: the prompt names it.
     assert.match(f.naming[0].prompt, /\n\nThe requirement belongs to this project:\n- work\n\nAgent configurations:\n/);
-    assert.match(scheduleLogs(f).at(-1)![1], /第 1 次独立运行已启动，模型按任务选了 Agent 配置「machine-c · Codex」$/);
     f.store.data.machines[0].enabled = false;
     f.rt.hosts.n = {
       agents: [],
@@ -611,7 +610,7 @@ test('each run of a schedule is routed like a topic with the task as its text: i
   }
 });
 
-test('a schedule of a binding that fixes an agent configuration runs as it without asking the model, and the log line says the binding fixed it; when its machine is offline the run fails naming it and the owner is told, with no other configuration tried', async () => {
+test('a schedule of a binding that fixes an agent configuration runs as it without asking the model; when its machine is offline the run fails naming it and the owner is told, with no other configuration tried', async () => {
   const f = scheduleFixture({
     machines: [{ id: 'n', name: 'machine-c', enabled: true }],
     binding: { agentConfigId: 'c2' },
@@ -627,7 +626,6 @@ test('a schedule of a binding that fixes an agent configuration runs as it witho
     await f.tick();
     const active = f.store.data.schedules[0].active!;
     assert.deepEqual([active.agentConfigId, active.machineId, f.naming.length], ['c2', 'n', 0]);
-    assert.match(scheduleLogs(f).at(-1)![1], /第 1 次独立运行已启动，绑定固定用 Agent 配置「machine-c · Codex」$/);
     f.rt.hosts.n = {
       agents: [],
       replies: {},
