@@ -488,7 +488,7 @@ test('norn task ask without --chat leaves the chat out, sends --project and --ag
       code: 0,
       out:
         '已在后台把请求交给 Agent 配置「评审用」：会话「评审 MR」，ID t4。飞书里不会出现它，所有者在管理台的「会话」里看得到。' +
-        '对方的每次回复都会自动交给你，不要用读所有者飞书的 skill 去读；要接着说，用 norn task ask --topic t4 --text <消息>。\n',
+        '对方回应这条请求的每次回复，包括它请别的 Agent 帮忙、等结果回来以后接着写的，都会自动交给你，不要用读所有者飞书的 skill 去读；要接着说，用 norn task ask --topic t4 --text <消息>。\n',
       err: '',
     });
     answer = { topicId: 't5', title: 't', background: true };
@@ -496,7 +496,7 @@ test('norn task ask without --chat leaves the chat out, sends --project and --ag
       code: 0,
       out:
         '已在后台提出请求，Bridge 会按请求选一套 Agent 配置：会话「t」，ID t5。飞书里不会出现它，所有者在管理台的「会话」里看得到。' +
-        '对方的每次回复都会自动交给你，不要用读所有者飞书的 skill 去读；要接着说，用 norn task ask --topic t5 --text <消息>。\n',
+        '对方回应这条请求的每次回复，包括它请别的 Agent 帮忙、等结果回来以后接着写的，都会自动交给你，不要用读所有者飞书的 skill 去读；要接着说，用 norn task ask --topic t5 --text <消息>。\n',
       err: '',
     });
     assert.deepEqual(client.calls, [

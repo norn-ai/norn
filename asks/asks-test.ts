@@ -185,7 +185,7 @@ test('what keeps a background ask from starting tells the asker once and leaves 
     [
       'a project that is gone',
       async (f) => {
-        const { id } = f.asks.ask({
+        const { id } = await f.asks.ask({
           asker: { topic: f.t.id },
           title: '评审 MR',
           text: '请评审 MR !12',
@@ -251,23 +251,34 @@ test('what keeps a background ask from starting tells the asker once and leaves 
   }
 });
 
-test('an ask that the agent of a background ask makes hands its outcomes to the session of the ask that it works in, as inputs of that session', async () => {
+test('an ask that the agent of a background ask makes hands its outcomes to the session of the ask that it works in, as inputs of that session, and what that agent writes on them reaches the topic whose request it was working on, also across a restart', async () => {
   const f = await askFixture();
   try {
     const outer = await askAway(f);
+    const release = holdStart(f);
     const inner = await f.api.call(f.m, 'ask', { agent: 'a2', title: '二审', text: '帮我再看一遍' });
-    await f.settle();
     assert.deepEqual(inner, { topicId: f.store.data.asks[1].id, title: '二审', background: true });
+    // The inner ask continues the request of the topic, the first input of the outer ask, whose id is the ask's: taken as the agent asked,
+    // while the inner ask still starts, so that it holds when the turn of the outer agent ends before then.
+    await until(() => f.rt.calls.filter((c) => c[0] === 'start').length === 2);
+    assert.deepEqual(
+      [askOf(f, inner.topicId).state, askOf(f, inner.topicId).asker],
+      ['starting', { session: outer, continues: [outer] }],
+    );
+    release();
+    await f.settle();
     assert.deepEqual(f.prompts('a3'), ['[发起话题的 Agent] 帮我再看一遍']);
-    assert.deepEqual(f.store.data.asks[1].asker, { session: outer });
     endTurn(f, 'a2', '已经请人二审');
     await f.poll();
+    await f.restartAsks();
     endTurn(f, 'a3', '二审通过');
     await f.poll();
     assert.deepEqual(f.prompts('a2').at(-1), fact(inner.topicId, '回复了：\n二审通过', '二审'));
+    endTurn(f, 'a2', '结论：通过');
+    await f.poll();
     assert.deepEqual(
       waiting(f).map(([text]) => text),
-      [fact(outer, '回复了：\n已经请人二审')],
+      [fact(outer, '回复了：\n已经请人二审'), fact(outer, '回复了：\n结论：通过')],
     );
   } finally {
     f.close();
@@ -304,7 +315,7 @@ test('norn task ask --topic with the id of a background ask gives its agent the 
 
     // A topic that did not ask: refused from a group, and from the owner's direct chat its own message goes in with its title and its
     // outcome comes back to it alone.
-    const { id: other } = f.asks.ask({
+    const { id: other } = await f.asks.ask({
       asker: { topic: 'tp-other' },
       title: '别人的请求',
       text: '看一下日志',

@@ -451,10 +451,15 @@ export class AgentTasks {
   // owner does not read. It routes on the binding of the owner's direct chat with the bot of the asker (see ownerChat), whose rules the
   // project and the configuration that the request names are checked under (see choice). The answer names the configuration that the
   // request named; otherwise routing chooses one as the ask starts, which this does not wait for.
-  askInBackground(asker: Topic | Ask, title: string, body: string, request: Record<string, unknown>): AskAnswer {
+  async askInBackground(
+    asker: Topic | Ask,
+    title: string,
+    body: string,
+    request: Record<string, unknown>,
+  ): Promise<AskAnswer> {
     const b = this.ownerChat(asker.appId);
     const chosen = this.choice(b, asker.opener, request);
-    const ask = this.deps.asks.ask({
+    const ask = await this.deps.asks.ask({
       asker: isAsk(asker) ? { session: asker.id } : { topic: asker.id },
       title,
       text: body,

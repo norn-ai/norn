@@ -453,14 +453,16 @@ export type ApiRun = {
   releasing?: true;
 };
 // Who asked a background ask, and so gets the outcomes of what it asked (see asks/asks.ts): a topic, which the outcomes reach through
-// Topics until topics are sessions, or a session, which the session layer hands them to.
-export type Asker = { topic: string } | { session: string };
+// Topics until topics are sessions, or a session, which the session layer hands them to, continuing the inputs that its agent was working on
+// when it asked (see Sessions.asConsumer).
+export type Asker = { topic: string } | { session: string; continues?: string[] };
 // A request of norn task ask without a chat, which a session of its own runs in the background (see asks/asks.ts). id is also the id of its
 // session and of its workspace. asker is who asked first (none for one that the update from background topics found without one); it routes
 // on the binding of the owner's direct chat bindingId, of app appId, with the opener of the asker. text is the request until its session has
 // it. projectId, agentConfigId, machineId and branch are what routing decided, cwd the directory of its workspace once it is prepared.
-// askers names who gets the outcomes of each input that has none yet, by the id of the input; cursor is how far the reading of the events of
-// its session got. kind, machineId and conversation are kept for its transcript once the session is gone, and report, the latest report of
+// askers names who gets the outcomes of each input, by the id of the input, for as long as the ask is open, since what its agent does later on
+// what comes back of its own asks reaches the asker of the input that it continues (see Sessions.send); unanswered lists the inputs whose
+// turn has not ended yet. cursor is how far the reading of the events of its session got. kind, machineId and conversation are kept for its transcript once the session is gone, and report, the latest report of
 // its session, for the console. releasing: its workspace waits to be removed. lastInputAt is when it last got something to do.
 export type Ask = {
   id: string;
@@ -478,6 +480,7 @@ export type Ask = {
   state: 'starting' | 'open' | 'failed' | 'closed';
   error?: string;
   askers: Record<string, Asker>;
+  unanswered: string[];
   cursor?: string;
   kind?: Kind;
   conversation?: string;

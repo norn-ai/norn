@@ -89,14 +89,21 @@ function nextTurn(queued: InputRecord[]) {
   return turn;
 }
 
+type SessionConsumer = Extract<Consumer, { session: string }>;
+
 const sameConsumer = (a: Consumer, b: Consumer) =>
   'session' in a ? 'session' in b && a.session === b.session : 'external' in b && a.external === b.external;
+
+const isIdList = (ids: unknown) => Array.isArray(ids) && ids.every((id) => typeof id === 'string' && id !== '');
 
 function checkedConsumer(consumer: Consumer | undefined, of: string) {
   const valid =
     consumer !== null &&
     typeof consumer === 'object' &&
-    (('session' in consumer && typeof consumer.session === 'string' && consumer.session !== '') ||
+    (('session' in consumer &&
+      typeof consumer.session === 'string' &&
+      consumer.session !== '' &&
+      (consumer.continues === undefined || isIdList(consumer.continues))) ||
       ('external' in consumer && typeof consumer.external === 'string' && consumer.external !== ''));
   if (!valid) throw coded('invalid_params', '输入的消费方要是一个会话或者一个有名字的外部消费方');
   if ('session' in consumer && consumer.session === of) throw coded('invalid_params', '输入的结果不能交回它自己的会话');
@@ -217,7 +224,13 @@ export class Sessions {
   // Takes input into the inbox of session id, on disk, and resolves; the agent gets it once it is free (see pump). An input whose id the
   // session has had before is left as it is. replyTo names the consumer that gets the outcomes of the input (see handOn): another session,
   // which gets each as an input of its own, or an external consumer, which reads each in its stream with the ids of its inputs that it
-  // answers.
+  // answers. A consumer session that names inputs of its own to continue (see asConsumer) passes them on with what it is handed, and what it
+  // does on that reaches their consumers too.
+  //
+  // This is how a session that asks another for help keeps answering for the work it asked in: when its agent, working on an input of
+  // consumer X, asks another session and its turn ends, the answer comes back as an input without a consumer of its own, and the reply that
+  // the agent writes on it would reach nobody. Continuing ties that later turn to the input that the work was for, so X gets it as one more
+  // outcome of its input, in any chain of asks, for every consumer whose input the agent was working on.
   async send(id: SessionId, input: Input, options: { replyTo?: Consumer } = {}) {
     if (typeof input?.id !== 'string' || !input.id || typeof input.text !== 'string')
       throw coded('invalid_params', '输入要有 id 和 text');
@@ -239,6 +252,16 @@ export class Sessions {
       this.#store.saveSession(s);
     });
     this.#schedule(id);
+  }
+
+  // The consumer that session id names when its agent asks something of another session now: the session, continuing the inputs of the turn
+  // that its agent is working on, so that what it does on the answer reaches the consumers of those inputs (see send). The caller takes it
+  // when the agent asks, not when the ask reaches the other session, which may be after that turn ended. A session whose agent works on no
+  // input, as when someone types into its terminal, names itself alone. Rejects with session_not_found.
+  async asConsumer(id: SessionId): Promise<Consumer> {
+    const s = this.#session(id);
+    const current = this.#store.inputs(s.id, ['current']).map((input) => input.id);
+    return { session: s.id, ...(current.length && { continues: current }) };
   }
 
   // Lets consumer get the events of types of session id from now on, until the session closes. Subscribing again changes nothing.
@@ -468,19 +491,40 @@ export class Sessions {
     this.#handTo(s, event, seq, this.#concerned(s, event));
   }
 
-  // Hands event, the one with seq seq of session s, to the consumers that inputs name, once each (see handOn).
+  // Hands event, the one with seq seq of session s, to the consumers of inputs, once each (see handOn and consumersOf).
   #handTo(s: SessionRecord, event: SessionEventBody, seq: number, inputs: InputRecord[]) {
-    const consumers: { consumer: Consumer; inputs: string[] }[] = [];
-    for (const input of inputs) {
-      if (!input.replyTo) continue;
-      const known = consumers.find((c) => sameConsumer(c.consumer, input.replyTo!));
-      if (known) known.inputs.push(input.id);
-      else consumers.push({ consumer: input.replyTo, inputs: [input.id] });
-    }
-    for (const { consumer, inputs: answered } of consumers) {
+    for (const { consumer, inputs: answered } of this.#consumersOf(s.id, inputs)) {
       if ('external' in consumer) this.#store.addReply(consumer.external, seq, s.id, answered);
-      else this.#handToSession(s, event, seq, consumer.session);
+      else this.#handToSession(s, event, seq, consumer);
     }
+  }
+
+  // The consumers of the outcomes of inputs of session id, each once, with the inputs that it knows them by: the consumer that an input
+  // names, with the input's own id, and, for an input that continues others of the session (see send), the consumers of those, with their
+  // ids, and so on back. A consumer session named more than once continues the inputs of every naming.
+  #consumersOf(id: string, inputs: InputRecord[]) {
+    const consumers: { consumer: Consumer; inputs: string[] }[] = [];
+    const add = (consumer: Consumer, input: string) => {
+      const known = consumers.find((c) => sameConsumer(c.consumer, consumer));
+      if (!known) return consumers.push({ consumer: { ...consumer }, inputs: [input] });
+      if (!known.inputs.includes(input)) known.inputs.push(input);
+      if ('session' in known.consumer && 'session' in consumer && consumer.continues) {
+        const continues = new Set([...(known.consumer.continues ?? []), ...consumer.continues]);
+        known.consumer.continues = [...continues];
+      }
+    };
+    const seen = new Set<string>();
+    const visit = (input: InputRecord) => {
+      if (seen.has(input.id)) return;
+      seen.add(input.id);
+      if (input.replyTo) add(input.replyTo, input.id);
+      for (const earlier of input.continues ?? []) {
+        const continued = this.#store.input(id, earlier);
+        if (continued) visit(continued);
+      }
+    };
+    for (const input of inputs) visit(input);
+    return consumers;
   }
 
   // The inputs of session s that event is an outcome of: those of the turn under way for a reply, those that it lists for the end of a turn
@@ -500,8 +544,14 @@ export class Sessions {
     }
   }
 
-  // Puts event of session s into the inbox of session consumer, as an input whose id the event gives, so that it is put there once.
-  #handToSession(s: SessionRecord, event: SessionEventBody, seq: number, consumer: string) {
+  // Puts event of session s into the inbox of the consumer session, as an input whose id the event gives, so that it is put there once, and
+  // that continues the inputs that the consumer names.
+  #handToSession(
+    s: SessionRecord,
+    event: SessionEventBody,
+    seq: number,
+    { session: consumer, continues }: SessionConsumer,
+  ) {
     const text = handoffText({ title: s.spec.title, id: s.id }, event);
     if (text === undefined) return;
     const target = this.#store.session(consumer);
@@ -512,7 +562,7 @@ export class Sessions {
     const id = `reply:${s.id}:${seq}`;
     if (this.#store.input(consumer, id)) return;
     const now = this.#now();
-    this.#addInput(target, { session: consumer, id, text, state: 'queued', at: now });
+    this.#addInput(target, { session: consumer, id, text, state: 'queued', ...(continues && { continues }), at: now });
     target.lastActiveAt = now;
     this.#store.saveSession(target);
     this.#handedTo.add(consumer);

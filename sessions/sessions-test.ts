@@ -1026,3 +1026,60 @@ test('an input that comes while its session is stuck in the terminal, waits on a
     }
   }
 });
+
+// Opens a session titled title whose agent is the next process of the fake runtime.
+const openTitled = async (f: Fixture, title: string) =>
+  (
+    await f
+      .sessions()
+      .open({ ...spec, title, agent: { machine: 'm', start: { kind: 'claude', cwd: `/w/${title}`, title } } })
+  ).session;
+// The replies that external consumer consumer read, each with the inputs that it answers.
+const repliesOf = async (f: Fixture, consumer: string) =>
+  (await f.events(consumer)).filter((e) => e.type === 'reply').map((e) => [e.text, e.for]);
+
+test('what a session does on what comes back from a session that its agent asked reaches whoever the work it was doing then was for: through chains, for each of several consumers, after its turn ended before the ask went out, and across a restart', async () => {
+  const f = sessionFixture();
+  try {
+    const outer = await openTitled(f, '外层');
+    const inner = await openTitled(f, '内层');
+    const deepest = await openTitled(f, '最里层');
+    // A session whose agent works on no input names itself alone: what comes back of its asks goes nowhere further.
+    assert.deepEqual(await f.sessions().asConsumer(deepest), { session: deepest });
+    // The outer agent works on the inputs of two consumers in one turn: they wait together behind a first turn.
+    await f.sessions().send(outer, { id: 'q0', text: '先准备一下' });
+    await f.settle();
+    await f.sessions().send(outer, { id: 'q1', text: '评审 MR' }, { replyTo: { external: 'T' } });
+    await f.sessions().send(outer, { id: 'q2', text: '也告诉我' }, { replyTo: { external: 'U' } });
+    endTurn(f, 'p1');
+    await f.settle();
+    // Its agent asks the inner session, and the turn ends before the ask goes out.
+    const fromOuter = await f.sessions().asConsumer(outer);
+    assert.deepEqual(fromOuter, { session: outer, continues: ['q1', 'q2'] });
+    endTurn(f, 'p1', '请了一个帮手，等它回来');
+    await f.settle();
+    await f.sessions().send(inner, { id: 'sub', text: '看一下 x' }, { replyTo: fromOuter });
+    await f.settle();
+    // The inner agent asks the deepest session in turn, and its turn ends without a reply.
+    await f.sessions().send(deepest, { id: 'sub2', text: '查 y' }, { replyTo: await f.sessions().asConsumer(inner) });
+    endTurn(f, 'p2');
+    await f.settle();
+    await f.restart();
+    endTurn(f, 'p3', 'y 没问题');
+    await f.settle();
+    endTurn(f, 'p2', 'x 也没问题');
+    await f.settle();
+    endTurn(f, 'p1', '结论：通过');
+    await f.settle();
+    assert.deepEqual(await repliesOf(f, 'T'), [
+      ['请了一个帮手，等它回来', ['q1']],
+      ['结论：通过', ['q1']],
+    ]);
+    assert.deepEqual(await repliesOf(f, 'U'), [
+      ['请了一个帮手，等它回来', ['q2']],
+      ['结论：通过', ['q2']],
+    ]);
+  } finally {
+    f.close();
+  }
+});

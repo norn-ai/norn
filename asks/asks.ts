@@ -110,7 +110,10 @@ export type AskRequest = {
 };
 
 type Deps = {
-  sessions: Pick<Sessions, 'open' | 'send' | 'subscribe' | 'events' | 'get' | 'close' | 'holding' | 'settled'>;
+  sessions: Pick<
+    Sessions,
+    'open' | 'send' | 'subscribe' | 'events' | 'get' | 'close' | 'holding' | 'settled' | 'asConsumer'
+  >;
   agents: Pick<AgentSpecs, 'agentSpec' | 'removeWorkspace'>;
   topics: Pick<Topics, 'handBackFromBackground' | 'stillAsks'>;
   askModel: AskModel;
@@ -166,15 +169,16 @@ export class Asks {
     }
   }
 
-  // Records a background ask of request and starts it in its queue (see begin); resolves at once to the ask, whose id the asker uses from
-  // then on, before its agent is ready.
-  ask(request: AskRequest): Ask {
+  // Records a background ask of request and starts it in its queue (see begin); resolves to the ask, whose id the asker uses from then on,
+  // before its agent is ready. A session asker continues what its agent works on as it asks (see askerNow).
+  async ask(request: AskRequest): Promise<Ask> {
     const id = uuid();
     const now = this.#now();
+    const asker = await this.#askerNow(request.asker);
     const ask: Ask = {
       id,
       title: request.title,
-      asker: request.asker,
+      asker,
       bindingId: request.binding.id,
       appId: request.binding.appId,
       ...(request.opener && { opener: request.opener }),
@@ -182,7 +186,8 @@ export class Asks {
       ...(request.projectId && { projectId: request.projectId }),
       ...(request.agentConfigId && { agentConfigId: request.agentConfigId }),
       state: 'starting',
-      askers: { [id]: request.asker },
+      askers: { [id]: asker },
+      unanswered: [id],
       createdAt: now,
       lastInputAt: now,
     };
@@ -201,16 +206,18 @@ export class Asks {
   // Gives text to the agent of the ask with id id, as a message of caller, which gets its outcome; tagged as from the agent that asked first
   // when caller is that one, else with title, the title of the caller's own topic. Rejects, with what to tell the agent, while the ask starts
   // and once it ended.
-  async continue(id: string, caller: Asker, title: string, text: string) {
+  async continue(id: string, from: Asker, title: string, text: string) {
     const ask = this.find(id);
     if (!ask) throw Error(`没有这个后台会话：${id}`);
     if (ask.state === 'starting') throw Error(`后台会话「${ask.title}」还在启动，等它回复以后再接着说`);
     if (ask.state !== 'open')
       throw Error(`后台会话「${ask.title}」已经结束，不能接着说；需要的话用 norn task ask 重新提`);
-    const tag = sameAsker(ask.asker, caller) ? askerTag : otherAgentTag(title);
+    const tag = sameAsker(ask.asker, from) ? askerTag : otherAgentTag(title);
+    const caller = await this.#askerNow(from);
     const input = uuid();
     // Recorded before the input goes in, so that its outcome finds whom it is for.
     ask.askers[input] = caller;
+    ask.unanswered.push(input);
     ask.lastInputAt = this.#now();
     this.#store.save();
     try {
@@ -221,6 +228,7 @@ export class Asks {
       );
     } catch (e) {
       delete ask.askers[input];
+      ask.unanswered = ask.unanswered.filter((waiting) => waiting !== input);
       this.#store.save();
       if (e.code === 'closed' || e.code === 'session_not_found')
         throw Error(`后台会话「${ask.title}」已经结束，不能接着说；需要的话用 norn task ask 重新提`);
@@ -250,7 +258,9 @@ export class Asks {
     const items: UnansweredAsk[] = [];
     for (const ask of this.#store.data.asks) {
       if (ask.state !== 'starting' && ask.state !== 'open') continue;
-      const askers = this.#places(Object.values(ask.askers));
+      const askers = this.#places(
+        ask.unanswered.map((input) => ask.askers[input]).filter((asker) => asker !== undefined),
+      );
       if (!askers.length) continue;
       const session = ask.state === 'open' ? await this.#sessionState(ask.id) : undefined;
       items.push({ kind: 'ask', topic: ask, askers, status: statusOf(ask, session), since: ask.lastInputAt });
@@ -457,7 +467,23 @@ export class Asks {
 
   // The consumer that the inputs of asker name: the session itself, or this plugin's consumer of ask for a topic (see read).
   #replyTo(ask: Ask, asker: Asker): Consumer {
-    return 'session' in asker ? { session: asker.session } : { external: consumerOf(ask.id) };
+    if (!('session' in asker)) return { external: consumerOf(ask.id) };
+    return { session: asker.session, ...(asker.continues && { continues: asker.continues }) };
+  }
+
+  // Asker as it asks now: a session continues the inputs that its agent works on (see Sessions.asConsumer), taken when its agent asks,
+  // since the ask reaches the session layer only once it started, when that turn may have ended. A session that is gone continues nothing.
+  async #askerNow(asker: Asker): Promise<Asker> {
+    if (!('session' in asker)) return asker;
+    try {
+      const consumer = await this.#deps.sessions.asConsumer(asker.session);
+      return 'session' in consumer && consumer.continues
+        ? { session: asker.session, continues: consumer.continues }
+        : asker;
+    } catch (e) {
+      if (e.code === 'session_not_found') return asker;
+      throw e;
+    }
   }
 
   // In the queue of ask, after a restart of the control plane: an ask whose session opened before the stop is handed over again, which
@@ -471,8 +497,8 @@ export class Asks {
   // Ends ask, which has no session that goes on, as failed for detail: its asker is told that the agent could not start, as the session
   // layer would say it (see handoffText), its session is closed when it was opened, and its workspace is released once it has one.
   async #fail(ask: Ask, detail: string) {
-    const askers = Object.entries(ask.askers);
-    Object.assign(ask, { state: 'failed', error: detail, closedAt: this.#now(), askers: {} });
+    const askers = ask.unanswered.map((input) => [input, ask.askers[input]] as const).filter(([, asker]) => asker);
+    Object.assign(ask, { state: 'failed', error: detail, closedAt: this.#now(), askers: {}, unanswered: [] });
     delete ask.text;
     if (ask.cwd) ask.releasing = true;
     this.#store.save();
@@ -540,9 +566,9 @@ export class Asks {
       const kind = event.type === 'reply' ? 'reply' : 'progress';
       for (const topic of topics) await this.#tell(ask, { topic }, event.cursor, text, kind);
     }
-    if (event.type === 'turn.ended' || event.type === 'failed') {
-      for (const input of event.inputs) delete ask.askers[input];
-    }
+    // The askers stay: a later turn of the agent on what comes back of its own asks continues these inputs, and its outcomes name them.
+    if (event.type === 'turn.ended' || event.type === 'failed')
+      ask.unanswered = ask.unanswered.filter((input) => !event.inputs.includes(input));
     if (event.type === 'closed') await this.#closed(ask);
     ask.cursor = event.cursor;
     this.#store.save();
@@ -552,7 +578,7 @@ export class Asks {
   async #closed(ask: Ask) {
     if (ask.state !== 'open') return;
     const session = await this.#sessionState(ask.id);
-    Object.assign(ask, { state: 'closed', closedAt: this.#now(), askers: {} });
+    Object.assign(ask, { state: 'closed', closedAt: this.#now(), askers: {}, unanswered: [] });
     if (session) {
       ask.machineId = session.spec.agent.machine;
       ask.kind = session.spec.agent.start.kind as Ask['kind'];
