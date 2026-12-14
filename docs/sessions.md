@@ -46,9 +46,20 @@ Agent 空闲时（没有在处理的一轮，也没有在等的请求），排�
 
 交输入时机器不在线，输入继续排着，会话报一次 `stuck`（`machine_offline`），直到某次交付或启动成功之前不再报；每 10 秒的 `tick` 再试。会话层只有在调用失败时才知道机器不在线，所以一轮进行中掉线时它不报 `stuck`，等机器回来以后接着跟。
 
+## 报告结果
+
+`Sessions.end(会话, { achieved, summary })` 记下这个会话要做的事做完没有：`achieved` 是做完了没有，`summary` 用一两句话写结果或者为什么没做成，例如 Agent 运行了 `norn task end`。报告存在会话的记录里，`Sessions.get` 的 `report` 是最近一次的报告，控制面重启以后还在；每次报告都给消费方一个 `ended` 事件，和其他事件按发生的顺序排在一起。
+
+报告不结束会话，也不打断正在处理的一轮：Agent 通常报告之后还要写最后的回复，会话关不关由上层决定。已经结束的会话不收报告（报 `closed`），没有这个会话时报 `session_not_found`。
+
 ## 结束会话
 
-`Sessions.close` 让还没有结果的输入以 `failed`（`closed`）结束，报 `closed`，然后关掉 Agent。关的时候机器不在线，会话仍然持有这个进程，每 10 秒再关一次，关掉之前这个 Agent 仍然算这个会话的（见下面「谁持有一个 Agent」）。已经结束的会话不再收输入（`send` 报 `closed`）。
+`Sessions.close` 让还没有结果的输入以 `failed`（`closed`）结束，报 `closed`，然后按怎么结束处理 Agent：
+
+- `close`（默认）：关掉 Agent。`closed` 事件的 `reason` 是 `close`。
+- `release`：放开 Agent，让它在终端里接着运行，运行时不再跟着它（运行时的 `detach`），之后它的进程报 `exited`（`detached`）。`closed` 事件的 `reason` 是 `release`。现在只有一种情况用它：自动化任务运行的 Agent 用 `norn task bind` 把自己绑定到话题，运行把它交给话题（见 [自动化任务](automation.md)）。
+
+关掉或放开的时候运行时没有答应（例如关的时候机器不在线），会话仍然持有这个进程，每 10 秒按同样的方式再试一次，完成之前这个 Agent 仍然算这个会话的（见下面「谁持有一个 Agent」）。已经结束的会话不再收输入（`send` 报 `closed`）。
 
 ## 消费方
 
@@ -62,7 +73,8 @@ Agent 空闲时（没有在处理的一轮，也没有在等的请求），排�
 | `stuck` | `terminal`：停在终端里的确认上；`machine_offline`：机器不在线，输入在等。 |
 | `turn.ended` | 这一轮结束。 |
 | `failed` | 这些输入没能得到处理，`reason` 见上面的表。 |
-| `closed` | 会话结束。 |
+| `ended` | 会话报告了结果（`Sessions.end`），带 `achieved` 和 `summary`。会话不因此结束。 |
+| `closed` | 会话结束，`reason` 是 `close` 或 `release`。 |
 
 没有人订阅的权限请求一直开着，会话停在 `waiting`。
 
@@ -74,7 +86,7 @@ Agent 运行 `norn` 命令时，控制面从客户端拿到的是运行时给 Ag
 
 会话层的记录都在状态目录的 `tasks.db` 里，只有 `sessions/session-store.ts` 读写：
 
-- `sessions`：每个会话的标签、启动参数、当前进程、状态的各个部分、对话 ID、创建和结束时间。
+- `sessions`：每个会话的标签、启动参数、当前进程、状态的各个部分、对话 ID、最近一次报告、创建和结束时间、怎么结束的（`close` 或 `release`）。
 - `session_inputs`：每条输入的状态（排着、正在交、在这一轮里、已结束、失败）和交给 Agent 时用的运行时输入 ID。
 - `session_events`：会话的事件，按发生的顺序编号；编号就是消费方的游标。
 - `session_subscriptions`：外部消费方订阅了哪些会话的哪些事件，从哪个编号之后开始。
@@ -86,7 +98,7 @@ Agent 运行 `norn` 命令时，控制面从客户端拿到的是运行时给 Ag
 
 ## 运行时：从轮询推出事件
 
-会话层用的运行时接口（`machines/agent-runtime.ts`）是：启动一个进程，交一条输入（同一个输入 ID 最多交一次），读一台机器的事件流（带游标），关掉进程。现在的机器还不直接提供这些，所以由控制面里的 `PolledRuntimes`（`machines/polled-runtime.ts`）在现有的运行时上实现：控制面每 5 秒轮询一次每台机器的 Agent 列表（`server/server.ts` 的 `refresh`），把列表交给它，它从列表推出事件。它是会话层这条路上唯一读 `stateSeq`、`replySeq`、请求 ID、认领（claim）和 Agent 引用的代码。以后机器自己报事件时，只换掉它。
+会话层用的运行时接口（`machines/agent-runtime.ts`）是：启动一个进程，交一条输入（同一个输入 ID 最多交一次），读一台机器的事件流（带游标），关掉进程，放开进程。现在的机器还不直接提供这些，所以由控制面里的 `PolledRuntimes`（`machines/polled-runtime.ts`）在现有的运行时上实现：控制面每 5 秒轮询一次每台机器的 Agent 列表（`server/server.ts` 的 `refresh`），把列表交给它，它从列表推出事件。它是会话层这条路上唯一读 `stateSeq`、`replySeq`、请求 ID、认领（claim）和 Agent 引用的代码。以后机器自己报事件时，只换掉它。
 
 - **启动**：按 Agent 的种类准备启动参数（`prepareLaunch`），启动 Agent，认领它，报 `started`。任何一步失败都关掉已经启动的 Agent，不留下进程。
 - **交输入**：Agent 在处理一轮时答 `busy`，在等请求或停在终端上时答 `waiting`，进程退出了答 `gone`，这三种都不留记录，之后可以用同一个 ID 再交。交出去之前先在记录里标上「正在交」，交成功报 `turn.started`；运行时没看到 Agent 开始处理时（文字可能已经在终端里），记成「不确定」，之后同一个 ID 都答「不确定」，不再打一遍。
@@ -96,5 +108,7 @@ Agent 运行 `norn` 命令时，控制面从客户端拿到的是运行时给 Ag
 - **卡在终端里**：Agent 是 `blocked` 又没有请求，连续两次轮询在同一个状态上都这样，报一次 `stuck`。
 - **对话 ID**：列表里 Agent 的对话 ID（Claude、Codex 的会话 ID）第一次出现或者变了，报 `resume`；会话层用它重新启动 Agent。
 - **退出**：轮询的列表里没有这个 Agent，或者它不再被认领，用一次新的列表确认之后报 `exited`（`gone`）；读不到新的列表时不算退出。关掉进程时报 `exited`（`closed`）。
+- **放开**（`detach`）：不调用机器，只是不再跟着这个进程，报 `exited`（`detached`）；之后的轮询不再为它推事件，`processOf` 也找不到它。Agent 照常运行，认领也留着：设计文档里的 `detach` 会让请求重新在终端里弹出，也就是放掉认领，但现在唯一的用法是把 Agent 交给已经认领了它的话题，而认领是每个 Agent 一个标记，放掉就把话题的也放掉了。
+- **接手旧版本的 Agent**（`PolledRuntimes.abandon`，过渡用）：上一个版本的控制面自己跟踪的 Agent（自动化任务的运行、接口运行记下的 Agent），更新时由数据迁移交给它。它把这个 Agent 记成一个不是本控制面启动的、还在启动中的进程，下一次轮询这台机器时和被重启打断的启动一样关掉；机器不在线时留着，之后每次轮询再试。同一个 Agent 交两次只记一次。等不再有旧版本的记录、运行时由机器自己实现时，它就去掉。
 
 它的记录在 `tasks.db` 的 `runtime_processes`（每个进程的轮询位置和正在处理的一轮）、`runtime_deliveries`（每个输入 ID 交了没有）和 `runtime_events`（事件，编号就是游标）里，只有 `machines/polled-runtime-store.ts` 读写。一次轮询推出的事件和新的位置在同一个事务里写，所以控制面重启后从读的一方记下的游标接着给，下一次轮询从上次的位置接着推。要两次轮询确认的东西在内存里，重启后要再看两次。启动到一半被重启打断的进程，下一次轮询这台机器时关掉它的 Agent。超过 7 天的事件和退出超过 7 天的进程由控制面每 10 秒的 `prune` 删除。

@@ -118,8 +118,31 @@ export class PolledRuntimes {
       deliver: (process, input) => this.#deliver(machine, process, input),
       events: (after, options) => this.#events(machine, after, options?.signal),
       close: (process) => this.#close(machine, process),
+      detach: (process) => this.#detach(machine, process),
       processOf: (ref) => this.#store.processByRef(machine, ref)?.process,
     };
+  }
+
+  // Takes over agent ref of machine, which the previous version of the control plane started and followed itself, so that it is closed: it is
+  // recorded as a process whose start this control plane does not run, which the next poll of the machine closes as one that a restart cut
+  // short (see observe and cleanUp), again on each poll while the machine is offline. An agent that is recorded already, by an earlier call or
+  // as a process of this runtime, is left as it is. This goes once no record of the previous version names an agent (see migrateScheduleRuns
+  // and ApiRunRecords), and with this runtime when the machines follow their agents themselves.
+  abandon(machine: string, ref: string) {
+    if (this.#store.processByRef(machine, ref)) return;
+    // No start of this control plane made the agent, so neither its kind nor its directory is known.
+    this.#store.saveProcess({
+      process: uuid(),
+      machine,
+      state: 'starting',
+      ref,
+      kind: '',
+      cwd: '',
+      lastStateSeq: 0,
+      replySeq: 0,
+      requests: [],
+      turn: null,
+    });
   }
 
   // Takes a poll of machine m: agents, the list of its runtime. Each running process of m is followed from it (see follow), and the starts
@@ -288,6 +311,17 @@ export class PolledRuntimes {
         if (e.code !== 'agent_not_found') throw e;
       }
       this.#exit(record, 'closed');
+    });
+  }
+
+  // Stops following process of machine: it exits as detached, and the agent goes on as it is, claimed, since nothing is asked of the machine.
+  // The claim stays because the one caller so far hands the agent to a Feishu topic that has claimed it already, and a claim is one flag per
+  // agent: releasing it would take the agent from the topic.
+  #detach(machine: string, process: string) {
+    return this.#queue(process, () => {
+      const record = this.#processOn(machine, process);
+      if (record.state === 'exited') return;
+      this.#exit(record, 'detached');
     });
   }
 

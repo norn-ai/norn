@@ -15,6 +15,7 @@ import type { StartSpec } from './agent-runtime.ts';
 // directory. poll() hands it the list of rt as the control plane's poll does, and pollWith(list) a list that the test gives, which may differ
 // from what a fresh list shows. restart() makes a new one over the same database, as after a restart of the control plane. f.launched
 // records what prepareLaunch got; it resumes the conversations in launch.resumable, and rejects with launch.fail when that is set.
+// f.machineRuntime is the runtime of the machine itself, which starts agents that the polled runtime knows nothing of.
 function runtimeFixture() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-polled-runtime-'));
   const database = path.join(dir, 'tasks.db');
@@ -45,6 +46,7 @@ function runtimeFixture() {
   return {
     rt,
     m,
+    machineRuntime: runtime,
     launched,
     launch,
     restart() {
@@ -525,6 +527,82 @@ test('close ends the agent and the process exits; a client that is offline leave
     await f.runtime().close(process);
     assert.deepEqual(await bodies(f, cursor), [{ type: 'exited', reason: 'closed' }]);
     await assert.rejects(f.runtime().close('no-such-process'), { code: 'process_not_found' });
+  } finally {
+    f.close();
+  }
+});
+
+test('detach lets the process go without a call to the machine: the agent goes on, claimed as it was, and the runtime no longer follows it', async () => {
+  const f = runtimeFixture();
+  try {
+    const { process, cursor } = await started(f);
+    await f.runtime().deliver(process, { id: 'in-1', text: '看一下原因' });
+    work(f);
+    await f.poll();
+    const calls = f.rt.calls.length;
+    await f.runtime().detach(process);
+    assert.equal(f.rt.calls.length, calls);
+    assert.deepEqual(
+      f.rt.agents.map((a) => [a.ref, a.claimed]),
+      [['a1', true]],
+    );
+    assert.equal(f.runtime().processOf('a1'), undefined);
+    // What the agent does from now on is nobody's on this runtime, and detaching it again changes nothing.
+    endTurn(f, '原因是 token 为空');
+    await f.poll();
+    await f.poll();
+    await f.runtime().detach(process);
+    assert.deepEqual(await bodies(f, cursor), [
+      { type: 'turn.started', input: 'in-1' },
+      { type: 'exited', reason: 'detached' },
+    ]);
+    await assert.rejects(f.runtime().detach('no-such-process'), { code: 'process_not_found' });
+  } finally {
+    f.close();
+  }
+});
+
+test('an abandoned agent is closed by the next poll of its machine, also after a restart, and once while its machine was offline; abandoning it twice closes it once', async () => {
+  const f = runtimeFixture();
+  try {
+    // Two agents that the previous version of the control plane started and claimed, which no start of this one knows.
+    await f.machineRuntime.start(f.m, {
+      kind: 'claude',
+      name: 'schedule-1',
+      cwd: '/w/1',
+      group: 'g',
+      title: '旧的运行',
+      command: [],
+    });
+    await f.machineRuntime.start(f.m, {
+      kind: 'codex',
+      name: 'schedule-2',
+      cwd: '/w/2',
+      group: 'g',
+      title: '旧的运行',
+      command: [],
+    });
+    for (const agent of f.rt.agents) agent.claimed = true;
+    f.runtimes().abandon(f.m.id, 'a1');
+    f.runtimes().abandon(f.m.id, 'a1');
+    f.rt.down = offline();
+    await f.poll();
+    assert.equal(f.rt.agents.length, 2);
+    f.rt.down = undefined;
+    f.restart();
+    f.runtimes().abandon(f.m.id, 'a2');
+    const calls = f.rt.calls.length;
+    await f.poll();
+    await f.poll();
+    assert.deepEqual(f.rt.agents, []);
+    assert.deepEqual(
+      f.rt.calls.slice(calls).filter((c) => c[0] === 'close'),
+      [
+        ['close', { agent: 'a1' }],
+        ['close', { agent: 'a2' }],
+      ],
+    );
+    assert.deepEqual(await f.events(), []);
   } finally {
     f.close();
   }

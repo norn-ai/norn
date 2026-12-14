@@ -1,6 +1,14 @@
 import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
-import type { AgentRequest, SessionEvent, SessionEventBody, SessionEventType, SessionSpec } from './session-types.ts';
+import type {
+  AgentRequest,
+  CloseHow,
+  SessionEvent,
+  SessionEventBody,
+  SessionEventType,
+  SessionReport,
+  SessionSpec,
+} from './session-types.ts';
 
 // The records of the session layer (see sessions.ts), in tables of their own in the database of the control plane's state directory: the
 // sessions, their inputs, their events, the subscriptions of the external consumers, and how far the session layer has read the event
@@ -12,7 +20,8 @@ import type { AgentRequest, SessionEvent, SessionEventBody, SessionEventType, Se
 // - requests: the requests that the agent waits on.
 // - stuck: the agent waits on its terminal, or the session said that its machine is offline (said once until the machine answers again).
 // - conversation: the agent's conversation, which the agent starts again on.
-// - closedAt and closeReason: when and how the session ended; closing while its process is still to be closed.
+// - report: the latest report of the session (see Sessions.end).
+// - closedAt and closeReason: when and how the session ended (close or release); closing while its process is still to be closed or let go.
 export type SessionRecord = {
   id: string;
   spec: SessionSpec;
@@ -23,11 +32,12 @@ export type SessionRecord = {
   requests: AgentRequest[];
   stuck?: 'terminal' | 'machine_offline';
   conversation?: string;
+  report?: SessionReport;
   closing: boolean;
   createdAt: number;
   lastActiveAt: number;
   closedAt?: number;
-  closeReason?: string;
+  closeReason?: CloseHow;
 };
 
 // An input of a session: queued while it waits, delivering while it is on its way to the agent in runtime input delivery, current in the

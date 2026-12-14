@@ -59,6 +59,7 @@ const allTypes: SessionEventType[] = [
   'stuck',
   'turn.ended',
   'failed',
+  'ended',
   'closed',
 ];
 
@@ -390,6 +391,78 @@ test('a close fails what has no outcome yet and ends the session; the process st
     await f.settle();
     assert.equal(f.sessions().holding('m', 'r1'), undefined);
     assert.deepEqual(f.runtime.closes, ['p1', 'p1']);
+  } finally {
+    f.close();
+  }
+});
+
+test('a report of a session is kept, the latest in get, and each one reaches the consumer in order with what else happens; the session and its turn go on, and a closed session takes none', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    await f.sessions().send(session, { id: 'i1', text: '写周报' });
+    await f.settle();
+    await f.sessions().end(session, { achieved: true, summary: '周报写好了' });
+    await f.sessions().end(session, { achieved: false, summary: '周报目录没有写权限' });
+    const reported = await f.sessions().get(session);
+    assert.deepEqual(
+      [reported.status, reported.current, reported.report],
+      ['working', ['i1'], { achieved: false, summary: '周报目录没有写权限' }],
+    );
+    endTurn(f, 'p1', '没能写入周报目录');
+    await f.settle();
+    assert.deepEqual((await f.events('run')).map(body), [
+      { type: 'turn.started', inputs: ['i1'] },
+      { type: 'ended', achieved: true, summary: '周报写好了' },
+      { type: 'ended', achieved: false, summary: '周报目录没有写权限' },
+      { type: 'reply', text: '没能写入周报目录' },
+      { type: 'turn.ended', inputs: ['i1'], replied: true },
+    ]);
+    assert.deepEqual(f.runtime.closes, []);
+    await f.sessions().close(session);
+    await assert.rejects(f.sessions().end(session, { achieved: true, summary: '做完了' }), { code: 'closed' });
+    await assert.rejects(f.sessions().end('nobody', { achieved: true, summary: '做完了' }), {
+      code: 'session_not_found',
+    });
+  } finally {
+    f.close();
+  }
+});
+
+test('a report of a session outlives a restart of the control plane', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    await f.sessions().end(session, { achieved: true, summary: '检查过了，一切正常' });
+    await f.restart();
+    assert.deepEqual((await f.sessions().get(session)).report, { achieved: true, summary: '检查过了，一切正常' });
+  } finally {
+    f.close();
+  }
+});
+
+test('a release fails what has no outcome yet and ends the session, and lets its agent go on without closing it; the agent is no longer held once the runtime let it go', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    await f.sessions().send(session, { id: 'i1', text: '第一条' });
+    await f.settle();
+    await f.sessions().send(session, { id: 'i2', text: '第二条' });
+    f.runtime.detachFailures.push(coded('timed_out', '运行时没有回答'));
+    await f.sessions().close(session, 'release');
+    await f.settle();
+    assert.deepEqual((await f.events('run')).map(body).slice(-2), [
+      { type: 'failed', inputs: ['i1', 'i2'], reason: 'closed' },
+      { type: 'closed', reason: 'release' },
+    ]);
+    await assert.rejects(f.sessions().send(session, { id: 'i3', text: '第三条' }), { code: 'closed' });
+    // The runtime did not let the process go: the session still holds it, and a tick lets it go, again without closing it.
+    assert.deepEqual(f.sessions().holding('m', 'r1'), { session, labels: { plugin: 'api-run', run: 'r-1' } });
+    await f.sessions().tick();
+    await f.settle();
+    assert.equal(f.sessions().holding('m', 'r1'), undefined);
+    assert.deepEqual([f.runtime.detaches, f.runtime.closes], [['p1', 'p1'], []]);
+    assert.equal((await f.sessions().get(session)).status, 'closed');
   } finally {
     f.close();
   }

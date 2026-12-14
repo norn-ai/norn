@@ -19,6 +19,7 @@ import type {
 //   did. The next of deliverAnswers, while there are any, is what it does instead: an answer, an error to reject with, or 'hang', a call
 //   that never settles after the input reached the agent, as when the control plane stops in the middle of it.
 // - close ends the process (exited with reason closed); the next of closeFailures, while there are any, is the error it rejects with.
+// - detach lets the process go (exited with reason detached); the next of detachFailures, while there are any, is the error it rejects with.
 // - breakStream(error) ends the stream that is being read with error, as when reading it fails; the events stay for the next reader.
 export class FakeAgentRuntime implements AgentRuntime {
   log: RuntimeEvent[] = [];
@@ -26,9 +27,11 @@ export class FakeAgentRuntime implements AgentRuntime {
   // Every input that reached an agent, as [process, input].
   typed: [ProcessId, Input][] = [];
   closes: ProcessId[] = [];
+  detaches: ProcessId[] = [];
   startFailures: Error[] = [];
   deliverAnswers: (DeliverResult | Error | 'hang')[] = [];
   closeFailures: Error[] = [];
+  detachFailures: Error[] = [];
   #delivered = new Set<string>();
   #exited = new Set<ProcessId>();
   #started = 0;
@@ -67,6 +70,15 @@ export class FakeAgentRuntime implements AgentRuntime {
     if (failure) throw failure;
     if (this.#exited.has(process)) return;
     this.exit(process, 'closed');
+  }
+
+  async detach(process: ProcessId) {
+    this.detaches.push(process);
+    await null;
+    const failure = this.detachFailures.shift();
+    if (failure) throw failure;
+    if (this.#exited.has(process)) return;
+    this.exit(process, 'detached');
   }
 
   processOf(ref: string) {

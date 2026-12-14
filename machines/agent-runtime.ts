@@ -61,7 +61,7 @@ export type AgentRequest = {
 //   without an answer from norn.
 // - stuck: the agent waits on a confirmation in its terminal that no request stands for, such as the trust of a directory. The runtime
 //   confirmed it; it is not a flicker of the state.
-// - exited: the process ended: closed by norn, or gone.
+// - exited: the process ended: closed by norn, let go of (detached), or gone.
 export type RuntimeEventBody =
   | { type: 'started'; kind: string; cwd: string; resume?: string }
   | { type: 'resume'; resume: string }
@@ -96,6 +96,10 @@ export type AgentRuntime = {
   events(after?: Cursor, options?: { signal?: AbortSignal }): AsyncIterable<RuntimeEvent>;
   // Ends the agent; the process exits.
   close(process: ProcessId): Promise<void>;
+  // Lets the process go: the agent keeps running in its terminal, the runtime no longer follows it, and the process exits (exited with reason
+  // detached). The layered design also gives the agent's requests back to its terminal; the polled runtime leaves its claim as it is, since
+  // the one caller so far hands the agent to a Feishu topic that has claimed it already (see Sessions.close with release).
+  detach(process: ProcessId): Promise<void>;
   // The process of the agent that the runtime calls ref, or nothing when it is not one of the runtime's processes. The control plane learns
   // which agent runs a command by its reference (see sessions/owners.ts); until the machines tell the process themselves, this maps it.
   processOf(ref: string): ProcessId | undefined;

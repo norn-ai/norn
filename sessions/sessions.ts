@@ -3,6 +3,7 @@ import { SessionStore } from './session-store.ts';
 import type { AgentRuntime, DeliverResult, RuntimeEvent } from '../machines/agent-runtime.ts';
 import type { InputRecord, InputState, SessionRecord } from './session-store.ts';
 import type {
+  CloseHow,
   Consumer,
   Cursor,
   Input,
@@ -10,6 +11,7 @@ import type {
   SessionEventBody,
   SessionEventType,
   SessionId,
+  SessionReport,
   SessionSpec,
   SessionState,
   SessionStatus,
@@ -44,6 +46,7 @@ const eventTypes: SessionEventType[] = [
   'stuck',
   'turn.ended',
   'failed',
+  'ended',
   'closed',
 ];
 
@@ -189,9 +192,27 @@ export class Sessions {
     });
   }
 
-  // Ends session id: every input without an outcome fails as closed, the session is closed, and its agent is closed. When the machine does
-  // not let the agent be closed now, the session holds its process until a tick closes it. Closing a closed session does nothing.
-  async close(id: SessionId, how: 'close' = 'close') {
+  // Records report as what session id says of what it is for, as when its agent runs norn task end, and tells the consumers with ended. The
+  // session goes on, and so does the turn under way: whether it closes is for the layer above. Each report is told; get gives the latest.
+  // Rejects with session_not_found, and with closed for a session that ended.
+  async end(id: SessionId, report: SessionReport) {
+    if (typeof report?.achieved !== 'boolean' || typeof report.summary !== 'string')
+      throw coded('invalid_params', '报告要有 achieved 和 summary');
+    const { achieved, summary } = report;
+    this.#change(() => {
+      const s = this.#session(id);
+      if (s.closedAt !== undefined) throw coded('closed', `会话已经结束：${id}`);
+      s.report = { achieved, summary };
+      s.lastActiveAt = this.#now();
+      this.#emit(s, { type: 'ended', achieved, summary });
+      this.#store.saveSession(s);
+    });
+  }
+
+  // Ends session id: every input without an outcome fails as closed, and the session is closed. how says what becomes of its agent: close
+  // closes it, release lets it go on in its terminal (see AgentRuntime.detach). When the runtime does not let the process go now, as when the
+  // machine is offline, the session holds the process until a tick does it. Closing a closed session does nothing.
+  async close(id: SessionId, how: CloseHow = 'close') {
     this.#session(id);
     await this.#track(enqueue(this.#queues, id, () => this.#closeNow(id, how)));
   }
@@ -284,6 +305,7 @@ export class Sessions {
       current: ids(['current']),
       queued: ids(['queued', 'delivering']),
       requests: s.requests,
+      ...(s.report && { report: s.report }),
       consumers: this.#store
         .subscriptions(s.id)
         .map(({ consumer, types }) => ({ consumer: { external: consumer }, types })),
@@ -637,7 +659,7 @@ export class Sessions {
     });
   }
 
-  async #closeNow(id: string, how: 'close') {
+  async #closeNow(id: string, how: CloseHow) {
     const closed = this.#change(() => {
       const s = this.#session(id);
       if (s.closedAt !== undefined) return undefined;
@@ -658,13 +680,16 @@ export class Sessions {
     if (closed?.process) await this.#closeProcess(id);
   }
 
-  // Closes the process that closed session id still holds. The exit that the runtime then reports lets the session go of it (see apply); a
-  // process that the runtime does not have any more is let go of at once; a machine that does not answer leaves it to the next tick.
+  // Closes the process that closed session id still holds, or lets it go when the session was released. The exit that the runtime then
+  // reports lets the session go of it (see apply); a process that the runtime does not have any more is let go of at once; a runtime that
+  // does not answer, as when the machine is offline, leaves it to the next tick.
   async #closeProcess(id: string) {
     const s = this.#store.session(id);
     if (!s?.closing || !s.process) return;
+    const runtime = this.#deps.runtime(s.spec.agent.machine);
     try {
-      await this.#deps.runtime(s.spec.agent.machine).close(s.process);
+      if (s.closeReason === 'release') await runtime.detach(s.process);
+      else await runtime.close(s.process);
     } catch (e) {
       if (e.code === 'process_not_found') {
         this.#update(id, (x) => {
@@ -673,7 +698,7 @@ export class Sessions {
         });
         return;
       }
-      this.#log(`会话 ${id.slice(0, 8)} 没能关闭 Agent，${e.message}`);
+      this.#log(`会话 ${id.slice(0, 8)} 没能${s.closeReason === 'release' ? '放开' : '关闭'} Agent，${e.message}`);
     }
   }
 }

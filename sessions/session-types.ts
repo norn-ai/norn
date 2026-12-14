@@ -16,6 +16,12 @@ export type SessionSpec = {
 // Who gets what a session does: an external consumer, which reads it with Sessions.events under its name.
 export type Consumer = { external: string };
 
+// What a session reports of what it is for: done or not (achieved), and the result or why not in a sentence or two (summary).
+export type SessionReport = { achieved: boolean; summary: string };
+
+// How a session ends: close closes its agent, release lets the agent go on in its terminal.
+export type CloseHow = 'close' | 'release';
+
 // What happens in a session:
 // - turn.started: the agent began a turn, with the inputs given in it; a turn that someone typed in the terminal has none.
 // - reply: what the agent said.
@@ -26,7 +32,8 @@ export type Consumer = { external: string };
 // - failed: inputs that will not be answered: the process exited in their turn (exited), the session closed before their answer (closed),
 //   the agent could not be started for them (start_failed), or it is not known whether they reached the agent, which never gets them twice
 //   (not_delivered).
-// - closed: the session ended; nothing comes after it.
+// - ended: the session reported whether what it is for was done (see Sessions.end); it goes on all the same.
+// - closed: the session ended, closed or released (see Sessions.close); nothing comes after it.
 export type SessionEventBody =
   | { type: 'turn.started'; inputs: string[] }
   | { type: 'reply'; text: string }
@@ -35,6 +42,7 @@ export type SessionEventBody =
   | { type: 'stuck'; reason: 'terminal' | 'machine_offline' }
   | { type: 'turn.ended'; inputs: string[]; replied: boolean }
   | { type: 'failed'; inputs: string[]; reason: 'exited' | 'closed' | 'start_failed' | 'not_delivered' }
+  | ({ type: 'ended' } & SessionReport)
   | { type: 'closed'; reason: string };
 export type SessionEventType = SessionEventBody['type'];
 export type SessionEvent = { session: SessionId; at: number; cursor: Cursor } & SessionEventBody;
@@ -46,6 +54,7 @@ export type SessionStatus = 'starting' | 'working' | 'idle' | 'waiting' | 'stuck
 
 // A session as it is now, for showing and looking up; what happens in it is told by its events.
 // - current: the inputs of the turn under way; queued: those that wait to be given.
+// - report: the latest report of the session (see Sessions.end).
 // - conversation: the id of the agent's conversation, with which the agent starts again and its transcript is read.
 // - lastActiveAt: the latest input, event or change of its agent.
 export type SessionState = {
@@ -55,6 +64,7 @@ export type SessionState = {
   current: string[];
   queued: string[];
   requests: AgentRequest[];
+  report?: SessionReport;
   consumers: { consumer: Consumer; types: SessionEventType[] }[];
   conversation?: string;
   createdAt: number;
