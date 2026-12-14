@@ -37,6 +37,8 @@ const launchTimeoutMs = 60000;
 const readLimit = 100;
 // The group that the runtime shows an agent under when its start names none.
 const defaultGroup = 'norn';
+// The kind of the record of an abandoned agent (see abandon): every start of this runtime names a kind.
+const abandonedKind = '';
 
 const coded = (code: string, message: string) => Object.assign(Error(message), { code });
 
@@ -123,20 +125,20 @@ export class PolledRuntimes {
     };
   }
 
-  // Takes over agent ref of machine, which the previous version of the control plane started and followed itself, so that it is closed: it is
-  // recorded as a process whose start this control plane does not run, which the next poll of the machine closes as one that a restart cut
-  // short (see observe and cleanUp), again on each poll while the machine is offline. An agent that is recorded already, by an earlier call or
-  // as a process of this runtime, is left as it is. This goes once no record of the previous version names an agent (see migrateScheduleRuns
-  // and ApiRunRecords), and with this runtime when the machines follow their agents themselves.
+  // Takes over agent ref of machine, which the control plane started and claimed before this runtime followed its agents, so that it is
+  // closed: it is recorded as a process whose start this runtime does not run, which the next poll of the machine closes as one that a
+  // restart cut short (see observe and cleanUp), again on each poll while the machine is offline. An agent that is recorded already, by an
+  // earlier call or as a process of this runtime, is left as it is. This goes with this runtime when the machines follow their agents
+  // themselves.
   abandon(machine: string, ref: string) {
     if (this.#store.processByRef(machine, ref)) return;
-    // No start of this control plane made the agent, so neither its kind nor its directory is known.
+    // No start of this runtime made the agent, so neither its kind nor its directory is known.
     this.#store.saveProcess({
       process: uuid(),
       machine,
       state: 'starting',
       ref,
-      kind: '',
+      kind: abandonedKind,
       cwd: '',
       lastStateSeq: 0,
       replySeq: 0,
@@ -152,7 +154,7 @@ export class PolledRuntimes {
     const cutShort = this.#store.processes(m.id, 'starting').filter((p) => !this.#starting.has(p.process));
     const work = [
       ...live.map((p) => this.#queue(p.process, () => this.#follow(m, p.process, agents))),
-      ...cutShort.map((p) => this.#queue(p.process, () => this.#cleanUp(m, p.process))),
+      ...cutShort.map((p) => this.#queue(p.process, () => this.#cleanUp(m, p.process, agents))),
     ];
     const results = await Promise.allSettled(work);
     for (const result of results) {
@@ -249,9 +251,16 @@ export class PolledRuntimes {
 
   // Removes a process whose start did not finish, closing its agent when it has one. When the agent cannot be closed now, as while the
   // client of its machine is offline, the process stays, and the next poll of the machine tries again (see observe).
-  async #cleanUp(m: Machine, process: string) {
+  //
+  // An abandoned agent (see abandon) is closed only while it still holds its claim, in agents, a poll of m: once the claim is gone the
+  // reference may name another agent, so the process is dropped without a close once a fresh list confirms it, as follow does.
+  async #cleanUp(m: Machine, process: string, agents?: AgentState[]) {
     const record = this.#store.process(process);
     if (!record || record.state !== 'starting') return;
+    if (agents && record.kind === abandonedKind && !claimedAgent(agents, record.ref!)) {
+      if (await confirmedGone(this.#deps.runtime, m, record.ref!)) this.#store.deleteProcess(process);
+      return;
+    }
     if (record.ref) {
       try {
         await this.#deps.runtime.close(m, record.ref);
@@ -315,8 +324,8 @@ export class PolledRuntimes {
   }
 
   // Stops following process of machine: it exits as detached, and the agent goes on as it is, claimed, since nothing is asked of the machine.
-  // The claim stays because the one caller so far hands the agent to a Feishu topic that has claimed it already, and a claim is one flag per
-  // agent: releasing it would take the agent from the topic.
+  // The claim stays because the one caller so far hands the agent to a holder that claimed it already through the machine's runtime, and a
+  // claim is one flag per agent: releasing it would take the agent from that holder.
   #detach(machine: string, process: string) {
     return this.#queue(process, () => {
       const record = this.#processOn(machine, process);

@@ -98,7 +98,7 @@ export type AgentRuntime = {
   close(process: ProcessId): Promise<void>;
   // Lets the process go: the agent keeps running in its terminal, the runtime no longer follows it, and the process exits (exited with reason
   // detached). The layered design also gives the agent's requests back to its terminal; the polled runtime leaves its claim as it is, since
-  // the one caller so far hands the agent to a Feishu topic that has claimed it already (see Sessions.close with release).
+  // the one caller so far hands the agent to a holder that claimed it already through the machine's runtime.
   detach(process: ProcessId): Promise<void>;
   // The process of the agent that the runtime calls ref, or nothing when it is not one of the runtime's processes. The control plane learns
   // which agent runs a command by its reference (see sessions/owners.ts); until the machines tell the process themselves, this maps it.
