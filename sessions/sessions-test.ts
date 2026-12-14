@@ -84,9 +84,10 @@ function endTurn(f: Fixture, process: string, text?: string) {
   f.runtime.endTurn(process, f.runtime.lastInput(process)!.id, text);
 }
 
-// Resolves once condition holds, looking again after each round of the event loop.
+// Resolves once condition holds, looking again after each round of the event loop, and fails when it never comes true.
 async function until(condition: () => boolean) {
-  while (!condition()) await new Promise((resolve) => setImmediate(resolve));
+  for (let round = 0; round < 1000 && !condition(); round++) await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(condition(), 'the condition never came true');
 }
 
 const offline = () => coded('machine_offline', '机器 machine-b 的客户端不在线');
@@ -539,6 +540,294 @@ test('sessions closed more than 7 days ago go with their events; open ones and t
     assert.deepEqual(await f.events('old'), []);
     assert.equal((await f.sessions().get(open)).status, 'idle');
     assert.equal((await f.sessions().get(closing)).status, 'closed');
+  } finally {
+    f.close();
+  }
+});
+
+// The outcomes of an input that names its consumer (see Sessions.send and sessions/handoff.ts).
+
+const consumerSpec: SessionSpec = {
+  title: '评审',
+  labels: { plugin: 'api-run', run: 'r-2' },
+  agent: { machine: 'm', start: { kind: 'claude', cwd: '/w/review', title: '评审' } },
+};
+const permission = { id: 'q1', kind: 'permission' as const, toolName: 'Bash', inputPreview: 'npm test' };
+const question = {
+  id: 'q2',
+  kind: 'question' as const,
+  toolName: 'AskUserQuestion',
+  inputPreview: '',
+  questions: [{ question: '用哪个分支？', options: ['main', 'dev'], multiple: false }],
+};
+
+// A source session that consumer run reads every event of, and a consumer session whose agent is p2: what the source hands to the consumer
+// reaches that agent. handed() lets the agent of the consumer end every turn that what was handed to it starts, so that each goes on its
+// own, and returns the texts that reached it since the start, in order.
+async function consumerFixture() {
+  const f = sessionFixture();
+  const source = await opened(f);
+  const { session: consumer } = await f.sessions().open(consumerSpec);
+  const handed = async () => {
+    for (;;) {
+      await f.settle();
+      const last = f.runtime.lastInput('p2');
+      const ended = f.runtime.log.some((e) => e.process === 'p2' && e.type === 'turn.ended' && e.input === last?.id);
+      if (!last || ended) break;
+      f.runtime.endTurn('p2', last.id);
+    }
+    return f.runtime.typed.filter(([process]) => process === 'p2').map(([, input]) => input.text);
+  };
+  return { ...f, source, consumer, handed };
+}
+type ConsumerFixture = Awaited<ReturnType<typeof consumerFixture>>;
+
+// What a consumer reads of what happened in the source session (see handoffText).
+const fact = (source: string, words: string) => `[Bridge] 会话「修复登录」（ID ${source}）${words}`;
+const toConsumer = (f: ConsumerFixture, text: string) =>
+  f.sessions().send(f.source, { id: 'i1', text }, { replyTo: { session: f.consumer } });
+
+test('every outcome of an input reaches the session that it names as its consumer, as an input of that session, once', async () => {
+  const cases: [string, (f: ConsumerFixture) => Promise<void>, string[]][] = [
+    [
+      'a reply, then the end of the turn',
+      async (f) => {
+        await toConsumer(f, '看一下');
+        await f.settle();
+        endTurn(f, 'p1', '原因是缓存过期');
+      },
+      ['回复了：\n原因是缓存过期'],
+    ],
+    [
+      'a turn that ends without a reply',
+      async (f) => {
+        await toConsumer(f, '看一下');
+        await f.settle();
+        endTurn(f, 'p1');
+      },
+      ['结束了这一轮，没有回复。'],
+    ],
+    [
+      'an agent that exits in the turn',
+      async (f) => {
+        await toConsumer(f, '看一下');
+        await f.settle();
+        f.runtime.exit('p1');
+      },
+      ['没能处理交给它的输入：Agent 在这一轮中途退出了。'],
+    ],
+    [
+      'a close while the input waits',
+      async (f) => {
+        await f.sessions().send(f.source, { id: 'i0', text: '先做这个' });
+        await toConsumer(f, '看一下');
+        await f.settle();
+        await f.sessions().close(f.source);
+      },
+      ['没能处理交给它的输入：会话已经结束。'],
+    ],
+    [
+      'a start again that fails on the conversation and without it',
+      async (f) => {
+        f.runtime.emit('p1', { type: 'resume', resume: 'conv-1' });
+        f.runtime.exit('p1');
+        await f.settle();
+        f.runtime.startFailures.push(startFailed(), startFailed());
+        await toConsumer(f, '看一下');
+      },
+      ['没能处理交给它的输入：Agent 没能启动。'],
+    ],
+    [
+      'a delivery that may have reached the agent unseen',
+      async (f) => {
+        f.runtime.deliverAnswers.push(coded('timed_out', '不确定 Agent 有没有收到'));
+        await toConsumer(f, '看一下');
+      },
+      ['没能处理交给它的输入：不确定 Agent 有没有收到，没有再交一遍。'],
+    ],
+    [
+      'an agent that stops at a confirmation in its terminal',
+      async (f) => {
+        await toConsumer(f, '看一下');
+        await f.settle();
+        f.runtime.emit('p1', { type: 'stuck' });
+        await f.settle();
+        endTurn(f, 'p1');
+      },
+      ['停在终端里的确认上，在等人到终端里处理。', '结束了这一轮，没有回复。'],
+    ],
+    [
+      'requests that the agent waits on',
+      async (f) => {
+        await toConsumer(f, '看一下');
+        await f.settle();
+        f.runtime.emit('p1', { type: 'request.opened', request: permission });
+        f.runtime.emit('p1', { type: 'request.closed', request: 'q1', how: 'withdrawn' });
+        f.runtime.emit('p1', { type: 'request.opened', request: question });
+        f.runtime.emit('p1', { type: 'request.closed', request: 'q2', how: 'withdrawn' });
+        endTurn(f, 'p1', '好了');
+      },
+      ['在等一个权限请求的回答：Bash。', '在等一个提问的回答：用哪个分支？。', '回复了：\n好了'],
+    ],
+    [
+      'a machine that is offline when the input is delivered',
+      async (f) => {
+        f.runtime.deliverAnswers.push(offline());
+        await toConsumer(f, '看一下');
+        await f.settle();
+        await f.sessions().tick();
+        await f.settle();
+        endTurn(f, 'p1');
+      },
+      ['所在的机器不在线，交给它的输入在等机器连回来。', '结束了这一轮，没有回复。'],
+    ],
+  ];
+  for (const [what, happens, words] of cases) {
+    const f = await consumerFixture();
+    try {
+      await happens(f);
+      // What reaches the consumer while its agent is busy goes in its next turn together with what else waits, joined.
+      assert.equal((await f.handed()).join('\n\n'), words.map((w) => fact(f.source, w)).join('\n\n'), what);
+    } finally {
+      f.close();
+    }
+  }
+});
+
+test('the inputs of a turn that name different consumers each get every reply of the turn once, and two inputs of one consumer get each reply once between them', async () => {
+  const f = await consumerFixture();
+  try {
+    const { session: other } = await f.sessions().open({ ...consumerSpec, title: '测试' });
+    await f.sessions().send(f.source, { id: 'i0', text: '先做这个' });
+    await f.settle();
+    await f.sessions().send(f.source, { id: 'i1', text: '评审' }, { replyTo: { session: f.consumer } });
+    await f.sessions().send(f.source, { id: 'i2', text: '测试' }, { replyTo: { session: other } });
+    await f.sessions().send(f.source, { id: 'i3', text: '也评审' }, { replyTo: { session: f.consumer } });
+    endTurn(f, 'p1');
+    await f.settle();
+    f.runtime.emit('p1', { type: 'reply', text: '评审完了' });
+    endTurn(f, 'p1', '测试也过了');
+    const replies = [fact(f.source, '回复了：\n评审完了'), fact(f.source, '回复了：\n测试也过了')];
+    assert.deepEqual(await f.handed(), replies);
+    // The other consumer's agent is busy with the first reply when the second comes, and gets it after.
+    f.runtime.endTurn('p3', f.runtime.lastInput('p3')!.id);
+    await f.settle();
+    assert.deepEqual(
+      f.runtime.typed.filter(([process]) => process === 'p3').map(([, input]) => input.text),
+      replies,
+    );
+  } finally {
+    f.close();
+  }
+});
+
+test('what is handed to a consumer session outlives a restart between the event and its delivery, starts a suspended consumer again on its conversation, and a consumer that closed gets nothing while the source goes on', async () => {
+  const f = await consumerFixture();
+  try {
+    // The control plane stops while the consumer's agent takes what was handed to it.
+    await toConsumer(f, '看一下');
+    await f.settle();
+    f.runtime.deliverAnswers.push('hang');
+    endTurn(f, 'p1', '第一次');
+    await until(() => f.runtime.typed.some(([process]) => process === 'p2'));
+    await f.restart();
+    assert.deepEqual(await f.handed(), [fact(f.source, '回复了：\n第一次')]);
+
+    // A consumer whose agent exited is started again on its conversation to get it.
+    f.runtime.emit('p2', { type: 'resume', resume: 'conv-2' });
+    f.runtime.exit('p2');
+    await f.settle();
+    await f.sessions().send(f.source, { id: 'i2', text: '再看一下' }, { replyTo: { session: f.consumer } });
+    await f.settle();
+    endTurn(f, 'p1', '第二次');
+    await f.settle();
+    assert.equal(f.runtime.starts.at(-1)!.resume, 'conv-2');
+    assert.deepEqual(
+      f.runtime.typed.filter(([process]) => process === 'p3').map(([, input]) => input.text),
+      [fact(f.source, '回复了：\n第二次')],
+    );
+
+    // A consumer that closed gets nothing, and the source goes on.
+    await f.sessions().close(f.consumer);
+    await f.sessions().send(f.source, { id: 'i3', text: '最后看一下' }, { replyTo: { session: f.consumer } });
+    await f.settle();
+    endTurn(f, 'p1', '第三次');
+    await f.settle();
+    assert.equal(f.runtime.typed.filter(([process]) => process === 'p3').length, 1);
+    assert.deepEqual(outcomes(await f.events('run')), [
+      ['i1', 'ended with a reply'],
+      ['i2', 'ended with a reply'],
+      ['i3', 'ended with a reply'],
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
+test('an external consumer named by inputs reads their outcomes with the inputs that each answers, nothing of the other inputs, an event it subscribed to as well once, and goes on from its cursor after a restart', async () => {
+  const f = sessionFixture();
+  try {
+    const { session } = await f.sessions().open(spec);
+    await f.sessions().subscribe(session, { external: 'asker' }, ['turn.ended']);
+    await f.sessions().send(session, { id: 'i0', text: '先做这个' });
+    await f.settle();
+    await f.sessions().send(session, { id: 'i1', text: '第一条' }, { replyTo: { external: 'asker' } });
+    await f.sessions().send(session, { id: 'i2', text: '第二条' }, { replyTo: { external: 'other' } });
+    endTurn(f, 'p1');
+    await f.settle();
+    await f.sessions().send(session, { id: 'i3', text: '第三条' }, { replyTo: { external: 'asker' } });
+    await f.sessions().send(session, { id: 'i4', text: '第四条' });
+    endTurn(f, 'p1', '一');
+    await f.settle();
+    f.runtime.emit('p1', { type: 'stuck' });
+    endTurn(f, 'p1', '二三四');
+    await f.settle();
+    const read = await f.events('asker');
+    assert.deepEqual(read.map(body), [
+      { type: 'turn.ended', inputs: ['i0'], replied: false },
+      { type: 'reply', text: '一', for: ['i1'] },
+      { type: 'turn.ended', inputs: ['i1', 'i2'], replied: true, for: ['i1'] },
+      { type: 'stuck', reason: 'terminal', for: ['i3'] },
+      { type: 'reply', text: '二三四', for: ['i3'] },
+      { type: 'turn.ended', inputs: ['i3', 'i4'], replied: true, for: ['i3'] },
+    ]);
+    assert.deepEqual((await f.events('other')).map(body), [
+      { type: 'reply', text: '一', for: ['i2'] },
+      { type: 'turn.ended', inputs: ['i1', 'i2'], replied: true, for: ['i2'] },
+    ]);
+    await f.restart();
+    assert.deepEqual((await f.events('asker', read[2].cursor)).map(body), read.slice(3).map(body));
+  } finally {
+    f.close();
+  }
+});
+
+test('inputs that wait together beyond 24000 characters go in more than one turn, in order, each with one outcome; one longer than that still goes', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    await f.sessions().send(session, { id: 'i0', text: '先做这个' });
+    await f.settle();
+    await f.sessions().send(session, { id: 'i1', text: '一'.repeat(15000) });
+    await f.sessions().send(session, { id: 'i2', text: '二'.repeat(15000) });
+    await f.sessions().send(session, { id: 'i3', text: '三' });
+    await f.sessions().send(session, { id: 'i4', text: '四'.repeat(30000) });
+    for (let turn = 0; turn < 4; turn++) {
+      endTurn(f, 'p1');
+      await f.settle();
+    }
+    const events = await f.events('run');
+    assert.deepEqual(
+      events.filter((e) => e.type === 'turn.started').map((e) => e.type === 'turn.started' && e.inputs),
+      [['i0'], ['i1'], ['i2', 'i3'], ['i4']],
+    );
+    assert.deepEqual(outcomes(events), [
+      ['i0', 'ended'],
+      ['i1', 'ended'],
+      ['i2', 'ended'],
+      ['i3', 'ended'],
+      ['i4', 'ended'],
+    ]);
   } finally {
     f.close();
   }

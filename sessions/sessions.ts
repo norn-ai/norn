@@ -1,5 +1,6 @@
 import { enqueue, uuid } from '../store/core.ts';
 import { SessionStore } from './session-store.ts';
+import { handoffText } from './handoff.ts';
 import type { AgentRuntime, DeliverResult, RuntimeEvent } from '../machines/agent-runtime.ts';
 import type { InputRecord, InputState, SessionRecord } from './session-store.ts';
 import type {
@@ -19,7 +20,8 @@ import type {
 
 // The session layer of the layered design (section 二): lasting agent sessions on top of the runtime layer (see machines/agent-runtime.ts),
 // which it is the only part to call. A session keeps going while its agent's process exits and starts again; inputs go into its inbox, wait
-// there for the agent to be free, and each gets exactly one outcome; what happens in it goes to the consumers that subscribed to it.
+// there for the agent to be free, and each gets exactly one outcome; what happens in it goes to the consumers that subscribed to it, and the
+// outcomes of an input go to the consumer that the input names.
 //
 // Everything is on disk (see session-store.ts). The events of each machine's runtime are taken one at a time, and each changes the records
 // together with the cursor of the runtime's stream, so a restart of the control plane neither takes an event twice nor loses one. Inputs on
@@ -37,6 +39,8 @@ const readLimit = 100;
 const keptLimit = 100;
 // What joins the texts of inputs that go to the agent together.
 const inputSeparator = '\n\n';
+// How long the texts of the inputs of one turn may be together; an input longer than that goes alone.
+const maxTurnChars = 24000;
 
 const eventTypes: SessionEventType[] = [
   'turn.started',
@@ -72,6 +76,32 @@ function statusOf(s: SessionRecord): SessionStatus {
   return 'idle';
 }
 
+// The inputs that go together in the next turn: those of queued in order while their texts stay within maxTurnChars, and at least one.
+function nextTurn(queued: InputRecord[]) {
+  const turn = [queued[0]];
+  let chars = queued[0].text?.length ?? 0;
+  for (const input of queued.slice(1)) {
+    chars += input.text?.length ?? 0;
+    if (chars > maxTurnChars) break;
+    turn.push(input);
+  }
+  return turn;
+}
+
+const sameConsumer = (a: Consumer, b: Consumer) =>
+  'session' in a ? 'session' in b && a.session === b.session : 'external' in b && a.external === b.external;
+
+function checkedConsumer(consumer: Consumer | undefined, of: string) {
+  const valid =
+    consumer !== null &&
+    typeof consumer === 'object' &&
+    (('session' in consumer && typeof consumer.session === 'string' && consumer.session !== '') ||
+      ('external' in consumer && typeof consumer.external === 'string' && consumer.external !== ''));
+  if (!valid) throw coded('invalid_params', '输入的消费方要是一个会话或者一个有名字的外部消费方');
+  if ('session' in consumer && consumer.session === of) throw coded('invalid_params', '输入的结果不能交回它自己的会话');
+  return consumer;
+}
+
 function checkedSpec(spec: SessionSpec) {
   const valid =
     typeof spec?.title === 'string' &&
@@ -96,6 +126,8 @@ export class Sessions {
   #kept = new Map<string, RuntimeEvent[]>();
   // In memory: the readers of the consumers' streams that wait for the next event.
   #waiters = new Set<() => void>();
+  // In memory: the consumer sessions that the change under way handed something to, whose inboxes run once it is on disk (see change).
+  #handedTo = new Set<string>();
   #stopped = false;
 
   constructor(deps: Deps) {
@@ -164,16 +196,26 @@ export class Sessions {
   }
 
   // Takes input into the inbox of session id, on disk, and resolves; the agent gets it once it is free (see pump). An input whose id the
-  // session has had before is left as it is.
-  async send(id: SessionId, input: Input) {
+  // session has had before is left as it is. replyTo names the consumer that gets the outcomes of the input (see handOn): another session,
+  // which gets each as an input of its own, or an external consumer, which reads each in its stream with the ids of its inputs that it
+  // answers.
+  async send(id: SessionId, input: Input, options: { replyTo?: Consumer } = {}) {
     if (typeof input?.id !== 'string' || !input.id || typeof input.text !== 'string')
       throw coded('invalid_params', '输入要有 id 和 text');
+    const replyTo = options.replyTo === undefined ? undefined : checkedConsumer(options.replyTo, id);
     this.#store.tx(() => {
       const s = this.#session(id);
       if (s.closedAt !== undefined) throw coded('closed', `会话已经结束：${id}`);
       if (this.#store.input(id, input.id)) return;
       const now = this.#now();
-      this.#store.addInput({ session: id, id: input.id, text: input.text, state: 'queued', at: now });
+      this.#store.addInput({
+        session: id,
+        id: input.id,
+        text: input.text,
+        state: 'queued',
+        ...(replyTo && { replyTo }),
+        at: now,
+      });
       s.lastActiveAt = now;
       this.#store.saveSession(s);
     });
@@ -182,7 +224,7 @@ export class Sessions {
 
   // Lets consumer get the events of types of session id from now on, until the session closes. Subscribing again changes nothing.
   async subscribe(id: SessionId, consumer: Consumer, types: SessionEventType[]) {
-    if (typeof consumer?.external !== 'string' || !consumer.external)
+    if (!consumer || !('external' in consumer) || typeof consumer.external !== 'string' || !consumer.external)
       throw coded('invalid_params', '外部消费方要有名字');
     if (!Array.isArray(types) || !types.every((type) => eventTypes.includes(type)))
       throw coded('invalid_params', '事件类型不对');
@@ -329,15 +371,80 @@ export class Sessions {
     this.#track(work);
   }
 
-  // Runs change in one transaction, and lets the consumers' streams look for new events once it is on disk.
+  // Runs change in one transaction, and once it is on disk lets the consumers' streams look for new events and runs the inboxes of the
+  // consumer sessions that it handed something to.
   #change<T>(change: () => T): T {
-    const result = this.#store.tx(change);
+    let result: T;
+    try {
+      result = this.#store.tx(change);
+    } catch (e) {
+      // What a change that rolled back handed to consumers is not on disk, and nothing is to run for it.
+      this.#handedTo.clear();
+      throw e;
+    }
+    const handedTo = [...this.#handedTo];
+    this.#handedTo.clear();
     this.#wake();
+    for (const consumer of handedTo) this.#schedule(consumer);
     return result;
   }
 
+  // Records event of session s, and hands it to the consumers of the inputs that it is an outcome of.
   #emit(s: SessionRecord, event: SessionEventBody) {
-    this.#store.append(s.id, this.#now(), event);
+    const seq = this.#store.append(s.id, this.#now(), event);
+    this.#handOn(s, event, seq);
+  }
+
+  // Hands event, the one with seq seq of session s, to each consumer that the inputs it is an outcome of name, once however many of its
+  // inputs it answers: an external consumer reads it in its stream, a session gets it as an input (see handoffText). Every outcome of an
+  // input goes this way, so an outcome that the session layer adds reaches the consumers as well. A consumer session that ended gets nothing.
+  #handOn(s: SessionRecord, event: SessionEventBody, seq: number) {
+    const consumers: { consumer: Consumer; inputs: string[] }[] = [];
+    for (const input of this.#concerned(s, event)) {
+      if (!input.replyTo) continue;
+      const known = consumers.find((c) => sameConsumer(c.consumer, input.replyTo!));
+      if (known) known.inputs.push(input.id);
+      else consumers.push({ consumer: input.replyTo, inputs: [input.id] });
+    }
+    for (const { consumer, inputs: answered } of consumers) {
+      if ('external' in consumer) this.#store.addReply(consumer.external, seq, s.id, answered);
+      else this.#handToSession(s, event, seq, consumer.session);
+    }
+  }
+
+  // The inputs of session s that event is an outcome of: those of the turn under way for a reply, those that it lists for the end of a turn
+  // or a failure, and every input without an outcome for what keeps them all waiting; none for the other events.
+  #concerned(s: SessionRecord, event: SessionEventBody): InputRecord[] {
+    switch (event.type) {
+      case 'reply':
+        return this.#store.inputs(s.id, ['current']);
+      case 'turn.ended':
+      case 'failed':
+        return event.inputs.map((id) => this.#store.input(s.id, id)).filter((input) => input !== undefined);
+      case 'stuck':
+      case 'request.opened':
+        return this.#store.inputs(s.id, ['queued', 'delivering', 'current']);
+      default:
+        return [];
+    }
+  }
+
+  // Puts event of session s into the inbox of session consumer, as an input whose id the event gives, so that it is put there once.
+  #handToSession(s: SessionRecord, event: SessionEventBody, seq: number, consumer: string) {
+    const text = handoffText({ title: s.spec.title, id: s.id }, event);
+    if (text === undefined) return;
+    const target = this.#store.session(consumer);
+    if (!target || target.closedAt !== undefined) {
+      this.#log(`会话 ${s.id.slice(0, 8)} 的 ${event.type} 没有交给会话 ${consumer.slice(0, 8)}：它已经结束`, 'info');
+      return;
+    }
+    const id = `reply:${s.id}:${seq}`;
+    if (this.#store.input(consumer, id)) return;
+    const now = this.#now();
+    this.#store.addInput({ session: consumer, id, text, state: 'queued', at: now });
+    target.lastActiveAt = now;
+    this.#store.saveSession(target);
+    this.#handedTo.add(consumer);
   }
 
   #wake() {
@@ -511,8 +618,8 @@ export class Sessions {
   }
 
   // The inbox of session id, in its queue: delivers what is on its way to the agent, starts the agent again when its process is gone, and
-  // gives the agent every input that waits, together in one turn, once the agent is free. It stops when the agent is busy, waits on a
-  // request, or cannot be reached; the next event that may free the agent, or the next tick, runs it again.
+  // gives the agent the inputs that wait, together in one turn as far as maxTurnChars lets them, once the agent is free. It stops when the
+  // agent is busy, waits on a request, or cannot be reached; the next event that may free the agent, or the next tick, runs it again.
   async #pump(id: string) {
     for (;;) {
       const s = this.#store.session(id);
@@ -533,7 +640,7 @@ export class Sessions {
       if (s.inTurn || s.requests.length) return;
       const delivery = uuid();
       this.#store.tx(() => {
-        for (const input of queued) this.#store.saveInput({ ...input, state: 'delivering', delivery });
+        for (const input of nextTurn(queued)) this.#store.saveInput({ ...input, state: 'delivering', delivery });
       });
     }
   }

@@ -13,8 +13,9 @@ export type SessionSpec = {
   agent: { machine: string; start: StartSpec };
 };
 
-// Who gets what a session does: an external consumer, which reads it with Sessions.events under its name.
-export type Consumer = { external: string };
+// Who gets what a session does: another session, which gets it as inputs into its inbox, or an external consumer, which reads it with
+// Sessions.events under its name.
+export type Consumer = { session: SessionId } | { external: string };
 
 // What a session reports of what it is for: done or not (achieved), and the result or why not in a sentence or two (summary).
 export type SessionReport = { achieved: boolean; summary: string };
@@ -45,7 +46,9 @@ export type SessionEventBody =
   | ({ type: 'ended' } & SessionReport)
   | { type: 'closed'; reason: string };
 export type SessionEventType = SessionEventBody['type'];
-export type SessionEvent = { session: SessionId; at: number; cursor: Cursor } & SessionEventBody;
+// for: in the stream of an external consumer that inputs named as their consumer (see Sessions.send), the ids of those inputs that the event
+// answers.
+export type SessionEvent = { session: SessionId; at: number; cursor: Cursor; for?: string[] } & SessionEventBody;
 
 // starting: the agent starts or starts again; working: it works on a turn; idle: it runs and has nothing to do; waiting: it waits on a
 // request; stuck: it waits on its terminal, or its machine is offline; suspended: its process exited, and the next input starts it again;
