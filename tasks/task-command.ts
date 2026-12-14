@@ -403,9 +403,15 @@ const asked = (r: AskAnswer) => {
 // What ask --topic prints once the message is in the topic, or with the agent of a background ask.
 const continued = (r: ContinueAnswer) =>
   ('chat' in r ? `已发到「${r.chat}」的话题「${r.title}」。` : `已交给后台会话「${r.title}」。`) + '回复会自动交给你。';
-// What end prints once Bridge recorded it: when the task of the agent's topic ends, or how the run of an automation task that the agent does
-// will be recorded, which for a dropped run includes that the owner is told.
+// What end prints once Bridge recorded it: when the task of the agent's topic ends, how the run of an automation task that the agent does
+// will be recorded, which for a dropped run includes that the owner is told, or that the conclusion is kept on the background session of the
+// agent, where nothing ends.
 function ended(r: EndAnswer) {
+  if ('ask' in r) {
+    const how = r.outcome === 'achieved' ? '已完成' : '没做成';
+    const reason = /[。！？.!?]$/.test(r.reason) ? r.reason : `${r.reason}。`;
+    return `已把结论记在这个后台会话上（${how}）：${reason}所有者在管理台的「会话」里看得到；提请求的 Agent 收到的是你的回复。`;
+  }
   if ('task' in r) {
     const how = r.outcome === 'achieved' ? '已完成' : '已放弃';
     return `任务会在当前这一轮结束时结束（${how}）：${r.reason}`;

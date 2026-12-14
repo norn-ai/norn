@@ -51,8 +51,11 @@ export type AgentRequestFields = { agent?: string };
 // What norn task sends through the client of its machine to end a task: how it ends and why.
 export type TaskRequest = AgentRequestFields & { outcome?: string; reason?: string };
 // What end resolves to, for norn task to print: how and why the work is going to end, and what ends: the task of the agent's topic, or the
-// run of an automation task that the agent does, by the id of its schedule and its number.
-export type EndAnswer = { outcome: Outcome; reason: string } & ({ task: string } | { schedule: string; run: number });
+// run of an automation task that the agent does, by the id of its schedule and its number; or, for the agent of a background ask, the ask
+// whose session keeps the conclusion, where nothing ends.
+export type EndAnswer = { outcome: Outcome; reason: string } & (
+  { task: string } | { schedule: string; run: number } | { ask: string }
+);
 // A chat that is bound to Bridge, as chats lists it: the binding's name, whether the chat is a group or the owner's direct chat (p2p), and
 // whether the binding is enabled; a topic can only be opened in an enabled one.
 export type ChatEntry = { name: string; chatType: Binding['chatType']; enabled: boolean };
@@ -260,7 +263,7 @@ export class AgentTasks {
       if (e.code === 'closed' || e.code === 'session_not_found') throw Error(nothingToEnd);
       throw e;
     }
-    return { task: session, outcome, reason };
+    return { ask: session, outcome, reason };
   }
   // In the queue of topic t: records the end on the topic, with the state_change_seq of the agent that asks, whose turn it ends with. The latest
   // request of a turn wins. A task that has ended cannot end again, and an achieved task has no draft waiting for the owner or still being sent.

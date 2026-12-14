@@ -456,7 +456,7 @@ test('the agent of a background ask reports with end on its session and lists ta
     const id = await askAway(f);
     const as = (op: string, fields: object = {}) => f.api.call(f.m, op, { agent: 'a2', ...fields });
     assert.deepEqual(await as('end', { outcome: 'achieved', reason: '评审完了' }), {
-      task: id,
+      ask: id,
       outcome: 'achieved',
       reason: '评审完了',
     });

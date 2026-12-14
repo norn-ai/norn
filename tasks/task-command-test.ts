@@ -138,6 +138,26 @@ test('norn task end from the agent of an automation run prints how the run will 
   }
 });
 
+test('norn task end from the agent of a background ask prints that the conclusion is kept on its background session, where the owner sees it, and that nothing ends', async () => {
+  const client = await fakeClient((_op, body) => ({
+    ask: 'k1',
+    outcome: (body as { outcome: string }).outcome,
+    reason: (body as { reason: string }).reason,
+  }));
+  try {
+    assert.deepEqual(await run(client.socket, ['end', '--achieved', '--reason', '评审完了，没有问题']), {
+      code: 0,
+      out: '已把结论记在这个后台会话上（已完成）：评审完了，没有问题。所有者在管理台的「会话」里看得到；提请求的 Agent 收到的是你的回复。\n',
+      err: '',
+    });
+    const dropped = await run(client.socket, ['end', '--dropped', '--reason', '没有权限读代码']);
+    assert.match(dropped.out, /^已把结论记在这个后台会话上（没做成）：没有权限读代码。/);
+    assert.doesNotMatch(dropped.out, /结束/);
+  } finally {
+    await client.close();
+  }
+});
+
 test('norn task reports malformed command lines with the complete usage and status 2 without calling Bridge', async () => {
   const client = await fakeClient();
   try {
