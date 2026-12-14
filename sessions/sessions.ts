@@ -243,9 +243,11 @@ export class Sessions {
     return s && { session: s.id, labels: s.spec.labels ?? {} };
   }
 
-  // Every 10 seconds (see server.ts): gives the agents the inputs that wait, as for a machine that was offline; closes the processes that
-  // closed sessions still hold; and removes the sessions that closed more than 7 days ago, with their events. Never rejects.
+  // Every 10 seconds (see server.ts): reads again the stream of every machine in use whose reading stopped, as on an error; gives the agents
+  // the inputs that wait, as for a machine that was offline; closes the processes that closed sessions still hold; and removes the sessions
+  // that closed more than 7 days ago, with their events. Never rejects.
   async tick() {
+    for (const machine of this.#store.machinesInUse()) this.#follow(machine);
     for (const s of this.#store.sessions()) {
       if (s.closedAt === undefined) {
         if (this.#store.inputs(s.id, ['queued', 'delivering']).length) this.#schedule(s.id);
@@ -342,6 +344,8 @@ export class Sessions {
     void this.#read(machine, controller.signal);
   }
 
+  // Reads the stream of the runtime of machine from the cursor taken last, until signal aborts. A reading that stops otherwise, as when the
+  // stream fails or an event cannot be taken, is logged and left to the next tick, which reads again from the cursor (see tick).
   async #read(machine: string, signal: AbortSignal) {
     try {
       const runtime = this.#deps.runtime(machine);
@@ -350,7 +354,8 @@ export class Sessions {
         this.#take(machine, event);
       }
     } catch (e) {
-      this.#log(`读取机器 ${machine} 的运行时事件出错，${e.message}`);
+      this.#log(`读取机器 ${machine} 的运行时事件出错，下一次 tick 重新读，${e.message}`);
+    } finally {
       if (this.#loops.get(machine)?.signal === signal) this.#loops.delete(machine);
     }
   }

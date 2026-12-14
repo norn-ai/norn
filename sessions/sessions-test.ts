@@ -350,6 +350,23 @@ test('each event of the runtime counts once across a restart: none is taken twic
   }
 });
 
+test('a stream of a machine whose reading fails is read again by the next tick, from where it was read', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    await f.sessions().send(session, { id: 'i1', text: '第一条' });
+    await f.settle();
+    f.runtime.breakStream(Error('读事件流出错'));
+    await f.settle();
+    endTurn(f, 'p1', '好了');
+    await f.sessions().tick();
+    await f.settle();
+    assert.deepEqual(outcomes(await f.events('run')), [['i1', 'ended with a reply']]);
+  } finally {
+    f.close();
+  }
+});
+
 test('a close fails what has no outcome yet and ends the session; the process stays held until the machine lets it be closed', async () => {
   const f = sessionFixture();
   try {

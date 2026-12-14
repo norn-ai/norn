@@ -19,6 +19,7 @@ import type {
 //   did. The next of deliverAnswers, while there are any, is what it does instead: an answer, an error to reject with, or 'hang', a call
 //   that never settles after the input reached the agent, as when the control plane stops in the middle of it.
 // - close ends the process (exited with reason closed); the next of closeFailures, while there are any, is the error it rejects with.
+// - breakStream(error) ends the stream that is being read with error, as when reading it fails; the events stay for the next reader.
 export class FakeAgentRuntime implements AgentRuntime {
   log: RuntimeEvent[] = [];
   starts: StartSpec[] = [];
@@ -32,6 +33,7 @@ export class FakeAgentRuntime implements AgentRuntime {
   #exited = new Set<ProcessId>();
   #started = 0;
   #waiters = new Set<() => void>();
+  #breaks: Error[] = [];
 
   async start(spec: StartSpec) {
     this.starts.push(spec);
@@ -76,6 +78,8 @@ export class FakeAgentRuntime implements AgentRuntime {
     let next = after === undefined ? 0 : Number(after);
     const signal = options?.signal;
     while (!signal?.aborted) {
+      const broken = this.#breaks.shift();
+      if (broken) throw broken;
       if (next >= this.log.length) {
         await this.#changed(signal);
         continue;
@@ -89,6 +93,11 @@ export class FakeAgentRuntime implements AgentRuntime {
   // Appends event to the stream of process: what the agent does, as the runtime reports it.
   emit(process: ProcessId, event: RuntimeEventBody) {
     this.log.push({ process, at: 1000, cursor: String(this.log.length + 1), ...event });
+    for (const wake of [...this.#waiters]) wake();
+  }
+
+  breakStream(error: Error) {
+    this.#breaks.push(error);
     for (const wake of [...this.#waiters]) wake();
   }
 
