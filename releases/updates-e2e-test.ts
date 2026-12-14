@@ -135,6 +135,14 @@ test('with two real releases, a control plane and the clients of two machines in
       return false;
     }
   };
+  // How the record of the latest update in the state directory of the control plane says that it went, null without one.
+  const recorded = () => {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(host, 'state', 'update.json'), 'utf8')).state;
+    } catch {
+      return null;
+    }
+  };
   const update = async (body: object) => {
     const key = fs.readFileSync(path.join(host, 'state', 'access-key'), 'utf8').trim();
     const r = await fetch(origin + '/api/update', {
@@ -146,10 +154,9 @@ test('with two real releases, a control plane and the clients of two machines in
   };
   try {
     await until(all(first.id), 'everything runs the first release', 30000);
-    assert.deepEqual(await update({}), {
-      status: 200,
-      body: { release: second.id, from: first.id, machines: ['machine-a', 'machine-b'] },
-    });
+    assert.deepEqual(await update({}), { status: 200, body: { release: second.id, from: first.id } });
+    // The control plane writes how the update ended into its record once the launcher passed its trial, also when nobody asks for the state.
+    await until(() => recorded() === 'done', 'the record of the update says that it is done', 90000);
     await until(all(second.id), 'everything runs the latest release', 90000);
     const done = (await state()).update;
     assert.deepEqual(
@@ -168,7 +175,9 @@ test('with two real releases, a control plane and the clients of two machines in
     assert.equal(rollback.status, 0, rollback.stderr);
     assert.match(
       rollback.stdout,
-      new RegExp(`^控制面准备好了 ${first.id}（现在运行 ${second.id}），请 machine-a、machine-b 准备\n`),
+      new RegExp(
+        `^开始更新到 ${first.id}（控制面现在运行 ${second.id}）\n控制面准备好了 ${first.id}，请 machine-a、machine-b 准备\n`,
+      ),
     );
     assert.match(
       rollback.stdout,

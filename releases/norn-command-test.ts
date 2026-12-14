@@ -9,21 +9,28 @@ import { currentRelease, failedReleases, layout, markFailed, pointCurrent, readT
 import { assert, type Json } from '../testing/fixtures.ts';
 import { fakeRoot, fakeRelease, idOf, packedRelease } from '../testing/releases.ts';
 const [w, x] = [idOf(0xaa), idOf(0xbb)];
-// What a run of norn wrote and the status it ended with.
+// What a run of norn wrote and the status it ended with. Time passes only while norn sleeps, so a run that follows an update for many
+// minutes takes none.
 async function norn(argv: string[], deps: Partial<Deps>) {
   let out = '',
-    err = '';
+    err = '',
+    clock = 0;
   const status = await main(argv, {
     out: { write: (s: string) => (out += s) },
     err: { write: (s: string) => (err += s) },
-    sleep: async () => {},
+    sleep: async (ms) => {
+      clock += ms;
+    },
+    now: () => clock,
     ...deps,
   });
   return { status, out, err };
 }
-// A control plane on a port of this machine that answers what a test gives it: answer(method, path, body) resolves to [status, JSON].
+// A control plane on a port of this machine that answers what a test gives it: answer(method, path, body) resolves to [status, JSON], or
+// to down, for a control plane that cannot be reached, as while it restarts: the connection is closed without an answer.
+const down = 'down';
 async function fakeServer(
-  answer: (method: string, path: string, body: Json) => [number, Json] | Promise<[number, Json]>,
+  answer: (method: string, path: string, body: Json) => [number, Json] | typeof down | Promise<[number, Json]>,
 ) {
   const requests: { method: string; path: string; body: Json; authorization?: string }[] = [];
   const server = http.createServer(async (req, res) => {
@@ -31,7 +38,9 @@ async function fakeServer(
     for await (const chunk of req) text += chunk;
     const body = text ? JSON.parse(text) : undefined;
     requests.push({ method: req.method!, path: req.url!, body, authorization: req.headers.authorization });
-    const [status, data] = await answer(req.method!, req.url!, body);
+    const answered = await answer(req.method!, req.url!, body);
+    if (answered === down) return req.socket.destroy();
+    const [status, data] = answered;
     res.writeHead(status, { 'content-type': 'application/json' });
     res.end(JSON.stringify(data));
   });
@@ -65,40 +74,59 @@ test('norn dispatches task, message, schedule, skill, knowledge and call to the 
     assert.deepEqual(calls, [['foo', '--bar', 'baz']], name);
   }
 });
-test('norn update asks the control plane of this host for the update with the access key from its state directory, then follows it to the end: what each machine answered, the restart of the control plane, and which machines run the release', async () => {
+// The state of a control plane that updates from release w to x with two machines, machine-a and machine-b: the update in state, with
+// what each machine answered (none while the control plane stages the release), and the releases that their clients run.
+const machinesOn = (a: string, b: string) => [
+  { name: 'machine-a', client: { state: 'online', release: a, failedReleases: [] } },
+  { name: 'machine-b', client: { state: 'online', release: b, failedReleases: [] } },
+];
+const updateTo = (state: string, machineStates: string[]) => ({
+  release: x,
+  from: w,
+  state,
+  machines: machineStates.map((s, n) => ({ id: 'm' + n, name: ['machine-a', 'machine-b'][n], state: s })),
+});
+const stateOf = (running: string, update: Json, machines: Json[] = machinesOn(running, running)) => ({
+  release: { id: running },
+  update,
+  machines,
+});
+// A control plane that answers the request for an update, then each look at its state with the steps in turn, each as many times as it
+// says; the last one stays.
+async function updatingServer(steps: [number, Json | typeof down][]) {
+  const looks = steps.flatMap(([times, step]) => Array<Json | typeof down>(times).fill(step));
+  return fakeServer((method, p) => {
+    if (method === 'POST' && p === '/api/update') return [200, { release: x, from: w }];
+    const step = looks.length > 1 ? looks.shift() : looks[0];
+    return step === down ? down : [200, step];
+  });
+}
+// The access key of a control plane in a new state directory, with what norn needs to reach the control plane on port.
+function accessKey() {
   const state = fakeRoot();
   fs.writeFileSync(path.join(state, 'access-key'), 'the-key\n');
-  const machines = (a: string, b: string) => [
-    { name: 'machine-a', client: { state: 'online', release: a, failedReleases: [] } },
-    { name: 'machine-b', client: { state: 'online', release: b, failedReleases: [] } },
-  ];
-  const update = (state: string, machineStates: string[]) => ({
-    release: x,
-    from: w,
-    state,
-    machines: machineStates.map((s, n) => ({ id: 'm' + n, name: ['machine-a', 'machine-b'][n], state: s })),
-  });
-  const states = [
-    { release: { id: w }, update: update('preparing', ['ready', 'preparing']), machines: machines(w, w) },
-    { release: { id: w }, update: update('switching', ['ready', 'ready']), machines: machines(w, w) },
-    { release: { id: x }, update: update('done', ['ready', 'ready']), machines: machines(x, w) },
+  return {
+    env: (port: number) => ({ BRIDGE_STATE: state, PORT: String(port) }),
+    remove: () => fs.rmSync(state, { recursive: true }),
+  };
+}
+test('norn update asks the control plane of this host for the update with the access key from its state directory, then follows it to the end: the control plane staging the release, what each machine answered, the restart of the control plane, and which machines run the release', async () => {
+  const key = accessKey();
+  const done = updateTo('done', ['ready', 'ready']);
+  const cp = await updatingServer([
+    [1, stateOf(w, updateTo('staging', []))],
+    [1, stateOf(w, updateTo('preparing', ['ready', 'preparing']))],
+    [1, stateOf(w, updateTo('switching', ['ready', 'ready']))],
+    // The control plane restarts.
+    [1, down],
+    [1, stateOf(x, updateTo('switching', ['ready', 'ready']), machinesOn(w, w))],
+    [1, stateOf(x, done, machinesOn(x, w))],
     // machine-b, which prepared the release, is restarting into it: norn waits for it rather than call it offline.
-    {
-      release: { id: x },
-      update: update('done', ['ready', 'ready']),
-      machines: [machines(x, x)[0], { name: 'machine-b', client: { state: 'offline' } }],
-    },
-    { release: { id: x }, update: update('done', ['ready', 'ready']), machines: machines(x, x) },
-  ];
-  const cp = await fakeServer((method, p) => {
-    if (method === 'POST' && p === '/api/update')
-      return [200, { release: x, from: w, machines: ['machine-a', 'machine-b'] }];
-    return [200, states.length > 1 ? states.shift() : states[0]];
-  });
+    [1, stateOf(x, done, [machinesOn(x, x)[0], { name: 'machine-b', client: { state: 'offline' } }])],
+    [1, stateOf(x, done)],
+  ]);
   try {
-    const run = await norn(['update', '--to', x], {
-      env: { BRIDGE_STATE: state, PORT: String(cp.port) },
-    });
+    const run = await norn(['update', '--to', x], { env: key.env(cp.port) });
     assert.equal(run.status, 0, run.err);
     assert.deepEqual(cp.requests[0], {
       method: 'POST',
@@ -109,7 +137,8 @@ test('norn update asks the control plane of this host for the update with the ac
     assert.equal(
       run.out,
       [
-        `控制面准备好了 ${x}（现在运行 ${w}），请 machine-a、machine-b 准备`,
+        `开始更新到 ${x}（控制面现在运行 ${w}）`,
+        `控制面准备好了 ${x}，请 machine-a、machine-b 准备`,
         'machine-a：准备好了',
         'machine-b：准备好了',
         `控制面切换到 ${x} 并重启`,
@@ -121,7 +150,67 @@ test('norn update asks the control plane of this host for the update with the ac
     );
   } finally {
     cp.close();
-    fs.rmSync(state, { recursive: true });
+    key.remove();
+  }
+});
+test('norn update follows the update for as long as the control plane says that it goes on and reports how it really ended: a download from GitHub of a quarter of an hour, clients that answer late, and a restart in which the launcher takes its full three minutes are an update in progress, not a failure', async () => {
+  const key = accessKey();
+  try {
+    for (const [end, status, err] of [
+      [stateOf(x, updateTo('done', ['ready', 'ready'])), 0, ''],
+      [
+        stateOf(w, {
+          ...updateTo('failed', ['ready', 'ready']),
+          error: `${x} 没能在控制面上正常运行，控制面回到了 ${w}`,
+        }),
+        1,
+        `norn: ${x} 没能在控制面上正常运行，控制面回到了 ${w}\n`,
+      ],
+    ] as const) {
+      // norn looks every two seconds: fifteen minutes of staging, a minute in which machine-b does not answer, three and a half minutes in
+      // which the control plane cannot be reached, and the half minute of the trial.
+      const cp = await updatingServer([
+        [450, stateOf(w, updateTo('staging', []))],
+        [30, stateOf(w, updateTo('preparing', ['ready', 'preparing']))],
+        [1, stateOf(w, updateTo('switching', ['ready', 'ready']))],
+        [105, down],
+        [15, stateOf(x, updateTo('switching', ['ready', 'ready']))],
+        [1, end],
+      ]);
+      try {
+        const run = await norn(['update'], { env: key.env(cp.port) });
+        assert.deepEqual([run.status, run.err], [status, err]);
+        assert.match(
+          run.out,
+          new RegExp(`^开始更新到 ${x}（控制面现在运行 ${w}）\n控制面准备好了 ${x}，请 machine-a、machine-b 准备\n`),
+        );
+        if (status === 0)
+          assert.match(run.out, new RegExp(`控制面已运行 ${x}\nmachine-a：已运行 ${x}\nmachine-b：已运行 ${x}\n$`));
+      } finally {
+        cp.close();
+      }
+    }
+  } finally {
+    key.remove();
+  }
+});
+test('norn update ends with status 1 and why once it could not reach the control plane for four minutes, as when the control plane does not come back after the switch', async () => {
+  const key = accessKey();
+  const cp = await updatingServer([
+    [2, stateOf(w, updateTo('preparing', ['ready', 'ready']))],
+    [1, stateOf(w, updateTo('switching', ['ready', 'ready']))],
+    [1, down],
+  ]);
+  try {
+    const run = await norn(['update'], { env: key.env(cp.port) });
+    assert.equal(run.status, 1);
+    assert.match(run.out, new RegExp(`控制面切换到 ${x} 并重启\n$`));
+    assert.match(run.err, /^norn: 4 分钟读不到控制面的状态，不知道更新的结果：连不上本机的控制面/);
+    // Four minutes of looks every two seconds, after the three that the control plane answered.
+    assert.ok(cp.requests.filter((r) => r.method === 'GET').length > 3 + 120);
+  } finally {
+    cp.close();
+    key.remove();
   }
 });
 test('norn update ends with status 1 and why when the control plane refuses it, when the update fails, when a machine does not run the release, or when there is no access key here', async () => {
@@ -142,7 +231,7 @@ test('norn update ends with status 1 and why when the control plane refuses it, 
     refusing.close();
     const failing = await fakeServer((method) =>
       method === 'POST'
-        ? [200, { release: x, from: w, machines: ['machine-a'] }]
+        ? [200, { release: x, from: w }]
         : [
             200,
             {
@@ -165,7 +254,7 @@ test('norn update ends with status 1 and why when the control plane refuses it, 
     failing.close();
     const behind = await fakeServer((method) =>
       method === 'POST'
-        ? [200, { release: x, from: w, machines: ['machine-a'] }]
+        ? [200, { release: x, from: w }]
         : [
             200,
             {
@@ -188,6 +277,11 @@ test('norn update ends with status 1 and why when the control plane refuses it, 
     assert.match(lagging.out, new RegExp(`machine-a：还在运行 ${w}，${x} 在这台机器上没能运行起来`));
     assert.match(lagging.out, /machine-c：客户端不在线，连上后自己跟上/);
     behind.close();
+    // Another update took the place of this one, so norn cannot tell how this one ended.
+    const replaced = await updatingServer([[1, stateOf(w, { ...updateTo('preparing', []), release: w })]]);
+    const lost = await norn(['update'], { env: { BRIDGE_STATE: state, PORT: String(replaced.port) } });
+    assert.deepEqual([lost.status, lost.err], [1, 'norn: 控制面没有这次更新的记录，不知道更新的结果\n']);
+    replaced.close();
   } finally {
     fs.rmSync(state, { recursive: true });
   }

@@ -7,15 +7,16 @@ import type { Installation, Release } from './release.ts';
 import type { Published } from './github.ts';
 import type { Machine } from '../store/state.ts';
 // How the control plane updates itself and the machines to a release (see docs/releases.md), when the owner asks for it (POST /api/update,
-// `norn update`): it stages the release from GitHub and checks that it loads, before it tells anyone; then it has the client of every
-// connected machine prepare the release from it; once all of them are ready, or after prepareMs (a machine asleep may hold a connection
-// that answers nothing), it switches to the release on trial (see launcher.mts) and restarts. The clients switch once they see that the
-// control plane runs it (see follow.ts). A client that says that it cannot prepare the release stops the update: a client that cannot run
-// the release that the control plane runs may be refused by it, and a machine that nobody reaches but through its client, such as one
-// without ssh, would then be stranded.
+// `norn update`): it finds the release on GitHub and answers; then it stages the release and checks that it loads, before it tells anyone;
+// then it has the client of every connected machine prepare the release from it; once all of them are ready, or after prepareMs (a machine
+// asleep may hold a connection that answers nothing), it switches to the release on trial (see launcher.mts) and restarts. The clients
+// switch once they see that the control plane runs it (see follow.ts). A client that says that it cannot prepare the release stops the
+// update: a client that cannot run the release that the control plane runs may be refused by it, and a machine that nobody reaches but
+// through its client, such as one without ssh, would then be stranded.
 //
-// The record of the latest update is kept in the state directory (update.json), so that the control plane that starts after the switch
-// can tell how it ended: it runs the release (done, once its trial passed), or the one before it, because the launcher went back.
+// The record of the latest update is kept in the state directory (update.json), and tells how the update goes while it lasts. The control
+// plane that wrote it last stops right after it switches, and may be stopped in the middle of an update, so it is the control plane that
+// starts after it that tells how the update ended and writes that into the record (see status).
 
 // How each connected machine answered: ready, failed (with why), skipped (its client runs no installed release, so it never follows), or
 // no_answer within the time given.
@@ -29,7 +30,7 @@ export type UpdateRecord = {
   release: string;
   from: string;
   startedAt: number;
-  state: 'preparing' | 'switching' | 'done' | 'failed';
+  state: 'staging' | 'preparing' | 'switching' | 'done' | 'failed';
   error?: string;
   machines: MachineUpdate[];
 };
@@ -67,11 +68,12 @@ export class Updates {
     const sha256 = installed && stagedDigest(installed.root, installed.release);
     return installed && sha256 ? { id: installed.release, sha256 } : null;
   }
-  // Starts an update to the latest release, or to that of commit to, and resolves once the control plane staged it and the clients are
-  // asked to prepare it: to the release, the one before it and the machines asked. It rejects, having told no one, when the control plane
-  // is not installed from releases, updates already, runs that release, or cannot stage the release or load it.
+  // Starts an update to the latest release, or to that of commit to, and resolves once the control plane found the release on GitHub: to
+  // the release and the one that the control plane runs now. The rest goes on after it answered (see finish), and the record of the update
+  // tells how it goes, since downloading the release can take minutes, longer than a request should wait. It rejects, having told no one,
+  // when the control plane is not installed from releases, updates already, runs that release, or cannot find it.
   async start(to?: string) {
-    const { installed, find, download, connected, log, now } = this.deps;
+    const { installed, find, log, now } = this.deps;
     if (!installed) throw Error('控制面不是按发布版安装的（见 docs/releases.md），不能自己更新');
     if (this.busy) throw Error(`正在更新到 ${this.busy}，等它结束再试`);
     this.busy = to ?? '最新的发布版';
@@ -79,29 +81,41 @@ export class Updates {
     try {
       release = await find(to);
       if (release.id === installed.release) throw Error(`控制面已经在运行 ${release.id}`);
-      this.busy = release.id;
-      const dir = await stage(installed.root, release, (file) => download(release.url, file));
-      await check(dir, 'server');
-      prune(installed.root);
     } catch (e) {
       this.busy = null;
       throw e;
     }
-    const machines = connected(),
-      record: UpdateRecord = {
-        release: release.id,
-        from: installed.release,
-        startedAt: now(),
-        state: 'preparing',
-        machines: machines.map((m) => ({ id: m.id, name: m.name, state: 'preparing' })),
-      };
+    this.busy = release.id;
+    const record: UpdateRecord = {
+      release: release.id,
+      from: installed.release,
+      startedAt: now(),
+      state: 'staging',
+      machines: [],
+    };
     this.save(record);
-    log(`开始从 ${installed.release} 更新到 ${release.id}，等 ${machines.length} 台机器准备`);
-    void this.finish(record, machines, { id: release.id, sha256: release.sha256 });
-    return { release: release.id, from: installed.release, machines: machines.map((m) => m.name) };
+    log(`开始从 ${installed.release} 更新到 ${release.id}`);
+    void this.finish(record, release);
+    return { release: release.id, from: installed.release };
   }
-  async finish(record: UpdateRecord, machines: Machine[], release: Release) {
-    const { installed, prepare, prepareMs, restart, log } = this.deps;
+  // Stages the release and checks that it loads before any client hears of it, then has the clients prepare it, and switches to it once
+  // they are ready. A release that the control plane cannot stage or load fails the update, and the control plane stays as it was.
+  async finish(record: UpdateRecord, published: Published) {
+    const { installed, download, connected, prepare, prepareMs, restart, log } = this.deps;
+    try {
+      const dir = await stage(installed!.root, published, (file) => download(published.url, file));
+      await check(dir, 'server');
+      prune(installed!.root);
+    } catch (e) {
+      this.fail(record, `控制面没能准备好 ${published.id}：${e.message}`);
+      return;
+    }
+    const release: Release = { id: published.id, sha256: published.sha256 },
+      machines = connected();
+    record.state = 'preparing';
+    record.machines = machines.map((m) => ({ id: m.id, name: m.name, state: 'preparing' }));
+    this.save(record);
+    log(`控制面准备好了 ${release.id}，等 ${machines.length} 台机器准备`);
     let waiting = true;
     const answer = (n: number, fields: Omit<MachineUpdate, 'id' | 'name'>) => {
       if (!waiting) return;
@@ -121,11 +135,7 @@ export class Updates {
     for (const m of record.machines) if (m.state === 'preparing') m.state = 'no_answer';
     const failed = record.machines.filter((m) => m.state === 'failed');
     if (failed.length) {
-      record.state = 'failed';
-      record.error = `${failed.map((m) => m.name).join('、')} 没能准备好 ${release.id}，控制面留在 ${record.from}`;
-      this.save(record);
-      log(record.error, 'error');
-      this.busy = null;
+      this.fail(record, `${failed.map((m) => m.name).join('、')} 没能准备好 ${release.id}，控制面留在 ${record.from}`);
       return;
     }
     record.state = 'switching';
@@ -134,13 +144,31 @@ export class Updates {
     startTrial(installed!.root, 'server', { release: release.id, previous: record.from });
     restart();
   }
-  // The latest update as the console shows it. An update that was switching ended once the control plane runs its release and the trial
-  // passed (done), or failed when the control plane runs the release before it, which the launcher went back to. One that was preparing in
-  // a control plane that restarted since ended there.
+  // Ends the update in this control plane, which stays on the release it runs, with why.
+  fail(record: UpdateRecord, error: string) {
+    record.state = 'failed';
+    record.error = error;
+    this.save(record);
+    this.deps.log(error, 'error');
+    this.busy = null;
+  }
+  // The latest update as the console shows it, null when there was none. Once the control plane can tell how an update that no control
+  // plane works on any more ended (see ended), it writes that into the record: update.json then says how the update ended, and it stays so
+  // whatever current names later, as after the owner pointed it back by hand.
   status(): UpdateRecord | null {
     const record = this.read();
     if (!record || this.busy) return record;
+    const outcome = this.ended(record);
+    if (outcome.state !== record.state) this.save(outcome);
+    return outcome;
+  }
+  // How the update of record went, once no control plane works on it, told from the release that this control plane runs. One that was
+  // staging or preparing ended when the control plane restarted. One that was switching is done once the control plane runs its release and
+  // the launcher passed the trial, and failed when the control plane runs the release before it, which the launcher went back to; while
+  // the trial lasts it is still switching. One that ended stays as it is.
+  ended(record: UpdateRecord): UpdateRecord {
     const running = this.deps.installed?.release;
+    if (record.state === 'staging') return { ...record, state: 'failed', error: '控制面在准备发布版的过程中重启了' };
     if (record.state === 'preparing') return { ...record, state: 'failed', error: '控制面在客户端准备的过程中重启了' };
     if (record.state !== 'switching') return record;
     if (running === record.from)

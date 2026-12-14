@@ -8,20 +8,22 @@ import { currentRelease, failedReleases, forgetFailed, layout, readTrial, startT
 import { installation } from './release.ts';
 import type { Installation } from './release.ts';
 import type { ConsoleState } from '../server/console-state.ts';
-import type { MachineUpdate } from './updates.ts';
+import type { MachineUpdate, UpdateRecord } from './updates.ts';
 // The norn command (bin/norn.ts), for the owner on a machine (see docs/releases.md): `norn update` on the host of the control plane, and
 // `norn client update` on any installed machine. It also dispatches the commands that agents use (task, message, schedule, skill,
 // knowledge and call) to the main of their own module, each loaded with a dynamic import so that running update or client update never
 // loads them. It uses only Node's built-in modules itself, like the client, so that it runs on every machine.
 
 export type Output = { write(text: string): unknown };
-// What the command uses of its surroundings, which a test replaces: where it writes, how it waits, the installation that it runs from,
-// how it restarts the client of this machine, and the agent commands it dispatches to, keyed by their subcommand name.
+// What the command uses of its surroundings, which a test replaces: where it writes, how it waits and the clock that it waits by, the
+// installation that it runs from, how it restarts the client of this machine, and the agent commands it dispatches to, keyed by their
+// subcommand name.
 export type Deps = {
   env: NodeJS.ProcessEnv;
   out: Output;
   err: Output;
   sleep: (ms: number) => Promise<void>;
+  now: () => number;
   installed: Installation | null;
   restartClient: () => Promise<void>;
   commands: Record<string, (argv: string[]) => Promise<number>>;
@@ -79,6 +81,7 @@ export async function main(argv: string[], given: Partial<Deps> = {}) {
     out: process.stdout,
     err: process.stderr,
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    now: () => performance.now(),
     installed: installation(),
     restartClient: restartClientService,
     commands: defaultCommands,
@@ -110,8 +113,16 @@ function parse(argv: string[]) {
   return null;
 }
 
-// How often the command looks at the state of the control plane or the client, and for how many rounds at most.
+// How often the command looks at the state of the control plane or the client.
 const pollMs = 2000;
+// How long one look at the state of the control plane may take: a control plane that does not answer in time counts as one that cannot be
+// reached.
+const lookMs = 10000;
+// How long norn update keeps looking while it cannot reach the control plane. The control plane does not answer while it restarts, which
+// lasts the longest when its new release never comes up: the launcher waits three minutes for it, then goes back to the release before it
+// (see launcher.mts) and the service starts that a few seconds later. Four minutes cover that; a control plane that stays away longer ends
+// the command.
+const unreachableMs = 240000;
 
 // The control plane of this host, reached with the access key of its state directory.
 function controlPlane(deps: Deps) {
@@ -130,6 +141,9 @@ function controlPlane(deps: Deps) {
         method: body ? 'POST' : 'GET',
         headers: { authorization: 'Bearer ' + key },
         body: body && JSON.stringify(body),
+        // A look at the state is bounded. The request for an update is answered once the control plane found the release on GitHub, which
+        // the control plane bounds itself.
+        signal: body ? undefined : AbortSignal.timeout(lookMs),
       });
     } catch (e) {
       throw Error(`连不上本机的控制面 ${origin}：${e.cause?.code ?? e.message}`);
@@ -139,8 +153,9 @@ function controlPlane(deps: Deps) {
     return answer;
   };
 }
+type ControlPlane = ReturnType<typeof controlPlane>;
 // What norn reads of the answers of the control plane: the update that it started, and the state (see ConsoleState).
-type Started = { release: string; from: string; machines: string[] };
+type Started = { release: string; from: string };
 type State = Pick<ConsoleState, 'update' | 'machines'>;
 
 // What a machine answered when it was asked to prepare (see MachineUpdate in updates.ts), once it answered.
@@ -153,50 +168,71 @@ const prepared = (m: MachineUpdate) =>
     no_answer: '没有回答，之后自己跟上',
   })[m.state];
 
-// Asks the control plane of this host for the update, then follows it: what each machine answered, the switch, and whether the machines
-// run the release once the control plane does. Resolves to 1 when a machine could not run it.
+// Asks the control plane of this host for the update, then follows it: the control plane staging the release, what each machine answered,
+// the switch, and whether the machines run the release once the control plane does. Resolves to 1 when a machine could not run it.
 async function update(to: string | undefined, deps: Deps) {
   const call = controlPlane(deps),
-    started = await call<Started>('/api/update', to ? { to } : {}),
-    { release } = started;
-  deps.out.write(
-    `控制面准备好了 ${release}（现在运行 ${started.from}），` +
-      (started.machines.length ? `请 ${started.machines.join('、')} 准备\n` : '没有客户端在线的机器要准备\n'),
-  );
+    { release, from } = await call<Started>('/api/update', to ? { to } : {});
+  deps.out.write(`开始更新到 ${release}（控制面现在运行 ${from}）\n`);
+  const done = await followUpdate(release, call, deps);
+  deps.out.write(`控制面已运行 ${release}\n`);
+  const ready = done.machines.filter((m) => m.state === 'ready').map((m) => m.name);
+  return followMachines(release, new Set(ready), call, deps);
+}
+
+// Follows the update to release until the control plane says that it is done, and resolves to its record; rejects with why when it
+// failed. It waits for as long as the control plane says that the update goes on, since downloading the release and the answers of the
+// clients take what they take: a limit of its own would call an update failed that is still going, or that succeeded.
+async function followUpdate(release: string, call: ControlPlane, deps: Deps): Promise<UpdateRecord> {
   const reported = new Map<string, string>();
-  let switching = false;
-  // Preparing takes a minute at most and the restart of the control plane a few: five minutes leave room for both.
-  for (let round = 0; round < 150; round++) {
-    // The control plane does not answer while it restarts.
-    const state = await call<State>('/api/state').catch(() => null),
-      progress = state?.update;
-    if (progress?.release === release) {
-      for (const m of progress.machines)
-        if (m.state !== 'preparing' && reported.get(m.id) !== m.state) {
-          reported.set(m.id, m.state);
-          deps.out.write(`${m.name}：${prepared(m)}\n`);
-        }
-      if (progress.state === 'failed') throw Error(progress.error ?? '更新失败');
-      if (progress.state === 'switching' && !switching) {
-        switching = true;
-        deps.out.write(`控制面切换到 ${release} 并重启\n`);
+  let staged = false,
+    switching = false;
+  for (;;) {
+    const progress = (await readState(call, deps)).update;
+    if (progress?.release !== release) throw Error('控制面没有这次更新的记录，不知道更新的结果');
+    if (!staged && progress.state !== 'staging' && progress.state !== 'failed') {
+      staged = true;
+      const names = progress.machines.map((m) => m.name);
+      deps.out.write(
+        `控制面准备好了 ${release}，` +
+          (names.length ? `请 ${names.join('、')} 准备\n` : '没有客户端在线的机器要准备\n'),
+      );
+    }
+    for (const m of progress.machines)
+      if (m.state !== 'preparing' && reported.get(m.id) !== m.state) {
+        reported.set(m.id, m.state);
+        deps.out.write(`${m.name}：${prepared(m)}\n`);
       }
-      if (progress.state === 'done') {
-        deps.out.write(`控制面已运行 ${release}\n`);
-        const ready = progress.machines.filter((m) => m.state === 'ready').map((m) => m.name);
-        return followMachines(release, new Set(ready), call, deps);
-      }
+    if (progress.state === 'failed') throw Error(progress.error ?? '更新失败');
+    if (progress.state === 'switching' && !switching) {
+      switching = true;
+      deps.out.write(`控制面切换到 ${release} 并重启\n`);
+    }
+    if (progress.state === 'done') return progress;
+    await deps.sleep(pollMs);
+  }
+}
+
+// The state of the control plane, looked at again every pollMs while the control plane cannot be reached, as while it restarts. Rejects
+// once it could not be reached for unreachableMs.
+async function readState(call: ControlPlane, deps: Deps) {
+  const since = deps.now();
+  for (;;) {
+    try {
+      return await call<State>('/api/state');
+    } catch (e) {
+      if (deps.now() - since >= unreachableMs)
+        throw Error(`${unreachableMs / 60000} 分钟读不到控制面的状态，不知道更新的结果：${e.message}`);
     }
     await deps.sleep(pollMs);
   }
-  throw Error('5 分钟内没有等到更新结束，之后看 /api/state 的 update');
 }
 
 type Client = State['machines'][number]['client'];
 // Waits up to two minutes until every machine runs release or failed it there, then writes where each one is. A machine that prepared the
 // release (ready) is waited for also while its client is not online, since it is restarting into the release; a machine that did not
 // prepare it is waited for only while its client is online, because one that is not online follows the release whenever it comes back.
-async function followMachines(release: string, ready: Set<string>, call: ReturnType<typeof controlPlane>, deps: Deps) {
+async function followMachines(release: string, ready: Set<string>, call: ControlPlane, deps: Deps) {
   let machines: State['machines'] = [];
   const settled = ({ name, client }: State['machines'][number]) => {
     if (client.state !== 'online') return !ready.has(name);

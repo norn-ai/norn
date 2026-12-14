@@ -809,6 +809,12 @@ const judging = setInterval(() => void messages.sweep(), 5000);
 const runTicking = setInterval(() => void apiRuns.tick(), 10000);
 const sweeping = setInterval(() => topics.lifecycle.sweep(), 24 * 3600000),
   firstSweep = setTimeout(() => topics.lifecycle.sweep(), 5 * 60000);
+// An update that restarted the control plane is ended by the control plane that starts after it, which writes how it ended into
+// update.json (see Updates.status). A switch to this release ends only once the launcher passed its trial, half a minute after the
+// control plane listens, so the update is looked at every 5 s until it no longer switches, also when nobody asks for the state.
+const settling = setInterval(() => {
+  if (updates.status()?.state !== 'switching') clearInterval(settling);
+}, 5000);
 for (const a of store.data.apps)
   if (a.enabled)
     platforms
@@ -827,6 +833,7 @@ server.listen(Number(process.env.PORT || 8080), process.env.BIND || '0.0.0.0', (
 // Stops the control plane and exits, on SIGTERM and when an update switched the release (see updates.ts): the service starts it again.
 function stop() {
   clearInterval(poll);
+  clearInterval(settling);
   clearInterval(sweeping);
   clearInterval(holding);
   clearInterval(judging);
