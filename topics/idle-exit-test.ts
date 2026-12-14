@@ -635,3 +635,34 @@ test('a topic whose agent exited idle is not started for what came while its ses
     f.close();
   }
 });
+
+test('what comes back while a topic that exited idle starts again for something earlier is kept, and given once its agent is ready', async () => {
+  const f = await idleFixture();
+  const { t } = f;
+  try {
+    await f.idleFor(2 * hour);
+    assert.deepEqual([t.state, t.idleExited], ['closed', true]);
+    f.topics.handBackFromBackground(t.id, { id: 'ask-1:1:t', text: '第一条', title: '评审', kind: 'progress' });
+    // The start that the first one causes is held, so that the second comes while the topic starts.
+    let release = () => {};
+    f.rt.on.start = (params, run) =>
+      new Promise((resolve) => {
+        release = () => resolve(run(params));
+      });
+    const waking = f.sync();
+    for (let round = 0; round < 200 && t.state !== 'starting'; round++) await new Promise((r) => setImmediate(r));
+    assert.equal(t.state, 'starting');
+    f.topics.handBackFromBackground(t.id, { id: 'ask-1:2:t', text: '第二条', title: '评审', kind: 'reply' });
+    release();
+    await waking;
+    await f.sync();
+    await f.sync();
+    const prompts = f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => String(c[1].text));
+    assert.ok(
+      prompts.some((p) => p.includes('第二条')),
+      'the hand-back that came while the topic started reached its agent',
+    );
+  } finally {
+    f.close();
+  }
+});

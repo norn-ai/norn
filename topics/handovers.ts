@@ -13,7 +13,7 @@ import {
   openedHandoverNotice,
   eventWords,
 } from './opened-topics.ts';
-import { free, takesHandovers } from './agent-status.ts';
+import { free, keepsHandbacks } from './agent-status.ts';
 import { openToMembers } from './access.ts';
 import { brief } from './notices.ts';
 import { readingRefusal } from '../tasks/agent-history.ts';
@@ -248,11 +248,11 @@ export class Handovers {
   }
 
   // Whether topic asker still takes what comes back from the topics that it asked: a session of the resident agent while its chat has the
-  // resident, whose inbox takes it whichever session asked (see handBack), and any other topic while it takes handovers (see
-  // takesHandovers) and its task is open, since what comes back to one that ended is dropped and nobody waits for it.
+  // resident, whose inbox takes it whichever session asked (see handBack), and any other topic while it keeps them (see keepsHandbacks)
+  // and its task is open, since what comes back to one that ended is dropped and nobody waits for it.
   stillAsks(asker: Topic) {
     if (asker.resident) return hasResident(this.deps.store.data.bindings.find((b) => b.id === asker.bindingId));
-    return takesHandovers(asker) && this.deps.taskState(asker) === 'open';
+    return keepsHandbacks(asker) && this.deps.taskState(asker) === 'open';
   }
 
   // What the agent of topic t is doing, as the view of what waits on the owner says it: as norn task list says it (see describeOpened), and
@@ -588,8 +588,8 @@ export class Handovers {
 
   // Keeps handback, what another topic has to tell topic to, until the agent of to is free to get it (see give). A session of the resident
   // agent of a direct chat stands for the resident, which outlives its sessions: what is for it waits in the inbox of its chat (see
-  // ResidentSessions.toInbox). Any other topic must take it (see takesHandovers): ready, or one whose agent exited idle, which starts
-  // again to get it (see Lifecycle.wake); and its task must be open. For one that does not, such as a topic that ended otherwise, nothing
+  // ResidentSessions.toInbox). Any other topic must keep it (see keepsHandbacks): ready, starting, or one whose agent exited idle, which
+  // starts again to get it (see Lifecycle.wake); and its task must be open. For one that does not, such as a topic that ended otherwise, nothing
   // is started or reopened: notGiven(why) is logged as a line of kind.
   handOver(
     to: Topic,
@@ -602,7 +602,7 @@ export class Handovers {
       return;
     }
     const drop = (why: string) => this.deps.store.log(kind, `${to.agentName}：${notGiven(why)}`);
-    if (!takesHandovers(to)) return drop('这个话题已经结束');
+    if (!keepsHandbacks(to)) return drop('这个话题已经结束');
     if (this.deps.tasks.get(this.deps.taskId(to)).state !== 'open') return drop('这个话题的任务已经结束');
     this.keepHandback(to, handback);
   }

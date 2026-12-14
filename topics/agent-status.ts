@@ -18,6 +18,9 @@ export const hasNewReplies = (t: Topic, replySeq: number | undefined): replySeq 
 // or Bridge closed the agent for sitting idle (see Topic.idleExited) and starts it again to give it what came (see Lifecycle.wake), as if
 // the agent had stayed. A topic that ended any other way takes nothing.
 export const takesHandovers = (t: Topic) => t.state === 'ready' || (t.state === 'closed' && Boolean(t.idleExited));
+// Whether topic t keeps what other topics give back for its agent: it takes handovers, or it is starting, as one that Bridge starts again
+// for something that came earlier is (see Lifecycle.wake); what comes meanwhile is given once its agent is ready, with the rest.
+export const keepsHandbacks = (t: Topic) => takesHandovers(t) || t.state === 'starting';
 
 // Whether the agent of topic t can get digests or handbacks now: idle, and no turn of the topic under way, which an open COT or a
 // marked message shows whatever the status says.

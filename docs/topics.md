@@ -1176,7 +1176,7 @@ Bridge 自己给 Agent 发 prompt 时也去掉（`Lifecycle.notIdle`，由 `Topi
 - `Messages.tell`：草稿的结果存到 `handbacks` 上，交给 Agent；不满足时不交（常驻会话例外，和以前一样）。
 - `ApiDigests`：`GET /api/topics/context` 列出、`?topicId=` 读得到、`POST /api/topics/digest` 接受这样的话题，任务已经结束的除外（`ApiDigests.live`）；每一项多一个 `running`（`state` 是 `ready`）。
 
-`Lifecycle.wake` 是重新启动的唯一入口。`Topics.sync` 每次轮询在 `ready` 话题的工作（转发回复、COT、交摘要）之后，对这台机器上每个有 `idleExited` 的话题调用它：这次轮询里转发的回复可能刚交回给一个空闲退出的话题。`wake` 要满足 `closed`、有 `idleExited`、`waitingHandovers` 为真；然后在话题队列里再看一次状态（一条消息可能已经让它启动了），经 `open` 启动，和消息带回话题走同一条路，启动后 Agent 空闲时由 `Handovers.give` 交给它。从轮询触发而不是在交东西的地方触发，是因为交东西的地方很多（`handOver`、`hold`、`tell`），而轮询本来就每 5 秒看一次每个话题；机器离线时不轮询，就等它回来；Bridge 重启后存着的东西也照样会被看到。
+`Lifecycle.wake` 是重新启动的唯一入口。`Topics.sync` 每次轮询在 `ready` 话题的工作（转发回复、COT、交摘要）之后，对这台机器上每个有 `idleExited` 的话题调用它：这次轮询里转发的回复可能刚交回给一个空闲退出的话题。`wake` 要满足 `closed`、有 `idleExited`、`waitingHandovers` 为真；然后在话题队列里再看一次状态（一条消息可能已经让它启动了），经 `open` 启动，和消息带回话题走同一条路，启动后 Agent 空闲时由 `Handovers.give` 交给它。启动期间（`starting`）再交回来的东西照样存到话题上（`keepsHandbacks`），和之前的一起交，不会因为话题这时不是 `ready` 而丢掉。从轮询触发而不是在交东西的地方触发，是因为交东西的地方很多（`handOver`、`hold`、`tell`），而轮询本来就每 5 秒看一次每个话题；机器离线时不轮询，就等它回来；Bridge 重启后存着的东西也照样会被看到。
 
 - 这台机器上有一个活着的 Agent 持有这个会话（例如所有者在终端里手动恢复了它）时不启动：`open` 会因为 `heldElsewhere` 拒绝，每次轮询都会再拒绝一次。等那个 Agent 走了再启动。
 - `open` 的失败通知传的是空函数，所以话题里不发提示；开它的话题照旧收到 `unstarted`。失败后话题是 `failed`，`idleExited` 已经在 `open` 里去掉了，不会每次轮询重试；存着的东西留在话题上，下一条消息启动后交给 Agent。
