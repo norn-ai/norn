@@ -1,4 +1,5 @@
 import test from 'node:test';
+import fs from 'node:fs';
 import { namingPrompt } from '../topics/worktree-branch.mjs';
 import { startableConfigs } from '../topics/agent-configs.ts';
 import { migrateScheduleRuns } from '../store/migration.ts';
@@ -1047,7 +1048,11 @@ test('the runs that the previous version left in its state file fail as interrup
     });
     f.store.save();
     const migrate = () => migrateScheduleRuns(f.store, (machine, ref) => f.runtimes.abandon(machine, ref));
+    const before = fs.readFileSync(f.store.file, 'utf8');
     await f.restartRuns(migrate);
+    // The state file as the previous version wrote it stays next to it, for a rollback.
+    const copy = f.store.file + '.before-session-runs';
+    assert.equal(fs.readFileSync(copy, 'utf8'), before);
     assert.deepEqual(
       [f.schedules.runs(timed.id), f.schedules.runs(triggered.id).slice(0, 1)].map((runs) =>
         runs.map((r) => [r.n, r.outcome, r.reason]),
@@ -1078,6 +1083,7 @@ test('the runs that the previous version left in its state file fail as interrup
     const told = f.posted.length;
     await f.restartRuns(migrate);
     await f.poll();
+    assert.equal(fs.readFileSync(copy, 'utf8'), before);
     assert.deepEqual(
       [f.posted.length, closed(f), f.schedules.runs(timed.id).length, f.schedules.runs(triggered.id).length],
       [told, ['a1'], 1, 2],

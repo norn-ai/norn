@@ -345,7 +345,7 @@ Bridge 启动 Codex 时不设沙箱、不要求批准，具体参数和原因见
 - 放这些东西（`Schedules.release`）不在任务的队列里做，每次结束的运行各放各的：机器迟迟不回答删工作目录时，进行中的运行照常处理事件，`norn task bind` 照常交接，别的结束的运行也照常放。同一次运行同时只有一个在放。没放完的由每 10 秒的检查和 Bridge 重启后接着放；失败了的等一段时间再试（1 分钟，每失败一次加倍，最长 1 小时），只在第一次失败时记一条错误日志。等待只记在内存里，Bridge 重启后从头算。
 - 运行的 Agent 用 `norn task bind` 绑定话题时，`AgentTasks` 把关联话题这一步交给 `Schedules.handOver`，在任务的队列里做，中间不会有超时之类的事结束这次运行：运行还在进行时才关联话题，关联好后这次运行立刻记为完成，结论是「已绑定到话题「<标题>」」，会话以放开（`release`）的方式结束，会话层不再跟随这个 Agent 但不关它，工作目录也留给话题。运行已经结束（包括会话还在关 Agent 的）时拒绝绑定，什么都不发，回答「这个 Agent 所属的自动化任务的独立运行已经结束，Agent 会随它关掉，不能绑定到话题」：这个 Agent 马上就会被关掉。
 - Bridge 重启后（`Schedules.start`，在会话层启动之后），有会话的运行在任务的队列里从记下的位置接着读；没有会话的运行在启动途中被打断了，按标签找出它可能已经打开的会话并关掉，运行记为「Bridge 重启，这次运行中断了」；`releasing` 里的接着放。
-- 从会话层之前的版本升级时，`migrateScheduleRuns`（`store/migration.ts`）在定时任务启动之前处理旧版本留下的 `active`：旧版本自己跟随 Agent，记的是 Agent 的引用（`agent`、`agentName` 等），会话层没有进程认得它。迁移把这个 Agent 交给运行时的 `abandon`，机器下一次轮询时关掉它（话题已经接管了这个 Agent 的除外，那时连工作目录也留给话题），再去掉旧字段。这样的运行没有会话，定时任务启动时就按上一条记为中断。
+- 从会话层之前的版本升级时，`migrateScheduleRuns`（`store/migration.ts`）在定时任务启动之前处理旧版本留下的 `active`：旧版本自己跟随 Agent，记的是 Agent 的引用（`agent`、`agentName` 等），会话层没有进程认得它。迁移先把状态文件原样复制到 `state.json.before-session-runs`（已经有这个文件时不覆盖），再把这个 Agent 交给运行时的 `abandon`，机器下一次轮询时关掉它（话题已经接管了这个 Agent 的除外，那时连工作目录也留给话题），再去掉旧字段。这样的运行没有会话，定时任务启动时就按上一条记为中断。组合根（`server/server.ts`）先重建接口运行的记录（`ApiRunRecords`，`tasks.db` 里的一个事务），再迁移状态文件：重建失败时控制面在状态文件改动之前就停下，下次启动两样都重做。
 - 谁占着运行的 Agent，由 `Schedules.holding` 问会话层（`Sessions.holding`），按会话的标签答出是哪个任务的第几次运行，见 [任务](tasks.md) 的「调用方是谁」。
 - `into` 模式在话题队列里依次读 `agent list`（Agent 为 `blocked` 时跳过）、发运行卡片、用 `Topics.prompt` 投递，所以和用户消息、轮询的回复转发都不会交错。话题已经结束时，`Schedules.comesBack`（`Lifecycle.continuable` 加上 `Lifecycle.comesBack`）决定是重新启动还是暂停；在队列外和队列里各看一次，因为排队时 Agent 可能刚因为空闲被关掉。
 

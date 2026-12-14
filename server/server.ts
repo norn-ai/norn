@@ -279,8 +279,13 @@ const agentSpecs = new AgentSpecs({
   project: (id) => store.data.projects.find((p) => p.id === id),
   log: sessionLog,
 });
-// The runs of schedules that the previous version followed itself cannot go on; their agents are closed by the next poll of their machine
-// (see migrateScheduleRuns).
+// The runs that the release before the session layer followed itself cannot go on; their agents are closed by the next poll of their
+// machine. The records of the runs through the interface are rebuilt first, in one transaction of tasks.db (see ApiRunRecords), and the runs
+// of the schedules in the state file after them (see migrateScheduleRuns): when the rebuild fails, the control plane stops before the state
+// file changes, and the next start does both.
+const apiRunRecords = new ApiRunRecords(path.join(dir, 'tasks.db'), (machineId, ref) =>
+  runtimes.abandon(machineId, ref),
+);
 migrateScheduleRuns(store, (machineId, ref) => runtimes.abandon(machineId, ref));
 // Its first check comes one interval after the start, once the apps have had time to connect. Each run of mode run is a session of its own.
 const schedules = new Schedules(store, {
@@ -295,10 +300,9 @@ const schedules = new Schedules(store, {
   send: (...args) => platforms.send(...args),
   members: (...args) => platforms.members(...args),
 });
-// The runs that services ask for through the interface, each a session of its own. Their records are rebuilt once from the table of an
-// earlier release, whose runs may still have agents to close (see ApiRunRecords).
+// The runs that services ask for through the interface, each a session of its own.
 const apiRuns = new ApiRuns(store, {
-  records: new ApiRunRecords(path.join(dir, 'tasks.db'), (machineId, ref) => runtimes.abandon(machineId, ref)),
+  records: apiRunRecords,
   sessions,
   agentSpecs,
   machine,
