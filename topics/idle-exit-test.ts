@@ -234,102 +234,95 @@ test('nothing is closed while something waits on the agent: a turn, a confirmati
   }
 });
 
-test('a topic does not exit while a topic that it asked or opened still works on something that it will tell it of: one that starts, or one whose agent the latest list did not find idle', async () => {
+// A topic that waits on another, which it asked or opened, need not stay to get what comes back: it exits idle like any other, and what
+// comes back is kept on it and starts its agent again in its session (see Lifecycle.wake).
+
+test('a topic that asked another exits idle while the other works, and is started again on its session and given the reply once free', async () => {
   const f = await idleFixture();
   const { t } = f;
   try {
     await f.send({ messageId: 'om_2', content: '评审一下' });
     const asked = f.store.data.topics[1];
     asked.askedBy = t.id;
-    asked.background = true;
     Object.assign(f.rt.agents[1], { status: 'working', stateSeq: 2 });
-    await f.idleFor(3 * hour);
-    assert.deepEqual([f.closed(), t.state], [[], 'ready']);
-    asked.state = 'starting';
-    await f.idleFor(hour);
-    assert.deepEqual(f.closed(), []);
-    // An opened topic counts like an asked one.
-    Object.assign(asked, { state: 'ready', askedBy: undefined, background: undefined, openedBy: t.id });
-    await f.idleFor(hour);
-    assert.deepEqual(f.closed(), []);
-    // Once its agent is idle, the topic that it opened has nothing more on the way: what it says from then on comes from a turn that
-    // someone else starts. The list that finds it idle comes first, and the next one closes the agent of the topic that opened it.
-    f.rt.agents[1].status = 'idle';
-    await f.idleFor(1);
-    await f.idleFor(1);
-    assert.deepEqual([f.closed(), t.state], [['a1'], 'closed']);
-  } finally {
-    f.close();
-  }
-});
-
-test('a topic that asked another stays until the reply of the turn that the other just finished is handed back, however long it waited', async () => {
-  const f = await idleFixture();
-  try {
-    // The asked topic is the older one, so that each list looks at it first.
-    const asked = f.t;
-    await f.send({ messageId: 'om_2', content: '请评审' });
-    const asker = f.store.data.topics[1];
-    Object.assign(asked, { askedBy: asker.id, background: true });
-    Object.assign(f.rt.agents[0], { status: 'working', stateSeq: 3 });
-    Object.assign(f.rt.agents[1], { session: 's-1', status: 'done', stateSeq: 2 });
-    await f.sync();
-    await f.idleFor(3 * hour);
-    assert.deepEqual(f.closed(), []);
+    await f.idleFor(2 * hour);
+    assert.deepEqual([f.closed(), t.state, asked.state], [['a1'], 'closed', 'ready']);
     f.rt.calls.length = 0;
-    // Its turn ends with a reply, which takes a while to read.
-    f.rt.replies.a1 = [{ seq: 1, text: '可以合并' }];
-    Object.assign(f.rt.agents[0], { status: 'done', stateSeq: 4, replySeq: 1 });
-    f.rt.on.replies = async (params, run) => {
-      await later(20);
-      return run(params);
-    };
+    f.launched.length = 0;
+    // The turn of the other ends with a reply: it is kept on the topic that asked, whose agent starts again in its session.
+    f.rt.replies.a2 = [{ seq: 1, text: '可以合并' }];
+    Object.assign(f.rt.agents[0], { status: 'done', stateSeq: 3, replySeq: 1 });
     await f.sync();
-    assert.deepEqual([f.closed(), asker.state], [[], 'ready']);
-    await f.sync();
-    assert.deepEqual([f.closed(), f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].agent)], [[], ['a2']]);
-  } finally {
-    f.close();
-  }
-});
-
-test('a topic that asked another stays until it is handed the notice that the turn the other just finished ended without a reply, however long it waited', async () => {
-  const f = await idleFixture();
-  try {
-    // The asked topic is the older one, so that each list looks at it first.
-    const asked = f.t;
-    await f.send({ messageId: 'om_2', content: '请评审' });
-    const asker = f.store.data.topics[1];
-    asked.askedBy = asker.id;
-    Object.assign(f.rt.agents[1], { session: 's-1', status: 'done', stateSeq: 2 });
-    await f.sync();
-    await f.send({ messageId: 'om_3', rootId: 'om_1', content: '请评审 MR !12' });
-    Object.assign(f.rt.agents[0], { status: 'working', stateSeq: 3 });
-    await f.idleFor(3 * hour);
-    assert.deepEqual(f.closed(), []);
-    f.rt.calls.length = 0;
-    // Its turn ends without a reply.
-    Object.assign(f.rt.agents[0], { status: 'done', stateSeq: 4 });
-    await f.sync();
-    await f.sync();
+    assert.deepEqual([t.state, t.agent, resumes(f)], ['ready', 'a3', ['s-1']]);
     await f.sync();
     assert.deepEqual(
-      [f.closed(), asker.state, prompts(f)],
-      [
-        [],
-        'ready',
-        [
-          [
-            'a2',
-            `[Bridge] 你在「个人助手」问的话题「${asked.title}」（话题 ID ${asked.id}）：Agent 结束了一轮，没有回复。`,
-          ],
-        ],
-      ],
+      prompts(f).map(([agent, text]) => [agent, text.includes('可以合并')]),
+      [['a3', true]],
     );
   } finally {
     f.close();
   }
 });
+
+test('a topic that asked another exits idle while the other works, and is started again on its session and given the notice that the turn of the other ended without a reply', async () => {
+  const f = await idleFixture();
+  const { t } = f;
+  try {
+    await f.send({ messageId: 'om_2', content: '请评审' });
+    const asked = f.store.data.topics[1];
+    asked.askedBy = t.id;
+    await f.send({ messageId: 'om_3', rootId: 'om_2', content: '请评审 MR !12' });
+    Object.assign(f.rt.agents[1], { status: 'working', stateSeq: 3 });
+    await f.idleFor(2 * hour);
+    assert.deepEqual([f.closed(), t.state], [['a1'], 'closed']);
+    f.rt.calls.length = 0;
+    f.launched.length = 0;
+    // The turn of the other ends without a reply, which two lists confirm.
+    Object.assign(f.rt.agents[0], { status: 'done', stateSeq: 4 });
+    await f.sync();
+    await f.sync();
+    assert.deepEqual([t.state, t.agent, resumes(f)], ['ready', 'a3', ['s-1']]);
+    await f.sync();
+    assert.deepEqual(prompts(f), [
+      [
+        'a3',
+        `[Bridge] 你在「个人助手」问的话题「${asked.title}」（话题 ID ${asked.id}）：Agent 结束了一轮，没有回复。`,
+      ],
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
+test('a topic that opened another exits idle while the other works, and is started again on its session and given the notice of what happened to the other once free', async () => {
+  const f = await idleFixture();
+  const { t } = f;
+  try {
+    await f.send({ messageId: 'om_2', content: '修登录' });
+    const opened = f.store.data.topics[1];
+    opened.openedBy = t.id;
+    Object.assign(f.rt.agents[1], { status: 'working', stateSeq: 2 });
+    await f.idleFor(2 * hour);
+    assert.deepEqual([f.closed(), t.state], [['a1'], 'closed']);
+    f.rt.calls.length = 0;
+    f.launched.length = 0;
+    // The agent of the other waits in its terminal, which two lists confirm.
+    Object.assign(f.rt.agents[0], { status: 'blocked', stateSeq: 3 });
+    await f.sync();
+    await f.sync();
+    assert.deepEqual([t.state, t.agent, resumes(f)], ['ready', 'a3', ['s-1']]);
+    await f.sync();
+    assert.deepEqual(prompts(f), [
+      [
+        'a3',
+        `[Bridge] 你开的话题「${opened.title}」（话题 ID ${opened.id}）：Agent 正在终端里等待操作，要所有者到终端里处理。`,
+      ],
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
 test('the topic that opened or asked a topic whose agent exits idle hears nothing of it: the agent did not go unexpectedly, and the task goes on', async () => {
   const f = await idleFixture();
   try {

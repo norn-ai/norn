@@ -199,8 +199,9 @@ export class Lifecycle {
   // turn that ended without a reply told. Every change of the agent changes its stateSeq and so starts the time again, which covers a turn
   // that someone typed into its terminal too; the prompts of Bridge start it again where they are given (see notIdle). A turn counts until
   // its reply is relayed, which hands the reply to the topic that asked t, if any, or, for a turn that the topic that opened or asked t
-  // waits on and that ended without a reply, until that topic is told so (see AwaitedTurns), so that topic never sees t idle before it has
-  // what came of the turn (see awaitsTopic). On disk, so that a restart of Bridge does not start the time again.
+  // waits on and that ended without a reply, until that topic is told so (see AwaitedTurns), so that the view of what the owner waits on
+  // never takes t for done before that topic has what came of the turn (see Handovers.owesReply). On disk, so that a restart of Bridge does
+  // not start the time again.
   watchIdle(t: Topic, agent: AgentState | undefined) {
     if (!agent || !idleAgent(agent)) return this.notIdle(t);
     if (hasNewReplies(t, agent.replySeq) || silentTurns(t, agent).length) return this.notIdle(t);
@@ -226,30 +227,17 @@ export class Lifecycle {
     return !this.waitsOnAgent(t, agent);
   }
 
-  // Whether something waits on the agent of ready topic t, as agent shows it, which closing the agent would drop or leave without the
-  // agent it is for: a turn under way or a confirmation (see free), a request card, digests or what other topics gave back (see
-  // waitingHandovers), an end that the agent asked for, a reply that is not relayed yet, a schedule that it submitted and whose card can
-  // still be clicked, a topic that it asked or opened and that works on something that it will tell t of (see awaitsTopic), or a draft
-  // that the owner still decides on, whose outcome goes back to the agent (see draftsWaiting). The drafts are read from the task core,
-  // so they come last.
+  // Whether something waits on the agent of ready topic t, as agent shows it, which closing the agent would drop: a turn under way or a
+  // confirmation (see free), a request card, digests or what other topics gave back (see waitingHandovers), an end that the agent asked
+  // for, a reply that is not relayed yet, a schedule that it submitted and whose card can still be clicked, or a draft that the owner still
+  // decides on, whose outcome goes back to the agent (see draftsWaiting). The drafts are read from the task core, so they come last. A topic
+  // that t asked or opened and that still works is not among them: what comes back from it later is kept on t, whose agent then starts again
+  // to get it (see wake).
   waitsOnAgent(t: Topic, agent: AgentState) {
     if (!free(t, agent) || t.cards?.length || waitingHandovers(t) || t.endRequest) return true;
     if (hasNewReplies(t, agent.replySeq)) return true;
     if (t.proposal && this.deps.now() < t.proposal.expiresAt) return true;
-    return this.awaitsTopic(t) || this.deps.draftsWaiting(t);
-  }
-
-  // Whether a topic that topic t asked (see Topic.askedBy), opened (see Topic.openedBy) or sent a message that it did not ask for (see
-  // Topic.pendingHandbacks and AgentTasks.continueAsked) works on something that it will tell t of: it starts, or it is ready and the
-  // latest list of its machine did not find its agent idle (see watchIdle), which it does not until its reply went to t, or for a topic that
-  // t asked or opened, the notice that its turn ended without one. Once that agent is idle, what the topic says next comes from a turn that
-  // someone else starts, which t need not stay for.
-  awaitsTopic(t: Topic) {
-    return this.deps.store.data.topics.some(
-      (x) =>
-        (x.askedBy === t.id || x.openedBy === t.id || x.pendingHandbacks?.includes(t.id)) &&
-        (x.state === 'starting' || (x.state === 'ready' && !x.idleSince)),
-    );
+    return this.deps.draftsWaiting(t);
   }
 
   // In the queue of ready topic t, whose agent a list found due to exit (see idleExitDue): a fresh list confirms it, then the agent is

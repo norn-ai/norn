@@ -349,8 +349,9 @@ Bridge 回复话题线程（`Platforms.reply`）直接调用飞书的回复接�
 - Agent 要求结束任务、这一轮还没结束；
 - 有回复还没转发到话题里；
 - Agent 提交的定时任务卡片还没过期；
-- Agent 起草的以所有者身份发出的消息还在等所有者（等确认、正在发送，或者发送失败等所有者处理），它的结果要交回给 Agent（见 [以所有者身份发消息](messages.md)）；
-- 它用 `norn task ask` 问的、用 `norn task open` 开的，或者用 `norn task ask --topic` 发过一条消息、还没拿到回复的话题还在做事：在启动，或者 Agent 不空闲。那个话题的 Agent 空闲以后，它再说什么都要等别人让它开始新的一轮，就不再等它。
+- Agent 起草的以所有者身份发出的消息还在等所有者（等确认、正在发送，或者发送失败等所有者处理），它的结果要交回给 Agent（见 [以所有者身份发消息](messages.md)）。
+
+它用 `norn task ask` 问的、用 `norn task open` 开的，或者用 `norn task ask --topic` 发过消息的话题还在做事时，照样关：那个话题之后交回来的回复和通知存在这个话题上，Bridge 恢复会话、重新启动它的 Agent 再交给它（见下面「关掉之后」）。提问的一方不用为了等结果一直开着。
 
 **关掉之后。** Bridge 经运行时关掉 Agent，话题结束：
 
@@ -358,7 +359,7 @@ Bridge 回复话题线程（`Platforms.reply`）直接调用飞书的回复接�
 - 日志里记一行「<Agent 名>：空闲 2 小时，Agent 已退出，下一条消息会恢复会话」。
 - 话题的附件留着，恢复的会话里提到的文件还在；和工作目录一起在 7 天后清理（见 [清理](#清理)）。
 - 下一条消息（包括定时任务的运行和 `norn task ask --topic`）照常重新启动 Agent 并恢复会话，见 [继续做](#继续做)。会话恢复不了时和别的结束的话题一样，启动新的会话并提示「未能恢复」。
-- 之后交给这个话题的东西照样交得到，和 Agent 还开着时一样：助手转来的摘要（任务还开着时 `/api/topics/context` 照样列出这个话题，见 [助手转交的飞书消息](api.md#助手转交的飞书消息)）、它问的话题的回复、它开的话题的进展通知、它起草的消息的结果。这些先存在话题上，Bridge 随后恢复会话、重新启动 Agent，Agent 空闲时交给它；话题里不发提示，因为没有人在话题里说话。例如助手把同事的消息转给一个 3 小时前就安静下来的话题，或者 A 问过 B、两个都退出了，后来所有者在 B 的话题里接着做，B 的新回复交回给 A。
+- 之后交给这个话题的东西照样交得到，和 Agent 还开着时一样：助手转来的摘要（任务还开着时 `/api/topics/context` 照样列出这个话题，见 [助手转交的飞书消息](api.md#助手转交的飞书消息)）、它问的话题的回复、它开的话题的进展通知、它起草的消息的结果。这些先存在话题上，Bridge 随后恢复会话、重新启动 Agent，Agent 空闲时交给它；话题里不发提示，因为没有人在话题里说话。例如助手把同事的消息转给一个 3 小时前就安静下来的话题；A 问了 B，B 做了 3 个小时，A 在这期间空闲退出，B 的回复交回给 A 时 A 重新启动；或者 A 问过 B、两个都退出了，后来所有者在 B 的话题里接着做，B 的新回复交回给 A。
 - 为这些东西重新启动失败时，话题和别的启动失败的话题一样等下一条消息，存着的东西留到那时交给 Agent；话题里同样不提示，原因在日志里。别的原因结束的话题（Agent 意外退出、所有者 `/release` 等）不接收这些东西，和以前一样。
 
 ## 开话题
@@ -1144,13 +1145,13 @@ Claude 在 auto 模式下由分类器直接放行或拒绝大多数操作，仍�
 - Agent 空闲、`stateSeq` 变了：重新记下。Agent 的状态每变一次 `stateSeq` 就变，所以 Agent 在两次轮询之间做完一轮（包括终端里有人直接打字）也会重新计时。
 - Agent 不空闲、有回复还没转发、有一轮没有回复地结束而还没交回，或者列表里没有它：去掉。
 
-一轮的回复转发完才算空闲，是因为转发时回复同时交回给问它的话题（见 [任务](tasks.md) 的「回复怎么回来」）；问它的话题看到它空闲时，回复一定已经在自己的 `handbacks` 上了（见下面的 `awaitsTopic`）。没有回复的一轮同理：「没有回复」的通知要连续两次轮询才交回，交回之前这个话题不算空闲，问它或开它的话题看到它空闲时，通知已经在自己的 `handbacks` 上了。
+一轮的回复转发完才算空闲，是因为转发时回复同时交回给问它的话题（见 [任务](tasks.md) 的「回复怎么回来」）；没有回复的一轮同理：「没有回复」的通知要连续两次轮询才交回，交回之前这个话题不算空闲。`norn task waiting` 按 `idleSince` 判断被问的话题还欠不欠一条回复（`Handovers.owesReply`），这样它不会在回复或通知交回之前就当这个话题已经答完了。
 
 Bridge 自己给 Agent 发 prompt 时也去掉（`Lifecycle.notIdle`，由 `Topics.turnStarted` 在 `Topics.forward` 和 `Handovers.give` 发出之后调用）：prompt 刚发出时的列表里 Agent 可能还是原来的状态和 `stateSeq`，而后台话题没有 COT 和表情能说明这一轮在进行。话题重新启动时（`Lifecycle.open`）也去掉，新的 Agent 从头算。`idleSince` 存在状态文件里，Bridge 重启后接着算；旧的状态文件没有它，从升级后的第一次轮询算起。
 
-**判断。** `idleExitDue` 要满足：话题 `ready`；`comesBack`（`restarts`：经过路由、不是接管、不是常驻会话，和 `continuable` 用同一个判断；而且 `resumable` 能拿出记下的会话）；`idleSince` 的 `stateSeq` 等于这次列表里的、时间已经满 2 小时；`waitsOnAgent` 为否。`waitsOnAgent` 依次看：`free`（空闲、没有请求、没有 COT、没有表情）、请求卡片、`waitingHandovers`（摘要和 `handbacks`）、`endRequest`、`replySeq` 和话题已转发的序号是否相同、没过期的 `proposal`、`awaitsTopic`（`askedBy`、`openedBy` 或 `pendingHandbacks` 里有这个话题的 ID、状态是 `starting`，或者 `ready` 而没有 `idleSince`），最后是 `Topics.draftsWaiting`：话题任务里发往 `as-owner` 的交付是 `awaiting`、`sending` 或 `failed`。草稿要读任务库，所以放在最后，只有空闲满 2 小时的话题才读到这一步。
+**判断。** `idleExitDue` 要满足：话题 `ready`；`comesBack`（`restarts`：经过路由、不是接管、不是常驻会话，和 `continuable` 用同一个判断；而且 `resumable` 能拿出记下的会话）；`idleSince` 的 `stateSeq` 等于这次列表里的、时间已经满 2 小时；`waitsOnAgent` 为否。`waitsOnAgent` 依次看：`free`（空闲、没有请求、没有 COT、没有表情）、请求卡片、`waitingHandovers`（摘要和 `handbacks`）、`endRequest`、`replySeq` 和话题已转发的序号是否相同、没过期的 `proposal`，最后是 `Topics.draftsWaiting`：话题任务里发往 `as-owner` 的交付是 `awaiting`、`sending` 或 `failed`。草稿要读任务库，所以放在最后，只有空闲满 2 小时的话题才读到这一步。
 
-`awaitsTopic` 看的是另一个话题最近一次轮询记下的 `idleSince`，那个话题可能在另一台机器上。它的 `idleSince` 要等这一轮的回复转发完、或者「没有回复」的通知交回之后才记下，而这时回复或通知已经在这个话题的 `handbacks` 上，这个话题就有东西在等；所以不会出现「它已经空闲、回复或通知却还没交回来」的时刻，问它或开它的话题不会在这之间被关掉。
+它问的、开的话题还在不在做事不看。以前看（`awaitsTopic`），让提问的一方为了等结果一直开着；现在之后交回来的东西存在它上面，由 `wake` 重新启动它（见下面「之后交给它的东西」），和会话层的设计一样：交给一个已经退出的会话的东西会先恢复它，所以等结果的一方不用一直开着。
 
 **关掉。** 满足时 `Topics.sync` 把 `exitIdle` 排进话题队列，放在这次轮询的其他工作（转发回复、COT、交摘要）之后。`exitIdle` 在队列里：
 
