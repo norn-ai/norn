@@ -1,5 +1,5 @@
-import type { MachineRuntime } from '../machines/machine-runtime.ts';
-import type { AgentState } from '../machines/runtime.ts';
+import type { MachineRuntime } from './machine-runtime.ts';
+import type { AgentState } from './runtime.ts';
 import type { Machine } from '../store/state.ts';
 
 // What Bridge reads from the state that the runtime reports of an agent (see AgentState in runtime.ts), whatever holds the agent: a Feishu

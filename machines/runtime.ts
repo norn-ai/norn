@@ -61,7 +61,7 @@ export type AgentStatus = (typeof agentStatuses)[number];
 //   counters growing across a restart and a live handoff (since herdrnet 9d0d78a9): it starts them above every value that it handed out
 //   before and counts each agent that it brings back as one change; it keeps no earlier replies or tool calls then, and the next ones have
 //   greater seqs. The contract still lets a runtime start counting again: a counter lower than one that norn saw before means that it did,
-//   and norn reads on from there (see readNew in sessions/agent-state.ts).
+//   and norn reads on from there (see readNew in machines/agent-state.ts).
 export type AgentState = {
   ref: string;
   kind?: string;
@@ -161,7 +161,7 @@ export type Runtime = {
   // see the agent start within its wait, the prompt rejects with prompt_not_started. It resolves to the agent once it started, with a
   // stateSeq lower than that of any later state of the agent and not lower than that of a state in which the agent was idle or done before
   // the prompt: the turn of the prompt has ended once the agent is idle or done with a greater stateSeq and waits for no answer (see
-  // turnEnded in sessions/agent-state.ts).
+  // turnEnded in machines/agent-state.ts).
   prompt(params: Timed<{ agent: string; text: string }>): Promise<AgentState>;
   // The replies and the tool call events of agent agent after seq after, or all that the runtime keeps without after, oldest first.
   replies(params: Timed<{ agent: string; after?: number }>): Promise<AgentReply[]>;

@@ -1,4 +1,4 @@
-import { SteadyWatch, turnEnded } from '../sessions/agent-state.ts';
+import { SteadyWatch, turnEnded } from '../machines/agent-state.ts';
 import type { AgentState } from '../machines/runtime.ts';
 import type { AwaitedTurn, Topic } from '../store/state.ts';
 import type { OpenedEvent } from './opened-topics.ts';

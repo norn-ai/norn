@@ -1,4 +1,4 @@
-import { turnEnded } from '../sessions/agent-state.ts';
+import { turnEnded } from '../machines/agent-state.ts';
 import { brief } from './notices.ts';
 import type { Store } from '../store/core.ts';
 import type { App, Reaction, Topic } from '../store/state.ts';

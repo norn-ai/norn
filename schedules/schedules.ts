@@ -16,7 +16,7 @@ import {
   finalReply,
   removeTemporaryWorkspace,
 } from '../topics/independent-run.ts';
-import { SteadyWatch, claimedAgent, confirmedGone, turnEnded, waits } from '../sessions/agent-state.ts';
+import { SteadyWatch, claimedAgent, confirmedGone, turnEnded, waits } from '../machines/agent-state.ts';
 import type { Store, Operations } from '../store/core.ts';
 import type { Owner } from '../sessions/owners.ts';
 import type {

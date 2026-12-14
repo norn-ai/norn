@@ -242,7 +242,7 @@ Agent 要把一件事交给新的 Agent 另外做时，`norn task open` 在 `--c
 
 - **哪些消息算。** 被问（`askedBy`）或被开（`openedBy`）的话题里，Bridge 交给它的 Agent 的每一条消息都算，不论是提请求的 Agent 的、所有者的、群成员的，还是 `Handovers.give` 交出的摘要和别的话题交回的内容。被问的话题每一轮的最终回复本来就都交回提请求的话题，没有回复的一轮现在也交回；被开的话题的回复不交回，没有回复的一轮交回开它的一方。别的话题不跟踪。`ask --topic` 发给没问过它的话题（`pendingHandbacks`）的消息不在此列，这种话题一轮没有回复时，发消息的一方仍然收不到东西。
 - **怎么判断。** 消息送到时（`Topics.forward` 或 `Handovers.give` 的 prompt 成功之后，都经过 `Topics.turnStarted`），`AwaitedTurns.started` 在话题的 `awaitedTurns` 上记一条：prompt 返回的 `stateSeq`，和那时 Agent 的 `replySeq`。之后某次轮询里，这一轮按 `turnEnded` 结束了（空闲、没有在等回答的请求、`stateSeq` 比记下的大），`replySeq` 却还是记下的值，就是没有回复。
-- **两次轮询才算。** Herdr 从屏幕上看出 Agent 空闲，从 Stop hook 得知回复，所以空闲可能比回复早一次轮询出现。只看一次轮询，会把一个回复晚到一步的一轮当成没有回复。所以要连续两次轮询在同一个 `stateSeq` 上都看到没有回复才算，用的是判断卡住的同一个机制（`sessions/agent-state.ts` 的 `SteadyWatch`）。第二次轮询带来了回复的，回复照常交回，不发通知。
+- **两次轮询才算。** Herdr 从屏幕上看出 Agent 空闲，从 Stop hook 得知回复，所以空闲可能比回复早一次轮询出现。只看一次轮询，会把一个回复晚到一步的一轮当成没有回复。所以要连续两次轮询在同一个 `stateSeq` 上都看到没有回复才算，用的是判断卡住的同一个机制（`machines/agent-state.ts` 的 `SteadyWatch`）。第二次轮询带来了回复的，回复照常交回，不发通知。
 - **每条消息各有结果。** 每条消息记一条，所以前后几条消息各自得到自己的结果：有回复的交回回复，没有回复的交回通知。几条消息在同一个状态上一起结束（Agent 在一轮里一起处理了它们），算同一轮，只通知一次。
 - **只通知一次。** 通知的 ID 是话题 ID、`silent` 和这一轮结束时的 `stateSeq`。交出通知之后，这一轮的记录从话题上去掉（落盘），所以之后的轮询和 Bridge 重启都不会再通知；交出和去掉记录之间 Bridge 停了，重启后会再交一次同一个 ID，还在等的通知里已经有它，不会记两次。话题重新启动时（`Lifecycle.open`）记录清空：那是上一个 Agent 的轮次。
 - **提请求的一方等得到。** 这一轮的记录还在（没有回复、还没通知）时，`Lifecycle.watchIdle` 不把这个话题记为空闲（`idleSince`），所以提请求的话题的 `awaitsTopic` 仍然为真，它不会在通知交回之前因为空闲 2 小时被关掉。否则空闲会比通知早一次轮询记下，问它的话题如果在另一台机器上、或者轮询的先后不巧，就可能在这之间被关掉，再因为通知交回而重新启动。
@@ -339,7 +339,7 @@ Agent 要把一件事交给新的 Agent 另外做时，`norn task open` 在 `--c
 
 ### 实现
 
-`tasks/waiting.ts` 的 `Waiting` 把各模块的回答放在一起，不引用它们的类，和 `sessions/owners.ts` 一样由组合根（`server/server.ts`）把来源按顺序交给它：在等所有者的是 `RequestCards.stuckAgents` 和 `RequestCards.waitingCards`（`topics/request-cards.ts`）、`Messages.waitingDrafts`（`messages/messages.ts`）、`AgentSchedules.waitingProposals`（`schedules/agent-schedules.ts`）；所有者在等的是 `Handovers.openInDirectChats` 和 `Handovers.unansweredAsks`（`topics/handovers.ts`）。每个模块只回答自己的记录。`Waiting.counts` 判断一个话题算不算来源，`Waiting.allowCaller` 判断调用方。Agent 读到的文字是 `tasks/waiting-lines.ts` 的 `waitingLines`，单独成一个文件，是因为 `norn task` 在 Agent 的机器上运行，只要文字，不要控制面上的视图和调用方检查。卡住的判断用 `SteadyWatch.seenAt`（`sessions/agent-state.ts`）：最近一次轮询看到的阻塞的 `stateSeq` 等于话题上记下的、已经提示过的 `blockedSeq`。
+`tasks/waiting.ts` 的 `Waiting` 把各模块的回答放在一起，不引用它们的类，和 `sessions/owners.ts` 一样由组合根（`server/server.ts`）把来源按顺序交给它：在等所有者的是 `RequestCards.stuckAgents` 和 `RequestCards.waitingCards`（`topics/request-cards.ts`）、`Messages.waitingDrafts`（`messages/messages.ts`）、`AgentSchedules.waitingProposals`（`schedules/agent-schedules.ts`）；所有者在等的是 `Handovers.openInDirectChats` 和 `Handovers.unansweredAsks`（`topics/handovers.ts`）。每个模块只回答自己的记录。`Waiting.counts` 判断一个话题算不算来源，`Waiting.allowCaller` 判断调用方。Agent 读到的文字是 `tasks/waiting-lines.ts` 的 `waitingLines`，单独成一个文件，是因为 `norn task` 在 Agent 的机器上运行，只要文字，不要控制面上的视图和调用方检查。卡住的判断用 `SteadyWatch.seenAt`（`machines/agent-state.ts`）：最近一次轮询看到的阻塞的 `stateSeq` 等于话题上记下的、已经提示过的 `blockedSeq`。
 
 常驻 Agent 每个新会话的第一条消息带着同一份视图（见 [常驻 Agent](resident.md) 的「新会话的第一条消息」），由 `Topics` 的依赖 `waiting` 取 `Waiting.view`，不经过调用方检查：那是 Bridge 自己交给常驻会话的。
 

@@ -1,4 +1,4 @@
-import { claimedAgent, idleAgent } from '../sessions/agent-state.ts';
+import { claimedAgent, idleAgent } from '../machines/agent-state.ts';
 import type { AgentState } from '../machines/runtime.ts';
 import type { Topic } from '../store/state.ts';
 

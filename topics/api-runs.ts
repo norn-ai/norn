@@ -7,7 +7,7 @@ import {
   finalReply,
   removeTemporaryWorkspace,
 } from './independent-run.ts';
-import { SteadyWatch, claimedAgent, confirmedGone, turnEnded, waits } from '../sessions/agent-state.ts';
+import { SteadyWatch, claimedAgent, confirmedGone, turnEnded, waits } from '../machines/agent-state.ts';
 import type { Operations, Store } from '../store/core.ts';
 import type { ApiRunRecords } from './api-run-records.ts';
 import type { ApiRun, ApiRunFailure, AgentConfig, Kind, Machine, Project } from '../store/state.ts';

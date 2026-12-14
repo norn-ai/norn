@@ -14,7 +14,7 @@ import {
   residentConfig,
   chosenConfig,
 } from './agent-configs.ts';
-import { confirmedGone, heldAgent, idleAgent } from '../sessions/agent-state.ts';
+import { confirmedGone, heldAgent, idleAgent } from '../machines/agent-state.ts';
 import { linked, free, hasNewReplies } from './agent-status.ts';
 import { waitingHandovers } from './handovers.ts';
 import { silentTurns } from './awaited-turns.ts';

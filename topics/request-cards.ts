@@ -1,5 +1,5 @@
 import { title, check, answered, pending, answerOf, settled, expired, failed } from '../feishu/request-cards.ts';
-import { SteadyWatch, waits } from '../sessions/agent-state.ts';
+import { SteadyWatch, waits } from '../machines/agent-state.ts';
 import { linked } from './agent-status.ts';
 import { brief, toast } from './notices.ts';
 import type { Store } from '../store/core.ts';

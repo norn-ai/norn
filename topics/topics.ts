@@ -9,7 +9,7 @@ import { openToMembers, roleOf, senderOf, senderTag } from './access.ts';
 import { threadSinkName } from './thread-sink.ts';
 import { rotationAt } from './resident.ts';
 import type { LaunchKnowledgeBase } from './agent-start.ts';
-import { readNew, turnEnded, idleAgent } from '../sessions/agent-state.ts';
+import { readNew, turnEnded, idleAgent } from '../machines/agent-state.ts';
 import { callerRef } from '../sessions/owners.ts';
 import type { Owner, OwnerLookup } from '../sessions/owners.ts';
 import { linked, free, hasNewReplies } from './agent-status.ts';
