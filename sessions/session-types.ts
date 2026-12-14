@@ -1,0 +1,62 @@
+import type { AgentRequest, Cursor, Input, StartSpec } from '../machines/agent-runtime.ts';
+
+// The session layer's types: the shapes of the layered design (the session layer, section 二), the part of them that is used so far.
+
+export type SessionId = string;
+export type { AgentRequest, Cursor, Input, StartSpec };
+
+// What a session is for and where it runs: its title, the labels that the layers above give it (kept and filtered on, never read here), and
+// the machine and the start of its agent, kept as they are given and used again whenever the agent starts again.
+export type SessionSpec = {
+  title: string;
+  labels?: Record<string, string>;
+  agent: { machine: string; start: StartSpec };
+};
+
+// Who gets what a session does: an external consumer, which reads it with Sessions.events under its name.
+export type Consumer = { external: string };
+
+// What happens in a session:
+// - turn.started: the agent began a turn, with the inputs given in it; a turn that someone typed in the terminal has none.
+// - reply: what the agent said.
+// - request.opened / request.closed: a request that the agent waits on, and its end.
+// - stuck: the agent waits on a confirmation in its terminal (terminal), or the machine is offline and the inputs wait for it to come back
+//   (machine_offline).
+// - turn.ended: the turn of inputs ended; replied tells whether the agent said anything in it.
+// - failed: inputs that will not be answered: the process exited in their turn (exited), the session closed before their answer (closed),
+//   the agent could not be started for them (start_failed), or it is not known whether they reached the agent, which never gets them twice
+//   (not_delivered).
+// - closed: the session ended; nothing comes after it.
+export type SessionEventBody =
+  | { type: 'turn.started'; inputs: string[] }
+  | { type: 'reply'; text: string }
+  | { type: 'request.opened'; request: AgentRequest }
+  | { type: 'request.closed'; request: string; how: 'answered' | 'withdrawn' }
+  | { type: 'stuck'; reason: 'terminal' | 'machine_offline' }
+  | { type: 'turn.ended'; inputs: string[]; replied: boolean }
+  | { type: 'failed'; inputs: string[]; reason: 'exited' | 'closed' | 'start_failed' | 'not_delivered' }
+  | { type: 'closed'; reason: string };
+export type SessionEventType = SessionEventBody['type'];
+export type SessionEvent = { session: SessionId; at: number; cursor: Cursor } & SessionEventBody;
+
+// starting: the agent starts or starts again; working: it works on a turn; idle: it runs and has nothing to do; waiting: it waits on a
+// request; stuck: it waits on its terminal, or its machine is offline; suspended: its process exited, and the next input starts it again;
+// closed: the session ended.
+export type SessionStatus = 'starting' | 'working' | 'idle' | 'waiting' | 'stuck' | 'suspended' | 'closed';
+
+// A session as it is now, for showing and looking up; what happens in it is told by its events.
+// - current: the inputs of the turn under way; queued: those that wait to be given.
+// - conversation: the id of the agent's conversation, with which the agent starts again and its transcript is read.
+// - lastActiveAt: the latest input, event or change of its agent.
+export type SessionState = {
+  session: SessionId;
+  spec: SessionSpec;
+  status: SessionStatus;
+  current: string[];
+  queued: string[];
+  requests: AgentRequest[];
+  consumers: { consumer: Consumer; types: SessionEventType[] }[];
+  conversation?: string;
+  createdAt: number;
+  lastActiveAt: number;
+};

@@ -1,0 +1,674 @@
+import { enqueue, uuid } from '../store/core.ts';
+import { SessionStore } from './session-store.ts';
+import type { AgentRuntime, DeliverResult, RuntimeEvent } from '../machines/agent-runtime.ts';
+import type { InputRecord, InputState, SessionRecord } from './session-store.ts';
+import type {
+  Consumer,
+  Cursor,
+  Input,
+  SessionEvent,
+  SessionEventBody,
+  SessionEventType,
+  SessionId,
+  SessionSpec,
+  SessionState,
+  SessionStatus,
+} from './session-types.ts';
+
+// The session layer of the layered design (section 二): lasting agent sessions on top of the runtime layer (see machines/agent-runtime.ts),
+// which it is the only part to call. A session keeps going while its agent's process exits and starts again; inputs go into its inbox, wait
+// there for the agent to be free, and each gets exactly one outcome; what happens in it goes to the consumers that subscribed to it.
+//
+// Everything is on disk (see session-store.ts). The events of each machine's runtime are taken one at a time, and each changes the records
+// together with the cursor of the runtime's stream, so a restart of the control plane neither takes an event twice nor loses one. Inputs on
+// their way to the agent carry the id of the runtime input that carries them, which the runtime delivers at most once, so after a restart
+// they are delivered again under the same id and never typed twice.
+//
+// What it knows nothing of: agent configurations, roles and skills, Feishu, schedules, HTTP. The labels of a session and the names of the
+// consumers come from the layers above, which this keeps and filters on without reading them.
+
+// How long the sessions that ended, with their events, are kept.
+export const retentionMs = 7 * 24 * 3600000;
+// How many events a stream reads from the records at a time.
+const readLimit = 100;
+// How many events of a process that no session holds yet are kept in memory (see keep).
+const keptLimit = 100;
+// What joins the texts of inputs that go to the agent together.
+const inputSeparator = '\n\n';
+
+const eventTypes: SessionEventType[] = [
+  'turn.started',
+  'reply',
+  'request.opened',
+  'request.closed',
+  'stuck',
+  'turn.ended',
+  'failed',
+  'closed',
+];
+
+const coded = (code: string, message: string) => Object.assign(Error(message), { code });
+
+type Deps = {
+  // The runtime of machine machine.
+  runtime: (machine: string) => AgentRuntime;
+  // The path of the database that keeps the records.
+  database: string;
+  now?: () => number;
+  log?: (line: string, level?: 'info' | 'error') => void;
+};
+
+// The status of session s, for showing; what happens in it is told by its events.
+function statusOf(s: SessionRecord): SessionStatus {
+  if (s.closedAt !== undefined) return 'closed';
+  if (s.starting) return 'starting';
+  if (s.stuck) return 'stuck';
+  if (!s.process) return 'suspended';
+  if (s.requests.length) return 'waiting';
+  if (s.inTurn) return 'working';
+  return 'idle';
+}
+
+function checkedSpec(spec: SessionSpec) {
+  const valid =
+    typeof spec?.title === 'string' &&
+    typeof spec.agent?.machine === 'string' &&
+    typeof spec.agent.start === 'object' &&
+    (spec.labels === undefined || Object.values(spec.labels).every((value) => typeof value === 'string'));
+  if (!valid) throw coded('invalid_params', '会话的参数不完整');
+  return spec;
+}
+
+export class Sessions {
+  #deps: Deps;
+  #store: SessionStore;
+  #now: () => number;
+  // In memory: the queue of each session, so that what is done for one session (delivering, starting its agent, closing) never overlaps.
+  #queues = new Map<string, Promise<unknown>>();
+  // In memory: the work under way, which settled waits for.
+  #pending = new Set<Promise<unknown>>();
+  // In memory: the reading of the stream of each machine's runtime.
+  #loops = new Map<string, AbortController>();
+  // In memory: the events of processes that no session holds yet (see keep).
+  #kept = new Map<string, RuntimeEvent[]>();
+  // In memory: the readers of the consumers' streams that wait for the next event.
+  #waiters = new Set<() => void>();
+  #stopped = false;
+
+  constructor(deps: Deps) {
+    this.#deps = deps;
+    this.#store = new SessionStore(deps.database);
+    this.#now = deps.now ?? Date.now;
+  }
+
+  // Goes on from where the records are: reads the stream of every machine that has sessions from the cursor taken last, and gives the agents
+  // the inputs that wait, among them those whose delivery a stop cut short.
+  start() {
+    for (const machine of this.#store.machinesInUse()) this.#follow(machine);
+    for (const s of this.#store.sessions()) {
+      if (s.closedAt === undefined) this.#schedule(s.id);
+    }
+  }
+
+  // Stops reading the runtimes and ends the consumers' streams. Work under way is left as it is; the records let the next Sessions go on.
+  async stop() {
+    this.#stopped = true;
+    for (const controller of this.#loops.values()) controller.abort();
+    this.#loops.clear();
+    this.#wake();
+  }
+
+  // Resolves once the Sessions have taken every event that the runtimes gave so far and done what follows from them. For tests.
+  async settled() {
+    for (;;) {
+      await new Promise((resolve) => setImmediate(resolve));
+      if (this.#pending.size === 0) return;
+      await Promise.allSettled([...this.#pending]);
+    }
+  }
+
+  // Opens a session: starts its agent and resolves once the agent is ready. An agent that cannot start rejects with start_failed (or
+  // machine_offline), and leaves no session.
+  async open(spec: SessionSpec): Promise<{ session: SessionId }> {
+    checkedSpec(spec);
+    const machine = spec.agent.machine;
+    this.#follow(machine);
+    let process: string;
+    try {
+      ({ process } = await this.#deps.runtime(machine).start(spec.agent.start));
+    } catch (e) {
+      if (e.code === 'machine_offline' || e.code === 'start_failed') throw e;
+      throw coded('start_failed', e.message);
+    }
+    const now = this.#now();
+    const s: SessionRecord = {
+      id: uuid(),
+      spec,
+      process,
+      starting: false,
+      inTurn: false,
+      turnReplied: false,
+      requests: [],
+      closing: false,
+      createdAt: now,
+      lastActiveAt: now,
+    };
+    this.#change(() => {
+      this.#store.saveSession(s);
+      this.#applyKept(s);
+    });
+    return { session: s.id };
+  }
+
+  // Takes input into the inbox of session id, on disk, and resolves; the agent gets it once it is free (see pump). An input whose id the
+  // session has had before is left as it is.
+  async send(id: SessionId, input: Input) {
+    if (typeof input?.id !== 'string' || !input.id || typeof input.text !== 'string')
+      throw coded('invalid_params', '输入要有 id 和 text');
+    this.#store.tx(() => {
+      const s = this.#session(id);
+      if (s.closedAt !== undefined) throw coded('closed', `会话已经结束：${id}`);
+      if (this.#store.input(id, input.id)) return;
+      const now = this.#now();
+      this.#store.addInput({ session: id, id: input.id, text: input.text, state: 'queued', at: now });
+      s.lastActiveAt = now;
+      this.#store.saveSession(s);
+    });
+    this.#schedule(id);
+  }
+
+  // Lets consumer get the events of types of session id from now on, until the session closes. Subscribing again changes nothing.
+  async subscribe(id: SessionId, consumer: Consumer, types: SessionEventType[]) {
+    if (typeof consumer?.external !== 'string' || !consumer.external)
+      throw coded('invalid_params', '外部消费方要有名字');
+    if (!Array.isArray(types) || !types.every((type) => eventTypes.includes(type)))
+      throw coded('invalid_params', '事件类型不对');
+    this.#store.tx(() => {
+      this.#session(id);
+      this.#store.subscribe(id, consumer.external, types, this.#store.lastSeq());
+    });
+  }
+
+  // Ends session id: every input without an outcome fails as closed, the session is closed, and its agent is closed. When the machine does
+  // not let the agent be closed now, the session holds its process until a tick closes it. Closing a closed session does nothing.
+  async close(id: SessionId, how: 'close' = 'close') {
+    this.#session(id);
+    await this.#track(enqueue(this.#queues, id, () => this.#closeNow(id, how)));
+  }
+
+  // The events of consumer after cursor after, or from the earliest kept without it, oldest first; when there are no more it waits for the
+  // next one, and ends only when signal aborts or the Sessions stop. A consumer that handled an event saves its cursor afterwards and passes
+  // it back after a restart: the event is given again when the consumer stopped before it saved, so handling must bear a repeat.
+  async *events(consumer: string, after?: Cursor, options?: { signal?: AbortSignal }): AsyncIterable<SessionEvent> {
+    let cursor = after === undefined ? 0 : Number(after);
+    const signal = options?.signal;
+    while (!signal?.aborted && !this.#stopped) {
+      const events = this.#store.consumerEvents(consumer, cursor, readLimit);
+      if (events.length === 0) {
+        await this.#changed(signal);
+        continue;
+      }
+      for (const event of events) {
+        if (signal?.aborted || this.#stopped) return;
+        yield event;
+        cursor = Number(event.cursor);
+      }
+    }
+  }
+
+  async get(id: SessionId): Promise<SessionState> {
+    return this.#stateOf(this.#session(id));
+  }
+
+  // The sessions, the oldest first: those with every label of labels, and open or closed ones only when open says so.
+  async list(filter: { labels?: Record<string, string>; open?: boolean } = {}): Promise<SessionState[]> {
+    const wanted = Object.entries(filter.labels ?? {});
+    const matches = (s: SessionRecord) => {
+      const labels = s.spec.labels ?? {};
+      if (!wanted.every(([key, value]) => labels[key] === value)) return false;
+      return filter.open === undefined || filter.open === (s.closedAt === undefined);
+    };
+    return this.#store
+      .sessions()
+      .filter(matches)
+      .map((s) => this.#stateOf(s));
+  }
+
+  // The session whose agent the runtime of machine calls ref, with its labels, or nothing. The control plane learns which agent runs a command
+  // by its reference (see sessions/owners.ts); a closed session holds its process until the process is closed.
+  holding(machine: string, ref: string) {
+    const process = this.#deps.runtime(machine).processOf(ref);
+    if (!process) return undefined;
+    const s = this.#store.sessionByProcess(process);
+    return s && { session: s.id, labels: s.spec.labels ?? {} };
+  }
+
+  // Every 10 seconds (see server.ts): gives the agents the inputs that wait, as for a machine that was offline; closes the processes that
+  // closed sessions still hold; and removes the sessions that closed more than 7 days ago, with their events. Never rejects.
+  async tick() {
+    for (const s of this.#store.sessions()) {
+      if (s.closedAt === undefined) {
+        if (this.#store.inputs(s.id, ['queued', 'delivering']).length) this.#schedule(s.id);
+      } else if (s.closing && s.process) {
+        this.#track(enqueue(this.#queues, s.id, () => this.#closeProcess(s.id)));
+      }
+    }
+    try {
+      const before = this.#now() - retentionMs;
+      this.#store.tx(() => {
+        for (const id of this.#store.closedBefore(before)) this.#store.deleteSession(id);
+      });
+    } catch (e) {
+      this.#log(`清理结束的会话出错，${e.message}`, 'error');
+    }
+  }
+
+  #log(line: string, level: 'info' | 'error' = 'error') {
+    this.#deps.log?.(line, level);
+  }
+
+  #session(id: string) {
+    const s = this.#store.session(id);
+    if (!s) throw coded('session_not_found', `没有这个会话：${id}`);
+    return s;
+  }
+
+  #stateOf(s: SessionRecord): SessionState {
+    const ids = (states: InputState[]) => this.#store.inputs(s.id, states).map((input) => input.id);
+    return {
+      session: s.id,
+      spec: s.spec,
+      status: statusOf(s),
+      current: ids(['current']),
+      queued: ids(['queued', 'delivering']),
+      requests: s.requests,
+      consumers: this.#store
+        .subscriptions(s.id)
+        .map(({ consumer, types }) => ({ consumer: { external: consumer }, types })),
+      ...(s.conversation && { conversation: s.conversation }),
+      createdAt: s.createdAt,
+      lastActiveAt: s.lastActiveAt,
+    };
+  }
+
+  #track<T>(work: Promise<T>) {
+    this.#pending.add(work);
+    work.finally(() => this.#pending.delete(work)).catch(() => {});
+    return work;
+  }
+
+  // Runs the inbox of session id in its queue (see pump).
+  #schedule(id: string) {
+    const work = enqueue(this.#queues, id, () => this.#pump(id)).catch((e) =>
+      this.#log(`会话 ${id.slice(0, 8)} 交输入出错，${e.message}`),
+    );
+    this.#track(work);
+  }
+
+  // Runs change in one transaction, and lets the consumers' streams look for new events once it is on disk.
+  #change<T>(change: () => T): T {
+    const result = this.#store.tx(change);
+    this.#wake();
+    return result;
+  }
+
+  #emit(s: SessionRecord, event: SessionEventBody) {
+    this.#store.append(s.id, this.#now(), event);
+  }
+
+  #wake() {
+    for (const wake of [...this.#waiters]) wake();
+  }
+
+  // Resolves at the next change, or when signal aborts.
+  #changed(signal: AbortSignal | undefined) {
+    return new Promise<void>((resolve) => {
+      if (signal?.aborted || this.#stopped) return resolve();
+      const wake = () => {
+        this.#waiters.delete(wake);
+        signal?.removeEventListener('abort', wake);
+        resolve();
+      };
+      this.#waiters.add(wake);
+      signal?.addEventListener('abort', wake);
+    });
+  }
+
+  // Reads the stream of the runtime of machine, unless it is read already.
+  #follow(machine: string) {
+    if (this.#stopped || this.#loops.has(machine)) return;
+    const controller = new AbortController();
+    this.#loops.set(machine, controller);
+    void this.#read(machine, controller.signal);
+  }
+
+  async #read(machine: string, signal: AbortSignal) {
+    try {
+      const runtime = this.#deps.runtime(machine);
+      for await (const event of runtime.events(this.#store.runtimeCursor(machine), { signal })) {
+        if (signal.aborted) return;
+        this.#take(machine, event);
+      }
+    } catch (e) {
+      this.#log(`读取机器 ${machine} 的运行时事件出错，${e.message}`);
+      if (this.#loops.get(machine)?.signal === signal) this.#loops.delete(machine);
+    }
+  }
+
+  // Takes event of the runtime of machine: changes the session of its process, together with the cursor of the stream, and then gives the
+  // agent what waits for it when the event may have freed it.
+  #take(machine: string, event: RuntimeEvent) {
+    const pump = this.#change(() => {
+      this.#store.setRuntimeCursor(machine, event.cursor);
+      const s = this.#store.sessionByProcess(event.process);
+      if (!s) {
+        this.#keep(event);
+        return undefined;
+      }
+      return this.#apply(s, event) ? s.id : undefined;
+    });
+    if (pump) this.#schedule(pump);
+  }
+
+  // Keeps event of a process that no session holds yet. A session that starts an agent learns its process when the start resolves, which may
+  // come after the runtime's stream gave the first events of the process; the session takes them then (see applyKept). The events of a
+  // process that exits without a session holding it are dropped.
+  #keep(event: RuntimeEvent) {
+    if (event.type === 'exited') {
+      this.#kept.delete(event.process);
+      return;
+    }
+    const kept = this.#kept.get(event.process) ?? [];
+    if (kept.length < keptLimit) kept.push(event);
+    this.#kept.set(event.process, kept);
+  }
+
+  // Takes the kept events of the process of s, in the transaction that recorded the process.
+  #applyKept(s: SessionRecord) {
+    const kept = this.#kept.get(s.process!) ?? [];
+    this.#kept.delete(s.process!);
+    for (const event of kept) this.#apply(s, event);
+  }
+
+  // Changes session s by event of its process and records it; returns whether the agent may be free for what waits. A closed session takes
+  // only the exit of its process, which it held until then.
+  #apply(s: SessionRecord, event: RuntimeEvent): boolean {
+    if (s.closedAt !== undefined) {
+      if (event.type !== 'exited') return false;
+      delete s.process;
+      s.closing = false;
+      this.#store.saveSession(s);
+      return false;
+    }
+    s.lastActiveAt = this.#now();
+    let mayBeFree = false;
+    switch (event.type) {
+      case 'started':
+        break;
+      case 'resume':
+        s.conversation = event.resume;
+        break;
+      case 'turn.started': {
+        const inputs =
+          event.input === undefined ? [] : this.#moveDelivery(s.id, event.input, ['delivering', 'current'], 'current');
+        s.inTurn = true;
+        s.turnReplied = false;
+        if (s.stuck === 'terminal') delete s.stuck;
+        this.#emit(s, { type: 'turn.started', inputs });
+        break;
+      }
+      case 'reply':
+        s.turnReplied = true;
+        this.#emit(s, { type: 'reply', text: event.text });
+        break;
+      case 'request.opened':
+        s.requests = [...s.requests.filter((r) => r.id !== event.request.id), event.request];
+        if (s.stuck === 'terminal') delete s.stuck;
+        this.#emit(s, { type: 'request.opened', request: event.request });
+        break;
+      case 'request.closed':
+        s.requests = s.requests.filter((r) => r.id !== event.request);
+        this.#emit(s, { type: 'request.closed', request: event.request, how: event.how });
+        mayBeFree = true;
+        break;
+      case 'stuck':
+        s.stuck = 'terminal';
+        this.#emit(s, { type: 'stuck', reason: 'terminal' });
+        break;
+      case 'turn.ended': {
+        const inputs =
+          event.input === undefined ? [] : this.#moveDelivery(s.id, event.input, ['delivering', 'current'], 'done');
+        this.#emit(s, { type: 'turn.ended', inputs, replied: s.turnReplied });
+        s.inTurn = false;
+        s.turnReplied = false;
+        if (s.stuck === 'terminal') delete s.stuck;
+        mayBeFree = true;
+        break;
+      }
+      case 'exited':
+        this.#lose(s, 'exited');
+        mayBeFree = true;
+        break;
+    }
+    this.#store.saveSession(s);
+    return mayBeFree;
+  }
+
+  // The process of session s is gone: the inputs of its turn fail with reason, and the session waits without a process for the next input,
+  // which starts the agent again (see pump).
+  #lose(s: SessionRecord, reason: 'exited') {
+    const current = this.#store.inputs(s.id, ['current']);
+    this.#settle(current, 'failed');
+    if (current.length) this.#emit(s, { type: 'failed', inputs: current.map((input) => input.id), reason });
+    delete s.process;
+    s.inTurn = false;
+    s.turnReplied = false;
+    s.requests = [];
+    if (s.stuck === 'terminal') delete s.stuck;
+  }
+
+  // Moves the inputs of session that went in runtime input delivery and are in one of from to state to, and returns their ids.
+  #moveDelivery(session: string, delivery: string, from: InputState[], to: 'current' | 'done' | 'failed') {
+    const inputs = this.#store.inputsOfDelivery(session, delivery).filter((input) => from.includes(input.state));
+    this.#settle(inputs, to);
+    return inputs.map((input) => input.id);
+  }
+
+  // Puts inputs in state, without their text, which only waiting inputs keep.
+  #settle(inputs: InputRecord[], state: 'current' | 'done' | 'failed') {
+    for (const input of inputs) {
+      delete input.text;
+      input.state = state;
+      this.#store.saveInput(input);
+    }
+  }
+
+  // The inbox of session id, in its queue: delivers what is on its way to the agent, starts the agent again when its process is gone, and
+  // gives the agent every input that waits, together in one turn, once the agent is free. It stops when the agent is busy, waits on a
+  // request, or cannot be reached; the next event that may free the agent, or the next tick, runs it again.
+  async #pump(id: string) {
+    for (;;) {
+      const s = this.#store.session(id);
+      if (!s || s.closedAt !== undefined) return;
+      const delivering = this.#store.inputs(id, ['delivering']);
+      if (delivering.length) {
+        if (!(await this.#deliver(s, delivering[0].delivery!))) return;
+        continue;
+      }
+      const queued = this.#store.inputs(id, ['queued']);
+      if (queued.length === 0) return;
+      if (!s.process) {
+        if (!(await this.#startAgain(s))) return;
+        continue;
+      }
+      // Inputs wait for the end of the turn under way. (The topics will need an input to go into the running turn as well, which the
+      // runtime layer gets when they move onto the session layer.)
+      if (s.inTurn || s.requests.length) return;
+      const delivery = uuid();
+      this.#store.tx(() => {
+        for (const input of queued) this.#store.saveInput({ ...input, state: 'delivering', delivery });
+      });
+    }
+  }
+
+  // Delivers the inputs of session s that go in runtime input delivery, their texts joined, and returns whether the agent got them. They are
+  // queued again when the agent is busy, waits, is gone or its machine is offline, and fail when it is not known whether the agent got them.
+  async #deliver(s: SessionRecord, delivery: string) {
+    const inputs = this.#store.inputsOfDelivery(s.id, delivery).filter((input) => input.state === 'delivering');
+    if (inputs.length === 0) return true;
+    const text = inputs.map((input) => input.text ?? '').join(inputSeparator);
+    let result: DeliverResult;
+    try {
+      result = await this.#deps.runtime(s.spec.agent.machine).deliver(s.process!, { id: delivery, text });
+    } catch (e) {
+      if (e.code === 'machine_offline') {
+        this.#queueAgain(s.id, delivery);
+        this.#tellOffline(s.id);
+        return false;
+      }
+      if (e.code === 'process_not_found') {
+        this.#queueAgain(s.id, delivery);
+        this.#change(() => {
+          const lost = this.#session(s.id);
+          this.#lose(lost, 'exited');
+          this.#store.saveSession(lost);
+        });
+        return true;
+      }
+      this.#log(`会话 ${s.id.slice(0, 8)} 不确定 Agent 有没有收到输入，${e.message}`);
+      this.#change(() => {
+        const failed = this.#moveDelivery(s.id, delivery, ['delivering'], 'failed');
+        if (failed.length) this.#emit(s, { type: 'failed', inputs: failed, reason: 'not_delivered' });
+      });
+      return false;
+    }
+    if (!result.delivered) {
+      this.#queueAgain(s.id, delivery);
+      return false;
+    }
+    this.#change(() => {
+      const delivered = this.#session(s.id);
+      const moved = this.#moveDelivery(s.id, delivery, ['delivering'], 'current');
+      // The stream may have told the turn already, and even its end, which then moved the inputs on.
+      if (moved.length) delivered.inTurn = true;
+      if (delivered.stuck === 'machine_offline') delete delivered.stuck;
+      this.#store.saveSession(delivered);
+    });
+    return true;
+  }
+
+  #queueAgain(session: string, delivery: string) {
+    this.#store.tx(() => {
+      const inputs = this.#store.inputsOfDelivery(session, delivery).filter((input) => input.state === 'delivering');
+      for (const input of inputs) {
+        delete input.delivery;
+        input.state = 'queued';
+        this.#store.saveInput(input);
+      }
+    });
+  }
+
+  // Says once that the machine of session id is offline, until it answers again.
+  #tellOffline(id: string) {
+    this.#change(() => {
+      const s = this.#session(id);
+      if (s.stuck === 'machine_offline') return;
+      s.stuck = 'machine_offline';
+      this.#emit(s, { type: 'stuck', reason: 'machine_offline' });
+      this.#store.saveSession(s);
+    });
+  }
+
+  // Starts the agent of session s again, on its conversation when it has one and on a new one when that fails, and returns whether it runs.
+  // A machine that is offline keeps the inputs waiting; an agent that starts neither way fails the inputs that wait.
+  async #startAgain(s: SessionRecord) {
+    const runtime = this.#deps.runtime(s.spec.agent.machine);
+    const base = s.spec.agent.start;
+    const attempts = s.conversation ? [{ ...base, resume: s.conversation }, base] : [base];
+    this.#update(s.id, (x) => {
+      x.starting = true;
+    });
+    let failure: Error | undefined;
+    for (const spec of attempts) {
+      try {
+        const { process } = await runtime.start(spec);
+        this.#change(() => {
+          const started = this.#session(s.id);
+          started.process = process;
+          started.starting = false;
+          if (started.stuck === 'machine_offline') delete started.stuck;
+          this.#store.saveSession(started);
+          this.#applyKept(started);
+        });
+        return true;
+      } catch (e) {
+        if (e.code === 'machine_offline') {
+          this.#update(s.id, (x) => {
+            x.starting = false;
+          });
+          this.#tellOffline(s.id);
+          return false;
+        }
+        failure = e;
+      }
+    }
+    this.#log(`会话 ${s.id.slice(0, 8)} 的 Agent 没能再启动，${failure?.message}`);
+    this.#change(() => {
+      const failed = this.#session(s.id);
+      failed.starting = false;
+      const queued = this.#store.inputs(s.id, ['queued']);
+      this.#settle(queued, 'failed');
+      this.#emit(failed, { type: 'failed', inputs: queued.map((input) => input.id), reason: 'start_failed' });
+      this.#store.saveSession(failed);
+    });
+    return false;
+  }
+
+  #update(id: string, change: (s: SessionRecord) => void) {
+    this.#store.tx(() => {
+      const s = this.#session(id);
+      change(s);
+      this.#store.saveSession(s);
+    });
+  }
+
+  async #closeNow(id: string, how: 'close') {
+    const closed = this.#change(() => {
+      const s = this.#session(id);
+      if (s.closedAt !== undefined) return undefined;
+      const open = this.#store.inputs(id, ['queued', 'delivering', 'current']);
+      this.#settle(open, 'failed');
+      if (open.length) this.#emit(s, { type: 'failed', inputs: open.map((input) => input.id), reason: 'closed' });
+      this.#emit(s, { type: 'closed', reason: how });
+      s.closedAt = this.#now();
+      s.closeReason = how;
+      s.closing = Boolean(s.process);
+      s.starting = false;
+      s.inTurn = false;
+      s.requests = [];
+      delete s.stuck;
+      this.#store.saveSession(s);
+      return s;
+    });
+    if (closed?.process) await this.#closeProcess(id);
+  }
+
+  // Closes the process that closed session id still holds. The exit that the runtime then reports lets the session go of it (see apply); a
+  // process that the runtime does not have any more is let go of at once; a machine that does not answer leaves it to the next tick.
+  async #closeProcess(id: string) {
+    const s = this.#store.session(id);
+    if (!s?.closing || !s.process) return;
+    try {
+      await this.#deps.runtime(s.spec.agent.machine).close(s.process);
+    } catch (e) {
+      if (e.code === 'process_not_found') {
+        this.#update(id, (x) => {
+          delete x.process;
+          x.closing = false;
+        });
+        return;
+      }
+      this.#log(`会话 ${id.slice(0, 8)} 没能关闭 Agent，${e.message}`);
+    }
+  }
+}

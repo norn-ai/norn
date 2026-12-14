@@ -1,0 +1,302 @@
+import { DatabaseSync } from 'node:sqlite';
+import type { SQLInputValue } from 'node:sqlite';
+import type { AgentRequest, SessionEvent, SessionEventBody, SessionEventType, SessionSpec } from './session-types.ts';
+
+// The records of the session layer (see sessions.ts), in tables of their own in the database of the control plane's state directory: the
+// sessions, their inputs, their events, the subscriptions of the external consumers, and how far the session layer has read the event
+// stream of each machine's runtime. Only this class reads and writes them, and every rule is in sessions.ts.
+
+// A session as the session layer keeps it:
+// - process: the process of its agent while it has one; starting while the agent starts or starts again.
+// - inTurn and turnReplied: whether a turn is under way, and whether the agent said anything in it.
+// - requests: the requests that the agent waits on.
+// - stuck: the agent waits on its terminal, or the session said that its machine is offline (said once until the machine answers again).
+// - conversation: the agent's conversation, which the agent starts again on.
+// - closedAt and closeReason: when and how the session ended; closing while its process is still to be closed.
+export type SessionRecord = {
+  id: string;
+  spec: SessionSpec;
+  process?: string;
+  starting: boolean;
+  inTurn: boolean;
+  turnReplied: boolean;
+  requests: AgentRequest[];
+  stuck?: 'terminal' | 'machine_offline';
+  conversation?: string;
+  closing: boolean;
+  createdAt: number;
+  lastActiveAt: number;
+  closedAt?: number;
+  closeReason?: string;
+};
+
+// An input of a session: queued while it waits, delivering while it is on its way to the agent in runtime input delivery, current in the
+// turn under way, and done or failed once it has its outcome. Its text is kept only until then.
+export type InputState = 'queued' | 'delivering' | 'current' | 'done' | 'failed';
+export type InputRecord = {
+  session: string;
+  id: string;
+  text?: string;
+  state: InputState;
+  delivery?: string;
+  at: number;
+};
+
+type Row = Record<string, any>;
+
+const schema = `
+create table if not exists sessions(
+  id text primary key,
+  machine text not null,
+  process text,
+  closing integer not null default 0,
+  created_at integer not null,
+  closed_at integer,
+  data text not null);
+create index if not exists sessions_process on sessions(process);
+create table if not exists session_inputs(
+  session text not null,
+  id text not null,
+  text text,
+  state text not null,
+  delivery text,
+  at integer not null,
+  primary key(session, id));
+create table if not exists session_events(
+  seq integer primary key autoincrement,
+  session text not null,
+  at integer not null,
+  type text not null,
+  body text not null);
+create index if not exists session_events_session on session_events(session, seq);
+create table if not exists session_subscriptions(
+  session text not null,
+  consumer text not null,
+  types text not null,
+  from_seq integer not null,
+  primary key(session, consumer));
+create index if not exists session_subscriptions_consumer on session_subscriptions(consumer);
+create table if not exists session_runtime_cursors(
+  machine text primary key,
+  cursor text not null);`;
+
+function sessionOf(row: Row): SessionRecord {
+  const data = JSON.parse(row.data);
+  return {
+    id: row.id,
+    ...(row.process !== null && { process: row.process }),
+    closing: row.closing === 1,
+    createdAt: row.created_at,
+    ...(row.closed_at !== null && { closedAt: row.closed_at }),
+    ...data,
+  };
+}
+
+// The fields of a session that have no column of their own.
+function dataOf(s: SessionRecord) {
+  const { id, process, closing, createdAt, closedAt, ...data } = s;
+  return JSON.stringify(data);
+}
+
+function inputOf(row: Row): InputRecord {
+  return {
+    session: row.session,
+    id: row.id,
+    ...(row.text !== null && { text: row.text }),
+    state: row.state,
+    ...(row.delivery !== null && { delivery: row.delivery }),
+    at: row.at,
+  };
+}
+
+function eventOf(row: Row): SessionEvent {
+  const body = JSON.parse(row.body);
+  return { session: row.session, at: row.at, cursor: String(row.seq), type: row.type, ...body };
+}
+
+export class SessionStore {
+  #db: DatabaseSync;
+
+  // Opens the database at path, the one of the state directory (a file of a temporary directory for tests).
+  constructor(path: string) {
+    this.#db = new DatabaseSync(path);
+    this.#db.exec(schema);
+  }
+
+  // Runs fn in one transaction: all its writes land together or none does. fn must not await.
+  tx<T>(fn: () => T): T {
+    this.#db.exec('begin');
+    try {
+      const result = fn();
+      this.#db.exec('commit');
+      return result;
+    } catch (e) {
+      this.#db.exec('rollback');
+      throw e;
+    }
+  }
+
+  #all(sql: string, ...params: SQLInputValue[]): Row[] {
+    return this.#db.prepare(sql).all(...params) as Row[];
+  }
+
+  #run(sql: string, ...params: SQLInputValue[]) {
+    return this.#db.prepare(sql).run(...params);
+  }
+
+  // Writes session s as it is now, a new record or the change of one.
+  saveSession(s: SessionRecord) {
+    // An upsert, not insert or replace, which would give the row a new rowid and change the order of the sessions.
+    this.#run(
+      `insert into sessions(id, machine, process, closing, created_at, closed_at, data) values(?, ?, ?, ?, ?, ?, ?)
+       on conflict(id) do update set
+         machine = excluded.machine,
+         process = excluded.process,
+         closing = excluded.closing,
+         closed_at = excluded.closed_at,
+         data = excluded.data`,
+      s.id,
+      s.spec.agent.machine,
+      s.process ?? null,
+      s.closing ? 1 : 0,
+      s.createdAt,
+      s.closedAt ?? null,
+      dataOf(s),
+    );
+  }
+
+  session(id: string): SessionRecord | undefined {
+    return this.#all('select * from sessions where id = ?', id).map(sessionOf)[0];
+  }
+
+  // The session whose agent runs as process, open or closing.
+  sessionByProcess(process: string): SessionRecord | undefined {
+    return this.#all('select * from sessions where process = ?', process).map(sessionOf)[0];
+  }
+
+  // Every session, the oldest first.
+  sessions(): SessionRecord[] {
+    return this.#all('select * from sessions order by created_at, rowid').map(sessionOf);
+  }
+
+  // The machines whose runtime has something for the sessions: an open session, or a process that is still to be closed.
+  machinesInUse(): string[] {
+    const rows = this.#all('select distinct machine from sessions where closed_at is null or closing = 1');
+    return rows.map((row) => row.machine);
+  }
+
+  // The sessions that closed before time before and have no process left to close.
+  closedBefore(before: number): string[] {
+    const rows = this.#all('select id from sessions where closed_at < ? and closing = 0', before);
+    return rows.map((row) => row.id);
+  }
+
+  // Removes session id with its inputs, its events and the subscriptions to it.
+  deleteSession(id: string) {
+    this.#run('delete from session_inputs where session = ?', id);
+    this.#run('delete from session_events where session = ?', id);
+    this.#run('delete from session_subscriptions where session = ?', id);
+    this.#run('delete from sessions where id = ?', id);
+  }
+
+  input(session: string, id: string): InputRecord | undefined {
+    return this.#all('select * from session_inputs where session = ? and id = ?', session, id).map(inputOf)[0];
+  }
+
+  addInput(input: InputRecord) {
+    this.#run(
+      'insert into session_inputs(session, id, text, state, delivery, at) values(?, ?, ?, ?, ?, ?)',
+      input.session,
+      input.id,
+      input.text ?? null,
+      input.state,
+      input.delivery ?? null,
+      input.at,
+    );
+  }
+
+  saveInput(input: InputRecord) {
+    this.#run(
+      'update session_inputs set text = ?, state = ?, delivery = ? where session = ? and id = ?',
+      input.text ?? null,
+      input.state,
+      input.delivery ?? null,
+      input.session,
+      input.id,
+    );
+  }
+
+  // The inputs of session in one of states, in the order in which they came.
+  inputs(session: string, states: InputState[]): InputRecord[] {
+    const marks = states.map(() => '?').join(', ');
+    const sql = `select * from session_inputs where session = ? and state in (${marks}) order by rowid`;
+    return this.#all(sql, session, ...states).map(inputOf);
+  }
+
+  // The inputs of session that went to the agent in runtime input delivery, in the order in which they came.
+  inputsOfDelivery(session: string, delivery: string): InputRecord[] {
+    const sql = 'select * from session_inputs where session = ? and delivery = ? order by rowid';
+    return this.#all(sql, session, delivery).map(inputOf);
+  }
+
+  // Appends an event of session at time at.
+  append(session: string, at: number, event: SessionEventBody) {
+    const { type, ...body } = event;
+    this.#run(
+      'insert into session_events(session, at, type, body) values(?, ?, ?, ?)',
+      session,
+      at,
+      type,
+      JSON.stringify(body),
+    );
+  }
+
+  // The seq of the latest event, or 0 when there is none.
+  lastSeq(): number {
+    return this.#all('select max(seq) as seq from session_events')[0].seq ?? 0;
+  }
+
+  // The events that consumer subscribed to, after seq after, oldest first, at most limit: those of its sessions, of the types it asked
+  // for, after it subscribed.
+  consumerEvents(consumer: string, after: number, limit: number): SessionEvent[] {
+    const rows = this.#all(
+      `select e.* from session_events e
+       join session_subscriptions s on s.session = e.session
+       where s.consumer = ? and e.seq > s.from_seq and e.seq > ?
+         and e.type in (select value from json_each(s.types))
+       order by e.seq limit ?`,
+      consumer,
+      after,
+      limit,
+    );
+    return rows.map(eventOf);
+  }
+
+  // Subscribes consumer to the events of types of session after seq fromSeq; a consumer that subscribed to it before stays as it was.
+  subscribe(session: string, consumer: string, types: SessionEventType[], fromSeq: number) {
+    this.#run(
+      'insert or ignore into session_subscriptions(session, consumer, types, from_seq) values(?, ?, ?, ?)',
+      session,
+      consumer,
+      JSON.stringify(types),
+      fromSeq,
+    );
+  }
+
+  subscriptions(session: string): { consumer: string; types: SessionEventType[] }[] {
+    const rows = this.#all(
+      'select consumer, types from session_subscriptions where session = ? order by rowid',
+      session,
+    );
+    return rows.map((row) => ({ consumer: row.consumer, types: JSON.parse(row.types) }));
+  }
+
+  // The cursor after the latest event of the runtime of machine that the session layer took, if any.
+  runtimeCursor(machine: string): string | undefined {
+    return this.#all('select cursor from session_runtime_cursors where machine = ?', machine)[0]?.cursor;
+  }
+
+  setRuntimeCursor(machine: string, cursor: string) {
+    this.#run('insert or replace into session_runtime_cursors(machine, cursor) values(?, ?)', machine, cursor);
+  }
+}
