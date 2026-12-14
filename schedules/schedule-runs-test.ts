@@ -1037,9 +1037,122 @@ test('a branch stays taken while the workspace of a run that ended on it is not 
     await f.send({ messageId: 'om_one', content: '第一个话题' });
     assert.equal(f.store.data.topics[0].branch, 'feat/add-login-2');
     delete f.fake.fail.remove;
+    // A removal that failed is tried again a minute later.
+    f.at('2026-11-06T09:06:01+08:00');
     await f.tick();
     await f.send({ messageId: 'om_two', content: '第二个话题' });
     assert.equal(f.store.data.topics[1].branch, 'feat/add-login');
+  } finally {
+    f.close();
+  }
+});
+
+test('the release of a run that ended holds up neither the events of the next run nor a hand-over, and is not started again while it is under way', async () => {
+  const f = scheduleFixture();
+  withProjects(f, webapp);
+  f.b.defaultProjectId = 'g';
+  try {
+    f.at('2026-11-06T09:00:00+08:00');
+    const s = f.schedules.add({ ...daily, cron: '*/5 * * * *' });
+    f.at('2026-11-06T09:05:00+08:00');
+    await f.tick();
+    // The machine does not answer the removal of a workspace until the end of the test.
+    let answer: (() => void) | undefined;
+    f.fake.removing = new Promise<void>((resolve) => (answer = resolve));
+    const outcomes = () => f.schedules.runs(s.id).map((r) => [r.n, r.outcome, r.topicId ?? r.conclusion]);
+    await endAs(f, 'a1', 'achieved', '做完了');
+    endTurn(f, '做完了');
+    void f.poll();
+    await until(() => removed(f).length === 1);
+    // The next run starts, and its events end it, while the removal of the first run's workspace hangs.
+    f.at('2026-11-06T09:10:00+08:00');
+    void f.tick();
+    await until(() => prompts(f).length === 2);
+    await endAs(f, 'a2', 'achieved', '也做完了');
+    endTurn(f, '第二次的结论', 'a2');
+    void f.poll();
+    await until(() => f.schedules.runs(s.id).at(-1)!.outcome === 'done');
+    // The agent of the run after it binds itself to a topic meanwhile.
+    f.at('2026-11-06T09:15:00+08:00');
+    void f.tick();
+    await until(() => prompts(f).length === 3);
+    const bound = await agentTasksOf(f).call(f.m, 'bind', { agent: 'a3', chat: '个人助手', title: '持续跟进告警' });
+    assert.deepEqual(outcomes(), [
+      [1, 'done', '做完了'],
+      [2, 'done', '第二次的结论'],
+      [3, 'done', bound.topicId],
+    ]);
+    await until(() => !f.rt.agents.some((a) => a.ref === 'a2'));
+    void f.tick();
+    void f.tick();
+    await until(() => removed(f).length === 2);
+    assert.deepEqual(removed(f), [runId(s.id, 1), runId(s.id, 2)]);
+    assert.deepEqual(closed(f), ['a1', 'a2']);
+    answer!();
+    await f.settle();
+    assert.equal(f.store.data.schedules[0].releasing, undefined);
+    assert.deepEqual(removed(f), [runId(s.id, 1), runId(s.id, 2)]);
+  } finally {
+    f.close();
+  }
+});
+
+test('a workspace that a run left with changes that are not committed stays where it is, and is not tried again', async () => {
+  const f = scheduleFixture();
+  withProjects(f, webapp);
+  f.b.defaultProjectId = 'g';
+  try {
+    f.at('2026-11-06T08:58:00+08:00');
+    const s = f.schedules.add(daily);
+    f.at('2026-11-06T09:00:00+08:00');
+    await f.tick();
+    f.fake.fail.remove = coded('uncommitted_changes', 'webapp 里有未提交的改动');
+    await endAs(f, 'a1', 'achieved', '做完了');
+    endTurn(f, '做完了');
+    await f.poll();
+    assert.deepEqual(removed(f), [runId(s.id, 1)]);
+    assert.equal(f.store.data.schedules[0].releasing, undefined);
+    f.at('2026-11-06T12:00:00+08:00');
+    await f.tick();
+    await f.restartRuns();
+    await f.tick();
+    assert.deepEqual(removed(f), [runId(s.id, 1)]);
+    assert.equal(f.schedules.runs(s.id)[0].outcome, 'done');
+  } finally {
+    f.close();
+  }
+});
+
+test('a release that fails is tried again after a wait that doubles, not on every tick, and only its first failure is logged', async () => {
+  const f = scheduleFixture();
+  withProjects(f, webapp);
+  f.b.defaultProjectId = 'g';
+  try {
+    f.at('2026-11-06T08:58:00+08:00');
+    const s = f.schedules.add(daily);
+    f.at('2026-11-06T09:00:00+08:00');
+    await f.tick();
+    f.fake.fail.remove = Error('目录被占用');
+    await endAs(f, 'a1', 'achieved', '做完了');
+    endTurn(f, '做完了');
+    await f.poll();
+    const errors = () => scheduleLogs(f).filter(([level]) => level === 'error').length;
+    const attempts: number[] = [];
+    // A tick every 10 seconds for five minutes.
+    for (let second = 10; second <= 300; second += 10) {
+      f.clock.now = at('2026-11-06T09:00:00+08:00') + second * 1000;
+      await f.tick();
+      attempts.push(removed(f).length);
+    }
+    // The first attempt when the run ended, the second a minute later, the third two minutes after that, the fourth four minutes after.
+    assert.deepEqual([attempts[4], attempts[5], attempts[16], attempts[17], attempts[29]], [1, 2, 2, 3, 3]);
+    assert.equal(errors(), 1);
+    delete f.fake.fail.remove;
+    f.at('2026-11-06T09:09:10+08:00');
+    await f.tick();
+    assert.deepEqual(removed(f), [runId(s.id, 1), runId(s.id, 1), runId(s.id, 1), runId(s.id, 1)]);
+    assert.equal(f.store.data.schedules[0].releasing, undefined);
+    assert.equal(errors(), 1);
   } finally {
     f.close();
   }

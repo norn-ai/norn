@@ -80,6 +80,9 @@ export function normalizeSenderIds(value: unknown): string[] | undefined {
 // The latest time due runs only when it is at most this late; earlier times left while Bridge was down are recorded as missed.
 const graceMs = 2 * 3600000;
 const defaultRunTimeoutMs = 30 * 60000;
+// The wait before a release of a run that failed is tried again: a minute after the first failure, doubling with each one after it, up to
+// an hour (see failedRelease).
+const releaseRetryMs = { first: 60000, max: 3600000 };
 const historyLimit = 20;
 const sentHistoryLimit = 50;
 const seenMessageLimit = 200;
@@ -243,9 +246,11 @@ export class Schedules {
   declare startingNow: Set<string>;
   declare timer: NodeJS.Timeout | null;
   // In memory: the reading of the events of the active run of each schedule, by the schedule's id, and the work under way, which settled
-  // waits for.
+  // waits for. By the entry of releasing: the releases under way, and when a release that failed is tried again (see failedRelease).
   #loops = new Map<string, AbortController>();
   #pending = new Set<Promise<unknown>>();
+  #releasesUnderWay = new WeakSet<ReleasingRun>();
+  #retries = new WeakMap<ReleasingRun, { at: number; waitMs: number }>();
   #stopped = false;
 
   constructor(
@@ -287,16 +292,18 @@ export class Schedules {
     this.timer = null;
   }
 
-  // Goes on from where the records are, each schedule in its queue (see continueAfterRestart), once the session layer has started; then
-  // checks the schedules every interval, the first time one interval after the start.
+  // Goes on from where the records are, once the session layer has started: the active run of each schedule in the schedule's queue (see
+  // continueAfterRestart), and what the runs that are over still hold (see release). Then checks the schedules every interval, the first
+  // time one interval after the start.
   start() {
     for (const s of this.store.data.schedules) {
-      if (s.active || s.releasing?.length) {
+      if (s.active) {
         const resumed = enqueue(this.queues, s.id, () => this.continueAfterRestart(s)).catch((e) =>
           this.log(s, `定时任务 ${short(s)} 重启后没能接着处理运行，${brief(e)}`, 'error'),
         );
         this.#track(resumed);
       }
+      void this.release(s);
     }
     this.timer ??= setInterval(() => this.tick(), this.every);
   }
@@ -545,9 +552,7 @@ export class Schedules {
       if (s.active && now - s.active.startedAt >= this.runTimeoutMs) {
         tasks.push(enqueue(this.queues, s.id, () => this.timeOut(s)));
       }
-      if (s.releasing?.length) {
-        tasks.push(enqueue(this.queues, s.id, () => this.release(s)));
-      }
+      void this.release(s);
     }
 
     for (const s of this.store.data.schedules.filter((x) => !x.paused)) {
@@ -872,12 +877,10 @@ export class Schedules {
   }
 
   // In the queue of schedule s, after a restart of the control plane (see start): an active run with a session reads its events on from
-  // where it read last; an active run without one fails as interrupted, since its start is lost (see interrupt); and what the runs that are
-  // over still hold is released.
+  // where it read last; an active run without one fails as interrupted, since its start is lost (see interrupt).
   async continueAfterRestart(s: Schedule) {
     if (s.active?.session) this.follow(s);
     else if (s.active) await this.interrupt(s);
-    await this.release(s);
   }
 
   // A run whose start a restart of the control plane cut short: the session that its start may have opened is closed, and the run fails as
@@ -979,9 +982,9 @@ export class Schedules {
 
   // In the queue of schedule s: its active run is over as ending says. One save records the end in the history, ends the active run and
   // records what the run still holds as releasing, so that a restart before it is released goes on with it: its session, and its workspace
-  // unless the run went to a topic, whose agent goes on working there. Then the owners are told when the run failed and what the run used is
-  // released (see release). The messages that came during the run start the next one afterwards, in the schedule's queue, so that what
-  // ends a run, such as the agent's norn task bind, need not wait for the next run to start.
+  // unless the run went to a topic, whose agent goes on working there. Then the owners are told when the run failed, and the release of what
+  // the run used starts (see release), which this does not wait for. The messages that came during the run start the next one afterwards, in
+  // the schedule's queue, so that what ends a run, such as the agent's norn task bind, need not wait for the next run to start.
   async endRun(s: Schedule, { outcome, reason, conclusion, topicId }: Ending) {
     const active = s.active;
     if (!active) return;
@@ -1018,34 +1021,51 @@ export class Schedules {
       this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次独立运行失败：${reason}`, 'error');
       await this.notifyFailure(s, this.binding(s.bindingId), active.n, active.due, reason!);
     }
-    await this.release(s);
+    void this.release(s);
     if (s.pendingMessages?.length) this.#track(enqueue(this.queues, s.id, () => this.drainPending(s)));
   }
 
-  // In the queue of schedule s: releases what its runs that are over still hold, as far as it can now (see released). A run leaves releasing
-  // once it holds nothing; what is left is tried again by the next tick, or after a restart.
-  async release(s: Schedule) {
-    for (const entry of [...(s.releasing ?? [])]) {
-      if (!(await this.#released(s, entry))) continue;
+  // Starts releasing what the runs of schedule s that are over still hold, each run on its own (see releaseRun) and outside the schedule's
+  // queue, so that a release that takes long, such as the removal of a workspace on a machine that is slow to answer, holds up neither the
+  // events of the active run nor a hand-over, nor the release of the other runs. A run whose release is under way, or that waits to be tried
+  // again (see failedRelease), is left as it is, and so is everything once the schedules stopped. What is left is tried again by the next
+  // tick, or after a restart. Resolves once the releases that it started are done; never rejects.
+  release(s: Schedule) {
+    if (this.#stopped) return Promise.resolve();
+    const now = this.now();
+    const due = (s.releasing ?? []).filter(
+      (entry) => !this.#releasesUnderWay.has(entry) && (this.#retries.get(entry)?.at ?? now) <= now,
+    );
+    return this.#track(Promise.all(due.map((entry) => this.#releaseRun(s, entry))));
+  }
+
+  // Releases run entry of schedule s as far as it can now (see released); a run that holds nothing any more leaves releasing.
+  async #releaseRun(s: Schedule, entry: ReleasingRun) {
+    this.#releasesUnderWay.add(entry);
+    try {
+      if (!(await this.#released(s, entry))) return;
       s.releasing = s.releasing?.filter((x) => x !== entry);
       if (!s.releasing?.length) delete s.releasing;
       this.store.save();
+    } catch (e) {
+      this.#failedRelease(s, entry, e);
+    } finally {
+      this.#releasesUnderWay.delete(entry);
     }
   }
 
   // Releases what run entry of schedule s still holds, and resolves to whether it holds nothing any more. The session goes first: closing it
   // closes the agent, or lets it go on in its topic (see Sessions.close), also when the machine is offline, where the session layer closes the
   // agent once the machine is back. Then, once the machine is enabled and online, the workspace is removed; a workspace is never removed
-  // while its session is open. A run whose machine is gone has no workspace left that could be removed.
+  // while its session is open. A run whose machine is gone has no workspace left that could be removed. A workspace with changes that are
+  // not committed stays where it is, and the run no longer holds it: removing it again would not remove it either, while someone may still
+  // want those changes (see removeWorkspace in link.ts). Rejects when a step fails.
   async #released(s: Schedule, entry: ReleasingRun) {
     if (entry.session) {
       try {
         await this.sessions.close(entry.session, entry.release ? 'release' : 'close');
       } catch (e) {
-        if (e.code !== 'session_not_found') {
-          this.log(s, `定时任务 ${short(s)} 第 ${entry.n} 次运行未能结束会话，${brief(e)}`, 'error');
-          return false;
-        }
+        if (e.code !== 'session_not_found') throw e;
       }
       delete entry.session;
       this.store.save();
@@ -1058,14 +1078,25 @@ export class Schedules {
         try {
           await this.agents.removeWorkspace(m.id, { project: projectId, workspace: runIdOf(s, entry.n), branch });
         } catch (e) {
-          this.log(s, `定时任务 ${short(s)} 第 ${entry.n} 次运行未能清理工作目录，${brief(e)}`, 'error');
-          return false;
+          if (e.code !== 'uncommitted_changes') throw e;
+          this.log(s, `定时任务 ${short(s)} 第 ${entry.n} 次运行保留了工作目录，${brief(e)}`);
         }
       }
       delete entry.workspace;
       this.store.save();
     }
     return true;
+  }
+
+  // The release of run entry of schedule s failed with e: it is tried again after a wait that doubles with each failure (see
+  // releaseRetryMs). Only the first failure is logged, so that a machine that keeps failing the release does not fill the log.
+  #failedRelease(s: Schedule, entry: ReleasingRun, e: Error) {
+    const last = this.#retries.get(entry);
+    const waitMs = last ? Math.min(last.waitMs * 2, releaseRetryMs.max) : releaseRetryMs.first;
+    this.#retries.set(entry, { at: this.now() + waitMs, waitMs });
+    if (last) return;
+    const what = entry.session ? '结束会话' : '清理工作目录';
+    this.log(s, `定时任务 ${short(s)} 第 ${entry.n} 次运行未能${what}，${brief(e)}，之后会再试`, 'error');
   }
 
   #track<T>(work: Promise<T>) {

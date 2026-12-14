@@ -312,7 +312,8 @@ export const cotPath = '/open-apis/im/v1/message_cot';
 // removeWorkspace the same way, and f.launched prepareLaunch as [machine id, params], which answers with the model and permission mode
 // as flags of the agent, and resumes a session to resume that f.fake.sessions holds, as the client resumes one that it finds on its
 // machine (see prepareLaunch in launch.ts). f.fail.prepare, .remove and .launch, when set, make that operation reject with it; f.fail.kept is what
-// removeWorkspace reports as branchKept. f.model answers askModel from its prompt, by default a PROJECT=NONE line when the prompt asks
+// removeWorkspace reports as branchKept. f.fake.removing, when set, is waited for before removeWorkspace answers, as for a machine that is
+// slow to answer. f.model answers askModel from its prompt, by default a PROJECT=NONE line when the prompt asks
 // for a project and BRANCH=feat/add-login, as text or an Error to reject with; f.naming records the prompt of each call.
 export type TopicOptions = {
   binding?: Partial<Binding>;
@@ -369,6 +370,7 @@ type Fake = {
   model: (prompt: string) => string | Error;
   sessions: string[];
   placing?: string[] | Error;
+  removing?: Promise<unknown>;
   // The files of the machine of a topic that a reply may show as images, by path (an Error is what reading it fails with), and the failure
   // of the next uploads to Feishu.
   images: Record<string, Buffer | Error>;
@@ -503,6 +505,7 @@ export function topicFixture({ binding, config, project, machine, machines = [],
       dropped.push([m.id, params, options?.timeoutMs]);
       await null;
       reach(m);
+      await fake.removing;
       if (fake.fail.remove) throw fake.fail.remove;
       return { branchKept: Boolean(fake.fail.kept) };
     },
