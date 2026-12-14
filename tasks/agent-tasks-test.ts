@@ -7,7 +7,16 @@ import { AgentTasks } from './agent-tasks.ts';
 import { notice as noticeCard } from '../feishu/message-cards.ts';
 import type { App, Machine } from '../store/state.ts';
 import type { FakeRuntimes } from '../testing/fake-runtime.ts';
-import { agentHistoryOf, assert, list, noRuns, readyTopic, taskView, waitingOf } from '../testing/fixtures.ts';
+import {
+  agentHistoryOf,
+  assert,
+  list,
+  noRuns,
+  noSessions,
+  readyTopic,
+  taskView,
+  waitingOf,
+} from '../testing/fixtures.ts';
 // norn task end: the request of the agent is kept on its topic and applied when its turn ends.
 const taskRequests = (f: {
   store: Store;
@@ -26,6 +35,7 @@ const taskRequests = (f: {
     history: agentHistoryOf(f),
     waiting: waitingOf(f),
     runs: noRuns,
+    sessions: noSessions,
     ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
     app: f.deps.app,
     online: f.deps.online,

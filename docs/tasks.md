@@ -32,7 +32,7 @@ norn task waiting
   - 任务已经结束时拒绝。
   - `--achieved` 时任务还有等所有者确认或正在发送的交付（草稿）时拒绝，并告诉 Agent 草稿还在等所有者。
   - 否则把结束请求记在话题上，回答任务会在当前这一轮结束时结束。
-  - 调用的 Agent 没有话题时，看它是不是正在做一次自动化任务的独立运行（按「机器 + 引用」问谁占着它，和 `norn schedule send` 一样，见下面「实现」里的「调用方是谁」）。是的话，把结果和原因记在这次运行上，回答这次运行会在当前这一轮结束时记为完成，或者记为失败并通知所有者，见下面的「独立运行里的 `end`」。都不是时拒绝，回答「这个 Agent 不属于任何进行中的飞书话题或自动化任务运行：norn task end 只能由飞书话题或自动化任务独立运行里的 Agent 运行」。
+  - 调用的 Agent 没有话题时，看它是不是正在做一次自动化任务的独立运行（按「机器 + 引用」问谁占着它，和 `norn schedule send` 一样，见下面「实现」里的「调用方是谁」）。是的话，把结果和原因报告给这次运行的会话，回答这次运行会在当前这一轮结束时记为完成，或者记为失败并通知所有者，见下面的「独立运行里的 `end`」。都不是时拒绝，回答「这个 Agent 不属于任何进行中的飞书话题或自动化任务运行：norn task end 只能由飞书话题或自动化任务独立运行里的 Agent 运行」；运行已经结束、会话已经结束的也这样回答。
 - **什么时候生效**：Agent 通常在运行命令之后还会写最后一条回复，它是任务的产出，而任务核心拒绝已结束任务的产出，所以不立即结束。`Topics.sync` 在提出请求的那一轮结束（Agent 还有没回答的审批或提问请求时不算结束，见 [话题](topics.md) 的「消息表情」）、并且到这一轮为止的回复都已转发之后，才用记下的结果和原因结束任务并清掉请求；Agent 先退出时，在话题结束时生效。结束失败（期间出现了待确认的草稿、策略拒绝）时请求被清掉，记一条错误日志，话题里发一条「任务没有结束：<原因>」。请求之后所有者又发了消息，请求作废。
 - **助手转来的摘要**：任务结束时，话题上还在等的飞书摘要丢弃；任务结束以后，话题不在 `GET /api/topics/context` 的列表里，`POST /api/topics/digest` 回答 409 `topic_not_live`，直到所有者的下一条消息重新打开任务（见 [助手转交的飞书消息](api.md#助手转交的飞书消息)）。工作已经做完，摘要只会让 Agent 多花一轮处理没有人会跟进的事。
 - **话题里的显示**：任务结束时发「任务已完成：<原因>」或「任务已放弃：<原因>」，重新打开时发「任务已重新打开」，都是普通提示卡片。
@@ -47,7 +47,7 @@ norn task waiting
 - `--dropped`：做不成。这一轮结束时运行记为失败，原因是「Agent 放弃了：<Agent 写的原因>」，并像别的失败一样通知所有者。
 - 不报告就结束这一轮的，运行记为失败，原因是「Agent 没有说明结果就结束了」，同样通知所有者。
 
-和话题里一样，报告不马上生效，也不停下 Agent：它之后照常写最终回复，最终回复在三种情况下都记为运行的结论。同一轮里报告多次，以最后一次为准。报告记在运行的 `active.report` 上，运行结束时用掉。Agent 用 `bind` 绑定了话题之后，这次运行交给了那个话题，`end` 结束的是那个话题的任务。
+和话题里一样，报告不马上生效，也不停下 Agent：它之后照常写最终回复，最终回复在三种情况下都记为运行的结论。同一轮里报告多次，以最后一次为准。报告交给这次运行的会话（`Sessions.end`，见 [会话层](sessions.md) 的「报告结果」），会话把它告诉运行（`ended` 事件），运行记在 `active.report` 上，到这一轮结束（`turn.ended`）时用掉。Agent 用 `bind` 绑定了话题之后，这次运行交给了那个话题，`end` 结束的是那个话题的任务。
 
 由 Agent 报告，而不是由 Bridge 看这一轮有没有正常结束来判断，原因见 [自动化任务](automation.md) 的「独立运行」：一轮正常结束不说明事情做成了，Bridge 也不去判断回复的文字。
 
@@ -68,7 +68,7 @@ norn task waiting
 - 没有匹配，或匹配多个（报错里列出现有的聊天）。
 - 绑定已停用。
 - 这个 Agent 已经属于话题。
-- 这个 Agent 属于服务经接口发起的一次运行（见 [HTTP 接口](api.md) 的「接口运行」），回答「这个 Agent 属于服务经接口发起的一次运行，会随这次运行一起结束，不能绑定到话题」：这一轮结束时运行会关掉它的 Agent，绑定的话题就只剩一个已经退出的 Agent。自动化任务独立运行的 Agent 可以绑定，运行把它交给话题，见上面「独立运行里的 `end`」。
+- 这个 Agent 属于服务经接口发起的一次运行（见 [HTTP 接口](api.md) 的「接口运行」），回答「这个 Agent 属于服务经接口发起的一次运行，会随这次运行一起结束，不能绑定到话题」：这一轮结束时运行会关掉它的 Agent，绑定的话题就只剩一个已经退出的 Agent。自动化任务独立运行的 Agent 可以绑定：`bind` 在回答 Agent 之前把这次运行交给话题（`Schedules.handOver`），运行立刻记为完成，结论是「已绑定到话题「<标题>」」；运行的会话以放开的方式结束，Agent 和它的工作目录都留给话题，见 [自动化任务](automation.md) 的「运行」。
 - 它不是能绑定的 Agent（只支持 Claude、Codex 和 Antigravity）。
 - 机器人发不出根消息。这时什么也不留下，已打开的外部回答设置会关掉。
 
@@ -350,4 +350,4 @@ Agent 要把一件事交给新的 Agent 另外做时，`norn task open` 在 `--c
 - `tasks/agent-tasks.ts` 的 `AgentTasks` 处理 `norn task` 的全部操作（`end`、`chats`、`bind`、`open`、`list`、`targets`、`ask`、`continue`、`agents`、`history`、`waiting`）；`agents` 和 `history` 交给 `tasks/agent-history.ts` 的 `AgentHistory`（调用方检查、ID 的解析、列表和对话的读取都在那里），`waiting` 交给 `tasks/waiting.ts` 的 `Waiting`（见上面）。服务端把它接在 `/api/state` 用的同一份最近一次的 Agent 列表和客户端的 `readTranscript` 上。
 - **绑定（`bind`）**：`norn task bind` 经客户端的 `tasks` 请求到 `AgentTasks.bind`（操作名是请求里的字符串）：按名称找绑定，然后 `topics/adoption.ts` 的 `Adoption.bind` 读一次运行时的 Agent 列表，核对这个 Agent 没有被占用且是有类型的 Agent，占住这个 Agent（和接管的选择共用同一个占用记录）、打开外部回答设置、让机器人发根消息（发不出时关掉外部回答设置并拒绝），再创建话题并调用和接管共用的 `Adoption.link`。根消息只写「Agent：<标题>」，不带所有者的名字，因为控制面不知道所有者的名字。
 - 按引用找 Agent：`norn task bind` 按引用找 Agent，隐藏的 Agent 也可以绑定自己（接管的卡片只列不在隐藏工作区里的条目，见 [话题](topics.md)）。
-- **调用方是谁**：Agent 运行 `norn task`、`norn message`、`norn schedule`、`norn knowledge` 时，命令先问本机的运行时是哪个 Agent 在运行它（`Runtime.caller`），把 Agent 的引用放进请求；控制面从客户端的连接知道是哪台机器，所以 Agent 只能以本机的 Agent 的身份说话（`sessions/owners.ts` 的 `callerRef`）。「这台机器上的这个引用归谁」只有一个回答，`sessions/owners.ts` 的 `ownerOf`：组合根（`server/server.ts`）把三份记录按顺序交给它，先问话题（`Topics.holding`：就绪的话题，或者正在启动它的话题），再问定时任务（`Schedules.holding`：正在启动或运行的那次运行），最后问接口运行（`ApiRuns.holding`：经会话层的 `Sessions.holding` 找到持有这个 Agent 的会话，会话的标签写着它属于哪次运行，会话结束、Agent 还没关掉时也算；以及以前的版本记下、Agent 还没释放的运行）。回答只是 ID（话题 ID；定时任务 ID 加运行序号；接口运行 ID），每次调用时从这些记录现推，不另存一份，所以不会和记录对不上。话题排在最前，是因为 `norn task bind` 把自动化任务运行的 Agent 交给话题之后、下一次轮询结束那次运行之前，两份记录都写着这个 Agent，这时它已经属于话题。接管的卡片、`bind` 的检查（拒绝已经属于话题的 Agent 和接口运行的 Agent，自动化任务运行的 Agent 可以绑定自己）、`norn task end` 和 `norn schedule send` 认自动化任务的运行、`norn knowledge` 认话题和运行、`agents`、`history` 和 `waiting` 的调用方检查都用它。接口运行的 Agent 被认出来，但除了不需要话题的操作（`chats`、`targets`、写了 `--chat` 的 `open`、`agents`、`history`）都和以前一样被拒绝，提示文字不变；`bind` 以前会让它绑定，现在拒绝（见上面「Agent 自己绑定」）。
+- **调用方是谁**：Agent 运行 `norn task`、`norn message`、`norn schedule`、`norn knowledge` 时，命令先问本机的运行时是哪个 Agent 在运行它（`Runtime.caller`），把 Agent 的引用放进请求；控制面从客户端的连接知道是哪台机器，所以 Agent 只能以本机的 Agent 的身份说话（`sessions/owners.ts` 的 `callerRef`）。「这台机器上的这个引用归谁」只有一个回答，`sessions/owners.ts` 的 `ownerOf`：组合根（`server/server.ts`）把三份记录按顺序交给它，先问话题（`Topics.holding`：就绪的话题，或者正在启动它的话题），再问定时任务（`Schedules.holding`：和接口运行一样经会话层的 `Sessions.holding` 找到持有这个 Agent 的会话，按会话的标签答出是哪个任务的第几次运行），最后问接口运行（`ApiRuns.holding`：经会话层的 `Sessions.holding` 找到持有这个 Agent 的会话，会话的标签写着它属于哪次运行，会话结束、Agent 还没关掉时也算；以及以前的版本记下、Agent 还没释放的运行）。回答只是 ID（话题 ID；定时任务 ID 加运行序号；接口运行 ID），每次调用时从这些记录现推，不另存一份，所以不会和记录对不上。话题排在最前，是因为 `norn task bind` 把自动化任务运行的 Agent 关联到话题之后、运行放开它之前（`Schedules.handOver`），话题和运行的会话都持有这个 Agent，这时它已经属于话题。接管的卡片、`bind` 的检查（拒绝已经属于话题的 Agent 和接口运行的 Agent，自动化任务运行的 Agent 可以绑定自己）、`norn task end` 和 `norn schedule send` 认自动化任务的运行、`norn knowledge` 认话题和运行、`agents`、`history` 和 `waiting` 的调用方检查都用它。接口运行的 Agent 被认出来，但除了不需要话题的操作（`chats`、`targets`、写了 `--chat` 的 `open`、`agents`、`history`）都和以前一样被拒绝，提示文字不变；`bind` 以前会让它绑定，现在拒绝（见上面「Agent 自己绑定」）。

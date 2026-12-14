@@ -62,9 +62,9 @@ const config: AgentConfig = {
 };
 const emptyProject = { id: 'none', repos: [], workMode: 'isolated' };
 
-test('the spec of a configuration in a temporary workspace: the workspace is prepared without a project, the skills are placed, and the start carries what the configuration says', async () => {
+test('the spec of a configuration in a workspace without a project: the workspace is prepared empty, the skills are placed, and the start carries what the configuration says', async () => {
   const f = specFixture();
-  const spec = await f.specs.agentSpec(config, { temporary: 'api-run-1', title: '分级', group: '接口运行' });
+  const spec = await f.specs.agentSpec(config, { workspace: 'api-run-1', title: '分级', group: '接口运行' });
   assert.deepEqual(spec, {
     machine: 'm',
     start: {
@@ -84,26 +84,56 @@ test('the spec of a configuration in a temporary workspace: the workspace is pre
   assert.deepEqual(f.placed, [['m', '/ws/none/api-run-1', 'claude', []]]);
 });
 
+test("the spec of a configuration in the workspace of a project: the project's workspace is prepared under the workspace's name on the branch, the project's skills are placed, and the instructions carry the layout of its repositories and the knowledge bases; a project that is gone rejects and prepares nothing", async () => {
+  const f = specFixture();
+  const placement = { workspace: 'schedule-s-1', title: '定时任务', group: '飞书 · 个人助手' };
+  const spec = await f.specs.agentSpec(config, { ...placement, project: 'pr', branch: 'feat/report' });
+  assert.deepEqual(f.prepared, [
+    [
+      'm',
+      {
+        project: { id: 'pr', repos: portal.repos, workMode: 'isolated' },
+        topicId: 'schedule-s-1',
+        branch: 'feat/report',
+      },
+      600000,
+    ],
+  ]);
+  assert.deepEqual(f.placed, [['m', '/ws/pr/schedule-s-1', 'claude', ['deploy']]]);
+  assert.deepEqual(
+    [spec.start.cwd, spec.start.instructions],
+    [
+      '/ws/pr/schedule-s-1',
+      '当前目录下有这些仓库：portal/、portal-web/，都在分支 feat/report 上。\n' +
+        '当前可用的知识库（做事前先用 norn knowledge search 查阅，具体用法见 norn knowledge --help）：\n' +
+        '- 团队约定（3 条有效条目）：部署和排障的做法',
+    ],
+  );
+  f.prepared.length = 0;
+  await assert.rejects(f.specs.agentSpec(config, { ...placement, project: 'gone' }), { code: 'project_not_found' });
+  assert.deepEqual(f.prepared, []);
+});
+
 test('a configuration without a model, a permission mode or allowed commands leaves them out, and only Claude gets a permission mode', async () => {
   const f = specFixture();
   const codex: AgentConfig = { id: 'c2', name: 'Codex', machineId: 'm', kind: 'codex', permissionMode: 'dontAsk' };
-  const { start } = await f.specs.agentSpec(codex, { temporary: 'api-run-2', title: 'Codex', group: '接口运行' });
+  const { start } = await f.specs.agentSpec(codex, { workspace: 'api-run-2', title: 'Codex', group: '接口运行' });
   assert.equal('permissionMode' in start, false);
   assert.equal('model' in start, false);
   assert.equal('allowedCommands' in start, false);
   const plain: AgentConfig = { id: 'c3', name: 'Claude', machineId: 'm', kind: 'claude' };
-  const claude = await f.specs.agentSpec(plain, { temporary: 'api-run-3', title: 'Claude', group: '接口运行' });
+  const claude = await f.specs.agentSpec(plain, { workspace: 'api-run-3', title: 'Claude', group: '接口运行' });
   assert.equal(claude.start.permissionMode, 'default');
 });
 
 test('a placement of skills that fails still gives the spec; a workspace that cannot be prepared rejects', async () => {
   const f = specFixture();
   f.fail.place = Error('skill 目录不可写');
-  const spec = await f.specs.agentSpec(config, { temporary: 'api-run-1', title: '分级', group: '接口运行' });
+  const spec = await f.specs.agentSpec(config, { workspace: 'api-run-1', title: '分级', group: '接口运行' });
   assert.equal(spec.start.cwd, '/ws/none/api-run-1');
   assert.equal(f.logged.length, 1);
   f.fail.prepare = Object.assign(Error('机器 machine-b 的客户端不在线'), { code: 'client_offline' });
-  await assert.rejects(f.specs.agentSpec(config, { temporary: 'api-run-4', title: '分级', group: '接口运行' }), {
+  await assert.rejects(f.specs.agentSpec(config, { workspace: 'api-run-4', title: '分级', group: '接口运行' }), {
     message: '机器 machine-b 的客户端不在线',
   });
 });

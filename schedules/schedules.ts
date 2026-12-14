@@ -4,29 +4,30 @@ import { notice, replyCards } from '../feishu/message-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
 import { promptLimit } from '../feishu/platform.ts';
 import { mentionMembers, membersOrNone, defaultMemberWaitMs } from '../feishu/mentions.ts';
-import { startAgentSession } from '../topics/agent-start.ts';
+import { groupLabel } from '../topics/agent-start.ts';
 import { routeTask } from '../capabilities/task-routing.ts';
-import type { AgentSpecs, LaunchKnowledgeBase } from '../capabilities/agent-spec.ts';
+import type { AgentSpecs } from '../capabilities/agent-spec.ts';
 import { startableConfigs, chosenConfigText } from '../topics/agent-configs.ts';
 import { ownerChats } from '../topics/owner-chat.ts';
 import {
   blockedReason as runBlockedReason,
-  closeAgentQuietly,
   conclusionLimit,
   exitedReason as runExitedReason,
-  finalReply,
+  interruptedReason as runInterruptedReason,
+  promptFailedReason,
+  restartFailedReason,
 } from '../topics/independent-run.ts';
-import { SteadyWatch, claimedAgent, confirmedGone, turnEnded, waits } from '../machines/agent-state.ts';
-import type { Store, Operations } from '../store/core.ts';
+import type { Store } from '../store/core.ts';
 import type { Owner } from '../sessions/owners.ts';
+import type { Sessions } from '../sessions/sessions.ts';
+import type { SessionEvent, SessionEventType } from '../sessions/session-types.ts';
 import type {
   ActiveRun,
   App,
   Binding,
-  Kind,
   Machine,
   Mode,
-  Project,
+  ReleasingRun,
   Run,
   RunReport,
   Schedule,
@@ -34,21 +35,25 @@ import type {
   TriggerKind,
   TriggerMessage,
 } from '../store/state.ts';
-import type { Outcome } from '../tasks/task-types.ts';
 import type { Routed } from '../capabilities/task-routing.ts';
 import type { ConsoleSchedule } from '../server/console-state.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { Lifecycle } from '../topics/lifecycle.ts';
 import type { Platforms } from '../feishu/platform.ts';
-import type { MachineRuntime } from '../machines/machine-runtime.ts';
-import type { AgentState } from '../machines/runtime.ts';
 import type { AskModel } from '../topics/model.ts';
 
 // Schedules: besides a person's message, the other way that work reaches the agents of a binding. At each time of its cron expression in
-// its time zone (see cron.ts) a schedule either runs a fresh agent without a Feishu topic (mode run: Bridge follows the agent to the end
-// of its turn, records its final reply as the run's conclusion, closes the agent and cleans up its temporary workspace; the agent posts to
-// the bound chat only when it calls norn schedule send, and says with norn task end whether the job was done, which alone decides whether
-// the run is done or failed) or gives its task to the agent of one topic of the binding (mode into).
+// its time zone (see cron.ts) a schedule either runs a fresh agent without a Feishu topic (mode run) or gives its task to the agent of one
+// topic of the binding (mode into).
+//
+// A run of mode run is a session of its own (see sessions/sessions.ts) with one input, the task: the capability layer routes the task and
+// turns the configuration it chose into the start of an agent in the run's workspace (see routeTask and AgentSpecs), the session layer
+// starts and follows the agent, and the run reads the events of its session under its own name, saving how far it read after each event.
+// The agent posts to the bound chat only when it calls norn schedule send, and says with norn task end whether the job was done (see
+// Sessions.end), which alone decides whether the run is done or failed once the turn ends; its final reply is the run's conclusion. A run
+// that is over closes its session, which closes the agent, and then removes its workspace; what it cannot release yet, as on a machine that
+// is offline, it releases later. So a run goes on across a restart of the control plane, which fails only a run whose session was not open
+// yet.
 export const modes: Record<Mode, string> = { run: '独立运行', into: '发进话题' };
 
 // Whether v names a mode: a string that is the name of a property of modes.
@@ -88,7 +93,6 @@ const brief = (e: Error | undefined) => publicText(e?.message).split('\n')[0].sl
 const busyReason = '上一次运行还没有结束';
 const blockedReason = 'Agent 在等确认，这一次没有发';
 const runTimeoutReason = '运行超过 30 分钟超时，已中止';
-const runInterruptedReason = 'Bridge 重启时 Agent 启动未完成';
 const endedReason = '话题当前没有运行中的 Agent 会话，定时任务已暂停';
 // A session of the resident agent of a direct chat ends every day, and the resident goes on in the next one (see ResidentSessions.rotate): a schedule
 // into one session would stop with it, so none is taken, and one that Bridge took before is paused when it runs.
@@ -107,6 +111,31 @@ function settledBy(report: RunReport | undefined): { outcome: 'done' | 'failed';
   if (report.outcome === 'achieved') return { outcome: 'done', reason: report.reason };
   return { outcome: 'failed', reason: droppedReason(report.reason) };
 }
+
+// The label that marks the sessions of the runs of schedules, with the schedule's id under schedule and the run's number under run.
+const pluginLabel = 'schedule';
+// The events of its session that a run reads.
+const consumedTypes: SessionEventType[] = [
+  'reply',
+  'request.opened',
+  'stuck',
+  'turn.ended',
+  'failed',
+  'ended',
+  'closed',
+];
+// The one name of run n of schedule s on every layer: its workspace, the single input of its session and the consumer that reads the events
+// of its session.
+const runIdOf = (s: Pick<Schedule, 'id'>, n: number) => `schedule-${s.id}-${n}`;
+// Why a run fails when its input fails, by the reason of the session event. An input fails as closed only once the run closed its session
+// itself, when it is over.
+const failedReasons: Record<string, string> = {
+  exited: runExitedReason,
+  not_delivered: promptFailedReason,
+  start_failed: restartFailedReason,
+};
+// How a run ends: done or failed, with why; a run that went to a topic is done in that topic. conclusion is what its agent said last.
+type Ending = { outcome: 'done' | 'failed'; reason?: string; conclusion?: string; topicId?: string };
 
 const localTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const runTimeText = (s: Schedule, due: number) => when(due, s.timeZone ?? localTimeZone());
@@ -159,8 +188,8 @@ function runPrompt(s: Schedule, b: Binding, n: number, due: number, options: Run
   ].join('\n');
 }
 
-// A schedule as list returns it: without its runs, active state, sent buffer or message queue, with the time of its next run.
-export type Listed = Omit<Schedule, 'runs' | 'active' | 'sent' | 'pendingMessages' | 'seenMessageIds'> & {
+// A schedule as list returns it: without its runs, active and releasing runs, sent buffer or message queue, with the time of its next run.
+export type Listed = Omit<Schedule, 'runs' | 'active' | 'releasing' | 'sent' | 'pendingMessages' | 'seenMessageIds'> & {
   next: number | null;
 };
 
@@ -178,15 +207,11 @@ type Asked = {
 };
 
 type Deps = {
-  topics: Pick<Topics, 'queue' | 'prompt' | 'notify' | 'post' | 'topicOfAgent' | 'keepOwnerNotice'>;
+  topics: Pick<Topics, 'queue' | 'prompt' | 'notify' | 'post' | 'keepOwnerNotice'>;
   lifecycle: Pick<Lifecycle, 'alive' | 'continuable' | 'comesBack'>;
-  runtime: MachineRuntime;
+  sessions: Pick<Sessions, 'open' | 'subscribe' | 'send' | 'close' | 'events' | 'list' | 'holding' | 'settled'>;
+  agents: Pick<AgentSpecs, 'agentSpec' | 'removeWorkspace'>;
   askModel: AskModel;
-  prepareWorkspace: Operations['prepareWorkspace'];
-  agents: Pick<AgentSpecs, 'removeWorkspace'>;
-  prepareLaunch: Operations['prepareLaunch'];
-  placeSkills: (m: Machine, cwd: string, kind: Kind, skills: string[]) => Promise<string[]>;
-  knowledgeForProject?: (project: Project | undefined) => LaunchKnowledgeBase[];
   machine: (id: string) => Machine;
   online: (m: Machine) => boolean;
   app: (id: string) => App;
@@ -202,13 +227,9 @@ export class Schedules {
   declare store: Store;
   declare topics: Deps['topics'];
   declare lifecycle: Deps['lifecycle'];
-  declare runtime: MachineRuntime;
-  declare askModel: AskModel;
-  declare prepareWorkspace: Operations['prepareWorkspace'];
+  declare sessions: Deps['sessions'];
   declare agents: Deps['agents'];
-  declare prepareLaunch: Operations['prepareLaunch'];
-  declare placeSkills: Deps['placeSkills'];
-  declare knowledgeForProject: Deps['knowledgeForProject'];
+  declare askModel: AskModel;
   declare machine: Deps['machine'];
   declare online: Deps['online'];
   declare app: Deps['app'];
@@ -219,22 +240,22 @@ export class Schedules {
   declare runTimeoutMs: number;
   declare memberWaitMs: number;
   declare queues: Map<string, Promise<unknown>>;
-  declare blocked: SteadyWatch;
   declare startingNow: Set<string>;
   declare timer: NodeJS.Timeout | null;
+  // In memory: the reading of the events of the active run of each schedule, by the schedule's id, and the work under way, which settled
+  // waits for.
+  #loops = new Map<string, AbortController>();
+  #pending = new Set<Promise<unknown>>();
+  #stopped = false;
 
   constructor(
     store: Store,
     {
       topics,
       lifecycle,
-      runtime,
-      askModel,
-      prepareWorkspace,
+      sessions,
       agents,
-      prepareLaunch,
-      placeSkills,
-      knowledgeForProject,
+      askModel,
       machine,
       online,
       app,
@@ -249,13 +270,9 @@ export class Schedules {
     this.store = store;
     this.topics = topics;
     this.lifecycle = lifecycle;
-    this.runtime = runtime;
-    this.askModel = askModel;
-    this.prepareWorkspace = prepareWorkspace;
+    this.sessions = sessions;
     this.agents = agents;
-    this.prepareLaunch = prepareLaunch;
-    this.placeSkills = placeSkills;
-    this.knowledgeForProject = knowledgeForProject;
+    this.askModel = askModel;
     this.machine = machine;
     this.online = online;
     this.app = app;
@@ -266,34 +283,41 @@ export class Schedules {
     this.runTimeoutMs = runTimeoutMs;
     this.memberWaitMs = memberWaitMs;
     this.queues = new Map();
-    this.blocked = new SteadyWatch();
     this.startingNow = new Set();
     this.timer = null;
-
-    // A start interrupted by a restart cannot be resumed; mark it failed and notify the owner.
-    const interrupted = store.data.schedules.filter((s) => s.active?.state === 'starting');
-    for (const s of interrupted) {
-      const active = s.active!;
-      const run = this.findActiveRun(s, active);
-      delete s.active;
-      if (run) {
-        run.outcome = 'failed';
-        run.reason = runInterruptedReason;
-        run.endedAt = this.now();
-      }
-      this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次运行在 Bridge 重启时启动未完成，已标记失败`, 'error');
-      void this.notifyFailure(s, this.binding(s.bindingId), active.n, active.due, runInterruptedReason);
-    }
-    if (interrupted.length) store.save();
   }
 
+  // Goes on from where the records are, each schedule in its queue (see continueAfterRestart), once the session layer has started; then
+  // checks the schedules every interval, the first time one interval after the start.
   start() {
+    for (const s of this.store.data.schedules) {
+      if (s.active || s.releasing?.length) {
+        const resumed = enqueue(this.queues, s.id, () => this.continueAfterRestart(s)).catch((e) =>
+          this.log(s, `定时任务 ${short(s)} 重启后没能接着处理运行，${brief(e)}`, 'error'),
+        );
+        this.#track(resumed);
+      }
+    }
     this.timer ??= setInterval(() => this.tick(), this.every);
   }
 
+  // Stops the checks and the reading of the runs' events. Work under way is left as it is; the records let the next Schedules go on.
   stop() {
+    this.#stopped = true;
+    for (const controller of this.#loops.values()) controller.abort();
+    this.#loops.clear();
     clearInterval(this.timer ?? undefined);
     this.timer = null;
+  }
+
+  // Resolves once the runs and their sessions have done all that follows from what happened so far. For tests.
+  async settled() {
+    for (;;) {
+      await this.sessions.settled();
+      await new Promise((resolve) => setImmediate(resolve));
+      if (this.#pending.size === 0) return;
+      await Promise.allSettled([...this.#pending]);
+    }
   }
 
   add({ bindingId, mode, topicId, trigger, cron, timeZone, senderIds, task, createdBy }: Asked) {
@@ -445,7 +469,6 @@ export class Schedules {
   remove(id: string) {
     const s = this.get(id);
     this.store.data.schedules = this.store.data.schedules.filter((x) => x !== s);
-    this.blocked.forget(s.id);
     this.store.save();
     this.log(s, `定时任务 ${short(s)} 已删除`);
   }
@@ -473,7 +496,7 @@ export class Schedules {
     return this.store.data.schedules
       .filter((s) => !bindingId || s.bindingId === bindingId)
       .map((s) => {
-        const { runs, active, sent, pendingMessages, seenMessageIds, ...rest } = s;
+        const { runs, active, releasing, sent, pendingMessages, seenMessageIds, ...rest } = s;
         return {
           ...structuredClone(rest),
           next: this.describeSchedule(s, now).nextRun,
@@ -485,7 +508,7 @@ export class Schedules {
   consoleList(): ConsoleSchedule[] {
     const now = this.now();
     return this.store.data.schedules.map((s) => {
-      const { active, sent, pendingMessages, seenMessageIds, ...rest } = s;
+      const { active, releasing, sent, pendingMessages, seenMessageIds, ...rest } = s;
       const { cronPhrase, nextRun } = this.describeSchedule(s, now);
       return {
         ...structuredClone(rest),
@@ -511,22 +534,19 @@ export class Schedules {
     return s;
   }
 
-  // Checks active runs for topic handoff or timeout, then runs what is due in non-paused schedules. Never rejects.
+  // Reads again the events of an active run whose reading stopped, as on an error, ends the active runs that took too long and releases again
+  // what the runs that are over still hold (see release), then runs what is due in non-paused schedules. Never rejects.
   tick() {
     const now = this.now();
     const tasks: Promise<unknown>[] = [];
 
     for (const s of this.store.data.schedules) {
-      if (s.active?.state === 'running') {
-        tasks.push(
-          enqueue(this.queues, s.id, async () => {
-            if (s.active?.state !== 'running') return;
-            if (this.reconcileBound(s)) return;
-            if (this.now() - s.active.startedAt >= this.runTimeoutMs) {
-              await this.abortRun(s, runTimeoutReason);
-            }
-          }),
-        );
+      this.follow(s);
+      if (s.active && now - s.active.startedAt >= this.runTimeoutMs) {
+        tasks.push(enqueue(this.queues, s.id, () => this.timeOut(s)));
+      }
+      if (s.releasing?.length) {
+        tasks.push(enqueue(this.queues, s.id, () => this.release(s)));
       }
     }
 
@@ -551,7 +571,10 @@ export class Schedules {
       }
     }
 
-    return Promise.all(tasks);
+    const done = tasks.map((task) =>
+      task.catch((e) => this.store.log('定时任务', `定时任务出错，${brief(e)}`, 'error')),
+    );
+    return this.#track(Promise.all(done));
   }
 
   // Delivers a bot message from a bound group to any matching non-paused message-triggered tasks. Messages arriving while a run is active
@@ -594,12 +617,6 @@ export class Schedules {
     }
   }
 
-  scheduleDrain(s: Schedule) {
-    if (isMessageSchedule(s) && !s.paused && !s.active && s.pendingMessages?.length) {
-      void enqueue(this.queues, s.id, () => this.drainPending(s));
-    }
-  }
-
   // Triggers an immediate manual run of schedule id. Validation throws synchronously so HTTP callers get 400 immediately; the run itself
   // executes asynchronously on the schedule's queue.
   triggerNow(id: string): Promise<void> {
@@ -607,7 +624,6 @@ export class Schedules {
     const b = this.binding(s.bindingId);
     if (!b) throw Error('会话绑定不存在');
     if (!b.enabled) throw Error('会话绑定已停用');
-    if (s.active) this.reconcileBound(s);
     if (s.active || this.startingNow.has(s.id)) throw Error('该任务正在运行');
     if (s.mode === 'into') {
       const t = this.store.data.topics.find((x) => x.id === s.topicId);
@@ -635,53 +651,26 @@ export class Schedules {
     });
   }
 
-  // Follows active topic-less runs on machine m from each 5-second poll (see refresh in server.ts). Never rejects.
-  sync(m: Machine, agents: AgentState[]) {
-    const activeSchedules = this.store.data.schedules.filter(
-      (s) => s.active?.state === 'running' && s.active.machineId === m.id,
-    );
-    return Promise.all(
-      activeSchedules.map((s) => {
-        const active = s.active!;
-        const agent = claimedAgent(agents, active.agent);
-        const bound = Boolean(this.topics.topicOfAgent(m, active.agent));
-        const timedOut = this.now() - active.startedAt >= this.runTimeoutMs;
-        // A run has nobody to answer anything, so every wait for an answer counts.
-        const waitSeq = agent && waits(agent) ? agent.stateSeq : undefined;
-        const blocked = agent ? this.blocked.confirmed(s.id, waitSeq) : false;
-        const finished = agent ? turnEnded(active.stateSeq, agent) : false;
-
-        if (agent && !bound && !timedOut && !blocked && !finished) return;
-
-        return enqueue(this.queues, s.id, async () => {
-          if (s.active?.state !== 'running') return;
-          if (this.reconcileBound(s)) return;
-          if (this.now() - s.active.startedAt >= this.runTimeoutMs) {
-            await this.abortRun(s, runTimeoutReason);
-            return;
-          }
-          if (!agent) {
-            await this.handleMissingAgent(s, m);
-            return;
-          }
-          if (blocked) {
-            await this.abortRun(s, runBlockedReason);
-            return;
-          }
-          if (finished) {
-            await this.finishRun(s, m, agent);
-          }
-        }).catch((e) => this.log(s, `定时任务 ${short(s)} 跟进状态出错，${brief(e)}`, 'error'));
-      }),
-    );
+  // The schedules' answer to who holds the agent with reference ref on machine machineId (see sessions/owners.ts): the run of a schedule
+  // whose session holds it, by the session's labels; or nothing. A session that a run closed holds its agent until the agent is closed, and
+  // then activeRun finds no run.
+  holding(machineId: string, ref: string): Owner | undefined {
+    const held = this.sessions.holding(machineId, ref);
+    if (held?.labels.plugin !== pluginLabel || !held.labels.schedule || !held.labels.run) return undefined;
+    return { kind: 'schedule-run', scheduleId: held.labels.schedule, run: Number(held.labels.run) };
   }
 
-  // The schedules' answer to who holds the agent with reference ref on machine machineId (see sessions/owners.ts): the active run of a
-  // schedule, starting or running, once it has its agent; or nothing.
-  holding(machineId: string, ref: string): Owner | undefined {
-    if (!ref) return undefined;
-    const s = this.store.data.schedules.find((x) => x.active?.machineId === machineId && x.active.agent === ref);
-    return s?.active && { kind: 'schedule-run', scheduleId: s.id, run: s.active.n };
+  // norn task bind from the agent of a run, which owner names (see AgentTasks.bind): the agent now works in topic, so the run is done in
+  // that topic, in the schedule's queue, and its session lets the agent go on there (see release); the workspace stays with the agent. A run
+  // that ended meanwhile changes nothing. Resolves once the run is handed over.
+  handOver(owner: Owner, topic: { id: string; title: string }): Promise<void> {
+    if (owner.kind !== 'schedule-run') return Promise.resolve();
+    const handed = enqueue(this.queues, owner.scheduleId, async () => {
+      const s = this.activeRun(owner);
+      if (!s) return;
+      await this.endRun(s, { outcome: 'done', topicId: topic.id, conclusion: `已绑定到话题「${topic.title}」` });
+    });
+    return this.#track(handed);
   }
 
   // Finds a recent bot message sent by a schedule of bindingId matching any of messageIds.
@@ -744,17 +733,6 @@ export class Schedules {
     return { chat: b.name, messageIds };
   }
 
-  // norn task end from the agent of an active run (see AgentTasks.endTask), which owner names: records on the run how the agent says the job
-  // went. It does not stop the agent, which still writes its final reply after it; finishRun applies the report when the turn ends, and a
-  // later report replaces an earlier one. Returns the schedule and the number of the run, or nothing when owner names no active run.
-  report(owner: Owner, outcome: Outcome, reason: string): { schedule: string; run: number } | undefined {
-    const s = this.activeRun(owner);
-    if (!s?.active) return undefined;
-    s.active.report = { outcome, reason };
-    this.store.save();
-    return { schedule: s.id, run: s.active.n };
-  }
-
   due(s: Schedule, now: number) {
     const c = parseCron(s.cron);
     const first = next(c, s.timeZone!, s.handledUntil);
@@ -790,6 +768,11 @@ export class Schedules {
   // project of the binding, or in a direct chat the one the model picks, and the agent configuration that the model picks among those that
   // can run it now, or the one that the binding fixes. A schedule counts as the owner's, so every configuration is a candidate. A run that
   // no configuration can run fails with the reason, and the owner is told (see recordStartFailure).
+  //
+  // The run is recorded as active first. Then the capability layer prepares its agent in the run's workspace (see AgentSpecs.agentSpec), and
+  // the run's session is opened, subscribed to under the run's name and given the task as its one input. The session is recorded once all of
+  // that is done, so a run that a restart finds without one lost its start (see continueAfterRestart). A failure at any step ends the run
+  // with its reason, and what was made is released (see endRun).
   async startRun(s: Schedule, due: number, at: number, options: RunOptions = {}) {
     const b = this.binding(s.bindingId);
     if (!b) {
@@ -798,12 +781,7 @@ export class Schedules {
       this.log(s, `定时任务 ${short(s)} 的会话绑定已移除，已暂停`);
       return;
     }
-    if (s.active) {
-      this.reconcileBound(s);
-    }
-    if (s.active && s.active.state === 'running' && this.now() - s.active.startedAt >= this.runTimeoutMs) {
-      await this.abortRun(s, runTimeoutReason);
-    }
+    await this.timeOut(s);
     if (s.active) {
       this.record(s, { due, at, outcome: 'skipped', reason: busyReason });
       return;
@@ -811,7 +789,6 @@ export class Schedules {
 
     const n = s.count + 1;
     let routed: Routed;
-    let m: Machine;
     try {
       routed = await routeTask({
         store: this.store,
@@ -826,18 +803,16 @@ export class Schedules {
         }),
         randomPrefix: 'schedule',
       });
-      m = this.machine(routed.config.machineId);
     } catch (e) {
       await this.recordStartFailure(s, b, n, due, at, `Agent 启动失败：${brief(e)}`, options);
       return;
     }
     const { project, branch, config } = routed;
-
-    const agentName = `schedule-${short(s)}-${n}`;
-    const workspaceId = `schedule-${s.id}-${n}`;
+    const runId = runIdOf(s, n);
+    const title = `定时任务 ${short(s)} · 第 ${n} 次`;
 
     s.count = n;
-    const run = this.record(s, {
+    this.record(s, {
       due,
       at,
       outcome: 'running',
@@ -850,10 +825,7 @@ export class Schedules {
       due,
       at,
       startedAt: this.now(),
-      state: 'starting',
-      machineId: m.id,
-      agent: '',
-      agentName,
+      machineId: config.machineId,
       agentConfigId: config.id,
       ...(project && { projectId: project.id }),
       ...(branch && { branch }),
@@ -869,192 +841,237 @@ export class Schedules {
     s.active = active;
     this.store.save();
 
+    let session: string;
     try {
-      await startAgentSession(
-        this.store,
-        {
-          runtime: this.runtime,
-          prepareWorkspace: this.prepareWorkspace,
-          prepareLaunch: this.prepareLaunch,
-          placeSkills: this.placeSkills,
-          knowledgeForProject: this.knowledgeForProject,
-        },
-        {
-          machine: m,
-          binding: b,
-          config,
-          project,
-          workspaceId,
-          branch,
-          agentName,
-          title: `定时任务 ${short(s)} · 第 ${n} 次`,
-          onWorkspace: (dir) => {
-            active.cwd = dir;
-            this.store.save();
-          },
-          onAgent: (agentRef) => {
-            active.agent = agentRef;
-            this.store.save();
-          },
-        },
-      );
+      const placement = { project: project?.id, branch, workspace: runId, title, group: groupLabel(b) };
+      const spec = await this.agents.agentSpec(config, placement);
+      active.cwd = spec.start.cwd;
+      this.store.save();
+      const labels = { plugin: pluginLabel, schedule: s.id, run: String(n), agentConfig: config.id };
+      ({ session } = await this.sessions.open({ title, labels, agent: spec }));
     } catch (e) {
-      const reason = e.code === 'client_offline' ? brief(e) : `Agent 启动失败：${brief(e)}`;
-      if (active.agent) await this.closeAgentQuietly(s, m, active.agent);
-      if (active.cwd) await this.cleanupWorkspace(s, active);
-      delete s.active;
-      this.failRun(run, reason);
+      // A machine that is offline says so itself, in words that name it.
+      const offline = e.code === 'client_offline' || e.code === 'machine_offline';
       this.log(s, `定时任务 ${short(s)} 第 ${n} 次运行启动失败，${brief(e)}`, 'error');
-      await this.notifyFailure(s, b, n, due, reason);
+      await this.endRun(s, { outcome: 'failed', reason: offline ? brief(e) : `Agent 启动失败：${brief(e)}` });
       return;
     }
-
-    let prompted: AgentState;
     try {
-      prompted = await this.runtime.prompt(m, active.agent, runPrompt(s, b, n, due, options));
+      await this.sessions.subscribe(session, { external: runId }, consumedTypes);
+      await this.sessions.send(session, { id: runId, text: runPrompt(s, b, n, due, options) });
     } catch (e) {
-      const reason = e.code === 'agent_blocked' ? runBlockedReason : '任务没有发给 Agent';
-      await this.closeAgentQuietly(s, m, active.agent);
-      await this.cleanupWorkspace(s, active);
-      delete s.active;
-      this.failRun(run, reason);
+      active.session = session;
       this.log(s, `定时任务 ${short(s)} 第 ${n} 次运行的任务没有发给 Agent，${brief(e)}`, 'error');
-      await this.notifyFailure(s, b, n, due, reason);
+      await this.endRun(s, { outcome: 'failed', reason: promptFailedReason });
       return;
     }
-
-    active.state = 'running';
-    active.stateSeq = prompted.stateSeq;
-    active.replySeq = prompted.replySeq ?? 0;
+    active.session = session;
     this.store.save();
+    this.follow(s);
     this.log(s, `定时任务 ${short(s)} 第 ${n} 次独立运行已启动，${chosenConfigText(config, routed.choice)}`);
   }
 
-  // Checks whether the active run's agent has bound itself to a ready topic; if so, hands off cleanly without closing it.
-  reconcileBound(s: Schedule): boolean {
+  // In the queue of schedule s, after a restart of the control plane (see start): an active run with a session reads its events on from
+  // where it read last; an active run without one fails as interrupted, since its start is lost (see interrupt); and what the runs that are
+  // over still hold is released.
+  async continueAfterRestart(s: Schedule) {
+    if (s.active?.session) this.follow(s);
+    else if (s.active) await this.interrupt(s);
+    await this.release(s);
+  }
+
+  // A run whose start a restart of the control plane cut short: the session that its start may have opened is closed, and the run fails as
+  // interrupted, which releases its workspace and tells the owners.
+  async interrupt(s: Schedule) {
+    const active = s.active!;
+    const labels = { plugin: pluginLabel, schedule: s.id, run: String(active.n) };
+    for (const { session } of await this.sessions.list({ labels, open: true })) {
+      await this.sessions
+        .close(session)
+        .catch((e) => this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次运行未能结束会话，${brief(e)}`, 'error'));
+    }
+    await this.endRun(s, { outcome: 'failed', reason: runInterruptedReason });
+  }
+
+  // Reads the events of the session of the active run of schedule s, from where the run read last, and handles each in the schedule's queue
+  // (see handle), until the run is over.
+  follow(s: Schedule) {
     const active = s.active;
-    if (!active || !active.agent) return false;
-    let m: Machine;
+    if (this.#stopped || !active?.session || this.#loops.has(s.id)) return;
+    const controller = new AbortController();
+    this.#loops.set(s.id, controller);
+    void this.#read(s, active, controller.signal);
+  }
+
+  async #read(s: Schedule, active: ActiveRun, signal: AbortSignal) {
     try {
-      m = this.machine(active.machineId);
-    } catch {
-      return false;
+      const events = this.sessions.events(runIdOf(s, active.n), active.cursor, { signal });
+      for await (const event of events) {
+        if (signal.aborted) return;
+        await this.#track(enqueue(this.queues, s.id, () => this.handle(s, active, event)));
+        if (s.active !== active) return;
+      }
+    } catch (e) {
+      this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次运行跟进会话出错，${brief(e)}`, 'error');
+    } finally {
+      if (this.#loops.get(s.id)?.signal === signal) this.#loops.delete(s.id);
     }
-    const topic = this.topics.topicOfAgent(m, active.agent);
-    if (!topic) return false;
-    const run = this.findActiveRun(s, active);
-    delete s.active;
-    this.blocked.forget(s.id);
-    if (run) {
-      run.outcome = 'done';
-      run.topicId = topic.id;
-      run.endedAt = this.now();
-      run.conclusion = `已绑定到话题「${topic.title}」`;
+  }
+
+  // In the queue of schedule s: what an event of the session of its active run active means for the run, and the cursor after the event,
+  // saved. An event that comes after the run is over changes nothing, and one that comes again after a restart finds the run as the event
+  // left it.
+  async handle(s: Schedule, active: ActiveRun, event: SessionEvent) {
+    if (s.active !== active || event.session !== active.session) return;
+    const runId = runIdOf(s, active.n);
+    switch (event.type) {
+      case 'reply': {
+        const text = event.text.trim();
+        if (text) active.reply = clip(text, conclusionLimit);
+        break;
+      }
+      case 'ended':
+        // The report does not stop the agent, which writes its final reply after it: it counts when the turn ends, and a later report
+        // replaces it.
+        active.report = { outcome: event.achieved ? 'achieved' : 'dropped', reason: event.summary };
+        break;
+      case 'turn.ended':
+        if (event.inputs.includes(runId)) {
+          await this.endRun(s, { ...settledBy(active.report), conclusion: active.reply });
+          return;
+        }
+        break;
+      case 'request.opened':
+        // A run has nobody to answer anything.
+        await this.endRun(s, { outcome: 'failed', reason: runBlockedReason });
+        return;
+      case 'stuck':
+        // A machine that is offline is waited for, up to the run's time.
+        if (event.reason === 'terminal') {
+          await this.endRun(s, { outcome: 'failed', reason: runBlockedReason });
+          return;
+        }
+        break;
+      case 'failed': {
+        const reason = failedReasons[event.reason];
+        if (event.inputs.includes(runId) && reason) {
+          await this.endRun(s, { outcome: 'failed', reason });
+          return;
+        }
+        break;
+      }
+      case 'closed':
+        // Only the run closes its session, once it is over: a session that closes under a run that is not over was closed by someone else,
+        // and the run reports that as an unexpected exit of its agent.
+        await this.endRun(s, { outcome: 'failed', reason: runExitedReason });
+        return;
     }
+    active.cursor = event.cursor;
     this.store.save();
-    this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次运行已绑定到话题「${topic.title}」`);
-    this.scheduleDrain(s);
+  }
+
+  // In the queue of schedule s: ends its active run when it took too long.
+  async timeOut(s: Schedule) {
+    if (s.active && this.now() - s.active.startedAt >= this.runTimeoutMs) {
+      await this.endRun(s, { outcome: 'failed', reason: runTimeoutReason });
+    }
+  }
+
+  // In the queue of schedule s: its active run is over as ending says. One save records the end in the history, ends the active run and
+  // records what the run still holds as releasing, so that a restart before it is released goes on with it: its session, and its workspace
+  // unless the run went to a topic, whose agent goes on working there. Then the owners are told when the run failed and what the run used is
+  // released (see release). The messages that came during the run start the next one afterwards, in the schedule's queue, so that what
+  // ends a run, such as the agent's norn task bind, need not wait for the next run to start.
+  async endRun(s: Schedule, { outcome, reason, conclusion, topicId }: Ending) {
+    const active = s.active;
+    if (!active) return;
+    const run = this.findActiveRun(s, active);
+    if (run) {
+      Object.assign(run, {
+        outcome,
+        endedAt: this.now(),
+        ...(reason && { reason }),
+        ...(conclusion && { conclusion }),
+        ...(topicId && { topicId }),
+      });
+    }
+    delete s.active;
+    this.#loops.get(s.id)?.abort();
+    this.#loops.delete(s.id);
+    const handedOver = topicId !== undefined;
+    const workspace = {
+      ...(active.projectId && { projectId: active.projectId }),
+      ...(active.branch && { branch: active.branch }),
+    };
+    const releasing: ReleasingRun = {
+      n: active.n,
+      machineId: active.machineId,
+      ...(active.session && { session: active.session }),
+      ...(handedOver && { release: true as const }),
+      ...(active.cwd && !handedOver && { workspace }),
+    };
+    if (releasing.session || releasing.workspace) s.releasing = [...(s.releasing ?? []), releasing];
+    this.store.save();
+    if (outcome === 'done') {
+      this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次独立运行已完成${handedOver ? `，${conclusion}` : ''}`);
+    } else {
+      this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次独立运行失败：${reason}`, 'error');
+      await this.notifyFailure(s, this.binding(s.bindingId), active.n, active.due, reason!);
+    }
+    await this.release(s);
+    if (s.pendingMessages?.length) this.#track(enqueue(this.queues, s.id, () => this.drainPending(s)));
+  }
+
+  // In the queue of schedule s: releases what its runs that are over still hold, as far as it can now (see released). A run leaves releasing
+  // once it holds nothing; what is left is tried again by the next tick, or after a restart.
+  async release(s: Schedule) {
+    for (const entry of [...(s.releasing ?? [])]) {
+      if (!(await this.#released(s, entry))) continue;
+      s.releasing = s.releasing?.filter((x) => x !== entry);
+      if (!s.releasing?.length) delete s.releasing;
+      this.store.save();
+    }
+  }
+
+  // Releases what run entry of schedule s still holds, and resolves to whether it holds nothing any more. The session goes first: closing it
+  // closes the agent, or lets it go on in its topic (see Sessions.close), also when the machine is offline, where the session layer closes the
+  // agent once the machine is back. Then, once the machine is enabled and online, the workspace is removed; a workspace is never removed
+  // while its session is open. A run whose machine is gone has no workspace left that could be removed.
+  async #released(s: Schedule, entry: ReleasingRun) {
+    if (entry.session) {
+      try {
+        await this.sessions.close(entry.session, entry.release ? 'release' : 'close');
+      } catch (e) {
+        if (e.code !== 'session_not_found') {
+          this.log(s, `定时任务 ${short(s)} 第 ${entry.n} 次运行未能结束会话，${brief(e)}`, 'error');
+          return false;
+        }
+      }
+      delete entry.session;
+      this.store.save();
+    }
+    if (entry.workspace) {
+      const m = this.store.data.machines.find((x) => x.id === entry.machineId);
+      if (m && (!m.enabled || !this.online(m))) return false;
+      if (m) {
+        const { projectId, branch } = entry.workspace;
+        try {
+          await this.agents.removeWorkspace(m.id, { project: projectId, workspace: runIdOf(s, entry.n), branch });
+        } catch (e) {
+          this.log(s, `定时任务 ${short(s)} 第 ${entry.n} 次运行未能清理工作目录，${brief(e)}`, 'error');
+          return false;
+        }
+      }
+      delete entry.workspace;
+      this.store.save();
+    }
     return true;
   }
 
-  // Confirms with a fresh runtime.list before failing a run whose agent was missing from a poll.
-  async handleMissingAgent(s: Schedule, m: Machine) {
-    const active = s.active;
-    if (!active || active.state !== 'running') return;
-    const gone = await confirmedGone(this.runtime, m, active.agent);
-    if (s.active !== active) return;
-    if (this.reconcileBound(s)) return;
-    if (!gone) return;
-    await this.cleanupWorkspace(s, active);
-    const run = this.findActiveRun(s, active);
-    delete s.active;
-    this.blocked.forget(s.id);
-    if (run) this.failRun(run, runExitedReason);
-    else this.store.save();
-    this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次运行的 Agent 意外退出`, 'error');
-    await this.notifyFailure(s, this.binding(s.bindingId), active.n, active.due, runExitedReason);
-    await this.drainPending(s);
-  }
-
-  // Completes a topic-less run once its agent's turn has ended: records the final reply as the conclusion, closes the agent and removes its
-  // temporary workspace. How the run ends is what the agent reported with norn task end (see settledBy); a run that fails tells the owners
-  // like any other failed run (see notifyFailure).
-  async finishRun(s: Schedule, m: Machine, agent: AgentState) {
-    const active = s.active;
-    if (!active || active.state !== 'running') return;
-    let conclusion = '';
-    try {
-      conclusion = await finalReply(this.runtime, m, active.agent, agent, active.replySeq ?? 0, conclusionLimit);
-    } catch (e) {
-      this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次运行未能读取最终回复，${brief(e)}`, 'error');
-    }
-    await this.closeAgentQuietly(s, m, active.agent);
-    await this.cleanupWorkspace(s, active);
-    const run = this.findActiveRun(s, active);
-    delete s.active;
-    this.blocked.forget(s.id);
-    const { outcome, reason } = settledBy(active.report);
-    if (run) {
-      run.outcome = outcome;
-      run.reason = reason;
-      run.endedAt = this.now();
-      if (conclusion) run.conclusion = conclusion;
-    }
-    this.store.save();
-    if (outcome === 'done') {
-      this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次独立运行已完成`);
-    } else {
-      this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次独立运行失败：${reason}`, 'error');
-      await this.notifyFailure(s, this.binding(s.bindingId), active.n, active.due, reason);
-    }
-    await this.drainPending(s);
-  }
-
-  // Stops a timed-out or blocked run. Even if closing the agent fails (e.g. machine offline), records failure and clears active.
-  async abortRun(s: Schedule, reason: string) {
-    const active = s.active;
-    if (!active) return;
-    if (this.reconcileBound(s)) return;
-    const run = this.findActiveRun(s, active);
-    const b = this.binding(s.bindingId);
-    if (active.agent) {
-      try {
-        const m = this.machine(active.machineId);
-        await this.closeAgentQuietly(s, m, active.agent);
-      } catch (e) {
-        this.log(s, `定时任务 ${short(s)} 未能关闭 Agent，${brief(e)}`, 'error');
-      }
-    }
-    if (active.cwd) {
-      await this.cleanupWorkspace(s, active);
-    }
-    delete s.active;
-    this.blocked.forget(s.id);
-    if (run) this.failRun(run, reason);
-    else this.store.save();
-    this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次运行已中止：${reason}`, 'error');
-    await this.notifyFailure(s, b, active.n, active.due, reason);
-    await this.drainPending(s);
-  }
-
-  closeAgentQuietly(s: Schedule, m: Machine, agentRef: string) {
-    return closeAgentQuietly(this.runtime, m, agentRef, (e) =>
-      this.log(s, `定时任务 ${short(s)} 未能关闭 Agent ${agentRef}，${brief(e)}`, 'error'),
-    );
-  }
-
-  // Removes the workspace of the run active of schedule s (see AgentSpecs.removeWorkspace), and logs when that fails, as it does when the
-  // machine is offline: the run is over either way.
-  async cleanupWorkspace(s: Schedule, active: ActiveRun) {
-    try {
-      await this.agents.removeWorkspace(active.machineId, {
-        project: active.projectId,
-        workspace: `schedule-${s.id}-${active.n}`,
-        branch: active.branch,
-      });
-    } catch (e) {
-      this.log(s, `定时任务 ${short(s)} 未能清理临时工作目录，${brief(e)}`, 'error');
-    }
+  #track<T>(work: Promise<T>) {
+    this.#pending.add(work);
+    work.finally(() => this.#pending.delete(work)).catch(() => {});
+    return work;
   }
 
   async recordStartFailure(

@@ -798,12 +798,10 @@ function agentFixture() {
       due: 1000,
       at: 1000,
       startedAt: 1000,
-      state: 'running',
       machineId: machine.id,
-      agent: 'pane-schedule',
-      agentName: 'schedule-s1-1',
       agentConfigId: 'c1',
       projectId: project.id,
+      session: 'session-s1-1',
       triggerMessages: [
         { messageId: 'om_alert_1', senderId: 'bot_1', senderName: '告警机器人', createTime: 1700000123000 },
       ],
@@ -812,12 +810,14 @@ function agentFixture() {
   store.data.schedules.push(schedule);
 
   const handler = new AgentKnowledge(store, ks, {
-    // The topics hold their agents first, then the runs of the schedules, as in the composition root (see server.ts).
+    // The topics hold their agents first, then the runs of the schedules, as in the composition root (see server.ts). The session of the
+    // run of s1 holds the agent pane-schedule.
     ownerOf: (machineId, ref) => {
       const t = store.data.topics.find((x) => x.machineId === machineId && x.agent === ref && x.state === 'ready');
       if (t) return { kind: 'topic', topicId: t.id };
-      const s = store.data.schedules.find((x) => x.active?.machineId === machineId && x.active.agent === ref);
-      return s?.active && { kind: 'schedule-run', scheduleId: s.id, run: s.active.n };
+      if (machineId === machine.id && ref === 'pane-schedule')
+        return { kind: 'schedule-run', scheduleId: 's1', run: 1 };
+      return undefined;
     },
     liveTopic: async (owner) =>
       owner?.kind === 'topic' ? store.data.topics.find((t) => t.id === owner.topicId) : undefined,
@@ -1457,15 +1457,31 @@ test('AgentKnowledge with real Lifecycle.alive and the owner lookup of the compo
       members: async () => [],
     });
 
+    // The sessions of the runs of the schedules below hold their agents, which runLabels gives the labels of their sessions by reference (see
+    // Schedules.holding); nothing else is asked of the sessions or of the agent specs here.
+    const runLabels = new Map<string, Record<string, string>>();
+    const notHere = async () => {
+      throw Error('not used in this test');
+    };
+    const sessions = {
+      open: notHere,
+      subscribe: notHere,
+      send: notHere,
+      close: notHere,
+      list: notHere,
+      settled: async () => {},
+      events: async function* () {},
+      holding: (_machineId: string, ref: string) => {
+        const labels = runLabels.get(ref);
+        return labels && { session: 'session-' + ref, labels };
+      },
+    };
     const schedules = new Schedules(store, {
       topics,
       lifecycle: topics.lifecycle,
-      runtime,
+      sessions,
+      agents: { agentSpec: notHere, removeWorkspace: async () => {} },
       askModel: async () => '',
-      prepareWorkspace: async () => ({ dir: db.dir }),
-      agents: { removeWorkspace: async () => {} },
-      prepareLaunch: async () => ({ args: [], resumed: false }),
-      placeSkills: async () => [],
       machine: () => machine,
       online: () => true,
       app: () => app,
@@ -1557,14 +1573,13 @@ test('AgentKnowledge with real Lifecycle.alive and the owner lookup of the compo
         due: 1000,
         at: 1000,
         startedAt: 1000,
-        state: 'running',
         machineId: machine.id,
-        agent: boundRef,
-        agentName: 'bound-agent',
         agentConfigId: 'c1',
         projectId: project.id,
+        session: 'session-' + boundRef,
       },
     });
+    runLabels.set(boundRef, { plugin: 'schedule', schedule: 's-bound', run: '1' });
     const boundAdd = (await handler.call(machine, 'add', {
       agent: boundRef,
       base: '研发库',
@@ -1596,14 +1611,13 @@ test('AgentKnowledge with real Lifecycle.alive and the owner lookup of the compo
         due: 1000,
         at: 1000,
         startedAt: 1000,
-        state: 'running',
         machineId: machine.id,
-        agent: 'pane-cron',
-        agentName: 'schedule-cron-2',
         agentConfigId: 'c1',
         projectId: project.id,
+        session: 'session-pane-cron',
       },
     });
+    runLabels.set('pane-cron', { plugin: 'schedule', schedule: 's-cron', run: '2' });
     const cronAdd = (await handler.call(machine, 'add', {
       agent: 'pane-cron',
       base: '研发库',

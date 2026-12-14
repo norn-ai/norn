@@ -2,46 +2,26 @@ import test from 'node:test';
 import path from 'node:path';
 import { ApiRuns } from '../topics/api-runs.ts';
 import { ApiRunRecords } from '../topics/api-run-records.ts';
-import { PolledRuntimes } from '../machines/polled-runtime.ts';
-import { Sessions } from './sessions.ts';
-import { AgentSpecs } from '../capabilities/agent-spec.ts';
 import { AgentTasks } from '../tasks/agent-tasks.ts';
 import { AgentHistory } from '../tasks/agent-history.ts';
 import { AgentSchedules } from '../schedules/agent-schedules.ts';
 import { AgentKnowledge } from '../knowledge/agent-knowledge.ts';
 import { KnowledgeStore } from '../knowledge/knowledge.ts';
 import { ownerLookup } from './owners.ts';
-import { assert, fixtureApp, scheduleFixture, waitingOf } from '../testing/fixtures.ts';
+import { assert, coded, daily, fixtureApp, scheduleFixture, waitingOf } from '../testing/fixtures.ts';
 import type { Thrown } from '../testing/fixtures.ts';
 
 // Who holds an agent: a topic, a run of an automation task or a run that a service asked for through the interface. The agent commands of
 // the fixture are wired as the composition root wires them (see server.ts), over a topic fixture with schedules, and an agent of a run through
-// the interface, which the fixture starts as a1. f.refused(promise) is the message and code of the error that a command rejects with, and
-// f.roots the chats in which the agent commands had the bot post a root message.
+// the interface on the same session layer, which the fixture starts as a1. f.refused(promise) is the message and code of the error that a
+// command rejects with, and f.roots the chats in which the agent commands had the bot post a root message.
 async function commandsFixture() {
   const f = scheduleFixture();
-  const database = path.join(f.dir, 'tasks.db');
   const now = () => f.clock.now;
-  const runtimes = new PolledRuntimes({
-    runtime: f.topics.runtime,
-    prepareLaunch: f.topics.prepareLaunch,
-    machine: f.topics.machine,
-    database,
-    now,
-  });
-  const sessions = new Sessions({ runtime: (machine) => runtimes.of(machine), database, now });
-  const agentSpecs = new AgentSpecs({
-    prepareWorkspace: f.topics.prepareWorkspace,
-    removeWorkspace: f.topics.removeWorkspace,
-    placeSkills: f.topics.placeSkills,
-    knowledgeForProject: () => [],
-    machine: f.topics.machine,
-    project: (id) => f.store.data.projects.find((p) => p.id === id),
-  });
   const apiRuns = new ApiRuns(f.store, {
-    records: new ApiRunRecords(database),
-    sessions,
-    agentSpecs,
+    records: new ApiRunRecords(path.join(f.dir, 'tasks.db')),
+    sessions: f.sessions,
+    agentSpecs: f.agentSpecs,
     machine: f.topics.machine,
     online: f.topics.online,
     readTranscript: async () => {
@@ -76,6 +56,7 @@ async function commandsFixture() {
     history,
     waiting: waitingOf(f),
     runs: f.schedules,
+    sessions: f.sessions,
     ownerOf,
     app: f.deps.app,
     online: f.deps.online,
@@ -227,6 +208,62 @@ test('the agent of a run through the interface may still list the chats, the tar
       (await task.call(f.m, 'agents', agent)).agents.map((x) => x.id),
       ['machine-b/a1'],
     );
+  } finally {
+    f.close();
+  }
+});
+
+test('the agent of a run of an automation task is held by that run, by the labels of the session of the run; once the agent bound itself to a topic and the run let it go, the topic holds it', async () => {
+  const f = await commandsFixture();
+  try {
+    f.at('2026-11-06T09:00:00+08:00');
+    const s = f.schedules.add({ ...daily, cron: '*/5 * * * *' });
+    f.at('2026-11-06T09:05:00+08:00');
+    await f.tick();
+    // The agent of the run through the interface is a1, and that of the run of the schedule a2.
+    assert.deepEqual(f.topics.ownerOf(f.m.id, 'a2'), { kind: 'schedule-run', scheduleId: s.id, run: 1 });
+    const bound = await f.tasks.commands.call(f.m, 'bind', { agent: 'a2', chat: '个人助手', title: '持续跟进' });
+    await f.settle();
+    assert.equal(f.schedules.holding(f.m.id, 'a2'), undefined);
+    assert.deepEqual(f.topics.ownerOf(f.m.id, 'a2'), { kind: 'topic', topicId: bound.topicId });
+    assert.deepEqual(f.topics.ownerOf(f.m.id, 'a1'), { kind: 'api-run', runId: f.runId });
+  } finally {
+    f.close();
+  }
+});
+
+test('norn task end from the agent of a run of an automation task reports on the session of the run, which keeps the latest report, and answers with the schedule and the run; once that session is closed, also while its agent is not closed yet, end is refused in the same words as before', async () => {
+  const f = await commandsFixture();
+  try {
+    f.at('2026-11-06T09:00:00+08:00');
+    const s = f.schedules.add({ ...daily, cron: '*/5 * * * *' });
+    f.at('2026-11-06T09:05:00+08:00');
+    await f.tick();
+    const { session } = f.store.data.schedules[0].active!;
+    const end = (outcome: string, reason: string) =>
+      f.tasks.commands.call(f.m, 'end', { agent: 'a2', outcome, reason });
+    await end('achieved', '周报写好了');
+    assert.deepEqual(await end('dropped', '周报目录没有写权限'), {
+      schedule: s.id,
+      run: 1,
+      outcome: 'dropped',
+      reason: '周报目录没有写权限',
+    });
+    assert.deepEqual((await f.sessions.get(session!)).report, { achieved: false, summary: '周报目录没有写权限' });
+    // The run times out while its machine does not let the agent be closed: the session closes, and holds the agent until it is closed.
+    f.rt.on.close = () => {
+      throw coded('client_offline', '机器 machine-b 离线：它的 Bridge 客户端没有连上');
+    };
+    f.at('2026-11-06T09:35:00+08:00');
+    await f.tick();
+    assert.equal(f.schedules.runs(s.id)[0].outcome, 'failed');
+    assert.deepEqual(f.topics.ownerOf(f.m.id, 'a2'), { kind: 'schedule-run', scheduleId: s.id, run: 1 });
+    assert.deepEqual(await f.refused(end('achieved', '做完了')), {
+      message:
+        '这个 Agent 不属于任何进行中的飞书话题或自动化任务运行：norn task end 只能由飞书话题或自动化任务独立运行里的 Agent 运行',
+      code: undefined,
+    });
+    assert.deepEqual((await f.sessions.get(session!)).report, { achieved: false, summary: '周报目录没有写权限' });
   } finally {
     f.close();
   }

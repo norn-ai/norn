@@ -16,6 +16,7 @@ import type { Adoption } from '../topics/adoption.ts';
 import type { Handovers } from '../topics/handovers.ts';
 import type { Tasks } from './task-core.ts';
 import type { Schedules } from '../schedules/schedules.ts';
+import type { Sessions } from '../sessions/sessions.ts';
 import type { AgentHistory, AgentsAnswer, HistoryAnswer, HistoryRequest } from './agent-history.ts';
 import type { Waiting, WaitingView } from './waiting.ts';
 import type { Outcome } from './task-types.ts';
@@ -28,8 +29,8 @@ import type { Owner, OwnerLookup } from '../sessions/owners.ts';
 // end ends the task of its topic. Only the agent can tell that the goal of the task is met, so it ends the task itself; the end is not applied
 // here but recorded on the topic, because the agent usually writes a last reply after running the command, and that reply is an output of the
 // task, which the core refuses once the task has ended. Topics.sync applies the end when the agent's turn has ended and its replies have gone out.
-// The agent of a run of an automation task has no topic and no task; for it, end reports how the job of the run went, which the run applies
-// when the turn ends (see Schedules.report), since only the agent can tell whether a turn that ended did anything.
+// The agent of a run of an automation task has no topic and no task; for it, end reports how the job of the run went to the run's session
+// (see Sessions.end), which the run applies when the turn ends, since only the agent can tell whether a turn that ended did anything.
 //
 // chats and bind are for an agent that no topic holds, which has no topic to run the others in. chats lists the chats that are bound
 // to Bridge, and bind opens a topic in one of them with the agent linked to it, as if the owner had adopted the agent from a card (see
@@ -101,6 +102,8 @@ export type ContinueAnswer = { topicId: string; title: string } & (
   { chat: string; messageId: string } | { background: true }
 );
 const outcomes: readonly Outcome[] = ['achieved', 'dropped'];
+// The holder of an agent that does a run of an automation task.
+type RunOwner = Extract<Owner, { kind: 'schedule-run' }>;
 // What end tells the resident agent of a direct chat, and what it does instead.
 const residentEndRefusal =
   '常驻 Agent 的会话不用结束任务：每天 04:00 会自动换新会话。这一件事做完了，直接回复所有者就行。';
@@ -160,7 +163,8 @@ type Deps = {
   tasks: Pick<Tasks, 'get'>;
   history: Pick<AgentHistory, 'agents' | 'history' | 'allowCaller'>;
   waiting: Pick<Waiting, 'read'>;
-  runs: Pick<Schedules, 'report'>;
+  runs: Pick<Schedules, 'handOver'>;
+  sessions: Pick<Sessions, 'holding' | 'end'>;
   ownerOf: OwnerLookup;
   app: (id: string) => App;
   online: (m: Machine) => boolean;
@@ -169,10 +173,11 @@ type Deps = {
 export class AgentTasks {
   declare store: Store;
   declare deps: Deps;
-  // topics resolve the caller and keep its end request; tasks is the task core; runs keep the report of the agent of a run of an automation
-  // task; ownerOf tells who holds the calling agent (see sessions/owners.ts); app(id) returns an app or throws; online(m) says whether the
-  // client of machine m is connected, which an agent configuration that open names needs; send(app,chatId,{card}) posts a message of the bot
-  // into a chat outside any thread and resolves to its id, which is the root of a bound topic.
+  // topics resolve the caller and keep its end request; tasks is the task core; runs hand a run of an automation task to the topic that its
+  // agent binds itself to, and sessions keep the report of the agent of such a run; ownerOf tells who holds the calling agent (see
+  // sessions/owners.ts); app(id) returns an app or throws; online(m) says whether the client of machine m is connected, which an agent
+  // configuration that open names needs; send(app,chatId,{card}) posts a message of the bot into a chat outside any thread and resolves to
+  // its id, which is the root of a bound topic.
   constructor(store: Store, deps: Deps) {
     this.store = store;
     this.deps = deps;
@@ -210,27 +215,34 @@ export class AgentTasks {
     }
   }
   // end: checks the outcome and the reason, then records the end on the topic of the agent, in the topic's queue, whose agent must still be
-  // there (see Topics.liveTopic); the agent of a run of an automation task records the report on its run instead (see reportRun). Any other
-  // agent, such as that of a run through the interface, has nothing to end. A session of the resident agent of a direct chat has no task to
-  // end: it is a day of the resident's conversation with the owner, which ends at 04:00 by itself (see ResidentSessions.rotate), and a task
-  // that ended would refuse the replies of its later turns.
+  // there (see Topics.liveTopic); the agent of a run of an automation task reports on the session of its run instead (see reportRun). Any
+  // other agent, such as that of a run through the interface, has nothing to end. A session of the resident agent of a direct chat has no
+  // task to end: it is a day of the resident's conversation with the owner, which ends at 04:00 by itself (see ResidentSessions.rotate), and
+  // a task that ended would refuse the replies of its later turns.
   async endTask(m: Machine, request: Record<string, unknown>): Promise<EndAnswer> {
     const { outcome, reason } = request;
     if (!oneOf(outcomes, outcome)) throw Error('结果无效，应为 achieved（已完成）或 dropped（已放弃）');
     if (typeof reason !== 'string' || !reason.trim()) throw Error('需要说明原因：用一两句话写结果，或者为什么放弃');
-    const owner = this.deps.ownerOf(m.id, callerRef(m, request, 'norn task'));
-    if (owner?.kind === 'schedule-run') return this.reportRun(owner, outcome, reason.trim());
+    const ref = callerRef(m, request, 'norn task');
+    const owner = this.deps.ownerOf(m.id, ref);
+    if (owner?.kind === 'schedule-run') return this.reportRun(m, ref, owner, outcome, reason.trim());
     const t = await this.deps.topics.liveTopic(owner);
     if (!t) throw Error(nothingToEnd);
     if (t.resident) throw Error(residentEndRefusal);
     return this.deps.topics.queue(t, () => this.end(t, outcome, reason.trim()));
   }
-  // end from the agent of an active run of an automation task, which owner names: it reports how the job went, which the run applies when the
-  // turn ends (see Schedules.report). A run that has ended meanwhile has nothing to end.
-  reportRun(owner: Owner, outcome: Outcome, reason: string): EndAnswer {
-    const run = this.deps.runs.report(owner, outcome, reason);
-    if (!run) throw Error(nothingToEnd);
-    return { ...run, outcome, reason };
+  // end from the agent ref of machine m, which does run of an automation task: the report goes to the session of the run (see Sessions.end),
+  // which the run applies when the turn ends. A run whose session has closed has ended, and has nothing to end.
+  async reportRun(m: Machine, ref: string, run: RunOwner, outcome: Outcome, reason: string): Promise<EndAnswer> {
+    const held = this.deps.sessions.holding(m.id, ref);
+    if (!held) throw Error(nothingToEnd);
+    try {
+      await this.deps.sessions.end(held.session, { achieved: outcome === 'achieved', summary: reason });
+    } catch (e) {
+      if (e.code === 'closed' || e.code === 'session_not_found') throw Error(nothingToEnd);
+      throw e;
+    }
+    return { schedule: run.scheduleId, run: run.run, outcome, reason };
   }
   // In the queue of topic t: records the end on the topic, with the state_change_seq of the agent that asks, whose turn it ends with. The latest
   // request of a turn wins. A task that has ended cannot end again, and an achieved task has no draft waiting for the owner or still being sent.
@@ -254,17 +266,20 @@ export class AgentTasks {
   }
   // bind: opens a topic in the chat of the binding that request.chat names exactly, titled request.title, for the agent of the request: its
   // root message says that an agent works there, and the topic is linked to the agent (see Adoption.bind). Nothing is left behind when a
-  // check fails or the bot cannot post.
+  // check fails or the bot cannot post. The agent of a run of an automation task takes its run along: the run is handed to the topic before
+  // the agent hears that it is bound (see Schedules.handOver), so that the run's end never closes the agent that the topic now has.
   async bind(m: Machine, request: Record<string, unknown>): Promise<BindAnswer> {
     const agent = callerRef(m, request, 'norn task');
     const name = text(request.chat, 'chat（聊天的名称，norn task chats 里列出的）'),
       title = clip(text(request.title, 'title（话题的标题）'), titleLimit);
     const b = this.binding(name);
     const a = this.deps.app(b.appId);
+    const owner = this.deps.ownerOf(m.id, agent);
     const t = await this.deps.adoption.bind(a, b, m, agent, {
       title,
       post: () => postRoot(this.store, this.deps.send, a, b.chatId, rootText(title)),
     });
+    if (owner?.kind === 'schedule-run') await this.deps.runs.handOver(owner, { id: t.id, title: t.title });
     return { topicId: t.id, chat: b.name, title, rootMessageId: t.rootId };
   }
   // open: opens a topic with a new agent for the work that request.prompt describes, in the chat of the binding that request.chat names

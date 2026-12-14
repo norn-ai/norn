@@ -125,13 +125,15 @@ type Deps = Pick<Operations, 'prepareWorkspace' | 'removeWorkspace'> & {
   log?: (line: string, level?: 'info' | 'error') => void;
 };
 
-// Where an agent works and what people see of it: a temporary workspace that belongs to no project, named temporary, which whoever asked for
-// it removes once the agent is done (see removeWorkspace); and the title and the group that the runtime shows the agent under.
-export type Placement = { temporary: string; title: string; group: string };
-
-// The workspace of a run, to remove: the one named workspace of the project with id project (an empty one of its own without a project), on
-// branch.
+// The workspace of a run: the one named workspace of the project with id project (an empty one of its own without a project), on branch when
+// the project's worktrees have one. Whoever asked for it removes it once the agent is done (see removeWorkspace).
 export type RunWorkspace = { project?: string; workspace: string; branch?: string };
+
+// Where an agent works and what people see of it: the workspace of the run, and the title and the group that the runtime shows the agent
+// under.
+export type Placement = RunWorkspace & { title: string; group: string };
+
+const projectGone = (id: string) => Object.assign(Error(`项目 ${id} 已被删除`), { code: 'project_not_found' });
 
 // The start of an agent of an agent configuration, as the session layer takes it (see SessionSpec): the machine of the configuration, and
 // the start, with the configuration's kind, model, permission mode and allowed commands, in a workspace prepared for it, with the skills
@@ -143,15 +145,18 @@ export class AgentSpecs {
     this.#deps = deps;
   }
 
-  // Prepares the temporary workspace of placement on the machine of config, places the skills there and resolves to the spec. A workspace
-  // that cannot be prepared rejects; skills that cannot be placed are logged, and the agent starts without them.
+  // Prepares the workspace of placement on the machine of config, places the skills there and resolves to the spec, whose standing prompt
+  // carries what the project says (see prepareAgentDirectory). A project that is gone rejects with project_not_found, and a workspace that
+  // cannot be prepared rejects; skills that cannot be placed are logged, and the agent starts without them.
   async agentSpec(config: AgentConfig, placement: Placement): Promise<{ machine: string; start: StartSpec }> {
+    const project = placement.project === undefined ? undefined : this.#deps.project(placement.project);
+    if (placement.project !== undefined && !project) throw projectGone(placement.project);
     const m = this.#deps.machine(config.machineId);
     const log = (line: string, level?: 'info' | 'error') => this.#deps.log?.(`${placement.title}：${line}`, level);
     const { dir, instructions } = await prepareAgentDirectory(
       this.#deps,
       m,
-      { kind: config.kind, project: undefined, workspace: placement.temporary },
+      { kind: config.kind, project, workspace: placement.workspace, branch: placement.branch },
       { workspace: (line) => log(line), skills: log },
     );
     const start: StartSpec = {

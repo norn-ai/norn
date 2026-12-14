@@ -20,7 +20,8 @@ export type OwnerSource = (machineId: string, ref: string) => Owner | undefined;
 export type OwnerLookup = (machineId: string, ref: string) => Owner | undefined;
 
 // The lookup over sources, asked in their order: the first that answers holds the agent. The order matters only while two records name
-// the same agent, as while norn task bind moves the agent of a run of an automation task to a topic (see Schedules.reconcileBound).
+// the same agent, as when norn task bind has linked the agent of a run of an automation task to a topic and the run has not let it go yet
+// (see Schedules.handOver).
 export function ownerLookup(sources: OwnerSource[]): OwnerLookup {
   return (machineId, ref) => {
     for (const source of sources) {

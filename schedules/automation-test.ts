@@ -11,13 +11,21 @@ import { Store } from '../store/core.ts';
 import { Platforms } from '../feishu/platform.ts';
 import { format, usage } from './schedule-command.ts';
 import { Schedules } from './schedules.ts';
+import { PolledRuntimes } from '../machines/polled-runtime.ts';
+import { Sessions } from '../sessions/sessions.ts';
+import { AgentSpecs } from '../capabilities/agent-spec.ts';
 import type { ConsoleState } from '../server/console-state.ts';
 import type { MachineRuntime } from '../machines/machine-runtime.ts';
 import type { AgentReply, ListedAgent } from '../machines/runtime.ts';
 import type { App, Binding, Machine, TriggerMessage } from '../store/state.ts';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-automation-test-'));
-after(() => fs.rmSync(root, { recursive: true, force: true }));
+// What stops the schedules and the sessions that the tests built, whose reading would keep the process running.
+const stops: (() => void)[] = [];
+after(() => {
+  for (const stop of stops) stop();
+  fs.rmSync(root, { recursive: true, force: true });
+});
 
 function setup(name: string) {
   const dir = path.join(root, name);
@@ -132,14 +140,40 @@ function setup(name: string) {
     replies.get(ref)!.push({ seq: a.replySeq, text, truncated: false });
   };
 
-  function makeSchedules(s: Store) {
-    return new Schedules(s, {
+  // The schedules over store s and their runs on the session layer, as the control plane builds them (see server.ts): the polled runtime over
+  // the fake runtime, the sessions on it and the agent specs, with their records in tasks.db of the test's directory, all started; build
+  // again over the same files, after stopping the ones before, is a restart of the control plane. poll() hands the list of the fake runtime
+  // to the polled runtime, as the control plane's poll does, and waits until the sessions and the schedules have taken what follows.
+  const database = path.join(dir, 'tasks.db');
+  function build(s: Store) {
+    const machineOf = (id: string) => {
+      const found = s.data.machines.find((x) => x.id === id);
+      if (!found) throw Error('机器连接不存在');
+      return found;
+    };
+    const now = () => nowMs;
+    const runtimes = new PolledRuntimes({
+      runtime,
+      prepareLaunch: async () => ({ args: [], resumed: false }),
+      machine: machineOf,
+      database,
+      now,
+    });
+    const sessions = new Sessions({ runtime: (id) => runtimes.of(id), database, now });
+    const agentSpecs = new AgentSpecs({
+      prepareWorkspace: async () => ({ dir: path.join(dir, 'ws') }),
+      removeWorkspace: async () => ({ branchKept: false }),
+      placeSkills: async () => [],
+      knowledgeForProject: () => [],
+      machine: machineOf,
+      project: (id) => s.data.projects.find((p) => p.id === id),
+    });
+    const schedules = new Schedules(s, {
       topics: {
         queue: async (_t, fn) => fn(),
         prompt: async () => undefined,
         notify: async () => {},
         post: async () => 'om_reply_1',
-        topicOfAgent: () => undefined,
         keepOwnerNotice: () => {},
       },
       lifecycle: {
@@ -147,17 +181,10 @@ function setup(name: string) {
         continuable: () => false,
         comesBack: () => false,
       },
-      runtime,
+      sessions,
+      agents: agentSpecs,
       askModel: async () => '',
-      prepareWorkspace: async () => ({ dir: path.join(dir, 'ws') }),
-      agents: { removeWorkspace: async () => {} },
-      prepareLaunch: async () => ({ args: [], resumed: false }),
-      placeSkills: async () => [],
-      machine: (id) => {
-        const found = s.data.machines.find((x) => x.id === id);
-        if (!found) throw Error('机器连接不存在');
-        return found;
-      },
+      machine: machineOf,
       online: () => true,
       app: (id) => {
         const found = s.data.apps.find((x) => x.id === id);
@@ -169,11 +196,30 @@ function setup(name: string) {
         return 'om_sent_' + posted.length;
       },
       members: async () => [],
-      now: () => nowMs,
+      now,
+      // The timer of the schedules never comes in a test, which ticks them itself.
+      every: 24 * 3600000,
     });
+    sessions.start();
+    schedules.start();
+    const stop = () => {
+      schedules.stop();
+      void sessions.stop();
+    };
+    stops.push(stop);
+    return {
+      schedules,
+      sessions,
+      settle: () => schedules.settled(),
+      async poll() {
+        await runtimes.observe(machine, await runtime.list(machine));
+        await schedules.settled();
+      },
+      stop,
+    };
   }
 
-  const schedules = makeSchedules(store);
+  const built = build(store);
   return {
     dir,
     store,
@@ -185,8 +231,12 @@ function setup(name: string) {
     finishAgent,
     prompts,
     posted,
-    schedules,
-    makeSchedules,
+    schedules: built.schedules,
+    sessions: built.sessions,
+    settle: built.settle,
+    poll: built.poll,
+    stop: built.stop,
+    build,
     advance: (ms: number) => {
       nowMs += ms;
     },
@@ -224,6 +274,7 @@ test('a message-triggered task runs on a bot message with message metadata attac
     contentType: 'interactive',
     content: '',
   });
+  await f.settle();
   assert.equal(f.prompts.length, 1);
   assert.match(f.prompts[0], /你在自动化任务的一次独立运行中/);
   assert.match(f.prompts[0], /检查超时卡片并决定是否提醒值班人/);
@@ -237,11 +288,10 @@ test('a message-triggered task runs on a bot message with message metadata attac
   assert.equal(runs[0].outcome, 'running');
   assert.equal((runs[0] as any).messageCount, 1);
 
-  // Finish the run.
-  const activeAgent = f.store.data.schedules[0].active!.agent;
-  f.schedules.report(f.schedules.holding(f.machine.id, activeAgent)!, 'achieved', '已核查，无需通知');
-  f.finishAgent(activeAgent, '已核查，无需通知');
-  await f.schedules.sync(f.machine, await f.runtime.list(f.machine));
+  // The agent of the run, a1, reports the job done with norn task end (see Sessions.end), and its turn ends.
+  await f.sessions.end(f.store.data.schedules[0].active!.session!, { achieved: true, summary: '已核查，无需通知' });
+  f.finishAgent('a1', '已核查，无需通知');
+  await f.poll();
   assert.equal(f.schedules.runs(s.id)[0].outcome, 'done');
 
   // Re-delivering the same messageId must be ignored.
@@ -254,6 +304,7 @@ test('a message-triggered task runs on a bot message with message metadata attac
     contentType: 'interactive',
     content: '',
   });
+  await f.settle();
   assert.equal(f.prompts.length, 1);
 });
 
@@ -275,6 +326,7 @@ test('messages arriving during an active run are queued, survive a restart, and 
     contentType: 'interactive',
     content: '第一张卡片',
   });
+  await f.settle();
   assert.equal(f.prompts.length, 1);
 
   // Two more messages arrive while run 1 is still active.
@@ -294,19 +346,20 @@ test('messages arriving during an active run are queued, survive a restart, and 
     contentType: 'text',
     content: '第三条提醒',
   });
+  await f.settle();
   assert.equal(f.prompts.length, 1);
 
-  // Reload state from disk to simulate a Bridge restart.
+  // Bridge restarts: everything is built again over the files.
+  f.stop();
   const reloadedStore = new Store(f.dir);
   assert.equal((reloadedStore.data.schedules[0] as any).pendingMessages?.length, 2);
-  const reloadedSchedules = f.makeSchedules(reloadedStore);
+  const restarted = f.build(reloadedStore);
+  const reloadedSchedules = restarted.schedules;
+  await restarted.settle();
 
-  // Finish run 1 on the reloaded instance: pending messages should merge into run 2.
-  const activeAgent = reloadedStore.data.schedules[0].active!.agent;
-  f.finishAgent(activeAgent, '第一轮完成');
-  await reloadedSchedules.sync(f.machine, await f.runtime.list(f.machine));
-  // Wait for queued drain to finish starting run 2.
-  await reloadedSchedules.tick();
+  // Run 1, whose agent is a1, ends on the restarted instance: the messages that wait merge into run 2.
+  f.finishAgent('a1', '第一轮完成');
+  await restarted.poll();
 
   assert.equal(f.prompts.length, 2);
   assert.match(f.prompts[1], /om_2/);
@@ -373,6 +426,7 @@ test('senderIds restricts which bots trigger the task, and paused tasks ignore i
     contentType: 'interactive',
     content: '',
   });
+  await f.settle();
   assert.equal(f.prompts.length, 1);
 });
 
@@ -387,6 +441,7 @@ test('triggerNow runs a message-triggered task without attached messages and rej
   });
 
   await (f.schedules as any).triggerNow(s.id);
+  await f.settle();
   assert.equal(f.prompts.length, 1);
   assert.match(f.prompts[0], /检查最近两小时的告警/);
   assert.match(f.prompts[0], /手动立即运行/);

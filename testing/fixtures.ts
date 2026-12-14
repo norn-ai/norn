@@ -19,6 +19,8 @@ import { AgentHistory } from '../tasks/agent-history.ts';
 import { Waiting } from '../tasks/waiting.ts';
 import { Schedules } from '../schedules/schedules.ts';
 import { AgentSpecs } from '../capabilities/agent-spec.ts';
+import { PolledRuntimes } from '../machines/polled-runtime.ts';
+import { Sessions } from '../sessions/sessions.ts';
 import { AgentSchedules } from '../schedules/agent-schedules.ts';
 import { main as runCommand } from '../schedules/schedule-command.ts';
 import { Registrations } from '../feishu/registration.ts';
@@ -931,9 +933,15 @@ export function waitingOf(f: { store: Store; topics: Topics }) {
     readyTopic: (owner) => f.topics.readyTopic(owner),
   });
 }
-// The runs of automation tasks that the agent tasks of a fixture without schedules see: no agent does one, so norn task end from an agent
-// without a topic is refused.
-export const noRuns = { report: () => undefined };
+// The runs of automation tasks and the sessions that the agent tasks of a fixture without schedules see: no agent does a run and no session
+// holds an agent, so norn task end from an agent without a topic is refused, and nothing is handed over when an agent binds itself.
+export const noRuns = { handOver: async () => {} };
+export const noSessions = {
+  holding: () => undefined,
+  end: async () => {
+    throw Error('no session in this fixture');
+  },
+};
 // norn task chats and bind: an agent in a pane that no topic holds binds itself to a new topic in a bound chat. The fake bot posts the root
 // messages as om_root_<n>; posted records them as [app id, chat id, card], and failing makes the next posts reject.
 export async function selfBindFixture() {
@@ -955,6 +963,7 @@ export async function selfBindFixture() {
     history: agentHistoryOf(f),
     waiting: waitingOf(f),
     runs: noRuns,
+    sessions: noSessions,
     ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
     app: f.deps.app,
     online: f.deps.online,
@@ -994,9 +1003,47 @@ export function agentSpecsOf(f: Pick<ReturnType<typeof topicFixture>, 'topics' |
     project: (id) => f.store.data.projects.find((p) => p.id === id),
   });
 }
-// Schedules over the topics of a topic fixture (see topicFixture), with the clock of both at f.clock.now, which f.at(iso) sets. f.posted
-// records every message the bot posts into a chat outside a thread as [app id, chat id, content], which resolves to the next om_post_<n>;
-// with f.postFails set it rejects with that error instead.
+// The session layer of topic fixture f as the control plane builds it (see server.ts): the polled runtime over the fixture's runtime f.rt,
+// the sessions on it and the agent specs of the capability layer, with their records in tasks.db of the fixture's state directory and the
+// clock now. observe() hands the list of each machine of f.rt to the polled runtime, as the control plane's poll does; rebuild() stops the
+// sessions and builds all of it again over the same records, as a restart of the control plane does. runtimes, sessions and agentSpecs are
+// the latest that were built.
+export function sessionStack(
+  f: Pick<ReturnType<typeof topicFixture>, 'dir' | 'topics' | 'store' | 'rt'>,
+  now: () => number,
+) {
+  const database = path.join(f.dir, 'tasks.db');
+  const build = () => {
+    const runtimes = new PolledRuntimes({
+      runtime: f.topics.runtime,
+      prepareLaunch: f.topics.prepareLaunch,
+      machine: f.topics.machine,
+      database,
+      now,
+    });
+    const sessions = new Sessions({ runtime: (machine) => runtimes.of(machine), database, now });
+    return { runtimes, sessions, agentSpecs: agentSpecsOf(f) };
+  };
+  const stack = {
+    ...build(),
+    database,
+    async observe() {
+      for (const m of f.store.data.machines) await stack.runtimes.observe(m, (f.rt.hosts[m.id] ?? f.rt).agents);
+    },
+    async rebuild() {
+      await stack.sessions.stop();
+      Object.assign(stack, build());
+    },
+  };
+  return stack;
+}
+// Schedules over the topics of a topic fixture (see topicFixture), with the clock of both at f.clock.now, which f.at(iso) sets, and their
+// runs on the session layer of sessionStack. f.posted records every message the bot posts into a chat outside a thread as [app id, chat id,
+// content], which resolves to the next om_post_<n>; with f.postFails set it rejects with that error instead.
+// f.poll() hands the runtime's lists to the polled runtime, as the control plane's poll does, and waits until the sessions and the schedules
+// have taken what follows; f.tick() is the 10-second tick of both. f.restartRuns(between) stops the schedules and the session layer and
+// builds them again over the same records, as a restart of the control plane does, running between before they start. f.schedules,
+// f.sessions, f.runtimes and f.agentSpecs are the latest that were built.
 export function scheduleFixture(options: TopicOptions = {}) {
   // postFails, when a test sets it, is what a post of the bot into the chat fails with.
   const clock = { now: at('2026-11-06T08:00:00+08:00') },
@@ -1011,38 +1058,81 @@ export function scheduleFixture(options: TopicOptions = {}) {
     }),
     posted: unknown[][] = [];
   let n = 0;
-  const schedules = new Schedules(f.store, {
-    topics: f.topics,
-    lifecycle: f.topics.lifecycle,
-    runtime: f.topics.runtime,
-    askModel: f.topics.askModel,
-    agents: agentSpecsOf(f),
-    prepareWorkspace: f.topics.prepareWorkspace,
-    prepareLaunch: f.topics.prepareLaunch,
-    placeSkills: f.topics.placeSkills,
-    machine: f.topics.machine,
-    online: f.topics.online,
-    app: fixtureApp,
-    send: async (a, chatId, content) => {
-      posted.push([a.id, chatId, content]);
-      await null;
-      if (f.postFails) throw f.postFails;
-      return 'om_post_' + ++n;
-    },
-    members: async () => f.chatMembers ?? [],
-    now: () => clock.now,
-  });
+  const now = () => clock.now;
+  const stack = sessionStack(f, now);
+  const build = () =>
+    new Schedules(f.store, {
+      topics: f.topics,
+      lifecycle: f.topics.lifecycle,
+      sessions: stack.sessions,
+      agents: stack.agentSpecs,
+      askModel: f.topics.askModel,
+      machine: f.topics.machine,
+      online: f.topics.online,
+      app: fixtureApp,
+      send: async (a, chatId, content) => {
+        posted.push([a.id, chatId, content]);
+        await null;
+        if (f.postFails) throw f.postFails;
+        return 'om_post_' + ++n;
+      },
+      members: async () => f.chatMembers ?? [],
+      now,
+      // The timer of the schedules never comes in a test, which ticks them itself.
+      every: 24 * 3600000,
+    });
+  let schedules = build();
+  stack.sessions.start();
+  schedules.start();
   f.topics.ownerOf = ownerLookup([
     (machineId, ref) => f.topics.holding(machineId, ref),
     (machineId, ref) => schedules.holding(machineId, ref),
   ]);
   f.topics.findScheduleMessage = (bindingId, ids) => schedules.findSentMessage(bindingId, ids);
-  return Object.assign(f, {
-    schedules,
+  const settle = () => schedules.settled();
+  const close = f.close;
+  // The getters keep naming the latest that were built; Object.assign would copy what they are now.
+  Object.defineProperties(f, {
+    schedules: { get: () => schedules },
+    sessions: { get: () => stack.sessions },
+    runtimes: { get: () => stack.runtimes },
+    agentSpecs: { get: () => stack.agentSpecs },
+  });
+  const current = f as typeof f & {
+    schedules: Schedules;
+    sessions: Sessions;
+    runtimes: PolledRuntimes;
+    agentSpecs: AgentSpecs;
+  };
+  return Object.assign(current, {
     posted,
     clock,
     at: (iso: string) => {
       clock.now = at(iso);
+    },
+    settle,
+    async poll() {
+      await stack.observe();
+      await settle();
+    },
+    async tick() {
+      await stack.sessions.tick();
+      await schedules.tick();
+      await settle();
+    },
+    async restartRuns(between?: () => void) {
+      schedules.stop();
+      await stack.rebuild();
+      between?.();
+      schedules = build();
+      stack.sessions.start();
+      schedules.start();
+      await settle();
+    },
+    close() {
+      schedules.stop();
+      void stack.sessions.stop();
+      close();
     },
   });
 }
@@ -1424,6 +1514,7 @@ export async function askFixture() {
     history: agentHistoryOf(f),
     waiting: waitingOf(f),
     runs: noRuns,
+    sessions: noSessions,
     ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
     app: (id) => f.topics.app(id),
     online: f.deps.online,
@@ -1542,6 +1633,7 @@ export function residentOpener() {
     history: agentHistoryOf(f),
     waiting: waitingOf(f),
     runs: noRuns,
+    sessions: noSessions,
     ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
     app: f.deps.app,
     online: f.deps.online,

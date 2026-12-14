@@ -25,6 +25,7 @@ import {
   convertAdopted,
   migrateAgentReferences,
   migrateSchedules,
+  migrateScheduleRuns,
 } from '../store/migration.ts';
 import { Topics } from '../topics/topics.ts';
 import { Skills, requestLimit } from '../skill-platform/skills.ts';
@@ -127,8 +128,7 @@ async function refresh(m: Machine) {
       if (previous?.state !== 'connected') store.log('机器连接', m.name + ' 已连接');
       // Topic agents' new replies and requests go back to Feishu; this does not wait for them and never throws.
       topics.sync(m, agents);
-      schedules.sync(m, agents);
-      // The sessions learn what happened to their agents from the same poll (see PolledRuntimes.observe), which never rejects.
+      // The sessions, and the runs of automation tasks and those through the interface on them, learn what happened to their agents from the same poll (see PolledRuntimes.observe), which never rejects.
       void runtimes.observe(m, agents);
       // Its runtime answers now: the notices kept for it go (see Network.flush), which never rejects.
       void network.flush(m);
@@ -181,8 +181,8 @@ const apiKnowledge = new ApiKnowledge(store, knowledge);
 const knowledgeForProject = (project: Parameters<KnowledgeStore['basesForProject']>[0]) =>
   knowledge.basesForProject(project).map(({ name, description, activeCount }) => ({ name, description, activeCount }));
 // Who holds an agent (see sessions/owners.ts), from the records of the topics, the runs of the schedules and the runs through the interface,
-// asked in that order. The topics come first: while norn task bind moves the agent of a run of a schedule to a topic, both name the agent
-// until the next poll ends the run (see Schedules.reconcileBound), and the agent belongs to the topic from the bind on.
+// asked in that order. The topics come first: when norn task bind has linked the agent of a run of a schedule to a topic, both name the
+// agent until the run has let it go (see Schedules.handOver), and the agent belongs to the topic from the link on.
 const ownerOf = ownerLookup([
   (machineId, ref) => topics.holding(machineId, ref),
   (machineId, ref) => schedules.holding(machineId, ref),
@@ -279,17 +279,16 @@ const agentSpecs = new AgentSpecs({
   project: (id) => store.data.projects.find((p) => p.id === id),
   log: sessionLog,
 });
-// Its first check comes one interval after the start, once the apps have had time to connect.
+// The runs of schedules that the previous version followed itself cannot go on; their agents are closed by the next poll of their machine
+// (see migrateScheduleRuns).
+migrateScheduleRuns(store, (machineId, ref) => runtimes.abandon(machineId, ref));
+// Its first check comes one interval after the start, once the apps have had time to connect. Each run of mode run is a session of its own.
 const schedules = new Schedules(store, {
   topics,
   lifecycle: topics.lifecycle,
-  runtime,
-  askModel,
+  sessions,
   agents: agentSpecs,
-  prepareWorkspace: ops.prepareWorkspace,
-  prepareLaunch: ops.prepareLaunch,
-  placeSkills: (...args) => skills.place(...args),
-  knowledgeForProject,
+  askModel,
   machine,
   online: (m) => clients.online(m.id),
   app: (id) => platforms.app(id),
@@ -366,6 +365,7 @@ const agentTasks = new AgentTasks(store, {
   history: agentHistory,
   waiting,
   runs: schedules,
+  sessions,
   ownerOf,
   app: (id) => platforms.app(id),
   online: (m) => clients.online(m.id),
@@ -853,11 +853,12 @@ for (const a of store.data.apps)
       // Cards of drafts that wait for the owner move to the owner's direct chat once the app can post there.
       .then(() => messages.moveCards(a))
       .catch((e) => store.log('平台连接', a.name + '：' + e.message, 'error'));
-schedules.start();
-agentSchedules.start();
-// The sessions go on from their records, and the runs through the interface read their sessions on from where they read last.
+// The sessions go on from their records, and then the runs through the interface and those of the schedules read their sessions on from
+// where they read last.
 sessions.start();
 apiRuns.start();
+schedules.start();
+agentSchedules.start();
 server.on('upgrade', (req, socket, head) => clients.upgrade(req, socket, head));
 server.listen(Number(process.env.PORT || 8080), process.env.BIND || '0.0.0.0', () => {
   console.log('herdr-bridge listening on ' + (process.env.PORT || 8080));
@@ -877,6 +878,7 @@ function stop() {
   agentSchedules.stop();
   registrations.stop();
   apiRuns.stop();
+  // The runs stop reading their sessions before the sessions stop.
   void sessions.stop();
   for (const a of store.data.apps) platforms.stop(a.id);
   clients.close();

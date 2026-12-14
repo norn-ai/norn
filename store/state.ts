@@ -351,28 +351,39 @@ export type SentScheduleMessage = {
   text: string;
   at: number;
 };
-// How the agent of a topic-less schedule run says the job went, with norn task end (see Schedules.report): achieved, also when it
-// checked and found nothing to do, or dropped when the job cannot be done, and why in a sentence or two.
+// How the agent of a topic-less schedule run says the job went, with norn task end (see Sessions.end): achieved, also when it checked and
+// found nothing to do, or dropped when the job cannot be done, and why in a sentence or two.
 export type RunReport = { outcome: Outcome; reason: string };
-// The in-progress state of a topic-less schedule run (mode run), persisted so Bridge can keep following a running agent across restarts
-// and fail one interrupted mid-start. report is the latest report of its agent, which decides how the run ends when the turn ends.
+// The run of a schedule in mode run that is not over (see Schedules.startRun), on the machine and with the agent configuration that routing
+// chose, in the project and on the branch it chose. cwd is set once the workspace was prepared, which must then be removed. session is set
+// once the run's session is open, subscribed to and has the prompt; a run without it is still starting. cursor is how far the run read the
+// events of its session, reply the latest thing its agent said, and report the latest norn task end of its agent, which decides how the run
+// ends when the turn ends.
 export type ActiveRun = {
   n: number;
   due: number;
   at: number;
   startedAt: number;
-  state: 'starting' | 'running';
   machineId: string;
-  agent: string;
-  agentName: string;
   agentConfigId: string;
   projectId?: string;
   branch?: string;
   cwd?: string;
-  stateSeq?: number;
-  replySeq?: number;
+  session?: string;
+  cursor?: string;
+  reply?: string;
   triggerMessages?: { messageId: string; senderId?: string; senderName?: string; createTime?: number }[];
   report?: RunReport;
+};
+// A run of a schedule that is over and still holds what it used (see Schedules.release): its session, to close, or to release when the run
+// went to a topic, whose agent goes on there and keeps the workspace; and its workspace, to remove once the session is closed. It is kept
+// apart from the active run, so that it never holds back the next run of its schedule.
+export type ReleasingRun = {
+  n: number;
+  machineId: string;
+  session?: string;
+  release?: true;
+  workspace?: { projectId?: string; branch?: string };
 };
 // An automation task of a binding (internally named Schedule; see Schedules.add). Covers both cron-triggered tasks (trigger omitted or
 // 'cron', with cron and timeZone) and message-triggered tasks (trigger === 'message', with optional senderIds and queued pendingMessages).
@@ -394,6 +405,7 @@ export type Schedule = {
   count: number;
   runs: Run[];
   active?: ActiveRun;
+  releasing?: ReleasingRun[];
   sent?: SentScheduleMessage[];
   pendingMessages?: TriggerMessage[];
   seenMessageIds?: string[];

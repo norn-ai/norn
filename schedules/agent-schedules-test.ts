@@ -383,8 +383,9 @@ test('AgentSchedules rejects legacy mode new with upgrade guidance and routes se
     f.schedules.add({ ...daily, cron: '*/5 * * * *' });
     f.at('2026-11-06T09:05:00+08:00');
     await f.schedules.tick();
-    const activeAgent = f.store.data.schedules[0].active!.agent;
-    const res = await f.agents.call(f.m, 'send', { agent: activeAgent, text: '巡检发现异常' });
+    // The agent of the run is the one that started last.
+    const runAgent = f.rt.agents.at(-1)!.ref;
+    const res = await f.agents.call(f.m, 'send', { agent: runAgent, text: '巡检发现异常' });
     assert.deepEqual(res, { chat: '个人助手', messageIds: ['om_post_1'] });
   } finally {
     f.close();
@@ -585,12 +586,9 @@ test('a card waiting for its click survives a restart of Bridge: the click is an
       schedules = new Schedules(store, {
         topics,
         lifecycle: topics.lifecycle,
-        runtime: topics.runtime,
-        askModel: topics.askModel,
-        prepareWorkspace: topics.prepareWorkspace,
+        sessions: f.sessions,
         agents: agentSpecsOf({ topics, store }),
-        prepareLaunch: topics.prepareLaunch,
-        placeSkills: topics.placeSkills,
+        askModel: topics.askModel,
         machine: topics.machine,
         online: topics.online,
         app: f.deps.app,

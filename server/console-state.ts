@@ -86,7 +86,7 @@ export type ConsoleTopicDetail = {
 // A project tells whether it adopted a directory (a migrated project), never which: the machines decide where a project's files are.
 export type ConsoleProject = Omit<Project, 'adopted'> & { adopted: boolean };
 export type ConsoleRun = Run;
-export type ConsoleSchedule = Omit<Schedule, 'active' | 'sent' | 'pendingMessages' | 'seenMessageIds'> & {
+export type ConsoleSchedule = Omit<Schedule, 'active' | 'releasing' | 'sent' | 'pendingMessages' | 'seenMessageIds'> & {
   trigger: TriggerKind;
   phrase: string;
   next: number | null;

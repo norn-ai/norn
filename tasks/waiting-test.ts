@@ -7,7 +7,17 @@ import { Messages } from '../messages/messages.ts';
 import { Judgments } from '../messages/draft-judgments.ts';
 import { Outbox } from '../messages/outbox.ts';
 import { ownerLookup } from '../sessions/owners.ts';
-import { agentFixture, agentHistoryOf, allowed, assert, bash, list, noRuns, route } from '../testing/fixtures.ts';
+import {
+  agentFixture,
+  agentHistoryOf,
+  allowed,
+  assert,
+  bash,
+  list,
+  noRuns,
+  noSessions,
+  route,
+} from '../testing/fixtures.ts';
 import type { Call } from '../store/core.ts';
 import type { Binding, Topic } from '../store/state.ts';
 import type { Thrown } from '../testing/fixtures.ts';
@@ -86,6 +96,7 @@ async function waitingFixture({ judge = false } = {}) {
     tasks: f.tasks,
     history: agentHistoryOf(f),
     runs: noRuns,
+    sessions: noSessions,
     waiting,
     ownerOf,
     app: (id) => f.topics.app(id),

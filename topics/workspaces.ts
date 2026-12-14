@@ -16,13 +16,15 @@ export const workspaceOf = (p: Project | undefined, machineId: string): Workspac
       };
 // Whether the worktrees of project p have a branch of their own: it has repositories and gives each topic a directory.
 export const hasBranch = (p: Project | undefined) => Boolean(p?.repos.length && p.workMode === 'isolated');
-// branch, or the first of branch-2, branch-3, … that no other topic of topics has. Git lets only one worktree have a branch, so a second
-// topic on the name of a topic that still has its worktree could not start, and one on the name of a topic that was swept would take over
-// the commits that the sweep kept.
+// branch, or the first of branch-2, branch-3, … that no other topic of topics has and no run of schedules has while its workspace is there:
+// the active run, and the runs that are over while their workspace is not removed yet (see Schedules.release). Git lets only one worktree
+// have a branch, so a second topic on the name of a topic that still has its worktree could not start, and one on the name of a topic that
+// was swept would take over the commits that the sweep kept.
 export const freeBranch = (branch: string, t: Topic | null, topics: Topic[], schedules: Schedule[] = []) => {
   const taken = new Set<string | undefined>([
     ...topics.filter((x) => x !== t).map((x) => x.branch),
     ...schedules.map((s) => s.active?.branch),
+    ...schedules.flatMap((s) => (s.releasing ?? []).map((r) => r.workspace?.branch)),
   ]);
   let free = branch;
   for (let n = 2; taken.has(free); n++) free = `${branch}-${n}`;

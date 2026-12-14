@@ -5,10 +5,11 @@ import type { MachineRuntime } from '../machines/machine-runtime.ts';
 import type { AgentConfig, Binding, Machine, Project } from '../store/state.ts';
 import type { DirectoryDeps } from '../capabilities/agent-spec.ts';
 
-// The start of an agent that Topics and Schedules share: the workspace, the skills, the launch and the claim. Routing, which decides the
-// project, the branch and the configuration first, is in the capability layer (see capabilities/task-routing.ts).
+// The start of the agent of a topic: the workspace, the skills, the launch and the claim. Routing, which decides the project, the branch and
+// the configuration first, is in the capability layer (see capabilities/task-routing.ts).
 
-// The group under which the runtime keeps the agents of a binding, such as the workspace of herdr.
+// The group under which the runtime keeps the agents of a binding, such as the workspace of herdr; the runs of its automation tasks show
+// under it too.
 export const groupLabel = (b: Pick<Binding, 'name'>) => '飞书 · ' + b.name;
 
 // How long preparing a launch may take.

@@ -156,7 +156,7 @@ export class Adoption {
   async bind(a: App, b: Binding, m: Machine, agent: string, { title, post }: Bind): Promise<Topic> {
     const agents = await this.deps.list(m);
     // Nothing is awaited between these checks and the hold. The agent of a run of an automation task may bind itself: the run hands it over
-    // to the topic (see Schedules.reconcileBound). The agent of a run through the interface may not: that run closes its agent once the turn
+    // to the topic (see Schedules.handOver). The agent of a run through the interface may not: that run closes its agent once the turn
     // ends, which would leave the topic without one.
     const owner = this.deps.ownerOf(m.id, agent);
     if (this.claiming(m.id, agent) || owner?.kind === 'topic')

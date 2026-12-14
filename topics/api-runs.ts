@@ -1,7 +1,13 @@
 import { enqueue, publicText, uuid } from '../store/core.ts';
 import type { Store } from '../store/core.ts';
 import { clip } from '../feishu/request-cards.ts';
-import { blockedReason, exitedReason } from './independent-run.ts';
+import {
+  blockedReason,
+  exitedReason,
+  interruptedReason,
+  promptFailedReason,
+  restartFailedReason,
+} from './independent-run.ts';
 import type { ApiRunRecords } from './api-run-records.ts';
 import type { ApiRun, ApiRunFailure, AgentConfig, Machine } from '../store/state.ts';
 import type { ClientApi, TranscriptResult } from '../machines/link.ts';
@@ -39,9 +45,6 @@ const listDefault = 50;
 const listMost = 200;
 const conversationMost = 100;
 const readTimeoutMs = 15000;
-const interruptedReason = 'Bridge 重启，这次运行中断了';
-const promptFailedReason = '任务没有发给 Agent';
-const restartFailedReason = 'Agent 退出后没能再启动';
 const groupName = '接口运行';
 // The label that marks the sessions of runs, with the run's id under run.
 const pluginLabel = 'api-run';
@@ -260,7 +263,7 @@ export class ApiRuns {
     const title = run.label || config.name;
     let spec;
     try {
-      spec = await this.#deps.agentSpecs.agentSpec(config, { temporary: run.workspaceId, title, group: groupName });
+      spec = await this.#deps.agentSpecs.agentSpec(config, { workspace: run.workspaceId, title, group: groupName });
     } catch (e) {
       return this.#fail(run, 'start_failed', `Agent 启动失败：${brief(e)}`);
     }

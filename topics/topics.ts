@@ -742,11 +742,6 @@ export class Topics {
     if (!t || !(await this.queue(t, () => this.lifecycle.alive(this.app(t.appId), t)))) return undefined;
     return t;
   }
-  // The ready topic that the agent with reference agent on machine m works in, or nothing when it has none. A run of an automation task
-  // asks it about its own agent, which norn task bind can move to a topic (see Schedules.reconcileBound).
-  topicOfAgent(m: Machine, agent: string) {
-    return this.readyTopic(this.holding(m.id, agent));
-  }
   // The topic of the agent that a request of an agent command names (see callerRef), whose agent is still linked (see liveTopic). Rejects
   // with what to tell the agent, naming command; with the code no_topic when no such topic holds the agent.
   async caller(m: Machine, request: { agent?: unknown }, command: string) {
