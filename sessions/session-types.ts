@@ -62,6 +62,7 @@ export type SessionStatus = 'starting' | 'working' | 'idle' | 'waiting' | 'stuck
 
 // A session as it is now, for showing and looking up; what happens in it is told by its events.
 // - current: the inputs of the turn under way; queued: those that wait to be given.
+// - stuck: while status is stuck, what it waits on: a confirmation in the terminal, or its machine.
 // - report: the latest report of the session (see Sessions.end).
 // - conversation: the id of the agent's conversation, with which the agent starts again and its transcript is read.
 // - lastActiveAt: the latest input, event or change of its agent.
@@ -72,6 +73,7 @@ export type SessionState = {
   current: string[];
   queued: string[];
   requests: AgentRequest[];
+  stuck?: 'terminal' | 'machine_offline';
   report?: SessionReport;
   consumers: { consumer: Consumer; types: SessionEventType[] }[];
   conversation?: string;

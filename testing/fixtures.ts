@@ -936,11 +936,15 @@ export function agentHistoryOf(
   });
 }
 // What waits on the owner and what the owner waits on (see norn task waiting) over the topics of fixture f: their stuck agents and unanswered
-// request cards, the open topics of the direct chats and the requests of norn task ask, those in a chat and those in the background of
+// request cards, and the stuck agents of the background asks of f.asks; the open topics of the direct chats and the requests of norn task ask, those in a chat and those in the background of
 // f.asks, when it has them. A fixture without Messages and agent schedules has no drafts and no schedule cards to list.
 export function waitingOf(f: { store: Store; topics: Topics; asks?: Asks }) {
   return new Waiting(f.store, {
-    onOwner: [() => f.topics.requestCards.stuckAgents(), () => f.topics.requestCards.waitingCards()],
+    onOwner: [
+      () => f.topics.requestCards.stuckAgents(),
+      () => f.topics.requestCards.waitingCards(),
+      async () => (await f.asks?.stuckAgents()) ?? [],
+    ],
     ownerOn: [
       () => f.topics.handovers.openInDirectChats(),
       () => f.topics.handovers.unansweredAsks(),

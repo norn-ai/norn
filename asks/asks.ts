@@ -8,12 +8,18 @@ import { idleWord, statusWords, taskWords, waitingWord } from '../topics/opened-
 import type { Store } from '../store/core.ts';
 import type { Ask, Asker, Binding, Machine, Person, Topic } from '../store/state.ts';
 import type { Sessions } from '../sessions/sessions.ts';
-import type { Consumer, SessionEvent, SessionEventType, SessionState } from '../sessions/session-types.ts';
+import type {
+  AgentRequest,
+  Consumer,
+  SessionEvent,
+  SessionEventType,
+  SessionState,
+} from '../sessions/session-types.ts';
 import type { AgentSpecs } from '../capabilities/agent-spec.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { AskModel } from '../topics/model.ts';
 import type { Owner } from '../sessions/owners.ts';
-import type { UnansweredAsk } from '../tasks/waiting.ts';
+import type { BlockedWait, UnansweredAsk } from '../tasks/waiting.ts';
 
 // Background asks: the requests that an agent makes of another with norn task ask without naming a chat, such as a review or a diagnosis,
 // which nothing of Feishu shows. Each is a session of its own (see sessions/sessions.ts) under the id of the ask, whose agent the capability
@@ -69,6 +75,12 @@ export const askRefusal = (command: string) =>
   );
 
 // What the waiting view says that the agent of an ask is doing, by the status of its session.
+// What a request that the agent of an ask waits on asks of the owner, for the view of what waits on the owner.
+function requestWords(request: AgentRequest) {
+  if (request.kind === 'question') return `在等一个提问的回答（${request.questions?.[0]?.question ?? ''}）`;
+  return `在等一个权限请求的回答（${request.toolName}）`;
+}
+
 function statusOf(ask: Ask, session: SessionState | undefined) {
   if (ask.state === 'starting') return statusWords.starting;
   if (!session || session.status === 'closed') return statusWords.closed;
@@ -281,6 +293,21 @@ export class Asks {
       conversation: session?.conversation ?? ask.conversation,
       cwd: session?.spec.agent.start.cwd ?? ask.cwd,
     };
+  }
+
+  // The agents of the open asks that wait on the owner in their terminal, for the view of what waits on the owner (see tasks/waiting.ts):
+  // stuck on a confirmation, or on requests that nobody answers from Feishu, since an ask has no cards; each says what it waits on. An ask
+  // whose machine is offline waits on the machine, not on the owner.
+  async stuckAgents(): Promise<BlockedWait[]> {
+    const waits: BlockedWait[] = [];
+    for (const ask of this.#store.data.asks) {
+      if (ask.state !== 'open') continue;
+      const session = await this.#sessionState(ask.id);
+      if (session?.stuck === 'terminal') waits.push({ kind: 'blocked', topic: ask });
+      else if (session?.requests.length)
+        waits.push({ kind: 'blocked', topic: ask, waitsOn: session.requests.map(requestWords).join('，') });
+    }
+    return waits;
   }
 
   // The asks as the console shows them: the title and who asked, how it stands, and the status and the latest report of its session, which

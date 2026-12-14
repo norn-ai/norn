@@ -13,7 +13,7 @@ export function waitingLines(view: WaitingView, now: number) {
     const topic = placeText(item.topic);
     switch (item.kind) {
       case 'blocked':
-        return `${topic}的 Agent 正在终端里等待操作，要所有者到终端里处理。`;
+        return `${topic}的 Agent ${item.waitsOn ?? '正在终端里等待操作'}，要所有者到终端里处理。`;
       case 'request':
         return `${topic}有一张「${item.request}」卡片在等所有者点。`;
       case 'draft': {

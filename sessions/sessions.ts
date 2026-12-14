@@ -412,6 +412,7 @@ export class Sessions {
       current: ids(['current']),
       queued: ids(['queued', 'delivering']),
       requests: s.requests,
+      ...(s.stuck && { stuck: s.stuck }),
       ...(s.report && { report: s.report }),
       consumers: this.#store
         .subscriptions(s.id)

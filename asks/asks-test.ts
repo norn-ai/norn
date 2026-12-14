@@ -2,6 +2,7 @@ import test from 'node:test';
 import fs from 'node:fs';
 import { migrateBackgroundTopics } from '../store/migration.ts';
 import { agentHistoryOf, askFixture, assert, bash, coded, notice, webapp } from '../testing/fixtures.ts';
+import { waitingLines } from '../tasks/waiting-lines.ts';
 import type { Topic } from '../store/state.ts';
 
 // Background asks: norn task ask without a chat, which a session of its own runs (see asks/asks.ts), over the polled runtime of the
@@ -626,6 +627,41 @@ test('the console lists a background ask with the title of its asker, how it sta
     await assert.rejects(f.sessions.get(id), { code: 'session_not_found' });
     assert.deepEqual((await viewOf()).report, report);
     assert.deepEqual(await f.asks.transcriptOf(id), where);
+  } finally {
+    f.close();
+  }
+});
+
+test('norn task waiting lists the agent of a background ask that waits in its terminal or on a request as waiting on the owner, naming the background session and what it waits on, until it goes on', async () => {
+  const onOwner = async (f: Fixture) => {
+    const view = await f.api.call(f.m, 'waiting', { agent: 'a1' });
+    return waitingLines(view, Date.now())
+      .split('\n\n')[0]
+      .split('\n')
+      .filter((line) => line.includes('后台会话'));
+  };
+  const f = await askFixture();
+  try {
+    const id = await askAway(f);
+    assert.deepEqual(await onOwner(f), []);
+    Object.assign(agentOf(f, 'a2'), { status: 'blocked', stateSeq: agentOf(f, 'a2').stateSeq + 1 });
+    await f.poll();
+    await f.poll();
+    assert.deepEqual(await onOwner(f), [
+      `- 后台会话「评审 MR」（ID ${id}）的 Agent 正在终端里等待操作，要所有者到终端里处理。`,
+    ]);
+    Object.assign(agentOf(f, 'a2'), { status: 'working', stateSeq: agentOf(f, 'a2').stateSeq + 1 });
+    f.rt.requests.a2 = [bash];
+    agentOf(f, 'a2').requestIds = [1];
+    await f.poll();
+    assert.deepEqual(await onOwner(f), [
+      `- 后台会话「评审 MR」（ID ${id}）的 Agent 在等一个权限请求的回答（Bash），要所有者到终端里处理。`,
+    ]);
+    f.rt.requests.a2 = [];
+    agentOf(f, 'a2').requestIds = [];
+    endTurn(f, 'a2', '结论：通过');
+    await f.poll();
+    assert.deepEqual(await onOwner(f), []);
   } finally {
     f.close();
   }
