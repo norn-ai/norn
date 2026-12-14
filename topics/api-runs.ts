@@ -148,10 +148,14 @@ type Deps = {
   now?: () => number;
 };
 
+// What fails a run whose session closed while the run was not over. Only the run itself closes its session, once it is over, so a session
+// that closes under a running run was closed by someone else, and the run reports that as an unexpected exit of its agent.
+const closedUnderRun: [ApiRunFailure, string] = ['exited', exitedReason];
+
 // What fails a run when its input fails, by the reason of the session event (see SessionEventBody).
 const failureOf: Record<string, [ApiRunFailure, string]> = {
   exited: ['exited', exitedReason],
-  closed: ['exited', exitedReason],
+  closed: closedUnderRun,
   not_delivered: ['start_failed', promptFailedReason],
   start_failed: ['start_failed', restartFailedReason],
 };
@@ -305,7 +309,8 @@ export class ApiRuns {
     await this.#release(run);
   }
 
-  // Reads the events of the session of run, from where it read last, and handles each in the run's queue (see handle).
+  // Reads the events of the session of run, from where it read last, and handles each in the run's queue (see handle), up to the closing of
+  // the session, which is its last event.
   #follow(run: ApiRun) {
     if (this.#stopped || this.#loops.has(run.id) || !run.session) return;
     const controller = new AbortController();
@@ -318,8 +323,8 @@ export class ApiRuns {
       const events = this.#deps.sessions.events(consumerOf(run.id), run.cursor, { signal });
       for await (const event of events) {
         if (signal.aborted) return;
-        const handled = this.#queue(run.id, () => this.#handle(run, event));
-        if (await this.#track(handled)) return;
+        await this.#track(this.#queue(run.id, () => this.#handle(run, event)));
+        if (event.type === 'closed') return;
       }
     } catch (e) {
       this.#log(`接口运行 ${short(run)} 跟进会话出错，${brief(e)}`);
@@ -328,10 +333,9 @@ export class ApiRuns {
     }
   }
 
-  // In the queue of run: what an event of its session means for it, and the cursor after the event, saved. Returns whether the run reads no
-  // more events: its session closed. An event that comes again after a restart finds the run as the event left it, and changes nothing more.
+  // In the queue of run: what an event of its session means for it, and the cursor after the event, saved. An event that comes again after
+  // a restart finds the run as the event left it, and changes nothing more.
   async #handle(run: ApiRun, event: SessionEvent) {
-    let done = false;
     switch (event.type) {
       case 'turn.started':
         if (run.state === 'starting' && event.inputs.includes(run.id)) run.state = 'running';
@@ -356,14 +360,12 @@ export class ApiRuns {
         if (!isOver(run) && event.inputs.includes(run.id)) await this.#fail(run, ...failureOf[event.reason]);
         break;
       case 'closed':
-        if (!isOver(run)) this.#end(run, 'failed', ...failureOf.closed);
+        if (!isOver(run)) this.#end(run, 'failed', ...closedUnderRun);
         await this.#release(run);
-        done = true;
         break;
     }
     run.cursor = event.cursor;
     this.#deps.records.save(run);
-    return done;
   }
 
   // The run's turn ended: its latest reply is the result.

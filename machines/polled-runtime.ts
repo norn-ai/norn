@@ -157,11 +157,12 @@ export class PolledRuntimes {
     return record;
   }
 
-  // Writes record and appends events of it, together, and wakes the readers of the streams when there are events.
-  #commit(record: ProcessRecord, events: RuntimeEventBody[], also?: () => void) {
+  // Writes record and appends events of it, together, and wakes the readers of the streams when there are events. delivered, when it is
+  // given, is the id of the input that the events report as delivered, which is recorded as such in the same transaction (see deliver).
+  #commit(record: ProcessRecord, events: RuntimeEventBody[], delivered?: string) {
     const at = this.#now();
     this.#store.tx(() => {
-      also?.();
+      if (delivered !== undefined) this.#store.setDelivery(record.process, delivered, 'delivered');
       this.#store.saveProcess(record);
       for (const event of events) this.#store.append(record.machine, record.process, at, event);
     });
@@ -272,8 +273,7 @@ export class PolledRuntimes {
     }
     record.turn = { input: input.id, stateSeq: prompted.stateSeq, replySeq: record.replySeq };
     record.lastStateSeq = Math.max(record.lastStateSeq, prompted.stateSeq);
-    const delivered = () => this.#store.setDelivery(record.process, input.id, 'delivered');
-    this.#commit(record, [{ type: 'turn.started', input: input.id }], delivered);
+    this.#commit(record, [{ type: 'turn.started', input: input.id }], input.id);
     return { delivered: true };
   }
 
