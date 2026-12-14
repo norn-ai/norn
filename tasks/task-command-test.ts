@@ -566,6 +566,8 @@ test('norn task --help describes ask: both forms, that without a chat it asks a 
     '后台会话里的 Agent 现在不能开飞书话题，也不能在聊天里提请求',
     '是另一个 Agent 在后台请来的',
     '还在启动（ask --topic）',
+    // An input that may not have reached the agent failed: even if it did, the reply of that turn never comes back, so it is sent again.
+    '不确定 Agent 有没有收到，用 ask --topic 再说一次，说明这可能是重复的',
     '已经结束，不能接着说（ask --topic）',
     '--project <项目名称>       open、ask：选填',
     '--agent-config <配置名称>  open、ask：选填',
