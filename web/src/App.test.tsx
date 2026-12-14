@@ -845,6 +845,144 @@ test('sessions page defaults to non-closed topics, switches to all, filters by s
   ]);
 });
 
+test('sessions page lists background asks with source and status badges, filters closed ones, and shows ask detail', async () => {
+  const state = sampleState();
+  state.asks.push(
+    {
+      id: 'ask-open',
+      title: '评审登录改动',
+      askerTitle: '修复登录页',
+      bindingId: 'b-1',
+      state: 'open',
+      status: 'working',
+      report: { achieved: true, summary: '改动已确认，没有遗漏边界情况' },
+      createdAt: Date.UTC(2026, 8, 30, 1, 0),
+      lastActiveAt: Date.UTC(2026, 8, 30, 1, 15),
+    },
+    {
+      id: 'ask-waiting',
+      title: '等待确认的后台调用',
+      bindingId: 'b-1',
+      state: 'open',
+      status: 'waiting',
+      createdAt: Date.UTC(2026, 8, 30, 0, 30),
+      lastActiveAt: Date.UTC(2026, 8, 30, 0, 40),
+    },
+    {
+      id: 'ask-starting',
+      title: '启动中的后台调用',
+      bindingId: 'b-1',
+      state: 'starting',
+      createdAt: Date.UTC(2026, 8, 29, 12, 0),
+      lastActiveAt: Date.UTC(2026, 8, 29, 12, 0),
+    },
+    {
+      id: 'ask-closed',
+      title: '已结束的后台调用',
+      askerTitle: '修复登录页',
+      bindingId: 'b-1',
+      state: 'closed',
+      report: { achieved: false, summary: '权限不足，未能完成检查' },
+      createdAt: Date.UTC(2026, 8, 27, 8, 0),
+      lastActiveAt: Date.UTC(2026, 8, 27, 8, 20),
+      closedAt: Date.UTC(2026, 8, 27, 8, 20),
+    },
+    {
+      id: 'ask-failed',
+      title: '启动失败的后台调用',
+      bindingId: 'b-1',
+      state: 'failed',
+      error: '目标机器不在线',
+      createdAt: Date.UTC(2026, 8, 26, 8, 0),
+      lastActiveAt: Date.UTC(2026, 8, 26, 8, 0),
+      closedAt: Date.UTC(2026, 8, 26, 8, 0),
+    },
+  );
+  stubFetch({
+    '/api/state': state,
+    '/api/asks/detail?id=ask-open': {
+      ...state.asks[0],
+      transcript: {
+        status: 'ok',
+        incomplete: false,
+        entries: [
+          { role: 'user', text: '请帮我评审登录改动' },
+          { role: 'assistant', text: '已评审完成，没有发现阻塞问题。' },
+        ],
+      },
+    },
+    '/api/asks/detail?id=ask-failed': {
+      ...state.asks[4],
+      transcript: { status: 'no_session' },
+    },
+  });
+  const user = userEvent.setup();
+  render(<App />);
+
+  // Sidebar count includes non-closed topics (2) + starting/open asks (3) = 5.
+  await user.click(await screen.findByRole('button', { name: '会话5' }));
+
+  // Default 未结束 scope shows starting and open asks, and hides closed and failed asks.
+  expect(screen.queryByRole('button', { name: /已结束的后台调用/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: /启动失败的后台调用/ })).toBeNull();
+
+  const openItem = screen.getByRole('button', { name: /评审登录改动/ });
+  expect(within(openItem).getByText('后台调用 · 由「修复登录页」发起')).toBeTruthy();
+  expect(within(openItem).getByText('运行中').className).toBe('badge');
+
+  const waitingItem = screen.getByRole('button', { name: /等待确认的后台调用/ });
+  expect(within(waitingItem).getByText('后台调用')).toBeTruthy();
+  expect(within(waitingItem).getByText('等待处理').classList.contains('warn')).toBe(true);
+
+  const startingItem = screen.getByRole('button', { name: /启动中的后台调用/ });
+  expect(within(startingItem).getByText('启动中').classList.contains('warn')).toBe(true);
+
+  // Open detail of ask-open: shows source, report conclusion, transcript, and no Feishu link.
+  await user.click(openItem);
+  const detail = document.querySelector<HTMLElement>('.md-detail')!;
+  expect(await within(detail).findByText('后台调用 · 由「修复登录页」发起')).toBeTruthy();
+  expect(within(detail).getByText('已完成').className).toBe('badge');
+  expect(within(detail).getByText('改动已确认，没有遗漏边界情况')).toBeTruthy();
+  expect(within(detail).getByText('请帮我评审登录改动')).toBeTruthy();
+  expect(within(detail).getByText('已评审完成，没有发现阻塞问题。')).toBeTruthy();
+  expect(within(detail).queryByRole('link', { name: /在飞书中打开/ })).toBeNull();
+
+  // Switch to 全部: closed and failed asks appear with their badges, and failed ask shows error in detail.
+  await user.click(screen.getByRole('button', { name: '全部' }));
+  const closedItem = screen.getByRole('button', { name: /已结束的后台调用/ });
+  expect(within(closedItem).getByText('已结束').classList.contains('neutral')).toBe(true);
+  const failedItem = screen.getByRole('button', { name: /启动失败的后台调用/ });
+  expect(within(failedItem).getByText('失败').classList.contains('error')).toBe(true);
+
+  await user.click(failedItem);
+  expect(await within(detail).findByText('目标机器不在线')).toBeTruthy();
+  expect(within(detail).getByText('这个会话没有对话记录')).toBeTruthy();
+});
+
+test('sessions page shows the server error when a background ask detail returns 404', async () => {
+  const state = sampleState();
+  state.asks.push({
+    id: 'ask-missing',
+    title: '已消失的后台调用',
+    bindingId: 'b-1',
+    state: 'open',
+    status: 'idle',
+    createdAt: Date.UTC(2026, 8, 30, 2, 0),
+    lastActiveAt: Date.UTC(2026, 8, 30, 2, 0),
+  });
+  stubFetch({
+    '/api/state': state,
+    '/api/asks/detail?id=ask-missing': reply({ error: '没有这个后台会话' }, 404),
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await screen.findByRole('button', { name: /^会话\d/ }));
+  const item = screen.getByRole('button', { name: /已消失的后台调用/ });
+  await user.click(item);
+  const detail = document.querySelector<HTMLElement>('.md-detail')!;
+  expect(await within(detail).findByText('没有这个后台会话')).toBeTruthy();
+});
+
 test('bindings page shows session counts and jumps to sessions page pre-filtered by that binding', async () => {
   const state = sampleState();
   state.bindings.push({

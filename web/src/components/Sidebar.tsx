@@ -1,4 +1,5 @@
 import { Fragment } from 'react';
+import { isAskOpen } from '../model.ts';
 import { pageGroups, pageInfo } from '../pages/pageInfo.ts';
 import type { Page } from '../pages/pageInfo.ts';
 import type { BridgeState } from '../useBridge.ts';
@@ -39,7 +40,7 @@ const counts = (state: BridgeState): Partial<Record<Page, number>> => ({
   projects: state.projects.length,
   agentConfigs: state.agentConfigs.length,
   skills: state.skills.length,
-  sessions: state.topics.filter((t) => t.state !== 'closed').length,
+  sessions: state.topics.filter((t) => t.state !== 'closed').length + state.asks.filter(isAskOpen).length,
   schedules: state.schedules.length,
 });
 

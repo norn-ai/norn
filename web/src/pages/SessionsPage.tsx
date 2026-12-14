@@ -1,5 +1,11 @@
 import { useEffect, useState } from 'react';
-import type { ConsoleTopic, ConsoleTopicDetail, TopicTranscript } from '../../../server/console-state.ts';
+import type {
+  ConsoleAsk,
+  ConsoleAskDetail,
+  ConsoleTopic,
+  ConsoleTopicDetail,
+  TopicTranscript,
+} from '../../../server/console-state.ts';
 import { request } from '../api.ts';
 import { Badge } from '../components/Badge.tsx';
 import { EmptyState } from '../components/EmptyState.tsx';
@@ -7,10 +13,23 @@ import { Icon } from '../components/Icon.tsx';
 import { PropSection } from '../components/InlineFields.tsx';
 import { DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
 import { TranscriptList } from '../components/TranscriptList.tsx';
-import { formatDateTime, formatRelativeTime, taskStatus, topicSource, topicStatus } from '../model.ts';
+import {
+  askSource,
+  askStatus,
+  formatDateTime,
+  formatRelativeTime,
+  isAskOpen,
+  taskStatus,
+  topicSource,
+  topicStatus,
+} from '../model.ts';
 import type { BridgeState } from '../useBridge.ts';
 
 type Scope = 'open' | 'all';
+type SessionEntry = { kind: 'topic'; topic: ConsoleTopic } | { kind: 'ask'; ask: ConsoleAsk };
+
+const entryId = (entry: SessionEntry) => (entry.kind === 'topic' ? entry.topic.id : entry.ask.id);
+const entryCreatedAt = (entry: SessionEntry) => (entry.kind === 'topic' ? entry.topic.createdAt : entry.ask.createdAt);
 
 type Props = {
   state: BridgeState;
@@ -142,15 +161,128 @@ function SessionDetail({ topic }: { topic: ConsoleTopic }) {
   );
 }
 
+function AskDetail({ ask }: { ask: ConsoleAsk }) {
+  const [detail, setDetail] = useState<ConsoleAskDetail | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError('');
+    setDetail(null);
+    request<ConsoleAskDetail>(`/asks/detail?id=${encodeURIComponent(ask.id)}`).then(
+      (data) => {
+        if (cancelled) return;
+        setDetail(data);
+        setLoading(false);
+      },
+      (e: Error) => {
+        if (cancelled) return;
+        setError(e.message || '加载失败');
+        setLoading(false);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [ask.id]);
+
+  const current = detail ?? ask;
+  const status = askStatus(current);
+
+  return (
+    <>
+      <DetailHeader
+        title={current.title}
+        badge={<Badge tone={status.tone}>{status.label}</Badge>}
+        subtitle={
+          <time className="mono" dateTime={new Date(current.createdAt).toISOString()}>
+            {formatDateTime(current.createdAt)}
+          </time>
+        }
+      />
+
+      <div className="md-detail-body session-detail">
+        {loading && <p className="session-detail-loading">正在加载会话详情…</p>}
+        {!loading && error && <div className="card-error">{error}</div>}
+        {!loading && detail && (
+          <>
+            {detail.report && (
+              <PropSection title="结论">
+                <div className="detail-task">
+                  <Badge tone={detail.report.achieved ? 'ok' : 'error'}>
+                    {detail.report.achieved ? '已完成' : '失败'}
+                  </Badge>
+                  <p>{detail.report.summary || '（无回复）'}</p>
+                </div>
+              </PropSection>
+            )}
+
+            <PropSection title="运行信息">
+              <dl className="detail-grid">
+                <div>
+                  <dt>来源</dt>
+                  <dd>{askSource(detail)}</dd>
+                </div>
+                <div>
+                  <dt>创建时间</dt>
+                  <dd className="mono">
+                    <time dateTime={new Date(detail.createdAt).toISOString()}>{formatDateTime(detail.createdAt)}</time>
+                  </dd>
+                </div>
+                <div>
+                  <dt>最近活动时间</dt>
+                  <dd className="mono">
+                    <time dateTime={new Date(detail.lastActiveAt).toISOString()}>
+                      {formatDateTime(detail.lastActiveAt)}
+                    </time>
+                  </dd>
+                </div>
+                {detail.closedAt != null && (
+                  <div>
+                    <dt>结束时间</dt>
+                    <dd className="mono">
+                      <time dateTime={new Date(detail.closedAt).toISOString()}>{formatDateTime(detail.closedAt)}</time>
+                    </dd>
+                  </div>
+                )}
+              </dl>
+              {detail.state === 'failed' && detail.error && <p className="detail-error">{detail.error}</p>}
+            </PropSection>
+
+            <PropSection
+              title="对话记录"
+              action={<span className="detail-hint">最近 100 条，只含收到的消息和最终回复</span>}
+            >
+              {detail.transcript.status !== 'ok' ? (
+                <p className="detail-empty">{transcriptEmptyMessage(detail.transcript)}</p>
+              ) : (
+                <TranscriptList entries={detail.transcript.entries} incomplete={detail.transcript.incomplete} />
+              )}
+            </PropSection>
+          </>
+        )}
+      </div>
+    </>
+  );
+}
+
 export function SessionsPage({ state, selectedId, onSelect, bindingId, onBindingChange }: Props) {
   const [scope, setScope] = useState<Scope>('open');
 
-  const filtered = state.topics
-    .filter((t) => (scope === 'open' ? t.state !== 'closed' : true))
-    .filter((t) => (bindingId ? t.bindingId === bindingId : true))
-    .sort((a, b) => b.createdAt - a.createdAt);
+  const filtered: SessionEntry[] = [
+    ...state.topics
+      .filter((t) => (scope === 'open' ? t.state !== 'closed' : true))
+      .filter((t) => (bindingId ? t.bindingId === bindingId : true))
+      .map((topic): SessionEntry => ({ kind: 'topic', topic })),
+    ...state.asks
+      .filter((a) => (scope === 'open' ? isAskOpen(a) : true))
+      .filter((a) => (bindingId ? a.bindingId === bindingId : true))
+      .map((ask): SessionEntry => ({ kind: 'ask', ask })),
+  ].sort((a, b) => entryCreatedAt(b) - entryCreatedAt(a));
 
-  const active = filtered.find((t) => t.id === selectedId) ?? filtered[0];
+  const active = filtered.find((entry) => entryId(entry) === selectedId) ?? filtered[0];
 
   const filters = (
     <>
@@ -189,14 +321,36 @@ export function SessionsPage({ state, selectedId, onSelect, bindingId, onBinding
   );
 
   const list = filtered.length
-    ? filtered.map((t) => {
+    ? filtered.map((entry) => {
+        if (entry.kind === 'ask') {
+          const a = entry.ask;
+          const status = askStatus(a);
+          return (
+            <MasterItem
+              key={a.id}
+              active={active ? entryId(active) === a.id : false}
+              muted={a.state === 'closed'}
+              problem={a.state === 'failed'}
+              title={a.title}
+              badge={<Badge tone={status.tone}>{status.label}</Badge>}
+              meta={askSource(a)}
+              aside={
+                <time dateTime={new Date(a.createdAt).toISOString()} title={formatDateTime(a.createdAt)}>
+                  {formatRelativeTime(a.createdAt)}
+                </time>
+              }
+              onClick={() => onSelect(a.id)}
+            />
+          );
+        }
+        const t = entry.topic;
         const status = topicStatus(t.state);
         const project = state.projects.find((p) => p.id === t.projectId);
         const meta = [topicSource(t, state.bindings), project?.name].filter(Boolean).join(' · ');
         return (
           <MasterItem
             key={t.id}
-            active={active?.id === t.id}
+            active={active ? entryId(active) === t.id : false}
             muted={t.state === 'closed'}
             problem={t.state === 'failed'}
             title={t.title}
@@ -214,7 +368,11 @@ export function SessionsPage({ state, selectedId, onSelect, bindingId, onBinding
     : null;
 
   const detail = active ? (
-    <SessionDetail key={active.id} topic={active} />
+    active.kind === 'ask' ? (
+      <AskDetail key={active.ask.id} ask={active.ask} />
+    ) : (
+      <SessionDetail key={active.topic.id} topic={active.topic} />
+    )
   ) : (
     <div className="md-detail-empty">
       <EmptyState icon="thread" title={scope === 'open' ? '当前没有未结束的会话。' : '暂无会话记录。'} />

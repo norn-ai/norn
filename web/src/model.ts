@@ -1,5 +1,11 @@
 import type { ClientStatus } from '../../machines/clients.ts';
-import type { ConsoleRun, ConsoleSchedule, ConsoleState, ConsoleTopic } from '../../server/console-state.ts';
+import type {
+  ConsoleAsk,
+  ConsoleRun,
+  ConsoleSchedule,
+  ConsoleState,
+  ConsoleTopic,
+} from '../../server/console-state.ts';
 import type {
   KnowledgeActor,
   KnowledgeConfidence,
@@ -197,6 +203,26 @@ export function topicStatus(state: string) {
 // Where a topic comes from, as the session list and detail name it: the binding of its chat.
 export function topicSource(topic: ConsoleTopic, bindings: Binding[]) {
   return bindings.find((b) => b.id === topic.bindingId)?.name || topic.chatId;
+}
+
+// Whether a background ask belongs to the "未结束" session filter.
+export const isAskOpen = (ask: Pick<ConsoleAsk, 'state'>) => ask.state === 'starting' || ask.state === 'open';
+
+// Badge of a background ask's state, reflecting whether an open session is waiting on confirmation or stuck.
+export function askStatus(ask: Pick<ConsoleAsk, 'state' | 'status'>): { tone: Tone; label: string } {
+  if (ask.state === 'starting') return { tone: 'warn', label: '启动中' };
+  if (ask.state === 'open') {
+    if (ask.status === 'waiting' || ask.status === 'stuck') return { tone: 'warn', label: '等待处理' };
+    return { tone: 'ok', label: '运行中' };
+  }
+  if (ask.state === 'failed') return { tone: 'error', label: '失败' };
+  if (ask.state === 'closed') return { tone: 'neutral', label: '已结束' };
+  return { tone: 'neutral', label: ask.state };
+}
+
+// Where a background ask comes from, as the session list subtitle and detail name it.
+export function askSource(ask: Pick<ConsoleAsk, 'askerTitle'>) {
+  return ask.askerTitle ? `后台调用 · 由「${ask.askerTitle}」发起` : '后台调用';
 }
 
 const taskStates: Badges = {

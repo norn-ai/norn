@@ -202,6 +202,7 @@ export function sampleState() {
         createdAt: Date.UTC(2026, 8, 29, 3, 4),
       },
     ],
+    asks: [] as ConsoleState['asks'],
     // The index of the skills, without their files.
     skills: [
       {
