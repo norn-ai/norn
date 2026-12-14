@@ -1,6 +1,6 @@
 import { brief } from './notices.ts';
 import { fallbackConfig, chosenConfigText } from './agent-configs.ts';
-import { permissionMode, projectLaunchPrompt } from '../capabilities/agent-spec.ts';
+import { permissionMode, projectLaunchPrompt, workspaceTimeoutMs } from '../capabilities/agent-spec.ts';
 import { nameTask } from './routing.ts';
 import { workspaceOf, hasBranch, freeBranch } from './workspaces.ts';
 import { randomBranch } from './worktree-branch.mjs';
@@ -17,8 +17,7 @@ import type { LaunchKnowledgeBase } from '../capabilities/agent-spec.ts';
 // The group under which the runtime keeps the agents of a binding, such as the workspace of herdr.
 export const groupLabel = (b: Pick<Binding, 'name'>) => '飞书 · ' + b.name;
 
-// How long preparing a workspace (a clone and a fetch) and a launch may take.
-export const workspaceTimeoutMs = 600000;
+// How long preparing a launch may take.
 export const launchTimeoutMs = 60000;
 
 // What routing decided for a start: the project (none in a direct chat whose task fits none), the branch of its worktrees, the agent

@@ -4,7 +4,8 @@ import { notice } from '../feishu/message-cards.ts';
 import { slash } from './commands.ts';
 import { workspaceOf, sweepable, unused, hasBranch, freeBranch } from './workspaces.ts';
 import { randomBranch } from './worktree-branch.mjs';
-import { routeTask, startAgentSession, workspaceTimeoutMs } from './agent-start.ts';
+import { routeTask, startAgentSession } from './agent-start.ts';
+import { workspaceTimeoutMs } from '../capabilities/agent-spec.ts';
 import {
   startableConfigs,
   chosenConfigText,

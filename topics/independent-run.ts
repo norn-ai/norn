@@ -1,7 +1,7 @@
 import { clip } from '../feishu/request-cards.ts';
 import { readNew } from '../machines/agent-state.ts';
 import { workspaceOf } from './workspaces.ts';
-import { workspaceTimeoutMs } from './agent-start.ts';
+import { workspaceTimeoutMs } from '../capabilities/agent-spec.ts';
 import type { Operations } from '../store/core.ts';
 import type { Machine, Project } from '../store/state.ts';
 import type { MachineRuntime } from '../machines/machine-runtime.ts';
