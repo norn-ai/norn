@@ -999,7 +999,7 @@ Antigravity 事先查 agy 的对话列表，原因相同：ID 不存在时，agy
 **失败和重启。**
 
 - 一条回复的某张卡片发送失败时，这条回复后面的卡片不再发送（不在中间留下缺口），日志记录已经发出几张；序号在发送前已经落盘，不会重发。
-- Herdr 重启或 handoff 后序号从 1 重新计数，这时取回全部保留的回复，只发送序号不超过 `reply_seq` 的部分。
+- Herdr 的序号在重启和 live handoff 之后也只增不减（herdrnet 9d0d78a9，2026-12-11 起）：那之后它不保留以前的回复，下一条回复的序号仍然比以前的大。运行时的约定还允许序号从 1 重新计数，这时 `reply_seq` 比记下的小，Bridge 取回全部保留的回复，只发送序号不超过 `reply_seq` 的部分。
 - Herdr 每个 Agent 只保留最近 8 条回复，两次轮询之间更早的回复会丢失。
 
 **对 Herdr 和集成的要求。** 回复由 Agent 的 Stop hook 上报给 Herdr，需要支持 `agent replies` 的 Herdr（本仓库的 fork 版本），并重装集成（`herdr integration install claude` / `codex` / `antigravity-cli`）。旧版 Herdr 的 Agent 没有 `reply_seq`，Bridge 不转发。
@@ -1023,7 +1023,7 @@ Antigravity 的回复由 antigravity-cli 集成的 Stop hook 上报，需要装�
 - Agent 的 `tool_call_seq`（最新一条工具调用记录的序号）与 COT 记录的序号不同时，用 `agent tool-calls <pane> --after <序号>` 取回新记录。
 - 每条「开始」记录变成 `TOOL_CALL_START`（`toolCallId`、`toolCallName`、`title` 最多 200 个字符、`icon`）和 `TOOL_CALL_END`。
 - 每条「结束」记录变成 `TOOL_CALL_RESULT`（内容为「完成」或「失败」，`isError`）。
-- Herdr 重启或 handoff 后序号从 1 重新计数，这时取回全部保留的记录，只显示序号不超过 `tool_call_seq` 的部分。取回失败下一次轮询重试。
+- 序号和回复的一样只增不减；运行时从 1 重新计数时（Herdr 重启和 live handoff 之后已经不会），取回全部保留的记录，只显示序号不超过 `tool_call_seq` 的部分。取回失败下一次轮询重试。
 
 **等待确认。** Agent 为 `blocked` 或有等待中的请求时追加一段文字「等待确认」（`TEXT_MESSAGE_START/CONTENT/END`），在引起等待的步骤之后；恢复运行时追加「继续运行」，在之后的步骤之前。
 
@@ -1108,7 +1108,7 @@ pane 当前的 Agent 打开了外部回答设置时，Herdr 让 hook 等待答�
 **重复点击和过期的请求。**
 
 - Channel 会丢弃同一张卡片上同一个人、同一按钮值的重复点击（12 小时内），所以提问没答全时 Bridge 重画这张卡片（保留已选的答案），每次画卡片时按钮值带新的编号，才能再次提交。
-- 卡片按钮值里带请求内容的摘要：Herdr 重启或 handoff 后请求 ID 从 1 重新计数，点击时摘要不一致就按「已失效」处理，不会回答到另一个请求上。
+- 卡片按钮值里带请求内容的摘要：点击时摘要不一致就按「已失效」处理，所以运行时的请求 ID 从 1 重新计数时（Herdr 重启和 live handoff 之后已经不会），也不会回答到另一个请求上。
 
 **阻塞提示。** Agent 为 `blocked`、没有等待中的请求，并且连续两次轮询的 `state_change_seq` 相同时，在话题里提示一次「Agent <名字> 正在终端里等待操作，请到终端里打开它处理」。同一次阻塞（同一个 `state_change_seq`）只提示一次；发消息时已经因为 `agent_blocked` 提示过的，Bridge 再读一次 `agent list` 记下这次阻塞，不再重复。
 

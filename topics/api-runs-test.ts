@@ -258,7 +258,7 @@ test('a run whose agent a poll misses keeps running while a fresh list cannot be
   }
 });
 
-test('a run whose runtime counted its replies from 1 again, as herdr does after a restart, returns the last reply up to the one that the agent reports', async () => {
+test('a run whose runtime counted its replies from 1 again returns the last reply up to the one that the agent reports', async () => {
   const f = runFixture();
   try {
     f.rt.on.prompt = async (params, run) => ({ ...((await run(params)) as object), replySeq: 5 });

@@ -115,7 +115,7 @@ test('each reply seq is on disk before its send; a failed send is logged once, n
     f.close();
   }
 });
-test('a replySeq below the stored one, after Herdr restarted and counts from 1 again, fetches all replies and sends those up to the snapshot', async () => {
+test('a replySeq below the stored one, from a runtime that counts from 1 again, fetches all replies and sends those up to the snapshot', async () => {
   const f = await readyTopic();
   try {
     f.t.replySeq = 7;

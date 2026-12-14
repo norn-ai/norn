@@ -57,8 +57,11 @@ export type AgentStatus = (typeof agentStatuses)[number];
 // - session: the id of the agent CLI's own session (a Claude or Codex session), when the agent reported one to the runtime.
 // - requestIds: the ids of the requests that it waits on, in ascending order.
 // - replySeq, toolCallSeq and stateSeq count its replies, its tool call events and the changes of its status: each is the seq of the
-//   latest one, and grows with every new one. A runtime that keeps no replies or no tool calls leaves out their counter. A counter lower
-//   than one that norn saw before means that the runtime started counting again, as herdr does after a restart.
+//   latest one, and grows with every new one. A runtime that keeps no replies or no tool calls leaves out their counter. Herdr keeps its
+//   counters growing across a restart and a live handoff (since herdrnet 9d0d78a9): it starts them above every value that it handed out
+//   before and counts each agent that it brings back as one change; it keeps no earlier replies or tool calls then, and the next ones have
+//   greater seqs. The contract still lets a runtime start counting again: a counter lower than one that norn saw before means that it did,
+//   and norn reads on from there (see readNew in sessions/agent-state.ts).
 export type AgentState = {
   ref: string;
   kind?: string;

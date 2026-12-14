@@ -1032,7 +1032,7 @@ export class Topics {
       b = this.store.data.bindings.find((x) => x.id === t.bindingId);
     // Checked again in the queue: an earlier sync of the same list may have sent them, a message may have closed the topic or the binding is gone.
     if (!b || t.state !== 'ready' || seq === last) return;
-    // Read across a restart of the runtime, which counts from 1 again (see readNew).
+    // Also read when the runtime counts from 1 again (see readNew).
     const a = this.app(t.appId),
       replies = await readNew(seq, last, (after) => this.runtime.replies(m, t.agent, after));
     for (const r of replies) {

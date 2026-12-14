@@ -43,8 +43,9 @@ export async function confirmedGone(runtime: Pick<MachineRuntime, 'list'>, m: Ma
 
 // The replies or the tool calls of an agent that came after the one at seq last, which the holder of the agent already took: read(after)
 // reads those after a seq from the runtime, or all that it keeps without one, and seq is the latest that a list reports now (its replySeq or
-// toolCallSeq; none for a runtime that keeps none). A seq below last means that the runtime counts from 1 again, as herdr does after a
-// restart or a handoff: then all that it keeps are read, and those after seq left out, since the list did not report them yet.
+// toolCallSeq; none for a runtime that keeps none). A seq below last means that the runtime counts from 1 again, which the runtime contract
+// allows and herdr no longer does after a restart or a live handoff (see AgentState in machines/runtime.ts): then all that it keeps are
+// read, and those after seq left out, since the list did not report them yet.
 export async function readNew<T extends { seq: number }>(
   seq: number | undefined,
   last: number,

@@ -307,9 +307,9 @@ test("the client registers as the relay of its machine's Herdr, at the socket of
     assert.deepEqual(herdr.requests, [request]);
     // A rename, as saving the machine in the console does it.
     m.name = 'cpu3';
-    f.clients.drop(m.id, '机器的名称或 Herdr session 已修改', closeCodes.changed);
+    f.clients.drop(m.id, '机器的名称已修改', closeCodes.changed);
     await until(() => herdr.registrations.at(-1) === 'cpu3' && herdr.relay, 'the client registers as cpu3');
-    assert.match(client.log, /与控制面的连接断开（4006：机器的名称或 Herdr session 已修改），1 秒后重连/);
+    assert.match(client.log, /与控制面的连接断开（4006：机器的名称已修改），1 秒后重连/);
     assert.deepEqual(herdr.registrations, ['machine-b', 'machine-b', 'cpu3']);
   } finally {
     client.kill();
