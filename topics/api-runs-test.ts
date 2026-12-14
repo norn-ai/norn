@@ -8,6 +8,7 @@ import { PolledRuntimes } from '../machines/polled-runtime.ts';
 import { Sessions } from '../sessions/sessions.ts';
 import { AgentSpecs } from '../capabilities/agent-spec.ts';
 import { assert, coded, topicFixture } from '../testing/fixtures.ts';
+import { breakNextReading } from '../testing/events.ts';
 import type { ClientApi } from '../machines/link.ts';
 import type { ApiRun } from '../store/state.ts';
 
@@ -552,6 +553,23 @@ test('the list shows the runs of the last 7 days, newest first, filtered by conf
     await assert.rejects(async () => f.runs.get(old.id), { code: 'run_not_found' });
     assert.throws(() => f.runs.list({ limit: 0 }), { code: 'invalid_request' });
     assert.throws(() => f.runs.list({ limit: 201 }), { code: 'invalid_request' });
+  } finally {
+    f.close();
+  }
+});
+
+test('a run whose reading of its events breaks reads on from where it was by the next tick, and ends with its reply', async () => {
+  const f = runFixture();
+  try {
+    breakNextReading(f.sessions);
+    const { id } = await submit(f);
+    // The reply is read, and then the reading breaks: the end of the turn waits for the next tick.
+    f.finish('一切正常');
+    await f.poll();
+    assert.equal(f.runs.get(id).state, 'running');
+    await f.tick();
+    assert.deepEqual([f.runs.get(id).state, f.runs.get(id).reply], ['done', '一切正常']);
+    assert.deepEqual(closed(f), ['a1']);
   } finally {
     f.close();
   }

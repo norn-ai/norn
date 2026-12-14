@@ -457,12 +457,14 @@ export class ApiRuns {
     this.#store.log('接口运行', line, 'error');
   }
 
-  // Every 10 seconds: ends the runs that took too long, also those whose machine is gone, releases what the runs that are over have not
-  // released yet, and drops the records of runs that ended more than 7 days ago. Never rejects.
+  // Every 10 seconds: reads again the events of a run whose reading stopped, as on an error (see follow), ends the runs that took too long,
+  // also those whose machine is gone, releases what the runs that are over have not released yet, and drops the records of runs that ended
+  // more than 7 days ago. Never rejects.
   async tick() {
     this.prune();
     const tasks: Promise<unknown>[] = [];
     for (const run of this.#live.values()) {
+      if (!isOver(run)) this.#follow(run);
       if (!isOver(run) && this.#now() - run.startedAt >= run.timeoutMs) {
         tasks.push(
           this.#queue(run.id, async () => {

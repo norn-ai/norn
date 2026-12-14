@@ -4,7 +4,7 @@ import { namingPrompt } from '../topics/worktree-branch.mjs';
 import { startableConfigs } from '../topics/agent-configs.ts';
 import { migrateScheduleRuns } from '../store/migration.ts';
 import { AgentTasks } from '../tasks/agent-tasks.ts';
-import { available, body } from '../testing/events.ts';
+import { available, body, breakNextReading } from '../testing/events.ts';
 import type { ActiveRun, AgentConfig, Binding, Project, TriggerMessage } from '../store/state.ts';
 import type { Outcome } from '../tasks/task-types.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
@@ -89,19 +89,6 @@ const runId = (id: string, n: number) => `schedule-${id}-${n}`;
 // The events of the session of a run as the run reads them, under its own name.
 const runEvents = (f: Fixture, id: string, n: number) =>
   available((signal) => f.sessions.events(runId(id, n), undefined, { signal }));
-// Has the next reading of the events of a consumer of the session layer of f fail right after it gave one event, as when reading the
-// records fails; the readings after it read as before.
-function breakNextReading(f: Fixture) {
-  const sessions = f.sessions;
-  const read = sessions.events.bind(sessions);
-  sessions.events = async function* (consumer, after, options) {
-    sessions.events = read;
-    for await (const event of read(consumer, after, options)) {
-      yield event;
-      throw Error('读事件出错');
-    }
-  };
-}
 // Waits until condition holds, for work that never settles as a whole, such as a call that never answers.
 async function until(condition: () => boolean) {
   for (let round = 0; round < 1000 && !condition(); round++) await new Promise((resolve) => setImmediate(resolve));
@@ -946,7 +933,7 @@ test('a run whose reading of its events breaks reads on from where it was by the
   try {
     f.at('2026-11-06T08:58:00+08:00');
     const s = f.schedules.add(daily);
-    breakNextReading(f);
+    breakNextReading(f.sessions);
     f.at('2026-11-06T09:00:00+08:00');
     await f.tick();
     // The report is read, and then the reading breaks: the end of the turn waits for the next tick.
