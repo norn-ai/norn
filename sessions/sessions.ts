@@ -222,12 +222,12 @@ export class Sessions {
     if (typeof input?.id !== 'string' || !input.id || typeof input.text !== 'string')
       throw coded('invalid_params', '输入要有 id 和 text');
     const replyTo = options.replyTo === undefined ? undefined : checkedConsumer(options.replyTo, id);
-    this.#store.tx(() => {
+    this.#change(() => {
       const s = this.#session(id);
       if (s.closedAt !== undefined) throw coded('closed', `会话已经结束：${id}`);
       if (this.#store.input(id, input.id)) return;
       const now = this.#now();
-      this.#store.addInput({
+      this.#addInput(s, {
         session: id,
         id: input.id,
         text: input.text,
@@ -464,8 +464,13 @@ export class Sessions {
   // inputs it answers: an external consumer reads it in its stream, a session gets it as an input (see handoffText). Every outcome of an
   // input goes this way, so an outcome that the session layer adds reaches the consumers as well. A consumer session that ended gets nothing.
   #handOn(s: SessionRecord, event: SessionEventBody, seq: number) {
+    this.#handTo(s, event, seq, this.#concerned(s, event));
+  }
+
+  // Hands event, the one with seq seq of session s, to the consumers that inputs name, once each (see handOn).
+  #handTo(s: SessionRecord, event: SessionEventBody, seq: number, inputs: InputRecord[]) {
     const consumers: { consumer: Consumer; inputs: string[] }[] = [];
-    for (const input of this.#concerned(s, event)) {
+    for (const input of inputs) {
       if (!input.replyTo) continue;
       const known = consumers.find((c) => sameConsumer(c.consumer, input.replyTo!));
       if (known) known.inputs.push(input.id);
@@ -506,10 +511,33 @@ export class Sessions {
     const id = `reply:${s.id}:${seq}`;
     if (this.#store.input(consumer, id)) return;
     const now = this.#now();
-    this.#store.addInput({ session: consumer, id, text, state: 'queued', at: now });
+    this.#addInput(target, { session: consumer, id, text, state: 'queued', at: now });
     target.lastActiveAt = now;
     this.#store.saveSession(target);
     this.#handedTo.add(consumer);
+  }
+
+  // Adds input to the inbox of session s, within a change. An input that comes while s waits, stuck in the terminal or for its machine, or
+  // on requests that are open, tells its consumers what keeps it waiting at once: the events that told the inputs that were there are handed
+  // to them again under their own seqs, so that the input does not wait unseen behind a wait that was told before it came, a consumer that
+  // heard them already hears nothing twice, and the session's stream gets nothing new.
+  #addInput(s: SessionRecord, input: InputRecord) {
+    this.#store.addInput(input);
+    const waits: { seq: number; event: SessionEventBody }[] = [];
+    if (s.stuck) {
+      const stuck = this.#store
+        .latestOfType(s.id, 'stuck')
+        .find(({ event }) => 'reason' in event && event.reason === s.stuck);
+      if (stuck) waits.push(stuck);
+    }
+    if (s.requests.length) {
+      const opened = this.#store.latestOfType(s.id, 'request.opened');
+      for (const request of s.requests) {
+        const told = opened.find(({ event }) => event.type === 'request.opened' && event.request.id === request.id);
+        if (told) waits.push(told);
+      }
+    }
+    for (const { seq, event } of waits.sort((a, b) => a.seq - b.seq)) this.#handTo(s, event, seq, [input]);
   }
 
   #wake() {

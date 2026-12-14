@@ -299,6 +299,16 @@ export class SessionStore {
   }
 
   // The seq of the latest event, or 0 when there is none.
+  // The events of session of type type, the latest first, each with its seq.
+  latestOfType(session: string, type: SessionEventType): { seq: number; event: SessionEventBody }[] {
+    const rows = this.#all(
+      'select seq, type, body from session_events where session = ? and type = ? order by seq desc',
+      session,
+      type,
+    );
+    return rows.map((row) => ({ seq: Number(row.seq), event: { type: row.type, ...JSON.parse(row.body) } }));
+  }
+
   lastSeq(): number {
     return this.#all('select max(seq) as seq from session_events')[0].seq ?? 0;
   }

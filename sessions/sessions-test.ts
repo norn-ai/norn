@@ -967,3 +967,62 @@ test('an agent is not closed for sitting idle while it works, waits on a request
     f.close();
   }
 });
+
+test('an input that comes while its session is stuck in the terminal, waits on a request or waits for an offline machine tells its consumer of that once, in the same words as the inputs already there, and nobody else hears it again', async () => {
+  // What each external consumer read of what keeps the session waiting, with the inputs that it answers.
+  const blocks = async (f: Fixture, consumer: string) =>
+    (await f.events(consumer))
+      .filter((e) => e.type === 'stuck' || e.type === 'request.opened')
+      .map((e) => [e.type === 'stuck' ? e.reason : e.request.id, e.for]);
+  const cases: [string, (f: ConsumerFixture) => Promise<void>, unknown, string][] = [
+    [
+      'stuck in the terminal',
+      async (f) => {
+        f.runtime.emit('p1', { type: 'stuck' });
+      },
+      'terminal',
+      '停在终端里的确认上，在等人到终端里处理。',
+    ],
+    [
+      'a request is open',
+      async (f) => {
+        f.runtime.emit('p1', { type: 'request.opened', request: permission });
+      },
+      'q1',
+      '在等一个权限请求的回答：Bash。',
+    ],
+    [
+      'its machine is offline',
+      async (f) => {
+        endTurn(f, 'p1');
+        await f.settle();
+        f.runtime.deliverAnswers.push(offline(), offline(), offline(), offline());
+        await f.sessions().send(f.source, { id: 'i0', text: '再看看' }, { replyTo: { external: 'first' } });
+      },
+      'machine_offline',
+      '所在的机器不在线，交给它的输入在等机器连回来。',
+    ],
+  ];
+  for (const [name, block, what, words] of cases) {
+    const f = await consumerFixture();
+    try {
+      await f.sessions().send(f.source, { id: 'i1', text: '看一下' }, { replyTo: { external: 'first' } });
+      await f.settle();
+      await block(f);
+      await f.settle();
+      await f.sessions().send(f.source, { id: 'i2', text: '还有这个' }, { replyTo: { external: 'late' } });
+      await f.sessions().send(f.source, { id: 'i3', text: '再补一句' }, { replyTo: { external: 'late' } });
+      await f.sessions().send(f.source, { id: 'i4', text: '你也看看' }, { replyTo: { session: f.consumer } });
+      await f.settle();
+      assert.deepEqual(await blocks(f, 'late'), [[what, ['i2']]], name);
+      assert.equal((await blocks(f, 'first')).length, 1, name);
+      assert.equal((await blocks(f, 'run')).length, 1, name);
+      // The consumer session runs on the same machine, which has to be back for its agent to read what it was handed.
+      f.runtime.deliverAnswers.length = 0;
+      await f.sessions().tick();
+      assert.deepEqual(await f.handed(), [fact(f.source, words)], name);
+    } finally {
+      f.close();
+    }
+  }
+});
