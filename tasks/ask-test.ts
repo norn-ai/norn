@@ -505,6 +505,109 @@ test('a topic in the background that cannot start tells the asking topic why, an
     f.close();
   }
 });
+test('a turn of a topic in the background that ends without a reply, as when its agent fails on the request at once, hands the asking topic a notice that says so, once, also after a restart', async () => {
+  const f = await askFixture();
+  try {
+    await f.ask({ chat: undefined, agentConfig: '评审用' });
+    const b = await f.asked();
+    const agentOf = () => f.rt.agents.find((x) => x.ref === b.agent)!;
+    // The agent of the asked topic ends its turn without writing a reply.
+    Object.assign(agentOf(), { status: 'idle', stateSeq: agentOf().stateSeq + 1 });
+    await f.topics.sync(f.m, f.list());
+    await f.topics.sync(f.m, f.list());
+    await f.topics.sync(f.m, f.list());
+    // The asking agent gets the notice like a reply, and its thread says that the progress of the topic in the background came. The asking
+    // topic is in a group, whose agent may not read the conversations of other agents, so the notice names no command for that.
+    const silent = `[Bridge] 你在后台问的话题「评审 MR」（话题 ID ${b.id}）：Agent 结束了一轮，没有回复。`;
+    assert.deepEqual(f.prompts('a1'), [silent]);
+    assert.deepEqual(f.replies, [['a', 'oc_1', 'om_1', notice('已把后台话题「评审 MR」的进展交给 Agent')]]);
+    // Neither later lists nor a control plane that restarted tell the same turn again.
+    await f.free();
+    const { topics } = f.restart();
+    for (let i = 0; i < 3; i++) await topics.sync(f.m, f.list());
+    assert.deepEqual(f.prompts('a1'), [silent]);
+  } finally {
+    f.close();
+  }
+});
+test('every request of the asking agent gets its own outcome: a turn that ends with a reply hands back the reply and no notice, and the next one, which ends without a reply, hands back the notice', async () => {
+  const f = await askFixture();
+  try {
+    f.agent.status = 'working';
+    await f.ask({ chat: undefined });
+    const b = await f.asked();
+    const agentOf = () => f.rt.agents.find((x) => x.ref === b.agent)!;
+    const heading = `[Bridge] 你在后台问的话题「评审 MR」（话题 ID ${b.id}）`;
+    // The first turn ends with a reply, which comes with the list that shows the agent idle.
+    Object.assign(agentOf(), { status: 'idle', stateSeq: agentOf().stateSeq + 1 });
+    await f.says(b, 1, '结论：通过');
+    await f.topics.sync(f.m, f.list());
+    await f.topics.sync(f.m, f.list());
+    // The asking agent asks again, and that turn ends without a reply.
+    await f.again({ topic: b.id, text: '测试也看一下' });
+    await f.topics.queue(b, async () => {});
+    Object.assign(agentOf(), { status: 'idle', stateSeq: agentOf().stateSeq + 1 });
+    await f.topics.sync(f.m, f.list());
+    await f.topics.sync(f.m, f.list());
+    assert.deepEqual(
+      f.t.handbacks!.map((x) => x.text),
+      [`${heading}回复了：\n结论：通过`, `${heading}：Agent 结束了一轮，没有回复。`],
+    );
+  } finally {
+    f.close();
+  }
+});
+test('a reply that comes one list after the list that shows the turn ended, as when the runtime sees the agent idle before it learns of the reply, hands back the reply and no notice', async () => {
+  const f = await askFixture();
+  try {
+    f.agent.status = 'working';
+    await f.ask({ chat: undefined });
+    const b = await f.asked();
+    const agentOf = () => f.rt.agents.find((x) => x.ref === b.agent)!;
+    const heading = `[Bridge] 你在后台问的话题「评审 MR」（话题 ID ${b.id}）`;
+    Object.assign(agentOf(), { status: 'idle', stateSeq: agentOf().stateSeq + 1 });
+    await f.topics.sync(f.m, f.list());
+    await f.says(b, 1, '结论：通过');
+    await f.topics.sync(f.m, f.list());
+    await f.topics.sync(f.m, f.list());
+    // A later request whose turn ends without a reply is told, so that the first was told nothing because of its reply.
+    await f.again({ topic: b.id, text: '测试也看一下' });
+    await f.topics.queue(b, async () => {});
+    Object.assign(agentOf(), { status: 'idle', stateSeq: agentOf().stateSeq + 1 });
+    await f.topics.sync(f.m, f.list());
+    await f.topics.sync(f.m, f.list());
+    assert.deepEqual(
+      f.t.handbacks!.map((x) => x.text),
+      [`${heading}回复了：\n结论：通过`, `${heading}：Agent 结束了一轮，没有回复。`],
+    );
+  } finally {
+    f.close();
+  }
+});
+test('a turn of a topic asked in a chat that ends without a reply tells the asking topic too, naming the chat, while the thread of the asked topic gets nothing new', async () => {
+  const f = await askFixture();
+  try {
+    f.agent.status = 'working';
+    await f.ask();
+    const b = await f.asked();
+    const agentOf = () => f.rt.agents.find((x) => x.ref === b.agent)!;
+    f.replies.length = 0;
+    Object.assign(agentOf(), { status: 'idle', stateSeq: agentOf().stateSeq + 1 });
+    await f.topics.sync(f.m, f.list());
+    await f.topics.sync(f.m, f.list());
+    const silent = `[Bridge] 你在「评审群」问的话题「评审 MR」（话题 ID ${b.id}）：Agent 结束了一轮，没有回复。`;
+    assert.deepEqual(
+      f.t.handbacks!.map((x) => x.text),
+      [silent],
+    );
+    assert.deepEqual(f.replies, [], 'nothing new goes to the thread of the asked topic');
+    await f.free();
+    assert.deepEqual(f.prompts('a1'), [silent]);
+    assert.deepEqual(f.replies, [['a', 'oc_1', 'om_1', notice('已把「评审群」话题「评审 MR」的进展交给 Agent')]]);
+  } finally {
+    f.close();
+  }
+});
 test('a reply of a topic in the background that is too long is cut with a note that says how to get the rest, and one that the asking topic cannot take is only logged', async () => {
   const f = await askFixture();
   try {

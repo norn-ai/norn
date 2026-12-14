@@ -603,7 +603,7 @@ test('norn task open sends --project and --agent-config as project and agentConf
       code: 0,
       out:
         '已开话题「修登录问题」，在「私聊」里，话题 ID t2。新的 Agent 正在按你写的交接开始做。' +
-        '它的任务结束、它在终端里等待操作、意外退出或者没能启动时，Bridge 会把通知交给你，不用去查看。' +
+        '它的任务结束、它在终端里等待操作、意外退出、没能启动或者结束了一轮却没有回复时，Bridge 会把通知交给你，不用去查看。' +
         '告诉所有者新话题在哪个聊天里、标题是什么；不要再运行 open。\n',
       err: '',
     });

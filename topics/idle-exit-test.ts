@@ -293,6 +293,43 @@ test('a topic that asked another stays until the reply of the turn that the othe
   }
 });
 
+test('a topic that asked another stays until it is handed the notice that the turn the other just finished ended without a reply, however long it waited', async () => {
+  const f = await idleFixture();
+  try {
+    // The asked topic is the older one, so that each list looks at it first.
+    const asked = f.t;
+    await f.send({ messageId: 'om_2', content: '请评审' });
+    const asker = f.store.data.topics[1];
+    asked.askedBy = asker.id;
+    Object.assign(f.rt.agents[1], { session: 's-1', status: 'done', stateSeq: 2 });
+    await f.sync();
+    await f.send({ messageId: 'om_3', rootId: 'om_1', content: '请评审 MR !12' });
+    Object.assign(f.rt.agents[0], { status: 'working', stateSeq: 3 });
+    await f.idleFor(3 * hour);
+    assert.deepEqual(f.closed(), []);
+    f.rt.calls.length = 0;
+    // Its turn ends without a reply.
+    Object.assign(f.rt.agents[0], { status: 'done', stateSeq: 4 });
+    await f.sync();
+    await f.sync();
+    await f.sync();
+    assert.deepEqual(
+      [f.closed(), asker.state, prompts(f)],
+      [
+        [],
+        'ready',
+        [
+          [
+            'a2',
+            `[Bridge] 你在「个人助手」问的话题「${asked.title}」（话题 ID ${asked.id}）：Agent 结束了一轮，没有回复。`,
+          ],
+        ],
+      ],
+    );
+  } finally {
+    f.close();
+  }
+});
 test('the topic that opened or asked a topic whose agent exits idle hears nothing of it: the agent did not go unexpectedly, and the task goes on', async () => {
   const f = await idleFixture();
   try {

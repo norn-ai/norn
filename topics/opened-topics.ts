@@ -2,8 +2,8 @@ import type { Outcome, TaskState } from '../tasks/task-types.ts';
 import type { Topic } from '../store/state.ts';
 // The topics that an agent opened with norn task open (see Topic.openedBy), from the side of the topic that opened them: what Bridge tells
 // that topic when something happens to one of them (see Handovers.tellProgress), and how norn task list names them (see
-// Handovers.openedByCaller). The words of what happened serve a topic that an agent asked in the background too
-// (see eventWords). This file holds the words; Handovers decides when they are said and to whom.
+// Handovers.openedByCaller). The words of what happened serve a topic that an agent asked too (see eventWords). This file holds the words;
+// Handovers decides when they are said and to whom.
 
 // A topic that an agent opened, as norn task list shows it: its title, its id, the name of its chat, what its agent is doing (see
 // statusWords) and how its task stands (see taskWords).
@@ -24,13 +24,15 @@ export const idleWord = '空闲';
 export const taskWords: Record<TaskState, string> = { open: '进行中', achieved: '已完成', dropped: '已放弃' };
 
 // What happened to an opened topic, which Bridge tells the topic that opened it: its task ended, with how and why and its last reply, when
-// it has one; its agent waits for an operation in the terminal; its agent exited before its task ended; or its agent could not start, with
-// the notice that its thread shows.
+// it has one; its agent waits for an operation in the terminal; its agent exited before its task ended; its agent could not start, with
+// the notice that its thread shows; or its agent ended a turn without a reply (see AwaitedTurns). The first four tell how the topic stands
+// now; the last is what came of one input, as a reply is.
 export type OpenedEvent =
   | { kind: 'ended'; outcome: Outcome; reason: string; lastReply?: string }
   | { kind: 'blocked' }
   | { kind: 'exited' }
-  | { kind: 'unstarted'; reason: string };
+  | { kind: 'unstarted'; reason: string }
+  | { kind: 'silent' };
 
 // How much of the last reply of a topic whose task ended the notice carries: enough for the opening agent to tell the owner what came out,
 // who reads the rest in the topic.
@@ -43,38 +45,45 @@ function replyLead(reply: string) {
   return characters.slice(0, replyLeadLimit).join('') + '……';
 }
 
-// A topic in the background (see Topic.background) as the words of what happened to it name it: it has no thread where the owner sees its
-// agent wait or sends it the message that starts it again, so they say how to look up its state, with its id, and how the asking agent
-// starts it again.
-export type Background = { topicId: string };
+// A topic as the words of what happened to it name it, for the agent that reads them: its id; whether it is in the background (see
+// Topic.background), which has no thread where the owner sees its agent wait or sends it the message that starts it again, so that the
+// words say how to look up its state and how the asking agent starts it again; and whether the agent that reads them may read the
+// conversation of the topic with norn task history (see readingRefusal in tasks/agent-history.ts), which the words of a turn without a
+// reply then name.
+export type Lookup = { topicId: string; background: boolean; history: boolean };
 
-// The fixed words of what happened to an opened topic, or to a topic in the background when background names it. They repeat nothing that
-// the chat of the opened topic said.
-export function eventWords(event: OpenedEvent, background?: Background) {
+// The fixed words of what happened to a topic that an agent opened or asked, as lookup names it. They repeat nothing that the chat of the
+// topic said.
+export function eventWords(event: OpenedEvent, lookup: Lookup) {
   switch (event.kind) {
     case 'ended':
       return event.outcome === 'achieved' ? '任务已完成。' : '任务已放弃。';
     case 'blocked':
       return (
         'Agent 正在终端里等待操作，要所有者到终端里处理。' +
-        (background
-          ? `用 norn task agents 和 norn task history ${background.topicId} 查看它的情况，管理台「会话」里也能找到这个话题。`
+        (lookup.background
+          ? `用 norn task agents 和 norn task history ${lookup.topicId} 查看它的情况，管理台「会话」里也能找到这个话题。`
           : '')
       );
     case 'exited':
       return (
         'Agent 意外退出了，任务还没有结束。' +
-        (background
-          ? `要接着做，用 norn task ask --topic ${background.topicId} 再问一次，Bridge 会重新启动它并恢复之前的会话。`
+        (lookup.background
+          ? `要接着做，用 norn task ask --topic ${lookup.topicId} 再问一次，Bridge 会重新启动它并恢复之前的会话。`
           : '所有者在那个话题里再发一条消息，Bridge 会重新启动它。')
       );
     case 'unstarted':
       return 'Agent 没能启动。';
+    case 'silent':
+      return (
+        'Agent 结束了一轮，没有回复。' + (lookup.history ? `用 norn task history ${lookup.topicId} 查看它的对话。` : '')
+      );
   }
 }
 
-// The chat of the topic that opened a topic, as far as the notices care: its id, and whether it is a direct chat with the owner.
-export type OpenerChat = { chatId: string; direct: boolean };
+// The chat of the topic that opened a topic, as far as the notices care: its id, whether it is a direct chat with the owner, and whether the
+// agent of the opener may read the conversations of other agents (see readingRefusal in tasks/agent-history.ts).
+export type OpenerChat = { chatId: string; direct: boolean; history: boolean };
 
 // Whether the people who read the chat of the opener may read what the chat of topic opened said. They may when both topics are in the
 // same chat, and when the opener is in a direct chat: only the owner reads that, and the owner sees every chat that the bot is in. An
@@ -92,7 +101,8 @@ function mayRead(opened: Pick<Topic, 'chatId'>, opener: OpenerChat) {
 // failed. Elsewhere it says only what happened and how the task stands, with the id: the title, the reason, the reply and the start failure
 // all come from the chat of opened.
 export function openedNotice(opened: Pick<Topic, 'title' | 'id' | 'chatId'>, opener: OpenerChat, event: OpenedEvent) {
-  const words = eventWords(event);
+  // A topic that norn task open opened is in a chat, never in the background.
+  const words = eventWords(event, { topicId: opened.id, background: false, history: opener.history });
   if (!mayRead(opened, opener)) return `[Bridge] 你在另一个聊天里开的话题（话题 ID ${opened.id}）：${words}`;
   const heading = `[Bridge] 你开的话题「${opened.title}」（话题 ID ${opened.id}）`;
   switch (event.kind) {

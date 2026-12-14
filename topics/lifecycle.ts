@@ -17,6 +17,7 @@ import {
 import { confirmedGone, heldAgent, idleAgent } from '../sessions/agent-state.ts';
 import { linked, free, hasNewReplies } from './agent-status.ts';
 import { waitingHandovers } from './handovers.ts';
+import { silentTurns } from './awaited-turns.ts';
 import { brief, offline } from './notices.ts';
 import type { Operations, Store } from '../store/core.ts';
 import type { App, AgentConfig, Binding, Kind, Machine, Project, Topic } from '../store/state.ts';
@@ -191,18 +192,20 @@ export class Lifecycle {
   }
 
   // Records since when the agent of ready topic t has been idle, from agent, as a list shows it (none when the list lacks it): the time
-  // that a list first showed it idle, waiting for nothing (see idleAgent), at its stateSeq, with every reply of its turns relayed. Every
-  // change of the agent changes its stateSeq and so starts the time again, which covers a turn that someone typed into its terminal too;
-  // the prompts of Bridge start it again where they are given (see notIdle). A turn counts until its reply is relayed, which hands the
-  // reply to the topic that asked t, if any, so that topic never sees t idle before it has the reply (see awaitsTopic). On disk, so that
-  // a restart of Bridge does not start the time again.
+  // that a list first showed it idle, waiting for nothing (see idleAgent), at its stateSeq, with every reply of its turns relayed and every
+  // turn that ended without a reply told. Every change of the agent changes its stateSeq and so starts the time again, which covers a turn
+  // that someone typed into its terminal too; the prompts of Bridge start it again where they are given (see notIdle). A turn counts until
+  // its reply is relayed, which hands the reply to the topic that asked t, if any, or, for a turn that the topic that opened or asked t
+  // waits on and that ended without a reply, until that topic is told so (see AwaitedTurns), so that topic never sees t idle before it has
+  // what came of the turn (see awaitsTopic). On disk, so that a restart of Bridge does not start the time again.
   watchIdle(t: Topic, agent: AgentState | undefined) {
-    if (!agent || !idleAgent(agent) || hasNewReplies(t, agent.replySeq)) return this.notIdle(t);
+    if (!agent || !idleAgent(agent)) return this.notIdle(t);
+    if (hasNewReplies(t, agent.replySeq) || silentTurns(t, agent).length) return this.notIdle(t);
     if (t.idleSince?.stateSeq !== agent.stateSeq)
       this.deps.update(t, { idleSince: { stateSeq: agent.stateSeq, at: this.deps.now() } });
   }
 
-  // The agent of topic t is not idle: a list showed it otherwise, or Bridge gave it something to do (see Topics.forward and Handovers.give).
+  // The agent of topic t is not idle: a list showed it otherwise, or Bridge gave it something to do (see Topics.turnStarted).
   // A prompt says so by itself, since a list right after it may still show the agent as it was before, and a topic in the background has
   // no COT or reaction that would show the turn.
   notIdle(t: Topic) {
@@ -235,8 +238,9 @@ export class Lifecycle {
 
   // Whether a topic that topic t asked (see Topic.askedBy), opened (see Topic.openedBy) or sent a message that it did not ask for (see
   // Topic.pendingHandbacks and AgentTasks.continueAsked) works on something that it will tell t of: it starts, or it is ready and the
-  // latest list of its machine did not find its agent idle (see watchIdle). Once that agent is idle, what the topic says next comes from a
-  // turn that someone else starts, which t need not stay for.
+  // latest list of its machine did not find its agent idle (see watchIdle), which it does not until its reply went to t, or for a topic that
+  // t asked or opened, the notice that its turn ended without one. Once that agent is idle, what the topic says next comes from a turn that
+  // someone else starts, which t need not stay for.
   awaitsTopic(t: Topic) {
     return this.deps.store.data.topics.some(
       (x) =>
@@ -345,12 +349,14 @@ export class Lifecycle {
       resumed = false;
     try {
       if (await this.heldElsewhere(a, t, fail)) return false;
-      // The agent of an earlier start is gone: its reference may name another agent by now, and its idle time is not that of the next.
+      // The agent of an earlier start is gone: its reference may name another agent by now, and its idle time and the turns it was on are
+      // not those of the next.
       this.deps.update(t, { state: 'starting', error: '', agent: '' });
       delete t.endedAt;
       delete t.swept;
       delete t.idleSince;
       delete t.idleExited;
+      delete t.awaitedTurns;
       routed = await this.route(b, t);
       config = this.agentConfig(t);
       m = this.deps.target(t);

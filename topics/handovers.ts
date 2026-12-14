@@ -16,6 +16,7 @@ import {
 import { free, takesHandovers } from './agent-status.ts';
 import { openToMembers } from './access.ts';
 import { brief } from './notices.ts';
+import { readingRefusal } from '../tasks/agent-history.ts';
 import type { Store } from '../store/core.ts';
 import type { App, Binding, Digest, Handback, InboxItem, InboxNotice, Machine, Topic } from '../store/state.ts';
 import type { MachineRuntime } from '../machines/machine-runtime.ts';
@@ -83,12 +84,18 @@ const askedFailure = (asked: Asked, reason: string) => `${askedHeading(asked)}�
 const handbackNotice = ({ chat, title }: Asked) =>
   chat ? `已把「${chat}」话题「${title}」的回复交给 Agent` : `已把后台话题「${title}」的回复交给 Agent`;
 
-// What happened to a topic asked in the background (see Topic.background), as the agent that asked it reads it: the words that the agent
-// that opened a topic reads (see eventWords), with how to look up its state and how the asking agent starts it again, since no thread
-// shows either. The line of the asking topic's thread says only that it came.
-const askedProgress = (asked: Asked, event: OpenedEvent) =>
-  `${askedHeading(asked)}：${eventWords(event, { topicId: asked.id })}`;
-const progressNotice = ({ title }: Asked) => `已把后台话题「${title}」的进展交给 Agent`;
+// What happened to an asked topic, as the agent that asked it reads it: the words that the agent that opened a topic reads (see
+// eventWords); for a topic in the background (see Topic.background) with how to look up its state and how the asking agent starts it
+// again, since no thread shows either; and where history says so, with how to read its conversation. The line of the asking topic's thread
+// says only that it came, and from where.
+const askedProgress = (asked: Asked, event: OpenedEvent, history: boolean) =>
+  `${askedHeading(asked)}：${eventWords(event, { topicId: asked.id, background: !asked.chat, history })}`;
+const progressNotice = ({ chat, title }: Asked) =>
+  chat ? `已把「${chat}」话题「${title}」的进展交给 Agent` : `已把后台话题「${title}」的进展交给 Agent`;
+// Whether the topic that asked topic t hears of event of t (see Handovers.progressOf): a turn that ended without a reply wherever t is,
+// and that its agent waits in the terminal or exited only when t is in the background.
+const askerHears = (t: Topic, event: OpenedEvent) =>
+  event.kind === 'silent' || (Boolean(t.background) && (event.kind === 'blocked' || event.kind === 'exited'));
 
 // The handbacks that one prompt carries: the oldest ones, as many as fit maxHandbackChars, and at least one. left is what waits for the
 // next.
@@ -198,7 +205,7 @@ export type HandoversDeps = {
   toResidentInbox: (session: Topic, item: InboxItem, kind: string) => boolean;
   isBlocked: (t: Topic) => boolean;
   residentSessions: (b: Binding) => Topic[];
-  notIdle: (t: Topic) => void;
+  turnStarted: (t: Topic, prompted: AgentState) => void;
 };
 
 // Coordinates cross-topic handovers: assistant digests, norn task ask reply and failure handbacks, norn task open progress notices,
@@ -243,7 +250,8 @@ export class Handovers {
   // machine (see Topic.held), or its agent works on a turn (it has not been seen idle since Bridge last gave it something, see
   // Topic.idleSince) and the latest input of its task came after its latest output. The order of the two in the journal answers at once
   // when a reply comes, which the poll that takes the reply relays before any poll sees the agent idle; a turn that ends without a reply
-  // ends the wait too, since nothing more comes back from it.
+  // ends the wait too, once the notice that says so went back to the asking topic (see AwaitedTurns), since nothing more comes back from
+  // it.
   owesReply(t: Topic) {
     if (t.state === 'starting' || t.held?.length) return true;
     if (t.state !== 'ready' || t.idleSince || !t.taskId) return false;
@@ -344,7 +352,7 @@ export class Handovers {
   }
 
   // In the queue of ready topic t, whose agent a list found free: a fresh list confirms it, then what waits for the agent goes to it as
-  // one prompt, which starts its idle time again (see Lifecycle.notIdle), and a notice in the thread, which the turn's COT answers, says
+  // one prompt, which starts a turn like any input (see Topics.turnStarted), and a notice in the thread, which the turn's COT answers, says
   // where it comes from: the waiting digests, and as many of the replies of asked topics (see handBack) as fit one prompt. Each is an
   // input of the topic's task, and none reopens an ended task: the owner did not write. A prompt that the agent never started on, or that
   // failed after it may have reached the terminal, opens no COT and is not given again: the notice says so instead. Never rejects.
@@ -392,7 +400,7 @@ export class Handovers {
       else await this.deps.notify(a, t, notGivenNotice(digests, taken, e));
       return;
     }
-    this.deps.notIdle(t);
+    this.deps.turnStarted(t, prompted);
     if (digests.length)
       this.deps.store.log(digestKind, `${t.agentName}：已把助手转来的 ${digests.length} 份消息交给 Agent`);
     if (taken.length)
@@ -543,26 +551,37 @@ export class Handovers {
   // Tells the topic that follows topic t what happened to t (see progressOf), once the agent of that topic is free to hear it, the way that
   // the replies of an asked topic take (see handOver). Each event is told once, where it happens: the end of the task as the observer of the
   // task core reads it (see observeTask), a blocked episode when it is first noticed (see RequestCards.markBlocked), an exit when the topic ends
-  // for it (see Lifecycle.alive) and a start that failed (see Lifecycle.open). occurrence tells this event from another of its kind: the seq of
-  // the journal record of an end, the stateSeq of a blocked episode, the time the topic ended for an exit or a failed start. With the topic and
-  // the kind it makes the id of the event, so that the same event told again, as the observer does when Bridge stopped before the task core
-  // moved its cursor on, is kept once (see keepHandback and takeIntoInbox).
+  // for it (see Lifecycle.alive), a start that failed (see Lifecycle.open) and a turn that ended without a reply once two lists show it (see
+  // AwaitedTurns.settle). occurrence tells this event from another of its kind: the seq of the journal record of an end, the stateSeq of a
+  // blocked episode or of the end of a turn, the time the topic ended for an exit or a failed start. With the topic and the kind it makes the
+  // id of the event, so that the same event told again, as the observer does when Bridge stopped before the task core moved its cursor on, is
+  // kept once (see keepHandback and takeIntoInbox). A notice of how t stands now takes the place of the older ones about t that still wait
+  // (see waitingInOrder); a turn without a reply is what came of one input, as a reply is, and takes no other's place, nor does any take its.
   tellProgress(t: Topic, event: OpenedEvent, occurrence: number) {
     const told = this.progressOf(t, event);
     if (!told) return;
+    const standing = event.kind !== 'silent';
     this.handOver(
       told.to,
-      { id: `opened:${t.id}:${event.kind}:${occurrence}`, text: told.text, notice: told.notice, opened: t.id },
+      {
+        id: `opened:${t.id}:${event.kind}:${occurrence}`,
+        text: told.text,
+        notice: told.notice,
+        ...(standing && { opened: t.id }),
+      },
       { kind: openerKind, notGiven: (why) => `话题「${t.title}」的进展没有交给它：${why}` },
     );
   }
 
   // The topic that hears of event of topic t, with what its agent reads and what its thread says, or nothing when none does. The topic that
   // opened t with norn task open (see openedBy) hears of every event (see openedNotice): a handover tells it nothing else. The topic that
-  // asked t in the background (see Topic.background) hears that the agent of t waits in the terminal or exited (see askedProgress), which no
-  // thread shows the owner and which would leave the asking agent waiting for a reply that does not come; the replies of t, which say how its
-  // task went, and the failures of its messages, a start that failed among them, already come back to it (see handBack). A topic that was
-  // asked in a chat shows all of it in its thread, which its cards answer, and the asking topic is not told.
+  // asked t (see askedBy) hears of a turn of t that ended without a reply wherever t is (see askedProgress): it waits for a reply, which then
+  // does not come, and the thread of t, which its agent does not read, shows only a COT that finished. It hears that the agent of t waits in
+  // the terminal or exited only when t is in the background (see Topic.background), since no thread shows those to the owner and they too
+  // would leave the asking agent waiting for a reply that does not come; the replies of t, which say how its task went, and the failures of
+  // its messages, a start that failed among them, already come back to it (see handBack). Of a topic that was asked in a chat, the thread
+  // shows the rest, which its cards answer, and the asking topic is not told. The words name norn task history only to an agent that may
+  // run it (see readingRefusal).
   progressOf(t: Topic, event: OpenedEvent): { to: Topic; text: string; notice: string } | undefined {
     const { topics, bindings } = this.deps.store.data;
     if (t.openedBy) {
@@ -571,14 +590,20 @@ export class Handovers {
       // How much the notice says depends on who reads the chat of the opener (see OpenerChat). An opener whose binding is gone counts as a
       // group, which is told the least.
       const binding = bindings.find((x) => x.id === opener.bindingId);
-      const chat: OpenerChat = { chatId: opener.chatId, direct: binding?.chatType === 'p2p' };
+      const chat: OpenerChat = {
+        chatId: opener.chatId,
+        direct: binding?.chatType === 'p2p',
+        history: !readingRefusal(opener, binding),
+      };
       return { to: opener, text: openedNotice(t, chat, event), notice: openedHandoverNotice(t, chat) };
     }
-    if (!t.background || (event.kind !== 'blocked' && event.kind !== 'exited')) return;
+    if (!askerHears(t, event)) return;
     const asker = topics.find((x) => x.id === t.askedBy);
     if (!asker) return;
     const asked = this.askedAs(t);
-    return { to: asker, text: askedProgress(asked, event), notice: progressNotice(asked) };
+    const askerBinding = bindings.find((x) => x.id === asker.bindingId);
+    const history = !readingRefusal(asker, askerBinding);
+    return { to: asker, text: askedProgress(asked, event, history), notice: progressNotice(asked) };
   }
 
   // Keeps handback, what another topic has to tell topic to, until the agent of to is free to get it (see give). A session of the resident

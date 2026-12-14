@@ -1138,19 +1138,19 @@ Claude 在 auto 模式下由分类器直接放行或拒绝大多数操作，仍�
 
 代码在 `topics/lifecycle.ts`：`Lifecycle.watchIdle` 计时，`Lifecycle.idleExitDue` 判断，`Lifecycle.exitIdle` 关掉 Agent。时长是 `idleExitMs`（2 小时）。
 
-**计时。** 话题记录上的 `idleSince` 是 `{stateSeq, at}`：某次轮询第一次看到 Agent 空闲、不在等确认（`idleAgent`）、而且回复都已经转发（`hasNewReplies` 为否）时它的 `stateSeq`，和那一刻的时间。每次轮询（`Topics.sync`）对每个 `ready` 的话题调用 `watchIdle`：
+**计时。** 话题记录上的 `idleSince` 是 `{stateSeq, at}`：某次轮询第一次看到 Agent 空闲、不在等确认（`idleAgent`）、回复都已经转发（`hasNewReplies` 为否），而且没有一轮没有回复地结束、还没交回开它或问它的话题（`silentTurns`，见 [任务](tasks.md) 的「一轮结束了却没有回复」）时它的 `stateSeq`，和那一刻的时间。每次轮询（`Topics.sync`）对每个 `ready` 的话题调用 `watchIdle`：
 
 - Agent 空闲、`stateSeq` 和记下的相同：不变，时间接着算。
 - Agent 空闲、`stateSeq` 变了：重新记下。Agent 的状态每变一次 `stateSeq` 就变，所以 Agent 在两次轮询之间做完一轮（包括终端里有人直接打字）也会重新计时。
-- Agent 不空闲、有回复还没转发，或者列表里没有它：去掉。
+- Agent 不空闲、有回复还没转发、有一轮没有回复地结束而还没交回，或者列表里没有它：去掉。
 
-一轮的回复转发完才算空闲，是因为转发时回复同时交回给问它的话题（见 [任务](tasks.md) 的「回复怎么回来」）；问它的话题看到它空闲时，回复一定已经在自己的 `handbacks` 上了（见下面的 `awaitsTopic`）。
+一轮的回复转发完才算空闲，是因为转发时回复同时交回给问它的话题（见 [任务](tasks.md) 的「回复怎么回来」）；问它的话题看到它空闲时，回复一定已经在自己的 `handbacks` 上了（见下面的 `awaitsTopic`）。没有回复的一轮同理：「没有回复」的通知要连续两次轮询才交回，交回之前这个话题不算空闲，问它或开它的话题看到它空闲时，通知已经在自己的 `handbacks` 上了。
 
-Bridge 自己给 Agent 发 prompt 时也去掉（`Lifecycle.notIdle`，在 `Topics.forward` 和 `Handovers.give` 发出之后）：prompt 刚发出时的列表里 Agent 可能还是原来的状态和 `stateSeq`，而后台话题没有 COT 和表情能说明这一轮在进行。话题重新启动时（`Lifecycle.open`）也去掉，新的 Agent 从头算。`idleSince` 存在状态文件里，Bridge 重启后接着算；旧的状态文件没有它，从升级后的第一次轮询算起。
+Bridge 自己给 Agent 发 prompt 时也去掉（`Lifecycle.notIdle`，由 `Topics.turnStarted` 在 `Topics.forward` 和 `Handovers.give` 发出之后调用）：prompt 刚发出时的列表里 Agent 可能还是原来的状态和 `stateSeq`，而后台话题没有 COT 和表情能说明这一轮在进行。话题重新启动时（`Lifecycle.open`）也去掉，新的 Agent 从头算。`idleSince` 存在状态文件里，Bridge 重启后接着算；旧的状态文件没有它，从升级后的第一次轮询算起。
 
 **判断。** `idleExitDue` 要满足：话题 `ready`；`comesBack`（`restarts`：经过路由、不是接管、不是常驻会话，和 `continuable` 用同一个判断；而且 `resumable` 能拿出记下的会话）；`idleSince` 的 `stateSeq` 等于这次列表里的、时间已经满 2 小时；`waitsOnAgent` 为否。`waitsOnAgent` 依次看：`free`（空闲、没有请求、没有 COT、没有表情）、请求卡片、`waitingHandovers`（摘要和 `handbacks`）、`endRequest`、`replySeq` 和话题已转发的序号是否相同、没过期的 `proposal`、`awaitsTopic`（`askedBy`、`openedBy` 或 `pendingHandbacks` 里有这个话题的 ID、状态是 `starting`，或者 `ready` 而没有 `idleSince`），最后是 `Topics.draftsWaiting`：话题任务里发往 `as-owner` 的交付是 `awaiting`、`sending` 或 `failed`。草稿要读任务库，所以放在最后，只有空闲满 2 小时的话题才读到这一步。
 
-`awaitsTopic` 看的是另一个话题最近一次轮询记下的 `idleSince`，那个话题可能在另一台机器上。它的 `idleSince` 要等这一轮的回复转发完才记下，而转发时回复已经交回到这个话题的 `handbacks` 上，这时这个话题就有东西在等；所以不会出现「它已经空闲、回复却还没交回来」的时刻，问它的话题不会在这之间被关掉。
+`awaitsTopic` 看的是另一个话题最近一次轮询记下的 `idleSince`，那个话题可能在另一台机器上。它的 `idleSince` 要等这一轮的回复转发完、或者「没有回复」的通知交回之后才记下，而这时回复或通知已经在这个话题的 `handbacks` 上，这个话题就有东西在等；所以不会出现「它已经空闲、回复或通知却还没交回来」的时刻，问它或开它的话题不会在这之间被关掉。
 
 **关掉。** 满足时 `Topics.sync` 把 `exitIdle` 排进话题队列，放在这次轮询的其他工作（转发回复、COT、交摘要）之后。`exitIdle` 在队列里：
 

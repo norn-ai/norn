@@ -4,7 +4,7 @@ import { sessionOf } from '../topics/topic-detail.ts';
 import { kinds } from '../feishu/adoption.ts';
 import { taskWords } from '../topics/opened-topics.ts';
 import type { Store } from '../store/core.ts';
-import type { Machine, Topic } from '../store/state.ts';
+import type { Binding, Machine, Topic } from '../store/state.ts';
 import type { ListedAgent } from '../machines/runtime.ts';
 import type { ClientApi, TranscriptEntry, TranscriptResult } from '../machines/link.ts';
 import type { Topics } from '../topics/topics.ts';
@@ -136,9 +136,9 @@ export class AgentHistory {
     if (owner?.kind === 'schedule-run') throw refusal('自动化任务运行里', '发到自动化任务的聊天里');
   }
   allowTopic(topic: Topic) {
-    if (topic.background) throw refusal('后台话题里', '交给提请求的 Agent');
     const binding = this.store.data.bindings.find((b) => b.id === topic.bindingId);
-    if (binding?.chatType !== 'p2p') throw refusal('群聊的话题里', '发到群里');
+    const refused = readingRefusal(topic, binding);
+    if (refused) throw refusal(refused.where, refused.risk);
   }
   // The agent as agents lists it, on machine m.
   entry(m: Machine, agent: ListedAgent): AgentEntry {
@@ -196,6 +196,14 @@ export class AgentHistory {
     if (!agent.session) throw Error(`${id} 还没有会话，没有对话可读`);
     return { id, machine, kind: agent.kind, session: agent.session, cwd: agent.cwd };
   }
+}
+// What keeps the agent of topic t, whose binding is binding, from reading other agents (see the top of this file): where the agent is and
+// who might read what it says there; nothing when it may read them. A notice that names norn task history to the agent of a topic asks
+// this too (see Handovers.progressOf), so that it names the command only to an agent that may run it.
+export function readingRefusal(t: Pick<Topic, 'background'>, binding: Pick<Binding, 'chatType'> | undefined) {
+  if (t.background) return { where: '后台话题里', risk: '交给提请求的 Agent' };
+  if (binding?.chatType !== 'p2p') return { where: '群聊的话题里', risk: '发到群里' };
+  return undefined;
 }
 // The id of an agent that works in no topic: its machine's name and its reference.
 const agentId = (m: Machine, ref: string) => `${m.name}/${ref}`;

@@ -139,8 +139,9 @@ export type EndRequest = { outcome: Outcome; reason: string; stateSeq: number | 
 // whose message opened a topic of the bot path (see Topics.begin); a topic without one, such as one of before it, a schedule's or a caller of
 // the API's, counts as opened by an owner (see Topics.openedByOwner). A ready topic that a
 // trusted caller handed digests of Feishu messages keeps digests until its agent is free to get them (see Handovers.hold).
-// A topic that an agent opened with norn task ask records that agent's topic as askedBy, to which it gives its final replies and the
-// failures it meets; the asking topic keeps what was given back as handbacks until its agent is free to get it (see Handovers.handBack).
+// A topic that an agent opened with norn task ask records that agent's topic as askedBy, to which it gives its final replies, the
+// failures it meets and its turns that end without a reply; the asking topic keeps what was given back as handbacks until its agent is
+// free to get it (see Handovers.handBack and Handovers.tellProgress).
 // A topic that got a message of norn task ask --topic from an agent that did not ask it (see AgentTasks.continueAsked) owes that
 // agent's topic its next final reply or the failure it meets, once, and keeps its id at the end of pendingHandbacks until then; a topic
 // that gets more than one such message before it answers the first keeps every sender's id, in the order the messages came, and answers
@@ -151,10 +152,10 @@ export type EndRequest = { outcome: Outcome; reason: string; stateSeq: number | 
 // the topic that asked it. It belongs to the binding of the owner's direct chat, which routes it as it routes a topic of that chat (see
 // AgentTasks.ask), and the console shows it with the topic that asked it. A topic of before it has none and has a thread.
 // A topic that is one day's session of the resident agent of a direct chat has resident (see Resident). openedBy names the topic whose
-// agent opened this one with norn task open: that topic hears when the task of this one ends, its agent waits in the terminal, exits or
-// cannot start (see Handovers.tellProgress), and norn task list and the first prompt of a resident session list this one (see
-// Handovers.openedByCaller). A topic that an agent opened with norn task open or ask may have its project and its agent configuration
-// before its first start routes it: those that the agent chose, which routing takes as they are (see Lifecycle.route).
+// agent opened this one with norn task open: that topic hears when the task of this one ends, its agent waits in the terminal, exits,
+// cannot start or ends a turn without a reply (see Handovers.tellProgress), and norn task list and the first prompt of a resident session
+// list this one (see Handovers.openedByCaller). A topic that an agent opened with norn task open or ask may have its project and its agent
+// configuration before its first start routes it: those that the agent chose, which routing takes as they are (see Lifecycle.route).
 export type Topic = {
   id: string;
   bindingId: string;
@@ -211,11 +212,18 @@ export type Topic = {
   // Set on a topic whose agent Bridge closed for sitting idle (see Lifecycle.exitIdle), until it starts again: what is handed to such a
   // topic is kept on it as on a ready one, and its agent starts again to get it (see takesHandovers and Lifecycle.wake).
   idleExited?: true;
+  // On a topic that an agent opened or asked: the turns that the inputs Bridge gave its agent started, in the order they were given, until
+  // each one ended (see AwaitedTurns). On disk, so that a turn that ended without a reply is told once, also across a restart.
+  awaitedTurns?: AwaitedTurn[];
   // Messages for the agent of this topic that wait for the client of its machine, which is expected back (see Topics.holdable), in the
   // order they came: they go to the agent once it is in, and a topic that has some takes every later message into the same list, so that
   // none passes another (see Topics.releaseHeld). They are on disk, so that a restart of the control plane keeps them.
   held?: Message[];
 };
+// A turn that an input started, which the agent that opened or asked the topic waits on (see AwaitedTurns): stateSeq, the state sequence
+// that the prompt of the input resolved to, after which a list shows the turn ended (see turnEnded); and replySeq, the count of the replies
+// of the agent then, from which a reply of the turn moves it (none for a runtime that keeps no replies).
+export type AwaitedTurn = { stateSeq: number; replySeq?: number };
 // What a session of the resident agent keeps (see ResidentSessions.handle): replyTo, the owner message that the current turn of its agent
 // answers, which its replies quote in the main flow of the direct chat (none for a turn that Bridge started, whose replies go out as plain
 // messages); posted, the ids of the latest messages it posted there, by which a reply to one of them reaches the resident; preambleTaken,
@@ -252,12 +260,12 @@ export type ResidentInbox = {
 };
 // One thing that waits for the resident, with its id and when Bridge took it. A message of the owner (message) has the message id as its
 // id, what its prompt needs, and the reaction that marks it while it waits, once Feishu added it. Anything else is text that Bridge has to
-// tell the resident: a notice about a topic that it opened or asked in the background (with opened, the id of that topic, whose later notices
-// take its place while it waits) or the reply or failure of a topic that it asked, under the id of its event (see Handovers.tellProgress and
-// Handovers.handBack); a digest, under digest:<key> (see Handovers.hold); or the handoff of a session that ended at the end of its day, under
-// handoff:<session id>, which waits for a session that something else begins (see ResidentSessions.retire). An item that a prompt carries
-// has inFlight, the id of the session that the prompt goes to, from just before the runtime is called until the runtime answered (see
-// ResidentSessions.promptInbox).
+// tell the resident: a notice about a topic that it opened or asked (with opened, the id of that topic, when the notice tells how the topic
+// stands, so that its later such notices take its place while it waits; see Handback) or the reply or failure of a topic that it asked,
+// under the id of its event (see Handovers.tellProgress and Handovers.handBack); a digest, under digest:<key> (see Handovers.hold); or the
+// handoff of a session that ended at the end of its day, under handoff:<session id>, which waits for a session that something else begins
+// (see ResidentSessions.retire). An item that a prompt carries has inFlight, the id of the session that the prompt goes to, from just
+// before the runtime is called until the runtime answered (see ResidentSessions.promptInbox).
 export type InboxItem = InboxMessage | InboxNotice;
 export type InboxMessage = {
   kind: 'message';
@@ -276,11 +284,11 @@ export type InboxNotice = {
   inFlight?: string;
 };
 // What another topic gave back to a topic: the reply or the failure of a topic that it asked (see Handovers.handBack), or what happened to a
-// topic that it opened, or asked in the background (see Handovers.tellProgress). Its text as the agent reads it, the line that the thread
-// of the topic shows when it is handed over, and when Bridge kept it, which orders what waits. id names it among the inputs of the task of
-// the topic; for what happened to a topic it names the event itself, so that an event told twice is kept once. opened is the id of the
-// topic that such a notice is about, whose later notices take its place while it waits: the field keeps the name it had when only opened
-// topics were told.
+// topic that it opened or asked (see Handovers.tellProgress). Its text as the agent reads it, the line that the thread of the topic shows
+// when it is handed over, and when Bridge kept it, which orders what waits. id names it among the inputs of the task of the topic; for what
+// happened to a topic it names the event itself, so that an event told twice is kept once. opened is the id of the topic that a notice of
+// how that topic stands is about, whose later such notices take its place while it waits; a notice of a turn that ended without a reply
+// has none, since it is what came of one input, as a reply is. The field keeps the name it had when only opened topics were told.
 export type Handback = { id: string; text: string; notice: string; at: number; opened?: string };
 // What a trusted caller handed the agent of a topic (see Handovers.hold): pending, the digests that wait for the agent to be free, in
 // the order they came; dropped, how many older ones the cap took away since the agent last got any, which it is told; and keys, those of

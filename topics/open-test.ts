@@ -326,6 +326,27 @@ test('an opened topic whose agent exits before its task ended tells the opening 
     f.close();
   }
 });
+test('an opened topic whose turn ends without a reply tells the opening topic once, and a notice of how it stands later does not take its place', async () => {
+  const f = await openerFixture();
+  try {
+    const t = await f.open({ chat: '个人助手' });
+    f.agent.status = 'working';
+    Object.assign(f.agentOf(t), { status: 'idle', stateSeq: f.agentOf(t).stateSeq + 1 });
+    await f.sync();
+    await f.sync();
+    await f.sync();
+    // Its agent exits later: the opening topic hears that too, after the turn that ended without a reply.
+    f.rt.agents = f.rt.agents.filter((x) => x.ref !== t.agent);
+    await f.sync();
+    // The opening topic is in a group, whose agent may not read the conversations of other agents, so the notice names no command for that.
+    assert.deepEqual(f.notices(), [
+      `${openedHeading('修登录', t.id)}：Agent 结束了一轮，没有回复。`,
+      openedExited('修登录', t.id),
+    ]);
+  } finally {
+    f.close();
+  }
+});
 test('an opened topic in another chat tells the opening topic only what happened, how its task stands and its id: not its title, the reason of its end, its last reply or why it could not start', async () => {
   const f = await openerFixture();
   try {

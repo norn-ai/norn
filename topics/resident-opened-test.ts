@@ -183,6 +183,22 @@ test('the end of an opened topic that the observer of the task core reads again,
     f.close();
   }
 });
+test('a turn of a topic that the resident agent opened that ends without a reply tells the resident once, with the command that shows the conversation of the topic, which an agent of the direct chat may run', async () => {
+  const f = residentOpener();
+  try {
+    await f.send({ messageId: 'om_1', content: '开个话题修登录页' });
+    await f.api.call(f.m, 'open', { agent: 'a1', title: '修登录', prompt: '把登录页的报错修掉' });
+    const t = await f.settled(f.store.data.topics[1]);
+    f.rt.agents[0].status = 'working';
+    Object.assign(f.rt.agents[1], { status: 'idle', stateSeq: f.rt.agents[1].stateSeq + 1 });
+    for (let i = 0; i < 3; i++) await f.topics.sync(f.m, f.rt.agents);
+    assert.deepEqual(waitingFor(f), [
+      `${openedHeading('修登录', t.id)}：Agent 结束了一轮，没有回复。用 norn task history ${t.id} 查看它的对话。`,
+    ]);
+  } finally {
+    f.close();
+  }
+});
 test('a reply to what the resident agent asked reaches the resident after the session that asked ended, in a new session', async () => {
   const f = residentOpener();
   try {

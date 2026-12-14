@@ -16,7 +16,7 @@ import {
   finalReply,
   removeTemporaryWorkspace,
 } from '../topics/independent-run.ts';
-import { BlockedWatch, claimedAgent, confirmedGone, turnEnded, waits } from '../sessions/agent-state.ts';
+import { SteadyWatch, claimedAgent, confirmedGone, turnEnded, waits } from '../sessions/agent-state.ts';
 import type { Store, Operations } from '../store/core.ts';
 import type { Owner } from '../sessions/owners.ts';
 import type {
@@ -221,7 +221,7 @@ export class Schedules {
   declare runTimeoutMs: number;
   declare memberWaitMs: number;
   declare queues: Map<string, Promise<unknown>>;
-  declare blocked: BlockedWatch;
+  declare blocked: SteadyWatch;
   declare startingNow: Set<string>;
   declare timer: NodeJS.Timeout | null;
 
@@ -268,7 +268,7 @@ export class Schedules {
     this.runTimeoutMs = runTimeoutMs;
     this.memberWaitMs = memberWaitMs;
     this.queues = new Map();
-    this.blocked = new BlockedWatch();
+    this.blocked = new SteadyWatch();
     this.startingNow = new Set();
     this.timer = null;
 

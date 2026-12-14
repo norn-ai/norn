@@ -23,6 +23,7 @@ import { ThreadContext, bareMentionText, bareMentionTitle } from './thread-conte
 import { RequestCards, requestIds } from './request-cards.ts';
 import { Adoption } from './adoption.ts';
 import { Handovers, waitingHandovers } from './handovers.ts';
+import { AwaitedTurns } from './awaited-turns.ts';
 import { ResidentSessions } from './resident-sessions.ts';
 import { Lifecycle } from './lifecycle.ts';
 import type { TopicFields, Message, Inbound, Failure } from './inbound.ts';
@@ -147,6 +148,7 @@ export class Topics {
   declare requestCards: RequestCards;
   declare adoption: Adoption;
   declare handovers: Handovers;
+  declare awaitedTurns: AwaitedTurns;
   declare residentSessions: ResidentSessions;
   declare lifecycle: Lifecycle;
   // On machine m, through its client (see operations in core.ts): runtime reaches the runtime of m (see machine-runtime.ts); storeFile(m,root,dir,name,body)
@@ -324,7 +326,11 @@ export class Topics {
       toResidentInbox: (session, item, kind) => this.residentSessions.toInbox(session, item, kind),
       isBlocked: (t) => this.requestCards.isBlocked(t),
       residentSessions: (b) => this.residentSessions.sessions(b),
-      notIdle: (t) => this.lifecycle.notIdle(t),
+      turnStarted: (t, prompted) => this.turnStarted(t, prompted),
+    });
+    this.awaitedTurns = new AwaitedTurns({
+      update: (t, fields) => this.update(t, fields),
+      tellProgress: (t, event, occurrence) => this.handovers.tellProgress(t, event, occurrence),
     });
     this.residentSessions = new ResidentSessions({
       store,
@@ -826,11 +832,19 @@ export class Topics {
       await this.requestCards.noticed(t);
       return;
     }
-    this.lifecycle.notIdle(t);
+    this.turnStarted(t, prompted);
     this.store.log('消息投递', `${a.name} → ${b.name}：已发送到 ${t.agentName}`);
     if (thread?.seenUntil && thread.seenUntil > (t.contextAt ?? t.createdAt))
       this.update(t, { contextAt: thread.seenUntil });
     return prompted;
+  }
+  // Bridge gave the agent of topic t an input, which the agent started on, and prompted is the agent as the prompt resolved to it: the agent
+  // is not idle (see Lifecycle.notIdle), and the turn of the input is followed for the agent that opened or asked t (see AwaitedTurns).
+  // Every input that Bridge gives the agent of a topic comes here once the prompt went through: a message (see forward) and what waited for
+  // the agent (see Handovers.give).
+  turnStarted(t: Topic, prompted: AgentState) {
+    this.lifecycle.notIdle(t);
+    this.awaitedTurns.started(t, prompted);
   }
   // The prompt of message msg of binding b, with its sender in front where an agent can meet more than the owner: in a binding that is open to
   // its members every message names its sender, the owner as 所有者, and anywhere a message of a non-owner does. Without a sender, as for the
@@ -851,14 +865,15 @@ export class Topics {
   // the seq of its latest reply (none for a runtime that keeps no replies), stateSeq, which grows with every status change, requestIds, and
   // its agent session, which the topic records right away (see keepSession), like how long the agent has been idle (see
   // Lifecycle.watchIdle). In the topic's queue, so that they never overlap with prompts: new replies are fetched and then the reactions of
-  // ended turns removed (a failed fetch keeps the reactions for the next list); the cards follow the requests (see RequestCards.reconcile);
-  // a blocked agent gets its notice (see RequestCards.blocked); and last, so that it never holds back any of these, the open COT follows the
-  // agent (see Cot.advance), after which an agent that is free gets the digests that wait for it (see Handovers.give), a resident session
-  // whose day has ended moves towards its end (see ResidentSessions.rotate), and an agent that has sat idle long enough exits (see
-  // Lifecycle.exitIdle); then a topic whose agent exited idle and that was handed something starts again (see Lifecycle.wake). A topic
-  // without its linked agent in the list waits on no request, and ends when a list read in its queue confirms that the agent is gone:
-  // this list may have been read before the topic claimed its agent. Once that is done, the inboxes of the resident agents whose items
-  // this list may let through run their loop (see inboxDue). Never rejects; resolves when the work it queued is done.
+  // ended turns removed (a failed fetch keeps the reactions for the next list), and the turns that the topic that opened or asked this one
+  // waits on are settled, one that ended without a reply being told to it (see AwaitedTurns); the cards follow the requests (see
+  // RequestCards.reconcile); a blocked agent gets its notice (see RequestCards.blocked); and last, so that it never holds back any of these,
+  // the open COT follows the agent (see Cot.advance), after which an agent that is free gets the digests that wait for it (see
+  // Handovers.give), a resident session whose day has ended moves towards its end (see ResidentSessions.rotate), and an agent that has sat
+  // idle long enough exits (see Lifecycle.exitIdle); then a topic whose agent exited idle and that was handed something starts again (see
+  // Lifecycle.wake). A topic without its linked agent in the list waits on no request, and ends when a list read in its queue confirms that
+  // the agent is gone: this list may have been read before the topic claimed its agent. Once that is done, the inboxes of the resident
+  // agents whose items this list may let through run their loop (see inboxDue). Never rejects; resolves when the work it queued is done.
   async sync(m: Machine, agents: AgentState[]) {
     await Promise.all(
       this.store.data.topics
@@ -873,6 +888,9 @@ export class Topics {
             cards = this.requestCards.hasChanges(t, ids),
             blocked = this.requestCards.blocked(t, agent, ids),
             cot = agent && hasCotNews(t, agent);
+          // On every list, so that two lists in a row confirm a turn that ended without a reply.
+          const silenceConfirmed = this.awaitedTurns.confirmedSilence(t, agent);
+          const endedTurns = agent && this.awaitedTurns.hasEnded(t, agent);
           // A resident session whose day has ended writes its handoff and ends (see ResidentSessions.rotate); what waits for the resident goes to the
           // session after it (see ResidentSessions.deliverInbox).
           const rotating = Boolean(t.resident) && this.now() >= rotationAt(t.createdAt);
@@ -886,6 +904,7 @@ export class Topics {
             !cards &&
             blocked == null &&
             !cot &&
+            !endedTurns &&
             !ending(t, agent) &&
             !give &&
             !rotating &&
@@ -901,8 +920,10 @@ export class Topics {
             try {
               if (fetch) await this.pull(m, t, seq);
               await this.reactions.dropEnded(t, agent);
-              // Only after the replies up to this list went out: one that failed to be fetched leaves the end for the next list.
+              // Only after the replies up to this list went out: one that failed to be fetched leaves the end for the next list, and the
+              // turns that it ended too.
               if (ending(t, agent) && t.state === 'ready') await this.finish(t);
+              if (endedTurns && t.state === 'ready') this.awaitedTurns.settle(t, agent, silenceConfirmed);
             } catch (e) {
               this.store.log('回复转发', `${t.agentName}：${brief(e)}`, 'error');
             }

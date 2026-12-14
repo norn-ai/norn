@@ -7,7 +7,7 @@ import {
   finalReply,
   removeTemporaryWorkspace,
 } from './independent-run.ts';
-import { BlockedWatch, claimedAgent, confirmedGone, turnEnded, waits } from '../sessions/agent-state.ts';
+import { SteadyWatch, claimedAgent, confirmedGone, turnEnded, waits } from '../sessions/agent-state.ts';
 import type { Operations, Store } from '../store/core.ts';
 import type { ApiRunRecords } from './api-run-records.ts';
 import type { ApiRun, ApiRunFailure, AgentConfig, Kind, Machine, Project } from '../store/state.ts';
@@ -143,7 +143,7 @@ export class ApiRuns {
   declare starts: Map<string, Promise<unknown>>;
   declare live: Map<string, ApiRun>;
   declare waiters: Map<string, Set<() => void>>;
-  declare blocked: BlockedWatch;
+  declare blocked: SteadyWatch;
 
   constructor(store: Store, deps: Deps) {
     this.store = store;
@@ -153,7 +153,7 @@ export class ApiRuns {
     this.starts = new Map();
     this.live = new Map();
     this.waiters = new Map();
-    this.blocked = new BlockedWatch();
+    this.blocked = new SteadyWatch();
     this.interrupt();
   }
 

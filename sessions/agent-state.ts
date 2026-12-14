@@ -56,40 +56,42 @@ export async function readNew<T extends { seq: number }>(
   return all.filter((x) => x.seq <= seq);
 }
 
-// Tells when an agent is stuck: it waits for an answer that nobody gives, and two polls in a row see that wait at the same state sequence.
-// One poll is not enough: the runtime now and then reports a flicker between two states, which must not count. What counts as a wait that
-// nobody answers is up to the holder of the agent: a run has nobody to answer anything, while a topic answers requests on its cards. It
-// follows one agent per key, such as the id of a topic or a run.
-export class BlockedWatch {
-  declare private seen: Map<string, number>;
+// Confirms what the polls see of an agent: a condition counts once two polls in a row see it at the same state sequence. One poll is not
+// enough: the runtime now and then reports a flicker between two states, and it may learn of one part of a change a poll before another,
+// and neither must count. What the condition is belongs to whoever watches: an agent that is stuck, waiting for an answer that nobody gives
+// (a run has nobody to answer anything, while a topic answers requests on its cards), or a turn that ended without a reply (see
+// topics/awaited-turns.ts). It follows one agent per key, such as the id of a topic or a run.
+export class SteadyWatch {
+  declare private seenAtSeq: Map<string, number>;
 
   constructor() {
-    this.seen = new Map();
+    this.seenAtSeq = new Map();
   }
 
-  // Takes what the latest poll showed of the agent followed under key: seq, the state sequence at which it waits for an answer that nobody
-  // gives, or nothing when it does not wait so. Returns whether the poll before saw the same wait.
+  // Takes what the latest poll showed of the agent followed under key: seq, the state sequence at which the condition holds, or nothing
+  // when it does not hold. Returns whether the poll before saw the condition at the same state sequence.
   confirmed(key: string, seq: number | undefined) {
-    const previous = this.seen.get(key);
+    const previous = this.seenAtSeq.get(key);
     if (seq == null) {
-      this.seen.delete(key);
+      this.seenAtSeq.delete(key);
       return false;
     }
-    this.seen.set(key, seq);
+    this.seenAtSeq.set(key, seq);
     return previous === seq;
   }
 
-  // Whether the latest poll saw the agent followed under key waiting, confirmed or not.
-  waiting(key: string) {
-    return this.seen.has(key);
+  // Whether the latest poll saw the condition of the agent followed under key, confirmed or not.
+  seen(key: string) {
+    return this.seenAtSeq.has(key);
   }
 
-  // The state sequence at which the latest poll saw the agent followed under key waiting, confirmed or not, or nothing when it did not.
-  waitingAt(key: string) {
-    return this.seen.get(key);
+  // The state sequence at which the latest poll saw the condition of the agent followed under key, confirmed or not, or nothing when it did
+  // not see it.
+  seenAt(key: string) {
+    return this.seenAtSeq.get(key);
   }
 
   forget(key: string) {
-    this.seen.delete(key);
+    this.seenAtSeq.delete(key);
   }
 }

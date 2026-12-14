@@ -1,5 +1,5 @@
 import { title, check, answered, pending, answerOf, settled, expired, failed } from '../feishu/request-cards.ts';
-import { BlockedWatch, waits } from '../sessions/agent-state.ts';
+import { SteadyWatch, waits } from '../sessions/agent-state.ts';
 import { linked } from './agent-status.ts';
 import { brief, toast } from './notices.ts';
 import type { Store } from '../store/core.ts';
@@ -36,19 +36,19 @@ export class RequestCards {
   // which is safe because Feishu dedupes clicks by card message, operator and button value, and request cards and adopt pickers are
   // different messages).
   declare readonly answering: Map<string, Promise<unknown>>;
-  declare private blockedWatch: BlockedWatch;
+  declare private blockedWatch: SteadyWatch;
   declare private renders: number;
 
   constructor(deps: RequestCardsDeps) {
     this.deps = deps;
     this.answering = new Map();
-    this.blockedWatch = new BlockedWatch();
+    this.blockedWatch = new SteadyWatch();
     this.renders = 0;
   }
 
   // Whether the latest poll saw topic t blocked in the terminal without request cards.
   isBlocked(t: Topic) {
-    return this.blockedWatch.waiting(t.id);
+    return this.blockedWatch.seen(t.id);
   }
 
   // The ready topics whose agent waits in its terminal for something that only the owner can do there (see blocked): the latest poll saw
@@ -56,7 +56,7 @@ export class RequestCards {
   // that ended. Bridge does not record when the agent began to wait.
   stuckAgents(): BlockedWait[] {
     return this.deps.store.data.topics
-      .filter((t) => t.state === 'ready' && t.blockedSeq != null && this.blockedWatch.waitingAt(t.id) === t.blockedSeq)
+      .filter((t) => t.state === 'ready' && t.blockedSeq != null && this.blockedWatch.seenAt(t.id) === t.blockedSeq)
       .map((t) => ({ kind: 'blocked', topic: t }));
   }
 
@@ -95,7 +95,7 @@ export class RequestCards {
 
   // A blocked agent without requests waits on something that Feishu cannot answer, such as a Codex question, any Antigravity approval or
   // question, or a trust prompt. The agent of a topic in the background gets no cards (see hasChanges), so a request that it waits on is
-  // such a wait too. Resolves to the stateSeq of such a blocked episode once two lists in a row report it (see BlockedWatch) and no notice
+  // such a wait too. Resolves to the stateSeq of such a blocked episode once two lists in a row report it (see SteadyWatch) and no notice
   // covers it yet, else to nothing.
   blocked(t: Topic, agent: AgentState | undefined, ids: number[]) {
     const unanswered = agent && (t.background ? waits(agent) : agent.status === 'blocked' && !ids.length);

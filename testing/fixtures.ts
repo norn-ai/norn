@@ -1429,7 +1429,6 @@ export async function askFixture() {
   f.naming.length = 0;
   // What the asking topic sent to Feishu until now, its first message marked and its turn's COT done, is not what a test looks at.
   for (const sent of [f.replies, f.quotes, postedByTopics, f.reacted, f.unreacted, f.updated, f.api]) sent.length = 0;
-  const seqs: Record<string, number> = {};
   const g = {
     ...f,
     agent,
@@ -1451,10 +1450,12 @@ export async function askFixture() {
       await f.topics.queue(b, async () => {});
       return b;
     },
-    list: () => f.rt.agents.map((x) => ({ ...x, ...(seqs[x.ref] && { replySeq: seqs[x.ref] }) })),
+    list: () => f.rt.agents,
+    // The agent of topic b writes reply seq, which the runtime reports with the agent from then on, to a list and to a prompt alike.
     async says(b: Topic, seq: number, text: string) {
       (f.rt.replies[b.agent] ??= []).push({ seq, text });
-      seqs[b.agent] = seq;
+      const agent = f.rt.agents.find((x) => x.ref === b.agent);
+      if (agent) agent.replySeq = seq;
       await f.topics.sync(f.m, g.list());
     },
     prompts: (agent: string) =>
