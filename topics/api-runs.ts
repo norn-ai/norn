@@ -179,13 +179,14 @@ export class ApiRuns {
     this.#now = deps.now ?? Date.now;
   }
 
-  // Goes on with the runs that the records hold as not over, or not released: a run with a session reads its events on from where it read
-  // last; a run whose session was not open yet when the control plane stopped fails as interrupted, since its start is lost; and a run of the
-  // previous version that was not over fails as interrupted too, its agent and workspace released by tick.
+  // Goes on with the runs that the records hold as not over, or as not released yet (see resume).
   start() {
     for (const run of this.#deps.records.unfinished()) {
       this.#live.set(run.id, run);
-      this.#track(this.#queue(run.id, () => this.#resume(run)));
+      const resumed = this.#queue(run.id, () => this.#resume(run)).catch((e) =>
+        this.#log(`接口运行 ${short(run)} 重启后没能接着处理，${brief(e)}`),
+      );
+      this.#track(resumed);
     }
   }
 
@@ -280,24 +281,17 @@ export class ApiRuns {
     this.#follow(run);
   }
 
-  // In the queue of run, after a restart of the control plane (see start).
+  // In the queue of run, after a restart of the control plane (see start): a run that is over goes on releasing what it used; a run with a
+  // session reads its events on from where it read last; a run whose session was not open yet when the control plane stopped fails as
+  // interrupted, since its start is lost, and so does a run of the previous version that was not over.
   async #resume(run: ApiRun) {
-    if (run.agent !== undefined || !run.session) {
-      if (!isOver(run)) await this.#interrupt(run);
-      return;
-    }
-    const session = await this.#sessionState(run.session);
-    if (!session || session.status === 'closed') {
-      if (!isOver(run)) this.#end(run, 'failed', ...failureOf.closed);
-      await this.#cleanUp(run);
-      return;
-    }
+    if (isOver(run)) return this.#release(run);
+    if (run.agent !== undefined || !run.session) return this.#interrupt(run);
     this.#follow(run);
-    if (isOver(run)) await this.#closeSession(run);
   }
 
   // A run that the control plane's restart cut short: it fails as interrupted, and the session that its start may have opened is closed.
-  // Its agent, when the previous version recorded one, and its workspace are released by tick, once the machine can be reached.
+  // Its agent, when the previous version recorded one, and its workspace are released once the machine can be reached.
   async #interrupt(run: ApiRun) {
     if (run.agent === undefined) {
       const opened = await this.#deps.sessions.list({ labels: { plugin: pluginLabel, run: run.id }, open: true });
@@ -307,8 +301,8 @@ export class ApiRuns {
           .catch((e) => this.#log(`接口运行 ${short(run)} 未能关闭会话，${brief(e)}`));
       }
     }
-    if (run.agent !== undefined || run.cwd) run.leftover = true;
     this.#end(run, 'failed', 'interrupted', interruptedReason);
+    await this.#release(run);
   }
 
   // Reads the events of the session of run, from where it read last, and handles each in the run's queue (see handle).
@@ -363,7 +357,7 @@ export class ApiRuns {
         break;
       case 'closed':
         if (!isOver(run)) this.#end(run, 'failed', ...failureOf.closed);
-        await this.#cleanUp(run);
+        await this.#release(run);
         done = true;
         break;
     }
@@ -375,65 +369,70 @@ export class ApiRuns {
   // The run's turn ended: its latest reply is the result.
   async #finish(run: ApiRun) {
     this.#end(run, 'done');
-    await this.#closeSession(run);
+    await this.#release(run);
   }
 
   async #timeOut(run: ApiRun) {
     await this.#fail(run, 'timeout', `运行超过 ${spoken(run.timeoutMs)}超时，已中止`);
   }
 
-  // Ends run as failed with the reason and closes its session; a run that has none yet releases its workspace at once.
+  // Ends run as failed with the reason, and releases what it used.
   async #fail(run: ApiRun, failure: ApiRunFailure, reason: string) {
     this.#end(run, 'failed', failure, reason);
-    if (run.session) await this.#closeSession(run);
-    else await this.#cleanUp(run);
+    await this.#release(run);
   }
 
-  // A run is over: it is recorded, and whoever waits for it is answered.
+  // A run is over: it is recorded, and whoever waits for it is answered. A run that used a session, a workspace or an agent of the previous
+  // version is recorded as releasing them, in the same save, so that a restart before they are released goes on with it (see release).
   #end(run: ApiRun, state: 'done' | 'failed', failure?: ApiRunFailure, reason?: string) {
     Object.assign(run, { state, endedAt: this.#now(), ...(failure && { failure }), ...(reason && { reason }) });
+    if (run.session || run.cwd || run.agent !== undefined) run.releasing = true;
     this.#deps.records.save(run);
     if (state === 'failed') this.#log(`接口运行 ${short(run)} 失败，${reason}`);
     for (const wake of this.#waiters.get(run.id) ?? []) wake();
   }
 
-  async #closeSession(run: ApiRun) {
-    try {
-      await this.#deps.sessions.close(run.session!);
-    } catch (e) {
-      this.#log(`接口运行 ${short(run)} 未能关闭会话，${brief(e)}`);
-    }
-  }
-
-  // The session of run is closed, or the run never had one: the run keeps the id of the agent's conversation, so that it can be read after
-  // the session is gone, and its workspace is removed, now or by a later tick.
-  async #cleanUp(run: ApiRun) {
-    if (run.session && !run.conversation) {
-      const session = await this.#sessionState(run.session);
-      if (session?.conversation) run.conversation = session.conversation;
-    }
-    if (run.cwd) run.leftover = true;
-    this.#deps.records.save(run);
-    await this.#release(run);
-  }
-
-  // Removes the temporary workspace of run, and closes the agent that the previous version recorded for it, once its machine can be reached.
-  // The run then leaves the runs in memory; one whose machine cannot be reached stays for the next tick.
+  // In the queue of run, once it is over: releases what it used, as far as it can now. The session goes first: closing it closes the agent,
+  // and the run keeps the id of the agent's conversation. Then, once the machine can be reached, the agent that the previous version
+  // recorded is closed and the temporary workspace removed; a workspace is never removed while its session is open. What is left is tried
+  // again by the next tick, or after a restart. The run leaves the runs in memory once nothing is left.
   async #release(run: ApiRun) {
-    if (run.leftover) {
+    if (run.releasing) {
+      if (run.session && !(await this.#closeSession(run))) return;
       const m = this.#store.data.machines.find((x) => x.id === run.machineId);
       if (!m?.enabled || !this.#deps.online(m)) return;
       try {
         if (run.agent !== undefined) await this.#closeLegacyAgent(m, run.agent);
         delete run.agent;
         if (run.cwd) await this.#deps.agentSpecs.removeTemporary(run.machineId, run.workspaceId);
-        delete run.leftover;
+        delete run.releasing;
       } catch (e) {
         this.#log(`接口运行 ${short(run)} 未能清理临时工作目录，${brief(e)}`);
       }
       this.#deps.records.save(run);
     }
-    if (isOver(run) && !run.leftover) this.#live.delete(run.id);
+    if (!run.releasing) this.#live.delete(run.id);
+  }
+
+  // Closes the session of run, also one that is closed already, and keeps the id of the agent's conversation in the run, so that the
+  // conversation can be read after the session is gone. Returns whether the session is closed; one that cannot be closed now is closed later.
+  async #closeSession(run: ApiRun) {
+    try {
+      await this.#deps.sessions.close(run.session!);
+    } catch (e) {
+      if (e.code !== 'session_not_found') {
+        this.#log(`接口运行 ${short(run)} 未能关闭会话，${brief(e)}`);
+        return false;
+      }
+    }
+    if (!run.conversation) {
+      const session = await this.#sessionState(run.session!);
+      if (session?.conversation) {
+        run.conversation = session.conversation;
+        this.#deps.records.save(run);
+      }
+    }
+    return true;
   }
 
   async #closeLegacyAgent(m: Machine, ref: string) {
@@ -468,8 +467,8 @@ export class ApiRuns {
     this.#store.log('接口运行', line, 'error');
   }
 
-  // Every 10 seconds: ends the runs that took too long, also those whose machine is gone, releases what the runs that are over left on
-  // machines that can be reached, and drops the records of runs that ended more than 7 days ago. Never rejects.
+  // Every 10 seconds: ends the runs that took too long, also those whose machine is gone, releases what the runs that are over have not
+  // released yet, and drops the records of runs that ended more than 7 days ago. Never rejects.
   async tick() {
     this.prune();
     const tasks: Promise<unknown>[] = [];
@@ -480,7 +479,7 @@ export class ApiRuns {
             if (!isOver(run)) await this.#timeOut(run);
           }),
         );
-      } else if (isOver(run) && run.leftover) {
+      } else if (isOver(run) && run.releasing) {
         tasks.push(this.#queue(run.id, () => this.#release(run)));
       }
     }

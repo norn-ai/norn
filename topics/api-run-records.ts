@@ -30,7 +30,8 @@ create table if not exists api_runs(
   session text,
   cursor text,
   conversation text,
-  leftover integer not null default 0);
+  leftover integer not null default 0,
+  releasing integer not null default 0);
 create index if not exists api_runs_started on api_runs(started_at);
 create index if not exists api_runs_config on api_runs(config_id, started_at);
 create index if not exists api_runs_state on api_runs(state);
@@ -38,10 +39,12 @@ create index if not exists api_runs_ended on api_runs(ended_at);`;
 
 // The table as the previous version left it, when the runs followed their agents themselves, becomes the table of runs on sessions, once:
 // session held the id of the agent's conversation, which is conversation now; the positions of the agent and its name go. agent stays for
-// the runs whose agents are still to be closed (see ApiRuns.start).
+// the runs whose agents are still to be closed (see ApiRuns.start), and leftover for the runs that are still to release what they used,
+// which releasing says from now on.
 const migration = `
 alter table api_runs add column cursor text;
 alter table api_runs add column conversation text;
+alter table api_runs add column releasing integer not null default 0;
 update api_runs set conversation = session, session = null;
 alter table api_runs drop column agent_name;
 alter table api_runs drop column state_seq;
@@ -68,6 +71,7 @@ const columns = [
   'cursor',
   'conversation',
   'leftover',
+  'releasing',
 ];
 
 function runOf(r: Row): ApiRun {
@@ -91,7 +95,8 @@ function runOf(r: Row): ApiRun {
     ...(r.session !== null && { session: r.session }),
     ...(r.cursor !== null && { cursor: r.cursor }),
     ...(r.conversation !== null && { conversation: r.conversation }),
-    ...(r.leftover === 1 && { leftover: true as const }),
+    // The previous version's leftover is what releasing says now.
+    ...((r.releasing === 1 || r.leftover === 1) && { releasing: true as const }),
   };
 }
 
@@ -115,7 +120,8 @@ const valuesOf = (run: ApiRun): SQLInputValue[] => [
   run.session ?? null,
   run.cursor ?? null,
   run.conversation ?? null,
-  run.leftover ? 1 : 0,
+  0,
+  run.releasing ? 1 : 0,
 ];
 
 export class ApiRunRecords {
@@ -149,9 +155,9 @@ export class ApiRunRecords {
   find(id: string): ApiRun | undefined {
     return this.#all('select * from api_runs where id=?', id)[0];
   }
-  // The runs that are not over, and those that are over but whose agent or workspace is not released yet.
+  // The runs that are not over, and those that are over but have not released what they used yet.
   unfinished(): ApiRun[] {
-    return this.#all("select * from api_runs where state in ('starting','running') or leftover=1");
+    return this.#all("select * from api_runs where state in ('starting','running') or releasing=1 or leftover=1");
   }
   // The runs newest first, of the configuration that config names by ID or name when it is given, at most limit.
   list(config: string | undefined, limit: number): ApiRun[] {
@@ -165,6 +171,8 @@ export class ApiRunRecords {
   }
   // Removes the records of the runs that ended before time.
   prune(before: number) {
-    this.#db.prepare('delete from api_runs where ended_at is not null and ended_at < ? and leftover=0').run(before);
+    this.#db
+      .prepare('delete from api_runs where ended_at is not null and ended_at < ? and releasing=0 and leftover=0')
+      .run(before);
   }
 }

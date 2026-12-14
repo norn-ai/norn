@@ -131,6 +131,11 @@ const outcome = (f: Fixture, id: string) => {
   const run = f.runs.get(id);
   return [run.state, run.failure, run.reason];
 };
+// Waits until condition holds, for work that never settles as a whole, such as a call that never answers.
+async function until(condition: () => boolean) {
+  for (let round = 0; round < 1000 && !condition(); round++) await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(condition(), 'the condition never came true');
+}
 
 test('a run starts a fresh agent of the named configuration in a temporary workspace without a project, gives it the prompt, and follows it to the end of its turn: the final reply is the result, the agent is closed and the workspace is removed', async () => {
   const f = runFixture();
@@ -405,6 +410,21 @@ test('a run whose prompt may not have reached the agent fails as start_failed, i
   }
 });
 
+test('a run whose prompt its session does not take fails as start_failed, closes the agent and removes the workspace', async () => {
+  const f = runFixture();
+  try {
+    f.sessions.send = async () => {
+      throw Error('数据库写不进去');
+    };
+    const { id } = await submit(f);
+    assert.deepEqual(outcome(f, id), ['failed', 'start_failed', '任务没有发给 Agent：数据库写不进去']);
+    await f.tick();
+    assert.deepEqual([closed(f), f.dropped.length], [['a1'], 1]);
+  } finally {
+    f.close();
+  }
+});
+
 test('a run whose agent waits on a confirmation when it gets the prompt fails as blocked once the polls see it stay there', async () => {
   const f = runFixture();
   try {
@@ -554,6 +574,58 @@ test('a run that runs when the control plane restarts goes on, and ends with its
   }
 });
 
+test('a run that is done while the control plane restarts in the middle of closing its agent still has its agent closed and its workspace removed, and its conversation stays readable', async () => {
+  const f = runFixture();
+  try {
+    const { id } = await submit(f);
+    // The close of the agent never answers: the control plane stops while it waits.
+    let closing = false;
+    f.rt.on.close = () => {
+      closing = true;
+      return new Promise(() => {});
+    };
+    f.finish('做完了');
+    void f.poll();
+    await until(() => closing);
+    await f.restart();
+    await f.tick();
+    await f.poll();
+    assert.deepEqual([f.runs.get(id).state, f.runs.get(id).reply], ['done', '做完了']);
+    assert.deepEqual([f.rt.agents.length, f.dropped.length], [0, 1]);
+    assert.equal(f.runs.holding('m', 'a1'), undefined);
+    await f.runs.conversation(id, 5);
+    assert.equal(f.transcripts[0][1].sessionId, 'sess-a1');
+  } finally {
+    f.close();
+  }
+});
+
+test('a run that times out while its agent does not take the prompt, with a restart before its session closed, still has its agent closed and its workspace removed', async () => {
+  const f = runFixture();
+  try {
+    // The prompt never answers, so that the session is busy with it when the run times out.
+    let prompting = false;
+    f.rt.on.prompt = () => {
+      prompting = true;
+      return new Promise(() => {});
+    };
+    const { id } = await f.runs.submit({ config: f.config.name, prompt: '按要求处理这一段', timeoutSeconds: 10 });
+    await until(() => prompting);
+    f.advance(10000);
+    void f.runs.tick();
+    await until(() => f.runs.get(id).state === 'failed');
+    await f.restart();
+    await f.tick();
+    await f.poll();
+    assert.deepEqual(outcome(f, id), ['failed', 'timeout', '运行超过 10 秒超时，已中止']);
+    assert.deepEqual([f.rt.agents.length, f.dropped.length], [0, 1]);
+    assert.equal(f.runs.holding('m', 'a1'), undefined);
+    assert.deepEqual(prompts(f), ['按要求处理这一段']);
+  } finally {
+    f.close();
+  }
+});
+
 test('a run whose start a restart cut short fails as interrupted, and its agent and workspace are released once the machine is reached', async () => {
   const f = runFixture();
   try {
@@ -563,13 +635,13 @@ test('a run whose start a restart cut short fails as interrupted, and its agent 
       return new Promise(() => {});
     };
     const { id } = await f.runs.submit({ config: f.config.name, prompt: '按要求处理这一段' });
-    while (!claiming) await new Promise((resolve) => setImmediate(resolve));
+    await until(() => claiming);
     f.advance(1000);
+    // The machine is not reached when the control plane starts again: nothing is released until it is.
+    f.rt.down = coded('client_offline', '离线');
     await f.restart();
     assert.deepEqual(outcome(f, id), ['failed', 'interrupted', 'Bridge 重启，这次运行中断了']);
     assert.equal(f.runs.get(id).endedAt, f.clock.now);
-    // The machine is not reached yet: nothing is released until it is.
-    f.rt.down = coded('client_offline', '离线');
     await f.tick();
     assert.deepEqual([f.rt.agents.length, f.dropped.length], [1, 0]);
     f.rt.down = undefined;
@@ -634,11 +706,12 @@ test('the records of runs of the previous version: those that were not over fail
     );
     db.close();
     f.rt.agents.push({ ref: 'a9', status: 'idle', claimed: true, requestIds: [], stateSeq: 4, labels: [] });
+    // The machine is not reached when the control plane starts again: nothing is released until it is.
+    f.rt.down = coded('client_offline', '离线');
     await f.restart();
     assert.deepEqual(outcome(f, 'old-running'), ['failed', 'interrupted', 'Bridge 重启，这次运行中断了']);
     assert.deepEqual([f.runs.get('old-done').state, f.runs.get('old-done').reply], ['done', '早就做完了']);
     assert.deepEqual(f.runs.holding('m', 'a9'), { kind: 'api-run', runId: 'old-running' });
-    f.rt.down = coded('client_offline', '离线');
     await f.tick();
     assert.deepEqual([closed(f), f.dropped.length], [[], 0]);
     f.rt.down = undefined;
