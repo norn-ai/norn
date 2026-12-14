@@ -23,6 +23,7 @@ import type {
 // - stuck: the agent waits on its terminal, or the session said that its machine is offline (said once until the machine answers again).
 // - conversation: the agent's conversation, which the agent starts again on.
 // - report: the latest report of the session (see Sessions.end).
+// - suspending: the session closes its agent, which sat idle (see Sessions.tick), and takes no input until the process exits.
 // - closedAt and closeReason: when and how the session ended (close or release); closing while its process is still to be closed or let go.
 export type SessionRecord = {
   id: string;
@@ -35,6 +36,7 @@ export type SessionRecord = {
   stuck?: 'terminal' | 'machine_offline';
   conversation?: string;
   report?: SessionReport;
+  suspending?: boolean;
   closing: boolean;
   createdAt: number;
   lastActiveAt: number;

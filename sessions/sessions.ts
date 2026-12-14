@@ -51,6 +51,7 @@ const eventTypes: SessionEventType[] = [
   'turn.ended',
   'failed',
   'ended',
+  'suspended',
   'closed',
 ];
 
@@ -107,7 +108,8 @@ function checkedSpec(spec: SessionSpec) {
     typeof spec?.title === 'string' &&
     typeof spec.agent?.machine === 'string' &&
     typeof spec.agent.start === 'object' &&
-    (spec.labels === undefined || Object.values(spec.labels).every((value) => typeof value === 'string'));
+    (spec.labels === undefined || Object.values(spec.labels).every((value) => typeof value === 'string')) &&
+    (spec.idleExitAfter === undefined || (typeof spec.idleExitAfter === 'number' && spec.idleExitAfter > 0));
   if (!valid) throw coded('invalid_params', '会话的参数不完整');
   return spec;
 }
@@ -128,6 +130,8 @@ export class Sessions {
   #waiters = new Set<() => void>();
   // In memory: the consumer sessions that the change under way handed something to, whose inboxes run once it is on disk (see change).
   #handedTo = new Set<string>();
+  // In memory: the sessions whose idle agent could not be closed, which is logged once until it is closed.
+  #suspendFailures = new Set<string>();
   #stopped = false;
 
   constructor(deps: Deps) {
@@ -163,21 +167,27 @@ export class Sessions {
   }
 
   // Opens a session: starts its agent and resolves once the agent is ready. An agent that cannot start rejects with start_failed (or
-  // machine_offline), and leaves no session.
-  async open(spec: SessionSpec): Promise<{ session: SessionId }> {
+  // machine_offline), and leaves no session. id names the session, for a layer above that gives out the id before the agent is ready; an id
+  // that a session has rejects with invalid_params and starts nothing, and the id of a start that failed can be used again.
+  async open(spec: SessionSpec, options: { id?: SessionId } = {}): Promise<{ session: SessionId }> {
     checkedSpec(spec);
+    if (options.id !== undefined && (typeof options.id !== 'string' || !options.id))
+      throw coded('invalid_params', '会话 ID 不能是空的');
+    const id = options.id ?? uuid();
+    if (this.#store.session(id)) throw coded('invalid_params', `会话 ID 已经在用：${id}`);
     const machine = spec.agent.machine;
     this.#follow(machine);
+    const runtime = this.#deps.runtime(machine);
     let process: string;
     try {
-      ({ process } = await this.#deps.runtime(machine).start(spec.agent.start));
+      ({ process } = await runtime.start(spec.agent.start));
     } catch (e) {
       if (e.code === 'machine_offline' || e.code === 'start_failed') throw e;
       throw coded('start_failed', e.message);
     }
     const now = this.#now();
     const s: SessionRecord = {
-      id: uuid(),
+      id,
       spec,
       process,
       starting: false,
@@ -188,10 +198,19 @@ export class Sessions {
       createdAt: now,
       lastActiveAt: now,
     };
-    this.#change(() => {
+    const saved = this.#change(() => {
+      // Another open under the same id may have finished while this agent started.
+      if (this.#store.session(id)) return false;
       this.#store.saveSession(s);
       this.#applyKept(s);
+      return true;
     });
+    if (!saved) {
+      await runtime
+        .close(process)
+        .catch((e) => this.#log(`没能关掉会话 ${id.slice(0, 8)} 多启动的 Agent，${e.message}`));
+      throw coded('invalid_params', `会话 ID 已经在用：${id}`);
+    }
     return { session: s.id };
   }
 
@@ -307,13 +326,16 @@ export class Sessions {
   }
 
   // Every 10 seconds (see server.ts): reads again the stream of every machine in use whose reading stopped, as on an error; gives the agents
-  // the inputs that wait, as for a machine that was offline; closes the processes that closed sessions still hold; and removes the sessions
-  // that closed more than 7 days ago, with their events. Never rejects.
+  // the inputs that wait, as for a machine that was offline; closes the agents that sat idle for the idleExitAfter of their session (see
+  // suspend); closes the processes that closed sessions still hold; and removes the sessions that closed more than 7 days ago, with their
+  // events. Never rejects.
   async tick() {
     for (const machine of this.#store.machinesInUse()) this.#follow(machine);
     for (const s of this.#store.sessions()) {
       if (s.closedAt === undefined) {
-        if (this.#store.inputs(s.id, ['queued', 'delivering']).length) this.#schedule(s.id);
+        // A close of an idle agent that a stop cut short is done again before the inputs that wait, which it holds back.
+        if (s.suspending || this.#idleTooLong(s)) this.#track(enqueue(this.#queues, s.id, () => this.#suspend(s.id)));
+        else if (this.#store.inputs(s.id, ['queued', 'delivering']).length) this.#schedule(s.id);
       } else if (s.closing && s.process) {
         this.#track(enqueue(this.#queues, s.id, () => this.#closeProcess(s.id)));
       }
@@ -325,6 +347,49 @@ export class Sessions {
       });
     } catch (e) {
       this.#log(`清理结束的会话出错，${e.message}`, 'error');
+    }
+  }
+
+  // Whether the agent of open session s has sat idle for the idleExitAfter of the session: it runs, has no turn under way, no request, is
+  // not stuck, and nothing waits for it.
+  #idleTooLong(s: SessionRecord) {
+    const after = s.spec.idleExitAfter;
+    if (after === undefined || !s.process || s.starting || s.inTurn || s.requests.length || s.stuck) return false;
+    if (this.#store.inputs(s.id, ['queued', 'delivering']).length) return false;
+    return this.#now() - s.lastActiveAt >= after;
+  }
+
+  // Closes the agent of session id, in its queue, once it has sat idle too long, or again when a stop or a failure cut the close short. The
+  // exit that the runtime then reports makes the session suspended (see apply); until then no input goes to the agent. A runtime that does
+  // not close it, as when the machine is offline, leaves it to the next tick; an input that comes meanwhile goes to the agent as before.
+  async #suspend(id: string) {
+    const s = this.#store.session(id);
+    if (!s || s.closedAt !== undefined || !s.process) return;
+    if (!s.suspending && !this.#idleTooLong(s)) return;
+    this.#update(id, (x) => {
+      x.suspending = true;
+    });
+    try {
+      await this.#deps.runtime(s.spec.agent.machine).close(s.process);
+      this.#suspendFailures.delete(id);
+    } catch (e) {
+      if (e.code === 'process_not_found') {
+        this.#change(() => {
+          const gone = this.#session(id);
+          this.#lose(gone, 'exited');
+          this.#emit(gone, { type: 'suspended' });
+          this.#store.saveSession(gone);
+        });
+        // An input that came while the agent was being closed starts it again.
+        this.#schedule(id);
+        return;
+      }
+      this.#update(id, (x) => {
+        delete x.suspending;
+      });
+      if (this.#suspendFailures.has(id)) return;
+      this.#suspendFailures.add(id);
+      this.#log(`会话 ${id.slice(0, 8)} 没能关掉空闲的 Agent，下一次 tick 再试，${e.message}`);
     }
   }
 
@@ -579,10 +644,13 @@ export class Sessions {
         mayBeFree = true;
         break;
       }
-      case 'exited':
+      case 'exited': {
+        const suspending = s.suspending;
         this.#lose(s, 'exited');
+        if (suspending) this.#emit(s, { type: 'suspended' });
         mayBeFree = true;
         break;
+      }
     }
     this.#store.saveSession(s);
     return mayBeFree;
@@ -595,6 +663,7 @@ export class Sessions {
     this.#settle(current, 'failed');
     if (current.length) this.#emit(s, { type: 'failed', inputs: current.map((input) => input.id), reason });
     delete s.process;
+    delete s.suspending;
     s.inTurn = false;
     s.turnReplied = false;
     s.requests = [];
@@ -623,7 +692,8 @@ export class Sessions {
   async #pump(id: string) {
     for (;;) {
       const s = this.#store.session(id);
-      if (!s || s.closedAt !== undefined) return;
+      // A session that closes its idle agent gives nothing to it; the exit runs this again, which starts the agent again.
+      if (!s || s.closedAt !== undefined || s.suspending) return;
       const delivering = this.#store.inputs(id, ['delivering']);
       if (delivering.length) {
         if (!(await this.#deliver(s, delivering[0].delivery!))) return;
@@ -781,6 +851,7 @@ export class Sessions {
       s.inTurn = false;
       s.requests = [];
       delete s.stuck;
+      delete s.suspending;
       this.#store.saveSession(s);
       return s;
     });

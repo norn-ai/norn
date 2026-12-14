@@ -60,6 +60,7 @@ const allTypes: SessionEventType[] = [
   'turn.ended',
   'failed',
   'ended',
+  'suspended',
   'closed',
 ];
 
@@ -828,6 +829,140 @@ test('inputs that wait together beyond 24000 characters go in more than one turn
       ['i3', 'ended'],
       ['i4', 'ended'],
     ]);
+  } finally {
+    f.close();
+  }
+});
+
+// Opening under a given id, and the idle exit (see Sessions.open and SessionSpec.idleExitAfter).
+
+test('a session opened under a given id has that id; an id in use is refused and changes nothing; the id of a start that failed stays free', async () => {
+  const f = sessionFixture();
+  try {
+    const { session } = await f.sessions().open(spec, { id: 'given-1' });
+    assert.equal(session, 'given-1');
+    assert.equal((await f.sessions().get('given-1')).spec.title, '修复登录');
+    await assert.rejects(f.sessions().open({ ...spec, title: '别的' }, { id: 'given-1' }), { code: 'invalid_params' });
+    assert.equal((await f.sessions().get('given-1')).spec.title, '修复登录');
+    assert.equal(f.runtime.starts.length, 1);
+    f.runtime.startFailures.push(startFailed());
+    await assert.rejects(f.sessions().open(spec, { id: 'given-2' }), { code: 'start_failed' });
+    await assert.rejects(f.sessions().get('given-2'), { code: 'session_not_found' });
+    assert.equal((await f.sessions().open(spec, { id: 'given-2' })).session, 'given-2');
+    assert.deepEqual(
+      (await f.sessions().list()).map((s) => s.session),
+      ['given-1', 'given-2'],
+    );
+  } finally {
+    f.close();
+  }
+});
+
+const hours = (n: number) => n * 3600000;
+const idleSpec: SessionSpec = { ...spec, idleExitAfter: hours(2) };
+
+// Opens a session of idleSpec that consumer run gets every event of, its agent on conversation conv-1.
+async function openedIdle(f: Fixture) {
+  const { session } = await f.sessions().open(idleSpec);
+  await f.sessions().subscribe(session, { external: 'run' }, allTypes);
+  f.runtime.emit('p1', { type: 'resume', resume: 'conv-1' });
+  await f.settle();
+  return session;
+}
+
+// Lets the Sessions take what the agent did, then lets time pass and runs a tick, as every 10 seconds.
+async function later(f: Fixture, ms: number) {
+  await f.settle();
+  f.clock.now += ms;
+  await f.sessions().tick();
+  await f.settle();
+}
+
+test('an agent that sits idle for idleExitAfter is closed and the session says suspended; the next input starts it again on its conversation and gets its outcome', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await openedIdle(f);
+    await f.sessions().send(session, { id: 'i1', text: '第一条' });
+    await f.settle();
+    endTurn(f, 'p1', '好了');
+    await f.settle();
+    await later(f, hours(2) - 1);
+    assert.deepEqual(f.runtime.closes, []);
+    await later(f, 1);
+    assert.deepEqual(f.runtime.closes, ['p1']);
+    assert.equal((await f.sessions().get(session)).status, 'suspended');
+    await f.sessions().send(session, { id: 'i2', text: '第二条' });
+    await f.settle();
+    assert.equal(f.runtime.starts.at(-1)!.resume, 'conv-1');
+    endTurn(f, 'p2', '又好了');
+    await f.settle();
+    const events = (await f.events('run')).filter((e) => e.type === 'suspended' || e.type === 'turn.ended');
+    assert.deepEqual(events.map(body), [
+      { type: 'turn.ended', inputs: ['i1'], replied: true },
+      { type: 'suspended' },
+      { type: 'turn.ended', inputs: ['i2'], replied: true },
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
+test('an agent is not closed for sitting idle while it works, waits on a request, is stuck, or an input waits for it; a close that meets an offline machine is tried again; an exit that nobody asked for says no suspended', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await openedIdle(f);
+    // At work on a turn.
+    await f.sessions().send(session, { id: 'i1', text: '第一条' });
+    await f.settle();
+    await later(f, hours(3));
+    // Waiting on a request.
+    f.runtime.emit('p1', {
+      type: 'request.opened',
+      request: { id: 'q1', kind: 'permission', toolName: 'Bash', inputPreview: '' },
+    });
+    await later(f, hours(3));
+    f.runtime.emit('p1', { type: 'request.closed', request: 'q1', how: 'withdrawn' });
+    endTurn(f, 'p1');
+    await f.settle();
+    // Stuck at its terminal.
+    f.runtime.emit('p1', { type: 'stuck' });
+    await later(f, hours(3));
+    f.runtime.emit('p1', { type: 'turn.started' });
+    f.runtime.emit('p1', { type: 'turn.ended' });
+    await f.settle();
+    // An input waits for the machine to come back.
+    f.runtime.deliverAnswers.push(offline());
+    await f.sessions().send(session, { id: 'i2', text: '第二条' });
+    await f.settle();
+    f.clock.now += hours(3);
+    f.runtime.deliverAnswers.push(offline());
+    await f.sessions().tick();
+    await f.settle();
+    assert.deepEqual(f.runtime.closes, []);
+    await f.sessions().tick();
+    await f.settle();
+    endTurn(f, 'p1');
+    await f.settle();
+
+    // The machine is offline when the agent is to be closed, and the next tick closes it.
+    f.runtime.closeFailures.push(offline());
+    await later(f, hours(3));
+    assert.deepEqual(f.runtime.closes, ['p1']);
+    assert.equal((await f.sessions().get(session)).status, 'idle');
+    await later(f, 10000);
+    assert.deepEqual(f.runtime.closes, ['p1', 'p1']);
+    assert.equal((await f.sessions().get(session)).status, 'suspended');
+
+    // The agent started again exits of itself.
+    await f.sessions().send(session, { id: 'i3', text: '第三条' });
+    await f.settle();
+    endTurn(f, 'p2');
+    await f.settle();
+    f.runtime.exit('p2');
+    await f.settle();
+    assert.equal((await f.sessions().get(session)).status, 'suspended');
+    const told = (await f.events('run')).filter((e) => e.type === 'suspended' || e.type === 'failed');
+    assert.deepEqual(told.map(body), [{ type: 'suspended' }]);
   } finally {
     f.close();
   }

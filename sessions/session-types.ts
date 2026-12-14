@@ -6,11 +6,13 @@ export type SessionId = string;
 export type { AgentRequest, Cursor, Input, StartSpec };
 
 // What a session is for and where it runs: its title, the labels that the layers above give it (kept and filtered on, never read here), and
-// the machine and the start of its agent, kept as they are given and used again whenever the agent starts again.
+// the machine and the start of its agent, kept as they are given and used again whenever the agent starts again. idleExitAfter (ms), when it
+// is given, closes the agent once it has sat idle that long, and the next input starts it again on its conversation (see Sessions.tick).
 export type SessionSpec = {
   title: string;
   labels?: Record<string, string>;
   agent: { machine: string; start: StartSpec };
+  idleExitAfter?: number;
 };
 
 // Who gets what a session does: another session, which gets it as inputs into its inbox, or an external consumer, which reads it with
@@ -34,6 +36,8 @@ export type CloseHow = 'close' | 'release';
 //   the agent could not be started for them (start_failed), or it is not known whether they reached the agent, which never gets them twice
 //   (not_delivered).
 // - ended: the session reported whether what it is for was done (see Sessions.end); it goes on all the same.
+// - suspended: the session closed its agent after it sat idle for idleExitAfter; the next input starts it again. An exit that the session
+//   did not ask for says no suspended.
 // - closed: the session ended, closed or released (see Sessions.close); nothing comes after it.
 export type SessionEventBody =
   | { type: 'turn.started'; inputs: string[] }
@@ -44,6 +48,7 @@ export type SessionEventBody =
   | { type: 'turn.ended'; inputs: string[]; replied: boolean }
   | { type: 'failed'; inputs: string[]; reason: 'exited' | 'closed' | 'start_failed' | 'not_delivered' }
   | ({ type: 'ended' } & SessionReport)
+  | { type: 'suspended' }
   | { type: 'closed'; reason: string };
 export type SessionEventType = SessionEventBody['type'];
 // for: in the stream of an external consumer that inputs named as their consumer (see Sessions.send), the ids of those inputs that the event
