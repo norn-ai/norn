@@ -8,7 +8,7 @@ Agent 用 `norn knowledge` 命令查阅和写入；所有者在管理台的「�
 
 ### Agent：`norn knowledge` 命令
 
-命令走本机客户端的 Unix socket（`/knowledge/<op>`）。它只在进行中的飞书话题或独立运行的自动化任务里可用。支持 `--json` 和 `--help`。
+命令走本机客户端的 Unix socket（`/knowledge/<op>`）。它只在进行中的飞书话题、独立运行的自动化任务或后台会话（`norn task ask` 不写聊天时在后台请来的 Agent，见 [任务](tasks.md) 的「后台会话」）里可用。支持 `--json` 和 `--help`。
 
 | 操作 | 作用 |
 | --- | --- |
@@ -32,7 +32,7 @@ Agent 用 `norn knowledge` 命令查阅和写入；所有者在管理台的「�
 - `history` 在条目位于不可见的库时，不返回条目的快照。
 - `list` 和 `search` 一样：指定的 `--base` 不可见时报同样的错；不传 `--base` 时自动限定在可见的库里，不会列出既没挂载也不是共享的库。
 
-写入和修改时，控制面只自动记录确定的来源：话题里记聊天、话题和话题发起人；自动化任务的运行里记聊天、任务和运行序号。具体是哪条消息，由 Agent 用 `--message` 给出。能查到消息时间时记消息时间，不记写入时间。
+写入和修改时，控制面只自动记录确定的来源：话题里记聊天、话题和话题发起人；自动化任务的运行里记聊天、任务和运行序号；后台会话没有聊天，不自动记来源，只记操作者是哪个后台会话，可见的库按它的项目算。具体是哪条消息，由 Agent 用 `--message` 给出。能查到消息时间时记消息时间，不记写入时间。
 
 `norn knowledge` 是 `norn` 的子命令，和 `norn skill` 一样，装好 `norn` 的包装脚本就能用（见 [Skill 平台](skills.md) 的「安装」）。
 
@@ -63,7 +63,7 @@ Agent 用 `norn knowledge` 命令查阅和写入；所有者在管理台的「�
 | 状态 | `active`、`superseded` |
 | 失效原因、取代条目 | 标记失效时填 |
 | 来源列表 | 写入时由控制面自动记录确定的来源，见「怎么用」里 Agent 命令的说明 |
-| 创建和修改 | 时间与操作者：所有者、话题 Agent、自动化任务运行 Agent、批量导入 |
+| 创建和修改 | 时间与操作者：所有者、话题 Agent、自动化任务运行 Agent、后台会话的 Agent（显示为「后台调用「<标题>」」）、批量导入 |
 
 删除时的处理：
 
@@ -120,5 +120,5 @@ Agent 用 `norn knowledge` 命令查阅和写入；所有者在管理台的「�
 
 - `knowledge/knowledge.ts`：存储和搜索，`KnowledgeStore` 提供 `listEntries` 等操作，数据在 `state/tasks.db`。
 - `knowledge/api-knowledge.ts`：上面的 HTTP 接口。
-- `knowledge/command.ts`：命令，`bin/norn.ts` 把 `norn knowledge` 分发到它的 `main`。命令经本机客户端的 Unix socket（`/knowledge/<op>`）转给控制面的 `knowledge` 方法，所以只在有客户端的机器上、话题或自动化任务运行里可用。
+- `knowledge/command.ts`：命令，`bin/norn.ts` 把 `norn knowledge` 分发到它的 `main`。命令经本机客户端的 Unix socket（`/knowledge/<op>`）转给控制面的 `knowledge` 方法，所以只在有客户端的机器上、话题、自动化任务运行或后台会话里可用。
 - 数据不放进 `state.json`，放在 `state/tasks.db`。

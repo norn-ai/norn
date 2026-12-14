@@ -10,7 +10,7 @@ import type {
   KnowledgeSource,
   KnowledgeStore,
 } from './knowledge.ts';
-import type { Binding, Machine, Project, Schedule, Topic } from '../store/state.ts';
+import type { Ask, Binding, Machine, Project, Schedule, Topic } from '../store/state.ts';
 import type { Owner, OwnerLookup } from '../sessions/owners.ts';
 
 // What an agent of a Feishu topic or an active automation task run asks of Bridge with norn knowledge (see knowledge-command.ts).
@@ -97,6 +97,8 @@ type Deps = {
   ownerOf: OwnerLookup;
   liveTopic: (owner: Owner | undefined) => Promise<Topic | undefined>;
   activeRun: (owner: Owner | undefined) => Schedule | undefined;
+  // The background ask that owner names, if it is one (see asks/asks.ts).
+  askOf: (owner: Owner | undefined) => Ask | undefined;
   messageTime?: (topic: Topic, messageId: string) => number | undefined;
 };
 
@@ -212,6 +214,17 @@ export class AgentKnowledge {
         chatId,
         chatName,
         resolveMessageTime: (messageId) => triggerMap.get(messageId),
+      };
+    }
+
+    // The agent of a background ask works in the project of the ask, and has no chat whose messages it could name as sources.
+    const ask = this.deps.askOf(owner);
+    if (ask) {
+      return {
+        project: this.#project(ask.projectId),
+        actor: { kind: 'ask', session: ask.id, title: ask.title },
+        autoSources: [],
+        resolveMessageTime: () => undefined,
       };
     }
 

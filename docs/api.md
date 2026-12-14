@@ -1,6 +1,6 @@
 # HTTP 接口
 
-这份文档列出控制面给脚本和外部程序用的 HTTP 接口：管理项目、Agent 配置、绑定、自动化任务和 skill 的接口，经接口开话题和配置群的接口，助手服务转交飞书消息的接口，给常驻 Agent 留通知的接口，让服务起一个 Agent 跑一轮的接口运行，以及更新到一个发布版的接口。管理台本身也是通过其中一部分接口工作的。
+这份文档列出控制面给脚本和外部程序用的 HTTP 接口：管理项目、Agent 配置、绑定、自动化任务和 skill 的接口，经接口开话题和配置群的接口，助手服务转交飞书消息的接口，给常驻 Agent 留通知的接口，让服务起一个 Agent 跑一轮的接口运行，读后台会话的接口，以及更新到一个发布版的接口。管理台本身也是通过其中一部分接口工作的。
 
 所有 `/api/*` 接口都要求登录（管理台的会话）或访问密钥，请求体必须是 JSON 对象。程序调用时带 `Authorization: Bearer <访问密钥>`。有几个接口只接受访问密钥，管理台的登录会话得到 401，文中会逐个写明。这些接口背后的行为在各自的模块文档里：话题见 [话题](topics.md)，常驻 Agent 见 [常驻 Agent](resident.md)，自动化任务见 [自动化任务](automation.md)，skill 见 [Skill 平台](skills.md)。
 
@@ -179,7 +179,7 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 
 ### `GET /api/topics/context`
 
-回答 `{topics}`，每个进行中的工作话题一项：话题是 `ready` 的，或者 Agent 空闲 2 小时后被 Bridge 关掉的（见 [空闲的 Agent 退出](topics.md#空闲的-agent-退出)）。后一种话题照样接受摘要，`running` 是 false；交给它摘要以后，Bridge 恢复它的会话重新启动 Agent，Agent 空闲时拿到摘要。别的原因结束的话题（Agent 意外退出、所有者 `/release` 等）不在里面。任务已经结束（达成或放弃，见 [任务](tasks.md)）的话题也不在里面：工作已经做完，摘要只会让 Agent 多花一轮处理没有人会跟进的事；所有者的下一条消息重新打开任务以后，话题回到列表里。还没有任务的话题（例如接管来的）不受影响。私聊常驻 Agent 的会话不在里面：所有者直接和它说话，分派消息的调用方不用管它，见 [常驻 Agent](resident.md)。「谁可以 @ 机器人」是「群里所有人」的话题也不在里面，见上面的规定。每一项的字段：
+回答 `{topics}`，每个进行中的工作话题一项：话题是 `ready` 的，或者 Agent 空闲 2 小时后被 Bridge 关掉的（见 [空闲的 Agent 退出](topics.md#空闲的-agent-退出)）。后一种话题照样接受摘要，`running` 是 false；交给它摘要以后，Bridge 恢复它的会话重新启动 Agent，Agent 空闲时拿到摘要。别的原因结束的话题（Agent 意外退出、所有者 `/release` 等）不在里面。任务已经结束（达成或放弃，见 [任务](tasks.md)）的话题也不在里面：工作已经做完，摘要只会让 Agent 多花一轮处理没有人会跟进的事；所有者的下一条消息重新打开任务以后，话题回到列表里。还没有任务的话题（例如接管来的）不受影响。私聊常驻 Agent 的会话不在里面：所有者直接和它说话，分派消息的调用方不用管它，见 [常驻 Agent](resident.md)。「谁可以 @ 机器人」是「群里所有人」的话题也不在里面，见上面的规定。`norn task ask` 不写聊天的后台请求不是话题，也不在里面（见 [任务](tasks.md) 的「后台会话」），下面两个接口对它的 ID 回答 404 `unknown_topic`。每一项的字段：
 
 | 字段 | 说明 |
 | --- | --- |
@@ -359,6 +359,35 @@ prompt 的第一行是固定的：
 | 404 | `no_conversation` | 这次运行没有可读的对话。 |
 | 409 | `machine_offline` | 配置所在的机器停用或客户端不在线，或者读对话时机器的客户端不在线。 |
 
+## 后台会话
+
+`norn task ask` 不写聊天的请求在会话层里作为后台会话运行（见 [任务](tasks.md) 的「后台会话」）。读它们的是下面两处，要求登录或访问密钥，和其他 `/api/*` 一样；它们只读，没有改后台会话的接口。
+
+`GET /api/state` 的 `topics` 里只有话题，没有后台会话；后台会话在 `asks` 里，每个一项，按记下的先后排，结束了的也在（后台会话的记录不删除）：
+
+| 字段 | 说明 |
+| --- | --- |
+| `id`、`title` | 后台会话的 ID 和标题。ID 也是它的会话和工作目录的 ID，`norn task ask --topic` 和 `norn task history` 用的就是它。 |
+| `askerTitle` | 先提请求的一方（一个话题，或者另一个后台会话）的标题。那一方已经不在了，或者从后台话题升级来的没有提请求的一方，就没有这一项。 |
+| `bindingId` | 它路由用的绑定，即所有者的单聊。 |
+| `state` | `starting`（会话还没开好）、`open`、`failed`（会话开好之前失败了）或 `closed`。 |
+| `error` | `failed` 时的原因。 |
+| `status` | `open` 时会话的状态：`starting`、`working`、`idle`、`waiting`、`stuck`、`suspended` 或 `closed`，见 [会话层](sessions.md) 的「会话」。 |
+| `report` | Agent 最近一次用 `norn task end` 报告的结果 `{achieved, summary}`；会话结束、会话层删掉会话的记录以后也还在。 |
+| `createdAt` | 提出请求的时间。 |
+| `lastActiveAt` | `open` 时是会话最近一次活动的时间；结束了的是结束的时间；还在启动的是最近一次交给它输入的时间。 |
+| `closedAt` | 结束（`failed` 或 `closed`）的时间。 |
+
+`GET /api/asks/detail?id=<后台会话 ID>` 回答 200 和上表的字段，再加 `transcript`：Agent 对话里最近的 100 条，由控制面调它所在机器的客户端的 `readTranscript` 读（最多等 15 秒），和管理台读话题的对话（`GET /api/topics/detail`）一样。会话还在时按会话记下的机器、Agent 类型、对话 ID 和目录读，会话的记录删掉以后按后台会话自己记下的读，所以结束了的后台会话也读得到。`transcript` 是下面之一：
+
+- `{status: 'ok', entries, incomplete}`：`entries` 最旧的在前；`incomplete` 为真时对话记录太长，只读了文件末尾的一部分。
+- `{status: 'no_session'}`：Agent 还没有对话。
+- `{status: 'offline', machineName}`：机器的客户端不在线。
+- `{status: 'not_found'}`：机器上没有找到对话记录文件。
+- `{status: 'error', message}`：别的错误，包括机器已经删掉。
+
+没有 `id`、或者没有这个后台会话时回答 404 和 `{error: '没有这个后台会话'}`。反过来，`GET /api/topics/detail` 只认话题，对后台会话的 ID 回答 404。
+
 ## 更新
 
 `POST /api/update` 让控制面和所有机器更新到一个发布版，整个过程见 [发布和更新](releases.md)的「更新」。它要求访问密钥或管理台的登录，和其他 `/api/*` 一样；机器的 token 得到 401，客户端转给控制面的请求（`bridge-*` 命令）里也没有它，所以机器和 Agent 都触发不了更新。
@@ -401,6 +430,7 @@ prompt 的第一行是固定的：
 | `POST /api/bindings/add`、`POST /api/schedules/add` | `server/api-setup.ts` 的 `ApiSetup`，复用 `normalizeBinding`、`addBinding` 和 `Schedules.add`。 |
 | `GET /api/topics/context`、`POST /api/topics/digest` | `topics/api-digests.ts` 的 `ApiDigests`，交付用 `topics/handovers.ts` 的 `Handovers.hold` 和 `Handovers.give`。 |
 | `POST /api/runs`、`GET /api/runs…` | `topics/api-runs.ts` 的 `ApiRuns`，记录存取是 `topics/api-run-records.ts`。启动参数和临时工作目录由 `capabilities/agent-spec.ts` 的 `AgentSpecs` 准备，起 Agent、交提示、跟随一轮由会话层的 `sessions/sessions.ts`（`Sessions`）做，它下面是 `machines/polled-runtime.ts` 的 `PolledRuntimes`，每次轮询由 `server/server.ts` 的 `refresh` 交给 `PolledRuntimes.observe`（见 [会话层](sessions.md)）。 |
+| `GET /api/state` 的 `asks`、`GET /api/asks/detail` | `asks/asks.ts` 的 `Asks.view` 和 `Asks.transcriptOf`，`server/server.ts` 的 `askDetail`；读对话用 `topics/topic-detail.ts` 的 `TopicDetail.readTranscript`，字段的类型是 `server/console-state.ts` 的 `ConsoleAsk` 和 `ConsoleAskDetail`。 |
 | `POST /api/resident/notice` | `topics/api-resident.ts` 的 `ApiResident`，目标是唯一一个开启了常驻 Agent 的启用绑定（`topics/resident.ts` 的 `hasResident`），进收件箱用 `ResidentSessions.receive` / `ResidentSessions.drainInbox`（`topics/resident-sessions.ts`）。 |
 
 设计上的几个选择，原因已经写在各节里：

@@ -7,8 +7,10 @@ import { chosenConfig, startableConfigs } from '../topics/agent-configs.ts';
 import { directBindings } from '../topics/owner-chat.ts';
 import { kinds } from '../feishu/adoption.ts';
 import { callerRef } from '../sessions/owners.ts';
+import { notYetInAsk, sameAsker } from '../asks/asks.ts';
 import type { Store } from '../store/core.ts';
-import type { App, Binding, Machine, Person, Topic } from '../store/state.ts';
+import type { App, Ask, Asker, Binding, Machine, Person, Topic } from '../store/state.ts';
+import type { Asks } from '../asks/asks.ts';
 import type { OpenedTopic } from '../topics/opened-topics.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { Lifecycle } from '../topics/lifecycle.ts';
@@ -37,7 +39,10 @@ import type { Owner, OwnerLookup } from '../sessions/owners.ts';
 // Adoption.bind): the one way an agent gets a topic by its own doing.
 //
 // open hands work to a new agent in a new topic; targets lists the projects and the agent configurations that open and ask can name, and
-// list the topics that the agent's topic opened, which hears how they go (see Handovers.tellProgress).
+// list the topics that the agent's topic opened, which hears how they go (see Handovers.tellProgress). ask asks another agent in a chat, which
+// opens a topic there, or in the background, which a session of the asks plugin runs (see asks/asks.ts); continue says more to either.
+// The agent of a background ask may ask in the background and continue what it asked, end and list targets; until topics are sessions it
+// opens no topic and asks in no chat (see notYetInAsk), since what comes back of those reaches topics alone.
 //
 // agents and history show what the other agents are doing and what they said lately; AgentHistory answers them, and says who may ask.
 // waiting shows what waits on the owner and what the owner waits on; Waiting answers it, and says who may ask.
@@ -78,8 +83,8 @@ export type TargetProject = { name: string; description: string };
 export type TargetConfig = { name: string; machine: string; kind: string; description: string };
 export type TargetsAnswer = { projects: TargetProject[]; configs: TargetConfig[] };
 // What ask asks: the exact name of the binding of the chat, which reads the request, or none for a request in the background (see
-// Topic.background); as open does, the title of the topic and the exact names of the project and the agent configuration, each of which
-// routing decides when absent; and the text of the request, which is the first message of the topic's agent.
+// asks/asks.ts); as open does, the title and the exact names of the project and the agent configuration, each of which routing decides when
+// absent; and the text of the request, which is the first message of the agent.
 export type AskRequest = AgentRequestFields & {
   chat?: unknown;
   title?: unknown;
@@ -87,17 +92,17 @@ export type AskRequest = AgentRequestFields & {
   project?: unknown;
   agentConfig?: unknown;
 };
-// What ask resolves to: the topic and its title, and where the request went: the name of the chat and the id of the root message that the
-// bot posted there, or that it went to an agent in the background, with the name of the agent configuration when the request named one;
-// otherwise routing chooses one when the topic starts.
+// What ask resolves to: the id of the topic or of the background ask and its title, and where the request went: the name of the chat and the
+// id of the root message that the bot posted there, or that it went to an agent in the background, with the name of the agent
+// configuration when the request named one; otherwise routing chooses one when the ask starts.
 export type AskAnswer = { topicId: string; title: string } & (
   { chat: string; rootMessageId: string } | { background: true; agentConfig?: string }
 );
-// What continue asks: the id of a topic, which the agent asked or which it did not (see AgentTasks.continueAsked), and the text of the
-// message to it.
+// What continue asks: the id of a topic or of a background ask, which the agent asked or which it did not (see AgentTasks.continueAsked),
+// and the text of the message to it.
 export type ContinueRequest = AgentRequestFields & { topic?: unknown; text?: unknown };
-// What continue resolves to: the topic and its title, and where the message went: the name of the chat and the id of the message that the
-// bot posted in the topic's thread, or that it went to the agent of a topic in the background, which has no thread.
+// What continue resolves to: the id of the topic or of the background ask and its title, and where the message went: the name of the chat
+// and the id of the message that the bot posted in the topic's thread, or that it went to the agent of a background ask, which has none.
 export type ContinueAnswer = { topicId: string; title: string } & (
   { chat: string; messageId: string } | { background: true }
 );
@@ -165,6 +170,7 @@ type Deps = {
   waiting: Pick<Waiting, 'read'>;
   runs: Pick<Schedules, 'handOver'>;
   sessions: Pick<Sessions, 'holding' | 'end'>;
+  asks: Pick<Asks, 'ask' | 'continue' | 'find' | 'ownedBy'>;
   ownerOf: OwnerLookup;
   app: (id: string) => App;
   online: (m: Machine) => boolean;
@@ -226,6 +232,7 @@ export class AgentTasks {
     const ref = callerRef(m, request, 'norn task');
     const owner = this.deps.ownerOf(m.id, ref);
     if (owner?.kind === 'schedule-run') return this.reportRun(m, ref, owner, outcome, reason.trim());
+    if (owner?.kind === 'ask') return this.reportAsk(owner.session, outcome, reason.trim());
     const t = await this.deps.topics.liveTopic(owner);
     if (!t) throw Error(nothingToEnd);
     if (t.resident) throw Error(residentEndRefusal);
@@ -243,6 +250,17 @@ export class AgentTasks {
       throw e;
     }
     return { schedule: run.scheduleId, run: run.run, outcome, reason };
+  }
+  // end from the agent of the background ask whose session is session: the report goes to the session (see Sessions.end), which the console
+  // shows; the asker reads how it went in the replies. An ask whose session has closed has ended, and has nothing to end.
+  async reportAsk(session: string, outcome: Outcome, reason: string): Promise<EndAnswer> {
+    try {
+      await this.deps.sessions.end(session, { achieved: outcome === 'achieved', summary: reason });
+    } catch (e) {
+      if (e.code === 'closed' || e.code === 'session_not_found') throw Error(nothingToEnd);
+      throw e;
+    }
+    return { task: session, outcome, reason };
   }
   // In the queue of topic t: records the end on the topic, with the state_change_seq of the agent that asks, whose turn it ends with. The latest
   // request of a turn wins. A task that has ended cannot end again, and an achieved task has no draft waiting for the owner or still being sent.
@@ -292,6 +310,7 @@ export class AgentTasks {
   // of that topic, when it has an opener, so that what a member's agent opens stays a member's (see Topics.openedByOwner); otherwise it has
   // none and counts as opened by the owner. Nothing is left behind when a check fails or the bot cannot post.
   async open(m: Machine, request: Record<string, unknown>): Promise<OpenAnswer> {
+    if (this.callerAsk(m, request)) throw Error(notYetInAsk);
     const caller = this.callerTopic(m, request);
     const opener = caller?.opener;
     const title = clip(text(request.title, 'title（话题的标题）'), titleLimit),
@@ -356,6 +375,7 @@ export class AgentTasks {
   // list: the topics that the topic of the calling agent opened, with what each is doing (see Handovers.openedByCaller). An agent without a
   // topic opened none that Bridge knows of, and is told so.
   async list(m: Machine, request: Record<string, unknown>): Promise<ListAnswer> {
+    if (this.callerAsk(m, request)) throw Error(notYetInAsk);
     let topic: Topic;
     try {
       topic = await this.deps.topics.caller(m, request, 'norn task');
@@ -371,7 +391,7 @@ export class AgentTasks {
   // those that can start a topic of the calling agent now, under the rules of routing, as the topics of a member's agent only get those
   // open to members (see startableConfigs). None can start when no machine of them is online.
   targets(m: Machine, request: Record<string, unknown>): TargetsAnswer {
-    const opener = this.callerTopic(m, request)?.opener;
+    const opener = (this.callerTopic(m, request) ?? this.callerAsk(m, request))?.opener;
     const { projects, machines } = this.store.data;
     return {
       projects: projects.map((p) => ({ name: p.name, description: p.description ?? '' })),
@@ -393,105 +413,125 @@ export class AgentTasks {
       throw e;
     }
   }
-  // ask: opens a topic for a request of the calling agent, in the project and with the agent configuration that the request names, if it does
-  // (see choice), and the topic that the calling agent has records it (see beginPrompted), so that the replies of the new topic and the
-  // failures that it meets come back to the calling agent. With request.chat, the topic opens as open's does in the chat of the binding that
-  // it names exactly, for a request that the chat reads: the root message shows the text with the title. Without one, it runs in the
+  // ask: a request of the calling agent, in the project and with the agent configuration that the request names, if it does (see choice).
+  // With request.chat, it opens a topic as open's does in the chat of the binding that it names exactly, for a request that the chat reads:
+  // the root message shows the text with the title, and the topic that the calling agent has records it (see beginPrompted), so that the
+  // replies of the new topic and the failures that it meets come back to the calling agent. Without one, it goes to an agent in the
   // background (see askInBackground). The calling agent must have a topic to get the replies in, and one that the owner opened: a topic that
-  // a member of a group opened would let that member's message make the bot post into another chat, or start an agent as the owner. Every
-  // check comes before the root is posted, so nothing is left behind when one fails or the bot cannot post.
+  // a member of a group opened would let that member's message make the bot post into another chat, or start an agent as the owner. The
+  // agent of a background ask asks in the background only. Every check comes before the root is posted, so nothing is left behind when one
+  // fails or the bot cannot post.
   async ask(m: Machine, request: Record<string, unknown>): Promise<AskAnswer> {
-    const asker = await this.askingTopic(m, request);
+    const inAsk = this.callerAsk(m, request);
+    if (inAsk && request.chat != null) throw Error(notYetInAsk);
+    const asker = inAsk ?? (await this.askingTopic(m, request));
     const title = clip(text(request.title, 'title（话题的标题）'), titleLimit),
       body = askText(request.text);
     if (request.chat == null) return this.askInBackground(asker, title, body, request);
+    const topicAsker = asker as Topic;
     const b = this.binding(text(request.chat, 'chat（聊天的名称，norn task chats 里列出的）'), '提请求');
-    const chosen = this.choice(b, asker.opener, request);
+    const chosen = this.choice(b, topicAsker.opener, request);
     const a = this.deps.app(b.appId);
     const root = await postRoot(this.store, this.deps.send, a, b.chatId, askRootText(title, body));
     const topic = beginPrompted(this.deps.topics, a, b, root, {
       title,
       prompt: body,
-      opener: asker.opener,
-      asker: asker.id,
+      opener: topicAsker.opener,
+      asker: topicAsker.id,
       ...chosen,
     });
     this.store.log('开话题', `${b.name}：Agent 提了请求，开了话题「${title}」`);
     return { topicId: topic.id, chat: b.name, title, rootMessageId: root };
   }
-  // ask without a chat, from topic asker: the topic runs in the background (see Topic.background), so that the requests that agents make of
-  // one another for the owner, such as reviews and diagnoses, do not fill the owner's direct chat with topics that the owner does not read.
-  // It belongs to the binding of the owner's direct chat with the bot of the asking topic (see ownerChat), which routes it as a topic of that
-  // chat, and the project and the configuration that the request names are checked under its rules (see choice); it differs from such a
-  // topic only in that nothing of it goes to Feishu. The answer names the configuration that the request named; otherwise the start of the
-  // topic chooses one, which this does not wait for.
-  askInBackground(asker: Topic, title: string, body: string, request: Record<string, unknown>): AskAnswer {
+  // ask without a chat, from asker, a topic or a background ask whose agent asks: a background ask (see asks/asks.ts), so that the requests
+  // that agents make of one another for the owner, such as reviews and diagnoses, do not fill the owner's direct chat with topics that the
+  // owner does not read. It routes on the binding of the owner's direct chat with the bot of the asker (see ownerChat), whose rules the
+  // project and the configuration that the request names are checked under (see choice). The answer names the configuration that the
+  // request named; otherwise routing chooses one as the ask starts, which this does not wait for.
+  askInBackground(asker: Topic | Ask, title: string, body: string, request: Record<string, unknown>): AskAnswer {
     const b = this.ownerChat(asker.appId);
     const chosen = this.choice(b, asker.opener, request);
-    const topic = beginPrompted(this.deps.topics, this.deps.app(b.appId), b, '', {
+    const ask = this.deps.asks.ask({
+      asker: isAsk(asker) ? { session: asker.id } : { topic: asker.id },
       title,
-      prompt: body,
-      opener: asker.opener,
-      asker: asker.id,
-      background: true,
+      text: body,
+      binding: b,
+      ...(asker.opener && { opener: asker.opener }),
       ...chosen,
     });
-    this.store.log('开话题', `后台：Agent 提了请求，开了话题「${title}」`);
     const config = this.store.data.agentConfigs.find((c) => c.id === chosen.agentConfigId);
-    return { topicId: topic.id, title, background: true, ...(config && { agentConfig: config.name }) };
+    return { topicId: ask.id, title, background: true, ...(config && { agentConfig: config.name }) };
   }
-  // continue: the calling agent says more in a topic, either one it asked (request.topic matches that topic's askedBy) or one it did not
-  // (see messagingTopic, which only an agent in a topic of the owner's direct chat, or one Bridge has no record of, may do): the target's
-  // agent gets the text as its next message, tagged as coming from another agent (see signed), and the bot posts it in the target's thread
-  // first, when it has one; a topic in the background has none, and its message has no id of Feishu. It waits behind a turn under way as a
-  // message of Feishu does, and a topic that ended and that Bridge started goes on with it. The target must be one that can take a message.
-  // A topic the caller asked keeps answering every later final reply to it (see Topic.askedBy); a topic it did not ask owes it only the
-  // reply or the failure that answers this one message (see Topic.pendingHandbacks and Topics.handbackTargets), after which it owes it
-  // nothing more.
+  // continue: the calling agent says more in a background ask (see continueAsk) or in a topic, either one it asked (request.topic matches
+  // that topic's askedBy) or one it did not (see messagingTopic, which only an agent in a topic of the owner's direct chat, or one Bridge has
+  // no record of, may do): the target's agent gets the text as its next message, tagged as coming from another agent (see signed), and the
+  // bot posts it in the target's thread first. It waits behind a turn under way as a message of Feishu does, and a topic that ended and that
+  // Bridge started goes on with it. The target must be one that can take a message. A topic the caller asked keeps answering every later
+  // final reply to it (see Topic.askedBy); a topic it did not ask owes it only the reply or the failure that answers this one message (see
+  // Topic.pendingHandbacks and Topics.handbackTargets), after which it owes it nothing more. The agent of a background ask messages no
+  // topic (see notYetInAsk).
   async continueAsked(m: Machine, request: Record<string, unknown>): Promise<ContinueAnswer> {
     callerRef(m, request, 'norn task');
-    const id = text(request.topic, 'topic（话题 ID，norn task ask、agents 或 list 列出的）');
+    const id = text(request.topic, 'topic（话题 ID 或后台会话的 ID，norn task ask、agents 或 list 列出的）');
+    const ask = this.deps.asks.find(id);
+    if (ask) return this.continueAsk(m, request, ask);
     const asked = this.store.data.topics.find((t) => t.id === id);
     if (!asked) throw Error(`没有这个话题：${id}`);
+    if (this.callerAsk(m, request)) throw Error(notYetInAsk);
     const callerTopic = this.callerTopic(m, request);
     const asking = Boolean(callerTopic && asked.askedBy === callerTopic.id);
-    const caller = asking ? await this.askingTopic(m, request) : await this.messagingTopic(m, request, asked);
+    const caller = asking ? await this.askingTopic(m, request) : await this.messagingTopic(m, request, asked.id);
     if (asked.resident) throw Error('常驻 Agent 的会话不能作为目标：它是所有者和它自己的会话，不能当作话题去问');
     const b = this.store.data.bindings.find((x) => x.id === asked.bindingId);
-    if (!b || !b.enabled)
-      throw Error(
-        asked.background
-          ? `话题「${asked.title}」在后台按所有者的单聊运行，单聊的绑定已经不存在或已停用，不能接着问`
-          : `话题「${asked.title}」所在的聊天已经不存在或已停用，不能接着问`,
-      );
+    if (!b || !b.enabled) throw Error(`话题「${asked.title}」所在的聊天已经不存在或已停用，不能接着问`);
     if (asked.adopted) throw Error(`话题「${asked.title}」是接管了已有 Agent 的话题，不能接着问`);
     if (!this.deps.lifecycle.takesMessages(asked))
       throw Error(`话题「${asked.title}」现在不能接收消息：它的 Agent 已经结束，Bridge 也不能再启动它`);
     const body = askText(request.text);
     const a = this.deps.app(asked.appId);
-    const messageId = asked.background ? '' : await this.postInThread(a, asked, body);
+    const messageId = await this.postInThread(a, asked, body);
     // Recorded before the message goes to the agent, so that a reply that comes back before this call returns still finds it (see
     // Topics.handbackTargets): the topic that asked keeps answering through askedBy, which this never touches; one that did not ask is owed
     // this one reply, in the order its messages came relative to any others that did not ask either.
     if (!asking) this.deps.topics.update(asked, { pendingHandbacks: [...(asked.pendingHandbacks ?? []), caller.id] });
     // The agent of the topic is not waited for: it may have to start, which takes minutes. What keeps the message from it is told to the
-    // thread, when there is one, and given back to the topic that is owed it (see Topics.notifyFailure).
+    // thread and given back to the topic that is owed it (see Topics.notifyFailure).
     const fromAsker = asking ? (true as const) : { title: caller.title };
     void this.deps.topics.deliver(a, b, asked, { messageId, content: body, fromAsker });
-    this.store.log(
-      '开话题',
-      `${asked.background ? '后台' : b.name}：Agent ${asking ? '接着问了' : '发了消息给'}话题「${asked.title}」`,
-    );
-    if (asked.background) return { topicId: asked.id, title: asked.title, background: true };
+    this.store.log('开话题', `${b.name}：Agent ${asking ? '接着问了' : '发了消息给'}话题「${asked.title}」`);
     return { topicId: asked.id, chat: b.name, title: asked.title, messageId };
   }
-  // The caller's own topic, for a message to asked, a topic that the caller did not ask: who may send one follows the same rule as
-  // norn task agents and history (see AgentHistory.allowCaller), since the risk is the same, that what the caller puts into another
-  // topic may be seen where it should not be, by the members of a group topic, or by the agent that asked a background topic or that
+  // continue to background ask ask (see Asks.continue): the agent that asked it first, or the agent of a topic that may message what it did
+  // not ask (see messagingTopic), gets the outcome of what it says; the agent of the ask itself cannot. The ask routes on the owner's direct
+  // chat, which must still be there.
+  async continueAsk(m: Machine, request: Record<string, unknown>, ask: Ask): Promise<ContinueAnswer> {
+    const inAsk = this.callerAsk(m, request);
+    if (inAsk?.id === ask.id) throw Error('不能把消息发给自己所在的话题');
+    const callerTopic = inAsk ? undefined : this.callerTopic(m, request);
+    const self: Asker | undefined = inAsk ? { session: inAsk.id } : callerTopic && { topic: callerTopic.id };
+    let caller: Asker, title: string;
+    if (self && sameAsker(ask.asker, self)) {
+      if (!inAsk) await this.askingTopic(m, request);
+      caller = self;
+      title = '';
+    } else {
+      const topic = await this.messagingTopic(m, request, ask.id);
+      caller = { topic: topic.id };
+      title = topic.title;
+    }
+    const b = this.store.data.bindings.find((x) => x.id === ask.bindingId);
+    if (!b || !b.enabled)
+      throw Error(`后台会话「${ask.title}」按所有者的单聊运行，单聊的绑定已经不存在或已停用，不能接着问`);
+    await this.deps.asks.continue(ask.id, caller, title, askText(request.text));
+    return { topicId: ask.id, title: ask.title, background: true };
+  }
+  // The caller's own topic, for a message to askedId, a topic or a background ask that the caller did not ask: who may send one follows the
+  // same rule as norn task agents and history (see AgentHistory.allowCaller), since the risk is the same, that what the caller puts into
+  // another topic may be seen where it should not be, by the members of a group topic, or by the agent that asked a background ask or that
   // runs an automation run and reads this one back as if it were its own. The caller must already have a topic of its own for the reply to
   // come back to (see Handovers.handBackReply): an agent without one is told to bind one, as asking a new topic does (see askingTopic). It
   // must not be asked itself: a message a topic sends to itself would never leave its own queue.
-  async messagingTopic(m: Machine, request: Record<string, unknown>, asked: Topic): Promise<Topic> {
+  async messagingTopic(m: Machine, request: Record<string, unknown>, askedId: string): Promise<Topic> {
     try {
       this.deps.history.allowCaller(m, request);
     } catch (e) {
@@ -505,7 +545,7 @@ export class AgentTasks {
       if (e.code !== 'no_topic') throw e;
       throw Error('这个 Agent 还没有飞书话题，对方的回复没有地方交给它：先用 norn task bind 绑定一个话题，再发消息');
     }
-    if (topic.id === asked.id) throw Error('不能把消息发给自己所在的话题');
+    if (topic.id === askedId) throw Error('不能把消息发给自己所在的话题');
     return topic;
   }
   // Posts body, a message of the asking agent, as the bot in the thread of asked topic t of app a, where the people of its chat read it, and
@@ -530,6 +570,10 @@ export class AgentTasks {
     if (!this.deps.topics.openedByOwner(topic)) throw Error('群成员开的话题不能向别的聊天提请求');
     return topic;
   }
+  // The background ask whose session holds the calling agent, or nothing.
+  callerAsk(m: Machine, request: Record<string, unknown>) {
+    return this.deps.asks.ownedBy(this.deps.ownerOf(m.id, callerRef(m, request, 'norn task')));
+  }
   // The ready topic that holds the calling agent, or nothing: the agent of a run, or one that Bridge has no record of, has none. Whether the
   // agent is still there is not looked at, since what reads it only needs to know where the agent belongs (see Topics.liveTopic for that).
   callerTopic(m: Machine, request: Record<string, unknown>) {
@@ -547,7 +591,7 @@ export class AgentTasks {
       );
     return this.ownerChat(caller.appId);
   }
-  // The owner's direct chat with the bot of app appId, in which open begins a topic and on which ask routes one in the background: the one
+  // The owner's direct chat with the bot of app appId, in which open begins a topic and on which a background ask routes: the one
   // enabled binding of a direct chat of that app. The app does not say whose direct chat a binding is, so with none or several the agent is
   // told to name the chat; a direct chat of another app is another bot's, and not the owner's direct chat for this one.
   ownerChat(appId: string): Binding {
@@ -582,15 +626,17 @@ function askText(v: unknown) {
   return body;
 }
 // Why an agent that AgentHistory.allowCaller refuses may not send a message to a topic it did not ask, worded for norn task ask --topic
-// instead of for agents and history: where names the same kind of agent that allowCaller already found (a group topic, a background
-// topic or an automation run), each with the risk of using this from there, in its style.
+// instead of for agents and history: where names the same kind of agent that allowCaller already found (a group topic, a background ask
+// or an automation run), each with the risk of using this from there, in its style.
 const messagingRisks: Record<string, string> = {
   群聊的话题里: '群里的人都能看到发出的消息，也看得到对方的回复',
-  后台话题里: '它自己的回复另有地方去，不该再向别的话题发消息',
+  后台会话里: '它自己的回复另有地方去，不该再向别的话题发消息',
   自动化任务运行里: '它的输出该发到任务的聊天里，不该转去向别的话题发消息',
 };
 const messagingRefusal = (where: string) =>
   Error(`${where}的 Agent 不能用 ask --topic 向没问过的话题发消息：${messagingRisks[where] ?? '不合适'}`);
+// Whether asker, a topic or a background ask, is a background ask.
+const isAsk = (asker: Topic | Ask): asker is Ask => 'askers' in asker;
 // The names of bindings, as the agent is told to choose from them; a disabled one is marked.
 const names = (bindings: Binding[]) =>
   bindings.map((b) => `「${b.name}」${b.enabled ? '' : '（已停用）'}`).join('、') || '没有';

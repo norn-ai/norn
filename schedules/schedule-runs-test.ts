@@ -21,6 +21,7 @@ import {
   scheduleFixture,
   scheduleLogs,
   type Sent,
+  noAsks,
   webapp,
   withProjects,
 } from '../testing/fixtures.ts';
@@ -62,6 +63,7 @@ function agentTasksOf(f: Fixture, send = async () => 'om_root') {
     waiting: waitingOf(f),
     runs: f.schedules,
     sessions: f.sessions,
+    asks: noAsks,
     ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
     app: f.deps.app,
     online: f.deps.online,

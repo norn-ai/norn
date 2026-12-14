@@ -27,8 +27,7 @@ function transcriptEmptyMessage(transcript: Exclude<TopicTranscript, { status: '
   return `读取对话记录失败：${transcript.message}`;
 }
 
-// source is where the topic comes from (see topicSource): a topic in the background has no chat for the detail to name.
-function SessionDetail({ topic, source }: { topic: ConsoleTopic; source: string }) {
+function SessionDetail({ topic }: { topic: ConsoleTopic }) {
   const [detail, setDetail] = useState<ConsoleTopicDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -98,7 +97,7 @@ function SessionDetail({ topic, source }: { topic: ConsoleTopic; source: string 
               <dl className="detail-grid">
                 <div>
                   <dt>来源</dt>
-                  <dd>{topic.background ? source : detail.chatName || '—'}</dd>
+                  <dd>{detail.chatName || '—'}</dd>
                 </div>
                 <div>
                   <dt>项目</dt>
@@ -193,7 +192,7 @@ export function SessionsPage({ state, selectedId, onSelect, bindingId, onBinding
     ? filtered.map((t) => {
         const status = topicStatus(t.state);
         const project = state.projects.find((p) => p.id === t.projectId);
-        const meta = [topicSource(t, state.topics, state.bindings), project?.name].filter(Boolean).join(' · ');
+        const meta = [topicSource(t, state.bindings), project?.name].filter(Boolean).join(' · ');
         return (
           <MasterItem
             key={t.id}
@@ -215,7 +214,7 @@ export function SessionsPage({ state, selectedId, onSelect, bindingId, onBinding
     : null;
 
   const detail = active ? (
-    <SessionDetail key={active.id} topic={active} source={topicSource(active, state.topics, state.bindings)} />
+    <SessionDetail key={active.id} topic={active} />
   ) : (
     <div className="md-detail-empty">
       <EmptyState icon="thread" title={scope === 'open' ? '当前没有未结束的会话。' : '暂无会话记录。'} />

@@ -19,6 +19,7 @@ const emptyState: BridgeState = {
   agentConfigs: [],
   bindings: [],
   topics: [],
+  asks: [],
   skills: [],
   schedules: [],
   logs: [],

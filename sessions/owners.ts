@@ -1,17 +1,18 @@
 import type { Machine } from '../store/state.ts';
 
 // Who holds an agent session. An agent of a machine, named by the reference that its runtime gives it, is held by at most one of: a Feishu
-// topic (which includes a session of the resident agent and a topic in the background), the run of an automation task that started it, or a
-// run that a service asked for through the interface. Each of them keeps the machine and the reference of its agent in its own records, and
+// topic (which includes a session of the resident agent), the run of an automation task that started it, a run that a service asked for
+// through the interface, or a request that an agent made of another in the background (see asks/asks.ts). Each of them keeps the machine and the reference of its agent in its own records, and
 // answers for those records alone; the lookup asks them in a fixed order, which the composition root chooses (see server.ts). Nothing here
 // is stored: the answer comes from the records on every call, so it can never disagree with them.
 
 // The holder of an agent, by the ids that its own records go by: a topic by its id, the run of an automation task by the id of the schedule
-// and the number of the run, and a run through the interface by its id.
+// and the number of the run, a run through the interface by its id, and a background ask by the id of its session, which is its own.
 export type Owner =
   | { kind: 'topic'; topicId: string }
   | { kind: 'schedule-run'; scheduleId: string; run: number }
-  | { kind: 'api-run'; runId: string };
+  | { kind: 'api-run'; runId: string }
+  | { kind: 'ask'; session: string };
 
 // The answer of one kind of holder: the holder among its records of the agent with reference ref on machine machineId, or nothing.
 export type OwnerSource = (machineId: string, ref: string) => Owner | undefined;

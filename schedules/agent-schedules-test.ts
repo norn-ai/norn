@@ -96,17 +96,15 @@ test('an agent is known by the machine whose client passed its request on and by
     f.close();
   }
 });
-test('norn schedule is refused in a topic in the background, which has no thread for its cards, and a schedule cannot go into such a topic', async () => {
+test('norn schedule is refused to the agent of a background ask, which has no thread for its cards', async () => {
   const f = agentFixture();
   try {
     const t = await f.open('om_1');
-    t.background = true;
-    for (const op of ['list', 'add'])
-      await assert.rejects(f.call(op, weekdays930), /norn schedule 不能在后台的话题里用.*写进回复/s, op);
-    assert.throws(
-      () => f.schedules.add({ ...daily, mode: 'into', topicId: t.id, createdBy: {} }),
-      /后台的话题没有飞书线程/,
-    );
+    const topicsOwner = f.topics.ownerOf;
+    f.topics.ownerOf = (machineId, ref) =>
+      ref === t.agent ? { kind: 'ask', session: 'ask-1' } : topicsOwner(machineId, ref);
+    for (const op of ['list', 'add', 'send'])
+      await assert.rejects(f.call(op, weekdays930), /norn schedule 不能在后台会话里用.*写进回复/s, op);
     assert.deepEqual(f.replies, []);
     assert.deepEqual(f.store.data.schedules, []);
   } finally {

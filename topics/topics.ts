@@ -14,7 +14,6 @@ import { callerRef } from '../sessions/owners.ts';
 import type { Owner, OwnerLookup } from '../sessions/owners.ts';
 import { linked, free, hasNewReplies } from './agent-status.ts';
 import { brief, offline } from './notices.ts';
-import { noThread } from './background.ts';
 import { sinkName as ownerSinkName, cardsOf } from '../messages/messages.ts';
 import { Reactions, endedReactions } from './reactions.ts';
 import { Cot, hasCotNews } from './cot.ts';
@@ -43,12 +42,13 @@ import type { WaitingView } from '../tasks/waiting.ts';
 // the project's workspace, the launch of an agent, attachments and Bridge's skills need on the machine; all of it through the client of
 // the machine (see operations in core.ts).
 const unsupportedNotice = '暂不支持这类消息，目前只能转发文字、图片和文件';
-// The tag of a message that the agent of an asking topic sends into the topic it asked (see AgentTasks.ask). It is fixed text, so that no
-// name of a person can pass for it.
-const askerTag = '[发起话题的 Agent]';
-// The tag of a message that norn task ask --topic sends into a topic that did not ask it (see AgentTasks.continueAsked): it names the
-// title of the sender's own topic, since this target never opened that topic and the tag must not read as if it had.
-const otherAgentTag = (title: string) => `[来自话题「${title}」的 Agent]`;
+// The tag of a message that the agent of an asking topic sends into the topic it asked (see AgentTasks.ask), and into a background ask (see
+// asks/asks.ts). It is fixed text, so that no name of a person can pass for it.
+export const askerTag = '[发起话题的 Agent]';
+// The tag of a message that norn task ask --topic sends into a topic or a background ask that the sender did not ask (see
+// AgentTasks.continueAsked): it names the title of the sender's own topic, since this target never opened that topic and the tag must not
+// read as if it had.
+export const otherAgentTag = (title: string) => `[来自话题「${title}」的 Agent]`;
 // The tag that msg.fromAsker carries into the prompt of its target (see Topics.signed).
 const askerTagOf = (fromAsker: true | { title: string }) =>
   fromAsker === true ? askerTag : otherAgentTag(fromAsker.title);
@@ -100,7 +100,7 @@ type Deps = Pick<
     offlineSince?: (m: Machine) => number | undefined;
     app: (id: string) => App;
     ownerOf: OwnerLookup;
-    waiting: () => WaitingView;
+    waiting: () => Promise<WaitingView>;
     findScheduleMessage?: (
       bindingId: string,
       messageIds: string[],
@@ -785,9 +785,8 @@ export class Topics {
   }
   // The message that the turn of message msg in topic t answers in the chat, under which its COT goes: msg itself. In a resident session it
   // is only a message of the owner: what Bridge tells the resident is no message of the chat, and the replies of its turn go out as plain
-  // messages (see post). A topic in the background has no thread, and so no COT.
+  // messages (see post).
   turnOrigin(t: Topic, msg: Message) {
-    if (t.background) return undefined;
     if (t.resident && !msg.sender) return undefined;
     return msg.messageId;
   }
@@ -995,8 +994,8 @@ export class Topics {
       if (this.tasks.get(task).state !== 'open') this.tasks.reopen(task, 'the owner wrote again');
       if (t.endRequest) this.update(t, { endRequest: undefined });
       const recordedText = msg.context ? `${msg.context}\n\n${msg.content}` : msg.content;
-      // A message of Feishu is an input once, under its id, as Feishu may deliver it twice. A message of a topic in the background is none:
-      // it has no id, and nothing delivers it twice.
+      // A message of Feishu is an input once, under its id, as Feishu may deliver it twice. A message that has no id, such as one of an
+      // agent, is none: nothing delivers it twice.
       const ref = msg.messageId ? 'feishu:' + msg.messageId : undefined;
       this.tasks.addInput(task, { text: recordedText, ...(msg.resources && { resources: msg.resources }) }, ref);
     } catch (e) {
@@ -1051,9 +1050,7 @@ export class Topics {
       }
       try {
         const d = await this.relay(t, r);
-        if (!d) this.store.log('回复转发', `后台：已把 ${t.agentName} 的回复交给提请求的话题`);
-        else if (d.state === 'failed')
-          this.store.log('回复转发', `${b.name}：${t.agentName} 的回复${d.error}`, 'error');
+        if (d.state === 'failed') this.store.log('回复转发', `${b.name}：${t.agentName} 的回复${d.error}`, 'error');
         else this.store.log('回复转发', `${b.name}：已转发 ${t.agentName} 的回复`);
       } catch (e) {
         this.store.log('回复转发', `${b.name}：${t.agentName} 的回复未发出，${brief(e)}`, 'error');
@@ -1061,15 +1058,13 @@ export class Topics {
     }
   }
   // Records reply r of the agent of topic t as an output of its task and delivers it to the thread sink, which posts it as cards (see
-  // threadSink); a topic that was asked also gives the reply to the topic that asked it (see Handovers.handBack). Resolves to the delivery, failed when a card
-  // did not go out, or to nothing for a topic in the background, which has no thread: the topic that asked it is the only one to get its
-  // replies. A reply is never delivered twice: the caller keeps its seq.
+  // threadSink); a topic that was asked also gives the reply to the topic that asked it (see Handovers.handBack). Resolves to the delivery,
+  // failed when a card did not go out. A reply is never delivered twice: the caller keeps its seq.
   async relay(t: Topic, r: Pick<AgentReply, 'text' | 'truncated'>) {
     // First, so that every topic that is owed this reply still hears of it when the thread could not take it.
     for (const to of this.handbackTargets(t)) this.handovers.handBackReply(t, r.text, to);
     const task = this.task(t),
       output = this.tasks.addOutput(task, { text: r.text, ...(r.truncated && { truncated: true }) });
-    if (t.background) return undefined;
     return this.tasks.deliver(output.id, { sink: threadSinkName, to: task });
   }
   // The topics that are owed the next final reply or failure of topic t: the topic that asked it, for as long as it keeps asking
@@ -1091,17 +1086,37 @@ export class Topics {
     Object.assign(t, fields);
     this.store.save();
   }
+  // Keeps what background ask title (see asks/asks.ts) has to tell topic topicId, which asked it, until the agent of the topic is free to
+  // get it, as the replies of a topic asked in a chat are kept (see Handovers.handOver); kind says whether it is a reply or how the ask
+  // went, which the line of the topic's thread names. id makes the same event told again, as after a restart, kept once. A topic that is
+  // gone gets nothing. Until topics are sessions, which then get it from the session layer.
+  handBackFromBackground(
+    topicId: string,
+    { id, text, title, kind }: { id: string; text: string; title: string; kind: 'reply' | 'progress' },
+  ) {
+    const t = this.store.data.topics.find((x) => x.id === topicId);
+    if (!t) return;
+    const what = kind === 'reply' ? '回复' : '进展';
+    this.handovers.handOver(
+      t,
+      { id, text, notice: `已把后台话题「${title}」的${what}交给 Agent` },
+      { kind: '话题提问', notGiven: (why) => `话题「${title}」的${what}没有交给它：${why}` },
+    );
+  }
+  // Whether topic topicId still takes what comes back from what it asked (see Handovers.stillAsks), for the view of what the owner waits on
+  // (see Asks.unanswered). Until topics are sessions.
+  stillAsks(topicId: string) {
+    const t = this.store.data.topics.find((x) => x.id === topicId);
+    return Boolean(t && this.handovers.stillAsks(t));
+  }
   // Notices the thread of topic t of a failure that kept message msg from its agent. When the message is the asking agent's, the same words go to
   // the topic that asked (see Handovers.handBack).
   async notifyFailure(a: App, t: Topic, text: string, msg: Message) {
     await this.notify(a, t, text);
     if (msg.fromAsker) for (const to of this.handbackTargets(t)) this.handovers.handBackFailure(t, text, to);
   }
-  // Posts text as a notice where the messages of topic t go (see post). A topic in the background has no thread, and the log keeps what
-  // it would have said, where the owner reads it in the console; what its asking agent needs to know of a failure is given back to it (see
-  // notifyFailure).
+  // Posts text as a notice where the messages of topic t go (see post).
   async notify(a: App, t: Topic, text: string) {
-    if (t.background) return this.store.log('话题通知', `${t.agentName}（后台）：${text}`);
     try {
       await this.post(t, { card: notice(text) });
     } catch (e) {
@@ -1112,12 +1127,9 @@ export class Topics {
   // session of the resident agent into the main flow of the direct chat, quoting the owner message that the current turn answers (the one
   // under its open COT, else the latest that the owner gave it) and as a plain message when the turn answers none (see turnOrigin). A
   // resident session records the message, so that a reply to it reaches the resident (see inResidentConversation). Rejects when Feishu
-  // refuses it, and with the code no_thread for a topic in the background, which has nowhere to post: what would show in its thread is left
-  // out before it gets here (see background.ts), and anything else fails rather than reach Feishu. A topic's root message that was
-  // withdrawn is abandoned instead of retried elsewhere (see isRootWithdrawn and Lifecycle.abandonWithdrawnRoot); the rejection still goes
+  // refuses it. A topic's root message that was withdrawn is abandoned instead of retried elsewhere (see isRootWithdrawn and Lifecycle.abandonWithdrawnRoot); the rejection still goes
   // to the caller, so a failed delivery is logged as it always is.
   async post(t: Topic, content: { card: object }) {
-    if (t.background) throw Object.assign(Error(noThread), { code: 'no_thread' });
     const a = this.app(t.appId);
     if (!t.resident) {
       try {

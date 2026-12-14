@@ -29,7 +29,7 @@ export type Routed = {
 // asked, which is also the case when the binding fixes a configuration: the candidates are then that one alone. A configuration that the
 // model does not pick is the fallback (see fallbackConfig). chosenConfigId names the configuration that the agent that opened the topic
 // chose, which is then the only candidate; it only tells how the configuration was chosen.
-// Branches are deduplicated against all topics and the runs of schedules whose workspaces are there (see freeBranch).
+// Branches are deduplicated against all topics, the runs of schedules whose workspaces are there and the background asks (see freeBranch).
 export async function routeTask({
   store,
   askModel,
@@ -72,8 +72,7 @@ export async function routeTask({
     if (direct) project = named.project;
   }
   const chosenBranch = hasBranch(project)
-    ? (branch ??
-      freeBranch(named.branch ?? randomBranch(randomPrefix), currentTopic, store.data.topics, store.data.schedules))
+    ? (branch ?? freeBranch(named.branch ?? randomBranch(randomPrefix), currentTopic, store.data))
     : undefined;
   if ((question.projects || question.branch) && named.reason) {
     store.log(

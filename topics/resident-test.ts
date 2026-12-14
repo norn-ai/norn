@@ -584,6 +584,7 @@ test('what a resident session brings in through norn message shows in the main f
       tasks: f.tasks,
       topics: f.topics,
       handovers: f.topics.handovers,
+      ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
       app: f.deps.app,
       owner: () => f.m,
       channel: () => 'fake-chat',

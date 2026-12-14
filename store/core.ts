@@ -146,6 +146,7 @@ const collections = [
   'bindings',
   'topics',
   'schedules',
+  'asks',
   'skills',
   'logs',
   'notices',

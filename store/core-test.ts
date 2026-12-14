@@ -206,6 +206,7 @@ test('a state file with legacy message queues loads only the collections of the 
       bindings: [{ id: 'b' }],
       topics: [],
       schedules: [],
+      asks: [],
       skills: [],
       logs: [{ kind: 'x' }],
       notices: [],

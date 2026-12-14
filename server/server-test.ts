@@ -225,6 +225,7 @@ test('the server changes the defaults of a binding that exists and creates none,
     assert.deepEqual(Object.keys(s).sort(), [
       'agentConfigs',
       'apps',
+      'asks',
       'bindings',
       'defaultAgentConfigId',
       'host',

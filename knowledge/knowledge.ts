@@ -36,6 +36,7 @@ export type KnowledgeActor =
   | { kind: 'owner' }
   | { kind: 'topic'; topicId: string; title?: string; chatName?: string }
   | { kind: 'schedule'; scheduleId: string; run?: number; chatName?: string }
+  | { kind: 'ask'; session: string; title: string }
   | { kind: 'import'; source?: string };
 
 export type KnowledgeBaseSummary = {

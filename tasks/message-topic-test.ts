@@ -8,6 +8,7 @@ import {
   assert,
   noRuns,
   noSessions,
+  noAsks,
   notice,
   waitingOf,
 } from '../testing/fixtures.ts';
@@ -94,16 +95,26 @@ test('norn task ask --topic refuses a target that is the caller itself and a res
     f.close();
   }
 });
-test('norn task ask --topic refuses an agent of a background topic or of an automation run that did not ask, with the risk worded for sending rather than for agents and history', async () => {
+test('norn task ask --topic refuses an agent of a background ask or of an automation run that did not ask, with the risk worded for sending rather than for agents and history; the agent of a background ask messages no topic yet', async () => {
   const f = await askFixture();
   try {
     await f.ask();
     const b = await f.asked();
-    await f.ask({ chat: undefined, title: '后台的事' });
-    const bgTopic = await f.asked();
+    // Two asks in the background: the agent of the first, a3, did not ask the second.
+    const first = await f.ask({ chat: undefined, title: '后台的事' });
+    const second = await f.ask({ chat: undefined, title: '另一件后台的事' });
+    await f.settle();
+    assert.deepEqual(
+      [(await f.sessions.get(first.topicId)).status, (await f.sessions.get(second.topicId)).status],
+      ['working', 'working'],
+    );
     await assert.rejects(
-      f.api.call(f.m, 'continue', { agent: bgTopic.agent, topic: b.id, text: '转手' }),
-      /后台话题里的 Agent 不能用 ask --topic 向没问过的话题发消息/,
+      f.api.call(f.m, 'continue', { agent: 'a3', topic: second.topicId, text: '转手' }),
+      /后台会话里的 Agent 不能用 ask --topic 向没问过的话题发消息/,
+    );
+    await assert.rejects(
+      f.api.call(f.m, 'continue', { agent: 'a3', topic: b.id, text: '转手' }),
+      /后台会话里的 Agent 现在不能开飞书话题，也不能在聊天里提请求/,
     );
     // An agent that no topic holds, but that a schedule run occupies, is refused the same way, under the same gate that agents and
     // history use (see AgentHistory.allowCaller), wired here with an owner lookup of its own so that no real run has to be set up.
@@ -120,6 +131,7 @@ test('norn task ask --topic refuses an agent of a background topic or of an auto
       waiting: waitingOf(f),
       runs: noRuns,
       sessions: noSessions,
+      asks: noAsks,
       ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
       app: (id) => f.topics.app(id),
       online: f.deps.online,

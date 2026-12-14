@@ -101,10 +101,7 @@ test('the 2 hours start again with every change of the agent and with every prom
     await f.idleFor(hour);
     await f.idleFor(2 * hour - 1);
     assert.deepEqual(f.closed(), []);
-    // A topic in the background has no COT and no reaction that would show a turn: a prompt starts the 2 hours again by itself, while the
-    // runtime still lists the agent idle as it was before.
-    t.background = true;
-    t.rootId = '';
+    // A prompt starts the 2 hours again by itself, while the runtime still lists the agent idle as it was before.
     await f.topics.deliver(f.deps.app('a'), f.b, t, { messageId: '', content: '再看一下', fromAsker: true });
     await f.idleFor(1);
     await f.idleFor(2 * hour - 1);
@@ -115,31 +112,6 @@ test('the 2 hours start again with every change of the agent and with every prom
     f.clock.at += 1;
     await restarted.topics.sync(f.m, f.rt.agents);
     assert.deepEqual([f.closed(), again.state], [['a1'], 'closed']);
-  } finally {
-    f.close();
-  }
-});
-
-test('what other topics gave back starts the 2 hours again once it is handed to the agent, also for a topic in the background, whose agent a list may still show idle as before', async () => {
-  const f = await idleFixture();
-  const { t } = f;
-  try {
-    t.background = true;
-    t.rootId = '';
-    t.handbacks = [
-      { id: 'h', text: '[Bridge] 你在后台问的话题「评审」（话题 ID x）回复了：\n可以合并', notice: '已交给', at: 0 },
-    ];
-    await f.idleFor(3 * hour);
-    assert.deepEqual(
-      f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].agent),
-      ['a1'],
-    );
-    // The time starts with the next list.
-    await f.idleFor(1);
-    await f.idleFor(2 * hour - 1);
-    assert.deepEqual([f.closed(), t.state], [[], 'ready']);
-    await f.idleFor(1);
-    assert.deepEqual([f.closed(), t.state], [['a1'], 'closed']);
   } finally {
     f.close();
   }
@@ -330,7 +302,7 @@ test('the topic that opened or asked a topic whose agent exits idle hears nothin
     await f.send({ messageId: 'om_3', content: '评审' });
     const [opener, opened, asked] = f.store.data.topics;
     opened.openedBy = opener.id;
-    Object.assign(asked, { askedBy: opener.id, background: true });
+    asked.askedBy = opener.id;
     // The opener works, so that it stays while the others exit.
     Object.assign(f.rt.agents[0], { status: 'working', stateSeq: 3 });
     for (const agent of f.rt.agents.slice(1)) Object.assign(agent, { session: 's-1', status: 'done', stateSeq: 2 });
@@ -593,6 +565,7 @@ test('a topic that opened another and whose agent exited idle hears what happens
       tasks: f.tasks,
       topics: f.topics,
       handovers: f.topics.handovers,
+      ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
       app: f.deps.app,
       owner: () => f.m,
       channel: () => 'fake-chat',

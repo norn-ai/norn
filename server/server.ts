@@ -26,6 +26,7 @@ import {
   migrateAgentReferences,
   migrateSchedules,
   migrateScheduleRuns,
+  migrateBackgroundTopics,
 } from '../store/migration.ts';
 import { Topics } from '../topics/topics.ts';
 import { Skills, requestLimit } from '../skill-platform/skills.ts';
@@ -33,6 +34,7 @@ import { Schedules } from '../schedules/schedules.ts';
 import { ApiTopics } from '../topics/api-topics.ts';
 import { ApiRunRecords } from '../topics/api-run-records.ts';
 import { ApiRuns } from '../topics/api-runs.ts';
+import { Asks } from '../asks/asks.ts';
 import { PolledRuntimes } from '../machines/polled-runtime.ts';
 import { Sessions, retentionMs as sessionRetentionMs } from '../sessions/sessions.ts';
 import { AgentSpecs } from '../capabilities/agent-spec.ts';
@@ -67,7 +69,7 @@ import { findRelease, downloadTo, sourceFrom } from '../releases/github.ts';
 import type { Call } from '../store/core.ts';
 import type { Machine, Topic } from '../store/state.ts';
 import type { Policy } from '../tasks/task-types.ts';
-import type { RuntimeStatus, ConsoleState } from './console-state.ts';
+import type { RuntimeStatus, ConsoleState, ConsoleAskDetail } from './console-state.ts';
 // A machine that stages a release checks that its control plane loads (see check in release.ts) by starting it with --check: by this line
 // every module that the control plane runs has loaded, and it stops before it reads its settings, touches its state directory or listens.
 if (process.argv.includes('--check')) process.exit(0);
@@ -180,14 +182,27 @@ const knowledge = new KnowledgeStore(path.join(dir, 'tasks.db'));
 const apiKnowledge = new ApiKnowledge(store, knowledge);
 const knowledgeForProject = (project: Parameters<KnowledgeStore['basesForProject']>[0]) =>
   knowledge.basesForProject(project).map(({ name, description, activeCount }) => ({ name, description, activeCount }));
-// Who holds an agent (see sessions/owners.ts), from the records of the topics, the runs of the schedules and the runs through the interface,
-// asked in that order. The topics come first: when norn task bind has linked the agent of a run of a schedule to a topic, both name the
-// agent until the run has let it go (see Schedules.handOver), and the agent belongs to the topic from the link on.
+// Who holds an agent (see sessions/owners.ts), from the records of the topics, the runs of the schedules, the runs through the interface and
+// the background asks, asked in that order. The topics come first: when norn task bind has linked the agent of a run of a schedule to a
+// topic, both name the agent until the run has let it go (see Schedules.handOver), and the agent belongs to the topic from the link on.
 const ownerOf = ownerLookup([
   (machineId, ref) => topics.holding(machineId, ref),
   (machineId, ref) => schedules.holding(machineId, ref),
   (machineId, ref) => apiRuns.holding(machineId, ref),
+  (machineId, ref) => asks.holding(machineId, ref),
 ]);
+// The runtime that the polls make of each machine's runtime (see docs/sessions.md), with its records in tasks.db. It is built before the
+// topics, since the topics in the background of the release before background asks become asks before the topics load, and the agents
+// they had go to it to be closed (see migrateBackgroundTopics).
+const sessionLog = (line: string, level?: 'info' | 'error') => store.log('Agent 会话', line, level);
+const runtimes = new PolledRuntimes({
+  runtime,
+  prepareLaunch: ops.prepareLaunch,
+  machine,
+  database: path.join(dir, 'tasks.db'),
+  log: (line) => sessionLog(line, 'error'),
+});
+migrateBackgroundTopics(store, (machineId, ref) => runtimes.abandon(machineId, ref));
 const topics = new Topics(store, {
     ...ops,
     runtime,
@@ -257,14 +272,6 @@ const platforms = new Platforms(store, {
   });
 // The session layer (see docs/sessions.md): sessions on the runtime that the polls make of each machine's runtime, with their records in
 // tasks.db, and the starts of agents of agent configurations that the capability layer gives them.
-const sessionLog = (line: string, level?: 'info' | 'error') => store.log('Agent 会话', line, level);
-const runtimes = new PolledRuntimes({
-  runtime,
-  prepareLaunch: ops.prepareLaunch,
-  machine,
-  database: path.join(dir, 'tasks.db'),
-  log: (line) => sessionLog(line, 'error'),
-});
 const sessions = new Sessions({
   runtime: (machineId) => runtimes.of(machineId),
   database: path.join(dir, 'tasks.db'),
@@ -309,6 +316,14 @@ const apiRuns = new ApiRuns(store, {
   online: (m) => clients.online(m.id),
   readTranscript: (m, params, options) => ops.readTranscript(m, params, options),
 });
+// The requests that agents make of one another with norn task ask without a chat, each a session of its own.
+const asks = new Asks(store, {
+  sessions,
+  agents: agentSpecs,
+  topics,
+  askModel,
+  online: (m) => clients.online(m.id),
+});
 const apiTopics = new ApiTopics(store, {
     topics,
     send: (...args) => platforms.send(...args),
@@ -325,6 +340,7 @@ const apiTopics = new ApiTopics(store, {
 const messages = new Messages(store, {
   tasks,
   topics,
+  ownerOf,
   handovers: topics.handovers,
   app: (id) => platforms.app(id),
   owner,
@@ -340,6 +356,7 @@ const messages = new Messages(store, {
 const apiDrafts = new ApiDrafts(store, { tasks, judgments, messages });
 const agentHistory = new AgentHistory(store, {
   topics,
+  asks,
   tasks,
   agentsOf: (m) => live.get(m.id)?.agents ?? [],
   online: (m) => clients.online(m.id),
@@ -348,7 +365,8 @@ const agentHistory = new AgentHistory(store, {
 });
 // What waits on the owner and what the owner waits on (see tasks/waiting.ts), from the records of the modules that keep them: the agents
 // stuck in their terminal and the unanswered request cards of the topics, the drafts that wait for the owner's confirmation, the schedules
-// whose card waits for a click; the open topics of the owner's direct chats and the requests of norn task ask whose answer has not come back.
+// whose card waits for a click; the open topics of the owner's direct chats and the requests of norn task ask, in a chat or in the background,
+// whose answer has not come back.
 const waiting = new Waiting(store, {
   onOwner: [
     () => topics.requestCards.stuckAgents(),
@@ -356,7 +374,11 @@ const waiting = new Waiting(store, {
     () => messages.waitingDrafts(),
     () => agentSchedules.waitingProposals(),
   ],
-  ownerOn: [() => topics.handovers.openInDirectChats(), () => topics.handovers.unansweredAsks()],
+  ownerOn: [
+    () => topics.handovers.openInDirectChats(),
+    () => topics.handovers.unansweredAsks(),
+    () => asks.unanswered(),
+  ],
   ownerOf,
   readyTopic: (owner) => topics.readyTopic(owner),
 });
@@ -370,6 +392,7 @@ const agentTasks = new AgentTasks(store, {
   waiting,
   runs: schedules,
   sessions,
+  asks,
   ownerOf,
   app: (id) => platforms.app(id),
   online: (m) => clients.online(m.id),
@@ -382,7 +405,7 @@ const agentSchedules = new AgentSchedules(store, {
   app: (id) => platforms.app(id),
   updateCard: (...args) => platforms.updateCard(...args),
 });
-function state(): ConsoleState {
+async function state(): Promise<ConsoleState> {
   return {
     host: os.hostname(),
     version: '0.1.0',
@@ -418,9 +441,19 @@ function state(): ConsoleState {
         ...t
       }: Topic & { sources?: unknown; drafts?: unknown }) => t,
     ),
+    asks: await asks.view(),
     schedules: schedules.consoleList(),
     logs: store.data.logs.slice(-60),
   };
+}
+// The detail of the background ask with id id for the console (see ConsoleAskDetail), read as the detail of a topic is.
+async function askDetail(id: string | null): Promise<{ status: number; body: ConsoleAskDetail | { error: string } }> {
+  const view = (await asks.view()).find((a) => a.id === id);
+  if (!id || !view) return { status: 404, body: { error: '没有这个后台会话' } };
+  const where = (await asks.transcriptOf(id))!;
+  const m = store.data.machines.find((x) => x.id === where.machineId);
+  const transcript = await topicDetail.readTranscript(m, where.kind, where.conversation, where.cwd);
+  return { status: 200, body: { ...view, transcript } };
 }
 // Whether the Host of a request is one the console answers to; the clients' WebSocket checks it too (see Clients). A client passes on the
 // requests of norn schedule and norn skill on its machine (see client.ts), which are answered for the machine of its connection: the
@@ -438,6 +471,7 @@ const conversions = new Map<string, Promise<unknown>>();
 const serviceCalls = new ServiceCalls({ offers: () => clients.offers(), call, log: (...args) => store.log(...args) });
 const agentKnowledge = new AgentKnowledge(store, knowledge, {
   ownerOf,
+  askOf: (owner) => asks.ownedBy(owner),
   liveTopic: (owner) => topics.liveTopic(owner),
   activeRun: (owner) => schedules.activeRun(owner),
   messageTime: (topic, messageId) => {
@@ -628,7 +662,7 @@ const server = http.createServer(async (req, res) => {
       if (req.method !== 'POST') return json(res, 404, { error: '接口不存在' });
       return json(res, 200, apiKnowledge.importEntries(await body(req, knowledgeImportLimit)));
     }
-    if (p === '/api/state' && req.method === 'GET') return json(res, 200, state());
+    if (p === '/api/state' && req.method === 'GET') return json(res, 200, await state());
     if (p === '/api/apps/avatar' && req.method === 'GET') {
       const avatar = await platforms.avatar(url.searchParams.get('id'));
       if (!avatar) return json(res, 404, { error: '没有头像' });
@@ -641,6 +675,11 @@ const server = http.createServer(async (req, res) => {
     // Full detail of a single topic for the console: task, location, Feishu link, and recent transcript read from its machine.
     if (p === '/api/topics/detail' && req.method === 'GET') {
       const { status, body: answer } = await topicDetail.get(url.searchParams.get('id'));
+      return json(res, status, answer);
+    }
+    // Full detail of a background ask for the console: what the list shows of it, and the latest of its conversation.
+    if (p === '/api/asks/detail' && req.method === 'GET') {
+      const { status, body: answer } = await askDetail(url.searchParams.get('id'));
       return json(res, status, answer);
     }
     if (p === '/api/knowledge/bases' && req.method === 'GET') return json(res, 200, apiKnowledge.listBases());
@@ -835,12 +874,14 @@ const poll = setInterval(() => {
 const holding = setInterval(() => void topics.settleHeld(), 5000);
 const judging = setInterval(() => void messages.sweep(), 5000);
 // Every 10 seconds: the sessions give inputs that wait to agents that were not reached, close what closed sessions hold and drop the old ones
-// (see Sessions.tick), the runtime records drop what is older than the sessions keep, and the runs through the interface that took too long
-// or whose workspace is left are looked at (see ApiRuns.tick).
+// (see Sessions.tick), the runtime records drop what is older than the sessions keep, the runs through the interface that took too long
+// or whose workspace is left are looked at (see ApiRuns.tick), and so are the background asks that saw nothing for long or whose workspace
+// is left (see Asks.tick).
 const runTicking = setInterval(() => {
   runtimes.prune(Date.now() - sessionRetentionMs);
   void sessions.tick();
   void apiRuns.tick();
+  void asks.tick();
 }, 10000);
 const sweeping = setInterval(() => topics.lifecycle.sweep(), 24 * 3600000),
   firstSweep = setTimeout(() => topics.lifecycle.sweep(), 5 * 60000);
@@ -857,11 +898,12 @@ for (const a of store.data.apps)
       // Cards of drafts that wait for the owner move to the owner's direct chat once the app can post there.
       .then(() => messages.moveCards(a))
       .catch((e) => store.log('平台连接', a.name + '：' + e.message, 'error'));
-// The sessions go on from their records, and then the runs through the interface and those of the schedules read their sessions on from
-// where they read last.
+// The sessions go on from their records, and then the runs through the interface, those of the schedules and the background asks read
+// their sessions on from where they read last.
 sessions.start();
 apiRuns.start();
 schedules.start();
+asks.start();
 agentSchedules.start();
 server.on('upgrade', (req, socket, head) => clients.upgrade(req, socket, head));
 server.listen(Number(process.env.PORT || 8080), process.env.BIND || '0.0.0.0', () => {
@@ -882,7 +924,8 @@ function stop() {
   agentSchedules.stop();
   registrations.stop();
   apiRuns.stop();
-  // The runs stop reading their sessions before the sessions stop.
+  asks.stop();
+  // The runs and the asks stop reading their sessions before the sessions stop.
   void sessions.stop();
   for (const a of store.data.apps) platforms.stop(a.id);
   clients.close();

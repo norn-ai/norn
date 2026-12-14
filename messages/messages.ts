@@ -3,7 +3,8 @@ import { sourceCard, draftCard, oversized, links, outgoingText, reasonLimit } fr
 import { topicOfTask } from '../tasks/task-topic.ts';
 import { fits, notice } from '../feishu/message-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
-import { refuseInBackground } from '../topics/background.ts';
+import { askRefusal } from '../asks/asks.ts';
+import { callerRef } from '../sessions/owners.ts';
 import { takesHandovers } from '../topics/agent-status.ts';
 import { ownerChats } from '../topics/owner-chat.ts';
 import type { Store, Call } from '../store/core.ts';
@@ -11,6 +12,7 @@ import type { Judgments, DraftRow } from './draft-judgments.ts';
 import type { App, Machine, Topic, Mention } from '../store/state.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { Handovers } from '../topics/handovers.ts';
+import type { OwnerLookup } from '../sessions/owners.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Click } from '../feishu/request-cards.ts';
 import type { Address, Attachment, Body, DraftView, DocRole, Receipt } from '../feishu/outbound-cards.ts';
@@ -79,6 +81,8 @@ export type MessageOps = { [K in Op]: { request: MessageRequest; answer: Answers
 type Deps = {
   tasks: Tasks;
   topics: Pick<Topics, 'caller' | 'queue' | 'task' | 'openedByOwner' | 'post'>;
+  // Who holds an agent (see sessions/owners.ts).
+  ownerOf: OwnerLookup;
   handovers: Pick<Handovers, 'hold'>;
   judgments: Judgments;
   judge?: { timeoutMs: number };
@@ -245,8 +249,10 @@ export class Messages {
   async call(m: Machine, op: string, request: unknown): Promise<Answers[Op]> {
     if (!oneOf(ops, op)) throw Error('未知的操作：' + op);
     if (!isRecord(request)) throw Error('请求内容无效');
+    // The agent of a background ask has no thread for the cards of its drafts.
+    if (this.deps.ownerOf(m.id, callerRef(m, request, 'norn message'))?.kind === 'ask')
+      throw askRefusal('norn message');
     const t = await this.deps.topics.caller(m, request, 'norn message');
-    refuseInBackground(t, 'norn message');
     const owner = this.deps.owner();
     if (!owner) throw Error(`${noChannel}：请所有者在一台机器的客户端配置里加上 ownerChannel`);
     // One operation at a time in a topic also keeps its task from being made twice.
@@ -442,10 +448,9 @@ export class Messages {
   // What a record changes where the topic talks (see Topics.post): a task that ended or reopened gets a notice with the reason; an input that is a message gets its source card. The cards of
   // deliveries are for the owners alone (see post): an awaiting delivery gets its draft card, or a redrawn one when a retry made it await again;
   // delivered, failed and rejected deliveries redraw it as sent, pending with the reason, and dropped; one that the judgment sent gets its record.
-  // A topic in the background has no thread to show any of it in, and its agent cannot draft (see refuseInBackground).
   async show(r: JournalRecord): Promise<void> {
     const latest = topicOfTask(this.store.data.topics, r.task);
-    if (!latest || latest.background) return;
+    if (!latest) return;
     const ended =
       r.type === 'task.ended'
         ? (r.data.outcome === 'achieved' ? '任务已完成：' : '任务已放弃：') + String(r.data.reason)

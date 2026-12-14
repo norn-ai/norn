@@ -101,10 +101,9 @@ export class TopicDetail {
     };
   }
 
-  // The link to the thread of topic, or to its chat when the thread cannot be read. A topic in the background has neither: it has no thread,
-  // and the chat of its binding, the owner's direct chat, never shows it.
+  // The link to the thread of topic, or to its chat when the thread cannot be read.
   async feishuLink(app: App | undefined, topic: Topic): Promise<{ url: string; kind: 'thread' | 'chat' } | undefined> {
-    if (!app || !topic.chatId || topic.background) return undefined;
+    if (!app || !topic.chatId) return undefined;
     const host = applinkHost(app.domain);
     if (!host) return undefined;
     if (topic.rootId) {

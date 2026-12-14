@@ -93,7 +93,7 @@ export type ResidentSessionsDeps = {
   notify: (a: App, t: Topic, text: string) => Promise<void>;
   dropReaction: (t: Topic, r?: Reaction | null | '') => Promise<void>;
   keepPosted: (t: Topic, id: string) => void;
-  waiting: () => WaitingView;
+  waiting: () => Promise<WaitingView>;
   stopTopic: (a: App, t: Topic) => Promise<void>;
   stopChat: (a: App, b: Binding, msg: Inbound) => Promise<void>;
   workCots: (b: Binding) => Topic[];
@@ -423,7 +423,8 @@ export class ResidentSessions {
     // prefix each owner message with [所有者] so the agent can always tell what the owner wrote apart from notices.
     const mixed = preamble || batch.items.some((item) => item.kind !== 'message');
     const opening =
-      preamble && sessionPreamble({ handoff: batch.handoff?.text, waiting: this.deps.waiting(), now: this.deps.now() });
+      preamble &&
+      sessionPreamble({ handoff: batch.handoff?.text, waiting: await this.deps.waiting(), now: this.deps.now() });
     const parts = opening ? [opening] : [];
     let previous: InboxItem['kind'] | undefined;
     for (const item of batch.items) {

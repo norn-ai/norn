@@ -316,6 +316,8 @@ function formatActor(actor: KnowledgeActor) {
       return `话题「${actor.title || actor.topicId}」${actor.chatName ? `（${actor.chatName}）` : ''}`;
     case 'schedule':
       return `自动化任务 ${actor.scheduleId}${actor.run != null ? ` 第 ${actor.run} 次` : ''}${actor.chatName ? `（${actor.chatName}）` : ''}`;
+    case 'ask':
+      return `后台调用「${actor.title}」`;
     case 'import':
       return `导入${actor.source ? `（${actor.source}）` : ''}`;
   }

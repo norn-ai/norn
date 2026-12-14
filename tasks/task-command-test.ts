@@ -459,7 +459,7 @@ test('norn task ask --chat sends the chat, the title, the text and the agent to 
     await client.close();
   }
 });
-test('norn task ask without --chat leaves the chat out, sends --project and --agent-config as project and agentConfig, and prints that the request went to an agent in the background, naming its agent configuration when the request did', async () => {
+test('norn task ask without --chat leaves the chat out, sends --project and --agent-config as project and agentConfig, and prints that the request went to a background session, with its id, naming its agent configuration when the request did', async () => {
   let answer: object = { topicId: 't4', title: '评审 MR', background: true, agentConfig: '评审用' };
   const client = await fakeClient(() => answer);
   try {
@@ -467,16 +467,16 @@ test('norn task ask without --chat leaves the chat out, sends --project and --ag
     assert.deepEqual(await run(client.socket, args), {
       code: 0,
       out:
-        '已在后台把请求交给 Agent 配置「评审用」，话题「评审 MR」，话题 ID t4。飞书里不会出现这个话题。' +
-        '对方 Agent 的每次回复都会自动交给你，不要用读所有者飞书的 skill 去读；要接着说，用 norn task ask --topic t4 --text <消息>。\n',
+        '已在后台把请求交给 Agent 配置「评审用」：会话「评审 MR」，ID t4。飞书里不会出现它，所有者在管理台的「会话」里看得到。' +
+        '对方的每次回复都会自动交给你，不要用读所有者飞书的 skill 去读；要接着说，用 norn task ask --topic t4 --text <消息>。\n',
       err: '',
     });
     answer = { topicId: 't5', title: 't', background: true };
     assert.deepEqual(await run(client.socket, ['ask', '--title', 't', '--text', 'x']), {
       code: 0,
       out:
-        '已在后台提出请求，Bridge 会按请求选一套 Agent 配置，话题「t」，话题 ID t5。飞书里不会出现这个话题。' +
-        '对方 Agent 的每次回复都会自动交给你，不要用读所有者飞书的 skill 去读；要接着说，用 norn task ask --topic t5 --text <消息>。\n',
+        '已在后台提出请求，Bridge 会按请求选一套 Agent 配置：会话「t」，ID t5。飞书里不会出现它，所有者在管理台的「会话」里看得到。' +
+        '对方的每次回复都会自动交给你，不要用读所有者飞书的 skill 去读；要接着说，用 norn task ask --topic t5 --text <消息>。\n',
       err: '',
     });
     assert.deepEqual(client.calls, [
@@ -506,7 +506,7 @@ test('norn task ask --topic sends the topic and the text to /tasks/continue and 
     answer = { topicId: 't4', title: '评审 MR', background: true };
     assert.deepEqual(await run(client.socket, ['ask', '--topic', 't4', '--text', '继续']), {
       code: 0,
-      out: '已交给后台话题「评审 MR」的 Agent。回复会自动交给你。\n',
+      out: '已交给后台会话「评审 MR」。回复会自动交给你。\n',
       err: '',
     });
     assert.deepEqual(client.calls, [
@@ -550,16 +550,23 @@ test('norn task ask reports a form that is neither of its two, a missing or blan
     await client.close();
   }
 });
-test('norn task --help describes ask: both forms, that without a chat it asks in the background where Feishu shows nothing, that it takes the chat, the project and the configuration as open does, that the text is public to a chat, that the replies arrive by themselves and only the asker keeps hearing every one, and what to do on each refusal', () => {
+test('norn task --help describes ask: both forms, that without a chat it asks a background session where Feishu shows nothing, that it takes the chat, the project and the configuration as open does, that the text is public to a chat, that the outcomes arrive by themselves, that --topic takes the id of a background session too, and what to do on each refusal', () => {
   for (const fact of [
     '  norn task ask [--chat <聊天名称>] [--project <项目名称>] [--agent-config <配置名称>] --title <标题> --text <请求>',
-    '  norn task ask --topic <话题 ID> --text <消息>',
+    '  norn task ask --topic <话题 ID | 会话 ID> --text <消息>',
     '--chat <聊天名称> open：选填',
     '--chat <聊天名称> ask：选填',
     '不写 --chat：请求在后台交给一个新的 Agent',
-    '飞书里不出现这个话题',
-    '「[Bridge] 你在后台问的话题「…」（话题 ID …）回复了：」',
+    '飞书里不出现它',
+    '后台会话',
+    '「[Bridge] 会话「<标题>」（ID <会话 ID>）」',
     '管理台的「会话」',
+    '话题 ID，或者后台会话的 ID',
+    // What the agent of a background ask may not do until topics are sessions, and the refusals of continuing one.
+    '后台会话里的 Agent 现在不能开飞书话题，也不能在聊天里提请求',
+    '是另一个 Agent 在后台请来的',
+    '还在启动（ask --topic）',
+    '已经结束，不能接着说（ask --topic）',
     '--project <项目名称>       open、ask：选填',
     '--agent-config <配置名称>  open、ask：选填',
     'targets 列出 open 和 ask 的 --project',
@@ -575,11 +582,12 @@ test('norn task --help describes ask: both forms, that without a chat it asks in
     // The widened --topic: it can reach a topic the caller never asked, taking its id from agents or list; who may send follows the
     // same line as agents and history; the sender's own tag names its topic instead of claiming it opened the target; only the one
     // reply that answers this message comes back, once; a group thread shows it to everyone; and it must not stand in for norn message.
-    '--topic --text 的形式：给一个话题的 Agent 发一条消息，话题 ID 用 norn task agents 或 list 列出的那个，不限于你自己问过的话题',
+    '--topic --text 的形式：给一个话题或后台会话的 Agent 发一条消息，ID 用 ask 输出的，或者 norn task agents、list 列出的，不限于你自己问过的',
     '[来自话题「<你的话题标题>」的 Agent]',
     '只有回应这条消息的那一条回复（或者没能处理的原因）交给你一次',
-    '不能把消息发给自己所在的话题，也不能发给常驻 Agent 的会话',
-    '给你没问过的话题发消息时，谁能发和 norn task agents、history 是同一条线',
+    '不能把消息发给自己所在的话题或后台会话',
+    '也不能发给常驻 Agent 的会话',
+    '给你没问过的话题或后台会话发消息时，谁能发和 norn task agents、history 是同一条线',
     '不要用 norn message：那是以所有者的身份发消息，给另一个 Agent 下指示不该冒充所有者',
     '没有这个话题（ask --topic）',
     '不能把消息发给自己所在的话题（ask --topic）',
@@ -781,7 +789,7 @@ test('norn task waiting asks /tasks/waiting and prints what waits on the owner a
         '另外还有 2 项没有列出。',
         '',
         '所有者在等的事：',
-        '- 话题「排查告警」（在「个人助手」，话题 ID t1）的 Agent 请话题「评审改动」（后台，话题 ID t2）做的事还没有回复：运行中，最近一次交给它消息是 1月2日 09:30。',
+        '- 话题「排查告警」（在「个人助手」，话题 ID t1）的 Agent 请后台会话「评审改动」（ID t2）做的事还没有回复：运行中，最近一次交给它消息是 1月2日 09:30。',
         '- 话题「整理周报」（在「私聊」，话题 ID t3）：空闲，最近活动 1月2日 09:30。',
         '',
       ].join('\n'),
@@ -806,7 +814,7 @@ test('norn task --help describes waiting: what it lists, when to use it, that it
     '提醒',
     '不要为了等结果反复运行',
     '群成员都能 @机器人 的群的话题里的 Agent 不能用 norn task waiting',
-    '后台话题里的 Agent 不能用 norn task waiting',
+    '后台会话里的 Agent 不能用 norn task waiting',
     '自动化任务运行里的 Agent 不能用 norn task waiting',
     '接口运行里的 Agent 不能用 norn task waiting',
   ])
@@ -951,7 +959,7 @@ test('norn task --help describes agents and history: what they are for, the ids,
     '--limit <N>',
     '不要为了等结果反复运行',
     '群聊的话题里的 Agent 不能用 agents 和 history',
-    '后台话题里的 Agent 不能用 agents 和 history',
+    '后台会话里的 Agent 不能用 agents 和 history',
     '自动化任务运行里的 Agent 不能用 agents 和 history',
     '没有这个话题或 Agent',
     '客户端不在线',

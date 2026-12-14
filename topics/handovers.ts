@@ -53,26 +53,21 @@ const listedAfterEndMs = 7 * 24 * 60 * 60 * 1000;
 
 // Log lines of this kind name the topics that were asked, never what they said.
 const askKind = '话题提问';
-// Log lines of this kind follow what the topics that agents opened or asked in the background tell the topics that opened or asked them
-// (see tellProgress), never what was said.
+// Log lines of this kind follow what the topics that agents opened or asked tell the topics that opened or asked them (see tellProgress),
+// never what was said.
 const openerKind = '话题进展';
 // Log lines of this kind name how many digests, never what they say.
 const digestKind = '助手转交';
 
-// What a topic that was asked is called to the agent that asked it: its chat, its title and its id, which the agent continues it by. A topic
-// in the background has no chat.
-type Asked = { chat?: string; title: string; id: string };
-const askedHeading = ({ chat, title, id }: Asked) =>
-  `[Bridge] 你${chat ? `在「${chat}」` : '在后台'}问的话题「${title}」（话题 ID ${id}）`;
+// What a topic that was asked is called to the agent that asked it: its chat, its title and its id, which the agent continues it by.
+type Asked = { chat: string; title: string; id: string };
+const askedHeading = ({ chat, title, id }: Asked) => `[Bridge] 你在「${chat}」问的话题「${title}」（话题 ID ${id}）`;
 
-// The reply of the asked topic as the agent that asked reads it: a reply past promptLimit characters is cut, and says where the rest is:
-// in the thread of the asked topic, or for a topic in the background, which has none, with the asked agent, whom the asking agent can ask
-// for it.
+// The reply of the asked topic as the agent that asked reads it: a reply past promptLimit characters is cut, and says that the rest is in
+// the thread of the asked topic.
 function askedReply(asked: Asked, reply: string) {
   const characters = [...reply];
-  const rest = asked.chat
-    ? `（回复太长，后面的内容在「${asked.chat}」的话题里）`
-    : `（回复太长，后面的内容没有交给你；需要的话用 norn task ask --topic ${asked.id} 请它把后面的部分再发一次）`;
+  const rest = `（回复太长，后面的内容在「${asked.chat}」的话题里）`;
   const body = characters.length > promptLimit ? `${characters.slice(0, promptLimit).join('')}\n${rest}` : reply;
   return `${askedHeading(asked)}回复了：\n${body}`;
 }
@@ -81,21 +76,14 @@ const askedFailure = (asked: Asked, reason: string) => `${askedHeading(asked)}�
 
 // The line of the asking topic's thread when it hands a reply over: the members of the chat read it, and it says no more than where the
 // reply comes from.
-const handbackNotice = ({ chat, title }: Asked) =>
-  chat ? `已把「${chat}」话题「${title}」的回复交给 Agent` : `已把后台话题「${title}」的回复交给 Agent`;
+const handbackNotice = ({ chat, title }: Asked) => `已把「${chat}」话题「${title}」的回复交给 Agent`;
 
 // What happened to an asked topic, as the agent that asked it reads it: the words that the agent that opened a topic reads (see
-// eventWords); for a topic in the background (see Topic.background) with how to look up its state and how the asking agent starts it
-// again, since no thread shows either; and where history says so, with how to read its conversation. The line of the asking topic's thread
-// says only that it came, and from where.
+// eventWords), and where history says so, with how to read its conversation. The line of the asking topic's thread says only that it came,
+// and from where.
 const askedProgress = (asked: Asked, event: OpenedEvent, history: boolean) =>
-  `${askedHeading(asked)}：${eventWords(event, { topicId: asked.id, background: !asked.chat, history })}`;
-const progressNotice = ({ chat, title }: Asked) =>
-  chat ? `已把「${chat}」话题「${title}」的进展交给 Agent` : `已把后台话题「${title}」的进展交给 Agent`;
-// Whether the topic that asked topic t hears of event of t (see Handovers.progressOf): a turn that ended without a reply wherever t is,
-// and that its agent waits in the terminal or exited only when t is in the background.
-const askerHears = (t: Topic, event: OpenedEvent) =>
-  event.kind === 'silent' || (Boolean(t.background) && (event.kind === 'blocked' || event.kind === 'exited'));
+  `${askedHeading(asked)}：${eventWords(event, { topicId: asked.id, history })}`;
+const progressNotice = ({ chat, title }: Asked) => `已把「${chat}」话题「${title}」的进展交给 Agent`;
 
 // The handbacks that one prompt carries: the oldest ones, as many as fit maxHandbackChars, and at least one. left is what waits for the
 // next.
@@ -111,7 +99,7 @@ function splitHandbacks(handbacks: Handback[]) {
 }
 
 // What waits for an agent, from handbacks: in the order Bridge kept them, each event once (a handback with the id of an earlier one is
-// that event told again), and of the notices about one topic that it opened or asked in the background only the latest, since it tells how
+// that event told again), and of the notices about one topic that it opened only the latest, since it tells how
 // that topic stands now, such as that its agent exited after it waited in the terminal.
 function waitingInOrder(handbacks: Handback[]) {
   const sorted = [...handbacks].sort((x, y) => x.at - y.at);
@@ -220,13 +208,11 @@ export class Handovers {
   }
 
   // The topics of the owner's direct chats whose task has not ended, whoever opened them, which the owner waits on: what each agent is doing,
-  // and when it last did something. A session of the resident agent is the owner's conversation with it, not work that the owner waits on,
-  // and a topic in the background is not in the chat: the owner waits on it only while the agent that asked it waits for its answer (see
-  // unansweredAsks).
+  // and when it last did something. A session of the resident agent is the owner's conversation with it, not work that the owner waits on.
   openInDirectChats(): OpenTopic[] {
     const direct = new Set(this.deps.store.data.bindings.filter((b) => b.chatType === 'p2p').map((b) => b.id));
     return this.deps.store.data.topics
-      .filter((t) => direct.has(t.bindingId) && !t.resident && !t.background && this.deps.taskState(t) === 'open')
+      .filter((t) => direct.has(t.bindingId) && !t.resident && this.deps.taskState(t) === 'open')
       .map((t) => ({ kind: 'topic', topic: t, status: this.statusOf(t), activeAt: this.activeAt(t) }));
   }
 
@@ -405,8 +391,6 @@ export class Handovers {
       this.deps.store.log(digestKind, `${t.agentName}：已把助手转来的 ${digests.length} 份消息交给 Agent`);
     if (taken.length)
       this.deps.store.log(askKind, `${t.agentName}：已把 ${taken.length} 条别的话题交回的消息交给 Agent`);
-    // A topic in the background has no thread to say where they come from in, and so no COT for the turn that they start.
-    if (t.background) return;
     let origin;
     try {
       origin = await this.deps.post(t, { card: notice(handoverNotice(digests, taken)) });
@@ -503,7 +487,7 @@ export class Handovers {
 
   // What the asked topic is called to the agent that asked it.
   askedAs(asked: Topic): Asked {
-    return { ...(!asked.background && { chat: this.chatOf(asked) }), title: asked.title, id: asked.id };
+    return { chat: this.chatOf(asked), title: asked.title, id: asked.id };
   }
 
   // The name of the chat of topic t, as its binding names it.
@@ -542,8 +526,7 @@ export class Handovers {
       { id: uuid(), text: text(as), notice: handbackNotice(as) },
       {
         kind: askKind,
-        notGiven: (why) =>
-          `话题「${as.title}」的回复没有交给它：${why}` + (as.chat ? `，回复还在「${as.chat}」的话题里` : ''),
+        notGiven: (why) => `话题「${as.title}」的回复没有交给它：${why}，回复还在「${as.chat}」的话题里`,
       },
     );
   }
@@ -575,13 +558,10 @@ export class Handovers {
 
   // The topic that hears of event of topic t, with what its agent reads and what its thread says, or nothing when none does. The topic that
   // opened t with norn task open (see openedBy) hears of every event (see openedNotice): a handover tells it nothing else. The topic that
-  // asked t (see askedBy) hears of a turn of t that ended without a reply wherever t is (see askedProgress): it waits for a reply, which then
-  // does not come, and the thread of t, which its agent does not read, shows only a COT that finished. It hears that the agent of t waits in
-  // the terminal or exited only when t is in the background (see Topic.background), since no thread shows those to the owner and they too
-  // would leave the asking agent waiting for a reply that does not come; the replies of t, which say how its task went, and the failures of
-  // its messages, a start that failed among them, already come back to it (see handBack). Of a topic that was asked in a chat, the thread
-  // shows the rest, which its cards answer, and the asking topic is not told. The words name norn task history only to an agent that may
-  // run it (see readingRefusal).
+  // asked t (see askedBy) hears only of a turn of t that ended without a reply (see askedProgress): it waits for a reply, which then does not
+  // come, and the thread of t, which its agent does not read, shows only a COT that finished. The replies of t, which say how its task went,
+  // and the failures of its messages, a start that failed among them, already come back to it (see handBack), and the thread of t shows the
+  // rest, which its cards answer. The words name norn task history only to an agent that may run it (see readingRefusal).
   progressOf(t: Topic, event: OpenedEvent): { to: Topic; text: string; notice: string } | undefined {
     const { topics, bindings } = this.deps.store.data;
     if (t.openedBy) {
@@ -593,16 +573,16 @@ export class Handovers {
       const chat: OpenerChat = {
         chatId: opener.chatId,
         direct: binding?.chatType === 'p2p',
-        history: !readingRefusal(opener, binding),
+        history: !readingRefusal(binding),
       };
       return { to: opener, text: openedNotice(t, chat, event), notice: openedHandoverNotice(t, chat) };
     }
-    if (!askerHears(t, event)) return;
+    if (event.kind !== 'silent') return;
     const asker = topics.find((x) => x.id === t.askedBy);
     if (!asker) return;
     const asked = this.askedAs(t);
     const askerBinding = bindings.find((x) => x.id === asker.bindingId);
-    const history = !readingRefusal(asker, askerBinding);
+    const history = !readingRefusal(askerBinding);
     return { to: asker, text: askedProgress(asked, event, history), notice: progressNotice(asked) };
   }
 

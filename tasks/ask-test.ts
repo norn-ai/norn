@@ -289,255 +289,14 @@ test('norn task ask refuses, with a reason the agent can act on and nothing left
     f.close();
   }
 });
-test("norn task ask without a chat opens its topic in the background, on the owner's direct chat of the app of the asking topic, which routes it and which a direct chat of another app does not change: the bot posts no root, nothing goes to Feishu, its agent gets the request tagged as from the asking agent, and the answer names the agent configuration when the request did", async () => {
-  const f = await askFixture();
-  try {
-    f.store.data.bindings.push({
-      ...route,
-      id: 'dm-other',
-      name: '私聊',
-      appId: 'a2',
-      chatId: 'oc_dm_other',
-      chatType: 'p2p',
-      defaultProjectId: undefined,
-    });
-    const answer = await f.ask({ chat: undefined });
-    const b = await f.asked();
-    assert.deepEqual(answer, { topicId: b.id, title: '评审 MR', background: true });
-    assert.deepEqual(
-      [b.background, b.bindingId, b.rootId, b.askedBy, b.state, b.task],
-      [true, 'dm', '', f.t.id, 'ready', { messageId: '', content: '请评审 MR !12' }],
-    );
-    assert.deepEqual(f.prompts(b.agent), ['[发起话题的 Agent] 请评审 MR !12']);
-    assert.deepEqual(f.feishu(), []);
-    assert.ok(f.store.data.logs.some((l) => l.message === '后台：Agent 提了请求，开了话题「评审 MR」'));
-    assert.equal(new Store(f.dir).data.topics.find((x) => x.id === b.id)!.background, true, 'kept on disk');
-    const named = await f.ask({ chat: undefined, agentConfig: '评审用' });
-    const c = await f.asked();
-    assert.deepEqual(named, { topicId: c.id, title: '评审 MR', background: true, agentConfig: '评审用' });
-    assert.deepEqual(f.feishu(), []);
-  } finally {
-    f.close();
-  }
-});
-test('a topic in the background sends nothing to Feishu while its agent replies, waits on a request or in the terminal, meets a failure, is asked again, and starts again after it exited, resuming its session; what it says and meets still goes to the asking topic, whose thread names it as a topic in the background', async () => {
-  const f = await askFixture();
-  try {
-    // The asking agent is busy, so that what is given back waits for it, and its own thread shows nothing until the end.
-    f.agent.status = 'working';
-    await f.ask({ chat: undefined, agentConfig: '评审用' });
-    const b = await f.asked();
-    const heading = `[Bridge] 你在后台问的话题「评审 MR」（话题 ID ${b.id}）`;
-    const agentOf = () => f.rt.agents.find((x) => x.ref === b.agent)!;
-    agentOf().session = 'ses-1';
-    await f.says(b, 1, '结论：通过');
-    assert.deepEqual(
-      f.t.handbacks!.map((x) => x.text),
-      [`${heading}回复了：\n结论：通过`],
-    );
-    assert.deepEqual(
-      f.tasks.get(b.taskId!).outputs.map((o) => o.body),
-      [{ text: '结论：通过' }],
-      'the reply is an output of its task',
-    );
-    assert.equal(b.session?.id, 'ses-1');
-    // A request gets no card, and an agent blocked in the terminal no notice: the log says what the thread would have said.
-    agentOf().requestIds = [1];
-    f.rt.requests[b.agent] = [bash];
-    await f.topics.sync(f.m, f.list());
-    Object.assign(agentOf(), { requestIds: [], status: 'blocked', stateSeq: agentOf().stateSeq + 1 });
-    f.rt.requests[b.agent] = [];
-    await f.topics.sync(f.m, f.list());
-    await f.topics.sync(f.m, f.list());
-    assert.ok(
-      f.store.data.logs.some(
-        (l) =>
-          l.kind === '话题通知' && l.message.endsWith(`Agent ${b.agentName} 正在终端里等待操作，请到终端里打开它处理`),
-      ),
-    );
-    // A message that meets the blocked agent comes back as a failure.
-    f.rt.on.prompt = () => {
-      throw coded('agent_blocked', 'blocked');
-    };
-    const continued = await f.again({ topic: b.id, text: '继续' });
-    await f.topics.queue(b, async () => {});
-    assert.deepEqual(continued, { topicId: b.id, title: '评审 MR', background: true });
-    assert.equal(
-      f.t.handbacks!.at(-1)!.text,
-      `${heading}没能处理你的消息：Agent ${b.agentName} 正在等待确认，请到终端里打开它，处理后重发这条消息`,
-    );
-    // Its agent gone, the topic ends quietly; asked again, it starts again and resumes the session it recorded.
-    Object.assign(agentOf(), { status: 'idle', stateSeq: agentOf().stateSeq + 1 });
-    f.rt.agents = f.rt.agents.filter((x) => x.ref !== b.agent);
-    await f.topics.sync(f.m, f.list());
-    assert.equal(b.state, 'closed');
-    f.fake.sessions.push('ses-1');
-    await f.again({ topic: b.id, text: '再看一遍测试' });
-    await f.topics.queue(b, async () => {});
-    assert.equal(b.state, 'ready');
-    assert.equal((f.launched.at(-1)![1] as { resume?: string }).resume, 'ses-1');
-    assert.deepEqual(f.prompts(b.agent), ['[发起话题的 Agent] 再看一遍测试']);
-    await f.says(b, 2, '测试也没问题');
-    assert.deepEqual(f.feishu(), []);
-    // The asking agent, once free, gets all of it in order, the exit in place of the wait before it, and its own thread says that a topic in
-    // the background replied and how it went.
-    await f.free();
-    assert.deepEqual(f.prompts('a1'), [
-      [
-        `${heading}回复了：\n结论：通过`,
-        `${heading}没能处理你的消息：Agent ${b.agentName} 正在等待确认，请到终端里打开它，处理后重发这条消息`,
-        `${heading}：Agent 意外退出了，任务还没有结束。要接着做，用 norn task ask --topic ${b.id} 再问一次，Bridge 会重新启动它并恢复之前的会话。`,
-        `${heading}回复了：\n测试也没问题`,
-      ].join('\n\n'),
-    ]);
-    assert.deepEqual(f.replies, [
-      [
-        'a',
-        'oc_1',
-        'om_1',
-        notice(
-          '已把后台话题「评审 MR」的回复交给 Agent\n已把后台话题「评审 MR」的进展交给 Agent',
-          '已把后台话题「评审 MR」的回复交给 Agent 已把后台话题「评审 MR」的进展交给 Agent',
-        ),
-      ],
-    ]);
-  } finally {
-    f.close();
-  }
-});
-test('the agent of a topic in the background that waits mid-turn on a request or in the terminal, or exits or is replaced, tells the asking topic once each, saying where the owner finds it and how to go on, through the way that its replies take; a topic asked in a chat, and the end of the task, tell nothing', async () => {
-  const f = await askFixture();
-  try {
-    f.agent.status = 'working';
-    await f.ask({ chat: undefined, agentConfig: '评审用' });
-    const b = await f.asked();
-    const heading = `[Bridge] 你在后台问的话题「评审 MR」（话题 ID ${b.id}）`;
-    const waits =
-      `${heading}：Agent 正在终端里等待操作，要所有者到终端里处理。` +
-      `用 norn task agents 和 norn task history ${b.id} 查看它的情况，管理台「会话」里也能找到这个话题。`;
-    const exited = `${heading}：Agent 意外退出了，任务还没有结束。要接着做，用 norn task ask --topic ${b.id} 再问一次，Bridge 会重新启动它并恢复之前的会话。`;
-    const agentOf = () => f.rt.agents.find((x) => x.ref === b.agent)!;
-    const notices = () => (f.t.handbacks ?? []).map((x) => x.text);
-    // In the middle of a turn, a request that no card shows is a wait: told once two lists show it, and once only.
-    Object.assign(agentOf(), { status: 'working', requestIds: [1], stateSeq: agentOf().stateSeq + 1 });
-    f.rt.requests[b.agent] = [bash];
-    await f.topics.sync(f.m, f.list());
-    assert.deepEqual(notices(), []);
-    await f.topics.sync(f.m, f.list());
-    await f.topics.sync(f.m, f.list());
-    assert.deepEqual(notices(), [waits]);
-    // The asking agent gets it like a reply, once, and its thread says that the progress of the topic in the background came.
-    await f.free();
-    assert.deepEqual(f.prompts('a1'), [waits]);
-    assert.deepEqual(f.replies, [['a', 'oc_1', 'om_1', notice('已把后台话题「评审 MR」的进展交给 Agent')]]);
-    await f.free();
-    assert.deepEqual(f.prompts('a1'), [waits], 'not told twice');
-    // A wait in the terminal after the request was answered there is another one.
-    f.agent.status = 'working';
-    Object.assign(agentOf(), { status: 'blocked', requestIds: [], stateSeq: agentOf().stateSeq + 1 });
-    f.rt.requests[b.agent] = [];
-    await f.topics.sync(f.m, f.list());
-    await f.topics.sync(f.m, f.list());
-    assert.deepEqual(notices(), [waits]);
-    // Its agent replaced in the pane, the topic ends, and the exit takes the place of the wait that still waits.
-    agentOf().claimed = false;
-    await f.topics.sync(f.m, f.list());
-    assert.equal(b.state, 'closed');
-    assert.deepEqual(notices(), [exited]);
-    assert.deepEqual(
-      new Store(f.dir).data.topics.find((x) => x.id === f.t.id)!.handbacks!.map((x) => x.text),
-      [exited],
-      'kept on disk',
-    );
-    // An asking topic that ended hears nothing, as for a reply, and the log says so.
-    await f.ask({ chat: undefined, title: '再评审' });
-    const d = await f.asked();
-    f.t.state = 'closed';
-    f.rt.agents.find((x) => x.ref === d.agent)!.claimed = false;
-    await f.topics.sync(f.m, f.list());
-    assert.equal(d.state, 'closed');
-    assert.ok(
-      f.store.data.logs.some(
-        (l) =>
-          l.kind === '话题进展' && l.message === `${f.t.agentName}：话题「再评审」的进展没有交给它：这个话题已经结束`,
-      ),
-    );
-    f.t.state = 'ready';
-    f.t.handbacks = [];
-    // The end of its task is told to nobody: the asking agent has its replies.
-    f.tasks.end(b.taskId!, 'achieved', '评审完了');
-    await f.tasks.settled();
-    assert.deepEqual(notices(), []);
-    // A topic asked in a chat shows its waits and its exit in its thread, and tells the asking topic nothing of them.
-    await f.ask();
-    const c = await f.asked();
-    const agentOfC = f.rt.agents.find((x) => x.ref === c.agent)!;
-    Object.assign(agentOfC, { status: 'blocked', stateSeq: agentOfC.stateSeq + 1 });
-    await f.topics.sync(f.m, f.list());
-    await f.topics.sync(f.m, f.list());
-    agentOfC.claimed = false;
-    await f.topics.sync(f.m, f.list());
-    assert.equal(c.state, 'closed');
-    assert.deepEqual(notices(), []);
-    assert.ok(f.replies.some((r) => r[1] === 'oc_review' && JSON.stringify(r[3]).includes('正在终端里等待操作')));
-  } finally {
-    f.close();
-  }
-});
-test('a topic in the background that cannot start tells the asking topic why, and only the log keeps what its thread would have said', async () => {
-  const f = await askFixture();
-  try {
-    f.fake.fail.launch = Error('启动参数错误');
-    await f.ask({ chat: undefined });
-    const b = await f.asked();
-    assert.equal(b.state, 'failed');
-    assert.deepEqual(
-      f.t.handbacks!.map((x) => x.text),
-      [`[Bridge] 你在后台问的话题「评审 MR」（话题 ID ${b.id}）没能处理你的消息：启动失败，请在 Bridge 管理台查看原因`],
-    );
-    assert.ok(
-      f.store.data.logs.some(
-        (l) => l.kind === '话题通知' && l.message === `${b.agentName}（后台）：启动失败，请在 Bridge 管理台查看原因`,
-      ),
-    );
-    assert.deepEqual(f.feishu(), []);
-  } finally {
-    f.close();
-  }
-});
-test('a turn of a topic in the background that ends without a reply, as when its agent fails on the request at once, hands the asking topic a notice that says so, once, also after a restart', async () => {
-  const f = await askFixture();
-  try {
-    await f.ask({ chat: undefined, agentConfig: '评审用' });
-    const b = await f.asked();
-    const agentOf = () => f.rt.agents.find((x) => x.ref === b.agent)!;
-    // The agent of the asked topic ends its turn without writing a reply.
-    Object.assign(agentOf(), { status: 'idle', stateSeq: agentOf().stateSeq + 1 });
-    await f.topics.sync(f.m, f.list());
-    await f.topics.sync(f.m, f.list());
-    await f.topics.sync(f.m, f.list());
-    // The asking agent gets the notice like a reply, and its thread says that the progress of the topic in the background came. The asking
-    // topic is in a group, whose agent may not read the conversations of other agents, so the notice names no command for that.
-    const silent = `[Bridge] 你在后台问的话题「评审 MR」（话题 ID ${b.id}）：Agent 结束了一轮，没有回复。`;
-    assert.deepEqual(f.prompts('a1'), [silent]);
-    assert.deepEqual(f.replies, [['a', 'oc_1', 'om_1', notice('已把后台话题「评审 MR」的进展交给 Agent')]]);
-    // Neither later lists nor a control plane that restarted tell the same turn again.
-    await f.free();
-    const { topics } = f.restart();
-    for (let i = 0; i < 3; i++) await topics.sync(f.m, f.list());
-    assert.deepEqual(f.prompts('a1'), [silent]);
-  } finally {
-    f.close();
-  }
-});
 test('every request of the asking agent gets its own outcome: a turn that ends with a reply hands back the reply and no notice, and the next one, which ends without a reply, hands back the notice', async () => {
   const f = await askFixture();
   try {
     f.agent.status = 'working';
-    await f.ask({ chat: undefined });
+    await f.ask();
     const b = await f.asked();
     const agentOf = () => f.rt.agents.find((x) => x.ref === b.agent)!;
-    const heading = `[Bridge] 你在后台问的话题「评审 MR」（话题 ID ${b.id}）`;
+    const heading = `[Bridge] 你在「评审群」问的话题「评审 MR」（话题 ID ${b.id}）`;
     // The first turn ends with a reply, which comes with the list that shows the agent idle.
     Object.assign(agentOf(), { status: 'idle', stateSeq: agentOf().stateSeq + 1 });
     await f.says(b, 1, '结论：通过');
@@ -561,10 +320,10 @@ test('a reply that comes one list after the list that shows the turn ended, as w
   const f = await askFixture();
   try {
     f.agent.status = 'working';
-    await f.ask({ chat: undefined });
+    await f.ask();
     const b = await f.asked();
     const agentOf = () => f.rt.agents.find((x) => x.ref === b.agent)!;
-    const heading = `[Bridge] 你在后台问的话题「评审 MR」（话题 ID ${b.id}）`;
+    const heading = `[Bridge] 你在「评审群」问的话题「评审 MR」（话题 ID ${b.id}）`;
     Object.assign(agentOf(), { status: 'idle', stateSeq: agentOf().stateSeq + 1 });
     await f.topics.sync(f.m, f.list());
     await f.says(b, 1, '结论：通过');
@@ -608,49 +367,25 @@ test('a turn of a topic asked in a chat that ends without a reply tells the aski
     f.close();
   }
 });
-test('a reply of a topic in the background that is too long is cut with a note that says how to get the rest, and one that the asking topic cannot take is only logged', async () => {
+test('norn task ask --project and --agent-config start the asked work in that project and with that configuration, and the model is asked only what is left', async () => {
   const f = await askFixture();
   try {
-    f.agent.status = 'working';
-    await f.ask({ chat: undefined });
-    const b = await f.asked();
-    await f.says(b, 1, '长'.repeat(16001));
-    assert.equal(
-      f.t.handbacks![0].text,
-      `[Bridge] 你在后台问的话题「评审 MR」（话题 ID ${b.id}）回复了：\n${'长'.repeat(16000)}\n` +
-        `（回复太长，后面的内容没有交给你；需要的话用 norn task ask --topic ${b.id} 请它把后面的部分再发一次）`,
-    );
-    f.t.state = 'closed';
-    await f.says(b, 2, '又一条');
-    assert.deepEqual(f.logs(), [['info', `${f.t.agentName}：话题「评审 MR」的回复没有交给它：这个话题已经结束`]]);
-  } finally {
-    f.close();
-  }
-});
-test('norn task ask --project and --agent-config start the asked topic in that project and with that configuration, the model is asked only what is left, and the replies still come back', async () => {
-  const f = await askFixture();
-  try {
-    await f.ask({ chat: undefined, project: 'webapp', agentConfig: '评审用' });
-    const b = await f.asked();
+    const { topicId } = await f.ask({ chat: undefined, project: 'webapp', agentConfig: '评审用' });
+    await f.settle();
+    const ask = f.store.data.asks.find((a) => a.id === topicId)!;
     assert.deepEqual(
-      [b.bindingId, b.projectId, b.agentConfigId, b.machineId, b.branch, b.askedBy, b.state],
-      ['dm', 'g', 'c-review', 'm', 'feat/add-login', f.t.id, 'ready'],
+      [ask.bindingId, ask.projectId, ask.agentConfigId, ask.machineId, ask.branch, ask.asker],
+      ['dm', 'g', 'c-review', 'm', 'feat/add-login', { topic: f.t.id }],
     );
     // Only the branch was left: the model got the prompt that names a branch alone.
     assert.equal(f.naming.length, 1);
     assert.doesNotMatch(f.naming[0].prompt, /PROJECT=|AGENT=/);
     assert.ok(f.store.data.logs.some((l) => l.message.includes('指定了 Agent 配置「评审用」')));
-    assert.deepEqual(f.prompts(b.agent), ['[发起话题的 Agent] 请评审 MR !12']);
-    await f.says(b, 1, '结论：通过');
-    assert.deepEqual(
-      f.t.handbacks!.map((x) => x.text),
-      [`[Bridge] 你在后台问的话题「评审 MR」（话题 ID ${b.id}）回复了：\n结论：通过`],
-    );
     // A configuration alone leaves the project to the model.
     f.naming.length = 0;
-    await f.ask({ chat: undefined, agentConfig: 'machine-b · Claude' });
-    const alone = await f.asked();
-    assert.equal(alone.agentConfigId, 'c');
+    const alone = await f.ask({ chat: undefined, agentConfig: 'machine-b · Claude' });
+    await f.settle();
+    assert.equal(f.store.data.asks.find((a) => a.id === alone.topicId)!.agentConfigId, 'c');
     assert.match(f.naming[0].prompt, /PROJECT=/);
     assert.doesNotMatch(f.naming[0].prompt, /AGENT=/);
     // A group works in its own project and with its own configuration, which may be named.
@@ -702,6 +437,7 @@ test("norn task ask refuses, before anything is posted and with nothing left beh
     await assert.rejects(f.ask({ chat: undefined }), /没有可用的单聊.*--chat/s);
     assert.deepEqual(f.posted, []);
     assert.equal(f.store.data.topics.length, held);
+    assert.deepEqual(f.store.data.asks, []);
   } finally {
     f.close();
   }

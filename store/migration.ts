@@ -6,7 +6,18 @@ import { permissionMode } from '../capabilities/agent-spec.ts';
 import { repoKey, repoName, repoUrl, uniqueName } from '../topics/projects.ts';
 import { boundConclusion } from '../schedules/schedules.ts';
 import type { Store } from './core.ts';
-import type { ActiveRun, AgentConfig, Binding, Kind, Machine, PermissionMode, Project, Topic } from './state.ts';
+import type {
+  ActiveRun,
+  AgentConfig,
+  Ask,
+  Asker,
+  Binding,
+  Kind,
+  Machine,
+  PermissionMode,
+  Project,
+  Topic,
+} from './state.ts';
 // The migrations of the state file, each from the shape that an earlier version wrote. The control plane runs those of the load in order
 // (see server.ts), each on what the one before left: the migration of a file from before projects and agent configurations (see Binding,
 // Project and AgentConfig in state.ts) runs in two steps, migrateBindings when the control plane loads the state, and convertAdopted for each
@@ -292,6 +303,69 @@ export function migrateScheduleRuns(store: Store, abandon: (machine: string, ref
   if (interrupted) parts.push(`${interrupted} 个没法接着跟进，会记为中断`);
   if (handedOver) parts.push(`${handedOver} 个的 Agent 已经绑定到话题，记为完成`);
   store.log('数据迁移', `定时任务正在进行的独立运行有 ${schedules.length} 个来自会话层之前的版本：${parts.join('，')}`);
+}
+// A topic as the versions before background asks wrote one that norn task ask opened without a chat: it ran in the background, without a
+// thread, and its replies went to the topic that asked it (askedBy), itself possibly another such topic.
+type TopicBeforeAsks = Topic & { background?: true };
+// Migrates the topics in the background that a version before background asks wrote into background asks (see asks/asks.ts), when the
+// control plane starts, before the topics load, in one save with a log line; the state file as that version wrote it is kept once as
+// state.json.before-asks. Each becomes an ask under its id, which is also the id of its workspace, with what it was routed to and the
+// conversation of its agent, for the console's transcript; its asker is the topic that asked it, or the session of the ask that a topic in
+// the background that asked it becomes. A topic whose agent was busy or starting cannot go on, since the session layer cannot take over an
+// agent in the middle of its work: it becomes an ask that starts without a session, which Asks.start fails as interrupted, telling its
+// asker. Any other becomes a closed ask, which cannot be continued; its workspace is removed unless the topic never had one or it was
+// removed already. The agent that a ready topic still had goes to abandon(machine, ref), which has the runtime close it (see
+// PolledRuntimes.abandon). The topic goes from the topics; what other topics hold of it, such as an askedBy that names it, is left, and
+// finds no topic. Run again, it finds nothing to do.
+export function migrateBackgroundTopics(store: Store, abandon: (machine: string, ref: string) => void, now = Date.now) {
+  const old = (store.data.topics as TopicBeforeAsks[]).filter((t) => t.background);
+  if (!old.length) return;
+  keepCopy(store, '.before-asks');
+  const backgroundIds = new Set(old.map((t) => t.id));
+  let interrupted = 0;
+  for (const t of old) {
+    const asker: Asker | undefined = t.askedBy
+      ? backgroundIds.has(t.askedBy)
+        ? { session: t.askedBy }
+        : { topic: t.askedBy }
+      : undefined;
+    const working = t.state === 'starting' || Boolean(t.held?.length) || (t.state === 'ready' && !t.idleSince);
+    const config = store.data.agentConfigs.find((c) => c.id === t.agentConfigId);
+    const kind = (t.adopted?.kind ?? config?.kind) as Kind | undefined;
+    const ask: Ask = {
+      id: t.id,
+      title: t.title,
+      ...(asker && { asker }),
+      bindingId: t.bindingId,
+      appId: t.appId,
+      ...(t.opener && { opener: t.opener }),
+      ...(t.projectId && { projectId: t.projectId }),
+      ...(t.agentConfigId && { agentConfigId: t.agentConfigId }),
+      ...(t.machineId && { machineId: t.machineId }),
+      ...(t.branch && { branch: t.branch }),
+      ...(t.cwd && { cwd: t.cwd }),
+      state: working ? 'starting' : 'closed',
+      askers: working && asker ? { [t.id]: asker } : {},
+      ...(kind && { kind }),
+      ...(t.session?.id && { conversation: t.session.id }),
+      createdAt: t.createdAt,
+      lastInputAt: t.createdAt,
+    };
+    if (working) {
+      interrupted += 1;
+    } else {
+      ask.closedAt = t.endedAt ?? now();
+      if (t.routed && !t.swept && t.cwd) ask.releasing = true;
+    }
+    if (['starting', 'ready'].includes(t.state) && t.agent) abandon(t.machineId, t.agent);
+    store.data.asks.push(ask);
+  }
+  store.data.topics = store.data.topics.filter((t) => !backgroundIds.has(t.id));
+  store.save();
+  store.log(
+    '数据迁移',
+    `后台话题有 ${old.length} 个来自后台调用之前的版本，已改为后台调用：${interrupted} 个正在进行，会记为中断并告诉提请求的 Agent，其余记为已结束`,
+  );
 }
 // Copies the state file of store, as it is, to the same name with suffix, the first time only: the old version cannot read what a migration
 // writes, and the first save follows at once. A copy that fails is logged, and the migration goes on.

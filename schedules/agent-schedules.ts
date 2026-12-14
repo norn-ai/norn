@@ -4,7 +4,7 @@ import { isMode, isMessageSchedule, short, triggerOf } from './schedules.ts';
 import { pendingCard, settledCard } from '../feishu/schedule-cards.ts';
 import { fits } from '../feishu/message-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
-import { refuseInBackground } from '../topics/background.ts';
+import { askRefusal } from '../asks/asks.ts';
 import { callerRef } from '../sessions/owners.ts';
 import type { Store } from '../store/core.ts';
 import type { App, Machine, Topic, Proposal, Submission, Schedule, Run, TriggerKind } from '../store/state.ts';
@@ -119,12 +119,11 @@ export class AgentSchedules {
   async call(m: Machine, op: string, request: unknown): Promise<Answers[keyof Answers]> {
     if (!oneOf(ops, op)) throw Error('未知的操作：' + op);
     if (!isRecord(request)) throw Error('请求内容无效');
-    if (op === 'send') {
-      const owner = this.ownerOf(m.id, callerRef(m, request, 'norn schedule'));
-      return this.schedules.sendFromRun(owner, request.text);
-    }
+    const owner = this.ownerOf(m.id, callerRef(m, request, 'norn schedule'));
+    // The agent of a background ask has no thread for the cards of a schedule, nor a run to send from.
+    if (owner?.kind === 'ask') throw askRefusal('norn schedule');
+    if (op === 'send') return this.schedules.sendFromRun(owner, request.text);
     const t = await this.topics.caller(m, request, 'norn schedule');
-    refuseInBackground(t, 'norn schedule');
     return this[op](t, request);
   }
   // A ready topic belongs to a binding (see Lifecycle.unbind).

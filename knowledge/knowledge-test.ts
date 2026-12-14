@@ -823,6 +823,7 @@ function agentFixture() {
       owner?.kind === 'topic' ? store.data.topics.find((t) => t.id === owner.topicId) : undefined,
     activeRun: (owner) =>
       owner?.kind === 'schedule-run' ? store.data.schedules.find((s) => s.id === owner.scheduleId) : undefined,
+    askOf: () => undefined,
     messageTime: (_topic, messageId) => (messageId === 'om_known_msg' ? 1700000555000 : undefined),
   });
 
@@ -1430,7 +1431,7 @@ test('AgentKnowledge with real Lifecycle.alive and the owner lookup of the compo
     const topics = new Topics(store, {
       ownerOf: (machineId, ref) => ownerOf(machineId, ref),
       // No session of the resident agent opens here, so nothing reads what waits on the owner.
-      waiting: () => ({ onOwner: { items: [], more: 0 }, ownerOn: { items: [], more: 0 } }),
+      waiting: async () => ({ onOwner: { items: [], more: 0 }, ownerOn: { items: [], more: 0 } }),
       runtime,
       tasks,
       storeFile: async () => '',
@@ -1497,6 +1498,7 @@ test('AgentKnowledge with real Lifecycle.alive and the owner lookup of the compo
       ownerOf,
       liveTopic: (owner) => topics.liveTopic(owner),
       activeRun: (owner) => schedules.activeRun(owner),
+      askOf: () => undefined,
     });
 
     // 1. Dead topic: agent is no longer in runtime list, so lifecycle.alive ends it and rejects caller.

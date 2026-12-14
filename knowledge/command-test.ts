@@ -85,6 +85,7 @@ async function cliFixture() {
     liveTopic: async (owner) =>
       owner?.kind === 'topic' ? store.data.topics.find((t) => t.id === owner.topicId) : undefined,
     activeRun: () => undefined,
+    askOf: () => undefined,
   });
 
   const peer: Peer<ControlApi> = {

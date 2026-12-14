@@ -8,7 +8,7 @@ import { AgentSchedules } from '../schedules/agent-schedules.ts';
 import { AgentKnowledge } from '../knowledge/agent-knowledge.ts';
 import { KnowledgeStore } from '../knowledge/knowledge.ts';
 import { ownerLookup } from './owners.ts';
-import { assert, coded, daily, fixtureApp, scheduleFixture, waitingOf } from '../testing/fixtures.ts';
+import { assert, coded, daily, fixtureApp, noAsks, scheduleFixture, waitingOf } from '../testing/fixtures.ts';
 import type { Thrown } from '../testing/fixtures.ts';
 
 // Who holds an agent: a topic, a run of an automation task or a run that a service asked for through the interface. The agent commands of
@@ -37,6 +37,7 @@ async function commandsFixture() {
   f.topics.ownerOf = ownerOf;
   const history = new AgentHistory(f.store, {
     topics: f.topics,
+    asks: { described: async () => undefined, transcriptOf: async () => undefined },
     tasks: f.tasks,
     agentsOf: () => f.rt.agents,
     online: f.deps.online,
@@ -56,6 +57,7 @@ async function commandsFixture() {
     waiting: waitingOf(f),
     runs: f.schedules,
     sessions: f.sessions,
+    asks: noAsks,
     ownerOf,
     app: f.deps.app,
     online: f.deps.online,
@@ -75,6 +77,7 @@ async function commandsFixture() {
     ownerOf,
     liveTopic: (owner) => f.topics.liveTopic(owner),
     activeRun: (owner) => f.schedules.activeRun(owner),
+    askOf: () => undefined,
   });
   const { id } = await apiRuns.submit({ config: f.config.name, prompt: '按要求处理这一段' });
   await apiRuns.started(id);

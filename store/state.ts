@@ -3,6 +3,7 @@ import type { Cot } from '../feishu/cot.ts';
 import type { Outcome } from '../tasks/task-types.ts';
 import type { CallNotice } from '../machines/link.ts';
 import type { Message } from '../topics/inbound.ts';
+import type { SessionReport } from '../sessions/session-types.ts';
 // What Bridge keeps in its state file, collection by collection (see Store in core.ts). Types only: every module that reads or writes a
 // collection takes its shape from here.
 
@@ -147,10 +148,6 @@ export type EndRequest = { outcome: Outcome; reason: string; stateSeq: number | 
 // that gets more than one such message before it answers the first keeps every sender's id, in the order the messages came, and answers
 // them in that order. This is besides askedBy, which a topic with one answers every later reply to for as long as it is asked, whether or
 // not it also owes a reply here (see Topics.handbackTargets).
-// A topic that norn task ask opened without naming a chat runs in the background: it has no thread in Feishu, so it has no root (rootId
-// is empty, and so is the id of each message that its agent gets), and nothing of it goes to Feishu: its replies and failures go only to
-// the topic that asked it. It belongs to the binding of the owner's direct chat, which routes it as it routes a topic of that chat (see
-// AgentTasks.ask), and the console shows it with the topic that asked it. A topic of before it has none and has a thread.
 // A topic that is one day's session of the resident agent of a direct chat has resident (see Resident). openedBy names the topic whose
 // agent opened this one with norn task open: that topic hears when the task of this one ends, its agent waits in the terminal, exits,
 // cannot start or ends a turn without a reply (see Handovers.tellProgress), and norn task list and the first prompt of a resident session
@@ -201,7 +198,6 @@ export type Topic = {
   contextAt?: number;
   askedBy?: string;
   pendingHandbacks?: string[];
-  background?: true;
   handbacks?: Handback[];
   resident?: Resident;
   openedBy?: string;
@@ -456,6 +452,41 @@ export type ApiRun = {
   conversation?: string;
   releasing?: true;
 };
+// Who asked a background ask, and so gets the outcomes of what it asked (see asks/asks.ts): a topic, which the outcomes reach through
+// Topics until topics are sessions, or a session, which the session layer hands them to.
+export type Asker = { topic: string } | { session: string };
+// A request of norn task ask without a chat, which a session of its own runs in the background (see asks/asks.ts). id is also the id of its
+// session and of its workspace. asker is who asked first (none for one that the update from background topics found without one); it routes
+// on the binding of the owner's direct chat bindingId, of app appId, with the opener of the asker. text is the request until its session has
+// it. projectId, agentConfigId, machineId and branch are what routing decided, cwd the directory of its workspace once it is prepared.
+// askers names who gets the outcomes of each input that has none yet, by the id of the input; cursor is how far the reading of the events of
+// its session got. kind, machineId and conversation are kept for its transcript once the session is gone, and report, the latest report of
+// its session, for the console. releasing: its workspace waits to be removed. lastInputAt is when it last got something to do.
+export type Ask = {
+  id: string;
+  title: string;
+  asker?: Asker;
+  bindingId: string;
+  appId: string;
+  opener?: Person;
+  text?: string;
+  projectId?: string;
+  agentConfigId?: string;
+  machineId?: string;
+  branch?: string;
+  cwd?: string;
+  state: 'starting' | 'open' | 'failed' | 'closed';
+  error?: string;
+  askers: Record<string, Asker>;
+  cursor?: string;
+  kind?: Kind;
+  conversation?: string;
+  report?: SessionReport;
+  releasing?: true;
+  createdAt: number;
+  lastInputAt: number;
+  closedAt?: number;
+};
 // The index entry of a skill of the platform (see skills.ts).
 export type Skill = { name: string; description: string; preload: boolean; digest: string };
 export type Log = { at: number; kind: string; message: string; level: 'info' | 'error' };
@@ -471,6 +502,7 @@ export type State = {
   bindings: Binding[];
   topics: Topic[];
   schedules: Schedule[];
+  asks: Ask[];
   skills: Skill[];
   logs: Log[];
   notices: KeptNotice[];

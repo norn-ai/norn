@@ -8,15 +8,14 @@ export type Failure = (text: string, cause?: Error & { code?: string }) => Promi
 // What a new topic may get besides its title and its message (see Topics.newTopic).
 export type TopicFields = Pick<
   Topic,
-  'openKey' | 'opener' | 'askedBy' | 'background' | 'openedBy' | 'resident' | 'projectId' | 'agentConfigId'
+  'openKey' | 'opener' | 'askedBy' | 'openedBy' | 'resident' | 'projectId' | 'agentConfigId'
 >;
 
 // A message that the agent of a topic gets: a person's (see Platforms.receive) or the task of a schedule's run (see schedules.ts). A message
 // of a person on the bot path has its sender, which the prompt names (see Topics.forward). A message that the agent of an asking topic sends
 // into the topic it asked, with norn task ask, is fromAsker true, and the prompt carries askerTag instead of a sender. A message that
 // norn task ask --topic sends into a topic that did not ask it (see AgentTasks.continueAsked) is fromAsker with the title of the sender's
-// topic, which the prompt names instead, since the target did not open that topic and must not be told that it did. A message of a topic in
-// the background (see Topic.background) is no message of Feishu, and its messageId is empty.
+// topic, which the prompt names instead, since the target did not open that topic and must not be told that it did.
 export type Message = Pick<NormalizedMessage, 'messageId' | 'content'> & {
   resources?: ResourceDescriptor[];
   sender?: Person;

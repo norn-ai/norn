@@ -120,8 +120,8 @@ export class Lifecycle {
 
   // Ends ready topic t, whose agent is gone: an adopted topic and one of before the projects say so in their thread, any other one ends
   // quietly, and the next message starts it again (see continuable). An agent that went before its task ended went unexpectedly, which the
-  // topic that opened this one, or asked it in the background, hears of (see Handovers.tellProgress); an end that the agent asked for in its
-  // last turn is applied first (see end).
+  // topic that opened this one hears of (see Handovers.tellProgress); an end that the agent asked for in its last turn is applied first (see
+  // end).
   async lost(a: App, t: Topic) {
     const text = t.adopted ? adoptedGone : t.routed ? undefined : endedNotice;
     await this.end(a, t, text, 'Agent 会话已退出');
@@ -210,8 +210,7 @@ export class Lifecycle {
   }
 
   // The agent of topic t is not idle: a list showed it otherwise, or Bridge gave it something to do (see Topics.turnStarted).
-  // A prompt says so by itself, since a list right after it may still show the agent as it was before, and a topic in the background has
-  // no COT or reaction that would show the turn.
+  // A prompt says so by itself, since a list right after it may still show the agent as it was before.
   notIdle(t: Topic) {
     if (!t.idleSince) return;
     delete t.idleSince;
@@ -496,8 +495,7 @@ export class Lifecycle {
   routeResident(t: Topic): Routed {
     const config = residentConfig(this.deps.store.data, this.deps.online, t.agentConfigId!);
     const project = this.projectOf(t);
-    const { topics, schedules } = this.deps.store.data;
-    const branch = hasBranch(project) ? freeBranch(randomBranch('resident'), t, topics, schedules) : undefined;
+    const branch = hasBranch(project) ? freeBranch(randomBranch('resident'), t, this.deps.store.data) : undefined;
     this.deps.update(t, { routed: true, machineId: config.machineId, ...(branch && { branch }) });
     return { project, branch, config, choice: 'fixed' };
   }

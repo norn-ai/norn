@@ -1,4 +1,5 @@
 import type {
+  Ask,
   Machine,
   Binding,
   Project,
@@ -12,6 +13,7 @@ import type {
   TriggerKind,
 } from '../store/state.ts';
 import type { TranscriptEntry } from '../machines/link.ts';
+import type { SessionReport, SessionStatus } from '../sessions/session-types.ts';
 import type { ListedAgent } from '../machines/runtime.ts';
 import type { ClientStatus } from '../machines/clients.ts';
 import type { Platforms } from '../feishu/platform.ts';
@@ -83,6 +85,24 @@ export type ConsoleTopicDetail = {
   feishuUrlKind?: 'thread' | 'chat';
   transcript: TopicTranscript;
 };
+// A background ask (see asks/asks.ts) as the console lists it: its title and the title of who asked it, while that is there, how it stands
+// (state, and while it is open the status of its session), the latest report of its session, and when it began and last did something.
+export type ConsoleAsk = {
+  id: string;
+  title: string;
+  askerTitle?: string;
+  bindingId: string;
+  state: Ask['state'];
+  error?: string;
+  status?: SessionStatus;
+  report?: SessionReport;
+  createdAt: number;
+  lastActiveAt: number;
+  closedAt?: number;
+};
+// Full detail of a background ask returned by GET /api/asks/detail?id=<ask id>: what the list shows of it, and the latest of its
+// conversation, read from its machine.
+export type ConsoleAskDetail = ConsoleAsk & { transcript: TopicTranscript };
 // A project tells whether it adopted a directory (a migrated project), never which: the machines decide where a project's files are.
 export type ConsoleProject = Omit<Project, 'adopted'> & { adopted: boolean };
 export type ConsoleRun = Run;
@@ -112,6 +132,7 @@ export type ConsoleState = {
   bindings: Binding[];
   skills: Skill[];
   topics: ConsoleTopic[];
+  asks: ConsoleAsk[];
   schedules: ConsoleSchedule[];
   logs: Log[];
 };

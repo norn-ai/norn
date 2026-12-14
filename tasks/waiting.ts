@@ -1,14 +1,14 @@
 import { callerRef } from '../sessions/owners.ts';
 import { openToMembers } from '../topics/access.ts';
 import type { Store } from '../store/core.ts';
-import type { Machine, Topic } from '../store/state.ts';
+import type { Ask, Machine, Topic } from '../store/state.ts';
 import type { Owner, OwnerLookup } from '../sessions/owners.ts';
 import type { AgentRequestFields } from './agent-tasks.ts';
 
 // What waits on the owner, and what the owner waits on: what norn task waiting tells an agent. Each kind of item is found by the module that
 // keeps its records, which answers for those records alone: the drafts by Messages, the request cards and the agents stuck in their terminal
-// by RequestCards, the schedules that wait for a click by AgentSchedules, and the open topics of the owner's direct chats and the requests
-// of norn task ask by Handovers. The composition root hands their answers to Waiting (see server.ts), which puts them together. Nothing here
+// by RequestCards, the schedules that wait for a click by AgentSchedules, the open topics of the owner's direct chats and the requests of
+// norn task ask in a chat by Handovers, and the requests of norn task ask in the background by Asks. The composition root hands their answers to Waiting (see server.ts), which puts them together. Nothing here
 // is stored: the view comes from the records on every call, so it can never disagree with them, and it holds no rule of when to remind the
 // owner of anything: the agent that reads it judges that. What the agent reads of it are the lines of waiting-lines.ts, which the command
 // line loads without this module.
@@ -51,18 +51,19 @@ export type OnOwner = DraftWait | RequestWait | BlockedWait | ProposalWait;
 // What the owner waits on, as the module that keeps its record finds it, at topic topic:
 // - the topic, one of a direct chat of the owner whose task has not ended: what its agent is doing (see statusWords in opened-topics.ts) and
 //   when it last did something;
-// - a request that the agents of the topics askers made of it with norn task ask, whose answer has not come back: what its agent is doing,
-//   and since when, the last time that something was given to it.
+// - a request that the agents of askers, topics or background asks, made of it with norn task ask, whose answer has not come back: what its
+//   agent is doing, and since when, the last time that something was given to it. A request in the background is at its background ask
+//   (see asks/asks.ts) instead of a topic.
 export type OpenTopic = { kind: 'topic'; topic: Topic; status: string; activeAt: number };
-export type UnansweredAsk = { kind: 'ask'; topic: Topic; askers: Topic[]; status: string; since: number };
+export type UnansweredAsk = { kind: 'ask'; topic: Topic | Ask; askers: (Topic | Ask)[]; status: string; since: number };
 export type OwnerOn = OpenTopic | UnansweredAsk;
 
-// A topic as the view names it: its id, which norn task history and ask --topic take, its title, and the name of its chat, which is empty
-// for a topic in the background (see Topic.background).
+// A topic or a background ask as the view names it: its id, which norn task history and ask --topic take, its title, and the name of its
+// chat, which is empty for a background ask.
 export type Place = { topicId: string; title: string; chat: string };
 // An item as the view shows it: its topics named by their places.
 export type Shown<T> = T extends unknown
-  ? Omit<T, 'topic' | 'askers'> & { topic: Place } & (T extends { askers: Topic[] } ? { askers: Place[] } : unknown)
+  ? Omit<T, 'topic' | 'askers'> & { topic: Place } & (T extends { askers: unknown[] } ? { askers: Place[] } : unknown)
   : never;
 // One group of the view: at most maxListed items, and how many more there are.
 export type Listed<T> = { items: Shown<T>[]; more: number };
@@ -72,11 +73,12 @@ export type WaitingView = { onOwner: Listed<OnOwner>; ownerOn: Listed<OwnerOn> }
 // How many items of each group the view lists, so that what an agent reads of it stays short.
 const maxListed = 20;
 
-// The sources of each group, asked in their order (see server.ts); ownerOf tells who holds an agent (see sessions/owners.ts), and
-// readyTopic(owner) is the ready topic that owner names, if any (see Topics.readyTopic).
+// The sources of each group, asked in their order (see server.ts), each of which may answer at once or later; ownerOf tells who holds an
+// agent (see sessions/owners.ts), and readyTopic(owner) is the ready topic that owner names, if any (see Topics.readyTopic).
+type Source<T> = () => T[] | Promise<T[]>;
 type Deps = {
-  onOwner: (() => OnOwner[])[];
-  ownerOn: (() => OwnerOn[])[];
+  onOwner: Source<OnOwner>[];
+  ownerOn: Source<OwnerOn>[];
   ownerOf: OwnerLookup;
   readyTopic: (owner: Owner | undefined) => Topic | undefined;
 };
@@ -91,42 +93,43 @@ export class Waiting {
   }
 
   // The view: the items of the sources whose topics all count (see counts), each group newest first.
-  view(): WaitingView {
-    return { onOwner: this.listed(this.deps.onOwner), ownerOn: this.listed(this.deps.ownerOn) };
+  async view(): Promise<WaitingView> {
+    return { onOwner: await this.listed(this.deps.onOwner), ownerOn: await this.listed(this.deps.ownerOn) };
   }
 
   // norn task waiting from the agent of request on machine m: the view, for an agent that may read it (see allowCaller).
-  read(m: Machine, request: AgentRequestFields): WaitingView {
+  read(m: Machine, request: AgentRequestFields): Promise<WaitingView> {
     this.allowCaller(m, request);
     return this.view();
   }
 
   // Throws unless the agent of request on machine m may read the view: the agent of a ready topic of the owner's direct chat, which includes
   // every session of the resident agent, or of a group whose binding lets only the owners @ the bot. Whatever an agent reads may go where
-  // its output goes: the agent of a group open to its members posts where every member reads it, that of a topic in the background answers
-  // the agent that asked it, that of an automation run posts into the chat of its task, and that of a run through the interface answers the
-  // service that asked for it. An agent that no topic holds has no output that Bridge knows of.
+  // its output goes: the agent of a group open to its members posts where every member reads it, that of a background ask answers the agent
+  // that asked it, that of an automation run posts into the chat of its task, and that of a run through the interface answers the service
+  // that asked for it. An agent that no topic holds has no output that Bridge knows of.
   allowCaller(m: Machine, request: AgentRequestFields) {
     const owner = this.deps.ownerOf(m.id, callerRef(m, request, 'norn task'));
     if (owner?.kind === 'schedule-run') throw refusal('自动化任务运行里', '发到自动化任务的聊天里');
     if (owner?.kind === 'api-run') throw refusal('接口运行里', '交给发起运行的服务');
+    if (owner?.kind === 'ask') throw refusal('后台会话里', '交给提请求的 Agent');
     const topic = this.deps.readyTopic(owner);
     if (!topic) throw Error(noTopic);
-    if (topic.background) throw refusal('后台话题里', '交给提请求的 Agent');
     if (!this.counts(topic)) throw refusal('群成员都能 @机器人 的群的话题里', '群里的每个成员看到');
   }
 
-  // Whether topic t is a source of the view: its binding is there and lets only the owners @ the bot.
-  counts(t: Topic) {
+  // Whether topic or background ask t is a source of the view: its binding is there and lets only the owners @ the bot.
+  counts(t: Topic | Ask) {
     const binding = this.store.data.bindings.find((b) => b.id === t.bindingId);
     return Boolean(binding) && !openToMembers(binding!);
   }
 
   // The items of sources whose topics all count, the newest first and those without a time before the rest (what holds an agent now), at
   // most maxListed of them.
-  listed<T extends OnOwner | OwnerOn>(sources: (() => T[])[]): Listed<T> {
-    const items = sources
-      .flatMap((source) => source())
+  async listed<T extends OnOwner | OwnerOn>(sources: Source<T>[]): Promise<Listed<T>> {
+    const answers = await Promise.all(sources.map((source) => source()));
+    const items = answers
+      .flat()
       .filter((item) => topicsOf(item).every((t) => this.counts(t)))
       .sort(newestFirst);
     const shown = items.slice(0, maxListed).map((item) => this.shown(item));
@@ -140,8 +143,8 @@ export class Waiting {
     return { ...fields, topic: this.place(topic), ...askers } as Shown<T>;
   }
 
-  place(t: Topic): Place {
-    const chat = t.background ? '' : (this.store.data.bindings.find((b) => b.id === t.bindingId)?.name ?? '');
+  place(t: Topic | Ask): Place {
+    const chat = 'askers' in t ? '' : (this.store.data.bindings.find((b) => b.id === t.bindingId)?.name ?? '');
     return { topicId: t.id, title: t.title, chat };
   }
 }

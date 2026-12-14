@@ -10,7 +10,7 @@ import type { OnOwner, OwnerOn, Place, Shown, WaitingView } from './waiting.ts';
 export function waitingLines(view: WaitingView, now: number) {
   const time = (at: number) => wallTime(at, now);
   const onOwner = (item: Shown<OnOwner>) => {
-    const topic = `话题${placeText(item.topic)}`;
+    const topic = placeText(item.topic);
     switch (item.kind) {
       case 'blocked':
         return `${topic}的 Agent 正在终端里等待操作，要所有者到终端里处理。`;
@@ -28,9 +28,9 @@ export function waitingLines(view: WaitingView, now: number) {
     }
   };
   const ownerOn = (item: Shown<OwnerOn>) => {
-    const topic = `话题${placeText(item.topic)}`;
+    const topic = placeText(item.topic);
     if (item.kind === 'topic') return `${topic}：${item.status}，最近活动 ${time(item.activeAt)}。`;
-    const askers = item.askers.map((asker) => `话题${placeText(asker)}的 Agent`).join('、');
+    const askers = item.askers.map((asker) => `${placeText(asker)}的 Agent`).join('、');
     return `${askers} 请${topic}做的事还没有回复：${item.status}，最近一次交给它消息是 ${time(item.since)}。`;
   };
   return [group('在等所有者处理的事', view.onOwner, onOwner), group('所有者在等的事', view.ownerOn, ownerOn)].join(
@@ -38,9 +38,9 @@ export function waitingLines(view: WaitingView, now: number) {
   );
 }
 
-// A topic in a line of the view: its title, then its chat, or that it runs in the background, and its id.
+// A topic in a line of the view, by its title, its chat and its id; a background ask, which has no chat, by its title and its id.
 const placeText = ({ topicId, title, chat }: Place) =>
-  `「${title}」（${chat ? `在「${chat}」` : '后台'}，话题 ID ${topicId}）`;
+  chat ? `话题「${title}」（在「${chat}」，话题 ID ${topicId}）` : `后台会话「${title}」（ID ${topicId}）`;
 
 // One group of the view under its heading, a line per item, and how many more there are; or that there is nothing.
 function group<T>(heading: string, { items, more }: { items: T[]; more: number }, line: (item: T) => string) {

@@ -194,13 +194,8 @@ export function topicStatus(state: string) {
   return { tone, label };
 }
 
-// Where a topic comes from, as the session list and detail name it: the binding of its chat, or, for a topic that an agent asked in the
-// background and that no chat shows, that it is such a call and which topic asked it.
-export function topicSource(topic: ConsoleTopic, topics: ConsoleTopic[], bindings: Binding[]) {
-  if (topic.background) {
-    const asker = topics.find((t) => t.id === topic.askedBy);
-    return asker ? `后台调用 · 由「${asker.title}」发起` : '后台调用';
-  }
+// Where a topic comes from, as the session list and detail name it: the binding of its chat.
+export function topicSource(topic: ConsoleTopic, bindings: Binding[]) {
   return bindings.find((b) => b.id === topic.bindingId)?.name || topic.chatId;
 }
 
@@ -446,6 +441,7 @@ export function knowledgeActorLabel(actor: KnowledgeActor): string {
     const run = actor.run != null ? `（第 ${actor.run} 次）` : '';
     return actor.chatName ? `${actor.chatName} 自动化任务${run}` : `自动化任务${run}`;
   }
+  if (actor.kind === 'ask') return `后台调用「${actor.title}」`;
   return actor.source ? `导入（${actor.source}）` : '导入';
 }
 

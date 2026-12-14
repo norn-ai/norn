@@ -130,14 +130,11 @@ test('the reply of the resident agent is changed the same way, whether it quotes
   }
 });
 
-test('a notice is posted as written, and the reply of a topic in the background reads no file', async () => {
+test('a notice is posted as written', async () => {
   const f = await readyTopic();
   try {
     f.fake.images['/work/a.png'] = png;
     await f.topics.notify(f.deps.app(f.t.appId), f.t, '![x](/work/a.png)');
-    assert.deepEqual(f.imageReads, []);
-    f.topics.update(f.t, { background: true });
-    assert.equal(await f.topics.relay(f.t, { text: '![x](/work/a.png)', truncated: false }), undefined);
     assert.deepEqual(f.imageReads, []);
   } finally {
     f.close();

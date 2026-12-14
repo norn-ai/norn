@@ -1,5 +1,5 @@
 import { title, check, answered, pending, answerOf, settled, expired, failed } from '../feishu/request-cards.ts';
-import { SteadyWatch, waits } from '../machines/agent-state.ts';
+import { SteadyWatch } from '../machines/agent-state.ts';
 import { linked } from './agent-status.ts';
 import { brief, toast } from './notices.ts';
 import type { Store } from '../store/core.ts';
@@ -94,11 +94,10 @@ export class RequestCards {
   }
 
   // A blocked agent without requests waits on something that Feishu cannot answer, such as a Codex question, any Antigravity approval or
-  // question, or a trust prompt. The agent of a topic in the background gets no cards (see hasChanges), so a request that it waits on is
-  // such a wait too. Resolves to the stateSeq of such a blocked episode once two lists in a row report it (see SteadyWatch) and no notice
-  // covers it yet, else to nothing.
+  // question, or a trust prompt. Resolves to the stateSeq of such a blocked episode once two lists in a row report it (see SteadyWatch) and
+  // no notice covers it yet, else to nothing.
   blocked(t: Topic, agent: AgentState | undefined, ids: number[]) {
-    const unanswered = agent && (t.background ? waits(agent) : agent.status === 'blocked' && !ids.length);
+    const unanswered = agent && agent.status === 'blocked' && !ids.length;
     const seq = unanswered ? agent.stateSeq : undefined;
     if (!this.blockedWatch.confirmed(t.id, seq)) return;
     return t.blockedSeq !== seq ? seq : undefined;
@@ -114,10 +113,8 @@ export class RequestCards {
     return ids.filter((id) => !(t.cards || []).some((c) => c.requestId === id));
   }
 
-  // Whether the cards of topic t differ from ids, the requests the agent waits on. A topic in the background has no thread to show cards in,
-  // so it never has any: its agent waits in the terminal, where the owner answers it in the pane, as for a blocked agent.
+  // Whether the cards of topic t differ from ids, the requests the agent waits on.
   hasChanges(t: Topic, ids: number[]) {
-    if (t.background) return false;
     return this.gone(t, ids).length > 0 || this.fresh(t, ids).length > 0;
   }
 

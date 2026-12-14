@@ -16,6 +16,7 @@ import {
   list,
   noRuns,
   noSessions,
+  noAsks,
   route,
 } from '../testing/fixtures.ts';
 import type { Call } from '../store/core.ts';
@@ -29,7 +30,7 @@ import type { NormalizedMessage } from '@larksuite/channel';
 // agentFixture. Its group 个人助手 (f.b) is for the owners alone; the owner's direct chat 私聊 (f.dm) and the group 需求群 (f.members), where
 // every member may @ the bot, are bound besides. Messages drafts as the owner through a fake owner channel, whose chat chat-wang is the
 // direct chat with 王五 and chat-team the group GEO 小分队. The agent run-agent does a run of an automation task and api-agent a run that a
-// service asked for through the interface. The clock is a local time, so that the times that the agent is told do not depend on the time
+// service asked for through the interface, and ask-agent is the agent of a background ask. The clock is a local time, so that the times that the agent is told do not depend on the time
 // zone of the test. f.told(agent) is what norn task waiting prints for the agent; f.start(binding, messageId, content) opens a topic there
 // as the owner and resolves to it once it is ready.
 async function waitingFixture({ judge = false } = {}) {
@@ -51,6 +52,7 @@ async function waitingFixture({ judge = false } = {}) {
     (machineId, ref) => f.schedules.holding(machineId, ref),
     (_machineId, ref) => (ref === 'run-agent' ? { kind: 'schedule-run', scheduleId: 's', run: 1 } : undefined),
     (_machineId, ref) => (ref === 'api-agent' ? { kind: 'api-run', runId: 'r' } : undefined),
+    (_machineId, ref) => (ref === 'ask-agent' ? { kind: 'ask', session: 'ask-1' } : undefined),
   ]);
   f.topics.ownerOf = ownerOf;
   const chats: Record<string, object> = {
@@ -65,6 +67,7 @@ async function waitingFixture({ judge = false } = {}) {
     tasks: f.tasks,
     topics: f.topics,
     handovers: f.topics.handovers,
+    ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
     app: (id) => f.topics.app(id),
     owner: () => f.m,
     channel: () => 'fake-chat',
@@ -97,6 +100,7 @@ async function waitingFixture({ judge = false } = {}) {
     history: agentHistoryOf(f),
     runs: noRuns,
     sessions: noSessions,
+    asks: noAsks,
     waiting,
     ownerOf,
     app: (id) => f.topics.app(id),
@@ -302,7 +306,7 @@ test('the owner waits on the topics of the owner’s direct chats whose task is 
   }
 });
 
-test('the owner waits on a request of norn task ask until the asked agent replies or ends its turn, told who asked whom and when it last got a message; a topic in the background is not one of the direct chat', async () => {
+test('the owner waits on a request of norn task ask until the asked agent replies or ends its turn, told who asked whom and when it last got a message; a topic asked in a group is not one of the direct chat', async () => {
   const f = await waitingFixture();
   try {
     const asker = await f.start(f.dm, 'om_1', '修登录');
@@ -310,6 +314,7 @@ test('the owner waits on a request of norn task ask until the asked agent replie
     f.clock.now = at(10, 10);
     const { topicId } = await f.commands.call(f.m, 'ask', {
       agent: asker.agent,
+      chat: '个人助手',
       title: '评审改动',
       text: '看一下这个改动',
     });
@@ -319,7 +324,7 @@ test('the owner waits on a request of norn task ask until the asked agent replie
       '在等所有者处理的事：没有。',
       '',
       '所有者在等的事：',
-      `- 话题「修登录」（在「私聊」，话题 ID ${asker.id}）的 Agent 请话题「评审改动」（后台，话题 ID ${asked.id}）做的事还没有回复：运行中，最近一次交给它消息是 10:10。`,
+      `- 话题「修登录」（在「私聊」，话题 ID ${asker.id}）的 Agent 请话题「评审改动」（在「个人助手」，话题 ID ${asked.id}）做的事还没有回复：运行中，最近一次交给它消息是 10:10。`,
       `- 话题「修登录」（在「私聊」，话题 ID ${asker.id}）：空闲，最近活动 10:00。`,
     ]);
     // The asked agent replies: the poll that takes the reply hands it back before any poll sees the agent idle, and the answer is back.
@@ -336,7 +341,7 @@ test('the owner waits on a request of norn task ask until the asked agent replie
     await f.commands.call(f.m, 'continue', { agent: asker.agent, topic: asked.id, text: '再看看边界情况' });
     await f.topics.queue(asked, async () => {});
     assert.deepEqual((await f.told(asker.agent)).slice(3, 4), [
-      `- 话题「修登录」（在「私聊」，话题 ID ${asker.id}）的 Agent 请话题「评审改动」（后台，话题 ID ${asked.id}）做的事还没有回复：运行中，最近一次交给它消息是 10:30。`,
+      `- 话题「修登录」（在「私聊」，话题 ID ${asker.id}）的 Agent 请话题「评审改动」（在「个人助手」，话题 ID ${asked.id}）做的事还没有回复：运行中，最近一次交给它消息是 10:30。`,
     ]);
     // Its agent ends the turn without a final reply: nothing more comes back, and nobody waits for it.
     await f.topics.sync(f.m, f.listWith(asked, { replySeq: 1, stateSeq: 10 }));
@@ -363,23 +368,20 @@ test('nothing of a group where every member may @ the bot counts: its stuck agen
   }
 });
 
-test('the agents of a group where every member may @ the bot, of a topic in the background, of an automation run, of a run through the interface and one in no topic are refused, with the reason; those of the owner’s direct chat and of a group for the owners alone may read', async () => {
+test('the agents of a group where every member may @ the bot, of a background ask, of an automation run, of a run through the interface and one in no topic are refused, with the reason; those of the owner’s direct chat and of a group for the owners alone may read', async () => {
   const f = await waitingFixture();
   try {
     const direct = await f.start(f.dm, 'om_1', '修登录');
     const group = await f.start(f.b, 'om_2', '日报');
     const members = await f.start(f.members, 'om_3', '需求评审');
     await f.topics.sync(f.m, f.listWith(direct, { status: 'idle', stateSeq: 9 }));
-    const { topicId } = await f.commands.call(f.m, 'ask', { agent: direct.agent, title: '评审改动', text: '看一下' });
-    const background = f.store.data.topics.find((t) => t.id === topicId)!;
-    await f.topics.queue(background, async () => {});
     assert.equal(
       await f.refused(members.agent),
       '群成员都能 @机器人 的群的话题里的 Agent 不能用 norn task waiting：里面有以所有者身份起草的消息和同事的名字，可能被群里的每个成员看到',
     );
     assert.equal(
-      await f.refused(background.agent),
-      '后台话题里的 Agent 不能用 norn task waiting：里面有以所有者身份起草的消息和同事的名字，可能被交给提请求的 Agent',
+      await f.refused('ask-agent'),
+      '后台会话里的 Agent 不能用 norn task waiting：里面有以所有者身份起草的消息和同事的名字，可能被交给提请求的 Agent',
     );
     assert.equal(
       await f.refused('run-agent'),
@@ -427,7 +429,7 @@ test('each group lists the newest first, what has no time before the rest, at mo
       ownerOf: () => undefined,
       readyTopic: () => undefined,
     });
-    const view = waiting.view();
+    const view = await waiting.view();
     assert.deepEqual(
       view.onOwner.items.map((item) => item.topic.topicId),
       ['s', ...Array.from({ length: 19 }, (_, i) => 'd' + (21 - i))],

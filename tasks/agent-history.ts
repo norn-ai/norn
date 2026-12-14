@@ -11,6 +11,7 @@ import type { Topics } from '../topics/topics.ts';
 import type { Tasks } from './task-core.ts';
 import type { AgentRequestFields } from './agent-tasks.ts';
 import type { OwnerLookup } from '../sessions/owners.ts';
+import type { Asks } from '../asks/asks.ts';
 
 // norn task agents and history: what an agent reads of the other agents that Bridge sees, to know what they are doing. agents lists the
 // agents of the machines whose client is online, each with the id that history takes; history reads the recent conversation of the current
@@ -22,9 +23,8 @@ import type { OwnerLookup } from '../sessions/owners.ts';
 // automation task holds, such as one in the owner's terminal, a helper of Bridge's own or the agent of a run through the interface, may too,
 // and so may a command that the runtime could not tell the agent of (a helper that runs in another session of the runtime than the client
 // drives): anything that runs as the user of the machine can read the transcript files anyway. An agent in a topic of a group chat may not,
-// whoever opened it, as the people of the group read what it posts there; nor may one of a topic in the background, which a request of
-// another agent opened and whose output goes back to that agent, or one of an automation run, whose output goes to the chat of the
-// automation task.
+// whoever opened it, as the people of the group read what it posts there; nor may the agent of a background ask, which another agent
+// asked and whose output goes back to that agent, or one of an automation run, whose output goes to the chat of the automation task.
 
 // The most entries that history reads and its default, which is also what a transcript read gives without a limit of its own.
 const historyDefault = 10;
@@ -32,8 +32,9 @@ const historyMost = 100;
 // How long the control plane waits for the client to read the transcript.
 const readTimeoutMs = 15000;
 
-// An agent as agents lists it. id is what history takes: the id of its topic when it works in one, else its machine's name and its reference
-// as the runtime gives it, joined by a slash. A topic's agent has its topic; another has its name and directory when the runtime knows them.
+// An agent as agents lists it. id is what history takes: the id of its topic when it works in one, the id of its background ask when it
+// works in one (with the ask as its topic, in the chat 后台), else its machine's name and its reference as the runtime gives it, joined by a
+// slash. A topic's agent has its topic; another has its name and directory when the runtime knows them.
 export type AgentEntry = {
   id: string;
   machine: string;
@@ -68,6 +69,8 @@ const kindName = (kind: string | undefined) => (kind && kinds[kind]) || kind || 
 
 type Deps = {
   topics: Pick<Topics, 'readyTopic'>;
+  // The background asks (see asks/asks.ts): how one stands, and where its conversation is read.
+  asks: Pick<Asks, 'described' | 'transcriptOf'>;
   // Who holds an agent (see sessions/owners.ts).
   ownerOf: OwnerLookup;
   tasks: Pick<Tasks, 'get'>;
@@ -89,12 +92,12 @@ export class AgentHistory {
     this.deps = deps;
   }
   // agents: every agent of an enabled machine whose client is online, in the order of the machines and of their lists, as agent m may list.
-  agents(m: Machine, request: AgentRequestFields): AgentsAnswer {
+  async agents(m: Machine, request: AgentRequestFields): Promise<AgentsAnswer> {
     this.allowCaller(m, request);
     const agents: AgentEntry[] = [];
     for (const machine of this.store.data.machines) {
       if (!machine.enabled || !this.deps.online(machine)) continue;
-      for (const agent of this.deps.agentsOf(machine)) agents.push(this.entry(machine, agent));
+      for (const agent of this.deps.agentsOf(machine)) agents.push(await this.entry(machine, agent));
     }
     return { agents };
   }
@@ -103,7 +106,7 @@ export class AgentHistory {
   async history(m: Machine, request: HistoryRequest): Promise<HistoryAnswer> {
     this.allowCaller(m, request);
     const limit = limitOf(request.limit);
-    const target = this.resolve(request.target);
+    const target = await this.resolve(request.target);
     if (!this.deps.online(target.machine)) throw offline(target.machine);
     let result: TranscriptResult;
     try {
@@ -134,16 +137,20 @@ export class AgentHistory {
     const topic = this.deps.topics.readyTopic(owner);
     if (topic) return this.allowTopic(topic);
     if (owner?.kind === 'schedule-run') throw refusal('自动化任务运行里', '发到自动化任务的聊天里');
+    if (owner?.kind === 'ask') throw refusal('后台会话里', '交给提请求的 Agent');
   }
   allowTopic(topic: Topic) {
     const binding = this.store.data.bindings.find((b) => b.id === topic.bindingId);
-    const refused = readingRefusal(topic, binding);
+    const refused = readingRefusal(binding);
     if (refused) throw refusal(refused.where, refused.risk);
   }
   // The agent as agents lists it, on machine m.
-  entry(m: Machine, agent: ListedAgent): AgentEntry {
+  async entry(m: Machine, agent: ListedAgent): Promise<AgentEntry> {
     const base = { machine: m.name, kind: kindName(agent.kind), status: statusWords[agent.status] };
-    const topic = this.deps.topics.readyTopic(this.deps.ownerOf(m.id, agent.ref));
+    const owner = this.deps.ownerOf(m.id, agent.ref);
+    const ask = owner?.kind === 'ask' ? await this.deps.asks.described(owner.session) : undefined;
+    if (ask) return { id: ask.id, ...base, topic: { title: ask.title, chat: '后台', topicId: ask.id, task: ask.task } };
+    const topic = this.deps.topics.readyTopic(owner);
     if (topic) {
       const chat = this.store.data.bindings.find((b) => b.id === topic.bindingId)?.name ?? '';
       return {
@@ -168,12 +175,15 @@ export class AgentHistory {
       return '';
     }
   }
-  // Where the session of the agent that id names is read: a topic's id first, else an agent's, which names its machine and its reference.
-  resolve(id: unknown) {
+  // Where the session of the agent that id names is read: a topic's id first, then a background ask's, else an agent's, which names its
+  // machine and its reference.
+  async resolve(id: unknown) {
     if (typeof id !== 'string' || !id.trim()) throw Error('需要话题 ID 或 Agent ID（norn task agents 列出的 ID）');
     const wanted = id.trim();
     const topic = this.store.data.topics.find((t) => t.id === wanted);
     if (topic) return this.ofTopic(topic);
+    const ask = await this.deps.asks.transcriptOf(wanted);
+    if (ask) return this.ofAsk(wanted, ask);
     for (const machine of this.store.data.machines) {
       const prefix = machine.name + '/';
       if (!wanted.startsWith(prefix)) continue;
@@ -190,6 +200,12 @@ export class AgentHistory {
     if (!kind || !sessionId) throw Error(`话题 ${topic.id} 的 Agent 还没有会话，没有对话可读`);
     return { id: topic.id, machine, kind, session: sessionId, cwd: topic.cwd };
   }
+  ofAsk(id: string, ask: NonNullable<Awaited<ReturnType<Asks['transcriptOf']>>>) {
+    const machine = this.store.data.machines.find((x) => x.id === ask.machineId);
+    if (!machine) throw Error(`后台会话 ${id} 所在的机器已经不存在`);
+    if (!ask.kind || !ask.conversation) throw Error(`后台会话 ${id} 的 Agent 还没有会话，没有对话可读`);
+    return { id, machine, kind: ask.kind, session: ask.conversation, cwd: ask.cwd };
+  }
   ofAgent(machine: Machine, agent: ListedAgent, id: string) {
     if (!oneOf(agentKinds, agent.kind))
       throw Error(`${id} 是 ${kindName(agent.kind)}：只能读 Claude、Codex 和 Antigravity 的对话`);
@@ -197,11 +213,10 @@ export class AgentHistory {
     return { id, machine, kind: agent.kind, session: agent.session, cwd: agent.cwd };
   }
 }
-// What keeps the agent of topic t, whose binding is binding, from reading other agents (see the top of this file): where the agent is and
+// What keeps the agent of a topic whose binding is binding from reading other agents (see the top of this file): where the agent is and
 // who might read what it says there; nothing when it may read them. A notice that names norn task history to the agent of a topic asks
 // this too (see Handovers.progressOf), so that it names the command only to an agent that may run it.
-export function readingRefusal(t: Pick<Topic, 'background'>, binding: Pick<Binding, 'chatType'> | undefined) {
-  if (t.background) return { where: '后台话题里', risk: '交给提请求的 Agent' };
+export function readingRefusal(binding: Pick<Binding, 'chatType'> | undefined) {
   if (binding?.chatType !== 'p2p') return { where: '群聊的话题里', risk: '发到群里' };
   return undefined;
 }

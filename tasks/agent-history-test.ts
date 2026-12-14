@@ -20,20 +20,25 @@ function historyOf(f: Awaited<ReturnType<typeof readyTopic>> | ReturnType<typeof
   const reads: [string, ReadParams][] = [],
     reading = { result: found('第一条', '第二条') as TranscriptResult | Error },
     scheduleAgents = new Set<string>(),
+    askAgents = new Set<string>(),
     offline = new Set<string>();
   const history = agentHistoryOf(f, {
     online: (m) => !offline.has(m.id),
-    // An agent in scheduleAgents is held by the run of a schedule, as the lookup of the composition root would find it after the topics.
-    ownerOf: (machineId, ref) =>
-      f.topics.ownerOf(machineId, ref) ??
-      (scheduleAgents.has(`${machineId}/${ref}`) ? { kind: 'schedule-run', scheduleId: 's', run: 1 } : undefined),
+    // An agent in scheduleAgents is held by the run of a schedule, and one in askAgents by a background ask, as the lookup of the
+    // composition root would find them after the topics.
+    ownerOf: (machineId, ref) => {
+      const key = `${machineId}/${ref}`;
+      if (scheduleAgents.has(key)) return { kind: 'schedule-run', scheduleId: 's', run: 1 };
+      if (askAgents.has(key)) return { kind: 'ask', session: 'ask-1' };
+      return f.topics.ownerOf(machineId, ref);
+    },
     readTranscript: async (m, params) => {
       reads.push([m.id, params]);
       if (reading.result instanceof Error) throw reading.result;
       return reading.result;
     },
   });
-  return { history, reads, reading, scheduleAgents, offline };
+  return { history, reads, reading, scheduleAgents, askAgents, offline };
 }
 // A topic in the direct chat of the owner, with a session that the transcript can be read from.
 async function directTopic() {
@@ -49,7 +54,7 @@ test('agents lists a topic agent by the id of its topic with the title, chat and
   try {
     f.rt.agents.push(listed('w9:p2', { kind: 'codex', name: 'shell helper', cwd: '/srv/tools', status: 'working' }));
     const { history } = historyOf(f);
-    const answer = history.agents(f.m, { agent: 'w9:p2' });
+    const answer = await history.agents(f.m, { agent: 'w9:p2' });
     assert.deepEqual(answer, {
       agents: [
         {
@@ -79,7 +84,7 @@ test('agents leaves out machines whose client is offline', async () => {
   try {
     const h = historyOf(f);
     h.offline.add(f.m.id);
-    assert.deepEqual(h.history.agents(f.m, {}), { agents: [] });
+    assert.deepEqual(await h.history.agents(f.m, {}), { agents: [] });
   } finally {
     f.close();
   }
@@ -147,7 +152,7 @@ test('an agent of a topic in a direct chat, one of the resident agent included, 
     const h = historyOf(f);
     for (const agent of [f.t.agent, 'w9:p2', undefined]) {
       const request = { ...(agent && { agent }), target: f.t.id };
-      assert.equal(h.history.agents(f.m, request).agents.length, 2);
+      assert.equal((await h.history.agents(f.m, request)).agents.length, 2);
       assert.equal((await h.history.history(f.m, request)).id, f.t.id);
     }
   } finally {
@@ -155,21 +160,30 @@ test('an agent of a topic in a direct chat, one of the resident agent included, 
   }
 });
 
-test('an agent of a topic in a group chat, of a topic in the background and of an automation run is refused, with the reason', async () => {
+test('an agent of a topic in a group chat, of a background ask and of an automation run is refused, with the reason', async () => {
   const f = await readyTopic();
   try {
     const h = historyOf(f);
     const request = { agent: f.t.agent, target: f.t.id };
-    assert.throws(() => h.history.agents(f.m, request), /群聊的话题里的 Agent 不能用 agents 和 history/);
+    await assert.rejects(h.history.agents(f.m, request), /群聊的话题里的 Agent 不能用 agents 和 history/);
     await assert.rejects(h.history.history(f.m, request), /群聊的话题里的 Agent 不能用 agents 和 history/);
     f.store.data.bindings[0].chatType = 'p2p';
-    f.t.background = true;
-    assert.throws(() => h.history.agents(f.m, request), /后台话题里的 Agent 不能用 agents 和 history/);
-    delete f.t.background;
-    h.history.agents(f.m, request);
-    f.rt.agents.push(listed('w9:p2', { kind: 'claude', session: 's-run' }));
+    await h.history.agents(f.m, request);
+    f.rt.agents.push(
+      listed('w9:p2', { kind: 'claude', session: 's-run' }),
+      listed('w9:p3', { kind: 'claude', session: 's-ask' }),
+    );
+    h.askAgents.add(`${f.m.id}/w9:p3`);
+    await assert.rejects(h.history.agents(f.m, { agent: 'w9:p3' }), /后台会话里的 Agent 不能用 agents 和 history/);
+    await assert.rejects(
+      h.history.history(f.m, { agent: 'w9:p3', target: f.t.id }),
+      /后台会话里的 Agent 不能用 agents 和 history/,
+    );
     h.scheduleAgents.add(`${f.m.id}/w9:p2`);
-    assert.throws(() => h.history.agents(f.m, { agent: 'w9:p2' }), /自动化任务运行里的 Agent 不能用 agents 和 history/);
+    await assert.rejects(
+      h.history.agents(f.m, { agent: 'w9:p2' }),
+      /自动化任务运行里的 Agent 不能用 agents 和 history/,
+    );
     assert.deepEqual(h.reads, []);
   } finally {
     f.close();

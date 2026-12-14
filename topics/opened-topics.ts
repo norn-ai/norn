@@ -45,12 +45,10 @@ function replyLead(reply: string) {
   return characters.slice(0, replyLeadLimit).join('') + '……';
 }
 
-// A topic as the words of what happened to it name it, for the agent that reads them: its id; whether it is in the background (see
-// Topic.background), which has no thread where the owner sees its agent wait or sends it the message that starts it again, so that the
-// words say how to look up its state and how the asking agent starts it again; and whether the agent that reads them may read the
-// conversation of the topic with norn task history (see readingRefusal in tasks/agent-history.ts), which the words of a turn without a
+// A topic as the words of what happened to it name it, for the agent that reads them: its id, and whether the agent that reads them may read
+// the conversation of the topic with norn task history (see readingRefusal in tasks/agent-history.ts), which the words of a turn without a
 // reply then name.
-export type Lookup = { topicId: string; background: boolean; history: boolean };
+export type Lookup = { topicId: string; history: boolean };
 
 // The fixed words of what happened to a topic that an agent opened or asked, as lookup names it. They repeat nothing that the chat of the
 // topic said.
@@ -59,19 +57,9 @@ export function eventWords(event: OpenedEvent, lookup: Lookup) {
     case 'ended':
       return event.outcome === 'achieved' ? '任务已完成。' : '任务已放弃。';
     case 'blocked':
-      return (
-        'Agent 正在终端里等待操作，要所有者到终端里处理。' +
-        (lookup.background
-          ? `用 norn task agents 和 norn task history ${lookup.topicId} 查看它的情况，管理台「会话」里也能找到这个话题。`
-          : '')
-      );
+      return 'Agent 正在终端里等待操作，要所有者到终端里处理。';
     case 'exited':
-      return (
-        'Agent 意外退出了，任务还没有结束。' +
-        (lookup.background
-          ? `要接着做，用 norn task ask --topic ${lookup.topicId} 再问一次，Bridge 会重新启动它并恢复之前的会话。`
-          : '所有者在那个话题里再发一条消息，Bridge 会重新启动它。')
-      );
+      return 'Agent 意外退出了，任务还没有结束。所有者在那个话题里再发一条消息，Bridge 会重新启动它。';
     case 'unstarted':
       return 'Agent 没能启动。';
     case 'silent':
@@ -101,8 +89,7 @@ function mayRead(opened: Pick<Topic, 'chatId'>, opener: OpenerChat) {
 // failed. Elsewhere it says only what happened and how the task stands, with the id: the title, the reason, the reply and the start failure
 // all come from the chat of opened.
 export function openedNotice(opened: Pick<Topic, 'title' | 'id' | 'chatId'>, opener: OpenerChat, event: OpenedEvent) {
-  // A topic that norn task open opened is in a chat, never in the background.
-  const words = eventWords(event, { topicId: opened.id, background: false, history: opener.history });
+  const words = eventWords(event, { topicId: opened.id, history: opener.history });
   if (!mayRead(opened, opener)) return `[Bridge] 你在另一个聊天里开的话题（话题 ID ${opened.id}）：${words}`;
   const heading = `[Bridge] 你开的话题「${opened.title}」（话题 ID ${opened.id}）`;
   switch (event.kind) {

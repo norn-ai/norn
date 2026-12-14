@@ -163,6 +163,8 @@ export class Adoption {
       throw Error('这个 Agent 已经属于一个飞书话题，不用再绑定');
     if (owner?.kind === 'api-run')
       throw Error('这个 Agent 属于服务经接口发起的一次运行，会随这次运行一起结束，不能绑定到话题');
+    if (owner?.kind === 'ask')
+      throw Error('这个 Agent 是另一个 Agent 在后台请来的，会随这个后台会话结束，不能绑定到话题');
     const x = agents.find((y) => y.ref === agent);
     if (!x || !isOffered(x)) throw Error(`${agent} 不是能绑定的 Agent：只支持 Claude、Codex 和 Antigravity`);
     const called = nameOf(this.adoptable(m, agents), x);
