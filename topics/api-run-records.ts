@@ -9,6 +9,16 @@ import type { ApiRun } from '../store/state.ts';
 
 type Row = Record<string, any>;
 
+// The table keeps the columns of the previous version, which followed the agents of its runs itself, so that a rollback to it (norn update
+// --to an earlier release) still starts: it saves its runs with all of its columns, and reads session as the id of the agent's
+// conversation. This version only adds columns, and writes the previous version's columns so that it can read them:
+// - session is the id of the agent's conversation (conversation in a run), as it was; run_session is the run's session.
+// - agent_name, state_seq and reply_seq are the previous version's alone: this version writes an empty name and no positions.
+// - agent is the agent that the previous version recorded for a run, which is still to be closed (see ApiRuns.release).
+// - leftover is what the previous version still has to release; this version writes releasing there too, so that after a rollback the
+//   previous version removes the workspaces of the runs that were releasing, and reads it as releasing for the runs that it wrote.
+// Step 2 of the session layer, once no release before this one is rolled back to, drops agent, agent_name, state_seq, reply_seq and
+// leftover, and names session conversation and run_session session.
 const schema = `
 create table if not exists api_runs(
   id text primary key,
@@ -25,30 +35,27 @@ create table if not exists api_runs(
   failure text,
   reason text,
   agent text,
+  agent_name text not null,
   workspace_id text not null,
   cwd text,
   session text,
-  cursor text,
-  conversation text,
+  state_seq integer,
+  reply_seq integer,
   leftover integer not null default 0,
+  run_session text,
+  cursor text,
   releasing integer not null default 0);
 create index if not exists api_runs_started on api_runs(started_at);
 create index if not exists api_runs_config on api_runs(config_id, started_at);
 create index if not exists api_runs_state on api_runs(state);
 create index if not exists api_runs_ended on api_runs(ended_at);`;
 
-// The table as the previous version left it, when the runs followed their agents themselves, becomes the table of runs on sessions, once:
-// session held the id of the agent's conversation, which is conversation now; the positions of the agent and its name go. agent stays for
-// the runs whose agents are still to be closed (see ApiRuns.start), and leftover for the runs that are still to release what they used,
-// which releasing says from now on.
-const migration = `
-alter table api_runs add column cursor text;
-alter table api_runs add column conversation text;
-alter table api_runs add column releasing integer not null default 0;
-update api_runs set conversation = session, session = null;
-alter table api_runs drop column agent_name;
-alter table api_runs drop column state_seq;
-alter table api_runs drop column reply_seq;`;
+// The columns that this version adds to the table of the previous version, with their definitions.
+const added: [string, string][] = [
+  ['run_session', 'text'],
+  ['cursor', 'text'],
+  ['releasing', 'integer not null default 0'],
+];
 
 const columns = [
   'id',
@@ -65,12 +72,15 @@ const columns = [
   'failure',
   'reason',
   'agent',
+  'agent_name',
   'workspace_id',
   'cwd',
   'session',
-  'cursor',
-  'conversation',
+  'state_seq',
+  'reply_seq',
   'leftover',
+  'run_session',
+  'cursor',
   'releasing',
 ];
 
@@ -92,56 +102,53 @@ function runOf(r: Row): ApiRun {
     ...(r.agent !== null && { agent: r.agent }),
     workspaceId: r.workspace_id,
     ...(r.cwd !== null && { cwd: r.cwd }),
-    ...(r.session !== null && { session: r.session }),
+    ...(r.run_session !== null && { session: r.run_session }),
     ...(r.cursor !== null && { cursor: r.cursor }),
-    ...(r.conversation !== null && { conversation: r.conversation }),
-    // The previous version's leftover is what releasing says now.
+    ...(r.session !== null && { conversation: r.session }),
     ...((r.releasing === 1 || r.leftover === 1) && { releasing: true as const }),
   };
 }
 
-const valuesOf = (run: ApiRun): SQLInputValue[] => [
-  run.id,
-  run.configId,
-  run.configName,
-  run.label ?? null,
-  run.machineId,
-  run.kind,
-  run.state,
-  run.startedAt,
-  run.endedAt ?? null,
-  run.timeoutMs,
-  run.reply ?? null,
-  run.failure ?? null,
-  run.reason ?? null,
-  run.agent ?? null,
-  run.workspaceId,
-  run.cwd ?? null,
-  run.session ?? null,
-  run.cursor ?? null,
-  run.conversation ?? null,
-  0,
-  run.releasing ? 1 : 0,
-];
+const valuesOf = (run: ApiRun): SQLInputValue[] => {
+  const releasing = run.releasing ? 1 : 0;
+  return [
+    run.id,
+    run.configId,
+    run.configName,
+    run.label ?? null,
+    run.machineId,
+    run.kind,
+    run.state,
+    run.startedAt,
+    run.endedAt ?? null,
+    run.timeoutMs,
+    run.reply ?? null,
+    run.failure ?? null,
+    run.reason ?? null,
+    run.agent ?? null,
+    '',
+    run.workspaceId,
+    run.cwd ?? null,
+    run.conversation ?? null,
+    null,
+    null,
+    releasing,
+    run.session ?? null,
+    run.cursor ?? null,
+    releasing,
+  ];
+};
 
 export class ApiRunRecords {
   #db: DatabaseSync;
-  // Opens the database at path, the one of the task core (':memory:' for tests), and brings a table of the previous version up to date.
+  // Opens the database at path, the one of the task core (':memory:' for tests), and adds the columns of this version to a table of the
+  // previous version.
   constructor(path: string) {
     this.#db = new DatabaseSync(path);
     this.#db.exec(schema);
-    this.#migrate();
-  }
-  #migrate() {
     const existing = (this.#db.prepare('pragma table_info(api_runs)').all() as Row[]).map((c) => c.name);
-    if (existing.includes('conversation')) return;
-    this.#db.exec('begin');
-    try {
-      this.#db.exec(migration);
-      this.#db.exec('commit');
-    } catch (e) {
-      this.#db.exec('rollback');
-      throw e;
+    for (const [name, definition] of added) {
+      if (!existing.includes(name)) this.#db.exec(`alter table api_runs add column ${name} ${definition}`);
     }
   }
   #all(sql: string, ...params: SQLInputValue[]): ApiRun[] {
