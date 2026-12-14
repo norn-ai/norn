@@ -1093,6 +1093,57 @@ test('the runs that the previous version left in its state file fail as interrup
   }
 });
 
+test('a run whose agent a topic took over before the update is done in that topic after it: nobody is told of a failure, and the agent and its workspace stay with the topic', async () => {
+  const f = scheduleFixture();
+  try {
+    f.at('2026-11-06T09:00:00+08:00');
+    const s = f.schedules.add({ ...daily, cron: '*/30 * * * *' });
+    // norn task bind of the previous version linked the agent of the run to a topic, and that version stopped before the run let it go.
+    await f.send({ messageId: 'om_one', content: '持续跟进告警' });
+    const [t] = f.store.data.topics;
+    assert.deepEqual([t.state, t.agent], ['ready', 'a1']);
+    const due = at('2026-11-06T08:30:00+08:00');
+    Object.assign(f.store.data.schedules[0], {
+      count: 3,
+      handledUntil: due,
+      runs: [{ due, at: due, outcome: 'running', n: 3 }],
+      active: {
+        n: 3,
+        due,
+        at: due,
+        startedAt: due,
+        state: 'running',
+        machineId: 'm',
+        agent: 'a1',
+        agentName: 'schedule-old-3',
+        agentConfigId: 'c',
+        cwd: `/ws/none/${runId(s.id, 3)}`,
+        stateSeq: 2,
+        replySeq: 0,
+      },
+    });
+    f.store.save();
+    await f.restartRuns(() =>
+      migrateScheduleRuns(
+        f.store,
+        (machine, ref) => f.runtimes.abandon(machine, ref),
+        () => f.clock.now,
+      ),
+    );
+    await f.poll();
+    await f.poll();
+    assert.deepEqual(
+      f.schedules.runs(s.id).map((r) => [r.n, r.outcome, r.topicId, r.conclusion, r.endedAt]),
+      [[3, 'done', t.id, `已绑定到话题「${t.title}」`, f.clock.now]],
+    );
+    assert.deepEqual([f.posted, closed(f), removed(f)], [[], [], []]);
+    assert.deepEqual([f.store.data.schedules[0].active, f.store.data.schedules[0].releasing], [undefined, undefined]);
+    assert.deepEqual(f.topics.ownerOf(f.m.id, 'a1'), { kind: 'topic', topicId: t.id });
+  } finally {
+    f.close();
+  }
+});
+
 test('a branch stays taken while the workspace of a run that ended on it is not removed yet, and is free again once it is', async () => {
   const f = scheduleFixture();
   withProjects(f, webapp);

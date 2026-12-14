@@ -4,6 +4,7 @@ import { uuid, publicText } from './core.ts';
 import { configName } from '../topics/agent-configs.ts';
 import { permissionMode } from '../capabilities/agent-spec.ts';
 import { repoKey, repoName, repoUrl, uniqueName } from '../topics/projects.ts';
+import { boundConclusion } from '../schedules/schedules.ts';
 import type { Store } from './core.ts';
 import type { ActiveRun, AgentConfig, Binding, Kind, Machine, PermissionMode, Project, Topic } from './state.ts';
 // The migrations of the state file, each from the shape that an earlier version wrote. The control plane runs those of the load in order
@@ -243,26 +244,42 @@ type RunBeforeSessions = ActiveRun & {
 // Migrates the active runs of schedules that a version before the session layer wrote (every such run has agentName), when the control plane
 // starts, before the schedules do, in one save with a log line; the state file as that version wrote it is kept once as
 // state.json.before-session-runs. That version followed the agent of the run itself, which no process of the session layer holds, so the run
-// cannot go on: the agent goes to abandon(machine, ref), which has the runtime close it (see
-// PolledRuntimes.abandon), unless a topic holds it now, which happens when norn task bind linked it and the version stopped before the run
-// let it go; that topic keeps the agent and the workspace it works in. The fields of that version go, and the run is left without a session,
-// so Schedules.start fails it as interrupted, tells the owners and removes its workspace (see Schedules.interrupt). The time of the run, the
-// history and the messages that wait stay as they are, so no time runs twice and no message is lost. Run again, it finds nothing to do.
-export function migrateScheduleRuns(store: Store, abandon: (machine: string, ref: string) => void) {
-  const runs: RunBeforeSessions[] = [];
-  for (const s of store.data.schedules) {
-    const active: RunBeforeSessions | undefined = s.active;
-    if (active?.agentName !== undefined) runs.push(active);
-  }
-  if (!runs.length) return;
+// cannot go on. A run whose agent a topic holds now, which happens when norn task bind linked it and the version stopped before the run let
+// it go, is done in that topic, as the bind would have left it (see Schedules.handOver): the topic keeps the agent and the workspace it works
+// in. Any other run's agent goes to abandon(machine, ref), which has the runtime close it (see PolledRuntimes.abandon); the fields of that
+// version go, and the run is left without a session, so Schedules.start fails it as interrupted, tells the owners and removes its workspace
+// (see Schedules.interrupt). The time of the run, the history and the messages that wait stay as they are, so no time runs twice and no
+// message is lost. Run again, it finds nothing to do.
+export function migrateScheduleRuns(store: Store, abandon: (machine: string, ref: string) => void, now = Date.now) {
+  const schedules = store.data.schedules.filter(
+    (s) => (s.active as RunBeforeSessions | undefined)?.agentName !== undefined,
+  );
+  if (!schedules.length) return;
   keepCopy(store, '.before-session-runs');
-  for (const active of runs) {
+  let handedOver = 0;
+  for (const s of schedules) {
+    const active: RunBeforeSessions = s.active!;
     const { machineId, agent } = active;
-    const topicHolds = store.data.topics.some(
-      (t) => t.machineId === machineId && t.agent === agent && ['starting', 'ready'].includes(t.state),
-    );
-    if (agent && topicHolds) delete active.cwd;
-    else if (agent) abandon(machineId, agent);
+    const topic = agent
+      ? store.data.topics.find(
+          (t) => t.machineId === machineId && t.agent === agent && ['starting', 'ready'].includes(t.state),
+        )
+      : undefined;
+    if (topic) {
+      const run = s.runs.findLast((r) => r.n === active.n && r.due === active.due);
+      if (run) {
+        Object.assign(run, {
+          outcome: 'done',
+          endedAt: now(),
+          topicId: topic.id,
+          conclusion: boundConclusion(topic.title),
+        });
+      }
+      delete s.active;
+      handedOver += 1;
+      continue;
+    }
+    if (agent) abandon(machineId, agent);
     delete active.state;
     delete active.agent;
     delete active.agentName;
@@ -270,7 +287,11 @@ export function migrateScheduleRuns(store: Store, abandon: (machine: string, ref
     delete active.replySeq;
   }
   store.save();
-  store.log('数据迁移', `${runs.length} 个定时任务正在进行的独立运行来自会话层之前的版本，没法接着跟进，会记为中断`);
+  const interrupted = schedules.length - handedOver;
+  const parts = [];
+  if (interrupted) parts.push(`${interrupted} 个没法接着跟进，会记为中断`);
+  if (handedOver) parts.push(`${handedOver} 个的 Agent 已经绑定到话题，记为完成`);
+  store.log('数据迁移', `定时任务正在进行的独立运行有 ${schedules.length} 个来自会话层之前的版本：${parts.join('，')}`);
 }
 // Copies the state file of store, as it is, to the same name with suffix, the first time only: the old version cannot read what a migration
 // writes, and the first save follows at once. A copy that fails is logged, and the migration goes on.

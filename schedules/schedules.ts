@@ -106,6 +106,8 @@ const missedReason = 'Bridge 当时没有运行';
 // such as one whose every command was refused, ends its turn as normally as one that did the job, and only the agent knows which it was.
 const unreportedReason = 'Agent 没有说明结果就结束了';
 const droppedReason = (reason: string) => `Agent 放弃了：${reason}`;
+// The conclusion of a run whose agent bound itself to the topic titled title (see handOver).
+export const boundConclusion = (title: string) => `已绑定到话题「${title}」`;
 // What norn task bind tells the agent of a run that is over (see handOver).
 const runOverText = '这个 Agent 所属的自动化任务的独立运行已经结束，Agent 会随它关掉，不能绑定到话题';
 
@@ -680,7 +682,7 @@ export class Schedules {
       const s = this.activeRun(owner);
       if (!s) throw Error(runOverText);
       const topic = await link();
-      await this.endRun(s, { outcome: 'done', topicId: topic.id, conclusion: `已绑定到话题「${topic.title}」` });
+      await this.endRun(s, { outcome: 'done', topicId: topic.id, conclusion: boundConclusion(topic.title) });
       return topic;
     });
     return this.#track(handed);
