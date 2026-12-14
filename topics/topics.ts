@@ -67,6 +67,8 @@ const notStartedNotice = (t: Topic) =>
   `Agent ${t.agentName} 没有开始处理这条消息，可能没有收到。它一直没有回复的话，请重发这条消息`;
 // Whether the end that the agent of topic t asked for (see AgentTasks) is due: the turn in which it asked has ended.
 const ending = (t: Topic, agent: AgentState) => t.endRequest != null && turnEnded(t.endRequest.stateSeq, agent);
+// How many notices to the owners a topic keeps, to know a reply to one of them (see keepOwnerNotice).
+const noticesKept = 50;
 // The messages that msg replies to: the one it quotes and the root of its thread.
 const repliedIds = (msg: Inbound) => [msg.replyToMessageId, msg.rootId].filter((id): id is string => Boolean(id));
 type Deps = Pick<
@@ -531,6 +533,14 @@ export class Topics {
   noticeTopic(a: App, msg: Inbound): Topic | undefined {
     const replied = repliedIds(msg);
     return this.store.data.topics.find((t) => t.appId === a.id && t.ownerNotices?.some((x) => replied.includes(x)));
+  }
+  // Keeps messageId, a notice that went to the direct chats of the owners about something of topic topicId, such as a failed run of a schedule
+  // that the topic submitted or goes into, so that a reply to it in a direct chat without a binding reaches the topic (see handleUnbound). The
+  // topic keeps the latest noticesKept; a topic that is gone keeps nothing.
+  keepOwnerNotice(topicId: string, messageId: string) {
+    const t = this.store.data.topics.find((x) => x.id === topicId);
+    if (!t) return;
+    this.update(t, { ownerNotices: [...(t.ownerNotices ?? []), messageId].slice(-noticesKept) });
   }
   // Opens a topic of binding b whose root is message rootId and gives its agent message msg (see deliver): the one way into a new topic, for
   // a person's message, a schedule's run and a caller of the API alike (see schedules.ts and api-topics.ts). The record is on disk before the

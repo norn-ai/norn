@@ -140,6 +140,7 @@ function setup(name: string) {
         notify: async () => {},
         post: async () => 'om_reply_1',
         topicOfAgent: () => undefined,
+        keepOwnerNotice: () => {},
       },
       lifecycle: {
         alive: async () => undefined,

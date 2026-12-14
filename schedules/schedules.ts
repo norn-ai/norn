@@ -77,8 +77,6 @@ const graceMs = 2 * 3600000;
 const defaultRunTimeoutMs = 30 * 60000;
 const historyLimit = 20;
 const sentHistoryLimit = 50;
-// How many notices to the owners a topic keeps, to know a reply to one of them (see Schedules.notifyFailure).
-const noticesKept = 50;
 const seenMessageLimit = 200;
 const triggerMessageContentLimit = 4000;
 
@@ -180,7 +178,7 @@ type Asked = {
 };
 
 type Deps = {
-  topics: Pick<Topics, 'queue' | 'prompt' | 'notify' | 'post' | 'topicOfAgent'>;
+  topics: Pick<Topics, 'queue' | 'prompt' | 'notify' | 'post' | 'topicOfAgent' | 'keepOwnerNotice'>;
   lifecycle: Pick<Lifecycle, 'alive' | 'continuable' | 'comesBack'>;
   runtime: MachineRuntime;
   askModel: AskModel;
@@ -1085,8 +1083,8 @@ export class Schedules {
 
   // Notifies the owners of the app of binding b of a failed run of schedule s in their direct chats with its bot (see ownerChats), and never
   // in a group, whose people must not read why it failed. A notice that Feishu refuses, as for an owner outside the availability of the app,
-  // is logged and goes nowhere else. The topic of the schedule keeps the notices that went out (see noticeTopic), so that a reply to one in
-  // a direct chat without a binding reaches it (see Topics.handleUnbound).
+  // is logged and goes nowhere else. The topic of the schedule keeps the notices that went out (see Topics.keepOwnerNotice), so that a reply to
+  // one in a direct chat without a binding reaches it (see Topics.handleUnbound).
   async notifyFailure(s: Schedule, b: Binding | undefined, n: number | undefined, due: number, reason: string) {
     if (!b) return;
     const runPart = n != null ? ` · 第 ${n} 次` : '';
@@ -1100,24 +1098,17 @@ export class Schedules {
     }
     const chats = ownerChats(this.store.data.bindings, a);
     if (!chats.length) this.log(s, `定时任务 ${short(s)} 运行失败，但应用没有所有者，未能通知：${reason}`, 'error');
-    const t = this.noticeTopic(s);
+    // The topic that a notice about s belongs to: the topic that it goes into, else the one whose agent submitted it; none for a schedule
+    // that was made through the interface.
+    const topicId = s.topicId ?? s.createdBy.topicId;
     for (const to of chats) {
       try {
         const id = await this.send(a, to, { card: notice(text) });
-        if (t) {
-          t.ownerNotices = [...(t.ownerNotices ?? []), id].slice(-noticesKept);
-          this.store.save();
-        }
+        if (topicId) this.topics.keepOwnerNotice(topicId, id);
       } catch (e) {
         this.log(s, `定时任务 ${short(s)} 的失败通知未能发给所有者，${brief(e)}`, 'error');
       }
     }
-  }
-  // The topic that a notice about schedule s belongs to: the topic that it goes into, else the one whose agent submitted it, while that
-  // topic is still there; none for a schedule that was made through the interface.
-  noticeTopic(s: Schedule): Topic | undefined {
-    const id = s.topicId ?? s.createdBy.topicId;
-    return id ? this.store.data.topics.find((t) => t.id === id) : undefined;
   }
 
   // Mode into: the card of the run goes into the thread of the topic (see Topics.post), and the task goes to the topic's agent like a message

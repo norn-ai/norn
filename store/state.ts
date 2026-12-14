@@ -129,7 +129,7 @@ export type EndRequest = { outcome: Outcome; reason: string; stateSeq: number | 
 // the top level of the direct chats of the owners of the app (see Messages.post); a state from before has none, and every card of it is in a thread.
 // cardCopies holds, by delivery id, the further copies of such a card when the app has more than one owner to post it to; the first is in
 // deliveryCards. ownerNotices holds the ids of the latest notices that went to the direct chats of the owners about a schedule that the
-// topic submitted or that goes into it (see Schedules.notifyFailure), so that a reply to one of them reaches the topic (see
+// topic submitted or that goes into it (see Topics.keepOwnerNotice), so that a reply to one of them reaches the topic (see
 // Topics.handleUnbound). endRequest is the end that its agent asked for with norn task, until the agent's turn has ended (see Topics.sync).
 // A topic that a caller opened through the API with an idempotency key keeps it as openKey, which answers a repeated request (see ApiTopics).
 // A topic that Bridge started keeps session, the agent session that its agent last reported (the agent's kind, the session's id and dir,
