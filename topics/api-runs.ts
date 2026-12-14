@@ -1,32 +1,30 @@
 import { enqueue, publicText, uuid } from '../store/core.ts';
-import { startAgentSession } from './agent-start.ts';
-import {
-  blockedReason,
-  closeAgentQuietly,
-  exitedReason,
-  finalReply,
-  removeTemporaryWorkspace,
-} from './independent-run.ts';
-import { SteadyWatch, claimedAgent, confirmedGone, turnEnded, waits } from '../machines/agent-state.ts';
-import type { Operations, Store } from '../store/core.ts';
+import type { Store } from '../store/core.ts';
+import { clip } from '../feishu/request-cards.ts';
+import { blockedReason, exitedReason } from './independent-run.ts';
 import type { ApiRunRecords } from './api-run-records.ts';
-import type { ApiRun, ApiRunFailure, AgentConfig, Kind, Machine, Project } from '../store/state.ts';
-import type { MachineRuntime } from '../machines/machine-runtime.ts';
-import type { AgentState } from '../machines/runtime.ts';
+import type { ApiRun, ApiRunFailure, AgentConfig, Machine } from '../store/state.ts';
 import type { ClientApi, TranscriptResult } from '../machines/link.ts';
-import type { LaunchKnowledgeBase } from '../capabilities/agent-spec.ts';
 import type { Owner } from '../sessions/owners.ts';
+import type { Sessions } from '../sessions/sessions.ts';
+import type { SessionEvent, SessionEventType } from '../sessions/session-types.ts';
+import type { AgentSpecs } from '../capabilities/agent-spec.ts';
 
 // Runs that a service asks for through the interface (POST /api/runs): the service names an agent configuration and gives a prompt, Bridge
 // starts a fresh agent of that configuration in a temporary workspace, follows it to the end of its turn, and hands back its final reply, or
-// why the run failed. Then Bridge closes the agent and removes the workspace. It is the independent run of an automation task (see Schedules)
-// without the chat, the schedule and the routing: the caller picks the configuration, and the shared steps are in independent-run.ts. A run is
-// one turn; a service that needs more submits another run.
+// why the run failed. Then Bridge closes the agent and removes the workspace. A run is one turn; a service that needs more submits another
+// run.
+//
+// A run is a session of its own (see sessions/sessions.ts) with one input, the prompt, whose id is the run's id. The capability layer turns
+// the configuration into the start of the agent in a temporary workspace (see AgentSpecs), the session layer starts and follows the agent,
+// and the run reads the events of its session as the external consumer api-run:<id>, saving how far it read in its record after each event:
+// the start of its turn, its replies, the end of its turn, and what fails it. So a run goes on across a restart of the control plane, which
+// fails only a run whose session was not open yet. The run closes its session once it is over, and removes the workspace once the session
+// is closed.
 //
 // The service gets the result by asking for the run, with a wait of up to a minute so that it need not poll: a request that is held for as
 // long as a run takes would not survive a restart of the control plane or a proxy on the way. Every run leaves a record for 7 days, which keeps
-// what it takes to read its conversation later (see readTranscript), also after its workspace is gone. A run that the control plane's
-// restart interrupts fails as interrupted, and its agent and workspace are released when the machine can be reached.
+// what it takes to read its conversation later (see readTranscript), also after its workspace is gone.
 
 export const defaultTimeoutMs = 15 * 60000;
 export const maxTimeoutMs = 4 * 60 * 60000;
@@ -43,7 +41,21 @@ const conversationMost = 100;
 const readTimeoutMs = 15000;
 const interruptedReason = 'Bridge 重启，这次运行中断了';
 const promptFailedReason = '任务没有发给 Agent';
+const restartFailedReason = 'Agent 退出后没能再启动';
 const groupName = '接口运行';
+// The label that marks the sessions of runs, with the run's id under run.
+const pluginLabel = 'api-run';
+// The events of its session that a run reads.
+const consumedTypes: SessionEventType[] = [
+  'turn.started',
+  'reply',
+  'turn.ended',
+  'request.opened',
+  'stuck',
+  'failed',
+  'closed',
+];
+const consumerOf = (id: string) => `api-run:${id}`;
 
 // What a refusal says to the caller, by the code of its error, and the status that goes with it.
 const statuses = {
@@ -83,7 +95,8 @@ const viewOf = (r: ApiRun): RunView => ({
   state: r.state,
   startedAt: r.startedAt,
   ...(r.endedAt !== undefined && { endedAt: r.endedAt }),
-  ...(r.reply && { reply: r.reply }),
+  // The latest reply of a run that is not done yet is not its answer.
+  ...(r.state === 'done' && r.reply && { reply: r.reply }),
   ...(r.failure && { failure: r.failure }),
   ...(r.reason && { reason: r.reason }),
 });
@@ -92,6 +105,7 @@ const listedOf = (r: ApiRun): RunListed => {
   return { ...rest, ...(reply && { replyHead: [...reply].slice(0, replyHeadLimit).join('') }) };
 };
 const isOver = (r: ApiRun) => r.state === 'done' || r.state === 'failed';
+const short = (r: ApiRun) => r.id.slice(0, 8);
 
 type Fields = { config: string; prompt: string; label?: string; timeoutMs: number };
 // The submission that body is, once checked.
@@ -119,12 +133,8 @@ function checked(body: Record<string, unknown>): Fields {
 
 type Deps = {
   records: ApiRunRecords;
-  runtime: MachineRuntime;
-  prepareWorkspace: Operations['prepareWorkspace'];
-  removeWorkspace: Operations['removeWorkspace'];
-  prepareLaunch: Operations['prepareLaunch'];
-  placeSkills?: (m: Machine, cwd: string, kind: Kind, skills: string[]) => Promise<string[]>;
-  knowledgeForProject?: (project: Project | undefined) => LaunchKnowledgeBase[];
+  sessions: Pick<Sessions, 'open' | 'send' | 'subscribe' | 'close' | 'events' | 'get' | 'list' | 'holding' | 'settled'>;
+  agentSpecs: Pick<AgentSpecs, 'agentSpec' | 'removeTemporary'>;
   machine: (id: string) => Machine;
   online: (m: Machine) => boolean;
   readTranscript: (
@@ -132,42 +142,67 @@ type Deps = {
     params: ClientApi['readTranscript']['params'],
     options?: { timeoutMs?: number },
   ) => Promise<TranscriptResult>;
+  // Closes the agent of a run that the previous version recorded, which followed its agent itself (see start). It goes once no such record
+  // is left.
+  closeLegacyAgent: (m: Machine, ref: string) => Promise<void>;
   now?: () => number;
 };
 
+// What fails a run when its input fails, by the reason of the session event (see SessionEventBody).
+const failureOf: Record<string, [ApiRunFailure, string]> = {
+  exited: ['exited', exitedReason],
+  closed: ['exited', exitedReason],
+  not_delivered: ['start_failed', promptFailedReason],
+  start_failed: ['start_failed', restartFailedReason],
+};
+
 export class ApiRuns {
-  declare store: Store;
-  declare deps: Deps;
-  declare now: () => number;
-  declare queues: Map<string, Promise<unknown>>;
-  declare starts: Map<string, Promise<unknown>>;
-  declare live: Map<string, ApiRun>;
-  declare waiters: Map<string, Set<() => void>>;
-  declare blocked: SteadyWatch;
+  #store: Store;
+  #deps: Deps;
+  #now: () => number;
+  // In memory: the queue of each run, so that what is done for one run (its start, its events, its timeout) never overlaps.
+  #queues = new Map<string, Promise<unknown>>();
+  // In memory: the start of each run since this control plane started, which tests wait for (see started).
+  #starts = new Map<string, Promise<unknown>>();
+  // The runs that are not over, and those that are over while their workspace is not removed yet, as the records hold them.
+  #live = new Map<string, ApiRun>();
+  // In memory: the callers that wait for a run to be over (see wait), and the reading of each run's events.
+  #waiters = new Map<string, Set<() => void>>();
+  #loops = new Map<string, AbortController>();
+  // In memory: the work under way, which settled waits for.
+  #pending = new Set<Promise<unknown>>();
+  #stopped = false;
 
   constructor(store: Store, deps: Deps) {
-    this.store = store;
-    this.deps = deps;
-    this.now = deps.now ?? Date.now;
-    this.queues = new Map();
-    this.starts = new Map();
-    this.live = new Map();
-    this.waiters = new Map();
-    this.blocked = new SteadyWatch();
-    this.interrupt();
+    this.#store = store;
+    this.#deps = deps;
+    this.#now = deps.now ?? Date.now;
   }
 
-  // A run that was starting or running when the control plane stopped is over: the caller that waited is gone with the connection, and the
-  // state of the agent is not followed any more. Its agent and workspace are released by tick, once the machine can be reached.
-  interrupt() {
-    for (const run of this.deps.records.unfinished()) {
-      if (!isOver(run)) {
-        Object.assign(run, { state: 'failed', failure: 'interrupted', reason: interruptedReason, endedAt: this.now() });
-        if (run.agent || run.cwd) run.leftover = true;
-        this.deps.records.save(run);
-        this.store.log('接口运行', `接口运行 ${run.id.slice(0, 8)} 在 Bridge 重启时被中断，已标记失败`, 'error');
-      }
-      if (run.leftover) this.live.set(run.id, run);
+  // Goes on with the runs that the records hold as not over, or not released: a run with a session reads its events on from where it read
+  // last; a run whose session was not open yet when the control plane stopped fails as interrupted, since its start is lost; and a run of the
+  // previous version that was not over fails as interrupted too, its agent and workspace released by tick.
+  start() {
+    for (const run of this.#deps.records.unfinished()) {
+      this.#live.set(run.id, run);
+      this.#track(this.#queue(run.id, () => this.#resume(run)));
+    }
+  }
+
+  // Stops reading the events of the runs. Work under way is left as it is; the records let the next ApiRuns go on.
+  stop() {
+    this.#stopped = true;
+    for (const controller of this.#loops.values()) controller.abort();
+    this.#loops.clear();
+  }
+
+  // Resolves once the runs and their sessions have done all that follows from what happened so far. For tests.
+  async settled() {
+    for (;;) {
+      await this.#deps.sessions.settled();
+      await new Promise((resolve) => setImmediate(resolve));
+      if (this.#pending.size === 0) return;
+      await Promise.allSettled([...this.#pending]);
     }
   }
 
@@ -175,12 +210,12 @@ export class ApiRuns {
   // run's id once the run is recorded; whether the agent starts is in the run. Rejects with a code of statuses.
   async submit(body: Record<string, unknown>) {
     const fields = checked(body);
-    const { agentConfigs, machines } = this.store.data;
+    const { agentConfigs, machines } = this.#store.data;
     const config =
       agentConfigs.find((c) => c.id === fields.config) ?? agentConfigs.find((c) => c.name === fields.config);
     if (!config) throw refused('config_not_found', `没有名为「${fields.config}」的 Agent 配置`);
     const machine = machines.find((m) => m.id === config.machineId);
-    if (!machine?.enabled || !this.deps.online(machine))
+    if (!machine?.enabled || !this.#deps.online(machine))
       throw refused(
         'machine_offline',
         `Agent 配置「${config.name}」所在的机器${machine ? ` ${machine.name}` : ''}不在线`,
@@ -194,203 +229,281 @@ export class ApiRuns {
       machineId: machine.id,
       kind: config.kind,
       state: 'starting',
-      startedAt: this.now(),
+      startedAt: this.#now(),
       timeoutMs: fields.timeoutMs,
-      agentName: `api-run-${id.slice(0, 8)}`,
       workspaceId: `api-run-${id}`,
     };
-    this.live.set(id, run);
-    this.deps.records.save(run);
-    this.starts.set(
-      id,
-      enqueue(this.queues, id, () => this.start(run, config, machine, fields.prompt)).catch((e) =>
-        this.store.log('接口运行', `接口运行 ${id.slice(0, 8)} 出错，${brief(e)}`, 'error'),
-      ),
+    this.#live.set(id, run);
+    this.#deps.records.save(run);
+    const starting = this.#queue(id, () => this.#begin(run, config, fields.prompt)).catch((e) =>
+      this.#log(`接口运行 ${id.slice(0, 8)} 出错，${brief(e)}`),
     );
+    this.#starts.set(id, this.#track(starting));
     return { id };
   }
 
-  // Resolves when the start of run id is over: its agent has its prompt, or the run failed. Only tests need to wait for it.
+  // Resolves when the start of run id is over: its session has the prompt, or the run failed. Only tests need to wait for it.
   async started(id: string) {
-    await this.starts.get(id);
+    await this.#starts.get(id);
   }
 
-  // Starts the agent of run and gives it the prompt. A failure at any step ends the run with its reason and releases what was made.
-  async start(run: ApiRun, config: AgentConfig, m: Machine, prompt: string) {
+  // In the queue of run: prepares the agent of config in the run's temporary workspace, opens the run's session, subscribes to it and gives
+  // it the prompt. The session is recorded once all of that is done, so a run that a restart finds without one lost its start. A failure at
+  // any step ends the run with its reason and releases what was made.
+  async #begin(run: ApiRun, config: AgentConfig, prompt: string) {
     if (run.state !== 'starting') return;
+    const title = run.label || config.name;
+    let spec;
     try {
-      await startAgentSession(
-        this.store,
-        {
-          runtime: this.deps.runtime,
-          prepareWorkspace: this.deps.prepareWorkspace,
-          prepareLaunch: this.deps.prepareLaunch,
-          placeSkills: this.deps.placeSkills,
-          knowledgeForProject: this.deps.knowledgeForProject,
-        },
-        {
-          machine: m,
-          binding: { name: groupName },
-          group: groupName,
-          config,
-          project: undefined,
-          workspaceId: run.workspaceId,
-          agentName: run.agentName,
-          title: run.label || config.name,
-          onWorkspace: (dir) => {
-            run.cwd = dir;
-            this.deps.records.save(run);
-          },
-          onAgent: (ref) => {
-            run.agent = ref;
-            this.deps.records.save(run);
-          },
-        },
-      );
+      spec = await this.#deps.agentSpecs.agentSpec(config, { temporary: run.workspaceId, title, group: groupName });
     } catch (e) {
-      return this.fail(run, m, 'start_failed', `Agent 启动失败：${brief(e)}`);
+      return this.#fail(run, 'start_failed', `Agent 启动失败：${brief(e)}`);
     }
-    let prompted: AgentState;
+    run.cwd = spec.start.cwd;
+    this.#deps.records.save(run);
+    let session: string;
     try {
-      prompted = await this.deps.runtime.prompt(m, run.agent!, prompt);
+      const labels = { plugin: pluginLabel, run: run.id, agentConfig: config.id };
+      ({ session } = await this.#deps.sessions.open({ title, labels, agent: spec }));
     } catch (e) {
-      const blocked = e.code === 'agent_blocked';
-      return this.fail(run, m, blocked ? 'blocked' : 'start_failed', blocked ? blockedReason : promptFailedReason);
+      return this.#fail(run, 'start_failed', `Agent 启动失败：${brief(e)}`);
     }
-    Object.assign(run, { state: 'running', stateSeq: prompted.stateSeq, replySeq: prompted.replySeq ?? 0 });
-    if (prompted.session) run.session = prompted.session;
-    this.deps.records.save(run);
-  }
-
-  // Follows the running runs of machine m from each poll of its agents (see refresh in server.ts), which also tells the session of each agent
-  // so that the conversation can be read whatever becomes of the run. Never rejects.
-  sync(m: Machine, agents: AgentState[]) {
-    const running = [...this.live.values()].filter((r) => r.state === 'running' && r.machineId === m.id);
-    return Promise.all(
-      running.map((run) => {
-        const agent = run.agent ? claimedAgent(agents, run.agent) : undefined;
-        if (agent?.session && agent.session !== run.session) {
-          run.session = agent.session;
-          this.deps.records.save(run);
-        }
-        const timedOut = this.now() - run.startedAt >= run.timeoutMs;
-        // A run has nobody to answer anything, so every wait for an answer counts.
-        const waitSeq = agent && waits(agent) ? agent.stateSeq : undefined;
-        const blocked = agent ? this.blocked.confirmed(run.id, waitSeq) : false;
-        const finished = agent ? turnEnded(run.stateSeq, agent) : false;
-        if (agent && !timedOut && !blocked && !finished) return;
-        return enqueue(this.queues, run.id, async () => {
-          if (run.state !== 'running') return;
-          if (this.now() - run.startedAt >= run.timeoutMs) return this.timeOut(run, m);
-          if (!agent) {
-            if (await confirmedGone(this.deps.runtime, m, run.agent!)) await this.fail(run, m, 'exited', exitedReason);
-            return;
-          }
-          if (blocked) return this.fail(run, m, 'blocked', blockedReason);
-          if (finished) await this.finish(run, m, agent);
-        }).catch((e) =>
-          this.store.log('接口运行', `接口运行 ${run.id.slice(0, 8)} 跟进状态出错，${brief(e)}`, 'error'),
-        );
-      }),
-    );
-  }
-
-  // The run's agent ended its turn: its final reply is the result.
-  async finish(run: ApiRun, m: Machine, agent: AgentState) {
-    let reply = '';
     try {
-      reply = await finalReply(this.deps.runtime, m, run.agent!, agent, run.replySeq ?? 0, replyLimit);
+      await this.#deps.sessions.subscribe(session, { external: consumerOf(run.id) }, consumedTypes);
+      await this.#deps.sessions.send(session, { id: run.id, text: prompt });
     } catch (e) {
-      this.store.log('接口运行', `接口运行 ${run.id.slice(0, 8)} 未能读取最终回复，${brief(e)}`, 'error');
+      run.session = session;
+      return this.#fail(run, 'start_failed', `${promptFailedReason}：${brief(e)}`);
     }
-    if (agent.session) run.session = agent.session;
-    await this.release(run, m);
-    Object.assign(run, { state: 'done', endedAt: this.now(), ...(reply && { reply }) });
-    this.settle(run);
+    run.session = session;
+    this.#deps.records.save(run);
+    this.#follow(run);
   }
 
-  async timeOut(run: ApiRun, m: Machine) {
-    await this.fail(run, m, 'timeout', `运行超过 ${spoken(run.timeoutMs)}超时，已中止`);
-  }
-
-  // Ends run as failed with the reason, after releasing its agent and workspace.
-  async fail(run: ApiRun, m: Machine, failure: ApiRunFailure, reason: string) {
-    await this.release(run, m);
-    Object.assign(run, { state: 'failed', failure, reason, endedAt: this.now() });
-    this.store.log('接口运行', `接口运行 ${run.id.slice(0, 8)} 失败，${reason}`, 'error');
-    this.settle(run);
-  }
-
-  // Closes the agent of run and removes its temporary workspace, as far as it has them. The record keeps the directory, which the reading of
-  // the conversation uses to find the session.
-  async release(run: ApiRun, m: Machine) {
-    const { runtime, removeWorkspace } = this.deps;
-    const short = run.id.slice(0, 8);
-    if (run.agent) {
-      await closeAgentQuietly(runtime, m, run.agent, (e) =>
-        this.store.log('接口运行', `接口运行 ${short} 未能关闭 Agent ${run.agent}，${brief(e)}`, 'error'),
-      );
+  // In the queue of run, after a restart of the control plane (see start).
+  async #resume(run: ApiRun) {
+    if (run.agent !== undefined || !run.session) {
+      if (!isOver(run)) await this.#interrupt(run);
+      return;
     }
-    if (run.cwd) {
-      await removeTemporaryWorkspace(removeWorkspace, m, { project: undefined, workspaceId: run.workspaceId }, (e) =>
-        this.store.log('接口运行', `接口运行 ${short} 未能清理临时工作目录，${brief(e)}`, 'error'),
-      );
+    const session = await this.#sessionState(run.session);
+    if (!session || session.status === 'closed') {
+      if (!isOver(run)) this.#end(run, 'failed', ...failureOf.closed);
+      await this.#cleanUp(run);
+      return;
     }
-    delete run.agent;
-    this.blocked.forget(run.id);
+    this.#follow(run);
+    if (isOver(run)) await this.#closeSession(run);
   }
 
-  // A run is over: whoever waits for it is answered, and the record is saved.
-  settle(run: ApiRun) {
-    this.deps.records.save(run);
-    if (!run.leftover) this.live.delete(run.id);
-    for (const wake of this.waiters.get(run.id) ?? []) wake();
-  }
-
-  // Every 10 seconds: ends the runs that took too long, also those whose machine is gone and which no poll reaches, releases what the runs
-  // that a restart interrupted left on machines that can be reached, and drops the records of runs that ended more than 7 days ago. Never rejects.
-  tick() {
-    this.prune();
-    const tasks: Promise<unknown>[] = [];
-    for (const run of this.live.values()) {
-      const m = this.store.data.machines.find((x) => x.id === run.machineId);
-      if (!m) continue;
-      if (!isOver(run) && this.now() - run.startedAt >= run.timeoutMs) {
-        tasks.push(
-          enqueue(this.queues, run.id, async () => {
-            if (!isOver(run)) await this.timeOut(run, m);
-          }),
-        );
-      } else if (run.leftover && m.enabled && this.deps.online(m)) {
-        tasks.push(
-          enqueue(this.queues, run.id, async () => {
-            if (!run.leftover) return;
-            delete run.leftover;
-            await this.release(run, m);
-            this.deps.records.save(run);
-            this.live.delete(run.id);
-          }),
-        );
+  // A run that the control plane's restart cut short: it fails as interrupted, and the session that its start may have opened is closed.
+  // Its agent, when the previous version recorded one, and its workspace are released by tick, once the machine can be reached.
+  async #interrupt(run: ApiRun) {
+    if (run.agent === undefined) {
+      const opened = await this.#deps.sessions.list({ labels: { plugin: pluginLabel, run: run.id }, open: true });
+      for (const { session } of opened) {
+        await this.#deps.sessions
+          .close(session)
+          .catch((e) => this.#log(`接口运行 ${short(run)} 未能关闭会话，${brief(e)}`));
       }
     }
-    return Promise.all(
-      tasks.map((t) => t.catch((e) => this.store.log('接口运行', `接口运行出错，${brief(e)}`, 'error'))),
-    );
+    if (run.agent !== undefined || run.cwd) run.leftover = true;
+    this.#end(run, 'failed', 'interrupted', interruptedReason);
+  }
+
+  // Reads the events of the session of run, from where it read last, and handles each in the run's queue (see handle).
+  #follow(run: ApiRun) {
+    if (this.#stopped || this.#loops.has(run.id) || !run.session) return;
+    const controller = new AbortController();
+    this.#loops.set(run.id, controller);
+    void this.#read(run, controller.signal);
+  }
+
+  async #read(run: ApiRun, signal: AbortSignal) {
+    try {
+      const events = this.#deps.sessions.events(consumerOf(run.id), run.cursor, { signal });
+      for await (const event of events) {
+        if (signal.aborted) return;
+        const handled = this.#queue(run.id, () => this.#handle(run, event));
+        if (await this.#track(handled)) return;
+      }
+    } catch (e) {
+      this.#log(`接口运行 ${short(run)} 跟进会话出错，${brief(e)}`);
+    } finally {
+      if (this.#loops.get(run.id)?.signal === signal) this.#loops.delete(run.id);
+    }
+  }
+
+  // In the queue of run: what an event of its session means for it, and the cursor after the event, saved. Returns whether the run reads no
+  // more events: its session closed. An event that comes again after a restart finds the run as the event left it, and changes nothing more.
+  async #handle(run: ApiRun, event: SessionEvent) {
+    let done = false;
+    switch (event.type) {
+      case 'turn.started':
+        if (run.state === 'starting' && event.inputs.includes(run.id)) run.state = 'running';
+        break;
+      case 'reply': {
+        const text = event.text.trim();
+        if (run.state === 'running' && text) run.reply = clip(text, replyLimit);
+        break;
+      }
+      case 'turn.ended':
+        if (!isOver(run) && event.inputs.includes(run.id)) await this.#finish(run);
+        break;
+      case 'request.opened':
+        // A run has nobody to answer anything.
+        if (!isOver(run)) await this.#fail(run, 'blocked', blockedReason);
+        break;
+      case 'stuck':
+        // A machine that is offline is waited for, up to the run's time.
+        if (!isOver(run) && event.reason === 'terminal') await this.#fail(run, 'blocked', blockedReason);
+        break;
+      case 'failed':
+        if (!isOver(run) && event.inputs.includes(run.id)) await this.#fail(run, ...failureOf[event.reason]);
+        break;
+      case 'closed':
+        if (!isOver(run)) this.#end(run, 'failed', ...failureOf.closed);
+        await this.#cleanUp(run);
+        done = true;
+        break;
+    }
+    run.cursor = event.cursor;
+    this.#deps.records.save(run);
+    return done;
+  }
+
+  // The run's turn ended: its latest reply is the result.
+  async #finish(run: ApiRun) {
+    this.#end(run, 'done');
+    await this.#closeSession(run);
+  }
+
+  async #timeOut(run: ApiRun) {
+    await this.#fail(run, 'timeout', `运行超过 ${spoken(run.timeoutMs)}超时，已中止`);
+  }
+
+  // Ends run as failed with the reason and closes its session; a run that has none yet releases its workspace at once.
+  async #fail(run: ApiRun, failure: ApiRunFailure, reason: string) {
+    this.#end(run, 'failed', failure, reason);
+    if (run.session) await this.#closeSession(run);
+    else await this.#cleanUp(run);
+  }
+
+  // A run is over: it is recorded, and whoever waits for it is answered.
+  #end(run: ApiRun, state: 'done' | 'failed', failure?: ApiRunFailure, reason?: string) {
+    Object.assign(run, { state, endedAt: this.#now(), ...(failure && { failure }), ...(reason && { reason }) });
+    this.#deps.records.save(run);
+    if (state === 'failed') this.#log(`接口运行 ${short(run)} 失败，${reason}`);
+    for (const wake of this.#waiters.get(run.id) ?? []) wake();
+  }
+
+  async #closeSession(run: ApiRun) {
+    try {
+      await this.#deps.sessions.close(run.session!);
+    } catch (e) {
+      this.#log(`接口运行 ${short(run)} 未能关闭会话，${brief(e)}`);
+    }
+  }
+
+  // The session of run is closed, or the run never had one: the run keeps the id of the agent's conversation, so that it can be read after
+  // the session is gone, and its workspace is removed, now or by a later tick.
+  async #cleanUp(run: ApiRun) {
+    if (run.session && !run.conversation) {
+      const session = await this.#sessionState(run.session);
+      if (session?.conversation) run.conversation = session.conversation;
+    }
+    if (run.cwd) run.leftover = true;
+    this.#deps.records.save(run);
+    await this.#release(run);
+  }
+
+  // Removes the temporary workspace of run, and closes the agent that the previous version recorded for it, once its machine can be reached.
+  // The run then leaves the runs in memory; one whose machine cannot be reached stays for the next tick.
+  async #release(run: ApiRun) {
+    if (run.leftover) {
+      const m = this.#store.data.machines.find((x) => x.id === run.machineId);
+      if (!m?.enabled || !this.#deps.online(m)) return;
+      try {
+        if (run.agent !== undefined) await this.#closeLegacyAgent(m, run.agent);
+        delete run.agent;
+        if (run.cwd) await this.#deps.agentSpecs.removeTemporary(run.machineId, run.workspaceId);
+        delete run.leftover;
+      } catch (e) {
+        this.#log(`接口运行 ${short(run)} 未能清理临时工作目录，${brief(e)}`);
+      }
+      this.#deps.records.save(run);
+    }
+    if (isOver(run) && !run.leftover) this.#live.delete(run.id);
+  }
+
+  async #closeLegacyAgent(m: Machine, ref: string) {
+    try {
+      await this.#deps.closeLegacyAgent(m, ref);
+    } catch (e) {
+      if (e.code !== 'agent_not_found') throw e;
+    }
+  }
+
+  // The session as the session layer has it now, or nothing once it is gone.
+  async #sessionState(session: string) {
+    try {
+      return await this.#deps.sessions.get(session);
+    } catch (e) {
+      if (e.code === 'session_not_found') return undefined;
+      throw e;
+    }
+  }
+
+  #queue<T>(id: string, task: () => T | Promise<T>) {
+    return enqueue(this.#queues, id, task);
+  }
+
+  #track<T>(work: Promise<T>) {
+    this.#pending.add(work);
+    work.finally(() => this.#pending.delete(work)).catch(() => {});
+    return work;
+  }
+
+  #log(line: string) {
+    this.#store.log('接口运行', line, 'error');
+  }
+
+  // Every 10 seconds: ends the runs that took too long, also those whose machine is gone, releases what the runs that are over left on
+  // machines that can be reached, and drops the records of runs that ended more than 7 days ago. Never rejects.
+  async tick() {
+    this.prune();
+    const tasks: Promise<unknown>[] = [];
+    for (const run of this.#live.values()) {
+      if (!isOver(run) && this.#now() - run.startedAt >= run.timeoutMs) {
+        tasks.push(
+          this.#queue(run.id, async () => {
+            if (!isOver(run)) await this.#timeOut(run);
+          }),
+        );
+      } else if (isOver(run) && run.leftover) {
+        tasks.push(this.#queue(run.id, () => this.#release(run)));
+      }
+    }
+    const done = tasks.map((task) => task.catch((e) => this.#log(`接口运行出错，${brief(e)}`)));
+    await this.#track(Promise.all(done));
   }
 
   prune() {
-    this.deps.records.prune(this.now() - retentionMs);
+    this.#deps.records.prune(this.#now() - retentionMs);
   }
 
-  // The runs' answer to who holds the agent with reference ref on machine machineId (see sessions/owners.ts): the run that starts or runs
-  // it, or that a restart interrupted before its agent was released (see interrupt); or nothing. No topic may adopt such an agent.
+  // The runs' answer to who holds the agent with reference ref on machine machineId (see sessions/owners.ts): the run whose session holds it,
+  // or the run of the previous version that still has it to close; or nothing. No topic may adopt such an agent.
   holding(machineId: string, ref: string): Owner | undefined {
-    const run = [...this.live.values()].find((r) => r.machineId === machineId && r.agent === ref);
-    return run && { kind: 'api-run', runId: run.id };
+    const legacy = [...this.#live.values()].find((r) => r.machineId === machineId && r.agent === ref);
+    if (legacy) return { kind: 'api-run', runId: legacy.id };
+    const held = this.#deps.sessions.holding(machineId, ref);
+    if (held?.labels.plugin !== pluginLabel || !held.labels.run) return undefined;
+    return { kind: 'api-run', runId: held.labels.run };
   }
 
   record(id: string) {
-    const run = this.live.get(id) ?? this.deps.records.find(id);
+    const run = this.#live.get(id) ?? this.#deps.records.find(id);
     if (!run) throw refused('run_not_found', `没有这次运行：${id}（运行记录只保留 7 天）`);
     return run;
   }
@@ -406,13 +519,13 @@ export class ApiRuns {
     await new Promise<void>((resolve) => {
       const wake = () => {
         clearTimeout(timer);
-        this.waiters.get(id)?.delete(wake);
+        this.#waiters.get(id)?.delete(wake);
         resolve();
       };
       const timer = setTimeout(wake, ms);
-      this.waiters.set(id, (this.waiters.get(id) ?? new Set()).add(wake));
+      this.#waiters.set(id, (this.#waiters.get(id) ?? new Set()).add(wake));
     });
-    return viewOf(run);
+    return viewOf(this.record(id));
   }
 
   // list: the runs of the last 7 days, newest first, of the configuration that config names (by name or ID) when it is given, at most limit.
@@ -421,22 +534,25 @@ export class ApiRuns {
     if (config !== undefined && typeof config !== 'string') throw refused('invalid_request', 'config 应为文字');
     if (limit !== undefined && (!Number.isInteger(limit) || (limit as number) < 1 || (limit as number) > listMost))
       throw refused('invalid_request', `limit 应为 1 到 ${listMost} 的整数`);
-    const newest = this.deps.records.list(config || undefined, (limit as number | undefined) ?? listDefault);
-    return { runs: newest.map((r) => listedOf(this.live.get(r.id) ?? r)) };
+    const newest = this.#deps.records.list(config || undefined, (limit as number | undefined) ?? listDefault);
+    return { runs: newest.map((r) => listedOf(this.#live.get(r.id) ?? r)) };
   }
 
-  // conversation: the latest entries of the conversation of run id, oldest first, read on its machine from the session that the record kept.
+  // conversation: the latest entries of the conversation of run id, oldest first, read on its machine: the conversation that the run kept, or
+  // while its session is there, the one that the session knows.
   async conversation(id: string, limit: unknown) {
     if (!Number.isInteger(limit) || (limit as number) < 1 || (limit as number) > conversationMost)
       throw refused('invalid_request', `limit 应为 1 到 ${conversationMost} 的整数`);
     const run = this.record(id);
-    if (!run.session) throw refused('no_conversation', '这次运行还没有会话，没有对话可读');
-    const m = this.deps.machine(run.machineId);
+    const session = run.session && !run.conversation ? await this.#sessionState(run.session) : undefined;
+    const conversation = run.conversation ?? session?.conversation;
+    if (!conversation) throw refused('no_conversation', '这次运行还没有会话，没有对话可读');
+    const m = this.#deps.machine(run.machineId);
     let result: TranscriptResult;
     try {
-      result = await this.deps.readTranscript(
+      result = await this.#deps.readTranscript(
         m,
-        { kind: run.kind, sessionId: run.session, ...(run.cwd && { cwd: run.cwd }), limit: limit as number },
+        { kind: run.kind, sessionId: conversation, ...(run.cwd && { cwd: run.cwd }), limit: limit as number },
         { timeoutMs: readTimeoutMs },
       );
     } catch (e) {

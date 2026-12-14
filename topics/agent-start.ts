@@ -159,7 +159,6 @@ export async function startAgentSession(
     agentName,
     title,
     resume,
-    group,
     onWorkspace,
     onAgent,
   }: {
@@ -173,8 +172,6 @@ export async function startAgentSession(
     agentName: string;
     title: string;
     resume?: { id: string; dir?: string };
-    // The group that the runtime keeps the agent under, the binding's by default; a run that belongs to no chat names its own.
-    group?: string;
     onWorkspace?: (dir: string) => void;
     onAgent?: (ref: string) => void;
   },
@@ -226,7 +223,7 @@ export async function startAgentSession(
       kind: config.kind,
       name: agentName,
       cwd: dir,
-      group: group ?? groupLabel(binding),
+      group: groupLabel(binding),
       title,
       command: args,
     };

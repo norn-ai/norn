@@ -32,6 +32,9 @@ import { Schedules } from '../schedules/schedules.ts';
 import { ApiTopics } from '../topics/api-topics.ts';
 import { ApiRunRecords } from '../topics/api-run-records.ts';
 import { ApiRuns } from '../topics/api-runs.ts';
+import { PolledRuntimes } from '../machines/polled-runtime.ts';
+import { Sessions, retentionMs as sessionRetentionMs } from '../sessions/sessions.ts';
+import { AgentSpecs } from '../capabilities/agent-spec.ts';
 import { ownerLookup } from '../sessions/owners.ts';
 import { ApiSetup } from './api-setup.ts';
 import { ApiDigests } from '../topics/api-digests.ts';
@@ -125,7 +128,8 @@ async function refresh(m: Machine) {
       // Topic agents' new replies and requests go back to Feishu; this does not wait for them and never throws.
       topics.sync(m, agents);
       schedules.sync(m, agents);
-      apiRuns.sync(m, agents);
+      // The sessions learn what happened to their agents from the same poll (see PolledRuntimes.observe), which never rejects.
+      void runtimes.observe(m, agents);
       // Its runtime answers now: the notices kept for it go (see Network.flush), which never rejects.
       void network.flush(m);
     } catch (e) {
@@ -268,18 +272,38 @@ const schedules = new Schedules(store, {
   send: (...args) => platforms.send(...args),
   members: (...args) => platforms.members(...args),
 });
-// The runs that services ask for through the interface, which follow the same polls as the runs of schedules.
-const apiRuns = new ApiRuns(store, {
-  records: new ApiRunRecords(path.join(dir, 'tasks.db')),
+// The session layer (see docs/sessions.md): sessions on the runtime that the polls make of each machine's runtime, with their records in
+// tasks.db, and the starts of agents of agent configurations that the capability layer gives them.
+const sessionLog = (line: string, level?: 'info' | 'error') => store.log('Agent 会话', line, level);
+const runtimes = new PolledRuntimes({
   runtime,
+  prepareLaunch: ops.prepareLaunch,
+  machine,
+  database: path.join(dir, 'tasks.db'),
+  log: (line) => sessionLog(line, 'error'),
+});
+const sessions = new Sessions({
+  runtime: (machineId) => runtimes.of(machineId),
+  database: path.join(dir, 'tasks.db'),
+  log: sessionLog,
+});
+const agentSpecs = new AgentSpecs({
   prepareWorkspace: ops.prepareWorkspace,
   removeWorkspace: ops.removeWorkspace,
-  prepareLaunch: ops.prepareLaunch,
   placeSkills: (...args) => skills.place(...args),
   knowledgeForProject,
   machine,
+  log: sessionLog,
+});
+// The runs that services ask for through the interface, each a session of its own.
+const apiRuns = new ApiRuns(store, {
+  records: new ApiRunRecords(path.join(dir, 'tasks.db')),
+  sessions,
+  agentSpecs,
+  machine,
   online: (m) => clients.online(m.id),
   readTranscript: (m, params, options) => ops.readTranscript(m, params, options),
+  closeLegacyAgent: (m, ref) => runtime.close(m, ref),
 });
 const apiTopics = new ApiTopics(store, {
     topics,
@@ -805,8 +829,14 @@ const poll = setInterval(() => {
 // Messages that wait for a machine whose client is out go to its agent once it is in, or are given up on after holdMs (see Topics.settleHeld).
 const holding = setInterval(() => void topics.settleHeld(), 5000);
 const judging = setInterval(() => void messages.sweep(), 5000);
-// Runs through the interface that took too long, were interrupted by a restart or are old are looked at every 10 seconds (see ApiRuns.tick).
-const runTicking = setInterval(() => void apiRuns.tick(), 10000);
+// Every 10 seconds: the sessions give inputs that wait to agents that were not reached, close what closed sessions hold and drop the old ones
+// (see Sessions.tick), the runtime records drop what is older than the sessions keep, and the runs through the interface that took too long
+// or whose workspace is left are looked at (see ApiRuns.tick).
+const runTicking = setInterval(() => {
+  runtimes.prune(Date.now() - sessionRetentionMs);
+  void sessions.tick();
+  void apiRuns.tick();
+}, 10000);
 const sweeping = setInterval(() => topics.lifecycle.sweep(), 24 * 3600000),
   firstSweep = setTimeout(() => topics.lifecycle.sweep(), 5 * 60000);
 // An update that restarted the control plane is ended by the control plane that starts after it, which writes how it ended into
@@ -824,6 +854,9 @@ for (const a of store.data.apps)
       .catch((e) => store.log('平台连接', a.name + '：' + e.message, 'error'));
 schedules.start();
 agentSchedules.start();
+// The sessions go on from their records, and the runs through the interface read their sessions on from where they read last.
+sessions.start();
+apiRuns.start();
 server.on('upgrade', (req, socket, head) => clients.upgrade(req, socket, head));
 server.listen(Number(process.env.PORT || 8080), process.env.BIND || '0.0.0.0', () => {
   console.log('herdr-bridge listening on ' + (process.env.PORT || 8080));
@@ -842,6 +875,8 @@ function stop() {
   schedules.stop();
   agentSchedules.stop();
   registrations.stop();
+  apiRuns.stop();
+  void sessions.stop();
   for (const a of store.data.apps) platforms.stop(a.id);
   clients.close();
   server.close(() => process.exit(0));

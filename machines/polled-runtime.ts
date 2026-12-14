@@ -210,7 +210,7 @@ export class PolledRuntimes {
     } catch (e) {
       await this.#cleanUp(m, record.process);
       const code = e.code === 'client_offline' ? 'machine_offline' : 'start_failed';
-      throw coded(code, `Agent 没能启动：${e.message}`);
+      throw coded(code, e.message);
     }
     record.state = 'live';
     const started: RuntimeEventBody = {

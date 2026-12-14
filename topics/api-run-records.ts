@@ -25,17 +25,27 @@ create table if not exists api_runs(
   failure text,
   reason text,
   agent text,
-  agent_name text not null,
   workspace_id text not null,
   cwd text,
   session text,
-  state_seq integer,
-  reply_seq integer,
+  cursor text,
+  conversation text,
   leftover integer not null default 0);
 create index if not exists api_runs_started on api_runs(started_at);
 create index if not exists api_runs_config on api_runs(config_id, started_at);
 create index if not exists api_runs_state on api_runs(state);
 create index if not exists api_runs_ended on api_runs(ended_at);`;
+
+// The table as the previous version left it, when the runs followed their agents themselves, becomes the table of runs on sessions, once:
+// session held the id of the agent's conversation, which is conversation now; the positions of the agent and its name go. agent stays for
+// the runs whose agents are still to be closed (see ApiRuns.start).
+const migration = `
+alter table api_runs add column cursor text;
+alter table api_runs add column conversation text;
+update api_runs set conversation = session, session = null;
+alter table api_runs drop column agent_name;
+alter table api_runs drop column state_seq;
+alter table api_runs drop column reply_seq;`;
 
 const columns = [
   'id',
@@ -52,12 +62,11 @@ const columns = [
   'failure',
   'reason',
   'agent',
-  'agent_name',
   'workspace_id',
   'cwd',
   'session',
-  'state_seq',
-  'reply_seq',
+  'cursor',
+  'conversation',
   'leftover',
 ];
 
@@ -77,12 +86,11 @@ function runOf(r: Row): ApiRun {
     ...(r.failure !== null && { failure: r.failure }),
     ...(r.reason !== null && { reason: r.reason }),
     ...(r.agent !== null && { agent: r.agent }),
-    agentName: r.agent_name,
     workspaceId: r.workspace_id,
     ...(r.cwd !== null && { cwd: r.cwd }),
     ...(r.session !== null && { session: r.session }),
-    ...(r.state_seq !== null && { stateSeq: r.state_seq }),
-    ...(r.reply_seq !== null && { replySeq: r.reply_seq }),
+    ...(r.cursor !== null && { cursor: r.cursor }),
+    ...(r.conversation !== null && { conversation: r.conversation }),
     ...(r.leftover === 1 && { leftover: true as const }),
   };
 }
@@ -102,21 +110,33 @@ const valuesOf = (run: ApiRun): SQLInputValue[] => [
   run.failure ?? null,
   run.reason ?? null,
   run.agent ?? null,
-  run.agentName,
   run.workspaceId,
   run.cwd ?? null,
   run.session ?? null,
-  run.stateSeq ?? null,
-  run.replySeq ?? null,
+  run.cursor ?? null,
+  run.conversation ?? null,
   run.leftover ? 1 : 0,
 ];
 
 export class ApiRunRecords {
   #db: DatabaseSync;
-  // Opens the database at path, the one of the task core (':memory:' for tests).
+  // Opens the database at path, the one of the task core (':memory:' for tests), and brings a table of the previous version up to date.
   constructor(path: string) {
     this.#db = new DatabaseSync(path);
     this.#db.exec(schema);
+    this.#migrate();
+  }
+  #migrate() {
+    const existing = (this.#db.prepare('pragma table_info(api_runs)').all() as Row[]).map((c) => c.name);
+    if (existing.includes('conversation')) return;
+    this.#db.exec('begin');
+    try {
+      this.#db.exec(migration);
+      this.#db.exec('commit');
+    } catch (e) {
+      this.#db.exec('rollback');
+      throw e;
+    }
   }
   #all(sql: string, ...params: SQLInputValue[]): ApiRun[] {
     return (this.#db.prepare(sql).all(...params) as Row[]).map(runOf);

@@ -285,7 +285,9 @@ prompt 的第一行是固定的：
 
 ## 接口运行
 
-接口运行（实现是 `topics/api-runs.ts` 的 `ApiRuns`）让持有访问密钥的服务提交「Agent 配置 + 提示」，Bridge 新起一个 Agent 跑完这一轮，把最终回复交还给服务，然后关掉 Agent、删掉临时工作目录。一次运行就是一轮，没有续问；需要多轮的服务再提交一次运行。它和自动化任务的独立运行是同一种运行：新起的 Agent 不属于任何飞书话题，用临时的空工作目录（没有项目），跟到一轮结束，取最终回复，关掉 Agent，删掉工作目录。两者共用的收尾步骤在 `topics/independent-run.ts`（取最终回复、关 Agent、删临时目录），跟随一轮的判断（一轮结束、卡住、退出）和话题共用 `machines/agent-state.ts`，不同的是配置由调用方指定、不走路由，也不发飞书消息；自动化任务的运行还要 Agent 用 `norn task end` 报告做没做成，才记为完成（见 [自动化任务](automation.md)），接口运行不看这个报告，这一轮结束就算完成。运行的 Agent 只属于这次运行：所有者不能用 `/adopt` 接管它，它也不能用 `norn task bind` 把自己绑定到话题，因为这一轮结束时运行会关掉它（见 [任务](tasks.md) 的「Agent 自己绑定」）。
+接口运行（实现是 `topics/api-runs.ts` 的 `ApiRuns`）让持有访问密钥的服务提交「Agent 配置 + 提示」，Bridge 新起一个 Agent 跑完这一轮，把最终回复交还给服务，然后关掉 Agent、删掉临时工作目录。一次运行就是一轮，没有续问；需要多轮的服务再提交一次运行。新起的 Agent 不属于任何飞书话题，用临时的空工作目录（没有项目）；配置由调用方指定、不走路由，也不发飞书消息。
+
+每次运行是会话层里的一个会话（见 [会话层](sessions.md)），提示是这个会话唯一的输入，输入 ID 就是运行 ID。能力层的 `AgentSpecs`（`capabilities/agent-spec.ts`）按配置准备临时工作目录、放 skill、定好启动参数；会话层起 Agent、交提示、判断一轮什么时候结束、什么时候卡住或退出；运行以外部消费方 `api-run:<运行 ID>` 的身份读这个会话的事件（一轮开始、回复、一轮结束、请求、卡住、失败、会话结束），每处理完一个事件就把结果和读到的位置一起记下。运行结束后关掉会话，会话结束后删掉工作目录。自动化任务的独立运行还没有迁到会话层，它还要 Agent 用 `norn task end` 报告做没做成，才记为完成（见 [自动化任务](automation.md)）；接口运行不看这个报告，这一轮结束就算完成。运行的 Agent 只属于这次运行：所有者不能用 `/adopt` 接管它，它也不能用 `norn task bind` 把自己绑定到话题，因为这一轮结束时运行会关掉它（见 [任务](tasks.md) 的「Agent 自己绑定」）。
 
 这组接口要求访问密钥或管理台的登录，和其他 `/api/*` 一样；机器的 token 和 Agent 都没有这两样，所以触发不了运行，也读不到运行的记录和对话。
 
@@ -325,15 +327,15 @@ prompt 的第一行是固定的：
 | --- | --- |
 | `start_failed` | 工作目录、启动参数或 Agent 没能启动，或者提示没能发给 Agent。 |
 | `timeout` | 超过了 `timeoutSeconds`。 |
-| `blocked` | Agent 在等没有人能回答的确认（权限请求或终端里的提示），连续两次轮询都是这样。 |
-| `exited` | Agent 意外退出，或者从机器的 Agent 列表里消失。 |
-| `interrupted` | 控制面重启时这次运行还没有结束。 |
+| `blocked` | Agent 在等没有人能回答的确认：权限请求或提问一出现就算；终端里的提示要连续两次轮询都看到才算。 |
+| `exited` | Agent 在这一轮中途意外退出，或者从机器的 Agent 列表里消失。提示交给它之前就退出的 Agent 会再启动一次，运行接着做。 |
+| `interrupted` | 控制面重启时这次运行还在启动，会话还没开好；或者是更新到这个版本之前记下的、还没结束的运行。 |
 
-失败的运行同样先关掉 Agent、删掉临时工作目录。控制面重启时，没结束的运行在启动时就在表里标记为 `interrupted`，它们的 Agent 和工作目录在机器的客户端能连上时释放（每 10 秒看一次；还没释放的标记 `leftover` 也在表里，所以再次重启也不丢）。定时任务的运行不同：重启后它们接着跟下去，只有启动到一半的才失败。接口运行不接着跟，因为等它的服务已经随连接一起丢了，由服务重新提交。
+失败的运行同样先关掉 Agent、删掉临时工作目录。控制面重启时，没结束的运行接着跟下去：会话的记录在 `tasks.db` 里，运行从记下的位置接着读会话的事件，提示不会再交一遍，所以服务照常取结果就行。只有启动到一半、会话还没开好的运行失败为 `interrupted`：运行的记录不保存提示，接不上。它可能已经起来的 Agent 在下一次轮询这台机器时关掉，工作目录在机器的客户端能连上时删掉（每 10 秒看一次；还没删掉的标记 `leftover` 也在表里，所以再次重启也不丢）。更新到这个版本时，以前的版本记下的、还没结束的运行同样失败为 `interrupted`，它们的 Agent 和工作目录在机器能连上时释放。
 
 ### 列表和记录
 
-每次运行留一条记录，保留到结束后 7 天，到期删除；还没结束的运行不删。记录放在控制面状态目录的 `tasks.db` 里（`api_runs` 表，`topics/api-run-records.ts` 的 `ApiRunRecords`），不放进 `state.json`：它每次保存都整份重写，而记录会随运行越积越多，每条还带最长 16000 个字符的回复。表按开始时间、（配置，开始时间）、状态和结束时间建了索引，供列表、按配置筛选、找没结束的运行和清理用；完整的回复也存在表里。记录有配置的名称和机器、类型、开始和结束时间、状态、回复和失败原因，也有读对话需要的会话 ID 和工作目录，所以工作目录删掉以后仍然读得到对话。记录不保存提示。
+每次运行留一条记录，保留到结束后 7 天，到期删除；还没结束的运行不删。记录放在控制面状态目录的 `tasks.db` 里（`api_runs` 表，`topics/api-run-records.ts` 的 `ApiRunRecords`），不放进 `state.json`：它每次保存都整份重写，而记录会随运行越积越多，每条还带最长 16000 个字符的回复。表按开始时间、（配置，开始时间）、状态和结束时间建了索引，供列表、按配置筛选、找没结束的运行和清理用；完整的回复也存在表里。记录有配置的名称和机器、类型、开始和结束时间、状态、回复和失败原因，运行的会话和读到的位置（`session`、`cursor`），以及读对话需要的 Agent 对话 ID（`conversation`，会话结束时从会话里记下来）和工作目录，所以会话和工作目录都删掉以后仍然读得到对话。运行的记录不保存提示；提示只在会话的收件箱里，交给 Agent 之后就清掉（见 [会话层](sessions.md) 的「输入和结果」）。
 
 `GET /api/runs` 回答 `{runs: [...]}`，每项和上面的回答一样，只是用 `replyHead`（回复的前 200 个字符）代替 `reply`。`config` 按名称或 ID 筛选，`limit` 是 1 到 200，默认 50。
 
@@ -394,7 +396,7 @@ prompt 的第一行是固定的：
 | `POST /api/topics/open` | `topics/api-topics.ts` 的 `ApiTopics`，经 `Platforms.send`、`addBinding`、`Topics.begin`；`prompt` 的长度上限是 `feishu/platform.ts` 的 `promptLimit`。 |
 | `POST /api/bindings/add`、`POST /api/schedules/add` | `server/api-setup.ts` 的 `ApiSetup`，复用 `normalizeBinding`、`addBinding` 和 `Schedules.add`。 |
 | `GET /api/topics/context`、`POST /api/topics/digest` | `topics/api-digests.ts` 的 `ApiDigests`，交付用 `topics/handovers.ts` 的 `Handovers.hold` 和 `Handovers.give`。 |
-| `POST /api/runs`、`GET /api/runs…` | `topics/api-runs.ts` 的 `ApiRuns`，记录存取是 `topics/api-run-records.ts`，起 Agent 用 `topics/agent-start.ts` 的 `startAgentSession`，跟随一轮用 `machines/agent-state.ts`，收尾用 `topics/independent-run.ts`，每次轮询由 `server/server.ts` 的 `refresh` 交给 `ApiRuns.sync`。 |
+| `POST /api/runs`、`GET /api/runs…` | `topics/api-runs.ts` 的 `ApiRuns`，记录存取是 `topics/api-run-records.ts`。启动参数和临时工作目录由 `capabilities/agent-spec.ts` 的 `AgentSpecs` 准备，起 Agent、交提示、跟随一轮由会话层的 `sessions/sessions.ts`（`Sessions`）做，它下面是 `machines/polled-runtime.ts` 的 `PolledRuntimes`，每次轮询由 `server/server.ts` 的 `refresh` 交给 `PolledRuntimes.observe`（见 [会话层](sessions.md)）。 |
 | `POST /api/resident/notice` | `topics/api-resident.ts` 的 `ApiResident`，目标是唯一一个开启了常驻 Agent 的启用绑定（`topics/resident.ts` 的 `hasResident`），进收件箱用 `ResidentSessions.receive` / `ResidentSessions.drainInbox`（`topics/resident-sessions.ts`）。 |
 
 设计上的几个选择，原因已经写在各节里：

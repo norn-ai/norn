@@ -1,6 +1,10 @@
 import test from 'node:test';
+import path from 'node:path';
 import { ApiRuns } from '../topics/api-runs.ts';
 import { ApiRunRecords } from '../topics/api-run-records.ts';
+import { PolledRuntimes } from '../machines/polled-runtime.ts';
+import { Sessions } from './sessions.ts';
+import { AgentSpecs } from '../capabilities/agent-spec.ts';
 import { AgentTasks } from '../tasks/agent-tasks.ts';
 import { AgentHistory } from '../tasks/agent-history.ts';
 import { AgentSchedules } from '../schedules/agent-schedules.ts';
@@ -16,19 +20,34 @@ import type { Thrown } from '../testing/fixtures.ts';
 // f.roots the chats in which the agent commands had the bot post a root message.
 async function commandsFixture() {
   const f = scheduleFixture();
-  const apiRuns = new ApiRuns(f.store, {
-    records: new ApiRunRecords(':memory:'),
+  const database = path.join(f.dir, 'tasks.db');
+  const now = () => f.clock.now;
+  const runtimes = new PolledRuntimes({
     runtime: f.topics.runtime,
+    prepareLaunch: f.topics.prepareLaunch,
+    machine: f.topics.machine,
+    database,
+    now,
+  });
+  const sessions = new Sessions({ runtime: (machine) => runtimes.of(machine), database, now });
+  const agentSpecs = new AgentSpecs({
     prepareWorkspace: f.topics.prepareWorkspace,
     removeWorkspace: f.topics.removeWorkspace,
-    prepareLaunch: f.topics.prepareLaunch,
     placeSkills: f.topics.placeSkills,
+    knowledgeForProject: () => [],
+    machine: f.topics.machine,
+  });
+  const apiRuns = new ApiRuns(f.store, {
+    records: new ApiRunRecords(database),
+    sessions,
+    agentSpecs,
     machine: f.topics.machine,
     online: f.topics.online,
     readTranscript: async () => {
       throw Error('no transcript in this test');
     },
-    now: () => f.clock.now,
+    closeLegacyAgent: (m, ref) => f.topics.runtime.close(m, ref),
+    now,
   });
   const ownerOf = ownerLookup([
     (machineId, ref) => f.topics.holding(machineId, ref),
@@ -78,6 +97,7 @@ async function commandsFixture() {
   });
   const { id } = await apiRuns.submit({ config: f.config.name, prompt: '按要求处理这一段' });
   await apiRuns.started(id);
+  await apiRuns.settled();
   return Object.assign(f, {
     apiRuns,
     runId: id,

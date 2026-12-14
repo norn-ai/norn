@@ -1,16 +1,22 @@
 import test from 'node:test';
-import { Store } from '../store/core.ts';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { ApiRuns } from './api-runs.ts';
 import { ApiRunRecords } from './api-run-records.ts';
+import { PolledRuntimes } from '../machines/polled-runtime.ts';
+import { Sessions } from '../sessions/sessions.ts';
+import { AgentSpecs } from '../capabilities/agent-spec.ts';
 import { assert, coded, topicFixture } from '../testing/fixtures.ts';
 import type { ClientApi } from '../machines/link.ts';
 import type { ApiRun } from '../store/state.ts';
 
-// A run through the interface over a topic fixture: the configuration of the fixture is the one for the interface only, with its own clock.
-// f.runs.waiting counts nothing; f.transcripts records every read of a conversation, and f.transcript is what such a read answers.
+// Runs through the interface over a topic fixture, with what the control plane builds for them (see server.ts): the polled runtime over the
+// fixture's runtime f.rt, the sessions on it and the agent specs, all with their records in tasks.db of the fixture's state directory and the
+// fixture's clock. The configuration of the fixture is the one for the interface only. poll() hands the runtime's list to the polled runtime,
+// as the control plane's poll does, and waits until the runs have taken what follows; restart() stops all of it and builds it again over the
+// same records, as a restart of the control plane does. f.transcripts records every read of a conversation, and f.reading.answer is what such
+// a read answers.
 function runFixture(options: Parameters<typeof topicFixture>[0] = {}) {
   const clock = { now: Date.parse('2026-12-09T09:00:00+08:00') };
   const f = topicFixture({
@@ -18,6 +24,7 @@ function runFixture(options: Parameters<typeof topicFixture>[0] = {}) {
     config: { apiOnly: true, permissionMode: 'dontAsk', ...options.config },
     now: () => clock.now,
   });
+  const database = path.join(f.dir, 'tasks.db');
   const transcripts: [string, ClientApi['readTranscript']['params']][] = [];
   const reading = {
     answer: { found: true, entries: [{ from: 'owner', text: '你好', truncated: false }], incomplete: false } as Awaited<
@@ -25,15 +32,28 @@ function runFixture(options: Parameters<typeof topicFixture>[0] = {}) {
     >,
     fail: undefined as Error | undefined,
   };
-  const records = new ApiRunRecords(':memory:');
-  const make = (store: Store, kept = records) =>
-    new ApiRuns(store, {
-      records: kept,
+  const now = () => clock.now;
+  const build = () => {
+    const runtimes = new PolledRuntimes({
       runtime: f.topics.runtime,
+      prepareLaunch: f.topics.prepareLaunch,
+      machine: f.topics.machine,
+      database,
+      now,
+    });
+    const sessions = new Sessions({ runtime: (machine) => runtimes.of(machine), database, now });
+    const agentSpecs = new AgentSpecs({
       prepareWorkspace: f.topics.prepareWorkspace,
       removeWorkspace: f.topics.removeWorkspace,
-      prepareLaunch: f.topics.prepareLaunch,
       placeSkills: f.topics.placeSkills,
+      knowledgeForProject: () => [],
+      machine: f.topics.machine,
+    });
+    const records = new ApiRunRecords(database);
+    const runs = new ApiRuns(f.store, {
+      records,
+      sessions,
+      agentSpecs,
       machine: f.topics.machine,
       online: f.topics.online,
       readTranscript: async (m, params) => {
@@ -41,16 +61,34 @@ function runFixture(options: Parameters<typeof topicFixture>[0] = {}) {
         if (reading.fail) throw reading.fail;
         return reading.answer;
       },
-      now: () => clock.now,
+      closeLegacyAgent: (m, ref) => f.topics.runtime.close(m, ref),
+      now,
     });
-  const runs = make(f.store);
-  return Object.assign(f, {
-    runs,
-    records,
-    make,
+    sessions.start();
+    runs.start();
+    return { runtimes, sessions, runs, records };
+  };
+  let built = build();
+  const settle = () => built.runs.settled();
+  // runs and sessions are getters, so that they are the ones that the latest restart built; Object.assign would copy what they are now.
+  Object.defineProperties(f, {
+    runs: { get: () => built.runs },
+    sessions: { get: () => built.sessions },
+  });
+  const current = f as typeof f & { runs: ApiRuns; sessions: Sessions };
+  return Object.assign(current, {
     clock,
     transcripts,
     reading,
+    database,
+    records: () => built.records,
+    async restart() {
+      built.runs.stop();
+      await built.sessions.stop();
+      built = build();
+      await settle();
+    },
+    settle,
     advance: (ms: number) => {
       clock.now += ms;
     },
@@ -65,21 +103,39 @@ function runFixture(options: Parameters<typeof topicFixture>[0] = {}) {
       agent.stateSeq += 1;
       agent.session = 'sess-' + ref;
     },
-    poll: () => runs.sync(f.m, f.rt.agents),
+    async poll(agents = f.rt.agents) {
+      await built.runtimes.observe(f.m, agents);
+      await settle();
+    },
+    async tick() {
+      await built.sessions.tick();
+      await built.runs.tick();
+      await settle();
+    },
   });
 }
-const submit = (f: ReturnType<typeof runFixture>, body: Record<string, unknown> = {}) =>
-  f.runs.submit({ config: f.config.name, prompt: '按要求处理这一段', ...body });
-const closed = (f: ReturnType<typeof runFixture>) => f.rt.calls.filter((c) => c[0] === 'close').map((c) => c[1].agent);
-const stored = (f: ReturnType<typeof runFixture>, id?: string): ApiRun =>
-  f.records.find(id ?? f.runs.list({}).runs.at(-1)!.id)!;
-const recorded = (f: ReturnType<typeof runFixture>) => f.runs.list({ limit: 200 }).runs;
+type Fixture = ReturnType<typeof runFixture>;
+
+// Submits a run of the fixture's configuration and waits until its start is over.
+async function submit(f: Fixture, body: Record<string, unknown> = {}) {
+  const submitted = await f.runs.submit({ config: f.config.name, prompt: '按要求处理这一段', ...body });
+  await f.runs.started(submitted.id);
+  await f.settle();
+  return submitted;
+}
+const closed = (f: Fixture) => f.rt.calls.filter((c) => c[0] === 'close').map((c) => c[1].agent);
+const prompts = (f: Fixture) => f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text);
+const stored = (f: Fixture, id?: string): ApiRun => f.records().find(id ?? f.runs.list({}).runs.at(-1)!.id)!;
+const recorded = (f: Fixture) => f.runs.list({ limit: 200 }).runs;
+const outcome = (f: Fixture, id: string) => {
+  const run = f.runs.get(id);
+  return [run.state, run.failure, run.reason];
+};
 
 test('a run starts a fresh agent of the named configuration in a temporary workspace without a project, gives it the prompt, and follows it to the end of its turn: the final reply is the result, the agent is closed and the workspace is removed', async () => {
   const f = runFixture();
   try {
     const { id } = await submit(f, { label: '分级', timeoutSeconds: 120 });
-    await f.runs.started(id);
     assert.deepEqual(
       f.rt.calls.map((c) => c[0]),
       ['start', 'claim', 'prompt'],
@@ -104,6 +160,7 @@ test('a run starts a fresh agent of the named configuration in a temporary works
     });
     // A poll that finds the agent still working changes nothing.
     f.agent().status = 'working';
+    f.agent().stateSeq += 1;
     await f.poll();
     assert.equal(f.runs.get(id).state, 'running');
     f.finish('一切正常');
@@ -135,7 +192,6 @@ test('the reply that a run returns is the end of the turn clipped to 16000 chara
   const f = runFixture();
   try {
     const { id } = await submit(f);
-    await f.runs.started(id);
     f.finish('甲'.repeat(20000));
     await f.poll();
     const run = f.runs.get(id);
@@ -149,11 +205,39 @@ test('the reply that a run returns is the end of the turn clipped to 16000 chara
   }
 });
 
+test('a turn whose idle state shows a poll before its reply returns the reply', async () => {
+  const f = runFixture();
+  try {
+    const { id } = await submit(f);
+    Object.assign(f.agent(), { status: 'done', stateSeq: f.agent().stateSeq + 1 });
+    await f.poll();
+    assert.equal(f.runs.get(id).state, 'running');
+    f.rt.replies.a1 = [{ seq: 1, text: '晚到的结论' }];
+    f.agent().replySeq = 1;
+    await f.poll();
+    assert.deepEqual([f.runs.get(id).state, f.runs.get(id).reply], ['done', '晚到的结论']);
+  } finally {
+    f.close();
+  }
+});
+
+test('a turn that ends without a reply is done without one', async () => {
+  const f = runFixture();
+  try {
+    const { id } = await submit(f);
+    Object.assign(f.agent(), { status: 'done', stateSeq: f.agent().stateSeq + 1 });
+    await f.poll();
+    await f.poll();
+    assert.deepEqual([f.runs.get(id).state, 'reply' in f.runs.get(id)], ['done', false]);
+  } finally {
+    f.close();
+  }
+});
+
 test('waiting for a run returns when it ends, or after the wait with what it is then', async () => {
   const f = runFixture();
   try {
     const { id } = await submit(f);
-    await f.runs.started(id);
     const early = await f.runs.wait(id, 20);
     assert.equal(early.state, 'running');
     const waiting = f.runs.wait(id, 5000);
@@ -171,20 +255,20 @@ test('a run that does not end in its time fails with the timeout, closes the age
   const f = runFixture();
   try {
     const { id } = await submit(f);
-    await f.runs.started(id);
     assert.equal(stored(f).timeoutMs, 15 * 60000);
     f.advance(15 * 60000 - 1);
-    await f.runs.tick();
+    await f.tick();
     assert.equal(f.runs.get(id).state, 'running');
     f.advance(1);
-    await f.runs.tick();
-    assert.deepEqual(
-      [f.runs.get(id).state, f.runs.get(id).failure, f.runs.get(id).reason],
-      ['failed', 'timeout', '运行超过 15 分钟超时，已中止'],
-    );
+    await f.tick();
+    assert.deepEqual(outcome(f, id), ['failed', 'timeout', '运行超过 15 分钟超时，已中止']);
     assert.deepEqual([closed(f), f.dropped.length], [['a1'], 1]);
     for (const timeoutSeconds of [0, 9, 14401, 1.5, '60'])
-      await assert.rejects(submit(f, { timeoutSeconds }), { code: 'invalid_request' }, String(timeoutSeconds));
+      await assert.rejects(
+        f.runs.submit({ config: f.config.name, prompt: '按要求处理这一段', timeoutSeconds }),
+        { code: 'invalid_request' },
+        String(timeoutSeconds),
+      );
     const short = await submit(f, { timeoutSeconds: 10 });
     assert.equal(stored(f, short.id).timeoutMs, 10000);
     const long = await submit(f, { timeoutSeconds: 14400 });
@@ -194,45 +278,46 @@ test('a run that does not end in its time fails with the timeout, closes the age
   }
 });
 
-test('a run whose agent waits for an answer for two polls fails as blocked, and one whose agent is gone from the list fails as exited, both closing what is left', async () => {
+test('a run whose agent sits on a confirmation in its terminal for two polls fails as blocked, and one whose agent is gone from the list fails as exited, both closing what is left', async () => {
   const f = runFixture();
   try {
     const first = await submit(f);
-    await f.runs.started(first.id);
-    f.agent().status = 'blocked';
+    Object.assign(f.agent(), { status: 'blocked', stateSeq: f.agent().stateSeq + 1 });
     await f.poll();
     assert.equal(f.runs.get(first.id).state, 'running');
     await f.poll();
-    assert.deepEqual(
-      [f.runs.get(first.id).failure, f.runs.get(first.id).reason],
-      ['blocked', 'Agent 在等待确认（权限请求或终端里的提示），没有人能回答，已中止'],
-    );
+    assert.deepEqual(outcome(f, first.id), [
+      'failed',
+      'blocked',
+      'Agent 在等待确认（权限请求或终端里的提示），没有人能回答，已中止',
+    ]);
     assert.deepEqual(closed(f), ['a1']);
     const second = await submit(f);
-    await f.runs.started(second.id);
     f.rt.agents = [];
     await f.poll();
-    assert.deepEqual([f.runs.get(second.id).failure, f.runs.get(second.id).reason], ['exited', 'Agent 会话意外退出']);
+    assert.deepEqual(outcome(f, second.id), ['failed', 'exited', 'Agent 会话意外退出']);
     assert.equal(f.dropped.length, 2);
   } finally {
     f.close();
   }
 });
 
-test('a wait that a later poll sees at another state sequence starts over, so a run fails as blocked only once two polls in a row see the same wait; a request that nobody answers is such a wait too', async () => {
+test('a blocked state that a later poll sees at another state sequence does not count yet, while a request that nobody can answer fails the run at once', async () => {
   const f = runFixture();
   try {
     const { id } = await submit(f);
-    await f.runs.started(id);
     Object.assign(f.agent(), { status: 'blocked', stateSeq: 5 });
     await f.poll();
     Object.assign(f.agent(), { status: 'blocked', stateSeq: 6 });
     await f.poll();
+    assert.equal(f.runs.get(id).state, 'running');
+    f.rt.requests.a1 = [
+      { id: 1, kind: 'permission', toolName: 'Bash', inputPreview: 'rm -rf build', decisions: ['allow'] },
+    ];
     Object.assign(f.agent(), { status: 'idle', stateSeq: 7, requestIds: [1] });
     await f.poll();
-    assert.equal(f.runs.get(id).state, 'running');
-    await f.poll();
-    assert.deepEqual([f.runs.get(id).state, f.runs.get(id).failure], ['failed', 'blocked']);
+    assert.deepEqual(outcome(f, id).slice(0, 2), ['failed', 'blocked']);
+    assert.deepEqual(closed(f), ['a1']);
   } finally {
     f.close();
   }
@@ -242,17 +327,16 @@ test('a run whose agent a poll misses keeps running while a fresh list cannot be
   const f = runFixture();
   try {
     const { id } = await submit(f);
-    await f.runs.started(id);
     f.rt.on.list = () => {
       throw coded('timed_out', '连接超时');
     };
-    await f.runs.sync(f.m, []);
+    await f.poll([]);
     assert.equal(f.runs.get(id).state, 'running');
-    await f.runs.sync(f.m, []);
+    await f.poll([]);
     assert.equal(f.runs.get(id).state, 'running');
     f.rt.agents = [];
-    await f.runs.sync(f.m, []);
-    assert.deepEqual([f.runs.get(id).state, f.runs.get(id).failure], ['failed', 'exited']);
+    await f.poll([]);
+    assert.deepEqual(outcome(f, id).slice(0, 2), ['failed', 'exited']);
   } finally {
     f.close();
   }
@@ -261,10 +345,11 @@ test('a run whose agent a poll misses keeps running while a fresh list cannot be
 test('a run whose runtime counted its replies from 1 again returns the last reply up to the one that the agent reports', async () => {
   const f = runFixture();
   try {
-    f.rt.on.prompt = async (params, run) => ({ ...((await run(params)) as object), replySeq: 5 });
     const { id } = await submit(f);
-    await f.runs.started(id);
-    f.rt.replies['a1'] = [
+    f.rt.replies.a1 = [1, 2, 3, 4, 5].map((seq) => ({ seq, text: `第 ${seq} 段` }));
+    Object.assign(f.agent(), { status: 'working', stateSeq: f.agent().stateSeq + 1, replySeq: 5 });
+    await f.poll();
+    f.rt.replies.a1 = [
       { seq: 1, text: '先看了一下' },
       { seq: 2, text: '结论在这里' },
       { seq: 3, text: '下一轮才说的话' },
@@ -282,29 +367,55 @@ test('a run whose agent cannot start fails with the reason and leaves nothing be
   try {
     f.fake.fail.launch = Error('客户端不认这个参数');
     const { id } = await submit(f);
-    await f.runs.started(id);
-    assert.deepEqual(
-      [f.runs.get(id).state, f.runs.get(id).failure, f.runs.get(id).reason],
-      ['failed', 'start_failed', 'Agent 启动失败：客户端不认这个参数'],
-    );
+    assert.deepEqual(outcome(f, id), ['failed', 'start_failed', 'Agent 启动失败：客户端不认这个参数']);
     assert.equal(f.dropped.length, 1);
     assert.equal(
       f.rt.calls.some((c) => c[0] === 'start'),
       false,
     );
+    assert.deepEqual(await f.sessions.list(), []);
   } finally {
     f.close();
   }
 });
 
-test('a run whose prompt cannot be given fails as start_failed and closes the agent', async () => {
+test('a run whose workspace cannot be prepared fails as start_failed and starts no agent', async () => {
+  const f = runFixture();
+  try {
+    f.fake.fail.prepare = Error('磁盘满了');
+    const { id } = await submit(f);
+    assert.deepEqual(outcome(f, id), ['failed', 'start_failed', 'Agent 启动失败：磁盘满了']);
+    assert.equal(f.rt.calls.length, 0);
+  } finally {
+    f.close();
+  }
+});
+
+test('a run whose prompt may not have reached the agent fails as start_failed, is not prompted again, and closes the agent', async () => {
+  const f = runFixture();
+  try {
+    f.rt.stalled = ['a1'];
+    const { id } = await submit(f);
+    assert.deepEqual(outcome(f, id), ['failed', 'start_failed', '任务没有发给 Agent']);
+    await f.tick();
+    assert.deepEqual(prompts(f), ['按要求处理这一段']);
+    assert.deepEqual([closed(f), f.dropped.length], [['a1'], 1]);
+  } finally {
+    f.close();
+  }
+});
+
+test('a run whose agent waits on a confirmation when it gets the prompt fails as blocked once the polls see it stay there', async () => {
   const f = runFixture();
   try {
     f.rt.on.prompt = () => {
       throw coded('agent_blocked', '它在等操作');
     };
     const { id } = await submit(f);
-    await f.runs.started(id);
+    assert.equal(f.runs.get(id).state, 'starting');
+    Object.assign(f.agent(), { status: 'blocked', stateSeq: f.agent().stateSeq + 1 });
+    await f.poll();
+    await f.poll();
     assert.equal(f.runs.get(id).failure, 'blocked');
     assert.deepEqual([closed(f), f.dropped.length], [['a1'], 1]);
   } finally {
@@ -324,13 +435,15 @@ test('a submission is refused with a code for a configuration that is gone, a ma
       [{ label: 'x'.repeat(101) }, 'invalid_request'],
       [{ label: 3 }, 'invalid_request'],
     ];
+    const attempt = (fields: Record<string, unknown> = {}) =>
+      f.runs.submit({ config: f.config.name, prompt: '按要求处理这一段', ...fields });
     for (const [fields, code] of refused)
-      await assert.rejects(submit(f, fields), { code }, JSON.stringify(fields).slice(0, 60));
+      await assert.rejects(attempt(fields), { code }, JSON.stringify(fields).slice(0, 60));
     f.rt.down = coded('client_offline', '机器离线');
-    await assert.rejects(submit(f), { code: 'machine_offline' });
+    await assert.rejects(attempt(), { code: 'machine_offline' });
     f.rt.down = undefined;
     f.m.enabled = false;
-    await assert.rejects(submit(f), { code: 'machine_offline' });
+    await assert.rejects(attempt(), { code: 'machine_offline' });
     assert.deepEqual(recorded(f), []);
     // The id of the configuration works as well as its name.
     f.m.enabled = true;
@@ -341,11 +454,10 @@ test('a submission is refused with a code for a configuration that is gone, a ma
   }
 });
 
-test('the conversation of a run is read from the session, machine and directory that the record kept, also after the workspace is gone', async () => {
+test('the conversation of a run is read from the conversation, machine and directory that the run kept, also after the workspace is gone', async () => {
   const f = runFixture();
   try {
     const { id } = await submit(f);
-    await f.runs.started(id);
     await assert.rejects(f.runs.conversation(id, 20), { code: 'no_conversation' });
     f.finish('好了');
     await f.poll();
@@ -356,6 +468,8 @@ test('the conversation of a run is read from the session, machine and directory 
       'm',
       { kind: 'claude', sessionId: 'sess-a1', cwd: `/ws/none/api-run-${id}`, limit: 20 },
     ]);
+    // The run's record keeps the conversation, so it outlives the session.
+    assert.equal(stored(f).conversation, 'sess-a1');
     f.reading.answer = { found: false, entries: [], incomplete: false };
     await assert.rejects(f.runs.conversation(id, 20), { code: 'no_conversation' });
     f.reading.fail = coded('client_offline', '离线');
@@ -367,16 +481,18 @@ test('the conversation of a run is read from the session, machine and directory 
   }
 });
 
-test('the session of a failed run is kept when the agent had one, so its conversation can be read', async () => {
+test('the conversation of a run can be read while it runs, and that of a failed run is kept when the agent had one', async () => {
   const f = runFixture();
   try {
     const { id } = await submit(f);
-    await f.runs.started(id);
     f.agent().session = 'sess-early';
     await f.poll();
+    assert.equal((await f.runs.conversation(id, 5)).id, id);
+    assert.equal(f.transcripts[0][1].sessionId, 'sess-early');
     f.advance(15 * 60000);
-    await f.runs.tick();
-    assert.equal(stored(f).session, 'sess-early');
+    await f.tick();
+    assert.equal(f.runs.get(id).failure, 'timeout');
+    assert.equal(stored(f).conversation, 'sess-early');
     assert.equal((await f.runs.conversation(id, 5)).id, id);
   } finally {
     f.close();
@@ -388,15 +504,12 @@ test('the list shows the runs of the last 7 days, newest first, filtered by conf
   try {
     f.store.data.agentConfigs.push({ ...f.config, id: 'c2', name: '另一套' });
     const old = await submit(f);
-    await f.runs.started(old.id);
     f.finish('旧的');
     await f.poll();
     f.advance(3 * 24 * 3600000);
-    const middle = await submit(f, { config: '另一套' });
-    await f.runs.started(middle.id);
+    const middle = await submit(f, { config: '另一套', timeoutSeconds: 14400 });
     f.advance(3 * 24 * 3600000);
-    const fresh = await submit(f);
-    await f.runs.started(fresh.id);
+    const fresh = await submit(f, { timeoutSeconds: 14400 });
     assert.deepEqual(
       f.runs.list({}).runs.map((r) => r.id),
       [fresh.id, middle.id, old.id],
@@ -424,41 +537,118 @@ test('the list shows the runs of the last 7 days, newest first, filtered by conf
   }
 });
 
-test('when the control plane restarts, runs that were starting or running fail as interrupted, and their agents and workspaces are released once the machine is reached', async () => {
+test('a run that runs when the control plane restarts goes on, and ends with its reply; its prompt was given once', async () => {
   const f = runFixture();
   try {
     const { id } = await submit(f);
-    await f.runs.started(id);
-    f.advance(1000);
-    const again = f.make(new Store(f.dir));
-    const [run] = again.list({}).runs;
-    assert.deepEqual(
-      [run.state, run.failure, run.reason, run.endedAt],
-      ['failed', 'interrupted', 'Bridge 重启，这次运行中断了', f.clock.now],
-    );
-    // The machine is not reached yet: nothing is closed until a tick finds it online.
-    assert.deepEqual([closed(f), f.dropped.length], [[], 0]);
-    f.rt.down = coded('client_offline', '离线');
-    await again.tick();
-    assert.deepEqual([closed(f), f.dropped.length], [[], 0]);
-    f.rt.down = undefined;
-    await again.tick();
+    await f.restart();
+    assert.equal(f.runs.get(id).state, 'running');
+    const waiting = f.runs.wait(id, 5000);
+    f.finish('重启以后做完了');
+    await f.poll();
+    assert.deepEqual([(await waiting).state, (await waiting).reply], ['done', '重启以后做完了']);
+    assert.deepEqual(prompts(f), ['按要求处理这一段']);
     assert.deepEqual([closed(f), f.dropped.length], [['a1'], 1]);
-    // Released once: the next tick does nothing more.
-    await again.tick();
-    assert.deepEqual([closed(f).length, f.dropped.length], [1, 1]);
   } finally {
     f.close();
   }
 });
 
-test('a run that was waited on when the control plane restarted is answered as failed', async () => {
+test('a run whose start a restart cut short fails as interrupted, and its agent and workspace are released once the machine is reached', async () => {
   const f = runFixture();
   try {
-    const { id } = await submit(f);
-    await f.runs.started(id);
-    const again = f.make(new Store(f.dir));
-    assert.equal((await again.wait(id, 10)).failure, 'interrupted');
+    let claiming = false;
+    f.rt.on.claim = () => {
+      claiming = true;
+      return new Promise(() => {});
+    };
+    const { id } = await f.runs.submit({ config: f.config.name, prompt: '按要求处理这一段' });
+    while (!claiming) await new Promise((resolve) => setImmediate(resolve));
+    f.advance(1000);
+    await f.restart();
+    assert.deepEqual(outcome(f, id), ['failed', 'interrupted', 'Bridge 重启，这次运行中断了']);
+    assert.equal(f.runs.get(id).endedAt, f.clock.now);
+    // The machine is not reached yet: nothing is released until it is.
+    f.rt.down = coded('client_offline', '离线');
+    await f.tick();
+    assert.deepEqual([f.rt.agents.length, f.dropped.length], [1, 0]);
+    f.rt.down = undefined;
+    await f.tick();
+    await f.poll();
+    assert.deepEqual([f.rt.agents.length, f.dropped.length], [0, 1]);
+    await f.tick();
+    assert.equal(f.dropped.length, 1);
+  } finally {
+    f.close();
+  }
+});
+
+test('the records of runs of the previous version: those that were not over fail as interrupted and their agents and workspaces are released once the machine is reached; the conversation of one that ended is still read', async () => {
+  const f = runFixture();
+  try {
+    f.runs.stop();
+    await f.sessions.stop();
+    // The table as the previous version left it.
+    const db = new DatabaseSync(f.database);
+    db.exec('drop table api_runs');
+    db.exec(`create table api_runs(id text primary key, config_id text not null, config_name text not null, label text,
+      machine_id text not null, kind text not null, state text not null, started_at integer not null, ended_at integer,
+      timeout_ms integer not null, reply text, failure text, reason text, agent text, agent_name text not null,
+      workspace_id text not null, cwd text, session text, state_seq integer, reply_seq integer, leftover integer not null default 0)`);
+    const insert =
+      db.prepare(`insert into api_runs(id, config_id, config_name, machine_id, kind, state, started_at, ended_at,
+      timeout_ms, reply, agent, agent_name, workspace_id, cwd, session, state_seq, reply_seq) values(?, ?, ?, 'm', 'claude', ?, ?, ?,
+      900000, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const started = f.clock.now - 60000;
+    insert.run(
+      'old-running',
+      f.config.id,
+      f.config.name,
+      'running',
+      started,
+      null,
+      null,
+      'a9',
+      'api-run-old-runn',
+      'api-run-old-running',
+      '/ws/none/api-run-old-running',
+      'sess-old-running',
+      3,
+      0,
+    );
+    insert.run(
+      'old-done',
+      f.config.id,
+      f.config.name,
+      'done',
+      started,
+      started + 1000,
+      '早就做完了',
+      null,
+      'api-run-old-done',
+      'api-run-old-done',
+      '/ws/none/api-run-old-done',
+      'sess-old-done',
+      null,
+      null,
+    );
+    db.close();
+    f.rt.agents.push({ ref: 'a9', status: 'idle', claimed: true, requestIds: [], stateSeq: 4, labels: [] });
+    await f.restart();
+    assert.deepEqual(outcome(f, 'old-running'), ['failed', 'interrupted', 'Bridge 重启，这次运行中断了']);
+    assert.deepEqual([f.runs.get('old-done').state, f.runs.get('old-done').reply], ['done', '早就做完了']);
+    assert.deepEqual(f.runs.holding('m', 'a9'), { kind: 'api-run', runId: 'old-running' });
+    f.rt.down = coded('client_offline', '离线');
+    await f.tick();
+    assert.deepEqual([closed(f), f.dropped.length], [[], 0]);
+    f.rt.down = undefined;
+    await f.tick();
+    assert.deepEqual([closed(f), f.dropped.length], [['a9'], 1]);
+    assert.equal(f.runs.holding('m', 'a9'), undefined);
+    await f.tick();
+    assert.deepEqual([closed(f).length, f.dropped.length], [1, 1]);
+    await f.runs.conversation('old-done', 5);
+    assert.equal(f.transcripts[0][1].sessionId, 'sess-old-done');
   } finally {
     f.close();
   }
@@ -468,7 +658,6 @@ test('a run holds its agent until it ends, so that the agent is not adopted or t
   const f = runFixture();
   try {
     const { id } = await submit(f);
-    await f.runs.started(id);
     assert.deepEqual(f.runs.holding('m', 'a1'), { kind: 'api-run', runId: id });
     assert.equal(f.runs.holding('m', 'a2'), undefined);
     f.finish('好了');
@@ -479,25 +668,25 @@ test('a run holds its agent until it ends, so that the agent is not adopted or t
   }
 });
 
-test('the records are in the database, with the whole reply, and survive a new ApiRuns over the same file; the state file holds none', async () => {
+test('the records are in the database, with the whole reply, and survive a restart; the state file holds none, and neither does any record keep the prompt', async () => {
   const f = runFixture();
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-runs-'));
   try {
-    const file = path.join(dir, 'tasks.db');
-    const records = new ApiRunRecords(file);
-    const runs = f.make(f.store, records);
-    const { id } = await runs.submit({ config: f.config.name, prompt: '按要求处理这一段', label: '分级' });
-    await runs.started(id);
+    const { id } = await submit(f, { label: '分级' });
     f.finish('乙'.repeat(15000));
-    await runs.sync(f.m, f.rt.agents);
-    const again = f.make(f.store, new ApiRunRecords(file));
-    const run = again.get(id);
+    await f.poll();
+    await f.restart();
+    const run = f.runs.get(id);
     assert.deepEqual([run.state, run.reply?.length, run.label], ['done', 15000, '分级']);
-    assert.equal(again.list({ config: f.config.name }).runs.length, 1);
+    assert.equal(f.runs.list({ config: f.config.name }).runs.length, 1);
     assert.equal('apiRuns' in f.store.data, false);
     assert.equal(fs.readFileSync(path.join(f.dir, 'state.json'), 'utf8').includes('乙'), false);
+    const db = new DatabaseSync(f.database);
+    const prompts = db.prepare("select count(*) as n from session_inputs where text like '%按要求%'").get() as {
+      n: number;
+    };
+    db.close();
+    assert.equal(prompts.n, 0);
   } finally {
-    fs.rmSync(dir, { recursive: true });
     f.close();
   }
 });

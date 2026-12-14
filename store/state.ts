@@ -413,14 +413,16 @@ export type Run = {
   manual?: true;
 };
 // Why a run that a service asked for through the interface failed (see ApiRuns): the agent did not start, the run took longer than its time
-// allows, the agent waited for an answer that nobody can give, the agent exited or was gone, or the control plane restarted meanwhile.
+// allows, the agent waited for an answer that nobody can give, the agent exited or was gone, or the control plane restarted while the run
+// started.
 export const apiRunFailures = ['start_failed', 'timeout', 'blocked', 'exited', 'interrupted'] as const;
 export type ApiRunFailure = (typeof apiRunFailures)[number];
-// A run that a service asked for through the interface (see ApiRuns): a fresh agent of an agent configuration that does one prompt and ends.
-// The record keeps the name of the configuration and the machine and kind of the agent, so that it outlives a change of the configuration,
-// and what it takes to read the conversation after the temporary workspace is gone (machine, kind, session, cwd). stateSeq and replySeq are
-// the position of the agent when it was prompted. leftover marks a run that failed while Bridge was down: its agent and workspace are not
-// released yet.
+// A run that a service asked for through the interface (see ApiRuns): one prompt to a fresh agent of an agent configuration, in a session of
+// its own (see sessions/sessions.ts). The record keeps the name of the configuration and the machine and kind of the agent, so that it
+// outlives a change of the configuration, and what it takes to read the conversation after the temporary workspace is gone (machine, kind,
+// conversation, cwd). session is the session of the run, and cursor how far the run has read its events. reply is the latest reply of the
+// run's turn, which the run answers once it is done. leftover marks a run that is over while its temporary workspace is not removed yet.
+// agent is only in the records of the previous version, which followed the agent itself: the agent that is still to be closed.
 export type ApiRun = {
   id: string;
   configId: string;
@@ -435,13 +437,12 @@ export type ApiRun = {
   reply?: string;
   failure?: ApiRunFailure;
   reason?: string;
-  agent?: string;
-  agentName: string;
   workspaceId: string;
   cwd?: string;
   session?: string;
-  stateSeq?: number;
-  replySeq?: number;
+  cursor?: string;
+  conversation?: string;
+  agent?: string;
   leftover?: true;
 };
 // The index entry of a skill of the platform (see skills.ts).
