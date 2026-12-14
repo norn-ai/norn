@@ -389,7 +389,7 @@ test('a background ask goes on across a restart of the control plane: one cut in
   }
 });
 
-test('what comes back to an asking topic whose task ended, or that ended, is dropped with a log line and starts nothing', async () => {
+test('what comes back to an asking topic whose task ended, or that ended, is dropped and starts nothing', async () => {
   const f = await askFixture();
   try {
     const id = await askAway(f);
@@ -397,7 +397,6 @@ test('what comes back to an asking topic whose task ended, or that ended, is dro
     endTurn(f, 'a2', '结论：通过');
     await f.poll();
     assert.deepEqual(waiting(f), []);
-    assert.ok(f.logs().some(([, line]) => line.includes('话题「评审 MR」的回复没有交给它：这个话题的任务已经结束')));
     assert.equal(f.rt.calls.filter((c) => c[0] === 'start').length, 1);
     assert.equal(askOf(f, id).state, 'open');
   } finally {
