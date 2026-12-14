@@ -89,6 +89,19 @@ const runId = (id: string, n: number) => `schedule-${id}-${n}`;
 // The events of the session of a run as the run reads them, under its own name.
 const runEvents = (f: Fixture, id: string, n: number) =>
   available((signal) => f.sessions.events(runId(id, n), undefined, { signal }));
+// Has the next reading of the events of a consumer of the session layer of f fail right after it gave one event, as when reading the
+// records fails; the readings after it read as before.
+function breakNextReading(f: Fixture) {
+  const sessions = f.sessions;
+  const read = sessions.events.bind(sessions);
+  sessions.events = async function* (consumer, after, options) {
+    sessions.events = read;
+    for await (const event of read(consumer, after, options)) {
+      yield event;
+      throw Error('读事件出错');
+    }
+  };
+}
 // Waits until condition holds, for work that never settles as a whole, such as a call that never answers.
 async function until(condition: () => boolean) {
   for (let round = 0; round < 1000 && !condition(); round++) await new Promise((resolve) => setImmediate(resolve));
@@ -925,6 +938,29 @@ test('a run that ended while its workspace could not be removed has it removed a
     await f.tick();
     assert.equal(f.dropped.length, 2);
     assert.equal(f.store.data.schedules[0].releasing, undefined);
+  } finally {
+    f.close();
+  }
+});
+
+test('a run whose reading of its events breaks reads on from where it was by the next tick, and ends as its agent reported', async () => {
+  const f = scheduleFixture();
+  try {
+    f.at('2026-11-06T08:58:00+08:00');
+    const s = f.schedules.add(daily);
+    breakNextReading(f);
+    f.at('2026-11-06T09:00:00+08:00');
+    await f.tick();
+    // The report is read, and then the reading breaks: the end of the turn waits for the next tick.
+    await endAs(f, 'a1', 'achieved', '做完了');
+    await f.settle();
+    endTurn(f, '昨天有 3 个提交');
+    await f.poll();
+    assert.equal(f.schedules.runs(s.id)[0].outcome, 'running');
+    await f.tick();
+    const [run] = f.schedules.runs(s.id);
+    assert.deepEqual([run.outcome, run.reason, run.conclusion], ['done', '做完了', '昨天有 3 个提交']);
+    assert.deepEqual(closed(f), ['a1']);
   } finally {
     f.close();
   }
