@@ -10,6 +10,7 @@ import type { Click } from '../feishu/request-cards.ts';
 import type { CardActionEvent } from '@larksuite/channel';
 import {
   agentFixture,
+  agentSpecsOf,
   allowed,
   assert,
   at,
@@ -587,7 +588,7 @@ test('a card waiting for its click survives a restart of Bridge: the click is an
         runtime: topics.runtime,
         askModel: topics.askModel,
         prepareWorkspace: topics.prepareWorkspace,
-        removeWorkspace: topics.removeWorkspace,
+        agents: agentSpecsOf({ topics, store }),
         prepareLaunch: topics.prepareLaunch,
         placeSkills: topics.placeSkills,
         machine: topics.machine,

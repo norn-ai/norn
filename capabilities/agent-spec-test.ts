@@ -1,7 +1,7 @@
 import test from 'node:test';
 import { AgentSpecs } from './agent-spec.ts';
 import { assert } from '../testing/fixtures.ts';
-import type { AgentConfig } from '../store/state.ts';
+import type { AgentConfig, Project } from '../store/state.ts';
 
 // Agent specs over machine operations that record what they get: f.prepared, f.placed and f.removed. f.fail.prepare and f.fail.place
 // make the preparation of the workspace and the placement of skills reject.
@@ -31,10 +31,24 @@ function specFixture() {
     },
     knowledgeForProject: () => [{ name: '团队约定', description: '部署和排障的做法', activeCount: 3 }],
     machine: (id) => ({ id, name: 'machine-b', enabled: true }),
+    project: (id) => projects.find((p) => p.id === id),
     log: (line) => logged.push(line),
   });
   return { specs, prepared, placed, removed, logged, fail };
 }
+
+// The projects that the specs know: one whose runs each get a worktree, one whose runs share its directory, and one that adopted a directory.
+const portal: Project = {
+  id: 'pr',
+  name: 'portal',
+  description: '门户后台',
+  repos: ['git@github.com:example/portal.git', 'git@github.com:example/portal-web.git'],
+  skills: ['deploy'],
+  workMode: 'isolated',
+};
+const shared: Project = { ...portal, id: 'sh', name: 'shared', workMode: 'shared' };
+const adopted: Project = { ...portal, id: 'ad', name: 'adopted', adopted: { machineId: 'm', dir: '/home/u/notes' } };
+const projects = [portal, shared, adopted];
 
 const config: AgentConfig = {
   id: 'c1',
@@ -96,6 +110,27 @@ test('a placement of skills that fails still gives the spec; a workspace that ca
 
 test('a temporary workspace is removed from its machine', async () => {
   const f = specFixture();
-  await f.specs.removeTemporary('m', 'api-run-1');
+  await f.specs.removeWorkspace('m', { workspace: 'api-run-1' });
   assert.deepEqual(f.removed, [['m', { project: emptyProject, topicId: 'api-run-1' }, 600000]]);
+});
+
+test("the workspace of a run in a project is removed with its branch; a project whose runs share its directory, one that adopted a directory and one that is gone have none of the run's to remove", async () => {
+  const f = specFixture();
+  await f.specs.removeWorkspace('m', { project: 'pr', workspace: 'schedule-s-1', branch: 'feat/report' });
+  assert.deepEqual(f.removed, [
+    [
+      'm',
+      {
+        project: { id: 'pr', repos: portal.repos, workMode: 'isolated' },
+        topicId: 'schedule-s-1',
+        branch: 'feat/report',
+      },
+      600000,
+    ],
+  ]);
+  f.removed.length = 0;
+  await f.specs.removeWorkspace('m', { project: 'sh', workspace: 'schedule-s-2' });
+  await f.specs.removeWorkspace('m', { project: 'ad', workspace: 'schedule-s-3' });
+  await f.specs.removeWorkspace('m', { project: 'gone', workspace: 'schedule-s-4', branch: 'feat/old' });
+  assert.deepEqual(f.removed, []);
 });

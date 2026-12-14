@@ -21,7 +21,7 @@
 
 触发时在后台启动一个新的 Agent，不开飞书话题，也不在聊天里发任何消息。任务文字就是要路由的文字。
 
-独立运行的收尾（取最终回复、关 Agent、删临时目录）在 `topics/independent-run.ts`。服务经接口发起的运行已经跑在会话层上（见 [HTTP 接口](api.md) 的「接口运行」和 [会话层](sessions.md)），和独立运行只共用失败原因的说法。跟随一轮用的判断和话题相同，都在 `machines/agent-state.ts`：一轮什么时候算结束（`turnEnded`）、连续两次轮询看到同一次等待才算卡住（`SteadyWatch`，话题判断一轮没有回复地结束也用它）、轮询里找不到 Agent 时再读一次列表确认它已经不在（`confirmedGone`），以及回复的序号比记下的小（运行时从 1 重新计数，Herdr 重启之后已经不会）时怎么读（`readNew`）。
+独立运行的收尾（取最终回复、关 Agent）在 `topics/independent-run.ts`，删临时目录由能力层的 `AgentSpecs.removeWorkspace`（`capabilities/agent-spec.ts`）做，接口运行也用它。服务经接口发起的运行已经跑在会话层上（见 [HTTP 接口](api.md) 的「接口运行」和 [会话层](sessions.md)），和独立运行只共用失败原因的说法。跟随一轮用的判断和话题相同，都在 `machines/agent-state.ts`：一轮什么时候算结束（`turnEnded`）、连续两次轮询看到同一次等待才算卡住（`SteadyWatch`，话题判断一轮没有回复地结束也用它）、轮询里找不到 Agent 时再读一次列表确认它已经不在（`confirmedGone`），以及回复的序号比记下的小（运行时从 1 重新计数，Herdr 重启之后已经不会）时怎么读（`readNew`）。
 
 项目和 Agent 配置像新话题一样决定（见 [话题](topics.md) 的「开话题」）：
 

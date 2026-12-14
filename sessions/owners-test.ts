@@ -36,6 +36,7 @@ async function commandsFixture() {
     placeSkills: f.topics.placeSkills,
     knowledgeForProject: () => [],
     machine: f.topics.machine,
+    project: (id) => f.store.data.projects.find((p) => p.id === id),
   });
   const apiRuns = new ApiRuns(f.store, {
     records: new ApiRunRecords(database),

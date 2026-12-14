@@ -1,10 +1,9 @@
 import { brief } from './notices.ts';
-import { permissionMode, projectLaunchPrompt, workspaceTimeoutMs } from '../capabilities/agent-spec.ts';
-import { workspaceOf } from './workspaces.ts';
+import { permissionMode, prepareAgentDirectory } from '../capabilities/agent-spec.ts';
 import type { Store, Operations } from '../store/core.ts';
 import type { MachineRuntime } from '../machines/machine-runtime.ts';
-import type { AgentConfig, Binding, Kind, Machine, Project } from '../store/state.ts';
-import type { LaunchKnowledgeBase } from '../capabilities/agent-spec.ts';
+import type { AgentConfig, Binding, Machine, Project } from '../store/state.ts';
+import type { DirectoryDeps } from '../capabilities/agent-spec.ts';
 
 // The start of an agent that Topics and Schedules share: the workspace, the skills, the launch and the claim. Routing, which decides the
 // project, the branch and the configuration first, is in the capability layer (see capabilities/task-routing.ts).
@@ -15,11 +14,7 @@ export const groupLabel = (b: Pick<Binding, 'name'>) => '飞书 · ' + b.name;
 // How long preparing a launch may take.
 export const launchTimeoutMs = 60000;
 
-export type StartDeps = Pick<Operations, 'prepareWorkspace' | 'prepareLaunch'> & {
-  runtime: MachineRuntime;
-  placeSkills?: (m: Machine, cwd: string, kind: Kind, skills: string[]) => Promise<string[]>;
-  knowledgeForProject?: (project: Project | undefined) => LaunchKnowledgeBase[];
-};
+export type StartDeps = DirectoryDeps & Pick<Operations, 'prepareLaunch'> & { runtime: MachineRuntime };
 
 // Whether a start in directory dir may ask the client to resume session: only when the session ran there. The client cannot see where an
 // Antigravity conversation ran, and agy resumes a conversation in the directory where it first ran, while Bridge puts the project's
@@ -29,9 +24,10 @@ export type StartDeps = Pick<Operations, 'prepareWorkspace' | 'prepareLaunch'> &
 // that the client gives in another form counts as another one and leads to a new session, never to one that resumes elsewhere.
 const ranIn = (session: { dir?: string }, dir: string) => session.dir === undefined || session.dir === dir;
 
-// Prepares the workspace (unless existingCwd is given for a legacy non-routed topic), places project skills, prepares the launch command,
-// starts the agent through the runtime (retrying once without resume if resuming fails), and claims the agent. resume is the recorded
-// session that the start resumes when it ran in this start's directory (see ranIn); otherwise the start logs why and starts a new one.
+// Prepares the directory of the agent (see prepareAgentDirectory: the workspace, unless existingCwd is given for a legacy non-routed topic,
+// the skills and the standing prompt), prepares the launch command, starts the agent through the runtime (retrying once without resume if
+// resuming fails), and claims the agent. resume is the recorded session that the start resumes when it ran in this start's directory (see
+// ranIn); otherwise the start logs why and starts a new one.
 export async function startAgentSession(
   store: Store,
   deps: StartDeps,
@@ -63,34 +59,14 @@ export async function startAgentSession(
     onAgent?: (ref: string) => void;
   },
 ): Promise<{ dir: string; agent: string; resumed: boolean }> {
-  let dir: string;
-  if (existingCwd) {
-    dir = existingCwd;
-  } else {
-    const ws = await deps.prepareWorkspace(
-      machine,
-      { project: workspaceOf(project, machine.id), topicId: workspaceId, ...(branch && { branch }) },
-      { timeoutMs: workspaceTimeoutMs },
-    );
-    dir = ws.dir;
-    for (const warning of ws.warnings ?? []) {
-      store.log('Agent 会话', `${binding.name}：${warning}`);
-    }
-    onWorkspace?.(dir);
-  }
-
-  if (deps.placeSkills) {
-    try {
-      for (const p of await deps.placeSkills(machine, dir, config.kind, project?.skills ?? [])) {
-        store.log('skill', `${binding.name}：${p} 已存在同名 skill，不是 Bridge 写入的，未改动`);
-      }
-    } catch (e) {
-      store.log('skill', `${binding.name}：未能在 ${dir} 放置 skill，${brief(e)}`, 'error');
-    }
-  }
-
-  const knowledgeBases = deps.knowledgeForProject?.(project) ?? [];
-  const prompt = projectLaunchPrompt(project, branch, knowledgeBases);
+  const directory = existingCwd
+    ? { kind: config.kind, project, existing: existingCwd }
+    : { kind: config.kind, project, workspace: workspaceId, branch };
+  const { dir, instructions: prompt } = await prepareAgentDirectory(deps, machine, directory, {
+    workspace: (line) => store.log('Agent 会话', `${binding.name}：${line}`),
+    skills: (line, level) => store.log('skill', `${binding.name}：${line}`, level),
+  });
+  if (!existingCwd) onWorkspace?.(dir);
 
   const launch = async (sessionToResume?: string): Promise<{ agent: string; resumed: boolean }> => {
     const { args, resumed } = await deps.prepareLaunch(

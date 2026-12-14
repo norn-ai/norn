@@ -48,6 +48,7 @@ function runFixture(options: Parameters<typeof topicFixture>[0] = {}) {
       placeSkills: f.topics.placeSkills,
       knowledgeForProject: () => [],
       machine: f.topics.machine,
+      project: (id) => f.store.data.projects.find((p) => p.id === id),
     });
     const records = new ApiRunRecords(database);
     const runs = new ApiRuns(f.store, {

@@ -6,7 +6,7 @@ import { promptLimit } from '../feishu/platform.ts';
 import { mentionMembers, membersOrNone, defaultMemberWaitMs } from '../feishu/mentions.ts';
 import { startAgentSession } from '../topics/agent-start.ts';
 import { routeTask } from '../capabilities/task-routing.ts';
-import type { LaunchKnowledgeBase } from '../capabilities/agent-spec.ts';
+import type { AgentSpecs, LaunchKnowledgeBase } from '../capabilities/agent-spec.ts';
 import { startableConfigs, chosenConfigText } from '../topics/agent-configs.ts';
 import { ownerChats } from '../topics/owner-chat.ts';
 import {
@@ -15,7 +15,6 @@ import {
   conclusionLimit,
   exitedReason as runExitedReason,
   finalReply,
-  removeTemporaryWorkspace,
 } from '../topics/independent-run.ts';
 import { SteadyWatch, claimedAgent, confirmedGone, turnEnded, waits } from '../machines/agent-state.ts';
 import type { Store, Operations } from '../store/core.ts';
@@ -186,7 +185,7 @@ type Deps = {
   runtime: MachineRuntime;
   askModel: AskModel;
   prepareWorkspace: Operations['prepareWorkspace'];
-  removeWorkspace: Operations['removeWorkspace'];
+  agents: Pick<AgentSpecs, 'removeWorkspace'>;
   prepareLaunch: Operations['prepareLaunch'];
   placeSkills: (m: Machine, cwd: string, kind: Kind, skills: string[]) => Promise<string[]>;
   knowledgeForProject?: (project: Project | undefined) => LaunchKnowledgeBase[];
@@ -208,7 +207,7 @@ export class Schedules {
   declare runtime: MachineRuntime;
   declare askModel: AskModel;
   declare prepareWorkspace: Operations['prepareWorkspace'];
-  declare removeWorkspace: Operations['removeWorkspace'];
+  declare agents: Deps['agents'];
   declare prepareLaunch: Operations['prepareLaunch'];
   declare placeSkills: Deps['placeSkills'];
   declare knowledgeForProject: Deps['knowledgeForProject'];
@@ -234,7 +233,7 @@ export class Schedules {
       runtime,
       askModel,
       prepareWorkspace,
-      removeWorkspace,
+      agents,
       prepareLaunch,
       placeSkills,
       knowledgeForProject,
@@ -255,7 +254,7 @@ export class Schedules {
     this.runtime = runtime;
     this.askModel = askModel;
     this.prepareWorkspace = prepareWorkspace;
-    this.removeWorkspace = removeWorkspace;
+    this.agents = agents;
     this.prepareLaunch = prepareLaunch;
     this.placeSkills = placeSkills;
     this.knowledgeForProject = knowledgeForProject;
@@ -1046,20 +1045,17 @@ export class Schedules {
     );
   }
 
+  // Removes the workspace of the run active of schedule s (see AgentSpecs.removeWorkspace), and logs when that fails, as it does when the
+  // machine is offline: the run is over either way.
   async cleanupWorkspace(s: Schedule, active: ActiveRun) {
-    const project = active.projectId ? this.store.data.projects.find((p) => p.id === active.projectId) : undefined;
-    if (active.projectId && !project) return;
-    const onError = (e: Error) => this.log(s, `定时任务 ${short(s)} 未能清理临时工作目录，${brief(e)}`, 'error');
     try {
-      const m = this.machine(active.machineId);
-      await removeTemporaryWorkspace(
-        this.removeWorkspace,
-        m,
-        { project, workspaceId: `schedule-${s.id}-${active.n}`, branch: active.branch },
-        onError,
-      );
+      await this.agents.removeWorkspace(active.machineId, {
+        project: active.projectId,
+        workspace: `schedule-${s.id}-${active.n}`,
+        branch: active.branch,
+      });
     } catch (e) {
-      onError(e);
+      this.log(s, `定时任务 ${short(s)} 未能清理临时工作目录，${brief(e)}`, 'error');
     }
   }
 

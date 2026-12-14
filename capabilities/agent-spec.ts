@@ -1,12 +1,13 @@
+import { publicText } from '../store/core.ts';
 import { repoDirNames } from '../topics/projects.ts';
 import { workspaceOf } from '../topics/workspaces.ts';
 import type { Operations } from '../store/core.ts';
 import type { AgentConfig, Kind, Machine, Project } from '../store/state.ts';
 import type { StartSpec } from '../machines/agent-runtime.ts';
 
-// The capability layer's side of starting an agent: what an agent configuration and a project come to when an agent starts. The standing
-// prompt and the permission mode are here, once, for every start: the starts of topics and schedules (see startAgentSession) and the
-// agent specs of the session layer (see AgentSpecs).
+// The capability layer's side of starting an agent: what an agent configuration and a project come to when an agent starts. The preparation
+// of the agent's directory (its workspace, its skills and its standing prompt) and the permission mode are here, once, for every start: the
+// starts of topics (see startAgentSession) and the agent specs of the session layer (see AgentSpecs).
 // The directory names and the workspaces of projects come from topics/projects.ts and topics/workspaces.ts, which the client shares (see
 // machines/workspace.ts); the projects move into this layer with the agent configurations.
 
@@ -55,16 +56,82 @@ export function projectLaunchPrompt(
   return parts.length ? parts.join('\n') : undefined;
 }
 
+// What preparing the directory of an agent needs: the machine operation that prepares a workspace, the placement of Bridge's skills, and the
+// knowledge bases of a project. Some tests of topics start agents without the last two.
+export type DirectoryDeps = Pick<Operations, 'prepareWorkspace'> & {
+  placeSkills?: (m: Machine, cwd: string, kind: Kind, skills: string[]) => Promise<string[]>;
+  knowledgeForProject?: (project: Project | undefined) => LaunchKnowledgeBase[];
+};
+
+// The directory of an agent of kind kind: the workspace named workspace of project (an empty one of its own without a project), on branch
+// when the project's worktrees have one; or existing, the directory that a topic of before the projects already has.
+export type AgentDirectory = { kind: Kind; project: Project | undefined } & (
+  { workspace: string; branch?: string } | { existing: string }
+);
+
+// Where the preparation of a directory tells what it met: the warnings of the workspace, and the skills that it kept or could not place.
+// The starts of topics and of sessions log them under their own names.
+export type DirectoryLog = {
+  workspace: (line: string) => void;
+  skills: (line: string, level: 'info' | 'error') => void;
+};
+
+const brief = (e: Error) => publicText(e.message).split('\n')[0].slice(0, 200);
+
+// Prepares the directory of an agent on machine m: the workspace of directory (or the existing directory as it is), with the skills that the
+// kind of agent gets and the project's own placed in it, and the standing prompt of the project: its layout, its knowledge bases and its own
+// prompt (see projectLaunchPrompt). Resolves to the directory and the standing prompt, which is undefined when there is nothing to say. A
+// workspace that cannot be prepared rejects; skills that cannot be placed are logged, and the agent starts without them.
+export async function prepareAgentDirectory(
+  deps: DirectoryDeps,
+  m: Machine,
+  directory: AgentDirectory,
+  log: DirectoryLog,
+): Promise<{ dir: string; instructions: string | undefined }> {
+  const { kind, project } = directory;
+  let dir: string;
+  let branch: string | undefined;
+  if ('existing' in directory) {
+    dir = directory.existing;
+  } else {
+    branch = directory.branch;
+    const prepared = await deps.prepareWorkspace(
+      m,
+      { project: workspaceOf(project, m.id), topicId: directory.workspace, ...(branch && { branch }) },
+      { timeoutMs: workspaceTimeoutMs },
+    );
+    dir = prepared.dir;
+    for (const warning of prepared.warnings ?? []) log.workspace(warning);
+  }
+  if (deps.placeSkills) {
+    try {
+      for (const kept of await deps.placeSkills(m, dir, kind, project?.skills ?? [])) {
+        log.skills(`${kept} 已存在同名 skill，不是 Bridge 写入的，未改动`, 'info');
+      }
+    } catch (e) {
+      log.skills(`未能在 ${dir} 放置 skill，${brief(e)}`, 'error');
+    }
+  }
+  const knowledgeBases = deps.knowledgeForProject?.(project) ?? [];
+  return { dir, instructions: projectLaunchPrompt(project, branch, knowledgeBases) };
+}
+
 type Deps = Pick<Operations, 'prepareWorkspace' | 'removeWorkspace'> & {
   placeSkills: (m: Machine, cwd: string, kind: Kind, skills: string[]) => Promise<string[]>;
   knowledgeForProject: (project: Project | undefined) => LaunchKnowledgeBase[];
   machine: (id: string) => Machine;
+  // The project with id id, or nothing once it is gone.
+  project: (id: string) => Project | undefined;
   log?: (line: string, level?: 'info' | 'error') => void;
 };
 
 // Where an agent works and what people see of it: a temporary workspace that belongs to no project, named temporary, which whoever asked for
-// it removes once the agent is done (see removeTemporary); and the title and the group that the runtime shows the agent under.
+// it removes once the agent is done (see removeWorkspace); and the title and the group that the runtime shows the agent under.
 export type Placement = { temporary: string; title: string; group: string };
+
+// The workspace of a run, to remove: the one named workspace of the project with id project (an empty one of its own without a project), on
+// branch.
+export type RunWorkspace = { project?: string; workspace: string; branch?: string };
 
 // The start of an agent of an agent configuration, as the session layer takes it (see SessionSpec): the machine of the configuration, and
 // the start, with the configuration's kind, model, permission mode and allowed commands, in a workspace prepared for it, with the skills
@@ -80,17 +147,16 @@ export class AgentSpecs {
   // that cannot be prepared rejects; skills that cannot be placed are logged, and the agent starts without them.
   async agentSpec(config: AgentConfig, placement: Placement): Promise<{ machine: string; start: StartSpec }> {
     const m = this.#deps.machine(config.machineId);
-    const workspace = await this.#deps.prepareWorkspace(
+    const log = (line: string, level?: 'info' | 'error') => this.#deps.log?.(`${placement.title}：${line}`, level);
+    const { dir, instructions } = await prepareAgentDirectory(
+      this.#deps,
       m,
-      { project: workspaceOf(undefined, m.id), topicId: placement.temporary },
-      { timeoutMs: workspaceTimeoutMs },
+      { kind: config.kind, project: undefined, workspace: placement.temporary },
+      { workspace: (line) => log(line), skills: log },
     );
-    for (const warning of workspace.warnings ?? []) this.#deps.log?.(`${placement.title}：${warning}`);
-    await this.#placeSkills(m, workspace.dir, config.kind, placement.title);
-    const instructions = projectLaunchPrompt(undefined, undefined, this.#deps.knowledgeForProject(undefined));
     const start: StartSpec = {
       kind: config.kind,
-      cwd: workspace.dir,
+      cwd: dir,
       title: placement.title,
       group: placement.group,
       ...(config.model && { model: config.model }),
@@ -101,23 +167,18 @@ export class AgentSpecs {
     return { machine: m.id, start };
   }
 
-  // Removes the temporary workspace named temporary from machine machineId. Rejects when the machine cannot be reached.
-  async removeTemporary(machineId: string, temporary: string) {
+  // Removes the workspace of a run from machine machineId. A project whose runs share its directory, or that adopted a directory, has no
+  // workspace of the run, and a project that no longer exists has nothing left that can be named: for those nothing is removed. Rejects when
+  // the machine cannot be reached.
+  async removeWorkspace(machineId: string, { project: projectId, workspace, branch }: RunWorkspace) {
+    const project = projectId === undefined ? undefined : this.#deps.project(projectId);
+    if (projectId !== undefined && !project) return;
+    if (project && (project.workMode === 'shared' || project.adopted)) return;
     const m = this.#deps.machine(machineId);
     await this.#deps.removeWorkspace(
       m,
-      { project: workspaceOf(undefined, m.id), topicId: temporary },
+      { project: workspaceOf(project, m.id), topicId: workspace, ...(branch && { branch }) },
       { timeoutMs: workspaceTimeoutMs },
     );
-  }
-
-  async #placeSkills(m: Machine, dir: string, kind: Kind, title: string) {
-    try {
-      for (const kept of await this.#deps.placeSkills(m, dir, kind, [])) {
-        this.#deps.log?.(`${title}：${kept} 已存在同名 skill，不是 Bridge 写入的，未改动`);
-      }
-    } catch (e) {
-      this.#deps.log?.(`${title}：未能在 ${dir} 放置 skill，${e.message}`, 'error');
-    }
   }
 }

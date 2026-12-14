@@ -9,6 +9,7 @@ import type { Outcome } from '../tasks/task-types.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
 import {
   agentHistoryOf,
+  agentSpecsOf,
   waitingOf,
   allowed,
   assert,
@@ -819,7 +820,7 @@ test('restarting Bridge fails a schedule run interrupted while starting, and con
       runtime: f.topics.runtime,
       askModel: f.topics.askModel,
       prepareWorkspace: f.topics.prepareWorkspace,
-      removeWorkspace: f.topics.removeWorkspace,
+      agents: agentSpecsOf(f),
       prepareLaunch: f.topics.prepareLaunch,
       placeSkills: f.topics.placeSkills,
       machine: f.topics.machine,

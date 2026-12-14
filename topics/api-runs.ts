@@ -134,7 +134,7 @@ function checked(body: Record<string, unknown>): Fields {
 type Deps = {
   records: ApiRunRecords;
   sessions: Pick<Sessions, 'open' | 'send' | 'subscribe' | 'close' | 'events' | 'get' | 'list' | 'holding' | 'settled'>;
-  agentSpecs: Pick<AgentSpecs, 'agentSpec' | 'removeTemporary'>;
+  agentSpecs: Pick<AgentSpecs, 'agentSpec' | 'removeWorkspace'>;
   machine: (id: string) => Machine;
   online: (m: Machine) => boolean;
   readTranscript: (
@@ -406,7 +406,7 @@ export class ApiRuns {
       try {
         if (run.agent !== undefined) await this.#closeLegacyAgent(m, run.agent);
         delete run.agent;
-        if (run.cwd) await this.#deps.agentSpecs.removeTemporary(run.machineId, run.workspaceId);
+        if (run.cwd) await this.#deps.agentSpecs.removeWorkspace(run.machineId, { workspace: run.workspaceId });
         delete run.releasing;
       } catch (e) {
         this.#log(`接口运行 ${short(run)} 未能清理临时工作目录，${brief(e)}`);

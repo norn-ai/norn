@@ -255,23 +255,6 @@ const platforms = new Platforms(store, {
       throw Error('connection_timeout');
     },
   });
-// Its first check comes one interval after the start, once the apps have had time to connect.
-const schedules = new Schedules(store, {
-  topics,
-  lifecycle: topics.lifecycle,
-  runtime,
-  askModel,
-  prepareWorkspace: ops.prepareWorkspace,
-  removeWorkspace: ops.removeWorkspace,
-  prepareLaunch: ops.prepareLaunch,
-  placeSkills: (...args) => skills.place(...args),
-  knowledgeForProject,
-  machine,
-  online: (m) => clients.online(m.id),
-  app: (id) => platforms.app(id),
-  send: (...args) => platforms.send(...args),
-  members: (...args) => platforms.members(...args),
-});
 // The session layer (see docs/sessions.md): sessions on the runtime that the polls make of each machine's runtime, with their records in
 // tasks.db, and the starts of agents of agent configurations that the capability layer gives them.
 const sessionLog = (line: string, level?: 'info' | 'error') => store.log('Agent 会话', line, level);
@@ -293,7 +276,25 @@ const agentSpecs = new AgentSpecs({
   placeSkills: (...args) => skills.place(...args),
   knowledgeForProject,
   machine,
+  project: (id) => store.data.projects.find((p) => p.id === id),
   log: sessionLog,
+});
+// Its first check comes one interval after the start, once the apps have had time to connect.
+const schedules = new Schedules(store, {
+  topics,
+  lifecycle: topics.lifecycle,
+  runtime,
+  askModel,
+  agents: agentSpecs,
+  prepareWorkspace: ops.prepareWorkspace,
+  prepareLaunch: ops.prepareLaunch,
+  placeSkills: (...args) => skills.place(...args),
+  knowledgeForProject,
+  machine,
+  online: (m) => clients.online(m.id),
+  app: (id) => platforms.app(id),
+  send: (...args) => platforms.send(...args),
+  members: (...args) => platforms.members(...args),
 });
 // The runs that services ask for through the interface, each a session of its own.
 const apiRuns = new ApiRuns(store, {

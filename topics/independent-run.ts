@@ -1,16 +1,14 @@
 import { clip } from '../feishu/request-cards.ts';
 import { readNew } from '../machines/agent-state.ts';
-import { workspaceOf } from './workspaces.ts';
-import { workspaceTimeoutMs } from '../capabilities/agent-spec.ts';
-import type { Operations } from '../store/core.ts';
-import type { Machine, Project } from '../store/state.ts';
+import type { Machine } from '../store/state.ts';
 import type { MachineRuntime } from '../machines/machine-runtime.ts';
 import type { AgentState } from '../machines/runtime.ts';
 
 // The steps of an independent run of an automation task (see Schedules.startRun): it starts a fresh agent that belongs to no Feishu topic,
-// follows it until its turn ends, takes its final reply as the result, closes it and removes its temporary workspace. A run that a service
-// asks for through the interface does the same on a session (see ApiRuns) and shares only the words of its failures. How a turn ends, when
-// an agent is stuck and when it is gone are what topics ask of their agents too, and are in machines/agent-state.ts.
+// follows it until its turn ends, takes its final reply as the result, closes it and removes its temporary workspace (see
+// AgentSpecs.removeWorkspace). A run that a service asks for through the interface does the same on a session (see ApiRuns) and shares only
+// the words of its failures. How a turn ends, when an agent is stuck and when it is gone are what topics ask of their agents too, and are in
+// machines/agent-state.ts.
 
 // The longest result that a schedule records for a run: the start of the final reply.
 export const conclusionLimit = 2000;
@@ -38,26 +36,6 @@ export async function finalReply(
 export async function closeAgentQuietly(runtime: MachineRuntime, m: Machine, ref: string, onError: (e: Error) => void) {
   try {
     await runtime.close(m, ref);
-  } catch (e) {
-    onError(e);
-  }
-}
-
-// Removes the temporary workspace that a run prepared as workspaceId, and tells onError when that fails. A project whose directory its runs
-// share, or that was adopted, has no workspace of the run to remove.
-export async function removeTemporaryWorkspace(
-  removeWorkspace: Operations['removeWorkspace'],
-  m: Machine,
-  { project, workspaceId, branch }: { project: Project | undefined; workspaceId: string; branch?: string },
-  onError: (e: Error) => void,
-) {
-  if (project && (project.workMode === 'shared' || project.adopted)) return;
-  try {
-    await removeWorkspace(
-      m,
-      { project: workspaceOf(project, m.id), topicId: workspaceId, ...(branch && { branch }) },
-      { timeoutMs: workspaceTimeoutMs },
-    );
   } catch (e) {
     onError(e);
   }

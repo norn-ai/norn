@@ -18,6 +18,7 @@ import { AgentTasks } from '../tasks/agent-tasks.ts';
 import { AgentHistory } from '../tasks/agent-history.ts';
 import { Waiting } from '../tasks/waiting.ts';
 import { Schedules } from '../schedules/schedules.ts';
+import { AgentSpecs } from '../capabilities/agent-spec.ts';
 import { AgentSchedules } from '../schedules/agent-schedules.ts';
 import { main as runCommand } from '../schedules/schedule-command.ts';
 import { Registrations } from '../feishu/registration.ts';
@@ -981,6 +982,18 @@ export async function selfBindFixture() {
   };
 }
 export const at = (iso: string) => Date.parse(iso);
+// The agent specs of the capability layer over the machine operations of topic fixture f, which record what they do in f.prepared, f.placed
+// and f.dropped, with the projects of its store and no knowledge bases.
+export function agentSpecsOf(f: Pick<ReturnType<typeof topicFixture>, 'topics' | 'store'>) {
+  return new AgentSpecs({
+    prepareWorkspace: f.topics.prepareWorkspace,
+    removeWorkspace: f.topics.removeWorkspace,
+    placeSkills: f.topics.placeSkills,
+    knowledgeForProject: () => [],
+    machine: f.topics.machine,
+    project: (id) => f.store.data.projects.find((p) => p.id === id),
+  });
+}
 // Schedules over the topics of a topic fixture (see topicFixture), with the clock of both at f.clock.now, which f.at(iso) sets. f.posted
 // records every message the bot posts into a chat outside a thread as [app id, chat id, content], which resolves to the next om_post_<n>;
 // with f.postFails set it rejects with that error instead.
@@ -1003,8 +1016,8 @@ export function scheduleFixture(options: TopicOptions = {}) {
     lifecycle: f.topics.lifecycle,
     runtime: f.topics.runtime,
     askModel: f.topics.askModel,
+    agents: agentSpecsOf(f),
     prepareWorkspace: f.topics.prepareWorkspace,
-    removeWorkspace: f.topics.removeWorkspace,
     prepareLaunch: f.topics.prepareLaunch,
     placeSkills: f.topics.placeSkills,
     machine: f.topics.machine,

@@ -1463,7 +1463,7 @@ test('AgentKnowledge with real Lifecycle.alive and the owner lookup of the compo
       runtime,
       askModel: async () => '',
       prepareWorkspace: async () => ({ dir: db.dir }),
-      removeWorkspace: async () => ({ branchKept: false }),
+      agents: { removeWorkspace: async () => {} },
       prepareLaunch: async () => ({ args: [], resumed: false }),
       placeSkills: async () => [],
       machine: () => machine,

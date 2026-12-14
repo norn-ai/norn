@@ -149,7 +149,7 @@ function setup(name: string) {
       runtime,
       askModel: async () => '',
       prepareWorkspace: async () => ({ dir: path.join(dir, 'ws') }),
-      removeWorkspace: async () => ({ branchKept: false }),
+      agents: { removeWorkspace: async () => {} },
       prepareLaunch: async () => ({ args: [], resumed: false }),
       placeSkills: async () => [],
       machine: (id) => {
