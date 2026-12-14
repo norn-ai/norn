@@ -145,9 +145,6 @@ type Deps = {
     params: ClientApi['readTranscript']['params'],
     options?: { timeoutMs?: number },
   ) => Promise<TranscriptResult>;
-  // Closes the agent of a run that the previous version recorded, which followed its agent itself (see start). It goes once no such record
-  // is left.
-  closeLegacyAgent: (m: Machine, ref: string) => Promise<void>;
   now?: () => number;
 };
 
@@ -290,23 +287,21 @@ export class ApiRuns {
 
   // In the queue of run, after a restart of the control plane (see start): a run that is over goes on releasing what it used; a run with a
   // session reads its events on from where it read last; a run whose session was not open yet when the control plane stopped fails as
-  // interrupted, since its start is lost, and so does a run of the previous version that was not over.
+  // interrupted, since its start is lost.
   async #resume(run: ApiRun) {
     if (isOver(run)) return this.#release(run);
-    if (run.agent !== undefined || !run.session) return this.#interrupt(run);
+    if (!run.session) return this.#interrupt(run);
     this.#follow(run);
   }
 
   // A run that the control plane's restart cut short: it fails as interrupted, and the session that its start may have opened is closed.
-  // Its agent, when the previous version recorded one, and its workspace are released once the machine can be reached.
+  // Its workspace is released once the machine can be reached.
   async #interrupt(run: ApiRun) {
-    if (run.agent === undefined) {
-      const opened = await this.#deps.sessions.list({ labels: { plugin: pluginLabel, run: run.id }, open: true });
-      for (const { session } of opened) {
-        await this.#deps.sessions
-          .close(session)
-          .catch((e) => this.#log(`接口运行 ${short(run)} 未能关闭会话，${brief(e)}`));
-      }
+    const opened = await this.#deps.sessions.list({ labels: { plugin: pluginLabel, run: run.id }, open: true });
+    for (const { session } of opened) {
+      await this.#deps.sessions
+        .close(session)
+        .catch((e) => this.#log(`接口运行 ${short(run)} 未能关闭会话，${brief(e)}`));
     }
     this.#end(run, 'failed', 'interrupted', interruptedReason);
     await this.#release(run);
@@ -387,28 +382,26 @@ export class ApiRuns {
     await this.#release(run);
   }
 
-  // A run is over: it is recorded, and whoever waits for it is answered. A run that used a session, a workspace or an agent of the previous
-  // version is recorded as releasing them, in the same save, so that a restart before they are released goes on with it (see release).
+  // A run is over: it is recorded, and whoever waits for it is answered. A run that used a session or a workspace is recorded as releasing
+  // them, in the same save, so that a restart before they are released goes on with it (see release).
   #end(run: ApiRun, state: 'done' | 'failed', failure?: ApiRunFailure, reason?: string) {
     Object.assign(run, { state, endedAt: this.#now(), ...(failure && { failure }), ...(reason && { reason }) });
-    if (run.session || run.cwd || run.agent !== undefined) run.releasing = true;
+    if (run.session || run.cwd) run.releasing = true;
     this.#deps.records.save(run);
     if (state === 'failed') this.#log(`接口运行 ${short(run)} 失败，${reason}`);
     for (const wake of this.#waiters.get(run.id) ?? []) wake();
   }
 
   // In the queue of run, once it is over: releases what it used, as far as it can now. The session goes first: closing it closes the agent,
-  // and the run keeps the id of the agent's conversation. Then, once the machine can be reached, the agent that the previous version
-  // recorded is closed and the temporary workspace removed; a workspace is never removed while its session is open. What is left is tried
-  // again by the next tick, or after a restart. The run leaves the runs in memory once nothing is left.
+  // and the run keeps the id of the agent's conversation. Then, once the machine can be reached, the temporary workspace is removed; a
+  // workspace is never removed while its session is open. What is left is tried again by the next tick, or after a restart. The run leaves
+  // the runs in memory once nothing is left.
   async #release(run: ApiRun) {
     if (run.releasing) {
       if (run.session && !(await this.#closeSession(run))) return;
       const m = this.#store.data.machines.find((x) => x.id === run.machineId);
       if (!m?.enabled || !this.#deps.online(m)) return;
       try {
-        if (run.agent !== undefined) await this.#closeLegacyAgent(m, run.agent);
-        delete run.agent;
         if (run.cwd) await this.#deps.agentSpecs.removeWorkspace(run.machineId, { workspace: run.workspaceId });
         delete run.releasing;
       } catch (e) {
@@ -438,14 +431,6 @@ export class ApiRuns {
       }
     }
     return true;
-  }
-
-  async #closeLegacyAgent(m: Machine, ref: string) {
-    try {
-      await this.#deps.closeLegacyAgent(m, ref);
-    } catch (e) {
-      if (e.code !== 'agent_not_found') throw e;
-    }
   }
 
   // The session as the session layer has it now, or nothing once it is gone.
@@ -497,10 +482,8 @@ export class ApiRuns {
   }
 
   // The runs' answer to who holds the agent with reference ref on machine machineId (see sessions/owners.ts): the run whose session holds it,
-  // or the run of the previous version that still has it to close; or nothing. No topic may adopt such an agent.
+  // by the session's labels; or nothing. No topic may adopt such an agent.
   holding(machineId: string, ref: string): Owner | undefined {
-    const legacy = [...this.#live.values()].find((r) => r.machineId === machineId && r.agent === ref);
-    if (legacy) return { kind: 'api-run', runId: legacy.id };
     const held = this.#deps.sessions.holding(machineId, ref);
     if (held?.labels.plugin !== pluginLabel || !held.labels.run) return undefined;
     return { kind: 'api-run', runId: held.labels.run };

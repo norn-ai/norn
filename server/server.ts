@@ -295,15 +295,15 @@ const schedules = new Schedules(store, {
   send: (...args) => platforms.send(...args),
   members: (...args) => platforms.members(...args),
 });
-// The runs that services ask for through the interface, each a session of its own.
+// The runs that services ask for through the interface, each a session of its own. Their records are rebuilt once from the table of an
+// earlier release, whose runs may still have agents to close (see ApiRunRecords).
 const apiRuns = new ApiRuns(store, {
-  records: new ApiRunRecords(path.join(dir, 'tasks.db')),
+  records: new ApiRunRecords(path.join(dir, 'tasks.db'), (machineId, ref) => runtimes.abandon(machineId, ref)),
   sessions,
   agentSpecs,
   machine,
   online: (m) => clients.online(m.id),
   readTranscript: (m, params, options) => ops.readTranscript(m, params, options),
-  closeLegacyAgent: (m, ref) => runtime.close(m, ref),
 });
 const apiTopics = new ApiTopics(store, {
     topics,

@@ -434,8 +434,7 @@ export type ApiRunFailure = (typeof apiRunFailures)[number];
 // outlives a change of the configuration, and what it takes to read the conversation after the temporary workspace is gone (machine, kind,
 // conversation, cwd). session is the session of the run, and cursor how far the run has read its events. reply is the latest reply of the
 // run's turn, which the run answers once it is done. releasing marks a run that is over while it has not released all that it used: its
-// session, its temporary workspace, or the agent of agent. agent is only in the records of the previous version, which followed the agent
-// itself: the agent that is still to be closed.
+// session or its temporary workspace.
 export type ApiRun = {
   id: string;
   configId: string;
@@ -455,7 +454,6 @@ export type ApiRun = {
   session?: string;
   cursor?: string;
   conversation?: string;
-  agent?: string;
   releasing?: true;
 };
 // The index entry of a skill of the platform (see skills.ts).

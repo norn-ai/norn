@@ -27,7 +27,6 @@ async function commandsFixture() {
     readTranscript: async () => {
       throw Error('no transcript in this test');
     },
-    closeLegacyAgent: (m, ref) => f.topics.runtime.close(m, ref),
     now,
   });
   const ownerOf = ownerLookup([

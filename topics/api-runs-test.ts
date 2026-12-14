@@ -62,7 +62,6 @@ function runFixture(options: Parameters<typeof topicFixture>[0] = {}) {
         if (reading.fail) throw reading.fail;
         return reading.answer;
       },
-      closeLegacyAgent: (m, ref) => f.topics.runtime.close(m, ref),
       now,
     });
     sessions.start();
@@ -651,78 +650,6 @@ test('a run whose start a restart cut short fails as interrupted, and its agent 
     assert.deepEqual([f.rt.agents.length, f.dropped.length], [0, 1]);
     await f.tick();
     assert.equal(f.dropped.length, 1);
-  } finally {
-    f.close();
-  }
-});
-
-test('the records of runs of the previous version: those that were not over fail as interrupted and their agents and workspaces are released once the machine is reached; the conversation of one that ended is still read', async () => {
-  const f = runFixture();
-  try {
-    f.runs.stop();
-    await f.sessions.stop();
-    // The table as the previous version left it.
-    const db = new DatabaseSync(f.database);
-    db.exec('drop table api_runs');
-    db.exec(`create table api_runs(id text primary key, config_id text not null, config_name text not null, label text,
-      machine_id text not null, kind text not null, state text not null, started_at integer not null, ended_at integer,
-      timeout_ms integer not null, reply text, failure text, reason text, agent text, agent_name text not null,
-      workspace_id text not null, cwd text, session text, state_seq integer, reply_seq integer, leftover integer not null default 0)`);
-    const insert =
-      db.prepare(`insert into api_runs(id, config_id, config_name, machine_id, kind, state, started_at, ended_at,
-      timeout_ms, reply, agent, agent_name, workspace_id, cwd, session, state_seq, reply_seq) values(?, ?, ?, 'm', 'claude', ?, ?, ?,
-      900000, ?, ?, ?, ?, ?, ?, ?, ?)`);
-    const started = f.clock.now - 60000;
-    insert.run(
-      'old-running',
-      f.config.id,
-      f.config.name,
-      'running',
-      started,
-      null,
-      null,
-      'a9',
-      'api-run-old-runn',
-      'api-run-old-running',
-      '/ws/none/api-run-old-running',
-      'sess-old-running',
-      3,
-      0,
-    );
-    insert.run(
-      'old-done',
-      f.config.id,
-      f.config.name,
-      'done',
-      started,
-      started + 1000,
-      '早就做完了',
-      null,
-      'api-run-old-done',
-      'api-run-old-done',
-      '/ws/none/api-run-old-done',
-      'sess-old-done',
-      null,
-      null,
-    );
-    db.close();
-    f.rt.agents.push({ ref: 'a9', status: 'idle', claimed: true, requestIds: [], stateSeq: 4, labels: [] });
-    // The machine is not reached when the control plane starts again: nothing is released until it is.
-    f.rt.down = coded('client_offline', '离线');
-    await f.restart();
-    assert.deepEqual(outcome(f, 'old-running'), ['failed', 'interrupted', 'Bridge 重启，这次运行中断了']);
-    assert.deepEqual([f.runs.get('old-done').state, f.runs.get('old-done').reply], ['done', '早就做完了']);
-    assert.deepEqual(f.runs.holding('m', 'a9'), { kind: 'api-run', runId: 'old-running' });
-    await f.tick();
-    assert.deepEqual([closed(f), f.dropped.length], [[], 0]);
-    f.rt.down = undefined;
-    await f.tick();
-    assert.deepEqual([closed(f), f.dropped.length], [['a9'], 1]);
-    assert.equal(f.runs.holding('m', 'a9'), undefined);
-    await f.tick();
-    assert.deepEqual([closed(f).length, f.dropped.length], [1, 1]);
-    await f.runs.conversation('old-done', 5);
-    assert.equal(f.transcripts[0][1].sessionId, 'sess-old-done');
   } finally {
     f.close();
   }
