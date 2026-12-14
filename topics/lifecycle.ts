@@ -4,7 +4,8 @@ import { notice } from '../feishu/message-cards.ts';
 import { slash } from './commands.ts';
 import { workspaceOf, sweepable, unused, hasBranch, freeBranch } from './workspaces.ts';
 import { randomBranch } from './worktree-branch.mjs';
-import { routeTask, startAgentSession } from './agent-start.ts';
+import { startAgentSession } from './agent-start.ts';
+import { routeTask } from '../capabilities/task-routing.ts';
 import { workspaceTimeoutMs } from '../capabilities/agent-spec.ts';
 import {
   startableConfigs,
@@ -26,7 +27,7 @@ import type { MachineRuntime } from '../machines/machine-runtime.ts';
 import type { AgentState } from '../machines/runtime.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { AskModel } from './model.ts';
-import type { Routed } from './agent-start.ts';
+import type { Routed } from '../capabilities/task-routing.ts';
 import type { LaunchKnowledgeBase } from '../capabilities/agent-spec.ts';
 import type { TaskState } from '../tasks/task-types.ts';
 import type { OpenedEvent } from './opened-topics.ts';

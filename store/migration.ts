@@ -171,7 +171,7 @@ export function migrateAgentReferences(store: Store) {
   );
 }
 // Migrates a state file whose bindings name their agent configurations, when the control plane loads the state, in one save with a log
-// line: each topic and each run of a schedule now gets its configuration from routing (see routeTask in agent-start.ts), which falls back to
+// line: each topic and each run of a schedule now gets its configuration from routing (see routeTask in capabilities/task-routing.ts), which falls back to
 // one default. The default is the configuration that the latest binding was made with (lastAgentConfigId at the top of the file, which the
 // store does not load, so it is read from the file), else that of the owner's direct chat, else the first; the configurations of the
 // bindings that are open to the members of their groups become open to members, so that members' topics run as before; and the bindings

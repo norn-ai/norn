@@ -931,7 +931,7 @@ Antigravity 事先查 agy 的对话列表，原因相同：ID 不存在时，agy
 
 - 只做一次：话题记录的 `routed` 为真就不再决定，启动失败后的重试和结束后的重新启动沿用。新话题在 `route` 之前没有配置和机器。
 - 候选配置来自 `topics/agent-configs.ts` 的 `startableConfigs`，它需要控制面知道哪些机器的客户端在线（`Clients.online`）。模型选不出时的兜底是 `fallbackConfig`。
-- `topics/agent-start.ts` 的 `routeTask` 只问还没定的事。
+- `capabilities/task-routing.ts` 的 `routeTask` 只问还没定的事。话题和自动化任务的独立运行都用它，所以它放在能力层。
 - `topics/routing.ts` 的 `nameTask` 是挑项目、起分支名和挑配置的那一次模型调用。只问分支时用 worktree-task 插件的提示词；结果的解析只认完全匹配的项目名称和配置名称。
 
 其他：

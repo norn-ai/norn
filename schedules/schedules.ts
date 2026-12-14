@@ -4,7 +4,8 @@ import { notice, replyCards } from '../feishu/message-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
 import { promptLimit } from '../feishu/platform.ts';
 import { mentionMembers, membersOrNone, defaultMemberWaitMs } from '../feishu/mentions.ts';
-import { routeTask, startAgentSession } from '../topics/agent-start.ts';
+import { startAgentSession } from '../topics/agent-start.ts';
+import { routeTask } from '../capabilities/task-routing.ts';
 import type { LaunchKnowledgeBase } from '../capabilities/agent-spec.ts';
 import { startableConfigs, chosenConfigText } from '../topics/agent-configs.ts';
 import { ownerChats } from '../topics/owner-chat.ts';
@@ -35,7 +36,7 @@ import type {
   TriggerMessage,
 } from '../store/state.ts';
 import type { Outcome } from '../tasks/task-types.ts';
-import type { Routed } from '../topics/agent-start.ts';
+import type { Routed } from '../capabilities/task-routing.ts';
 import type { ConsoleSchedule } from '../server/console-state.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { Lifecycle } from '../topics/lifecycle.ts';

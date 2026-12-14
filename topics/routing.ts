@@ -4,7 +4,7 @@ import { kinds } from '../feishu/adoption.ts';
 import { permissionMode } from '../capabilities/agent-spec.ts';
 import type { AskModel } from './model.ts';
 import type { AgentConfig, Machine, Project } from '../store/state.ts';
-// What the cheap model decides when a topic or the run of a schedule starts (see routeTask in agent-start.ts): the project, in a direct
+// What the cheap model decides when a topic or the run of a schedule starts (see routeTask in capabilities/task-routing.ts): the project, in a direct
 // chat; the branch of its worktrees; and the agent configuration that runs it, when more than one can. One call answers whatever is open.
 // When the branch is all that is open, the call uses the prompt that the worktree-task plugin uses (see worktree-branch.mjs).
 const oneLine = (s: string, max: number) => s.replace(/\s+/g, ' ').trim().slice(0, max);

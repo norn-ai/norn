@@ -218,7 +218,7 @@ export function startableConfigs(
   if (!withoutPrompts.length) throw Object.assign(Error(noConfigUnattended), { code: 'no_unattended_configs' });
   return withoutPrompts;
 }
-// How the configuration of a start was chosen (see routeTask in agent-start.ts): the model picked it; the model picked none and it is the
+// How the configuration of a start was chosen (see routeTask in capabilities/task-routing.ts): the model picked it; the model picked none and it is the
 // default; the model picked none, the default cannot run it, and it is the first that can; it was the only one that can, and nobody was
 // asked; the binding of the chat fixes it, and nobody was asked either; or the agent that opened the topic chose it (see chosenConfig).
 export type ConfigChoice = 'model' | 'default' | 'first' | 'only' | 'fixed' | 'chosen';

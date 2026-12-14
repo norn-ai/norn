@@ -1,132 +1,19 @@
 import { brief } from './notices.ts';
-import { fallbackConfig, chosenConfigText } from './agent-configs.ts';
 import { permissionMode, projectLaunchPrompt, workspaceTimeoutMs } from '../capabilities/agent-spec.ts';
-import { nameTask } from './routing.ts';
-import { workspaceOf, hasBranch, freeBranch } from './workspaces.ts';
-import { randomBranch } from './worktree-branch.mjs';
+import { workspaceOf } from './workspaces.ts';
 import type { Store, Operations } from '../store/core.ts';
 import type { MachineRuntime } from '../machines/machine-runtime.ts';
-import type { AskModel } from './model.ts';
-import type { AgentConfig, Binding, Kind, Machine, Project, Topic } from '../store/state.ts';
-import type { Named, Question } from './routing.ts';
-import type { ConfigChoice } from './agent-configs.ts';
+import type { AgentConfig, Binding, Kind, Machine, Project } from '../store/state.ts';
 import type { LaunchKnowledgeBase } from '../capabilities/agent-spec.ts';
 
-// Shared routing and agent startup pipeline used by both Topics and Schedules.
+// The start of an agent that Topics and Schedules share: the workspace, the skills, the launch and the claim. Routing, which decides the
+// project, the branch and the configuration first, is in the capability layer (see capabilities/task-routing.ts).
 
 // The group under which the runtime keeps the agents of a binding, such as the workspace of herdr.
 export const groupLabel = (b: Pick<Binding, 'name'>) => '飞书 · ' + b.name;
 
 // How long preparing a launch may take.
 export const launchTimeoutMs = 60000;
-
-// What routing decided for a start: the project (none in a direct chat whose task fits none), the branch of its worktrees, the agent
-// configuration that runs it and how that was chosen.
-export type Routed = {
-  project: Project | undefined;
-  branch: string | undefined;
-  config: AgentConfig;
-  choice: ConfigChoice;
-};
-
-// Decides the project, the branch and the agent configuration for a task on binding, in at most one call of the model, which gets only what
-// is still open: a direct chat's project, among all projects (with the branch, since the project it picks may need one); the branch of a
-// group's fixed project when its worktrees have one; and the configuration when more than one of candidates (see startableConfigs) can run
-// the task, with the fixed project named, whose description that of a configuration may refer to. With nothing open the model is not
-// asked, which is also the case when the binding fixes a configuration: the candidates are then that one alone. A configuration that the
-// model does not pick is the fallback (see fallbackConfig). chosenConfigId names the configuration that the agent that opened the topic
-// chose, which is then the only candidate; it only tells how the configuration was chosen.
-// Branches are deduplicated against all topics and active schedule runs.
-export async function routeTask({
-  store,
-  askModel,
-  binding,
-  task,
-  projectId,
-  branch,
-  candidates,
-  chosenConfigId,
-  currentTopic = null,
-  randomPrefix = 'topic',
-  onRouted,
-}: {
-  store: Store;
-  askModel: AskModel;
-  binding: Binding;
-  task: string;
-  projectId?: string;
-  branch?: string;
-  candidates: AgentConfig[];
-  chosenConfigId?: string;
-  currentTopic?: Topic | null;
-  randomPrefix?: string;
-  onRouted?: (routed: Routed) => void;
-}): Promise<Routed> {
-  const { projects, machines, defaultAgentConfigId } = store.data;
-  let project = projectId ? projects.find((p) => p.id === projectId) : undefined;
-  if (projectId && !project) throw Error('项目不存在');
-  const direct = !projectId;
-  const question: Question = {
-    projects: direct && projects.length > 0 ? projects : null,
-    fixedProject: project,
-    branch: direct ? projects.length > 0 : hasBranch(project) && !branch,
-    configs: candidates.length > 1 ? { candidates, machines, defaultId: defaultAgentConfigId } : null,
-  };
-  const asking = Boolean(question.projects || question.branch || question.configs);
-  let named: Named = {};
-  if (asking) {
-    named = await nameTask(askModel, task, question);
-    if (direct) project = named.project;
-  }
-  const chosenBranch = hasBranch(project)
-    ? (branch ??
-      freeBranch(named.branch ?? randomBranch(randomPrefix), currentTopic, store.data.topics, store.data.schedules))
-    : undefined;
-  if ((question.projects || question.branch) && named.reason) {
-    store.log(
-      'Agent 会话',
-      `${binding.name}：${direct && !project ? '没有选出项目' : '起名失败'}（${named.reason}），${chosenBranch && !named.branch ? '改用随机分支名' : '没有用上模型的结果'}`,
-    );
-  }
-  const { config, choice } = chooseConfig(candidates, named, defaultAgentConfigId, {
-    fixedId: binding.agentConfigId,
-    chosenId: chosenConfigId,
-  });
-  if (question.configs && !named.config) {
-    store.log(
-      'Agent 会话',
-      `${binding.name}：模型没有选出 Agent 配置（${named.configReason ?? named.reason}），${chosenConfigText(config, choice)}`,
-    );
-  }
-  const result = { project, branch: chosenBranch, config, choice };
-  // Record synchronously in the same microtask as freeBranch so concurrent callers never pick the same branch.
-  onRouted?.(result);
-  return result;
-}
-
-// The configuration of a start among candidates: the only one there is (which the binding fixed, when it fixes one, or the agent that opened
-// the topic chose), else the one that the model named, else the fallback.
-function chooseConfig(
-  candidates: AgentConfig[],
-  named: Named,
-  defaultId: string | undefined,
-  { fixedId, chosenId }: { fixedId?: string; chosenId?: string },
-) {
-  if (candidates.length === 1) {
-    const [config] = candidates;
-    return { config, choice: onlyChoice(config, fixedId, chosenId) };
-  }
-  if (named.config) return { config: named.config, choice: 'model' as const };
-  return fallbackConfig(candidates, defaultId);
-}
-
-// How the only candidate of a start came to be the only one: the binding fixes it, the agent that opened the topic chose it, or it is the only
-// one that can run.
-function onlyChoice(config: AgentConfig, fixedId: string | undefined, chosenId: string | undefined): ConfigChoice {
-  if (config.id === fixedId) return 'fixed';
-  if (config.id === chosenId) return 'chosen';
-  return 'only';
-}
 
 export type StartDeps = Pick<Operations, 'prepareWorkspace' | 'prepareLaunch'> & {
   runtime: MachineRuntime;
