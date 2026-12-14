@@ -31,7 +31,7 @@ import type { ProcessRecord } from './polled-runtime-store.ts';
 //
 // The machines will keep these records and report these events themselves; this file goes away then.
 
-// How long preparing the launch of an agent may take, as for the starts of topics (see startAgentSession).
+// How long preparing the launch of an agent on its machine may take.
 const launchTimeoutMs = 60000;
 // How many events the stream reads from its records at a time.
 const readLimit = 100;

@@ -87,8 +87,8 @@ export type AgentRuntime = {
   start(spec: StartSpec): Promise<{ process: ProcessId }>;
   // Gives the agent an input when it is free for it; a busy or waiting agent does not get it, and the caller decides whether to try again.
   // An input id that was delivered before answers as it did then, and nothing is typed again.
-  // The layered design adds a way to give an input into the running turn when the topics move onto the session layer; until then a busy
-  // agent never gets an input.
+  // The layered design adds a way to give an input into the running turn once a caller needs it; until then a busy agent never gets an
+  // input.
   deliver(process: ProcessId, input: Input): Promise<DeliverResult>;
   // The events of every process of this machine after cursor after, or from the earliest kept without it, oldest first. When there are no
   // more it waits for the next one, and ends only when signal aborts. A caller that handled an event saves its cursor afterwards and passes
