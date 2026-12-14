@@ -106,6 +106,8 @@ const missedReason = 'Bridge 当时没有运行';
 // such as one whose every command was refused, ends its turn as normally as one that did the job, and only the agent knows which it was.
 const unreportedReason = 'Agent 没有说明结果就结束了';
 const droppedReason = (reason: string) => `Agent 放弃了：${reason}`;
+// What norn task bind tells the agent of a run that is over (see handOver).
+const runOverText = '这个 Agent 所属的自动化任务的独立运行已经结束，Agent 会随它关掉，不能绑定到话题';
 
 // How a topic-less run whose turn ended ends, by the latest report of its agent: done with the result that the agent wrote when it reported
 // the job achieved, failed with the agent's reason when it reported it dropped, and failed with unreportedReason when it reported nothing.
@@ -665,15 +667,21 @@ export class Schedules {
     return { kind: 'schedule-run', scheduleId: held.labels.schedule, run: Number(held.labels.run) };
   }
 
-  // norn task bind from the agent of a run, which owner names (see AgentTasks.bind): the agent now works in topic, so the run is done in
-  // that topic, in the schedule's queue, and its session lets the agent go on there (see release); the workspace stays with the agent. A run
-  // that ended meanwhile changes nothing. Resolves once the run is handed over.
-  handOver(owner: Owner, topic: { id: string; title: string }): Promise<void> {
-    if (owner.kind !== 'schedule-run') return Promise.resolve();
+  // norn task bind from the agent of a run, which owner names (see AgentTasks.bind): link links the agent to a topic and resolves to it. All
+  // of it runs in the schedule's queue, so that nothing ends the run in between, such as its timeout: while the run is active, link runs,
+  // and the run is then done in that topic, and its session lets the agent go on there (see release); the workspace stays with the agent. A
+  // run that is over, also one whose session is still closing its agent, refuses without calling link, since that agent is about to be
+  // closed. Resolves to the topic once the run is handed over.
+  handOver<T extends { id: string; title: string }>(
+    owner: Extract<Owner, { kind: 'schedule-run' }>,
+    link: () => Promise<T>,
+  ): Promise<T> {
     const handed = enqueue(this.queues, owner.scheduleId, async () => {
       const s = this.activeRun(owner);
-      if (!s) return;
+      if (!s) throw Error(runOverText);
+      const topic = await link();
       await this.endRun(s, { outcome: 'done', topicId: topic.id, conclusion: `已绑定到话题「${topic.title}」` });
+      return topic;
     });
     return this.#track(handed);
   }

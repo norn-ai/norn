@@ -49,7 +49,8 @@ const dm: Binding = {
 
 // The agent commands (norn task) of schedule fixture f as the composition root wires them (see server.ts): they find the run that an agent
 // does through f.schedules and its session through f.sessions.
-function agentTasksOf(f: Fixture) {
+// send posts the root message of a topic that an agent binds itself to.
+function agentTasksOf(f: Fixture, send = async () => 'om_root') {
   return new AgentTasks(f.store, {
     topics: f.topics,
     lifecycle: f.topics.lifecycle,
@@ -63,7 +64,7 @@ function agentTasksOf(f: Fixture) {
     ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
     app: f.deps.app,
     online: f.deps.online,
-    send: async () => 'om_root',
+    send,
   });
 }
 // norn task end as agent sends it through the client of machine f.m.
@@ -474,6 +475,73 @@ test("a run's agent that binds itself to a topic hands the run over at once: the
       [['a1', true]],
     );
     assert.deepEqual(f.schedules.runs(s.id), [run]);
+  } finally {
+    f.close();
+  }
+});
+
+test('a run that times out while its agent binds itself to a topic is handed over to the topic, not failed: the agent is never closed', async () => {
+  const f = scheduleFixture();
+  try {
+    f.at('2026-11-06T08:58:00+08:00');
+    const s = f.schedules.add(daily);
+    f.at('2026-11-06T09:00:00+08:00');
+    await f.tick();
+    // Posting the root message of the topic takes a while, and the run's time is up meanwhile.
+    let posted: ((id: string) => void) | undefined;
+    const posting = new Promise<string>((resolve) => (posted = resolve));
+    const bound = agentTasksOf(f, () => posting).call(f.m, 'bind', {
+      agent: 'a1',
+      chat: '个人助手',
+      title: '持续跟进告警',
+    });
+    await until(() => posted !== undefined);
+    f.at('2026-11-06T09:31:00+08:00');
+    const ticked = f.tick();
+    for (let round = 0; round < 20; round++) await new Promise((resolve) => setImmediate(resolve));
+    posted!('om_root');
+    const { topicId } = await bound;
+    await ticked;
+    await f.poll();
+    await f.tick();
+    const [run] = f.schedules.runs(s.id);
+    assert.deepEqual([run.outcome, run.topicId, run.conclusion], ['done', topicId, '已绑定到话题「持续跟进告警」']);
+    assert.deepEqual([closed(f), removed(f), f.posted], [[], [], []]);
+    assert.deepEqual(f.topics.ownerOf(f.m.id, 'a1'), { kind: 'topic', topicId });
+  } finally {
+    f.close();
+  }
+});
+
+test('the agent of a run that ended cannot bind itself to a topic while its session is still closing: nothing is posted and no topic holds it', async () => {
+  const f = scheduleFixture();
+  try {
+    f.at('2026-11-06T08:58:00+08:00');
+    const s = f.schedules.add(daily);
+    f.at('2026-11-06T09:00:00+08:00');
+    await f.tick();
+    // The machine takes its time to close the agent of the run that ended.
+    let closing = false;
+    f.rt.on.close = () => {
+      closing = true;
+      return new Promise(() => {});
+    };
+    await endAs(f, 'a1', 'achieved', '做完了');
+    endTurn(f, '做完了');
+    void f.poll();
+    await until(() => closing);
+    assert.equal(f.schedules.runs(s.id)[0].outcome, 'done');
+    let sent = 0;
+    const send = async () => {
+      sent += 1;
+      return 'om_root';
+    };
+    await assert.rejects(
+      agentTasksOf(f, send).call(f.m, 'bind', { agent: 'a1', chat: '个人助手', title: '持续跟进告警' }),
+      /自动化任务的独立运行已经结束/,
+    );
+    assert.deepEqual([sent, f.store.data.topics], [0, []]);
+    assert.notEqual(f.topics.ownerOf(f.m.id, 'a1')?.kind, 'topic');
   } finally {
     f.close();
   }

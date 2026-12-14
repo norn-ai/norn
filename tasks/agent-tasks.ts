@@ -266,8 +266,9 @@ export class AgentTasks {
   }
   // bind: opens a topic in the chat of the binding that request.chat names exactly, titled request.title, for the agent of the request: its
   // root message says that an agent works there, and the topic is linked to the agent (see Adoption.bind). Nothing is left behind when a
-  // check fails or the bot cannot post. The agent of a run of an automation task takes its run along: the run is handed to the topic before
-  // the agent hears that it is bound (see Schedules.handOver), so that the run's end never closes the agent that the topic now has.
+  // check fails or the bot cannot post. The agent of a run of an automation task takes its run along: the topic is linked in the run's
+  // hand-over (see Schedules.handOver), only while the run is active, so that the run's end never closes the agent that the topic now has;
+  // the agent of a run that is over is refused.
   async bind(m: Machine, request: Record<string, unknown>): Promise<BindAnswer> {
     const agent = callerRef(m, request, 'norn task');
     const name = text(request.chat, 'chat（聊天的名称，norn task chats 里列出的）'),
@@ -275,11 +276,12 @@ export class AgentTasks {
     const b = this.binding(name);
     const a = this.deps.app(b.appId);
     const owner = this.deps.ownerOf(m.id, agent);
-    const t = await this.deps.adoption.bind(a, b, m, agent, {
-      title,
-      post: () => postRoot(this.store, this.deps.send, a, b.chatId, rootText(title)),
-    });
-    if (owner?.kind === 'schedule-run') await this.deps.runs.handOver(owner, { id: t.id, title: t.title });
+    const link = () =>
+      this.deps.adoption.bind(a, b, m, agent, {
+        title,
+        post: () => postRoot(this.store, this.deps.send, a, b.chatId, rootText(title)),
+      });
+    const t = owner?.kind === 'schedule-run' ? await this.deps.runs.handOver(owner, link) : await link();
     return { topicId: t.id, chat: b.name, title, rootMessageId: t.rootId };
   }
   // open: opens a topic with a new agent for the work that request.prompt describes, in the chat of the binding that request.chat names

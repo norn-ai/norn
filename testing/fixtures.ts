@@ -938,7 +938,7 @@ export function waitingOf(f: { store: Store; topics: Topics }) {
 }
 // The runs of automation tasks and the sessions that the agent tasks of a fixture without schedules see: no agent does a run and no session
 // holds an agent, so norn task end from an agent without a topic is refused, and nothing is handed over when an agent binds itself.
-export const noRuns = { handOver: async () => {} };
+export const noRuns: Pick<Schedules, 'handOver'> = { handOver: (_owner, link) => link() };
 export const noSessions = {
   holding: () => undefined,
   end: async () => {
