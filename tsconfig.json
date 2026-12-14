@@ -28,6 +28,7 @@
     "topics/**/*.ts",
     "topics/*.mjs",
     "sessions/**/*.ts",
+    "capabilities/**/*.ts",
     "tasks/**/*.ts",
     "messages/**/*.ts",
     "schedules/**/*.ts",

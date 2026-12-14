@@ -1,6 +1,7 @@
 import { text, uuid, oneOf, isRecord } from '../store/core.ts';
 import { kinds } from '../feishu/adoption.ts';
 import { descriptionText } from './projects.ts';
+import { permissionMode } from '../capabilities/agent-spec.ts';
 import type { Store } from '../store/core.ts';
 import { agentKinds, permissionModes, isAllowedCommand, allowedCommandLimit } from '../store/state.ts';
 import type { Machine, AgentConfig, Kind, PermissionMode, State } from '../store/state.ts';
@@ -12,8 +13,6 @@ function claudeMode(v: unknown): PermissionMode {
   if (!oneOf(permissionModes, v)) throw Error('权限模式无效');
   return v;
 }
-// The permission mode of a Claude configuration; one that a migrated binding had without a mode uses default.
-export const permissionMode = <T>(c: { permissionMode?: T }) => c.permissionMode || 'default';
 // What the console and the cards call a configuration unless it is named: machine, kind and model, such as machine-a · Claude · Seed.
 export const configName = (m: Pick<Machine, 'name'>, kind: Kind, model?: string) =>
   [m.name, kinds[kind], model].filter(Boolean).join(' · ');

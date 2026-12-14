@@ -5,7 +5,7 @@ import { clip } from '../feishu/request-cards.ts';
 import { promptLimit } from '../feishu/platform.ts';
 import { mentionMembers, membersOrNone, defaultMemberWaitMs } from '../feishu/mentions.ts';
 import { routeTask, startAgentSession } from '../topics/agent-start.ts';
-import type { LaunchKnowledgeBase } from '../topics/agent-start.ts';
+import type { LaunchKnowledgeBase } from '../capabilities/agent-spec.ts';
 import { startableConfigs, chosenConfigText } from '../topics/agent-configs.ts';
 import { ownerChats } from '../topics/owner-chat.ts';
 import {

@@ -14,7 +14,7 @@ import type { ApiRun, ApiRunFailure, AgentConfig, Kind, Machine, Project } from 
 import type { MachineRuntime } from '../machines/machine-runtime.ts';
 import type { AgentState } from '../machines/runtime.ts';
 import type { ClientApi, TranscriptResult } from '../machines/link.ts';
-import type { LaunchKnowledgeBase } from './agent-start.ts';
+import type { LaunchKnowledgeBase } from '../capabilities/agent-spec.ts';
 import type { Owner } from '../sessions/owners.ts';
 
 // Runs that a service asks for through the interface (POST /api/runs): the service names an agent configuration and gives a prompt, Bridge

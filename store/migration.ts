@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { uuid, publicText } from './core.ts';
-import { configName, permissionMode } from '../topics/agent-configs.ts';
+import { configName } from '../topics/agent-configs.ts';
+import { permissionMode } from '../capabilities/agent-spec.ts';
 import { repoKey, repoName, repoUrl, uniqueName } from '../topics/projects.ts';
 import type { Store } from './core.ts';
 import type { AgentConfig, Binding, Kind, Machine, PermissionMode, Project, Topic } from './state.ts';

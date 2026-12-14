@@ -1,7 +1,7 @@
 import { namingPrompt, branchRules, branchFromText } from './worktree-branch.mjs';
 import { withoutAttachments } from '../feishu/attachments.ts';
 import { kinds } from '../feishu/adoption.ts';
-import { permissionMode } from './agent-configs.ts';
+import { permissionMode } from '../capabilities/agent-spec.ts';
 import type { AskModel } from './model.ts';
 import type { AgentConfig, Machine, Project } from '../store/state.ts';
 // What the cheap model decides when a topic or the run of a schedule starts (see routeTask in agent-start.ts): the project, in a direct

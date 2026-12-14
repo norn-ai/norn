@@ -8,7 +8,7 @@ import { readTimeoutMs } from '../feishu/thread-context.ts';
 import { openToMembers, roleOf, senderOf, senderTag } from './access.ts';
 import { threadSinkName } from './thread-sink.ts';
 import { rotationAt } from './resident.ts';
-import type { LaunchKnowledgeBase } from './agent-start.ts';
+import type { LaunchKnowledgeBase } from '../capabilities/agent-spec.ts';
 import { readNew, turnEnded, idleAgent } from '../machines/agent-state.ts';
 import { callerRef } from '../sessions/owners.ts';
 import type { Owner, OwnerLookup } from '../sessions/owners.ts';

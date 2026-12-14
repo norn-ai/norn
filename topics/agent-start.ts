@@ -1,6 +1,6 @@
 import { brief } from './notices.ts';
-import { permissionMode, fallbackConfig, chosenConfigText } from './agent-configs.ts';
-import { repoDirNames } from './projects.ts';
+import { fallbackConfig, chosenConfigText } from './agent-configs.ts';
+import { permissionMode, projectLaunchPrompt } from '../capabilities/agent-spec.ts';
 import { nameTask } from './routing.ts';
 import { workspaceOf, hasBranch, freeBranch } from './workspaces.ts';
 import { randomBranch } from './worktree-branch.mjs';
@@ -10,6 +10,7 @@ import type { AskModel } from './model.ts';
 import type { AgentConfig, Binding, Kind, Machine, Project, Topic } from '../store/state.ts';
 import type { Named, Question } from './routing.ts';
 import type { ConfigChoice } from './agent-configs.ts';
+import type { LaunchKnowledgeBase } from '../capabilities/agent-spec.ts';
 
 // Shared routing and agent startup pipeline used by both Topics and Schedules.
 
@@ -19,45 +20,6 @@ export const groupLabel = (b: Pick<Binding, 'name'>) => '飞书 · ' + b.name;
 // How long preparing a workspace (a clone and a fetch) and a launch may take.
 export const workspaceTimeoutMs = 600000;
 export const launchTimeoutMs = 60000;
-
-export type LaunchKnowledgeBase = { name: string; description: string; activeCount: number };
-
-// Builds the standing prompt passed to prepareLaunch for a project: when a project has two or more repositories, the agent starts in the
-// parent directory above their checkouts or worktrees rather than inside a repository, so Bridge prepends one generated line naming those
-// directories and how they are arranged; when the project (or all projects) has knowledge bases, Bridge also prepends a short section
-// listing those knowledge bases and telling the agent to search them before acting, before the owner's own prompt.
-export function projectLaunchPrompt(
-  project: Project | undefined,
-  branch?: string,
-  knowledgeBases: LaunchKnowledgeBase[] = [],
-) {
-  let layout: string | undefined;
-  if (project && project.repos.length >= 2) {
-    const dirs = repoDirNames(project.repos)
-      .map((name) => `${name}/`)
-      .join('、');
-    if (project.workMode === 'shared') {
-      layout = `当前目录下有这些仓库：${dirs}，这个目录由项目的所有运行共用。`;
-    } else if (branch) {
-      layout = `当前目录下有这些仓库：${dirs}，都在分支 ${branch} 上。`;
-    }
-  }
-  let knowledgeSection: string | undefined;
-  if (knowledgeBases.length) {
-    const lines = knowledgeBases.map((kb) =>
-      kb.description
-        ? `- ${kb.name}（${kb.activeCount} 条有效条目）：${kb.description}`
-        : `- ${kb.name}（${kb.activeCount} 条有效条目）`,
-    );
-    knowledgeSection = [
-      '当前可用的知识库（做事前先用 norn knowledge search 查阅，具体用法见 norn knowledge --help）：',
-      ...lines,
-    ].join('\n');
-  }
-  const owner = project?.prompt?.trim() || undefined;
-  const parts = [layout, knowledgeSection, owner].filter((part): part is string => Boolean(part));
-  return parts.length ? parts.join('\n') : undefined;
-}
 
 // What routing decided for a start: the project (none in a direct chat whose task fits none), the branch of its worktrees, the agent
 // configuration that runs it and how that was chosen.
