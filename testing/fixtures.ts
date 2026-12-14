@@ -276,7 +276,7 @@ export const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', args, { cwd, env: gitEnv, encoding: 'utf8' }).trim();
 // The fake client of a machine whose runtime is one of rt (see fakeRuntimes): Clients.call as the control plane's runtime calls use it
 // (see machine-runtime.ts), with the timeoutMs that the caller asked for, if any.
-const runtimeCall = (rt: FakeRuntimes) =>
+export const runtimeCall = (rt: FakeRuntimes) =>
   ((m: Machine, method: keyof RuntimeMethods, params: object, options?: { timeoutMs?: number }) => {
     const answer = rt.client(m.id)[method] as (params: object) => Promise<unknown>;
     return answer({ ...params, timeoutMs: options?.timeoutMs });

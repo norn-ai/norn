@@ -1,0 +1,597 @@
+import test from 'node:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { PolledRuntimes } from './polled-runtime.ts';
+import { machineRuntime } from './machine-runtime.ts';
+import { fakeRuntimes } from '../testing/fake-runtime.ts';
+import { assert, coded, runtimeCall } from '../testing/fixtures.ts';
+import { available, body } from '../testing/events.ts';
+import type { Machine } from '../store/state.ts';
+import type { ListedAgent } from './runtime.ts';
+import type { StartSpec } from './agent-runtime.ts';
+
+// The polled runtime of machine m over the in-memory runtime rt (see fakeRuntimes), with its records in a database of a temporary
+// directory. poll() hands it the list of rt as the control plane's poll does, and pollWith(list) a list that the test gives, which may differ
+// from what a fresh list shows. restart() makes a new one over the same database, as after a restart of the control plane. f.launched
+// records what prepareLaunch got; it resumes the conversations in launch.resumable, and rejects with launch.fail when that is set.
+function runtimeFixture() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-polled-runtime-'));
+  const database = path.join(dir, 'tasks.db');
+  const rt = fakeRuntimes();
+  const m: Machine = { id: 'm', name: 'machine-b', enabled: true };
+  const launched: object[] = [];
+  const launch = { fail: undefined as Error | undefined, resumable: [] as string[] };
+  const runtime = machineRuntime(runtimeCall(rt));
+  const make = () =>
+    new PolledRuntimes({
+      runtime,
+      prepareLaunch: async (_m, params) => {
+        launched.push(params);
+        await null;
+        if (launch.fail) throw launch.fail;
+        const resumed = params.resume !== undefined && launch.resumable.includes(params.resume);
+        const resuming = resumed ? ['--resume', params.resume!] : [];
+        return { args: ['--permission-mode', 'dontAsk', ...resuming], resumed };
+      },
+      machine: (id) => {
+        if (id !== m.id) throw Error('机器连接不存在');
+        return m;
+      },
+      database,
+      now: () => 1000,
+    });
+  let runtimes = make();
+  return {
+    rt,
+    m,
+    launched,
+    launch,
+    restart() {
+      runtimes = make();
+    },
+    runtime: () => runtimes.of(m.id),
+    runtimes: () => runtimes,
+    poll: () => runtimes.observe(m, rt.agents),
+    pollWith: (agents: ListedAgent[]) => runtimes.observe(m, agents),
+    agent: (ref = 'a1') => rt.agents.find((a) => a.ref === ref)!,
+    events: (after?: string) => available((signal) => runtimes.of(m.id).events(after, { signal })),
+    prompts: () => rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text),
+    close: () => fs.rmSync(dir, { recursive: true, force: true }),
+  };
+}
+type Fixture = ReturnType<typeof runtimeFixture>;
+
+const spec: StartSpec = {
+  kind: 'claude',
+  cwd: '/w/run',
+  title: '分级',
+  group: '接口运行',
+  permissionMode: 'dontAsk',
+  instructions: '先查知识库',
+};
+
+// The bodies of the events after cursor after.
+const bodies = async (f: Fixture, after?: string) => (await f.events(after)).map(body);
+
+// The cursor of the latest event so far, after which a test reads what comes next.
+async function latest(f: Fixture) {
+  const events = await f.events();
+  return events.at(-1)?.cursor;
+}
+
+// Starts a process of spec and resolves to it, with the cursor after its started event.
+async function started(f: Fixture) {
+  const { process } = await f.runtime().start(spec);
+  return { process, cursor: await latest(f) };
+}
+
+// Adds reply text to agent ref as the runtime reports it.
+function reply(f: Fixture, text: string, ref = 'a1') {
+  const replies = f.rt.replies[ref] ?? [];
+  f.rt.replies[ref] = [...replies, { seq: replies.length + 1, text }];
+  f.agent(ref).replySeq = replies.length + 1;
+}
+
+// Ends the turn of agent ref as the runtime reports it: the agent is done at the next state, with reply text when it is given.
+function endTurn(f: Fixture, text?: string, ref = 'a1') {
+  if (text !== undefined) reply(f, text, ref);
+  const agent = f.agent(ref);
+  agent.status = 'done';
+  agent.stateSeq += 1;
+}
+
+// Sets agent ref working at the next state, as after a prompt.
+function work(f: Fixture, ref = 'a1') {
+  const agent = f.agent(ref);
+  agent.status = 'working';
+  agent.stateSeq += 1;
+}
+
+const offline = () => coded('client_offline', '机器 machine-b 的客户端不在线');
+
+test('a start prepares the launch of the kind, starts and claims the agent, and reports it started', async () => {
+  const f = runtimeFixture();
+  try {
+    const { process } = await f.runtime().start(spec);
+    assert.deepEqual(f.launched, [{ kind: 'claude', permissionMode: 'dontAsk', dir: '/w/run', prompt: '先查知识库' }]);
+    assert.deepEqual(
+      f.rt.calls.map((c) => c[0]),
+      ['start', 'claim'],
+    );
+    const { cwd, group, title, command } = f.rt.calls[0][1];
+    assert.deepEqual(
+      { cwd, group, title, command },
+      {
+        cwd: '/w/run',
+        group: '接口运行',
+        title: '分级',
+        command: ['--permission-mode', 'dontAsk'],
+      },
+    );
+    assert.equal(f.agent().claimed, true);
+    const events = await f.events();
+    assert.deepEqual(events.map(body), [{ type: 'started', kind: 'claude', cwd: '/w/run' }]);
+    assert.equal(events[0].process, process);
+  } finally {
+    f.close();
+  }
+});
+
+test('a start that resumes a conversation reports it with started; one that cannot resume it starts a new conversation', async () => {
+  const f = runtimeFixture();
+  try {
+    f.launch.resumable = ['conv-1'];
+    await f.runtime().start({ ...spec, resume: 'conv-1' });
+    await f.runtime().start({ ...spec, resume: 'conv-0' });
+    assert.deepEqual(await bodies(f), [
+      { type: 'started', kind: 'claude', cwd: '/w/run', resume: 'conv-1' },
+      { type: 'started', kind: 'claude', cwd: '/w/run' },
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
+test('a start that fails leaves no agent and no process: the launch, the start and the claim failing alike', async () => {
+  const f = runtimeFixture();
+  try {
+    f.launch.fail = Error('目录不存在');
+    await assert.rejects(f.runtime().start(spec), { code: 'start_failed' });
+    f.launch.fail = undefined;
+    f.rt.on.start = () => {
+      throw coded('runtime_refused', 'herdr 拒绝了');
+    };
+    await assert.rejects(f.runtime().start(spec), { code: 'start_failed' });
+    f.rt.on.claim = () => {
+      throw coded('agent_not_found', '没有这个 Agent');
+    };
+    await assert.rejects(f.runtime().start(spec), { code: 'start_failed' });
+    assert.deepEqual(f.rt.agents, []);
+    f.rt.down = offline();
+    await assert.rejects(f.runtime().start(spec), { code: 'machine_offline' });
+    assert.deepEqual(await f.events(), []);
+  } finally {
+    f.close();
+  }
+});
+
+test('a start that a restart cut short has its agent closed by the next poll of its machine', async () => {
+  const f = runtimeFixture();
+  try {
+    // The claim never answers: the control plane stops in the middle of the start.
+    let claiming = false;
+    f.rt.on.claim = () => {
+      claiming = true;
+      return new Promise(() => {});
+    };
+    void f.runtime().start(spec);
+    while (!claiming) await null;
+    f.restart();
+    f.rt.down = offline();
+    await f.poll();
+    assert.equal(f.rt.agents.length, 1);
+    f.rt.down = undefined;
+    await f.poll();
+    assert.deepEqual(f.rt.agents, []);
+    assert.deepEqual(await f.events(), []);
+  } finally {
+    f.close();
+  }
+});
+
+test('a delivered input gives its turn start, its replies and its turn end, in that order, and polls after the end give nothing more', async () => {
+  const f = runtimeFixture();
+  try {
+    const { process, cursor } = await started(f);
+    assert.deepEqual(await f.runtime().deliver(process, { id: 'in-1', text: '看一下原因' }), { delivered: true });
+    assert.deepEqual(f.prompts(), ['看一下原因']);
+    work(f);
+    await f.poll();
+    endTurn(f, '原因是 token 为空');
+    await f.poll();
+    await f.poll();
+    await f.poll();
+    assert.deepEqual(await bodies(f, cursor), [
+      { type: 'turn.started', input: 'in-1' },
+      { type: 'reply', text: '原因是 token 为空' },
+      { type: 'turn.ended', input: 'in-1' },
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
+test('an input id is typed at most once: delivering it again answers as the first time did, also after a restart', async () => {
+  const f = runtimeFixture();
+  try {
+    const { process } = await started(f);
+    assert.deepEqual(await f.runtime().deliver(process, { id: 'in-1', text: '第一条' }), { delivered: true });
+    assert.deepEqual(await f.runtime().deliver(process, { id: 'in-1', text: '第一条' }), { delivered: true });
+    f.restart();
+    assert.deepEqual(await f.runtime().deliver(process, { id: 'in-1', text: '第一条' }), { delivered: true });
+    assert.deepEqual(f.prompts(), ['第一条']);
+  } finally {
+    f.close();
+  }
+});
+
+test('a turn that ends without a reply ends once two polls see it at the same state, and a reply that comes with the second poll comes before its end', async () => {
+  const f = runtimeFixture();
+  try {
+    const { process, cursor } = await started(f);
+    await f.runtime().deliver(process, { id: 'in-1', text: '第一条' });
+    endTurn(f);
+    await f.poll();
+    assert.deepEqual(await bodies(f, cursor), [{ type: 'turn.started', input: 'in-1' }]);
+    await f.poll();
+    assert.deepEqual(await bodies(f, cursor), [
+      { type: 'turn.started', input: 'in-1' },
+      { type: 'turn.ended', input: 'in-1' },
+    ]);
+
+    // The second turn: the idle state shows a poll before the reply that ended it.
+    const ended = await latest(f);
+    await f.runtime().deliver(process, { id: 'in-2', text: '第二条' });
+    endTurn(f);
+    await f.poll();
+    reply(f, '晚到的回复');
+    await f.poll();
+    assert.deepEqual(await bodies(f, ended), [
+      { type: 'turn.started', input: 'in-2' },
+      { type: 'reply', text: '晚到的回复' },
+      { type: 'turn.ended', input: 'in-2' },
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
+test('after a restart between polls, the events after a saved cursor are given again and the positions go on: no reply twice, none lost', async () => {
+  const f = runtimeFixture();
+  try {
+    const { process } = await started(f);
+    await f.runtime().deliver(process, { id: 'in-1', text: '第一条' });
+    work(f);
+    reply(f, '先看了日志');
+    await f.poll();
+    const before = await f.events();
+    assert.deepEqual(before.map(body), [
+      { type: 'started', kind: 'claude', cwd: '/w/run' },
+      { type: 'turn.started', input: 'in-1' },
+      { type: 'reply', text: '先看了日志' },
+    ]);
+    // The reader saved the cursor of the turn start only, so what came after it is given again after the restart.
+    const saved = before[1].cursor;
+    f.restart();
+    endTurn(f, '修好了');
+    await f.poll();
+    assert.deepEqual(await bodies(f, saved), [
+      { type: 'reply', text: '先看了日志' },
+      { type: 'reply', text: '修好了' },
+      { type: 'turn.ended', input: 'in-1' },
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
+test('a process that a fresh list confirms gone exits without ending its turn; one that only a poll misses goes on', async () => {
+  const f = runtimeFixture();
+  try {
+    const { process, cursor } = await started(f);
+    await f.runtime().deliver(process, { id: 'in-1', text: '第一条' });
+    work(f);
+    await f.pollWith([]);
+    assert.deepEqual(await bodies(f, cursor), [{ type: 'turn.started', input: 'in-1' }]);
+    // A fresh list that cannot be read says nothing either.
+    f.rt.down = offline();
+    await f.pollWith([]);
+    f.rt.down = undefined;
+    assert.deepEqual(await bodies(f, cursor), [{ type: 'turn.started', input: 'in-1' }]);
+    f.rt.agents = [];
+    await f.poll();
+    await f.poll();
+    assert.deepEqual(await bodies(f, cursor), [
+      { type: 'turn.started', input: 'in-1' },
+      { type: 'exited', reason: 'gone' },
+    ]);
+    assert.deepEqual(await f.runtime().deliver(process, { id: 'in-2', text: '第二条' }), {
+      delivered: false,
+      reason: 'gone',
+    });
+  } finally {
+    f.close();
+  }
+});
+
+test('an agent that loses the claim has exited, even while the runtime still lists it', async () => {
+  const f = runtimeFixture();
+  try {
+    const { cursor } = await started(f);
+    f.agent().claimed = false;
+    await f.poll();
+    assert.deepEqual(await bodies(f, cursor), [{ type: 'exited', reason: 'gone' }]);
+  } finally {
+    f.close();
+  }
+});
+
+test('a request that the agent waits on opens with its details and closes when the agent no longer waits on it', async () => {
+  const f = runtimeFixture();
+  try {
+    const { process, cursor } = await started(f);
+    await f.runtime().deliver(process, { id: 'in-1', text: '跑一下测试' });
+    work(f);
+    f.rt.requests.a1 = [
+      { id: 7, kind: 'permission', toolName: 'Bash', inputPreview: 'npm test', decisions: ['allow', 'deny'] },
+    ];
+    f.agent().requestIds = [7];
+    await f.poll();
+    await f.poll();
+    f.rt.requests.a1 = [];
+    f.agent().requestIds = [];
+    await f.poll();
+    assert.deepEqual(await bodies(f, cursor), [
+      { type: 'turn.started', input: 'in-1' },
+      {
+        type: 'request.opened',
+        request: {
+          id: '7',
+          kind: 'permission',
+          toolName: 'Bash',
+          inputPreview: 'npm test',
+          decisions: ['allow', 'deny'],
+        },
+      },
+      { type: 'request.closed', request: '7', how: 'withdrawn' },
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
+test('a question that the agent asks opens with its questions and the labels of their options', async () => {
+  const f = runtimeFixture();
+  try {
+    const { cursor } = await started(f);
+    work(f);
+    f.rt.requests.a1 = [
+      {
+        id: 3,
+        kind: 'question',
+        toolName: 'AskUserQuestion',
+        inputPreview: '',
+        questions: [
+          {
+            question: '用哪个分支？',
+            options: [{ label: 'main' }, { label: 'dev', description: '日常' }],
+            multiSelect: false,
+          },
+        ],
+      },
+    ];
+    f.agent().requestIds = [3];
+    await f.poll();
+    const opened = (await bodies(f, cursor)).filter((e) => e.type === 'request.opened');
+    assert.deepEqual(opened, [
+      {
+        type: 'request.opened',
+        request: {
+          id: '3',
+          kind: 'question',
+          toolName: 'AskUserQuestion',
+          inputPreview: '',
+          questions: [{ question: '用哪个分支？', options: ['main', 'dev'], multiple: false }],
+        },
+      },
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
+test('an agent blocked in its terminal without a request is stuck once two polls see it at the same state, and only once', async () => {
+  const f = runtimeFixture();
+  try {
+    const { cursor } = await started(f);
+    const agent = f.agent();
+    agent.status = 'blocked';
+    agent.stateSeq += 1;
+    await f.poll();
+    assert.deepEqual(await bodies(f, cursor), []);
+    await f.poll();
+    await f.poll();
+    assert.deepEqual(await bodies(f, cursor), [{ type: 'stuck' }]);
+  } finally {
+    f.close();
+  }
+});
+
+test('a turn that someone types in the terminal has a start and an end without an input', async () => {
+  const f = runtimeFixture();
+  try {
+    const { cursor } = await started(f);
+    work(f);
+    await f.poll();
+    endTurn(f, '好的');
+    await f.poll();
+    assert.deepEqual(await bodies(f, cursor), [
+      { type: 'turn.started' },
+      { type: 'reply', text: '好的' },
+      { type: 'turn.ended' },
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
+test('deliver keeps an input from an agent that works, waits or has exited, and never types an input twice whose prompt may have reached it', async () => {
+  const f = runtimeFixture();
+  try {
+    const { process } = await started(f);
+    await f.runtime().deliver(process, { id: 'in-1', text: '第一条' });
+    assert.deepEqual(await f.runtime().deliver(process, { id: 'in-2', text: '第二条' }), {
+      delivered: false,
+      reason: 'busy',
+    });
+    // The turn ends, and a request opens before the next input.
+    endTurn(f, '完成');
+    await f.poll();
+    f.rt.requests.a1 = [{ id: 1, kind: 'permission', toolName: 'Bash', inputPreview: 'ls', decisions: ['allow'] }];
+    f.agent().requestIds = [1];
+    await f.poll();
+    assert.deepEqual(await f.runtime().deliver(process, { id: 'in-2', text: '第二条' }), {
+      delivered: false,
+      reason: 'waiting',
+    });
+    f.rt.requests.a1 = [];
+    f.agent().requestIds = [];
+    await f.poll();
+    // A client that is offline keeps nothing either, and the same input goes once it is back. (The fake runtime records the call of the
+    // offline client too, which never reached an agent.)
+    f.rt.down = offline();
+    await assert.rejects(f.runtime().deliver(process, { id: 'in-2', text: '第二条' }), { code: 'machine_offline' });
+    f.rt.down = undefined;
+    assert.deepEqual(await f.runtime().deliver(process, { id: 'in-2', text: '第二条' }), { delivered: true });
+    endTurn(f, '也完成了');
+    await f.poll();
+    // The agent never shows that it started on the prompt: the text may be in its terminal, so it is not typed again.
+    f.rt.stalled = ['a1'];
+    await assert.rejects(f.runtime().deliver(process, { id: 'in-3', text: '第三条' }), { code: 'timed_out' });
+    f.rt.stalled = [];
+    await assert.rejects(f.runtime().deliver(process, { id: 'in-3', text: '第三条' }), { code: 'timed_out' });
+    assert.deepEqual(f.prompts(), ['第一条', '第二条', '第二条', '第三条']);
+  } finally {
+    f.close();
+  }
+});
+
+test('an agent blocked on a confirmation when it gets a prompt keeps the input, and so does one that is not ready', async () => {
+  const f = runtimeFixture();
+  try {
+    const { process } = await started(f);
+    f.rt.on.prompt = () => {
+      throw coded('agent_blocked', 'Agent 在等确认');
+    };
+    assert.deepEqual(await f.runtime().deliver(process, { id: 'in-1', text: '第一条' }), {
+      delivered: false,
+      reason: 'waiting',
+    });
+    f.rt.on.prompt = () => {
+      throw coded('agent_not_ready', 'Agent 还没就绪');
+    };
+    assert.deepEqual(await f.runtime().deliver(process, { id: 'in-1', text: '第一条' }), {
+      delivered: false,
+      reason: 'busy',
+    });
+    assert.deepEqual(await f.runtime().deliver(process, { id: 'in-1', text: '第一条' }), { delivered: true });
+  } finally {
+    f.close();
+  }
+});
+
+test('close ends the agent and the process exits; a client that is offline leaves both as they are', async () => {
+  const f = runtimeFixture();
+  try {
+    const { process, cursor } = await started(f);
+    f.rt.down = offline();
+    await assert.rejects(f.runtime().close(process), { code: 'machine_offline' });
+    f.rt.down = undefined;
+    assert.equal(f.rt.agents.length, 1);
+    await f.runtime().close(process);
+    assert.deepEqual(f.rt.agents, []);
+    // Closing it again, or one whose agent is already gone, does nothing more.
+    await f.runtime().close(process);
+    assert.deepEqual(await bodies(f, cursor), [{ type: 'exited', reason: 'closed' }]);
+    await assert.rejects(f.runtime().close('no-such-process'), { code: 'process_not_found' });
+  } finally {
+    f.close();
+  }
+});
+
+test('the process of an agent reference is known while the process runs, and not once it exited', async () => {
+  const f = runtimeFixture();
+  try {
+    const { process } = await started(f);
+    assert.equal(f.runtime().processOf('a1'), process);
+    assert.equal(f.runtime().processOf('a2'), undefined);
+    await f.runtime().close(process);
+    assert.equal(f.runtime().processOf('a1'), undefined);
+  } finally {
+    f.close();
+  }
+});
+
+test('the conversation of the agent is reported when the runtime first shows it and when it changes', async () => {
+  const f = runtimeFixture();
+  try {
+    const { cursor } = await started(f);
+    f.agent().session = 'conv-1';
+    await f.poll();
+    await f.poll();
+    f.agent().session = 'conv-2';
+    await f.poll();
+    assert.deepEqual(await bodies(f, cursor), [
+      { type: 'resume', resume: 'conv-1' },
+      { type: 'resume', resume: 'conv-2' },
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
+test('the stream of a machine waits for the next event and goes on with it', async () => {
+  const f = runtimeFixture();
+  try {
+    const controller = new AbortController();
+    const reading = (async () => {
+      for await (const event of f.runtime().events(undefined, { signal: controller.signal })) {
+        controller.abort();
+        return event.type;
+      }
+    })();
+    await f.runtime().start(spec);
+    assert.equal(await reading, 'started');
+  } finally {
+    f.close();
+  }
+});
+
+test('pruning drops the events from before a time and the processes that exited before it, and keeps the processes that run', async () => {
+  const f = runtimeFixture();
+  try {
+    const first = await started(f);
+    const second = await f.runtime().start(spec);
+    await f.runtime().close(first.process);
+    f.runtimes().prune(2000);
+    assert.deepEqual(await bodies(f), []);
+    await assert.rejects(f.runtime().deliver(first.process, { id: 'in-1', text: '第一条' }), {
+      code: 'process_not_found',
+    });
+    assert.equal(f.runtime().processOf('a2'), second.process);
+    assert.deepEqual(await f.runtime().deliver(second.process, { id: 'in-1', text: '第一条' }), { delivered: true });
+  } finally {
+    f.close();
+  }
+});
