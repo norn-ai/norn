@@ -305,7 +305,7 @@ export const cotPath = '/open-apis/im/v1/message_cot';
 // [machine id, root, dir, name, body as text], which resolves to its path with ~/ as /home/u/; f.removed every directory removed as
 // [machine id, dir]. f.placed records every placement of Bridge's skills as [machine id, directory, agent kind, names of the project's
 // skills, number of runtime operations before it]; it resolves to f.fake.placing, by default no skills of others, or rejects with it when
-// it is an Error.
+// it is an Error; a promise is waited for first, as for a machine that takes a while to place them.
 // The operations of the client that prepare a topic (see ClientApi in link.ts) are faked on whichever machine, and fail like its runtime
 // when the machine is down (see FakeHost). f.prepared records prepareWorkspace as [machine id, params, timeoutMs], and its dir is the adopted
 // directory, else /ws/<project id> for a shared project and /ws/<project id>/<topic id> for an isolated one; f.dropped records
@@ -369,7 +369,7 @@ type Fake = {
   fail: { prepare?: Error; remove?: Error; launch?: Error; kept?: boolean; ownerSend?: Error };
   model: (prompt: string) => string | Error;
   sessions: string[];
-  placing?: string[] | Error;
+  placing?: string[] | Error | Promise<string[]>;
   removing?: Promise<unknown>;
   // The files of the machine of a topic that a reply may show as images, by path (an Error is what reading it fails with), and the failure
   // of the next uploads to Feishu.
@@ -487,8 +487,9 @@ export function topicFixture({ binding, config, project, machine, machines = [],
     placeSkills: async (m, cwd, kind, skills) => {
       placed.push([m.id, cwd, kind, skills, rt.calls.length]);
       await null;
-      if (fake.placing instanceof Error) throw fake.placing;
-      return fake.placing || [];
+      const placing = await fake.placing;
+      if (placing instanceof Error) throw placing;
+      return placing || [];
     },
     prepareWorkspace: async (m, params, options) => {
       prepared.push([m.id, params, options?.timeoutMs]);

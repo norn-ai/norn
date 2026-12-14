@@ -260,6 +260,22 @@ test('each new topic has its workspace prepared on the machine of its agent conf
     f.close();
   }
 });
+test('the workspace of a topic is recorded as soon as it is prepared, while the skills are still being placed', async () => {
+  const f = topicFixture();
+  try {
+    let place: ((kept: string[]) => void) | undefined;
+    f.fake.placing = new Promise<string[]>((resolve) => (place = resolve));
+    const sent = f.send({ messageId: 'om_1', content: 'one' });
+    while (!f.placed.length) await new Promise((resolve) => setImmediate(resolve));
+    const t = f.store.data.topics[0];
+    assert.equal(t.cwd, '~/work');
+    place!([]);
+    await sent;
+    assert.deepEqual([t.state, t.cwd], ['ready', '~/work']);
+  } finally {
+    f.close();
+  }
+});
 test('a workspace that cannot be prepared fails the start like any start failure, before any runtime call, and the next message prepares it again', async () => {
   const f = topicFixture(),
     raw = 'fatal: could not read from remote repository /srv/webapp.git';

@@ -81,12 +81,15 @@ const brief = (e: Error) => publicText(e.message).split('\n')[0].slice(0, 200);
 // Prepares the directory of an agent on machine m: the workspace of directory (or the existing directory as it is), with the skills that the
 // kind of agent gets and the project's own placed in it, and the standing prompt of the project: its layout, its knowledge bases and its own
 // prompt (see projectLaunchPrompt). Resolves to the directory and the standing prompt, which is undefined when there is nothing to say. A
-// workspace that cannot be prepared rejects; skills that cannot be placed are logged, and the agent starts without them.
+// workspace that cannot be prepared rejects; skills that cannot be placed are logged, and the agent starts without them. onWorkspace hears
+// of a workspace as soon as it is prepared, before the skills are placed, so that a start that stops while they are placed still knows the
+// workspace that it made.
 export async function prepareAgentDirectory(
   deps: DirectoryDeps,
   m: Machine,
   directory: AgentDirectory,
   log: DirectoryLog,
+  onWorkspace?: (dir: string) => void,
 ): Promise<{ dir: string; instructions: string | undefined }> {
   const { kind, project } = directory;
   let dir: string;
@@ -102,6 +105,7 @@ export async function prepareAgentDirectory(
     );
     dir = prepared.dir;
     for (const warning of prepared.warnings ?? []) log.workspace(warning);
+    onWorkspace?.(dir);
   }
   if (deps.placeSkills) {
     try {

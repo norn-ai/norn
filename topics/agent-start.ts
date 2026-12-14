@@ -63,11 +63,11 @@ export async function startAgentSession(
   const directory = existingCwd
     ? { kind: config.kind, project, existing: existingCwd }
     : { kind: config.kind, project, workspace: workspaceId, branch };
-  const { dir, instructions: prompt } = await prepareAgentDirectory(deps, machine, directory, {
-    workspace: (line) => store.log('Agent 会话', `${binding.name}：${line}`),
-    skills: (line, level) => store.log('skill', `${binding.name}：${line}`, level),
-  });
-  if (!existingCwd) onWorkspace?.(dir);
+  const log = {
+    workspace: (line: string) => store.log('Agent 会话', `${binding.name}：${line}`),
+    skills: (line: string, level: 'info' | 'error') => store.log('skill', `${binding.name}：${line}`, level),
+  };
+  const { dir, instructions: prompt } = await prepareAgentDirectory(deps, machine, directory, log, onWorkspace);
 
   const launch = async (sessionToResume?: string): Promise<{ agent: string; resumed: boolean }> => {
     const { args, resumed } = await deps.prepareLaunch(
