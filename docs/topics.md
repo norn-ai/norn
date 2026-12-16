@@ -984,7 +984,7 @@ Antigravity 事先查 agy 的对话列表，原因相同：ID 不存在时，agy
 **回复里的图片。** `threadSink` 在做卡片之前调用 `topics/reply-images.ts` 的 `withUploadedImages`，按行扫描回复文字，跳过围栏代码块和行内代码，对每个 `![说明](/绝对路径)`：
 
 1. 超过 `maxReplyImages`（6）的直接换成说明，不读文件；
-2. 其余经 `operations.readImage`（客户端方法 `readImage`，见 `machines/read-image.ts`）读回文件。客户端用 `lstat` 和带 `O_NOFOLLOW` 的 `open` 再用打开的句柄检查：不是普通文件、是符号链接、超过 50 MB（`maxOriginalImageBytes`）、开头的字节不是 PNG、JPEG、GIF、WebP、是 GIF 或 WebP 而超过 10 MB（`maxImageBytes`）的都直接拒绝（错误码 `refused`，消息就是卡片里的原因），不把内容传回来；PNG 和 JPEG 超过 10 MB 时由 `machines/compress-image.ts` 的 `compressImage` 压成 10 MB 以内的 JPEG 再传回；
+2. 其余经能力层的 `MachineFiles.readImage`（`capabilities/machine-files.ts`，它调客户端方法 `readImage`，见 `machines/read-image.ts`）读回文件。客户端用 `lstat` 和带 `O_NOFOLLOW` 的 `open` 再用打开的句柄检查：不是普通文件、是符号链接、超过 50 MB（`maxOriginalImageBytes`）、开头的字节不是 PNG、JPEG、GIF、WebP、是 GIF 或 WebP 而超过 10 MB（`maxImageBytes`）的都直接拒绝（错误码 `refused`，消息就是卡片里的原因），不把内容传回来；PNG 和 JPEG 超过 10 MB 时由 `machines/compress-image.ts` 的 `compressImage` 压成 10 MB 以内的 JPEG 再传回；
 3. 经 `Platforms.uploadImage` 上传：SDK 的 `im.v1.image.create`（`POST /open-apis/im/v1/images`，`image_type=message`，multipart），返回 `image_key`。飞书以缺少权限的错误码（99991672、99991640）拒绝时，错误消息写明缺 `im:resource`；
 4. 在原来的位置写成 `![说明](image_key)`。卡片已经是 JSON 2.0，它的 markdown 组件支持这种写法（飞书开放平台「卡片 JSON 2.0 的富文本（Markdown）组件」里，图片语法是 `![hover_text](image_key)`），所以不用拆成 `img` 组件，图和文字的位置就是 Agent 写的位置。
 
@@ -1050,11 +1050,11 @@ Antigravity 的回复由 antigravity-cli 集成的 Stop hook 上报，需要装�
 - 飞书的错误响应体是 JSON，Bridge 读出其中的错误码记入日志，例如：234003 资源不属于这条消息，234038 被数据防泄漏拦截，234043 合并转发或卡片里的资源，234009 外部群。
 - 文件名是消息 ID（只保留字母、数字、`_`、`-`）加序号。图片的扩展名按 `content-type`（未知时为 `jpg`）；文件按原文件名，原文件名没有扩展名时按 `content-type`（未知时为 `bin`）。
 
-文件由那台机器的客户端写入（`storeFile`，内容以 base64 随请求发过去，最多 60 秒）：
+文件由那台机器的客户端写入（能力层的 `MachineFiles.storeFile` 调客户端方法 `storeFile`，内容以 base64 随请求发过去，最多 60 秒）：
 
 - 根目录必须是 `.herdr-bridge` 目录，解析软链接之后也是，否则拒绝。
 - 客户端以权限 0700 创建目录，没有 `.gitignore` 时写入 `*`，顺带删除根目录下除这个话题以外超过 7 天没有变化的目录（失败不影响写入），再以 0600 写入文件，返回文件的绝对路径。
-- 话题记录的附件目录取自这个路径，之后由客户端的 `removeDirectory` 删除。
+- 话题记录的附件目录取自这个路径，之后经 `MachineFiles.removeDirectory` 由客户端的 `removeDirectory` 删除。
 
 `removeDirectory` 只删除直接位于某个 `.herdr-bridge` 目录下的目录，同样按解析软链接后的路径判断。别的路径（工作目录本身、`.herdr-bridge` 本身、更深一层的目录、文件）一律拒绝，所以 Bridge 不能经它删除别处的东西；目录已经不在时算成功。
 

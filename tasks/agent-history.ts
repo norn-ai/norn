@@ -6,7 +6,8 @@ import { taskWords } from '../topics/opened-topics.ts';
 import type { Store } from '../store/core.ts';
 import type { Binding, Machine, Topic } from '../store/state.ts';
 import type { ListedAgent } from '../machines/runtime.ts';
-import type { ClientApi, TranscriptEntry, TranscriptResult } from '../machines/link.ts';
+import type { TranscriptEntry, TranscriptResult } from '../machines/link.ts';
+import type { MachineFiles } from '../capabilities/machine-files.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { Tasks } from './task-core.ts';
 import type { AgentRequestFields } from './agent-tasks.ts';
@@ -77,11 +78,7 @@ type Deps = {
   // The agents that machine m lists, as the latest poll found them.
   agentsOf: (m: Machine) => ListedAgent[];
   online: (m: Machine) => boolean;
-  readTranscript: (
-    m: Machine,
-    params: ClientApi['readTranscript']['params'],
-    options?: { timeoutMs?: number },
-  ) => Promise<TranscriptResult>;
+  readTranscript: MachineFiles['readTranscript'];
 };
 
 export class AgentHistory {

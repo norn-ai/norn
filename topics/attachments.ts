@@ -1,7 +1,8 @@
 import { attachmentsOf, promptOf, fileName, limits, label, reason } from '../feishu/attachments.ts';
 import { attachmentFolder } from '../machines/machine.ts';
 import { brief } from './notices.ts';
-import type { Operations, Store } from '../store/core.ts';
+import type { Store } from '../store/core.ts';
+import type { MachineFiles } from '../capabilities/machine-files.ts';
 import type { App, Machine, Topic } from '../store/state.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Message } from './inbound.ts';
@@ -12,8 +13,8 @@ const attachmentRoot = (cwd: string) => cwd.replace(/\/+$/, '') + '/' + attachme
 export type AttachmentsDeps = {
   store: Store;
   download: Platforms['download'];
-  storeFile: Operations['storeFile'];
-  removeDirectory: Operations['removeDirectory'];
+  storeFile: MachineFiles['storeFile'];
+  removeDirectory: MachineFiles['removeDirectory'];
   target: (t: Topic) => Machine;
   update: (t: Topic, fields: Partial<Topic>) => void;
   notify: (a: App, t: Topic, text: string) => Promise<void>;

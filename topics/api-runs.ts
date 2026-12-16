@@ -10,7 +10,8 @@ import {
 } from './independent-run.ts';
 import type { ApiRunRecords } from './api-run-records.ts';
 import type { ApiRun, ApiRunFailure, AgentConfig, Machine } from '../store/state.ts';
-import type { ClientApi, TranscriptResult } from '../machines/link.ts';
+import type { TranscriptResult } from '../machines/link.ts';
+import type { MachineFiles } from '../capabilities/machine-files.ts';
 import type { Owner } from '../sessions/owners.ts';
 import type { Sessions } from '../sessions/sessions.ts';
 import type { SessionEvent, SessionEventType } from '../sessions/session-types.ts';
@@ -144,11 +145,7 @@ type Deps = {
   agentSpecs: Pick<AgentSpecs, 'agentSpec' | 'removeWorkspace'>;
   machine: (id: string) => Machine;
   online: (m: Machine) => boolean;
-  readTranscript: (
-    m: Machine,
-    params: ClientApi['readTranscript']['params'],
-    options?: { timeoutMs?: number },
-  ) => Promise<TranscriptResult>;
+  readTranscript: MachineFiles['readTranscript'];
   now?: () => number;
 };
 

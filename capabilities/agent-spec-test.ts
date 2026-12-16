@@ -164,3 +164,42 @@ test("the workspace of a run in a project is removed with its branch; a project 
   await f.specs.removeWorkspace('m', { project: 'gone', workspace: 'schedule-s-4', branch: 'feat/old' });
   assert.deepEqual(f.removed, []);
 });
+
+test("the start of a configuration in a directory that exists prepares nothing and places nothing: it carries what the configuration says and the project's standing prompt, as the spec of a prepared workspace does; a project that is gone throws", async () => {
+  const f = specFixture();
+  const place = {
+    cwd: '/ws/pr/topic-7',
+    title: '修复登录',
+    group: '飞书 · 个人助手',
+    project: 'pr',
+    branch: 'feat/login',
+  };
+  const spec = f.specs.startSpecOf(config, place);
+  assert.deepEqual(spec, {
+    machine: 'm',
+    start: {
+      kind: 'claude',
+      cwd: '/ws/pr/topic-7',
+      title: '修复登录',
+      group: '飞书 · 个人助手',
+      model: 'sonnet',
+      permissionMode: 'dontAsk',
+      allowedCommands: ['mkdir -p images'],
+      instructions:
+        '当前目录下有这些仓库：portal/、portal-web/，都在分支 feat/login 上。\n' +
+        '当前可用的知识库（做事前先用 norn knowledge search 查阅，具体用法见 norn knowledge --help）：\n' +
+        '- 团队约定（3 条有效条目）：部署和排障的做法',
+    },
+  });
+  assert.deepEqual([f.prepared, f.placed], [[], []]);
+
+  const prepared = await f.specs.agentSpec(config, {
+    workspace: 'topic-7',
+    title: '修复登录',
+    group: '飞书 · 个人助手',
+    project: 'pr',
+    branch: 'feat/login',
+  });
+  assert.deepEqual(prepared, spec);
+  assert.throws(() => f.specs.startSpecOf(config, { ...place, project: 'gone' }), { code: 'project_not_found' });
+});

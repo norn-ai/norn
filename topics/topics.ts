@@ -27,6 +27,7 @@ import { ResidentSessions } from './resident-sessions.ts';
 import { Lifecycle } from './lifecycle.ts';
 import type { TopicFields, Message, Inbound, Failure } from './inbound.ts';
 import type { Store, Operations } from '../store/core.ts';
+import type { MachineFiles } from '../capabilities/machine-files.ts';
 import type { MachineRuntime } from '../machines/machine-runtime.ts';
 import type { AgentReply, AgentState } from '../machines/runtime.ts';
 import type { AskModel } from './model.ts';
@@ -71,10 +72,8 @@ const ending = (t: Topic, agent: AgentState) => t.endRequest != null && turnEnde
 const noticesKept = 50;
 // The messages that msg replies to: the one it quotes and the root of its thread.
 const repliedIds = (msg: Inbound) => [msg.replyToMessageId, msg.rootId].filter((id): id is string => Boolean(id));
-type Deps = Pick<
-  Operations,
-  'storeFile' | 'removeDirectory' | 'prepareWorkspace' | 'removeWorkspace' | 'prepareLaunch'
-> &
+type Deps = Pick<Operations, 'prepareWorkspace' | 'removeWorkspace' | 'prepareLaunch'> &
+  Pick<MachineFiles, 'storeFile' | 'removeDirectory'> &
   Pick<
     Platforms,
     | 'reply'
@@ -154,7 +153,7 @@ export class Topics {
   declare residentSessions: ResidentSessions;
   declare lifecycle: Lifecycle;
   // On machine m, through its client (see operations in core.ts): runtime reaches the runtime of m (see machine-runtime.ts); storeFile(m,root,dir,name,body)
-  // writes a file and resolves to its absolute path, and removeDirectory(m,dir) removes such a directory; askModel(prompt)
+  // writes a file and resolves to its absolute path, and removeDirectory(m,dir) removes such a directory (see MachineFiles); askModel(prompt)
   // asks the model (see routing.ts); prepareWorkspace, removeWorkspace and prepareLaunch take the params of their ClientApi entry (see
   // link.ts). Each rejects with the code client_offline while the client of m is offline. placeSkills(m,cwd,kind,skills)
   // places the skills of a project, named in skills, other than those loaded by default, where an agent of binding kind kind reads them in directory cwd on machine m, takes away those

@@ -1,7 +1,7 @@
 import { oneOf, publicText } from '../store/core.ts';
 import type { Store } from '../store/core.ts';
 import type { ConsoleTopicDetail, TopicTaskInfo, TopicTranscript } from '../server/console-state.ts';
-import type { ClientApi, TranscriptResult } from '../machines/link.ts';
+import type { MachineFiles } from '../capabilities/machine-files.ts';
 import { agentKinds } from '../store/state.ts';
 import type { App, Kind, Machine, Topic } from '../store/state.ts';
 import type { Tasks } from '../tasks/task-core.ts';
@@ -16,11 +16,7 @@ const TRANSCRIPT_TIMEOUT_MS = 15000;
 export type TopicDetailDeps = {
   tasks: Pick<Tasks, 'get'>;
   getMessage: (app: App, messageId: string) => Promise<{ thread_id?: string } | undefined>;
-  readTranscript: (
-    m: Machine,
-    params: ClientApi['readTranscript']['params'],
-    options?: { timeoutMs?: number },
-  ) => Promise<TranscriptResult>;
+  readTranscript: MachineFiles['readTranscript'];
 };
 
 export type TopicDetailAnswer =

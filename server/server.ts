@@ -39,6 +39,7 @@ import { Asks } from '../asks/asks.ts';
 import { PolledRuntimes } from '../machines/polled-runtime.ts';
 import { Sessions, retentionMs as sessionRetentionMs } from '../sessions/sessions.ts';
 import { AgentSpecs } from '../capabilities/agent-spec.ts';
+import { MachineFiles } from '../capabilities/machine-files.ts';
 import { ownerLookup } from '../sessions/owners.ts';
 import { ApiSetup } from './api-setup.ts';
 import { ApiDigests } from '../topics/api-digests.ts';
@@ -97,6 +98,8 @@ const askModel = modelFrom(process.env),
   ops = operations(call),
   runtime = machineRuntime(call),
   skills = new Skills(store, call);
+// What the control plane reads and writes on the machine of an agent besides its workspace: images, attachments and transcripts.
+const machineFiles = new MachineFiles(ops);
 function machine(id: unknown) {
   const m = store.data.machines.find((x) => x.id === id);
   if (!m) throw Error('机器连接不存在');
@@ -169,7 +172,7 @@ const tasks = new Tasks(path.join(dir, 'tasks.db'), {
       app: (id) => platforms.app(id),
       post: (...args) => topics.post(...args),
       members: (...args) => platforms.members(...args),
-      readImage: async (t, path) => Buffer.from((await ops.readImage(topics.target(t), path)).body, 'base64'),
+      readImage: (t, path) => machineFiles.readImage(topics.target(t), path),
       uploadImage: (...args) => platforms.uploadImage(...args),
     }),
   },
@@ -206,6 +209,8 @@ const runtimes = new PolledRuntimes({
 migrateBackgroundTopics(store, (machineId, ref) => runtimes.abandon(machineId, ref));
 const topics = new Topics(store, {
     ...ops,
+    storeFile: (...args) => machineFiles.storeFile(...args),
+    removeDirectory: (...args) => machineFiles.removeDirectory(...args),
     runtime,
     tasks,
     askModel,
@@ -319,7 +324,7 @@ const apiRuns = new ApiRuns(store, {
   agentSpecs,
   machine,
   online: (m) => clients.online(m.id),
-  readTranscript: (m, params, options) => ops.readTranscript(m, params, options),
+  readTranscript: (m, params, options) => machineFiles.readTranscript(m, params, options),
 });
 // The requests that agents make of one another with norn task ask without a chat, each a session of its own.
 const asks = new Asks(store, {
@@ -340,7 +345,7 @@ const apiTopics = new ApiTopics(store, {
   topicDetail = new TopicDetail(store, {
     tasks,
     getMessage: (app, messageId) => platforms.getMessage(app, messageId),
-    readTranscript: (m, params, options) => ops.readTranscript(m, params, options),
+    readTranscript: (m, params, options) => machineFiles.readTranscript(m, params, options),
   });
 const messages = new Messages(store, {
   tasks,
@@ -366,7 +371,7 @@ const agentHistory = new AgentHistory(store, {
   agentsOf: (m) => live.get(m.id)?.agents ?? [],
   online: (m) => clients.online(m.id),
   ownerOf,
-  readTranscript: (m, params, options) => ops.readTranscript(m, params, options),
+  readTranscript: (m, params, options) => machineFiles.readTranscript(m, params, options),
 });
 // What waits on the owner and what the owner waits on (see tasks/waiting.ts), from the records of the modules that keep them: the agents
 // stuck in their terminal and the unanswered request cards of the topics, the agents of background asks that wait in their terminal, the drafts that wait for the owner's confirmation, the schedules
