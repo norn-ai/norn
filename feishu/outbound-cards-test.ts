@@ -14,10 +14,10 @@ const now = local(2026, 11, 11, 15, 30),
   old = local(2026, 1, 2, 10, 49);
 const privateSource: OwnerMessage = {
   chatId: 'feed-private',
-  chatName: '孙栎倩',
+  chatName: '孙七',
   chatType: 'p2p',
   messageId: 'message-private',
-  sender: { id: 'user-sun', name: '孙栎倩' },
+  sender: { id: 'user-sun', name: '孙七' },
   at: today,
   text: '私聊原文',
 };
@@ -47,7 +47,7 @@ const delivery = (id: string, to: Address, body: Body, over: Partial<Delivery> =
 const privateDraft = delivery(
   'draft-private',
   { chatId: privateSource.chatId, chatName: privateSource.chatName, chatType: 'p2p' },
-  { text: '@孙栎倩 **不要加粗**\n[不要变成链接](https://invalid.example)', mentions: [] },
+  { text: '@孙七 **不要加粗**\n[不要变成链接](https://invalid.example)', mentions: [] },
 );
 const groupDraft = delivery(
   'draft-group',
@@ -90,13 +90,10 @@ const actions = (d: Delivery, render: number) => ({
 });
 
 test('sourceLine names the sender, a direct chat as 私聊 or the group, and a local time with the date outside today', () => {
-  assert.equal(sourceLine(privateSource, now), '孙栎倩 · 私聊 · 12:45');
+  assert.equal(sourceLine(privateSource, now), '孙七 · 私聊 · 12:45');
   assert.equal(sourceLine(groupSource, now), '赵六 · 示例小组 · 1月2日 10:49');
-  assert.equal(sourceLine({ ...privateSource, at: local(2026, 11, 11, 9, 5) }, now), '孙栎倩 · 私聊 · 09:05');
-  assert.equal(
-    sourceLine({ ...privateSource, at: local(2025, 11, 11, 12, 45) }, now),
-    '孙栎倩 · 私聊 · 11月11日 12:45',
-  );
+  assert.equal(sourceLine({ ...privateSource, at: local(2026, 11, 11, 9, 5) }, now), '孙七 · 私聊 · 09:05');
+  assert.equal(sourceLine({ ...privateSource, at: local(2025, 11, 11, 12, 45) }, now), '孙七 · 私聊 · 11月11日 12:45');
 });
 
 test('a source card is an untitled grey source line and the untouched plain message text, with an optional link component', () => {
@@ -105,7 +102,7 @@ test('a source card is an untitled grey source line and the untouched plain mess
     text: '**原文**\n[图片]\n[文件] 方案.pdf',
     link: 'https://feishu.example/original',
   };
-  const line = '孙栎倩 · 私聊 · 12:45';
+  const line = '孙七 · 私聊 · 12:45';
   assert.deepEqual(
     sourceCard(message, now),
     untitled(
@@ -129,8 +126,8 @@ test('a source card is an untitled grey source line and the untouched plain mess
 });
 
 test('a pending private draft has its destination, identity, quoted plain text and three callbacks with the render number', () => {
-  const title = '回复 孙栎倩',
-    about = '发到你和 孙栎倩 的私聊，以你的身份发送';
+  const title = '回复 孙七',
+    about = '发到你和 孙七 的私聊，以你的身份发送';
   assert.deepEqual(
     draftCard(privateDraft, 'pending', { topic: '整理周报', render: 7, now }),
     untitled(
@@ -210,8 +207,8 @@ test('a reply that goes into the thread of its source says so after the quoted s
 });
 
 test('an editing draft is a form with a multiline text input prefilled verbatim and submit and cancel callbacks', () => {
-  const title = '回复 孙栎倩',
-    about = '发到你和 孙栎倩 的私聊，以你的身份发送';
+  const title = '回复 孙七',
+    about = '发到你和 孙七 的私聊，以你的身份发送';
   const card = draftCard(privateDraft, 'editing', { topic: '整理周报', render: 9, now }) as ReturnType<
     typeof untitled
   > & {
@@ -271,7 +268,7 @@ test('sent, dropped and withdrawn drafts retain their destination and text, show
     ),
   );
   const dropped: Delivery = { ...privateDraft, state: 'rejected' };
-  const droppedTitle = '回复 孙栎倩';
+  const droppedTitle = '回复 孙七';
   assert.deepEqual(
     draftCard(dropped, 'dropped', { topic: '整理周报', render: 11, now }),
     untitled(
@@ -279,7 +276,7 @@ test('sent, dropped and withdrawn drafts retain their destination and text, show
       [
         heading(droppedTitle),
         grey('话题：整理周报'),
-        grey('发到你和 孙栎倩 的私聊，以你的身份发送'),
+        grey('发到你和 孙七 的私聊，以你的身份发送'),
         quote(textOf(dropped)),
         plain('未发送'),
       ],
@@ -293,7 +290,7 @@ test('sent, dropped and withdrawn drafts retain their destination and text, show
       [
         heading(droppedTitle),
         grey('话题：整理周报'),
-        grey('发到你和 孙栎倩 的私聊，以你的身份发送'),
+        grey('发到你和 孙七 的私聊，以你的身份发送'),
         quote(textOf(dropped)),
         plain('Agent 已撤回'),
       ],
@@ -549,7 +546,7 @@ test('a draft card shows the prefix when on, a sent card shows what was sent, an
   const shown = (card: object) => JSON.stringify(card);
   assert.match(
     shown(draftCard(privateDraft, 'pending', { topic: '整理周报', render: 1, now, prefix: true })),
-    /【Agent 消息】@孙栎倩/,
+    /【Agent 消息】@孙七/,
   );
   assert.doesNotMatch(
     shown(draftCard(privateDraft, 'pending', { topic: '整理周报', render: 1, now, prefix: false })),

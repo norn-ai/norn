@@ -462,9 +462,9 @@ test('a draft with a mention missing from its text is refused', async (t) => {
       pane: 'pane',
       chatId: 'chat-2',
       text: '没有提到名字',
-      mentions: [{ id: 'u2', name: '孙栎倩' }],
+      mentions: [{ id: 'u2', name: '孙七' }],
     }),
-    /正文里没有 @孙栎倩/,
+    /正文里没有 @孙七/,
   );
   assert.equal(f.deliveries().length, 0);
   assert.equal(f.replies.length, 0);
@@ -558,12 +558,12 @@ test('submitting edited text sends that text under a new key and drops mentions 
   t.after(f.close);
   const mentions = [
     { id: 'u1', name: '赵六' },
-    { id: 'u2', name: '孙栎倩' },
+    { id: 'u2', name: '孙七' },
   ];
   const { delivery: d } = await invoke(f, 'send', {
     pane: 'pane',
     chatId: 'chat-2',
-    text: '@赵六 @孙栎倩 旧正文',
+    text: '@赵六 @孙七 旧正文',
     mentions,
   });
   f.messages.click(app, click(d, 'send', '@赵六 新正文'));

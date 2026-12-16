@@ -117,10 +117,10 @@ test('norn message sends attach, reply, send and withdraw to /messages/<op> with
         'reply',
         'm1',
         '--text',
-        '第一行\n第二行 @赵六 @孙栎倩',
+        '第一行\n第二行 @赵六 @孙七',
         '--mention',
         'u1=赵六',
-        '--mention=u2=孙栎倩',
+        '--mention=u2=孙七',
       ]),
       { code: 0, out: drafted, err: '' },
     );
@@ -150,10 +150,10 @@ test('norn message sends attach, reply, send and withdraw to /messages/<op> with
           op: 'reply',
           body: {
             messageId: 'm1',
-            text: '第一行\n第二行 @赵六 @孙栎倩',
+            text: '第一行\n第二行 @赵六 @孙七',
             mentions: [
               { id: 'u1', name: '赵六' },
-              { id: 'u2', name: '孙栎倩' },
+              { id: 'u2', name: '孙七' },
             ],
             agent: 'w1:p1',
           },

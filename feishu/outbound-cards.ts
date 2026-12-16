@@ -136,7 +136,7 @@ export function wallTime(at: number, now: number) {
     date.getDate() === current.getDate();
   return same ? clock : `${date.getMonth() + 1}月${date.getDate()}日 ${clock}`;
 }
-// Where source s came from, in one line: <sender> · <the chat's name, or 私聊 for a direct chat> · <time>, such as 孙栎倩 · 私聊 · 12:45 or
+// Where source s came from, in one line: <sender> · <the chat's name, or 私聊 for a direct chat> · <time>, such as 孙七 · 私聊 · 12:45 or
 // 赵六 · 示例小组 · 10:49. The source card shows it, and norn message prints it.
 export function sourceLine(s: Pick<OwnerMessage, 'sender' | 'chatName' | 'chatType' | 'at'>, now: number): string {
   return `${s.sender.name} · ${s.chatType === 'p2p' ? '私聊' : s.chatName} · ${wallTime(s.at, now)}`;
