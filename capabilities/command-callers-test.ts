@@ -156,7 +156,15 @@ async function world() {
   const dispatch = (m: Machine, kind: string, op: string, body: unknown) => commands.run(m, kind, op, body);
 
   try {
-    return Object.assign(f, { dispatch, refs: await startCallers(), target: targetOf(), schedules, apiRuns });
+    return Object.assign(f, {
+      dispatch,
+      refs: await startCallers(),
+      target: targetOf(),
+      schedules,
+      apiRuns,
+      messages,
+      agentSchedules,
+    });
   } catch (e) {
     schedules.stop();
     f.close();
@@ -286,6 +294,36 @@ test('every command answers every kind of caller as the table below says', async
     }
   }
   assert.deepEqual(seen, expected);
+});
+
+// The agent of a background ask has no thread in Feishu, so the owner would never see the cards of what it drafts or proposes. Refused by
+// norn message and norn schedule, it leaves nothing behind: no draft, no proposal, no schedule and no message posted.
+test('the agent of a background ask that norn message and norn schedule refuse leaves nothing drafted, proposed, created or posted', async () => {
+  const w = await world();
+  try {
+    const schedulesBefore = structuredClone(w.store.data.schedules);
+    const repliesBefore = w.replies.length;
+    const refused: [string, string, Record<string, unknown>, string][] = [
+      ['messages', 'attach', { messageId: 'om_x' }, inAsk('norn message')],
+      ['messages', 'send', { chatId: 'oc_x', text: '好的' }, inAsk('norn message')],
+      [
+        'schedules',
+        'add',
+        { mode: 'run', cron: '0 9 * * *', timeZone: 'Asia/Shanghai', task: '总结' },
+        inAsk('norn schedule'),
+      ],
+      ['schedules', 'send', { text: '通知一下' }, inAsk('norn schedule')],
+    ];
+    for (const [kind, op, body, refusal] of refused)
+      assert.equal(await outcome(w, 'ask', kind, op, body), refusal, `${kind} ${op}`);
+    assert.deepEqual(w.messages.waitingDrafts(), []);
+    assert.deepEqual(w.agentSchedules.waitingProposals(), []);
+    assert.deepEqual(w.store.data.schedules, schedulesBefore);
+    assert.equal(w.replies.length, repliesBefore);
+  } finally {
+    w.schedules.stop();
+    w.close();
+  }
 });
 
 // The refusals that several commands share, as each module or the registry words them.

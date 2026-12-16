@@ -290,7 +290,7 @@ test('norn task end from an agent that has neither a topic nor a run is refused,
   }
 });
 
-test("a schedule run in mode run routes its project and branch like a topic: a group's isolated project gets a branch named from the task and freeBranch reserves it against concurrent topics", async () => {
+test("a schedule run in mode run routes its project and branch like a topic: a group's isolated project gets a branch named from the task, which a topic started while the run is active does not get", async () => {
   const f = scheduleFixture();
   withProjects(f, webapp);
   f.b.defaultProjectId = 'g';
@@ -1180,12 +1180,14 @@ test('a workspace that its machine kept, with changes that are not committed or 
       await endAs(f, 'a1', 'achieved', '做完了');
       endTurn(f, '做完了');
       await f.poll();
-      // The run let its workspace go: the machine was asked to remove it once, and no run is left to release.
+      // The run let its workspace go: the machine was asked to remove it once, and is not asked again later.
       assert.equal(f.dropped.length, 1);
-      assert.equal(f.store.data.schedules[0].releasing, undefined);
+      f.at('2026-11-06T09:07:00+08:00');
+      await f.tick();
+      assert.equal(f.dropped.length, 1);
       await f.send({ messageId: 'om_one', content: '新话题' });
       await f.settle();
-      assert.equal(f.store.data.topics[0].branch, 'feat/add-login-2');
+      assert.equal((f.prepared.at(-1)![1] as Sent).branch, 'feat/add-login-2');
     } finally {
       f.close();
     }

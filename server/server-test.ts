@@ -5,6 +5,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import net from 'node:net';
 import http from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
 import { skillLimit } from '../skill-platform/skills.ts';
 import type { AddressInfo } from 'node:net';
 import { fakeHerdrProgram } from '../runtimes/herdr/fake-herdr-program.ts';
@@ -738,6 +739,104 @@ test('the server refuses to start on a state directory that a release before nor
     removeDir(dir);
   }
 });
+test('the server starts on a state directory that norn-ebdfd59e95ee left: it passes the start check, takes away what that release left and this one no longer reads, and serves the records, a run through the interface among them', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-')),
+    state = path.join(dir, 'state'),
+    port = await freePort(),
+    origin = `http://127.0.0.1:${port}`;
+  fs.mkdirSync(state);
+  // A topic whose conversation the migration of norn-ebdfd59e95ee dropped, a schedule whose active run and a background ask that still say
+  // how far they read the events of their sessions, and a run through the interface in the table of that release, with its cursor column.
+  const topic = {
+    id: 't1',
+    bindingId: 'b',
+    appId: 'a',
+    chatId: 'oc_1',
+    rootId: 'om_1',
+    machineId: 'm',
+    title: '修复登录',
+    state: 'closed',
+    error: '',
+    messageIds: ['om_1'],
+    reactions: [],
+    cards: [],
+    createdAt: 1,
+    endedAt: 2,
+    conversationLost: true,
+  };
+  const active = { n: 1, due: 1, at: 1, startedAt: 1, machineId: 'm', agentConfigId: 'c', session: 's1-1', cursor: 7 };
+  const schedule = {
+    id: 's1',
+    bindingId: 'b',
+    mode: 'run',
+    task: '看看告警',
+    paused: true,
+    count: 1,
+    runs: [],
+    active,
+  };
+  const ask = {
+    id: 'k1',
+    title: '评审',
+    bindingId: 'b',
+    appId: 'a',
+    state: 'closed',
+    askers: {},
+    unanswered: [],
+    cursor: 3,
+  };
+  fs.writeFileSync(
+    path.join(state, 'state.json'),
+    JSON.stringify({
+      machines: [{ id: 'm', name: 'machine-b', enabled: true }],
+      topics: [topic],
+      schedules: [schedule],
+      asks: [ask],
+      residentInboxes: [],
+    }),
+  );
+  const db = new DatabaseSync(path.join(state, 'tasks.db'));
+  db.exec(`create table api_runs (
+    id text primary key, config_id text not null, config_name text not null, label text, machine_id text not null, kind text not null,
+    state text not null, started_at integer not null, ended_at integer, timeout_ms integer not null, reply text, failure text, reason text,
+    workspace_id text not null, cwd text, session text, cursor text, conversation text, releasing integer not null default 0)`);
+  // The run ended a minute ago, so that it is not old enough to be pruned.
+  const ended = Date.now() - 60000;
+  db.prepare(
+    `insert into api_runs (id, config_id, config_name, machine_id, kind, state, started_at, ended_at, timeout_ms, reply, workspace_id,
+     cursor) values ('r1', 'c', '分级', 'm', 'claude', 'done', ?, ?, 60000, '好了', 'api-run-r1', '9')`,
+  ).run(ended - 1000, ended);
+  db.close();
+  const server = await bridgeServer(state, port, { BRIDGE_URL: '' });
+  try {
+    const key = fs.readFileSync(path.join(state, 'access-key'), 'utf8').trim();
+    const get = async (p: string): Promise<Json> =>
+      (await fetch(origin + p, { headers: { authorization: 'Bearer ' + key } })).json();
+    const { runs } = await get('/api/runs');
+    assert.deepEqual(
+      runs.map((r: { id: string; state: string; replyHead: string }) => [r.id, r.state, r.replyHead]),
+      [['r1', 'done', '好了']],
+    );
+    assert.deepEqual(
+      (await get('/api/state')).topics.map((t: { id: string }) => t.id),
+      ['t1'],
+    );
+    const saved = JSON.parse(fs.readFileSync(path.join(state, 'state.json'), 'utf8'));
+    assert.deepEqual(
+      [
+        'conversationLost' in saved.topics[0],
+        'cursor' in saved.schedules[0].active,
+        'cursor' in saved.asks[0],
+        'residentInboxes' in saved,
+      ],
+      [false, false, false, false],
+    );
+  } finally {
+    await server.stop();
+    removeDir(dir);
+  }
+});
+
 test('once the client of a machine is in, the server turns a project that adopted a directory there that is the root of a repository with an origin into a repository project, and marks the directory of another as asked', async () => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-'))),
     state = path.join(dir, 'state'),
