@@ -4,7 +4,8 @@ import { namingPrompt } from '../topics/worktree-branch.mjs';
 import { startableConfigs } from '../topics/agent-configs.ts';
 import { migrateScheduleRuns } from '../store/migration.ts';
 import { AgentTasks } from '../tasks/agent-tasks.ts';
-import { available, body, breakNextReading } from '../testing/events.ts';
+import { body } from '../testing/events.ts';
+import type { SessionEvent } from '../sessions/session-types.ts';
 import type { ActiveRun, AgentConfig, Binding, Project, TriggerMessage } from '../store/state.ts';
 import type { Outcome } from '../tasks/task-types.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
@@ -88,9 +89,16 @@ const prompts = (f: Fixture) => f.rt.calls.filter((c) => c[0] === 'prompt').map(
 const closed = (f: Fixture) => f.rt.calls.filter((c) => c[0] === 'close').map((c) => c[1].agent as string);
 const removed = (f: Fixture) => f.dropped.map((d) => (d[1] as { topicId: string }).topicId);
 const runId = (id: string, n: number) => `schedule-${id}-${n}`;
-// The events of the session of a run as the run reads them, under its own name.
-const runEvents = (f: Fixture, id: string, n: number) =>
-  available((signal) => f.sessions.events(runId(id, n), undefined, { signal }));
+// What external consumer consumer, which a test subscribed to the session of a run, reads of it so far (see Sessions.consume).
+async function watched(f: Fixture, consumer: string) {
+  const events: SessionEvent[] = [];
+  const stop = f.sessions.consume(consumer, (event) => {
+    events.push(event);
+  });
+  await f.settle();
+  stop();
+  return events;
+}
 // Waits until condition holds, for work that never settles as a whole, such as a call that never answers.
 async function until(condition: () => boolean) {
   for (let round = 0; round < 1000 && !condition(); round++) await new Promise((resolve) => setImmediate(resolve));
@@ -453,6 +461,7 @@ test("a run's agent that binds itself to a topic hands the run over at once: the
     const groups = await f.topics.adoption.candidates();
     assert.deepEqual(groups[0].agents, []);
     assert.deepEqual(f.topics.ownerOf(f.m.id, 'a1'), { kind: 'schedule-run', scheduleId: s.id, run: 1 });
+    await f.sessions.subscribe(f.store.data.schedules[0].active!.session!, { external: 'watch' }, ['closed']);
     const bound = await agentTasksOf(f).call(f.m, 'bind', { agent: 'a1', chat: '个人助手', title: '持续跟进告警' });
     // At once, without a poll or a tick.
     const [run] = f.schedules.runs(s.id);
@@ -467,7 +476,7 @@ test("a run's agent that binds itself to a topic hands the run over at once: the
       /当前 Agent 不是正在运行的独立定时任务/,
     );
     await f.settle();
-    assert.deepEqual((await runEvents(f, s.id, 1)).map(body).at(-1), { type: 'closed', reason: 'release' });
+    assert.deepEqual((await watched(f, 'watch')).map(body), [{ type: 'closed', reason: 'release' }]);
     // The agent goes on in the topic, claimed, and nothing of the run closes it or removes its workspace later.
     endTurn(f, '我会持续跟进');
     await f.poll();
@@ -926,29 +935,6 @@ test('a run that ended while its workspace could not be removed has it removed a
     await f.tick();
     assert.equal(f.dropped.length, 2);
     assert.equal(f.store.data.schedules[0].releasing, undefined);
-  } finally {
-    f.close();
-  }
-});
-
-test('a run whose reading of its events breaks reads on from where it was by the next tick, and ends as its agent reported', async () => {
-  const f = scheduleFixture();
-  try {
-    f.at('2026-11-06T08:58:00+08:00');
-    const s = f.schedules.add(daily);
-    breakNextReading(f.sessions);
-    f.at('2026-11-06T09:00:00+08:00');
-    await f.tick();
-    // The report is read, and then the reading breaks: the end of the turn waits for the next tick.
-    await endAs(f, 'a1', 'achieved', '做完了');
-    await f.settle();
-    endTurn(f, '昨天有 3 个提交');
-    await f.poll();
-    assert.equal(f.schedules.runs(s.id)[0].outcome, 'running');
-    await f.tick();
-    const [run] = f.schedules.runs(s.id);
-    assert.deepEqual([run.outcome, run.reason, run.conclusion], ['done', '做完了', '昨天有 3 个提交']);
-    assert.deepEqual(closed(f), ['a1']);
   } finally {
     f.close();
   }

@@ -5,18 +5,31 @@ import path from 'node:path';
 import { Sessions } from './sessions.ts';
 import { FakeAgentRuntime } from '../testing/fake-agent-runtime.ts';
 import { assert, coded } from '../testing/fixtures.ts';
-import { available, body } from '../testing/events.ts';
+import { DatabaseSync } from 'node:sqlite';
+import { body } from '../testing/events.ts';
 import type { SessionEvent, SessionEventType, SessionSpec } from './session-types.ts';
 
 // Sessions over the in-memory runtime of machine m (see FakeAgentRuntime), with their records in a database of a temporary directory and
 // a clock that the test moves. restart(between) stops them and makes new Sessions over the same database, as a restart of the control plane
 // does, running between while none runs; the runtime goes on meanwhile. settle() waits until the Sessions have taken every event of the
 // runtime and done what follows from them.
+//
+// The waits of the Sessions before they read again for an external consumer (see Sessions.consume) are in waits, in milliseconds, and last
+// until endWaits() ends those under way. events(consumer) reads what external consumer consumer has now with consume, and returns all that
+// it was handed so far in the test, before a restart as well.
 function sessionFixture() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-sessions-'));
   const database = path.join(dir, 'tasks.db');
   const runtime = new FakeAgentRuntime();
   const clock = { now: Date.parse('2026-12-14T09:00:00+08:00') };
+  const waits: number[] = [];
+  const underWay: (() => void)[] = [];
+  const sleep = (ms: number, signal: AbortSignal) =>
+    new Promise<void>((resolve) => {
+      waits.push(ms);
+      underWay.push(resolve);
+      signal.addEventListener('abort', () => resolve(), { once: true });
+    });
   const make = () => {
     const made = new Sessions({
       runtime: (machine) => {
@@ -25,14 +38,18 @@ function sessionFixture() {
       },
       database,
       now: () => clock.now,
+      sleep,
     });
     made.start();
     return made;
   };
   let sessions = make();
+  const handed = new Map<string, SessionEvent[]>();
   return {
     runtime,
     clock,
+    database,
+    waits,
     sessions: () => sessions,
     async restart(between?: () => void) {
       await sessions.stop();
@@ -40,7 +57,21 @@ function sessionFixture() {
       sessions = make();
     },
     settle: () => sessions.settled(),
-    events: (consumer: string, after?: string) => available((signal) => sessions.events(consumer, after, { signal })),
+    async endWaits() {
+      await sessions.settled();
+      for (const end of underWay.splice(0)) end();
+      await sessions.settled();
+    },
+    async events(consumer: string) {
+      const got = handed.get(consumer) ?? [];
+      handed.set(consumer, got);
+      const stop = sessions.consume(consumer, (event) => {
+        got.push(event);
+      });
+      await sessions.settled();
+      stop();
+      return [...got];
+    },
     close: () => fs.rmSync(dir, { recursive: true, force: true }),
   };
 }
@@ -289,7 +320,7 @@ test('an exit of the process does not end the session: the next input starts the
   }
 });
 
-test('an external consumer gets the events of the types it asked for, from its subscription on, and again from the cursor it saved after a restart', async () => {
+test('an external consumer gets the events of the types it asked for, from its subscription on', async () => {
   const f = sessionFixture();
   try {
     const { session } = await f.sessions().open(spec);
@@ -321,10 +352,6 @@ test('an external consumer gets the events of the types it asked for, from its s
     ]);
     assert.deepEqual((await f.events('other')).map(body), [{ type: 'turn.started', inputs: ['o1'] }]);
     for (const event of ends) assert.equal(event.session, session);
-
-    // The consumer saved the cursor of the first event only: after a restart it gets the next one again.
-    await f.restart();
-    assert.deepEqual((await f.events('ends', ends[0].cursor)).map(body), [{ type: 'closed', reason: 'close' }]);
   } finally {
     f.close();
   }
@@ -766,7 +793,7 @@ test('what is handed to a consumer session outlives a restart between the event 
   }
 });
 
-test('an external consumer named by inputs reads their outcomes with the inputs that each answers, nothing of the other inputs, an event it subscribed to as well once, and goes on from its cursor after a restart', async () => {
+test('an external consumer named by inputs reads their outcomes with the inputs that each answers, nothing of the other inputs, and an event it subscribed to as well once', async () => {
   const f = sessionFixture();
   try {
     const { session } = await f.sessions().open(spec);
@@ -797,8 +824,6 @@ test('an external consumer named by inputs reads their outcomes with the inputs 
       { type: 'reply', text: '一', for: ['i2'] },
       { type: 'turn.ended', inputs: ['i1', 'i2'], replied: true, for: ['i2'] },
     ]);
-    await f.restart();
-    assert.deepEqual((await f.events('asker', read[2].cursor)).map(body), read.slice(3).map(body));
   } finally {
     f.close();
   }
@@ -1606,6 +1631,131 @@ test('label replaces the labels that a session is found by; forget ends what an 
     endTurn(f, 'p1', '接着做');
     await f.settle();
     assert.deepEqual((await f.events('topic')).map(body), [{ type: 'reply', text: '接着做' }]);
+  } finally {
+    f.close();
+  }
+});
+
+// What the session layer reads for an external consumer (see Sessions.consume).
+
+// A session that consumer run gets every event of, with one turn of input i1 that ended with the reply 一.
+async function oneTurn(f: Fixture) {
+  const session = await opened(f);
+  await f.sessions().send(session, { id: 'i1', text: '第一条' });
+  await f.settle();
+  endTurn(f, 'p1', '一');
+  await f.settle();
+  return session;
+}
+
+test('an external consumer is handed its events one at a time, in order, each once it handled the one before; after a restart it goes on after the last one it handled, and one whose handling the stop cut short comes again', async () => {
+  const f = sessionFixture();
+  try {
+    await oneTurn(f);
+    const handled: string[] = [];
+    let release!: () => void;
+    f.sessions().consume('run', async (event) => {
+      handled.push(event.type);
+      if (event.type === 'reply') await new Promise<void>((resolve) => (release = resolve));
+    });
+    await until(() => handled.length === 2);
+    assert.deepEqual(handled, ['turn.started', 'reply']);
+    assert.throws(() => f.sessions().consume('run', () => {}), { code: 'invalid_params' });
+
+    await f.restart();
+    release();
+    const again: string[] = [];
+    const stop = f.sessions().consume('run', (event) => {
+      again.push(event.type);
+    });
+    await f.settle();
+    assert.deepEqual(again, ['reply', 'turn.ended']);
+
+    // A consumer that stopped reading reads on when it consumes again.
+    stop();
+    await f.sessions().close((await f.sessions().list())[0].session);
+    assert.deepEqual(
+      (await f.events('run')).map((event) => event.type),
+      ['closed'],
+    );
+  } finally {
+    f.close();
+  }
+});
+
+test('a handling that fails gets the same event again after a wait of a second that doubles up to a minute, and the events after it wait for it; a handling that succeeds starts the waits over', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await oneTurn(f);
+    const handled: string[] = [];
+    let failures = 8;
+    f.sessions().consume('run', (event) => {
+      handled.push(event.type);
+      if (event.type === 'reply' && failures-- > 0) throw Error('交不出去');
+    });
+    for (let n = 0; n < 8; n++) await f.endWaits();
+    assert.deepEqual(f.waits, [1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000]);
+    assert.deepEqual(handled, ['turn.started', ...Array(9).fill('reply'), 'turn.ended']);
+
+    failures = 1;
+    await f.sessions().send(session, { id: 'i2', text: '第二条' });
+    await f.settle();
+    endTurn(f, 'p1', '二');
+    await f.endWaits();
+    assert.deepEqual(f.waits.slice(8), [1000]);
+    assert.deepEqual(handled.slice(11), ['turn.started', 'reply', 'reply', 'turn.ended']);
+  } finally {
+    f.close();
+  }
+});
+
+test('a reading of the records that fails is read again from where the consumer got, after the same waits', async () => {
+  const f = sessionFixture();
+  try {
+    await oneTurn(f);
+    // Another connection holds the database, so the reading of the records fails.
+    const holder = new DatabaseSync(f.database);
+    holder.exec('begin exclusive');
+    const handled: string[] = [];
+    f.sessions().consume('run', (event) => {
+      handled.push(event.type);
+    });
+    await f.settle();
+    assert.deepEqual([handled, f.waits], [[], [1000]]);
+    holder.exec('rollback');
+    holder.close();
+    await f.endWaits();
+    assert.deepEqual(handled, ['turn.started', 'reply', 'turn.ended']);
+  } finally {
+    f.close();
+  }
+});
+
+test('forget ends the reading of an external consumer for good, also while it handles an event, and it starts from nothing when it subscribes again', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    await f.sessions().send(session, { id: 'i1', text: '第一条' });
+    await f.settle();
+    const handled: string[] = [];
+    let release!: () => void;
+    f.sessions().consume('run', async (event) => {
+      handled.push(event.type);
+      if (event.type === 'turn.started') await new Promise<void>((resolve) => (release = resolve));
+    });
+    await until(() => handled.length === 1);
+    await f.sessions().forget('run');
+    release();
+    endTurn(f, 'p1', '一');
+    await f.settle();
+    assert.deepEqual(handled, ['turn.started']);
+
+    await f.sessions().subscribe(session, { external: 'run' }, ['reply']);
+    await f.sessions().send(session, { id: 'i2', text: '第二条' });
+    await f.settle();
+    endTurn(f, 'p1', '二');
+    await f.settle();
+    assert.deepEqual((await f.events('run')).map(body), [{ type: 'reply', text: '二' }]);
   } finally {
     f.close();
   }

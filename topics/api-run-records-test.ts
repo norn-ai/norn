@@ -122,20 +122,17 @@ test('a table of the first release on the session layer is rebuilt without the c
     assert.deepEqual(records.find('going'), {
       ...run('going', { startedAt: 2000, cwd: '/ws/going' }),
       session: 'session-going',
-      cursor: '7',
       conversation: 'conv-going',
     });
     assert.deepEqual(records.find('done'), {
       ...run('done', { startedAt: 2000, state: 'done', endedAt: 3000, reply: '做完了', cwd: '/ws/done' }),
       session: 'session-done',
-      cursor: '9',
       conversation: 'conv-done',
       releasing: true,
     });
     assert.deepEqual(records.find('failed'), {
       ...run('failed', { startedAt: 2000, state: 'failed', endedAt: 3000 }),
       session: 'session-failed',
-      cursor: '4',
     });
     assert.deepEqual(records.find('legacy'), {
       ...run('legacy', { startedAt: 2000, cwd: '/ws/legacy' }),
@@ -153,6 +150,10 @@ test('a table of the first release on the session layer is rebuilt without the c
         .sort(),
       ['done', 'going', 'left', 'legacy'],
     );
+    // How far the runs that are not over read in the release before stays in the column, for the migration (see migrateConsumerCursors)
+    // and for a rollback to the release before, which reads on from there; this version saving a run leaves it as it is.
+    records.save({ ...records.find('going')!, label: '重跑' });
+    assert.deepEqual(records.oldCursors(), [{ run: 'going', cursor: '7' }]);
     records.save(run('new', { session: 'session-new' }));
 
     // Opened again, the table is as it is: nothing is handed over twice, and nothing is lost.
@@ -271,7 +272,6 @@ test('a new table has the columns of this version, and a run reads back as it wa
       label: '分级',
       cwd: '/ws/r',
       session: 's',
-      cursor: '3',
       conversation: 'c',
       releasing: true,
     });

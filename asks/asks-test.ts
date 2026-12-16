@@ -1,5 +1,7 @@
 import test from 'node:test';
 import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { migrateBackgroundTopics } from '../store/migration.ts';
 import { agentHistoryOf, askFixture, assert, bash, coded, notice, webapp } from '../testing/fixtures.ts';
 import { waitingLines } from '../tasks/waiting-lines.ts';
@@ -376,7 +378,6 @@ test('a background ask goes on across a restart of the control plane: one cut in
     await f.restartAsks(() => {
       const ask = askOf(f, id);
       Object.assign(ask, { state: 'starting', text: '请评审 MR !12' });
-      delete ask.cursor;
       f.store.save();
     });
     assert.equal(askOf(f, id).state, 'open');
@@ -385,10 +386,12 @@ test('a background ask goes on across a restart of the control plane: one cut in
     await f.restartAsks();
     endTurn(f, 'a2', '结论：通过');
     await f.poll();
-    // The reading goes on from where it was saved: what was read before the restart comes again and is kept once.
+    // The session layer reads for the ask from where it got: when a stop came before it noted how far, what was read before the restart comes
+    // again and is kept once.
     await f.restartAsks(() => {
-      delete askOf(f, id).cursor;
-      f.store.save();
+      const db = new DatabaseSync(path.join(f.dir, 'tasks.db'));
+      db.prepare('update session_consumer_cursors set seq = 0 where consumer = ?').run(`ask-${id}`);
+      db.close();
     });
     assert.deepEqual(
       waiting(f)

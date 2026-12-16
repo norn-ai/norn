@@ -23,8 +23,8 @@ import type { AgentSpecs } from '../capabilities/agent-spec.ts';
 //
 // A run is a session of its own (see sessions/sessions.ts) with one input, the prompt, whose id is the run's id. The capability layer turns
 // the configuration into the start of the agent in a temporary workspace (see AgentSpecs), the session layer starts and follows the agent,
-// and the run reads the events of its session as the external consumer api-run:<id>, saving how far it read in its record after each event:
-// the start of its turn, its replies, the end of its turn, and what fails it. So a run goes on across a restart of the control plane, which
+// and the session layer reads the events of the session for the run as the external consumer api-run:<id>, keeping how far it got: the
+// start of its turn, its replies, the end of its turn, and what fails it. So a run goes on across a restart of the control plane, which
 // fails only a run whose session was not open yet. The run closes its session once it is over, and removes the workspace once the session
 // is closed.
 //
@@ -58,7 +58,8 @@ const consumedTypes: SessionEventType[] = [
   'failed',
   'closed',
 ];
-const consumerOf = (id: string) => `api-run:${id}`;
+// The external consumer under which the session layer reads the events of the session of run id for it (see read).
+export const consumerOf = (id: string) => `api-run:${id}`;
 
 // What a refusal says to the caller, by the code of its error, and the status that goes with it.
 const statuses = {
@@ -136,7 +137,10 @@ function checked(body: Record<string, unknown>): Fields {
 
 type Deps = {
   records: ApiRunRecords;
-  sessions: Pick<Sessions, 'open' | 'send' | 'subscribe' | 'close' | 'events' | 'get' | 'list' | 'holding' | 'settled'>;
+  sessions: Pick<
+    Sessions,
+    'open' | 'send' | 'subscribe' | 'close' | 'consume' | 'forget' | 'get' | 'list' | 'holding' | 'settled'
+  >;
   agentSpecs: Pick<AgentSpecs, 'agentSpec' | 'removeWorkspace'>;
   machine: (id: string) => Machine;
   online: (m: Machine) => boolean;
@@ -170,9 +174,9 @@ export class ApiRuns {
   #starts = new Map<string, Promise<unknown>>();
   // The runs that are not over, and those that are over while their workspace is not removed yet, as the records hold them.
   #live = new Map<string, ApiRun>();
-  // In memory: the callers that wait for a run to be over (see wait), and the reading of each run's events.
+  // In memory: the callers that wait for a run to be over (see wait), and what stops the reading of each run's events.
   #waiters = new Map<string, Set<() => void>>();
-  #loops = new Map<string, AbortController>();
+  #readings = new Map<string, () => void>();
   // In memory: the work under way, which settled waits for.
   #pending = new Set<Promise<unknown>>();
   #stopped = false;
@@ -197,8 +201,8 @@ export class ApiRuns {
   // Stops reading the events of the runs. Work under way is left as it is; the records let the next ApiRuns go on.
   stop() {
     this.#stopped = true;
-    for (const controller of this.#loops.values()) controller.abort();
-    this.#loops.clear();
+    for (const stop of this.#readings.values()) stop();
+    this.#readings.clear();
   }
 
   // Resolves once the runs and their sessions have done all that follows from what happened so far. For tests.
@@ -282,16 +286,16 @@ export class ApiRuns {
     }
     run.session = session;
     this.#deps.records.save(run);
-    this.#follow(run);
+    this.#read(run);
   }
 
   // In the queue of run, after a restart of the control plane (see start): a run that is over goes on releasing what it used; a run with a
-  // session reads its events on from where it read last; a run whose session was not open yet when the control plane stopped fails as
+  // session reads its events on from where it got; a run whose session was not open yet when the control plane stopped fails as
   // interrupted, since its start is lost.
   async #resume(run: ApiRun) {
     if (isOver(run)) return this.#release(run);
     if (!run.session) return this.#interrupt(run);
-    this.#follow(run);
+    this.#read(run);
   }
 
   // A run that the control plane's restart cut short: it fails as interrupted, and the session that its start may have opened is closed.
@@ -307,32 +311,16 @@ export class ApiRuns {
     await this.#release(run);
   }
 
-  // Reads the events of the session of run, from where it read last, and handles each in the run's queue (see handle), up to the closing of
-  // the session, which is its last event.
-  #follow(run: ApiRun) {
-    if (this.#stopped || this.#loops.has(run.id) || !run.session) return;
-    const controller = new AbortController();
-    this.#loops.set(run.id, controller);
-    void this.#read(run, controller.signal);
+  // Has the session layer read the events of the session of run for it, which handles each in the run's queue (see handle), until the run is
+  // over (see end). The session layer keeps how far the run got, and gives an event again when its handling failed (see Sessions.consume).
+  #read(run: ApiRun) {
+    if (this.#stopped || this.#readings.has(run.id) || !run.session) return;
+    const handle = (event: SessionEvent) => this.#track(this.#queue(run.id, () => this.#handle(run, event)));
+    this.#readings.set(run.id, this.#deps.sessions.consume(consumerOf(run.id), handle));
   }
 
-  async #read(run: ApiRun, signal: AbortSignal) {
-    try {
-      const events = this.#deps.sessions.events(consumerOf(run.id), run.cursor, { signal });
-      for await (const event of events) {
-        if (signal.aborted) return;
-        await this.#track(this.#queue(run.id, () => this.#handle(run, event)));
-        if (event.type === 'closed') return;
-      }
-    } catch (e) {
-      this.#log(`接口运行 ${short(run)} 跟进会话出错，${brief(e)}`);
-    } finally {
-      if (this.#loops.get(run.id)?.signal === signal) this.#loops.delete(run.id);
-    }
-  }
-
-  // In the queue of run: what an event of its session means for it, and the cursor after the event, saved. An event that comes again after
-  // a restart finds the run as the event left it, and changes nothing more.
+  // In the queue of run: what an event of its session means for it, saved. An event that comes again after a restart finds the run as the
+  // event left it, and changes nothing more.
   async #handle(run: ApiRun, event: SessionEvent) {
     switch (event.type) {
       case 'turn.started':
@@ -362,7 +350,6 @@ export class ApiRuns {
         await this.#release(run);
         break;
     }
-    run.cursor = event.cursor;
     this.#deps.records.save(run);
   }
 
@@ -383,11 +370,17 @@ export class ApiRuns {
   }
 
   // A run is over: it is recorded, and whoever waits for it is answered. A run that used a session or a workspace is recorded as releasing
-  // them, in the same save, so that a restart before they are released goes on with it (see release).
+  // them, in the same save, so that a restart before they are released goes on with it (see release). The run stops reading its session and
+  // forgets its consumer, whose events nobody reads any more; what it still has to release, the next tick and a restart release.
   #end(run: ApiRun, state: 'done' | 'failed', failure?: ApiRunFailure, reason?: string) {
     Object.assign(run, { state, endedAt: this.#now(), ...(failure && { failure }), ...(reason && { reason }) });
     if (run.session || run.cwd) run.releasing = true;
     this.#deps.records.save(run);
+    this.#readings.get(run.id)?.();
+    this.#readings.delete(run.id);
+    this.#deps.sessions
+      .forget(consumerOf(run.id))
+      .catch((e) => this.#log(`接口运行 ${short(run)} 没能停止读会话，${brief(e)}`));
     if (state === 'failed') this.#log(`接口运行 ${short(run)} 失败，${reason}`);
     for (const wake of this.#waiters.get(run.id) ?? []) wake();
   }
@@ -457,14 +450,12 @@ export class ApiRuns {
     this.#store.log('接口运行', line, 'error');
   }
 
-  // Every 10 seconds: reads again the events of a run whose reading stopped, as on an error (see follow), ends the runs that took too long,
-  // also those whose machine is gone, releases what the runs that are over have not released yet, and drops the records of runs that ended
-  // more than 7 days ago. Never rejects.
+  // Every 10 seconds: ends the runs that took too long, also those whose machine is gone, releases what the runs that are over have not
+  // released yet, and drops the records of runs that ended more than 7 days ago. Never rejects.
   async tick() {
     this.prune();
     const tasks: Promise<unknown>[] = [];
     for (const run of this.#live.values()) {
-      if (!isOver(run)) this.#follow(run);
       if (!isOver(run) && this.#now() - run.startedAt >= run.timeoutMs) {
         tasks.push(
           this.#queue(run.id, async () => {

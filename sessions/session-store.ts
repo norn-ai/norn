@@ -14,8 +14,8 @@ import type {
 
 // The records of the session layer (see sessions.ts), in tables of their own in the database of the control plane's state directory: the
 // sessions, their inputs, their events, the subscriptions of the external consumers and of the consumer sessions, the events handed to the
-// external consumers that inputs named, and how far the session layer has read the event stream of each machine's runtime. Only this class
-// reads and writes them, and every rule is in sessions.ts.
+// external consumers that inputs named, how far each external consumer has been handed its events, and how far the session layer has read
+// the event stream of each machine's runtime. Only this class reads and writes them, and every rule is in sessions.ts.
 
 // A session as the session layer keeps it:
 // - process: the process of its agent while it has one; starting while the agent starts or starts again.
@@ -125,7 +125,10 @@ create table if not exists session_replies(
 create index if not exists session_replies_session on session_replies(session);
 create table if not exists session_runtime_cursors(
   machine text primary key,
-  cursor text not null);`;
+  cursor text not null);
+create table if not exists session_consumer_cursors(
+  consumer text primary key,
+  seq integer not null);`;
 
 function sessionOf(row: Row): SessionRecord {
   const data = JSON.parse(row.data);
@@ -401,10 +404,36 @@ export class SessionStore {
     this.#run('delete from session_subscriptions where session = ? and consumer = ?', session, consumer);
   }
 
-  // Ends every subscription of external consumer consumer, and removes what was handed to it.
+  // Ends every subscription of external consumer consumer, and removes what was handed to it and how far it got.
   forget(consumer: string) {
     this.#run('delete from session_subscriptions where consumer = ?', consumer);
     this.#run('delete from session_replies where consumer = ?', consumer);
+    this.#run('delete from session_consumer_cursors where consumer = ?', consumer);
+  }
+
+  // The seq of the last event that external consumer consumer was handed, 0 before the first.
+  consumerCursor(consumer: string): number {
+    return this.#all('select seq from session_consumer_cursors where consumer = ?', consumer)[0]?.seq ?? 0;
+  }
+
+  setConsumerCursor(consumer: string, seq: number) {
+    this.#run(
+      'insert into session_consumer_cursors(consumer, seq) values(?, ?) on conflict(consumer) do update set seq = excluded.seq',
+      consumer,
+      seq,
+    );
+  }
+
+  // Moves the cursors of consumers on to seq, where seq is further on than they are (see Sessions.importCursors).
+  importConsumerCursors(cursors: { consumer: string; seq: number }[]) {
+    for (const { consumer, seq } of cursors) {
+      this.#run(
+        `insert into session_consumer_cursors(consumer, seq) values(?, ?)
+          on conflict(consumer) do update set seq = excluded.seq where excluded.seq > session_consumer_cursors.seq`,
+        consumer,
+        seq,
+      );
+    }
   }
 
   // Subscribes consumer, a session, to the events of types of session; a consumer that subscribed to it before stays as it was.

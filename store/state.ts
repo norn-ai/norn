@@ -352,9 +352,8 @@ export type SentScheduleMessage = {
 export type RunReport = { outcome: Outcome; reason: string };
 // The run of a schedule in mode run that is not over (see Schedules.startRun), on the machine and with the agent configuration that routing
 // chose, in the project and on the branch it chose. cwd is set once the workspace was prepared, which must then be removed. session is set
-// once the run's session is open, subscribed to and has the prompt; a run without it is still starting. cursor is how far the run read the
-// events of its session, reply the latest thing its agent said, and report the latest norn task end of its agent, which decides how the run
-// ends when the turn ends.
+// once the run's session is open, subscribed to and has the prompt; a run without it is still starting. reply is the latest thing its agent
+// said, and report the latest norn task end of its agent, which decides how the run ends when the turn ends.
 export type ActiveRun = {
   n: number;
   due: number;
@@ -366,7 +365,6 @@ export type ActiveRun = {
   branch?: string;
   cwd?: string;
   session?: string;
-  cursor?: string;
   reply?: string;
   triggerMessages?: { messageId: string; senderId?: string; senderName?: string; createTime?: number }[];
   report?: RunReport;
@@ -428,9 +426,8 @@ export type ApiRunFailure = (typeof apiRunFailures)[number];
 // A run that a service asked for through the interface (see ApiRuns): one prompt to a fresh agent of an agent configuration, in a session of
 // its own (see sessions/sessions.ts). The record keeps the name of the configuration and the machine and kind of the agent, so that it
 // outlives a change of the configuration, and what it takes to read the conversation after the temporary workspace is gone (machine, kind,
-// conversation, cwd). session is the session of the run, and cursor how far the run has read its events. reply is the latest reply of the
-// run's turn, which the run answers once it is done. releasing marks a run that is over while it has not released all that it used: its
-// session or its temporary workspace.
+// conversation, cwd). session is the session of the run. reply is the latest reply of the run's turn, which the run answers once it is
+// done. releasing marks a run that is over while it has not released all that it used: its session or its temporary workspace.
 export type ApiRun = {
   id: string;
   configId: string;
@@ -448,7 +445,6 @@ export type ApiRun = {
   workspaceId: string;
   cwd?: string;
   session?: string;
-  cursor?: string;
   conversation?: string;
   releasing?: true;
 };
@@ -462,7 +458,7 @@ export type Asker = { topic: string } | { session: string; continues?: string[] 
 // it. projectId, agentConfigId, machineId and branch are what routing decided, cwd the directory of its workspace once it is prepared.
 // askers names who gets the outcomes of each input, by the id of the input, for as long as the ask is open, since what its agent does later on
 // what comes back of its own asks reaches the asker of the input that it continues (see Sessions.send); unanswered lists the inputs whose
-// turn has not ended yet. cursor is how far the reading of the events of its session got. kind, machineId and conversation are kept for its transcript once the session is gone, and report, the latest report of
+// turn has not ended yet. kind, machineId and conversation are kept for its transcript once the session is gone, and report, the latest report of
 // its session, for the console. releasing: its workspace waits to be removed. lastInputAt is when it last got something to do.
 export type Ask = {
   id: string;
@@ -481,7 +477,6 @@ export type Ask = {
   error?: string;
   askers: Record<string, Asker>;
   unanswered: string[];
-  cursor?: string;
   kind?: Kind;
   conversation?: string;
   report?: SessionReport;

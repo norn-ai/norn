@@ -1471,7 +1471,8 @@ test('AgentKnowledge with real Lifecycle.alive and the owner lookup of the compo
       close: notHere,
       list: notHere,
       settled: async () => {},
-      events: async function* () {},
+      consume: () => () => {},
+      forget: notHere,
       holding: (_machineId: string, ref: string) => {
         const labels = runLabels.get(ref);
         return labels && { session: 'session-' + ref, labels };

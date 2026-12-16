@@ -4,7 +4,10 @@ import { uuid, publicText } from './core.ts';
 import { configName } from '../topics/agent-configs.ts';
 import { permissionMode } from '../capabilities/agent-spec.ts';
 import { repoKey, repoName, repoUrl, uniqueName } from '../topics/projects.ts';
-import { boundConclusion } from '../schedules/schedules.ts';
+import { boundConclusion, runIdOf } from '../schedules/schedules.ts';
+import { consumerOf as askConsumerOf } from '../asks/asks.ts';
+import { consumerOf as apiRunConsumerOf } from '../topics/api-runs.ts';
+import type { ApiRunRecords } from '../topics/api-run-records.ts';
 import type { Store } from './core.ts';
 import type {
   ActiveRun,
@@ -303,6 +306,35 @@ export function migrateScheduleRuns(store: Store, abandon: (machine: string, ref
   if (interrupted) parts.push(`${interrupted} 个没法接着跟进，会记为中断`);
   if (handedOver) parts.push(`${handedOver} 个的 Agent 已经绑定到话题，记为完成`);
   store.log('数据迁移', `定时任务正在进行的独立运行有 ${schedules.length} 个来自会话层之前的版本：${parts.join('，')}`);
+}
+// An active run of a schedule and a background ask as the versions before the session layer read the events of their sessions for them kept
+// them: with how far they read, in cursor.
+type ReadingBeforeConsume = { cursor?: string };
+// Hands how far the active runs of schedules, the open background asks and the runs through the interface that are not over read the events
+// of their sessions, which the versions before the session layer read for them kept in their own records, to the session layer, which reads
+// for them since (see Sessions.consume). It runs at every start of the control plane, after the session layer opened its records and before
+// the plugins start, and the session layer moves a consumer on only where the record is further on (see Sessions.importCursors): the first
+// start of this version hands it where the release before got, and a start after a rollback to the release before, which read on in the
+// records, hands it where that release got, so no event is handled twice. The records keep their cursors as they are, for such a rollback;
+// this version writes none, and records that are over hand none.
+export function migrateConsumerCursors(
+  store: Store,
+  apiRuns: Pick<ApiRunRecords, 'oldCursors'>,
+  importCursors: (cursors: { consumer: string; cursor: string }[]) => void,
+) {
+  const cursors = apiRuns.oldCursors().map(({ run, cursor }) => ({ consumer: apiRunConsumerOf(run), cursor }));
+  for (const s of store.data.schedules) {
+    const active = s.active as (ActiveRun & ReadingBeforeConsume) | undefined;
+    if (active?.session && active.cursor !== undefined) {
+      cursors.push({ consumer: runIdOf(s, active.n), cursor: active.cursor });
+    }
+  }
+  for (const ask of store.data.asks as (Ask & ReadingBeforeConsume)[]) {
+    if (ask.state === 'open' && ask.cursor !== undefined) {
+      cursors.push({ consumer: askConsumerOf(ask.id), cursor: ask.cursor });
+    }
+  }
+  if (cursors.length) importCursors(cursors);
 }
 // A topic as the versions before background asks wrote one that norn task ask opened without a chat: it ran in the background, without a
 // thread, and its replies went to the topic that asked it (askedBy), itself possibly another such topic.

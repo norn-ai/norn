@@ -7,7 +7,6 @@ import type {
   Answer,
   CloseHow,
   Consumer,
-  Cursor,
   Input,
   SessionEvent,
   SessionEventBody,
@@ -23,7 +22,8 @@ import type {
 // The session layer of the layered design (section 二): lasting agent sessions on top of the runtime layer (see machines/agent-runtime.ts),
 // which it is the only part to call. A session keeps going while its agent's process exits and starts again; inputs go into its inbox, wait
 // there for the agent to be free, and each gets exactly one outcome; what happens in it goes to the consumers that subscribed to it, and the
-// outcomes of an input go to the consumer that the input names.
+// outcomes of an input go to the consumer that the input names. The session layer reads for the external consumers too (see consume), so
+// that no plugin keeps its own cursor or reads again after a failure.
 //
 // Everything is on disk (see session-store.ts). The events of each machine's runtime are taken one at a time, and each changes the records
 // together with the cursor of the runtime's stream, so a restart of the control plane neither takes an event twice nor loses one. Inputs on
@@ -37,6 +37,10 @@ import type {
 export const retentionMs = 7 * 24 * 3600000;
 // How many events a stream reads from the records at a time.
 const readLimit = 100;
+// How long the reading for an external consumer waits after a failure before it tries again: the first wait, which doubles with each
+// failure in a row, up to the longest.
+const firstRetryMs = 1000;
+const longestRetryMs = 60000;
 // How many events of a process that no session holds yet are kept in memory (see keep).
 const keptLimit = 100;
 // What joins the texts of inputs that go to the agent together.
@@ -67,7 +71,23 @@ type Deps = {
   database: string;
   now?: () => number;
   log?: (line: string, level?: 'info' | 'error') => void;
+  // Waits ms milliseconds, or until signal aborts (see consume); tests let it end when they choose.
+  sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
 };
+
+// Waits ms milliseconds, or until signal aborts. The timer does not keep the process alive on its own.
+function sleep(ms: number, signal: AbortSignal) {
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    timer.unref();
+    signal.addEventListener('abort', done, { once: true });
+  });
+}
 
 // The status of session s, for showing; what happens in it is told by its events.
 function statusOf(s: SessionRecord): SessionStatus {
@@ -171,7 +191,8 @@ export class Sessions {
   #loops = new Map<string, AbortController>();
   // In memory: the events of processes that no session holds yet (see keep).
   #kept = new Map<string, RuntimeEvent[]>();
-  // In memory: the readers of the consumers' streams that wait for the next event.
+  // In memory: the readings for the external consumers (see consume), by consumer, and those of them that wait for the next event.
+  #readings = new Map<string, AbortController>();
   #waiters = new Set<() => void>();
   // In memory: the consumer sessions that the change under way handed something to, whose inboxes run once it is on disk (see change).
   #handedTo = new Set<string>();
@@ -196,11 +217,13 @@ export class Sessions {
     }
   }
 
-  // Stops reading the runtimes and ends the consumers' streams. Work under way is left as it is; the records let the next Sessions go on.
+  // Stops reading the runtimes and for the external consumers. Work under way is left as it is; the records let the next Sessions go on.
   async stop() {
     this.#stopped = true;
     for (const controller of this.#loops.values()) controller.abort();
     this.#loops.clear();
+    for (const controller of this.#readings.values()) controller.abort();
+    this.#readings.clear();
     this.#wake();
   }
 
@@ -408,11 +431,22 @@ export class Sessions {
     });
   }
 
-  // Forgets external consumer consumer: its subscriptions end and what was handed to it goes, read or not. A plugin that gives its session to
-  // another forgets its consumer and leaves the session open; it also keeps the events of a consumer that stops reading from piling up.
+  // Forgets external consumer consumer: its reading ends for good (see consume), its subscriptions end, and what was handed to it and how far
+  // it got go. A plugin that gives its session to another forgets its consumer and leaves the session open; it also keeps the events of a
+  // consumer that stops reading from piling up. A consumer that subscribes again later starts from nothing.
   async forget(consumer: string) {
     if (typeof consumer !== 'string' || !consumer) throw coded('invalid_params', '外部消费方要有名字');
+    this.#readings.get(consumer)?.abort();
+    this.#readings.delete(consumer);
     this.#store.tx(() => this.#store.forget(consumer));
+  }
+
+  // Moves how far external consumers got on to cursor, for each consumer where cursor is further on than the session layer has it, so that
+  // none is handed an event twice. Transitional: the migration of the cursors that plugins kept in their records before the session layer
+  // read for them calls it at every start (see store/migration.ts).
+  importCursors(cursors: { consumer: string; cursor: string }[]) {
+    const seqs = cursors.map(({ consumer, cursor }) => ({ consumer, seq: Number(cursor) }));
+    this.#store.tx(() => this.#store.importConsumerCursors(seqs));
   }
 
   // Records report as what session id says of what it is for, as when its agent runs norn task end, and tells the consumers with ended. The
@@ -440,22 +474,53 @@ export class Sessions {
     await this.#track(enqueue(this.#queues, id, () => this.#closeNow(id, how)));
   }
 
-  // The events of consumer after cursor after, or from the earliest kept without it, oldest first; when there are no more it waits for the
-  // next one, and ends only when signal aborts or the Sessions stop. A consumer that handled an event saves its cursor afterwards and passes
-  // it back after a restart: the event is given again when the consumer stopped before it saved, so handling must bear a repeat.
-  async *events(consumer: string, after?: Cursor, options?: { signal?: AbortSignal }): AsyncIterable<SessionEvent> {
-    let cursor = after === undefined ? 0 : Number(after);
-    const signal = options?.signal;
-    while (!signal?.aborted && !this.#stopped) {
-      const events = this.#store.consumerEvents(consumer, cursor, readLimit);
-      if (events.length === 0) {
-        await this.#changed(signal);
-        continue;
-      }
-      for (const event of events) {
-        if (signal?.aborted || this.#stopped) return;
-        yield event;
-        cursor = Number(event.cursor);
+  // Reads for external consumer consumer: hands its events (the events of the types it subscribed to since it subscribed, and the outcomes
+  // of the inputs that name it, see send) to handle one at a time, oldest first, each once handle resolved for the one before, and waits for
+  // more when there are none. The session layer keeps how far the consumer got, and moves it past an event once handle resolved for it, so
+  // after a restart a consumer that consumes again goes on after the last event it handled; an event whose handling a stop cut short comes
+  // again, so handling must bear a repeat. A handle that rejects gets the same event again, and a reading of the records that fails is done
+  // again from where the consumer got, each after a wait that starts at a second and doubles with each failure in a row, up to a minute.
+  //
+  // Returns a function that stops the reading; consuming again goes on where it stopped. forget ends it for good. A consumer that is read for
+  // already rejects with invalid_params.
+  consume(consumer: string, handle: (event: SessionEvent) => unknown): () => void {
+    if (typeof consumer !== 'string' || !consumer) throw coded('invalid_params', '外部消费方要有名字');
+    if (this.#readings.has(consumer)) throw coded('invalid_params', `已经在为外部消费方读事件：${consumer}`);
+    const controller = new AbortController();
+    const stop = () => {
+      controller.abort();
+      if (this.#readings.get(consumer) === controller) this.#readings.delete(consumer);
+    };
+    if (this.#stopped) return stop;
+    this.#readings.set(consumer, controller);
+    void this.#consume(consumer, handle, controller);
+    return stop;
+  }
+
+  // The reading of consume, for as long as controller is the reading of consumer: an event whose handling ends after the reading stopped or
+  // the consumer was forgotten leaves the cursor where it was, so that a forgotten consumer keeps nothing.
+  async #consume(consumer: string, handle: (event: SessionEvent) => unknown, controller: AbortController) {
+    const reading = () => !this.#stopped && this.#readings.get(consumer) === controller;
+    let failures = 0;
+    while (reading()) {
+      try {
+        const events = this.#store.consumerEvents(consumer, this.#store.consumerCursor(consumer), readLimit);
+        if (events.length === 0) {
+          await this.#changed(controller.signal);
+          continue;
+        }
+        for (const event of events) {
+          if (!reading()) return;
+          await this.#track(Promise.resolve().then(() => handle(event)));
+          if (!reading()) return;
+          this.#store.setConsumerCursor(consumer, Number(event.cursor));
+          failures = 0;
+        }
+      } catch (e) {
+        const waitMs = Math.min(firstRetryMs * 2 ** failures, longestRetryMs);
+        failures += 1;
+        this.#log(`外部消费方 ${consumer} 的事件没能处理，${waitMs / 1000} 秒后再试，${e.message}`);
+        await (this.#deps.sleep ?? sleep)(waitMs, controller.signal);
       }
     }
   }
@@ -745,7 +810,7 @@ export class Sessions {
     for (const wake of [...this.#waiters]) wake();
   }
 
-  // Resolves at the next change, or when signal aborts.
+  // Resolves at the next change, or when signal aborts or the Sessions stop.
   #changed(signal: AbortSignal | undefined) {
     return new Promise<void>((resolve) => {
       if (signal?.aborted || this.#stopped) return resolve();

@@ -27,6 +27,7 @@ import {
   migrateSchedules,
   migrateScheduleRuns,
   migrateBackgroundTopics,
+  migrateConsumerCursors,
 } from '../store/migration.ts';
 import { Topics } from '../topics/topics.ts';
 import { Skills, requestLimit } from '../skill-platform/skills.ts';
@@ -294,6 +295,10 @@ const apiRunRecords = new ApiRunRecords(path.join(dir, 'tasks.db'), (machineId, 
   runtimes.abandon(machineId, ref),
 );
 migrateScheduleRuns(store, (machineId, ref) => runtimes.abandon(machineId, ref));
+// How far the runs and the background asks read the events of their sessions in their records goes to the session layer, which reads for
+// them since, before they start, at every start, so that a start after a rollback goes on where the release before got (see
+// migrateConsumerCursors).
+migrateConsumerCursors(store, apiRunRecords, (cursors) => sessions.importCursors(cursors));
 // Its first check comes one interval after the start, once the apps have had time to connect. Each run of mode run is a session of its own.
 const schedules = new Schedules(store, {
   topics,

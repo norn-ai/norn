@@ -133,7 +133,7 @@ const consumedTypes: SessionEventType[] = [
 ];
 // The one name of run n of schedule s on every layer: its workspace, the single input of its session and the consumer that reads the events
 // of its session.
-const runIdOf = (s: Pick<Schedule, 'id'>, n: number) => `schedule-${s.id}-${n}`;
+export const runIdOf = (s: Pick<Schedule, 'id'>, n: number) => `schedule-${s.id}-${n}`;
 // Why a run fails when its input fails, by the reason of the session event. An input fails as closed only once the run closed its session
 // itself, when it is over.
 const failedReasons: Record<string, string> = {
@@ -216,7 +216,10 @@ type Asked = {
 type Deps = {
   topics: Pick<Topics, 'queue' | 'prompt' | 'notify' | 'post' | 'keepOwnerNotice'>;
   lifecycle: Pick<Lifecycle, 'alive' | 'continuable' | 'comesBack'>;
-  sessions: Pick<Sessions, 'open' | 'subscribe' | 'send' | 'close' | 'events' | 'list' | 'holding' | 'settled'>;
+  sessions: Pick<
+    Sessions,
+    'open' | 'subscribe' | 'send' | 'close' | 'consume' | 'forget' | 'list' | 'holding' | 'settled'
+  >;
   agents: Pick<AgentSpecs, 'agentSpec' | 'removeWorkspace'>;
   askModel: AskModel;
   machine: (id: string) => Machine;
@@ -249,9 +252,9 @@ export class Schedules {
   declare queues: Map<string, Promise<unknown>>;
   declare startingNow: Set<string>;
   declare timer: NodeJS.Timeout | null;
-  // In memory: the reading of the events of the active run of each schedule, by the schedule's id, and the work under way, which settled
-  // waits for. By the entry of releasing: the releases under way, and when a release that failed is tried again (see failedRelease).
-  #loops = new Map<string, AbortController>();
+  // In memory: what stops the reading of the events of the active run of each schedule, by the schedule's id, and the work under way, which
+  // settled waits for. By the entry of releasing: the releases under way, and when a release that failed is tried again (see failedRelease).
+  #readings = new Map<string, () => void>();
   #pending = new Set<Promise<unknown>>();
   #releasesUnderWay = new WeakSet<ReleasingRun>();
   #retries = new WeakMap<ReleasingRun, { at: number; waitMs: number }>();
@@ -315,8 +318,8 @@ export class Schedules {
   // Stops the checks and the reading of the runs' events. Work under way is left as it is; the records let the next Schedules go on.
   stop() {
     this.#stopped = true;
-    for (const controller of this.#loops.values()) controller.abort();
-    this.#loops.clear();
+    for (const stop of this.#readings.values()) stop();
+    this.#readings.clear();
     clearInterval(this.timer ?? undefined);
     this.timer = null;
   }
@@ -543,14 +546,13 @@ export class Schedules {
     return s;
   }
 
-  // Reads again the events of an active run whose reading stopped, as on an error, ends the active runs that took too long and releases again
-  // what the runs that are over still hold (see release), then runs what is due in non-paused schedules. Never rejects.
+  // Ends the active runs that took too long and releases again what the runs that are over still hold (see release), then runs what is due
+  // in non-paused schedules. Never rejects.
   tick() {
     const now = this.now();
     const tasks: Promise<unknown>[] = [];
 
     for (const s of this.store.data.schedules) {
-      this.follow(s);
       if (s.active && now - s.active.startedAt >= this.runTimeoutMs) {
         tasks.push(enqueue(this.queues, s.id, () => this.timeOut(s)));
       }
@@ -880,14 +882,14 @@ export class Schedules {
     }
     active.session = session;
     this.store.save();
-    this.follow(s);
+    this.#read(s);
     this.log(s, `定时任务 ${short(s)} 第 ${n} 次独立运行已启动，${chosenConfigText(config, routed.choice)}`);
   }
 
   // In the queue of schedule s, after a restart of the control plane (see start): an active run with a session reads its events on from
-  // where it read last; an active run without one fails as interrupted, since its start is lost (see interrupt).
+  // where it got (see read); an active run without one fails as interrupted, since its start is lost (see interrupt).
   async continueAfterRestart(s: Schedule) {
-    if (s.active?.session) this.follow(s);
+    if (s.active?.session) this.#read(s);
     else if (s.active) await this.interrupt(s);
   }
 
@@ -904,34 +906,19 @@ export class Schedules {
     await this.endRun(s, { outcome: 'failed', reason: runInterruptedReason });
   }
 
-  // Reads the events of the session of the active run of schedule s, from where the run read last, and handles each in the schedule's queue
-  // (see handle), until the run is over.
-  follow(s: Schedule) {
+  // Has the session layer read the events of the session of the active run of schedule s for the run, which handles each in the schedule's
+  // queue (see handle), until the run is over (see endRun). The session layer keeps how far the run got, and gives an event again when its
+  // handling failed (see Sessions.consume).
+  #read(s: Schedule) {
     const active = s.active;
-    if (this.#stopped || !active?.session || this.#loops.has(s.id)) return;
-    const controller = new AbortController();
-    this.#loops.set(s.id, controller);
-    void this.#read(s, active, controller.signal);
+    if (this.#stopped || !active?.session || this.#readings.has(s.id)) return;
+    const handle = (event: SessionEvent) =>
+      this.#track(enqueue(this.queues, s.id, () => this.handle(s, active, event)));
+    this.#readings.set(s.id, this.sessions.consume(runIdOf(s, active.n), handle));
   }
 
-  async #read(s: Schedule, active: ActiveRun, signal: AbortSignal) {
-    try {
-      const events = this.sessions.events(runIdOf(s, active.n), active.cursor, { signal });
-      for await (const event of events) {
-        if (signal.aborted) return;
-        await this.#track(enqueue(this.queues, s.id, () => this.handle(s, active, event)));
-        if (s.active !== active) return;
-      }
-    } catch (e) {
-      this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次运行跟进会话出错，${brief(e)}`, 'error');
-    } finally {
-      if (this.#loops.get(s.id)?.signal === signal) this.#loops.delete(s.id);
-    }
-  }
-
-  // In the queue of schedule s: what an event of the session of its active run active means for the run, and the cursor after the event,
-  // saved. An event that comes after the run is over changes nothing, and one that comes again after a restart finds the run as the event
-  // left it.
+  // In the queue of schedule s: what an event of the session of its active run active means for the run, saved. An event that comes after
+  // the run is over changes nothing, and one that comes again after a restart finds the run as the event left it.
   async handle(s: Schedule, active: ActiveRun, event: SessionEvent) {
     if (s.active !== active || event.session !== active.session) return;
     const runId = runIdOf(s, active.n);
@@ -977,7 +964,6 @@ export class Schedules {
         await this.endRun(s, { outcome: 'failed', reason: runExitedReason });
         return;
     }
-    active.cursor = event.cursor;
     this.store.save();
   }
 
@@ -990,8 +976,9 @@ export class Schedules {
 
   // In the queue of schedule s: its active run is over as ending says. One save records the end in the history, ends the active run and
   // records what the run still holds as releasing, so that a restart before it is released goes on with it: its session, and its workspace
-  // unless the run went to a topic, whose agent goes on working there. Then the owners are told when the run failed, and the release of what
-  // the run used starts (see release), which this does not wait for. The messages that came during the run start the next one afterwards, in
+  // unless the run went to a topic, whose agent goes on working there. The run stops reading its session and forgets its consumer, whose
+  // events nobody reads any more. Then the owners are told when the run failed, and the release of what the run used starts (see release),
+  // which this does not wait for. The messages that came during the run start the next one afterwards, in
   // the schedule's queue, so that what ends a run, such as the agent's norn task bind, need not wait for the next run to start.
   async endRun(s: Schedule, { outcome, reason, conclusion, topicId }: Ending) {
     const active = s.active;
@@ -1007,8 +994,8 @@ export class Schedules {
       });
     }
     delete s.active;
-    this.#loops.get(s.id)?.abort();
-    this.#loops.delete(s.id);
+    this.#readings.get(s.id)?.();
+    this.#readings.delete(s.id);
     const handedOver = topicId !== undefined;
     const workspace = {
       ...(active.projectId && { projectId: active.projectId }),
@@ -1023,6 +1010,9 @@ export class Schedules {
     };
     if (releasing.session || releasing.workspace) s.releasing = [...(s.releasing ?? []), releasing];
     this.store.save();
+    await this.sessions
+      .forget(runIdOf(s, active.n))
+      .catch((e) => this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次运行没能停止读会话，${brief(e)}`, 'error'));
     if (outcome === 'done') {
       this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次独立运行已完成${handedOver ? `，${conclusion}` : ''}`);
     } else {

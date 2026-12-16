@@ -48,7 +48,8 @@ export const askLifetimeMs = 7 * 24 * 3600000;
 // The events of its session that an ask subscribes to, besides those that are handed to it for its topic askers: the end of each input,
 // which settles who still waits for something, and the end of the session.
 const consumedTypes: SessionEventType[] = ['turn.ended', 'failed', 'closed'];
-const consumerOf = (id: string) => `ask-${id}`;
+// The external consumer under which the session layer reads the events of the session of ask id for it (see read).
+export const consumerOf = (id: string) => `ask-${id}`;
 // Why an ask that a restart of the control plane found starting fails.
 const interruptedReason = '控制面重启时 Agent 还在启动，请求中断了';
 // How long a release that failed waits before it is tried again: from the first wait, doubled on each failure, up to the longest.
@@ -118,7 +119,7 @@ export type AskRequest = {
 type Deps = {
   sessions: Pick<
     Sessions,
-    'open' | 'send' | 'subscribe' | 'events' | 'get' | 'close' | 'holding' | 'settled' | 'asConsumer'
+    'open' | 'send' | 'subscribe' | 'consume' | 'forget' | 'get' | 'close' | 'holding' | 'settled' | 'asConsumer'
   >;
   agents: Pick<AgentSpecs, 'agentSpec' | 'removeWorkspace'>;
   topics: Pick<Topics, 'handBackFromBackground' | 'stillAsks'>;
@@ -133,8 +134,8 @@ export class Asks {
   #now: () => number;
   // In memory: the queue of each ask, so that what is done for one ask (its start, its events, its close) never overlaps.
   #queues = new Map<string, Promise<unknown>>();
-  // In memory: the reading of the events of each open ask.
-  #loops = new Map<string, AbortController>();
+  // In memory: what stops the reading of the events of each open ask.
+  #readings = new Map<string, () => void>();
   // In memory: the releases under way, which go outside the queue of their ask, and when a release that failed is tried again.
   #releasesUnderWay = new Set<string>();
   #retries = new Map<string, { at: number; waitMs: number }>();
@@ -149,11 +150,11 @@ export class Asks {
   }
 
   // Goes on from where the records are, after the session layer started: an ask that was starting finds out whether its session opened (see
-  // resume), an open ask reads the events of its session on from where it read last, and what waits to be released is released.
+  // resume), an open ask reads the events of its session on from where it got, and what waits to be released is released.
   start() {
     for (const ask of this.#store.data.asks) {
       if (ask.state === 'starting') this.#track(this.#queue(ask.id, () => this.#resume(ask)));
-      else if (ask.state === 'open') this.#follow(ask);
+      else if (ask.state === 'open') this.#read(ask);
     }
     this.#releaseDue();
   }
@@ -161,8 +162,8 @@ export class Asks {
   // Stops reading the events of the asks. Work under way is left as it is; the records let the next Asks go on.
   stop() {
     this.#stopped = true;
-    for (const controller of this.#loops.values()) controller.abort();
-    this.#loops.clear();
+    for (const stop of this.#readings.values()) stop();
+    this.#readings.clear();
   }
 
   // Resolves once the asks and their sessions have done all that follows from what happened so far. For tests.
@@ -358,12 +359,11 @@ export class Asks {
     return this.find(asker.session)?.title;
   }
 
-  // Every 10 seconds: reads again the events of an open ask whose reading stopped, as on an error (see follow), closes the asks whose session
-  // saw nothing for askLifetimeMs, and releases what the asks that ended still hold. Never rejects.
+  // Every 10 seconds: closes the asks whose session saw nothing for askLifetimeMs, and releases what the asks that ended still hold. Never
+  // rejects.
   async tick() {
     for (const ask of this.#store.data.asks) {
       if (ask.state !== 'open') continue;
-      this.#follow(ask);
       this.#track(this.#queue(ask.id, () => this.#closeIfOld(ask)));
     }
     this.#releaseDue();
@@ -469,7 +469,7 @@ export class Asks {
     ask.state = 'open';
     delete ask.text;
     this.#store.save();
-    this.#follow(ask);
+    this.#read(ask);
   }
 
   // The consumer that the inputs of asker name: the session itself, or this plugin's consumer of ask for a topic (see read).
@@ -513,6 +513,7 @@ export class Asks {
     const event = { type: 'failed' as const, inputs: [ask.id], reason: 'start_failed' as const };
     const text = handoffText({ title: ask.title, id: ask.id }, event, { detail })!;
     for (const [input, asker] of askers) await this.#tell(ask, asker, `${input}:start`, text, 'progress');
+    await this.#stopReading(ask);
     await this.#closeSession(ask);
     this.#releaseDue();
   }
@@ -535,33 +536,29 @@ export class Asks {
     }
   }
 
-  // Reads the events of the session of ask from where it read last, and handles each in the ask's queue (see handle), up to the close of the
-  // session, which is its last event.
-  #follow(ask: Ask) {
-    if (this.#stopped || this.#loops.has(ask.id)) return;
-    const controller = new AbortController();
-    this.#loops.set(ask.id, controller);
-    void this.#read(ask, controller.signal);
+  // Has the session layer read the events of the session of ask for it, which handles each in the ask's queue (see handle), up to the close
+  // of the session, which is its last event. The session layer keeps how far the ask got, and gives an event again when its handling failed
+  // (see Sessions.consume).
+  #read(ask: Ask) {
+    if (this.#stopped || this.#readings.has(ask.id)) return;
+    const handle = (event: SessionEvent) => this.#track(this.#queue(ask.id, () => this.#handle(ask, event)));
+    this.#readings.set(ask.id, this.#deps.sessions.consume(consumerOf(ask.id), handle));
   }
 
-  async #read(ask: Ask, signal: AbortSignal) {
-    try {
-      const events = this.#deps.sessions.events(consumerOf(ask.id), ask.cursor, { signal });
-      for await (const event of events) {
-        if (signal.aborted) return;
-        await this.#track(this.#queue(ask.id, () => this.#handle(ask, event)));
-        if (event.type === 'closed') return;
-      }
-    } catch (e) {
-      this.#store.log(logKind, `后台会话「${ask.title}」（${short(ask)}）跟进出错，${brief(e)}`, 'error');
-    } finally {
-      if (this.#loops.get(ask.id)?.signal === signal) this.#loops.delete(ask.id);
-    }
+  // Stops reading the events of the session of ask, which ended, and forgets its consumer, whose events nobody reads any more.
+  async #stopReading(ask: Ask) {
+    this.#readings.get(ask.id)?.();
+    this.#readings.delete(ask.id);
+    await this.#deps.sessions
+      .forget(consumerOf(ask.id))
+      .catch((e) =>
+        this.#store.log(logKind, `后台会话「${ask.title}」（${short(ask)}）没能停止读会话，${brief(e)}`, 'error'),
+      );
   }
 
-  // In the queue of ask: hands event to the topic askers of the inputs that it answers (for), settles the inputs that it ends, ends the ask
-  // when its session closed, and saves the cursor after the event. An event that comes again after a restart is handed under the same id,
-  // which a topic keeps once (see Handovers.keepHandback).
+  // In the queue of ask: hands event to the topic askers of the inputs that it answers (for), settles the inputs that it ends, and ends the
+  // ask when its session closed, saved. An event that comes again after a restart is handed under the same id, which a topic keeps once (see
+  // Handovers.keepHandback).
   async #handle(ask: Ask, event: SessionEvent) {
     const text = handoffText({ title: ask.title, id: ask.id }, event);
     if (text && event.for) {
@@ -577,7 +574,6 @@ export class Asks {
     if (event.type === 'turn.ended' || event.type === 'failed')
       ask.unanswered = ask.unanswered.filter((input) => !event.inputs.includes(input));
     if (event.type === 'closed') await this.#closed(ask);
-    ask.cursor = event.cursor;
     this.#store.save();
   }
 
@@ -595,6 +591,7 @@ export class Asks {
     }
     if (ask.cwd) ask.releasing = true;
     this.#store.save();
+    await this.#stopReading(ask);
     this.#releaseDue();
   }
 

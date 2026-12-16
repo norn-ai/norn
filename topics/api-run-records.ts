@@ -9,7 +9,9 @@ import type { ApiRun } from '../store/state.ts';
 
 type Row = Record<string, any>;
 
-// The columns of the table: session is the run's session and conversation the id of its agent's conversation.
+// The columns of the table: session is the run's session and conversation the id of its agent's conversation. cursor is how far a run read
+// the events of its session in the releases before the session layer read for the runs. This version never writes it and reads it only for
+// the migration (see oldCursors); it keeps it as the release before left it, so that after a rollback that release reads on from there.
 const shape = `(
   id text primary key,
   config_id text not null,
@@ -53,7 +55,6 @@ const columns = [
   'workspace_id',
   'cwd',
   'session',
-  'cursor',
   'conversation',
   'releasing',
 ];
@@ -62,15 +63,15 @@ const columns = [
 // itself: agent (the agent still to be closed), agent_name, state_seq and reply_seq, session as the id of the agent's conversation and
 // leftover for what was still to be released. The first release on the session layer added run_session (the run's session), cursor and
 // releasing, and kept writing the columns before so that a rollback to the release before it would start; these are the columns that it
-// added, which a table of the release before the session layer lacks.
+// added and that this version copies, which a table of the release before the session layer lacks.
 const addedOnSessions: [string, string][] = [
   ['run_session', 'text'],
   ['cursor', 'text'],
   ['releasing', 'integer not null default 0'],
 ];
-// The columns of this version as a table of the releases before has them.
+// The columns that this version writes and cursor, as a table of the releases before has them.
 const copied = `id, config_id, config_name, label, machine_id, kind, state, started_at, ended_at, timeout_ms, reply, failure, reason,
-  workspace_id, cwd, run_session, cursor, session, case when releasing = 1 or leftover = 1 then 1 else 0 end`;
+  workspace_id, cwd, run_session, session, case when releasing = 1 or leftover = 1 then 1 else 0 end, cursor`;
 
 function runOf(r: Row): ApiRun {
   return {
@@ -90,7 +91,6 @@ function runOf(r: Row): ApiRun {
     workspaceId: r.workspace_id,
     ...(r.cwd !== null && { cwd: r.cwd }),
     ...(r.session !== null && { session: r.session }),
-    ...(r.cursor !== null && { cursor: r.cursor }),
     ...(r.conversation !== null && { conversation: r.conversation }),
     ...(r.releasing === 1 && { releasing: true as const }),
   };
@@ -113,7 +113,6 @@ const valuesOf = (run: ApiRun): SQLInputValue[] => [
   run.workspaceId,
   run.cwd ?? null,
   run.session ?? null,
-  run.cursor ?? null,
   run.conversation ?? null,
   run.releasing ? 1 : 0,
 ];
@@ -148,7 +147,7 @@ export class ApiRunRecords {
         if (!existing.includes(name)) this.#db.exec(`alter table api_runs add column ${name} ${definition}`);
       }
       this.#db.exec(`create table api_runs_rebuilt${shape}`);
-      this.#db.exec(`insert into api_runs_rebuilt(${columns.join(',')}) select ${copied} from api_runs`);
+      this.#db.exec(`insert into api_runs_rebuilt(${columns.join(',')}, cursor) select ${copied} from api_runs`);
       this.#db.exec('drop table api_runs');
       this.#db.exec('alter table api_runs_rebuilt rename to api_runs');
       this.#db.exec(indexes);
@@ -159,13 +158,29 @@ export class ApiRunRecords {
     }
   }
 
+  // How far the runs that are not over read the events of their sessions, as the column cursor holds it from a release before the session
+  // layer read for the runs. Transitional, for migrateConsumerCursors (see store/migration.ts).
+  oldCursors(): { run: string; cursor: string }[] {
+    const rows = this.#db
+      .prepare("select id, cursor from api_runs where cursor is not null and state in ('starting','running')")
+      .all() as Row[];
+    return rows.map((row) => ({ run: row.id, cursor: row.cursor }));
+  }
+
   #all(sql: string, ...params: SQLInputValue[]): ApiRun[] {
     return (this.#db.prepare(sql).all(...params) as Row[]).map(runOf);
   }
-  // Writes run as it is now, a new record or the change of one.
+  // Writes run as it is now, a new record or the change of one. The change of one sets the columns of this version and leaves cursor as it
+  // is (see shape).
   save(run: ApiRun) {
     const marks = columns.map(() => '?').join(',');
-    this.#db.prepare(`insert or replace into api_runs(${columns.join(',')}) values(${marks})`).run(...valuesOf(run));
+    const changes = columns
+      .filter((column) => column !== 'id')
+      .map((column) => `${column} = excluded.${column}`)
+      .join(', ');
+    this.#db
+      .prepare(`insert into api_runs(${columns.join(',')}) values(${marks}) on conflict(id) do update set ${changes}`)
+      .run(...valuesOf(run));
   }
   find(id: string): ApiRun | undefined {
     return this.#all('select * from api_runs where id=?', id)[0];

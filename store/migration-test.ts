@@ -2,6 +2,7 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { Store } from './core.ts';
 import {
   migrateBindings,
@@ -9,8 +10,13 @@ import {
   migrateAgentReferences,
   migrateSchedules,
   migrateBindingConfigs,
+  migrateConsumerCursors,
 } from './migration.ts';
-import type { Binding, Machine, AgentConfig, Project } from './state.ts';
+import { Sessions } from '../sessions/sessions.ts';
+import { ApiRunRecords } from '../topics/api-run-records.ts';
+import { FakeAgentRuntime } from '../testing/fake-agent-runtime.ts';
+import type { Ask, Binding, Machine, AgentConfig, Project, Schedule } from './state.ts';
+import type { SessionEvent } from '../sessions/session-types.ts';
 import { assert, oldBinding } from '../testing/fixtures.ts';
 const oldBindings = () => [
   oldBinding('b1', {
@@ -799,5 +805,124 @@ test('a project that was removed or changed while its directory was being asked 
     assert.deepEqual([changed.repos, changed.adopted], [[], undefined]);
   } finally {
     f.close();
+  }
+});
+
+// What consumer reads now with consume (see Sessions.consume), by the types of the events.
+async function consumed(sessions: Sessions, consumer: string) {
+  const events: SessionEvent[] = [];
+  const stop = sessions.consume(consumer, (event) => {
+    events.push(event);
+  });
+  await sessions.settled();
+  stop();
+  return events.map((event) => event.type);
+}
+
+test('at every start, how far the active runs of schedules, the open background asks and the runs through the interface that are not over read their sessions in their own records goes to the session layer where it is further on: each reads on from there, no event twice; the records keep their cursors for the release before', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-migrate-cursors-'));
+  try {
+    const database = path.join(dir, 'tasks.db');
+    const runtime = new FakeAgentRuntime();
+    const sessions = new Sessions({ runtime: () => runtime, database });
+    sessions.start();
+    const agent = { machine: 'm', start: { kind: 'claude' as const, cwd: '/w/run', title: '运行' } };
+    const { session } = await sessions.open({ title: '运行', agent });
+    const types = ['turn.started' as const, 'reply' as const, 'turn.ended' as const];
+    const consumers = ['probe', 'schedule-s1-3', 'ask-a1', 'api-run:r1', 'ask-a2', 'api-run:r2'];
+    for (const consumer of consumers) await sessions.subscribe(session, { external: consumer }, types);
+    // A turn of the agent, whose events the probe reads to know their cursors.
+    const probed: SessionEvent[] = [];
+    const turn = async (id: string) => {
+      await sessions.send(session, { id, text: id });
+      await sessions.settled();
+      runtime.endTurn('p1', runtime.turnInput('p1'), `${id} 好了`);
+      await sessions.settled();
+      const stop = sessions.consume('probe', (event) => {
+        probed.push(event);
+      });
+      await sessions.settled();
+      stop();
+    };
+    await turn('i1');
+    const [started1, reply1] = probed.map((event) => event.cursor);
+
+    // The records as the release before the session layer read for them left them: a run of a schedule, an open ask and a run through the
+    // interface that are not over, and an ask, a run of a schedule without a session and a run through the interface that are over.
+    const store = new Store(dir);
+    store.data.schedules.push(
+      { id: 's1', active: { n: 3, session, cursor: started1 } } as unknown as Schedule,
+      { id: 's2', active: { n: 1, cursor: '1' } } as unknown as Schedule,
+    );
+    store.data.asks.push(
+      { id: 'a1', state: 'open', cursor: reply1 } as unknown as Ask,
+      { id: 'a2', state: 'closed', cursor: reply1 } as unknown as Ask,
+    );
+    store.save();
+    const records = new ApiRunRecords(database);
+    const runOf = (id: string, state: 'running' | 'done') => ({
+      id,
+      configId: 'c1',
+      configName: '分级',
+      machineId: 'm',
+      kind: 'claude' as const,
+      state,
+      startedAt: 1000,
+      timeoutMs: 900000,
+      workspaceId: `api-run-${id}`,
+      session,
+    });
+    records.save(runOf('r1', 'running'));
+    records.save(runOf('r2', 'done'));
+    const old = new DatabaseSync(database);
+    old.prepare('update api_runs set cursor = ?').run(started1);
+    const recordsOf = () => {
+      const { schedules, asks } = JSON.parse(fs.readFileSync(store.file, 'utf8'));
+      return { schedules, asks };
+    };
+    const before = recordsOf();
+
+    const start = () => migrateConsumerCursors(store, records, (cursors) => sessions.importCursors(cursors));
+    start();
+    assert.deepEqual(await consumed(sessions, 'schedule-s1-3'), ['reply', 'turn.ended']);
+    assert.deepEqual(await consumed(sessions, 'ask-a1'), ['turn.ended']);
+    assert.deepEqual(await consumed(sessions, 'api-run:r1'), ['reply', 'turn.ended']);
+    assert.deepEqual(recordsOf(), before);
+    const oldCursors = () =>
+      old
+        .prepare('select id, cursor from api_runs order by id')
+        .all()
+        .map((row) => [row.id, row.cursor]);
+    assert.deepEqual(oldCursors(), [
+      ['r1', started1],
+      ['r2', started1],
+    ]);
+
+    // A rollback to the release before, which reads on in its own records: the run of the schedule and the run through the interface get
+    // further than this release did, the ask less far. The next start goes on from the further of the two for each.
+    await turn('i2');
+    const [, , , started2, reply2, ended2] = probed.map((event) => event.cursor);
+    assert.ok(started2 && reply2 && ended2);
+    (store.data.schedules[0].active as unknown as { cursor: string }).cursor = reply2;
+    (store.data.asks[0] as unknown as { cursor: string }).cursor = started1;
+    store.save();
+    old.prepare("update api_runs set cursor = ? where id = 'r1'").run(ended2);
+    start();
+    assert.deepEqual(await consumed(sessions, 'schedule-s1-3'), ['turn.ended']);
+    assert.deepEqual(await consumed(sessions, 'ask-a1'), ['turn.started', 'reply', 'turn.ended']);
+    assert.deepEqual(await consumed(sessions, 'api-run:r1'), []);
+    // The records that are over get no cursor: consumers that no run reads for keep nothing.
+    assert.deepEqual(await consumed(sessions, 'ask-a2'), [
+      'turn.started',
+      'reply',
+      'turn.ended',
+      'turn.started',
+      'reply',
+      'turn.ended',
+    ]);
+    old.close();
+    await sessions.stop();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
