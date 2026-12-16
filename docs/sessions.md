@@ -8,6 +8,8 @@
 
 一个会话有标题、标签和启动参数（跑在哪台机器上、怎么启动 Agent），还可以有空闲多久关掉 Agent（`idleExitAfter`，见下面「空闲的 Agent」）。启动参数由上层算好交下来，会话层原样保存，Agent 需要重新启动时再用。
 
+会话也可以接管一个已经在运行、不是 norn 启动的 Agent：参数里的 Agent 写 `{ machine, adopt: <Agent 的引用> }`，`open` 就用运行时的 `attach` 接管它，而不是启动一个新的（以后飞书话题的 `/adopt` 和终端里的 `norn task bind` 用）。接管的 Agent 没有启动参数，退出以后没法接着原来的对话重新启动，所以它的进程不管为什么退出，会话都跟着结束：这一轮里的输入以 `failed`（`exited`）结束，其余还没有结果的以 `failed`（`closed`）结束，然后报 `closed`，`reason` 是 `exited`。所以接管的会话不能设 `idleExitAfter`（报 `invalid_params`）。接管不了（没有这个 Agent、认领失败）时报 `start_failed`，不留下会话。
+
 `Sessions.open` 启动 Agent，Agent 就绪后才返回；没能启动就报 `start_failed`（机器不在线报 `machine_offline`），不留下会话。上层可以指定会话 ID（`open(参数, { id })`）：有的上层要在 Agent 就绪之前就把 ID 交出去，之后用这个 ID 找回会话。这个 ID 已经有会话在用时报 `invalid_params`，不启动 Agent，什么都不改；没能启动的会话不留下，它的 ID 可以再用。
 
 会话的状态（`Sessions.get` 和 `Sessions.list` 返回，只给显示和查询用）：
@@ -26,7 +28,11 @@
 
 `Sessions.send` 把一条输入写进会话的收件箱，落盘之后就返回，不等 Agent。同一个会话里同一个输入 ID 只收一次，重复交不会多交给 Agent。
 
-Agent 空闲时（没有在处理的一轮，也没有在等的请求），排着的输入按先后一起交给它，文字之间空一行，作为一轮；这一轮的 `turn.started` 列出交进去的所有输入。一轮的输入的文字加起来不超过 24000 个字，多出来的留到下一轮；一条输入本身超过这个长度时单独作为一轮交，不截断。交回的结果可能在消费方忙的时候攒下好几条，这个上限让每一轮的提示保持在运行时能收下的长度之内。话题现在把人发的消息立刻打进 Agent 正在处理的一轮，而摘要、交回和通知等 Agent 空闲再一起交；会话层目前只有后一种。话题迁到会话层时再加「交进正在处理的一轮」。
+Agent 空闲时（没有在处理的一轮，也没有在等的请求），排着的输入按先后一起交给它，文字之间空一行，作为一轮；这一轮的 `turn.started` 列出交进去的所有输入。一轮的输入的文字加起来不超过 24000 个字，多出来的留到下一轮；一条输入本身超过这个长度时单独作为一轮交，不截断。交回的结果可能在消费方忙的时候攒下好几条，这个上限让每一轮的提示保持在运行时能收下的长度之内。
+
+`send` 带 `intoRunningTurn` 的输入不等这一轮结束：Agent 正在处理一轮时，会话层马上用运行时 `deliver` 的同名选项把它交进去，和有人在终端里打字一样，由 Agent 并进这一轮或者接着处理。它加入这一轮的输入（`current`），和这一轮一起以 `turn.ended` 结束，因为会话层分不出 Agent 是把它并进了这一轮还是处理完这一轮再处理它。别的输入照样等这一轮结束。Agent 在等请求或停在终端上时，这样的输入和别的一样排着；进程已经退出时，和别的输入一样先恢复对话。话题迁到会话层以后，人在话题里发的消息用它，通知和交回不用、等 Agent 空闲再交，这是所有者定的。Agent 在交进去之后、会话层记下之前退出时，这条输入以 `failed`（`exited`）结束，和这一轮的其他输入一样。
+
+`Sessions.get` 的 `current` 和 `queued` 列出正在这一轮里和还在排着的输入，`replyTo` 按输入 ID 列出其中指定了消费方的输入的消费方（以后 `norn task waiting` 用它列出还在等回答的请求）。
 
 每条输入恰好出现在一次 `turn.ended` 或一次 `failed` 里：
 
@@ -87,7 +93,7 @@ Agent 空闲时（没有在处理的一轮，也没有在等的请求），排�
 
 ## 进程退出不等于会话结束
 
-进程意外退出时，正在处理的那一轮的输入以 `failed`（`exited`）结束，会话变成 `suspended`，仍然开着，但不报 `suspended` 事件（这个事件只在会话自己关掉空闲的 Agent 时报，见下一节）。下一条输入来了，会话层先接着原来的对话重新启动 Agent（对话 ID 是运行时报上来的）；没能启动就开一个新对话；两次都没能启动，排着的输入才以 `failed`（`start_failed`）结束。重新启动时机器不在线，输入继续排着，会话报一次 `stuck`（`machine_offline`），之后每 10 秒试一次。只有 `Sessions.close` 结束会话。
+进程意外退出时，正在处理的那一轮的输入以 `failed`（`exited`）结束，会话变成 `suspended`，仍然开着，但不报 `suspended` 事件（这个事件只在会话自己关掉空闲的 Agent 时报，见下一节）。下一条输入来了，会话层先接着原来的对话重新启动 Agent（对话 ID 是运行时报上来的）；没能启动就开一个新对话；两次都没能启动，排着的输入才以 `failed`（`start_failed`）结束。重新启动时机器不在线，输入继续排着，会话报一次 `stuck`（`machine_offline`），之后每 10 秒试一次。只有 `Sessions.close` 结束会话；接管的 Agent 退出是例外，见上面「会话」。
 
 ## 空闲的 Agent
 
@@ -119,15 +125,18 @@ Agent 空闲时（没有在处理的一轮，也没有在等的请求），排�
 | --- | --- |
 | `turn.started` | 开始一轮，`inputs` 是交进去的输入；在终端里直接打字开始的一轮是空列表。 |
 | `reply` | Agent 说的话。 |
-| `request.opened`、`request.closed` | Agent 在等的权限请求或提问，和它的结束。 |
+| `tool` | 一次工具调用开始（`phase` 是 `start`）或结束（`end`），带调用的 ID `call`、工具名 `name`，运行时有说明时带 `title`，结束时失败了带 `failed`。开始和结束靠 `call` 配对。 |
+| `request.opened`、`request.closed` | Agent 在等的权限请求或提问（提问带每个问题的标题和每个选项的说明），和它的结束：`answered` 是经 `Sessions.answer` 回答的，`withdrawn` 是没经 norn 回答就结束了。 |
 | `stuck` | `terminal`：停在终端里的确认上；`machine_offline`：机器不在线，输入在等。 |
 | `turn.ended` | 这一轮结束。 |
 | `failed` | 这些输入没能得到处理，`reason` 见上面的表。 |
 | `ended` | 会话报告了结果（`Sessions.end`），带 `achieved` 和 `summary`。会话不因此结束。 |
 | `suspended` | 会话关掉了空闲太久的 Agent（见「空闲的 Agent」），下一条输入会重新启动它。意外退出不报。 |
-| `closed` | 会话结束，`reason` 是 `close` 或 `release`。 |
+| `closed` | 会话结束，`reason` 是 `close`、`release`，或者接管的 Agent 退出时的 `exited`。 |
 
-没有人订阅的权限请求一直开着，会话停在 `waiting`。
+## 回答请求和打断
+
+`Sessions.answer(会话, 请求 ID, 回答)` 回答 Agent 在等的权限请求或提问，回答的格式是 `{ decision, message? }` 或 `{ answers: { 问题: [选中的选项] } }`；请求随后报 `request.closed`（`answered`）。Agent 已经不在等这个请求，或者进程已经退出时报 `request_not_found`。`Sessions.interrupt(会话)` 打断 Agent 正在处理的一轮，和在终端里按 Esc 一样；会话没有进程时什么都不做。两者都只找到当前的进程交给运行时，会话层不管谁来回答、谁来打断：以后飞书话题从审批卡片回答、用 `/stop` 打断；后台会话没有谁回答，请求要所有者到终端里处理。已经结束的会话报 `closed`。没有人回答的权限请求一直开着，会话停在 `waiting`。
 
 ## 谁持有一个 Agent
 

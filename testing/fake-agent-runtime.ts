@@ -185,6 +185,11 @@ export class FakeAgentRuntime implements AgentRuntime {
     return this.typed.filter(([p]) => p === process).at(-1)?.[1];
   }
 
+  // The runtime input of the turn under way of process, none for a turn typed in the terminal, which endTurn ends.
+  turnInput(process: ProcessId) {
+    return this.#turns.get(process)?.input;
+  }
+
   #follow(process: ProcessId, event: RuntimeEventBody) {
     const requests = this.#requests.get(process) ?? new Set<string>();
     this.#requests.set(process, requests);

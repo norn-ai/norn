@@ -47,7 +47,8 @@ export type SessionRecord = {
 // An input of a session: queued while it waits, delivering while it is on its way to the agent in runtime input delivery, current in the
 // turn under way, and done or failed once it has its outcome. Its text is kept only until then; replyTo is the consumer that gets its
 // outcomes (see Sessions.send), and continues names the inputs of the same session whose consumers get them as well, for an input that
-// brings back what came of an ask made while those inputs were worked on (see Consumer).
+// brings back what came of an ask made while those inputs were worked on (see Consumer). into marks an input that goes into the running
+// turn rather than waiting for it to end (see Sessions.send).
 export type InputState = 'queued' | 'delivering' | 'current' | 'done' | 'failed';
 export type InputRecord = {
   session: string;
@@ -57,6 +58,7 @@ export type InputRecord = {
   delivery?: string;
   replyTo?: Consumer;
   continues?: string[];
+  into?: true;
   at: number;
 };
 
@@ -80,6 +82,7 @@ create table if not exists session_inputs(
   delivery text,
   reply_to text,
   continues text,
+  into_running_turn integer not null default 0,
   at integer not null,
   primary key(session, id));
 create table if not exists session_events(
@@ -134,6 +137,7 @@ function inputOf(row: Row): InputRecord {
     ...(row.delivery !== null && { delivery: row.delivery }),
     ...(row.reply_to !== null && { replyTo: JSON.parse(row.reply_to) }),
     ...(row.continues !== null && { continues: JSON.parse(row.continues) }),
+    ...(row.into_running_turn === 1 && { into: true as const }),
     at: row.at,
   };
 }
@@ -154,12 +158,14 @@ export class SessionStore {
     this.#addInputColumns();
   }
 
-  // Adds the columns of the consumers of the inputs, and of the inputs that an input continues, to a database that the session layer wrote
-  // before inputs had them.
+  // Adds the columns of the consumers of the inputs, of the inputs that an input continues, and of the inputs that go into the running turn,
+  // to a database that the session layer wrote before inputs had them.
   #addInputColumns() {
     const columns = this.#all('pragma table_info(session_inputs)').map((row) => row.name);
     if (!columns.includes('reply_to')) this.#db.exec('alter table session_inputs add column reply_to text');
     if (!columns.includes('continues')) this.#db.exec('alter table session_inputs add column continues text');
+    if (!columns.includes('into_running_turn'))
+      this.#db.exec('alter table session_inputs add column into_running_turn integer not null default 0');
   }
 
   // Runs fn in one transaction: all its writes land together or none does. fn must not await.
@@ -245,7 +251,8 @@ export class SessionStore {
 
   addInput(input: InputRecord) {
     this.#run(
-      'insert into session_inputs(session, id, text, state, delivery, reply_to, continues, at) values(?, ?, ?, ?, ?, ?, ?, ?)',
+      `insert into session_inputs(session, id, text, state, delivery, reply_to, continues, into_running_turn, at)
+       values(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       input.session,
       input.id,
       input.text ?? null,
@@ -253,6 +260,7 @@ export class SessionStore {
       input.delivery ?? null,
       input.replyTo ? JSON.stringify(input.replyTo) : null,
       input.continues ? JSON.stringify(input.continues) : null,
+      input.into ? 1 : 0,
       input.at,
     );
   }

@@ -4,6 +4,7 @@ import { handoffText } from './handoff.ts';
 import type { AgentRuntime, DeliverResult, RuntimeEvent } from '../machines/agent-runtime.ts';
 import type { InputRecord, InputState, SessionRecord } from './session-store.ts';
 import type {
+  Answer,
   CloseHow,
   Consumer,
   Cursor,
@@ -45,6 +46,7 @@ const maxTurnChars = 24000;
 const eventTypes: SessionEventType[] = [
   'turn.started',
   'reply',
+  'tool',
   'request.opened',
   'request.closed',
   'stuck',
@@ -110,14 +112,23 @@ function checkedConsumer(consumer: Consumer | undefined, of: string) {
   return consumer;
 }
 
+// Whether session s took over an agent that runs rather than starting one (see SessionSpec).
+const adopted = (s: SessionRecord) => 'adopt' in s.spec.agent;
+
 function checkedSpec(spec: SessionSpec) {
+  const agent = spec?.agent;
+  const started = typeof agent === 'object' && 'start' in agent && typeof agent.start === 'object';
+  const adopting =
+    typeof agent === 'object' && 'adopt' in agent && typeof agent.adopt === 'string' && agent.adopt !== '';
   const valid =
     typeof spec?.title === 'string' &&
-    typeof spec.agent?.machine === 'string' &&
-    typeof spec.agent.start === 'object' &&
+    typeof agent?.machine === 'string' &&
+    (started || adopting) &&
     (spec.labels === undefined || Object.values(spec.labels).every((value) => typeof value === 'string')) &&
     (spec.idleExitAfter === undefined || (typeof spec.idleExitAfter === 'number' && spec.idleExitAfter > 0));
   if (!valid) throw coded('invalid_params', '会话的参数不完整');
+  // An adopted agent that exits cannot be started again, so it cannot be closed for sitting idle either.
+  if (adopting && spec.idleExitAfter !== undefined) throw coded('invalid_params', '接管的 Agent 不能空闲退出');
   return spec;
 }
 
@@ -173,9 +184,10 @@ export class Sessions {
     }
   }
 
-  // Opens a session: starts its agent and resolves once the agent is ready. An agent that cannot start rejects with start_failed (or
-  // machine_offline), and leaves no session. id names the session, for a layer above that gives out the id before the agent is ready; an id
-  // that a session has rejects with invalid_params and starts nothing, and the id of a start that failed can be used again.
+  // Opens a session: starts its agent, or takes over the agent that runs when the spec adopts one, and resolves once the agent is ready. An
+  // agent that cannot start, or cannot be taken over, rejects with start_failed (or machine_offline), and leaves no session. id names the
+  // session, for a layer above that gives out the id before the agent is ready; an id that a session has rejects with invalid_params and
+  // starts nothing, and the id of a start that failed can be used again.
   async open(spec: SessionSpec, options: { id?: SessionId } = {}): Promise<{ session: SessionId }> {
     checkedSpec(spec);
     if (options.id !== undefined && (typeof options.id !== 'string' || !options.id))
@@ -187,7 +199,8 @@ export class Sessions {
     const runtime = this.#deps.runtime(machine);
     let process: string;
     try {
-      ({ process } = await runtime.start(spec.agent.start));
+      const agent = spec.agent;
+      ({ process } = 'adopt' in agent ? await runtime.attach(agent.adopt) : await runtime.start(agent.start));
     } catch (e) {
       if (e.code === 'machine_offline' || e.code === 'start_failed') throw e;
       throw coded('start_failed', e.message);
@@ -231,7 +244,11 @@ export class Sessions {
   // consumer X, asks another session and its turn ends, the answer comes back as an input without a consumer of its own, and the reply that
   // the agent writes on it would reach nobody. Continuing ties that later turn to the input that the work was for, so X gets it as one more
   // outcome of its input, in any chain of asks, for every consumer whose input the agent was working on.
-  async send(id: SessionId, input: Input, options: { replyTo?: Consumer } = {}) {
+  //
+  // intoRunningTurn gives the input to the agent at once while it works on a turn, as typing into its terminal does: it joins the inputs of
+  // that turn and ends with it, since the agent may take it into the turn or go on with it after, which the session layer cannot tell. While
+  // the agent waits on a request or on its terminal, the input waits like any other.
+  async send(id: SessionId, input: Input, options: { replyTo?: Consumer; intoRunningTurn?: boolean } = {}) {
     if (typeof input?.id !== 'string' || !input.id || typeof input.text !== 'string')
       throw coded('invalid_params', '输入要有 id 和 text');
     const replyTo = options.replyTo === undefined ? undefined : checkedConsumer(options.replyTo, id);
@@ -246,12 +263,32 @@ export class Sessions {
         text: input.text,
         state: 'queued',
         ...(replyTo && { replyTo }),
+        ...(options.intoRunningTurn && { into: true as const }),
         at: now,
       });
       s.lastActiveAt = now;
       this.#store.saveSession(s);
     });
     this.#schedule(id);
+  }
+
+  // Answers request request of the agent of session id; the request closes as answered once the runtime says so. Who may answer is for the
+  // layers above. A request that the agent no longer waits on, also one of an agent that exited, rejects with request_not_found, and a session
+  // that ended with closed.
+  async answer(id: SessionId, request: string, answer: Answer) {
+    const s = this.#session(id);
+    if (s.closedAt !== undefined) throw coded('closed', `会话已经结束：${id}`);
+    if (!s.process) throw coded('request_not_found', `Agent 没有在等这个请求：${request}`);
+    await this.#deps.runtime(s.spec.agent.machine).answer(s.process, request, answer);
+  }
+
+  // Interrupts the turn that the agent of session id works on, as Esc does in its terminal. A session without an agent has nothing to
+  // interrupt; a session that ended rejects with closed.
+  async interrupt(id: SessionId) {
+    const s = this.#session(id);
+    if (s.closedAt !== undefined) throw coded('closed', `会话已经结束：${id}`);
+    if (!s.process) return;
+    await this.#deps.runtime(s.spec.agent.machine).interrupt(s.process);
   }
 
   // The consumer that session id names when its agent asks something of another session now: the session, continuing the inputs of the turn
@@ -427,13 +464,19 @@ export class Sessions {
   }
 
   #stateOf(s: SessionRecord): SessionState {
-    const ids = (states: InputState[]) => this.#store.inputs(s.id, states).map((input) => input.id);
+    const current = this.#store.inputs(s.id, ['current']);
+    const queued = this.#store.inputs(s.id, ['queued', 'delivering']);
+    const replyTo: Record<string, Consumer> = {};
+    for (const input of [...current, ...queued]) {
+      if (input.replyTo) replyTo[input.id] = input.replyTo;
+    }
     return {
       session: s.id,
       spec: s.spec,
       status: statusOf(s),
-      current: ids(['current']),
-      queued: ids(['queued', 'delivering']),
+      current: current.map((input) => input.id),
+      queued: queued.map((input) => input.id),
+      replyTo,
       requests: s.requests,
       ...(s.stuck && { stuck: s.stuck }),
       ...(s.report && { report: s.report }),
@@ -699,6 +742,11 @@ export class Sessions {
         s.turnReplied = true;
         this.#emit(s, { type: 'reply', text: event.text });
         break;
+      case 'tool': {
+        const { process, at, cursor, ...tool } = event;
+        this.#emit(s, tool);
+        break;
+      }
       case 'request.opened':
         s.requests = [...s.requests.filter((r) => r.id !== event.request.id), event.request];
         if (s.stuck === 'terminal') delete s.stuck;
@@ -714,8 +762,11 @@ export class Sessions {
         this.#emit(s, { type: 'stuck', reason: 'terminal' });
         break;
       case 'turn.ended': {
-        const inputs =
-          event.input === undefined ? [] : this.#moveDelivery(s.id, event.input, ['delivering', 'current'], 'done');
+        // The inputs of the turn: those that started it, and those that went into it while it was under way.
+        const deliveries = [...(event.input === undefined ? [] : [event.input]), ...(event.joined ?? [])];
+        const inputs = deliveries.flatMap((delivery) =>
+          this.#moveDelivery(s.id, delivery, ['delivering', 'current'], 'done'),
+        );
         this.#emit(s, { type: 'turn.ended', inputs, replied: s.turnReplied });
         s.inTurn = false;
         s.turnReplied = false;
@@ -725,7 +776,7 @@ export class Sessions {
       }
       case 'exited': {
         const suspending = s.suspending;
-        this.#lose(s, 'exited');
+        this.#gone(s);
         if (suspending) this.#emit(s, { type: 'suspended' });
         mayBeFree = true;
         break;
@@ -733,6 +784,13 @@ export class Sessions {
     }
     this.#store.saveSession(s);
     return mayBeFree;
+  }
+
+  // The process of session s is gone, within a change (see lose). An adopted agent cannot be started again, so its session ends with it: what
+  // has no outcome yet fails as closed, and the session closes with reason exited.
+  #gone(s: SessionRecord) {
+    this.#lose(s, 'exited');
+    if (adopted(s)) this.#closeRecord(s, 'exited');
   }
 
   // The process of session s is gone: the inputs of its turn fail with reason, and the session waits without a process for the next input,
@@ -784,25 +842,28 @@ export class Sessions {
         if (!(await this.#startAgain(s))) return;
         continue;
       }
-      // Inputs wait for the end of the turn under way. (The topics will need an input to go into the running turn as well, which the
-      // runtime layer gets when they move onto the session layer.)
-      if (s.inTurn || s.requests.length) return;
+      if (s.requests.length) return;
+      // While a turn is under way, only the inputs that go into the running turn go now; the others wait for the end of the turn.
+      const ready = s.inTurn ? queued.filter((input) => input.into) : queued;
+      if (ready.length === 0) return;
       const delivery = uuid();
       this.#store.tx(() => {
-        for (const input of nextTurn(queued)) this.#store.saveInput({ ...input, state: 'delivering', delivery });
+        for (const input of nextTurn(ready)) this.#store.saveInput({ ...input, state: 'delivering', delivery });
       });
     }
   }
 
-  // Delivers the inputs of session s that go in runtime input delivery, their texts joined, and returns whether the agent got them. They are
-  // queued again when the agent is busy, waits, is gone or its machine is offline, and fail when it is not known whether the agent got them.
+  // Delivers the inputs of session s that go in runtime input delivery, their texts joined, and returns whether the agent got them: into the
+  // running turn when they all go there. They are queued again when the agent is busy, waits, is gone or its machine is offline, and fail
+  // when it is not known whether the agent got them.
   async #deliver(s: SessionRecord, delivery: string) {
     const inputs = this.#store.inputsOfDelivery(s.id, delivery).filter((input) => input.state === 'delivering');
     if (inputs.length === 0) return true;
     const text = inputs.map((input) => input.text ?? '').join(inputSeparator);
+    const options = { intoRunningTurn: inputs.every((input) => input.into) };
     let result: DeliverResult;
     try {
-      result = await this.#deps.runtime(s.spec.agent.machine).deliver(s.process!, { id: delivery, text });
+      result = await this.#deps.runtime(s.spec.agent.machine).deliver(s.process!, { id: delivery, text }, options);
     } catch (e) {
       if (e.code === 'machine_offline') {
         this.#queueAgain(s.id, delivery);
@@ -813,7 +874,7 @@ export class Sessions {
         this.#queueAgain(s.id, delivery);
         this.#change(() => {
           const lost = this.#session(s.id);
-          this.#lose(lost, 'exited');
+          this.#gone(lost);
           this.#store.saveSession(lost);
         });
         return true;
@@ -831,6 +892,13 @@ export class Sessions {
     }
     this.#change(() => {
       const delivered = this.#session(s.id);
+      // Inputs that joined the running turn have no turn.started of their own: when the stream told the exit of the process before this,
+      // they went down with its turn.
+      if (delivered.process !== s.process) {
+        const lost = this.#moveDelivery(s.id, delivery, ['delivering'], 'failed');
+        if (lost.length) this.#emit(delivered, { type: 'failed', inputs: lost, reason: 'exited' });
+        return;
+      }
       const moved = this.#moveDelivery(s.id, delivery, ['delivering'], 'current');
       // The stream may have told the turn already, and even its end, which then moved the inputs on.
       if (moved.length) delivered.inTurn = true;
@@ -863,10 +931,13 @@ export class Sessions {
   }
 
   // Starts the agent of session s again, on its conversation when it has one and on a new one when that fails, and returns whether it runs.
-  // A machine that is offline keeps the inputs waiting; an agent that starts neither way fails the inputs that wait.
+  // A machine that is offline keeps the inputs waiting; an agent that starts neither way fails the inputs that wait. An adopted session never
+  // gets here: it ends when its agent exits.
   async #startAgain(s: SessionRecord) {
-    const runtime = this.#deps.runtime(s.spec.agent.machine);
-    const base = s.spec.agent.start;
+    const agent = s.spec.agent;
+    if (!('start' in agent)) return false;
+    const runtime = this.#deps.runtime(agent.machine);
+    const base = agent.start;
     const attempts = s.conversation ? [{ ...base, resume: s.conversation }, base] : [base];
     this.#update(s.id, (x) => {
       x.starting = true;
@@ -919,22 +990,28 @@ export class Sessions {
     const closed = this.#change(() => {
       const s = this.#session(id);
       if (s.closedAt !== undefined) return undefined;
-      const open = this.#store.inputs(id, ['queued', 'delivering', 'current']);
-      this.#settle(open, 'failed');
-      if (open.length) this.#emit(s, { type: 'failed', inputs: open.map((input) => input.id), reason: 'closed' });
-      this.#emit(s, { type: 'closed', reason: how });
-      s.closedAt = this.#now();
-      s.closeReason = how;
-      s.closing = Boolean(s.process);
-      s.starting = false;
-      s.inTurn = false;
-      s.requests = [];
-      delete s.stuck;
-      delete s.suspending;
+      this.#closeRecord(s, how, how);
       this.#store.saveSession(s);
       return s;
     });
     if (closed?.process) await this.#closeProcess(id);
+  }
+
+  // Ends session s within a change, for reason: every input without an outcome fails as closed, and the session is closed. how, for a close
+  // that the layers above asked for, says what becomes of the process that the session still holds (see closeProcess).
+  #closeRecord(s: SessionRecord, reason: string, how?: CloseHow) {
+    const open = this.#store.inputs(s.id, ['queued', 'delivering', 'current']);
+    this.#settle(open, 'failed');
+    if (open.length) this.#emit(s, { type: 'failed', inputs: open.map((input) => input.id), reason: 'closed' });
+    this.#emit(s, { type: 'closed', reason });
+    s.closedAt = this.#now();
+    if (how) s.closeReason = how;
+    s.closing = Boolean(s.process);
+    s.starting = false;
+    s.inTurn = false;
+    s.requests = [];
+    delete s.stuck;
+    delete s.suspending;
   }
 
   // Closes the process that closed session id still holds, or lets it go when the session was released. The exit that the runtime then

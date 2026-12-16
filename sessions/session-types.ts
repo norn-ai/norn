@@ -1,17 +1,19 @@
-import type { AgentRequest, Cursor, Input, StartSpec } from '../machines/agent-runtime.ts';
+import type { AgentRef, AgentRequest, Answer, Cursor, Input, StartSpec, ToolEvent } from '../machines/agent-runtime.ts';
 
 // The session layer's types: the shapes of the layered design (the session layer, section 二), the part of them that is used so far.
 
 export type SessionId = string;
-export type { AgentRequest, Cursor, Input, StartSpec };
+export type { AgentRef, AgentRequest, Answer, Cursor, Input, StartSpec };
 
 // What a session is for and where it runs: its title, the labels that the layers above give it (kept and filtered on, never read here), and
-// the machine and the start of its agent, kept as they are given and used again whenever the agent starts again. idleExitAfter (ms), when it
-// is given, closes the agent once it has sat idle that long, and the next input starts it again on its conversation (see Sessions.tick).
+// the machine and its agent: the start of an agent, kept as it is given and used again whenever the agent starts again, or adopt, an agent
+// that runs and that the session takes over (see Sessions.open). An adopted agent has no start to go on with, so the session closes when it
+// exits. idleExitAfter (ms), when it is given, closes the agent once it has sat idle that long, and the next input starts it again on its
+// conversation (see Sessions.tick); an adopted session has none.
 export type SessionSpec = {
   title: string;
   labels?: Record<string, string>;
-  agent: { machine: string; start: StartSpec };
+  agent: { machine: string; start: StartSpec } | { machine: string; adopt: AgentRef };
   idleExitAfter?: number;
 };
 
@@ -29,10 +31,12 @@ export type CloseHow = 'close' | 'release';
 // What happens in a session:
 // - turn.started: the agent began a turn, with the inputs given in it; a turn that someone typed in the terminal has none.
 // - reply: what the agent said.
+// - tool: a tool call of the agent starts or ends; call pairs the two events of one call.
 // - request.opened / request.closed: a request that the agent waits on, and its end.
 // - stuck: the agent waits on a confirmation in its terminal (terminal), or the machine is offline and the inputs wait for it to come back
 //   (machine_offline).
-// - turn.ended: the turn of inputs ended; replied tells whether the agent said anything in it.
+// - turn.ended: the turn of inputs ended; replied tells whether the agent said anything in it. Its inputs are those of its turn.started and
+//   those that went into the turn while it was under way (see Sessions.send).
 // - failed: inputs that will not be answered: the process exited in their turn (exited), the session closed before their answer (closed),
 //   the agent could not be started for them (start_failed), or it is not known whether they reached the agent, which never gets them twice
 //   (not_delivered).
@@ -43,6 +47,7 @@ export type CloseHow = 'close' | 'release';
 export type SessionEventBody =
   | { type: 'turn.started'; inputs: string[] }
   | { type: 'reply'; text: string }
+  | ToolEvent
   | { type: 'request.opened'; request: AgentRequest }
   | { type: 'request.closed'; request: string; how: 'answered' | 'withdrawn' }
   | { type: 'stuck'; reason: 'terminal' | 'machine_offline' }
@@ -62,7 +67,8 @@ export type SessionEvent = { session: SessionId; at: number; cursor: Cursor; for
 export type SessionStatus = 'starting' | 'working' | 'idle' | 'waiting' | 'stuck' | 'suspended' | 'closed';
 
 // A session as it is now, for showing and looking up; what happens in it is told by its events.
-// - current: the inputs of the turn under way; queued: those that wait to be given.
+// - current: the inputs of the turn under way; queued: those that wait to be given; replyTo: the consumers that the inputs among them name,
+//   by the id of the input (see Sessions.send).
 // - stuck: while status is stuck, what it waits on: a confirmation in the terminal, or its machine.
 // - report: the latest report of the session (see Sessions.end).
 // - conversation: the id of the agent's conversation, with which the agent starts again and its transcript is read.
@@ -73,6 +79,7 @@ export type SessionState = {
   status: SessionStatus;
   current: string[];
   queued: string[];
+  replyTo: Record<string, Consumer>;
   requests: AgentRequest[];
   stuck?: 'terminal' | 'machine_offline';
   report?: SessionReport;

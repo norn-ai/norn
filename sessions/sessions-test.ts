@@ -54,6 +54,7 @@ const spec: SessionSpec = {
 const allTypes: SessionEventType[] = [
   'turn.started',
   'reply',
+  'tool',
   'request.opened',
   'request.closed',
   'stuck',
@@ -80,9 +81,9 @@ function outcomes(events: SessionEvent[]) {
   });
 }
 
-// Ends the turn of the latest input that reached process, with reply text when it is given.
+// Ends the turn under way of process, with reply text when it is given.
 function endTurn(f: Fixture, process: string, text?: string) {
-  f.runtime.endTurn(process, f.runtime.lastInput(process)!.id, text);
+  f.runtime.endTurn(process, f.runtime.turnInput(process), text);
 }
 
 // Resolves once condition holds, looking again after each round of the event loop, and fails when it never comes true.
@@ -1079,6 +1080,169 @@ test('what a session does on what comes back from a session that its agent asked
       ['请了一个帮手，等它回来', ['q2']],
       ['结论：通过', ['q2']],
     ]);
+  } finally {
+    f.close();
+  }
+});
+
+// Inputs into the running turn, answers and interrupts, adopted agents and tool calls (see Sessions.send, answer, interrupt and open).
+
+const openRequest = { id: 'q1', kind: 'permission' as const, toolName: 'Bash', inputPreview: 'npm test' };
+
+test('an input that goes into the running turn reaches the agent while it works and ends with that turn; the other inputs wait for the turn to end', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    await f.sessions().send(session, { id: 'i1', text: '看一下原因' });
+    await f.settle();
+    await f.sessions().send(session, { id: 'i2', text: '日报已经生成' });
+    await f.sessions().send(session, { id: 'i3', text: '顺便看看日志' }, { intoRunningTurn: true });
+    await f.settle();
+    assert.deepEqual(
+      f.runtime.typed.map(([, input]) => input.text),
+      ['看一下原因', '顺便看看日志'],
+    );
+    const during = await f.sessions().get(session);
+    assert.deepEqual([during.current, during.queued], [['i1', 'i3'], ['i2']]);
+    endTurn(f, 'p1', '原因是 token 为空，日志里也是');
+    await f.settle();
+    endTurn(f, 'p1');
+    await f.settle();
+    const turns = (await f.events('run')).filter((e) => e.type === 'turn.started' || e.type === 'turn.ended');
+    assert.deepEqual(turns.map(body), [
+      { type: 'turn.started', inputs: ['i1'] },
+      { type: 'turn.ended', inputs: ['i1', 'i3'], replied: true },
+      { type: 'turn.started', inputs: ['i2'] },
+      { type: 'turn.ended', inputs: ['i2'], replied: false },
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
+test('an input that goes into the running turn waits while the agent waits on a request, fails with the turn when the agent exits in it, and starts a suspended agent again', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    await f.sessions().send(session, { id: 'i1', text: '跑一下测试' });
+    await f.settle();
+    f.runtime.emit('p1', { type: 'request.opened', request: openRequest });
+    await f.settle();
+    await f.sessions().send(session, { id: 'i2', text: '跑完告诉我' }, { intoRunningTurn: true });
+    await f.settle();
+    assert.equal(f.runtime.typed.length, 1);
+    assert.deepEqual((await f.sessions().get(session)).queued, ['i2']);
+    f.runtime.emit('p1', { type: 'request.closed', request: 'q1', how: 'withdrawn' });
+    await f.settle();
+    assert.equal(f.runtime.lastInput('p1')!.text, '跑完告诉我');
+    f.runtime.exit('p1');
+    await f.settle();
+    await f.sessions().send(session, { id: 'i3', text: '再跑一次' }, { intoRunningTurn: true });
+    await f.settle();
+    endTurn(f, 'p2', '都过了');
+    await f.settle();
+    assert.equal(f.runtime.starts.length, 2);
+    assert.deepEqual(outcomes(await f.events('run')), [
+      ['i1', 'failed: exited'],
+      ['i2', 'failed: exited'],
+      ['i3', 'ended with a reply'],
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
+test('an answer and an interrupt reach the agent of the session; an answer to a request that is gone is refused, and a session without an agent has nothing to interrupt', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    await f.sessions().send(session, { id: 'i1', text: '跑一下测试' });
+    await f.settle();
+    f.runtime.emit('p1', { type: 'request.opened', request: openRequest });
+    await f.settle();
+    await f.sessions().answer(session, 'q1', { decision: 'allow', message: '可以跑' });
+    await f.settle();
+    assert.deepEqual(f.runtime.answers, [['p1', 'q1', { decision: 'allow', message: '可以跑' }]]);
+    assert.deepEqual((await f.events('run')).filter((e) => e.type === 'request.closed').map(body), [
+      { type: 'request.closed', request: 'q1', how: 'answered' },
+    ]);
+    const answered = await f.sessions().get(session);
+    assert.deepEqual([answered.status, answered.requests], ['working', []]);
+    await assert.rejects(f.sessions().answer(session, 'q1', { decision: 'allow' }), { code: 'request_not_found' });
+    await f.sessions().interrupt(session);
+    assert.deepEqual(f.runtime.interrupts, ['p1']);
+
+    f.runtime.exit('p1');
+    await f.settle();
+    await assert.rejects(f.sessions().answer(session, 'q1', { decision: 'allow' }), { code: 'request_not_found' });
+    await f.sessions().interrupt(session);
+    assert.deepEqual(f.runtime.interrupts, ['p1']);
+    await f.sessions().close(session);
+    await assert.rejects(f.sessions().interrupt(session), { code: 'closed' });
+  } finally {
+    f.close();
+  }
+});
+
+test('an adopted session takes over a running agent and closes when the agent exits: the inputs of its turn fail as exited, the others as closed', async () => {
+  const f = sessionFixture();
+  try {
+    const adoptSpec: SessionSpec = {
+      title: '接管的 Agent',
+      labels: { plugin: 'topic' },
+      agent: { machine: 'm', adopt: 'pane-7' },
+    };
+    const { session } = await f.sessions().open(adoptSpec);
+    await f.sessions().subscribe(session, { external: 'run' }, allTypes);
+    assert.deepEqual([f.runtime.attaches, f.runtime.starts], [['pane-7'], []]);
+    assert.deepEqual(f.sessions().holding('m', 'pane-7'), { session, labels: { plugin: 'topic' } });
+    await f.sessions().send(session, { id: 'i1', text: '接着做' });
+    await f.settle();
+    await f.sessions().send(session, { id: 'i2', text: '还有这个' });
+    await f.settle();
+    f.runtime.exit('p1');
+    await f.settle();
+    assert.equal((await f.sessions().get(session)).status, 'closed');
+    assert.deepEqual((await f.events('run')).map(body).slice(-3), [
+      { type: 'failed', inputs: ['i1'], reason: 'exited' },
+      { type: 'failed', inputs: ['i2'], reason: 'closed' },
+      { type: 'closed', reason: 'exited' },
+    ]);
+    await assert.rejects(f.sessions().send(session, { id: 'i3', text: '在吗' }), { code: 'closed' });
+    assert.deepEqual(f.runtime.starts, []);
+
+    // An adopted agent has no start to go on with after an idle exit, and one that cannot be taken over leaves no session.
+    await assert.rejects(f.sessions().open({ ...adoptSpec, idleExitAfter: hours(2) }), { code: 'invalid_params' });
+    f.runtime.attachFailures.push(startFailed());
+    await assert.rejects(f.sessions().open(adoptSpec), { code: 'start_failed' });
+    assert.equal((await f.sessions().list()).length, 1);
+  } finally {
+    f.close();
+  }
+});
+
+test('the tool calls of the agent reach the consumers with their call ids, and the state lists the consumers that the inputs without an outcome name', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    await f.sessions().send(session, { id: 'i1', text: '跑一下测试' }, { replyTo: { external: 'asker' } });
+    await f.settle();
+    await f.sessions().send(session, { id: 'i2', text: '再看看' }, { replyTo: { external: 'other' } });
+    await f.sessions().send(session, { id: 'i3', text: '通知' });
+    f.runtime.emit('p1', { type: 'tool', call: 'c1', phase: 'start', name: 'Bash', title: 'npm test' });
+    f.runtime.emit('p1', { type: 'tool', call: 'c1', phase: 'end', name: 'Bash', failed: true });
+    await f.settle();
+    assert.deepEqual((await f.sessions().get(session)).replyTo, {
+      i1: { external: 'asker' },
+      i2: { external: 'other' },
+    });
+    assert.deepEqual((await f.events('run')).filter((e) => e.type === 'tool').map(body), [
+      { type: 'tool', call: 'c1', phase: 'start', name: 'Bash', title: 'npm test' },
+      { type: 'tool', call: 'c1', phase: 'end', name: 'Bash', failed: true },
+    ]);
+    endTurn(f, 'p1', '测试没过');
+    await f.settle();
+    assert.deepEqual((await f.sessions().get(session)).replyTo, { i2: { external: 'other' } });
   } finally {
     f.close();
   }

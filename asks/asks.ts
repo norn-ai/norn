@@ -81,6 +81,12 @@ function requestWords(request: AgentRequest) {
   return `在等一个权限请求的回答（${request.toolName}）`;
 }
 
+// The start of the agent of the session of an ask, which always starts its agent rather than taking one over.
+function startOf(session: SessionState | undefined) {
+  const agent = session?.spec.agent;
+  return agent && 'start' in agent ? agent.start : undefined;
+}
+
 function statusOf(ask: Ask, session: SessionState | undefined) {
   if (ask.state === 'starting') return statusWords.starting;
   if (!session || session.status === 'closed') return statusWords.closed;
@@ -297,11 +303,12 @@ export class Asks {
     const ask = this.find(id);
     if (!ask) return undefined;
     const session = await this.#sessionState(id);
+    const start = startOf(session);
     return {
       machineId: session?.spec.agent.machine ?? ask.machineId,
-      kind: session?.spec.agent.start.kind ?? ask.kind,
+      kind: start?.kind ?? ask.kind,
       conversation: session?.conversation ?? ask.conversation,
-      cwd: session?.spec.agent.start.cwd ?? ask.cwd,
+      cwd: start?.cwd ?? ask.cwd,
     };
   }
 
@@ -581,7 +588,8 @@ export class Asks {
     Object.assign(ask, { state: 'closed', closedAt: this.#now(), askers: {}, unanswered: [] });
     if (session) {
       ask.machineId = session.spec.agent.machine;
-      ask.kind = session.spec.agent.start.kind as Ask['kind'];
+      const start = startOf(session);
+      if (start) ask.kind = start.kind;
       if (session.conversation) ask.conversation = session.conversation;
       if (session.report) ask.report = session.report;
     }

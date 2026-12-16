@@ -139,8 +139,9 @@ test('at its time a schedule in mode run starts an agent in a session of its own
     assert.match(promptText, /norn task end --dropped --reason/);
     assert.match(promptText, /总结昨天的提交/);
     const [session] = await f.sessions.list({ labels: { plugin: 'schedule', schedule: s.id }, open: true });
+    const agent = session.spec.agent;
     assert.deepEqual(
-      [session.spec.title, session.spec.labels, session.spec.agent.start.group],
+      [session.spec.title, session.spec.labels, 'start' in agent && agent.start.group],
       [
         `定时任务 ${s.id.slice(0, 8)} · 第 1 次`,
         { plugin: 'schedule', schedule: s.id, run: '1', agentConfig: 'c' },
