@@ -153,7 +153,7 @@ export function removeProject(store: Store, id: unknown) {
   if (store.data.bindings.some(used)) throw Error('请先修改使用该项目的会话绑定');
   if (store.data.apps.some((a) => a.unboundGroups?.projectId === project.id))
     throw Error('请先修改使用该项目的应用的「未绑定的群」设置');
-  if (store.data.topics.some((t) => t.projectId === project.id && ['starting', 'ready'].includes(t.state)))
+  if (store.data.topics.some((t) => t.projectId === project.id && ['starting', 'open'].includes(t.state)))
     throw Error('该项目还有进行中的话题');
   store.data.projects = store.data.projects.filter((p) => p !== project);
   store.save();

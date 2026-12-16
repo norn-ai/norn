@@ -3,68 +3,39 @@ import { Store } from '../store/core.ts';
 import { Topics } from '../topics/topics.ts';
 import { threadSinkName } from '../topics/thread-sink.ts';
 import { Tasks } from './task-core.ts';
-import { AgentTasks } from './agent-tasks.ts';
-import { notice as noticeCard } from '../feishu/message-cards.ts';
-import type { App, Machine } from '../store/state.ts';
-import type { FakeRuntimes } from '../testing/fake-runtime.ts';
-import {
-  agentHistoryOf,
-  assert,
-  list,
-  noRuns,
-  noSessions,
-  noAsks,
-  readyTopic,
-  taskView,
-  waitingOf,
-} from '../testing/fixtures.ts';
-// norn task end: the request of the agent is kept on its topic and applied when its turn ends.
-const taskRequests = (f: {
-  store: Store;
-  topics: Topics;
-  tasks: Tasks;
-  rt: FakeRuntimes;
-  m: Machine;
-  deps: { app: (id: string) => App; online: (m: Machine) => boolean };
-}) => {
-  return new AgentTasks(f.store, {
-    topics: f.topics,
-    lifecycle: f.topics.lifecycle,
-    adoption: f.topics.adoption,
-    handovers: f.topics.handovers,
-    tasks: f.tasks,
-    history: agentHistoryOf(f),
-    waiting: waitingOf(f),
-    runs: noRuns,
-    sessions: noSessions,
-    asks: noAsks,
-    ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
-    app: f.deps.app,
-    online: f.deps.online,
-    send: async () => 'om_root',
-  });
-};
+import { agentTasksOf, assert, bash, notice, readyTopic, requestTopic, taskView } from '../testing/fixtures.ts';
+
+// norn task end: the agent reports on the session of its topic, and the task of the topic ends when that turn ends.
+const taskRequests = (f: Parameters<typeof agentTasksOf>[0]) => agentTasksOf(f, async () => 'om_root');
 const endAsk = { agent: 'a1', outcome: 'achieved', reason: '周报已整理并发给了所有者' };
 const journalTypes = (f: { tasks: Tasks; store: Store }) =>
   f.tasks.journal(f.store.data.topics[0].taskId!).map((r) => r.type);
 // A delivery of the task that stays sending, as a draft waiting on its card does not settle either. It resolves once the delivery is
-// waiting on its card, which takes a few turns of the event loop: the sink looks for the images of the reply first.
+// waiting on its card, which takes a few turns of the event loop: the sink looks for the images of the reply first. It resolves to the
+// function that lets the topic post again, so that a test can see what the thread is told afterwards.
 async function stuckDelivery(f: { tasks: Tasks; topics: Topics; store: Store }) {
-  f.topics.reply = () => new Promise<string>(() => {});
+  const post = f.topics.post;
+  f.topics.post = () => new Promise<string>(() => {});
   const id = f.store.data.topics[0].taskId!;
   void f.tasks.deliver(f.tasks.addOutput(id, { text: '卡在路上' }).id, { sink: threadSinkName, to: id });
   await new Promise((resolve) => setImmediate(resolve));
+  return () => {
+    f.topics.post = post;
+  };
 }
-test("norn task end keeps the request on the topic with the seq of the agent's turn and answers that the task ends with the turn, leaving it open", async () => {
+test('norn task end keeps the report on the topic and answers that the task ends with the turn, leaving it open; the latest report of the turn wins', async () => {
   const f = await readyTopic();
   try {
     const answer = await taskRequests(f).call(f.m, 'end', endAsk);
+    await f.settle();
     assert.deepEqual(answer, { task: f.t.taskId, outcome: 'achieved', reason: endAsk.reason });
-    assert.deepEqual(f.t.endRequest, { outcome: 'achieved', reason: endAsk.reason, stateSeq: 1 });
+    assert.deepEqual(f.t.endReport, { achieved: true, summary: endAsk.reason });
     assert.equal(taskView(f).state, 'open');
-    assert.deepEqual(new Store(f.dir).data.topics[0].endRequest, f.t.endRequest);
+    assert.deepEqual(new Store(f.dir).data.topics[0].endReport, f.t.endReport);
     await taskRequests(f).call(f.m, 'end', { agent: 'a1', outcome: 'dropped', reason: '所有者说不用了' });
-    assert.deepEqual(f.t.endRequest, { outcome: 'dropped', reason: '所有者说不用了', stateSeq: 1 });
+    await f.settle();
+    assert.deepEqual(f.t.endReport, { achieved: false, summary: '所有者说不用了' });
+    assert.equal(taskView(f).state, 'open');
   } finally {
     f.close();
   }
@@ -84,34 +55,36 @@ test("norn task end refuses an unknown operation, a bad outcome or reason, a pan
     );
     await stuckDelivery(f);
     await assert.rejects(api.call(f.m, 'end', endAsk), /还有草稿在等所有者确认/);
-    assert.equal(f.t.endRequest, undefined);
+    await f.settle();
+    assert.equal(f.t.endReport, undefined);
     assert.equal((await api.call(f.m, 'end', { ...endAsk, outcome: 'dropped' })).outcome, 'dropped');
     f.tasks.end(f.t.taskId!, 'dropped', '已放弃');
-    delete f.t.endRequest;
+    delete f.t.endReport;
     await assert.rejects(api.call(f.m, 'end', endAsk), /任务已经结束/);
-    assert.equal(f.t.endRequest, undefined);
+    await f.settle();
+    assert.equal(f.t.endReport, undefined);
   } finally {
     f.close();
   }
 });
-test('a recorded end is applied only after the turn that asked for it has ended, and after the replies up to then went out as outputs', async () => {
+test('a reported end is applied only after the turn that reported it has ended, and after the replies up to then went out as outputs', async () => {
   const f = await readyTopic();
   try {
     await taskRequests(f).call(f.m, 'end', endAsk);
-    f.rt.replies['a1'] = [{ seq: 1, text: '已经整理好了' }];
-    await f.topics.sync(f.m, list(f, { status: 'working', stateSeq: 2, replySeq: 1 }));
+    f.says('a1', '已经整理好了');
+    await f.poll();
     assert.equal(taskView(f).state, 'open');
-    assert.ok(f.t.endRequest);
+    assert.ok(f.t.endReport);
     assert.deepEqual(
       taskView(f).outputs.map((o) => o.body),
       [{ text: '已经整理好了' }],
     );
-    f.rt.replies['a1'].push({ seq: 2, text: '最后一句' });
-    await f.topics.sync(f.m, list(f, { status: 'done', stateSeq: 3, replySeq: 2 }));
+    f.endTurn('a1', '最后一句');
+    await f.poll();
     const v = taskView(f);
     assert.equal(v.state, 'achieved');
-    assert.equal(f.t.endRequest, undefined);
-    assert.equal(f.t.state, 'ready');
+    assert.equal(f.t.endReport, undefined);
+    assert.equal(f.t.state, 'open');
     assert.deepEqual(
       v.outputs.map((o) => o.body),
       [{ text: '已经整理好了' }, { text: '最后一句' }],
@@ -130,34 +103,38 @@ test('a recorded end is applied only after the turn that asked for it has ended,
     f.close();
   }
 });
-test('a recorded end waits while the agent reports idle but still waits for the answer to a request, which it goes on from, and is applied once the agent is idle with no request left', async () => {
-  const f = await readyTopic();
+test('a reported end waits while the agent still waits for the answer to a request, and is applied once the agent is done with no request left', async () => {
+  const f = await requestTopic(bash);
   try {
     await taskRequests(f).call(f.m, 'end', endAsk);
-    await f.topics.sync(f.m, list(f, { status: 'idle', stateSeq: 3, requestIds: [1] }));
+    await f.waitOn();
+    f.endTurn('a1');
+    await f.waitOn([1], { status: 'done' });
+    await f.poll();
     assert.equal(taskView(f).state, 'open');
-    assert.ok(f.t.endRequest);
-    await f.topics.sync(f.m, list(f, { status: 'idle', stateSeq: 4, requestIds: [] }));
+    assert.ok(f.t.endReport);
+    f.rt.requests['a1'] = [];
+    await f.waitOn([], { status: 'done' });
+    await f.poll();
     assert.equal(taskView(f).state, 'achieved');
-    assert.equal(f.t.endRequest, undefined);
+    assert.equal(f.t.endReport, undefined);
   } finally {
     f.close();
   }
 });
-test('a recorded end whose reply could not be fetched waits for the next list instead of losing the reply', async () => {
+test('a reported end whose reply could not be fetched waits for the next list instead of losing the reply', async () => {
   const f = await readyTopic();
   try {
     await taskRequests(f).call(f.m, 'end', endAsk);
-    delete f.rt.replies['a1'];
     f.rt.on.replies = () => {
       throw Error('运行时不可用');
     };
-    await f.topics.sync(f.m, list(f, { status: 'done', stateSeq: 2, replySeq: 1 }));
+    f.endTurn('a1', '结果');
+    await f.poll();
     assert.equal(taskView(f).state, 'open');
-    assert.ok(f.t.endRequest);
+    assert.ok(f.t.endReport);
     delete f.rt.on.replies;
-    f.rt.replies['a1'] = [{ seq: 1, text: '结果' }];
-    await f.topics.sync(f.m, list(f, { status: 'done', stateSeq: 2, replySeq: 1 }));
+    await f.poll();
     assert.deepEqual(
       taskView(f).outputs.map((o) => o.body),
       [{ text: '结果' }],
@@ -167,42 +144,41 @@ test('a recorded end whose reply could not be fetched waits for the next list in
     f.close();
   }
 });
-test('a recorded end is applied when the topic ends because its agent went away', async () => {
+test('a reported end is applied when the agent of the topic went away in the turn that reported it, and the topic stays open for its next message', async () => {
   const f = await readyTopic();
   try {
     await taskRequests(f).call(f.m, 'end', { ...endAsk, outcome: 'dropped', reason: '所有者说不用了' });
     f.rt.agents = [];
-    await f.topics.sync(f.m, []);
-    assert.equal(f.t.state, 'closed');
-    assert.equal(f.t.endRequest, undefined);
+    await f.poll();
+    assert.equal(f.t.endReport, undefined);
     assert.equal(taskView(f).state, 'dropped');
+    assert.equal(f.t.state, 'open');
   } finally {
     f.close();
   }
 });
-test('an end that the core refuses clears the request, is logged and leaves a notice in the thread that says why; the task stays open', async () => {
+test('an end that the core refuses clears the report and leaves a notice in the thread that says why; the task stays open', async () => {
   const f = await readyTopic();
   try {
     await taskRequests(f).call(f.m, 'end', endAsk);
-    await stuckDelivery(f);
-    const sent: object[] = [];
-    f.topics.reply = async (_a, _c, _r, content) => {
-      sent.push((content as { card: object }).card);
-      return 'om_notice';
-    };
-    await f.topics.sync(f.m, list(f, { status: 'done', stateSeq: 2 }));
+    const postAgain = await stuckDelivery(f);
+    postAgain();
+    f.replies.length = 0;
+    // A turn that ends without a reply is told by the second list, which shows that no reply is still to come.
+    f.endTurn('a1');
+    await f.poll();
+    await f.poll();
     assert.equal(taskView(f).state, 'open');
-    assert.equal(f.t.endRequest, undefined);
-    assert.deepEqual(sent, [noticeCard('任务没有结束：还有交付没有完成')]);
+    assert.equal(f.t.endReport, undefined);
     assert.deepEqual(
-      f.store.data.logs.filter((l) => l.kind === '话题任务').map((l) => [l.level, l.message]),
-      [['error', `${f.t.agentName}：任务没有结束，还有交付没有完成`]],
+      f.replies.map((r) => r[3]),
+      [notice('任务没有结束：还有交付没有完成')],
     );
   } finally {
     f.close();
   }
 });
-test('the next message of a person reopens the ended task before it is recorded as an input, and clears an end that was waiting; a message of a schedule run does the same', async () => {
+test('the next message of a person reopens the ended task before it is recorded as an input; a message of a schedule run does the same', async () => {
   const f = await readyTopic();
   try {
     f.tasks.end(f.t.taskId!, 'achieved', '好了');
@@ -214,9 +190,6 @@ test('the next message of a person reopens the ended task before it is recorded 
       taskView(f).inputs.map((i) => i.ref),
       ['feishu:om_1', 'feishu:om_2'],
     );
-    await taskRequests(f).call(f.m, 'end', endAsk);
-    await f.send({ messageId: 'om_3', rootId: 'om_1', content: '等一下' });
-    assert.equal(f.t.endRequest, undefined);
     f.tasks.end(f.t.taskId!, 'dropped', '不要了');
     f.topics.record(f.t, { messageId: 'om_run', content: '定时' });
     assert.equal(taskView(f).state, 'open');
@@ -224,17 +197,17 @@ test('the next message of a person reopens the ended task before it is recorded 
     f.close();
   }
 });
-test('a topic that cannot reopen its task logs it', async () => {
+test('a message that cannot be recorded because the task cannot reopen is still given on and does not make recording fail', async () => {
   const f = await readyTopic();
   try {
     f.tasks.end(f.t.taskId!, 'achieved', '好了');
     f.tasks.reopen = () => {
       throw Error('不能重新打开');
     };
-    f.topics.record(f.t, { messageId: 'om_2', content: 'x' });
+    assert.doesNotThrow(() => f.topics.record(f.t, { messageId: 'om_2', content: 'x' }));
     assert.deepEqual(
-      f.store.data.logs.filter((l) => l.kind === '话题任务').map((l) => l.message),
-      [`${f.t.agentName}：未能记录消息，不能重新打开`],
+      taskView(f).inputs.map((i) => i.ref),
+      ['feishu:om_1'],
     );
   } finally {
     f.close();

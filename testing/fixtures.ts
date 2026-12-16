@@ -9,6 +9,8 @@ import { operations, Store } from '../store/core.ts';
 import { Skills } from '../skill-platform/skills.ts';
 import { Platforms } from '../feishu/platform.ts';
 import { Topics } from '../topics/topics.ts';
+import { TopicViews } from '../topics/topic-views.ts';
+import { MachineAgents } from '../capabilities/machine-agents.ts';
 import { ownerLookup } from '../sessions/owners.ts';
 import { threadSink, threadSinkName } from '../topics/thread-sink.ts';
 import { Tasks } from '../tasks/task-core.ts';
@@ -35,6 +37,7 @@ import type { AgentRequest, ListedAgent } from '../machines/runtime.ts';
 import { fakeHerdrProgram } from '../runtimes/herdr/fake-herdr-program.ts';
 import type { App, Binding, Machine, Topic, AgentConfig, Project } from '../store/state.ts';
 import type { Call } from '../store/core.ts';
+import type { MachineFiles } from '../capabilities/machine-files.ts';
 import type { ThreadMessage } from '../feishu/thread-messages.ts';
 import type { ScheduleOps } from '../schedules/agent-schedules.ts';
 import type { Click } from '../feishu/request-cards.ts';
@@ -296,11 +299,13 @@ export const listed = (ref: string, fields: Partial<ListedAgent> = {}): ListedAg
   ...fields,
 });
 export const cotPath = '/open-apis/im/v1/message_cot';
-// The binding's machine m is machine-b; machines are further machines of the store. The topics reach the runtimes of the machines through
-// fake clients, f.rt (see fakeRuntimes), whose own fields are the runtime of m. f.api records the Feishu OpenAPI requests of the topics,
-// the COT calls: a COT is created as c<n> in message om_cot_<n>. With cot false Feishu refuses every request, like for an app without the
-// scope. restart() reads the state file into a new Topics with the same fakes, as after a Bridge restart. now, when given, is the clock of the
-// topics.
+// The binding's machine m is machine-b; machines are further machines of the store. The topics run on the session layer of the fixture
+// (f.sessions), over the polled runtime (f.runtimes) of the runtimes of the machines, which it reaches through fake clients, f.rt (see
+// fakeRuntimes), whose own fields are the runtime of m; f.poll() hands their lists to the polled runtime, as the poll of the control plane
+// does, and f.settle() waits until all that follows is done. f.api records the Feishu OpenAPI requests of the topics, the COT calls: a COT
+// is created as c<n> in message om_cot_<n>. With cot false Feishu refuses every request, like for an app without the scope. restart()
+// builds the store, the session layer and the topics again over the same records, with the same fakes, as after a Bridge restart. now,
+// when given, is the clock of the topics and the session layer.
 // f.downloads records every attachment download as [app id, message id, type, file key, limit]; f.resources[file key], when present,
 // answers it, an error by throwing it, else the body is 'data:<file key>' of type image/png. f.stored records every file written as
 // [machine id, root, dir, name, body as text], which resolves to its path with ~/ as /home/u/; f.removed every directory removed as
@@ -366,6 +371,8 @@ type ThreadFake = {
   titleReads: unknown[][];
   fail?: Error;
 };
+// The operations of a client that the fixture fakes (see operations in core.ts).
+type ClientOps = ReturnType<typeof operations>;
 type Fake = {
   fail: { prepare?: Error; remove?: Error; launch?: Error; kept?: boolean; ownerSend?: Error };
   model: (prompt: string) => string | Error;
@@ -379,7 +386,6 @@ type Fake = {
 };
 export function topicFixture({ binding, config, project, machine, machines = [], cot = true, now }: TopicOptions = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-topics-')),
-    store = new Store(dir),
     rt = fakeRuntimes(),
     replies: [string, string, string, { card: Card }][] = [],
     quotes: [string, string, string, { card: Card }][] = [],
@@ -407,31 +413,113 @@ export function topicFixture({ binding, config, project, machine, machines = [],
     sessions: [],
     images: {},
   };
-  store.data.machines = [m, ...machines];
-  store.data.projects = [{ ...routeProject, ...project }];
-  store.data.agentConfigs = [{ ...routeConfig, ...config }];
-  store.data.bindings = [{ ...route, ...binding }];
-  store.save();
-  const b = store.data.bindings[0];
+  const clock = now ?? Date.now;
+  const first = new Store(dir);
+  first.data.machines = [m, ...machines];
+  first.data.projects = [{ ...routeProject, ...project }];
+  first.data.agentConfigs = [{ ...routeConfig, ...config }];
+  first.data.bindings = [{ ...route, ...binding }];
+  first.save();
+  const b = first.data.bindings[0];
   let sent = 0,
     cots = 0;
   const reach = (m: Machine) => {
     const { down } = rt.hosts[m.id] ?? rt;
     if (down) throw down instanceof Error ? down : Error(down);
   };
-  // Every reply, in a thread or in the main flow of the chat (quote and send, which f.quotes and f.posted record), resolves to the next
-  // message id om_bot_<n>. Without runs, only the topics hold agents (see sessions/owners.ts); scheduleFixture adds the runs of its
-  // schedules.
-  const deps: Omit<DepsOf<typeof Topics>, 'tasks'> & { tasks?: Tasks } = {
-    ownerOf: ownerLookup([(machineId, ref) => topics.holding(machineId, ref)]),
-    // What a session of the resident agent opens with: what waits on the owner among the topics of the fixture (see waitingOf).
-    waiting: () => waitingOf({ store, topics }).view(),
-    runtime: machineRuntime(runtimeCall(rt)),
-    machine: (id) => {
-      const x = store.data.machines.find((y) => y.id === id);
+  // The operations of the clients of the machines that prepare and launch agents and keep their files (see ClientApi in link.ts), which
+  // the capability layer and the polled runtime call.
+  const ops = {
+    machine: (id: string) => {
+      const x = current.store.data.machines.find((y) => y.id === id);
       if (!x) throw Error('机器连接不存在');
       return x;
     },
+    placeSkills: async (m: Machine, cwd: string, kind: string, skills: string[]) => {
+      placed.push([m.id, cwd, kind, skills, rt.calls.length]);
+      await null;
+      const placing = await fake.placing;
+      if (placing instanceof Error) throw placing;
+      return placing || [];
+    },
+    prepareWorkspace: (async (m, params, options) => {
+      prepared.push([m.id, params, options?.timeoutMs]);
+      await null;
+      reach(m);
+      if (fake.fail.prepare) throw fake.fail.prepare;
+      return {
+        dir:
+          params.project.adoptedDir ??
+          `/ws/${params.project.id}${params.project.workMode === 'isolated' ? '/' + params.topicId : ''}`,
+      };
+    }) as ClientOps['prepareWorkspace'],
+    removeWorkspace: (async (m, params, options) => {
+      dropped.push([m.id, params, options?.timeoutMs]);
+      await null;
+      reach(m);
+      await fake.removing;
+      if (fake.fail.remove) throw fake.fail.remove;
+      return { branchKept: Boolean(fake.fail.kept) };
+    }) as ClientOps['removeWorkspace'],
+    prepareLaunch: (async (m, params) => {
+      launched.push([m.id, params]);
+      await null;
+      reach(m);
+      if (fake.fail.launch) throw fake.fail.launch;
+      const resume = params.resume !== undefined && fake.sessions.includes(params.resume) ? params.resume : undefined,
+        resumed = resume !== undefined;
+      if (params.kind === 'codex')
+        return {
+          args: [
+            ...(resumed ? ['resume'] : []),
+            ...(params.model ? ['-m', params.model] : []),
+            '-c',
+            `projects={"${params.dir}"={trust_level="trusted"}}`,
+            ...(resumed ? [resume] : []),
+          ],
+          resumed,
+        };
+      if (params.kind === 'agy')
+        return {
+          args: [
+            '--settings',
+            JSON.stringify({ trustedWorkspaces: [params.dir], toolPermission: 'always-proceed' }),
+            ...(resumed ? ['--conversation', resume] : []),
+          ],
+          resumed,
+        };
+      return {
+        args: [
+          ...(params.permissionMode ? ['--permission-mode', params.permissionMode] : []),
+          ...(params.model ? ['--model', params.model] : []),
+          ...(resumed ? ['--resume', resume] : []),
+        ],
+        resumed,
+      };
+    }) as ClientOps['prepareLaunch'],
+  };
+  const files = {
+    storeFile: (async (m, root, dir, name, body) => {
+      stored.push([m.id, root, dir, name, String(body)]);
+      await null;
+      return root.replace(/^~\//, '/home/u/') + '/' + dir + '/' + name;
+    }) as MachineFiles['storeFile'],
+    removeDirectory: (async (m, dir) => {
+      removed.push([m.id, dir]);
+      await null;
+    }) as MachineFiles['removeDirectory'],
+  };
+  const runtime = machineRuntime(runtimeCall(rt));
+  // Every reply, in a thread or in the main flow of the chat (quote and send, which f.quotes and f.posted record), resolves to the next
+  // message id om_bot_<n>. Without runs, only the topics hold agents (see sessions/owners.ts); scheduleFixture adds the runs of its
+  // schedules, and askFixture the background asks.
+  const deps: Omit<DepsOf<typeof Topics>, 'tasks' | 'sessions' | 'agentSpecs'> = {
+    ownerOf: ownerLookup([(machineId, ref) => current.topics.holding(machineId, ref)]),
+    // What the resident opens a context with: what waits on the owner among the topics of the fixture (see waitingOf).
+    waiting: () => waitingOf({ store: current.store, topics: current.topics }).view(),
+    files,
+    agents: new MachineAgents(runtime),
+    machine: ops.machine,
     // A machine whose runtime is down with the error of a client that is offline has no client connected (see Clients.online).
     online: (m) => {
       const { down } = rt.hosts[m.id] ?? rt;
@@ -476,77 +564,6 @@ export function topicFixture({ binding, config, project, machine, machines = [],
       return [...thread.messages, ...thread.chat].find((x) => x.messageId === messageId);
     },
     members: async () => thread.members,
-    storeFile: async (m, root, dir, name, body) => {
-      stored.push([m.id, root, dir, name, String(body)]);
-      await null;
-      return root.replace(/^~\//, '/home/u/') + '/' + dir + '/' + name;
-    },
-    removeDirectory: async (m, dir) => {
-      removed.push([m.id, dir]);
-      await null;
-    },
-    placeSkills: async (m, cwd, kind, skills) => {
-      placed.push([m.id, cwd, kind, skills, rt.calls.length]);
-      await null;
-      const placing = await fake.placing;
-      if (placing instanceof Error) throw placing;
-      return placing || [];
-    },
-    prepareWorkspace: async (m, params, options) => {
-      prepared.push([m.id, params, options?.timeoutMs]);
-      await null;
-      reach(m);
-      if (fake.fail.prepare) throw fake.fail.prepare;
-      return {
-        dir:
-          params.project.adoptedDir ??
-          `/ws/${params.project.id}${params.project.workMode === 'isolated' ? '/' + params.topicId : ''}`,
-      };
-    },
-    removeWorkspace: async (m, params, options) => {
-      dropped.push([m.id, params, options?.timeoutMs]);
-      await null;
-      reach(m);
-      await fake.removing;
-      if (fake.fail.remove) throw fake.fail.remove;
-      return { branchKept: Boolean(fake.fail.kept) };
-    },
-    prepareLaunch: async (m, params) => {
-      launched.push([m.id, params]);
-      await null;
-      reach(m);
-      if (fake.fail.launch) throw fake.fail.launch;
-      const resume = params.resume !== undefined && fake.sessions.includes(params.resume) ? params.resume : undefined,
-        resumed = resume !== undefined;
-      if (params.kind === 'codex')
-        return {
-          args: [
-            ...(resumed ? ['resume'] : []),
-            ...(params.model ? ['-m', params.model] : []),
-            '-c',
-            `projects={"${params.dir}"={trust_level="trusted"}}`,
-            ...(resumed ? [resume] : []),
-          ],
-          resumed,
-        };
-      if (params.kind === 'agy')
-        return {
-          args: [
-            '--settings',
-            JSON.stringify({ trustedWorkspaces: [params.dir], toolPermission: 'always-proceed' }),
-            ...(resumed ? ['--conversation', resume] : []),
-          ],
-          resumed,
-        };
-      return {
-        args: [
-          ...(params.permissionMode ? ['--permission-mode', params.permissionMode] : []),
-          ...(params.model ? ['--model', params.model] : []),
-          ...(resumed ? ['--resume', resume] : []),
-        ],
-        resumed,
-      };
-    },
     askModel: async (prompt) => {
       naming.push({ prompt });
       await null;
@@ -585,18 +602,23 @@ export function topicFixture({ binding, config, project, machine, machines = [],
     ...(now && { now }),
   };
   // The task core of the topics, on the clock of the topics: the thread sink posts where the topic talks through topics.post, which posts
-  // into the topic's thread through topics.reply; tests may replace either. What goes out as the owner waits for the owner's approval, as
-  // the policy of server.ts has it, and then goes nowhere, failing with fake.fail.ownerSend when a test sets it.
+  // into the topic's thread through the fixture's reply; tests may replace either. What goes out as the owner waits for the owner's
+  // approval, as the policy of server.ts has it, and then goes nowhere, failing with fake.fail.ownerSend when a test sets it.
   const tasks = new Tasks(':memory:', {
     sinks: {
       [threadSinkName]: threadSink({
-        store,
+        // The records of the latest store, which a restart builds again.
+        store: {
+          get data() {
+            return current.store.data;
+          },
+        } as Store,
         app: deps.app,
-        post: (...args) => topics.post(...args),
+        post: (...args) => current.topics.post(...args),
         members: async () => [],
         // Reads a file of fake.images as the client of the machine would, and uploads as Feishu would: the n-th upload gets the key img_n.
         readImage: async (t, file) => {
-          imageReads.push([t.machineId, file]);
+          imageReads.push([t.machineId!, file]);
           await null;
           const found = fake.images[file];
           if (found instanceof Error) throw found;
@@ -621,36 +643,57 @@ export function topicFixture({ binding, config, project, machine, machines = [],
       deliver: (_task, _output, target) => ('sink' in target && target.sink === ownerSinkName ? 'approve' : 'allow'),
       end: () => 'allow',
     },
-    now: now ?? Date.now,
+    now: clock,
   });
-  deps.tasks = tasks;
-  const topics = new Topics(store, deps as DepsOf<typeof Topics>);
+  // The control plane over the records of the fixture's state directory: the store, the polled runtime over the fake runtimes, the session
+  // layer on it, the capability layer over the fake operations, and the topics. build() makes them again over the same records, as a
+  // restart of the control plane does.
+  const database = path.join(dir, 'tasks.db');
+  const build = (store: Store) => {
+    const runtimes = new PolledRuntimes({
+      runtime,
+      prepareLaunch: ops.prepareLaunch,
+      machine: ops.machine,
+      database,
+      now: clock,
+    });
+    const sessions = new Sessions({ runtime: (machine) => runtimes.of(machine), database, now: clock });
+    const agentSpecs = new AgentSpecs({
+      prepareWorkspace: ops.prepareWorkspace,
+      removeWorkspace: ops.removeWorkspace,
+      placeSkills: ops.placeSkills,
+      knowledgeForProject: () => [],
+      machine: ops.machine,
+      project: (id) => store.data.projects.find((p) => p.id === id),
+    });
+    // The topics get f.deps itself, so that a test that replaces one of them, or a fixture that wires more holders of agents into ownerOf,
+    // reaches the topics as the wiring of server.ts does.
+    const topics = new Topics(store, Object.assign(deps, { tasks, sessions, agentSpecs }) as DepsOf<typeof Topics>);
+    return { store, runtimes, sessions, agentSpecs, topics };
+  };
+  const current = build(first);
+  current.sessions.start();
   const send = (msg: Partial<NormalizedMessage>) =>
-    topics.handle(allowed, b, {
+    current.topics.handle(allowed, b, {
       senderType: 'user',
       senderId: 'ou_user',
       chatId: 'oc_1',
       rawContentType: 'text',
       ...msg,
     } as NormalizedMessage);
-  const restart = () => {
-    const s = new Store(dir);
-    const restarted: Topics = new Topics(s, {
-      ...deps,
-      ownerOf: ownerLookup([(machineId, ref) => restarted.holding(machineId, ref)]),
-      waiting: () => waitingOf({ store: s, topics: restarted }).view(),
-    } as DepsOf<typeof Topics>);
-    return { store: s, topics: restarted };
+  const agentOf = (ref: string) => {
+    const host = Object.values(rt.hosts).find((h) => h.agents.some((a) => a.ref === ref)) ?? rt;
+    const agent = host.agents.find((a) => a.ref === ref);
+    if (!agent) throw Error(`no agent ${ref} in the fake runtimes`);
+    return agent;
   };
-  return {
+  const f = {
     dir,
-    store,
     rt,
     m,
-    topics,
     tasks,
-    config: store.data.agentConfigs[0],
-    project: store.data.projects[0],
+    ops,
+    files,
     replies,
     quotes,
     posted,
@@ -674,15 +717,78 @@ export function topicFixture({ binding, config, project, machine, machines = [],
     deps,
     b,
     send,
-    restart,
+    // The agent ref as the fake runtime lists it, which a test changes before poll.
+    agentOf,
+    // Waits until the topics, the sessions and the runtime have done all that follows from what happened so far.
+    settle: () => current.topics.settled(),
+    // Hands the lists of the fake runtimes to the polled runtime, as the poll of the control plane does, and settles.
+    async poll() {
+      for (const x of current.store.data.machines) await current.runtimes.observe(x, (rt.hosts[x.id] ?? rt).agents);
+      await current.topics.settled();
+    },
+    // The 10-second tick of the control plane: the sessions and the topics.
+    async tick() {
+      await current.sessions.tick();
+      await current.topics.tick();
+      await current.topics.settled();
+    },
+    // The agent ref says text in the turn under way, as its runtime then lists it; the turn goes on.
+    says(ref: string, text: string) {
+      const agent = agentOf(ref);
+      const said = (rt.replies[ref] ??= []);
+      said.push({ seq: said.length + 1, text });
+      Object.assign(agent, { status: 'working', replySeq: said.length, stateSeq: agent.stateSeq + 1 });
+    },
+    // The agent ref ends its turn, with text as its last reply when it is given, as its runtime then lists it.
+    endTurn(ref: string, text?: string) {
+      if (text !== undefined) f.says(ref, text);
+      const agent = agentOf(ref);
+      Object.assign(agent, { status: 'done', stateSeq: agent.stateSeq + 1 });
+    },
+    // The texts that agent ref got as prompts, in order.
+    prompts: (ref: string) =>
+      rt.calls.filter((c) => c[0] === 'prompt' && c[1].agent === ref).map((c) => String(c[1].text)),
+    // Stops the topics and the session layer and builds them again over the same records, as a restart of the control plane does, running
+    // between before they start; from then on the fixture names the new ones. Resolves once the topics went on from their records.
+    async restart(between?: () => void) {
+      current.topics.stop();
+      await current.sessions.stop();
+      between?.();
+      Object.assign(current, build(new Store(dir)));
+      current.sessions.start();
+      await current.topics.start();
+      await current.topics.settled();
+      return { store: current.store, topics: current.topics };
+    },
     close() {
-      // Work that a test leaves running, such as the loop of an inbox that a notice ran, has no state file to write any more.
-      store.save = () => {};
+      // Work that a test leaves running has no state file to write any more.
+      current.store.save = () => {};
+      current.topics.stop();
+      void current.sessions.stop();
       void tasks.close();
       removeDir(dir);
     },
   };
+  // The getters keep naming the latest that were built; a spread would copy what they are now.
+  return Object.defineProperties(f, {
+    store: { get: () => current.store, enumerable: true },
+    topics: { get: () => current.topics, enumerable: true },
+    sessions: { get: () => current.sessions, enumerable: true },
+    runtimes: { get: () => current.runtimes, enumerable: true },
+    agentSpecs: { get: () => current.agentSpecs, enumerable: true },
+    config: { get: () => current.store.data.agentConfigs[0], enumerable: true },
+    project: { get: () => current.store.data.projects[0], enumerable: true },
+  }) as typeof f & {
+    store: Store;
+    topics: Topics;
+    sessions: Sessions;
+    runtimes: PolledRuntimes;
+    agentSpecs: AgentSpecs;
+    config: AgentConfig;
+    project: Project;
+  };
 }
+export type TopicFixture = ReturnType<typeof topicFixture>;
 // The COT calls of fixture f in order: ['create', message the COT answers], ['update', cot id, ...[event type, event]] and ['complete', cot
 // id, reason].
 export const cotLog = (f: { api: ApiRequest[] }) =>
@@ -697,19 +803,24 @@ export const cotLog = (f: { api: ApiRequest[] }) =>
         ? ['complete', o.url.slice(cotPath.length + '/complete/'.length), o.params!.reason]
         : ['create', o.data.origin_message_id],
   );
-// An agent list with the agents of fixture f as they are, changed by fields.
-export const list = (f: { rt: FakeRuntimes }, fields: Partial<ListedAgent>) =>
-  f.rt.agents.map((a) => ({ ...a, ...fields }));
 export const later = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-// The params of the start of the agent of topic t of the fixture's binding with its default configuration, in directory cwd.
+// The params of a start of an agent of topic t of the fixture's binding with its default configuration, in directory cwd, as the fake
+// runtime records them without the name, which the polled runtime gives each process (see starts).
 export const startOf = (t: Topic, cwd = '~/work', command = ['--permission-mode', 'default']) => ({
   kind: 'claude',
-  name: t.agentName,
   cwd,
   group: '飞书 · 个人助手',
   title: t.title,
   command,
 });
+// The params of the starts that fixture f asked of its runtimes, without the names of the processes.
+export const starts = (f: { rt: FakeRuntimes }) =>
+  f.rt.calls
+    .filter((c) => c[0] === 'start')
+    .map(([, params]) => {
+      const { name, ...rest } = params;
+      return rest;
+    });
 // The command lines of the starts that fixture f asked of its runtimes.
 export const startCommands = (f: { rt: FakeRuntimes }) =>
   f.rt.calls.filter((c) => c[0] === 'start').map((c) => c[1].command);
@@ -770,19 +881,16 @@ export function configsFixture(options: TopicOptions = {}) {
   offline('q');
   return Object.assign(f, { offline });
 }
-// A ready topic whose agent runs in a1, with the COT c1 of its first message om_1 open unless the fixture options refuse it;
-// snapshot(seq) is an agent list in which that agent reports replySeq seq. om_1 mentions the bot, as a binding that requires it needs.
+// An open topic whose agent a1 works on its first message om_1, which mentions the bot, as a binding that requires it needs, with the COT
+// c1 of that turn open unless the fixture options refuse it. What went to the runtime and to Feishu until then is cleared.
 export async function readyTopic(options?: TopicOptions) {
   const f = topicFixture(options);
   await f.send({ messageId: 'om_1', content: 'one', mentionedBot: true });
+  await f.settle();
   f.rt.calls.length = 0;
   f.replies.length = 0;
   f.api.length = 0;
-  return {
-    ...f,
-    t: f.store.data.topics[0],
-    snapshot: (replySeq: number) => f.rt.agents.map((a) => ({ ...a, replySeq })),
-  };
+  return Object.assign(f, { t: f.store.data.topics[0], agent: f.agentOf('a1') });
 }
 // The task of the topic of fixture f as the core has it.
 export const taskView = (f: { tasks: Tasks; store: Store }) => f.tasks.get(f.store.data.topics[0].taskId!);
@@ -804,16 +912,18 @@ export const cardOf = (title: string, template: string, elements: object[]) => (
 // Every element with the tag, at any depth.
 export const find = (x: any, tag: string): Record<string, any>[] =>
   x && typeof x === 'object' ? [...(x.tag === tag ? [x] : []), ...Object.values(x).flatMap((v) => find(v, tag))] : [];
-// A ready topic whose agent in a1 waits on requests. pending(ids) is an agent list that reports those request ids; cards() the cards
-// sent into the thread; value(card,decision) the callback value of a button; click(...) a click by an allowed person; settled() waits for
-// the answers that clicks started.
+// An open topic whose agent in a1 has requests. waitOn(ids, fields) makes the agent report that it waits on those request ids (all of
+// them by default), changed by fields, and polls; cards() are the cards sent into the thread; value(card,decision) the callback value of a
+// button; click(...) a click by an allowed person; settled() waits for the answers that clicks started.
 export async function requestTopic(...requests: AgentRequest[]) {
   const f = await readyTopic();
   f.rt.requests['a1'] = requests;
-  return {
-    ...f,
-    pending: (ids = f.rt.requests['a1'].map((r) => r.id), fields: Partial<ListedAgent> = {}) =>
-      list(f, { requestIds: ids, ...fields }),
+  return Object.assign(f, {
+    async waitOn(ids = f.rt.requests['a1'].map((r) => r.id), fields: Partial<ListedAgent> = {}) {
+      const agent = f.agentOf('a1');
+      Object.assign(agent, { requestIds: ids, stateSeq: agent.stateSeq + 1, ...fields });
+      await f.poll();
+    },
     cards: () => f.replies.filter((r) => r[3].card.header).map((r) => r[3].card),
     records: () => new Store(f.dir).data.topics[0].cards,
     value: (card: Card, decision?: string) =>
@@ -825,16 +935,18 @@ export async function requestTopic(...requests: AgentRequest[]) {
         operator: { openId },
         action: { tag: 'button', value, formValue },
       } as Click),
-    settled: () => Promise.all([...f.topics.requestCards.answering.values(), ...f.topics.adoption.answering.values()]),
-  };
+    settled: async () => {
+      await Promise.all([...f.topics.requestCards.answering.values(), ...f.topics.adoption.answering.values()]);
+      await f.settle();
+    },
+  });
 }
 // The prompts that the agents of fixture f were given, in order.
 export const promptsOf = (f: { rt: FakeRuntimes }) =>
   f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text as string);
-// Adoption. On machine-b (machine m), besides the ready bridge topic om_1 in a1 with its open COT c1, workspace w2 (herdr) holds: in tab 1, a
-// Claude with the Herdr name review, a session and two retained replies in the pane labelled 示例重构; in tab 出题, a Codex attached to its
-// background app-server without a session or replies in a pane without a label; and a pane without an agent. machine-a cannot be reached, machine-c
-// runs no agent and the disconnected machine-d is left out.
+// Adoption. On machine-b (machine m), besides the open topic om_1 in a1 with its open COT c1, the runtime holds: a Claude with the name
+// review, a session and two retained replies, labelled 示例重构; a Codex without a session or replies, labelled 出题; and an agent of no
+// kind. machine-a cannot be reached, machine-c runs no agent and the disconnected machine-d is left out.
 // Two agents of another machine's runtime that a topic can adopt, each with the labels that people gave where it runs, the most specific
 // first (see ListedAgent).
 export const claudeAgent = listed('w2:p1', {
@@ -867,6 +979,7 @@ export async function adoptFixture(binding?: Partial<Binding>) {
     ] as Machine[],
   });
   await f.send({ messageId: 'om_1', content: 'bridge topic', mentionedBot: true });
+  await f.settle();
   // The third agent has no kind, so no topic can adopt it.
   f.rt.agents.push(structuredClone(claudeAgent), structuredClone(codexAgent), listed('w2:p3', { name: 'shell' }));
   f.rt.replies['w2:p1'] = [
@@ -880,8 +993,11 @@ export async function adoptFixture(binding?: Partial<Binding>) {
   f.reacted.length = 0;
   f.unreacted.length = 0;
   f.api.length = 0;
-  return {
-    ...f,
+  const settled = async () => {
+    await Promise.all([...f.topics.requestCards.answering.values(), ...f.topics.adoption.answering.values()]);
+    await f.settle();
+  };
+  return Object.assign(f, {
     // The topic whose thread starts at message id.
     topic: (id: string) => f.store.data.topics.find((t) => t.rootId === id),
     pickers: () => f.replies.filter((r) => r[3].card.header).map((r) => r[3].card),
@@ -893,7 +1009,7 @@ export async function adoptFixture(binding?: Partial<Binding>) {
         operator: { openId },
         action: { tag: 'button', name: 'submit', value: { adopt: true, render }, formValue: formValue(adopt) },
       } as Click),
-    settled: () => Promise.all([...f.topics.requestCards.answering.values(), ...f.topics.adoption.answering.values()]),
+    settled,
     // Sends /adopt, which mentions the bot, and submits agent adopt on its picker, which is reply om_bot_<n>.
     async adopt(rootId: string, adopt: unknown, n = 1) {
       await f.send({ messageId: rootId, content: '/adopt', mentionedBot: true });
@@ -903,13 +1019,23 @@ export async function adoptFixture(binding?: Partial<Binding>) {
         operator: { openId: 'ou_user' },
         action: { tag: 'button', name: 'submit', value: { adopt: true, render: n }, formValue: formValue(adopt) },
       } as Click);
-      await Promise.all([...f.topics.requestCards.answering.values(), ...f.topics.adoption.answering.values()]);
+      await settled();
       return f.store.data.topics.find((t) => t.rootId === rootId);
     },
-  };
+  });
+}
+// The reference of the agent of the session of topic t in fixture f, as the fake runtimes list it.
+export function refOf(f: TopicFixture, t: Topic) {
+  for (const x of f.store.data.machines) {
+    for (const agent of (f.rt.hosts[x.id] ?? f.rt).agents ?? []) {
+      const owner = f.topics.holding(x.id, agent.ref);
+      if (owner?.kind === 'topic' && owner.topicId === t.id) return agent.ref;
+    }
+  }
+  throw Error(`no agent holds the session of topic ${t.id}`);
 }
 // The AgentHistory of fixture f (see norn task agents and history): it lists the agents of the fake runtime, the holders of the agents are
-// those of the topics of f (see Topics.ownerOf), the background asks are those of f.asks (none without it), every machine that the runtime
+// those of the fixture (see TopicsDeps.ownerOf), the background asks are those of f.asks (none without it), every machine that the runtime
 // reaches is online, and reading a transcript fails, unless overrides say otherwise.
 export function agentHistoryOf(
   f: {
@@ -928,39 +1054,42 @@ export function agentHistoryOf(
     tasks: f.tasks,
     agentsOf: () => f.rt.agents,
     online: f.deps.online,
-    ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
+    ownerOf: (machineId, ref) => f.topics.deps.ownerOf(machineId, ref),
     readTranscript: async () => {
       throw Error('no transcript in this test');
     },
     ...overrides,
   });
 }
+// The views of the topics of fixture f (see TopicViews), with the background asks of its store.
+export const topicViewsOf = (f: { store: Store; topics: Topics }) =>
+  new TopicViews({ store: f.store, topics: f.topics, asks: () => f.store.data.asks });
 // What waits on the owner and what the owner waits on (see norn task waiting) over the topics of fixture f: their stuck agents and unanswered
-// request cards, and the stuck agents of the background asks of f.asks; the open topics of the direct chats and the requests of norn task ask, those in a chat and those in the background of
-// f.asks, when it has them. A fixture without Messages and agent schedules has no drafts and no schedule cards to list.
+// request cards, and the stuck agents of the background asks of f.asks; the open topics of the direct chats and the requests of norn task
+// ask, those to topics and those in the background of f.asks, when it has them. A fixture without Messages and agent schedules has no
+// drafts and no schedule cards to list.
 export function waitingOf(f: { store: Store; topics: Topics; asks?: Asks }) {
+  const views = topicViewsOf(f);
   return new Waiting(f.store, {
     onOwner: [
-      () => f.topics.requestCards.stuckAgents(),
+      () => views.stuckAgents(),
       () => f.topics.requestCards.waitingCards(),
       async () => (await f.asks?.stuckAgents()) ?? [],
     ],
     ownerOn: [
-      () => f.topics.handovers.openInDirectChats(),
-      () => f.topics.handovers.unansweredAsks(),
+      () => views.openInDirectChats(),
+      () => views.unansweredAsks(),
       async () => (await f.asks?.unanswered()) ?? [],
     ],
-    ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
-    readyTopic: (owner) => f.topics.readyTopic(owner),
+    ownerOf: (machineId, ref) => f.topics.deps.ownerOf(machineId, ref),
+    topicOf: (owner) => f.topics.topicOf(owner),
   });
 }
-// The runs of automation tasks and the sessions that the agent tasks of a fixture without schedules see: no agent does a run and no session
-// holds an agent, so norn task end from an agent without a topic is refused, and nothing is handed over when an agent binds itself.
-export const noRuns: Pick<Schedules, 'handOver'> = { handOver: (_owner, link) => link() };
-export const noSessions = {
-  holding: () => undefined,
-  end: async () => {
-    throw Error('no session in this fixture');
+// The runs of automation tasks that the agent tasks of a fixture without schedules see: no agent does a run, so nothing is handed over when
+// an agent binds itself.
+export const noRuns: Pick<Schedules, 'handOver'> = {
+  handOver: async () => {
+    throw Error('no runs in this fixture');
   },
 };
 // The background asks that the agent tasks of a fixture without them see: there are none, and nothing asks in the background.
@@ -974,6 +1103,31 @@ export const noAsks: Pick<Asks, 'ask' | 'continue' | 'find' | 'ownedBy'> = {
   find: () => undefined,
   ownedBy: () => undefined,
 };
+// The agent tasks of fixture f (see norn task), over its topics and its session layer; send is how the bot posts a root message, and
+// overrides replace what the fixture has, such as its runs or its background asks, getters as getters.
+export function agentTasksOf(
+  f: TopicFixture & { asks?: Asks },
+  send: DepsOf<typeof AgentTasks>['send'],
+  overrides: Partial<DepsOf<typeof AgentTasks>> = {},
+) {
+  const deps: DepsOf<typeof AgentTasks> = {
+    topics: f.topics,
+    lifecycle: f.topics.lifecycle,
+    adoption: f.topics.adoption,
+    views: topicViewsOf(f),
+    tasks: f.tasks,
+    history: agentHistoryOf(f),
+    waiting: waitingOf(f),
+    runs: noRuns,
+    sessions: f.sessions,
+    asks: noAsks,
+    ownerOf: (machineId, ref) => f.topics.deps.ownerOf(machineId, ref),
+    app: f.deps.app,
+    online: f.deps.online,
+    send,
+  };
+  return new AgentTasks(f.store, Object.defineProperties(deps, Object.getOwnPropertyDescriptors(overrides)));
+}
 // norn task chats and bind: an agent in a pane that no topic holds binds itself to a new topic in a bound chat. The fake bot posts the root
 // messages as om_root_<n>; posted records them as [app id, chat id, card], and failing makes the next posts reject.
 export async function selfBindFixture() {
@@ -986,28 +1140,12 @@ export async function selfBindFixture() {
   );
   const posted: [string, string, unknown][] = [],
     post = { failing: null as Error | null };
-  const api = new AgentTasks(f.store, {
-    topics: f.topics,
-    lifecycle: f.topics.lifecycle,
-    adoption: f.topics.adoption,
-    handovers: f.topics.handovers,
-    tasks: f.tasks,
-    history: agentHistoryOf(f),
-    waiting: waitingOf(f),
-    runs: noRuns,
-    sessions: noSessions,
-    asks: noAsks,
-    ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
-    app: f.deps.app,
-    online: f.deps.online,
-    send: async (a, chatId, content) => {
-      if (post.failing) throw post.failing;
-      posted.push([a.id, chatId, (content as { card: object }).card]);
-      return 'om_root_' + posted.length;
-    },
+  const api = agentTasksOf(f, async (a, chatId, content) => {
+    if (post.failing) throw post.failing;
+    posted.push([a.id, chatId, (content as { card: object }).card]);
+    return 'om_root_' + posted.length;
   });
-  return {
-    ...f,
+  return Object.assign(f, {
     api,
     posted,
     post,
@@ -1021,66 +1159,20 @@ export async function selfBindFixture() {
         prompt: '把登录页的报错修掉',
         ...request,
       }),
-  };
-}
-export const at = (iso: string) => Date.parse(iso);
-// The agent specs of the capability layer over the machine operations of topic fixture f, which record what they do in f.prepared, f.placed
-// and f.dropped, with the projects of its store and no knowledge bases.
-export function agentSpecsOf(f: Pick<ReturnType<typeof topicFixture>, 'topics' | 'store'>) {
-  return new AgentSpecs({
-    prepareWorkspace: f.topics.prepareWorkspace,
-    removeWorkspace: f.topics.removeWorkspace,
-    placeSkills: f.topics.placeSkills,
-    knowledgeForProject: () => [],
-    machine: f.topics.machine,
-    project: (id) => f.store.data.projects.find((p) => p.id === id),
   });
 }
-// The session layer of topic fixture f as the control plane builds it (see server.ts): the polled runtime over the fixture's runtime f.rt,
-// the sessions on it and the agent specs of the capability layer, with their records in tasks.db of the fixture's state directory and the
-// clock now. observe() hands the list of each machine of f.rt to the polled runtime, as the control plane's poll does; rebuild() stops the
-// sessions and builds all of it again over the same records, as a restart of the control plane does. runtimes, sessions and agentSpecs are
-// the latest that were built.
-export function sessionStack(
-  f: Pick<ReturnType<typeof topicFixture>, 'dir' | 'topics' | 'store' | 'rt'>,
-  now: () => number,
-) {
-  const database = path.join(f.dir, 'tasks.db');
-  const build = () => {
-    const runtimes = new PolledRuntimes({
-      runtime: f.topics.runtime,
-      prepareLaunch: f.topics.prepareLaunch,
-      machine: f.topics.machine,
-      database,
-      now,
-    });
-    const sessions = new Sessions({ runtime: (machine) => runtimes.of(machine), database, now });
-    return { runtimes, sessions, agentSpecs: agentSpecsOf(f) };
-  };
-  const stack = {
-    ...build(),
-    database,
-    async observe() {
-      for (const m of f.store.data.machines) await stack.runtimes.observe(m, (f.rt.hosts[m.id] ?? f.rt).agents);
-    },
-    async rebuild() {
-      await stack.sessions.stop();
-      Object.assign(stack, build());
-    },
-  };
-  return stack;
-}
+export const at = (iso: string) => Date.parse(iso);
 // Schedules over the topics of a topic fixture (see topicFixture), with the clock of both at f.clock.now, which f.at(iso) sets, and their
-// runs on the session layer of sessionStack. f.posted records every message the bot posts into a chat outside a thread as [app id, chat id,
+// runs on the session layer of the fixture. f.posted records every message the bot posts into a chat outside a thread as [app id, chat id,
 // content], which resolves to the next om_post_<n>; with f.postFails set it rejects with that error instead.
-// f.poll() hands the runtime's lists to the polled runtime, as the control plane's poll does, and waits until the sessions and the schedules
-// have taken what follows; f.tick() is the 10-second tick of both. f.restartRuns(between) stops the schedules and the session layer and
-// builds them again over the same records, as a restart of the control plane does, running between before they start. f.schedules,
-// f.sessions, f.runtimes and f.agentSpecs are the latest that were built.
+// f.poll() hands the runtime's lists to the polled runtime, as the control plane's poll does, and waits until the sessions, the topics and
+// the schedules have taken what follows; f.tick() is the 10-second tick of them. f.restartRuns(between) stops the schedules, the topics and
+// the session layer and builds them again over the same records, as a restart of the control plane does, running between before they
+// start. f.schedules is the latest that was built.
 export function scheduleFixture(options: TopicOptions = {}) {
   // postFails, when a test sets it, is what a post of the bot into the chat fails with.
   const clock = { now: at('2026-11-06T08:00:00+08:00') },
-    f: ReturnType<typeof topicFixture> & {
+    f: TopicFixture & {
       postFails?: Error | null;
       chatMembers?: { openId: string; name: string }[];
     } = topicFixture({
@@ -1092,16 +1184,14 @@ export function scheduleFixture(options: TopicOptions = {}) {
     posted: unknown[][] = [];
   let n = 0;
   const now = () => clock.now;
-  const stack = sessionStack(f, now);
   const build = () =>
     new Schedules(f.store, {
       topics: f.topics,
-      lifecycle: f.topics.lifecycle,
-      sessions: stack.sessions,
-      agents: stack.agentSpecs,
-      askModel: f.topics.askModel,
-      machine: f.topics.machine,
-      online: f.topics.online,
+      sessions: f.sessions,
+      agents: f.agentSpecs,
+      askModel: f.deps.askModel,
+      machine: f.deps.machine,
+      online: f.deps.online,
       app: fixtureApp,
       send: async (a, chatId, content) => {
         posted.push([a.id, chatId, content]);
@@ -1115,28 +1205,21 @@ export function scheduleFixture(options: TopicOptions = {}) {
       every: 24 * 3600000,
     });
   let schedules = build();
-  stack.sessions.start();
   schedules.start();
-  f.topics.ownerOf = ownerLookup([
+  f.deps.ownerOf = ownerLookup([
     (machineId, ref) => f.topics.holding(machineId, ref),
     (machineId, ref) => schedules.holding(machineId, ref),
   ]);
-  f.topics.findScheduleMessage = (bindingId, ids) => schedules.findSentMessage(bindingId, ids);
-  const settle = () => schedules.settled();
-  const close = f.close;
-  // The getters keep naming the latest that were built; Object.assign would copy what they are now.
-  Object.defineProperties(f, {
-    schedules: { get: () => schedules },
-    sessions: { get: () => stack.sessions },
-    runtimes: { get: () => stack.runtimes },
-    agentSpecs: { get: () => stack.agentSpecs },
-  });
-  const current = f as typeof f & {
-    schedules: Schedules;
-    sessions: Sessions;
-    runtimes: PolledRuntimes;
-    agentSpecs: AgentSpecs;
+  f.deps.findScheduleMessage = (bindingId, ids) => schedules.findSentMessage(bindingId, ids);
+  const settle = async () => {
+    await f.topics.settled();
+    await schedules.settled();
+    await f.topics.settled();
   };
+  const close = f.close;
+  const restart = f.restart;
+  Object.defineProperties(f, { schedules: { get: () => schedules } });
+  const current = f as typeof f & { schedules: Schedules };
   return Object.assign(current, {
     posted,
     clock,
@@ -1145,26 +1228,24 @@ export function scheduleFixture(options: TopicOptions = {}) {
     },
     settle,
     async poll() {
-      await stack.observe();
+      for (const x of f.store.data.machines) await f.runtimes.observe(x, (f.rt.hosts[x.id] ?? f.rt).agents);
       await settle();
     },
     async tick() {
-      await stack.sessions.tick();
+      await f.sessions.tick();
       await schedules.tick();
+      await f.topics.tick();
       await settle();
     },
     async restartRuns(between?: () => void) {
       schedules.stop();
-      await stack.rebuild();
-      between?.();
+      await restart(between);
       schedules = build();
-      stack.sessions.start();
       schedules.start();
       await settle();
     },
     close() {
       schedules.stop();
-      void stack.sessions.stop();
       close();
     },
   });
@@ -1181,15 +1262,15 @@ export const scheduleLogs = (f: { store: Store }) =>
 // The agent schedules over a schedule fixture (see scheduleFixture), with its clock.
 // f.call(op,fields,t) is a request of the agent of topic t (the first topic by default) that the client of its machine passed on;
 // f.click(id,choice,openId) clicks 确认 or 取消 on the card of proposal id, and f.drawn() waits for the cards being redrawn. f.open(messageId)
-// opens a ready topic.
+// opens a topic.
 export function agentFixture(options: TopicOptions = {}) {
   const f = scheduleFixture(options);
   const deps: DepsOf<typeof AgentSchedules> = {
     topics: f.topics,
-    ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
+    ownerOf: (machineId, ref) => f.deps.ownerOf(machineId, ref),
     schedules: f.schedules,
     app: fixtureApp,
-    updateCard: (...args) => f.topics.updateCard(...args),
+    updateCard: (...args) => f.deps.updateCard(...args),
     now: () => f.clock.now,
   };
   const agents = new AgentSchedules(f.store, deps);
@@ -1199,7 +1280,7 @@ export function agentFixture(options: TopicOptions = {}) {
     // The answer, read as JSON.
     // The answer of an operation (see ScheduleOps), none for another.
     call: <K extends string>(op: K, fields: Record<string, unknown> = {}, t = f.store.data.topics[0]) =>
-      agents.call(f.m, op, { agent: t.agent, ...fields }) as Promise<
+      agents.call(f.m, op, { agent: refOf(f, t), ...fields }) as Promise<
         K extends keyof ScheduleOps ? ScheduleOps[K]['answer'] : never
       >,
     click: (id: string, choice: string, openId = 'ou_user', a = agents) =>
@@ -1512,18 +1593,17 @@ export function scriptedHerdr(dir: string) {
 }
 // A session of herdr without agents, as its snapshot prints it.
 export const emptySession = { agents: [], panes: [], tabs: [], workspaces: [] };
-// norn task ask: the agent of a ready topic A asks a bound chat for work, and the asked topic B gives its final replies and its failures back.
-// Besides the groups that A may ask, the owner's direct chat (私聊) is bound, the projects webapp and notes exist, and a configuration is on
-// machine-d, which is disabled, so that a request can name a project and an agent configuration as open does, and be refused one.
-// f.t is A, whose agent is free; the bot posts roots as om_root_<n>, recorded in f.posted as [app id, chat id, card]; f.ask(request) and
+// norn task ask: the agent of an open topic A asks a bound chat for work, and what comes of it goes back to A's session. Besides the groups
+// that A may ask, the owner's direct chat (私聊) is bound, the projects webapp and notes exist, and a configuration is on machine-d, which
+// is disabled, so that a request can name a project and an agent configuration as open does, and be refused one.
+// f.t is A, whose agent a1 is free; the bot posts roots as om_root_<n>, recorded in f.posted as [app id, chat id, card]; f.ask(request) and
 // f.again(request) are the two requests as norn task sends them from A's agent; f.asked() resolves to the topic that the latest request
-// opened, once its start went through; f.says(b, seq, text) makes the agent of b reply, as an agent list reports it; f.naming records
-// what routing asked the model since.
-// A request without a chat is a background ask (see asks/asks.ts), on the session layer of sessionStack: f.asks, f.sessions and f.runtimes
-// are the latest that were built. f.poll() hands the runtime's lists to the polled runtime and waits until the sessions and the asks have
-// taken what follows; f.tick() is the 10-second tick of both; f.restartAsks(between) stops them and builds them again over the same records,
-// as a restart of the control plane does, running between before they start, while f.restart() still builds the topics again (see
-// readyTopic); f.later(ms) moves the clock of the topics, the sessions and the asks on by ms.
+// opened, once its start went through; f.naming records what routing asked the model since.
+// A request without a chat is a background ask (see asks/asks.ts), on the session layer of the fixture: f.asks is the latest that was
+// built. f.poll() hands the runtime's lists to the polled runtime and waits until the sessions, the topics and the asks have taken what
+// follows; f.tick() is the 10-second tick of them; f.restartAsks(between) stops them and builds them again over the same records, as a
+// restart of the control plane does, running between before they start; f.later(ms) moves the clock of the topics, the sessions and the
+// asks on by ms.
 export async function askFixture() {
   const clock = { offset: 0 };
   const now = () => Date.now() + clock.offset;
@@ -1547,85 +1627,67 @@ export async function askFixture() {
   // the requests of the COT, which g.api below no longer names: it is the agent tasks.
   const postedByTopics = f.posted;
   const cotRequests = f.api;
-  const stack = sessionStack(f, now);
   const buildAsks = () =>
     new Asks(f.store, {
-      sessions: stack.sessions,
-      agents: stack.agentSpecs,
+      sessions: f.sessions,
+      agents: f.agentSpecs,
       topics: f.topics,
-      askModel: f.topics.askModel,
+      askModel: f.deps.askModel,
       online: f.deps.online,
       now,
     });
   let asks = buildAsks();
-  stack.sessions.start();
   asks.start();
-  f.topics.ownerOf = ownerLookup([
+  f.deps.ownerOf = ownerLookup([
     (machineId, ref) => f.topics.holding(machineId, ref),
     (machineId, ref) => asks.holding(machineId, ref),
   ]);
-  const withAsks = Object.defineProperties(f, {
-    asks: { get: () => asks },
-    sessions: { get: () => stack.sessions },
-    runtimes: { get: () => stack.runtimes },
-  }) as typeof f & { asks: Asks; sessions: Sessions; runtimes: PolledRuntimes };
-  const api = new AgentTasks(f.store, {
-    topics: f.topics,
-    lifecycle: f.topics.lifecycle,
-    adoption: f.topics.adoption,
-    handovers: f.topics.handovers,
-    tasks: f.tasks,
-    history: agentHistoryOf(withAsks),
-    waiting: waitingOf(withAsks),
-    runs: noRuns,
-    get sessions() {
-      return stack.sessions;
-    },
+  const withAsks = Object.defineProperties(f, { asks: { get: () => asks } }) as typeof f & { asks: Asks };
+  const send: DepsOf<typeof AgentTasks>['send'] = async (a, chatId, content) => {
+    if (post.failing) throw post.failing;
+    posted.push([a.id, chatId, (content as { card: object }).card]);
+    return 'om_root_' + posted.length;
+  };
+  // The agent tasks read the latest asks, which a restart of them builds again.
+  const api = agentTasksOf(withAsks, send, {
     get asks() {
       return asks;
     },
-    ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
-    app: (id) => f.topics.app(id),
-    online: f.deps.online,
-    send: async (a, chatId, content) => {
-      if (post.failing) throw post.failing;
-      posted.push([a.id, chatId, (content as { card: object }).card]);
-      return 'om_root_' + posted.length;
-    },
   });
-  const settle = () => asks.settled();
-  const close = f.close;
-  const free = async (fields: Partial<ListedAgent> = {}) => {
-    Object.assign(agent, { status: 'idle', stateSeq: agent.stateSeq + 1, ...fields });
-    await f.topics.sync(f.m, f.rt.agents);
+  const settle = async () => {
+    await f.topics.settled();
+    await asks.settled();
+    await f.topics.settled();
   };
-  await free();
+  const close = f.close;
+  const restart = f.restart;
+  // The agent of the asking topic ends the turn of its first message.
+  f.endTurn('a1');
+  await f.poll();
   f.rt.calls.length = 0;
   f.naming.length = 0;
   // What the asking topic sent to Feishu until now, its first message marked and its turn's COT done, is not what a test looks at.
   for (const sent of [f.replies, f.quotes, postedByTopics, f.reacted, f.unreacted, f.updated, f.api]) sent.length = 0;
-  const g = Object.assign(withAsks, {
+  return Object.assign(withAsks, {
     agent,
     api,
     posted,
     post,
-    free,
     settle,
     async poll() {
-      await stack.observe();
+      for (const x of f.store.data.machines) await f.runtimes.observe(x, (f.rt.hosts[x.id] ?? f.rt).agents);
       await settle();
     },
     async tick() {
-      await stack.sessions.tick();
+      await f.sessions.tick();
       await asks.tick();
+      await f.topics.tick();
       await settle();
     },
     async restartAsks(between?: () => void) {
       asks.stop();
-      await stack.rebuild();
-      between?.();
+      await restart(between);
       asks = buildAsks();
-      stack.sessions.start();
       asks.start();
       await settle();
     },
@@ -1634,7 +1696,6 @@ export async function askFixture() {
     },
     close() {
       asks.stop();
-      void stack.sessions.stop();
       close();
     },
     ask: (request: object = {}) =>
@@ -1647,20 +1708,9 @@ export async function askFixture() {
       }),
     again: (request: object = {}) => api.call(f.m, 'continue', { agent: 'a1', topic: '', text: '继续', ...request }),
     async asked() {
-      const b = f.store.data.topics.at(-1)!;
-      await f.topics.queue(b, async () => {});
-      return b;
+      await settle();
+      return f.store.data.topics.at(-1)!;
     },
-    list: () => f.rt.agents,
-    // The agent of topic b writes reply seq, which the runtime reports with the agent from then on, to a list and to a prompt alike.
-    async says(b: Topic, seq: number, text: string) {
-      (f.rt.replies[b.agent] ??= []).push({ seq, text });
-      const agent = f.rt.agents.find((x) => x.ref === b.agent);
-      if (agent) agent.replySeq = seq;
-      await f.topics.sync(f.m, g.list());
-    },
-    prompts: (agent: string) =>
-      f.rt.calls.filter((c) => c[0] === 'prompt' && c[1].agent === agent).map((c) => String(c[1].text)),
     logs: () => f.store.data.logs.filter((l) => l.kind === '话题提问').map((l) => [l.level, l.message]),
     // Every call to Feishu that sends something, of the agent tasks and of the topics: root messages, messages in a thread or in the main
     // flow, reactions added and removed, cards updated, and the requests of the COT.
@@ -1675,79 +1725,39 @@ export async function askFixture() {
       ...cotRequests,
     ],
   });
-  return g;
 }
 // The resident agent of a direct chat (see Binding.resident and resident.ts). The fixture is the owner's direct chat with the resident on,
-// in project p with configuration c; clock.now is the clock of the topics, which a test moves. Times are local times of the control plane,
-// like the 04:00 at which a session ends.
+// in project p with configuration c; clock.now is the clock of the topics and the sessions, which a test moves. Times are local times of the
+// control plane, like the 04:00 at which a context is renewed.
 export const localTime = (day: number, hour: number, minute = 0) => new Date(2026, 11, day, hour, minute).getTime();
 export const residentSetting = { projectId: 'p', agentConfigId: 'c' };
 export function residentFixture(binding: Partial<Binding> = { resident: residentSetting }) {
   const clock = { now: localTime(7, 10) };
   const f = topicFixture({ binding: { ...direct, ...binding }, now: () => clock.now });
-  return { ...f, clock };
+  return Object.assign(f, { clock });
 }
-// The agents of fixture f as a list reports them once the turn that a prompt started has ended, with stateSeq and the reply of seq
-// replySeq, if any.
-export const turnEndedList = (f: { rt: FakeRuntimes }, stateSeq: number, replySeq?: number) =>
-  list(f, { status: 'idle', stateSeq, ...(replySeq != null && { replySeq }) });
 // The prompts that agent got in fixture f, in order.
 export const promptsTo = (f: { rt: FakeRuntimes }, agent: string) =>
   f.rt.calls.filter((c) => c[0] === 'prompt' && c[1].agent === agent).map((c) => String(c[1].text));
 // norn task open, from the side of the topic that opens: the agent may name the project and the agent configuration of the new topic, and
-// Bridge tells the opening topic when the opened one ends its task, waits in the terminal, exits or cannot start. The fixture is askFixture,
-// whose direct chat, projects and configurations open can name as well. f.t is the opening topic; f.open(request) opens a topic as its
-// agent, by default in the direct chat, and resolves to the new topic once its start went through. f.agentOf(t) is the agent of topic t as
-// the runtime lists it, which a test changes before f.sync(); f.notices() are the texts that wait for the agent of f.t, and
-// f.progressLogs() the log lines of what was not given to it.
-export const openedHeading = (title: string, id: string) => `[Bridge] 你开的话题「${title}」（话题 ID ${id}）`;
-export const openedExited = (title: string, id: string) =>
-  `${openedHeading(title, id)}：Agent 意外退出了，任务还没有结束。所有者在那个话题里再发一条消息，Bridge 会重新启动它。`;
+// the session of the opening topic follows how the opened one goes (see openerTypes). The fixture is askFixture, whose direct chat,
+// projects and configurations open can name as well. f.t is the opening topic; f.open(request) opens a topic as its agent, by default in
+// the direct chat, and resolves to the new topic once its start went through.
 export async function openerFixture() {
   const f = await askFixture();
-  return {
-    ...f,
+  return Object.assign(f, {
     async open(request: object = {}) {
       await f.api.call(f.m, 'open', { agent: 'a1', title: '修登录', prompt: '把登录页的报错修掉', ...request });
       return f.asked();
     },
-    agentOf: (t: Topic) => f.rt.agents.find((x) => x.ref === t.agent)!,
-    sync: () => f.topics.sync(f.m, f.list()),
-    notices: () => (f.t.handbacks ?? []).map((h) => h.text),
-    progressLogs: () => f.store.data.logs.filter((l) => l.kind === '话题进展').map((l) => [l.level, l.message]),
-  };
+  });
 }
-// The resident agent as the topic that opens: residentFixture with the agent tasks, whose bot posts roots as om_root_<n>; f.settled(t)
-// resolves to topic t once what its queue holds is done.
+// The resident agent as the topic that opens: residentFixture with the agent tasks, whose bot posts roots as om_root_<n>.
 export function residentOpener() {
   const f = residentFixture();
-  const api = new AgentTasks(f.store, {
-    topics: f.topics,
-    lifecycle: f.topics.lifecycle,
-    adoption: f.topics.adoption,
-    handovers: f.topics.handovers,
-    tasks: f.tasks,
-    history: agentHistoryOf(f),
-    waiting: waitingOf(f),
-    runs: noRuns,
-    sessions: noSessions,
-    asks: noAsks,
-    ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
-    app: f.deps.app,
-    online: f.deps.online,
-    send: async () => 'om_root_' + f.store.data.topics.length,
-  });
-  const settled = async (t: Topic) => {
-    await f.topics.queue(t, async () => {});
-    return t;
-  };
-  return { ...f, api, settled };
+  const api = agentTasksOf(f, async () => 'om_root_' + f.store.data.topics.length);
+  return Object.assign(f, { api });
 }
-// The texts that wait in the inbox of the resident agent of fixture f, in order.
-export const waitingFor = (f: { store: Store }) =>
-  (f.store.data.residentInboxes[0]?.items ?? []).map((item) =>
-    item.kind === 'message' ? item.message.content : item.text,
-  );
 // Removes a test directory. A process that was just stopped, or a child of it, can still be writing into the directory while it goes,
 // which makes the removal fail with ENOTEMPTY or EBUSY; Node retries those two errors when it is given maxRetries, so a short wait is
 // enough. Wait for the processes of the test to exit before calling this; the retries only cover what that cannot.

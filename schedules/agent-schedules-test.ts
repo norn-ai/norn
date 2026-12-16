@@ -5,24 +5,43 @@ import path from 'node:path';
 import { Store } from '../store/core.ts';
 import { Schedules } from './schedules.ts';
 import { AgentSchedules } from './agent-schedules.ts';
+import { ownerLookup } from '../sessions/owners.ts';
 import type { Machine, Schedule } from '../store/state.ts';
 import type { Click } from '../feishu/request-cards.ts';
 import type { CardActionEvent } from '@larksuite/channel';
 import {
   agentFixture,
-  agentSpecsOf,
   allowed,
   assert,
   at,
   cardOf,
   daily,
   type DepsOf,
+  fixtureApp,
   later,
   loose,
   plainText,
+  refOf,
   route,
   scheduleLogs,
 } from '../testing/fixtures.ts';
+// The agent schedules over a schedule fixture, whose holders of agents are the topics and the runs, as server.ts has them. The fixture's
+// own lookup asks f.deps.ownerOf, which is that very lookup once f.deps is the deps of the agent schedules (as is its updateCard), so both are given here.
+function agentsFixture(options?: Parameters<typeof agentFixture>[0]) {
+  const f = agentFixture(options);
+  f.deps.ownerOf = ownerLookup([
+    (machineId, ref) => f.topics.holding(machineId, ref),
+    (machineId, ref) => f.schedules.holding(machineId, ref),
+  ]);
+  f.deps.updateCard = (...args) => f.topics.deps.updateCard(...args);
+  return f;
+}
+// A topic of the fixture whose thread starts at messageId, once its agent is started.
+async function openTopic(f: ReturnType<typeof agentsFixture>, messageId: string) {
+  const t = await f.open(messageId);
+  await f.settle();
+  return t;
+}
 // A click as the SDK reports it (see Platforms.cardAction) and Bridge reads it.
 type Clicked = Click & CardActionEvent;
 const weekdays930 = { cron: '30 9 * * 1-5', timeZone: 'Asia/Shanghai', task: '总结昨天的提交', mode: 'run' };
@@ -63,11 +82,11 @@ const newTopicMode = plainText(
   ),
   intoThisMode = plainText('模式：发进这个话题。每次运行把任务发给这个话题里的 Agent');
 const boundTo = plainText('会话绑定：个人助手');
-test('an agent is known by the machine whose client passed its request on and by its reference: a ready topic there whose agent is still linked; any other agent, machine or topic is refused, and a topic whose agent is gone ends', async () => {
+test('an agent is known by the machine whose client passed its request on and by its reference: an open topic there whose session holds the agent; any other agent, machine or topic is refused, and a topic whose session closed is refused too', async () => {
   const other: Machine = { id: 'm2', name: 'machine-a', enabled: true };
-  const f = agentFixture({ machines: [other] });
+  const f = agentsFixture({ machines: [other] });
   try {
-    const t = await f.open('om_1');
+    const t = await openTopic(f, 'om_1');
     assert.deepEqual(await f.call('list'), { binding: { id: 'b', name: '个人助手' }, topicId: t!.id, schedules: [] });
     const notTopic = /这个 Agent 不属于任何进行中的飞书话题/;
     // The same pane on another machine is another agent, whatever machine the request names.
@@ -75,8 +94,8 @@ test('an agent is known by the machine whose client passed its request on and by
       [f.m, {}, /缺少 Agent 的引用/],
       [f.m, { agent: '' }, /缺少 Agent 的引用/],
       [f.m, { agent: 'w1:p9' }, notTopic],
-      [other, { agent: t!.agent }, notTopic],
-      [other, { agent: t!.agent, machine: 'machine-b', machineId: 'm' }, notTopic],
+      [other, { agent: refOf(f, t) }, notTopic],
+      [other, { agent: refOf(f, t), machine: 'machine-b', machineId: 'm' }, notTopic],
     ] satisfies [Machine, object, RegExp][])
       await assert.rejects(f.agents.call(m, 'list', request), error, JSON.stringify(request));
     for (const request of [null, [], 'list'])
@@ -85,24 +104,26 @@ test('an agent is known by the machine whose client passed its request on and by
     f.m.enabled = false;
     await assert.rejects(f.call('list'), /Bridge 已断开机器 machine-b 的桥接/);
     f.m.enabled = true;
-    // The agent is no longer claimed: the topic ends, and the agent is refused.
-    f.rt.agents[0].claimed = false;
+    // The session of the topic closes: the topic ends quietly, and the agent is refused.
+    const agent = { agent: refOf(f, t) };
+    await f.sessions.close(t.session!);
+    await f.settle();
     f.replies.length = 0;
-    await assert.rejects(f.call('list'), notTopic);
+    await assert.rejects(f.agents.call(f.m, 'list', agent), notTopic);
     assert.equal(t!.state, 'closed');
     assert.deepEqual(f.replies, []);
-    await assert.rejects(f.call('list'), notTopic);
+    await assert.rejects(f.agents.call(f.m, 'list', agent), notTopic);
   } finally {
     f.close();
   }
 });
 test('norn schedule is refused to the agent of a background ask, which has no thread for its cards', async () => {
-  const f = agentFixture();
+  const f = agentsFixture();
   try {
-    const t = await f.open('om_1');
-    const topicsOwner = f.topics.ownerOf;
-    f.topics.ownerOf = (machineId, ref) =>
-      ref === t.agent ? { kind: 'ask', session: 'ask-1' } : topicsOwner(machineId, ref);
+    const t = await openTopic(f, 'om_1');
+    const holders = f.deps.ownerOf;
+    f.deps.ownerOf = (machineId, ref) =>
+      ref === refOf(f, t) ? { kind: 'ask', session: 'ask-1' } : holders(machineId, ref);
     for (const op of ['list', 'add', 'send'])
       await assert.rejects(f.call(op, weekdays930), /norn schedule 不能在后台会话里用.*写进回复/s, op);
     assert.deepEqual(f.replies, []);
@@ -112,10 +133,10 @@ test('norn schedule is refused to the agent of a background ask, which has no th
   }
 });
 test("list, runs, pause, resume and remove act at once on the schedules of the binding of the agent's topic, named by their id or its first characters; another binding's schedules do not exist for it", async () => {
-  const f = agentFixture();
+  const f = agentsFixture();
   try {
-    const t = await f.open('om_1'),
-      other = await f.open('om_2');
+    const t = await openTopic(f, 'om_1'),
+      other = await openTopic(f, 'om_2');
     f.at('2026-11-06T10:00:00+08:00');
     f.store.data.bindings.push({ ...route, id: 'b2', chatId: 'oc_2' });
     const s = f.schedules.add({ ...daily, cron: '30 9 * * 1-5' }),
@@ -183,9 +204,9 @@ test("list, runs, pause, resume and remove act at once on the schedules of the b
   }
 });
 test("an agent submits a schedule as a card in its topic's thread that shows it in plain words with its next runs, the task, the mode and the binding; only 确认 adds it, and the card then shows the outcome without buttons", async () => {
-  const f = agentFixture();
+  const f = agentsFixture();
   try {
-    const t = await f.open('om_1');
+    const t = await openTopic(f, 'om_1');
     f.at('2026-11-06T10:00:00+08:00');
     f.replies.length = 0;
     const r = await f.call('add', { ...weekdays930, task: ' 总结昨天的提交\n' }),
@@ -269,9 +290,9 @@ test("an agent submits a schedule as a card in its topic's thread that shows it 
   }
 });
 test("取消 drops a submitted schedule, a mode into schedule goes into the agent's own topic, and a card whose topic has ended by then adds nothing; a click without a proposal behind it does nothing", async () => {
-  const f = agentFixture();
+  const f = agentsFixture();
   try {
-    const t = await f.open('om_1');
+    const t = await openTopic(f, 'om_1');
     f.at('2026-11-06T10:00:00+08:00');
     await f.call('add', weekdays930);
     const first = t!.proposal;
@@ -303,7 +324,7 @@ test("取消 drops a submitted schedule, a mode into schedule goes into the agen
     // The topic ends while its card waits: confirming adds nothing and the card says why.
     await f.call('add', { ...weekdays930, mode: 'into', task: '再看一次' });
     const late = t!.proposal;
-    await f.topics.lifecycle.end(allowed, t, '结束', 'Agent 会话已退出');
+    await f.topics.lifecycle.end(t, '结束', 'Agent 会话已退出');
     assert.deepEqual(f.click(late!.id, 'confirm'), {
       toast: { type: 'error', content: '没有生效：该话题当前没有运行中的 Agent 会话，不能添加发进这个话题的定时任务' },
     });
@@ -321,10 +342,10 @@ test("取消 drops a submitted schedule, a mode into schedule goes into the agen
       ]),
     ]);
     // Mode run does not need the topic.
-    const n = await f.open('om_2');
+    const n = await openTopic(f, 'om_2');
     await f.call('add', weekdays930, n);
     const later = n!.proposal;
-    await f.topics.lifecycle.end(allowed, n, '结束', 'Agent 会话已退出');
+    await f.topics.lifecycle.end(n, '结束', 'Agent 会话已退出');
     f.click(later!.id, 'confirm');
     await f.drawn();
     assert.deepEqual(
@@ -347,7 +368,7 @@ test("取消 drops a submitted schedule, a mode into schedule goes into the agen
         label,
       );
     // Another app does not reach the topic's card.
-    const o = await f.open('om_3');
+    const o = await openTopic(f, 'om_3');
     await f.call('add', weekdays930, o);
     assert.deepEqual(
       f.agents.click({ ...allowed, id: 'a2' }, {
@@ -364,23 +385,23 @@ test("取消 drops a submitted schedule, a mode into schedule goes into the agen
   }
 });
 test('AgentSchedules rejects legacy mode new with upgrade guidance and routes send to active topic-less runs only', async () => {
-  const f = agentFixture();
+  const f = agentsFixture();
   try {
-    const t = await f.open('om_1');
+    const t = await openTopic(f, 'om_1');
     await assert.rejects(
       f.call('add', { ...weekdays930, mode: 'new' }, t),
       /模式 new 已改为 run（独立运行，不开飞书话题；有需要通知的内容时由 Agent 用 norn schedule send 发消息）/,
     );
     // Topic agent cannot call norn schedule send
     await assert.rejects(
-      f.agents.call(f.m, 'send', { agent: t!.agent, text: 'hello' }),
+      f.agents.call(f.m, 'send', { agent: refOf(f, t), text: 'hello' }),
       /当前 Agent 不是正在运行的独立定时任务/,
     );
     // Active schedule run agent CAN call norn schedule send
     f.at('2026-11-06T09:00:00+08:00');
     f.schedules.add({ ...daily, cron: '*/5 * * * *' });
     f.at('2026-11-06T09:05:00+08:00');
-    await f.schedules.tick();
+    await f.tick();
     // The agent of the run is the one that started last.
     const runAgent = f.rt.agents.at(-1)!.ref;
     const res = await f.agents.call(f.m, 'send', { agent: runAgent, text: '巡检发现异常' });
@@ -390,10 +411,10 @@ test('AgentSchedules rejects legacy mode new with upgrade guidance and routes se
   }
 });
 test('a topic has one card waiting at a time: another submission is refused until the card is clicked or expires after 30 minutes, when the card shows that it expired; other topics have their own', async () => {
-  const f = agentFixture();
+  const f = agentsFixture();
   try {
-    const t = await f.open('om_1'),
-      u = await f.open('om_2');
+    const t = await openTopic(f, 'om_1'),
+      u = await openTopic(f, 'om_2');
     f.at('2026-11-06T10:00:00+08:00');
     const s = f.schedules.add(daily);
     await f.call('add', weekdays930);
@@ -456,9 +477,9 @@ test('a topic has one card waiting at a time: another submission is refused unti
   }
 });
 test('a submission that is invalid, too long for its card or whose card cannot be posted is refused, and leaves nothing waiting', async () => {
-  const f = agentFixture();
+  const f = agentsFixture();
   try {
-    const t = await f.open('om_1');
+    const t = await openTopic(f, 'om_1');
     f.at('2026-11-06T10:00:00+08:00');
     f.replies.length = 0;
     for (const [fields, error] of [
@@ -475,7 +496,7 @@ test('a submission that is invalid, too long for its card or whose card cannot b
       await assert.rejects(f.call('add', { ...weekdays930, ...fields }), error, JSON.stringify(fields).slice(0, 40));
     assert.deepEqual(f.replies, []);
     assert.equal('proposal' in t!, false);
-    f.topics.reply = async () => {
+    f.topics.deps.reply = async () => {
       throw Error('飞书未连接');
     };
     await assert.rejects(f.call('add', weekdays930), /确认卡片没有发出去，请稍后重试/);
@@ -487,9 +508,9 @@ test('a submission that is invalid, too long for its card or whose card cannot b
   }
 });
 test('an agent changes the time or the task of a schedule through a card that shows what it was; confirming changes it unless it was removed meanwhile', async () => {
-  const f = agentFixture();
+  const f = agentsFixture();
   try {
-    const t = await f.open('om_1');
+    const t = await openTopic(f, 'om_1');
     f.at('2026-11-06T10:00:00+08:00');
     const s = f.schedules.add({ ...daily, cron: '0 9 * * *' });
     f.replies.length = 0;
@@ -548,12 +569,12 @@ test('an agent changes the time or the task of a schedule through a card that sh
   }
 });
 test('a click that comes before the post of its card has resolved draws the card it came from', async () => {
-  const f = agentFixture();
+  const f = agentsFixture();
   try {
-    await f.open('om_1');
+    await openTopic(f, 'om_1');
     f.at('2026-11-06T10:00:00+08:00');
     let posted: ((id: string) => void) | undefined;
-    f.topics.reply = () =>
+    f.topics.deps.reply = () =>
       new Promise<string>((r) => {
         posted = r;
       });
@@ -574,26 +595,25 @@ test('a click that comes before the post of its card has resolved draws the card
   }
 });
 test('a card waiting for its click survives a restart of Bridge: the click is answered from the state file', async () => {
-  const f = agentFixture();
+  const f = agentsFixture();
   try {
-    await f.open('om_1');
+    await openTopic(f, 'om_1');
     f.at('2026-11-06T10:00:00+08:00');
     await f.call('add', weekdays930);
     const id = f.store.data.topics[0].proposal!.id;
-    const { store, topics } = f.restart(),
-      schedules = new Schedules(store, {
-        topics,
-        lifecycle: topics.lifecycle,
-        sessions: f.sessions,
-        agents: agentSpecsOf({ topics, store }),
-        askModel: topics.askModel,
-        machine: topics.machine,
-        online: topics.online,
-        app: f.deps.app,
-        send: async () => 'om_post',
-        members: async () => [],
-        now: f.deps.now,
-      });
+    const { store, topics } = await f.restart();
+    const schedules = new Schedules(store, {
+      topics,
+      sessions: f.sessions,
+      agents: f.agentSpecs,
+      askModel: topics.deps.askModel,
+      machine: topics.deps.machine,
+      online: topics.deps.online,
+      app: fixtureApp,
+      send: async () => 'om_post',
+      members: async () => [],
+      now: () => f.clock.now,
+    });
     const agents = new AgentSchedules(store, { ...f.deps, topics, schedules });
     assert.deepEqual(f.click(id, 'confirm', 'ou_user', agents), {
       toast: { type: 'success', content: '定时任务已生效' },

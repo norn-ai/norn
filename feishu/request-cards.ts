@@ -1,8 +1,8 @@
 import crypto from 'node:crypto';
 import type { CardActionEvent } from '@larksuite/channel';
 import { hideAddressesInPlainText } from './card-text.ts';
-import type { AgentRequest, Decision, Question, RequestAnswer } from '../machines/runtime.ts';
-// Feishu cards (JSON 2.0) for the requests an agent waits on (see AgentRequest in runtime.ts), and the answers read back from their clicks
+import type { AgentRequest, Answer, Decision, RequestQuestion } from '../machines/agent-runtime.ts';
+// Feishu cards (JSON 2.0) for the requests an agent waits on (see AgentRequest in agent-runtime.ts), and the answers read back from their clicks
 // (see Topics.click). Text from the agent is shown as plain text, never as markdown.
 // What a submitted form holds, by the names of its elements (see SDK's CardActionEvent).
 export type Form = NonNullable<CardActionEvent['action']['formValue']>;
@@ -11,7 +11,7 @@ export type Form = NonNullable<CardActionEvent['action']['formValue']>;
 // chat-bindings.ts) and of the card of a message drafted to send as the owner (see draftCard in outbound-cards.ts).
 export type ButtonValue = {
   bind?: true;
-  request?: number;
+  request?: string;
   check?: string;
   render?: number;
   decision?: Decision;
@@ -38,7 +38,8 @@ const refused = '用户在飞书中拒绝了这次操作';
 export const title = (r: AgentRequest) => (r.kind === 'question' ? 'Agent 提问' : '权限确认 · ' + r.toolName);
 // What a card shows. A runtime may count request ids from 1 again after a restart, as herdr does, so an id alone can name another request.
 // The fields go in the order and the places that they had before the runtime interface, so that the cards of permissions posted then keep
-// their check; those of questions, whose questions changed shape, are drawn again once they are clicked (see RequestCards.settle).
+// their check; those of questions, whose questions changed shape, are drawn again once they are clicked (see #settle in
+// topics/request-cards.ts).
 export function check(r: AgentRequest) {
   const choices = r.kind === 'question' ? [undefined, r.questions] : [r.decisions, undefined];
   const shown = [r.kind, r.toolName, r.description, r.inputPreview, ...choices];
@@ -104,7 +105,7 @@ function choice(form: Form | undefined, i: number) {
 export const answered = (n: unknown, form: Form | undefined) =>
   Array.from({ length: Number(n) || 0 }, (_, i) => choice(form, i)).every((c) => c.other || c.picked.length);
 // A question without options has only the 其他 input.
-function question(q: Question, i: number, form?: Form) {
+function question(q: RequestQuestion, i: number, form?: Form) {
   const c = choice(form, i),
     list = q.options,
     options = list.map((o, j) => option(o.label, String(j)));
@@ -114,7 +115,7 @@ function question(q: Question, i: number, form?: Form) {
   ].join('\n');
   const menu = !list.length
     ? []
-    : q.multiSelect
+    : q.multiple
       ? [
           {
             tag: 'multi_select_static',
@@ -146,12 +147,12 @@ export function pending(r: AgentRequest, render: number, form?: Form) {
     return card(title(r), 'blue', [
       submitForm(
         'answers',
-        r.questions.flatMap((q, i) => question(q, i, form)),
+        (r.questions ?? []).flatMap((q, i) => question(q, i, form)),
         '提交',
-        { ...value, questions: r.questions.length },
+        { ...value, questions: r.questions?.length ?? 0 },
       ),
     ]);
-  const buttons = r.decisions
+  const buttons = (r.decisions ?? [])
     .filter((d) => decisions[d])
     .map((d) => ({
       tag: 'column',
@@ -172,29 +173,29 @@ export function pending(r: AgentRequest, render: number, form?: Form) {
 }
 // The answer a click gives request r: a decision, with the message that tells the agent that the person refused in Feishu for deny; or
 // the answers, a list of strings per question text. Null for a decision the request does not offer or a question left unanswered.
-export function answerOf(r: AgentRequest, { value, formValue }: Click['action']): RequestAnswer | null {
+export function answerOf(r: AgentRequest, { value, formValue }: Click['action']): Answer | null {
   if (r.kind !== 'question') {
     const d = value?.decision;
-    if (!d || !r.decisions.includes(d) || !decisions[d]) return null;
+    if (!d || !r.decisions?.includes(d) || !decisions[d]) return null;
     return d === 'deny' ? { decision: d, message: refused } : { decision: d };
   }
   const answers: Record<string, string[]> = {};
-  for (const [i, q] of r.questions.entries()) {
+  for (const [i, q] of (r.questions ?? []).entries()) {
     const c = choice(formValue, i),
       labels = c.other ? [c.other] : c.picked.map((j) => q.options[j]?.label).filter((x): x is string => Boolean(x));
     if (!labels.length) return null;
-    answers[q.question] = q.multiSelect ? labels : labels.slice(0, 1);
+    answers[q.question] = q.multiple ? labels : labels.slice(0, 1);
   }
   return { answers };
 }
 // The card once someone answered from Feishu: the answer and who gave it, without buttons.
-export function settled(r: AgentRequest, a: RequestAnswer, openId: string) {
+export function settled(r: AgentRequest, a: Answer, openId: string) {
   if ('decision' in a) {
     const d = decisions[a.decision];
     return card(title(r), d.template, [...describe(r), by(d.done, openId)]);
   }
   // Answers come only for a question (see answerOf).
-  const questions = r.kind === 'question' ? r.questions : [];
+  const questions = r.kind === 'question' ? (r.questions ?? []) : [];
   return card(title(r), 'green', [
     ...questions.map((q) => plain(`${q.question}\n回答：${a.answers[q.question].join('、')}`)),
     by('已回答', openId),

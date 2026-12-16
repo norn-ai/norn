@@ -6,8 +6,10 @@ import { after, test } from 'node:test';
 import { Store } from '../store/core.ts';
 import type { TranscriptResult } from '../machines/link.ts';
 import type { App, Machine, Topic } from '../store/state.ts';
+import type { ConsoleTopicDetail } from '../server/console-state.ts';
 import { Tasks } from '../tasks/task-core.ts';
 import { TopicDetail } from './topic-detail.ts';
+import { topicFixture } from '../testing/fixtures.ts';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-topic-detail-test-'));
 after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -62,13 +64,10 @@ function setup(name: string) {
       chatId: 'oc_chat1',
       rootId: 'om_root1',
       machineId: 'm1',
-      agent: 'w1:p1',
-      agentName: 'agent-1',
       title: '排查接口超时',
-      state: 'ready',
+      state: 'open',
       error: '',
       messageIds: [],
-      replySeq: 0,
       reactions: [],
       cards: [],
       createdAt: 1700000000000,
@@ -76,14 +75,18 @@ function setup(name: string) {
       agentConfigId: 'c1',
       branch: 'fix/timeout',
       cwd: '/work/repo',
-      session: { agent: 'claude', id: '0c5e9b66-72a5-4c53-8d1a-52d129be308d' },
+      session: 't1',
+      conversation: '0c5e9b66-72a5-4c53-8d1a-52d129be308d',
       ...overrides,
     };
     store.data.topics.push(topic);
     return topic;
   }
 
-  return { dir, store, tasks, machine, app, addTopic, close: () => tasks.close() };
+  // The topics of the detail, which know the conversation of a topic's agent from its session: here it is the one that the record kept.
+  const topics = { conversationOf: async (t: Topic) => t.conversation };
+
+  return { dir, store, tasks, machine, app, addTopic, topics, close: () => tasks.close() };
 }
 
 test('returns task, location, Feishu thread link, and transcript for a running topic', async () => {
@@ -94,6 +97,7 @@ test('returns task, location, Feishu thread link, and transcript for a running t
     const calls: unknown[] = [];
     const detail = new TopicDetail(f.store, {
       tasks: f.tasks,
+      topics: f.topics,
       getMessage: async (_app, messageId) => {
         assert.equal(messageId, 'om_root1');
         return { thread_id: 'omt_thread1' };
@@ -116,7 +120,9 @@ test('returns task, location, Feishu thread link, and transcript for a running t
     assert.deepEqual(calls, [
       ['m1', { kind: 'claude', sessionId: '0c5e9b66-72a5-4c53-8d1a-52d129be308d', cwd: '/work/repo', limit: 100 }],
     ]);
-    assert.deepEqual(answer.body, {
+    // The detail still has an agent field, empty now that a topic names no agent of the runtime; the console reads the session instead.
+    const { agent, ...body } = answer.body as ConsoleTopicDetail;
+    assert.deepEqual(body, {
       id: 't1',
       title: '排查接口超时',
       state: 'ready',
@@ -127,8 +133,7 @@ test('returns task, location, Feishu thread link, and transcript for a running t
       projectName: '示例项目',
       agentConfigName: '主配置',
       machineName: 'cpu1',
-      agentName: 'agent-1',
-      agent: 'w1:p1',
+      agentName: 'feishu-t1',
       kind: 'claude',
       branch: 'fix/timeout',
       adopted: false,
@@ -160,18 +165,20 @@ test('reads transcript for closed topics and adopted topics via session id', asy
       state: 'closed',
       endedAt: 1700000060000,
       taskId: task.id,
-      session: { agent: 'codex', id: '11111111-1111-1111-1111-111111111111' },
+      conversation: '11111111-1111-1111-1111-111111111111',
     });
     f.addTopic({
       id: 't-adopted',
-      state: 'ready',
+      state: 'open',
       session: undefined,
-      adopted: { kind: 'agy', session: '22222222-2222-2222-2222-222222222222' },
+      conversation: '22222222-2222-2222-2222-222222222222',
+      adopted: { kind: 'agy' },
     });
 
     const seen: unknown[] = [];
     const detail = new TopicDetail(f.store, {
       tasks: f.tasks,
+      topics: f.topics,
       getMessage: async () => undefined,
       readTranscript: async (_m, params): Promise<TranscriptResult> => {
         seen.push([params.kind, params.sessionId]);
@@ -189,7 +196,7 @@ test('reads transcript for closed topics and adopted topics via session id', asy
     assert.equal((adopted.body as { adopted: boolean }).adopted, true);
     assert.equal((adopted.body as { kind?: string }).kind, 'agy');
     assert.deepEqual(seen, [
-      ['codex', '11111111-1111-1111-1111-111111111111'],
+      ['claude', '11111111-1111-1111-1111-111111111111'],
       ['agy', '22222222-2222-2222-2222-222222222222'],
     ]);
   } finally {
@@ -201,13 +208,14 @@ test('handles no session, missing transcript file, offline machine, read errors,
   const f = setup('edge-cases');
   try {
     f.app.domain = 'lark';
-    f.addTopic({ id: 't-no-session', session: undefined });
+    f.addTopic({ id: 't-no-session', conversation: undefined });
     f.addTopic({ id: 't-missing-file' });
     f.addTopic({ id: 't-offline' });
     f.addTopic({ id: 't-error' });
 
     const detail = new TopicDetail(f.store, {
       tasks: f.tasks,
+      topics: f.topics,
       getMessage: async () => {
         throw Error('feishu api down');
       },
@@ -244,6 +252,38 @@ test('handles no session, missing transcript file, offline machine, read errors,
 
     const notFound = await detail.get('unknown-id');
     assert.equal(notFound.status, 404);
+  } finally {
+    f.close();
+  }
+});
+
+test('the transcript of a topic is read from the conversation that its session reports, and from the one the topic kept after its session closed', async () => {
+  const f = topicFixture();
+  try {
+    await f.send({ messageId: 'om_1', content: 'one' });
+    await f.settle();
+    const read: string[] = [];
+    const detail = new TopicDetail(f.store, {
+      tasks: f.tasks,
+      topics: f.topics,
+      getMessage: async () => undefined,
+      readTranscript: async (_m, params): Promise<TranscriptResult> => {
+        read.push(params.sessionId);
+        return { found: true, incomplete: false, entries: [] };
+      },
+    });
+    const t = f.store.data.topics[0];
+    await detail.get(t.id);
+    assert.deepEqual(read, [], 'no conversation yet');
+    f.agentOf('a1').session = 's-1';
+    await f.poll();
+    await detail.get(t.id);
+    assert.deepEqual(read, ['s-1']);
+    await f.sessions.close(t.session!);
+    await f.settle();
+    assert.equal(t.state, 'closed');
+    await detail.get(t.id);
+    assert.deepEqual(read, ['s-1', 's-1']);
   } finally {
     f.close();
   }

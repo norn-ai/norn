@@ -1,15 +1,10 @@
 import test from 'node:test';
 import { Store } from '../store/core.ts';
 import { card } from '../feishu/request-cards.ts';
-import type { FakeRuntimes } from '../testing/fake-runtime.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
-import { allowed, assert, notice, selfBindFixture } from '../testing/fixtures.ts';
-// The runtime operations of fixture f as [machine id, operation, params].
-const callsOn = (f: { rt: FakeRuntimes }) => f.rt.calls.map((c, i) => [f.rt.machines[i], ...c]);
+import { allowed, assert, notice, refOf, selfBindFixture } from '../testing/fixtures.ts';
 const claudeChoice = { machine: 'm', agent: 'w2:p1', kind: 'claude', name: 'review', session: 's-claude' },
   codexChoice = { machine: 'm', agent: 'w2:p2', kind: 'codex' };
-const adoptLogs = (f: { store: Store }) =>
-  f.store.data.logs.filter((l) => l.kind === '话题接管').map((l) => [l.level, l.message]);
 test('norn task chats lists the bound chats with their kind and whether they are enabled, for any agent of a pane on a connected machine', async () => {
   const f = await selfBindFixture();
   try {
@@ -30,18 +25,13 @@ test('norn task chats lists the bound chats with their kind and whether they are
 test('norn task bind posts the root through the bot, turns on remote answers and links a ready topic to the pane like an adoption from a card, marked adopted with the agent kind and session and without a picker, with the intro and the latest reply in its thread', async () => {
   const f = await selfBindFixture();
   try {
-    f.rt.calls.length = 0;
-    f.rt.machines.length = 0;
     f.replies.length = 0;
     const answer = await f.bind({});
     assert.deepEqual(f.posted, [['a', 'oc_1', notice('Agent：整理周报').card]]);
-    assert.deepEqual(callsOn(f), [
-      ['m', 'list', {}],
-      ['m', 'claim', { agent: 'w2:p1' }],
-      ['m', 'replies', { agent: 'w2:p1', after: 1 }],
-    ]);
     const t = f.topic('om_root_1')!,
-      { id, createdAt, messageIds, taskId, ...rest } = t;
+      { id, createdAt, messageIds, taskId, session, ...rest } = t;
+    // The first session of a topic carries the topic's id.
+    assert.equal(session, id);
     assert.deepEqual(answer, { topicId: id, chat: '个人助手', title: '整理周报', rootMessageId: 'om_root_1' });
     assert.equal(f.tasks.get(taskId!).goal, '整理周报');
     assert.deepEqual(messageIds, ['om_root_1']);
@@ -51,17 +41,16 @@ test('norn task bind posts the root through the bot, turns on remote answers and
       chatId: 'oc_1',
       rootId: 'om_root_1',
       machineId: 'm',
-      agent: 'w2:p1',
-      agentName: '示例重构',
+      cwd: '/home/someone/code/webapp',
+      conversation: 's-claude',
       title: '整理周报',
-      state: 'ready',
+      state: 'open',
       error: '',
-      replySeq: 2,
       reactions: [],
       cards: [],
-      adopted: { kind: 'claude', session: 's-claude' },
+      adopted: { kind: 'claude' },
     });
-    assert.equal(new Store(f.dir).data.topics.find((x) => x.id === id)!.state, 'ready');
+    assert.equal(new Store(f.dir).data.topics.find((x) => x.id === id)!.state, 'open');
     assert.equal(f.rt.agents.find((a) => a.ref === 'w2:p1')!.claimed, true);
     assert.deepEqual(
       f.replies.map((r) => [r[2], JSON.stringify(r[3]).includes('已接管 machine-b 上的 Claude · 示例重构')]),
@@ -70,12 +59,12 @@ test('norn task bind posts the root through the bot, turns on remote answers and
         ['om_root_1', false],
       ],
     );
-    assert.deepEqual(adoptLogs(f).at(-1), ['info', '个人助手：已接管 machine-b 上的 示例重构']);
     // The pane is held now: norn task and norn message find the topic by it, and /release ends it like any adopted topic.
     assert.equal((await f.topics.caller(f.m, { agent: 'w2:p1' }, 'norn task')).id, id);
     await f.send({ messageId: 'om_rel', rootId: 'om_root_1', content: '/release' });
     assert.equal(t.state, 'closed');
     assert.deepEqual(f.rt.calls.at(-1), ['release', { agent: 'w2:p1' }]);
+    assert.equal(f.rt.agents.find((a) => a.ref === 'w2:p1')!.claimed, false);
   } finally {
     f.close();
   }
@@ -141,21 +130,15 @@ test('norn task bind refuses with a reason the agent can act on, and changes not
     f.close();
   }
 });
-test('norn task bind where the bot cannot post leaves no topic, releases the claim again and says the bot could not post', async () => {
+test('norn task bind where the bot cannot post leaves no topic, does not take the agent over and says the bot could not post', async () => {
   const f = await selfBindFixture();
   try {
     f.post.failing = Error('机器人不在群里');
     const before = f.store.data.topics.length;
     await assert.rejects(f.bind({}), /机器人未能在这个聊天里发消息：机器人不在群里/);
     assert.equal(f.store.data.topics.length, before);
-    assert.deepEqual(
-      f.rt.calls.filter((c) => ['claim', 'release'].includes(c[0])),
-      [
-        ['claim', { agent: 'w2:p1' }],
-        ['release', { agent: 'w2:p1' }],
-      ],
-    );
-    assert.equal(f.topics.adoption.held('m', 'w2:p1'), false);
+    assert.equal(f.rt.agents.find((a) => a.ref === 'w2:p1')!.claimed, false);
+    assert.equal(f.topics.deps.ownerOf('m', 'w2:p1'), undefined);
     f.post.failing = null;
     assert.equal((await f.bind({})).rootMessageId, 'om_root_1');
   } finally {
@@ -174,7 +157,10 @@ test('two binds for one pane at once make one topic and one root message: the ot
     assert.match(String((results[1] as PromiseRejectedResult).reason.message), /已经属于一个飞书话题/);
     assert.equal(f.posted.length, 1);
     assert.equal(f.rt.calls.filter((c) => c[0] === 'claim').length, 1);
-    assert.equal(f.store.data.topics.filter((t) => t.agent === 'w2:p1' && t.state === 'ready').length, 1);
+    assert.deepEqual(
+      f.store.data.topics.filter((t) => t.state === 'open' && t.adopted).map((t) => refOf(f, t)),
+      ['w2:p1'],
+    );
   } finally {
     f.close();
   }
@@ -187,8 +173,7 @@ test("norn task bind in a pane whose agent session an earlier topic adopted cont
     await f.send({ messageId: 'om_rel', rootId: 'om_cmd', content: '/release' });
     await f.bind({});
     const two = f.topic('om_root_1')!;
-    assert.deepEqual([two.state, two.taskId], ['ready', task]);
-    assert.match(adoptLogs(f).at(-1)![1], /已接管 machine-b 上的 示例重构.*延续/);
+    assert.deepEqual([two.state, two.taskId], ['open', task]);
     f.tasks.end(task, 'achieved', '好了');
     await f.send({ messageId: 'om_rel2', rootId: 'om_root_1', content: '/release' });
     await f.bind({ title: '再来一次' });

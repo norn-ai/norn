@@ -1,6 +1,6 @@
 import { clip } from './request-cards.ts';
 import type { OpenApi } from './platform.ts';
-import type { ToolCall } from '../machines/runtime.ts';
+import type { ToolEvent } from '../machines/agent-runtime.ts';
 // Feishu COT messages, which show an agent's turn under the message that started it in a topic thread: its status and a step per tool call
 // (see Cot.open). The three calls are not in the SDK: request(options) calls an OpenAPI and resolves to its data (see openApi in
 // platform.ts). A COT is {cotId, messageId}; what it shows is a list of AG-UI events, each sent with the event's JSON as content.
@@ -68,29 +68,27 @@ const icons: [string, RegExp][] = [
   ['write', /edit|write|patch|replace/],
 ];
 const icon = (name: string) => icons.find(([, pattern]) => pattern.test(name.toLowerCase()))?.[0] || 'default';
-// The steps of the tool call events of an agent (see ToolCall in runtime.ts), in their order: a start opens the step of its call, labelled
-// by its title or else its tool name, and an end closes it as done or failed. No output of a tool is shown.
-export const steps = (calls: ToolCall[]) =>
-  calls.flatMap((c) =>
-    c.phase === 'start'
-      ? [
-          event('TOOL_CALL_START', {
-            toolCallId: c.callId,
-            toolCallName: c.toolName,
-            title: clip(c.title || c.toolName, 200),
-            icon: icon(c.toolName),
-          }),
-          event('TOOL_CALL_END', { toolCallId: c.callId }),
-        ]
-      : c.phase === 'end'
-        ? [
-            event('TOOL_CALL_RESULT', {
-              messageId: 'result-' + c.callId,
-              toolCallId: c.callId,
-              role: 'tool',
-              content: c.failed ? '失败' : '完成',
-              isError: c.failed,
-            }),
-          ]
-        : [],
-  );
+// The step of a tool event of an agent (see ToolEvent in agent-runtime.ts): a start opens the step of its call, labelled by its title or
+// else its tool name, and an end closes it as done or failed. No output of a tool is shown.
+export function step(e: ToolEvent) {
+  if (e.phase === 'start') {
+    return [
+      event('TOOL_CALL_START', {
+        toolCallId: e.call,
+        toolCallName: e.name,
+        title: clip(e.title || e.name, 200),
+        icon: icon(e.name),
+      }),
+      event('TOOL_CALL_END', { toolCallId: e.call }),
+    ];
+  }
+  return [
+    event('TOOL_CALL_RESULT', {
+      messageId: 'result-' + e.call,
+      toolCallId: e.call,
+      role: 'tool',
+      content: e.failed ? '失败' : '完成',
+      isError: Boolean(e.failed),
+    }),
+  ];
+}

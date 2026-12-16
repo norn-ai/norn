@@ -320,6 +320,44 @@ test('an exit of the process does not end the session: the next input starts the
   }
 });
 
+test('a session opened to resume a conversation starts a new one when the resume fails, and later starts follow the conversation that the agent reports, never the one it could not resume', async () => {
+  const f = sessionFixture();
+  try {
+    const resuming: SessionSpec = {
+      ...spec,
+      agent: { machine: 'm', start: { kind: 'claude', cwd: '/w/run', title: '修复登录', resume: 'conv-old' } },
+    };
+    f.runtime.startFailures.push(startFailed());
+    const { session } = await f.sessions().open(resuming);
+    await f.sessions().subscribe(session, { external: 'run' }, allTypes);
+    f.runtime.emit('p1', { type: 'resume', resume: 'conv-new' });
+    await f.sessions().send(session, { id: 'i1', text: '第一条' });
+    await f.settle();
+    endTurn(f, 'p1', '做完了');
+    await f.settle();
+
+    // The agent exits; the next input starts it again on the new conversation, and on none when that fails.
+    f.runtime.exit('p1');
+    await f.settle();
+    f.runtime.startFailures.push(startFailed());
+    await f.sessions().send(session, { id: 'i2', text: '第二条' });
+    await f.settle();
+    endTurn(f, 'p2', '也做完了');
+    await f.settle();
+
+    assert.deepEqual(
+      f.runtime.starts.map((s) => s.resume),
+      ['conv-old', undefined, 'conv-new', undefined],
+    );
+    assert.deepEqual(outcomes(await f.events('run')), [
+      ['i1', 'ended with a reply'],
+      ['i2', 'ended with a reply'],
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
 test('an external consumer gets the events of the types it asked for, from its subscription on', async () => {
   const f = sessionFixture();
   try {
@@ -352,6 +390,25 @@ test('an external consumer gets the events of the types it asked for, from its s
     ]);
     assert.deepEqual((await f.events('other')).map(body), [{ type: 'turn.started', inputs: ['o1'] }]);
     for (const event of ends) assert.equal(event.session, session);
+  } finally {
+    f.close();
+  }
+});
+
+test('a reply that the runtime cut reaches a consumer marked as cut, and one that it did not cut carries no mark', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f, 'thread');
+    await f.sessions().send(session, { id: 'i1', text: '把日志贴出来' });
+    await f.settle();
+    f.runtime.emit('p1', { type: 'reply', text: '日志的开头', truncated: true });
+    endTurn(f, 'p1', '短的回复');
+    await f.settle();
+    const replies = (await f.events('thread')).map(body).filter((event) => event.type === 'reply');
+    assert.deepEqual(replies, [
+      { type: 'reply', text: '日志的开头', truncated: true },
+      { type: 'reply', text: '短的回复' },
+    ]);
   } finally {
     f.close();
   }
@@ -1810,6 +1867,53 @@ test('forget ends the reading of an external consumer for good, also while it ha
     endTurn(f, 'p1', '二');
     await f.settle();
     assert.deepEqual((await f.events('run')).map(body), [{ type: 'reply', text: '二' }]);
+  } finally {
+    f.close();
+  }
+});
+
+test('send resolves to whether the input is new: an input whose id the session had before is left as it was, and gets no second outcome', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    assert.equal(await f.sessions().send(session, { id: 'notice:k1', text: '第一次' }), true);
+    await f.settle();
+    endTurn(f, 'p1', '收到');
+    await f.settle();
+    assert.equal(await f.sessions().send(session, { id: 'notice:k1', text: '第二次' }), false);
+    await f.settle();
+    assert.deepEqual(
+      f.runtime.typed.map(([, input]) => input.text),
+      ['第一次'],
+    );
+  } finally {
+    f.close();
+  }
+});
+
+test('a restored session waits without an agent on the conversation that it was given, which its first input resumes; its id cannot be used again', async () => {
+  const f = sessionFixture();
+  try {
+    const { session } = await f.sessions().restore(spec, { id: 'topic-1', conversation: 'conv-old' });
+    assert.equal(session, 'topic-1');
+    const state = await f.sessions().get(session);
+    assert.deepEqual([state.status, state.conversation, state.spec.title], ['suspended', 'conv-old', '修复登录']);
+    assert.deepEqual(f.runtime.starts, []);
+
+    await f.sessions().send(session, { id: 'i1', text: '接着做' });
+    await f.settle();
+    assert.deepEqual(
+      f.runtime.starts.map((s) => s.resume),
+      ['conv-old'],
+    );
+    assert.deepEqual(
+      f.runtime.typed.map(([process, input]) => [process, input.text]),
+      [['p1', '接着做']],
+    );
+    assert.equal((await f.sessions().get(session)).status, 'working');
+    await assert.rejects(f.sessions().restore(spec, { id: 'topic-1', conversation: 'conv-old' }), {
+      code: 'invalid_params',
+    });
   } finally {
     f.close();
   }

@@ -170,16 +170,12 @@ function setup(name: string) {
     });
     const schedules = new Schedules(s, {
       topics: {
-        queue: async (_t, fn) => fn(),
-        prompt: async () => undefined,
+        find: () => undefined,
+        statusOf: async () => undefined,
+        promptRun: async () => true,
         notify: async () => {},
         post: async () => 'om_reply_1',
         keepOwnerNotice: () => {},
-      },
-      lifecycle: {
-        alive: async () => undefined,
-        continuable: () => false,
-        comesBack: () => false,
       },
       sessions,
       agents: agentSpecs,
@@ -488,13 +484,10 @@ test('AgentSchedules lists, shows runs, pauses, resumes, removes, and updates ta
     chatId: 'oc_group1',
     rootId: 'om_root',
     machineId: 'm1',
-    agent: 'a_topic',
-    agentName: 'agent-1',
     title: '群里话题',
-    state: 'ready' as const,
+    state: 'open' as const,
     error: '',
     messageIds: [],
-    replySeq: 0,
     reactions: [],
     cards: [],
     createdAt: Date.now(),
@@ -505,7 +498,7 @@ test('AgentSchedules lists, shows runs, pauses, resumes, removes, and updates ta
   const cards: object[] = [];
   const agentSchedules = new AgentSchedules(f.store, {
     topics: {
-      caller: async () => topic,
+      caller: () => topic,
       post: async (_t, content) => {
         cards.push(content.card);
         return 'om_card_' + cards.length;

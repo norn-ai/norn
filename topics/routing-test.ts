@@ -31,8 +31,6 @@ const listedConfigs = (prompt: string) =>
       .split('\n\nRequirement:')[0]
       .matchAll(/^- (.+?): machine /gm),
   ].map((x) => x[1]);
-const startLogs = (f: { store: Store }) =>
-  f.store.data.logs.filter((l) => l.kind === 'Agent 会话').map((l) => [l.level, l.message]);
 const routable_: Project[] = [
   { id: 'p1', name: 'webapp', description: '示例应用', repos: [], skills: [], workMode: 'isolated' },
   { id: 'p2', name: 'portal', description: '门户\n后台', repos: [], skills: [], workMode: 'isolated' },
@@ -58,7 +56,7 @@ const pickable: AgentConfig[] = [
   { id: 'c2', name: 'machine-b · Codex', machineId: 'n', kind: 'codex' },
 ];
 const configChoice = { candidates: pickable, machines: machineNames, defaultId: 'c1' };
-test('when the cheap model fails, says nothing usable or the task has no text, a group topic still starts, on a random branch, and the log says why', async () => {
+test('when the cheap model fails, says nothing usable or the task has no text, a group topic still starts, on a random branch', async () => {
   for (const [model, content, why] of [
     [Error('模型服务 20 秒内没有返回'), '做点事', '模型服务 20 秒内没有返回'],
     [Error('没有配置模型服务（缺 BRIDGE_MODEL_NAME）'), '做点事', '没有配置模型服务（缺 BRIDGE_MODEL_NAME）'],
@@ -71,14 +69,11 @@ test('when the cheap model fails, says nothing usable or the task has no text, a
     f.fake.model = model instanceof Error ? () => model : model;
     try {
       await f.send({ messageId: 'om_1', content, resources: [{ type: 'image', fileKey: 'img_a' }] });
+      await f.settle();
       const [t] = f.store.data.topics;
-      assert.equal(t.state, 'ready', why);
+      assert.equal(t.state, 'open', why);
       assert.match(t.branch!, /^topic\/[a-z]+-[a-z]+-[0-9a-f]{4}$/);
       assert.equal((f.prepared[0][1] as Sent).branch, t.branch);
-      assert.deepEqual(
-        f.store.data.logs.find((l) => l.kind === 'Agent 会话' && l.message.includes('起名'))?.message,
-        `个人助手：起名失败（${why}），改用随机分支名`,
-      );
     } finally {
       f.close();
     }
@@ -94,19 +89,23 @@ test('two topics of one project never share a branch: a name that another topic 
       f.send({ messageId: 'om_1', content: 'fix login bug' }),
       f.send({ messageId: 'om_2', content: 'fix login bug' }),
     ]);
+    await f.settle();
     const [a, b] = f.store.data.topics;
-    assert.deepEqual([a.state, b.state, a.branch, b.branch], ['ready', 'ready', 'feat/add-login', 'feat/add-login-2']);
+    assert.deepEqual([a.state, b.state, a.branch, b.branch], ['open', 'open', 'feat/add-login', 'feat/add-login-2']);
     assert.deepEqual(
       f.prepared.map((p) => (p[1] as Sent).branch),
       ['feat/add-login', 'feat/add-login-2'],
     );
     await f.send({ messageId: 'om_3', content: 'fix login bug' });
+    await f.settle();
     assert.equal(f.store.data.topics[2].branch, 'feat/add-login-3');
     // A topic that is started again, or a reply, keeps its own branch, and a swept topic still holds its name.
     await f.send({ messageId: 'om_4', rootId: 'om_1', content: '继续' });
+    await f.settle();
     assert.equal(a.branch, 'feat/add-login');
     a.swept = true;
     await f.send({ messageId: 'om_5', content: 'fix login bug' });
+    await f.settle();
     assert.equal(f.store.data.topics[3].branch, 'feat/add-login-4');
   } finally {
     f.close();
@@ -118,13 +117,14 @@ test('a direct chat has no project: one call of the cheap model picks one of all
   f.fake.model = () => 'PROJECT=portal\nBRANCH=fix/login-page\n';
   try {
     await f.send({ messageId: 'om_1', content: '修复门户后台的登录页' });
+    await f.settle();
     const [t] = f.store.data.topics;
     assert.equal(f.naming.length, 1);
     assert.match(
       f.naming[0].prompt,
       /Projects:\n- work\n- webapp: 示例应用\n- notes: 随手记\n- portal: 门户后台\n\nRequirement:\n修复门户后台的登录页$/,
     );
-    assert.deepEqual([t.state, t.projectId, t.branch, t.cwd], ['ready', 'pr', 'fix/login-page', `/ws/pr/${t.id}`]);
+    assert.deepEqual([t.state, t.projectId, t.branch, t.cwd], ['open', 'pr', 'fix/login-page', `/ws/pr/${t.id}`]);
     assert.deepEqual(f.prepared[0][1], {
       project: { id: 'pr', repos: portal.repos, workMode: 'isolated' },
       topicId: t.id,
@@ -133,6 +133,7 @@ test('a direct chat has no project: one call of the cheap model picks one of all
     // A picked project that needs no branch leaves none.
     f.fake.model = () => 'PROJECT=notes\nBRANCH=fix/whatever\n';
     await f.send({ messageId: 'om_2', content: '记一下' });
+    await f.settle();
     const second = f.store.data.topics[1];
     assert.deepEqual(
       [second.projectId, second.branch, 'branch' in (f.prepared[1][1] as Sent)],
@@ -143,37 +144,38 @@ test('a direct chat has no project: one call of the cheap model picks one of all
   }
 });
 test('a direct chat topic whose task fits no project, or whose model call fails, works in an empty directory of its own; with no project at all the model is not asked', async () => {
-  for (const [model, projects, why] of [
-    [() => 'PROJECT=NONE\nBRANCH=chore/misc', [webapp], undefined],
-    [() => 'PROJECT=ghost\nBRANCH=chore/misc', [webapp], undefined],
-    [Error('boom'), [webapp], 'boom'],
-    [() => 'BRANCH=chore/misc', [], undefined],
-  ] as [Error | (() => string), Project[], string | undefined][]) {
+  for (const [model, projects] of [
+    [() => 'PROJECT=NONE\nBRANCH=chore/misc', [webapp]],
+    [() => 'PROJECT=ghost\nBRANCH=chore/misc', [webapp]],
+    [Error('boom'), [webapp]],
+    [() => 'BRANCH=chore/misc', []],
+  ] as [Error | (() => string), Project[]][]) {
     const f = topicFixture({ binding: direct });
     f.store.data.projects = [];
     withProjects(f, ...projects);
     f.fake.model = model instanceof Error ? () => model : model;
     try {
       await f.send({ messageId: 'om_1', content: '随便聊聊' });
+      await f.settle();
       const [t] = f.store.data.topics;
       assert.equal(f.naming.length, projects.length ? 1 : 0);
       assert.deepEqual(
         [t.state, t.projectId, t.branch, t.routed, t.cwd],
-        ['ready', undefined, undefined, true, `/ws/none/${t.id}`],
+        ['open', undefined, undefined, true, `/ws/none/${t.id}`],
       );
       assert.deepEqual(f.prepared[0][1], { project: { id: 'none', repos: [], workMode: 'isolated' }, topicId: t.id });
       assert.deepEqual(f.replies, []);
-      if (why) assert.ok(f.store.data.logs.some((l) => l.message.includes(why)));
     } finally {
       f.close();
     }
   }
 });
-test('a new topic gets its agent configuration from the routing call: the model picks one of the configurations whose machine is enabled and whose client is online, by its exact name, the topic starts on that machine, and the start log line says that the model picked it', async () => {
+test('a new topic gets its agent configuration from the routing call: the model picks one of the configurations whose machine is enabled and whose client is online, by its exact name, the topic starts on that machine', async () => {
   const f = configsFixture();
   f.fake.model = () => 'AGENT=machine-c · Codex\n';
   try {
     await f.send({ messageId: 'om_1', content: '修一下登录页' });
+    await f.settle();
     const [t] = f.store.data.topics;
     assert.equal(f.naming.length, 1);
     assert.deepEqual(listedConfigs(f.naming[0].prompt), [
@@ -186,15 +188,12 @@ test('a new topic gets its agent configuration from the routing call: the model 
       f.naming[0].prompt,
       /- machine-b · Claude: machine machine-b, Claude, permission mode default \[default\]\n/,
     );
-    assert.deepEqual([t.state, t.agentConfigId, t.machineId, t.routed], ['ready', 'c2', 'n', true]);
+    assert.deepEqual([t.state, t.agentConfigId, t.machineId, t.routed], ['open', 'c2', 'n', true]);
     assert.deepEqual(
       f.launched.map(([machine, params]) => [machine, (params as Sent).kind]),
       [['n', 'codex']],
     );
     assert.deepEqual(new Store(f.dir).data.topics[0].agentConfigId, 'c2');
-    assert.deepEqual(startLogs(f), [
-      ['info', `个人助手：已在 machine-c 启动 ${t.agentName}，模型按任务选了 Agent 配置「machine-c · Codex」`],
-    ]);
     assert.deepEqual(f.replies, []);
   } finally {
     f.close();
@@ -208,7 +207,9 @@ test('the routing prompt of a group topic names the project of the group, so tha
   });
   try {
     await group.send({ messageId: 'om_1', content: '看看昨晚的告警' });
+    await group.settle();
     await direct.send({ messageId: 'om_1', content: '看看昨晚的告警' });
+    await direct.settle();
     assert.match(
       group.naming[0].prompt,
       /\n\nThe requirement belongs to this project:\n- alerts: 告警值班的巡检\n\nAgent configurations:\n/,
@@ -227,7 +228,9 @@ test('a task that says which agent to use gets it: the routing prompt carries th
     prompt.includes('Requirement:\n用 Codex 修一下登录页') ? 'AGENT=machine-c · Codex' : 'AGENT=machine-b · Claude';
   try {
     await f.send({ messageId: 'om_1', content: '用 Codex 修一下登录页' });
+    await f.settle();
     await f.send({ messageId: 'om_2', content: '修一下登录页' });
+    await f.settle();
     assert.deepEqual(
       f.store.data.topics.map((t) => [t.agentConfigId, t.machineId]),
       [
@@ -240,28 +243,22 @@ test('a task that says which agent to use gets it: the routing prompt carries th
     f.close();
   }
 });
-test('when the model picks no configuration, the topic runs as the default one, or as the first that can run it when the default cannot; the log says why and which', async () => {
-  for (const [answer, defaultId, config, how] of [
-    [Error('boom'), 'c', 'c', '用默认的 Agent 配置「machine-b · Claude」'],
-    [() => 'AGENT=machine-z · Codex', 'c5', 'c5', '用默认的 Agent 配置「machine-c · Claude」'],
-    [Error('boom'), 'c4', 'c', '默认的 Agent 配置不可用，用了第一个可用的「machine-b · Claude」'],
-    [Error('boom'), 'c3', 'c', '默认的 Agent 配置不可用，用了第一个可用的「machine-b · Claude」'],
-    [Error('boom'), 'gone', 'c', '默认的 Agent 配置不可用，用了第一个可用的「machine-b · Claude」'],
-  ] as [Error | (() => string), string, string, string][]) {
+test('when the model picks no configuration, the topic runs as the default one, or as the first that can run it when the default cannot', async () => {
+  for (const [answer, defaultId, config] of [
+    [Error('boom'), 'c', 'c'],
+    [() => 'AGENT=machine-z · Codex', 'c5', 'c5'],
+    [Error('boom'), 'c4', 'c'],
+    [Error('boom'), 'c3', 'c'],
+    [Error('boom'), 'gone', 'c'],
+  ] as [Error | (() => string), string, string][]) {
     const f = configsFixture();
     f.store.data.defaultAgentConfigId = defaultId;
     f.fake.model = answer instanceof Error ? () => answer : answer;
     try {
       await f.send({ messageId: 'om_1', content: '修一下登录页' });
+      await f.settle();
       const [t] = f.store.data.topics;
-      assert.deepEqual([t.state, t.agentConfigId], ['ready', config], defaultId);
-      const logs = startLogs(f);
-      assert.match(logs[0][1], /^个人助手：模型没有选出 Agent 配置（.+）/, defaultId);
-      assert.ok(logs[0][1].includes(answer instanceof Error ? 'boom' : 'machine-z · Codex'), defaultId);
-      assert.equal(
-        logs.at(-1)![1],
-        `个人助手：已在 ${t.machineId === 'm' ? 'machine-b' : 'machine-c'} 启动 ${t.agentName}，${how}`,
-      );
+      assert.deepEqual([t.state, t.agentConfigId], ['open', config], defaultId);
     } finally {
       f.close();
     }
@@ -272,6 +269,7 @@ test('when no configuration can run a topic, since the machines of all of them a
   for (const id of ['m', 'n']) f.offline(id);
   try {
     await f.send({ messageId: 'om_1', content: '修一下登录页' });
+    await f.settle();
     const [t] = f.store.data.topics;
     assert.deepEqual(
       [t.state, t.error, t.routed, f.naming.length, f.rt.calls, f.prepared],
@@ -284,7 +282,8 @@ test('when no configuration can run a topic, since the machines of all of them a
     // Back online, its two configurations are asked about; the model names neither, and the default is still offline: the first one runs it.
     delete f.rt.hosts.n;
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '再试一次' });
-    assert.deepEqual([t.state, t.agentConfigId, f.naming.length], ['ready', 'c2', 1]);
+    await f.settle();
+    assert.deepEqual([t.state, t.agentConfigId, f.naming.length], ['open', 'c2', 1]);
   } finally {
     f.close();
   }
@@ -295,6 +294,7 @@ test('a topic that a member opens only runs as a configuration open to members, 
   const member = { senderId: 'ou_member', senderName: '赵六' };
   try {
     await f.send({ messageId: 'om_1', content: '查一下报错', ...member });
+    await f.settle();
     const [refused] = f.store.data.topics;
     assert.deepEqual(
       [refused.state, refused.error, f.naming.length],
@@ -308,12 +308,15 @@ test('a topic that a member opens only runs as a configuration open to members, 
     f.store.data.agentConfigs.find((c) => c.id === 'c2')!.openToMembers = true;
     f.store.data.agentConfigs.find((c) => c.id === 'c4')!.openToMembers = true;
     await f.send({ messageId: 'om_2', content: '查一下报错', ...member });
+    await f.settle();
     assert.deepEqual([f.store.data.topics[1].agentConfigId, f.naming.length], ['c2', 0]);
     f.store.data.agentConfigs.find((c) => c.id === 'c5')!.openToMembers = true;
     await f.send({ messageId: 'om_3', content: '查一下报错', ...member });
+    await f.settle();
     assert.deepEqual(listedConfigs(f.naming[0].prompt), ['machine-c · Codex', 'machine-c · Claude']);
     assert.equal(f.store.data.topics[2].agentConfigId, 'c5');
     await f.send({ messageId: 'om_4', content: '查一下报错' });
+    await f.settle();
     assert.deepEqual(listedConfigs(f.naming[1].prompt), [
       'machine-b · Claude',
       'machine-c · Codex',
@@ -323,16 +326,14 @@ test('a topic that a member opens only runs as a configuration open to members, 
     f.close();
   }
 });
-test('the model is not asked when the only configuration that can run a topic is left and the project needs no branch: the start log line says it was the only one', async () => {
+test('the model is not asked when the only configuration that can run a topic is left and the project needs no branch', async () => {
   const f = configsFixture();
   f.offline('n');
   try {
     await f.send({ messageId: 'om_1', content: '修一下登录页' });
+    await f.settle();
     const [t] = f.store.data.topics;
-    assert.deepEqual([t.state, t.agentConfigId, f.naming.length], ['ready', 'c', 0]);
-    assert.deepEqual(startLogs(f), [
-      ['info', `个人助手：已在 machine-b 启动 ${t.agentName}，只有 Agent 配置「machine-b · Claude」可用`],
-    ]);
+    assert.deepEqual([t.state, t.agentConfigId, f.naming.length], ['open', 'c', 0]);
   } finally {
     f.close();
   }

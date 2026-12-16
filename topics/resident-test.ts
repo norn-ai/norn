@@ -1,5 +1,4 @@
 import test from 'node:test';
-import { handoffPrompt } from './resident.ts';
 import path from 'node:path';
 import { Store } from '../store/core.ts';
 import { normalizeBinding, changeBinding } from '../feishu/platform.ts';
@@ -9,6 +8,8 @@ import { removeAgentConfig } from './agent-configs.ts';
 import { removeProject } from './projects.ts';
 import { ApiSetup } from '../server/api-setup.ts';
 import { ApiDigests } from './api-digests.ts';
+import { ApiResident } from './api-resident.ts';
+import { handoffPrompt, automationNoticeLead, automationNoticeEnd } from './resident.ts';
 import { agentKinds } from '../store/state.ts';
 import type { Binding, Topic, Schedule, AgentConfig } from '../store/state.ts';
 import type { Call } from '../store/core.ts';
@@ -16,62 +17,89 @@ import {
   agentFixture,
   assert,
   channel,
+  coded,
   cotPath,
   daily,
   direct,
   later,
-  list,
   localTime,
   loose,
   noJudgments,
-  openedExited,
-  openedHeading,
+  notice,
   promptsOf,
   promptsTo,
+  refOf,
   replyOf,
   residentFixture,
-  residentOpener,
   residentSetting,
   routeProject,
   scheduleLogs,
   type Thrown,
-  turnEndedList,
-  until,
 } from '../testing/fixtures.ts';
+
+type Fixture = ReturnType<typeof residentFixture>;
+
 const bindingData = (bindings: Binding[] = [], agentConfigs: AgentConfig[] = []) => ({
   bindings,
   projects: [routeProject],
   agentConfigs,
 });
-const stopped = (f: { store: Store }) =>
-  f.store.data.logs.filter((l) => l.kind === '话题停止').map((l) => [l.level, l.message]);
 const weekdays930 = { cron: '30 9 * * 1-5', timeZone: 'Asia/Shanghai', task: '总结昨天的提交', mode: 'run' };
-// The first prompt of a session that an owner message began, when nothing waits and the resident opened no topic.
-const firstOfDay = (message: string) =>
-  `[Bridge] 这是今天新的会话。\n\n在等所有者处理的事：没有。\n\n所有者在等的事：没有。\n\n[所有者] ${message}`;
-const handoffRequest = handoffPrompt;
-// What Bridge says of a schedule into a session of the resident agent.
+
+// What the agent of a context reads first when nothing waits on the owner and the owner waits on nothing.
+const opening = '[Bridge] 这是今天新的会话。\n\n在等所有者处理的事：没有。\n\n所有者在等的事：没有。';
+// What a schedule into a session of the resident is refused with.
 const residentIntoText = '常驻 Agent 每天换新会话，不能把定时任务投进它的会话；请用独立运行（run）模式';
 const residentInto = new RegExp(residentIntoText);
-const openedBlocked = (title: string, id: string) =>
-  `${openedHeading(title, id)}：Agent 正在终端里等待操作，要所有者到终端里处理。`;
+// What the direct chat hears when the resident cannot start.
+const down = (reason: string) => notice(`管家暂时起不来：${reason}。你的消息先留着，它起来后会自动交给它，不用重发。`);
+const startFailure = '启动失败，请在 Bridge 管理台查看原因';
+
+// The record of the resident of fixture f.
+const residentOf = (f: Fixture) => f.store.data.topics.find((t) => t.resident)!;
+
+// The agent ref ends its turn, with reply as its last reply. The runtime ends a turn that inputs joined only once a second poll sees the
+// agent at the same state, so that the turn is over after both polls.
+async function finishTurn(f: Fixture, ref: string, reply?: string) {
+  f.endTurn(ref, reply);
+  await f.poll();
+  await f.poll();
+}
+
+// The owner says text in the direct chat, and the resident answers it with reply: the turn ends, so the agent is free again.
+async function talk(f: Fixture, messageId: string, text: string, reply: string) {
+  await f.send({ messageId, content: text });
+  await f.settle();
+  await finishTurn(f, refOf(f, residentOf(f)), reply);
+}
+
+// The 04:00 renew of day 8 begins, and the handoff prompt reaches the agent, which is free.
+async function askForHandoff(f: Fixture) {
+  f.clock.now = localTime(8, 4);
+  await f.tick();
+  await f.poll();
+  assert.equal(promptsTo(f, refOf(f, residentOf(f))).at(-1), handoffPrompt);
+}
+
+// What the direct chat got as plain messages of the main flow.
+const postedOf = (f: Fixture) => f.posted.map((p) => p[2]);
+
 test('a direct chat with the resident agent on gives its top-level messages to one resident session, which runs in the project and with the configuration of the binding without asking the model; its first prompt opens the day', async () => {
   const f = residentFixture();
   try {
     await f.send({ messageId: 'om_1', content: '帮我看看今天的日程' });
     await f.send({ messageId: 'om_2', content: '再问一件事' });
+    await f.settle();
     assert.equal(f.store.data.topics.length, 1);
     const [t] = f.store.data.topics;
     assert.deepEqual(
-      [t.resident?.posted, t.projectId, t.agentConfigId, t.machineId, t.routed, t.state, t.messageIds, t.title],
-      [['om_cot_1'], 'p', 'c', 'm', true, 'ready', ['om_1', 'om_2'], '常驻 Agent · 2026-12-07'],
+      [t.projectId, t.agentConfigId, t.machineId, t.routed, t.state, t.messageIds, t.title],
+      ['p', 'c', 'm', true, 'open', ['om_1', 'om_2'], '常驻 Agent'],
     );
     assert.deepEqual(f.naming, []);
-    assert.deepEqual(promptsOf(f), [
-      '[Bridge] 这是今天新的会话。\n\n在等所有者处理的事：没有。\n\n所有者在等的事：没有。\n\n[所有者] 帮我看看今天的日程',
-      '再问一件事',
-    ]);
-    assert.equal(f.tasks.get(t.taskId!).goal, '常驻 Agent · 2026-12-07');
+    // Both messages wait for the start, and reach the agent after the opening in the order they came in.
+    assert.equal(promptsOf(f).join('\n\n'), [opening, '帮我看看今天的日程', '再问一件事'].join('\n\n'));
+    assert.equal(f.tasks.get(t.taskId!).goal, '常驻 Agent');
   } finally {
     f.close();
   }
@@ -81,39 +109,58 @@ test('the replies and the COT of the resident agent go to the main flow of the d
   try {
     // A work topic of before the resident was on.
     await f.send({ messageId: 'om_work', content: '修一下登录页' });
+    await f.settle();
     f.b.resident = residentSetting;
-    await f.send({ messageId: 'om_1', content: '你好' });
+    await talk(f, 'om_1', '早', '早上好');
     const [work, resident] = f.store.data.topics;
+    const residentRef = refOf(f, resident);
+    // The first message came before the session was open, so it is typed into the opening turn: it is the later message that the resident
+    // answers under a COT of its own.
+    f.api.length = 0;
+    await f.send({ messageId: 'om_2', content: '你好' });
+    await f.settle();
+    f.says(residentRef, '你好，有什么事？');
+    await f.poll();
     assert.deepEqual(
       f.api.filter((o) => o.method === 'POST' && o.url === cotPath).map((o) => o.data),
-      [
-        { receive_id: 'oc_1', origin_message_id: 'om_work', reply_in_thread: true },
-        { receive_id: 'oc_1', origin_message_id: 'om_1', reply_in_thread: false },
-      ],
+      [{ receive_id: 'oc_1', origin_message_id: 'om_2', reply_in_thread: false }],
     );
-    f.rt.replies['a2'] = [{ seq: 1, text: '你好，有什么事？' }];
-    await f.topics.sync(f.m, turnEndedList(f, 2, 1));
-    assert.deepEqual(f.quotes, [['a', 'oc_1', 'om_1', replyOf('你好，有什么事？')]]);
+    assert.deepEqual(f.quotes.at(-1), ['a', 'oc_1', 'om_2', replyOf('你好，有什么事？')]);
     assert.deepEqual(f.replies, []);
-    assert.deepEqual(resident.resident?.posted, ['om_cot_2', 'om_bot_1']);
+    const posted = resident.resident!.posted;
+    assert.ok(posted.includes('om_bot_2'));
+    await finishTurn(f, residentRef);
+    // A reply to a message of the resident reaches it; a reply in the thread of the work topic reaches the work topic.
     f.rt.calls.length = 0;
-    await f.send({ messageId: 'om_2', rootId: 'om_1', replyToMessageId: 'om_bot_1', content: '帮我订个会议室' });
-    await f.send({ messageId: 'om_3', rootId: 'om_work', content: '登录页还有个问题' });
+    await f.send({ messageId: 'om_3', rootId: 'om_2', replyToMessageId: posted.at(-1), content: '帮我订个会议室' });
+    await f.send({ messageId: 'om_4', rootId: 'om_work', content: '登录页还有个问题' });
+    await f.settle();
     assert.deepEqual(
       f.rt.calls.filter((c) => c[0] === 'prompt'),
       [
-        ['prompt', { agent: 'a2', text: '帮我订个会议室' }],
-        ['prompt', { agent: 'a1', text: '登录页还有个问题' }],
+        ['prompt', { agent: residentRef, text: '帮我订个会议室' }],
+        ['prompt', { agent: refOf(f, work), text: '登录页还有个问题' }],
       ],
     );
-    assert.deepEqual(
-      [work.messageIds, resident.messageIds],
-      [
-        ['om_work', 'om_3'],
-        ['om_1', 'om_2'],
-      ],
-    );
+    assert.deepEqual(work.messageIds, ['om_work', 'om_4']);
+    assert.deepEqual(resident.messageIds, ['om_1', 'om_2', 'om_3']);
     assert.equal(f.store.data.topics.length, 2);
+  } finally {
+    f.close();
+  }
+});
+test('a first message that waits for the resident session to start is answered quoted, under a COT of the main flow, like any later message', async () => {
+  const f = residentFixture();
+  try {
+    await f.send({ messageId: 'om_1', content: '你好' });
+    await f.settle();
+    f.says(refOf(f, residentOf(f)), '你好，有什么事？');
+    await f.poll();
+    assert.deepEqual(f.quotes, [['a', 'oc_1', 'om_1', replyOf('你好，有什么事？')]]);
+    assert.deepEqual(
+      f.api.filter((o) => o.method === 'POST' && o.url === cotPath).map((o) => o.data),
+      [{ receive_id: 'oc_1', origin_message_id: 'om_1', reply_in_thread: false }],
+    );
   } finally {
     f.close();
   }
@@ -122,19 +169,23 @@ test('a top-level /stop stops the turn of the resident agent; a top-level /adopt
   const f = residentFixture();
   try {
     await f.send({ messageId: 'om_1', content: '查一下' });
-    f.rt.agents[0].status = 'working';
+    await f.settle();
+    const ref = refOf(f, residentOf(f));
+    f.says(ref, '正在查');
+    await f.poll();
     f.rt.calls.length = 0;
     await f.send({ messageId: 'om_2', content: '/stop' });
-    assert.deepEqual(f.rt.calls, [
-      ['list', {}],
-      ['interrupt', { agent: 'a1' }],
-    ]);
-    assert.deepEqual(stopped(f), [['info', `${f.store.data.topics[0].agentName}：已发送停止`]]);
+    await f.settle();
+    assert.deepEqual(
+      f.rt.calls.filter((c) => c[0] === 'interrupt'),
+      [['interrupt', { agent: ref }]],
+    );
     await f.send({ messageId: 'om_3', content: '/adopt' });
+    await f.settle();
     assert.deepEqual(
       f.store.data.topics.map((t) => [t.state, Boolean(t.resident)]),
       [
-        ['ready', true],
+        ['open', true],
         ['choosing', false],
       ],
     );
@@ -142,236 +193,317 @@ test('a top-level /stop stops the turn of the resident agent; a top-level /adopt
     f.close();
   }
 });
-test('at 04:00 the resident session is asked for a handoff once its agent is free; the reply is kept, not posted, the session ends quietly, and the next session of the day gets the handoff in its first prompt', async () => {
+test('the owner messages of a resident that works reach its agent at once, typed into the turn under way', async () => {
   const f = residentFixture();
   try {
-    await f.send({ messageId: 'om_1', content: '早' });
-    await f.topics.sync(f.m, turnEndedList(f, 2));
-    const [old] = f.store.data.topics;
+    await talk(f, 'om_1', '早', '早上好');
+    const ref = refOf(f, residentOf(f));
+    await f.send({ messageId: 'om_2', content: '整理一下这周的事' });
+    await f.settle();
+    f.says(ref, '好，先看日程');
+    await f.poll();
+    f.rt.calls.length = 0;
+    await f.send({ messageId: 'om_3', content: '顺便看看邮件' });
+    await f.settle();
+    assert.deepEqual(f.prompts(ref), ['顺便看看邮件']);
+  } finally {
+    f.close();
+  }
+});
+test('what Bridge tells the resident, a notice of an automation, waits until its agent is free and is not typed into the turn under way', async () => {
+  const f = residentFixture();
+  try {
+    const api = new ApiResident(f.store, { residentSessions: f.topics.residentSessions });
+    await talk(f, 'om_1', '早', '早上好');
+    const ref = refOf(f, residentOf(f));
+    await f.send({ messageId: 'om_2', content: '整理一下这周的事' });
+    await f.settle();
+    f.says(ref, '好，先看日程');
+    await f.poll();
+    f.rt.calls.length = 0;
+    assert.deepEqual(await api.answer({ key: 'proposal:1', text: '新需求群「计费改造」建议接手' }), {
+      status: 200,
+      body: { created: true, bindingId: f.b.id },
+    });
+    await f.settle();
+    assert.deepEqual(f.prompts(ref), [], 'the agent works, so the notice is not typed into its turn');
+    await finishTurn(f, ref, '日程整理好了');
+    assert.deepEqual(f.prompts(ref), [`${automationNoticeLead}\n新需求群「计费改造」建议接手\n${automationNoticeEnd}`]);
+  } finally {
+    f.close();
+  }
+});
+test('at 04:00 the resident session is renewed with a handoff that its agent writes once it is free: the reply is not posted to the chat, and the new context reads it before anything else', async () => {
+  const f = residentFixture();
+  try {
+    await talk(f, 'om_1', '早', '早上好');
+    const old = refOf(f, residentOf(f));
+    const before = [f.quotes.length, f.posted.length];
     f.clock.now = localTime(8, 3, 59);
-    f.rt.calls.length = 0;
-    await f.topics.sync(f.m, turnEndedList(f, 2));
-    assert.deepEqual(f.rt.calls, []);
-    f.clock.now = localTime(8, 4);
-    await f.topics.sync(f.m, turnEndedList(f, 2));
-    assert.deepEqual(f.rt.calls, [
-      ['list', {}],
-      ['prompt', { agent: 'a1', text: handoffRequest }],
-    ]);
-    f.rt.replies['a1'] = [{ seq: 1, text: '王五在等周报的数据。' }];
-    f.rt.calls.length = 0;
-    await f.topics.sync(f.m, turnEndedList(f, 3, 1));
-    assert.deepEqual(f.rt.calls, [
-      ['replies', { agent: 'a1', after: 0 }],
-      ['close', { agent: 'a1' }],
-    ]);
-    assert.deepEqual([f.quotes, f.posted, f.replies], [[], [], []]);
-    assert.deepEqual([old.state, old.resident?.handoff], ['closed', '王五在等周报的数据。']);
-    f.clock.now = localTime(8, 9);
-    await f.send({ messageId: 'om_2', content: '今天有什么安排' });
-    const next = f.store.data.topics[1];
-    assert.deepEqual([next.resident?.handoff, next.state, next.title], [undefined, 'ready', '常驻 Agent · 2026-12-08']);
-    assert.equal(
-      promptsOf(f).at(-1),
-      '[Bridge] 这是今天新的会话。\n\n昨天的交接：\n王五在等周报的数据。\n\n在等所有者处理的事：没有。\n\n所有者在等的事：没有。\n\n[所有者] 今天有什么安排',
+    await f.tick();
+    await f.poll();
+    assert.ok(!promptsTo(f, old).includes(handoffPrompt), 'a minute before 04:00 nothing is asked');
+    await askForHandoff(f);
+    await finishTurn(f, old, '王五在等周报的数据。');
+    assert.deepEqual([f.quotes.length, f.posted.length], before, 'the handoff is not for the chat');
+    const next = refOf(f, residentOf(f));
+    assert.notEqual(next, old, 'the agent of the context before is replaced');
+    const [first] = promptsTo(f, next);
+    assert.ok(first.includes('王五在等周报的数据。'), 'the new context gets the handoff');
+    assert.ok(
+      first.indexOf('王五在等周报的数据。') < first.indexOf(opening),
+      'and gets it before the opening of the day',
     );
+    assert.equal(f.store.data.topics.length, 1, 'the chat goes on with the same topic');
   } finally {
     f.close();
   }
 });
-test('a resident session whose agent is not free by 06:00 ends without a handoff; until it is asked, it still takes the messages of the owner', async () => {
+test('a resident whose agent has not ended the handoff turn by 06:00 is renewed anyway, and its new context gets no handoff', async () => {
   const f = residentFixture();
   try {
-    await f.send({ messageId: 'om_1', content: '整理一下这周的事' });
-    f.rt.agents[0].status = 'working';
-    f.clock.now = localTime(8, 4, 30);
-    await f.topics.sync(f.m, f.rt.agents);
-    await f.send({ messageId: 'om_2', content: '顺便看看邮件' });
+    await talk(f, 'om_1', '早', '早上好');
+    const old = refOf(f, residentOf(f));
+    const before = [f.quotes.length, f.posted.length];
+    await askForHandoff(f);
+    f.says(old, '写到一半');
+    await f.poll();
     f.clock.now = localTime(8, 5, 59);
-    await f.topics.sync(f.m, f.rt.agents);
-    assert.equal(f.store.data.topics.length, 1);
-    assert.ok(!promptsOf(f).includes(handoffRequest));
+    await f.tick();
+    await f.poll();
+    assert.equal(refOf(f, residentOf(f)), old, 'until 06:00 the agent is given the time to finish');
     f.clock.now = localTime(8, 6);
+    await f.tick();
+    await f.poll();
+    const next = refOf(f, residentOf(f));
+    assert.notEqual(next, old);
+    assert.deepEqual(promptsTo(f, next), [opening]);
+    assert.deepEqual([f.quotes.length, f.posted.length], before, 'what it wrote of the handoff is not for the chat');
+  } finally {
+    f.close();
+  }
+});
+test('a message that comes while the handoff turn runs goes to the new context, after the handoff, and is answered there', async () => {
+  const f = residentFixture();
+  try {
+    await talk(f, 'om_1', '早', '早上好');
+    const old = refOf(f, residentOf(f));
+    await askForHandoff(f);
+    f.says(old, '写交接');
+    await f.poll();
     f.rt.calls.length = 0;
-    await f.topics.sync(f.m, f.rt.agents);
-    assert.deepEqual(f.rt.calls, [['close', { agent: 'a1' }]]);
-    const [old] = f.store.data.topics;
-    assert.deepEqual([old.state, old.resident?.handoff, old.messageIds], ['closed', undefined, ['om_1', 'om_2']]);
-    await f.send({ messageId: 'om_3', content: '早' });
-    assert.equal(
-      promptsOf(f).at(-1),
-      '[Bridge] 这是今天新的会话。\n\n在等所有者处理的事：没有。\n\n所有者在等的事：没有。\n\n[所有者] 早',
-    );
+    await f.send({ messageId: 'om_2', content: '这么早还有事' });
+    await f.settle();
+    assert.deepEqual(f.prompts(old), [], 'the message is not typed into the handoff turn');
+    await finishTurn(f, old, '王五在等周报的数据。');
+    const next = refOf(f, residentOf(f));
+    assert.notEqual(next, old);
+    const [first] = promptsTo(f, next);
+    assert.ok(first.includes('王五在等周报的数据。'));
+    assert.ok(first.indexOf('王五在等周报的数据。') < first.indexOf('这么早还有事'), 'the handoff comes first');
+    await finishTurn(f, next, '没什么，早点休息。');
+    assert.deepEqual(f.quotes.at(-1), ['a', 'oc_1', 'om_2', replyOf('没什么，早点休息。')]);
   } finally {
     f.close();
   }
 });
-test('the first prompt of a new session of the resident agent opens with what waits on the owner and what the owner waits on, in place of a list of the open topics of its chat', async () => {
+test('when the resident agent cannot start, the owner is told once, not on every message or tick', async () => {
   const f = residentFixture();
   try {
-    await f.send({ messageId: 'om_1', content: '开个话题修登录页' });
-    await f.topics.sync(f.m, turnEndedList(f, 2));
-    const [old] = f.store.data.topics;
-    // A work topic of the chat, whose agent runs on another machine and waits on a card that nobody answered.
-    f.store.data.topics.push({
-      ...old,
-      id: 't-login',
-      rootId: 'om_root_login',
-      title: '修登录',
-      resident: undefined,
-      idleSince: undefined,
-      machineId: 'elsewhere',
-      taskId: f.tasks.create('修登录').id,
-      cards: [{ requestId: 1, messageId: 'om_card', title: '权限确认 · Bash' }],
-    });
-    // The agent of the session exits, and the next message of the owner begins a new session.
-    f.rt.agents.length = 0;
-    await f.topics.sync(f.m, []);
-    await f.send({ messageId: 'om_2', content: '早' });
-    assert.equal(
-      promptsOf(f).at(-1),
-      [
-        '[Bridge] 这是今天新的会话。',
-        '',
-        '在等所有者处理的事：',
-        '- 话题「修登录」（在「个人助手」，话题 ID t-login）有一张「权限确认 · Bash」卡片在等所有者点。',
-        '',
-        '所有者在等的事：',
-        '- 话题「修登录」（在「个人助手」，话题 ID t-login）：等待操作，最近活动 10:00。',
-        '',
-        '[所有者] 早',
-      ].join('\n'),
-    );
-  } finally {
-    f.close();
-  }
-});
-test('a resident agent that exits ends its session quietly; what waits for it goes to the next session, whose first prompt says what the owner waits on, and has no handoff', async () => {
-  const f = residentFixture();
-  try {
-    await f.send({ messageId: 'om_1', content: '开个话题修登录页' });
-    await f.topics.sync(f.m, turnEndedList(f, 2));
-    const [old] = f.store.data.topics;
-    const opened = (id: string, title: string, state: Topic['state']): Topic => ({
-      ...old,
-      id,
-      rootId: 'om_root_' + id,
-      title,
-      state,
-      resident: undefined,
-      openedBy: old.id,
-      taskId: f.tasks.create(title).id,
-    });
-    const running = opened('t-running', '修复登录页', 'ready'),
-      gone = opened('t-gone', '整理周报', 'closed'),
-      done = opened('t-done', '已经做完的事', 'closed');
-    // The task of one ended before the topics are in the state, so that the resident is not told of that end here.
-    f.tasks.end(done.taskId!, 'achieved', '做完了');
-    await f.tasks.settled();
-    f.store.data.topics.push(running, gone, done);
-    // The opened topics run on another machine. Something waits for the resident while its agent is busy, and then the agent exits.
-    running.machineId = 'elsewhere';
-    f.rt.agents[0].status = 'working';
-    f.topics.handovers.handOver(
-      old,
-      { id: 'h1', text: '[Bridge] 你开的话题有结果了', notice: '' },
-      { kind: '话题进展', notGiven: (why) => why },
-    );
-    await f.topics.residentSessions.drainInbox(f.b);
-    f.rt.agents.length = 0;
-    await f.topics.sync(f.m, []);
-    // The session ends quietly, and what waited begins the next session, whose first prompt carries it.
-    const next = f.store.data.topics.at(-1)!;
-    assert.deepEqual([old.state, next.state, Boolean(next.resident)], ['closed', 'ready', true]);
-    assert.deepEqual([f.replies, f.quotes, f.posted], [[], [], []]);
-    assert.equal(
-      promptsOf(f).at(-1),
-      '[Bridge] 这是今天新的会话。\n\n在等所有者处理的事：没有。\n\n所有者在等的事：\n- 话题「修复登录页」（在「个人助手」，话题 ID t-running）：空闲，最近活动 10:00。\n- 话题「整理周报」（在「个人助手」，话题 ID t-gone）：Agent 已退出，最近活动 10:00。\n\n[Bridge] 你开的话题有结果了',
-    );
-    // The message of the owner goes to that session.
+    f.fake.fail.launch = Error('启动参数错误');
+    await f.send({ messageId: 'om_1', content: '早' });
     await f.send({ messageId: 'om_2', content: '在吗' });
-    assert.equal(promptsOf(f).at(-1), '在吗');
-    f.rt.replies['a2'] = [{ seq: 1, text: '在的，登录页的话题有结果了。' }];
-    await f.topics.sync(f.m, turnEndedList(f, 2, 1));
-    assert.deepEqual(f.quotes.at(-1), ['a', 'oc_1', 'om_2', replyOf('在的，登录页的话题有结果了。')]);
-    // What comes later is handed over once the agent is free, as a turn that no owner message started: nothing in the chat says so, and the
-    // reply is a plain message.
-    f.topics.handovers.tellProgress(running, { kind: 'blocked' }, 5);
-    f.rt.calls.length = 0;
-    await f.topics.sync(f.m, turnEndedList(f, 3, 1));
-    assert.deepEqual(promptsOf(f), [
-      '[Bridge] 你开的话题「修复登录页」（话题 ID t-running）：Agent 正在终端里等待操作，要所有者到终端里处理。',
-    ]);
-    f.rt.replies['a2'].push({ seq: 2, text: '登录页的话题在等你到终端里处理。' });
-    await f.topics.sync(f.m, turnEndedList(f, 4, 2));
-    assert.deepEqual(f.replies, []);
-    assert.deepEqual(f.posted, [['a', 'oc_1', replyOf('登录页的话题在等你到终端里处理。')]]);
+    await f.settle();
+    for (let i = 0; i < 3; i++) await f.tick();
+    await f.send({ messageId: 'om_3', content: '还在吗' });
+    await f.settle();
+    assert.deepEqual(postedOf(f), [down(startFailure)]);
+    assert.deepEqual(f.quotes, [], 'nothing asks the owner to send the messages again');
   } finally {
     f.close();
   }
 });
-// Each session of the resident agent is a topic of its own that records no agent session when it begins (see newResident), so a session
-// never resumes the agent session of the one before it, whatever the kind of the agent: also not for a kind whose sessions a topic resumes.
+test('a resident agent that cannot start is tried again at once by the next message, and without one only once ten minutes passed, never with another notice, so that a start that keeps failing does not spin; the messages that waited reach the agent that starts', async () => {
+  const f = residentFixture();
+  try {
+    f.fake.fail.launch = Error('启动参数错误');
+    await f.send({ messageId: 'om_1', content: '早' });
+    await f.settle();
+    assert.equal(f.launched.length, 1);
+    for (let i = 0; i < 3; i++) await f.tick();
+    assert.equal(f.launched.length, 1, 'the ticks that follow start nothing');
+    f.clock.now += 10 * 60 * 1000;
+    await f.tick();
+    assert.equal(f.launched.length, 2, 'ten minutes later a tick tries once more');
+    await f.send({ messageId: 'om_2', content: '在吗' });
+    await f.settle();
+    assert.equal(f.launched.length, 3, 'a new message tries again at once');
+    assert.deepEqual(postedOf(f), [down(startFailure)], 'and the owner is not told again');
+    delete f.fake.fail.launch;
+    await f.send({ messageId: 'om_3', content: '还在吗' });
+    await f.settle();
+    const t = residentOf(f);
+    assert.equal(t.state, 'open');
+    assert.equal(
+      promptsTo(f, refOf(f, t)).join('\n\n'),
+      [opening, '早', '在吗', '还在吗'].join('\n\n'),
+      'the agent gets the opening and the messages that waited, in order',
+    );
+  } finally {
+    f.close();
+  }
+});
+test('the opening of a new context says what waits on the owner and what the owner waits on, in the direct chats', async () => {
+  const f = residentFixture();
+  try {
+    await talk(f, 'om_1', '开个话题修登录页', '好');
+    const [resident] = f.store.data.topics;
+    // A work topic of the chat whose agent waits on a card that nobody answered, and one whose agent exited.
+    f.store.data.topics.push(
+      {
+        ...resident,
+        id: 't-login',
+        rootId: 'om_root_login',
+        title: '修登录',
+        resident: undefined,
+        session: undefined,
+        taskId: f.tasks.create('修登录').id,
+        cards: [{ request: '1', messageId: 'om_card', title: '权限确认 · Bash' }],
+      },
+      {
+        ...resident,
+        id: 't-gone',
+        rootId: 'om_root_gone',
+        title: '整理周报',
+        resident: undefined,
+        session: undefined,
+        state: 'closed',
+        taskId: f.tasks.create('整理周报').id,
+      },
+    );
+    await askForHandoff(f);
+    await finishTurn(f, refOf(f, resident), '没有要交接的事。');
+    const [first] = promptsTo(f, refOf(f, resident));
+    assert.ok(first.includes('在等所有者处理的事：\n- 话题「修登录」'));
+    assert.ok(first.includes('有一张「权限确认 · Bash」卡片在等所有者点。'));
+    assert.ok(first.includes('所有者在等的事：\n'));
+    assert.ok(first.includes('- 话题「整理周报」（在「个人助手」，话题 ID t-gone）：Agent 已退出'));
+    assert.ok(!first.includes('话题「常驻 Agent」'), 'the resident is not a topic that the owner waits on');
+  } finally {
+    f.close();
+  }
+});
+// The agent of the resident exits during the day, as seen by the runtime list (a poll) or only once something is typed to it. The session
+// stays the same: it starts a new agent on its conversation when the next input comes, and nothing is said in the chat.
+test('a resident agent that exits is started again by the next messages of the owner, which it answers in the order they came in, without a word in the chat before them', async () => {
+  const f = residentFixture();
+  try {
+    await talk(f, 'om_1', '早', '早上好');
+    const old = refOf(f, residentOf(f));
+    const before = [f.quotes.length, f.posted.length];
+    f.rt.agents.length = 0;
+    await f.poll();
+    assert.deepEqual([f.quotes.length, f.posted.length], before, 'the exit is quiet');
+    await f.send({ messageId: 'om_2', content: '帮我订明天下午的会议室' });
+    await f.send({ messageId: 'om_3', content: '改成后天下午' });
+    await f.settle();
+    const next = refOf(f, residentOf(f));
+    assert.notEqual(next, old);
+    assert.equal(f.prompts(next).join('\n\n'), ['帮我订明天下午的会议室', '改成后天下午'].join('\n\n'));
+    assert.equal(f.store.data.topics.length, 1);
+    await finishTurn(f, next, '订好了');
+    assert.deepEqual(f.quotes.at(-1)?.slice(0, 3), ['a', 'oc_1', 'om_2']);
+  } finally {
+    f.close();
+  }
+});
+test('a message to a resident session whose agent exited before a poll showed it is answered by a new agent instead of being lost', async () => {
+  const f = residentFixture();
+  try {
+    await talk(f, 'om_1', '早', '早上好');
+    const old = refOf(f, residentOf(f));
+    f.rt.agents.length = 0;
+    await f.send({ messageId: 'om_2', content: '在吗' });
+    await f.settle();
+    await f.poll();
+    const next = refOf(f, residentOf(f));
+    assert.notEqual(next, old);
+    assert.deepEqual(f.prompts(next), ['在吗']);
+    await finishTurn(f, next, '在。');
+    assert.deepEqual(f.quotes.at(-1), ['a', 'oc_1', 'om_2', replyOf('在。')]);
+  } finally {
+    f.close();
+  }
+});
+test('a message for the resident whose agent exits after Bridge found it alive is answered by a new agent instead of being lost', async () => {
+  const f = residentFixture();
+  try {
+    await talk(f, 'om_1', '早', '早上好');
+    const old = refOf(f, residentOf(f));
+    // The agent exits as the message reaches it.
+    f.rt.on.prompt = (params, run) => {
+      f.rt.agents.length = 0;
+      return run(params);
+    };
+    await f.send({ messageId: 'om_2', content: '在吗' });
+    await f.settle();
+    delete f.rt.on.prompt;
+    await f.poll();
+    const next = refOf(f, residentOf(f));
+    assert.notEqual(next, old);
+    assert.deepEqual(f.prompts(next), ['在吗']);
+    await finishTurn(f, next, '在。');
+    assert.deepEqual(f.quotes.at(-1), ['a', 'oc_1', 'om_2', replyOf('在。')]);
+  } finally {
+    f.close();
+  }
+});
 for (const kind of agentKinds)
-  test(`every session of a resident agent of ${kind} starts a new agent session: neither the session after an agent that exited during the day nor the first one of the next day resumes the agent session of the session before`, async () => {
+  test(`the resident agent of ${kind} resumes its conversation when it starts again after an exit during the day, and every daily renew begins a new conversation`, async () => {
     const f = residentFixture();
     try {
       Object.assign(f.config, { kind, permissionMode: kind === 'claude' ? 'default' : undefined });
-      // The client would resume these sessions if it were asked to.
+      // The client would resume these conversations if it were asked to.
       f.fake.sessions = ['s-1', 's-2'];
       await f.send({ messageId: 'om_1', content: '早' });
-      await f.topics.sync(f.m, list(f, { status: 'idle', stateSeq: 2, session: 's-1' }));
-      const [first] = f.store.data.topics;
-      assert.deepEqual(first.session, { agent: kind, id: 's-1', dir: '~/work' });
-      // The agent exits during the day, and the next message begins another session.
-      f.rt.agents = [];
-      await f.topics.sync(f.m, []);
+      await f.settle();
+      const first = refOf(f, residentOf(f));
+      f.agentOf(first).session = 's-1';
+      await finishTurn(f, first, '早上好');
+      // The agent exits during the day, and the next message starts it again.
+      f.rt.agents.length = 0;
+      await f.poll();
       await f.send({ messageId: 'om_2', content: '在吗' });
-      const second = f.store.data.topics.at(-1)!;
-      await f.topics.sync(f.m, list(f, { status: 'idle', stateSeq: 2, session: 's-2' }));
+      await f.settle();
+      const second = refOf(f, residentOf(f));
+      f.agentOf(second).session = 's-2';
+      await finishTurn(f, second, '在');
+      // At 04:00 the context is renewed.
+      await askForHandoff(f);
+      await finishTurn(f, second, '没有要交接的事。');
       assert.deepEqual(
-        [first.state, second.state, second.session],
-        ['closed', 'ready', { agent: kind, id: 's-2', dir: '~/work' }],
-      );
-      // At 04:00 that session writes its handoff and ends, and the first message of the day begins another.
-      f.clock.now = localTime(8, 4);
-      await f.topics.sync(f.m, list(f, { status: 'idle', stateSeq: 2, session: 's-2' }));
-      f.rt.replies[second.agent] = [{ seq: 1, text: '没有要交接的事。' }];
-      await f.topics.sync(f.m, list(f, { status: 'idle', stateSeq: 3, replySeq: 1, session: 's-2' }));
-      assert.deepEqual([second.state, second.resident?.handoff], ['closed', '没有要交接的事。']);
-      f.clock.now = localTime(8, 9);
-      await f.send({ messageId: 'om_3', content: '今天有什么安排' });
-      const sessions = f.store.data.topics.filter((t) => t.resident);
-      assert.deepEqual(
-        sessions.map((t) => t.state),
-        ['closed', 'closed', 'ready'],
-      );
-      assert.deepEqual(
-        f.launched.map((l) => (l[1] as { kind: string; resume?: string }).kind),
-        [kind, kind, kind],
-      );
-      assert.deepEqual(
-        f.launched.map((l) => (l[1] as { resume?: string }).resume),
-        [undefined, undefined, undefined],
+        f.launched.map((l) => [(l[1] as { kind: string }).kind, (l[1] as { resume?: string }).resume]),
+        [
+          [kind, undefined],
+          [kind, 's-1'],
+          [kind, undefined],
+        ],
       );
     } finally {
       f.close();
     }
   });
-test('the live topics that a trusted caller reads leave out the resident sessions', async () => {
+test('the live topics that a trusted caller reads leave out the resident', async () => {
   const f = residentFixture();
   try {
     await f.send({ messageId: 'om_1', content: '你好' });
+    await f.settle();
     f.b.resident = undefined;
     await f.send({ messageId: 'om_2', content: '修一下登录页' });
-    const digests = new ApiDigests(f.store, {
-      channel,
-      judgments: noJudgments,
-      handovers: f.topics.handovers,
-      tasks: f.tasks,
-    });
+    await f.settle();
+    const digests = new ApiDigests(f.store, { channel, judgments: noJudgments, topics: f.topics, tasks: f.tasks });
     assert.deepEqual(
-      digests.context().topics.map((t) => t.title),
+      (await digests.context()).topics.map((t) => t.title),
       ['修一下登录页'],
     );
   } finally {
@@ -418,154 +550,13 @@ test('a direct chat may have a resident agent, with a project and a configuratio
   assert.throws(() => removeProject(store, 'p'), /^Error: 请先修改使用该项目的会话绑定$/);
   assert.throws(() => removeAgentConfig(store, 'c'), /^Error: 私聊的常驻 Agent 用这个配置，不能删除$/);
 });
-test('a message that comes while the resident session of yesterday writes its handoff begins the next session, which gets the handoff once it is written', async () => {
+test('what the resident brings in through norn message shows in the main flow of the direct chat, quoting the owner message of the turn, like its replies', async () => {
   const f = residentFixture();
   try {
-    await f.send({ messageId: 'om_1', content: '早' });
-    await f.topics.sync(f.m, turnEndedList(f, 2));
-    f.clock.now = localTime(8, 4);
-    await f.topics.sync(f.m, turnEndedList(f, 2));
-    await f.send({ messageId: 'om_2', content: '这么早还有事' });
-    const [old, next] = f.store.data.topics;
-    assert.deepEqual([old.state, next.state, next.agent], ['ready', 'ready', 'a2']);
-    assert.equal(
-      promptsOf(f).at(-1),
-      '[Bridge] 这是今天新的会话。\n\n在等所有者处理的事：没有。\n\n所有者在等的事：没有。\n\n[所有者] 这么早还有事',
-    );
-    f.rt.replies['a1'] = [{ seq: 1, text: '王五在等周报的数据。' }];
-    await f.topics.sync(f.m, [
-      { ...f.rt.agents[0], status: 'idle', stateSeq: 3, replySeq: 1 },
-      { ...f.rt.agents[1], status: 'working' },
-    ]);
-    assert.equal(old.state, 'closed');
-    assert.deepEqual(
-      promptsTo(f, 'a2'),
-      [firstOfDay('这么早还有事')],
-      'the handoff waits while the new session is busy',
-    );
-    await f.topics.sync(f.m, turnEndedList(f, 2));
-    assert.equal(promptsTo(f, 'a2').at(-1), '[Bridge] 昨天的交接：\n王五在等周报的数据。');
-  } finally {
-    f.close();
-  }
-});
-test('a message that comes while the request for the handoff is on its way to the agent goes to a new session: the handoff is only the reply to that request, and the owner gets the answer to the message', async () => {
-  const f = residentFixture();
-  try {
-    await f.send({ messageId: 'om_1', content: '早' });
-    await f.topics.sync(f.m, turnEndedList(f, 2));
-    const [old] = f.store.data.topics;
-    // The runtime has the request for the handoff, and its answer is still on its way back.
-    let reached!: () => void, answer!: () => void;
-    const inFlight = new Promise<void>((r) => (reached = r)),
-      answered = new Promise<void>((r) => (answer = r));
-    f.rt.on.prompt = async (params, run) => {
-      reached();
-      await answered;
-      return run(params);
-    };
-    f.clock.now = localTime(8, 4);
-    const rotating = f.topics.sync(f.m, turnEndedList(f, 2));
-    await inFlight;
-    const sent = f.send({ messageId: 'om_2', content: '这么早还有事' });
-    answer();
-    await rotating;
-    await sent;
-    const next = f.store.data.topics[1];
-    assert.deepEqual([old.messageIds, next?.messageIds], [['om_1'], ['om_2']]);
-    assert.deepEqual(promptsTo(f, 'a1'), [firstOfDay('早'), handoffRequest]);
-    assert.deepEqual(promptsTo(f, 'a2'), [firstOfDay('这么早还有事')]);
-    f.rt.replies['a1'] = [{ seq: 1, text: '王五在等周报的数据。' }];
-    f.rt.replies['a2'] = [{ seq: 1, text: '没什么，早点休息。' }];
-    await f.topics.sync(f.m, turnEndedList(f, 3, 1));
-    assert.deepEqual([old.state, old.resident?.handoff], ['closed', '王五在等周报的数据。']);
-    assert.deepEqual(f.quotes.at(-1), ['a', 'oc_1', 'om_2', replyOf('没什么，早点休息。')]);
-  } finally {
-    f.close();
-  }
-});
-test('a message that a resident session took before its handoff was asked, and that waited in its queue until after, goes to a new session instead of into the turn of the handoff', async () => {
-  const f = residentFixture();
-  try {
-    await f.send({ messageId: 'om_1', content: '早' });
-    await f.topics.sync(f.m, turnEndedList(f, 2));
-    const [old] = f.store.data.topics;
-    // Feishu refuses the reaction, so that nothing marks the session busy while the message waits in its queue.
-    f.topics.react = async () => {
-      throw Error('飞书接口错误');
-    };
-    let open!: () => void;
-    const gate = new Promise<void>((r) => (open = r));
-    const held = f.topics.queue(old, () => gate);
-    f.clock.now = localTime(8, 4);
-    const rotating = f.topics.sync(f.m, turnEndedList(f, 2));
-    const sent = f.send({ messageId: 'om_2', content: '这么早还有事' });
-    open();
-    await held;
-    await rotating;
-    await sent;
-    const next = f.store.data.topics[1];
-    assert.deepEqual(promptsTo(f, 'a1'), [firstOfDay('早'), handoffRequest]);
-    assert.deepEqual(promptsTo(f, 'a2'), [firstOfDay('这么早还有事')]);
-    assert.deepEqual(
-      f.tasks.get(old.taskId!).inputs.map((i) => i.ref),
-      ['feishu:om_1'],
-    );
-    assert.deepEqual(next.messageIds, ['om_2']);
-    f.rt.calls.length = 0;
-    await f.send({ messageId: 'om_2', content: '这么早还有事' });
-    assert.deepEqual(f.rt.calls, [], 'a message that Feishu delivers again is not given twice');
-  } finally {
-    f.close();
-  }
-});
-test('the handoff is asked only once the replies of the turns before it went out, so that none of them is taken for the handoff', async () => {
-  const f = residentFixture();
-  try {
-    await f.send({ messageId: 'om_1', content: '今天有什么安排' });
-    Object.assign(f.rt.agents[0], { status: 'idle', stateSeq: 3, replySeq: 1 });
-    f.rt.replies['a1'] = [{ seq: 1, text: '十点有个评审会。' }];
-    f.rt.on.replies = () => {
-      throw Error('读取超时');
-    };
-    f.clock.now = localTime(8, 4);
-    await f.topics.sync(f.m, f.rt.agents);
-    assert.deepEqual(promptsTo(f, 'a1'), [firstOfDay('今天有什么安排')]);
-    await f.topics.sync(f.m, f.rt.agents);
-    assert.deepEqual(f.quotes.at(-1), ['a', 'oc_1', 'om_1', replyOf('十点有个评审会。')]);
-    assert.deepEqual(promptsTo(f, 'a1'), [firstOfDay('今天有什么安排'), handoffRequest]);
-    assert.equal(f.store.data.topics[0].resident?.handoff, undefined);
-  } finally {
-    f.close();
-  }
-});
-test('a message to a resident session whose agent exited before a list showed it begins a new session with it, which answers it', async () => {
-  const f = residentFixture();
-  try {
-    await f.send({ messageId: 'om_1', content: '早' });
-    await f.topics.sync(f.m, turnEndedList(f, 2));
-    const [old] = f.store.data.topics;
-    f.rt.agents.length = 0;
-    await f.send({ messageId: 'om_2', content: '在吗' });
-    const next = f.store.data.topics[1];
-    assert.deepEqual([old.state, next?.state, Boolean(next?.resident)], ['closed', 'ready', true]);
-    assert.deepEqual(promptsTo(f, 'a2'), [firstOfDay('在吗')]);
-    assert.deepEqual([old.reactions, next.messageIds], [[], ['om_2']]);
-    assert.deepEqual(
-      f.tasks.get(old.taskId!).inputs.map((i) => i.ref),
-      ['feishu:om_1'],
-    );
-    f.rt.replies['a2'] = [{ seq: 1, text: '在。' }];
-    await f.topics.sync(f.m, turnEndedList(f, 2, 1));
-    assert.deepEqual(f.quotes.at(-1), ['a', 'oc_1', 'om_2', replyOf('在。')]);
-  } finally {
-    f.close();
-  }
-});
-test('what a resident session brings in through norn message shows in the main flow of the direct chat, quoting the owner message of the turn, like its replies', async () => {
-  const f = residentFixture();
-  try {
-    await f.send({ messageId: 'om_1', content: '把群里那条消息带进来' });
+    await talk(f, 'om_1', '早', '早上好');
+    await f.send({ messageId: 'om_2', content: '把群里那条消息带进来' });
+    await f.settle();
+    const ref = refOf(f, residentOf(f));
     const call = loose<Call>(async (_m, method) =>
       method === 'ownerMessage'
         ? {
@@ -583,8 +574,7 @@ test('what a resident session brings in through norn message shows in the main f
     const messages = new Messages(f.store, {
       tasks: f.tasks,
       topics: f.topics,
-      handovers: f.topics.handovers,
-      ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
+      ownerOf: (machineId, ref) => f.topics.holding(machineId, ref),
       app: f.deps.app,
       owner: () => f.m,
       channel: () => 'fake-chat',
@@ -595,49 +585,38 @@ test('what a resident session brings in through norn message shows in the main f
       outbox: new Outbox(path.join(f.store.dir, 'outbox')),
       prefix: false,
     });
-    await messages.call(f.m, 'attach', { agent: 'a1', messageId: 'om_x' });
+    // What went out before is the reply to om_1, which quotes it.
+    const before = f.quotes.length;
+    await messages.call(f.m, 'attach', { agent: ref, messageId: 'om_x' });
     await later(20);
     assert.deepEqual(f.replies, []);
     assert.deepEqual(
-      f.quotes.map((q) => q[2]),
-      ['om_1'],
+      f.quotes.slice(before).map((q) => q[2]),
+      ['om_2'],
     );
-    assert.ok(f.store.data.topics[0].resident?.posted.includes('om_bot_1'));
+    assert.ok(residentOf(f).resident?.posted.includes('om_bot_2'));
   } finally {
     f.close();
   }
 });
-test('the confirmation card of a schedule goes where a resident session talks, also in a session that a notice began, which has no message of the chat as its root; a schedule into the session is refused on every path, and one that exists is paused when it runs', async () => {
+test('the confirmation card of a schedule goes where the resident talks, which has no message of the chat as its root; a schedule into the session is refused on every path, and one that exists is paused when it runs', async () => {
   const f = agentFixture({ binding: { ...direct, resident: residentSetting } });
   try {
-    // Feishu refuses a reply to a message that does not exist, such as the root of a session that a notice began.
-    const reply = f.topics.reply;
-    f.topics.reply = async (a, chatId, rootId, content) => {
+    // agentFixture replaces f.deps by the dependencies of the agent schedules, whose ownerOf asks f.deps.ownerOf, which is itself then. The
+    // topics keep their own dependencies, which hold the real lookup.
+    f.deps.ownerOf = (machineId, ref) => f.topics.deps.ownerOf(machineId, ref);
+    // Feishu refuses a reply to a message that does not exist, such as the root of the resident, which no message began.
+    const reply = f.topics.deps.reply;
+    f.topics.deps.reply = async (a, chatId, rootId, content) => {
       if (rootId.startsWith('bridge:')) throw Error('飞书接口错误 230011：消息不存在');
       return reply(a, chatId, rootId, content);
     };
-    await f.send({ messageId: 'om_1', content: '开个话题修登录页' });
-    const first = f.store.data.topics[0];
-    f.rt.agents.length = 0;
-    await f.topics.sync(f.m, []);
-    // A topic that the first session opened waits in the terminal; with no session to hear of it, a new one begins.
-    const opened: Topic = {
-      ...first,
-      id: 't-opened',
-      rootId: 'om_root',
-      title: '修登录',
-      resident: undefined,
-      openedBy: first.id,
-      taskId: undefined,
-    };
-    f.store.data.topics.push(opened);
-    f.topics.handovers.tellProgress(opened, { kind: 'blocked' }, 5);
-    await f.topics.residentSessions.drainInbox(f.b);
-    const session = f.store.data.topics.at(-1)!;
-    await f.topics.queue(session, async () => {});
+    await f.send({ messageId: 'om_1', content: '早' });
+    await f.settle();
+    const session = f.store.data.topics[0];
     assert.deepEqual(
       [Boolean(session.resident), session.state, session.rootId.startsWith('bridge:')],
-      [true, 'ready', true],
+      [true, 'open', true],
     );
     await f.call('add', weekdays930, session);
     const card = session.proposal?.messageId;
@@ -646,7 +625,7 @@ test('the confirmation card of a schedule goes where a resident session talks, a
       f.replies.filter((r) => r[2].startsWith('bridge:')),
       [],
     );
-    // The resident begins a new session every day, which a schedule into a session would not follow: norn schedule add refuses it, and
+    // The resident keeps one session, which a schedule into it would not follow across its daily renews: norn schedule add refuses it, and
     // so do Schedules.add, which a click on a card from before goes through, and the API.
     const intoSession = { ...daily, mode: 'into', topicId: session.id, cron: '*/5 * * * *', task: '回复当前时间' };
     await assert.rejects(f.call('add', { ...weekdays930, mode: 'into' }, session), residentInto);
@@ -672,7 +651,7 @@ test('the confirmation card of a schedule goes where a resident session talks, a
     const prompts = promptsOf(f).length;
     f.at('2026-11-06T08:05:00+08:00');
     await f.schedules.tick();
-    await f.topics.queue(session, async () => {});
+    await f.settle();
     const stored = f.store.data.schedules[0];
     assert.deepEqual(
       [stored.paused, stored.runs.map((r) => [r.outcome, r.reason])],
@@ -687,190 +666,23 @@ test('the confirmation card of a schedule goes where a resident session talks, a
     f.close();
   }
 });
-// The resident agent's inbox: what waits for the resident is kept per direct chat, in the order it came, and one loop per chat picks the
-// session that gets it (see ResidentSessions.drainInbox). These follow the switches between sessions: an agent that exited, a session that writes its
-// handoff and a first prompt that the agent refused.
-test('a message that comes while the resident session whose agent exited is being ended waits behind the message that found it gone, so that the next session gets both in the order the owner sent them', async () => {
+test('a first prompt that the resident agent refuses because it waits for a confirmation is given again, so that the opening and the message that waited both reach it', async () => {
   const f = residentFixture();
   try {
-    await f.send({ messageId: 'om_1', content: '早' });
-    await f.topics.sync(f.m, turnEndedList(f, 2));
-    const [old] = f.store.data.topics;
-    // The agent exits before a list shows it, and Feishu is slow to take a reaction away, so that ending the session takes a while.
-    f.rt.agents.length = 0;
-    let release!: () => void;
-    const slow = new Promise<void>((r) => (release = r));
-    const unreact = f.topics.unreact;
-    f.topics.unreact = async (...args) => {
-      await slow;
-      return unreact(...args);
+    // The runtime refuses the next prompt: the agent waits for a confirmation as it starts.
+    f.rt.on.prompt = () => {
+      throw coded('agent_blocked', '等待确认');
     };
-    const first = f.send({ messageId: 'om_2', content: '帮我订明天下午的会议室' });
-    await until(() => old.state === 'closed', 'the session whose agent exited ended');
-    const second = f.send({ messageId: 'om_3', content: '改成后天下午' });
-    await later(20);
-    release();
-    await Promise.all([first, second]);
-    const next = f.store.data.topics.filter((t) => t.resident && t !== old);
-    assert.equal(next.length, 1);
-    assert.deepEqual(promptsTo(f, next[0].agent), [firstOfDay('帮我订明天下午的会议室'), '改成后天下午']);
-  } finally {
-    f.close();
-  }
-});
-test('a notice about an opened topic that waited while the resident session of yesterday was asked for its handoff never reaches the next session after a later notice about the same topic', async () => {
-  const f = residentOpener();
-  try {
-    await f.send({ messageId: 'om_1', content: '开个话题修登录页' });
-    await f.api.call(f.m, 'open', { agent: 'a1', title: '修登录', prompt: '把登录页的报错修掉' });
-    const t = await f.settled(f.store.data.topics[1]);
-    const [old] = f.store.data.topics;
-    // The session is busy while the opened topic waits in the terminal.
-    f.rt.agents[0].status = 'working';
-    Object.assign(f.rt.agents[1], { status: 'blocked', stateSeq: 5 });
-    await f.topics.sync(f.m, f.rt.agents);
-    await f.topics.sync(f.m, f.rt.agents);
-    // The day ends and the session becomes free: Bridge asks it for its handoff.
-    f.clock.now = localTime(8, 4);
-    Object.assign(f.rt.agents[0], { status: 'idle', stateSeq: 2 });
-    await f.topics.sync(f.m, f.rt.agents);
-    assert.equal(promptsTo(f, 'a1').at(-1), handoffRequest);
-    // While the handoff is being written, the agent of the opened topic exits; then the handoff comes in.
-    f.rt.agents = f.rt.agents.filter((x) => x.ref !== t.agent);
-    await f.topics.sync(f.m, f.rt.agents);
-    const next = f.store.data.topics.filter((x) => x.resident && x !== old);
-    assert.equal(next.length, 1);
-    await f.settled(next[0]);
-    f.rt.replies['a1'] = [{ seq: 1, text: '王五在等周报的数据。' }];
-    await f.topics.sync(
-      f.m,
-      f.rt.agents.map((x) => (x.ref === 'a1' ? { ...x, stateSeq: 3, replySeq: 1 } : x)),
-    );
-    await f.topics.sync(f.m, f.rt.agents);
-    assert.equal(old.state, 'closed');
-    const told = promptsTo(f, next[0].agent);
-    const at = (text: string) => told.findIndex((prompt) => prompt.includes(text));
-    assert.ok(at(openedExited('修登录', t.id)) >= 0, 'the next session hears that the topic exited');
-    assert.ok(
-      at(openedBlocked('修登录', t.id)) < at(openedExited('修登录', t.id)),
-      'that the topic waited in the terminal never comes after it exited',
-    );
-    assert.equal(told.at(-1), '[Bridge] 昨天的交接：\n王五在等周报的数据。');
-  } finally {
-    f.close();
-  }
-});
-test('a notice for the resident whose agent exited before a list showed it begins a new session that gets it, instead of waiting on the session that is gone', async () => {
-  const f = residentOpener();
-  try {
-    await f.send({ messageId: 'om_1', content: '开个话题修登录页' });
-    await f.api.call(f.m, 'open', { agent: 'a1', title: '修登录', prompt: '把登录页的报错修掉' });
-    const t = await f.settled(f.store.data.topics[1]);
-    const [old] = f.store.data.topics;
-    // The agent of the session exits, and before a list shows it, the task of the opened topic ends.
-    f.rt.agents = f.rt.agents.filter((x) => x.ref !== 'a1');
-    f.tasks.end(t.taskId!, 'achieved', '修好了');
-    await f.tasks.settled();
-    await f.topics.sync(f.m, f.rt.agents);
-    assert.equal(old.state, 'closed');
-    const sessions = f.store.data.topics.filter((x) => x.resident);
-    assert.equal(sessions.length, 2);
-    const next = await f.settled(sessions[1]);
-    assert.deepEqual(promptsTo(f, next.agent), [
-      `[Bridge] 这是今天新的会话。\n\n在等所有者处理的事：没有。\n\n所有者在等的事：没有。\n\n${openedHeading('修登录', t.id)}：任务已完成。修好了`,
-    ]);
-  } finally {
-    f.close();
-  }
-});
-test('a message for the resident session whose agent exits after Bridge found it alive goes to a new session, which answers it, instead of being lost', async () => {
-  const f = residentFixture();
-  try {
     await f.send({ messageId: 'om_1', content: '早' });
-    await f.topics.sync(f.m, turnEndedList(f, 2));
-    const [old] = f.store.data.topics;
-    // The list that Bridge reads still shows the agent, which exits before the message reaches it.
-    f.rt.on.prompt = (params, run) => {
-      f.rt.agents.length = 0;
-      return run(params);
-    };
-    await f.send({ messageId: 'om_2', content: '在吗' });
-    const next = f.store.data.topics.at(-1)!;
-    assert.deepEqual([old.state, next === old, next.state, Boolean(next.resident)], ['closed', false, 'ready', true]);
-    assert.deepEqual(promptsTo(f, next.agent), [firstOfDay('在吗')]);
-    assert.deepEqual(next.messageIds, ['om_2']);
+    await f.settle();
+    const t = residentOf(f);
+    const state = await f.sessions.get(t.session!);
+    assert.deepEqual(state.queued, []);
     assert.deepEqual(
-      f.tasks.get(old.taskId!).inputs.map((i) => i.ref),
-      ['feishu:om_1'],
+      state.current.map((id) => id.split(':')[0]),
+      ['opening', 'msg'],
+      'the opening and the message are with the agent, none of them lost',
     );
-    f.rt.replies[next.agent] = [{ seq: 1, text: '在。' }];
-    await f.topics.sync(f.m, turnEndedList(f, 2, 1));
-    assert.deepEqual(f.quotes.at(-1), ['a', 'oc_1', 'om_2', replyOf('在。')]);
-  } finally {
-    f.close();
-  }
-});
-test('a session of the resident agent whose first prompt its agent refused gets the opening of the day again with what waited, once the agent can take it', async () => {
-  const f = residentOpener();
-  try {
-    await f.send({ messageId: 'om_1', content: '开个话题修登录页' });
-    await f.api.call(f.m, 'open', { agent: 'a1', title: '修登录', prompt: '把登录页的报错修掉' });
-    const t = await f.settled(f.store.data.topics[1]);
-    f.rt.agents = f.rt.agents.filter((x) => x.ref !== 'a1');
-    await f.topics.sync(f.m, f.rt.agents);
-    // The opened topic waits in the terminal. The agent of the session that begins to hear of it waits for a confirmation as it starts.
-    f.rt.on.prompt = (params) => {
-      Object.assign(
-        f.rt.agents.find((x) => x.ref === params.agent)!,
-        { status: 'blocked', stateSeq: 2 },
-      );
-      throw Object.assign(Error('等待确认'), { code: 'agent_blocked' });
-    };
-    Object.assign(f.rt.agents[0], { status: 'blocked', stateSeq: 5 });
-    await f.topics.sync(f.m, f.rt.agents);
-    await f.topics.sync(f.m, f.rt.agents);
-    const next = await f.settled(f.store.data.topics.at(-1)!);
-    assert.ok(next.resident);
-    const first = `[Bridge] 这是今天新的会话。\n\n在等所有者处理的事：\n- 话题「修登录」（在「个人助手」，话题 ID ${t.id}）的 Agent 正在终端里等待操作，要所有者到终端里处理。\n\n所有者在等的事：\n- 话题「修登录」（在「个人助手」，话题 ID ${t.id}）：等待操作，最近活动 10:00。\n\n${openedBlocked('修登录', t.id)}`;
-    assert.deepEqual(promptsTo(f, next.agent), [first]);
-    // The owner confirms in the terminal, and the agent is free.
-    Object.assign(
-      f.rt.agents.find((x) => x.ref === next.agent)!,
-      { status: 'idle', stateSeq: 3 },
-    );
-    await f.topics.sync(f.m, f.rt.agents);
-    assert.deepEqual(promptsTo(f, next.agent), [first, first]);
-  } finally {
-    f.close();
-  }
-});
-test('a session of the resident agent that cannot start is tried again at once by the next item, and without one only once ten minutes passed and without a notice, so that a start that keeps failing does not spin', async () => {
-  const f = residentFixture();
-  try {
-    f.fake.fail.launch = Error('启动参数错误');
-    await f.send({ messageId: 'om_1', content: '早' });
-    const sessions = () => f.store.data.topics.filter((t) => t.resident).length;
-    assert.equal(sessions(), 1);
-    const notices = f.posted.length;
-    assert.equal(notices, 1);
-    for (let i = 0; i < 3; i++) await f.topics.sync(f.m, f.rt.agents);
-    assert.equal(sessions(), 1, 'the lists that follow begin no session');
-    f.clock.now += 10 * 60 * 1000;
-    await f.topics.sync(f.m, f.rt.agents);
-    await f.topics.sync(f.m, f.rt.agents);
-    assert.deepEqual(
-      [sessions(), f.posted.length],
-      [2, notices],
-      'ten minutes later one list tries once more, quietly',
-    );
-    await f.send({ messageId: 'om_2', content: '在吗' });
-    assert.equal(sessions(), 3, 'a new message tries again at once');
-    delete f.fake.fail.launch;
-    await f.send({ messageId: 'om_3', content: '还在吗' });
-    const t = f.store.data.topics.at(-1)!;
-    assert.equal(t.state, 'ready');
-    assert.deepEqual(promptsTo(f, t.agent), [firstOfDay('早'), '在吗', '还在吗']);
-    assert.deepEqual(t.messageIds, ['om_1', 'om_2', 'om_3']);
   } finally {
     f.close();
   }

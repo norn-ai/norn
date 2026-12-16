@@ -59,9 +59,8 @@ export async function readNew<T extends { seq: number }>(
 
 // Confirms what the polls see of an agent: a condition counts once two polls in a row see it at the same state sequence. One poll is not
 // enough: the runtime now and then reports a flicker between two states, and it may learn of one part of a change a poll before another,
-// and neither must count. What the condition is belongs to whoever watches: an agent that is stuck, waiting for an answer that nobody gives
-// (a run has nobody to answer anything, while a topic answers requests on its cards), or a turn that ended without a reply (see
-// topics/awaited-turns.ts). It follows one agent per key, such as the id of a topic or a run.
+// and neither must count. What the condition is belongs to whoever watches, such as the polled runtime, which watches for an agent blocked
+// in its terminal and for the end of a turn that had no reply (see PolledRuntimes). It follows one agent per key, such as a process.
 export class SteadyWatch {
   declare private seenAtSeq: Map<string, number>;
 

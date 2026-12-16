@@ -191,10 +191,10 @@ norn message withdraw <草稿 ID>
 
 ## 结果通知 Agent
 
-判断打开时，每条草稿有了结果，Bridge 用 `Handovers.hold`（`topics/handovers.ts`）带自带提示文字的方式告诉起草的 Agent。
+判断打开时，每条草稿有了结果，Bridge 把它作为一条输入交给起草的 Agent 的会话（`Messages.tell`），输入 ID 是 `draft-<结果>:<交付 ID>`，同一个结果只交一次。
 
-- 普通话题保留 `hold` 的投递与按 key 去重：即使任务已经结束，只要 Agent 还在运行，照样在空闲时原样交给它，记为任务输入且不重新打开任务，话题里提示「已把草稿的处理结果交给 Agent」。Agent 空闲 2 小时后被 Bridge 关掉的话题也一样：结果存在话题上，Bridge 恢复会话重新启动 Agent，空闲时交给它（见 [空闲的 Agent 退出](topics.md#空闲的-agent-退出)）；别的原因结束的话题不交。
-- 常驻 Agent 进收件箱作 `notice`，见 [常驻 Agent](resident.md)。
+- 普通话题（`Topics.tell`）：结果进会话的收件箱，Agent 空闲时交给它，不打断进行中的一轮，任务已经结束也照样交，话题里在这一轮开始时提示「已把草稿的处理结果交给 Agent」。Agent 空闲 2 小时后被会话层关掉的话题也一样：会话层接着对话重新启动 Agent，空闲时交给它（见 [空闲的 Agent 退出](topics.md#空闲的-agent-退出)）。没有打开的会话的话题（已经结束、启动失败、还在启动）不交，也不为它重新开会话。
+- 常驻 Agent（`ResidentSessions.tell`）：不管会话开没开着都交给它，没有会话时先存着，会话开好后交，见 [常驻 Agent](resident.md)。
 - 两者都不套用飞书消息摘要的前缀。
 
 通知的文字是「[Bridge] 你起草发到「<目标>」的消息：」，后面接下面之一：

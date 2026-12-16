@@ -224,6 +224,28 @@ test('a delivered input gives its turn start, its replies and its turn end, in t
   }
 });
 
+test('a reply that the runtime cut says so, so that a view can tell the reader that the rest is in the terminal', async () => {
+  const f = runtimeFixture();
+  try {
+    const { process, cursor } = await started(f);
+    await f.runtime().deliver(process, { id: 'in-1', text: '把日志贴出来' });
+    work(f);
+    await f.poll();
+    f.rt.replies['a1'] = [{ seq: 1, text: '日志的开头', truncated: true }];
+    f.agent('a1').replySeq = 1;
+    endTurn(f, '短的回复');
+    await f.poll();
+    assert.deepEqual(await bodies(f, cursor), [
+      { type: 'turn.started', input: 'in-1' },
+      { type: 'reply', text: '日志的开头', truncated: true },
+      { type: 'reply', text: '短的回复' },
+      { type: 'turn.ended', input: 'in-1' },
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
 test('an input id is typed at most once: delivering it again answers as the first time did, also after a restart', async () => {
   const f = runtimeFixture();
   try {
@@ -830,19 +852,17 @@ test('close ends the agent and the process exits; a client that is offline leave
   }
 });
 
-test('detach lets the process go without a call to the machine: the agent goes on, claimed as it was, and the runtime no longer follows it', async () => {
+test('detach lets the process go: its claim is released, so that its requests pop up in its terminal again, the agent goes on, and the runtime no longer follows it', async () => {
   const f = runtimeFixture();
   try {
     const { process, cursor } = await started(f);
     await f.runtime().deliver(process, { id: 'in-1', text: '看一下原因' });
     work(f);
     await f.poll();
-    const calls = f.rt.calls.length;
     await f.runtime().detach(process);
-    assert.equal(f.rt.calls.length, calls);
     assert.deepEqual(
       f.rt.agents.map((a) => [a.ref, a.claimed]),
-      [['a1', true]],
+      [['a1', false]],
     );
     assert.equal(f.runtime().processOf('a1'), undefined);
     // What the agent does from now on is nobody's on this runtime, and detaching it again changes nothing.
@@ -855,6 +875,25 @@ test('detach lets the process go without a call to the machine: the agent goes o
       { type: 'exited', reason: 'detached' },
     ]);
     await assert.rejects(f.runtime().detach('no-such-process'), { code: 'process_not_found' });
+  } finally {
+    f.close();
+  }
+});
+
+test('a detach while the machine is offline rejects with machine_offline and keeps following the process, and an agent that is gone already is let go of all the same', async () => {
+  const f = runtimeFixture();
+  try {
+    const first = await started(f);
+    f.rt.down = offline();
+    await assert.rejects(f.runtime().detach(first.process), { code: 'machine_offline' });
+    assert.equal(f.runtime().processOf('a1'), first.process);
+    f.rt.down = undefined;
+    await f.runtime().detach(first.process);
+    assert.deepEqual(await bodies(f, first.cursor), [{ type: 'exited', reason: 'detached' }]);
+    const second = await started(f);
+    f.rt.agents = f.rt.agents.filter((a) => a.ref !== 'a2');
+    await f.runtime().detach(second.process);
+    assert.equal(f.runtime().processOf('a2'), undefined);
   } finally {
     f.close();
   }

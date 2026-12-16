@@ -41,6 +41,7 @@ test('a schedule is added on a binding with a cron expression, a time zone and a
   const f = scheduleFixture();
   try {
     await f.send({ messageId: 'om_1', content: 'one' });
+    await f.settle();
     const t = f.store.data.topics[0];
     f.at('2026-11-06T10:00:00+08:00');
     const now = at('2026-11-06T10:00:00+08:00');

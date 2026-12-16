@@ -1,6 +1,7 @@
 import { attachmentsOf, promptOf, fileName, limits, label, reason } from '../feishu/attachments.ts';
 import { attachmentFolder } from '../machines/machine.ts';
 import { brief } from './notices.ts';
+import { agentNameOf } from './agent-name.ts';
 import type { Store } from '../store/core.ts';
 import type { MachineFiles } from '../capabilities/machine-files.ts';
 import type { App, Machine, Topic } from '../store/state.ts';
@@ -51,7 +52,7 @@ export class Attachments {
         x.path = file;
       } catch (e) {
         x.reason = reason(x, stage, e);
-        this.deps.store.log('附件', `${t.agentName}：${label(x)} ${x.reason}，${brief(e)}`, 'error');
+        this.deps.store.log('附件', `${agentNameOf(t)}：${label(x)} ${x.reason}，${brief(e)}`, 'error');
       }
     }
     const failed = list.filter((x) => x.reason);
@@ -72,7 +73,7 @@ export class Attachments {
         this.deps.store.save();
       }
     } catch (e) {
-      this.deps.store.log('附件', `${t.agentName}：未能删除附件目录，${brief(e)}`, 'error');
+      this.deps.store.log('附件', `${agentNameOf(t)}：未能删除附件目录，${brief(e)}`, 'error');
     }
   }
 }

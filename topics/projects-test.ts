@@ -96,7 +96,7 @@ test('a project is removed only when no binding has it as its default and no top
     f.store.data.topics = [
       { id: 't1', projectId: keep.id, state: 'closed' },
       { id: 't2', projectId: gone.id, state: 'closed' },
-      { id: 't3', projectId: keep.id, state: 'ready' },
+      { id: 't3', projectId: keep.id, state: 'open' },
     ] as Topic[];
     assert.throws(() => removeProject(f.store, keep.id), /^Error: 请先修改使用该项目的会话绑定$/);
     f.store.data.bindings = [];

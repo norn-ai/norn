@@ -214,7 +214,7 @@ test('a schedule of mode into needs a topic of the binding that is running, as t
     await refused({ topicId: 'gone' }, '话题不存在');
     t.state = 'closed';
     await refused({ topicId: t.id }, '该话题当前没有运行中的 Agent 会话，不能添加发进这个话题的定时任务');
-    t.state = 'ready';
+    t.state = 'open';
     const ok = await f.setup.answerSchedule({ ...fields, topicId: t.id });
     assert.equal(ok.status, 200);
     assert.deepEqual(

@@ -7,7 +7,8 @@ import type { AgentRequest, SessionEventBody } from './session-types.ts';
 // How long a reply that is handed on may be; the rest is cut, so that one reply never fills the turn of the consumer.
 export const maxReplyChars = 16000;
 
-const failures = {
+// What a failed input says of why, by its reason (see SessionEventBody); the topics plugin tells a thread the same.
+export const failureWords = {
   exited: 'Agent 在这一轮中途退出了',
   closed: '会话已经结束',
   start_failed: 'Agent 没能启动',
@@ -42,7 +43,7 @@ function happened(event: SessionEventBody, { detail, brief = false }: HandoffOpt
       return event.replied ? undefined : '结束了这一轮，没有回复。';
     case 'failed': {
       const told = event.reason === 'start_failed' && detail && !brief;
-      const why = told ? `${failures.start_failed}（${detail}）` : failures[event.reason];
+      const why = told ? `${failureWords.start_failed}（${detail}）` : failureWords[event.reason];
       return `没能处理交给它的输入：${why}。`;
     }
     case 'stuck':

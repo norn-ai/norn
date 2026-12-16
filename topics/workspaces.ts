@@ -32,11 +32,6 @@ export const freeBranch = (branch: string, t: Topic | null, data: Pick<State, 't
   for (let n = 2; taken.has(free); n++) free = `${branch}-${n}`;
   return free;
 };
-// How long a topic that ended or failed keeps its workspace (see Lifecycle.sweep).
+// How long a topic that ended or failed keeps its workspace, and how long the session of a topic that does nothing stays open (see
+// Lifecycle.sweep).
 export const keepFor = 7 * 24 * 3600000;
-// Whether topic t has a workspace that nothing uses: it was prepared for the topic (not one of before the projects, nor an adopted one),
-// the topic ended or failed, and the workspace is not removed yet.
-export const unused = (t: Topic) =>
-  Boolean(t.routed && !t.adopted && !t.swept && ['closed', 'failed'].includes(t.state));
-// Whether the workspace of topic t is to be removed at time now: it is unused and the topic ended more than keepFor ago.
-export const sweepable = (t: Topic, now: number) => unused(t) && t.endedAt != null && now - t.endedAt > keepFor;

@@ -7,7 +7,7 @@ import type { StartSpec } from '../machines/agent-runtime.ts';
 
 // The capability layer's side of starting an agent: what an agent configuration and a project come to when an agent starts. The preparation
 // of the agent's directory (its workspace, its skills and its standing prompt) and the permission mode are here, once, for every start: the
-// starts of topics (see startAgentSession) and the agent specs of the session layer (see AgentSpecs).
+// agent specs of the session layer (see AgentSpecs).
 // The directory names and the workspaces of projects come from topics/projects.ts and topics/workspaces.ts, which the client shares (see
 // machines/workspace.ts); the projects move into this layer with the agent configurations.
 

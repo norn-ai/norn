@@ -4,16 +4,13 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { ApiRuns } from './api-runs.ts';
 import { ApiRunRecords } from './api-run-records.ts';
-import { PolledRuntimes } from '../machines/polled-runtime.ts';
-import { Sessions } from '../sessions/sessions.ts';
-import { AgentSpecs } from '../capabilities/agent-spec.ts';
 import { assert, coded, topicFixture } from '../testing/fixtures.ts';
 import type { ClientApi } from '../machines/link.ts';
 import type { ApiRun } from '../store/state.ts';
 
 // Runs through the interface over a topic fixture, with what the control plane builds for them (see server.ts): the polled runtime over the
-// fixture's runtime f.rt, the sessions on it and the agent specs, all with their records in tasks.db of the fixture's state directory and the
-// fixture's clock. The configuration of the fixture is the one for the interface only. poll() hands the runtime's list to the polled runtime,
+// fixture's runtime f.rt, the sessions on it and the agent specs, which the fixture has, with their records in tasks.db of the fixture's state
+// directory and the fixture's clock. The configuration of the fixture is the one for the interface only. poll() hands the runtime's list to the polled runtime,
 // as the control plane's poll does, and waits until the runs have taken what follows; restart() stops all of it and builds it again over the
 // same records, as a restart of the control plane does. f.transcripts records every read of a conversation, and f.reading.answer is what such
 // a read answers.
@@ -33,30 +30,16 @@ function runFixture(options: Parameters<typeof topicFixture>[0] = {}) {
     fail: undefined as Error | undefined,
   };
   const now = () => clock.now;
+  // The restart of the fixture, which this fixture replaces with one that builds the runs again too.
+  const restartFixture = f.restart;
   const build = () => {
-    const runtimes = new PolledRuntimes({
-      runtime: f.topics.runtime,
-      prepareLaunch: f.topics.prepareLaunch,
-      machine: f.topics.machine,
-      database,
-      now,
-    });
-    const sessions = new Sessions({ runtime: (machine) => runtimes.of(machine), database, now });
-    const agentSpecs = new AgentSpecs({
-      prepareWorkspace: f.topics.prepareWorkspace,
-      removeWorkspace: f.topics.removeWorkspace,
-      placeSkills: f.topics.placeSkills,
-      knowledgeForProject: () => [],
-      machine: f.topics.machine,
-      project: (id) => f.store.data.projects.find((p) => p.id === id),
-    });
     const records = new ApiRunRecords(database);
     const runs = new ApiRuns(f.store, {
       records,
-      sessions,
-      agentSpecs,
-      machine: f.topics.machine,
-      online: f.topics.online,
+      sessions: f.sessions,
+      agentSpecs: f.agentSpecs,
+      machine: f.deps.machine,
+      online: f.deps.online,
       readTranscript: async (m, params) => {
         transcripts.push([m.id, params]);
         if (reading.fail) throw reading.fail;
@@ -64,18 +47,14 @@ function runFixture(options: Parameters<typeof topicFixture>[0] = {}) {
       },
       now,
     });
-    sessions.start();
     runs.start();
-    return { runtimes, sessions, runs, records };
+    return { runs, records };
   };
   let built = build();
   const settle = () => built.runs.settled();
-  // runs and sessions are getters, so that they are the ones that the latest restart built; Object.assign would copy what they are now.
-  Object.defineProperties(f, {
-    runs: { get: () => built.runs },
-    sessions: { get: () => built.sessions },
-  });
-  const current = f as typeof f & { runs: ApiRuns; sessions: Sessions };
+  // runs is a getter, so that it is the one that the latest restart built; Object.assign would copy what it is now.
+  Object.defineProperties(f, { runs: { get: () => built.runs } });
+  const current = f as typeof f & { runs: ApiRuns };
   return Object.assign(current, {
     clock,
     transcripts,
@@ -84,7 +63,7 @@ function runFixture(options: Parameters<typeof topicFixture>[0] = {}) {
     records: () => built.records,
     async restart() {
       built.runs.stop();
-      await built.sessions.stop();
+      await restartFixture();
       built = build();
       await settle();
     },
@@ -104,11 +83,11 @@ function runFixture(options: Parameters<typeof topicFixture>[0] = {}) {
       agent.session = 'sess-' + ref;
     },
     async poll(agents = f.rt.agents) {
-      await built.runtimes.observe(f.m, agents);
+      await f.runtimes.observe(f.m, agents);
       await settle();
     },
     async tick() {
-      await built.sessions.tick();
+      await f.sessions.tick();
       await built.runs.tick();
       await settle();
     },

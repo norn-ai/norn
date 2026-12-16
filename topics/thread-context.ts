@@ -13,6 +13,7 @@ import {
 } from '../feishu/thread-context.ts';
 import { isOwner } from './access.ts';
 import { brief } from './notices.ts';
+import { agentNameOf } from './agent-name.ts';
 import type { Store } from '../store/core.ts';
 import type { App, Binding, Topic } from '../store/state.ts';
 import type { Platforms } from '../feishu/platform.ts';
@@ -130,7 +131,7 @@ export class ThreadContext {
       for (const member of await within(this.deps.threadTimeoutMs(), this.deps.members(a, t.chatId)))
         names.set(member.openId, member.name);
     } catch (e) {
-      this.deps.store.log('话题上下文', `${t.agentName}：没有读到群成员的名字，${brief(e)}`, 'error');
+      this.deps.store.log('话题上下文', `${agentNameOf(t)}：没有读到群成员的名字，${brief(e)}`, 'error');
     }
     return names;
   }

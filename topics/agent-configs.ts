@@ -274,7 +274,7 @@ export function removeAgentConfig(store: Store, id: unknown) {
   const isDefault = data.defaultAgentConfigId === config.id;
   if (isDefault && data.agentConfigs.some((c) => c !== config && !c.apiOnly))
     throw Error('这是默认的 Agent 配置，先把另一套设为默认再删除。');
-  if (data.topics.some((t) => t.agentConfigId === config.id && ['starting', 'ready'].includes(t.state)))
+  if (data.topics.some((t) => t.agentConfigId === config.id && ['starting', 'open'].includes(t.state)))
     throw Error('该 Agent 配置还有进行中的话题');
   data.agentConfigs = data.agentConfigs.filter((c) => c !== config);
   if (isDefault) delete data.defaultAgentConfigId;

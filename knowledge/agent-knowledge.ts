@@ -91,11 +91,11 @@ type CallerContext = {
   resolveMessageTime: (messageId: string) => number | undefined;
 };
 
-// How the caller is found: ownerOf tells who holds the calling agent (see sessions/owners.ts); liveTopic is the topic of such an owner while
-// its agent is still there (see Topics.liveTopic), and activeRun the schedule whose active run it is (see Schedules.activeRun).
+// How the caller is found: ownerOf tells who holds the calling agent (see sessions/owners.ts); topicOf is the open topic of such an owner (see
+// Topics.topicOf), and activeRun the schedule whose active run it is (see Schedules.activeRun).
 type Deps = {
   ownerOf: OwnerLookup;
-  liveTopic: (owner: Owner | undefined) => Promise<Topic | undefined>;
+  topicOf: (owner: Owner | undefined) => Topic | undefined;
   activeRun: (owner: Owner | undefined) => Schedule | undefined;
   // The background ask that owner names, if it is one (see asks/asks.ts).
   askOf: (owner: Owner | undefined) => Ask | undefined;
@@ -154,7 +154,7 @@ export class AgentKnowledge {
   async #resolveCaller(m: Machine, request: Record<string, unknown>): Promise<CallerContext> {
     const owner = this.deps.ownerOf(m.id, callerRef(m, request, 'norn knowledge'));
 
-    const topic = await this.deps.liveTopic(owner);
+    const topic = this.deps.topicOf(owner);
     if (topic) {
       const binding = this.#binding(topic.bindingId);
       const chatId = topic.chatId || binding?.chatId;

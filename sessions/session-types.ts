@@ -50,7 +50,7 @@ export type CloseHow = 'close' | 'release';
 // - closed: the session ended, closed or released (see Sessions.close); nothing comes after it.
 export type SessionEventBody =
   | { type: 'turn.started'; inputs: string[] }
-  | { type: 'reply'; text: string }
+  | { type: 'reply'; text: string; truncated?: true }
   | ToolEvent
   | { type: 'request.opened'; request: AgentRequest }
   | { type: 'request.closed'; request: string; how: 'answered' | 'withdrawn' }

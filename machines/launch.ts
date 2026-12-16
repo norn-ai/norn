@@ -203,10 +203,10 @@ export function launchMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, 
       // would only see as its 60 s timeout, as it would for Claude and Codex; interactive mode, which Herdr starts, was not checked again on
       // 1.5.26. The check is what keeps resumed true only for a conversation that resumes. Unlike for Claude and Codex, the directory is not
       // checked here: where a conversation ran is only in agy's own database, which the client cannot read. agy resumes a conversation in
-      // the directory where it first ran (agy 1.5.26, 2026-12-08), not in dir, so the control plane asks to resume only a conversation that
-      // it recorded with the directory of this start, and none whose directory it did not record (see Lifecycle.resumable and
-      // startAgentSession): the directory of a topic can change between its starts, as when its project becomes shared or gets other
-      // repositories.
+      // the directory where it first ran (agy 1.5.26, 2026-12-08), not in dir. The session layer asks to resume the conversation of a session
+      // in the directory of the session's start spec, which a session keeps; a topic that opens a new session on its conversation prepares
+      // the same workspace again, though the directory of a topic can still change between its sessions, as when its project becomes shared
+      // or gets other repositories.
       if (kind === 'agy') {
         await syncAgyPrompt(git, real, instructions, timeoutMs);
         const options = [

@@ -28,8 +28,12 @@ import {
   migrateScheduleRuns,
   migrateBackgroundTopics,
   migrateConsumerCursors,
+  migrateTopics,
 } from '../store/migration.ts';
 import { Topics } from '../topics/topics.ts';
+import { TopicViews } from '../topics/topic-views.ts';
+import { consoleTopics } from '../topics/console-topics.ts';
+import { MachineAgents } from '../capabilities/machine-agents.ts';
 import { Skills, requestLimit } from '../skill-platform/skills.ts';
 import { Schedules } from '../schedules/schedules.ts';
 import { ApiTopics } from '../topics/api-topics.ts';
@@ -69,7 +73,7 @@ import { installation, signalUp } from '../releases/release.ts';
 import { Updates, releasePath } from '../releases/updates.ts';
 import { findRelease, downloadTo, sourceFrom } from '../releases/github.ts';
 import type { Call } from '../store/core.ts';
-import type { Machine, Topic } from '../store/state.ts';
+import type { Machine } from '../store/state.ts';
 import type { Policy } from '../tasks/task-types.ts';
 import type { RuntimeStatus, ConsoleState, ConsoleAskDetail } from './console-state.ts';
 // A machine that stages a release checks that its control plane loads (see check in release.ts) by starting it with --check: by this line
@@ -132,9 +136,8 @@ async function refresh(m: Machine) {
       const agents = await runtime.list(m);
       live.set(m.id, { state: 'connected', checkedAt: Date.now(), agents });
       if (previous?.state !== 'connected') store.log('机器连接', m.name + ' 已连接');
-      // Topic agents' new replies and requests go back to Feishu; this does not wait for them and never throws.
-      topics.sync(m, agents);
-      // The sessions, and the runs of automation tasks and those through the interface on them, learn what happened to their agents from the same poll (see PolledRuntimes.observe), which never rejects.
+      // The sessions, and the topics, the runs and the asks on them, learn what happened to their agents from the poll (see
+      // PolledRuntimes.observe), which never rejects.
       void runtimes.observe(m, agents);
       // Its runtime answers now: the notices kept for it go (see Network.flush), which never rejects.
       void network.flush(m);
@@ -172,7 +175,7 @@ const tasks = new Tasks(path.join(dir, 'tasks.db'), {
       app: (id) => platforms.app(id),
       post: (...args) => topics.post(...args),
       members: (...args) => platforms.members(...args),
-      readImage: (t, path) => machineFiles.readImage(topics.target(t), path),
+      readImage: (t, path) => machineFiles.readImage(topics.machineOf(t), path),
       uploadImage: (...args) => platforms.uploadImage(...args),
     }),
   },
@@ -186,9 +189,8 @@ const knowledge = new KnowledgeStore(path.join(dir, 'tasks.db'));
 const apiKnowledge = new ApiKnowledge(store, knowledge);
 const knowledgeForProject = (project: Parameters<KnowledgeStore['basesForProject']>[0]) =>
   knowledge.basesForProject(project).map(({ name, description, activeCount }) => ({ name, description, activeCount }));
-// Who holds an agent (see sessions/owners.ts), from the records of the topics, the runs of the schedules, the runs through the interface and
-// the background asks, asked in that order. The topics come first: when norn task bind has linked the agent of a run of a schedule to a
-// topic, both name the agent until the run has let it go (see Schedules.handOver), and the agent belongs to the topic from the link on.
+// Who holds an agent (see sessions/owners.ts): the topics, the runs of the schedules, the runs through the interface and the background asks
+// each answer for the sessions that carry their label, and an agent belongs to one session, so the order does not matter.
 const ownerOf = ownerLookup([
   (machineId, ref) => topics.holding(machineId, ref),
   (machineId, ref) => schedules.holding(machineId, ref),
@@ -207,42 +209,22 @@ const runtimes = new PolledRuntimes({
   log: (line) => sessionLog(line, 'error'),
 });
 migrateBackgroundTopics(store, (machineId, ref) => runtimes.abandon(machineId, ref));
-const topics = new Topics(store, {
-    ...ops,
-    storeFile: (...args) => machineFiles.storeFile(...args),
-    removeDirectory: (...args) => machineFiles.removeDirectory(...args),
-    runtime,
-    tasks,
-    askModel,
-    placeSkills: (...args) => skills.place(...args),
-    knowledgeForProject,
-    download: (...args) => platforms.download(...args),
-    machine,
-    online: (m) => clients.online(m.id),
-    offlineSince: (m) => clients.offlineSince(m.id),
-    app: (id) => platforms.app(id),
-    reply: (...args) => platforms.reply(...args),
-    quote: (...args) => platforms.quote(...args),
-    send: (...args) => platforms.send(...args),
-    updateCard: (...args) => platforms.updateCard(...args),
-    react: (...args) => platforms.react(...args),
-    unreact: (...args) => platforms.unreact(...args),
-    request: (...args) => platforms.request(...args),
-    threadMessages: (...args) => platforms.threadMessages(...args),
-    replyChain: (...args) => platforms.replyChain(...args),
-    message: (...args) => platforms.message(...args),
-    members: (...args) => platforms.members(...args),
-    ownerOf,
-    waiting: () => waiting.view(),
-    findScheduleMessage: (bindingId, messageIds) => schedules.findSentMessage(bindingId, messageIds),
-  }),
-  chatBindings = new ChatBindings(store, {
-    reply: (...args) => platforms.reply(...args),
-    updateCard: (...args) => platforms.updateCard(...args),
-    chatName: (...args) => platforms.chatName(...args),
-    askModel,
-    handle: (...args) => topics.handle(...args),
-  });
+// The session layer (see docs/sessions.md): sessions on the runtime that the polls make of each machine's runtime, with their records in
+// tasks.db, and the starts of agents of agent configurations that the capability layer gives them.
+const sessions = new Sessions({
+  runtime: (machineId) => runtimes.of(machineId),
+  database: path.join(dir, 'tasks.db'),
+  log: sessionLog,
+});
+const agentSpecs = new AgentSpecs({
+  prepareWorkspace: ops.prepareWorkspace,
+  removeWorkspace: ops.removeWorkspace,
+  placeSkills: (...args) => skills.place(...args),
+  knowledgeForProject,
+  machine,
+  project: (id) => store.data.projects.find((p) => p.id === id),
+  log: sessionLog,
+});
 const platforms = new Platforms(store, {
     onMessage: (...args) => topics.handle(...args),
     // A reply in an owner's direct chat without a binding to a card or a notice of a topic goes to that topic (see Topics.handleUnbound);
@@ -276,22 +258,6 @@ const platforms = new Platforms(store, {
       throw Error('connection_timeout');
     },
   });
-// The session layer (see docs/sessions.md): sessions on the runtime that the polls make of each machine's runtime, with their records in
-// tasks.db, and the starts of agents of agent configurations that the capability layer gives them.
-const sessions = new Sessions({
-  runtime: (machineId) => runtimes.of(machineId),
-  database: path.join(dir, 'tasks.db'),
-  log: sessionLog,
-});
-const agentSpecs = new AgentSpecs({
-  prepareWorkspace: ops.prepareWorkspace,
-  removeWorkspace: ops.removeWorkspace,
-  placeSkills: (...args) => skills.place(...args),
-  knowledgeForProject,
-  machine,
-  project: (id) => store.data.projects.find((p) => p.id === id),
-  log: sessionLog,
-});
 // The runs that the release before the session layer followed itself cannot go on; their agents are closed by the next poll of their
 // machine. The records of the runs through the interface are rebuilt first, in one transaction of tasks.db (see ApiRunRecords), and the runs
 // of the schedules in the state file after them (see migrateScheduleRuns): when the rebuild fails, the control plane stops before the state
@@ -304,10 +270,51 @@ migrateScheduleRuns(store, (machineId, ref) => runtimes.abandon(machineId, ref))
 // them since, before they start, at every start, so that a start after a rollback goes on where the release before got (see
 // migrateConsumerCursors).
 migrateConsumerCursors(store, apiRunRecords, (cursors) => sessions.importCursors(cursors));
+// The topics of before the session layer get sessions of it, and their agents are closed by the next poll of their machine (see
+// migrateTopics); then the topics load.
+await migrateTopics(store, {
+  abandon: (machineId, ref) => runtimes.abandon(machineId, ref),
+  sessions,
+  startSpecOf: (...args) => agentSpecs.startSpecOf(...args),
+});
+const topics = new Topics(store, {
+    sessions,
+    agentSpecs,
+    files: machineFiles,
+    agents: new MachineAgents(runtime),
+    tasks,
+    askModel,
+    download: (...args) => platforms.download(...args),
+    machine,
+    online: (m) => clients.online(m.id),
+    app: (id) => platforms.app(id),
+    reply: (...args) => platforms.reply(...args),
+    quote: (...args) => platforms.quote(...args),
+    send: (...args) => platforms.send(...args),
+    updateCard: (...args) => platforms.updateCard(...args),
+    react: (...args) => platforms.react(...args),
+    unreact: (...args) => platforms.unreact(...args),
+    request: (...args) => platforms.request(...args),
+    threadMessages: (...args) => platforms.threadMessages(...args),
+    replyChain: (...args) => platforms.replyChain(...args),
+    message: (...args) => platforms.message(...args),
+    members: (...args) => platforms.members(...args),
+    ownerOf,
+    waiting: () => waiting.view(),
+    findScheduleMessage: (bindingId, messageIds) => schedules.findSentMessage(bindingId, messageIds),
+  }),
+  chatBindings = new ChatBindings(store, {
+    reply: (...args) => platforms.reply(...args),
+    updateCard: (...args) => platforms.updateCard(...args),
+    chatName: (...args) => platforms.chatName(...args),
+    askModel,
+    handle: (...args) => topics.handle(...args),
+  });
+// What the topics tell the views of what waits on the owner and what the owner waits on, and norn task list (see TopicViews).
+const topicViews = new TopicViews({ store, topics, asks: () => store.data.asks });
 // Its first check comes one interval after the start, once the apps have had time to connect. Each run of mode run is a session of its own.
 const schedules = new Schedules(store, {
   topics,
-  lifecycle: topics.lifecycle,
   sessions,
   agents: agentSpecs,
   askModel,
@@ -340,10 +347,11 @@ const apiTopics = new ApiTopics(store, {
     chatName: (...args) => platforms.chatName(...args),
   }),
   apiSetup = new ApiSetup(store, { schedules, chatName: (...args) => platforms.chatName(...args) }),
-  apiDigests = new ApiDigests(store, { handovers: topics.handovers, tasks, judgments, channel }),
+  apiDigests = new ApiDigests(store, { topics, tasks, judgments, channel }),
   apiResident = new ApiResident(store, { residentSessions: topics.residentSessions }),
   topicDetail = new TopicDetail(store, {
     tasks,
+    topics,
     getMessage: (app, messageId) => platforms.getMessage(app, messageId),
     readTranscript: (m, params, options) => machineFiles.readTranscript(m, params, options),
   });
@@ -351,7 +359,6 @@ const messages = new Messages(store, {
   tasks,
   topics,
   ownerOf,
-  handovers: topics.handovers,
   app: (id) => platforms.app(id),
   owner,
   channel,
@@ -374,30 +381,26 @@ const agentHistory = new AgentHistory(store, {
   readTranscript: (m, params, options) => machineFiles.readTranscript(m, params, options),
 });
 // What waits on the owner and what the owner waits on (see tasks/waiting.ts), from the records of the modules that keep them: the agents
-// stuck in their terminal and the unanswered request cards of the topics, the agents of background asks that wait in their terminal, the drafts that wait for the owner's confirmation, the schedules
-// whose card waits for a click; the open topics of the owner's direct chats and the requests of norn task ask, in a chat or in the background,
-// whose answer has not come back.
+// of topics and of background asks that wait in their terminal, the unanswered request cards of the topics, the drafts that wait for the
+// owner's confirmation, the schedules whose card waits for a click; the open topics of the owner's direct chats and the requests of norn task
+// ask, in a chat or in the background, whose answer has not come back.
 const waiting = new Waiting(store, {
   onOwner: [
-    () => topics.requestCards.stuckAgents(),
+    () => topicViews.stuckAgents(),
     () => topics.requestCards.waitingCards(),
     () => messages.waitingDrafts(),
     () => agentSchedules.waitingProposals(),
     () => asks.stuckAgents(),
   ],
-  ownerOn: [
-    () => topics.handovers.openInDirectChats(),
-    () => topics.handovers.unansweredAsks(),
-    () => asks.unanswered(),
-  ],
+  ownerOn: [() => topicViews.openInDirectChats(), () => topicViews.unansweredAsks(), () => asks.unanswered()],
   ownerOf,
-  readyTopic: (owner) => topics.readyTopic(owner),
+  topicOf: (owner) => topics.topicOf(owner),
 });
 const agentTasks = new AgentTasks(store, {
   topics,
   lifecycle: topics.lifecycle,
   adoption: topics.adoption,
-  handovers: topics.handovers,
+  views: topicViews,
   tasks,
   history: agentHistory,
   waiting,
@@ -435,23 +438,7 @@ async function state(): Promise<ConsoleState> {
     ...(store.data.defaultAgentConfigId && { defaultAgentConfigId: store.data.defaultAgentConfigId }),
     bindings: store.data.bindings,
     skills: skills.list(),
-    topics: store.data.topics.map(
-      ({
-        messageIds,
-        task,
-        reactions,
-        cards,
-        cot,
-        proposal,
-        taskId,
-        deliveryCards,
-        sources,
-        drafts,
-        digests,
-        handbacks,
-        ...t
-      }: Topic & { sources?: unknown; drafts?: unknown }) => t,
-    ),
+    topics: await consoleTopics(topics),
     asks: await asks.view(),
     schedules: schedules.consoleList(),
     logs: store.data.logs.slice(-60),
@@ -483,7 +470,7 @@ const serviceCalls = new ServiceCalls({ offers: () => clients.offers(), call, lo
 const agentKnowledge = new AgentKnowledge(store, knowledge, {
   ownerOf,
   askOf: (owner) => asks.ownedBy(owner),
-  liveTopic: (owner) => topics.liveTopic(owner),
+  topicOf: (owner) => topics.topicOf(owner),
   activeRun: (owner) => schedules.activeRun(owner),
   messageTime: (topic, messageId) => {
     if (!topic.taskId) return undefined;
@@ -517,7 +504,6 @@ const clients = new Clients(store, {
   release: () => updates.running(),
   joined: (m) => {
     if (m.enabled) refresh(m);
-    void topics.settleHeld(m);
     void skills.align(m);
     enqueue(conversions, 'adopted', () => convertAdopted(store, m, ops.inspectDirectory));
   },
@@ -616,12 +602,12 @@ const server = http.createServer(async (req, res) => {
       if (!bearer(req)) return json(res, 401, { error: '这个接口只接受访问密钥' });
       if (p === '/api/topics/context' && req.method === 'GET') {
         const topicId = url.searchParams.get('topicId');
-        if (topicId === null) return json(res, 200, apiDigests.context());
-        const { status, body: answer } = apiDigests.topic(topicId);
+        if (topicId === null) return json(res, 200, await apiDigests.context());
+        const { status, body: answer } = await apiDigests.topic(topicId);
         return json(res, status, answer);
       }
       if (p === '/api/topics/digest' && req.method === 'POST') {
-        const { status, body: answer } = apiDigests.answer(await body(req));
+        const { status, body: answer } = await apiDigests.answer(await body(req));
         return json(res, status, answer);
       }
       return json(res, 404, { error: '接口不存在' });
@@ -631,7 +617,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/resident/notice') {
       if (!bearer(req)) return json(res, 401, { error: '这个接口只接受访问密钥' });
       if (req.method !== 'POST') return json(res, 404, { error: '接口不存在' });
-      const { status, body: answer } = apiResident.answer(await body(req));
+      const { status, body: answer } = await apiResident.answer(await body(req));
       return json(res, status, answer);
     }
     // The runs that a service asks for (see ApiRuns), for the access key and the console alike, and never for an agent or a machine: they have
@@ -810,7 +796,7 @@ const server = http.createServer(async (req, res) => {
     } else if (p === '/api/bindings/remove') {
       store.data.bindings = store.data.bindings.filter((x) => x.id !== b.id);
       store.save();
-      topics.lifecycle.unbind(b.id);
+      void topics.lifecycle.unbind(b.id);
     } else if (p === '/api/schedules/save') {
       if (typeof b.id === 'string' && b.id.trim()) {
         const existing = schedules.get(b.id.trim());
@@ -879,20 +865,20 @@ const server = http.createServer(async (req, res) => {
 const poll = setInterval(() => {
   for (const m of store.data.machines) if (m.enabled && clients.online(m.id)) refresh(m);
 }, 5000);
-// The workspaces of topics that ended long ago are removed once a day (see Lifecycle.sweep); the first sweep waits for the clients to connect.
-// Held drafts whose time is up go to the owner, and cards that could not be posted are tried again (see Messages.sweep).
-// Messages that wait for a machine whose client is out go to its agent once it is in, or are given up on after holdMs (see Topics.settleHeld).
-const holding = setInterval(() => void topics.settleHeld(), 5000);
+// Once a day the topics that sat idle for a week close their sessions, and the workspaces of topics that ended long ago are removed (see
+// Lifecycle.sweep); the first sweep waits for the clients to connect. Held drafts whose time is up go to the owner, and cards that could not
+// be posted are tried again (see Messages.sweep).
 const judging = setInterval(() => void messages.sweep(), 5000);
 // Every 10 seconds: the sessions give inputs that wait to agents that were not reached, close what closed sessions hold and drop the old ones
 // (see Sessions.tick), the runtime records drop what is older than the sessions keep, the runs through the interface that took too long
 // or whose workspace is left are looked at (see ApiRuns.tick), and so are the background asks that saw nothing for long or whose workspace
-// is left (see Asks.tick).
+// is left (see Asks.tick), and the topics that wait for a machine and the residents whose renew is due (see Topics.tick).
 const runTicking = setInterval(() => {
   runtimes.prune(Date.now() - sessionRetentionMs);
   void sessions.tick();
   void apiRuns.tick();
   void asks.tick();
+  void topics.tick();
 }, 10000);
 const sweeping = setInterval(() => topics.lifecycle.sweep(), 24 * 3600000),
   firstSweep = setTimeout(() => topics.lifecycle.sweep(), 5 * 60000);
@@ -909,9 +895,10 @@ for (const a of store.data.apps)
       // Cards of drafts that wait for the owner move to the owner's direct chat once the app can post there.
       .then(() => messages.moveCards(a))
       .catch((e) => store.log('平台连接', a.name + '：' + e.message, 'error'));
-// The sessions go on from their records, and then the runs through the interface, those of the schedules and the background asks read
-// their sessions on from where they read last.
+// The sessions go on from their records, and then the topics, the runs through the interface, those of the schedules and the background
+// asks read their sessions on from where they read last.
 sessions.start();
+void topics.start();
 apiRuns.start();
 schedules.start();
 asks.start();
@@ -927,7 +914,6 @@ function stop() {
   clearInterval(poll);
   clearInterval(settling);
   clearInterval(sweeping);
-  clearInterval(holding);
   clearInterval(judging);
   clearInterval(runTicking);
   clearTimeout(firstSweep);
@@ -936,7 +922,8 @@ function stop() {
   registrations.stop();
   apiRuns.stop();
   asks.stop();
-  // The runs and the asks stop reading their sessions before the sessions stop.
+  topics.stop();
+  // The topics, the runs and the asks stop reading their sessions before the sessions stop.
   void sessions.stop();
   for (const a of store.data.apps) platforms.stop(a.id);
   clients.close();

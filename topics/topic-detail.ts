@@ -5,6 +5,9 @@ import type { MachineFiles } from '../capabilities/machine-files.ts';
 import { agentKinds } from '../store/state.ts';
 import type { App, Kind, Machine, Topic } from '../store/state.ts';
 import type { Tasks } from '../tasks/task-core.ts';
+import type { Topics } from './topics.ts';
+import { agentNameOf } from './agent-name.ts';
+import { consoleState } from './console-topics.ts';
 
 // Builds the read-only detail payload for GET /api/topics/detail?id=<topicId>: task goal/state from tasks.db,
 // where the session runs, a Feishu/Lark link to the thread (falling back to the chat), and the recent transcript
@@ -17,6 +20,7 @@ export type TopicDetailDeps = {
   tasks: Pick<Tasks, 'get'>;
   getMessage: (app: App, messageId: string) => Promise<{ thread_id?: string } | undefined>;
   readTranscript: MachineFiles['readTranscript'];
+  topics: Pick<Topics, 'conversationOf'>;
 };
 
 export type TopicDetailAnswer =
@@ -28,13 +32,15 @@ function applinkHost(domain: App['domain']): string | undefined {
   return undefined;
 }
 
-export function sessionOf(topic: Topic, configKind?: Kind): { kind?: Kind; sessionId?: string } {
-  if (topic.adopted) {
-    const kind = oneOf(agentKinds, topic.adopted.kind) ? topic.adopted.kind : undefined;
-    return { kind, sessionId: topic.adopted.session };
-  }
-  const kind = oneOf(agentKinds, topic.session?.agent) ? topic.session.agent : configKind;
-  return { kind, sessionId: topic.session?.id };
+// The kind of the agent of topic and the conversation whose transcript the detail shows: the kind that it adopted, or that of its agent
+// configuration, and conversation, the conversation of its agent (see Topics.conversationOf).
+export function sessionOf(
+  topic: Topic,
+  conversation: string | undefined,
+  configKind?: Kind,
+): { kind?: Kind; sessionId?: string } {
+  const adoptedKind = oneOf(agentKinds, topic.adopted?.kind) ? (topic.adopted!.kind as Kind) : undefined;
+  return { kind: adoptedKind ?? configKind, sessionId: conversation };
 }
 
 export class TopicDetail {
@@ -64,7 +70,7 @@ export class TopicDetail {
         task = { goal: taskRow.goal, state: taskRow.state };
       } catch {}
     }
-    const { kind, sessionId } = sessionOf(topic, agentConfig?.kind);
+    const { kind, sessionId } = sessionOf(topic, await this.deps.topics.conversationOf(topic), agentConfig?.kind);
 
     const [feishu, transcript] = await Promise.all([
       this.feishuLink(app, topic),
@@ -76,7 +82,7 @@ export class TopicDetail {
       body: {
         id: topic.id,
         title: topic.title,
-        state: topic.state,
+        state: consoleState(topic.state),
         error: topic.error,
         createdAt: topic.createdAt,
         ...(topic.endedAt !== undefined && { endedAt: topic.endedAt }),
@@ -85,8 +91,8 @@ export class TopicDetail {
         ...(project && { projectName: project.name }),
         ...(agentConfig && { agentConfigName: agentConfig.name }),
         ...(machine && { machineName: machine.name }),
-        agentName: topic.agentName,
-        agent: topic.agent,
+        agentName: agentNameOf(topic),
+        agent: '',
         ...(kind && { kind }),
         ...(topic.branch && { branch: topic.branch }),
         adopted: Boolean(topic.adopted),

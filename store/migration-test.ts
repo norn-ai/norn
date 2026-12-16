@@ -11,6 +11,7 @@ import {
   migrateSchedules,
   migrateBindingConfigs,
   migrateConsumerCursors,
+  migrateTopics,
 } from './migration.ts';
 import { Sessions } from '../sessions/sessions.ts';
 import { ApiRunRecords } from '../topics/api-run-records.ts';
@@ -443,7 +444,7 @@ test("a state file of before the runtime interface loads with every topic naming
     assert.deepEqual(store.data.topics, expected);
     assert.deepEqual(store.data.topics[0], { ...ready, agent: 'w1:p1' });
     assert.deepEqual(
-      store.data.topics.map((t) => t.agent),
+      store.data.topics.map((t) => (t as unknown as { agent: string }).agent),
       ['w1:p1', 'w2:p9', 'w1:p2', '', ''],
     );
     assert.deepEqual(store.data.bindings, [f.binding, { ...f.binding, id: 'b2', chatId: 'oc_2' }]);
@@ -924,5 +925,508 @@ test('at every start, how far the active runs of schedules, the open background 
     await sessions.stop();
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// A state file as the release before topics ran on sessions wrote it: a group chat, another group, the direct chat of the owner with a
+// resident agent, one agent configuration and one project, with the topics that a test gives. The sessions are a real Sessions over a
+// temporary database and a fake runtime, and abandon records the agents that the migration gave to the runtime to close.
+const migrationNow = 1_800_000_000_000;
+function stateBeforeTopicSessions(topics: object[], extra: object = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-migrate-topics-'));
+  const binding = { appId: 'app', requireMention: false, enabled: true };
+  fs.writeFileSync(
+    path.join(dir, 'state.json'),
+    JSON.stringify({
+      machines: [{ id: 'm', name: 'machine-a', enabled: true }],
+      projects: [{ id: 'p1', name: 'work', description: '', repos: [], skills: [], workMode: 'isolated' }],
+      agentConfigs: [{ id: 'c1', name: 'machine-a · Claude', machineId: 'm', kind: 'claude' }],
+      bindings: [
+        { ...binding, id: 'bg', name: '群', chatId: 'oc_g', chatType: 'group' },
+        { ...binding, id: 'bo', name: '别的群', chatId: 'oc_o', chatType: 'group' },
+        {
+          ...binding,
+          id: 'bd',
+          name: '私聊',
+          chatId: 'oc_d',
+          chatType: 'p2p',
+          resident: { projectId: 'p1', agentConfigId: 'c1' },
+        },
+      ],
+      topics,
+      ...extra,
+    }),
+  );
+  const sessions = new Sessions({ runtime: () => new FakeAgentRuntime(), database: path.join(dir, 'tasks.db') });
+  const abandoned: [string, string][] = [];
+  const deps = {
+    abandon: (machine: string, ref: string) => abandoned.push([machine, ref]),
+    sessions,
+    now: () => migrationNow,
+    startSpecOf: (config: AgentConfig, place: { cwd: string; title: string }) => ({
+      machine: config.machineId,
+      start: { kind: config.kind, cwd: place.cwd, title: place.title },
+    }),
+  };
+  return {
+    dir,
+    sessions,
+    abandoned,
+    state: () => JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')),
+    // The migration over the state file as it is on disk, as a start of the control plane does it.
+    async migrate() {
+      const store = new Store(dir);
+      await migrateTopics(store, deps);
+      return store;
+    },
+    // The session that the session layer holds under id, or nothing.
+    async sessionOf(id: string) {
+      return sessions.get(id).catch((e) => (e.code === 'session_not_found' ? undefined : Promise.reject(e)));
+    },
+    async close() {
+      await sessions.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+// A topic as the release before topics ran on sessions wrote it, in the group chat; what a test gives overrides it.
+const topicBefore = (id: string, extra: object = {}) => ({
+  id,
+  bindingId: 'bg',
+  appId: 'app',
+  chatId: 'oc_g',
+  rootId: 'om_' + id,
+  machineId: 'm',
+  agent: '',
+  agentName: 'feishu-' + id,
+  title: '话题 ' + id,
+  state: 'closed',
+  error: '',
+  messageIds: ['om_' + id],
+  replySeq: 0,
+  reactions: [],
+  cards: [],
+  createdAt: 1,
+  ...extra,
+});
+// A topic whose agent was there, in the directory of its project, on a conversation.
+const readyBefore = (id: string, extra: object = {}) =>
+  topicBefore(id, {
+    state: 'ready',
+    agent: 'a-' + id,
+    projectId: 'p1',
+    agentConfigId: 'c1',
+    cwd: '/w/' + id,
+    routed: true,
+    session: { agent: 'claude', id: 'conv-' + id },
+    ...extra,
+  });
+
+test('a topic whose agent was there with a project and an agent configuration is open with a session under its id, on the conversation of its agent, that closes when idle; its agent goes to the runtime to be closed', async () => {
+  const f = stateBeforeTopicSessions([readyBefore('t1')]);
+  try {
+    const store = await f.migrate();
+    const [topic] = store.data.topics;
+    assert.equal(topic.state, 'open');
+    assert.equal(topic.session, 't1');
+    assert.equal(topic.conversation, 'conv-t1');
+    assert.equal(topic.cwd, '/w/t1');
+    for (const gone of ['agent', 'agentName', 'replySeq']) assert.equal(gone in topic, false, gone);
+    assert.deepEqual(f.abandoned, [['m', 'a-t1']]);
+    const session = await f.sessionOf('t1');
+    if (!session) assert.fail('the session of the topic is missing');
+    assert.equal(session.conversation, 'conv-t1');
+    assert.equal(session.status, 'suspended');
+    assert.ok((session.spec.idleExitAfter ?? 0) > 0);
+    assert.equal('start' in session.spec.agent && session.spec.agent.start.cwd, '/w/t1');
+    assert.deepEqual(new Store(f.dir).data.topics, store.data.topics);
+  } finally {
+    await f.close();
+  }
+});
+
+test('a topic whose agent was there but whose configuration or directory is gone is ended without a session', async () => {
+  const f = stateBeforeTopicSessions([
+    readyBefore('no-config', { agentConfigId: 'gone' }),
+    readyBefore('no-directory', { cwd: undefined }),
+  ]);
+  try {
+    const store = await f.migrate();
+    assert.deepEqual(
+      store.data.topics.map((t) => [t.id, t.state, t.endedAt]),
+      [
+        ['no-config', 'closed', migrationNow],
+        ['no-directory', 'closed', migrationNow],
+      ],
+    );
+    assert.equal(await f.sessionOf('no-config'), undefined);
+    assert.equal(await f.sessionOf('no-directory'), undefined);
+    assert.deepEqual(f.abandoned, [
+      ['m', 'a-no-config'],
+      ['m', 'a-no-directory'],
+    ]);
+  } finally {
+    await f.close();
+  }
+});
+
+test('the latest day of the resident of a direct chat is its topic, open with a session on its conversation that is renewed at the next renew time and does not close when idle; earlier days stay ended without a session', async () => {
+  const day = (id: string, createdAt: number, extra: object = {}) =>
+    readyBefore(id, { bindingId: 'bd', chatId: 'oc_d', createdAt, resident: { posted: ['om_p' + id] }, ...extra });
+  const f = stateBeforeTopicSessions([
+    day('day1', 100, { state: 'closed', endedAt: 150 }),
+    day('day3', 300),
+    day('day2', 200, { state: 'closed' }),
+  ]);
+  try {
+    const store = await f.migrate();
+    const [day1, day3, day2] = store.data.topics;
+    assert.equal(day3.state, 'open');
+    assert.equal(day3.session, 'day3');
+    assert.equal(day3.conversation, 'conv-day3');
+    assert.deepEqual(day3.resident?.posted, ['om_pday3']);
+    const renewAt = day3.resident?.renewAt;
+    if (!renewAt) assert.fail('the resident has no renew time');
+    assert.ok(renewAt > migrationNow);
+    assert.ok(renewAt - migrationNow <= 25 * 3600000);
+    const session = await f.sessionOf('day3');
+    assert.equal(session?.conversation, 'conv-day3');
+    assert.equal(session?.spec.idleExitAfter, undefined);
+    for (const earlier of [day1, day2]) {
+      assert.equal(earlier.state, 'closed', earlier.id);
+      assert.equal(earlier.session, undefined, earlier.id);
+      assert.equal(earlier.resident?.renewAt, undefined, earlier.id);
+      assert.equal(await f.sessionOf(earlier.id), undefined, earlier.id);
+    }
+    assert.equal(day1.endedAt, 150);
+    assert.equal(day2.endedAt, migrationNow);
+  } finally {
+    await f.close();
+  }
+});
+
+test('what waited in the inbox of a resident goes to its topic: the owner messages with their reactions wait for its session, and what Bridge had to tell it is carried into its next session once', async () => {
+  const inbox = {
+    bindingId: 'bd',
+    seen: ['om_wait', 'handoff:day0', 'digest:k1'],
+    items: [
+      {
+        kind: 'message',
+        id: 'om_wait',
+        at: 5,
+        message: { messageId: 'om_wait', content: '帮我看一下周报' },
+        reaction: { messageId: 'om_wait', reactionId: 'r_wait' },
+      },
+      { kind: 'handoff', id: 'handoff:day0', at: 6, text: '王五在等周报的数据。' },
+      { kind: 'digest', id: 'digest:k1', at: 7, text: '摘要一条' },
+    ],
+  };
+  const f = stateBeforeTopicSessions(
+    [readyBefore('day', { bindingId: 'bd', chatId: 'oc_d', resident: { posted: [] } })],
+    { residentInboxes: [inbox] },
+  );
+  try {
+    const store = await f.migrate();
+    const [topic] = store.data.topics;
+    assert.equal(topic.state, 'open');
+    assert.deepEqual(topic.pending, [{ messageId: 'om_wait', content: '帮我看一下周报' }]);
+    assert.deepEqual(topic.reactions, [{ messageId: 'om_wait', reactionId: 'r_wait' }]);
+    assert.deepEqual(topic.carry, [
+      { id: 'handoff:day0', text: '王五在等周报的数据。' },
+      { id: 'digest:k1', text: '摘要一条' },
+    ]);
+    assert.deepEqual(store.data.residentInboxes, []);
+  } finally {
+    await f.close();
+  }
+});
+
+test('an adopted topic whose agent was there keeps its reference to take the agent over again, is not given a session, and its agent is not closed', async () => {
+  const f = stateBeforeTopicSessions([
+    readyBefore('t1', { agent: 'w1:p1', adopted: { picker: 'om_card', kind: 'claude' }, projectId: undefined }),
+  ]);
+  try {
+    const store = await f.migrate();
+    const [topic] = store.data.topics;
+    assert.equal(topic.state, 'starting');
+    assert.equal(topic.adoptRef, 'w1:p1');
+    assert.deepEqual(topic.adopted, { picker: 'om_card', kind: 'claude' });
+    assert.equal(topic.session, undefined);
+    assert.equal(await f.sessionOf('t1'), undefined);
+    assert.deepEqual(f.abandoned, []);
+  } finally {
+    await f.close();
+  }
+});
+
+test('a topic that was starting starts again with its route and the messages that it held, and the agent that its start had made is closed', async () => {
+  const held = [{ messageId: 'om_held', content: '等着的消息' }];
+  const f = stateBeforeTopicSessions([
+    topicBefore('t1', { state: 'starting', agent: 'a-started', projectId: 'p1', agentConfigId: 'c1', held }),
+  ]);
+  try {
+    const store = await f.migrate();
+    const [topic] = store.data.topics;
+    assert.equal(topic.state, 'starting');
+    assert.equal(topic.projectId, 'p1');
+    assert.equal(topic.agentConfigId, 'c1');
+    assert.deepEqual(topic.pending, held);
+    assert.equal(await f.sessionOf('t1'), undefined);
+    assert.deepEqual(f.abandoned, [['m', 'a-started']]);
+  } finally {
+    await f.close();
+  }
+});
+
+test('a topic that waits for the choice of an agent to adopt is left choosing, with its picker, and nothing is closed or restored for it', async () => {
+  const f = stateBeforeTopicSessions([
+    topicBefore('t1', { state: 'choosing', machineId: '', adopted: { picker: 'om_card' } }),
+  ]);
+  try {
+    const store = await f.migrate();
+    const [topic] = store.data.topics;
+    assert.equal(topic.state, 'choosing');
+    assert.deepEqual(topic.adopted, { picker: 'om_card' });
+    assert.equal(await f.sessionOf('t1'), undefined);
+    assert.deepEqual(f.abandoned, []);
+  } finally {
+    await f.close();
+  }
+});
+
+test('closed and failed topics stay ended with an end time, the one they had or the time of the migration, and with no session', async () => {
+  const f = stateBeforeTopicSessions([
+    topicBefore('closed-old', { state: 'closed', endedAt: 42, session: { agent: 'claude', id: 'conv-1' } }),
+    topicBefore('closed-undated', { state: 'closed' }),
+    topicBefore('failed', { state: 'failed', error: '启动失败', endedAt: 43 }),
+    topicBefore('failed-undated', { state: 'failed', error: '启动失败' }),
+  ]);
+  try {
+    const store = await f.migrate();
+    assert.deepEqual(
+      store.data.topics.map((t) => [t.id, t.state, t.endedAt, t.session]),
+      [
+        ['closed-old', 'closed', 42, undefined],
+        ['closed-undated', 'closed', migrationNow, undefined],
+        ['failed', 'failed', 43, undefined],
+        ['failed-undated', 'failed', migrationNow, undefined],
+      ],
+    );
+    assert.equal(store.data.topics[0].conversation, 'conv-1');
+    assert.equal(store.data.topics[2].error, '启动失败');
+    assert.deepEqual(f.abandoned, []);
+    for (const t of store.data.topics) assert.equal(await f.sessionOf(t.id), undefined, t.id);
+  } finally {
+    await f.close();
+  }
+});
+
+test('a closed topic whose agent exited and whose workspace was not swept is open again with a session on its conversation, and one that was swept or not routed stays closed', async () => {
+  const exited = (id: string, extra: object = {}) => readyBefore(id, { state: 'closed', endedAt: 9, ...extra });
+  const f = stateBeforeTopicSessions([
+    exited('kept'),
+    exited('swept', { swept: true }),
+    exited('shared', { routed: undefined }),
+  ]);
+  try {
+    const store = await f.migrate();
+    assert.deepEqual(
+      store.data.topics.map((t) => [t.id, t.state]),
+      [
+        ['kept', 'open'],
+        ['swept', 'closed'],
+        ['shared', 'closed'],
+      ],
+    );
+    assert.equal((await f.sessionOf('kept'))?.conversation, 'conv-kept');
+    assert.equal(await f.sessionOf('swept'), undefined);
+    assert.equal(await f.sessionOf('shared'), undefined);
+  } finally {
+    await f.close();
+  }
+});
+
+test('what waited for the agent of an open or starting topic becomes messages that wait for its session and inputs that are carried into it, with the ids that the migration gives them, and is dropped for a topic that is over', async () => {
+  const waiting = {
+    held: [{ messageId: 'om_held', content: '离线时发的' }],
+    handbacks: [{ id: 'h1', text: '另一个话题交回的结果', notice: 'n', at: 3 }],
+    digests: {
+      pending: [
+        { key: 'k1', text: '一条摘要', at: 4 },
+        { key: 'notice:k2', text: 'Bridge 自己的通知', at: 5, notice: 'n' },
+      ],
+      dropped: 0,
+      keys: ['k1', 'notice:k2'],
+    },
+  };
+  const f = stateBeforeTopicSessions([
+    readyBefore('open', waiting),
+    topicBefore('starting', { state: 'starting', ...waiting }),
+    topicBefore('closed', { state: 'closed', ...waiting }),
+  ]);
+  try {
+    const store = await f.migrate();
+    const [open, starting, closed] = store.data.topics;
+    for (const t of [open, starting]) {
+      assert.deepEqual(t.pending, waiting.held, t.id);
+      assert.equal(t.carry?.length, 3, t.id);
+      assert.deepEqual(t.carry?.[0], { id: 'handback:h1', text: '另一个话题交回的结果' }, t.id);
+      assert.equal(t.carry?.[1].id, 'digest:k1', t.id);
+      assert.ok(t.carry?.[1].text.includes('一条摘要'), t.id);
+      assert.deepEqual(t.carry?.[2], { id: 'notice:k2', text: 'Bridge 自己的通知' }, t.id);
+    }
+    assert.equal(closed.pending, undefined);
+    assert.equal(closed.carry, undefined);
+    for (const t of store.data.topics) assert.equal('held' in t || 'handbacks' in t || 'digests' in t, false, t.id);
+  } finally {
+    await f.close();
+  }
+});
+
+test('the topic that asked a topic follows its replies and the one that opened it follows how it goes, as subscribers by session, briefly when the opener sits in a chat that others may not read; a resident day names the resident topic', async () => {
+  const f = stateBeforeTopicSessions(
+    [
+      readyBefore('asker'),
+      readyBefore('opener-elsewhere', { bindingId: 'bo', chatId: 'oc_o' }),
+      readyBefore('opener-direct', { bindingId: 'bd', chatId: 'oc_d', createdAt: 5, resident: { posted: [] } }),
+      readyBefore('opener-day', {
+        bindingId: 'bd',
+        chatId: 'oc_d',
+        createdAt: 0,
+        state: 'closed',
+        endedAt: 1,
+        resident: { posted: [] },
+      }),
+      readyBefore('asked', { askedBy: 'asker' }),
+      readyBefore('opened-by-group', { openedBy: 'opener-elsewhere' }),
+      readyBefore('opened-by-direct', { openedBy: 'opener-direct' }),
+      readyBefore('opened-by-day', { openedBy: 'opener-day' }),
+      readyBefore('opened-by-same-chat', { openedBy: 'asker' }),
+      readyBefore('opened-by-ask', { openedBy: 'ask1' }),
+    ],
+    { asks: [{ id: 'ask1', askers: {}, state: 'closed' }] },
+  );
+  try {
+    const store = await f.migrate();
+    const topic = (id: string) => store.data.topics.find((t) => t.id === id);
+    const opening = ['ended', 'stuck', 'failed', 'closed'];
+    assert.deepEqual(topic('asked')?.subscribers, [{ session: 'asker', types: ['reply'] }]);
+    assert.deepEqual(topic('opened-by-group')?.subscribers, [
+      { session: 'opener-elsewhere', types: opening, brief: true },
+    ]);
+    assert.deepEqual(topic('opened-by-direct')?.subscribers, [{ session: 'opener-direct', types: opening }]);
+    assert.deepEqual(topic('opened-by-day')?.subscribers, [{ session: 'opener-direct', types: opening }]);
+    assert.deepEqual(topic('opened-by-same-chat')?.subscribers, [{ session: 'asker', types: opening }]);
+    assert.deepEqual(topic('opened-by-ask')?.subscribers, [{ session: 'ask1', types: opening, brief: true }]);
+    assert.deepEqual(topic('opened-by-ask')?.openedBy, { ask: 'ask1' });
+    assert.deepEqual(topic('opened-by-group')?.openedBy, { topic: 'opener-elsewhere' });
+    assert.equal(topic('asker')?.subscribers, undefined);
+    for (const t of store.data.topics) assert.equal('askedBy' in t, false, t.id);
+  } finally {
+    await f.close();
+  }
+});
+
+test('the askers of background asks that were topics become the sessions of those topics, a resident day that of the resident topic, and askers that were sessions already stay', async () => {
+  const f = stateBeforeTopicSessions(
+    [
+      readyBefore('asker'),
+      readyBefore('day1', { bindingId: 'bd', chatId: 'oc_d', createdAt: 1, resident: { posted: [] } }),
+      readyBefore('day2', { bindingId: 'bd', chatId: 'oc_d', createdAt: 2, resident: { posted: [] } }),
+    ],
+    {
+      asks: [
+        {
+          id: 'a1',
+          asker: { topic: 'asker' },
+          askers: { i1: { topic: 'asker' }, i2: { topic: 'day1' } },
+          state: 'closed',
+        },
+        { id: 'a2', asker: { session: 'some-session', continues: ['i0'] }, askers: {}, state: 'closed' },
+      ],
+    },
+  );
+  try {
+    const store = await f.migrate();
+    const [a1, a2] = store.data.asks;
+    assert.deepEqual(a1.asker, { session: 'asker' });
+    assert.deepEqual(a1.askers, { i1: { session: 'asker' }, i2: { session: 'day2' } });
+    assert.deepEqual(a2.asker, { session: 'some-session', continues: ['i0'] });
+  } finally {
+    await f.close();
+  }
+});
+
+test('a topic of an older record without reactions or cards migrates with empty lists, and the reactions, cards and COT it had lose the cursors of the agent that no topic reads any more', async () => {
+  const bare: Record<string, unknown> = readyBefore('bare');
+  delete bare.reactions;
+  delete bare.cards;
+  const full = readyBefore('full', {
+    reactions: [{ messageId: 'om_1', reactionId: 'r_1', stateSeq: 7 }],
+    cards: [{ requestId: 3, messageId: 'om_card', title: '权限确认 · Bash' }],
+    cot: { cotId: 'c1', messageId: 'om_cot', origin: 'om_1', stateSeq: 4, toolSeq: 2, waiting: false },
+    blockedSeq: 5,
+  });
+  const f = stateBeforeTopicSessions([bare, full]);
+  try {
+    const store = await f.migrate();
+    const [migratedBare, migratedFull] = store.data.topics;
+    assert.deepEqual([migratedBare.reactions, migratedBare.cards], [[], []]);
+    assert.deepEqual(migratedFull.reactions, [{ messageId: 'om_1', reactionId: 'r_1' }]);
+    assert.deepEqual(migratedFull.cards, [{ request: '3', messageId: 'om_card', title: '权限确认 · Bash' }]);
+    assert.deepEqual(migratedFull.cot, { cotId: 'c1', messageId: 'om_cot', origin: 'om_1', waiting: false });
+    assert.equal('blockedSeq' in migratedFull, false);
+  } finally {
+    await f.close();
+  }
+});
+
+test('the state file as the older release wrote it is kept beside it as .before-topic-sessions, once, and a state without such topics is left alone', async () => {
+  const f = stateBeforeTopicSessions([readyBefore('t1')]);
+  const copy = path.join(f.dir, 'state.json.before-topic-sessions');
+  try {
+    const before = fs.readFileSync(path.join(f.dir, 'state.json'), 'utf8');
+    await f.migrate();
+    assert.equal(fs.readFileSync(copy, 'utf8'), before);
+    // A later migration of a topic that something wrote in the old form again does not replace the copy.
+    const written = f.state();
+    written.topics.push(topicBefore('late'));
+    fs.writeFileSync(path.join(f.dir, 'state.json'), JSON.stringify(written));
+    await f.migrate();
+    assert.equal(fs.readFileSync(copy, 'utf8'), before);
+  } finally {
+    await f.close();
+  }
+  const clean = stateBeforeTopicSessions([]);
+  try {
+    await clean.migrate();
+    assert.equal(fs.existsSync(path.join(clean.dir, 'state.json.before-topic-sessions')), false);
+  } finally {
+    await clean.close();
+  }
+});
+
+test('the migration run again over its own result changes nothing: no record, no session, no agent given to the runtime', async () => {
+  const f = stateBeforeTopicSessions(
+    [
+      readyBefore('t1', { held: [{ messageId: 'om_held', content: '等着' }], askedBy: 't2' }),
+      readyBefore('t2'),
+      topicBefore('t3', { state: 'starting', agent: 'a-3' }),
+      topicBefore('t4', { state: 'closed' }),
+    ],
+    { asks: [{ id: 'a1', asker: { topic: 't2' }, askers: {}, state: 'closed' }] },
+  );
+  try {
+    await f.migrate();
+    const afterFirst = f.state();
+    const sessionsFirst = await f.sessions.list();
+    const abandonedFirst = [...f.abandoned];
+    await f.migrate();
+    assert.deepEqual(f.state().topics, afterFirst.topics);
+    assert.deepEqual(f.state().asks, afterFirst.asks);
+    assert.deepEqual(await f.sessions.list(), sessionsFirst);
+    assert.deepEqual(f.abandoned, abandonedFirst);
+  } finally {
+    await f.close();
   }
 });

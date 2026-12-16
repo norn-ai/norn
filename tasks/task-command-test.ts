@@ -582,8 +582,7 @@ test('norn task --help describes ask: both forms, that without a chat it asks a 
     '「[Bridge] 会话「<标题>」（ID <会话 ID>）」',
     '管理台的「会话」',
     '话题 ID，或者后台会话的 ID',
-    // What the agent of a background ask may not do until topics are sessions, and the refusals of continuing one.
-    '后台会话里的 Agent 现在不能开飞书话题，也不能在聊天里提请求',
+    // What the agent of a background ask may not do, and the refusals of continuing one.
     '是另一个 Agent 在后台请来的',
     '还在启动（ask --topic）',
     // An input that may not have reached the agent failed: even if it did, the reply of that turn never comes back, so it is sent again.
@@ -604,7 +603,8 @@ test('norn task --help describes ask: both forms, that without a chat it asks a 
     // The widened --topic: it can reach a topic the caller never asked, taking its id from agents or list; who may send follows the
     // same line as agents and history; the sender's own tag names its topic instead of claiming it opened the target; only the one
     // reply that answers this message comes back, once; a group thread shows it to everyone; and it must not stand in for norn message.
-    '--topic --text 的形式：给一个话题或后台会话的 Agent 发一条消息，ID 用 ask 输出的，或者 norn task agents、list 列出的，不限于你自己问过的',
+    '--topic --text 的形式：给一个话题或后台会话的 Agent 发一条消息，ID 用 ask 输出的、norn task agents 和 list 列出的，或者交给你的消息开头写的',
+    '会话 ID 和话题 ID 不同，两个都能用',
     '[来自话题「<你的话题标题>」的 Agent]',
     '只有回应这条消息的那一条回复（或者没能处理的原因）交给你一次',
     '不能把消息发给自己所在的话题或后台会话',
@@ -619,6 +619,8 @@ test('norn task --help describes ask: both forms, that without a chat it asks a 
     assert.ok(usage.includes(fact), fact);
   // The old blanket refusal (only the asking topic may continue) no longer applies: the widened form may send to a topic it never asked.
   assert.ok(!usage.includes('只有提这个请求的话题能接着问'), '只有提这个请求的话题能接着问');
+  // Background agents may open topics and ask in chats since topics run on sessions, so that refusal is gone.
+  assert.ok(!usage.includes('后台会话里的 Agent 现在不能开飞书话题'), '后台会话里的 Agent 现在不能开飞书话题');
   // A request that cannot be continued is asked again in whichever chat fits, not necessarily one named with --chat.
   assert.ok(!usage.includes('ask --chat'), 'ask --chat');
 });
@@ -730,13 +732,15 @@ test('norn task targets asks /tasks/targets and prints the projects and the agen
     await client.close();
   }
 });
-test('norn task --help describes --project, --agent-config, list and targets, the notices that an opening agent gets, and what to do on each refusal', () => {
+test('norn task --help describes --project, --agent-config, list and targets, the hand-offs that an opening agent gets in full and in brief, that background agents may open and ask in a chat, and what to do on each refusal', () => {
   for (const fact of [
     '  norn task list [--json]',
     '  norn task targets [--json]',
     '--project <项目名称>',
     '--agent-config <配置名称>',
-    '[Bridge] 你开的话题',
+    '「[Bridge] 会话「<标题>」（ID <会话 ID>）报告了结果：已完成。<原因>」',
+    '「[Bridge] 会话（ID <会话 ID>）」',
+    '你自己是后台会话里的 Agent 时，open、写不写 --chat 的 ask 和 list 都能用',
     '没有名为「…」的项目',
     '没有名为「…」的 Agent 配置',
     '所在的机器不在线',
@@ -747,6 +751,9 @@ test('norn task --help describes --project, --agent-config, list and targets, th
     '常驻 Agent 的会话不用结束任务',
   ])
     assert.ok(usage.includes(fact), fact);
+  // The texts of topics before they ran on sessions are gone, and so is the rule that kept background agents from opening topics.
+  for (const gone of ['[Bridge] 你开的话题', '[Bridge] 你在「…」问的话题', '现在还不能用 open'])
+    assert.ok(!usage.includes(gone), gone);
 });
 test('norn task waiting asks /tasks/waiting and prints what waits on the owner and what the owner waits on, each item with its topic and its time, or that there is nothing', async () => {
   // A day long past, so that each time is printed with its date, whatever day the test runs on.

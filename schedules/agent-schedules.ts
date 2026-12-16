@@ -16,8 +16,8 @@ import type { OwnerLookup } from '../sessions/owners.ts';
 import type { View, Outcome } from '../feishu/schedule-cards.ts';
 import type { ProposalWait } from '../tasks/waiting.ts';
 // Schedules as the agent of a topic manages them with norn schedule (see schedule-command.ts). The agent is known by its machine, the one
-// whose client passed its request on (see Clients), and its pane, which resolve to a ready topic whose agent is still linked (see
-// Lifecycle.alive), and it reaches only the schedules of that topic's binding. Listing, the runs, pausing, resuming and removing act at once:
+// whose client passed its request on (see Clients), and its pane, which resolve to the open topic whose session holds that agent (see
+// Topics.holding), and it reaches only the schedules of that topic's binding. Listing, the runs, pausing, resuming and removing act at once:
 // they can only make schedules run less. Adding one or changing its time or task posts a card into the topic's thread, and takes effect
 // only when a person on the app's allowlist clicks 确认 on it (see Platforms): the agent may have misread the time, or have been talked
 // into it by what it read, and a click reaches Bridge from Feishu, past the agent. The token of the client proves the machine, but no

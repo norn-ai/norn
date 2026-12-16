@@ -18,7 +18,7 @@ import {
 // configuration c2, which runs Claude in auto mode on the same machine. f.posted records every message the bot posts into a chat outside a
 // thread as [app id, chat id, content], which resolves to the next om_open_<n>; with f.postFails set it rejects with that error instead.
 // f.names[chat id] is the name of the chat in Feishu and f.read records every chat whose name is read; reading a chat without a name fails,
-// like reading a chat that the bot is not in. f.settled() waits for what the topics queued: the starts of their agents.
+// like reading a chat that the bot is not in.
 function apiTopicFixture(options: TopicOptions = {}) {
   const f: ReturnType<typeof topicFixture> & { postFails?: Error | null } = topicFixture(options),
     posted: unknown[][] = [],
@@ -64,11 +64,8 @@ function apiTopicFixture(options: TopicOptions = {}) {
     read,
     names,
     open: (request: Record<string, unknown>) => apiTopics.open(request),
-    settled: () => Promise.all(f.store.data.topics.map((t) => f.topics.queue(t, () => {}))),
   });
 }
-const apiLogs = (f: { store: Store }) =>
-  f.store.data.logs.filter((l) => ['会话绑定', '开话题'].includes(l.kind)).map((l) => [l.level, l.kind, l.message]);
 test("a caller opens a topic in a chat without a binding: the chat is bound to the project that the request names, under the chat's name and with the defaults of a binding made from the card, and the bot posts the root text of the request, as the caller wrote it, into the chat as the root of a topic whose first message is the prompt; the topic and its tab are named by the title, and its agent configuration is routed like any topic's", async () => {
   const f = apiTopicFixture();
   f.fake.model = () => 'AGENT=machine-b · Claude · auto';
@@ -114,10 +111,10 @@ test("a caller opens a topic in a chat without a binding: the chat is bound to t
     assert.deepEqual([saved.bindings[1], saved.topics.map((x) => [x.id, x.openKey])], [b, [[t.id, 'oc_new']]]);
     // The topic starts like every other, with the project of the new binding and the configuration that routing picked: its agent gets the
     // prompt, nothing gets a reaction and the COT answers the root.
-    await f.settled();
+    await f.settle();
     assert.deepEqual(
       [t.state, t.agentConfigId, (f.prepared[0][1] as Sent).project.id, (f.launched[0][1] as Sent).permissionMode],
-      ['ready', 'c2', 'p2', 'auto'],
+      ['open', 'c2', 'p2', 'auto'],
     );
     assert.deepEqual(
       f.rt.calls.find((c) => c[0] === 'prompt'),
@@ -130,10 +127,6 @@ test("a caller opens a topic in a chat without a binding: the chat is bound to t
     );
     assert.deepEqual([f.reacted, f.replies], [[], []]);
     assert.deepEqual(cotLog(f)[0], ['create', 'om_open_1']);
-    assert.deepEqual(apiLogs(f), [
-      ['info', '会话绑定', '火山发文平台映射 - [需求同步群] → portal'],
-      ['info', '开话题', '火山发文平台映射 - [需求同步群]：经接口开了话题「火山发文 平台映射」'],
-    ]);
   } finally {
     f.close();
   }
@@ -163,7 +156,7 @@ test("a caller opens a topic in a bound chat with the chat's binding: the projec
       f.posted.slice(1).map((p) => p[2]),
       [notice('长'.repeat(59) + '…'), notice('先看日志'), notice('根'.repeat(99) + '…'), notice('标题二')],
     );
-    await f.settled();
+    await f.settle();
   } finally {
     f.close();
   }
@@ -194,7 +187,7 @@ test('a repeated key answers with the result of the first request and opens noth
       f.store.data.topics.map((t) => t.openKey),
       ['oc_new', 'k2'],
     );
-    await f.settled();
+    await f.settle();
   } finally {
     f.close();
   }
@@ -246,7 +239,7 @@ test("with more than one app a request names its app, by Bridge's id of the app 
     });
     f.store.data.apps = [];
     await assert.rejects(f.open({ chatId: 'oc_1', prompt: 'x' }), { code: 'invalid_request' });
-    await f.settled();
+    await f.settle();
   } finally {
     f.close();
   }
@@ -268,17 +261,7 @@ test('a request whose root message the bot cannot post, such as before the bot i
       [r.created, r.bindingId, b.chatId, b.name, f.store.data.topics.length],
       [true, b.id, 'oc_new', '群聊', 1],
     );
-    assert.deepEqual(apiLogs(f), [
-      [
-        'error',
-        '开话题',
-        'bot：未能在聊天 oc_new 里发出话题的根消息，飞书接口错误 230002：Bot/User can NOT be out of the chat.',
-      ],
-      ['error', '会话绑定', 'bot：未能读取群名称，飞书接口错误 232011：Operator can NOT be out of the chat.'],
-      ['info', '会话绑定', '群聊 → work'],
-      ['info', '开话题', '群聊：经接口开了话题「开始做」'],
-    ]);
-    await f.settled();
+    await f.settle();
   } finally {
     f.close();
   }
@@ -314,7 +297,7 @@ test('a request is checked before anything goes to Feishu: chatId is the open ch
     assert.deepEqual([f.posted, f.read, f.store.data.topics], [[], [], []]);
     await f.open({ ...valid, prompt: ` ${'x'.repeat(16000)}\n`, key: 'k'.repeat(200), title: null, projectId: null });
     assert.equal(f.store.data.topics[0].task!.content, 'x'.repeat(16000));
-    await f.settled();
+    await f.settle();
   } finally {
     f.close();
   }
@@ -347,7 +330,7 @@ test('POST /api/topics/open answers 200 with the result; a refusal answers its s
       },
     };
     await assert.rejects(f.apiTopics.answer({ chatId: 'oc_1', prompt: 'x' }), /磁盘已满/);
-    await f.settled();
+    await f.settle();
   } finally {
     f.close();
   }

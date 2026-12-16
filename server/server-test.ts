@@ -251,11 +251,14 @@ test('the server changes the defaults of a binding that exists and creates none,
     );
     assert.deepEqual(s.bindings.slice(1), [group, direct]);
     assert.deepEqual(s.apps[0].avatar, { type: 'image/png', updatedAt: 5 });
-    // The topic of the older state file names its agent by the reference that was its pane (see migrateAgentReferences).
+    // The topic that was starting when the older version stopped keeps its route and starts again, which fails here: the machine of its
+    // agent configuration is offline. The console lists what the record says, and names the agent after the topic's id, not after the
+    // name that the older record kept.
     const {
       workspaceId,
       tabId,
       paneId,
+      agentName,
       messageIds,
       task,
       reactions,
@@ -267,13 +270,12 @@ test('the server changes the defaults of a binding that exists and creates none,
       ...listed
     } = {
       ...topic,
-      agent: topic.paneId,
       id: 't1',
       state: 'failed',
-      error: 'Bridge 重启时 Agent 启动未完成',
+      error: '能用的 Agent 配置所在的机器都不在线',
       endedAt: s.topics[0].endedAt,
     };
-    assert.deepEqual(s.topics[0], listed);
+    assert.deepEqual(s.topics[0], { ...listed, agentName: 'feishu-t1' });
     assert.equal(typeof s.topics[0].endedAt, 'number');
     for (const key of ['messageIds', 'task', 'reactions', 'cards', 'cot', 'proposal', 'sources', 'drafts'])
       assert.equal(key in s.topics[1], false, key);
@@ -311,14 +313,14 @@ test('the server changes the defaults of a binding that exists and creates none,
       (await api('state')).body.logs.filter((l: Log) => l.kind === '会话绑定').map((l: Log) => l.message),
       ['群：other，之后新开的话题生效'],
     );
-    // Turning the resident agent of the direct chat off drops what waits for it as the binding is saved.
+    // The inbox of the resident agent is gone since the resident has a session: the migration at start emptied it, since the direct chat
+    // has no topic of a resident that could take what waited, and turning the resident off keeps working.
     const inboxes = () => JSON.parse(fs.readFileSync(path.join(state, 'state.json'), 'utf8')).residentInboxes;
-    assert.deepEqual(inboxes(), [{ bindingId: 'b-direct', items: [handoff], seen: [handoff.id] }]);
+    assert.deepEqual(inboxes(), []);
     assert.deepEqual(await api('bindings/save', { id: 'b-direct', resident: null }), {
       status: 200,
       body: { ok: true },
     });
-    assert.deepEqual(inboxes(), []);
     assert.equal((await api('bindings/remove', { id: 'b-old' })).status, 200);
     assert.deepEqual(
       (await api('state')).body.topics.map((t: ConsoleTopic) => t.id),
@@ -417,7 +419,7 @@ test('the server changes the defaults of a binding that exists and creates none,
     removeDir(dir);
   }
 });
-test("the server migrates machines of an older state file at start and lists the agents of each machine through the runtime of its client; it hands every refreshed agent list to the topics, which forward new replies and send cards for new requests, and keep the reaction of a turn whose agent waits for the answer to a request; the topic's agent reaches it with norn schedule through the client of its machine, and the same agent on another machine does not; removing the binding releases the claim on its topic and removes its attachment directory", async () => {
+test("the server migrates machines of an older state file at start and lists the agents of each machine through the runtime of its client; it hands every refreshed agent list to the topics, which take over again the adopted agent of an older topic, forward its new replies and send cards for its requests; the topic's agent reaches it with norn schedule through the client of its machine, and the same agent on another machine does not; removing the binding releases the claim on its topic and removes its attachment directory", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-')),
     state = path.join(dir, 'state'),
     attachments = path.join(dir, 'work', '.herdr-bridge', 't');
@@ -448,6 +450,12 @@ test("the server migrates machines of an older state file at start and lists the
     },
   });
   program.answer([], { result: { type: 'ok' } });
+  // A rule that goes in front of those given so far, as the herdr of the client then answers differently.
+  const rulesFile = path.join(dir, 'herdr-rules.json');
+  const answerFirst = (args: string[], answer: object) => {
+    const rules = JSON.parse(fs.readFileSync(rulesFile, 'utf8'));
+    fs.writeFileSync(rulesFile, JSON.stringify([{ args, answer }, ...rules]));
+  };
   // The commands of the fake as the test reads them, without the session that comes first.
   const commands = () => program.calls().map((c) => c.args.slice(2).join(' '));
   fs.mkdirSync(state);
@@ -508,6 +516,9 @@ test("the server migrates machines of an older state file at start and lists the
           agentName: 'feishu-1',
           title: 't',
           state: 'ready',
+          // An agent that the topic took over in its terminal: the one kind of topic whose live agent the new release finds again, once
+          // the client of its machine is in, since a topic that started its agent has a session that starts it again with the next message.
+          adopted: { kind: 'claude' },
           error: '',
           messageIds: ['om_1'],
           reactions: [{ messageId: 'om_1', reactionId: 'r_1', stateSeq: 1 }],
@@ -547,13 +558,11 @@ test("the server migrates machines of an older state file at start and lists the
       { id: 'm', name: 'fake', enabled: true },
       { id: 'm2', name: 'other', enabled: true },
     ]);
-    assert.deepEqual(
-      saved.logs.map((l: Log) => l.message),
-      [
-        `机器改为经客户端连接，去掉了 fake、other 的连接方式、地址、端口和 Herdr 路径；fake 的 Herdr 在 ${herdr}，other 的 Herdr 在 ${herdr}，请写进对应机器客户端配置的 runtime.settings.bin`,
-        '1 个话题改为用运行时给的引用指明 Agent，0 个会话绑定不再记录各机器上的工作区，2 台机器的 Herdr session 改为写在机器客户端配置的 runtime.settings.session',
-      ],
-    );
+    // The migration of the topics logs after these two, in words that this test does not pin.
+    assert.deepEqual(saved.logs.map((l: Log) => l.message).slice(0, 2), [
+      `机器改为经客户端连接，去掉了 fake、other 的连接方式、地址、端口和 Herdr 路径；fake 的 Herdr 在 ${herdr}，other 的 Herdr 在 ${herdr}，请写进对应机器客户端配置的 runtime.settings.bin`,
+      '1 个话题改为用运行时给的引用指明 Agent，0 个会话绑定不再记录各机器上的工作区，2 台机器的 Herdr session 改为写在机器客户端配置的 runtime.settings.session',
+    ]);
     // Nothing is polled until the client of a machine is in; each machine has a client with its own token and socket, and the Herdr of its config.
     const post = async (p: string, body: object): Promise<Json> =>
       (
@@ -585,31 +594,47 @@ test("the server migrates machines of an older state file at start and lists the
       async () => (await api('state')).machines.every((m: ConsoleMachine) => m.client.state === 'online'),
       'both clients are online',
     );
-    // The app is not connected, so the forward and the card fail and are logged; no Feishu request is made. The agent reports idle while
-    // its request waits for an answer, so its turn has not ended and the reaction stays.
-    let s: Json;
-    for (let i = 0; i < 100; i++) {
-      s = await api('state');
-      if (s.logs.some((l: Log) => l.kind === '请求卡片')) break;
-      await later(50);
+    // The topic took over its agent again at the first tick after the client of its machine came in (every 10 seconds), and the session
+    // layer reads the agent through the runtime of that client from then on. The app is not connected, so the forward and the card fail
+    // and are logged; no Feishu request is made.
+    const logs = (s: Json, kinds: string[]) =>
+      s.logs.filter((l: Log) => kinds.includes(l.kind)).map((l: Log) => [l.level, l.message]);
+    const s1: Json = await until(
+      async () => {
+        const state = await api('state');
+        return state.topics[0].state === 'ready' && logs(state, ['请求卡片']).length > 0 && state;
+      },
+      'the topic takes over its agent again and its request card fails',
+      20000,
+    );
+    assert.deepEqual(logs(s1, ['请求卡片']), [['error', 'feishu-t：请求 #1 的卡片未发出，飞书未连接']]);
+    // The reaction of the message that the agent was working on before the update is not kept: the session layer has no turn of that
+    // message, and a reaction of a message that waits for nothing goes (see Lifecycle.settle). Removing it fails here and is logged.
+    assert.deepEqual(logs(s1, ['消息表情']), [['error', 'feishu-t：未能取消表情，飞书未连接']]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(state, 'state.json'), 'utf8')).topics[0].reactions, []);
+    // A new reply of the agent, which the next list of its machine announces, reaches the thread.
+    const newer = { ...agent, state_change_seq: 3, reply_seq: 2 };
+    answerFirst(['api', 'snapshot'], {
+      result: { type: 'session_snapshot', snapshot: { agents: [newer], panes: [], tabs: [], workspaces: [] } },
+    });
+    answerFirst(['agent', 'replies'], {
+      result: {
+        type: 'agent_replies',
+        agent: newer,
+        replies: [
+          { seq: 1, text: 'hi' },
+          { seq: 2, text: '第二条' },
+        ],
+      },
+    });
+    const s2: Json = await until(async () => {
+      const state = await api('state');
+      return logs(state, ['回复转发']).length > 0 && state;
+    }, 'the new reply is forwarded');
+    // The agent's replies, the older one with it, each fail to be posted, since the app is not connected.
+    for (const entry of logs(s2, ['回复转发'])) {
+      assert.deepEqual(entry, ['error', '助手：feishu-t 的回复未发出，飞书未连接']);
     }
-    assert.equal(s.topics[0].replySeq, 1);
-    assert.deepEqual(
-      s.logs
-        .filter((l: Log) => ['回复转发', '消息表情', '请求卡片'].includes(l.kind))
-        .map((l: Log) => [l.level, l.message]),
-      [
-        ['error', '助手：feishu-1 的回复未发出，飞书未连接'],
-        ['error', 'feishu-1：请求 #1 的卡片未发出，飞书未连接'],
-      ],
-    );
-    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(state, 'state.json'), 'utf8')).topics[0].reactions, [
-      { messageId: 'om_1', reactionId: 'r_1', stateSeq: 1 },
-    ]);
-    assert.deepEqual(
-      commands().filter((c) => c.includes('replies') || c.includes('requests')),
-      ['agent replies w1:p1 --after 0', 'agent requests w1:p1'],
-    );
     // The agent of the topic reaches Bridge with norn schedule through the client of its machine, on a socket that only its user can open;
     // Bridge takes the machine from the client's connection.
     assert.equal(fs.statSync(own).mode & 0o777, 0o600);
@@ -658,9 +683,10 @@ test("the server migrates machines of an older state file at start and lists the
       body: JSON.stringify({ id: 'b' }),
     });
     assert.equal(removed.status, 200);
-    const off = () => commands().filter((c) => c.includes('remote-answers'));
-    for (let i = 0; i < 100 && !off().length; i++) await later(50);
-    assert.deepEqual(off(), ['pane remote-answers w1:p1 off']);
+    // The claim that the takeover made on the agent (on) is released with the topic (off).
+    const claims = () => commands().filter((c) => c.includes('remote-answers'));
+    await until(() => claims().length > 1, 'the claim on the agent is released');
+    assert.deepEqual(claims(), ['pane remote-answers w1:p1 on', 'pane remote-answers w1:p1 off']);
     assert.deepEqual((await api('state')).topics, []);
     for (let i = 0; i < 100 && fs.existsSync(attachments); i++) await later(50);
     assert.equal(fs.existsSync(attachments), false);

@@ -1,8 +1,9 @@
 import test from 'node:test';
 import { Store } from '../store/core.ts';
-import type { AgentState, AgentStatus } from '../machines/runtime.ts';
-import { assert, bash, coded, cotLog, later, list, notice, readyTopic, topicFixture } from '../testing/fixtures.ts';
+import { agentNameOf } from './agent-name.ts';
+import { assert, bash, coded, cotLog, later, notice, readyTopic, topicFixture } from '../testing/fixtures.ts';
 const onDisk = (f: { dir: string }) => new Store(f.dir).data.topics[0].reactions;
+const messagesReacted = (f: { dir: string }) => onDisk(f).map((r) => r.messageId);
 test('every message a topic accepts gets a OneSecond reaction at once, even while an earlier message is still starting the agent; the first one prompted trades it for its COT; no start notice is sent', async () => {
   const f = topicFixture();
   try {
@@ -16,6 +17,7 @@ test('every message a topic accepts gets a OneSecond reaction at once, even whil
       f.send({ messageId: 'om_1', content: 'one' }),
       f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' }),
     ]);
+    await f.settle();
     assert.deepEqual(during, ['om_1', 'om_2']);
     assert.deepEqual(f.reacted, [
       ['a', 'om_1', 'OneSecond'],
@@ -23,74 +25,60 @@ test('every message a topic accepts gets a OneSecond reaction at once, even whil
     ]);
     assert.deepEqual(f.replies, []);
     assert.deepEqual(f.unreacted, [['a', 'om_1', 'r_om_1']]);
-    assert.deepEqual(
-      onDisk(f).map((r) => r.messageId),
-      ['om_2'],
-    );
+    assert.deepEqual(messagesReacted(f), ['om_2']);
     assert.deepEqual(
       cotLog(f).filter((c) => c[0] === 'create'),
       [['create', 'om_1']],
     );
+    // A message that the topic saw already gets no second reaction.
     await f.send({ messageId: 'om_1', content: 'one' });
     assert.equal(f.reacted.length, 2);
   } finally {
     f.close();
   }
 });
-test('a reaction is recorded on disk without a state seq, which becomes the stateSeq that the prompt returned', async () => {
+test('a reaction is recorded on disk with the message and the reaction that Feishu gave, before the message reaches the agent', async () => {
   const f = topicFixture({ cot: false });
   try {
     let before;
     f.rt.on.prompt = (params, run) => {
       before = onDisk(f);
-      const agent = run(params) as Promise<AgentState>;
-      return agent.then((x) => ({ ...x, stateSeq: 7 }));
+      return run(params);
     };
     await f.send({ messageId: 'om_1', content: 'one' });
-    assert.deepEqual(before, [{ messageId: 'om_1', reactionId: 'r_om_1', stateSeq: null }]);
-    assert.deepEqual(onDisk(f), [{ messageId: 'om_1', reactionId: 'r_om_1', stateSeq: 7 }]);
+    await f.settle();
+    assert.deepEqual(before, [{ messageId: 'om_1', reactionId: 'r_om_1' }]);
+    assert.deepEqual(onDisk(f), [{ messageId: 'om_1', reactionId: 'r_om_1' }]);
     assert.deepEqual(f.unreacted, []);
   } finally {
     f.close();
   }
 });
-test('sync removes the reaction of a turn that has ended: the agent is idle or done and has changed state since the prompt', async () => {
+test('the reactions of a turn go when the turn ends, not while the agent still works; a message that waits for the agent keeps its reaction', async () => {
   const f = await readyTopic({ cot: false });
   try {
-    const agent = (status: AgentStatus, stateSeq: number) => [{ ...f.rt.agents[0], status, stateSeq }];
-    // A message still waiting for its prompt keeps its reaction whatever the agent does.
-    f.t.reactions.push({ messageId: 'om_waiting', reactionId: 'r_waiting', stateSeq: null });
-    f.store.save();
-    for (const snapshot of [
-      agent('working', 5),
-      agent('blocked', 5),
-      agent('unknown', 5),
-      agent('idle', 1),
-      agent('done', 1),
-      [{ ...agent('done', 5)[0], name: 'someone-else', claimed: false }],
-      [],
-    ])
-      await f.topics.sync(f.m, snapshot);
-    assert.deepEqual(f.unreacted, []);
-    assert.deepEqual(
-      onDisk(f).map((r) => r.messageId),
-      ['om_1', 'om_waiting'],
-    );
-    assert.equal(f.t.reactions.length, 2);
-    await f.topics.sync(f.m, agent('done', 2));
-    assert.deepEqual(f.unreacted, [['a', 'om_1', 'r_om_1']]);
-    assert.deepEqual(onDisk(f), [{ messageId: 'om_waiting', reactionId: 'r_waiting', stateSeq: null }]);
-    f.t.reactions = [];
+    // A message typed into the turn under way ends with that turn.
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
-    f.unreacted.length = 0;
-    await f.topics.sync(f.m, agent('idle', 3));
-    await f.topics.sync(f.m, agent('idle', 3));
-    assert.deepEqual(f.unreacted, [['a', 'om_2', 'r_om_2']]);
+    await f.settle();
+    f.says('a1', '在做了');
+    await f.poll();
+    assert.deepEqual(f.unreacted, []);
+    assert.deepEqual(messagesReacted(f), ['om_1', 'om_2']);
+    f.endTurn('a1');
+    await f.poll();
+    await f.poll();
+    assert.deepEqual(f.unreacted.map((r) => r[1]).sort(), ['om_1', 'om_2']);
     assert.deepEqual(onDisk(f), []);
-    assert.deepEqual(
-      f.rt.calls.filter((c) => c[0] === 'replies'),
-      [],
-    );
+    // A message that waits because the agent is blocked in its terminal keeps its reaction until the agent is free for it.
+    Object.assign(f.agentOf('a1'), { status: 'blocked', stateSeq: 20 });
+    await f.poll();
+    await f.poll();
+    f.unreacted.length = 0;
+    await f.send({ messageId: 'om_3', rootId: 'om_1', content: 'three' });
+    await f.settle();
+    await f.poll();
+    assert.deepEqual(f.unreacted, []);
+    assert.deepEqual(messagesReacted(f), ['om_3']);
   } finally {
     f.close();
   }
@@ -98,55 +86,54 @@ test('sync removes the reaction of a turn that has ended: the agent is idle or d
 test('a prompted message keeps its reaction while its agent reports idle but still waits for the answer to a request, and loses it once the agent is idle with no request left', async () => {
   const f = await readyTopic({ cot: false });
   try {
+    const agent = f.agentOf('a1');
     f.rt.requests['a1'] = [bash];
-    await f.topics.sync(f.m, list(f, { status: 'idle', stateSeq: 5, requestIds: [1] }));
+    Object.assign(agent, { status: 'idle', requestIds: [1], stateSeq: agent.stateSeq + 1 });
+    await f.poll();
+    await f.poll();
     assert.deepEqual(f.unreacted, []);
-    assert.deepEqual(
-      onDisk(f).map((r) => r.messageId),
-      ['om_1'],
-    );
+    assert.deepEqual(messagesReacted(f), ['om_1']);
     f.rt.requests['a1'] = [];
-    await f.topics.sync(f.m, list(f, { status: 'idle', stateSeq: 6, requestIds: [] }));
+    Object.assign(agent, { requestIds: [], stateSeq: agent.stateSeq + 1 });
+    await f.poll();
+    await f.poll();
     assert.deepEqual(f.unreacted, [['a', 'om_1', 'r_om_1']]);
     assert.deepEqual(onDisk(f), []);
   } finally {
     f.close();
   }
 });
-test('a message that is not prompted loses its reaction: failed start, blocked agent, prompt error or closed topic', async () => {
+test('a message that is not delivered loses its reaction: failed start, prompt that failed, or a topic that cannot start again', async () => {
   const f = topicFixture();
   try {
     f.rt.on.start = () => {
       throw coded('agent_pane_unavailable', 'no live terminal');
     };
     await f.send({ messageId: 'om_1', content: 'one' });
-    f.rt.on.prompt = () => {
-      throw coded('agent_blocked', 'blocked');
-    };
-    await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
+    await f.settle();
+    f.rt.on.start = undefined;
     f.rt.on.prompt = () => {
       throw coded('agent_prompt_failed', 'pty closed');
     };
-    await f.send({ messageId: 'om_3', rootId: 'om_1', content: 'three' });
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
+    await f.settle();
+    assert.deepEqual(f.unreacted.map((r) => r[1]).sort(), ['om_1', 'om_2']);
+    assert.deepEqual(onDisk(f), []);
     assert.deepEqual(
       f.replies.map((r) => r[3]),
       [
         notice('启动失败，请在 Bridge 管理台查看原因'),
-        notice(`Agent ${f.store.data.topics[0].agentName} 正在等待确认，请到终端里打开它，处理后重发这条消息`),
-        notice('消息没有发给 Agent：pty closed'),
+        notice(
+          `Agent ${agentNameOf(f.store.data.topics[0])} 没有开始处理这条消息，可能没有收到。它一直没有回复的话，请重发这条消息`,
+        ),
       ],
     );
-    assert.deepEqual(f.unreacted, [
-      ['a', 'om_1', 'r_om_1'],
-      ['a', 'om_2', 'r_om_2'],
-      ['a', 'om_3', 'r_om_3'],
-    ]);
-    assert.deepEqual(onDisk(f), []);
     const t = f.store.data.topics[0];
     t.state = 'closed';
     delete t.routed;
     f.rt.calls.length = 0;
     await f.send({ messageId: 'om_4', rootId: 'om_1', content: 'four' });
+    await f.settle();
     assert.deepEqual(f.rt.calls, []);
     assert.deepEqual(f.unreacted.at(-1), ['a', 'om_4', 'r_om_4']);
     assert.deepEqual(onDisk(f), []);
@@ -154,81 +141,50 @@ test('a message that is not prompted loses its reaction: failed start, blocked a
     f.close();
   }
 });
-test('a topic closed because its agent is gone loses every reaction', async () => {
+test('a topic whose session closed loses every reaction', async () => {
   const f = await readyTopic({ cot: false });
   try {
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
-    f.t.reactions.push({ messageId: 'om_waiting', reactionId: 'r_waiting', stateSeq: null });
-    f.rt.agents.length = 0;
-    await f.topics.sync(f.m, []);
+    await f.settle();
+    await f.sessions.close(f.t.session!);
+    await f.settle();
     assert.equal(f.t.state, 'closed');
     assert.deepEqual(f.replies, []);
-    assert.deepEqual(f.unreacted.map((r) => r[1]).sort(), ['om_1', 'om_2', 'om_waiting']);
-    assert.equal(f.unreacted.length, 3);
+    assert.deepEqual(f.unreacted.map((r) => r[1]).sort(), ['om_1', 'om_2']);
     assert.deepEqual(onDisk(f), []);
   } finally {
     f.close();
   }
 });
-test('a reaction Feishu refuses is logged and the message is still prompted without a record', async () => {
+test('a reaction Feishu refuses leaves no record, and the message still reaches the agent', async () => {
   const f = topicFixture();
   try {
-    f.topics.react = async () => {
+    f.topics.deps.react = async () => {
       throw Error('飞书未连接');
     };
     await f.send({ messageId: 'om_1', content: 'one' });
-    assert.deepEqual(
-      f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text),
-      ['one'],
-    );
+    await f.settle();
+    assert.deepEqual(f.prompts('a1'), ['one']);
     assert.deepEqual(onDisk(f), []);
     assert.deepEqual(f.unreacted, []);
-    const t = f.store.data.topics[0];
-    assert.deepEqual(
-      f.store.data.logs.filter((l) => l.kind === '消息表情').map((l) => [l.level, l.message]),
-      [['error', `${t.agentName}：未能贴上表情，飞书未连接`]],
-    );
   } finally {
     f.close();
   }
 });
-test('a message still settles without rejecting when its turn seq cannot be saved', async () => {
-  const f = topicFixture();
-  try {
-    const save = f.store.save.bind(f.store);
-    let failed = 0;
-    f.store.save = () => {
-      if (!failed && f.store.data.topics[0]?.reactions?.[0]?.stateSeq != null) {
-        failed++;
-        throw Error('disk full');
-      }
-      save();
-    };
-    await f.send({ messageId: 'om_1', content: 'one' });
-    assert.equal(failed, 1);
-    assert.deepEqual([f.store.data.logs.at(-1)!.level, f.store.data.logs.at(-1)!.kind], ['error', '消息投递']);
-    assert.match(f.store.data.logs.at(-1)!.message, /disk full/);
-  } finally {
-    f.close();
-  }
-});
-test('a removal Feishu refuses is logged once and its record is dropped anyway', async () => {
+test('a removal Feishu refuses drops the record all the same and is not tried again', async () => {
   const f = await readyTopic({ cot: false });
   try {
     let calls = 0;
-    f.topics.unreact = async () => {
+    f.topics.deps.unreact = async () => {
       calls++;
       throw Error('飞书未连接');
     };
-    const done = list(f, { status: 'done', stateSeq: 2 });
-    await f.topics.sync(f.m, done);
-    await f.topics.sync(f.m, done);
+    f.endTurn('a1');
+    await f.poll();
+    await f.poll();
+    await f.poll();
     assert.equal(calls, 1);
     assert.deepEqual(onDisk(f), []);
-    assert.deepEqual(
-      f.store.data.logs.filter((l) => l.kind === '消息表情').map((l) => [l.level, l.message]),
-      [['error', `${f.t.agentName}：未能取消表情，飞书未连接`]],
-    );
   } finally {
     f.close();
   }

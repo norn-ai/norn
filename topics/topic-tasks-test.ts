@@ -2,13 +2,21 @@ import test from 'node:test';
 import { Store } from '../store/core.ts';
 import { threadSink } from './thread-sink.ts';
 import type { ResourceDescriptor } from '@larksuite/channel';
-import { assert, daily, noImages, readyTopic, scheduleFixture, taskView, topicFixture } from '../testing/fixtures.ts';
-const forwarded = (f: { store: Store }) =>
-  f.store.data.logs.filter((l) => l.kind === '回复转发').map((l) => [l.level, l.message]);
+import {
+  assert,
+  daily,
+  noImages,
+  readyTopic,
+  replyOf,
+  scheduleFixture,
+  taskView,
+  topicFixture,
+} from '../testing/fixtures.ts';
 test('a topic has a task from the moment it begins: its goal and first input are its first message, and the title is the goal of a message without content', async () => {
   const f = topicFixture();
   try {
     await f.send({ messageId: 'om_1', content: '请整理周报' });
+    await f.settle();
     const v = taskView(f);
     assert.equal(v.goal, '请整理周报');
     assert.deepEqual(
@@ -21,6 +29,7 @@ test('a topic has a task from the moment it begins: its goal and first input are
       content: '',
       resources: [{ type: 'image', fileKey: 'k1' }] as ResourceDescriptor[],
     });
+    await f.settle();
     assert.equal(f.store.data.topics.length, 1);
     assert.deepEqual(taskView(f).inputs[1].body, { text: '', resources: [{ type: 'image', fileKey: 'k1' }] });
     const t = f.store.data.topics[0];
@@ -43,6 +52,7 @@ test('a topic that has no task yet, an adopted one, gets it the first time a mes
     delete t.task;
     t.title = '接管的话题';
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '继续' });
+    await f.settle();
     const v = taskView(f);
     assert.equal(v.goal, '接管的话题');
     assert.deepEqual(
@@ -62,6 +72,7 @@ test('a later message in the thread is an input of the task before the agent is 
       return run(params);
     };
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '再做一件事' });
+    await f.settle();
     assert.deepEqual(seen, [['feishu:om_1', 'feishu:om_2']]);
     assert.deepEqual(
       taskView(f).inputs.map((i) => i.body),
@@ -71,11 +82,13 @@ test('a later message in the thread is an input of the task before the agent is 
       throw Error('herdr 不可用');
     };
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: '失败的一条' });
+    await f.settle();
     assert.deepEqual(
       taskView(f).inputs.map((i) => i.ref),
       ['feishu:om_1', 'feishu:om_2', 'feishu:om_3'],
     );
     await f.send({ messageId: 'om_4', rootId: 'om_1', content: '/stop' });
+    await f.settle();
     assert.equal(taskView(f).inputs.length, 3);
   } finally {
     f.close();
@@ -85,6 +98,7 @@ test('the run of a schedule in mode into is an input of the task of its topic, w
   const f = scheduleFixture();
   try {
     await f.send({ messageId: 'om_1', content: 'one' });
+    await f.settle();
     const t = f.store.data.topics[0];
     f.at('2026-11-06T10:00:00+08:00');
     f.schedules.add({ ...daily, mode: 'into', topicId: t.id, cron: '*/5 * * * *', task: '回复当前时间' });
@@ -101,26 +115,17 @@ test('the run of a schedule in mode into is an input of the task of its topic, w
     f.close();
   }
 });
-test('every new agent reply is an output of the task delivered to the thread sink in order, with the seq on disk before the delivery; the delivery records the card ids', async () => {
+test('every new agent reply is an output of the task delivered to the thread sink in order; the delivery records the card ids', async () => {
   const f = await readyTopic();
   try {
-    const seen: number[] = [];
-    const reply = f.topics.reply;
-    f.topics.reply = async (...args) => {
-      seen.push(new Store(f.dir).data.topics[0].replySeq);
-      return reply(...args);
-    };
-    f.rt.replies['a1'] = [
-      { seq: 1, text: '一' },
-      { seq: 2, text: '二', truncated: true },
-    ];
-    await f.topics.sync(f.m, f.snapshot(2));
+    f.says('a1', '一');
+    f.says('a1', '二');
+    await f.poll();
     const v = taskView(f);
     assert.deepEqual(
       v.outputs.map((o) => o.body),
-      [{ text: '一' }, { text: '二', truncated: true }],
+      [{ text: '一' }, { text: '二' }],
     );
-    assert.deepEqual(seen, [1, 2]);
     assert.deepEqual(
       v.deliveries.map((d) => [d.state, d.target, d.receipt]),
       [
@@ -128,28 +133,83 @@ test('every new agent reply is an output of the task delivered to the thread sin
         ['delivered', { sink: 'thread', to: f.t.taskId }, ['om_bot_2']],
       ],
     );
-    assert.deepEqual(forwarded(f), [
-      ['info', `个人助手：已转发 ${f.t.agentName} 的回复`],
-      ['info', `个人助手：已转发 ${f.t.agentName} 的回复`],
-    ]);
   } finally {
     f.close();
   }
 });
-test('a card of a reply that fails leaves the delivery failed with the count of cards that went out, and the log says so as before', async () => {
+test('a card of a reply that fails leaves the delivery failed with the count of cards that went out', async () => {
   const f = await readyTopic();
   try {
-    const reply = f.topics.reply;
+    const { deps } = f.topics;
+    const reply = deps.reply;
     let calls = 0;
-    f.topics.reply = async (...args) => {
+    deps.reply = async (...args) => {
       if (++calls === 2) throw Error('飞书未连接');
       return reply(...args);
     };
-    f.rt.replies['a1'] = [{ seq: 1, text: Array(300).fill('"'.repeat(100)).join('\n') }];
-    await f.topics.sync(f.m, f.snapshot(1));
+    f.says('a1', Array(300).fill('"'.repeat(100)).join('\n'));
+    await f.poll();
     const [d] = taskView(f).deliveries;
     assert.deepEqual([d.state, d.error, d.receipt], ['failed', '只发出了前 1 张卡片，飞书未连接', null]);
-    assert.deepEqual(forwarded(f), [['error', `个人助手：${f.t.agentName} 的回复只发出了前 1 张卡片，飞书未连接`]]);
+  } finally {
+    f.close();
+  }
+});
+test('a report of the agent that the task is done or dropped ends the task at the end of that turn, after its last reply reached the log and the thread; a message of a person then opens the task again', async () => {
+  const f = await readyTopic();
+  try {
+    await f.sessions.end(f.t.session!, { achieved: true, summary: '登录页修好了' });
+    await f.settle();
+    assert.equal(taskView(f).state, 'open', 'the turn under way is not over yet');
+    f.says('a1', '最后一句');
+    await f.poll();
+    assert.equal(taskView(f).state, 'open');
+    f.endTurn('a1');
+    await f.poll();
+    const v = taskView(f);
+    assert.equal(v.state, 'achieved');
+    assert.deepEqual(
+      v.outputs.map((o) => o.body),
+      [{ text: '最后一句' }],
+    );
+    assert.deepEqual(
+      f.replies.map((r) => r[3]),
+      [replyOf('最后一句')],
+    );
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '还有问题' });
+    await f.settle();
+    assert.equal(taskView(f).state, 'open');
+    // The latest report of a turn counts.
+    await f.sessions.end(f.t.session!, { achieved: true, summary: '先这么说' });
+    await f.sessions.end(f.t.session!, { achieved: false, summary: '不做了' });
+    f.says('a1', '知道了');
+    f.endTurn('a1');
+    await f.poll();
+    assert.equal(taskView(f).state, 'dropped');
+  } finally {
+    f.close();
+  }
+});
+test('a message of a person after the agent reported the end of the task in the turn under way withdraws the end: the task stays open when the turn ends', async () => {
+  const f = await readyTopic();
+  try {
+    await f.sessions.end(f.t.session!, { achieved: true, summary: '登录页修好了' });
+    await f.settle();
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '等等，还有个按钮' });
+    await f.settle();
+    assert.deepEqual(f.prompts('a1'), ['等等，还有个按钮']);
+    f.says('a1', '好的，我再看看按钮');
+    await f.poll();
+    f.endTurn('a1');
+    await f.poll();
+    await f.poll();
+    assert.equal((await f.sessions.get(f.t.session!)).status, 'idle', 'the turn is over');
+    const v = taskView(f);
+    assert.equal(v.state, 'open');
+    assert.deepEqual(
+      v.outputs.map((o) => o.body),
+      [{ text: '好的，我再看看按钮' }],
+    );
   } finally {
     f.close();
   }

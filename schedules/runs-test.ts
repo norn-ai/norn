@@ -3,10 +3,12 @@ import { Store } from '../store/core.ts';
 import type { Schedule } from '../store/state.ts';
 import {
   assert,
+  bash,
   at,
   cotLog,
   daily,
   later,
+  refOf,
   notice,
   scheduleFixture,
   scheduleLogs,
@@ -22,217 +24,248 @@ const runNotice = (s: Schedule, n: number, time: string) => {
   const text = `定时任务 ${s.id.slice(0, 8)} · 第 ${n} 次运行 · ${time}\n${s.task}`;
   return notice(text, text.replace(/\s+/g, ' '));
 };
-test('at its time a schedule in mode into posts the card of the run into the thread of its topic and gives the task to the agent there as a message of a person would, in the topic queue, with the COT under the card and no reaction, also while the agent works', async () => {
+// A topic whose agent finished its first turn, so that it is free for what comes next.
+async function freeTopic() {
   const f = scheduleFixture();
+  await f.send({ messageId: 'om_1', content: 'one' });
+  await f.settle();
+  const t = f.store.data.topics[0];
+  const ref = refOf(f, t);
+  f.endTurn(ref, '好的');
+  await f.poll();
+  f.rt.calls.length = 0;
+  f.api.length = 0;
+  f.reacted.length = 0;
+  f.replies.length = 0;
+  return Object.assign(f, { t, ref });
+}
+test('at its time a schedule in mode into posts the card of the run into the thread of its topic and gives the task to the agent there after what the agent is doing, with the COT under the card and no reaction', async () => {
+  const f = await freeTopic();
   try {
-    await f.send({ messageId: 'om_1', content: 'one' });
-    const t = f.store.data.topics[0];
-    delete t.cot;
-    f.rt.calls.length = 0;
-    f.api.length = 0;
-    f.reacted.length = 0;
     f.at('2026-11-06T10:00:00+08:00');
-    const s = f.schedules.add({ ...daily, mode: 'into', topicId: t.id, cron: '*/5 * * * *', task: '回复当前时间' });
+    const s = f.schedules.add({ ...daily, mode: 'into', topicId: f.t.id, cron: '*/5 * * * *', task: '回复当前时间' });
     f.at('2026-11-06T10:05:00+08:00');
-    // A message of a person that is still in the queue goes first.
-    f.rt.on.prompt = async (params, run) => {
-      await later(20);
-      return run(params);
-    };
-    const sent = f.send({ messageId: 'om_2', rootId: 'om_1', content: '先做这个' });
-    await f.schedules.tick();
-    await sent;
-    assert.deepEqual(
-      f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text),
-      ['先做这个', '回复当前时间'],
-    );
+    // A message of a person that came first is typed in at once; the run's task waits until the agent is free.
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '先做这个' });
+    await f.tick();
+    assert.equal(f.prompts(f.ref).length, 1);
+    assert.match(f.prompts(f.ref)[0], /先做这个/);
     assert.deepEqual(f.replies, [['a', 'oc_1', 'om_1', runNotice(s, 1, '2026-11-06 10:05')]]);
+    f.endTurn(f.ref, '好的');
+    await f.poll();
+    assert.deepEqual(f.prompts(f.ref).slice(1), ['回复当前时间']);
     assert.deepEqual(
       f.reacted.map((r) => r[1]),
       ['om_2'],
     );
-    assert.deepEqual(
-      cotLog(f).filter((c) => c[0] === 'create'),
-      [['create', 'om_2']],
-    );
+    // The COT of the run's turn opens under the card of the run, which the bot posted.
+    const origins = cotLog(f)
+      .filter((c) => c[0] === 'create')
+      .map((c) => c[1]);
+    assert.equal(origins.length, 2);
+    assert.equal(origins[0], 'om_2');
+    assert.match(String(origins[1]), /^om_bot_/);
     assert.deepEqual(f.schedules.runs(s.id), [
       {
         due: at('2026-11-06T10:05:00+08:00'),
         at: at('2026-11-06T10:05:00+08:00'),
         outcome: 'started',
         n: 1,
-        topicId: t.id,
+        topicId: f.t.id,
       },
     ]);
     assert.equal(f.store.data.topics.length, 1);
-    // Without an open COT, the COT of the run's turn answers its card.
-    delete t.cot;
-    f.at('2026-11-06T10:10:00+08:00');
-    f.rt.calls.length = 0;
+    // The run's task is an input of the topic's task, so that what the agent replies to it reaches the thread.
+    f.says(f.ref, '现在是 10:05');
+    await f.poll();
+    assert.deepEqual(
+      f.replies.filter((r) => JSON.stringify(r[3]).includes('现在是 10:05')).map((r) => r[2]),
+      ['om_1'],
+    );
+  } finally {
+    f.close();
+  }
+});
+test('a schedule in mode into gives its task to an agent that is working as a message of a person to a working agent would be given: it waits until the turn is over, and the card is posted at its time', async () => {
+  const f = await freeTopic();
+  try {
+    f.at('2026-11-06T10:00:00+08:00');
+    const s = f.schedules.add({ ...daily, mode: 'into', topicId: f.t.id, cron: '*/5 * * * *', task: '回复当前时间' });
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '先做这个' });
     f.replies.length = 0;
-    f.api.length = 0;
-    await f.schedules.tick();
-    assert.deepEqual(f.rt.calls, [
-      ['list', {}],
-      ['list', {}],
-      ['prompt', { agent: 'a1', text: '回复当前时间' }],
-    ]);
-    assert.deepEqual(cotLog(f)[0], ['create', 'om_bot_2']);
-    assert.equal(t.cot!.origin, 'om_bot_2');
-    // A working agent gets the run like a person's message: its CLI queues it.
-    f.rt.agents[0].status = 'working';
-    f.at('2026-11-06T10:15:00+08:00');
-    await f.schedules.tick();
-    assert.equal(f.rt.calls.filter((c) => c[0] === 'prompt').length, 2);
+    f.at('2026-11-06T10:05:00+08:00');
+    await f.tick();
+    assert.equal(f.replies.length, 1);
+    assert.equal(f.prompts(f.ref).length, 1);
+    f.at('2026-11-06T10:10:00+08:00');
+    await f.tick();
     assert.equal(f.replies.length, 2);
+    assert.equal(f.prompts(f.ref).length, 1);
+    f.endTurn(f.ref, '好的');
+    await f.poll();
+    // Both runs came while the agent worked, so they go to it together in its next turn.
+    assert.deepEqual(f.prompts(f.ref).slice(1), ['回复当前时间\n\n回复当前时间']);
     assert.deepEqual(
       f.schedules.runs(s.id).map((r) => [r.outcome, r.n, r.reason]),
       [
         ['started', 1, undefined],
         ['started', 2, undefined],
-        ['started', 3, undefined],
       ],
     );
   } finally {
     f.close();
   }
 });
-test('a schedule in mode into skips a time while its agent waits for a confirmation, records why and posts nothing in the thread, no notice to resend either', async () => {
+test('a schedule in mode into skips a time while its agent waits for a confirmation or is stuck in its terminal, records why and posts nothing in the thread, no notice to resend either', async () => {
   const f = scheduleFixture();
   try {
     await f.send({ messageId: 'om_1', content: 'one' });
+    await f.settle();
     const t = f.store.data.topics[0];
+    const ref = refOf(f, t);
     f.at('2026-11-06T10:00:00+08:00');
     const s = f.schedules.add({ ...daily, mode: 'into', topicId: t.id, cron: '*/5 * * * *' });
-    f.rt.agents[0].status = 'blocked';
+    const agent = f.agentOf(ref);
+    f.rt.requests[ref] = [bash];
+    Object.assign(agent, { status: 'blocked', requestIds: [bash.id], stateSeq: agent.stateSeq + 1 });
+    await f.poll();
     f.rt.calls.length = 0;
     f.replies.length = 0;
     f.api.length = 0;
     f.at('2026-11-06T10:05:00+08:00');
-    await f.schedules.tick();
-    assert.equal(f.rt.calls.filter((c) => c[0] === 'prompt').length, 0);
+    await f.tick();
+    assert.equal(f.prompts(ref).length, 0);
     assert.deepEqual(f.replies, []);
     assert.deepEqual(f.api, []);
     assert.deepEqual(
       f.schedules.runs(s.id).map((r) => [r.outcome, r.n, r.reason]),
       [['skipped', undefined, 'Agent 在等确认，这一次没有发']],
     );
-    // The schedule goes on: the next time, with the agent free again, runs.
-    f.rt.agents[0].status = 'idle';
+    // An agent that is blocked in its terminal without a request is stuck, and skips the time the same way.
+    f.rt.requests[ref] = [];
+    Object.assign(agent, { requestIds: [], stateSeq: agent.stateSeq + 1 });
+    await f.poll();
+    await f.poll();
+    f.replies.length = 0;
     f.at('2026-11-06T10:10:00+08:00');
-    await f.schedules.tick();
+    await f.tick();
+    assert.equal(f.prompts(ref).length, 0);
+    assert.deepEqual(
+      f.schedules.runs(s.id).map((r) => r.outcome),
+      ['skipped', 'skipped'],
+    );
+    // The schedule goes on: the next time, with the agent free again, runs.
+    f.says(ref, '好了');
+    f.endTurn(ref);
+    await f.poll();
+    f.at('2026-11-06T10:15:00+08:00');
+    await f.tick();
     assert.equal(f.schedules.runs(s.id).at(-1)?.outcome, 'started');
+    assert.deepEqual(f.prompts(ref), [daily.task]);
   } finally {
     f.close();
   }
 });
-test('a schedule in mode into whose topic has ended skips the time and pauses, with a notice in the thread: its agent is gone, the topic was closed before, or the topic went with its binding, which leaves no thread to tell', async () => {
+test('a schedule in mode into whose topic is not open skips the time and pauses, with a notice in the thread: the topic ended before, or went with its binding, which leaves no thread to tell', async () => {
   const f = scheduleFixture();
   try {
-    for (const id of ['om_1', 'om_2', 'om_3']) await f.send({ messageId: id, content: id });
-    const [gone, closed, unbound] = f.store.data.topics;
+    for (const id of ['om_1', 'om_2']) await f.send({ messageId: id, content: id });
+    await f.settle();
+    const [closed, unbound] = f.store.data.topics;
     f.at('2026-11-06T10:00:00+08:00');
-    const [a, b] = [gone, closed].map((t) =>
-      f.schedules.add({ ...daily, mode: 'into', topicId: t.id, cron: '*/5 * * * *' }),
-    );
-    f.rt.agents = f.rt.agents.filter((x) => x.ref !== 'a1');
-    closed.state = 'closed';
+    const a = f.schedules.add({ ...daily, mode: 'into', topicId: closed.id, cron: '*/5 * * * *' });
+    await f.topics.lifecycle.end(closed, undefined, '话题结束了');
     f.replies.length = 0;
     f.rt.calls.length = 0;
     f.at('2026-11-06T10:05:00+08:00');
-    await f.schedules.tick();
-    const paused = (s: { id: string }) =>
-        notice(`定时任务 ${s.id.slice(0, 8)} 已暂停：该话题当前没有运行中的 Agent 会话`),
-      thread = (root: string) => f.replies.filter((r) => r[2] === root).map((r) => r[3]);
-    assert.deepEqual([thread('om_1'), thread('om_2'), f.replies.length], [[paused(a)], [paused(b)], 2]);
-    assert.deepEqual([gone.state, closed.state], ['closed', 'closed']);
-    assert.deepEqual(f.rt.calls, [['list', {}]]);
+    await f.tick();
+    const paused = notice(`定时任务 ${a.id.slice(0, 8)} 已暂停：该话题当前没有运行中的 Agent 会话`);
     assert.deepEqual(
-      [a, b].map((s) => f.schedules.runs(s.id).map((r) => [r.outcome, r.reason])),
-      [
-        [['skipped', '话题当前没有运行中的 Agent 会话，定时任务已暂停']],
-        [['skipped', '话题当前没有运行中的 Agent 会话，定时任务已暂停']],
-      ],
+      f.replies.map((r) => [r[2], r[3]]),
+      [['om_1', paused]],
+    );
+    assert.equal(closed.state, 'closed');
+    assert.equal(f.prompts(refOf(f, unbound)).length, 0);
+    assert.deepEqual(
+      f.schedules.runs(a.id).map((r) => [r.outcome, r.reason]),
+      [['skipped', '话题当前没有运行中的 Agent 会话，定时任务已暂停']],
     );
     assert.deepEqual(
       new Store(f.dir).data.schedules.map((s) => s.paused),
-      [true, true],
+      [true],
     );
     // Removing the binding drops its topics; the schedule keeps its binding id and pauses at its next time, without a thread to tell.
     const c = f.schedules.add({ ...daily, mode: 'into', topicId: unbound.id, cron: '*/5 * * * *' });
     await f.topics.lifecycle.unbind('b');
     f.replies.length = 0;
     f.at('2026-11-06T10:10:00+08:00');
-    await f.schedules.tick();
+    await f.tick();
     assert.deepEqual(f.replies, []);
     assert.deepEqual(
       f.schedules.runs(c.id).map((r) => [r.outcome, r.reason]),
       [['skipped', '话题当前没有运行中的 Agent 会话，定时任务已暂停']],
     );
-    assert.equal(f.store.data.schedules[2].paused, true);
+    assert.equal(f.store.data.schedules[1].paused, true);
     // Paused schedules do not run.
     f.at('2026-11-06T10:15:00+08:00');
-    await f.schedules.tick();
+    await f.tick();
     assert.deepEqual(
       f.store.data.schedules.map((s) => f.schedules.runs(s.id).length),
-      [1, 1, 1],
-    );
-    assert.deepEqual(
-      scheduleLogs(f)
-        .filter((l) => /暂停/.test(l[1]))
-        .map((l) => l[1].replace(/[0-9a-f]{8}/g, '<id>')),
-      [
-        '个人助手：定时任务 <id> 所在的话题没有运行中的 Agent 会话，已暂停',
-        '个人助手：定时任务 <id> 所在的话题没有运行中的 Agent 会话，已暂停',
-        '个人助手：定时任务 <id> 所在的话题没有运行中的 Agent 会话，已暂停',
-      ],
+      [1, 1],
     );
   } finally {
     f.close();
   }
 });
-test('a schedule in mode into gives its run to a topic whose agent exited idle as a message of a person would: the run brings the agent back in the session it recorded, also when it comes while the agent is being closed', async () => {
-  for (const during of [false, true]) {
+test('a schedule in mode into gives its run to a topic whose agent exited, or sat idle until the session layer closed it, as a message of a person would: the topic stays open, and the run brings the agent back on the conversation it recorded', async () => {
+  for (const how of ['its process is gone', 'it sat idle']) {
     const f = scheduleFixture();
     try {
-      withProjects(f, webapp);
-      f.b.defaultProjectId = 'g';
       f.fake.sessions.push('s-1');
       await f.send({ messageId: 'om_1', content: 'one' });
+      await f.settle();
       const t = f.store.data.topics[0];
-      Object.assign(f.rt.agents[0], { session: 's-1', status: 'done', stateSeq: 2 });
-      await f.topics.sync(f.m, f.rt.agents);
-      for (const sent of [f.rt.calls, f.replies, f.launched]) sent.length = 0;
+      const ref = refOf(f, t);
+      Object.assign(f.agentOf(ref), { session: 's-1' });
+      f.endTurn(ref, '好的');
+      await f.poll();
+      f.at('2026-11-06T10:00:00+08:00');
       const s = f.schedules.add({ ...daily, mode: 'into', topicId: t.id, cron: '0 13 * * *', task: '回复当前时间' });
-      let ticked: Promise<unknown> | undefined;
-      if (during)
-        f.rt.on.close = async (params, run) => {
-          ticked = f.schedules.tick();
-          await null;
-          return run(params);
-        };
-      f.at(during ? '2026-11-06T13:00:00+08:00' : '2026-11-06T10:00:00+08:00');
-      await f.topics.sync(f.m, f.rt.agents);
-      if (!during) {
-        assert.equal(t.state, 'closed');
-        f.at('2026-11-06T13:00:00+08:00');
-        await f.schedules.tick();
+      if (how === 'its process is gone') {
+        // As when the terminal of the agent was closed: the session waits for the next input.
+        f.rt.agents = f.rt.agents.filter((x) => x.ref !== ref);
+        await f.poll();
+      } else {
+        // Past the idle time of a topic's agent (see idleExitMs) the session layer closes the agent.
+        f.at('2026-11-06T11:00:00+08:00');
+        await f.tick();
+        await f.poll();
+        assert.deepEqual(
+          f.rt.calls.filter((c) => c[0] === 'close').map((c) => c[1].agent),
+          [ref],
+          how,
+        );
       }
-      await ticked;
+      for (const sent of [f.rt.calls, f.replies, f.launched]) sent.length = 0;
+      f.at('2026-11-06T13:00:00+08:00');
+      await f.tick();
+      assert.equal(t.state, 'open', how);
       assert.deepEqual(
-        [t.state, t.agent, f.launched.map((l) => (l[1] as { resume?: string }).resume)],
-        ['ready', 'a2', ['s-1']],
-        String(during),
+        f.launched.map((l) => (l[1] as { resume?: string }).resume),
+        ['s-1'],
+        how,
       );
       assert.deepEqual(
         f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => [c[1].agent, c[1].text]),
         [['a2', '回复当前时间']],
+        how,
       );
       assert.deepEqual(
         [f.schedules.runs(s.id).map((r) => [r.outcome, r.n]), f.store.data.schedules[0].paused],
         [[['started', 1]], false],
+        how,
       );
-      assert.deepEqual(f.replies, [['a', 'oc_1', 'om_1', runNotice(s, 1, '2026-11-06 13:00')]]);
+      assert.deepEqual(f.replies, [['a', 'oc_1', 'om_1', runNotice(s, 1, '2026-11-06 13:00')]], how);
     } finally {
       f.close();
     }

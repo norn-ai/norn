@@ -1,0 +1,135 @@
+import { sessionWords, statusWords, taskWords } from './opened-topics.ts';
+import type { Store } from '../store/core.ts';
+import type { Ask, Topic } from '../store/state.ts';
+import type { SessionState } from '../sessions/session-types.ts';
+import type { BlockedWait, OpenTopic, UnansweredAsk } from '../tasks/waiting.ts';
+import type { OpenedTopic } from './opened-topics.ts';
+import type { Topics } from './topics.ts';
+
+// How long norn task list keeps showing an opened topic whose task ended.
+const listedAfterEndMs = 7 * 24 * 60 * 60 * 1000;
+
+// What the topics tell the views of what waits on the owner and what the owner waits on (see tasks/waiting.ts), and norn task list: read
+// from the records of the topics and the state of their sessions.
+export class TopicViews {
+  #store: Store;
+  #topics: Topics;
+  #asks: () => Ask[];
+
+  // asks are the background asks, which a session that asked a topic may be.
+  constructor({ store, topics, asks }: { store: Store; topics: Topics; asks: () => Ask[] }) {
+    this.#store = store;
+    this.#topics = topics;
+    this.#asks = asks;
+  }
+
+  // The state of the session of open topic t, or nothing.
+  async #sessionOf(t: Topic): Promise<SessionState | undefined> {
+    if (t.state !== 'open' || !t.session || t.going) return undefined;
+    try {
+      return await this.#topics.sessions.get(t.session);
+    } catch {
+      return undefined;
+    }
+  }
+
+  // What the agent of topic t is doing, as the views say it: what its session does while it is open, else what its record says.
+  async statusOf(t: Topic) {
+    const state = await this.#sessionOf(t);
+    return state ? sessionWords(state.status) : statusWords[t.state];
+  }
+
+  // The open topics whose agent waits in its terminal for something that only the owner can do there; Bridge does not record when the agent
+  // began to wait.
+  async stuckAgents(): Promise<BlockedWait[]> {
+    const stuck: BlockedWait[] = [];
+    for (const t of this.#store.data.topics) {
+      const state = await this.#sessionOf(t);
+      if (state?.status === 'stuck' && state.stuck === 'terminal') stuck.push({ kind: 'blocked', topic: t });
+    }
+    return stuck;
+  }
+
+  // The topics of the owner's direct chats whose task has not ended, whoever opened them, which the owner waits on: what each agent is doing,
+  // and when it last did something. The resident is the owner's conversation with it, not work that the owner waits on.
+  async openInDirectChats(): Promise<OpenTopic[]> {
+    const direct = new Set(this.#store.data.bindings.filter((b) => b.chatType === 'p2p').map((b) => b.id));
+    const open = this.#store.data.topics.filter(
+      (t) => direct.has(t.bindingId) && !t.resident && !t.going && this.#topics.taskState(t) === 'open',
+    );
+    const items: OpenTopic[] = [];
+    for (const t of open)
+      items.push({ kind: 'topic', topic: t, status: await this.statusOf(t), activeAt: this.#activeAt(t) });
+    return items;
+  }
+
+  // The requests of other agents to topics whose answer has not come back, which the owner waits on: inputs of the sessions of topics that
+  // name another session as their consumer and have no outcome yet, and messages of such requests that wait for their topic to start. Each
+  // with what the asked agent is doing, and since when: the last time that something was given to it.
+  async unansweredAsks(): Promise<UnansweredAsk[]> {
+    const asks: UnansweredAsk[] = [];
+    for (const t of this.#store.data.topics) {
+      if (t.going) continue;
+      const state = await this.#sessionOf(t);
+      const consumers = state ? Object.values(state.replyTo) : (t.pending ?? []).map((msg) => msg.replyTo);
+      const askerSessions = new Set(consumers.flatMap((c) => (c && 'session' in c ? [c.session] : [])));
+      const askers = (await Promise.all([...askerSessions].map((s) => this.#askerOf(s)))).filter(
+        (x): x is Topic | Ask => x !== undefined,
+      );
+      if (!askers.length) continue;
+      asks.push({ kind: 'ask', topic: t, askers, status: await this.statusOf(t), since: this.#lastGiven(t) });
+    }
+    return asks;
+  }
+
+  // The topic or the background ask whose session is session, or nothing.
+  async #askerOf(session: string): Promise<Topic | Ask | undefined> {
+    const ask = this.#asks().find((a) => a.id === session);
+    if (ask) return ask;
+    return this.#topics.topicOfSession(session);
+  }
+
+  // When something was last given to the agent of topic t: the latest input of its task, or its creation when it has none.
+  #lastGiven(t: Topic) {
+    const last = t.taskId ? this.#topics.tasks.get(t.taskId).inputs.at(-1) : undefined;
+    return Math.max(t.createdAt, last?.at ?? 0);
+  }
+
+  // When topic t last did something: the latest record of its task, or its creation when it has none.
+  #activeAt(t: Topic) {
+    const last = t.taskId ? this.#topics.tasks.journal(t.taskId).at(-1) : undefined;
+    return Math.max(t.createdAt, last?.at ?? 0);
+  }
+
+  // The topics that opener, a topic or a background ask, opened with norn task open, as norn task list shows them: those whose task is open,
+  // and those whose task ended within listedAfterEndMs; earlier counts the others, which the list leaves out so that it stays short for an
+  // agent that has opened topics for months.
+  async openedBy(opener: { topic: string } | { ask: string }): Promise<{ topics: OpenedTopic[]; earlier: number }> {
+    const opened = this.#store.data.topics.filter((t) => !t.going && t.openedBy && sameOpener(t.openedBy, opener));
+    const listed = opened.filter((t) => this.#topics.taskState(t) === 'open' || this.#endedRecently(t));
+    const topics: OpenedTopic[] = [];
+    for (const t of listed) topics.push(await this.#describe(t));
+    return { topics, earlier: opened.length - listed.length };
+  }
+
+  // Whether the task of topic t, which ended, ended within listedAfterEndMs.
+  #endedRecently(t: Topic) {
+    const ended = this.#topics.tasks.journal(this.#topics.task(t)).findLast((r) => r.type === 'task.ended');
+    return ended != null && this.#topics.now() - ended.at < listedAfterEndMs;
+  }
+
+  // Opened topic t as the agent that opened it reads it: its title, its id and its chat, what its agent is doing and how its task stands.
+  async #describe(t: Topic): Promise<OpenedTopic> {
+    const chat = this.#store.data.bindings.find((b) => b.id === t.bindingId)?.name ?? '';
+    return {
+      title: t.title,
+      topicId: t.id,
+      chat,
+      status: await this.statusOf(t),
+      task: taskWords[this.#topics.taskState(t)],
+    };
+  }
+}
+
+const sameOpener = (a: { topic: string } | { ask: string }, b: { topic: string } | { ask: string }) =>
+  'topic' in a ? 'topic' in b && a.topic === b.topic : 'ask' in b && a.ask === b.ask;

@@ -58,13 +58,11 @@ async function cliFixture() {
     chatId: binding.chatId,
     rootId: 'om_root',
     machineId: machine.id,
-    agent: 'pane-1',
-    agentName: 'agent-1',
+    session: 't1',
     title: '排查问题',
-    state: 'ready',
+    state: 'open',
     error: '',
     messageIds: ['om_root'],
-    replySeq: 0,
     reactions: [],
     cards: [],
     createdAt: 1000,
@@ -78,12 +76,11 @@ async function cliFixture() {
   ks.saveBase({ name: '研发库', description: '研发团队事实和约定', shared: false });
 
   const handler = new AgentKnowledge(store, ks, {
-    ownerOf: (machineId, ref) => {
-      const t = store.data.topics.find((x) => x.machineId === machineId && x.agent === ref && x.state === 'ready');
-      return t && { kind: 'topic', topicId: t.id };
-    },
-    liveTopic: async (owner) =>
-      owner?.kind === 'topic' ? store.data.topics.find((t) => t.id === owner.topicId) : undefined,
+    // The session of the topic holds the agent pane-1.
+    ownerOf: (machineId, ref) =>
+      machineId === machine.id && ref === 'pane-1' ? { kind: 'topic', topicId: 't1' } : undefined,
+    topicOf: (owner) =>
+      owner?.kind === 'topic' ? store.data.topics.find((t) => t.id === owner.topicId && t.state === 'open') : undefined,
     activeRun: () => undefined,
     askOf: () => undefined,
   });

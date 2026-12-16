@@ -1,34 +1,67 @@
 import test from 'node:test';
 import type { Topic } from '../store/state.ts';
 import { handoffPrompt } from './resident.ts';
-import { assert, promptsOf, residentOpener, route } from '../testing/fixtures.ts';
+import { assert, localTime, promptsTo, refOf, residentOpener, route } from '../testing/fixtures.ts';
 
 type Fixture = ReturnType<typeof residentOpener>;
 
-// A topic of the direct chat that the resident did not open, made from the record of one that it did, with the fields that name the
-// topic taken away.
+// What the resident reads at the beginning of a context says what the owner waits on among the topics of the direct chat; these tests read
+// it at the daily renew.
+
+// A topic of the direct chat that the resident did not open, made from the record of one that it did, with the fields that name the topic
+// taken away. Its agent is not running: no session holds it.
 function otherTopic(f: Fixture, like: Topic, fields: Partial<Topic>) {
-  const topic: Topic = { ...like, openedBy: undefined, taskId: undefined, ...fields };
+  const topic: Topic = {
+    ...like,
+    openedBy: undefined,
+    taskId: undefined,
+    session: undefined,
+    state: 'closed',
+    ...fields,
+  };
   f.store.data.topics.push(topic);
   return topic;
 }
 
-// The resident opens one topic, which its first session then has.
+// The agent ref ends its turn, with reply as its last reply. The runtime ends a turn that inputs joined only once a second poll sees the
+// agent at the same state, so that the turn is over after both polls.
+async function finishTurn(f: Fixture, ref: string, reply?: string) {
+  f.endTurn(ref, reply);
+  await f.poll();
+  await f.poll();
+}
+
+// The resident opens one topic, whose agent finishes its first turn.
 async function residentWithOpenedTopic(f: Fixture) {
   await f.send({ messageId: 'om_1', content: '开个话题修登录页' });
-  await f.api.call(f.m, 'open', { agent: 'a1', title: '修登录', prompt: '把登录页的报错修掉' });
-  return f.settled(f.store.data.topics[1]);
+  await f.settle();
+  const resident = f.store.data.topics[0];
+  await f.api.call(f.m, 'open', { agent: refOf(f, resident), title: '修登录', prompt: '把登录页的报错修掉' });
+  await f.settle();
+  const opened = f.store.data.topics[1];
+  await finishTurn(f, refOf(f, opened), '做完了');
+  return opened;
 }
 
-// The agent of the session exits, and the owner's next message begins a new session; returns its first prompt.
-async function newSession(f: Fixture) {
-  f.rt.agents = f.rt.agents.filter((x) => x.ref !== 'a1');
-  await f.topics.sync(f.m, f.rt.agents);
-  await f.send({ messageId: 'om_next', content: '谁在跟' });
-  return promptsOf(f).at(-1)!;
+// The day ends and the resident is renewed with its handoff; returns the opening that the agent of its new context reads, which names what
+// the owner waits on.
+async function newContext(f: Fixture) {
+  const resident = f.store.data.topics[0];
+  const old = refOf(f, resident);
+  await finishTurn(f, old, '好');
+  f.clock.now = localTime(8, 4);
+  await f.tick();
+  await f.poll();
+  assert.equal(promptsTo(f, old).at(-1), handoffPrompt);
+  await finishTurn(f, old, '没有要交接的事。');
+  // The opening waits behind the handoff that the new context reads first, so that the agent reads it once that turn is over.
+  const next = refOf(f, resident);
+  await finishTurn(f, next);
+  const read = promptsTo(f, next).join('\n\n');
+  return read.slice(read.indexOf('[Bridge] 这是今天新的会话。'));
 }
 
-// The lines of what the owner waits on in prompt, the opening of a session.
+// The lines of what the owner waits on in prompt, the opening of a context.
 const waitedOn = (prompt: string) =>
   prompt
     .split('\n\n')
@@ -36,7 +69,7 @@ const waitedOn = (prompt: string) =>
     .split('\n')
     .filter((line) => line.startsWith('- '));
 
-test('the first prompt of a new session says that the owner waits on the open topics of the direct chat, whoever opened them', async () => {
+test('the opening of a new context says that the owner waits on the open topics of the direct chat, whoever opened them', async () => {
   const f = residentOpener();
   try {
     const mine = await residentWithOpenedTopic(f);
@@ -46,23 +79,22 @@ test('the first prompt of a new session says that the owner waits on the open to
       bindingId: 'geo',
       chatId: 'oc_geo',
       title: '告警群处理',
-      agent: 'g1-agent',
     });
-    otherTopic(f, mine, { id: 'r1', title: '修复登录告警', agent: 'r1-agent', openedBy: groupTopic.id });
-    otherTopic(f, mine, { id: 'o1', title: '整理周报', agent: 'o1-agent' });
-    const prompt = await newSession(f);
+    otherTopic(f, mine, { id: 'r1', title: '修复登录告警', openedBy: { topic: groupTopic.id } });
+    otherTopic(f, mine, { id: 'o1', title: '整理周报' });
+    const prompt = await newContext(f);
     assert.match(prompt, /^\[Bridge\] 这是今天新的会话。\n\n在等所有者处理的事：没有。\n\n所有者在等的事：\n/);
     assert.deepEqual(waitedOn(prompt), [
-      `- 话题「修登录」（在「个人助手」，话题 ID ${mine.id}）：空闲，最近活动 10:00。`,
-      '- 话题「修复登录告警」（在「个人助手」，话题 ID r1）：Agent 已退出，最近活动 10:00。',
-      '- 话题「整理周报」（在「个人助手」，话题 ID o1）：Agent 已退出，最近活动 10:00。',
+      `- 话题「修登录」（在「个人助手」，话题 ID ${mine.id}）：空闲，最近活动 12月7日 10:00。`,
+      '- 话题「修复登录告警」（在「个人助手」，话题 ID r1）：Agent 已退出，最近活动 12月7日 10:00。',
+      '- 话题「整理周报」（在「个人助手」，话题 ID o1）：Agent 已退出，最近活动 12月7日 10:00。',
     ]);
   } finally {
     f.close();
   }
 });
 
-test('what the owner waits on at the start of a new session leaves out ended topics, topics of groups and the sessions of the resident', async () => {
+test('what the owner waits on at the start of a new context leaves out ended topics, topics of groups and the resident', async () => {
   const f = residentOpener();
   try {
     const mine = await residentWithOpenedTopic(f);
@@ -71,22 +103,22 @@ test('what the owner waits on at the start of a new session leaves out ended top
     const ended = otherTopic(f, mine, { id: 'e1', title: '做完的事', taskId: f.tasks.create('做完的事').id });
     f.tasks.end(ended.taskId!, 'achieved', '做完了');
     await f.tasks.settled();
-    const prompt = await newSession(f);
+    const prompt = await newContext(f);
     assert.deepEqual(waitedOn(prompt), [
-      `- 话题「修登录」（在「个人助手」，话题 ID ${mine.id}）：空闲，最近活动 10:00。`,
+      `- 话题「修登录」（在「个人助手」，话题 ID ${mine.id}）：空闲，最近活动 12月7日 10:00。`,
     ]);
   } finally {
     f.close();
   }
 });
 
-test('what the owner waits on at the start of a new session shows the latest 20 topics by activity and counts the rest', async () => {
+test('what the owner waits on at the start of a new context shows the latest 20 topics by activity and counts the rest', async () => {
   const f = residentOpener();
   try {
     const mine = await residentWithOpenedTopic(f);
     for (let i = 1; i <= 22; i++)
       otherTopic(f, mine, { id: `t${i}`, title: `话题${i}`, createdAt: mine.createdAt + i * 1000 });
-    const prompt = await newSession(f);
+    const prompt = await newContext(f);
     const lines = waitedOn(prompt);
     assert.equal(lines.length, 20);
     assert.ok(lines[0].startsWith('- 话题「话题22」（'));

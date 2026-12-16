@@ -7,7 +7,17 @@ import { repoKey, repoName, repoUrl, uniqueName } from '../topics/projects.ts';
 import { boundConclusion, runIdOf } from '../schedules/schedules.ts';
 import { consumerOf as askConsumerOf } from '../asks/asks.ts';
 import { consumerOf as apiRunConsumerOf } from '../topics/api-runs.ts';
+import { topicLabels } from '../topics/topics.ts';
+import { idleExitMs } from '../topics/lifecycle.ts';
+import { groupLabel } from '../topics/agent-start.ts';
+import { hasResident, rotationAt } from '../topics/resident.ts';
+import { mayRead, openerTypes } from '../topics/opened-topics.ts';
+import { digestLead } from '../topics/api-digests.ts';
 import type { ApiRunRecords } from '../topics/api-run-records.ts';
+import type { Message } from '../topics/inbound.ts';
+import type { Sessions } from '../sessions/sessions.ts';
+import type { SessionSpec } from '../sessions/session-types.ts';
+import type { AgentSpecs } from '../capabilities/agent-spec.ts';
 import type { Store } from './core.ts';
 import type {
   ActiveRun,
@@ -17,9 +27,13 @@ import type {
   Binding,
   Kind,
   Machine,
+  Pending,
   PermissionMode,
   Project,
+  ResidentInbox,
+  Subscriber,
   Topic,
+  TopicCot,
 } from './state.ts';
 // The migrations of the state file, each from the shape that an earlier version wrote. The control plane runs those of the load in order
 // (see server.ts), each on what the one before left: the migration of a file from before projects and agent configurations (see Binding,
@@ -162,7 +176,7 @@ const beforeRuntime = (t: object) => 'paneId' in t || 'workspaceId' in t || 'tab
 // of a topic, its cursors among them, stays as it is. The state file as it was goes to state.json.before-runtime first, unless that
 // exists. A state without such fields is left as it is.
 export function migrateAgentReferences(store: Store) {
-  const topics = store.data.topics.filter(beforeRuntime) as (Topic & TopicBeforeRuntime)[];
+  const topics = (store.data.topics as object[]).filter(beforeRuntime) as (TopicBeforeSessions & TopicBeforeRuntime)[];
   const bindings = store.data.bindings.filter((b) => 'workspaces' in b) as (Binding & BindingBeforeRuntime)[];
   const machines = store.data.machines.filter((m) => 'session' in m) as (Machine & MachineBeforeRuntime)[];
   if (!topics.length && !bindings.length && !machines.length) return;
@@ -275,9 +289,9 @@ export function migrateScheduleRuns(store: Store, abandon: (machine: string, ref
     const active: RunBeforeSessions = s.active!;
     const { machineId, agent } = active;
     const topic = agent
-      ? store.data.topics.find(
-          (t) => t.machineId === machineId && t.agent === agent && ['starting', 'ready'].includes(t.state),
-        )
+      ? (store.data.topics as object[])
+          .filter(beforeSessions)
+          .find((t) => t.machineId === machineId && t.agent === agent && ['starting', 'ready'].includes(t.state))
       : undefined;
     if (topic) {
       const run = s.runs.findLast((r) => r.n === active.n && r.due === active.due);
@@ -337,30 +351,25 @@ export function migrateConsumerCursors(
   if (cursors.length) importCursors(cursors);
 }
 // A topic as the versions before background asks wrote one that norn task ask opened without a chat: it ran in the background, without a
-// thread, and its replies went to the topic that asked it (askedBy), itself possibly another such topic.
-type TopicBeforeAsks = Topic & { background?: true };
+// thread, and its replies went to the topic that asked it (askedBy), itself possibly another such topic (see TopicBeforeSessions).
 // Migrates the topics in the background that a version before background asks wrote into background asks (see asks/asks.ts), when the
 // control plane starts, before the topics load, in one save with a log line; the state file as that version wrote it is kept once as
 // state.json.before-asks. Each becomes an ask under its id, which is also the id of its workspace, with what it was routed to and the
-// conversation of its agent, for the console's transcript; its asker is the topic that asked it, or the session of the ask that a topic in
-// the background that asked it becomes. A topic whose agent was busy or starting cannot go on, since the session layer cannot take over an
+// conversation of its agent, for the console's transcript; its asker is the session of the topic that asked it (whose first session has
+// the topic's id, see migrateTopics), or that of the ask that a topic in the background that asked it becomes. A topic whose agent was busy or starting cannot go on, since the session layer cannot take over an
 // agent in the middle of its work: it becomes an ask that starts without a session, which Asks.start fails as interrupted, telling its
 // asker. Any other becomes a closed ask, which cannot be continued; its workspace is removed unless the topic never had one or it was
 // removed already. The agent that a ready topic still had goes to abandon(machine, ref), which has the runtime close it (see
 // PolledRuntimes.abandon). The topic goes from the topics; what other topics hold of it, such as an askedBy that names it, is left, and
 // finds no topic. Run again, it finds nothing to do.
 export function migrateBackgroundTopics(store: Store, abandon: (machine: string, ref: string) => void, now = Date.now) {
-  const old = (store.data.topics as TopicBeforeAsks[]).filter((t) => t.background);
+  const old = (store.data.topics as object[]).filter(beforeSessions).filter((t) => t.background);
   if (!old.length) return;
   keepCopy(store, '.before-asks');
   const backgroundIds = new Set(old.map((t) => t.id));
   let interrupted = 0;
   for (const t of old) {
-    const asker: Asker | undefined = t.askedBy
-      ? backgroundIds.has(t.askedBy)
-        ? { session: t.askedBy }
-        : { topic: t.askedBy }
-      : undefined;
+    const asker: Asker | undefined = t.askedBy ? { session: t.askedBy } : undefined;
     const working = t.state === 'starting' || Boolean(t.held?.length) || (t.state === 'ready' && !t.idleSince);
     const config = store.data.agentConfigs.find((c) => c.id === t.agentConfigId);
     const kind = (t.adopted?.kind ?? config?.kind) as Kind | undefined;
@@ -399,6 +408,321 @@ export function migrateBackgroundTopics(store: Store, abandon: (machine: string,
     '数据迁移',
     `后台话题有 ${old.length} 个来自后台调用之前的版本，已改为后台调用：${interrupted} 个正在进行，会记为中断并告诉提请求的 Agent，其余记为已结束`,
   );
+}
+// A topic as the versions before topics ran on sessions wrote it (see migrateTopics): the topic followed its agent itself, by the reference
+// of the runtime (agent, '' while it had none) on its machine, with the sequences of the agent's state and replies that it had read; ready
+// meant that the agent was there. What waited for the agent was kept on the topic: messages for a machine that was offline (held), what
+// other topics gave back (handbacks) and the digests of a trusted caller; who asked it (askedBy) and who opened it (openedBy) were topic
+// ids. session was the agent's conversation. A topic of the resident agent of a direct chat was one day of it, and what waited for the
+// resident was in the inbox of its chat (see ResidentInbox).
+type TopicBeforeSessions = Omit<
+  Topic,
+  'state' | 'session' | 'resident' | 'reactions' | 'cards' | 'cot' | 'openedBy' | 'adopted'
+> & {
+  state: 'starting' | 'ready' | 'failed' | 'closed' | 'choosing';
+  machineId: string;
+  agent: string;
+  agentName: string;
+  replySeq?: number;
+  // Older records may lack the lists of reactions and cards.
+  reactions?: { messageId: string; reactionId: string; stateSeq?: number | null }[];
+  cards?: { requestId: number; messageId: string; title: string }[];
+  cot?: TopicCot & { stateSeq?: number; toolSeq?: number };
+  adopted?: { picker?: string; kind?: string; session?: string };
+  session?: { agent: string; id: string; dir?: string };
+  resident?: { posted: string[] } & Record<string, unknown>;
+  openedBy?: string;
+  askedBy?: string;
+  pendingHandbacks?: string[];
+  handbacks?: { id: string; text: string; notice: string; at: number; opened?: string }[];
+  digests?: { pending: { key: string; text: string; at: number; notice?: string }[]; dropped: number; keys: string[] };
+  held?: Message[];
+  awaitedTurns?: unknown[];
+  endRequest?: unknown;
+  blockedSeq?: number;
+  idleSince?: unknown;
+  idleExited?: true;
+  background?: true;
+};
+// The fields of a topic of before the session layer that no topic has any more.
+const fieldsBeforeSessions = [
+  'agent',
+  'agentName',
+  'replySeq',
+  'held',
+  'handbacks',
+  'askedBy',
+  'pendingHandbacks',
+  'digests',
+  'awaitedTurns',
+  'endRequest',
+  'blockedSeq',
+  'idleSince',
+  'idleExited',
+] as const;
+const beforeSessions = (t: object): t is TopicBeforeSessions => 'agentName' in t;
+
+// What migrateTopics needs of the layers below the topics: abandon(machine, ref) has the runtime close an agent that no session holds (see
+// PolledRuntimes.abandon), sessions restores the sessions of topics (see Sessions.restore), and startSpecOf gives the start of an agent of a
+// configuration in a directory that exists (see AgentSpecs.startSpecOf).
+export type TopicMigrationDeps = {
+  abandon: (machine: string, ref: string) => void;
+  sessions: Pick<Sessions, 'get' | 'restore'>;
+  startSpecOf: AgentSpecs['startSpecOf'];
+  now?: () => number;
+};
+
+// Migrates the topics that a version before topics ran on sessions wrote, when the control plane starts, after the session layer opened its
+// records and before the topics load, with a log line; the state file as that version wrote it is kept once as
+// state.json.before-topic-sessions. That version followed the agents of topics itself, which no session holds, so every agent that it
+// started is given to abandon, which closes it at the next poll of its machine, and the topic gets a session of the session layer instead:
+// - A topic whose agent was there (ready), and one whose agent exited but whose workspace is still there, gets a session restored under the
+//   topic's id with the topic's conversation (see Sessions.restore), from the start of its agent configuration in its directory, and is
+//   open: its next message starts the agent again on that conversation, as after an idle exit. One whose configuration, directory or
+//   project is gone gets none, and ended; a message opens it again when Bridge can (see Lifecycle.restarts).
+// - A topic that was starting keeps its route and starts again (see Lifecycle.start), with the messages that it held.
+// - A topic that adopted an agent that is there keeps its reference in adoptRef, which the topics take over again as they start (see
+//   Adoption.reattach).
+// - The resident of a direct chat is one topic per chat: the latest day of a chat that has a resident becomes it, with its conversation
+//   restored, and the earlier days stay ended; what waited in the inbox of the chat goes to that topic.
+// - What waited for an agent goes to the session: messages into pending, which the topic gives the session as messages of the thread, and
+//   what Bridge had to tell the agent (what other topics gave back, the digests) into carry, which the topics send once (see
+//   Lifecycle.settle). On a topic that gets no session it is dropped.
+// - The topic that asked a topic in a chat follows its replies, and the one that opened a topic follows how it goes, as their sessions'
+//   subscriptions (see Topic.subscribers); the asks that topics asked name the topics' sessions. What a topic owed another for one message
+//   (pendingHandbacks), the turns that a topic waited on (awaitedTurns) and an end that an agent asked for in a turn that the update cut
+//   (endRequest) are dropped and counted in the log line.
+// A session that a start before cut short is restored is found again, so a second start finishes what the first did not. Run again, it
+// finds nothing to do.
+export async function migrateTopics(store: Store, deps: TopicMigrationDeps) {
+  const old = (store.data.topics as object[]).filter(beforeSessions);
+  if (!old.length && !store.data.asks.some(askedByTopic)) return;
+  keepCopy(store, '.before-topic-sessions');
+  const now = deps.now ?? Date.now;
+  const residents = residentTopics(store, old);
+  for (const t of old) {
+    const adoptedLive = t.adopted && t.state === 'ready';
+    if (t.agent && ['starting', 'ready'].includes(t.state) && !adoptedLive) deps.abandon(t.machineId, t.agent);
+  }
+  const restored = new Set<string>();
+  for (const t of old) {
+    const spec = restorableSpec(store, deps, t, residents);
+    if (!spec) continue;
+    try {
+      await restoreOnce(deps.sessions, spec, { id: t.id, ...(t.session?.id && { conversation: t.session.id }) });
+      restored.add(t.id);
+    } catch (e) {
+      store.log('数据迁移', `话题「${t.title}」没能恢复会话：${publicText(e.message)}`, 'error');
+    }
+  }
+  const sessionOf = (topicId: string) => residentOf(old, residents, topicId) ?? topicId;
+  const counts = { carried: 0, dropped: 0 };
+  const inboxes = store.data.residentInboxes;
+  store.data.topics = (store.data.topics as object[]).map((x) => {
+    if (!beforeSessions(x)) return x as Topic;
+    return migratedTopic(store, x, { restored, residents, inboxes, sessionOf, counts, now: now() });
+  });
+  for (const ask of store.data.asks) migrateAskers(ask, sessionOf);
+  store.data.residentInboxes = [];
+  store.save();
+  store.log(
+    '数据迁移',
+    `${old.length} 个话题改为跑在会话层上：${restored.size} 个恢复了会话，下一条消息接着原来的对话；` +
+      `${counts.carried} 条等着交给 Agent 的内容会交给会话，${counts.dropped} 条已经没有地方交，已丢弃`,
+  );
+}
+
+// The resident topic of each binding that has a resident, by binding id: the latest of its days.
+function residentTopics(store: Store, old: TopicBeforeSessions[]) {
+  const chosen = new Map<string, TopicBeforeSessions>();
+  for (const t of old) {
+    if (!t.resident) continue;
+    const b = store.data.bindings.find((x) => x.id === t.bindingId);
+    if (!hasResident(b)) continue;
+    const latest = chosen.get(b.id);
+    if (!latest || latest.createdAt <= t.createdAt) chosen.set(b.id, t);
+  }
+  return chosen;
+}
+
+// The id of the resident topic that takes the place of topicId, a day of a resident, or nothing for any other topic.
+function residentOf(old: TopicBeforeSessions[], residents: Map<string, TopicBeforeSessions>, topicId: string) {
+  const t = old.find((x) => x.id === topicId);
+  return t?.resident ? residents.get(t.bindingId)?.id : undefined;
+}
+
+// The spec of the session that topic t gets restored, or nothing when it gets none (see migrateTopics).
+function restorableSpec(
+  store: Store,
+  deps: TopicMigrationDeps,
+  t: TopicBeforeSessions,
+  residents: Map<string, TopicBeforeSessions>,
+): SessionSpec | undefined {
+  if (t.adopted || t.state === 'choosing' || !t.cwd) return undefined;
+  if (t.resident && residents.get(t.bindingId) !== t) return undefined;
+  if (t.resident && !t.session?.id) return undefined;
+  const exited = t.state === 'closed' && t.routed && !t.swept;
+  if (t.state !== 'ready' && !exited && !t.resident) return undefined;
+  const b = store.data.bindings.find((x) => x.id === t.bindingId);
+  const config = store.data.agentConfigs.find((c) => c.id === t.agentConfigId);
+  if (!b || !config) return undefined;
+  let agent;
+  try {
+    agent = deps.startSpecOf(config, {
+      cwd: t.cwd,
+      title: t.title,
+      group: groupLabel(b),
+      ...(t.projectId && { project: t.projectId }),
+      ...(t.branch && { branch: t.branch }),
+    });
+  } catch {
+    return undefined;
+  }
+  return { title: t.title, labels: topicLabels(t.id), agent, ...(!t.resident && { idleExitAfter: idleExitMs }) };
+}
+
+// Restores the session of spec under options.id, unless a start before already did.
+async function restoreOnce(
+  sessions: TopicMigrationDeps['sessions'],
+  spec: SessionSpec,
+  options: { id: string; conversation?: string },
+) {
+  try {
+    await sessions.get(options.id);
+    return;
+  } catch (e) {
+    if (e.code !== 'session_not_found') throw e;
+  }
+  await sessions.restore(spec, options);
+}
+
+type Migration = {
+  restored: Set<string>;
+  residents: Map<string, TopicBeforeSessions>;
+  inboxes: ResidentInbox[];
+  sessionOf: (topicId: string) => string;
+  counts: { carried: number; dropped: number };
+  now: number;
+};
+
+// Topic t of before the session layer as a topic of the session layer (see migrateTopics).
+function migratedTopic(store: Store, t: TopicBeforeSessions, m: Migration): Topic {
+  const { state, session, resident, reactions, cards, cot, openedBy, adopted, askedBy, held, handbacks, digests } = t;
+  const rest: Record<string, unknown> = { ...t };
+  for (const field of [
+    ...fieldsBeforeSessions,
+    'state',
+    'session',
+    'resident',
+    'reactions',
+    'cards',
+    'cot',
+    'openedBy',
+    'adopted',
+  ])
+    delete rest[field];
+  const topic = rest as Topic;
+  const chosenResident = resident && m.residents.get(t.bindingId) === t;
+  const inbox = chosenResident ? m.inboxes.find((x) => x.bindingId === t.bindingId) : undefined;
+  const pending: Pending[] = [...(held ?? []), ...inboxMessages(inbox)];
+  const carry = [...handedBack(handbacks), ...heldDigests(digests), ...inboxNotices(inbox)];
+  topic.state = stateOf(t, m, pending.length + carry.length > 0);
+  if (topic.state === 'open') topic.session = t.id;
+  if (topic.state === 'starting' && adopted && state === 'ready') topic.adoptRef = t.agent;
+  if (['closed', 'failed'].includes(topic.state) && topic.endedAt === undefined) topic.endedAt = m.now;
+  if (session?.id) topic.conversation = session.id;
+  if (adopted)
+    topic.adopted = { ...(adopted.picker && { picker: adopted.picker }), ...(adopted.kind && { kind: adopted.kind }) };
+  if (resident) topic.resident = { posted: resident.posted, ...(chosenResident && { renewAt: rotationAt(m.now) }) };
+  topic.reactions = [...(reactions ?? []), ...inboxReactions(inbox)].map(({ messageId, reactionId }) => ({
+    messageId,
+    reactionId,
+  }));
+  topic.cards = (cards ?? []).map(({ requestId, messageId, title }) => ({
+    request: String(requestId),
+    messageId,
+    title,
+  }));
+  if (cot) {
+    const { stateSeq, toolSeq, ...shown } = cot;
+    topic.cot = shown;
+  }
+  const takes = topic.state === 'open' || topic.state === 'starting';
+  if (takes && pending.length) topic.pending = pending;
+  if (takes && carry.length) topic.carry = carry;
+  m.counts[takes ? 'carried' : 'dropped'] += pending.length + carry.length;
+  m.counts.dropped += (t.pendingHandbacks?.length ?? 0) + (t.awaitedTurns?.length ?? 0) + (t.endRequest ? 1 : 0);
+  if (openedBy)
+    topic.openedBy = store.data.asks.some((a) => a.id === openedBy) ? { ask: openedBy } : { topic: openedBy };
+  const subscribers = subscribersOf(store, t, m);
+  if (subscribers.length) topic.subscribers = subscribers;
+  return topic;
+}
+
+// The state of topic t on the session layer: open with a restored session, starting for a start that the update cut and for an adopted
+// agent that is taken over again, the resident of a chat with something waiting for it without a session to restore, which starts, and
+// ended for the rest, as it was.
+function stateOf(t: TopicBeforeSessions, m: Migration, waits: boolean): Topic['state'] {
+  if (m.restored.has(t.id)) return 'open';
+  if (t.state === 'choosing') return 'choosing';
+  if (t.adopted) return t.state === 'ready' && t.agent ? 'starting' : t.state === 'failed' ? 'failed' : 'closed';
+  if (t.resident) return m.residents.get(t.bindingId) === t && waits ? 'starting' : 'closed';
+  if (t.state === 'starting') return 'starting';
+  if (t.state === 'failed') return 'failed';
+  return 'closed';
+}
+
+// The sessions that follow topic t (see Topic.subscribers): the session of the topic that asked it in a chat, for its replies, and that of
+// the topic or the ask that opened it, for how it goes, brief when the chat of the opener may not read the chat of t.
+function subscribersOf(store: Store, t: TopicBeforeSessions, m: Migration): Subscriber[] {
+  const subscribers: Subscriber[] = [];
+  if (t.askedBy) subscribers.push({ session: m.sessionOf(t.askedBy), types: ['reply'] });
+  if (t.openedBy) {
+    const opener =
+      store.data.asks.find((a) => a.id === t.openedBy) ?? store.data.topics.find((x) => x.id === t.openedBy);
+    const own = store.data.bindings.find((b) => b.id === opener?.bindingId);
+    const reader = { chatId: own?.chatId ?? '', direct: own?.chatType === 'p2p' };
+    subscribers.push({
+      session: m.sessionOf(t.openedBy),
+      types: openerTypes,
+      ...(!mayRead(t, reader) && { brief: true as const }),
+    });
+  }
+  return subscribers;
+}
+
+// What other topics gave back to a topic, as inputs that its session takes once.
+const handedBack = (handbacks: TopicBeforeSessions['handbacks']) =>
+  (handbacks ?? []).map((h) => ({ id: `handback:${h.id}`, text: h.text }));
+
+// The digests that waited for the agent of a topic, as the inputs that a trusted caller's digests are now (see ApiDigests): one of Feishu
+// framed with digestLead, a notice of Bridge's own as it is.
+const heldDigests = (digests: TopicBeforeSessions['digests']) =>
+  (digests?.pending ?? []).map((d) =>
+    d.notice ? { id: d.key, text: d.text } : { id: 'digest:' + d.key, text: `${digestLead}\n\n${d.text}` },
+  );
+
+// The messages of the owner that waited in the inbox of a resident, as messages of its topic.
+const inboxMessages = (inbox: ResidentInbox | undefined): Pending[] =>
+  (inbox?.items ?? []).flatMap((item) => (item.kind === 'message' ? [item.message] : []));
+
+// The reactions on the messages that waited in the inbox of a resident.
+const inboxReactions = (inbox: ResidentInbox | undefined) =>
+  (inbox?.items ?? []).flatMap((item) => (item.kind === 'message' && item.reaction ? [item.reaction] : []));
+
+// What Bridge had to tell a resident in the inbox of its chat, as inputs that its session takes once.
+const inboxNotices = (inbox: ResidentInbox | undefined) =>
+  (inbox?.items ?? []).flatMap((item) => (item.kind === 'message' ? [] : [{ id: item.id, text: item.text }]));
+
+// Whether a topic of before the session layer asked ask, which named it by its id.
+const askedByTopic = (ask: Ask) => [ask.asker, ...Object.values(ask.askers)].some((asker) => asker && 'topic' in asker);
+
+// The askers of ask that were topics name the sessions of those topics (see Asker).
+function migrateAskers(ask: Ask, sessionOf: (topicId: string) => string) {
+  const asSession = (asker: Asker | { topic: string }): Asker =>
+    'topic' in asker ? { session: sessionOf(asker.topic) } : asker;
+  if (ask.asker) ask.asker = asSession(ask.asker);
+  for (const [input, asker] of Object.entries(ask.askers)) ask.askers[input] = asSession(asker);
 }
 // Copies the state file of store, as it is, to the same name with suffix, the first time only: the old version cannot read what a migration
 // writes, and the first save follows at once. A copy that fails is logged, and the migration goes on.

@@ -69,7 +69,7 @@ const statusWords: Record<ListedAgent['status'], string> = {
 const kindName = (kind: string | undefined) => (kind && kinds[kind]) || kind || '未知类型';
 
 type Deps = {
-  topics: Pick<Topics, 'readyTopic'>;
+  topics: Pick<Topics, 'topicOf' | 'find' | 'topicOfSession' | 'conversationOf'>;
   // The background asks (see asks/asks.ts): how one stands, and where its conversation is read.
   asks: Pick<Asks, 'described' | 'transcriptOf'>;
   // Who holds an agent (see sessions/owners.ts).
@@ -131,7 +131,7 @@ export class AgentHistory {
     if (!m.enabled) throw Error(`Bridge 已断开机器 ${m.name} 的桥接`);
     if (!agent) return;
     const owner = this.deps.ownerOf(m.id, agent);
-    const topic = this.deps.topics.readyTopic(owner);
+    const topic = this.deps.topics.topicOf(owner);
     if (topic) return this.allowTopic(topic);
     if (owner?.kind === 'schedule-run') throw refusal('自动化任务运行里', '发到自动化任务的聊天里');
     if (owner?.kind === 'ask') throw refusal('后台会话里', '交给提请求的 Agent');
@@ -147,7 +147,7 @@ export class AgentHistory {
     const owner = this.deps.ownerOf(m.id, agent.ref);
     const ask = owner?.kind === 'ask' ? await this.deps.asks.described(owner.session) : undefined;
     if (ask) return { id: ask.id, ...base, topic: { title: ask.title, chat: '后台', topicId: ask.id, task: ask.task } };
-    const topic = this.deps.topics.readyTopic(owner);
+    const topic = this.deps.topics.topicOf(owner);
     if (topic) {
       const chat = this.store.data.bindings.find((b) => b.id === topic.bindingId)?.name ?? '';
       return {
@@ -172,12 +172,12 @@ export class AgentHistory {
       return '';
     }
   }
-  // Where the session of the agent that id names is read: a topic's id first, then a background ask's, else an agent's, which names its
-  // machine and its reference.
+  // Where the session of the agent that id names is read: a topic's id or the id of one of its sessions first, then a background ask's, else
+  // an agent's, which names its machine and its reference.
   async resolve(id: unknown) {
     if (typeof id !== 'string' || !id.trim()) throw Error('需要话题 ID 或 Agent ID（norn task agents 列出的 ID）');
     const wanted = id.trim();
-    const topic = this.store.data.topics.find((t) => t.id === wanted);
+    const topic = this.deps.topics.find(wanted) ?? (await this.deps.topics.topicOfSession(wanted));
     if (topic) return this.ofTopic(topic);
     const ask = await this.deps.asks.transcriptOf(wanted);
     if (ask) return this.ofAsk(wanted, ask);
@@ -189,11 +189,13 @@ export class AgentHistory {
     }
     throw Error(`没有这个话题或 Agent：${wanted}。用 norn task agents 看有哪些，照列出的 ID 写`);
   }
-  ofTopic(topic: Topic) {
+  // Where the conversation of the agent of topic is read: the conversation of its session, or the one it kept once it ended (see
+  // Topics.conversationOf).
+  async ofTopic(topic: Topic) {
     const machine = this.store.data.machines.find((x) => x.id === topic.machineId);
     if (!machine) throw Error(`话题 ${topic.id} 所在的机器已经不存在`);
     const config = this.store.data.agentConfigs.find((c) => c.id === topic.agentConfigId);
-    const { kind, sessionId } = sessionOf(topic, config?.kind);
+    const { kind, sessionId } = sessionOf(topic, await this.deps.topics.conversationOf(topic), config?.kind);
     if (!kind || !sessionId) throw Error(`话题 ${topic.id} 的 Agent 还没有会话，没有对话可读`);
     return { id: topic.id, machine, kind, session: sessionId, cwd: topic.cwd };
   }
@@ -211,8 +213,7 @@ export class AgentHistory {
   }
 }
 // What keeps the agent of a topic whose binding is binding from reading other agents (see the top of this file): where the agent is and
-// who might read what it says there; nothing when it may read them. A notice that names norn task history to the agent of a topic asks
-// this too (see Handovers.progressOf), so that it names the command only to an agent that may run it.
+// who might read what it says there; nothing when it may read them.
 export function readingRefusal(binding: Pick<Binding, 'chatType'> | undefined) {
   if (binding?.chatType !== 'p2p') return { where: '群聊的话题里', risk: '发到群里' };
   return undefined;

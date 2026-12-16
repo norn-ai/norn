@@ -2,26 +2,25 @@ import test from 'node:test';
 import path from 'node:path';
 import { Waiting } from './waiting.ts';
 import { waitingLines } from './waiting-lines.ts';
-import { AgentTasks } from './agent-tasks.ts';
 import { Messages } from '../messages/messages.ts';
 import { Judgments } from '../messages/draft-judgments.ts';
 import { Outbox } from '../messages/outbox.ts';
 import { ownerLookup } from '../sessions/owners.ts';
 import {
   agentFixture,
-  agentHistoryOf,
+  agentTasksOf,
   allowed,
   assert,
   bash,
-  list,
-  noRuns,
-  noSessions,
-  noAsks,
+  fixtureApp,
+  refOf,
   route,
+  topicViewsOf,
 } from '../testing/fixtures.ts';
 import type { Call } from '../store/core.ts';
 import type { Binding, Topic } from '../store/state.ts';
 import type { Thrown } from '../testing/fixtures.ts';
+import type { ListedAgent } from '../machines/runtime.ts';
 import type { OnOwner, OwnerOn } from './waiting.ts';
 import type { Delivery } from './task-types.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
@@ -54,7 +53,10 @@ async function waitingFixture({ judge = false } = {}) {
     (_machineId, ref) => (ref === 'api-agent' ? { kind: 'api-run', runId: 'r' } : undefined),
     (_machineId, ref) => (ref === 'ask-agent' ? { kind: 'ask', session: 'ask-1' } : undefined),
   ]);
-  f.topics.ownerOf = ownerOf;
+  // The topics read the holders from their own copy of the dependencies, and the agent schedules from f.deps, which the fixture lets ask
+  // the topics' again (see agentFixture), so both are given the lookup that knows the agents of this test.
+  f.topics.deps.ownerOf = ownerOf;
+  f.deps.ownerOf = ownerOf;
   const chats: Record<string, object> = {
     'chat-wang': { chatId: 'chat-wang', chatName: '王五', chatType: 'p2p' },
     'chat-team': { chatId: 'chat-team', chatName: 'GEO 小分队', chatType: 'group' },
@@ -66,47 +68,32 @@ async function waitingFixture({ judge = false } = {}) {
   const messages = new Messages(f.store, {
     tasks: f.tasks,
     topics: f.topics,
-    handovers: f.topics.handovers,
-    ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
-    app: (id) => f.topics.app(id),
+    ownerOf,
+    app: fixtureApp,
     owner: () => f.m,
     channel: () => 'fake-chat',
     call,
-    send: (...args) => f.topics.send(...args),
-    updateCard: (...args) => f.topics.updateCard(...args),
+    send: (...args) => f.topics.deps.send(...args),
+    updateCard: (...args) => f.topics.deps.updateCard(...args),
     judgments: new Judgments(':memory:'),
     ...(judge && { judge: { timeoutMs: 10 * 60000 } }),
     outbox: new Outbox(path.join(f.dir, 'outbox')),
     prefix: true,
     now: () => f.clock.now,
   });
+  const views = topicViewsOf(f);
   const waiting = new Waiting(f.store, {
     onOwner: [
-      () => f.topics.requestCards.stuckAgents(),
+      () => views.stuckAgents(),
       () => f.topics.requestCards.waitingCards(),
       () => messages.waitingDrafts(),
       () => f.agents.waitingProposals(),
     ],
-    ownerOn: [() => f.topics.handovers.openInDirectChats(), () => f.topics.handovers.unansweredAsks()],
+    ownerOn: [() => views.openInDirectChats(), () => views.unansweredAsks()],
     ownerOf,
-    readyTopic: (owner) => f.topics.readyTopic(owner),
+    topicOf: (owner) => f.topics.topicOf(owner),
   });
-  const commands = new AgentTasks(f.store, {
-    topics: f.topics,
-    lifecycle: f.topics.lifecycle,
-    adoption: f.topics.adoption,
-    handovers: f.topics.handovers,
-    tasks: f.tasks,
-    history: agentHistoryOf(f),
-    runs: noRuns,
-    sessions: noSessions,
-    asks: noAsks,
-    waiting,
-    ownerOf,
-    app: (id) => f.topics.app(id),
-    online: (m) => f.topics.online(m),
-    send: async () => 'om_root',
-  });
+  const commands = agentTasksOf(f, async () => 'om_root', { waiting, ownerOf });
   const say = (b: Binding, messageId: string, content: string) =>
     f.topics.handle(allowed, b, {
       senderType: 'user',
@@ -122,16 +109,29 @@ async function waitingFixture({ judge = false } = {}) {
     messages,
     waiting,
     commands,
+    // The reference of the agent of topic t.
+    ref: (t: Topic) => refOf(f, t),
     async start(b: Binding, messageId: string, content: string) {
       await say(b, messageId, content);
+      await f.settle();
       return f.store.data.topics.find((t) => t.rootId === messageId)!;
     },
     draft: async (t: Topic, chatId: string, text: string) =>
-      ((await messages.call(f.m, 'send', { agent: t.agent, chatId, text })) as { delivery: Delivery }).delivery,
+      ((await messages.call(f.m, 'send', { agent: refOf(f, t), chatId, text })) as { delivery: Delivery }).delivery,
     told: async (agent: string) =>
       waitingLines(await commands.call(f.m, 'waiting', { agent }), f.clock.now).split('\n'),
-    // The agents as a list reports them, the agent of topic t changed by fields.
-    listWith: (t: Topic, fields: object) => f.rt.agents.map((a) => (a.ref === t.agent ? { ...a, ...fields } : a)),
+    // The agent of topic t ends its turn without a reply, which is told once two polls in a row list it so.
+    async finishTurn(t: Topic) {
+      f.endTurn(refOf(f, t));
+      await f.poll();
+      await f.poll();
+    },
+    // Lists the agent of topic t as its runtime reports it with fields changed, and polls.
+    async report(t: Topic, fields: Partial<ListedAgent>) {
+      const agent = f.agentOf(refOf(f, t));
+      Object.assign(agent, { stateSeq: agent.stateSeq + 1, ...fields });
+      await f.poll();
+    },
     refused: async (agent: string) => {
       try {
         await commands.call(f.m, 'waiting', { agent });
@@ -148,7 +148,7 @@ test('an agent of the owner’s direct chat with nothing waiting is told so for 
   const f = await waitingFixture();
   try {
     const t = await f.start(f.dm, 'om_1', '整理周报');
-    assert.deepEqual(await f.told(t.agent), [
+    assert.deepEqual(await f.told(f.ref(t)), [
       '在等所有者处理的事：没有。',
       '',
       '所有者在等的事：',
@@ -168,7 +168,7 @@ test('a draft that waits for the owner’s confirmation is listed with where it 
     f.clock.now = at(10, 20);
     const toTeam = await f.draft(t, 'chat-team', '告警已经恢复');
     const where = `（在「个人助手」，话题 ID ${t.id}）`;
-    assert.deepEqual(await f.told(t.agent), [
+    assert.deepEqual(await f.told(f.ref(t)), [
       '在等所有者处理的事：',
       `- 话题「排查告警」${where}起草的消息在等所有者确认：发到「GEO 小分队」，「告警已经恢复」，10:20 起草。`,
       `- 话题「排查告警」${where}起草的消息在等所有者确认：发给王五的私聊，「周报今天发」，10:05 起草。`,
@@ -178,8 +178,8 @@ test('a draft that waits for the owner’s confirmation is listed with where it 
     // The owner clicks 发送 and the owner channel fails: the draft still waits for the owner, who can send it again.
     f.fake.fail.ownerSend = Error('所有者通道没有响应');
     await f.tasks.decide(toWang.id, true);
-    await f.messages.call(f.m, 'withdraw', { agent: t.agent, draftId: toTeam.id });
-    assert.deepEqual(await f.told(t.agent), [
+    await f.messages.call(f.m, 'withdraw', { agent: f.ref(t), draftId: toTeam.id });
+    assert.deepEqual(await f.told(f.ref(t)), [
       '在等所有者处理的事：',
       `- 话题「排查告警」${where}起草的消息在等所有者确认：发给王五的私聊，「周报今天发」，10:05 起草。上次发送失败：所有者通道没有响应。`,
       '',
@@ -189,7 +189,7 @@ test('a draft that waits for the owner’s confirmation is listed with where it 
     delete f.fake.fail.ownerSend;
     await f.tasks.retry(toWang.id);
     await f.tasks.decide(toWang.id, true);
-    assert.deepEqual((await f.told(t.agent)).slice(0, 1), ['在等所有者处理的事：没有。']);
+    assert.deepEqual((await f.told(f.ref(t))).slice(0, 1), ['在等所有者处理的事：没有。']);
   } finally {
     f.close();
   }
@@ -200,9 +200,9 @@ test('a draft that the judgment holds waits on the judge, not yet on the owner: 
   try {
     const t = await f.start(f.b, 'om_1', '排查告警');
     await f.draft(t, 'chat-wang', '周报今天发');
-    assert.deepEqual((await f.told(t.agent)).slice(0, 1), ['在等所有者处理的事：没有。']);
+    assert.deepEqual((await f.told(f.ref(t))).slice(0, 1), ['在等所有者处理的事：没有。']);
     f.clock.now = at(10, 11);
-    assert.deepEqual((await f.told(t.agent)).slice(0, 2), [
+    assert.deepEqual((await f.told(f.ref(t))).slice(0, 2), [
       '在等所有者处理的事：',
       `- 话题「排查告警」（在「个人助手」，话题 ID ${t.id}）起草的消息在等所有者确认：发给王五的私聊，「周报今天发」，10:00 起草。`,
     ]);
@@ -215,20 +215,18 @@ test('a permission or question card that nobody answered is listed with its titl
   const f = await waitingFixture();
   try {
     const t = await f.start(f.dm, 'om_1', '修登录');
-    f.rt.requests[t.agent] = [bash];
-    await f.topics.sync(f.m, f.listWith(t, { requestIds: [1], stateSeq: 3 }));
-    await f.topics.queue(t, async () => {});
+    f.rt.requests[f.ref(t)] = [bash];
+    await f.report(t, { requestIds: [1] });
     const where = `（在「私聊」，话题 ID ${t.id}）`;
-    assert.deepEqual(await f.told(t.agent), [
+    assert.deepEqual(await f.told(f.ref(t)), [
       '在等所有者处理的事：',
       `- 话题「修登录」${where}有一张「权限确认 · Bash」卡片在等所有者点。`,
       '',
       '所有者在等的事：',
       `- 话题「修登录」${where}：等待操作，最近活动 10:00。`,
     ]);
-    await f.topics.sync(f.m, f.listWith(t, { requestIds: [], stateSeq: 4, status: 'working' }));
-    await f.topics.queue(t, async () => {});
-    assert.deepEqual((await f.told(t.agent)).slice(0, 1), ['在等所有者处理的事：没有。']);
+    await f.report(t, { requestIds: [], status: 'working' });
+    assert.deepEqual((await f.told(f.ref(t))).slice(0, 1), ['在等所有者处理的事：没有。']);
   } finally {
     f.close();
   }
@@ -238,18 +236,18 @@ test('an agent that waits in its terminal is listed once the notice of that wait
   const f = await waitingFixture();
   try {
     const t = await f.start(f.dm, 'om_1', '修登录');
-    const blocked = f.listWith(t, { status: 'blocked', stateSeq: 5 });
-    await f.topics.sync(f.m, blocked);
+    await f.report(t, { status: 'blocked' });
     // One list may be a flicker: no notice yet, and nothing waits on the owner.
-    assert.deepEqual((await f.told(t.agent)).slice(0, 1), ['在等所有者处理的事：没有。']);
-    await f.topics.sync(f.m, blocked);
-    await f.topics.queue(t, async () => {});
-    assert.deepEqual((await f.told(t.agent)).slice(0, 2), [
+    assert.deepEqual((await f.told(f.ref(t))).slice(0, 1), ['在等所有者处理的事：没有。']);
+    await f.poll();
+    assert.deepEqual((await f.told(f.ref(t))).slice(0, 2), [
       '在等所有者处理的事：',
       `- 话题「修登录」（在「私聊」，话题 ID ${t.id}）的 Agent 正在终端里等待操作，要所有者到终端里处理。`,
     ]);
-    await f.topics.sync(f.m, f.listWith(t, { status: 'working', stateSeq: 6 }));
-    assert.deepEqual((await f.told(t.agent)).slice(0, 1), ['在等所有者处理的事：没有。']);
+    // It goes on and ends its turn: the session no longer waits for the owner.
+    await f.report(t, { status: 'working' });
+    await f.finishTurn(t);
+    assert.deepEqual((await f.told(f.ref(t))).slice(0, 1), ['在等所有者处理的事：没有。']);
   } finally {
     f.close();
   }
@@ -260,17 +258,17 @@ test('a schedule that an agent submitted is listed with when its card went out a
   try {
     const t = await f.start(f.b, 'om_1', '日报');
     await f.call('add', { cron: '30 9 * * 1-5', timeZone: 'Asia/Shanghai', task: '总结昨天的提交', mode: 'run' }, t);
-    assert.deepEqual((await f.told(t.agent)).slice(0, 2), [
+    assert.deepEqual((await f.told(f.ref(t))).slice(0, 2), [
       '在等所有者处理的事：',
       `- 话题「日报」（在「个人助手」，话题 ID ${t.id}）提交的定时任务在等所有者点确认：新建，每周一至周五 09:30，「总结昨天的提交」，10:00 发出卡片，10:30 过期。`,
     ]);
     f.clock.now = at(10, 30);
-    assert.deepEqual((await f.told(t.agent)).slice(0, 1), ['在等所有者处理的事：没有。']);
+    assert.deepEqual((await f.told(f.ref(t))).slice(0, 1), ['在等所有者处理的事：没有。']);
     f.clock.now = at(10, 31);
     await f.call('add', { cron: '0 9 * * *', timeZone: 'Asia/Shanghai', task: '整理日报', mode: 'run' }, t);
     f.click(t.proposal!.id, 'confirm');
     await f.drawn();
-    assert.deepEqual((await f.told(t.agent)).slice(0, 1), ['在等所有者处理的事：没有。']);
+    assert.deepEqual((await f.told(f.ref(t))).slice(0, 1), ['在等所有者处理的事：没有。']);
   } finally {
     f.close();
   }
@@ -289,11 +287,12 @@ test('the owner waits on the topics of the owner’s direct chats whose task is 
     f.clock.now = at(10, 50);
     const exited = await f.start(f.dm, 'om_5', '查告警');
     f.clock.now = at(11, 0);
-    f.rt.agents.find((a) => a.ref === working.agent)!.status = 'working';
+    await f.report(working, { status: 'working' });
+    await f.finishTurn(idle);
     // The agent of one topic exits before its task ended.
-    f.rt.agents = f.rt.agents.filter((a) => a.ref !== exited.agent);
-    await f.topics.sync(f.m, f.listWith(idle, { status: 'idle', stateSeq: 9 }));
-    assert.deepEqual(await f.told(working.agent), [
+    await f.sessions.close(exited.session!);
+    await f.settle();
+    assert.deepEqual(await f.told(f.ref(working)), [
       '在等所有者处理的事：没有。',
       '',
       '所有者在等的事：',
@@ -310,17 +309,17 @@ test('the owner waits on a request of norn task ask until the asked agent replie
   const f = await waitingFixture();
   try {
     const asker = await f.start(f.dm, 'om_1', '修登录');
-    await f.topics.sync(f.m, f.listWith(asker, { status: 'idle', stateSeq: 9 }));
+    await f.finishTurn(asker);
     f.clock.now = at(10, 10);
     const { topicId } = await f.commands.call(f.m, 'ask', {
-      agent: asker.agent,
+      agent: f.ref(asker),
       chat: '个人助手',
       title: '评审改动',
       text: '看一下这个改动',
     });
     const asked = f.store.data.topics.find((t) => t.id === topicId)!;
-    await f.topics.queue(asked, async () => {});
-    assert.deepEqual(await f.told(asker.agent), [
+    await f.settle();
+    assert.deepEqual(await f.told(f.ref(asker)), [
       '在等所有者处理的事：没有。',
       '',
       '所有者在等的事：',
@@ -329,23 +328,29 @@ test('the owner waits on a request of norn task ask until the asked agent replie
     ]);
     // The asked agent replies: the poll that takes the reply hands it back before any poll sees the agent idle, and the answer is back.
     f.clock.now = at(10, 20);
-    f.rt.replies[asked.agent] = [{ seq: 1, text: '看过了，没有问题' }];
-    await f.topics.sync(f.m, f.listWith(asked, { replySeq: 1, stateSeq: 9 }));
+    f.endTurn(f.ref(asked), '看过了，没有问题');
+    await f.poll();
+    // The reply is handed to the asking agent, which works on it and ends its turn.
+    await f.report(asker, { status: 'working' });
+    await f.finishTurn(asker);
     const waitsOnlyOnTheChat = [
       '所有者在等的事：',
       `- 话题「修登录」（在「私聊」，话题 ID ${asker.id}）：空闲，最近活动 10:00。`,
     ];
-    assert.deepEqual((await f.told(asker.agent)).slice(2), waitsOnlyOnTheChat);
+    assert.deepEqual((await f.told(f.ref(asker))).slice(2), waitsOnlyOnTheChat);
     // The asking agent says more, and waits for the reply to that.
     f.clock.now = at(10, 30);
-    await f.commands.call(f.m, 'continue', { agent: asker.agent, topic: asked.id, text: '再看看边界情况' });
-    await f.topics.queue(asked, async () => {});
-    assert.deepEqual((await f.told(asker.agent)).slice(3, 4), [
+    await f.commands.call(f.m, 'continue', { agent: f.ref(asker), topic: asked.id, text: '再看看边界情况' });
+    await f.settle();
+    assert.deepEqual((await f.told(f.ref(asker))).slice(3, 4), [
       `- 话题「修登录」（在「私聊」，话题 ID ${asker.id}）的 Agent 请话题「评审改动」（在「个人助手」，话题 ID ${asked.id}）做的事还没有回复：运行中，最近一次交给它消息是 10:30。`,
     ]);
     // Its agent ends the turn without a final reply: nothing more comes back, and nobody waits for it.
-    await f.topics.sync(f.m, f.listWith(asked, { replySeq: 1, stateSeq: 10 }));
-    const asks = (await f.told(asker.agent)).filter((line) => line.includes('做的事还没有回复'));
+    await f.report(asked, { status: 'working' });
+    f.endTurn(f.ref(asked));
+    await f.poll();
+    await f.poll();
+    const asks = (await f.told(f.ref(asker))).filter((line) => line.includes('做的事还没有回复'));
     assert.deepEqual(asks, []);
   } finally {
     f.close();
@@ -358,11 +363,9 @@ test('nothing of a group where every member may @ the bot counts: its stuck agen
     const reader = await f.start(f.b, 'om_1', '看看在等什么');
     const t = await f.start(f.members, 'om_2', '需求评审');
     await f.draft(t, 'chat-wang', '需求今天定');
-    const blocked = f.listWith(t, { status: 'blocked', stateSeq: 5 });
-    await f.topics.sync(f.m, blocked);
-    await f.topics.sync(f.m, blocked);
-    await f.topics.queue(t, async () => {});
-    assert.deepEqual(await f.told(reader.agent), ['在等所有者处理的事：没有。', '', '所有者在等的事：没有。']);
+    await f.report(t, { status: 'blocked' });
+    await f.poll();
+    assert.deepEqual(await f.told(f.ref(reader)), ['在等所有者处理的事：没有。', '', '所有者在等的事：没有。']);
   } finally {
     f.close();
   }
@@ -374,9 +377,9 @@ test('the agents of a group where every member may @ the bot, of a background as
     const direct = await f.start(f.dm, 'om_1', '修登录');
     const group = await f.start(f.b, 'om_2', '日报');
     const members = await f.start(f.members, 'om_3', '需求评审');
-    await f.topics.sync(f.m, f.listWith(direct, { status: 'idle', stateSeq: 9 }));
+    await f.finishTurn(direct);
     assert.equal(
-      await f.refused(members.agent),
+      await f.refused(f.ref(members)),
       '群成员都能 @机器人 的群的话题里的 Agent 不能用 norn task waiting：里面有以所有者身份起草的消息和同事的名字，可能被群里的每个成员看到',
     );
     assert.equal(
@@ -395,8 +398,8 @@ test('the agents of a group where every member may @ the bot, of a background as
       await f.refused('nobody'),
       '这个 Agent 不属于任何进行中的飞书话题：norn task waiting 只能由所有者的单聊里的话题、常驻 Agent 和只有所有者能 @机器人 的群里的话题的 Agent 运行',
     );
-    assert.equal((await f.told(direct.agent))[0], '在等所有者处理的事：没有。');
-    assert.equal((await f.told(group.agent))[0], '在等所有者处理的事：没有。');
+    assert.equal((await f.told(f.ref(direct)))[0], '在等所有者处理的事：没有。');
+    assert.equal((await f.told(f.ref(group)))[0], '在等所有者处理的事：没有。');
   } finally {
     f.close();
   }
@@ -404,7 +407,7 @@ test('the agents of a group where every member may @ the bot, of a background as
 
 // The topic records of the unit test below: one of the group b, for the owners alone.
 const record = (id: string): Topic =>
-  ({ id, bindingId: 'b', title: '话题 ' + id, state: 'ready', createdAt: 0 }) as Topic;
+  ({ id, bindingId: 'b', title: '话题 ' + id, state: 'open', createdAt: 0 }) as Topic;
 
 test('each group lists the newest first, what has no time before the rest, at most 20, and says how many more there are', async () => {
   const f = agentFixture();
@@ -427,7 +430,7 @@ test('each group lists the newest first, what has no time before the rest, at mo
       onOwner: [() => drafts, () => [stuck]],
       ownerOn: [() => topics],
       ownerOf: () => undefined,
-      readyTopic: () => undefined,
+      topicOf: () => undefined,
     });
     const view = await waiting.view();
     assert.deepEqual(

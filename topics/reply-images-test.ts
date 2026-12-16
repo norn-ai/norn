@@ -1,22 +1,22 @@
 import test from 'node:test';
-import { assert, readyTopic, residentFixture, type Card } from '../testing/fixtures.ts';
+import { assert, readyTopic, refOf, residentFixture, type Card } from '../testing/fixtures.ts';
 import { maxReplyImages } from './reply-images.ts';
 
 const png = Buffer.from('png bytes');
 const markdownOf = (card: Card) => card.body.elements[0].content as string;
 const lackingPermission = '应用缺少权限 im:resource，请所有者在飞书开发者后台开通并发布新版本';
 
-// Relays the reply text to the topic of a ready fixture, whose machine holds /work/a.png and /work/b.png, after setup changed what the
-// machine and Feishu do. Resolves to the text of every card that went into the thread, and to what was read and uploaded.
+// The agent of a ready fixture, whose machine holds /work/a.png and /work/b.png, replies text, after setup changed what the machine and
+// Feishu do. Resolves to the text of every card that went into the thread, and to what was read and uploaded.
 async function relayed(text: string, setup: (f: Awaited<ReturnType<typeof readyTopic>>) => void = () => {}) {
   const f = await readyTopic();
   try {
     f.fake.images['/work/a.png'] = png;
     f.fake.images['/work/b.png'] = Buffer.from('second');
     setup(f);
-    const delivery = await f.topics.relay(f.t, { text, truncated: false });
+    f.says('a1', text);
+    await f.poll();
     return {
-      delivery,
       cards: f.replies.map((r) => markdownOf(r[3].card)),
       reads: f.imageReads.slice(),
       uploads: f.uploads.slice(),
@@ -31,7 +31,6 @@ test('an image of a reply is read on the machine of the topic, uploaded, and sho
   assert.deepEqual(r.cards, ['看这张图：\n![架构图](img_1)\n以上。']);
   assert.deepEqual(r.reads, [['m', '/work/a.png']]);
   assert.deepEqual(r.uploads, [png]);
-  assert.equal(r.delivery?.state, 'delivered');
 });
 
 test('several images keep their order, also two on one line', async () => {
@@ -111,15 +110,27 @@ test('the reply of the resident agent is changed the same way, whether it quotes
   const f = residentFixture();
   try {
     await f.send({ messageId: 'om_1', content: '你好' });
+    await f.settle();
     const [t] = f.store.data.topics;
+    const ref = refOf(f, t);
     f.fake.images['/work/a.png'] = png;
-    await f.topics.relay(t, { text: '![x](/work/a.png)', truncated: false });
+    // The first turn is the opening of the day; the message of the owner that comes after it starts a turn of its own.
+    f.endTurn(ref);
+    await f.poll();
+    await f.send({ messageId: 'om_2', content: '再问一件事' });
+    await f.settle();
+    f.says(ref, '![x](/work/a.png)');
+    await f.poll();
     assert.deepEqual(
       f.quotes.map((q) => markdownOf(q[3].card)),
       ['![x](img_1)'],
     );
+    // A reply that answers no message of the owner goes out as a plain message.
+    f.endTurn(ref);
+    await f.poll();
     f.topics.update(t, { cot: undefined, resident: { ...t.resident!, replyTo: undefined } });
-    await f.topics.relay(t, { text: '![y](/work/a.png)', truncated: false });
+    f.says(ref, '![y](/work/a.png)');
+    await f.poll();
     assert.deepEqual(
       f.posted.map((p) => markdownOf(p[2].card)),
       ['![y](img_2)'],
@@ -134,7 +145,7 @@ test('a notice is posted as written', async () => {
   const f = await readyTopic();
   try {
     f.fake.images['/work/a.png'] = png;
-    await f.topics.notify(f.deps.app(f.t.appId), f.t, '![x](/work/a.png)');
+    await f.topics.notify(f.t, '![x](/work/a.png)');
     assert.deepEqual(f.imageReads, []);
   } finally {
     f.close();

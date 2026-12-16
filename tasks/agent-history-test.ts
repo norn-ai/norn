@@ -1,6 +1,14 @@
 // Tests of agent-history.ts: norn task agents and history, which show an agent what other agents on the connected machines are doing.
 import test from 'node:test';
-import { agentHistoryOf, assert, listed, selfBindFixture, readyTopic, residentFixture } from '../testing/fixtures.ts';
+import {
+  agentHistoryOf,
+  assert,
+  listed,
+  readyTopic,
+  refOf,
+  residentFixture,
+  selfBindFixture,
+} from '../testing/fixtures.ts';
 import type { ClientApi, TranscriptResult } from '../machines/link.ts';
 
 type ReadParams = ClientApi['readTranscript']['params'];
@@ -30,7 +38,7 @@ function historyOf(f: Awaited<ReturnType<typeof readyTopic>> | ReturnType<typeof
       const key = `${machineId}/${ref}`;
       if (scheduleAgents.has(key)) return { kind: 'schedule-run', scheduleId: 's', run: 1 };
       if (askAgents.has(key)) return { kind: 'ask', session: 'ask-1' };
-      return f.topics.ownerOf(machineId, ref);
+      return f.topics.deps.ownerOf(machineId, ref);
     },
     readTranscript: async (m, params) => {
       reads.push([m.id, params]);
@@ -40,13 +48,16 @@ function historyOf(f: Awaited<ReturnType<typeof readyTopic>> | ReturnType<typeof
   });
   return { history, reads, reading, scheduleAgents, askAgents, offline };
 }
-// A topic in the direct chat of the owner, with a session that the transcript can be read from.
+// A topic in the direct chat of the owner, whose agent has the conversation s-dm that the transcript can be read from.
 async function directTopic() {
   const f = residentFixture({ chatType: 'p2p', defaultProjectId: 'p' });
   await f.send({ messageId: 'om_1', content: 'one', mentionedBot: true });
+  await f.settle();
   const t = f.store.data.topics[0];
-  t.session = { agent: 'claude', id: 's-dm', dir: '/work/dm' };
-  return { ...f, t };
+  const agent = refOf(f, t);
+  f.agentOf(agent).session = 's-dm';
+  await f.poll();
+  return Object.assign(f, { t, agent });
 }
 
 test('agents lists a topic agent by the id of its topic with the title, chat and task state, and an agent of no topic by machine name and reference with its name and directory', async () => {
@@ -150,7 +161,7 @@ test('an agent of a topic in a direct chat, one of the resident agent included, 
   try {
     f.rt.agents.push(listed('w9:p2', { kind: 'codex', session: 's-codex' }));
     const h = historyOf(f);
-    for (const agent of [f.t.agent, 'w9:p2', undefined]) {
+    for (const agent of [f.agent, 'w9:p2', undefined]) {
       const request = { ...(agent && { agent }), target: f.t.id };
       assert.equal((await h.history.agents(f.m, request)).agents.length, 2);
       assert.equal((await h.history.history(f.m, request)).id, f.t.id);
@@ -164,7 +175,7 @@ test('an agent of a topic in a group chat, of a background ask and of an automat
   const f = await readyTopic();
   try {
     const h = historyOf(f);
-    const request = { agent: f.t.agent, target: f.t.id };
+    const request = { agent: refOf(f, f.t), target: f.t.id };
     await assert.rejects(h.history.agents(f.m, request), /群聊的话题里的 Agent 不能用 agents 和 history/);
     await assert.rejects(h.history.history(f.m, request), /群聊的话题里的 Agent 不能用 agents 和 history/);
     f.store.data.bindings[0].chatType = 'p2p';
@@ -190,14 +201,28 @@ test('an agent of a topic in a group chat, of a background ask and of an automat
   }
 });
 
-test('history of a topic id works for a topic whose agent exited, while its session is known', async () => {
+test('history of a topic id works for a topic whose agent exited, while its conversation is known', async () => {
   const f = await directTopic();
   try {
-    f.t.state = 'closed';
+    await f.sessions.close(f.t.session!);
+    await f.settle();
+    assert.equal(f.t.state, 'closed');
     const h = historyOf(f);
     assert.equal((await h.history.history(f.m, { target: f.t.id })).id, f.t.id);
-    delete f.t.session;
-    await assert.rejects(h.history.history(f.m, { target: f.t.id }), /还没有会话/);
+    assert.equal(h.reads[0][1].sessionId, 's-dm');
+  } finally {
+    f.close();
+  }
+});
+
+test('history of a topic whose agent never reported a conversation says that there is none to read', async () => {
+  const f = residentFixture({ chatType: 'p2p', defaultProjectId: 'p' });
+  try {
+    await f.send({ messageId: 'om_1', content: 'one', mentionedBot: true });
+    await f.settle();
+    const h = historyOf(f);
+    await assert.rejects(h.history.history(f.m, { target: f.store.data.topics[0].id }), /还没有会话/);
+    assert.deepEqual(h.reads, []);
   } finally {
     f.close();
   }

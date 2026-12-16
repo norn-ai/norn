@@ -2,27 +2,30 @@ import test from 'node:test';
 import fs from 'node:fs';
 import { namingPrompt } from '../topics/worktree-branch.mjs';
 import { startableConfigs } from '../topics/agent-configs.ts';
+import { topicLabels } from '../topics/topics.ts';
 import { migrateScheduleRuns } from '../store/migration.ts';
-import { AgentTasks } from '../tasks/agent-tasks.ts';
+
 import { body } from '../testing/events.ts';
 import type { SessionEvent } from '../sessions/session-types.ts';
-import type { ActiveRun, AgentConfig, Binding, Project, TriggerMessage } from '../store/state.ts';
+import type { ActiveRun, AgentConfig, Binding, Project, Topic, TriggerMessage } from '../store/state.ts';
 import type { Outcome } from '../tasks/task-types.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
 import {
-  agentHistoryOf,
-  waitingOf,
+  agentTasksOf as fixtureTasksOf,
   allowed,
   assert,
   at,
   bash,
   coded,
   daily,
+  listed,
+  refOf,
+  starts,
+  runtimeCall,
   direct,
   scheduleFixture,
   scheduleLogs,
   type Sent,
-  noAsks,
   webapp,
   withProjects,
 } from '../testing/fixtures.ts';
@@ -51,24 +54,15 @@ const dm: Binding = {
 };
 
 // The agent commands (norn task) of schedule fixture f as the composition root wires them (see server.ts): they find the run that an agent
-// does through f.schedules and its session through f.sessions.
+// does through f.schedules, which is the latest that was built, and its session through f.sessions. The holders of agents are those of the
+// fixture's schedules (f.deps.ownerOf), which know the runs; those of its topics alone do not.
 // send posts the root message of a topic that an agent binds itself to.
 function agentTasksOf(f: Fixture, send = async () => 'om_root') {
-  return new AgentTasks(f.store, {
-    topics: f.topics,
-    lifecycle: f.topics.lifecycle,
-    adoption: f.topics.adoption,
-    handovers: f.topics.handovers,
-    tasks: f.tasks,
-    history: agentHistoryOf(f),
-    waiting: waitingOf(f),
-    runs: f.schedules,
-    sessions: f.sessions,
-    asks: noAsks,
-    ownerOf: (machineId, ref) => f.topics.ownerOf(machineId, ref),
-    app: f.deps.app,
-    online: f.deps.online,
-    send,
+  return fixtureTasksOf(f, send, {
+    get runs() {
+      return f.schedules;
+    },
+    ownerOf: (machineId, ref) => f.deps.ownerOf(machineId, ref),
   });
 }
 // norn task end as agent sends it through the client of machine f.m.
@@ -409,7 +403,7 @@ test('norn schedule send posts a bot message with real @ mentions into the bound
     const s = f.schedules.add({ ...daily, cron: '*/5 * * * *' });
     f.at('2026-11-06T09:05:00+08:00');
     await f.tick();
-    const sent = await f.schedules.sendFromRun(f.topics.ownerOf(f.m.id, 'a1'), '线上接口 5xx 升高，@张三 看一下');
+    const sent = await f.schedules.sendFromRun(f.deps.ownerOf(f.m.id, 'a1'), '线上接口 5xx 升高，@张三 看一下');
     assert.deepEqual(sent, { chat: '个人助手', messageIds: ['om_post_1'] });
     assert.equal(f.posted.length, 1);
     assert.equal(f.posted[0][1], 'oc_1');
@@ -418,7 +412,7 @@ test('norn schedule send posts a bot message with real @ mentions into the bound
     assert.equal(f.schedules.runs(s.id)[0].sentCount, 1);
     // An agent that no run of a schedule holds cannot send.
     await assert.rejects(
-      f.schedules.sendFromRun(f.topics.ownerOf(f.m.id, 'other'), 'hi'),
+      f.schedules.sendFromRun(f.deps.ownerOf(f.m.id, 'other'), 'hi'),
       /当前 Agent 不是正在运行的独立定时任务/,
     );
     await endAs(f, 'a1', 'achieved', '已提醒张三');
@@ -436,6 +430,7 @@ test('norn schedule send posts a bot message with real @ mentions into the bound
       mentionedBot: true,
       content: '我在看，先查一下最近的发布',
     });
+    await f.settle();
     const [t] = f.store.data.topics;
     assert.equal(t.rootId, 'om_post_1');
     assert.equal(t.title, '我在看，先查一下最近的发布');
@@ -448,7 +443,7 @@ test('norn schedule send posts a bot message with real @ mentions into the bound
   }
 });
 
-test("a run's agent that binds itself to a topic hands the run over at once: the run is done in that topic, its session is released, and the agent is never closed nor its workspace removed", async () => {
+test("a run's agent that binds itself to a topic hands the run over at once: the run is done in that topic, its session is not closed or released, and the agent is never closed nor its workspace removed", async () => {
   const f = scheduleFixture();
   withProjects(f, webapp);
   f.b.defaultProjectId = 'g';
@@ -460,7 +455,7 @@ test("a run's agent that binds itself to a topic hands the run over at once: the
     // /adopt does not offer the agent of a run.
     const groups = await f.topics.adoption.candidates();
     assert.deepEqual(groups[0].agents, []);
-    assert.deepEqual(f.topics.ownerOf(f.m.id, 'a1'), { kind: 'schedule-run', scheduleId: s.id, run: 1 });
+    assert.deepEqual(f.deps.ownerOf(f.m.id, 'a1'), { kind: 'schedule-run', scheduleId: s.id, run: 1 });
     await f.sessions.subscribe(f.store.data.schedules[0].active!.session!, { external: 'watch' }, ['closed']);
     const bound = await agentTasksOf(f).call(f.m, 'bind', { agent: 'a1', chat: '个人助手', title: '持续跟进告警' });
     // At once, without a poll or a tick.
@@ -470,13 +465,14 @@ test("a run's agent that binds itself to a topic hands the run over at once: the
       ['done', bound.topicId, '已绑定到话题「持续跟进告警」'],
     );
     assert.equal(f.store.data.schedules[0].active, undefined);
-    assert.deepEqual(f.topics.ownerOf(f.m.id, 'a1'), { kind: 'topic', topicId: bound.topicId });
+    assert.deepEqual(f.deps.ownerOf(f.m.id, 'a1'), { kind: 'topic', topicId: bound.topicId });
     await assert.rejects(
-      f.schedules.sendFromRun(f.topics.ownerOf(f.m.id, 'a1'), 'hi'),
+      f.schedules.sendFromRun(f.deps.ownerOf(f.m.id, 'a1'), 'hi'),
       /当前 Agent 不是正在运行的独立定时任务/,
     );
     await f.settle();
-    assert.deepEqual((await watched(f, 'watch')).map(body), [{ type: 'closed', reason: 'release' }]);
+    // The session changed hands: it did not end.
+    assert.deepEqual((await watched(f, 'watch')).map(body), []);
     // The agent goes on in the topic, claimed, and nothing of the run closes it or removes its workspace later.
     endTurn(f, '我会持续跟进');
     await f.poll();
@@ -488,6 +484,63 @@ test("a run's agent that binds itself to a topic hands the run over at once: the
       [['a1', true]],
     );
     assert.deepEqual(f.schedules.runs(s.id), [run]);
+  } finally {
+    f.close();
+  }
+});
+
+test("norn task bind from the agent of a run hands the run's session and workspace to the new topic: the same agent goes on, the topic's record names the workspace, its replies reach the topic's thread, the run is not the schedule's any more and is not reported as failed, and cleaning the topic up removes the workspace", async () => {
+  const f = scheduleFixture();
+  withProjects(f, webapp);
+  f.b.defaultProjectId = 'g';
+  try {
+    f.at('2026-11-06T09:00:00+08:00');
+    const s = f.schedules.add({ ...daily, cron: '*/5 * * * *' });
+    f.at('2026-11-06T09:05:00+08:00');
+    await f.tick();
+    const active = f.store.data.schedules[0].active!;
+    const workspace = runId(s.id, 1);
+    assert.deepEqual([active.projectId, active.cwd, active.branch], ['g', `/ws/g/${workspace}`, 'feat/add-login']);
+    const startsBefore = starts(f).length;
+    const bound = await agentTasksOf(f).call(f.m, 'bind', { agent: 'a1', chat: '个人助手', title: '持续跟进告警' });
+    await f.settle();
+    // The topic takes over the run's session, whose agent is the one that went on: nothing is started, closed or released.
+    const t = f.store.data.topics.find((x) => x.id === bound.topicId)!;
+    assert.equal(t.session, active.session);
+    assert.equal(t.state, 'open');
+    assert.equal(starts(f).length, startsBefore);
+    assert.equal(refOf(f, t), 'a1');
+    assert.deepEqual((await f.sessions.get(t.session!)).spec.labels, topicLabels(t.id));
+    // The topic's record names the workspace of the run, which it owns from now on, and the place it holds.
+    assert.deepEqual(
+      [t.workspace, t.projectId, t.cwd, t.branch, t.machineId, t.agentConfigId],
+      [workspace, 'g', active.cwd, active.branch, active.machineId, active.agentConfigId],
+    );
+    // The agent's later replies reach the thread of the new topic, through the task of the topic.
+    f.replies.length = 0;
+    f.says('a1', '我来持续跟进这个告警');
+    await f.poll();
+    assert.deepEqual(
+      f.replies.map((r) => [r[2], JSON.stringify(r[3]).includes('我来持续跟进这个告警')]),
+      [['om_root', true]],
+    );
+    // The run is over for the schedule, done in that topic, and nobody is told that it failed.
+    assert.equal(f.store.data.schedules[0].active, undefined);
+    assert.deepEqual(
+      f.schedules.runs(s.id).map((r) => [r.n, r.outcome, r.topicId]),
+      [[1, 'done', t.id]],
+    );
+    assert.deepEqual(f.posted, []);
+    assert.deepEqual([closed(f), removed(f)], [[], []]);
+    // When the topic is cleaned up, the workspace of the run goes with it, and the agent is let go in its terminal.
+    await f.topics.lifecycle.unbind('b');
+    await f.settle();
+    assert.deepEqual(removed(f), [workspace]);
+    assert.deepEqual(
+      f.rt.calls.filter((c) => c[0] === 'release').map((c) => c[1].agent),
+      ['a1'],
+    );
+    assert.deepEqual(f.store.data.topics, []);
   } finally {
     f.close();
   }
@@ -520,7 +573,7 @@ test('a run that times out while its agent binds itself to a topic is handed ove
     const [run] = f.schedules.runs(s.id);
     assert.deepEqual([run.outcome, run.topicId, run.conclusion], ['done', topicId, '已绑定到话题「持续跟进告警」']);
     assert.deepEqual([closed(f), removed(f), f.posted], [[], [], []]);
-    assert.deepEqual(f.topics.ownerOf(f.m.id, 'a1'), { kind: 'topic', topicId });
+    assert.deepEqual(f.deps.ownerOf(f.m.id, 'a1'), { kind: 'topic', topicId });
   } finally {
     f.close();
   }
@@ -554,7 +607,7 @@ test('the agent of a run that ended cannot bind itself to a topic while its sess
       /自动化任务的独立运行已经结束/,
     );
     assert.deepEqual([sent, f.store.data.topics], [0, []]);
-    assert.notEqual(f.topics.ownerOf(f.m.id, 'a1')?.kind, 'topic');
+    assert.notEqual(f.deps.ownerOf(f.m.id, 'a1')?.kind, 'topic');
   } finally {
     f.close();
   }
@@ -999,7 +1052,8 @@ test('the runs that the previous version left in its state file fail as interrup
     const timed = f.schedules.add({ ...daily, cron: '*/30 * * * *' });
     const triggered = f.schedules.add({ bindingId: 'g2', mode: 'run', trigger: 'message', task: '巡检告警' });
     // The agent of the running run, which the previous version started and claimed itself.
-    await f.topics.runtime.start(f.m, {
+    const call = runtimeCall(f.rt);
+    await call(f.m, 'agentStart', {
       kind: 'claude',
       name: 'schedule-old',
       cwd: `/ws/none/${runId(timed.id, 3)}`,
@@ -1007,7 +1061,7 @@ test('the runs that the previous version left in its state file fail as interrup
       title: '定时任务',
       command: [],
     });
-    await f.topics.runtime.claim(f.m, 'a1');
+    await call(f.m, 'agentClaim', { agent: 'a1' });
     const due = at('2026-11-06T08:30:00+08:00');
     const waiting: TriggerMessage = {
       messageId: 'om_alert_2',
@@ -1085,7 +1139,10 @@ test('the runs that the previous version left in its state file fail as interrup
       ],
     );
     assert.match(prompts(f)[0], /第二条告警/);
-    assert.deepEqual([stored1.handledUntil, stored2.pendingMessages], [due, undefined]);
+    assert.deepEqual(
+      [f.store.data.schedules[0].handledUntil, f.store.data.schedules[1].pendingMessages],
+      [due, undefined],
+    );
     await f.poll();
     assert.deepEqual([closed(f), f.rt.agents.map((a) => a.ref)], [['a1'], ['a2']]);
     assert.deepEqual(removed(f).sort(), [runId(timed.id, 3), runId(triggered.id, 1)].sort());
@@ -1109,9 +1166,27 @@ test('a run whose agent a topic took over before the update is done in that topi
     f.at('2026-11-06T09:00:00+08:00');
     const s = f.schedules.add({ ...daily, cron: '*/30 * * * *' });
     // norn task bind of the previous version linked the agent of the run to a topic, and that version stopped before the run let it go.
-    await f.send({ messageId: 'om_one', content: '持续跟进告警' });
-    const [t] = f.store.data.topics;
-    assert.deepEqual([t.state, t.agent], ['ready', 'a1']);
+    // The topic is as that version wrote it (see migrateTopics), which holds the agent a1 of the run.
+    f.rt.agents.push(listed('a1', { kind: 'claude', claimed: true, labels: ['持续跟进告警'] }));
+    const t = {
+      id: 'old-topic',
+      bindingId: 'b',
+      appId: 'a',
+      chatId: 'oc_1',
+      rootId: 'om_one',
+      machineId: 'm',
+      agent: 'a1',
+      agentName: 'feishu-old',
+      title: '持续跟进告警',
+      state: 'ready',
+      error: '',
+      messageIds: ['om_one'],
+      replySeq: 0,
+      reactions: [],
+      cards: [],
+      createdAt: f.clock.now,
+    };
+    f.store.data.topics.push(t as unknown as Topic);
     const due = at('2026-11-06T08:30:00+08:00');
     Object.assign(f.store.data.schedules[0], {
       count: 3,
@@ -1148,7 +1223,7 @@ test('a run whose agent a topic took over before the update is done in that topi
     );
     assert.deepEqual([f.posted, closed(f), removed(f)], [[], [], []]);
     assert.deepEqual([f.store.data.schedules[0].active, f.store.data.schedules[0].releasing], [undefined, undefined]);
-    assert.deepEqual(f.topics.ownerOf(f.m.id, 'a1'), { kind: 'topic', topicId: t.id });
+    assert.equal(f.rt.agents.find((a) => a.ref === 'a1')!.claimed, true);
   } finally {
     f.close();
   }
@@ -1339,6 +1414,7 @@ test('a reply to the failure notice in a direct chat of the owner that has no bi
   const f = scheduleFixture();
   try {
     await f.send({ messageId: 'om_1', content: '每 5 分钟检查一次' });
+    await f.settle();
     const [topic] = f.store.data.topics;
     f.at('2026-11-06T09:00:00+08:00');
     const s = f.schedules.add({ ...daily, cron: '*/5 * * * *', createdBy: { topicId: topic.id, openId: 'ou_user' } });

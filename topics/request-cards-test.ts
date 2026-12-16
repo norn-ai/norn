@@ -1,8 +1,8 @@
 import test from 'node:test';
-import { Store } from '../store/core.ts';
 import { check } from '../feishu/request-cards.ts';
-import type { AgentRequest, AgentStatus } from '../machines/runtime.ts';
-import type { RequestCard } from '../store/state.ts';
+import { agentNameOf } from './agent-name.ts';
+import type { AgentRequest as RuntimeRequest } from '../machines/runtime.ts';
+import type { AgentRequest } from '../sessions/session-types.ts';
 import {
   assert,
   bash,
@@ -11,20 +11,19 @@ import {
   coded,
   find,
   later,
-  list,
   notice,
   plainText,
   readyTopic,
   requestTopic,
 } from '../testing/fixtures.ts';
-const edit: AgentRequest = {
+const edit: RuntimeRequest = {
   id: 2,
   kind: 'permission',
   toolName: 'Edit',
   inputPreview: '{"file_path":"a.txt"}',
   decisions: ['allow', 'deny'],
 };
-const ask: AgentRequest = {
+const ask: RuntimeRequest = {
   id: 3,
   kind: 'question',
   toolName: 'AskUserQuestion',
@@ -43,21 +42,44 @@ const ask: AgentRequest = {
     },
   ],
 };
+// A request as the session layer holds it, which is what a card's check is made of: the id is a string and a question says multiple.
+function inSession(listed: RuntimeRequest): AgentRequest {
+  const request: AgentRequest = {
+    id: String(listed.id),
+    kind: listed.kind,
+    toolName: listed.toolName,
+    ...(listed.description && { description: listed.description }),
+    inputPreview: listed.inputPreview,
+  };
+  if (listed.kind === 'permission') request.decisions = listed.decisions;
+  if (listed.kind === 'question') {
+    request.questions = listed.questions.map((q) => ({
+      question: q.question,
+      ...(q.header && { header: q.header }),
+      options: q.options.map((o) => ({ label: o.label, ...(o.description && { description: o.description }) })),
+      multiple: q.multiSelect,
+    }));
+  }
+  return request;
+}
 const expiredCard = (title: string) => cardOf(title, 'grey', [plainText('已失效，Agent 不再等待这个请求')]);
-const cardLogs = (f: { store: Store }) =>
-  f.store.data.logs.filter((l) => l.kind === '请求卡片').map((l) => [l.level, l.message]);
 const blockedNotice = (name: string) => notice(`Agent ${name} 正在终端里等待操作，请到终端里打开它处理`);
+// The agent a1 waits in its terminal at state seq, as its runtime lists it.
+function block(f: { agentOf: (ref: string) => { status: string; stateSeq: number } }, seq: number) {
+  Object.assign(f.agentOf('a1'), { status: 'blocked', stateSeq: seq });
+}
+const answersOf = (f: { rt: { calls: [string, any][] } }) => f.rt.calls.filter((c) => c[0] === 'answer');
+
 test('each new request gets a card in the topic thread, recorded with its request id, card message and title only after Feishu took it', async () => {
   const f = await requestTopic(bash, edit);
   try {
-    const reply = f.topics.reply,
-      onDiskAtSend: unknown[] = [];
-    f.topics.reply = async (...args) => {
-      onDiskAtSend.push(f.records() || []);
+    const reply = f.topics.deps.reply;
+    const onDiskAtSend: unknown[] = [];
+    f.topics.deps.reply = async (...args) => {
+      onDiskAtSend.push(f.records());
       return reply(...args);
     };
-    await f.topics.sync(f.m, f.pending());
-    assert.deepEqual(f.rt.calls, [['requests', { agent: 'a1' }]]);
+    await f.waitOn();
     assert.deepEqual(
       f.replies.map((r) => r.slice(0, 3)),
       [
@@ -81,37 +103,29 @@ test('each new request gets a card in the topic thread, recorded with its reques
         ],
       })),
     });
-    const allow = ['允许', 'primary', 'allow'],
-      always = ['总是允许', 'default', 'allow_always'],
-      deny = ['拒绝', 'danger', 'deny'];
+    const allow = ['允许', 'primary', 'allow'];
+    const always = ['总是允许', 'default', 'allow_always'];
+    const deny = ['拒绝', 'danger', 'deny'];
     assert.deepEqual(f.cards(), [
       cardOf('权限确认 · Bash', 'orange', [
         plainText('列出文件'),
         plainText('ls -la'),
-        buttons({ request: 1, check: check(bash), render: 1 }, allow, always, deny),
+        buttons({ request: '1', check: check(inSession(bash)), render: 1 }, allow, always, deny),
       ]),
       // "总是允许" only when the request offers it.
       cardOf('权限确认 · Edit', 'orange', [
         plainText('{"file_path":"a.txt"}'),
-        buttons({ request: 2, check: check(edit), render: 2 }, allow, deny),
+        buttons({ request: '2', check: check(inSession(edit)), render: 2 }, allow, deny),
       ]),
     ]);
-    assert.deepEqual(onDiskAtSend, [[], [{ requestId: 1, messageId: 'om_bot_1', title: '权限确认 · Bash' }]]);
+    assert.deepEqual(onDiskAtSend, [[], [{ request: '1', messageId: 'om_bot_1', title: '权限确认 · Bash' }]]);
     assert.deepEqual(f.records(), [
-      { requestId: 1, messageId: 'om_bot_1', title: '权限确认 · Bash' },
-      { requestId: 2, messageId: 'om_bot_2', title: '权限确认 · Edit' },
-    ]);
-    assert.deepEqual(cardLogs(f), [
-      ['info', `${f.t.agentName}：已发送请求 #1 的卡片`],
-      ['info', `${f.t.agentName}：已发送请求 #2 的卡片`],
+      { request: '1', messageId: 'om_bot_1', title: '权限确认 · Bash' },
+      { request: '2', messageId: 'om_bot_2', title: '权限确认 · Edit' },
     ]);
     assert.ok(!JSON.stringify(f.store.data.logs).includes('ls -la'));
-    // Lists with the recorded ids, or from an older Herdr without request ids, call nothing.
-    f.rt.calls.length = 0;
-    await f.topics.sync(f.m, f.pending());
-    f.t.cards = [];
-    await f.topics.sync(f.m, f.rt.agents);
-    assert.deepEqual(f.rt.calls, []);
+    // A later poll that lists the same requests sends no second card and changes none.
+    await f.waitOn();
     assert.equal(f.cards().length, 2);
     assert.deepEqual(f.updated, []);
   } finally {
@@ -121,15 +135,15 @@ test('each new request gets a card in the topic thread, recorded with its reques
 test('a question card lists each question in a form with a single or multi select and an 其他 input, and submits them with one button', async () => {
   const f = await requestTopic(ask);
   try {
-    await f.topics.sync(f.m, f.pending());
+    await f.waitOn();
     const options = (labels: string[]) =>
-        labels.map((content, i) => ({ text: { tag: 'plain_text', content }, value: String(i) })),
-      other = (i: number) => ({
-        tag: 'input',
-        name: 'other' + i,
-        width: 'fill',
-        placeholder: { tag: 'plain_text', content: '其他（填写后以此为准）' },
-      });
+      labels.map((content, i) => ({ text: { tag: 'plain_text', content }, value: String(i) }));
+    const other = (i: number) => ({
+      tag: 'input',
+      name: 'other' + i,
+      width: 'fill',
+      placeholder: { tag: 'plain_text', content: '其他（填写后以此为准）' },
+    });
     assert.deepEqual(f.cards(), [
       cardOf('Agent 提问', 'blue', [
         {
@@ -160,29 +174,31 @@ test('a question card lists each question in a form with a single or multi selec
               type: 'primary',
               form_action_type: 'submit',
               name: 'submit',
-              behaviors: [{ type: 'callback', value: { request: 3, check: check(ask), render: 1, questions: 2 } }],
+              behaviors: [
+                { type: 'callback', value: { request: '3', check: check(inSession(ask)), render: 1, questions: 2 } },
+              ],
             },
           ],
         },
       ]),
     ]);
-    assert.deepEqual(f.records(), [{ requestId: 3, messageId: 'om_bot_1', title: 'Agent 提问' }]);
+    assert.deepEqual(f.records(), [{ request: '3', messageId: 'om_bot_1', title: 'Agent 提问' }]);
   } finally {
     f.close();
   }
 });
 test('a question without options has only the 其他 input and is answered by it; a permission without decisions has no buttons', async () => {
-  const open: AgentRequest = {
-      id: 6,
-      kind: 'question',
-      toolName: 'AskUserQuestion',
-      inputPreview: '{}',
-      questions: [{ question: '项目叫什么？', options: [], multiSelect: false }],
-    },
-    bare: AgentRequest = { id: 7, kind: 'permission', toolName: 'Bash', inputPreview: 'ls', decisions: [] };
+  const open: RuntimeRequest = {
+    id: 6,
+    kind: 'question',
+    toolName: 'AskUserQuestion',
+    inputPreview: '{}',
+    questions: [{ question: '项目叫什么？', options: [], multiSelect: false }],
+  };
+  const bare: RuntimeRequest = { id: 7, kind: 'permission', toolName: 'Bash', inputPreview: 'ls', decisions: [] };
   const f = await requestTopic(open, bare);
   try {
-    await f.topics.sync(f.m, f.pending());
+    await f.waitOn();
     const [card, plainCard] = f.cards();
     assert.deepEqual(
       find(card, 'form')[0].elements.map((e: Card) => e.tag),
@@ -193,52 +209,49 @@ test('a question without options has only the 其他 input and is answered by it
     await f.settled();
     f.click('om_bot_1', f.value(f.updated[0][2]), { other0: 'norn' });
     await f.settled();
-    assert.deepEqual(
-      f.rt.calls.filter((c) => c[0] === 'answer'),
-      [['answer', { agent: 'a1', request: 6, answer: { answers: { '项目叫什么？': ['norn'] } } }]],
-    );
-  } finally {
-    f.close();
-  }
-});
-test('a card Feishu refuses is logged and left unrecorded, so the next list sends it again; lists with the same ids send each card once', async () => {
-  const f = await requestTopic(bash);
-  try {
-    const reply = f.topics.reply;
-    let refuse = true;
-    f.topics.reply = async (...args) => {
-      if (refuse) throw Error('飞书未连接');
-      return reply(...args);
-    };
-    await f.topics.sync(f.m, f.pending());
-    assert.deepEqual(f.records(), []);
-    assert.deepEqual(cardLogs(f), [['error', `${f.t.agentName}：请求 #1 的卡片未发出，飞书未连接`]]);
-    refuse = false;
-    const list = f.pending();
-    await Promise.all([f.topics.sync(f.m, list), f.topics.sync(f.m, list)]);
-    await f.topics.sync(f.m, list);
-    assert.equal(f.cards().length, 1);
-    assert.deepEqual(f.records(), [{ requestId: 1, messageId: 'om_bot_1', title: '权限确认 · Bash' }]);
-    assert.deepEqual(f.rt.calls, [
-      ['requests', { agent: 'a1' }],
-      ['requests', { agent: 'a1' }],
+    assert.deepEqual(answersOf(f), [
+      ['answer', { agent: 'a1', request: 6, answer: { answers: { '项目叫什么？': ['norn'] } } }],
     ]);
   } finally {
     f.close();
   }
 });
-test('a request that agent requests shows but the agent list did not report yet waits for a list that does', async () => {
-  const f = await requestTopic(bash, edit);
+test('a card Feishu refuses is left unrecorded, so a request that comes again gets its card; a request that has its card gets no second one', async () => {
+  const f = await requestTopic(bash);
   try {
-    await f.topics.sync(f.m, f.pending([1]));
+    const reply = f.topics.deps.reply;
+    let refuse = true;
+    f.topics.deps.reply = async (...args) => {
+      if (refuse) throw Error('飞书未连接');
+      return reply(...args);
+    };
+    await f.waitOn();
+    assert.deepEqual(f.records(), []);
+    assert.deepEqual(f.cards(), []);
+    refuse = false;
+    // The agent stops waiting on the request and waits on it again, which is the request opening again.
+    await f.waitOn([]);
+    await f.waitOn();
+    await f.waitOn();
+    assert.equal(f.cards().length, 1);
+    assert.deepEqual(f.records(), [{ request: '1', messageId: 'om_bot_1', title: '权限确认 · Bash' }]);
+  } finally {
+    f.close();
+  }
+});
+test('a request that the agent lists but the runtime does not show yet gets its card once the runtime shows it', async () => {
+  const f = await requestTopic(bash);
+  try {
+    await f.waitOn([1, 2]);
     assert.deepEqual(
-      f.records().map((c) => c.requestId),
-      [1],
+      f.records().map((c) => c.request),
+      ['1'],
     );
-    await f.topics.sync(f.m, f.pending([1, 2]));
+    f.rt.requests['a1'] = [bash, edit];
+    await f.waitOn([1, 2]);
     assert.deepEqual(
-      f.records().map((c) => c.requestId),
-      [1, 2],
+      f.records().map((c) => c.request),
+      ['1', '2'],
     );
     assert.equal(f.cards().length, 2);
   } finally {
@@ -248,49 +261,41 @@ test('a request that agent requests shows but the agent list did not report yet 
 test('the card of a request that ended outside Feishu shows 已失效 with its title; the record is dropped before the update, which is not repeated', async () => {
   const f = await requestTopic(bash, edit, ask);
   try {
-    await f.topics.sync(f.m, f.pending());
-    f.rt.calls.length = 0;
-    let onDiskAtUpdate: RequestCard[] | undefined;
-    const update = f.topics.updateCard;
-    f.topics.updateCard = async (...args) => {
-      onDiskAtUpdate = f.records();
+    await f.waitOn();
+    let onDiskAtUpdate: string[] | undefined;
+    const update = f.topics.deps.updateCard;
+    f.topics.deps.updateCard = async (...args) => {
+      onDiskAtUpdate = f.records().map((c) => c.request);
       return update(...args);
     };
-    await f.topics.sync(f.m, f.pending([2, 3]));
+    f.rt.requests['a1'] = [edit, ask];
+    await f.waitOn([2, 3]);
     assert.deepEqual(f.updated, [['a', 'om_bot_1', expiredCard('权限确认 · Bash')]]);
-    assert.deepEqual(
-      onDiskAtUpdate!.map((c) => c.requestId),
-      [2, 3],
-    );
-    assert.deepEqual(f.rt.calls, []);
-    f.topics.updateCard = async () => {
+    assert.deepEqual(onDiskAtUpdate, ['2', '3']);
+    await f.waitOn([2, 3]);
+    assert.equal(f.updated.length, 1);
+    // A card whose update Feishu refuses is dropped all the same, and not tried again.
+    f.topics.deps.updateCard = async () => {
       throw Error('飞书未连接');
     };
-    await f.topics.sync(f.m, f.pending([3]));
-    await f.topics.sync(f.m, f.pending([3]));
+    f.rt.requests['a1'] = [ask];
+    await f.waitOn([3]);
+    await f.waitOn([3]);
     assert.deepEqual(
-      f.records().map((c) => c.requestId),
-      [3],
+      f.records().map((c) => c.request),
+      ['3'],
     );
-    assert.deepEqual(
-      cardLogs(f).filter((l) => l[0] === 'error'),
-      [['error', `${f.t.agentName}：请求 #2 的卡片未能更新，飞书未连接`]],
-    );
-    // An agent missing from the list waits on nothing.
-    f.topics.updateCard = update;
-    await f.topics.sync(f.m, []);
-    assert.deepEqual(f.updated.at(-1), ['a', 'om_bot_3', expiredCard('Agent 提问')]);
-    assert.deepEqual(f.records(), []);
+    assert.equal(f.updated.length, 1);
   } finally {
     f.close();
   }
 });
-test('a topic closed because its agent is gone marks its cards 已失效', async () => {
+test('a topic whose session closed marks its cards 已失效', async () => {
   const f = await requestTopic(bash);
   try {
-    await f.topics.sync(f.m, f.pending());
-    f.rt.agents.length = 0;
-    await f.topics.sync(f.m, []);
+    await f.waitOn();
+    await f.sessions.close(f.t.session!);
+    await f.settle();
     assert.equal(f.t.state, 'closed');
     assert.deepEqual(f.updated, [['a', 'om_bot_1', expiredCard('权限确认 · Bash')]]);
     assert.deepEqual(f.records(), []);
@@ -298,30 +303,27 @@ test('a topic closed because its agent is gone marks its cards 已失效', async
     f.close();
   }
 });
-test('a click gets its toast at once; the decision then goes to Herdr outside the topic queue and the card shows it with the person, without buttons', async () => {
+test('a click gets its toast at once; the decision then goes to the agent outside the topic queue and the card shows it with the person, without buttons', async () => {
   const f = await requestTopic(bash);
   try {
-    await f.topics.sync(f.m, f.pending());
+    await f.waitOn();
     const [card] = f.cards();
-    // A message whose prompt hangs holds the topic queue.
+    // A reply that Feishu is slow to take holds the topic queue.
+    const reply = f.topics.deps.reply;
     let release!: () => void;
-    f.rt.on.prompt = (params, run) =>
+    f.topics.deps.reply = (...args) =>
       new Promise((r) => {
-        release = () => r(run(params));
+        release = () => r(reply(...args));
       });
-    const message = f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
+    f.says('a1', '稍等');
+    const polled = f.poll();
     await later(5);
     f.rt.calls.length = 0;
     assert.deepEqual(f.click('om_bot_1', f.value(card, 'allow')), { toast: { type: 'info', content: '正在提交' } });
-    assert.equal(
-      f.rt.calls.some((c) => c[0] === 'answer'),
-      false,
-    );
-    await f.settled();
-    assert.deepEqual(f.rt.calls, [
-      ['requests', { agent: 'a1' }],
-      ['answer', { agent: 'a1', request: 1, answer: { decision: 'allow' } }],
-    ]);
+    assert.deepEqual(answersOf(f), []);
+    // Only the click is waited for here: settling the topics would wait for the reply that holds the queue.
+    await Promise.all(f.topics.requestCards.answering.values());
+    assert.deepEqual(answersOf(f), [['answer', { agent: 'a1', request: 1, answer: { decision: 'allow' } }]]);
     assert.deepEqual(f.updated, [
       [
         'a',
@@ -334,10 +336,9 @@ test('a click gets its toast at once; the decision then goes to Herdr outside th
       ],
     ]);
     assert.deepEqual(f.records(), []);
-    assert.deepEqual(cardLogs(f).at(-1), ['info', `${f.t.agentName}：请求 #1 已在飞书中回答`]);
     release();
-    await message;
-    assert.equal(f.topics.requestCards.answering.size, 0);
+    await polled;
+    await f.settled();
   } finally {
     f.close();
   }
@@ -345,18 +346,15 @@ test('a click gets its toast at once; the decision then goes to Herdr outside th
 test('拒绝 tells the agent that the person refused in Feishu; 总是允许 is passed on as allow_always', async () => {
   const f = await requestTopic(bash, { ...bash, id: 4 });
   try {
-    await f.topics.sync(f.m, f.pending());
+    await f.waitOn();
     const [first, second] = f.cards();
     f.click('om_bot_1', f.value(first, 'deny'));
     f.click('om_bot_2', f.value(second, 'allow_always'));
     await f.settled();
-    assert.deepEqual(
-      f.rt.calls.filter((c) => c[0] === 'answer'),
-      [
-        ['answer', { agent: 'a1', request: 1, answer: { decision: 'deny', message: '用户在飞书中拒绝了这次操作' } }],
-        ['answer', { agent: 'a1', request: 4, answer: { decision: 'allow_always' } }],
-      ],
-    );
+    assert.deepEqual(answersOf(f), [
+      ['answer', { agent: 'a1', request: 1, answer: { decision: 'deny', message: '用户在飞书中拒绝了这次操作' } }],
+      ['answer', { agent: 'a1', request: 4, answer: { decision: 'allow_always' } }],
+    ]);
     assert.deepEqual(
       f.updated.map((u) => [u[1], u[2].header!.template, find(u[2], 'markdown')[0].content]),
       [
@@ -369,23 +367,19 @@ test('拒绝 tells the agent that the person refused in Feishu; 总是允许 is 
     f.close();
   }
 });
-test('a click on a request that has ended, that the runtime reports as not found, or whose id the runtime now gives another request shows 已失效', async () => {
+test('a click on a request that the agent no longer waits on, that the runtime reports as not found, or whose card does not match the request shows 已失效', async () => {
   const f = await requestTopic(bash, edit, ask);
   try {
-    await f.topics.sync(f.m, f.pending());
+    await f.waitOn();
     const [one, two, three] = f.cards();
-    // Ended before the click: nothing is answered.
+    // The agent stopped waiting on the first request in its terminal, and the session has not seen it yet: nothing is answered.
     f.rt.requests['a1'] = [edit, ask];
     f.click('om_bot_1', f.value(one, 'allow'));
     await f.settled();
-    // The runtime restarted and counts ids from 1 again: id 2 is now another request.
-    f.rt.requests['a1'] = [{ ...bash, id: 2 }, ask];
-    f.click('om_bot_2', f.value(two, 'allow'));
+    // A card whose check does not match the request that the session holds under its id is never answered.
+    f.click('om_bot_2', { ...f.value(two, 'allow'), check: 'another-request' });
     await f.settled();
-    assert.equal(
-      f.rt.calls.some((c) => c[0] === 'answer'),
-      false,
-    );
+    assert.deepEqual(f.rt.requests['a1'], [edit, ask]);
     f.rt.on.answer = () => {
       throw coded('request_not_found', 'request 3 not found');
     };
@@ -401,10 +395,10 @@ test('a click on a request that has ended, that the runtime reports as not found
     f.close();
   }
 });
-test('a click whose answer fails for another reason marks the card failed and drops its record, so the next list sends a new card', async () => {
+test('a click whose answer fails for another reason marks the card failed and drops its record, and the request that the agent still waits on gets a new card', async () => {
   const f = await requestTopic(bash);
   try {
-    await f.topics.sync(f.m, f.pending());
+    await f.waitOn();
     const [card] = f.cards();
     f.rt.on.answer = () => {
       throw Error('连接超时，请检查机器客户端');
@@ -414,11 +408,8 @@ test('a click whose answer fails for another reason marks the card failed and dr
     assert.deepEqual(f.updated, [
       ['a', 'om_bot_1', cardOf('权限确认 · Bash', 'grey', [plainText('提交失败。Agent 仍在等待时会重新发送卡片')])],
     ]);
-    assert.deepEqual(f.records(), []);
-    assert.deepEqual(cardLogs(f).at(-1), ['error', `${f.t.agentName}：请求 #1 未能回答，连接超时，请检查机器客户端`]);
-    await f.topics.sync(f.m, f.pending());
     assert.equal(f.cards().length, 2);
-    assert.deepEqual(f.records(), [{ requestId: 1, messageId: 'om_bot_2', title: '权限确认 · Bash' }]);
+    assert.deepEqual(f.records(), [{ request: '1', messageId: 'om_bot_2', title: '权限确认 · Bash' }]);
     assert.notEqual(f.value(f.cards()[1], 'allow').render, f.value(card, 'allow').render);
   } finally {
     f.close();
@@ -427,7 +418,7 @@ test('a click whose answer fails for another reason marks the card failed and dr
 test('while a card is being answered from Feishu, a list without its request does not mark it 已失效 and a second click is not answered', async () => {
   const f = await requestTopic(bash);
   try {
-    await f.topics.sync(f.m, f.pending());
+    await f.waitOn();
     const [card] = f.cards();
     let release!: () => void;
     f.rt.on.answer = (params, run) =>
@@ -436,23 +427,26 @@ test('while a card is being answered from Feishu, a list without its request doe
       });
     f.click('om_bot_1', f.value(card, 'allow'));
     await later(5);
-    await f.topics.sync(f.m, f.pending([]));
+    // The poll that no longer lists the request waits behind the answer in the agent's queue.
+    const polled = f.waitOn([]);
+    await later(5);
     assert.deepEqual(f.updated, []);
     assert.deepEqual(
-      f.records().map((c) => c.requestId),
-      [1],
+      f.records().map((c) => c.request),
+      ['1'],
     );
     assert.deepEqual(f.click('om_bot_1', f.value(card, 'deny'), undefined, 'ou_owner'), {
       toast: { type: 'info', content: '正在提交，请稍候' },
     });
     release();
+    await polled;
     await f.settled();
-    assert.equal(f.rt.calls.filter((c) => c[0] === 'answer').length, 1);
+    assert.equal(answersOf(f).length, 1);
     assert.deepEqual(
       f.updated.map((u) => find(u[2], 'markdown')[0]?.content),
       ['已允许 · <at id=ou_user></at>'],
     );
-    await f.topics.sync(f.m, f.pending([]));
+    await f.waitOn([]);
     assert.equal(f.updated.length, 1);
     assert.deepEqual(f.records(), []);
   } finally {
@@ -462,30 +456,27 @@ test('while a card is being answered from Feishu, a list without its request doe
 test('a question card answers each question by its text: the chosen option, the chosen options, or the 其他 text instead of any choice', async () => {
   const f = await requestTopic(ask, { ...ask, id: 5 });
   try {
-    await f.topics.sync(f.m, f.pending());
+    await f.waitOn();
     const [first, second] = f.cards();
     assert.deepEqual(f.click('om_bot_1', f.value(first), { q0: '1', other0: '  ', q1: ['0', '2'], other1: '' }), {
       toast: { type: 'info', content: '正在提交' },
     });
     f.click('om_bot_2', f.value(second), { q0: '0', other0: ' MySQL ', q1: ['1'], other1: '全部' });
     await f.settled();
-    assert.deepEqual(
-      f.rt.calls.filter((c) => c[0] === 'answer'),
+    assert.deepEqual(answersOf(f), [
       [
-        [
-          'answer',
-          {
-            agent: 'a1',
-            request: 3,
-            answer: { answers: { '用哪种数据库？': ['SQLite'], '需要哪些功能？': ['登录', '导出'] } },
-          },
-        ],
-        [
-          'answer',
-          { agent: 'a1', request: 5, answer: { answers: { '用哪种数据库？': ['MySQL'], '需要哪些功能？': ['全部'] } } },
-        ],
+        'answer',
+        {
+          agent: 'a1',
+          request: 3,
+          answer: { answers: { '用哪种数据库？': ['SQLite'], '需要哪些功能？': ['登录', '导出'] } },
+        },
       ],
-    );
+      [
+        'answer',
+        { agent: 'a1', request: 5, answer: { answers: { '用哪种数据库？': ['MySQL'], '需要哪些功能？': ['全部'] } } },
+      ],
+    ]);
     assert.deepEqual(f.updated[0], [
       'a',
       'om_bot_1',
@@ -502,7 +493,7 @@ test('a question card answers each question by its text: the chosen option, the 
 test('a question card with a question left unanswered gets a toast, is not submitted, and is drawn again with the choices kept so it can be submitted again', async () => {
   const f = await requestTopic(ask);
   try {
-    await f.topics.sync(f.m, f.pending());
+    await f.waitOn();
     const [card] = f.cards();
     for (const form of [{ q0: '1', other1: '  ' }, { q1: [], other0: 'x' }, undefined]) {
       assert.deepEqual(f.click('om_bot_1', f.value(card), form), {
@@ -510,10 +501,7 @@ test('a question card with a question left unanswered gets a toast, is not submi
       });
       await f.settled();
     }
-    assert.equal(
-      f.rt.calls.some((c) => c[0] === 'answer'),
-      false,
-    );
+    assert.deepEqual(answersOf(f), []);
     assert.deepEqual(
       f.records().map((c) => c.messageId),
       ['om_bot_1'],
@@ -537,89 +525,88 @@ test('a question card with a question left unanswered gets a toast, is not submi
     f.click('om_bot_1', f.value(f.updated[2][2]), { q0: '0', q1: ['2'] });
     await f.settled();
     assert.deepEqual(
-      f.rt.calls.filter((c) => c[0] === 'answer').map((c) => c[1].answer),
+      answersOf(f).map((c) => c[1].answer),
       [{ answers: { '用哪种数据库？': ['PostgreSQL'], '需要哪些功能？': ['导出'] } }],
     );
   } finally {
     f.close();
   }
 });
-test('a click on a card without a record gets a toast that the request has ended; a card in a topic that is no longer ready shows 已失效', async () => {
+test('a click on a card without a record gets a toast that the request has ended; a card in a topic that is no longer open shows 已失效', async () => {
   const f = await requestTopic(bash);
   try {
-    await f.topics.sync(f.m, f.pending());
+    await f.waitOn();
     const [card] = f.cards();
     const ended = { toast: { type: 'info', content: '这个请求已失效' } };
     assert.deepEqual(f.click('om_other', f.value(card, 'allow')), ended);
-    assert.deepEqual(f.click('om_bot_1', { ...f.value(card, 'allow'), request: 9 }), ended);
+    assert.deepEqual(f.click('om_bot_1', { ...f.value(card, 'allow'), request: '9' }), ended);
     f.t.state = 'closed';
     assert.deepEqual(f.click('om_bot_1', f.value(card, 'allow')), ended);
     await f.settled();
     assert.deepEqual(f.updated, [['a', 'om_bot_1', expiredCard('权限确认 · Bash')]]);
     assert.deepEqual(f.records(), []);
-    assert.deepEqual(f.rt.calls, [['requests', { agent: 'a1' }]]);
+    assert.deepEqual(answersOf(f), []);
   } finally {
     f.close();
   }
 });
-test('an agent blocked without requests in two lists in a row with the same stateSeq gets one notice for that blocked episode', async () => {
+test('an agent blocked in its terminal without requests for two polls in a row gets one notice for that blocked episode', async () => {
   const f = await requestTopic(bash);
   try {
     f.rt.requests['a1'] = [];
-    const agents = (status: AgentStatus, stateSeq: number, requestIds: number[] = []) =>
-      list(f, { status, stateSeq, requestIds });
-    await f.topics.sync(f.m, agents('blocked', 4));
+    block(f, 4);
+    await f.poll();
     assert.deepEqual(f.replies, []);
-    await f.topics.sync(f.m, agents('blocked', 4));
+    await f.poll();
     assert.deepEqual(
       f.replies.map((r) => r.slice(1)),
-      [['oc_1', 'om_1', blockedNotice(f.t.agentName)]],
+      [['oc_1', 'om_1', blockedNotice(agentNameOf(f.t))]],
     );
-    assert.equal(new Store(f.dir).data.topics[0].blockedSeq, 4);
-    await f.topics.sync(f.m, agents('blocked', 4));
+    await f.poll();
     assert.equal(f.replies.length, 1);
-    // A new blocked episode gets its own notice; a list without the agent, or with the agent working, breaks the run of lists.
-    await f.topics.sync(f.m, agents('blocked', 6));
-    await f.topics.sync(f.m, []);
-    await f.topics.sync(f.m, agents('blocked', 6));
+    // A new blocked episode gets its own notice.
+    block(f, 6);
+    await f.poll();
     assert.equal(f.replies.length, 1);
-    await f.topics.sync(f.m, agents('blocked', 6));
+    await f.poll();
     assert.equal(f.replies.length, 2);
     // A blocked agent that waits on a request has a card instead.
     f.rt.requests['a1'] = [bash];
-    await f.topics.sync(f.m, agents('blocked', 8, [1]));
-    await f.topics.sync(f.m, agents('blocked', 8, [1]));
+    await f.waitOn([1], { status: 'blocked', stateSeq: 8 });
+    await f.poll();
     assert.deepEqual(
       f.replies.slice(2).map((r) => r[3].card.header?.title.content),
       ['权限确认 · Bash'],
     );
-    // Other states never get the notice.
-    for (const status of ['working', 'idle', 'unknown'] as AgentStatus[])
-      for (let i = 0; i < 2; i++) await f.topics.sync(f.m, agents(status, 10));
-    assert.equal(f.replies.length, 3);
   } finally {
     f.close();
   }
 });
-test('a prompt that meets a blocked agent posts its own notice for that episode, and the lists that follow post none', async () => {
+test('an agent that works or sits idle never gets the notice for an agent blocked in its terminal', async () => {
   const f = await readyTopic();
   try {
-    Object.assign(f.rt.agents[0], { status: 'blocked', stateSeq: 3 });
-    f.rt.on.prompt = () => {
-      throw coded('agent_blocked', 'agent a1 is blocked');
-    };
-    await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
-    assert.deepEqual(
-      f.replies.map((r) => r[3]),
-      [notice(`Agent ${f.t.agentName} 正在等待确认，请到终端里打开它，处理后重发这条消息`)],
-    );
-    assert.deepEqual(
-      f.rt.calls.map((c) => c[0]),
-      ['list', 'prompt', 'list'],
-    );
-    for (let i = 0; i < 3; i++) await f.topics.sync(f.m, f.rt.agents);
+    for (const status of ['working', 'idle', 'unknown']) {
+      Object.assign(f.agentOf('a1'), { status, stateSeq: 10 });
+      await f.poll();
+      await f.poll();
+    }
+    assert.deepEqual(f.replies, []);
+  } finally {
+    f.close();
+  }
+});
+test('a message to an agent blocked in its terminal is not typed into it and adds no second notice for that episode', async () => {
+  const f = await readyTopic();
+  try {
+    block(f, 3);
+    await f.poll();
+    await f.poll();
     assert.equal(f.replies.length, 1);
-    assert.equal(f.t.blockedSeq, 3);
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
+    await f.settle();
+    for (let i = 0; i < 3; i++) await f.poll();
+    assert.deepEqual(f.prompts('a1'), []);
+    assert.equal(f.replies.length, 1);
   } finally {
     f.close();
   }

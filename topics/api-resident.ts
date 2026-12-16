@@ -39,9 +39,9 @@ function checkText(text: unknown): string {
   return trimmed;
 }
 
-function answered(handle: () => object): Answer {
+async function answered(handle: () => Promise<object>): Promise<Answer> {
   try {
-    return { status: 200, body: handle() };
+    return { status: 200, body: await handle() };
   } catch (error) {
     const code: unknown = (error as { code?: unknown }).code;
     if (!oneOf(refusals, code)) {
@@ -74,13 +74,14 @@ export class ApiResident {
   }
 
   // POST /api/resident/notice: returns 200 with { created, bindingId } or a structured refusal.
-  answer(request: Record<string, unknown>): Answer {
+  answer(request: Record<string, unknown>): Promise<Answer> {
     return answered(() => this.notice(request));
   }
 
   // Validates the notice request, finds the one enabled binding that has a resident agent (see hasResident), whatever other direct chats
-  // the apps have, and enqueues the notice into its inbox. None, or several with nothing to tell them apart, is refused.
-  notice(request: Record<string, unknown>): NoticeResult {
+  // the apps have, and gives the notice to its resident (see ResidentSessions.notice). None, or several with nothing to tell them apart, is
+  // refused.
+  async notice(request: Record<string, unknown>): Promise<NoticeResult> {
     const { key, text } = request;
     checkKey(key);
     const trimmed = checkText(text);
@@ -90,7 +91,7 @@ export class ApiResident {
     if (residents.length > 1)
       throw refused('no_owner_chat', `有 ${residents.length} 个私聊绑定开启了常驻 Agent，不能确定是哪一个`);
     const binding = residents[0];
-    const created = this.residentSessions.notice(binding, { key, text: trimmed });
+    const created = await this.residentSessions.notice(binding, { key, text: trimmed });
     return { created, bindingId: binding.id };
   }
 }

@@ -1,31 +1,28 @@
 import test from 'node:test';
-import { Store } from '../store/core.ts';
-import { card } from '../feishu/request-cards.ts';
 import type { FakeRuntimes } from '../testing/fake-runtime.ts';
-import type { NormalizedMessage } from '@larksuite/channel';
+import { ownerLookup } from '../sessions/owners.ts';
+import type { Topic } from '../store/state.ts';
+
 import {
   allowed,
   assert,
-  type Card,
   notice,
-  openedExited,
-  openedHeading,
   openerFixture,
   otherApp,
+  promptsOf,
+  promptsTo,
+  refOf,
+  residentOpener,
   routeConfig,
   route,
   selfBindFixture,
+  type TopicFixture,
 } from '../testing/fixtures.ts';
-const cardText = (c: Card) => c.body.elements[0].text.content;
-const prompts = (f: { rt: FakeRuntimes }) => f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text);
-// The heading of a notice about a topic that was opened in another chat than the topic that opened it, which names the topic by its id only.
-const elsewhereHeading = (id: string) => `[Bridge] 你在另一个聊天里开的话题（话题 ID ${id}）`;
-const elsewhereBlocked = (id: string) => `${elsewhereHeading(id)}：Agent 正在终端里等待操作，要所有者到终端里处理。`;
 test("norn task open in a group posts the root as 'Agent：<title>' and begins a topic of the binding with the prompt as its first message, without linking the calling pane, which may hold a topic itself", async () => {
   const f = await selfBindFixture();
   try {
     const held = f.store.data.topics.length;
-    for (const pane of ['w2:p1', 'w1:p1']) {
+    for (const pane of ['w2:p1', 'a1']) {
       const answer = await f.open({ agent: pane, prompt: '  把登录页的报错修掉，日志在 /tmp/a.log\n' });
       const t = f.store.data.topics.at(-1)!;
       assert.deepEqual(answer, {
@@ -33,7 +30,8 @@ test("norn task open in a group posts the root as 'Agent：<title>' and begins a
         chat: '个人助手',
         title: '修登录问题',
         rootMessageId: t.rootId,
-        notifies: false,
+        // The agent of a topic hears how the new one goes; an agent outside any topic has nobody to tell.
+        notifies: pane === 'a1',
       });
       assert.deepEqual(
         [t.bindingId, t.chatId, t.title, t.task, t.projectId, t.agentConfigId, t.openKey, t.adopted],
@@ -48,7 +46,8 @@ test("norn task open in a group posts the root as 'Agent：<title>' and begins a
           undefined,
         ],
       );
-      assert.notEqual(t.agent, pane);
+      await f.settle();
+      assert.notEqual(refOf(f, t), pane);
     }
     assert.deepEqual(
       f.posted.map((p) => [p[0], p[1], p[2]]),
@@ -66,28 +65,26 @@ test('norn task open gives the new topic the opener of the topic that the callin
   const f = await selfBindFixture();
   try {
     const caller = f.store.data.topics[0];
-    caller.state = 'ready';
-    caller.agent = 'w1:p1';
     f.rt.calls.length = 0;
     // A caller in a topic that a member opened; its offspring runs as a configuration open to members, like the member's own topics.
     caller.opener = { id: 'ou_member', name: '赵六', owner: false };
     f.store.data.agentConfigs[0].openToMembers = true;
-    await f.open({ agent: 'w1:p1', prompt: '把登录页的报错修掉' });
+    await f.open({ agent: 'a1', prompt: '把登录页的报错修掉' });
     const byMember = f.store.data.topics.at(-1)!;
     assert.deepEqual(byMember.opener, { id: 'ou_member', name: '赵六', owner: false });
     assert.equal(f.topics.openedByOwner(byMember), false);
     assert.equal(byMember.task?.content, '把登录页的报错修掉');
-    await f.topics.queue(byMember, async () => {});
-    assert.deepEqual(prompts(f), ['把登录页的报错修掉']);
+    await f.settle();
+    assert.deepEqual(promptsOf(f), ['把登录页的报错修掉']);
     // A caller in a topic that the owner opened.
     caller.opener = { id: 'ou_user', owner: true };
-    await f.open({ agent: 'w1:p1' });
+    await f.open({ agent: 'a1' });
     const byOwner = f.store.data.topics.at(-1)!;
     assert.deepEqual(byOwner.opener, { id: 'ou_user', owner: true });
     assert.equal(f.topics.openedByOwner(byOwner), true);
     // A caller whose topic has no opener, and one that has no topic.
     delete caller.opener;
-    await f.open({ agent: 'w1:p1' });
+    await f.open({ agent: 'a1' });
     await f.open({ agent: 'w2:p1' });
     for (const t of f.store.data.topics.slice(-2)) {
       assert.equal(t.opener, undefined);
@@ -101,8 +98,6 @@ test("norn task open without a chat opens in the owner's direct chat of the app 
   const f = await selfBindFixture();
   try {
     const caller = f.store.data.topics[0];
-    caller.state = 'ready';
-    caller.agent = 'w1:p1';
     f.store.data.bindings.push({
       ...route,
       id: 'dm-other',
@@ -112,16 +107,16 @@ test("norn task open without a chat opens in the owner's direct chat of the app 
       chatType: 'p2p',
       defaultProjectId: undefined,
     });
-    const answer = await f.open({ agent: 'w1:p1', chat: undefined, title: '长'.repeat(80) });
+    const answer = await f.open({ agent: 'a1', chat: undefined, title: '长'.repeat(80) });
     assert.deepEqual([answer.chat, answer.title], ['私聊', '长'.repeat(59) + '…']);
     assert.deepEqual(f.posted, [['a', 'oc_dm', notice('Agent：' + '长'.repeat(59) + '…').card]]);
     assert.equal(f.store.data.topics.at(-1)!.bindingId, 'dm');
     // An agent without a topic has no app to go by.
     await assert.rejects(f.open({ agent: 'w2:p1', chat: undefined }), /没有飞书话题.*--chat/s);
     f.store.data.bindings.push({ ...route, id: 'dm2', name: '私聊二', chatId: 'oc_dm2', chatType: 'p2p' });
-    await assert.rejects(f.open({ agent: 'w1:p1', chat: undefined }), /有 2 个单聊.*--chat/s);
+    await assert.rejects(f.open({ agent: 'a1', chat: undefined }), /有 2 个单聊.*--chat/s);
     f.store.data.bindings = f.store.data.bindings.filter((b) => b.chatType !== 'p2p' || b.appId !== allowed.id);
-    await assert.rejects(f.open({ agent: 'w1:p1', chat: undefined }), /没有可用的单聊.*--chat/s);
+    await assert.rejects(f.open({ agent: 'a1', chat: undefined }), /没有可用的单聊.*--chat/s);
     assert.equal(f.posted.length, 1);
   } finally {
     f.close();
@@ -166,7 +161,7 @@ test('norn task open --project and --agent-config open the topic in that project
     assert.deepEqual(answer, { topicId: t.id, chat: '私聊', title: '修登录', rootMessageId: t.rootId, notifies: true });
     assert.deepEqual(
       [t.bindingId, t.projectId, t.agentConfigId, t.machineId, t.branch, t.openedBy, t.state],
-      ['dm', 'g', 'c-review', 'm', 'feat/add-login', f.t.id, 'ready'],
+      ['dm', 'g', 'c-review', 'm', 'feat/add-login', { topic: f.t.id }, 'open'],
     );
     // Only the branch was left: the model got the prompt that names a branch alone.
     assert.equal(f.naming.length, 1);
@@ -222,188 +217,242 @@ test('norn task open refuses a project or an agent configuration that routing wo
     f.close();
   }
 });
-test('when the task of an opened topic in the same chat ends, the opening topic gets how and why with the beginning of its last reply once its agent is free, without cutting a turn short; each end is told once', async () => {
+// What the agent of the opening topic got as prompts, in one text: hand-offs that came together are in one prompt, so a test looks for the
+// hand-off in the whole text.
+const handedOver = (f: { rt: FakeRuntimes }) => promptsTo(f, 'a1').join('\n');
+// How many times the text of a hand-off was given to the agent of the opening topic.
+const timesHanded = (f: { rt: FakeRuntimes }, text: string) => handedOver(f).split(text).length - 1;
+// The hand-off of the session that opened topic t: its title is named unless the opener may not read the chat of t.
+const named = (t: Topic, words: string) => `[Bridge] 会话「${t.title}」（ID ${t.session ?? t.id}）${words}`;
+const unnamed = (t: Topic, words: string) => `[Bridge] 会话（ID ${t.session ?? t.id}）${words}`;
+const terminalWait = '停在终端里的确认上，在等人到终端里处理。';
+type OpenerFixture = Awaited<ReturnType<typeof openerFixture>>;
+// The agent of opened topic t waits for the owner in its terminal, as its runtime lists it in two polls in a row, which is what it takes for
+// the wait to be sure.
+async function blockInTerminal(f: OpenerFixture, t: Topic) {
+  const agent = f.agentOf(refOf(f, t));
+  Object.assign(agent, { status: 'blocked', stateSeq: agent.stateSeq + 1 });
+  await f.poll();
+  await f.poll();
+}
+// A person writes in the thread of the opening topic, whose agent is working on it from then on.
+async function keepOpenerWorking(f: OpenerFixture) {
+  await f.send({ messageId: 'om_busy', rootId: f.t.rootId, content: '再看一眼' });
+  await f.settle();
+  await keepWorking(f);
+}
+// The agent of the opening topic is in a turn, as its runtime lists it.
+async function keepWorking(f: TopicFixture) {
+  const agent = f.agentOf('a1');
+  Object.assign(agent, { status: 'working', stateSeq: agent.stateSeq + 1 });
+  await f.poll();
+}
+// The agent of the opening topic ends its turn, so that what waited for it is handed to it.
+async function freeOpener(f: TopicFixture) {
+  await keepWorking(f);
+  f.endTurn('a1');
+  // A turn without a reply is over once two polls in a row see it so.
+  await f.poll();
+  await f.poll();
+}
+// A week and a day later, the opening topic still being in use, the sweep of the topics closes the sessions of the opened ones, which did
+// nothing for a week.
+async function weekLater(f: OpenerFixture) {
+  f.later(8 * 24 * 3600000);
+  await f.send({ messageId: 'om_later', rootId: f.t.rootId, content: '还在吗' });
+  await f.settle();
+  await f.topics.lifecycle.sweep();
+  await freeOpener(f);
+}
+// The fixture of the asks adds the agents of the asks to the holders that it names in f.deps, which is not the object that the topics read
+// (they keep a copy made when they were built), so that the agent tasks cannot tell the agent of an ask from any other. This puts them in
+// the lookup that the topics read.
+function holdAsksToo(f: OpenerFixture) {
+  f.topics.deps.ownerOf = ownerLookup([
+    (machineId, ref) => f.topics.holding(machineId, ref),
+    (machineId, ref) => f.asks.holding(machineId, ref),
+  ]);
+}
+test('when the task of an opened topic in the same chat ends, the opening topic gets how and why as a hand-off once its agent is free, without cutting a turn short; each end is told once', async () => {
   const f = await openerFixture();
   try {
     const t = await f.open({ chat: '个人助手' });
-    f.agent.status = 'working';
-    await f.api.call(f.m, 'end', { agent: t.agent, outcome: 'achieved', reason: '登录页已修好' });
-    f.agentOf(t).stateSeq = 2;
-    await f.says(t, 1, '改好了：登录页不再报错。\n改动在 MR !12。');
-    await f.tasks.settled();
-    const done = `${openedHeading('修登录', t.id)}：任务已完成。登录页已修好\n\n最后一条回复的开头：\n改好了：登录页不再报错。\n改动在 MR !12。`;
-    assert.deepEqual(f.notices(), [done]);
-    assert.deepEqual(f.prompts('a1'), [], 'the agent of the opening topic is busy');
-    assert.equal(new Store(f.dir).data.topics[0].handbacks!.length, 1, 'kept on disk');
-    f.replies.length = 0;
-    await f.free();
-    assert.deepEqual(f.prompts('a1'), [done]);
-    assert.deepEqual(
-      f.replies.map((r) => [r[2], r[3]]),
-      [['om_1', notice('已把话题「修登录」的进展交给 Agent')]],
-    );
-    await f.free();
-    await f.sync();
-    assert.equal(f.prompts('a1').length, 1, 'told once');
-    // The task opens again and is dropped this time, which is told again; a long reply is cut.
-    f.tasks.reopen(t.taskId!, 'the owner wrote again');
-    f.agentOf(t).stateSeq = 3;
-    await f.says(t, 2, '长'.repeat(600));
-    f.tasks.end(t.taskId!, 'dropped', '所有者说不用了');
-    await f.tasks.settled();
-    assert.deepEqual(f.notices(), [
-      `${openedHeading('修登录', t.id)}：任务已放弃。所有者说不用了\n\n最后一条回复的开头：\n${'长'.repeat(500)}……`,
-    ]);
+    await keepOpenerWorking(f);
+    f.rt.calls.length = 0;
+    await f.api.call(f.m, 'end', { agent: refOf(f, t), outcome: 'achieved', reason: '登录页已修好' });
+    await f.poll();
+    assert.equal(handedOver(f), '', 'the agent of the opening topic is busy');
+    await freeOpener(f);
+    const done = named(t, '报告了结果：已完成。登录页已修好');
+    assert.equal(handedOver(f), done);
+    await f.poll();
+    await f.tick();
+    assert.equal(timesHanded(f, done), 1, 'told once');
   } finally {
     f.close();
   }
 });
-test('an opened topic whose agent waits in the terminal tells the opening topic once each time it waits, whether a list or a message that met it noticed it first', async () => {
+test('a task of an opened topic that was dropped is told to the opening topic as dropped, with the reason', async () => {
   const f = await openerFixture();
   try {
-    const t = await f.open();
-    f.agent.status = 'working';
-    Object.assign(f.agentOf(t), { status: 'blocked', stateSeq: 5 });
-    await f.sync();
-    await f.sync();
-    await f.sync();
-    assert.deepEqual(f.notices(), [elsewhereBlocked(t.id)]);
-    assert.ok(f.replies.some((r) => r[1] === 'oc_dm' && r[2] === t.rootId && cardText(r[3].card).includes('终端')));
-    await f.free();
-    assert.deepEqual(f.prompts('a1'), [elsewhereBlocked(t.id)]);
-    f.agent.status = 'working';
-    // It goes on and waits again; this time a message of the owner meets it first.
-    Object.assign(f.agentOf(t), { status: 'working', stateSeq: 6 });
-    await f.sync();
-    Object.assign(f.agentOf(t), { status: 'blocked', stateSeq: 7 });
-    f.rt.on.prompt = () => {
-      throw Object.assign(Error('blocked'), { code: 'agent_blocked' });
-    };
-    await f.topics.handle(
-      allowed,
-      f.store.data.bindings.find((x) => x.id === 'dm')!,
-      {
-        senderType: 'user',
-        senderId: 'ou_user',
-        chatId: 'oc_dm',
-        rawContentType: 'text',
-        messageId: 'om_owner',
-        rootId: t.rootId,
-        content: '怎么样了',
-      } as NormalizedMessage,
-    );
-    await f.topics.queue(t, async () => {});
-    await f.sync();
-    await f.sync();
-    assert.deepEqual(f.notices(), [elsewhereBlocked(t.id)]);
-    await f.free();
-    assert.deepEqual(f.prompts('a1'), [elsewhereBlocked(t.id), elsewhereBlocked(t.id)]);
+    const t = await f.open({ chat: '个人助手' });
+    await f.api.call(f.m, 'end', { agent: refOf(f, t), outcome: 'dropped', reason: '所有者说不用了' });
+    await f.poll();
+    assert.equal(handedOver(f), named(t, '报告了结果：已放弃。所有者说不用了'));
   } finally {
     f.close();
   }
 });
-test('an opened topic whose agent exits before its task ended tells the opening topic once, and one that cannot start says why; one whose task ended tells only the end', async () => {
+test('an opened topic whose agent waits in the terminal tells the opening topic once each time it waits', async () => {
+  const f = await openerFixture();
+  try {
+    const t = await f.open({ chat: '个人助手' });
+    await blockInTerminal(f, t);
+    await freeOpener(f);
+    await f.poll();
+    const wait = named(t, terminalWait);
+    assert.equal(handedOver(f), wait);
+    // It goes on and waits again, which is another wait to tell.
+    const agent = f.agentOf(refOf(f, t));
+    Object.assign(agent, { status: 'working', stateSeq: agent.stateSeq + 1 });
+    await f.poll();
+    await blockInTerminal(f, t);
+    await freeOpener(f);
+    assert.equal(timesHanded(f, wait), 2);
+  } finally {
+    f.close();
+  }
+});
+test('an opened topic whose session closes tells the opening topic that it closed, and a topic whose task ended tells its end and then its close', async () => {
   const f = await openerFixture();
   try {
     const t = await f.open({ chat: '个人助手' });
     const ended = await f.open({ chat: '个人助手', title: '整理周报' });
-    f.agent.status = 'working';
-    f.tasks.end(ended.taskId!, 'achieved', '周报已发');
-    await f.tasks.settled();
-    f.rt.agents = f.rt.agents.filter((x) => x.ref === 'a1');
-    await f.sync();
-    await f.sync();
+    await f.api.call(f.m, 'end', { agent: refOf(f, ended), outcome: 'achieved', reason: '周报已发' });
+    await f.poll();
+    await weekLater(f);
     assert.deepEqual([t.state, ended.state], ['closed', 'closed']);
-    f.fake.fail.launch = Error('启动参数错误');
-    const failed = await f.open({ chat: '个人助手', title: '起不来' });
-    assert.equal(failed.state, 'failed');
-    assert.deepEqual(f.notices(), [
-      `${openedHeading('整理周报', ended.id)}：任务已完成。周报已发`,
-      openedExited('修登录', t.id),
-      `${openedHeading('起不来', failed.id)}：Agent 没能启动。启动失败，请在 Bridge 管理台查看原因`,
-    ]);
+    const told = handedOver(f);
+    assert.equal(timesHanded(f, named(t, '已经结束。')), 1, told);
+    assert.equal(timesHanded(f, named(ended, '报告了结果：已完成。周报已发')), 1, told);
+    assert.equal(timesHanded(f, named(ended, '已经结束。')), 1, told);
+    assert.ok(told.indexOf('周报已发') < told.indexOf(named(ended, '已经结束。')), 'the end comes before the close');
   } finally {
     f.close();
   }
 });
-test('an opened topic whose turn ends without a reply tells the opening topic once, and a notice of how it stands later does not take its place', async () => {
+test('an opened topic that cannot start tells the opening topic why, in the same chat', async () => {
   const f = await openerFixture();
   try {
-    const t = await f.open({ chat: '个人助手' });
-    f.agent.status = 'working';
-    Object.assign(f.agentOf(t), { status: 'idle', stateSeq: f.agentOf(t).stateSeq + 1 });
-    await f.sync();
-    await f.sync();
-    await f.sync();
-    // Its agent exits later: the opening topic hears that too, after the turn that ended without a reply.
-    f.rt.agents = f.rt.agents.filter((x) => x.ref !== t.agent);
-    await f.sync();
-    // The opening topic is in a group, whose agent may not read the conversations of other agents, so the notice names no command for that.
-    assert.deepEqual(f.notices(), [
-      `${openedHeading('修登录', t.id)}：Agent 结束了一轮，没有回复。`,
-      openedExited('修登录', t.id),
-    ]);
+    f.fake.fail.launch = Error('启动参数错误');
+    const failed = await f.open({ chat: '个人助手', title: '起不来' });
+    await f.poll();
+    assert.equal(failed.state, 'failed');
+    assert.equal(
+      handedOver(f),
+      named(failed, '没能处理交给它的输入：Agent 没能启动（启动失败，请在 Bridge 管理台查看原因）。'),
+    );
   } finally {
     f.close();
   }
 });
-test('an opened topic in another chat tells the opening topic only what happened, how its task stands and its id: not its title, the reason of its end, its last reply or why it could not start', async () => {
+test('an opened topic in a chat that the opening topic may not read tells it only what happened and the id: not the title, the reason of its end, or why it could not start', async () => {
   const f = await openerFixture();
   try {
     // The opening topic is in the group 个人助手, and f.open opens topics in the owner's direct chat, whose words the group must not read.
     const done = await f.open({ title: '私下的事' });
     const dropped = await f.open({ title: '另一件私下的事' });
     const blocked = await f.open({ title: '卡住的事' });
-    const gone = await f.open({ title: '退出的事' });
-    f.agent.status = 'working';
-    await f.says(done, 1, '所有者周五请假，已经替他发了邮件。');
-    f.tasks.end(done.taskId!, 'achieved', '已经替所有者请好假');
-    f.tasks.end(dropped.taskId!, 'dropped', '所有者说私事不用办了');
-    await f.tasks.settled();
-    Object.assign(f.agentOf(blocked), { status: 'blocked', stateSeq: 5 });
-    await f.sync();
-    await f.sync();
-    f.rt.agents = f.rt.agents.filter((x) => x.ref !== gone.agent);
-    await f.sync();
+    await f.api.call(f.m, 'end', { agent: refOf(f, done), outcome: 'achieved', reason: '已经替所有者请好假' });
+    await f.api.call(f.m, 'end', { agent: refOf(f, dropped), outcome: 'dropped', reason: '所有者说私事不用办了' });
+    await f.poll();
+    await blockInTerminal(f, blocked);
+    await weekLater(f);
     f.fake.fail.launch = Error('启动参数错误');
     const failed = await f.open({ title: '起不来的事' });
-    assert.deepEqual(f.notices(), [
-      `${elsewhereHeading(done.id)}：任务已完成。`,
-      `${elsewhereHeading(dropped.id)}：任务已放弃。`,
-      elsewhereBlocked(blocked.id),
-      `${elsewhereHeading(gone.id)}：Agent 意外退出了，任务还没有结束。所有者在那个话题里再发一条消息，Bridge 会重新启动它。`,
-      `${elsewhereHeading(failed.id)}：Agent 没能启动。`,
-    ]);
-    f.replies.length = 0;
-    await f.free();
-    assert.deepEqual(
-      f.replies.map((r) => [r[2], r[3]]),
-      [['om_1', notice('已把另一个聊天里开的话题的进展交给 Agent')]],
-    );
+    await freeOpener(f);
+    const told = handedOver(f);
+    const expected = [
+      unnamed(done, '报告了结果：已完成。'),
+      unnamed(dropped, '报告了结果：已放弃。'),
+      unnamed(blocked, terminalWait),
+      unnamed(done, '已经结束。'),
+      unnamed(dropped, '已经结束。'),
+      unnamed(blocked, '已经结束。'),
+      unnamed(failed, '没能处理交给它的输入：Agent 没能启动。'),
+    ];
+    for (const text of expected) assert.equal(timesHanded(f, text), 1, `${text} is not in:\n${told}`);
+    for (const secret of ['私下', '请好假', '私事', '卡住的事', '起不来的事', '启动参数', '管理台'])
+      assert.ok(!told.includes(secret), `${secret} reached the group`);
   } finally {
     f.close();
   }
 });
-test('what an opened topic has to tell is logged and dropped when the opening topic ended or its task did, and nothing is started for it', async () => {
+test('an opened topic in a group tells the opening topic of the owner direct chat in full, which may read every chat', async () => {
+  const f = residentOpener();
+  try {
+    await f.send({ messageId: 'om_1', content: '开个话题' });
+    await f.settle();
+    f.store.data.bindings.push({ ...route, id: 'review', name: '评审群', chatId: 'oc_review' });
+    f.endTurn('a1');
+    await f.poll();
+    await f.api.call(f.m, 'open', { agent: 'a1', chat: '评审群', title: '修登录', prompt: '把登录页的报错修掉' });
+    await f.settle();
+    const t = f.store.data.topics.at(-1)!;
+    await f.api.call(f.m, 'end', { agent: refOf(f, t), outcome: 'achieved', reason: '登录页已修好' });
+    await freeOpener(f);
+    assert.ok(handedOver(f).includes(named(t, '报告了结果：已完成。登录页已修好')), handedOver(f));
+  } finally {
+    f.close();
+  }
+});
+test('an opened topic in another group, which the opening topic may not read either, tells the opening topic only what happened and the id', async () => {
   const f = await openerFixture();
   try {
-    const t = await f.open();
-    f.t.state = 'closed';
-    f.tasks.end(t.taskId!, 'achieved', '好了');
-    await f.tasks.settled();
-    f.t.state = 'ready';
-    f.tasks.end(f.t.taskId!, 'achieved', '做完了');
-    f.tasks.reopen(t.taskId!, 'the owner wrote again');
-    f.rt.calls.length = 0;
-    Object.assign(f.agentOf(t), { status: 'blocked', stateSeq: 5 });
-    await f.sync();
-    await f.sync();
-    assert.equal(f.t.handbacks, undefined);
-    assert.deepEqual(f.progressLogs(), [
-      ['info', `${f.t.agentName}：话题「修登录」的进展没有交给它：这个话题已经结束`],
-      ['info', `${f.t.agentName}：话题「修登录」的进展没有交给它：这个话题的任务已经结束`],
-    ]);
-    assert.equal(f.rt.calls.filter((c) => c[0] === 'start').length, 0);
+    const t = await f.open({ chat: '评审群', title: '评审里的事' });
+    await f.api.call(f.m, 'end', { agent: refOf(f, t), outcome: 'achieved', reason: '评审里的结论' });
+    await freeOpener(f);
+    assert.ok(handedOver(f).includes(unnamed(t, '报告了结果：已完成。')), handedOver(f));
+    assert.ok(!handedOver(f).includes('评审里'), 'nothing of the other group reached it');
+  } finally {
+    f.close();
+  }
+});
+test('the agent of a background ask can open a topic, and the session of the ask gets how it goes, as the session of a topic does', async () => {
+  const f = await openerFixture();
+  try {
+    const { topicId: ask } = await f.ask({ chat: undefined, agentConfig: '评审用' });
+    await f.settle();
+    holdAsksToo(f);
+    const answer = await f.api.call(f.m, 'open', {
+      agent: 'a2',
+      chat: '个人助手',
+      title: '修登录',
+      prompt: '把登录页的报错修掉',
+    });
+    const t = await f.asked();
+    assert.deepEqual(answer, {
+      topicId: t.id,
+      chat: '个人助手',
+      title: '修登录',
+      rootMessageId: t.rootId,
+      notifies: true,
+    });
+    assert.deepEqual(t.openedBy, { ask });
+    assert.deepEqual(
+      (await f.api.call(f.m, 'list', { agent: 'a2' })).topics.map((x) => x.topicId),
+      [t.id],
+    );
+    await f.api.call(f.m, 'end', { agent: refOf(f, t), outcome: 'achieved', reason: '登录页已修好' });
+    await f.poll();
+    // The agent of the ask ends its turn, and what the opened topic told it while it was busy is handed to it.
+    f.endTurn('a2', '已经开了话题去修');
+    await f.poll();
+    await f.poll();
+    assert.ok(
+      promptsTo(f, 'a2').join('\n').includes(named(t, '报告了结果：已完成。登录页已修好')),
+      promptsTo(f, 'a2').join('\n'),
+    );
   } finally {
     f.close();
   }
@@ -418,9 +467,8 @@ test('norn task list shows the topics that the calling topic opened, with their 
     const failed = await f.open({ title: '起不来' });
     delete f.fake.fail.launch;
     f.tasks.end(done.taskId!, 'achieved', '发了');
-    f.store.data.topics.push({ ...running, id: 'other', state: 'closed', openedBy: 'someone-else' });
-    Object.assign(f.agentOf(waiting), { status: 'blocked', stateSeq: 5 });
-    await f.sync();
+    f.store.data.topics.push({ ...running, id: 'other', state: 'closed', openedBy: { topic: 'someone-else' } });
+    await blockInTerminal(f, waiting);
     assert.deepEqual(await f.api.call(f.m, 'list', { agent: 'a1' }), {
       topics: [
         { title: '修登录', topicId: running.id, chat: '私聊', status: '运行中', task: '进行中' },

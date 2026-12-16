@@ -15,6 +15,7 @@ test('a quote reply that is not in a Feishu thread opens a topic at the message 
   const f = chatFixture();
   try {
     await f.send(quoteReply);
+    await f.settle();
     assert.equal(f.store.data.topics.length, 1);
     assert.equal(f.store.data.topics[0].rootId, 'om_c');
     assert.equal(f.store.data.topics[0].messageIds[0], 'om_c');
@@ -30,12 +31,16 @@ test('a quote reply of the topic’s own root or of a message quoting it, outsid
   const f = chatFixture();
   try {
     await f.send({ messageId: 'om_1', content: '先看下登录页' });
+    await f.settle();
     // Quoting the root of the topic: the root of the chain is the topic's root.
     await f.send({ messageId: 'om_2', rootId: 'om_1', replyToMessageId: 'om_1', content: '补充一点' });
+    await f.settle();
     // Quoting a message of the chain: the quoted message is the root of the topic, while the chain's root is further back.
     await f.send({ messageId: 'om_3', rootId: 'om_zero', replyToMessageId: 'om_1', content: '再补充一点' });
+    await f.settle();
     // In the Feishu thread of the topic.
     await f.send({ messageId: 'om_4', rootId: 'om_1', threadId: 'omt_1', content: '线程里的话' });
+    await f.settle();
     assert.equal(f.store.data.topics.length, 1);
     assert.deepEqual(f.store.data.topics[0].messageIds, ['om_1', 'om_2', 'om_3', 'om_4']);
   } finally {
@@ -47,7 +52,9 @@ test('a message in a Feishu thread keeps the root of the thread and reads the th
   f.thread.messages = [threadMessage('om_root', 1000, 'zhang', '登录页白屏了')];
   try {
     await f.send({ messageId: 'om_at', rootId: 'om_root', threadId: 'omt_1', content: '看下' });
+    await f.settle();
     await f.send({ messageId: 'om_top2', content: '另起一件事' });
+    await f.settle();
     assert.deepEqual(
       f.store.data.topics.map((t) => t.rootId),
       ['om_root', 'om_top2'],
@@ -61,13 +68,16 @@ test('/stop and /adopt as a quote reply that no topic holds are top-level comman
   const f = chatFixture();
   try {
     await f.send({ ...quoteReply, content: '/stop' });
+    await f.settle();
     assert.equal(f.store.data.topics.length, 0);
     assert.equal(
       f.replies.some(([, , root, card]) => root === 'om_c' && JSON.stringify(card).includes('/stop')),
       true,
     );
     await f.send({ messageId: 'om_1', content: '开始' });
+    await f.settle();
     await f.send({ messageId: 'om_2', rootId: 'om_1', replyToMessageId: 'om_1', content: '/compact' });
+    await f.settle();
     assert.equal(f.store.data.topics.length, 1);
     assert.equal(promptsOf(f).at(-1), '/compact');
   } finally {

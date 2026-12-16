@@ -2,6 +2,7 @@ import test from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Store } from '../store/core.ts';
+import { agentNameOf } from './agent-name.ts';
 import { namingPrompt } from './worktree-branch.mjs';
 import type { FakeHook } from '../testing/fake-runtime.ts';
 import type { Topic, Kind, AgentConfig, Project } from '../store/state.ts';
@@ -11,22 +12,20 @@ import {
   assert,
   coded,
   configsFixture,
-  later,
   listed,
   notes,
   notice,
+  readyTopic,
+  refOf,
   type Sent,
   startCommands,
   startOf,
+  starts,
   topicFixture,
   type TopicOptions,
   webapp,
   withProjects,
 } from '../testing/fixtures.ts';
-const startLogs = (f: { store: Store }) =>
-  f.store.data.logs.filter((l) => l.kind === 'Agent 会话').map((l) => [l.level, l.message]);
-const skillLogs = (f: { store: Store }) =>
-  f.store.data.logs.filter((l) => l.kind === 'skill').map((l) => [l.level, l.message]);
 test('a start failure with a local path and an English Herdr error keeps them out of the Feishu notice', async () => {
   const f = topicFixture(),
     raw = 'no herdr server is running at /home/someone/.config/herdr/herdr.sock; run `herdr server`';
@@ -35,6 +34,7 @@ test('a start failure with a local path and an English Herdr error keeps them ou
       throw Error(raw);
     };
     await f.send({ messageId: 'om_1', content: 'one' });
+    await f.settle();
     assert.deepEqual(
       f.replies.map((r) => r[3]),
       [notice('启动失败，请在 Bridge 管理台查看原因')],
@@ -55,28 +55,14 @@ test("a new topic starts its agent through the runtime of its machine, under the
     title = text.slice(0, 24);
   try {
     await f.send({ messageId: 'om_1', content: ' ' + text + '\n' });
+    await f.settle();
     const [t] = f.store.data.topics,
-      { id, agentName, createdAt, taskId, ...rest } = t;
+      { id, createdAt, taskId, ...rest } = t;
     assert.equal(f.tasks.get(taskId!).goal, text);
-    assert.equal(agentName, 'feishu-' + id.slice(0, 8));
-    assert.match(agentName, /^feishu-[0-9a-f]{8}$/);
     assert.ok(createdAt > 0);
-    assert.deepEqual(f.rt.calls, [
-      [
-        'start',
-        {
-          kind: 'claude',
-          name: agentName,
-          cwd: '~/work',
-          group: '飞书 · 个人助手',
-          title,
-          command: ['--permission-mode', 'default'],
-        },
-      ],
-      ['claim', { agent: 'a1' }],
-      ['prompt', { agent: 'a1', text }],
-    ]);
-    assert.deepEqual(f.rt.timeouts, [90000, undefined, undefined]);
+    assert.deepEqual(starts(f), [{ ...startOf(t), title }]);
+    assert.deepEqual(f.prompts('a1'), [text]);
+    assert.deepEqual(f.rt.timeouts[0], 90000);
     assert.deepEqual([...new Set(f.rt.machines)], ['m']);
     assert.equal(f.rt.agents[0].claimed, true);
     assert.deepEqual(rest, {
@@ -91,25 +77,17 @@ test("a new topic starts its agent through the runtime of its machine, under the
       task: { messageId: 'om_1', content: ' ' + text + '\n' },
       opener: { id: 'ou_user', owner: true },
       cwd: '~/work',
-      agent: 'a1',
+      session: id,
       title,
-      state: 'ready',
+      state: 'open',
       error: '',
       messageIds: ['om_1'],
-      replySeq: 0,
       reactions: [],
       cards: [],
-      cot: { cotId: 'c1', messageId: 'om_cot_1', origin: 'om_1', stateSeq: 1, toolSeq: 0, waiting: false },
+      cot: { cotId: 'c1', messageId: 'om_cot_1', origin: 'om_1', waiting: false },
     });
-    assert.equal(new Store(f.dir).data.topics[0].state, 'ready');
+    assert.equal(new Store(f.dir).data.topics[0].state, 'open');
     assert.deepEqual(f.replies, []);
-    assert.deepEqual(
-      f.store.data.logs.map((l) => [l.kind, l.level, l.message]),
-      [
-        ['Agent 会话', 'info', `个人助手：已在 machine-b 启动 ${agentName}，只有 Agent 配置「machine-b · Claude」可用`],
-        ['消息投递', 'info', `bot → 个人助手：已发送到 ${agentName}`],
-      ],
-    );
   } finally {
     f.close();
   }
@@ -118,20 +96,17 @@ test('another topic starts an agent of its own under the same group with its own
   const f = topicFixture();
   try {
     await f.send({ messageId: 'om_1', content: '第一个话题' });
+    await f.settle();
     await f.send({ messageId: 'om_2', content: '第二个\n  话题' });
+    await f.settle();
     const second = f.store.data.topics[1];
-    assert.deepEqual(f.rt.calls.slice(3), [
-      ['start', startOf(second)],
-      ['claim', { agent: 'a2' }],
-      ['prompt', { agent: 'a2', text: '第二个\n  话题' }],
-    ]);
-    assert.deepEqual([second.rootId, second.agent, second.title], ['om_2', 'a2', '第二个 话题']);
-    f.rt.calls.length = 0;
+    assert.deepEqual(starts(f).slice(1), [startOf(second)]);
+    assert.deepEqual(f.prompts('a2'), ['第二个\n  话题']);
+    assert.deepEqual([second.rootId, refOf(f, second), second.title], ['om_2', 'a2', '第二个 话题']);
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: '继续第一个' });
-    assert.deepEqual(f.rt.calls, [
-      ['list', {}],
-      ['prompt', { agent: 'a1', text: '继续第一个' }],
-    ]);
+    await f.settle();
+    assert.deepEqual(f.prompts('a1'), ['第一个话题', '继续第一个']);
+    assert.equal(starts(f).length, 2);
     assert.equal(f.store.data.topics.length, 2);
     assert.deepEqual(f.store.data.topics[0].messageIds, ['om_1', 'om_3']);
     assert.deepEqual(f.replies, []);
@@ -161,6 +136,7 @@ test('a Claude configuration starts each topic agent with --permission-mode and 
     const f = topicFixture({ config });
     try {
       await f.send({ messageId: 'om_1', content: 'one' });
+      await f.settle();
       assert.deepEqual(startCommands(f), [command], JSON.stringify(config));
     } finally {
       f.close();
@@ -171,9 +147,12 @@ test('a changed permission mode applies to the topics opened afterwards; a runni
   const f = topicFixture();
   try {
     await f.send({ messageId: 'om_1', content: 'one' });
+    await f.settle();
     f.config.permissionMode = 'auto';
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'more' });
+    await f.settle();
     await f.send({ messageId: 'om_3', content: 'two' });
+    await f.settle();
     assert.deepEqual(startCommands(f), [
       ['--permission-mode', 'default'],
       ['--permission-mode', 'auto'],
@@ -197,6 +176,7 @@ test('a message id is persisted before any runtime call and handled at most once
     const msg = { messageId: 'om_1', content: 'hi' };
     await Promise.all([f.send(msg), f.send(msg)]);
     await f.send(msg);
+    await f.settle();
     assert.deepEqual(
       saved!.map((t) => [t.state, t.messageIds]),
       [['starting', ['om_1']]],
@@ -213,8 +193,11 @@ test('a message id is persisted before any runtime call and handled at most once
 test('messages that arrive while a topic is starting share its agent and are prompted in order', async () => {
   const f = topicFixture();
   try {
+    // The start waits until the three messages are in, as a start that takes a while does.
+    let startNow!: () => void;
+    const gate = new Promise<void>((resolve) => (startNow = resolve));
     f.rt.on.start = async (params, run) => {
-      await later(20);
+      await gate;
       return run(params);
     };
     await Promise.all([
@@ -222,12 +205,11 @@ test('messages that arrive while a topic is starting share its agent and are pro
       f.send({ messageId: 'om_2', rootId: 'om_1', content: 'second' }),
       f.send({ messageId: 'om_3', rootId: 'om_1', content: 'third' }),
     ]);
+    startNow();
+    await f.settle();
     assert.equal(f.store.data.topics.length, 1);
-    assert.equal(f.rt.calls.filter((c) => c[0] === 'start').length, 1);
-    assert.deepEqual(
-      f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text),
-      ['first', 'second', 'third'],
-    );
+    assert.equal(starts(f).length, 1);
+    assert.deepEqual(f.prompts('a1'), ['first', 'second', 'third']);
   } finally {
     f.close();
   }
@@ -242,8 +224,10 @@ test('each new topic has its workspace prepared on the machine of its agent conf
       };
     f.rt.on.start = before;
     await f.send({ messageId: 'om_1', content: 'one' });
+    await f.settle();
     f.rt.on.start = before;
     await f.send({ messageId: 'om_2', content: 'two' });
+    await f.settle();
     assert.deepEqual(seen, [1, 2]);
     const [one, two] = f.store.data.topics;
     assert.deepEqual(
@@ -255,23 +239,8 @@ test('each new topic has its workspace prepared on the machine of its agent conf
       ['m', { project: { id: 'p', repos: [], workMode: 'shared', adoptedDir: '~/work' }, topicId: two.id }, 600000],
     ]);
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: 'three' });
+    await f.settle();
     assert.equal(f.prepared.length, 2);
-  } finally {
-    f.close();
-  }
-});
-test('the workspace of a topic is recorded as soon as it is prepared, while the skills are still being placed', async () => {
-  const f = topicFixture();
-  try {
-    let place: ((kept: string[]) => void) | undefined;
-    f.fake.placing = new Promise<string[]>((resolve) => (place = resolve));
-    const sent = f.send({ messageId: 'om_1', content: 'one' });
-    while (!f.placed.length) await new Promise((resolve) => setImmediate(resolve));
-    const t = f.store.data.topics[0];
-    assert.equal(t.cwd, '~/work');
-    place!([]);
-    await sent;
-    assert.deepEqual([t.state, t.cwd], ['ready', '~/work']);
   } finally {
     f.close();
   }
@@ -282,6 +251,7 @@ test('a workspace that cannot be prepared fails the start like any start failure
   try {
     f.fake.fail.prepare = Error(raw);
     await f.send({ messageId: 'om_1', content: 'one' });
+    await f.settle();
     const t = f.store.data.topics[0];
     assert.deepEqual([t.state, t.error, t.cwd], ['failed', raw, undefined]);
     assert.equal(new Store(f.dir).data.topics[0].state, 'failed');
@@ -294,7 +264,8 @@ test('a workspace that cannot be prepared fails the start like any start failure
     assert.match(f.store.data.logs.at(-1)!.message, /启动失败.*could not read/);
     delete f.fake.fail.prepare;
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
-    assert.deepEqual([t.state, f.prepared.length], ['ready', 2]);
+    await f.settle();
+    assert.deepEqual([t.state, f.prepared.length], ['open', 2]);
   } finally {
     f.close();
   }
@@ -307,6 +278,7 @@ test('a topic that cannot start for lack of its project fails with the reason, a
     const f = topicFixture(options);
     try {
       await f.send({ messageId: 'om_1', content: 'one' });
+      await f.settle();
       assert.deepEqual([f.store.data.topics[0].state, f.store.data.topics[0].error], ['failed', reason]);
       assert.deepEqual([f.rt.calls, f.prepared], [[], []]);
       assert.deepEqual(
@@ -332,6 +304,7 @@ test("a project that adopted a directory on another machine than the agent confi
       content: '给登录页加验证码 ![image](img_a)',
       resources: [{ type: 'image', fileKey: 'img_a' }],
     });
+    await f.settle();
     const [t] = f.store.data.topics;
     assert.deepEqual(f.naming, [{ prompt: namingPrompt('给登录页加验证码') }]);
     assert.deepEqual(f.prepared, [
@@ -343,9 +316,9 @@ test("a project that adopted a directory on another machine than the agent confi
     ]);
     assert.deepEqual(
       [t.state, t.projectId, t.branch, t.cwd, t.routed, t.machineId],
-      ['ready', 'g', 'feat/add-login', `/ws/g/${t.id}`, true, 'm'],
+      ['open', 'g', 'feat/add-login', `/ws/g/${t.id}`, true, 'm'],
     );
-    assert.deepEqual(f.rt.calls[0], ['start', startOf(t, `/ws/g/${t.id}`)]);
+    assert.deepEqual(starts(f), [startOf(t, `/ws/g/${t.id}`)]);
     assert.deepEqual(f.placed, [['m', `/ws/g/${t.id}`, 'claude', ['helper', 'gone'], f.placed[0][4]]]);
     assert.deepEqual(f.launched, [['m', { kind: 'claude', permissionMode: 'default', dir: `/ws/g/${t.id}` }]]);
     assert.deepEqual(new Store(f.dir).data.topics[0].task, {
@@ -356,6 +329,7 @@ test("a project that adopted a directory on another machine than the agent confi
     assert.equal(f.replies.length, 0);
     // The cheap model is asked once per root message: a reply, and a topic that has to start again after a failure, ask nothing.
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '继续' });
+    await f.settle();
     assert.equal(f.naming.length, 1);
   } finally {
     f.close();
@@ -368,24 +342,23 @@ test('the project of a group that shares a fixed directory or has no repository 
     f.b.defaultProjectId = project.id;
     try {
       await f.send({ messageId: 'om_1', content: '写点东西' });
+      await f.settle();
       const [t] = f.store.data.topics;
-      assert.deepEqual([f.naming, t.branch, t.state], [[], undefined, 'ready'], project.name);
+      assert.deepEqual([f.naming, t.branch, t.state], [[], undefined, 'open'], project.name);
       assert.equal('branch' in (f.prepared[0][1] as Sent), false);
     } finally {
       f.close();
     }
   }
 });
-test('a binding that fixes an agent configuration starts every new topic of its chat as that configuration, without asking the model and whatever the default is; the start log line says the binding fixed it', async () => {
+test('a binding that fixes an agent configuration starts every new topic of its chat as that configuration, without asking the model and whatever the default is', async () => {
   const f = configsFixture({ binding: { agentConfigId: 'c2' } });
   f.fake.model = () => Error('the model must not be asked');
   try {
     await f.send({ messageId: 'om_1', content: '修一下登录页' });
+    await f.settle();
     const [t] = f.store.data.topics;
-    assert.deepEqual([t.state, t.agentConfigId, t.machineId, f.naming.length], ['ready', 'c2', 'n', 0]);
-    assert.deepEqual(startLogs(f), [
-      ['info', `个人助手：已在 machine-c 启动 ${t.agentName}，绑定固定用 Agent 配置「machine-c · Codex」`],
-    ]);
+    assert.deepEqual([t.state, t.agentConfigId, t.machineId, f.naming.length], ['open', 'c2', 'n', 0]);
   } finally {
     f.close();
   }
@@ -396,6 +369,7 @@ test('a topic of a binding that fixes an agent configuration fails, naming it, w
   try {
     f.offline('n');
     await f.send({ messageId: 'om_1', content: '修一下登录页' });
+    await f.settle();
     const [t] = f.store.data.topics;
     assert.deepEqual(
       [t.state, t.error, t.routed, f.naming.length, f.rt.calls, f.prepared],
@@ -408,10 +382,12 @@ test('a topic of a binding that fixes an agent configuration fails, naming it, w
     delete f.rt.hosts.n;
     f.store.data.machines.find((m) => m.id === 'n')!.enabled = false;
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '再试一次' });
+    await f.settle();
     assert.deepEqual([t.state, t.error], ['failed', named]);
     f.store.data.machines.find((m) => m.id === 'n')!.enabled = true;
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: '再试一次' });
-    assert.deepEqual([t.state, t.agentConfigId, f.naming.length], ['ready', 'c2', 0]);
+    await f.settle();
+    assert.deepEqual([t.state, t.agentConfigId, f.naming.length], ['open', 'c2', 0]);
   } finally {
     f.close();
   }
@@ -422,6 +398,7 @@ test('a topic that a member opens in a members chat that fixes a configuration n
   const member = { senderId: 'ou_member', senderName: '赵六' };
   try {
     await f.send({ messageId: 'om_1', content: '查一下报错', ...member });
+    await f.settle();
     const [refused] = f.store.data.topics;
     const named = '这个群固定的 Agent 配置「machine-c · Codex」没有对群成员开放';
     assert.deepEqual([refused.state, refused.error, f.naming.length], ['failed', named, 0]);
@@ -430,9 +407,11 @@ test('a topic that a member opens in a members chat that fixes a configuration n
       [notice(`Agent 启动失败：${named}`)],
     );
     await f.send({ messageId: 'om_2', content: '查一下报错' });
-    assert.deepEqual([f.store.data.topics[1].state, f.store.data.topics[1].agentConfigId], ['ready', 'c2']);
+    await f.settle();
+    assert.deepEqual([f.store.data.topics[1].state, f.store.data.topics[1].agentConfigId], ['open', 'c2']);
     f.store.data.agentConfigs.find((c) => c.id === 'c2')!.openToMembers = true;
     await f.send({ messageId: 'om_3', content: '查一下报错', ...member });
+    await f.settle();
     assert.deepEqual([f.store.data.topics[2].agentConfigId, f.naming.length], ['c2', 0]);
   } finally {
     f.close();
@@ -443,23 +422,22 @@ test('a topic keeps the configuration it started with: once its agent is gone, a
   f.fake.model = () => 'AGENT=machine-c · Codex';
   try {
     await f.send({ messageId: 'om_1', content: '修一下登录页' });
+    await f.settle();
     const [t] = f.store.data.topics;
-    assert.deepEqual([t.state, t.agentConfigId], ['ready', 'c2']);
+    assert.deepEqual([t.state, t.agentConfigId], ['open', 'c2']);
     f.rt.agents.length = 0;
+    await f.poll();
     f.fake.model = () => 'AGENT=machine-b · Claude';
     f.store.data.defaultAgentConfigId = 'c5';
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '继续' });
-    assert.deepEqual([t.state, t.agentConfigId, t.machineId, f.naming.length], ['ready', 'c2', 'n', 1]);
+    await f.settle();
+    assert.deepEqual([t.state, t.agentConfigId, t.machineId, f.naming.length], ['open', 'c2', 'n', 1]);
     assert.deepEqual(
       f.launched.map(([machine, params]) => [machine, (params as Sent).kind]),
       [
         ['n', 'codex'],
         ['n', 'codex'],
       ],
-    );
-    assert.equal(
-      startLogs(f).at(-1)![1],
-      `个人助手：已在 machine-c 启动 ${t.agentName}，Agent 配置「machine-c · Codex」`,
     );
   } finally {
     f.close();
@@ -471,8 +449,9 @@ test('a new topic posts no card of its own into the thread, and a click on the d
   f.b.defaultProjectId = 'g';
   try {
     await f.send({ messageId: 'om_1', content: '做点事' });
+    await f.settle();
     const [t] = f.store.data.topics;
-    assert.deepEqual([t.state, f.replies, f.updated], ['ready', [], []]);
+    assert.deepEqual([t.state, f.replies, f.updated], ['open', [], []]);
     assert.equal('startCard' in t, false);
     const calls = f.rt.calls.length,
       before = JSON.stringify(f.store.data.topics);
@@ -514,13 +493,10 @@ test('the configuration of an agent decides how it is launched: its model, its p
     const f = topicFixture({ config });
     try {
       await f.send({ messageId: 'om_1', content: 'one' });
+      await f.settle();
       assert.deepEqual(f.launched, [['m', { ...params, dir: '~/work' }]], JSON.stringify(config));
       const t = f.store.data.topics[0];
-      assert.deepEqual(
-        f.rt.calls.filter((c) => c[0] === 'start'),
-        [['start', { ...startOf(t, '~/work', command), kind: params.kind }]],
-        JSON.stringify(config),
-      );
+      assert.deepEqual(starts(f), [{ ...startOf(t, '~/work', command), kind: params.kind }], JSON.stringify(config));
     } finally {
       f.close();
     }
@@ -531,6 +507,7 @@ test('a topic passes its project prompt into prepareLaunch when present, and omi
   try {
     f.store.data.projects[0].prompt = '只读，不改代码';
     await f.send({ messageId: 'om_1', content: '查一下状态' });
+    await f.settle();
     assert.deepEqual(f.launched, [
       ['m', { kind: 'claude', permissionMode: 'default', dir: '~/work', prompt: '只读，不改代码' }],
     ]);
@@ -554,6 +531,7 @@ test('a multi-repository project prepends a generated layout line to prepareLaun
   isoWithPrompt.fake.model = () => 'BRANCH=feat/add-layout\n';
   try {
     await isoWithPrompt.send({ messageId: 'om_1', content: '查一下代码' });
+    await isoWithPrompt.settle();
     assert.equal(
       (isoWithPrompt.launched[0][1] as { prompt?: string }).prompt,
       '当前目录下有这些仓库：genvi/、promoter/、promoter_idl/，都在分支 feat/add-layout 上。\n只读，不改代码',
@@ -572,6 +550,7 @@ test('a multi-repository project prepends a generated layout line to prepareLaun
   isoNoPrompt.fake.model = () => 'BRANCH=fix/dup\n';
   try {
     await isoNoPrompt.send({ messageId: 'om_1', content: '修一下' });
+    await isoNoPrompt.settle();
     assert.equal(
       (isoNoPrompt.launched[0][1] as { prompt?: string }).prompt,
       '当前目录下有这些仓库：app/、app-2/，都在分支 fix/dup 上。',
@@ -590,6 +569,7 @@ test('a multi-repository project prepends a generated layout line to prepareLaun
   });
   try {
     await sharedWithPrompt.send({ messageId: 'om_1', content: '看日志' });
+    await sharedWithPrompt.settle();
     assert.equal(
       (sharedWithPrompt.launched[0][1] as { prompt?: string }).prompt,
       '当前目录下有这些仓库：genvi/、promoter/，这个目录由项目的所有运行共用。\n不要改文件',
@@ -606,6 +586,7 @@ test('a multi-repository project prepends a generated layout line to prepareLaun
   });
   try {
     await sharedNoPrompt.send({ messageId: 'om_1', content: '看日志' });
+    await sharedNoPrompt.settle();
     assert.equal(
       (sharedNoPrompt.launched[0][1] as { prompt?: string }).prompt,
       '当前目录下有这些仓库：genvi/、promoter/，这个目录由项目的所有运行共用。',
@@ -619,6 +600,7 @@ test('a multi-repository project prepends a generated layout line to prepareLaun
     const f = topicFixture({ project: { workMode: 'isolated', repos } });
     try {
       await f.send({ messageId: 'om_1', content: '一' });
+      await f.settle();
       assert.equal('prompt' in (f.launched[0][1] as object), false, JSON.stringify(repos));
     } finally {
       f.close();
@@ -628,6 +610,7 @@ test('a multi-repository project prepends a generated layout line to prepareLaun
     });
     try {
       await fWithPrompt.send({ messageId: 'om_1', content: '二' });
+      await fWithPrompt.settle();
       assert.equal((fWithPrompt.launched[0][1] as { prompt?: string }).prompt, '只读', JSON.stringify(repos));
     } finally {
       fWithPrompt.close();
@@ -639,6 +622,7 @@ test('a launch that cannot be prepared fails the start before the agent is start
   try {
     f.fake.fail.launch = Error('~/.claude.json 写不进去');
     await f.send({ messageId: 'om_1', content: 'one' });
+    await f.settle();
     const t = f.store.data.topics[0];
     assert.deepEqual([t.state, t.error], ['failed', '~/.claude.json 写不进去']);
     assert.deepEqual([f.rt.calls, f.prepared.length], [[], 1]);
@@ -649,6 +633,7 @@ test('a launch that cannot be prepared fails the start before the agent is start
     delete f.fake.fail.launch;
     f.config.permissionMode = 'auto';
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
+    await f.settle();
     assert.deepEqual(startCommands(f), [['--permission-mode', 'auto']]);
   } finally {
     f.close();
@@ -658,13 +643,15 @@ test("the topics of a binding of an older version keep the directory they starte
   const f = topicFixture();
   try {
     await f.send({ messageId: 'om_1', content: 'one' });
+    await f.settle();
     const [t] = f.store.data.topics;
     delete t.routed;
     t.cwd = '~/old';
     t.state = 'failed';
     f.prepared.length = 0;
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'again' });
-    assert.deepEqual([t.state, t.cwd, f.prepared, f.naming], ['ready', '~/old', [], []]);
+    await f.settle();
+    assert.deepEqual([t.state, t.cwd, f.prepared, f.naming], ['open', '~/old', [], []]);
     assert.equal(f.rt.calls.filter((c) => c[0] === 'start').at(-1)?.[1].cwd, '~/old');
   } finally {
     f.close();
@@ -675,67 +662,60 @@ test("right before a new topic starts its agent, Bridge's skills are placed for 
     const f = topicFixture({ config: { kind } });
     try {
       await f.send({ messageId: 'om_1', content: 'one' });
+      await f.settle();
       await f.send({ messageId: 'om_2', content: 'two' });
+      await f.settle();
       await f.topics.begin(allowed, f.b, 'om_root', { title: '报告', msg: { messageId: 'om_root', content: '写报告' } })
         .delivered;
       await f.send({ messageId: 'om_3', rootId: 'om_1', content: 'three' });
-      const starts = f.rt.calls.flatMap((c, i) => (c[0] === 'start' ? [i] : []));
-      assert.equal(starts.length, 3);
+      await f.settle();
+      const startIndexes = f.rt.calls.flatMap((c, i) => (c[0] === 'start' ? [i] : []));
+      assert.equal(startIndexes.length, 3);
       assert.deepEqual(
         f.placed,
-        starts.map((i) => ['m', '~/work', kind, [], i]),
+        startIndexes.map((i) => ['m', '~/work', kind, [], i]),
         kind,
       );
-      assert.deepEqual(skillLogs(f), []);
     } finally {
       f.close();
     }
   }
 });
-test("a placement of skills that fails is only logged, and the topic starts and prompts its agent as usual; same-name skills that are not Bridge's are logged as left alone", async () => {
+test("a placement of skills that fails, or that leaves same-name skills that are not Bridge's alone, does not keep the topic from starting and prompting its agent, and the thread hears nothing of it", async () => {
   const f = topicFixture(),
     raw = "mkdir: cannot create directory '/home/u/work/.claude': Permission denied";
   try {
     f.fake.placing = Error(raw);
     await f.send({ messageId: 'om_1', content: 'one' });
-    assert.equal(f.store.data.topics[0].state, 'ready');
-    assert.deepEqual(f.rt.calls.at(-1), ['prompt', { agent: 'a1', text: 'one' }]);
+    await f.settle();
+    assert.equal(f.store.data.topics[0].state, 'open');
+    assert.deepEqual(f.prompts('a1'), ['one']);
     assert.deepEqual(f.replies, []);
     f.fake.placing = ['/home/u/work/.claude/skills/bridge-schedule'];
     await f.send({ messageId: 'om_2', content: 'two' });
-    assert.equal(f.store.data.topics[1].state, 'ready');
-    assert.deepEqual(skillLogs(f), [
-      ['error', `个人助手：未能在 ~/work 放置 skill，${raw}`],
-      ['info', '个人助手：/home/u/work/.claude/skills/bridge-schedule 已存在同名 skill，不是 Bridge 写入的，未改动'],
-    ]);
+    await f.settle();
+    assert.equal(f.store.data.topics[1].state, 'open');
+    assert.deepEqual(f.prompts('a2'), ['two']);
+    assert.deepEqual(f.replies, []);
   } finally {
     f.close();
   }
 });
-test('a topic whose named agent is gone is closed with one notice, and the messages that follow start it again in a new agent, which they are prompted to', async () => {
-  const f = topicFixture();
+test('a topic whose agent was replaced by another one under its reference loses the turn it was on with one notice, and the messages that follow start a new agent, which they are prompted to', async () => {
+  const f = await readyTopic();
   try {
-    await f.send({ messageId: 'om_1', content: 'one' });
-    const [t] = f.store.data.topics;
+    const t = f.t;
     // Another agent took the reference, which the topic does not hold: it reports no claim.
     f.rt.agents.splice(0, 1, listed('a1', { name: 'someone-else' }));
+    await f.poll();
+    assert.equal(f.replies.length, 1);
     f.rt.calls.length = 0;
-    f.replies.length = 0;
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: 'three' });
-    assert.deepEqual(
-      f.rt.calls.slice(0, 2).map((c) => c[0]),
-      ['list', 'start'],
-    );
-    assert.deepEqual(
-      f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1]),
-      [
-        { agent: 'a2', text: 'two' },
-        { agent: 'a2', text: 'three' },
-      ],
-    );
-    assert.deepEqual([t.state, t.endedAt, f.rt.calls.filter((c) => c[0] === 'start').length], ['ready', undefined, 1]);
-    assert.deepEqual(f.replies, []);
+    await f.settle();
+    assert.equal(starts(f).length, 1);
+    assert.deepEqual(f.prompts('a2'), ['two', 'three']);
+    assert.deepEqual([t.state, t.endedAt, f.replies.length], ['open', undefined, 1]);
   } finally {
     f.close();
   }
@@ -747,6 +727,7 @@ test('a failed start marks the topic failed with a notice that carries no error 
       throw coded('runtime_refused', 'agent target pane w1:p1 has no live terminal');
     };
     await f.send({ messageId: 'om_1', content: 'one' });
+    await f.settle();
     const t = f.store.data.topics[0];
     assert.deepEqual([t.state, t.error], ['failed', 'agent target pane w1:p1 has no live terminal']);
     assert.equal(new Store(f.dir).data.topics[0].state, 'failed');
@@ -759,22 +740,20 @@ test('a failed start marks the topic failed with a notice that carries no error 
       f.rt.calls.some((c) => c[0] === 'prompt'),
       false,
     );
-    f.rt.calls.length = 0;
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
-    assert.deepEqual(f.rt.calls, [
-      ['start', startOf(t)],
-      ['claim', { agent: 'a1' }],
-      ['prompt', { agent: 'a1', text: 'two' }],
-    ]);
-    assert.deepEqual([t.state, t.error, t.agent, f.store.data.topics.length], ['ready', '', 'a1', 1]);
+    await f.settle();
+    assert.deepEqual(starts(f).slice(1), [startOf(t)]);
+    assert.deepEqual(f.prompts('a1'), ['two']);
+    assert.deepEqual([t.state, t.error, refOf(f, t), f.store.data.topics.length], ['open', '', 'a1', 1]);
   } finally {
     f.close();
   }
 });
-test('a topic whose only configuration is on a disconnected machine fails without calling its runtime, and says that no configuration can run it; a topic that started there before fails the same way as its own machine', async () => {
+test('a topic whose only configuration is on a disconnected machine fails without calling its runtime, and says that no configuration can run it', async () => {
   const f = topicFixture({ machine: { enabled: false } });
   try {
     await f.send({ messageId: 'om_1', content: 'one' });
+    await f.settle();
     assert.deepEqual(
       [f.rt.calls, f.store.data.topics[0].state, f.store.data.topics[0].error, f.replies.map((r) => r[3])],
       [
@@ -784,25 +763,18 @@ test('a topic whose only configuration is on a disconnected machine fails withou
         [notice('能用的 Agent 配置所在的机器都不在线，话题没有启动，请稍后重发消息。')],
       ],
     );
-    // A topic that started there and ended keeps its configuration: it does not start again while the machine is disconnected.
-    const t = f.store.data.topics[0];
-    Object.assign(t, { state: 'closed', routed: true, agentConfigId: 'c', machineId: 'm' });
-    f.replies.length = 0;
-    await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
-    assert.deepEqual(
-      [f.rt.calls, t.state, t.error, f.replies.map((r) => r[3])],
-      [[], 'failed', '机器连接已停用', [notice('启动失败，请在 Bridge 管理台查看原因')]],
-    );
   } finally {
     f.close();
   }
 });
-test('while the client of its machine is offline, a new topic does not start and says so in its thread, also when the client goes offline while the topic starts, and the next message retries it; a message to a ready topic is not prompted and gets the notice of the machine', async () => {
+test('while the client of its machine is offline, a new topic that no configuration can run fails and says so; a topic whose start meets the offline client keeps its message and starts by itself once the machine is back; a message to an open topic waits for the machine, the thread says so once, and it goes to the agent when the machine is back', async () => {
   const f = topicFixture(),
-    offline = coded('client_offline', '机器 machine-b 离线：它的 Bridge 客户端没有连上');
+    offline = coded('client_offline', '机器 machine-b 离线：它的 Bridge 客户端没有连上'),
+    waiting = notice('机器 machine-b 暂时不在线，这条消息先留着，机器连上后会自动交给 Agent，不用重发。');
   try {
     f.rt.down = offline;
     await f.send({ messageId: 'om_1', content: 'one' });
+    await f.settle();
     const t = f.store.data.topics[0];
     assert.deepEqual([t.state, t.error], ['failed', '能用的 Agent 配置所在的机器都不在线']);
     assert.deepEqual(
@@ -813,64 +785,78 @@ test('while the client of its machine is offline, a new topic does not start and
     f.fake.fail.prepare = offline;
     f.replies.length = 0;
     await f.send({ messageId: 'om_1b', rootId: 'om_1', content: 'one again' });
-    assert.deepEqual([t.state, t.error], ['failed', offline.message]);
+    await f.settle();
+    assert.deepEqual([t.state, t.error], ['starting', offline.message]);
     assert.deepEqual(
       f.replies.map((r) => r[3]),
-      [notice('机器 machine-b 离线：它的 Bridge 客户端没有连上。话题没有启动，请稍后重发消息')],
+      [waiting],
     );
+    // Another try that meets the offline client does not say it again.
+    await f.tick();
+    assert.equal(f.replies.length, 1);
     delete f.fake.fail.prepare;
+    await f.tick();
+    assert.equal(t.state, 'open');
+    assert.deepEqual(f.prompts('a1'), ['one again']);
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
-    assert.equal(t.state, 'ready');
+    await f.settle();
+    assert.deepEqual(f.prompts('a1'), ['one again', 'two']);
     f.rt.down = offline;
     f.replies.length = 0;
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: 'three' });
+    await f.settle();
     assert.deepEqual(
       f.replies.map((r) => r[3]),
-      [notice('机器 machine-b 离线：它的 Bridge 客户端没有连上。这条消息没有发给 Agent，请稍后重发')],
+      [waiting],
     );
-    assert.equal(t.state, 'ready');
-    assert.deepEqual(
-      f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text),
-      ['two'],
-    );
+    assert.equal(t.state, 'open');
+    assert.deepEqual((await f.sessions.get(t.session!)).queued, ['msg:om_3']);
+    delete f.rt.down;
+    await f.tick();
+    assert.deepEqual((await f.sessions.get(t.session!)).queued, []);
+    assert.equal(f.prompts('a1').at(-1), 'three');
+    assert.equal(f.replies.length, 1);
   } finally {
     f.close();
   }
 });
-test('a topic whose agent waits for a confirmation once it started, such as a trust prompt, is ready and claimed: the prompt that meets the blocked agent sends a notice; another prompt error is logged and the thread says that the message did not go to the agent', async () => {
+test('a topic whose agent waits for a confirmation once it started, such as a trust prompt, is open and claimed: the message waits, and once two polls see the agent blocked the thread says to open its terminal; a prompt that fails otherwise gets the thread a notice that the message did not go to the agent', async () => {
   const f = topicFixture();
   try {
     f.rt.on.prompt = () => {
       throw coded('agent_blocked', 'agent a1 is blocked and requires interactive input');
     };
     await f.send({ messageId: 'om_1', content: 'one' });
-    assert.deepEqual(
-      f.rt.calls.map((c) => c[0]),
-      ['start', 'claim', 'prompt', 'list'],
-    );
+    await f.settle();
     assert.equal(f.rt.agents[0].claimed, true);
     const t = f.store.data.topics[0];
-    assert.equal(t.state, 'ready');
+    assert.equal(t.state, 'open');
+    assert.deepEqual(f.replies, []);
+    const agent = f.agentOf('a1');
+    Object.assign(agent, { status: 'blocked', stateSeq: agent.stateSeq + 1 });
+    await f.poll();
+    await f.poll();
     assert.deepEqual(
       f.replies.map((r) => r[3]),
-      [notice(`Agent ${t.agentName} 正在等待确认，请到终端里打开它，处理后重发这条消息`)],
+      [notice(`Agent ${agentNameOf(t)} 正在终端里等待操作，请到终端里打开它处理`)],
     );
+  } finally {
+    f.close();
+  }
+});
+test('a prompt that the runtime refuses for a reason of its own gets the thread a notice that the message did not go to the agent, and the topic stays open', async () => {
+  const f = await readyTopic();
+  try {
     f.rt.on.prompt = () => {
       throw coded('runtime_refused', 'pty closed');
     };
-    f.replies.length = 0;
-    const logs = f.store.data.logs.length;
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
+    await f.settle();
     assert.deepEqual(
       f.replies.map((r) => r[3]),
-      [notice('消息没有发给 Agent：pty closed')],
+      [notice(`Agent ${agentNameOf(f.t)} 没有开始处理这条消息，可能没有收到。它一直没有回复的话，请重发这条消息`)],
     );
-    assert.equal(f.rt.calls.filter((c) => c[0] === 'prompt').length, 2);
-    assert.equal(f.store.data.topics[0].state, 'ready');
-    const errors = f.store.data.logs.slice(logs);
-    assert.equal(errors.length, 1);
-    assert.equal(errors[0].level, 'error');
-    assert.match(errors[0].message, /pty closed/);
+    assert.equal(f.t.state, 'open');
   } finally {
     f.close();
   }
@@ -884,12 +870,14 @@ test('the agent of a topic is claimed while the topic is still starting, after i
       return run(params);
     };
     await f.send({ messageId: 'om_1', content: 'one' });
+    await f.settle();
     assert.deepEqual(during, ['starting', ['a1']]);
-    assert.equal(f.store.data.topics[0].state, 'ready');
+    assert.equal(f.store.data.topics[0].state, 'open');
     f.rt.on.claim = () => {
       throw coded('agent_not_found', 'no agent a2');
     };
     await f.send({ messageId: 'om_2', content: 'two' });
+    await f.settle();
     const t = f.store.data.topics[1];
     assert.deepEqual([t.state, t.error], ['failed', 'no agent a2']);
     assert.equal(f.rt.calls.filter((c) => c[0] === 'prompt').length, 1);

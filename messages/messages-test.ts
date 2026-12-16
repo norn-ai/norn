@@ -78,7 +78,7 @@ const policy: Policy = {
   deliver: (_t, _o, target) => ('sink' in target && target.sink === 'as-owner' ? 'approve' : 'allow'),
   end: () => 'allow',
 };
-// A ready topic with only the fields Messages reads; it has no task yet.
+// An open topic with only the fields Messages reads; it has no task yet.
 function makeTopic(): Topic {
   return {
     id: 't',
@@ -87,13 +87,11 @@ function makeTopic(): Topic {
     chatId: 'oc_topic',
     rootId: 'om_root',
     machineId: 'agent',
-    agent: 'pane',
-    agentName: 'agent',
+    session: 'session-t',
     title: '话题',
-    state: 'ready',
+    state: 'open',
     error: '',
     messageIds: [],
-    replySeq: 0,
     reactions: [],
     cards: [],
     createdAt: now,
@@ -144,7 +142,7 @@ function fixture(
     if (method === 'ownerDocAccess') return { docs: [doc] };
     throw Error('未预料的调用：' + method);
   };
-  const caller = options.caller ?? (async () => topic),
+  const caller = options.caller ?? (() => topic),
     queue: Deps['topics']['queue'] = <T>(_t: Topic, task: () => T | Promise<T>) => Promise.resolve(task());
   const call = fakeCall(async (machine, method, params) => {
     calls.push({ machine, method, params });
@@ -184,17 +182,25 @@ function fixture(
     }
     return t.taskId;
   };
-  const hold: Deps['handovers']['hold'] = (t, { key, text }) => {
-    held.push({ topic: t.id, key, text });
-    return { created: true, pending: held.length };
+  // What the agent of a topic is told waits for it as an input of its session, under the id that the caller gives it (see Topics.tell).
+  const tell: Deps['topics']['tell'] = async (t, { id, text }) => {
+    held.push({ topic: t.id, key: id, text });
+    return true;
   };
   const deps: Deps = {
     tasks,
     judgments,
     ...(options.judge && { judge: { timeoutMs: 300000 } }),
-    topics: { caller, queue, task, post, openedByOwner: () => !options.memberOpened },
+    topics: {
+      caller,
+      queue,
+      task,
+      post,
+      tell,
+      residentSessions: { tell: async () => {} } as unknown as Deps['topics']['residentSessions'],
+      openedByOwner: () => !options.memberOpened,
+    },
     ownerOf: options.agentOwner ?? (() => undefined),
-    handovers: { hold },
     app: () => app,
     owner: ownerOf,
     channel: () => options.channel ?? channelName,
@@ -303,7 +309,7 @@ test('call rejects an unknown operation and a non-object request before looking 
 test('an agent outside a live topic is refused with the caller error unchanged', async (t) => {
   const reason = '这个 Agent 不属于任何进行中的飞书话题：norn message 只能由飞书话题里的 Agent 运行';
   const f = fixture({
-    caller: async () => {
+    caller: () => {
       throw Error(reason);
     },
   });
@@ -1925,7 +1931,15 @@ test('the agent is told how each decided draft ended, but not about its own with
     ].sort(),
   );
   assert.deepEqual(new Set(f.held.map((h) => h.topic)), new Set(['t']));
+  // Each outcome is an input of its own, under an id that says how the draft ended and which one it was.
   assert.equal(new Set(f.held.map((h) => h.key)).size, 4);
+  assert.deepEqual(f.held.map((h) => h.key.split(':')[0]).sort(), [
+    'draft-confirmed',
+    'draft-dropped',
+    'draft-edited',
+    'draft-judge',
+  ]);
+  assert.ok(f.held.every((h) => /^draft-[a-z]+:.+/.test(h.key)));
 });
 test('a failed send is told to the agent with its reason, and a draft of a topic whose agent is gone is not', async (t) => {
   const f = fixture({ judge: true });

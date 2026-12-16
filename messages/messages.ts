@@ -5,13 +5,11 @@ import { fits, notice } from '../feishu/message-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
 import { askRefusal } from '../asks/asks.ts';
 import { callerRef } from '../sessions/owners.ts';
-import { takesHandovers } from '../topics/agent-status.ts';
 import { ownerChats } from '../topics/owner-chat.ts';
 import type { Store, Call } from '../store/core.ts';
 import type { Judgments, DraftRow } from './draft-judgments.ts';
 import type { App, Machine, Topic, Mention } from '../store/state.ts';
 import type { Topics } from '../topics/topics.ts';
-import type { Handovers } from '../topics/handovers.ts';
 import type { OwnerLookup } from '../sessions/owners.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Click } from '../feishu/request-cards.ts';
@@ -80,10 +78,9 @@ export type MessageOps = { [K in Op]: { request: MessageRequest; answer: Answers
 // is the clock; prefix says whether the text of a draft goes out behind the agent prefix (see agentPrefixFrom).
 type Deps = {
   tasks: Tasks;
-  topics: Pick<Topics, 'caller' | 'queue' | 'task' | 'openedByOwner' | 'post'>;
+  topics: Pick<Topics, 'caller' | 'queue' | 'task' | 'openedByOwner' | 'post' | 'tell' | 'residentSessions'>;
   // Who holds an agent (see sessions/owners.ts).
   ownerOf: OwnerLookup;
-  handovers: Pick<Handovers, 'hold'>;
   judgments: Judgments;
   judge?: { timeoutMs: number };
   app: (id: string) => App;
@@ -490,7 +487,7 @@ export class Messages {
       this.store.log('消息', `以 ${(d.receipt as Sent).owner} 的身份发到 ${to.chatName}：${clip(text, 40)}`);
       if (judged?.state === 'sent' && !t.deliveryCards?.[d.id]) await this.postRecord(t, d);
       else await this.draw(t, d, 'sent');
-      this.tell(t, d, judged?.state === 'sent' ? 'judge' : this.edited(d) ? 'edited' : 'confirmed');
+      void this.tell(t, d, judged?.state === 'sent' ? 'judge' : this.edited(d) ? 'edited' : 'confirmed');
     } else if (r.type === 'delivery.failed') {
       this.store.log('消息', `未能发到 ${to.chatName}：${d.error}`, 'error');
       // The judgment sent it and the send failed: the owner has to decide now, with the pending card that shows why.
@@ -498,10 +495,10 @@ export class Messages {
         this.deps.judgments.setState(d.id, 'asking');
         await this.ask(this.deps.judgments.get(d.id)!);
       } else await this.draw(t, d, 'pending');
-      this.tell(t, d, 'failed');
+      void this.tell(t, d, 'failed');
     } else if (r.type === 'delivery.rejected') {
       await this.draw(t, d, r.data.decision === 'withdrawn' ? 'withdrawn' : 'dropped');
-      if (r.data.decision === 'rejected' && r.data.note !== 'card refused') this.tell(t, d, 'dropped');
+      if (r.data.decision === 'rejected' && r.data.note !== 'card refused') void this.tell(t, d, 'dropped');
     }
   }
   // What reply and send add to their answer when the draft of topic t is held for the judgment, which tells the agent that a judge decides
@@ -665,12 +662,11 @@ export class Messages {
     const output = this.deps.tasks.get(d.task).outputs.find((o) => o.id === d.output);
     return (d.body as Body).text !== (output?.body as Body | undefined)?.text;
   }
-  // Tells the agent of topic t how draft d ended, with the judgment on: via Handovers.hold with its own thread notice so a normal topic
-  // keeps hold's delivery (even if the task already ended) and key dedupe without Feishu digest framing, and a resident session gets it
-  // in its inbox as a notice. A non-resident topic that takes nothing (see takesHandovers), its agent gone, has nobody to tell; one whose
-  // agent exited idle keeps it and starts the agent again for it.
-  tell(t: Topic, d: Delivery, how: 'judge' | 'confirmed' | 'edited' | 'dropped' | 'failed') {
-    if (!this.deps.judge || (!t.resident && !takesHandovers(t))) return;
+  // Tells the agent of topic t how draft d ended, with the judgment on: an input of its session under draft-<how>:<delivery id>, which waits
+  // until the agent is free (see Topics.tell); the resident gets it whether its session is open or not (see ResidentSessions.tell). A topic
+  // without an open session has nobody to tell, and is not started again for it. Never rejects.
+  async tell(t: Topic, d: Delivery, how: 'judge' | 'confirmed' | 'edited' | 'dropped' | 'failed') {
+    if (!this.deps.judge || t.going || (!t.resident && t.state !== 'open')) return;
     const to = (d.target as { to: Address }).to;
     const ended = {
       judge: '助手判断后直接发出了',
@@ -679,12 +675,11 @@ export class Messages {
       dropped: '所有者没有发',
       failed: `发送失败（${clip(String(d.error), 100)}），等所有者处理`,
     }[how];
+    const input = { id: `draft-${how}:${d.id}`, text: `[Bridge] 你起草发到「${to.chatName}」的消息：${ended}` };
+    const b = this.store.data.bindings.find((x) => x.id === t.bindingId);
     try {
-      this.deps.handovers.hold(t, {
-        key: `draft-${how}:${d.id}`,
-        text: `[Bridge] 你起草发到「${to.chatName}」的消息：${ended}`,
-        notice: '已把草稿的处理结果交给 Agent',
-      });
+      if (t.resident && b) await this.deps.topics.residentSessions.tell(b, input);
+      else await this.deps.topics.tell(t, input);
     } catch (e) {
       this.store.log('消息', `草稿的结果没有告诉 Agent：${brief(e)}`, 'error');
     }

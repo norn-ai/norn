@@ -11,15 +11,13 @@ import { ApiKnowledge } from './api-knowledge.ts';
 import { AgentKnowledge } from './agent-knowledge.ts';
 import { Store } from '../store/core.ts';
 import { normalizeProject, saveProject } from '../topics/projects.ts';
-import { startAgentSession } from '../topics/agent-start.ts';
-import { projectLaunchPrompt } from '../capabilities/agent-spec.ts';
+import { AgentSpecs, projectLaunchPrompt } from '../capabilities/agent-spec.ts';
 import { launchMethods } from '../machines/launch.ts';
-import { Topics } from '../topics/topics.ts';
-import { Schedules } from '../schedules/schedules.ts';
+import { PolledRuntimes } from '../machines/polled-runtime.ts';
 import { ownerLookup } from '../sessions/owners.ts';
-import { Tasks } from '../tasks/task-core.ts';
 import { fakeRuntimes } from '../testing/fake-runtime.ts';
 import { machineRuntime } from '../machines/machine-runtime.ts';
+import { agentTasksOf, daily, refOf, scheduleFixture } from '../testing/fixtures.ts';
 import type { App, Binding, Machine, Schedule, Topic } from '../store/state.ts';
 
 function tempDb() {
@@ -765,13 +763,11 @@ function agentFixture() {
     chatId: binding.chatId,
     rootId: 'om_root',
     machineId: machine.id,
-    agent: 'pane-topic',
-    agentName: 'agent-1',
     title: '排查发布问题',
-    state: 'ready',
+    state: 'open',
+    session: 't1',
     error: '',
     messageIds: ['om_root', 'om_latest'],
-    replySeq: 0,
     reactions: [],
     cards: [],
     createdAt: 1000,
@@ -810,17 +806,16 @@ function agentFixture() {
   store.data.schedules.push(schedule);
 
   const handler = new AgentKnowledge(store, ks, {
-    // The topics hold their agents first, then the runs of the schedules, as in the composition root (see server.ts). The session of the
-    // run of s1 holds the agent pane-schedule.
+    // The session of the topic holds the agent pane-topic, and the session of the run of s1 the agent pane-schedule, as the composition
+    // root finds them (see server.ts).
     ownerOf: (machineId, ref) => {
-      const t = store.data.topics.find((x) => x.machineId === machineId && x.agent === ref && x.state === 'ready');
-      if (t) return { kind: 'topic', topicId: t.id };
+      if (machineId === machine.id && ref === 'pane-topic') return { kind: 'topic', topicId: 't1' };
       if (machineId === machine.id && ref === 'pane-schedule')
         return { kind: 'schedule-run', scheduleId: 's1', run: 1 };
       return undefined;
     },
-    liveTopic: async (owner) =>
-      owner?.kind === 'topic' ? store.data.topics.find((t) => t.id === owner.topicId) : undefined,
+    topicOf: (owner) =>
+      owner?.kind === 'topic' ? store.data.topics.find((t) => t.id === owner.topicId && t.state === 'open') : undefined,
     activeRun: (owner) =>
       owner?.kind === 'schedule-run' ? store.data.schedules.find((s) => s.id === owner.scheduleId) : undefined,
     askOf: () => undefined,
@@ -1260,7 +1255,7 @@ test('server.ts enforces HTTP auth on console and import knowledge APIs and body
   }
 });
 
-test('startAgentSession delivers knowledge base launch prompt through real prepareLaunch for claude, codex, and agy (including resume, empty, and near-4000-char owner prompt)', async () => {
+test('the agent specs deliver the knowledge base launch prompt through real prepareLaunch for claude, codex, and agy (including resume, empty, and near-4000-char owner prompt)', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-kb-launch-'));
   const home = path.join(dir, 'home');
   fs.mkdirSync(home, { recursive: true });
@@ -1282,7 +1277,6 @@ test('startAgentSession delivers knowledge base launch prompt through real prepa
       },
       ownerActor,
     );
-
     const longOwnerPrompt = '规'.repeat(3990);
     const project = saveProject(
       store,
@@ -1292,58 +1286,60 @@ test('startAgentSession delivers knowledge base launch prompt through real prepa
     const emptyProject = saveProject(store, { name: '无库项目', repos: [] }, ks.baseNames());
 
     const machine: Machine = { id: 'm1', name: 'worker-a', enabled: true };
-    const binding: Binding = {
-      id: 'b1',
-      name: '研发群',
-      appId: 'a1',
-      chatId: 'oc_1',
-      chatType: 'group',
-      requireMention: true,
-      enabled: true,
-      defaultProjectId: project.id,
-    };
+    // The runtime is the in-memory one of the tests, which records the command line of each start; the launch is the real one of the client,
+    // which writes the files that carry the prompt into the home and the working directory of the test.
+    const fake = fakeRuntimes();
+    const runtime = machineRuntime(((m, method, params) =>
+      (fake.client(m.id) as Record<string, (p: unknown) => Promise<unknown>>)[method](params)) as Parameters<
+      typeof machineRuntime
+    >[0]);
+    let receivedPrompt: string | undefined;
+    let workDir = dir;
+    const runtimes = new PolledRuntimes({
+      runtime,
+      prepareLaunch: async (_m, params) => {
+        receivedPrompt = params.prompt;
+        return launchMethods({ ...cleanEnv, HOME: home }).prepareLaunch({ ...params, timeoutMs: 60000 });
+      },
+      machine: () => machine,
+      database: path.join(dir, 'state', 'runtimes.db'),
+    });
+    const agentSpecs = new AgentSpecs({
+      prepareWorkspace: async () => ({ dir: workDir }),
+      removeWorkspace: async () => ({ branchKept: false }),
+      placeSkills: async () => [],
+      knowledgeForProject: (p) =>
+        ks.basesForProject(p).map(({ name, description, activeCount }) => ({ name, description, activeCount })),
+      machine: () => machine,
+      project: (id) => store.data.projects.find((x) => x.id === id),
+    });
 
     const runOne = async (kind: 'claude' | 'codex' | 'agy', proj: typeof project, opts: { resume?: string } = {}) => {
-      const workDir = path.join(dir, `ws-${kind}-${proj.name}-${opts.resume ? 'resume' : 'new'}`);
+      workDir = path.join(dir, `ws-${kind}-${proj.name}-${opts.resume ? 'resume' : 'new'}`);
       fs.mkdirSync(workDir, { recursive: true });
-      const startedCommands: string[][] = [];
-      let receivedPrompt: string | undefined;
-      await startAgentSession(
-        store,
-        {
-          runtime: {
-            start: async (_m: Machine, start: { command: string[] }) => {
-              startedCommands.push(start.command);
-              return `pane-${kind}`;
-            },
-            claim: async () => {},
-          } as unknown as Parameters<typeof startAgentSession>[1]['runtime'],
-          prepareWorkspace: async () => ({ dir: workDir }),
-          prepareLaunch: async (_m, params) => {
-            receivedPrompt = params.prompt;
-            return launchMethods({ ...cleanEnv, HOME: home }).prepareLaunch({ ...params, timeoutMs: 60000 });
-          },
-          knowledgeForProject: (p) =>
-            ks.basesForProject(p).map(({ name, description, activeCount }) => ({ name, description, activeCount })),
-        },
-        {
-          machine,
-          binding,
-          config: {
-            id: `c-${kind}`,
-            name: kind,
-            machineId: machine.id,
-            kind,
-            ...(kind === 'claude' && { permissionMode: 'default' }),
-          },
-          project: proj,
-          workspaceId: `t-${kind}`,
-          agentName: `agent-${kind}`,
-          title: '启动测试',
-          ...(opts.resume && { resume: { id: opts.resume, dir: workDir } }),
-        },
-      );
-      return { workDir, startedCommands, receivedPrompt };
+      receivedPrompt = undefined;
+      const config = {
+        id: `c-${kind}`,
+        name: kind,
+        machineId: machine.id,
+        kind,
+        ...(kind === 'claude' && { permissionMode: 'default' as const }),
+      };
+      const { start } = await agentSpecs.agentSpec(config, {
+        project: proj.id,
+        workspace: `t-${kind}`,
+        title: '启动测试',
+        group: '飞书 · 研发群',
+      });
+      const before = fake.calls.filter((c) => c[0] === 'start').length;
+      await runtimes.of(machine.id).start({ ...start, ...(opts.resume && { resume: opts.resume }) });
+      const startedCommands = fake.calls.filter((c) => c[0] === 'start').map((c) => c[1].command as string[]);
+      assert.equal(startedCommands.length, before + 1);
+      return {
+        workDir,
+        startedCommands: [startedCommands.at(-1)!],
+        receivedPrompt: receivedPrompt as string | undefined,
+      };
     };
 
     // 1. Claude (with near-4000-char owner prompt): writes prompt file and passes --append-system-prompt-file.
@@ -1384,266 +1380,95 @@ test('startAgentSession delivers knowledge base launch prompt through real prepa
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
-
-test('AgentKnowledge with real Lifecycle.alive and the owner lookup of the composition root handles dead topic, bound schedule run, and cron run without triggerMessages', async () => {
+test('AgentKnowledge over the real topics and schedules and the owner lookup of the composition root handles a closed topic, a schedule run bound to a topic, and a cron run without triggerMessages', async () => {
   const db = tempDb();
+  const f = scheduleFixture();
   try {
-    const store = new Store(db.dir);
     const ks = new KnowledgeStore(db.path);
-    const tasks = new Tasks(db.path, {
-      sinks: {},
-      policy: { deliver: () => 'allow', end: () => 'allow' },
-      now: Date.now,
-    });
-    const fake = fakeRuntimes();
-    const runtime = machineRuntime(((m, method, params) =>
-      (fake.client(m.id) as Record<string, (p: unknown) => Promise<unknown>>)[method](params)) as Parameters<
-      typeof machineRuntime
-    >[0]);
-
-    const machine: Machine = { id: 'm1', name: 'worker-a', enabled: true };
-    const app: App = {
-      id: 'a1',
-      name: '助手',
-      appId: 'cli_a',
-      appSecret: 'sec',
-      domain: 'feishu',
-      allowedUsers: ['ou_owner'],
-      enabled: true,
-      verifiedAt: 1,
-    };
     ks.saveBase({ name: '研发库', description: '项目库', shared: false });
-    const project = saveProject(store, { name: '项目', repos: [], knowledgeBases: ['研发库'] }, ks.baseNames());
-    const binding: Binding = {
-      id: 'b1',
-      name: '研发群',
-      appId: app.id,
-      chatId: 'oc_1',
-      chatType: 'group',
-      requireMention: true,
-      enabled: true,
-      defaultProjectId: project.id,
-    };
-    store.data.machines.push(machine);
-    store.data.apps.push(app);
-    store.data.bindings.push(binding);
-
-    const topics = new Topics(store, {
-      ownerOf: (machineId, ref) => ownerOf(machineId, ref),
-      // No session of the resident agent opens here, so nothing reads what waits on the owner.
-      waiting: async () => ({ onOwner: { items: [], more: 0 }, ownerOn: { items: [], more: 0 } }),
-      runtime,
-      tasks,
-      storeFile: async () => '',
-      removeDirectory: async () => {},
-      askModel: async () => '',
-      prepareWorkspace: async () => ({ dir: db.dir }),
-      removeWorkspace: async () => ({ branchKept: false }),
-      prepareLaunch: async () => ({ args: [], resumed: false }),
-      placeSkills: async () => [],
-      machine: () => machine,
-      online: () => true,
-      app: () => app,
-      reply: async () => 'om_reply',
-      quote: async () => 'om_quote',
-      send: async () => 'om_send',
-      updateCard: async () => {},
-      react: async () => 'r1',
-      unreact: async () => {},
-      request: async () => ({}),
-      download: async () => ({ body: Buffer.alloc(0), type: 'text/plain' }),
-      threadMessages: async () => ({ messages: [], truncated: false }),
-      replyChain: async () => ({ root: undefined, messages: [], truncated: false }),
-      message: async () => undefined,
-      members: async () => [],
-    });
-
-    // The sessions of the runs of the schedules below hold their agents, which runLabels gives the labels of their sessions by reference (see
-    // Schedules.holding); nothing else is asked of the sessions or of the agent specs here.
-    const runLabels = new Map<string, Record<string, string>>();
-    const notHere = async () => {
-      throw Error('not used in this test');
-    };
-    const sessions = {
-      open: notHere,
-      subscribe: notHere,
-      send: notHere,
-      close: notHere,
-      list: notHere,
-      settled: async () => {},
-      consume: () => () => {},
-      forget: notHere,
-      holding: (_machineId: string, ref: string) => {
-        const labels = runLabels.get(ref);
-        return labels && { session: 'session-' + ref, labels };
-      },
-    };
-    const schedules = new Schedules(store, {
-      topics,
-      lifecycle: topics.lifecycle,
-      sessions,
-      agents: { agentSpec: notHere, removeWorkspace: async () => {} },
-      askModel: async () => '',
-      machine: () => machine,
-      online: () => true,
-      app: () => app,
-      send: async () => 'om_send',
-      members: async () => [],
-    });
-
+    f.project.knowledgeBases = ['研发库'];
+    // The topics hold their agents first, then the runs of the schedules, as in the composition root (see server.ts). The agent tasks read
+    // the holders from the dependencies of the topics, which the fixture does not give the runs of the schedules.
     const ownerOf = ownerLookup([
-      (machineId, ref) => topics.holding(machineId, ref),
-      (machineId, ref) => schedules.holding(machineId, ref),
+      (machineId, ref) => f.topics.holding(machineId, ref),
+      (machineId, ref) => f.schedules.holding(machineId, ref),
     ]);
-    const handler = new AgentKnowledge(store, ks, {
+    f.topics.deps.ownerOf = ownerOf;
+    const handler = new AgentKnowledge(f.store, ks, {
       ownerOf,
-      liveTopic: (owner) => topics.liveTopic(owner),
-      activeRun: (owner) => schedules.activeRun(owner),
+      topicOf: (owner) => f.topics.topicOf(owner),
+      activeRun: (owner) => f.schedules.activeRun(owner),
       askOf: () => undefined,
     });
+    const add = (agent: string, title: string) =>
+      handler.call(f.m, 'add', {
+        agent,
+        base: '研发库',
+        title,
+        summary: '摘要',
+        body: '正文',
+        kind: 'fact',
+        confidence: 'confirmed',
+      }) as Promise<{
+        entry: {
+          createdBy: KnowledgeActor;
+          sources: { chatName?: string; scheduleId?: string; scheduleRun?: number; messageId?: string }[];
+        };
+      }>;
 
-    // 1. Dead topic: agent is no longer in runtime list, so lifecycle.alive ends it and rejects caller.
-    store.data.topics.push({
-      id: 't-dead',
-      bindingId: binding.id,
-      appId: app.id,
-      chatId: binding.chatId,
-      rootId: 'om_dead',
-      machineId: machine.id,
-      agent: 'pane-dead',
-      agentName: 'dead-agent',
-      title: '已退出的话题',
-      state: 'ready',
-      error: '',
-      messageIds: ['om_dead'],
-      replySeq: 0,
-      reactions: [],
-      cards: [],
-      createdAt: 1000,
-      projectId: project.id,
-    });
+    // 1. A topic whose session closed is no caller any more: its agent is not in any live topic or run.
+    await f.send({ messageId: 'om_closed', content: '查一下', mentionedBot: true });
+    await f.settle();
+    const [closedTopic] = f.store.data.topics;
+    const closedRef = refOf(f, closedTopic);
+    await handler.call(f.m, 'bases', { agent: closedRef });
+    await f.sessions.close(closedTopic.session!);
+    await f.settle();
     await assert.rejects(
-      () => handler.call(machine, 'bases', { agent: 'pane-dead' }),
+      () => handler.call(f.m, 'bases', { agent: closedRef }),
       /不属于任何进行中的飞书话题或自动化任务运行/,
     );
-    assert.equal(store.data.topics.find((t) => t.id === 't-dead')?.state, 'closed');
+    assert.equal(closedTopic.state, 'closed');
 
-    // 2. Schedule run that was bound to a live topic: resolves as the topic (not schedule).
-    const boundRef = await runtime.start(machine, {
-      kind: 'claude',
-      name: 'bound-agent',
-      cwd: db.dir,
-      group: 'g',
-      title: '绑定后的运行',
-      command: [],
-    });
-    await runtime.claim(machine, boundRef);
-    store.data.topics.push({
-      id: 't-bound',
-      bindingId: binding.id,
-      appId: app.id,
-      chatId: binding.chatId,
-      rootId: 'om_bound',
-      machineId: machine.id,
-      agent: boundRef,
-      agentName: 'bound-agent',
-      title: '已绑定话题的定时运行',
-      state: 'ready',
-      error: '',
-      messageIds: ['om_bound'],
-      replySeq: 0,
-      reactions: [],
-      cards: [],
-      createdAt: 1000,
-      projectId: project.id,
-    });
-    store.data.schedules.push({
-      id: 's-bound',
-      bindingId: binding.id,
-      mode: 'run',
-      trigger: 'cron',
-      cron: '0 9 * * *',
-      timeZone: 'Asia/Shanghai',
-      task: '巡检',
-      paused: false,
-      createdBy: { api: true },
-      createdAt: 1000,
-      handledUntil: 1000,
-      count: 1,
-      runs: [{ due: 1000, at: 1000, outcome: 'running', n: 1 }],
-      active: {
-        n: 1,
-        due: 1000,
-        at: 1000,
-        startedAt: 1000,
-        machineId: machine.id,
-        agentConfigId: 'c1',
-        projectId: project.id,
-        session: 'session-' + boundRef,
-      },
-    });
-    runLabels.set(boundRef, { plugin: 'schedule', schedule: 's-bound', run: '1' });
-    const boundAdd = (await handler.call(machine, 'add', {
-      agent: boundRef,
-      base: '研发库',
-      title: '绑定话题写入',
-      summary: '应归属话题',
-      body: '正文',
-      kind: 'fact',
-      confidence: 'confirmed',
-    })) as { entry: { createdBy: KnowledgeActor } };
+    // 2. Two runs of schedules start together, one of cron and one more.
+    f.at('2026-11-06T08:58:00+08:00');
+    const bound = f.schedules.add({ ...daily, task: '巡检' });
+    const cron = f.schedules.add({ ...daily, task: '每日巡检' });
+    f.at('2026-11-06T09:00:05+08:00');
+    await Promise.all([f.schedules.tick(), f.schedules.tick()]);
+    await f.tick();
+    const agentOfRun = (scheduleId: string) => {
+      const ref = f.rt.agents
+        .map((a) => a.ref)
+        .find((r) => {
+          const owner = f.schedules.holding(f.m.id, r);
+          return owner?.kind === 'schedule-run' && owner.scheduleId === scheduleId;
+        });
+      assert.ok(ref, `no agent does a run of ${scheduleId}`);
+      return ref;
+    };
+    const boundRef = agentOfRun(bound.id);
+    const cronRef = agentOfRun(cron.id);
+
+    // 3. A run whose agent bound itself to a topic resolves as the topic (not as the schedule).
+    const tasks = agentTasksOf(f, async () => 'om_root', { runs: f.schedules });
+    await tasks.call(f.m, 'bind', { agent: boundRef, chat: '个人助手', title: '已绑定话题的定时运行' });
+    await f.settle();
+    const boundAdd = await add(boundRef, '绑定话题写入');
     assert.equal(boundAdd.entry.createdBy.kind, 'topic');
 
-    // 3. Cron schedule run without triggerMessages: auto source has chat + schedule + run, no messageId.
-    store.data.schedules.push({
-      id: 's-cron',
-      bindingId: binding.id,
-      mode: 'run',
-      trigger: 'cron',
-      cron: '0 9 * * *',
-      timeZone: 'Asia/Shanghai',
-      task: '每日巡检',
-      paused: false,
-      createdBy: { api: true },
-      createdAt: 1000,
-      handledUntil: 1000,
-      count: 2,
-      runs: [{ due: 1000, at: 1000, outcome: 'running', n: 2 }],
-      active: {
-        n: 2,
-        due: 1000,
-        at: 1000,
-        startedAt: 1000,
-        machineId: machine.id,
-        agentConfigId: 'c1',
-        projectId: project.id,
-        session: 'session-pane-cron',
-      },
-    });
-    runLabels.set('pane-cron', { plugin: 'schedule', schedule: 's-cron', run: '2' });
-    const cronAdd = (await handler.call(machine, 'add', {
-      agent: 'pane-cron',
-      base: '研发库',
-      title: '定时巡检结论',
-      summary: '无触发消息的定时任务',
-      body: '正文',
-      kind: 'fact',
-      confidence: 'confirmed',
-    })) as {
-      entry: {
-        createdBy: KnowledgeActor;
-        sources: { chatName?: string; scheduleId?: string; scheduleRun?: number; messageId?: string }[];
-      };
-    };
+    // 4. A cron run without triggerMessages: the auto source has chat + schedule + run, no messageId.
+    const cronAdd = await add(cronRef, '定时巡检结论');
     assert.equal(cronAdd.entry.createdBy.kind, 'schedule');
     assert.equal(cronAdd.entry.sources.length, 1);
-    assert.equal(cronAdd.entry.sources[0].chatName, '研发群');
-    assert.equal(cronAdd.entry.sources[0].scheduleId, 's-cron');
-    assert.equal(cronAdd.entry.sources[0].scheduleRun, 2);
+    assert.equal(cronAdd.entry.sources[0].chatName, '个人助手');
+    assert.equal(cronAdd.entry.sources[0].scheduleId, cron.id);
+    assert.equal(cronAdd.entry.sources[0].scheduleRun, 1);
     assert.equal(cronAdd.entry.sources[0].messageId, undefined);
 
     ks.close();
   } finally {
+    f.close();
     db.cleanup();
   }
 });

@@ -6,9 +6,10 @@ import type { Owner, OwnerLookup } from '../sessions/owners.ts';
 import type { AgentRequestFields } from './agent-tasks.ts';
 
 // What waits on the owner, and what the owner waits on: what norn task waiting tells an agent. Each kind of item is found by the module that
-// keeps its records, which answers for those records alone: the drafts by Messages, the request cards and the agents stuck in their terminal
-// by RequestCards, the schedules that wait for a click by AgentSchedules, the open topics of the owner's direct chats and the requests of
-// norn task ask in a chat by Handovers, and the requests of norn task ask in the background by Asks. The composition root hands their answers to Waiting (see server.ts), which puts them together. Nothing here
+// keeps its records, which answers for those records alone: the drafts by Messages, the request cards by RequestCards, the schedules that
+// wait for a click by AgentSchedules, the agents of topics stuck in their terminal, the open topics of the owner's direct chats and the
+// requests of norn task ask to topics by TopicViews, and the requests of norn task ask in the background and their stuck agents by Asks. The
+// composition root hands their answers to Waiting (see server.ts), which puts them together. Nothing here
 // is stored: the view comes from the records on every call, so it can never disagree with them, and it holds no rule of when to remind the
 // owner of anything: the agent that reads it judges that. What the agent reads of it are the lines of waiting-lines.ts, which the command
 // line loads without this module.
@@ -74,13 +75,13 @@ export type WaitingView = { onOwner: Listed<OnOwner>; ownerOn: Listed<OwnerOn> }
 const maxListed = 20;
 
 // The sources of each group, asked in their order (see server.ts), each of which may answer at once or later; ownerOf tells who holds an
-// agent (see sessions/owners.ts), and readyTopic(owner) is the ready topic that owner names, if any (see Topics.readyTopic).
+// agent (see sessions/owners.ts), and topicOf(owner) is the open topic that owner names, if any (see Topics.topicOf).
 type Source<T> = () => T[] | Promise<T[]>;
 type Deps = {
   onOwner: Source<OnOwner>[];
   ownerOn: Source<OwnerOn>[];
   ownerOf: OwnerLookup;
-  readyTopic: (owner: Owner | undefined) => Topic | undefined;
+  topicOf: (owner: Owner | undefined) => Topic | undefined;
 };
 
 export class Waiting {
@@ -103,8 +104,8 @@ export class Waiting {
     return this.view();
   }
 
-  // Throws unless the agent of request on machine m may read the view: the agent of a ready topic of the owner's direct chat, which includes
-  // every session of the resident agent, or of a group whose binding lets only the owners @ the bot. Whatever an agent reads may go where
+  // Throws unless the agent of request on machine m may read the view: the agent of an open topic of the owner's direct chat, which includes
+  // the resident agent, or of a group whose binding lets only the owners @ the bot. Whatever an agent reads may go where
   // its output goes: the agent of a group open to its members posts where every member reads it, that of a background ask answers the agent
   // that asked it, that of an automation run posts into the chat of its task, and that of a run through the interface answers the service
   // that asked for it. An agent that no topic holds has no output that Bridge knows of.
@@ -113,7 +114,7 @@ export class Waiting {
     if (owner?.kind === 'schedule-run') throw refusal('自动化任务运行里', '发到自动化任务的聊天里');
     if (owner?.kind === 'api-run') throw refusal('接口运行里', '交给发起运行的服务');
     if (owner?.kind === 'ask') throw refusal('后台会话里', '交给提请求的 Agent');
-    const topic = this.deps.readyTopic(owner);
+    const topic = this.deps.topicOf(owner);
     if (!topic) throw Error(noTopic);
     if (!this.counts(topic)) throw refusal('群成员都能 @机器人 的群的话题里', '群里的每个成员看到');
   }

@@ -5,7 +5,8 @@ import { notice } from '../feishu/message-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
 import { titleOf } from '../feishu/attachments.ts';
 import type { Store } from '../store/core.ts';
-import type { App, Binding, Person, Topic } from '../store/state.ts';
+import type { App, Binding, Person, Subscriber, Topic } from '../store/state.ts';
+import type { Consumer } from '../sessions/session-types.ts';
 import type { Topics } from './topics.ts';
 import type { Platforms } from '../feishu/platform.ts';
 // Topics that a trusted caller opens in a chat through POST /api/topics/open, such as an assistant starting the work of a group that the
@@ -77,13 +78,14 @@ export async function postRoot(store: Store, send: Platforms['send'], a: App, ch
 }
 // Begins the topic of binding b of app a under root, the root message that the bot posted, with prompt as its first message, as one that a
 // person's message opens does (see Topics.begin): the project comes from the binding, and the branch and the agent configuration from
-// Bridge's routing. The one way into
-// a topic that a caller of the API (see ApiTopics) and an agent (see AgentTasks) share, after each has posted the root with postRoot. key,
-// when given, is kept on the topic as openKey. opener, when given, is kept on the topic as its opener: it goes in the fields and not in
-// the message, so that the prompt is not signed with it (see Topics.signed), as it is the prompt of an agent and not of that person. An agent
-// that asks (see AgentTasks.ask) passes its topic as asker: the new topic records it, to give its replies back, and its first message is the
-// asker's, which its agent reads tagged as such. An agent that opens a topic (see AgentTasks.open) passes its topic as openedBy, which hears how the new topic goes. Either agent passes the project and the agent configuration that it chose, which routing
-// then takes as they are (see Lifecycle.route).
+// Bridge's routing. The one way into a topic that a caller of the API (see ApiTopics) and an agent (see AgentTasks) share, after each has
+// posted the root with postRoot. key, when given, is kept on the topic as openKey. opener, when given, is kept on the topic as its opener:
+// it goes in the fields and not in the message, so that the prompt is not signed with it (see Topics.signed), as it is the prompt of an
+// agent and not of that person. An agent that asks (see AgentTasks.ask) passes the consumer of its session as asker: the first message is
+// the asker's, which the agent reads tagged as such, and what comes of it goes to the asker. An agent that opens a topic (see
+// AgentTasks.open) passes who it is as openedBy, which norn task list shows the topic to. subscribers are the sessions that follow the
+// topic (see Topic.subscribers). Either agent passes the project and the agent configuration that it chose, which routing then takes as
+// they are (see Lifecycle.route).
 export function beginPrompted(
   topics: Pick<Topics, 'begin'>,
   a: App,
@@ -96,6 +98,7 @@ export function beginPrompted(
     opener,
     asker,
     openedBy,
+    subscribers,
     projectId,
     agentConfigId,
   }: {
@@ -103,8 +106,9 @@ export function beginPrompted(
     prompt: string;
     key?: string;
     opener?: Person;
-    asker?: string;
-    openedBy?: string;
+    asker?: Consumer;
+    openedBy?: Topic['openedBy'];
+    subscribers?: Subscriber[];
     projectId?: string;
     agentConfigId?: string;
   },
@@ -112,11 +116,12 @@ export function beginPrompted(
   return topics.begin(a, b, root, {
     title,
     msg: { messageId: root, content: prompt, ...(asker && { fromAsker: true as const }) },
+    ...(asker && { replyTo: asker }),
     fields: {
       ...(key != null && { openKey: key }),
       ...(opener && { opener }),
-      ...(asker && { askedBy: asker }),
       ...(openedBy && { openedBy }),
+      ...(subscribers?.length && { subscribers }),
       ...(projectId && { projectId }),
       ...(agentConfigId && { agentConfigId }),
     },

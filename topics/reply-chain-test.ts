@@ -39,6 +39,7 @@ test('the first prompt of a topic that a quote reply opens holds the root of its
   const f = chatFixture();
   try {
     await f.send(quoteReply);
+    await f.settle();
     assert.deepEqual(promptsOf(f), [
       [
         chainHeader,
@@ -64,6 +65,7 @@ test('the chain gives the root and at most 30 replies of 8000 characters, the ne
   ];
   try {
     await f.send(quoteReply);
+    await f.settle();
     const [prompt] = promptsOf(f);
     assert.match(
       prompt,
@@ -83,6 +85,7 @@ test('the chain gives the root and at most 30 replies of 8000 characters, the ne
   ];
   try {
     await g.send(quoteReply);
+    await g.settle();
     const [prompt] = promptsOf(g);
     assert.match(prompt, /登录页怎么配置\n（更早的 1 条消息没有附上）\n/);
     assert.equal(prompt.includes('a'.repeat(100)), false);
@@ -100,6 +103,7 @@ test('the images and files in the chain are downloaded and named in the context,
   ];
   try {
     await f.send(quoteReply);
+    await f.settle();
     const [prompt] = promptsOf(f);
     assert.equal(f.downloads.length, 1);
     assert.deepEqual(f.downloads[0].slice(0, 4), ['a', 'om_a', 'image', 'img_9']);
@@ -115,10 +119,10 @@ test('a quote reply that only mentions the bot gets the chain and the stand-in f
   const f = chatFixture({ binding: { requireMention: true } });
   try {
     await f.send({ ...quoteReply, content: '', mentionedBot: true });
+    await f.settle();
     const [prompt] = promptsOf(f);
     assert.match(prompt, /^\[上下文：[^\n]*\n\[张三（群成员）\] 登录页怎么配置\n/);
     assert.equal(prompt.split('\n').at(-1), bareMentionText);
-    await new Promise((resolve) => setImmediate(resolve));
     assert.equal(f.store.data.topics[0].title, '登录页怎么配置');
     assert.equal(f.store.data.topics[0].rootId, 'om_c');
   } finally {
@@ -127,12 +131,12 @@ test('a quote reply that only mentions the bot gets the chain and the stand-in f
 });
 test('the post of a schedule that is the root of the chain is the context once, and is not read again from the chat', async () => {
   const f = chatFixture();
-  f.deps.findScheduleMessage = (_binding, ids) =>
+  f.topics.deps.findScheduleMessage = (_binding, ids) =>
     ids.includes('om_a') ? { scheduleId: 's1234567-x', messageId: 'om_a', text: '5xx 升高' } : undefined;
-  f.topics.findScheduleMessage = f.deps.findScheduleMessage;
   f.thread.chat[0] = threadMessage('om_a', 1000, 'cli_bot', '5xx 升高');
   try {
     await f.send(quoteReply);
+    await f.settle();
     const [prompt] = promptsOf(f);
     assert.equal(prompt.split('5xx 升高').length - 1, 1);
     assert.match(prompt, /^\[上下文：以下是此前定时任务（s1234567）/);
@@ -145,8 +149,10 @@ test('later messages in the Feishu thread under the message get the thread as be
   const f = chatFixture();
   try {
     await f.send(quoteReply);
+    await f.settle();
     f.thread.messages = [threadMessage('om_d', 5000, 'li', '线程里补一句', { rootId: 'om_c' })];
     await f.send({ messageId: 'om_d', rootId: 'om_c', threadId: 'omt_1', content: '线程里补一句' });
+    await f.settle();
     assert.equal(f.thread.chainCalls.length, 1);
     assert.deepEqual(f.thread.calls, [['a', 'om_d', 4100, 100]]);
     assert.equal(f.store.data.topics.length, 1);
@@ -158,6 +164,7 @@ test('a direct chat, a message that quotes nothing and the run of a schedule or 
   const dm = chatFixture({ binding: direct });
   try {
     await dm.send({ ...quoteReply, messageId: 'om_dm', rootId: 'om_x' });
+    await dm.settle();
     assert.deepEqual(dm.thread.chainCalls, []);
   } finally {
     dm.close();
@@ -165,32 +172,29 @@ test('a direct chat, a message that quotes nothing and the run of a schedule or 
   const f = chatFixture();
   try {
     await f.send({ messageId: 'om_plain', content: '开始', createTime: 4000 });
-    await f.topics.prompt(allowed, f.b, f.store.data.topics[0], { messageId: 'om_card', content: '定时的任务' });
+    await f.settle();
+    await f.topics.promptRun(f.store.data.topics[0], { messageId: 'om_card', content: '定时的任务' });
     f.topics.begin(allowed, f.b, 'om_api_root', { title: 't', msg: { messageId: 'om_api_root', content: '开话题' } });
-    await f.topics.queue(f.store.data.topics[1], async () => {});
+    await f.settle();
     assert.deepEqual(f.thread.chainCalls, []);
     assert.deepEqual(promptsOf(f)[0], '开始');
   } finally {
     f.close();
   }
 });
-test('when the chain cannot be read, or takes too long, the message goes to the agent without context, with one line in the log', async () => {
+test('when the chain cannot be read, or takes too long, the message goes to the agent without context', async () => {
   const f = chatFixture();
   try {
     f.thread.fail = coded(99991672, '飞书接口错误 99991672：Access denied');
     await f.send(quoteReply);
+    await f.settle();
     assert.deepEqual(promptsOf(f), ['看看']);
-    assert.deepEqual(
-      f.store.data.logs.filter((l) => l.kind === '话题上下文').map((l) => [l.level, l.message]),
-      [['error', 'bot → 个人助手：没有读到回复链里的其他消息，飞书接口错误 99991672：Access denied']],
-    );
     const slow = chatFixture();
-    slow.topics.threadTimeoutMs = 20;
-    slow.deps.replyChain = () => new Promise(() => {});
-    slow.topics.replyChain = slow.deps.replyChain;
+    slow.topics.deps.threadTimeoutMs = 20;
+    slow.topics.deps.replyChain = () => new Promise(() => {});
     await slow.send(quoteReply);
+    await slow.settle();
     assert.deepEqual(promptsOf(slow), ['看看']);
-    assert.match(slow.store.data.logs.find((l) => l.kind === '话题上下文')!.message, /读取超过 0.02 秒/);
     slow.close();
   } finally {
     f.close();

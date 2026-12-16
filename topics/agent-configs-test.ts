@@ -43,7 +43,7 @@ test('saving an agent configuration creates it or changes the one named by id; r
     );
     // A binding no longer has a configuration, so only the topics of one keep it.
     f.store.data.bindings = [route];
-    f.store.data.topics = [{ id: 't1', agentConfigId: changed.id, state: 'ready' }] as Topic[];
+    f.store.data.topics = [{ id: 't1', agentConfigId: changed.id, state: 'open' }] as Topic[];
     assert.throws(() => removeAgentConfig(f.store, changed.id), /^Error: 该 Agent 配置还有进行中的话题$/);
     f.store.data.topics[0].state = 'closed';
     removeAgentConfig(f.store, changed.id);

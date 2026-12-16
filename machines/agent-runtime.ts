@@ -82,7 +82,7 @@ export type ToolEvent = {
 //   Every reply and tool call of a turn comes before its turn.ended. A process that exits during a turn ends with exited alone. The inputs
 //   that were typed into the turn while it was under way (see deliver) have no turn.started of their own: joined lists them on the
 //   turn.ended of the turn, which ends them too.
-// - reply: what the agent said.
+// - reply: what the agent said; truncated when the runtime cut the text, so that a view can say that the rest is in the terminal.
 // - tool: a tool call of the agent starts or ends; call pairs the two events of one call, which is how a view of the progress matches them.
 // - request.opened / request.closed: a request that the agent waits on, and its end: answered, or withdrawn when the agent went on
 //   without an answer from norn.
@@ -93,7 +93,7 @@ export type RuntimeEventBody =
   | { type: 'started'; kind: string; cwd: string; resume?: string }
   | { type: 'resume'; resume: string }
   | { type: 'turn.started'; input?: string }
-  | { type: 'reply'; text: string }
+  | { type: 'reply'; text: string; truncated?: true }
   | ToolEvent
   | { type: 'request.opened'; request: AgentRequest }
   | { type: 'request.closed'; request: string; how: 'answered' | 'withdrawn' }
@@ -142,9 +142,8 @@ export type AgentRuntime = {
   attach(ref: AgentRef): Promise<{ process: ProcessId }>;
   // Ends the agent; the process exits.
   close(process: ProcessId): Promise<void>;
-  // Lets the process go: the agent keeps running in its terminal, the runtime no longer follows it, and the process exits (exited with reason
-  // detached). The layered design also gives the agent's requests back to its terminal; the polled runtime leaves its claim as it is, since
-  // the one caller so far hands the agent to a holder that claimed it already through the machine's runtime.
+  // Lets the process go: the agent keeps running in its terminal, its requests pop up there again, the runtime no longer follows it, and the
+  // process exits (exited with reason detached). Rejects with machine_offline while the machine is offline, and the process stays as it was.
   detach(process: ProcessId): Promise<void>;
   // The process of the agent that the runtime calls ref, or nothing when it is not one of the runtime's processes. The control plane learns
   // which agent runs a command by its reference (see sessions/owners.ts); until the machines tell the process themselves, this maps it.

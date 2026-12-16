@@ -472,13 +472,19 @@ export class PolledRuntimes {
     });
   }
 
-  // Stops following process of machine: it exits as detached, and the agent goes on as it is, claimed, since nothing is asked of the machine.
-  // The claim stays because the one caller so far hands the agent to a holder that claimed it already through the machine's runtime, and a
-  // claim is one flag per agent: releasing it would take the agent from that holder.
+  // Lets process of machine go: its claim is released, so that what the agent asks pops up in its terminal again, and it exits as detached.
+  // The agent goes on as it is. An agent that is gone already is let go of all the same; while the client of the machine is offline the
+  // process stays as it is, and the caller tries again.
   #detach(machine: string, process: string) {
-    return this.#queue(process, () => {
+    return this.#queue(process, async () => {
       const record = this.#processOn(machine, process);
       if (record.state === 'exited') return;
+      try {
+        await this.#deps.runtime.release(this.#deps.machine(machine), record.ref!);
+      } catch (e) {
+        if (e.code === 'client_offline') throw coded('machine_offline', e.message);
+        if (e.code !== 'agent_not_found') throw e;
+      }
       this.#exit(record, 'detached');
     });
   }
@@ -621,7 +627,11 @@ export class PolledRuntimes {
     const replies = await readNew(seq, record.replySeq, read);
     if (seq != null) record.replySeq = seq;
     const shown = replies.filter((reply) => seq == null || reply.seq <= seq);
-    return shown.map((reply): RuntimeEventBody => ({ type: 'reply', text: reply.text }));
+    return shown.map((reply): RuntimeEventBody => ({
+      type: 'reply',
+      text: reply.text,
+      ...(reply.truncated && { truncated: true as const }),
+    }));
   }
 
   // stuck, once two polls in a row see the agent blocked in its terminal at the same state without a request, and once per state.

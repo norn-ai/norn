@@ -8,7 +8,16 @@ import { AgentSchedules } from '../schedules/agent-schedules.ts';
 import { AgentKnowledge } from '../knowledge/agent-knowledge.ts';
 import { KnowledgeStore } from '../knowledge/knowledge.ts';
 import { ownerLookup } from './owners.ts';
-import { assert, coded, daily, fixtureApp, noAsks, scheduleFixture, waitingOf } from '../testing/fixtures.ts';
+import {
+  assert,
+  coded,
+  daily,
+  fixtureApp,
+  noAsks,
+  scheduleFixture,
+  topicViewsOf,
+  waitingOf,
+} from '../testing/fixtures.ts';
 import type { Thrown } from '../testing/fixtures.ts';
 
 // Who holds an agent: a topic, a run of an automation task or a run that a service asked for through the interface. The agent commands of
@@ -22,8 +31,8 @@ async function commandsFixture() {
     records: new ApiRunRecords(path.join(f.dir, 'tasks.db')),
     sessions: f.sessions,
     agentSpecs: f.agentSpecs,
-    machine: f.topics.machine,
-    online: f.topics.online,
+    machine: f.deps.machine,
+    online: f.deps.online,
     readTranscript: async () => {
       throw Error('no transcript in this test');
     },
@@ -34,7 +43,7 @@ async function commandsFixture() {
     (machineId, ref) => f.schedules.holding(machineId, ref),
     (machineId, ref) => apiRuns.holding(machineId, ref),
   ]);
-  f.topics.ownerOf = ownerOf;
+  f.topics.deps.ownerOf = ownerOf;
   const history = new AgentHistory(f.store, {
     topics: f.topics,
     asks: { described: async () => undefined, transcriptOf: async () => undefined },
@@ -51,7 +60,7 @@ async function commandsFixture() {
     topics: f.topics,
     lifecycle: f.topics.lifecycle,
     adoption: f.topics.adoption,
-    handovers: f.topics.handovers,
+    views: topicViewsOf(f),
     tasks: f.tasks,
     history,
     waiting: waitingOf(f),
@@ -75,7 +84,7 @@ async function commandsFixture() {
   });
   const knowledge = new AgentKnowledge(f.store, new KnowledgeStore(':memory:'), {
     ownerOf,
-    liveTopic: (owner) => f.topics.liveTopic(owner),
+    topicOf: (owner) => f.topics.topicOf(owner),
     activeRun: (owner) => f.schedules.activeRun(owner),
     askOf: () => undefined,
   });
@@ -118,7 +127,7 @@ test('the agent of a run through the interface is held by its run: /adopt does n
   const f = await commandsFixture();
   try {
     assert.equal(f.apiRuns.get(f.runId).state, 'running');
-    assert.deepEqual(f.topics.ownerOf(f.m.id, 'a1'), { kind: 'api-run', runId: f.runId });
+    assert.deepEqual(f.topics.deps.ownerOf(f.m.id, 'a1'), { kind: 'api-run', runId: f.runId });
     const [group] = await f.topics.adoption.candidates();
     assert.deepEqual(
       group.agents.map((x) => x.agent.ref),
@@ -163,7 +172,7 @@ test('the agent of a run through the interface is refused, in the same words as 
       code: 'no_topic',
     });
     // norn message finds its topic the way every command of a topic does.
-    assert.deepEqual(await f.refused(f.topics.caller(f.m, agent, 'norn message')), {
+    assert.deepEqual(await f.refused(Promise.resolve().then(() => f.topics.caller(f.m, agent, 'norn message'))), {
       message: '这个 Agent 不属于任何进行中的飞书话题：norn message 只能由飞书话题里的 Agent 运行',
       code: 'no_topic',
     });
@@ -190,7 +199,7 @@ test('the agent of a run through the interface cannot bind itself a topic, since
     );
     assert.deepEqual(f.store.data.topics, []);
     assert.deepEqual(f.roots, []);
-    assert.deepEqual(f.topics.ownerOf(f.m.id, 'a1'), { kind: 'api-run', runId: f.runId });
+    assert.deepEqual(f.topics.deps.ownerOf(f.m.id, 'a1'), { kind: 'api-run', runId: f.runId });
     assert.equal(f.apiRuns.get(f.runId).state, 'running');
   } finally {
     f.close();
@@ -223,12 +232,12 @@ test('the agent of a run of an automation task is held by that run, by the label
     f.at('2026-11-06T09:05:00+08:00');
     await f.tick();
     // The agent of the run through the interface is a1, and that of the run of the schedule a2.
-    assert.deepEqual(f.topics.ownerOf(f.m.id, 'a2'), { kind: 'schedule-run', scheduleId: s.id, run: 1 });
+    assert.deepEqual(f.topics.deps.ownerOf(f.m.id, 'a2'), { kind: 'schedule-run', scheduleId: s.id, run: 1 });
     const bound = await f.tasks.commands.call(f.m, 'bind', { agent: 'a2', chat: '个人助手', title: '持续跟进' });
     await f.settle();
     assert.equal(f.schedules.holding(f.m.id, 'a2'), undefined);
-    assert.deepEqual(f.topics.ownerOf(f.m.id, 'a2'), { kind: 'topic', topicId: bound.topicId });
-    assert.deepEqual(f.topics.ownerOf(f.m.id, 'a1'), { kind: 'api-run', runId: f.runId });
+    assert.deepEqual(f.topics.deps.ownerOf(f.m.id, 'a2'), { kind: 'topic', topicId: bound.topicId });
+    assert.deepEqual(f.topics.deps.ownerOf(f.m.id, 'a1'), { kind: 'api-run', runId: f.runId });
   } finally {
     f.close();
   }
@@ -259,7 +268,7 @@ test('norn task end from the agent of a run of an automation task reports on the
     f.at('2026-11-06T09:35:00+08:00');
     await f.tick();
     assert.equal(f.schedules.runs(s.id)[0].outcome, 'failed');
-    assert.deepEqual(f.topics.ownerOf(f.m.id, 'a2'), { kind: 'schedule-run', scheduleId: s.id, run: 1 });
+    assert.deepEqual(f.topics.deps.ownerOf(f.m.id, 'a2'), { kind: 'schedule-run', scheduleId: s.id, run: 1 });
     assert.deepEqual(await f.refused(end('achieved', '做完了')), {
       message:
         '这个 Agent 不属于任何进行中的飞书话题或自动化任务运行：norn task end 只能由飞书话题或自动化任务独立运行里的 Agent 运行',

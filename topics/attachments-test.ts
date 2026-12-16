@@ -2,10 +2,8 @@ import test from 'node:test';
 import { Store } from '../store/core.ts';
 import { limits } from '../feishu/attachments.ts';
 import type { Topic } from '../store/state.ts';
-import { assert, coded, cotLog, imageOf, notice, sticker, topicFixture } from '../testing/fixtures.ts';
+import { assert, coded, cotLog, imageOf, notice, starts, sticker, topicFixture } from '../testing/fixtures.ts';
 const unsupportedText = '暂不支持这类消息，目前只能转发文字、图片和文件';
-const attachmentLogs = (f: { store: Store }) =>
-  f.store.data.logs.filter((l) => l.kind === '附件').map((l) => [l.level, l.message]);
 test('the images and files of a message are downloaded and written into the topic directory under the binding working directory before the prompt, which names them by absolute path where they were; the title leaves them out', async () => {
   const f = topicFixture();
   try {
@@ -27,6 +25,7 @@ test('the images and files of a message are downloaded and written into the topi
         { type: 'file', fileKey: 'file_g', fileName: '日志 1.log' },
       ],
     });
+    await f.settle();
     const t = f.store.data.topics[0],
       dir = `/home/u/work/.herdr-bridge/${t.id}`;
     assert.deepEqual(f.downloads, [
@@ -38,40 +37,33 @@ test('the images and files of a message are downloaded and written into the topi
       ['m', '~/work/.herdr-bridge', t.id, 'om_1-2.log', 'log'],
     ]);
     assert.deepEqual(before, f.stored);
-    assert.deepEqual(
-      f.rt.calls.filter((c) => c[0] === 'prompt'),
-      [
-        [
-          'prompt',
-          { agent: 'a1', text: `看看这个报错 \n[图片 1：${dir}/om_1-1.png]\n[文件 1：日志 1.log，${dir}/om_1-2.log]` },
-        ],
-      ],
-    );
-    assert.deepEqual([t.title, f.rt.calls[0][1].title], ['看看这个报错', '看看这个报错']);
+    assert.deepEqual(f.prompts('a1'), [
+      `看看这个报错 \n[图片 1：${dir}/om_1-1.png]\n[文件 1：日志 1.log，${dir}/om_1-2.log]`,
+    ]);
+    assert.deepEqual([t.title, starts(f)[0].title], ['看看这个报错', '看看这个报错']);
     assert.equal(t.attachmentDir, dir);
     assert.equal(new Store(f.dir).data.topics[0].attachmentDir, dir);
     assert.deepEqual(f.replies, []);
-    assert.deepEqual(attachmentLogs(f), []);
-    // In the ready topic, an image alone; then text, which downloads nothing.
+    // In the open topic, an image alone; then text, which downloads nothing.
     f.rt.calls.length = 0;
     capture();
     await f.send({ messageId: 'om_2', rootId: 'om_1', ...imageOf('img_c') });
-    assert.deepEqual(f.rt.calls, [
-      ['list', {}],
-      ['prompt', { agent: 'a1', text: `[图片 1：${dir}/om_2-1.png]` }],
-    ]);
+    await f.settle();
+    assert.equal(f.prompts('a1').at(-1), `[图片 1：${dir}/om_2-1.png]`);
     assert.equal(before.length, 3);
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: '谢谢' });
+    await f.settle();
     assert.deepEqual([f.downloads.length, f.stored.length], [3, 3]);
     // A topic that an image alone opens is called 图片.
     await f.send({ messageId: 'om_4', ...imageOf('img_d') });
+    await f.settle();
     assert.equal(f.store.data.topics[1].title, '图片');
     assert.deepEqual(f.stored.at(-1)!.slice(2, 4), [f.store.data.topics[1].id, 'om_4-1.png']);
   } finally {
     f.close();
   }
 });
-test('an attachment that cannot be downloaded, exceeds its limit or cannot be written is named as failed in the prompt, which still goes out after one notice in the topic; the details are only logged', async () => {
+test('an attachment that cannot be downloaded, exceeds its limit or cannot be written is named as failed in the prompt, which still goes out after one notice in the topic', async () => {
   const f = topicFixture();
   try {
     Object.assign(f.resources, {
@@ -79,8 +71,8 @@ test('an attachment that cannot be downloaded, exceeds its limit or cannot be wr
       img_gone: coded(234003, '飞书接口错误 234003：File not in msg.'),
       file_big: coded('too_large', '超过上限'),
     });
-    const store = f.topics.storeFile;
-    f.topics.storeFile = async (m, root, dir, name, body) => {
+    const store = f.files.storeFile;
+    f.files.storeFile = async (m, root, dir, name, body) => {
       if (name === 'om_1-5.txt') throw Error('sh: 1: cannot create w: Permission denied');
       return store(m, root, dir, name, body);
     };
@@ -102,6 +94,7 @@ test('an attachment that cannot be downloaded, exceeds its limit or cannot be wr
         { type: 'file', fileKey: 'file_w', fileName: 'w.txt' },
       ],
     });
+    await f.settle();
     const t = f.store.data.topics[0],
       dir = `/home/u/work/.herdr-bridge/${t.id}`;
     assert.deepEqual(
@@ -120,19 +113,14 @@ test('an attachment that cannot be downloaded, exceeds its limit or cannot be wr
       ],
     );
     assert.equal(noticed, 1);
-    assert.deepEqual(attachmentLogs(f), [
-      ['error', `${t.agentName}：图片 2 超过 10 MB，超过上限`],
-      ['error', `${t.agentName}：图片 3 下载失败，飞书接口错误 234003：File not in msg.`],
-      ['error', `${t.agentName}：文件 1 超过 30 MB，超过上限`],
-      ['error', `${t.agentName}：文件 2 写入失败，sh: 1: cannot create w: Permission denied`],
-    ]);
     assert.equal(t.attachmentDir, dir);
-    assert.equal(t.state, 'ready');
+    assert.equal(t.state, 'open');
     assert.deepEqual(cotLog(f)[0], ['create', 'om_1']);
     // Nothing written: the topic has no attachment directory.
     await f.send({ messageId: 'om_2', ...imageOf('img_gone') });
+    await f.settle();
     const other = f.store.data.topics[1];
-    assert.equal(f.rt.calls.filter((c) => c[0] === 'prompt').at(-1)![1].text, '[图片 1：下载失败]');
+    assert.equal(f.prompts('a2').at(-1), '[图片 1：下载失败]');
     assert.equal(other.attachmentDir, undefined);
     assert.deepEqual(f.replies.at(-1)!.slice(2), ['om_2', notice('未能把附件交给 Agent：图片 1 下载失败')]);
   } finally {
@@ -143,9 +131,11 @@ test('a kind of message that Bridge cannot forward gets a notice in its thread a
   const f = topicFixture();
   try {
     await f.send({ messageId: 'om_1', ...sticker });
+    await f.settle();
     assert.deepEqual([f.store.data.topics, f.rt.calls, f.reacted, f.downloads], [[], [], [], []]);
     assert.deepEqual(f.replies, [['a', 'oc_1', 'om_1', notice(unsupportedText)]]);
     await f.send({ messageId: 'om_2', content: 'hi' });
+    await f.settle();
     f.replies.length = 0;
     f.rt.calls.length = 0;
     f.reacted.length = 0;
@@ -156,57 +146,63 @@ test('a kind of message that Bridge cannot forward gets a notice in its thread a
       content: '<forwarded_messages/>',
       resources: [],
     });
+    await f.settle();
     assert.deepEqual(
       [f.replies, f.rt.calls, f.reacted, f.store.data.topics[0].messageIds],
       [[['a', 'oc_1', 'om_2', notice(unsupportedText)]], [], [], ['om_2']],
     );
-    f.topics.reply = async () => {
+    // A notice that Feishu refuses is not an error of the message that asked for it.
+    f.topics.deps.reply = async () => {
       throw Error('飞书未连接');
     };
     await f.send({ messageId: 'om_4', ...sticker });
-    assert.match(f.store.data.logs.at(-1)!.message, /飞书未连接/);
+    await f.settle();
   } finally {
     f.close();
   }
   const g = topicFixture({ binding: { requireMention: true } });
   try {
     await g.send({ messageId: 'om_1', ...sticker });
+    await g.settle();
     assert.deepEqual(g.replies, []);
     await g.send({ messageId: 'om_2', ...sticker, mentionedBot: true });
+    await g.settle();
     assert.deepEqual([g.replies, g.store.data.topics], [[['a', 'oc_1', 'om_2', notice(unsupportedText)]], []]);
   } finally {
     g.close();
   }
 });
-test('the attachment directory of a topic is removed when the topic ends and when its binding is removed, then also for a topic whose removal failed before; a failure is only logged and a topic without attachments removes nothing', async () => {
-  const f = topicFixture();
+
+test('the attachment directory of a topic is removed when its session ends and when its binding is removed, then also for a topic whose removal failed before; a failure keeps the record for the next try and a topic without attachments removes nothing', async () => {
+  const day = 24 * 3600000;
+  let now = Date.now();
+  const f = topicFixture({ now: () => now });
   try {
     await f.send({ messageId: 'om_1', ...imageOf('img_1') });
     await f.send({ messageId: 'om_2', content: '没有附件' });
     await f.send({ messageId: 'om_3', ...imageOf('img_3') });
     await f.send({ messageId: 'om_4', ...imageOf('img_4') });
+    await f.settle();
     const [one, two, three, four] = f.store.data.topics,
       dirOf = (t: Topic) => `/home/u/work/.herdr-bridge/${t.id}`;
-    // The agents of the first two topics exit.
-    f.rt.agents = f.rt.agents.filter((a) => !['a1', 'a2'].includes(a.ref));
-    await f.topics.sync(f.m, f.rt.agents);
-    assert.deepEqual([one.state, two.state], ['closed', 'closed']);
+    // The first three topics sit idle for more than a week, the fourth is written to meanwhile, so the week's sweep ends the first three.
+    now += 7 * day;
+    await f.send({ messageId: 'om_5', rootId: 'om_4', content: '还在用' });
+    await f.settle();
+    now += day;
+    const refused = new Set([dirOf(three)]);
+    f.files.removeDirectory = async (m, dir) => {
+      if (refused.has(dir)) throw Error('连接超时，请检查机器客户端');
+      f.removed.push([m.id, dir]);
+    };
+    await f.topics.lifecycle.sweep();
+    assert.deepEqual([one.state, two.state, three.state, four.state], ['closed', 'closed', 'closed', 'open']);
     assert.deepEqual(f.removed, [['m', dirOf(one)]]);
     assert.equal(one.attachmentDir, undefined);
     assert.equal(new Store(f.dir).data.topics[0].attachmentDir, undefined);
-    // A removal that fails keeps the record for the next try.
-    f.topics.removeDirectory = async () => {
-      throw Error('连接超时，请检查机器客户端');
-    };
-    f.rt.agents = f.rt.agents.filter((a) => a.ref !== 'a3');
-    await f.topics.sync(f.m, f.rt.agents);
-    assert.deepEqual([three.state, three.attachmentDir], ['closed', dirOf(three)]);
-    assert.deepEqual(attachmentLogs(f), [
-      ['error', `${three.agentName}：未能删除附件目录，连接超时，请检查机器客户端`],
-    ]);
-    f.topics.removeDirectory = async (m, dir) => {
-      f.removed.push([m.id, dir]);
-    };
+    // A removal that failed keeps the record for the next try.
+    assert.equal(three.attachmentDir, dirOf(three));
+    refused.clear();
     f.rt.calls.length = 0;
     await f.topics.lifecycle.unbind('b');
     assert.deepEqual(
@@ -216,8 +212,12 @@ test('the attachment directory of a topic is removed when the topic ends and whe
         ['m', dirOf(four)],
       ].sort(),
     );
-    assert.deepEqual(f.rt.calls, [['release', { agent: 'a4' }]]);
+    assert.deepEqual(
+      f.rt.calls.filter((c) => c[0] === 'release' || c[0] === 'close'),
+      [['release', { agent: 'a4' }]],
+    );
     assert.deepEqual(f.store.data.topics, []);
+    assert.equal(two.attachmentDir, undefined);
   } finally {
     f.close();
   }

@@ -37,8 +37,7 @@ import type {
 } from '../store/state.ts';
 import type { Routed } from '../capabilities/task-routing.ts';
 import type { ConsoleSchedule } from '../server/console-state.ts';
-import type { Topics } from '../topics/topics.ts';
-import type { Lifecycle } from '../topics/lifecycle.ts';
+import type { TakeOver, Topics } from '../topics/topics.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { AskModel } from '../topics/model.ts';
 
@@ -216,8 +215,7 @@ type Asked = {
 };
 
 type Deps = {
-  topics: Pick<Topics, 'queue' | 'prompt' | 'notify' | 'post' | 'keepOwnerNotice'>;
-  lifecycle: Pick<Lifecycle, 'alive' | 'continuable' | 'comesBack'>;
+  topics: Pick<Topics, 'find' | 'statusOf' | 'promptRun' | 'notify' | 'post' | 'keepOwnerNotice'>;
   sessions: Pick<
     Sessions,
     'open' | 'subscribe' | 'send' | 'close' | 'consume' | 'forget' | 'list' | 'holding' | 'settled'
@@ -238,7 +236,6 @@ type Deps = {
 export class Schedules {
   declare store: Store;
   declare topics: Deps['topics'];
-  declare lifecycle: Deps['lifecycle'];
   declare sessions: Deps['sessions'];
   declare agents: Deps['agents'];
   declare askModel: AskModel;
@@ -266,7 +263,6 @@ export class Schedules {
     store: Store,
     {
       topics,
-      lifecycle,
       sessions,
       agents,
       askModel,
@@ -283,7 +279,6 @@ export class Schedules {
   ) {
     this.store = store;
     this.topics = topics;
-    this.lifecycle = lifecycle;
     this.sessions = sessions;
     this.agents = agents;
     this.askModel = askModel;
@@ -381,7 +376,8 @@ export class Schedules {
     }
 
     if (senderIds != null) throw Error('定时触发的任务不能设置限定发送者');
-    const topic = mode === 'into' ? this.store.data.topics.find((t) => t.id === topicId && t.bindingId === b.id) : null;
+    const found = mode === 'into' && typeof topicId === 'string' ? this.topics.find(topicId) : undefined;
+    const topic = found?.bindingId === b.id ? found : null;
     if (mode === 'into') this.checkInto(topic);
     const s: Schedule = {
       id: uuid(),
@@ -407,7 +403,7 @@ export class Schedules {
   checkInto(topic: Topic | null | undefined) {
     if (!topic) throw Error('话题不存在');
     if (topic.resident) throw Error(residentIntoReason);
-    if (topic.state !== 'ready') throw Error('该话题当前没有运行中的 Agent 会话，不能添加发进这个话题的定时任务');
+    if (topic.state !== 'open') throw Error('该话题当前没有运行中的 Agent 会话，不能添加发进这个话题的定时任务');
   }
 
   checkTask(task: unknown): string {
@@ -568,7 +564,7 @@ export class Schedules {
           active: Boolean(active),
           ...(pendingMessages?.length ? { pendingCount: pendingMessages.length } : {}),
           ...(s.mode === 'into' && {
-            topicTitle: this.store.data.topics.find((t) => t.id === s.topicId)?.title ?? null,
+            topicTitle: (s.topicId && this.topics.find(s.topicId)?.title) ?? null,
           }),
         };
       });
@@ -678,10 +674,8 @@ export class Schedules {
     if (!b.enabled) throw Error('会话绑定已停用');
     if (s.active || this.startingNow.has(s.id)) throw Error('该任务正在运行');
     if (s.mode === 'into') {
-      const t = this.store.data.topics.find((x) => x.id === s.topicId);
-      if (!t || !['starting', 'ready'].includes(t.state)) {
-        throw Error('该话题当前没有运行中的 Agent 会话');
-      }
+      const t = s.topicId ? this.topics.find(s.topicId) : undefined;
+      if (t?.state !== 'open') throw Error('该话题当前没有运行中的 Agent 会话');
     }
     this.startingNow.add(s.id);
     const now = this.now();
@@ -712,23 +706,36 @@ export class Schedules {
     return { kind: 'schedule-run', scheduleId: held.labels.schedule, run: Number(held.labels.run) };
   }
 
-  // norn task bind from the agent of a run, which owner names (see AgentTasks.bind): link links the agent to a topic and resolves to it. All
-  // of it runs in the schedule's queue, so that nothing ends the run in between, such as its timeout: while the run is active, link runs,
-  // and the run is then done in that topic, and its session lets the agent go on there (see release); the workspace stays with the agent. A
-  // run that is over, also one whose session is still closing its agent, refuses without calling link, since that agent is about to be
-  // closed. Resolves to the topic once the run is handed over.
+  // norn task bind from the agent of a run, which owner names (see AgentTasks.bind): link hands the run's session and its workspace to a
+  // topic (see Topics.takeOver) and resolves to it. All of it runs in the schedule's queue, so that nothing ends the run in between, such as
+  // its timeout: while the run is active, link runs, and the run is then done in that topic, which owns the session and the workspace from
+  // then on (see endRun). A run that is over, also one whose session is still closing its agent, refuses without calling link, since that
+  // agent is about to be closed. Resolves to the topic once the run is handed over.
   handOver<T extends { id: string; title: string }>(
     owner: Extract<Owner, { kind: 'schedule-run' }>,
-    link: () => Promise<T>,
+    link: (run: Omit<TakeOver, 'title'>) => Promise<T>,
   ): Promise<T> {
     const handed = enqueue(this.queues, owner.scheduleId, async () => {
       const s = this.activeRun(owner);
-      if (!s) throw Error(runOverText);
-      const topic = await link();
+      const active = s?.active;
+      if (!s || !active?.session) throw Error(runOverText);
+      const topic = await link({ session: active.session, workspace: this.#workspaceOf(s, active) });
       await this.endRun(s, { outcome: 'done', topicId: topic.id, conclusion: boundConclusion(topic.title) });
       return topic;
     });
     return this.#track(handed);
+  }
+
+  // The workspace of active, the active run of schedule s, as a topic that takes the run over keeps it (see TakeOver).
+  #workspaceOf(s: Schedule, active: ActiveRun): TakeOver['workspace'] {
+    return {
+      id: runIdOf(s, active.n),
+      machineId: active.machineId,
+      agentConfigId: active.agentConfigId,
+      ...(active.projectId && { projectId: active.projectId }),
+      ...(active.branch && { branch: active.branch }),
+      ...(active.cwd && { cwd: active.cwd }),
+    };
   }
 
   // Finds a recent bot message sent by a schedule of bindingId matching any of messageIds.
@@ -1055,18 +1062,20 @@ export class Schedules {
     this.#readings.get(s.id)?.();
     this.#readings.delete(s.id);
     const handedOver = topicId !== undefined;
-    const workspace = {
-      ...(active.projectId && { projectId: active.projectId }),
-      ...(active.branch && { branch: active.branch }),
-    };
-    const releasing: ReleasingRun = {
-      n: active.n,
-      machineId: active.machineId,
-      ...(active.session && { session: active.session }),
-      ...(handedOver && { release: true as const }),
-      ...(active.cwd && !handedOver && { workspace }),
-    };
-    if (releasing.session || releasing.workspace) s.releasing = [...(s.releasing ?? []), releasing];
+    // A run that went to a topic leaves its session and its workspace to the topic (see handOver); any other releases both.
+    if (!handedOver) {
+      const workspace = {
+        ...(active.projectId && { projectId: active.projectId }),
+        ...(active.branch && { branch: active.branch }),
+      };
+      const releasing: ReleasingRun = {
+        n: active.n,
+        machineId: active.machineId,
+        ...(active.session && { session: active.session }),
+        ...(active.cwd && { workspace }),
+      };
+      if (releasing.session || releasing.workspace) s.releasing = [...(s.releasing ?? []), releasing];
+    }
     this.store.save();
     await this.sessions
       .forget(runIdOf(s, active.n))
@@ -1216,56 +1225,41 @@ export class Schedules {
     }
   }
 
-  // Mode into: the card of the run goes into the thread of the topic (see Topics.post), and the task goes to the topic's agent like a message
-  // of the chat, which starts the agent again in its session when it went and comes back so (see comesBack). A schedule into a session of
-  // the resident agent, which Bridge took before it refused them (see checkInto), is paused instead, like one whose topic ended.
+  // Mode into: the card of the run goes into the thread of the topic (see Topics.post), and the task goes to the session of the topic, where
+  // it waits until the agent is free (see Topics.promptRun); an agent that sat idle long enough to exit starts again on its conversation.
+  // A topic without an open session pauses the schedule (see ended), and an agent that waits for the owner skips the run. A schedule into
+  // the resident agent, which Bridge took before it refused them (see checkInto), is paused too.
   async into(s: Schedule, due: number, at: number) {
-    const t = this.store.data.topics.find((x) => x.id === s.topicId);
-    const b = t && this.binding(t.bindingId);
+    const t = s.topicId ? this.topics.find(s.topicId) : undefined;
     if (t?.resident) return this.pauseResidentInto(s, { due, at });
-    if (!t || !b || !(['starting', 'ready'].includes(t.state) || this.comesBack(t)))
-      return this.ended(s, t, { due, at });
-    await this.topics.queue(t, async () => {
-      const a = this.app(t.appId);
-      // Read in the queue: the agent may have exited idle while the run waited (see Lifecycle.exitIdle).
-      const agent = await this.lifecycle.alive(a, t);
-      if (!agent && !this.comesBack(t)) return this.ended(s, t, { due, at });
-      if (agent?.status === 'blocked') return this.record(s, { due, at, outcome: 'skipped', reason: blockedReason });
-      const n = s.count + 1;
-      let card: string;
-      try {
-        card = await this.topics.post(t, runCard(s, n, due));
-      } catch (e) {
-        this.record(s, { due, at, outcome: 'failed', reason: '未能在话题里发出这次运行的消息' });
-        this.log(s, `定时任务 ${short(s)} 未能发出运行的消息，${brief(e)}`, 'error');
-        return;
-      }
-      s.count = n;
-      const run = this.record(s, { due, at, outcome: 'started', n, topicId: t.id });
-      let agentPrompted;
-      try {
-        agentPrompted = await this.topics.prompt(a, b, t, { messageId: card, content: s.task });
-      } catch (e) {
-        this.log(s, `定时任务 ${short(s)} 的任务没有发给 Agent，${brief(e)}`, 'error');
-      }
-      if (!agentPrompted) this.failRun(run, '任务没有发给 Agent');
-    });
-  }
-
-  // Whether topic t, which ended, takes a run like a message: the run starts its agent again, and the agent comes back in the session that
-  // t recorded (see Lifecycle.comesBack), as one that exited idle does. A topic whose agent would start without that session pauses the
-  // schedule instead (see ended): a new agent would not know what the runs before it did.
-  comesBack(t: Topic) {
-    return this.lifecycle.continuable(t) && this.lifecycle.comesBack(t);
+    if (!t || !this.binding(t.bindingId) || t.state !== 'open') return this.ended(s, t, { due, at });
+    const status = await this.topics.statusOf(t);
+    if (status === 'waiting' || status === 'stuck')
+      return this.record(s, { due, at, outcome: 'skipped', reason: blockedReason });
+    const n = s.count + 1;
+    let card: string;
+    try {
+      card = await this.topics.post(t, runCard(s, n, due));
+    } catch (e) {
+      this.record(s, { due, at, outcome: 'failed', reason: '未能在话题里发出这次运行的消息' });
+      this.log(s, `定时任务 ${short(s)} 未能发出运行的消息，${brief(e)}`, 'error');
+      return;
+    }
+    s.count = n;
+    const run = this.record(s, { due, at, outcome: 'started', n, topicId: t.id });
+    try {
+      await this.topics.promptRun(t, { messageId: card, content: s.task });
+    } catch (e) {
+      this.log(s, `定时任务 ${short(s)} 的任务没有发给 Agent，${brief(e)}`, 'error');
+      this.failRun(run, '任务没有发给 Agent');
+    }
   }
 
   async ended(s: Schedule, t: Topic | undefined, run: { due: number; at: number }) {
     s.paused = true;
     this.record(s, { ...run, outcome: 'skipped', reason: endedReason });
     this.log(s, `定时任务 ${short(s)} 所在的话题没有运行中的 Agent 会话，已暂停`);
-    if (t) {
-      await this.topics.notify(this.app(t.appId), t, `定时任务 ${short(s)} 已暂停：该话题当前没有运行中的 Agent 会话`);
-    }
+    if (t) await this.topics.notify(t, `定时任务 ${short(s)} 已暂停：该话题当前没有运行中的 Agent 会话`);
   }
 
   // Pauses schedule s, which goes into a session of the resident agent (see residentIntoReason), and records run as skipped with the reason.

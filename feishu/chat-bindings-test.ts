@@ -15,7 +15,6 @@ import {
   fakeChannel,
   type Handlers,
   inbound,
-  later,
   loose,
   notice,
   plainText,
@@ -546,14 +545,14 @@ test('the first task of a chat bound with the card starts like any topic of a bo
       operator: { openId: 'ou_user' },
       action: { tag: 'button', value: { bind: true, render: 1 }, formValue: { project: 'p' } },
     } as Clicked);
-    await later(50);
+    await f.settle();
     const [binding] = f.store.data.bindings.filter((x) => x.chatId === 'oc_new'),
       [topic] = f.store.data.topics;
     assert.deepEqual([binding.name, binding.defaultProjectId, binding.requireMention], ['新项目群', 'p', true]);
     assert.deepEqual(cards, [['om_card', notice('已绑定：项目 work。').card]]);
     assert.deepEqual(
       [topic.bindingId, topic.rootId, topic.state, topic.projectId, topic.agentConfigId, topic.cwd],
-      [binding.id, 'om_task', 'ready', 'p', 'c', '~/work'],
+      [binding.id, 'om_task', 'open', 'p', 'c', '~/work'],
     );
     assert.deepEqual(
       f.prepared.map((p) => [p[0], (p[1] as { project: { id: string } }).project.id]),

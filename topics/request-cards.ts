@@ -1,213 +1,164 @@
 import { title, check, answered, pending, answerOf, settled, expired, failed } from '../feishu/request-cards.ts';
-import { SteadyWatch } from '../machines/agent-state.ts';
-import { linked } from './agent-status.ts';
+import { agentNameOf } from './agent-name.ts';
 import { brief, toast } from './notices.ts';
 import type { Store } from '../store/core.ts';
-import type { App, Machine, RequestCard, Topic } from '../store/state.ts';
-import type { MachineRuntime } from '../machines/machine-runtime.ts';
-import type { AgentState } from '../machines/runtime.ts';
+import type { App, RequestCard, Topic } from '../store/state.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Click } from '../feishu/request-cards.ts';
-import type { BlockedWait, RequestWait } from '../tasks/waiting.ts';
-
-// Ids of the requests an agent of the list waits on.
-export const requestIds = (agent: AgentState | undefined) => agent?.requestIds ?? [];
+import type { Sessions } from '../sessions/sessions.ts';
+import type { AgentRequest } from '../sessions/session-types.ts';
+import type { RequestWait } from '../tasks/waiting.ts';
 
 export type RequestCardsDeps = {
   store: Store;
-  list: MachineRuntime['list'];
-  requests: MachineRuntime['requests'];
-  answer: MachineRuntime['answer'];
+  sessions: Pick<Sessions, 'answer' | 'get'>;
   app: (id: string) => App;
-  target: (t: Topic) => Machine;
   post: (t: Topic, content: { card: object }) => Promise<string>;
   updateCard: Platforms['updateCard'];
   update: (t: Topic, fields: Partial<Topic>) => void;
-  onBlocked: (t: Topic, seq: number) => void;
 };
 
-// Posts and updates Feishu permission and question cards for a topic's agent, handles card clicks outside the topic queue, and detects
-// unanswerable terminal-blocked episodes after two consecutive polls. It is kept separate from Topics because its in-flight click map and
-// blocked-episode tracking have their own lifecycle independent of topic prompts.
+// The Feishu cards of the requests that the agent of a topic waits on, permissions and questions: a card goes into the thread when the
+// session reports a request (see TopicEvents), a click answers the request through the session layer, and the card shows how it ended. It
+// is kept separate from Topics because its in-flight clicks have their own lifecycle, independent of the topic's queue.
 export class RequestCards {
-  declare private deps: RequestCardsDeps;
-  // In memory: the clicks being handled as '<topic id> <request id>' → the promise of their handling; per topic the wait of its agent that
-  // nobody answers, as the latest list showed it (see blocked); and a counter that numbers card drawings (separate from Adoption's counter,
-  // which is safe because Feishu dedupes clicks by card message, operator and button value, and request cards and adopt pickers are
-  // different messages).
-  declare readonly answering: Map<string, Promise<unknown>>;
-  declare private blockedWatch: SteadyWatch;
-  declare private renders: number;
+  // In memory: the clicks being handled, as '<topic id> <request id>' → the promise of their handling, and a counter that numbers card
+  // drawings (separate from Adoption's counter, which is safe because Feishu dedupes clicks by card message, operator and button value, and
+  // request cards and adopt pickers are different messages).
+  readonly answering = new Map<string, Promise<unknown>>();
+  #renders = 0;
+  #deps: RequestCardsDeps;
 
   constructor(deps: RequestCardsDeps) {
-    this.deps = deps;
-    this.answering = new Map();
-    this.blockedWatch = new SteadyWatch();
-    this.renders = 0;
+    this.#deps = deps;
   }
 
-  // Whether the latest poll saw topic t blocked in the terminal without request cards.
-  isBlocked(t: Topic) {
-    return this.blockedWatch.seen(t.id);
-  }
-
-  // The ready topics whose agent waits in its terminal for something that only the owner can do there (see blocked): the latest poll saw
-  // it wait at the very episode whose notice was given (see markBlocked), so that a flicker that one poll saw does not count, nor an episode
-  // that ended. Bridge does not record when the agent began to wait.
-  stuckAgents(): BlockedWait[] {
-    return this.deps.store.data.topics
-      .filter((t) => t.state === 'ready' && t.blockedSeq != null && this.blockedWatch.seenAt(t.id) === t.blockedSeq)
-      .map((t) => ({ kind: 'blocked', topic: t }));
-  }
-
-  // The cards of the ready topics whose request nobody answered yet: a card stays recorded until its request is answered or gone (see
-  // reconcile and settle), and one that a click is answering now (see answering) waits for nobody. Bridge does not record when a card
-  // went out.
+  // The cards of the open topics whose request nobody answered yet; one that a click is answering now waits for nobody. Bridge does not
+  // record when a card went out.
   waitingCards(): RequestWait[] {
-    return this.deps.store.data.topics
-      .filter((t) => t.state === 'ready')
+    return this.#deps.store.data.topics
+      .filter((t) => t.state === 'open' && !t.going)
       .flatMap((t) =>
         (t.cards ?? [])
-          .filter((c) => !this.answering.has(t.id + ' ' + c.requestId))
+          .filter((c) => !this.answering.has(t.id + ' ' + c.request))
           .map((c) => ({ kind: 'request' as const, topic: t, request: c.title })),
       );
   }
 
-  // The notice of a prompt that met a blocked agent covers the blocked episode the agent is in, so sync does not post its own for it.
-  // The prompt error carries no stateSeq; it is read from a new list.
-  async noticed(t: Topic) {
+  // The agent of topic t waits on request r: its card goes where the topic's messages go. A request that has a card already, as when the
+  // event comes again after a restart, gets no second one. A card that Feishu refused is logged; the agent waits in its terminal then.
+  async opened(t: Topic, r: AgentRequest) {
+    if (t.cards.some((c) => c.request === r.id)) return;
     try {
-      const agents = await this.deps.list(this.deps.target(t));
-      const agent = linked(t, agents);
-      if (agent?.status === 'blocked') this.markBlocked(t, agent.stateSeq);
+      const messageId = await this.#deps.post(t, { card: pending(r, ++this.#renders) });
+      this.#deps.update(t, { cards: [...t.cards, { request: r.id, messageId, title: title(r) }] });
+      this.#deps.store.log('请求卡片', `${agentNameOf(t)}：已发送请求 #${r.id} 的卡片`);
     } catch (e) {
-      this.deps.store.log('话题通知', `${t.agentName}：${brief(e)}`, 'error');
+      this.#deps.store.log('请求卡片', `${agentNameOf(t)}：请求 #${r.id} 的卡片未发出，${brief(e)}`, 'error');
     }
   }
 
-  // Records that the agent of ready topic t is in blocked episode seq (see blocked), which a notice in its thread covers, and tells the
-  // topic that opened t: once an episode, whichever of a list and a prompt that met the blocked agent (see noticed) came to it first.
-  markBlocked(t: Topic, seq: number) {
-    if (t.blockedSeq === seq) return;
-    this.deps.update(t, { blockedSeq: seq });
-    this.deps.onBlocked(t, seq);
+  // Request request of the agent of topic t is over, answered in its terminal or no longer waited on: its card shows 已失效. One that a click
+  // answers shows that answer instead (see settle).
+  async closed(t: Topic, request: string) {
+    const c = t.cards.find((x) => x.request === request);
+    if (!c || this.answering.has(t.id + ' ' + request)) return;
+    await this.drop(t, c);
   }
 
-  // A blocked agent without requests waits on something that Feishu cannot answer, such as a Codex question, any Antigravity approval or
-  // question, or a trust prompt. Resolves to the stateSeq of such a blocked episode once two lists in a row report it (see SteadyWatch) and
-  // no notice covers it yet, else to nothing.
-  blocked(t: Topic, agent: AgentState | undefined, ids: number[]) {
-    const unanswered = agent && agent.status === 'blocked' && !ids.length;
-    const seq = unanswered ? agent.stateSeq : undefined;
-    if (!this.blockedWatch.confirmed(t.id, seq)) return;
-    return t.blockedSeq !== seq ? seq : undefined;
-  }
-
-  // Records of requests that are no longer in ids, except those being answered from Feishu (see click); and ids without a record.
-  gone(t: Topic, ids: number[]) {
-    return (t.cards || []).filter((c) => !ids.includes(c.requestId) && !this.answering.has(t.id + ' ' + c.requestId));
-  }
-
-  // Request ids that the agent waits on and that do not have a card yet.
-  fresh(t: Topic, ids: number[]) {
-    return ids.filter((id) => !(t.cards || []).some((c) => c.requestId === id));
-  }
-
-  // Whether the cards of topic t differ from ids, the requests the agent waits on.
-  hasChanges(t: Topic, ids: number[]) {
-    return this.gone(t, ids).length > 0 || this.fresh(t, ids).length > 0;
-  }
-
-  // Brings the cards of topic t in line with ids, the requests its agent waits on in the list: the card of a request that is gone shows
-  // 已失效, and a new request gets a card in the thread. Only requests of the list get one: an older list that is queued after this one
-  // then cannot find a card of a request it has not seen. Never rejects.
-  async reconcile(m: Machine, t: Topic, ids: number[]) {
+  // Drops record c and shows its last card: 已失效 unless given another. At most once: the record is dropped before Feishu is called, and a
+  // failed update is only logged.
+  async drop(t: Topic, c: RequestCard, card: object = expired(c.title)) {
+    this.#deps.update(t, { cards: t.cards.filter((x) => x !== c) });
     try {
-      if (t.state !== 'ready') return;
-      const a = this.deps.app(t.appId);
-      for (const c of this.gone(t, ids)) await this.drop(a, t, c);
-      if (!this.fresh(t, ids).length) return;
-      const requests = await this.deps.requests(m, t.agent);
-      for (const r of requests)
-        if (this.fresh(t, ids).includes(r.id)) {
-          // At least once: the record is saved only after Feishu took the card, and a failed send is tried again with the next list.
-          // A missing card could keep the agent waiting for hours; a second one costs little.
-          try {
-            const messageId = await this.deps.post(t, { card: pending(r, ++this.renders) });
-            this.deps.update(t, { cards: [...(t.cards || []), { requestId: r.id, messageId, title: title(r) }] });
-            this.deps.store.log('请求卡片', `${t.agentName}：已发送请求 #${r.id} 的卡片`);
-          } catch (e) {
-            this.deps.store.log('请求卡片', `${t.agentName}：请求 #${r.id} 的卡片未发出，${brief(e)}`, 'error');
-          }
-        }
+      await this.#deps.updateCard(this.#deps.app(t.appId), c.messageId, card);
     } catch (e) {
-      this.deps.store.log('请求卡片', `${t.agentName}：${brief(e)}`, 'error');
-    }
-  }
-
-  // Drops record c and shows its last card: 已失效 unless given another. At most once, like reactions: the record is dropped before Feishu
-  // is called, and a failed update is only logged.
-  async drop(a: App, t: Topic, c: RequestCard, card: object = expired(c.title)) {
-    this.deps.update(t, { cards: (t.cards || []).filter((x) => x !== c) });
-    try {
-      await this.deps.updateCard(a, c.messageId, card);
-    } catch (e) {
-      this.deps.store.log('请求卡片', `${t.agentName}：请求 #${c.requestId} 的卡片未能更新，${brief(e)}`, 'error');
+      this.#deps.store.log('请求卡片', `${agentNameOf(t)}：请求 #${c.request} 的卡片未能更新，${brief(e)}`, 'error');
     }
   }
 
   // Expires all remaining request cards of topic t when the topic ends or is wrapped up.
-  async dropAll(a: App, t: Topic) {
-    for (const c of this.gone(t, [])) await this.drop(a, t, c);
+  async dropAll(t: Topic) {
+    for (const c of [...(t.cards ?? [])]) await this.drop(t, c);
+  }
+
+  // Expires the cards of topic t whose request its session does not wait on, as after a restart or the migration of the topics of before
+  // the session layer.
+  async expireStale(t: Topic) {
+    if (!t.cards?.length) return;
+    let waiting: string[] = [];
+    if (t.session && t.state === 'open') {
+      try {
+        waiting = (await this.#deps.sessions.get(t.session)).requests.map((r) => r.id);
+      } catch {
+        waiting = [];
+      }
+    }
+    for (const c of [...t.cards]) if (!waiting.includes(c.request)) await this.drop(t, c);
   }
 
   // A click on a request card by someone on the app's allowlist (see Platforms), which waits for the returned callback response: Feishu
-  // gives it a few seconds, and the runtime of another machine can take longer. The answer goes to the runtime afterwards and outside the
-  // topic queue, where a message may be starting the agent for a minute; the card then shows how it ended.
+  // gives it a few seconds, and the runtime of another machine can take longer. The answer goes to the session layer afterwards and outside
+  // the topic's queue; the card then shows how it ended.
   click(a: App, evt: Click) {
-    const v = evt.action?.value || {},
-      t = this.deps.store.data.topics.find(
-        (x) => x.appId === a.id && x.cards?.some((c) => c.messageId === evt.messageId),
-      ),
-      c = t?.cards.find((x) => x.messageId === evt.messageId && x.requestId === v.request);
+    const v = evt.action?.value || {};
+    const t = this.#deps.store.data.topics.find(
+      (x) => x.appId === a.id && !x.going && x.cards?.some((c) => c.messageId === evt.messageId),
+    );
+    const c = t?.cards.find((x) => x.messageId === evt.messageId && x.request === v.request);
     if (!t || !c) return toast('info', '这个请求已失效');
-    const key = t.id + ' ' + c.requestId;
+    const key = t.id + ' ' + c.request;
     if (this.answering.has(key)) return toast('info', '正在提交，请稍候');
     const complete = v.decision != null || answered(v.questions, evt.action.formValue);
     this.answering.set(
       key,
-      this.settle(a, t, c, evt, complete).finally(() => this.answering.delete(key)),
+      this.#settle(t, c, evt, complete).finally(() => this.answering.delete(key)),
     );
-    return t.state !== 'ready'
-      ? toast('info', '这个请求已失效')
-      : complete
-        ? toast('info', '正在提交')
-        : toast('warning', '请回答所有问题');
+    if (t.state !== 'open') return toast('info', '这个请求已失效');
+    return complete ? toast('info', '正在提交') : toast('warning', '请回答所有问题');
   }
 
-  // Answers record c from a click, or draws its card again when a question is left unanswered. The request is read from the runtime first:
+  // Answers record c from a click, or draws its card again when a question is left unanswered. The request is read from the session first:
   // the card must still show it, and the record keeps only its title. Never rejects.
-  async settle(a: App, t: Topic, c: RequestCard, { operator, action }: Click, complete: boolean) {
+  async #settle(t: Topic, c: RequestCard, { operator, action }: Click, complete: boolean) {
     try {
-      if (t.state !== 'ready') return await this.drop(a, t, c);
-      const m = this.deps.target(t);
-      const requests = await this.deps.requests(m, t.agent);
-      const r = requests.find((x) => x.id === c.requestId);
-      if (!r || check(r) !== action.value!.check) return await this.drop(a, t, c);
+      if (t.state !== 'open') return await this.drop(t, c);
+      const state = await this.#deps.sessions.get(t.session!);
+      const r = state.requests.find((x) => x.id === c.request);
+      if (!r || check(r) !== action.value!.check) return await this.drop(t, c);
       const answer = complete && answerOf(r, action);
-      if (!answer) return await this.deps.updateCard(a, c.messageId, pending(r, ++this.renders, action.formValue));
+      if (!answer) {
+        return await this.#deps.updateCard(
+          this.#deps.app(t.appId),
+          c.messageId,
+          pending(r, ++this.#renders, action.formValue),
+        );
+      }
       try {
-        await this.deps.answer(m, t.agent, r.id, answer);
+        await this.#deps.sessions.answer(t.session!, r.id, answer);
       } catch (e) {
-        if (e.code === 'request_not_found') return await this.drop(a, t, c);
+        if (e.code === 'request_not_found') return await this.drop(t, c);
         throw e;
       }
-      this.deps.store.log('请求卡片', `${t.agentName}：请求 #${r.id} 已在飞书中回答`);
-      await this.drop(a, t, c, settled(r, answer, operator.openId));
+      this.#deps.store.log('请求卡片', `${agentNameOf(t)}：请求 #${r.id} 已在飞书中回答`);
+      await this.drop(t, c, settled(r, answer, operator.openId));
     } catch (e) {
-      // Whether the runtime took the answer is unknown. Without its record, the next list sends a new card if the request still waits.
-      this.deps.store.log('请求卡片', `${t.agentName}：请求 #${c.requestId} 未能回答，${brief(e)}`, 'error');
-      if (t.cards?.includes(c)) await this.drop(a, t, c, failed(c.title));
+      // Whether the agent took the answer is unknown: the card says that it failed, and a request that the agent still waits on gets a new
+      // card, as the failed card promises.
+      this.#deps.store.log('请求卡片', `${agentNameOf(t)}：请求 #${c.request} 未能回答，${brief(e)}`, 'error');
+      if (!t.cards?.includes(c)) return;
+      await this.drop(t, c, failed(c.title));
+      await this.#offerAgain(t, c.request);
+    }
+  }
+
+  // Posts the card of request again when the agent of topic t still waits on it. Never rejects.
+  async #offerAgain(t: Topic, request: string) {
+    try {
+      const r = (await this.#deps.sessions.get(t.session!)).requests.find((x) => x.id === request);
+      if (r) await this.opened(t, r);
+    } catch (e) {
+      this.#deps.store.log('请求卡片', `${agentNameOf(t)}：请求 #${request} 的卡片没能重新发出，${brief(e)}`, 'error');
     }
   }
 }

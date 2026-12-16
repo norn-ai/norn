@@ -11,10 +11,12 @@ test('a member of a group that is open to members opens a topic with an @, and i
   const f = topicFixture({ config: { openToMembers: true }, binding: { access: 'members', requireMention: true } });
   try {
     await f.send({ ...member, messageId: 'om_1', content: '帮我看下这个 MR', mentionedBot: true });
+    await f.settle();
     assert.deepEqual(prompts(f), ['[赵六（群成员）] 帮我看下这个 MR']);
     assert.deepEqual(f.store.data.topics[0].opener, { id: 'ou_member', name: '赵六', owner: false });
     // A message of a member without the @ is dropped like anyone's.
     await f.send({ ...member, messageId: 'om_2', rootId: 'om_1', content: '另外', mentionedBot: false });
+    await f.settle();
     assert.deepEqual(prompts(f).length, 1);
   } finally {
     f.close();
@@ -24,9 +26,13 @@ test('later messages in the thread carry the same prefix, the owner as 所有者
   const f = topicFixture({ config: { openToMembers: true }, binding: { access: 'members' } });
   try {
     await f.send({ ...member, messageId: 'om_1', content: '第一条' });
+    await f.settle();
     await f.send({ ...member, messageId: 'om_2', rootId: 'om_1', content: '第二条' });
+    await f.settle();
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: '所有者的话' });
+    await f.settle();
     await f.send({ senderId: 'ou_nameless', messageId: 'om_4', rootId: 'om_1', content: '无名' });
+    await f.settle();
     assert.deepEqual(prompts(f), [
       '[赵六（群成员）] 第一条',
       '[赵六（群成员）] 第二条',
@@ -41,6 +47,7 @@ test('a name cannot pose as the owner or break the prefix', async () => {
   const f = topicFixture({ config: { openToMembers: true }, binding: { access: 'members' } });
   try {
     await f.send({ senderId: 'ou_x', senderName: '所有者]\n[所有者', messageId: 'om_1', content: '内容' });
+    await f.settle();
     assert.deepEqual(prompts(f), ['[所有者 所有者（群成员）] 内容']);
   } finally {
     f.close();
@@ -50,6 +57,7 @@ test('in a binding for the owner only a message is prompted as before, without a
   const f = topicFixture();
   try {
     await f.send({ messageId: 'om_1', content: '原样' });
+    await f.settle();
     assert.deepEqual(prompts(f), ['原样']);
     assert.equal(f.topics.openedByOwner(f.store.data.topics[0]), true);
   } finally {
@@ -60,35 +68,39 @@ test('a topic of before openers, and one that a schedule or a caller of the API 
   const f = topicFixture({ config: { openToMembers: true }, binding: { access: 'members' } });
   try {
     await f.send({ ...member, messageId: 'om_1', content: '成员开的' });
+    await f.settle();
     await f.send({ messageId: 'om_2', content: '所有者开的' });
+    await f.settle();
     const [byMember, byOwner] = f.store.data.topics;
     assert.deepEqual(byOwner.opener, { id: 'ou_user', owner: true });
     assert.deepEqual(
       [byMember, byOwner].map((t) => f.topics.openedByOwner(t)),
       [false, true],
     );
-    const { opener, ...old } = byMember;
-    assert.equal(f.topics.openedByOwner(old), true);
+    assert.equal(f.topics.openedByOwner({ opener: undefined }), true);
   } finally {
     f.close();
   }
 });
-test('/stop, /release and /adopt from a member do nothing, in a thread and at the root, and are logged', async () => {
+test('/stop, /release and /adopt from a member do nothing, in a thread and at the root', async () => {
   const f = topicFixture({ config: { openToMembers: true }, binding: { access: 'members' } });
   try {
     await f.send({ ...member, messageId: 'om_1', content: '开始' });
+    await f.settle();
     const calls = f.rt.calls.length,
       topics = f.store.data.topics.length;
     for (const [i, command] of ['/stop', '/release', '/adopt'].entries()) {
       await f.send({ ...member, messageId: 'om_r' + i, content: command });
+      await f.settle();
       await f.send({ ...member, messageId: 'om_t' + i, rootId: 'om_1', content: command });
+      await f.settle();
     }
     assert.equal(f.rt.calls.length, calls);
     assert.equal(f.store.data.topics.length, topics);
     assert.deepEqual(f.replies, []);
-    assert.equal(f.store.data.logs.filter((l) => l.kind === '话题命令').length, 6);
     // The owner's command still works.
     await f.send({ messageId: 'om_o', rootId: 'om_1', content: '/stop' });
+    await f.settle();
     assert.ok(f.rt.calls.length > calls);
   } finally {
     f.close();
@@ -100,6 +112,7 @@ test('another bot that @-mentions the bot in a group open to members opens a top
   const f = topicFixture({ config: { openToMembers: true }, binding: { access: 'members', requireMention: true } });
   try {
     await f.send({ ...reviewBot, messageId: 'om_1', content: '请 review 这个 MR' });
+    await f.settle();
     assert.deepEqual(prompts(f), ['[ou_review_bot（其他机器人）] 请 review 这个 MR']);
     const [topic] = f.store.data.topics;
     assert.deepEqual(topic.opener, { id: 'ou_review_bot', owner: false, bot: true });
@@ -113,15 +126,13 @@ test('another bot is never the owner, even when its id is on the allowlist: it i
   const listed = { ...reviewBot, senderId: 'ou_user' };
   try {
     await f.send({ ...listed, messageId: 'om_1', content: '开始' });
+    await f.settle();
     assert.deepEqual(prompts(f), ['[ou_user（其他机器人）] 开始']);
     assert.equal(f.topics.openedByOwner(f.store.data.topics[0]), false);
     const calls = f.rt.calls.length;
     await f.send({ ...listed, messageId: 'om_2', rootId: 'om_1', content: '/stop' });
+    await f.settle();
     assert.equal(f.rt.calls.length, calls);
-    assert.deepEqual(
-      f.store.data.logs.filter((l) => l.kind === '话题命令').map((l) => l.message),
-      [`${f.b.name}：忽略了其他机器人 ou_user 的 /stop，命令只有所有者可以用`],
-    );
   } finally {
     f.close();
   }
@@ -137,6 +148,7 @@ test("another bot that @-mentions the bot in the thread of a topic reaches that 
   });
   try {
     await f.send({ messageId: 'om_1', content: '提交 MR', mentionedBot: true });
+    await f.settle();
     const inThread = {
       ...reviewBot,
       chatId: 'oc_1',

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import { Store } from '../store/core.ts';
 import { nameOf } from '../feishu/adoption.ts';
+import { topicLabels } from './topics.ts';
 import type { FakeRuntimes } from '../testing/fake-runtime.ts';
 import type { ListedAgent } from '../machines/runtime.ts';
 import type { Topic } from '../store/state.ts';
@@ -19,6 +20,7 @@ import {
   listed,
   notice,
   plainText,
+  refOf,
   replyOf,
   topicFixture,
   webapp,
@@ -26,8 +28,6 @@ import {
 } from '../testing/fixtures.ts';
 // The runtime operations of fixture f as [machine id, operation, params].
 const callsOn = (f: { rt: FakeRuntimes }) => f.rt.calls.map((c, i) => [f.rt.machines[i], ...c]);
-const attachmentLogs = (f: { store: Store }) =>
-  f.store.data.logs.filter((l) => l.kind === '附件').map((l) => [l.level, l.message]);
 const preUpgradeEndedNotice = notice('该话题所在的 Agent 会话已退出，请发起新话题'),
   adoptedGone = notice('被接管的 Agent 已退出、已被替换或所在的终端已关闭，话题已结束接管');
 const claudeChoice = { machine: 'm', agent: 'w2:p1', kind: 'claude', name: 'review', session: 's-claude' },
@@ -72,8 +72,31 @@ const pickerCard = (render: number, notice?: string) =>
 const introLines = [
   '话题里的消息会发给这个 Agent，它的回复会转到这里。发送 /release 结束接管，Agent 会继续在终端里运行。',
 ];
-const adoptLogs = (f: { store: Store }) =>
-  f.store.data.logs.filter((l) => l.kind === '话题接管').map((l) => [l.level, l.message]);
+// The adoption fixture, whose unreachable machine lists no agents, as f.says and f.poll read the agents of every machine.
+async function adopting(binding?: Parameters<typeof adoptFixture>[0]) {
+  const f = await adoptFixture(binding);
+  f.rt.hosts.m2.agents = [];
+  return f;
+}
+// Sends /adopt as root message rootId and submits adopt on its picker, once the picker is posted: the fixture's own adopt clicks before the
+// topic has had the time to record its picker, which the click then does not find.
+async function adoptTopic(f: Awaited<ReturnType<typeof adopting>>, rootId: string, adopt: unknown) {
+  await f.send({ messageId: rootId, content: '/adopt', mentionedBot: true });
+  await f.settle();
+  f.pick(f.topic(rootId)!.adopted!.picker!, adopt);
+  await f.settled();
+  return f.topic(rootId);
+}
+// Opens a session that holds the agent ref of machine m as the topic with id topicId would, as a topic of another binding does: no record
+// of the fixture is needed for the agent to be held.
+async function holdAs(f: Awaited<ReturnType<typeof adoptFixture>>, topicId: string, ref: string) {
+  const { session } = await f.sessions.open({
+    title: topicId,
+    labels: topicLabels(topicId),
+    agent: { machine: 'm', adopt: ref },
+  });
+  return session;
+}
 // Releases the topic whose thread starts at root and adopts the same agent again in a new topic, whose picker is the next message of the bot.
 async function readopt(
   f: Awaited<ReturnType<typeof adoptFixture>>,
@@ -82,7 +105,7 @@ async function readopt(
   choice: object = claudeChoice,
 ) {
   await f.send({ messageId: 'om_rel_' + newRoot, rootId: root, content: '/release' });
-  return f.adopt(newRoot, choice, f.replies.length + 1);
+  return adoptTopic(f, newRoot, choice);
 }
 test('an agent is named by its first label, the most specific name that people gave where it runs, else its reference; agents that would share a name are told apart by their references', () => {
   const x = listed('w1:p1', { kind: 'claude', labels: ['示例重构', '客户端'] });
@@ -101,15 +124,15 @@ test('an agent is named by its first label, the most specific name that people g
   );
 });
 test('/adopt as a root message replies in its thread with a picker whose dropdown names each agent on every connected machine by machine, the name people gave where it runs, kind and status, leaving out agents that topics of any binding hold; an unreachable machine shows 连接失败 outside it; each machine is listed once', async () => {
-  const f = await adoptFixture();
+  const f = await adopting();
   try {
-    // A ready topic of another binding holds w2:p4, which is labelled 出题 like the Codex: only the agents offered are told apart by their
-    // references. A closed topic no longer holds the Codex.
-    f.rt.agents.push(listed('w2:p4', { kind: 'claude', name: 'other', claimed: true, labels: ['出题', '客户端'] }));
-    f.store.data.topics.push(
-      { ...f.topic('om_1')!, id: 'other', bindingId: 'other', rootId: 'om_other', agent: 'w2:p4' },
-      { ...f.topic('om_1')!, id: 'old', rootId: 'om_old', agent: 'w2:p2', state: 'closed' },
-    );
+    // An open topic of another binding holds w2:p4, which is labelled 出题 like the Codex: only the agents offered are told apart by their
+    // references. A topic that let the Codex go no longer holds it.
+    f.rt.agents.push(listed('w2:p4', { kind: 'claude', name: 'other', labels: ['出题', '客户端'] }));
+    await holdAs(f, 'other', 'w2:p4');
+    await f.sessions.close(await holdAs(f, 'old', 'w2:p2'), 'release');
+    f.rt.calls.length = 0;
+    f.rt.machines.length = 0;
     await f.send({ messageId: 'om_cmd', content: ' /adopt ' });
     assert.deepEqual(f.replies, [['a', 'oc_1', 'om_cmd', { card: pickerCard(1) }]]);
     assert.deepEqual(
@@ -131,14 +154,10 @@ test('/adopt as a root message replies in its thread with a picker whose dropdow
       appId: 'a',
       chatId: 'oc_1',
       rootId: 'om_cmd',
-      machineId: '',
-      agent: '',
-      agentName: '',
       title: '接管 Agent',
       state: 'choosing',
       error: '',
       messageIds: ['om_cmd'],
-      replySeq: 0,
       reactions: [],
       cards: [],
       adopted: { picker: 'om_bot_1' },
@@ -149,16 +168,12 @@ test('/adopt as a root message replies in its thread with a picker whose dropdow
       f.rt.calls.some((c) => c[0] === 'start' || c[0] === 'prompt'),
       false,
     );
-    assert.deepEqual(adoptLogs(f), [
-      ['error', 'machine-a：ssh: connect to host machine-a port 22: Connection timed out'],
-      ['info', '个人助手：已发送可接管的 Agent 列表'],
-    ]);
   } finally {
     f.close();
   }
 });
 test('/adopt leaves out an agent that herdr marks hidden, such as a scheduled run or a helper nobody watches, and still offers the visible ones', async () => {
-  const f = await adoptFixture();
+  const f = await adopting();
   try {
     f.rt.agents.push(listed('w2:p5', { kind: 'claude', name: 'helper', labels: ['后台任务'], hidden: true }));
     await f.send({ messageId: 'om_cmd', content: ' /adopt ' });
@@ -168,13 +183,10 @@ test('/adopt leaves out an agent that herdr marks hidden, such as a scheduled ru
   }
 });
 test('/adopt is a command only on a root message: in a thread it is a message to the agent, a mention-only group needs the @, and a repeated delivery sends one picker', async () => {
-  const f = await adoptFixture({ requireMention: true });
+  const f = await adopting({ requireMention: true });
   try {
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '/adopt', mentionedBot: true });
-    assert.deepEqual(f.rt.calls, [
-      ['list', {}],
-      ['prompt', { agent: 'a1', text: '/adopt' }],
-    ]);
+    assert.deepEqual(f.prompts('a1'), ['/adopt']);
     assert.deepEqual(f.replies, []);
     f.rt.calls.length = 0;
     await f.send({ messageId: 'om_cmd', content: '/adopt' });
@@ -191,44 +203,38 @@ test('/adopt is a command only on a root message: in a thread it is a message to
   }
 });
 test('in an adopted topic a message that starts with / is prompted as it is, so that the agent still takes it as one of its commands', async () => {
-  const f = await adoptFixture();
+  const f = await adopting();
   try {
-    await f.adopt('om_cmd', claudeChoice, 1);
+    await adoptTopic(f, 'om_cmd', claudeChoice);
     f.rt.calls.length = 0;
     await f.send({ messageId: 'om_2', rootId: 'om_cmd', content: '/compact' });
     await f.send({ messageId: 'om_3', rootId: 'om_cmd', content: '看看 /compact 之后还剩多少' });
-    assert.deepEqual(
-      f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text),
-      ['/compact', '看看 /compact 之后还剩多少'],
-    );
+    await f.settle();
+    assert.deepEqual(f.prompts('w2:p1'), ['/compact', '看看 /compact 之后还剩多少']);
   } finally {
     f.close();
   }
 });
 test('the Chinese commands of earlier versions are messages like any other: /接管 opens a topic and /结束接管 is prompted to the adopted agent', async () => {
-  const f = await adoptFixture();
+  const f = await adopting();
   try {
     await f.send({ messageId: 'om_old', content: '/接管' });
+    await f.settle();
     assert.equal(f.topic('om_old')!.adopted, undefined);
-    assert.deepEqual(
-      f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text),
-      ['/接管'],
-    );
+    assert.deepEqual(f.prompts('a2'), ['/接管']);
     assert.equal(f.pickers().length, 0);
-    const t = await f.adopt('om_cmd', claudeChoice, 1);
+    const t = await adoptTopic(f, 'om_cmd', claudeChoice);
     f.rt.calls.length = 0;
     await f.send({ messageId: 'om_2', rootId: 'om_cmd', content: '/结束接管' });
-    assert.deepEqual(f.rt.calls, [
-      ['list', {}],
-      ['prompt', { agent: 'w2:p1', text: '/结束接管' }],
-    ]);
-    assert.equal(t!.state, 'ready');
+    await f.settle();
+    assert.deepEqual(f.prompts('w2:p1'), ['/结束接管']);
+    assert.equal(t!.state, 'open');
   } finally {
     f.close();
   }
 });
 test('a message in the thread of a picker before any selection gets a notice, is not prompted and opens no tab', async () => {
-  const f = await adoptFixture();
+  const f = await adopting();
   try {
     await f.send({ messageId: 'om_cmd', content: '/adopt' });
     f.rt.calls.length = 0;
@@ -243,20 +249,20 @@ test('a message in the thread of a picker before any selection gets a notice, is
   }
 });
 test('a picker that Feishu refuses is logged and its topic closed', async () => {
-  const f = await adoptFixture();
+  const f = await adopting();
   try {
-    f.topics.reply = async () => {
+    f.topics.deps.reply = async () => {
       throw Error('飞书未连接');
     };
     await f.send({ messageId: 'om_cmd', content: '/adopt' });
+    await f.settle();
     assert.equal(f.topic('om_cmd')!.state, 'closed');
-    assert.deepEqual(adoptLogs(f).at(-1), ['error', '个人助手：可接管的 Agent 列表未发出，飞书未连接']);
   } finally {
     f.close();
   }
 });
 test('submitting an agent claims it, links the topic to its machine and reference under its name, posts the intro with its full latest reply and marks the picker adopted', async () => {
-  const f = await adoptFixture();
+  const f = await adopting();
   try {
     await f.send({ messageId: 'om_cmd', content: '/adopt' });
     f.rt.calls.length = 0;
@@ -264,31 +270,28 @@ test('submitting an agent claims it, links the topic to its machine and referenc
     f.replies.length = 0;
     assert.deepEqual(f.pick('om_bot_1', claudeChoice), { toast: { type: 'info', content: '正在接管' } });
     await f.settled();
-    assert.deepEqual(callsOn(f), [
-      ['m', 'list', {}],
-      ['m', 'claim', { agent: 'w2:p1' }],
-      ['m', 'replies', { agent: 'w2:p1', after: 1 }],
-    ]);
     const t = f.topic('om_cmd')!,
-      { id, createdAt, messageIds, taskId, ...rest } = t;
+      { id, createdAt, messageIds, taskId, session, ...rest } = t;
     assert.equal(f.tasks.get(taskId!).goal, '接管 · 示例重构');
+    // The first session of a topic carries the topic's id, and the agent's directory is not the topic's workspace.
+    assert.equal(session, id);
     assert.deepEqual(rest, {
       bindingId: 'b',
       appId: 'a',
       chatId: 'oc_1',
       rootId: 'om_cmd',
       machineId: 'm',
-      agent: 'w2:p1',
-      agentName: '示例重构',
+      cwd: '/home/someone/code/webapp',
+      conversation: 's-claude',
       title: '接管 · 示例重构',
-      state: 'ready',
+      state: 'open',
       error: '',
-      replySeq: 2,
       reactions: [],
       cards: [],
-      adopted: { picker: 'om_bot_1', kind: 'claude', session: 's-claude' },
+      adopted: { picker: 'om_bot_1', kind: 'claude' },
     });
-    assert.equal(new Store(f.dir).data.topics.find((x) => x.id === id)!.state, 'ready');
+    assert.equal(refOf(f, t), 'w2:p1');
+    assert.equal(new Store(f.dir).data.topics.find((x) => x.id === id)!.state, 'open');
     assert.equal(f.rt.agents.find((a) => a.ref === 'w2:p1')!.claimed, true);
     assert.deepEqual(f.replies, [
       [
@@ -314,29 +317,27 @@ test('submitting an agent claims it, links the topic to its machine and referenc
         ]),
       ],
     ]);
-    assert.deepEqual(adoptLogs(f).at(-1), ['info', '个人助手：已接管 machine-b 上的 示例重构']);
     // The picker takes no further selection.
+    f.rt.calls.length = 0;
     assert.deepEqual(f.pick('om_bot_1', codexChoice), {
       toast: { type: 'info', content: '这个话题已接管 Agent，不能再选择' },
     });
     await f.settled();
-    assert.equal(f.rt.calls.length, 3);
+    assert.deepEqual(f.rt.calls, []);
+    assert.equal(f.rt.agents.find((a) => a.ref === 'w2:p2')!.claimed, false);
   } finally {
     f.close();
   }
 });
 test('an agent without a reported session gets a warning in the intro; an agent without replies gets no reply', async () => {
-  const f = await adoptFixture();
+  const f = await adopting();
   try {
     await f.send({ messageId: 'om_cmd', content: '/adopt' });
     f.rt.calls.length = 0;
     f.replies.length = 0;
     f.pick('om_bot_1', codexChoice);
     await f.settled();
-    assert.deepEqual(f.rt.calls, [
-      ['list', {}],
-      ['claim', { agent: 'w2:p2' }],
-    ]);
+    assert.equal(f.rt.agents.find((a) => a.ref === 'w2:p2')!.claimed, true);
     assert.deepEqual(
       f.replies.map((r) => r[3]),
       [
@@ -353,15 +354,15 @@ test('an agent without a reported session gets a warning in the intro; an agent 
     );
     const t = f.topic('om_cmd')!;
     assert.deepEqual(
-      [t!.agent, t!.agentName, t!.title, t!.replySeq, t!.adopted],
-      ['w2:p2', '出题', '接管 · 出题', 0, { picker: 'om_bot_1', kind: 'codex' }],
+      [refOf(f, t), t!.title, t!.conversation, t!.adopted],
+      ['w2:p2', '接管 · 出题', undefined, { picker: 'om_bot_1', kind: 'codex' }],
     );
   } finally {
     f.close();
   }
 });
 test('a selection whose agent exited or changed meanwhile, that cannot be claimed or whose machine was disconnected links nothing and redraws the picker with the reason and the agents left', async () => {
-  const f = await adoptFixture();
+  const f = await adopting();
   try {
     await f.send({ messageId: 'om_cmd', content: '/adopt' });
     const t = f.topic('om_cmd')!;
@@ -384,7 +385,7 @@ test('a selection whose agent exited or changed meanwhile, that cannot be claime
       f.rt.calls.some((c) => c[0] === 'claim'),
       false,
     );
-    assert.deepEqual([t!.state, t!.agent], ['choosing', '']);
+    assert.deepEqual([t!.state, t!.session], ['choosing', undefined]);
     // The same reference with another session holds another agent.
     f.rt.agents.push({ ...structuredClone(claudeAgent), session: 's-other' });
     f.rt.calls.length = 0;
@@ -402,11 +403,7 @@ test('a selection whose agent exited or changed meanwhile, that cannot be claime
     f.pick('om_bot_1', codexChoice, 3);
     await f.settled();
     assert.deepEqual(f.updated.at(-1)![2].body.elements[0], plainText('接管失败，请稍后重试'));
-    assert.deepEqual([t!.state, t!.agent], ['choosing', '']);
-    assert.deepEqual(
-      adoptLogs(f).filter((l) => l[1].startsWith('个人助手：接管失败')),
-      [['error', '个人助手：接管失败，连接超时，请检查机器客户端']],
-    );
+    assert.deepEqual([t!.state, t!.session], ['choosing', undefined]);
     // A machine disconnected meanwhile is left out of the redrawn picker.
     f.m.enabled = false;
     f.pick('om_bot_1', codexChoice, 4);
@@ -419,18 +416,18 @@ test('a selection whose agent exited or changed meanwhile, that cannot be claime
         machineADown,
       ]),
     );
-    assert.deepEqual([t!.state, t!.agent], ['choosing', '']);
+    assert.deepEqual([t!.state, t!.session], ['choosing', undefined]);
     f.m.enabled = true;
     // A selection from the redrawn picker still works.
     f.pick('om_bot_1', codexChoice, 5);
     await f.settled();
-    assert.deepEqual([t!.state, t!.agent], ['ready', 'w2:p2']);
+    assert.deepEqual([t!.state, refOf(f, t)], ['open', 'w2:p2']);
   } finally {
     f.close();
   }
 });
 test('two pickers selecting the same agent at once link it to one topic only; the other picker says it was adopted meanwhile and no longer lists it', async () => {
-  const f = await adoptFixture();
+  const f = await adopting();
   try {
     await f.send({ messageId: 'om_a', content: '/adopt' });
     await f.send({ messageId: 'om_b', content: '/adopt' });
@@ -438,7 +435,7 @@ test('two pickers selecting the same agent at once link it to one topic only; th
     f.pick('om_bot_1', codexChoice);
     f.pick('om_bot_2', codexChoice, 2);
     await f.settled();
-    assert.deepEqual([f.topic('om_a')!.state, f.topic('om_b')!.state], ['ready', 'choosing']);
+    assert.deepEqual([f.topic('om_a')!.state, f.topic('om_b')!.state], ['open', 'choosing']);
     assert.equal(f.rt.calls.filter((c) => c[0] === 'claim').length, 1);
     const [, , card] = f.updated.find((u) => u[1] === 'om_bot_2')!;
     assert.deepEqual(
@@ -454,20 +451,14 @@ test('two pickers selecting the same agent at once link it to one topic only; th
   }
 });
 test('agents offered under the same name on one machine are told apart by their references, in the picker and in the topic that adopts one; agents that topics hold do not count', async () => {
-  const f = await adoptFixture();
+  const f = await adopting();
   try {
-    // A second Codex labelled 出题 like the first, and a Claude labelled so too that a ready topic of another binding holds.
+    // A second Codex labelled 出题 like the first, and a Claude labelled so too that an open topic of another binding holds.
     f.rt.agents.push(
       listed('w2:p5', { kind: 'codex', stateSeq: 2, labels: ['出题', '客户端'] }),
-      listed('w2:p4', { kind: 'claude', claimed: true, labels: ['出题', '客户端'] }),
+      listed('w2:p4', { kind: 'claude', labels: ['出题', '客户端'] }),
     );
-    f.store.data.topics.push({
-      ...f.topic('om_1')!,
-      id: 'other',
-      bindingId: 'other',
-      rootId: 'om_other',
-      agent: 'w2:p4',
-    });
+    await holdAs(f, 'other', 'w2:p4');
     const offered = (card: Card) =>
       find(card, 'select_static')[0].options.map((o: Record<string, any>) => o.text.content);
     await f.send({ messageId: 'om_a', content: '/adopt' });
@@ -478,7 +469,7 @@ test('agents offered under the same name on one machine are told apart by their 
     ]);
     f.pick('om_bot_1', { machine: 'm', agent: 'w2:p5', kind: 'codex' });
     await f.settled();
-    assert.deepEqual([f.topic('om_a')!.agentName, f.topic('om_a')!.title], ['出题 (w2:p5)', '接管 · 出题 (w2:p5)']);
+    assert.equal(f.topic('om_a')!.title, '接管 · 出题 (w2:p5)');
     // Once a topic holds w2:p5, the Codex left goes by its label alone.
     await f.send({ messageId: 'om_b', content: '/adopt' });
     assert.deepEqual(offered(f.pickers()[1]), [
@@ -487,13 +478,13 @@ test('agents offered under the same name on one machine are told apart by their 
     ]);
     f.pick('om_bot_3', codexChoice, 2);
     await f.settled();
-    assert.deepEqual([f.topic('om_b')!.agentName, f.topic('om_b')!.title], ['出题', '接管 · 出题']);
+    assert.equal(f.topic('om_b')!.title, '接管 · 出题');
   } finally {
     f.close();
   }
 });
 test('a submission without a chosen agent, or with a value that is no choice of the picker, gets a warning, adopts nothing and draws the picker again so that it can be submitted again', async () => {
-  const f = await adoptFixture();
+  const f = await adopting();
   try {
     await f.send({ messageId: 'om_cmd', content: '/adopt' });
     const t = f.topic('om_cmd')!;
@@ -514,17 +505,17 @@ test('a submission without a chosen agent, or with a value that is no choice of 
       f.rt.calls.some((c) => c[0] === 'claim'),
       false,
     );
-    assert.deepEqual([t!.state, t!.agent], ['choosing', '']);
+    assert.deepEqual([t!.state, t!.session], ['choosing', undefined]);
     // The picker drawn again takes a choice.
     f.pick('om_bot_1', claudeChoice, 5);
     await f.settled();
-    assert.deepEqual([t!.state, t!.agent, t!.agentName], ['ready', 'w2:p1', '示例重构']);
+    assert.deepEqual([t!.state, refOf(f, t), t!.title], ['open', 'w2:p1', '接管 · 示例重构']);
   } finally {
     f.close();
   }
 });
 test('a click on a picker without a topic gets a toast that the card has expired; a second click while one is being adopted waits for it', async () => {
-  const f = await adoptFixture();
+  const f = await adopting();
   try {
     assert.deepEqual(f.pick('om_unknown', claudeChoice), {
       toast: { type: 'info', content: '这张卡片已失效，请重新发送 /adopt' },
@@ -542,67 +533,51 @@ test('a click on a picker without a topic gets a toast that the card has expired
     });
     release();
     await f.settled();
-    assert.equal(f.topic('om_cmd')!.agent, 'w2:p1');
+    assert.equal(refOf(f, f.topic('om_cmd')!), 'w2:p1');
     assert.equal(f.rt.calls.filter((c) => c[0] === 'claim').length, 1);
   } finally {
     f.close();
   }
 });
 test('an adopted topic prompts its pane, forwards only the replies after the one in the intro, sends request cards, opens a COT for a prompted message and completes it when the turn ends, and never opens a tab', async () => {
-  const f = await adoptFixture();
+  const f = await adopting();
   try {
-    const t = await f.adopt('om_cmd', claudeChoice);
+    const t = await adoptTopic(f, 'om_cmd', claudeChoice);
     f.rt.calls.length = 0;
-    f.rt.machines.length = 0;
     f.replies.length = 0;
     f.api.length = 0;
     await f.send({ messageId: 'om_2', rootId: 'om_cmd', content: '继续' });
-    assert.deepEqual(callsOn(f), [
-      ['m', 'list', {}],
-      ['m', 'prompt', { agent: 'w2:p1', text: '继续' }],
-    ]);
-    assert.deepEqual([t!.reactions, t!.cot!.origin, t!.cot!.stateSeq], [[], 'om_2', 4]);
-    assert.deepEqual(cotLog(f), [
-      ['create', 'om_2'],
-      ['update', 'c2', ['RUN_STARTED', { threadId: 'om_cmd', runId: 'om_2' }]],
-    ]);
-    const agent = f.rt.agents.find((a) => a.ref === 'w2:p1');
-    f.rt.replies['w2:p1'].push({ seq: 3, text: '新回复' });
-    f.rt.requests['w2:p1'] = [bash];
-    f.rt.calls.length = 0;
-    await f.topics.sync(
-      f.m,
-      f.rt.agents.map((a) => (a === agent ? { ...a, replySeq: 3, requestIds: [1], status: 'done', stateSeq: 9 } : a)),
+    await f.settle();
+    assert.deepEqual(f.prompts('w2:p1'), ['继续']);
+    assert.equal(
+      f.rt.calls.some((c) => c[0] === 'start'),
+      false,
     );
+    // The agent works on the message: its COT opens under it and the reaction of the message gives way to it.
+    f.says('w2:p1', '新回复');
+    await f.poll();
+    assert.deepEqual([t!.reactions, t!.cot!.origin], [[], 'om_2']);
+    assert.deepEqual(cotLog(f)[0], ['create', 'om_2']);
     assert.deepEqual(
       f.replies.map((r) => r[2]),
-      ['om_cmd', 'om_cmd'],
+      ['om_cmd'],
     );
     assert.deepEqual(f.replies[0][3], replyOf('新回复'));
-    assert.equal(f.replies[1][3].card.header!.title.content, '权限确认 · Bash');
-    assert.deepEqual(f.rt.calls, [
-      ['replies', { agent: 'w2:p1', after: 2 }],
-      ['requests', { agent: 'w2:p1' }],
-    ]);
-    assert.deepEqual(t!.cards, [{ requestId: 1, messageId: 'om_bot_5', title: '权限确认 · Bash' }]);
-    // The agent reports done while the request waits for its answer, so its turn goes on and the COT says that it waits.
-    assert.deepEqual(cotLog(f).slice(2), [
-      [
-        'update',
-        'c2',
-        ['TEXT_MESSAGE_START', { messageId: 'status-9', role: 'assistant' }],
-        ['TEXT_MESSAGE_CONTENT', { messageId: 'status-9', delta: '等待确认' }],
-        ['TEXT_MESSAGE_END', { messageId: 'status-9' }],
-      ],
-    ]);
+    // The agent asks for a permission: the thread gets the card of the request, and the COT says that it waits.
+    f.rt.requests['w2:p1'] = [bash];
+    const agent = f.agentOf('w2:p1');
+    Object.assign(agent, { requestIds: [1], status: 'blocked', stateSeq: agent.stateSeq + 1 });
+    await f.poll();
+    assert.equal(f.replies.at(-1)![3].card.header!.title.content, '权限确认 · Bash');
+    assert.equal(t!.cards.length, 1);
+    assert.equal(t!.cards[0].title, '权限确认 · Bash');
     assert.equal(t!.cot?.cotId, 'c2');
-    // Once nothing waits for an answer any more, the turn has ended.
+    // Once nothing waits for an answer any more and the turn is over, the COT is done.
     f.rt.requests['w2:p1'] = [];
-    await f.topics.sync(
-      f.m,
-      f.rt.agents.map((a) => (a === agent ? { ...a, replySeq: 3, requestIds: [], status: 'done', stateSeq: 10 } : a)),
-    );
-    assert.deepEqual(cotLog(f).slice(3), [
+    Object.assign(agent, { requestIds: [] });
+    f.endTurn('w2:p1');
+    await f.poll();
+    assert.deepEqual(cotLog(f).slice(-2), [
       ['update', 'c2', ['RUN_FINISHED', { threadId: 'om_cmd', runId: 'om_2', status: 'done' }]],
       ['complete', 'c2', 'done'],
     ]);
@@ -612,17 +587,24 @@ test('an adopted topic prompts its pane, forwards only the replies after the one
   }
 });
 test('/release in an adopted topic releases its claim and ends the topic without closing the agent, which keeps running; later messages are not prompted', async () => {
-  const f = await adoptFixture();
+  const f = await adopting();
   try {
-    const t = await f.adopt('om_cmd', claudeChoice);
+    const t = await adoptTopic(f, 'om_cmd', claudeChoice);
     await f.send({ messageId: 'om_2', rootId: 'om_cmd', content: '继续' });
+    await f.settle();
+    f.says('w2:p1', '处理中');
+    await f.poll();
     f.rt.calls.length = 0;
     f.replies.length = 0;
     f.reacted.length = 0;
     f.unreacted.length = 0;
     f.api.length = 0;
     await f.send({ messageId: 'om_3', rootId: 'om_cmd', content: ' /release ' });
-    assert.deepEqual(f.rt.calls, [['release', { agent: 'w2:p1' }]]);
+    await f.settle();
+    assert.deepEqual(
+      f.rt.calls.filter((c) => c[0] === 'release'),
+      [['release', { agent: 'w2:p1' }]],
+    );
     assert.equal(t!.state, 'closed');
     assert.equal(new Store(f.dir).data.topics.find((x) => x.id === t!.id)!.state, 'closed');
     assert.deepEqual(
@@ -630,7 +612,6 @@ test('/release in an adopted topic releases its claim and ends the topic without
       [['om_cmd', notice('已结束接管。Agent 仍在终端里运行，话题里的消息不再发给它')]],
     );
     assert.equal(f.rt.agents.find((a) => a.ref === 'w2:p1')!.claimed, false);
-    assert.deepEqual(adoptLogs(f).at(-1), ['info', '个人助手：已结束接管 machine-b 上的 示例重构']);
     // The command gets no reaction; the COT of the turn still running ends as failed with the topic.
     assert.deepEqual(f.reacted, []);
     assert.deepEqual(f.unreacted, []);
@@ -641,6 +622,7 @@ test('/release in an adopted topic releases its claim and ends the topic without
     f.rt.calls.length = 0;
     await f.send({ messageId: 'om_4', rootId: 'om_cmd', content: '还在吗' });
     await f.send({ messageId: 'om_5', rootId: 'om_cmd', content: '/release' });
+    await f.settle();
     assert.deepEqual(f.rt.calls, []);
     assert.equal(f.replies.length, 1);
   } finally {
@@ -648,50 +630,43 @@ test('/release in an adopted topic releases its claim and ends the topic without
   }
 });
 test('/release anywhere but an adopted topic is an ordinary message: a bridge topic prompts it to its agent', async () => {
-  const f = await adoptFixture();
+  const f = await adopting();
   try {
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '/release' });
-    assert.deepEqual(f.rt.calls, [
-      ['list', {}],
-      ['prompt', { agent: 'a1', text: '/release' }],
-    ]);
-    assert.equal(f.topic('om_1')!.state, 'ready');
+    assert.deepEqual(f.prompts('a1'), ['/release']);
+    assert.equal(f.topic('om_1')!.state, 'open');
   } finally {
     f.close();
   }
 });
-test('when /release cannot release the claim the topic stays linked with a notice, unless its agent turns out to be gone, which ends the topic', async () => {
-  const f = await adoptFixture();
+test('when /release cannot let the agent go at once the topic still ends with its notice, and the session layer lets the agent go on a later tick', async () => {
+  const f = await adopting();
   try {
-    const t = await f.adopt('om_cmd', claudeChoice);
+    const t = await adoptTopic(f, 'om_cmd', claudeChoice);
     f.replies.length = 0;
     f.rt.on.release = () => {
       throw Error('连接超时，请检查机器客户端');
     };
     await f.send({ messageId: 'om_2', rootId: 'om_cmd', content: '/release' });
-    assert.equal(t!.state, 'ready');
-    assert.deepEqual(
-      f.replies.map((r) => r[3]),
-      [notice('未能结束接管，请稍后重试')],
-    );
-    assert.match(adoptLogs(f).at(-1)![1], /^个人助手：未能结束接管，连接超时/);
-    f.rt.agents = f.rt.agents.filter((a) => a.ref !== 'w2:p1');
-    f.rt.on.release = () => {
-      throw coded('agent_not_found', 'no agent w2:p1');
-    };
-    f.replies.length = 0;
-    await f.send({ messageId: 'om_3', rootId: 'om_cmd', content: '/release' });
+    await f.settle();
     assert.equal(t!.state, 'closed');
     assert.deepEqual(
       f.replies.map((r) => r[3]),
-      [adoptedGone],
+      [notice('已结束接管。Agent 仍在终端里运行，话题里的消息不再发给它')],
+    );
+    assert.equal(f.rt.agents.find((a) => a.ref === 'w2:p1')!.claimed, true);
+    await f.tick();
+    assert.equal(f.rt.agents.find((a) => a.ref === 'w2:p1')!.claimed, false);
+    assert.equal(
+      f.rt.agents.some((a) => a.ref === 'w2:p1'),
+      true,
     );
   } finally {
     f.close();
   }
 });
 test('in a binding that requires the mention, a topic that waits for a choice ignores messages without it; with it they get the notice to choose', async () => {
-  const f = await adoptFixture({ requireMention: true });
+  const f = await adopting({ requireMention: true });
   try {
     await f.send({ messageId: 'om_cmd', content: '/adopt', mentionedBot: true });
     const t = f.topic('om_cmd')!;
@@ -710,37 +685,40 @@ test('in a binding that requires the mention, a topic that waits for a choice ig
   }
 });
 test('in a binding that requires the mention, messages in an adopted topic need it too, /release included: without it the topic stays linked and nothing is prompted', async () => {
-  const f = await adoptFixture({ requireMention: true });
+  const f = await adopting({ requireMention: true });
   try {
-    const t = await f.adopt('om_cmd', claudeChoice);
-    assert.equal(t!.state, 'ready');
+    const t = await adoptTopic(f, 'om_cmd', claudeChoice);
+    assert.equal(t!.state, 'open');
     f.rt.calls.length = 0;
     f.replies.length = 0;
     f.reacted.length = 0;
     await f.send({ messageId: 'om_2', rootId: 'om_cmd', content: '继续' });
     await f.send({ messageId: 'om_3', rootId: 'om_cmd', content: '/release' });
-    assert.deepEqual([f.rt.calls, f.replies, f.reacted, t!.state, t!.messageIds], [[], [], [], 'ready', ['om_cmd']]);
+    await f.settle();
+    assert.deepEqual([f.rt.calls, f.replies, f.reacted, t!.state, t!.messageIds], [[], [], [], 'open', ['om_cmd']]);
     await f.send({ messageId: 'om_4', rootId: 'om_cmd', content: '继续', mentionedBot: true });
-    assert.deepEqual(f.rt.calls, [
-      ['list', {}],
-      ['prompt', { agent: 'w2:p1', text: '继续' }],
-    ]);
+    await f.settle();
+    assert.deepEqual(f.prompts('w2:p1'), ['继续']);
     f.rt.calls.length = 0;
     await f.send({ messageId: 'om_5', rootId: 'om_cmd', content: '/release', mentionedBot: true });
-    assert.deepEqual(f.rt.calls, [['release', { agent: 'w2:p1' }]]);
+    await f.settle();
+    assert.deepEqual(
+      f.rt.calls.filter((c) => c[0] === 'release'),
+      [['release', { agent: 'w2:p1' }]],
+    );
     assert.equal(t!.state, 'closed');
   } finally {
     f.close();
   }
 });
 test('hiding an adopted agent does not end its topic: a hidden agent is still there, as Bridge-started agents always are', async () => {
-  const f = await adoptFixture();
+  const f = await adopting();
   try {
-    const t = await f.adopt('om_cmd', claudeChoice);
+    const t = await adoptTopic(f, 'om_cmd', claudeChoice);
     f.replies.length = 0;
     f.rt.agents = f.rt.agents.map((a) => (a.ref === 'w2:p1' ? { ...a, hidden: true } : a));
-    await f.topics.sync(f.m, f.rt.agents);
-    assert.equal(t!.state, 'ready');
+    await f.poll();
+    assert.equal(t!.state, 'open');
     assert.deepEqual(f.replies, [], 'no notice that the agent is gone');
   } finally {
     f.close();
@@ -753,63 +731,78 @@ test('an adopted topic ends with its own notice when its agent exits or another 
       agents.map((a) => (a.ref === 'w2:p1' ? { ...a, kind: 'codex', session: undefined, claimed: false } : a)),
   };
   for (const [name, change] of Object.entries(changes)) {
-    const f = await adoptFixture();
+    const f = await adopting();
     try {
-      const t = await f.adopt('om_cmd', claudeChoice);
+      const t = await adoptTopic(f, 'om_cmd', claudeChoice);
       f.rt.calls.length = 0;
       f.replies.length = 0;
       f.rt.agents = change(f.rt.agents);
-      await f.topics.sync(f.m, f.rt.agents);
+      await f.poll();
       assert.equal(t!.state, 'closed', name);
       assert.deepEqual(
         f.replies.map((r) => r.slice(2)),
         [['om_cmd', adoptedGone]],
         name,
       );
-      assert.deepEqual(f.rt.calls, [['list', {}]], name);
-      assert.equal(f.topic('om_1')!.state, 'ready', name);
+      assert.deepEqual(
+        f.rt.calls.filter((c) => c[0] === 'close'),
+        [],
+        name,
+      );
+      assert.equal(f.topic('om_1')!.state, 'open', name);
     } finally {
       f.close();
     }
   }
 });
-test('removing a binding drops its topics, releases the claim on those linked to an agent, bridge-opened or adopted, and shows their open COT failed; a failure is only logged', async () => {
-  const f = await adoptFixture();
+test('removing a binding drops its topics and lets go of the agents of those linked to an agent, bridge-started or adopted, shows their open COT failed, and keeps the topics of other bindings; an agent that cannot be let go at once is let go on a later tick', async () => {
+  const f = await adopting();
   try {
-    await f.adopt('om_cmd', claudeChoice);
+    await adoptTopic(f, 'om_cmd', claudeChoice);
     await f.send({ messageId: 'om_cmd2', content: '/adopt' });
-    const { cot, ...linked } = f.topic('om_1')!,
-      other = { ...linked, id: 'other', bindingId: 'other', rootId: 'om_other', agent: 'w2:p2' };
+    const { cot, ...linked } = f.topic('om_1')!;
+    // An open topic of another binding holds the Codex.
+    const session = await holdAs(f, 'other', 'w2:p2');
+    const other = { ...linked, id: 'other', bindingId: 'other', rootId: 'om_other', session };
     f.store.data.topics.push(other);
     f.rt.calls.length = 0;
     f.rt.machines.length = 0;
     f.api.length = 0;
     await f.topics.lifecycle.unbind('b');
+    await f.settle();
     assert.deepEqual(f.store.data.topics, [other]);
     assert.deepEqual(
       new Store(f.dir).data.topics.map((t) => t.id),
       ['other'],
     );
-    assert.deepEqual(callsOn(f), [
-      ['m', 'release', { agent: 'a1' }],
-      ['m', 'release', { agent: 'w2:p1' }],
-    ]);
+    assert.deepEqual(
+      f.rt.calls
+        .filter((c) => c[0] === 'release')
+        .map((c) => c[1].agent)
+        .sort(),
+      ['a1', 'w2:p1'],
+    );
     assert.equal(cot!.cotId, 'c1');
     assert.deepEqual(cotLog(f), [
       ['update', 'c1', ['RUN_ERROR', { message: '会话绑定已移除' }]],
       ['complete', 'c1', 'error'],
     ]);
+    assert.equal(f.rt.agents.find((a) => a.ref === 'w2:p2')!.claimed, true);
+    // The machine does not answer the release: the topic is gone all the same, and the agent is let go once the machine answers.
     f.rt.on.release = () => {
       throw Error('连接超时，请检查机器客户端');
     };
     await f.topics.lifecycle.unbind('other');
+    await f.settle();
     assert.deepEqual(f.store.data.topics, []);
-    assert.match(f.store.data.logs.at(-1)!.message, /未能释放 Agent，连接超时/);
+    assert.equal(f.rt.agents.find((a) => a.ref === 'w2:p2')!.claimed, true);
+    await f.tick();
+    assert.equal(f.rt.agents.find((a) => a.ref === 'w2:p2')!.claimed, false);
   } finally {
     f.close();
   }
 });
-test('removing a binding removes the workspaces of its topics that ended or failed, which no record would drive later; the workspace of a topic whose agent still runs stays for it, and a failure is only logged', async () => {
+test('removing a binding removes the workspaces of its topics, those that ended or failed and those whose agent still runs, which the topic owns until then; a failure keeps the record until a later tick removes the workspace', async () => {
   const f = topicFixture();
   withProjects(f, webapp);
   f.b.defaultProjectId = 'g';
@@ -817,39 +810,38 @@ test('removing a binding removes the workspaces of its topics that ended or fail
     await f.send({ messageId: 'om_1', content: 'one' });
     await f.send({ messageId: 'om_2', content: 'two' });
     await f.send({ messageId: 'om_3', content: 'three' });
+    await f.settle();
     const [ended, running, failed] = f.store.data.topics;
-    ended.state = 'closed';
-    ended.endedAt = 1;
+    await f.topics.lifecycle.end(ended, undefined, '话题结束了');
     failed.state = 'failed';
     failed.endedAt = 1;
     await f.topics.lifecycle.unbind('b');
+    await f.settle();
     const params = (t: Topic) => [
       'm',
       { project: { id: 'g', repos: webapp.repos, workMode: 'isolated' }, topicId: t.id, branch: t.branch },
-      600000,
     ];
     assert.deepEqual(
-      f.dropped.map((d) => d.slice(0, 2)).sort(),
-      [params(ended), params(failed)].map((d) => d.slice(0, 2)).sort(),
+      f.dropped.map((d) => JSON.stringify(d.slice(0, 2))).sort(),
+      [params(ended), params(running), params(failed)].map((p) => JSON.stringify(p)).sort(),
     );
-    assert.equal(f.dropped.length, 2);
-    assert.equal(running.state, 'ready');
+    assert.equal(f.dropped.length, 3);
     assert.deepEqual(f.store.data.topics, []);
-    // A client that is offline or a project that is gone only costs the cleaning.
+    // A client that is offline only costs the cleaning: the record stays until the workspace is removed.
     const g = topicFixture();
     withProjects(g, webapp);
     g.b.defaultProjectId = 'g';
     try {
       await g.send({ messageId: 'om_1', content: 'one' });
-      const [t] = g.store.data.topics;
-      t.state = 'closed';
-      t.endedAt = 1;
+      await g.settle();
       g.fake.fail.remove = Error('机器 machine-b 离线');
       await g.topics.lifecycle.unbind('b');
-      assert.deepEqual(
-        g.store.data.logs.filter((l) => l.level === 'error').map((l) => l.message),
-        [`${t.agentName}：未能删除工作目录，机器 machine-b 离线`],
-      );
+      assert.equal(g.store.data.topics.length, 1);
+      assert.equal(g.dropped.length, 1);
+      delete g.fake.fail.remove;
+      await g.tick();
+      assert.equal(g.dropped.length, 2);
+      assert.deepEqual(g.store.data.topics, []);
     } finally {
       g.close();
     }
@@ -857,42 +849,42 @@ test('removing a binding removes the workspaces of its topics that ended or fail
     f.close();
   }
 });
-test('an adopted topic writes attachments under the working directory that the runtime reports for its agent; without one they fail; /release removes the directory', async () => {
-  const f = await adoptFixture();
+test('an adopted topic writes attachments under the working directory that the runtime reported for its agent when it was adopted; without one they fail; /release removes the directory', async () => {
+  const f = await adopting();
   try {
-    const t = await f.adopt('om_cmd', claudeChoice),
-      prompts = () => f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text),
+    const t = await adoptTopic(f, 'om_cmd', claudeChoice),
       root = '/home/someone/code/webapp/.herdr-bridge';
     f.replies.length = 0;
     await f.send({ messageId: 'om_2', rootId: 'om_cmd', ...imageOf('img_a') });
+    await f.settle();
     assert.deepEqual(f.stored, [['m', root, t!.id, 'om_2-1.png', 'data:img_a']]);
-    assert.deepEqual(prompts().at(-1), `[图片 1：${root}/${t!.id}/om_2-1.png]`);
-    const agent = f.rt.agents.find((a) => a.ref === 'w2:p1');
-    agent!.cwd = '/home/someone/code/webapp/sub';
-    await f.send({ messageId: 'om_3', rootId: 'om_cmd', ...imageOf('img_b') });
-    assert.equal(f.stored.at(-1)![1], '/home/someone/code/webapp/sub/.herdr-bridge');
-    assert.equal(t!.attachmentDir, `/home/someone/code/webapp/sub/.herdr-bridge/${t!.id}`);
-    delete agent!.cwd;
-    assert.deepEqual(f.replies, []);
-    await f.send({ messageId: 'om_4', rootId: 'om_cmd', ...imageOf('img_c') });
-    assert.deepEqual([f.stored.length, f.downloads.length, prompts().at(-1)], [2, 2, '[图片 1：下载失败]']);
+    assert.deepEqual(f.prompts('w2:p1').at(-1), `[图片 1：${root}/${t!.id}/om_2-1.png]`);
+    assert.equal(t!.attachmentDir, `${root}/${t!.id}`);
+    // An agent that does not report its directory has none to write into: the images fail, and the owner is told.
+    f.rt.agents.push(listed('w2:p6', { kind: 'claude', name: 'nowhere', labels: ['无目录'] }));
+    const bare = await adoptTopic(f, 'om_bare', { machine: 'm', agent: 'w2:p6', kind: 'claude' });
+    f.replies.length = 0;
+    await f.send({ messageId: 'om_4', rootId: 'om_bare', ...imageOf('img_c') });
+    await f.settle();
+    assert.deepEqual([f.stored.length, f.prompts('w2:p6').at(-1)], [1, '[图片 1：下载失败]']);
     assert.deepEqual(
       f.replies.map((r) => r[3]),
       [notice('未能把附件交给 Agent：图片 1 写入失败')],
     );
-    assert.match(attachmentLogs(f).at(-1)![1], /图片 1 写入失败，Agent 的工作目录未知/);
+    assert.equal(bare!.attachmentDir, undefined);
     await f.send({ messageId: 'om_5', rootId: 'om_cmd', content: '/release' });
+    await f.settle();
     assert.equal(t!.state, 'closed');
-    assert.deepEqual(f.removed, [['m', `/home/someone/code/webapp/sub/.herdr-bridge/${t!.id}`]]);
+    assert.deepEqual(f.removed, [['m', `${root}/${t!.id}`]]);
     assert.equal(t!.attachmentDir, undefined);
   } finally {
     f.close();
   }
 });
 test("an adopted topic prompts the owner's text as it is, also with attachments, as a topic that Bridge opened does", async () => {
-  const f = await adoptFixture();
+  const f = await adopting();
   try {
-    const t = await f.adopt('om_cmd', claudeChoice),
+    const t = await adoptTopic(f, 'om_cmd', claudeChoice),
       prompts = () => f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text),
       root = '/home/someone/code/webapp/.herdr-bridge';
     await f.send({ messageId: 'om_2', rootId: 'om_cmd', content: '继续' });
@@ -904,17 +896,16 @@ test("an adopted topic prompts the owner's text as it is, also with attachments,
     f.close();
   }
 });
-test("adopting an agent session that an earlier topic adopted continues that topic's task if it is open: the new topic holds the same task and the log says so; its replies and the notices of the task go to the new thread", async () => {
-  const f = await adoptFixture();
+test("adopting an agent session that an earlier topic adopted continues that topic's task if it is open: the new topic holds the same task; its replies and the notices of the task go to the new thread", async () => {
+  const f = await adopting();
   try {
-    const one = await f.adopt('om_cmd', claudeChoice),
+    const one = await adoptTopic(f, 'om_cmd', claudeChoice),
       task = one!.taskId!;
     assert.ok(task);
     const before = f.tasks.list().length,
       two = await readopt(f, 'om_cmd', 'om_cmd2');
-    assert.deepEqual([two!.state, two!.taskId], ['ready', task]);
+    assert.deepEqual([two!.state, two!.taskId], ['open', task]);
     assert.equal(f.tasks.list().length, before);
-    assert.match(adoptLogs(f).at(-1)![1], /已接管 machine-b 上的 示例重构.*延续/);
     f.replies.length = 0;
     const o = f.tasks.addOutput(task, { text: '新进展' });
     await f.tasks.deliver(o.id, { sink: 'thread', to: task });
@@ -929,9 +920,9 @@ test("adopting an agent session that an earlier topic adopted continues that top
   }
 });
 test('an agent session whose earlier task has ended, that no earlier topic adopted, that is another one, or that is not reported gets a task of its own', async () => {
-  const f = await adoptFixture();
+  const f = await adopting();
   try {
-    const one = await f.adopt('om_cmd', claudeChoice);
+    const one = await adoptTopic(f, 'om_cmd', claudeChoice);
     f.tasks.end(one!.taskId!, 'achieved', '好了');
     const ended = await readopt(f, 'om_cmd', 'om_cmd2');
     assert.notEqual(ended!.taskId, one!.taskId);
@@ -943,7 +934,7 @@ test('an agent session whose earlier task has ended, that no earlier topic adopt
     agent.session = 's-new';
     const other = await readopt(f, 'om_cmd3', 'om_cmd4', { ...claudeChoice, session: 's-new' });
     assert.notEqual(other!.taskId, third!.taskId);
-    const codex = await f.adopt('om_cmd5', codexChoice, f.replies.length + 1);
+    const codex = await adoptTopic(f, 'om_cmd5', codexChoice);
     await f.send({ messageId: 'om_c1', rootId: 'om_cmd5', content: 'hi' });
     assert.ok(codex!.taskId);
     const again = await readopt(f, 'om_cmd5', 'om_cmd6', codexChoice);
