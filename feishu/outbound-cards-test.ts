@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { sourceLine, sourceCard, draftCard, reasonLimit } from './outbound-cards.ts';
 import type { Address, Body } from './outbound-cards.ts';
-import type { OwnerMessage } from '../messages/owner-channel.ts';
+import type { OwnerMessage } from '../machines/owner-channel.ts';
 import type { Delivery } from '../tasks/task-types.ts';
 
 // Local wall times keep the same-day cases independent of the machine's time zone.

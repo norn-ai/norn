@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import type { Sent } from './owner-channel.ts';
+import type { Sent } from '../machines/owner-channel.ts';
 // The images and files of drafts that go out as the owner (see Messages), kept in a directory of the control plane's state from the moment
 // the agent drafts them until the draft is sent or not sent, when they are removed. The agent's machine reads them when the draft is made,
 // so that the card shows what really goes out; the client of the owner's machine gets them only when the owner clicks 发送. Next to them is

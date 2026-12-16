@@ -6,12 +6,12 @@ import { workspaceMethods } from './workspace.ts';
 import { launchMethods } from './launch.ts';
 import { transcriptMethods } from './transcript.ts';
 import { readImageMethods } from './read-image.ts';
-import { ownerChannelMethods } from '../messages/owner-channel-client.ts';
+import { ownerChannelMethods } from './owner-channel-client.ts';
 import { serviceMethods } from './services.ts';
 import { withoutHerdrVariables } from '../runtimes/herdr/program.ts';
 import type { Service } from './services.ts';
 import type { Methods, ClientApi, SkillFiles, SkillDigest } from './link.ts';
-import type { OwnerChannel } from '../messages/owner-channel.ts';
+import type { OwnerChannel } from './owner-channel.ts';
 import type { RuntimeMethods } from './runtime-client.ts';
 // What the client of a machine (see client.ts) does there for the control plane: a fixed set of methods, each of which runs a program of
 // its own choosing, if any, never one that the control plane names. The control plane decides when and why (see operations in core.ts);

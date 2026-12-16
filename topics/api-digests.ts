@@ -9,8 +9,8 @@ import type { Topics } from './topics.ts';
 import type { Tasks } from '../tasks/task-core.ts';
 import type { Judgments } from '../messages/draft-judgments.ts';
 import type { Delivery, DeliveryState, Input, TaskView } from '../tasks/task-types.ts';
-import { ownerRef } from '../messages/owner-channel.ts';
-import type { OwnerMessage } from '../messages/owner-channel.ts';
+import { ownerRef } from '../machines/owner-channel.ts';
+import type { OwnerMessage } from '../machines/owner-channel.ts';
 import type { Address, Body, Receipt } from '../feishu/outbound-cards.ts';
 
 // How a trusted caller hands a live topic's agent the owner's Feishu messages that concern its work. The caller reads the live topics

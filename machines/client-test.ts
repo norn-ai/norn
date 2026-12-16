@@ -603,7 +603,7 @@ test("the client and norn run on Node alone: bin/bridge-client.ts, bin/norn.ts a
       'machines/machine.ts',
       'machines/compress-image.ts',
       'machines/read-image.ts',
-      'messages/owner-channel-client.ts',
+      'machines/owner-channel-client.ts',
       'capabilities/projects.ts',
       'machines/runtime-client.ts',
       'machines/runtime.ts',

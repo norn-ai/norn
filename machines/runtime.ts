@@ -25,7 +25,7 @@
 // - invalid_params: the params are not as described here.
 
 import type { Kind } from '../store/state.ts';
-import type { Timed } from '../messages/owner-channel.ts';
+import type { Timed } from './owner-channel.ts';
 import type { CallNotice, ControlApi, Peer } from './link.ts';
 
 export const runtimeErrorCodes = [

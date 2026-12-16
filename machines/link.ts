@@ -5,7 +5,7 @@
 // the ws package on the control plane both have, and imports only types: the client runs without node_modules.
 
 import type { Kind, PermissionMode, WorkMode } from '../store/state.ts';
-import type { OwnerApi, Timed } from '../messages/owner-channel.ts';
+import type { OwnerApi, Timed } from './owner-channel.ts';
 import type { Release } from '../releases/release.ts';
 import type {
   AgentReply,

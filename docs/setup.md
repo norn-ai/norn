@@ -239,7 +239,7 @@ zsh 读 `~/.zshenv` 和 `~/.zprofile`，bash 读 `~/.bash_profile` 或 `~/.profi
 
 ## 所有者通道
 
-Bridge 以所有者身份读飞书消息和聊天、并在所有者确认后发消息，都经一个「所有者通道」接口完成，Bridge 本身不含任何具体实现。接口的定义在 `messages/owner-channel.ts`，通道有一个名字（`name`），以及这些方法：
+Bridge 以所有者身份读飞书消息和聊天、并在所有者确认后发消息，都经一个「所有者通道」接口完成，Bridge 本身不含任何具体实现。接口的定义在 `machines/owner-channel.ts`，通道有一个名字（`name`），以及这些方法：
 
 - 读一条消息（`message`）、读一个聊天（`chat`）；
 - 带 @ 的文字消息在幂等键（`clientId`）下发送或引用回复（`send`、`reply`，回复可以发进话题）；
@@ -253,12 +253,12 @@ Bridge 以所有者身份读飞书消息和聊天、并在所有者确认后发�
 | --- | --- |
 | `channel_unreachable` | 没有连上或超时，发送可能已经发出也可能没有 |
 | `channel_refused` | 通道回答了错误，错误信息是给 Agent 和所有者看的说明，不含凭据 |
-| `invalid_params` | 传给通道方法的参数不符合 `messages/owner-channel.ts` 里对应方法的参数定义，由通道的模块自己抛出 |
+| `invalid_params` | 传给通道方法的参数不符合 `machines/owner-channel.ts` 里对应方法的参数定义，由通道的模块自己抛出 |
 | `channel_unconfigured` | 由客户端回答，表示这台机器没有配置所有者通道 |
 
 聊天 ID、消息 ID 和用户 ID 是通道自己的 ID，与机器人开放平台的 `oc_…`、`om_…` 不是同一套，Bridge 只把它们当数据保存。
 
-通道是一个模块文件，由所在机器的客户端按自己的配置加载。模块的默认导出是一个函数，参数是配置里的 `settings`，返回（或异步返回）一个实现了上述接口的对象；模块只引用 `messages/owner-channel.ts` 的类型，运行时不依赖 Bridge 的任何文件，可以放在 Bridge 仓库之外。在那台机器的 `~/.config/herdr-bridge/client.json` 里加一项：
+通道是一个模块文件，由所在机器的客户端按自己的配置加载。模块的默认导出是一个函数，参数是配置里的 `settings`，返回（或异步返回）一个实现了上述接口的对象；模块只引用 `machines/owner-channel.ts` 的类型，运行时不依赖 Bridge 的任何文件，可以放在 Bridge 仓库之外。在那台机器的 `~/.config/herdr-bridge/client.json` 里加一项：
 
 ```json
 "ownerChannel": {"module": "/绝对路径/channel.ts", "settings": {…}}

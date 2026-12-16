@@ -10,7 +10,7 @@ import { main, usage } from './message-command.ts';
 import { sourceLine } from '../feishu/outbound-cards.ts';
 import type { ControlApi, Peer } from '../machines/link.ts';
 import type { Delivery, Input } from '../tasks/task-types.ts';
-import type { OwnerMessage } from './owner-channel.ts';
+import type { OwnerMessage } from '../machines/owner-channel.ts';
 
 // An input that is a message and a delivery of a draft, as the control plane answers norn message with them.
 const body: OwnerMessage = {

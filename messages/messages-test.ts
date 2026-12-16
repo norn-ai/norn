@@ -16,7 +16,7 @@ import { clip } from '../feishu/request-cards.ts';
 import type { Call } from '../store/core.ts';
 import type { App, Binding, Machine, Topic } from '../store/state.ts';
 import type { ClientApi } from '../machines/link.ts';
-import type { OwnerMessage, Sent } from './owner-channel.ts';
+import type { OwnerMessage, Sent } from '../machines/owner-channel.ts';
 import type { Click } from '../feishu/request-cards.ts';
 import { Commands } from '../capabilities/commands.ts';
 import type { MessageOps } from './messages.ts';

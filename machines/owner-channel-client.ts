@@ -1,6 +1,6 @@
 import os from 'node:os';
 import { pathToFileURL } from 'node:url';
-import type { Methods, ClientApi } from '../machines/link.ts';
+import type { Methods, ClientApi } from './link.ts';
 import type { OwnerChannel, OwnerChannelErrorCode } from './owner-channel.ts';
 // What the client of a machine does with the owner channel (see owner-channel.ts): reads its entry in the config file, loads the module it
 // names, and answers the control plane's requests through the channel. It uses only Node's built-in modules, like the client.

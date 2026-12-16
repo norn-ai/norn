@@ -242,8 +242,8 @@ export type Resident = {
   startFailedAt?: number;
   ownerTold?: true;
 };
-// A chat as the owner channel reads it (see owner-channel.ts), with the channel's id, which is not the open platform's id of the bot:
-// chatName is the group's name, or the other person's for a direct chat (p2p).
+// A chat as the owner channel reads it (see machines/owner-channel.ts), with the channel's id, which is not the open platform's id of the
+// bot: chatName is the group's name, or the other person's for a direct chat (p2p).
 export type OwnerChat = { chatId: string; chatName: string; chatType: 'p2p' | 'group' };
 // A person mentioned in a message sent as the owner: the owner channel's id of the user, and the name, which the text holds as @<name>.
 export type Mention = { id: string; name: string };

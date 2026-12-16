@@ -292,7 +292,7 @@ Agent 自己撤回的不通知。
 
 ### 处理
 
-控制面的 `Messages` 处理 `attach`、`reply`、`send` 和确认卡片点击，经 `Clients.call` 调用提供所有者通道的机器的 `ownerMessage`、`ownerChat`、`ownerReply`、`ownerSend`。客户端经配置里的模块（`messages/owner-channel-client.ts` 加载）调用所有者通道，发送时带 `clientId`。来源和草稿卡片由 `feishu/outbound-cards.ts` 生成。
+控制面的 `Messages` 处理 `attach`、`reply`、`send` 和确认卡片点击，经 `Clients.call` 调用提供所有者通道的机器的 `ownerMessage`、`ownerChat`、`ownerReply`、`ownerSend`。客户端经配置里的模块（`machines/owner-channel-client.ts` 加载）调用所有者通道，发送时带 `clientId`。来源和草稿卡片由 `feishu/outbound-cards.ts` 生成。
 
 卡片点击里，按钮值带 `draft` 的交给 `Messages` 处理：修改、取消、不发和发送都重画卡片，每次使用新的 render 号。真正发出后才把草稿标为已发送，失败保留待确认状态，同一份草稿不会并发发送。
 
