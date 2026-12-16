@@ -5,7 +5,6 @@ import { agentNameOf } from './agent-name.ts';
 import { adoptedGone } from './lifecycle.ts';
 import { messageOfInput, pluginLabel, topicConsumer } from './topics.ts';
 import { brief } from './notices.ts';
-import { backgroundLine } from '../asks/asks.ts';
 import type { Store } from '../store/core.ts';
 import type { Topic } from '../store/state.ts';
 import type { SessionEvent, SessionState, StuckReason } from '../sessions/session-types.ts';
@@ -130,8 +129,8 @@ export class TopicEvents {
     const text = handoffText({ title: source.spec.title, id: event.session }, event, { brief: isBrief });
     if (text === undefined) return;
     const title = from?.title ?? source.spec.title;
-    let line: string;
-    if (source.spec.labels?.plugin !== pluginLabel) line = backgroundLine(source.spec.title, replied);
+    let line: string | undefined;
+    if (source.spec.labels?.plugin !== pluginLabel) line = this.#topics.deps.handOffLine?.(source, replied);
     else if (opened) line = openedLine(isBrief ? undefined : title);
     else line = askedLine(this.#chatOf(from), title, replied);
     const input = { id: `relay:${event.cursor}`, text };

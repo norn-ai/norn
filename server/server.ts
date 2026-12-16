@@ -259,6 +259,7 @@ const topics = new Topics(store, {
     message: (...args) => platforms.message(...args),
     members: (...args) => platforms.members(...args),
     waiting: () => waiting.view(),
+    handOffLine: (source, replied) => asks.handOffLine(source, replied),
     findScheduleMessage: (bindingId, messageIds) => schedules.findSentMessage(bindingId, messageIds),
   }),
   chatBindings = new ChatBindings(store, {
@@ -344,7 +345,7 @@ const agentHistory = new AgentHistory(store, {
 // of topics and of background asks that wait in their terminal, the unanswered request cards of the topics, the drafts that wait for the
 // owner's confirmation, the schedules whose card waits for a click; the open topics of the owner's direct chats and the requests of norn task
 // ask, in a chat or in the background, whose answer has not come back.
-const waiting = new Waiting(store, {
+const waiting = new Waiting({
   onOwner: [
     () => topicViews.stuckAgents(),
     () => topics.requestCards.waitingCards(),
@@ -430,19 +431,7 @@ const command =
 // Once the client of a machine is in, the projects that adopted a directory there are asked about it (see convertAdopted), one machine after the other.
 const conversions = new Map<string, Promise<unknown>>();
 const serviceCalls = new ServiceCalls({ offers: () => clients.offers(), call, log: (...args) => store.log(...args) });
-const agentKnowledge = new AgentKnowledge(store, knowledge, {
-  askOf: (caller) => asks.askOf(caller),
-  topicOf: (caller) => topics.topicOf(caller),
-  activeRun: (caller) => schedules.activeRun(caller),
-  messageTime: (topic, messageId) => {
-    if (!topic.taskId) return undefined;
-    try {
-      return tasks.get(topic.taskId).inputs.find((i) => i.ref === 'feishu:' + messageId)?.at;
-    } catch {
-      return undefined;
-    }
-  },
-});
+const agentKnowledge = new AgentKnowledge(store, knowledge, { topics, runs: schedules, asks });
 // The norn commands that agents run (see capabilities/commands.ts): each module registers its own, and the topics, the runs through the
 // interface and the background asks add their rules for their own sessions to commands that others register.
 const commands = new Commands({ sessions });

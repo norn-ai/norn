@@ -67,9 +67,9 @@ const cardsRefusal = (command: string) =>
 // What norn task bind tells the agent of an ask.
 const boundRefusal = '这个 Agent 是另一个 Agent 在后台请来的，会随这个后台会话结束，不能绑定到话题';
 
-// The line in the thread of a topic that hands its agent what came of a background ask that it made (see Topics.handOff): the title of the
+// The line in the thread of a topic that hands its agent what came of a background ask that it made (see handOffLine): the title of the
 // ask, and whether that was a reply (replied) or progress.
-export const backgroundLine = (title: string, replied: boolean) =>
+const backgroundLine = (title: string, replied: boolean) =>
   `已把后台话题「${title}」的${replied ? '回复' : '进展'}交给 Agent`;
 
 // What a request that the agent of an ask waits on asks of the owner, for the view of what waits on the owner.
@@ -102,6 +102,9 @@ export type AskRequest = {
   projectId?: string;
   agentConfigId?: string;
 };
+
+// Where the agent of an ask works (see Asks.placeOf).
+export type AskPlace = { ask: string; title: string; project?: string };
 
 type Deps = {
   sessions: Pick<
@@ -238,6 +241,21 @@ export class Asks {
   // The ask whose session holds caller's agent, while its record is there.
   askOf(caller: Pick<Caller, 'session' | 'labels'>) {
     return this.holds(caller) ? this.find(caller.session!) : undefined;
+  }
+
+  // Where the agent of caller works while the session of an ask holds it, as AgentKnowledge notes who wrote: the ask, its title and the
+  // project of the ask. It has no chat whose messages it could name.
+  placeOf(caller: Pick<Caller, 'session' | 'labels'>): AskPlace | undefined {
+    const ask = this.askOf(caller);
+    if (!ask) return undefined;
+    return { ask: ask.id, title: ask.title, ...(ask.projectId && { project: ask.projectId }) };
+  }
+
+  // The line that the thread of a topic shows when its agent is handed what came of source, the session of an ask that it made, a reply
+  // (replied) or progress (see TopicsDeps.handOffLine); nothing for a session that is no ask's.
+  handOffLine(source: SessionState, replied: boolean) {
+    if (source.spec.labels?.plugin !== pluginLabel) return undefined;
+    return backgroundLine(source.spec.title, replied);
   }
 
   // The asks' rules for commands that other modules register, for the agents of asks: an ask ends with its request, so its agent cannot bind

@@ -1112,7 +1112,7 @@ export const topicViewsOf = (f: { store: Store; topics: Topics; asks?: Asks }) =
 // drafts and no schedule cards to list. The runs of automation tasks are those of f.schedules, and nothing runs through the interface.
 export function waitingOf(f: { store: Store; topics: Topics; asks?: Asks; schedules?: Schedules }) {
   const views = topicViewsOf(f);
-  return new Waiting(f.store, {
+  return new Waiting({
     onOwner: [
       () => views.stuckAgents(),
       () => f.topics.requestCards.waitingCards(),
@@ -1692,6 +1692,8 @@ export async function askFixture() {
     });
   let asks = buildAsks();
   asks.start();
+  // The asks word the line that a topic's thread shows for what came of an ask, as in the composition root (see server.ts).
+  f.deps.handOffLine = (source, replied) => asks.handOffLine(source, replied);
   const withAsks = Object.defineProperties(f, { asks: { get: () => asks } }) as typeof f & { asks: Asks };
   const send: DepsOf<typeof AgentTasks>['send'] = async (a, chatId, content) => {
     if (post.failing) throw post.failing;

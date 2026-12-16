@@ -150,7 +150,7 @@ type Deps = {
     | 'openedByOwner'
     | 'takeOver'
     | 'consumerOf'
-    | 'takesInput'
+    | 'receiving'
     | 'followsReplies'
     | 'chats'
   >;
@@ -457,25 +457,14 @@ export class AgentTasks {
     const self = this.topicOrAskOf(agent);
     const asking = Boolean(self && this.deps.topics.followsReplies(asked, followerOf(self)));
     const caller = asking ? await this.askingCaller(agent) : await this.messagingTopic(agent, asked.id);
-    if (asked.resident) throw Error('常驻 Agent 的会话不能作为目标：它是所有者和它自己的会话，不能当作话题去问');
-    const b = this.deps.topics.chats.of(asked);
-    if (!b || !b.enabled) throw Error(`话题「${asked.title}」所在的聊天已经不存在或已停用，不能接着问`);
-    if (asked.adopted) throw Error(`话题「${asked.title}」是接管了已有 Agent 的话题，不能接着问`);
-    if (!this.deps.topics.takesInput(asked))
-      throw Error(`话题「${asked.title}」现在不能接收消息：它的 Agent 已经结束，Bridge 也不能再启动它`);
+    const { app, chat: b } = this.deps.topics.receiving(asked);
     const body = askText(request.text);
     const replyTo = await this.consumerOf(caller);
     const messageId = await this.postInThread(asked, body);
     // The agent of the topic is not waited for: it may have to start, which takes minutes. What keeps the message from it is told to the
     // thread and to the caller (see TopicEvents).
     const fromAsker = asking ? (true as const) : { title: caller.title };
-    void this.deps.topics.deliver(
-      this.deps.app(asked.appId),
-      b,
-      asked,
-      { messageId, content: body, fromAsker },
-      { replyTo },
-    );
+    void this.deps.topics.deliver(app, b, asked, { messageId, content: body, fromAsker }, { replyTo });
     this.store.log('开话题', `${b.name}：Agent ${asking ? '接着问了' : '发了消息给'}话题「${asked.title}」`);
     return { topicId: asked.id, title: asked.title, chat: b.name, messageId };
   }

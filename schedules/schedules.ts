@@ -198,6 +198,15 @@ function runPrompt(s: Schedule, b: Binding, n: number, due: number, options: Run
   ].join('\n');
 }
 
+// Where the agent of the active run of a schedule works (see Schedules.runPlaceOf).
+export type RunPlace = {
+  schedule: string;
+  run: number;
+  project?: string;
+  chatId?: string;
+  chatName?: string;
+  messageTime: (messageId: string) => number | undefined;
+};
 // A schedule as list returns it: without its runs, active and releasing runs, sent buffer or message queue, with the time of its next run.
 // A run of a schedule, by the id of the schedule and the number of the run, as the labels of its session name it (see runOf).
 export type ScheduleRun = { scheduleId: string; run: number };
@@ -705,7 +714,7 @@ export class Schedules {
   }
 
   // The run of a schedule whose session holds caller's agent (see capabilities/commands.ts), by the session's labels; or nothing. A session
-  // that a run closed holds its agent until the agent is closed, and then activeRun finds no run.
+  // that a run closed holds its agent until the agent is closed, and then #activeRun finds no run.
   runOf(caller: Pick<Caller, 'labels'>): ScheduleRun | undefined {
     const labels = caller.labels;
     if (labels?.plugin !== pluginLabel || !labels.schedule || !labels.run) return undefined;
@@ -762,9 +771,31 @@ export class Schedules {
   }
 
   // The schedule whose active run holds caller's agent, or nothing: the caller is held by no run of a schedule, or that run has ended.
-  activeRun(caller: Pick<Caller, 'labels'>): Schedule | undefined {
+  #activeRun(caller: Pick<Caller, 'labels'>): Schedule | undefined {
     const run = this.runOf(caller);
     return run && this.#active(run);
+  }
+
+  // Where the agent of caller works while it is the agent of the active run of a schedule (see #activeRun), as AgentKnowledge notes where
+  // what the agent writes comes from: the schedule and the run, the project of the run, which is that of its binding when routing chose
+  // none, the chat of its binding by id and name, and when a message that triggered the run was sent, as Feishu gave it.
+  runPlaceOf(caller: Pick<Caller, 'labels'>): RunPlace | undefined {
+    const s = this.#activeRun(caller);
+    if (!s?.active) return undefined;
+    const b = this.binding(s.bindingId);
+    const project = s.active.projectId ?? b?.defaultProjectId;
+    const sentAt = new Map<string, number>();
+    for (const msg of s.active.triggerMessages ?? []) {
+      if (typeof msg.createTime === 'number' && Number.isFinite(msg.createTime))
+        sentAt.set(msg.messageId, msg.createTime);
+    }
+    return {
+      schedule: s.id,
+      run: s.active.n,
+      ...(project && { project }),
+      ...(b && { chatId: b.chatId, chatName: b.name }),
+      messageTime: (messageId) => sentAt.get(messageId),
+    };
   }
 
   // The schedule whose active run is run, or nothing once that run has ended.
@@ -783,7 +814,7 @@ export class Schedules {
     if (body.length > promptLimit) {
       throw Error(`消息正文超过 ${promptLimit} 个字符，请缩短后再发送`);
     }
-    const s = this.activeRun(caller);
+    const s = this.#activeRun(caller);
     if (!s?.active) {
       throw Error(
         '当前 Agent 不是正在运行的独立定时任务：只有在定时任务独立运行时才能用 norn schedule send 往绑定的聊天发消息',

@@ -76,11 +76,11 @@ async function commandsFixture() {
     updateCard: async () => {},
   });
   const knowledge = new AgentKnowledge(f.store, new KnowledgeStore(':memory:'), {
-    topicOf: (caller) => f.topics.topicOf(caller),
-    activeRun: (caller) => f.schedules.activeRun(caller),
-    askOf: () => undefined,
+    topics: f.topics,
+    runs: f.schedules,
+    asks: { placeOf: () => undefined },
   });
-  const waiting = new Waiting(f.store, {
+  const waiting = new Waiting({
     onOwner: [],
     ownerOn: [],
     topics: f.topics,

@@ -1,5 +1,4 @@
 import { openToMembers } from '../topics/access.ts';
-import type { Store } from '../store/core.ts';
 import type { Ask, Topic } from '../store/state.ts';
 import type { Caller, Commands } from '../capabilities/commands.ts';
 import type { Topics } from '../topics/topics.ts';
@@ -82,18 +81,16 @@ type Source<T> = () => T[] | Promise<T[]>;
 type Deps = {
   onOwner: Source<OnOwner>[];
   ownerOn: Source<OwnerOn>[];
-  topics: Pick<Topics, 'topicOf'>;
+  topics: Pick<Topics, 'topicOf' | 'chats'>;
   runs: Pick<Schedules, 'runOf'>;
   apiRuns: Pick<ApiRuns, 'holds'>;
   asks: Pick<Asks, 'holds'>;
 };
 
 export class Waiting {
-  declare private store: Store;
   declare private deps: Deps;
 
-  constructor(store: Store, deps: Deps) {
-    this.store = store;
+  constructor(deps: Deps) {
     this.deps = deps;
   }
 
@@ -127,10 +124,10 @@ export class Waiting {
     if (!this.counts(topic)) throw refusal('群成员都能 @机器人 的群的话题里', '群里的每个成员看到');
   }
 
-  // Whether topic or background ask t is a source of the view: its binding is there and lets only the owners @ the bot.
+  // Whether topic or background ask t is a source of the view: its chat is there and lets only the owners @ the bot.
   counts(t: Topic | Ask) {
-    const binding = this.store.data.bindings.find((b) => b.id === t.bindingId);
-    return Boolean(binding) && !openToMembers(binding!);
+    const chat = this.deps.topics.chats.of(t);
+    return Boolean(chat) && !openToMembers(chat!);
   }
 
   // The items of sources whose topics all count, the newest first and those without a time before the rest (what holds an agent now), at
@@ -153,7 +150,7 @@ export class Waiting {
   }
 
   place(t: Topic | Ask): Place {
-    const chat = 'askers' in t ? '' : (this.store.data.bindings.find((b) => b.id === t.bindingId)?.name ?? '');
+    const chat = 'askers' in t ? '' : (this.deps.topics.chats.of(t)?.name ?? '');
     return { topicId: t.id, title: t.title, chat };
   }
 }

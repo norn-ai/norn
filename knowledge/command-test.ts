@@ -79,12 +79,21 @@ async function cliFixture() {
   // The session of the topic holds the agent pane-1, made up here as the topics would find it; no session holds any other agent.
   const topicSession = { session: 't1', labels: { madeUp: 'topic' } };
   const handler = new AgentKnowledge(store, ks, {
-    topicOf: (caller) =>
-      caller.labels === topicSession.labels
-        ? store.data.topics.find((t) => t.id === 't1' && t.state === 'open')
-        : undefined,
-    activeRun: () => undefined,
-    askOf: () => undefined,
+    topics: {
+      placeOf: (caller) =>
+        caller.labels === topicSession.labels
+          ? {
+              topic: topic.id,
+              title: topic.title,
+              project: project.id,
+              chatId: binding.chatId,
+              chatName: binding.name,
+              messageTime: () => undefined,
+            }
+          : undefined,
+    },
+    runs: { runPlaceOf: () => undefined },
+    asks: { placeOf: () => undefined },
   });
   const commands = new Commands({
     sessions: {

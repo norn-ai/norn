@@ -817,15 +817,38 @@ function agentFixture() {
       return { agent: { machine: machineId, ref } };
     },
   };
+  // Where those agents work, as the topics and the schedules give it for the records here (see Topics.placeOf and Schedules.runPlaceOf),
+  // read at each call, so that a test that changes a record changes what the agent is.
   const handler = new AgentKnowledge(store, ks, {
-    topicOf: (caller) =>
-      caller.labels === topicSession.labels
-        ? store.data.topics.find((t) => t.id === 't1' && t.state === 'open')
-        : undefined,
-    activeRun: (caller) =>
-      caller.labels === runSession.labels ? store.data.schedules.find((s) => s.id === 's1') : undefined,
-    askOf: () => undefined,
-    messageTime: (_topic, messageId) => (messageId === 'om_known_msg' ? 1700000555000 : undefined),
+    topics: {
+      placeOf: (caller) =>
+        caller.labels === topicSession.labels
+          ? {
+              topic: topic.id,
+              title: topic.title,
+              ...(topic.projectId && { project: topic.projectId }),
+              chatId: binding.chatId,
+              chatName: binding.name,
+              ...(topic.opener && { opener: topic.opener }),
+              messageTime: (messageId) => (messageId === 'om_known_msg' ? 1700000555000 : undefined),
+            }
+          : undefined,
+    },
+    runs: {
+      runPlaceOf: (caller) =>
+        caller.labels === runSession.labels
+          ? {
+              schedule: schedule.id,
+              run: schedule.active!.n,
+              project: schedule.active!.projectId!,
+              chatId: binding.chatId,
+              chatName: binding.name,
+              messageTime: (messageId) =>
+                schedule.active!.triggerMessages?.find((m) => m.messageId === messageId)?.createTime,
+            }
+          : undefined,
+    },
+    asks: { placeOf: () => undefined },
   });
   // Registered as server.ts registers it: run(op, body) is a request of norn knowledge that the client of the machine passed on.
   const commands = new Commands({ sessions });
@@ -1397,9 +1420,9 @@ test('AgentKnowledge over the real topics and schedules and the owner lookup of 
     f.project.knowledgeBases = ['研发库'];
     // The topics and the runs of the schedules find the caller, as in the composition root (see server.ts).
     const handler = new AgentKnowledge(f.store, ks, {
-      topicOf: (caller) => f.topics.topicOf(caller),
-      activeRun: (caller) => f.schedules.activeRun(caller),
-      askOf: () => undefined,
+      topics: f.topics,
+      runs: f.schedules,
+      asks: { placeOf: () => undefined },
     });
     const commands = commandsOf(f, [handler]);
     const knowledge = (op: string, body: object) => commands.run(f.m, 'knowledge', op, body);

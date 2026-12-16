@@ -103,7 +103,7 @@ async function world() {
     app: fixtureApp,
     updateCard: async () => {},
   });
-  const waiting = new Waiting(f.store, {
+  const waiting = new Waiting({
     onOwner: [
       () => topicViews.stuckAgents(),
       () => f.topics.requestCards.waitingCards(),
@@ -135,9 +135,9 @@ async function world() {
   });
   const serviceCalls = new ServiceCalls({ offers: () => [], call: async () => ({}), log: () => {} });
   const agentKnowledge = new AgentKnowledge(f.store, new KnowledgeStore(':memory:'), {
-    askOf: (caller) => f.asks.askOf(caller),
-    topicOf: (caller) => f.topics.topicOf(caller),
-    activeRun: (caller) => schedules.activeRun(caller),
+    topics: f.topics,
+    runs: schedules,
+    asks: f.asks,
   });
   // The registry of the commands, as server.ts builds it.
   const commands = new Commands({ sessions: f.sessions });

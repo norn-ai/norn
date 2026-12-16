@@ -8,8 +8,11 @@ import type {
   KnowledgeSource,
   KnowledgeStore,
 } from './knowledge.ts';
-import type { Ask, Binding, Project, Schedule, Topic } from '../store/state.ts';
+import type { Project } from '../store/state.ts';
 import type { Caller, Commands } from '../capabilities/commands.ts';
+import type { Topics } from '../topics/topics.ts';
+import type { Schedules } from '../schedules/schedules.ts';
+import type { Asks } from '../asks/asks.ts';
 
 // What an agent of a Feishu topic or an active automation task run asks of Bridge with norn knowledge (see knowledge-command.ts).
 // The caller is resolved by the machine whose client forwarded the request and the agent's runtime reference. Access is restricted to the
@@ -89,13 +92,13 @@ type CallerContext = {
   resolveMessageTime: (messageId: string) => number | undefined;
 };
 
-// How the caller is found: topicOf is the open topic whose session holds the calling agent (see Topics.topicOf), activeRun the schedule
-// whose active run it is (see Schedules.activeRun), and askOf the background ask whose session it is (see Asks.askOf).
+// The plugins whose sessions hold the agents that run norn knowledge, asked in turn where the caller works: the topics for the agent of an
+// open topic (see Topics.placeOf), the schedules for that of an active run (see Schedules.runPlaceOf), and the asks for that of a background
+// ask (see Asks.placeOf). Each answers for its own sessions only, so that this reads no record of theirs.
 type Deps = {
-  topicOf: (caller: Caller) => Topic | undefined;
-  activeRun: (caller: Caller) => Schedule | undefined;
-  askOf: (caller: Caller) => Ask | undefined;
-  messageTime?: (topic: Topic, messageId: string) => number | undefined;
+  topics: Pick<Topics, 'placeOf'>;
+  runs: Pick<Schedules, 'runPlaceOf'>;
+  asks: Pick<Asks, 'placeOf'>;
 };
 
 function extraMessageSources(
@@ -139,84 +142,69 @@ export class AgentKnowledge {
     this.deps = deps;
   }
 
-  #binding(id: string): Binding | undefined {
-    return this.store.data.bindings.find((b) => b.id === id);
-  }
-
   #project(id: string | undefined): Project | undefined {
     return id ? this.store.data.projects.find((p) => p.id === id) : undefined;
   }
 
   async #resolveCaller(caller: Caller): Promise<CallerContext> {
-    const topic = this.deps.topicOf(caller);
+    const topic = this.deps.topics.placeOf(caller);
     if (topic) {
-      const binding = this.#binding(topic.bindingId);
-      const chatId = topic.chatId || binding?.chatId;
-      const chatName = binding?.name;
-      const opener = topic.opener ? (topic.opener.owner ? '所有者' : topic.opener.name || topic.opener.id) : '所有者';
+      const { chatId, chatName } = topic;
+      const opener = topic.opener && !topic.opener.owner ? topic.opener.name || topic.opener.id : '所有者';
       const openerId = topic.opener?.id;
       const source: KnowledgeSource = {
         ...(chatId && { chatId }),
         ...(chatName && { chatName }),
-        topicId: topic.id,
+        topicId: topic.topic,
         topicTitle: topic.title,
         opener,
         ...(openerId && { openerId }),
       };
       return {
-        project: this.#project(topic.projectId),
+        project: this.#project(topic.project),
         actor: {
           kind: 'topic',
-          topicId: topic.id,
+          topicId: topic.topic,
           title: topic.title,
           ...(chatName && { chatName }),
         },
         autoSources: [source],
         chatId,
         chatName,
-        resolveMessageTime: (messageId) => this.deps.messageTime?.(topic, messageId),
+        resolveMessageTime: topic.messageTime,
       };
     }
 
-    const schedule = this.deps.activeRun(caller);
-    if (schedule?.active) {
-      const binding = this.#binding(schedule.bindingId);
-      const chatId = binding?.chatId;
-      const chatName = binding?.name;
-      const projectId = schedule.active.projectId ?? binding?.defaultProjectId;
-      const triggerMap = new Map<string, number>();
-      for (const msg of schedule.active.triggerMessages ?? []) {
-        if (typeof msg.createTime === 'number' && Number.isFinite(msg.createTime)) {
-          triggerMap.set(msg.messageId, msg.createTime);
-        }
-      }
+    const run = this.deps.runs.runPlaceOf(caller);
+    if (run) {
+      const { chatId, chatName } = run;
       const source: KnowledgeSource = {
         ...(chatId && { chatId }),
         ...(chatName && { chatName }),
-        scheduleId: schedule.id,
-        scheduleRun: schedule.active.n,
+        scheduleId: run.schedule,
+        scheduleRun: run.run,
       };
       return {
-        project: this.#project(projectId),
+        project: this.#project(run.project),
         actor: {
           kind: 'schedule',
-          scheduleId: schedule.id,
-          run: schedule.active.n,
+          scheduleId: run.schedule,
+          run: run.run,
           ...(chatName && { chatName }),
         },
         autoSources: [source],
         chatId,
         chatName,
-        resolveMessageTime: (messageId) => triggerMap.get(messageId),
+        resolveMessageTime: run.messageTime,
       };
     }
 
     // The agent of a background ask works in the project of the ask, and has no chat whose messages it could name as sources.
-    const ask = this.deps.askOf(caller);
+    const ask = this.deps.asks.placeOf(caller);
     if (ask) {
       return {
-        project: this.#project(ask.projectId),
-        actor: { kind: 'ask', session: ask.id, title: ask.title },
+        project: this.#project(ask.project),
+        actor: { kind: 'ask', session: ask.ask, title: ask.title },
         autoSources: [],
         resolveMessageTime: () => undefined,
       };

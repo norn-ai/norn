@@ -35,10 +35,11 @@ import type {
   FailureReason,
   Input,
   SessionEventType,
+  SessionState,
   SessionStatus,
 } from '../sessions/session-types.ts';
 import type { AskModel } from '../capabilities/model.ts';
-import type { App, Binding, Carried, Given, Machine, Topic } from '../store/state.ts';
+import type { App, Binding, Carried, Given, Machine, Person, Topic } from '../store/state.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Click } from '../feishu/request-cards.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
@@ -139,6 +140,18 @@ export type TakeOver = {
   workspace: Pick<Topic, 'machineId' | 'agentConfigId' | 'projectId' | 'branch' | 'cwd'> & { id: string };
 };
 
+// Where the agent of a topic works, as AgentKnowledge notes where what the agent writes comes from (see Topics.placeOf): the topic and its
+// title, the project it works in, its chat by id and name, who opened it, and when a message of its thread came.
+export type TopicPlace = {
+  topic: string;
+  title: string;
+  project?: string;
+  chatId?: string;
+  chatName?: string;
+  opener?: Person;
+  messageTime: (messageId: string) => number | undefined;
+};
+
 export type TopicsDeps = Pick<
   Platforms,
   | 'reply'
@@ -166,6 +179,10 @@ export type TopicsDeps = Pick<
   online: (m: Machine) => boolean;
   app: (id: string) => App;
   waiting: () => Promise<WaitingView>;
+  // The line that the thread of a topic shows when its agent is handed what came of source, a session of another plugin, such as a
+  // background ask that the agent made; replied tells a reply from progress. The plugin of that session words it, and a session that it
+  // does not know of gets no line.
+  handOffLine?: (source: SessionState, replied: boolean) => string | undefined;
   findScheduleMessage?: (
     bindingId: string,
     messageIds: string[],
@@ -619,6 +636,20 @@ export class Topics {
 
   // Whether topic t takes what is given to its agent now: an open or starting one does, and one that failed or ended when Bridge can start
   // it again (see Lifecycle.restarts). A topic that is going takes nothing.
+  // The app that posts in the thread of topic t and its chat, as another agent's message to t goes there (see AgentTasks.continueAsked).
+  // Throws with what to tell that agent when t takes no message from another agent: the session of the resident agent, which is the
+  // owner's conversation with it; a topic whose chat is gone or disabled; one that adopted an agent that runs in a terminal; and one whose
+  // agent ended and that Bridge cannot start again.
+  receiving(t: Topic): { app: App; chat: Binding } {
+    if (t.resident) throw Error('常驻 Agent 的会话不能作为目标：它是所有者和它自己的会话，不能当作话题去问');
+    const chat = this.chats.of(t);
+    if (!chat || !chat.enabled) throw Error(`话题「${t.title}」所在的聊天已经不存在或已停用，不能接着问`);
+    if (t.adopted) throw Error(`话题「${t.title}」是接管了已有 Agent 的话题，不能接着问`);
+    if (!this.takesInput(t))
+      throw Error(`话题「${t.title}」现在不能接收消息：它的 Agent 已经结束，Bridge 也不能再启动它`);
+    return { app: this.deps.app(t.appId), chat };
+  }
+
   takesInput(t: Topic) {
     if (t.going) return false;
     return t.state === 'open' || t.state === 'starting' || this.lifecycle.restarts(t);
@@ -920,6 +951,34 @@ export class Topics {
         code: 'no_topic',
       });
     return t;
+  }
+
+  // Where the agent of caller works while an open topic holds it (see topicOf and TopicPlace). A message of the thread came when the task of
+  // the topic recorded it as an input.
+  placeOf(caller: Pick<Caller, 'labels'>): TopicPlace | undefined {
+    const t = this.topicOf(caller);
+    if (!t) return undefined;
+    const chat = this.chats.of(t);
+    const chatId = t.chatId || chat?.chatId;
+    return {
+      topic: t.id,
+      title: t.title,
+      ...(t.projectId && { project: t.projectId }),
+      ...(chatId && { chatId }),
+      ...(chat && { chatName: chat.name }),
+      ...(t.opener && { opener: t.opener }),
+      messageTime: (messageId) => this.#inputOf(t, 'feishu:' + messageId)?.at,
+    };
+  }
+
+  // The input of the task of topic t with ref ref, if the topic has a task and the task has it.
+  #inputOf(t: Topic, ref: string) {
+    if (!t.taskId) return undefined;
+    try {
+      return this.deps.tasks.get(t.taskId).inputs.find((input) => input.ref === ref);
+    } catch {
+      return undefined;
+    }
   }
 
   // The topics' rules for commands that other modules register, for the agents of topics: such an agent cannot bind itself to another topic,

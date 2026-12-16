@@ -77,7 +77,7 @@ async function waitingFixture({ judge = false } = {}) {
     now: () => f.clock.now,
   });
   const views = topicViewsOf(f);
-  const waiting = new Waiting(f.store, {
+  const waiting = new Waiting({
     onOwner: [
       () => views.stuckAgents(),
       () => f.topics.requestCards.waitingCards(),
@@ -427,10 +427,10 @@ test('each group lists the newest first, what has no time before the rest, at mo
       { kind: 'topic', topic: record('old'), status: '空闲', activeAt: at(8) },
       { kind: 'topic', topic: record('new'), status: '运行中', activeAt: at(9) },
     ];
-    const waiting = new Waiting(f.store, {
+    const waiting = new Waiting({
       onOwner: [() => drafts, () => [stuck]],
       ownerOn: [() => topics],
-      topics: { topicOf: () => undefined },
+      topics: { topicOf: () => undefined, chats: f.topics.chats },
       runs: { runOf: () => undefined },
       apiRuns: { holds: () => false },
       asks: { holds: () => false },
