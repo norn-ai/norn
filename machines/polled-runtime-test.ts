@@ -180,6 +180,52 @@ test('a start does not resume a conversation that a live agent of the same kind 
   }
 });
 
+test('a start resumes a conversation that only an agent on its way out is on: one that this runtime abandoned and that still holds its claim, or one whose close is under way', async () => {
+  const f = runtimeFixture();
+  try {
+    f.launch.resumable = ['conv-1', 'conv-2', 'conv-3'];
+    const old = { kind: 'claude' as const, cwd: '/w/old', group: 'g', title: '旧的话题', command: [] };
+    // Agents that the previous version of the control plane started on conv-1 and conv-3, which the migration abandoned before any poll.
+    // The one on conv-3 lost its claim, so its reference may name someone else's agent by now, which no poll will close.
+    await f.machineRuntime.start(f.m, { ...old, name: 'topic-1' });
+    Object.assign(f.agent('a1'), { session: 'conv-1', claimed: true });
+    await f.machineRuntime.start(f.m, { ...old, name: 'topic-3' });
+    Object.assign(f.agent('a2'), { session: 'conv-3', claimed: false });
+    f.runtimes().abandon(f.m.id, 'a1');
+    f.runtimes().abandon(f.m.id, 'a2');
+    await f.runtime().start({ ...spec, resume: 'conv-1' });
+    await f.runtime().start({ ...spec, resume: 'conv-3' });
+
+    // An agent of this runtime on conv-2 whose close is under way.
+    const { process } = await f.runtime().start(spec);
+    f.agent('a5').session = 'conv-2';
+    let release = () => {};
+    let closing = false;
+    f.rt.on.close = async (params, run) => {
+      closing = true;
+      await new Promise<void>((resolve) => (release = resolve));
+      return run(params);
+    };
+    const closed = f.runtime().close(process);
+    while (!closing) await null;
+    await f.runtime().start({ ...spec, resume: 'conv-2' });
+    release();
+    await closed;
+
+    assert.deepEqual(
+      f.launched.map((params) => (params as { resume?: string }).resume),
+      ['conv-1', undefined, undefined, 'conv-2'],
+    );
+    const starts = (await bodies(f)).filter((e) => e.type === 'started');
+    assert.deepEqual(
+      starts.map((e) => (e as { resume?: string }).resume),
+      ['conv-1', undefined, undefined, 'conv-2'],
+    );
+  } finally {
+    f.close();
+  }
+});
+
 test('a start that fails leaves no agent and no process: the launch, the start and the claim failing alike', async () => {
   const f = runtimeFixture();
   try {

@@ -8,7 +8,6 @@ import type {
   CloseHow,
   Consumer,
   FailureReason,
-  Handoff,
   Input,
   SessionEvent,
   SessionEventBody,
@@ -400,8 +399,9 @@ export class Sessions {
 
   // Makes a session under id whose agent is not running, on conversation, without starting anything: it waits as one whose agent exited
   // idle, and its first input starts the agent of spec on that conversation (see startAgain). An id that a session has rejects with
-  // invalid_params. Transitional: only a migration of the records of an earlier version calls it (see store/migration.ts), and it goes once
-  // nothing is left to migrate.
+  // invalid_params. It calls nothing of the runtime and reads none of its streams, since the control plane restores sessions while it
+  // migrates its records, before it can reach the machines; start reads the stream of its machine with those of the others. Transitional:
+  // only a migration of the records of an earlier version calls it (see store/migration.ts), and it goes once nothing is left to migrate.
   async restore(spec: SessionSpec, { id, conversation }: { id: SessionId; conversation?: string }) {
     checkedSpec(spec);
     if (!('start' in spec.agent)) throw coded('invalid_params', '接管的 Agent 没有可以恢复的会话');
@@ -422,7 +422,6 @@ export class Sessions {
         lastActiveAt: now,
       });
     });
-    this.#follow(spec.agent.machine);
     return { session: id };
   }
 
@@ -561,8 +560,10 @@ export class Sessions {
   // A handoff is an input that the agent gets on its present conversation first, ahead of the inputs that wait and in a turn of its own,
   // started again on its conversation when it has no process. When that turn ends, the agent is replaced, and what it replied in the turn
   // goes to the new agent before anything else (see renewedText). Its events go to the consumers like those of any turn. A handoff that
-  // fails, for whatever reason, replaces the agent at once with nothing carried (see fail), so that a renew always finishes; each renew that
-  // finishes says renewed, which tells the layers above that it did (see renewed).
+  // fails, for whatever reason, replaces the agent at once with nothing carried (see fail), so that the renew finishes all the same; each
+  // renew that finishes says renewed, which tells the layers above that it did (see renewed). A handoff that waits for a start that failed,
+  // in a session with startRetryAfter, does not fail (see startFailed): the renew waits until a start succeeds, or until a renew without a
+  // handoff replaces the agent at once, which a layer above uses as the latest time for the handoff.
   //
   // A renew without a handoff while one with a handoff waits replaces the agent at once: the handoff fails as exited, under way or not.
   // Resolves to true when it started a renew or moved one on, and to false for a handoff whose id the session has had before, which changes
@@ -932,11 +933,6 @@ export class Sessions {
     this.#handToRecipients(s, event, seq, recipients);
   }
 
-  // Hands event, the one with seq seq of session s, to the consumers of inputs, once each (see consumersOf).
-  #handTo(s: SessionRecord, event: SessionEventBody, seq: number, inputs: InputRecord[]) {
-    this.#handToRecipients(s, event, seq, this.#consumersOf(s.id, inputs));
-  }
-
   #handToRecipients(s: SessionRecord, event: SessionEventBody, seq: number, recipients: Recipient[]) {
     for (const { consumer, inputs } of recipients) {
       if ('external' in consumer) this.#store.addReply(consumer.external, seq, s.id, inputs, consumer.continues);
@@ -982,7 +978,7 @@ export class Sessions {
 
   // Puts event of session s into the inbox of the consumer session, as an input that continues the inputs that the consumer names; briefly
   // for a brief consumer (see handoffText). Its id is made from the event, so that it is put there once, and says nothing to the layers
-  // above: the input records where it comes from (see Handoff), which turn.started tells.
+  // above.
   #handToSession(
     s: SessionRecord,
     event: SessionEventBody,
@@ -1005,7 +1001,6 @@ export class Sessions {
       text,
       state: 'queued',
       ...(continues && { continues }),
-      handoff: { from: s.id, type: event.type, brief: brief === true },
       at: now,
     });
     target.lastActiveAt = now;
@@ -1013,22 +1008,10 @@ export class Sessions {
     this.#handedTo.add(consumer);
   }
 
-  // Where those of inputs of session that the session layer handed on from other sessions come from, by input, as turn.started tells it;
-  // nothing when none of them is a hand-off.
-  #handoffsOf(session: string, inputs: string[]): { handoffs?: Record<string, Handoff> } {
-    const handoffs: Record<string, Handoff> = {};
-    for (const id of inputs) {
-      const handoff = this.#store.input(session, id)?.handoff;
-      if (handoff) handoffs[id] = handoff;
-    }
-    return Object.keys(handoffs).length ? { handoffs } : {};
-  }
-
   // Adds input to the inbox of session s, within a change; the caller saves s. An input that comes while s waits (see StuckReason), or on
-  // requests that are open, tells its consumers what keeps it waiting at once: the events that told the inputs that were there are handed
-  // to them again under their own seqs, so that the input does not wait unseen behind a wait that was told before it came, a consumer that
-  // heard them already hears nothing twice, and the session's stream gets nothing new. A new input also tries again at once a start that
-  // failed (see startFailed), so that someone who writes does not wait out the time before the next try.
+  // requests that are open, tells its consumers what keeps it waiting at once (see retell), so that the input does not wait unseen behind a
+  // wait that was told before it came. A new input also tries again at once a start that failed (see startFailed), so that someone who
+  // writes does not wait out the time before the next try.
   #addInput(s: SessionRecord, input: InputRecord) {
     this.#store.addInput(input);
     delete s.startRetryAt;
@@ -1046,7 +1029,26 @@ export class Sessions {
         if (told) waits.push(told);
       }
     }
-    for (const { seq, event } of waits.sort((a, b) => a.seq - b.seq)) this.#handTo(s, event, seq, [input]);
+    for (const { seq, event } of waits.sort((a, b) => a.seq - b.seq)) this.#retell(s, event, seq, input);
+  }
+
+  // Hands event, the one with seq seq of session s, which told the inputs that were there what keeps them waiting, to the consumers of input,
+  // which came later, within a change. A consumer session gets it as the input that the event made for it (see handToSession), which it
+  // gets once whenever it comes. An external consumer reads its events in the order of their seqs and may have read past seq already, as
+  // one that reads other sessions too does, so it is handed a retelling of the event, the same event under a new seq after everything it
+  // read (see SessionStore.retell); one that has the event or a retelling of it already gets nothing more. The subscribers of s do not read
+  // retellings, so they hear nothing twice.
+  #retell(s: SessionRecord, event: SessionEventBody, seq: number, input: InputRecord) {
+    let retelling: number | undefined;
+    for (const { consumer, inputs } of this.#consumersOf(s.id, [input])) {
+      if ('session' in consumer) {
+        this.#handToSession(s, event, seq, consumer);
+        continue;
+      }
+      if (this.#store.heard(consumer.external, s.id, seq)) continue;
+      retelling ??= this.#store.retell(seq);
+      this.#store.addReply(consumer.external, retelling, s.id, inputs, consumer.continues);
+    }
   }
 
   #wake() {
@@ -1156,7 +1158,7 @@ export class Sessions {
         s.inTurn = true;
         s.turnReplied = false;
         if (s.stuck === 'terminal') delete s.stuck;
-        this.#emit(s, { type: 'turn.started', inputs, ...this.#handoffsOf(s.id, inputs) });
+        this.#emit(s, { type: 'turn.started', inputs });
         break;
       }
       case 'reply':

@@ -1247,6 +1247,44 @@ test('an input that comes while its session is stuck in the terminal, waits on a
   }
 });
 
+test('an input that comes late to a waiting session tells its consumer of the wait after all that the consumer read already, also when the consumer reads other sessions that went on since; a subscriber hears of the wait once', async () => {
+  const cases: [string, (f: Fixture) => void, string][] = [
+    ['a request is open', (f) => f.runtime.emit('p2', { type: 'request.opened', request: permission }), 'q1'],
+    ['stuck in the terminal', (f) => f.runtime.emit('p2', { type: 'stuck' }), 'terminal'],
+  ];
+  for (const [name, wait, what] of cases) {
+    const f = sessionFixture();
+    try {
+      // Consumer topic reads every event of session t, and what the inputs that name it get from other sessions; run reads session u.
+      const { session: t } = await f.sessions().open(spec);
+      await f.sessions().subscribe(t, { external: 'topic' }, allTypes);
+      const u = await opened(f, 'run');
+      wait(f);
+      await f.settle();
+      // Session t goes on after u began to wait, and topic reads all of it.
+      await f.sessions().send(t, { id: 't1', text: '看一下' });
+      await f.settle();
+      endTurn(f, 'p1', '好的');
+      await f.settle();
+      assert.ok(
+        (await f.events('topic')).some((e) => e.type === 'turn.ended'),
+        name,
+      );
+
+      await f.sessions().send(u, { id: 'u2', text: '请你看看' }, { replyTo: { external: 'topic' } });
+      await f.sessions().send(u, { id: 'u3', text: '再补一句' }, { replyTo: { external: 'topic' } });
+      const fromU = (await f.events('topic'))
+        .filter((e) => e.session === u)
+        .map((e) => [e.type, e.type === 'stuck' ? e.reason : e.type === 'request.opened' ? e.request.id : '', e.for]);
+      assert.deepEqual(fromU, [[what === 'terminal' ? 'stuck' : 'request.opened', what, ['u2']]], name);
+      const waits = (await f.events('run')).filter((e) => e.type === 'stuck' || e.type === 'request.opened');
+      assert.equal(waits.length, 1, name);
+    } finally {
+      f.close();
+    }
+  }
+});
+
 // Opens a session titled title whose agent is the next process of the fake runtime.
 const openTitled = async (f: Fixture, title: string) =>
   (
@@ -1650,45 +1688,14 @@ test('what a brief consumer is handed names the source session by its id alone a
   }
 });
 
-test('what the session layer hands a consumer session says, on the turn.started that gives it, which session it came from, what happened there and whether it is brief, also once that session closed', async () => {
-  const f = await consumerFixture();
-  try {
-    await f.sessions().subscribe(f.consumer, { external: 'mine' }, ['turn.started']);
-    await f.sessions().subscribe(f.source, { session: f.consumer, brief: true }, ['ended', 'closed']);
-    await toConsumer(f, '看一下');
-    await f.settle();
-    endTurn(f, 'p1', '原因是缓存过期');
-    await f.settle();
-    // The consumer's agent works on the reply while the source reports and closes, and the plugin above gives it an input of its own.
-    await f.sessions().end(f.source, { achieved: true, summary: '原因找到了' });
-    await f.sessions().close(f.source);
-    await f.sessions().send(f.consumer, { id: 'own', text: '自己的输入' });
-    await f.handed();
-    const started = (await f.events('mine')).flatMap((e) => (e.type === 'turn.started' ? [e] : []));
-    for (const e of started) {
-      for (const input of Object.keys(e.handoffs ?? {})) assert.ok(e.inputs.includes(input));
-    }
-    assert.deepEqual(
-      started.flatMap((e) => Object.values(e.handoffs ?? {})),
-      [
-        { from: f.source, type: 'reply', brief: false },
-        { from: f.source, type: 'ended', brief: true },
-        { from: f.source, type: 'closed', brief: true },
-      ],
-    );
-    assert.ok(started.some((e) => e.inputs.includes('own') && !e.handoffs?.own));
-  } finally {
-    f.close();
-  }
-});
-
-test('a database that the session layer wrote before inputs said where they came from and outcomes what they continue goes on as it was', async () => {
+test('a database that the session layer wrote before outcomes said what they continue and events could be told again, or with the column of where hand-offs came from that a later one had, goes on as it was', async () => {
   const f = await consumerFixture();
   try {
     await f.restart(() => {
       const db = new DatabaseSync(f.database);
-      db.exec('alter table session_inputs drop column handoff');
+      db.exec('alter table session_events drop column retells');
       db.exec('alter table session_replies drop column continues');
+      db.exec('alter table session_inputs add column handoff text');
       db.close();
     });
     await f.sessions().send(f.source, { id: 'i0', text: '先做这个' });
@@ -2015,6 +2022,43 @@ test('a session with startRetryAfter keeps what waits when its agent cannot be s
       f.runtime.typed.filter(([process]) => process === 'p2').map(([, input]) => input.text),
       [`[Bridge] 会话「修复登录」（ID ${session}）的 Agent 没能启动，交给它的输入在等它下一次启动。`],
     );
+  } finally {
+    f.close();
+  }
+});
+
+test('with startRetryAfter, a renew whose handoff needs a start that fails is not finished until a start succeeds, and a renew without a handoff finishes it at once', async () => {
+  const f = sessionFixture();
+  try {
+    const minutes = (n: number) => n * 60000;
+    const { session } = await f
+      .sessions()
+      .open(
+        { ...spec, startRetryAfter: minutes(10) },
+        { consumers: [{ consumer: { external: 'run' }, types: allTypes }] },
+      );
+    f.runtime.emit('p1', { type: 'resume', resume: 'conv-1' });
+    f.runtime.exit('p1');
+    await f.settle();
+    // The handoff goes to the agent on its conversation, which starts neither on it nor on a new one, at the renew and at the next try.
+    f.runtime.startFailures.push(startFailed(), startFailed(), startFailed(), startFailed());
+    await f.sessions().renew(session, { handoff: { id: 'h1', text: '写交接' } });
+    await f.settle();
+    f.clock.now += minutes(10);
+    await f.sessions().tick();
+    await f.settle();
+    const renewed = async () => (await f.events('run')).filter((e) => e.type === 'renewed').map(body);
+    assert.deepEqual(
+      f.runtime.starts.map((start) => start.resume),
+      [undefined, 'conv-1', undefined, 'conv-1', undefined],
+    );
+    assert.deepEqual(await renewed(), []);
+    assert.deepEqual((await f.sessions().get(session)).queued, ['h1']);
+
+    await f.sessions().renew(session);
+    await f.settle();
+    assert.deepEqual(await renewed(), [{ type: 'renewed', carried: false }]);
+    assert.deepEqual(outcomes(await f.events('run')), [['h1', 'failed: exited']]);
   } finally {
     f.close();
   }
@@ -2492,6 +2536,54 @@ test('a restored session waits without an agent on the conversation that it was 
     await assert.rejects(f.sessions().restore(spec, { id: 'topic-1', conversation: 'conv-old' }), {
       code: 'invalid_params',
     });
+  } finally {
+    f.close();
+  }
+});
+
+test('a restore before the Sessions start calls nothing of the runtime, so what waits reaches the agent once the control plane wired its runtime and started them', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    await f.sessions().send(session, { id: 'i1', text: '第一条' });
+    await f.settle();
+    await f.sessions().send(session, { id: 'i2', text: '第二条' });
+    await f.settle();
+    // The control plane stops while the agent works on i1 and i2 waits; the turn ends meanwhile.
+    await f.sessions().stop();
+    endTurn(f, 'p1', '第一条好了');
+    // The next control plane restores sessions while it migrates its records, before it can reach the machines: until then a call of the
+    // runtime throws, since the clients that it goes through are not made yet. Reading the runtime's own records works.
+    let wired = false;
+    const runtime = new Proxy(f.runtime, {
+      get(target, name) {
+        const value = Reflect.get(target, name);
+        if (typeof value !== 'function') return value;
+        if (name === 'events') return value.bind(target);
+        return (...args: unknown[]) => {
+          if (!wired) throw ReferenceError('Cannot access the clients before initialization');
+          return value.apply(target, args);
+        };
+      },
+    });
+    const later = new Sessions({ runtime: () => runtime, database: f.database, now: () => f.clock.now });
+    await later.restore(spec, { id: 'topic-1', conversation: 'conv-old' });
+    await later.settled();
+    wired = true;
+    later.start();
+    await later.settled();
+    const read: SessionEvent[] = [];
+    const stop = later.consume('run', (event) => {
+      read.push(event);
+    });
+    await later.settled();
+    stop();
+    await later.stop();
+    assert.deepEqual(outcomes(read), [['i1', 'ended with a reply']]);
+    assert.deepEqual(
+      f.runtime.typed.map(([, input]) => input.text),
+      ['第一条', '第二条'],
+    );
   } finally {
     f.close();
   }

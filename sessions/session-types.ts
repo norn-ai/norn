@@ -33,10 +33,6 @@ export type SessionConsumer = { session: SessionId; continues?: string[]; brief?
 export type ExternalConsumer = { external: string; continues?: string[] };
 export type Consumer = SessionConsumer | ExternalConsumer;
 
-// Where an input that the session layer made as a hand-off comes from (see Sessions.send): the session whose event it hands on, the type of
-// that event, and whether it was written briefly (see handoffText). The id of such an input says nothing; this is what tells what it is.
-export type Handoff = { from: SessionId; type: SessionEventType; brief: boolean };
-
 // What a session reports of what it is for: done or not (achieved), and the result or why not in a sentence or two (summary).
 export type SessionReport = { achieved: boolean; summary: string };
 
@@ -53,8 +49,7 @@ export type StuckReason = 'terminal' | 'machine_offline' | 'start_failed';
 export type FailureReason = 'exited' | 'closed' | 'start_failed' | 'not_delivered' | 'withdrawn';
 
 // What happens in a session:
-// - turn.started: the agent began a turn, with the inputs given in it; a turn that someone typed in the terminal has none. handoffs tells,
-//   by input, where each of them that the session layer handed on from another session comes from (see Handoff).
+// - turn.started: the agent began a turn, with the inputs given in it; a turn that someone typed in the terminal has none.
 // - reply: what the agent said.
 // - tool: a tool call of the agent starts or ends; call pairs the two events of one call.
 // - request.opened / request.closed: a request that the agent waits on, and its end. A request closes as withdrawn when the process of the
@@ -72,7 +67,7 @@ export type FailureReason = 'exited' | 'closed' | 'start_failed' | 'not_delivere
 //   Sessions.renew).
 // - closed: the session ended, closed or released (see Sessions.close); nothing comes after it.
 export type SessionEventBody =
-  | { type: 'turn.started'; inputs: string[]; handoffs?: Record<string, Handoff> }
+  | { type: 'turn.started'; inputs: string[] }
   | { type: 'reply'; text: string; truncated?: true }
   | ToolEvent
   | { type: 'request.opened'; request: AgentRequest }

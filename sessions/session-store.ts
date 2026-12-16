@@ -4,7 +4,6 @@ import type {
   AgentRequest,
   CloseHow,
   Consumer,
-  Handoff,
   SessionConsumer,
   SessionEvent,
   SessionEventBody,
@@ -65,8 +64,7 @@ export type SessionRecord = {
 // outcomes (see Sessions.send), and continues names the inputs of the same session whose consumers get them as well, for an input that
 // brings back what came of an ask made while those inputs were worked on (see Consumer). into marks an input that goes into the running
 // turn rather than waiting for it to end (see Sessions.send). ahead marks an input that goes before those that wait without the mark: the
-// handoff of a renew, and what its turn carries to the new agent (see Sessions.renew). handoff says where an input that the session layer
-// handed on from another session comes from (see Handoff).
+// handoff of a renew, and what its turn carries to the new agent (see Sessions.renew).
 export type InputState = 'queued' | 'delivering' | 'current' | 'done' | 'failed';
 export type InputRecord = {
   session: string;
@@ -78,7 +76,6 @@ export type InputRecord = {
   continues?: string[];
   into?: true;
   ahead?: true;
-  handoff?: Handoff;
   at: number;
 };
 
@@ -104,7 +101,6 @@ create table if not exists session_inputs(
   continues text,
   into_running_turn integer not null default 0,
   ahead integer not null default 0,
-  handoff text,
   at integer not null,
   primary key(session, id));
 create table if not exists session_events(
@@ -112,7 +108,8 @@ create table if not exists session_events(
   session text not null,
   at integer not null,
   type text not null,
-  body text not null);
+  body text not null,
+  retells integer);
 create index if not exists session_events_session on session_events(session, seq);
 create table if not exists session_subscriptions(
   session text not null,
@@ -173,7 +170,6 @@ function inputOf(row: Row): InputRecord {
     ...(row.continues !== null && { continues: JSON.parse(row.continues) }),
     ...(row.into_running_turn === 1 && { into: true as const }),
     ...(row.ahead === 1 && { ahead: true as const }),
-    ...(row.handoff !== null && { handoff: JSON.parse(row.handoff) }),
     at: row.at,
   };
 }
@@ -201,11 +197,12 @@ export class SessionStore {
     this.#db = new DatabaseSync(path);
     this.#db.exec(schema);
     this.#addInputColumns();
+    this.#addEventColumns();
     this.#addReplyColumns();
   }
 
-  // Adds the columns of the consumers of the inputs, of the inputs that an input continues, of the inputs that go into the running turn, of
-  // those that go ahead, and of where a hand-off comes from, to a database that the session layer wrote before inputs had them.
+  // Adds the columns of the consumers of the inputs, of the inputs that an input continues, of the inputs that go into the running turn and
+  // of those that go ahead to a database that the session layer wrote before inputs had them.
   #addInputColumns() {
     const columns = this.#all('pragma table_info(session_inputs)').map((row) => row.name);
     if (!columns.includes('reply_to')) this.#db.exec('alter table session_inputs add column reply_to text');
@@ -214,7 +211,12 @@ export class SessionStore {
       this.#db.exec('alter table session_inputs add column into_running_turn integer not null default 0');
     if (!columns.includes('ahead'))
       this.#db.exec('alter table session_inputs add column ahead integer not null default 0');
-    if (!columns.includes('handoff')) this.#db.exec('alter table session_inputs add column handoff text');
+  }
+
+  // Adds the column of the event that an event tells again (see retell) to a database that the session layer wrote before events had it.
+  #addEventColumns() {
+    const columns = this.#all('pragma table_info(session_events)').map((row) => row.name);
+    if (!columns.includes('retells')) this.#db.exec('alter table session_events add column retells integer');
   }
 
   // Adds the column of the inputs that an outcome handed to an external consumer continues to a database that the session layer wrote before
@@ -309,8 +311,8 @@ export class SessionStore {
 
   addInput(input: InputRecord) {
     this.#run(
-      `insert into session_inputs(session, id, text, state, delivery, reply_to, continues, into_running_turn, ahead, handoff, at)
-       values(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `insert into session_inputs(session, id, text, state, delivery, reply_to, continues, into_running_turn, ahead, at)
+       values(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       input.session,
       input.id,
       input.text ?? null,
@@ -320,7 +322,6 @@ export class SessionStore {
       input.continues ? JSON.stringify(input.continues) : null,
       input.into ? 1 : 0,
       input.ahead ? 1 : 0,
-      input.handoff ? JSON.stringify(input.handoff) : null,
       input.at,
     );
   }
@@ -386,14 +387,45 @@ export class SessionStore {
     );
   }
 
-  // The events of session of type type, the latest first, each with its seq.
+  // The events of session of type type, the latest first, each with its seq; the retellings of events are not among them (see retell).
   latestOfType(session: string, type: SessionEventType): { seq: number; event: SessionEventBody }[] {
     const rows = this.#all(
-      'select seq, type, body from session_events where session = ? and type = ? order by seq desc',
+      'select seq, type, body from session_events where session = ? and type = ? and retells is null order by seq desc',
       session,
       type,
     );
     return rows.map((row) => ({ seq: Number(row.seq), event: { type: row.type, ...JSON.parse(row.body) } }));
+  }
+
+  // Appends a retelling of the event with seq seq, the same event at the same time under the next seq, and returns that seq. Only the
+  // external consumers that it is handed to read it (see addReply): the subscriptions to the session do not, so that they get nothing twice.
+  retell(seq: number): number {
+    const result = this.#run(
+      `insert into session_events(session, at, type, body, retells)
+       select session, at, type, body, seq from session_events where seq = ?`,
+      seq,
+    );
+    return Number(result.lastInsertRowid);
+  }
+
+  // Whether external consumer consumer has the event with seq seq of session among its events (see consumerEvents): it was handed to it, or
+  // a retelling of it was, or the consumer subscribed to its type of the session before it.
+  heard(consumer: string, session: string, seq: number): boolean {
+    const rows = this.#all(
+      `select 1 from session_replies r join session_events e on e.seq = r.seq
+         where r.consumer = ? and (r.seq = ? or e.retells = ?)
+       union all
+       select 1 from session_subscriptions s join session_events e on e.seq = ?
+         where s.session = ? and s.consumer = ? and s.from_seq < e.seq
+           and e.type in (select value from json_each(s.types))`,
+      consumer,
+      seq,
+      seq,
+      seq,
+      session,
+      consumer,
+    );
+    return rows.length > 0;
   }
 
   // The seq of the latest event, or 0 when there is none.
@@ -402,14 +434,14 @@ export class SessionStore {
   }
 
   // The events of consumer after seq after, oldest first, at most limit: those that it subscribed to (of its sessions, of the types it asked
-  // for, after it subscribed), and those that were handed to it as the outcomes of its inputs, with the inputs that each answers. An event
-  // that is both comes once, with its inputs.
+  // for, after it subscribed, without the retellings), and those that were handed to it as the outcomes of its inputs, with the inputs that
+  // each answers. An event that is both comes once, with its inputs.
   consumerEvents(consumer: string, after: number, limit: number): SessionEvent[] {
     const rows = this.#all(
       `select * from (
          select e.*, null as answers, null as continues from session_events e
          join session_subscriptions s on s.session = e.session
-         where s.consumer = ? and e.seq > s.from_seq and e.seq > ?
+         where s.consumer = ? and e.seq > s.from_seq and e.seq > ? and e.retells is null
            and e.type in (select value from json_each(s.types))
            and not exists (select 1 from session_replies r where r.consumer = s.consumer and r.seq = e.seq)
          union all

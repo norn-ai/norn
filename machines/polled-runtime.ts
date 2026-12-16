@@ -148,6 +148,8 @@ export class PolledRuntimes {
   #settling = new SteadyWatch();
   // In memory: the processes whose tool calls could not be read at the last poll, which is logged once until they can be read again.
   #toolCallFailures = new Set<string>();
+  // In memory: the processes whose close is under way (see goingAway).
+  #closing = new Set<string>();
 
   constructor(deps: Deps) {
     this.#deps = deps;
@@ -358,14 +360,27 @@ export class PolledRuntimes {
 
   // Spec as it is launched on machine m: without the conversation that it resumes when a live agent of its kind on the machine is on it, as
   // when someone went on with it by hand in a terminal or another process holds it, since a second agent on it would write over the first.
-  // The start then begins a new conversation, and its started event says that it did not resume.
+  // The start then begins a new conversation, and its started event says that it did not resume. An agent that this runtime is putting
+  // away does not count (see goingAway): the conversation of a session restored over an agent that was abandoned is to go on.
   async #launchable(m: Machine, spec: StartSpec): Promise<StartSpec> {
     if (spec.resume === undefined) return spec;
     const agents = await this.#deps.runtime.list(m);
-    if (!agents.some((agent) => agent.kind === spec.kind && agent.session === spec.resume)) return spec;
+    const holders = agents.filter((agent) => agent.kind === spec.kind && agent.session === spec.resume);
+    if (holders.every((agent) => this.#goingAway(m.id, agent))) return spec;
     this.#log(`${m.name}：对话 ${spec.resume} 正在另一个 Agent 里运行，改为新的对话启动`);
     const { resume, ...fresh } = spec;
     return fresh;
+  }
+
+  // Whether agent, as a list of machine shows it, is on its way out by this runtime's doing: it was abandoned (see abandon), which the next
+  // poll of the machine closes, or its close is under way. Only an agent that holds the claim is, since a reference whose claim is gone may
+  // name someone else's agent by now (see cleanUp).
+  #goingAway(machine: string, agent: AgentState) {
+    if (!agent.claimed) return false;
+    const record = this.#store.processByRef(machine, agent.ref);
+    if (!record) return false;
+    const abandoned = record.state === 'starting' && record.kind === abandonedKind && !record.attached;
+    return abandoned || this.#closing.has(record.process);
   }
 
   // Removes a process whose start or attach did not finish, closing the agent that its start made when it has one, and letting go of the
@@ -476,11 +491,14 @@ export class PolledRuntimes {
     return this.#queue(process, async () => {
       const record = this.#processOn(machine, process);
       if (record.state === 'exited') return;
+      this.#closing.add(process);
       try {
         await this.#deps.runtime.close(this.#deps.machine(machine), record.ref!);
       } catch (e) {
         if (e.code === 'client_offline') throw coded('machine_offline', e.message);
         if (e.code !== 'agent_not_found') throw e;
+      } finally {
+        this.#closing.delete(process);
       }
       this.#exit(record, 'closed');
     });
