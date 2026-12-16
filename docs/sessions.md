@@ -40,7 +40,7 @@ Agent 空闲时（没有在处理的一轮，也没有在等的请求），排�
 
 `send` 带 `intoRunningTurn` 的输入不等这一轮结束：Agent 正在处理一轮时，会话层马上用运行时 `deliver` 的同名选项把它交进去，和有人在终端里打字一样，由 Agent 并进这一轮或者接着处理。它加入这一轮的输入（`current`），和这一轮一起以 `turn.ended` 结束，因为会话层分不出 Agent 是把它并进了这一轮还是处理完这一轮再处理它。别的输入照样等这一轮结束。Agent 在等请求或停在终端上时，这样的输入和别的一样排着；进程已经退出时，和别的输入一样先恢复对话。飞书话题里人发的消息和常驻 Agent 的所有者消息用它，通知、摘要和交回的结果不用、等 Agent 空闲再交，这是所有者定的。Agent 在交进去之后、会话层记下之前退出时，这条输入以 `failed`（`exited`）结束，和这一轮的其他输入一样。
 
-`Sessions.get` 的 `current` 和 `queued` 列出正在这一轮里和还在排着的输入，`replyTo` 按输入 ID 列出其中指定了消费方的输入的消费方（以后 `norn task waiting` 用它列出还在等回答的请求）。
+`Sessions.get` 的 `current` 和 `queued` 列出正在这一轮里和还在排着的输入，`replyTo` 按输入 ID 列出其中指定了消费方的输入的消费方（`norn task waiting` 用它列出还在等回答的请求）。
 
 每条输入恰好出现在一次 `turn.ended` 或一次 `failed` 里：
 
