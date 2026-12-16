@@ -140,9 +140,10 @@ test('a reply in a finished topic resumes the conversation it recorded, with its
     f.config.permissionMode = 'bypassPermissions';
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
     await f.settle();
+    // The start looks first whether a live agent of the machine is on the conversation, which it would then not resume.
     assert.deepEqual(
       f.rt.calls.map((c) => c[0]),
-      ['start', 'claim', 'prompt'],
+      ['list', 'start', 'claim', 'prompt'],
     );
     assert.deepEqual(
       [resumes(f), startCommands(f)],

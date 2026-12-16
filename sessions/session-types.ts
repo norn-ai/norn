@@ -9,22 +9,33 @@ export type { AgentRef, AgentRequest, Answer, Cursor, Input, StartSpec };
 // the machine and its agent: the start of an agent, kept as it is given and used again whenever the agent starts again, or adopt, an agent
 // that runs and that the session takes over (see Sessions.open). An adopted agent has no start to go on with, so the session closes when it
 // exits. idleExitAfter (ms), when it is given, closes the agent once it has sat idle that long, and the next input starts it again on its
-// conversation (see Sessions.tick); an adopted session has none.
+// conversation (see Sessions.tick); an adopted session has none. startRetryAfter (ms), when it is given, keeps the inputs that wait when the
+// agent cannot be started again, and tries again after that long or at the next input (see Sessions.send); without it they fail as
+// start_failed. An adopted session has none either.
 export type SessionSpec = {
   title: string;
   labels?: Record<string, string>;
   agent: { machine: string; start: StartSpec } | { machine: string; adopt: AgentRef };
   idleExitAfter?: number;
+  startRetryAfter?: number;
 };
 
 // Who gets what a session does: another session, which gets it as inputs into its inbox, or an external consumer, which reads it with
-// Sessions.events under its name. A consumer session may name inputs of its own that what it is handed continues (see Sessions.asConsumer):
+// Sessions.consume under its name. A consumer session may name inputs of its own that what it is handed continues (see Sessions.asConsumer):
 // what that session does on it then reaches the consumers of those inputs as well, as outcomes of those inputs (see Sessions.send).
 //
 // A brief consumer session is handed facts without content: the id of the session and what kind of thing happened, but no title, reply,
 // request, report or failure detail (see handoffText). The layer above decides who may read what; the session layer only keeps the mark.
 export type SessionConsumer = { session: SessionId; continues?: string[]; brief?: boolean };
-export type Consumer = SessionConsumer | { external: string };
+// An external consumer that hands what it reads on to a session of its own may name, as a consumer session does, inputs of that session that
+// the outcomes continue: the session layer keeps them with the input that names the consumer, and gives them back with each outcome that it
+// hands the consumer (see SessionEvent.continues), for the consumer to pass on (see Sessions.send).
+export type ExternalConsumer = { external: string; continues?: string[] };
+export type Consumer = SessionConsumer | ExternalConsumer;
+
+// Where an input that the session layer made as a hand-off comes from (see Sessions.send): the session whose event it hands on, the type of
+// that event, and whether it was written briefly (see handoffText). The id of such an input says nothing; this is what tells what it is.
+export type Handoff = { from: SessionId; type: SessionEventType; brief: boolean };
 
 // What a session reports of what it is for: done or not (achieved), and the result or why not in a sentence or two (summary).
 export type SessionReport = { achieved: boolean; summary: string };
@@ -32,48 +43,68 @@ export type SessionReport = { achieved: boolean; summary: string };
 // How a session ends: close closes its agent, release lets the agent go on in its terminal.
 export type CloseHow = 'close' | 'release';
 
+// What keeps the inputs of a session waiting while it is stuck: a confirmation in the agent's terminal (terminal), the machine, which is
+// offline (machine_offline), or a start of the agent that failed and is tried again (start_failed, see SessionSpec.startRetryAfter).
+export type StuckReason = 'terminal' | 'machine_offline' | 'start_failed';
+
+// Why inputs will not be answered: the process exited in their turn (exited), the session closed before their answer (closed), the agent
+// could not be started for them (start_failed), it is not known whether they reached the agent, which never gets them twice
+// (not_delivered), or the layer above took them back before they reached the agent (withdrawn, see Sessions.withdraw).
+export type FailureReason = 'exited' | 'closed' | 'start_failed' | 'not_delivered' | 'withdrawn';
+
 // What happens in a session:
-// - turn.started: the agent began a turn, with the inputs given in it; a turn that someone typed in the terminal has none.
+// - turn.started: the agent began a turn, with the inputs given in it; a turn that someone typed in the terminal has none. handoffs tells,
+//   by input, where each of them that the session layer handed on from another session comes from (see Handoff).
 // - reply: what the agent said.
 // - tool: a tool call of the agent starts or ends; call pairs the two events of one call.
-// - request.opened / request.closed: a request that the agent waits on, and its end.
-// - stuck: the agent waits on a confirmation in its terminal (terminal), or the machine is offline and the inputs wait for it to come back
-//   (machine_offline).
+// - request.opened / request.closed: a request that the agent waits on, and its end. A request closes as withdrawn when the process of the
+//   agent goes, before anything else that its going brings.
+// - stuck: the inputs wait (see StuckReason).
 // - turn.ended: the turn of inputs ended; replied tells whether the agent said anything in it. Its inputs are those of its turn.started and
 //   those that went into the turn while it was under way (see Sessions.send).
-// - failed: inputs that will not be answered: the process exited in their turn (exited), the session closed before their answer (closed),
-//   the agent could not be started for them (start_failed), or it is not known whether they reached the agent, which never gets them twice
-//   (not_delivered).
+// - failed: inputs that will not be answered (see FailureReason).
 // - ended: the session reported whether what it is for was done (see Sessions.end); it goes on all the same.
 // - suspended: the session closed its agent after it sat idle for idleExitAfter; the next input starts it again. An exit that the session
 //   did not ask for says no suspended.
+// - resume.failed: a start of the agent that was to go on with conversation did not: it started on a new conversation, which the session
+//   follows once the agent reports it.
+// - renewed: a renew finished: the agent was replaced, and carried says whether what the old one handed over goes to the new one (see
+//   Sessions.renew).
 // - closed: the session ended, closed or released (see Sessions.close); nothing comes after it.
 export type SessionEventBody =
-  | { type: 'turn.started'; inputs: string[] }
+  | { type: 'turn.started'; inputs: string[]; handoffs?: Record<string, Handoff> }
   | { type: 'reply'; text: string; truncated?: true }
   | ToolEvent
   | { type: 'request.opened'; request: AgentRequest }
   | { type: 'request.closed'; request: string; how: 'answered' | 'withdrawn' }
-  | { type: 'stuck'; reason: 'terminal' | 'machine_offline' }
+  | { type: 'stuck'; reason: StuckReason }
   | { type: 'turn.ended'; inputs: string[]; replied: boolean }
-  | { type: 'failed'; inputs: string[]; reason: 'exited' | 'closed' | 'start_failed' | 'not_delivered' }
+  | { type: 'failed'; inputs: string[]; reason: FailureReason }
   | ({ type: 'ended' } & SessionReport)
   | { type: 'suspended' }
+  | { type: 'resume.failed'; conversation: string }
+  | { type: 'renewed'; carried: boolean }
   | { type: 'closed'; reason: string };
 export type SessionEventType = SessionEventBody['type'];
 // for: in the stream of an external consumer that inputs named as their consumer (see Sessions.send), the ids of those inputs that the event
-// answers.
-export type SessionEvent = { session: SessionId; at: number; cursor: Cursor; for?: string[] } & SessionEventBody;
+// answers; continues: the inputs that those inputs named for the consumer to continue, together (see ExternalConsumer).
+export type SessionEvent = {
+  session: SessionId;
+  at: number;
+  cursor: Cursor;
+  for?: string[];
+  continues?: string[];
+} & SessionEventBody;
 
 // starting: the agent starts or starts again; working: it works on a turn; idle: it runs and has nothing to do; waiting: it waits on a
-// request; stuck: it waits on its terminal, or its machine is offline; suspended: its process exited, and the next input starts it again;
-// closed: the session ended.
+// request; stuck: its inputs wait (see StuckReason); suspended: its process exited, and the next input starts it again; closed: the session
+// ended.
 export type SessionStatus = 'starting' | 'working' | 'idle' | 'waiting' | 'stuck' | 'suspended' | 'closed';
 
 // A session as it is now, for showing and looking up; what happens in it is told by its events.
 // - current: the inputs of the turn under way; queued: those that wait to be given; replyTo: the consumers that the inputs among them name,
 //   by the id of the input (see Sessions.send).
-// - stuck: while status is stuck, what it waits on: a confirmation in the terminal, or its machine.
+// - stuck: while status is stuck, what it waits on (see StuckReason).
 // - report: the latest report of the session (see Sessions.end).
 // - conversation: the id of the agent's conversation, with which the agent starts again and its transcript is read.
 // - lastActiveAt: the latest input, event or change of its agent.
@@ -85,7 +116,7 @@ export type SessionState = {
   queued: string[];
   replyTo: Record<string, Consumer>;
   requests: AgentRequest[];
-  stuck?: 'terminal' | 'machine_offline';
+  stuck?: StuckReason;
   report?: SessionReport;
   consumers: { consumer: Consumer; types: SessionEventType[] }[];
   conversation?: string;

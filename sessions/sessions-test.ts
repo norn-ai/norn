@@ -10,9 +10,9 @@ import { body } from '../testing/events.ts';
 import type { SessionEvent, SessionEventType, SessionSpec } from './session-types.ts';
 
 // Sessions over the in-memory runtime of machine m (see FakeAgentRuntime), with their records in a database of a temporary directory and
-// a clock that the test moves. restart(between) stops them and makes new Sessions over the same database, as a restart of the control plane
-// does, running between while none runs; the runtime goes on meanwhile. settle() waits until the Sessions have taken every event of the
-// runtime and done what follows from them.
+// a clock that the test moves; machine n has a runtime of its own (other), whose processes are q1, q2… restart(between) stops them and
+// makes new Sessions over the same database, as a restart of the control plane does, running between while none runs; the runtimes go on
+// meanwhile. settle() waits until the Sessions have taken every event of the runtimes and done what follows from them.
 //
 // The waits of the Sessions before they read again for an external consumer (see Sessions.consume) are in waits, in milliseconds, and last
 // until endWaits() ends those under way. events(consumer) reads what external consumer consumer has now with consume, and returns all that
@@ -21,6 +21,7 @@ function sessionFixture() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-sessions-'));
   const database = path.join(dir, 'tasks.db');
   const runtime = new FakeAgentRuntime();
+  const other = new FakeAgentRuntime('q');
   const clock = { now: Date.parse('2026-12-14T09:00:00+08:00') };
   const waits: number[] = [];
   const underWay: (() => void)[] = [];
@@ -33,8 +34,9 @@ function sessionFixture() {
   const make = () => {
     const made = new Sessions({
       runtime: (machine) => {
-        if (machine !== 'm') throw Error(`no machine ${machine}`);
-        return runtime;
+        if (machine === 'm') return runtime;
+        if (machine === 'n') return other;
+        throw Error(`no machine ${machine}`);
       },
       database,
       now: () => clock.now,
@@ -47,6 +49,7 @@ function sessionFixture() {
   const handed = new Map<string, SessionEvent[]>();
   return {
     runtime,
+    other,
     clock,
     database,
     waits,
@@ -93,6 +96,8 @@ const allTypes: SessionEventType[] = [
   'failed',
   'ended',
   'suspended',
+  'resume.failed',
+  'renewed',
   'closed',
 ];
 
@@ -267,12 +272,13 @@ test('an exit of the process does not end the session: the next input starts the
     endTurn(f, 'p2', '接着做完了');
     await f.settle();
 
-    // A start on the conversation that fails is followed by one without it.
+    // A start on the conversation that fails is followed by one without it, whose conversation the session follows from then on.
     f.runtime.exit('p2');
     await f.settle();
     f.runtime.startFailures.push(startFailed());
     await f.sessions().send(session, { id: 'i3', text: '第三条' });
     await f.settle();
+    f.runtime.emit('p3', { type: 'resume', resume: 'conv-3' });
     endTurn(f, 'p3');
     await f.settle();
 
@@ -300,7 +306,7 @@ test('an exit of the process does not end the session: the next input starts the
 
     assert.deepEqual(
       f.runtime.starts.map((s) => s.resume),
-      [undefined, 'conv-1', 'conv-1', undefined, 'conv-1', 'conv-1', 'conv-1', 'conv-1', undefined],
+      [undefined, 'conv-1', 'conv-1', undefined, 'conv-3', 'conv-3', 'conv-3', 'conv-3', undefined],
     );
     const events = await f.events('run');
     assert.deepEqual(events.filter((e) => e.type === 'stuck').map(body), [
@@ -352,6 +358,110 @@ test('a session opened to resume a conversation starts a new one when the resume
     assert.deepEqual(outcomes(await f.events('run')), [
       ['i1', 'ended with a reply'],
       ['i2', 'ended with a reply'],
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
+// A spec whose start resumes conversation.
+const resuming = (conversation: string): SessionSpec => ({
+  ...spec,
+  agent: { machine: 'm', start: { kind: 'claude', cwd: '/w/run', title: '修复登录', resume: conversation } },
+});
+// What external consumer consumer read of conversations that could not be gone on with.
+const resumesFailed = async (f: Fixture, consumer: string) =>
+  (await f.events(consumer)).filter((e) => e.type === 'resume.failed').map(body);
+
+test('the consumers that open names get every event of the session from its first one, and a consumer session that is not there or is the session itself starts nothing', async () => {
+  const f = sessionFixture();
+  try {
+    const { session: helper } = await f.sessions().open(consumerSpec);
+    f.runtime.startFailures.push(startFailed());
+    const { session } = await f.sessions().open(resuming('conv-old'), {
+      consumers: [
+        { consumer: { external: 'opener' }, types: allTypes },
+        { consumer: { session: helper }, types: ['reply'] },
+      ],
+    });
+    assert.deepEqual(
+      (await f.sessions().get(session)).consumers.map((c) => c.consumer),
+      [{ external: 'opener' }, { session: helper }],
+    );
+    await f.sessions().send(session, { id: 'i1', text: '看一下' });
+    await f.settle();
+    endTurn(f, 'p2', '好了');
+    await f.settle();
+    assert.deepEqual((await f.events('opener')).map(body), [
+      { type: 'resume.failed', conversation: 'conv-old' },
+      { type: 'turn.started', inputs: ['i1'] },
+      { type: 'reply', text: '好了' },
+      { type: 'turn.ended', inputs: ['i1'], replied: true },
+    ]);
+    assert.deepEqual(
+      f.runtime.typed.filter(([process]) => process === 'p1').map(([, input]) => input.text),
+      [`[Bridge] 会话「修复登录」（ID ${session}）回复了：\n好了`],
+    );
+
+    const starts = f.runtime.starts.length;
+    const consumers = (consumer: string) => [{ consumer: { session: consumer }, types: ['reply' as const] }];
+    await assert.rejects(f.sessions().open(spec, { consumers: consumers('nobody') }), { code: 'session_not_found' });
+    await assert.rejects(f.sessions().open(spec, { id: 'self', consumers: consumers('self') }), {
+      code: 'invalid_params',
+    });
+    assert.equal(f.runtime.starts.length, starts);
+  } finally {
+    f.close();
+  }
+});
+
+test('a start that does not go on with the conversation that it was to resume says so once with resume.failed, whether its start fell back to a new conversation or its agent began one, and the session keeps no conversation until the agent reports its own', async () => {
+  const f = sessionFixture();
+  try {
+    // The agent goes on with the conversation: nothing is said, and the session is on it.
+    const opener = (name: string) => ({ consumers: [{ consumer: { external: name }, types: allTypes }] });
+    const { session: kept } = await f.sessions().open(resuming('conv-a'), opener('kept'));
+    await f.settle();
+    assert.deepEqual(await resumesFailed(f, 'kept'), []);
+    assert.equal((await f.sessions().get(kept)).conversation, 'conv-a');
+
+    // The runtime starts the agent on a new conversation: the session is on none until the agent reports it.
+    f.runtime.unresumable.push('conv-b');
+    const { session } = await f.sessions().open(resuming('conv-b'), opener('run'));
+    await f.settle();
+    assert.equal((await f.sessions().get(session)).conversation, undefined);
+    f.runtime.emit('p2', { type: 'resume', resume: 'conv-c' });
+    await f.settle();
+    assert.equal((await f.sessions().get(session)).conversation, 'conv-c');
+
+    // Started again, the agent cannot go on with conv-c, and then a start on it fails and falls back to a new one.
+    f.runtime.exit('p2');
+    await f.settle();
+    f.runtime.unresumable.push('conv-c');
+    await f.sessions().send(session, { id: 'i1', text: '第一条' });
+    await f.settle();
+    assert.equal((await f.sessions().get(session)).conversation, undefined);
+    f.runtime.emit('p3', { type: 'resume', resume: 'conv-d' });
+    endTurn(f, 'p3', '一');
+    f.runtime.exit('p3');
+    await f.settle();
+    f.runtime.startFailures.push(startFailed());
+    await f.sessions().send(session, { id: 'i2', text: '第二条' });
+    await f.settle();
+    assert.equal((await f.sessions().get(session)).conversation, undefined);
+    f.runtime.exit('p4');
+    await f.settle();
+    await f.sessions().send(session, { id: 'i3', text: '第三条' });
+    await f.settle();
+
+    assert.deepEqual(
+      f.runtime.starts.map((s) => s.resume),
+      ['conv-a', 'conv-b', 'conv-c', 'conv-d', undefined, undefined],
+    );
+    assert.deepEqual(await resumesFailed(f, 'run'), [
+      { type: 'resume.failed', conversation: 'conv-b' },
+      { type: 'resume.failed', conversation: 'conv-c' },
+      { type: 'resume.failed', conversation: 'conv-d' },
     ]);
   } finally {
     f.close();
@@ -1194,6 +1304,42 @@ test('what a session does on what comes back from a session that its agent asked
   }
 });
 
+test('an outcome handed to an external consumer carries the inputs that the consumer named it continues, joined over the inputs that it answers, and what the agent does on an input sent to continue inputs of its session reaches their consumers', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    await f.sessions().send(session, { id: 'i0', text: '先做这个' });
+    await f.settle();
+    await f.sessions().send(session, { id: 'i1', text: '一' }, { replyTo: { external: 'T', continues: ['x1'] } });
+    await f.sessions().send(session, { id: 'i2', text: '二' }, { replyTo: { external: 'T', continues: ['x2', 'x1'] } });
+    await f.sessions().send(session, { id: 'i3', text: '三' }, { replyTo: { external: 'T' } });
+    endTurn(f, 'p1');
+    await f.settle();
+    endTurn(f, 'p1', '一二三');
+    await f.settle();
+    // What comes back of an ask that the agent made while it worked on i2 continues i2; an id that the session does not have is left out.
+    await f.sessions().send(session, { id: 'c1', text: '帮手回来了' }, { continues: ['i2', 'nope'] });
+    await f.settle();
+    endTurn(f, 'p1', '结论');
+    await f.settle();
+    assert.deepEqual(
+      (await f.events('T')).map((e) => [e.type, e.for, e.continues]),
+      [
+        ['reply', ['i1', 'i2', 'i3'], ['x1', 'x2']],
+        ['turn.ended', ['i1', 'i2', 'i3'], ['x1', 'x2']],
+        ['reply', ['i2'], ['x2', 'x1']],
+        ['turn.ended', ['i2'], ['x2', 'x1']],
+      ],
+    );
+    await assert.rejects(
+      f.sessions().send(session, { id: 'i4', text: '四' }, { replyTo: { external: 'T', continues: [''] } }),
+      { code: 'invalid_params' },
+    );
+  } finally {
+    f.close();
+  }
+});
+
 // Inputs into the running turn, answers and interrupts, adopted agents and tool calls (see Sessions.send, answer, interrupt and open).
 
 const openRequest = { id: 'q1', kind: 'permission' as const, toolName: 'Bash', inputPreview: 'npm test' };
@@ -1288,6 +1434,55 @@ test('an answer and an interrupt reach the agent of the session; an answer to a 
     assert.deepEqual(f.runtime.interrupts, ['p1']);
     await f.sessions().close(session);
     await assert.rejects(f.sessions().interrupt(session), { code: 'closed' });
+  } finally {
+    f.close();
+  }
+});
+
+test('the requests that an agent waits on close as withdrawn before anything else when its process goes: it exits, the session closes, or an adopted agent exits', async () => {
+  const f = sessionFixture();
+  try {
+    // From the request on, what the consumer of a session read.
+    const fromRequest = async (consumer: string) => {
+      const events = (await f.events(consumer)).map(body);
+      return events.slice(events.findIndex((e) => e.type === 'request.opened') + 1);
+    };
+    const exits = await opened(f, 'exits');
+    await f.sessions().send(exits, { id: 'i1', text: '跑一下测试' });
+    await f.settle();
+    f.runtime.emit('p1', { type: 'request.opened', request: openRequest });
+    await f.settle();
+    f.runtime.exit('p1');
+    await f.settle();
+    assert.deepEqual(await fromRequest('exits'), [
+      { type: 'request.closed', request: 'q1', how: 'withdrawn' },
+      { type: 'failed', inputs: ['i1'], reason: 'exited' },
+    ]);
+    assert.deepEqual((await f.sessions().get(exits)).requests, []);
+
+    const closes = await opened(f, 'closes');
+    await f.sessions().send(closes, { id: 'i2', text: '再跑一次' });
+    await f.settle();
+    f.runtime.emit('p2', { type: 'request.opened', request: question });
+    await f.settle();
+    await f.sessions().close(closes);
+    await f.settle();
+    assert.deepEqual(await fromRequest('closes'), [
+      { type: 'request.closed', request: 'q2', how: 'withdrawn' },
+      { type: 'failed', inputs: ['i2'], reason: 'closed' },
+      { type: 'closed', reason: 'close' },
+    ]);
+
+    const { session: adopted } = await f.sessions().open({ ...spec, agent: { machine: 'm', adopt: 'pane-1' } });
+    await f.sessions().subscribe(adopted, { external: 'adopted' }, allTypes);
+    f.runtime.emit('p3', { type: 'request.opened', request: openRequest });
+    await f.settle();
+    f.runtime.exit('p3');
+    await f.settle();
+    assert.deepEqual(await fromRequest('adopted'), [
+      { type: 'request.closed', request: 'q1', how: 'withdrawn' },
+      { type: 'closed', reason: 'exited' },
+    ]);
   } finally {
     f.close();
   }
@@ -1449,6 +1644,69 @@ test('what a brief consumer is handed names the source session by its id alone a
         said('报告了结果：已完成。'),
         said('已经结束。'),
       ].join('\n\n'),
+    );
+  } finally {
+    f.close();
+  }
+});
+
+test('what the session layer hands a consumer session says, on the turn.started that gives it, which session it came from, what happened there and whether it is brief, also once that session closed', async () => {
+  const f = await consumerFixture();
+  try {
+    await f.sessions().subscribe(f.consumer, { external: 'mine' }, ['turn.started']);
+    await f.sessions().subscribe(f.source, { session: f.consumer, brief: true }, ['ended', 'closed']);
+    await toConsumer(f, '看一下');
+    await f.settle();
+    endTurn(f, 'p1', '原因是缓存过期');
+    await f.settle();
+    // The consumer's agent works on the reply while the source reports and closes, and the plugin above gives it an input of its own.
+    await f.sessions().end(f.source, { achieved: true, summary: '原因找到了' });
+    await f.sessions().close(f.source);
+    await f.sessions().send(f.consumer, { id: 'own', text: '自己的输入' });
+    await f.handed();
+    const started = (await f.events('mine')).flatMap((e) => (e.type === 'turn.started' ? [e] : []));
+    for (const e of started) {
+      for (const input of Object.keys(e.handoffs ?? {})) assert.ok(e.inputs.includes(input));
+    }
+    assert.deepEqual(
+      started.flatMap((e) => Object.values(e.handoffs ?? {})),
+      [
+        { from: f.source, type: 'reply', brief: false },
+        { from: f.source, type: 'ended', brief: true },
+        { from: f.source, type: 'closed', brief: true },
+      ],
+    );
+    assert.ok(started.some((e) => e.inputs.includes('own') && !e.handoffs?.own));
+  } finally {
+    f.close();
+  }
+});
+
+test('a database that the session layer wrote before inputs said where they came from and outcomes what they continue goes on as it was', async () => {
+  const f = await consumerFixture();
+  try {
+    await f.restart(() => {
+      const db = new DatabaseSync(f.database);
+      db.exec('alter table session_inputs drop column handoff');
+      db.exec('alter table session_replies drop column continues');
+      db.close();
+    });
+    await f.sessions().send(f.source, { id: 'i0', text: '先做这个' });
+    await f.settle();
+    await toConsumer(f, '看一下');
+    await f
+      .sessions()
+      .send(f.source, { id: 'i2', text: '也看一下' }, { replyTo: { external: 'T', continues: ['x1'] } });
+    endTurn(f, 'p1');
+    await f.settle();
+    endTurn(f, 'p1', '好了');
+    assert.deepEqual(await f.handed(), [fact(f.source, '回复了：\n好了')]);
+    assert.deepEqual(
+      (await f.events('T')).map((e) => [e.type, e.continues]),
+      [
+        ['reply', ['x1']],
+        ['turn.ended', ['x1']],
+      ],
     );
   } finally {
     f.close();
@@ -1627,6 +1885,163 @@ test('a renew without a handoff while one with a handoff waits replaces the agen
   }
 });
 
+test('a renew always finishes and says so: a handoff that is not delivered, whose start fails, whose agent exits or that is withdrawn replaces the agent at once with nothing carried, and the next renew works', async () => {
+  const handoff = { id: 'h1', text: '写交接' };
+  const cases: [string, (f: Fixture, session: string) => Promise<void>][] = [
+    [
+      'not delivered',
+      async (f, session) => {
+        f.runtime.deliverAnswers.push(coded('timed_out', '不确定 Agent 有没有收到'));
+        assert.equal(await f.sessions().renew(session, { handoff }), true);
+      },
+    ],
+    [
+      'its start fails',
+      async (f, session) => {
+        f.runtime.exit('p1');
+        await f.settle();
+        f.runtime.startFailures.push(startFailed(), startFailed());
+        assert.equal(await f.sessions().renew(session, { handoff }), true);
+      },
+    ],
+    [
+      'its agent exits',
+      async (f, session) => {
+        assert.equal(await f.sessions().renew(session, { handoff }), true);
+        await f.settle();
+        f.runtime.emit('p1', { type: 'reply', text: '写了一半' });
+        f.runtime.exit('p1');
+      },
+    ],
+    [
+      'withdrawn',
+      async (f, session) => {
+        await f.sessions().send(session, { id: 'i0', text: '先做这个' });
+        await f.settle();
+        assert.equal(await f.sessions().renew(session, { handoff }), true);
+        assert.deepEqual(await f.sessions().withdraw(session, ['h1']), ['h1']);
+      },
+    ],
+  ];
+  for (const [what, fails] of cases) {
+    const f = sessionFixture();
+    try {
+      const session = await opened(f);
+      f.runtime.emit('p1', { type: 'resume', resume: 'conv-1' });
+      await f.settle();
+      await fails(f, session);
+      await f.settle();
+      const startsBefore = f.runtime.starts.length;
+
+      // The next day's renew: its handoff goes to an agent on a new conversation, and what it replies goes to the one after.
+      assert.equal(await f.sessions().renew(session, { handoff: { id: 'h1', text: '又写交接' } }), false, what);
+      assert.equal(await f.sessions().renew(session, { handoff: { id: 'h2', text: '再写交接' } }), true, what);
+      await f.settle();
+      const [handingOver] = f.runtime.typed.find(([, input]) => input.text === '再写交接')!;
+      await f.sessions().send(session, { id: 'i9', text: '第九条' });
+      endTurn(f, handingOver, '交接好了');
+      await f.settle();
+      const [, latest] = f.runtime.typed.at(-1)!;
+      const carried = `[Bridge] 会话「修复登录」（ID ${session}）换了一个新的上下文。上一个上下文交接时说：\n交接好了`;
+      assert.equal(latest.text, [carried, '第九条'].join('\n\n'), what);
+      assert.deepEqual(
+        f.runtime.starts.slice(startsBefore).map((s) => s.resume),
+        [undefined, undefined],
+        what,
+      );
+      const renewed = (await f.events('run')).filter((e) => e.type === 'renewed').map(body);
+      assert.deepEqual(
+        renewed,
+        [
+          { type: 'renewed', carried: false },
+          { type: 'renewed', carried: true },
+        ],
+        what,
+      );
+    } finally {
+      f.close();
+    }
+  }
+});
+
+test('a session with startRetryAfter keeps what waits when its agent cannot be started again, says so once, and starts it again after that long or at the next input: the new agent of a renew gets what was carried and everything that waited, in order', async () => {
+  const f = sessionFixture();
+  try {
+    const minutes = (n: number) => n * 60000;
+    const { session } = await f
+      .sessions()
+      .open(
+        { ...spec, startRetryAfter: minutes(10) },
+        { consumers: [{ consumer: { external: 'run' }, types: allTypes }] },
+      );
+    const { session: helper } = await f.sessions().open(consumerSpec);
+    await f.sessions().send(session, { id: 'i1', text: '第一条' });
+    await f.settle();
+    await f.sessions().renew(session, { handoff: { id: 'h1', text: '写交接' } });
+    await f.sessions().send(session, { id: 'i2', text: '第二条' }, { intoRunningTurn: true });
+    endTurn(f, 'p1', '一');
+    await f.settle();
+
+    // The agent after the renew cannot start: what was carried and what waits stay, and the session says once that they wait.
+    f.runtime.startFailures.push(startFailed());
+    endTurn(f, 'p1', '还没收尾：周报');
+    await f.settle();
+    assert.deepEqual((await f.sessions().get(session)).stuck, 'start_failed');
+    // A new input tries again at once, and the consumer that it names hears what it waits on.
+    f.runtime.startFailures.push(startFailed());
+    await f.sessions().send(session, { id: 'i3', text: '第三条' }, { replyTo: { session: helper } });
+    await f.settle();
+    const startsSoFar = f.runtime.starts.length;
+    f.clock.now += minutes(10) - 1;
+    await f.sessions().tick();
+    await f.settle();
+    assert.equal(f.runtime.starts.length, startsSoFar);
+    f.clock.now += 1;
+    await f.sessions().tick();
+    await f.settle();
+
+    const carried = `[Bridge] 会话「修复登录」（ID ${session}）换了一个新的上下文。上一个上下文交接时说：\n还没收尾：周报`;
+    assert.deepEqual(typedTexts(f).slice(-1), [['p3', [carried, '第二条', '第三条'].join('\n\n')]]);
+    // The session's start, the helper's, and the two that failed: the one after the renew and the one at the new input.
+    assert.equal(startsSoFar, 4);
+    const events = await f.events('run');
+    assert.deepEqual(events.filter((e) => e.type === 'stuck').map(body), [{ type: 'stuck', reason: 'start_failed' }]);
+    assert.deepEqual(outcomes(events), [
+      ['i1', 'ended with a reply'],
+      ['h1', 'ended with a reply'],
+    ]);
+    assert.equal((await f.sessions().get(session)).status, 'working');
+    assert.deepEqual(
+      f.runtime.typed.filter(([process]) => process === 'p2').map(([, input]) => input.text),
+      [`[Bridge] 会话「修复登录」（ID ${session}）的 Agent 没能启动，交给它的输入在等它下一次启动。`],
+    );
+  } finally {
+    f.close();
+  }
+});
+
+test('a renew resolves to whether it started or moved on a renew: a handoff whose id the session had before changes nothing, and a renew without a handoff while one with a handoff waits moves it on', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    await f.sessions().send(session, { id: 'i1', text: '第一条' });
+    await f.settle();
+    assert.equal(await f.sessions().renew(session, { handoff: { id: 'h1', text: '写交接' } }), true);
+    assert.equal(await f.sessions().renew(session, { handoff: { id: 'h1', text: '写交接' } }), false);
+    assert.equal(await f.sessions().renew(session), true);
+    await f.settle();
+    assert.equal(await f.sessions().renew(session, { handoff: { id: 'i1', text: '写交接' } }), false);
+    assert.equal(await f.sessions().renew(session), true);
+    await f.settle();
+    assert.deepEqual((await f.events('run')).filter((e) => e.type === 'renewed').map(body), [
+      { type: 'renewed', carried: false },
+      { type: 'renewed', carried: false },
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
 test('a renew is refused for an adopted session, a closed one, one that is not there, a handoff without id or text, and a handoff while a renew waits; a handoff asked again changes nothing, and a replacement that meets an offline machine is tried again by a tick', async () => {
   const f = sessionFixture();
   try {
@@ -1712,7 +2127,7 @@ test('a replacement for a renew that a stop of the control plane cut short is do
   }
 });
 
-test('label replaces the labels that a session is found by; forget ends what an external consumer reads, its subscriptions and the outcomes handed to it, and the session goes on', async () => {
+test('configure replaces the labels that a session is found by; forget ends what an external consumer reads, its subscriptions and the outcomes handed to it, and the session goes on', async () => {
   const f = sessionFixture();
   try {
     const session = await opened(f);
@@ -1721,15 +2136,17 @@ test('label replaces the labels that a session is found by; forget ends what an 
     endTurn(f, 'p1', '好了');
     await f.settle();
 
-    await f.sessions().label(session, { plugin: 'topic', topic: 't-1' });
+    await f.sessions().configure(session, { labels: { plugin: 'topic', topic: 't-1' } });
     assert.deepEqual((await f.sessions().get(session)).spec.labels, { plugin: 'topic', topic: 't-1' });
     assert.deepEqual(await f.sessions().list({ labels: { plugin: 'api-run' } }), []);
     assert.deepEqual(
       (await f.sessions().list({ labels: { topic: 't-1' } })).map((s) => s.session),
       [session],
     );
-    await assert.rejects(f.sessions().label(session, { topic: 1 } as never), { code: 'invalid_params' });
-    await assert.rejects(f.sessions().label('no-such', {}), { code: 'session_not_found' });
+    await assert.rejects(f.sessions().configure(session, { labels: { topic: 1 } as never }), {
+      code: 'invalid_params',
+    });
+    await assert.rejects(f.sessions().configure('no-such', { labels: {} }), { code: 'session_not_found' });
 
     await f.sessions().forget('run');
     await f.sessions().forget('asker');
@@ -1742,6 +2159,100 @@ test('label replaces the labels that a session is found by; forget ends what an 
     endTurn(f, 'p1', '接着做');
     await f.settle();
     assert.deepEqual((await f.events('topic')).map(body), [{ type: 'reply', text: '接着做' }]);
+  } finally {
+    f.close();
+  }
+});
+
+test('an idleExitAfter that configure gives counts at once: the agent that sat idle that long is closed and the session says suspended', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    await later(f, hours(3));
+    assert.deepEqual(f.runtime.closes, []);
+    await f.sessions().configure(session, { idleExitAfter: hours(2) });
+    await later(f, 0);
+    assert.deepEqual(f.runtime.closes, ['p1']);
+    assert.equal((await f.sessions().get(session)).status, 'suspended');
+
+    const { session: adopted } = await f.sessions().open({ ...spec, agent: { machine: 'm', adopt: 'pane-1' } });
+    await assert.rejects(f.sessions().configure(adopted, { idleExitAfter: hours(2) }), { code: 'invalid_params' });
+    await assert.rejects(f.sessions().configure(session, { idleExitAfter: 0 }), { code: 'invalid_params' });
+    await f.sessions().close(session);
+    await assert.rejects(f.sessions().configure(session, { idleExitAfter: hours(2) }), { code: 'closed' });
+  } finally {
+    f.close();
+  }
+});
+
+test('the agent that configure gives is the one that the next start uses, while the process that runs goes on untouched, also across a restart; a change of machine or kind starts it on a new conversation', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    f.runtime.emit('p1', { type: 'resume', resume: 'conv-1' });
+    await f.sessions().send(session, { id: 'i1', text: '第一条' });
+    await f.settle();
+
+    // Another model on the same machine: the agent at work goes on, and starts again with the new model on its conversation.
+    const start = { kind: 'claude' as const, cwd: '/w/run', title: '修复登录' };
+    await f.sessions().configure(session, { agent: { machine: 'm', start: { ...start, model: 'opus' } } });
+    await f.settle();
+    endTurn(f, 'p1', '一');
+    f.runtime.exit('p1');
+    await f.settle();
+    await f.sessions().send(session, { id: 'i2', text: '第二条' });
+    await f.settle();
+    assert.deepEqual(f.runtime.starts.at(-1), { ...start, model: 'opus', resume: 'conv-1' });
+
+    // Another machine while the agent works: the turn ends on the machine it began on, across a restart, and a renew starts the agent on
+    // the other machine, on a new conversation, whose events are read after the next restart.
+    await f.sessions().configure(session, { agent: { machine: 'n', start } });
+    await f.restart();
+    endTurn(f, 'p2', '二');
+    await f.settle();
+    assert.deepEqual(f.runtime.closes, []);
+    await f.sessions().renew(session);
+    await f.sessions().send(session, { id: 'i3', text: '第三条' });
+    await f.settle();
+    await f.restart();
+    f.other.emit('q1', { type: 'resume', resume: 'conv-q' });
+    f.other.endTurn('q1', f.other.turnInput('q1'), '三');
+    await f.settle();
+
+    // Another kind on that machine: the next start is on a new conversation too.
+    await f.sessions().configure(session, { agent: { machine: 'n', start: { ...start, kind: 'codex' } } });
+    f.other.exit('q1');
+    await f.settle();
+    await f.sessions().send(session, { id: 'i4', text: '第四条' });
+    await f.settle();
+
+    assert.deepEqual(
+      f.other.starts.map((s) => [s.kind, s.resume]),
+      [
+        ['claude', undefined],
+        ['codex', undefined],
+      ],
+    );
+    assert.deepEqual(
+      f.other.typed.map(([process, input]) => [process, input.text]),
+      [
+        ['q1', '第三条'],
+        ['q2', '第四条'],
+      ],
+    );
+    assert.deepEqual(outcomes(await f.events('run')), [
+      ['i1', 'ended with a reply'],
+      ['i2', 'ended with a reply'],
+      ['i3', 'ended with a reply'],
+    ]);
+
+    const { session: adopted } = await f.sessions().open({ ...spec, agent: { machine: 'm', adopt: 'pane-1' } });
+    await assert.rejects(f.sessions().configure(adopted, { agent: { machine: 'm', start } }), {
+      code: 'invalid_params',
+    });
+    await assert.rejects(f.sessions().configure(session, { agent: { machine: 'm', adopt: 'pane-2' } as never }), {
+      code: 'invalid_params',
+    });
   } finally {
     f.close();
   }
@@ -1886,6 +2397,73 @@ test('send resolves to whether the input is new: an input whose id the session h
       f.runtime.typed.map(([, input]) => input.text),
       ['第一次'],
     );
+  } finally {
+    f.close();
+  }
+});
+
+test('withdraw takes back the inputs that still wait, which fail as withdrawn and never reach the agent; inputs in a turn, with an outcome or that the session does not have are left as they are', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    await f.sessions().send(session, { id: 'i0', text: '先做这个' });
+    await f.settle();
+    await f.sessions().send(session, { id: 'd1', text: '摘要一' }, { replyTo: { external: 'asker' } });
+    await f.sessions().send(session, { id: 'd2', text: '摘要二' });
+    await f.sessions().send(session, { id: 'i3', text: '第三条' });
+    assert.deepEqual(await f.sessions().withdraw(session, ['d1', 'd2', 'i0', 'nope']), ['d1', 'd2']);
+    assert.deepEqual(await f.sessions().withdraw(session, ['d1']), []);
+    endTurn(f, 'p1');
+    await f.settle();
+    endTurn(f, 'p1', '三');
+    await f.settle();
+    assert.deepEqual(
+      f.runtime.typed.map(([, input]) => input.text),
+      ['先做这个', '第三条'],
+    );
+    assert.deepEqual(outcomes(await f.events('run')), [
+      ['d1', 'failed: withdrawn'],
+      ['d2', 'failed: withdrawn'],
+      ['i0', 'ended'],
+      ['i3', 'ended with a reply'],
+    ]);
+    assert.deepEqual((await f.events('asker')).map(body), [
+      { type: 'failed', inputs: ['d1', 'd2'], reason: 'withdrawn', for: ['d1'] },
+    ]);
+    await assert.rejects(f.sessions().withdraw(session, [1] as never), { code: 'invalid_params' });
+    await assert.rejects(f.sessions().withdraw('nobody', ['d1']), { code: 'session_not_found' });
+    await f.sessions().close(session);
+    assert.deepEqual(await f.sessions().withdraw(session, ['i3']), []);
+  } finally {
+    f.close();
+  }
+});
+
+test('retarget names another consumer for an input that has no outcome yet, which gets its outcomes from then on; an input with an outcome or that the session does not have is left as it is', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    await f.sessions().send(session, { id: 'i0', text: '先做这个' });
+    await f.settle();
+    await f.sessions().send(session, { id: 'i1', text: '看一下' }, { replyTo: { external: 'before' } });
+    assert.equal(await f.sessions().retarget(session, 'i1', { external: 'after' }), true);
+    assert.deepEqual((await f.sessions().get(session)).replyTo, { i1: { external: 'after' } });
+    endTurn(f, 'p1');
+    await f.settle();
+    endTurn(f, 'p1', '好了');
+    await f.settle();
+    assert.deepEqual(
+      (await f.events('after')).map((e) => [e.type, e.for]),
+      [
+        ['reply', ['i1']],
+        ['turn.ended', ['i1']],
+      ],
+    );
+    assert.deepEqual(await f.events('before'), []);
+    assert.equal(await f.sessions().retarget(session, 'i1', { external: 'later' }), false);
+    assert.equal(await f.sessions().retarget(session, 'nope', { external: 'later' }), false);
+    await assert.rejects(f.sessions().retarget(session, 'i1', { session }), { code: 'invalid_params' });
+    await assert.rejects(f.sessions().retarget('nobody', 'i1', { external: 'later' }), { code: 'session_not_found' });
   } finally {
     f.close();
   }

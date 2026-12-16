@@ -546,6 +546,31 @@ test("norn task bind from the agent of a run hands the run's session and workspa
   }
 });
 
+test('the agent of a run that bound itself to a topic exits once it sat idle for 2 hours, as the agent of any topic does, and the topic stays open', async () => {
+  const f = scheduleFixture();
+  withProjects(f, webapp);
+  f.b.defaultProjectId = 'g';
+  try {
+    f.schedules.add(daily);
+    f.at('2026-11-06T09:00:00+08:00');
+    await f.tick();
+    const bound = await agentTasksOf(f).call(f.m, 'bind', { agent: 'a1', chat: '个人助手', title: '持续跟进告警' });
+    await f.settle();
+    endTurn(f, '我来持续跟进这个告警');
+    await f.poll();
+    const t = f.store.data.topics.find((x) => x.id === bound.topicId)!;
+    f.at('2026-11-06T10:59:00+08:00');
+    await f.tick();
+    assert.deepEqual(closed(f), []);
+    f.at('2026-11-06T11:01:00+08:00');
+    await f.tick();
+    assert.deepEqual(closed(f), ['a1']);
+    assert.equal(t.state, 'open');
+  } finally {
+    f.close();
+  }
+});
+
 test('a run that times out while its agent binds itself to a topic is handed over to the topic, not failed: the agent is never closed', async () => {
   const f = scheduleFixture();
   try {

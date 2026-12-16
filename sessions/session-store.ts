@@ -4,12 +4,15 @@ import type {
   AgentRequest,
   CloseHow,
   Consumer,
+  Handoff,
   SessionConsumer,
   SessionEvent,
   SessionEventBody,
   SessionEventType,
   SessionReport,
   SessionSpec,
+  StartSpec,
+  StuckReason,
 } from './session-types.ts';
 
 // The records of the session layer (see sessions.ts), in tables of their own in the database of the control plane's state directory: the
@@ -21,13 +24,17 @@ import type {
 // - process: the process of its agent while it has one; starting while the agent starts or starts again.
 // - inTurn and turnReplied: whether a turn is under way, and whether the agent said anything in it.
 // - requests: the requests that the agent waits on.
-// - stuck: the agent waits on its terminal, or the session said that its machine is offline (said once until the machine answers again).
-// - conversation: the agent's conversation, which the agent starts again on.
+// - stuck: what the inputs wait on (see StuckReason), said once until it changes or the wait ends.
+// - startRetryAt: when an agent that could not be started again is tried again (see SessionSpec.startRetryAfter); a new input tries at once.
+// - conversation: the agent's conversation, which the agent starts again on. resuming: the conversation that the start of the process asked
+//   to go on with, until the runtime said whether it did (see the started event).
+// - nextAgent: the agent that the next start uses, which configure gave while a process of the agent before ran (see Sessions.configure).
 // - report: the latest report of the session (see Sessions.end).
 // - suspending: the session closes its agent, which sat idle (see Sessions.tick), and takes no input until the process exits.
 // - renew: a renew waits for the agent's next turn boundary (see Sessions.renew): handoff is the input whose turn comes first, carried what
-//   the agent replied in that turn, and now that a later renew replaces the agent without waiting. renewing: the session closes the agent to
-//   replace it, and takes no input until the process exits.
+//   the agent replied in that turn, carriedInput the input that took that to the new agent once the turn ended, and now that the agent is
+//   replaced without waiting (a later renew, or a handoff that failed). renewing: the session closes the agent to replace it, and takes no
+//   input until the process exits.
 // - closedAt and closeReason: when and how the session ended (close or release); closing while its process is still to be closed or let go.
 export type SessionRecord = {
   id: string;
@@ -37,11 +44,14 @@ export type SessionRecord = {
   inTurn: boolean;
   turnReplied: boolean;
   requests: AgentRequest[];
-  stuck?: 'terminal' | 'machine_offline';
+  stuck?: StuckReason;
+  startRetryAt?: number;
   conversation?: string;
+  resuming?: string;
+  nextAgent?: { machine: string; start: StartSpec };
   report?: SessionReport;
   suspending?: boolean;
-  renew?: { handoff?: string; carried?: string[]; now?: true };
+  renew?: { handoff?: string; carried?: string[]; carriedInput?: string; now?: true };
   renewing?: boolean;
   closing: boolean;
   createdAt: number;
@@ -55,7 +65,8 @@ export type SessionRecord = {
 // outcomes (see Sessions.send), and continues names the inputs of the same session whose consumers get them as well, for an input that
 // brings back what came of an ask made while those inputs were worked on (see Consumer). into marks an input that goes into the running
 // turn rather than waiting for it to end (see Sessions.send). ahead marks an input that goes before those that wait without the mark: the
-// handoff of a renew, and what its turn carries to the new agent (see Sessions.renew).
+// handoff of a renew, and what its turn carries to the new agent (see Sessions.renew). handoff says where an input that the session layer
+// handed on from another session comes from (see Handoff).
 export type InputState = 'queued' | 'delivering' | 'current' | 'done' | 'failed';
 export type InputRecord = {
   session: string;
@@ -67,6 +78,7 @@ export type InputRecord = {
   continues?: string[];
   into?: true;
   ahead?: true;
+  handoff?: Handoff;
   at: number;
 };
 
@@ -92,6 +104,7 @@ create table if not exists session_inputs(
   continues text,
   into_running_turn integer not null default 0,
   ahead integer not null default 0,
+  handoff text,
   at integer not null,
   primary key(session, id));
 create table if not exists session_events(
@@ -121,6 +134,7 @@ create table if not exists session_replies(
   seq integer not null,
   session text not null,
   inputs text not null,
+  continues text,
   primary key(consumer, seq));
 create index if not exists session_replies_session on session_replies(session);
 create table if not exists session_runtime_cursors(
@@ -159,14 +173,24 @@ function inputOf(row: Row): InputRecord {
     ...(row.continues !== null && { continues: JSON.parse(row.continues) }),
     ...(row.into_running_turn === 1 && { into: true as const }),
     ...(row.ahead === 1 && { ahead: true as const }),
+    ...(row.handoff !== null && { handoff: JSON.parse(row.handoff) }),
     at: row.at,
   };
 }
 
+// An event as an external consumer reads it: with the inputs of the consumer that it answers (answers), and the inputs that those named
+// for the consumer to continue (continues), when it was handed to the consumer as their outcome.
 function eventOf(row: Row): SessionEvent {
   const body = JSON.parse(row.body);
-  const answers = row.answers === undefined || row.answers === null ? {} : { for: JSON.parse(row.answers) };
-  return { session: row.session, at: row.at, cursor: String(row.seq), type: row.type, ...body, ...answers };
+  return {
+    session: row.session,
+    at: row.at,
+    cursor: String(row.seq),
+    type: row.type,
+    ...body,
+    ...(row.answers !== null && { for: JSON.parse(row.answers) }),
+    ...(row.continues !== null && { continues: JSON.parse(row.continues) }),
+  };
 }
 
 export class SessionStore {
@@ -177,10 +201,11 @@ export class SessionStore {
     this.#db = new DatabaseSync(path);
     this.#db.exec(schema);
     this.#addInputColumns();
+    this.#addReplyColumns();
   }
 
-  // Adds the columns of the consumers of the inputs, of the inputs that an input continues, of the inputs that go into the running turn, and
-  // of those that go ahead, to a database that the session layer wrote before inputs had them.
+  // Adds the columns of the consumers of the inputs, of the inputs that an input continues, of the inputs that go into the running turn, of
+  // those that go ahead, and of where a hand-off comes from, to a database that the session layer wrote before inputs had them.
   #addInputColumns() {
     const columns = this.#all('pragma table_info(session_inputs)').map((row) => row.name);
     if (!columns.includes('reply_to')) this.#db.exec('alter table session_inputs add column reply_to text');
@@ -189,6 +214,14 @@ export class SessionStore {
       this.#db.exec('alter table session_inputs add column into_running_turn integer not null default 0');
     if (!columns.includes('ahead'))
       this.#db.exec('alter table session_inputs add column ahead integer not null default 0');
+    if (!columns.includes('handoff')) this.#db.exec('alter table session_inputs add column handoff text');
+  }
+
+  // Adds the column of the inputs that an outcome handed to an external consumer continues to a database that the session layer wrote before
+  // outcomes had it.
+  #addReplyColumns() {
+    const columns = this.#all('pragma table_info(session_replies)').map((row) => row.name);
+    if (!columns.includes('continues')) this.#db.exec('alter table session_replies add column continues text');
   }
 
   // Runs fn in one transaction: all its writes land together or none does. fn must not await.
@@ -276,8 +309,8 @@ export class SessionStore {
 
   addInput(input: InputRecord) {
     this.#run(
-      `insert into session_inputs(session, id, text, state, delivery, reply_to, continues, into_running_turn, ahead, at)
-       values(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `insert into session_inputs(session, id, text, state, delivery, reply_to, continues, into_running_turn, ahead, handoff, at)
+       values(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       input.session,
       input.id,
       input.text ?? null,
@@ -287,7 +320,18 @@ export class SessionStore {
       input.continues ? JSON.stringify(input.continues) : null,
       input.into ? 1 : 0,
       input.ahead ? 1 : 0,
+      input.handoff ? JSON.stringify(input.handoff) : null,
       input.at,
+    );
+  }
+
+  // Names consumer as the consumer of input id of session (see Sessions.retarget).
+  setReplyTo(session: string, id: string, consumer: Consumer) {
+    this.#run(
+      'update session_inputs set reply_to = ? where session = ? and id = ?',
+      JSON.stringify(consumer),
+      session,
+      id,
     );
   }
 
@@ -329,18 +373,19 @@ export class SessionStore {
     return Number(result.lastInsertRowid);
   }
 
-  // Hands the event with seq seq of session to external consumer consumer, as the outcome of its inputs inputs.
-  addReply(consumer: string, seq: number, session: string, inputs: string[]) {
+  // Hands the event with seq seq of session to external consumer consumer, as the outcome of its inputs inputs, which named continues for it
+  // to continue.
+  addReply(consumer: string, seq: number, session: string, inputs: string[], continues?: string[]) {
     this.#run(
-      'insert or ignore into session_replies(consumer, seq, session, inputs) values(?, ?, ?, ?)',
+      'insert or ignore into session_replies(consumer, seq, session, inputs, continues) values(?, ?, ?, ?, ?)',
       consumer,
       seq,
       session,
       JSON.stringify(inputs),
+      continues?.length ? JSON.stringify(continues) : null,
     );
   }
 
-  // The seq of the latest event, or 0 when there is none.
   // The events of session of type type, the latest first, each with its seq.
   latestOfType(session: string, type: SessionEventType): { seq: number; event: SessionEventBody }[] {
     const rows = this.#all(
@@ -351,6 +396,7 @@ export class SessionStore {
     return rows.map((row) => ({ seq: Number(row.seq), event: { type: row.type, ...JSON.parse(row.body) } }));
   }
 
+  // The seq of the latest event, or 0 when there is none.
   lastSeq(): number {
     return this.#all('select max(seq) as seq from session_events')[0].seq ?? 0;
   }
@@ -361,13 +407,13 @@ export class SessionStore {
   consumerEvents(consumer: string, after: number, limit: number): SessionEvent[] {
     const rows = this.#all(
       `select * from (
-         select e.*, null as answers from session_events e
+         select e.*, null as answers, null as continues from session_events e
          join session_subscriptions s on s.session = e.session
          where s.consumer = ? and e.seq > s.from_seq and e.seq > ?
            and e.type in (select value from json_each(s.types))
            and not exists (select 1 from session_replies r where r.consumer = s.consumer and r.seq = e.seq)
          union all
-         select e.*, r.inputs as answers from session_replies r
+         select e.*, r.inputs as answers, r.continues as continues from session_replies r
          join session_events e on e.seq = r.seq
          where r.consumer = ? and r.seq > ?)
        order by seq limit ?`,

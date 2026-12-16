@@ -7,16 +7,16 @@ import { messageOfInput, pluginLabel } from './topics.ts';
 import { brief } from './notices.ts';
 import type { Store } from '../store/core.ts';
 import type { Topic } from '../store/state.ts';
-import type { SessionEvent } from '../sessions/session-types.ts';
+import type { Handoff, SessionEvent } from '../sessions/session-types.ts';
 import type { Topics } from './topics.ts';
 
 // The prefixes of the ids of the inputs that Bridge gives the agent of a topic besides the messages of the thread (msg:<message id>): what a
-// trusted caller hands it (see ApiDigests), the outcome of a draft (see Messages.tell), and what another session hands it, from the session
-// layer (reply:<session>:<seq> for a reply, event:<session>:<seq> for anything else) or from a topic that could not start
-// (unstarted:<topic>:<time>, see Lifecycle).
+// trusted caller hands it (see ApiDigests), the outcome of a draft (see Messages.tell), and what another session hands it, from a background
+// ask that failed (event:<ask>:<input>, see Asks) or from a topic that could not start (unstarted:<topic>:<time>, see Lifecycle). What the
+// session layer hands on says where it comes from on turn.started (see Handoff).
 const digestPrefix = 'digest:';
 const draftPrefix = 'draft-';
-const handOffPrefixes = ['reply:', 'event:', 'unstarted:'];
+const handOffPrefixes = ['event:', 'unstarted:'];
 
 // The line in a thread that says what Bridge handed the agent in a turn, which people read: digests, the outcome of drafts.
 const digestsLine = (count: number) => `助手转来 ${count} 份相关的新消息摘要，已交给 Agent`;
@@ -61,7 +61,7 @@ export class TopicEvents {
     const topics = this.#topics;
     switch (event.type) {
       case 'turn.started':
-        return this.#turnStarted(t, event.inputs);
+        return this.#turnStarted(t, event.inputs, event.handoffs ?? {});
       case 'reply':
         return this.#reply(t, event.text, event.truncated);
       case 'tool':
@@ -73,6 +73,8 @@ export class TopicEvents {
         await topics.requestCards.closed(t, event.request);
         return topics.cot.waiting(t, t.cards.length > 0);
       case 'stuck':
+        // Only a session opened with startRetryAfter waits on a start that failed, and no topic opens one so far.
+        if (event.reason === 'start_failed') return;
         return this.#stuck(t, event.reason);
       case 'turn.ended':
         await topics.cot.done(t);
@@ -96,23 +98,25 @@ export class TopicEvents {
   // A turn of the agent of topic t started with inputs. The thread hears what Bridge handed the agent besides its messages, and the COT of
   // the turn opens under the message that the turn answers: the first message of the thread among its inputs, else the first line that the
   // thread heard now. A turn that someone typed in the terminal has none. The resident decides for itself (see ResidentSessions).
-  async #turnStarted(t: Topic, inputs: string[]) {
+  async #turnStarted(t: Topic, inputs: string[], handoffs: Record<string, Handoff>) {
     if (t.resident) return this.#topics.residentSessions.turnStarted(t, inputs);
-    const lines = await this.#handOverLines(t, inputs);
+    const lines = await this.#handOverLines(t, inputs, handoffs);
     const origin = inputs.map(messageOfInput).find((id) => id !== undefined) ?? lines[0];
     if (origin) await this.#topics.cot.open(t, origin);
   }
 
   // Posts in the thread of topic t a line for what of inputs Bridge handed its agent besides the messages of the thread, and resolves to the
-  // ids of the lines posted.
-  async #handOverLines(t: Topic, inputs: string[]) {
+  // ids of the lines posted. handoffs says where those that the session layer handed on come from.
+  async #handOverLines(t: Topic, inputs: string[], handoffs: Record<string, Handoff>) {
     const lines: string[] = [];
     const digests = inputs.filter((id) => id.startsWith(digestPrefix)).length;
     if (digests) lines.push(digestsLine(digests));
     if (inputs.some((id) => id.startsWith(draftPrefix))) lines.push(draftLine);
-    const sources = new Set(inputs.map(sourceOf).filter((s): s is string => Boolean(s)));
+    const handedOn = Object.values(handoffs);
+    const forged = inputs.map(sourceOf).filter((s): s is string => Boolean(s));
+    const sources = new Set([...handedOn.map((handoff) => handoff.from), ...forged]);
     for (const source of sources) {
-      const replied = inputs.some((id) => id.startsWith('reply:') && sourceOf(id) === source);
+      const replied = handedOn.some((handoff) => handoff.from === source && handoff.type === 'reply');
       const line = await this.#handOffLine(t, source, replied);
       if (line) lines.push(line);
     }

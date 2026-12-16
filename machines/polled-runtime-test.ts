@@ -155,6 +155,31 @@ test('a start that resumes a conversation reports it with started; one that cann
   }
 });
 
+test('a start does not resume a conversation that a live agent of the same kind on the machine is on, since two agents would write over each other: it starts a new conversation', async () => {
+  const f = runtimeFixture();
+  try {
+    f.launch.resumable = ['conv-1', 'conv-2'];
+    // Someone went on with conv-1 by hand in a terminal; the agent on conv-2 is of another kind.
+    const outside = { cwd: '/w/run', group: 'g', title: '终端里的', command: [] };
+    await f.machineRuntime.start(f.m, { ...outside, kind: 'claude', name: 'mine' });
+    f.agent('a1').session = 'conv-1';
+    await f.machineRuntime.start(f.m, { ...outside, kind: 'codex', name: 'other' });
+    f.agent('a2').session = 'conv-2';
+    await f.runtime().start({ ...spec, resume: 'conv-1' });
+    await f.runtime().start({ ...spec, resume: 'conv-2' });
+    assert.deepEqual(
+      f.launched.map((params) => (params as { resume?: string }).resume),
+      [undefined, 'conv-2'],
+    );
+    assert.deepEqual(await bodies(f), [
+      { type: 'started', kind: 'claude', cwd: '/w/run' },
+      { type: 'started', kind: 'claude', cwd: '/w/run', resume: 'conv-2' },
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
 test('a start that fails leaves no agent and no process: the launch, the start and the claim failing alike', async () => {
   const f = runtimeFixture();
   try {

@@ -714,7 +714,8 @@ test('a topic whose agent was replaced by another one under its reference loses 
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: 'three' });
     await f.settle();
     assert.equal(starts(f).length, 1);
-    assert.deepEqual(f.prompts('a2'), ['two', 'three']);
+    // The messages that wait while the agent starts go to it in order, together when both waited.
+    assert.equal(f.prompts('a2').join('\n\n'), 'two\n\nthree');
     assert.deepEqual([t.state, t.endedAt, f.replies.length], ['open', undefined, 1]);
   } finally {
     f.close();

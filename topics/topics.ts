@@ -16,7 +16,7 @@ import { ThreadContext, bareMentionText, bareMentionTitle } from './thread-conte
 import { RequestCards } from './request-cards.ts';
 import { Adoption } from './adoption.ts';
 import { ResidentSessions } from './resident-sessions.ts';
-import { Lifecycle } from './lifecycle.ts';
+import { Lifecycle, idleExitMs } from './lifecycle.ts';
 import { TopicEvents } from './topic-events.ts';
 import { callerRef } from '../sessions/owners.ts';
 import type { Owner, OwnerLookup } from '../sessions/owners.ts';
@@ -87,7 +87,7 @@ export type TopicSessions = Pick<
   | 'subscribe'
   | 'consume'
   | 'forget'
-  | 'label'
+  | 'configure'
   | 'close'
   | 'interrupt'
   | 'answer'
@@ -579,7 +579,8 @@ export class Topics {
     });
     if (!workspace.projectId) delete t.projectId;
     try {
-      await this.deps.sessions.label(session, topicLabels(t.id));
+      // The run's agent had no idle exit, which the agent of a topic has (see Lifecycle).
+      await this.deps.sessions.configure(session, { labels: topicLabels(t.id), idleExitAfter: idleExitMs });
       await this.readSession(t, session);
     } catch (e) {
       this.update(t, { state: 'closed', endedAt: this.now(), error: brief(e) });

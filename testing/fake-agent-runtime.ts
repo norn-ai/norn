@@ -15,8 +15,9 @@ import type {
 // the session layer asks of it, keeps its events in a list, and lets a test say what the agents do (see emit and the helpers below it).
 // It outlives the Sessions that a test makes over the same database, as the runtime of a machine outlives a restart of the control plane.
 //
-// - start gives the processes p1, p2… with the agent references r1, r2…, and reports each started; a start takes the next of startFailures
-//   instead while there are any, rejecting with it. attach takes over an agent under the reference that it is given, as the next process,
+// - start gives the processes p1, p2… (with the prefix that the constructor names, p by default) with the agent references r1, r2…, and
+//   reports each started; a start that asks to resume a conversation resumes it, which started says, unless the conversation is among
+//   unresumable, when it starts a new one. A start takes the next of startFailures instead while there are any, rejecting with it. attach takes over an agent under the reference that it is given, as the next process,
 //   and reports it started; the next of attachFailures, while there are any, is the error it rejects with.
 // - deliver delivers an input to a running process, which starts its turn (turn.started); one already delivered answers as the first time
 //   did. A process whose turn is under way (from its turn.started to its turn.ended) is busy, unless the input goes into the running turn:
@@ -44,6 +45,8 @@ export class FakeAgentRuntime implements AgentRuntime {
   deliverAnswers: (DeliverResult | Error | 'hang')[] = [];
   closeFailures: (Error | 'hang')[] = [];
   detachFailures: Error[] = [];
+  unresumable: string[] = [];
+  #prefix: string;
   #delivered = new Set<string>();
   #exited = new Set<ProcessId>();
   #refs = new Map<ProcessId, AgentRef>();
@@ -55,15 +58,20 @@ export class FakeAgentRuntime implements AgentRuntime {
   #waiters = new Set<() => void>();
   #breaks: Error[] = [];
 
+  constructor(prefix = 'p') {
+    this.#prefix = prefix;
+  }
+
   async start(spec: StartSpec) {
     this.starts.push(spec);
     await null;
     const failure = this.startFailures.shift();
     if (failure) throw failure;
     const n = ++this.#started;
-    const process = `p${n}`;
+    const process = `${this.#prefix}${n}`;
     this.#refs.set(process, `r${n}`);
-    this.emit(process, { type: 'started', kind: spec.kind, cwd: spec.cwd });
+    const resumed = spec.resume !== undefined && !this.unresumable.includes(spec.resume);
+    this.emit(process, { type: 'started', kind: spec.kind, cwd: spec.cwd, ...(resumed && { resume: spec.resume }) });
     return { process };
   }
 
@@ -72,7 +80,7 @@ export class FakeAgentRuntime implements AgentRuntime {
     await null;
     const failure = this.attachFailures.shift();
     if (failure) throw failure;
-    const process = `p${++this.#started}`;
+    const process = `${this.#prefix}${++this.#started}`;
     this.#refs.set(process, ref);
     this.emit(process, { type: 'started', kind: 'claude', cwd: '' });
     return { process };

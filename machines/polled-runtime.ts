@@ -324,16 +324,18 @@ export class PolledRuntimes {
   // fails at any step closes the agent that it made, as far as the machine can be reached (see cleanUp for the rest).
   async #launch(record: ProcessRecord, spec: StartSpec) {
     const m = this.#deps.machine(record.machine);
+    let launched = spec;
     let resumed = false;
     try {
-      const launch = await this.#deps.prepareLaunch(m, launchParams(spec), { timeoutMs: launchTimeoutMs });
+      launched = await this.#launchable(m, spec);
+      const launch = await this.#deps.prepareLaunch(m, launchParams(launched), { timeoutMs: launchTimeoutMs });
       resumed = launch.resumed;
       record.ref = await this.#deps.runtime.start(m, {
-        kind: spec.kind,
+        kind: launched.kind,
         name: `norn-${record.process.slice(0, 8)}`,
-        cwd: spec.cwd,
-        group: spec.group ?? defaultGroup,
-        title: spec.title,
+        cwd: launched.cwd,
+        group: launched.group ?? defaultGroup,
+        title: launched.title,
         command: launch.args,
       });
       this.#store.saveProcess(record);
@@ -346,12 +348,24 @@ export class PolledRuntimes {
     record.state = 'live';
     const started: RuntimeEventBody = {
       type: 'started',
-      kind: spec.kind,
-      cwd: spec.cwd,
-      ...(resumed && spec.resume && { resume: spec.resume }),
+      kind: launched.kind,
+      cwd: launched.cwd,
+      ...(resumed && launched.resume && { resume: launched.resume }),
     };
     this.#commit(record, [started]);
     return { process: record.process };
+  }
+
+  // Spec as it is launched on machine m: without the conversation that it resumes when a live agent of its kind on the machine is on it, as
+  // when someone went on with it by hand in a terminal or another process holds it, since a second agent on it would write over the first.
+  // The start then begins a new conversation, and its started event says that it did not resume.
+  async #launchable(m: Machine, spec: StartSpec): Promise<StartSpec> {
+    if (spec.resume === undefined) return spec;
+    const agents = await this.#deps.runtime.list(m);
+    if (!agents.some((agent) => agent.kind === spec.kind && agent.session === spec.resume)) return spec;
+    this.#log(`${m.name}：对话 ${spec.resume} 正在另一个 Agent 里运行，改为新的对话启动`);
+    const { resume, ...fresh } = spec;
+    return fresh;
   }
 
   // Removes a process whose start or attach did not finish, closing the agent that its start made when it has one, and letting go of the

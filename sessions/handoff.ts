@@ -1,4 +1,4 @@
-import type { AgentRequest, SessionEventBody } from './session-types.ts';
+import type { AgentRequest, FailureReason, SessionEventBody, StuckReason } from './session-types.ts';
 
 // The text that a session reads when something of another session is handed to it: an outcome of an input that it named as its consumer
 // (see Sessions.send), or an event of a session that it subscribed to (see Sessions.subscribe). It says which session it comes from and what
@@ -7,12 +7,20 @@ import type { AgentRequest, SessionEventBody } from './session-types.ts';
 // How long a reply that is handed on may be; the rest is cut, so that one reply never fills the turn of the consumer.
 export const maxReplyChars = 16000;
 
-// What a failed input says of why, by its reason (see SessionEventBody); the topics plugin tells a thread the same.
-export const failureWords = {
+// What a failed input says of why, by its reason (see FailureReason); the topics plugin tells a thread the same.
+export const failureWords: Record<FailureReason, string> = {
   exited: 'Agent 在这一轮中途退出了',
   closed: '会话已经结束',
   start_failed: 'Agent 没能启动',
   not_delivered: '不确定 Agent 有没有收到，没有再交一遍',
+  withdrawn: '还没交给 Agent 就被收回了',
+};
+
+// What a session that is stuck says of what its inputs wait on, by the reason (see StuckReason).
+const stuckWords: Record<StuckReason, string> = {
+  terminal: '停在终端里的确认上，在等人到终端里处理。',
+  machine_offline: '所在的机器不在线，交给它的输入在等机器连回来。',
+  start_failed: '的 Agent 没能启动，交给它的输入在等它下一次启动。',
 };
 
 // How a hand-off is written. detail says why the agent could not start, when the caller knows it. brief leaves out everything that the
@@ -47,8 +55,7 @@ function happened(event: SessionEventBody, { detail, brief = false }: HandoffOpt
       return `没能处理交给它的输入：${why}。`;
     }
     case 'stuck':
-      if (event.reason === 'terminal') return '停在终端里的确认上，在等人到终端里处理。';
-      return '所在的机器不在线，交给它的输入在等机器连回来。';
+      return stuckWords[event.reason];
     case 'request.opened':
       return requestText(event.request, brief);
     case 'ended': {
