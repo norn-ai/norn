@@ -16,6 +16,7 @@ export type RequestCardsDeps = {
   post: (t: Topic, content: { card: object }) => Promise<string>;
   updateCard: Platforms['updateCard'];
   update: (t: Topic, fields: Partial<Topic>) => void;
+  queue: (t: Topic, task: () => Promise<unknown>) => Promise<unknown>;
 };
 
 // The Feishu cards of the requests that the agent of a topic waits on, permissions and questions: a card goes into the thread when the
@@ -27,6 +28,9 @@ export class RequestCards {
   // request cards and adopt pickers are different messages).
   readonly answering = new Map<string, Promise<unknown>>();
   #renders = 0;
+  // In memory: the requests whose card Feishu refused, as '<topic id> <request id>' → the topic and the request, until the card is posted or
+  // the request is over. One missing card can leave an agent waiting for hours, so these are tried again with every tick (see postAgain).
+  #unposted = new Map<string, { t: Topic; r: AgentRequest }>();
   #deps: RequestCardsDeps;
 
   constructor(deps: RequestCardsDeps) {
@@ -46,21 +50,39 @@ export class RequestCards {
   }
 
   // The agent of topic t waits on request r: its card goes where the topic's messages go. A request that has a card already, as when the
-  // event comes again after a restart, gets no second one. A card that Feishu refused is logged; the agent waits in its terminal then.
+  // event comes again after a restart, gets no second one. A card that Feishu refused is logged and tried again with the next tick.
   async opened(t: Topic, r: AgentRequest) {
+    const key = t.id + ' ' + r.id;
     if (t.cards.some((c) => c.request === r.id)) return;
     try {
       const messageId = await this.#deps.post(t, { card: pending(r, ++this.#renders) });
+      this.#unposted.delete(key);
       this.#deps.update(t, { cards: [...t.cards, { request: r.id, messageId, title: title(r) }] });
       this.#deps.store.log('请求卡片', `${agentNameOf(t)}：已发送请求 #${r.id} 的卡片`);
     } catch (e) {
+      this.#unposted.set(key, { t, r });
       this.#deps.store.log('请求卡片', `${agentNameOf(t)}：请求 #${r.id} 的卡片未发出，${brief(e)}`, 'error');
     }
+  }
+
+  // Tries again to post the cards that Feishu refused. Each one runs in the queue of its topic, where the request may have closed or the
+  // topic ended since, and the card is then not posted. Never rejects.
+  async postAgain() {
+    const tries = [...this.#unposted.entries()].map(([key, { t, r }]) =>
+      this.#deps
+        .queue(t, async () => {
+          if (this.#unposted.has(key) && t.state === 'open') await this.opened(t, r);
+          else this.#unposted.delete(key);
+        })
+        .catch(() => {}),
+    );
+    await Promise.all(tries);
   }
 
   // Request request of the agent of topic t is over, answered in its terminal or no longer waited on: its card shows 已失效. One that a click
   // answers shows that answer instead (see settle).
   async closed(t: Topic, request: string) {
+    this.#unposted.delete(t.id + ' ' + request);
     const c = t.cards.find((x) => x.request === request);
     if (!c || this.answering.has(t.id + ' ' + request)) return;
     await this.drop(t, c);
@@ -79,6 +101,7 @@ export class RequestCards {
 
   // Expires all remaining request cards of topic t when the topic ends or is wrapped up.
   async dropAll(t: Topic) {
+    for (const key of this.#unposted.keys()) if (key.startsWith(t.id + ' ')) this.#unposted.delete(key);
     for (const c of [...(t.cards ?? [])]) await this.drop(t, c);
   }
 

@@ -239,6 +239,51 @@ test('a card Feishu refuses is left unrecorded, so a request that comes again ge
     f.close();
   }
 });
+test('a card that Feishu refused is posted once Feishu accepts again, and only once', async () => {
+  const f = await requestTopic(bash);
+  try {
+    const reply = f.topics.deps.reply;
+    let refuse = true;
+    f.topics.deps.reply = async (...args) => {
+      if (refuse) throw Error('飞书未连接');
+      return reply(...args);
+    };
+    await f.waitOn();
+    assert.deepEqual(f.cards(), []);
+    // Feishu still refuses at the next tick, and the card is not forgotten.
+    await f.tick();
+    assert.deepEqual(f.cards(), []);
+    refuse = false;
+    await f.tick();
+    assert.equal(f.cards().length, 1);
+    assert.deepEqual(f.records(), [{ request: '1', messageId: 'om_bot_1', title: '权限确认 · Bash' }]);
+    await f.tick();
+    await f.tick();
+    assert.equal(f.cards().length, 1);
+  } finally {
+    f.close();
+  }
+});
+test('a request that closes while its card waits to be posted again gets no card', async () => {
+  const f = await requestTopic(bash);
+  try {
+    const reply = f.topics.deps.reply;
+    let refuse = true;
+    f.topics.deps.reply = async (...args) => {
+      if (refuse) throw Error('飞书未连接');
+      return reply(...args);
+    };
+    await f.waitOn();
+    await f.waitOn([]);
+    refuse = false;
+    await f.tick();
+    await f.tick();
+    assert.deepEqual(f.cards(), []);
+    assert.deepEqual(f.records(), []);
+  } finally {
+    f.close();
+  }
+});
 test('a request that the agent lists but the runtime does not show yet gets its card once the runtime shows it', async () => {
   const f = await requestTopic(bash);
   try {

@@ -1089,7 +1089,7 @@ pane 当前的 Agent 打开了外部回答设置时，Herdr 让 hook 等待答�
 - Antigravity 没有能等待答案的审批 hook，这个设置对它不起作用。它的命令审批和 `ask_question` 由 Herdr 的屏幕检测报为 `blocked`，话题里只出现阻塞提示（见下）。
 - 需要支持 `agent requests` 的 Herdr（本仓库的 fork 版本）并重装集成；旧版 Herdr 的 Agent 没有 `request_ids`，Bridge 不发卡片。
 
-**发现。** 会话报 `request.opened` 时，话题在话题队列里给这个请求发一张卡片（JSON 2.0 卡片），成功后记下请求 ID（字符串）、卡片消息 ID 和卡片标题。同一个请求已经有卡片时不发第二张，所以重启后同一个事件再来也不会重复。卡片发不出去时只记日志，Agent 留在终端里等，话题不重试；点击回答失败后 Agent 仍在等时才会补发（见下）。会话报 `request.closed` 时，卡片改为「已失效」并删除记录，由飞书回答的除外。控制面启动时，话题把会话已经不在等的请求的卡片改为「已失效」（`RequestCards.expireStale`）。
+**发现。** 会话报 `request.opened` 时，话题在话题队列里给这个请求发一张卡片（JSON 2.0 卡片），成功后记下请求 ID（字符串）、卡片消息 ID 和卡片标题。同一个请求已经有卡片时不发第二张，所以重启后同一个事件再来也不会重复。卡片发不出去时记日志，之后每 10 秒（`Topics.tick`）在话题队列里再发一次，直到发出去，或者请求结束（`request.closed`）、话题不再是 open 为止；重试只记在内存里。点击回答失败后 Agent 仍在等时也会补发（见下）。会话报 `request.closed` 时，卡片改为「已失效」并删除记录，由飞书回答的除外。控制面启动时，话题把会话已经不在等的请求的卡片改为「已失效」（`RequestCards.expireStale`）。
 
 **点击。** 卡片点击走 Channel 独立的卡片队列（`chatQueue.cardActions: 'separate'`），也不排在话题队列里，所以不会被同一聊天、同一话题里的消息处理挡住。
 

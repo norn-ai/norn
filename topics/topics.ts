@@ -210,6 +210,7 @@ export class Topics {
       post: (t, content) => this.post(t, content),
       updateCard: (...args) => this.deps.updateCard(...args),
       update: (t, fields) => this.update(t, fields),
+      queue: (t, task) => this.queue(t, task),
     });
     this.lifecycle = new Lifecycle({ store, topics: this });
     this.adoption = new Adoption({ store, topics: this });
@@ -247,10 +248,11 @@ export class Topics {
     this.#readings.clear();
   }
 
-  // Every 10 seconds (see server.ts): starts again the topics whose start waits for a machine, and renews the residents whose time came
-  // (see ResidentSessions.tick). Never rejects.
+  // Every 10 seconds (see server.ts): starts again the topics whose start waits for a machine, posts again the request cards that Feishu
+  // refused, and renews the residents whose time came (see ResidentSessions.tick). Never rejects.
   async tick() {
     await this.lifecycle.tick();
+    await this.requestCards.postAgain();
     await this.residentSessions.tick();
   }
 
