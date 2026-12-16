@@ -1,14 +1,6 @@
 import test from 'node:test';
 import { Store } from '../store/core.ts';
-import {
-  normalizeProject,
-  repoKey,
-  repoName,
-  uniqueName,
-  saveProject,
-  removeProject,
-  fillDescription,
-} from './projects.ts';
+import { normalizeProject, uniqueName, saveProject, removeProject, fillDescription } from './projects.ts';
 import type { Machine, Topic, Skill, Project } from '../store/state.ts';
 import { assert, later, managedStore, route } from '../testing/fixtures.ts';
 const projectData = (projects: Project[] = []) => ({
@@ -309,22 +301,7 @@ test('the name of a project is unique; a project keeps its id, its work mode and
   );
   assert.equal(normalizeProject({ name: 'projects', description: 'x' }, projectData([first]), first).adopted, adopted);
 });
-test('repositories are the same when their URLs name the same host and path whatever the form, and are named after the last part of the path', () => {
-  const same = [
-    'git@github.com:bezhai/herdr-self.git',
-    'https://github.com/bezhai/herdr-self',
-    'ssh://git@GitHub.com/bezhai/herdr-self.git/',
-    'http://user@github.com:8080/bezhai/herdr-self.git',
-  ];
-  for (const url of same) assert.equal(repoKey(url), repoKey(same[0]), url);
-  for (const url of [
-    'git@github.com:bezhai/herdr.git',
-    'git@github.com:other/herdr-self.git',
-    'git@gitlab.com:bezhai/herdr-self.git',
-  ])
-    assert.notEqual(repoKey(url), repoKey(same[0]), url);
-  for (const url of same) assert.equal(repoName(url), 'herdr-self', url);
-  assert.equal(repoName('git@github.com:example/webapp.git'), 'webapp');
+test('a name that others have already is followed by the first number that they do not have', () => {
   assert.equal(uniqueName('webapp', []), 'webapp');
   assert.equal(uniqueName('webapp', ['webapp']), 'webapp 2');
   assert.equal(uniqueName('webapp', ['webapp', 'webapp 2', 'other']), 'webapp 3');

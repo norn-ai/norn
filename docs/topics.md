@@ -752,7 +752,7 @@ Bridge 创建缺少的命令、更新描述不一致的命令，并删除它自�
 
 ### 项目目录和 Agent 启动准备
 
-代码在 `machines/workspace.ts`、`machines/launch.ts` 和 `machines/command-guard.ts`，都只用 Node.js 自带的模块。客户端为了得到仓库地址的 `repoKey`，还加载 `capabilities/projects.ts` 和它用到的 `store/core.ts`。
+代码在 `machines/workspace.ts`、`machines/launch.ts` 和 `machines/command-guard.ts`，都只用 Node.js 自带的模块。仓库的 `repoKey` 和工作目录里各仓库的目录名在 `machines/repos.ts`，客户端和控制面共用。
 
 #### 目录布局和 git
 

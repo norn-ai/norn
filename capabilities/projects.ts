@@ -1,4 +1,5 @@
 import { text, uuid, oneOf } from '../store/core.ts';
+import { repoKey } from '../machines/repos.ts';
 import type { Store } from '../store/core.ts';
 import type { AskModel } from './model.ts';
 import type { Binding, Machine, Project, State, WorkMode } from '../store/state.ts';
@@ -17,28 +18,6 @@ export function repoUrl(v: unknown) {
   if (typeof v !== 'string' || v.length > 300 || !remote.test(v.trim()) || /^\w+:\/\/[^/]*$/.test(v.trim()))
     throw Error('仓库地址无效');
   return v.trim();
-}
-// The host and the path of a repository URL, lower-cased host first, without user, port, trailing slashes and .git: what two URLs of one
-// repository share, whether ssh or https.
-export function repoKey(url: string) {
-  const m = /^(?:\w+:\/\/)?(?:[^@/]+@)?([^/:]+)(?::\d+(?=\/))?[:/](.*)$/.exec(url.trim());
-  if (!m) throw Error('仓库地址无效');
-  return m[1].toLowerCase() + '/' + m[2].replace(/\/+$/, '').replace(/\.git$/, '');
-}
-// The name of a repository: the last part of its path.
-export const repoName = (url: string) => repoKey(url).split('/').at(-1)!;
-// The directory name of each repository inside a multi-repository workspace, in order: the last part of its path, with -2, -3, … when an
-// earlier repository already took that name. Shared by the client (workspace.ts) and the control plane (agent-start.ts) so the generated
-// layout line names the exact directories the client creates.
-export function repoDirNames(urls: string[]) {
-  const taken = new Set<string>();
-  return urls.map((url) => {
-    const base = repoName(url);
-    let n = base;
-    for (let i = 2; taken.has(n); i++) n = `${base}-${i}`;
-    taken.add(n);
-    return n;
-  });
 }
 // base, or base 2, base 3, … when the names taken have it.
 export function uniqueName(base: string, taken: Iterable<string>) {

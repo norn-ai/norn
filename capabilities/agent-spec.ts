@@ -1,5 +1,5 @@
 import { publicText } from '../store/core.ts';
-import { repoDirNames } from './projects.ts';
+import { repoDirNames } from '../machines/repos.ts';
 import { workspaceOf } from './workspaces.ts';
 import type { Operations } from '../store/core.ts';
 import type { AgentConfig, Kind, Machine, Project } from '../store/state.ts';
@@ -9,7 +9,7 @@ import type { WorkspaceEntry, Workspaces } from './workspaces.ts';
 // The capability layer's side of starting an agent: what an agent configuration and a project come to when an agent starts. The preparation
 // of the agent's directory (its workspace, its skills and its standing prompt) and the permission mode are here, once, for every start: the
 // agent specs of the session layer (see AgentSpecs).
-// The directory names of the repositories of a project come from projects.ts, which the client shares (see machines/workspace.ts).
+// The directory names of the repositories of a project come from machines/repos.ts, which the client names its directories by.
 
 // How long preparing a workspace (a clone and a fetch) may take, and so removing one.
 export const workspaceTimeoutMs = 600000;

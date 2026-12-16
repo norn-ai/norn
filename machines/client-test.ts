@@ -596,7 +596,6 @@ test("the client and norn run on Node alone: bin/bridge-client.ts, bin/norn.ts a
   };
   const client = [
       'machines/client.ts',
-      'store/core.ts',
       'machines/launch.ts',
       'machines/link.ts',
       'machines/machine-tools.ts',
@@ -604,7 +603,7 @@ test("the client and norn run on Node alone: bin/bridge-client.ts, bin/norn.ts a
       'machines/compress-image.ts',
       'machines/read-image.ts',
       'machines/owner-channel-client.ts',
-      'capabilities/projects.ts',
+      'machines/repos.ts',
       'machines/runtime-client.ts',
       'machines/runtime.ts',
       'releases/follow.ts',
@@ -640,6 +639,7 @@ test("the client and norn run on Node alone: bin/bridge-client.ts, bin/norn.ts a
       'skill-platform/skill-command.ts',
       'knowledge/command.ts',
       'machines/service-command.ts',
+      'store/core.ts',
     ]),
   );
 });

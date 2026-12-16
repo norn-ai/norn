@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { invalid, local, name } from './machine-tools.ts';
-import { repoDirNames, repoKey } from '../capabilities/projects.ts';
+import { repoDirNames, repoKey } from './repos.ts';
 import type { Git } from './machine-tools.ts';
 import type { Ran, WorkspaceProject, ClientApi, Methods } from './link.ts';
 // The directories and repositories of projects on a machine (the errors that Bridge words itself end up in the console, so they name
