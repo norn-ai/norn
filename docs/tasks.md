@@ -75,7 +75,7 @@ norn task waiting
 - 它不是能绑定的 Agent（只支持 Claude、Codex 和 Antigravity）。
 - 机器人发不出根消息。这时什么也不留下：根消息发出之后才接管这个 Agent。
 
-两个 `bind` 同时绑定一个 Agent 时只有一个成功。不需要所有者确认：所有者在聊天里看得到根消息，可以发 `/release` 结束它。什么时候绑定、选哪个聊天由 `norn` skill 说明，不在代码里。
+两个 `bind` 同时绑定一个 Agent，或者 `bind` 的同时所有者在 `/adopt` 卡片上选了这个 Agent 时，只有一个成功；另一个 `bind` 回答「这个 Agent 已经属于一个飞书话题，不用再绑定」，不发根消息，不留下话题：拿到机器的 Agent 列表之后，`bind` 再查一次这个 Agent 是不是正在被接管、是不是已经有会话持有它。不需要所有者确认：所有者在聊天里看得到根消息，可以发 `/release` 结束它。什么时候绑定、选哪个聊天由 `norn` skill 说明，不在代码里。
 
 ## Agent 另开话题（`open`）
 

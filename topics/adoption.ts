@@ -19,6 +19,8 @@ const unchosen = '请选择要接管的 Agent';
 // What norn task bind links its agent to: the title of the topic, and post, which posts the root message of the topic in its chat and
 // resolves to its id.
 export type Bind = { title: string; post: () => Promise<string> };
+// What norn task bind tells an agent that a topic holds already, or that another bind or an adoption from a card is taking over now.
+export const inTopicAlready = '这个 Agent 已经属于一个飞书话题，不用再绑定';
 
 // /adopt and norn task bind from an agent outside any session: a topic takes over an agent that runs in a terminal, which the topics plugin
 // did not start, as an adopted session (see Sessions.open). The picker offers the agents of the machines that nothing holds; the owner's
@@ -136,13 +138,14 @@ export class Adoption {
     }
   }
 
-  // norn task bind from agent, an agent on machine m that no session holds: a new topic of binding b, titled title, whose root post makes,
-  // takes it over (see link). The plugins refuse the agents of their sessions before (see Commands.guard); this refuses an agent that
-  // another bind is taking over now, or that is no agent that can be taken over. The root is posted only once the agent can be taken over.
-  // Resolves to the topic.
+  // norn task bind from agent, an agent on machine m that no session held as the command began: a new topic of binding b, titled title,
+  // whose root post makes, takes it over (see link). The plugins refuse the agents of their sessions before (see Commands.guard). Another
+  // bind or an adoption from a card may take the agent while this one waits for the list of agents, so once the list is there this refuses
+  // an agent that is being taken over now or that a session holds by then, as the adoption from a card does; and an agent that cannot be
+  // taken over. The root is posted only once the agent can be taken over. Resolves to the topic.
   async bind(a: App, b: Binding, m: Machine, agent: string, { title, post }: Bind): Promise<Topic> {
     const agents = await this.#deps.agents.list(m);
-    if (this.#claims.has(m.id + ' ' + agent)) throw Error('这个 Agent 已经属于一个飞书话题，不用再绑定');
+    if (this.#held(m.id, agent)) throw Error(inTopicAlready);
     const x = agents.find((y) => y.ref === agent);
     if (!x || !isOffered(x)) throw Error(`${agent} 不是能绑定的 Agent：只支持 Claude、Codex 和 Antigravity`);
     const called = nameOf(this.#adoptable(m, agents), x);

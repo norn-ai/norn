@@ -166,6 +166,73 @@ test('two binds for one pane at once make one topic and one root message: the ot
     f.close();
   }
 });
+// The agent list of the next bind waits until release is called, so that another bind or an adoption from a card takes the agent while
+// that bind waits for the list.
+function delayNextList(f: Awaited<ReturnType<typeof selfBindFixture>>) {
+  const agents = f.topics.deps.agents;
+  const list = agents.list.bind(agents);
+  let release = () => {};
+  const mayGo = new Promise<void>((resolve) => (release = resolve));
+  let delayed = false;
+  agents.list = async (m) => {
+    if (!delayed) {
+      delayed = true;
+      await mayGo;
+    }
+    return list(m);
+  };
+  return release;
+}
+
+// What a refused bind of the agent w2:p1 left: the bind's answer, the roots that the bot posted, and the topics of those roots.
+async function refusedBind(f: Awaited<ReturnType<typeof selfBindFixture>>, bind: Promise<unknown>) {
+  const refusal = await bind.then(
+    () => 'bound',
+    (e: Error) => e.message,
+  );
+  const roots = f.posted.map((_, i) => 'om_root_' + (i + 1));
+  return {
+    refusal,
+    posted: f.posted.length,
+    topics: f.store.data.topics.filter((t) => roots.includes(t.rootId)).length,
+  };
+}
+
+test('a bind whose list of agents comes back after another bind took the agent is refused as held, posts no root and leaves no topic', async () => {
+  const f = await selfBindFixture();
+  try {
+    const release = delayNextList(f);
+    const waiting = f.bind({ title: '第二次' });
+    await f.bind({ title: '第一次' });
+    release();
+    assert.deepEqual(await refusedBind(f, waiting), {
+      refusal: '这个 Agent 已经属于一个飞书话题，不用再绑定',
+      posted: 1,
+      topics: 1,
+    });
+  } finally {
+    f.close();
+  }
+});
+
+test('a bind whose list of agents comes back after the owner adopted the agent from a card is refused as held, posts no root and leaves no topic', async () => {
+  const f = await selfBindFixture();
+  try {
+    const release = delayNextList(f);
+    const waiting = f.bind({});
+    const adopted = await f.adopt('om_cmd', claudeChoice);
+    assert.equal(adopted?.state, 'open');
+    release();
+    assert.deepEqual(await refusedBind(f, waiting), {
+      refusal: '这个 Agent 已经属于一个飞书话题，不用再绑定',
+      posted: 0,
+      topics: 0,
+    });
+  } finally {
+    f.close();
+  }
+});
+
 test("norn task bind in a pane whose agent session an earlier topic adopted continues that topic's task if it is open, and gives a task of its own when it ended or the session is not reported", async () => {
   const f = await selfBindFixture();
   try {

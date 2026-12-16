@@ -14,7 +14,7 @@ import { Cot } from './cot.ts';
 import { Attachments } from './attachments.ts';
 import { ThreadContext, bareMentionText, bareMentionTitle } from './thread-context.ts';
 import { RequestCards } from './request-cards.ts';
-import { Adoption } from './adoption.ts';
+import { Adoption, inTopicAlready } from './adoption.ts';
 import { Chats } from './chats.ts';
 import { ResidentSessions } from './resident-sessions.ts';
 import { Lifecycle, idleExitMs, pendingOf, sameConsumer } from './lifecycle.ts';
@@ -62,8 +62,7 @@ const askerTagOf = (fromAsker: true | { title: string }) =>
   fromAsker === true ? askerTag : otherAgentTag(fromAsker.title);
 // How many of the messages that the resident posted it keeps, to know a reply to one of them (see post).
 const postedLimit = 500;
-// What norn task bind tells the agent of a topic, and what norn task end tells the resident agent of a direct chat (see register).
-const boundRefusal = '这个 Agent 已经属于一个飞书话题，不用再绑定';
+// What norn task end tells the resident agent of a direct chat (see register).
 const residentEndRefusal =
   '常驻 Agent 的会话不用结束任务：每天 04:00 会自动换新会话。这一件事做完了，直接回复所有者就行。';
 // How many notices to the owners a topic keeps, to know a reply to one of them (see keepOwnerNotice).
@@ -927,7 +926,7 @@ export class Topics {
   // and the resident agent of a direct chat has no task to end. Its conversation with the owner goes on in a new context every day by
   // itself (see ResidentSessions), and a task that ended would refuse the replies of its later turns.
   register(commands: Commands) {
-    commands.guard('tasks', (caller) => (this.holds(caller) ? boundRefusal : undefined), ['bind']);
+    commands.guard('tasks', (caller) => (this.holds(caller) ? inTopicAlready : undefined), ['bind']);
     commands.guard('tasks', (caller) => (this.topicOf(caller)?.resident ? residentEndRefusal : undefined), ['end']);
   }
 
