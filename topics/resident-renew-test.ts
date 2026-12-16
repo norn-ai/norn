@@ -1,5 +1,6 @@
 import test from 'node:test';
 import { changeBinding } from '../feishu/platform.ts';
+import { Store } from '../store/core.ts';
 import { ApiResident } from './api-resident.ts';
 import { automationNoticeLead, handoffPrompt } from './resident.ts';
 import { assert, localTime, promptsTo, refOf, residentFixture } from '../testing/fixtures.ts';
@@ -295,6 +296,36 @@ test('a renew for a change of the configuration that the session took just befor
     assert.notEqual(next, old, 'at 23:00 the agent is replaced without it');
     assert.equal(launchedModel(f), 'opus', 'by an agent of the new configuration');
     assert.deepEqual(promptsTo(f, next), [opening]);
+  } finally {
+    f.close();
+  }
+});
+test('the handoff of the day before, which the migration carried from the inbox of the resident of before the session layer, is no renew of the session when it waits for the agent at a restart: the chat sees the reply of its turn, and the context is renewed at 04:00 as usual', async () => {
+  const f = residentFixture();
+  try {
+    await talk(f, 'om_1', '早', '早上好');
+    const old = refOf(f, residentOf(f));
+    await keepBusy(f, old);
+    // What the migration left of the inbox of the resident: the handoff of the session of the day before, under the id that those versions
+    // gave it, waits in the carry of the open topic, which gives it to the session as the control plane starts.
+    await f.restart(() => {
+      const store = new Store(f.dir);
+      store.data.topics.find((t) => t.resident)!.carry = [{ id: 'handoff:t-old', text: handoffText }];
+      store.save();
+    });
+    // The control plane stops again while the handoff waits in the session for the agent, which still works.
+    await f.restart();
+    await finishTurn(f, old, '日程看完了');
+    assert.ok(promptsTo(f, old).at(-1)!.includes(handoffText), 'the agent reads the handoff of the day before');
+    await finishTurn(f, old, '王五的数据我下午发');
+    assert.ok(
+      JSON.stringify([f.quotes, f.posted]).includes('王五的数据我下午发'),
+      'the chat sees the reply of that turn',
+    );
+    await renewTime(f, 8);
+    assert.equal(promptsTo(f, old).at(-1), handoffPrompt, 'at 04:00 the agent is asked for its handoff');
+    await finishTurn(f, old, handoffText);
+    assert.notEqual(refOf(f, residentOf(f)), old, 'and the agent is replaced once it wrote it');
   } finally {
     f.close();
   }

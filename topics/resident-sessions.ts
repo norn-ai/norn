@@ -49,10 +49,12 @@ function notGiven(reason: keyof typeof failureWords) {
 
 // The input id of the handoff of a renew that is due, or that is asked for, at time at: one renew for each renewAt, so that a renew that runs
 // late takes another id than the next day's, in any time zone. The session takes a handoff id once (see Sessions.renew). The topic tells a
-// handoff among the inputs of the session by its prefix (see waitingHandoff).
-const handoffPrefix = 'handoff:';
+// handoff among the inputs of the session by its prefix (see waitingHandoff), which is the resident's own: other inputs of the session
+// that start with handoff: are no renew, as the hand-offs of the session layer to a consumer session and the handoff of the day before
+// that the migration carried from the inbox of a resident of before the session layer.
+const renewPrefix = 'renew:';
 function handoffId(at: number) {
-  return handoffPrefix + new Date(at).toISOString();
+  return renewPrefix + new Date(at).toISOString();
 }
 
 // Resident without the time of its latest failed start: something new for it earns a start that failed another try at once (see mayStart).
@@ -499,7 +501,7 @@ export class ResidentSessions {
   // one renew at a time, so there is one at most.
   async #waitingHandoff(t: Topic) {
     const { queued, current } = await this.#deps.sessions.get(t.session!);
-    return [...current, ...queued].find((id) => id.startsWith(handoffPrefix));
+    return [...current, ...queued].find((id) => id.startsWith(renewPrefix));
   }
 
   // In the queue of open resident topic t, whose handoff was not written by its deadline: renews the session again without it, which
