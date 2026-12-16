@@ -1,5 +1,4 @@
 import test from 'node:test';
-import { Store } from '../store/core.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
 import { allowed, askFixture, assert, coded, notice, refOf, replyOf, route, routeConfig } from '../testing/fixtures.ts';
 
@@ -64,7 +63,7 @@ const memberSays = (f: Fixture, rootId: string, messageId: string, content: stri
     } as NormalizedMessage,
   );
 
-test("norn task ask posts 'Agent：<title>' and the request text as the root in the named chat, also in one of another app, and begins a topic there that the asking topic subscribes to, whose agent gets the text tagged as from the asking agent, with the binding's own agent configuration", async () => {
+test("norn task ask posts 'Agent：<title>' and the request text as the root in the named chat, also in one of another app, and begins a topic there whose replies the asking topic gets, whose agent gets the text tagged as from the asking agent, with the binding's own agent configuration", async () => {
   const f = await fixture();
   try {
     const answer = await f.ask({ text: '  请评审 MR !12\n重点看登录\n' });
@@ -78,23 +77,28 @@ test("norn task ask posts 'Agent：<title>' and the request text as the root in 
       ],
     ]);
     assert.deepEqual(
-      [b.bindingId, b.chatId, b.rootId, b.title, b.agentConfigId, b.subscribers, b.task],
+      [b.bindingId, b.chatId, b.rootId, b.title, b.agentConfigId, b.task],
       [
         'review',
         'oc_review',
         'om_root_1',
         '评审 MR',
         'c-review',
-        [{ session: f.t.session, types: ['reply'] }],
         { messageId: 'om_root_1', content: '请评审 MR !12\n重点看登录' },
       ],
     );
     assert.equal(b.state, 'open');
     assert.deepEqual(f.prompts(refOf(f, b)), ['[发起话题的 Agent] 请评审 MR !12\n重点看登录']);
-    assert.equal(f.t.subscribers, undefined);
+    // The asking topic gets the replies of the asked topic; the asked topic gets nothing of what the asking one says.
+    await finishTurn(f, refOf(f, b), '收到');
+    assert.deepEqual(f.prompts('a1'), [fact(b.id, '回复了：\n收到')]);
+    await finishTurn(f, 'a1', '好的');
+    assert.deepEqual(f.prompts(refOf(f, b)), ['[发起话题的 Agent] 请评审 MR !12\n重点看登录']);
     await f.ask({ chat: '外部群', title: '问一下' });
     assert.deepEqual([f.posted[1][0], f.posted[1][1]], ['a2', 'oc_abroad']);
-    assert.deepEqual((await f.asked()).subscribers, [{ session: f.t.session, types: ['reply'] }]);
+    const abroad = await f.asked();
+    await finishTurn(f, refOf(f, abroad), '外面的回复');
+    assert.deepEqual(f.prompts('a1').at(-1), fact(abroad.id, '回复了：\n外面的回复', '问一下'));
   } finally {
     f.close();
   }
@@ -257,7 +261,7 @@ test('an agent of the asked topic that waits for a confirmation in its terminal 
     thread: 1,
   });
 });
-test('what comes back to an asking topic that was closed is dropped and starts nothing', async () => {
+test('what comes back to an asking topic whose session closed opens the topic again, and its new agent gets it, with the line in its thread', async () => {
   const f = await fixture();
   try {
     await f.ask();
@@ -265,23 +269,94 @@ test('what comes back to an asking topic that was closed is dropped and starts n
     await f.sessions.close(f.t.session!);
     await f.settle();
     assert.equal(f.t.state, 'closed');
-    f.rt.calls.length = 0;
+    f.replies.length = 0;
     await finishTurn(f, refOf(f, b), '结论：通过');
-    assert.deepEqual(f.prompts('a1'), []);
-    assert.equal(f.rt.calls.filter((c) => c[0] === 'start').length, 0);
+    assert.equal(f.t.state, 'open');
+    assert.notEqual(f.t.session, f.t.id, 'the topic opened a new session');
+    assert.deepEqual(f.prompts(refOf(f, f.t)), [fact(b.id, '回复了：\n结论：通过')]);
+    assert.deepEqual(
+      inAskingChat(f).map((r) => r[3]),
+      [askNotice('评审群', '评审 MR')],
+    );
   } finally {
     f.close();
   }
 });
-test('the link of the asked topic to its asking topic survives a restart of the control plane', async () => {
+test('an asking topic that was opened again on a new session gets the replies of the topic it asked before, and what it asks again', async () => {
   const f = await fixture();
   try {
     await f.ask();
     const b = await f.asked();
-    const subscribers = [{ session: f.t.session, types: ['reply'] }];
-    assert.deepEqual(new Store(f.dir).data.topics.find((t) => t.id === b.id)!.subscribers, subscribers);
+    await finishTurn(f, refOf(f, b), '第一条回复');
+    await f.sessions.close(f.t.session!);
+    await f.settle();
+    // The owner writes in the asking topic, which opens a new session on its conversation.
+    await f.send({ messageId: 'om_again', rootId: 'om_1', content: '接着来' });
+    await f.settle();
+    const asking = refOf(f, f.t);
+    f.endTurn(asking);
+    await f.poll();
+    await f.poll();
+    // A member answers in the thread of the asked topic, whose reply the asker follows.
+    await memberSays(f, b.rootId, 'om_member', '第 3 条是误报');
+    await f.settle();
+    await finishTurn(f, refOf(f, b), '回复成员');
+    assert.deepEqual(f.prompts(asking).at(-1), fact(b.id, '回复了：\n回复成员'));
+    await f.api.call(f.m, 'continue', { agent: asking, topic: b.id, text: '再看看测试' });
+    await f.settle();
+    await finishTurn(f, refOf(f, b), '测试也看了');
+    f.endTurn(asking);
+    await f.poll();
+    await f.poll();
+    assert.deepEqual(f.prompts(asking).at(-1), fact(b.id, '回复了：\n测试也看了'));
+  } finally {
+    f.close();
+  }
+});
+test('a topic that another asked with ask --topic and whose agent asks in the background gets the answer of the background ask, and what its agent writes on it reaches the topic that asked', async () => {
+  const f = await fixture();
+  try {
+    // An agent in the owner's direct chat may send to a topic that it did not ask, which it opened in another chat.
+    f.b.chatType = 'p2p';
+    await f.api.call(f.m, 'open', { agent: 'a1', chat: '评审群', title: '修登录', prompt: '把登录修好' });
+    const c = await f.asked();
+    const ref = refOf(f, c);
+    await finishTurn(f, ref, '开好了');
+    await f.again({ topic: c.id, text: '补充一下' });
+    await f.settle();
+    // The asking topic is a group's again, so that the owner's direct chat of the app is the one that a background ask routes on.
+    f.b.chatType = 'group';
+    // The agent of the asked topic, at work on the message, asks another agent in the background.
+    const { topicId: inner } = await f.api.call(f.m, 'ask', { agent: ref, title: '二审', text: '帮我再看一遍' });
+    await f.settle();
+    const innerRef = f.rt.agents.at(-1)!.ref;
+    assert.deepEqual(f.prompts(innerRef), ['[发起话题的 Agent] 帮我再看一遍']);
+    await finishTurn(f, ref, '已请人二审');
+    await finishTurn(f, innerRef, '二审通过');
+    assert.equal(f.prompts(ref).at(-1), fact(inner, '回复了：\n二审通过', '二审'));
+    await finishTurn(f, ref, '结论：通过');
+    await free(f);
+    assert.deepEqual(handedOver(f), [
+      fact(c.id, '回复了：\n已请人二审', '修登录'),
+      fact(c.id, '回复了：\n结论：通过', '修登录'),
+    ]);
+  } finally {
+    f.close();
+  }
+});
+test('the link of the asked topic to its asking topic survives a restart of the control plane: a reply of a later turn, which a member started, still reaches the asking topic', async () => {
+  const f = await fixture();
+  try {
+    await f.ask();
+    const b = await f.asked();
+    await finishTurn(f, refOf(f, b), '先回一句');
+    await free(f);
     await f.restartAsks();
-    assert.deepEqual(f.store.data.topics.find((t) => t.id === b.id)!.subscribers, subscribers);
+    await memberSays(f, b.rootId, 'om_member', '第 3 条是误报');
+    await f.settle();
+    await finishTurn(f, refOf(f, b), '回复成员');
+    await free(f);
+    assert.deepEqual(handedOver(f), [fact(b.id, '回复了：\n先回一句'), fact(b.id, '回复了：\n回复成员')]);
   } finally {
     f.close();
   }
@@ -367,8 +442,8 @@ test('norn task ask --project and --agent-config start the asked work in that pr
     await f.settle();
     const ask = f.store.data.asks.find((a) => a.id === topicId)!;
     assert.deepEqual(
-      [ask.bindingId, ask.projectId, ask.agentConfigId, ask.machineId, ask.branch, ask.asker?.session],
-      ['dm', 'g', 'c-review', 'm', 'feat/add-login', f.t.session],
+      [ask.bindingId, ask.projectId, ask.agentConfigId, ask.machineId, ask.branch],
+      ['dm', 'g', 'c-review', 'm', 'feat/add-login'],
     );
     // Only the branch was left: the model got the prompt that names a branch alone.
     assert.equal(f.naming.length, 1);
@@ -531,13 +606,12 @@ test('norn task ask --topic refuses a caller in a group topic that did not ask, 
     f.close();
   }
 });
-test('norn task open stays as it was: its topic gets no reply subscription, its agent gets the prompt unsigned and its replies are not given back', async () => {
+test('norn task open stays as it was: its agent gets the prompt unsigned and its replies are not given back', async () => {
   const f = await fixture();
   try {
     await f.api.call(f.m, 'open', { agent: 'a1', chat: '评审群', title: '修登录', prompt: '私下的交接' });
     const b = await f.asked();
     const ref = refOf(f, b);
-    assert.ok(b.subscribers!.every((s) => !s.types.includes('reply')));
     assert.deepEqual(f.prompts(ref), ['私下的交接']);
     await finishTurn(f, ref, '做完了');
     assert.deepEqual(f.prompts('a1'), []);

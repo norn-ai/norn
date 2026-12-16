@@ -1,7 +1,8 @@
 import { sessionWords, statusWords, taskWords } from './opened-topics.ts';
 import type { Store } from '../store/core.ts';
 import type { Ask, Topic } from '../store/state.ts';
-import type { SessionState } from '../sessions/session-types.ts';
+import type { Consumer, SessionState } from '../sessions/session-types.ts';
+import type { Asks } from '../asks/asks.ts';
 import type { BlockedWait, OpenTopic, UnansweredAsk } from '../tasks/waiting.ts';
 import type { OpenedTopic } from './opened-topics.ts';
 import type { Topics } from './topics.ts';
@@ -14,10 +15,10 @@ const listedAfterEndMs = 7 * 24 * 60 * 60 * 1000;
 export class TopicViews {
   #store: Store;
   #topics: Topics;
-  #asks: () => Ask[];
+  #asks: Pick<Asks, 'find'>;
 
-  // asks are the background asks, which a session that asked a topic may be.
-  constructor({ store, topics, asks }: { store: Store; topics: Topics; asks: () => Ask[] }) {
+  // asks are the background asks, one of which may be what asked a topic.
+  constructor({ store, topics, asks }: { store: Store; topics: Topics; asks: Pick<Asks, 'find'> }) {
     this.#store = store;
     this.#topics = topics;
     this.#asks = asks;
@@ -64,29 +65,29 @@ export class TopicViews {
   }
 
   // The requests of other agents to topics whose answer has not come back, which the owner waits on: inputs of the sessions of topics that
-  // name another session as their consumer and have no outcome yet, and messages of such requests that wait for their topic to start. Each
-  // with what the asked agent is doing, and since when: the last time that something was given to it.
+  // name another topic or a background ask as their consumer and have no outcome yet, and messages of such requests that wait for their
+  // topic to start. Each with what the asked agent is doing, and since when: the last time that something was given to it.
   async unansweredAsks(): Promise<UnansweredAsk[]> {
     const asks: UnansweredAsk[] = [];
     for (const t of this.#store.data.topics) {
       if (t.going) continue;
       const state = await this.#sessionOf(t);
       const consumers = state ? Object.values(state.replyTo) : (t.pending ?? []).map((msg) => msg.replyTo);
-      const askerSessions = new Set(consumers.flatMap((c) => (c && 'session' in c ? [c.session] : [])));
-      const askers = (await Promise.all([...askerSessions].map((s) => this.#askerOf(s)))).filter(
-        (x): x is Topic | Ask => x !== undefined,
-      );
+      const askers: (Topic | Ask)[] = [];
+      for (const consumer of consumers) {
+        const asker = consumer && this.#askerOf(consumer);
+        if (asker && !askers.includes(asker)) askers.push(asker);
+      }
       if (!askers.length) continue;
       asks.push({ kind: 'ask', topic: t, askers, status: await this.statusOf(t), since: this.#lastGiven(t) });
     }
     return asks;
   }
 
-  // The topic or the background ask whose session is session, or nothing.
-  async #askerOf(session: string): Promise<Topic | Ask | undefined> {
-    const ask = this.#asks().find((a) => a.id === session);
-    if (ask) return ask;
-    return this.#topics.topicOfSession(session);
+  // The topic or the background ask that consumer is, or nothing.
+  #askerOf(consumer: Consumer): Topic | Ask | undefined {
+    if ('session' in consumer) return this.#asks.find(consumer.session);
+    return this.#topics.topicOfConsumer(consumer);
   }
 
   // When something was last given to the agent of topic t: the latest input of its task, or its creation when it has none.

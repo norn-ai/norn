@@ -172,7 +172,8 @@ function setup(name: string) {
       topics: {
         find: () => undefined,
         statusOf: async () => undefined,
-        promptRun: async () => true,
+        takesInput: () => false,
+        promptRun: async () => {},
         notify: async () => {},
         post: async () => 'om_reply_1',
         keepOwnerNotice: () => {},

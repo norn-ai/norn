@@ -215,7 +215,7 @@ type Asked = {
 };
 
 type Deps = {
-  topics: Pick<Topics, 'find' | 'statusOf' | 'promptRun' | 'notify' | 'post' | 'keepOwnerNotice'>;
+  topics: Pick<Topics, 'find' | 'statusOf' | 'takesInput' | 'promptRun' | 'notify' | 'post' | 'keepOwnerNotice'>;
   sessions: Pick<
     Sessions,
     'open' | 'subscribe' | 'send' | 'close' | 'consume' | 'forget' | 'list' | 'holding' | 'settled'
@@ -399,11 +399,12 @@ export class Schedules {
   }
 
   // Throws when topic, the topic of a schedule of mode into that the binding has (none when it has no such topic), cannot take one: it is a
-  // session of the resident agent (see residentIntoReason), or its agent session has ended, so that the schedule would never run.
+  // session of the resident agent (see residentIntoReason), or takes no input (see Topics.takesInput), so that the schedule would never run.
   checkInto(topic: Topic | null | undefined) {
     if (!topic) throw Error('话题不存在');
     if (topic.resident) throw Error(residentIntoReason);
-    if (topic.state !== 'open') throw Error('该话题当前没有运行中的 Agent 会话，不能添加发进这个话题的定时任务');
+    if (!this.topics.takesInput(topic))
+      throw Error('该话题当前没有运行中的 Agent 会话，不能添加发进这个话题的定时任务');
   }
 
   checkTask(task: unknown): string {
@@ -675,7 +676,7 @@ export class Schedules {
     if (s.active || this.startingNow.has(s.id)) throw Error('该任务正在运行');
     if (s.mode === 'into') {
       const t = s.topicId ? this.topics.find(s.topicId) : undefined;
-      if (t?.state !== 'open') throw Error('该话题当前没有运行中的 Agent 会话');
+      if (!t || !this.topics.takesInput(t)) throw Error('该话题当前没有运行中的 Agent 会话');
     }
     this.startingNow.add(s.id);
     const now = this.now();
@@ -1225,14 +1226,15 @@ export class Schedules {
     }
   }
 
-  // Mode into: the card of the run goes into the thread of the topic (see Topics.post), and the task goes to the session of the topic, where
-  // it waits until the agent is free (see Topics.promptRun); an agent that sat idle long enough to exit starts again on its conversation.
-  // A topic without an open session pauses the schedule (see ended), and an agent that waits for the owner skips the run. A schedule into
-  // the resident agent, which Bridge took before it refused them (see checkInto), is paused too.
+  // Mode into: the card of the run goes into the thread of the topic (see Topics.post), and the task goes to the topic as a message of a
+  // person would (see Topics.promptRun): it waits until the agent is free; an agent that sat idle long enough to exit starts again on its
+  // conversation, and a topic that ended but starts again for a message, as one that aged out, opens again with it. A topic that takes no
+  // message any more pauses the schedule (see ended), and an agent that waits for the owner skips the run. A schedule into the resident
+  // agent, which Bridge took before it refused them (see checkInto), is paused too.
   async into(s: Schedule, due: number, at: number) {
     const t = s.topicId ? this.topics.find(s.topicId) : undefined;
     if (t?.resident) return this.pauseResidentInto(s, { due, at });
-    if (!t || !this.binding(t.bindingId) || t.state !== 'open') return this.ended(s, t, { due, at });
+    if (!t || !this.binding(t.bindingId) || !this.topics.takesInput(t)) return this.ended(s, t, { due, at });
     const status = await this.topics.statusOf(t);
     if (status === 'waiting' || status === 'stuck')
       return this.record(s, { due, at, outcome: 'skipped', reason: blockedReason });

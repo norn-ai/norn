@@ -50,7 +50,7 @@ test('a digest handed to a topic whose agent took the text into its terminal und
     program.answer(['agent', 'prompt', 'a1'], { prompted: agent, starts: false });
     const herdr = herdrRuntime({ bin: program.bin, session: 'work', env: { HOME: dir }, log: () => {} });
     f.rt.runtimes[f.m.id] = herdr;
-    await f.topics.tell(f.t, { id: 'digest:k1', text: '群里有人问周报' });
+    await f.topics.tell(f.t, { id: 'digest:k1', text: '群里有人问周报' }, { digest: true });
     // The agent stays idle in the same state: no list shows it start or end a turn.
     for (let i = 0; i < 3; i++) {
       await f.runtimes.observe(f.m, await herdr.list());
@@ -116,7 +116,7 @@ test('digests that the agent never started on are not given again, and no COT op
     f.api.length = 0;
     f.rt.calls.length = 0;
     f.rt.stalled.push('a1');
-    await f.topics.tell(f.t, { id: 'digest:k1', text: '群里有人问周报' });
+    await f.topics.tell(f.t, { id: 'digest:k1', text: '群里有人问周报' }, { digest: true });
     await f.poll();
     await f.poll();
     assert.deepEqual(promptsTo(f, 'a1'), ['群里有人问周报']);

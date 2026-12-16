@@ -4,7 +4,8 @@ import { routeTask } from '../capabilities/task-routing.ts';
 import { handoffText } from '../sessions/handoff.ts';
 import { groupLabel } from './agent-start.ts';
 import { agentNameOf } from './agent-name.ts';
-import { messageInput, topicLabels } from './topics.ts';
+import { allEventTypes, messageInput, topicConsumer, topicLabels } from './topics.ts';
+import { askedLine, openedLine } from './topic-events.ts';
 import { keepFor } from './workspaces.ts';
 import {
   startableConfigs,
@@ -16,9 +17,9 @@ import {
 } from './agent-configs.ts';
 import { brief } from './notices.ts';
 import type { Store } from '../store/core.ts';
-import type { App, Binding, Pending, Topic } from '../store/state.ts';
+import type { App, Binding, Pending, Subscriber, Topic } from '../store/state.ts';
 import type { Routed } from '../capabilities/task-routing.ts';
-import type { Consumer, StartSpec } from '../sessions/session-types.ts';
+import type { Consumer, SessionEventType, SessionSpec, StartSpec } from '../sessions/session-types.ts';
 import type { Inbound, Message } from './inbound.ts';
 import type { Topics } from './topics.ts';
 
@@ -91,7 +92,8 @@ export class Lifecycle {
   // Open topic t, at the start of the topics, in its queue: the topic reads its session, and what waits for the session goes to it (see
   // handOn), after a stop of the control plane or the migration of the topics of before the session layer, whose session the topic has not
   // read yet. Then what the thread shows of the session follows what the session is now: the cards of requests that the session does not
-  // wait on expire, the reactions of messages that wait for nothing go, and a COT whose turn is over closes.
+  // wait on expire, a request that it waits on gets its card when it has none (one that Feishu refused before the stop, see
+  // RequestCards.opened), the reactions of messages that wait for nothing go, and a COT whose turn is over closes.
   settleOpen(t: Topic) {
     return this.#topics.queue(t, () => this.#settle(t));
   }
@@ -103,6 +105,7 @@ export class Lifecycle {
       const state = await this.#deps.sessions.get(t.session!);
       const waiting = new Set([...state.current, ...state.queued]);
       await this.#topics.requestCards.expireStale(t);
+      for (const r of state.requests) await this.#topics.requestCards.opened(t, r);
       for (const r of [...t.reactions]) {
         if (!waiting.has(messageInput(r.messageId))) await this.#topics.reactions.drop(t, r);
       }
@@ -112,13 +115,15 @@ export class Lifecycle {
     }
   }
 
-  // In the queue of topic t, whose session is session and open: the sessions that follow the topic subscribe (see subscribeWaiting), the
-  // messages that waited go to the session in order (see flush), and so does what Bridge had to tell the agent before the session layer
-  // (see Topic.carry), once.
+  // In the queue of topic t, whose session is session and open: who follows the topic follows the session (see subscribeFollowers), the
+  // messages that waited go to the session in order (see flush), and so does what was handed to the agent while the topic had no open
+  // session (see Topic.carry), once, each continuing what it continues.
   async #handOn(t: Topic, session: string) {
-    await this.#subscribeWaiting(t, session);
+    await this.#subscribeFollowers(t, session);
     await this.flush(t);
-    for (const input of t.carry ?? []) await this.#deps.sessions.send(session, input);
+    for (const { id, text, continues } of t.carry ?? []) {
+      await this.#deps.sessions.send(session, { id, text }, continues ? { continues } : {});
+    }
     if (t.carry) {
       delete t.carry;
       this.#store.save();
@@ -150,7 +155,14 @@ export class Lifecycle {
 
   // In the queue of topic t, which failed or ended: starts it again with msg, which waits until its session is open.
   restart(t: Topic, msg: Message, replyTo?: Consumer) {
-    this.#topics.update(t, { state: 'starting', error: '', pending: [pendingOf(msg, replyTo)] });
+    this.#topics.update(t, { pending: [pendingOf(msg, replyTo)] });
+    this.reopen(t);
+  }
+
+  // In the queue of topic t, which failed or ended: starts it again, on its conversation when it has one; what waits for it goes to its
+  // session once it is open (see handOn).
+  reopen(t: Topic) {
+    this.#topics.update(t, { state: 'starting', error: '' });
     delete t.endedAt;
     this.#store.save();
     this.#ensureStarted(t);
@@ -165,8 +177,10 @@ export class Lifecycle {
   // Starts the session of starting topic t, outside its queue, so that the messages that come meanwhile wait in pending rather than behind
   // a start that can take a minute: decides its project, branch and agent configuration once (see route), prepares its workspace (see
   // AgentSpecs.agentSpec), which prepares again the workspace of a topic that ended and whose workspace was removed, and opens the session,
-  // on the topic's conversation when it has one. The first session of a topic has the topic's id, so that the id that other agents read is
-  // the topic's; a later one gets an id of its own. Then the topic is open (see opened); a start that failed is told (see failed).
+  // on the topic's conversation when it has one, with the topic and its followers as consumers from its first event (see consumersOf). The
+  // first session of a topic has the topic's id, so that the id that other agents read is the topic's; a later one gets an id of its own
+  // (see openSession). Then the topic is open (see opened); a start that failed is told (see failed). A topic whose binding was removed
+  // while it started closes what the start opened, and is left to its cleanup (see cleanUp).
   async #start(t: Topic) {
     const b = this.#store.data.bindings.find((x) => x.id === t.bindingId);
     if (!b) return;
@@ -193,20 +207,71 @@ export class Lifecycle {
       }
       this.#topics.update(t, { cwd: spec.start.cwd, machineId: spec.machine });
       const start = t.conversation ? { ...spec.start, resume: t.conversation } : spec.start;
-      ({ session } = await this.#deps.sessions.open(
-        {
-          title: t.title,
-          labels: topicLabels(t.id),
-          agent: { machine: spec.machine, start },
-          idleExitAfter: idleExitMs,
-        },
-        t.session ? {} : { id: t.id },
-      ));
+      const agent = { machine: spec.machine, start };
+      session = await this.openSession(t, {
+        title: t.title,
+        labels: topicLabels(t.id),
+        agent,
+        idleExitAfter: idleExitMs,
+      });
     } catch (e) {
+      if (t.going) return;
       await this.#topics.queue(t, () => this.#failed(b, t, e));
       return;
     }
+    if (t.going) return this.#closeUnwanted(t, session);
     await this.#topics.queue(t, () => this.#opened(b, t, session, routed));
+  }
+
+  // Opens a session of topic t as spec, with the topic and those that follow it as consumers from its first event (see consumersOf), and
+  // resolves to its id; the resident opens its own with it too (see ResidentSessions). The first session of a topic has the id of the topic.
+  // When a session has that id already, it is the one that a start opened before a stop of the control plane cut it off from the topic's
+  // record, which the topic takes when it is open and labelled as the topic's; a session under that id that is not is left as it is, and
+  // the topic opens one with an id of its own.
+  async openSession(t: Topic, spec: SessionSpec) {
+    const consumers = await this.#consumersOf(t);
+    if (t.session) return (await this.#deps.sessions.open(spec, { consumers })).session;
+    try {
+      return (await this.#deps.sessions.open(spec, { id: t.id, consumers })).session;
+    } catch (e) {
+      if (e.code !== 'invalid_params') throw e;
+      const existing = await this.#deps.sessions.get(t.id).catch(() => undefined);
+      if (!existing) throw e;
+      if (existing.status !== 'closed' && existing.spec.labels?.topic === t.id) return existing.session;
+      return (await this.#deps.sessions.open(spec, { consumers })).session;
+    }
+  }
+
+  // The consumers of a session that topic t opens: the topic itself, for every event, and those that follow the topic (see Topic.subscribers).
+  // A follower session that ended takes nothing, and is left out.
+  async #consumersOf(t: Topic) {
+    const consumers: { consumer: Consumer; types: SessionEventType[] }[] = [
+      { consumer: { external: topicConsumer(t.id) }, types: allEventTypes },
+    ];
+    for (const follower of t.subscribers ?? []) {
+      const consumer = followerConsumer(follower);
+      if ('session' in consumer && !(await this.#isOpen(consumer.session))) continue;
+      consumers.push({ consumer, types: follower.types });
+    }
+    return consumers;
+  }
+
+  async #isOpen(session: string) {
+    try {
+      return (await this.#deps.sessions.get(session)).status !== 'closed';
+    } catch {
+      return false;
+    }
+  }
+
+  // Closes session, which the start of topic t opened after the binding of t was removed: nothing would close it otherwise. The cleanup of the
+  // topic goes on with the next tick (see tick).
+  async #closeUnwanted(t: Topic, session: string) {
+    try {
+      await this.#deps.sessions.close(session);
+    } catch (e) {
+      this.#store.log('话题清理', `${agentNameOf(t)}：未能关闭启动时打开的会话，${brief(e)}`, 'error');
+    }
   }
 
   // In the queue of topic t, whose start opened session: the topic is open, reads the session, and what waits for the session goes to it
@@ -223,25 +288,19 @@ export class Lifecycle {
     await this.#handOn(t, session);
   }
 
-  // Has the sessions that follow topic t subscribe to session, its session (see Topic.subscribers). The topic keeps them, so that a session
-  // that it opens later, on a message after its session closed, has them too; one whose session ended is dropped, since it takes nothing
-  // any more. Any other failure is logged: the subscriber hears nothing of this session, which goes on.
-  async #subscribeWaiting(t: Topic, session: string) {
-    const gone: string[] = [];
-    for (const s of t.subscribers ?? []) {
+  // Has those that follow topic t follow session, its session (see Topic.subscribers), as a session that the topic opens has them from its
+  // first event (see consumersOf); this is for a session that opened before, which may lack them. Subscribing again changes nothing. A
+  // follower that fails, as a background ask whose session ended, is logged and keeps its record: the topic outlives the sessions of both.
+  async #subscribeFollowers(t: Topic, session: string) {
+    for (const follower of t.subscribers ?? []) {
+      const consumer = followerConsumer(follower);
       try {
-        await this.#deps.sessions.subscribe(session, { session: s.session, ...(s.brief && { brief: true }) }, s.types);
+        await this.#deps.sessions.subscribe(session, consumer, follower.types);
       } catch (e) {
-        if (e.code === 'closed' || e.code === 'session_not_found') gone.push(s.session);
-        else
-          this.#store.log(
-            'Agent 会话',
-            `${agentNameOf(t)}：会话 ${s.session.slice(0, 8)} 没能订阅这个话题，${brief(e)}`,
-            'error',
-          );
+        if (e.code === 'closed' || e.code === 'session_not_found') continue;
+        this.#store.log('Agent 会话', `${agentNameOf(t)}：有一个关注这个话题的会话没能订阅，${brief(e)}`, 'error');
       }
     }
-    if (gone.length) this.#topics.update(t, { subscribers: t.subscribers!.filter((s) => !gone.includes(s.session)) });
   }
 
   // In the queue of open topic t: gives its session the messages that waited for it, in order, each leaving the list once it is given.
@@ -292,26 +351,28 @@ export class Lifecycle {
     return `机器 ${name} 暂时不在线，这条消息先留着，机器连上后会自动交给 Agent，不用重发。`;
   }
 
-  // Tells the sessions that wait for topic t, whose start failed with the notice text, that it could not start, as the session layer tells
-  // the consumers of an agent that could not start: those that subscribe to it once it is open (see Topic.subscribers) and those that a
-  // message that waited names. No session of the topic exists yet that could tell them.
+  // Tells those that wait for topic t, whose start failed with the notice text, that it could not start, as the session layer tells the
+  // consumers of an agent that could not start: those that follow how it goes (see Topic.subscribers) and those that a message that waited
+  // names, each once. No session of the topic exists yet that could tell them. A topic hears it as what another session hands it (see
+  // Topics.handOff), a background ask as an input of its session.
   async #tellUnstarted(t: Topic, pending: Pending[], text: string) {
-    const told = new Map<string, boolean>();
-    for (const s of t.subscribers ?? []) if (s.types.includes('failed')) told.set(s.session, Boolean(s.brief));
-    for (const msg of pending) {
-      if (msg.replyTo && 'session' in msg.replyTo) told.set(msg.replyTo.session, Boolean(msg.replyTo.brief));
-    }
     const failed = { type: 'failed' as const, inputs: [], reason: 'start_failed' as const };
-    for (const [session, isBrief] of told) {
-      const handed = handoffText({ title: t.title, id: t.id }, failed, { detail: text, brief: isBrief });
+    const input = (isBrief: boolean) => ({
+      id: `unstarted:${t.id}:${t.endedAt}`,
+      text: handoffText({ title: t.title, id: t.id }, failed, { detail: text, brief: isBrief })!,
+    });
+    const chat = this.#store.data.bindings.find((b) => b.id === t.bindingId)?.name ?? '';
+    for (const { consumer, brief: isBrief, asked } of waitersOf(t, pending)) {
       try {
-        await this.#deps.sessions.send(session, { id: `unstarted:${t.id}:${t.endedAt}`, text: handed! });
+        if ('external' in consumer) {
+          const line = asked ? askedLine(chat, t.title, false) : openedLine(isBrief ? undefined : t.title);
+          await this.#topics.handOff(consumer, { input: input(isBrief), continues: consumer.continues, line });
+        } else {
+          const continues = consumer.continues ? { continues: consumer.continues } : {};
+          await this.#deps.sessions.send(consumer.session, input(isBrief), continues);
+        }
       } catch (e) {
-        this.#store.log(
-          'Agent 会话',
-          `${agentNameOf(t)}：没能告诉会话 ${session.slice(0, 8)} 话题没有启动，${brief(e)}`,
-          'error',
-        );
+        this.#store.log('Agent 会话', `${agentNameOf(t)}：没能告诉等它的会话话题没有启动，${brief(e)}`, 'error');
       }
     }
   }
@@ -504,9 +565,11 @@ export class Lifecycle {
   // Cleans up topic t of a removed binding, outside its queue, so that a slow machine holds up nothing else: its session is closed and its
   // agent let go of in its terminal (see Sessions.close with release), the topic stops reading its sessions, its COT shows the run failed,
   // its reactions and cards go, its workspace and its attachments are removed, and then the record. What cannot be done now, as on a machine
-  // that is offline, is tried again (see tick and sweep). Never rejects.
+  // that is offline, is tried again (see tick and sweep). A topic whose start runs now is left to the next tick: the start may be preparing
+  // the workspace, and it closes what it opened once it sees the topic going (see start, and ResidentSessions.starting for the resident).
+  // Never rejects.
   async cleanUp(t: Topic) {
-    if (this.#cleaning.has(t.id)) return;
+    if (this.#cleaning.has(t.id) || this.#starting.has(t.id) || this.#topics.residentSessions.starting(t)) return;
     this.#cleaning.add(t.id);
     try {
       if (t.session && t.state === 'open') {
@@ -536,3 +599,34 @@ const beforeProjects = (t: Topic) => !t.routed && t.cwd !== undefined;
 
 // A message that waits for its topic's session, with the consumer of what comes of it.
 const pendingOf = (msg: Message, replyTo?: Consumer): Pending => ({ ...msg, ...(replyTo && { replyTo }) });
+
+// The consumer that follower names, as a session of its topic has it: a follower session that may not read the topic is brief there (see
+// handoffText). A topic follower writes its brief texts itself (see TopicEvents).
+function followerConsumer(follower: Subscriber): Consumer {
+  const { consumer } = follower;
+  if ('session' in consumer && follower.brief) return { ...consumer, brief: true };
+  return consumer;
+}
+
+// The consumers that wait for topic t, whose start failed with the messages pending that waited, each once: those that follow whether it
+// fails, briefly as their record says, and those that a message that waited names, which asked the topic (asked).
+function waitersOf(t: Topic, pending: Pending[]) {
+  const waiters: { consumer: Consumer; brief: boolean; asked: boolean }[] = [];
+  const add = (consumer: Consumer, isBrief: boolean, asked: boolean) => {
+    if (waiters.some((w) => sameConsumer(w.consumer, consumer))) return;
+    waiters.push({ consumer, brief: isBrief, asked });
+  };
+  for (const follower of t.subscribers ?? []) {
+    if (follower.types.includes('failed')) add(follower.consumer, Boolean(follower.brief), false);
+  }
+  for (const msg of pending) {
+    if (msg.replyTo) add(msg.replyTo, 'session' in msg.replyTo && Boolean(msg.replyTo.brief), true);
+  }
+  return waiters;
+}
+
+// Whether a and b are the same consumer: the same session, or the same external consumer.
+export function sameConsumer(a: Consumer, b: Consumer) {
+  if ('session' in a) return 'session' in b && a.session === b.session;
+  return 'external' in b && a.external === b.external;
+}

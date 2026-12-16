@@ -199,7 +199,7 @@ test('a schedule is added on a binding and is active at once, as the confirm car
     f.close();
   }
 });
-test('a schedule of mode into needs a topic of the binding that is running, as the confirm card path requires', async () => {
+test('a schedule of mode into needs a topic of the binding that takes messages, running or able to start again, as the confirm card path requires', async () => {
   const f = setupFixture();
   try {
     await f.send({ messageId: 'om_1', content: 'one' });
@@ -212,7 +212,9 @@ test('a schedule of mode into needs a topic of the binding that is running, as t
       });
     await refused({}, '话题不存在');
     await refused({ topicId: 'gone' }, '话题不存在');
+    // A topic that ended and that Bridge cannot start again, as one of before the projects.
     t.state = 'closed';
+    delete t.routed;
     await refused({ topicId: t.id }, '该话题当前没有运行中的 Agent 会话，不能添加发进这个话题的定时任务');
     t.state = 'open';
     const ok = await f.setup.answerSchedule({ ...fields, topicId: t.id });

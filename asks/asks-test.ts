@@ -9,12 +9,14 @@ import {
   assert,
   bash,
   coded,
+  cotPath,
   notice,
   refOf,
   replyOf,
   webapp,
 } from '../testing/fixtures.ts';
 import { waitingLines } from '../tasks/waiting-lines.ts';
+import { topicConsumer } from '../topics/topics.ts';
 import type { Topic } from '../store/state.ts';
 
 // Background asks: norn task ask without a chat, which a session of its own runs (see asks/asks.ts), over the polled runtime of the
@@ -236,6 +238,64 @@ test('the thread of the asking topic says that progress of a background ask, not
   }
 });
 
+// Records what the bots of fixture f post into the threads of topics from now on, as [message id, content], to tell which message a COT
+// opened under.
+function threadPosts(f: Fixture) {
+  const posts: [string, { card: object }][] = [];
+  const reply = f.topics.deps.reply;
+  f.topics.deps.reply = async (a, chatId, rootId, content) => {
+    const id = await reply(a, chatId, rootId, content);
+    posts.push([id, content as { card: object }]);
+    return id;
+  };
+  return posts;
+}
+// The messages that the COTs of the turns in fixture f opened under, in order.
+const cotOrigins = (f: Fixture) =>
+  f
+    .feishu()
+    .filter((o): o is { method: string; url: string; data: { origin_message_id: string } } =>
+      Boolean(o && typeof o === 'object' && 'url' in o && o.url === cotPath && o.method === 'POST'),
+    )
+    .map((o) => o.data.origin_message_id);
+
+test('a background ask that cannot start tells the asking topic, whose thread says that progress of it was given to the agent, and the COT of that turn opens under that line', async () => {
+  const f = await fixture();
+  try {
+    f.fake.fail.prepare = Error('磁盘满了');
+    const posts = threadPosts(f);
+    await askAway(f);
+    await free(f);
+    assert.deepEqual(
+      posts.map(([, content]) => content),
+      [notice(progressLine())],
+    );
+    assert.deepEqual(cotOrigins(f), [posts[0][0]]);
+  } finally {
+    f.close();
+  }
+});
+
+test('the reply of a background ask whose session closed before the asking agent was free still shows its line in the thread of the asking topic, with the COT of that turn under it', async () => {
+  const f = await fixture();
+  try {
+    const id = await askAway(f);
+    f.endTurn('a2', '结论：通过');
+    await f.poll();
+    await f.sessions.close(id);
+    await f.settle();
+    const posts = threadPosts(f);
+    await free(f);
+    assert.deepEqual(
+      posts.map(([, content]) => content),
+      [notice(replyLine())],
+    );
+    assert.deepEqual(cotOrigins(f), [posts[0][0]]);
+  } finally {
+    f.close();
+  }
+});
+
 test('what keeps a background ask from starting tells the asker once and leaves no session: no configuration online, a project that is gone, a workspace that cannot be prepared, an agent that cannot start or whose machine is offline; a prepared workspace is removed', async () => {
   // What the asker of ask id reads when the agent could not start, for the reason that detail matches.
   const startFailed = (id: string, detail: RegExp) =>
@@ -254,7 +314,7 @@ test('what keeps a background ask from starting tells the asker once and leaves 
       'a project that is gone',
       async (f) => {
         const { id } = await f.asks.ask({
-          asker: { session: f.t.session! },
+          asker: await f.topics.consumerOf(f.t),
           title: '评审 MR',
           text: '请评审 MR !12',
           binding: f.store.data.bindings.find((b) => b.id === 'dm')!,
@@ -462,18 +522,22 @@ test('a background ask goes on across a restart of the control plane: one cut in
   }
 });
 
-test('what comes back to an asking topic that was closed is dropped and starts nothing', async () => {
+test('what comes back to an asking topic whose session closed opens the topic again on a new session, whose agent gets it with the line in the thread', async () => {
   const f = await fixture();
   try {
     const id = await askAway(f);
     await f.sessions.close(f.t.session!);
     await f.settle();
     assert.equal(f.t.state, 'closed');
-    f.rt.calls.length = 0;
+    f.replies.length = 0;
     f.endTurn('a2', '结论：通过');
     await f.poll();
-    assert.deepEqual(f.prompts('a1'), []);
-    assert.equal(f.rt.calls.filter((c) => c[0] === 'start').length, 0);
+    assert.equal(f.t.state, 'open');
+    assert.deepEqual(f.prompts(refOf(f, f.t)), [fact(id, '回复了：\n结论：通过')]);
+    assert.deepEqual(
+      f.replies.map((r) => r[3]),
+      [notice(replyLine())],
+    );
     assert.equal(askOf(f, id).state, 'open');
   } finally {
     f.close();
@@ -648,12 +712,14 @@ test('background topics of before the update become asks: those in flight fail a
       ['m', 'a8'],
     ]);
     const shown = f.store.data.asks.map((a) => [a.id, a.state, a.asker, Boolean(a.releasing)]);
+    // The asking topic is named by its consumer, which outlives its sessions; a background topic that asked by the ask it became.
+    const asking = { external: topicConsumer(f.t.id) };
     assert.deepEqual(shown, [
-      ['bg-1', 'starting', { session: f.t.id }, false],
-      ['bg-2', 'closed', { session: f.t.id }, true],
-      ['bg-3', 'starting', { session: f.t.id }, false],
-      ['bg-4', 'closed', { session: f.t.id }, true],
-      ['bg-5', 'closed', { session: f.t.id }, false],
+      ['bg-1', 'starting', asking, false],
+      ['bg-2', 'closed', asking, true],
+      ['bg-3', 'starting', asking, false],
+      ['bg-4', 'closed', asking, true],
+      ['bg-5', 'closed', asking, false],
       ['bg-6', 'closed', { session: 'bg-1' }, true],
     ]);
     assert.deepEqual([askOf(f, 'bg-1').kind, askOf(f, 'bg-1').conversation], ['claude', 'ses-7']);

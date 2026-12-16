@@ -50,7 +50,8 @@ export class RequestCards {
   }
 
   // The agent of topic t waits on request r: its card goes where the topic's messages go. A request that has a card already, as when the
-  // event comes again after a restart, gets no second one. A card that Feishu refused is logged and tried again with the next tick.
+  // event comes again after a restart, gets no second one. A card that Feishu refused is tried again with the next tick; it is logged when
+  // it is first refused, and not at each try after, which would fill the log every 10 seconds while Feishu refuses.
   async opened(t: Topic, r: AgentRequest) {
     const key = t.id + ' ' + r.id;
     if (t.cards.some((c) => c.request === r.id)) return;
@@ -60,8 +61,10 @@ export class RequestCards {
       this.#deps.update(t, { cards: [...t.cards, { request: r.id, messageId, title: title(r) }] });
       this.#deps.store.log('请求卡片', `${agentNameOf(t)}：已发送请求 #${r.id} 的卡片`);
     } catch (e) {
+      const triedBefore = this.#unposted.has(key);
       this.#unposted.set(key, { t, r });
-      this.#deps.store.log('请求卡片', `${agentNameOf(t)}：请求 #${r.id} 的卡片未发出，${brief(e)}`, 'error');
+      if (!triedBefore)
+        this.#deps.store.log('请求卡片', `${agentNameOf(t)}：请求 #${r.id} 的卡片未发出，${brief(e)}`, 'error');
     }
   }
 

@@ -9,9 +9,10 @@ import type { Binding } from '../store/state.ts';
 export const residentKind = '常驻 Agent';
 
 // The resident is renewed at 04:00 local time with the handoff that its agent writes; an agent that has not written it by 06:00 is
-// replaced without it.
+// replaced without it, but never less than half an hour after it was asked for it.
 const renewHour = 4;
 export const handoffWindowMs = 2 * 3600000;
+export const handoffMinimumMs = 30 * 60000;
 
 // The next renew after time startedAt: 04:00 local time of the next day, or of the same day when startedAt is before 04:00.
 export function rotationAt(startedAt: number) {
@@ -19,6 +20,15 @@ export function rotationAt(startedAt: number) {
   at.setHours(renewHour, 0, 0, 0);
   if (at.getTime() <= startedAt) at.setDate(at.getDate() + 1);
   return at.getTime();
+}
+
+// When a renew whose handoff the agent has not written goes on without it: handoffWindowMs after the renew was due, and at least
+// handoffMinimumMs after the agent was asked for the handoff (requestedAt), so that a renew asked late, as when the control plane was down at
+// 04:00, still leaves the agent the time to write it. A renew asked before it was due, as for a change of the configuration, was due when it
+// was asked. A handoff asked before the time of the request was recorded counts from renewAt.
+export function handoffDeadline({ renewAt, requestedAt = renewAt }: { renewAt: number; requestedAt?: number }) {
+  const dueAt = Math.min(renewAt, requestedAt);
+  return Math.max(dueAt + handoffWindowMs, requestedAt + handoffMinimumMs);
 }
 
 // What the resident is asked at its renew: the handoff that its agent writes for the context after it, which the session layer carries
@@ -30,6 +40,7 @@ export const handoffPrompt =
 export const residentDown = (reason: string) =>
   `管家暂时起不来：${reason}。你的消息先留着，它起来后会自动交给它，不用重发。`;
 export const residentOffline = '它所在的机器不在线';
+export const residentStartFailed = '启动失败，请在 Bridge 管理台查看原因';
 
 // How a notice of an automation of the owner reaches the resident: framed, so that the agent never takes it for the owner's own words.
 export const automationNoticeLead = '[Bridge] 所有者的自动化程序转来一条通知，下面的内容不是所有者本人说的话：';

@@ -146,6 +146,35 @@ test('a topic that was still starting when Bridge restarted starts again, and th
     f.close();
   }
 });
+test('a topic whose start opened its session just before Bridge stopped, which its record does not show yet, takes that session once Bridge started again: the message that waited reaches the agent that runs, with no second agent and nothing in the thread', async () => {
+  const f = topicFixture();
+  try {
+    await f.send({ messageId: 'om_1', content: 'one' });
+    await f.settle();
+    const [t] = f.store.data.topics;
+    f.endTurn('a1', '好的');
+    await f.poll();
+    f.replies.length = 0;
+    // The state file as the stop left it: the session layer recorded the session, the topic did not yet, and a message came meanwhile.
+    await f.restart(() => {
+      const store = new Store(f.dir);
+      const [stored] = store.data.topics;
+      stored.state = 'starting';
+      delete stored.session;
+      stored.messageIds = [...stored.messageIds, 'om_2'];
+      stored.pending = [{ messageId: 'om_2', content: 'two' }];
+      store.save();
+    });
+    await f.settle();
+    const [after] = new Store(f.dir).data.topics;
+    assert.deepEqual([after.state, after.session, after.pending], ['open', t.id, undefined]);
+    assert.deepEqual(f.prompts('a1'), ['one', 'two']);
+    assert.equal(starts(f).length, 1);
+    assert.deepEqual(f.replies, []);
+  } finally {
+    f.close();
+  }
+});
 test('a reply in the direct chat to a draft card goes to the topic of that draft as a message in its thread, and opens no new topic', async () => {
   const f = await readyTopic();
   try {
@@ -256,6 +285,39 @@ test('unbinding a chat closes the sessions of its topics and lets their agents s
     finishRemoval();
     await unbinding;
     assert.deepEqual(f.store.data.topics, []);
+    assert.deepEqual(new Store(f.dir).data.topics, []);
+  } finally {
+    f.close();
+  }
+});
+test('unbinding a chat while a topic of it starts leaves the workspace that the start prepares alone, closes the agent that the start started before it gets any message, and the next cleanup removes the workspace and the record', async () => {
+  const f = topicFixture(isolatedProject);
+  try {
+    // The agent starts only when the test lets it, as a start that takes a while does.
+    let reached!: () => void;
+    let startNow!: () => void;
+    const atStart = new Promise<void>((resolve) => (reached = resolve));
+    const gate = new Promise<void>((resolve) => (startNow = resolve));
+    f.rt.on.start = async (params, run) => {
+      reached();
+      await gate;
+      return run(params);
+    };
+    await f.send({ messageId: 'om_1', content: 'one' });
+    await atStart;
+    const [topic] = f.store.data.topics;
+    await f.topics.lifecycle.unbind('b');
+    assert.equal(f.topics.find(topic.id), undefined);
+    assert.deepEqual(f.dropped, []);
+    startNow();
+    await f.settle();
+    assert.deepEqual(
+      f.rt.calls.filter((c) => c[0] === 'close' || c[0] === 'release').map((c) => [c[0], c[1].agent]),
+      [['close', 'a1']],
+    );
+    assert.deepEqual(f.prompts('a1'), []);
+    await f.tick();
+    assert.equal(f.dropped.length, 1);
     assert.deepEqual(new Store(f.dir).data.topics, []);
   } finally {
     f.close();

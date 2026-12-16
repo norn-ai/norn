@@ -325,6 +325,8 @@ test("取消 drops a submitted schedule, a mode into schedule goes into the agen
     await f.call('add', { ...weekdays930, mode: 'into', task: '再看一次' });
     const late = t!.proposal;
     await f.topics.lifecycle.end(t, '结束', 'Agent 会话已退出');
+    // A topic that Bridge can start again still takes the schedule (see Lifecycle.restarts); this one is of before the projects.
+    delete t.routed;
     assert.deepEqual(f.click(late!.id, 'confirm'), {
       toast: { type: 'error', content: '没有生效：该话题当前没有运行中的 Agent 会话，不能添加发进这个话题的定时任务' },
     });

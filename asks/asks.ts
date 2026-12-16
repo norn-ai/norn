@@ -3,10 +3,11 @@ import { handoffText } from '../sessions/handoff.ts';
 import { routeTask } from '../capabilities/task-routing.ts';
 import { chosenConfig, chosenConfigText, startableConfigs } from '../topics/agent-configs.ts';
 import { askerTag, otherAgentTag } from '../topics/topics.ts';
-import { idleExitMs } from '../topics/lifecycle.ts';
+import { idleExitMs, sameConsumer } from '../topics/lifecycle.ts';
+import { backgroundLine } from '../topics/topic-events.ts';
 import { sessionWords, statusWords, taskWords } from '../topics/opened-topics.ts';
 import type { Store } from '../store/core.ts';
-import type { Ask, Asker, Binding, Machine, Person, Topic } from '../store/state.ts';
+import type { Ask, Binding, Machine, Person, Topic } from '../store/state.ts';
 import type { Sessions } from '../sessions/sessions.ts';
 import type {
   AgentRequest,
@@ -28,7 +29,8 @@ import type { BlockedWait, UnansweredAsk } from '../tasks/waiting.ts';
 // session that names who sent it as its consumer, so that every outcome of it reaches that agent: a reply, a turn that ended without one, a
 // failure, an agent that waits in its terminal or on a request, a machine that is offline.
 //
-// Who asks is a session, the agent of a topic or of another ask, which gets the outcomes from the session layer as inputs of its own.
+// Who asks is a topic, which reads the outcomes under its consumer and hands them to its agent (see Topics.consumerOf), or another ask, whose
+// session gets them from the session layer as inputs of its own.
 //
 // The command answers before the agent is ready, with the id that every outcome names, so the time before the session exists (routing, the
 // workspace, the start of the agent) is this plugin's: a failure there, or a restart that cut it, tells the asker in the same words that the
@@ -55,8 +57,6 @@ const logKind = '后台调用';
 
 const brief = (e: Error | undefined) => publicText(e?.message).split('\n')[0].slice(0, 200);
 const short = (ask: Ask) => ask.id.slice(0, 8);
-// Whether a and b are the same asker.
-export const sameAsker = (a: Asker | undefined, b: Asker) => a !== undefined && a.session === b.session;
 
 // What command, norn message or norn schedule, tells the agent of an ask: they show cards in a Feishu thread for the owner to decide on, and
 // an ask has none. What it has goes into its reply, which reaches who asked.
@@ -88,7 +88,7 @@ function statusOf(ask: Ask, session: SessionState | undefined) {
 // What ask asks: who asks, the title and the text of the request, the binding of the owner's direct chat that routes it, the opener of the
 // asker, and the project and the agent configuration that the request named, if it did.
 export type AskRequest = {
-  asker: Asker;
+  asker: Consumer;
   title: string;
   text: string;
   binding: Binding;
@@ -103,7 +103,7 @@ type Deps = {
     'open' | 'send' | 'subscribe' | 'consume' | 'forget' | 'get' | 'close' | 'holding' | 'settled' | 'asConsumer'
   >;
   agents: Pick<AgentSpecs, 'agentSpec' | 'removeWorkspace'>;
-  topics: Pick<Topics, 'topicOfSession'>;
+  topics: Pick<Topics, 'topicOfConsumer' | 'handOff'>;
   askModel: AskModel;
   online: (m: Machine) => boolean;
   now?: () => number;
@@ -158,7 +158,7 @@ export class Asks {
   }
 
   // Records a background ask of request and starts it in its queue (see begin); resolves to the ask, whose id the asker uses from then on,
-  // before its agent is ready. A session asker continues what its agent works on as it asks (see askerNow).
+  // before its agent is ready. The asker continues what its agent works on as it asks (see askerNow).
   async ask(request: AskRequest): Promise<Ask> {
     const id = uuid();
     const now = this.#now();
@@ -194,13 +194,13 @@ export class Asks {
   // Gives text to the agent of the ask with id id, as a message of caller, which gets its outcome; tagged as from the agent that asked first
   // when caller is that one, else with title, the title of the caller's own topic. Rejects, with what to tell the agent, while the ask starts
   // and once it ended.
-  async continue(id: string, from: Asker, title: string, text: string) {
+  async continue(id: string, from: Consumer, title: string, text: string) {
     const ask = this.find(id);
     if (!ask) throw Error(`没有这个后台会话：${id}`);
     if (ask.state === 'starting') throw Error(`后台会话「${ask.title}」还在启动，等它回复以后再接着说`);
     if (ask.state !== 'open')
       throw Error(`后台会话「${ask.title}」已经结束，不能接着说；需要的话用 norn task ask 重新提`);
-    const tag = sameAsker(ask.asker, from) ? askerTag : otherAgentTag(title);
+    const tag = ask.asker && sameConsumer(ask.asker, from) ? askerTag : otherAgentTag(title);
     const caller = await this.#askerNow(from);
     const input = uuid();
     // Recorded before the input goes in, so that its outcome finds whom it is for.
@@ -209,7 +209,7 @@ export class Asks {
     ask.lastInputAt = this.#now();
     this.#store.save();
     try {
-      await this.#deps.sessions.send(id, { id: input, text: `${tag} ${text}` }, { replyTo: this.#replyTo(caller) });
+      await this.#deps.sessions.send(id, { id: input, text: `${tag} ${text}` }, { replyTo: caller });
     } catch (e) {
       delete ask.askers[input];
       ask.unanswered = ask.unanswered.filter((waiting) => waiting !== input);
@@ -242,7 +242,7 @@ export class Asks {
     const items: UnansweredAsk[] = [];
     for (const ask of this.#store.data.asks) {
       if (ask.state !== 'starting' && ask.state !== 'open') continue;
-      const askers = await this.#places(
+      const askers = this.#places(
         ask.unanswered.map((input) => ask.askers[input]).filter((asker) => asker !== undefined),
       );
       if (!askers.length) continue;
@@ -252,23 +252,22 @@ export class Asks {
     return items;
   }
 
-  // The askers that are still there, each once, as the asks or the topics whose sessions they are: an ask while it is open, a topic while
-  // that session is its open one.
-  async #places(askers: Asker[]) {
+  // The askers that are still there, each once, as the asks or the topics that they are: an ask while it starts or is open, and a topic while
+  // its binding is there, since what comes for it opens it again when its session closed (see Topics.handOff).
+  #places(askers: Consumer[]) {
     const places: (Topic | Ask)[] = [];
     for (const asker of askers) {
-      const place = await this.#placeOf(asker.session);
+      const place = this.#placeOf(asker);
       if (place && !places.includes(place)) places.push(place);
     }
     return places;
   }
 
-  // The open ask or the open topic whose session is session, or nothing.
-  async #placeOf(session: string): Promise<Topic | Ask | undefined> {
-    const ask = this.#store.data.asks.find((a) => a.id === session);
-    if (ask) return ['starting', 'open'].includes(ask.state) ? ask : undefined;
-    const topic = await this.#deps.topics.topicOfSession(session);
-    return topic?.state === 'open' && topic.session === session ? topic : undefined;
+  // The ask that starts or is open, or the topic, that asker is, or nothing.
+  #placeOf(asker: Consumer): Topic | Ask | undefined {
+    if ('external' in asker) return this.#deps.topics.topicOfConsumer(asker);
+    const ask = this.find(asker.session);
+    return ask && ['starting', 'open'].includes(ask.state) ? ask : undefined;
   }
 
   // The ask with id id as norn task agents lists its agent: its title, and how the job stands, by the latest report of its session.
@@ -320,7 +319,7 @@ export class Asks {
       views.push({
         id: ask.id,
         title: ask.title,
-        askerTitle: await this.#askerTitle(ask.asker),
+        askerTitle: this.#askerTitle(ask.asker),
         bindingId: ask.bindingId,
         state: ask.state,
         ...(ask.error && { error: ask.error }),
@@ -334,10 +333,11 @@ export class Asks {
     return views;
   }
 
-  // The title of the ask or the topic whose session asker is, while it is there.
-  async #askerTitle(asker: Asker | undefined) {
+  // The title of the ask or the topic that asker is, while it is there.
+  #askerTitle(asker: Consumer | undefined) {
     if (!asker) return undefined;
-    return (this.find(asker.session) ?? (await this.#deps.topics.topicOfSession(asker.session)))?.title;
+    if ('external' in asker) return this.#deps.topics.topicOfConsumer(asker)?.title;
+    return this.find(asker.session)?.title;
   }
 
   // Every 10 seconds: closes the asks whose session saw nothing for askLifetimeMs, and releases what the asks that ended still hold. Never
@@ -442,8 +442,8 @@ export class Asks {
   async #handOver(ask: Ask) {
     try {
       await this.#deps.sessions.subscribe(ask.id, { external: consumerOf(ask.id) }, consumedTypes);
-      const replyTo = this.#replyTo(ask.asker!);
-      await this.#deps.sessions.send(ask.id, { id: ask.id, text: `${askerTag} ${ask.text ?? ''}` }, { replyTo });
+      const text = `${askerTag} ${ask.text ?? ''}`;
+      await this.#deps.sessions.send(ask.id, { id: ask.id, text }, { replyTo: ask.asker! });
     } catch (e) {
       return this.#fail(ask, brief(e));
     }
@@ -453,19 +453,13 @@ export class Asks {
     this.#read(ask);
   }
 
-  // The consumer that the inputs of asker name: its session, continuing what it continued as it asked (see askerNow).
-  #replyTo(asker: Asker): Consumer {
-    return { session: asker.session, ...(asker.continues && { continues: asker.continues }) };
-  }
-
-  // Asker as it asks now: a session continues the inputs that its agent works on (see Sessions.asConsumer), taken when its agent asks,
-  // since the ask reaches the session layer only once it started, when that turn may have ended. A session that is gone continues nothing.
-  async #askerNow(asker: Asker): Promise<Asker> {
+  // Asker as it asks now: the session of another ask continues the inputs that its agent works on (see Sessions.asConsumer), taken when its
+  // agent asks, since the ask reaches the session layer only once it started, when that turn may have ended. A session that is gone
+  // continues nothing. A topic comes as it asks (see Topics.consumerOf).
+  async #askerNow(asker: Consumer): Promise<Consumer> {
+    if ('external' in asker) return asker;
     try {
-      const consumer = await this.#deps.sessions.asConsumer(asker.session);
-      return 'session' in consumer && consumer.continues
-        ? { session: asker.session, continues: consumer.continues }
-        : asker;
+      return await this.#deps.sessions.asConsumer(asker.session);
     } catch (e) {
       if (e.code === 'session_not_found') return asker;
       throw e;
@@ -491,17 +485,24 @@ export class Asks {
     this.#store.log(logKind, `后台会话「${ask.title}」（${short(ask)}）没能启动，${detail}`, 'error');
     const event = { type: 'failed' as const, inputs: [ask.id], reason: 'start_failed' as const };
     const text = handoffText({ title: ask.title, id: ask.id }, event, { detail })!;
-    for (const [input, asker] of askers) await this.#tell(ask, asker, `${input}:start`, text);
+    for (const [input, asker] of askers) await this.#tellUnstarted(ask, asker, input, text);
     await this.#stopReading(ask);
     await this.#closeSession(ask);
     this.#releaseDue();
   }
 
-  // Tells asker text about ask, which is not a reply, as an input of its session under an id that makes the same telling once and that names
-  // it as the session layer names what happened besides replies (see Sessions).
-  async #tell(ask: Ask, asker: Asker, id: string, text: string) {
+  // Tells asker, who gave input to ask, that the agent could not start for it, with text, under an id of this plugin that makes the same
+  // telling once, continuing what the asker continued as it asked: a topic as what another session hands it (see Topics.handOff), with the
+  // line of its thread, and another ask as an input of its session.
+  async #tellUnstarted(ask: Ask, asker: Consumer, input: string, text: string) {
+    const told = { id: `ask-unstarted:${ask.id}:${input}`, text };
     try {
-      await this.#deps.sessions.send(asker.session, { id: `event:${ask.id}:${id}`, text });
+      if ('external' in asker) {
+        const line = backgroundLine(ask.title, false);
+        await this.#deps.topics.handOff(asker, { input: told, continues: asker.continues, line });
+      } else {
+        await this.#deps.sessions.send(asker.session, told, asker.continues ? { continues: asker.continues } : {});
+      }
     } catch (e) {
       this.#store.log(logKind, `后台会话「${ask.title}」（${short(ask)}）的结果没有交给提请求的会话，${brief(e)}`);
     }

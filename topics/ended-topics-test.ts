@@ -6,6 +6,9 @@ import {
   assert,
   type Card,
   coded,
+  notice,
+  refOf,
+  residentFixture,
   startCommands,
   topicFixture,
   type TopicOptions,
@@ -203,6 +206,77 @@ test('a conversation that cannot be resumed gives way to a new one, and the mess
     } finally {
       f.close();
     }
+  }
+});
+
+// What a thread or the direct chat of the resident hears when the agent could not go on with its conversation.
+const resumeFailed = notice('未能恢复之前的 Agent 会话，已启动新的会话');
+
+test('a topic that opens again but whose agent cannot go on with its conversation tells the thread once, and goes on with the conversation that its new agent reports: the client finds no conversation to resume, or the start that resumes fails', async () => {
+  const cases: [string, (f: Awaited<ReturnType<typeof endedTopic>>) => void][] = [
+    ['the client finds no conversation to resume', () => {}],
+    [
+      'the start that resumes fails',
+      (f) => {
+        f.fake.sessions = ['s-1'];
+        f.rt.on.start = () => {
+          throw coded('timed_out', 'timed out waiting for agent startup');
+        };
+      },
+    ],
+  ];
+  for (const [what, happens] of cases) {
+    const f = await endedTopic({ conversation: 's-1' });
+    try {
+      happens(f);
+      await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
+      await f.settle();
+      assert.deepEqual(
+        f.replies.map((r) => r[3]),
+        [resumeFailed],
+        what,
+      );
+      assert.deepEqual(promptsOfAgent(f, 'a2'), ['接着做'], what);
+      // The new agent reports its conversation; the next time the topic opens, it resumes that one.
+      f.agentOf('a2').session = 's-2';
+      await f.poll();
+      await f.sessions.close(f.t.session!);
+      await f.settle();
+      f.fake.sessions = ['s-2'];
+      f.launched.length = 0;
+      await f.send({ messageId: 'om_3', rootId: 'om_1', content: '再接着做' });
+      await f.settle();
+      assert.deepEqual(resumes(f), ['s-2'], what);
+      assert.equal(f.replies.filter((r) => JSON.stringify(r[3]) === JSON.stringify(resumeFailed)).length, 1, what);
+    } finally {
+      f.close();
+    }
+  }
+});
+
+test('a resident whose agent cannot go on with its conversation after it exited tells the direct chat once', async () => {
+  const f = residentFixture();
+  try {
+    await f.send({ messageId: 'om_1', content: '帮我看看今天的日程' });
+    await f.settle();
+    const t = f.store.data.topics[0];
+    const ref = refOf(f, t);
+    f.agentOf(ref).session = 's-1';
+    f.endTurn(ref, '好的');
+    await f.poll();
+    // The agent is gone from its machine, and the client does not have its conversation any more.
+    f.rt.agents = [];
+    await f.poll();
+    f.posted.length = 0;
+    f.quotes.length = 0;
+    await f.send({ messageId: 'om_2', content: '还在吗' });
+    await f.settle();
+    const told = [...f.posted.map((p) => p[2]), ...f.quotes.map((q) => q[3])].filter(
+      (content) => JSON.stringify(content) === JSON.stringify(resumeFailed),
+    );
+    assert.equal(told.length, 1);
+  } finally {
+    f.close();
   }
 });
 

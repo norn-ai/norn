@@ -58,7 +58,6 @@ async function commandsFixture() {
   const roots: string[] = [];
   const tasks = new AgentTasks(f.store, {
     topics: f.topics,
-    lifecycle: f.topics.lifecycle,
     adoption: f.topics.adoption,
     views: topicViewsOf(f),
     tasks: f.tasks,

@@ -264,6 +264,48 @@ test('a card that Feishu refused is posted once Feishu accepts again, and only o
     f.close();
   }
 });
+test('a card that Feishu keeps refusing shows once in the log, however often it is tried again', async () => {
+  const f = await requestTopic(bash);
+  try {
+    f.topics.deps.reply = async () => {
+      throw Error('飞书未连接');
+    };
+    await f.waitOn();
+    for (let i = 0; i < 3; i++) await f.tick();
+    assert.deepEqual(f.cards(), []);
+    assert.deepEqual(
+      f.store.data.logs.filter((l) => l.kind === '请求卡片').map((l) => l.level),
+      ['error'],
+    );
+  } finally {
+    f.close();
+  }
+});
+test('a card that Feishu refused before Bridge restarted is posted once Bridge started again, as the agent still waits on its request', async () => {
+  const f = await requestTopic(bash);
+  try {
+    const reply = f.topics.deps.reply;
+    let refuse = true;
+    f.topics.deps.reply = async (...args) => {
+      if (refuse) throw Error('飞书未连接');
+      return reply(...args);
+    };
+    await f.waitOn();
+    assert.deepEqual(f.cards(), []);
+    // Feishu accepts again by the time Bridge starts again, which forgot what it was to post again.
+    await f.restart(() => (refuse = false));
+    assert.equal(f.cards().length, 1);
+    assert.deepEqual(
+      f.records().map((c) => [c.request, c.title]),
+      [['1', '权限确认 · Bash']],
+    );
+    await f.tick();
+    await f.poll();
+    assert.equal(f.cards().length, 1);
+  } finally {
+    f.close();
+  }
+});
 test('a request that closes while its card waits to be posted again gets no card', async () => {
   const f = await requestTopic(bash);
   try {

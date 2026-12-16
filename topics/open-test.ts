@@ -341,6 +341,64 @@ test('an opened topic whose session closes tells the opening topic that it close
     f.close();
   }
 });
+test('an opening topic whose session closed and that opened again on a new session hears how the topic it opened goes', async () => {
+  const f = await openerFixture();
+  try {
+    const t = await f.open({ chat: '个人助手' });
+    await f.sessions.close(f.t.session!);
+    await f.settle();
+    await f.send({ messageId: 'om_again', rootId: f.t.rootId, content: '接着来' });
+    await f.settle();
+    const opener = refOf(f, f.t);
+    f.endTurn(opener);
+    await f.poll();
+    await f.poll();
+    await f.api.call(f.m, 'end', { agent: refOf(f, t), outcome: 'achieved', reason: '登录页已修好' });
+    await f.poll();
+    assert.equal(promptsTo(f, opener).at(-1), named(t, '报告了结果：已完成。登录页已修好'));
+  } finally {
+    f.close();
+  }
+});
+test('an opening topic whose session aged out opens again for how the topic it opened goes, and its agent gets it on its conversation', async () => {
+  const f = await openerFixture();
+  try {
+    const t = await f.open({ chat: '个人助手' });
+    f.later(8 * 24 * 3600000);
+    // The opened topic is still at work, and the opening one did nothing for a week.
+    await f.send({ messageId: 'om_more', rootId: t.rootId, content: '还在修吗' });
+    await f.settle();
+    await f.topics.lifecycle.sweep();
+    await f.settle();
+    assert.deepEqual([f.t.state, t.state], ['closed', 'open']);
+    await f.api.call(f.m, 'end', { agent: refOf(f, t), outcome: 'achieved', reason: '登录页已修好' });
+    await f.poll();
+    assert.equal(f.t.state, 'open');
+    assert.deepEqual(promptsTo(f, refOf(f, f.t)), [named(t, '报告了结果：已完成。登录页已修好')]);
+  } finally {
+    f.close();
+  }
+});
+test('the line in the thread of the opening topic for how a topic that it opened in a chat it may not read goes names nothing of that topic, also when the session of that topic closed before the turn took it', async () => {
+  const f = await openerFixture();
+  try {
+    const t = await f.open({ title: '私下的事' });
+    await keepOpenerWorking(f);
+    await f.api.call(f.m, 'end', { agent: refOf(f, t), outcome: 'achieved', reason: '已经替所有者请好假' });
+    await f.poll();
+    await f.sessions.close(t.session!);
+    await f.settle();
+    f.replies.length = 0;
+    await freeOpener(f);
+    assert.ok(handedOver(f).includes(unnamed(t, '已经结束。')), handedOver(f));
+    assert.deepEqual(
+      f.replies.filter((r) => r[1] === 'oc_1').map((r) => r[3]),
+      [notice('已把另一个聊天里开的话题的进展交给 Agent')],
+    );
+  } finally {
+    f.close();
+  }
+});
 test('an opened topic that cannot start tells the opening topic why, in the same chat', async () => {
   const f = await openerFixture();
   try {

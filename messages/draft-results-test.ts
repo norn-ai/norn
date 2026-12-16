@@ -9,6 +9,7 @@ import type { NormalizedMessage } from '@larksuite/channel';
 import {
   allowed,
   assert,
+  cotLog,
   loose,
   noJudgments,
   promptsTo,
@@ -184,6 +185,14 @@ test('draft results reach both a normal topic and a resident session without dig
   const work = residentFixture({});
   try {
     const [topic, ref] = await freeTopic(work, '起草一条回复');
+    // What the bot posts in the thread from now on, as [message id, content], to tell which message the COT of the turn opens under.
+    const posted: [string, string][] = [];
+    const reply = work.topics.deps.reply;
+    work.topics.deps.reply = async (...args) => {
+      const id = await reply(...args);
+      posted.push([id, JSON.stringify(args[3])]);
+      return id;
+    };
     await judgingMessages(work).tell(topic, deliveryOf('del-work-1'), 'confirmed');
     await work.poll();
     const prompt = promptsTo(work, ref).at(-1)!;
@@ -193,6 +202,13 @@ test('draft results reach both a normal topic and a resident session without dig
     const lastReplyCard = JSON.stringify(work.replies.at(-1)?.[3]);
     assert.ok(lastReplyCard.includes('已把草稿的处理结果交给 Agent'));
     assert.ok(!lastReplyCard.includes('新消息摘要'));
+    const [line] = posted.find(([, content]) => content.includes('已把草稿的处理结果交给 Agent'))!;
+    assert.deepEqual(
+      cotLog(work)
+        .filter((c) => c[0] === 'create')
+        .at(-1),
+      ['create', line],
+    );
   } finally {
     work.close();
   }
@@ -267,8 +283,8 @@ test('draft results and other things that wait for a busy agent are all given to
     // A draft result, two digests and another draft result come while the agent works, then twelve more draft results, more than the
     // ten that the queue of before the session layer kept.
     await messages.tell(topic, deliveryOf('d1'), 'confirmed');
-    await work.topics.tell(topic, { id: 'digest:1', text: '张三：收到，我们按这个改' });
-    await work.topics.tell(topic, { id: 'digest:2', text: '李四：补充一下接口字段' });
+    await work.topics.tell(topic, { id: 'digest:1', text: '张三：收到，我们按这个改' }, { digest: true });
+    await work.topics.tell(topic, { id: 'digest:2', text: '李四：补充一下接口字段' }, { digest: true });
     await messages.tell(topic, deliveryOf('d2'), 'dropped');
     for (let i = 1; i <= 12; i++) await messages.tell(topic, deliveryOf(`ov-${i}`), 'edited');
     await work.poll();

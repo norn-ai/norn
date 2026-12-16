@@ -1,26 +1,26 @@
-import { failureWords } from '../sessions/handoff.ts';
+import { failureWords, handoffText } from '../sessions/handoff.ts';
 import { notice } from '../feishu/message-cards.ts';
 import { threadSinkName } from './thread-sink.ts';
 import { agentNameOf } from './agent-name.ts';
 import { adoptedGone } from './lifecycle.ts';
-import { messageOfInput, pluginLabel } from './topics.ts';
+import { messageOfInput, pluginLabel, topicConsumer } from './topics.ts';
 import { brief } from './notices.ts';
 import type { Store } from '../store/core.ts';
 import type { Topic } from '../store/state.ts';
-import type { Handoff, SessionEvent } from '../sessions/session-types.ts';
+import type { SessionEvent, SessionState, StuckReason } from '../sessions/session-types.ts';
 import type { Topics } from './topics.ts';
 
-// The prefixes of the ids of the inputs that Bridge gives the agent of a topic besides the messages of the thread (msg:<message id>): what a
-// trusted caller hands it (see ApiDigests), the outcome of a draft (see Messages.tell), and what another session hands it, from a background
-// ask that failed (event:<ask>:<input>, see Asks) or from a topic that could not start (unstarted:<topic>:<time>, see Lifecycle). What the
-// session layer hands on says where it comes from on turn.started (see Handoff).
-const digestPrefix = 'digest:';
-const draftPrefix = 'draft-';
-const handOffPrefixes = ['event:', 'unstarted:'];
-
-// The line in a thread that says what Bridge handed the agent in a turn, which people read: digests, the outcome of drafts.
+// The lines in a thread that say what was handed to the agent of its topic in a turn, which people read (see Topic.given): digests, counted,
+// and what came of another session: the progress of a topic that the agent opened, which names that topic only where the thread may read
+// it (title), what came of a topic that it asked, and what came of a session that is no topic, such as a background ask; each says reply
+// when a reply was handed (replied), else progress.
 const digestsLine = (count: number) => `助手转来 ${count} 份相关的新消息摘要，已交给 Agent`;
-const draftLine = '已把草稿的处理结果交给 Agent';
+export const openedLine = (title: string | undefined) =>
+  title === undefined ? '已把另一个聊天里开的话题的进展交给 Agent' : `已把话题「${title}」的进展交给 Agent`;
+export const askedLine = (chat: string, title: string, replied: boolean) =>
+  `已把「${chat}」话题「${title}」的${replied ? '回复' : '进展'}交给 Agent`;
+export const backgroundLine = (title: string, replied: boolean) =>
+  `已把后台话题「${title}」的${replied ? '回复' : '进展'}交给 Agent`;
 // What a thread hears when the agent of its topic waits in its terminal, which Feishu cannot answer.
 const stuckLine = (t: Topic) => `Agent ${agentNameOf(t)} 正在终端里等待操作，请到终端里打开它处理`;
 // What a thread hears when a message of a person could not reach the agent: that it never started on it, or why.
@@ -28,17 +28,14 @@ const failedLine = (t: Topic, reason: keyof typeof failureWords) =>
   reason === 'not_delivered'
     ? `Agent ${agentNameOf(t)} 没有开始处理这条消息，可能没有收到。它一直没有回复的话，请重发这条消息`
     : `消息没有发给 Agent：${failureWords[reason]}`;
+// What a thread hears when the agent of its topic could not go on with its conversation and started on a new one.
+const resumeFailedLine = '未能恢复之前的 Agent 会话，已启动新的会话';
 
-// The session that an input of another session comes from, by its id (see handOffPrefixes).
-function sourceOf(input: string) {
-  const prefix = handOffPrefixes.find((p) => input.startsWith(p));
-  return prefix && input.slice(prefix.length).split(':')[0];
-}
-
-// What a topic does with the events of its session, in the topic's queue (see Topics.follow): the thread shows the turns, the replies, the
-// requests and what goes wrong, and the task log keeps the replies and the end (see docs/topics.md). Events of an earlier session of the
-// topic are left as they are. Never rejects: what Feishu refuses is logged, since an event whose handling fails would be read again and
-// again (see Sessions.consume).
+// What a topic does with what it reads under its consumer (see Topics.follow), in the topic's queue. The events of its session: the thread
+// shows the turns, the replies, the requests and what goes wrong, and the task log keeps the replies and the end (see docs/topics.md). The
+// events of other sessions that are addressed to the topic, as the outcomes of what its agent asked or how a topic that it follows goes,
+// are handed to its agent (see handOff). Events of an earlier session of the topic are left as they are. Never rejects: what Feishu
+// refuses is logged, since an event whose handling fails would be read again and again (see Sessions.consume).
 export class TopicEvents {
   #store: Store;
   #topics: Topics;
@@ -49,9 +46,17 @@ export class TopicEvents {
   }
 
   async handle(t: Topic, event: SessionEvent) {
-    if (t.going || event.session !== t.session) return;
+    if (t.going) return;
     try {
-      await this.#handle(t, event);
+      if (event.session === t.session) return await this.#handle(t, event);
+      const source = await this.#sessionOf(event.session);
+      if (source && isOfTopic(source, t)) {
+        // A session of t that it has not recorded yet, whose start is under way (its first events, as resume.failed, come as it opens), is
+        // its own; one that closed is an earlier session of t.
+        if (source.status !== 'closed') return await this.#handle(t, event);
+        return;
+      }
+      await this.#handOff(t, event, source);
     } catch (e) {
       this.#store.log('话题通知', `${agentNameOf(t)}：${event.type} 没有处理完，${brief(e)}`, 'error');
     }
@@ -61,7 +66,7 @@ export class TopicEvents {
     const topics = this.#topics;
     switch (event.type) {
       case 'turn.started':
-        return this.#turnStarted(t, event.inputs, event.handoffs ?? {});
+        return this.#turnStarted(t, event.inputs);
       case 'reply':
         return this.#reply(t, event.text, event.truncated);
       case 'tool':
@@ -73,8 +78,6 @@ export class TopicEvents {
         await topics.requestCards.closed(t, event.request);
         return topics.cot.waiting(t, t.cards.length > 0);
       case 'stuck':
-        // Only a session opened with startRetryAfter waits on a start that failed, and no topic opens one so far.
-        if (event.reason === 'start_failed') return;
         return this.#stuck(t, event.reason);
       case 'turn.ended':
         await topics.cot.done(t);
@@ -87,6 +90,11 @@ export class TopicEvents {
         return this.#failed(t, event.inputs, event.reason);
       case 'ended':
         return topics.update(t, { endReport: { achieved: event.achieved, summary: event.summary } });
+      case 'resume.failed':
+        return topics.notify(t, resumeFailedLine);
+      case 'renewed':
+        if (t.resident) await topics.residentSessions.renewed(t, event.cursor);
+        return;
       case 'closed':
         await this.#finish(t);
         return this.#closed(t);
@@ -95,31 +103,83 @@ export class TopicEvents {
     }
   }
 
-  // A turn of the agent of topic t started with inputs. The thread hears what Bridge handed the agent besides its messages, and the COT of
+  // The session with id id as the session layer has it, or nothing once it is gone.
+  async #sessionOf(id: string): Promise<SessionState | undefined> {
+    try {
+      return await this.#topics.sessions.get(id);
+    } catch {
+      return undefined;
+    }
+  }
+
+  // Event of session source, another session than those of topic t, which the topic reads under its consumer (see Topics.consumerOf): an
+  // outcome of an input that named the topic (for), or an event of a topic that it follows. Its agent gets it as the session layer writes
+  // what it hands on (see handoffText), under an id of the topics plugin, continuing the inputs that the outcome continues, and the thread
+  // shows a line for it once a turn takes it, which is decided now, so that it never depends on the source being there then (see Topic.given).
+  // An outcome is written in full, since only what the topic's agent asked comes back as one; so is a reply of a topic that the agent asked
+  // in a chat, which it follows for its replies. Any other event is of a topic that the agent opened, and is written briefly when the
+  // record of that topic says so for this topic, or when the record is gone. An event of a session that is gone is dropped.
+  async #handOff(t: Topic, event: SessionEvent, source: SessionState | undefined) {
+    if (!source) {
+      this.#store.log('话题转交', `${agentNameOf(t)}：${event.type} 来自已经不在的会话，没有转交`);
+      return;
+    }
+    const from = this.#topicOf(source);
+    const replied = event.type === 'reply';
+    const opened = event.for === undefined && !replied;
+    const isBrief = opened && this.#briefFor(t, source, from);
+    const text = handoffText({ title: source.spec.title, id: event.session }, event, { brief: isBrief });
+    if (text === undefined) return;
+    const title = from?.title ?? source.spec.title;
+    let line: string;
+    if (source.spec.labels?.plugin !== pluginLabel) line = backgroundLine(source.spec.title, replied);
+    else if (opened) line = openedLine(isBrief ? undefined : title);
+    else line = askedLine(this.#chatOf(from), title, replied);
+    const input = { id: `relay:${event.cursor}`, text };
+    await this.#topics.relay(t, { input, continues: event.continues, line });
+  }
+
+  // The topic whose session source is, while its record is there.
+  #topicOf(source: SessionState) {
+    const labels = source.spec.labels ?? {};
+    if (labels.plugin !== pluginLabel) return undefined;
+    return this.#store.data.topics.find((x) => x.id === labels.topic);
+  }
+
+  // Whether topic t gets what topic from, whose session source is and which it follows, hands it briefly: as from's record of who follows it
+  // says (see Subscriber), and always once that record is gone. A session that is no topic's has no such record.
+  #briefFor(t: Topic, source: SessionState, from: Topic | undefined) {
+    if (source.spec.labels?.plugin !== pluginLabel) return false;
+    const follower = from?.subscribers?.find(
+      (s) => 'external' in s.consumer && s.consumer.external === topicConsumer(t.id),
+    );
+    return follower ? Boolean(follower.brief) : true;
+  }
+
+  // The name of the chat of topic t, or nothing once its binding is gone.
+  #chatOf(t: Topic | undefined) {
+    return this.#store.data.bindings.find((b) => b.id === t?.bindingId)?.name ?? '';
+  }
+
+  // A turn of the agent of topic t started with inputs. The thread hears what was handed to the agent besides its messages, and the COT of
   // the turn opens under the message that the turn answers: the first message of the thread among its inputs, else the first line that the
   // thread heard now. A turn that someone typed in the terminal has none. The resident decides for itself (see ResidentSessions).
-  async #turnStarted(t: Topic, inputs: string[], handoffs: Record<string, Handoff>) {
+  async #turnStarted(t: Topic, inputs: string[]) {
     if (t.resident) return this.#topics.residentSessions.turnStarted(t, inputs);
-    const lines = await this.#handOverLines(t, inputs, handoffs);
+    const lines = await this.#givenLines(t, inputs);
     const origin = inputs.map(messageOfInput).find((id) => id !== undefined) ?? lines[0];
     if (origin) await this.#topics.cot.open(t, origin);
   }
 
-  // Posts in the thread of topic t a line for what of inputs Bridge handed its agent besides the messages of the thread, and resolves to the
-  // ids of the lines posted. handoffs says where those that the session layer handed on come from.
-  async #handOverLines(t: Topic, inputs: string[], handoffs: Record<string, Handoff>) {
-    const lines: string[] = [];
-    const digests = inputs.filter((id) => id.startsWith(digestPrefix)).length;
-    if (digests) lines.push(digestsLine(digests));
-    if (inputs.some((id) => id.startsWith(draftPrefix))) lines.push(draftLine);
-    const handedOn = Object.values(handoffs);
-    const forged = inputs.map(sourceOf).filter((s): s is string => Boolean(s));
-    const sources = new Set([...handedOn.map((handoff) => handoff.from), ...forged]);
-    for (const source of sources) {
-      const replied = handedOn.some((handoff) => handoff.from === source && handoff.type === 'reply');
-      const line = await this.#handOffLine(t, source, replied);
-      if (line) lines.push(line);
-    }
+  // Posts in the thread of topic t the lines of what was given to its agent among inputs besides the messages of the thread (see
+  // Topic.given): the digests in one line that counts them, then every other line once. The inputs are given now, so what the thread was to
+  // show for them goes. Resolves to the ids of the lines posted.
+  async #givenLines(t: Topic, inputs: string[]) {
+    const given = inputs.flatMap((id) => (t.given?.[id] ? [t.given[id]] : []));
+    this.#topics.forgetGiven(t, inputs);
+    const digests = given.filter((g) => 'digest' in g).length;
+    const lines = [...new Set(given.flatMap((g) => ('line' in g ? [g.line] : [])))];
+    if (digests) lines.unshift(digestsLine(digests));
     const posted: string[] = [];
     for (const line of lines) {
       try {
@@ -129,30 +189,6 @@ export class TopicEvents {
       }
     }
     return posted;
-  }
-
-  // The line that tells the thread of topic t what session source handed its agent: the progress of a topic that its agent opened, which
-  // names the topic only when the thread may read it, or what came of a topic that its agent asked, or of a background ask: its reply when
-  // a reply was handed (replied), else its progress. A session that is gone gets no line.
-  async #handOffLine(t: Topic, source: string, replied: boolean) {
-    let state;
-    try {
-      state = await this.#topics.sessions.get(source);
-    } catch {
-      return undefined;
-    }
-    const subscription = state.consumers.find((c) => 'session' in c.consumer && c.consumer.session === t.session);
-    const brief = subscription && 'session' in subscription.consumer && subscription.consumer.brief;
-    if (brief) return '已把另一个聊天里开的话题的进展交给 Agent';
-    const opened = Boolean(subscription && !subscription.types.includes('reply'));
-    const what = replied ? '回复' : '进展';
-    const labels = state.spec.labels ?? {};
-    if (labels.plugin !== pluginLabel) return `已把后台话题「${state.spec.title}」的${what}交给 Agent`;
-    const asked = this.#store.data.topics.find((x) => x.id === labels.topic);
-    const title = asked?.title ?? state.spec.title;
-    if (opened) return `已把话题「${title}」的进展交给 Agent`;
-    const chat = this.#store.data.bindings.find((b) => b.id === asked?.bindingId)?.name ?? '';
-    return `已把「${chat}」话题「${title}」的${what}交给 Agent`;
   }
 
   // A reply of the agent of topic t: an output of its task, which the thread sink posts as cards (see threadSink), saying at the end that the
@@ -171,9 +207,12 @@ export class TopicEvents {
     else this.#store.log('回复转发', `${b?.name}：已转发 ${agentNameOf(t)} 的回复`);
   }
 
-  // The agent of topic t waits in its terminal, or its machine is offline and what was given to it waits: the thread hears it once.
-  async #stuck(t: Topic, reason: 'terminal' | 'machine_offline') {
+  // The agent of topic t waits in its terminal, its machine is offline and what was given to it waits, or it could not start again and what
+  // was given to it waits for the next start: the thread hears it once. Only the resident opens a session that waits on a start that failed
+  // (see SessionSpec.startRetryAfter), which it tells in its own way.
+  async #stuck(t: Topic, reason: StuckReason) {
     if (t.resident) return this.#topics.residentSessions.stuck(t, reason);
+    if (reason === 'start_failed') return;
     if (reason === 'terminal') {
       await this.#topics.notify(t, stuckLine(t));
       return this.#topics.cot.waiting(t, true);
@@ -185,10 +224,11 @@ export class TopicEvents {
     );
   }
 
-  // Inputs of topic t that will not be answered: their messages lose their reactions, the COT of a turn that the agent left shows that it
-  // failed, and the thread hears why for the messages of people. Inputs that fail because the session closed are the topic's end, which says
-  // it.
+  // Inputs of topic t that will not be answered: what the thread was to show for them goes, their messages lose their reactions, the COT of
+  // a turn that the agent left shows that it failed, and the thread hears why for the messages of people. Inputs that fail because the
+  // session closed are the topic's end, which says it.
   async #failed(t: Topic, inputs: string[], reason: keyof typeof failureWords) {
+    this.#topics.forgetGiven(t, inputs);
     await this.#dropReactions(t, inputs);
     if (reason === 'exited') await this.#topics.cot.closeError(t, failureWords.exited);
     if (reason === 'closed') return;
@@ -221,10 +261,17 @@ export class TopicEvents {
   }
 
   // The session of topic t closed, other than by the topic itself: an adopted agent went, and the topic ends with its notice; any other
-  // ends quietly, and the next message opens a new session on its conversation. The resident goes on with a new session (see
-  // ResidentSessions).
+  // ends quietly, and the next message opens a new session on its conversation. What was handed to the agent as the session closed waits
+  // in its carry (see Topics.relay), and opens the topic again at once when Bridge can start it. The resident goes on with a new session
+  // (see ResidentSessions).
   async #closed(t: Topic) {
     if (t.resident) return this.#topics.residentSessions.closed(t);
-    await this.#topics.lifecycle.end(t, t.adopted ? adoptedGone : undefined, 'Agent 会话已结束');
+    const lifecycle = this.#topics.lifecycle;
+    await lifecycle.end(t, t.adopted ? adoptedGone : undefined, 'Agent 会话已结束');
+    if (t.carry?.length && t.state !== 'starting' && lifecycle.restarts(t)) lifecycle.reopen(t);
   }
 }
+
+// Whether session is one of topic t, by its labels.
+const isOfTopic = (session: SessionState, t: Topic) =>
+  session.spec.labels?.plugin === pluginLabel && session.spec.labels.topic === t.id;

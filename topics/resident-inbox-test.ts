@@ -1,19 +1,27 @@
 import test from 'node:test';
+import path from 'node:path';
 import { changeBinding } from '../feishu/platform.ts';
+import { Messages } from '../messages/messages.ts';
+import { Outbox } from '../messages/outbox.ts';
 import { ApiDigests, digestLead } from './api-digests.ts';
-import { handoffPrompt } from './resident.ts';
+import { ApiResident } from './api-resident.ts';
+import { automationNoticeLead, handoffPrompt } from './resident.ts';
 import {
   assert,
   channel,
   coded,
   localTime,
+  loose,
   noJudgments,
   notice,
+  promptsOf,
   promptsTo,
   refOf,
   residentFixture,
   residentSetting,
 } from '../testing/fixtures.ts';
+
+import type { Call } from '../store/core.ts';
 
 type Fixture = ReturnType<typeof residentFixture>;
 
@@ -113,7 +121,7 @@ test('when Feishu refuses the message that tells the direct chat that the reside
     };
     await f.send({ messageId: 'om_1', content: '早' });
     await f.settle();
-    assert.equal(residentOf(f).resident?.ownerTold, undefined, 'Feishu refused it, so nothing was told');
+    // Feishu refused it, so the next failure tells it.
     deps.send = send;
     f.clock.now += 10 * 60 * 1000;
     await f.tick();
@@ -128,10 +136,13 @@ test('when Feishu refuses the message that tells the direct chat that the reside
     };
     await f.send({ messageId: 'om_2', content: '今天有什么安排' });
     await f.settle();
-    assert.equal(residentOf(f).resident?.ownerTold, true);
     deps.send = send;
-    await f.send({ messageId: 'om_3', content: '还有呢' });
-    await f.settle();
+    // The machine comes back, but the agent is gone and cannot start: the same run of failures, whose notice may have gone out.
+    delete f.rt.down;
+    f.rt.agents.length = 0;
+    f.fake.fail.launch = Error('启动参数错误');
+    await f.poll();
+    await f.tick();
     assert.equal(downNoticesOf(f).length, 1, 'a message that may have gone out is not sent again');
   } finally {
     f.close();
@@ -171,15 +182,10 @@ test('turning the resident agent of a direct chat off drops what waits for it at
     await f.send({ messageId: 'om_1', content: '早' });
     await f.send({ messageId: 'om_2', content: '在吗' });
     await f.settle();
-    assert.deepEqual(
-      residentOf(f).pending?.map((m) => m.messageId),
-      ['om_1', 'om_2'],
-    );
     changeBinding(f.b, { resident: null }, f.store.data);
     await f.topics.residentSessions.bindingChanged(f.b);
     await f.settle();
-    assert.equal(residentOf(f).pending, undefined);
-    assert.equal(residentOf(f).state, 'closed');
+    // The messages that waited lose the reactions that marked them.
     assert.deepEqual(
       f.unreacted.map((u) => u[1]),
       ['om_1', 'om_2'],
@@ -192,6 +198,220 @@ test('turning the resident agent of a direct chat off drops what waits for it at
     const t = f.store.data.topics.at(-1)!;
     assert.notEqual(t, f.store.data.topics[0]);
     assert.equal(promptsTo(f, refOf(f, t)).join('\n\n'), [opening, '今天有什么安排'].join('\n\n'));
+  } finally {
+    f.close();
+  }
+});
+test('a renew whose new agent cannot start keeps everything that waits for it: once a start works, the new agent reads the handoff, the opening, the notices and the messages of the owner, and the owner was told once', async () => {
+  const f = residentFixture();
+  try {
+    const api = new ApiResident(f.store, { residentSessions: f.topics.residentSessions });
+    await talk(f, 'om_1', '早', '早上好');
+    const old = refOf(f, residentOf(f));
+    f.clock.now = localTime(8, 4);
+    await f.tick();
+    await f.poll();
+    assert.equal(promptsTo(f, old).at(-1), handoffPrompt);
+    // The agent writes its handoff, and the agent after it cannot start; a notice and a message of the owner come meanwhile, and each tries
+    // the start again.
+    f.fake.fail.launch = Error('启动参数错误');
+    await finishTurn(f, old, '王五在等周报的数据。');
+    await api.answer({ key: 'proposal:1', text: '新需求群「计费改造」建议接手' });
+    await f.send({ messageId: 'om_2', content: '在吗' });
+    await f.settle();
+    for (let i = 0; i < 3; i++) await f.tick();
+    // Ten minutes later the start works.
+    delete f.fake.fail.launch;
+    f.clock.now += 10 * 60 * 1000;
+    await f.tick();
+    const read = promptsTo(f, refOf(f, residentOf(f))).join('\n\n');
+    const order = ['王五在等周报的数据。', opening, automationNoticeLead, '在吗'].map((text) => read.indexOf(text));
+    assert.ok(
+      order.every((at, i) => at >= 0 && (i === 0 || at > order[i - 1])),
+      'the new agent reads the handoff, the opening, the notice and the message, in that order',
+    );
+    assert.deepEqual(downNoticesOf(f), [down(startFailure)], 'the owner is told once');
+    assert.deepEqual(
+      f.quotes.filter((q) => q[2] === 'om_2'),
+      [],
+      'nothing asks the owner to send the message again',
+    );
+  } finally {
+    f.close();
+  }
+});
+test('two outages of one resident session are each told once: a start that works again lets the next outage be told', async () => {
+  const f = residentFixture();
+  try {
+    await talk(f, 'om_1', '早', '早上好');
+    // The machine of the agent goes offline, and the owner writes twice.
+    f.rt.down = coded('client_offline', '机器 machine-b 离线：它的 Bridge 客户端没有连上');
+    await f.send({ messageId: 'om_2', content: '今天有什么安排' });
+    await f.send({ messageId: 'om_3', content: '还有呢' });
+    await f.settle();
+    assert.deepEqual(downNoticesOf(f), [down(offline)]);
+    // It comes back, and the agent answers.
+    delete f.rt.down;
+    await f.tick();
+    await finishTurn(f, refOf(f, residentOf(f)), '下午有会');
+    // Later the agent exits and cannot start again; the owner writes twice.
+    f.rt.agents.length = 0;
+    await f.poll();
+    f.fake.fail.launch = Error('启动参数错误');
+    await f.send({ messageId: 'om_4', content: '在吗' });
+    await f.send({ messageId: 'om_5', content: '还在吗' });
+    await f.settle();
+    assert.deepEqual(downNoticesOf(f), [down(offline), down(startFailure)]);
+  } finally {
+    f.close();
+  }
+});
+// Messages as the composition root makes them with the judgment on, over the topics of fixture f, whose tell gives the agent of a topic how
+// a draft of it ended.
+function judgingMessages(f: Fixture) {
+  return new Messages(f.store, {
+    tasks: f.tasks,
+    topics: f.topics,
+    ownerOf: (machineId, ref) => f.topics.deps.ownerOf(machineId, ref),
+    app: f.deps.app,
+    owner: () => f.m,
+    channel: () => 'fake-chat',
+    call: loose<Call>(async () => ({})),
+    send: async () => 'om_unused',
+    judgments: noJudgments,
+    judge: { timeoutMs: 60000 },
+    updateCard: f.deps.updateCard,
+    outbox: new Outbox(path.join(f.store.dir, 'outbox')),
+    prefix: false,
+  });
+}
+// A delivery of a draft to the group 产品讨论, as far as Messages.tell reads one.
+const deliveryOf = (id: string) =>
+  ({
+    id,
+    target: { sink: 'as-owner', to: { chatId: 'oc_prod', chatName: '产品讨论', chatType: 'group' } },
+  }) as Parameters<Messages['tell']>[1];
+
+for (const [change, label] of [
+  [(f: Fixture) => (f.b.enabled = false), 'disabled'],
+  [(f: Fixture) => changeBinding(f.b, { resident: null }, f.store.data), 'without the resident agent any more'],
+] as const)
+  test(`the result of a draft of the resident starts no agent once its direct chat is ${label}`, async () => {
+    const f = residentFixture();
+    try {
+      await talk(f, 'om_1', '早', '早上好');
+      const resident = residentOf(f);
+      change(f);
+      await f.topics.residentSessions.bindingChanged(f.b);
+      await f.settle();
+      f.rt.calls.length = 0;
+      await judgingMessages(f).tell(resident, deliveryOf('del-1'), 'confirmed');
+      await f.tick();
+      assert.deepEqual(
+        f.rt.calls.filter((c) => c[0] === 'start' || c[0] === 'prompt'),
+        [],
+        'no agent starts, and none is given the result',
+      );
+    } finally {
+      f.close();
+    }
+  });
+
+// Holds the start of the resident of fixture f while it places the skills in the workspace that it prepared, until the returned function
+// lets it go on.
+function holdStart(f: Fixture) {
+  let place!: (skills: string[]) => void;
+  f.fake.placing = new Promise((resolve) => (place = resolve));
+  return () => place([]);
+}
+
+// Waits until condition holds, as long as there is work under way for it.
+async function until(condition: () => Promise<boolean>) {
+  for (let i = 0; i < 1000; i++) {
+    if (await condition()) return;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  throw Error('the condition never held');
+}
+
+test('a resident whose start opened its session just before Bridge stopped, before the topic recorded it, takes that session after the restart, and its agent gets what waited', async () => {
+  const f = residentFixture();
+  try {
+    // A second message holds the queue of the topic, since Feishu never answers its reaction, so the session that the start opens for the
+    // first one is never recorded before Bridge stops.
+    const react = f.topics.deps.react;
+    f.topics.deps.react = async (a, messageId, emoji) => {
+      if (messageId === 'om_2') return new Promise<string>(() => {});
+      return react(a, messageId, emoji);
+    };
+    await f.send({ messageId: 'om_1', content: '早' });
+    void f.send({ messageId: 'om_2', content: '在吗' });
+    await until(async () => (await f.sessions.list({ open: true })).length > 0);
+    f.topics.deps.react = react;
+    await f.restart();
+    const t = residentOf(f);
+    assert.deepEqual(promptsTo(f, refOf(f, t)).join('\n\n'), [opening, '早'].join('\n\n'));
+    assert.equal(f.rt.calls.filter((c) => c[0] === 'start').length, 1, 'no other agent starts');
+    assert.deepEqual(downNoticesOf(f), []);
+  } finally {
+    f.close();
+  }
+});
+test('a resident whose chat is disabled while its start runs closes what the start opened, and its agent gets nothing', async () => {
+  const f = residentFixture();
+  try {
+    const go = holdStart(f);
+    await f.send({ messageId: 'om_1', content: '早' });
+    f.b.enabled = false;
+    await f.topics.residentSessions.bindingChanged(f.b);
+    go();
+    await f.settle();
+    assert.deepEqual(promptsOf(f), [], 'the agent that the start opened gets nothing');
+    assert.deepEqual(f.rt.agents, [], 'and is closed');
+    assert.deepEqual(downNoticesOf(f), []);
+  } finally {
+    f.close();
+  }
+});
+test('a resident whose binding is removed while its start runs keeps its workspace until the start is over, then closes what the start opened and removes the workspace', async () => {
+  const f = residentFixture();
+  try {
+    // The resident works in a workspace of its own, which goes with it.
+    Object.assign(f.project, { workMode: 'isolated', adopted: undefined });
+    const go = holdStart(f);
+    await f.send({ messageId: 'om_1', content: '早' });
+    f.store.data.bindings = f.store.data.bindings.filter((x) => x !== f.b);
+    await f.topics.lifecycle.unbind(f.b.id);
+    assert.deepEqual(f.dropped, [], 'the workspace that the start prepares stays');
+    go();
+    await f.settle();
+    await f.tick();
+    assert.deepEqual(promptsOf(f), [], 'the agent that the start opened gets nothing');
+    assert.deepEqual(f.rt.agents, [], 'and is closed');
+    assert.equal(f.dropped.length, 1, 'and the workspace goes once the start is over');
+  } finally {
+    f.close();
+  }
+});
+test('a resident whose configuration changes while its start runs starts again as the new configuration, and only that agent gets what waited', async () => {
+  const f = residentFixture();
+  try {
+    f.store.data.agentConfigs.push({ ...f.config, id: 'c2', name: 'machine-b · Claude Opus', model: 'opus' });
+    const go = holdStart(f);
+    await f.send({ messageId: 'om_1', content: '早' });
+    changeBinding(f.b, { resident: { projectId: 'p', agentConfigId: 'c2' } }, f.store.data);
+    await f.topics.residentSessions.bindingChanged(f.b);
+    go();
+    await f.settle();
+    const ref = refOf(f, residentOf(f));
+    assert.deepEqual(promptsOf(f).join('\n\n'), [opening, '早'].join('\n\n'), 'one agent gets what waited');
+    assert.deepEqual(promptsTo(f, ref).join('\n\n'), [opening, '早'].join('\n\n'));
+    assert.equal((f.launched.at(-1)![1] as { model?: string }).model, 'opus', 'and it runs as the new configuration');
+    assert.deepEqual(
+      f.rt.agents.map((x) => x.ref),
+      [ref],
+      'the agent of the configuration before is closed',
+    );
   } finally {
     f.close();
   }

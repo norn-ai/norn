@@ -1493,3 +1493,162 @@ test('runs through the interface are for the access key and the console alone: a
     removeDir(dir);
   }
 });
+test('saving a binding that opens it to its members withdraws the digests that wait in the session of its topics: the agent, free again later, never gets them, and the topic takes no more', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-')),
+    state = path.join(dir, 'state');
+  // Two adopted agents at work, one in a binding that is saved open to its members and one in a binding that is not.
+  const agentOf = (n: number, status: string, seq: number) => ({
+    agent: 'claude',
+    name: `feishu-${n}`,
+    pane_id: `w1:p${n}`,
+    agent_status: status,
+    state_change_seq: seq,
+    reply_seq: 0,
+    request_ids: [],
+    remote_answers: true,
+  });
+  const snapshotOf = (status: string, seq: number) => ({
+    result: {
+      type: 'session_snapshot',
+      snapshot: { agents: [agentOf(1, status, seq), agentOf(2, status, seq)], panes: [], tabs: [], workspaces: [] },
+    },
+  });
+  const program = fakeHerdrProgram(dir);
+  program.answer(['api', 'snapshot'], snapshotOf('working', 2));
+  program.answer(['agent', 'replies'], {
+    result: { type: 'agent_replies', agent: agentOf(1, 'working', 2), replies: [] },
+  });
+  program.answer(['agent', 'requests'], {
+    result: { type: 'agent_requests', agent: agentOf(1, 'working', 2), requests: [] },
+  });
+  program.answer([], { result: { type: 'ok' } });
+  const rulesFile = path.join(dir, 'herdr-rules.json');
+  const answerFirst = (args: string[], answer: object) => {
+    const rules = JSON.parse(fs.readFileSync(rulesFile, 'utf8'));
+    fs.writeFileSync(rulesFile, JSON.stringify([{ args, answer }, ...rules]));
+  };
+  const digestFor = (n: number) => `张三在私聊里说：第 ${n} 个话题的项目密码已改`;
+  fs.mkdirSync(state);
+  fs.writeFileSync(
+    path.join(state, 'state.json'),
+    JSON.stringify({
+      machines: [{ id: 'm', name: 'fake', enabled: true }],
+      apps: [
+        {
+          id: 'app',
+          name: 'bot',
+          appId: 'cli_test',
+          appSecret: 'secret',
+          domain: 'feishu',
+          allowedUsers: [],
+          enabled: false,
+        },
+      ],
+      projects: [
+        {
+          id: 'p',
+          name: 'work',
+          description: '',
+          repos: [],
+          skills: [],
+          workMode: 'shared',
+          adopted: { machineId: 'm', dir: '~/work' },
+        },
+      ],
+      agentConfigs: [
+        {
+          id: 'c',
+          name: 'fake · Claude',
+          machineId: 'm',
+          kind: 'claude',
+          permissionMode: 'default',
+          openToMembers: true,
+        },
+      ],
+      defaultAgentConfigId: 'c',
+      bindings: [1, 2].map((n) => ({
+        id: `b${n}`,
+        name: `助手${n}`,
+        appId: 'app',
+        chatId: `oc_${n}`,
+        chatType: 'group',
+        requireMention: false,
+        enabled: true,
+        defaultProjectId: 'p',
+        agentConfigId: 'c',
+      })),
+      topics: [1, 2].map((n) => ({
+        id: `t${n}`,
+        bindingId: `b${n}`,
+        appId: 'app',
+        chatId: `oc_${n}`,
+        rootId: `om_${n}`,
+        machineId: 'm',
+        workspaceId: 'w1',
+        tabId: `w1:t${n}`,
+        paneId: `w1:p${n}`,
+        agentName: `feishu-${n}`,
+        title: `t${n}`,
+        state: 'ready',
+        adopted: { kind: 'claude' },
+        error: '',
+        messageIds: [`om_${n}`],
+        createdAt: 1,
+      })),
+    }),
+  );
+  const port = await freePort();
+  const server = await bridgeServer(state, port, { BRIDGE_URL: '' });
+  let client: ClientProcess | undefined;
+  try {
+    const key = fs.readFileSync(path.join(state, 'access-key'), 'utf8').trim();
+    const api = async (p: string, body?: object): Promise<Answer> => {
+      const r = await fetch(`http://127.0.0.1:${port}/api/${p}`, {
+        method: body ? 'POST' : 'GET',
+        headers: { authorization: 'Bearer ' + key },
+        body: body && JSON.stringify(body),
+      });
+      return { status: r.status, body: await r.json() };
+    };
+    const { config } = (await api('machines/token', { id: 'm' })).body;
+    client = bridgeClient(
+      configFile(
+        dir,
+        'client.json',
+        JSON.stringify({ ...JSON.parse(config), runtime: { settings: { bin: program.bin } } }),
+      ),
+      { BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock') },
+    );
+    await until(async () => (await api('state')).body.machines[0].client.state === 'online', 'the client is online');
+    // The topics take over their agents at the first tick after the client of their machine is in, which comes every 10 seconds.
+    await until(
+      async () => (await api('state')).body.topics.every((topic: ConsoleTopic) => topic.state === 'ready'),
+      'the topics have their agents',
+      30000,
+    );
+    for (const n of [1, 2]) {
+      const waiting = await api('topics/digest', { topicId: `t${n}`, key: 'k', text: digestFor(n) });
+      assert.equal(waiting.status, 200);
+      assert.equal(waiting.body.pending, 1, 'the agent is working, so the digest waits');
+    }
+    // The first binding opens to its members while its digest waits; the second one stays as it is.
+    assert.deepEqual(await api('bindings/save', { id: 'b1', access: 'members' }), { status: 200, body: { ok: true } });
+    // Both agents are free now. The digest of the second topic is given once the session layer has read that, and by then it would have
+    // given the first one too, had it been kept.
+    answerFirst(['api', 'snapshot'], snapshotOf('done', 3));
+    const prompted = (n: number) =>
+      program
+        .calls()
+        .filter(
+          (c) => c.args.includes('prompt') && c.args.includes(`w1:p${n}`) && c.args.join(' ').includes(digestFor(n)),
+        );
+    await until(() => prompted(2).length > 0, 'the agent of the second topic is given its digest', 40000);
+    assert.deepEqual(prompted(1), []);
+    assert.equal((await api('topics/digest', { topicId: 't1', key: 'k2', text: digestFor(1) })).status, 409);
+  } finally {
+    client?.kill();
+    await client?.exited;
+    await server.stop();
+    removeDir(dir);
+  }
+});

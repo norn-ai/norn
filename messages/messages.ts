@@ -39,6 +39,8 @@ const draftTextShown = 80;
 type Op = (typeof ops)[number];
 // The sink of the owner's messages, as the task core names it.
 export const sinkName = 'as-owner';
+// The line in the thread of a topic for a turn that takes how a draft of its agent ended (see tell).
+const draftResultLine = '已把草稿的处理结果交给 Agent';
 // The ids of the messages that show the card of delivery id of topic t: the card (see Topic.deliveryCards) and its copies for the other
 // owners of the app (see Topic.cardCopies), none when it has no card yet.
 export function cardsOf(t: Topic, id: string): string[] {
@@ -663,8 +665,9 @@ export class Messages {
     return (d.body as Body).text !== (output?.body as Body | undefined)?.text;
   }
   // Tells the agent of topic t how draft d ended, with the judgment on: an input of its session under draft-<how>:<delivery id>, which waits
-  // until the agent is free (see Topics.tell); the resident gets it whether its session is open or not (see ResidentSessions.tell). A topic
-  // without an open session has nobody to tell, and is not started again for it. Never rejects.
+  // until the agent is free, and whose turn the thread marks with draftResultLine (see Topics.tell); the resident gets it whether its session
+  // is open or not (see ResidentSessions.tell). A topic without an open session has nobody to tell, and is not started again for it. Never
+  // rejects.
   async tell(t: Topic, d: Delivery, how: 'judge' | 'confirmed' | 'edited' | 'dropped' | 'failed') {
     if (!this.deps.judge || t.going || (!t.resident && t.state !== 'open')) return;
     const to = (d.target as { to: Address }).to;
@@ -679,7 +682,7 @@ export class Messages {
     const b = this.store.data.bindings.find((x) => x.id === t.bindingId);
     try {
       if (t.resident && b) await this.deps.topics.residentSessions.tell(b, input);
-      else await this.deps.topics.tell(t, input);
+      else await this.deps.topics.tell(t, input, { line: draftResultLine });
     } catch (e) {
       this.store.log('消息', `草稿的结果没有告诉 Agent：${brief(e)}`, 'error');
     }

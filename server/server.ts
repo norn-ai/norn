@@ -310,8 +310,9 @@ const topics = new Topics(store, {
     askModel,
     handle: (...args) => topics.handle(...args),
   });
-// What the topics tell the views of what waits on the owner and what the owner waits on, and norn task list (see TopicViews).
-const topicViews = new TopicViews({ store, topics, asks: () => store.data.asks });
+// What the topics tell the views of what waits on the owner and what the owner waits on, and norn task list (see TopicViews). The asks are
+// made below, and read only once something asks the views.
+const topicViews = new TopicViews({ store, topics, asks: { find: (id) => asks.find(id) } });
 // Its first check comes one interval after the start, once the apps have had time to connect. Each run of mode run is a session of its own.
 const schedules = new Schedules(store, {
   topics,
@@ -398,7 +399,6 @@ const waiting = new Waiting(store, {
 });
 const agentTasks = new AgentTasks(store, {
   topics,
-  lifecycle: topics.lifecycle,
   adoption: topics.adoption,
   views: topicViews,
   tasks,
@@ -779,10 +779,15 @@ const server = http.createServer(async (req, res) => {
         async (m, repos) => (await ops.describeRepos(m, { repos }, { timeoutMs: 180000 })).readmes,
         askModel,
       );
+      // The resident agents that work in the project go on with it as saved (see ResidentSessions.projectSaved).
+      void topics.residentSessions.projectSaved(x.id);
     } else if (p === '/api/projects/remove') {
       removeProject(store, b.id);
     } else if (p === '/api/agent-configs/save') {
-      result = { id: saveAgentConfig(store, b).id };
+      const x = saveAgentConfig(store, b);
+      result = { id: x.id };
+      // The resident agents that run as the configuration go on with it as saved (see ResidentSessions.agentConfigSaved).
+      void topics.residentSessions.agentConfigSaved(x.id);
     } else if (p === '/api/agent-configs/remove') {
       removeAgentConfig(store, b.id);
     } else if (p === '/api/agent-configs/default') {
@@ -793,6 +798,7 @@ const server = http.createServer(async (req, res) => {
       store.save();
       store.log('会话绑定', `${x.name}：${bindingTarget(x, store.data)}，之后新开的话题生效`);
       void topics.residentSessions.bindingChanged(x);
+      void apiDigests.accessChanged(x);
     } else if (p === '/api/bindings/remove') {
       store.data.bindings = store.data.bindings.filter((x) => x.id !== b.id);
       store.save();

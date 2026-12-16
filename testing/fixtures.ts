@@ -1061,9 +1061,9 @@ export function agentHistoryOf(
     ...overrides,
   });
 }
-// The views of the topics of fixture f (see TopicViews), with the background asks of its store.
-export const topicViewsOf = (f: { store: Store; topics: Topics }) =>
-  new TopicViews({ store: f.store, topics: f.topics, asks: () => f.store.data.asks });
+// The views of the topics of fixture f (see TopicViews), with the background asks of f.asks, the latest that were built, when it has them.
+export const topicViewsOf = (f: { store: Store; topics: Topics; asks?: Asks }) =>
+  new TopicViews({ store: f.store, topics: f.topics, asks: { find: (id) => f.asks?.find(id) } });
 // What waits on the owner and what the owner waits on (see norn task waiting) over the topics of fixture f: their stuck agents and unanswered
 // request cards, and the stuck agents of the background asks of f.asks; the open topics of the direct chats and the requests of norn task
 // ask, those to topics and those in the background of f.asks, when it has them. A fixture without Messages and agent schedules has no
@@ -1112,7 +1112,6 @@ export function agentTasksOf(
 ) {
   const deps: DepsOf<typeof AgentTasks> = {
     topics: f.topics,
-    lifecycle: f.topics.lifecycle,
     adoption: f.topics.adoption,
     views: topicViewsOf(f),
     tasks: f.tasks,

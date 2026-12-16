@@ -166,7 +166,7 @@ test('a schedule in mode into skips a time while its agent waits for a confirmat
     f.close();
   }
 });
-test('a schedule in mode into whose topic is not open skips the time and pauses, with a notice in the thread: the topic ended before, or went with its binding, which leaves no thread to tell', async () => {
+test('a schedule in mode into whose topic takes no message any more skips the time and pauses, with a notice in the thread: a topic of before the projects that ended, or one that went with its binding, which leaves no thread to tell', async () => {
   const f = scheduleFixture();
   try {
     for (const id of ['om_1', 'om_2']) await f.send({ messageId: id, content: id });
@@ -174,7 +174,9 @@ test('a schedule in mode into whose topic is not open skips the time and pauses,
     const [closed, unbound] = f.store.data.topics;
     f.at('2026-11-06T10:00:00+08:00');
     const a = f.schedules.add({ ...daily, mode: 'into', topicId: closed.id, cron: '*/5 * * * *' });
+    // A topic of before the projects does not start again once it ended (see Lifecycle.restarts); one that does opens again for the run.
     await f.topics.lifecycle.end(closed, undefined, '话题结束了');
+    delete closed.routed;
     f.replies.length = 0;
     f.rt.calls.length = 0;
     f.at('2026-11-06T10:05:00+08:00');
@@ -269,6 +271,77 @@ test('a schedule in mode into gives its run to a topic whose agent exited, or sa
     } finally {
       f.close();
     }
+  }
+});
+test('a weekly schedule in mode into whose topic aged out meanwhile opens the topic again at its time, as a message of a person would: the card of the run is posted in the thread, and the new agent gets the task on the conversation of the topic', async () => {
+  const f = scheduleFixture();
+  try {
+    f.fake.sessions.push('s-1');
+    await f.send({ messageId: 'om_1', content: 'one' });
+    await f.settle();
+    const t = f.store.data.topics[0];
+    const ref = refOf(f, t);
+    Object.assign(f.agentOf(ref), { session: 's-1' });
+    f.endTurn(ref, '好的');
+    await f.poll();
+    // A weekly schedule into the topic, which was quiet for days, for every Monday.
+    f.at('2026-11-12T09:00:00+08:00');
+    const s = f.schedules.add({ ...daily, mode: 'into', topicId: t.id, cron: '0 10 * * 1', task: '写周报' });
+    // A week without activity before its first time: the daily sweep closes the session of the topic and keeps its conversation.
+    f.at('2026-11-14T09:00:00+08:00');
+    await f.topics.lifecycle.sweep();
+    assert.equal(t.state, 'closed');
+    for (const sent of [f.rt.calls, f.replies, f.launched]) sent.length = 0;
+    f.at('2026-11-16T10:00:00+08:00');
+    await f.tick();
+    await f.settle();
+    assert.equal(t.state, 'open');
+    assert.deepEqual(
+      f.launched.map((l) => (l[1] as { resume?: string }).resume),
+      ['s-1'],
+    );
+    assert.deepEqual(f.prompts(refOf(f, t)), ['写周报']);
+    assert.deepEqual(
+      [f.schedules.runs(s.id).map((r) => [r.outcome, r.n]), f.store.data.schedules[0].paused],
+      [[['started', 1]], false],
+    );
+    assert.deepEqual(f.replies, [['a', 'oc_1', 'om_1', runNotice(s, 1, '2026-11-16 10:00')]]);
+  } finally {
+    f.close();
+  }
+});
+test('a schedule into a topic that aged out can be added and run now, as at its time; one that cannot start again is refused with the same words', async () => {
+  const f = scheduleFixture();
+  try {
+    f.fake.sessions.push('s-1');
+    for (const id of ['om_1', 'om_2']) await f.send({ messageId: id, content: id });
+    await f.settle();
+    const [aged, gone] = f.store.data.topics;
+    const ref = refOf(f, aged);
+    Object.assign(f.agentOf(ref), { session: 's-1' });
+    f.endTurn(ref, '好的');
+    await f.poll();
+    f.at('2026-11-14T09:00:00+08:00');
+    await f.topics.lifecycle.sweep();
+    assert.equal(aged.state, 'closed');
+    // The topic takes input again (the daily sweep only closed its session), so a schedule into it can be added and run now.
+    const s = f.schedules.add({ ...daily, mode: 'into', topicId: aged.id, cron: '0 10 * * 1', task: '写周报' });
+    for (const sent of [f.rt.calls, f.replies, f.launched]) sent.length = 0;
+    await f.schedules.triggerNow(s.id);
+    await f.settle();
+    assert.equal(aged.state, 'open');
+    assert.deepEqual(f.prompts(refOf(f, aged)), ['写周报']);
+    // A topic of before the projects does not start again once it ended: both checks refuse it with the same words.
+    const other = f.schedules.add({ ...daily, mode: 'into', topicId: gone.id, cron: '0 10 * * 1' });
+    await f.topics.lifecycle.end(gone, undefined, '话题结束了');
+    delete gone.routed;
+    assert.throws(
+      () => f.schedules.add({ ...daily, mode: 'into', topicId: gone.id }),
+      /该话题当前没有运行中的 Agent 会话，不能添加发进这个话题的定时任务/,
+    );
+    assert.throws(() => f.schedules.triggerNow(other.id), /该话题当前没有运行中的 Agent 会话/);
+  } finally {
+    f.close();
   }
 });
 test('a schedule in mode new whose binding was removed skips the time and pauses', async () => {

@@ -151,13 +151,17 @@ export type ResidentSetting = { projectId: string; agentConfigId: string };
 // log takes once the turn ends, since the agent writes its last reply after the command and the task log takes no output of a task that
 // ended (see TopicEvents).
 //
-// subscribers are the sessions that subscribe to every session of the topic as it opens: the session whose agent opened it with norn task
-// open, for how it goes, and the session whose agent asked it with norn task ask --chat, for its replies (see Lifecycle.start). One whose
-// own session ended is dropped.
+// subscribers are who follow the topic, whom every session of the topic has as a consumer from its first event (see Lifecycle.start): the
+// topic or the background ask whose agent opened it with norn task open, for how it goes, and the one whose agent asked it with norn task
+// ask --chat, for its replies. A record stays for as long as the topic does.
+//
+// carry is what Bridge has for the agent of the topic while the topic has no open session, such as what another session handed it after
+// its session aged out (see Topics.handOff): its session gets it in order once it opens, each continuing the inputs that it names. given
+// says, for each input that the topics plugin gave the session of the topic besides the messages of the thread, what the thread shows
+// once a turn takes it (see TopicEvents): a line, or that it is a digest, which the thread counts with the others of the turn.
 //
 // Transitional, from the migration of the topics of before the session layer, which the plugin reads once at its start and deletes (see
-// Topics.start): adoptRef, the reference of an adopted agent that the topic takes over again, and carry, what waited for its agent then,
-// which it sends.
+// Topics.start): adoptRef, the reference of an adopted agent that the topic takes over again.
 export type Topic = {
   id: string;
   bindingId: string;
@@ -201,26 +205,34 @@ export type Topic = {
   cardsInOwnerChat?: string[];
   cardCopies?: Record<string, string[]>;
   subscribers?: Subscriber[];
+  carry?: Carried[];
+  given?: Record<string, Given>;
   adoptRef?: string;
-  carry?: { id: string; text: string }[];
 };
 // A message that waits for the session of its topic, with the consumer that gets what comes of it (see Topics.deliver).
 export type Pending = Message & { replyTo?: Consumer };
-// A session that subscribes to the session of a topic once it is open, to events of types, briefly when it may not read the topic (see
-// Sessions.subscribe).
-export type Subscriber = { session: string; types: SessionEventType[]; brief?: true };
+// Who follows a topic, the consumer that each session of the topic has, for events of types: a topic, under the external consumer under
+// which it reads (see topicConsumer), or the session of a background ask. brief marks a follower that may not read the chat of the topic,
+// which gets facts without content, decided once when the topic opened (see AgentTasks.openerOf); a topic follower reads the mark here,
+// since the topics plugin writes what it hands on itself (see TopicEvents).
+export type Subscriber = { consumer: Consumer; types: SessionEventType[]; brief?: true };
+// An input that waits for the next session of its topic (see Topic.carry), and the inputs of that session that it continues, if it has them.
+export type Carried = { id: string; text: string; continues?: string[] };
+// What the thread of a topic shows when a turn takes an input that the topics plugin gave its session (see Topic.given).
+export type Given = { line: string } | { digest: true };
 // The topic of the resident agent of a direct chat (see ResidentSessions): one per chat, whose session is renewed every day. posted holds
 // the ids of the latest messages that it posted in the chat, by which a reply to one of them reaches the resident; replyTo is the owner
 // message that the turn under way answers, which its replies quote (none for a turn without one, whose replies go out as plain messages);
-// handoffInput is the id of the handoff that the agent writes while a renew waits, handingOff marks the turn in which it writes it, whose
-// replies the chat does not see, and handoffLate the renew without it once the handoff took too long; renewAt is when the session is renewed
-// next. startFailedAt
-// is when its latest start failed, after which no other start is tried for restartAfterMs, and ownerTold marks that the chat was told that
-// the resident cannot take what waits, once for a run of failures.
+// handoffInput is the id of the handoff that the agent writes while a renew that the session took waits, handoffRequestedAt when the agent
+// was asked for it, handingOff marks the turn in which it writes it, whose replies the chat does not see, and handoffLate the renew without
+// it once the handoff took too long; renewAt is when the session is renewed next. startFailedAt is when its latest start failed, after which
+// no other start is tried for restartAfterMs, and ownerTold marks that the chat was told that the resident cannot take what waits, once for
+// a run of failures.
 export type Resident = {
   posted: string[];
   replyTo?: string;
   handoffInput?: string;
+  handoffRequestedAt?: number;
   handingOff?: true;
   handoffLate?: true;
   renewAt?: number;
@@ -416,11 +428,10 @@ export type ApiRun = {
   conversation?: string;
   releasing?: true;
 };
-// Who asked a background ask, and so gets the outcomes of what it asked (see asks/asks.ts): a session, of a topic or of another ask, which
-// the session layer hands them to, continuing the inputs that its agent was working on when it asked (see Sessions.asConsumer).
-export type Asker = { session: string; continues?: string[] };
 // A request of norn task ask without a chat, which a session of its own runs in the background (see asks/asks.ts). id is also the id of its
-// session and of its workspace. asker is who asked first (none for one that the update from background topics found without one); it routes
+// session and of its workspace. asker is who asked first (none for one that the update from background topics found without one), the
+// consumer that the outcomes of its inputs go to: a topic, under the external consumer under which it reads (see Topics.consumerOf), or the
+// session of another ask, each continuing the inputs that its agent was working on when it asked (see Sessions.asConsumer). The ask routes
 // on the binding of the owner's direct chat bindingId, of app appId, with the opener of the asker. text is the request until its session has
 // it. projectId, agentConfigId, machineId and branch are what routing decided, cwd the directory of its workspace once it is prepared.
 // askers names who gets the outcomes of each input, by the id of the input, for as long as the ask is open, since what its agent does later on
@@ -430,7 +441,7 @@ export type Asker = { session: string; continues?: string[] };
 export type Ask = {
   id: string;
   title: string;
-  asker?: Asker;
+  asker?: Consumer;
   bindingId: string;
   appId: string;
   opener?: Person;
@@ -442,7 +453,7 @@ export type Ask = {
   cwd?: string;
   state: 'starting' | 'open' | 'failed' | 'closed';
   error?: string;
-  askers: Record<string, Asker>;
+  askers: Record<string, Consumer>;
   unanswered: string[];
   kind?: Kind;
   conversation?: string;
