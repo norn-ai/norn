@@ -398,10 +398,7 @@ test('the agents of a group where every member may @ the bot, of a background as
       await f.refused('api-agent'),
       '接口运行里的 Agent 不能用 norn task waiting：里面有以所有者身份起草的消息和同事的名字，可能被交给发起运行的服务',
     );
-    assert.equal(
-      await f.refused('nobody'),
-      '这个 Agent 不属于 Bridge 的任何会话（飞书话题、后台会话、自动化任务运行或接口运行）：norn task 要由这些会话里的 Agent 运行；你在终端里时，先用 norn task bind 把自己绑定到一个话题',
-    );
+    assert.equal(await f.refused('nobody'), '这个 Agent 不属于 Bridge 的任何会话：norn task 要由会话里的 Agent 运行');
     assert.equal((await f.told(f.ref(direct)))[0], '在等所有者处理的事：没有。');
     assert.equal((await f.told(f.ref(group)))[0], '在等所有者处理的事：没有。');
   } finally {

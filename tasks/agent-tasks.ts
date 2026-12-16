@@ -180,15 +180,17 @@ export class AgentTasks {
   // Registers the operations of norn task, apart from agents, history and waiting, with what each needs of its caller: the chats, binding
   // and opening a topic, and the targets are for any agent, also one that no session holds; the rest are for the agents of sessions.
   register(commands: Commands) {
-    commands.register('tasks', 'end', { needs: 'session', run: (caller, body) => this.endTask(caller, body) });
-    commands.register('tasks', 'chats', { needs: 'agent', run: () => this.chats() });
-    commands.register('tasks', 'bind', { needs: 'agent', run: (caller, body) => this.bind(caller, body) });
-    commands.register('tasks', 'open', { needs: 'agent', run: (caller, body) => this.open(caller, body) });
-    commands.register('tasks', 'list', { needs: 'session', run: (caller) => this.list(caller) });
-    commands.register('tasks', 'targets', { needs: 'agent', run: (caller) => this.targets(caller) });
-    commands.register('tasks', 'ask', { needs: 'session', run: (caller, body) => this.ask(caller, body) });
+    const words = 'norn task';
+    commands.register('tasks', 'end', { needs: 'session', words, run: (caller, body) => this.endTask(caller, body) });
+    commands.register('tasks', 'chats', { needs: 'agent', words, run: () => this.chats() });
+    commands.register('tasks', 'bind', { needs: 'agent', words, run: (caller, body) => this.bind(caller, body) });
+    commands.register('tasks', 'open', { needs: 'agent', words, run: (caller, body) => this.open(caller, body) });
+    commands.register('tasks', 'list', { needs: 'session', words, run: (caller) => this.list(caller) });
+    commands.register('tasks', 'targets', { needs: 'agent', words, run: (caller) => this.targets(caller) });
+    commands.register('tasks', 'ask', { needs: 'session', words, run: (caller, body) => this.ask(caller, body) });
     commands.register('tasks', 'continue', {
       needs: 'session',
+      words,
       run: (caller, body) => this.continueAsked(caller, body),
     });
   }

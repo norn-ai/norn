@@ -112,7 +112,11 @@ export class AgentSchedules {
   // agent of a topic.
   register(commands: Commands) {
     for (const op of ops)
-      commands.register('schedules', op, { needs: 'session', run: (caller, body) => this.call(caller, op, body) });
+      commands.register('schedules', op, {
+        needs: 'session',
+        words: 'norn schedule',
+        run: (caller, body) => this.call(caller, op, body),
+      });
   }
   // Request op of caller. op is one of ops: id names a schedule for runs, update, pause, resume and remove; add takes mode, cron, timeZone
   // and task, update any of the last three. Resolves to what the agent reads, and rejects with what to tell it.

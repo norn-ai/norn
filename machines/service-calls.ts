@@ -34,8 +34,12 @@ export class ServiceCalls {
   // Registers norn call and norn call --list, which need nothing of their caller: any agent may call a service, also on a machine that
   // Bridge disconnected, since what a service allows is bounded by the config of the machine that offers it.
   register(commands: Commands) {
-    commands.register('services', 'list', { needs: 'nothing', run: () => this.list() });
-    commands.register('services', 'call', { needs: 'nothing', run: (_caller, body) => this.call(body) });
+    commands.register('services', 'list', { needs: 'nothing', words: 'norn call', run: () => this.list() });
+    commands.register('services', 'call', {
+      needs: 'nothing',
+      words: 'norn call',
+      run: (_caller, body) => this.call(body),
+    });
   }
   // The names of the services there are.
   list(): ServiceOps['list']['answer'] {

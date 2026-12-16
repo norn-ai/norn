@@ -104,7 +104,7 @@ export class Waiting {
 
   // Registers norn task waiting, for the agents of sessions.
   register(commands: Commands) {
-    commands.register('tasks', 'waiting', { needs: 'session', run: (caller) => this.read(caller) });
+    commands.register('tasks', 'waiting', { needs: 'session', words: 'norn task', run: (caller) => this.read(caller) });
   }
 
   // norn task waiting from caller: the view, for an agent that may read it (see allowCaller).

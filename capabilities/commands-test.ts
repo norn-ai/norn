@@ -20,10 +20,11 @@ const sessions = {
 function registry() {
   const commands = new Commands({ sessions });
   const answer = (caller: Caller) => ({ agent: caller.agent ?? null, session: caller.session ?? null });
-  commands.register('tasks', 'end', { needs: 'session', run: answer });
-  commands.register('tasks', 'bind', { needs: 'agent', run: answer });
-  commands.register('skills', 'list', { needs: 'machine', run: answer });
-  commands.register('services', 'list', { needs: 'nothing', run: answer });
+  commands.register('tasks', 'end', { needs: 'session', words: 'norn task', run: answer });
+  commands.register('tasks', 'bind', { needs: 'agent', words: 'norn task', run: answer });
+  commands.register('reports', 'end', { needs: 'session', words: 'norn report', run: answer });
+  commands.register('skills', 'list', { needs: 'machine', words: 'norn skill', run: answer });
+  commands.register('services', 'list', { needs: 'nothing', words: 'norn call', run: answer });
   return commands;
 }
 
@@ -40,14 +41,18 @@ async function refusal(promise: Promise<unknown>) {
 test('a command that no module registered is refused with its operation, whoever runs it', async () => {
   const commands = registry();
   assert.equal(await refusal(commands.run(machine, 'tasks', 'nope', { agent: 'a1' })), '未知的操作：nope');
-  assert.equal(await refusal(commands.run(machine, 'reports', 'end', { agent: 'a1' })), '未知的操作：end');
+  assert.equal(await refusal(commands.run(machine, 'notes', 'end', { agent: 'a1' })), '未知的操作：end');
 });
 
-test('a command that needs a session, run by an agent that no session holds, is refused with the one text for that, naming the command; the agent of a session runs it', async () => {
+test('a command that needs a session, run by an agent that no session holds, is refused with the one text for that, which states only the fact and names the command in the words that its module registered; the agent of a session runs it', async () => {
   const commands = registry();
   assert.equal(
     await refusal(commands.run(machine, 'tasks', 'end', { agent: 'w9:p9' })),
-    '这个 Agent 不属于 Bridge 的任何会话（飞书话题、后台会话、自动化任务运行或接口运行）：norn task 要由这些会话里的 Agent 运行；你在终端里时，先用 norn task bind 把自己绑定到一个话题',
+    '这个 Agent 不属于 Bridge 的任何会话：norn task 要由会话里的 Agent 运行',
+  );
+  assert.equal(
+    await refusal(commands.run(machine, 'reports', 'end', { agent: 'w9:p9' })),
+    '这个 Agent 不属于 Bridge 的任何会话：norn report 要由会话里的 Agent 运行',
   );
   assert.deepEqual(await commands.run(machine, 'tasks', 'end', { agent: 'a1' }), { agent: 'a1', session: 's1' });
   assert.deepEqual(await commands.run(machine, 'tasks', 'bind', { agent: 'w9:p9' }), { agent: 'w9:p9', session: null });
@@ -75,6 +80,7 @@ test('a guard that a plugin adds to a command refuses it with the guard’s text
   const ran: string[] = [];
   commands.register('messages', 'send', {
     needs: 'session',
+    words: 'norn message',
     run: (caller) => {
       ran.push(caller.agent!);
       return { sent: true };
@@ -92,6 +98,7 @@ test('a guard that a plugin adds to a command refuses it with the guard’s text
   const open = new Commands({ sessions });
   open.register('messages', 'send', {
     needs: 'session',
+    words: 'norn message',
     run: (caller) => {
       ran.push(caller.agent!);
       return { sent: true };

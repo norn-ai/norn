@@ -352,11 +352,13 @@ test('the link of the asked topic to its asking topic survives a restart of the 
     f.close();
   }
 });
-test('norn task ask refuses, with a reason the agent can act on and nothing left behind, without a topic (and says to bind), from a topic that a member opened, for a chat that matches no binding or several or a disabled one, a bad title or text, and a bot that cannot post', async () => {
+test('norn task ask refuses, with a reason the agent can act on and nothing left behind, without a session, from a topic that a member opened, for a chat that matches no binding or several or a disabled one, a bad title or text, and a bot that cannot post', async () => {
   const f = await askFixture();
   try {
     const held = f.store.data.topics.length;
-    await assert.rejects(f.ask({ agent: 'w9' }), /不属于 Bridge 的任何会话.*norn task bind/s);
+    await assert.rejects(f.ask({ agent: 'w9' }), {
+      message: '这个 Agent 不属于 Bridge 的任何会话：norn task 要由会话里的 Agent 运行',
+    });
     await assert.rejects(f.ask({ agent: undefined }), /缺少 Agent 的引用/);
     await assert.rejects(f.ask({ chat: '不存在' }), /没有名为「不存在」的聊天.*「评审群」/s);
     await assert.rejects(f.ask({ chat: '同名群' }), /有 2 个聊天叫「同名群」.*不能确定/s);
@@ -582,7 +584,9 @@ test('norn task ask --topic refuses a caller in a group topic that did not ask, 
     );
     await assert.rejects(f.again({ topic: f.t.id }), /群聊的话题里的 Agent 不能用 ask --topic 向没问过的话题发消息/);
     await assert.rejects(f.again({ topic: 'nope' }), /没有这个话题/);
-    await assert.rejects(f.again({ agent: 'w9', topic: b.id }), /不属于 Bridge 的任何会话.*norn task bind/s);
+    await assert.rejects(f.again({ agent: 'w9', topic: b.id }), {
+      message: '这个 Agent 不属于 Bridge 的任何会话：norn task 要由会话里的 Agent 运行',
+    });
     await assert.rejects(f.again({ topic: b.id, text: ' ' }), /需要 text/);
     await assert.rejects(f.again({ topic: b.id, text: '长'.repeat(3001) }), /text 超过 3000 个字符/);
     const prompted = f.prompts(refOf(f, b)).length;

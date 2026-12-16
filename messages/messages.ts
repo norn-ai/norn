@@ -242,7 +242,11 @@ export class Messages {
   // Registers the operations of norn message, for the agents of sessions; each is done for the topic of the agent.
   register(commands: Commands) {
     for (const op of ops)
-      commands.register('messages', op, { needs: 'session', run: (caller, body) => this.call(caller, op, body) });
+      commands.register('messages', op, {
+        needs: 'session',
+        words: 'norn message',
+        run: (caller, body) => this.call(caller, op, body),
+      });
   }
   // Request op of caller, done for the topic of its agent. Resolves to what the agent reads, and rejects with what to tell it.
   async call(caller: Caller, op: Op, request: Record<string, unknown>): Promise<Answers[Op]> {

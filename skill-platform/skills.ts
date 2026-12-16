@@ -333,6 +333,7 @@ export class Skills {
     for (const op of reads)
       commands.register('skills', op, {
         needs: 'machine',
+        words: 'norn skill',
         run: (caller, body) => this.answer(caller.machine, op, body),
       });
   }

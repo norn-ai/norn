@@ -243,7 +243,11 @@ export class AgentKnowledge {
   // Registers the operations of norn knowledge, for the agents of sessions.
   register(commands: Commands) {
     for (const op of ops)
-      commands.register('knowledge', op, { needs: 'session', run: (caller, body) => this.call(caller, op, body) });
+      commands.register('knowledge', op, {
+        needs: 'session',
+        words: 'norn knowledge',
+        run: (caller, body) => this.call(caller, op, body),
+      });
   }
 
   // Request op of caller, in the knowledge bases of its project. Resolves to what the agent reads, and rejects with what to tell it.

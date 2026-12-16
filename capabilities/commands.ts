@@ -28,6 +28,8 @@ export type CallerOf<N extends Needs> = N extends 'session'
 
 export type Command<N extends Needs = Needs> = {
   needs: N;
+  // What an agent types to run the command, such as norn task, which the shared refusals name.
+  words: string;
   // Resolves to what the agent reads, and rejects with what to tell it.
   run: (caller: CallerOf<N>, body: Record<string, unknown>) => unknown;
 };
@@ -35,16 +37,6 @@ export type Command<N extends Needs = Needs> = {
 // A check that a plugin adds to commands that another module registered, for the sessions of its own: the text to refuse the caller
 // with, or nothing when the plugin has nothing against it.
 export type Guard = (caller: Caller) => string | undefined | Promise<string | undefined>;
-
-// The word of each kind of command on the command line, which the shared refusals name: norn task, norn message, and so on.
-const words: Record<string, string> = {
-  tasks: 'task',
-  messages: 'message',
-  schedules: 'schedule',
-  skills: 'skill',
-  knowledge: 'knowledge',
-  services: 'call',
-};
 
 const keyOf = (kind: string, op: string) => `${kind} ${op}`;
 
@@ -83,7 +75,7 @@ export class Commands {
     const command = this.#commands.get(keyOf(kind, op));
     if (!command) throw Error('未知的操作：' + op);
     if (!isRecord(body)) throw Error('请求内容无效');
-    const caller = this.#caller(machine, kind, command.needs, body);
+    const caller = this.#caller(machine, command, body);
     for (const guard of this.#guards) {
       if (guard.kind !== kind || (guard.ops && !guard.ops.includes(op))) continue;
       const refused = await guard.check(caller);
@@ -92,22 +84,18 @@ export class Commands {
     return command.run(caller as CallerOf<Needs>, body);
   }
 
-  // The caller of a request of kind from machine, which names its agent in body.agent, checked against what the command needs. The
-  // reference is checked before the machine, so that a request that names no agent is told so wherever it comes from.
-  #caller(machine: Machine, kind: string, needs: Needs, body: Record<string, unknown>): Caller {
+  // The caller of a request for command from machine, which names its agent in body.agent, checked against what the command needs. The
+  // reference is checked before the machine, so that a request that names no agent is told so wherever it comes from. The refusals state
+  // only what is wrong: what an agent does about it is in the --help of the command and in the norn skill.
+  #caller(machine: Machine, { needs, words }: Command, body: Record<string, unknown>): Caller {
     const agent = typeof body.agent === 'string' && body.agent ? body.agent : undefined;
-    const command = 'norn ' + (words[kind] ?? kind);
     if (!agent && (needs === 'agent' || needs === 'session'))
-      throw Error(`缺少 Agent 的引用：${command} 要由运行时里的 Agent 运行`);
+      throw Error(`缺少 Agent 的引用：${words} 要由运行时里的 Agent 运行`);
     if (needs !== 'nothing' && !machine.enabled) throw Error(`Bridge 已断开机器 ${machine.name} 的桥接`);
     if (!agent) return { machine };
     const caller = identify(this.#sessions, machine, agent);
     if (caller.session) return caller;
-    if (needs === 'session')
-      throw Error(
-        `这个 Agent 不属于 Bridge 的任何会话（飞书话题、后台会话、自动化任务运行或接口运行）：${command} 要由这些会话里的 Agent 运行；` +
-          '你在终端里时，先用 norn task bind 把自己绑定到一个话题',
-      );
+    if (needs === 'session') throw Error(`这个 Agent 不属于 Bridge 的任何会话：${words} 要由会话里的 Agent 运行`);
     return caller;
   }
 }

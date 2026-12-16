@@ -92,8 +92,16 @@ export class AgentHistory {
   // Registers agents and history, which any request of a machine that Bridge uses may run, also one that names no agent (see the top of this
   // file), unless allowCaller refuses its agent.
   register(commands: Commands) {
-    commands.register('tasks', 'agents', { needs: 'machine', run: (caller) => this.agents(caller) });
-    commands.register('tasks', 'history', { needs: 'machine', run: (caller, body) => this.history(caller, body) });
+    commands.register('tasks', 'agents', {
+      needs: 'machine',
+      words: 'norn task',
+      run: (caller) => this.agents(caller),
+    });
+    commands.register('tasks', 'history', {
+      needs: 'machine',
+      words: 'norn task',
+      run: (caller, body) => this.history(caller, body),
+    });
   }
   // agents: every agent of an enabled machine whose client is online, in the order of the machines and of their lists, as caller may list.
   async agents(caller: Caller): Promise<AgentsAnswer> {

@@ -273,7 +273,7 @@ const commands = (w: World): [string, string, string, Record<string, unknown>][]
 
 const callers = ['direct', 'group', 'resident', 'run', 'api', 'ask', 'outside', 'unknown', 'disconnected'];
 
-test('every command answers every kind of caller as it did before the registry', async () => {
+test('every command answers every kind of caller as the table below says', async () => {
   const seen: Record<string, Record<string, string>> = {};
   for (const caller of callers) {
     const w = await world();
@@ -300,9 +300,7 @@ const noKnowledgeCaller =
   '这个 Agent 不属于任何进行中的飞书话题或自动化任务运行：norn knowledge 只能由飞书话题或自动化任务运行里的 Agent 运行';
 const noChannel = '没有在线的机器提供所有者通道：请所有者在一台机器的客户端配置里加上 ownerChannel';
 // What the registry tells an agent that no session holds, for a command that needs one.
-const notInSession = (command: string) =>
-  `这个 Agent 不属于 Bridge 的任何会话（飞书话题、后台会话、自动化任务运行或接口运行）：${command} 要由这些会话里的 Agent 运行；` +
-  '你在终端里时，先用 norn task bind 把自己绑定到一个话题';
+const notInSession = (command: string) => `这个 Agent 不属于 Bridge 的任何会话：${command} 要由会话里的 Agent 运行`;
 const bindFirst = (doing: string) =>
   `这个 Agent 还没有飞书话题，对方的回复没有地方交给它：先用 norn task bind 绑定一个话题，再${doing}`;
 

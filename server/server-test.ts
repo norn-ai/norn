@@ -623,9 +623,7 @@ test("the server lists the agents of each machine through the runtime of its cli
     const notInSession = {
       status: 1,
       stdout: '',
-      stderr:
-        'norn schedule: 这个 Agent 不属于 Bridge 的任何会话（飞书话题、后台会话、自动化任务运行或接口运行）：norn schedule 要由这些会话里的 Agent 运行；' +
-        '你在终端里时，先用 norn task bind 把自己绑定到一个话题\n',
+      stderr: 'norn schedule: 这个 Agent 不属于 Bridge 的任何会话：norn schedule 要由会话里的 Agent 运行\n',
     };
     assert.deepEqual(await cli(own, 'list', '--agent', 'w1:p9'), notInSession);
     assert.deepEqual(await cli(other, 'list'), notInSession);
