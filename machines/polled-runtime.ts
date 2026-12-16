@@ -404,7 +404,11 @@ export class PolledRuntimes {
         else await this.#deps.runtime.close(m, record.ref);
       } catch (e) {
         if (e.code !== 'agent_not_found') {
-          const what = record.attached ? '放开没能接管的' : '关闭启动失败的';
+          const what = record.attached
+            ? '放开没能接管的'
+            : record.kind === abandonedKind
+              ? '关闭不再使用的'
+              : '关闭启动失败的';
           this.#log(`${m.name}：没能${what} Agent ${record.ref}，${e.message}`);
           return;
         }
