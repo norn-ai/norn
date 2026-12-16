@@ -131,7 +131,8 @@ export type ResidentSetting = { projectId: string; agentConfigId: string };
 // Its own lifecycle (see Lifecycle): state, error and endedAt. choosing waits for the owner to choose an agent to adopt; starting routes the
 // topic and opens its session, while the messages that come meanwhile wait in pending; open has a session; failed could not start; closed
 // ended, or its session aged out, after which a message opens a new session on its conversation. going marks a topic of a binding that was
-// removed, which is hidden and kept until its session is closed and its workspace removed (see Lifecycle.unbind).
+// removed, which is hidden and kept until its session is closed and its workspace removed (see Lifecycle.unbind). rootWithdrawn marks a
+// topic that ended because its root message was withdrawn, which never starts again (see Lifecycle.abandonWithdrawnRoot).
 //
 // Its link to the session layer: session, the id of its current session (its first one has the id of the topic), and conversation, the
 // last conversation of its agent, which a later session resumes. machineId is the machine of its agent, where its workspace and its
@@ -155,13 +156,19 @@ export type ResidentSetting = { projectId: string; agentConfigId: string };
 // topic or the background ask whose agent opened it with norn task open, for how it goes, and the one whose agent asked it with norn task
 // ask --chat, for its replies. A record stays for as long as the topic does.
 //
-// carry is what Bridge has for the agent of the topic while the topic has no open session, such as what another session handed it after
-// its session aged out (see Topics.handOff): its session gets it in order once it opens, each continuing the inputs that it names. given
-// says, for each input that the topics plugin gave the session of the topic besides the messages of the thread, what the thread shows
-// once a turn takes it (see TopicEvents): a line, or that it is a digest, which the thread counts with the others of the turn.
+// carry is what Bridge has for the agent of the topic that no session of the topic has: what another session handed it while the topic had
+// no open session, such as after its session aged out (see Topics.relay), and what the topic handed its session that failed before it
+// reached the agent (see handed). Its session gets it in order once it opens, and the open session at the next turn of its agent, each
+// continuing the inputs that it names (see Topics.giveCarried). handed is what the topic gave its open session from carry that no turn took
+// yet, so that one that fails before it reached the agent, because the agent could not start again or the session closed, goes back to carry
+// (see Topics.inputsFailed). given says, for each input that the topics plugin gave the session of the topic besides the messages of the
+// thread, what the thread shows once a turn takes it (see TopicEvents): a line, or that it is a digest, which the thread counts with the
+// others of the turn.
 //
-// Transitional, from the migration of the topics of before the session layer, which the plugin reads once at its start and deletes (see
-// Topics.start): adoptRef, the reference of an adopted agent that the topic takes over again.
+// Transitional, from the migration of the topics of before the session layer, which the plugin reads once and deletes: adoptRef, the
+// reference of an adopted agent that the topic takes over again as the topics start (see Adoption.reattach), and conversationLost, that the
+// migration dropped the conversation of the topic's agent, which could not go on in the topic's directory (an agy conversation recorded
+// without its directory), which the first start of the topic after it tells the thread (see Lifecycle.opened).
 export type Topic = {
   id: string;
   bindingId: string;
@@ -177,6 +184,7 @@ export type Topic = {
   createdAt: number;
   endedAt?: number;
   going?: true;
+  rootWithdrawn?: true;
   pending?: Pending[];
   session?: string;
   conversation?: string;
@@ -206,8 +214,10 @@ export type Topic = {
   cardCopies?: Record<string, string[]>;
   subscribers?: Subscriber[];
   carry?: Carried[];
+  handed?: Carried[];
   given?: Record<string, Given>;
   adoptRef?: string;
+  conversationLost?: true;
 };
 // A message that waits for the session of its topic, with the consumer that gets what comes of it (see Topics.deliver).
 export type Pending = Message & { replyTo?: Consumer };
@@ -216,7 +226,7 @@ export type Pending = Message & { replyTo?: Consumer };
 // which gets facts without content, decided once when the topic opened (see AgentTasks.openerOf); a topic follower reads the mark here,
 // since the topics plugin writes what it hands on itself (see TopicEvents).
 export type Subscriber = { consumer: Consumer; types: SessionEventType[]; brief?: true };
-// An input that waits for the next session of its topic (see Topic.carry), and the inputs of that session that it continues, if it has them.
+// An input that waits for a session of its topic (see Topic.carry), and the inputs of that session that it continues, if it has them.
 export type Carried = { id: string; text: string; continues?: string[] };
 // What the thread of a topic shows when a turn takes an input that the topics plugin gave its session (see Topic.given).
 export type Given = { line: string } | { digest: true };

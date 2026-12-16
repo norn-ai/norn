@@ -5,7 +5,7 @@ import { handoffText } from '../sessions/handoff.ts';
 import { groupLabel } from './agent-start.ts';
 import { agentNameOf } from './agent-name.ts';
 import { allEventTypes, messageInput, topicConsumer, topicLabels } from './topics.ts';
-import { askedLine, openedLine } from './topic-events.ts';
+import { askedLine, openedLine, resumeFailedLine } from './topic-events.ts';
 import { keepFor } from './workspaces.ts';
 import {
   startableConfigs,
@@ -48,9 +48,11 @@ export const adoptedGone = '被接管的 Agent 已退出、已被替换或所在
 export class Lifecycle {
   #store: Store;
   #topics: Topics;
-  // In memory: the topics whose start runs now, so that one topic never starts twice at once, and those whose cleanup runs now.
+  // In memory: the topics whose start runs now, so that one topic never starts twice at once, those whose cleanup runs now, and the
+  // removals of workspaces under way, by topic, which a start of the topic waits for (see removeWorkspace).
   #starting = new Set<string>();
   #cleaning = new Set<string>();
+  #removing = new Map<string, Promise<boolean>>();
 
   constructor({ store, topics }: { store: Store; topics: Topics }) {
     this.#store = store;
@@ -117,17 +119,11 @@ export class Lifecycle {
 
   // In the queue of topic t, whose session is session and open: who follows the topic follows the session (see subscribeFollowers), the
   // messages that waited go to the session in order (see flush), and so does what was handed to the agent while the topic had no open
-  // session (see Topic.carry), once, each continuing what it continues.
+  // session (see Topics.giveCarried).
   async #handOn(t: Topic, session: string) {
     await this.#subscribeFollowers(t, session);
     await this.flush(t);
-    for (const { id, text, continues } of t.carry ?? []) {
-      await this.#deps.sessions.send(session, { id, text }, continues ? { continues } : {});
-    }
-    if (t.carry) {
-      delete t.carry;
-      this.#store.save();
-    }
+    await this.#topics.giveCarried(t);
   }
 
   // Whether the machine of topic t is enabled and online; a topic without a machine has none.
@@ -139,9 +135,10 @@ export class Lifecycle {
   // Whether topic t, which has no open session, starts one for the next message: a topic whose start failed starts again, with the route it
   // has, or in its directory when it is of before the projects (see beforeProjects); one that ended opens a new session on its conversation
   // when the topics plugin started its agent, in a workspace of its project. An adopted topic never does (its agent was the owner's), nor the
-  // resident, which has its own (see ResidentSessions), nor a topic of before the projects that ended.
+  // resident, which has its own (see ResidentSessions), nor a topic of before the projects that ended, nor one whose root message was
+  // withdrawn, under which nothing its agent says can be posted (see abandonWithdrawnRoot).
   restarts(t: Topic) {
-    if (t.adopted || t.resident || t.going) return false;
+    if (t.adopted || t.resident || t.going || t.rootWithdrawn) return false;
     if (t.state === 'failed') return true;
     return t.state === 'closed' && Boolean(t.routed);
   }
@@ -196,6 +193,10 @@ export class Lifecycle {
         });
       } else {
         routed = await this.route(b, t);
+        // A removal of the topic's workspace that began before this start finishes first, so that it does not remove the workspace that
+        // the start prepares (see removeWorkspace).
+        const removal = this.#removing.get(t.id);
+        if (removal) await removal;
         const placement = {
           project: t.projectId,
           branch: t.branch,
@@ -205,6 +206,8 @@ export class Lifecycle {
         };
         spec = await this.#deps.agentSpecs.agentSpec(this.agentConfig(t), placement);
       }
+      // The workspace is there again, which a later sweep removes again once the topic ended.
+      delete t.swept;
       this.#topics.update(t, { cwd: spec.start.cwd, machineId: spec.machine });
       const start = t.conversation ? { ...spec.start, resume: t.conversation } : spec.start;
       const agent = { machine: spec.machine, start };
@@ -224,21 +227,36 @@ export class Lifecycle {
   }
 
   // Opens a session of topic t as spec, with the topic and those that follow it as consumers from its first event (see consumersOf), and
-  // resolves to its id; the resident opens its own with it too (see ResidentSessions). The first session of a topic has the id of the topic.
-  // When a session has that id already, it is the one that a start opened before a stop of the control plane cut it off from the topic's
-  // record, which the topic takes when it is open and labelled as the topic's; a session under that id that is not is left as it is, and
-  // the topic opens one with an id of its own.
+  // resolves to its id; the resident opens its own with it too (see ResidentSessions). A session that is open and labelled as the topic's
+  // is one that a start opened before a stop of the control plane cut it off from the topic's record, whichever session of the topic it
+  // was: the topic takes it rather than opening another (see leftOpen). The first session of a topic has the id of the topic; when a session
+  // that is not the topic's has that id, the topic opens one with an id of its own.
   async openSession(t: Topic, spec: SessionSpec) {
+    const left = await this.#leftOpen(t);
+    if (left) return left;
     const consumers = await this.#consumersOf(t);
     if (t.session) return (await this.#deps.sessions.open(spec, { consumers })).session;
     try {
       return (await this.#deps.sessions.open(spec, { id: t.id, consumers })).session;
     } catch (e) {
-      if (e.code !== 'invalid_params') throw e;
-      const existing = await this.#deps.sessions.get(t.id).catch(() => undefined);
-      if (!existing) throw e;
-      if (existing.status !== 'closed' && existing.spec.labels?.topic === t.id) return existing.session;
+      if (e.code !== 'invalid_params' || !(await this.#isSession(t.id))) throw e;
       return (await this.#deps.sessions.open(spec, { consumers })).session;
+    }
+  }
+
+  // The latest open session labelled as topic t's, or nothing (see openSession).
+  async #leftOpen(t: Topic) {
+    const open = await this.#deps.sessions.list({ labels: topicLabels(t.id), open: true });
+    return open.at(-1)?.session;
+  }
+
+  // Whether the session layer has a session with id id, open or closed.
+  async #isSession(id: string) {
+    try {
+      await this.#deps.sessions.get(id);
+      return true;
+    } catch {
+      return false;
     }
   }
 
@@ -275,16 +293,21 @@ export class Lifecycle {
   }
 
   // In the queue of topic t, whose start opened session: the topic is open, reads the session, and what waits for the session goes to it
-  // (see handOn).
+  // (see handOn). A topic whose conversation the update dropped tells the thread that its agent started on a new one, once, as a start
+  // that could not resume does (see Topic.conversationLost).
   async #opened(b: Binding, t: Topic, session: string, routed: Routed | undefined) {
     this.#topics.update(t, { state: 'open', session, error: '' });
     delete t.endedAt;
-    delete t.swept;
     this.#store.save();
     await this.#topics.readSession(t, session);
     const config = this.#store.data.agentConfigs.find((c) => c.id === t.agentConfigId);
     const configNote = config ? `，${chosenConfigText(config, routed?.choice)}` : '';
     this.#store.log('Agent 会话', `${b.name}：已启动 ${agentNameOf(t)}${configNote}`);
+    if (t.conversationLost) {
+      delete t.conversationLost;
+      this.#store.save();
+      await this.#topics.notify(t, resumeFailedLine);
+    }
     await this.#handOn(t, session);
   }
 
@@ -460,12 +483,12 @@ export class Lifecycle {
   }
 
   // Ends open topic t because its root message was withdrawn: Feishu refuses every reply under it, so nothing its agent says can reach the
-  // thread any more. The session is closed, and the topic ends without a word in the chat; the reason shows in t.error and the log. A topic
-  // that is not open any more is left alone. Never rejects.
+  // thread any more. The session is closed, and the topic ends without a word in the chat, for good (see restarts); the reason shows in
+  // t.error and the log. A topic that is not open any more is left alone. Never rejects.
   async abandonWithdrawnRoot(t: Topic) {
     if (t.state !== 'open') return;
     const reason = '发起的消息已撤回';
-    this.#topics.update(t, { error: reason });
+    this.#topics.update(t, { error: reason, rootWithdrawn: true });
     await this.end(t, undefined, reason);
     try {
       await this.#deps.sessions.close(t.session!);
@@ -532,12 +555,25 @@ export class Lifecycle {
   }
 
   // Removes the workspace of topic t, which has no open session, once: it goes with the topic's branch where that has commits (see
-  // removeWorkspace in link.ts). A topic that the plugin never prepared a workspace for has nothing to remove. Resolves to whether nothing is
-  // left to remove; a removal that fails is logged and tried again by a later sweep or cleanup.
-  async #removeWorkspace(t: Topic) {
-    if (!t.routed || t.swept || t.adopted || !t.machineId) return true;
+  // removeWorkspace in link.ts). A topic that the plugin never prepared a workspace for has nothing to remove, and one that opened again
+  // meanwhile, or whose start runs, works in it: an open topic never loses its workspace. A start of the topic that comes while the removal
+  // runs waits for it (see start), and prepares the workspace again. Resolves to whether nothing is left to remove; a removal that fails is
+  // logged and tried again by a later sweep or cleanup.
+  #removeWorkspace(t: Topic): Promise<boolean> {
+    if (!t.routed || t.swept || t.adopted || !t.machineId) return Promise.resolve(true);
+    const running = this.#removing.get(t.id);
+    if (running) return running;
+    if (this.#starting.has(t.id) || (!t.going && (t.state === 'open' || t.state === 'starting')))
+      return Promise.resolve(false);
+    const removal = this.#remove(t, t.machineId).finally(() => this.#removing.delete(t.id));
+    this.#removing.set(t.id, removal);
+    return removal;
+  }
+
+  // The removal of the workspace of topic t on machine machineId (see removeWorkspace). Never rejects.
+  async #remove(t: Topic, machineId: string) {
     try {
-      await this.#deps.agentSpecs.removeWorkspace(t.machineId, {
+      await this.#deps.agentSpecs.removeWorkspace(machineId, {
         project: t.projectId,
         workspace: workspaceOf(t),
         branch: t.branch,
@@ -598,7 +634,7 @@ export const workspaceOf = (t: Topic) => t.workspace ?? t.id;
 const beforeProjects = (t: Topic) => !t.routed && t.cwd !== undefined;
 
 // A message that waits for its topic's session, with the consumer of what comes of it.
-const pendingOf = (msg: Message, replyTo?: Consumer): Pending => ({ ...msg, ...(replyTo && { replyTo }) });
+export const pendingOf = (msg: Message, replyTo?: Consumer): Pending => ({ ...msg, ...(replyTo && { replyTo }) });
 
 // The consumer that follower names, as a session of its topic has it: a follower session that may not read the topic is brief there (see
 // handoffText). A topic follower writes its brief texts itself (see TopicEvents).

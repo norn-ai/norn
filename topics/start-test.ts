@@ -645,6 +645,9 @@ test("the topics of a binding of an older version keep the directory they starte
     await f.send({ messageId: 'om_1', content: 'one' });
     await f.settle();
     const [t] = f.store.data.topics;
+    // A topic that failed has no open session.
+    await f.sessions.close(t.session!);
+    await f.settle();
     delete t.routed;
     t.cwd = '~/old';
     t.state = 'failed';

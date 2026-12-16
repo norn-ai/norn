@@ -1,5 +1,6 @@
 import test from 'node:test';
-import { assert, cotPath, readyTopic, topicFixture } from '../testing/fixtures.ts';
+import { assert, cotPath, readyTopic, starts, topicFixture } from '../testing/fixtures.ts';
+import { topicConsumer } from './topics.ts';
 import type { ApiRequest } from '../testing/fixtures.ts';
 // A root message that Feishu already withdrew by the time Bridge tries to use it: creating a COT under it, or replying under it, is
 // refused. These two tests cover the two places Bridge learns of the withdrawal (see docs/topics.md, "话题什么时候结束"): while opening
@@ -57,6 +58,34 @@ test("a root message withdrawn only discovered while posting the agent's final r
     // The failed reply never falls back to a plain top-level message, and no other reply or quote went out either.
     assert.deepEqual(f.posted, []);
     assert.deepEqual(f.quotes, []);
+  } finally {
+    f.close();
+  }
+});
+test('a topic whose root message was withdrawn never starts again: what another session hands it is dropped, and so is a message in its thread', async () => {
+  const f = await readyTopic();
+  try {
+    f.topics.deps.reply = async () => {
+      throw withdrawnReplyError();
+    };
+    f.endTurn('a1', '改好了');
+    await f.poll();
+    // How a topic that the agent opened went, which reaches the topic as what another session hands it (see Topics.handOff).
+    const handed = await f.topics.handOff(
+      { external: topicConsumer(f.t.id) },
+      {
+        input: { id: 'relay:9', text: '[Bridge] 会话「修登录」（ID t2）结束了' },
+        line: '已把话题「修登录」的进展交给 Agent',
+      },
+    );
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '还在吗' });
+    await f.settle();
+    assert.equal(handed, false, 'the agent of the topic gets nothing');
+    assert.deepEqual(starts(f), [], 'no agent starts for the topic');
+    assert.deepEqual(
+      f.rt.calls.filter((c) => c[0] === 'prompt'),
+      [],
+    );
   } finally {
     f.close();
   }

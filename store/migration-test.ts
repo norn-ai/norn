@@ -17,9 +17,10 @@ import { Sessions } from '../sessions/sessions.ts';
 import { ApiRunRecords } from '../topics/api-run-records.ts';
 import { FakeAgentRuntime } from '../testing/fake-agent-runtime.ts';
 import { topicConsumer } from '../topics/topics.ts';
-import type { Ask, Binding, Machine, AgentConfig, Project, Schedule } from './state.ts';
+import type { Ask, Binding, Machine, AgentConfig, Project, Schedule, Topic } from './state.ts';
 import type { Consumer, SessionEvent } from '../sessions/session-types.ts';
-import { askFixture, assert, oldBinding } from '../testing/fixtures.ts';
+import { askFixture, assert, notice, oldBinding, topicFixture } from '../testing/fixtures.ts';
+import type { TopicOptions } from '../testing/fixtures.ts';
 const oldBindings = () => [
   oldBinding('b1', {
     name: '飞书私聊',
@@ -1620,6 +1621,104 @@ test('a background ask that a topic asked before the update, and whose agent sti
       f.replies.some(
         (r) => r[2] === asking.rootId && JSON.stringify(r[3]).includes('已把后台话题「评审 MR」的回复交给 Agent'),
       ),
+    );
+  } finally {
+    f.close();
+  }
+});
+
+// The topics of a topic fixture (see topicFixture) after the update to topics on sessions: the records that the release before wrote, given
+// as topics of the fixture's binding, go through the migration as a start of the control plane runs it, with the session layer over the
+// fixture's database, and the control plane starts again over what the migration wrote.
+async function afterUpdate(options: TopicOptions, topics: object[]) {
+  const f = topicFixture(options);
+  f.store.data.topics = topics as Topic[];
+  f.store.save();
+  f.topics.stop();
+  await f.sessions.stop();
+  const sessions = new Sessions({ runtime: () => new FakeAgentRuntime(), database: path.join(f.dir, 'tasks.db') });
+  await migrateTopics(new Store(f.dir), {
+    abandon: () => {},
+    sessions,
+    startSpecOf: (config, place) => f.agentSpecs.startSpecOf(config, place),
+  });
+  await sessions.stop();
+  await f.restart();
+  return f;
+}
+// A topic of the fixture's binding as the release before wrote it, whose agent was there on conversation conv-1, in the directory of the
+// fixture's project; what a test gives overrides it.
+const fixtureTopicBefore = (id: string, extra: object = {}) => ({
+  id,
+  bindingId: 'b',
+  appId: 'a',
+  chatId: 'oc_1',
+  rootId: 'om_' + id,
+  machineId: 'm',
+  agent: 'w1:old',
+  agentName: 'feishu-' + id,
+  title: '话题 ' + id,
+  state: 'ready',
+  error: '',
+  messageIds: ['om_' + id],
+  replySeq: 0,
+  reactions: [],
+  cards: [],
+  createdAt: 1,
+  projectId: 'p',
+  agentConfigId: 'c',
+  cwd: '~/work',
+  routed: true,
+  session: { agent: 'claude', id: 'conv-1' },
+  ...extra,
+});
+const resumeFailedNotice = notice('未能恢复之前的 Agent 会话，已启动新的会话');
+
+test('digests that waited for a topic whose binding lets every member of its chat @ the bot never reach its agent after the update, while what other topics gave back still does', async () => {
+  const f = await afterUpdate({ binding: { access: 'members' } }, [
+    fixtureTopicBefore('t1', {
+      handbacks: [{ id: 'h1', text: '另一个话题交回的结果', notice: '已把「群」话题「评审」的回复交给 Agent', at: 3 }],
+      digests: { pending: [{ key: 'k1', text: '张三在私聊里说的事', at: 4 }], dropped: 0, keys: ['k1'] },
+    }),
+  ]);
+  try {
+    await f.settle();
+    const prompts = f.prompts('a1').join('\n');
+    assert.ok(prompts.includes('另一个话题交回的结果'), 'what another topic gave back reaches the agent');
+    assert.ok(!prompts.includes('张三在私聊里说的事'), 'the digest does not');
+    assert.ok(!JSON.stringify(f.replies).includes('摘要'), 'the thread says nothing of digests');
+  } finally {
+    f.close();
+  }
+});
+
+test('a topic of Antigravity that lost its conversation in the update tells its thread so once, at the first start after it, as the release before did when it could not go on with such a conversation; later starts say nothing of it', async () => {
+  const f = await afterUpdate({ config: { kind: 'agy' } }, [
+    fixtureTopicBefore('t1', { session: { agent: 'agy', id: 'conv-1' } }),
+  ]);
+  try {
+    assert.deepEqual(f.replies, [], 'the update itself says nothing');
+    await f.send({ messageId: 'om_2', rootId: 'om_t1', content: '接着做' });
+    await f.settle();
+    assert.deepEqual(f.prompts('a1'), ['接着做']);
+    assert.deepEqual(
+      f.replies.map((r) => r[3]),
+      [resumeFailedNotice],
+    );
+    // The topic ends, and the next message opens it again on the conversation that its new agent has, without a word of the old one.
+    f.agentOf('a1').session = 'conv-2';
+    f.fake.sessions.push('conv-2');
+    f.endTurn('a1', '好了');
+    await f.poll();
+    await f.sessions.close(f.store.data.topics[0].session!);
+    await f.settle();
+    await f.send({ messageId: 'om_3', rootId: 'om_t1', content: '再看看' });
+    await f.settle();
+    assert.deepEqual(f.prompts('a2'), ['再看看']);
+    assert.equal(
+      f.replies.filter((r) => JSON.stringify(r[3]) === JSON.stringify(resumeFailedNotice)).length,
+      1,
+      'the thread is told once',
     );
   } finally {
     f.close();

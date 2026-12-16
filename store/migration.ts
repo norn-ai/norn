@@ -486,7 +486,7 @@ export type TopicMigrationDeps = {
 //   open, without an end time: its next message starts the agent again on that conversation, as after an idle exit. One whose
 //   configuration, directory or project is gone gets none, and ended; a message opens it again when Bridge can (see Lifecycle.restarts).
 //   So does one of Antigravity whose conversation cannot go on in its directory (see conversationOf), which loses the conversation, so that
-//   its next start begins a new one.
+//   its next start begins a new one and tells the thread so (see lostConversation).
 // - A topic that was starting keeps its route and starts again (see Lifecycle.start), with the messages that it held.
 // - A topic that adopted an agent that is there keeps its reference in adoptRef, which the topics take over again as they start (see
 //   Adoption.reattach).
@@ -607,6 +607,13 @@ function conversationOf(t: TopicBeforeSessions) {
   return s.id;
 }
 
+// Whether the agent of work topic t had a conversation that the migration drops (see conversationOf), which the release before told the
+// thread of at the next start of the topic, when it started the agent on a new conversation: the topic is marked, so that its first start
+// after the update tells it the same (see Topic.conversationLost). An adopted topic never starts an agent of its own, and the resident
+// starts a new conversation every day.
+const lostConversation = (t: TopicBeforeSessions) =>
+  Boolean(t.session?.id) && !conversationOf(t) && !t.adopted && !t.resident;
+
 // Restores the session of spec under options.id, unless a start before already did.
 async function restoreOnce(
   sessions: TopicMigrationDeps['sessions'],
@@ -661,6 +668,7 @@ function migratedTopic(store: Store, t: TopicBeforeSessions, m: Migration): Topi
   else if (['closed', 'failed'].includes(topic.state) && topic.endedAt === undefined) topic.endedAt = m.now;
   const conversation = conversationOf(t);
   if (conversation) topic.conversation = conversation;
+  if (lostConversation(t)) topic.conversationLost = true;
   if (adopted)
     topic.adopted = { ...(adopted.picker && { picker: adopted.picker }), ...(adopted.kind && { kind: adopted.kind }) };
   if (resident) topic.resident = { posted: resident.posted, ...(chosenResident && { renewAt: rotationAt(m.now) }) };

@@ -319,6 +319,32 @@ test('an agent that exits without being asked leaves its topic open and says not
   }
 });
 
+test('a message that comes as the session of its topic closes is not lost: the topic opens again and its new agent gets it, and the thread hears nothing of the session that closed', async () => {
+  const f = topicFixture();
+  try {
+    await f.send({ messageId: 'om_1', content: 'one' });
+    await f.settle();
+    const t = f.store.data.topics[0];
+    f.endTurn('a1', '好了');
+    await f.poll();
+    f.replies.length = 0;
+    // The session closes while the topic reads the thread for the message, before the message goes to the session.
+    const threadMessages = f.deps.threadMessages;
+    f.deps.threadMessages = async (...args) => {
+      f.deps.threadMessages = threadMessages;
+      await f.sessions.close(t.session!);
+      return threadMessages(...args);
+    };
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
+    await f.settle();
+    assert.deepEqual(promptsOfAgent(f, 'a2'), ['接着做']);
+    assert.equal(t.state, 'open');
+    assert.deepEqual(f.replies, [], 'the thread hears nothing of the session layer');
+  } finally {
+    f.close();
+  }
+});
+
 test('a daily sweep removes the workspace of a topic that ended or failed more than 7 days ago, once, and a reply after that restores it from the branch', async () => {
   const f = await endedTopic();
   const { t } = f;

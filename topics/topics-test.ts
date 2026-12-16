@@ -175,6 +175,38 @@ test('a topic whose start opened its session just before Bridge stopped, which i
     f.close();
   }
 });
+test('a topic that opened again on a new session just before Bridge stopped, which its record does not show yet, takes that session once Bridge started again: the message that waited reaches the agent that runs, with no third agent', async () => {
+  const f = topicFixture();
+  try {
+    await f.send({ messageId: 'om_1', content: 'one' });
+    await f.settle();
+    const [t] = f.store.data.topics;
+    f.endTurn('a1', '好的');
+    await f.poll();
+    await f.sessions.close(t.session!);
+    await f.settle();
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
+    await f.settle();
+    f.endTurn('a2', '好的');
+    await f.poll();
+    // The state file as the stop left it: the session layer recorded the second session, the topic did not yet, and a message came
+    // meanwhile.
+    await f.restart(() => {
+      const store = new Store(f.dir);
+      const [stored] = store.data.topics;
+      stored.state = 'starting';
+      stored.session = t.id;
+      stored.messageIds = [...stored.messageIds, 'om_3'];
+      stored.pending = [{ messageId: 'om_3', content: 'three' }];
+      store.save();
+    });
+    await f.settle();
+    assert.deepEqual(f.prompts('a2'), ['two', 'three']);
+    assert.equal(starts(f).length, 2, 'no third agent starts');
+  } finally {
+    f.close();
+  }
+});
 test('a reply in the direct chat to a draft card goes to the topic of that draft as a message in its thread, and opens no new topic', async () => {
   const f = await readyTopic();
   try {

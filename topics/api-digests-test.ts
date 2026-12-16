@@ -1,4 +1,6 @@
 import test from 'node:test';
+import fs from 'node:fs';
+import path from 'node:path';
 import { ApiDigests, digestLead } from './api-digests.ts';
 import {
   assert,
@@ -281,6 +283,86 @@ test('digests that wait for the agent of a topic whose binding then opens to its
       409,
       'the topic takes no more digests',
     );
+  } finally {
+    f.close();
+  }
+});
+
+// Lets what does not wait for the topic's queue, which a test holds, go as far as it can.
+async function drain() {
+  for (let round = 0; round < 100; round++) await new Promise((resolve) => setImmediate(resolve));
+}
+// Holds the queue of topic t of fixture f, as a slow post in its thread does, until the returned function is called.
+function holdQueue(f: DigestFixture) {
+  let release!: () => void;
+  const held = f.topics.queue(f.t, () => new Promise<void>((resolve) => (release = resolve)));
+  return async () => {
+    release();
+    await held;
+  };
+}
+type DigestFixture = Awaited<ReturnType<typeof digestFixture>>;
+
+test('digests that wait for the agent are taken back as the binding opens to its members even while the topic is busy with something else, so that the agent, which ends its turn meanwhile, never gets them', async () => {
+  const f = await digestFixture();
+  try {
+    await f.work();
+    assert.equal((await f.give({ topicId: f.t.id, key: 'k1', text: '张三在私聊里说：k1' })).status, 200);
+    const release = holdQueue(f);
+    f.b.access = 'members';
+    const takingBack = f.digests.accessChanged(f.b);
+    // The agent ends its turn without a reply, which the polled runtime takes for the end once a second poll sees the same state; the
+    // session layer then gives the agent what waits, whatever the topic is busy with.
+    f.endTurn('a1');
+    for (let poll = 0; poll < 2; poll++) await f.runtimes.observe(f.store.data.machines[0], f.rt.agents);
+    await drain();
+    await release();
+    await takingBack;
+    await f.settle();
+    assert.deepEqual(f.prompts(), ['先看下日志']);
+  } finally {
+    f.close();
+  }
+});
+
+test('a digest that waits for the topic to give it when the binding opens to its members is refused with topic_open_to_members, and never reaches the agent', async () => {
+  const f = await digestFixture();
+  try {
+    const release = holdQueue(f);
+    const answer = f.give({ topicId: f.t.id, key: 'k1', text: '张三在私聊里说：k1' });
+    f.b.access = 'members';
+    await f.digests.accessChanged(f.b);
+    await release();
+    assert.deepEqual(refusalOf(await answer), [409, 'topic_open_to_members']);
+    await f.settle();
+    assert.deepEqual(f.prompts(), []);
+  } finally {
+    f.close();
+  }
+});
+
+test('a digest that Bridge gave a session just before it stopped is taken back once the binding opens to its members after the restart', async () => {
+  const f = await digestFixture();
+  try {
+    await f.work();
+    // The state file as it is on disk when the session takes the digest, which is what a stop right then leaves.
+    const state = path.join(f.dir, 'state.json');
+    const atStop = path.join(f.dir, 'state.json.at-stop');
+    const send = f.sessions.send.bind(f.sessions);
+    f.sessions.send = async (...args: Parameters<typeof send>) => {
+      if (args[1].id === 'digest:k1') fs.copyFileSync(state, atStop);
+      return send(...args);
+    };
+    assert.equal((await f.give({ topicId: f.t.id, key: 'k1', text: '张三在私聊里说：k1' })).status, 200);
+    await f.restart(() => fs.copyFileSync(atStop, state));
+    const binding = f.store.data.bindings[0];
+    binding.access = 'members';
+    f.store.save();
+    const digests = new ApiDigests(f.store, { topics: f.topics, tasks: f.tasks, judgments: noJudgments, channel });
+    await digests.accessChanged(binding);
+    await f.free();
+    await f.poll();
+    assert.deepEqual(f.prompts(), ['先看下日志']);
   } finally {
     f.close();
   }

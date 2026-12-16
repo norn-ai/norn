@@ -24,12 +24,12 @@ export const backgroundLine = (title: string, replied: boolean) =>
 // What a thread hears when the agent of its topic waits in its terminal, which Feishu cannot answer.
 const stuckLine = (t: Topic) => `Agent ${agentNameOf(t)} 正在终端里等待操作，请到终端里打开它处理`;
 // What a thread hears when a message of a person could not reach the agent: that it never started on it, or why.
-const failedLine = (t: Topic, reason: keyof typeof failureWords) =>
+export const failedLine = (t: Topic, reason: keyof typeof failureWords) =>
   reason === 'not_delivered'
     ? `Agent ${agentNameOf(t)} 没有开始处理这条消息，可能没有收到。它一直没有回复的话，请重发这条消息`
     : `消息没有发给 Agent：${failureWords[reason]}`;
 // What a thread hears when the agent of its topic could not go on with its conversation and started on a new one.
-const resumeFailedLine = '未能恢复之前的 Agent 会话，已启动新的会话';
+export const resumeFailedLine = '未能恢复之前的 Agent 会话，已启动新的会话';
 
 // What a topic does with what it reads under its consumer (see Topics.follow), in the topic's queue. The events of its session: the thread
 // shows the turns, the replies, the requests and what goes wrong, and the task log keeps the replies and the end (see docs/topics.md). The
@@ -163,12 +163,16 @@ export class TopicEvents {
 
   // A turn of the agent of topic t started with inputs. The thread hears what was handed to the agent besides its messages, and the COT of
   // the turn opens under the message that the turn answers: the first message of the thread among its inputs, else the first line that the
-  // thread heard now. A turn that someone typed in the terminal has none. The resident decides for itself (see ResidentSessions).
+  // thread heard now. A turn that someone typed in the terminal has none. The agent runs, so what waits in the topic's carry because it
+  // could not start before goes to the session now, and waits there until the agent is free (see Topics.giveCarried). The resident decides
+  // for itself (see ResidentSessions).
   async #turnStarted(t: Topic, inputs: string[]) {
     if (t.resident) return this.#topics.residentSessions.turnStarted(t, inputs);
+    this.#topics.inputsTaken(t, inputs);
     const lines = await this.#givenLines(t, inputs);
     const origin = inputs.map(messageOfInput).find((id) => id !== undefined) ?? lines[0];
     if (origin) await this.#topics.cot.open(t, origin);
+    await this.#topics.giveCarried(t);
   }
 
   // Posts in the thread of topic t the lines of what was given to its agent among inputs besides the messages of the thread (see
@@ -224,11 +228,12 @@ export class TopicEvents {
     );
   }
 
-  // Inputs of topic t that will not be answered: what the thread was to show for them goes, their messages lose their reactions, the COT of
-  // a turn that the agent left shows that it failed, and the thread hears why for the messages of people. Inputs that fail because the
-  // session closed are the topic's end, which says it.
+  // Inputs of topic t that will not be answered: what the thread was to show for them goes, what the topic handed the session that never
+  // reached the agent waits for the next start (see Topics.inputsFailed), their messages lose their reactions, the COT of a turn that the
+  // agent left shows that it failed, and the thread hears why for the messages of people. Inputs that fail because the session closed are
+  // the topic's end, which says it.
   async #failed(t: Topic, inputs: string[], reason: keyof typeof failureWords) {
-    this.#topics.forgetGiven(t, inputs);
+    this.#topics.inputsFailed(t, inputs, reason);
     await this.#dropReactions(t, inputs);
     if (reason === 'exited') await this.#topics.cot.closeError(t, failureWords.exited);
     if (reason === 'closed') return;
@@ -261,14 +266,17 @@ export class TopicEvents {
   }
 
   // The session of topic t closed, other than by the topic itself: an adopted agent went, and the topic ends with its notice; any other
-  // ends quietly, and the next message opens a new session on its conversation. What was handed to the agent as the session closed waits
-  // in its carry (see Topics.relay), and opens the topic again at once when Bridge can start it. The resident goes on with a new session
-  // (see ResidentSessions).
+  // ends quietly, and the next message opens a new session on its conversation. What came for the agent as the session closed waits for the
+  // next session, a message of the thread in pending (see Topics.sendMessage) and what was handed to the agent in carry (see Topics.relay
+  // and Topics.inputsFailed), and opens the topic again at once when Bridge can start it; a topic that cannot start again drops it. The
+  // resident goes on with a new session (see ResidentSessions).
   async #closed(t: Topic) {
     if (t.resident) return this.#topics.residentSessions.closed(t);
     const lifecycle = this.#topics.lifecycle;
     await lifecycle.end(t, t.adopted ? adoptedGone : undefined, 'Agent 会话已结束');
-    if (t.carry?.length && t.state !== 'starting' && lifecycle.restarts(t)) lifecycle.reopen(t);
+    if (t.state === 'starting') return;
+    if (!lifecycle.restarts(t)) return this.#topics.dropWaiting(t);
+    if (t.carry?.length || t.pending?.length) lifecycle.reopen(t);
   }
 }
 

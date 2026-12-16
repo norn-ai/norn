@@ -319,7 +319,8 @@ export const cotPath = '/open-apis/im/v1/message_cot';
 // as flags of the agent, and resumes a session to resume that f.fake.sessions holds, as the client resumes one that it finds on its
 // machine (see prepareLaunch in launch.ts). f.fail.prepare, .remove and .launch, when set, make that operation reject with it; f.fail.kept is what
 // removeWorkspace reports as branchKept. f.fake.removing, when set, is waited for before removeWorkspace answers, as for a machine that is
-// slow to answer. f.model answers askModel from its prompt, by default a PROJECT=NONE line when the prompt asks
+// slow to answer. f.workspaces() are the directories of the workspaces that are on the machines now, as [machine id, dir]: a prepared one
+// is there, and a removed one is gone once its removal answers. f.model answers askModel from its prompt, by default a PROJECT=NONE line when the prompt asks
 // for a project and BRANCH=feat/add-login, as text or an Error to reject with; f.naming records the prompt of each call.
 export type TopicOptions = {
   binding?: Partial<Binding>;
@@ -413,6 +414,11 @@ export function topicFixture({ binding, config, project, machine, machines = [],
     sessions: [],
     images: {},
   };
+  // The workspaces on the machines, as '<machine id> <dir>' (see f.workspaces): the directory of the project for a shared one, and one per
+  // topic for an isolated one.
+  const onMachines = new Set<string>();
+  const workspaceDir = (project: { id: string; workMode: string }, topicId: string) =>
+    `/ws/${project.id}${project.workMode === 'isolated' ? '/' + topicId : ''}`;
   const clock = now ?? Date.now;
   const first = new Store(dir);
   first.data.machines = [m, ...machines];
@@ -447,11 +453,9 @@ export function topicFixture({ binding, config, project, machine, machines = [],
       await null;
       reach(m);
       if (fake.fail.prepare) throw fake.fail.prepare;
-      return {
-        dir:
-          params.project.adoptedDir ??
-          `/ws/${params.project.id}${params.project.workMode === 'isolated' ? '/' + params.topicId : ''}`,
-      };
+      const dir = params.project.adoptedDir ?? workspaceDir(params.project, params.topicId);
+      onMachines.add(`${m.id} ${dir}`);
+      return { dir };
     }) as ClientOps['prepareWorkspace'],
     removeWorkspace: (async (m, params, options) => {
       dropped.push([m.id, params, options?.timeoutMs]);
@@ -459,6 +463,7 @@ export function topicFixture({ binding, config, project, machine, machines = [],
       reach(m);
       await fake.removing;
       if (fake.fail.remove) throw fake.fail.remove;
+      onMachines.delete(`${m.id} ${workspaceDir(params.project, params.topicId)}`);
       return { branchKept: Boolean(fake.fail.kept) };
     }) as ClientOps['removeWorkspace'],
     prepareLaunch: (async (m, params) => {
@@ -719,6 +724,7 @@ export function topicFixture({ binding, config, project, machine, machines = [],
     send,
     // The agent ref as the fake runtime lists it, which a test changes before poll.
     agentOf,
+    workspaces: () => [...onMachines].map((x) => x.split(' ')),
     // Waits until the topics, the sessions and the runtime have done all that follows from what happened so far.
     settle: () => current.topics.settled(),
     // Hands the lists of the fake runtimes to the polled runtime, as the poll of the control plane does, and settles.

@@ -1,7 +1,7 @@
 import { publicText, oneOf } from '../store/core.ts';
 import { clip } from '../feishu/request-cards.ts';
 import { sinkName } from '../messages/messages.ts';
-import { openToMembers } from './access.ts';
+import { digestsRefused, takesDigests } from './access.ts';
 import type { Store } from '../store/core.ts';
 import type { Binding, Topic } from '../store/state.ts';
 import { agentNameOf } from './agent-name.ts';
@@ -20,9 +20,10 @@ import type { Address, Body, Receipt } from '../feishu/outbound-cards.ts';
 // ended is not live: its work is done (see taskEnded), and it takes no more digests.
 //
 // The owner's standing rule (2026-12-09): none of this reaches a topic whose binding lets every member of its chat @ the bot (see
-// openToMembers in access.ts). A digest carries the owner's other chats and direct messages, and an agent in such a topic answers that
+// takesDigests in access.ts). A digest carries the owner's other chats and direct messages, and an agent in such a topic answers that
 // chat's members, so this interface leaves such a topic out of the list and refuses to read or write it, until the owner decides
-// otherwise. The digests that still wait for the agent of a topic when its binding opens to members are taken back (see accessChanged).
+// otherwise. The digests that still wait for the agent of a topic when its binding opens to members are taken back (see accessChanged), and
+// the topics check the binding again as they hand a digest to a session (see Topics.tell and Topics.giveCarried).
 
 // The refusals of this API and their HTTP statuses. topic_open_to_members is the owner's standing rule (2026-12-09): a digest carries the
 // owner's other chats and direct messages, and an agent in a topic whose binding lets every member of its chat @ the bot answers that
@@ -123,7 +124,7 @@ export class ApiDigests {
 
   // GET /api/topics/context: every live work topic, in the order of the state (see live). The sessions of the resident agent of a direct
   // chat are left out: the owner talks to the resident directly, and a caller that decides which work a message concerns has no business
-  // with it. So is a topic whose binding lets every member of its chat @ the bot (see openToMembers): its digests would carry the owner's
+  // with it. So is a topic whose binding lets every member of its chat @ the bot (see takesDigests): its digests would carry the owner's
   // other chats and direct messages to an agent that answers that chat's members, which the owner does not want.
   async context(): Promise<{ topics: TopicContext[] }> {
     const live = this.store.data.topics.filter(
@@ -168,9 +169,9 @@ export class ApiDigests {
 
   // Binding b was saved (see server.ts). When every member of its chat may @ the bot now, the digests that still wait for the agents of its
   // topics are taken back before they reach them (see Topics.withdraw), by the owner's rule (see the module comment); one that an agent got
-  // already stays with it. Never rejects.
+  // already, or that is on its way to the agent as the binding changes, stays with it. Never rejects.
   async accessChanged(b: Binding) {
-    if (!openToMembers(b)) return;
+    if (takesDigests(b)) return;
     for (const topic of this.store.data.topics) {
       if (topic.bindingId !== b.id || topic.going) continue;
       const digests = Object.keys(topic.given ?? {}).filter((id) => 'digest' in topic.given![id]);
@@ -241,17 +242,16 @@ export class ApiDigests {
     return topic.endReport !== undefined || this.tasks.get(topic.taskId).state !== 'open';
   }
 
-  // Whether topic's binding lets every member of its chat @ the bot (see openToMembers), judged by the binding's access as it stands now:
+  // Whether topic's binding lets every member of its chat @ the bot (see takesDigests), judged by the binding's access as it stands now:
   // there is nothing to migrate when the owner changes it later (see the module comment).
   bindingOpenToMembers(topic: Topic): boolean {
     const binding = this.store.data.bindings.find((candidate) => candidate.id === topic.bindingId);
-    return Boolean(binding && openToMembers(binding));
+    return Boolean(binding && !takesDigests(binding));
   }
 
   // Refuses a topic whose binding lets every member of its chat @ the bot.
   checkNotOpenToMembers(topic: Topic) {
-    if (this.bindingOpenToMembers(topic))
-      throw refused('topic_open_to_members', '这个群允许群里所有人 @ 机器人，摘要不会转交给这样的话题');
+    if (this.bindingOpenToMembers(topic)) throw refused('topic_open_to_members', digestsRefused);
   }
 
   // Reads the topic's task without making one for a topic that has none.

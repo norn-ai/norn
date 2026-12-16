@@ -1,7 +1,8 @@
 import test from 'node:test';
 import { Store } from '../store/core.ts';
 import { idleExitMs } from './lifecycle.ts';
-import { assert, coded, topicFixture, withProjects, webapp } from '../testing/fixtures.ts';
+import { topicConsumer } from './topics.ts';
+import { assert, coded, notice, topicFixture, until, withProjects, webapp } from '../testing/fixtures.ts';
 import type { TopicOptions } from '../testing/fixtures.ts';
 
 // The agent of a topic that Bridge started exits once it has been idle for 2 hours, which the session layer sees to (see
@@ -216,6 +217,123 @@ test('a topic whose agent exited for idleness and that stayed quiet for a week i
     await f.settle();
     assert.deepEqual([t.state, resumes(f).at(-1)], ['open', 's-1']);
     assert.deepEqual(f.rt.calls.filter((c) => c[0] === 'prompt').at(-1), ['prompt', { agent: 'a2', text: '接着做' }]);
+  } finally {
+    f.close();
+  }
+});
+
+// Lets what does not wait for an answer that a test holds back go as far as it can.
+async function drain() {
+  for (let round = 0; round < 100; round++) await new Promise((resolve) => setImmediate(resolve));
+}
+
+test('a topic that opens again while the workspace of its age-out is being removed works in a workspace that is there: the start waits for the removal and prepares the workspace again', async () => {
+  const f = await idleFixture();
+  const { t } = f;
+  try {
+    let finishRemoval!: () => void;
+    f.fake.removing = new Promise<void>((resolve) => (finishRemoval = resolve));
+    f.clock.at += 7 * day + 1;
+    const sweeping = f.topics.lifecycle.sweep();
+    await until(() => f.dropped.length === 1, 'the removal of the workspace started');
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
+    await drain();
+    finishRemoval();
+    await sweeping;
+    await f.settle();
+    assert.equal(t.state, 'open');
+    assert.deepEqual(f.prompts('a2'), ['接着做']);
+    assert.deepEqual(f.workspaces(), [['m', `/ws/g/${t.id}`]], 'the workspace of the open topic is on its machine');
+  } finally {
+    f.close();
+  }
+});
+
+// Hands the agent of topic t what another session hands it (see Topics.handOff): the reply of a topic that it asked, with the line that
+// the thread shows once a turn takes it.
+const handOff = (f: IdleFixture, id: string, text: string) =>
+  f.topics.handOff(
+    { external: topicConsumer(f.t.id) },
+    { input: { id, text }, line: '已把「个人助手」话题「评审」的回复交给 Agent' },
+  );
+const handedLine = notice('已把「个人助手」话题「评审」的回复交给 Agent');
+
+test('what another session hands a topic whose agent exited idle and then cannot start again is kept: the agent gets it once it started again for the next message, and the thread shows its line then', async () => {
+  const f = await idleFixture();
+  const { t } = f;
+  try {
+    await f.idleFor(2 * hour);
+    f.fake.fail.launch = coded('launch_failed', '准备启动参数失败');
+    await handOff(f, 'relay:7', '[Bridge] 会话「评审」回复了：\n通过');
+    await f.settle();
+    delete f.fake.fail.launch;
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
+    await f.settle();
+    f.endTurn('a2');
+    await f.poll();
+    await f.poll();
+    assert.equal(t.state, 'open');
+    assert.deepEqual(f.prompts('a2'), ['接着做', '[Bridge] 会话「评审」回复了：\n通过']);
+    assert.deepEqual(
+      f.replies.map((r) => r[3]),
+      [handedLine],
+    );
+  } finally {
+    f.close();
+  }
+});
+
+test('a topic that aged out and cannot start again tries once for what other sessions hand it, and its thread hears so once; what they hand it later waits without trying again, and the next message of the thread tries again, whose agent then gets all of it', async () => {
+  const f = await idleFixture();
+  const { t } = f;
+  try {
+    f.clock.at += 7 * day + 1;
+    await f.topics.lifecycle.sweep();
+    f.fake.fail.prepare = coded('prepare_failed', '准备工作目录失败');
+    for (const n of [1, 2, 3]) {
+      await handOff(f, `relay:${n}`, `进展 ${n}`);
+      await f.settle();
+    }
+    assert.equal(f.prepared.length, 1, 'one start was tried');
+    assert.deepEqual(
+      f.replies.map((r) => r[3]),
+      [notice('启动失败，请在 Bridge 管理台查看原因')],
+    );
+    delete f.fake.fail.prepare;
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
+    await f.settle();
+    f.endTurn('a2');
+    await f.poll();
+    await f.poll();
+    assert.equal(t.state, 'open');
+    assert.equal(f.prompts('a2')[0], '接着做');
+    assert.deepEqual(
+      ['进展 1', '进展 2', '进展 3'].map((text) => f.prompts('a2').join('\n').split(text).length - 1),
+      [1, 1, 1],
+      'the agent gets each once',
+    );
+  } finally {
+    f.close();
+  }
+});
+
+test('a run of a schedule into a topic whose start failed tries to start it again, as a message of its thread does', async () => {
+  const f = await idleFixture();
+  const { t } = f;
+  try {
+    f.clock.at += 7 * day + 1;
+    await f.topics.lifecycle.sweep();
+    f.fake.fail.prepare = coded('prepare_failed', '准备工作目录失败');
+    await handOff(f, 'relay:1', '进展 1');
+    await f.settle();
+    delete f.fake.fail.prepare;
+    await f.topics.promptRun(t, { messageId: 'om_run', content: '写周报' });
+    await f.settle();
+    f.endTurn('a2');
+    await f.poll();
+    await f.poll();
+    assert.equal(t.state, 'open');
+    assert.deepEqual(f.prompts('a2'), ['进展 1', '写周报']);
   } finally {
     f.close();
   }

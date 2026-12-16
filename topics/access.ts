@@ -10,6 +10,12 @@ export const isOwner = (a: Pick<App, 'allowedUsers'>, userId: string | undefined
 // Whether every member of the chat of binding b may write to the bot: only a group binding can be open, a direct chat never is.
 export const openToMembers = (b: Pick<Binding, 'chatType' | 'access'>) =>
   b.chatType === 'group' && b.access === 'members';
+// Whether the agents of the topics of binding b may get digests of the owner's Feishu messages (see ApiDigests). The owner's standing rule
+// (2026-12-09): a digest carries the owner's other chats and direct messages, and an agent in a binding that is open to the members of its
+// group answers those members, so none reaches such a binding until the owner decides otherwise. digestsRefused is what a refused caller
+// reads.
+export const takesDigests = (b: Pick<Binding, 'chatType' | 'access'>) => !openToMembers(b);
+export const digestsRefused = '这个群允许群里所有人 @ 机器人，摘要不会转交给这样的话题';
 // Whether a message came from a bot or an app rather than a person (Feishu's events say 'bot' or 'app').
 export const isBotMessage = (msg: Partial<Pick<NormalizedMessage, 'senderType'>>) =>
   msg.senderType === 'bot' || msg.senderType === 'app';
