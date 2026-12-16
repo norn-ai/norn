@@ -65,7 +65,7 @@ const cardsRefusal = (command: string) =>
   `${command} 不能在后台会话里用：这个会话是另一个 Agent 用 norn task ask 在后台请来的，飞书里没有它的线程，所有者看不到要确认的卡片。` +
   '把要说的写进回复，提请求的 Agent 会收到';
 // What norn task bind tells the agent of an ask.
-const boundRefusal = '这个 Agent 是另一个 Agent 在后台请来的，会随这个后台会话结束，不能绑定到话题';
+const bindRefusal = '这个 Agent 是另一个 Agent 在后台请来的，会随这个后台会话结束，不能绑定到话题';
 
 // The line in the thread of a topic that hands its agent what came of a background ask that it made (see handOffLine): the title of the
 // ask, and whether that was a reply (replied) or progress.
@@ -261,7 +261,7 @@ export class Asks {
   // The asks' rules for commands that other modules register, for the agents of asks: an ask ends with its request, so its agent cannot bind
   // itself to a topic, and it has no thread for the cards of norn message and norn schedule.
   register(commands: Commands) {
-    commands.guard('tasks', (caller) => (this.holds(caller) ? boundRefusal : undefined), ['bind']);
+    commands.guard('tasks', (caller) => (this.holds(caller) ? bindRefusal : undefined), ['bind']);
     commands.guard('messages', (caller) => (this.holds(caller) ? cardsRefusal('norn message') : undefined));
     commands.guard('schedules', (caller) => (this.holds(caller) ? cardsRefusal('norn schedule') : undefined));
   }

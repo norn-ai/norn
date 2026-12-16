@@ -385,8 +385,8 @@ export class ResidentSessions {
 
   // Prepares the start of an agent of resident topic t of binding b: as the agent configuration of t, under the rules of a configuration
   // that a binding fixes (see residentConfig), in t's own workspace of its project, on a branch of its own when the project's worktrees have
-  // one, which is chosen and reserved once (see Workspaces.reserve). Records where the agent works. Rejects when the configuration cannot be used or the
-  // workspace cannot be prepared.
+  // one, which is chosen and reserved once (see Workspaces.reserve). Records where the agent works. Rejects when the configuration cannot be
+  // used or the workspace cannot be prepared.
   async #prepare(b: Binding, t: Topic) {
     const config = residentConfig(this.#store.data, this.#deps.online, t.agentConfigId!);
     if (!t.routed) {

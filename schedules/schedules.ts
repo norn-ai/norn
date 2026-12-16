@@ -207,9 +207,9 @@ export type RunPlace = {
   chatName?: string;
   messageTime: (messageId: string) => number | undefined;
 };
-// A schedule as list returns it: without its runs, active and releasing runs, sent buffer or message queue, with the time of its next run.
 // A run of a schedule, by the id of the schedule and the number of the run, as the labels of its session name it (see runOf).
 export type ScheduleRun = { scheduleId: string; run: number };
+// A schedule as list returns it: without its runs, active and releasing runs, sent buffer or message queue, with the time of its next run.
 export type Listed = Omit<Schedule, 'runs' | 'active' | 'releasing' | 'sent' | 'pendingMessages' | 'seenMessageIds'> & {
   next: number | null;
 };

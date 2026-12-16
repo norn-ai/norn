@@ -997,7 +997,7 @@ export class Topics {
   // Topic t as norn task agents describes the topic of an agent: its title, the name of its chat, its id, and how its task stands in words,
   // which is empty for a topic without a task, such as a session of the resident agent.
   described(t: Topic) {
-    const chat = this.store.data.bindings.find((b) => b.id === t.bindingId)?.name ?? '';
+    const chat = this.chats.of(t)?.name ?? '';
     return { title: t.title, chat, topicId: t.id, task: this.#taskWords(t) };
   }
 

@@ -124,9 +124,8 @@ const given = (p: Project) =>
 // with an origin turns its project into an isolated project of that repository: it loses the directory, is named after the repository if
 // it still has the name it was given, and goes into a repository project that has that repository alone already, which then has its
 // bindings and topics; a topic keeps the directory it started in. Any other directory, also that of an origin which is no remote address (a
-// path), is marked as asked, once. A project that was removed
-// or changed while the client answered stays as it is, and a directory the client cannot be asked about is asked again next time. Never
-// rejects.
+// path), is marked as asked, once. A project that was removed or changed while the client answered stays as it is, and a directory the
+// client cannot be asked about is asked again next time. Never rejects.
 export async function convertAdopted(
   store: Store,
   m: Machine,
@@ -148,7 +147,8 @@ export async function convertAdopted(
       store.save();
       continue;
     }
-    // An origin that is a path on the machine, or no address that a clone of Bridge could take, is no repository for a project: the directory stays.
+    // An origin that is a path on the machine, or no address that a clone of Bridge could take, is no repository for a project: the
+    // directory stays.
     try {
       origin = repoUrl(origin);
     } catch {

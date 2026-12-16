@@ -50,7 +50,7 @@ const groupName = '接口运行';
 // The label that marks the sessions of runs, with the run's id under run.
 const pluginLabel = 'api-run';
 // What norn task bind tells the agent of a run (see register).
-const boundRefusal = '这个 Agent 属于服务经接口发起的一次运行，会随这次运行一起结束，不能绑定到话题';
+const bindRefusal = '这个 Agent 属于服务经接口发起的一次运行，会随这次运行一起结束，不能绑定到话题';
 // The events of its session that a run reads.
 const consumedTypes: SessionEventType[] = [
   'turn.started',
@@ -478,7 +478,7 @@ export class ApiRuns {
 
   // The runs' rule for norn task bind, which the topics register: the agent of a run ends with the run, so it cannot bind itself to a topic.
   register(commands: Commands) {
-    commands.guard('tasks', (caller) => (this.holds(caller) ? boundRefusal : undefined), ['bind']);
+    commands.guard('tasks', (caller) => (this.holds(caller) ? bindRefusal : undefined), ['bind']);
   }
 
   record(id: string) {

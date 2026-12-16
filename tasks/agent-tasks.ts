@@ -3,9 +3,8 @@ import { notice } from '../feishu/message-cards.ts';
 import { promptLimit } from '../feishu/platform.ts';
 import { clip } from '../feishu/request-cards.ts';
 import { postRoot, beginPrompted } from '../topics/api-topics.ts';
-import { chosenConfig, startableConfigs } from '../capabilities/agent-configs.ts';
+import { chosenConfig, kinds, startableConfigs } from '../capabilities/agent-configs.ts';
 import { mayRead, openerTypes } from '../topics/opened-topics.ts';
-import { kinds } from '../capabilities/agent-configs.ts';
 import { sameConsumer } from '../topics/lifecycle.ts';
 import { topicConsumer } from '../topics/topics.ts';
 import type { Store } from '../store/core.ts';
@@ -19,13 +18,12 @@ import type { Topics } from '../topics/topics.ts';
 import type { TopicViews } from '../topics/topic-views.ts';
 import type { Adoption } from '../topics/adoption.ts';
 import type { Tasks } from './task-core.ts';
-import type { Schedules } from '../schedules/schedules.ts';
+import type { ScheduleRun, Schedules } from '../schedules/schedules.ts';
 import type { Sessions } from '../sessions/sessions.ts';
 import type { AgentHistory, AgentsAnswer, HistoryAnswer, HistoryRequest } from './agent-history.ts';
 import type { WaitingView } from './waiting.ts';
 import type { Outcome } from './task-types.ts';
 import type { Platforms } from '../feishu/platform.ts';
-import type { ScheduleRun } from '../schedules/schedules.ts';
 // What the agent of a Feishu topic asks of Bridge with norn task (see task-command.ts). The agent is known as it is to norn schedule and
 // norn message: by the machine whose client passed its request on and by the reference of the agent, whose session holds it, which the
 // registry of the commands finds before any of them runs (see capabilities/commands.ts).
