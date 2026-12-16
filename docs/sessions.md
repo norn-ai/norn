@@ -10,7 +10,7 @@
 
 会话也可以接管一个已经在运行、不是 norn 启动的 Agent：参数里的 Agent 写 `{ machine, adopt: <Agent 的引用> }`，`open` 就用运行时的 `attach` 接管它，而不是启动一个新的（以后飞书话题的 `/adopt` 和终端里的 `norn task bind` 用）。接管的 Agent 没有启动参数，退出以后没法接着原来的对话重新启动，所以它的进程不管为什么退出，会话都跟着结束：这一轮里的输入以 `failed`（`exited`）结束，其余还没有结果的以 `failed`（`closed`）结束，然后报 `closed`，`reason` 是 `exited`。所以接管的会话不能设 `idleExitAfter`（报 `invalid_params`）。接管不了（没有这个 Agent、认领失败）时报 `start_failed`，不留下会话。
 
-`Sessions.open` 启动 Agent，Agent 就绪后才返回；没能启动就报 `start_failed`（机器不在线报 `machine_offline`），不留下会话。上层可以指定会话 ID（`open(参数, { id })`）：有的上层要在 Agent 就绪之前就把 ID 交出去，之后用这个 ID 找回会话。这个 ID 已经有会话在用时报 `invalid_params`，不启动 Agent，什么都不改；没能启动的会话不留下，它的 ID 可以再用。
+`Sessions.open` 启动 Agent，Agent 就绪后才返回；没能启动就报 `start_failed`（机器不在线报 `machine_offline`），不留下会话。上层可以指定会话 ID（`open(参数, { id })`）：有的上层要在 Agent 就绪之前就把 ID 交出去，之后用这个 ID 找回会话。这个 ID 已经有会话在用时报 `invalid_params`，不启动 Agent，什么都不改；同一个 ID 的两次 `open` 同时进行时，后完成的那次报 `invalid_params`，关掉它启动的 Agent，接管的 Agent 则只放开（运行时的 `detach`），不关：那是有人在终端里用着的 Agent。没能启动的会话不留下，它的 ID 可以再用。
 
 会话的状态（`Sessions.get` 和 `Sessions.list` 返回，只给显示和查询用）：
 

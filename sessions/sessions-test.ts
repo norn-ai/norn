@@ -884,6 +884,33 @@ test('a session opened under a given id has that id; an id in use is refused and
   }
 });
 
+test('of two opens under one id that run together, the one that comes second closes the agent that it started, and lets go of the agent that it took over without closing it', async () => {
+  const f = sessionFixture();
+  try {
+    const started = [f.sessions().open(spec, { id: 'given-1' }), f.sessions().open(spec, { id: 'given-1' })];
+    const [first, second] = await Promise.allSettled(started);
+    assert.equal(first.status, 'fulfilled');
+    assert.equal(second.status, 'rejected');
+    assert.equal((second as PromiseRejectedResult).reason.code, 'invalid_params');
+    assert.deepEqual(f.runtime.closes, ['p2']);
+
+    const adopting = (ref: string): SessionSpec => ({ ...spec, agent: { machine: 'm', adopt: ref } });
+    const adopted = [
+      f.sessions().open(adopting('pane-a'), { id: 'given-2' }),
+      f.sessions().open(adopting('pane-b'), { id: 'given-2' }),
+    ];
+    const outcomes = await Promise.allSettled(adopted);
+    assert.deepEqual(
+      outcomes.map((o) => o.status),
+      ['fulfilled', 'rejected'],
+    );
+    assert.deepEqual(f.runtime.closes, ['p2']);
+    assert.deepEqual(f.runtime.detaches, ['p4']);
+  } finally {
+    f.close();
+  }
+});
+
 const hours = (n: number) => n * 3600000;
 const idleSpec: SessionSpec = { ...spec, idleExitAfter: hours(2) };
 

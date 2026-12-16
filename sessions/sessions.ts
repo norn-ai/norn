@@ -278,9 +278,9 @@ export class Sessions {
       return true;
     });
     if (!saved) {
-      await runtime
-        .close(process)
-        .catch((e) => this.#log(`没能关掉会话 ${id.slice(0, 8)} 多启动的 Agent，${e.message}`));
+      // An agent that this open took over is someone's agent that runs in its terminal: it is let go of, never closed.
+      const letGo = 'adopt' in spec.agent ? runtime.detach(process) : runtime.close(process);
+      await letGo.catch((e) => this.#log(`没能放开会话 ${id.slice(0, 8)} 多接手的 Agent，${e.message}`));
       throw coded('invalid_params', `会话 ID 已经在用：${id}`);
     }
     return { session: s.id };
