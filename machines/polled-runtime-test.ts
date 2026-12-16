@@ -550,7 +550,10 @@ test('an input given into the running turn is typed while the agent works and en
     assert.deepEqual(await f.runtime().deliver(process, { id: 'in-2', text: '顺便看看日志' }, into), {
       delivered: true,
     });
+    // The agent took the input into its turn: two polls at the same state end the turn, since the first idle may be the short one
+    // between the turn and the input that waits in the terminal.
     endTurn(f, '原因是 token 为空，日志里也是');
+    await f.poll();
     await f.poll();
     assert.deepEqual(await bodies(f, cursor), [
       { type: 'turn.started', input: 'in-1' },
@@ -587,6 +590,33 @@ test('an input given into the running turn is typed while the agent works and en
     assert.deepEqual(await f.runtime().deliver(process, { id: 'in-4', text: '再补一句' }, into), { delivered: true });
     assert.deepEqual(await bodies(f, ended), [{ type: 'turn.started', input: 'in-4' }]);
     assert.deepEqual(f.prompts(), ['看一下原因', '顺便看看日志', '修一下', '再补一句']);
+  } finally {
+    f.close();
+  }
+});
+
+test('an input given into the running turn ends with the turn in which the agent handles it, also when the agent sits idle for a moment between the turn and that input', async () => {
+  const f = runtimeFixture();
+  try {
+    const { process, cursor } = await started(f);
+    await f.runtime().deliver(process, { id: 'in-1', text: '看一下原因' });
+    work(f);
+    await f.poll();
+    await f.runtime().deliver(process, { id: 'in-2', text: '顺便看看日志' }, { intoRunningTurn: true });
+    // The agent ends its turn and a poll sees it idle, just before it takes the input that waited in its terminal.
+    endTurn(f, '原因是 token 为空');
+    await f.poll();
+    work(f);
+    await f.poll();
+    endTurn(f, '日志里也是');
+    await f.poll();
+    await f.poll();
+    assert.deepEqual(await bodies(f, cursor), [
+      { type: 'turn.started', input: 'in-1' },
+      { type: 'reply', text: '原因是 token 为空' },
+      { type: 'reply', text: '日志里也是' },
+      { type: 'turn.ended', input: 'in-1', joined: ['in-2'] },
+    ]);
   } finally {
     f.close();
   }

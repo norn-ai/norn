@@ -142,9 +142,10 @@ export class PolledRuntimes {
   #starting = new Set<string>();
   // In memory: the readers of the streams that wait for the next event.
   #waiters = new Set<() => void>();
-  // In memory: what two polls in a row must see, by process: an agent blocked in its terminal, and a turn that ended without a reply.
+  // In memory: what two polls in a row must see, by process: an agent blocked in its terminal, and the end of a turn that had no reply or
+  // that inputs joined (see turnEnd).
   #stuck = new SteadyWatch();
-  #silence = new SteadyWatch();
+  #settling = new SteadyWatch();
   // In memory: the processes whose tool calls could not be read at the last poll, which is logged once until they can be read again.
   #toolCallFailures = new Set<string>();
 
@@ -490,7 +491,7 @@ export class PolledRuntimes {
     delete record.answered;
     delete record.stuckAt;
     this.#stuck.forget(record.process);
-    this.#silence.forget(record.process);
+    this.#settling.forget(record.process);
     this.#toolCallFailures.delete(record.process);
     this.#commit(record, [{ type: 'exited', reason }]);
   }
@@ -640,15 +641,21 @@ export class PolledRuntimes {
   // or the latest input joined it (see turnEnded). A turn whose replies moved ends at once, after them; one without a reply ends once the
   // next poll sees the agent at the same state, since the runtime may see the agent idle a poll before it learns of the reply that ended the
   // turn.
+  //
+  // A turn that inputs joined also waits for the next poll to see the agent at the same state, replied or not. Typing into an agent that
+  // works changes nothing that the runtime reports until the agent's state changes, so an agent that ends its turn and then takes the input
+  // that waited in its terminal sits idle for a moment in between; a poll in that moment would end the turn, and the joined inputs with it,
+  // while the agent goes on with them in what would look like a turn typed in the terminal.
   #turnEnd(record: ProcessRecord, agent: AgentState): RuntimeEventBody[] {
     const turn = record.turn;
     if (!turn || !turnEnded(turn.stateSeq, agent)) {
-      this.#silence.forget(record.process);
+      this.#settling.forget(record.process);
       return [];
     }
     const replied = record.replySeq !== turn.replySeq;
-    if (!replied && !this.#silence.confirmed(record.process, agent.stateSeq)) return [];
-    this.#silence.forget(record.process);
+    const confirmed = this.#settling.confirmed(record.process, agent.stateSeq);
+    if ((!replied || turn.joined) && !confirmed) return [];
+    this.#settling.forget(record.process);
     record.turn = null;
     const ended: RuntimeEventBody = {
       type: 'turn.ended',
