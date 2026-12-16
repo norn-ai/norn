@@ -2,8 +2,8 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { normalizeMachine, saveMachine, migrateMachines, Store, publicText } from './core.ts';
-import type { Binding, Machine, Topic, State, Schedule, Skill } from './state.ts';
+import { normalizeMachine, saveMachine, Store, publicText } from './core.ts';
+import type { State, Schedule, Skill } from './state.ts';
 import { assert } from '../testing/fixtures.ts';
 test('what the logs and the errors of topics show hides the password of a repository URL, and leaves a user without one and the rest of the text as it is', () => {
   assert.equal(
@@ -88,72 +88,6 @@ test('saving a machine adds it or changes a disconnected one, refuses a name tha
     fs.rmSync(dir, { recursive: true });
   }
 });
-test('machines of a state file from before the clients lose their type, address, port and Herdr path in one save with one log line, which names a Herdr path that the client of its machine has to be told; ids, names, tokens and what refers to them stay, and so does the Herdr session until the runtime migration takes it', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-migrate-'));
-  try {
-    const old = new Store(dir);
-    old.data.machines = [
-      {
-        id: 'm1',
-        name: 'machine-a',
-        type: 'local',
-        host: '',
-        port: 22,
-        session: 'default',
-        binary: '~/.local/bin/herdr',
-        enabled: true,
-        tokenHash: 'aa',
-      },
-      {
-        id: 'm2',
-        name: 'machine-b',
-        type: 'ssh',
-        host: 'machine-b',
-        port: 2222,
-        session: 'work',
-        binary: '/opt/herdr/bin/herdr',
-        enabled: false,
-      },
-      { id: 'm3', name: 'machine-c', enabled: true },
-    ] as Machine[];
-    old.data.bindings = [{ id: 'b' }] as Binding[];
-    old.data.topics = [{ id: 't', machineId: 'm1' }] as Topic[];
-    old.save();
-    const store = new Store(dir),
-      save = store.save.bind(store);
-    let saves = 0;
-    store.save = () => {
-      saves++;
-      save();
-    };
-    migrateMachines(store);
-    assert.equal(saves, 1);
-    const saved: State = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'));
-    assert.deepEqual(saved.machines, [
-      { id: 'm1', name: 'machine-a', session: 'default', enabled: true, tokenHash: 'aa' },
-      { id: 'm2', name: 'machine-b', session: 'work', enabled: false },
-      { id: 'm3', name: 'machine-c', enabled: true },
-    ]);
-    assert.deepEqual([saved.bindings, saved.topics], [[{ id: 'b' }], [{ id: 't', machineId: 'm1' }]]);
-    assert.deepEqual(
-      saved.logs.map((l) => [l.kind, l.level, l.message]),
-      [
-        [
-          '机器连接',
-          'info',
-          '机器改为经客户端连接，去掉了 machine-a、machine-b 的连接方式、地址、端口和 Herdr 路径；machine-b 的 Herdr 在 /opt/herdr/bin/herdr，请写进对应机器客户端配置的 runtime.settings.bin',
-        ],
-      ],
-    );
-    // Machines without the old fields are left alone, without a save.
-    migrateMachines(store);
-    migrateMachines(new Store(dir));
-    assert.equal(saves, 1);
-    assert.equal(new Store(dir).data.logs.length, 1);
-  } finally {
-    fs.rmSync(dir, { recursive: true });
-  }
-});
 test('the store keeps projects and agent configurations beside the other collections, and the default configuration; a state file from before has none of them, and the configuration of the latest binding that an older one has is not kept', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-store-'));
   try {
@@ -183,7 +117,7 @@ test('the store keeps projects and agent configurations beside the other collect
     fs.rmSync(dir, { recursive: true });
   }
 });
-test('a state file with legacy message queues loads only the collections of the state; one from before schedules, skills, projects, agent configurations, kept notices and the inboxes of resident agents loads none', () => {
+test('a state file with legacy message queues loads only the collections of the state; one from before schedules, skills, projects, agent configurations and kept notices loads none', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-store-'));
   try {
     fs.writeFileSync(
@@ -210,7 +144,6 @@ test('a state file with legacy message queues loads only the collections of the 
       skills: [],
       logs: [{ kind: 'x' }],
       notices: [],
-      residentInboxes: [],
     });
     store.data.schedules.push({ id: 's' } as Schedule);
     store.data.skills.push({ name: 'k' } as Skill);

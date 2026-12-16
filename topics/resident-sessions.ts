@@ -50,8 +50,7 @@ function notGiven(reason: keyof typeof failureWords) {
 // The input id of the handoff of a renew that is due, or that is asked for, at time at: one renew for each renewAt, so that a renew that runs
 // late takes another id than the next day's, in any time zone. The session takes a handoff id once (see Sessions.renew). The topic tells a
 // handoff among the inputs of the session by its prefix (see waitingHandoff), which is the resident's own: other inputs of the session
-// that start with handoff: are no renew, as the hand-offs of the session layer to a consumer session and the handoff of the day before
-// that the migration carried from the inbox of a resident of before the session layer.
+// that start with handoff: are no renew, as the hand-offs of the session layer to a consumer session.
 const renewPrefix = 'renew:';
 function handoffId(at: number) {
   return renewPrefix + new Date(at).toISOString();

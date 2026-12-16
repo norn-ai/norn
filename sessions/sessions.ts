@@ -399,34 +399,6 @@ export class Sessions {
     this.#emit(s, { type: 'resume.failed', conversation });
   }
 
-  // Makes a session under id whose agent is not running, on conversation, without starting anything: it waits as one whose agent exited
-  // idle, and its first input starts the agent of spec on that conversation (see startAgain). An id that a session has rejects with
-  // invalid_params. It calls nothing of the runtime and reads none of its streams, since the control plane restores sessions while it
-  // migrates its records, before it can reach the machines; start reads the stream of its machine with those of the others. Transitional:
-  // only a migration of the records of an earlier version calls it (see store/migration.ts), and it goes once nothing is left to migrate.
-  async restore(spec: SessionSpec, { id, conversation }: { id: SessionId; conversation?: string }) {
-    checkedSpec(spec);
-    if (!('start' in spec.agent)) throw coded('invalid_params', '接管的 Agent 没有可以恢复的会话');
-    if (typeof id !== 'string' || !id) throw coded('invalid_params', '会话 ID 不能是空的');
-    const now = this.#now();
-    this.#change(() => {
-      if (this.#store.session(id)) throw coded('invalid_params', `会话 ID 已经在用：${id}`);
-      this.#store.saveSession({
-        id,
-        spec,
-        starting: false,
-        inTurn: false,
-        turnReplied: false,
-        requests: [],
-        ...(conversation && { conversation }),
-        closing: false,
-        createdAt: now,
-        lastActiveAt: now,
-      });
-    });
-    return { session: id };
-  }
-
   // Takes input into the inbox of session id, on disk, and resolves to true; the agent gets it once it is free (see pump). An input whose id
   // the session has had before is left as it is, and resolves to false. replyTo names the consumer that gets the outcomes of the input (see
   // handOn): another session, which gets each as an input of its own, or an external consumer, which reads each in its stream with the ids
@@ -641,20 +613,6 @@ export class Sessions {
     return withdrawn;
   }
 
-  // Names consumer as the consumer of input of session id, which then gets its outcomes from now on, and resolves to true; an input that has
-  // its outcome, or that the session does not have, is left as it is and resolves to false. Rejects with session_not_found. Transitional:
-  // only a migration of the records of an earlier version calls it (see store/migration.ts), and it goes with restore.
-  async retarget(id: SessionId, input: string, consumer: Consumer): Promise<boolean> {
-    checkedConsumer(consumer, id);
-    return this.#store.tx(() => {
-      this.#session(id);
-      const found = this.#store.input(id, input);
-      if (!found || found.state === 'done' || found.state === 'failed') return false;
-      this.#store.setReplyTo(id, input, consumer);
-      return true;
-    });
-  }
-
   // Forgets external consumer consumer: its reading ends for good (see consume), its subscriptions end, and what was handed to it and how far
   // it got go. A plugin that gives its session to another forgets its consumer and leaves the session open; it also keeps the events of a
   // consumer that stops reading from piling up. A consumer that subscribes again later starts from nothing.
@@ -663,14 +621,6 @@ export class Sessions {
     this.#readings.get(consumer)?.abort();
     this.#readings.delete(consumer);
     this.#store.tx(() => this.#store.forget(consumer));
-  }
-
-  // Moves how far external consumers got on to cursor, for each consumer where cursor is further on than the session layer has it, so that
-  // none is handed an event twice. Transitional: the migration of the cursors that plugins kept in their records before the session layer
-  // read for them calls it at every start (see store/migration.ts).
-  importCursors(cursors: { consumer: string; cursor: string }[]) {
-    const seqs = cursors.map(({ consumer, cursor }) => ({ consumer, seq: Number(cursor) }));
-    this.#store.tx(() => this.#store.importConsumerCursors(seqs));
   }
 
   // Records report as what session id says of what it is for, as when its agent runs norn task end, and tells the consumers with ended. The

@@ -4,7 +4,6 @@ import { latest } from '../tasks/task-topic.ts';
 import { slash } from './commands.ts';
 import { threadSinkName } from './thread-sink.ts';
 import { agentNameOf } from './agent-name.ts';
-import { adoptedGone } from './lifecycle.ts';
 import { topicLabels } from './topics.ts';
 import { brief, toast } from './notices.ts';
 import type { Store } from '../store/core.ts';
@@ -117,7 +116,6 @@ export class Adoption {
       ...(x.session && { conversation: x.session }),
       adopted: { ...(picker && { picker }), kind: x.kind },
     });
-    delete t.adoptRef;
     this.#store.save();
     await this.#topics.readSession(t, session);
     this.#store.log('话题接管', `${binding}：已接管 ${m.name} 上的 ${name}${earlier ? '，延续此前话题的任务' : ''}`);
@@ -274,39 +272,5 @@ export class Adoption {
     }
     this.#store.log('话题接管', `${b.name}：已结束接管 ${agentNameOf(t)}`);
     await this.#topics.lifecycle.end(t, '已结束接管。Agent 仍在终端里运行，话题里的消息不再发给它', '已结束接管');
-  }
-
-  // Takes over again the agent that adopted topic t had before the session layer (see Topic.adoptRef), at the start of the topics and on
-  // each tick while its machine is offline; the topic is then open, and what waited for the agent goes to the session (see
-  // Lifecycle.settleOpen). The session opens as a start of the topic opens one (see Lifecycle.openSession), with the topic as a consumer
-  // from its first event, so that the topic reads its close also when the agent goes right after it was taken over. An agent that is gone
-  // ends the topic as any adopted topic whose agent went.
-  async reattach(t: Topic) {
-    if (!t.adoptRef || !t.machineId) return;
-    const m = this.#store.data.machines.find((x) => x.id === t.machineId);
-    if (!m?.enabled || !this.#deps.online(m)) return;
-    const taken = await this.#topics.queue(t, async () => {
-      if (!t.adoptRef) return false;
-      try {
-        const session = await this.#topics.lifecycle.openSession(t, {
-          title: t.title,
-          labels: topicLabels(t.id),
-          agent: { machine: m.id, adopt: t.adoptRef },
-        });
-        this.#topics.update(t, { state: 'open', session });
-        delete t.adoptRef;
-        this.#store.save();
-        return true;
-      } catch (e) {
-        if (e.code === 'machine_offline') return false;
-        this.#store.log('话题接管', `${agentNameOf(t)}：没能重新接管 Agent，${brief(e)}`, 'error');
-        delete t.adoptRef;
-        delete t.pending;
-        this.#topics.update(t, { state: 'open' });
-        await this.#topics.lifecycle.end(t, adoptedGone, 'Agent 会话已退出');
-        return false;
-      }
-    });
-    if (taken) await this.#topics.lifecycle.settleOpen(t);
   }
 }

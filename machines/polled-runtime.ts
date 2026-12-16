@@ -39,8 +39,6 @@ const launchTimeoutMs = 60000;
 const readLimit = 100;
 // The group that the runtime shows an agent under when its start names none.
 const defaultGroup = 'norn';
-// The kind of the record of an abandoned agent (see abandon): every start of this runtime names a kind.
-const abandonedKind = '';
 
 const coded = (code: string, message: string) => Object.assign(Error(message), { code });
 
@@ -170,28 +168,6 @@ export class PolledRuntimes {
       detach: (process) => this.#detach(machine, process),
       processOf: (ref) => this.#store.processByRef(machine, ref)?.process,
     };
-  }
-
-  // Takes over agent ref of machine, which the control plane started and claimed before this runtime followed its agents, so that it is
-  // closed: it is recorded as a process whose start this runtime does not run, which the next poll of the machine closes as one that a
-  // restart cut short (see observe and cleanUp), again on each poll while the machine is offline. An agent that is recorded already, by an
-  // earlier call or as a process of this runtime, is left as it is. This goes with this runtime when the machines follow their agents
-  // themselves.
-  abandon(machine: string, ref: string) {
-    if (this.#store.processByRef(machine, ref)) return;
-    // No start of this runtime made the agent, so neither its kind nor its directory is known.
-    this.#store.saveProcess({
-      process: uuid(),
-      machine,
-      state: 'starting',
-      ref,
-      kind: abandonedKind,
-      cwd: '',
-      lastStateSeq: 0,
-      replySeq: 0,
-      requests: [],
-      turn: null,
-    });
   }
 
   // Takes a poll of machine m: agents, the list of its runtime. Each running process of m is followed from it (see follow), and the starts
@@ -360,8 +336,8 @@ export class PolledRuntimes {
 
   // Spec as it is launched on machine m: without the conversation that it resumes when a live agent of its kind on the machine is on it, as
   // when someone went on with it by hand in a terminal or another process holds it, since a second agent on it would write over the first.
-  // The start then begins a new conversation, and its started event says that it did not resume. An agent that this runtime is putting
-  // away does not count (see goingAway): the conversation of a session restored over an agent that was abandoned is to go on.
+  // The start then begins a new conversation, and its started event says that it did not resume. An agent that this runtime is closing
+  // does not count (see goingAway): it is about to let go of the conversation.
   async #launchable(m: Machine, spec: StartSpec): Promise<StartSpec> {
     if (spec.resume === undefined) return spec;
     const agents = await this.#deps.runtime.list(m);
@@ -372,29 +348,25 @@ export class PolledRuntimes {
     return fresh;
   }
 
-  // Whether agent, as a list of machine shows it, is on its way out by this runtime's doing: it was abandoned (see abandon), which the next
-  // poll of the machine closes, or its close is under way. Only an agent that holds the claim is, since a reference whose claim is gone may
-  // name someone else's agent by now (see cleanUp).
+  // Whether agent, as a list of machine shows it, is on its way out by this runtime's doing: its close is under way. Only an agent that holds
+  // the claim is, since a reference whose claim is gone may name someone else's agent by now (see cleanUp).
   #goingAway(machine: string, agent: AgentState) {
     if (!agent.claimed) return false;
     const record = this.#store.processByRef(machine, agent.ref);
-    if (!record) return false;
-    const abandoned = record.state === 'starting' && record.kind === abandonedKind && !record.attached;
-    return abandoned || this.#closing.has(record.process);
+    return Boolean(record && this.#closing.has(record.process));
   }
 
   // Removes a process whose start or attach did not finish, closing the agent that its start made when it has one, and letting go of the
   // agent that its attach took over, which is someone's agent that goes on in its terminal. When that cannot be done now, as while the client
   // of its machine is offline, the process stays, and the next poll of the machine tries again (see observe).
   //
-  // An abandoned agent (see abandon) is closed, and an agent that an attach took over is let go of, only while it holds the claim, in agents,
-  // a poll of m: once the claim is gone, or before the attach claimed it, the reference may name an agent that is not this runtime's, so the
-  // process is dropped without a call once a fresh list confirms it, as follow does.
+  // An agent that an attach took over is let go of only while it holds the claim, in agents, a poll of m: once the claim is gone, or before
+  // the attach claimed it, the reference may name an agent that is not this runtime's, so the process is dropped without a call once a fresh
+  // list confirms it, as follow does.
   async #cleanUp(m: Machine, process: string, agents?: AgentState[]) {
     const record = this.#store.process(process);
     if (!record || record.state !== 'starting') return;
-    const notStarted = record.kind === abandonedKind || record.attached;
-    if (agents && notStarted && !claimedAgent(agents, record.ref!)) {
+    if (agents && record.attached && !claimedAgent(agents, record.ref!)) {
       if (await confirmedGone(this.#deps.runtime, m, record.ref!)) this.#store.deleteProcess(process);
       return;
     }
@@ -404,11 +376,7 @@ export class PolledRuntimes {
         else await this.#deps.runtime.close(m, record.ref);
       } catch (e) {
         if (e.code !== 'agent_not_found') {
-          const what = record.attached
-            ? '放开没能接管的'
-            : record.kind === abandonedKind
-              ? '关闭不再使用的'
-              : '关闭启动失败的';
+          const what = record.attached ? '放开没能接管的' : '关闭启动失败的';
           this.#log(`${m.name}：没能${what} Agent ${record.ref}，${e.message}`);
           return;
         }

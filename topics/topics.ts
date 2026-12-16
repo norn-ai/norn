@@ -264,9 +264,8 @@ export class Topics {
   }
 
   // Goes on from the records: every topic reads under its consumer again, also one without a session, for which what other sessions hand it
-  // may wait (see handOff); those that follow each open topic follow its session, and the plugin does once what the migration of the topics
-  // of before the session layer left for it (see Topic.adoptRef); it starts again the topics that were starting, and the residents whose day
-  // is over renew (see ResidentSessions.start). Resolves once that is done; what fails is logged.
+  // may wait (see handOff); those that follow each open topic follow its session; it starts again the topics that were starting, and the
+  // residents whose day is over renew (see ResidentSessions.start). Resolves once that is done; what fails is logged.
   async start() {
     for (const t of this.store.data.topics) {
       if (!t.going) this.follow(t);

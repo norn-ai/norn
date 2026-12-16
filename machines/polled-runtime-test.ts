@@ -180,25 +180,13 @@ test('a start does not resume a conversation that a live agent of the same kind 
   }
 });
 
-test('a start resumes a conversation that only an agent on its way out is on: one that this runtime abandoned and that still holds its claim, or one whose close is under way', async () => {
+test('a start resumes a conversation that only an agent whose close is under way is on', async () => {
   const f = runtimeFixture();
   try {
-    f.launch.resumable = ['conv-1', 'conv-2', 'conv-3'];
-    const old = { kind: 'claude' as const, cwd: '/w/old', group: 'g', title: '旧的话题', command: [] };
-    // Agents that the previous version of the control plane started on conv-1 and conv-3, which the migration abandoned before any poll.
-    // The one on conv-3 lost its claim, so its reference may name someone else's agent by now, which no poll will close.
-    await f.machineRuntime.start(f.m, { ...old, name: 'topic-1' });
-    Object.assign(f.agent('a1'), { session: 'conv-1', claimed: true });
-    await f.machineRuntime.start(f.m, { ...old, name: 'topic-3' });
-    Object.assign(f.agent('a2'), { session: 'conv-3', claimed: false });
-    f.runtimes().abandon(f.m.id, 'a1');
-    f.runtimes().abandon(f.m.id, 'a2');
-    await f.runtime().start({ ...spec, resume: 'conv-1' });
-    await f.runtime().start({ ...spec, resume: 'conv-3' });
-
+    f.launch.resumable = ['conv-2'];
     // An agent of this runtime on conv-2 whose close is under way.
     const { process } = await f.runtime().start(spec);
-    f.agent('a5').session = 'conv-2';
+    f.agent('a1').session = 'conv-2';
     let release = () => {};
     let closing = false;
     f.rt.on.close = async (params, run) => {
@@ -214,12 +202,12 @@ test('a start resumes a conversation that only an agent on its way out is on: on
 
     assert.deepEqual(
       f.launched.map((params) => (params as { resume?: string }).resume),
-      ['conv-1', undefined, undefined, 'conv-2'],
+      [undefined, 'conv-2'],
     );
     const starts = (await bodies(f)).filter((e) => e.type === 'started');
     assert.deepEqual(
       starts.map((e) => (e as { resume?: string }).resume),
-      ['conv-1', undefined, undefined, 'conv-2'],
+      [undefined, 'conv-2'],
     );
   } finally {
     f.close();
@@ -965,105 +953,6 @@ test('a detach while the machine is offline rejects with machine_offline and kee
     f.rt.agents = f.rt.agents.filter((a) => a.ref !== 'a2');
     await f.runtime().detach(second.process);
     assert.equal(f.runtime().processOf('a2'), undefined);
-  } finally {
-    f.close();
-  }
-});
-
-test('an abandoned agent is closed by the next poll of its machine, also after a restart, and once while its machine was offline; abandoning it twice closes it once', async () => {
-  const f = runtimeFixture();
-  try {
-    // Two agents that the previous version of the control plane started and claimed, which no start of this one knows.
-    await f.machineRuntime.start(f.m, {
-      kind: 'claude',
-      name: 'schedule-1',
-      cwd: '/w/1',
-      group: 'g',
-      title: '旧的运行',
-      command: [],
-    });
-    await f.machineRuntime.start(f.m, {
-      kind: 'codex',
-      name: 'schedule-2',
-      cwd: '/w/2',
-      group: 'g',
-      title: '旧的运行',
-      command: [],
-    });
-    for (const agent of f.rt.agents) agent.claimed = true;
-    f.runtimes().abandon(f.m.id, 'a1');
-    f.runtimes().abandon(f.m.id, 'a1');
-    f.rt.down = offline();
-    await f.poll();
-    assert.equal(f.rt.agents.length, 2);
-    f.rt.down = undefined;
-    f.restart();
-    f.runtimes().abandon(f.m.id, 'a2');
-    const calls = f.rt.calls.length;
-    await f.poll();
-    await f.poll();
-    assert.deepEqual(f.rt.agents, []);
-    assert.deepEqual(
-      f.rt.calls.slice(calls).filter((c) => c[0] === 'close'),
-      [
-        ['close', { agent: 'a1' }],
-        ['close', { agent: 'a2' }],
-      ],
-    );
-    assert.deepEqual(await f.events(), []);
-  } finally {
-    f.close();
-  }
-});
-
-test('an abandoned agent that no longer holds its claim is let go without a close, and so is its reference once another agent has it', async () => {
-  const f = runtimeFixture();
-  try {
-    // An agent that the previous version of the control plane started, whose claim is gone: the reference may name another agent by now.
-    await f.machineRuntime.start(f.m, {
-      kind: 'claude',
-      name: 'someone-else',
-      cwd: '/w/1',
-      group: 'g',
-      title: '别人的 Agent',
-      command: [],
-    });
-    f.runtimes().abandon(f.m.id, 'a1');
-    const calls = f.rt.calls.length;
-    await f.poll();
-    // Whoever has the agent now claims it; the abandoned reference is no longer the runtime's to close.
-    f.agent('a1').claimed = true;
-    await f.poll();
-    assert.deepEqual(
-      f.rt.calls.slice(calls).filter((c) => c[0] === 'close'),
-      [],
-    );
-    assert.deepEqual(
-      f.rt.agents.map((a) => a.ref),
-      ['a1'],
-    );
-  } finally {
-    f.close();
-  }
-});
-
-test('an abandoned agent that only a poll misses is closed once a poll shows it', async () => {
-  const f = runtimeFixture();
-  try {
-    await f.machineRuntime.start(f.m, {
-      kind: 'claude',
-      name: 'schedule-1',
-      cwd: '/w/1',
-      group: 'g',
-      title: '旧的运行',
-      command: [],
-    });
-    f.agent('a1').claimed = true;
-    f.runtimes().abandon(f.m.id, 'a1');
-    await f.pollWith([]);
-    assert.equal(f.rt.agents.length, 1);
-    await f.poll();
-    assert.deepEqual(f.rt.agents, []);
   } finally {
     f.close();
   }

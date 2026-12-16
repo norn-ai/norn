@@ -7,6 +7,7 @@ import { Judgments } from '../messages/draft-judgments.ts';
 import { ApiDigests } from './api-digests.ts';
 import { agentNameOf } from './agent-name.ts';
 import {
+  adoptedSession,
   type Answer,
   assert,
   bridgeServer,
@@ -371,39 +372,58 @@ test('reading one topic refuses what is not a live topic: 404 unknown_topic, 409
     f.close();
   }
 });
-// The state file of the release before topics ran on sessions, as the server reads it when it starts: its topics are migrated, and each
-// topic whose agent was there gets a session under the topic's id (see migrateTopics), whose agent is started again once something comes
-// for it, on a machine that no client is connected for here.
-const olderTopic = (id: string, fields: Json = {}) => ({
-  id,
-  bindingId: 'b',
-  appId: 'a',
-  chatId: 'oc_1',
-  rootId: 'om_' + id,
-  machineId: 'm',
-  agent: 'w1:p1',
-  agentName: 'feishu-' + id,
-  title: '改接口',
-  state: 'ready',
-  error: '',
-  messageIds: [],
-  replySeq: 0,
-  reactions: [],
-  cards: [],
-  createdAt: 1,
-  routed: true,
-  projectId: 'p',
-  agentConfigId: 'c',
-  cwd: '~/work',
-  ...fields,
-});
-const olderState = (topics: Json[]) =>
+// The state that a control plane which ran an adopted topic t left when it stopped, as the server reads it when it starts: the topic is
+// open, and its session, which adoptedSession leaves in the database of the task core, holds the agent on a machine that no client is
+// connected for here. Other topics are the ended ones that more gives.
+const leftOpen = (more: Json[] = [], fields: Json = {}) =>
   JSON.stringify({
     machines: [{ id: 'm', name: 'machine-b', enabled: true }],
     projects: [routeProject],
     agentConfigs: [routeConfig],
     bindings: [route],
-    topics,
+    topics: [
+      {
+        id: 't',
+        bindingId: 'b',
+        appId: 'a',
+        chatId: 'oc_1',
+        rootId: 'om_t',
+        machineId: 'm',
+        title: '改接口',
+        state: 'open',
+        session: 't',
+        adopted: { kind: 'claude' },
+        error: '',
+        messageIds: [],
+        reactions: [],
+        cards: [],
+        createdAt: 1,
+        ...fields,
+      },
+      ...more,
+    ],
+  });
+const ended = {
+  id: 'ended',
+  bindingId: 'b',
+  appId: 'a',
+  chatId: 'oc_1',
+  rootId: 'om_ended',
+  title: '改接口',
+  state: 'closed',
+  error: '',
+  messageIds: [],
+  reactions: [],
+  cards: [],
+  createdAt: 1,
+  endedAt: 2,
+};
+// The session of topic t that the control plane left, holding an idle agent of machine m.
+const leaveSession = (state: string) =>
+  adoptedSession(state, {
+    machine: { id: 'm', name: 'machine-b', enabled: true },
+    topic: 't',
+    agent: { ref: 'w1:p1', kind: 'claude', status: 'idle', claimed: true, requestIds: [], replySeq: 0, stateSeq: 1 },
   });
 test('GET /api/topics/context?topicId= answers one topic to the access key only: 200 with {topic}, 404 and 409 for a topic that is not live, 400 without an id', async () => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-'))),
@@ -411,10 +431,8 @@ test('GET /api/topics/context?topicId= answers one topic to the access key only:
     port = await freePort(),
     origin = `http://127.0.0.1:${port}`;
   fs.mkdirSync(state);
-  fs.writeFileSync(
-    path.join(state, 'state.json'),
-    olderState([olderTopic('t'), olderTopic('ended', { state: 'closed', swept: true })]),
-  );
+  await leaveSession(state);
+  fs.writeFileSync(path.join(state, 'state.json'), leftOpen([ended]));
   const server = await bridgeServer(state, port, { BRIDGE_URL: '' });
   try {
     const key = fs.readFileSync(path.join(state, 'access-key'), 'utf8').trim(),
@@ -454,7 +472,8 @@ test('GET /api/topics/context and POST /api/topics/digest answer the access key 
     port = await freePort(),
     origin = `http://127.0.0.1:${port}`;
   fs.mkdirSync(state);
-  fs.writeFileSync(path.join(state, 'state.json'), olderState([olderTopic('t', { messageIds: ['om_1'] })]));
+  await leaveSession(state);
+  fs.writeFileSync(path.join(state, 'state.json'), leftOpen([], { messageIds: ['om_1'] }));
   const server = await bridgeServer(state, port, { BRIDGE_URL: '' });
   try {
     const key = fs.readFileSync(path.join(state, 'access-key'), 'utf8').trim(),

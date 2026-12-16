@@ -61,27 +61,6 @@ export function saveMachine(store: Store, b: Parameters<typeof normalizeMachine>
   store.save();
   return { machine: old, changed };
 }
-// Machines of state files from before the clients have a type (local or ssh), an SSH host and port and the path of Herdr there, which the
-// client of each machine stands for now. They are dropped at the start of Bridge, in one save with a log line that names a path of Herdr
-// other than the default of the client's config, which that config then has to name.
-export function migrateMachines(store: Store) {
-  const machines: (Machine & { type?: string; host?: string; port?: number; binary?: string })[] = store.data.machines,
-    old = machines.filter((m) => ['type', 'host', 'port', 'binary'].some((k) => k in m));
-  if (!old.length) return;
-  const paths = old
-    .filter((m) => m.binary && m.binary !== '~/.local/bin/herdr')
-    .map((m) => `${m.name} 的 Herdr 在 ${m.binary}`);
-  for (const m of old) {
-    delete m.type;
-    delete m.host;
-    delete m.port;
-    delete m.binary;
-  }
-  store.log(
-    '机器连接',
-    `机器改为经客户端连接，去掉了 ${old.map((m) => m.name).join('、')} 的连接方式、地址、端口和 Herdr 路径${paths.length ? `；${paths.join('，')}，请写进对应机器客户端配置的 runtime.settings.bin` : ''}`,
-  );
-}
 // What the control plane does on a machine m, each through the client of m with one of its methods (see machine.ts): call(m,method,params,
 // {timeoutMs}) sends the request and resolves to the client's answer (see Clients.call), and rejects with the code client_offline while
 // the client of m is offline. A leading ~/ of a path is the home there. The runtime of m has its own (see machine-runtime.ts).
@@ -150,7 +129,6 @@ const collections = [
   'skills',
   'logs',
   'notices',
-  'residentInboxes',
 ] as const satisfies (keyof State)[];
 export class Store {
   declare dir: string;

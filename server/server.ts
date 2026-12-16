@@ -3,34 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import {
-  Store,
-  saveMachine,
-  migrateMachines,
-  operations,
-  publicText,
-  stateDir,
-  enqueue,
-  isRecord,
-} from '../store/core.ts';
+import { Store, saveMachine, operations, publicText, stateDir, enqueue, isRecord } from '../store/core.ts';
 import { Platforms, normalizeApp, normalizeUnboundGroups, changeBinding, bindingTarget } from '../feishu/platform.ts';
 import { modelFrom } from '../capabilities/model.ts';
 import { saveProject, removeProject, fillDescription } from '../capabilities/projects.ts';
 import { saveAgentConfig, removeAgentConfig, setDefaultAgentConfig } from '../capabilities/agent-configs.ts';
 import { ChatBindings } from '../feishu/chat-bindings.ts';
 import { Registrations } from '../feishu/registration.ts';
-import {
-  migrateBindings,
-  migrateBindingConfigs,
-  convertAdopted,
-  migrateAgentReferences,
-  migrateSchedules,
-  migrateScheduleRuns,
-  migrateBackgroundTopics,
-  migrateConsumerCursors,
-  migrateTopics,
-  workspacesOfState,
-} from '../store/migration.ts';
+import { refuseOlderState, dropStaleFields, convertAdopted, workspacesOfState } from '../store/migration.ts';
 import { Topics } from '../topics/topics.ts';
 import { TopicViews } from '../topics/topic-views.ts';
 import { consoleTopics } from '../topics/console-topics.ts';
@@ -83,8 +63,11 @@ import type { RuntimeStatus, ConsoleState, ConsoleAskDetail } from './console-st
 if (process.argv.includes('--check')) process.exit(0);
 const bridgeUrl = consoleUrl(process.env.BRIDGE_URL),
   installed = installation(),
-  dir = stateDir(process.env, installed),
-  store = new Store(dir),
+  dir = stateDir(process.env, installed);
+// The control plane stops on a state directory that a release older than the earliest one it updates from wrote, before it writes anything
+// there (see refuseOlderState): the launcher then goes back to the release before, which still starts on it.
+refuseOlderState(dir);
+const store = new Store(dir),
   live = new Map<string, RuntimeStatus>(),
   refreshes = new Map<string, Promise<void>>();
 // auth and attempts are looked up also for a request without a session cookie, or without a remote address once its socket closed.
@@ -93,11 +76,8 @@ if (!fs.existsSync(keyfile)) fs.writeFileSync(keyfile, crypto.randomBytes(24).to
 const key = fs.readFileSync(keyfile, 'utf8').trim(),
   auth = new Map<string | undefined, number>(),
   attempts = new Map<string | undefined, { at: number; n: number }>();
-migrateMachines(store);
-migrateBindings(store);
-migrateBindingConfigs(store);
-migrateAgentReferences(store);
-migrateSchedules(store);
+// What the releases before left in the records and no release reads any more goes (see dropStaleFields).
+dropStaleFields(store);
 // What Bridge does on a machine goes through the client of the machine (see operations and Clients.call).
 const askModel = modelFrom(process.env),
   call: Call = (...args) => clients.call(...args),
@@ -191,9 +171,7 @@ const knowledge = new KnowledgeStore(path.join(dir, 'tasks.db'));
 const apiKnowledge = new ApiKnowledge(store, knowledge);
 const knowledgeForProject = (project: Parameters<KnowledgeStore['basesForProject']>[0]) =>
   knowledge.basesForProject(project).map(({ name, description, activeCount }) => ({ name, description, activeCount }));
-// The runtime that the polls make of each machine's runtime (see docs/sessions.md), with its records in tasks.db. It is built before the
-// topics, since the topics in the background of the release before background asks become asks before the topics load, and the agents
-// they had go to it to be closed (see migrateBackgroundTopics).
+// The runtime that the polls make of each machine's runtime (see docs/sessions.md), with its records in tasks.db.
 const sessionLog = (line: string, level?: 'info' | 'error') => store.log('Agent 会话', line, level);
 const runtimes = new PolledRuntimes({
   runtime,
@@ -202,7 +180,6 @@ const runtimes = new PolledRuntimes({
   database: path.join(dir, 'tasks.db'),
   log: (line) => sessionLog(line, 'error'),
 });
-migrateBackgroundTopics(store, (machineId, ref) => runtimes.abandon(machineId, ref));
 // The session layer (see docs/sessions.md): sessions on the runtime that the polls make of each machine's runtime, with their records in
 // tasks.db, and the starts of agents of agent configurations that the capability layer gives them.
 const sessions = new Sessions({
@@ -256,25 +233,8 @@ const platforms = new Platforms(store, {
       throw Error('connection_timeout');
     },
   });
-// The runs that the release before the session layer followed itself cannot go on; their agents are closed by the next poll of their
-// machine. The records of the runs through the interface are rebuilt first, in one transaction of tasks.db (see ApiRunRecords), and the runs
-// of the schedules in the state file after them (see migrateScheduleRuns): when the rebuild fails, the control plane stops before the state
-// file changes, and the next start does both.
-const apiRunRecords = new ApiRunRecords(path.join(dir, 'tasks.db'), (machineId, ref) =>
-  runtimes.abandon(machineId, ref),
-);
-migrateScheduleRuns(store, (machineId, ref) => runtimes.abandon(machineId, ref));
-// How far the runs and the background asks read the events of their sessions in their records goes to the session layer, which reads for
-// them since, before they start, at every start, so that a start after a rollback goes on where the release before got (see
-// migrateConsumerCursors).
-migrateConsumerCursors(store, apiRunRecords, (cursors) => sessions.importCursors(cursors));
-// The topics of before the session layer get sessions of it, and their agents are closed by the next poll of their machine (see
-// migrateTopics); then the topics load.
-await migrateTopics(store, {
-  abandon: (machineId, ref) => runtimes.abandon(machineId, ref),
-  sessions,
-  startSpecOf: (...args) => agentSpecs.startSpecOf(...args),
-});
+// The records of the runs through the interface, in a table of tasks.db (see ApiRunRecords).
+const apiRunRecords = new ApiRunRecords(path.join(dir, 'tasks.db'));
 const topics = new Topics(store, {
     sessions,
     agentSpecs,

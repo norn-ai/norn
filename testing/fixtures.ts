@@ -8,7 +8,7 @@ import http from 'node:http';
 import { operations, Store } from '../store/core.ts';
 import { Skills } from '../skill-platform/skills.ts';
 import { Platforms } from '../feishu/platform.ts';
-import { Topics } from '../topics/topics.ts';
+import { Topics, allEventTypes, topicConsumer, topicLabels } from '../topics/topics.ts';
 import { TopicViews } from '../topics/topic-views.ts';
 import { MachineAgents } from '../capabilities/machine-agents.ts';
 import { Commands } from '../capabilities/commands.ts';
@@ -34,7 +34,7 @@ import { fakeRuntimeConfig, fakeRuntimes } from './fake-runtime.ts';
 import { machineRuntime } from '../machines/machine-runtime.ts';
 import type { FakeHost, FakeRuntimes } from './fake-runtime.ts';
 import type { RuntimeMethods } from '../machines/runtime-client.ts';
-import type { AgentRequest, ListedAgent } from '../machines/runtime.ts';
+import type { AgentRequest, AgentState, ListedAgent } from '../machines/runtime.ts';
 import { fakeHerdrProgram } from '../runtimes/herdr/fake-herdr-program.ts';
 import type { App, Binding, Machine, Topic, AgentConfig, Project } from '../store/state.ts';
 import type { Call } from '../store/core.ts';
@@ -175,16 +175,6 @@ export function registrationFixture(
     },
   };
 }
-// The bindings of a state file from before projects and agent configurations: the machine, directory, kind and permission mode were their own.
-export const oldBinding = (id: string, fields: Record<string, unknown>) => ({
-  id,
-  name: '飞书群聊',
-  appId: 'a',
-  chatId: 'oc_' + id,
-  requireMention: true,
-  enabled: true,
-  ...fields,
-});
 // A store in a temporary directory with the machines machine-a (m1) and machine-b (m2), the skill helper and what the tests add.
 export function managedStore() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-manage-')),
@@ -1230,9 +1220,9 @@ export const at = (iso: string) => Date.parse(iso);
 // runs on the session layer of the fixture. f.posted records every message the bot posts into a chat outside a thread as [app id, chat id,
 // content], which resolves to the next om_post_<n>; with f.postFails set it rejects with that error instead.
 // f.poll() hands the runtime's lists to the polled runtime, as the control plane's poll does, and waits until the sessions, the topics and
-// the schedules have taken what follows; f.tick() is the 10-second tick of them. f.restartRuns(between) stops the schedules, the topics and
-// the session layer and builds them again over the same records, as a restart of the control plane does, running between before they
-// start. f.schedules is the latest that was built.
+// the schedules have taken what follows; f.tick() is the 10-second tick of them. f.restartRuns() stops the schedules, the topics and the
+// session layer and builds them again over the same records, as a restart of the control plane does. f.schedules is the latest that was
+// built.
 export function scheduleFixture(options: TopicOptions = {}) {
   // postFails, when a test sets it, is what a post of the bot into the chat fails with.
   const clock = { now: at('2026-11-06T08:00:00+08:00') },
@@ -1298,9 +1288,9 @@ export function scheduleFixture(options: TopicOptions = {}) {
       await f.topics.tick();
       await settle();
     },
-    async restartRuns(between?: () => void) {
+    async restartRuns() {
       schedules.stop();
-      await restart(between);
+      await restart();
       schedules = build();
       schedules.start();
       await settle();
@@ -1823,4 +1813,32 @@ export function residentOpener() {
 // enough. Wait for the processes of the test to exit before calling this; the retries only cover what that cannot.
 export function removeDir(dir: string) {
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+}
+// Leaves in the database of the task core of state directory state what a control plane that ran the adopted topic topic left when it
+// stopped: the session of the topic under its id, with the topic as its consumer from its first event, holding agent of machine, which it
+// took over as an adoption does (see Adoption). The machine answers the takeover as its client would: it claims the agent and lists it.
+export async function adoptedSession(
+  state: string,
+  { machine, topic, agent }: { machine: Machine; topic: string; agent: AgentState },
+) {
+  const database = path.join(state, 'tasks.db');
+  const runtime = {
+    claim: async () => {},
+    list: async () => [{ ...agent, labels: [] }],
+  } as unknown as ConstructorParameters<typeof PolledRuntimes>[0]['runtime'];
+  const runtimes = new PolledRuntimes({
+    runtime,
+    prepareLaunch: async () => {
+      throw Error('an adopted topic launches no agent');
+    },
+    machine: () => machine,
+    database,
+  });
+  const sessions = new Sessions({ runtime: (id) => runtimes.of(id), database });
+  await sessions.open(
+    { title: 't', labels: topicLabels(topic), agent: { machine: machine.id, adopt: agent.ref } },
+    { id: topic, consumers: [{ consumer: { external: topicConsumer(topic) }, types: allEventTypes }] },
+  );
+  await sessions.settled();
+  await sessions.stop();
 }

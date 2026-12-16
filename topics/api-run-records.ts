@@ -9,9 +9,7 @@ import type { ApiRun } from '../store/state.ts';
 
 type Row = Record<string, any>;
 
-// The columns of the table: session is the run's session and conversation the id of its agent's conversation. cursor is how far a run read
-// the events of its session in the releases before the session layer read for the runs. This version never writes it and reads it only for
-// the migration (see oldCursors); it keeps it as the release before left it, so that after a rollback that release reads on from there.
+// The columns of the table: session is the run's session and conversation the id of its agent's conversation.
 const shape = `(
   id text primary key,
   config_id text not null,
@@ -29,7 +27,6 @@ const shape = `(
   workspace_id text not null,
   cwd text,
   session text,
-  cursor text,
   conversation text,
   releasing integer not null default 0)`;
 const indexes = `
@@ -58,20 +55,6 @@ const columns = [
   'conversation',
   'releasing',
 ];
-
-// The releases before this one wrote the table with the columns of the release before the session layer, which followed the agent of a run
-// itself: agent (the agent still to be closed), agent_name, state_seq and reply_seq, session as the id of the agent's conversation and
-// leftover for what was still to be released. The first release on the session layer added run_session (the run's session), cursor and
-// releasing, and kept writing the columns before so that a rollback to the release before it would start; these are the columns that it
-// added and that this version copies, which a table of the release before the session layer lacks.
-const addedOnSessions: [string, string][] = [
-  ['run_session', 'text'],
-  ['cursor', 'text'],
-  ['releasing', 'integer not null default 0'],
-];
-// The columns that this version writes and cursor, as a table of the releases before has them.
-const copied = `id, config_id, config_name, label, machine_id, kind, state, started_at, ended_at, timeout_ms, reply, failure, reason,
-  workspace_id, cwd, run_session, session, case when releasing = 1 or leftover = 1 then 1 else 0 end, cursor`;
 
 function runOf(r: Row): ApiRun {
   return {
@@ -119,11 +102,12 @@ const valuesOf = (run: ApiRun): SQLInputValue[] => [
 
 export class ApiRunRecords {
   #db: DatabaseSync;
-  // Opens the database at path, the one of the task core (':memory:' for tests), and rebuilds a table that a release before this one wrote
-  // (see rebuild); abandon(machine, ref) takes over the agents that its runs still had to close.
-  constructor(path: string, abandon?: (machine: string, ref: string) => void) {
+  // Opens the database at path, the one of the task core (':memory:' for tests). A table that the releases before this one wrote still has
+  // the column cursor, how far a run read the events of its session before the session layer read for the runs; no release reads it any
+  // more, and it goes.
+  constructor(path: string) {
     this.#db = new DatabaseSync(path);
-    if (this.#columns().includes('agent_name')) this.#rebuild(abandon);
+    if (this.#columns().includes('cursor')) this.#db.exec('alter table api_runs drop column cursor');
     this.#db.exec(`create table if not exists api_runs${shape};${indexes}`);
   }
 
@@ -131,47 +115,10 @@ export class ApiRunRecords {
     return (this.#db.prepare('pragma table_info(api_runs)').all() as Row[]).map((c) => c.name as string);
   }
 
-  // Rebuilds the table of a release before this one with the columns of this version, once. The agents that runs of the release before
-  // the session layer still had to close go to abandon first, which has the runtime close them (see PolledRuntimes.abandon): it writes
-  // through a connection of its own to the same database, which the transaction of the rebuild would block. A stop between the two hands
-  // them over again, which closes each once. Then, in one transaction, the runs are copied into a table of the new shape, which takes the
-  // place of the old one: the run's session from run_session, the conversation from session, and releasing from either releasing or
-  // leftover.
-  #rebuild(abandon: ((machine: string, ref: string) => void) | undefined) {
-    const owed = this.#db.prepare('select machine_id, agent from api_runs where agent is not null').all() as Row[];
-    for (const { machine_id, agent } of owed) abandon?.(machine_id, agent);
-    const existing = this.#columns();
-    this.#db.exec('begin');
-    try {
-      for (const [name, definition] of addedOnSessions) {
-        if (!existing.includes(name)) this.#db.exec(`alter table api_runs add column ${name} ${definition}`);
-      }
-      this.#db.exec(`create table api_runs_rebuilt${shape}`);
-      this.#db.exec(`insert into api_runs_rebuilt(${columns.join(',')}, cursor) select ${copied} from api_runs`);
-      this.#db.exec('drop table api_runs');
-      this.#db.exec('alter table api_runs_rebuilt rename to api_runs');
-      this.#db.exec(indexes);
-      this.#db.exec('commit');
-    } catch (e) {
-      this.#db.exec('rollback');
-      throw e;
-    }
-  }
-
-  // How far the runs that are not over read the events of their sessions, as the column cursor holds it from a release before the session
-  // layer read for the runs. Transitional, for migrateConsumerCursors (see store/migration.ts).
-  oldCursors(): { run: string; cursor: string }[] {
-    const rows = this.#db
-      .prepare("select id, cursor from api_runs where cursor is not null and state in ('starting','running')")
-      .all() as Row[];
-    return rows.map((row) => ({ run: row.id, cursor: row.cursor }));
-  }
-
   #all(sql: string, ...params: SQLInputValue[]): ApiRun[] {
     return (this.#db.prepare(sql).all(...params) as Row[]).map(runOf);
   }
-  // Writes run as it is now, a new record or the change of one. The change of one sets the columns of this version and leaves cursor as it
-  // is (see shape).
+  // Writes run as it is now, a new record or the change of one.
   save(run: ApiRun) {
     const marks = columns.map(() => '?').join(',');
     const changes = columns

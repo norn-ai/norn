@@ -1,14 +1,12 @@
 import test from 'node:test';
-import fs from 'node:fs';
 import { namingPrompt } from '../capabilities/worktree-branch.mjs';
 import { identify } from '../capabilities/commands.ts';
 import { startableConfigs } from '../capabilities/agent-configs.ts';
 import { topicLabels } from '../topics/topics.ts';
-import { migrateScheduleRuns } from '../store/migration.ts';
 
 import { body } from '../testing/events.ts';
 import type { SessionEvent } from '../sessions/session-types.ts';
-import type { ActiveRun, AgentConfig, Binding, Project, Topic, TriggerMessage } from '../store/state.ts';
+import type { AgentConfig, Binding, Project } from '../store/state.ts';
 import type { Outcome } from '../tasks/task-types.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
 import {
@@ -19,10 +17,8 @@ import {
   bash,
   coded,
   daily,
-  listed,
   refOf,
   starts,
-  runtimeCall,
   direct,
   scheduleFixture,
   scheduleLogs,
@@ -1062,192 +1058,6 @@ test('an agent that exits before the prompt reached it is started again and the 
       f.schedules.runs(s.id).map((r) => [r.outcome, r.reason]),
       [['done', '做完了']],
     );
-  } finally {
-    f.close();
-  }
-});
-
-test('the runs that the previous version left in its state file fail as interrupted after the update and the owner is told; their agents are closed by the next poll of their machine and their workspaces removed, no time runs again, no message is lost, and starting again changes nothing', async () => {
-  const f = scheduleFixture({ binding: direct });
-  f.store.data.projects = [];
-  f.store.data.bindings.push({ ...dm, id: 'g2', name: '告警群', chatId: 'oc_alerts', chatType: 'group' });
-  try {
-    f.at('2026-11-06T09:00:00+08:00');
-    const timed = f.schedules.add({ ...daily, cron: '*/30 * * * *' });
-    const triggered = f.schedules.add({ bindingId: 'g2', mode: 'run', trigger: 'message', task: '巡检告警' });
-    // The agent of the running run, which the previous version started and claimed itself.
-    const call = runtimeCall(f.rt);
-    await call(f.m, 'agentStart', {
-      kind: 'claude',
-      name: 'schedule-old',
-      cwd: `/ws/none/${runId(timed.id, 3)}`,
-      group: '飞书 · 个人助手',
-      title: '定时任务',
-      command: [],
-    });
-    await call(f.m, 'agentClaim', { agent: 'a1' });
-    const due = at('2026-11-06T08:30:00+08:00');
-    const waiting: TriggerMessage = {
-      messageId: 'om_alert_2',
-      chatId: 'oc_alerts',
-      senderId: 'cli_alert',
-      createTime: at('2026-11-06T08:55:00+08:00'),
-      contentType: 'text',
-      content: '第二条告警',
-    };
-    const previous = (fields: Record<string, unknown>) => fields as unknown as ActiveRun;
-    const [stored1, stored2] = f.store.data.schedules;
-    Object.assign(stored1, {
-      count: 3,
-      handledUntil: due,
-      runs: [{ due, at: due, outcome: 'running', n: 3 }],
-      active: previous({
-        n: 3,
-        due,
-        at: due,
-        startedAt: due,
-        state: 'running',
-        machineId: 'm',
-        agent: 'a1',
-        agentName: 'schedule-old-3',
-        agentConfigId: 'c',
-        cwd: `/ws/none/${runId(timed.id, 3)}`,
-        stateSeq: 2,
-        replySeq: 0,
-      }),
-    });
-    Object.assign(stored2, {
-      count: 1,
-      runs: [{ due, at: due, outcome: 'running', n: 1, messageCount: 1 }],
-      active: previous({
-        n: 1,
-        due,
-        at: due,
-        startedAt: due,
-        state: 'starting',
-        machineId: 'm',
-        agent: '',
-        agentName: 'schedule-old-1',
-        agentConfigId: 'c',
-        cwd: `/ws/none/${runId(triggered.id, 1)}`,
-      }),
-      pendingMessages: [waiting],
-      seenMessageIds: ['om_alert_1', 'om_alert_2'],
-    });
-    f.store.save();
-    const migrate = () => migrateScheduleRuns(f.store, (machine, ref) => f.runtimes.abandon(machine, ref));
-    const before = fs.readFileSync(f.store.file, 'utf8');
-    await f.restartRuns(migrate);
-    // The state file as the previous version wrote it stays next to it, for a rollback.
-    const copy = f.store.file + '.before-session-runs';
-    assert.equal(fs.readFileSync(copy, 'utf8'), before);
-    assert.deepEqual(
-      [f.schedules.runs(timed.id), f.schedules.runs(triggered.id).slice(0, 1)].map((runs) =>
-        runs.map((r) => [r.n, r.outcome, r.reason]),
-      ),
-      [[[3, 'failed', 'Bridge 重启，这次运行中断了']], [[1, 'failed', 'Bridge 重启，这次运行中断了']]],
-    );
-    assert.deepEqual(
-      f.posted.map((p) => [p[1], JSON.stringify(p[2]).includes('Bridge 重启，这次运行中断了')]),
-      [
-        ['oc_1', true],
-        ['oc_1', true],
-      ],
-    );
-    // The message that waited starts the next run of its schedule, and no time of the other runs again.
-    assert.deepEqual(
-      f.schedules.runs(triggered.id).map((r) => [r.n, r.outcome]),
-      [
-        [1, 'failed'],
-        [2, 'running'],
-      ],
-    );
-    assert.match(prompts(f)[0], /第二条告警/);
-    assert.deepEqual(
-      [f.store.data.schedules[0].handledUntil, f.store.data.schedules[1].pendingMessages],
-      [due, undefined],
-    );
-    await f.poll();
-    assert.deepEqual([closed(f), f.rt.agents.map((a) => a.ref)], [['a1'], ['a2']]);
-    assert.deepEqual(removed(f).sort(), [runId(timed.id, 3), runId(triggered.id, 1)].sort());
-    // Starting again finds nothing to migrate, and nothing more happens.
-    const told = f.posted.length;
-    await f.restartRuns(migrate);
-    await f.poll();
-    assert.equal(fs.readFileSync(copy, 'utf8'), before);
-    assert.deepEqual(
-      [f.posted.length, closed(f), f.schedules.runs(timed.id).length, f.schedules.runs(triggered.id).length],
-      [told, ['a1'], 1, 2],
-    );
-  } finally {
-    f.close();
-  }
-});
-
-test('a run whose agent a topic took over before the update is done in that topic after it: nobody is told of a failure, and the agent and its workspace stay with the topic', async () => {
-  const f = scheduleFixture();
-  try {
-    f.at('2026-11-06T09:00:00+08:00');
-    const s = f.schedules.add({ ...daily, cron: '*/30 * * * *' });
-    // norn task bind of the previous version linked the agent of the run to a topic, and that version stopped before the run let it go.
-    // The topic is as that version wrote it (see migrateTopics), which holds the agent a1 of the run.
-    f.rt.agents.push(listed('a1', { kind: 'claude', claimed: true, labels: ['持续跟进告警'] }));
-    const t = {
-      id: 'old-topic',
-      bindingId: 'b',
-      appId: 'a',
-      chatId: 'oc_1',
-      rootId: 'om_one',
-      machineId: 'm',
-      agent: 'a1',
-      agentName: 'feishu-old',
-      title: '持续跟进告警',
-      state: 'ready',
-      error: '',
-      messageIds: ['om_one'],
-      replySeq: 0,
-      reactions: [],
-      cards: [],
-      createdAt: f.clock.now,
-    };
-    f.store.data.topics.push(t as unknown as Topic);
-    const due = at('2026-11-06T08:30:00+08:00');
-    Object.assign(f.store.data.schedules[0], {
-      count: 3,
-      handledUntil: due,
-      runs: [{ due, at: due, outcome: 'running', n: 3 }],
-      active: {
-        n: 3,
-        due,
-        at: due,
-        startedAt: due,
-        state: 'running',
-        machineId: 'm',
-        agent: 'a1',
-        agentName: 'schedule-old-3',
-        agentConfigId: 'c',
-        cwd: `/ws/none/${runId(s.id, 3)}`,
-        stateSeq: 2,
-        replySeq: 0,
-      },
-    });
-    f.store.save();
-    await f.restartRuns(() =>
-      migrateScheduleRuns(
-        f.store,
-        (machine, ref) => f.runtimes.abandon(machine, ref),
-        () => f.clock.now,
-      ),
-    );
-    await f.poll();
-    await f.poll();
-    assert.deepEqual(
-      f.schedules.runs(s.id).map((r) => [r.n, r.outcome, r.topicId, r.conclusion, r.endedAt]),
-      [[3, 'done', t.id, `已绑定到话题「${t.title}」`, f.clock.now]],
-    );
-    assert.deepEqual([f.posted, closed(f), removed(f)], [[], [], []]);
-    assert.deepEqual([f.store.data.schedules[0].active, f.store.data.schedules[0].releasing], [undefined, undefined]);
-    assert.equal(f.rt.agents.find((a) => a.ref === 'a1')!.claimed, true);
   } finally {
     f.close();
   }

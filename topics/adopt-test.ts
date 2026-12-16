@@ -1,7 +1,7 @@
 import test from 'node:test';
 import { Store } from '../store/core.ts';
 import { nameOf } from '../feishu/adoption.ts';
-import { topicConsumer, topicLabels } from './topics.ts';
+import { topicLabels } from './topics.ts';
 import type { FakeRuntimes } from '../testing/fake-runtime.ts';
 import type { ListedAgent } from '../machines/runtime.ts';
 import type { Topic } from '../store/state.ts';
@@ -12,7 +12,6 @@ import {
   type Card,
   cardOf,
   claudeAgent,
-  coded,
   cotLog,
   find,
   imageOf,
@@ -798,129 +797,6 @@ test('removing a binding drops its topics and lets go of the agents of those lin
     assert.equal(f.rt.agents.find((a) => a.ref === 'w2:p2')!.claimed, true);
     await f.tick();
     assert.equal(f.rt.agents.find((a) => a.ref === 'w2:p2')!.claimed, false);
-  } finally {
-    f.close();
-  }
-});
-test('an adopted topic of before the session layer that waits to take its agent over again keeps what comes for it meanwhile, and its agent gets it once it took the agent over', async () => {
-  const f = topicFixture({ machines: [{ id: 'm2', name: 'machine-a', enabled: true }] });
-  try {
-    // A topic of the fixture's machine, which the adopted topic asked in the chat and whose replies it follows.
-    await f.send({ messageId: 'om_1', content: '评审一下' });
-    await f.settle();
-    const asked = f.store.data.topics[0];
-    // The adopted agent runs on machine-a, whose client is offline as the control plane starts.
-    f.rt.hosts.m2 = {
-      agents: [listed('w2:p1', { kind: 'claude', name: 'review', status: 'idle' })],
-      replies: {},
-      toolCalls: {},
-      requests: {},
-      down: coded('client_offline', '机器 machine-a 离线：它的 Bridge 客户端没有连上'),
-    };
-    const waiting: Topic = {
-      id: 'adopted',
-      bindingId: 'b',
-      appId: 'a',
-      chatId: 'oc_1',
-      rootId: 'om_adopted',
-      title: '接管的话题',
-      state: 'starting',
-      error: '',
-      messageIds: [],
-      reactions: [],
-      cards: [],
-      createdAt: Date.now(),
-      machineId: 'm2',
-      adopted: { kind: 'claude' },
-      adoptRef: 'w2:p1',
-    };
-    await f.restart(() => {
-      const store = new Store(f.dir);
-      store.data.topics.push(waiting);
-      store.data.topics[0].subscribers = [{ consumer: { external: topicConsumer('adopted') }, types: ['reply'] }];
-      store.save();
-    });
-    f.endTurn('a1', '结论：通过');
-    await f.poll();
-    const adopted = f.store.data.topics.find((t) => t.id === 'adopted')!;
-    assert.equal(adopted.state, 'starting');
-    delete f.rt.hosts.m2.down;
-    await f.tick();
-    assert.equal(adopted.state, 'open');
-    assert.deepEqual(f.prompts('w2:p1'), [`[Bridge] 会话「评审一下」（ID ${asked.id}）回复了：\n结论：通过`]);
-    // The thread of the adopted topic says what its agent was given, under which the COT of the turn opens.
-    assert.ok(
-      f.replies.some(
-        (r) =>
-          r[2] === 'om_adopted' && JSON.stringify(r[3]).includes('已把「个人助手」话题「评审一下」的回复交给 Agent'),
-      ),
-    );
-  } finally {
-    f.close();
-  }
-});
-test('an adopted topic of before the session layer whose agent goes right after it was taken over again ends with its notice, and the messages that waited for the agent lose their reactions, each offered to the session once', async () => {
-  const f = topicFixture({ machines: [{ id: 'm2', name: 'machine-a', enabled: true }] });
-  try {
-    // The adopted agent runs on machine-a, whose client is offline as the control plane starts.
-    f.rt.hosts.m2 = {
-      agents: [listed('w2:p1', { kind: 'claude', name: 'review', status: 'idle' })],
-      replies: {},
-      toolCalls: {},
-      requests: {},
-      down: coded('client_offline', '机器 machine-a 离线：它的 Bridge 客户端没有连上'),
-    };
-    const waiting: Topic = {
-      id: 'adopted',
-      bindingId: 'b',
-      appId: 'a',
-      chatId: 'oc_1',
-      rootId: 'om_adopted',
-      title: '接管的话题',
-      state: 'starting',
-      error: '',
-      messageIds: [],
-      reactions: [],
-      cards: [],
-      createdAt: Date.now(),
-      machineId: 'm2',
-      adopted: { kind: 'claude' },
-      adoptRef: 'w2:p1',
-    };
-    await f.restart(() => {
-      const store = new Store(f.dir);
-      store.data.topics.push(waiting);
-      store.save();
-    });
-    await f.send({ messageId: 'om_2', rootId: 'om_adopted', content: 'two' });
-    await f.send({ messageId: 'om_3', rootId: 'om_adopted', content: 'three' });
-    await f.settle();
-    // The session closes as soon as it took the agent over again, before the topic has read anything of it, as when the agent goes at once.
-    const open = f.sessions.open.bind(f.sessions);
-    f.sessions.open = async (...args) => {
-      f.sessions.open = open;
-      const opened = await open(...args);
-      await f.sessions.close(opened.session);
-      return opened;
-    };
-    delete f.rt.hosts.m2.down;
-    await f.tick();
-    const adopted = f.store.data.topics.find((t) => t.id === 'adopted')!;
-    assert.equal(adopted.state, 'closed');
-    assert.deepEqual(
-      f.replies.filter((r) => r[2] === 'om_adopted').map((r) => r[3]),
-      [adoptedGone],
-    );
-    assert.deepEqual(
-      f.unreacted.map((r) => r[1]),
-      ['om_2', 'om_3'],
-    );
-    assert.deepEqual(
-      ['om_2', 'om_3'].map((id) => f.sendsOf('msg:' + id) <= 1),
-      [true, true],
-      'each message is offered to the session that closed once',
-    );
-    assert.deepEqual(f.prompts('w2:p1'), []);
   } finally {
     f.close();
   }

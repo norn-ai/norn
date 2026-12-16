@@ -164,11 +164,6 @@ export type ResidentSetting = { projectId: string; agentConfigId: string };
 // (see Topics.inputsFailed). given says, for each input that the topics plugin gave the session of the topic besides the messages of the
 // thread, what the thread shows once a turn takes it (see TopicEvents): a line, or that it is a digest, which the thread counts with the
 // others of the turn.
-//
-// Transitional, from the migration of the topics of before the session layer, which the plugin reads once and deletes: adoptRef, the
-// reference of an adopted agent that the topic takes over again as the topics start (see Adoption.reattach), and conversationLost, that the
-// migration dropped the conversation of the topic's agent, which could not go on in the topic's directory (an agy conversation recorded
-// without its directory), which the first start of the topic after it tells the thread (see Lifecycle.opened).
 export type Topic = {
   id: string;
   bindingId: string;
@@ -216,8 +211,6 @@ export type Topic = {
   carry?: Carried[];
   handed?: Carried[];
   given?: Record<string, Given>;
-  adoptRef?: string;
-  conversationLost?: true;
 };
 // A message that waits for the session of its topic, with the consumer that gets what comes of it (see Topics.deliver).
 export type Pending = Message & { replyTo?: Consumer };
@@ -248,37 +241,6 @@ export type Resident = {
   renewAt?: number;
   startFailedAt?: number;
   ownerTold?: true;
-};
-// Transitional: what waited for the resident agent of a direct chat in the versions before its session was one per chat, which the
-// migration of those versions moves to the carry of the topic of the resident (see store/migration.ts).
-export type ResidentInbox = {
-  bindingId: string;
-  items: InboxItem[];
-  seen: string[];
-  startFailedAt?: number;
-  ownerTold?: true;
-};
-// Transitional, like ResidentInbox: one thing that waited for the resident in those versions, with its id and when Bridge took it. A
-// message of the owner (message) had the message id as its id, what its prompt needs, and the reaction that marked it while it waited.
-// Anything else was text that Bridge had to tell the resident: a notice about a topic that it opened or asked, a digest under
-// digest:<key>, or the handoff of the session of the day before. The migration moves the messages to the pending messages of the resident's
-// topic and the rest to its carry; inFlight, the session that a prompt carried the item to, it drops.
-export type InboxItem = InboxMessage | InboxNotice;
-export type InboxMessage = {
-  kind: 'message';
-  id: string;
-  at: number;
-  message: { messageId: string; content: string; resources?: ResourceDescriptor[]; sender?: Person };
-  reaction?: Reaction;
-  inFlight?: string;
-};
-export type InboxNotice = {
-  kind: 'notice' | 'digest' | 'handoff';
-  id: string;
-  at: number;
-  text: string;
-  opened?: string;
-  inFlight?: string;
 };
 // A chat as the owner channel reads it (see owner-channel.ts), with the channel's id, which is not the open platform's id of the bot:
 // chatName is the group's name, or the other person's for a direct chat (p2p).
@@ -492,6 +454,5 @@ export type State = {
   skills: Skill[];
   logs: Log[];
   notices: KeptNotice[];
-  residentInboxes: ResidentInbox[];
   defaultAgentConfigId?: string;
 };

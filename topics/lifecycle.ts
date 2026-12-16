@@ -6,7 +6,7 @@ import { handoffText } from '../sessions/handoff.ts';
 import { groupLabel } from './agent-start.ts';
 import { agentNameOf } from './agent-name.ts';
 import { allEventTypes, messageInput, topicConsumer, topicLabels } from './topics.ts';
-import { askedLine, openedLine, resumeFailedLine } from './topic-events.ts';
+import { askedLine, openedLine } from './topic-events.ts';
 import {
   startableConfigs,
   chosenConfigText,
@@ -66,39 +66,35 @@ export class Lifecycle {
     return this.#topics.deps;
   }
 
-  // At the start of the topics: starts again the topics that were starting when the control plane stopped, with the route they have, takes
-  // over again the agents of adopted topics of before the session layer (see Adoption.reattach), brings the open topics in line with their
-  // sessions (see settle), and goes on with the cleanup of the topics of bindings that were removed.
+  // At the start of the topics: starts again the topics that were starting when the control plane stopped, with the route they have, brings
+  // the open topics in line with their sessions (see settle), and goes on with the cleanup of the topics of bindings that were removed.
   async start() {
     const work: Promise<unknown>[] = [];
     for (const t of this.#store.data.topics) {
       if (t.going) work.push(this.cleanUp(t));
-      else if (t.adoptRef) work.push(this.#topics.adoption.reattach(t));
       else if (t.state === 'starting' && !t.resident) this.#ensureStarted(t);
       else if (t.state === 'open' && t.session && !t.resident) work.push(this.settleOpen(t));
     }
     await Promise.all(work);
   }
 
-  // Every 10 seconds: starts again the topics whose start waits for the machine of their agent configuration, once it is online, takes over
-  // again the adopted agents whose machine was offline, and goes on with cleanups that a machine kept from finishing.
+  // Every 10 seconds: starts again the topics whose start waits for the machine of their agent configuration, once it is online, and goes on
+  // with cleanups that a machine kept from finishing.
   async tick() {
     for (const t of this.#store.data.topics) {
       if (t.going) {
         if (this.#machineOnline(t)) void this.#topics.track(this.cleanUp(t));
-      } else if (t.adoptRef) {
-        void this.#topics.track(this.#topics.adoption.reattach(t));
       } else if (t.state === 'starting' && !t.resident && this.#machineOnline(t)) {
         this.#ensureStarted(t);
       }
     }
   }
 
-  // Open topic t, at the start of the topics, in its queue: the topic reads its session, and what waits for the session goes to it (see
-  // handOn), after a stop of the control plane or the migration of the topics of before the session layer, whose session the topic has not
-  // read yet. Then what the thread shows of the session follows what the session is now: the cards of requests that the session does not
-  // wait on expire, a request that it waits on gets its card when it has none (one that Feishu refused before the stop, see
-  // RequestCards.opened), the reactions of messages that wait for nothing go, and a COT whose turn is over closes.
+  // Open topic t, at the start of the topics, in its queue: the topic reads its session, which it has not read since the control plane
+  // stopped, and what waits for the session goes to it (see handOn). Then what the thread shows of the session follows what the session is
+  // now: the cards of requests that the session does not wait on expire, a request that it waits on gets its card when it has none (one that
+  // Feishu refused before the stop, see RequestCards.opened), the reactions of messages that wait for nothing go, and a COT whose turn is
+  // over closes.
   settleOpen(t: Topic) {
     return this.#topics.queue(t, () => this.#settle(t));
   }
@@ -146,8 +142,8 @@ export class Lifecycle {
     return t.state === 'closed' && Boolean(t.routed);
   }
 
-  // In the queue of starting topic t: msg waits until its session is open, and the start runs; an adopted topic of before the session layer
-  // waits for its agent to be taken over again instead (see Adoption.reattach).
+  // In the queue of starting topic t: msg waits until its session is open, and the start runs. An adopted topic starts no agent of its own:
+  // its agent is the owner's.
   keep(t: Topic, msg: Message, replyTo?: Consumer) {
     this.#topics.update(t, { pending: [...(t.pending ?? []), pendingOf(msg, replyTo)] });
     if (!t.adopted) this.#ensureStarted(t);
@@ -296,8 +292,7 @@ export class Lifecycle {
   }
 
   // In the queue of topic t, whose start opened session: the topic is open, reads the session, and what waits for the session goes to it
-  // (see handOn). A topic whose conversation the update dropped tells the thread that its agent started on a new one, once, as a start
-  // that could not resume does (see Topic.conversationLost).
+  // (see handOn).
   async #opened(b: Binding, t: Topic, session: string, routed: Routed | undefined) {
     this.#topics.update(t, { state: 'open', session, error: '' });
     delete t.endedAt;
@@ -306,11 +301,6 @@ export class Lifecycle {
     const config = this.#store.data.agentConfigs.find((c) => c.id === t.agentConfigId);
     const configNote = config ? `，${chosenConfigText(config, routed?.choice)}` : '';
     this.#store.log('Agent 会话', `${b.name}：已启动 ${agentNameOf(t)}${configNote}`);
-    if (t.conversationLost) {
-      delete t.conversationLost;
-      this.#store.save();
-      await this.#topics.notify(t, resumeFailedLine);
-    }
     await this.#handOn(t, session);
   }
 

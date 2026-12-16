@@ -326,16 +326,6 @@ export class SessionStore {
     );
   }
 
-  // Names consumer as the consumer of input id of session (see Sessions.retarget).
-  setReplyTo(session: string, id: string, consumer: Consumer) {
-    this.#run(
-      'update session_inputs set reply_to = ? where session = ? and id = ?',
-      JSON.stringify(consumer),
-      session,
-      id,
-    );
-  }
-
   saveInput(input: InputRecord) {
     this.#run(
       'update session_inputs set text = ?, state = ?, delivery = ? where session = ? and id = ?',
@@ -500,18 +490,6 @@ export class SessionStore {
       consumer,
       seq,
     );
-  }
-
-  // Moves the cursors of consumers on to seq, where seq is further on than they are (see Sessions.importCursors).
-  importConsumerCursors(cursors: { consumer: string; seq: number }[]) {
-    for (const { consumer, seq } of cursors) {
-      this.#run(
-        `insert into session_consumer_cursors(consumer, seq) values(?, ?)
-          on conflict(consumer) do update set seq = excluded.seq where excluded.seq > session_consumer_cursors.seq`,
-        consumer,
-        seq,
-      );
-    }
   }
 
   // Subscribes consumer, a session, to the events of types of session; a consumer that subscribed to it before stays as it was.

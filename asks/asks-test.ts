@@ -1,8 +1,6 @@
 import test from 'node:test';
-import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { migrateBackgroundTopics } from '../store/migration.ts';
 import {
   agentHistoryOf,
   askFixture,
@@ -17,8 +15,6 @@ import {
 } from '../testing/fixtures.ts';
 import { waitingLines } from '../tasks/waiting-lines.ts';
 import { identify } from '../capabilities/commands.ts';
-import { topicConsumer } from '../topics/topics.ts';
-import type { Topic } from '../store/state.ts';
 
 // Background asks: norn task ask without a chat, which a session of its own runs (see asks/asks.ts), over the polled runtime of the
 // fixture's runtime f.rt. The asking topic is f.t, whose agent is a1; the agent of the first ask is a2, the next a3, and so on.
@@ -655,76 +651,6 @@ test('the agent of a background ask may open a topic, list what it opened and as
       [fact(asked.topicId, '回复了：\n看过了', '二审')],
     );
     assert.equal(askOf(f, id).state, 'open');
-  } finally {
-    f.close();
-  }
-});
-
-test('background topics of before the update become asks: those in flight fail as interrupted and tell their askers, the others are closed, ready agents are closed, workspaces removed, and a nested asker is a session; a second start changes nothing', async () => {
-  const f = await askFixture();
-  try {
-    const now = Date.now();
-    const base = {
-      bindingId: 'dm',
-      appId: 'a',
-      chatId: '',
-      rootId: '',
-      machineId: 'm',
-      agentName: 'norn-1',
-      error: '',
-      messageIds: [],
-      replySeq: 0,
-      reactions: [],
-      cards: [],
-      createdAt: now,
-      background: true,
-      askedBy: f.t.id,
-      routed: true,
-      agentConfigId: 'c',
-      cwd: '/w/bg',
-    };
-    const old = [
-      { ...base, id: 'bg-1', title: '进行中', state: 'ready', agent: 'a7', session: { agent: 'a7', id: 'ses-7' } },
-      { ...base, id: 'bg-2', title: '空闲', state: 'ready', agent: 'a8', idleSince: { stateSeq: 1, at: now } },
-      { ...base, id: 'bg-3', title: '启动中', state: 'starting', agent: '' },
-      { ...base, id: 'bg-4', title: '退出了', state: 'closed', agent: 'a9', endedAt: now - 1000 },
-      { ...base, id: 'bg-5', title: '扫过了', state: 'closed', agent: '', swept: true, endedAt: now - 2000 },
-      { ...base, id: 'bg-6', title: '嵌套', state: 'closed', agent: '', askedBy: 'bg-1', endedAt: now - 3000 },
-    ];
-    await makeBusy(f);
-    f.store.data.topics.push(...(old as unknown as Topic[]));
-    f.store.save();
-    const abandoned: string[][] = [];
-    const abandon = (machine: string, ref: string) => abandoned.push([machine, ref]);
-    migrateBackgroundTopics(f.store, abandon, () => now);
-    assert.ok(fs.existsSync(f.store.file + '.before-asks'));
-    assert.deepEqual(f.store.data.topics, [f.t]);
-    assert.deepEqual(abandoned, [
-      ['m', 'a7'],
-      ['m', 'a8'],
-    ]);
-    const shown = f.store.data.asks.map((a) => [a.id, a.state, a.asker, Boolean(a.releasing)]);
-    // The asking topic is named by its consumer, which outlives its sessions; a background topic that asked by the ask it became.
-    const asking = { external: topicConsumer(f.t.id) };
-    assert.deepEqual(shown, [
-      ['bg-1', 'starting', asking, false],
-      ['bg-2', 'closed', asking, true],
-      ['bg-3', 'starting', asking, false],
-      ['bg-4', 'closed', asking, true],
-      ['bg-5', 'closed', asking, false],
-      ['bg-6', 'closed', { session: 'bg-1' }, true],
-    ]);
-    assert.deepEqual([askOf(f, 'bg-1').kind, askOf(f, 'bg-1').conversation], ['claude', 'ses-7']);
-    await f.restartAsks();
-    await free(f);
-    const interrupted = '没能处理交给它的输入：Agent 没能启动（控制面重启时 Agent 还在启动，请求中断了）。';
-    assert.deepEqual(handedOver(f), [fact('bg-1', interrupted, '进行中'), fact('bg-3', interrupted, '启动中')]);
-    await f.tick();
-    assert.deepEqual(removed(f).sort(), ['bg-1', 'bg-2', 'bg-3', 'bg-4', 'bg-6']);
-    migrateBackgroundTopics(f.store, abandon, () => now);
-    await f.restartAsks();
-    assert.equal(abandoned.length, 2);
-    assert.equal(handedOver(f).length, 2);
   } finally {
     f.close();
   }

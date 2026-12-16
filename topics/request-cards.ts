@@ -108,8 +108,7 @@ export class RequestCards {
     for (const c of [...(t.cards ?? [])]) await this.drop(t, c);
   }
 
-  // Expires the cards of topic t whose request its session does not wait on, as after a restart or the migration of the topics of before
-  // the session layer.
+  // Expires the cards of topic t whose request its session does not wait on, as after a restart.
   async expireStale(t: Topic) {
     if (!t.cards?.length) return;
     let waiting: string[] = [];
