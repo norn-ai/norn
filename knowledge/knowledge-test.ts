@@ -15,10 +15,10 @@ import { AgentSpecs, projectLaunchPrompt } from '../capabilities/agent-spec.ts';
 import { launchMethods } from '../machines/launch.ts';
 import { PolledRuntimes } from '../machines/polled-runtime.ts';
 import { Workspaces } from '../capabilities/workspaces.ts';
-import { ownerLookup } from '../sessions/owners.ts';
+import { Commands, identify } from '../capabilities/commands.ts';
 import { fakeRuntimes } from '../testing/fake-runtime.ts';
 import { machineRuntime } from '../machines/machine-runtime.ts';
-import { agentTasksOf, daily, refOf, scheduleFixture } from '../testing/fixtures.ts';
+import { agentTasksOf, commandsOf, daily, refOf, scheduleFixture } from '../testing/fixtures.ts';
 import type { App, Binding, Machine, Schedule, Topic } from '../store/state.ts';
 
 function tempDb() {
@@ -806,37 +806,43 @@ function agentFixture() {
   };
   store.data.schedules.push(schedule);
 
-  const handler = new AgentKnowledge(store, ks, {
-    // The session of the topic holds the agent pane-topic, and the session of the run of s1 the agent pane-schedule, as the composition
-    // root finds them (see server.ts).
-    ownerOf: (machineId, ref) => {
-      if (machineId === machine.id && ref === 'pane-topic') return { kind: 'topic', topicId: 't1' };
-      if (machineId === machine.id && ref === 'pane-schedule')
-        return { kind: 'schedule-run', scheduleId: 's1', run: 1 };
-      return undefined;
+  // The session of the topic holds the agent pane-topic, and the session of the run of s1 the agent pane-schedule, made up here as the
+  // topics and the schedules would find them; no session holds any other agent.
+  const topicSession = { session: 't1', labels: { madeUp: 'topic' } },
+    runSession = { session: 'session-s1-1', labels: { madeUp: 'run' } };
+  const sessions = {
+    caller: (machineId: string, ref: string) => {
+      if (machineId === machine.id && ref === 'pane-topic') return topicSession;
+      if (machineId === machine.id && ref === 'pane-schedule') return runSession;
+      return { agent: { machine: machineId, ref } };
     },
-    topicOf: (owner) =>
-      owner?.kind === 'topic' ? store.data.topics.find((t) => t.id === owner.topicId && t.state === 'open') : undefined,
-    activeRun: (owner) =>
-      owner?.kind === 'schedule-run' ? store.data.schedules.find((s) => s.id === owner.scheduleId) : undefined,
+  };
+  const handler = new AgentKnowledge(store, ks, {
+    topicOf: (caller) =>
+      caller.labels === topicSession.labels
+        ? store.data.topics.find((t) => t.id === 't1' && t.state === 'open')
+        : undefined,
+    activeRun: (caller) =>
+      caller.labels === runSession.labels ? store.data.schedules.find((s) => s.id === 's1') : undefined,
     askOf: () => undefined,
     messageTime: (_topic, messageId) => (messageId === 'om_known_msg' ? 1700000555000 : undefined),
   });
+  // Registered as server.ts registers it: run(op, body) is a request of norn knowledge that the client of the machine passed on.
+  const commands = new Commands({ sessions });
+  handler.register(commands);
+  const run = (op: string, body: unknown) => commands.run(machine, 'knowledge', op, body);
 
-  return { db, store, ks, machine, project, binding, topic, schedule, handler };
+  return { db, store, ks, machine, project, binding, topic, schedule, run };
 }
 
 test('AgentKnowledge enforces access control without leaking base names or cross-base history', async () => {
   const f = agentFixture();
   try {
-    // Non-topic / non-schedule caller is rejected.
-    await assert.rejects(
-      () => f.handler.call(f.machine, 'bases', { agent: 'pane-unknown' }),
-      /不属于任何进行中的飞书话题或自动化任务运行/,
-    );
+    // A caller that no session holds is rejected.
+    await assert.rejects(() => f.run('bases', { agent: 'pane-unknown' }), /这个 Agent 不属于 Bridge 的任何会话/);
 
     // Topic caller sees mounted + shared bases, not unmounted base.
-    const { bases } = (await f.handler.call(f.machine, 'bases', { agent: 'pane-topic' })) as {
+    const { bases } = (await f.run('bases', { agent: 'pane-topic' })) as {
       bases: { name: string }[];
     };
     assert.deepEqual(
@@ -847,7 +853,7 @@ test('AgentKnowledge enforces access control without leaking base names or cross
     // Cannot write or search unmounted or nonexistent base (same error, no enumeration).
     await assert.rejects(
       () =>
-        f.handler.call(f.machine, 'add', {
+        f.run('add', {
           agent: 'pane-topic',
           base: '私密库',
           title: '越权',
@@ -859,11 +865,11 @@ test('AgentKnowledge enforces access control without leaking base names or cross
       /当前项目不能访问知识库「私密库」/,
     );
     await assert.rejects(
-      () => f.handler.call(f.machine, 'search', { agent: 'pane-topic', query: '机密', base: '私密库' }),
+      () => f.run('search', { agent: 'pane-topic', query: '机密', base: '私密库' }),
       /当前项目不能访问知识库「私密库」/,
     );
     await assert.rejects(
-      () => f.handler.call(f.machine, 'search', { agent: 'pane-topic', query: '机密', base: '不存在的库' }),
+      () => f.run('search', { agent: 'pane-topic', query: '机密', base: '不存在的库' }),
       /当前项目不能访问知识库「不存在的库」/,
     );
 
@@ -886,7 +892,7 @@ test('AgentKnowledge enforces access control without leaking base names or cross
       ['history', { agent: 'pane-topic', id: secret.id }],
     ] as const) {
       await assert.rejects(
-        () => f.handler.call(f.machine, op, body),
+        () => f.run(op, body),
         (e: Error) => e.message === '当前项目不能访问这个条目' && !e.message.includes('私密库'),
       );
     }
@@ -898,7 +904,7 @@ test('AgentKnowledge enforces access control without leaking base names or cross
     );
     await assert.rejects(
       () =>
-        f.handler.call(f.machine, 'supersede', {
+        f.run('supersede', {
           agent: 'pane-topic',
           id: visible.id,
           supersededBy: secret.id,
@@ -909,7 +915,7 @@ test('AgentKnowledge enforces access control without leaking base names or cross
 
     // Entry moved from unmounted base to mounted base: history redacts snapshots from the unmounted base.
     f.ks.updateEntry(secret.id, { base: '产品库', body: '脱敏后公开正文' }, ownerActor);
-    const movedHist = (await f.handler.call(f.machine, 'history', { agent: 'pane-topic', id: secret.id })) as {
+    const movedHist = (await f.run('history', { agent: 'pane-topic', id: secret.id })) as {
       revisions: { base: string; before: { body?: string } | null; after: { body?: string } | null }[];
     };
     assert.equal(movedHist.revisions.length, 2);
@@ -922,13 +928,13 @@ test('AgentKnowledge enforces access control without leaking base names or cross
 
     // Topic with no project or deleted project only sees shared bases.
     f.topic.projectId = undefined;
-    const noProj = (await f.handler.call(f.machine, 'bases', { agent: 'pane-topic' })) as { bases: { name: string }[] };
+    const noProj = (await f.run('bases', { agent: 'pane-topic' })) as { bases: { name: string }[] };
     assert.deepEqual(
       noProj.bases.map((b) => b.name),
       ['公共库'],
     );
     f.topic.projectId = 'deleted-project-id';
-    const delProj = (await f.handler.call(f.machine, 'bases', { agent: 'pane-topic' })) as {
+    const delProj = (await f.run('bases', { agent: 'pane-topic' })) as {
       bases: { name: string }[];
     };
     assert.deepEqual(
@@ -980,7 +986,7 @@ test('AgentKnowledge list enumerates entries without a query, restricted to the 
       ownerActor,
     );
 
-    const { entries, total } = (await f.handler.call(f.machine, 'list', { agent: 'pane-topic' })) as {
+    const { entries, total } = (await f.run('list', { agent: 'pane-topic' })) as {
       entries: { id: string; base: string; bodyLength: number }[];
       total: number;
     };
@@ -991,12 +997,12 @@ test('AgentKnowledge list enumerates entries without a query, restricted to the 
 
     // --base restricted to an unmounted base refuses with the same message as search, without enumerating it.
     await assert.rejects(
-      () => f.handler.call(f.machine, 'list', { agent: 'pane-topic', base: '私密库' }),
+      () => f.run('list', { agent: 'pane-topic', base: '私密库' }),
       /当前项目不能访问知识库「私密库」/,
     );
 
     // --kind filters, same as search.
-    const factOnly = (await f.handler.call(f.machine, 'list', { agent: 'pane-topic', kind: 'fact' })) as {
+    const factOnly = (await f.run('list', { agent: 'pane-topic', kind: 'fact' })) as {
       entries: { id: string }[];
     };
     assert.deepEqual(factOnly.entries, []);
@@ -1009,7 +1015,7 @@ test('AgentKnowledge list enumerates entries without a query, restricted to the 
 test('AgentKnowledge records accurate topic/schedule sources and message timestamps without write-time spoofing', async () => {
   const f = agentFixture();
   try {
-    const topicRes = (await f.handler.call(f.machine, 'add', {
+    const topicRes = (await f.run('add', {
       agent: 'pane-topic',
       base: '产品库',
       title: '发布前检查项',
@@ -1055,7 +1061,7 @@ test('AgentKnowledge records accurate topic/schedule sources and message timesta
     assert.equal(topicRes.entry.sources[2].at, undefined);
 
     // Schedule run: auto source records schedule + run + chat ONLY (does not dump all triggerMessages).
-    const scheduleRes = (await f.handler.call(f.machine, 'add', {
+    const scheduleRes = (await f.run('add', {
       agent: 'pane-schedule',
       base: '公共库',
       title: '告警阈值说明',
@@ -1092,19 +1098,19 @@ test('AgentKnowledge records accurate topic/schedule sources and message timesta
     assert.equal(scheduleRes.entry.sources[1].at, 1700000123000);
 
     // Supersede works across accessible bases and hides old entry from default search.
-    await f.handler.call(f.machine, 'supersede', {
+    await f.run('supersede', {
       agent: 'pane-topic',
       id: topicRes.entry.id,
       supersededBy: scheduleRes.entry.id,
       reason: '改为自动化检查',
     });
-    const searched = (await f.handler.call(f.machine, 'search', {
+    const searched = (await f.run('search', {
       agent: 'pane-topic',
       query: '发布前',
     })) as { entries: { id: string }[] };
     assert.equal(searched.entries.length, 0);
 
-    const history = (await f.handler.call(f.machine, 'history', {
+    const history = (await f.run('history', {
       agent: 'pane-topic',
       id: topicRes.entry.id,
     })) as { revisions: { action: string }[] };
@@ -1389,21 +1395,16 @@ test('AgentKnowledge over the real topics and schedules and the owner lookup of 
     const ks = new KnowledgeStore(db.path);
     ks.saveBase({ name: '研发库', description: '项目库', shared: false });
     f.project.knowledgeBases = ['研发库'];
-    // The topics hold their agents first, then the runs of the schedules, as in the composition root (see server.ts). The agent tasks read
-    // the holders from the dependencies of the topics, which the fixture does not give the runs of the schedules.
-    const ownerOf = ownerLookup([
-      (machineId, ref) => f.topics.holding(machineId, ref),
-      (machineId, ref) => f.schedules.holding(machineId, ref),
-    ]);
-    f.topics.deps.ownerOf = ownerOf;
+    // The topics and the runs of the schedules find the caller, as in the composition root (see server.ts).
     const handler = new AgentKnowledge(f.store, ks, {
-      ownerOf,
-      topicOf: (owner) => f.topics.topicOf(owner),
-      activeRun: (owner) => f.schedules.activeRun(owner),
+      topicOf: (caller) => f.topics.topicOf(caller),
+      activeRun: (caller) => f.schedules.activeRun(caller),
       askOf: () => undefined,
     });
+    const commands = commandsOf(f, [handler]);
+    const knowledge = (op: string, body: object) => commands.run(f.m, 'knowledge', op, body);
     const add = (agent: string, title: string) =>
-      handler.call(f.m, 'add', {
+      knowledge('add', {
         agent,
         base: '研发库',
         title,
@@ -1423,13 +1424,10 @@ test('AgentKnowledge over the real topics and schedules and the owner lookup of 
     await f.settle();
     const [closedTopic] = f.store.data.topics;
     const closedRef = refOf(f, closedTopic);
-    await handler.call(f.m, 'bases', { agent: closedRef });
+    await knowledge('bases', { agent: closedRef });
     await f.sessions.close(closedTopic.session!);
     await f.settle();
-    await assert.rejects(
-      () => handler.call(f.m, 'bases', { agent: closedRef }),
-      /不属于任何进行中的飞书话题或自动化任务运行/,
-    );
+    await assert.rejects(() => knowledge('bases', { agent: closedRef }), /这个 Agent 不属于 Bridge 的任何会话/);
     assert.equal(closedTopic.state, 'closed');
 
     // 2. Two runs of schedules start together, one of cron and one more.
@@ -1442,10 +1440,7 @@ test('AgentKnowledge over the real topics and schedules and the owner lookup of 
     const agentOfRun = (scheduleId: string) => {
       const ref = f.rt.agents
         .map((a) => a.ref)
-        .find((r) => {
-          const owner = f.schedules.holding(f.m.id, r);
-          return owner?.kind === 'schedule-run' && owner.scheduleId === scheduleId;
-        });
+        .find((r) => f.schedules.runOf(identify(f.sessions, f.m, r))?.scheduleId === scheduleId);
       assert.ok(ref, `no agent does a run of ${scheduleId}`);
       return ref;
     };
@@ -1454,7 +1449,7 @@ test('AgentKnowledge over the real topics and schedules and the owner lookup of 
 
     // 3. A run whose agent bound itself to a topic resolves as the topic (not as the schedule).
     const tasks = agentTasksOf(f, async () => 'om_root', { runs: f.schedules });
-    await tasks.call(f.m, 'bind', { agent: boundRef, chat: '个人助手', title: '已绑定话题的定时运行' });
+    await tasks.run(f.m, 'bind', { agent: boundRef, chat: '个人助手', title: '已绑定话题的定时运行' });
     await f.settle();
     const boundAdd = await add(boundRef, '绑定话题写入');
     assert.equal(boundAdd.entry.createdBy.kind, 'topic');

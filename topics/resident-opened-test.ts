@@ -21,7 +21,7 @@ const stuckLogin = (id: string) => `[Bridge] 会话「修登录」（ID ${id}）
 
 // The resident agent opens a topic titled title with the prompt, and the topic is started: it is the latest of the records.
 async function open(f: Opener, request: object = {}) {
-  await f.api.call(f.m, 'open', { agent: 'a1', title: '修登录', prompt: '把登录页的报错修掉', ...request });
+  await f.api.run(f.m, 'open', { agent: 'a1', title: '修登录', prompt: '把登录页的报错修掉', ...request });
   await f.settle();
   return f.store.data.topics.at(-1)!;
 }
@@ -43,7 +43,7 @@ async function endTurnWithoutReply(f: Opener, ref: string) {
 
 // The agent ref of topic t reports the end of its task, as norn task end does.
 async function endTask(f: Opener, ref: string, outcome: 'achieved' | 'dropped', reason: string) {
-  await f.api.call(f.m, 'end', { agent: ref, outcome, reason });
+  await f.api.run(f.m, 'end', { agent: ref, outcome, reason });
   await f.poll();
 }
 
@@ -137,7 +137,7 @@ test('a reply to what the resident agent asked reaches the resident after its ag
   try {
     f.store.data.bindings.push({ ...route, id: 'review', name: '评审群', chatId: 'oc_review' });
     await residentFree(f);
-    await f.api.call(f.m, 'ask', { agent: 'a1', chat: '评审群', title: '评审 MR', text: '请评审 MR !12' });
+    await f.api.run(f.m, 'ask', { agent: 'a1', chat: '评审群', title: '评审 MR', text: '请评审 MR !12' });
     await f.settle();
     const asked = f.store.data.topics.at(-1)!;
     f.rt.agents = f.rt.agents.filter((x) => x.ref !== 'a1');
@@ -156,7 +156,7 @@ test('norn task list of the resident agent shows what it opened', async () => {
     await residentFree(f);
     const first = await open(f);
     const second = await open(f, { title: '整理周报', prompt: '把这周的周报整理出来' });
-    const list = await f.api.call(f.m, 'list', { agent: refOf(f, f.store.data.topics[0]) });
+    const list = await f.api.run(f.m, 'list', { agent: refOf(f, f.store.data.topics[0]) });
     assert.deepEqual(
       (list as { topics: { title: string; topicId: string }[] }).topics.map((x) => [x.title, x.topicId]),
       [
@@ -180,7 +180,7 @@ test('norn task list leaves out the opened topics whose task ended more than 7 d
     f.clock.now = localTime(15, 9);
     f.tasks.end(recent.taskId!, 'dropped', '不用了');
     await f.tasks.settled();
-    const list = (await f.api.call(f.m, 'list', { agent: 'a1' })) as { topics: { title: string }[]; earlier: number };
+    const list = (await f.api.run(f.m, 'list', { agent: 'a1' })) as { topics: { title: string }[]; earlier: number };
     assert.deepEqual(
       list.topics.map((x) => x.title),
       ['一直开着', '刚做完'],
@@ -202,7 +202,7 @@ test('norn task end refuses the resident session, whose day ends by itself', asy
   try {
     await residentFree(f);
     await assert.rejects(
-      f.api.call(f.m, 'end', { agent: 'a1', outcome: 'achieved', reason: '做完了' }),
+      f.api.run(f.m, 'end', { agent: 'a1', outcome: 'achieved', reason: '做完了' }),
       /^Error: 常驻 Agent 的会话不用结束任务：每天 04:00 会自动换新会话。这一件事做完了，直接回复所有者就行。$/,
     );
     assert.equal(f.tasks.get(f.store.data.topics[0].taskId!).state, 'open');

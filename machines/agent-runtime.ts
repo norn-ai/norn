@@ -146,6 +146,6 @@ export type AgentRuntime = {
   // process exits (exited with reason detached). Rejects with machine_offline while the machine is offline, and the process stays as it was.
   detach(process: ProcessId): Promise<void>;
   // The process of the agent that the runtime calls ref, or nothing when it is not one of the runtime's processes. The control plane learns
-  // which agent runs a command by its reference (see sessions/owners.ts); until the machines tell the process themselves, this maps it.
+  // which agent runs a command by its reference (see Sessions.caller); until the machines tell the process themselves, this maps it.
   processOf(ref: string): ProcessId | undefined;
 };

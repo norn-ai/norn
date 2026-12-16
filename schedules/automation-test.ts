@@ -503,14 +503,12 @@ test('AgentSchedules lists, shows runs, pauses, resumes, removes, and updates ta
   const cards: object[] = [];
   const agentSchedules = new AgentSchedules(f.store, {
     topics: {
-      caller: () => topic,
+      callerTopic: () => topic,
       post: async (_t, content) => {
         cards.push(content.card);
         return 'om_card_' + cards.length;
       },
     },
-    // The agent of this test works in a topic.
-    ownerOf: () => ({ kind: 'topic', topicId: topic.id }),
     schedules: f.schedules,
     app: () => f.app,
     updateCard: async (_a, _id, card) => {

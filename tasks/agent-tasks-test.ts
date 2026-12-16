@@ -35,11 +35,11 @@ async function stuckDelivery(f: { tasks: Tasks; topics: Topics; store: Store }) 
 test('norn task end answers that the task ends with the turn and leaves it open until then; the latest report of the turn wins, also when the control plane restarts before the turn ends', async () => {
   const f = await readyTopic();
   try {
-    const answer = await taskRequests(f).call(f.m, 'end', endAsk);
+    const answer = await taskRequests(f).run(f.m, 'end', endAsk);
     await f.settle();
     assert.deepEqual(answer, { task: f.t.taskId, outcome: 'achieved', reason: endAsk.reason });
     assert.equal(taskView(f).state, 'open');
-    await taskRequests(f).call(f.m, 'end', { agent: 'a1', outcome: 'dropped', reason: '所有者说不用了' });
+    await taskRequests(f).run(f.m, 'end', { agent: 'a1', outcome: 'dropped', reason: '所有者说不用了' });
     await f.settle();
     assert.equal(taskView(f).state, 'open');
     await f.restart();
@@ -60,20 +60,17 @@ test("norn task end refuses an unknown operation, a bad outcome or reason, a pan
   const f = await readyTopic();
   try {
     const api = taskRequests(f);
-    await assert.rejects(api.call(f.m, 'start', endAsk), /未知的操作：start/);
-    await assert.rejects(api.call(f.m, 'end', null), /请求内容无效/);
-    await assert.rejects(api.call(f.m, 'end', { ...endAsk, outcome: 'done' }), /结果无效/);
+    await assert.rejects(api.run(f.m, 'start', endAsk), /未知的操作：start/);
+    await assert.rejects(api.run(f.m, 'end', null), /请求内容无效/);
+    await assert.rejects(api.run(f.m, 'end', { ...endAsk, outcome: 'done' }), /结果无效/);
     for (const reason of [undefined, '  ', 7])
-      await assert.rejects(api.call(f.m, 'end', { ...endAsk, reason }), /需要说明原因/);
-    await assert.rejects(
-      api.call(f.m, 'end', { ...endAsk, agent: 'w9:p9' }),
-      /不属于任何进行中的飞书话题或自动化任务运行/,
-    );
+      await assert.rejects(api.run(f.m, 'end', { ...endAsk, reason }), /需要说明原因/);
+    await assert.rejects(api.run(f.m, 'end', { ...endAsk, agent: 'w9:p9' }), /这个 Agent 不属于 Bridge 的任何会话/);
     await stuckDelivery(f);
-    await assert.rejects(api.call(f.m, 'end', endAsk), /还有草稿在等所有者确认/);
-    assert.equal((await api.call(f.m, 'end', { ...endAsk, outcome: 'dropped' })).outcome, 'dropped');
+    await assert.rejects(api.run(f.m, 'end', endAsk), /还有草稿在等所有者确认/);
+    assert.equal((await api.run(f.m, 'end', { ...endAsk, outcome: 'dropped' })).outcome, 'dropped');
     f.tasks.end(f.t.taskId!, 'dropped', '已放弃');
-    await assert.rejects(api.call(f.m, 'end', endAsk), /任务已经结束/);
+    await assert.rejects(api.run(f.m, 'end', endAsk), /任务已经结束/);
   } finally {
     f.close();
   }
@@ -81,7 +78,7 @@ test("norn task end refuses an unknown operation, a bad outcome or reason, a pan
 test('a reported end is applied only after the turn that reported it has ended, and after the replies up to then went out as outputs', async () => {
   const f = await readyTopic();
   try {
-    await taskRequests(f).call(f.m, 'end', endAsk);
+    await taskRequests(f).run(f.m, 'end', endAsk);
     f.says('a1', '已经整理好了');
     await f.poll();
     assert.equal(taskView(f).state, 'open');
@@ -115,7 +112,7 @@ test('a reported end is applied only after the turn that reported it has ended, 
 test('a reported end waits while the agent still waits for the answer to a request, and is applied once the agent is done with no request left', async () => {
   const f = await requestTopic(bash);
   try {
-    await taskRequests(f).call(f.m, 'end', endAsk);
+    await taskRequests(f).run(f.m, 'end', endAsk);
     await f.waitOn();
     f.endTurn('a1');
     await f.waitOn([1], { status: 'done' });
@@ -132,7 +129,7 @@ test('a reported end waits while the agent still waits for the answer to a reque
 test('a reported end whose reply could not be fetched waits for the next list instead of losing the reply', async () => {
   const f = await readyTopic();
   try {
-    await taskRequests(f).call(f.m, 'end', endAsk);
+    await taskRequests(f).run(f.m, 'end', endAsk);
     f.rt.on.replies = () => {
       throw Error('运行时不可用');
     };
@@ -153,7 +150,7 @@ test('a reported end whose reply could not be fetched waits for the next list in
 test('a reported end is applied when the agent of the topic went away in the turn that reported it, and the topic stays open for its next message', async () => {
   const f = await readyTopic();
   try {
-    await taskRequests(f).call(f.m, 'end', { ...endAsk, outcome: 'dropped', reason: '所有者说不用了' });
+    await taskRequests(f).run(f.m, 'end', { ...endAsk, outcome: 'dropped', reason: '所有者说不用了' });
     f.rt.agents = [];
     await f.poll();
     assert.equal(taskView(f).state, 'dropped');
@@ -168,7 +165,7 @@ test('a reported end is applied when the agent of the topic went away in the tur
 test('an end that the core refuses leaves a notice in the thread that says why, once: the task stays open, and the next turn does not try the report again', async () => {
   const f = await readyTopic();
   try {
-    await taskRequests(f).call(f.m, 'end', endAsk);
+    await taskRequests(f).run(f.m, 'end', endAsk);
     const postAgain = await stuckDelivery(f);
     postAgain();
     f.replies.length = 0;

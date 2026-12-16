@@ -1,5 +1,6 @@
 import test from 'node:test';
 import { Skills } from './skills.ts';
+import { Commands } from '../capabilities/commands.ts';
 import type { Machine } from '../store/state.ts';
 import type { Call } from '../store/core.ts';
 import type { ClientApi } from '../machines/link.ts';
@@ -179,12 +180,16 @@ test('an agent reads skills through the client of its machine: the index, a sear
     });
   const f = skillsFixture(fake),
     m = { id: 'm', name: 'machine-b', enabled: true } as Machine;
+  // The reads as norn skill makes them, through the registry of the commands, which needs no agent for them.
+  const commands = new Commands({ sessions: { caller: (machine, ref) => ({ agent: { machine, ref } }) } });
+  f.skills.register(commands);
+  const read = (machine: Machine, op: string, body: unknown) => commands.run(machine, 'skills', op, body);
   try {
     skillSource(f.skills);
     f.skills.put('gamma', encoded({ 'SKILL.md': skillText('gamma', 'g', '读我\n') }));
-    assert.deepEqual(await f.skills.answer(m, 'list', {}), { skills: f.skills.list() });
-    assert.deepEqual(await f.skills.answer(m, 'search', { query: 'GAMMA' }), { skills: [f.skills.entry('gamma')] });
-    assert.deepEqual(await f.skills.answer(m, 'read', { name: 'gamma' }), {
+    assert.deepEqual(await read(m, 'list', {}), { skills: f.skills.list() });
+    assert.deepEqual(await read(m, 'search', { query: 'GAMMA' }), { skills: [f.skills.entry('gamma')] });
+    assert.deepEqual(await read(m, 'read', { name: 'gamma' }), {
       name: 'gamma',
       description: 'g',
       preload: false,
@@ -194,9 +199,9 @@ test('an agent reads skills through the client of its machine: the index, a sear
     assert.deepEqual(calls, []);
     // A skill with other files waits for the placement queued before on the machine, which shares the store.
     const placed = f.skills.place(m, '~/w', 'claude'),
-      read = await f.skills.answer(m, 'read', { name: 'alpha' });
+      alpha = await read(m, 'read', { name: 'alpha' });
     await placed;
-    assert.deepEqual(read, {
+    assert.deepEqual(alpha, {
       name: 'alpha',
       description: 'a',
       preload: true,
@@ -216,18 +221,15 @@ test('an agent reads skills through the client of its machine: the index, a sear
     // Writes and anything else are refused, as are a body that is no object, a skill that does not exist and a machine that Bridge does not use.
     for (const op of ['import', 'save', 'put', 'preload', 'flag', 'remove', 'write', 'export', 'constructor'])
       await assert.rejects(
-        f.skills.answer(m, op, { name: 'alpha', files: {} }),
+        read(m, op, { name: 'alpha', files: {} }),
         new RegExp('^Error: 未知的操作：' + op + '$'),
         op,
       );
     for (const body of [null, [], 'x'])
-      await assert.rejects(f.skills.answer(m, 'list', body), /^Error: 请求内容无效$/, JSON.stringify(body));
-    await assert.rejects(f.skills.answer(m, 'read', { name: 'none' }), /^Error: skill 不存在：none$/);
-    await assert.rejects(f.skills.answer(m, 'search', {}), /^Error: 缺少要搜索的词$/);
-    await assert.rejects(
-      f.skills.answer({ ...m, enabled: false }, 'list', {}),
-      /^Error: Bridge 已断开机器 machine-b 的桥接$/,
-    );
+      await assert.rejects(read(m, 'list', body), /^Error: 请求内容无效$/, JSON.stringify(body));
+    await assert.rejects(read(m, 'read', { name: 'none' }), /^Error: skill 不存在：none$/);
+    await assert.rejects(read(m, 'search', {}), /^Error: 缺少要搜索的词$/);
+    await assert.rejects(read({ ...m, enabled: false }, 'list', {}), /^Error: Bridge 已断开机器 machine-b 的桥接$/);
     assert.equal(calls.length, 2);
     assert.deepEqual(
       f.store.data.skills.map((x) => x.name),

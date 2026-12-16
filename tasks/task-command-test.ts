@@ -258,6 +258,7 @@ test('norn task --help is complete on its own and does not call Bridge', async (
       '还有草稿在等所有者确认',
       '任务已经结束',
       '不属于任何进行中的飞书话题',
+      '不属于 Bridge 的任何会话',
       '自动化任务的独立运行',
       'Agent 没有说明结果就结束了',
     ])

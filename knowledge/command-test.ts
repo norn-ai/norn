@@ -8,6 +8,7 @@ import type { ControlApi, Peer } from '../machines/link.ts';
 import { Store } from '../store/core.ts';
 import { KnowledgeStore } from './knowledge.ts';
 import { AgentKnowledge } from './agent-knowledge.ts';
+import { Commands } from '../capabilities/commands.ts';
 import { saveProject } from '../capabilities/projects.ts';
 import { main, usage } from './command.ts';
 import type { App, Binding, Machine, Topic } from '../store/state.ts';
@@ -75,20 +76,28 @@ async function cliFixture() {
   store.data.topics.push(topic);
   ks.saveBase({ name: '研发库', description: '研发团队事实和约定', shared: false });
 
+  // The session of the topic holds the agent pane-1, made up here as the topics would find it; no session holds any other agent.
+  const topicSession = { session: 't1', labels: { madeUp: 'topic' } };
   const handler = new AgentKnowledge(store, ks, {
-    // The session of the topic holds the agent pane-1.
-    ownerOf: (machineId, ref) =>
-      machineId === machine.id && ref === 'pane-1' ? { kind: 'topic', topicId: 't1' } : undefined,
-    topicOf: (owner) =>
-      owner?.kind === 'topic' ? store.data.topics.find((t) => t.id === owner.topicId && t.state === 'open') : undefined,
+    topicOf: (caller) =>
+      caller.labels === topicSession.labels
+        ? store.data.topics.find((t) => t.id === 't1' && t.state === 'open')
+        : undefined,
     activeRun: () => undefined,
     askOf: () => undefined,
   });
+  const commands = new Commands({
+    sessions: {
+      caller: (machineId, ref) =>
+        machineId === machine.id && ref === 'pane-1' ? topicSession : { agent: { machine: machineId, ref } },
+    },
+  });
+  handler.register(commands);
 
   const peer: Peer<ControlApi> = {
     call: (async (method: string, params: { op: string; body: unknown }) => {
       assert.equal(method, 'knowledge');
-      return handler.call(machine, params.op, params.body);
+      return commands.run(machine, 'knowledge', params.op, params.body);
     }) as Peer<ControlApi>['call'],
   };
 
@@ -216,13 +225,13 @@ test('norn knowledge supports bases, add, search, read, update, supersede, histo
     assert.match(hist.out(), /标记失效/);
     assert.match(hist.out(), /群里改为 10%/);
 
-    // non-topic agent rejected with exit code 1
+    // an agent that no session holds is rejected with exit code 1
     const denied = capture();
     assert.equal(
       await main(['bases', '--agent', 'pane-other'], { env: f.env, stdout: denied.stdout, stderr: denied.stderr }),
       1,
     );
-    assert.match(denied.err(), /不属于任何进行中的飞书话题或自动化任务运行/);
+    assert.match(denied.err(), /这个 Agent 不属于 Bridge 的任何会话/);
   } finally {
     await f.close();
   }

@@ -1,5 +1,4 @@
 import test from 'node:test';
-import { ownerLookup } from '../sessions/owners.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
 import {
   allowed,
@@ -15,15 +14,6 @@ import {
 // AgentTasks.messagingTopic): who may send, which targets, how the target reads it, and how the one reply or failure that answers it comes
 // back. askFixture gives f.t a topic of a group chat and an asked topic b in another group chat; the tests below also open a topic of the
 // fixture's p2p chat ('dm'), which is the only chat this widened form may send from.
-// The topics read who holds an agent from their own copy of the dependencies, to which the fixture of the asks does not give the agents of
-// the background asks (it changes f.deps), so that no agent of a background ask is known as one. This gives the topics the lookup that
-// knows them.
-function holdAsksToo(f: Awaited<ReturnType<typeof askFixture>>) {
-  f.topics.deps.ownerOf = ownerLookup([
-    (machineId, ref) => f.topics.holding(machineId, ref),
-    (machineId, ref) => f.asks.holding(machineId, ref),
-  ]);
-}
 // The agent ref works through the turn that it is in and ends it without a reply, so that what waited for it is handed to it.
 async function finishTurn(f: Awaited<ReturnType<typeof askFixture>>, ref: string) {
   const agent = f.agentOf(ref);
@@ -55,7 +45,7 @@ test("an agent of the p2p chat may send one message into a live topic it did not
     const sender = await p2pSender(f);
     await finishTurn(f, refOf(f, b));
     f.replies.length = 0;
-    const answer = await f.api.call(f.m, 'continue', {
+    const answer = await f.api.run(f.m, 'continue', {
       agent: refOf(f, sender),
       topic: b.id,
       text: '先看一下登录的测试',
@@ -101,7 +91,7 @@ test('a message of the p2p chat that the bot cannot post into the thread of the 
     };
     f.rt.calls.length = 0;
     await assert.rejects(
-      f.api.call(f.m, 'continue', { agent: refOf(f, sender), topic: b.id, text: '继续' }),
+      f.api.run(f.m, 'continue', { agent: refOf(f, sender), topic: b.id, text: '继续' }),
       /机器人未能在这个话题里发消息：机器人不在群里/,
     );
     await f.settle();
@@ -118,12 +108,12 @@ test('norn task ask --topic refuses a target that is the caller itself and a res
     const b = await f.asked();
     const sender = await p2pSender(f);
     await assert.rejects(
-      f.api.call(f.m, 'continue', { agent: refOf(f, sender), topic: sender.id, text: '自己问自己' }),
+      f.api.run(f.m, 'continue', { agent: refOf(f, sender), topic: sender.id, text: '自己问自己' }),
       /不能把消息发给自己所在的话题/,
     );
     b.resident = { posted: [] };
     await assert.rejects(
-      f.api.call(f.m, 'continue', { agent: refOf(f, sender), topic: b.id, text: '找常驻的' }),
+      f.api.run(f.m, 'continue', { agent: refOf(f, sender), topic: b.id, text: '找常驻的' }),
       /常驻 Agent 的会话不能作为目标/,
     );
   } finally {
@@ -136,7 +126,6 @@ test('norn task ask --topic refuses an agent of a background ask or of an automa
     await f.ask();
     const b = await f.asked();
     // Two asks in the background: the agent of the first, a3, did not ask the second.
-    holdAsksToo(f);
     const first = await f.ask({ chat: undefined, title: '后台的事' });
     const second = await f.ask({ chat: undefined, title: '另一件后台的事' });
     await f.settle();
@@ -145,25 +134,28 @@ test('norn task ask --topic refuses an agent of a background ask or of an automa
       ['working', 'working'],
     );
     await assert.rejects(
-      f.api.call(f.m, 'continue', { agent: 'a3', topic: second.topicId, text: '转手' }),
+      f.api.run(f.m, 'continue', { agent: 'a3', topic: second.topicId, text: '转手' }),
       /后台会话里的 Agent 不能用 ask --topic 向没问过的话题发消息/,
     );
     await assert.rejects(
-      f.api.call(f.m, 'continue', { agent: 'a3', topic: b.id, text: '转手' }),
+      f.api.run(f.m, 'continue', { agent: 'a3', topic: b.id, text: '转手' }),
       /后台会话里的 Agent 不能用 ask --topic 向没问过的话题发消息/,
     );
     // An agent that no topic holds, but that a schedule run occupies, is refused the same way, under the same gate that agents and
-    // history use (see AgentHistory.allowCaller), wired here with an owner lookup of its own so that no real run has to be set up.
-    const api2 = agentTasksOf(f, async () => 'om', {
-      history: agentHistoryOf(f, {
-        ownerOf: (machineId, ref) =>
-          ref === 'sched-ref'
-            ? { kind: 'schedule-run', scheduleId: 's', run: 1 }
-            : f.topics.deps.ownerOf(machineId, ref),
-      }),
-    });
+    // history use (see AgentHistory.allowCaller), wired here with a session of a run made up for it, so that no real run has to be set up.
+    const run = { session: 'run-session', labels: { plugin: 'schedule', schedule: 's', run: '1' } };
+    const api2 = agentTasksOf(
+      f,
+      async () => 'om',
+      {
+        history: agentHistoryOf(f, {
+          runs: { runOf: (caller) => (caller.labels === run.labels ? { scheduleId: 's', run: 1 } : undefined) },
+        }),
+      },
+      { sessions: { caller: (machine, ref) => (ref === 'sched-ref' ? run : f.sessions.caller(machine, ref)) } },
+    );
     await assert.rejects(
-      api2.call(f.m, 'continue', { agent: 'sched-ref', topic: b.id, text: '转手' }),
+      api2.run(f.m, 'continue', { agent: 'sched-ref', topic: b.id, text: '转手' }),
       /自动化任务运行里的 Agent 不能用 ask --topic 向没问过的话题发消息/,
     );
   } finally {

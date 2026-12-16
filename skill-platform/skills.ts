@@ -1,11 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { enqueue, isRecord, oneOf } from '../store/core.ts';
+import { enqueue } from '../store/core.ts';
 import type { Store, Call } from '../store/core.ts';
 import { skillMark } from '../machines/machine.ts';
 import type { Machine, Skill, Kind } from '../store/state.ts';
 import type { SkillFiles } from '../machines/link.ts';
+import type { Commands } from '../capabilities/commands.ts';
 
 // The skills of the platform, which the console's Skills page manages. Each is a directory named after it under skills/ in the state
 // directory, with its SKILL.md and any other files. The state file holds only their index, the collection skills: the name, the description
@@ -327,15 +328,24 @@ export class Skills {
   push() {
     for (const m of this.store.data.machines) void this.align(m);
   }
+  // Registers the reads of norn skill, which any agent of a machine that Bridge uses may run, and also a command that names no agent.
+  register(commands: Commands) {
+    for (const op of reads)
+      commands.register('skills', op, {
+        needs: 'machine',
+        run: (caller, body) => this.answer(caller.machine, op, body),
+      });
+  }
   // Answers request op with body of norn skill on machine m, which comes through the client of m (see Clients): list, the index; search,
   // the entries that match body.query; read, skill body.name with the text of its SKILL.md and the paths of its other files, which the
   // client of m puts into its store first, after the placements queued there, so that the answer also has their directory there, path. The
   // socket of that client takes the commands of any agent of m, and what the platform holds goes into every later agent: nothing else is
   // answered, writes least of all, and nothing on a machine that Bridge does not use.
-  async answer(m: Machine, op: string, body: unknown): Promise<SkillReads[keyof SkillReads]['answer']> {
-    if (!oneOf(reads, op)) throw Error('未知的操作：' + op);
-    if (!isRecord(body)) throw Error('请求内容无效');
-    if (!m.enabled) throw Error(`Bridge 已断开机器 ${m.name} 的桥接`);
+  async answer(
+    m: Machine,
+    op: keyof SkillReads,
+    body: Record<string, unknown>,
+  ): Promise<SkillReads[keyof SkillReads]['answer']> {
     if (op === 'list') return { skills: this.list() };
     if (op === 'search') return { skills: this.search(body.query) };
     const { name, description, preload, digest, files } = this.read(body.name),

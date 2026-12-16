@@ -1,7 +1,7 @@
-import { isRecord } from '../store/core.ts';
 import type { Call } from '../store/core.ts';
 import type { Machine } from '../store/state.ts';
 import type { ServiceRequest, ServiceAnswer } from './link.ts';
+import type { Commands } from '../capabilities/commands.ts';
 // What norn call asks of the control plane, by operation: call makes a request of a service of a machine, list names the services there are.
 export type ServiceOps = {
   call: { request: ServiceRequest; answer: ServiceAnswer };
@@ -11,7 +11,6 @@ export type ServiceOps = {
 type Offers = () => { machine: Machine; services: string[] }[];
 // How long the control plane lets the offering client take for one request: above the client's own limit (see services.ts), below what norn call waits.
 const forwardMs = 50000;
-const ops = ['call', 'list'];
 // The reason a call failed, as the one line that norn call prints. A message of the client's own is for the agent and carries no token.
 function reason(m: Machine, service: string, e: any) {
   if (e?.code === 'client_offline') return `${m.name} 的 Bridge 客户端不在线`;
@@ -32,16 +31,19 @@ export class ServiceCalls {
   constructor(deps: ServiceCalls['deps']) {
     this.deps = deps;
   }
-  async call(
-    _from: Machine,
-    op: string,
-    request: unknown,
-  ): Promise<ServiceOps['call']['answer'] | ServiceOps['list']['answer']> {
-    if (!ops.includes(op)) throw Error('未知的操作：' + op);
+  // Registers norn call and norn call --list, which need nothing of their caller: any agent may call a service, also on a machine that
+  // Bridge disconnected, since what a service allows is bounded by the config of the machine that offers it.
+  register(commands: Commands) {
+    commands.register('services', 'list', { needs: 'nothing', run: () => this.list() });
+    commands.register('services', 'call', { needs: 'nothing', run: (_caller, body) => this.call(body) });
+  }
+  // The names of the services there are.
+  list(): ServiceOps['list']['answer'] {
+    return { services: [...new Set(this.deps.offers().flatMap((o) => o.services))].sort() };
+  }
+  async call(request: Record<string, unknown>): Promise<ServiceOps['call']['answer']> {
     const offers = this.deps.offers();
-    if (op === 'list') return { services: [...new Set(offers.flatMap((o) => o.services))].sort() };
-    if (!isRecord(request) || typeof request.service !== 'string' || !request.service)
-      throw Error('请求内容无效：缺少 service');
+    if (typeof request.service !== 'string' || !request.service) throw Error('请求内容无效：缺少 service');
     const service = request.service,
       by = offers.filter((o) => o.services.includes(service)).map((o) => o.machine);
     if (!by.length) {

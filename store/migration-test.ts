@@ -1591,7 +1591,6 @@ test('the migration run again over its own result changes nothing: no record, no
 
 test('a background ask that a topic asked before the update, and whose agent still works on the request as the update comes, answers that topic after it: the inputs that the release before named for its own reading go to the consumer of the asking topic', async () => {
   const f = await askFixture();
-  f.topics.deps.ownerOf = f.deps.ownerOf;
   try {
     const asking = f.store.data.topics[0];
     const { topicId: id } = await f.ask({ chat: undefined });

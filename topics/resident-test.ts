@@ -14,6 +14,7 @@ import { agentKinds } from '../store/state.ts';
 import type { Binding, Topic, Schedule, AgentConfig } from '../store/state.ts';
 import type { Call } from '../store/core.ts';
 import {
+  commandsOf,
   agentFixture,
   assert,
   channel,
@@ -574,7 +575,6 @@ test('what the resident brings in through norn message shows in the main flow of
     const messages = new Messages(f.store, {
       tasks: f.tasks,
       topics: f.topics,
-      ownerOf: (machineId, ref) => f.topics.holding(machineId, ref),
       app: f.deps.app,
       owner: () => f.m,
       channel: () => 'fake-chat',
@@ -587,7 +587,7 @@ test('what the resident brings in through norn message shows in the main flow of
     });
     // What went out before is the reply to om_1, which quotes it.
     const before = f.quotes.length;
-    await messages.call(f.m, 'attach', { agent: ref, messageId: 'om_x' });
+    await commandsOf(f, [messages]).run(f.m, 'messages', 'attach', { agent: ref, messageId: 'om_x' });
     await later(20);
     assert.deepEqual(f.replies, []);
     assert.deepEqual(
@@ -602,9 +602,6 @@ test('what the resident brings in through norn message shows in the main flow of
 test('the confirmation card of a schedule goes where the resident talks, which has no message of the chat as its root; a schedule into the session is refused on every path, and one that exists is paused when it runs', async () => {
   const f = agentFixture({ binding: { ...direct, resident: residentSetting } });
   try {
-    // agentFixture replaces f.deps by the dependencies of the agent schedules, whose ownerOf asks f.deps.ownerOf, which is itself then. The
-    // topics keep their own dependencies, which hold the real lookup.
-    f.deps.ownerOf = (machineId, ref) => f.topics.deps.ownerOf(machineId, ref);
     // Feishu refuses a reply to a message that does not exist, such as the root of the resident, which no message began.
     const reply = f.topics.deps.reply;
     f.topics.deps.reply = async (a, chatId, rootId, content) => {

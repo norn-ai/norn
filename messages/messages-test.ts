@@ -18,6 +18,7 @@ import type { App, Binding, Machine, Topic } from '../store/state.ts';
 import type { ClientApi } from '../machines/link.ts';
 import type { OwnerMessage, Sent } from './owner-channel.ts';
 import type { Click } from '../feishu/request-cards.ts';
+import { Commands } from '../capabilities/commands.ts';
 import type { MessageOps } from './messages.ts';
 import type { Body } from '../feishu/outbound-cards.ts';
 import type { Delivery, Policy } from '../tasks/task-types.ts';
@@ -101,15 +102,13 @@ function makeTopic(): Topic {
 // A fixture whose caller, owner channel and Feishu cards are fakes, over a real task core on :memory:. respond replaces the owner channel's answers.
 function fixture(
   options: {
-    caller?: Deps['topics']['caller'];
+    caller?: Deps['topics']['callerTopic'];
     owner?: Machine | null;
     channel?: string;
     ownerError?: Error;
     prefix?: boolean;
     judge?: boolean;
     memberOpened?: boolean;
-    // Who holds the calling agent (see sessions/owners.ts); nobody that Messages tells apart by default.
-    agentOwner?: Deps['ownerOf'];
   } = {},
 ) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-messages-')),
@@ -192,7 +191,7 @@ function fixture(
     judgments,
     ...(options.judge && { judge: { timeoutMs: 300000 } }),
     topics: {
-      caller,
+      callerTopic: caller,
       queue,
       task,
       post,
@@ -200,7 +199,6 @@ function fixture(
       residentSessions: { tell: async () => {} } as unknown as Deps['topics']['residentSessions'],
       openedByOwner: () => !options.memberOpened,
     },
-    ownerOf: options.agentOwner ?? (() => undefined),
     app: () => app,
     owner: ownerOf,
     channel: () => options.channel ?? channelName,
@@ -212,6 +210,9 @@ function fixture(
     now: () => clock,
   };
   const messages = new Messages(store, deps);
+  // The registry of the commands, in which a session holds every agent: what the topic of a caller is, is the fake caller's to say.
+  const commands = new Commands({ sessions: { caller: () => ({ session: 'session-1', labels: {} }) } });
+  messages.register(commands);
   const api = new ApiDrafts(store, { tasks, judgments, messages, now: () => clock });
   // Wait for the observers of the task core and for the asynchronous work that a click deliberately does not make Feishu's callback wait for.
   const flush = async () => {
@@ -227,6 +228,7 @@ function fixture(
     tasks,
     judgments,
     messages,
+    commands,
     api,
     deps,
     held,
@@ -275,7 +277,7 @@ async function invoke<K extends keyof MessageOps>(
 ): Promise<MessageOps[K]['answer']> {
   // Every agent names itself by its ref in the runtime, as the client passes it on.
   const named = request && typeof request === 'object' ? { agent: 'agent-1', ...request } : request;
-  return (await f.messages.call(agentMachine, op, named)) as MessageOps[K]['answer'];
+  return (await f.commands.run(agentMachine, 'messages', op, named)) as MessageOps[K]['answer'];
 }
 // A click of one of a delivery's buttons, with the submitted text when the editing form supplies it.
 function click(
@@ -303,7 +305,7 @@ const toast = (content: string) => ({ toast: { type: 'info', content } });
 test('call rejects an unknown operation and a non-object request before looking up the topic', async (t) => {
   const f = fixture({ owner: null });
   t.after(f.close);
-  await assert.rejects(f.messages.call(agentMachine, 'unknown', null), /未知的操作：unknown/);
+  await assert.rejects(f.commands.run(agentMachine, 'messages', 'unknown', null), /未知的操作：unknown/);
   await assert.rejects(invoke(f, 'send', null), /请求内容无效/);
 });
 test('an agent outside a live topic is refused with the caller error unchanged', async (t) => {
@@ -318,18 +320,6 @@ test('an agent outside a live topic is refused with the caller error unchanged',
   assert.equal(f.calls.length, 0);
   assert.equal(f.replies.length, 0);
   assert.equal(f.tasks.list().length, 0);
-});
-test('norn message is refused to the agent of a background ask, which has no thread for its cards, and nothing is drafted', async (t) => {
-  const f = fixture({ agentOwner: () => ({ kind: 'ask', session: 'ask-1' }) });
-  t.after(f.close);
-  for (const op of ['attach', 'send'] as const)
-    await assert.rejects(
-      invoke(f, op, { messageId: 'message-1', text: '你好' }),
-      /norn message 不能在后台会话里用.*写进回复/s,
-    );
-  assert.equal(f.calls.length, 0);
-  assert.equal(f.tasks.list().length, 0);
-  assert.deepEqual(f.replies, []);
 });
 test('every operation needs a machine that offers the owner channel', async (t) => {
   const f = fixture({ owner: null });

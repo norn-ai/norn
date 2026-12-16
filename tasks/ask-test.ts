@@ -4,15 +4,6 @@ import { allowed, askFixture, assert, coded, notice, refOf, replyOf, route, rout
 
 type Fixture = Awaited<ReturnType<typeof askFixture>>;
 
-// askFixture replaces the owner lookup of f.deps after the topics were built over a copy of the dependencies, so the agent tasks and the
-// agent history, which ask the topics who holds an agent, do not know the agents of the background asks. This gives the topics the lookup
-// that includes them.
-async function fixture() {
-  const f = await askFixture();
-  f.topics.deps.ownerOf = f.deps.ownerOf;
-  return f;
-}
-
 // What an asking agent reads of what the asked topic did (see sessions/handoff.ts): the session is named by the title and by its id,
 // which is the id of the topic for its first session.
 const fact = (session: string, words: string, title = '评审 MR') =>
@@ -64,7 +55,7 @@ const memberSays = (f: Fixture, rootId: string, messageId: string, content: stri
   );
 
 test("norn task ask posts 'Agent：<title>' and the request text as the root in the named chat, also in one of another app, and begins a topic there whose replies the asking topic gets, whose agent gets the text tagged as from the asking agent, with the binding's own agent configuration", async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     const answer = await f.ask({ text: '  请评审 MR !12\n重点看登录\n' });
     const b = await f.asked();
@@ -104,7 +95,7 @@ test("norn task ask posts 'Agent：<title>' and the request text as the root in 
   }
 });
 test('the topic that is asked inherits the opener of the asking topic, so that rules for members keep working, and the tag of the asking agent is fixed text', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     f.t.opener = { id: 'ou_user', owner: true, name: '赵六' };
     await f.ask();
@@ -116,7 +107,7 @@ test('the topic that is asked inherits the opener of the asking topic, so that r
   }
 });
 test('a final reply of the asked topic goes to its own thread and is kept for the asking topic, which gets it once its agent is free, with a notice in its thread without the reply; it is handed over once', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     await makeBusy(f);
     await f.ask();
@@ -143,7 +134,7 @@ test('a final reply of the asked topic goes to its own thread and is kept for th
   }
 });
 test('replies of the asked topic reach the asking topic whoever started the turn, and those that came while the agent was busy are handed over together, in order, with one notice', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     await makeBusy(f);
     await f.ask();
@@ -165,7 +156,7 @@ test('replies of the asked topic reach the asking topic whoever started the turn
   }
 });
 test('replies that together would be too long for one turn are handed over in more than one, the rest after the next turn of the asking agent', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     await makeBusy(f);
     await f.ask();
@@ -189,7 +180,7 @@ test('replies that together would be too long for one turn are handed over in mo
   }
 });
 test('a reply over 16000 characters is cut there and ends with the note that the rest was not handed over, while one of exactly 16000 is given whole', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     await makeBusy(f);
     await f.ask();
@@ -211,7 +202,7 @@ test('a reply over 16000 characters is cut there and ends with the note that the
   }
 });
 test('a start failure of the asked topic is given to the asking topic with the reason that its thread shows, so that it does not wait for a reply that cannot come', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     f.fake.fail.launch = Error('启动参数错误');
     await makeBusy(f);
@@ -232,7 +223,7 @@ test('a start failure of the asked topic is given to the asking topic with the r
 });
 test('an agent of the asked topic that waits for a confirmation in its terminal after a message of the asking agent tells the asking agent, and the thread of the asked topic; the same wait after a message of a member tells the thread only', async () => {
   const waitingAfter = async (message: (f: Fixture, b: Awaited<ReturnType<Fixture['asked']>>) => Promise<unknown>) => {
-    const f = await fixture();
+    const f = await askFixture();
     try {
       await makeBusy(f);
       await f.ask();
@@ -262,7 +253,7 @@ test('an agent of the asked topic that waits for a confirmation in its terminal 
   });
 });
 test('what comes back to an asking topic whose session closed opens the topic again, and its new agent gets it, with the line in its thread', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     await f.ask();
     const b = await f.asked();
@@ -283,7 +274,7 @@ test('what comes back to an asking topic whose session closed opens the topic ag
   }
 });
 test('an asking topic that was opened again on a new session gets the replies of the topic it asked before, and what it asks again', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     await f.ask();
     const b = await f.asked();
@@ -302,7 +293,7 @@ test('an asking topic that was opened again on a new session gets the replies of
     await f.settle();
     await finishTurn(f, refOf(f, b), '回复成员');
     assert.deepEqual(f.prompts(asking).at(-1), fact(b.id, '回复了：\n回复成员'));
-    await f.api.call(f.m, 'continue', { agent: asking, topic: b.id, text: '再看看测试' });
+    await f.api.run(f.m, 'continue', { agent: asking, topic: b.id, text: '再看看测试' });
     await f.settle();
     await finishTurn(f, refOf(f, b), '测试也看了');
     f.endTurn(asking);
@@ -314,11 +305,11 @@ test('an asking topic that was opened again on a new session gets the replies of
   }
 });
 test('a topic that another asked with ask --topic and whose agent asks in the background gets the answer of the background ask, and what its agent writes on it reaches the topic that asked', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     // An agent in the owner's direct chat may send to a topic that it did not ask, which it opened in another chat.
     f.b.chatType = 'p2p';
-    await f.api.call(f.m, 'open', { agent: 'a1', chat: '评审群', title: '修登录', prompt: '把登录修好' });
+    await f.api.run(f.m, 'open', { agent: 'a1', chat: '评审群', title: '修登录', prompt: '把登录修好' });
     const c = await f.asked();
     const ref = refOf(f, c);
     await finishTurn(f, ref, '开好了');
@@ -327,7 +318,7 @@ test('a topic that another asked with ask --topic and whose agent asks in the ba
     // The asking topic is a group's again, so that the owner's direct chat of the app is the one that a background ask routes on.
     f.b.chatType = 'group';
     // The agent of the asked topic, at work on the message, asks another agent in the background.
-    const { topicId: inner } = await f.api.call(f.m, 'ask', { agent: ref, title: '二审', text: '帮我再看一遍' });
+    const { topicId: inner } = await f.api.run(f.m, 'ask', { agent: ref, title: '二审', text: '帮我再看一遍' });
     await f.settle();
     const innerRef = f.rt.agents.at(-1)!.ref;
     assert.deepEqual(f.prompts(innerRef), ['[发起话题的 Agent] 帮我再看一遍']);
@@ -345,7 +336,7 @@ test('a topic that another asked with ask --topic and whose agent asks in the ba
   }
 });
 test('the link of the asked topic to its asking topic survives a restart of the control plane: a reply of a later turn, which a member started, still reaches the asking topic', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     await f.ask();
     const b = await f.asked();
@@ -362,10 +353,10 @@ test('the link of the asked topic to its asking topic survives a restart of the 
   }
 });
 test('norn task ask refuses, with a reason the agent can act on and nothing left behind, without a topic (and says to bind), from a topic that a member opened, for a chat that matches no binding or several or a disabled one, a bad title or text, and a bot that cannot post', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     const held = f.store.data.topics.length;
-    await assert.rejects(f.ask({ agent: 'w9' }), /还没有飞书话题.*norn task bind/s);
+    await assert.rejects(f.ask({ agent: 'w9' }), /不属于 Bridge 的任何会话.*norn task bind/s);
     await assert.rejects(f.ask({ agent: undefined }), /缺少 Agent 的引用/);
     await assert.rejects(f.ask({ chat: '不存在' }), /没有名为「不存在」的聊天.*「评审群」/s);
     await assert.rejects(f.ask({ chat: '同名群' }), /有 2 个聊天叫「同名群」.*不能确定/s);
@@ -390,7 +381,7 @@ test('norn task ask refuses, with a reason the agent can act on and nothing left
   }
 });
 test('every request of the asking agent gets its own outcome: a turn that ends with a reply hands back the reply and no notice, and the next one, which ends without a reply, hands back the notice', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     await makeBusy(f);
     await f.ask();
@@ -408,7 +399,7 @@ test('every request of the asking agent gets its own outcome: a turn that ends w
   }
 });
 test('a turn of a topic asked in a chat that ends without a reply tells the asking topic too, while the thread of the asked topic gets nothing new', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     await makeBusy(f);
     await f.ask();
@@ -423,7 +414,7 @@ test('a turn of a topic asked in a chat that ends without a reply tells the aski
   }
 });
 test('the thread of the asking topic says that progress of the asked topic, not a reply, was given to its agent when a turn ended without a reply', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     await makeBusy(f);
     await f.ask();
@@ -436,7 +427,7 @@ test('the thread of the asking topic says that progress of the asked topic, not 
   }
 });
 test('norn task ask --project and --agent-config start the asked work in that project and with that configuration, and the model is asked only what is left', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     const { topicId } = await f.ask({ chat: undefined, project: 'webapp', agentConfig: '评审用' });
     await f.settle();
@@ -465,7 +456,7 @@ test('norn task ask --project and --agent-config start the asked work in that pr
   }
 });
 test("norn task ask refuses, before anything is posted and with nothing left behind, a project or an agent configuration that open would refuse: a group's own project or configuration, a configuration whose machine is disabled or whose client is not connected, a name that targets does not list; and no chat when the owner's direct chat is not one", async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     const held = f.store.data.topics.length;
     // A machine that is enabled but whose client is not connected: the disabled machine of the fixture would be refused before its client
@@ -511,7 +502,7 @@ test("norn task ask refuses, before anything is posted and with nothing left beh
   }
 });
 test('norn task ask --topic posts the message in the thread of the asked topic as the bot, and its agent gets it tagged as from the asking agent; a reply to it reaches the asking topic', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     await makeBusy(f);
     await f.ask();
@@ -543,7 +534,7 @@ test('norn task ask --topic posts the message in the thread of the asked topic a
   }
 });
 test('norn task ask --topic goes to a busy agent when its turn ends, starts an ended topic that Bridge started again, and refuses a topic that cannot take messages', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     await f.ask();
     const b = await f.asked();
@@ -576,7 +567,7 @@ test('norn task ask --topic goes to a busy agent when its turn ends, starts an e
   }
 });
 test('norn task ask --topic refuses a caller in a group topic that did not ask, a topic that does not exist, a caller without a topic, a bad text, a chat that is gone and a bot that cannot post', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     await f.ask();
     const b = await f.asked();
@@ -591,7 +582,7 @@ test('norn task ask --topic refuses a caller in a group topic that did not ask, 
     );
     await assert.rejects(f.again({ topic: f.t.id }), /群聊的话题里的 Agent 不能用 ask --topic 向没问过的话题发消息/);
     await assert.rejects(f.again({ topic: 'nope' }), /没有这个话题/);
-    await assert.rejects(f.again({ agent: 'w9', topic: b.id }), /还没有飞书话题.*norn task bind/s);
+    await assert.rejects(f.again({ agent: 'w9', topic: b.id }), /不属于 Bridge 的任何会话.*norn task bind/s);
     await assert.rejects(f.again({ topic: b.id, text: ' ' }), /需要 text/);
     await assert.rejects(f.again({ topic: b.id, text: '长'.repeat(3001) }), /text 超过 3000 个字符/);
     const prompted = f.prompts(refOf(f, b)).length;
@@ -607,9 +598,9 @@ test('norn task ask --topic refuses a caller in a group topic that did not ask, 
   }
 });
 test('norn task open stays as it was: its agent gets the prompt unsigned and its replies are not given back', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
-    await f.api.call(f.m, 'open', { agent: 'a1', chat: '评审群', title: '修登录', prompt: '私下的交接' });
+    await f.api.run(f.m, 'open', { agent: 'a1', chat: '评审群', title: '修登录', prompt: '私下的交接' });
     const b = await f.asked();
     const ref = refOf(f, b);
     assert.deepEqual(f.prompts(ref), ['私下的交接']);
@@ -620,7 +611,7 @@ test('norn task open stays as it was: its agent gets the prompt unsigned and its
   }
 });
 test('the asker of ask --chat gets every reply of the asked topic once, as a hand-off: the replies of later turns, a reply to a follow-up of someone else in the chat, and across a restart of the control plane', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     await makeBusy(f);
     await f.ask();
@@ -648,12 +639,12 @@ test('the asker of ask --chat gets every reply of the asked topic once, as a han
   }
 });
 test('norn task ask --topic to a topic that the caller did not ask gets back what came of that input only, its reply once, and not the later replies of the topic', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     // An agent in the owner's direct chat may send to a topic that it did not ask.
     f.b.chatType = 'p2p';
     await makeBusy(f);
-    await f.api.call(f.m, 'open', { agent: 'a1', chat: '评审群', title: '修登录', prompt: '把登录修好' });
+    await f.api.run(f.m, 'open', { agent: 'a1', chat: '评审群', title: '修登录', prompt: '把登录修好' });
     const c = await f.asked();
     const ref = refOf(f, c);
     await finishTurn(f, ref, '开好了');
@@ -672,7 +663,7 @@ test('norn task ask --topic to a topic that the caller did not ask gets back wha
   }
 });
 test('norn task ask --topic with the id that a hand-off names reaches the asked topic, for the first session of the topic and for a session that opened after the topic reopened', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     await makeBusy(f);
     await f.ask();

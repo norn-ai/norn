@@ -272,7 +272,6 @@ function judgingMessages(f: Fixture) {
   return new Messages(f.store, {
     tasks: f.tasks,
     topics: f.topics,
-    ownerOf: (machineId, ref) => f.topics.deps.ownerOf(machineId, ref),
     app: f.deps.app,
     owner: () => f.m,
     channel: () => 'fake-chat',

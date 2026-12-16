@@ -1,6 +1,5 @@
 import test from 'node:test';
 import type { FakeRuntimes } from '../testing/fake-runtime.ts';
-import { ownerLookup } from '../sessions/owners.ts';
 import type { Topic } from '../store/state.ts';
 
 import {
@@ -136,7 +135,7 @@ test('norn task open refuses, with a reason the agent can act on and nothing lef
       await assert.rejects(f.open(request), /需要 prompt/);
     await assert.rejects(f.open({ prompt: '长'.repeat(16001) }), /prompt 超过 16000 个字符/);
     await assert.rejects(f.open({ agent: undefined }), /缺少 Agent 的引用/);
-    await assert.rejects(f.api.call(f.m, 'open', null), /请求内容无效/);
+    await assert.rejects(f.api.run(f.m, 'open', null), /请求内容无效/);
     f.post.failing = Error('机器人不在群里');
     await assert.rejects(f.open({}), /机器人未能在这个聊天里发消息：机器人不在群里/);
     assert.deepEqual(f.posted, []);
@@ -150,7 +149,7 @@ test('norn task open refuses, with a reason the agent can act on and nothing lef
 test('norn task open --project and --agent-config open the topic in that project and with that configuration, the model is asked only what is left, and the topic records the topic that opened it', async () => {
   const f = await openerFixture();
   try {
-    const answer = await f.api.call(f.m, 'open', {
+    const answer = await f.api.run(f.m, 'open', {
       agent: 'a1',
       title: '修登录',
       prompt: '把登录页的报错修掉',
@@ -180,7 +179,7 @@ test('norn task open --project and --agent-config open the topic in that project
     // A group works in its own project, which may be named.
     assert.equal((await f.open({ chat: '个人助手', project: 'work' })).projectId, 'p');
     // An agent that works in no topic has nobody to tell: nothing is recorded. It has no bot to go by either, so it names the chat.
-    const unheard = await f.api.call(f.m, 'open', {
+    const unheard = await f.api.run(f.m, 'open', {
       agent: 'zz',
       chat: '私聊',
       title: '修登录',
@@ -264,22 +263,13 @@ async function weekLater(f: OpenerFixture) {
   await f.topics.lifecycle.sweep();
   await freeOpener(f);
 }
-// The fixture of the asks adds the agents of the asks to the holders that it names in f.deps, which is not the object that the topics read
-// (they keep a copy made when they were built), so that the agent tasks cannot tell the agent of an ask from any other. This puts them in
-// the lookup that the topics read.
-function holdAsksToo(f: OpenerFixture) {
-  f.topics.deps.ownerOf = ownerLookup([
-    (machineId, ref) => f.topics.holding(machineId, ref),
-    (machineId, ref) => f.asks.holding(machineId, ref),
-  ]);
-}
 test('when the task of an opened topic in the same chat ends, the opening topic gets how and why as a hand-off once its agent is free, without cutting a turn short; each end is told once', async () => {
   const f = await openerFixture();
   try {
     const t = await f.open({ chat: '个人助手' });
     await keepOpenerWorking(f);
     f.rt.calls.length = 0;
-    await f.api.call(f.m, 'end', { agent: refOf(f, t), outcome: 'achieved', reason: '登录页已修好' });
+    await f.api.run(f.m, 'end', { agent: refOf(f, t), outcome: 'achieved', reason: '登录页已修好' });
     await f.poll();
     assert.equal(handedOver(f), '', 'the agent of the opening topic is busy');
     await freeOpener(f);
@@ -296,7 +286,7 @@ test('a task of an opened topic that was dropped is told to the opening topic as
   const f = await openerFixture();
   try {
     const t = await f.open({ chat: '个人助手' });
-    await f.api.call(f.m, 'end', { agent: refOf(f, t), outcome: 'dropped', reason: '所有者说不用了' });
+    await f.api.run(f.m, 'end', { agent: refOf(f, t), outcome: 'dropped', reason: '所有者说不用了' });
     await f.poll();
     assert.equal(handedOver(f), named(t, '报告了结果：已放弃。所有者说不用了'));
   } finally {
@@ -328,7 +318,7 @@ test('an opened topic whose session closes tells the opening topic that it close
   try {
     const t = await f.open({ chat: '个人助手' });
     const ended = await f.open({ chat: '个人助手', title: '整理周报' });
-    await f.api.call(f.m, 'end', { agent: refOf(f, ended), outcome: 'achieved', reason: '周报已发' });
+    await f.api.run(f.m, 'end', { agent: refOf(f, ended), outcome: 'achieved', reason: '周报已发' });
     await f.poll();
     await weekLater(f);
     assert.deepEqual([t.state, ended.state], ['closed', 'closed']);
@@ -353,7 +343,7 @@ test('an opening topic whose session closed and that opened again on a new sessi
     f.endTurn(opener);
     await f.poll();
     await f.poll();
-    await f.api.call(f.m, 'end', { agent: refOf(f, t), outcome: 'achieved', reason: '登录页已修好' });
+    await f.api.run(f.m, 'end', { agent: refOf(f, t), outcome: 'achieved', reason: '登录页已修好' });
     await f.poll();
     assert.equal(promptsTo(f, opener).at(-1), named(t, '报告了结果：已完成。登录页已修好'));
   } finally {
@@ -371,7 +361,7 @@ test('an opening topic whose session aged out opens again for how the topic it o
     await f.topics.lifecycle.sweep();
     await f.settle();
     assert.deepEqual([f.t.state, t.state], ['closed', 'open']);
-    await f.api.call(f.m, 'end', { agent: refOf(f, t), outcome: 'achieved', reason: '登录页已修好' });
+    await f.api.run(f.m, 'end', { agent: refOf(f, t), outcome: 'achieved', reason: '登录页已修好' });
     await f.poll();
     assert.equal(f.t.state, 'open');
     assert.deepEqual(promptsTo(f, refOf(f, f.t)), [named(t, '报告了结果：已完成。登录页已修好')]);
@@ -384,7 +374,7 @@ test('the line in the thread of the opening topic for how a topic that it opened
   try {
     const t = await f.open({ title: '私下的事' });
     await keepOpenerWorking(f);
-    await f.api.call(f.m, 'end', { agent: refOf(f, t), outcome: 'achieved', reason: '已经替所有者请好假' });
+    await f.api.run(f.m, 'end', { agent: refOf(f, t), outcome: 'achieved', reason: '已经替所有者请好假' });
     await f.poll();
     await f.sessions.close(t.session!);
     await f.settle();
@@ -421,8 +411,8 @@ test('an opened topic in a chat that the opening topic may not read tells it onl
     const done = await f.open({ title: '私下的事' });
     const dropped = await f.open({ title: '另一件私下的事' });
     const blocked = await f.open({ title: '卡住的事' });
-    await f.api.call(f.m, 'end', { agent: refOf(f, done), outcome: 'achieved', reason: '已经替所有者请好假' });
-    await f.api.call(f.m, 'end', { agent: refOf(f, dropped), outcome: 'dropped', reason: '所有者说私事不用办了' });
+    await f.api.run(f.m, 'end', { agent: refOf(f, done), outcome: 'achieved', reason: '已经替所有者请好假' });
+    await f.api.run(f.m, 'end', { agent: refOf(f, dropped), outcome: 'dropped', reason: '所有者说私事不用办了' });
     await f.poll();
     await blockInTerminal(f, blocked);
     await weekLater(f);
@@ -454,10 +444,10 @@ test('an opened topic in a group tells the opening topic of the owner direct cha
     f.store.data.bindings.push({ ...route, id: 'review', name: '评审群', chatId: 'oc_review' });
     f.endTurn('a1');
     await f.poll();
-    await f.api.call(f.m, 'open', { agent: 'a1', chat: '评审群', title: '修登录', prompt: '把登录页的报错修掉' });
+    await f.api.run(f.m, 'open', { agent: 'a1', chat: '评审群', title: '修登录', prompt: '把登录页的报错修掉' });
     await f.settle();
     const t = f.store.data.topics.at(-1)!;
-    await f.api.call(f.m, 'end', { agent: refOf(f, t), outcome: 'achieved', reason: '登录页已修好' });
+    await f.api.run(f.m, 'end', { agent: refOf(f, t), outcome: 'achieved', reason: '登录页已修好' });
     await freeOpener(f);
     assert.ok(handedOver(f).includes(named(t, '报告了结果：已完成。登录页已修好')), handedOver(f));
   } finally {
@@ -468,7 +458,7 @@ test('an opened topic in another group, which the opening topic may not read eit
   const f = await openerFixture();
   try {
     const t = await f.open({ chat: '评审群', title: '评审里的事' });
-    await f.api.call(f.m, 'end', { agent: refOf(f, t), outcome: 'achieved', reason: '评审里的结论' });
+    await f.api.run(f.m, 'end', { agent: refOf(f, t), outcome: 'achieved', reason: '评审里的结论' });
     await freeOpener(f);
     assert.ok(handedOver(f).includes(unnamed(t, '报告了结果：已完成。')), handedOver(f));
     assert.ok(!handedOver(f).includes('评审里'), 'nothing of the other group reached it');
@@ -481,8 +471,7 @@ test('the agent of a background ask can open a topic, and the session of the ask
   try {
     const { topicId: ask } = await f.ask({ chat: undefined, agentConfig: '评审用' });
     await f.settle();
-    holdAsksToo(f);
-    const answer = await f.api.call(f.m, 'open', {
+    const answer = await f.api.run(f.m, 'open', {
       agent: 'a2',
       chat: '个人助手',
       title: '修登录',
@@ -498,10 +487,10 @@ test('the agent of a background ask can open a topic, and the session of the ask
     });
     assert.deepEqual(t.openedBy, { ask });
     assert.deepEqual(
-      (await f.api.call(f.m, 'list', { agent: 'a2' })).topics.map((x) => x.topicId),
+      (await f.api.run(f.m, 'list', { agent: 'a2' })).topics.map((x) => x.topicId),
       [t.id],
     );
-    await f.api.call(f.m, 'end', { agent: refOf(f, t), outcome: 'achieved', reason: '登录页已修好' });
+    await f.api.run(f.m, 'end', { agent: refOf(f, t), outcome: 'achieved', reason: '登录页已修好' });
     await f.poll();
     // The agent of the ask ends its turn, and what the opened topic told it while it was busy is handed to it.
     f.endTurn('a2', '已经开了话题去修');
@@ -527,7 +516,7 @@ test('norn task list shows the topics that the calling topic opened, with their 
     f.tasks.end(done.taskId!, 'achieved', '发了');
     f.store.data.topics.push({ ...running, id: 'other', state: 'closed', openedBy: { topic: 'someone-else' } });
     await blockInTerminal(f, waiting);
-    assert.deepEqual(await f.api.call(f.m, 'list', { agent: 'a1' }), {
+    assert.deepEqual(await f.api.run(f.m, 'list', { agent: 'a1' }), {
       topics: [
         { title: '修登录', topicId: running.id, chat: '私聊', status: '运行中', task: '进行中' },
         { title: '查日志', topicId: waiting.id, chat: '个人助手', status: '等待操作', task: '进行中' },
@@ -536,7 +525,7 @@ test('norn task list shows the topics that the calling topic opened, with their 
       ],
       earlier: 0,
     });
-    await assert.rejects(f.api.call(f.m, 'list', { agent: 'zz' }), /不属于任何进行中的飞书话题.*没有开过/s);
+    await assert.rejects(f.api.run(f.m, 'list', { agent: 'zz' }), /不属于 Bridge 的任何会话/);
   } finally {
     f.close();
   }
@@ -547,7 +536,7 @@ test('norn task targets lists the projects that open can name and the agent conf
     f.store.data.agentConfigs[1].description = '评审合并请求';
     // A configuration for runs through the interface only is not a target, though its machine is online.
     f.store.data.agentConfigs.push({ ...routeConfig, id: 'c-api', name: '接口用', apiOnly: true });
-    assert.deepEqual(await f.api.call(f.m, 'targets', { agent: 'a1' }), {
+    assert.deepEqual(await f.api.run(f.m, 'targets', { agent: 'a1' }), {
       projects: [
         { name: 'work', description: '' },
         { name: 'webapp', description: '示例应用' },
@@ -559,16 +548,16 @@ test('norn task targets lists the projects that open can name and the agent conf
       ],
     });
     // An agent without a topic opens topics as the owner's.
-    assert.equal((await f.api.call(f.m, 'targets', { agent: 'zz' })).configs.length, 2);
+    assert.equal((await f.api.run(f.m, 'targets', { agent: 'zz' })).configs.length, 2);
     f.t.opener = { id: 'ou_member', owner: false };
     f.store.data.agentConfigs[1].openToMembers = true;
-    const forMember = await f.api.call(f.m, 'targets', { agent: 'a1' });
+    const forMember = await f.api.run(f.m, 'targets', { agent: 'a1' });
     assert.deepEqual(
       forMember.configs.map((c) => c.name),
       ['评审用'],
     );
     delete f.store.data.agentConfigs[1].openToMembers;
-    assert.deepEqual((await f.api.call(f.m, 'targets', { agent: 'a1' })).configs, []);
+    assert.deepEqual((await f.api.run(f.m, 'targets', { agent: 'a1' })).configs, []);
   } finally {
     f.close();
   }

@@ -5,6 +5,7 @@ import { agentNameOf } from './agent-name.ts';
 import { adoptedGone } from './lifecycle.ts';
 import { messageOfInput, pluginLabel, topicConsumer } from './topics.ts';
 import { brief } from './notices.ts';
+import { backgroundLine } from '../asks/asks.ts';
 import type { Store } from '../store/core.ts';
 import type { Topic } from '../store/state.ts';
 import type { SessionEvent, SessionState, StuckReason } from '../sessions/session-types.ts';
@@ -19,8 +20,6 @@ export const openedLine = (title: string | undefined) =>
   title === undefined ? '已把另一个聊天里开的话题的进展交给 Agent' : `已把话题「${title}」的进展交给 Agent`;
 export const askedLine = (chat: string, title: string, replied: boolean) =>
   `已把「${chat}」话题「${title}」的${replied ? '回复' : '进展'}交给 Agent`;
-export const backgroundLine = (title: string, replied: boolean) =>
-  `已把后台话题「${title}」的${replied ? '回复' : '进展'}交给 Agent`;
 // What a thread hears when the agent of its topic waits in its terminal, which Feishu cannot answer.
 const stuckLine = (t: Topic) => `Agent ${agentNameOf(t)} 正在终端里等待操作，请到终端里打开它处理`;
 // What a thread hears when a message of a person could not reach the agent: that it never started on it, or why.

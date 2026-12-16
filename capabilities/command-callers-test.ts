@@ -1,6 +1,6 @@
 import test from 'node:test';
 import path from 'node:path';
-import { ownerLookup } from '../sessions/owners.ts';
+import { Commands } from './commands.ts';
 import { ApiRuns } from '../topics/api-runs.ts';
 import { ApiRunRecords } from '../topics/api-run-records.ts';
 import { Schedules } from '../schedules/schedules.ts';
@@ -25,7 +25,7 @@ import type { TranscriptResult } from '../machines/link.ts';
 // the resident, of a run of a schedule, of a run through the interface and of a background ask; an agent that no session holds; a request
 // that names no agent, which the runtime could not tell; and the agent of a topic whose machine Bridge disconnected. Each caller gets what
 // it got before the commands were registered with one registry, apart from the refusals that the registry words once. The control plane is
-// wired as server.ts wires it; dispatch is the one way in, as the link hands every request in.
+// wired as server.ts wires it; the registry is the one way in, as the link hands every request in.
 
 type World = Awaited<ReturnType<typeof world>>;
 
@@ -70,20 +70,12 @@ async function world() {
     readTranscript: async () => ({ found: false, entries: [], incomplete: false }),
     now,
   });
-  const ownerOf = ownerLookup([
-    (machineId, ref) => f.topics.holding(machineId, ref),
-    (machineId, ref) => schedules.holding(machineId, ref),
-    (machineId, ref) => apiRuns.holding(machineId, ref),
-    (machineId, ref) => f.asks.holding(machineId, ref),
-  ]);
-  f.deps.ownerOf = ownerOf;
   const readTranscript = async (): Promise<TranscriptResult> => ({ found: false, entries: [], incomplete: false });
   const topicViews = new TopicViews({ store: f.store, topics: f.topics, asks: { find: (id) => f.asks.find(id) } });
   const tasks = f.tasks;
   const messages = new Messages(f.store, {
     tasks,
     topics: f.topics,
-    ownerOf,
     app: fixtureApp,
     owner: () => null,
     channel: () => null,
@@ -98,16 +90,15 @@ async function world() {
   });
   const agentHistory = new AgentHistory(f.store, {
     topics: f.topics,
+    runs: schedules,
     asks: f.asks,
-    tasks,
+    sessions: f.sessions,
     agentsOf: () => f.rt.agents,
     online: f.deps.online,
-    ownerOf,
     readTranscript,
   });
   const agentSchedules = new AgentSchedules(f.store, {
     topics: f.topics,
-    ownerOf,
     schedules,
     app: fixtureApp,
     updateCard: async () => {},
@@ -121,8 +112,10 @@ async function world() {
       () => f.asks.stuckAgents(),
     ],
     ownerOn: [() => topicViews.openInDirectChats(), () => topicViews.unansweredAsks(), () => f.asks.unanswered()],
-    ownerOf,
-    topicOf: (owner) => f.topics.topicOf(owner),
+    topics: f.topics,
+    runs: schedules,
+    apiRuns,
+    asks: f.asks,
   });
   const agentTasks = new AgentTasks(f.store, {
     topics: f.topics,
@@ -130,11 +123,9 @@ async function world() {
     views: topicViews,
     tasks,
     history: agentHistory,
-    waiting,
     runs: schedules,
     sessions: f.sessions,
     asks: f.asks,
-    ownerOf,
     app: fixtureApp,
     online: f.deps.online,
     send: async (_a, chatId) => 'om_root_' + chatId,
@@ -144,21 +135,25 @@ async function world() {
   });
   const serviceCalls = new ServiceCalls({ offers: () => [], call: async () => ({}), log: () => {} });
   const agentKnowledge = new AgentKnowledge(f.store, new KnowledgeStore(':memory:'), {
-    ownerOf,
-    askOf: (owner) => f.asks.ownedBy(owner),
-    topicOf: (owner) => f.topics.topicOf(owner),
-    activeRun: (owner) => schedules.activeRun(owner),
+    askOf: (caller) => f.asks.askOf(caller),
+    topicOf: (caller) => f.topics.topicOf(caller),
+    activeRun: (caller) => schedules.activeRun(caller),
   });
-  // The requests of every kind of command, as server.ts hands them in, each to the module that answers it.
-  const methods: Record<string, (m: Machine, op: string, body: unknown) => Promise<unknown>> = {
-    schedules: (m, op, body) => agentSchedules.call(m, op, body),
-    skills: (m, op, body) => skills.answer(m, op, body),
-    messages: (m, op, body) => messages.call(m, op, body),
-    tasks: (m, op, body) => agentTasks.call(m, op, body),
-    services: (m, op, body) => serviceCalls.call(m, op, body),
-    knowledge: (m, op, body) => agentKnowledge.call(m, op, body),
-  };
-  const dispatch = (m: Machine, kind: string, op: string, body: unknown) => methods[kind](m, op, body);
+  // The registry of the commands, as server.ts builds it.
+  const commands = new Commands({ sessions: f.sessions });
+  for (const module of [
+    agentTasks,
+    agentHistory,
+    waiting,
+    messages,
+    agentSchedules,
+    skills,
+    agentKnowledge,
+    serviceCalls,
+  ])
+    module.register(commands);
+  for (const plugin of [f.topics, apiRuns, f.asks]) plugin.register(commands);
+  const dispatch = (m: Machine, kind: string, op: string, body: unknown) => commands.run(m, kind, op, body);
 
   try {
     return Object.assign(f, { dispatch, refs: await startCallers(), target: targetOf(), schedules, apiRuns });
@@ -208,7 +203,7 @@ async function world() {
     const { id: runId } = await apiRuns.submit({ config: 'machine-b · Claude', prompt: '按要求处理这一段' });
     await apiRuns.started(runId);
     refs.api = newest();
-    await agentTasks.call(f.m, 'ask', { agent: 'a1', title: '后台评审', text: '看一下这个改动' });
+    await commands.run(f.m, 'tasks', 'ask', { agent: 'a1', title: '后台评审', text: '看一下这个改动' });
     await f.settle();
     refs.ask = newest();
     f.rt.agents.push(listed('w9:p9', { kind: 'claude', name: 'terminal', status: 'idle' }));
@@ -293,7 +288,7 @@ test('every command answers every kind of caller as it did before the registry',
   assert.deepEqual(seen, expected);
 });
 
-// The refusals that several commands share, as each module words them.
+// The refusals that several commands share, as each module or the registry words them.
 const noRef = (command: string) => `缺少 Agent 的引用：${command} 要由运行时里的 Agent 运行`;
 const disconnected = 'Bridge 已断开机器 machine-b 的桥接';
 const unknownOp = '未知的操作：nope';
@@ -304,6 +299,10 @@ const inAsk = (command: string) =>
 const noKnowledgeCaller =
   '这个 Agent 不属于任何进行中的飞书话题或自动化任务运行：norn knowledge 只能由飞书话题或自动化任务运行里的 Agent 运行';
 const noChannel = '没有在线的机器提供所有者通道：请所有者在一台机器的客户端配置里加上 ownerChannel';
+// What the registry tells an agent that no session holds, for a command that needs one.
+const notInSession = (command: string) =>
+  `这个 Agent 不属于 Bridge 的任何会话（飞书话题、后台会话、自动化任务运行或接口运行）：${command} 要由这些会话里的 Agent 运行；` +
+  '你在终端里时，先用 norn task bind 把自己绑定到一个话题';
 const bindFirst = (doing: string) =>
   `这个 Agent 还没有飞书话题，对方的回复没有地方交给它：先用 norn task bind 绑定一个话题，再${doing}`;
 
@@ -323,11 +322,12 @@ const answers: Record<string, [string[], string][]> = {
   'task list': [
     [['direct', 'group', 'resident', 'ask'], 'ok:earlier,topics'],
     [
-      ['run', 'api', 'outside'],
+      ['run', 'api'],
       '这个 Agent 不属于任何进行中的飞书话题，Bridge 只记得话题里的 Agent 开的话题：你没有开过能列出的话题',
     ],
     [['unknown'], noRef('norn task')],
     [['disconnected'], disconnected],
+    [['outside'], notInSession('norn task')],
   ],
   'task agents': [
     [['direct', 'resident', 'api', 'outside', 'unknown'], 'ok:agents'],
@@ -357,12 +357,9 @@ const answers: Record<string, [string[], string][]> = {
       ['ask'],
       '后台会话里的 Agent 不能用 norn task waiting：里面有以所有者身份起草的消息和同事的名字，可能被交给提请求的 Agent',
     ],
-    [
-      ['outside'],
-      '这个 Agent 不属于任何进行中的飞书话题：norn task waiting 只能由所有者的单聊里的话题、常驻 Agent 和只有所有者能 @机器人 的群里的话题的 Agent 运行',
-    ],
     [['unknown'], noRef('norn task')],
     [['disconnected'], disconnected],
+    [['outside'], notInSession('norn task')],
   ],
   'task open': [
     [['direct', 'group', 'resident', 'ask'], 'ok:chat,notifies,rootMessageId,title,topicId'],
@@ -380,15 +377,17 @@ const answers: Record<string, [string[], string][]> = {
   ],
   'task ask': [
     [['direct', 'group', 'resident', 'ask'], 'ok:background,title,topicId'],
-    [['run', 'api', 'outside'], bindFirst('提请求')],
+    [['run', 'api'], bindFirst('提请求')],
     [['unknown'], noRef('norn task')],
     [['disconnected'], disconnected],
+    [['outside'], notInSession('norn task')],
   ],
   'task ask --chat': [
     [['direct', 'group', 'resident', 'ask'], 'ok:chat,rootMessageId,title,topicId'],
-    [['run', 'api', 'outside'], bindFirst('提请求')],
+    [['run', 'api'], bindFirst('提请求')],
     [['unknown'], noRef('norn task')],
     [['disconnected'], disconnected],
+    [['outside'], notInSession('norn task')],
   ],
   'task ask --topic': [
     [['direct', 'resident'], 'ok:chat,messageId,title,topicId'],
@@ -400,81 +399,91 @@ const answers: Record<string, [string[], string][]> = {
       ['run'],
       '自动化任务运行里的 Agent 不能用 ask --topic 向没问过的话题发消息：它的输出该发到任务的聊天里，不该转去向别的话题发消息',
     ],
-    [['api', 'outside'], bindFirst('发消息')],
+    [['api'], bindFirst('发消息')],
     [
       ['ask'],
       '后台会话里的 Agent 不能用 ask --topic 向没问过的话题发消息：它自己的回复另有地方去，不该再向别的话题发消息',
     ],
     [['unknown'], noRef('norn task')],
     [['disconnected'], disconnected],
+    [['outside'], notInSession('norn task')],
   ],
   'task nope': [[all, unknownOp]],
   'message attach': [
     [['direct', 'group', 'resident'], noChannel],
-    [['run', 'api', 'outside'], noTopic('norn message')],
+    [['run', 'api'], noTopic('norn message')],
     [['ask'], inAsk('norn message')],
     [['unknown'], noRef('norn message')],
     [['disconnected'], disconnected],
+    [['outside'], notInSession('norn message')],
   ],
   'message reply': [
     [['direct', 'group', 'resident'], noChannel],
-    [['run', 'api', 'outside'], noTopic('norn message')],
+    [['run', 'api'], noTopic('norn message')],
     [['ask'], inAsk('norn message')],
     [['unknown'], noRef('norn message')],
     [['disconnected'], disconnected],
+    [['outside'], notInSession('norn message')],
   ],
   'message send': [
     [['direct', 'group', 'resident'], noChannel],
-    [['run', 'api', 'outside'], noTopic('norn message')],
+    [['run', 'api'], noTopic('norn message')],
     [['ask'], inAsk('norn message')],
     [['unknown'], noRef('norn message')],
     [['disconnected'], disconnected],
+    [['outside'], notInSession('norn message')],
   ],
   'message withdraw': [
     [['direct', 'group', 'resident'], noChannel],
-    [['run', 'api', 'outside'], noTopic('norn message')],
+    [['run', 'api'], noTopic('norn message')],
     [['ask'], inAsk('norn message')],
     [['unknown'], noRef('norn message')],
     [['disconnected'], disconnected],
+    [['outside'], notInSession('norn message')],
   ],
   'message nope': [[all, unknownOp]],
   'schedule list': [
     [['direct', 'group', 'resident'], 'ok:binding,schedules,topicId'],
-    [['run', 'api', 'outside'], noTopic('norn schedule')],
+    [['run', 'api'], noTopic('norn schedule')],
     [['ask'], inAsk('norn schedule')],
     [['unknown'], noRef('norn schedule')],
     [['disconnected'], disconnected],
+    [['outside'], notInSession('norn schedule')],
   ],
   'schedule runs': [
     [['direct', 'group', 'resident'], '定时任务不存在'],
-    [['run', 'api', 'outside'], noTopic('norn schedule')],
+    [['run', 'api'], noTopic('norn schedule')],
     [['ask'], inAsk('norn schedule')],
     [['unknown'], noRef('norn schedule')],
     [['disconnected'], disconnected],
+    [['outside'], notInSession('norn schedule')],
   ],
   'schedule add': [
     [['direct', 'group', 'resident'], 'ok:proposal'],
-    [['run', 'api', 'outside'], noTopic('norn schedule')],
+    [['run', 'api'], noTopic('norn schedule')],
     [['ask'], inAsk('norn schedule')],
     [['unknown'], noRef('norn schedule')],
     [['disconnected'], disconnected],
+    [['outside'], notInSession('norn schedule')],
   ],
   'schedule pause': [
     [['direct', 'group', 'resident'], '定时任务不存在'],
-    [['run', 'api', 'outside'], noTopic('norn schedule')],
+    [['run', 'api'], noTopic('norn schedule')],
     [['ask'], inAsk('norn schedule')],
     [['unknown'], noRef('norn schedule')],
     [['disconnected'], disconnected],
+    [['outside'], notInSession('norn schedule')],
   ],
   'schedule send': [
     [
-      ['direct', 'group', 'resident', 'api', 'outside'],
+      ['direct', 'group', 'resident', 'api'],
       '当前 Agent 不是正在运行的独立定时任务：只有在定时任务独立运行时才能用 norn schedule send 往绑定的聊天发消息',
     ],
     [['run'], 'ok:chat,messageIds'],
     [['ask'], inAsk('norn schedule')],
     [['unknown'], noRef('norn schedule')],
     [['disconnected'], disconnected],
+    [['outside'], notInSession('norn schedule')],
   ],
   'schedule nope': [[all, unknownOp]],
   'skill list': [
@@ -492,21 +501,24 @@ const answers: Record<string, [string[], string][]> = {
   'skill nope': [[all, unknownOp]],
   'knowledge bases': [
     [['direct', 'group', 'resident', 'run', 'ask'], 'ok:bases'],
-    [['api', 'outside'], noKnowledgeCaller],
+    [['api'], noKnowledgeCaller],
     [['unknown'], noRef('norn knowledge')],
     [['disconnected'], disconnected],
+    [['outside'], notInSession('norn knowledge')],
   ],
   'knowledge search': [
     [['direct', 'group', 'resident', 'run', 'ask'], 'ok:entries'],
-    [['api', 'outside'], noKnowledgeCaller],
+    [['api'], noKnowledgeCaller],
     [['unknown'], noRef('norn knowledge')],
     [['disconnected'], disconnected],
+    [['outside'], notInSession('norn knowledge')],
   ],
   'knowledge read': [
     [['direct', 'group', 'resident', 'run', 'ask'], '条目不存在：nope'],
-    [['api', 'outside'], noKnowledgeCaller],
+    [['api'], noKnowledgeCaller],
     [['unknown'], noRef('norn knowledge')],
     [['disconnected'], disconnected],
+    [['outside'], notInSession('norn knowledge')],
   ],
   'knowledge nope': [[all, unknownOp]],
   'call --list': [[all, 'ok:services']],
@@ -517,12 +529,13 @@ const answers: Record<string, [string[], string][]> = {
     [['resident'], '常驻 Agent 的会话不用结束任务：每天 04:00 会自动换新会话。这一件事做完了，直接回复所有者就行。'],
     [['run'], 'ok:outcome,reason,run,schedule'],
     [
-      ['api', 'outside'],
+      ['api'],
       '这个 Agent 不属于任何进行中的飞书话题或自动化任务运行：norn task end 只能由飞书话题或自动化任务独立运行里的 Agent 运行',
     ],
     [['ask'], 'ok:ask,outcome,reason'],
     [['unknown'], noRef('norn task')],
     [['disconnected'], disconnected],
+    [['outside'], notInSession('norn task')],
   ],
   'task bind': [
     [['direct', 'group', 'resident'], '这个 Agent 已经属于一个飞书话题，不用再绑定'],

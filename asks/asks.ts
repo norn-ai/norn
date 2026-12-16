@@ -5,7 +5,6 @@ import { chosenConfig, chosenConfigText, startableConfigs } from '../capabilitie
 import { withoutAttachments } from '../feishu/attachments.ts';
 import { askerTag, otherAgentTag } from '../topics/topics.ts';
 import { idleExitMs, sameConsumer } from '../topics/lifecycle.ts';
-import { backgroundLine } from '../topics/topic-events.ts';
 import { sessionWords, statusWords, taskWords } from '../topics/opened-topics.ts';
 import type { Store } from '../store/core.ts';
 import type { Ask, Binding, Machine, Person, Topic } from '../store/state.ts';
@@ -21,7 +20,7 @@ import type { AgentSpecs } from '../capabilities/agent-spec.ts';
 import type { Workspaces } from '../capabilities/workspaces.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { AskModel } from '../capabilities/model.ts';
-import type { Owner } from '../sessions/owners.ts';
+import type { Caller, Commands } from '../capabilities/commands.ts';
 import type { BlockedWait, UnansweredAsk } from '../tasks/waiting.ts';
 
 // Background asks: the requests that an agent makes of another with norn task ask without naming a chat, such as a review or a diagnosis,
@@ -62,11 +61,16 @@ const short = (ask: Ask) => ask.id.slice(0, 8);
 
 // What command, norn message or norn schedule, tells the agent of an ask: they show cards in a Feishu thread for the owner to decide on, and
 // an ask has none. What it has goes into its reply, which reaches who asked.
-export const askRefusal = (command: string) =>
-  Error(
-    `${command} 不能在后台会话里用：这个会话是另一个 Agent 用 norn task ask 在后台请来的，飞书里没有它的线程，所有者看不到要确认的卡片。` +
-      '把要说的写进回复，提请求的 Agent 会收到',
-  );
+const cardsRefusal = (command: string) =>
+  `${command} 不能在后台会话里用：这个会话是另一个 Agent 用 norn task ask 在后台请来的，飞书里没有它的线程，所有者看不到要确认的卡片。` +
+  '把要说的写进回复，提请求的 Agent 会收到';
+// What norn task bind tells the agent of an ask.
+const boundRefusal = '这个 Agent 是另一个 Agent 在后台请来的，会随这个后台会话结束，不能绑定到话题';
+
+// The line in the thread of a topic that hands its agent what came of a background ask that it made (see Topics.handOff): the title of the
+// ask, and whether that was a reply (replied) or progress.
+export const backgroundLine = (title: string, replied: boolean) =>
+  `已把后台话题「${title}」的${replied ? '回复' : '进展'}交给 Agent`;
 
 // What a request that the agent of an ask waits on asks of the owner, for the view of what waits on the owner.
 function requestWords(request: AgentRequest) {
@@ -102,7 +106,7 @@ export type AskRequest = {
 type Deps = {
   sessions: Pick<
     Sessions,
-    'open' | 'send' | 'subscribe' | 'consume' | 'forget' | 'get' | 'close' | 'holding' | 'settled' | 'asConsumer'
+    'open' | 'send' | 'subscribe' | 'consume' | 'forget' | 'get' | 'close' | 'settled' | 'asConsumer'
   >;
   agents: Pick<AgentSpecs, 'agentSpec' | 'removeWorkspace'>;
   // The record of the workspaces of the capability layer, where routing reserves the branch of an ask.
@@ -226,17 +230,22 @@ export class Asks {
     return ask;
   }
 
-  // The asks' answer to who holds the agent with reference ref on machine machineId (see sessions/owners.ts): the ask whose session holds
-  // it, by the session's labels, or nothing.
-  holding(machineId: string, ref: string): Owner | undefined {
-    const held = this.#deps.sessions.holding(machineId, ref);
-    if (held?.labels.plugin !== pluginLabel) return undefined;
-    return { kind: 'ask', session: held.session };
+  // Whether caller, the agent of a command (see capabilities/commands.ts), is held by the session of an ask, by the session's labels.
+  holds(caller: Pick<Caller, 'labels'>) {
+    return caller.labels?.plugin === pluginLabel;
   }
 
-  // The ask that owner names, if it is one of an ask that is there.
-  ownedBy(owner: Owner | undefined) {
-    return owner?.kind === 'ask' ? this.find(owner.session) : undefined;
+  // The ask whose session holds caller's agent, while its record is there.
+  askOf(caller: Pick<Caller, 'session' | 'labels'>) {
+    return this.holds(caller) ? this.find(caller.session!) : undefined;
+  }
+
+  // The asks' rules for commands that other modules register, for the agents of asks: an ask ends with its request, so its agent cannot bind
+  // itself to a topic, and it has no thread for the cards of norn message and norn schedule.
+  register(commands: Commands) {
+    commands.guard('tasks', (caller) => (this.holds(caller) ? boundRefusal : undefined), ['bind']);
+    commands.guard('messages', (caller) => (this.holds(caller) ? cardsRefusal('norn message') : undefined));
+    commands.guard('schedules', (caller) => (this.holds(caller) ? cardsRefusal('norn schedule') : undefined));
   }
 
   // The asks whose answer has not come back, which the owner waits on (see tasks/waiting.ts): one that starts, or an open one with inputs
@@ -410,7 +419,7 @@ export class Asks {
     }
     ask.cwd = agent.start.cwd;
     this.#store.save();
-    const labels = { plugin: pluginLabel, agentConfig: config.id };
+    const labels = { plugin: pluginLabel };
     try {
       await this.#deps.sessions.open({ title: ask.title, labels, agent, idleExitAfter: idleExitMs }, { id: ask.id });
     } catch (e) {

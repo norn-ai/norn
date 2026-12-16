@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   agentHistoryOf,
   assert,
+  commandsOf,
   listed,
   readyTopic,
   refOf,
@@ -22,31 +23,51 @@ const found = (...texts: string[]): TranscriptResult => ({
     truncated: false,
   })),
 });
-// An AgentHistory over the store and the topics of fixture f. The agents that a machine lists are those of the fake runtime of f; reads
-// records the machine and params of each transcript read and answers what reading.result says, or throws it when it is an Error.
+// An AgentHistory over the store and the topics of fixture f, registered as server.ts registers it; run(op, body) is a request of norn
+// task agents or history that the client of the fixture's machine passed on. The agents that a machine lists are those of the fake runtime
+// of f; reads records the machine and params of each transcript read and answers what reading.result says, or throws it when it is an
+// Error. An agent in scheduleAgents is held by the session of the run of a schedule, and one in askAgents by the session of a background
+// ask, both made up here, so that no real run or ask has to be set up.
 function historyOf(f: Awaited<ReturnType<typeof readyTopic>> | ReturnType<typeof residentFixture>) {
   const reads: [string, ReadParams][] = [],
     reading = { result: found('第一条', '第二条') as TranscriptResult | Error },
     scheduleAgents = new Set<string>(),
     askAgents = new Set<string>(),
     offline = new Set<string>();
+  const run = { session: 'run-1', labels: { madeUp: 'run' } },
+    ask = { session: 'ask-1', labels: { madeUp: 'ask' } };
+  const sessions = {
+    caller: (machine: string, ref: string) => {
+      const key = `${machine}/${ref}`;
+      if (scheduleAgents.has(key)) return run;
+      if (askAgents.has(key)) return ask;
+      return f.sessions.caller(machine, ref);
+    },
+  };
   const history = agentHistoryOf(f, {
     online: (m) => !offline.has(m.id),
-    // An agent in scheduleAgents is held by the run of a schedule, and one in askAgents by a background ask, as the lookup of the
-    // composition root would find them after the topics.
-    ownerOf: (machineId, ref) => {
-      const key = `${machineId}/${ref}`;
-      if (scheduleAgents.has(key)) return { kind: 'schedule-run', scheduleId: 's', run: 1 };
-      if (askAgents.has(key)) return { kind: 'ask', session: 'ask-1' };
-      return f.topics.deps.ownerOf(machineId, ref);
+    runs: { runOf: (caller) => (caller.labels === run.labels ? { scheduleId: 's', run: 1 } : undefined) },
+    asks: {
+      holds: (caller) => caller.labels === ask.labels,
+      described: async () => undefined,
+      transcriptOf: async () => undefined,
     },
+    sessions,
     readTranscript: async (m, params) => {
       reads.push([m.id, params]);
       if (reading.result instanceof Error) throw reading.result;
       return reading.result;
     },
   });
-  return { history, reads, reading, scheduleAgents, askAgents, offline };
+  const commands = commandsOf(f, [history], sessions);
+  return {
+    run: (op: 'agents' | 'history', body: object) => commands.run(f.m, 'tasks', op, body) as Promise<any>,
+    reads,
+    reading,
+    scheduleAgents,
+    askAgents,
+    offline,
+  };
 }
 // A topic in the direct chat of the owner, whose agent has the conversation s-dm that the transcript can be read from.
 async function directTopic() {
@@ -64,8 +85,8 @@ test('agents lists a topic agent by the id of its topic with the title, chat and
   const f = await directTopic();
   try {
     f.rt.agents.push(listed('w9:p2', { kind: 'codex', name: 'shell helper', cwd: '/srv/tools', status: 'working' }));
-    const { history } = historyOf(f);
-    const answer = await history.agents(f.m, { agent: 'w9:p2' });
+    const { run } = historyOf(f);
+    const answer = await run('agents', { agent: 'w9:p2' });
     assert.deepEqual(answer, {
       agents: [
         {
@@ -95,7 +116,7 @@ test('agents leaves out machines whose client is offline', async () => {
   try {
     const h = historyOf(f);
     h.offline.add(f.m.id);
-    assert.deepEqual(await h.history.agents(f.m, {}), { agents: [] });
+    assert.deepEqual(await h.run('agents', {}), { agents: [] });
   } finally {
     f.close();
   }
@@ -105,7 +126,7 @@ test('history of a topic id reads the session of the topic on its machine with t
   const f = await directTopic();
   try {
     const h = historyOf(f);
-    const answer = await h.history.history(f.m, { agent: 'w9:p2', target: f.t.id, limit: 3 });
+    const answer = await h.run('history', { agent: 'w9:p2', target: f.t.id, limit: 3 });
     assert.deepEqual(h.reads, [['m', { kind: 'claude', sessionId: 's-dm', cwd: f.t.cwd, limit: 3 }]]);
     assert.deepEqual(answer, {
       id: f.t.id,
@@ -124,7 +145,7 @@ test('history of an agent id reads the session that the machine lists for the ag
   try {
     f.rt.agents.push(listed('w9:p2', { kind: 'codex', cwd: '/srv/tools', session: 's-codex' }));
     const h = historyOf(f);
-    await h.history.history(f.m, { target: 'machine-b/w9:p2' });
+    await h.run('history', { target: 'machine-b/w9:p2' });
     assert.deepEqual(h.reads, [['m', { kind: 'codex', sessionId: 's-codex', cwd: '/srv/tools', limit: 10 }]]);
   } finally {
     f.close();
@@ -136,7 +157,7 @@ test('history says what is wrong with an id that is unknown, a limit out of rang
   try {
     f.rt.agents.push(listed('w9:p2', { kind: 'codex' }), listed('w9:p3', { name: 'shell', session: 's-x' }));
     const h = historyOf(f);
-    const refuses = (request: object, message: RegExp) => assert.rejects(h.history.history(f.m, request), message);
+    const refuses = (request: object, message: RegExp) => assert.rejects(h.run('history', request), message);
     await refuses({ target: 'nope' }, /没有这个话题或 Agent：nope/);
     await refuses({ target: 'machine-b/w0:p0' }, /没有这个话题或 Agent：machine-b\/w0:p0/);
     await refuses({ target: f.t.id, limit: 0 }, /limit 要在 1 到 100 之间/);
@@ -163,8 +184,8 @@ test('an agent of a topic in a direct chat, one of the resident agent included, 
     const h = historyOf(f);
     for (const agent of [f.agent, 'w9:p2', undefined]) {
       const request = { ...(agent && { agent }), target: f.t.id };
-      assert.equal((await h.history.agents(f.m, request)).agents.length, 2);
-      assert.equal((await h.history.history(f.m, request)).id, f.t.id);
+      assert.equal((await h.run('agents', request)).agents.length, 2);
+      assert.equal((await h.run('history', request)).id, f.t.id);
     }
   } finally {
     f.close();
@@ -176,25 +197,22 @@ test('an agent of a topic in a group chat, of a background ask and of an automat
   try {
     const h = historyOf(f);
     const request = { agent: refOf(f, f.t), target: f.t.id };
-    await assert.rejects(h.history.agents(f.m, request), /群聊的话题里的 Agent 不能用 agents 和 history/);
-    await assert.rejects(h.history.history(f.m, request), /群聊的话题里的 Agent 不能用 agents 和 history/);
+    await assert.rejects(h.run('agents', request), /群聊的话题里的 Agent 不能用 agents 和 history/);
+    await assert.rejects(h.run('history', request), /群聊的话题里的 Agent 不能用 agents 和 history/);
     f.store.data.bindings[0].chatType = 'p2p';
-    await h.history.agents(f.m, request);
+    await h.run('agents', request);
     f.rt.agents.push(
       listed('w9:p2', { kind: 'claude', session: 's-run' }),
       listed('w9:p3', { kind: 'claude', session: 's-ask' }),
     );
     h.askAgents.add(`${f.m.id}/w9:p3`);
-    await assert.rejects(h.history.agents(f.m, { agent: 'w9:p3' }), /后台会话里的 Agent 不能用 agents 和 history/);
+    await assert.rejects(h.run('agents', { agent: 'w9:p3' }), /后台会话里的 Agent 不能用 agents 和 history/);
     await assert.rejects(
-      h.history.history(f.m, { agent: 'w9:p3', target: f.t.id }),
+      h.run('history', { agent: 'w9:p3', target: f.t.id }),
       /后台会话里的 Agent 不能用 agents 和 history/,
     );
     h.scheduleAgents.add(`${f.m.id}/w9:p2`);
-    await assert.rejects(
-      h.history.agents(f.m, { agent: 'w9:p2' }),
-      /自动化任务运行里的 Agent 不能用 agents 和 history/,
-    );
+    await assert.rejects(h.run('agents', { agent: 'w9:p2' }), /自动化任务运行里的 Agent 不能用 agents 和 history/);
     assert.deepEqual(h.reads, []);
   } finally {
     f.close();
@@ -208,7 +226,7 @@ test('history of a topic id works for a topic whose agent exited, while its conv
     await f.settle();
     assert.equal(f.t.state, 'closed');
     const h = historyOf(f);
-    assert.equal((await h.history.history(f.m, { target: f.t.id })).id, f.t.id);
+    assert.equal((await h.run('history', { target: f.t.id })).id, f.t.id);
     assert.equal(h.reads[0][1].sessionId, 's-dm');
   } finally {
     f.close();
@@ -221,7 +239,7 @@ test('history of a topic whose agent never reported a conversation says that the
     await f.send({ messageId: 'om_1', content: 'one', mentionedBot: true });
     await f.settle();
     const h = historyOf(f);
-    await assert.rejects(h.history.history(f.m, { target: f.store.data.topics[0].id }), /还没有会话/);
+    await assert.rejects(h.run('history', { target: f.store.data.topics[0].id }), /还没有会话/);
     assert.deepEqual(h.reads, []);
   } finally {
     f.close();
@@ -231,9 +249,9 @@ test('history of a topic whose agent never reported a conversation says that the
 test('the agent tasks answer agents and history through AgentHistory, like their other operations', async () => {
   const f = await selfBindFixture();
   try {
-    const { agents } = await f.api.call(f.m, 'agents', { agent: 'w2:p1' });
+    const { agents } = await f.api.run(f.m, 'agents', { agent: 'w2:p1' });
     assert.ok(agents.length > 0);
-    await assert.rejects(f.api.call(f.m, 'history', { agent: 'w2:p1', target: 'nope' }), /没有这个话题或 Agent：nope/);
+    await assert.rejects(f.api.run(f.m, 'history', { agent: 'w2:p1', target: 'nope' }), /没有这个话题或 Agent：nope/);
   } finally {
     f.close();
   }

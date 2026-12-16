@@ -33,6 +33,11 @@ export type SessionConsumer = { session: SessionId; continues?: string[]; brief?
 export type ExternalConsumer = { external: string; continues?: string[] };
 export type Consumer = SessionConsumer | ExternalConsumer;
 
+// Who runs a command (see Sessions.caller): the session that holds the agent, with the labels by which the plugin of the session knows it,
+// or, when no session holds it, the agent alone, by its machine and the reference that the runtime of that machine gives it.
+export type SessionCaller = { session: SessionId; labels: Record<string, string> };
+export type AgentCaller = { agent: { machine: string; ref: string } };
+
 // What a session reports of what it is for: done or not (achieved), and the result or why not in a sentence or two (summary).
 export type SessionReport = { achieved: boolean; summary: string };
 

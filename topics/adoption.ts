@@ -139,17 +139,12 @@ export class Adoption {
   }
 
   // norn task bind from agent, an agent on machine m that no session holds: a new topic of binding b, titled title, whose root post makes,
-  // takes it over (see link). Refuses an agent that a session holds already, or that is no agent that can be taken over; the root is posted
-  // only once the agent can be taken over. Resolves to the topic.
+  // takes it over (see link). The plugins refuse the agents of their sessions before (see Commands.guard); this refuses an agent that
+  // another bind is taking over now, or that is no agent that can be taken over. The root is posted only once the agent can be taken over.
+  // Resolves to the topic.
   async bind(a: App, b: Binding, m: Machine, agent: string, { title, post }: Bind): Promise<Topic> {
     const agents = await this.#deps.agents.list(m);
-    const owner = this.#deps.ownerOf(m.id, agent);
-    if (this.#claims.has(m.id + ' ' + agent) || owner?.kind === 'topic')
-      throw Error('这个 Agent 已经属于一个飞书话题，不用再绑定');
-    if (owner?.kind === 'api-run')
-      throw Error('这个 Agent 属于服务经接口发起的一次运行，会随这次运行一起结束，不能绑定到话题');
-    if (owner?.kind === 'ask')
-      throw Error('这个 Agent 是另一个 Agent 在后台请来的，会随这个后台会话结束，不能绑定到话题');
+    if (this.#claims.has(m.id + ' ' + agent)) throw Error('这个 Agent 已经属于一个飞书话题，不用再绑定');
     const x = agents.find((y) => y.ref === agent);
     if (!x || !isOffered(x)) throw Error(`${agent} 不是能绑定的 Agent：只支持 Claude、Codex 和 Antigravity`);
     const called = nameOf(this.#adoptable(m, agents), x);
@@ -198,7 +193,7 @@ export class Adoption {
 
   // Whether the agent ref of machine m is being taken over now or a session holds it.
   #held(m: string, ref: string) {
-    return this.#claims.has(m + ' ' + ref) || Boolean(this.#deps.ownerOf(m, ref));
+    return this.#claims.has(m + ' ' + ref) || 'session' in this.#deps.sessions.caller(m, ref);
   }
 
   // A click on the picker of a topic that waits for the owner's choice: the agent chosen is taken over in the topic's queue.

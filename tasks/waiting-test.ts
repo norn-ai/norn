@@ -5,13 +5,13 @@ import { waitingLines } from './waiting-lines.ts';
 import { Messages } from '../messages/messages.ts';
 import { Judgments } from '../messages/draft-judgments.ts';
 import { Outbox } from '../messages/outbox.ts';
-import { ownerLookup } from '../sessions/owners.ts';
 import {
   agentFixture,
   agentTasksOf,
   allowed,
   assert,
   bash,
+  commandsOf,
   fixtureApp,
   refOf,
   route,
@@ -46,17 +46,13 @@ async function waitingFixture({ judge = false } = {}) {
   const members: Binding = { ...route, id: 'open', name: '需求群', chatId: 'oc_open', access: 'members' };
   f.store.data.bindings.push(dm, members);
   f.store.save();
-  const ownerOf = ownerLookup([
-    (machineId, ref) => f.topics.holding(machineId, ref),
-    (machineId, ref) => f.schedules.holding(machineId, ref),
-    (_machineId, ref) => (ref === 'run-agent' ? { kind: 'schedule-run', scheduleId: 's', run: 1 } : undefined),
-    (_machineId, ref) => (ref === 'api-agent' ? { kind: 'api-run', runId: 'r' } : undefined),
-    (_machineId, ref) => (ref === 'ask-agent' ? { kind: 'ask', session: 'ask-1' } : undefined),
-  ]);
-  // The topics read the holders from their own copy of the dependencies, and the agent schedules from f.deps, which the fixture lets ask
-  // the topics' again (see agentFixture), so both are given the lookup that knows the agents of this test.
-  f.topics.deps.ownerOf = ownerOf;
-  f.deps.ownerOf = ownerOf;
+  // The sessions of run-agent, api-agent and ask-agent, made up here so that no real run or ask has to be set up; the session layer of the
+  // fixture holds every other agent.
+  const run = { session: 'run-1', labels: { madeUp: 'run' } },
+    api = { session: 'api-1', labels: { madeUp: 'api' } },
+    ask = { session: 'ask-1', labels: { madeUp: 'ask' } };
+  const madeUp: Record<string, typeof run> = { 'run-agent': run, 'api-agent': api, 'ask-agent': ask };
+  const sessions = { caller: (machine: string, ref: string) => madeUp[ref] ?? f.sessions.caller(machine, ref) };
   const chats: Record<string, object> = {
     'chat-wang': { chatId: 'chat-wang', chatName: '王五', chatType: 'p2p' },
     'chat-team': { chatId: 'chat-team', chatName: 'GEO 小分队', chatType: 'group' },
@@ -68,7 +64,6 @@ async function waitingFixture({ judge = false } = {}) {
   const messages = new Messages(f.store, {
     tasks: f.tasks,
     topics: f.topics,
-    ownerOf,
     app: fixtureApp,
     owner: () => f.m,
     channel: () => 'fake-chat',
@@ -90,10 +85,15 @@ async function waitingFixture({ judge = false } = {}) {
       () => f.agents.waitingProposals(),
     ],
     ownerOn: [() => views.openInDirectChats(), () => views.unansweredAsks()],
-    ownerOf,
-    topicOf: (owner) => f.topics.topicOf(owner),
+    topics: f.topics,
+    runs: {
+      runOf: (caller) => (caller.labels === run.labels ? { scheduleId: 's', run: 1 } : f.schedules.runOf(caller)),
+    },
+    apiRuns: { holds: (caller) => caller.labels === api.labels },
+    asks: { holds: (caller) => caller.labels === ask.labels },
   });
-  const commands = agentTasksOf(f, async () => 'om_root', { waiting, ownerOf });
+  const commands = agentTasksOf(f, async () => 'om_root', {}, { waiting, sessions });
+  const messageCommands = commandsOf(f, [messages], sessions);
   const say = (b: Binding, messageId: string, content: string) =>
     f.topics.handle(allowed, b, {
       senderType: 'user',
@@ -109,6 +109,7 @@ async function waitingFixture({ judge = false } = {}) {
     messages,
     waiting,
     commands,
+    messageCommands,
     // The reference of the agent of topic t.
     ref: (t: Topic) => refOf(f, t),
     async start(b: Binding, messageId: string, content: string) {
@@ -117,9 +118,12 @@ async function waitingFixture({ judge = false } = {}) {
       return f.store.data.topics.find((t) => t.rootId === messageId)!;
     },
     draft: async (t: Topic, chatId: string, text: string) =>
-      ((await messages.call(f.m, 'send', { agent: refOf(f, t), chatId, text })) as { delivery: Delivery }).delivery,
-    told: async (agent: string) =>
-      waitingLines(await commands.call(f.m, 'waiting', { agent }), f.clock.now).split('\n'),
+      (
+        (await messageCommands.run(f.m, 'messages', 'send', { agent: refOf(f, t), chatId, text })) as {
+          delivery: Delivery;
+        }
+      ).delivery,
+    told: async (agent: string) => waitingLines(await commands.run(f.m, 'waiting', { agent }), f.clock.now).split('\n'),
     // The agent of topic t ends its turn without a reply, which is told once two polls in a row list it so.
     async finishTurn(t: Topic) {
       f.endTurn(refOf(f, t));
@@ -134,7 +138,7 @@ async function waitingFixture({ judge = false } = {}) {
     },
     refused: async (agent: string) => {
       try {
-        await commands.call(f.m, 'waiting', { agent });
+        await commands.run(f.m, 'waiting', { agent });
       } catch (e) {
         return (e as Thrown).message;
       }
@@ -178,7 +182,7 @@ test('a draft that waits for the owner’s confirmation is listed with where it 
     // The owner clicks 发送 and the owner channel fails: the draft still waits for the owner, who can send it again.
     f.fake.fail.ownerSend = Error('所有者通道没有响应');
     await f.tasks.decide(toWang.id, true);
-    await f.messages.call(f.m, 'withdraw', { agent: f.ref(t), draftId: toTeam.id });
+    await f.messageCommands.run(f.m, 'messages', 'withdraw', { agent: f.ref(t), draftId: toTeam.id });
     assert.deepEqual(await f.told(f.ref(t)), [
       '在等所有者处理的事：',
       `- 话题「排查告警」${where}起草的消息在等所有者确认：发给王五的私聊，「周报今天发」，10:05 起草。上次发送失败：所有者通道没有响应。`,
@@ -311,7 +315,7 @@ test('the owner waits on a request of norn task ask until the asked agent replie
     const asker = await f.start(f.dm, 'om_1', '修登录');
     await f.finishTurn(asker);
     f.clock.now = at(10, 10);
-    const { topicId } = await f.commands.call(f.m, 'ask', {
+    const { topicId } = await f.commands.run(f.m, 'ask', {
       agent: f.ref(asker),
       chat: '个人助手',
       title: '评审改动',
@@ -340,7 +344,7 @@ test('the owner waits on a request of norn task ask until the asked agent replie
     assert.deepEqual((await f.told(f.ref(asker))).slice(2), waitsOnlyOnTheChat);
     // The asking agent says more, and waits for the reply to that.
     f.clock.now = at(10, 30);
-    await f.commands.call(f.m, 'continue', { agent: f.ref(asker), topic: asked.id, text: '再看看边界情况' });
+    await f.commands.run(f.m, 'continue', { agent: f.ref(asker), topic: asked.id, text: '再看看边界情况' });
     await f.settle();
     assert.deepEqual((await f.told(f.ref(asker))).slice(3, 4), [
       `- 话题「修登录」（在「私聊」，话题 ID ${asker.id}）的 Agent 请话题「评审改动」（在「个人助手」，话题 ID ${asked.id}）做的事还没有回复：运行中，最近一次交给它消息是 10:30。`,
@@ -396,7 +400,7 @@ test('the agents of a group where every member may @ the bot, of a background as
     );
     assert.equal(
       await f.refused('nobody'),
-      '这个 Agent 不属于任何进行中的飞书话题：norn task waiting 只能由所有者的单聊里的话题、常驻 Agent 和只有所有者能 @机器人 的群里的话题的 Agent 运行',
+      '这个 Agent 不属于 Bridge 的任何会话（飞书话题、后台会话、自动化任务运行或接口运行）：norn task 要由这些会话里的 Agent 运行；你在终端里时，先用 norn task bind 把自己绑定到一个话题',
     );
     assert.equal((await f.told(f.ref(direct)))[0], '在等所有者处理的事：没有。');
     assert.equal((await f.told(f.ref(group)))[0], '在等所有者处理的事：没有。');
@@ -429,8 +433,10 @@ test('each group lists the newest first, what has no time before the rest, at mo
     const waiting = new Waiting(f.store, {
       onOwner: [() => drafts, () => [stuck]],
       ownerOn: [() => topics],
-      ownerOf: () => undefined,
-      topicOf: () => undefined,
+      topics: { topicOf: () => undefined },
+      runs: { runOf: () => undefined },
+      apiRuns: { holds: () => false },
+      asks: { holds: () => false },
     });
     const view = await waiting.view();
     assert.deepEqual(

@@ -46,7 +46,7 @@ import { Sessions, retentionMs as sessionRetentionMs } from '../sessions/session
 import { AgentSpecs } from '../capabilities/agent-spec.ts';
 import { Workspaces } from '../capabilities/workspaces.ts';
 import { MachineFiles } from '../capabilities/machine-files.ts';
-import { ownerLookup } from '../sessions/owners.ts';
+import { Commands } from '../capabilities/commands.ts';
 import { ApiSetup } from './api-setup.ts';
 import { ApiDigests } from '../topics/api-digests.ts';
 import { ApiResident } from '../topics/api-resident.ts';
@@ -191,14 +191,6 @@ const knowledge = new KnowledgeStore(path.join(dir, 'tasks.db'));
 const apiKnowledge = new ApiKnowledge(store, knowledge);
 const knowledgeForProject = (project: Parameters<KnowledgeStore['basesForProject']>[0]) =>
   knowledge.basesForProject(project).map(({ name, description, activeCount }) => ({ name, description, activeCount }));
-// Who holds an agent (see sessions/owners.ts): the topics, the runs of the schedules, the runs through the interface and the background asks
-// each answer for the sessions that carry their label, and an agent belongs to one session, so the order does not matter.
-const ownerOf = ownerLookup([
-  (machineId, ref) => topics.holding(machineId, ref),
-  (machineId, ref) => schedules.holding(machineId, ref),
-  (machineId, ref) => apiRuns.holding(machineId, ref),
-  (machineId, ref) => asks.holding(machineId, ref),
-]);
 // The runtime that the polls make of each machine's runtime (see docs/sessions.md), with its records in tasks.db. It is built before the
 // topics, since the topics in the background of the release before background asks become asks before the topics load, and the agents
 // they had go to it to be closed (see migrateBackgroundTopics).
@@ -306,7 +298,6 @@ const topics = new Topics(store, {
     replyChain: (...args) => platforms.replyChain(...args),
     message: (...args) => platforms.message(...args),
     members: (...args) => platforms.members(...args),
-    ownerOf,
     waiting: () => waiting.view(),
     findScheduleMessage: (bindingId, messageIds) => schedules.findSentMessage(bindingId, messageIds),
   }),
@@ -368,7 +359,6 @@ const apiTopics = new ApiTopics(store, {
 const messages = new Messages(store, {
   tasks,
   topics,
-  ownerOf,
   app: (id) => platforms.app(id),
   owner,
   channel,
@@ -383,11 +373,11 @@ const messages = new Messages(store, {
 const apiDrafts = new ApiDrafts(store, { tasks, judgments, messages });
 const agentHistory = new AgentHistory(store, {
   topics,
+  runs: schedules,
   asks,
-  tasks,
+  sessions,
   agentsOf: (m) => live.get(m.id)?.agents ?? [],
   online: (m) => clients.online(m.id),
-  ownerOf,
   readTranscript: (m, params, options) => machineFiles.readTranscript(m, params, options),
 });
 // What waits on the owner and what the owner waits on (see tasks/waiting.ts), from the records of the modules that keep them: the agents
@@ -403,8 +393,10 @@ const waiting = new Waiting(store, {
     () => asks.stuckAgents(),
   ],
   ownerOn: [() => topicViews.openInDirectChats(), () => topicViews.unansweredAsks(), () => asks.unanswered()],
-  ownerOf,
-  topicOf: (owner) => topics.topicOf(owner),
+  topics,
+  runs: schedules,
+  apiRuns,
+  asks,
 });
 const agentTasks = new AgentTasks(store, {
   topics,
@@ -412,18 +404,15 @@ const agentTasks = new AgentTasks(store, {
   views: topicViews,
   tasks,
   history: agentHistory,
-  waiting,
   runs: schedules,
   sessions,
   asks,
-  ownerOf,
   app: (id) => platforms.app(id),
   online: (m) => clients.online(m.id),
   send: (...args) => platforms.send(...args),
 });
 const agentSchedules = new AgentSchedules(store, {
   topics,
-  ownerOf,
   schedules,
   app: (id) => platforms.app(id),
   updateCard: (...args) => platforms.updateCard(...args),
@@ -464,7 +453,7 @@ async function askDetail(id: string | null): Promise<{ status: number; body: Con
 }
 // Whether the Host of a request is one the console answers to; the clients' WebSocket checks it too (see Clients). A client passes on the
 // requests of norn schedule and norn skill on its machine (see client.ts), which are answered for the machine of its connection: the
-// schedules of its agents, and reads of the skills of the platform alone (see Skills.answer). What the agent reads of a refusal goes through
+// schedules of its agents, and reads of the skills of the platform alone (see Commands and Skills.answer). What the agent reads of a refusal goes through
 // publicText, like the console's errors.
 const allowedHost = (req: http.IncomingMessage) =>
   ['localhost', '127.0.0.1', os.hostname(), ...(process.env.BRIDGE_HOSTS || '').split(',')].includes(
@@ -473,14 +462,18 @@ const allowedHost = (req: http.IncomingMessage) =>
 const refusal = (e: Error) => {
   throw Error(publicText(e.message).slice(0, 1200));
 };
+// The requests of the norn commands of one kind, which the link carries as a method of its own (see ControlApi): the registry answers them.
+const command =
+  (kind: string) =>
+  (m: Machine, { op, body }: { op: string; body: unknown }) =>
+    commands.run(m, kind, op, body).catch(refusal);
 // Once the client of a machine is in, the projects that adopted a directory there are asked about it (see convertAdopted), one machine after the other.
 const conversions = new Map<string, Promise<unknown>>();
 const serviceCalls = new ServiceCalls({ offers: () => clients.offers(), call, log: (...args) => store.log(...args) });
 const agentKnowledge = new AgentKnowledge(store, knowledge, {
-  ownerOf,
-  askOf: (owner) => asks.ownedBy(owner),
-  topicOf: (owner) => topics.topicOf(owner),
-  activeRun: (owner) => schedules.activeRun(owner),
+  askOf: (caller) => asks.askOf(caller),
+  topicOf: (caller) => topics.topicOf(caller),
+  activeRun: (caller) => schedules.activeRun(caller),
   messageTime: (topic, messageId) => {
     if (!topic.taskId) return undefined;
     try {
@@ -490,6 +483,21 @@ const agentKnowledge = new AgentKnowledge(store, knowledge, {
     }
   },
 });
+// The norn commands that agents run (see capabilities/commands.ts): each module registers its own, and the topics, the runs through the
+// interface and the background asks add their rules for their own sessions to commands that others register.
+const commands = new Commands({ sessions });
+for (const module of [
+  agentTasks,
+  agentHistory,
+  waiting,
+  messages,
+  agentSchedules,
+  skills,
+  agentKnowledge,
+  serviceCalls,
+])
+  module.register(commands);
+for (const plugin of [topics, apiRuns, asks]) plugin.register(commands);
 // The agent network (see network.ts).
 const network = new Network(store, {
   call,
@@ -517,12 +525,12 @@ const clients = new Clients(store, {
     enqueue(conversions, 'adopted', () => convertAdopted(store, m, ops.inspectDirectory));
   },
   methods: {
-    schedules: (m, { op, body }) => agentSchedules.call(m, op, body).catch(refusal),
-    skills: (m, { op, body }) => skills.answer(m, op, body).catch(refusal),
-    messages: (m, { op, body }) => messages.call(m, op, body).catch(refusal),
-    tasks: (m, { op, body }) => agentTasks.call(m, op, body).catch(refusal),
-    services: (m, { op, body }) => serviceCalls.call(m, op, body).catch(refusal),
-    knowledge: (m, { op, body }) => agentKnowledge.call(m, op, body).catch(refusal),
+    schedules: command('schedules'),
+    skills: command('skills'),
+    messages: command('messages'),
+    tasks: command('tasks'),
+    services: command('services'),
+    knowledge: command('knowledge'),
     // Their refusals keep their code, which the relay passes on to its runtime, and say nothing secret.
     forward: (m, params) => network.forward(m, params),
     listAgents: (m) => network.listAgents(m),

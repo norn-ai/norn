@@ -1,23 +1,21 @@
-import { uuid, publicText, oneOf, isRecord } from '../store/core.ts';
+import { uuid, publicText } from '../store/core.ts';
 import { parseCron, upcoming, when, phrase } from './cron.ts';
 import { isMode, isMessageSchedule, short, triggerOf } from './schedules.ts';
 import { pendingCard, settledCard } from '../feishu/schedule-cards.ts';
 import { fits } from '../feishu/message-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
-import { askRefusal } from '../asks/asks.ts';
-import { callerRef } from '../sessions/owners.ts';
 import type { Store } from '../store/core.ts';
-import type { App, Machine, Topic, Proposal, Submission, Schedule, Run, TriggerKind } from '../store/state.ts';
+import type { App, Topic, Proposal, Submission, Schedule, Run, TriggerKind } from '../store/state.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { Schedules, Listed } from './schedules.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Click } from '../feishu/request-cards.ts';
-import type { OwnerLookup } from '../sessions/owners.ts';
+import type { Caller, Commands } from '../capabilities/commands.ts';
 import type { View, Outcome } from '../feishu/schedule-cards.ts';
 import type { ProposalWait } from '../tasks/waiting.ts';
 // Schedules as the agent of a topic manages them with norn schedule (see schedule-command.ts). The agent is known by its machine, the one
 // whose client passed its request on (see Clients), and its pane, which resolve to the open topic whose session holds that agent (see
-// Topics.holding), and it reaches only the schedules of that topic's binding. Listing, the runs, pausing, resuming and removing act at once:
+// Topics.topicOf), and it reaches only the schedules of that topic's binding. Listing, the runs, pausing, resuming and removing act at once:
 // they can only make schedules run less. Adding one or changing its time or task posts a card into the topic's thread, and takes effect
 // only when a person on the app's allowlist clicks 确认 on it (see Platforms): the agent may have misread the time, or have been talked
 // into it by what it read, and a click reaches Bridge from Feishu, past the agent. The token of the client proves the machine, but no
@@ -71,8 +69,7 @@ export type ScheduleOps = { [K in keyof Answers]: { request: ScheduleRequest; an
 type Received = { [K in keyof ScheduleRequest]?: unknown };
 const ops: (keyof Answers)[] = ['add', 'list', 'runs', 'update', 'pause', 'resume', 'remove', 'send'];
 type Deps = {
-  topics: Pick<Topics, 'caller' | 'post'>;
-  ownerOf: OwnerLookup;
+  topics: Pick<Topics, 'callerTopic' | 'post'>;
   schedules: Schedules;
   app: (id: string) => App;
   updateCard: Platforms['updateCard'];
@@ -82,7 +79,6 @@ type Deps = {
 export class AgentSchedules {
   declare store: Store;
   declare topics: Deps['topics'];
-  declare ownerOf: OwnerLookup;
   declare schedules: Schedules;
   declare app: Deps['app'];
   declare updateCard: Deps['updateCard'];
@@ -91,12 +87,11 @@ export class AgentSchedules {
   declare timer: NodeJS.Timeout | null;
   declare drawing: Map<string, Promise<void>>;
   // topics and schedules are those of the bindings (see topics.ts and schedules.ts); a card goes where the messages of its topic go (see
-  // Topics.post). ownerOf tells who holds the calling agent (see sessions/owners.ts). app(id) returns an app or throws, and
-  // updateCard(app,messageId,card) replaces a card. now() is the clock, and every the milliseconds between two checks for cards that expired.
-  constructor(store: Store, { topics, ownerOf, schedules, app, updateCard, now = Date.now, every = 30000 }: Deps) {
+  // Topics.post). app(id) returns an app or throws, and updateCard(app,messageId,card) replaces a card. now() is the clock, and every the
+  // milliseconds between two checks for cards that expired.
+  constructor(store: Store, { topics, schedules, app, updateCard, now = Date.now, every = 30000 }: Deps) {
     this.store = store;
     this.topics = topics;
-    this.ownerOf = ownerOf;
     this.schedules = schedules;
     this.app = app;
     this.updateCard = updateCard;
@@ -113,17 +108,17 @@ export class AgentSchedules {
     clearInterval(this.timer ?? undefined);
     this.timer = null;
   }
-  // Request op of the agent agent on machine m, the machine whose client passed the request on:
-  // any machine the request names does not count. op is one of ops: id names a schedule for runs, update, pause, resume and remove; add
-  // takes mode, cron, timeZone and task, update any of the last three. Resolves to what the agent reads, and rejects with what to tell it.
-  async call(m: Machine, op: string, request: unknown): Promise<Answers[keyof Answers]> {
-    if (!oneOf(ops, op)) throw Error('未知的操作：' + op);
-    if (!isRecord(request)) throw Error('请求内容无效');
-    const owner = this.ownerOf(m.id, callerRef(m, request, 'norn schedule'));
-    // The agent of a background ask has no thread for the cards of a schedule, nor a run to send from.
-    if (owner?.kind === 'ask') throw askRefusal('norn schedule');
-    if (op === 'send') return this.schedules.sendFromRun(owner, request.text);
-    const t = await this.topics.caller(m, request, 'norn schedule');
+  // Registers the operations of norn schedule, for the agents of sessions: send for the agent of a run of a schedule, the others for the
+  // agent of a topic.
+  register(commands: Commands) {
+    for (const op of ops)
+      commands.register('schedules', op, { needs: 'session', run: (caller, body) => this.call(caller, op, body) });
+  }
+  // Request op of caller. op is one of ops: id names a schedule for runs, update, pause, resume and remove; add takes mode, cron, timeZone
+  // and task, update any of the last three. Resolves to what the agent reads, and rejects with what to tell it.
+  async call(caller: Caller, op: keyof Answers, request: Received): Promise<Answers[keyof Answers]> {
+    if (op === 'send') return this.schedules.sendFromRun(caller, request.text);
+    const t = this.topics.callerTopic(caller, 'norn schedule');
     return this[op](t, request);
   }
   // A ready topic belongs to a binding (see Lifecycle.unbind).

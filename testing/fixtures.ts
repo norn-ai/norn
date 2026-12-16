@@ -11,7 +11,7 @@ import { Platforms } from '../feishu/platform.ts';
 import { Topics } from '../topics/topics.ts';
 import { TopicViews } from '../topics/topic-views.ts';
 import { MachineAgents } from '../capabilities/machine-agents.ts';
-import { ownerLookup } from '../sessions/owners.ts';
+import { Commands } from '../capabilities/commands.ts';
 import { threadSink, threadSinkName } from '../topics/thread-sink.ts';
 import { Tasks } from '../tasks/task-core.ts';
 import { sinkName as ownerSinkName } from '../messages/messages.ts';
@@ -41,6 +41,7 @@ import type { Call } from '../store/core.ts';
 import type { MachineFiles } from '../capabilities/machine-files.ts';
 import type { ThreadMessage } from '../feishu/thread-messages.ts';
 import type { ScheduleOps } from '../schedules/agent-schedules.ts';
+import type { TaskOps } from '../tasks/agent-tasks.ts';
 import type { Click } from '../feishu/request-cards.ts';
 import type { NormalizedMessage, LarkChannel } from '@larksuite/channel';
 // The assertions of node:assert/strict without narrowing what they check: a test checks the same value again after it changed.
@@ -519,10 +520,8 @@ export function topicFixture({ binding, config, project, machine, machines = [],
   };
   const runtime = machineRuntime(runtimeCall(rt));
   // Every reply, in a thread or in the main flow of the chat (quote and send, which f.quotes and f.posted record), resolves to the next
-  // message id om_bot_<n>. Without runs, only the topics hold agents (see sessions/owners.ts); scheduleFixture adds the runs of its
-  // schedules, and askFixture the background asks.
+  // message id om_bot_<n>.
   const deps: Omit<DepsOf<typeof Topics>, 'tasks' | 'sessions' | 'agentSpecs' | 'workspaces'> = {
-    ownerOf: ownerLookup([(machineId, ref) => current.topics.holding(machineId, ref)]),
     // What the resident opens a context with: what waits on the owner among the topics of the fixture (see waitingOf).
     waiting: () => waitingOf({ store: current.store, topics: current.topics }).view(),
     files,
@@ -691,8 +690,7 @@ export function topicFixture({ binding, config, project, machine, machines = [],
       machine: ops.machine,
       project: (id) => store.data.projects.find((p) => p.id === id),
     });
-    // The topics get f.deps itself, so that a test that replaces one of them, or a fixture that wires more holders of agents into ownerOf,
-    // reaches the topics as the wiring of server.ts does.
+    // The topics get f.deps itself, so that a test that replaces one of them reaches the topics as the wiring of server.ts does.
     const topics = new Topics(
       store,
       Object.assign(deps, { tasks, sessions, agentSpecs, workspaces }) as DepsOf<typeof Topics>,
@@ -1063,33 +1061,52 @@ export async function adoptFixture(binding?: Partial<Binding>) {
 export function refOf(f: TopicFixture, t: Topic) {
   for (const x of f.store.data.machines) {
     for (const agent of (f.rt.hosts[x.id] ?? f.rt).agents ?? []) {
-      const owner = f.topics.holding(x.id, agent.ref);
-      if (owner?.kind === 'topic' && owner.topicId === t.id) return agent.ref;
+      const held = f.sessions.caller(x.id, agent.ref);
+      if ('session' in held && held.session === t.session) return agent.ref;
     }
   }
   throw Error(`no agent holds the session of topic ${t.id}`);
 }
-// The AgentHistory of fixture f (see norn task agents and history): it lists the agents of the fake runtime, the holders of the agents are
-// those of the fixture (see TopicsDeps.ownerOf), the background asks are those of f.asks (none without it), every machine that the runtime
-// reaches is online, and reading a transcript fails, unless overrides say otherwise.
+// The registry of the norn commands of fixture f, as server.ts builds it: the commands of modules, and the rules that the topics of f, and
+// its background asks when it has them, add for their own sessions. sessions is where the registry finds who holds an agent, the session
+// layer of f unless a test makes it up.
+export function commandsOf(
+  f: { sessions: Pick<Sessions, 'caller'>; topics: Topics; asks?: Asks },
+  modules: { register(commands: Commands): void }[],
+  sessions: Pick<Sessions, 'caller'> = { caller: (machine, ref) => f.sessions.caller(machine, ref) },
+) {
+  const commands = new Commands({ sessions });
+  for (const module of modules) module.register(commands);
+  f.topics.register(commands);
+  f.asks?.register(commands);
+  return commands;
+}
+// The AgentHistory of fixture f (see norn task agents and history): it lists the agents of the fake runtime, the runs of automation tasks are
+// those of f.schedules and the background asks those of f.asks (none without them), every machine that the runtime reaches is online, and
+// reading a transcript fails, unless overrides say otherwise.
 export function agentHistoryOf(
   f: {
     store: Store;
     topics: Topics;
-    tasks: Tasks;
+    sessions: Pick<Sessions, 'caller'>;
     rt: FakeRuntimes;
     deps: { online: (m: Machine) => boolean };
     asks?: Asks;
+    schedules?: Schedules;
   },
   overrides: Partial<DepsOf<typeof AgentHistory>> = {},
 ) {
   return new AgentHistory(f.store, {
     topics: f.topics,
-    asks: { described: async (id) => f.asks?.described(id), transcriptOf: async (id) => f.asks?.transcriptOf(id) },
-    tasks: f.tasks,
+    runs: { runOf: (caller) => f.schedules?.runOf(caller) },
+    asks: {
+      holds: (caller) => f.asks?.holds(caller) ?? false,
+      described: async (id) => f.asks?.described(id),
+      transcriptOf: async (id) => f.asks?.transcriptOf(id),
+    },
+    sessions: { caller: (machine, ref) => f.sessions.caller(machine, ref) },
     agentsOf: () => f.rt.agents,
     online: f.deps.online,
-    ownerOf: (machineId, ref) => f.topics.deps.ownerOf(machineId, ref),
     readTranscript: async () => {
       throw Error('no transcript in this test');
     },
@@ -1102,8 +1119,8 @@ export const topicViewsOf = (f: { store: Store; topics: Topics; asks?: Asks }) =
 // What waits on the owner and what the owner waits on (see norn task waiting) over the topics of fixture f: their stuck agents and unanswered
 // request cards, and the stuck agents of the background asks of f.asks; the open topics of the direct chats and the requests of norn task
 // ask, those to topics and those in the background of f.asks, when it has them. A fixture without Messages and agent schedules has no
-// drafts and no schedule cards to list.
-export function waitingOf(f: { store: Store; topics: Topics; asks?: Asks }) {
+// drafts and no schedule cards to list. The runs of automation tasks are those of f.schedules, and nothing runs through the interface.
+export function waitingOf(f: { store: Store; topics: Topics; asks?: Asks; schedules?: Schedules }) {
   const views = topicViewsOf(f);
   return new Waiting(f.store, {
     onOwner: [
@@ -1116,19 +1133,22 @@ export function waitingOf(f: { store: Store; topics: Topics; asks?: Asks }) {
       () => views.unansweredAsks(),
       async () => (await f.asks?.unanswered()) ?? [],
     ],
-    ownerOf: (machineId, ref) => f.topics.deps.ownerOf(machineId, ref),
-    topicOf: (owner) => f.topics.topicOf(owner),
+    topics: f.topics,
+    runs: { runOf: (caller) => f.schedules?.runOf(caller) },
+    apiRuns: { holds: () => false },
+    asks: { holds: (caller) => f.asks?.holds(caller) ?? false },
   });
 }
 // The runs of automation tasks that the agent tasks of a fixture without schedules see: no agent does a run, so nothing is handed over when
 // an agent binds itself.
-export const noRuns: Pick<Schedules, 'handOver'> = {
+export const noRuns: Pick<Schedules, 'runOf' | 'handOver'> = {
+  runOf: () => undefined,
   handOver: async () => {
     throw Error('no runs in this fixture');
   },
 };
 // The background asks that the agent tasks of a fixture without them see: there are none, and nothing asks in the background.
-export const noAsks: Pick<Asks, 'ask' | 'continue' | 'find' | 'ownedBy'> = {
+export const noAsks: Pick<Asks, 'ask' | 'continue' | 'find' | 'askOf' | 'holds'> = {
   ask: () => {
     throw Error('no background asks in this fixture');
   },
@@ -1136,31 +1156,41 @@ export const noAsks: Pick<Asks, 'ask' | 'continue' | 'find' | 'ownedBy'> = {
     throw Error('no background asks in this fixture');
   },
   find: () => undefined,
-  ownedBy: () => undefined,
+  askOf: () => undefined,
+  holds: () => false,
 };
-// The agent tasks of fixture f (see norn task), over its topics and its session layer; send is how the bot posts a root message, and
-// overrides replace what the fixture has, such as its runs or its background asks, getters as getters.
+// norn task as the agents of fixture f run it (see AgentTasks): the agent tasks over its topics and its session layer, with the agents and
+// history and the waiting of the fixture (see agentHistoryOf and waitingOf), registered as server.ts registers them (see commandsOf). send is
+// how the bot posts a root message, and overrides replace what the fixture has, such as its runs, its background asks or its history,
+// getters as getters; waiting replaces the view of what waits, and sessions where the registry finds who holds an agent. run(m, op, body) is
+// a request of norn task that the client of machine m passed on.
 export function agentTasksOf(
-  f: TopicFixture & { asks?: Asks },
+  f: TopicFixture & { asks?: Asks; schedules?: Schedules },
   send: DepsOf<typeof AgentTasks>['send'],
-  overrides: Partial<DepsOf<typeof AgentTasks>> = {},
+  overrides: Partial<Omit<DepsOf<typeof AgentTasks>, 'history'>> & { history?: AgentHistory } = {},
+  { waiting = waitingOf(f), sessions }: { waiting?: Waiting; sessions?: Pick<Sessions, 'caller'> } = {},
 ) {
+  const history = overrides.history ?? agentHistoryOf(f);
   const deps: DepsOf<typeof AgentTasks> = {
     topics: f.topics,
     adoption: f.topics.adoption,
     views: topicViewsOf(f),
     tasks: f.tasks,
-    history: agentHistoryOf(f),
-    waiting: waitingOf(f),
+    history,
     runs: noRuns,
     sessions: f.sessions,
     asks: noAsks,
-    ownerOf: (machineId, ref) => f.topics.deps.ownerOf(machineId, ref),
     app: f.deps.app,
     online: f.deps.online,
     send,
   };
-  return new AgentTasks(f.store, Object.defineProperties(deps, Object.getOwnPropertyDescriptors(overrides)));
+  const tasks = new AgentTasks(f.store, Object.defineProperties(deps, Object.getOwnPropertyDescriptors(overrides)));
+  const commands = commandsOf(f, [tasks, history, waiting], sessions);
+  return {
+    tasks,
+    run: <K extends string>(m: Machine, op: K, body: unknown) =>
+      commands.run(m, 'tasks', op, body) as Promise<K extends keyof TaskOps ? TaskOps[K]['answer'] : never>,
+  };
 }
 // norn task chats and bind: an agent in a pane that no topic holds binds itself to a new topic in a bound chat. The fake bot posts the root
 // messages as om_root_<n>; posted records them as [app id, chat id, card], and failing makes the next posts reject.
@@ -1184,9 +1214,9 @@ export async function selfBindFixture() {
     posted,
     post,
     bind: (request: object) =>
-      api.call(f.m, 'bind', { agent: 'w2:p1', chat: '个人助手', title: '整理周报', ...request }),
+      api.run(f.m, 'bind', { agent: 'w2:p1', chat: '个人助手', title: '整理周报', ...request }),
     open: (request: object) =>
-      api.call(f.m, 'open', {
+      api.run(f.m, 'open', {
         agent: 'w2:p1',
         chat: '个人助手',
         title: '修登录问题',
@@ -1241,10 +1271,6 @@ export function scheduleFixture(options: TopicOptions = {}) {
     });
   let schedules = build();
   schedules.start();
-  f.deps.ownerOf = ownerLookup([
-    (machineId, ref) => f.topics.holding(machineId, ref),
-    (machineId, ref) => schedules.holding(machineId, ref),
-  ]);
   f.deps.findScheduleMessage = (bindingId, ids) => schedules.findSentMessage(bindingId, ids);
   const settle = async () => {
     await f.topics.settled();
@@ -1302,20 +1328,22 @@ export function agentFixture(options: TopicOptions = {}) {
   const f = scheduleFixture(options);
   const deps: DepsOf<typeof AgentSchedules> = {
     topics: f.topics,
-    ownerOf: (machineId, ref) => f.deps.ownerOf(machineId, ref),
     schedules: f.schedules,
     app: fixtureApp,
     updateCard: (...args) => f.deps.updateCard(...args),
     now: () => f.clock.now,
   };
   const agents = new AgentSchedules(f.store, deps);
+  const commands = commandsOf(f, [agents]);
   return Object.assign(f, {
     agents,
     deps,
     // The answer, read as JSON.
     // The answer of an operation (see ScheduleOps), none for another.
+    // A request of norn schedule as the client of machine m passed it on.
+    run: (m: Machine, op: string, body: unknown) => commands.run(m, 'schedules', op, body),
     call: <K extends string>(op: K, fields: Record<string, unknown> = {}, t = f.store.data.topics[0]) =>
-      agents.call(f.m, op, { agent: refOf(f, t), ...fields }) as Promise<
+      commands.run(f.m, 'schedules', op, { agent: refOf(f, t), ...fields }) as Promise<
         K extends keyof ScheduleOps ? ScheduleOps[K]['answer'] : never
       >,
     click: (id: string, choice: string, openId = 'ou_user', a = agents) =>
@@ -1674,10 +1702,6 @@ export async function askFixture() {
     });
   let asks = buildAsks();
   asks.start();
-  f.deps.ownerOf = ownerLookup([
-    (machineId, ref) => f.topics.holding(machineId, ref),
-    (machineId, ref) => asks.holding(machineId, ref),
-  ]);
   const withAsks = Object.defineProperties(f, { asks: { get: () => asks } }) as typeof f & { asks: Asks };
   const send: DepsOf<typeof AgentTasks>['send'] = async (a, chatId, content) => {
     if (post.failing) throw post.failing;
@@ -1735,14 +1759,14 @@ export async function askFixture() {
       close();
     },
     ask: (request: object = {}) =>
-      api.call(f.m, 'ask', {
+      api.run(f.m, 'ask', {
         agent: 'a1',
         chat: '评审群',
         title: '评审 MR',
         text: '请评审 MR !12',
         ...request,
       }),
-    again: (request: object = {}) => api.call(f.m, 'continue', { agent: 'a1', topic: '', text: '继续', ...request }),
+    again: (request: object = {}) => api.run(f.m, 'continue', { agent: 'a1', topic: '', text: '继续', ...request }),
     async asked() {
       await settle();
       return f.store.data.topics.at(-1)!;
@@ -1783,7 +1807,7 @@ export async function openerFixture() {
   const f = await askFixture();
   return Object.assign(f, {
     async open(request: object = {}) {
-      await f.api.call(f.m, 'open', { agent: 'a1', title: '修登录', prompt: '把登录页的报错修掉', ...request });
+      await f.api.run(f.m, 'open', { agent: 'a1', title: '修登录', prompt: '把登录页的报错修掉', ...request });
       return f.asked();
     },
   });

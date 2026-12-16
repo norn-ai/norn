@@ -649,19 +649,21 @@ test("the server migrates machines of an older state file at start and lists the
         HERDR_PANE_ID: 'w1:p1',
       });
     assert.deepEqual(await cli(own, 'list'), { status: 0, stdout: '绑定「助手」上没有定时任务。\n', stderr: '' });
-    // The app is not connected, so the card cannot be posted; another pane is no topic's agent, and neither is the same pane on another machine.
+    // The app is not connected, so the card cannot be posted; no session holds another pane, nor the same pane on another machine.
     assert.deepEqual(await cli(own, 'add', '--cron', '0 9 * * *', '--mode', 'run', '--task', 'x'), {
       status: 1,
       stdout: '',
       stderr: 'norn schedule: 确认卡片没有发出去，请稍后重试\n',
     });
-    const notTopic = {
+    const notInSession = {
       status: 1,
       stdout: '',
-      stderr: 'norn schedule: 这个 Agent 不属于任何进行中的飞书话题：norn schedule 只能由飞书话题里的 Agent 运行\n',
+      stderr:
+        'norn schedule: 这个 Agent 不属于 Bridge 的任何会话（飞书话题、后台会话、自动化任务运行或接口运行）：norn schedule 要由这些会话里的 Agent 运行；' +
+        '你在终端里时，先用 norn task bind 把自己绑定到一个话题\n',
     };
-    assert.deepEqual(await cli(own, 'list', '--agent', 'w1:p9'), notTopic);
-    assert.deepEqual(await cli(other, 'list'), notTopic);
+    assert.deepEqual(await cli(own, 'list', '--agent', 'w1:p9'), notInSession);
+    assert.deepEqual(await cli(other, 'list'), notInSession);
     // An agent of another herdr session is refused by the runtime of its machine, before the request leaves the machine.
     assert.deepEqual(
       await spawned(process.execPath, [path.join(bridgeDir, 'bin', 'norn.ts'), 'schedule', 'list'], {

@@ -1,18 +1,18 @@
 import { oneOf } from '../store/core.ts';
 import { agentKinds } from '../store/state.ts';
-import { sessionOf } from '../topics/topic-detail.ts';
 import { kinds } from '../capabilities/agent-configs.ts';
-import { taskWords } from '../topics/opened-topics.ts';
+import { identify } from '../capabilities/commands.ts';
 import type { Store } from '../store/core.ts';
 import type { Binding, Machine, Topic } from '../store/state.ts';
 import type { ListedAgent } from '../machines/runtime.ts';
 import type { TranscriptEntry, TranscriptResult } from '../machines/link.ts';
 import type { MachineFiles } from '../capabilities/machine-files.ts';
 import type { Topics } from '../topics/topics.ts';
-import type { Tasks } from './task-core.ts';
 import type { AgentRequestFields } from './agent-tasks.ts';
-import type { OwnerLookup } from '../sessions/owners.ts';
 import type { Asks } from '../asks/asks.ts';
+import type { Schedules } from '../schedules/schedules.ts';
+import type { Sessions } from '../sessions/sessions.ts';
+import type { Caller, Commands } from '../capabilities/commands.ts';
 
 // norn task agents and history: what an agent reads of the other agents that Bridge sees, to know what they are doing. agents lists the
 // agents of the machines whose client is online, each with the id that history takes; history reads the recent conversation of the current
@@ -69,12 +69,13 @@ const statusWords: Record<ListedAgent['status'], string> = {
 const kindName = (kind: string | undefined) => (kind && kinds[kind]) || kind || '未知类型';
 
 type Deps = {
-  topics: Pick<Topics, 'topicOf' | 'find' | 'topicOfSession' | 'conversationOf'>;
-  // The background asks (see asks/asks.ts): how one stands, and where its conversation is read.
-  asks: Pick<Asks, 'described' | 'transcriptOf'>;
-  // Who holds an agent (see sessions/owners.ts).
-  ownerOf: OwnerLookup;
-  tasks: Pick<Tasks, 'get'>;
+  // The topics, the runs of automation tasks and the background asks, which say whose session holds an agent; a topic and an ask also how
+  // it stands, and where its conversation is read.
+  topics: Pick<Topics, 'topicOf' | 'find' | 'topicOfSession' | 'described' | 'transcriptOf' | 'chats'>;
+  runs: Pick<Schedules, 'runOf'>;
+  asks: Pick<Asks, 'holds' | 'described' | 'transcriptOf'>;
+  // Which session holds an agent that agents lists.
+  sessions: Pick<Sessions, 'caller'>;
   // The agents that machine m lists, as the latest poll found them.
   agentsOf: (m: Machine) => ListedAgent[];
   online: (m: Machine) => boolean;
@@ -88,9 +89,15 @@ export class AgentHistory {
     this.store = store;
     this.deps = deps;
   }
-  // agents: every agent of an enabled machine whose client is online, in the order of the machines and of their lists, as agent m may list.
-  async agents(m: Machine, request: AgentRequestFields): Promise<AgentsAnswer> {
-    this.allowCaller(m, request);
+  // Registers agents and history, which any request of a machine that Bridge uses may run, also one that names no agent (see the top of this
+  // file), unless allowCaller refuses its agent.
+  register(commands: Commands) {
+    commands.register('tasks', 'agents', { needs: 'machine', run: (caller) => this.agents(caller) });
+    commands.register('tasks', 'history', { needs: 'machine', run: (caller, body) => this.history(caller, body) });
+  }
+  // agents: every agent of an enabled machine whose client is online, in the order of the machines and of their lists, as caller may list.
+  async agents(caller: Caller): Promise<AgentsAnswer> {
+    this.allowCaller(caller);
     const agents: AgentEntry[] = [];
     for (const machine of this.store.data.machines) {
       if (!machine.enabled || !this.deps.online(machine)) continue;
@@ -100,8 +107,8 @@ export class AgentHistory {
   }
   // history: the latest entries of the session of the agent that request.target names, which is a topic's id or an agent's (see AgentEntry),
   // read on the machine that runs it. Rejects with what to tell the agent.
-  async history(m: Machine, request: HistoryRequest): Promise<HistoryAnswer> {
-    this.allowCaller(m, request);
+  async history(caller: Caller, request: HistoryRequest): Promise<HistoryAnswer> {
+    this.allowCaller(caller);
     const limit = limitOf(request.limit);
     const target = await this.resolve(request.target);
     if (!this.deps.online(target.machine)) throw offline(target.machine);
@@ -127,50 +134,30 @@ export class AgentHistory {
   }
   // Throws unless the caller may read other agents (see the top of this file). A caller whose request names no agent is one that the runtime
   // could not identify, and counts as an agent that Bridge has no record of.
-  allowCaller(m: Machine, { agent }: AgentRequestFields) {
-    if (!m.enabled) throw Error(`Bridge 已断开机器 ${m.name} 的桥接`);
-    if (!agent) return;
-    const owner = this.deps.ownerOf(m.id, agent);
-    const topic = this.deps.topics.topicOf(owner);
+  allowCaller(caller: Caller) {
+    const topic = this.deps.topics.topicOf(caller);
     if (topic) return this.allowTopic(topic);
-    if (owner?.kind === 'schedule-run') throw refusal('自动化任务运行里', '发到自动化任务的聊天里');
-    if (owner?.kind === 'ask') throw refusal('后台会话里', '交给提请求的 Agent');
+    if (this.deps.runs.runOf(caller)) throw refusal('自动化任务运行里', '发到自动化任务的聊天里');
+    if (this.deps.asks.holds(caller)) throw refusal('后台会话里', '交给提请求的 Agent');
   }
   allowTopic(topic: Topic) {
-    const binding = this.store.data.bindings.find((b) => b.id === topic.bindingId);
-    const refused = readingRefusal(binding);
+    const refused = readingRefusal(this.deps.topics.chats.of(topic));
     if (refused) throw refusal(refused.where, refused.risk);
   }
   // The agent as agents lists it, on machine m.
   async entry(m: Machine, agent: ListedAgent): Promise<AgentEntry> {
     const base = { machine: m.name, kind: kindName(agent.kind), status: statusWords[agent.status] };
-    const owner = this.deps.ownerOf(m.id, agent.ref);
-    const ask = owner?.kind === 'ask' ? await this.deps.asks.described(owner.session) : undefined;
+    const held = identify(this.deps.sessions, m, agent.ref);
+    const ask = this.deps.asks.holds(held) ? await this.deps.asks.described(held.session!) : undefined;
     if (ask) return { id: ask.id, ...base, topic: { title: ask.title, chat: '后台', topicId: ask.id, task: ask.task } };
-    const topic = this.deps.topics.topicOf(owner);
-    if (topic) {
-      const chat = this.store.data.bindings.find((b) => b.id === topic.bindingId)?.name ?? '';
-      return {
-        id: topic.id,
-        ...base,
-        topic: { title: topic.title, chat, topicId: topic.id, task: this.taskOf(topic) },
-      };
-    }
+    const topic = this.deps.topics.topicOf(held);
+    if (topic) return { id: topic.id, ...base, topic: this.deps.topics.described(topic) };
     return {
       id: agentId(m, agent.ref),
       ...base,
       ...(agent.name && { name: agent.name }),
       ...(agent.cwd && { cwd: agent.cwd }),
     };
-  }
-  // How the task of topic t stands in words, or none for a topic without a task, such as a session of the resident agent.
-  taskOf(t: Topic) {
-    if (!t.taskId) return '';
-    try {
-      return taskWords[this.deps.tasks.get(t.taskId).state];
-    } catch {
-      return '';
-    }
   }
   // Where the session of the agent that id names is read: a topic's id or the id of one of its sessions first, then a background ask's, else
   // an agent's, which names its machine and its reference.
@@ -192,12 +179,11 @@ export class AgentHistory {
   // Where the conversation of the agent of topic is read: the conversation of its session, or the one it kept once it ended (see
   // Topics.conversationOf).
   async ofTopic(topic: Topic) {
-    const machine = this.store.data.machines.find((x) => x.id === topic.machineId);
+    const where = await this.deps.topics.transcriptOf(topic);
+    const machine = this.store.data.machines.find((x) => x.id === where.machineId);
     if (!machine) throw Error(`话题 ${topic.id} 所在的机器已经不存在`);
-    const config = this.store.data.agentConfigs.find((c) => c.id === topic.agentConfigId);
-    const { kind, sessionId } = sessionOf(topic, await this.deps.topics.conversationOf(topic), config?.kind);
-    if (!kind || !sessionId) throw Error(`话题 ${topic.id} 的 Agent 还没有会话，没有对话可读`);
-    return { id: topic.id, machine, kind, session: sessionId, cwd: topic.cwd };
+    if (!where.kind || !where.conversation) throw Error(`话题 ${topic.id} 的 Agent 还没有会话，没有对话可读`);
+    return { id: topic.id, machine, kind: where.kind, session: where.conversation, cwd: where.cwd };
   }
   ofAsk(id: string, ask: NonNullable<Awaited<ReturnType<Asks['transcriptOf']>>>) {
     const machine = this.store.data.machines.find((x) => x.id === ask.machineId);

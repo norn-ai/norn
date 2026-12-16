@@ -569,7 +569,7 @@ test('a close fails what has no outcome yet and ends the session; the process st
   const f = sessionFixture();
   try {
     const session = await opened(f);
-    assert.deepEqual(f.sessions().holding('m', 'r1'), { session, labels: { plugin: 'api-run', run: 'r-1' } });
+    assert.deepEqual(f.sessions().caller('m', 'r1'), { session, labels: { plugin: 'api-run', run: 'r-1' } });
     await f.sessions().send(session, { id: 'i1', text: '第一条' });
     await f.settle();
     f.runtime.closeFailures.push(offline());
@@ -583,10 +583,10 @@ test('a close fails what has no outcome yet and ends the session; the process st
     await assert.rejects(f.sessions().send(session, { id: 'i2', text: '第二条' }), { code: 'closed' });
     // Closing it again changes nothing.
     await f.sessions().close(session);
-    assert.deepEqual(f.sessions().holding('m', 'r1'), { session, labels: { plugin: 'api-run', run: 'r-1' } });
+    assert.deepEqual(f.sessions().caller('m', 'r1'), { session, labels: { plugin: 'api-run', run: 'r-1' } });
     await f.sessions().tick();
     await f.settle();
-    assert.equal(f.sessions().holding('m', 'r1'), undefined);
+    assert.deepEqual(f.sessions().caller('m', 'r1'), { agent: { machine: 'm', ref: 'r1' } });
     assert.deepEqual(f.runtime.closes, ['p1', 'p1']);
   } finally {
     f.close();
@@ -654,10 +654,10 @@ test('a release fails what has no outcome yet and ends the session, and lets its
     ]);
     await assert.rejects(f.sessions().send(session, { id: 'i3', text: '第三条' }), { code: 'closed' });
     // The runtime did not let the process go: the session still holds it, and a tick lets it go, again without closing it.
-    assert.deepEqual(f.sessions().holding('m', 'r1'), { session, labels: { plugin: 'api-run', run: 'r-1' } });
+    assert.deepEqual(f.sessions().caller('m', 'r1'), { session, labels: { plugin: 'api-run', run: 'r-1' } });
     await f.sessions().tick();
     await f.settle();
-    assert.equal(f.sessions().holding('m', 'r1'), undefined);
+    assert.deepEqual(f.sessions().caller('m', 'r1'), { agent: { machine: 'm', ref: 'r1' } });
     assert.deepEqual([f.runtime.detaches, f.runtime.closes], [['p1', 'p1'], []]);
     assert.equal((await f.sessions().get(session)).status, 'closed');
   } finally {
@@ -1537,7 +1537,7 @@ test('an adopted session takes over a running agent and closes when the agent ex
     const { session } = await f.sessions().open(adoptSpec);
     await f.sessions().subscribe(session, { external: 'run' }, allTypes);
     assert.deepEqual([f.runtime.attaches, f.runtime.starts], [['pane-7'], []]);
-    assert.deepEqual(f.sessions().holding('m', 'pane-7'), { session, labels: { plugin: 'topic' } });
+    assert.deepEqual(f.sessions().caller('m', 'pane-7'), { session, labels: { plugin: 'topic' } });
     await f.sessions().send(session, { id: 'i1', text: '接着做' });
     await f.settle();
     await f.sessions().send(session, { id: 'i2', text: '还有这个' });

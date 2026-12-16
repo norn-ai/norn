@@ -9,6 +9,7 @@ import type { NormalizedMessage } from '@larksuite/channel';
 import {
   allowed,
   assert,
+  commandsOf,
   cotLog,
   loose,
   noJudgments,
@@ -41,7 +42,6 @@ test('what the agent attaches and drafts through norn message lands in the same 
     const messages = new Messages(f.store, {
       tasks: f.tasks,
       topics: f.topics,
-      ownerOf: (machineId, ref) => f.topics.deps.ownerOf(machineId, ref),
       app: f.deps.app,
       owner: () => owner,
       channel: () => 'fake-chat',
@@ -52,7 +52,7 @@ test('what the agent attaches and drafts through norn message lands in the same 
       outbox: new Outbox(path.join(f.store.dir, 'outbox')),
       prefix: false,
     });
-    await messages.call(f.m, 'attach', { agent: 'a1', messageId: 'om_x' });
+    await commandsOf(f, [messages]).run(f.m, 'messages', 'attach', { agent: 'a1', messageId: 'om_x' });
     assert.equal(f.tasks.list().length, 1);
     assert.deepEqual(
       taskView(f).inputs.map((i) => i.ref),
@@ -69,7 +69,6 @@ test('the record of a draft that the judgment sent from a group topic goes to th
     const messages = new Messages(f.store, {
       tasks: f.tasks,
       topics: f.topics,
-      ownerOf: (machineId, ref) => f.topics.deps.ownerOf(machineId, ref),
       app: f.deps.app,
       owner: () => f.m,
       channel: () => 'fake-chat',
@@ -81,9 +80,10 @@ test('the record of a draft that the judgment sent from a group topic goes to th
       outbox: new Outbox(path.join(f.store.dir, 'outbox')),
       prefix: false,
     });
+    const commands = commandsOf(f, [messages]);
     // The agent of the topic drafts text, the judgment sends it, and the message id of the record card is returned.
     const sendDirectly = async (text: string) => {
-      const answer = await messages.call(f.m, 'send', { agent: 'a1', chatId: 'oc_prod', text });
+      const answer = await commands.run(f.m, 'messages', 'send', { agent: 'a1', chatId: 'oc_prod', text });
       const id = (answer as { delivery: { id: string } }).delivery.id;
       await messages.judge(id, { send: true, reason: '这类通知所有者一直原样发出', dryRun: false });
       for (let i = 0; i < 4; i++) {
@@ -138,7 +138,6 @@ function judgingMessages(f: TopicFixture) {
   return new Messages(f.store, {
     tasks: f.tasks,
     topics: f.topics,
-    ownerOf: (machineId, ref) => f.topics.deps.ownerOf(machineId, ref),
     app: f.deps.app,
     owner: () => f.m,
     channel: () => 'fake-chat',

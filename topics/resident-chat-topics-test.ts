@@ -36,7 +36,7 @@ async function residentWithOpenedTopic(f: Fixture) {
   await f.send({ messageId: 'om_1', content: '开个话题修登录页' });
   await f.settle();
   const resident = f.store.data.topics[0];
-  await f.api.call(f.m, 'open', { agent: refOf(f, resident), title: '修登录', prompt: '把登录页的报错修掉' });
+  await f.api.run(f.m, 'open', { agent: refOf(f, resident), title: '修登录', prompt: '把登录页的报错修掉' });
   await f.settle();
   const opened = f.store.data.topics[1];
   await finishTurn(f, refOf(f, opened), '做完了');

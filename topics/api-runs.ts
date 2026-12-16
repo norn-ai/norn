@@ -12,7 +12,7 @@ import type { ApiRunRecords } from './api-run-records.ts';
 import type { ApiRun, ApiRunFailure, AgentConfig, Machine } from '../store/state.ts';
 import type { TranscriptResult } from '../machines/link.ts';
 import type { MachineFiles } from '../capabilities/machine-files.ts';
-import type { Owner } from '../sessions/owners.ts';
+import type { Caller, Commands } from '../capabilities/commands.ts';
 import type { Sessions } from '../sessions/sessions.ts';
 import type { SessionEvent, SessionEventType } from '../sessions/session-types.ts';
 import type { AgentSpecs } from '../capabilities/agent-spec.ts';
@@ -49,6 +49,8 @@ const readTimeoutMs = 15000;
 const groupName = '接口运行';
 // The label that marks the sessions of runs, with the run's id under run.
 const pluginLabel = 'api-run';
+// What norn task bind tells the agent of a run (see register).
+const boundRefusal = '这个 Agent 属于服务经接口发起的一次运行，会随这次运行一起结束，不能绑定到话题';
 // The events of its session that a run reads.
 const consumedTypes: SessionEventType[] = [
   'turn.started',
@@ -138,10 +140,7 @@ function checked(body: Record<string, unknown>): Fields {
 
 type Deps = {
   records: ApiRunRecords;
-  sessions: Pick<
-    Sessions,
-    'open' | 'send' | 'subscribe' | 'close' | 'consume' | 'forget' | 'get' | 'list' | 'holding' | 'settled'
-  >;
+  sessions: Pick<Sessions, 'open' | 'send' | 'subscribe' | 'close' | 'consume' | 'forget' | 'get' | 'list' | 'settled'>;
   agentSpecs: Pick<AgentSpecs, 'agentSpec' | 'removeWorkspace'>;
   machine: (id: string) => Machine;
   online: (m: Machine) => boolean;
@@ -269,7 +268,7 @@ export class ApiRuns {
     this.#deps.records.save(run);
     let session: string;
     try {
-      const labels = { plugin: pluginLabel, run: run.id, agentConfig: config.id };
+      const labels = { plugin: pluginLabel, run: run.id };
       ({ session } = await this.#deps.sessions.open({ title, labels, agent: spec }));
     } catch (e) {
       return this.#fail(run, 'start_failed', `Agent 启动失败：${brief(e)}`);
@@ -471,12 +470,14 @@ export class ApiRuns {
     this.#deps.records.prune(this.#now() - retentionMs);
   }
 
-  // The runs' answer to who holds the agent with reference ref on machine machineId (see sessions/owners.ts): the run whose session holds it,
-  // by the session's labels; or nothing. No topic may adopt such an agent.
-  holding(machineId: string, ref: string): Owner | undefined {
-    const held = this.#deps.sessions.holding(machineId, ref);
-    if (held?.labels.plugin !== pluginLabel || !held.labels.run) return undefined;
-    return { kind: 'api-run', runId: held.labels.run };
+  // Whether caller, the agent of a command (see capabilities/commands.ts), is held by the session of a run, by the session's labels.
+  holds(caller: Pick<Caller, 'labels'>) {
+    return caller.labels?.plugin === pluginLabel && Boolean(caller.labels.run);
+  }
+
+  // The runs' rule for norn task bind, which the topics register: the agent of a run ends with the run, so it cannot bind itself to a topic.
+  register(commands: Commands) {
+    commands.guard('tasks', (caller) => (this.holds(caller) ? boundRefusal : undefined), ['bind']);
   }
 
   record(id: string) {

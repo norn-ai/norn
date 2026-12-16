@@ -1,9 +1,11 @@
-import { callerRef } from '../sessions/owners.ts';
 import { openToMembers } from '../topics/access.ts';
 import type { Store } from '../store/core.ts';
-import type { Ask, Machine, Topic } from '../store/state.ts';
-import type { Owner, OwnerLookup } from '../sessions/owners.ts';
-import type { AgentRequestFields } from './agent-tasks.ts';
+import type { Ask, Topic } from '../store/state.ts';
+import type { Caller, Commands } from '../capabilities/commands.ts';
+import type { Topics } from '../topics/topics.ts';
+import type { ApiRuns } from '../topics/api-runs.ts';
+import type { Schedules } from '../schedules/schedules.ts';
+import type { Asks } from '../asks/asks.ts';
 
 // What waits on the owner, and what the owner waits on: what norn task waiting tells an agent. Each kind of item is found by the module that
 // keeps its records, which answers for those records alone: the drafts by Messages, the request cards by RequestCards, the schedules that
@@ -74,14 +76,16 @@ export type WaitingView = { onOwner: Listed<OnOwner>; ownerOn: Listed<OwnerOn> }
 // How many items of each group the view lists, so that what an agent reads of it stays short.
 const maxListed = 20;
 
-// The sources of each group, asked in their order (see server.ts), each of which may answer at once or later; ownerOf tells who holds an
-// agent (see sessions/owners.ts), and topicOf(owner) is the open topic that owner names, if any (see Topics.topicOf).
+// The sources of each group, asked in their order (see server.ts), each of which may answer at once or later; and the plugins whose
+// sessions hold agents, which say whether a session of theirs holds the caller.
 type Source<T> = () => T[] | Promise<T[]>;
 type Deps = {
   onOwner: Source<OnOwner>[];
   ownerOn: Source<OwnerOn>[];
-  ownerOf: OwnerLookup;
-  topicOf: (owner: Owner | undefined) => Topic | undefined;
+  topics: Pick<Topics, 'topicOf'>;
+  runs: Pick<Schedules, 'runOf'>;
+  apiRuns: Pick<ApiRuns, 'holds'>;
+  asks: Pick<Asks, 'holds'>;
 };
 
 export class Waiting {
@@ -98,23 +102,27 @@ export class Waiting {
     return { onOwner: await this.listed(this.deps.onOwner), ownerOn: await this.listed(this.deps.ownerOn) };
   }
 
-  // norn task waiting from the agent of request on machine m: the view, for an agent that may read it (see allowCaller).
-  read(m: Machine, request: AgentRequestFields): Promise<WaitingView> {
-    this.allowCaller(m, request);
+  // Registers norn task waiting, for the agents of sessions.
+  register(commands: Commands) {
+    commands.register('tasks', 'waiting', { needs: 'session', run: (caller) => this.read(caller) });
+  }
+
+  // norn task waiting from caller: the view, for an agent that may read it (see allowCaller).
+  read(caller: Caller): Promise<WaitingView> {
+    this.allowCaller(caller);
     return this.view();
   }
 
-  // Throws unless the agent of request on machine m may read the view: the agent of an open topic of the owner's direct chat, which includes
-  // the resident agent, or of a group whose binding lets only the owners @ the bot. Whatever an agent reads may go where
-  // its output goes: the agent of a group open to its members posts where every member reads it, that of a background ask answers the agent
-  // that asked it, that of an automation run posts into the chat of its task, and that of a run through the interface answers the service
-  // that asked for it. An agent that no topic holds has no output that Bridge knows of.
-  allowCaller(m: Machine, request: AgentRequestFields) {
-    const owner = this.deps.ownerOf(m.id, callerRef(m, request, 'norn task'));
-    if (owner?.kind === 'schedule-run') throw refusal('自动化任务运行里', '发到自动化任务的聊天里');
-    if (owner?.kind === 'api-run') throw refusal('接口运行里', '交给发起运行的服务');
-    if (owner?.kind === 'ask') throw refusal('后台会话里', '交给提请求的 Agent');
-    const topic = this.deps.topicOf(owner);
+  // Throws unless the agent of caller may read the view: the agent of an open topic of the owner's direct chat, which includes the resident
+  // agent, or of a group whose binding lets only the owners @ the bot. Whatever an agent reads may go where its output goes: the agent of a
+  // group open to its members posts where every member reads it, that of a background ask answers the agent that asked it, that of an
+  // automation run posts into the chat of its task, and that of a run through the interface answers the service that asked for it. An agent
+  // that no topic holds has no output that Bridge knows of.
+  allowCaller(caller: Caller) {
+    if (this.deps.runs.runOf(caller)) throw refusal('自动化任务运行里', '发到自动化任务的聊天里');
+    if (this.deps.apiRuns.holds(caller)) throw refusal('接口运行里', '交给发起运行的服务');
+    if (this.deps.asks.holds(caller)) throw refusal('后台会话里', '交给提请求的 Agent');
+    const topic = this.deps.topics.topicOf(caller);
     if (!topic) throw Error(noTopic);
     if (!this.counts(topic)) throw refusal('群成员都能 @机器人 的群的话题里', '群里的每个成员看到');
   }

@@ -1,5 +1,3 @@
-import { isRecord, oneOf } from '../store/core.ts';
-import { callerRef } from '../sessions/owners.ts';
 import type { Store } from '../store/core.ts';
 import type {
   KnowledgeActor,
@@ -10,8 +8,8 @@ import type {
   KnowledgeSource,
   KnowledgeStore,
 } from './knowledge.ts';
-import type { Ask, Binding, Machine, Project, Schedule, Topic } from '../store/state.ts';
-import type { Owner, OwnerLookup } from '../sessions/owners.ts';
+import type { Ask, Binding, Project, Schedule, Topic } from '../store/state.ts';
+import type { Caller, Commands } from '../capabilities/commands.ts';
 
 // What an agent of a Feishu topic or an active automation task run asks of Bridge with norn knowledge (see knowledge-command.ts).
 // The caller is resolved by the machine whose client forwarded the request and the agent's runtime reference. Access is restricted to the
@@ -91,14 +89,12 @@ type CallerContext = {
   resolveMessageTime: (messageId: string) => number | undefined;
 };
 
-// How the caller is found: ownerOf tells who holds the calling agent (see sessions/owners.ts); topicOf is the open topic of such an owner (see
-// Topics.topicOf), and activeRun the schedule whose active run it is (see Schedules.activeRun).
+// How the caller is found: topicOf is the open topic whose session holds the calling agent (see Topics.topicOf), activeRun the schedule
+// whose active run it is (see Schedules.activeRun), and askOf the background ask whose session it is (see Asks.askOf).
 type Deps = {
-  ownerOf: OwnerLookup;
-  topicOf: (owner: Owner | undefined) => Topic | undefined;
-  activeRun: (owner: Owner | undefined) => Schedule | undefined;
-  // The background ask that owner names, if it is one (see asks/asks.ts).
-  askOf: (owner: Owner | undefined) => Ask | undefined;
+  topicOf: (caller: Caller) => Topic | undefined;
+  activeRun: (caller: Caller) => Schedule | undefined;
+  askOf: (caller: Caller) => Ask | undefined;
   messageTime?: (topic: Topic, messageId: string) => number | undefined;
 };
 
@@ -151,10 +147,8 @@ export class AgentKnowledge {
     return id ? this.store.data.projects.find((p) => p.id === id) : undefined;
   }
 
-  async #resolveCaller(m: Machine, request: Record<string, unknown>): Promise<CallerContext> {
-    const owner = this.deps.ownerOf(m.id, callerRef(m, request, 'norn knowledge'));
-
-    const topic = this.deps.topicOf(owner);
+  async #resolveCaller(caller: Caller): Promise<CallerContext> {
+    const topic = this.deps.topicOf(caller);
     if (topic) {
       const binding = this.#binding(topic.bindingId);
       const chatId = topic.chatId || binding?.chatId;
@@ -184,7 +178,7 @@ export class AgentKnowledge {
       };
     }
 
-    const schedule = this.deps.activeRun(owner);
+    const schedule = this.deps.activeRun(caller);
     if (schedule?.active) {
       const binding = this.#binding(schedule.bindingId);
       const chatId = binding?.chatId;
@@ -218,7 +212,7 @@ export class AgentKnowledge {
     }
 
     // The agent of a background ask works in the project of the ask, and has no chat whose messages it could name as sources.
-    const ask = this.deps.askOf(owner);
+    const ask = this.deps.askOf(caller);
     if (ask) {
       return {
         project: this.#project(ask.projectId),
@@ -246,12 +240,19 @@ export class AgentKnowledge {
     if (!accessible.has(entry.base)) throw Error('当前项目不能访问这个条目');
   }
 
-  call<K extends keyof KnowledgeOps>(m: Machine, op: K, request: unknown): Promise<KnowledgeOps[K]['answer']>;
-  call(m: Machine, op: string, request: unknown): Promise<KnowledgeOps[keyof KnowledgeOps]['answer']>;
-  async call(m: Machine, op: string, request: unknown): Promise<KnowledgeOps[keyof KnowledgeOps]['answer']> {
-    if (!oneOf(ops, op)) throw Error('未知的操作：' + op);
-    if (!isRecord(request)) throw Error('请求内容无效');
-    const caller = await this.#resolveCaller(m, request);
+  // Registers the operations of norn knowledge, for the agents of sessions.
+  register(commands: Commands) {
+    for (const op of ops)
+      commands.register('knowledge', op, { needs: 'session', run: (caller, body) => this.call(caller, op, body) });
+  }
+
+  // Request op of caller, in the knowledge bases of its project. Resolves to what the agent reads, and rejects with what to tell it.
+  async call(
+    from: Caller,
+    op: keyof KnowledgeOps,
+    request: Record<string, unknown>,
+  ): Promise<KnowledgeOps[keyof KnowledgeOps]['answer']> {
+    const caller = await this.#resolveCaller(from);
     const accessibleList = this.knowledge.basesForProject(caller.project);
     const accessibleNames = accessibleList.map((b) => b.name);
     const accessible = new Set(accessibleNames);

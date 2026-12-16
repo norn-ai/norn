@@ -5,7 +5,6 @@ import path from 'node:path';
 import { Store } from '../store/core.ts';
 import { Schedules } from './schedules.ts';
 import { AgentSchedules } from './agent-schedules.ts';
-import { ownerLookup } from '../sessions/owners.ts';
 import type { Machine, Schedule } from '../store/state.ts';
 import type { Click } from '../feishu/request-cards.ts';
 import type { CardActionEvent } from '@larksuite/channel';
@@ -25,14 +24,10 @@ import {
   route,
   scheduleLogs,
 } from '../testing/fixtures.ts';
-// The agent schedules over a schedule fixture, whose holders of agents are the topics and the runs, as server.ts has them. The fixture's
-// own lookup asks f.deps.ownerOf, which is that very lookup once f.deps is the deps of the agent schedules (as is its updateCard), so both are given here.
+// The agent schedules over a schedule fixture, as server.ts has them. f.deps is the deps of the agent schedules, whose updateCard is given
+// here as the topics have it.
 function agentsFixture(options?: Parameters<typeof agentFixture>[0]) {
   const f = agentFixture(options);
-  f.deps.ownerOf = ownerLookup([
-    (machineId, ref) => f.topics.holding(machineId, ref),
-    (machineId, ref) => f.schedules.holding(machineId, ref),
-  ]);
   f.deps.updateCard = (...args) => f.topics.deps.updateCard(...args);
   return f;
 }
@@ -88,46 +83,31 @@ test('an agent is known by the machine whose client passed its request on and by
   try {
     const t = await openTopic(f, 'om_1');
     assert.deepEqual(await f.call('list'), { binding: { id: 'b', name: '个人助手' }, topicId: t!.id, schedules: [] });
-    const notTopic = /这个 Agent 不属于任何进行中的飞书话题/;
+    const notInSession = /这个 Agent 不属于 Bridge 的任何会话/;
     // The same pane on another machine is another agent, whatever machine the request names.
     for (const [m, request, error] of [
       [f.m, {}, /缺少 Agent 的引用/],
       [f.m, { agent: '' }, /缺少 Agent 的引用/],
-      [f.m, { agent: 'w1:p9' }, notTopic],
-      [other, { agent: refOf(f, t) }, notTopic],
-      [other, { agent: refOf(f, t), machine: 'machine-b', machineId: 'm' }, notTopic],
+      [f.m, { agent: 'w1:p9' }, notInSession],
+      [other, { agent: refOf(f, t) }, notInSession],
+      [other, { agent: refOf(f, t), machine: 'machine-b', machineId: 'm' }, notInSession],
     ] satisfies [Machine, object, RegExp][])
-      await assert.rejects(f.agents.call(m, 'list', request), error, JSON.stringify(request));
+      await assert.rejects(f.run(m, 'list', request), error, JSON.stringify(request));
     for (const request of [null, [], 'list'])
-      await assert.rejects(f.agents.call(f.m, 'list', request), /请求内容无效/, JSON.stringify(request));
+      await assert.rejects(f.run(f.m, 'list', request), /请求内容无效/, JSON.stringify(request));
     await assert.rejects(f.call('loop'), /未知的操作：loop/);
     f.m.enabled = false;
     await assert.rejects(f.call('list'), /Bridge 已断开机器 machine-b 的桥接/);
     f.m.enabled = true;
-    // The session of the topic closes: the topic ends quietly, and the agent is refused.
+    // The session of the topic closes: the topic ends quietly, and the agent, which no session holds once it is closed, is refused.
     const agent = { agent: refOf(f, t) };
     await f.sessions.close(t.session!);
     await f.settle();
     f.replies.length = 0;
-    await assert.rejects(f.agents.call(f.m, 'list', agent), notTopic);
+    await assert.rejects(f.run(f.m, 'list', agent), notInSession);
     assert.equal(t!.state, 'closed');
     assert.deepEqual(f.replies, []);
-    await assert.rejects(f.agents.call(f.m, 'list', agent), notTopic);
-  } finally {
-    f.close();
-  }
-});
-test('norn schedule is refused to the agent of a background ask, which has no thread for its cards', async () => {
-  const f = agentsFixture();
-  try {
-    const t = await openTopic(f, 'om_1');
-    const holders = f.deps.ownerOf;
-    f.deps.ownerOf = (machineId, ref) =>
-      ref === refOf(f, t) ? { kind: 'ask', session: 'ask-1' } : holders(machineId, ref);
-    for (const op of ['list', 'add', 'send'])
-      await assert.rejects(f.call(op, weekdays930), /norn schedule 不能在后台会话里用.*写进回复/s, op);
-    assert.deepEqual(f.replies, []);
-    assert.deepEqual(f.store.data.schedules, []);
+    await assert.rejects(f.run(f.m, 'list', agent), notInSession);
   } finally {
     f.close();
   }
@@ -396,7 +376,7 @@ test('AgentSchedules rejects legacy mode new with upgrade guidance and routes se
     );
     // Topic agent cannot call norn schedule send
     await assert.rejects(
-      f.agents.call(f.m, 'send', { agent: refOf(f, t), text: 'hello' }),
+      f.run(f.m, 'send', { agent: refOf(f, t), text: 'hello' }),
       /当前 Agent 不是正在运行的独立定时任务/,
     );
     // Active schedule run agent CAN call norn schedule send
@@ -406,7 +386,7 @@ test('AgentSchedules rejects legacy mode new with upgrade guidance and routes se
     await f.tick();
     // The agent of the run is the one that started last.
     const runAgent = f.rt.agents.at(-1)!.ref;
-    const res = await f.agents.call(f.m, 'send', { agent: runAgent, text: '巡检发现异常' });
+    const res = await f.run(f.m, 'send', { agent: runAgent, text: '巡检发现异常' });
     assert.deepEqual(res, { chat: '个人助手', messageIds: ['om_post_1'] });
   } finally {
     f.close();

@@ -399,6 +399,7 @@ test('norn message --help is complete on its own and does not call Bridge', asyn
       '本机的 Bridge 客户端没有连上控制面',
       '没有权限连接本机的 Bridge 客户端',
       '不属于任何进行中的飞书话题',
+      '不属于 Bridge 的任何会话',
       '这条消息不在本话题的来源里',
       '正文里没有 @',
       '没有在线的机器提供所有者通道',

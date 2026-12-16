@@ -4,6 +4,7 @@ import { handoffText, renewedText } from './handoff.ts';
 import type { AgentRuntime, DeliverResult, RuntimeEvent } from '../machines/agent-runtime.ts';
 import type { InputRecord, InputState, SessionRecord } from './session-store.ts';
 import type {
+  AgentCaller,
   Answer,
   CloseHow,
   Consumer,
@@ -12,6 +13,7 @@ import type {
   SessionEvent,
   SessionEventBody,
   SessionEventType,
+  SessionCaller,
   SessionConsumer,
   SessionId,
   SessionReport,
@@ -765,13 +767,14 @@ export class Sessions {
       .map((s) => this.#stateOf(s));
   }
 
-  // The session whose agent the runtime of machine calls ref, with its labels, or nothing. The control plane learns which agent runs a command
-  // by its reference (see sessions/owners.ts); a closed session holds its process until the process is closed.
-  holding(machine: string, ref: string) {
+  // Who runs a command, by the reference that the runtime of machine gives the agent (see capabilities/commands.ts): the session that holds
+  // the agent, with its labels, by which the plugin of the session knows it; or the agent alone when no session holds it, as one that the
+  // owner started in a terminal. A closed session holds its process until the process is closed.
+  caller(machine: string, ref: string): SessionCaller | AgentCaller {
     const process = this.#deps.runtime(machine).processOf(ref);
-    if (!process) return undefined;
-    const s = this.#store.sessionByProcess(process);
-    return s && { session: s.id, labels: s.spec.labels ?? {} };
+    const s = process && this.#store.sessionByProcess(process);
+    if (!s) return { agent: { machine, ref } };
+    return { session: s.id, labels: s.spec.labels ?? {} };
   }
 
   // Every 10 seconds (see server.ts): reads again the stream of every machine in use whose reading stopped, as on an error; gives the agents

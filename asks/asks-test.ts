@@ -16,6 +16,7 @@ import {
   webapp,
 } from '../testing/fixtures.ts';
 import { waitingLines } from '../tasks/waiting-lines.ts';
+import { identify } from '../capabilities/commands.ts';
 import { topicConsumer } from '../topics/topics.ts';
 import type { Topic } from '../store/state.ts';
 
@@ -23,15 +24,6 @@ import type { Topic } from '../store/state.ts';
 // fixture's runtime f.rt. The asking topic is f.t, whose agent is a1; the agent of the first ask is a2, the next a3, and so on.
 
 type Fixture = Awaited<ReturnType<typeof askFixture>>;
-
-// askFixture replaces the owner lookup of f.deps after the topics were built over a copy of the dependencies, so the topics, which the
-// agent tasks and the agent history ask who holds an agent, do not know the agents of the asks. This gives them the lookup that includes
-// the asks.
-async function fixture() {
-  const f = await askFixture();
-  f.topics.deps.ownerOf = f.deps.ownerOf;
-  return f;
-}
 
 const hours = (n: number) => n * 3600000;
 const days = (n: number) => n * 24 * 3600000;
@@ -89,7 +81,7 @@ function holdStart(f: Fixture) {
 }
 
 test('norn task ask without a chat answers before the agent is ready, with the id of a background ask; its agent gets the request tagged as from the asking agent, in a session of that id and a workspace of its own, under the group 后台调用; nothing goes to Feishu and no topic is made', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     const release = holdStart(f);
     const answer = await f.ask({ chat: undefined, agentConfig: '评审用' });
@@ -101,13 +93,13 @@ test('norn task ask without a chat answers before the agent is ready, with the i
     const session = await f.sessions.get(ask.id);
     assert.deepEqual(
       [session.spec.title, session.spec.labels, session.spec.agent.start.group],
-      ['评审 MR', { plugin: 'ask', agentConfig: 'c-review' }, '后台调用'],
+      ['评审 MR', { plugin: 'ask' }, '后台调用'],
     );
     assert.deepEqual(f.prompts('a2'), ['[发起话题的 Agent] 请评审 MR !12']);
     assert.equal((f.prepared.at(-1)![1] as { topicId: string }).topicId, ask.id);
     assert.deepEqual(f.store.data.topics, [f.t]);
     assert.deepEqual(f.feishu(), []);
-    assert.deepEqual(f.topics.deps.ownerOf('m', 'a2'), { kind: 'ask', session: ask.id });
+    assert.equal(f.asks.askOf(identify(f.sessions, f.m, 'a2'))?.id, ask.id);
   } finally {
     f.close();
   }
@@ -161,7 +153,7 @@ test('every outcome of what the asking topic asked in the background reaches it 
     ],
   ];
   for (const [what, happens, words] of cases) {
-    const f = await fixture();
+    const f = await askFixture();
     try {
       const id = await askAway(f);
       await happens(f, id);
@@ -172,7 +164,7 @@ test('every outcome of what the asking topic asked in the background reaches it 
       f.close();
     }
   }
-  const f = await fixture();
+  const f = await askFixture();
   try {
     f.rt.on.prompt = () => {
       throw coded('client_offline', '机器 machine-b 的客户端不在线');
@@ -194,7 +186,7 @@ test('every outcome of what the asking topic asked in the background reaches it 
 });
 
 test('the thread of the asking topic says that the reply of a background ask was given to its agent, without the text of the reply', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     await askAway(f);
     f.endTurn('a2', '结论：通过\n1. 缺测试');
@@ -226,7 +218,7 @@ test('the thread of the asking topic says that progress of a background ask, not
     ],
   ];
   for (const [what, happens] of cases) {
-    const f = await fixture();
+    const f = await askFixture();
     try {
       await askAway(f);
       await happens(f);
@@ -260,7 +252,7 @@ const cotOrigins = (f: Fixture) =>
     .map((o) => o.data.origin_message_id);
 
 test('a background ask that cannot start tells the asking topic, whose thread says that progress of it was given to the agent, and the COT of that turn opens under that line', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     f.fake.fail.prepare = Error('磁盘满了');
     const posts = threadPosts(f);
@@ -277,7 +269,7 @@ test('a background ask that cannot start tells the asking topic, whose thread sa
 });
 
 test('the reply of a background ask whose session closed before the asking agent was free still shows its line in the thread of the asking topic, with the COT of that turn under it', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     const id = await askAway(f);
     f.endTurn('a2', '结论：通过');
@@ -359,7 +351,7 @@ test('what keeps a background ask from starting tells the asker once and leaves 
     ],
   ];
   for (const [what, happens, detail, prepared] of cases) {
-    const f = await fixture();
+    const f = await askFixture();
     try {
       await makeBusy(f);
       const id = await happens(f);
@@ -381,11 +373,11 @@ test('what keeps a background ask from starting tells the asker once and leaves 
 });
 
 test('an ask that the agent of a background ask makes hands its outcomes to the session of the ask that it works in, as inputs of that session, and what that agent writes on them reaches the topic whose request it was working on, also across a restart', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     const outer = await askAway(f);
     const release = holdStart(f);
-    const inner = await f.api.call(f.m, 'ask', { agent: 'a2', title: '二审', text: '帮我再看一遍' });
+    const inner = await f.api.run(f.m, 'ask', { agent: 'a2', title: '二审', text: '帮我再看一遍' });
     assert.deepEqual(inner, { topicId: f.store.data.asks[1].id, title: '二审', background: true });
     // The inner ask continues the request of the topic, the first input of the outer ask, whose id is the ask's: taken as the agent asked,
     // while the inner ask still starts, so that it holds when the turn of the outer agent ends before then.
@@ -413,7 +405,7 @@ test('an ask that the agent of a background ask makes hands its outcomes to the 
 });
 
 test('norn task ask --topic with the id of a background ask gives its agent the text, tagged by who sends it, and that sender alone gets its outcome; it is refused while the ask starts, after it ended, for a caller that may not send and from the ask itself', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     const release = holdStart(f);
     await makeBusy(f);
@@ -465,7 +457,7 @@ test('norn task ask --topic with the id of a background ask gives its agent the 
 
     // From the ask itself, and after the ask ended.
     await assert.rejects(
-      f.api.call(f.m, 'continue', { agent: 'a2', topic: id, text: '自言自语' }),
+      f.api.run(f.m, 'continue', { agent: 'a2', topic: id, text: '自言自语' }),
       /不能把消息发给自己所在的话题/,
     );
     await f.sessions.close(id);
@@ -481,7 +473,7 @@ test('norn task ask --topic with the id of a background ask gives its agent the 
 });
 
 test('a background ask goes on across a restart of the control plane: one cut in its start fails as interrupted and tells its asker, one whose session opened before its record said so gives the request once, and a reply that comes after the restart reaches the asker once', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     holdStart(f);
     await makeBusy(f);
@@ -523,7 +515,7 @@ test('a background ask goes on across a restart of the control plane: one cut in
 });
 
 test('what comes back to an asking topic whose session closed opens the topic again on a new session, whose agent gets it with the line in the thread', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     const id = await askAway(f);
     await f.sessions.close(f.t.session!);
@@ -545,7 +537,7 @@ test('what comes back to an asking topic whose session closed opens the topic ag
 });
 
 test('what the agent of an asking topic says on what came back after its task ended still reaches the thread', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     await askAway(f);
     f.tasks.end(f.t.taskId!, 'achieved', '好了');
@@ -568,7 +560,7 @@ test('what the agent of an asking topic says on what came back after its task en
 });
 
 test('the agent of a background ask exits after 2 hours idle and starts again on its conversation for the next input; an ask without activity for 7 days closes, telling the asker of an input that waits, and its workspace is removed once its machine is online; its branch stays taken', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   f.store.data.projects.push({ ...webapp, id: 'web', name: 'web' });
   try {
     const id = await askAway(f, { project: 'webapp' });
@@ -614,10 +606,10 @@ test('the agent of a background ask exits after 2 hours idle and starts again on
 });
 
 test('the agent of a background ask reports with end on its session and lists targets; open, ask in a chat, list, bind, agents, history and waiting are refused with what to do instead', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     const id = await askAway(f);
-    const as = (op: string, fields: object = {}) => f.api.call(f.m, op, { agent: 'a2', ...fields });
+    const as = (op: string, fields: object = {}) => f.api.run(f.m, op, { agent: 'a2', ...fields });
     assert.deepEqual(await as('end', { outcome: 'achieved', reason: '评审完了' }), {
       ask: id,
       outcome: 'achieved',
@@ -639,10 +631,10 @@ test('the agent of a background ask reports with end on its session and lists ta
 });
 
 test('the agent of a background ask may open a topic, list what it opened and ask in a chat, and what comes of them reaches the session of the ask', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     const id = await askAway(f);
-    const as = (op: string, fields: object = {}) => f.api.call(f.m, op, { agent: 'a2', ...fields });
+    const as = (op: string, fields: object = {}) => f.api.run(f.m, op, { agent: 'a2', ...fields });
     const opened = await as('open', { chat: '评审群', title: '修登录', prompt: '把登录修好' });
     const listed = await as('list');
     assert.deepEqual(
@@ -669,7 +661,7 @@ test('the agent of a background ask may open a topic, list what it opened and as
 });
 
 test('background topics of before the update become asks: those in flight fail as interrupted and tell their askers, the others are closed, ready agents are closed, workspaces removed, and a nested asker is a session; a second start changes nothing', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     const now = Date.now();
     const base = {
@@ -739,10 +731,10 @@ test('background topics of before the update become asks: those in flight fail a
 });
 
 test('norn task waiting lists a background ask that has not answered, with its asker, until its outcome came; agents lists the agent of an ask under its id, and history reads its conversation, also after its session is gone', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     const id = await askAway(f);
-    const lines = async () => (await f.api.call(f.m, 'waiting', { agent: 'a1' })).ownerOn.items;
+    const lines = async () => (await f.api.run(f.m, 'waiting', { agent: 'a1' })).ownerOn.items;
     assert.deepEqual(
       (await lines()).map((item) => [item.kind, item.topic, 'askers' in item && item.askers]),
       [['ask', { topicId: id, title: '评审 MR', chat: '' }, [{ topicId: f.t.id, title: f.t.title, chat: '个人助手' }]]],
@@ -788,7 +780,7 @@ test('norn task waiting lists a background ask that has not answered, with its a
 });
 
 test('the console lists a background ask with the title of its asker, how it stands, the report of its session and its times, also once it closed and its session is gone; its conversation is read where its session ran', async () => {
-  const f = await fixture();
+  const f = await askFixture();
   try {
     const id = await askAway(f);
     const viewOf = async () => (await f.asks.view()).find((a) => a.id === id)!;
@@ -797,7 +789,7 @@ test('the console lists a background ask with the title of its asker, how it sta
       [started.title, started.askerTitle, started.bindingId, started.state, started.status],
       ['评审 MR', f.t.title, 'dm', 'open', 'working'],
     );
-    await f.api.call(f.m, 'end', { agent: 'a2', outcome: 'achieved', reason: '评审完了' });
+    await f.api.run(f.m, 'end', { agent: 'a2', outcome: 'achieved', reason: '评审完了' });
     f.agentOf('a2').session = 'ses-2';
     f.endTurn('a2', '结论：通过');
     await f.poll();
@@ -822,13 +814,13 @@ test('the console lists a background ask with the title of its asker, how it sta
 
 test('norn task waiting lists the agent of a background ask that waits in its terminal or on a request as waiting on the owner, naming the background session and what it waits on, until it goes on', async () => {
   const onOwner = async (f: Fixture) => {
-    const view = await f.api.call(f.m, 'waiting', { agent: 'a1' });
+    const view = await f.api.run(f.m, 'waiting', { agent: 'a1' });
     return waitingLines(view, Date.now())
       .split('\n\n')[0]
       .split('\n')
       .filter((line) => line.includes('后台会话'));
   };
-  const f = await fixture();
+  const f = await askFixture();
   try {
     const id = await askAway(f);
     assert.deepEqual(await onOwner(f), []);

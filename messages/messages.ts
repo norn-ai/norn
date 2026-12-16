@@ -1,16 +1,14 @@
-import { publicText, oneOf, isRecord } from '../store/core.ts';
+import { publicText, isRecord } from '../store/core.ts';
 import { sourceCard, draftCard, oversized, links, outgoingText, reasonLimit } from '../feishu/outbound-cards.ts';
 import { topicOfTask } from '../tasks/task-topic.ts';
 import { fits, notice } from '../feishu/message-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
-import { askRefusal } from '../asks/asks.ts';
-import { callerRef } from '../sessions/owners.ts';
 import { ownerChats } from '../topics/owner-chat.ts';
 import type { Store, Call } from '../store/core.ts';
 import type { Judgments, DraftRow } from './draft-judgments.ts';
 import type { App, Machine, Topic, Mention } from '../store/state.ts';
 import type { Topics } from '../topics/topics.ts';
-import type { OwnerLookup } from '../sessions/owners.ts';
+import type { Caller, Commands } from '../capabilities/commands.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Click } from '../feishu/request-cards.ts';
 import type { Address, Attachment, Body, DraftView, DocRole, Receipt } from '../feishu/outbound-cards.ts';
@@ -28,7 +26,7 @@ import type { CardActionResponse } from '@larksuite/channel';
 // send on the draft's card in their direct chat with the bot (see Messages.post): what goes out in the owner's name is theirs to decide, and a click reaches Bridge from Feishu,
 // past the agent. The thread shows all this as an observer of the task's journal (thread-cards): the source cards and the draft cards are drawn
 // from the records, and clicks turn into decisions of the core. The requests come through the client of the agent's machine like those of
-// norn schedule, and the topic is that of the agent's pane (see Topics.caller). Every message sent, and every send that failed, is logged as 消息.
+// norn schedule, and the topic is that of the agent's pane (see Topics.callerTopic). Every message sent, and every send that failed, is logged as 消息.
 // The agent can take back (withdraw) a draft of its topic that still waits for the owner, which ends it as the owner's 不发 does. A draft
 // can carry images and files, which go out after its text, each as a message of its own, and ask for its chat to get access to the docs it
 // links once it is sent; their bytes wait in the outbox (see outbox.ts) until the draft is sent or not sent.
@@ -80,9 +78,7 @@ export type MessageOps = { [K in Op]: { request: MessageRequest; answer: Answers
 // is the clock; prefix says whether the text of a draft goes out behind the agent prefix (see agentPrefixFrom).
 type Deps = {
   tasks: Tasks;
-  topics: Pick<Topics, 'caller' | 'queue' | 'task' | 'openedByOwner' | 'post' | 'tell' | 'residentSessions'>;
-  // Who holds an agent (see sessions/owners.ts).
-  ownerOf: OwnerLookup;
+  topics: Pick<Topics, 'callerTopic' | 'queue' | 'task' | 'openedByOwner' | 'post' | 'tell' | 'residentSessions'>;
   judgments: Judgments;
   judge?: { timeoutMs: number };
   app: (id: string) => App;
@@ -243,15 +239,14 @@ export class Messages {
     this.posting = new Set();
     deps.tasks.observe('thread-cards', (r) => this.view(r));
   }
-  // Request op of the agent agent on machine m, the machine whose client passed the request on:
-  // op is one of ops, done for the agent's topic. Resolves to what the agent reads, and rejects with what to tell it.
-  async call(m: Machine, op: string, request: unknown): Promise<Answers[Op]> {
-    if (!oneOf(ops, op)) throw Error('未知的操作：' + op);
-    if (!isRecord(request)) throw Error('请求内容无效');
-    // The agent of a background ask has no thread for the cards of its drafts.
-    if (this.deps.ownerOf(m.id, callerRef(m, request, 'norn message'))?.kind === 'ask')
-      throw askRefusal('norn message');
-    const t = await this.deps.topics.caller(m, request, 'norn message');
+  // Registers the operations of norn message, for the agents of sessions; each is done for the topic of the agent.
+  register(commands: Commands) {
+    for (const op of ops)
+      commands.register('messages', op, { needs: 'session', run: (caller, body) => this.call(caller, op, body) });
+  }
+  // Request op of caller, done for the topic of its agent. Resolves to what the agent reads, and rejects with what to tell it.
+  async call(caller: Caller, op: Op, request: Record<string, unknown>): Promise<Answers[Op]> {
+    const t = this.deps.topics.callerTopic(caller, 'norn message');
     const owner = this.deps.owner();
     if (!owner) throw Error(`${noChannel}：请所有者在一台机器的客户端配置里加上 ownerChannel`);
     // One operation at a time in a topic also keeps its task from being made twice.

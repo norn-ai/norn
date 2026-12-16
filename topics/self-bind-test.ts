@@ -2,13 +2,14 @@ import test from 'node:test';
 import { Store } from '../store/core.ts';
 import { card } from '../feishu/request-cards.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
+import { identify } from '../capabilities/commands.ts';
 import { allowed, assert, notice, refOf, selfBindFixture } from '../testing/fixtures.ts';
 const claudeChoice = { machine: 'm', agent: 'w2:p1', kind: 'claude', name: 'review', session: 's-claude' },
   codexChoice = { machine: 'm', agent: 'w2:p2', kind: 'codex' };
 test('norn task chats lists the bound chats with their kind and whether they are enabled, for any agent of a pane on a connected machine', async () => {
   const f = await selfBindFixture();
   try {
-    assert.deepEqual(await f.api.call(f.m, 'chats', { agent: 'w2:p1' }), {
+    assert.deepEqual(await f.api.run(f.m, 'chats', { agent: 'w2:p1' }), {
       chats: [
         { name: '个人助手', chatType: 'group', enabled: true },
         { name: '私聊', chatType: 'p2p', enabled: true },
@@ -17,7 +18,7 @@ test('norn task chats lists the bound chats with their kind and whether they are
         { name: '同名群', chatType: 'group', enabled: true },
       ],
     });
-    await assert.rejects(f.api.call(f.m, 'chats', {}), /缺少 Agent 的引用/);
+    await assert.rejects(f.api.run(f.m, 'chats', {}), /缺少 Agent 的引用/);
   } finally {
     f.close();
   }
@@ -60,7 +61,7 @@ test('norn task bind posts the root through the bot, turns on remote answers and
       ],
     );
     // The pane is held now: norn task and norn message find the topic by it, and /release ends it like any adopted topic.
-    assert.equal((await f.topics.caller(f.m, { agent: 'w2:p1' }, 'norn task')).id, id);
+    assert.equal(f.topics.topicOf(identify(f.sessions, f.m, 'w2:p1'))?.id, id);
     await f.send({ messageId: 'om_rel', rootId: 'om_root_1', content: '/release' });
     assert.equal(t.state, 'closed');
     assert.deepEqual(f.rt.calls.at(-1), ['release', { agent: 'w2:p1' }]);
@@ -113,7 +114,7 @@ test('norn task bind refuses with a reason the agent can act on, and changes not
     for (const request of [{ title: undefined }, { title: '  ' }, { title: 7 }])
       await assert.rejects(f.bind(request), /需要 title/);
     await assert.rejects(f.bind({ agent: undefined }), /缺少 Agent 的引用/);
-    await assert.rejects(f.api.call(f.m, 'bind', null), /请求内容无效/);
+    await assert.rejects(f.api.run(f.m, 'bind', null), /请求内容无效/);
     await assert.rejects(f.bind({ agent: 'a1' }), /已经属于一个飞书话题.*不用再绑定/);
     await assert.rejects(f.bind({ agent: 'w2:p3' }), /不是能绑定的 Agent/);
     await assert.rejects(f.bind({ agent: 'w9:p9' }), /不是能绑定的 Agent/);
@@ -138,7 +139,7 @@ test('norn task bind where the bot cannot post leaves no topic, does not take th
     await assert.rejects(f.bind({}), /机器人未能在这个聊天里发消息：机器人不在群里/);
     assert.equal(f.store.data.topics.length, before);
     assert.equal(f.rt.agents.find((a) => a.ref === 'w2:p1')!.claimed, false);
-    assert.equal(f.topics.deps.ownerOf('m', 'w2:p1'), undefined);
+    assert.deepEqual(f.sessions.caller('m', 'w2:p1'), { agent: { machine: 'm', ref: 'w2:p1' } });
     f.post.failing = null;
     assert.equal((await f.bind({})).rootMessageId, 'om_root_1');
   } finally {

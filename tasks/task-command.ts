@@ -15,9 +15,9 @@ import type {
   ContinueRequest,
   ContinueAnswer,
   ChatsAnswer,
-  ChatEntry,
   EndAnswer,
 } from './agent-tasks.ts';
+import type { ChatEntry } from '../topics/chats.ts';
 import type { AgentsAnswer, HistoryAnswer } from './agent-history.ts';
 import { waitingLines } from './waiting-lines.ts';
 // norn task, the command line through which the agent of a Feishu topic ends the task of its topic, and the agent of a run of an automation
@@ -157,6 +157,8 @@ Agent 通过它和 Bridge 的飞书话题打交道。命令只连本机的 Bridg
 出错时：
   连不上本机的 Bridge 客户端、本机的 Bridge 客户端没有连上控制面：这台机器的客户端没有运行或者没有连上 Bridge。告诉所有者，不要反复重试。
   没有权限连接本机的 Bridge 客户端，或者 Operation not permitted：命令在 Agent 的沙箱里被拦住了，按所在工具的方式申请在沙箱外运行这一条命令。
+  这个 Agent 不属于 Bridge 的任何会话：你不在 Bridge 开的飞书话题、后台会话或运行里，例如在所有者的终端里。end 没有任务要结束，跳过即可，
+    不用告诉所有者；list、waiting 没有能给你的；ask、ask --topic 要先用 bind 绑定一个话题，回复才有地方交给你。不要用 --agent 换成别的 Agent 绕过。
   这个 Agent 不属于任何进行中的飞书话题或自动化任务运行（end）：既不在 Bridge 的飞书话题里，也不在自动化任务的独立运行里，没有任务要结束，
     跳过即可，不用告诉所有者；不要用 --agent 换成别的 Agent 绕过。要在飞书里跟进这件事，先用 bind 绑定一个话题。
   还有草稿在等所有者确认（end）：草稿处理完之前不能以完成结束。等所有者处理，或者所有者说不要了就用 --dropped。

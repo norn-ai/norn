@@ -15,11 +15,12 @@ import { Attachments } from './attachments.ts';
 import { ThreadContext, bareMentionText, bareMentionTitle } from './thread-context.ts';
 import { RequestCards } from './request-cards.ts';
 import { Adoption } from './adoption.ts';
+import { Chats } from './chats.ts';
 import { ResidentSessions } from './resident-sessions.ts';
-import { Lifecycle, idleExitMs, pendingOf } from './lifecycle.ts';
+import { Lifecycle, idleExitMs, pendingOf, sameConsumer } from './lifecycle.ts';
 import { TopicEvents, failedLine } from './topic-events.ts';
-import { callerRef } from '../sessions/owners.ts';
-import type { Owner, OwnerLookup } from '../sessions/owners.ts';
+import { sessionOf } from './topic-detail.ts';
+import { taskWords } from './opened-topics.ts';
 import type { Message, Inbound, TopicFields } from './inbound.ts';
 import type { Store } from '../store/core.ts';
 import type { MachineFiles } from '../capabilities/machine-files.ts';
@@ -27,6 +28,7 @@ import type { MachineAgents } from '../capabilities/machine-agents.ts';
 import type { AgentSpecs } from '../capabilities/agent-spec.ts';
 import type { Workspaces } from '../capabilities/workspaces.ts';
 import type { Sessions } from '../sessions/sessions.ts';
+import type { Caller, Commands } from '../capabilities/commands.ts';
 import type {
   Consumer,
   ExternalConsumer,
@@ -60,6 +62,10 @@ const askerTagOf = (fromAsker: true | { title: string }) =>
   fromAsker === true ? askerTag : otherAgentTag(fromAsker.title);
 // How many of the messages that the resident posted it keeps, to know a reply to one of them (see post).
 const postedLimit = 500;
+// What norn task bind tells the agent of a topic, and what norn task end tells the resident agent of a direct chat (see register).
+const boundRefusal = '这个 Agent 已经属于一个飞书话题，不用再绑定';
+const residentEndRefusal =
+  '常驻 Agent 的会话不用结束任务：每天 04:00 会自动换新会话。这一件事做完了，直接回复所有者就行。';
 // How many notices to the owners a topic keeps, to know a reply to one of them (see keepOwnerNotice).
 const noticesKept = 50;
 // The messages that msg replies to: the one it quotes and the root of its thread.
@@ -110,7 +116,7 @@ export type TopicSessions = Pick<
   | 'answer'
   | 'get'
   | 'list'
-  | 'holding'
+  | 'caller'
   | 'asConsumer'
   | 'renew'
   | 'withdraw'
@@ -160,7 +166,6 @@ export type TopicsDeps = Pick<
   machine: (id: string) => Machine;
   online: (m: Machine) => boolean;
   app: (id: string) => App;
-  ownerOf: OwnerLookup;
   waiting: () => Promise<WaitingView>;
   findScheduleMessage?: (
     bindingId: string,
@@ -180,6 +185,8 @@ export class Topics {
   readonly threadContext: ThreadContext;
   readonly requestCards: RequestCards;
   readonly adoption: Adoption;
+  // The chats of the bindings, as the commands of agents name and reach them.
+  readonly chats: Chats;
   readonly residentSessions: ResidentSessions;
   readonly lifecycle: Lifecycle;
   readonly events: TopicEvents;
@@ -239,6 +246,7 @@ export class Topics {
     });
     this.lifecycle = new Lifecycle({ store, topics: this });
     this.adoption = new Adoption({ store, topics: this });
+    this.chats = new Chats(store);
     this.residentSessions = new ResidentSessions({ store, topics: this });
     this.events = new TopicEvents({ store, topics: this });
   }
@@ -894,29 +902,63 @@ export class Topics {
     }
   }
 
-  // The topics' answer to who holds the agent with reference ref on machine machineId (see sessions/owners.ts): the topic whose session holds
-  // it, by the session's labels.
-  holding(machineId: string, ref: string): Owner | undefined {
-    const held = this.deps.sessions.holding(machineId, ref);
-    if (held?.labels.plugin !== pluginLabel || !held.labels.topic) return undefined;
-    return { kind: 'topic', topicId: held.labels.topic };
+  // Whether caller, the agent of a command (see capabilities/commands.ts), is held by the session of a topic, by the session's labels.
+  holds(caller: Pick<Caller, 'labels'>) {
+    return caller.labels?.plugin === pluginLabel && Boolean(caller.labels.topic);
   }
 
-  // The open topic that owner names, or nothing: owner is no topic, or its topic has no session.
-  topicOf(owner: Owner | undefined) {
-    if (owner?.kind !== 'topic') return undefined;
-    return this.store.data.topics.find((x) => x.id === owner.topicId && x.state === 'open' && !x.going);
+  // The open topic whose session holds caller's agent, or nothing: the caller is held by no session of a topic, or that topic has ended.
+  topicOf(caller: Pick<Caller, 'labels'>) {
+    if (!this.holds(caller)) return undefined;
+    return this.store.data.topics.find((x) => x.id === caller.labels!.topic && x.state === 'open' && !x.going);
   }
 
-  // The topic of the agent that a request of an agent command names (see callerRef). Rejects with what to tell the agent, naming command;
-  // with the code no_topic when no open topic holds the agent.
-  caller(m: Machine, request: { agent?: unknown }, command: string) {
-    const t = this.topicOf(this.deps.ownerOf(m.id, callerRef(m, request, command)));
+  // The open topic of caller, for command, which only the agent of a topic may run. Throws with what to tell the agent, naming command; with
+  // the code no_topic when no open topic holds the agent.
+  callerTopic(caller: Pick<Caller, 'labels'>, command: string) {
+    const t = this.topicOf(caller);
     if (!t)
       throw Object.assign(Error(`这个 Agent 不属于任何进行中的飞书话题：${command} 只能由飞书话题里的 Agent 运行`), {
         code: 'no_topic',
       });
     return t;
+  }
+
+  // The topics' rules for commands that other modules register, for the agents of topics: such an agent cannot bind itself to another topic,
+  // and the resident agent of a direct chat has no task to end. Its conversation with the owner goes on in a new context every day by
+  // itself (see ResidentSessions), and a task that ended would refuse the replies of its later turns.
+  register(commands: Commands) {
+    commands.guard('tasks', (caller) => (this.holds(caller) ? boundRefusal : undefined), ['bind']);
+    commands.guard('tasks', (caller) => (this.topicOf(caller)?.resident ? residentEndRefusal : undefined), ['end']);
+  }
+
+  // Whether consumer follows the replies of topic t, as the agent that asked it in a chat does (see AgentTasks.ask).
+  followsReplies(t: Topic, consumer: Consumer) {
+    return Boolean(t.subscribers?.some((s) => sameConsumer(s.consumer, consumer) && s.types.includes('reply')));
+  }
+
+  // Topic t as norn task agents describes the topic of an agent: its title, the name of its chat, its id, and how its task stands in words,
+  // which is empty for a topic without a task, such as a session of the resident agent.
+  described(t: Topic) {
+    const chat = this.store.data.bindings.find((b) => b.id === t.bindingId)?.name ?? '';
+    return { title: t.title, chat, topicId: t.id, task: this.#taskWords(t) };
+  }
+
+  #taskWords(t: Topic) {
+    if (!t.taskId) return '';
+    try {
+      return taskWords[this.deps.tasks.get(t.taskId).state];
+    } catch {
+      return '';
+    }
+  }
+
+  // Where the conversation of the agent of topic t is read, for norn task history: the machine, the kind of agent, the conversation of its
+  // session or the one it kept once it ended (see conversationOf), and the directory.
+  async transcriptOf(t: Topic) {
+    const config = this.store.data.agentConfigs.find((c) => c.id === t.agentConfigId);
+    const { kind, sessionId } = sessionOf(t, await this.conversationOf(t), config?.kind);
+    return { machineId: t.machineId, kind, conversation: sessionId, cwd: t.cwd };
   }
 
   // The topic whose session is session: the topic of its label, or nothing for a session of another plugin.

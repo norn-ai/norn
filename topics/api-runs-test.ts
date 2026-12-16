@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { ApiRuns } from './api-runs.ts';
 import { ApiRunRecords } from './api-run-records.ts';
+import { identify } from '../capabilities/commands.ts';
 import { assert, coded, topicFixture } from '../testing/fixtures.ts';
 import type { ClientApi } from '../machines/link.ts';
 import type { ApiRun } from '../store/state.ts';
@@ -102,6 +103,8 @@ async function submit(f: Fixture, body: Record<string, unknown> = {}) {
   await f.settle();
   return submitted;
 }
+// Whether a run holds the agent ref of the fixture's machine, so that the agent is not adopted or taken for another.
+const holds = (f: Fixture, ref: string) => f.runs.holds(identify(f.sessions, f.m, ref));
 const closed = (f: Fixture) => f.rt.calls.filter((c) => c[0] === 'close').map((c) => c[1].agent);
 const prompts = (f: Fixture) => f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text);
 const stored = (f: Fixture, id?: string): ApiRun => f.records().find(id ?? f.runs.list({}).runs.at(-1)!.id)!;
@@ -571,7 +574,7 @@ test('a run that is done while the control plane restarts in the middle of closi
     await f.poll();
     assert.deepEqual([f.runs.get(id).state, f.runs.get(id).reply], ['done', '做完了']);
     assert.deepEqual([f.rt.agents.length, f.dropped.length], [0, 1]);
-    assert.equal(f.runs.holding('m', 'a1'), undefined);
+    assert.equal(holds(f, 'a1'), false);
     await f.runs.conversation(id, 5);
     assert.equal(f.transcripts[0][1].sessionId, 'sess-a1');
   } finally {
@@ -598,7 +601,7 @@ test('a run that times out while its agent does not take the prompt, with a rest
     await f.poll();
     assert.deepEqual(outcome(f, id), ['failed', 'timeout', '运行超过 10 秒超时，已中止']);
     assert.deepEqual([f.rt.agents.length, f.dropped.length], [0, 1]);
-    assert.equal(f.runs.holding('m', 'a1'), undefined);
+    assert.equal(holds(f, 'a1'), false);
     assert.deepEqual(prompts(f), ['按要求处理这一段']);
   } finally {
     f.close();
@@ -638,11 +641,14 @@ test('a run holds its agent until it ends, so that the agent is not adopted or t
   const f = runFixture();
   try {
     const { id } = await submit(f);
-    assert.deepEqual(f.runs.holding('m', 'a1'), { kind: 'api-run', runId: id });
-    assert.equal(f.runs.holding('m', 'a2'), undefined);
+    const { session } = f.sessions.caller('m', 'a1') as { session: string };
+    assert.deepEqual(
+      [holds(f, 'a1'), holds(f, 'a2'), (await f.sessions.get(session)).spec.labels?.run],
+      [true, false, id],
+    );
     f.finish('好了');
     await f.poll();
-    assert.equal(f.runs.holding('m', 'a1'), undefined);
+    assert.equal(holds(f, 'a1'), false);
   } finally {
     f.close();
   }

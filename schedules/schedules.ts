@@ -20,7 +20,7 @@ import {
   restartFailedReason,
 } from '../topics/independent-run.ts';
 import type { Store } from '../store/core.ts';
-import type { Owner } from '../sessions/owners.ts';
+import type { Caller } from '../capabilities/commands.ts';
 import type { Sessions } from '../sessions/sessions.ts';
 import type { SessionEvent, SessionEventType } from '../sessions/session-types.ts';
 import type {
@@ -199,6 +199,8 @@ function runPrompt(s: Schedule, b: Binding, n: number, due: number, options: Run
 }
 
 // A schedule as list returns it: without its runs, active and releasing runs, sent buffer or message queue, with the time of its next run.
+// A run of a schedule, by the id of the schedule and the number of the run, as the labels of its session name it (see runOf).
+export type ScheduleRun = { scheduleId: string; run: number };
 export type Listed = Omit<Schedule, 'runs' | 'active' | 'releasing' | 'sent' | 'pendingMessages' | 'seenMessageIds'> & {
   next: number | null;
 };
@@ -218,10 +220,7 @@ type Asked = {
 
 type Deps = {
   topics: Pick<Topics, 'find' | 'statusOf' | 'takesInput' | 'promptRun' | 'notify' | 'post' | 'keepOwnerNotice'>;
-  sessions: Pick<
-    Sessions,
-    'open' | 'subscribe' | 'send' | 'close' | 'consume' | 'forget' | 'list' | 'holding' | 'settled'
-  >;
+  sessions: Pick<Sessions, 'open' | 'subscribe' | 'send' | 'close' | 'consume' | 'forget' | 'list' | 'settled'>;
   agents: Pick<AgentSpecs, 'agentSpec' | 'removeWorkspace'>;
   // The record of the workspaces of the capability layer, where routing reserves the branch of a run, and which forgets the workspace of a
   // run that never prepared one.
@@ -706,26 +705,25 @@ export class Schedules {
     });
   }
 
-  // The schedules' answer to who holds the agent with reference ref on machine machineId (see sessions/owners.ts): the run of a schedule
-  // whose session holds it, by the session's labels; or nothing. A session that a run closed holds its agent until the agent is closed, and
-  // then activeRun finds no run.
-  holding(machineId: string, ref: string): Owner | undefined {
-    const held = this.sessions.holding(machineId, ref);
-    if (held?.labels.plugin !== pluginLabel || !held.labels.schedule || !held.labels.run) return undefined;
-    return { kind: 'schedule-run', scheduleId: held.labels.schedule, run: Number(held.labels.run) };
+  // The run of a schedule whose session holds caller's agent (see capabilities/commands.ts), by the session's labels; or nothing. A session
+  // that a run closed holds its agent until the agent is closed, and then activeRun finds no run.
+  runOf(caller: Pick<Caller, 'labels'>): ScheduleRun | undefined {
+    const labels = caller.labels;
+    if (labels?.plugin !== pluginLabel || !labels.schedule || !labels.run) return undefined;
+    return { scheduleId: labels.schedule, run: Number(labels.run) };
   }
 
-  // norn task bind from the agent of a run, which owner names (see AgentTasks.bind): link hands the run's session and its workspace to a
+  // norn task bind from the agent of run (see AgentTasks.bind): link hands the run's session and its workspace to a
   // topic (see Topics.takeOver) and resolves to it. All of it runs in the schedule's queue, so that nothing ends the run in between, such as
   // its timeout: while the run is active, link runs, and the run is then done in that topic, which owns the session and the workspace from
   // then on (see endRun). A run that is over, also one whose session is still closing its agent, refuses without calling link, since that
   // agent is about to be closed. Resolves to the topic once the run is handed over.
   handOver<T extends { id: string; title: string }>(
-    owner: Extract<Owner, { kind: 'schedule-run' }>,
+    run: ScheduleRun,
     link: (run: Omit<TakeOver, 'title'>) => Promise<T>,
   ): Promise<T> {
-    const handed = enqueue(this.queues, owner.scheduleId, async () => {
-      const s = this.activeRun(owner);
+    const handed = enqueue(this.queues, run.scheduleId, async () => {
+      const s = this.#active(run);
       const active = s?.active;
       if (!s || !active?.session) throw Error(runOverText);
       const topic = await link({ session: active.session, workspace: this.#workspaceOf(s, active) });
@@ -764,16 +762,21 @@ export class Schedules {
     return undefined;
   }
 
-  // The schedule whose active run owner names, or nothing: owner is no run of a schedule, or that run has ended.
-  activeRun(owner: Owner | undefined): Schedule | undefined {
-    if (owner?.kind !== 'schedule-run') return undefined;
-    const s = this.store.data.schedules.find((x) => x.id === owner.scheduleId && !x.going);
-    return s?.active?.n === owner.run ? s : undefined;
+  // The schedule whose active run holds caller's agent, or nothing: the caller is held by no run of a schedule, or that run has ended.
+  activeRun(caller: Pick<Caller, 'labels'>): Schedule | undefined {
+    const run = this.runOf(caller);
+    return run && this.#active(run);
   }
 
-  // norn schedule send: posts text as the bot into the bound chat of the active run that owner, the holder of the calling agent (see
-  // sessions/owners.ts), names. Only the agent of such a run may send.
-  async sendFromRun(owner: Owner | undefined, rawText: unknown): Promise<{ chat: string; messageIds: string[] }> {
+  // The schedule whose active run is run, or nothing once that run has ended.
+  #active(run: ScheduleRun): Schedule | undefined {
+    const s = this.store.data.schedules.find((x) => x.id === run.scheduleId && !x.going);
+    return s?.active?.n === run.run ? s : undefined;
+  }
+
+  // norn schedule send: posts text as the bot into the bound chat of the active run that holds caller's agent. Only the agent of such a run
+  // may send.
+  async sendFromRun(caller: Pick<Caller, 'labels'>, rawText: unknown): Promise<{ chat: string; messageIds: string[] }> {
     if (typeof rawText !== 'string' || !rawText.trim()) {
       throw Error('消息正文不能为空');
     }
@@ -781,7 +784,7 @@ export class Schedules {
     if (body.length > promptLimit) {
       throw Error(`消息正文超过 ${promptLimit} 个字符，请缩短后再发送`);
     }
-    const s = this.activeRun(owner);
+    const s = this.activeRun(caller);
     if (!s?.active) {
       throw Error(
         '当前 Agent 不是正在运行的独立定时任务：只有在定时任务独立运行时才能用 norn schedule send 往绑定的聊天发消息',
@@ -934,7 +937,7 @@ export class Schedules {
       const spec = await this.agents.agentSpec(config, placement);
       active.cwd = spec.start.cwd;
       this.store.save();
-      const labels = { plugin: pluginLabel, schedule: s.id, run: String(n), agentConfig: config.id };
+      const labels = { plugin: pluginLabel, schedule: s.id, run: String(n) };
       ({ session } = await this.sessions.open({ title, labels, agent: spec }));
     } catch (e) {
       // A machine that is offline says so itself, in words that name it.
