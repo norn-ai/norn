@@ -103,14 +103,14 @@
 
 控制面的状态目录只能从 `norn-ebdfd59e95ee` 或者更新的发布版更新上来。更早的发布版写的状态，由 `norn-ebdfd59e95ee` 在启动时迁移：把话题、自动化任务的运行、后台话题和接口运行的记录迁到会话层上，把旧的绑定迁成项目和 Agent 配置。之后的发布版不再带这些迁移，也不再带只给它们用的过渡代码。
 
-所以控制面每次启动、在状态目录里写任何东西之前，先检查状态是不是更早的发布版写的（`refuseOlderState`，在 `store/migration.ts`）：状态文件和 `tasks.db` 里有只有那些发布版才写的形状时，控制面不启动，标准错误里写「状态目录来自更早的发布版：先更新到 norn-ebdfd59e95ee，再更新到这个发布版」，以非 0 退出。更新时这发生在启动器的试运行里，启动器回到原来的发布版（见上面「启动器」），状态目录没有被动过，原来的发布版照常启动。这时先 `norn update --to ebdfd59e95ee`，等它启动、迁移完，再更新到要的发布版。
+所以控制面每次启动、在状态目录里写任何东西之前，先检查状态是不是更早的发布版写的（`refuseOlderState`，在 `store/migration.ts`）：状态文件和 `tasks.db` 里有只有那些发布版才写的形状时，控制面不启动，标准错误里写「状态目录来自更早的发布版：先更新到 norn-ebdfd59e95ee，再更新到这个发布版。找到：<每一处>」，以非 0 退出。「找到」后面逐条写出认出的形状在哪里，用分号隔开，例如「话题 <话题 ID> 的 adoptRef；residentInboxes 里的 1 个收件箱」，更新的人据此知道要处理哪些记录。更新时这发生在启动器的试运行里，启动器回到原来的发布版（见上面「启动器」），状态目录没有被动过，原来的发布版照常启动。这时先 `norn update --to ebdfd59e95ee`，等它启动、迁移完，再更新到要的发布版。
 
 检查认的形状，就是那些迁移各自认的：
 
 - 机器带着连接方式、地址、端口、Herdr 路径（`type`、`host`、`port`、`binary`）或者 Herdr session（`session`）；
 - 绑定带着机器、目录和 Agent 类型（`machineId`、`cwd`、`kind`），带着各机器上的 Herdr 工作区（`workspaces`），或者带着自己的 Agent 配置（`defaultAgentConfigId`），以及状态文件顶层的 `lastAgentConfigId`；
 - 话题带着 Herdr 的 pane、工作区或 tab（`paneId`、`workspaceId`、`tabId`），自己跟踪 Agent（`agentName`），或者是 `norn-ebdfd59e95ee` 的迁移留下、还等着重新接管 Agent 的接管话题（`adoptRef`）：`norn-ebdfd59e95ee` 在那台机器的客户端连上时接管它；
-- 定时任务或者待确认的定时任务卡片是 `new` 模式，进行中的独立运行自己跟踪 Agent（`active` 里有 `agent` 或 `agentName`）；
+- 定时任务或者待确认的定时任务卡片是 `new` 模式，进行中的独立运行自己跟踪 Agent（`active` 里有 `agent` 或 `agentName`），或者 `releasing` 里还有话题跑在会话层之前交给话题的运行，它的会话要以放开的方式结束（`release`），`norn-ebdfd59e95ee` 已经不写这个字段；
 - 后台会话记的提请求方是话题 ID（`{ topic }`）；
 - 私聊的收件箱（`residentInboxes`）里还有东西；
 - `tasks.db` 的 `api_runs` 表还有会话层之前的列 `agent_name`。
@@ -118,6 +118,7 @@
 `norn-ebdfd59e95ee` 之后、更早的发布版留下但没有发布版再读的东西，在启动时去掉：自动化任务进行中的运行和后台会话上记读到哪里的 `cursor`、话题上的 `conversationLost`（迁移丢掉对话时，留给线程在下次启动时说一句），以及 `api_runs` 表的 `cursor` 列；`residentInboxes` 不再加载，下一次保存就不在状态文件里了。去掉 `api_runs` 的 `cursor` 列之后，`norn-ebdfd59e95ee` 读不了这张表，回滚要用备份（见下面「回滚」）。
 
 以后的发布版要去掉别的迁移时，同样把迁移认的形状加进这个检查，并在这里写下新的最早能更新上来的发布版。
+
 
 ## 机器跟着控制面
 

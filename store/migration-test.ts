@@ -404,38 +404,80 @@ const currentState = {
   residentInboxes: [],
 };
 
-test('the start check refuses a state directory that a release before norn-ebdfd59e95ee wrote, with the release to update to first, and writes nothing there; a state of the releases since passes, and so does a directory without a state', () => {
+test('the start check refuses a state directory that a release before norn-ebdfd59e95ee wrote, with the release to update to first and what it found, and writes nothing there; a state of the releases since passes, and so does a directory without a state', () => {
   const machine = currentState.machines[0];
   const binding = currentState.bindings[0];
   const topic = currentState.topics[0];
   const schedule = currentState.schedules[0];
-  const older: [string, object, string[]?][] = [
-    ['a machine reached over SSH', { machines: [{ ...machine, type: 'ssh', host: 'machine-a.example', port: 22 }] }],
-    ['a machine with the path of its herdr', { machines: [{ ...machine, binary: '~/.local/bin/herdr' }] }],
-    ['a machine that names its herdr session', { machines: [{ ...machine, session: 'default' }] }],
+  // Each shape, the state that has it, what the refusal names, and the columns of the table of the runs through the interface, if any.
+  const older: [string, object, string, string[]?][] = [
+    [
+      'a machine reached over SSH',
+      { machines: [{ ...machine, type: 'ssh', host: 'machine-a.example', port: 22 }] },
+      '机器 m 的 type、host、port',
+    ],
+    [
+      'a machine with the path of its herdr',
+      { machines: [{ ...machine, binary: '~/.local/bin/herdr' }] },
+      '机器 m 的 binary',
+    ],
+    ['a machine that names its herdr session', { machines: [{ ...machine, session: 'default' }] }, '机器 m 的 session'],
     [
       'a binding with the machine, directory and kind of its topics',
       { bindings: [{ ...binding, machineId: 'm', cwd: '~/code/app', kind: 'claude' }] },
+      `会话绑定 ${binding.id} 的 cwd、kind、machineId`,
     ],
-    ['a binding with the herdr workspaces of its topics', { bindings: [{ ...binding, workspaces: { m: 'w1' } }] }],
+    [
+      'a binding with the herdr workspaces of its topics',
+      { bindings: [{ ...binding, workspaces: { m: 'w1' } }] },
+      `会话绑定 ${binding.id} 的 workspaces`,
+    ],
     [
       'a binding with its own agent configuration',
       { bindings: [{ ...binding, defaultAgentConfigId: routeConfig.id }] },
+      `会话绑定 ${binding.id} 的 defaultAgentConfigId`,
     ],
-    ['the agent configuration of the latest binding', { lastAgentConfigId: routeConfig.id }],
-    ['a topic that names the herdr pane of its agent', { topics: [{ ...topic, paneId: 'w1:p1', tabId: 'w1:t1' }] }],
-    ['a topic that follows its agent itself', { topics: [{ ...topic, agent: 'w1:p1', agentName: 'feishu-t1' }] }],
-    ['an adopted topic whose agent waits to be taken over again', { topics: [{ ...topic, adoptRef: 'w1:p1' }] }],
-    ['a schedule of mode new', { schedules: [{ ...schedule, mode: 'new' }] }],
+    [
+      'the agent configuration of the latest binding',
+      { lastAgentConfigId: routeConfig.id },
+      'state.json 的 lastAgentConfigId',
+    ],
+    [
+      'a topic that names the herdr pane of its agent',
+      { topics: [{ ...topic, paneId: 'w1:p1', tabId: 'w1:t1' }] },
+      '话题 t1 的 paneId、tabId',
+    ],
+    [
+      'a topic that follows its agent itself',
+      { topics: [{ ...topic, agent: 'w1:p1', agentName: 'feishu-t1' }] },
+      '话题 t1 的 agentName',
+    ],
+    [
+      'an adopted topic whose agent waits to be taken over again',
+      { topics: [{ ...topic, adoptRef: 'w1:p1' }] },
+      '话题 t1 的 adoptRef',
+    ],
+    ['a schedule of mode new', { schedules: [{ ...schedule, mode: 'new' }] }, '定时任务 s1 的 mode new'],
     [
       'a proposal of a schedule of mode new',
       { topics: [{ ...topic, proposal: { ...topic.proposal, fields: { ...topic.proposal.fields, mode: 'new' } } }] },
+      '话题 t1 的定时任务提议的 mode new',
     ],
     [
       'an active run that follows its agent itself',
       { schedules: [{ ...schedule, active: { ...schedule.active, agent: 'w1:p2', agentName: 'schedule-s1' } }] },
+      '定时任务 s1 的 active 的 agent、agentName',
     ],
-    ['a background ask that a topic asked by its id', { asks: [{ ...currentState.asks[0], asker: { topic: 't1' } }] }],
+    [
+      'a run that went to a topic before topics ran on sessions, whose session is still to be let go of',
+      { schedules: [{ ...schedule, releasing: [{ n: 1, machineId: 'm', session: 's1:1', release: true }] }] },
+      '定时任务 s1 的 releasing 里第 1 次运行的 release',
+    ],
+    [
+      'a background ask that a topic asked by its id',
+      { asks: [{ ...currentState.asks[0], asker: { topic: 't1' } }] },
+      '后台会话 k1 按话题 ID 记下的提请求方',
+    ],
     [
       'what waited for a resident in the inbox of its chat',
       {
@@ -443,16 +485,33 @@ test('the start check refuses a state directory that a release before norn-ebdfd
           { bindingId: route.id, items: [{ kind: 'notice', id: 'n1', at: 1, text: '周报' }], seen: [] },
         ],
       },
+      'residentInboxes 里的 1 个收件箱',
     ],
-    ['runs through the interface that follow their agents themselves', {}, ['id', 'agent', 'agent_name', 'state']],
+    [
+      'runs through the interface that follow their agents themselves',
+      {},
+      'tasks.db 的 api_runs 表的 agent_name 列',
+      ['id', 'agent', 'agent_name', 'state'],
+    ],
+    [
+      'several shapes at once',
+      {
+        topics: [
+          { ...topic, adoptRef: 'w1:p1' },
+          { ...topic, id: 't2', adoptRef: 'w1:p3' },
+        ],
+        lastAgentConfigId: 'c',
+      },
+      'state.json 的 lastAgentConfigId；话题 t1 的 adoptRef；话题 t2 的 adoptRef',
+    ],
   ];
   const dirs: string[] = [];
   try {
-    for (const [shape, change, apiRunColumns] of older) {
+    for (const [shape, change, found, apiRunColumns] of older) {
       const dir = stateDirectory({ ...currentState, ...change }, apiRunColumns);
       dirs.push(dir);
       const before = filesOf(dir);
-      assert.throws(() => refuseOlderState(dir), { message: olderRefusal }, shape);
+      assert.throws(() => refuseOlderState(dir), { message: `${olderRefusal}。找到：${found}` }, shape);
       assert.deepEqual(filesOf(dir), before, shape);
     }
     const current = stateDirectory(currentState, ['id', 'session', 'conversation', 'state']);

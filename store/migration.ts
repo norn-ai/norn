@@ -20,56 +20,79 @@ export const minimumRelease = 'norn-ebdfd59e95ee';
 
 // Refuses the state directory dir when a release before minimumRelease wrote it: one of the shapes that only those releases wrote, or that
 // the migration of minimumRelease left for minimumRelease to finish, is in its state file or in the database of the task core. The
-// migrations of those shapes went with this release, so such a state goes through minimumRelease first, which migrates it. The check reads the files as they are, and writes nothing: the release that the
-// launcher goes back to then starts on the state as it was. A directory without a state file or a database passes.
+// migrations of those shapes went with this release, so such a state goes through minimumRelease first, which migrates it. The refusal
+// names each shape that it found and where, so that whoever updates can tell which records minimumRelease still has to finish (see
+// docs/releases.md). The check reads the files as they are, and writes nothing: the release that the launcher goes back to then starts on
+// the state as it was. A directory without a state file or a database passes.
 export function refuseOlderState(dir: string) {
   const file = path.join(dir, 'state.json');
   const saved = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
-  if (olderState(saved) || olderApiRuns(path.join(dir, 'tasks.db')))
-    throw Error(`状态目录来自更早的发布版：先更新到 ${minimumRelease}，再更新到这个发布版`);
+  const found = [...olderState(saved), ...olderApiRuns(path.join(dir, 'tasks.db'))];
+  if (found.length)
+    throw Error(`状态目录来自更早的发布版：先更新到 ${minimumRelease}，再更新到这个发布版。找到：${found.join('；')}`);
 }
 
-// Whether a record has any of the fields keys.
-const hasAny = (record: unknown, keys: string[]) => isRecord(record) && keys.some((key) => Object.hasOwn(record, key));
+// The fields among keys that a record has, in the order of keys.
+const fieldsOf = (record: unknown, keys: string[]) =>
+  isRecord(record) ? keys.filter((key) => Object.hasOwn(record, key)) : [];
 // The records of collection name of a saved state file, none when it has no such list.
 const listOf = (saved: Record<string, unknown>, name: string): Record<string, any>[] =>
   Array.isArray(saved[name]) ? saved[name].filter(isRecord) : [];
+// What the refusal says of the fields of a record that only the releases before minimumRelease wrote: the record, then the fields.
+const fieldsFound = (record: string, fields: string[]) => (fields.length ? [`${record} 的 ${fields.join('、')}`] : []);
 
-// Whether saved, a state file as it was read, has a shape that only the releases before minimumRelease wrote, or that the migration of
-// minimumRelease left, as the migrations of minimumRelease recognised each:
+// The shapes in saved, a state file as it was read, that only the releases before minimumRelease wrote, or that the migration of
+// minimumRelease left, as the migrations of minimumRelease recognised each, in words that name where each is:
+// - the configuration of the latest binding at the top of the file;
 // - a machine reached over SSH, with its type, host, port and path of herdr, or with the herdr session of its agents;
 // - a binding with the machine, directory and kind of its topics, with the herdr workspaces of its topics, or with an agent configuration
-//   of its own, and the configuration of the latest binding at the top of the file;
+//   of its own;
 // - a topic that named the herdr pane of its agent, one that followed its agent itself (agentName), and an adopted topic whose agent the
-//   migration of minimumRelease left to be taken over again (adoptRef), which minimumRelease does as the client of its machine comes in;
-// - a schedule, or the proposal of one, of mode new, and an active run that followed its agent itself;
+//   migration of minimumRelease left to be taken over again (adoptRef), which minimumRelease does once the client of its machine is in;
+//   and the proposal of a schedule of mode new;
+// - a schedule of mode new, an active run that followed its agent itself, and a run that went to a topic before topics ran on sessions,
+//   whose session is to be let go of rather than closed (release), which no release since writes;
 // - a background ask that a topic asked by the topic's id;
 // - what waited for a resident in the inbox of its chat.
-function olderState(saved: Record<string, unknown>) {
+function olderState(saved: Record<string, unknown>): string[] {
+  const machineFields = ['type', 'host', 'port', 'binary', 'session'];
+  const bindingFields = ['cwd', 'kind', 'machineId', 'workspaces', 'defaultAgentConfigId'];
   const topicFields = ['paneId', 'workspaceId', 'tabId', 'agentName', 'adoptRef'];
   const askedByTopic = (ask: Record<string, any>) =>
-    [ask.asker, ...Object.values(isRecord(ask.askers) ? ask.askers : {})].some((asker) => hasAny(asker, ['topic']));
-  return (
-    saved.lastAgentConfigId !== undefined ||
-    listOf(saved, 'machines').some((m) => hasAny(m, ['type', 'host', 'port', 'binary', 'session'])) ||
-    listOf(saved, 'bindings').some((b) =>
-      hasAny(b, ['cwd', 'kind', 'machineId', 'workspaces', 'defaultAgentConfigId']),
-    ) ||
-    listOf(saved, 'topics').some((t) => hasAny(t, topicFields) || t.proposal?.fields?.mode === 'new') ||
-    listOf(saved, 'schedules').some((s) => s.mode === 'new' || hasAny(s.active, ['agent', 'agentName'])) ||
-    listOf(saved, 'asks').some(askedByTopic) ||
-    listOf(saved, 'residentInboxes').length > 0
-  );
+    [ask.asker, ...Object.values(isRecord(ask.askers) ? ask.askers : {})].some(
+      (asker) => fieldsOf(asker, ['topic']).length,
+    );
+  const inboxes = listOf(saved, 'residentInboxes').length;
+  return [
+    ...(saved.lastAgentConfigId !== undefined ? ['state.json 的 lastAgentConfigId'] : []),
+    ...listOf(saved, 'machines').flatMap((m) => fieldsFound(`机器 ${m.id}`, fieldsOf(m, machineFields))),
+    ...listOf(saved, 'bindings').flatMap((b) => fieldsFound(`会话绑定 ${b.id}`, fieldsOf(b, bindingFields))),
+    ...listOf(saved, 'topics').flatMap((t) => [
+      ...fieldsFound(`话题 ${t.id}`, fieldsOf(t, topicFields)),
+      ...(t.proposal?.fields?.mode === 'new' ? [`话题 ${t.id} 的定时任务提议的 mode new`] : []),
+    ]),
+    ...listOf(saved, 'schedules').flatMap((s) => [
+      ...(s.mode === 'new' ? [`定时任务 ${s.id} 的 mode new`] : []),
+      ...fieldsFound(`定时任务 ${s.id} 的 active`, fieldsOf(s.active, ['agent', 'agentName'])),
+      ...(Array.isArray(s.releasing) ? s.releasing : [])
+        .filter((r: unknown) => fieldsOf(r, ['release']).length)
+        .map((r: { n: number }) => `定时任务 ${s.id} 的 releasing 里第 ${r.n} 次运行的 release`),
+    ]),
+    ...listOf(saved, 'asks')
+      .filter(askedByTopic)
+      .map((ask) => `后台会话 ${ask.id} 按话题 ID 记下的提请求方`),
+    ...(inboxes ? [`residentInboxes 里的 ${inboxes} 个收件箱`] : []),
+  ];
 }
 
-// Whether the table of the runs through the interface in the database at file has the columns of the releases before the session layer,
-// which followed the agent of a run themselves. The database is opened only to read, and only when it is there.
-function olderApiRuns(file: string) {
-  if (!fs.existsSync(file)) return false;
+// What the refusal says when the table of the runs through the interface in the database at file has the columns of the releases before
+// the session layer, which followed the agent of a run themselves. The database is opened only to read, and only when it is there.
+function olderApiRuns(file: string): string[] {
+  if (!fs.existsSync(file)) return [];
   const db = new DatabaseSync(file, { readOnly: true });
   try {
     const columns = db.prepare('pragma table_info(api_runs)').all() as { name: string }[];
-    return columns.some((column) => column.name === 'agent_name');
+    return columns.some((column) => column.name === 'agent_name') ? ['tasks.db 的 api_runs 表的 agent_name 列'] : [];
   } finally {
     db.close();
   }

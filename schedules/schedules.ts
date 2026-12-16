@@ -1170,15 +1170,15 @@ export class Schedules {
   }
 
   // Releases what run entry of schedule s still holds, and resolves to whether it holds nothing any more. The session goes first: closing it
-  // closes the agent, or lets it go on in its topic (see Sessions.close), also when the machine is offline, where the session layer closes the
-  // agent once the machine is back. Then, once the machine is enabled and online, the workspace is released (see
+  // closes the agent (see Sessions.close), also when the machine is offline, where the session layer closes the agent once the machine is
+  // back. Then, once the machine is enabled and online, the workspace is released (see
   // AgentSpecs.releaseWorkspace); a workspace is never removed while its session is open. A workspace with changes that are not committed
   // stays where it is, and the run no longer holds it: removing it again would not remove it either, while someone may still want those
   // changes (see removeWorkspace in link.ts). Rejects when a step fails.
   async #released(s: Schedule, entry: ReleasingRun) {
     if (entry.session) {
       try {
-        await this.sessions.close(entry.session, entry.release ? 'release' : 'close');
+        await this.sessions.close(entry.session);
       } catch (e) {
         if (e.code !== 'session_not_found') throw e;
       }

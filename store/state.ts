@@ -317,15 +317,13 @@ export type ActiveRun = {
   triggerMessages?: { messageId: string; senderId?: string; senderName?: string; createTime?: number }[];
   report?: RunReport;
 };
-// A run of a schedule that is over and still holds what it used (see Schedules.release): its session, to close, and its workspace, to remove
-// once the session is closed. It is kept apart from the active run, so that it never holds back the next run of its schedule. release marks
-// the session of a run that went to a topic before topics ran on sessions, whose agent goes on there and keeps the workspace: it is let
-// go of rather than closed. A run that goes to a topic now leaves both to the topic (see Schedules.handOver).
+// A run of a schedule that is over and still holds what it used (see Schedules.release): its session, to close, and its workspace, to release
+// once the session is closed. It is kept apart from the active run, so that it never holds back the next run of its schedule. A run that
+// goes to a topic leaves both to the topic (see Schedules.handOver).
 export type ReleasingRun = {
   n: number;
   machineId: string;
   session?: string;
-  release?: true;
   workspace?: { projectId?: string; branch?: string };
 };
 // An automation task of a binding (internally named Schedule; see Schedules.add). Covers both cron-triggered tasks (trigger omitted or
