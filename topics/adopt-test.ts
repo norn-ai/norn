@@ -925,6 +925,24 @@ test('an adopted topic of before the session layer whose agent goes right after 
     f.close();
   }
 });
+test('a topic whose agent goes right after /adopt took it over ends with its notice after the intro', async () => {
+  const f = await adopting();
+  try {
+    // The session closes as soon as it took the agent over, before the topic has read anything of it, as when the agent goes at once.
+    const open = f.sessions.open.bind(f.sessions);
+    f.sessions.open = async (...args) => {
+      f.sessions.open = open;
+      const opened = await open(...args);
+      await f.sessions.close(opened.session);
+      return opened;
+    };
+    const t = await adoptTopic(f, 'om_cmd', claudeChoice);
+    assert.equal(t!.state, 'closed');
+    assert.deepEqual(f.replies.filter((r) => r[2] === 'om_cmd').at(-1), ['a', 'oc_1', 'om_cmd', adoptedGone]);
+  } finally {
+    f.close();
+  }
+});
 test('removing a binding removes the workspaces of its topics, those that ended or failed and those whose agent still runs, which the topic owns until then; a failure keeps the record until a later tick removes the workspace', async () => {
   const f = topicFixture();
   withProjects(f, webapp);

@@ -84,7 +84,9 @@ export class Adoption {
 
   // In the queue of topic t: takes over agent x of machine m in an adopted session of the topic, named name, under title. The thread hears
   // where the agent works and gets its latest reply; a topic that took over the same agent session of the same machine before, whose task
-  // is still open, lends the new topic its task. Rejects when the session layer cannot take the agent over.
+  // is still open, lends the new topic its task. The session opens as a start of the topic opens one (see Lifecycle.openSession), with the
+  // topic as a consumer from its first event, so that the topic reads its close also when the agent goes right after it was taken over.
+  // Rejects when the session layer cannot take the agent over.
   async #link(
     a: App,
     t: Topic,
@@ -99,10 +101,11 @@ export class Adoption {
     } catch (e) {
       this.#store.log('话题接管', `${binding}：未能读取最近一条回复，${brief(e)}`, 'error');
     }
-    const { session } = await this.#deps.sessions.open(
-      { title, labels: topicLabels(t.id), agent: { machine: m.id, adopt: x.ref } },
-      t.session ? {} : { id: t.id },
-    );
+    const session = await this.#topics.lifecycle.openSession(t, {
+      title,
+      labels: topicLabels(t.id),
+      agent: { machine: m.id, adopt: x.ref },
+    });
     const earlier = this.#continued(t, m.id, x);
     this.#topics.update(t, {
       ...(earlier && { taskId: earlier }),
