@@ -1,10 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { clientSocket, send } from '../machines/client.ts';
+import { clientSocket, sender } from '../machines/client.ts';
 import type { Output } from '../machines/client.ts';
 import type { Skills, SkillReads } from './skills.ts';
 import type { Skill } from '../store/state.ts';
 import { environments } from '../machines/machine.ts';
+// What this command sends to the client of its machine (see sender).
+const send = sender<SkillReads>('skills');
 // norn skill, the command line through which agents on a machine find and read the skills of the platform (see Skills), and through
 // which the owner manages them. Reads go to the Bridge client of the machine it runs on (see client.ts), which passes them on to the
 // control plane like the requests of norn schedule: any agent of the machine may run them, and the control plane answers nothing else
@@ -230,7 +232,7 @@ export async function main(
     if (isRead(op)) {
       const r = await send(
         clientSocket(env),
-        `/skills/${op}`,
+        op,
         op === 'list' ? {} : op === 'search' ? { query: args.join(' ') } : { name: args[0] },
       );
       text = json ? JSON.stringify(r, null, 2) : format(op, r, args);

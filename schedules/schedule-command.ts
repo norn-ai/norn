@@ -1,10 +1,12 @@
-import { clientSocket, send } from '../machines/client.ts';
+import { clientSocket, sender } from '../machines/client.ts';
 import { callingAgent } from '../machines/command-agent.ts';
 import { when } from './cron.ts';
 import { clip } from '../feishu/request-cards.ts';
 import type { Output } from '../machines/client.ts';
 import type { ScheduleOps, ScheduleRequest } from './agent-schedules.ts';
 import type { Run } from '../store/state.ts';
+// What this command sends to the client of its machine (see sender).
+const send = sender<ScheduleOps>('schedules');
 // norn schedule, the command line through which the agent of a Feishu topic manages the schedules of the topic's binding (see
 // AgentSchedules). It sends each request to the Bridge client of the machine it runs on (see client.ts), which passes it on to the control
 // plane over its connection; the control plane takes the machine from that connection, so the command names none. It runs on Node alone,
@@ -234,7 +236,7 @@ export async function main(
       ...(await callingAgent(env, fields.agent)),
       ...(op === 'add' && { timeZone: fields.timeZone ?? timeZone }),
     };
-    const r = await send(clientSocket(env), `/schedules/${op}`, body);
+    const r = await send(clientSocket(env), op, body);
     stdout.write((json ? JSON.stringify(r, null, 2) : format(op, r)) + '\n');
     return 0;
   } catch (e) {

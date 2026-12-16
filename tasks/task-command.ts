@@ -1,4 +1,4 @@
-import { clientSocket, send } from '../machines/client.ts';
+import { clientSocket, sender } from '../machines/client.ts';
 import { callingAgent, callingAgentIfKnown } from '../machines/command-agent.ts';
 import type { Output } from '../machines/client.ts';
 import type {
@@ -20,6 +20,8 @@ import type {
 import type { ChatEntry } from '../topics/chats.ts';
 import type { AgentsAnswer, HistoryAnswer } from './agent-history.ts';
 import { waitingLines } from './waiting-lines.ts';
+// What this command sends to the client of its machine (see sender).
+const send = sender<TaskOps>('tasks');
 // norn task, the command line through which the agent of a Feishu topic ends the task of its topic, and the agent of a run of an automation
 // task reports how the run went, besides the operations below. Like norn message (see
 // message-command.ts), it sends each request to the Bridge client of the machine it runs on, which passes it on to the control plane, with the
@@ -451,7 +453,7 @@ async function ask(
       text: required('ask', '--text', o.text),
       ...who,
     };
-    const r = await send(socket, '/tasks/continue', body);
+    const r = await send(socket, 'continue', body);
     print(r, continued(r));
     return;
   }
@@ -462,7 +464,7 @@ async function ask(
     ...placement('ask', o),
     ...who,
   };
-  const r = await send(socket, '/tasks/ask', body);
+  const r = await send(socket, 'ask', body);
   print(r, asked(r));
 }
 // Runs norn task with argv, printing to stdout and stderr; resolves to the exit code. It reaches the client at clientSocket(env).
@@ -485,7 +487,7 @@ export async function main(
     const print = (answer: unknown, text: string) =>
       stdout.write((o.json ? JSON.stringify(answer, null, 2) : text) + '\n');
     if (op === 'chats') {
-      const r = await send(clientSocket(env), '/tasks/chats', who);
+      const r = await send(clientSocket(env), 'chats', who);
       print(r, chatLines(r));
     } else if (op === 'bind') {
       const body: TaskOps['bind']['request'] = {
@@ -493,7 +495,7 @@ export async function main(
         title: required(op, '--title', o.title),
         ...who,
       };
-      const r = await send(clientSocket(env), '/tasks/bind', body);
+      const r = await send(clientSocket(env), 'bind', body);
       print(r, bound(r));
     } else if (op === 'open') {
       const body: TaskOps['open']['request'] = {
@@ -502,21 +504,21 @@ export async function main(
         ...placement(op, o),
         ...who,
       };
-      const r = await send(clientSocket(env), '/tasks/open', body);
+      const r = await send(clientSocket(env), 'open', body);
       print(r, opened(r));
     } else if (op === 'list') {
-      const r = await send(clientSocket(env), '/tasks/list', who);
+      const r = await send(clientSocket(env), 'list', who);
       print(r, listLines(r));
     } else if (op === 'targets') {
-      const r = await send(clientSocket(env), '/tasks/targets', who);
+      const r = await send(clientSocket(env), 'targets', who);
       print(r, targetLines(r));
     } else if (op === 'ask') {
       await ask(o, who, clientSocket(env), print);
     } else if (op === 'agents') {
-      const r = await send(clientSocket(env), '/tasks/agents', who);
+      const r = await send(clientSocket(env), 'agents', who);
       print(r, agentLines(r));
     } else if (op === 'waiting') {
-      const r = await send(clientSocket(env), '/tasks/waiting', who);
+      const r = await send(clientSocket(env), 'waiting', who);
       print(r, waitingLines(r, Date.now()));
     } else if (op === 'history') {
       const limit = limitOf(o.limit);
@@ -525,7 +527,7 @@ export async function main(
         ...(o.limit !== undefined && { limit }),
         ...who,
       };
-      const r = await send(clientSocket(env), '/tasks/history', body);
+      const r = await send(clientSocket(env), 'history', body);
       print(r, historyLines(r, limit));
     } else {
       if (o.achieved && o.dropped) throw usageError('--achieved 和 --dropped 只能给一个');
@@ -537,7 +539,7 @@ export async function main(
         reason: o.reason,
         ...who,
       };
-      const r = await send(clientSocket(env), '/tasks/end', body);
+      const r = await send(clientSocket(env), 'end', body);
       print(r, ended(r));
     }
     return 0;

@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { clientSocket, send } from '../machines/client.ts';
+import { clientSocket, sender } from '../machines/client.ts';
 import type { Output } from '../machines/client.ts';
 import { callingAgent } from '../machines/command-agent.ts';
 import type { KnowledgeOps } from './agent-knowledge.ts';
@@ -14,6 +14,8 @@ import type {
   KnowledgeRevisionAction,
   KnowledgeSource,
 } from './knowledge.ts';
+// What this command sends to the client of its machine (see sender).
+const send = sender<KnowledgeOps>('knowledge');
 
 // norn knowledge, the command line through which agents in a Feishu topic or an active automation task run search, read, write,
 // update, supersede and inspect history in Bridge's knowledge bases (see agent-knowledge.ts). Requests go over the local client socket
@@ -432,7 +434,7 @@ export async function main(
 
     switch (op) {
       case 'bases': {
-        const r = await send(socket, '/knowledge/bases', { agent });
+        const r = await send(socket, 'bases', { agent });
         answer = r;
         formatted = r.bases.length
           ? [`当前可用的知识库有 ${r.bases.length} 个：`, ...r.bases.map(formatBaseLine)].join('\n')
@@ -441,7 +443,7 @@ export async function main(
       }
       case 'search': {
         const query = parsed.positional.join(' ');
-        const r = await send(socket, '/knowledge/search', {
+        const r = await send(socket, 'search', {
           agent,
           query,
           ...(parsed.base && { base: parsed.base }),
@@ -456,7 +458,7 @@ export async function main(
         break;
       }
       case 'list': {
-        const r = await send(socket, '/knowledge/list', {
+        const r = await send(socket, 'list', {
           agent,
           ...(parsed.base && { base: parsed.base }),
           ...(parsed.kind && { kind: parsed.kind }),
@@ -471,14 +473,14 @@ export async function main(
         break;
       }
       case 'read': {
-        const r = await send(socket, '/knowledge/read', { agent, id: parsed.positional[0] });
+        const r = await send(socket, 'read', { agent, id: parsed.positional[0] });
         answer = r;
         formatted = formatEntryDetail(r.entry);
         break;
       }
       case 'add': {
         const body = parsed.bodyFile !== undefined ? await readBodyFromFile(parsed.bodyFile, stdin) : parsed.body!;
-        const r = await send(socket, '/knowledge/add', {
+        const r = await send(socket, 'add', {
           agent,
           base: parsed.base!,
           title: parsed.title!,
@@ -495,7 +497,7 @@ export async function main(
       }
       case 'update': {
         const body = parsed.bodyFile !== undefined ? await readBodyFromFile(parsed.bodyFile, stdin) : parsed.body;
-        const r = await send(socket, '/knowledge/update', {
+        const r = await send(socket, 'update', {
           agent,
           id: parsed.positional[0],
           ...(parsed.title !== undefined && { title: parsed.title }),
@@ -511,7 +513,7 @@ export async function main(
         break;
       }
       case 'supersede': {
-        const r = await send(socket, '/knowledge/supersede', {
+        const r = await send(socket, 'supersede', {
           agent,
           id: parsed.positional[0],
           reason: parsed.reason!,
@@ -522,7 +524,7 @@ export async function main(
         break;
       }
       case 'history': {
-        const r = await send(socket, '/knowledge/history', {
+        const r = await send(socket, 'history', {
           agent,
           id: parsed.positional[0],
           ...(parsed.limit && { limit: parsed.limit }),

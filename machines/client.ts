@@ -4,20 +4,15 @@ import path from 'node:path';
 import http from 'node:http';
 import { link, protocol, closeCodes } from './link.ts';
 import { methods, loginEnvironment, stripped } from './machine.ts';
-import type { ClientApi, ControlApi, Methods, Peer, ServiceOps } from './link.ts';
+import type { ClientApi, ControlApi, Methods, Peer } from './link.ts';
 import type { OwnerChannel } from './owner-channel.ts';
 import type { Runtime } from './runtime.ts';
-import type { ScheduleOps } from '../schedules/agent-schedules.ts';
-import type { SkillReads } from '../skill-platform/skills.ts';
-import type { MessageOps } from '../messages/messages.ts';
-import type { TaskOps } from '../tasks/agent-tasks.ts';
 import { parseOwnerChannel, loadOwnerChannel } from './owner-channel-client.ts';
 import type { OwnerChannelConfig } from './owner-channel-client.ts';
 import { parseRuntime, loadRuntime, runtimeMethods } from './runtime-client.ts';
 import type { RuntimeConfig } from './runtime-client.ts';
 import { parseServices } from './services.ts';
 import type { Service } from './services.ts';
-import type { KnowledgeOps } from '../knowledge/agent-knowledge.ts';
 import { ClientRelease, releaseUrl } from '../releases/follow.ts';
 import { installation, releaseOf } from '../releases/release.ts';
 import { keepNornWrapper } from '../releases/norn-wrapper.ts';
@@ -173,23 +168,23 @@ export async function serve(socket: string, peer: () => Peer<ControlApi> | null)
   fs.chmodSync(socket, 0o600);
   return server;
 }
-// What the commands ask by path (see serve): the request and the answer of each operation of norn schedule, norn message and norn task and of each
-// read of norn skill, as Bridge defines them.
-type Requests = { [K in keyof ScheduleOps as `/schedules/${K}`]: ScheduleOps[K] } & {
-  [K in keyof SkillReads as `/skills/${K}`]: SkillReads[K];
-} & { [K in keyof MessageOps as `/messages/${K}`]: MessageOps[K] } & {
-  [K in keyof TaskOps as `/tasks/${K}`]: TaskOps[K];
-} & { [K in keyof ServiceOps as `/services/${K}`]: ServiceOps[K] } & {
-  [K in keyof KnowledgeOps as `/knowledge/${K}`]: KnowledgeOps[K];
-};
+// The operations of a command, such as norn task, as the module that answers it defines them: the request and the answer of each, by the
+// name of the operation. The client passes them on without looking into them (see serve).
+export type CommandOps = Record<string, { request: object; answer: unknown }>;
 // Where a command writes: process.stdout and process.stderr, or what a test puts in their place.
 export type Output = { write(text: string): unknown };
+// What a command of kind, such as tasks, sends to the client on socket: operation op with body, typed by the operations O of the command
+// (see send).
+export function sender<O extends CommandOps>(kind: string) {
+  return <K extends keyof O & string>(socket: string, op: K, body: O[K]['request']) =>
+    send(socket, `/${kind}/${op}`, body) as Promise<O[K]['answer']>;
+}
 // Sends the request of a command, path with body, to the client on socket (see serve), on a connection of its own, and resolves to Bridge's
 // answer; rejects with what Bridge or the client refused, when no client listens there, or when the agent's sandbox forbids the connection
 // (that of a Codex started without its network, see Topics). The client answers within forwardMs; this waits 5 seconds longer, for a client
 // that does not answer at all.
-export function send<P extends keyof Requests>(socket: string, path: P, body: Requests[P]['request']) {
-  return new Promise<Requests[P]['answer']>((resolve, reject) => {
+function send(socket: string, path: string, body: object) {
+  return new Promise<unknown>((resolve, reject) => {
     const data = JSON.stringify(body);
     const req = http.request(
       {

@@ -1,10 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { clientSocket, send } from '../machines/client.ts';
+import { clientSocket, sender } from '../machines/client.ts';
 import { callingAgent } from '../machines/command-agent.ts';
 import { sourceLine, oversized } from '../feishu/outbound-cards.ts';
 import type { Output } from '../machines/client.ts';
 import type { MessageOps, MessageRequest } from './messages.ts';
+// What this command sends to the client of its machine (see sender).
+const send = sender<MessageOps>('messages');
 // norn message, the command line through which the agent of a Feishu topic brings a Feishu message into its topic and drafts messages
 // that the owner sends as themselves after a click on the draft's card, or takes back such a draft (see Messages). Like norn schedule (see schedule-command.ts), it
 // sends each request to the Bridge client of the machine it runs on, which passes it on to the control plane, with the agent's reference,
@@ -195,7 +197,7 @@ export async function main(
       ...(drafts && { text: fields.text, mentions: fields.mentions ?? [], ...carried }),
       ...who,
     };
-    const r = await send(clientSocket(env), `/messages/${op}`, body);
+    const r = await send(clientSocket(env), op, body);
     const text =
       'input' in r
         ? `已放进话题：${sourceLine(r.input.body, Date.now())}`

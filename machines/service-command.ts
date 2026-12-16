@@ -1,8 +1,10 @@
 import fs from 'node:fs';
-import { clientSocket, send } from './client.ts';
+import { clientSocket, sender } from './client.ts';
 import { serviceName } from './services.ts';
 import type { Output } from './client.ts';
-import type { ServiceRequest } from './link.ts';
+import type { ServiceOps, ServiceRequest } from './link.ts';
+// What this command sends to the client of its machine (see sender).
+const send = sender<ServiceOps>('services');
 // norn call, the command line through which any agent on a machine calls a local HTTP service that some machine's Bridge client offers (see
 // services.ts and ServiceCalls). Like norn schedule (see schedule-command.ts), it sends the request to the Bridge client of the machine it
 // runs on, which passes it on to the control plane, which sends it to the client that offers the service; the token of the service stays in
@@ -152,13 +154,13 @@ export async function main(
     }
     const socket = clientSocket(env);
     if (o.list) {
-      const { services } = await send(socket, '/services/list', {});
+      const { services } = await send(socket, 'list', {});
       if (services.length) stdout.write(services.join('\n') + '\n');
       else stderr.write('norn call: 现在没有任何服务\n');
       return 0;
     }
     const request = requestOf(o),
-      answer = await send(socket, '/services/call', request),
+      answer = await send(socket, 'call', request),
       failed = answer.status >= 400;
     const bytes = Buffer.from(answer.body, answer.encoding === 'base64' ? 'base64' : 'utf8');
     if (failed && answer.encoding === 'base64')
