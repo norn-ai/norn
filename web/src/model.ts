@@ -15,6 +15,7 @@ import type {
   KnowledgeStatus,
 } from '../../knowledge/knowledge.ts';
 import type { Skills } from '../../skill-platform/skills.ts';
+import type { SessionStatus } from '../../sessions/session-types.ts';
 import { allowedCommandLength, allowedCommandLimit, isAllowedCommand } from '../../store/state.ts';
 import type { ApiRun, ApiRunFailure, Binding, Kind, PermissionMode, WorkMode } from '../../store/state.ts';
 export type { UnboundGroupDefault } from '../../store/state.ts';
@@ -185,19 +186,17 @@ export const repoName = (url: string) =>
 export const skillText = (skill: Pick<SkillWithFiles, 'files'>) =>
   new TextDecoder().decode(Uint8Array.from(atob(skill.files['SKILL.md'] || ''), (c) => c.charCodeAt(0)));
 
-// choosing: a topic opened by /adopt that waits for an agent to be picked in Feishu.
-const topicStates: Badges = {
-  starting: ['warn', '启动中'],
-  choosing: ['warn', '待选择'],
-  ready: ['ok', '运行中'],
-  failed: ['error', '失败'],
-  closed: ['neutral', '已结束'],
-};
-
-// Badge of a topic session state.
-export function topicStatus(state: string) {
-  const [tone, label] = topicStates[state] || ['neutral', state];
-  return { tone, label };
+// Badge of a session's state (a topic or a background ask), reflecting whether a running session is waiting on confirmation or stuck.
+export function sessionStatus(entry: { state: string; status?: SessionStatus }): { tone: Tone; label: string } {
+  if (entry.state === 'choosing') return { tone: 'warn', label: '待选择' };
+  if (entry.state === 'starting') return { tone: 'warn', label: '启动中' };
+  if (entry.state === 'ready' || entry.state === 'open') {
+    if (entry.status === 'waiting' || entry.status === 'stuck') return { tone: 'warn', label: '等待处理' };
+    return { tone: 'ok', label: '运行中' };
+  }
+  if (entry.state === 'failed') return { tone: 'error', label: '失败' };
+  if (entry.state === 'closed') return { tone: 'neutral', label: '已结束' };
+  return { tone: 'neutral', label: entry.state };
 }
 
 // Where a topic comes from, as the session list and detail name it: the binding of its chat.
@@ -207,18 +206,6 @@ export function topicSource(topic: ConsoleTopic, bindings: Binding[]) {
 
 // Whether a background ask belongs to the "未结束" session filter.
 export const isAskOpen = (ask: Pick<ConsoleAsk, 'state'>) => ask.state === 'starting' || ask.state === 'open';
-
-// Badge of a background ask's state, reflecting whether an open session is waiting on confirmation or stuck.
-export function askStatus(ask: Pick<ConsoleAsk, 'state' | 'status'>): { tone: Tone; label: string } {
-  if (ask.state === 'starting') return { tone: 'warn', label: '启动中' };
-  if (ask.state === 'open') {
-    if (ask.status === 'waiting' || ask.status === 'stuck') return { tone: 'warn', label: '等待处理' };
-    return { tone: 'ok', label: '运行中' };
-  }
-  if (ask.state === 'failed') return { tone: 'error', label: '失败' };
-  if (ask.state === 'closed') return { tone: 'neutral', label: '已结束' };
-  return { tone: 'neutral', label: ask.state };
-}
 
 // Where a background ask comes from, as the session list subtitle and detail name it.
 export function askSource(ask: Pick<ConsoleAsk, 'askerTitle'>) {

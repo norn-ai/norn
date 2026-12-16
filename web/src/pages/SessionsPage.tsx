@@ -15,13 +15,12 @@ import { DetailHeader, MasterDetail, MasterItem } from '../components/MasterDeta
 import { TranscriptList } from '../components/TranscriptList.tsx';
 import {
   askSource,
-  askStatus,
   formatDateTime,
   formatRelativeTime,
   isAskOpen,
+  sessionStatus,
   taskStatus,
   topicSource,
-  topicStatus,
 } from '../model.ts';
 import type { BridgeState } from '../useBridge.ts';
 
@@ -73,7 +72,7 @@ function SessionDetail({ topic }: { topic: ConsoleTopic }) {
     };
   }, [topic.id]);
 
-  const status = topicStatus(detail?.state ?? topic.state);
+  const status = sessionStatus({ state: detail?.state ?? topic.state, status: topic.status });
   const taskBadge = detail?.task ? taskStatus(detail.task.state) : null;
 
   return (
@@ -132,7 +131,7 @@ function SessionDetail({ topic }: { topic: ConsoleTopic }) {
                 </div>
                 <div>
                   <dt>Agent</dt>
-                  <dd className="mono">{[detail.agentName, detail.agent].filter(Boolean).join(' · ') || '—'}</dd>
+                  <dd className="mono">{detail.agentName || '—'}</dd>
                 </div>
                 <div>
                   <dt>分支</dt>
@@ -189,7 +188,7 @@ function AskDetail({ ask }: { ask: ConsoleAsk }) {
   }, [ask.id]);
 
   const current = detail ?? ask;
-  const status = askStatus(current);
+  const status = sessionStatus(current);
 
   return (
     <>
@@ -324,7 +323,7 @@ export function SessionsPage({ state, selectedId, onSelect, bindingId, onBinding
     ? filtered.map((entry) => {
         if (entry.kind === 'ask') {
           const a = entry.ask;
-          const status = askStatus(a);
+          const status = sessionStatus(a);
           return (
             <MasterItem
               key={a.id}
@@ -344,7 +343,7 @@ export function SessionsPage({ state, selectedId, onSelect, bindingId, onBinding
           );
         }
         const t = entry.topic;
-        const status = topicStatus(t.state);
+        const status = sessionStatus(t);
         const project = state.projects.find((p) => p.id === t.projectId);
         const meta = [topicSource(t, state.bindings), project?.name].filter(Boolean).join(' · ');
         return (

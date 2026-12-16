@@ -1067,7 +1067,6 @@ test('clicking a session opens its detail dialog with task, location, Feishu lin
       agentConfigName: 'machine-b · Claude',
       machineName: 'machine-b',
       agentName: 'feishu-t1',
-      agent: 'w1:p5',
       kind: 'claude',
       branch: 'fix/login',
       adopted: false,
@@ -1092,7 +1091,6 @@ test('clicking a session opens its detail dialog with task, location, Feishu lin
       chatName: '个人助手',
       machineName: 'machine-b',
       agentName: 'feishu-t2',
-      agent: '',
       adopted: false,
       transcript: { status: 'no_session' },
     },
@@ -1105,7 +1103,6 @@ test('clicking a session opens its detail dialog with task, location, Feishu lin
       chatName: '个人助手',
       machineName: 'machine-b',
       agentName: 'feishu-t3',
-      agent: 'w1:p7',
       adopted: false,
       transcript: { status: 'offline', machineName: 'machine-b' },
     },
@@ -1118,7 +1115,6 @@ test('clicking a session opens its detail dialog with task, location, Feishu lin
       chatName: '个人助手',
       machineName: 'machine-b',
       agentName: 'feishu-t4',
-      agent: 'w1:p8',
       adopted: false,
       transcript: { status: 'not_found' },
     },
@@ -1131,7 +1127,6 @@ test('clicking a session opens its detail dialog with task, location, Feishu lin
       chatName: '个人助手',
       machineName: 'machine-b',
       agentName: 'feishu-t5',
-      agent: 'w1:p9',
       adopted: false,
       transcript: { status: 'error', message: '权限不足' },
     },
@@ -1167,6 +1162,127 @@ test('clicking a session opens its detail dialog with task, location, Feishu lin
     await user.click(screen.getByRole('button', { name: new RegExp(title) }));
     expect(await within(detail()).findByText(expectedMessage)).toBeTruthy();
   }
+});
+
+test('sessions page shows topic session status in list and detail and displays agentName in detail', async () => {
+  const state = sampleState();
+  state.topics = [
+    {
+      id: 't-wait',
+      bindingId: 'b-1',
+      appId: 'app-1',
+      chatId: 'oc_1',
+      rootId: 'om_wait',
+      machineId: 'm-1',
+      agentName: 'feishu-wait',
+      title: '等待审批的话题',
+      state: 'ready',
+      status: 'waiting',
+      error: '',
+      createdAt: Date.UTC(2026, 8, 30, 3, 0),
+    },
+    {
+      id: 't-work',
+      bindingId: 'b-1',
+      appId: 'app-1',
+      chatId: 'oc_1',
+      rootId: 'om_work',
+      machineId: 'm-1',
+      agentName: 'feishu-work',
+      title: '正在执行的话题',
+      state: 'ready',
+      status: 'working',
+      error: '',
+      createdAt: Date.UTC(2026, 8, 30, 2, 0),
+    },
+    {
+      id: 't-idle',
+      bindingId: 'b-1',
+      appId: 'app-1',
+      chatId: 'oc_1',
+      rootId: 'om_idle',
+      machineId: 'm-1',
+      agentName: '',
+      title: '空闲等待的话题',
+      state: 'ready',
+      status: 'idle',
+      error: '',
+      createdAt: Date.UTC(2026, 8, 30, 1, 0),
+    },
+  ];
+  stubFetch({
+    '/api/state': state,
+    '/api/topics/detail?id=t-wait': {
+      id: 't-wait',
+      title: '等待审批的话题',
+      state: 'ready',
+      error: '',
+      createdAt: Date.UTC(2026, 8, 30, 3, 0),
+      chatName: '个人助手',
+      machineName: 'machine-b',
+      agentName: 'feishu-wait',
+      adopted: false,
+      transcript: { status: 'no_session' },
+    },
+    '/api/topics/detail?id=t-work': {
+      id: 't-work',
+      title: '正在执行的话题',
+      state: 'ready',
+      error: '',
+      createdAt: Date.UTC(2026, 8, 30, 2, 0),
+      chatName: '个人助手',
+      machineName: 'machine-b',
+      agentName: 'feishu-work',
+      adopted: false,
+      transcript: { status: 'no_session' },
+    },
+    '/api/topics/detail?id=t-idle': {
+      id: 't-idle',
+      title: '空闲等待的话题',
+      state: 'ready',
+      error: '',
+      createdAt: Date.UTC(2026, 8, 30, 1, 0),
+      chatName: '个人助手',
+      machineName: 'machine-b',
+      agentName: '',
+      adopted: false,
+      transcript: { status: 'no_session' },
+    },
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await screen.findByRole('button', { name: '会话3' }));
+
+  const waitItem = screen.getByRole('button', { name: /等待审批的话题/ });
+  expect(within(waitItem).getByText('等待处理').classList.contains('warn')).toBe(true);
+  const workItem = screen.getByRole('button', { name: /正在执行的话题/ });
+  expect(within(workItem).getByText('运行中').className).toBe('badge');
+  const idleItem = screen.getByRole('button', { name: /空闲等待的话题/ });
+  expect(within(idleItem).getByText('运行中').className).toBe('badge');
+
+  const detail = () => document.querySelector<HTMLElement>('.md-detail')!;
+  const agentRowValue = () => {
+    const dt = within(detail()).getByText('Agent');
+    return dt.parentElement?.querySelector('dd')?.textContent;
+  };
+
+  // Waiting topic is selected first: detail header shows 等待处理 and Agent row shows agentName.
+  expect(await within(detail()).findByText('这个会话没有对话记录')).toBeTruthy();
+  expect(within(detail()).getByText('等待处理').classList.contains('warn')).toBe(true);
+  expect(agentRowValue()).toBe('feishu-wait');
+
+  // Working topic: detail header shows 运行中 and Agent row shows agentName.
+  await user.click(workItem);
+  expect(await within(detail()).findByText('feishu-work')).toBeTruthy();
+  expect(within(detail()).getByText('运行中').className).toBe('badge');
+  expect(agentRowValue()).toBe('feishu-work');
+
+  // Idle topic without agentName: detail header shows 运行中 and Agent row falls back to —.
+  await user.click(idleItem);
+  expect(await within(detail()).findByText('空闲等待的话题')).toBeTruthy();
+  expect(await within(detail()).findByText('这个会话没有对话记录')).toBeTruthy();
+  expect(within(detail()).getByText('运行中').className).toBe('badge');
+  expect(agentRowValue()).toBe('—');
 });
 
 test('skills master-detail toggles preload, deletes on-demand skills, reads and inline-edits SKILL.md, lists other files, and creates skills inline', async () => {

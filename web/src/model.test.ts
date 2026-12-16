@@ -21,10 +21,10 @@ import {
   runOutcomeStatus,
   scheduleModeLabel,
   scheduleStatus,
+  sessionStatus,
   statusLabel,
   skillText,
   statusTone,
-  topicStatus,
 } from './model.ts';
 import type { ConsoleApp } from './model.ts';
 import { base64, sampleState } from './test/fixtures.ts';
@@ -66,11 +66,34 @@ test('agent statuses have their own labels', () => {
   expect(agentStatusLabel('new-status')).toBe('new-status');
 });
 
-test('topic states have a label and a tone', () => {
-  expect(['starting', 'choosing', 'ready', 'failed', 'closed', 'other'].map(topicStatus)).toEqual([
+test('session states and statuses share one badge rule for topics and asks', () => {
+  expect(
+    [
+      { state: 'starting' },
+      { state: 'choosing' },
+      { state: 'ready' },
+      { state: 'ready', status: 'working' as const },
+      { state: 'ready', status: 'idle' as const },
+      { state: 'ready', status: 'waiting' as const },
+      { state: 'ready', status: 'stuck' as const },
+      { state: 'open', status: 'working' as const },
+      { state: 'open', status: 'waiting' as const },
+      { state: 'open', status: 'stuck' as const },
+      { state: 'failed' },
+      { state: 'closed' },
+      { state: 'other' },
+    ].map(sessionStatus),
+  ).toEqual([
     { tone: 'warn', label: '启动中' },
     { tone: 'warn', label: '待选择' },
     { tone: 'ok', label: '运行中' },
+    { tone: 'ok', label: '运行中' },
+    { tone: 'ok', label: '运行中' },
+    { tone: 'warn', label: '等待处理' },
+    { tone: 'warn', label: '等待处理' },
+    { tone: 'ok', label: '运行中' },
+    { tone: 'warn', label: '等待处理' },
+    { tone: 'warn', label: '等待处理' },
     { tone: 'error', label: '失败' },
     { tone: 'neutral', label: '已结束' },
     { tone: 'neutral', label: 'other' },

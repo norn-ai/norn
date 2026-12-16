@@ -47,8 +47,8 @@ export const callsTo = (fetch: ReturnType<typeof stubFetch>, url: string) =>
 // Text as base64 of its UTF-8 bytes, like the files of a skill that /api/skills/read returns.
 export const base64 = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
 
-// as: partial where the console reads nothing. The apps have no hasSecret (nor the appSecret: undefined that JSON drops), the agents no
-// claim, request ids, counters or labels, and the topics no replySeq.
+// as: partial where the console reads nothing. The apps have no hasSecret (nor the appSecret: undefined that JSON drops), and the agents
+// no claim, request ids, counters or labels.
 export function sampleState() {
   return {
     host: 'bridge-host',
@@ -180,10 +180,10 @@ export function sampleState() {
         chatId: 'oc_1',
         rootId: 'om_1',
         machineId: 'm-1',
-        agent: 'w1:p5',
         agentName: 'feishu-t1',
         title: '修复登录页',
         state: 'ready',
+        status: 'working',
         error: '',
         createdAt: Date.UTC(2026, 8, 28, 1, 2),
       },
@@ -194,7 +194,6 @@ export function sampleState() {
         chatId: 'oc_1',
         rootId: 'om_2',
         machineId: 'm-1',
-        agent: '',
         agentName: 'feishu-t2',
         title: '升级依赖',
         state: 'failed',
