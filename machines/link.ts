@@ -117,6 +117,11 @@ export type ServiceRequest = {
 };
 // What the service answered: status, contentType, and the body, as text when it is text (encoding text) and else base64 of its bytes.
 export type ServiceAnswer = { status: number; contentType: string; encoding: 'text' | 'base64'; body: string };
+// What norn call asks of the control plane, by operation: call makes a request of a service of a machine, list names the services there are.
+export type ServiceOps = {
+  call: { request: ServiceRequest; answer: ServiceAnswer };
+  list: { request: {}; answer: { services: string[] } };
+};
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 // A notice of a call that an agent of one machine made to an agent of another (see Network.notice and Relay), with the fields that Herdr
 // names in its notice message and takes in agent.deliver_call_notice: pane_id and agent are the calling agent's pane and agent kind on its

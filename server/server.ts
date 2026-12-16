@@ -44,7 +44,7 @@ import { AgentSchedules } from '../schedules/agent-schedules.ts';
 import { AgentTasks } from '../tasks/agent-tasks.ts';
 import { AgentHistory } from '../tasks/agent-history.ts';
 import { Waiting } from '../tasks/waiting.ts';
-import { ServiceCalls } from '../machines/service-calls.ts';
+import { ServiceCalls } from '../capabilities/service-calls.ts';
 import { staticFile, sendStatic } from './web-assets.ts';
 import { Clients } from '../machines/clients.ts';
 import { Network } from '../machines/network.ts';

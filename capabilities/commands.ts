@@ -7,11 +7,12 @@ import type { Sessions } from '../sessions/sessions.ts';
 // it here under that kind and operation, with what it needs of its caller. run finds the command, checks the machine, identifies the caller
 // once through the session layer (see Sessions.caller), checks what the command needs, runs the guards that plugins added to it, and then
 // the command. The refusals that every command shares are worded here, once: a command that is not there, a request that names no agent,
-// a machine that Bridge disconnected, and an agent that no session holds. Every other refusal is worded by the module that knows why.
+// a machine that is disabled, and an agent that no session holds. Every other refusal is worded by the module that knows why.
 
 // What a command needs of its caller, each need including the ones before it:
-// - nothing: any request that reaches the control plane, from any machine whose client is in, such as norn call;
-// - machine: a request from a machine that Bridge uses, such as norn skill;
+// - nothing: any request that reaches the control plane, from any machine whose client is connected, also one that is disabled in the
+//   console (which the refusals call 断开了桥接) while its client stays connected, such as norn call;
+// - machine: a request from a machine that is enabled, such as norn skill;
 // - agent: the reference of the agent that runs the command, which no session needs to hold, such as norn task bind;
 // - session: an agent that a session holds, which is what most commands need.
 export type Needs = 'nothing' | 'machine' | 'agent' | 'session';

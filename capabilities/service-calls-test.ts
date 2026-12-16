@@ -2,10 +2,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ServiceCalls } from './service-calls.ts';
-import { Commands } from '../capabilities/commands.ts';
+import { Commands } from './commands.ts';
 import type { Machine } from '../store/state.ts';
 import type { Call } from '../store/core.ts';
-import type { ServiceAnswer } from './link.ts';
+import type { ServiceAnswer } from '../machines/link.ts';
 
 const machine = (name: string) => ({ id: name, name, session: 'default', enabled: true }) as Machine,
   machineA = machine('machine-a'),

@@ -15,7 +15,7 @@ import { Outbox } from '../messages/outbox.ts';
 import { AgentKnowledge } from '../knowledge/agent-knowledge.ts';
 import { KnowledgeStore } from '../knowledge/knowledge.ts';
 import { Skills } from '../skill-platform/skills.ts';
-import { ServiceCalls } from '../machines/service-calls.ts';
+import { ServiceCalls } from './service-calls.ts';
 import { askFixture, assert, fixtureApp, listed, otherApp, route } from '../testing/fixtures.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
 import type { Binding, Machine } from '../store/state.ts';

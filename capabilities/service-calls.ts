@@ -1,12 +1,7 @@
 import type { Call } from '../store/core.ts';
 import type { Machine } from '../store/state.ts';
-import type { ServiceRequest, ServiceAnswer } from './link.ts';
-import type { Commands } from '../capabilities/commands.ts';
-// What norn call asks of the control plane, by operation: call makes a request of a service of a machine, list names the services there are.
-export type ServiceOps = {
-  call: { request: ServiceRequest; answer: ServiceAnswer };
-  list: { request: {}; answer: { services: string[] } };
-};
+import type { ServiceOps, ServiceRequest } from '../machines/link.ts';
+import type { Commands } from './commands.ts';
 // The machines whose client is in, enabled, with the names of the services that each announced in its hello.
 type Offers = () => { machine: Machine; services: string[] }[];
 // How long the control plane lets the offering client take for one request: above the client's own limit (see services.ts), below what norn call waits.
@@ -31,8 +26,9 @@ export class ServiceCalls {
   constructor(deps: ServiceCalls['deps']) {
     this.deps = deps;
   }
-  // Registers norn call and norn call --list, which need nothing of their caller: any agent may call a service, also on a machine that
-  // Bridge disconnected, since what a service allows is bounded by the config of the machine that offers it.
+  // Registers norn call and norn call --list, which need nothing of their caller: any agent may call a service, also on a machine that is
+  // disabled in the console while its client stays connected, since what a service allows is bounded by the config of the machine that
+  // offers it.
   register(commands: Commands) {
     commands.register('services', 'list', { needs: 'nothing', words: 'norn call', run: () => this.list() });
     commands.register('services', 'call', {
