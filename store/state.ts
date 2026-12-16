@@ -381,6 +381,8 @@ export type ReleasingRun = {
 };
 // An automation task of a binding (internally named Schedule; see Schedules.add). Covers both cron-triggered tasks (trigger omitted or
 // 'cron', with cron and timeZone) and message-triggered tasks (trigger === 'message', with optional senderIds and queued pendingMessages).
+// going marks one that was deleted while a run of it still held a session or a workspace: it is gone from the lists and the commands, and
+// its record goes once its runs released all of it (see Schedules.remove).
 export type Schedule = {
   id: string;
   bindingId: string;
@@ -403,6 +405,7 @@ export type Schedule = {
   sent?: SentScheduleMessage[];
   pendingMessages?: TriggerMessage[];
   seenMessageIds?: string[];
+  going?: true;
 };
 export type Run = {
   due: number;

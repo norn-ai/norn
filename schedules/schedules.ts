@@ -143,6 +143,8 @@ const failedReasons: Record<string, string> = {
 };
 // How a run ends: done or failed, with why; a run that went to a topic is done in that topic. conclusion is what its agent said last.
 type Ending = { outcome: 'done' | 'failed'; reason?: string; conclusion?: string; topicId?: string };
+// Why the run of a schedule that was deleted during it ends. Nobody is told, since the owner deleted the schedule.
+const deletedReason = '定时任务已删除，这次运行中止了';
 
 const localTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const runTimeText = (s: Schedule, due: number) => when(due, s.timeZone ?? localTimeZone());
@@ -304,7 +306,7 @@ export class Schedules {
   // time one interval after the start.
   start() {
     for (const s of this.store.data.schedules) {
-      if (s.active) {
+      if (s.active || s.going) {
         const resumed = enqueue(this.queues, s.id, () => this.continueAfterRestart(s)).catch((e) =>
           this.log(s, `定时任务 ${short(s)} 重启后没能接着处理运行，${brief(e)}`, 'error'),
         );
@@ -478,11 +480,45 @@ export class Schedules {
     return structuredClone(s);
   }
 
+  // Deletes schedule id. One with a run under way, or with runs that still hold a session or a workspace, is marked going instead: it is gone
+  // from the lists and the commands at once, its run ends in its queue without telling anyone (see retire), and the record goes once its
+  // runs released all they held (see release), which a restart goes on with. Deleting the record before would leave the agent of the run
+  // running and its workspace on the machine, with nothing left that releases them. A run that is still routed has nothing yet and does not
+  // start once it is routed (see startRun).
   remove(id: string) {
     const s = this.get(id);
+    if (s.active || s.releasing?.length) {
+      s.going = true;
+      this.store.save();
+      this.#track(enqueue(this.queues, s.id, () => this.#retire(s)));
+    } else {
+      this.#drop(s);
+    }
+    this.log(s, `定时任务 ${short(s)} 已删除`);
+  }
+
+  // In the queue of schedule s, which was deleted while a run of it held something (see remove): its active run ends, and the record goes
+  // when nothing is left to release. An active run without a session is one whose start a restart cut short, whose session the start may
+  // have opened without recording it: that session is closed first, as for a run that is interrupted (see interrupt).
+  async #retire(s: Schedule) {
+    if (s.active && !s.active.session) await this.#closeUnrecordedSessions(s, s.active);
+    if (s.active) await this.endRun(s, { outcome: 'failed', reason: deletedReason });
+    this.#dropIfReleased(s);
+  }
+
+  // Deletes the record of schedule s, which was deleted, once its runs released all they held.
+  #dropIfReleased(s: Schedule) {
+    if (s.going && !s.active && !s.releasing?.length) this.#drop(s);
+  }
+
+  #drop(s: Schedule) {
     this.store.data.schedules = this.store.data.schedules.filter((x) => x !== s);
     this.store.save();
-    this.log(s, `定时任务 ${short(s)} 已删除`);
+  }
+
+  // Whether schedule s still runs: it is in the records and was not deleted.
+  #live(s: Schedule) {
+    return this.store.data.schedules.includes(s) && !s.going;
   }
 
   // Computes the human-readable trigger phrase and next run timestamp for schedule s.
@@ -506,7 +542,7 @@ export class Schedules {
   list(bindingId?: string): Listed[] {
     const now = this.now();
     return this.store.data.schedules
-      .filter((s) => !bindingId || s.bindingId === bindingId)
+      .filter((s) => !s.going && (!bindingId || s.bindingId === bindingId))
       .map((s) => {
         const { runs, active, releasing, sent, pendingMessages, seenMessageIds, ...rest } = s;
         return {
@@ -519,21 +555,23 @@ export class Schedules {
   // Schedules shaped for the console (/api/state): includes runs, trigger, phrase, next run, active flag and topic title, without sent or queued message bodies.
   consoleList(): ConsoleSchedule[] {
     const now = this.now();
-    return this.store.data.schedules.map((s) => {
-      const { active, releasing, sent, pendingMessages, seenMessageIds, ...rest } = s;
-      const { cronPhrase, nextRun } = this.describeSchedule(s, now);
-      return {
-        ...structuredClone(rest),
-        trigger: triggerOf(s),
-        phrase: cronPhrase,
-        next: nextRun,
-        active: Boolean(active),
-        ...(pendingMessages?.length ? { pendingCount: pendingMessages.length } : {}),
-        ...(s.mode === 'into' && {
-          topicTitle: this.store.data.topics.find((t) => t.id === s.topicId)?.title ?? null,
-        }),
-      };
-    });
+    return this.store.data.schedules
+      .filter((s) => !s.going)
+      .map((s) => {
+        const { active, releasing, sent, pendingMessages, seenMessageIds, going, ...rest } = s;
+        const { cronPhrase, nextRun } = this.describeSchedule(s, now);
+        return {
+          ...structuredClone(rest),
+          trigger: triggerOf(s),
+          phrase: cronPhrase,
+          next: nextRun,
+          active: Boolean(active),
+          ...(pendingMessages?.length ? { pendingCount: pendingMessages.length } : {}),
+          ...(s.mode === 'into' && {
+            topicTitle: this.store.data.topics.find((t) => t.id === s.topicId)?.title ?? null,
+          }),
+        };
+      });
   }
 
   runs(id: string) {
@@ -541,25 +579,30 @@ export class Schedules {
   }
 
   get(id: string) {
-    const s = this.store.data.schedules.find((x) => x.id === id);
+    const s = this.store.data.schedules.find((x) => x.id === id && !x.going);
     if (!s) throw Error('定时任务不存在');
     return s;
   }
 
-  // Ends the active runs that took too long and releases again what the runs that are over still hold (see release), then runs what is due
-  // in non-paused schedules. Never rejects.
+  // Ends the active runs that took too long, also the run of a deleted schedule that a failure left (see retire), and releases again what the
+  // runs that are over still hold (see release), then runs what is due in non-paused schedules. Never rejects.
   tick() {
     const now = this.now();
     const tasks: Promise<unknown>[] = [];
 
     for (const s of this.store.data.schedules) {
+      if (s.going) {
+        tasks.push(enqueue(this.queues, s.id, () => this.#retire(s)));
+        void this.release(s);
+        continue;
+      }
       if (s.active && now - s.active.startedAt >= this.runTimeoutMs) {
         tasks.push(enqueue(this.queues, s.id, () => this.timeOut(s)));
       }
       void this.release(s);
     }
 
-    for (const s of this.store.data.schedules.filter((x) => !x.paused)) {
+    for (const s of this.store.data.schedules.filter((x) => !x.paused && !x.going)) {
       if (isMessageSchedule(s)) {
         if (!s.active && s.pendingMessages?.length) {
           tasks.push(enqueue(this.queues, s.id, () => this.drainPending(s)));
@@ -591,7 +634,7 @@ export class Schedules {
   receiveMessage(bindingId: string, msg: TriggerMessage) {
     const tasks: Promise<unknown>[] = [];
     for (const s of this.store.data.schedules) {
-      if (s.bindingId !== bindingId || !isMessageSchedule(s) || s.paused) continue;
+      if (s.bindingId !== bindingId || !isMessageSchedule(s) || s.paused || s.going) continue;
       if (s.senderIds?.length && (!msg.senderId || !s.senderIds.includes(msg.senderId))) continue;
       if (s.seenMessageIds?.includes(msg.messageId)) continue;
       s.seenMessageIds = [...(s.seenMessageIds ?? []), msg.messageId].slice(-seenMessageLimit);
@@ -604,7 +647,7 @@ export class Schedules {
 
   // Starts one merged run for all messages queued on schedule s when it is idle and not paused.
   async drainPending(s: Schedule) {
-    if (s.paused || !this.store.data.schedules.includes(s) || s.active || !s.pendingMessages?.length) return;
+    if (s.paused || !this.#live(s) || s.active || !s.pendingMessages?.length) return;
     const messages = s.pendingMessages;
     delete s.pendingMessages;
     this.store.save();
@@ -644,7 +687,7 @@ export class Schedules {
     const now = this.now();
     return enqueue(this.queues, s.id, async () => {
       try {
-        if (!this.store.data.schedules.includes(s)) return;
+        if (!this.#live(s)) return;
         if (s.mode === 'into') await this.into(s, now, now);
         else await this.startRun(s, now, now, { manual: true });
       } catch (e) {
@@ -695,7 +738,7 @@ export class Schedules {
   ): { scheduleId: string; messageId: string; text: string } | undefined {
     if (!messageIds.length) return undefined;
     for (const s of this.store.data.schedules) {
-      if (s.bindingId !== bindingId || !s.sent?.length) continue;
+      if (s.going || s.bindingId !== bindingId || !s.sent?.length) continue;
       for (let i = s.sent.length - 1; i >= 0; i--) {
         const entry = s.sent[i];
         const messageId = entry.messageIds.find((id) => messageIds.includes(id));
@@ -708,7 +751,7 @@ export class Schedules {
   // The schedule whose active run owner names, or nothing: owner is no run of a schedule, or that run has ended.
   activeRun(owner: Owner | undefined): Schedule | undefined {
     if (owner?.kind !== 'schedule-run') return undefined;
-    const s = this.store.data.schedules.find((x) => x.id === owner.scheduleId);
+    const s = this.store.data.schedules.find((x) => x.id === owner.scheduleId && !x.going);
     return s?.active?.n === owner.run ? s : undefined;
   }
 
@@ -765,7 +808,7 @@ export class Schedules {
   }
 
   async fire(s: Schedule, due: number) {
-    if (s.paused || !this.store.data.schedules.includes(s)) return;
+    if (s.paused || !this.#live(s)) return;
     const at = this.now();
     try {
       await (s.mode === 'into' ? this.into(s, due, at) : this.startRun(s, due, at));
@@ -782,7 +825,8 @@ export class Schedules {
   // Starts a topic-less run (mode run) for schedule s. Each run is routed like a new topic, with the task as its text (see routeTask): the
   // project of the binding, or in a direct chat the one the model picks, and the agent configuration that the model picks among those that
   // can run it now, or the one that the binding fixes. A schedule counts as the owner's, so every configuration is a candidate. A run that
-  // no configuration can run fails with the reason, and the owner is told (see recordStartFailure).
+  // no configuration can run fails with the reason, and the owner is told (see recordStartFailure). A schedule deleted while its run is
+  // routed starts no run.
   //
   // The run is recorded as active first. Then the capability layer prepares its agent in the run's workspace (see AgentSpecs.agentSpec), and
   // the run's session is opened, subscribed to under the run's name and given the task as its one input. The session is recorded once all of
@@ -803,7 +847,8 @@ export class Schedules {
     }
 
     const n = s.count + 1;
-    let routed: Routed;
+    let routed: Routed | undefined;
+    let routingFailure: Error | undefined;
     try {
       routed = await routeTask({
         store: this.store,
@@ -819,7 +864,13 @@ export class Schedules {
         randomPrefix: 'schedule',
       });
     } catch (e) {
-      await this.recordStartFailure(s, b, n, due, at, `Agent 启动失败：${brief(e)}`, options);
+      routingFailure = e;
+    }
+    // A schedule deleted while the run was routed had no active run that would end it (see remove): the run does not start, and nobody is
+    // told of it.
+    if (!this.#live(s)) return;
+    if (!routed) {
+      await this.recordStartFailure(s, b, n, due, at, `Agent 启动失败：${brief(routingFailure)}`, options);
       return;
     }
     const { project, branch, config } = routed;
@@ -886,24 +937,31 @@ export class Schedules {
     this.log(s, `定时任务 ${short(s)} 第 ${n} 次独立运行已启动，${chosenConfigText(config, routed.choice)}`);
   }
 
-  // In the queue of schedule s, after a restart of the control plane (see start): an active run with a session reads its events on from
-  // where it got (see read); an active run without one fails as interrupted, since its start is lost (see interrupt).
+  // In the queue of schedule s, after a restart of the control plane (see start): a schedule that was deleted goes on going (see retire); an
+  // active run with a session reads its events on from where it got (see read); an active run without one fails as interrupted, since its
+  // start is lost (see interrupt).
   async continueAfterRestart(s: Schedule) {
-    if (s.active?.session) this.#read(s);
+    if (s.going) await this.#retire(s);
+    else if (s.active?.session) this.#read(s);
     else if (s.active) await this.interrupt(s);
   }
 
   // A run whose start a restart of the control plane cut short: the session that its start may have opened is closed, and the run fails as
   // interrupted, which releases its workspace and tells the owners.
   async interrupt(s: Schedule) {
-    const active = s.active!;
+    await this.#closeUnrecordedSessions(s, s.active!);
+    await this.endRun(s, { outcome: 'failed', reason: runInterruptedReason });
+  }
+
+  // Closes the sessions that the start of the active run active of schedule s opened, found by their labels, for a run that a restart found
+  // before it recorded its session: nothing else would close them.
+  async #closeUnrecordedSessions(s: Schedule, active: ActiveRun) {
     const labels = { plugin: pluginLabel, schedule: s.id, run: String(active.n) };
     for (const { session } of await this.sessions.list({ labels, open: true })) {
       await this.sessions
         .close(session)
         .catch((e) => this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次运行未能结束会话，${brief(e)}`, 'error'));
     }
-    await this.endRun(s, { outcome: 'failed', reason: runInterruptedReason });
   }
 
   // Has the session layer read the events of the session of the active run of schedule s for the run, which handles each in the schedule's
@@ -1017,7 +1075,7 @@ export class Schedules {
       this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次独立运行已完成${handedOver ? `，${conclusion}` : ''}`);
     } else {
       this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次独立运行失败：${reason}`, 'error');
-      await this.notifyFailure(s, this.binding(s.bindingId), active.n, active.due, reason!);
+      if (!s.going) await this.notifyFailure(s, this.binding(s.bindingId), active.n, active.due, reason!);
     }
     void this.release(s);
     if (s.pendingMessages?.length) this.#track(enqueue(this.queues, s.id, () => this.drainPending(s)));
@@ -1045,6 +1103,7 @@ export class Schedules {
       s.releasing = s.releasing?.filter((x) => x !== entry);
       if (!s.releasing?.length) delete s.releasing;
       this.store.save();
+      this.#dropIfReleased(s);
     } catch (e) {
       this.#failedRelease(s, entry, e);
     } finally {

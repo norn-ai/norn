@@ -1379,3 +1379,80 @@ test('a reply to the failure notice in a direct chat of the owner that has no bi
     f.close();
   }
 });
+
+test('a schedule deleted during a run is gone from the lists and the commands at once, and its record goes once the run is over, its session closed and its workspace removed, which waits for an offline machine and outlives a restart; nobody is told of a failure', async () => {
+  const f = scheduleFixture({ binding: direct });
+  f.store.data.projects = [];
+  try {
+    f.at('2026-11-06T08:58:00+08:00');
+    const s = f.schedules.add(daily);
+    f.at('2026-11-06T09:00:00+08:00');
+    await f.tick();
+    assert.equal(f.schedules.runs(s.id)[0].outcome, 'running');
+    f.rt.down = coded('client_offline', '机器 machine-b 离线：它的 Bridge 客户端没有连上');
+    f.schedules.remove(s.id);
+    await f.settle();
+    assert.deepEqual([f.schedules.list(), f.schedules.consoleList()], [[], []]);
+    assert.throws(() => f.schedules.get(s.id), /定时任务不存在/);
+    assert.throws(() => f.schedules.remove(s.id), /定时任务不存在/);
+    assert.deepEqual([f.rt.agents.map((a) => a.ref), removed(f)], [['a1'], []]);
+
+    await f.restartRuns();
+    f.rt.down = undefined;
+    await f.tick();
+    await f.poll();
+    assert.deepEqual([f.rt.agents, removed(f)], [[], [runId(s.id, 1)]]);
+    assert.deepEqual(f.store.data.schedules, []);
+    assert.deepEqual(f.posted, []);
+  } finally {
+    f.close();
+  }
+});
+
+test('a schedule deleted while the start of its run opened a session that the run had not recorded yet has that session closed after a restart of the control plane, its workspace removed and its record deleted; nobody is told', async () => {
+  const f = scheduleFixture({ binding: direct });
+  f.store.data.projects = [];
+  try {
+    f.at('2026-11-06T09:00:00+08:00');
+    const s = f.schedules.add({ ...daily, cron: '*/5 * * * *' });
+    // The control plane stops after the session opened, before the run recorded it, and the schedule was deleted in between.
+    let opened = false;
+    f.sessions.subscribe = () => {
+      opened = true;
+      return new Promise(() => {});
+    };
+    f.at('2026-11-06T09:05:00+08:00');
+    void f.schedules.tick();
+    await until(() => opened);
+    f.schedules.remove(s.id);
+    await f.restartRuns();
+    assert.deepEqual(await f.sessions.list({ labels: { plugin: 'schedule' }, open: true }), []);
+    assert.deepEqual([closed(f), f.rt.agents, removed(f)], [['a1'], [], [runId(s.id, 1)]]);
+    assert.deepEqual(f.store.data.schedules, []);
+    assert.deepEqual(f.posted, []);
+  } finally {
+    f.close();
+  }
+});
+
+test('a schedule deleted while its run is routed, before the run is under way, starts no run: no session is opened and no agent started, and nobody is told', async () => {
+  const f = scheduleFixture({ binding: direct });
+  try {
+    f.at('2026-11-06T08:58:00+08:00');
+    const s = f.schedules.add(daily);
+    f.fake.model = () => {
+      f.schedules.remove(s.id);
+      return 'PROJECT=NONE\nBRANCH=chore/x\n';
+    };
+    f.at('2026-11-06T09:00:00+08:00');
+    await f.tick();
+    await f.poll();
+    assert.equal(f.naming.length, 1);
+    assert.deepEqual(await f.sessions.list({ labels: { plugin: 'schedule' } }), []);
+    assert.deepEqual([f.launched, f.rt.agents], [[], []]);
+    assert.deepEqual(f.store.data.schedules, []);
+    assert.deepEqual(f.posted, []);
+  } finally {
+    f.close();
+  }
+});

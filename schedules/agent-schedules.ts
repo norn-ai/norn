@@ -202,7 +202,9 @@ export class AgentSchedules {
   // The schedule of the binding of topic t whose id is id or starts with it, such as the 8 characters that cards show.
   own(t: Topic, id: unknown) {
     if (typeof id !== 'string' || !id.trim()) throw Error('缺少定时任务 ID');
-    const found = this.store.data.schedules.filter((s) => s.bindingId === t.bindingId && s.id.startsWith(id.trim()));
+    const found = this.store.data.schedules.filter(
+      (s) => !s.going && s.bindingId === t.bindingId && s.id.startsWith(id.trim()),
+    );
     if (found.length > 1) throw Error(`有多个定时任务的 ID 以 ${id.trim()} 开头，请写完整的 ID`);
     if (!found.length) throw Error('定时任务不存在');
     return found[0];
