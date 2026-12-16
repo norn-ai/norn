@@ -108,7 +108,7 @@ type Deps = {
     Sessions,
     'open' | 'send' | 'subscribe' | 'consume' | 'forget' | 'get' | 'close' | 'settled' | 'asConsumer'
   >;
-  agents: Pick<AgentSpecs, 'agentSpec' | 'removeWorkspace'>;
+  agents: Pick<AgentSpecs, 'agentSpec' | 'releaseWorkspace'>;
   // The record of the workspaces of the capability layer, where routing reserves the branch of an ask.
   workspaces: Pick<Workspaces, 'record' | 'reserve'>;
   topics: Pick<Topics, 'topicOfConsumer' | 'handOff'>;
@@ -490,12 +490,13 @@ export class Asks {
   }
 
   // Ends ask, which has no session that goes on, as failed for detail: its asker is told that the agent could not start, as the session
-  // layer would say it (see handoffText), its session is closed when it was opened, and its workspace is released once it has one.
+  // layer would say it (see handoffText), its session is closed when it was opened, and its workspace is released once routing named it,
+  // also when its preparation never answered or never began (see AgentSpecs.releaseWorkspace).
   async #fail(ask: Ask, detail: string) {
     const askers = ask.unanswered.map((input) => [input, ask.askers[input]] as const).filter(([, asker]) => asker);
     Object.assign(ask, { state: 'failed', error: detail, closedAt: this.#now(), askers: {}, unanswered: [] });
     delete ask.text;
-    if (ask.cwd) ask.releasing = true;
+    if (ask.machineId) ask.releasing = true;
     this.#store.save();
     this.#store.log(logKind, `后台会话「${ask.title}」（${short(ask)}）没能启动，${detail}`, 'error');
     const event = { type: 'failed' as const, inputs: [ask.id], reason: 'start_failed' as const };
@@ -565,7 +566,7 @@ export class Asks {
       if (session.conversation) ask.conversation = session.conversation;
       if (session.report) ask.report = session.report;
     }
-    if (ask.cwd) ask.releasing = true;
+    ask.releasing = true;
     this.#store.save();
     await this.#stopReading(ask);
     this.#releaseDue();
@@ -585,25 +586,19 @@ export class Asks {
   }
 
   // Releases the workspace of ask, which ended: its session is closed first, since a workspace is never removed while its session is open,
-  // and the workspace is removed once the machine is enabled and online. A workspace with changes that are not committed stays where it is,
-  // and the ask no longer holds it; a project that is gone has nothing left to remove.
+  // and the workspace is released once the machine is enabled and online (see AgentSpecs.releaseWorkspace). A workspace with changes that
+  // are not committed stays where it is, and the ask no longer holds it.
   async #release(ask: Ask) {
     this.#releasesUnderWay.add(ask.id);
     try {
       if (!(await this.#closeSession(ask))) return;
       const m = this.#store.data.machines.find((x) => x.id === ask.machineId);
       if (m && (!m.enabled || !this.#deps.online(m))) return;
-      if (m) {
-        try {
-          await this.#deps.agents.removeWorkspace(m.id, {
-            project: ask.projectId,
-            workspace: ask.id,
-            branch: ask.branch,
-          });
-        } catch (e) {
-          if (e.code !== 'uncommitted_changes') throw e;
-          this.#store.log(logKind, `后台会话「${ask.title}」（${short(ask)}）保留了工作目录，${brief(e)}`);
-        }
+      try {
+        await this.#deps.agents.releaseWorkspace(ask.id);
+      } catch (e) {
+        if (e.code !== 'uncommitted_changes') throw e;
+        this.#store.log(logKind, `后台会话「${ask.title}」（${short(ask)}）保留了工作目录，${brief(e)}`);
       }
       delete ask.releasing;
       this.#retries.delete(ask.id);

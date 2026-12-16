@@ -2,8 +2,10 @@ import test from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Store } from '../store/core.ts';
-import type { Topic } from '../store/state.ts';
+import type { Binding, Topic } from '../store/state.ts';
+import type { NormalizedMessage } from '@larksuite/channel';
 import {
+  allowed,
   assert,
   type Card,
   coded,
@@ -486,6 +488,36 @@ test('a topic whose workspace the sweep removed keeps the name of its branch, wh
   }
 });
 
+test('a topic cleaned up while its machine kept its branch, which has commits of its own, leaves the name taken: a new topic that the model names the same gets another name, whether the cleanup or an earlier sweep removed the workspace', async () => {
+  for (const sweptFirst of [false, true]) {
+    const f = await endedTopic();
+    try {
+      f.fake.fail.kept = true;
+      if (sweptFirst) {
+        f.clock.at += 7 * day + 1;
+        await f.topics.lifecycle.sweep();
+        assert.equal(f.dropped.length, 1);
+      }
+      const other: Binding = { ...f.b, id: 'b2', name: '另一个群', chatId: 'oc_2' };
+      f.store.data.bindings = [other];
+      await f.topics.lifecycle.unbind('b');
+      assert.deepEqual(f.store.data.topics, []);
+      await f.topics.handle(allowed, other, {
+        senderType: 'user',
+        senderId: 'ou_user',
+        chatId: 'oc_2',
+        rawContentType: 'text',
+        messageId: 'om_new',
+        content: '另一个修复登录页的任务',
+      } as NormalizedMessage);
+      await f.settle();
+      assert.equal((f.prepared.at(-1)![1] as Sent).branch, 'feat/add-login-2');
+    } finally {
+      f.close();
+    }
+  }
+});
+
 test('the sweep leaves alone the topics that run, ended 7 days ago or less, are adopted or are of before the projects, and removes that of a failed one; a machine that is offline is tried again by the next sweep, and a project that is gone is not tried again', async () => {
   const f = await endedTopic();
   const { t } = f;
@@ -494,9 +526,15 @@ test('the sweep leaves alone the topics that run, ended 7 days ago or less, are 
     await f.send({ messageId: 'om_run', content: '另一件事' });
     await f.settle();
     const running = f.store.data.topics[1];
+    // A topic as its start would have left it, with the workspace that the capability layer prepared for it when it was routed and did not
+    // adopt an agent.
     const make = (fields: Partial<Topic>) => {
       const x: Topic = { ...t, id: 't' + f.store.data.topics.length, ...fields };
       f.store.data.topics.push(x);
+      if (x.routed && !x.adopted) {
+        const { id: workspace, machineId, projectId: project, branch } = x;
+        f.workspaceRecord.record({ workspace, machineId: machineId!, project, branch, prepared: true });
+      }
       return x;
     };
     const adopted = make({ adopted: {} });

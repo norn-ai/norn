@@ -677,7 +677,7 @@ export function topicFixture({ binding, config, project, machine, machines = [],
       removeWorkspace: ops.removeWorkspace,
       placeSkills: ops.placeSkills,
       knowledgeForProject: () => [],
-      machine: ops.machine,
+      machine: (id) => store.data.machines.find((x) => x.id === id),
       project: (id) => store.data.projects.find((p) => p.id === id),
     });
     // The topics get f.deps itself, so that a test that replaces one of them reaches the topics as the wiring of server.ts does.

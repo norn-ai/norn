@@ -171,12 +171,12 @@ export async function convertAdopted(
 // The workspaces that the plugins held before the capability layer recorded them (see Workspaces), which the record starts from once, in
 // the release that brings it: every topic that was routed to a machine, apart from those that adopted an agent, which have no workspace of
 // their own; the active run of every schedule and the runs whose workspace waits to be removed; and every background ask that was routed.
-// A topic and an ask keep their branch for as long as their record is there, as freeBranch read them before, so that a new workspace never
-// takes the name of a branch that one of them kept or works on again.
+// The plugins did not keep how far the preparation of each got, so each counts as prepared: its release asks the machine to remove it,
+// which changes nothing for a workspace that the machine never made (see AgentSpecs.releaseWorkspace).
 export function workspacesOfState(data: Pick<State, 'topics' | 'schedules' | 'asks'>): WorkspaceEntry[] {
   const entries: WorkspaceEntry[] = [];
   const add = (workspace: string, machineId: string, project: string | undefined, branch: string | undefined) => {
-    entries.push({ workspace, machineId, ...(project && { project }), ...(branch && { branch }) });
+    entries.push({ workspace, machineId, ...(project && { project }), ...(branch && { branch }), prepared: true });
   };
   for (const t of data.topics) {
     if (t.routed && t.machineId && !t.adopted) add(t.workspace ?? t.id, t.machineId, t.projectId, t.branch);

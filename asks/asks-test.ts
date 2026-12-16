@@ -284,7 +284,7 @@ test('the reply of a background ask whose session closed before the asking agent
   }
 });
 
-test('what keeps a background ask from starting tells the asker once and leaves no session: no configuration online, a project that is gone, a workspace that cannot be prepared, an agent that cannot start or whose machine is offline; a prepared workspace is removed', async () => {
+test('what keeps a background ask from starting tells the asker once and leaves no session: no configuration online, a project that is gone, a workspace that cannot be prepared, an agent that cannot start or whose machine is offline; a workspace that the machine was asked to prepare is removed, also one whose preparation failed', async () => {
   // What the asker of ask id reads when the agent could not start, for the reason that detail matches.
   const startFailed = (id: string, detail: RegExp) =>
     new RegExp(`^\\[Bridge\\] 会话「评审 MR」（ID ${id}）没能处理交给它的输入：Agent 没能启动（${detail.source}）。$`);
@@ -321,7 +321,7 @@ test('what keeps a background ask from starting tells the asker once and leaves 
         return askAway(f);
       },
       /磁盘满了/,
-      false,
+      true,
     ],
     [
       'an agent that cannot start',
@@ -346,7 +346,7 @@ test('what keeps a background ask from starting tells the asker once and leaves 
       true,
     ],
   ];
-  for (const [what, happens, detail, prepared] of cases) {
+  for (const [what, happens, detail, askedForWorkspace] of cases) {
     const f = await askFixture();
     try {
       await makeBusy(f);
@@ -359,7 +359,7 @@ test('what keeps a background ask from starting tells the asker once and leaves 
       assert.deepEqual(await f.sessions.list({ labels: { plugin: 'ask' } }), [], what);
       assert.equal(askOf(f, id).state, 'failed', what);
       await f.tick();
-      assert.deepEqual(removed(f), prepared ? [id] : [], what);
+      assert.deepEqual(removed(f), askedForWorkspace ? [id] : [], what);
       await f.tick();
       assert.equal(handedOver(f).length, 1, what);
     } finally {
@@ -596,6 +596,32 @@ test('the agent of a background ask exits after 2 hours idle and starts again on
     await f.tick();
     assert.ok(removed(f).includes(id));
     assert.deepEqual(askOf(f, id).releasing, undefined);
+  } finally {
+    f.close();
+  }
+});
+
+test('a background ask that fails after routing named its branch, before its workspace was prepared, frees the name: the next ask that the model names the same gets it, and no machine is asked to remove anything', async () => {
+  const f = await askFixture();
+  f.store.data.projects.push({ ...webapp, id: 'web', name: 'web' });
+  try {
+    // The project is deleted while the model names the branch, so the start fails before the capability layer prepares the workspace.
+    const model = f.fake.model;
+    f.fake.model = (prompt) => {
+      f.store.data.projects = f.store.data.projects.filter((p) => p.id !== 'web');
+      f.fake.model = model;
+      return model(prompt);
+    };
+    const failed = await askAway(f, { project: 'web' });
+    await f.tick();
+    assert.equal(askOf(f, failed).state, 'failed');
+    const second = await askAway(f, { project: 'webapp', title: '另一个' });
+    const workspaces = f.prepared.map((p) => p[1] as { topicId: string; branch?: string });
+    assert.deepEqual(
+      workspaces.filter((w) => w.topicId === failed || w.topicId === second).map((w) => [w.topicId, w.branch]),
+      [[second, 'feat/add-login']],
+    );
+    assert.deepEqual(removed(f), []);
   } finally {
     f.close();
   }

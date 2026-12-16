@@ -158,15 +158,19 @@ test('a placement of skills that fails still gives the spec; a workspace that ca
   });
 });
 
-test('a temporary workspace is removed from its machine', async () => {
+test('a temporary workspace is removed from its machine once it is released', async () => {
   const f = specFixture();
-  await f.specs.removeWorkspace('m', { workspace: 'api-run-1' });
+  await f.specs.agentSpec(config, { workspace: 'api-run-1', title: '分级', group: '接口运行' });
+  await f.specs.releaseWorkspace('api-run-1');
   assert.deepEqual(f.removed, [['m', { project: emptyProject, topicId: 'api-run-1' }, 600000]]);
 });
 
-test("the workspace of a run in a project is removed with its branch; a project whose runs share its directory, one that adopted a directory and one that is gone have none of the run's to remove", async () => {
+test("the workspace of a run in a project is removed with its branch once it is released; a project whose runs share its directory, one that adopted a directory and one that is gone have none of the run's to remove", async () => {
   const f = specFixture();
-  await f.specs.removeWorkspace('m', { project: 'pr', workspace: 'schedule-s-1', branch: 'feat/report' });
+  const prepare = (project: string, workspace: string, branch?: string) =>
+    f.specs.agentSpec(config, { project, workspace, branch, title: '周报', group: '定时任务' });
+  await prepare('pr', 'schedule-s-1', 'feat/report');
+  await f.specs.releaseWorkspace('schedule-s-1');
   assert.deepEqual(f.removed, [
     [
       'm',
@@ -179,9 +183,11 @@ test("the workspace of a run in a project is removed with its branch; a project 
     ],
   ]);
   f.removed.length = 0;
-  await f.specs.removeWorkspace('m', { project: 'sh', workspace: 'schedule-s-2' });
-  await f.specs.removeWorkspace('m', { project: 'ad', workspace: 'schedule-s-3' });
-  await f.specs.removeWorkspace('m', { project: 'gone', workspace: 'schedule-s-4', branch: 'feat/old' });
+  await prepare('sh', 'schedule-s-2');
+  await prepare('ad', 'schedule-s-3');
+  await prepare('pr', 'schedule-s-4', 'feat/old');
+  f.known.splice(f.known.indexOf(portal), 1);
+  for (const workspace of ['schedule-s-2', 'schedule-s-3', 'schedule-s-4']) await f.specs.releaseWorkspace(workspace);
   assert.deepEqual(f.removed, []);
 });
 

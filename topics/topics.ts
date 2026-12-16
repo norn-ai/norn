@@ -155,9 +155,9 @@ export type TopicsDeps = Pick<
   | 'members'
 > & {
   sessions: TopicSessions;
-  agentSpecs: Pick<AgentSpecs, 'agentSpec' | 'startSpecOf' | 'removeWorkspace'>;
-  // The record of the workspaces of the capability layer, where routing reserves the branch of a topic and which forgets a topic that goes.
-  workspaces: Pick<Workspaces, 'record' | 'reserve' | 'forget'>;
+  agentSpecs: Pick<AgentSpecs, 'agentSpec' | 'startSpecOf' | 'removeWorkspace' | 'releaseWorkspace'>;
+  // The record of the workspaces of the capability layer, where routing reserves the branch of a topic.
+  workspaces: Pick<Workspaces, 'record' | 'reserve'>;
   files: Pick<MachineFiles, 'storeFile' | 'removeDirectory'>;
   agents: Pick<MachineAgents, 'list' | 'latestReply'>;
   tasks: Tasks;

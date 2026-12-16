@@ -141,7 +141,7 @@ function checked(body: Record<string, unknown>): Fields {
 type Deps = {
   records: ApiRunRecords;
   sessions: Pick<Sessions, 'open' | 'send' | 'subscribe' | 'close' | 'consume' | 'forget' | 'get' | 'list' | 'settled'>;
-  agentSpecs: Pick<AgentSpecs, 'agentSpec' | 'removeWorkspace'>;
+  agentSpecs: Pick<AgentSpecs, 'agentSpec' | 'releaseWorkspace'>;
   machine: (id: string) => Machine;
   online: (m: Machine) => boolean;
   readTranscript: MachineFiles['readTranscript'];
@@ -365,12 +365,13 @@ export class ApiRuns {
     await this.#release(run);
   }
 
-  // A run is over: it is recorded, and whoever waits for it is answered. A run that used a session or a workspace is recorded as releasing
-  // them, in the same save, so that a restart before they are released goes on with it (see release). The run stops reading its session and
+  // A run is over: it is recorded, and whoever waits for it is answered. The run is recorded as releasing what it used, in the same save, so
+  // that a restart before that is released goes on with it (see release): its session, and its workspace, also one whose preparation never
+  // answered (see AgentSpecs.releaseWorkspace). The run stops reading its session and
   // forgets its consumer, whose events nobody reads any more; what it still has to release, the next tick and a restart release.
   #end(run: ApiRun, state: 'done' | 'failed', failure?: ApiRunFailure, reason?: string) {
     Object.assign(run, { state, endedAt: this.#now(), ...(failure && { failure }), ...(reason && { reason }) });
-    if (run.session || run.cwd) run.releasing = true;
+    run.releasing = true;
     this.#deps.records.save(run);
     this.#readings.get(run.id)?.();
     this.#readings.delete(run.id);
@@ -382,16 +383,16 @@ export class ApiRuns {
   }
 
   // In the queue of run, once it is over: releases what it used, as far as it can now. The session goes first: closing it closes the agent,
-  // and the run keeps the id of the agent's conversation. Then, once the machine can be reached, the temporary workspace is removed; a
-  // workspace is never removed while its session is open. What is left is tried again by the next tick, or after a restart. The run leaves
-  // the runs in memory once nothing is left.
+  // and the run keeps the id of the agent's conversation. Then, once the machine can be reached, the temporary workspace is released (see
+  // AgentSpecs.releaseWorkspace); a workspace is never removed while its session is open. What is left is tried again by the next tick, or
+  // after a restart. The run leaves the runs in memory once nothing is left.
   async #release(run: ApiRun) {
     if (run.releasing) {
       if (run.session && !(await this.#closeSession(run))) return;
       const m = this.#store.data.machines.find((x) => x.id === run.machineId);
       if (!m?.enabled || !this.#deps.online(m)) return;
       try {
-        if (run.cwd) await this.#deps.agentSpecs.removeWorkspace(run.machineId, { workspace: run.workspaceId });
+        await this.#deps.agentSpecs.releaseWorkspace(run.workspaceId);
         delete run.releasing;
       } catch (e) {
         this.#log(`接口运行 ${short(run)} 未能清理临时工作目录，${brief(e)}`);

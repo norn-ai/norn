@@ -1091,6 +1091,60 @@ test('a branch stays taken while the workspace of a run that ended on it is not 
   }
 });
 
+test('a run whose start stopped waiting for its workspace, which the machine may still be preparing, has the machine remove that workspace once the run ended, and the next run is not given its branch until it is removed', async () => {
+  const f = scheduleFixture();
+  withProjects(f, webapp);
+  f.b.defaultProjectId = 'g';
+  const branches = () => f.prepared.map((p) => (p[1] as { branch?: string }).branch);
+  try {
+    f.at('2026-11-06T09:00:00+08:00');
+    const s = f.schedules.add({ ...daily, cron: '*/5 * * * *' });
+    // The control plane stops waiting while the machine goes on with the clone, and the machine cannot remove the workspace at first.
+    f.fake.fail.prepare = coded('timeout', '准备工作目录超时');
+    f.fake.fail.remove = Error('目录被占用');
+    f.at('2026-11-06T09:05:00+08:00');
+    await f.tick();
+    delete f.fake.fail.prepare;
+    assert.equal(f.schedules.runs(s.id)[0].outcome, 'failed');
+    assert.deepEqual(removed(f), [runId(s.id, 1)]);
+    // The next run, which the model names the same, does not get the branch that the first one's workspace may have checked out.
+    f.at('2026-11-06T09:10:00+08:00');
+    await f.tick();
+    assert.deepEqual(branches(), ['feat/add-login', 'feat/add-login-2']);
+    // Once the machine removed the first workspace, its branch is free again.
+    delete f.fake.fail.remove;
+    f.at('2026-11-06T09:13:00+08:00');
+    await f.tick();
+    assert.deepEqual(removed(f), [runId(s.id, 1), runId(s.id, 1), runId(s.id, 1)]);
+    await f.send({ messageId: 'om_one', content: '新话题' });
+    await f.settle();
+    assert.deepEqual(branches(), ['feat/add-login', 'feat/add-login-2', 'feat/add-login']);
+  } finally {
+    f.close();
+  }
+});
+
+test('a run whose start a restart of the control plane cut while its workspace was being prepared has the machine remove that workspace', async () => {
+  const f = scheduleFixture();
+  withProjects(f, webapp);
+  f.b.defaultProjectId = 'g';
+  try {
+    f.at('2026-11-06T09:00:00+08:00');
+    const s = f.schedules.add({ ...daily, cron: '*/5 * * * *' });
+    // The machine made the workspace, and the control plane stops while the skills are placed in it.
+    f.fake.placing = new Promise(() => {});
+    f.at('2026-11-06T09:05:00+08:00');
+    void f.schedules.tick();
+    await until(() => f.placed.length === 1);
+    assert.equal(f.workspaces().length, 1);
+    await f.restartRuns();
+    assert.equal(f.schedules.runs(s.id)[0].outcome, 'failed');
+    assert.deepEqual([removed(f), f.workspaces()], [[runId(s.id, 1)], []]);
+  } finally {
+    f.close();
+  }
+});
+
 test('two runs of schedules routed at the same time get different branches, though the model names the same one for both', async () => {
   const f = scheduleFixture();
   withProjects(f, webapp);

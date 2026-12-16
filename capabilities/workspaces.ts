@@ -21,24 +21,33 @@ export const hasBranch = (p: Project | undefined) => Boolean(p?.repos.length && 
 // The workspaces that the capability layer prepares for agents, and the branches that they have, which the layer owns (see Workspaces).
 
 // A workspace as the record holds it: its id, which the plugin that asked for it gives (see RunWorkspace in agent-spec.ts), the machine
-// it is on, its project, and its branch when the project's worktrees have one.
-export type WorkspaceEntry = { workspace: string; machineId: string; project?: string; branch?: string };
+// it is on, its project, and its branch when the project's worktrees have one. prepared says that the capability layer asked the machine to
+// make it: from then on the machine may hold the workspace or its branch, also when the preparation never answered, until the machine
+// removed them.
+export type WorkspaceEntry = {
+  workspace: string;
+  machineId: string;
+  project?: string;
+  branch?: string;
+  prepared?: true;
+};
 
-type Row = { workspace: string; machine_id: string; project: string | null; branch: string | null };
+type Row = { workspace: string; machine_id: string; project: string | null; branch: string | null; prepared: number };
 
 const schema = `create table workspaces (
   workspace text primary key,
   machine_id text not null,
   project text,
-  branch text)`;
+  branch text,
+  prepared integer not null default 0)`;
 
 // The record of the workspaces that the capability layer prepares, in a table of its own in the database of the control plane, which only
 // this class reads and writes. The layer that prepares a workspace and its branch records it, so that the name of a branch has one owner:
 // routing reserves a branch in the same step in which it picks the name (see reserve), so that two tasks routed at the same time never get
-// the same one, and the preparation of a workspace records it before the machine makes it (see AgentSpecs.agentSpec). An entry goes once
-// the workspace is gone and its branch with it (see AgentSpecs.removeWorkspace), or once the plugin that asked for it no longer needs it
-// (see forget). Git lets only one worktree have a branch, and a branch that the machine kept holds commits that a new workspace on its name
-// would take over, so a name stays taken while an entry has it.
+// the same one, and the preparation of a workspace records it before the machine makes it (see AgentSpecs.agentSpec). Git lets only one
+// worktree have a branch, and a branch that the machine kept holds commits that a new workspace on its name would take over, so a name
+// stays taken while an entry has it. When an entry goes is decided in one place, AgentSpecs.releaseWorkspace, which the plugin that asked
+// for the workspace calls once it is done with it.
 export class Workspaces {
   #db: DatabaseSync;
 
@@ -60,14 +69,16 @@ export class Workspaces {
     }
   }
 
-  // Records entry, in place of what the record held of the same workspace.
-  record({ workspace, machineId, project, branch }: WorkspaceEntry) {
+  // Records entry, in place of what the record held of the same workspace. A workspace that was prepared stays so until its machine removed
+  // it (see removed): routing a workspace again does not make the machine forget what it made.
+  record({ workspace, machineId, project, branch, prepared }: WorkspaceEntry) {
     this.#db
       .prepare(
-        `insert into workspaces (workspace, machine_id, project, branch) values (?, ?, ?, ?)
-         on conflict (workspace) do update set machine_id = excluded.machine_id, project = excluded.project, branch = excluded.branch`,
+        `insert into workspaces (workspace, machine_id, project, branch, prepared) values (?, ?, ?, ?, ?)
+         on conflict (workspace) do update set machine_id = excluded.machine_id, project = excluded.project, branch = excluded.branch,
+           prepared = max(prepared, excluded.prepared)`,
       )
-      .run(workspace, machineId, project ?? null, branch ?? null);
+      .run(workspace, machineId, project ?? null, branch ?? null, prepared ? 1 : 0);
   }
 
   // Records entry with a branch of its own and returns the branch: wanted, or the first of wanted-2, wanted-3, … that no other workspace
@@ -84,24 +95,39 @@ export class Workspaces {
     return branch;
   }
 
+  // The machine removed workspace and its branch: nothing of it is left there, and its entry keeps the name for the plugin that prepares it
+  // again on it later.
+  removed(workspace: string) {
+    this.#db.prepare('update workspaces set prepared = 0 where workspace = ?').run(workspace);
+  }
+
   // Drops the entry of workspace, whose branch name is free again: the plugin that asked for the workspace no longer needs it, and the
   // machine holds nothing of it on that name.
   forget(workspace: string) {
     this.#db.prepare('delete from workspaces where workspace = ?').run(workspace);
   }
 
+  // The entry of workspace, if the record has one.
+  entry(workspace: string): WorkspaceEntry | undefined {
+    const row = this.#db.prepare('select * from workspaces where workspace = ?').get(workspace) as Row | undefined;
+    return row && entryOf(row);
+  }
+
   // Every entry of the record.
   entries(): WorkspaceEntry[] {
     const rows = this.#db.prepare('select * from workspaces').all() as Row[];
-    return rows.map((row) => ({
-      workspace: row.workspace,
-      machineId: row.machine_id,
-      ...(row.project !== null && { project: row.project }),
-      ...(row.branch !== null && { branch: row.branch }),
-    }));
+    return rows.map(entryOf);
   }
 
   close() {
     this.#db.close();
   }
 }
+
+const entryOf = (row: Row): WorkspaceEntry => ({
+  workspace: row.workspace,
+  machineId: row.machine_id,
+  ...(row.project !== null && { project: row.project }),
+  ...(row.branch !== null && { branch: row.branch }),
+  ...(row.prepared === 1 && { prepared: true }),
+});

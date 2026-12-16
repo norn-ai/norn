@@ -221,10 +221,9 @@ type Asked = {
 type Deps = {
   topics: Pick<Topics, 'find' | 'statusOf' | 'takesInput' | 'promptRun' | 'notify' | 'post' | 'keepOwnerNotice'>;
   sessions: Pick<Sessions, 'open' | 'subscribe' | 'send' | 'close' | 'consume' | 'forget' | 'list' | 'settled'>;
-  agents: Pick<AgentSpecs, 'agentSpec' | 'removeWorkspace'>;
-  // The record of the workspaces of the capability layer, where routing reserves the branch of a run, and which forgets the workspace of a
-  // run that never prepared one.
-  workspaces: Pick<Workspaces, 'record' | 'reserve' | 'forget'>;
+  agents: Pick<AgentSpecs, 'agentSpec' | 'releaseWorkspace'>;
+  // The record of the workspaces of the capability layer, where routing reserves the branch of a run.
+  workspaces: Pick<Workspaces, 'record' | 'reserve'>;
   askModel: AskModel;
   machine: (id: string) => Machine;
   online: (m: Machine) => boolean;
@@ -888,9 +887,9 @@ export class Schedules {
       routingFailure = e;
     }
     // A schedule deleted while the run was routed had no active run that would end it (see remove): the run does not start, and nobody is
-    // told of it. The branch that routing reserved for it is free again.
+    // told of it. The branch that routing reserved for it is free again, since nothing was prepared on it.
     if (!this.#live(s)) {
-      if (routed) this.workspaces.forget(runIdOf(s, n));
+      if (routed) await this.agents.releaseWorkspace(runIdOf(s, n));
       return;
     }
     if (!routed) {
@@ -1058,10 +1057,12 @@ export class Schedules {
 
   // In the queue of schedule s: its active run is over as ending says. One save records the end in the history, ends the active run and
   // records what the run still holds as releasing, so that a restart before it is released goes on with it: its session, and its workspace
-  // unless the run went to a topic, whose agent goes on working there. The run stops reading its session and forgets its consumer, whose
-  // events nobody reads any more. Then the owners are told when the run failed, and the release of what the run used starts (see release),
-  // which this does not wait for. The messages that came during the run start the next one afterwards, in
-  // the schedule's queue, so that what ends a run, such as the agent's norn task bind, need not wait for the next run to start.
+  // unless the run went to a topic, whose agent goes on working there. The workspace is released also when the run never got its directory:
+  // its preparation may be under way on the machine, or routing reserved its branch (see AgentSpecs.releaseWorkspace). The run stops reading
+  // its session and forgets its consumer, whose events nobody reads any more. Then the owners are told when the run failed, and the release
+  // of what the run used starts (see release), which this does not wait for. The messages that came during the run start the next one
+  // afterwards, in the schedule's queue, so that what ends a run, such as the agent's norn task bind, need not wait for the next run to
+  // start.
   async endRun(s: Schedule, { outcome, reason, conclusion, topicId }: Ending) {
     const active = s.active;
     if (!active) return;
@@ -1089,12 +1090,9 @@ export class Schedules {
         n: active.n,
         machineId: active.machineId,
         ...(active.session && { session: active.session }),
-        ...(active.cwd && { workspace }),
+        workspace,
       };
-      if (releasing.session || releasing.workspace) s.releasing = [...(s.releasing ?? []), releasing];
-      // A run that never got its workspace prepared leaves nothing on the machine to remove, and the branch that routing reserved for it
-      // is free again.
-      if (!active.cwd) this.workspaces.forget(runIdOf(s, active.n));
+      s.releasing = [...(s.releasing ?? []), releasing];
     }
     this.store.save();
     await this.sessions
@@ -1142,10 +1140,10 @@ export class Schedules {
 
   // Releases what run entry of schedule s still holds, and resolves to whether it holds nothing any more. The session goes first: closing it
   // closes the agent, or lets it go on in its topic (see Sessions.close), also when the machine is offline, where the session layer closes the
-  // agent once the machine is back. Then, once the machine is enabled and online, the workspace is removed; a workspace is never removed
-  // while its session is open. A run whose machine is gone has no workspace left that could be removed. A workspace with changes that are
-  // not committed stays where it is, and the run no longer holds it: removing it again would not remove it either, while someone may still
-  // want those changes (see removeWorkspace in link.ts). Rejects when a step fails.
+  // agent once the machine is back. Then, once the machine is enabled and online, the workspace is released (see
+  // AgentSpecs.releaseWorkspace); a workspace is never removed while its session is open. A workspace with changes that are not committed
+  // stays where it is, and the run no longer holds it: removing it again would not remove it either, while someone may still want those
+  // changes (see removeWorkspace in link.ts). Rejects when a step fails.
   async #released(s: Schedule, entry: ReleasingRun) {
     if (entry.session) {
       try {
@@ -1159,14 +1157,11 @@ export class Schedules {
     if (entry.workspace) {
       const m = this.store.data.machines.find((x) => x.id === entry.machineId);
       if (m && (!m.enabled || !this.online(m))) return false;
-      if (m) {
-        const { projectId, branch } = entry.workspace;
-        try {
-          await this.agents.removeWorkspace(m.id, { project: projectId, workspace: runIdOf(s, entry.n), branch });
-        } catch (e) {
-          if (e.code !== 'uncommitted_changes') throw e;
-          this.log(s, `定时任务 ${short(s)} 第 ${entry.n} 次运行保留了工作目录，${brief(e)}`);
-        }
+      try {
+        await this.agents.releaseWorkspace(runIdOf(s, entry.n));
+      } catch (e) {
+        if (e.code !== 'uncommitted_changes') throw e;
+        this.log(s, `定时任务 ${short(s)} 第 ${entry.n} 次运行保留了工作目录，${brief(e)}`);
       }
       delete entry.workspace;
       this.store.save();

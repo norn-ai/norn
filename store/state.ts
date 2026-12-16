@@ -299,8 +299,8 @@ export type SentScheduleMessage = {
 // found nothing to do, or dropped when the job cannot be done, and why in a sentence or two.
 export type RunReport = { outcome: Outcome; reason: string };
 // The run of a schedule in mode run that is not over (see Schedules.startRun), on the machine and with the agent configuration that routing
-// chose, in the project and on the branch it chose. cwd is set once the workspace was prepared, which must then be removed. session is set
-// once the run's session is open, subscribed to and has the prompt; a run without it is still starting. reply is the latest thing its agent
+// chose, in the project and on the branch it chose. cwd is set once the workspace was prepared. session is set once the run's session is
+// open, subscribed to and has the prompt; a run without it is still starting. reply is the latest thing its agent
 // said, and report the latest norn task end of its agent, which decides how the run ends when the turn ends.
 export type ActiveRun = {
   n: number;
@@ -409,7 +409,8 @@ export type ApiRun = {
 // askers names who gets the outcomes of each input, by the id of the input, for as long as the ask is open, since what its agent does later on
 // what comes back of its own asks reaches the asker of the input that it continues (see Sessions.send); unanswered lists the inputs whose
 // turn has not ended yet. kind, machineId and conversation are kept for its transcript once the session is gone, and report, the latest report of
-// its session, for the console. releasing: its workspace waits to be removed. lastInputAt is when it last got something to do.
+// its session, for the console. releasing: its workspace waits to be released, once routing named it. lastInputAt is when it last got
+// something to do.
 export type Ask = {
   id: string;
   title: string;

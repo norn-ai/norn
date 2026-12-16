@@ -196,7 +196,7 @@ const agentSpecs = new AgentSpecs({
   removeWorkspace: ops.removeWorkspace,
   placeSkills: (...args) => skills.place(...args),
   knowledgeForProject,
-  machine,
+  machine: (id) => store.data.machines.find((m) => m.id === id),
   project: (id) => store.data.projects.find((p) => p.id === id),
   log: sessionLog,
 });

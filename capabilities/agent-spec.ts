@@ -4,7 +4,7 @@ import { workspaceOf } from './workspaces.ts';
 import type { Operations } from '../store/core.ts';
 import type { AgentConfig, Kind, Machine, Project } from '../store/state.ts';
 import type { StartSpec } from '../machines/agent-runtime.ts';
-import type { Workspaces } from './workspaces.ts';
+import type { WorkspaceEntry, Workspaces } from './workspaces.ts';
 
 // The capability layer's side of starting an agent: what an agent configuration and a project come to when an agent starts. The preparation
 // of the agent's directory (its workspace, its skills and its standing prompt) and the permission mode are here, once, for every start: the
@@ -123,17 +123,18 @@ export async function prepareAgentDirectory(
 type Deps = Pick<Operations, 'prepareWorkspace' | 'removeWorkspace'> & {
   placeSkills: (m: Machine, cwd: string, kind: Kind, skills: string[]) => Promise<string[]>;
   knowledgeForProject: (project: Project | undefined) => LaunchKnowledgeBase[];
-  machine: (id: string) => Machine;
+  // The machine with id id, or nothing once it is gone.
+  machine: (id: string) => Machine | undefined;
   // The project with id id, or nothing once it is gone.
   project: (id: string) => Project | undefined;
   // The record of the workspaces that this layer prepares, with their branches (see Workspaces).
-  workspaces: Pick<Workspaces, 'record' | 'forget'>;
+  workspaces: Pick<Workspaces, 'record' | 'entry' | 'removed' | 'forget'>;
   log?: (line: string, level?: 'info' | 'error') => void;
 };
 
 // The workspace of a run: the one named workspace of the project with id project (an empty one of its own without a project), on branch when
-// the project's worktrees have one. Whoever asked for it removes it once the agent is done (see removeWorkspace). The id is unique among the
-// workspaces of all plugins, which name it after their own records (a topic's id, a run's id).
+// the project's worktrees have one. Whoever asked for it releases it once it is done with it (see releaseWorkspace). The id is unique among
+// the workspaces of all plugins, which name it after their own records (a topic's id, a run's id).
 export type RunWorkspace = { project?: string; workspace: string; branch?: string };
 
 // Where an agent works and what people see of it: the workspace of the run, and the title and the group that the runtime shows the agent
@@ -165,11 +166,13 @@ export class AgentSpecs {
   async agentSpec(config: AgentConfig, placement: Placement): Promise<{ machine: string; start: StartSpec }> {
     const project = this.#projectOf(placement.project);
     const m = this.#deps.machine(config.machineId);
+    if (!m) throw Error('机器连接不存在');
     this.#deps.workspaces.record({
       workspace: placement.workspace,
       machineId: m.id,
       ...(placement.project !== undefined && { project: placement.project }),
       ...(placement.branch && { branch: placement.branch }),
+      prepared: true,
     });
     const log = (line: string, level?: 'info' | 'error') => this.#deps.log?.(`${placement.title}：${line}`, level);
     const { dir } = await prepareAgentDirectory(
@@ -215,29 +218,42 @@ export class AgentSpecs {
     return { machine: config.machineId, start };
   }
 
-  // Removes the workspace of a run from machine machineId. A project whose runs share its directory, or that adopted a directory, has no
-  // workspace of the run, and a project that no longer exists has nothing left that can be named: for those nothing is removed. Rejects when
-  // the machine cannot be reached, and with the code uncommitted_changes when the machine keeps the workspace for its changes (see
-  // removeWorkspace in link.ts). The record forgets the workspace once it is gone (see Workspaces), so that its branch name is free again,
-  // unless the machine kept the branch, which has commits of its own, or keepName says that the plugin prepares the same workspace on the
-  // same branch again later, as a topic that opens again does.
-  async removeWorkspace(
-    machineId: string,
-    { project: projectId, workspace, branch }: RunWorkspace,
-    { keepName = false }: { keepName?: boolean } = {},
-  ) {
+  // Removes workspace from its machine and keeps its branch name, for a plugin that prepares the same workspace on the same branch again
+  // later, as a topic that opens again does. The record holds then that nothing of it is left on the machine, unless the machine kept the
+  // branch, which has commits of its own (see removeFromMachine). Rejects when the machine cannot be reached, and with the code
+  // uncommitted_changes when the machine keeps the workspace for its changes (see removeWorkspace in link.ts).
+  async removeWorkspace(workspace: string) {
+    const entry = this.#deps.workspaces.entry(workspace);
+    if (!entry?.prepared) return;
+    if (!(await this.#removeFromMachine(entry))) this.#deps.workspaces.removed(workspace);
+  }
+
+  // The plugin that asked for workspace is done with it, and its branch name is free again once nothing of it is left on the machine. A
+  // workspace that routing named but this layer never prepared has nothing on the machine, and its name is free at once. One that was
+  // prepared, also one whose preparation never answered, is removed from its machine first, which succeeds for a workspace that is gone,
+  // and its name stays taken when the machine kept the branch, which has commits of its own, or the workspace, for its changes: a new
+  // workspace on that name would take them over, or git would refuse it. Rejects when the machine cannot be reached, and with the code
+  // uncommitted_changes when the machine keeps the workspace (see removeWorkspace in link.ts); the name stays taken in both cases.
+  async releaseWorkspace(workspace: string) {
+    const entry = this.#deps.workspaces.entry(workspace);
+    if (!entry) return;
+    if (entry.prepared && (await this.#removeFromMachine(entry))) return;
+    this.#deps.workspaces.forget(workspace);
+  }
+
+  // Removes the workspace of entry from its machine, and resolves to whether the machine kept its branch. A machine or a project that is
+  // gone has nothing left that can be named, and a project whose runs share its directory, or that adopted a directory, has no workspace of
+  // the run: for those nothing is removed.
+  async #removeFromMachine({ workspace, machineId, project: projectId, branch }: WorkspaceEntry) {
+    const m = this.#deps.machine(machineId);
     const project = projectId === undefined ? undefined : this.#deps.project(projectId);
-    const gone = projectId !== undefined && !project;
-    const shared = project?.workMode === 'shared' || Boolean(project?.adopted);
-    let branchKept = false;
-    if (!gone && !shared) {
-      const m = this.#deps.machine(machineId);
-      ({ branchKept } = await this.#deps.removeWorkspace(
-        m,
-        { project: workspaceOf(project, m.id), topicId: workspace, ...(branch && { branch }) },
-        { timeoutMs: workspaceTimeoutMs },
-      ));
-    }
-    if (!keepName && !branchKept) this.#deps.workspaces.forget(workspace);
+    if (!m || (projectId !== undefined && !project)) return false;
+    if (project?.workMode === 'shared' || project?.adopted) return false;
+    const { branchKept } = await this.#deps.removeWorkspace(
+      m,
+      { project: workspaceOf(project, m.id), topicId: workspace, ...(branch && { branch }) },
+      { timeoutMs: workspaceTimeoutMs },
+    );
+    return branchKept;
   }
 }
