@@ -14,6 +14,7 @@ import { Schedules } from './schedules.ts';
 import { PolledRuntimes } from '../machines/polled-runtime.ts';
 import { Sessions } from '../sessions/sessions.ts';
 import { AgentSpecs } from '../capabilities/agent-spec.ts';
+import { Workspaces } from '../capabilities/workspaces.ts';
 import type { ConsoleState } from '../server/console-state.ts';
 import type { MachineRuntime } from '../machines/machine-runtime.ts';
 import type { AgentReply, ListedAgent } from '../machines/runtime.ts';
@@ -160,7 +161,9 @@ function setup(name: string) {
       now,
     });
     const sessions = new Sessions({ runtime: (id) => runtimes.of(id), database, now });
+    const workspaces = new Workspaces(database);
     const agentSpecs = new AgentSpecs({
+      workspaces,
       prepareWorkspace: async () => ({ dir: path.join(dir, 'ws') }),
       removeWorkspace: async () => ({ branchKept: false }),
       placeSkills: async () => [],
@@ -180,6 +183,7 @@ function setup(name: string) {
       },
       sessions,
       agents: agentSpecs,
+      workspaces,
       askModel: async () => '',
       machine: machineOf,
       online: () => true,

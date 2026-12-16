@@ -1,5 +1,6 @@
 import test from 'node:test';
 import { AgentSpecs } from './agent-spec.ts';
+import { Workspaces } from './workspaces.ts';
 import { assert } from '../testing/fixtures.ts';
 import type { AgentConfig, Project } from '../store/state.ts';
 
@@ -15,6 +16,7 @@ function specFixture() {
   const logged: string[] = [];
   const fail: { prepare?: Error; place?: Error } = {};
   const specs = new AgentSpecs({
+    workspaces: new Workspaces(':memory:'),
     prepareWorkspace: async (m, params, options) => {
       prepared.push([m.id, params, options?.timeoutMs]);
       await null;

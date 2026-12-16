@@ -608,6 +608,7 @@ test('a card waiting for its click survives a restart of Bridge: the click is an
       topics,
       sessions: f.sessions,
       agents: f.agentSpecs,
+      workspaces: f.workspaceRecord,
       askModel: topics.deps.askModel,
       machine: topics.deps.machine,
       online: topics.deps.online,

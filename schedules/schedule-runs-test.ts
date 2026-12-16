@@ -1282,6 +1282,53 @@ test('a branch stays taken while the workspace of a run that ended on it is not 
   }
 });
 
+test('two runs of schedules routed at the same time get different branches, though the model names the same one for both', async () => {
+  const f = scheduleFixture();
+  withProjects(f, webapp);
+  f.b.defaultProjectId = 'g';
+  try {
+    f.at('2026-11-06T08:58:00+08:00');
+    f.schedules.add(daily);
+    f.schedules.add({ ...daily, task: '总结昨天的评审' });
+    f.at('2026-11-06T09:00:05+08:00');
+    await f.tick();
+    const branches = f.prepared.map((p) => (p[1] as { branch?: string }).branch).sort();
+    assert.deepEqual(branches, ['feat/add-login', 'feat/add-login-2']);
+  } finally {
+    f.close();
+  }
+});
+
+test('a workspace that its machine kept, with changes that are not committed or with commits on its branch, keeps the name of its branch', async () => {
+  for (const kept of [{ remove: coded('uncommitted_changes', 'webapp 里有未提交的改动') }, { kept: true }] as {
+    remove?: Error;
+    kept?: boolean;
+  }[]) {
+    const f = scheduleFixture();
+    withProjects(f, webapp);
+    f.b.defaultProjectId = 'g';
+    try {
+      f.at('2026-11-06T09:00:00+08:00');
+      f.schedules.add({ ...daily, cron: '*/5 * * * *' });
+      f.at('2026-11-06T09:05:00+08:00');
+      await f.tick();
+      if (kept.remove) f.fake.fail.remove = kept.remove;
+      if (kept.kept) f.fake.fail.kept = true;
+      await endAs(f, 'a1', 'achieved', '做完了');
+      endTurn(f, '做完了');
+      await f.poll();
+      // The run let its workspace go: the machine was asked to remove it once, and no run is left to release.
+      assert.equal(f.dropped.length, 1);
+      assert.equal(f.store.data.schedules[0].releasing, undefined);
+      await f.send({ messageId: 'om_one', content: '新话题' });
+      await f.settle();
+      assert.equal(f.store.data.topics[0].branch, 'feat/add-login-2');
+    } finally {
+      f.close();
+    }
+  }
+});
+
 test('the release of a run that ended holds up neither the events of the next run nor a hand-over, and is not started again while it is under way', async () => {
   const f = scheduleFixture();
   withProjects(f, webapp);

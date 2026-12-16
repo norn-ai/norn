@@ -156,7 +156,7 @@ Agent 没有开始处理一条所有者的消息，或者交给它的时候出�
 
 别的地方要交给常驻会话的东西（`Messages.tell` 草稿的结果、`ApiDigests.give` 的摘要、`ResidentSessions.notice` 的通知，以及话题插件转交的开过的话题、问过的话题和后台请求的结果，见 [话题](topics.md) 的「交给话题的东西」）都经 `ResidentSessions.tell`：私聊没有开着的常驻 Agent 时什么都不收；会话开着就 `Sessions.send`（不带 `intoRunningTurn`），没有就放进话题的 `carry`、起会话。
 
-`ResidentSessions` 起会话（`#start`）：`residentConfig` 检查配置，项目有仓库时取一个随机分支名，经能力层的 `AgentSpecs.agentSpec` 准备工作目录（工作目录 ID 是话题的 ID）（这几步是 `#prepare`），再经 `Lifecycle.openSession` 打开会话：第一个会话以话题的 ID 为会话 ID，带 `startRetryAfter`（10 分钟），不设 `idleExitAfter`。开好之后，话题还要这个会话（没有结束、私聊还开着常驻 Agent、配置没在启动时变过）才记下它、读会话的事件（见 [话题](topics.md) 的「话题和会话」），交开头、`carry` 和 `pending`；不要了就关掉它。
+`ResidentSessions` 起会话（`#start`）：`residentConfig` 检查配置，项目有仓库时在能力层的工作目录记录里记下一个随机分支名（见 [话题](topics.md) 的「分支」），经能力层的 `AgentSpecs.agentSpec` 准备工作目录（工作目录 ID 是话题的 ID）（这几步是 `#prepare`），再经 `Lifecycle.openSession` 打开会话：第一个会话以话题的 ID 为会话 ID，带 `startRetryAfter`（10 分钟），不设 `idleExitAfter`。开好之后，话题还要这个会话（没有结束、私聊还开着常驻 Agent、配置没在启动时变过）才记下它、读会话的事件（见 [话题](topics.md) 的「话题和会话」），交开头、`carry` 和 `pending`；不要了就关掉它。
 
 话题往聊天里发的东西都经 `Topics.post`（`Messages` 发在话题里的来源卡片、草稿记录和任务提示也是）：工作话题回复到话题里（`Platforms.reply`），常驻会话发到主消息流，引用 `resident.replyTo` 或 COT 的那条消息（`Platforms.quote`），没有时是普通消息（`Platforms.send`），并记下消息 ID；回复的 thread sink、提示、审批卡片都调用它。
 

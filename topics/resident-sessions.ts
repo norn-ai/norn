@@ -6,7 +6,7 @@ import { failureWords } from '../sessions/handoff.ts';
 import { slash } from './commands.ts';
 import { groupLabel } from './agent-start.ts';
 import { agentNameOf } from './agent-name.ts';
-import { hasBranch, freeBranch } from '../capabilities/workspaces.ts';
+import { hasBranch } from '../capabilities/workspaces.ts';
 import { randomBranch } from '../capabilities/worktree-branch.mjs';
 import { messageInput, messageOfInput, topicLabels } from './topics.ts';
 import {
@@ -386,13 +386,14 @@ export class ResidentSessions {
 
   // Prepares the start of an agent of resident topic t of binding b: as the agent configuration of t, under the rules of a configuration
   // that a binding fixes (see residentConfig), in t's own workspace of its project, on a branch of its own when the project's worktrees have
-  // one, which is chosen once (see AgentSpecs.agentSpec). Records where the agent works. Rejects when the configuration cannot be used or the
+  // one, which is chosen and reserved once (see Workspaces.reserve). Records where the agent works. Rejects when the configuration cannot be used or the
   // workspace cannot be prepared.
   async #prepare(b: Binding, t: Topic) {
     const config = residentConfig(this.#store.data, this.#deps.online, t.agentConfigId!);
     if (!t.routed) {
       const project = this.#store.data.projects.find((p) => p.id === t.projectId);
-      const branch = hasBranch(project) ? freeBranch(randomBranch('resident'), t, this.#store.data) : undefined;
+      const where = { workspace: t.id, machineId: config.machineId, ...(project && { project: project.id }) };
+      const branch = hasBranch(project) ? this.#deps.workspaces.reserve(where, randomBranch('resident')) : undefined;
       this.#topics.update(t, { routed: true, machineId: config.machineId, ...(branch && { branch }) });
     }
     const placement = { project: t.projectId, branch: t.branch, workspace: t.id, title: t.title, group: groupLabel(b) };

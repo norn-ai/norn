@@ -20,6 +20,7 @@ import { AgentTasks } from '../tasks/agent-tasks.ts';
 import { AgentHistory } from '../tasks/agent-history.ts';
 import { Waiting } from '../tasks/waiting.ts';
 import { Schedules } from '../schedules/schedules.ts';
+import { Workspaces } from '../capabilities/workspaces.ts';
 import { AgentSpecs } from '../capabilities/agent-spec.ts';
 import { PolledRuntimes } from '../machines/polled-runtime.ts';
 import { Sessions } from '../sessions/sessions.ts';
@@ -520,7 +521,7 @@ export function topicFixture({ binding, config, project, machine, machines = [],
   // Every reply, in a thread or in the main flow of the chat (quote and send, which f.quotes and f.posted record), resolves to the next
   // message id om_bot_<n>. Without runs, only the topics hold agents (see sessions/owners.ts); scheduleFixture adds the runs of its
   // schedules, and askFixture the background asks.
-  const deps: Omit<DepsOf<typeof Topics>, 'tasks' | 'sessions' | 'agentSpecs'> = {
+  const deps: Omit<DepsOf<typeof Topics>, 'tasks' | 'sessions' | 'agentSpecs' | 'workspaces'> = {
     ownerOf: ownerLookup([(machineId, ref) => current.topics.holding(machineId, ref)]),
     // What the resident opens a context with: what waits on the owner among the topics of the fixture (see waitingOf).
     waiting: () => waitingOf({ store: current.store, topics: current.topics }).view(),
@@ -680,7 +681,9 @@ export function topicFixture({ binding, config, project, machine, machines = [],
     });
     const sessions = new Sessions({ runtime: (machine) => runtimes.of(machine), database, now: clock });
     limitSends(sessions);
+    const workspaces = new Workspaces(database);
     const agentSpecs = new AgentSpecs({
+      workspaces,
       prepareWorkspace: ops.prepareWorkspace,
       removeWorkspace: ops.removeWorkspace,
       placeSkills: ops.placeSkills,
@@ -690,8 +693,11 @@ export function topicFixture({ binding, config, project, machine, machines = [],
     });
     // The topics get f.deps itself, so that a test that replaces one of them, or a fixture that wires more holders of agents into ownerOf,
     // reaches the topics as the wiring of server.ts does.
-    const topics = new Topics(store, Object.assign(deps, { tasks, sessions, agentSpecs }) as DepsOf<typeof Topics>);
-    return { store, runtimes, sessions, agentSpecs, topics };
+    const topics = new Topics(
+      store,
+      Object.assign(deps, { tasks, sessions, agentSpecs, workspaces }) as DepsOf<typeof Topics>,
+    );
+    return { store, runtimes, sessions, workspaces, agentSpecs, topics };
   };
   const current = build(first);
   current.sessions.start();
@@ -778,6 +784,7 @@ export function topicFixture({ binding, config, project, machine, machines = [],
     async restart(between?: () => void) {
       current.topics.stop();
       await current.sessions.stop();
+      current.workspaces.close();
       between?.();
       Object.assign(current, build(new Store(dir)));
       current.sessions.start();
@@ -790,6 +797,7 @@ export function topicFixture({ binding, config, project, machine, machines = [],
       current.store.save = () => {};
       current.topics.stop();
       void current.sessions.stop();
+      current.workspaces.close();
       void tasks.close();
       removeDir(dir);
     },
@@ -801,6 +809,7 @@ export function topicFixture({ binding, config, project, machine, machines = [],
     sessions: { get: () => current.sessions, enumerable: true },
     runtimes: { get: () => current.runtimes, enumerable: true },
     agentSpecs: { get: () => current.agentSpecs, enumerable: true },
+    workspaceRecord: { get: () => current.workspaces, enumerable: true },
     config: { get: () => current.store.data.agentConfigs[0], enumerable: true },
     project: { get: () => current.store.data.projects[0], enumerable: true },
   }) as typeof f & {
@@ -809,6 +818,7 @@ export function topicFixture({ binding, config, project, machine, machines = [],
     sessions: Sessions;
     runtimes: PolledRuntimes;
     agentSpecs: AgentSpecs;
+    workspaceRecord: Workspaces;
     config: AgentConfig;
     project: Project;
   };
@@ -1213,6 +1223,7 @@ export function scheduleFixture(options: TopicOptions = {}) {
       topics: f.topics,
       sessions: f.sessions,
       agents: f.agentSpecs,
+      workspaces: f.workspaceRecord,
       askModel: f.deps.askModel,
       machine: f.deps.machine,
       online: f.deps.online,
@@ -1655,6 +1666,7 @@ export async function askFixture() {
     new Asks(f.store, {
       sessions: f.sessions,
       agents: f.agentSpecs,
+      workspaces: f.workspaceRecord,
       topics: f.topics,
       askModel: f.deps.askModel,
       online: f.deps.online,

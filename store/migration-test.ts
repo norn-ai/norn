@@ -12,14 +12,26 @@ import {
   migrateBindingConfigs,
   migrateConsumerCursors,
   migrateTopics,
+  workspacesOfState,
 } from './migration.ts';
+import { Workspaces } from '../capabilities/workspaces.ts';
+import { routeTask } from '../capabilities/task-routing.ts';
 import { Sessions } from '../sessions/sessions.ts';
 import { ApiRunRecords } from '../topics/api-run-records.ts';
 import { FakeAgentRuntime } from '../testing/fake-agent-runtime.ts';
 import { topicConsumer } from '../topics/topics.ts';
 import type { Ask, Binding, Machine, AgentConfig, Project, Schedule, Topic } from './state.ts';
 import type { Consumer, SessionEvent } from '../sessions/session-types.ts';
-import { askFixture, assert, notice, oldBinding, topicFixture } from '../testing/fixtures.ts';
+import {
+  askFixture,
+  assert,
+  notice,
+  oldBinding,
+  route,
+  routeConfig,
+  topicFixture,
+  webapp,
+} from '../testing/fixtures.ts';
 import type { TopicOptions } from '../testing/fixtures.ts';
 const oldBindings = () => [
   oldBinding('b1', {
@@ -1722,5 +1734,62 @@ test('a topic of Antigravity that lost its conversation in the update tells its 
     );
   } finally {
     f.close();
+  }
+});
+
+const webappProject = { ...webapp, id: 'g' };
+// The workspace record of the capability layer (see Workspaces) starts, in the release that brings it, from the records of the plugins
+// that held workspaces before: so routing avoids the branch of every workspace that was there, and a later start does not fill it again.
+test('the workspace record starts from the topics, the runs of schedules and the workspaces they release and the background asks, so that routing avoids their branches; it is filled once', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-workspaces-'));
+  const database = path.join(dir, 'tasks.db');
+  try {
+    const store = new Store(dir);
+    store.data.projects = [webappProject];
+    store.data.topics = [
+      { id: 't1', routed: true, machineId: 'm', projectId: 'g', branch: 'feat/topic', state: 'closed' } as Topic,
+    ];
+    store.data.schedules = [
+      {
+        id: 's1',
+        active: { n: 2, machineId: 'm', agentConfigId: 'c', projectId: 'g', branch: 'feat/run' },
+        releasing: [{ n: 1, machineId: 'm', workspace: { projectId: 'g', branch: 'feat/released' } }],
+      } as Schedule,
+    ];
+    store.data.asks = [{ id: 'k1', machineId: 'm', projectId: 'g', branch: 'feat/ask', state: 'closed' } as Ask];
+    const first = new Workspaces(database, { initial: () => workspacesOfState(store.data) });
+    const routed = [];
+    for (const name of ['feat/topic', 'feat/run', 'feat/released', 'feat/ask']) {
+      const { branch } = await routeTask({
+        store,
+        askModel: async () => `BRANCH=${name}`,
+        binding: { ...route, defaultProjectId: 'g' },
+        task: '修复登录页',
+        projectId: 'g',
+        candidates: [routeConfig],
+        workspace: `new-${name}`,
+        workspaces: first,
+      });
+      routed.push(branch);
+    }
+    assert.deepEqual(routed, ['feat/topic-2', 'feat/run-2', 'feat/released-2', 'feat/ask-2']);
+    first.close();
+    // A later start finds the record there, and what the plugins hold then is not taken into it again.
+    store.data.topics.push({ id: 't2', routed: true, machineId: 'm', projectId: 'g', branch: 'feat/later' } as Topic);
+    const again = new Workspaces(database, { initial: () => workspacesOfState(store.data) });
+    const { branch } = await routeTask({
+      store,
+      askModel: async () => 'BRANCH=feat/later',
+      binding: { ...route, defaultProjectId: 'g' },
+      task: '修复登录页',
+      projectId: 'g',
+      candidates: [routeConfig],
+      workspace: 'new-later',
+      workspaces: again,
+    });
+    assert.equal(branch, 'feat/later');
+    again.close();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

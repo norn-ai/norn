@@ -25,6 +25,7 @@ import type { Store } from '../store/core.ts';
 import type { MachineFiles } from '../capabilities/machine-files.ts';
 import type { MachineAgents } from '../capabilities/machine-agents.ts';
 import type { AgentSpecs } from '../capabilities/agent-spec.ts';
+import type { Workspaces } from '../capabilities/workspaces.ts';
 import type { Sessions } from '../sessions/sessions.ts';
 import type {
   Consumer,
@@ -150,6 +151,8 @@ export type TopicsDeps = Pick<
 > & {
   sessions: TopicSessions;
   agentSpecs: Pick<AgentSpecs, 'agentSpec' | 'startSpecOf' | 'removeWorkspace'>;
+  // The record of the workspaces of the capability layer, where routing reserves the branch of a topic and which forgets a topic that goes.
+  workspaces: Pick<Workspaces, 'record' | 'reserve' | 'forget'>;
   files: Pick<MachineFiles, 'storeFile' | 'removeDirectory'>;
   agents: Pick<MachineAgents, 'list' | 'latestReply'>;
   tasks: Tasks;

@@ -18,6 +18,7 @@ import type { Message } from '../topics/inbound.ts';
 import type { Sessions } from '../sessions/sessions.ts';
 import type { SessionSpec } from '../sessions/session-types.ts';
 import type { AgentSpecs } from '../capabilities/agent-spec.ts';
+import type { WorkspaceEntry } from '../capabilities/workspaces.ts';
 import type { Store } from './core.ts';
 import type { Consumer } from '../sessions/session-types.ts';
 import type {
@@ -33,6 +34,7 @@ import type {
   PermissionMode,
   Project,
   ResidentInbox,
+  State,
   Subscriber,
   Topic,
   TopicCot,
@@ -895,4 +897,30 @@ export async function convertAdopted(
     store.log('数据迁移', `项目「${was}」改为仓库 ${origin} 的项目${renamed !== was ? `，改名为「${renamed}」` : ''}`);
     store.save();
   }
+}
+
+// The workspaces that the plugins held before the capability layer recorded them (see Workspaces), which the record starts from once, in
+// the release that brings it: every topic that was routed to a machine, apart from those that adopted an agent, which have no workspace of
+// their own; the active run of every schedule and the runs whose workspace waits to be removed; and every background ask that was routed.
+// A topic and an ask keep their branch for as long as their record is there, as freeBranch read them before, so that a new workspace never
+// takes the name of a branch that one of them kept or works on again.
+export function workspacesOfState(data: Pick<State, 'topics' | 'schedules' | 'asks'>): WorkspaceEntry[] {
+  const entries: WorkspaceEntry[] = [];
+  const add = (workspace: string, machineId: string, project: string | undefined, branch: string | undefined) => {
+    entries.push({ workspace, machineId, ...(project && { project }), ...(branch && { branch }) });
+  };
+  for (const t of data.topics) {
+    if (t.routed && t.machineId && !t.adopted) add(t.workspace ?? t.id, t.machineId, t.projectId, t.branch);
+  }
+  for (const s of data.schedules) {
+    const { active } = s;
+    if (active?.machineId) add(runIdOf(s, active.n), active.machineId, active.projectId, active.branch);
+    for (const r of s.releasing ?? []) {
+      if (r.workspace) add(runIdOf(s, r.n), r.machineId, r.workspace.projectId, r.workspace.branch);
+    }
+  }
+  for (const ask of data.asks) {
+    if (ask.machineId) add(ask.id, ask.machineId, ask.projectId, ask.branch);
+  }
+  return entries;
 }

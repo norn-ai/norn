@@ -29,6 +29,7 @@ import {
   migrateBackgroundTopics,
   migrateConsumerCursors,
   migrateTopics,
+  workspacesOfState,
 } from '../store/migration.ts';
 import { Topics } from '../topics/topics.ts';
 import { TopicViews } from '../topics/topic-views.ts';
@@ -43,6 +44,7 @@ import { Asks } from '../asks/asks.ts';
 import { PolledRuntimes } from '../machines/polled-runtime.ts';
 import { Sessions, retentionMs as sessionRetentionMs } from '../sessions/sessions.ts';
 import { AgentSpecs } from '../capabilities/agent-spec.ts';
+import { Workspaces } from '../capabilities/workspaces.ts';
 import { MachineFiles } from '../capabilities/machine-files.ts';
 import { ownerLookup } from '../sessions/owners.ts';
 import { ApiSetup } from './api-setup.ts';
@@ -216,7 +218,11 @@ const sessions = new Sessions({
   database: path.join(dir, 'tasks.db'),
   log: sessionLog,
 });
+// The workspaces that the capability layer prepares, with their branches, in tasks.db; the release that brings the record fills it once with
+// what the plugins held (see workspacesOfState).
+const workspaces = new Workspaces(path.join(dir, 'tasks.db'), { initial: () => workspacesOfState(store.data) });
 const agentSpecs = new AgentSpecs({
+  workspaces,
   prepareWorkspace: ops.prepareWorkspace,
   removeWorkspace: ops.removeWorkspace,
   placeSkills: (...args) => skills.place(...args),
@@ -280,6 +286,7 @@ await migrateTopics(store, {
 const topics = new Topics(store, {
     sessions,
     agentSpecs,
+    workspaces,
     files: machineFiles,
     agents: new MachineAgents(runtime),
     tasks,
@@ -318,6 +325,7 @@ const schedules = new Schedules(store, {
   topics,
   sessions,
   agents: agentSpecs,
+  workspaces,
   askModel,
   machine,
   online: (m) => clients.online(m.id),
@@ -338,6 +346,7 @@ const apiRuns = new ApiRuns(store, {
 const asks = new Asks(store, {
   sessions,
   agents: agentSpecs,
+  workspaces,
   topics,
   askModel,
   online: (m) => clients.online(m.id),

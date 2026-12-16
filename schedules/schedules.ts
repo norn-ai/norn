@@ -8,6 +8,7 @@ import { withoutAttachments } from '../feishu/attachments.ts';
 import { groupLabel } from '../topics/agent-start.ts';
 import { routeTask } from '../capabilities/task-routing.ts';
 import type { AgentSpecs } from '../capabilities/agent-spec.ts';
+import type { Workspaces } from '../capabilities/workspaces.ts';
 import { startableConfigs, chosenConfigText } from '../capabilities/agent-configs.ts';
 import { ownerChats } from '../topics/owner-chat.ts';
 import {
@@ -222,6 +223,9 @@ type Deps = {
     'open' | 'subscribe' | 'send' | 'close' | 'consume' | 'forget' | 'list' | 'holding' | 'settled'
   >;
   agents: Pick<AgentSpecs, 'agentSpec' | 'removeWorkspace'>;
+  // The record of the workspaces of the capability layer, where routing reserves the branch of a run, and which forgets the workspace of a
+  // run that never prepared one.
+  workspaces: Pick<Workspaces, 'record' | 'reserve' | 'forget'>;
   askModel: AskModel;
   machine: (id: string) => Machine;
   online: (m: Machine) => boolean;
@@ -239,6 +243,7 @@ export class Schedules {
   declare topics: Deps['topics'];
   declare sessions: Deps['sessions'];
   declare agents: Deps['agents'];
+  declare workspaces: Deps['workspaces'];
   declare askModel: AskModel;
   declare machine: Deps['machine'];
   declare online: Deps['online'];
@@ -266,6 +271,7 @@ export class Schedules {
       topics,
       sessions,
       agents,
+      workspaces,
       askModel,
       machine,
       online,
@@ -282,6 +288,7 @@ export class Schedules {
     this.topics = topics;
     this.sessions = sessions;
     this.agents = agents;
+    this.workspaces = workspaces;
     this.askModel = askModel;
     this.machine = machine;
     this.online = online;
@@ -870,14 +877,19 @@ export class Schedules {
           fixedConfigId: b.agentConfigId,
           unattended: true,
         }),
+        workspace: runIdOf(s, n),
+        workspaces: this.workspaces,
         randomPrefix: 'schedule',
       });
     } catch (e) {
       routingFailure = e;
     }
     // A schedule deleted while the run was routed had no active run that would end it (see remove): the run does not start, and nobody is
-    // told of it.
-    if (!this.#live(s)) return;
+    // told of it. The branch that routing reserved for it is free again.
+    if (!this.#live(s)) {
+      if (routed) this.workspaces.forget(runIdOf(s, n));
+      return;
+    }
     if (!routed) {
       await this.recordStartFailure(s, b, n, due, at, `Agent 启动失败：${brief(routingFailure)}`, options);
       return;
@@ -1077,6 +1089,9 @@ export class Schedules {
         ...(active.cwd && { workspace }),
       };
       if (releasing.session || releasing.workspace) s.releasing = [...(s.releasing ?? []), releasing];
+      // A run that never got its workspace prepared leaves nothing on the machine to remove, and the branch that routing reserved for it
+      // is free again.
+      if (!active.cwd) this.workspaces.forget(runIdOf(s, active.n));
     }
     this.store.save();
     await this.sessions

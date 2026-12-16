@@ -14,6 +14,7 @@ import { normalizeProject, saveProject } from '../capabilities/projects.ts';
 import { AgentSpecs, projectLaunchPrompt } from '../capabilities/agent-spec.ts';
 import { launchMethods } from '../machines/launch.ts';
 import { PolledRuntimes } from '../machines/polled-runtime.ts';
+import { Workspaces } from '../capabilities/workspaces.ts';
 import { ownerLookup } from '../sessions/owners.ts';
 import { fakeRuntimes } from '../testing/fake-runtime.ts';
 import { machineRuntime } from '../machines/machine-runtime.ts';
@@ -1305,6 +1306,7 @@ test('the agent specs deliver the knowledge base launch prompt through real prep
       database: path.join(dir, 'state', 'runtimes.db'),
     });
     const agentSpecs = new AgentSpecs({
+      workspaces: new Workspaces(':memory:'),
       prepareWorkspace: async () => ({ dir: workDir }),
       removeWorkspace: async () => ({ branchKept: false }),
       placeSkills: async () => [],

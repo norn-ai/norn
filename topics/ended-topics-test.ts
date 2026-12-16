@@ -465,6 +465,27 @@ test('a daily sweep removes the workspace of a topic that ended or failed more t
   }
 });
 
+test('a topic whose workspace the sweep removed keeps the name of its branch, which it opens again on: a new topic that the model names the same gets another name', async () => {
+  const f = await endedTopic();
+  const { t } = f;
+  try {
+    f.clock.at += 7 * day + 1;
+    await f.topics.lifecycle.sweep();
+    assert.equal(f.dropped.length, 1);
+    await f.send({ messageId: 'om_new', content: '另一个修复登录页的任务' });
+    await f.settle();
+    const other = f.store.data.topics.find((x) => x.rootId === 'om_new')!;
+    assert.equal((f.prepared.at(-1)![1] as Sent).branch, 'feat/add-login-2');
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
+    await f.settle();
+    assert.equal(t.state, 'open');
+    assert.equal((f.prepared.at(-1)![1] as Sent).branch, 'feat/add-login');
+    assert.notEqual(other.id, t.id);
+  } finally {
+    f.close();
+  }
+});
+
 test('the sweep leaves alone the topics that run, ended 7 days ago or less, are adopted or are of before the projects, and removes that of a failed one; a machine that is offline is tried again by the next sweep, and a project that is gone is not tried again', async () => {
   const f = await endedTopic();
   const { t } = f;

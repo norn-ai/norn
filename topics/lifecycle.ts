@@ -436,7 +436,8 @@ export class Lifecycle {
       branch: t.branch,
       candidates,
       chosenConfigId: t.agentConfigId,
-      currentTopic: t,
+      workspace: workspaceOf(t),
+      workspaces: this.#deps.workspaces,
       randomPrefix: 'topic',
       onRouted: ({ project, branch, config }) => {
         if (!branch) delete t.branch;
@@ -582,14 +583,15 @@ export class Lifecycle {
     return removal;
   }
 
-  // The removal of the workspace of topic t on machine machineId (see removeWorkspace). Never rejects.
+  // The removal of the workspace of topic t on machine machineId (see removeWorkspace). The topic keeps the name of its branch, which it
+  // prepares its workspace on again when it opens again; the name is free once the record of the topic goes (see cleanUp). Never rejects.
   async #remove(t: Topic, machineId: string) {
     try {
-      await this.#deps.agentSpecs.removeWorkspace(machineId, {
-        project: t.projectId,
-        workspace: workspaceOf(t),
-        branch: t.branch,
-      });
+      await this.#deps.agentSpecs.removeWorkspace(
+        machineId,
+        { project: t.projectId, workspace: workspaceOf(t), branch: t.branch },
+        { keepName: true },
+      );
     } catch (e) {
       if (e.code === 'uncommitted_changes')
         this.#store.log('话题清理', `${agentNameOf(t)}：保留了工作目录，${brief(e)}，下次清理时再看`);
@@ -612,7 +614,8 @@ export class Lifecycle {
 
   // Cleans up topic t of a removed binding, outside its queue, so that a slow machine holds up nothing else: its session is closed and its
   // agent let go of in its terminal (see Sessions.close with release), the topic stops reading its sessions, its COT shows the run failed,
-  // its reactions and cards go, its workspace and its attachments are removed, and then the record. What cannot be done now, as on a machine
+  // its reactions and cards go, its workspace and its attachments are removed, and then the record, whose workspace the record of the
+  // capability layer forgets with it, so that its branch name is free again (see Workspaces). What cannot be done now, as on a machine
   // that is offline, is tried again (see tick and sweep). A topic whose start runs now is left to the next tick: the start may be preparing
   // the workspace, and it closes what it opened once it sees the topic going (see start, and ResidentSessions.starting for the resident).
   // Never rejects.
@@ -628,6 +631,7 @@ export class Lifecycle {
       await this.wrapUp(t, '会话绑定已移除');
       if (!(await this.#removeWorkspace(t))) return;
       if (t.attachmentDir) return;
+      this.#deps.workspaces.forget(workspaceOf(t));
       this.#store.data.topics = this.#store.data.topics.filter((x) => x !== t);
       this.#store.save();
     } catch (e) {

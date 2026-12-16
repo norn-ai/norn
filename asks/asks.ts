@@ -18,6 +18,7 @@ import type {
   SessionState,
 } from '../sessions/session-types.ts';
 import type { AgentSpecs } from '../capabilities/agent-spec.ts';
+import type { Workspaces } from '../capabilities/workspaces.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { AskModel } from '../capabilities/model.ts';
 import type { Owner } from '../sessions/owners.ts';
@@ -104,6 +105,8 @@ type Deps = {
     'open' | 'send' | 'subscribe' | 'consume' | 'forget' | 'get' | 'close' | 'holding' | 'settled' | 'asConsumer'
   >;
   agents: Pick<AgentSpecs, 'agentSpec' | 'removeWorkspace'>;
+  // The record of the workspaces of the capability layer, where routing reserves the branch of an ask.
+  workspaces: Pick<Workspaces, 'record' | 'reserve'>;
   topics: Pick<Topics, 'topicOfConsumer' | 'handOff'>;
   askModel: AskModel;
   online: (m: Machine) => boolean;
@@ -378,6 +381,8 @@ export class Asks {
         projectId: ask.projectId ?? binding.defaultProjectId,
         candidates: this.#candidates(ask, binding),
         chosenConfigId: ask.agentConfigId,
+        workspace: ask.id,
+        workspaces: this.#deps.workspaces,
         randomPrefix: 'ask',
         onRouted: ({ project, branch, config: routed }) => {
           if (project) ask.projectId = project.id;

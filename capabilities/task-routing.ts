@@ -1,11 +1,12 @@
 import { namingPrompt, branchRules, branchFromText, randomBranch } from './worktree-branch.mjs';
 import { kinds, fallbackConfig, chosenConfigText } from './agent-configs.ts';
 import { permissionMode } from './agent-spec.ts';
-import { hasBranch, freeBranch } from './workspaces.ts';
+import { hasBranch } from './workspaces.ts';
 import type { Store } from '../store/core.ts';
 import type { AskModel } from './model.ts';
 import type { ConfigChoice } from './agent-configs.ts';
-import type { AgentConfig, Binding, Machine, Project, Topic } from '../store/state.ts';
+import type { AgentConfig, Binding, Machine, Project } from '../store/state.ts';
+import type { Workspaces } from './workspaces.ts';
 
 // The capability layer's routing of a task: the project, the branch and the agent configuration that a task runs in, which topics, the
 // runs of automation tasks and the background asks decide the same way. It reads projects, machines and agent configurations, asks the
@@ -27,7 +28,9 @@ export type Routed = {
 // asked, which is also the case when the binding fixes a configuration: the candidates are then that one alone. A configuration that the
 // model does not pick is the fallback (see fallbackConfig). chosenConfigId names the configuration that the agent that opened the topic
 // chose, which is then the only candidate; it only tells how the configuration was chosen.
-// Branches are deduplicated against all topics, the runs of schedules whose workspaces are there and the background asks (see freeBranch).
+// The task runs in workspace, the id of its workspace, whose branch routing reserves in the record of workspaces as it picks it, so that no
+// other workspace gets that name (see Workspaces.reserve); a branch that the caller gives is recorded as it is. onRouted hears of the result
+// in the same step, before anyone else is routed.
 export async function routeTask({
   store,
   askModel,
@@ -37,7 +40,8 @@ export async function routeTask({
   branch,
   candidates,
   chosenConfigId,
-  currentTopic = null,
+  workspace,
+  workspaces,
   randomPrefix = 'topic',
   onRouted,
 }: {
@@ -49,7 +53,8 @@ export async function routeTask({
   branch?: string;
   candidates: AgentConfig[];
   chosenConfigId?: string;
-  currentTopic?: Topic | null;
+  workspace: string;
+  workspaces: Pick<Workspaces, 'record' | 'reserve'>;
   randomPrefix?: string;
   onRouted?: (routed: Routed) => void;
 }): Promise<Routed> {
@@ -69,19 +74,25 @@ export async function routeTask({
     named = await nameTask(askModel, task, question);
     if (direct) project = named.project;
   }
-  const chosenBranch = hasBranch(project)
-    ? (branch ?? freeBranch(named.branch ?? randomBranch(randomPrefix), currentTopic, store.data))
-    : undefined;
+  const { config, choice } = chooseConfig(candidates, named, defaultAgentConfigId, {
+    fixedId: binding.agentConfigId,
+    chosenId: chosenConfigId,
+  });
+  // The branch that the caller gives is recorded as it is; any other is a free one named after what the model named, reserved as it is
+  // picked.
+  const branchOf = (p: Project) => {
+    const entry = { workspace, machineId: config.machineId, project: p.id };
+    if (branch === undefined) return workspaces.reserve(entry, named.branch ?? randomBranch(randomPrefix));
+    workspaces.record({ ...entry, branch });
+    return branch;
+  };
+  const chosenBranch = hasBranch(project) ? branchOf(project!) : undefined;
   if ((question.projects || question.branch) && named.reason) {
     store.log(
       'Agent 会话',
       `${binding.name}：${direct && !project ? '没有选出项目' : '起名失败'}（${named.reason}），${chosenBranch && !named.branch ? '改用随机分支名' : '没有用上模型的结果'}`,
     );
   }
-  const { config, choice } = chooseConfig(candidates, named, defaultAgentConfigId, {
-    fixedId: binding.agentConfigId,
-    chosenId: chosenConfigId,
-  });
   if (question.configs && !named.config) {
     store.log(
       'Agent 会话',
@@ -89,7 +100,6 @@ export async function routeTask({
     );
   }
   const result = { project, branch: chosenBranch, config, choice };
-  // Record synchronously in the same microtask as freeBranch so concurrent callers never pick the same branch.
   onRouted?.(result);
   return result;
 }
