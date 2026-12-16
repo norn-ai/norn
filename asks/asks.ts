@@ -1,7 +1,8 @@
 import { enqueue, publicText, uuid } from '../store/core.ts';
 import { handoffText } from '../sessions/handoff.ts';
 import { routeTask } from '../capabilities/task-routing.ts';
-import { chosenConfig, chosenConfigText, startableConfigs } from '../topics/agent-configs.ts';
+import { chosenConfig, chosenConfigText, startableConfigs } from '../capabilities/agent-configs.ts';
+import { withoutAttachments } from '../feishu/attachments.ts';
 import { askerTag, otherAgentTag } from '../topics/topics.ts';
 import { idleExitMs, sameConsumer } from '../topics/lifecycle.ts';
 import { backgroundLine } from '../topics/topic-events.ts';
@@ -18,7 +19,7 @@ import type {
 } from '../sessions/session-types.ts';
 import type { AgentSpecs } from '../capabilities/agent-spec.ts';
 import type { Topics } from '../topics/topics.ts';
-import type { AskModel } from '../topics/model.ts';
+import type { AskModel } from '../capabilities/model.ts';
 import type { Owner } from '../sessions/owners.ts';
 import type { BlockedWait, UnansweredAsk } from '../tasks/waiting.ts';
 
@@ -373,7 +374,7 @@ export class Asks {
         store: this.#store,
         askModel: this.#deps.askModel,
         binding,
-        task: ask.text ?? '',
+        task: withoutAttachments(ask.text ?? ''),
         projectId: ask.projectId ?? binding.defaultProjectId,
         candidates: this.#candidates(ask, binding),
         chosenConfigId: ask.agentConfigId,

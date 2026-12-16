@@ -26,7 +26,7 @@
     "store/**/*.ts",
     "feishu/**/*.ts",
     "topics/**/*.ts",
-    "topics/*.mjs",
+    "capabilities/*.mjs",
     "sessions/**/*.ts",
     "capabilities/**/*.ts",
     "tasks/**/*.ts",

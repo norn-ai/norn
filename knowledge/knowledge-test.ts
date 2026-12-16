@@ -10,7 +10,7 @@ import type { KnowledgeActor } from './knowledge.ts';
 import { ApiKnowledge } from './api-knowledge.ts';
 import { AgentKnowledge } from './agent-knowledge.ts';
 import { Store } from '../store/core.ts';
-import { normalizeProject, saveProject } from '../topics/projects.ts';
+import { normalizeProject, saveProject } from '../capabilities/projects.ts';
 import { AgentSpecs, projectLaunchPrompt } from '../capabilities/agent-spec.ts';
 import { launchMethods } from '../machines/launch.ts';
 import { PolledRuntimes } from '../machines/polled-runtime.ts';

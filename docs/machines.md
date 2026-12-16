@@ -149,7 +149,7 @@ Bridge 在机器上做的事都经那台机器的客户端完成，客户端的�
 | `compareSkills`、`pruneSkills` | 对齐存放目录，见 [Skill](skills.md) 的「和平台对齐」 |
 | `prepareRelease` | 从控制面准备一个发布版并检查它能加载，不切换，见 [发布和更新](releases.md) 的「更新」 |
 
-Bridge 给的路径是绝对路径或 `~/` 开头，`~/` 由客户端按它所在机器的 home 展开。运行命令的方法返回原始结果（退出码、标准输出和标准错误的最后 2000 个字符），解析运行时的错误码（`agent_blocked`、`agent_not_ready`、`dirty_worktree_requires_force` 等）、决定什么时候做什么，都只在 Bridge 里（`store/core.ts` 的 `operations`、`topics/topics.ts`、`topics/routing.ts`）。
+Bridge 给的路径是绝对路径或 `~/` 开头，`~/` 由客户端按它所在机器的 home 展开。运行命令的方法返回原始结果（退出码、标准输出和标准错误的最后 2000 个字符），解析运行时的错误码（`agent_blocked`、`agent_not_ready`、`dirty_worktree_requires_force` 等）、决定什么时候做什么，都只在 Bridge 里（`store/core.ts` 的 `operations`、`topics/topics.ts`、`capabilities/task-routing.ts`）。
 
 运行时的方法由 `runtime.module` 指定的模块实现：`agentStart`、`agentList`、`agentPrompt`、`agentReplies`、`agentToolCalls`、`agentRequests`、`agentAnswer`、`agentInterrupt`、`agentClose`、`agentClaim`、`agentRelease` 和 `networkAgents`，约定见 `machines/runtime.ts`，客户端的转发见 `machines/runtime-client.ts`。
 

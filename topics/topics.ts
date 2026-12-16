@@ -34,7 +34,7 @@ import type {
   SessionEventType,
   SessionStatus,
 } from '../sessions/session-types.ts';
-import type { AskModel } from './model.ts';
+import type { AskModel } from '../capabilities/model.ts';
 import type { App, Binding, Carried, Given, Machine, Topic } from '../store/state.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Click } from '../feishu/request-cards.ts';

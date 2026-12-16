@@ -6,8 +6,8 @@ import { failureWords } from '../sessions/handoff.ts';
 import { slash } from './commands.ts';
 import { groupLabel } from './agent-start.ts';
 import { agentNameOf } from './agent-name.ts';
-import { hasBranch, freeBranch } from './workspaces.ts';
-import { randomBranch } from './worktree-branch.mjs';
+import { hasBranch, freeBranch } from '../capabilities/workspaces.ts';
+import { randomBranch } from '../capabilities/worktree-branch.mjs';
 import { messageInput, messageOfInput, topicLabels } from './topics.ts';
 import {
   rotationAt,
@@ -22,7 +22,7 @@ import {
   automationNotice,
   residentKind,
 } from './resident.ts';
-import { fixedConfigCodes, residentConfig } from './agent-configs.ts';
+import { fixedConfigCodes, residentConfig } from '../capabilities/agent-configs.ts';
 import { brief } from './notices.ts';
 import type { Store } from '../store/core.ts';
 import type { App, Binding, Resident, Topic } from '../store/state.ts';

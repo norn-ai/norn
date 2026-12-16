@@ -4,10 +4,11 @@ import { notice, replyCards } from '../feishu/message-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
 import { promptLimit } from '../feishu/platform.ts';
 import { mentionMembers, membersOrNone, defaultMemberWaitMs } from '../feishu/mentions.ts';
+import { withoutAttachments } from '../feishu/attachments.ts';
 import { groupLabel } from '../topics/agent-start.ts';
 import { routeTask } from '../capabilities/task-routing.ts';
 import type { AgentSpecs } from '../capabilities/agent-spec.ts';
-import { startableConfigs, chosenConfigText } from '../topics/agent-configs.ts';
+import { startableConfigs, chosenConfigText } from '../capabilities/agent-configs.ts';
 import { ownerChats } from '../topics/owner-chat.ts';
 import {
   blockedReason as runBlockedReason,
@@ -39,7 +40,7 @@ import type { Routed } from '../capabilities/task-routing.ts';
 import type { ConsoleSchedule } from '../server/console-state.ts';
 import type { TakeOver, Topics } from '../topics/topics.ts';
 import type { Platforms } from '../feishu/platform.ts';
-import type { AskModel } from '../topics/model.ts';
+import type { AskModel } from '../capabilities/model.ts';
 
 // Schedules: besides a person's message, the other way that work reaches the agents of a binding. At each time of its cron expression in
 // its time zone (see cron.ts) a schedule either runs a fresh agent without a Feishu topic (mode run) or gives its task to the agent of one
@@ -862,7 +863,7 @@ export class Schedules {
         store: this.store,
         askModel: this.askModel,
         binding: b,
-        task: s.task,
+        task: withoutAttachments(s.task),
         projectId: b.defaultProjectId,
         candidates: startableConfigs(this.store.data, this.online, {
           members: false,

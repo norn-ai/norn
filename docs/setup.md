@@ -349,7 +349,7 @@ Bridge 在飞书里发的消息都是卡片：
 
 ## 实现
 
-后端是 TypeScript,Node.js 24 直接运行 `.ts` 文件（只去掉类型注解，没有构建步骤），`tsc` 只做类型检查；`topics/worktree-branch.mjs` 仍是 JavaScript，因为 worktree-task 插件按这个文件名导入它，它的类型写在 JSDoc 里。
+后端是 TypeScript,Node.js 24 直接运行 `.ts` 文件（只去掉类型注解，没有构建步骤），`tsc` 只做类型检查；`capabilities/worktree-branch.mjs` 仍是 JavaScript，因为 worktree-task 插件按这个文件名导入它，它的类型写在 JSDoc 里。
 
 状态文件各集合的结构定义在 `store/state.ts`，控制面和客户端之间的请求定义在 `machines/link.ts`，管理台读的 `/api/state` 定义在 `server/console-state.ts`，两端都从这里导入。管理台为 React + Vite(`web/`)，构建产物为同源 JS/CSS，满足服务端 CSP（不允许内联脚本、内联样式与外部资源）。
 

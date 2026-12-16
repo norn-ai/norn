@@ -32,6 +32,3 @@ export const freeBranch = (branch: string, t: Topic | null, data: Pick<State, 't
   for (let n = 2; taken.has(free); n++) free = `${branch}-${n}`;
   return free;
 };
-// How long a topic that ended or failed keeps its workspace, and how long the session of a topic that does nothing stays open (see
-// Lifecycle.sweep).
-export const keepFor = 7 * 24 * 3600000;

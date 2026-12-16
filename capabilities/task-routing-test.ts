@@ -1,6 +1,6 @@
 import test from 'node:test';
 import { Store } from '../store/core.ts';
-import { nameTask } from './routing.ts';
+import { nameTask } from './task-routing.ts';
 import type { AskModel } from './model.ts';
 import { namingPrompt } from './worktree-branch.mjs';
 import type { AgentConfig, Project } from '../store/state.ts';
@@ -465,12 +465,12 @@ test('the model names the branch of a task alone when the project is fixed, with
       if (answer instanceof Error) throw answer;
       return answer;
     };
-  assert.deepEqual(await nameTask(ask('BRANCH=feat/add-login\n'), '加验证码 ![image](img_a)', branchOnly), {
+  assert.deepEqual(await nameTask(ask('BRANCH=feat/add-login\n'), '加验证码 ', branchOnly), {
     branch: 'feat/add-login',
   });
   assert.deepEqual(asked, [{ prompt: namingPrompt('加验证码') }]);
   asked.length = 0;
-  assert.deepEqual(await nameTask(ask(''), ' ![image](img_a) ', branchOnly), { reason: '任务描述里没有文字' });
+  assert.deepEqual(await nameTask(ask(''), '   ', branchOnly), { reason: '任务描述里没有文字' });
   assert.deepEqual(asked, []);
   assert.deepEqual(await nameTask(ask('BRANCH=Feature/X'), 'x', branchOnly), {
     reason: '输出里没有可用的 BRANCH= 行：BRANCH=Feature/X',
@@ -511,7 +511,7 @@ test('with the projects to choose from, one call picks the project by its exact 
     reason: '模型服务返回 HTTP 500：boom',
   });
   prompts.length = 0;
-  assert.deepEqual(await nameTask(ask('PROJECT=webapp'), '![image](img_a)', among(routable_)), {
+  assert.deepEqual(await nameTask(ask('PROJECT=webapp'), ' ', among(routable_)), {
     reason: '任务描述里没有文字',
   });
   assert.deepEqual(prompts, []);

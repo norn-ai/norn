@@ -1,4 +1,5 @@
 import { notice } from '../feishu/message-cards.ts';
+import { withoutAttachments } from '../feishu/attachments.ts';
 import { slash } from './commands.ts';
 import { routeTask } from '../capabilities/task-routing.ts';
 import { handoffText } from '../sessions/handoff.ts';
@@ -6,7 +7,6 @@ import { groupLabel } from './agent-start.ts';
 import { agentNameOf } from './agent-name.ts';
 import { allEventTypes, messageInput, topicConsumer, topicLabels } from './topics.ts';
 import { askedLine, openedLine, resumeFailedLine } from './topic-events.ts';
-import { keepFor } from './workspaces.ts';
 import {
   startableConfigs,
   chosenConfigText,
@@ -14,7 +14,7 @@ import {
   noConfigForMembers,
   fixedConfigCodes,
   chosenConfig,
-} from './agent-configs.ts';
+} from '../capabilities/agent-configs.ts';
 import { brief } from './notices.ts';
 import type { Store } from '../store/core.ts';
 import type { App, Binding, Pending, Subscriber, Topic } from '../store/state.ts';
@@ -38,6 +38,9 @@ const offlineCodes = ['client_offline', 'machine_offline'];
 // SessionSpec.idleExitAfter). It is long enough that an agent the owner comes back to within a working session stays, and short enough that
 // the agents of the topics of a day do not pile up.
 export const idleExitMs = 2 * 3600000;
+
+// How long a topic that ended or failed keeps its workspace, and how long the session of a topic that does nothing stays open (see sweep).
+const keepFor = 7 * 24 * 3600000;
 
 // What the thread hears when an adopted agent went: the topic ends, since nobody can start that agent again.
 export const adoptedGone = '被接管的 Agent 已退出、已被替换或所在的终端已关闭，话题已结束接管';
@@ -428,7 +431,7 @@ export class Lifecycle {
       store: this.#store,
       askModel: this.#deps.askModel,
       binding: b,
-      task: t.task?.content ?? t.title,
+      task: withoutAttachments(t.task?.content ?? t.title),
       projectId: t.projectId,
       branch: t.branch,
       candidates,

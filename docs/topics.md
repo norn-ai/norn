@@ -383,7 +383,7 @@ Bridge 回复话题线程（`Platforms.reply`）直接调用飞书的回复接�
 - 私聊没有默认项目，由模型从全部项目里按名称和描述挑一个，同一次调用里还起分支名。
 - 没有挑出来时用一个空目录，话题里不发提示。这包括：模型回答 NONE 或不存在的名称、调用失败、任务只有图片或文件、一个项目都没有。调用失败或任务没有文字时，日志里记一条「没有选出项目」和原因。
 
-便宜的模型是控制面调用的模型服务（见 [部署和配置](setup.md)），所有机器用同一个，20 秒超时；没有配置、调用失败或没有返回文字都算调用失败。提示词是去掉附件的任务文字。起分支名的规则与 worktree-task 插件相同（同一份代码 `topics/worktree-branch.mjs`），分支必须是 `feat|fix|refactor|docs|test|chore|perf|style/` 加小写 kebab-case，最长 64 个字符。
+便宜的模型是控制面调用的模型服务（见 [部署和配置](setup.md)），所有机器用同一个，20 秒超时；没有配置、调用失败或没有返回文字都算调用失败。提示词是去掉附件的任务文字。起分支名的规则与 worktree-task 插件相同（同一份代码 `capabilities/worktree-branch.mjs`），分支必须是 `feat|fix|refactor|docs|test|chore|perf|style/` 加小写 kebab-case，最长 64 个字符。
 
 ### 分支
 
@@ -781,7 +781,7 @@ Bridge 创建缺少的命令、更新描述不一致的命令，并删除它自�
 
 ### 项目目录和 Agent 启动准备
 
-代码在 `machines/workspace.ts`、`machines/launch.ts` 和 `machines/command-guard.ts`，都只用 Node.js 自带的模块。客户端为了得到仓库地址的 `repoKey`，还加载 `topics/projects.ts` 和它用到的 `store/core.ts`。
+代码在 `machines/workspace.ts`、`machines/launch.ts` 和 `machines/command-guard.ts`，都只用 Node.js 自带的模块。客户端为了得到仓库地址的 `repoKey`，还加载 `capabilities/projects.ts` 和它用到的 `store/core.ts`。
 
 #### 目录布局和 git
 
@@ -949,14 +949,14 @@ Antigravity 事先查 agy 的对话列表，原因相同：ID 不存在时，agy
 `route` 的细节：
 
 - 只做一次：话题记录的 `routed` 为真就不再决定，启动失败后的重试和结束后的重新启动沿用。新话题在 `route` 之前没有配置和机器。
-- 候选配置来自 `topics/agent-configs.ts` 的 `startableConfigs`，它需要控制面知道哪些机器的客户端在线（`Clients.online`）。模型选不出时的兜底是 `fallbackConfig`。
-- `capabilities/task-routing.ts` 的 `routeTask` 只问还没定的事。话题和自动化任务的独立运行都用它，所以它放在能力层。
-- `topics/routing.ts` 的 `nameTask` 是挑项目、起分支名和挑配置的那一次模型调用。只问分支时用 worktree-task 插件的提示词；结果的解析只认完全匹配的项目名称和配置名称。
+- 候选配置来自 `capabilities/agent-configs.ts` 的 `startableConfigs`，它需要控制面知道哪些机器的客户端在线（`Clients.online`）。模型选不出时的兜底是 `fallbackConfig`。
+- `capabilities/task-routing.ts` 的 `routeTask` 只问还没定的事。话题、自动化任务的独立运行和后台会话都用它，所以它放在能力层。交给它的任务文字由话题先去掉附件。
+- 同一个文件里的 `nameTask` 是挑项目、起分支名和挑配置的那一次模型调用。只问分支时用 worktree-task 插件的提示词；结果的解析只认完全匹配的项目名称和配置名称。
 
 其他：
 
 - `Lifecycle.sweep`（`topics/lifecycle.ts`）清理，见 [清理](#清理)。
-- `topics/workspaces.ts` 放着这些共用的纯函数：`workspaceOf` 把项目转成客户端要的形状，没有项目时是 ID 为 `none` 的空项目；`freeBranch` 给分支名找一个没被占用的名字；`keepFor`（7 天）是工作目录保留多久、一个话题的会话没有动静多久后关掉。
+- `capabilities/workspaces.ts` 放着这些共用的纯函数：`workspaceOf` 把项目转成客户端要的形状，没有项目时是 ID 为 `none` 的空项目；`freeBranch` 给分支名找一个没被占用的名字。`topics/lifecycle.ts` 的 `keepFor`（7 天）是工作目录保留多久、一个话题的会话没有动静多久后关掉。
 - 话题记录的 `task`、`routed`、`endedAt`（结束或启动失败的时间）和 `swept` 的含义见 `store/state.ts` 的 `Topic`。
 
 ### 根消息

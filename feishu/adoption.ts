@@ -1,5 +1,6 @@
 import { card, plain, clip, by, option, select, submitForm } from './request-cards.ts';
 import { slash } from '../topics/commands.ts';
+import { kinds } from '../capabilities/agent-configs.ts';
 import type { Machine } from '../store/state.ts';
 import type { Form } from './request-cards.ts';
 import type { ListedAgent } from '../machines/runtime.ts';
@@ -14,8 +15,6 @@ const statuses: { [status: string]: string } = {
   done: '已完成',
   unknown: '未知',
 };
-// The kinds that bindings start, named as in the console; other agents go by what the runtime calls them.
-export const kinds: { [agent: string]: string } = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity' };
 // An agent that a topic can adopt: one with a kind.
 export type Offered = ListedAgent & { kind: string };
 export const isOffered = (x: ListedAgent): x is Offered => Boolean(x.kind);

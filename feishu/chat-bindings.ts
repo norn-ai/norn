@@ -4,7 +4,7 @@ import { notice, untitled } from './message-cards.ts';
 import { plain, option, select, submitForm } from './request-cards.ts';
 import type { NormalizedMessage, CardActionResponse } from '@larksuite/channel';
 import type { Store } from '../store/core.ts';
-import type { AskModel } from '../topics/model.ts';
+import type { AskModel } from '../capabilities/model.ts';
 import type { Platforms } from './platform.ts';
 import type { App, Binding, Project, State } from '../store/state.ts';
 import type { Click } from './request-cards.ts';

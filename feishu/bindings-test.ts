@@ -5,8 +5,8 @@ import path from 'node:path';
 import { Store } from '../store/core.ts';
 import { normalizeBinding, normalizeUnboundGroups, addBinding, changeBinding, bindingTarget } from './platform.ts';
 import type { BindingFields } from './platform.ts';
-import { saveAgentConfig, removeAgentConfig, setDefaultAgentConfig } from '../topics/agent-configs.ts';
-import { normalizeProject, saveProject, removeProject } from '../topics/projects.ts';
+import { saveAgentConfig, removeAgentConfig, setDefaultAgentConfig } from '../capabilities/agent-configs.ts';
+import { normalizeProject, saveProject, removeProject } from '../capabilities/projects.ts';
 import type { Binding, AgentConfig, App } from '../store/state.ts';
 import { assert, managedStore, route, routeProject } from '../testing/fixtures.ts';
 const bindingData = (bindings: Binding[] = [], agentConfigs: AgentConfig[] = []) => ({

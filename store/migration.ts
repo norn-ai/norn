@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { uuid, publicText } from './core.ts';
-import { configName } from '../topics/agent-configs.ts';
+import { configName } from '../capabilities/agent-configs.ts';
 import { permissionMode } from '../capabilities/agent-spec.ts';
-import { repoKey, repoName, repoUrl, uniqueName } from '../topics/projects.ts';
+import { repoKey, repoName, repoUrl, uniqueName } from '../capabilities/projects.ts';
 import { boundConclusion, runIdOf } from '../schedules/schedules.ts';
 import { consumerOf as askConsumerOf } from '../asks/asks.ts';
 import { consumerOf as apiRunConsumerOf } from '../topics/api-runs.ts';

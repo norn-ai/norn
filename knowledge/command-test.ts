@@ -8,7 +8,7 @@ import type { ControlApi, Peer } from '../machines/link.ts';
 import { Store } from '../store/core.ts';
 import { KnowledgeStore } from './knowledge.ts';
 import { AgentKnowledge } from './agent-knowledge.ts';
-import { saveProject } from '../topics/projects.ts';
+import { saveProject } from '../capabilities/projects.ts';
 import { main, usage } from './command.ts';
 import type { App, Binding, Machine, Topic } from '../store/state.ts';
 

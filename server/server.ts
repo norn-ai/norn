@@ -14,9 +14,9 @@ import {
   isRecord,
 } from '../store/core.ts';
 import { Platforms, normalizeApp, normalizeUnboundGroups, changeBinding, bindingTarget } from '../feishu/platform.ts';
-import { modelFrom } from '../topics/model.ts';
-import { saveProject, removeProject, fillDescription } from '../topics/projects.ts';
-import { saveAgentConfig, removeAgentConfig, setDefaultAgentConfig } from '../topics/agent-configs.ts';
+import { modelFrom } from '../capabilities/model.ts';
+import { saveProject, removeProject, fillDescription } from '../capabilities/projects.ts';
+import { saveAgentConfig, removeAgentConfig, setDefaultAgentConfig } from '../capabilities/agent-configs.ts';
 import { ChatBindings } from '../feishu/chat-bindings.ts';
 import { Registrations } from '../feishu/registration.ts';
 import {

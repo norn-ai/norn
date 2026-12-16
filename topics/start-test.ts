@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Store } from '../store/core.ts';
 import { agentNameOf } from './agent-name.ts';
-import { namingPrompt } from './worktree-branch.mjs';
+import { namingPrompt } from '../capabilities/worktree-branch.mjs';
 import type { FakeHook } from '../testing/fake-runtime.ts';
 import type { Topic, Kind, AgentConfig, Project } from '../store/state.ts';
 import type { Click } from '../feishu/request-cards.ts';

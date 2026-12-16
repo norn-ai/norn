@@ -1,7 +1,7 @@
 import test from 'node:test';
 import fs from 'node:fs';
-import { namingPrompt } from '../topics/worktree-branch.mjs';
-import { startableConfigs } from '../topics/agent-configs.ts';
+import { namingPrompt } from '../capabilities/worktree-branch.mjs';
+import { startableConfigs } from '../capabilities/agent-configs.ts';
 import { topicLabels } from '../topics/topics.ts';
 import { migrateScheduleRuns } from '../store/migration.ts';
 

@@ -1,7 +1,7 @@
 import { oneOf } from '../store/core.ts';
 import { agentKinds } from '../store/state.ts';
 import { sessionOf } from '../topics/topic-detail.ts';
-import { kinds } from '../feishu/adoption.ts';
+import { kinds } from '../capabilities/agent-configs.ts';
 import { taskWords } from '../topics/opened-topics.ts';
 import type { Store } from '../store/core.ts';
 import type { Binding, Machine, Topic } from '../store/state.ts';
