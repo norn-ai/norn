@@ -9,6 +9,10 @@ type Fixture = ReturnType<typeof residentFixture>;
 // The daily renew of the resident of a direct chat, and what goes wrong around it: the session finishes every renew, with the handoff of the
 // agent or without it, and the next day's renew works all the same.
 
+// The renew is due at 04:00 local time. The tests run in a time zone ahead of UTC, where a local day and a UTC day differ, whatever the zone
+// of the machine that runs them: 04:00 of one day there is still the UTC day before. Node applies a change of TZ at once.
+process.env.TZ = 'Asia/Shanghai';
+
 // What the agent of a context reads first when nothing waits on the owner and the owner waits on nothing.
 const opening = '[Bridge] 这是今天新的会话。\n\n在等所有者处理的事：没有。\n\n所有者在等的事：没有。';
 const handoffText = '王五在等周报的数据。';
@@ -119,6 +123,85 @@ test('a daily renew whose agent exits while it writes the handoff still renews t
     assert.notEqual(next, old);
     assert.deepEqual(promptsTo(f, next), [opening], 'the new context starts with its opening and no handoff');
     await nextDayRenews(f, next);
+  } finally {
+    f.close();
+  }
+});
+test('a daily renew that runs late in the morning leaves the next renew at 04:00 of the next day, which prepares the workspace of the next agent once while the agent finishes its turn', async () => {
+  const f = residentFixture();
+  try {
+    await talk(f, 'om_1', '早', '早上好');
+    const old = refOf(f, residentOf(f));
+    // The renew of day 8 is first asked for at 08:30, as after the control plane was down in the early morning. In this time zone 08:30 of
+    // day 8 and 04:00 of day 9 fall on the same UTC day.
+    f.clock.now = localTime(8, 8, 30);
+    await f.tick();
+    await f.poll();
+    assert.equal(promptsTo(f, old).at(-1), handoffPrompt);
+    await finishTurn(f, old, handoffText);
+    const next = refOf(f, residentOf(f));
+    assert.notEqual(next, old);
+    await finishTurn(f, next);
+    // On day 9 a message of the owner keeps the agent at work when the renew is due, and the 10-second tick runs meanwhile.
+    f.clock.now = localTime(9, 3, 50);
+    await f.send({ messageId: 'om_2', content: '整理一下这周的事' });
+    await f.settle();
+    f.says(next, '好，先看日程');
+    await f.poll();
+    const prepared = f.prepared.length;
+    for (let seconds = 0; seconds <= 40; seconds += 10) {
+      f.clock.now = localTime(9, 4) + seconds * 1000;
+      await f.tick();
+    }
+    assert.equal(f.prepared.length - prepared, 1, 'the renew of 04:00 prepares the workspace of the next agent once');
+    await finishTurn(f, next, '日程看完了');
+    assert.equal(promptsTo(f, next).at(-1), handoffPrompt, 'the agent is asked for its handoff once its turn ends');
+    await finishTurn(f, next, '李四在等合同的回复。');
+    const third = refOf(f, residentOf(f));
+    assert.notEqual(third, next, 'and the agent is replaced once it wrote it');
+    assert.ok(promptsTo(f, third)[0].includes('李四在等合同的回复。'), 'the new context reads the handoff');
+  } finally {
+    f.close();
+  }
+});
+test('a daily renew that the session took just before the control plane stopped, before the topic recorded it, goes on after the restart: the ticks prepare no workspace, and the handoff stays out of the chat', async () => {
+  const f = residentFixture();
+  try {
+    await talk(f, 'om_1', '早', '早上好');
+    const old = refOf(f, residentOf(f));
+    // The agent works on a message of the owner, so the handoff waits for its turn to end.
+    await f.send({ messageId: 'om_2', content: '整理一下这周的事' });
+    await f.settle();
+    f.says(old, '好，先看日程');
+    await f.poll();
+    // At 04:00 the session takes the renew, and the control plane stops before the topic hears back.
+    const sessions = f.sessions;
+    const renew = sessions.renew.bind(sessions);
+    let took!: () => void;
+    const taken = new Promise<void>((resolve) => (took = resolve));
+    sessions.renew = async (...args) => {
+      await renew(...args);
+      took();
+      return new Promise<boolean>(() => {});
+    };
+    f.clock.now = localTime(8, 4);
+    void f.topics.tick();
+    await taken;
+    await f.restart();
+    const prepared = f.prepared.length;
+    for (let seconds = 10; seconds <= 50; seconds += 10) {
+      f.clock.now = localTime(8, 4) + seconds * 1000;
+      await f.tick();
+    }
+    assert.equal(f.prepared.length, prepared, 'the ticks after the restart prepare no workspace');
+    await finishTurn(f, old, '日程看完了');
+    assert.equal(promptsTo(f, old).at(-1), handoffPrompt, 'the agent is asked for its handoff once its turn ends');
+    const chat = [f.quotes.length, f.posted.length];
+    await finishTurn(f, old, handoffText);
+    assert.deepEqual([f.quotes.length, f.posted.length], chat, 'the handoff is not for the chat');
+    const next = refOf(f, residentOf(f));
+    assert.notEqual(next, old);
+    assert.ok(promptsTo(f, next)[0].includes(handoffText), 'the new context reads the handoff');
   } finally {
     f.close();
   }

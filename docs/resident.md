@@ -96,7 +96,7 @@ Agent 没有开始处理一条所有者的消息，或者交给它的时候出�
 
 常驻会话每天 04:00（Bridge 所在机器的本地时间）换一次新的上下文，不换会话：会话 ID、收件箱和订阅都不变，换的是 Agent 的对话。会话开好时，话题记下下一个 04:00（`resident.renewAt`）。
 
-到点后（每 10 秒的检查发现 `renewAt` 过了，`ResidentSessions.tick`），话题让会话换新的上下文，并带上一条交接请求（`Sessions.renew` 的 `handoff`，输入 ID 是 `handoff:<日期>`）：
+到点后（每 10 秒的检查发现 `renewAt` 过了，`ResidentSessions.tick`），话题让会话换新的上下文，并带上一条交接请求（`Sessions.renew` 的 `handoff`，输入 ID 是 `handoff:<renewAt 的 ISO 时间>`）：
 
 ```
 [Bridge] 今天的会话要结束了。用几行写下：还没收尾的事（谁在等什么、哪个话题在等结果、你答应了所有者什么）；今天所有者纠正过你什么，哪些已经记进 butler notes 或知识库，哪些还没记。这段话会原样交给明天的你，不用回复所有者。
@@ -111,6 +111,10 @@ Agent 没有开始处理一条所有者的消息，或者交给它的时候出�
 - 换新时，新的 Agent 按那时的配置和项目启动：话题先按现在的配置和项目准备好启动参数，用 `Sessions.configure` 交给会话，再请求交接。所以在管理台里改了配置（例如换了模型或机器），哪怕没有通知到常驻 Agent，第二天也会用上。准备不了（例如配置所在的机器不在线）时记日志，照旧换新。
 
 话题怎么知道换新完成了：只看会话层的 `renewed` 事件（见 [会话层](sessions.md) 的「换新的上下文」）。不管是谁请求的、交接写没写成，`renewed` 一到，话题就记下下一个 04:00、清掉交接的标记，再交开头。话题只在会话收下交接请求（`Sessions.renew` 返回 true）之后才记下交接的输入 ID（`resident.handoffInput`）和请求的时间（`resident.handoffRequestedAt`），所以不会出现话题以为在等交接、会话里却没有这次换新的情况；会话以前收过的同一个交接 ID 返回 false，说明这次换新会话已经收下了，话题不另记，等它的 `renewed`。
+
+每个 `renewAt` 只换一次新：交接的输入 ID 按到点的时间（`renewAt`）取，不按请求的那一刻取，会话层对同一个 ID 只收一次。哪天的换新晚了（例如控制面在 04:00 前后停着，08:30 才请求），`renewed` 之后话题记下的仍是第二天的 04:00，那次换新的 ID 和这次不同，照常请求；这和 Bridge 所在机器的时区无关。以前 ID 里是请求那一刻的 UTC 日期，在 UTC+8 上 08:00 以后的换新和第二天 04:00 的换新是同一个 ID：第二天的换新被会话当成重复的、一直到 08:00 都换不成，每 10 秒还重新准备一次工作目录，之后每天都晚。
+
+控制面在会话收下交接请求之后、话题记下它之前停了，重启后到点的检查先看这个 ID 的交接是不是已经在会话里排着或者正在这一轮里：是的话话题只记下它（请求的时间按记下的那一刻算），不再准备工作目录、不再请求，交接这一轮照样不发到私聊。
 
 ## 换配置和项目
 
@@ -156,7 +160,7 @@ Agent 没有开始处理一条所有者的消息，或者交给它的时候出�
 
 话题往聊天里发的东西都经 `Topics.post`（`Messages` 发在话题里的来源卡片、草稿记录和任务提示也是）：工作话题回复到话题里（`Platforms.reply`），常驻会话发到主消息流，引用 `resident.replyTo` 或 COT 的那条消息（`Platforms.quote`），没有时是普通消息（`Platforms.send`），并记下消息 ID；回复的 thread sink、提示、审批卡片都调用它。
 
-每日换新由 `ResidentSessions.tick` 里的 `#renewIfDue` 做，读话题记录都在话题的队列里：到 `renewAt` 时先 `#configure`（按现在的配置准备启动参数、`Sessions.configure`），再 `#askHandoff` 调用 `Sessions.renew`（带 `handoff`），会话收下后记下交接的输入 ID 和请求的时间；话题读到这个 ID 的 `turn.started` 时标记交接，`renewed` 事件到时（`ResidentSessions.renewed`）记下下一个 04:00、清掉这些标记并交开头。过了 `handoffDeadline` 还没换成，交接还排着或者正在这一轮里时，`#giveUpHandoff` 再调用一次 `Sessions.renew`（不带 `handoff`）。换配置和项目由 `#reconfigure` 做，用的是同样的 `#configure` 和 `#askHandoff`。常驻会话不会像普通话题那样被下一条消息重新开始（`Lifecycle.restarts` 为假）：会话结束后下一条消息建一个新话题。
+每日换新由 `ResidentSessions.tick` 里的 `#renewIfDue` 做，读话题记录都在话题的队列里：到 `renewAt` 时由 `#renewDaily` 先看这次的交接（`handoff:<renewAt 的 ISO 时间>`）是不是已经在会话里（`Sessions.get` 的 `queued`、`current`），在的话只记下；不在时先 `#configure`（按现在的配置准备启动参数、`Sessions.configure`），再 `#askHandoff` 调用 `Sessions.renew`（带 `handoff`），会话收下后记下交接的输入 ID 和请求的时间；话题读到这个 ID 的 `turn.started` 时标记交接，`renewed` 事件到时（`ResidentSessions.renewed`）记下下一个 04:00、清掉这些标记并交开头。过了 `handoffDeadline` 还没换成，交接还排着或者正在这一轮里时，`#giveUpHandoff` 再调用一次 `Sessions.renew`（不带 `handoff`）。换配置和项目由 `#reconfigure` 做，用的是同样的 `#configure` 和 `#askHandoff`。常驻会话不会像普通话题那样被下一条消息重新开始（`Lifecycle.restarts` 为假）：会话结束后下一条消息建一个新话题。
 
 新会话开头里的两组由 `sessionPreamble`（`topics/resident.ts`）用 `waitingLines` 写出，内容来自 `Topics` 的依赖 `waiting`，组合根把它接到 `Waiting.view`（`tasks/waiting.ts`），和 `norn task waiting` 是同一份视图。开别人话题的结束通知照旧交给开它的一方，这两组只是让新上下文知道现在有哪些事。
 

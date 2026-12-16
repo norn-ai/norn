@@ -47,6 +47,13 @@ function notGiven(reason: keyof typeof failureWords) {
   return `${outcome}它一直没有回复的话，请再发一次。`;
 }
 
+// The input id of the handoff of a renew that is due, or that is asked for, at time at: one renew for each renewAt, so that a renew that runs
+// late takes another id than the next day's, in any time zone. The session takes a handoff id once (see Sessions.renew), and the topic tells
+// by it whether a renew waits in the session already (see renewDaily).
+function handoffId(at: number) {
+  return `handoff:${new Date(at).toISOString()}`;
+}
+
 // Resident without the time of its latest failed start: something new for it earns a start that failed another try at once (see mayStart).
 // The owner was told of the failure already, and is not told again while the starts keep failing (see tellDown).
 function tryAgain(resident: Resident): Resident {
@@ -240,8 +247,7 @@ export class ResidentSessions {
       if (t.state !== 'open') return;
       const changed = await this.#configure(b, t);
       if (!changed || t.resident!.handoffInput) return;
-      const at = new Date(this.#topics.now()).toISOString();
-      await this.#askHandoff(t, `handoff:${at}`, '常驻 Agent 的配置变了，已请 Agent 写交接');
+      await this.#askHandoff(t, handoffId(this.#topics.now()), '常驻 Agent 的配置变了，已请 Agent 写交接');
     });
   }
 
@@ -410,7 +416,7 @@ export class ResidentSessions {
     await this.#deps.sessions.send(t.session!, { id: `opening:${t.session}:${context}`, text });
   }
 
-  // Every tick, for open resident topic t of binding b: at renewAt its session is renewed with the handoff that its agent writes (see
+  // Every tick, for open resident topic t of binding b: at renewAt its session is renewed once with the handoff that its agent writes (see
   // askHandoff), whose replies the chat does not see (see inHandoff), and a handoff that is not written by its deadline is given up (see
   // giveUpHandoff). What the topic records is read in its queue, where the renewed event of a renew that just finished changes it.
   async #renewIfDue(b: Binding, t: Topic) {
@@ -418,12 +424,24 @@ export class ResidentSessions {
     await this.#topics.queue(t, async () => {
       if (t.state !== 'open') return;
       if (this.#handoffOverdue(t)) return this.#giveUpHandoff(t);
-      if (!this.#renewDue(t)) return;
-      // The agent of the new context starts as the project and the configuration are now, which an edit may have changed.
-      await this.#configure(b, t);
-      const day = new Date(this.#topics.now()).toISOString().slice(0, 10);
-      await this.#askHandoff(t, `handoff:${day}`, '今天的会话到点了，已请 Agent 写交接');
+      if (this.#renewDue(t)) await this.#renewDaily(b, t);
     });
+  }
+
+  // In the queue of open resident topic t of binding b, whose daily renew is due: asks for the renew due at its renewAt (see askHandoff),
+  // once it set the agent of the new context as the project and the configuration are now, which an edit may have changed (see configure).
+  // A renew that the session took before Bridge stopped, before the topic recorded it, waits in the session already, with the agent after it
+  // set then: the topic only records it, and prepares nothing again.
+  async #renewDaily(b: Binding, t: Topic) {
+    const handoff = handoffId(t.resident!.renewAt!);
+    try {
+      if (await this.#handoffWaits(t, handoff)) return this.#recordHandoff(t, handoff);
+    } catch (e) {
+      this.#store.log(residentKind, `${agentNameOf(t)}：没能换新的上下文，${brief(e)}`, 'error');
+      return;
+    }
+    await this.#configure(b, t);
+    await this.#askHandoff(t, handoff, '今天的会话到点了，已请 Agent 写交接');
   }
 
   // Whether the daily renew of resident topic t is due and not asked for yet.
@@ -447,23 +465,31 @@ export class ResidentSessions {
     try {
       const renewing = await this.#deps.sessions.renew(t.session!, { handoff: { id, text: handoffPrompt } });
       if (!renewing) return;
-      this.#topics.update(t, {
-        resident: { ...t.resident!, handoffInput: id, handoffRequestedAt: this.#topics.now() },
-      });
+      this.#recordHandoff(t, id);
       this.#store.log(residentKind, `${agentNameOf(t)}：${done}`);
     } catch (e) {
       this.#store.log(residentKind, `${agentNameOf(t)}：没能换新的上下文，${brief(e)}`, 'error');
     }
   }
 
+  // Resident topic t waits on the renew of its session whose handoff is input id, which the session took: the deadline of the handoff counts
+  // from now (see handoffDeadline), and the turn that takes it is the handoff turn (see turnStarted).
+  #recordHandoff(t: Topic, id: string) {
+    this.#topics.update(t, { resident: { ...t.resident!, handoffInput: id, handoffRequestedAt: this.#topics.now() } });
+  }
+
+  // Whether handoff id waits in the session of open resident topic t, for its agent or in the turn under way.
+  async #handoffWaits(t: Topic, id: string) {
+    const { queued, current } = await this.#deps.sessions.get(t.session!);
+    return queued.includes(id) || current.includes(id);
+  }
+
   // In the queue of open resident topic t, whose handoff was not written by its deadline: renews the session again without it, which
   // replaces the agent at once (see Sessions.renew). Only while the handoff waits for the agent or is in its turn: once that turn is over the
   // renew finishes by itself, and another renew now would replace the agent after it as well.
   async #giveUpHandoff(t: Topic) {
-    const handoff = t.resident!.handoffInput!;
     try {
-      const { queued, current } = await this.#deps.sessions.get(t.session!);
-      if (!queued.includes(handoff) && !current.includes(handoff)) return;
+      if (!(await this.#handoffWaits(t, t.resident!.handoffInput!))) return;
       await this.#deps.sessions.renew(t.session!);
       this.#topics.update(t, { resident: { ...t.resident!, handoffLate: true } });
       this.#store.log(residentKind, `${agentNameOf(t)}：交接没有按时写完，已换新的上下文`);
