@@ -1113,6 +1113,8 @@ export class Sessions {
       this.#update(s.id, (x) => {
         delete x.renewing;
       });
+      // The inputs that wait for the new agent wait for the machine now, which their consumers hear of once, as when a delivery meets it.
+      if (e.code === 'machine_offline' && this.#store.inputs(s.id, ['queued']).length) this.#tellOffline(s.id);
       if (!this.#replaceFailures.has(s.id)) {
         this.#replaceFailures.add(s.id);
         this.#log(`会话 ${s.id.slice(0, 8)} 没能关掉 Agent 来换新的上下文，下一次 tick 再试，${e.message}`);

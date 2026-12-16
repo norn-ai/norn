@@ -1606,6 +1606,33 @@ test('a renew is refused for an adopted session, a closed one, one that is not t
   }
 });
 
+test('inputs that wait for a renew whose replacement meets an offline machine say once that the machine is offline, and go to the new agent once it is back', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    f.runtime.closeFailures.push(offline(), offline());
+    await f.sessions().renew(session);
+    await f.settle();
+    await f.sessions().send(session, { id: 'i1', text: '第一条' }, { replyTo: { external: 'asker' } });
+    await f.settle();
+    const stuck = (await f.events('run')).filter((e) => e.type === 'stuck');
+    assert.deepEqual(stuck.map(body), [{ type: 'stuck', reason: 'machine_offline' }]);
+    assert.deepEqual(
+      (await f.events('asker')).map((e) => [e.type, e.for]),
+      [['stuck', ['i1']]],
+    );
+    assert.equal((await f.sessions().get(session)).status, 'stuck');
+
+    await f.sessions().tick();
+    await f.settle();
+    assert.equal(f.runtime.starts.length, 2);
+    assert.equal(f.runtime.lastInput('p2')?.text, '第一条');
+    assert.equal((await f.sessions().get(session)).status, 'working');
+  } finally {
+    f.close();
+  }
+});
+
 test('a replacement for a renew that a stop of the control plane cut short is done again by a tick after the restart', async () => {
   const f = sessionFixture();
   try {
