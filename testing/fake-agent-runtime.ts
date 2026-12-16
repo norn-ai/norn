@@ -25,7 +25,8 @@ import type {
 //   plane stops in the middle of it.
 // - answer answers a request that the process reported open and closes it as answered; any other rejects with request_not_found. interrupt
 //   records the process, which must be running.
-// - close ends the process (exited with reason closed); the next of closeFailures, while there are any, is the error it rejects with.
+// - close ends the process (exited with reason closed); the next of closeFailures, while there are any, is the error it rejects with, or
+//   'hang', a call that never settles and closes nothing, as when the control plane stops in the middle of it.
 // - detach lets the process go (exited with reason detached); the next of detachFailures, while there are any, is the error it rejects with.
 // - breakStream(error) ends the stream that is being read with error, as when reading it fails; the events stay for the next reader.
 export class FakeAgentRuntime implements AgentRuntime {
@@ -41,7 +42,7 @@ export class FakeAgentRuntime implements AgentRuntime {
   startFailures: Error[] = [];
   attachFailures: Error[] = [];
   deliverAnswers: (DeliverResult | Error | 'hang')[] = [];
-  closeFailures: Error[] = [];
+  closeFailures: (Error | 'hang')[] = [];
   detachFailures: Error[] = [];
   #delivered = new Set<string>();
   #exited = new Set<ProcessId>();
@@ -113,6 +114,7 @@ export class FakeAgentRuntime implements AgentRuntime {
     this.closes.push(process);
     await null;
     const failure = this.closeFailures.shift();
+    if (failure === 'hang') return new Promise<void>(() => {});
     if (failure) throw failure;
     if (this.#exited.has(process)) return;
     this.exit(process, 'closed');

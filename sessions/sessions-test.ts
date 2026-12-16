@@ -1345,3 +1345,268 @@ test('what a brief consumer is handed names the source session by its id alone a
     f.close();
   }
 });
+
+// A session that gives its agent a new context (see Sessions.renew), and one that another plugin takes over (see label and forget).
+
+// The texts that reached the agents, as [process, text].
+const typedTexts = (f: Fixture) => f.runtime.typed.map(([process, input]) => [process, input.text]);
+
+test('a renew without a handoff replaces the agent at the next turn boundary with one on a new conversation: at once when it is idle or suspended, after the turn under way when it works and across a restart, and what came meanwhile goes to the new one; the session, its inbox and its consumers stay', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    f.runtime.emit('p1', { type: 'resume', resume: 'conv-1' });
+    await f.settle();
+
+    // Idle: the agent is replaced at once, and the next input starts one on a new conversation.
+    await f.sessions().renew(session);
+    await f.settle();
+    assert.deepEqual(f.runtime.closes, ['p1']);
+    await f.sessions().send(session, { id: 'i1', text: '第一条' });
+    await f.settle();
+    f.runtime.emit('p2', { type: 'resume', resume: 'conv-2' });
+    endTurn(f, 'p2', '一');
+    await f.settle();
+
+    // Working: the turn ends on the agent it began on; what came meanwhile, also an input meant for the running turn, goes to the new agent.
+    await f.sessions().send(session, { id: 'i2', text: '第二条' });
+    await f.settle();
+    await f.sessions().renew(session);
+    await f.sessions().send(session, { id: 'i3', text: '第三条' });
+    await f.sessions().send(session, { id: 'i4', text: '第四条' }, { intoRunningTurn: true });
+    await f.settle();
+    await f.restart();
+    await f.settle();
+    assert.deepEqual(f.runtime.closes, ['p1']);
+    endTurn(f, 'p2', '二');
+    await f.settle();
+    assert.deepEqual(f.runtime.closes, ['p1', 'p2']);
+    f.runtime.emit('p3', { type: 'resume', resume: 'conv-3' });
+    endTurn(f, 'p3', '三和四');
+    await f.settle();
+
+    // Suspended: the next start is on a new conversation as well.
+    f.runtime.exit('p3');
+    await f.settle();
+    await f.sessions().renew(session);
+    await f.sessions().send(session, { id: 'i5', text: '第五条' });
+    await f.settle();
+    endTurn(f, 'p4');
+    await f.settle();
+
+    assert.deepEqual(
+      f.runtime.starts.map((s) => s.resume),
+      [undefined, undefined, undefined, undefined],
+    );
+    assert.deepEqual(typedTexts(f), [
+      ['p2', '第一条'],
+      ['p2', '第二条'],
+      ['p3', '第三条\n\n第四条'],
+      ['p4', '第五条'],
+    ]);
+    const events = await f.events('run');
+    assert.deepEqual(outcomes(events), [
+      ['i1', 'ended with a reply'],
+      ['i2', 'ended with a reply'],
+      ['i3', 'ended with a reply'],
+      ['i4', 'ended with a reply'],
+      ['i5', 'ended'],
+    ]);
+    assert.equal(
+      events.some((e) => e.type === 'suspended' || e.type === 'closed'),
+      false,
+    );
+    assert.equal((await f.sessions().get(session)).status, 'idle');
+  } finally {
+    f.close();
+  }
+});
+
+test('a renew with a handoff gives the handoff to the agent ahead of what waits, in a turn of its own, and carries what the agent replied to it into the new agent as its first input; a suspended agent starts again on its conversation for the handoff', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    f.runtime.emit('p1', { type: 'resume', resume: 'conv-1' });
+    await f.sessions().send(session, { id: 'i1', text: '第一条' });
+    await f.settle();
+
+    // Asked while the agent works: the handoff waits for the turn, and then goes before i2, which came before it, and alone.
+    await f.sessions().send(session, { id: 'i2', text: '第二条' });
+    await f.sessions().renew(session, { handoff: { id: 'h1', text: '写交接' } });
+    await f.sessions().send(session, { id: 'i3', text: '第三条' }, { intoRunningTurn: true });
+    await f.settle();
+    endTurn(f, 'p1', '一');
+    await f.settle();
+    assert.equal(f.runtime.lastInput('p1')?.text, '写交接');
+    f.runtime.emit('p1', { type: 'reply', text: '还没收尾：周报' });
+    endTurn(f, 'p1', '答应了所有者明天发布');
+    await f.settle();
+    assert.deepEqual(f.runtime.closes, ['p1']);
+    const carried = `[Bridge] 会话「修复登录」（ID ${session}）换了一个新的上下文。上一个上下文交接时说：\n还没收尾：周报\n\n答应了所有者明天发布`;
+    assert.equal(f.runtime.lastInput('p2')?.text, [carried, '第二条', '第三条'].join('\n\n'));
+    f.runtime.emit('p2', { type: 'resume', resume: 'conv-2' });
+    endTurn(f, 'p2', '好的');
+    await f.settle();
+
+    // Suspended: the agent starts again on its conversation for the handoff; a handoff turn without a reply carries nothing.
+    f.runtime.exit('p2');
+    await f.settle();
+    await f.sessions().renew(session, { handoff: { id: 'h2', text: '再写交接' } });
+    await f.settle();
+    assert.equal(f.runtime.lastInput('p3')?.text, '再写交接');
+    endTurn(f, 'p3');
+    await f.settle();
+    assert.deepEqual(f.runtime.closes, ['p1', 'p3']);
+    await f.sessions().send(session, { id: 'i4', text: '第四条' });
+    await f.settle();
+    assert.equal(f.runtime.lastInput('p4')?.text, '第四条');
+
+    assert.deepEqual(
+      f.runtime.starts.map((s) => s.resume),
+      [undefined, undefined, 'conv-2', undefined],
+    );
+    assert.deepEqual(outcomes(await f.events('run')), [
+      ['i1', 'ended with a reply'],
+      ['h1', 'ended with a reply'],
+      ['renewed:h1', 'ended with a reply'],
+      ['i2', 'ended with a reply'],
+      ['i3', 'ended with a reply'],
+      ['h2', 'ended'],
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
+test('a renew without a handoff while one with a handoff waits replaces the agent at once: the handoff fails as exited, under way or still waiting, and nothing is carried', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+
+    // The handoff turn is under way.
+    await f.sessions().renew(session, { handoff: { id: 'h1', text: '写交接' } });
+    await f.settle();
+    f.runtime.emit('p1', { type: 'reply', text: '写了一半' });
+    await f.sessions().send(session, { id: 'i1', text: '第一条' });
+    await f.sessions().renew(session);
+    await f.settle();
+    assert.deepEqual(f.runtime.closes, ['p1']);
+    assert.equal(f.runtime.lastInput('p2')?.text, '第一条');
+    endTurn(f, 'p2');
+    await f.settle();
+
+    // The handoff still waits behind a turn.
+    await f.sessions().send(session, { id: 'i2', text: '第二条' });
+    await f.settle();
+    await f.sessions().renew(session, { handoff: { id: 'h2', text: '写交接' } });
+    await f.sessions().renew(session);
+    await f.settle();
+    assert.deepEqual(f.runtime.closes, ['p1', 'p2']);
+
+    assert.deepEqual(
+      typedTexts(f).map(([, text]) => text),
+      ['写交接', '第一条', '第二条'],
+    );
+    assert.deepEqual(outcomes(await f.events('run')), [
+      ['h1', 'failed: exited'],
+      ['i1', 'ended'],
+      ['i2', 'failed: exited'],
+      ['h2', 'failed: exited'],
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
+test('a renew is refused for an adopted session, a closed one, one that is not there, a handoff without id or text, and a handoff while a renew waits; a handoff asked again changes nothing, and a replacement that meets an offline machine is tried again by a tick', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    await assert.rejects(f.sessions().renew('no-such'), { code: 'session_not_found' });
+    await assert.rejects(f.sessions().renew(session, { handoff: { id: '', text: 'x' } }), { code: 'invalid_params' });
+    await f.sessions().send(session, { id: 'i1', text: '第一条' });
+    await f.settle();
+    await f.sessions().renew(session, { handoff: { id: 'h1', text: '写交接' } });
+    await f.sessions().renew(session, { handoff: { id: 'h1', text: '写交接' } });
+    await assert.rejects(f.sessions().renew(session, { handoff: { id: 'h2', text: '写交接' } }), {
+      code: 'invalid_params',
+    });
+    assert.deepEqual((await f.sessions().get(session)).queued, ['h1']);
+
+    // The close that replaces the agent meets an offline machine; the next tick closes it.
+    endTurn(f, 'p1');
+    await f.settle();
+    f.runtime.closeFailures.push(offline());
+    endTurn(f, 'p1', '交接');
+    await f.settle();
+    assert.deepEqual(f.runtime.closes, ['p1']);
+    await f.sessions().tick();
+    await f.settle();
+    assert.deepEqual(f.runtime.closes, ['p1', 'p1']);
+    assert.equal(f.runtime.starts.length, 2);
+
+    await f.sessions().close(session);
+    await assert.rejects(f.sessions().renew(session), { code: 'closed' });
+    const { session: adopted } = await f.sessions().open({ ...spec, agent: { machine: 'm', adopt: 'pane-3' } });
+    await assert.rejects(f.sessions().renew(adopted), { code: 'invalid_params' });
+  } finally {
+    f.close();
+  }
+});
+
+test('a replacement for a renew that a stop of the control plane cut short is done again by a tick after the restart', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    f.runtime.emit('p1', { type: 'resume', resume: 'conv-1' });
+    f.runtime.closeFailures.push('hang');
+    await f.sessions().renew(session);
+    await until(() => f.runtime.closes.length === 1);
+    await f.restart();
+    await f.sessions().send(session, { id: 'i1', text: '第一条' });
+    await f.settle();
+    assert.deepEqual(f.runtime.typed, []);
+    await f.sessions().tick();
+    await f.settle();
+    assert.deepEqual(f.runtime.closes, ['p1', 'p1']);
+    assert.deepEqual(typedTexts(f), [['p2', '第一条']]);
+    assert.equal(f.runtime.starts.at(-1)!.resume, undefined);
+  } finally {
+    f.close();
+  }
+});
+
+test('label replaces the labels that a session is found by; forget ends what an external consumer reads, its subscriptions and the outcomes handed to it, and the session goes on', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    await f.sessions().send(session, { id: 'i1', text: '第一条' }, { replyTo: { external: 'asker' } });
+    await f.settle();
+    endTurn(f, 'p1', '好了');
+    await f.settle();
+
+    await f.sessions().label(session, { plugin: 'topic', topic: 't-1' });
+    assert.deepEqual((await f.sessions().get(session)).spec.labels, { plugin: 'topic', topic: 't-1' });
+    assert.deepEqual(await f.sessions().list({ labels: { plugin: 'api-run' } }), []);
+    assert.deepEqual(
+      (await f.sessions().list({ labels: { topic: 't-1' } })).map((s) => s.session),
+      [session],
+    );
+    await assert.rejects(f.sessions().label(session, { topic: 1 } as never), { code: 'invalid_params' });
+    await assert.rejects(f.sessions().label('no-such', {}), { code: 'session_not_found' });
+
+    await f.sessions().forget('run');
+    await f.sessions().forget('asker');
+    assert.deepEqual(await f.events('run'), []);
+    assert.deepEqual(await f.events('asker'), []);
+    assert.deepEqual((await f.sessions().get(session)).consumers, []);
+    await f.sessions().subscribe(session, { external: 'topic' }, ['reply']);
+    await f.sessions().send(session, { id: 'i2', text: '第二条' });
+    await f.settle();
+    endTurn(f, 'p1', '接着做');
+    await f.settle();
+    assert.deepEqual((await f.events('topic')).map(body), [{ type: 'reply', text: '接着做' }]);
+  } finally {
+    f.close();
+  }
+});

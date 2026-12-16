@@ -61,6 +61,13 @@ function happened(event: SessionEventBody, { detail, brief = false }: HandoffOpt
   }
 }
 
+// What the agent of session source reads first on its new conversation after a renew with a handoff (see Sessions.renew): what it replied
+// to the handoff on the conversation before, cut like a reply.
+export function renewedText(source: { title: string; id: string }, replies: string[]) {
+  const handoff = replyText(replies.join('\n\n'));
+  return `[Bridge] 会话「${source.title}」（ID ${source.id}）换了一个新的上下文。上一个上下文交接时说：\n${handoff}`;
+}
+
 // The text that a consumer of session source reads for event, or nothing when the event is not handed on (see HandoffOptions).
 export function handoffText(
   source: { title: string; id: string },

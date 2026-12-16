@@ -1,6 +1,6 @@
 import { enqueue, uuid } from '../store/core.ts';
 import { SessionStore } from './session-store.ts';
-import { handoffText } from './handoff.ts';
+import { handoffText, renewedText } from './handoff.ts';
 import type { AgentRuntime, DeliverResult, RuntimeEvent } from '../machines/agent-runtime.ts';
 import type { InputRecord, InputState, SessionRecord } from './session-store.ts';
 import type {
@@ -136,6 +136,12 @@ function checkedConsumer(consumer: Consumer | undefined, of: string) {
 // Whether session s took over an agent that runs rather than starting one (see SessionSpec).
 const adopted = (s: SessionRecord) => 'adopt' in s.spec.agent;
 
+const isLabels = (labels: unknown) =>
+  labels !== null &&
+  typeof labels === 'object' &&
+  !Array.isArray(labels) &&
+  Object.values(labels).every((value) => typeof value === 'string');
+
 function checkedSpec(spec: SessionSpec) {
   const agent = spec?.agent;
   const started = typeof agent === 'object' && 'start' in agent && typeof agent.start === 'object';
@@ -145,7 +151,7 @@ function checkedSpec(spec: SessionSpec) {
     typeof spec?.title === 'string' &&
     typeof agent?.machine === 'string' &&
     (started || adopting) &&
-    (spec.labels === undefined || Object.values(spec.labels).every((value) => typeof value === 'string')) &&
+    (spec.labels === undefined || isLabels(spec.labels)) &&
     (spec.idleExitAfter === undefined || (typeof spec.idleExitAfter === 'number' && spec.idleExitAfter > 0));
   if (!valid) throw coded('invalid_params', '会话的参数不完整');
   // An adopted agent that exits cannot be started again, so it cannot be closed for sitting idle either.
@@ -171,6 +177,8 @@ export class Sessions {
   #handedTo = new Set<string>();
   // In memory: the sessions whose idle agent could not be closed, which is logged once until it is closed.
   #suspendFailures = new Set<string>();
+  // In memory: the sessions whose agent could not be closed for a renew, which is logged once until it is closed.
+  #replaceFailures = new Set<string>();
   #stopped = false;
 
   constructor(deps: Deps) {
@@ -352,6 +360,61 @@ export class Sessions {
     });
   }
 
+  // Gives the agent of session id a new context at its next turn boundary, keeping the session, its inbox and its consumers: the agent is
+  // closed, and the next input starts it on a new conversation with the same start spec. That is at once when the agent is idle or has no
+  // process, and once the turn under way ends when it works; inputs that come meanwhile wait for the new agent, also those meant for the
+  // running turn.
+  //
+  // A handoff is an input that the agent gets on its present conversation first, ahead of the inputs that wait and in a turn of its own,
+  // started again on its conversation when it has no process. When that turn ends, the agent is replaced, and what it replied in the turn
+  // goes to the new agent before anything else (see renewedText). Its events go to the consumers like those of any turn.
+  //
+  // A renew without a handoff while one with a handoff waits replaces the agent at once: the handoff fails as exited, under way or not. A
+  // handoff whose id the session has had before changes nothing; another one while a renew waits, and a renew of an adopted agent, which
+  // cannot be started again, reject with invalid_params. A session that ended rejects with closed.
+  async renew(id: SessionId, options: { handoff?: Input } = {}) {
+    const handoff = options.handoff;
+    if (handoff !== undefined && (typeof handoff?.id !== 'string' || !handoff.id || typeof handoff.text !== 'string'))
+      throw coded('invalid_params', '交接要有 id 和 text');
+    this.#change(() => {
+      const s = this.#session(id);
+      if (s.closedAt !== undefined) throw coded('closed', `会话已经结束：${id}`);
+      if (adopted(s)) throw coded('invalid_params', '接管的 Agent 不能换新的上下文');
+      if (handoff) {
+        if (this.#store.input(id, handoff.id)) return;
+        if (s.renew) throw coded('invalid_params', `会话已经在等一次换上下文：${id}`);
+        const at = this.#now();
+        this.#addInput(s, { session: id, id: handoff.id, text: handoff.text, state: 'queued', ahead: true, at });
+        s.renew = { handoff: handoff.id };
+      } else if (s.renew?.handoff) {
+        s.renew = { ...s.renew, now: true };
+      } else {
+        s.renew = {};
+      }
+      s.lastActiveAt = this.#now();
+      this.#store.saveSession(s);
+    });
+    this.#schedule(id);
+  }
+
+  // Replaces the labels of session id, as when another plugin takes the session over: it relabels the session and subscribes, after the
+  // plugin that held it forgot its consumer (see forget). Rejects with session_not_found.
+  async label(id: SessionId, labels: Record<string, string>) {
+    if (!isLabels(labels)) throw coded('invalid_params', '标签要是字符串');
+    this.#store.tx(() => {
+      const s = this.#session(id);
+      s.spec = { ...s.spec, labels };
+      this.#store.saveSession(s);
+    });
+  }
+
+  // Forgets external consumer consumer: its subscriptions end and what was handed to it goes, read or not. A plugin that gives its session to
+  // another forgets its consumer and leaves the session open; it also keeps the events of a consumer that stops reading from piling up.
+  async forget(consumer: string) {
+    if (typeof consumer !== 'string' || !consumer) throw coded('invalid_params', '外部消费方要有名字');
+    this.#store.tx(() => this.#store.forget(consumer));
+  }
+
   // Records report as what session id says of what it is for, as when its agent runs norn task end, and tells the consumers with ended. The
   // session goes on, and so does the turn under way: whether it closes is for the layer above. Each report is told; get gives the latest.
   // Rejects with session_not_found, and with closed for a session that ended.
@@ -434,7 +497,9 @@ export class Sessions {
       if (s.closedAt === undefined) {
         // A close of an idle agent that a stop cut short is done again before the inputs that wait, which it holds back.
         if (s.suspending || this.#idleTooLong(s)) this.#track(enqueue(this.#queues, s.id, () => this.#suspend(s.id)));
-        else if (this.#store.inputs(s.id, ['queued', 'delivering']).length) this.#schedule(s.id);
+        // A close for a renew that a stop cut short is done again, as the close of an idle agent is.
+        else if (s.renewing) this.#track(enqueue(this.#queues, s.id, () => this.#replace(s.id)));
+        else if (s.renew || this.#store.inputs(s.id, ['queued', 'delivering']).length) this.#schedule(s.id);
       } else if (s.closing && s.process) {
         this.#track(enqueue(this.#queues, s.id, () => this.#closeProcess(s.id)));
       }
@@ -450,10 +515,11 @@ export class Sessions {
   }
 
   // Whether the agent of open session s has sat idle for the idleExitAfter of the session: it runs, has no turn under way, no request, is
-  // not stuck, and nothing waits for it.
+  // not stuck, nothing waits for it, and it is not to be replaced (see renew).
   #idleTooLong(s: SessionRecord) {
     const after = s.spec.idleExitAfter;
     if (after === undefined || !s.process || s.starting || s.inTurn || s.requests.length || s.stuck) return false;
+    if (s.renew || s.renewing) return false;
     if (this.#store.inputs(s.id, ['queued', 'delivering']).length) return false;
     return this.#now() - s.lastActiveAt >= after;
   }
@@ -781,6 +847,9 @@ export class Sessions {
       }
       case 'reply':
         s.turnReplied = true;
+        if (s.renew?.handoff && this.#store.input(s.id, s.renew.handoff)?.state === 'current') {
+          s.renew.carried = [...(s.renew.carried ?? []), event.text];
+        }
         this.#emit(s, { type: 'reply', text: event.text });
         break;
       case 'tool': {
@@ -812,6 +881,7 @@ export class Sessions {
         s.inTurn = false;
         s.turnReplied = false;
         if (s.stuck === 'terminal') delete s.stuck;
+        if (s.renew?.handoff && inputs.includes(s.renew.handoff)) this.#carry(s);
         mayBeFree = true;
         break;
       }
@@ -835,17 +905,52 @@ export class Sessions {
   }
 
   // The process of session s is gone: the inputs of its turn fail with reason, and the session waits without a process for the next input,
-  // which starts the agent again (see pump).
+  // which starts the agent again (see pump). A renew that waited for the agent is done with it, unless its handoff still waits to go to the
+  // agent on its present conversation, which then starts again for it.
   #lose(s: SessionRecord, reason: 'exited') {
     const current = this.#store.inputs(s.id, ['current']);
     this.#settle(current, 'failed');
     if (current.length) this.#emit(s, { type: 'failed', inputs: current.map((input) => input.id), reason });
     delete s.process;
     delete s.suspending;
+    delete s.renewing;
     s.inTurn = false;
     s.turnReplied = false;
     s.requests = [];
     if (s.stuck === 'terminal') delete s.stuck;
+    if (s.renew && (s.renew.now || !this.#handoffWaits(s))) this.#renewed(s);
+  }
+
+  // Whether the handoff of the renew of session s has yet to go to the agent.
+  #handoffWaits(s: SessionRecord) {
+    const handoff = s.renew?.handoff && this.#store.input(s.id, s.renew.handoff);
+    return Boolean(handoff && (handoff.state === 'queued' || handoff.state === 'delivering'));
+  }
+
+  // The handoff turn of the renew of session s ended, within a change: what the agent replied in it goes to the new agent before anything
+  // else, and the agent is replaced now that its turn ended (see pump).
+  #carry(s: SessionRecord) {
+    const replies = s.renew?.carried ?? [];
+    const id = `renewed:${s.renew!.handoff}`;
+    // The id of what is carried is the handoff's, so that it is carried once; an input that took that id before keeps it.
+    if (replies.length && !this.#store.input(s.id, id)) {
+      const text = renewedText({ title: s.spec.title, id: s.id }, replies);
+      this.#addInput(s, { session: s.id, id, text, state: 'queued', ahead: true, at: this.#now() });
+    }
+    s.renew = {};
+  }
+
+  // The renew of session s is done, within a change, once its agent is gone: a handoff that has not reached the agent fails as exited, since
+  // the conversation that it was for is over, and the next start is on a new conversation.
+  #renewed(s: SessionRecord) {
+    if (this.#handoffWaits(s)) {
+      const handoff = this.#store.input(s.id, s.renew!.handoff!)!;
+      this.#settle([handoff], 'failed');
+      this.#emit(s, { type: 'failed', inputs: [handoff.id], reason: 'exited' });
+    }
+    delete s.conversation;
+    delete s.renew;
+    delete s.renewing;
   }
 
   // Moves the inputs of session that went in runtime input delivery and are in one of from to state to, and returns their ids.
@@ -864,17 +969,22 @@ export class Sessions {
     }
   }
 
-  // The inbox of session id, in its queue: delivers what is on its way to the agent, starts the agent again when its process is gone, and
-  // gives the agent the inputs that wait, together in one turn as far as maxTurnChars lets them, once the agent is free. It stops when the
-  // agent is busy, waits on a request, or cannot be reached; the next event that may free the agent, or the next tick, runs it again.
+  // The inbox of session id, in its queue: delivers what is on its way to the agent, replaces the agent for a renew at its turn boundary,
+  // starts the agent again when its process is gone, and gives the agent the inputs that wait, together in one turn as far as maxTurnChars
+  // lets them, once the agent is free; the handoff of a renew goes in a turn of its own. It stops when the agent is busy, waits on a request,
+  // or cannot be reached; the next event that may free the agent, or the next tick, runs it again.
   async #pump(id: string) {
     for (;;) {
       const s = this.#store.session(id);
-      // A session that closes its idle agent gives nothing to it; the exit runs this again, which starts the agent again.
-      if (!s || s.closedAt !== undefined || s.suspending) return;
+      // A session that closes its agent, idle or to be replaced, gives nothing to it; the exit runs this again, which starts the agent again.
+      if (!s || s.closedAt !== undefined || s.suspending || s.renewing) return;
       const delivering = this.#store.inputs(id, ['delivering']);
       if (delivering.length) {
         if (!(await this.#deliver(s, delivering[0].delivery!))) return;
+        continue;
+      }
+      if (this.#replaceDue(s)) {
+        if (!(await this.#replace(id))) return;
         continue;
       }
       const queued = this.#store.inputs(id, ['queued']);
@@ -884,13 +994,65 @@ export class Sessions {
         continue;
       }
       if (s.requests.length) return;
-      // While a turn is under way, only the inputs that go into the running turn go now; the others wait for the end of the turn.
-      const ready = s.inTurn ? queued.filter((input) => input.into) : queued;
+      // While a turn is under way, only the inputs that go into the running turn go now; the others wait for the end of the turn. While a
+      // renew waits, the turn under way is the last of its conversation, and nothing goes into it.
+      const ready = !s.inTurn ? queued : s.renew ? [] : queued.filter((input) => input.into);
       if (ready.length === 0) return;
+      const handoff = ready.findIndex((input) => input.id === s.renew?.handoff);
+      const turn = handoff === 0 ? [ready[0]] : nextTurn(handoff > 0 ? ready.slice(0, handoff) : ready);
       const delivery = uuid();
       this.#store.tx(() => {
-        for (const input of nextTurn(ready)) this.#store.saveInput({ ...input, state: 'delivering', delivery });
+        for (const input of turn) this.#store.saveInput({ ...input, state: 'delivering', delivery });
       });
+    }
+  }
+
+  // Whether the agent of session s is to be replaced for a renew now: at once for a renew that does not wait, and otherwise at the agent's
+  // turn boundary, once the handoff turn ended when there is one (see carry).
+  #replaceDue(s: SessionRecord) {
+    if (!s.renew) return false;
+    if (s.renew.now) return true;
+    return !s.renew.handoff && !s.inTurn && !s.requests.length;
+  }
+
+  // Replaces the agent of session id for a renew, in its queue, and returns whether its inbox goes on now. A running agent is closed, and the
+  // exit that the runtime reports finishes the renew (see lose); without a process it is finished at once. A runtime that does not close the
+  // agent, as when the machine is offline, leaves it to the next tick.
+  async #replace(id: string) {
+    const s = this.#store.session(id);
+    if (!s || s.closedAt !== undefined || !s.renew) return false;
+    if (!s.process) {
+      this.#change(() => {
+        const replaced = this.#session(id);
+        this.#renewed(replaced);
+        this.#store.saveSession(replaced);
+      });
+      return true;
+    }
+    this.#update(id, (x) => {
+      x.renewing = true;
+    });
+    try {
+      await this.#deps.runtime(s.spec.agent.machine).close(s.process);
+      this.#replaceFailures.delete(s.id);
+      return false;
+    } catch (e) {
+      if (e.code === 'process_not_found') {
+        this.#change(() => {
+          const gone = this.#session(s.id);
+          this.#lose(gone, 'exited');
+          this.#store.saveSession(gone);
+        });
+        return true;
+      }
+      this.#update(s.id, (x) => {
+        delete x.renewing;
+      });
+      if (!this.#replaceFailures.has(s.id)) {
+        this.#replaceFailures.add(s.id);
+        this.#log(`会话 ${s.id.slice(0, 8)} 没能关掉 Agent 来换新的上下文，下一次 tick 再试，${e.message}`);
+      }
+      return false;
     }
   }
 
@@ -1055,6 +1217,8 @@ export class Sessions {
     s.requests = [];
     delete s.stuck;
     delete s.suspending;
+    delete s.renew;
+    delete s.renewing;
   }
 
   // Closes the process that closed session id still holds, or lets it go when the session was released. The exit that the runtime then
