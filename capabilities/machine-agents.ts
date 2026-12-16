@@ -2,10 +2,8 @@ import type { Machine } from '../store/state.ts';
 import type { MachineRuntime } from '../machines/machine-runtime.ts';
 import type { AgentReply, AgentState } from '../machines/runtime.ts';
 
-// What runs on a machine besides the agents of sessions: the agents of its runtime as it lists them, and what one of them said last. The
-// picker of /adopt reads them to offer the agents that the owner can take over, and the topic that takes one over shows its latest reply
-// (see topics/adoption.ts). An agent that a session holds is followed by the session layer, which reads it for itself; this is only for
-// agents before anything takes them over.
+// The agents that run on a machine in its runtime, and what one of them said last. Only what the runtime itself lists is read here, so
+// the agents that something else already follows and reads for itself are not the concern of this class.
 export class MachineAgents {
   #runtime: Pick<MachineRuntime, 'list' | 'replies'>;
 
@@ -13,12 +11,13 @@ export class MachineAgents {
     this.#runtime = runtime;
   }
 
-  // The agents of the runtime of machine m. Rejects when the machine cannot be reached.
+  // The agents that the runtime of machine m lists. Rejects when the machine cannot be reached.
   list(m: Machine) {
     return this.#runtime.list(m);
   }
 
-  // The latest reply of agent, as a list of machine m shows it, or nothing when it has none or its runtime keeps no replies.
+  // The latest reply of agent, as the list of machine m shows the agent, or nothing when the agent has said nothing or the runtime of the
+  // machine keeps no replies.
   async latestReply(m: Machine, agent: AgentState): Promise<AgentReply | null> {
     if (agent.replySeq == null) return null;
     const replies = await this.#runtime.replies(m, agent.ref, agent.replySeq - 1);
