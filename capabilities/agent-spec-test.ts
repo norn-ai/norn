@@ -4,8 +4,11 @@ import { assert } from '../testing/fixtures.ts';
 import type { AgentConfig, Project } from '../store/state.ts';
 
 // Agent specs over machine operations that record what they get: f.prepared, f.placed and f.removed. f.fail.prepare and f.fail.place
-// make the preparation of the workspace and the placement of skills reject.
+// make the preparation of the workspace and the placement of skills reject. f.known holds the projects that the specs know, which a test
+// may change, and f.whilePreparing runs while a workspace is prepared.
 function specFixture() {
+  const known = [...projects];
+  const during: { whilePreparing?: () => void } = {};
   const prepared: unknown[][] = [];
   const placed: unknown[][] = [];
   const removed: unknown[][] = [];
@@ -15,6 +18,7 @@ function specFixture() {
     prepareWorkspace: async (m, params, options) => {
       prepared.push([m.id, params, options?.timeoutMs]);
       await null;
+      during.whilePreparing?.();
       if (fail.prepare) throw fail.prepare;
       return { dir: `/ws/${params.project.id}/${params.topicId}` };
     },
@@ -31,10 +35,10 @@ function specFixture() {
     },
     knowledgeForProject: () => [{ name: '团队约定', description: '部署和排障的做法', activeCount: 3 }],
     machine: (id) => ({ id, name: 'machine-b', enabled: true }),
-    project: (id) => projects.find((p) => p.id === id),
+    project: (id) => known.find((p) => p.id === id),
     log: (line) => logged.push(line),
   });
-  return { specs, prepared, placed, removed, logged, fail };
+  return { specs, prepared, placed, removed, logged, fail, known, during };
 }
 
 // The projects that the specs know: one whose runs each get a worktree, one whose runs share its directory, and one that adopted a directory.
@@ -112,6 +116,20 @@ test("the spec of a configuration in the workspace of a project: the project's w
   f.prepared.length = 0;
   await assert.rejects(f.specs.agentSpec(config, { ...placement, project: 'gone' }), { code: 'project_not_found' });
   assert.deepEqual(f.prepared, []);
+});
+
+test('a project that is deleted while its workspace is prepared still gives the spec of that workspace, so that whoever asked knows the workspace to remove', async () => {
+  const f = specFixture();
+  f.during.whilePreparing = () => f.known.splice(f.known.indexOf(portal), 1);
+  const spec = await f.specs.agentSpec(config, {
+    workspace: 'ask-1',
+    title: '评审',
+    group: '后台调用',
+    project: 'pr',
+    branch: 'ask-1',
+  });
+  assert.equal(spec.start.cwd, '/ws/pr/ask-1');
+  assert.match(spec.start.instructions!, /portal\/、portal-web\//);
 });
 
 test('a configuration without a model, a permission mode or allowed commands leaves them out, and only Claude gets a permission mode', async () => {

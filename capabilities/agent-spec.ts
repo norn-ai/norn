@@ -154,11 +154,12 @@ export class AgentSpecs {
   }
 
   // Prepares the workspace of placement on the machine of config, places the skills there and resolves to the spec of an agent of config
-  // in it (see startSpecOf). A project that is gone rejects with project_not_found, and a workspace that cannot be prepared rejects; skills
-  // that cannot be placed are logged, and the agent starts without them.
+  // in it (see specIn). A project that is gone rejects with project_not_found before anything is prepared, and a workspace that cannot be
+  // prepared rejects; skills that cannot be placed are logged, and the agent starts without them. A project that is deleted once its
+  // workspace is prepared still gives the spec, with the project as it was looked up: whoever asked then knows the workspace that it has to
+  // remove, which a rejection here would leave on the machine with nobody to remove it.
   async agentSpec(config: AgentConfig, placement: Placement): Promise<{ machine: string; start: StartSpec }> {
-    const project = placement.project === undefined ? undefined : this.#deps.project(placement.project);
-    if (placement.project !== undefined && !project) throw projectGone(placement.project);
+    const project = this.#projectOf(placement.project);
     const m = this.#deps.machine(config.machineId);
     const log = (line: string, level?: 'info' | 'error') => this.#deps.log?.(`${placement.title}：${line}`, level);
     const { dir } = await prepareAgentDirectory(
@@ -167,18 +168,29 @@ export class AgentSpecs {
       { kind: config.kind, project, workspace: placement.workspace, branch: placement.branch },
       { workspace: (line) => log(line), skills: log },
     );
-    const { title, group, project: projectId, branch } = placement;
-    return this.startSpecOf(config, { cwd: dir, title, group, project: projectId, branch });
+    const { title, group, branch } = placement;
+    return this.#specIn(config, { cwd: dir, title, group, branch }, project);
   }
 
   // The spec of an agent of config that starts in place, a directory that exists, as the session layer takes it, without preparing or
-  // placing anything: the machine of the configuration, and the start with the configuration's kind, model, permission mode and allowed
-  // commands, and the standing prompt of the project: its layout, its knowledge bases and its own prompt (see projectLaunchPrompt). A
-  // project that is gone throws project_not_found. agentSpec gives it once the workspace is prepared; an agent that starts again in a
-  // workspace that is still there needs nothing else.
+  // placing anything (see specIn). A project that is gone throws project_not_found. An agent that starts again in a workspace that is still
+  // there needs nothing else.
   startSpecOf(config: AgentConfig, place: StartPlace): { machine: string; start: StartSpec } {
-    const project = place.project === undefined ? undefined : this.#deps.project(place.project);
-    if (place.project !== undefined && !project) throw projectGone(place.project);
+    return this.#specIn(config, place, this.#projectOf(place.project));
+  }
+
+  // The project with id id, none without an id; a project that is gone throws project_not_found.
+  #projectOf(id: string | undefined) {
+    if (id === undefined) return undefined;
+    const project = this.#deps.project(id);
+    if (!project) throw projectGone(id);
+    return project;
+  }
+
+  // The spec of an agent of config that starts in place, of project: the machine of the configuration, and the start with the
+  // configuration's kind, model, permission mode and allowed commands, and the standing prompt of the project: its layout, its knowledge
+  // bases and its own prompt (see projectLaunchPrompt).
+  #specIn(config: AgentConfig, place: StartPlace, project: Project | undefined): { machine: string; start: StartSpec } {
     const instructions = projectLaunchPrompt(project, place.branch, this.#deps.knowledgeForProject(project));
     const start: StartSpec = {
       kind: config.kind,
