@@ -7,17 +7,19 @@ import type { RuntimeEvent, RuntimeEventBody } from './agent-runtime.ts';
 // and every rule is in polled-runtime.ts. They go away when the machines keep these records themselves.
 
 // The turn that a process works on: for the input with id input, or one typed in the terminal without one, which began when the agent was at
-// state stateSeq and had given replySeq replies.
-export type OpenTurn = { input?: string; stateSeq: number; replySeq: number };
+// state stateSeq and had given replySeq replies. joined lists the inputs typed into the turn while it was under way; stateSeq is then the
+// state at which the latest of them was typed, so that the turn ends only once the agent has gone on after it.
+export type OpenTurn = { input?: string; stateSeq: number; replySeq: number; joined?: string[] };
 
 // A process: its machine and the agent reference that the runtime gave it, what it started as (kind, cwd), and where the polls left it:
 // - lastStateSeq: the highest state of the agent seen;
-// - replySeq: the seq of the latest reply already reported;
-// - requests: the ids of the requests already reported open;
+// - replySeq and toolCallSeq: the seqs of the latest reply and tool call already reported;
+// - requests: the ids of the requests already reported open, and answered, those among them that norn answered;
 // - turn: the turn under way, if any;
 // - stuckAt: the state at which it was reported stuck, while it stays there;
 // - resume: the conversation id last reported.
-// A process is starting until the agent is claimed, live while it runs, and exited after.
+// attached marks the process of an agent that norn took over rather than started (see attach), which is let go of rather than closed when
+// a restart cut its attach short. A process is starting until the agent is claimed, live while it runs, and exited after.
 export type ProcessRecord = {
   process: string;
   machine: string;
@@ -25,9 +27,12 @@ export type ProcessRecord = {
   ref?: string;
   kind: string;
   cwd: string;
+  attached?: true;
   lastStateSeq: number;
   replySeq: number;
+  toolCallSeq?: number;
   requests: string[];
+  answered?: string[];
   turn: OpenTurn | null;
   stuckAt?: number;
   resume?: string;

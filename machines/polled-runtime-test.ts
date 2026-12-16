@@ -373,7 +373,7 @@ test('a request that the agent waits on opens with its details and closes when t
   }
 });
 
-test('a question that the agent asks opens with its questions and the labels of their options', async () => {
+test('a question that the agent asks opens with its questions, their headers and their options with what each means', async () => {
   const f = runtimeFixture();
   try {
     const { cursor } = await started(f);
@@ -387,6 +387,7 @@ test('a question that the agent asks opens with its questions and the labels of 
         questions: [
           {
             question: '用哪个分支？',
+            header: '分支',
             options: [{ label: 'main' }, { label: 'dev', description: '日常' }],
             multiSelect: false,
           },
@@ -404,10 +405,277 @@ test('a question that the agent asks opens with its questions and the labels of 
           kind: 'question',
           toolName: 'AskUserQuestion',
           inputPreview: '',
-          questions: [{ question: '用哪个分支？', options: ['main', 'dev'], multiple: false }],
+          questions: [
+            {
+              question: '用哪个分支？',
+              header: '分支',
+              options: [{ label: 'main' }, { label: 'dev', description: '日常' }],
+              multiple: false,
+            },
+          ],
         },
       },
     ]);
+  } finally {
+    f.close();
+  }
+});
+
+test('an answer reaches the agent and its request closes as answered; an answer to a request that is gone is refused', async () => {
+  const f = runtimeFixture();
+  try {
+    const { process, cursor } = await started(f);
+    await f.runtime().deliver(process, { id: 'in-1', text: '跑一下测试' });
+    work(f);
+    f.rt.requests.a1 = [
+      { id: 7, kind: 'permission', toolName: 'Bash', inputPreview: 'npm test', decisions: ['allow', 'deny'] },
+    ];
+    f.agent().requestIds = [7];
+    await f.poll();
+    await f.runtime().answer(process, '7', { decision: 'allow', message: '可以' });
+    assert.deepEqual(
+      f.rt.calls.filter((c) => c[0] === 'answer'),
+      [['answer', { agent: 'a1', request: 7, answer: { decision: 'allow', message: '可以' } }]],
+    );
+    f.agent().requestIds = [];
+    await f.poll();
+    assert.deepEqual(
+      (await bodies(f, cursor)).filter((e) => e.type === 'request.closed'),
+      [{ type: 'request.closed', request: '7', how: 'answered' }],
+    );
+    await assert.rejects(f.runtime().answer(process, '7', { decision: 'allow' }), { code: 'request_not_found' });
+  } finally {
+    f.close();
+  }
+});
+
+test('an interrupt reaches the agent of a process, and not that of a process that exited', async () => {
+  const f = runtimeFixture();
+  try {
+    const { process } = await started(f);
+    await f.runtime().interrupt(process);
+    assert.deepEqual(
+      f.rt.calls.filter((c) => c[0] === 'interrupt'),
+      [['interrupt', { agent: 'a1' }]],
+    );
+    await f.runtime().close(process);
+    await assert.rejects(f.runtime().interrupt(process), { code: 'process_not_found' });
+  } finally {
+    f.close();
+  }
+});
+
+test('the tool calls of the agent are reported in their turn, the start and the end of a call paired by its id', async () => {
+  const f = runtimeFixture();
+  try {
+    const { process, cursor } = await started(f);
+    await f.runtime().deliver(process, { id: 'in-1', text: '跑一下测试' });
+    work(f);
+    f.rt.toolCalls.a1 = [{ seq: 1, callId: 'c1', phase: 'start', toolName: 'Bash', title: 'npm test' }];
+    f.agent().toolCallSeq = 1;
+    await f.poll();
+    f.rt.toolCalls.a1.push({ seq: 2, callId: 'c1', phase: 'end', toolName: 'Bash', failed: true });
+    f.rt.toolCalls.a1.push({ seq: 3, callId: 'c2', phase: 'start', toolName: 'Read' });
+    f.rt.toolCalls.a1.push({ seq: 4, callId: 'c2', phase: 'end', toolName: 'Read' });
+    f.agent().toolCallSeq = 4;
+    endTurn(f, '测试没过');
+    await f.poll();
+    assert.deepEqual(await bodies(f, cursor), [
+      { type: 'turn.started', input: 'in-1' },
+      { type: 'tool', call: 'c1', phase: 'start', name: 'Bash', title: 'npm test' },
+      { type: 'tool', call: 'c1', phase: 'end', name: 'Bash', failed: true },
+      { type: 'tool', call: 'c2', phase: 'start', name: 'Read' },
+      { type: 'tool', call: 'c2', phase: 'end', name: 'Read' },
+      { type: 'reply', text: '测试没过' },
+      { type: 'turn.ended', input: 'in-1' },
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
+test('tool calls that cannot be read hold up nothing else of the agent: its replies and the end of its turn come, and the calls come once they can be read', async () => {
+  const f = runtimeFixture();
+  const unreadable = () => {
+    f.rt.on.toolCalls = () => {
+      throw coded('unsupported', '这种 Agent 读不了工具调用');
+    };
+  };
+  try {
+    const { process, cursor } = await started(f);
+    await f.runtime().deliver(process, { id: 'in-1', text: '跑一下测试' });
+    work(f);
+    f.rt.toolCalls.a1 = [
+      { seq: 1, callId: 'c1', phase: 'start', toolName: 'Bash', title: 'npm test' },
+      { seq: 2, callId: 'c1', phase: 'end', toolName: 'Bash' },
+    ];
+    f.agent().toolCallSeq = 2;
+    unreadable();
+    reply(f, '在跑测试');
+    await f.poll();
+    unreadable();
+    endTurn(f, '测试过了');
+    await f.poll();
+    assert.deepEqual(await bodies(f, cursor), [
+      { type: 'turn.started', input: 'in-1' },
+      { type: 'reply', text: '在跑测试' },
+      { type: 'reply', text: '测试过了' },
+      { type: 'turn.ended', input: 'in-1' },
+    ]);
+    const before = await latest(f);
+    await f.poll();
+    assert.deepEqual(await bodies(f, before), [
+      { type: 'tool', call: 'c1', phase: 'start', name: 'Bash', title: 'npm test' },
+      { type: 'tool', call: 'c1', phase: 'end', name: 'Bash' },
+    ]);
+  } finally {
+    f.close();
+  }
+});
+test('an input given into the running turn is typed while the agent works and ends with that turn; it waits like any other while the agent waits on a request or on its terminal', async () => {
+  const f = runtimeFixture();
+  try {
+    const { process, cursor } = await started(f);
+    await f.runtime().deliver(process, { id: 'in-1', text: '看一下原因' });
+    work(f);
+    await f.poll();
+    assert.deepEqual(await f.runtime().deliver(process, { id: 'in-2', text: '顺便看看日志' }), {
+      delivered: false,
+      reason: 'busy',
+    });
+    const into = { intoRunningTurn: true };
+    assert.deepEqual(await f.runtime().deliver(process, { id: 'in-2', text: '顺便看看日志' }, into), {
+      delivered: true,
+    });
+    assert.deepEqual(await f.runtime().deliver(process, { id: 'in-2', text: '顺便看看日志' }, into), {
+      delivered: true,
+    });
+    endTurn(f, '原因是 token 为空，日志里也是');
+    await f.poll();
+    assert.deepEqual(await bodies(f, cursor), [
+      { type: 'turn.started', input: 'in-1' },
+      { type: 'reply', text: '原因是 token 为空，日志里也是' },
+      { type: 'turn.ended', input: 'in-1', joined: ['in-2'] },
+    ]);
+
+    // A request of the next turn keeps the input from the agent, and so does a confirmation in its terminal.
+    await f.runtime().deliver(process, { id: 'in-3', text: '修一下' });
+    work(f);
+    f.rt.requests.a1 = [{ id: 1, kind: 'permission', toolName: 'Bash', inputPreview: 'ls', decisions: ['allow'] }];
+    f.agent().requestIds = [1];
+    await f.poll();
+    assert.deepEqual(await f.runtime().deliver(process, { id: 'in-4', text: '再补一句' }, into), {
+      delivered: false,
+      reason: 'waiting',
+    });
+    f.rt.requests.a1 = [];
+    f.agent().requestIds = [];
+    f.agent().status = 'blocked';
+    f.agent().stateSeq += 1;
+    await f.poll();
+    await f.poll();
+    assert.deepEqual(await f.runtime().deliver(process, { id: 'in-4', text: '再补一句' }, into), {
+      delivered: false,
+      reason: 'waiting',
+    });
+    // An idle agent gets it as the input of a turn of its own.
+    f.agent().status = 'working';
+    f.agent().stateSeq += 1;
+    endTurn(f, '修好了');
+    await f.poll();
+    const ended = await latest(f);
+    assert.deepEqual(await f.runtime().deliver(process, { id: 'in-4', text: '再补一句' }, into), { delivered: true });
+    assert.deepEqual(await bodies(f, ended), [{ type: 'turn.started', input: 'in-4' }]);
+    assert.deepEqual(f.prompts(), ['看一下原因', '顺便看看日志', '修一下', '再补一句']);
+  } finally {
+    f.close();
+  }
+});
+
+test('an attach claims an agent that norn did not start and follows it from where it is: its earlier replies and tool calls are not reported, the requests it waits on and its turn under way are', async () => {
+  const f = runtimeFixture();
+  try {
+    await f.machineRuntime.start(f.m, {
+      kind: 'codex',
+      name: 'mine',
+      cwd: '/home/u/notes',
+      group: 'g',
+      title: '我的 Agent',
+      command: [],
+    });
+    const agent = f.agent();
+    agent.cwd = '/home/u/notes';
+    reply(f, '以前说的');
+    f.rt.toolCalls.a1 = [{ seq: 1, callId: 'c0', phase: 'start', toolName: 'Read' }];
+    agent.toolCallSeq = 1;
+    f.rt.requests.a1 = [{ id: 2, kind: 'permission', toolName: 'Bash', inputPreview: 'rm x', decisions: ['allow'] }];
+    agent.requestIds = [2];
+    work(f);
+    const { process } = await f.runtime().attach('a1');
+    assert.equal(agent.claimed, true);
+    assert.equal(f.runtime().processOf('a1'), process);
+    f.rt.toolCalls.a1.push({ seq: 2, callId: 'c0', phase: 'end', toolName: 'Read' });
+    agent.toolCallSeq = 2;
+    await f.poll();
+    f.rt.requests.a1 = [];
+    agent.requestIds = [];
+    endTurn(f, '接管以后说的');
+    await f.poll();
+    const events = await f.events();
+    assert.deepEqual(events.map(body), [
+      { type: 'started', kind: 'codex', cwd: '/home/u/notes' },
+      { type: 'turn.started' },
+      { type: 'tool', call: 'c0', phase: 'end', name: 'Read' },
+      {
+        type: 'request.opened',
+        request: { id: '2', kind: 'permission', toolName: 'Bash', inputPreview: 'rm x', decisions: ['allow'] },
+      },
+      { type: 'request.closed', request: '2', how: 'withdrawn' },
+      { type: 'reply', text: '接管以后说的' },
+      { type: 'turn.ended' },
+    ]);
+    for (const event of events) assert.equal(event.process, process);
+    // An agent that a process holds already, and one that is not there, are not taken over.
+    await assert.rejects(f.runtime().attach('a1'), { code: 'invalid_params' });
+    await assert.rejects(f.runtime().attach('a9'), { code: 'start_failed' });
+    assert.equal(f.rt.agents.length, 1);
+  } finally {
+    f.close();
+  }
+});
+
+test('an attach that a restart cut short lets the agent go on in its terminal: the next poll of its machine releases the claim and closes nothing', async () => {
+  const f = runtimeFixture();
+  try {
+    await f.machineRuntime.start(f.m, {
+      kind: 'claude',
+      name: 'mine',
+      cwd: '/home/u/notes',
+      group: 'g',
+      title: '我的 Agent',
+      command: [],
+    });
+    // The list after the claim never answers: the control plane stops in the middle of the attach.
+    let listing = false;
+    f.rt.on.list = () => {
+      listing = true;
+      return new Promise(() => {});
+    };
+    void f.runtime().attach('a1');
+    while (!listing) await null;
+    assert.equal(f.agent().claimed, true);
+    f.restart();
+    await f.poll();
+    assert.deepEqual(
+      f.rt.agents.map((a) => [a.ref, a.claimed]),
+      [['a1', false]],
+    );
+    assert.deepEqual(
+      f.rt.calls.filter((c) => c[0] === 'close'),
+      [],
+    );
+    assert.equal(f.runtime().processOf('a1'), undefined);
+    assert.deepEqual(await f.events(), []);
   } finally {
     f.close();
   }

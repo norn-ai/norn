@@ -559,7 +559,7 @@ const question = {
   kind: 'question' as const,
   toolName: 'AskUserQuestion',
   inputPreview: '',
-  questions: [{ question: '用哪个分支？', options: ['main', 'dev'], multiple: false }],
+  questions: [{ question: '用哪个分支？', options: [{ label: 'main' }, { label: 'dev' }], multiple: false }],
 };
 
 // A source session that consumer run reads every event of, and a consumer session whose agent is p2: what the source hands to the consumer

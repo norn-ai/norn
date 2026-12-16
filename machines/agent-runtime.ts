@@ -6,10 +6,12 @@ import type { Kind, PermissionMode } from '../store/state.ts';
 // behind this interface. The implementation today is the polled runtime (polled-runtime.ts), which derives the events from the control
 // plane's polls of the current Runtime; the machines will implement this interface themselves later, and only that implementation changes.
 
-// The id of an agent process that norn started, given by the runtime. It is void once the process exited.
+// The id of an agent process that norn started or took over, given by the runtime. It is void once the process exited.
 export type ProcessId = string;
 // A position in the stream of events, given by the runtime and passed back as it is.
 export type Cursor = string;
+// An agent that runs and that norn did not start, as the runtime names it (see attach). The layers above keep it as it is.
+export type AgentRef = string;
 
 // What starts an agent. kind, cwd (absolute), title and the rest are the agent's; the runtime builds the command line of that kind of
 // agent from them.
@@ -39,6 +41,14 @@ export type Input = { id: string; text: string };
 export type DeliverResult = { delivered: true } | { delivered: false; reason: 'busy' | 'waiting' | 'gone' };
 
 export type Decision = 'allow' | 'allow_always' | 'deny';
+// A question of a request: its text, the short header that a card shows above it, the options to choose from with what each means, and
+// whether more than one may be chosen.
+export type RequestQuestion = {
+  question: string;
+  header?: string;
+  options: { label: string; description?: string }[];
+  multiple: boolean;
+};
 // A request that an agent waits on: permission to use tool toolName, with the decisions that it offers, or questions with their options.
 export type AgentRequest = {
   id: string;
@@ -47,7 +57,21 @@ export type AgentRequest = {
   description?: string;
   inputPreview: string;
   decisions?: Decision[];
-  questions?: { question: string; options: string[]; multiple: boolean }[];
+  questions?: RequestQuestion[];
+};
+// The answer to a request: a decision on a permission, with message, what to tell the agent about it; or the options chosen (or the text
+// written) for each question, by the text of the question.
+export type Answer = { decision: Decision; message?: string } | { answers: Record<string, string[]> };
+
+// A tool call of an agent that starts or ends, named name and labelled title when the runtime has a label for it; failed tells whether a
+// call that ended failed.
+export type ToolEvent = {
+  type: 'tool';
+  call: string;
+  phase: 'start' | 'end';
+  name: string;
+  title?: string;
+  failed?: boolean;
 };
 
 // What happens to a process, in the order it happens:
@@ -55,8 +79,11 @@ export type AgentRequest = {
 // - resume: the id of the agent's conversation, which a later start passes back to go on with it. The runtime reports it when it learns of
 //   it, which for Claude and Codex is after the process is ready, and again when it changes.
 // - turn.started / turn.ended: a turn of the agent, for the input with id input; a turn that someone typed in the terminal has none.
-//   Every reply of a turn comes before its turn.ended. A process that exits during a turn ends with exited alone.
+//   Every reply and tool call of a turn comes before its turn.ended. A process that exits during a turn ends with exited alone. The inputs
+//   that were typed into the turn while it was under way (see deliver) have no turn.started of their own: joined lists them on the
+//   turn.ended of the turn, which ends them too.
 // - reply: what the agent said.
+// - tool: a tool call of the agent starts or ends; call pairs the two events of one call, which is how a view of the progress matches them.
 // - request.opened / request.closed: a request that the agent waits on, and its end: answered, or withdrawn when the agent went on
 //   without an answer from norn.
 // - stuck: the agent waits on a confirmation in its terminal that no request stands for, such as the trust of a directory. The runtime
@@ -67,33 +94,52 @@ export type RuntimeEventBody =
   | { type: 'resume'; resume: string }
   | { type: 'turn.started'; input?: string }
   | { type: 'reply'; text: string }
+  | ToolEvent
   | { type: 'request.opened'; request: AgentRequest }
   | { type: 'request.closed'; request: string; how: 'answered' | 'withdrawn' }
   | { type: 'stuck' }
-  | { type: 'turn.ended'; input?: string }
+  | { type: 'turn.ended'; input?: string; joined?: string[] }
   | { type: 'exited'; reason: string };
 export type RuntimeEvent = { process: ProcessId; at: number; cursor: Cursor } & RuntimeEventBody;
 
 // A call of the runtime rejects with an error whose code is one of these:
 // - process_not_found: the runtime has no such process.
-// - start_failed: the agent did not start; the message says why.
+// - request_not_found: the agent no longer waits on the request that answer answers.
+// - start_failed: the agent did not start, or could not be taken over; the message says why.
 // - machine_offline: the client of the machine is not connected.
 // - timed_out: the call did not finish; for deliver, the text may or may not have reached the agent, and it is never typed again.
-export const runtimeErrorCodes = ['process_not_found', 'start_failed', 'machine_offline', 'timed_out'] as const;
+// - invalid_params: the call cannot be made as it is, such as an attach of an agent that a process of the runtime holds already.
+export const runtimeErrorCodes = [
+  'process_not_found',
+  'request_not_found',
+  'start_failed',
+  'machine_offline',
+  'timed_out',
+  'invalid_params',
+] as const;
 export type RuntimeErrorCode = (typeof runtimeErrorCodes)[number];
 
 export type AgentRuntime = {
   // Starts an agent and resolves once it is ready for inputs. A start that fails leaves no process and no agent behind.
   start(spec: StartSpec): Promise<{ process: ProcessId }>;
   // Gives the agent an input when it is free for it; a busy or waiting agent does not get it, and the caller decides whether to try again.
-  // An input id that was delivered before answers as it did then, and nothing is typed again.
-  // The layered design adds a way to give an input into the running turn once a caller needs it; until then a busy agent never gets an
-  // input.
-  deliver(process: ProcessId, input: Input): Promise<DeliverResult>;
+  // An input id that was delivered before answers as it did then, and nothing is typed again. With intoRunningTurn, an agent that works on
+  // a turn gets the input too, as when someone types into its terminal: the agent takes it into the turn or goes on with it after, and the
+  // turn.ended of that turn lists it in joined. An agent that waits on a request or on its terminal still does not get it (waiting).
+  deliver(process: ProcessId, input: Input, options?: { intoRunningTurn?: boolean }): Promise<DeliverResult>;
   // The events of every process of this machine after cursor after, or from the earliest kept without it, oldest first. When there are no
   // more it waits for the next one, and ends only when signal aborts. A caller that handled an event saves its cursor afterwards and passes
   // it back after a restart: the event is given again when the caller stopped before it saved, so handling must bear a repeat.
   events(after?: Cursor, options?: { signal?: AbortSignal }): AsyncIterable<RuntimeEvent>;
+  // Answers request request of the agent of process; the request closes as answered. A request that the agent no longer waits on rejects with
+  // request_not_found.
+  answer(process: ProcessId, request: string, answer: Answer): Promise<void>;
+  // Interrupts the turn under way, as Esc does in the agent's terminal.
+  interrupt(process: ProcessId): Promise<void>;
+  // Takes over agent ref, which runs and which norn did not start: its requests wait for norn from then on, and it is followed from where it
+  // is: its earlier replies and tool calls are not reported, the requests that it waits on are, and a turn under way is reported as one
+  // typed in the terminal. Resolves to its new process. An agent that cannot be taken over rejects with start_failed, and is left as it was.
+  attach(ref: AgentRef): Promise<{ process: ProcessId }>;
   // Ends the agent; the process exits.
   close(process: ProcessId): Promise<void>;
   // Lets the process go: the agent keeps running in its terminal, the runtime no longer follows it, and the process exits (exited with reason

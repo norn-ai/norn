@@ -1,5 +1,7 @@
 import type {
+  AgentRef,
   AgentRuntime,
+  Answer,
   Cursor,
   DeliverResult,
   Input,
@@ -14,26 +16,40 @@ import type {
 // It outlives the Sessions that a test makes over the same database, as the runtime of a machine outlives a restart of the control plane.
 //
 // - start gives the processes p1, p2… with the agent references r1, r2…, and reports each started; a start takes the next of startFailures
-//   instead while there are any, rejecting with it.
+//   instead while there are any, rejecting with it. attach takes over an agent under the reference that it is given, as the next process,
+//   and reports it started; the next of attachFailures, while there are any, is the error it rejects with.
 // - deliver delivers an input to a running process, which starts its turn (turn.started); one already delivered answers as the first time
-//   did. The next of deliverAnswers, while there are any, is what it does instead: an answer, an error to reject with, or 'hang', a call
-//   that never settles after the input reached the agent, as when the control plane stops in the middle of it.
+//   did. A process whose turn is under way (from its turn.started to its turn.ended) is busy, unless the input goes into the running turn:
+//   then it is typed and joins the turn, which endTurn reports in joined. The next of deliverAnswers, while there are any, is what it does
+//   instead: an answer, an error to reject with, or 'hang', a call that never settles after the input reached the agent, as when the control
+//   plane stops in the middle of it.
+// - answer answers a request that the process reported open and closes it as answered; any other rejects with request_not_found. interrupt
+//   records the process, which must be running.
 // - close ends the process (exited with reason closed); the next of closeFailures, while there are any, is the error it rejects with.
 // - detach lets the process go (exited with reason detached); the next of detachFailures, while there are any, is the error it rejects with.
 // - breakStream(error) ends the stream that is being read with error, as when reading it fails; the events stay for the next reader.
 export class FakeAgentRuntime implements AgentRuntime {
   log: RuntimeEvent[] = [];
   starts: StartSpec[] = [];
+  attaches: AgentRef[] = [];
   // Every input that reached an agent, as [process, input].
   typed: [ProcessId, Input][] = [];
+  answers: [ProcessId, string, Answer][] = [];
+  interrupts: ProcessId[] = [];
   closes: ProcessId[] = [];
   detaches: ProcessId[] = [];
   startFailures: Error[] = [];
+  attachFailures: Error[] = [];
   deliverAnswers: (DeliverResult | Error | 'hang')[] = [];
   closeFailures: Error[] = [];
   detachFailures: Error[] = [];
   #delivered = new Set<string>();
   #exited = new Set<ProcessId>();
+  #refs = new Map<ProcessId, AgentRef>();
+  // The turn under way of each process: its input, and the inputs that joined it.
+  #turns = new Map<ProcessId, { input?: string; joined: string[] }>();
+  // The requests that each process reported open.
+  #requests = new Map<ProcessId, Set<string>>();
   #started = 0;
   #waiters = new Set<() => void>();
   #breaks: Error[] = [];
@@ -43,12 +59,25 @@ export class FakeAgentRuntime implements AgentRuntime {
     await null;
     const failure = this.startFailures.shift();
     if (failure) throw failure;
-    const process = `p${++this.#started}`;
+    const n = ++this.#started;
+    const process = `p${n}`;
+    this.#refs.set(process, `r${n}`);
     this.emit(process, { type: 'started', kind: spec.kind, cwd: spec.cwd });
     return { process };
   }
 
-  async deliver(process: ProcessId, input: Input): Promise<DeliverResult> {
+  async attach(ref: AgentRef) {
+    this.attaches.push(ref);
+    await null;
+    const failure = this.attachFailures.shift();
+    if (failure) throw failure;
+    const process = `p${++this.#started}`;
+    this.#refs.set(process, ref);
+    this.emit(process, { type: 'started', kind: 'claude', cwd: '' });
+    return { process };
+  }
+
+  async deliver(process: ProcessId, input: Input, options?: { intoRunningTurn?: boolean }): Promise<DeliverResult> {
     await null;
     const key = `${process} ${input.id}`;
     if (this.#delivered.has(key)) return { delivered: true };
@@ -56,11 +85,28 @@ export class FakeAgentRuntime implements AgentRuntime {
     if (answer instanceof Error) throw answer;
     if (answer && answer !== 'hang') return answer;
     if (this.#exited.has(process)) return { delivered: false, reason: 'gone' };
+    const turn = this.#turns.get(process);
+    if (turn && !options?.intoRunningTurn) return { delivered: false, reason: 'busy' };
     this.#delivered.add(key);
     this.typed.push([process, input]);
-    this.emit(process, { type: 'turn.started', input: input.id });
+    if (turn) turn.joined.push(input.id);
+    else this.emit(process, { type: 'turn.started', input: input.id });
     if (answer === 'hang') return new Promise(() => {});
     return { delivered: true };
+  }
+
+  async answer(process: ProcessId, request: string, answer: Answer) {
+    await null;
+    if (!this.#requests.get(process)?.has(request)) throw coded('request_not_found', `no request ${request}`);
+    this.answers.push([process, request, answer]);
+    this.emit(process, { type: 'request.closed', request, how: 'answered' });
+  }
+
+  async interrupt(process: ProcessId) {
+    await null;
+    if (this.#exited.has(process) || !this.#refs.has(process))
+      throw coded('process_not_found', `no process ${process}`);
+    this.interrupts.push(process);
   }
 
   async close(process: ProcessId) {
@@ -82,8 +128,10 @@ export class FakeAgentRuntime implements AgentRuntime {
   }
 
   processOf(ref: string) {
-    const process = 'p' + ref.slice(1);
-    return this.#exited.has(process) || Number(ref.slice(1)) > this.#started ? undefined : process;
+    for (const [process, held] of this.#refs) {
+      if (held === ref && !this.#exited.has(process)) return process;
+    }
+    return undefined;
   }
 
   async *events(after?: Cursor, options?: { signal?: AbortSignal }): AsyncIterable<RuntimeEvent> {
@@ -102,8 +150,10 @@ export class FakeAgentRuntime implements AgentRuntime {
     }
   }
 
-  // Appends event to the stream of process: what the agent does, as the runtime reports it.
+  // Appends event to the stream of process: what the agent does, as the runtime reports it. The turns and the requests of the process follow
+  // what it reports.
   emit(process: ProcessId, event: RuntimeEventBody) {
+    this.#follow(process, event);
     this.log.push({ process, at: 1000, cursor: String(this.log.length + 1), ...event });
     for (const wake of [...this.#waiters]) wake();
   }
@@ -113,10 +163,15 @@ export class FakeAgentRuntime implements AgentRuntime {
     for (const wake of [...this.#waiters]) wake();
   }
 
-  // The agent of process ends its turn of runtime input input, with reply text when it is given.
+  // The agent of process ends its turn of runtime input input, with reply text when it is given. The inputs that joined the turn end with it.
   endTurn(process: ProcessId, input: string | undefined, text?: string) {
     if (text !== undefined) this.emit(process, { type: 'reply', text });
-    this.emit(process, { type: 'turn.ended', ...(input !== undefined && { input }) });
+    const joined = this.#turns.get(process)?.joined ?? [];
+    this.emit(process, {
+      type: 'turn.ended',
+      ...(input !== undefined && { input }),
+      ...(joined.length > 0 && { joined }),
+    });
   }
 
   // The process exits, closed by the runtime or gone.
@@ -128,6 +183,29 @@ export class FakeAgentRuntime implements AgentRuntime {
   // The runtime input of the latest input that reached the agent of process.
   lastInput(process: ProcessId) {
     return this.typed.filter(([p]) => p === process).at(-1)?.[1];
+  }
+
+  #follow(process: ProcessId, event: RuntimeEventBody) {
+    const requests = this.#requests.get(process) ?? new Set<string>();
+    this.#requests.set(process, requests);
+    switch (event.type) {
+      case 'turn.started':
+        this.#turns.set(process, { ...(event.input !== undefined && { input: event.input }), joined: [] });
+        break;
+      case 'turn.ended':
+        this.#turns.delete(process);
+        break;
+      case 'request.opened':
+        requests.add(event.request.id);
+        break;
+      case 'request.closed':
+        requests.delete(event.request);
+        break;
+      case 'exited':
+        this.#turns.delete(process);
+        requests.clear();
+        break;
+    }
   }
 
   #changed(signal: AbortSignal | undefined) {
@@ -143,3 +221,5 @@ export class FakeAgentRuntime implements AgentRuntime {
     });
   }
 }
+
+const coded = (code: string, message: string) => Object.assign(Error(message), { code });
