@@ -12,6 +12,7 @@ import type {
   SessionEvent,
   SessionEventBody,
   SessionEventType,
+  SessionConsumer,
   SessionId,
   SessionReport,
   SessionSpec,
@@ -91,10 +92,29 @@ function nextTurn(queued: InputRecord[]) {
   return turn;
 }
 
-type SessionConsumer = Extract<Consumer, { session: string }>;
-
 const sameConsumer = (a: Consumer, b: Consumer) =>
   'session' in a ? 'session' in b && a.session === b.session : 'external' in b && a.external === b.external;
+
+// A consumer that an event goes to, with the inputs that it knows the event by: those of its own that the event answers, none for an event
+// that it gets as a subscriber.
+type Recipient = { consumer: Consumer; inputs: string[] };
+
+// Adds consumer to recipients, for input when it is given, so that each consumer is in it once: a consumer session that is named more than
+// once continues the inputs of every naming, and is brief only when every naming is.
+function addRecipient(recipients: Recipient[], consumer: Consumer, input?: string) {
+  const known = recipients.find((r) => sameConsumer(r.consumer, consumer));
+  if (!known) {
+    recipients.push({ consumer: { ...consumer }, inputs: input === undefined ? [] : [input] });
+    return;
+  }
+  if (input !== undefined && !known.inputs.includes(input)) known.inputs.push(input);
+  if (!('session' in known.consumer) || !('session' in consumer)) return;
+  if (consumer.continues) {
+    const continues = new Set([...(known.consumer.continues ?? []), ...consumer.continues]);
+    known.consumer.continues = [...continues];
+  }
+  if (!consumer.brief) delete known.consumer.brief;
+}
 
 const isIdList = (ids: unknown) => Array.isArray(ids) && ids.every((id) => typeof id === 'string' && id !== '');
 
@@ -105,7 +125,8 @@ function checkedConsumer(consumer: Consumer | undefined, of: string) {
     (('session' in consumer &&
       typeof consumer.session === 'string' &&
       consumer.session !== '' &&
-      (consumer.continues === undefined || isIdList(consumer.continues))) ||
+      (consumer.continues === undefined || isIdList(consumer.continues)) &&
+      (consumer.brief === undefined || typeof consumer.brief === 'boolean')) ||
       ('external' in consumer && typeof consumer.external === 'string' && consumer.external !== ''));
   if (!valid) throw coded('invalid_params', '输入的消费方要是一个会话或者一个有名字的外部消费方');
   if ('session' in consumer && consumer.session === of) throw coded('invalid_params', '输入的结果不能交回它自己的会话');
@@ -301,15 +322,33 @@ export class Sessions {
     return { session: s.id, ...(current.length && { continues: current }) };
   }
 
-  // Lets consumer get the events of types of session id from now on, until the session closes. Subscribing again changes nothing.
+  // Lets consumer get the events of types of session id from now on: an external consumer reads them in its stream until the session closes,
+  // and a consumer session gets each as an input of its own (see handoffText), continuing the inputs that it names, until either session
+  // closes. An event that the consumer also gets as the outcome of an input that names it reaches it once. Subscribing again changes
+  // nothing; a consumer session that ended rejects with closed.
   async subscribe(id: SessionId, consumer: Consumer, types: SessionEventType[]) {
-    if (!consumer || !('external' in consumer) || typeof consumer.external !== 'string' || !consumer.external)
-      throw coded('invalid_params', '外部消费方要有名字');
+    checkedConsumer(consumer, id);
     if (!Array.isArray(types) || !types.every((type) => eventTypes.includes(type)))
       throw coded('invalid_params', '事件类型不对');
     this.#store.tx(() => {
       this.#session(id);
-      this.#store.subscribe(id, consumer.external, types, this.#store.lastSeq());
+      if ('external' in consumer) {
+        this.#store.subscribe(id, consumer.external, types, this.#store.lastSeq());
+        return;
+      }
+      const target = this.#session(consumer.session);
+      if (target.closedAt !== undefined) throw coded('closed', `会话已经结束：${consumer.session}`);
+      this.#store.subscribeSession(id, consumer, types);
+    });
+  }
+
+  // Ends the subscription of consumer to session id; one that is not there changes nothing.
+  async unsubscribe(id: SessionId, consumer: Consumer) {
+    checkedConsumer(consumer, id);
+    this.#store.tx(() => {
+      this.#session(id);
+      if ('external' in consumer) this.#store.unsubscribe(id, consumer.external);
+      else this.#store.unsubscribeSession(id, consumer.session);
     });
   }
 
@@ -480,9 +519,10 @@ export class Sessions {
       requests: s.requests,
       ...(s.stuck && { stuck: s.stuck }),
       ...(s.report && { report: s.report }),
-      consumers: this.#store
-        .subscriptions(s.id)
-        .map(({ consumer, types }) => ({ consumer: { external: consumer }, types })),
+      consumers: [
+        ...this.#store.subscriptions(s.id).map(({ consumer, types }) => ({ consumer: { external: consumer }, types })),
+        ...this.#store.subscriberSessions(s.id),
+      ],
       ...(s.conversation && { conversation: s.conversation }),
       createdAt: s.createdAt,
       lastActiveAt: s.lastActiveAt,
@@ -521,46 +561,47 @@ export class Sessions {
     return result;
   }
 
-  // Records event of session s, and hands it to the consumers of the inputs that it is an outcome of.
+  // Records event of session s, and hands it to the consumers of the inputs that it is an outcome of and to the sessions that subscribed to it.
   #emit(s: SessionRecord, event: SessionEventBody) {
     const seq = this.#store.append(s.id, this.#now(), event);
     this.#handOn(s, event, seq);
   }
 
   // Hands event, the one with seq seq of session s, to each consumer that the inputs it is an outcome of name, once however many of its
-  // inputs it answers: an external consumer reads it in its stream, a session gets it as an input (see handoffText). Every outcome of an
-  // input goes this way, so an outcome that the session layer adds reaches the consumers as well. A consumer session that ended gets nothing.
+  // inputs it answers, and to each session that subscribed to its type, once also when an input names it as well: an external consumer reads
+  // it in its stream, a session gets it as an input (see handoffText). Every outcome of an input goes this way, so an outcome that the session
+  // layer adds reaches the consumers as well. A consumer session that ended gets nothing. (External consumers read the events that they
+  // subscribed to from the session's own events, see SessionStore.consumerEvents.)
   #handOn(s: SessionRecord, event: SessionEventBody, seq: number) {
-    this.#handTo(s, event, seq, this.#concerned(s, event));
+    const recipients = this.#consumersOf(s.id, this.#concerned(s, event));
+    for (const { consumer, types } of this.#store.subscriberSessions(s.id)) {
+      if (types.includes(event.type)) addRecipient(recipients, consumer);
+    }
+    this.#handToRecipients(s, event, seq, recipients);
   }
 
-  // Hands event, the one with seq seq of session s, to the consumers of inputs, once each (see handOn and consumersOf).
+  // Hands event, the one with seq seq of session s, to the consumers of inputs, once each (see consumersOf).
   #handTo(s: SessionRecord, event: SessionEventBody, seq: number, inputs: InputRecord[]) {
-    for (const { consumer, inputs: answered } of this.#consumersOf(s.id, inputs)) {
-      if ('external' in consumer) this.#store.addReply(consumer.external, seq, s.id, answered);
+    this.#handToRecipients(s, event, seq, this.#consumersOf(s.id, inputs));
+  }
+
+  #handToRecipients(s: SessionRecord, event: SessionEventBody, seq: number, recipients: Recipient[]) {
+    for (const { consumer, inputs } of recipients) {
+      if ('external' in consumer) this.#store.addReply(consumer.external, seq, s.id, inputs);
       else this.#handToSession(s, event, seq, consumer);
     }
   }
 
   // The consumers of the outcomes of inputs of session id, each once, with the inputs that it knows them by: the consumer that an input
   // names, with the input's own id, and, for an input that continues others of the session (see send), the consumers of those, with their
-  // ids, and so on back. A consumer session named more than once continues the inputs of every naming.
+  // ids, and so on back (see addRecipient).
   #consumersOf(id: string, inputs: InputRecord[]) {
-    const consumers: { consumer: Consumer; inputs: string[] }[] = [];
-    const add = (consumer: Consumer, input: string) => {
-      const known = consumers.find((c) => sameConsumer(c.consumer, consumer));
-      if (!known) return consumers.push({ consumer: { ...consumer }, inputs: [input] });
-      if (!known.inputs.includes(input)) known.inputs.push(input);
-      if ('session' in known.consumer && 'session' in consumer && consumer.continues) {
-        const continues = new Set([...(known.consumer.continues ?? []), ...consumer.continues]);
-        known.consumer.continues = [...continues];
-      }
-    };
+    const consumers: Recipient[] = [];
     const seen = new Set<string>();
     const visit = (input: InputRecord) => {
       if (seen.has(input.id)) return;
       seen.add(input.id);
-      if (input.replyTo) add(input.replyTo, input.id);
+      if (input.replyTo) addRecipient(consumers, input.replyTo, input.id);
       for (const earlier of input.continues ?? []) {
         const continued = this.#store.input(id, earlier);
         if (continued) visit(continued);
@@ -588,14 +629,14 @@ export class Sessions {
   }
 
   // Puts event of session s into the inbox of the consumer session, as an input whose id the event gives, so that it is put there once, and
-  // that continues the inputs that the consumer names.
+  // that continues the inputs that the consumer names; briefly for a brief consumer (see handoffText).
   #handToSession(
     s: SessionRecord,
     event: SessionEventBody,
     seq: number,
-    { session: consumer, continues }: SessionConsumer,
+    { session: consumer, continues, brief }: SessionConsumer,
   ) {
-    const text = handoffText({ title: s.spec.title, id: s.id }, event);
+    const text = handoffText({ title: s.spec.title, id: s.id }, event, { brief: brief === true });
     if (text === undefined) return;
     const target = this.#store.session(consumer);
     if (!target || target.closedAt !== undefined) {
@@ -1004,6 +1045,8 @@ export class Sessions {
     this.#settle(open, 'failed');
     if (open.length) this.#emit(s, { type: 'failed', inputs: open.map((input) => input.id), reason: 'closed' });
     this.#emit(s, { type: 'closed', reason });
+    // The subscriptions between sessions end with either of them; external consumers read on up to closed, the last event.
+    this.#store.dropSubscriberSessions(s.id);
     s.closedAt = this.#now();
     if (how) s.closeReason = how;
     s.closing = Boolean(s.process);

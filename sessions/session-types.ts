@@ -20,7 +20,11 @@ export type SessionSpec = {
 // Who gets what a session does: another session, which gets it as inputs into its inbox, or an external consumer, which reads it with
 // Sessions.events under its name. A consumer session may name inputs of its own that what it is handed continues (see Sessions.asConsumer):
 // what that session does on it then reaches the consumers of those inputs as well, as outcomes of those inputs (see Sessions.send).
-export type Consumer = { session: SessionId; continues?: string[] } | { external: string };
+//
+// A brief consumer session is handed facts without content: the id of the session and what kind of thing happened, but no title, reply,
+// request, report or failure detail (see handoffText). The layer above decides who may read what; the session layer only keeps the mark.
+export type SessionConsumer = { session: SessionId; continues?: string[]; brief?: boolean };
+export type Consumer = SessionConsumer | { external: string };
 
 // What a session reports of what it is for: done or not (achieved), and the result or why not in a sentence or two (summary).
 export type SessionReport = { achieved: boolean; summary: string };

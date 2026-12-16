@@ -4,6 +4,7 @@ import type {
   AgentRequest,
   CloseHow,
   Consumer,
+  SessionConsumer,
   SessionEvent,
   SessionEventBody,
   SessionEventType,
@@ -12,9 +13,9 @@ import type {
 } from './session-types.ts';
 
 // The records of the session layer (see sessions.ts), in tables of their own in the database of the control plane's state directory: the
-// sessions, their inputs, their events, the subscriptions of the external consumers, the events handed to the external consumers that
-// inputs named, and how far the session layer has read the event stream of each machine's runtime. Only this class reads and writes them,
-// and every rule is in sessions.ts.
+// sessions, their inputs, their events, the subscriptions of the external consumers and of the consumer sessions, the events handed to the
+// external consumers that inputs named, and how far the session layer has read the event stream of each machine's runtime. Only this class
+// reads and writes them, and every rule is in sessions.ts.
 
 // A session as the session layer keeps it:
 // - process: the process of its agent while it has one; starting while the agent starts or starts again.
@@ -99,6 +100,14 @@ create table if not exists session_subscriptions(
   from_seq integer not null,
   primary key(session, consumer));
 create index if not exists session_subscriptions_consumer on session_subscriptions(consumer);
+create table if not exists session_subscriber_sessions(
+  session text not null,
+  consumer text not null,
+  continues text,
+  brief integer not null default 0,
+  types text not null,
+  primary key(session, consumer));
+create index if not exists session_subscriber_sessions_consumer on session_subscriber_sessions(consumer);
 create table if not exists session_replies(
   consumer text not null,
   seq integer not null,
@@ -236,12 +245,14 @@ export class SessionStore {
     return rows.map((row) => row.id);
   }
 
-  // Removes session id with its inputs, its events, the subscriptions to it and what it handed to external consumers.
+  // Removes session id with its inputs, its events, the subscriptions to it and its own as a consumer, and what it handed to external
+  // consumers.
   deleteSession(id: string) {
     this.#run('delete from session_inputs where session = ?', id);
     this.#run('delete from session_replies where session = ?', id);
     this.#run('delete from session_events where session = ?', id);
     this.#run('delete from session_subscriptions where session = ?', id);
+    this.dropSubscriberSessions(id);
     this.#run('delete from sessions where id = ?', id);
   }
 
@@ -370,6 +381,46 @@ export class SessionStore {
       session,
     );
     return rows.map((row) => ({ consumer: row.consumer, types: JSON.parse(row.types) }));
+  }
+
+  // Ends the subscription of external consumer consumer to session.
+  unsubscribe(session: string, consumer: string) {
+    this.#run('delete from session_subscriptions where session = ? and consumer = ?', session, consumer);
+  }
+
+  // Subscribes consumer, a session, to the events of types of session; a consumer that subscribed to it before stays as it was.
+  subscribeSession(session: string, consumer: SessionConsumer, types: SessionEventType[]) {
+    this.#run(
+      'insert or ignore into session_subscriber_sessions(session, consumer, continues, brief, types) values(?, ?, ?, ?, ?)',
+      session,
+      consumer.session,
+      consumer.continues ? JSON.stringify(consumer.continues) : null,
+      consumer.brief ? 1 : 0,
+      JSON.stringify(types),
+    );
+  }
+
+  // Ends the subscription of session consumer to session.
+  unsubscribeSession(session: string, consumer: string) {
+    this.#run('delete from session_subscriber_sessions where session = ? and consumer = ?', session, consumer);
+  }
+
+  // The sessions that subscribed to session, in the order in which they subscribed, with the types that each asked for.
+  subscriberSessions(session: string): { consumer: SessionConsumer; types: SessionEventType[] }[] {
+    const rows = this.#all('select * from session_subscriber_sessions where session = ? order by rowid', session);
+    return rows.map((row) => ({
+      consumer: {
+        session: row.consumer,
+        ...(row.continues !== null && { continues: JSON.parse(row.continues) }),
+        ...(row.brief === 1 && { brief: true }),
+      },
+      types: JSON.parse(row.types),
+    }));
+  }
+
+  // Ends every subscription of a session to session id, and every subscription of id to other sessions.
+  dropSubscriberSessions(id: string) {
+    this.#run('delete from session_subscriber_sessions where session = ? or consumer = ?', id, id);
   }
 
   // The cursor after the latest event of the runtime of machine that the session layer took, if any.

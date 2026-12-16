@@ -1,7 +1,8 @@
 import type { AgentRequest, SessionEventBody } from './session-types.ts';
 
-// The text that a session reads when an outcome of an input that it named as its consumer comes (see Sessions.send): which session it comes
-// from and what happened, and nothing else. What the agent of the consumer does with it is for the layers above to tell it.
+// The text that a session reads when something of another session is handed to it: an outcome of an input that it named as its consumer
+// (see Sessions.send), or an event of a session that it subscribed to (see Sessions.subscribe). It says which session it comes from and what
+// happened, and nothing else. What the agent of the consumer does with it is for the layers above to tell it.
 
 // How long a reply that is handed on may be; the rest is cut, so that one reply never fills the turn of the consumer.
 export const maxReplyChars = 16000;
@@ -13,43 +14,61 @@ const failures = {
   not_delivered: '不确定 Agent 有没有收到，没有再交一遍',
 };
 
+// How a hand-off is written. detail says why the agent could not start, when the caller knows it. brief leaves out everything that the
+// source session's content is: its title, the reply, what a request asks, the summary of a report and the detail of a failure.
+export type HandoffOptions = { detail?: string; brief?: boolean };
+
 function replyText(text: string) {
   if (text.length <= maxReplyChars) return text;
   return `${text.slice(0, maxReplyChars)}\n（回复超过 ${maxReplyChars} 个字，后面的部分没有交给你）`;
 }
 
-function requestText(request: AgentRequest) {
-  if (request.kind === 'question') return `在等一个提问的回答：${request.questions?.[0]?.question ?? ''}。`;
+function requestText(request: AgentRequest, brief: boolean) {
+  if (request.kind === 'question') {
+    if (brief) return '在等一个提问的回答。';
+    return `在等一个提问的回答：${request.questions?.[0]?.question ?? ''}。`;
+  }
+  if (brief) return '在等一个权限请求的回答。';
   return `在等一个权限请求的回答：${request.toolName}。`;
 }
 
-// What happened, for each event that is an outcome of an input; nothing for the others, and nothing for the end of a turn that had a reply,
-// whose replies went on already.
-function happened(event: SessionEventBody, detail: string | undefined): string | undefined {
+// What happened, for each event that is handed on; nothing for the others, and nothing for the end of a turn that had a reply, whose replies
+// went on already.
+function happened(event: SessionEventBody, { detail, brief = false }: HandoffOptions): string | undefined {
   switch (event.type) {
     case 'reply':
-      return `回复了：\n${replyText(event.text)}`;
+      return brief ? '回复了。' : `回复了：\n${replyText(event.text)}`;
     case 'turn.ended':
       return event.replied ? undefined : '结束了这一轮，没有回复。';
     case 'failed': {
-      const why =
-        event.reason === 'start_failed' && detail ? `${failures.start_failed}（${detail}）` : failures[event.reason];
+      const told = event.reason === 'start_failed' && detail && !brief;
+      const why = told ? `${failures.start_failed}（${detail}）` : failures[event.reason];
       return `没能处理交给它的输入：${why}。`;
     }
     case 'stuck':
       if (event.reason === 'terminal') return '停在终端里的确认上，在等人到终端里处理。';
       return '所在的机器不在线，交给它的输入在等机器连回来。';
     case 'request.opened':
-      return requestText(event.request);
+      return requestText(event.request, brief);
+    case 'ended': {
+      const outcome = event.achieved ? '已完成' : '已放弃';
+      return brief ? `报告了结果：${outcome}。` : `报告了结果：${outcome}。${event.summary}`;
+    }
+    case 'closed':
+      return '已经结束。';
     default:
       return undefined;
   }
 }
 
-// The text that the consumer of an input of session source reads for event, or nothing when the event is not handed on. detail says why the
-// agent could not start, when the caller knows it.
-export function handoffText(source: { title: string; id: string }, event: SessionEventBody, detail?: string) {
-  const words = happened(event, detail);
+// The text that a consumer of session source reads for event, or nothing when the event is not handed on (see HandoffOptions).
+export function handoffText(
+  source: { title: string; id: string },
+  event: SessionEventBody,
+  options: HandoffOptions = {},
+) {
+  const words = happened(event, options);
   if (words === undefined) return undefined;
-  return `[Bridge] 会话「${source.title}」（ID ${source.id}）${words}`;
+  const named = options.brief ? `会话（ID ${source.id}）` : `会话「${source.title}」（ID ${source.id}）`;
+  return `[Bridge] ${named}${words}`;
 }

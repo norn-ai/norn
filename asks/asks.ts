@@ -511,7 +511,7 @@ export class Asks {
     this.#store.save();
     this.#store.log(logKind, `后台会话「${ask.title}」（${short(ask)}）没能启动，${detail}`, 'error');
     const event = { type: 'failed' as const, inputs: [ask.id], reason: 'start_failed' as const };
-    const text = handoffText({ title: ask.title, id: ask.id }, event, detail)!;
+    const text = handoffText({ title: ask.title, id: ask.id }, event, { detail })!;
     for (const [input, asker] of askers) await this.#tell(ask, asker, `${input}:start`, text, 'progress');
     await this.#closeSession(ask);
     this.#releaseDue();

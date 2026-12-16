@@ -1247,3 +1247,101 @@ test('the tool calls of the agent reach the consumers with their call ids, and t
     f.close();
   }
 });
+
+// Sessions that subscribe to other sessions, and brief consumers (see Sessions.subscribe and handoffText).
+
+test('a session that subscribes to another gets the events of the types it asked for as its inputs, its reports and its end among them, until it unsubscribes or either session closes', async () => {
+  const f = await consumerFixture();
+  try {
+    const { session: other } = await f.sessions().open({ ...consumerSpec, title: '另一个' });
+    const types: SessionEventType[] = ['reply', 'ended', 'failed', 'stuck', 'closed'];
+    await f.sessions().subscribe(f.source, { session: f.consumer }, types);
+    await f.sessions().subscribe(f.source, { session: other }, types);
+    assert.deepEqual(
+      (await f.sessions().get(f.source)).consumers.map((c) => c.consumer),
+      [{ external: 'run' }, { session: f.consumer }, { session: other }],
+    );
+    await f.sessions().unsubscribe(f.source, { session: other });
+    await f.sessions().send(f.source, { id: 'i1', text: '写周报' });
+    await f.settle();
+    await f.sessions().end(f.source, { achieved: true, summary: '周报写好了' });
+    endTurn(f, 'p1', '周报在 docs/weekly.md');
+    await f.settle();
+    await f.sessions().end(f.source, { achieved: false, summary: '没有写权限' });
+    await f.sessions().close(f.source);
+    assert.equal(
+      (await f.handed()).join('\n\n'),
+      [
+        fact(f.source, '报告了结果：已完成。周报写好了'),
+        fact(f.source, '回复了：\n周报在 docs/weekly.md'),
+        fact(f.source, '报告了结果：已放弃。没有写权限'),
+        fact(f.source, '已经结束。'),
+      ].join('\n\n'),
+    );
+    assert.equal(f.runtime.typed.filter(([process]) => process === 'p3').length, 0);
+
+    // A subscription ends when the consumer session closes.
+    const { session: later } = await f.sessions().open({ ...spec, title: '后来的' });
+    await f.sessions().subscribe(later, { session: f.consumer }, types);
+    await f.sessions().close(f.consumer);
+    assert.deepEqual((await f.sessions().get(later)).consumers, []);
+  } finally {
+    f.close();
+  }
+});
+
+test('a consumer session gets an event once when it is both the consumer of an input and a subscriber', async () => {
+  const f = await consumerFixture();
+  try {
+    await f.sessions().subscribe(f.source, { session: f.consumer }, ['reply', 'turn.ended', 'failed']);
+    await toConsumer(f, '看一下');
+    await f.settle();
+    endTurn(f, 'p1', '原因是缓存过期');
+    await f.settle();
+    await f.sessions().send(f.source, { id: 'i2', text: '再看一下' }, { replyTo: { session: f.consumer } });
+    await f.settle();
+    f.runtime.exit('p1');
+    assert.equal(
+      (await f.handed()).join('\n\n'),
+      [
+        fact(f.source, '回复了：\n原因是缓存过期'),
+        fact(f.source, '没能处理交给它的输入：Agent 在这一轮中途退出了。'),
+      ].join('\n\n'),
+    );
+  } finally {
+    f.close();
+  }
+});
+
+test('what a brief consumer is handed names the source session by its id alone and carries none of its content: no title, reply, request, summary or start failure', async () => {
+  const f = await consumerFixture();
+  try {
+    const brief = { session: f.consumer, brief: true };
+    await f.sessions().subscribe(f.source, brief, ['reply', 'request.opened', 'ended', 'closed']);
+    await f.sessions().send(f.source, { id: 'i1', text: '看一下' }, { replyTo: brief });
+    await f.settle();
+    f.runtime.emit('p1', { type: 'request.opened', request: question });
+    f.runtime.emit('p1', { type: 'request.closed', request: 'q2', how: 'withdrawn' });
+    endTurn(f, 'p1', '原因是缓存过期');
+    await f.settle();
+    await f.sessions().send(f.source, { id: 'i2', text: '再看看' }, { replyTo: brief });
+    await f.settle();
+    endTurn(f, 'p1');
+    await f.settle();
+    await f.sessions().end(f.source, { achieved: true, summary: '原因找到了' });
+    await f.sessions().close(f.source);
+    const said = (words: string) => `[Bridge] 会话（ID ${f.source}）${words}`;
+    assert.equal(
+      (await f.handed()).join('\n\n'),
+      [
+        said('在等一个提问的回答。'),
+        said('回复了。'),
+        said('结束了这一轮，没有回复。'),
+        said('报告了结果：已完成。'),
+        said('已经结束。'),
+      ].join('\n\n'),
+    );
+  } finally {
+    f.close();
+  }
+});
