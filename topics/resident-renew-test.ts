@@ -45,6 +45,47 @@ async function renewTime(f: Fixture, day: number) {
   await f.poll();
 }
 
+// The owner gives the resident another task, and its agent, ref, starts on it and keeps working: a renew asked now waits for its turn to end.
+async function keepBusy(f: Fixture, ref: string) {
+  await f.send({ messageId: 'om_2', content: '整理一下这周的事' });
+  await f.settle();
+  f.says(ref, '好，先看日程');
+  await f.poll();
+}
+
+// The session takes the renew that asks asks for, and the control plane stops before the topic hears back from the session; then the control
+// plane starts again, running between before it does, as the restart of the fixture does.
+async function restartOnceRenewTaken(f: Fixture, asks: () => Promise<unknown>, between?: () => void) {
+  const sessions = f.sessions;
+  const renew = sessions.renew.bind(sessions);
+  let took!: () => void;
+  const taken = new Promise<void>((resolve) => (took = resolve));
+  sessions.renew = async (...args) => {
+    await renew(...args);
+    took();
+    return new Promise<boolean>(() => {});
+  };
+  void asks();
+  await taken;
+  await f.restart(between);
+}
+
+// At 20:00 of day 7 the owner gives the resident another model while its agent works, and the session takes the renew onto an agent of that
+// model just before the control plane stops, before the topic recorded it; the control plane starts again at 21:00. Resolves to the agent.
+async function configurationRenewBeforeRestart(f: Fixture) {
+  await talk(f, 'om_1', '早', '早上好');
+  const old = refOf(f, residentOf(f));
+  await keepBusy(f, old);
+  f.clock.now = localTime(7, 20);
+  f.config.model = 'opus';
+  await restartOnceRenewTaken(
+    f,
+    () => f.topics.residentSessions.agentConfigSaved(f.config.id),
+    () => (f.clock.now = localTime(7, 21)),
+  );
+  return old;
+}
+
 // The renew of day 9 works after whatever went wrong before it: the agent of the resident, ref, which works on the opening of its context,
 // ends that turn, is asked for the handoff at 04:00, writes it, and the agent of the new context reads it first, then the opening of its day.
 async function nextDayRenews(f: Fixture, ref: string) {
@@ -169,25 +210,10 @@ test('a daily renew that the session took just before the control plane stopped,
   try {
     await talk(f, 'om_1', '早', '早上好');
     const old = refOf(f, residentOf(f));
-    // The agent works on a message of the owner, so the handoff waits for its turn to end.
-    await f.send({ messageId: 'om_2', content: '整理一下这周的事' });
-    await f.settle();
-    f.says(old, '好，先看日程');
-    await f.poll();
+    await keepBusy(f, old);
     // At 04:00 the session takes the renew, and the control plane stops before the topic hears back.
-    const sessions = f.sessions;
-    const renew = sessions.renew.bind(sessions);
-    let took!: () => void;
-    const taken = new Promise<void>((resolve) => (took = resolve));
-    sessions.renew = async (...args) => {
-      await renew(...args);
-      took();
-      return new Promise<boolean>(() => {});
-    };
     f.clock.now = localTime(8, 4);
-    void f.topics.tick();
-    await taken;
-    await f.restart();
+    await restartOnceRenewTaken(f, () => f.topics.tick());
     const prepared = f.prepared.length;
     for (let seconds = 10; seconds <= 50; seconds += 10) {
       f.clock.now = localTime(8, 4) + seconds * 1000;
@@ -202,6 +228,73 @@ test('a daily renew that the session took just before the control plane stopped,
     const next = refOf(f, residentOf(f));
     assert.notEqual(next, old);
     assert.ok(promptsTo(f, next)[0].includes(handoffText), 'the new context reads the handoff');
+  } finally {
+    f.close();
+  }
+});
+test('a renew for a change of the configuration that the session took just before the control plane stopped, before the topic recorded it, goes on after the restart: the handoff stays out of the chat, and the agent of the new configuration reads it', async () => {
+  const f = residentFixture();
+  try {
+    const old = await configurationRenewBeforeRestart(f);
+    f.clock.now = localTime(7, 21, 30);
+    await f.tick();
+    await finishTurn(f, old, '日程看完了');
+    assert.equal(promptsTo(f, old).at(-1), handoffPrompt, 'the agent is asked for its handoff once its turn ends');
+    const chat = [f.quotes.length, f.posted.length];
+    await finishTurn(f, old, handoffText);
+    assert.deepEqual([f.quotes.length, f.posted.length], chat, 'the handoff is not for the chat');
+    const next = refOf(f, residentOf(f));
+    assert.notEqual(next, old);
+    assert.equal(launchedModel(f), 'opus', 'the agent after the handoff runs as the new configuration');
+    assert.ok(promptsTo(f, next)[0].includes(handoffText), 'the new context reads the handoff');
+  } finally {
+    f.close();
+  }
+});
+test('a renew for a change of the configuration that the session took just before the control plane stopped, before the topic recorded it, while the agent works until 04:00: the ticks from 04:00 prepare no workspace, and the agent is replaced without the handoff by one of the new configuration, as its time to write it ran out', async () => {
+  const f = residentFixture();
+  try {
+    const old = await configurationRenewBeforeRestart(f);
+    // The first tick after the restart is the one of 04:00, past the time to write the handoff, which counts from the restart at 21:00. The
+    // ticks used to prepare a workspace every 10 seconds from then on, and the renew went on waiting for the handoff.
+    const prepared = f.prepared.length;
+    for (let seconds = 0; seconds <= 40; seconds += 10) {
+      f.clock.now = localTime(8, 4) + seconds * 1000;
+      await f.tick();
+    }
+    assert.equal(f.prepared.length, prepared, 'the ticks from 04:00 prepare no workspace');
+    await f.poll();
+    const next = refOf(f, residentOf(f));
+    assert.notEqual(next, old, 'the agent is replaced without the handoff');
+    assert.equal(launchedModel(f), 'opus', 'by an agent of the new configuration');
+    assert.deepEqual(promptsTo(f, next), [opening], 'which reads only the opening of its context');
+  } finally {
+    f.close();
+  }
+});
+test('a renew for a change of the configuration that the session took just before the control plane stopped, before the topic recorded it, renews without the handoff once the agent has not written it two hours after the restart', async () => {
+  const f = residentFixture();
+  try {
+    const old = await configurationRenewBeforeRestart(f);
+    f.clock.now = localTime(7, 21, 30);
+    await f.tick();
+    await finishTurn(f, old, '日程看完了');
+    assert.equal(promptsTo(f, old).at(-1), handoffPrompt);
+    f.says(old, '写到一半');
+    await f.poll();
+    // The topic does not know when the renew was asked for, before the control plane stopped: the time to write the handoff counts from the
+    // restart at 21:00.
+    f.clock.now = localTime(7, 22, 59);
+    await f.tick();
+    await f.poll();
+    assert.equal(refOf(f, residentOf(f)), old, 'until 23:00 the agent is given the time to write it');
+    f.clock.now = localTime(7, 23);
+    await f.tick();
+    await f.poll();
+    const next = refOf(f, residentOf(f));
+    assert.notEqual(next, old, 'at 23:00 the agent is replaced without it');
+    assert.equal(launchedModel(f), 'opus', 'by an agent of the new configuration');
+    assert.deepEqual(promptsTo(f, next), [opening]);
   } finally {
     f.close();
   }

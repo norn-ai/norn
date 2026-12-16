@@ -114,7 +114,7 @@ Agent 没有开始处理一条所有者的消息，或者交给它的时候出�
 
 每个 `renewAt` 只换一次新：交接的输入 ID 按到点的时间（`renewAt`）取，不按请求的那一刻取，会话层对同一个 ID 只收一次。哪天的换新晚了（例如控制面在 04:00 前后停着，08:30 才请求），`renewed` 之后话题记下的仍是第二天的 04:00，那次换新的 ID 和这次不同，照常请求；这和 Bridge 所在机器的时区无关。以前 ID 里是请求那一刻的 UTC 日期，在 UTC+8 上 08:00 以后的换新和第二天 04:00 的换新是同一个 ID：第二天的换新被会话当成重复的、一直到 08:00 都换不成，每 10 秒还重新准备一次工作目录，之后每天都晚。
 
-控制面在会话收下交接请求之后、话题记下它之前停了，重启后到点的检查先看这个 ID 的交接是不是已经在会话里排着或者正在这一轮里：是的话话题只记下它（请求的时间按记下的那一刻算），不再准备工作目录、不再请求，交接这一轮照样不发到私聊。
+控制面在会话收下交接请求之后、话题记下它之前停了：重启后话题接上常驻会话时，在读会话的事件之前，先看会话里有没有排着或者正在这一轮里的交接（常驻话题的交接 ID 都以 `handoff:` 开头）。有的话，不管它是每天到点的换新，还是换配置引起的换新（ID 是请求那一刻的时间，见下面「换配置和项目」），话题都把它记成在等的这次换新。所以交接这一轮不管什么时候开始，回复都不发到私聊；请求的时间按记下的那一刻算，因为话题不知道停机之前是什么时候请求的，最晚的时间也从这时算起；到点的检查不再准备工作目录、不再请求，会话一次只等一次换新，另请求一次会被拒绝。以前话题只在 04:00 到点时找这一天的那个 ID：换配置的换新被会话收下、话题没记下时，04:00 之前开始的交接这一轮，回复会发到私聊；04:00 起每 10 秒都重新准备一次工作目录、请求又被会话拒绝；交接一直写不出来时，也不会过了最晚的时间就不带交接换新。
 
 ## 换配置和项目
 
@@ -160,7 +160,7 @@ Agent 没有开始处理一条所有者的消息，或者交给它的时候出�
 
 话题往聊天里发的东西都经 `Topics.post`（`Messages` 发在话题里的来源卡片、草稿记录和任务提示也是）：工作话题回复到话题里（`Platforms.reply`），常驻会话发到主消息流，引用 `resident.replyTo` 或 COT 的那条消息（`Platforms.quote`），没有时是普通消息（`Platforms.send`），并记下消息 ID；回复的 thread sink、提示、审批卡片都调用它。
 
-每日换新由 `ResidentSessions.tick` 里的 `#renewIfDue` 做，读话题记录都在话题的队列里：到 `renewAt` 时由 `#renewDaily` 先看这次的交接（`handoff:<renewAt 的 ISO 时间>`）是不是已经在会话里（`Sessions.get` 的 `queued`、`current`），在的话只记下；不在时先 `#configure`（按现在的配置准备启动参数、`Sessions.configure`），再 `#askHandoff` 调用 `Sessions.renew`（带 `handoff`），会话收下后记下交接的输入 ID 和请求的时间；话题读到这个 ID 的 `turn.started` 时标记交接，`renewed` 事件到时（`ResidentSessions.renewed`）记下下一个 04:00、清掉这些标记并交开头。过了 `handoffDeadline` 还没换成，交接还排着或者正在这一轮里时，`#giveUpHandoff` 再调用一次 `Sessions.renew`（不带 `handoff`）。换配置和项目由 `#reconfigure` 做，用的是同样的 `#configure` 和 `#askHandoff`。常驻会话不会像普通话题那样被下一条消息重新开始（`Lifecycle.restarts` 为假）：会话结束后下一条消息建一个新话题。
+每日换新由 `ResidentSessions.tick` 里的 `#renewIfDue` 做，读话题记录都在话题的队列里：到 `renewAt` 时由 `#renewDaily` 先 `#configure`（按现在的配置准备启动参数、`Sessions.configure`），再 `#askHandoff` 调用 `Sessions.renew`（带 `handoff`），会话收下后记下交接的输入 ID 和请求的时间；话题读到这个 ID 的 `turn.started` 时标记交接，`renewed` 事件到时（`ResidentSessions.renewed`）记下下一个 04:00、清掉这些标记并交开头。过了 `handoffDeadline` 还没换成，交接还排着或者正在这一轮里时，`#giveUpHandoff` 再调用一次 `Sessions.renew`（不带 `handoff`）。控制面重启后，`ResidentSessions.start` 在 `Lifecycle.settleOpen` 之前，在话题的队列里由 `#recordWaitingHandoff` 用 `#waitingHandoff`（`Sessions.get` 的 `queued`、`current` 里以 `handoff:` 开头的输入）找出会话收下了、话题还没记下的交接并记下。换配置和项目由 `#reconfigure` 做，用的是同样的 `#configure` 和 `#askHandoff`。常驻会话不会像普通话题那样被下一条消息重新开始（`Lifecycle.restarts` 为假）：会话结束后下一条消息建一个新话题。
 
 新会话开头里的两组由 `sessionPreamble`（`topics/resident.ts`）用 `waitingLines` 写出，内容来自 `Topics` 的依赖 `waiting`，组合根把它接到 `Waiting.view`（`tasks/waiting.ts`），和 `norn task waiting` 是同一份视图。开别人话题的结束通知照旧交给开它的一方，这两组只是让新上下文知道现在有哪些事。
 

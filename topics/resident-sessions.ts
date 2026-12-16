@@ -48,10 +48,11 @@ function notGiven(reason: keyof typeof failureWords) {
 }
 
 // The input id of the handoff of a renew that is due, or that is asked for, at time at: one renew for each renewAt, so that a renew that runs
-// late takes another id than the next day's, in any time zone. The session takes a handoff id once (see Sessions.renew), and the topic tells
-// by it whether a renew waits in the session already (see renewDaily).
+// late takes another id than the next day's, in any time zone. The session takes a handoff id once (see Sessions.renew). The topic tells a
+// handoff among the inputs of the session by its prefix (see waitingHandoff).
+const handoffPrefix = 'handoff:';
 function handoffId(at: number) {
-  return `handoff:${new Date(at).toISOString()}`;
+  return handoffPrefix + new Date(at).toISOString();
 }
 
 // Resident without the time of its latest failed start: something new for it earns a start that failed another try at once (see mayStart).
@@ -172,7 +173,7 @@ export class ResidentSessions {
   }
 
   // At the start of the topics: starts again the residents that were starting, and brings the open ones in line with their sessions (see
-  // Lifecycle.settle).
+  // settleOpen).
   async start() {
     const work: Promise<unknown>[] = [];
     for (const t of this.#store.data.topics) {
@@ -180,9 +181,32 @@ export class ResidentSessions {
       const b = this.#store.data.bindings.find((x) => x.id === t.bindingId);
       if (!b) continue;
       if (t.state === 'starting') this.#ensureStarted(b, t);
-      else if (t.state === 'open' && t.session) work.push(this.#topics.lifecycle.settleOpen(t));
+      else if (t.state === 'open' && t.session) work.push(this.#settleOpen(t));
     }
     await Promise.all(work);
+  }
+
+  // Open resident topic t at the start of the topics: it records a renew that its session took before Bridge stopped first (see
+  // recordWaitingHandoff), so that it reads the events of its session knowing of the renew, and is then brought in line with its session
+  // (see Lifecycle.settleOpen), which is when it starts reading them.
+  async #settleOpen(t: Topic) {
+    await this.#topics.queue(t, () => this.#recordWaitingHandoff(t));
+    await this.#topics.lifecycle.settleOpen(t);
+  }
+
+  // In the queue of open resident topic t: a handoff that waits in its session while the topic records none belongs to a renew that the
+  // session took before Bridge stopped, before the topic recorded it, the daily one or one for a change of the configuration. The topic
+  // records it as the renew that it waits on (see recordHandoff): the turn that takes it is the handoff turn, whose replies the chat does not
+  // see, the deadline counts from now, since the topic does not know when it was asked for, and the ticks ask for no other renew, which the
+  // session would refuse while this one waits.
+  async #recordWaitingHandoff(t: Topic) {
+    if (t.resident!.handoffInput) return;
+    try {
+      const waiting = await this.#waitingHandoff(t);
+      if (waiting) this.#recordHandoff(t, waiting);
+    } catch (e) {
+      this.#store.log(residentKind, `${agentNameOf(t)}：没能接上会话，${brief(e)}`, 'error');
+    }
   }
 
   // Every 10 seconds: ends the residents that their chats no longer have, renews those whose time came (see renewIfDue), and starts again a
@@ -430,18 +454,11 @@ export class ResidentSessions {
 
   // In the queue of open resident topic t of binding b, whose daily renew is due: asks for the renew due at its renewAt (see askHandoff),
   // once it set the agent of the new context as the project and the configuration are now, which an edit may have changed (see configure).
-  // A renew that the session took before Bridge stopped, before the topic recorded it, waits in the session already, with the agent after it
-  // set then: the topic only records it, and prepares nothing again.
+  // A renew that the session took before Bridge stopped, before the topic recorded it, was recorded when the topics started again (see
+  // recordWaitingHandoff), so that no daily renew is due while it waits.
   async #renewDaily(b: Binding, t: Topic) {
-    const handoff = handoffId(t.resident!.renewAt!);
-    try {
-      if (await this.#handoffWaits(t, handoff)) return this.#recordHandoff(t, handoff);
-    } catch (e) {
-      this.#store.log(residentKind, `${agentNameOf(t)}：没能换新的上下文，${brief(e)}`, 'error');
-      return;
-    }
     await this.#configure(b, t);
-    await this.#askHandoff(t, handoff, '今天的会话到点了，已请 Agent 写交接');
+    await this.#askHandoff(t, handoffId(t.resident!.renewAt!), '今天的会话到点了，已请 Agent 写交接');
   }
 
   // Whether the daily renew of resident topic t is due and not asked for yet.
@@ -478,10 +495,11 @@ export class ResidentSessions {
     this.#topics.update(t, { resident: { ...t.resident!, handoffInput: id, handoffRequestedAt: this.#topics.now() } });
   }
 
-  // Whether handoff id waits in the session of open resident topic t, for its agent or in the turn under way.
-  async #handoffWaits(t: Topic, id: string) {
+  // The handoff that waits in the session of open resident topic t, for its agent or in the turn under way, if one does: the session waits on
+  // one renew at a time, so there is one at most.
+  async #waitingHandoff(t: Topic) {
     const { queued, current } = await this.#deps.sessions.get(t.session!);
-    return queued.includes(id) || current.includes(id);
+    return [...current, ...queued].find((id) => id.startsWith(handoffPrefix));
   }
 
   // In the queue of open resident topic t, whose handoff was not written by its deadline: renews the session again without it, which
@@ -489,7 +507,7 @@ export class ResidentSessions {
   // renew finishes by itself, and another renew now would replace the agent after it as well.
   async #giveUpHandoff(t: Topic) {
     try {
-      if (!(await this.#handoffWaits(t, t.resident!.handoffInput!))) return;
+      if ((await this.#waitingHandoff(t)) !== t.resident!.handoffInput) return;
       await this.#deps.sessions.renew(t.session!);
       this.#topics.update(t, { resident: { ...t.resident!, handoffLate: true } });
       this.#store.log(residentKind, `${agentNameOf(t)}：交接没有按时写完，已换新的上下文`);
