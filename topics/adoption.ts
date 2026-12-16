@@ -280,7 +280,9 @@ export class Adoption {
 
   // Takes over again the agent that adopted topic t had before the session layer (see Topic.adoptRef), at the start of the topics and on
   // each tick while its machine is offline; the topic is then open, and what waited for the agent goes to the session (see
-  // Lifecycle.settleOpen). An agent that is gone ends the topic as any adopted topic whose agent went.
+  // Lifecycle.settleOpen). The session opens as a start of the topic opens one (see Lifecycle.openSession), with the topic as a consumer
+  // from its first event, so that the topic reads its close also when the agent goes right after it was taken over. An agent that is gone
+  // ends the topic as any adopted topic whose agent went.
   async reattach(t: Topic) {
     if (!t.adoptRef || !t.machineId) return;
     const m = this.#store.data.machines.find((x) => x.id === t.machineId);
@@ -288,10 +290,11 @@ export class Adoption {
     const taken = await this.#topics.queue(t, async () => {
       if (!t.adoptRef) return false;
       try {
-        const { session } = await this.#deps.sessions.open(
-          { title: t.title, labels: topicLabels(t.id), agent: { machine: m.id, adopt: t.adoptRef } },
-          t.session ? {} : { id: t.id },
-        );
+        const session = await this.#topics.lifecycle.openSession(t, {
+          title: t.title,
+          labels: topicLabels(t.id),
+          agent: { machine: m.id, adopt: t.adoptRef },
+        });
         this.#topics.update(t, { state: 'open', session });
         delete t.adoptRef;
         this.#store.save();

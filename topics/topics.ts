@@ -524,8 +524,9 @@ export class Topics {
   // its agent has not seen in front (see promptOf). A person's message is typed into the turn under way when the agent works, as typing into
   // its terminal does; another agent's message waits until the agent is free, like what Bridge tells it (see tell). The message is an input
   // of the topic's task first (see record). A session that closed before the topic read its close does not take it: the message waits in
-  // pending, with its reaction, for the next session, which the topic opens once it reads the close (see TopicEvents). One that the session
-  // does not take for any other reason gets a notice that asks to send it again; what the session layer said goes to the log alone.
+  // pending, with its reaction, for the next session, which the topic opens once it reads the close (see TopicEvents), and the promise
+  // resolves to false, since that session takes nothing more (see keepWaiting). One that the session does not take for any other reason gets
+  // a notice that asks to send it again; what the session layer said goes to the log alone.
   async sendMessage(a: App, b: Binding, t: Topic, msg: Message, replyTo?: Consumer) {
     this.record(t, msg);
     const { text, seenUntil } = await this.promptOf(a, b, t, msg);
@@ -538,16 +539,25 @@ export class Topics {
     } catch (e) {
       this.store.log('消息投递', `${a.name} → ${b.name}：${brief(e)}`, 'error');
       if (e.code === 'closed') {
-        this.update(t, { pending: [...(t.pending ?? []), pendingOf(msg, replyTo)] });
-        return;
+        this.#keepWaiting(t, msg, replyTo);
+        return false;
       }
       await this.reactions.dropOf(t, msg.messageId);
       await this.notify(t, failedLine(t, 'not_delivered'));
-      return;
+      return true;
     }
     this.store.log('消息投递', `${a.name} → ${b.name}：已交给 ${agentNameOf(t)}`);
     if (seenUntil && seenUntil > (t.contextAt ?? t.createdAt)) this.update(t, { contextAt: seenUntil });
     if (t.resident) await this.residentSessions.sent(t, msg.messageId);
+    return true;
+  }
+
+  // Keeps message msg of topic t in pending for the next session of the topic, since its session closed (see sendMessage). A message that
+  // waits there already, as the first of those that Lifecycle.flush gives, keeps its place; any other came after those that wait, and goes
+  // behind them: they reach the next session in the order in which they came.
+  #keepWaiting(t: Topic, msg: Message, replyTo?: Consumer) {
+    if (t.pending?.some((p) => p.messageId === msg.messageId)) return;
+    this.update(t, { pending: [...(t.pending ?? []), pendingOf(msg, replyTo)] });
   }
 
   // The text that the agent of topic t gets for message msg: the context that the message carries, the messages of the thread that the agent

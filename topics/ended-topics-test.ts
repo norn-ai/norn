@@ -1,6 +1,7 @@
 import test from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
+import { Store } from '../store/core.ts';
 import type { Topic } from '../store/state.ts';
 import {
   assert,
@@ -339,6 +340,84 @@ test('a message that comes as the session of its topic closes is not lost: the t
     await f.settle();
     assert.deepEqual(promptsOfAgent(f, 'a2'), ['接着做']);
     assert.equal(t.state, 'open');
+    assert.deepEqual(f.replies, [], 'the thread hears nothing of the session layer');
+  } finally {
+    f.close();
+  }
+});
+
+// The prompts that the agents of fixture f got, as [agent, text], in order.
+const allPrompts = (f: { rt: { calls: [string, Record<string, any>][] } }) =>
+  f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => [c[1].agent, c[1].text]);
+
+test('messages that wait for a session that closes right after it opened reach the agent of the next session, each once and in their order, and the thread hears nothing of the session that closed', async () => {
+  const f = topicFixture();
+  try {
+    // The start waits while the skills are placed, and the messages of the thread wait for its session meanwhile.
+    let placed!: () => void;
+    f.fake.placing = new Promise<string[]>((resolve) => (placed = () => resolve([])));
+    await f.send({ messageId: 'om_1', content: 'one' });
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
+    await f.send({ messageId: 'om_3', rootId: 'om_1', content: 'three' });
+    // The first session closes as soon as it is open, before the topic has read anything of it, as when its agent goes at once.
+    const open = f.sessions.open.bind(f.sessions);
+    f.sessions.open = async (...args) => {
+      f.sessions.open = open;
+      const opened = await open(...args);
+      await f.sessions.close(opened.session);
+      return opened;
+    };
+    placed();
+    await f.settle();
+    const [t] = f.store.data.topics;
+    assert.equal(t.state, 'open');
+    const agent = allPrompts(f)[0]?.[0];
+    assert.deepEqual(allPrompts(f), [
+      [agent, 'one'],
+      [agent, 'two'],
+      [agent, 'three'],
+    ]);
+    assert.deepEqual(
+      ['om_1', 'om_2', 'om_3'].map((id) => f.sendsOf('msg:' + id) <= 2),
+      [true, true, true],
+      'each message is offered to the session that closed and then to the next one, no more',
+    );
+    assert.deepEqual(f.replies, [], 'the thread hears nothing of the session layer');
+  } finally {
+    f.close();
+  }
+});
+
+test('messages that wait for the session of an open topic that closed while Bridge was stopped reach the agent of the next session once Bridge started again, each once and in their order', async () => {
+  const f = topicFixture();
+  try {
+    await f.send({ messageId: 'om_1', content: 'one' });
+    await f.settle();
+    const [t] = f.store.data.topics;
+    f.endTurn('a1', '好了');
+    await f.poll();
+    f.replies.length = 0;
+    // The session closes after the topics stopped reading it, and the state file keeps messages that wait for it, as a stop left them.
+    f.topics.stop();
+    await f.sessions.close(t.session!);
+    await f.restart(() => {
+      const store = new Store(f.dir);
+      const [stored] = store.data.topics;
+      stored.messageIds = [...stored.messageIds, 'om_2', 'om_3'];
+      stored.pending = [
+        { messageId: 'om_2', content: 'two' },
+        { messageId: 'om_3', content: 'three' },
+      ];
+      store.save();
+    });
+    await f.settle();
+    assert.equal(f.store.data.topics[0].state, 'open');
+    assert.deepEqual(promptsOfAgent(f, 'a2'), ['two', 'three']);
+    assert.deepEqual(
+      ['om_2', 'om_3'].map((id) => f.sendsOf('msg:' + id) <= 2),
+      [true, true],
+      'each message is offered to the session that closed and then to the next one, no more',
+    );
     assert.deepEqual(f.replies, [], 'the thread hears nothing of the session layer');
   } finally {
     f.close();

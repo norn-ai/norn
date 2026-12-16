@@ -322,6 +322,8 @@ export const cotPath = '/open-apis/im/v1/message_cot';
 // slow to answer. f.workspaces() are the directories of the workspaces that are on the machines now, as [machine id, dir]: a prepared one
 // is there, and a removed one is gone once its removal answers. f.model answers askModel from its prompt, by default a PROJECT=NONE line when the prompt asks
 // for a project and BRANCH=feat/add-login, as text or an Error to reject with; f.naming records the prompt of each call.
+// f.sendsOf(input) counts the sends of an input to the session layer; the same input sent to one session more than 10 times is refused
+// with the code send_limit, so that a loop that sends it without end fails its test instead of hanging it.
 export type TopicOptions = {
   binding?: Partial<Binding>;
   config?: Partial<AgentConfig>;
@@ -654,6 +656,20 @@ export function topicFixture({ binding, config, project, machine, machines = [],
   // layer on it, the capability layer over the fake operations, and the topics. build() makes them again over the same records, as a
   // restart of the control plane does.
   const database = path.join(dir, 'tasks.db');
+  // Every input sent to the session layer, as [session, input id], across restarts (see f.sendsOf). An input that was sent to the same
+  // session sendLimit times already is refused from then on with the code send_limit, which the session layer never does: a loop that
+  // sends one input again and again ends, and its test fails on what the agent got and the thread heard, instead of never ending.
+  const sends: [string, string][] = [];
+  const sendLimit = 10;
+  const limitSends = (sessions: Sessions) => {
+    const send = sessions.send.bind(sessions);
+    sessions.send = async (id, input, options) => {
+      const before = sends.filter(([session, inputId]) => session === id && inputId === input?.id).length;
+      sends.push([id, input?.id]);
+      if (before >= sendLimit) throw coded('send_limit', `输入 ${input.id} 已经发给会话 ${id} ${sendLimit} 次`);
+      return send(id, input, options);
+    };
+  };
   const build = (store: Store) => {
     const runtimes = new PolledRuntimes({
       runtime,
@@ -663,6 +679,7 @@ export function topicFixture({ binding, config, project, machine, machines = [],
       now: clock,
     });
     const sessions = new Sessions({ runtime: (machine) => runtimes.of(machine), database, now: clock });
+    limitSends(sessions);
     const agentSpecs = new AgentSpecs({
       prepareWorkspace: ops.prepareWorkspace,
       removeWorkspace: ops.removeWorkspace,
@@ -725,6 +742,8 @@ export function topicFixture({ binding, config, project, machine, machines = [],
     // The agent ref as the fake runtime lists it, which a test changes before poll.
     agentOf,
     workspaces: () => [...onMachines].map((x) => x.split(' ')),
+    // How many times input inputId was sent to the session layer, to any session.
+    sendsOf: (inputId: string) => sends.filter(([, id]) => id === inputId).length,
     // Waits until the topics, the sessions and the runtime have done all that follows from what happened so far.
     settle: () => current.topics.settled(),
     // Hands the lists of the fake runtimes to the polled runtime, as the poll of the control plane does, and settles.

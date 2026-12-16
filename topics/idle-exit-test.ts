@@ -2,7 +2,7 @@ import test from 'node:test';
 import { Store } from '../store/core.ts';
 import { idleExitMs } from './lifecycle.ts';
 import { topicConsumer } from './topics.ts';
-import { assert, coded, notice, topicFixture, until, withProjects, webapp } from '../testing/fixtures.ts';
+import { assert, coded, notice, replyOf, topicFixture, until, withProjects, webapp } from '../testing/fixtures.ts';
 import type { TopicOptions } from '../testing/fixtures.ts';
 
 // The agent of a topic that Bridge started exits once it has been idle for 2 hours, which the session layer sees to (see
@@ -334,6 +334,34 @@ test('a run of a schedule into a topic whose start failed tries to start it agai
     await f.poll();
     assert.equal(t.state, 'open');
     assert.deepEqual(f.prompts('a2'), ['进展 1', '写周报']);
+  } finally {
+    f.close();
+  }
+});
+
+test('a message that waits in the queue of its topic when the sweep finds a week without activity is answered by the agent, and the topic stays open', async () => {
+  const f = await idleFixture();
+  const { t } = f;
+  try {
+    // Something of the topic runs in its queue, so that the message and then the close of the sweep wait behind it.
+    let release!: () => void;
+    const holding = f.topics.queue(t, () => new Promise<void>((resolve) => (release = resolve)));
+    f.clock.at += 7 * day + 1;
+    const sending = f.send({ messageId: 'om_2', rootId: 'om_1', content: '一周后接着做' });
+    const sweeping = f.topics.lifecycle.sweep();
+    await drain();
+    release();
+    await Promise.all([holding, sending, sweeping]);
+    await f.settle();
+    assert.equal(t.state, 'open');
+    assert.deepEqual([f.closed(), f.dropped.length], [[], 0], 'the agent and its workspace stay');
+    assert.deepEqual(f.prompts('a1'), ['一周后接着做']);
+    f.endTurn('a1', '接着做好了');
+    await f.poll();
+    assert.deepEqual(
+      f.replies.map((r) => r[3]),
+      [replyOf('接着做好了')],
+    );
   } finally {
     f.close();
   }

@@ -326,15 +326,18 @@ export class Lifecycle {
     }
   }
 
-  // In the queue of open topic t: gives its session the messages that waited for it, in order, each leaving the list once it is given.
+  // In the queue of open topic t: gives its session the messages that waited for it, in order, each leaving the list once the session took it
+  // or it was turned away with a notice (see Topics.sendMessage). A session that closed before the topic read its close takes none of them:
+  // the first stays where it is, they all wait in their order for the next session, which the topic opens once it reads the close (see
+  // TopicEvents), and flush stops, since the close comes in the queue that flush holds.
   async flush(t: Topic) {
     const b = this.#store.data.bindings.find((x) => x.id === t.bindingId);
     if (!b) return;
     const a = this.#deps.app(t.appId);
     while (t.state === 'open' && t.pending?.length) {
       const [{ replyTo, ...msg }] = t.pending;
-      this.#topics.update(t, { pending: t.pending.slice(1) });
-      await this.#topics.sendMessage(a, b, t, msg, replyTo);
+      if (!(await this.#topics.sendMessage(a, b, t, msg, replyTo))) return;
+      this.#topics.update(t, { pending: (t.pending ?? []).filter((p) => p.messageId !== msg.messageId) });
     }
     if (t.pending && !t.pending.length) {
       delete t.pending;
@@ -534,17 +537,12 @@ export class Lifecycle {
   }
 
   // Closes the session of open topic t when it shows no activity for keepFor (see Sessions.close), in the topic's queue, and removes its
-  // workspace once the session is closed: the open session is never left without its workspace.
+  // workspace once the session is closed: the open session is never left without its workspace. The session is looked at again in the queue:
+  // what waited there before the close, such as a message of the thread, may have just given it something to do, which a close would cut off.
   async #ageOut(t: Topic, now: number) {
-    let lastActiveAt: number;
-    try {
-      lastActiveAt = (await this.#deps.sessions.get(t.session!)).lastActiveAt;
-    } catch {
-      return;
-    }
-    if (now - lastActiveAt <= keepFor) return;
+    if (!(await this.#quietFor(t, now))) return;
     const closed = await this.#topics.queue(t, async () => {
-      if (t.state !== 'open') return false;
+      if (t.state !== 'open' || !(await this.#quietFor(t, now))) return false;
       await this.end(t, undefined, '话题一周没有动静，Agent 会话已关闭');
       await this.#deps.sessions.close(t.session!);
       return true;
@@ -552,6 +550,17 @@ export class Lifecycle {
     if (!closed) return;
     this.#store.log('Agent 会话', `${agentNameOf(t)}：一周没有动静，已关闭会话，下一条消息会恢复`);
     await this.#removeWorkspace(t);
+  }
+
+  // Whether the session of topic t showed no activity for more than keepFor at time now; a session that the session layer cannot find shows
+  // nothing to go by, and is left alone.
+  async #quietFor(t: Topic, now: number) {
+    try {
+      const { lastActiveAt } = await this.#deps.sessions.get(t.session!);
+      return now - lastActiveAt > keepFor;
+    } catch {
+      return false;
+    }
   }
 
   // Removes the workspace of topic t, which has no open session, once: it goes with the topic's branch where that has commits (see
