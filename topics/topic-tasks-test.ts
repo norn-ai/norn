@@ -1,12 +1,14 @@
 import test from 'node:test';
 import { Store } from '../store/core.ts';
 import { threadSink } from './thread-sink.ts';
+import { identify } from '../capabilities/commands.ts';
 import type { ResourceDescriptor } from '@larksuite/channel';
 import {
   assert,
   daily,
   noImages,
   readyTopic,
+  refOf,
   replyOf,
   scheduleFixture,
   taskView,
@@ -225,6 +227,42 @@ test('the thread sink rejects for a task that no topic has', async () => {
       ...noImages,
     });
     await assert.rejects(sink.send('missing', { text: 'x' }, 'k'), /没有这个任务的话题/);
+  } finally {
+    f.close();
+  }
+});
+
+test('where the agent of a topic works, as the commands of agents read it: the topic, the chat of its record or else of its binding, and when a message came, by the time at which its task recorded it', async () => {
+  const clock = { now: Date.parse('2026-11-06T09:00:00+08:00') };
+  const f = topicFixture({ now: () => clock.now });
+  try {
+    await f.send({ messageId: 'om_1', content: '请整理周报' });
+    await f.settle();
+    clock.now += 60000;
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '再加一段' });
+    await f.settle();
+    const t = f.store.data.topics[0];
+    const b = f.store.data.bindings.find((x) => x.id === t.bindingId)!;
+    const caller = identify(f.sessions, f.m, refOf(f, t));
+    const place = () => {
+      const { messageTime, ...rest } = f.topics.placeOf(caller)!;
+      return { ...rest, times: ['om_1', 'om_2', 'om_other'].map(messageTime) };
+    };
+    const opened = Date.parse('2026-11-06T09:00:00+08:00');
+    assert.deepEqual(place(), {
+      topic: t.id,
+      title: '请整理周报',
+      project: 'p',
+      chatId: 'oc_1',
+      chatName: b.name,
+      opener: { id: 'ou_user', owner: true },
+      times: [opened, opened + 60000, undefined],
+    });
+    // A record without a chat of its own has the chat of its binding; one with a chat of its own keeps it.
+    b.chatId = 'oc_moved';
+    assert.equal(place().chatId, 'oc_1');
+    t.chatId = '';
+    assert.equal(place().chatId, 'oc_moved');
   } finally {
     f.close();
   }

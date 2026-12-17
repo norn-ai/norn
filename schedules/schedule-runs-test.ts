@@ -1124,6 +1124,51 @@ test('a run whose start stopped waiting for its workspace, which the machine may
   }
 });
 
+test('where the agent of a run works, as the commands of agents read it: the schedule and the run, the project of the run or else of the binding, the chat of the binding, and when a message that triggered the run was sent, for a time that is a finite number', async () => {
+  const f = scheduleFixture();
+  f.store.data.projects = [];
+  delete f.b.defaultProjectId;
+  try {
+    const s = f.schedules.add({ bindingId: 'b', mode: 'run', trigger: 'message', task: '看一下告警' });
+    const message = (messageId: string, createTime: number) => ({
+      messageId,
+      chatId: 'oc_1',
+      senderId: 'cli_alert',
+      senderName: '告警助手',
+      createTime,
+      contentType: 'text',
+      content: '告警',
+    });
+    // Both messages come before the run starts, which takes them both.
+    await Promise.all([
+      f.schedules.receiveMessage('b', message('om_alert_1', 1700000123000)),
+      f.schedules.receiveMessage('b', message('om_alert_2', 1700000456000)),
+    ]);
+    await f.settle();
+    const caller = callerOf(f, 'a1');
+    const place = () => {
+      const { messageTime, ...rest } = f.schedules.runPlaceOf(caller)!;
+      return { ...rest, times: ['om_alert_1', 'om_alert_2', 'om_other'].map(messageTime) };
+    };
+    assert.deepEqual(place(), {
+      schedule: s.id,
+      run: 1,
+      chatId: 'oc_1',
+      chatName: f.b.name,
+      times: [1700000123000, 1700000456000, undefined],
+    });
+    // A time in the record that is not a finite number gives that message no time.
+    f.store.data.schedules[0].active!.triggerMessages![1].createTime = NaN;
+    assert.deepEqual(place().times, [1700000123000, undefined, undefined]);
+    // The run went without a project; the binding has one by now, which the run counts as its own.
+    withProjects(f, webapp);
+    f.b.defaultProjectId = 'g';
+    assert.equal(place().project, 'g');
+  } finally {
+    f.close();
+  }
+});
+
 test('a schedule deleted while a run that never had its workspace prepared waits on a disabled machine goes at once, and the branch that routing reserved for the run is free again', async () => {
   const f = scheduleFixture();
   withProjects(f, webapp);
