@@ -110,11 +110,15 @@ const notConnected = '本机的 Bridge 客户端没有连上控制面：请稍�
 // others carry short text only.
 const requestLimit = (kind: string) =>
   kind === 'messages' ? 72 * 1024 * 1024 : kind === 'knowledge' ? 256 * 1024 : 100000;
-// Takes the requests of norn schedule, norn skill, norn message and norn task on socket, which only this user may open, in a directory that it
-// creates 0700: POST /schedules/<op>, /skills/<op>, /messages/<op>, /tasks/<op> and /services/<op> with a JSON body. While the client is connected (peer() returns the
-// link of its connection, else null), each goes to the control plane as the request schedules, skills, messages, tasks or services {op, body}, which the
-// control plane answers for the machine of that connection (see Clients); the client does not look into it, so what it may ask is up to
-// the control plane, which answers only reads of skills that come this way. Answers 200 with the result, 400 with what the control plane
+// The kinds of command that the client takes on its socket and passes on to the control plane (see serve).
+const commandKinds = ['schedules', 'skills', 'messages', 'tasks', 'services', 'knowledge'] as const;
+export type CommandKind = (typeof commandKinds)[number];
+const commandPath = new RegExp(`^/(${commandKinds.join('|')})/([a-z]+)$`);
+// Takes the requests of the norn commands on socket, which only this user may open, in a directory that it creates 0700: POST /<kind>/<op>
+// with a JSON body, for each kind of command (see commandKinds). While the client is connected (peer() returns the link of its connection,
+// else null), each goes to the control plane as the request <kind> {op, body}, which the control plane answers for the machine of that
+// connection (see Clients); the client does not look into it, so what it may ask is up to the control plane, which answers only reads of
+// skills that come this way. Answers 200 with the result, 400 with what the control plane
 // refused or when it did not answer within forwardMs, 503 while the client is not connected. A socket already at that path is one that an
 // earlier client left (see run). Resolves to the server once it listens.
 export async function serve(socket: string, peer: () => Peer<ControlApi> | null) {
@@ -125,11 +129,7 @@ export async function serve(socket: string, peer: () => Peer<ControlApi> | null)
   const server = http.createServer(async (req, res) => {
     // A request that a server received has its url.
     const [, method, op] =
-      (req.method === 'POST' &&
-        /^\/(schedules|skills|messages|tasks|services|knowledge)\/([a-z]+)$/.exec(
-          new URL(req.url!, 'http://localhost').pathname,
-        )) ||
-      [];
+      (req.method === 'POST' && commandPath.exec(new URL(req.url!, 'http://localhost').pathname)) || [];
     if (!op) return answer(res, 404, { error: '接口不存在' });
     const limit = requestLimit(method);
     let s = '',
@@ -144,17 +144,9 @@ export async function serve(socket: string, peer: () => Peer<ControlApi> | null)
     }
     const p = peer();
     if (!p) return answer(res, 503, { error: notConnected });
-    // The pattern of the path lets only these five through.
+    // The pattern of the path lets only the kinds of command through.
     try {
-      answer(
-        res,
-        200,
-        await p.call(
-          method as 'schedules' | 'skills' | 'messages' | 'tasks' | 'services' | 'knowledge',
-          { op, body },
-          { timeoutMs: forwardMs },
-        ),
-      );
+      answer(res, 200, await p.call(method as CommandKind, { op, body }, { timeoutMs: forwardMs }));
     } catch (e) {
       answer(res, 400, { error: e.timedOut ? `控制面 ${forwardMs / 1000} 秒内没有回答` : String(e.message) });
     }
@@ -175,7 +167,7 @@ export type CommandOps = Record<string, { request: object; answer: unknown }>;
 export type Output = { write(text: string): unknown };
 // What a command of kind, such as tasks, sends to the client on socket: operation op with body, typed by the operations O of the command
 // (see send).
-export function sender<O extends CommandOps>(kind: string) {
+export function sender<O extends CommandOps>(kind: CommandKind) {
   return <K extends keyof O & string>(socket: string, op: K, body: O[K]['request']) =>
     send(socket, `/${kind}/${op}`, body) as Promise<O[K]['answer']>;
 }
