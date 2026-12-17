@@ -2,7 +2,7 @@ import test from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { ApiRuns } from './api-runs.ts';
+import { ApiRuns, retentionMs } from './api-runs.ts';
 import { ApiRunRecords } from './api-run-records.ts';
 import { identify } from '../capabilities/commands.ts';
 import { assert, coded, topicFixture } from '../testing/fixtures.ts';
@@ -655,6 +655,22 @@ test('a run that runs when the control plane updates from norn-ebdfd59e95ee, who
       f.dropped.map(([machine, params]) => [machine, (params as { topicId: string }).topicId]),
       [['m', `api-run-${id}`]],
     );
+  } finally {
+    f.close();
+  }
+});
+
+test('a run whose machine was deleted fails at its time and is done releasing what it used, though nothing on the machine can be reached any more: its record goes 7 days later like that of any other run', async () => {
+  const f = runFixture();
+  try {
+    const { id } = await submit(f, { timeoutSeconds: 60 });
+    f.store.data.machines = [];
+    f.advance(60000);
+    await f.tick();
+    assert.deepEqual(outcome(f, id), ['failed', 'timeout', '运行超过 1 分钟超时，已中止']);
+    f.advance(retentionMs + 1);
+    await f.tick();
+    assert.deepEqual([recorded(f), f.dropped], [[], []]);
   } finally {
     f.close();
   }

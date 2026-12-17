@@ -383,18 +383,18 @@ export class ApiRuns {
   }
 
   // In the queue of run, once it is over: releases what it used, as far as it can now. The session goes first: closing it closes the agent,
-  // and the run keeps the id of the agent's conversation. Then, once the machine can be reached, the temporary workspace is released (see
-  // AgentSpecs.releaseWorkspace); a workspace is never removed while its session is open. What is left is tried again by the next tick, or
-  // after a restart. The run leaves the runs in memory once nothing is left.
+  // and the run keeps the id of the agent's conversation. Then the temporary workspace is released (see AgentSpecs.releaseWorkspace); a
+  // workspace is never removed while its session is open. A release that has to wait for its machine to be enabled and online, and one
+  // that failed, is tried again by the next tick, or after a restart; one whose machine is gone has nothing left to remove. The run leaves
+  // the runs in memory once nothing is left.
   async #release(run: ApiRun) {
     if (run.releasing) {
       if (run.session && !(await this.#closeSession(run))) return;
-      const m = this.#store.data.machines.find((x) => x.id === run.machineId);
-      if (!m?.enabled || !this.#deps.online(m)) return;
       try {
         await this.#deps.agentSpecs.releaseWorkspace(run.workspaceId);
         delete run.releasing;
       } catch (e) {
+        if (e.code === 'machine_offline') return;
         this.#log(`接口运行 ${short(run)} 未能清理临时工作目录，${brief(e)}`);
       }
       this.#deps.records.save(run);

@@ -1124,6 +1124,39 @@ test('a run whose start stopped waiting for its workspace, which the machine may
   }
 });
 
+test('a schedule deleted while a run that never had its workspace prepared waits on a disabled machine goes at once, and the branch that routing reserved for the run is free again', async () => {
+  const f = scheduleFixture();
+  withProjects(f, webapp);
+  f.b.defaultProjectId = 'g';
+  const machine = f.store.data.machines.find((x) => x.id === 'm')!;
+  try {
+    f.at('2026-11-06T09:00:00+08:00');
+    const s = f.schedules.add({ ...daily, cron: '*/5 * * * *' });
+    // While the model names the branch, the project is deleted and the machine disabled: routing reserves the branch, and the start of the
+    // run fails before the machine is asked to prepare anything.
+    const model = f.fake.model;
+    f.fake.model = (prompt) => {
+      f.store.data.projects = [];
+      machine.enabled = false;
+      return model(prompt);
+    };
+    f.at('2026-11-06T09:05:00+08:00');
+    await f.tick();
+    f.fake.model = model;
+    assert.equal(f.schedules.runs(s.id)[0].outcome, 'failed');
+    f.schedules.remove(s.id);
+    await f.tick();
+    assert.deepEqual([f.store.data.schedules, f.prepared, removed(f)], [[], [], []]);
+    // A topic routed once the project and the machine are back gets the name.
+    withProjects(f, webapp);
+    machine.enabled = true;
+    await f.send({ messageId: 'om_one', content: '新话题' });
+    assert.equal(f.store.data.topics[0].branch, 'feat/add-login');
+  } finally {
+    f.close();
+  }
+});
+
 test('a run whose start a restart of the control plane cut while its workspace was being prepared has the machine remove that workspace', async () => {
   const f = scheduleFixture();
   withProjects(f, webapp);

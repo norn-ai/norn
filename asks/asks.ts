@@ -604,17 +604,17 @@ export class Asks {
   }
 
   // Releases the workspace of ask, which ended: its session is closed first, since a workspace is never removed while its session is open,
-  // and the workspace is released once the machine is enabled and online (see AgentSpecs.releaseWorkspace). A workspace with changes that
-  // are not committed stays where it is, and the ask no longer holds it.
+  // and then the workspace is released (see AgentSpecs.releaseWorkspace). A release that has to wait for its machine to be enabled and
+  // online is tried again by the next tick, without a log. A workspace with changes that are not committed stays where it is, and the ask no
+  // longer holds it.
   async #release(ask: Ask) {
     this.#releasesUnderWay.add(ask.id);
     try {
       if (!(await this.#closeSession(ask))) return;
-      const m = this.#store.data.machines.find((x) => x.id === ask.machineId);
-      if (m && (!m.enabled || !this.#deps.online(m))) return;
       try {
         await this.#deps.agents.releaseWorkspace(ask.id);
       } catch (e) {
+        if (e.code === 'machine_offline') return;
         if (e.code !== 'uncommitted_changes') throw e;
         this.#store.log(logKind, `后台会话「${ask.title}」（${short(ask)}）保留了工作目录，${brief(e)}`);
       }

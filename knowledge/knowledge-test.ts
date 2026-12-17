@@ -1342,6 +1342,7 @@ test('the agent specs deliver the knowledge base launch prompt through real prep
       knowledgeForProject: (p) =>
         ks.basesForProject(p).map(({ name, description, activeCount }) => ({ name, description, activeCount })),
       machine: () => machine,
+      online: () => true,
       project: (id) => store.data.projects.find((x) => x.id === id),
     });
 

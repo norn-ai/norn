@@ -1171,10 +1171,10 @@ export class Schedules {
 
   // Releases what run entry of schedule s still holds, and resolves to whether it holds nothing any more. The session goes first: closing it
   // closes the agent (see Sessions.close), also when the machine is offline, where the session layer closes the agent once the machine is
-  // back. Then, once the machine is enabled and online, the workspace is released (see
-  // AgentSpecs.releaseWorkspace); a workspace is never removed while its session is open. A workspace with changes that are not committed
-  // stays where it is, and the run no longer holds it: removing it again would not remove it either, while someone may still want those
-  // changes (see removeWorkspace in link.ts). Rejects when a step fails.
+  // back. Then the workspace is released (see AgentSpecs.releaseWorkspace); a workspace is never removed while its session is open. A
+  // release that has to wait for its machine to be enabled and online leaves the run holding the workspace, without a failure. A workspace
+  // with changes that are not committed stays where it is, and the run no longer holds it: removing it again would not remove it either,
+  // while someone may still want those changes (see removeWorkspace in link.ts). Rejects when a step fails.
   async #released(s: Schedule, entry: ReleasingRun) {
     if (entry.session) {
       try {
@@ -1186,11 +1186,10 @@ export class Schedules {
       this.store.save();
     }
     if (entry.workspace) {
-      const m = this.store.data.machines.find((x) => x.id === entry.machineId);
-      if (m && (!m.enabled || !this.online(m))) return false;
       try {
         await this.agents.releaseWorkspace(runIdOf(s, entry.n));
       } catch (e) {
+        if (e.code === 'machine_offline') return false;
         if (e.code !== 'uncommitted_changes') throw e;
         this.log(s, `定时任务 ${short(s)} 第 ${entry.n} 次运行保留了工作目录，${brief(e)}`);
       }

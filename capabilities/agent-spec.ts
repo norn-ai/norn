@@ -125,6 +125,8 @@ type Deps = Pick<Operations, 'prepareWorkspace' | 'removeWorkspace'> & {
   knowledgeForProject: (project: Project | undefined) => LaunchKnowledgeBase[];
   // The machine with id id, or nothing once it is gone.
   machine: (id: string) => Machine | undefined;
+  // Whether the client of machine m is connected.
+  online: (m: Machine) => boolean;
   // The project with id id, or nothing once it is gone.
   project: (id: string) => Project | undefined;
   // The record of the workspaces that this layer prepares, with their branches (see Workspaces).
@@ -146,6 +148,11 @@ export type Placement = RunWorkspace & { title: string; group: string };
 export type StartPlace = { cwd: string; title: string; group: string; project?: string; branch?: string };
 
 const projectGone = (id: string) => Object.assign(Error(`项目 ${id} 已被删除`), { code: 'project_not_found' });
+// What a release that has to ask machine m to remove a workspace rejects with while m is disabled or its client is not connected.
+const unreachable = (m: Machine) =>
+  Object.assign(Error(m.enabled ? `机器 ${m.name} 离线：它的 Bridge 客户端没有连上` : `机器 ${m.name} 已停用`), {
+    code: 'machine_offline',
+  });
 
 // The start of an agent of an agent configuration, as the session layer takes it (see SessionSpec): the machine of the configuration, and
 // the start, with the configuration's kind, model, permission mode and allowed commands, in a workspace prepared for it, with the skills
@@ -225,30 +232,46 @@ export class AgentSpecs {
   async removeWorkspace(workspace: string) {
     const entry = this.#deps.workspaces.entry(workspace);
     if (!entry?.prepared) return;
-    if (!(await this.#removeFromMachine(entry))) this.#deps.workspaces.removed(workspace);
+    const place = this.#placeOf(entry);
+    if (!place || !(await this.#removeFromMachine(entry, place))) this.#deps.workspaces.removed(workspace);
   }
 
   // The plugin that asked for workspace is done with it, and its branch name is free again once nothing of it is left on the machine. A
-  // workspace that routing named but this layer never prepared has nothing on the machine, and its name is free at once. One that was
-  // prepared, also one whose preparation never answered, is removed from its machine first, which succeeds for a workspace that is gone,
-  // and its name stays taken when the machine kept the branch, which has commits of its own, or the workspace, for its changes: a new
-  // workspace on that name would take them over, or git would refuse it. Rejects when the machine cannot be reached, and with the code
-  // uncommitted_changes when the machine keeps the workspace (see removeWorkspace in link.ts); the name stays taken in both cases.
+  // workspace that routing named but this layer never prepared has nothing on the machine, and its name is free at once, whatever its
+  // machine is doing. One that was prepared, also one whose preparation never answered, is removed from its machine first, which succeeds
+  // for a workspace that is gone, and its name stays taken when the machine kept the branch, which has commits of its own, or the
+  // workspace, for its changes: a new workspace on that name would take them over, or git would refuse it. Only that removal needs the
+  // machine: while the machine is disabled or its client is not connected, this rejects with the code machine_offline, and the plugin tries
+  // again later. It also rejects when the machine cannot be reached otherwise, and with the code uncommitted_changes when the machine keeps
+  // the workspace (see removeWorkspace in link.ts); the name stays taken in all those cases. A machine or a project that is gone has nothing
+  // left to remove (see placeOf), and the name is free.
   async releaseWorkspace(workspace: string) {
     const entry = this.#deps.workspaces.entry(workspace);
     if (!entry) return;
-    if (entry.prepared && (await this.#removeFromMachine(entry))) return;
+    const place = entry.prepared ? this.#placeOf(entry) : undefined;
+    if (place) {
+      if (!place.m.enabled || !this.#deps.online(place.m)) throw unreachable(place.m);
+      if (await this.#removeFromMachine(entry, place)) return;
+    }
     this.#deps.workspaces.forget(workspace);
   }
 
-  // Removes the workspace of entry from its machine, and resolves to whether the machine kept its branch. A machine or a project that is
-  // gone has nothing left that can be named, and a project whose runs share its directory, or that adopted a directory, has no workspace of
-  // the run: for those nothing is removed.
-  async #removeFromMachine({ workspace, machineId, project: projectId, branch }: WorkspaceEntry) {
+  // The machine and the project in which the workspace of entry is, when there is a workspace of its own to remove there. A machine or a
+  // project that is gone has nothing left that can be named, and a project whose runs share its directory, or that adopted a directory,
+  // has no workspace of the run: for those there is none.
+  #placeOf({ machineId, project: projectId }: WorkspaceEntry) {
     const m = this.#deps.machine(machineId);
     const project = projectId === undefined ? undefined : this.#deps.project(projectId);
-    if (!m || (projectId !== undefined && !project)) return false;
-    if (project?.workMode === 'shared' || project?.adopted) return false;
+    if (!m || (projectId !== undefined && !project)) return undefined;
+    if (project?.workMode === 'shared' || project?.adopted) return undefined;
+    return { m, project };
+  }
+
+  // Removes the workspace of entry from machine m, in project, and resolves to whether the machine kept its branch.
+  async #removeFromMachine(
+    { workspace, branch }: WorkspaceEntry,
+    { m, project }: { m: Machine; project: Project | undefined },
+  ) {
     const { branchKept } = await this.#deps.removeWorkspace(
       m,
       { project: workspaceOf(project, m.id), topicId: workspace, ...(branch && { branch }) },

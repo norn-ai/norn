@@ -169,6 +169,7 @@ function setup(name: string) {
       placeSkills: async () => [],
       knowledgeForProject: () => [],
       machine: machineOf,
+      online: () => true,
       project: (id) => s.data.projects.find((p) => p.id === id),
     });
     const schedules = new Schedules(s, {

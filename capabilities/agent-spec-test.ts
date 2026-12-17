@@ -37,6 +37,7 @@ function specFixture() {
     },
     knowledgeForProject: () => [{ name: '团队约定', description: '部署和排障的做法', activeCount: 3 }],
     machine: (id) => ({ id, name: 'machine-b', enabled: true }),
+    online: () => true,
     project: (id) => known.find((p) => p.id === id),
     log: (line) => logged.push(line),
   });

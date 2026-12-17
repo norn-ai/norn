@@ -201,6 +201,7 @@ const agentSpecs = new AgentSpecs({
   placeSkills: (...args) => skills.place(...args),
   knowledgeForProject,
   machine: (id) => store.data.machines.find((m) => m.id === id),
+  online: (m) => clients.online(m.id),
   project: (id) => store.data.projects.find((p) => p.id === id),
   log: sessionLog,
 });
