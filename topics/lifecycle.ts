@@ -602,9 +602,9 @@ export class Lifecycle {
   // agent let go of in its terminal (see Sessions.close with release), the topic stops reading its sessions, its COT shows the run failed,
   // its reactions and cards go, its workspace and its attachments are removed, and then the record, whose workspace the topic releases
   // with it: its branch name is free again unless the machine kept the branch (see AgentSpecs.releaseWorkspace). What cannot be done now, as
-  // on a machine that is offline, is tried again (see tick and sweep). A topic whose start runs now is left to the next tick: the start may
-  // be preparing the workspace, and it closes what it opened once it sees the topic going (see start, and ResidentSessions.starting for the
-  // resident). Never rejects.
+  // on a machine that is offline, is tried again (see tick and sweep); a release that waits for its machine to be enabled and online is no
+  // failure, and is not logged as one. A topic whose start runs now is left to the next tick: the start may be preparing the workspace, and
+  // it closes what it opened once it sees the topic going (see start, and ResidentSessions.starting for the resident). Never rejects.
   async cleanUp(t: Topic) {
     if (this.#cleaning.has(t.id) || this.#starting.has(t.id) || this.#topics.residentSessions.starting(t)) return;
     this.#cleaning.add(t.id);
@@ -617,7 +617,12 @@ export class Lifecycle {
       await this.wrapUp(t, '会话绑定已移除');
       if (!(await this.#removeWorkspace(t))) return;
       if (t.attachmentDir) return;
-      await this.#deps.agentSpecs.releaseWorkspace(workspaceOf(t));
+      try {
+        await this.#deps.agentSpecs.releaseWorkspace(workspaceOf(t));
+      } catch (e) {
+        if (e.code === 'machine_offline') return;
+        throw e;
+      }
       this.#store.data.topics = this.#store.data.topics.filter((x) => x !== t);
       this.#store.save();
     } catch (e) {

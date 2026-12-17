@@ -518,6 +518,30 @@ test('a topic cleaned up while its machine kept its branch, which has commits of
   }
 });
 
+test('a topic cleaned up while the machine that has to remove its workspace is disabled is kept, and released once the machine is enabled again', async () => {
+  const f = await endedTopic();
+  const machine = f.store.data.machines.find((x) => x.id === 'm')!;
+  try {
+    // The sweep removed the workspace, and the machine kept its branch, which has commits of its own: the machine is asked again when the
+    // topic is released.
+    f.fake.fail.kept = true;
+    f.clock.at += 7 * day + 1;
+    await f.topics.lifecycle.sweep();
+    assert.equal(f.dropped.length, 1);
+    machine.enabled = false;
+    f.store.data.bindings = [];
+    await f.topics.lifecycle.unbind('b');
+    await f.topics.lifecycle.sweep();
+    assert.deepEqual([f.store.data.topics.map((t) => t.id), f.dropped.length], [[f.t.id], 1]);
+    machine.enabled = true;
+    await f.topics.lifecycle.tick();
+    await f.settle();
+    assert.deepEqual([f.store.data.topics, f.dropped.length], [[], 2]);
+  } finally {
+    f.close();
+  }
+});
+
 test('the sweep leaves alone the topics that run, ended 7 days ago or less, are adopted or are of before the projects, and removes that of a failed one; a machine that is offline is tried again by the next sweep, and a project that is gone is not tried again', async () => {
   const f = await endedTopic();
   const { t } = f;
