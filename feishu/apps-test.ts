@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Store } from '../store/core.ts';
 import { normalizeApp, Platforms } from './platform.ts';
+import { ReceivedMessages } from './received-messages.ts';
 import { Registrations } from './registration.ts';
 import type { App, Binding } from '../store/state.ts';
 import type { LarkChannel, LarkChannelOptions } from '@larksuite/channel';
@@ -326,6 +327,7 @@ test('channel startup and shutdown do not revive a cancelled connection', async 
     messages: unknown[] = [],
     p = new Platforms(store, {
       onMessage: (...args) => messages.push(args),
+      received: new ReceivedMessages(':memory:'),
       channelFactory: (o) => {
         options = o;
         return channel;

@@ -9,6 +9,7 @@ import { AgentSchedules } from './agent-schedules.ts';
 import { ApiSetup } from '../server/api-setup.ts';
 import { Store } from '../store/core.ts';
 import { Platforms } from '../feishu/platform.ts';
+import { ReceivedMessages } from '../feishu/received-messages.ts';
 import { format, usage } from './schedule-command.ts';
 import { Schedules } from './schedules.ts';
 import { PolledRuntimes } from '../machines/polled-runtime.ts';
@@ -591,6 +592,7 @@ test('Platforms.receive routes other bots in enabled bound groups to onBotMessag
     onUnbound: (_a, msg) => unboundMsgs.push(msg),
     onCardAction: () => ({}),
     onBotMessage: (_a, b, msg) => botMsgs.push({ bindingId: b.id, msg }),
+    received: new ReceivedMessages(':memory:'),
     channelFactory: () =>
       ({
         on: (event: string, fn: any) => {

@@ -3,6 +3,7 @@ import type { FakeRuntimes } from '../testing/fake-runtime.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
 import type { TriggerMessage } from '../store/state.ts';
 import { Platforms } from '../feishu/platform.ts';
+import { ReceivedMessages } from '../feishu/received-messages.ts';
 import { allowed, assert, topicFixture, until } from '../testing/fixtures.ts';
 // The bot path for colleagues: a binding that is open to the members of its group lets them write to the bot, and only the owner decides.
 const member = { senderId: 'ou_member', senderName: '赵六' };
@@ -145,6 +146,7 @@ test("another bot that @-mentions the bot in the thread of a topic reaches that 
     onUnbound: () => {},
     onCardAction: () => ({}),
     onBotMessage: (_a, _b, msg) => automations.push(msg),
+    received: new ReceivedMessages(':memory:'),
   });
   try {
     await f.send({ messageId: 'om_1', content: '提交 MR', mentionedBot: true });
