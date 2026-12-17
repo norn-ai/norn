@@ -18,18 +18,24 @@ import type { ApiRun, Machine, Project, State } from './state.ts';
 // The release that a state directory must have been on before it updates to this one.
 export const minimumRelease = 'norn-ebdfd59e95ee';
 
+// How many of the shapes that it found the refusal of the start check names (see refuseOlderState).
+const namedFindings = 5;
+
 // Refuses the state directory dir when a release before minimumRelease wrote it: one of the shapes that only those releases wrote, or that
 // the migration of minimumRelease left for minimumRelease to finish, is in its state file or in the database of the task core. The
 // migrations of those shapes went with this release, so such a state goes through minimumRelease first, which migrates it. The refusal
-// names each shape that it found and where, so that whoever updates can tell which records minimumRelease still has to finish (see
-// docs/releases.md). The check reads the files as they are, and writes nothing: the release that the launcher goes back to then starts on
-// the state as it was. A directory without a state file or a database passes.
+// names the shapes that it found and where, so that whoever updates can tell which records minimumRelease still has to finish (see
+// docs/releases.md): the first few of them, and how many there are when there are more, so that a state with many old records still gives
+// a line that one can read. The check reads the files as they are, and writes nothing: the release that the launcher goes back to then
+// starts on the state as it was. A directory without a state file or a database passes.
 export function refuseOlderState(dir: string) {
   const file = path.join(dir, 'state.json');
   const saved = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
   const found = [...olderState(saved), ...olderApiRuns(path.join(dir, 'tasks.db'))];
-  if (found.length)
-    throw Error(`状态目录来自更早的发布版：先更新到 ${minimumRelease}，再更新到这个发布版。找到：${found.join('；')}`);
+  if (!found.length) return;
+  const named =
+    found.slice(0, namedFindings).join('；') + (found.length > namedFindings ? ` 等 ${found.length} 处` : '');
+  throw Error(`状态目录来自更早的发布版：先更新到 ${minimumRelease}，再更新到这个发布版。找到：${named}`);
 }
 
 // The fields among keys that a record has, in the order of keys.

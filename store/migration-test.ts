@@ -504,6 +504,11 @@ test('the start check refuses a state directory that a release before norn-ebdfd
       },
       'state.json 的 lastAgentConfigId；话题 t1 的 adoptRef；话题 t2 的 adoptRef',
     ],
+    [
+      'more shapes than the refusal names, of which it names the first five and counts all',
+      { topics: Array.from({ length: 8 }, (_, i) => ({ ...topic, id: `t${i + 1}`, adoptRef: `w1:p${i + 1}` })) },
+      '话题 t1 的 adoptRef；话题 t2 的 adoptRef；话题 t3 的 adoptRef；话题 t4 的 adoptRef；话题 t5 的 adoptRef 等 8 处',
+    ],
   ];
   const dirs: string[] = [];
   try {
