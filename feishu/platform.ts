@@ -413,6 +413,42 @@ async function resourceError(e: Error & { response?: { data?: any } }) {
   return e;
 }
 const tooLarge = () => Object.assign(Error('超过下载上限'), { code: 'too_large' });
+// How long the long connection of an app waits for an answer to a ping, in seconds (wsConfig.pingTimeout of the SDK). The client pings at
+// the interval that Feishu gives it (PingInterval, 120 seconds by the SDK's default) and Feishu answers at once, so when nothing at all
+// comes back within this time the connection counts as dead and the client connects again. Without it a connection whose peer went away
+// without closing it lasted until the kernel gave up resending, about 15 minutes on Linux, and the events of that time were lost. 15
+// seconds leaves room for a slow network or a busy process; a connection given up wrongly only costs a reconnect.
+const pongTimeoutSeconds = 15;
+// What the Feishu libraries pass to a log call, as one line, without what may hold a secret: a string as it is, an error by its message,
+// and of an object, or of each object in an array, only the fields that hold a string, a number or a boolean. Nested objects are left out
+// on purpose: the error of an HTTP call carries the request, whose headers hold the tenant token and whose body, for the token call, holds
+// the app secret.
+function libraryText(args: unknown[]) {
+  const fieldsOf = (value: object) =>
+    Object.entries(value)
+      .filter(([, v]) => ['string', 'number', 'boolean'].includes(typeof v))
+      .map(([k, v]) => `${k}=${v}`);
+  const partsOf = (value: unknown): string[] => {
+    if (typeof value === 'string') return [value];
+    if (value instanceof Error) return [value.message];
+    if (value && typeof value === 'object') return fieldsOf(value);
+    return [];
+  };
+  return args
+    .flatMap((value) => (Array.isArray(value) ? value.flatMap(partsOf) : partsOf(value)))
+    .join(' ')
+    .trim();
+}
+// The logger of the Feishu libraries for the channel of app a. Their warnings and errors, such as a connection given up because a ping
+// went unanswered, a failed attempt to connect again or a call that Feishu refused, go to the log as errors of the connection, under the
+// name that the app has at the time; what they report otherwise is routine and dropped.
+function libraryLogger(store: Pick<Store, 'log'>, a: Pick<App, 'name'>): NonNullable<LarkChannelOptions['logger']> {
+  const log = (...args: unknown[]) => {
+    const text = libraryText(args);
+    if (text) store.log('平台连接', `${a.name}：${text}`, 'error');
+  };
+  return { error: log, warn: log, info() {}, debug() {}, trace() {} };
+}
 // The connection of an app (see Platforms.channel).
 type Runtime = {
   state: 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error';
@@ -513,7 +549,13 @@ export class Platforms {
       },
       // A send whose result is unknown is never repeated.
       outbound: { retry: { maxAttempts: 1 } },
-      logger: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+      // A connection whose ping goes unanswered is given up and made again (see pongTimeoutSeconds). The channel's keepalive checks the
+      // connection every 15 seconds and makes a new one when it has not been connected for three checks in a row while Feishu can be
+      // reached, since the client's own attempts are 120 seconds apart after the first one fails, and it stops for good after an error
+      // that it takes for final.
+      wsConfig: { pingTimeout: pongTimeoutSeconds },
+      keepalive: { enabled: true },
+      logger: libraryLogger(this.store, a),
     });
     const rt: Runtime = { state: 'idle', error: '', stopped: false, channel };
     this.runtime.set(a.id, rt);
