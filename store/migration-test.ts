@@ -289,7 +289,7 @@ test('the workspace record starts from the topics, the runs of schedules and the
       } as Schedule,
     ];
     store.data.asks = [{ id: 'k1', machineId: 'm', projectId: 'g', branch: 'feat/ask', state: 'closed' } as Ask];
-    const first = new Workspaces(database, { initial: () => workspacesOfState(store.data) });
+    const first = new Workspaces(database, { initial: () => workspacesOfState(store.data, []) });
     const routed = [];
     for (const name of ['feat/topic', 'feat/run', 'feat/released', 'feat/ask']) {
       const { branch } = await routeTask({
@@ -308,7 +308,7 @@ test('the workspace record starts from the topics, the runs of schedules and the
     first.close();
     // A later start finds the record there, and what the plugins hold then is not taken into it again.
     store.data.topics.push({ id: 't2', routed: true, machineId: 'm', projectId: 'g', branch: 'feat/later' } as Topic);
-    const again = new Workspaces(database, { initial: () => workspacesOfState(store.data) });
+    const again = new Workspaces(database, { initial: () => workspacesOfState(store.data, []) });
     const { branch } = await routeTask({
       store,
       askModel: async () => 'BRANCH=feat/later',

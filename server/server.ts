@@ -187,9 +187,13 @@ const sessions = new Sessions({
   database: path.join(dir, 'tasks.db'),
   log: sessionLog,
 });
+// The records of the runs through the interface, in a table of tasks.db (see ApiRunRecords).
+const apiRunRecords = new ApiRunRecords(path.join(dir, 'tasks.db'));
 // The workspaces that the capability layer prepares, with their branches, in tasks.db; the release that brings the record fills it once with
-// what the plugins held (see workspacesOfState).
-const workspaces = new Workspaces(path.join(dir, 'tasks.db'), { initial: () => workspacesOfState(store.data) });
+// what the plugins held, the runs through the interface among them (see workspacesOfState).
+const workspaces = new Workspaces(path.join(dir, 'tasks.db'), {
+  initial: () => workspacesOfState(store.data, apiRunRecords.unfinished()),
+});
 const agentSpecs = new AgentSpecs({
   workspaces,
   prepareWorkspace: ops.prepareWorkspace,
@@ -233,8 +237,6 @@ const platforms = new Platforms(store, {
       throw Error('connection_timeout');
     },
   });
-// The records of the runs through the interface, in a table of tasks.db (see ApiRunRecords).
-const apiRunRecords = new ApiRunRecords(path.join(dir, 'tasks.db'));
 const topics = new Topics(store, {
     sessions,
     agentSpecs,

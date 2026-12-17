@@ -21,6 +21,8 @@ import { AgentHistory } from '../tasks/agent-history.ts';
 import { Waiting } from '../tasks/waiting.ts';
 import { Schedules } from '../schedules/schedules.ts';
 import { Workspaces } from '../capabilities/workspaces.ts';
+import { workspacesOfState } from '../store/migration.ts';
+import { ApiRunRecords } from '../topics/api-run-records.ts';
 import { AgentSpecs } from '../capabilities/agent-spec.ts';
 import { PolledRuntimes } from '../machines/polled-runtime.ts';
 import { Sessions } from '../sessions/sessions.ts';
@@ -670,7 +672,12 @@ export function topicFixture({ binding, config, project, machine, machines = [],
     });
     const sessions = new Sessions({ runtime: (machine) => runtimes.of(machine), database, now: clock });
     limitSends(sessions);
-    const workspaces = new Workspaces(database);
+    // A database without the record of the workspaces gets it filled from what the plugins hold, as server.ts fills it: a test that takes
+    // the record away before a restart starts on the records of a release before it.
+    const apiRunRecords = new ApiRunRecords(database);
+    const workspaces = new Workspaces(database, {
+      initial: () => workspacesOfState(store.data, apiRunRecords.unfinished()),
+    });
     const agentSpecs = new AgentSpecs({
       workspaces,
       prepareWorkspace: ops.prepareWorkspace,

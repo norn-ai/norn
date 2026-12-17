@@ -62,9 +62,9 @@ function runFixture(options: Parameters<typeof topicFixture>[0] = {}) {
     reading,
     database,
     records: () => built.records,
-    async restart() {
+    async restart(between?: () => void) {
       built.runs.stop();
-      await restartFixture();
+      await restartFixture(between);
       built = build();
       await settle();
     },
@@ -632,6 +632,29 @@ test('a run whose start a restart cut short fails as interrupted, and its agent 
     assert.deepEqual([f.rt.agents.length, f.dropped.length], [0, 1]);
     await f.tick();
     assert.equal(f.dropped.length, 1);
+  } finally {
+    f.close();
+  }
+});
+
+test('a run that runs when the control plane updates from norn-ebdfd59e95ee, whose tasks.db has no record of the workspaces yet, has the machine remove its workspace once it ends', async () => {
+  const f = runFixture();
+  try {
+    const { id } = await submit(f);
+    // The tasks.db of norn-ebdfd59e95ee: no record of the workspaces, and the column cursor in the table of the runs.
+    await f.restart(() => {
+      const db = new DatabaseSync(f.database);
+      db.exec('drop table workspaces');
+      db.exec('alter table api_runs add column cursor text');
+      db.close();
+    });
+    f.finish('更新以后做完了');
+    await f.poll();
+    assert.equal(f.runs.get(id).state, 'done');
+    assert.deepEqual(
+      f.dropped.map(([machine, params]) => [machine, (params as { topicId: string }).topicId]),
+      [['m', `api-run-${id}`]],
+    );
   } finally {
     f.close();
   }

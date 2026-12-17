@@ -7,7 +7,7 @@ import { repoKey, repoName } from '../machines/repos.ts';
 import { runIdOf } from '../schedules/schedules.ts';
 import type { WorkspaceEntry } from '../capabilities/workspaces.ts';
 import type { Store } from './core.ts';
-import type { Machine, Project, State } from './state.ts';
+import type { ApiRun, Machine, Project, State } from './state.ts';
 
 // The migration of the state directory in this release (see docs/releases.md, 「最早能更新上来的发布版」): the control plane refuses a state
 // that a release before norn-ebdfd59e95ee wrote (see refuseOlderState), takes away what the releases before left in the records and no
@@ -194,10 +194,15 @@ export async function convertAdopted(
 
 // The workspaces that the plugins held before the capability layer recorded them (see Workspaces), which the record starts from once, in
 // the release that brings it: every topic that was routed to a machine, apart from those that adopted an agent, which have no workspace of
-// their own; the active run of every schedule and the runs whose workspace waits to be removed; and every background ask that was routed.
-// The plugins did not keep how far the preparation of each got, so each counts as prepared: its release asks the machine to remove it,
-// which changes nothing for a workspace that the machine never made (see AgentSpecs.releaseWorkspace).
-export function workspacesOfState(data: Pick<State, 'topics' | 'schedules' | 'asks'>): WorkspaceEntry[] {
+// their own; the active run of every schedule and the runs whose workspace waits to be removed; every background ask that was routed; and
+// of apiRuns, the runs through the interface that are not over or still release what they used (see ApiRunRecords.unfinished), each that
+// has a workspace, which has no project and no branch. The plugins did not keep how far the preparation of each got, so each counts as
+// prepared: its release asks the machine to remove it, which changes nothing for a workspace that the machine never made (see
+// AgentSpecs.releaseWorkspace).
+export function workspacesOfState(
+  data: Pick<State, 'topics' | 'schedules' | 'asks'>,
+  apiRuns: ApiRun[],
+): WorkspaceEntry[] {
   const entries: WorkspaceEntry[] = [];
   const add = (workspace: string, machineId: string, project: string | undefined, branch: string | undefined) => {
     entries.push({ workspace, machineId, ...(project && { project }), ...(branch && { branch }), prepared: true });
@@ -214,6 +219,9 @@ export function workspacesOfState(data: Pick<State, 'topics' | 'schedules' | 'as
   }
   for (const ask of data.asks) {
     if (ask.machineId) add(ask.id, ask.machineId, ask.projectId, ask.branch);
+  }
+  for (const run of apiRuns) {
+    if (run.cwd) add(run.workspaceId, run.machineId, undefined, undefined);
   }
   return entries;
 }
