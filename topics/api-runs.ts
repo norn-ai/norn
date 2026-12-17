@@ -367,8 +367,8 @@ export class ApiRuns {
 
   // A run is over: it is recorded, and whoever waits for it is answered. The run is recorded as releasing what it used, in the same save, so
   // that a restart before that is released goes on with it (see release): its session, and its workspace, also one whose preparation never
-  // answered (see AgentSpecs.releaseWorkspace). The run stops reading its session and
-  // forgets its consumer, whose events nobody reads any more; what it still has to release, the next tick and a restart release.
+  // answered (see AgentSpecs.releaseWorkspace). The run stops reading its session and forgets its consumer, whose events nobody reads any
+  // more; what it still has to release, the next tick and a restart release.
   #end(run: ApiRun, state: 'done' | 'failed', failure?: ApiRunFailure, reason?: string) {
     Object.assign(run, { state, endedAt: this.#now(), ...(failure && { failure }), ...(reason && { reason }) });
     run.releasing = true;
