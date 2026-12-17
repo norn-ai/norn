@@ -898,6 +898,30 @@ test('an adopted topic writes attachments under the working directory that the r
     f.close();
   }
 });
+test('an adopted topic whose record has no working directory, as norn-ebdfd59e95ee left the topics adopted before it, writes attachments under the directory that the runtime lists for its agent, and records it', async () => {
+  const f = await adopting();
+  try {
+    const t = await adoptTopic(f, 'om_cmd', claudeChoice),
+      cwd = '/home/someone/code/webapp',
+      root = cwd + '/.herdr-bridge';
+    // The update to norn-ebdfd59e95ee took the agents of adopted topics over again without a directory: the releases before it read the
+    // directory from the agent at every message and never recorded one.
+    await f.restart(() => {
+      const store = new Store(f.dir);
+      delete store.data.topics.find((x) => x.id === t!.id)!.cwd;
+      store.save();
+    });
+    f.replies.length = 0;
+    await f.send({ messageId: 'om_2', rootId: 'om_cmd', ...imageOf('img_a') });
+    await f.settle();
+    assert.deepEqual(f.stored, [['m', root, t!.id, 'om_2-1.png', 'data:img_a']]);
+    assert.equal(f.prompts('w2:p1').at(-1), `[图片 1：${root}/${t!.id}/om_2-1.png]`);
+    assert.deepEqual(f.replies, []);
+    assert.equal(new Store(f.dir).data.topics.find((x) => x.id === t!.id)!.cwd, cwd);
+  } finally {
+    f.close();
+  }
+});
 test("an adopted topic prompts the owner's text as it is, also with attachments, as a topic that Bridge opened does", async () => {
   const f = await adopting();
   try {

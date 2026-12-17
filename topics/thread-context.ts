@@ -32,7 +32,7 @@ export type ThreadContextDeps = {
   message: Platforms['message'];
   members: Platforms['members'];
   threadTimeoutMs: () => number;
-  attach: (a: App, t: Topic, msg: Message, cwd: string | undefined) => Promise<string>;
+  attach: (a: App, t: Topic, msg: Message) => Promise<string>;
   update: (t: Topic, fields: Partial<Topic>) => void;
 };
 
@@ -63,7 +63,7 @@ export class ThreadContext {
   // text to put in front of the message, and the time up to which the thread is given with it (the topic records it once the message has
   // reached the agent). The attachments of those messages are written like those of msg (see Attachments.attach). Resolves to nothing when reading the
   // thread fails or takes too long, which is logged once: the message is given to the agent without context. Never rejects.
-  async thread(a: App, b: Binding, t: Topic, msg: Message, cwd: string | undefined) {
+  async thread(a: App, b: Binding, t: Topic, msg: Message) {
     try {
       const after = t.contextAt ?? t.createdAt;
       const read = await within(
@@ -80,7 +80,7 @@ export class ThreadContext {
       const tag = (m: ThreadMessage) => speakerTag(a, m, names);
       const { chosen, omitted } = newestWithinLimits(unseen, (m) => contextLine(tag(m), m.content));
       const lines: string[] = [];
-      for (const m of chosen) lines.push(contextLine(tag(m), await this.deps.attach(a, t, m, cwd)));
+      for (const m of chosen) lines.push(contextLine(tag(m), await this.deps.attach(a, t, m)));
       return {
         text: lines.length
           ? contextBlock(lines, { header: threadHeader, omitted, truncated: read.truncated })
@@ -98,7 +98,7 @@ export class ThreadContext {
   // are left out when they are the post of a schedule that msg.context holds already. The attachments of the messages are written like
   // those of msg (see Attachments.attach). Resolves to nothing when the chain has nothing but msg or cannot be read in time, which is logged once: the
   // message is given to the agent without context. Never rejects.
-  async chain(a: App, b: Binding, t: Topic, msg: Message, cwd: string | undefined) {
+  async chain(a: App, b: Binding, t: Topic, msg: Message) {
     const { rootId, before } = msg.inReplyChain!;
     try {
       const read = await within(
@@ -110,7 +110,7 @@ export class ThreadContext {
       const replies = read.messages.filter(given).reverse();
       const names = await this.writersOf(a, t, root ? [root, ...replies] : replies);
       const tag = (m: ThreadMessage) => speakerTag(a, m, names);
-      const line = async (m: ThreadMessage) => contextLine(tag(m), await this.deps.attach(a, t, m, cwd));
+      const line = async (m: ThreadMessage) => contextLine(tag(m), await this.deps.attach(a, t, m));
       const { chosen, omitted } = newestWithinLimits(replies, (m) => contextLine(tag(m), m.content));
       const first = root && (await line(root));
       const lines: string[] = [];

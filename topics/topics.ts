@@ -238,6 +238,7 @@ export class Topics {
       storeFile: (...args) => this.deps.files.storeFile(...args),
       removeDirectory: (...args) => this.deps.files.removeDirectory(...args),
       target: (t) => this.machineOf(t),
+      directoryOf: (t) => this.#directoryOf(t),
       update: (t, fields) => this.update(t, fields),
       notify: (_a, t, text) => this.notify(t, text),
     });
@@ -248,7 +249,7 @@ export class Topics {
       message: (...args) => this.deps.message(...args),
       members: (...args) => this.deps.members(...args),
       threadTimeoutMs: () => this.deps.threadTimeoutMs ?? readTimeoutMs,
-      attach: (a, t, msg, cwd) => this.attachments.attach(a, t, msg, cwd),
+      attach: (a, t, msg) => this.attachments.attach(a, t, msg),
       update: (t, fields) => this.update(t, fields),
     });
     this.requestCards = new RequestCards({
@@ -590,9 +591,9 @@ export class Topics {
   // has not seen (for a message in a thread) or the chain that it quotes, and the message itself with its sender (see signed), its images and
   // files stored in the topic's directory first (see Attachments.attach). seenUntil is how far the thread was read.
   async promptOf(a: App, b: Binding, t: Topic, msg: Message) {
-    const signed = this.signed(b, msg, await this.attachments.attach(a, t, msg, t.cwd));
-    const thread = msg.inThread ? await this.threadContext.thread(a, b, t, msg, t.cwd) : undefined;
-    const chain = msg.inReplyChain ? await this.threadContext.chain(a, b, t, msg, t.cwd) : undefined;
+    const signed = this.signed(b, msg, await this.attachments.attach(a, t, msg));
+    const thread = msg.inThread ? await this.threadContext.thread(a, b, t, msg) : undefined;
+    const chain = msg.inReplyChain ? await this.threadContext.chain(a, b, t, msg) : undefined;
     const text = [msg.context, thread?.text, chain, signed].filter(Boolean).join('\n\n');
     return { text, seenUntil: thread?.seenUntil };
   }
@@ -1120,6 +1121,13 @@ export class Topics {
         (d) =>
           'sink' in d.target && d.target.sink === ownerSinkName && ['awaiting', 'sending', 'failed'].includes(d.state),
       );
+  }
+
+  // The directory that the agent of topic t works in, where the images and files of its messages go (see Attachments.attach): the one that
+  // the topic recorded as it started its agent, and for an adopted topic the directory of the agent that it took over (see
+  // Adoption.directoryOf). Resolves to nothing when no directory is known.
+  async #directoryOf(t: Topic) {
+    return t.adopted ? this.adoption.directoryOf(t) : t.cwd;
   }
 
   // The machine of topic t, where its agent, its workspace and its attachments are. Throws for a topic without one, and for a machine that

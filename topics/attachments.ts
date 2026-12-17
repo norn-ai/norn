@@ -17,6 +17,7 @@ export type AttachmentsDeps = {
   storeFile: MachineFiles['storeFile'];
   removeDirectory: MachineFiles['removeDirectory'];
   target: (t: Topic) => Machine;
+  directoryOf: (t: Topic) => Promise<string | undefined>;
   update: (t: Topic, fields: Partial<Topic>) => void;
   notify: (a: App, t: Topic, text: string) => Promise<void>;
 };
@@ -31,19 +32,20 @@ export class Attachments {
   }
 
   // Resolves to the prompt of message msg in topic t: each image and file of the message is downloaded and written, before the prompt, as
-  // <cwd>/.herdr-bridge/<topic id>/<file name> on the topic's machine, and the prompt names it by its absolute path (see promptOf). The
-  // topic records the directory for its clean-up (see clean). One that cannot be downloaded or written is named as failed, and the topic
-  // gets one notice that lists them; the details are only logged. Never rejects.
-  async attach(a: App, t: Topic, msg: Message, cwd: string | undefined) {
+  // <cwd>/.herdr-bridge/<topic id>/<file name> on the topic's machine, where cwd is the working directory of the topic's agent (see
+  // directoryOf), and the prompt names it by its absolute path (see promptOf). The directory is looked up only for a message that has
+  // images or files, and before anything is downloaded: one with nowhere to go is not downloaded. The topic records the directory of its
+  // attachments for its clean-up (see clean). One that cannot be downloaded or written is named as failed, and the topic gets one notice
+  // that lists them; the details are only logged. Never rejects.
+  async attach(a: App, t: Topic, msg: Message) {
     const list = attachmentsOf(msg);
     for (const x of list) {
-      let stage = '下载';
+      let stage = '写入';
       try {
         const m = this.deps.target(t);
-        if (!cwd) {
-          stage = '写入';
-          throw Error('Agent 的工作目录未知');
-        }
+        const cwd = await this.deps.directoryOf(t);
+        if (!cwd) throw Error('Agent 的工作目录未知');
+        stage = '下载';
         const { body, type } = await this.deps.download(a, msg.messageId, x, limits[x.type]);
         stage = '写入';
         const file = await this.deps.storeFile(m, attachmentRoot(cwd), t.id, fileName(msg.messageId, x, type), body),

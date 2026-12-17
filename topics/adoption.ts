@@ -197,6 +197,23 @@ export class Adoption {
     return this.#claims.has(m + ' ' + ref) || 'session' in this.#deps.sessions.caller(m, ref);
   }
 
+  // The directory that the agent of adopted topic t works in: the one that the runtime reported for the agent as the topic took it over
+  // (see link). A topic that took its agent over before norn-ebdfd59e95ee has none: those releases read the directory from the agent at
+  // every message, and the update to norn-ebdfd59e95ee took their agents over again without recording one. Such a topic reads it from the
+  // list of its machine, as the agent that its session holds, and records it. Resolves to nothing when the list shows no directory for that
+  // agent; rejects when the machine cannot be read.
+  async directoryOf(t: Topic) {
+    if (t.cwd || !t.session) return t.cwd;
+    const m = this.#topics.machineOf(t);
+    const agents = await this.#deps.agents.list(m);
+    const agent = agents.find((x) => {
+      const holder = this.#deps.sessions.caller(m.id, x.ref);
+      return 'session' in holder && holder.session === t.session;
+    });
+    if (agent?.cwd) this.#topics.update(t, { cwd: agent.cwd });
+    return agent?.cwd;
+  }
+
   // A click on the picker of a topic that waits for the owner's choice: the agent chosen is taken over in the topic's queue.
   choose(a: App, evt: Click) {
     const t = this.#store.data.topics.find((x) => x.appId === a.id && x.adopted?.picker === evt.messageId);
