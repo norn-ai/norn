@@ -182,7 +182,7 @@ export type TopicsDeps = Pick<
   // The line that the thread of a topic shows when its agent is handed what came of source, a session of another plugin, such as a
   // background ask that the agent made; replied tells a reply from progress. The plugin of that session words it, and a session that it
   // does not know of gets no line.
-  handOffLine?: (source: SessionState, replied: boolean) => string | undefined;
+  handOffLine: (source: SessionState, replied: boolean) => string | undefined;
   findScheduleMessage?: (
     bindingId: string,
     messageIds: string[],

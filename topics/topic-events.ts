@@ -130,7 +130,7 @@ export class TopicEvents {
     if (text === undefined) return;
     const title = from?.title ?? source.spec.title;
     let line: string | undefined;
-    if (source.spec.labels?.plugin !== pluginLabel) line = this.#topics.deps.handOffLine?.(source, replied);
+    if (source.spec.labels?.plugin !== pluginLabel) line = this.#topics.deps.handOffLine(source, replied);
     else if (opened) line = openedLine(isBrief ? undefined : title);
     else line = askedLine(this.#chatOf(from), title, replied);
     const input = { id: `relay:${event.cursor}`, text };
