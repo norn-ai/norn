@@ -1,7 +1,38 @@
 import { agentNameOf } from './agent-name.ts';
 import type { Topic } from '../store/state.ts';
-import type { ConsoleTopic, ConsoleTopicState } from '../server/console-state.ts';
+import type { SessionStatus } from '../sessions/session-types.ts';
 import type { Topics } from './topics.ts';
+
+// The state of a topic as the console shows it: ready for a topic with an open session, as the console named it before the session layer.
+export type ConsoleTopicState = Exclude<Topic['state'], 'open'> | 'ready';
+// A topic as the console lists it (see consoleTopics): what its record says, with the status of its session while it is open and the name
+// of its agent. resident marks the topic of the resident agent of a direct chat.
+// A topic without what only Bridge reads: the messages, reactions, cards, COT and proposal, the message that opened it, the sources and
+// drafts of messages sent as the owner, which name the owner's chats and hold what the owner would send, and the digests that wait for its
+// agent, which hold what others wrote in them, and the replies of the topics that it asked, which wait for it the same way.
+export type ConsoleTopic = Pick<
+  Topic,
+  | 'id'
+  | 'bindingId'
+  | 'appId'
+  | 'chatId'
+  | 'rootId'
+  | 'title'
+  | 'error'
+  | 'createdAt'
+  | 'endedAt'
+  | 'machineId'
+  | 'session'
+  | 'conversation'
+  | 'adopted'
+  | 'opener'
+  | 'projectId'
+  | 'agentConfigId'
+  | 'branch'
+  | 'cwd'
+  | 'routed'
+  | 'openKey'
+> & { state: ConsoleTopicState; status?: SessionStatus; agentName: string; resident?: true };
 
 // The state of a topic as the console shows it: ready for an open topic, as the console named it before the session layer, and the rest as
 // they are.

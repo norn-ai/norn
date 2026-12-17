@@ -1,11 +1,7 @@
 import type { ClientStatus } from '../../machines/clients.ts';
-import type {
-  ConsoleAsk,
-  ConsoleRun,
-  ConsoleSchedule,
-  ConsoleState,
-  ConsoleTopic,
-} from '../../server/console-state.ts';
+import type { ConsoleAsk, ConsoleRun, ConsoleState } from '../../server/console-state.ts';
+import type { ConsoleTopic } from '../../topics/console-topics.ts';
+import type { ConsoleSchedule } from '../../schedules/schedules.ts';
 import type {
   KnowledgeActor,
   KnowledgeConfidence,

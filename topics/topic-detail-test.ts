@@ -6,7 +6,7 @@ import { after, test } from 'node:test';
 import { Store } from '../store/core.ts';
 import type { TranscriptResult } from '../machines/link.ts';
 import type { App, Machine, Topic } from '../store/state.ts';
-import type { ConsoleTopicDetail } from '../server/console-state.ts';
+import type { ConsoleTopicDetail } from './topic-detail.ts';
 import { Tasks } from '../tasks/task-core.ts';
 import { TopicDetail } from './topic-detail.ts';
 import { topicFixture } from '../testing/fixtures.ts';

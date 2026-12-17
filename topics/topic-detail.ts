@@ -1,17 +1,54 @@
 import { oneOf, publicText } from '../store/core.ts';
 import type { Store } from '../store/core.ts';
-import type { ConsoleTopicDetail, TopicTaskInfo, TopicTranscript } from '../server/console-state.ts';
 import type { MachineFiles } from '../capabilities/machine-files.ts';
 import { agentKinds } from '../store/state.ts';
-import type { App, Kind, Machine, Topic } from '../store/state.ts';
+import type { App, Binding, Kind, Machine, Topic } from '../store/state.ts';
+import type { TranscriptEntry } from '../machines/link.ts';
 import type { Tasks } from '../tasks/task-core.ts';
 import type { Topics } from './topics.ts';
 import { agentNameOf } from './agent-name.ts';
 import { consoleState } from './console-topics.ts';
+import type { ConsoleTopicState } from './console-topics.ts';
 
 // Builds the read-only detail payload for GET /api/topics/detail?id=<topicId>: task goal/state from tasks.db,
 // where the session runs, a Feishu/Lark link to the thread (falling back to the chat), and the recent transcript
 // read from the topic's machine client. Failures in external lookups degrade their own section only.
+
+// Task summary returned in /api/topics/detail when the topic has a record in tasks.db.
+export type TopicTaskInfo = {
+  goal: string;
+  state: 'open' | 'achieved' | 'dropped';
+};
+// Conversation transcript part of /api/topics/detail, or why it could not be read.
+export type TopicTranscript =
+  | { status: 'ok'; entries: TranscriptEntry[]; incomplete: boolean }
+  | { status: 'no_session' }
+  | { status: 'offline'; machineName: string }
+  | { status: 'not_found' }
+  | { status: 'error'; message: string };
+// Full detail of a single topic returned by GET /api/topics/detail?id=<topicId>.
+export type ConsoleTopicDetail = {
+  id: string;
+  title: string;
+  state: ConsoleTopicState;
+  error: string;
+  createdAt: number;
+  endedAt?: number;
+  chatName: string;
+  chatType?: Binding['chatType'];
+  projectName?: string;
+  agentConfigName?: string;
+  machineName?: string;
+  agentName: string;
+  agent: string;
+  kind?: Kind;
+  branch?: string;
+  adopted: boolean;
+  task?: TopicTaskInfo;
+  feishuUrl?: string;
+  feishuUrlKind?: 'thread' | 'chat';
+  transcript: TopicTranscript;
+};
 
 const TRANSCRIPT_LIMIT = 100;
 const TRANSCRIPT_TIMEOUT_MS = 15000;

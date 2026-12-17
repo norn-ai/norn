@@ -1,11 +1,7 @@
 import { useEffect, useState } from 'react';
-import type {
-  ConsoleAsk,
-  ConsoleAskDetail,
-  ConsoleTopic,
-  ConsoleTopicDetail,
-  TopicTranscript,
-} from '../../../server/console-state.ts';
+import type { ConsoleAsk, ConsoleAskDetail } from '../../../server/console-state.ts';
+import type { ConsoleTopic } from '../../../topics/console-topics.ts';
+import type { ConsoleTopicDetail, TopicTranscript } from '../../../topics/topic-detail.ts';
 import { request } from '../api.ts';
 import { Badge } from '../components/Badge.tsx';
 import { EmptyState } from '../components/EmptyState.tsx';

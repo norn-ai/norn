@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { ConsoleRun, ConsoleSchedule } from '../../../server/console-state.ts';
+import type { ConsoleRun } from '../../../server/console-state.ts';
+import type { ConsoleSchedule } from '../../../schedules/schedules.ts';
 import { parseCron, phrase, upcoming, when, zone } from '../../../schedules/cron.ts';
 import type { Binding, TriggerKind } from '../../../store/state.ts';
 import { request } from '../api.ts';

@@ -1,24 +1,13 @@
-import type {
-  Ask,
-  Machine,
-  Binding,
-  Project,
-  AgentConfig,
-  Topic,
-  Skill,
-  Log,
-  Schedule,
-  Run,
-  Kind,
-  TriggerKind,
-} from '../store/state.ts';
-import type { TranscriptEntry } from '../machines/link.ts';
+import type { Ask, Machine, Binding, Project, AgentConfig, Skill, Log, Run } from '../store/state.ts';
 import type { SessionReport, SessionStatus } from '../sessions/session-types.ts';
 import type { ListedAgent } from '../machines/runtime.ts';
 import type { ClientStatus } from '../machines/clients.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Registrations } from '../feishu/registration.ts';
 import type { UpdateRecord } from '../releases/updates.ts';
+import type { ConsoleTopic } from '../topics/console-topics.ts';
+import type { TopicTranscript } from '../topics/topic-detail.ts';
+import type { ConsoleSchedule } from '../schedules/schedules.ts';
 // What the console reads from /api/state (see state in server.ts, and web/src). Types only: the server builds it and the console reads it,
 // both with these types.
 
@@ -34,71 +23,6 @@ export type RuntimeStatus = {
 };
 // A machine without the hash of its token, with whether it has one, and the status of its client and of its runtime.
 export type ConsoleMachine = Omit<Machine, 'tokenHash'> & { hasToken: boolean; client: ClientStatus } & RuntimeStatus;
-// A topic without what only Bridge reads: the messages, reactions, cards, COT and proposal, the message that opened it, the sources and
-// drafts of messages sent as the owner, which name the owner's chats and hold what the owner would send, and the digests that wait for its
-// agent, which hold what others wrote in them, and the replies of the topics that it asked, which wait for it the same way.
-// The state of a topic as the console shows it: ready for a topic with an open session, as the console named it before the session layer.
-export type ConsoleTopicState = Exclude<Topic['state'], 'open'> | 'ready';
-// A topic as the console lists it (see topics/console-topics.ts): what its record says, with the status of its session while it is open and
-// the name of its agent. resident marks the topic of the resident agent of a direct chat.
-export type ConsoleTopic = Pick<
-  Topic,
-  | 'id'
-  | 'bindingId'
-  | 'appId'
-  | 'chatId'
-  | 'rootId'
-  | 'title'
-  | 'error'
-  | 'createdAt'
-  | 'endedAt'
-  | 'machineId'
-  | 'session'
-  | 'conversation'
-  | 'adopted'
-  | 'opener'
-  | 'projectId'
-  | 'agentConfigId'
-  | 'branch'
-  | 'cwd'
-  | 'routed'
-  | 'openKey'
-> & { state: ConsoleTopicState; status?: SessionStatus; agentName: string; resident?: true };
-// Task summary returned in /api/topics/detail when the topic has a record in tasks.db.
-export type TopicTaskInfo = {
-  goal: string;
-  state: 'open' | 'achieved' | 'dropped';
-};
-// Conversation transcript part of /api/topics/detail, or why it could not be read.
-export type TopicTranscript =
-  | { status: 'ok'; entries: TranscriptEntry[]; incomplete: boolean }
-  | { status: 'no_session' }
-  | { status: 'offline'; machineName: string }
-  | { status: 'not_found' }
-  | { status: 'error'; message: string };
-// Full detail of a single topic returned by GET /api/topics/detail?id=<topicId>.
-export type ConsoleTopicDetail = {
-  id: string;
-  title: string;
-  state: ConsoleTopicState;
-  error: string;
-  createdAt: number;
-  endedAt?: number;
-  chatName: string;
-  chatType?: Binding['chatType'];
-  projectName?: string;
-  agentConfigName?: string;
-  machineName?: string;
-  agentName: string;
-  agent: string;
-  kind?: Kind;
-  branch?: string;
-  adopted: boolean;
-  task?: TopicTaskInfo;
-  feishuUrl?: string;
-  feishuUrlKind?: 'thread' | 'chat';
-  transcript: TopicTranscript;
-};
 // A background ask (see asks/asks.ts) as the console lists it: its title and the title of who asked it, while that is there, how it stands
 // (state, and while it is open the status of its session), the latest report of its session, and when it began and last did something.
 export type ConsoleAsk = {
@@ -120,14 +44,6 @@ export type ConsoleAskDetail = ConsoleAsk & { transcript: TopicTranscript };
 // A project tells whether it adopted a directory (a migrated project), never which: the machines decide where a project's files are.
 export type ConsoleProject = Omit<Project, 'adopted'> & { adopted: boolean };
 export type ConsoleRun = Run;
-export type ConsoleSchedule = Omit<Schedule, 'active' | 'releasing' | 'sent' | 'pendingMessages' | 'seenMessageIds'> & {
-  trigger: TriggerKind;
-  phrase: string;
-  next: number | null;
-  active: boolean;
-  pendingCount?: number;
-  topicTitle?: string | null;
-};
 export type ConsoleState = {
   host: string;
   version: string;

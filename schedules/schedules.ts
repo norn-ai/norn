@@ -38,7 +38,6 @@ import type {
   TriggerMessage,
 } from '../store/state.ts';
 import type { Routed } from '../capabilities/task-routing.ts';
-import type { ConsoleSchedule } from '../server/console-state.ts';
 import type { TakeOver, Topics } from '../topics/topics.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { AskModel } from '../capabilities/model.ts';
@@ -206,6 +205,17 @@ export type RunPlace = {
   chatId?: string;
   chatName?: string;
   messageTime: (messageId: string) => number | undefined;
+};
+// A schedule as the console lists it (see consoleList): without its active and releasing runs, sent buffer or message queue, with what
+// triggers it, its time in words, the time of its next run, whether a run is active, how many messages wait for a run, and the title of
+// the topic of a schedule of mode into.
+export type ConsoleSchedule = Omit<Schedule, 'active' | 'releasing' | 'sent' | 'pendingMessages' | 'seenMessageIds'> & {
+  trigger: TriggerKind;
+  phrase: string;
+  next: number | null;
+  active: boolean;
+  pendingCount?: number;
+  topicTitle?: string | null;
 };
 // A run of a schedule, by the id of the schedule and the number of the run, as the labels of its session name it (see runOf).
 export type ScheduleRun = { scheduleId: string; run: number };
