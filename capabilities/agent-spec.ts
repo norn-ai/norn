@@ -267,16 +267,23 @@ export class AgentSpecs {
     return { m, project };
   }
 
-  // Removes the workspace of entry from machine m, in project, and resolves to whether the machine kept its branch.
+  // Removes the workspace of entry from machine m, in project, and resolves to whether the machine kept its branch. A client that is not
+  // connected when the call goes out, also one that dropped since the machine was found online, rejects with machine_offline, as a machine
+  // found offline does: the plugin waits for it the same way.
   async #removeFromMachine(
     { workspace, branch }: WorkspaceEntry,
     { m, project }: { m: Machine; project: Project | undefined },
   ) {
-    const { branchKept } = await this.#deps.removeWorkspace(
-      m,
-      { project: workspaceOf(project, m.id), topicId: workspace, ...(branch && { branch }) },
-      { timeoutMs: workspaceTimeoutMs },
-    );
-    return branchKept;
+    try {
+      const { branchKept } = await this.#deps.removeWorkspace(
+        m,
+        { project: workspaceOf(project, m.id), topicId: workspace, ...(branch && { branch }) },
+        { timeoutMs: workspaceTimeoutMs },
+      );
+      return branchKept;
+    } catch (e) {
+      if (e.code === 'client_offline') throw Object.assign(Error(e.message), { code: 'machine_offline' });
+      throw e;
+    }
   }
 }

@@ -1091,6 +1091,30 @@ test('a branch stays taken while the workspace of a run that ended on it is not 
   }
 });
 
+test('a removal that the client of the machine did not take, since it dropped right after the release found it online, is tried again by the next tick once the client is back, not after a wait', async () => {
+  const f = scheduleFixture();
+  withProjects(f, webapp);
+  f.b.defaultProjectId = 'g';
+  try {
+    f.at('2026-11-06T09:00:00+08:00');
+    const s = f.schedules.add({ ...daily, cron: '*/5 * * * *' });
+    f.at('2026-11-06T09:05:00+08:00');
+    await f.tick();
+    f.fake.fail.remove = coded('client_offline', '机器 machine-b 离线：它的 Bridge 客户端没有连上');
+    await endAs(f, 'a1', 'achieved', '做完了');
+    endTurn(f, '做完了');
+    await f.poll();
+    assert.deepEqual(removed(f), [runId(s.id, 1)]);
+    delete f.fake.fail.remove;
+    f.at('2026-11-06T09:05:10+08:00');
+    await f.tick();
+    assert.deepEqual(removed(f), [runId(s.id, 1), runId(s.id, 1)]);
+    assert.equal(f.store.data.schedules[0].releasing, undefined);
+  } finally {
+    f.close();
+  }
+});
+
 test('a run whose start stopped waiting for its workspace, which the machine may still be preparing, has the machine remove that workspace once the run ended, and the next run is not given its branch until it is removed', async () => {
   const f = scheduleFixture();
   withProjects(f, webapp);
