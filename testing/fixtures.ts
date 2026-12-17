@@ -8,6 +8,7 @@ import http from 'node:http';
 import { operations, Store } from '../store/core.ts';
 import { Skills } from '../skill-platform/skills.ts';
 import { Platforms } from '../feishu/platform.ts';
+import { ReceivedMessages } from '../feishu/received-messages.ts';
 import { Topics, allEventTypes, topicConsumer, topicLabels } from '../topics/topics.ts';
 import { TopicViews } from '../topics/topic-views.ts';
 import { MachineAgents } from '../capabilities/machine-agents.ts';
@@ -85,6 +86,7 @@ export function platformFixture(options?: Partial<DepsOf<typeof Platforms>>) {
     platforms: new Platforms(store, {
       onMessage: (...args) => messages.push(args),
       onUnbound: (...args) => unbound.push(args),
+      received: new ReceivedMessages(':memory:'),
       ...options,
     } as DepsOf<typeof Platforms>),
     close() {

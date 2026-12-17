@@ -5,6 +5,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { Store, saveMachine, operations, publicText, stateDir, enqueue, isRecord } from '../store/core.ts';
 import { Platforms, normalizeApp, normalizeUnboundGroups, changeBinding, bindingTarget } from '../feishu/platform.ts';
+import { ReceivedMessages } from '../feishu/received-messages.ts';
 import { modelFrom } from '../capabilities/model.ts';
 import { saveProject, removeProject, fillDescription } from '../capabilities/projects.ts';
 import { saveAgentConfig, removeAgentConfig, setDefaultAgentConfig } from '../capabilities/agent-configs.ts';
@@ -213,6 +214,8 @@ const platforms = new Platforms(store, {
       if (!topics.handleUnbound(a, msg)) void chatBindings.open(a, msg);
     },
     onBotMessage: (_a, b, msg) => void schedules.receiveMessage(b.id, msg),
+    // The ids of the messages taken, in a table of tasks.db, so that a message that Feishu pushes again after a restart is not taken twice.
+    received: new ReceivedMessages(path.join(dir, 'tasks.db')),
     onCardAction: (a, evt) =>
       (evt.action?.value?.bind
         ? chatBindings

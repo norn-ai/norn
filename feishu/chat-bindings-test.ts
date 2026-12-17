@@ -497,7 +497,7 @@ test('only people on the allowlist get a binding card and can use it: the platfo
   try {
     const a: App = { ...bindApp, appId: 'cli_test', appSecret: 'private', domain: 'feishu' };
     p.platforms.channel(a);
-    p.platforms.receive(a, { ...groupMessage, senderId: 'ou_stranger' });
+    p.platforms.receive(a, { ...groupMessage, senderId: 'ou_stranger', messageId: 'om_stranger' });
     await settle();
     assert.deepEqual(f.replies, []);
     p.platforms.receive(a, groupMessage);

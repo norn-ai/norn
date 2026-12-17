@@ -17,6 +17,8 @@ import type { Click } from './request-cards.ts';
 import type { Attachment } from './attachments.ts';
 import { threadMessageOf } from './thread-messages.ts';
 import type { FeishuMessage, ThreadMessage } from './thread-messages.ts';
+import { retryWindowMs } from './received-messages.ts';
+import type { ReceivedMessages } from './received-messages.ts';
 const avatarLimit = 1024 * 1024;
 // How many messages of a chat are read to find the replies of one chain (see Platforms.replyChain).
 const maxScanned = 500;
@@ -462,6 +464,7 @@ type Deps = {
   onUnbound: (app: App, msg: NormalizedMessage) => unknown;
   onCardAction: (app: App, evt: Click) => CardActionResponse | Promise<CardActionResponse>;
   onBotMessage?: (app: App, binding: Binding, msg: TriggerMessage) => unknown;
+  received: ReceivedMessages;
   channelFactory?: (options: LarkChannelOptions) => LarkChannel;
   fetch?: typeof globalThis.fetch;
 };
@@ -471,6 +474,7 @@ export class Platforms {
   declare onUnbound: Deps['onUnbound'];
   declare onCardAction: Deps['onCardAction'];
   declare onBotMessage: Deps['onBotMessage'];
+  declare received: ReceivedMessages;
   declare channelFactory: NonNullable<Deps['channelFactory']>;
   declare fetch: typeof globalThis.fetch;
   declare runtime: Map<string, Runtime>;
@@ -481,7 +485,8 @@ export class Platforms {
   // onMessage(app,binding,msg) receives every allowed message of a bound chat, a person's or another bot's that @-mentions the bot;
   // onUnbound(app,msg) those of an owner in a chat without a binding, which ask for one unless they reply to a card of a topic (see
   // Topics.handleUnbound); onCardAction(app,evt) every card click of a person on the allowlist and returns the callback response;
-  // onBotMessage receives every message of other bots in enabled bound groups. fetch downloads bot avatars.
+  // onBotMessage receives every message of other bots in enabled bound groups. received keeps the ids of the messages taken, so that a
+  // message that Feishu pushes again is handled once. fetch downloads bot avatars.
   constructor(
     store: Store,
     {
@@ -489,6 +494,7 @@ export class Platforms {
       onUnbound,
       onCardAction,
       onBotMessage,
+      received,
       channelFactory = createLarkChannel,
       fetch = globalThis.fetch,
     }: Deps,
@@ -498,6 +504,7 @@ export class Platforms {
     this.onUnbound = onUnbound;
     this.onCardAction = onCardAction;
     this.onBotMessage = onBotMessage;
+    this.received = received;
     this.channelFactory = channelFactory;
     this.fetch = fetch;
     this.runtime = new Map();
@@ -543,9 +550,13 @@ export class Platforms {
       policy: { requireMention: false, respondToMentionAll: false, dmMode: 'allowlist', dmAllowlist: a.allowedUsers },
       // Handle each platform message on its own: no merging while busy and no batching delay. Card clicks take a queue of their own, so
       // that a click never waits behind the chat's messages.
+      // A message that Feishu pushes again carries the time it was sent, which the channel drops after a window of 30 minutes by default
+      // as stale; a retry of a message that Bridge never got can come about 7 hours later (see retryWindowMs). One that did reach Bridge
+      // is dropped by its id (see receive).
       safety: {
         chatQueue: { enabled: true, mergeWhileBusy: false, cardActions: 'separate' },
         batch: { text: { delayMs: 0 }, media: { delayMs: 0 } },
+        staleMessageWindowMs: retryWindowMs,
       },
       // A send whose result is unknown is never repeated.
       outbound: { retry: { maxAttempts: 1 } },
@@ -783,9 +794,13 @@ export class Platforms {
       return binding;
     });
   }
-  // A message to app a from a person (see receiveFromPerson) or from another bot (see receiveFromBot); a disabled app takes neither.
+  // A message to app a from a person (see receiveFromPerson) or from another bot (see receiveFromBot); a disabled app takes neither. Feishu
+  // pushes a message again when it took the first push for lost (see retryWindowMs), over this connection, another one or after Bridge
+  // restarted, while the channel library drops a copy only within the same channel. So every message is taken once here, by its id, which
+  // is stored before anything is done with the message.
   receive(a: App, msg: NormalizedMessage) {
     if (!a.enabled) return;
+    if (msg.messageId && !this.received.add(a.id, msg.messageId)) return;
     if (routable(msg)) return this.receiveFromPerson(a, msg);
     if (isBotMessage(msg) && msg.messageId) return this.receiveFromBot(a, msg);
   }

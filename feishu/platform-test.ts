@@ -144,7 +144,7 @@ test('messages from outside the allowlist, to a disabled app or from a bot are n
   try {
     f.store.data.bindings = [route];
     const dm: NormalizedMessage = { ...inbound, chatId: 'oc_2', chatType: 'p2p' };
-    for (const [app, msg] of [
+    const dropped: [App, NormalizedMessage][] = [
       [allowed, { ...inbound, senderId: 'ou_other' }],
       [allowed, { ...dm, senderId: 'ou_other' }],
       [{ ...allowed, enabled: false }, inbound],
@@ -153,8 +153,9 @@ test('messages from outside the allowlist, to a disabled app or from a bot are n
       [allowed, { ...imageMessage, senderType: 'bot' }],
       [allowed, { ...inbound, content: '  ' }],
       [allowed, { ...inbound, content: 'x'.repeat(16001) }],
-    ] satisfies [App, NormalizedMessage][])
-      f.platforms.receive(app, msg);
+    ];
+    // Each is a message of its own, with an id of its own, as Feishu gives it.
+    dropped.forEach(([app, msg], i) => f.platforms.receive(app, { ...msg, messageId: `om_dropped_${i}` }));
     assert.deepEqual([f.messages, f.unbound], [[], []]);
     // A sticker goes on whatever its content, so that the topic handler can say that it is not supported.
     for (const msg of [imageMessage, stickerMessage, { ...stickerMessage, messageId: 'om_empty_sticker', content: '' }])
@@ -557,9 +558,12 @@ test('SDK cache isolates apps and honors namespaces and absolute expiry', async 
   assert.equal(await a.get('expired'), undefined);
 });
 test('Platforms takes a message of a member only in a group binding that is open to members; the owner is always taken', () => {
+  let sent = 0;
   const f = platformFixture(),
     members = { ...route, access: 'members' as const },
-    from = (senderId: string, msg: object = {}) => ({ ...inbound, senderId, ...msg }) as NormalizedMessage;
+    // A message of senderId, with an id of its own, as every message that Feishu pushes has.
+    from = (senderId: string, msg: object = {}) =>
+      ({ ...inbound, messageId: `om_${++sent}`, senderId, ...msg }) as NormalizedMessage;
   try {
     f.store.data.bindings = [route];
     f.platforms.receive(allowed, from('ou_member'));
@@ -788,7 +792,13 @@ test("an app's unboundGroups default binds an unbound group the moment someone i
     assert.equal(f.messages.length, 1);
     assert.deepEqual(f.unbound, []);
     // A direct chat is never bound automatically, even when the app has the default: only a group has a project for it to use.
-    const dm: NormalizedMessage = { ...inbound, chatId: 'oc_dm', chatType: 'p2p', senderId: 'ou_user' };
+    const dm: NormalizedMessage = {
+      ...inbound,
+      chatId: 'oc_dm',
+      chatType: 'p2p',
+      senderId: 'ou_user',
+      messageId: 'om_dm',
+    };
     await f.platforms.receive(app, dm);
     assert.deepEqual(f.unbound, [[app, dm]]);
     // Without the default at all, a group mention goes back to asking the owner to bind through the card, as before this feature.
