@@ -142,3 +142,19 @@ test('a root /stop, such as the stop button of a COT sends in a direct chat, sto
     f.close();
   }
 });
+
+test('/stop without a session record tells the owner that there is nothing to stop', async () => {
+  const f = await readyTopic();
+  try {
+    f.t.session = 'missing';
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '/stop' });
+    await f.settle();
+    assert.deepEqual(interrupted(f), []);
+    assert.deepEqual(
+      f.replies.map((r) => r[3]),
+      [notice('Agent 当前空闲，无需停止')],
+    );
+  } finally {
+    f.close();
+  }
+});

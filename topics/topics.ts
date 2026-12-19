@@ -575,7 +575,7 @@ export class Topics {
       return true;
     }
     this.store.log('消息投递', `${a.name} → ${b.name}：已交给 ${agentNameOf(t)}`);
-    // Scheduled prompts and messages from other agents also have message ids. Only a person in the thread expects a reply here.
+    // Messages posted for another agent also have ids. Only a person in the thread expects a reply here.
     if (msg.sender && !msg.sender.bot && !this.store.residents.has(t.id))
       this.update(t, { awaitingReply: [...(t.awaitingReply ?? []), id] });
     if (seenUntil && seenUntil > (t.contextAt ?? t.createdAt)) this.update(t, { contextAt: seenUntil });
@@ -583,13 +583,14 @@ export class Topics {
     return true;
   }
 
-  // A turn that ended, failed or was stopped settles its own messages only. Queued messages still expect a reply.
+  // Settle just these inputs and return the last message from a person among them. Queued messages still expect a reply.
   settleReplies(t: Topic, inputs: string[]) {
-    if (!t.awaitingReply) return false;
+    if (!t.awaitingReply) return;
+    const last = t.awaitingReply.findLast((id) => inputs.includes(id));
+    if (!last) return;
     const remaining = t.awaitingReply.filter((id) => !inputs.includes(id));
-    if (remaining.length === t.awaitingReply.length) return false;
     this.update(t, { awaitingReply: remaining.length ? remaining : undefined });
-    return true;
+    return messageOfInput(last);
   }
 
   // Keeps message msg of topic t in pending for the next session of the topic, since its session closed (see sendMessage). A message that
@@ -1139,9 +1140,10 @@ export class Topics {
     }
   }
 
-  // Whether a draft that the agent of topic t wrote to go out as the owner (see Messages.draft) waits for the owner.
-  draftsWaiting(t: Topic) {
-    return draftsWaiting(this.store.links.viewFor(t.id, this.tasks));
+  // A draft predating the last message cannot answer it.
+  draftsWaiting(t: Topic, messageId: string) {
+    const task = this.store.links.idFor(t.id);
+    return task && draftsWaiting(this.tasks, task, 'feishu:' + messageId);
   }
 
   // The directory that the agent of topic t works in, where the images and files of its messages go (see Attachments.attach): the one that

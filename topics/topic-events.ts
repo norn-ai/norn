@@ -64,6 +64,7 @@ export class TopicEvents {
     const topics = this.#topics;
     switch (event.type) {
       case 'turn.started':
+        if (t.stoppedTurn) topics.update(t, { stoppedTurn: undefined });
         return this.#turnStarted(t, event.inputs);
       case 'reply':
         return this.#reply(t, event.text, event.truncated);
@@ -80,10 +81,12 @@ export class TopicEvents {
       case 'turn.ended': {
         await topics.cot.done(t);
         await this.#dropReactions(t, event.inputs);
-        const expected = topics.settleReplies(t, event.inputs);
+        const stopped = t.stoppedTurn;
+        if (stopped) topics.update(t, { stoppedTurn: undefined });
+        const message = topics.settleReplies(t, event.inputs);
         const reported = await this.#finish(t);
         if (this.#store.residents.has(t.id)) await topics.residentSessions.turnEnded(t, event.inputs);
-        else if (expected && !event.replied && !reported && !topics.draftsWaiting(t)) {
+        else if (message && !event.replied && !reported && !stopped && !topics.draftsWaiting(t, message)) {
           // A handoff or another input may already be continuing the work when the thread reads this event.
           const state = await this.#sessionOf(event.session);
           if (state?.status === 'idle' && !state.queued.length)

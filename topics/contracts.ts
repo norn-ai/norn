@@ -57,6 +57,8 @@ export type Topic = {
   messageIds: string[];
   // Session inputs from people still expecting a reply in the thread, including those joined to a running turn.
   awaitingReply?: string[];
+  // A successful /stop applies to the whole turn, including inputs that join it after the interrupt.
+  stoppedTurn?: true;
   reactions: Reaction[];
   cards: RequestCard[];
   createdAt: number;

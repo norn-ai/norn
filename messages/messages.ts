@@ -924,10 +924,21 @@ export function judgeFrom(env: NodeJS.ProcessEnv): { timeoutMs: number } | undef
   return { timeoutMs: Number(seconds) * 1000 };
 }
 
-export function draftsWaiting(task: import('../tasks/task-types.ts').TaskView | undefined) {
+// Only a draft produced after the input can stand in for its reply. Use journal order because an input and
+// an output can share a timestamp. A retry of an earlier draft still belongs to the earlier output.
+export function draftsWaiting(tasks: Tasks, task: string, inputRef: string) {
+  const pending = new Set(
+    tasks
+      .get(task)
+      .deliveries.filter(
+        (d) => 'sink' in d.target && d.target.sink === sinkName && (d.state === 'awaiting' || d.state === 'sending'),
+      )
+      .map((d) => d.output),
+  );
+  if (!pending.size) return false;
+  const journal = tasks.journal(task);
+  const input = journal.findIndex((r) => r.type === 'input.added' && r.data.ref === inputRef);
   return (
-    task?.deliveries.some(
-      (d) => 'sink' in d.target && d.target.sink === sinkName && ['awaiting', 'sending', 'failed'].includes(d.state),
-    ) ?? false
+    input >= 0 && journal.some((r, i) => i > input && r.type === 'output.added' && pending.has(String(r.data.output)))
   );
 }

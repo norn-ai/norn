@@ -54,6 +54,9 @@ const handedOver = (n: number) => notice(`助手转来 ${n} 份相关的新消�
 test('a digest for an open topic whose agent is free goes to the agent after the fixed lead line, the thread gets a notice of how many were handed over, without what they say, which the COT of the turn answers; it is given once', async () => {
   const f = await digestFixture();
   try {
+    const reply = f.topics.deps.reply;
+    let origin: string | undefined;
+    f.topics.deps.reply = async (...args) => (origin = await reply(...args));
     const text = '赵六 11-26 15:03 在「火山发文平台映射」群里回复了草稿：接口已经改好（消息 7300000000000000001）';
     const answer = await f.give({ topicId: f.t.id, key: 'route:1', text: ` ${text}\n` });
     assert.equal(answer.status, 200);
@@ -66,8 +69,6 @@ test('a digest for an open topic whose agent is free goes to the agent after the
       !/赵六|火山发文|接口已经改好|7300000000000000001/.test(JSON.stringify(f.replies)),
       'the thread names no sender, chat, text or message of the digest',
     );
-    // The first post was the notice for the unanswered opening message.
-    const origin = 'om_bot_2';
     assert.deepEqual(cotLog(f).slice(0, 2), [
       ['create', origin],
       ['update', 'c2', ['RUN_STARTED', { threadId: 'om_1', runId: origin }]],
