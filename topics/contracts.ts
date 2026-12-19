@@ -4,7 +4,6 @@ import type { Message } from './inbound.ts';
 import type { Consumer, SessionEventType } from '../sessions/session-types.ts';
 import type { Person } from '../feishu/contracts.ts';
 import type { Kind } from '../machines/contracts.ts';
-import type { Resident } from './resident-types.ts';
 // A Feishu topic of a binding (see topics.ts): the thread of a message in a bound chat, whose agent runs in a session of the session layer
 // (see docs/sessions.md). For the resident agent of a direct chat it is the main flow of the chat instead (see Resident).
 //
@@ -32,8 +31,7 @@ import type { Resident } from './resident-types.ts';
 // over (see Topics.takeOver).
 //
 // openedBy names who opened the topic with norn task open: the topic or the background ask whose agent did, which norn task list shows it
-// to. openKey is the idempotency key of a caller of the API that opened it (see ApiTopics). resident marks the topic of the resident agent of
-// a direct chat (see Resident).
+// to. openKey is the idempotency key of a caller of the API that opened it (see ApiTopics).
 //
 // subscribers are who follow the topic, whom every session of the topic has as a consumer from its first event (see Lifecycle.start): the
 // topic or the background ask whose agent opened it with norn task open, for how it goes, and the one whose agent asked it with norn task
@@ -82,7 +80,6 @@ export type Topic = {
   attachmentDir?: string;
   openKey?: string;
   openedBy?: { topic: string } | { ask: string };
-  resident?: Resident;
 
   subscribers?: Subscriber[];
   carry?: Carried[];

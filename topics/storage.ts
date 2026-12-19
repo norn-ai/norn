@@ -18,6 +18,7 @@ export type Store = View<
     bindings: readonly Readonly<Binding>[];
   }
 > & {
+  residents: import('./resident-records.ts').Residents;
   links: import('../tasks/task-topic.ts').TopicTasks;
   noticeTopic(appId: string, ids: string[]): string | undefined;
   draftTopic(appId: string, ids: string[]): string | undefined;

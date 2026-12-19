@@ -60,7 +60,7 @@ const down = (reason: string) => notice(`管家暂时起不来：${reason}。你
 const startFailure = '启动失败，请在 Bridge 管理台查看原因';
 
 // The record of the resident of fixture f.
-const residentOf = (f: Fixture) => f.store.data.topics.find((t) => t.resident)!;
+const residentOf = (f: Fixture) => f.store.data.topics.find((t) => f.store.residents.has(t.id))!;
 
 // The agent ref ends its turn, with reply as its last reply. The runtime ends a turn that inputs joined only once a second poll sees the
 // agent at the same state, so that the turn is over after both polls.
@@ -131,7 +131,7 @@ test('the replies and the COT of the resident agent go to the main flow of the d
     );
     assert.deepEqual(f.quotes.at(-1), ['a', 'oc_1', 'om_2', replyOf('你好，有什么事？')]);
     assert.deepEqual(f.replies, []);
-    const posted = resident.resident!.posted;
+    const posted = f.store.residents.get(resident.id)!.posted;
     assert.ok(posted.includes('om_bot_2'));
     await finishTurn(f, residentRef);
     // A reply to a message of the resident reaches it; a reply in the thread of the work topic reaches the work topic.
@@ -187,7 +187,7 @@ test('a top-level /stop stops the turn of the resident agent; a top-level /adopt
     await f.send({ messageId: 'om_3', content: '/adopt' });
     await f.settle();
     assert.deepEqual(
-      f.store.data.topics.map((t) => [t.state, Boolean(t.resident)]),
+      f.store.data.topics.map((t) => [t.state, f.store.residents.has(t.id)]),
       [
         ['open', true],
         ['choosing', false],
@@ -369,7 +369,6 @@ test('the opening of a new context says what waits on the owner and what the own
         id: 't-login',
         rootId: 'om_root_login',
         title: '修登录',
-        resident: undefined,
         session: undefined,
 
         cards: [{ request: '1', messageId: 'om_card', title: '权限确认 · Bash' }],
@@ -379,7 +378,6 @@ test('the opening of a new context says what waits on the owner and what the own
         id: 't-gone',
         rootId: 'om_root_gone',
         title: '整理周报',
-        resident: undefined,
         session: undefined,
         state: 'closed',
       },
@@ -605,7 +603,7 @@ test('what the resident brings in through norn message shows in the main flow of
       f.quotes.slice(before).map((q) => q[2]),
       ['om_2'],
     );
-    assert.ok(residentOf(f).resident?.posted.includes('om_bot_2'));
+    assert.ok(f.store.residents.get(residentOf(f).id)?.posted.includes('om_bot_2'));
   } finally {
     f.close();
   }
@@ -623,12 +621,15 @@ test('the confirmation card of a schedule goes where the resident talks, which h
     await f.settle();
     const session = f.store.data.topics[0];
     assert.deepEqual(
-      [Boolean(session.resident), session.state, session.rootId.startsWith('bridge:')],
+      [f.store.residents.has(session.id), session.state, session.rootId.startsWith('bridge:')],
       [true, 'open', true],
     );
     await f.call('add', weekdays930, session);
     const card = f.store.schedules.routing.proposal(session.id)?.messageId;
-    assert.ok(card && session.resident!.posted.includes(card), 'the confirmation card is in the main flow');
+    assert.ok(
+      card && f.store.residents.get(session.id)!.posted.includes(card),
+      'the confirmation card is in the main flow',
+    );
     assert.deepEqual(
       f.replies.filter((r) => r[2].startsWith('bridge:')),
       [],

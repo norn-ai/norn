@@ -111,7 +111,7 @@ test('norn task ask --topic refuses a target that is the caller itself and a res
       f.api.run(f.m, 'continue', { agent: refOf(f, sender), topic: sender.id, text: '自己问自己' }),
       /不能把消息发给自己所在的话题/,
     );
-    b.resident = { posted: [] };
+    f.store.residents.create(b.id);
     await assert.rejects(
       f.api.run(f.m, 'continue', { agent: refOf(f, sender), topic: b.id, text: '找常驻的' }),
       /常驻 Agent 的会话不能作为目标/,

@@ -2,6 +2,7 @@ import { topicsWorkspaces, apiWorkspaces } from '../topics/workspaces.ts';
 import { schedulesWorkspaces } from '../schedules/workspaces.ts';
 import { asksWorkspaces } from '../asks/workspaces.ts';
 import { importScheduleRoutes } from '../schedules/upgrade.ts';
+import { importResidents } from '../topics/resident-records.ts';
 import { importCards } from '../messages/upgrade.ts';
 import { importTopicTasks } from '../tasks/upgrade.ts';
 import fs from 'node:fs';
@@ -121,6 +122,7 @@ export function migrateState(store: Store) {
   }
   let dropped = importTopicTasks(data.topics, data.topicTasks);
   if (importScheduleRoutes(data.topics, data)) dropped = true;
+  if (importResidents(data.topics, data.residentSessions)) dropped = true;
   if (importCards(data.topics, data.messageCards)) dropped = true;
   const drop = (record: object | undefined, key: string) => {
     if (!record || !Object.hasOwn(record, key)) return;

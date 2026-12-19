@@ -81,7 +81,7 @@ export class TopicEvents {
         await topics.cot.done(t);
         await this.#dropReactions(t, event.inputs);
         await this.#finish(t);
-        if (t.resident) await topics.residentSessions.turnEnded(t, event.inputs);
+        if (this.#store.residents.has(t.id)) await topics.residentSessions.turnEnded(t, event.inputs);
         return;
       case 'failed':
         if (event.reason === 'exited') await this.#finish(t);
@@ -91,7 +91,7 @@ export class TopicEvents {
       case 'resume.failed':
         return topics.notify(t, resumeFailedLine);
       case 'renewed':
-        if (t.resident) await topics.residentSessions.renewed(t, event.cursor);
+        if (this.#store.residents.has(t.id)) await topics.residentSessions.renewed(t, event.cursor);
         return;
       case 'closed':
         await this.#finish(t);
@@ -165,7 +165,7 @@ export class TopicEvents {
   // could not start before goes to the session now, and waits there until the agent is free (see Topics.giveCarried). The resident decides
   // for itself (see ResidentSessions).
   async #turnStarted(t: Topic, inputs: string[]) {
-    if (t.resident) return this.#topics.residentSessions.turnStarted(t, inputs);
+    if (this.#store.residents.has(t.id)) return this.#topics.residentSessions.turnStarted(t, inputs);
     this.#topics.inputsTaken(t, inputs);
     const lines = await this.#givenLines(t, inputs);
     const origin = inputs.map(messageOfInput).find((id) => id !== undefined) ?? lines[0];
@@ -196,7 +196,7 @@ export class TopicEvents {
   // A reply of the agent of topic t: an output of its task, which the thread sink posts as cards (see threadSink), saying at the end that the
   // runtime cut it when it did. The replies of the handoff of the resident are its own (see ResidentSessions.inHandoff).
   async #reply(t: Topic, text: string, truncated?: true) {
-    if (t.resident && this.#topics.residentSessions.inHandoff(t)) return;
+    if (this.#store.residents.has(t.id) && this.#topics.residentSessions.inHandoff(t)) return;
     const tasks = this.#topics.tasks;
     const task = this.#topics.task(t);
     // What the session hands the agent after its task ended, such as how a topic that it opened went, may have it reply again; the reply
@@ -213,7 +213,7 @@ export class TopicEvents {
   // was given to it waits for the next start: the thread hears it once. Only the resident opens a session that waits on a start that failed
   // (see SessionSpec.startRetryAfter), which it tells in its own way.
   async #stuck(t: Topic, reason: StuckReason) {
-    if (t.resident) return this.#topics.residentSessions.stuck(t, reason);
+    if (this.#store.residents.has(t.id)) return this.#topics.residentSessions.stuck(t, reason);
     if (reason === 'start_failed') return;
     if (reason === 'terminal') {
       await this.#topics.notify(t, stuckLine(t));
@@ -235,7 +235,7 @@ export class TopicEvents {
     await this.#dropReactions(t, inputs);
     if (reason === 'exited') await this.#topics.cot.closeError(t, failureWords.exited);
     if (reason === 'closed') return;
-    if (t.resident) return this.#topics.residentSessions.failed(t, inputs, reason);
+    if (this.#store.residents.has(t.id)) return this.#topics.residentSessions.failed(t, inputs, reason);
     const messages = inputs.filter((id) => messageOfInput(id) !== undefined);
     if (messages.length) await this.#topics.notify(t, failedLine(t, reason));
   }
@@ -268,7 +268,7 @@ export class TopicEvents {
   // and Topics.inputsFailed), and opens the topic again at once when Bridge can start it; a topic that cannot start again drops it. The
   // resident goes on with a new session (see ResidentSessions).
   async #closed(t: Topic) {
-    if (t.resident) return this.#topics.residentSessions.closed(t);
+    if (this.#store.residents.has(t.id)) return this.#topics.residentSessions.closed(t);
     const lifecycle = this.#topics.lifecycle;
     await lifecycle.end(t, t.adopted ? adoptedGone : undefined, 'Agent 会话已结束');
     if (t.state === 'starting') return;

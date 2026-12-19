@@ -63,8 +63,6 @@ export const askerTag = '[发起话题的 Agent]';
 export const otherAgentTag = (title: string) => `[来自话题「${title}」的 Agent]`;
 const askerTagOf = (fromAsker: true | { title: string }) =>
   fromAsker === true ? askerTag : otherAgentTag(fromAsker.title);
-// How many of the messages that the resident posted it keeps, to know a reply to one of them (see post).
-const postedLimit = 500;
 // What norn task end tells the resident agent of a direct chat (see register).
 const residentEndRefusal =
   '常驻 Agent 的会话不用结束任务：每天 04:00 会自动换新会话。这一件事做完了，直接回复所有者就行。';
@@ -228,7 +226,6 @@ export class Topics {
       app: (id) => this.deps.app(id),
       request: (...args) => this.deps.request(...args),
       update: (t, fields) => this.update(t, fields),
-      keepPosted: (t, id) => this.keepPosted(t, id),
       dropReaction: (t, r) => this.reactions.drop(t, r),
       abandonWithdrawnRoot: (t) => this.lifecycle.abandonWithdrawnRoot(t),
     });
@@ -434,7 +431,9 @@ export class Topics {
 
   // The topic of binding b whose thread has root rootId: a work topic, since the resident agent of a direct chat has no thread of its own.
   workTopic(b: Binding, rootId: string) {
-    return this.store.data.topics.find((x) => x.bindingId === b.id && x.rootId === rootId && !x.resident && !x.going);
+    return this.store.data.topics.find(
+      (x) => x.bindingId === b.id && x.rootId === rootId && !this.store.residents.has(x.id) && !x.going,
+    );
   }
 
   // How the task of topic t stands; a topic that has no task yet counts as open.
@@ -456,7 +455,7 @@ export class Topics {
   async tellDraft(id: string, input: Input, line: string) {
     const t = this.find(id);
     if (!t) return;
-    if (t.resident) {
+    if (this.store.residents.has(t.id)) {
       const binding = this.store.data.bindings.find((b) => b.id === t.bindingId);
       if (binding) await this.residentSessions.tell(binding, input);
     } else if (t.state === 'open') await this.tell(t, input, { line });
@@ -486,7 +485,12 @@ export class Topics {
     a: App,
     b: Binding,
     rootId: string,
-    { title, msg, fields }: { title: string; msg?: Message; fields?: TopicFields },
+    {
+      title,
+      msg,
+      fields,
+      initialize,
+    }: { title: string; msg?: Message; fields?: TopicFields; initialize?: (topicId: string) => void },
   ) {
     const t: Topic = {
       id: uuid(),
@@ -511,6 +515,7 @@ export class Topics {
       createdAt: this.now(),
     };
     this.store.data.topics.push(t);
+    initialize?.(t.id);
     this.task(t);
     return t;
   }
@@ -570,7 +575,7 @@ export class Topics {
     }
     this.store.log('消息投递', `${a.name} → ${b.name}：已交给 ${agentNameOf(t)}`);
     if (seenUntil && seenUntil > (t.contextAt ?? t.createdAt)) this.update(t, { contextAt: seenUntil });
-    if (t.resident) await this.residentSessions.sent(t, msg.messageId);
+    if (this.store.residents.has(t.id)) await this.residentSessions.sent(t, msg.messageId);
     return true;
   }
 
@@ -637,7 +642,8 @@ export class Topics {
   // owner's conversation with it; a topic whose chat is gone or disabled; one that adopted an agent that runs in a terminal; and one whose
   // agent ended and that Bridge cannot start again.
   receiving(t: Topic): { app: App; chat: Binding } {
-    if (t.resident) throw Error('常驻 Agent 的会话不能作为目标：它是所有者和它自己的会话，不能当作话题去问');
+    if (this.store.residents.has(t.id))
+      throw Error('常驻 Agent 的会话不能作为目标：它是所有者和它自己的会话，不能当作话题去问');
     const chat = this.chats.of(t);
     if (!chat || !chat.enabled) throw Error(`话题「${t.title}」所在的聊天已经不存在或已停用，不能接着问`);
     if (t.adopted) throw Error(`话题「${t.title}」是接管了已有 Agent 的话题，不能接着问`);
@@ -697,7 +703,7 @@ export class Topics {
   // waits for an agent to adopt, take nothing, which is logged. Resolves to whether the agent of the topic gets it.
   async relay(t: Topic, item: HandOff, { startAgain = false } = {}) {
     if (t.going) return false;
-    if (t.resident) return this.#tellResident(t, item.input);
+    if (this.store.residents.has(t.id)) return this.#tellResident(t, item.input);
     if (t.state === 'open' || t.state === 'starting') {
       this.#carry(t, item);
       if (t.state === 'open') await this.giveCarried(t);
@@ -983,7 +989,11 @@ export class Topics {
   // itself (see ResidentSessions), and a task that ended would refuse the replies of its later turns.
   register(commands: Commands) {
     commands.guard('tasks', (caller) => (this.holds(caller) ? inTopicAlready : undefined), ['bind']);
-    commands.guard('tasks', (caller) => (this.topicOf(caller)?.resident ? residentEndRefusal : undefined), ['end']);
+    commands.guard(
+      'tasks',
+      (caller) => (this.store.residents.has(this.topicOf(caller)?.id) ? residentEndRefusal : undefined),
+      ['end'],
+    );
   }
 
   // Whether consumer follows the replies of topic t, as the agent that asked it in a chat does (see AgentTasks.ask).
@@ -1081,7 +1091,7 @@ export class Topics {
 
   // The id of the task of topic t, which it gets now if it has none: its goal is the message that opened the topic, or its title.
   task(t: Topic): string {
-    const goal = t.resident ? t.title : t.task?.content.trim() || t.title || '飞书话题';
+    const goal = this.store.residents.has(t.id) ? t.title : t.task?.content.trim() || t.title || '飞书话题';
     return this.store.links.ensureFor(t.id, goal, this.tasks);
   }
 
@@ -1146,7 +1156,7 @@ export class Topics {
   // message was withdrawn ends (see Lifecycle.abandonWithdrawnRoot); the rejection still goes to the caller.
   async post(t: Topic, content: { card: object }) {
     const a = this.deps.app(t.appId);
-    if (!t.resident) {
+    if (!this.store.residents.has(t.id)) {
       try {
         return await this.deps.reply(a, t.chatId, t.rootId, content);
       } catch (e) {
@@ -1154,17 +1164,11 @@ export class Topics {
         throw e;
       }
     }
-    const answered = t.cot?.origin ?? t.resident.replyTo;
+    const answered = t.cot?.origin ?? this.store.residents.replyTo(t.id);
     const id = answered
       ? await this.deps.quote(a, t.chatId, answered, content)
       : await this.deps.send(a, t.chatId, content);
-    this.keepPosted(t, id);
+    this.store.residents.keepPosted(t.id, id);
     return id;
-  }
-
-  // Records message id as one that the resident posted, keeping the latest postedLimit.
-  keepPosted(t: Topic, id: string) {
-    const resident = t.resident!;
-    this.update(t, { resident: { ...resident, posted: [...resident.posted, id].slice(-postedLimit) } });
   }
 }

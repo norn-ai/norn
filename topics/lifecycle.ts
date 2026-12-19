@@ -73,8 +73,8 @@ export class Lifecycle {
     const work: Promise<unknown>[] = [];
     for (const t of this.#store.data.topics) {
       if (t.going) work.push(this.cleanUp(t));
-      else if (t.state === 'starting' && !t.resident) this.#ensureStarted(t);
-      else if (t.state === 'open' && t.session && !t.resident) work.push(this.settleOpen(t));
+      else if (t.state === 'starting' && !this.#store.residents.has(t.id)) this.#ensureStarted(t);
+      else if (t.state === 'open' && t.session && !this.#store.residents.has(t.id)) work.push(this.settleOpen(t));
     }
     await Promise.all(work);
   }
@@ -85,7 +85,7 @@ export class Lifecycle {
     for (const t of this.#store.data.topics) {
       if (t.going) {
         if (this.#machineOnline(t)) void this.#topics.track(this.cleanUp(t));
-      } else if (t.state === 'starting' && !t.resident && this.#machineOnline(t)) {
+      } else if (t.state === 'starting' && !this.#store.residents.has(t.id) && this.#machineOnline(t)) {
         this.#ensureStarted(t);
       }
     }
@@ -138,7 +138,7 @@ export class Lifecycle {
   // resident, which has its own (see ResidentSessions), nor a topic of before the projects that ended, nor one whose root message was
   // withdrawn, under which nothing its agent says can be posted (see abandonWithdrawnRoot).
   restarts(t: Topic) {
-    if (t.adopted || t.resident || t.going || t.rootWithdrawn) return false;
+    if (t.adopted || this.#store.residents.has(t.id) || t.going || t.rootWithdrawn) return false;
     if (t.state === 'failed') return true;
     return t.state === 'closed' && Boolean(t.routed);
   }
@@ -477,7 +477,7 @@ export class Lifecycle {
   // The open work topics of binding b whose COT is open.
   workCots(b: Binding) {
     return this.#store.data.topics.filter(
-      (t) => t.bindingId === b.id && t.state === 'open' && t.cot && !t.resident && !t.going,
+      (t) => t.bindingId === b.id && t.state === 'open' && t.cot && !this.#store.residents.has(t.id) && !t.going,
     );
   }
 
@@ -525,7 +525,7 @@ export class Lifecycle {
     const work: Promise<unknown>[] = [];
     for (const t of this.#store.data.topics) {
       if (t.going) work.push(this.cleanUp(t));
-      else if (t.state === 'open' && t.routed && !t.resident) work.push(this.#ageOut(t, now));
+      else if (t.state === 'open' && t.routed && !this.#store.residents.has(t.id)) work.push(this.#ageOut(t, now));
       else if (['closed', 'failed'].includes(t.state) && t.endedAt != null && now - t.endedAt > keepFor)
         work.push(this.#removeWorkspace(t));
     }

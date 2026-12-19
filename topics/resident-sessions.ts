@@ -90,22 +90,32 @@ export class ResidentSessions {
     return this.#topics.deps;
   }
 
+  #record(t: Topic) {
+    return this.#store.residents.get(t.id)!;
+  }
+
+  #update(t: Topic, { resident, ...fields }: Partial<Topic> & { resident: Resident }) {
+    this.#store.residents.replace(t.id, resident);
+    this.#topics.update(t, fields);
+  }
   // Whether message msg of binding b, which belongs to topic t when it belongs to one, goes to the resident of b: in a direct chat with a
   // resident, a message of its topic, a message outside any thread other than /adopt, or a reply to a message of the resident.
   goesToResident(b: Binding, msg: Inbound, t: Topic | undefined) {
     if (!b.resident || b.chatType !== 'p2p') return false;
-    if (t) return Boolean(t.resident);
+    if (t) return this.#store.residents.has(t.id);
     if (!msg.rootId) return msg.content.trim() !== slash.adopt;
     const replied = [msg.replyToMessageId, msg.rootId].filter((id): id is string => Boolean(id));
     return this.#residentsOf(b.id).some((x) =>
-      [...x.resident!.posted, ...x.messageIds].some((id) => replied.includes(id)),
+      [...this.#store.residents.get(x.id)!.posted, ...x.messageIds].some((id) => replied.includes(id)),
     );
   }
 
   // The resident topics of binding bindingId, the oldest first: the current one last, and those that ended before it, as when the chat
   // turned its resident off.
   #residentsOf(bindingId: string) {
-    return this.#store.data.topics.filter((t) => t.bindingId === bindingId && t.resident && !t.going);
+    return this.#store.data.topics.filter(
+      (t) => t.bindingId === bindingId && this.#store.residents.has(t.id) && !t.going,
+    );
   }
 
   // The current resident topic of binding b: the latest that did not end.
@@ -122,7 +132,8 @@ export class ResidentSessions {
     const a = this.#deps.app(b.appId);
     return this.#topics.newTopic(a, b, 'bridge:' + uuid(), {
       title: residentKind,
-      fields: { resident: { posted: [] }, projectId: b.resident!.projectId, agentConfigId: b.resident!.agentConfigId },
+      initialize: (id) => this.#store.residents.create(id),
+      fields: { projectId: b.resident!.projectId, agentConfigId: b.resident!.agentConfigId },
     });
   }
 
@@ -145,7 +156,7 @@ export class ResidentSessions {
       .queue(t, async () => {
         await reacted;
         if (t.state === 'open') return await this.#topics.sendMessage(a, b, t, message);
-        this.#topics.update(t, { pending: [...(t.pending ?? []), message], resident: tryAgain(t.resident!) });
+        this.#update(t, { pending: [...(t.pending ?? []), message], resident: tryAgain(this.#record(t)) });
         this.#ensureStarted(b, t);
       })
       .catch((e) => this.#store.log(residentKind, `${b.name}：${brief(e)}`, 'error'));
@@ -169,7 +180,7 @@ export class ResidentSessions {
     return this.#topics.queue(t, async () => {
       if (t.state === 'open') return this.#deps.sessions.send(t.session!, input);
       if ((t.carry ?? []).some((x) => x.id === input.id)) return false;
-      this.#topics.update(t, { carry: [...(t.carry ?? []), input], resident: tryAgain(t.resident!) });
+      this.#update(t, { carry: [...(t.carry ?? []), input], resident: tryAgain(this.#record(t)) });
       this.#ensureStarted(b, t);
       return true;
     });
@@ -180,7 +191,7 @@ export class ResidentSessions {
   async start() {
     const work: Promise<unknown>[] = [];
     for (const t of this.#store.data.topics) {
-      if (!t.resident || t.going) continue;
+      if (!this.#store.residents.has(t.id) || t.going) continue;
       const b = this.#store.data.bindings.find((x) => x.id === t.bindingId);
       if (!b) continue;
       if (t.state === 'starting') this.#ensureStarted(b, t);
@@ -203,7 +214,7 @@ export class ResidentSessions {
   // see, the deadline counts from now, since the topic does not know when it was asked for, and the ticks ask for no other renew, which the
   // session would refuse while this one waits.
   async #recordWaitingHandoff(t: Topic) {
-    if (t.resident!.handoffInput) return;
+    if (this.#record(t).handoffInput) return;
     try {
       const waiting = await this.#waitingHandoff(t);
       if (waiting) this.#recordHandoff(t, waiting);
@@ -273,7 +284,7 @@ export class ResidentSessions {
       if (this.#starting.has(t.id)) this.#changedWhileStarting.add(t.id);
       if (t.state !== 'open') return;
       const changed = await this.#configure(b, t);
-      if (!changed || t.resident!.handoffInput) return;
+      if (!changed || this.#record(t).handoffInput) return;
       await this.#askHandoff(t, handoffId(this.#topics.now()), '常驻 Agent 的配置变了，已请 Agent 写交接');
     });
   }
@@ -302,7 +313,7 @@ export class ResidentSessions {
   // Whether resident topic t may start now: its latest start did not fail within restartAfterMs, since nothing new came for it (see
   // tryAgain).
   #mayStart(t: Topic) {
-    const failedAt = t.resident!.startFailedAt;
+    const failedAt = this.#record(t).startFailedAt;
     return failedAt == null || this.#topics.now() - failedAt >= restartAfterMs;
   }
 
@@ -335,10 +346,10 @@ export class ResidentSessions {
       this.#store.log(residentKind, `${b.name}：常驻 Agent 没能启动，${brief(e)}`, 'error');
       await this.#topics.queue(t, async () => {
         if (!this.#wants(t)) return;
-        this.#topics.update(t, {
+        this.#update(t, {
           state: 'failed',
           error: brief(e),
-          resident: { ...t.resident!, startFailedAt: this.#topics.now() },
+          resident: { ...this.#record(t), startFailedAt: this.#topics.now() },
         });
         await this.#tellDown(b, t, residentDownReason(e));
       });
@@ -358,9 +369,9 @@ export class ResidentSessions {
   // In the queue of resident topic t of binding b, whose start opened session: the topic is open and reads the session, its agent gets the
   // opening of its first context, and what waited goes to it.
   async #opened(b: Binding, t: Topic, session: string) {
-    const resident: Resident = { ...t.resident!, renewAt: rotationAt(this.#topics.now()) };
+    const resident: Resident = { ...this.#record(t), renewAt: rotationAt(this.#topics.now()) };
     delete resident.startFailedAt;
-    this.#topics.update(t, { state: 'open', session, error: '', resident });
+    this.#update(t, { state: 'open', session, error: '', resident });
     await this.#topics.readSession(t, session);
     this.#store.log(residentKind, `${b.name}：常驻 Agent 的会话已启动`);
     await this.#opening(t, 'open');
@@ -421,17 +432,17 @@ export class ResidentSessions {
   // Tells the direct chat of resident topic t once for a run of failures that the resident cannot take what waits for it now, with reason.
   // A notice that Feishu surely refused is told again with the next failure.
   async #tellDown(b: Binding, t: Topic, reason: string) {
-    if (t.resident!.ownerTold) return;
-    this.#topics.update(t, { resident: { ...t.resident!, ownerTold: true } });
+    if (this.#record(t).ownerTold) return;
+    this.#update(t, { resident: { ...this.#record(t), ownerTold: true } });
     try {
       const id = await this.#deps.send(this.#deps.app(b.appId), b.chatId, { card: notice(residentDown(reason)) });
-      this.#topics.keepPosted(t, id);
+      this.#store.residents.keepPosted(t.id, id);
     } catch (e) {
       this.#store.log('话题通知', `${b.name}：${brief(e)}`, 'error');
       if (!mayHaveSent(e)) {
-        const resident = { ...t.resident! };
+        const resident = { ...this.#record(t) };
         delete resident.ownerTold;
-        this.#topics.update(t, { resident });
+        this.#update(t, { resident });
       }
     }
   }
@@ -462,18 +473,18 @@ export class ResidentSessions {
   // recordWaitingHandoff), so that no daily renew is due while it waits.
   async #renewDaily(b: Binding, t: Topic) {
     await this.#configure(b, t);
-    await this.#askHandoff(t, handoffId(t.resident!.renewAt!), '今天的会话到点了，已请 Agent 写交接');
+    await this.#askHandoff(t, handoffId(this.#record(t).renewAt!), '今天的会话到点了，已请 Agent 写交接');
   }
 
   // Whether the daily renew of resident topic t is due and not asked for yet.
   #renewDue(t: Topic) {
-    const { renewAt, handoffInput } = t.resident!;
+    const { renewAt, handoffInput } = this.#record(t);
     return !handoffInput && renewAt != null && this.#topics.now() >= renewAt;
   }
 
   // Whether the handoff of the renew that resident topic t waits on is past its deadline (see handoffDeadline) and not given up yet.
   #handoffOverdue(t: Topic) {
-    const { renewAt, handoffInput, handoffRequestedAt, handoffLate } = t.resident!;
+    const { renewAt, handoffInput, handoffRequestedAt, handoffLate } = this.#record(t);
     if (!handoffInput || handoffLate || renewAt == null) return false;
     return this.#topics.now() >= handoffDeadline({ renewAt, requestedAt: handoffRequestedAt });
   }
@@ -496,7 +507,7 @@ export class ResidentSessions {
   // Resident topic t waits on the renew of its session whose handoff is input id, which the session took: the deadline of the handoff counts
   // from now (see handoffDeadline), and the turn that takes it is the handoff turn (see turnStarted).
   #recordHandoff(t: Topic, id: string) {
-    this.#topics.update(t, { resident: { ...t.resident!, handoffInput: id, handoffRequestedAt: this.#topics.now() } });
+    this.#update(t, { resident: { ...this.#record(t), handoffInput: id, handoffRequestedAt: this.#topics.now() } });
   }
 
   // The handoff that waits in the session of open resident topic t, for its agent or in the turn under way, if one does: the session waits on
@@ -511,9 +522,9 @@ export class ResidentSessions {
   // renew finishes by itself, and another renew now would replace the agent after it as well.
   async #giveUpHandoff(t: Topic) {
     try {
-      if ((await this.#waitingHandoff(t)) !== t.resident!.handoffInput) return;
+      if ((await this.#waitingHandoff(t)) !== this.#record(t).handoffInput) return;
       await this.#deps.sessions.renew(t.session!);
-      this.#topics.update(t, { resident: { ...t.resident!, handoffLate: true } });
+      this.#update(t, { resident: { ...this.#record(t), handoffLate: true } });
       this.#store.log(residentKind, `${agentNameOf(t)}：交接没有按时写完，已换新的上下文`);
     } catch (e) {
       this.#store.log(residentKind, `${agentNameOf(t)}：没能换新的上下文，${brief(e)}`, 'error');
@@ -522,7 +533,7 @@ export class ResidentSessions {
 
   // Whether the turn under way of resident topic t is the handoff of its renew, whose replies are for the context after it, not the chat.
   inHandoff(t: Topic) {
-    return Boolean(t.resident?.handingOff);
+    return Boolean(this.#store.residents.get(t.id)?.handingOff);
   }
 
   // A turn of the resident of topic t started with inputs: its replies quote the first message of the owner among them, under which its COT
@@ -530,16 +541,16 @@ export class ResidentSessions {
   // typed into it (see sent), and else answers in plain messages without a COT. The handoff turn is marked, and answers nobody. An agent
   // that works started, so a run of failures that the chat heard of is over, and the next one is told again (see tellDown).
   async turnStarted(t: Topic, inputs: string[]) {
-    const resident: Resident = { ...t.resident! };
+    const resident: Resident = { ...this.#record(t) };
     delete resident.ownerTold;
     const handoff = resident.handoffInput;
     if (handoff && inputs.includes(handoff)) {
-      this.#topics.update(t, { resident: { ...resident, replyTo: undefined, handingOff: true } });
+      this.#update(t, { resident: { ...resident, replyTo: undefined, handingOff: true } });
       return;
     }
     const origin = inputs.map(messageOfInput).find((id) => id !== undefined) ?? this.#waitingMessage.get(t.id);
     this.#waitingMessage.delete(t.id);
-    this.#topics.update(t, { resident: { ...resident, replyTo: origin } });
+    this.#update(t, { resident: { ...resident, replyTo: origin } });
     if (origin) await this.#topics.cot.open(t, origin);
   }
 
@@ -548,14 +559,14 @@ export class ResidentSessions {
   // a message that starts a turn. Without a turn under way the message waits for the next turn, which is its own or one that Bridge started
   // and that it is typed into (see turnStarted). During the handoff it waits for the context after it, whose first turn takes it.
   async sent(t: Topic, messageId: string) {
-    if (t.resident!.handingOff) return;
+    if (this.#record(t).handingOff) return;
     const { status } = await this.#deps.sessions.get(t.session!);
     if (status !== 'working') {
       if (!this.#waitingMessage.has(t.id)) this.#waitingMessage.set(t.id, messageId);
       return;
     }
-    if (t.resident!.replyTo) return;
-    this.#topics.update(t, { resident: { ...t.resident!, replyTo: messageId } });
+    if (this.#record(t).replyTo) return;
+    this.#update(t, { resident: { ...this.#record(t), replyTo: messageId } });
     await this.#topics.cot.open(t, messageId);
   }
 
@@ -563,12 +574,12 @@ export class ResidentSessions {
   // it and whether the agent wrote its handoff or not: the agent after it starts on a new context, which reads the opening of its day after
   // what the session carries over, and the next renew is due at the next 04:00. This event is how the topic learns that a renew finished.
   async renewed(t: Topic, cursor: string) {
-    const resident: Resident = { ...t.resident!, renewAt: rotationAt(this.#topics.now()) };
+    const resident: Resident = { ...this.#record(t), renewAt: rotationAt(this.#topics.now()) };
     delete resident.handoffInput;
     delete resident.handoffRequestedAt;
     delete resident.handoffLate;
     delete resident.handingOff;
-    this.#topics.update(t, { resident });
+    this.#update(t, { resident });
     this.#store.log(residentKind, `${agentNameOf(t)}：已换新的上下文`);
     await this.#opening(t, cursor);
   }
@@ -597,7 +608,7 @@ export class ResidentSessions {
     const a = this.#deps.app(t.appId);
     try {
       const id = await this.#deps.quote(a, t.chatId, messageId, { card: notice(notGiven(reason)) });
-      this.#topics.keepPosted(t, id);
+      this.#store.residents.keepPosted(t.id, id);
     } catch (e) {
       this.#store.log('话题通知', `${agentNameOf(t)}：${brief(e)}`, 'error');
     }

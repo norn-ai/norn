@@ -23,6 +23,7 @@ export type Store = View<
   binding(id: string): Readonly<Binding> | undefined;
   ownerChats(app: App): string[];
   routes(): readonly TopicRoute[];
+  isResident(topicId: string): boolean;
   routing: ScheduleRouting;
 };
 

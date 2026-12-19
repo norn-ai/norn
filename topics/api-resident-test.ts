@@ -107,7 +107,7 @@ test('ApiResident wakes a resident session with the lead line, dedupes by key wh
     assert.deepEqual(dupWhileWaiting, { status: 200, body: { created: false, bindingId: f.b.id } });
     await f.settle();
     const [session] = f.store.data.topics;
-    assert.ok(session?.resident);
+    assert.ok(f.store.residents.has(session.id));
     assert.equal(session.state, 'open');
     const ref = refOf(f, session);
     // The notice waits for the opening turn to end, as anything Bridge tells the resident.

@@ -68,7 +68,7 @@ export async function consoleTopics(topics: Topics): Promise<ConsoleTopic[]> {
       ...(t.branch && { branch: t.branch }),
       ...(t.cwd && { cwd: t.cwd }),
       ...(t.routed && { routed: t.routed }),
-      ...(t.resident && { resident: true as const }),
+      ...(topics.store.residents.has(t.id) && { resident: true as const }),
       ...(t.openKey && { openKey: t.openKey }),
     });
   }

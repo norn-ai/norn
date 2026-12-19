@@ -36,7 +36,7 @@ const startFailure = '启动失败，请在 Bridge 管理台查看原因';
 const offline = '它所在的机器不在线';
 
 // The record of the resident of fixture f.
-const residentOf = (f: Fixture) => f.store.data.topics.find((t) => t.resident)!;
+const residentOf = (f: Fixture) => f.store.data.topics.find((t) => f.store.residents.has(t.id))!;
 
 // The agent ref ends its turn, with reply as its last reply. The runtime ends a turn that inputs joined only once a second poll sees the
 // agent at the same state, so that the turn is over after both polls.

@@ -34,6 +34,7 @@ test('current collections and unrelated topic fields survive startup and saving'
     messageCards: [],
     scheduleProposals: [],
     scheduleNotices: [],
+    residentSessions: [],
     topicTasks: [],
     machines: [],
     apps: [],
@@ -44,8 +45,6 @@ test('current collections and unrelated topic fields survive startup and saving'
       {
         id: 't',
         state: 'closed',
-
-        resident: { posted: ['a'] },
       },
     ],
     schedules: [],

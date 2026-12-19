@@ -63,7 +63,13 @@ test('the previous release can start and save after restoring its complete backu
     });
     expected.machines[0].name = name;
     if (cwd === bridgeDir)
-      Object.assign(expected, { messageCards: [], scheduleProposals: [], scheduleNotices: [], topicTasks: [] });
+      Object.assign(expected, {
+        messageCards: [],
+        scheduleProposals: [],
+        scheduleNotices: [],
+        residentSessions: [],
+        topicTasks: [],
+      });
     assert.deepEqual(read(), expected);
   }
 });

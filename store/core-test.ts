@@ -151,6 +151,7 @@ test('a state file with legacy message queues loads only the collections of the 
       messageCards: [],
       scheduleProposals: [],
       scheduleNotices: [],
+      residentSessions: [],
       topicTasks: [],
       topics: [],
       schedules: [],

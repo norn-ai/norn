@@ -101,7 +101,7 @@ export class ApiDigests {
   // other chats and direct messages to an agent that answers that chat's members, which the owner does not want.
   async context(): Promise<{ topics: TopicContext[] }> {
     const live = this.store.data.topics.filter(
-      (topic) => this.live(topic) && !topic.resident && !this.bindingOpenToMembers(topic),
+      (topic) => this.live(topic) && !this.store.residents.has(topic.id) && !this.bindingOpenToMembers(topic),
     );
     return { topics: await Promise.all(live.map((topic) => this.contextOf(topic, listLimits))) };
   }
@@ -134,7 +134,7 @@ export class ApiDigests {
     this.checkNotOpenToMembers(topic);
     const input = { id: 'digest:' + key, text: `${digestLead}\n\n${trimmed}` };
     const binding = this.store.data.bindings.find((b) => b.id === topic.bindingId)!;
-    const created = topic.resident
+    const created = this.store.residents.has(topic.id)
       ? await this.topics.residentSessions.tell(binding, input)
       : await this.topics.tell(topic, input, { digest: true });
     return { topicId, key, created, pending: (await this.sessionOf(topic)).waiting };
@@ -196,7 +196,7 @@ export class ApiDigests {
   // Whether topic takes digests: it has an open session, or it is the resident, whose session opens for what comes.
   takes(topic: Topic) {
     if (topic.going) return false;
-    return topic.state === 'open' || (Boolean(topic.resident) && topic.state !== 'closed');
+    return topic.state === 'open' || (this.store.residents.has(topic.id) && topic.state !== 'closed');
   }
 
   // Refuses a topic that is not live (see live). A topic without an open session has no agent that a digest would reach: its start failed,
@@ -211,7 +211,7 @@ export class ApiDigests {
   // live until the owner's next message reopens the task (see Topics.record). A topic without a task, such as an adopted one, has nothing
   // that ended. Nor has the resident agent, whose session is the owner's conversation with it and has no task to end.
   taskEnded(topic: Topic): boolean {
-    if (topic.resident || !this.store.links.idFor(topic.id)) return false;
+    if (this.store.residents.has(topic.id) || !this.store.links.idFor(topic.id)) return false;
     return this.store.links.hasReport(topic.id) || this.store.links.viewFor(topic.id, this.tasks)!.state !== 'open';
   }
 

@@ -128,7 +128,8 @@ test('the reply of the resident agent is changed the same way, whether it quotes
     // A reply that answers no message of the owner goes out as a plain message.
     f.endTurn(ref);
     await f.poll();
-    f.topics.update(t, { cot: undefined, resident: { ...t.resident!, replyTo: undefined } });
+    f.store.residents.replace(t.id, { ...f.store.residents.get(t.id)!, replyTo: undefined });
+    f.topics.update(t, { cot: undefined });
     f.says(ref, '![y](/work/a.png)');
     await f.poll();
     assert.deepEqual(

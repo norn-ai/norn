@@ -5,7 +5,7 @@ import type { Topic } from './contracts.ts';
 // What a new topic may get besides its title and its message (see Topics.newTopic).
 export type TopicFields = Pick<
   Topic,
-  'openKey' | 'opener' | 'openedBy' | 'subscribers' | 'resident' | 'projectId' | 'agentConfigId'
+  'openKey' | 'opener' | 'openedBy' | 'subscribers' | 'projectId' | 'agentConfigId'
 >;
 
 // A message that the agent of a topic gets: a person's (see Platforms.receive), or one that Bridge posted in the thread for an agent (see

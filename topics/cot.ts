@@ -17,7 +17,6 @@ export type CotDeps = {
   app: (id: string) => App;
   request: Platforms['request'];
   update: (t: Topic, fields: Partial<Topic>) => void;
-  keepPosted: (t: Topic, id: string) => void;
   dropReaction: (t: Topic, r?: Reaction | null) => Promise<void>;
   abandonWithdrawnRoot: (t: Topic) => Promise<void>;
 };
@@ -44,13 +43,15 @@ export class Cot {
     const a = this.#deps.app(t.appId);
     let cot;
     try {
-      cot = await createCot((o) => this.#deps.request(a, o), t.chatId, origin, { inThread: !t.resident });
+      cot = await createCot((o) => this.#deps.request(a, o), t.chatId, origin, {
+        inThread: !this.#deps.store.residents.has(t.id),
+      });
     } catch (e) {
       if (isRootWithdrawn(e)) return this.#deps.abandonWithdrawnRoot(t);
       this.#deps.store.log('执行过程', `${agentNameOf(t)}：未能创建 COT，${brief(e)}`, 'error');
       return;
     }
-    if (t.resident) this.#deps.keepPosted(t, cot.messageId);
+    this.#deps.store.residents.keepPosted(t.id, cot.messageId);
     this.#deps.update(t, { cot: { ...cot, origin, waiting: false } });
     await this.#deps.dropReaction(
       t,

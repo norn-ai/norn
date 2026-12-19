@@ -129,3 +129,43 @@ test('notice replies keep fifty destinations per topic, scoped to the app and in
   routing.keepNotice('t', 'late');
   assert.deepEqual(reopened.data.scheduleNotices, []);
 });
+
+test('resident upgrade keeps posted messages, handoff and retry deadlines through restart until topic cleanup', (t) => {
+  const { store, dir, close } = managedStore();
+  t.after(close);
+  const resident = {
+    posted: ['one', 'two'],
+    replyTo: 'owner',
+    handoffInput: 'renew:1',
+    handoffRequestedAt: 30,
+    handingOff: true,
+    renewAt: 33,
+  };
+  const failed = { posted: [], startFailedAt: 32, ownerTold: true };
+  const bindings = [{ id: 'chat', resident: { projectId: 'project', agentConfigId: 'config' } }];
+  const topics = [
+    { id: 't', state: 'open', resident },
+    { id: 'f', going: true, state: 'failed', resident: failed },
+  ];
+  fs.writeFileSync(store.file, JSON.stringify({ topics, bindings }));
+  const first = upgrade(dir);
+  assert.deepEqual(first.data.topics, [
+    { id: 't', state: 'open' },
+    { id: 'f', going: true, state: 'failed' },
+  ]);
+  const next = upgrade(dir);
+  assert.deepEqual(next.data.bindings, bindings);
+  assert.deepEqual(next.data.residentSessions, [
+    { topicId: 't', resident },
+    { topicId: 'f', resident: failed },
+  ]);
+  assert.equal(next.residents.replyTo('t'), 'owner');
+  assert.equal(next.residents.has('f'), true);
+  next.topics.forgetTopic('t');
+  next.residents.keepPosted('t', 'late');
+  assert.equal(next.residents.has('t'), false);
+  const conflict = JSON.stringify({ topics, residentSessions: first.data.residentSessions });
+  fs.writeFileSync(store.file, conflict);
+  assert.throws(() => upgrade(dir));
+  assert.equal(fs.readFileSync(store.file, 'utf8'), conflict);
+});

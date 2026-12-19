@@ -57,7 +57,11 @@ export class TopicViews {
   async openInDirectChats(): Promise<OpenTopic[]> {
     const direct = new Set(this.#store.data.bindings.filter((b) => b.chatType === 'p2p').map((b) => b.id));
     const open = this.#store.data.topics.filter(
-      (t) => direct.has(t.bindingId) && !t.resident && !t.going && this.#topics.taskState(t) === 'open',
+      (t) =>
+        direct.has(t.bindingId) &&
+        !this.#topics.store.residents.has(t.id) &&
+        !t.going &&
+        this.#topics.taskState(t) === 'open',
     );
     const items: OpenTopic[] = [];
     for (const t of open)

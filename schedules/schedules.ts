@@ -426,7 +426,7 @@ export class Schedules {
   // session of the resident agent (see residentIntoReason), or takes no input (see Topics.takesInput), so that the schedule would never run.
   checkInto(topic: Topic | null | undefined) {
     if (!topic) throw Error('话题不存在');
-    if (topic.resident) throw Error(residentIntoReason);
+    if (this.store.isResident(topic.id)) throw Error(residentIntoReason);
     if (!this.topics.takesInput(topic))
       throw Error('该话题当前没有运行中的 Agent 会话，不能添加发进这个话题的定时任务');
   }
@@ -1287,7 +1287,7 @@ export class Schedules {
   // agent, which Bridge took before it refused them (see checkInto), is paused too.
   async into(s: Schedule, due: number, at: number) {
     const t = s.topicId ? this.topics.find(s.topicId) : undefined;
-    if (t?.resident) return this.pauseResidentInto(s, { due, at });
+    if (t && this.store.isResident(t.id)) return this.pauseResidentInto(s, { due, at });
     if (!t || !this.binding(t.bindingId) || !this.topics.takesInput(t)) return this.ended(s, t, { due, at });
     const status = await this.topics.statusOf(t);
     if (status === 'waiting' || status === 'stuck')

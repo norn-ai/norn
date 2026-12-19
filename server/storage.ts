@@ -21,6 +21,7 @@ import { tasksState } from '../tasks/storage.ts';
 import { TopicTasks } from '../tasks/task-topic.ts';
 
 import { MessageCards, messagesState } from '../messages/cards.ts';
+import { residentsState, Residents } from '../topics/resident-records.ts';
 import { routes } from '../topics/task-routing.ts';
 import { ownerChats } from '../feishu/owner-chat.ts';
 function initialState() {
@@ -29,6 +30,7 @@ function initialState() {
     ...capabilitiesState(),
     ...feishuState(),
     ...topicsState(),
+    ...residentsState(),
     ...tasksState(),
     ...messagesState(),
     ...schedulesState(),
@@ -75,19 +77,22 @@ export class Store extends JsonStore<State> {
     ['projects', 'agentConfigs', 'machines'],
   );
   readonly links = new TopicTasks(this.tasks, (id) => this.data.topics.some((t) => t.id === id));
+  readonly residents = new Residents(this.view(['residentSessions'], []));
   readonly topics: import('../topics/storage.ts').Store = {
     links: this.links,
     noticeTopic: (appId, ids) => this.schedules.routing.noticeTopic(appId, ids),
+    residents: this.residents,
     draftTopic: (appId, ids) => this.messages.cards.draftTopic(appId, ids),
     forgetTopic: (id) => {
       this.messages.cards.forgetTopic(id);
       this.links.forgetTopic(id);
+      this.residents.forgetTopic(id);
       this.schedules.routing.forgetTopic(id);
     },
     ...this.view(['topics'], ['machines', 'projects', 'agentConfigs', 'defaultAgentConfigId', 'apps', 'bindings']),
     addBinding: (fields, chat) => addBinding(this.feishu, fields, chat),
   };
-  private ordered = () => routes(this.data.topics);
+  private ordered = () => routes(this.data.topics, this.residents);
   private binding = (id: string) => this.feishu.data.bindings.find((b) => b.id === id);
   readonly schedules: import('../schedules/storage.ts').Store = (() => {
     const view = this.view(
@@ -99,6 +104,7 @@ export class Store extends JsonStore<State> {
       routes: this.ordered,
       binding: this.binding,
       ownerChats: (app) => ownerChats(this.feishu.data.bindings, app),
+      isResident: (id) => this.residents.has(id),
       routing: new ScheduleRouting(view, this.ordered),
     };
   })();

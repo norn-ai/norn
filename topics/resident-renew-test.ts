@@ -19,7 +19,7 @@ const opening = '[Bridge] 这是今天新的会话。\n\n在等所有者处理�
 const handoffText = '王五在等周报的数据。';
 
 // The record of the resident of fixture f.
-const residentOf = (f: Fixture) => f.store.data.topics.find((t) => t.resident)!;
+const residentOf = (f: Fixture) => f.store.data.topics.find((t) => f.store.residents.has(t.id))!;
 
 // The model that the latest agent of fixture f was started with.
 const launchedModel = (f: Fixture) => (f.launched.at(-1)![1] as { model?: string }).model;
@@ -310,7 +310,7 @@ test('the handoff of the day before, which the migration carried from the inbox 
     // gave it, waits in the carry of the open topic, which gives it to the session as the control plane starts.
     await f.restart(() => {
       const store = new Store(f.dir);
-      store.data.topics.find((t) => t.resident)!.carry = [{ id: 'handoff:t-old', text: handoffText }];
+      store.data.topics.find((t) => store.residents.has(t.id))!.carry = [{ id: 'handoff:t-old', text: handoffText }];
       store.save();
     });
     // The control plane stops again while the handoff waits in the session for the agent, which still works.

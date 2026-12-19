@@ -4,6 +4,8 @@
 
 设置和开关见 `POST /api/bindings/save` 的 `resident` 字段（`{projectId, agentConfigId}`，传 `null` 关闭）。旧状态里的绑定没有这个字段，视为没有开启，不需要迁移。
 
+常驻 Agent 的运行状态按话题 ID 保存在 `residentSessions`。重启后仍按原来的时间重试启动或完成交接，交接中的输出仍然隐藏。最近 500 条已发消息的 ID 和当前引用的消息也保存在这里。管理台话题列表只显示是否为常驻 Agent（`resident: true`）。解绑后，清理话题时一并删除运行状态。
+
 ## 会话
 
 常驻 Agent 在 Bridge 里仍然是一种话题（话题记录带 `resident` 字段），起 Agent、投递消息、COT、`/stop` 沿用话题的那一套，见 [话题](topics.md)。每个开启了常驻 Agent 的私聊只有一个这样的话题和一个会话（`topics/resident-sessions.ts` 的 `ResidentSessions`，标题是「常驻 Agent」），不再每天一个：会话长期开着，每天 04:00 换一次新的上下文（见下面的「每天换新的上下文」），话题和会话的 ID 都不变。以前每天一个话题，管理台里的常驻 Agent 不再每天多出一项；以前每天的话题留作结束的记录。
