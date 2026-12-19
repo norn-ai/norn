@@ -104,7 +104,7 @@ function makeTopic(): Topic {
 // A fixture whose caller, owner channel and Feishu cards are fakes, over a real task core on :memory:. respond replaces the owner channel's answers.
 function fixture(
   options: {
-    caller?: Deps['topics']['callerTopic'];
+    caller?: Deps['topics']['callerId'];
     owner?: Machine | null;
     channel?: string;
     ownerError?: Error;
@@ -143,8 +143,7 @@ function fixture(
     if (method === 'ownerDocAccess') return { docs: [doc] };
     throw Error('未预料的调用：' + method);
   };
-  const caller = options.caller ?? (() => topic),
-    queue: Deps['topics']['queue'] = <T>(_t: Topic, task: () => T | Promise<T>) => Promise.resolve(task());
+  const caller = options.caller ?? (() => topic.id);
   const call = fakeCall(async (machine, method, params) => {
     calls.push({ machine, method, params });
     return handler(method, params);
@@ -177,8 +176,9 @@ function fixture(
   });
   const judgments = new Judgments(path.join(dir, 'tasks.db'));
   // The topic's task is made when something first needs it, as Topics.task does.
-  const task: Deps['topics']['task'] = (t) => {
-    return store.links.ensureFor(t.id, t.task?.content || t.title, tasks);
+  const withTask: Deps['topics']['withTask'] = (id, run) => {
+    const t = store.data.topics.find((t) => t.id === id)!;
+    return run(store.links.ensureFor(t.id, t.task?.content || t.title, tasks), { title: t.title, opener: t.opener });
   };
   // What the agent of a topic is told waits for it as an input of its session, under the id that the caller gives it (see Topics.tell).
   const tellDraft: Deps['topics']['tellDraft'] = async (topic, { id, text }) => {
@@ -189,9 +189,8 @@ function fixture(
     judgments,
     ...(options.judge && { judge: { timeoutMs: 300000 } }),
     topics: {
-      callerTopic: caller,
-      queue,
-      task,
+      callerId: caller,
+      withTask,
       postFor,
       tellDraft,
       openedByOwner: () => !options.memberOpened,

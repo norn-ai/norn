@@ -29,7 +29,7 @@ import type { CardActionResponse } from '@larksuite/channel';
 // send on the draft's card in their direct chat with the bot (see Messages.post): what goes out in the owner's name is theirs to decide, and a click reaches Bridge from Feishu,
 // past the agent. The thread shows all this as an observer of the task's journal (thread-cards): the source cards and the draft cards are drawn
 // from the records, and clicks turn into decisions of the core. The requests come through the client of the agent's machine like those of
-// norn schedule, and the topic is that of the agent's pane (see Topics.callerTopic). Every message sent, and every send that failed, is logged as 消息.
+// norn schedule, and the topic is that of the agent's pane (see Topics.callerId). Every message sent, and every send that failed, is logged as 消息.
 // The agent can take back (withdraw) a draft of its topic that still waits for the owner, which ends it as the owner's 不发 does. A draft
 // can carry images and files, which go out after its text, each as a message of its own, and ask for its chat to get access to the docs it
 // links once it is sent; their bytes wait in the outbox (see outbox.ts) until the draft is sent or not sent.
@@ -69,13 +69,13 @@ export type MessageOps = { [K in Op]: { request: MessageRequest; answer: Answers
 // tasks is the task core, whose only sink is that of ownerSink; topics are those of the bindings (see topics.ts); app(id) returns an app or
 // throws; owner() is the machine whose client has the owner channel, null when no machine offers one, and it throws when several do; channel() is
 // the channel's name as it was last announced, which stays while the machine is offline, or null when none ever was; call reaches the client of a machine
-// (see Clients.call); topics.post(topic,{card}) posts a card where a topic talks (its thread, or the main flow of the direct chat for the
+// (see Clients.call); topics.postFor(id,{card}) posts a card where a topic talks (its thread, or the main flow of the direct chat for the
 // resident agent) and resolves to its message id, send(app,chatId,{card}) posts one at the top level of a chat, and
 // updateCard(app,messageId,card) replaces it; outbox keeps the bytes of attachments and the progress of sends, shared with ownerSink; now()
 // is the clock; prefix says whether the text of a draft goes out behind the agent prefix (see agentPrefixFrom).
 type Deps = {
   tasks: Tasks;
-  topics: Pick<Topics, 'callerTopic' | 'queue' | 'task' | 'openedByOwner' | 'postFor' | 'tellDraft'>;
+  topics: Pick<Topics, 'callerId' | 'withTask' | 'openedByOwner' | 'postFor' | 'tellDraft'>;
   judgments: Judgments;
   judge?: { timeoutMs: number };
   app: (id: string) => App;
@@ -247,26 +247,27 @@ export class Messages {
   }
   // Request op of caller, done for the topic of its agent. Resolves to what the agent reads, and rejects with what to tell it.
   async call(caller: Caller, op: Op, request: Record<string, unknown>): Promise<Answers[Op]> {
-    const t = this.deps.topics.callerTopic(caller, 'norn message');
+    const id = this.deps.topics.callerId(caller, 'norn message');
     const owner = this.deps.owner();
     if (!owner) throw Error(`${noChannel}：请所有者在一台机器的客户端配置里加上 ownerChannel`);
     // One operation at a time in a topic also keeps its task from being made twice.
-    switch (op) {
-      case 'attach':
-        return this.deps.topics.queue(t, () => this.attach(t, request as MessageRequest, owner));
-      case 'reply':
-        return this.deps.topics.queue(t, () => this.reply(t, request as MessageRequest));
-      case 'send':
-        return this.deps.topics.queue(t, () => this.send(t, request as MessageRequest, owner));
-      case 'withdraw':
-        return this.deps.topics.queue(t, () => this.withdraw(t, request as MessageRequest));
-    }
+    return this.deps.topics.withTask<Answers[Op]>(id, (task, t) => {
+      switch (op) {
+        case 'attach':
+          return this.attach(task, request as MessageRequest, owner);
+        case 'reply':
+          return this.reply(task, t, request as MessageRequest);
+        case 'send':
+          return this.send(task, t, request as MessageRequest, owner);
+        case 'withdraw':
+          return this.withdraw(task, request as MessageRequest);
+      }
+    });
   }
-  // Brings message messageId into the task of topic t: reads it through the owner's channel and adds it as an input, whose ref is its id. The
+  // Brings message messageId into the task: reads it through the owner's channel and adds it as an input, whose ref is its id. The
   // core returns the same input for a message that is already one; its source card is drawn from the journal.
-  async attach(t: Topic, request: MessageRequest, owner: Machine): Promise<Answers['attach']> {
-    const task = this.deps.topics.task(t),
-      messageId = this.id(request.messageId, '消息');
+  async attach(task: string, request: MessageRequest, owner: Machine): Promise<Answers['attach']> {
+    const messageId = this.id(request.messageId, '消息');
     let m: OwnerMessage;
     try {
       m = await this.deps.call(owner, 'ownerMessage', { messageId });
@@ -278,9 +279,12 @@ export class Messages {
     return { input };
   }
   // Drafts a reply to input messageId of the task of topic t, in the chat of that message, and inside its thread when it is a reply in one.
-  async reply(t: Topic, request: MessageRequest): Promise<Answers['reply']> {
-    const task = this.deps.topics.task(t),
-      messageId = this.id(request.messageId, '消息'),
+  async reply(
+    task: string,
+    t: Readonly<Pick<Topic, 'title' | 'opener'>>,
+    request: MessageRequest,
+  ): Promise<Answers['reply']> {
+    const messageId = this.id(request.messageId, '消息'),
       quoted = this.quoted(task, messageId);
     if (!quoted) throw Error('这条消息不在本话题的来源里，先用 attach 放进来');
     const { chatId, chatName, chatType, inThread } = quoted;
@@ -296,9 +300,13 @@ export class Messages {
     return { delivery, ...this.heldNote(t) };
   }
   // Drafts a message to chat chatId, which it reads through the owner's channel.
-  async send(t: Topic, request: MessageRequest, owner: Machine): Promise<Answers['send']> {
-    const task = this.deps.topics.task(t),
-      chatId = this.id(request.chatId, '聊天'),
+  async send(
+    task: string,
+    t: Readonly<Pick<Topic, 'title' | 'opener'>>,
+    request: MessageRequest,
+    owner: Machine,
+  ): Promise<Answers['send']> {
+    const chatId = this.id(request.chatId, '聊天'),
       { files, ...body } = this.checked(request);
     let chat;
     try {
@@ -308,12 +316,11 @@ export class Messages {
     }
     return { delivery: await this.draft(task, chat, body, t.title, files), ...this.heldNote(t) };
   }
-  // Takes back draft draftId of the task of topic t while it waits for the owner and the owner is not changing its text. Its card is redrawn
+  // Takes back draft draftId of the task while it waits for the owner and the owner is not changing its text. Its card is redrawn
   // from the journal, which records the decision as withdrawn. A draft that was sent, is being sent, failed after the owner's 发送, or was not
   // sent is refused with what the agent can do instead.
-  async withdraw(t: Topic, request: MessageRequest): Promise<Answers['withdraw']> {
-    const task = this.deps.topics.task(t),
-      id = this.id(request.draftId, '草稿');
+  async withdraw(task: string, request: MessageRequest): Promise<Answers['withdraw']> {
+    const id = this.id(request.draftId, '草稿');
     const found = this.deps.tasks
       .get(task)
       .deliveries.filter((d) => 'sink' in d.target && d.target.sink === sinkName && d.id.startsWith(id));

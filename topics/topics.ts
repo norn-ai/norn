@@ -955,6 +955,17 @@ export class Topics {
     return t;
   }
 
+  callerId(caller: Pick<Caller, 'labels'>, command: string) {
+    return this.callerTopic(caller, command).id;
+  }
+
+  // Resolve the task inside the queue so a preceding adoption is visible to the command.
+  async withTask<T>(id: string, run: (taskId: string, topic: Readonly<Pick<Topic, 'title' | 'opener'>>) => Promise<T>) {
+    const t = this.find(id);
+    if (!t) throw Error('话题不存在');
+    return this.queue(t, () => run(this.task(t), { title: t.title, ...(t.opener && { opener: { ...t.opener } }) }));
+  }
+
   // Where the agent of caller works while an open topic holds it (see topicOf and TopicPlace). A message of the thread came when the task of
   // the topic recorded it as an input.
   placeOf(caller: Pick<Caller, 'labels'>): TopicPlace | undefined {

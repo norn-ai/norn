@@ -267,3 +267,19 @@ test('where the agent of a topic works, as the commands of agents read it: the t
     f.close();
   }
 });
+
+test('a queued message command sees the adopted task and cannot change the topic through its routing facts', async (t) => {
+  const f = await readyTopic();
+  t.after(() => f.close());
+  const adopted = f.tasks.create('continued').id;
+  const change = f.topics.queue(f.t, () => f.store.links.link(f.t.id, adopted));
+  const title = f.t.title;
+  const command = f.topics.withTask(f.t.id, async (id, facts) => {
+    assert.equal(facts.title, title);
+    Reflect.set(facts, 'title', 'changed');
+    return id;
+  });
+  await change;
+  assert.equal(await command, adopted);
+  assert.equal(f.t.title, title);
+});
