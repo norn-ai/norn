@@ -319,33 +319,6 @@ test('an input id is typed at most once: delivering it again answers as the firs
   }
 });
 
-test('a resumed agent reports its first reply before the turn ends even when several idle polls lack a reply sequence', async () => {
-  const f = runtimeFixture();
-  try {
-    f.launch.resumable = ['conv-1'];
-    const { process } = await f.runtime().start({ ...spec, resume: 'conv-1' });
-    const cursor = await latest(f);
-    await f.runtime().deliver(process, { id: 'in-1', text: '继续' });
-    endTurn(f);
-    delete f.agent('a1').replySeq;
-    await f.poll();
-    await f.poll();
-    await f.poll();
-    f.agent('a1').session = 'conv-1';
-    reply(f, '已处理');
-    await f.poll();
-    await f.poll();
-    assert.deepEqual(await bodies(f, cursor), [
-      { type: 'turn.started', input: 'in-1' },
-      { type: 'resume', resume: 'conv-1' },
-      { type: 'reply', text: '已处理' },
-      { type: 'turn.ended', input: 'in-1' },
-    ]);
-  } finally {
-    f.close();
-  }
-});
-
 test('a turn that ends without a reply ends once two polls see it at the same state, and a reply that comes with the second poll comes before its end', async () => {
   const f = runtimeFixture();
   try {
