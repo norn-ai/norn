@@ -1,13 +1,16 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
 import type { ConsoleState, RuntimeStatus } from '../../server/console-state.ts';
 import type { Machine } from '../../machines/contracts.ts';
 import type { Skill } from '../../skill-platform/contracts.ts';
+import type { ConsoleTopic } from '../../topics/console-topics.ts';
+import type { ConsoleTopicDetail } from '../../topics/topic-detail.ts';
 import { topicExamples } from '../../testing/topic-examples.ts';
 import { App } from './App.tsx';
 import { assign } from './location.ts';
 import { base64, bodyOf, callsTo, deferred, reply, sampleState, stubFetch } from './test/fixtures.ts';
+import { useBridge } from './useBridge.ts';
 
 // Navigation is replaced; reading and clearing the query string run against jsdom's real history.
 vi.mock('./location.ts', async (importOriginal) => ({
@@ -1325,9 +1328,11 @@ test('sessions page keeps task status independent from session status', async ()
   // Open session with achieved task: session badge is 运行中, task badge is 已完成.
   expect(await within(detail()).findByText('评审改动')).toBeTruthy();
   expect(headerBadge().textContent).toBe('运行中');
-  expect(headerBadge().className).toBe('badge');
+  expect(headerBadge().classList.contains('badge')).toBe(true);
+  expect(['warn', 'error', 'neutral'].some((c) => headerBadge().classList.contains(c))).toBe(false);
   expect(taskBadge().textContent).toBe('已完成');
-  expect(taskBadge().className).toBe('badge');
+  expect(taskBadge().classList.contains('badge')).toBe(true);
+  expect(['warn', 'error', 'neutral'].some((c) => taskBadge().classList.contains(c))).toBe(false);
 
   // Switch to 全部 and open the closed session with an open task: session badge is 已结束, task badge is 进行中.
   await user.click(screen.getByRole('button', { name: '全部' }));
@@ -1364,9 +1369,52 @@ test('sessions page shows no task badge and creates no task when opening a topic
     expect(taskSection().querySelector('.badge')).toBeNull();
   }
 
-  // Opening topic details only performs read-only GET requests (no POST body to create a task).
-  const writeCalls = fetch.mock.calls.filter(([, init]) => init?.body !== undefined);
-  expect(writeCalls).toEqual([]);
+  // Opening topic details only performs read-only GET requests and never sends a write request to create a task.
+  const nonGetCalls = fetch.mock.calls.filter(([, init]) => (init?.method ?? 'GET').toUpperCase() !== 'GET');
+  expect(nonGetCalls).toEqual([]);
+});
+
+test('useBridge preserves topic.resident across reloads independently of binding configuration', async () => {
+  const state = sampleState();
+  // Explicitly omit resident from bindings so this test verifies ConsoleTopic.resident directly.
+  state.bindings = [
+    {
+      id: 'b1',
+      name: '示例私聊',
+      appId: 'app-1',
+      chatId: 'oc_chat1',
+      chatType: 'p2p',
+      requireMention: false,
+      enabled: true,
+    },
+  ];
+  state.topics = topicExamples.map((e) => e.topic);
+  const fetch = stubFetch({ '/api/state': () => state });
+
+  const assertResidentFlags = (topics: ConsoleTopic[]) => {
+    const resident = topics.find((t) => t.id === 'resident');
+    expect(resident?.resident).toBe(true);
+    for (const topic of topics.filter((t) => t.id !== 'resident')) {
+      expect(topic.resident).toBeUndefined();
+    }
+  };
+
+  const first = renderHook(() => useBridge());
+  await waitFor(() => expect(first.result.current.state.topics).toHaveLength(topicExamples.length));
+  assertResidentFlags(first.result.current.state.topics);
+
+  // Explicit refresh reloads /api/state and keeps the resident flag only on the resident topic.
+  await act(() => first.result.current.refresh());
+  expect(callsTo(fetch, '/api/state')).toBeGreaterThanOrEqual(2);
+  assertResidentFlags(first.result.current.state.topics);
+
+  // A fresh mount after reload preserves the same topic.resident flags.
+  first.unmount();
+  const second = renderHook(() => useBridge());
+  await waitFor(() => expect(second.result.current.state.topics).toHaveLength(topicExamples.length));
+  expect(callsTo(fetch, '/api/state')).toBeGreaterThanOrEqual(3);
+  assertResidentFlags(second.result.current.state.topics);
+  second.unmount();
 });
 
 test('task goals and resident displays survive reloading state and detail', async () => {
@@ -1425,6 +1473,13 @@ test('task goals and resident displays survive reloading state and detail', asyn
   expect(callsTo(fetch, '/api/state')).toBeGreaterThan(stateCallsBeforeReload);
   expect(callsTo(fetch, '/api/topics/detail?id=first')).toBeGreaterThan(detailCallsBeforeReload);
 });
+
+// Compile-time guard: moved plugin-private fields must never reappear on ConsoleTopic or ConsoleTopicDetail, even as optional properties.
+type AssertNever<T extends never> = T;
+type PrivateKeys =
+  'taskId' | 'endReport' | 'proposal' | 'ownerNotices' | 'deliveryCards' | 'cardCopies' | 'cardsInOwnerChat';
+type _ConsoleTopicNoPrivateKeys = AssertNever<Extract<keyof ConsoleTopic, PrivateKeys>>;
+type _ConsoleTopicDetailNoPrivateKeys = AssertNever<Extract<keyof ConsoleTopicDetail, PrivateKeys>>;
 
 test('sessions page renders all topic examples without plugin-private fields', async () => {
   const privateFields = [

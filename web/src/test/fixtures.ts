@@ -15,15 +15,17 @@ export function reply(body: unknown, status = 200) {
 // Exact URL matches win; otherwise the path without query string is checked.
 // callApi always passes an init, with the JSON body of a POST.
 export function stubFetch(routes: { [url: string]: unknown }) {
-  const fetch = vi.fn<(url: string, init: { body?: string }) => Promise<unknown>>(async (url, init = {}) => {
-    const route = routes[url] ?? routes[url.split('?')[0]];
-    if (route === undefined) return reply({ error: '接口不存在' }, 404);
-    const body: unknown = init.body === undefined ? undefined : JSON.parse(init.body);
-    // as: each test writes what its routes read of the body and what they answer, a body or something with json() like a reply().
-    const result = (typeof route === 'function' ? await route(body, url) : route) as
-      { json?: unknown } | null | undefined;
-    return typeof result?.json === 'function' ? result : reply(result);
-  });
+  const fetch = vi.fn<(url: string, init: { method?: string; body?: string }) => Promise<unknown>>(
+    async (url, init = {}) => {
+      const route = routes[url] ?? routes[url.split('?')[0]];
+      if (route === undefined) return reply({ error: '接口不存在' }, 404);
+      const body: unknown = init.body === undefined ? undefined : JSON.parse(init.body);
+      // as: each test writes what its routes read of the body and what they answer, a body or something with json() like a reply().
+      const result = (typeof route === 'function' ? await route(body, url) : route) as
+        { json?: unknown } | null | undefined;
+      return typeof result?.json === 'function' ? result : reply(result);
+    },
+  );
   vi.stubGlobal('fetch', fetch);
   return fetch;
 }
