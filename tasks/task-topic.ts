@@ -1,10 +1,69 @@
-import type { Topic } from '../topics/contracts.ts';
-// The latest of topics by createdAt; of equal times, the one that comes later in the list.
-export function latest(topics: Topic[]): Topic | undefined {
-  let last: Topic | undefined;
-  for (const t of topics) if (!last || t.createdAt >= last.createdAt) last = t;
-  return last;
+import type { SessionReport } from '../sessions/session-types.ts';
+import type { Tasks } from './task-core.ts';
+import type { Store } from './storage.ts';
+
+export type TopicTask = { topicId: string; taskId?: string; endReport?: SessionReport };
+
+// These associations outlive a session. Several Feishu threads can continue the same task.
+export class TopicTasks {
+  #store: Store;
+  #exists: (id: string) => boolean;
+  constructor(store: Store, exists: (id: string) => boolean) {
+    this.#store = store;
+    this.#exists = exists;
+  }
+  #find(topicId: string) {
+    return this.#store.data.topicTasks.find((row) => row.topicId === topicId);
+  }
+  #row(topicId: string) {
+    if (!this.#exists(topicId)) throw Error('话题不存在');
+    const present = this.#find(topicId);
+    if (present) return present;
+    const row: TopicTask = { topicId };
+    this.#store.data.topicTasks.push(row);
+    return row;
+  }
+  idFor(topicId: string) {
+    return this.#find(topicId)?.taskId;
+  }
+  holders(taskId: string) {
+    return new Set(this.#store.data.topicTasks.filter((row) => row.taskId === taskId).map((row) => row.topicId));
+  }
+  viewFor(topicId: string, tasks: Pick<Tasks, 'get'>) {
+    const id = this.idFor(topicId);
+    return id ? tasks.get(id) : undefined;
+  }
+  ensureFor(topicId: string, goal: string, tasks: Tasks) {
+    const id = this.idFor(topicId);
+    if (id) return id;
+    if (!this.#exists(topicId)) throw Error('话题不存在');
+    const created = tasks.create(goal).id;
+    this.link(topicId, created);
+    this.#store.save();
+    return created;
+  }
+  // Adoption commits the association with its change to the topic.
+  link(topicId: string, taskId: string) {
+    this.#row(topicId).taskId = taskId;
+  }
+  reportFor(topicId: string, report: SessionReport) {
+    if (!this.#exists(topicId)) return;
+    this.#row(topicId).endReport = report;
+    this.#store.save();
+  }
+  hasReport(topicId: string) {
+    return this.#find(topicId)?.endReport !== undefined;
+  }
+  takeReport(topicId: string) {
+    const row = this.#find(topicId);
+    if (!row?.endReport) return;
+    const report = row.endReport;
+    delete row.endReport;
+    if (!row.taskId) this.forgetTopic(topicId);
+    this.#store.save();
+    return report;
+  }
+  forgetTopic(topicId: string) {
+    this.#store.data.topicTasks = this.#store.data.topicTasks.filter((row) => row.topicId !== topicId);
+  }
 }
-// The topic of task id among topics: the latest one that holds it. Several topics hold one task when a later topic adopted the same agent
-// session as an earlier one (see Adoption.adopt), and the thread that the owner is in now is the latest.
-export const topicOfTask = (topics: readonly Topic[], id: string) => latest(topics.filter((t) => t.taskId === id));

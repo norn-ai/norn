@@ -14,7 +14,7 @@ function otherTopic(f: Fixture, like: Topic, fields: Partial<Topic>) {
   const topic: Topic = {
     ...like,
     openedBy: undefined,
-    taskId: undefined,
+
     session: undefined,
     state: 'closed',
     ...fields,
@@ -100,8 +100,9 @@ test('what the owner waits on at the start of a new context leaves out ended top
     const mine = await residentWithOpenedTopic(f);
     f.store.data.bindings.push({ ...route, id: 'geo', name: 'GEO 群', chatId: 'oc_geo' });
     otherTopic(f, mine, { id: 'g1', bindingId: 'geo', chatId: 'oc_geo', title: '群里的话题' });
-    const ended = otherTopic(f, mine, { id: 'e1', title: '做完的事', taskId: f.tasks.create('做完的事').id });
-    f.tasks.end(ended.taskId!, 'achieved', '做完了');
+    const ended = otherTopic(f, mine, { id: 'e1', title: '做完的事' });
+    f.store.links.link(ended.id, f.tasks.create('做完的事').id);
+    f.tasks.end(f.store.links.idFor(ended.id)!, 'achieved', '做完了');
     await f.tasks.settled();
     const prompt = await newContext(f);
     assert.deepEqual(waitedOn(prompt), [

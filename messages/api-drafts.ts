@@ -1,6 +1,6 @@
 import { publicText } from '../store/core.ts';
 import { sinkName } from './messages.ts';
-import { topicOfTask } from '../tasks/task-topic.ts';
+import { latestForTask } from '../topics/task-routing.ts';
 import type { Store } from './storage.ts';
 import type { Messages } from './messages.ts';
 import type { Tasks } from '../tasks/task-core.ts';
@@ -69,7 +69,7 @@ export class ApiDrafts {
   }
 
   topicOf(task: string): Topic {
-    const topic = topicOfTask(this.store.data.topics, task);
+    const topic = latestForTask(this.store.data.topics, this.store.links, task);
     return { id: topic?.id ?? '', title: topic?.title ?? '' };
   }
 

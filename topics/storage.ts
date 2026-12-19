@@ -18,6 +18,8 @@ export type Store = View<
     bindings: readonly Readonly<Binding>[];
   }
 > & {
+  links: import('../tasks/task-topic.ts').TopicTasks;
+  forgetTopic(id: string): void;
   addBinding(
     fields: import('../feishu/platform.ts').BindingFields,
     chat: Pick<Binding, 'appId' | 'chatId' | 'chatType'>,

@@ -270,8 +270,8 @@ test('submitting an agent claims it, links the topic to its machine and referenc
     assert.deepEqual(f.pick('om_bot_1', claudeChoice), { toast: { type: 'info', content: '正在接管' } });
     await f.settled();
     const t = f.topic('om_cmd')!,
-      { id, createdAt, messageIds, taskId, session, ...rest } = t;
-    assert.equal(f.tasks.get(taskId!).goal, '接管 · 示例重构');
+      { id, createdAt, messageIds, session, ...rest } = t;
+    assert.equal(f.tasks.get(f.store.links.idFor(t.id)!).goal, '接管 · 示例重构');
     // The first session of a topic carries the topic's id, and the agent's directory is not the topic's workspace.
     assert.equal(session, id);
     assert.deepEqual(rest, {
@@ -941,11 +941,13 @@ test("adopting an agent session that an earlier topic adopted continues that top
   const f = await adopting();
   try {
     const one = await adoptTopic(f, 'om_cmd', claudeChoice),
-      task = one!.taskId!;
+      task = f.store.links.idFor(one!.id)!;
     assert.ok(task);
     const before = f.tasks.list().length,
       two = await readopt(f, 'om_cmd', 'om_cmd2');
-    assert.deepEqual([two!.state, two!.taskId], ['open', task]);
+    two!.createdAt = one!.createdAt;
+    assert.deepEqual([two!.state, f.store.links.idFor(two!.id)], ['open', task]);
+    assert.deepEqual(f.store.links.holders(task), new Set([one!.id, two!.id]));
     assert.equal(f.tasks.list().length, before);
     f.replies.length = 0;
     const o = f.tasks.addOutput(task, { text: '新进展' });
@@ -955,7 +957,7 @@ test("adopting an agent session that an earlier topic adopted continues that top
       f.replies.map((r) => r[2]),
       ['om_cmd2'],
     );
-    assert.equal(new Store(f.dir).data.topics.find((x) => x.id === two!.id)!.taskId, task);
+    assert.equal(new Store(f.dir).links.idFor(two!.id), task);
   } finally {
     f.close();
   }
@@ -964,22 +966,22 @@ test('an agent session whose earlier task has ended, that no earlier topic adopt
   const f = await adopting();
   try {
     const one = await adoptTopic(f, 'om_cmd', claudeChoice);
-    f.tasks.end(one!.taskId!, 'achieved', '好了');
+    f.tasks.end(f.store.links.idFor(one!.id)!, 'achieved', '好了');
     const ended = await readopt(f, 'om_cmd', 'om_cmd2');
-    assert.notEqual(ended!.taskId, one!.taskId);
-    assert.equal(f.tasks.get(ended!.taskId!).state, 'open');
+    assert.notEqual(f.store.links.idFor(ended!.id), f.store.links.idFor(one!.id));
+    assert.equal(f.tasks.get(f.store.links.idFor(ended!.id)!).state, 'open');
     // The latest topic of the session decides: its task is open, the first topic's ended one is not looked at.
     const third = await readopt(f, 'om_cmd2', 'om_cmd3');
-    assert.equal(third!.taskId, ended!.taskId);
+    assert.equal(f.store.links.idFor(third!.id), f.store.links.idFor(ended!.id));
     const agent = f.rt.agents.find((a) => a.ref === 'w2:p1')!;
     agent.session = 's-new';
     const other = await readopt(f, 'om_cmd3', 'om_cmd4', { ...claudeChoice, session: 's-new' });
-    assert.notEqual(other!.taskId, third!.taskId);
+    assert.notEqual(f.store.links.idFor(other!.id), f.store.links.idFor(third!.id));
     const codex = await adoptTopic(f, 'om_cmd5', codexChoice);
     await f.send({ messageId: 'om_c1', rootId: 'om_cmd5', content: 'hi' });
-    assert.ok(codex!.taskId);
+    assert.ok(f.store.links.idFor(codex!.id));
     const again = await readopt(f, 'om_cmd5', 'om_cmd6', codexChoice);
-    assert.notEqual(again!.taskId, codex!.taskId);
+    assert.notEqual(f.store.links.idFor(again!.id), f.store.links.idFor(codex!.id));
   } finally {
     f.close();
   }

@@ -87,7 +87,7 @@ export class TopicEvents {
         if (event.reason === 'exited') await this.#finish(t);
         return this.#failed(t, event.inputs, event.reason);
       case 'ended':
-        return topics.update(t, { endReport: { achieved: event.achieved, summary: event.summary } });
+        return this.#store.links.reportFor(t.id, { achieved: event.achieved, summary: event.summary });
       case 'resume.failed':
         return topics.notify(t, resumeFailedLine);
       case 'renewed':
@@ -248,10 +248,9 @@ export class TopicEvents {
   // the task of the topic ends so, by the latest report of the turn. A task that cannot end, as when a draft became pending meanwhile, stays
   // open, and the thread says why.
   async #finish(t: Topic) {
-    const report = t.endReport;
+    const report = this.#store.links.takeReport(t.id);
     if (!report) return;
-    delete t.endReport;
-    this.#store.save();
+
     const tasks = this.#topics.tasks;
     const task = this.#topics.task(t);
     if (tasks.get(task).state !== 'open') return;

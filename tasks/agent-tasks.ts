@@ -20,6 +20,7 @@ import type { OpenedTopic } from '../topics/opened-topics.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { TopicViews } from '../topics/topic-views.ts';
 import type { Adoption } from '../topics/adoption.ts';
+import { unsettled } from './task-core.ts';
 import type { Tasks } from './task-core.ts';
 import type { ScheduleRun, Schedules } from '../schedules/schedules.ts';
 import type { Sessions } from '../sessions/sessions.ts';
@@ -229,7 +230,7 @@ export class AgentTasks {
     const task = this.deps.topics.task(t),
       view = this.deps.tasks.get(task);
     if (view.state !== 'open') throw Error('任务已经结束，不用再结束');
-    if (outcome === 'achieved' && view.deliveries.some((d) => d.state === 'awaiting' || d.state === 'sending'))
+    if (outcome === 'achieved' && view.deliveries.some(unsettled))
       throw Error('还有草稿在等所有者确认：等所有者处理完再以 achieved 结束，或者所有者说不要了就用 dropped');
     await this.report(t.session!, outcome, reason);
     return { task, outcome, reason };

@@ -103,7 +103,7 @@ test('a direct chat with the resident agent on gives its top-level messages to o
     assert.deepEqual(f.naming, []);
     // Both messages wait for the start, and reach the agent after the opening in the order they came in.
     assert.equal(promptsOf(f).join('\n\n'), [opening, '帮我看看今天的日程', '再问一件事'].join('\n\n'));
-    assert.equal(f.tasks.get(t.taskId!).goal, '常驻 Agent');
+    assert.equal(f.tasks.get(f.store.links.idFor(t.id)!).goal, '常驻 Agent');
   } finally {
     f.close();
   }
@@ -371,7 +371,7 @@ test('the opening of a new context says what waits on the owner and what the own
         title: '修登录',
         resident: undefined,
         session: undefined,
-        taskId: f.tasks.create('修登录').id,
+
         cards: [{ request: '1', messageId: 'om_card', title: '权限确认 · Bash' }],
       },
       {
@@ -382,9 +382,10 @@ test('the opening of a new context says what waits on the owner and what the own
         resident: undefined,
         session: undefined,
         state: 'closed',
-        taskId: f.tasks.create('整理周报').id,
       },
     );
+    f.store.links.link('t-login', f.tasks.create('修登录').id);
+    f.store.links.link('t-gone', f.tasks.create('整理周报').id);
     await askForHandoff(f);
     await finishTurn(f, refOf(f, resident), '没有要交接的事。');
     const [first] = promptsTo(f, refOf(f, resident));

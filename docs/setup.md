@@ -357,7 +357,7 @@ Bridge 在飞书里发的消息都是卡片：
 
 状态文件各集合的结构由负责写入的模块定义，管理台也从这些模块的 `contracts.ts` 读取类型。机器与待送达的通知归 `machines/`，项目、Agent 配置和默认配置归 `capabilities/`，应用和绑定归 `feishu/`，话题、定时任务、后台会话和 skill 索引分别归 `topics/`、`schedules/`、`asks/` 和 `skill-platform/`。日志由 `store/core.ts` 脱敏并保留最近 200 条。
 
-`server/storage.ts` 将各模块的初始集合和可选的默认配置 ID 组成一份快照。各模块只写自己的集合，其他模块通过只读视图查询。替换数组后，各视图都能读到新数组。跨模块的检查和写入由入口用同步回调协调，保存时用临时文件替换整个 `state.json`。这次拆分保留原有字段和集合，回滚到拆分前的版本无需恢复备份。
+`server/storage.ts` 将各模块的初始集合和可选的默认配置 ID 组成一份快照。各模块只写自己的集合，其他模块通过只读视图查询。替换数组后，各视图都能读到新数组。跨模块的检查和写入由入口用同步回调协调，保存时用临时文件替换整个 `state.json`。迁移后的文件不能直接交给旧版本，回滚须恢复完整备份，见 [发布版](releases.md)。
 
 控制面和客户端之间的请求定义在 `machines/link.ts`，管理台读的 `/api/state` 定义在 `server/console-state.ts`，两端都从这里导入。管理台为 React + Vite(`web/`)，构建产物为同源 JS/CSS，满足服务端 CSP（不允许内联脚本、内联样式与外部资源）。
 
@@ -368,6 +368,8 @@ Bridge 在飞书里发的消息都是卡片：
 头像只接受 https、1 MB 以内、类型为 `image/png`、`image/jpeg`、`image/gif` 或 `image/webp` 的响应（不接受 SVG，因为 SVG 可以携带脚本，而头像与控制台同源），保存在状态目录的 `avatars/` 下，由需要登录的 `/api/apps/avatar` 提供；下载失败只记录日志，保留旧头像，不影响连接。删除应用时一并删除头像。
 
 状态目录（按发布版安装的控制面是 `~/apps/norn/state`，从检出目录运行时是其中的 `state/`，`BRIDGE_STATE` 可以另外指定）保存机器、应用、项目、Agent 配置、默认的 Agent 配置、绑定、话题、定时任务（见 [自动化任务](automation.md)的「存储」，包括任务文字）、后台会话（`state.json` 的 `asks`：`norn task ask` 不写聊天的请求的记录，请求的文字只留到会话收下它为止；会话本身在 `tasks.db` 里，见 [任务](tasks.md) 的「后台会话」和 [会话层](sessions.md) 的「记录和重启」）、skill(`skills/` 下的文件和状态文件里的索引，见 [Skill 平台](skills.md)的「存储」)、各飞书应用最近 8 小时收到的消息 ID（`tasks.db`，见上面「飞书应用」）、连接日志和机器人头像。
+
+任务插件在 `topicTasks` 中按话题 ID 保存任务 ID 和待生效的结束报告。两者都没有时不需要记录。
 
 话题只保存（字段见 `topics/contracts.ts` 的 `Topic`）：
 
@@ -382,7 +384,7 @@ Bridge 在飞书里发的消息都是卡片：
 - 写过附件的话题的附件目录（`attachmentDir`，绝对路径，删除后去掉；接管来的 Agent 结束时 Bridge 已经问不到它的工作目录，所以记下来）；
 - 经接口开的话题的幂等键 `openKey`（请求带了 `key` 时）；
 - 开话题的人（`opener`）、开它的话题或后台会话（`openedBy`），以及跟着它的会话（`subscribers`：开它的 Agent 的会话，问它的 Agent 的会话，和各自订阅的事件类型）；
-- 话题还在启动、会话没开好时存着的消息（`pending`），和 Agent 用 `norn task end` 报告、还没到这一轮结束的结果（`endReport`）；
+- 话题还在启动、会话没开好时存着的消息（`pending`）；
 - 话题的项目、Agent 配置、分支、工作目录（`cwd`）、是否已经路由（`routed`）、工作目录是否已经删除（`swept`），接管了定时任务运行的话题还记着那次运行的工作目录 ID（`workspace`）；
 - 话题开始时的根消息 `task`（文字和附件的描述，路由时读它），和最近读到的话题消息的时间（`contextAt`）；
 - 等待确认的定时任务卡片 `proposal`（这次提交的 ID、`kind` 为 `add` 或 `update`、修改时的定时任务 ID `scheduleId` 和修改前的时间、时区与任务文字 `before`、卡片上的 `fields`（模式、`into` 的话题、表达式、时区和任务文字）、卡片消息 ID 和过期时间；确认、取消或过期后删除）；

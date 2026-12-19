@@ -1,6 +1,7 @@
 import { topicsWorkspaces, apiWorkspaces } from '../topics/workspaces.ts';
 import { schedulesWorkspaces } from '../schedules/workspaces.ts';
 import { asksWorkspaces } from '../asks/workspaces.ts';
+import { importTopicTasks } from '../tasks/upgrade.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -12,7 +13,7 @@ import type { State } from './storage.ts';
 
 // The migration of the state directory in this release (see docs/releases.md, 「最早能更新上来的发布版」): the control plane refuses a state
 // that a release before norn-ebdfd59e95ee wrote (see refuseOlderState), takes away what the releases before left in the records and no
-// release reads any more (see dropStaleFields), and fills the workspace record of the capability layer once (see workspacesOfState). The
+// release reads any more (see migrateState), and fills the workspace record of the capability layer once (see workspacesOfState). The
 // projects that the releases before projects made of the directories of bindings are asked about once their machine is in (see
 // convertAdopted).
 
@@ -109,17 +110,26 @@ function olderApiRuns(file: string): string[] {
 // (how far they read the events of their sessions, cursor), which the session layer has read for them since, and the conversation that the
 // migration of the topics of minimumRelease dropped (conversationLost), which the thread of the topic was to hear of at its next start; no
 // release reads them any more. Saves once, when there was something to take away; a second run finds nothing.
-export function dropStaleFields(store: Store) {
-  let dropped = false;
+export function migrateState(store: Store) {
+  const data = structuredClone(store.data);
+  const ids = new Set<string>();
+  for (const t of data.topics) {
+    if (typeof t.id !== 'string' || !t.id || ids.has(t.id)) throw Error('话题 ID 缺失或重复：' + t.id);
+    ids.add(t.id);
+  }
+  let dropped = importTopicTasks(data.topics, data.topicTasks);
   const drop = (record: object | undefined, key: string) => {
     if (!record || !Object.hasOwn(record, key)) return;
     delete (record as Record<string, unknown>)[key];
     dropped = true;
   };
-  for (const s of store.data.schedules) drop(s.active, 'cursor');
-  for (const ask of store.data.asks) drop(ask, 'cursor');
-  for (const t of store.data.topics) drop(t, 'conversationLost');
-  if (dropped) store.save();
+  for (const s of data.schedules) drop(s.active, 'cursor');
+  for (const ask of data.asks) drop(ask, 'cursor');
+  for (const t of data.topics) drop(t, 'conversationLost');
+  if (dropped) {
+    Object.assign(store.data, data);
+    store.save();
+  }
 }
 
 // The workspaces that the plugins held before the capability layer recorded them (see Workspaces), which the record starts from once, in

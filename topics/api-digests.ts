@@ -235,12 +235,12 @@ export class ApiDigests {
   }
 
   // Whether the task of topic has ended, achieved or dropped, or its agent reported that it ends with the turn under way (see
-  // Topic.endReport). Its work is done, and a digest would only have the agent spend a turn on something nobody acts on, so the topic is not
+  // TopicTasks.hasReport). Its work is done, and a digest would only have the agent spend a turn on something nobody acts on, so the topic is not
   // live until the owner's next message reopens the task (see Topics.record). A topic without a task, such as an adopted one, has nothing
   // that ended. Nor has the resident agent, whose session is the owner's conversation with it and has no task to end.
   taskEnded(topic: Topic): boolean {
-    if (topic.resident || !topic.taskId) return false;
-    return topic.endReport !== undefined || this.tasks.get(topic.taskId).state !== 'open';
+    if (topic.resident || !this.store.links.idFor(topic.id)) return false;
+    return this.store.links.hasReport(topic.id) || this.store.links.viewFor(topic.id, this.tasks)!.state !== 'open';
   }
 
   // Whether topic's binding lets every member of its chat @ the bot (see takesDigests), judged by the binding's access as it stands now:
@@ -258,7 +258,7 @@ export class ApiDigests {
   // Reads the topic's task without making one for a topic that has none.
   async contextOf(topic: Topic, limits: Limits): Promise<TopicContext> {
     const binding = this.store.data.bindings.find((candidate) => candidate.id === topic.bindingId);
-    const task = topic.taskId ? this.tasks.get(topic.taskId) : undefined;
+    const task = this.store.links.viewFor(topic.id, this.tasks);
     const session = await this.sessionOf(topic);
     return {
       id: topic.id,

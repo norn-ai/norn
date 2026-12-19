@@ -397,7 +397,7 @@ test('a topic whose task has ended is left out of the list, and both GET ?topicI
   const f = await digestFixture();
   try {
     const t = f.t;
-    f.tasks.end(t.taskId!, 'achieved', '周报已发');
+    f.tasks.end(f.store.links.idFor(t.id)!, 'achieved', '周报已发');
     assert.deepEqual(await f.digests.context(), { topics: [] }, 'the list leaves out a topic whose task ended');
     assert.deepEqual(refusalOf(await f.digests.topic(t.id)), [409, 'topic_not_live']);
     assert.deepEqual(refusalOf(await f.give({ topicId: t.id, key: 'k1', text: '赵六：周报的数据错了' })), [

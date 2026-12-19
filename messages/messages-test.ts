@@ -177,11 +177,7 @@ function fixture(
   const judgments = new Judgments(path.join(dir, 'tasks.db'));
   // The topic's task is made when something first needs it, as Topics.task does.
   const task: Deps['topics']['task'] = (t) => {
-    if (!t.taskId) {
-      t.taskId = tasks.create(t.task?.content || t.title).id;
-      store.save();
-    }
-    return t.taskId;
+    return store.links.ensureFor(t.id, t.task?.content || t.title, tasks);
   };
   // What the agent of a topic is told waits for it as an input of its session, under the id that the caller gives it (see Topics.tell).
   const tell: Deps['topics']['tell'] = async (t, { id, text }) => {
@@ -245,7 +241,7 @@ function fixture(
     outbox,
     // The names in the outbox: the bytes of attachments and the progress of sends.
     kept: () => fs.readdirSync(path.join(dir, 'outbox')).sort(),
-    deliveries: (): Delivery[] => (topic.taskId ? tasks.get(topic.taskId).deliveries : []),
+    deliveries: (): Delivery[] => store.links.viewFor(topic.id, tasks)?.deliveries ?? [],
     respond(next: Handler) {
       handler = next;
     },
@@ -299,7 +295,7 @@ function click(
 }
 // The delivery d as the task core has it now.
 const current = (f: ReturnType<typeof fixture>, d: Delivery) =>
-  f.tasks.get(f.topic.taskId!).deliveries.find((x) => x.id === d.id)!;
+  f.tasks.get(f.store.links.idFor(f.topic.id)!).deliveries.find((x) => x.id === d.id)!;
 const bodyOf = (d: Delivery) => d.body as Body;
 const lastLog = (f: ReturnType<typeof fixture>) => f.store.data.logs.at(-1)!;
 const toast = (content: string) => ({ toast: { type: 'info', content } });
@@ -355,15 +351,15 @@ test('the first use makes the topic a task whose goal is the first message, or t
   t.after(f.close);
   await invoke(f, 'attach', { pane: 'pane', messageId: 'message-1' });
   assert.equal(f.tasks.list().length, 1);
-  assert.equal(f.tasks.get(f.topic.taskId!).goal, '整理一下周报');
-  assert.equal(new Store(f.dir).data.topics[0].taskId, f.topic.taskId);
+  assert.equal(f.tasks.get(f.store.links.idFor(f.topic.id)!).goal, '整理一下周报');
+  assert.equal(new Store(f.dir).links.idFor(f.store.data.topics[0].id), f.store.links.idFor(f.topic.id));
   await invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '正文', mentions: [] });
   assert.equal(f.tasks.list().length, 1);
   const g = fixture();
   t.after(g.close);
   delete g.topic.task;
   await invoke(g, 'attach', { pane: 'pane', messageId: 'message-1' });
-  assert.equal(g.tasks.get(g.topic.taskId!).goal, '话题');
+  assert.equal(g.tasks.get(g.store.links.idFor(g.topic.id)!).goal, '话题');
 });
 test('attach adds the message as read as an input with a ref named for the channel, posts its source card and is idempotent', async (t) => {
   const f = fixture();
@@ -372,14 +368,14 @@ test('attach adds the message as read as an input with a ref named for the chann
   assert.equal(first.input.ref, 'fake-chat:message-1');
   assert.deepEqual(first.input.body, message);
   assert.deepEqual(
-    f.tasks.get(f.topic.taskId!).inputs.map((i) => i.id),
+    f.tasks.get(f.store.links.idFor(f.topic.id)!).inputs.map((i) => i.id),
     [first.input.id],
   );
   assert.deepEqual(f.replies, [{ app, chatId: 'oc_topic', rootId: 'om_root', card: sourceCard(message, now) }]);
   assert.deepEqual(f.calls, [{ machine: ownerMachine, method: 'ownerMessage', params: { messageId: 'message-1' } }]);
   const again = await invoke(f, 'attach', { pane: 'pane', messageId: 'message-1' });
   assert.equal(again.input.id, first.input.id);
-  assert.equal(f.tasks.get(f.topic.taskId!).inputs.length, 1);
+  assert.equal(f.tasks.get(f.store.links.idFor(f.topic.id)!).inputs.length, 1);
   assert.equal(f.replies.length, 1);
 });
 test('attach reports an owner-channel failure in the terms of a send failure', async (t) => {
@@ -389,7 +385,7 @@ test('attach reports an owner-channel failure in the terms of a send failure', a
     throw Object.assign(Error('offline'), { code: 'channel_unreachable' });
   });
   await assert.rejects(invoke(f, 'attach', { pane: 'pane', messageId: 'message-1' }), /所有者通道没有响应/);
-  assert.equal(f.tasks.get(f.topic.taskId!).inputs.length, 0);
+  assert.equal(f.tasks.get(f.store.links.idFor(f.topic.id)!).inputs.length, 0);
   assert.equal(f.replies.length, 0);
 });
 test('a card that does not fit is refused before anything is recorded', async (t) => {
@@ -401,7 +397,7 @@ test('a card that does not fit is refused before anything is recorded', async (t
   );
   assert.equal(f.replies.length, 0);
   assert.equal(f.deliveries().length, 0);
-  assert.equal(f.tasks.get(f.topic.taskId!).outputs.length, 0);
+  assert.equal(f.tasks.get(f.store.links.idFor(f.topic.id)!).outputs.length, 0);
 });
 test('a card that Feishu refuses is logged with its reason, reported to the agent and leaves the delivery rejected', async (t) => {
   const f = fixture();
@@ -444,7 +440,7 @@ test('send drafts for the chat the owner channel reports rather than the chat th
   assert.deepEqual(d.body, { text: '正文', mentions: [] });
   assert.equal(d.state, 'awaiting');
   assert.deepEqual(
-    f.tasks.get(f.topic.taskId!).outputs.map((o) => [o.id, o.body]),
+    f.tasks.get(f.store.links.idFor(f.topic.id)!).outputs.map((o) => [o.id, o.body]),
     [[d.output, { text: '正文', mentions: [] }]],
   );
   assert.deepEqual(f.sends[0].card, draftCard(d, 'pending', { topic: '话题', render: 1, now }));
@@ -605,7 +601,7 @@ test('withdraw takes back an awaiting draft of the topic by a unique prefix of i
   const { delivery: w } = await invoke(f, 'withdraw', { pane: 'pane', draftId: ' ' + d.id.slice(0, 8) + ' ' });
   assert.equal(w.id, d.id);
   assert.equal(w.state, 'rejected');
-  assert.equal(f.tasks.journal(f.topic.taskId!).at(-1)!.data.decision, 'withdrawn');
+  assert.equal(f.tasks.journal(f.store.links.idFor(f.topic.id)!).at(-1)!.data.decision, 'withdrawn');
   await f.flush();
   assert.deepEqual(f.updates.at(-1), {
     app,
@@ -866,7 +862,7 @@ test('a failure while drawing one record is logged and does not stall the record
   t.after(f.close);
   f.failReply(Error('card refused'));
   const first = await invoke(f, 'attach', { pane: 'pane', messageId: 'message-1' });
-  assert.equal(f.tasks.get(f.topic.taskId!).inputs.length, 1);
+  assert.equal(f.tasks.get(f.store.links.idFor(f.topic.id)!).inputs.length, 1);
   assert.equal(f.replies.length, 0);
   assert.ok(f.store.data.logs.some((l) => l.level === 'error' && l.message.includes('card refused')));
   f.failReply(null);
@@ -897,11 +893,11 @@ test('the thread shows when the task ended and when it was reopened, with the re
   await invoke(f, 'attach', { pane: 'pane', messageId: 'message-1' });
   await f.flush();
   f.replies.length = 0;
-  f.tasks.end(f.topic.taskId!, 'achieved', '周报已整理并发给了所有者');
+  f.tasks.end(f.store.links.idFor(f.topic.id)!, 'achieved', '周报已整理并发给了所有者');
   await f.flush();
-  f.tasks.reopen(f.topic.taskId!, 'owner wrote');
+  f.tasks.reopen(f.store.links.idFor(f.topic.id)!, 'owner wrote');
   await f.flush();
-  f.tasks.end(f.topic.taskId!, 'dropped', '所有者说不用了');
+  f.tasks.end(f.store.links.idFor(f.topic.id)!, 'dropped', '所有者说不用了');
   await f.flush();
   assert.deepEqual(
     f.replies.map((r) => r.card),
@@ -916,16 +912,16 @@ test('attach brings a message into an ended task without reopening it', async (t
   const f = fixture();
   t.after(f.close);
   await invoke(f, 'attach', { pane: 'pane', messageId: 'message-1' });
-  f.tasks.end(f.topic.taskId!, 'achieved', '好了');
+  f.tasks.end(f.store.links.idFor(f.topic.id)!, 'achieved', '好了');
   await invoke(f, 'attach', { pane: 'pane', messageId: 'message-2' });
-  assert.equal(f.tasks.get(f.topic.taskId!).state, 'achieved');
-  assert.equal(f.tasks.get(f.topic.taskId!).inputs.length, 2);
+  assert.equal(f.tasks.get(f.store.links.idFor(f.topic.id)!).state, 'achieved');
+  assert.equal(f.tasks.get(f.store.links.idFor(f.topic.id)!).inputs.length, 2);
 });
 test('reply and send on an ended task are refused with a readable message and draft nothing', async (t) => {
   const f = fixture();
   t.after(f.close);
   await invoke(f, 'attach', { pane: 'pane', messageId: 'message-1' });
-  f.tasks.end(f.topic.taskId!, 'achieved', '好了');
+  f.tasks.end(f.store.links.idFor(f.topic.id)!, 'achieved', '好了');
   f.replies.length = 0;
   const refused = (e: Error & { code?: string }) =>
     e.message === '这个任务已经结束，不能再起草消息：所有者在话题里再写一条消息后任务会重新打开' &&
@@ -933,7 +929,7 @@ test('reply and send on an ended task are refused with a readable message and dr
   await assert.rejects(invoke(f, 'reply', { pane: 'pane', messageId: 'message-1', text: '好的' }), refused);
   await assert.rejects(invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '你好' }), refused);
   assert.equal(f.deliveries().length, 0);
-  assert.equal(f.tasks.get(f.topic.taskId!).outputs.length, 0);
+  assert.equal(f.tasks.get(f.store.links.idFor(f.topic.id)!).outputs.length, 0);
 });
 // The fixture's topic and a later one that holds the same task, as a re-adopted agent session does (see Adoption.adopt).
 function later(f: ReturnType<typeof fixture>) {
@@ -946,6 +942,7 @@ function later(f: ReturnType<typeof fixture>) {
     deliveryCards: undefined,
   };
   f.store.data.topics.push(t);
+  f.store.links.link(t.id, f.store.links.idFor(f.topic.id)!);
   f.store.save();
   return t;
 }
@@ -957,9 +954,9 @@ test('of the topics that hold a task, the notices of its end and reopening and t
   const second = later(f);
   f.store.data.topics.reverse();
   f.replies.length = 0;
-  f.tasks.end(f.topic.taskId!, 'achieved', '好了');
+  f.tasks.end(f.store.links.idFor(f.topic.id)!, 'achieved', '好了');
   await f.flush();
-  f.tasks.reopen(f.topic.taskId!, 'owner wrote');
+  f.tasks.reopen(f.store.links.idFor(f.topic.id)!, 'owner wrote');
   await f.flush();
   assert.deepEqual(
     f.replies.map((r) => [r.chatId, r.rootId, r.card]),
@@ -968,7 +965,7 @@ test('of the topics that hold a task, the notices of its end and reopening and t
       ['oc_topic2', 'om_root2', notice('任务已重新打开')],
     ],
   );
-  assert.equal(second.taskId, f.topic.taskId);
+  assert.equal(f.store.links.idFor(second.id), f.store.links.idFor(f.topic.id));
 });
 test('a click on a draft card that an earlier topic of the task posted redraws that card and sends the delivery', async (t) => {
   const f = fixture();
@@ -1324,7 +1321,7 @@ test('the bytes of a draft go once it is not sent, withdrawn, its card is refuse
   await f.flush();
   assert.equal(current(f, failing).state, 'failed');
   assert.deepEqual(f.kept(), [...idsOf(waiting), ...idsOf(failing)].sort());
-  f.tasks.end(f.topic.taskId!, 'dropped', '不用了');
+  f.tasks.end(f.store.links.idFor(f.topic.id)!, 'dropped', '不用了');
   await f.flush();
   assert.deepEqual(f.kept(), []);
   await assert.rejects(
@@ -2028,7 +2025,7 @@ test('the history shows a draft of a task that was dropped, and one from before 
   await draftOfSend(f);
   f.messages.click(app, click(a, 'send', undefined, 'om_dm_1'));
   await f.flush();
-  f.tasks.end(f.topic.taskId!, 'dropped', '不做了');
+  f.tasks.end(f.store.links.idFor(f.topic.id)!, 'dropped', '不做了');
   await f.flush();
   assert.deepEqual(
     f.api.history().drafts.map((x: any) => [x.outcome, x.decidedBy, x.judgment]),

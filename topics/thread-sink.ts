@@ -1,5 +1,5 @@
 import { brief } from './notices.ts';
-import { topicOfTask } from '../tasks/task-topic.ts';
+import { latestForTask } from './task-routing.ts';
 import { replyCards } from '../feishu/message-cards.ts';
 import { openToMembers } from './access.ts';
 import { withUploadedImages } from './reply-images.ts';
@@ -34,7 +34,7 @@ export function threadSink({
   uploadImage,
   memberWaitMs: waitMs = defaultMemberWaitMs,
 }: {
-  store: Pick<Store, 'data'>;
+  store: Pick<Store, 'data' | 'links'>;
   app: (id: string) => App;
   post: (t: Topic, content: { card: object }) => Promise<string>;
   members: Platforms['members'];
@@ -46,7 +46,7 @@ export function threadSink({
     async send(to, body) {
       const ids: string[] = [];
       try {
-        const t = topicOfTask(store.data.topics, String(to));
+        const t = latestForTask(store.data.topics, store.links, String(to));
         if (!t) throw Error('没有这个任务的话题：' + String(to));
         const { text, truncated } = body as { text: string; truncated?: boolean };
         const binding = store.data.bindings.find((b) => b.id === t.bindingId);

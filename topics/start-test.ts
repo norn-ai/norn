@@ -59,8 +59,8 @@ test("a new topic starts its agent through the runtime of its machine, under the
     await f.send({ messageId: 'om_1', content: ' ' + text + '\n' });
     await f.settle();
     const [t] = f.store.data.topics,
-      { id, createdAt, taskId, ...rest } = t;
-    assert.equal(f.tasks.get(taskId!).goal, text);
+      { id, createdAt, ...rest } = t;
+    assert.equal(f.tasks.get(f.store.links.idFor(t.id)!).goal, text);
     assert.ok(createdAt > 0);
     assert.deepEqual(starts(f), [{ ...startOf(t), title }]);
     assert.deepEqual(f.prompts('a1'), [text]);

@@ -95,7 +95,7 @@ test('returns task, location, Feishu thread link, and transcript for a running t
   const f = setup('running');
   try {
     const task = f.tasks.create('定位并修复接口超时问题');
-    f.addTopic({ taskId: task.id });
+    f.store.links.link(f.addTopic().id, task.id);
     const calls: unknown[] = [];
     const detail = new TopicDetail(f.store.topics, {
       tasks: f.tasks,
@@ -166,9 +166,10 @@ test('reads transcript for closed topics and adopted topics via session id', asy
       id: 't-closed',
       state: 'closed',
       endedAt: 1700000060000,
-      taskId: task.id,
+
       conversation: '11111111-1111-1111-1111-111111111111',
     });
+    f.store.links.link('t-closed', task.id);
     f.addTopic({
       id: 't-adopted',
       state: 'open',

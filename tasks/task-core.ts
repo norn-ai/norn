@@ -31,6 +31,7 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 type Observer = { name: string; handler: Handler; running: Promise<void> | null };
 
 // The task core over one database.
+export const unsettled = (d: Delivery) => d.state === 'awaiting' || d.state === 'sending';
 export class Tasks {
   #store: TaskStore;
   #options: Options;
@@ -235,8 +236,7 @@ export class Tasks {
 
   // Throw pending when an output of the task is still on its way.
   #settledOrThrow(id: string) {
-    if (this.#store.deliveries(id).some((d) => d.state === 'awaiting' || d.state === 'sending'))
-      throw fail('pending', '还有交付没有完成');
+    if (this.#store.deliveries(id).some(unsettled)) throw fail('pending', '还有交付没有完成');
   }
   // End a task inside the caller's transaction: achieved needs no unsettled delivery, dropped rejects the awaiting ones.
   #finish(t: Task, outcome: Outcome, reason: string, data: Record<string, unknown> = {}) {

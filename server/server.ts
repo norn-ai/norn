@@ -16,7 +16,7 @@ import { saveProject, removeProject, fillDescription } from '../capabilities/pro
 import { saveAgentConfig, removeAgentConfig, setDefaultAgentConfig } from '../capabilities/agent-configs.ts';
 import { ChatBindings } from '../feishu/chat-bindings.ts';
 import { Registrations } from '../feishu/registration.ts';
-import { refuseOlderState, dropStaleFields, workspacesOfState } from './migration.ts';
+import { refuseOlderState, migrateState, workspacesOfState } from './migration.ts';
 import { Topics } from '../topics/topics.ts';
 import { TopicViews } from '../topics/topic-views.ts';
 import { consoleTopics } from '../topics/console-topics.ts';
@@ -76,14 +76,14 @@ refuseOlderState(dir);
 const store = new Store(dir),
   live = new Map<string, RuntimeStatus>(),
   refreshes = new Map<string, Promise<void>>();
+migrateState(store);
 // auth and attempts are looked up also for a request without a session cookie, or without a remote address once its socket closed.
 const keyfile = path.join(dir, 'access-key');
 if (!fs.existsSync(keyfile)) fs.writeFileSync(keyfile, crypto.randomBytes(24).toString('base64url'), { mode: 0o600 });
 const key = fs.readFileSync(keyfile, 'utf8').trim(),
   auth = new Map<string | undefined, number>(),
   attempts = new Map<string | undefined, { at: number; n: number }>();
-// What the releases before left in the records and no release reads any more goes (see dropStaleFields).
-dropStaleFields(store);
+
 // What Bridge does on a machine goes through the client of the machine (see operations and Clients.call).
 const askModel = modelFrom(process.env),
   call: Call = (...args) => clients.call(...args),

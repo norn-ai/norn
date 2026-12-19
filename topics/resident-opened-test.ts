@@ -176,9 +176,9 @@ test('norn task list leaves out the opened topics whose task ended more than 7 d
     const longOpen = await open(f, { title: '一直开着', prompt: '一直开着' });
     const old = await open(f, { title: '早就做完了', prompt: '早就做完了' });
     const recent = await open(f, { title: '刚做完', prompt: '刚做完' });
-    f.tasks.end(old.taskId!, 'achieved', '好了');
+    f.tasks.end(f.store.links.idFor(old.id)!, 'achieved', '好了');
     f.clock.now = localTime(15, 9);
-    f.tasks.end(recent.taskId!, 'dropped', '不用了');
+    f.tasks.end(f.store.links.idFor(recent.id)!, 'dropped', '不用了');
     await f.tasks.settled();
     const list = (await f.api.run(f.m, 'list', { agent: 'a1' })) as { topics: { title: string }[]; earlier: number };
     assert.deepEqual(
@@ -205,7 +205,7 @@ test('norn task end refuses the resident session, whose day ends by itself', asy
       f.api.run(f.m, 'end', { agent: 'a1', outcome: 'achieved', reason: '做完了' }),
       /^Error: 常驻 Agent 的会话不用结束任务：每天 04:00 会自动换新会话。这一件事做完了，直接回复所有者就行。$/,
     );
-    assert.equal(f.tasks.get(f.store.data.topics[0].taskId!).state, 'open');
+    assert.equal(f.tasks.get(f.store.links.idFor(f.store.data.topics[0].id)!).state, 'open');
   } finally {
     f.close();
   }
@@ -219,7 +219,7 @@ test('a resident whose task ended anyway has its reply go out when it is told of
     await residentFree(f);
     const session = f.store.data.topics[0];
     const t = await open(f);
-    f.tasks.end(session.taskId!, 'achieved', '不知怎么结束了');
+    f.tasks.end(f.store.links.idFor(session.id)!, 'achieved', '不知怎么结束了');
     await endTask(f, 'a2', 'achieved', '修好了');
     assert.deepEqual(promptsTo(f, 'a1'), [endedLogin(t.id, '已完成', '修好了')]);
     f.says('a1', '登录页修好了。');

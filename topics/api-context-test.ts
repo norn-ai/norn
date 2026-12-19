@@ -41,16 +41,17 @@ async function contextFixture() {
   f.b.name = '火山发文平台映射 - [需求同步群]';
   const t1 = f.t;
   t1.title = '改接口';
-  t1.taskId = task.id;
+  f.store.links.link(t1.id, task.id);
   // The topic of the same task whose agent exited.
-  const t2 = { ...t1, id: 't2', rootId: 'om_t2', session: undefined, state: 'closed' as const, taskId: task.id };
+  const t2 = { ...t1, id: 't2', rootId: 'om_t2', session: undefined, state: 'closed' as const };
   f.store.data.topics.push(t2);
+  f.store.links.link(t2.id, task.id);
   await f.send({ messageId: 'om_3', content: '接管 review', mentionedBot: true });
   await f.settle();
   const t3 = f.store.data.topics.find((t) => t.rootId === 'om_3')!;
   t3.title = '接管 · review';
   t3.adopted = { kind: 'claude' };
-  delete t3.taskId;
+  f.store.links.forgetTopic(t3.id);
   const digests = (judgments = noJudgments, own = tasks) =>
     new ApiDigests(f.store.topics, { topics: f.topics, tasks: own, judgments, channel });
   await digests().give({ topicId: t3.id, key: 'k', text: 'x' });
@@ -288,7 +289,7 @@ test('the context keeps the latest 10 sources and 10 drafts of a topic, each tex
       { sink: 'as-owner', to },
     );
     await slow.decide(sent.id, true);
-    f.store.data.topics[0].taskId = s.id;
+    f.store.links.link(f.store.data.topics[0].id, s.id);
     let [c] = (await f.digests(noJudgments, slow).context()).topics;
     assert.deepEqual(
       c.drafts.map((d) => [d.text, d.state, d.sent]),
@@ -298,7 +299,7 @@ test('the context keeps the latest 10 sources and 10 drafts of a topic, each tex
       ],
     );
     assert.equal(awaiting.state, 'awaiting');
-    f.store.data.topics[0].taskId = task.id;
+    f.store.links.link(f.store.data.topics[0].id, task.id);
     [c] = (await f.digests(noJudgments, tasks).context()).topics;
     assert.equal('exchanges' in c, false, 'the conversation is read from the agent, not from Bridge');
     assert.deepEqual(

@@ -57,7 +57,7 @@ test('an agent that has been idle for 2 hours is closed and the topic stays open
     await f.idleFor(1);
     assert.deepEqual([t.state, f.closed()], ['open', ['a1']]);
     assert.equal(new Store(f.dir).data.topics[0].state, 'open');
-    assert.equal(f.tasks.get(t.taskId!).state, 'open');
+    assert.equal(f.tasks.get(f.store.links.idFor(t.id)!).state, 'open');
     // Nothing goes to Feishu, and the directory of its attachments stays for the agent that comes back.
     assert.deepEqual([f.replies, f.api, f.removed, t.attachmentDir], [[], [], [], t.attachmentDir]);
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
@@ -174,7 +174,7 @@ test('a topic reopens with resume after age-out: its session closes after 7 days
     // The session closed and the topic ended without a word in the chat; its conversation and its task are kept.
     assert.equal((await f.sessions.get(first!)).status, 'closed');
     assert.deepEqual(
-      [t.state, t.conversation, t.swept, f.replies, f.tasks.get(t.taskId!).state],
+      [t.state, t.conversation, t.swept, f.replies, f.tasks.get(f.store.links.idFor(t.id)!).state],
       ['closed', 's-1', true, [], 'open'],
     );
     assert.deepEqual(

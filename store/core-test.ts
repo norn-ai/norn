@@ -148,6 +148,7 @@ test('a state file with legacy message queues loads only the collections of the 
       projects: [],
       agentConfigs: [],
       bindings: [{ id: 'b' }],
+      topicTasks: [],
       topics: [],
       schedules: [],
       asks: [],

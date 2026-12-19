@@ -1,6 +1,6 @@
 import { uuid } from '../store/core.ts';
 import { picker, adoptedPicker, intro, nameOf, stillChosen, chosen, isOffered } from '../feishu/adoption.ts';
-import { latest } from '../tasks/task-topic.ts';
+import { latest } from './task-routing.ts';
 import { slash } from './commands.ts';
 import { threadSinkName } from './thread-sink.ts';
 import { agentNameOf } from './agent-name.ts';
@@ -110,8 +110,8 @@ export class Adoption {
       agent: { machine: m.id, adopt: x.ref },
     });
     const earlier = this.#continued(t, m.id, x);
+    if (earlier) this.#store.links.link(t.id, earlier);
     this.#topics.update(t, {
-      ...(earlier && { taskId: earlier }),
       machineId: m.id,
       title,
       state: 'open',
@@ -120,7 +120,6 @@ export class Adoption {
       ...(x.session && { conversation: x.session }),
       adopted: { ...(picker && { picker }), kind: x.kind },
     });
-    this.#store.save();
     await this.#topics.readSession(t, session);
     this.#store.log('话题接管', `${binding}：已接管 ${m.name} 上的 ${name}${earlier ? '，延续此前话题的任务' : ''}`);
     await this.#topics.notify(t, intro(m, x, name, lastReply));
@@ -270,7 +269,8 @@ export class Adoption {
       (o) => o !== t && o.machineId === machineId && o.adopted?.kind === x.kind && o.conversation === x.session,
     );
     const last = latest(same);
-    if (last?.taskId && this.#topics.tasks.get(last.taskId).state === 'open') return last.taskId;
+    if (last && this.#store.links.viewFor(last.id, this.#topics.tasks)?.state === 'open')
+      return this.#store.links.idFor(last.id);
   }
 
   async #redraw(a: App, t: Topic, notice: string) {

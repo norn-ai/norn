@@ -1138,7 +1138,7 @@ Claude 在 auto 模式下由分类器直接放行或拒绝大多数操作，仍�
 | `renewed` | 常驻 Agent 换了新的上下文，交给 `ResidentSessions.renewed`（见 [常驻 Agent](resident.md)）；工作话题不做什么。 |
 | `turn.ended` | COT 标为完成；这一轮的输入里飞书消息的表情取消；Agent 在这一轮里用 `norn task end` 报告过的，此时结束话题的任务。 |
 | `failed` | 输入的表情取消；Agent 中途退出时 COT 标为出错并结束任务（同 `turn.ended`）；人的消息说没送到和原因（见 [Agent 没有开始处理的消息](#agent-没有开始处理的消息)）；话题从 `carry` 交出去、没交到 Agent 的放回 `carry`（见 [交给话题的东西](#交给话题的东西)）。 |
-| `ended` | 记下 Agent 的报告（`Topic.endReport`），在这一轮结束时用（见 [任务](tasks.md) 的「结束任务」）。 |
+| `ended` | 由任务插件记下 Agent 的报告（`topicTasks` 的 `endReport`），在这一轮结束时用（见 [任务](tasks.md) 的「结束任务」）。 |
 | `suspended` | 不做什么。 |
 | `closed` | 话题结束：接管来的话题说明被接管的 Agent 已退出，别的静默结束，下一条消息再开会话。会话关掉的同时有东西在等下一个会话（交给会话时会话层回答它已经结束的消息记进了 `pending`，别的会话交来的东西和会话关掉时还排着、没交到 Agent 的记进了 `carry`），而话题能重新开始时，话题马上重新打开，把它们交给新的会话；不能重新开始时丢掉它们。 |
 

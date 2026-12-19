@@ -288,7 +288,7 @@ test('the owner waits on the topics of the owner’s direct chats whose task is 
     f.clock.now = at(10, 40);
     const ended = await f.start(f.dm, 'om_3', '查日志');
     await f.start(f.b, 'om_4', '群里的事');
-    f.tasks.end(ended.taskId!, 'achieved', '查完了');
+    f.tasks.end(f.store.links.idFor(ended.id)!, 'achieved', '查完了');
     f.clock.now = at(10, 50);
     const exited = await f.start(f.dm, 'om_5', '查告警');
     f.clock.now = at(11, 0);

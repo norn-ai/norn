@@ -619,6 +619,9 @@ export function topicFixture({ binding, config, project, machine, machines = [],
           get data() {
             return current.store.topics.data;
           },
+          get links() {
+            return current.store.links;
+          },
         },
         app: deps.app,
         post: (...args) => current.topics.post(...args),
@@ -932,7 +935,8 @@ export async function readyTopic(options?: TopicOptions) {
   return Object.assign(f, { t: f.store.data.topics[0], agent: f.agentOf('a1') });
 }
 // The task of the topic of fixture f as the core has it.
-export const taskView = (f: { tasks: Tasks; store: Store }) => f.tasks.get(f.store.data.topics[0].taskId!);
+export const taskView = (f: { tasks: Tasks; store: Store }) =>
+  f.tasks.get(f.store.links.idFor(f.store.data.topics[0].id)!);
 // Requests as a runtime reports them.
 export const bash: AgentRequest = {
   id: 1,

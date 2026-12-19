@@ -103,9 +103,10 @@ export class TopicDetail {
     const app = this.store.data.apps.find((candidate) => candidate.id === topic.appId);
 
     let task: TopicTaskInfo | undefined;
-    if (topic.taskId) {
+    const taskId = this.store.links.idFor(topic.id);
+    if (taskId) {
       try {
-        const taskRow = this.deps.tasks.get(topic.taskId);
+        const taskRow = this.deps.tasks.get(taskId);
         task = { goal: taskRow.goal, state: taskRow.state };
       } catch {}
     }

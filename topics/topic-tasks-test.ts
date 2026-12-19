@@ -35,13 +35,13 @@ test('a topic has a task from the moment it begins: its goal and first input are
     assert.equal(f.store.data.topics.length, 1);
     assert.deepEqual(taskView(f).inputs[1].body, { text: '', resources: [{ type: 'image', fileKey: 'k1' }] });
     const t = f.store.data.topics[0];
-    delete t.taskId;
+    f.store.links.forgetTopic(t.id);
     delete t.task;
     const id = f.topics.task(t);
-    assert.equal(t.taskId, id);
+    assert.equal(f.store.links.idFor(t.id), id);
     assert.equal(f.tasks.get(id).goal, t.title);
     assert.equal(f.topics.task(t), id);
-    assert.equal(new Store(f.dir).data.topics[0].taskId, id);
+    assert.equal(new Store(f.dir).links.idFor(f.store.data.topics[0].id), id);
   } finally {
     f.close();
   }
@@ -50,7 +50,7 @@ test('a topic that has no task yet, an adopted one, gets it the first time a mes
   const f = await readyTopic();
   try {
     const t = f.t;
-    delete t.taskId;
+    f.store.links.forgetTopic(t.id);
     delete t.task;
     t.title = '接管的话题';
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '继续' });
@@ -131,8 +131,8 @@ test('every new agent reply is an output of the task delivered to the thread sin
     assert.deepEqual(
       v.deliveries.map((d) => [d.state, d.target, d.receipt]),
       [
-        ['delivered', { sink: 'thread', to: f.t.taskId }, ['om_bot_1']],
-        ['delivered', { sink: 'thread', to: f.t.taskId }, ['om_bot_2']],
+        ['delivered', { sink: 'thread', to: f.store.links.idFor(f.t.id) }, ['om_bot_1']],
+        ['delivered', { sink: 'thread', to: f.store.links.idFor(f.t.id) }, ['om_bot_2']],
       ],
     );
   } finally {

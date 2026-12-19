@@ -93,13 +93,14 @@ export class TopicViews {
 
   // When something was last given to the agent of topic t: the latest input of its task, or its creation when it has none.
   #lastGiven(t: Topic) {
-    const last = t.taskId ? this.#topics.tasks.get(t.taskId).inputs.at(-1) : undefined;
+    const last = this.#store.links.viewFor(t.id, this.#topics.tasks)?.inputs.at(-1);
     return Math.max(t.createdAt, last?.at ?? 0);
   }
 
   // When topic t last did something: the latest record of its task, or its creation when it has none.
   #activeAt(t: Topic) {
-    const last = t.taskId ? this.#topics.tasks.journal(t.taskId).at(-1) : undefined;
+    const taskId = this.#store.links.idFor(t.id);
+    const last = taskId ? this.#topics.tasks.journal(taskId).at(-1) : undefined;
     return Math.max(t.createdAt, last?.at ?? 0);
   }
 

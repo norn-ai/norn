@@ -18,14 +18,14 @@ import {
 const taskRequests = (f: Parameters<typeof agentTasksOf>[0]) => agentTasksOf(f, async () => 'om_root');
 const endAsk = { agent: 'a1', outcome: 'achieved', reason: '周报已整理并发给了所有者' };
 const journalTypes = (f: { tasks: Tasks; store: Store }) =>
-  f.tasks.journal(f.store.data.topics[0].taskId!).map((r) => r.type);
+  f.tasks.journal(f.store.links.idFor(f.store.data.topics[0].id)!).map((r) => r.type);
 // A delivery of the task that stays sending, as a draft waiting on its card does not settle either. It resolves once the delivery is
 // waiting on its card, which takes a few turns of the event loop: the sink looks for the images of the reply first. It resolves to the
 // function that lets the topic post again, so that a test can see what the thread is told afterwards.
 async function stuckDelivery(f: { tasks: Tasks; topics: Topics; store: Store }) {
   const post = f.topics.post;
   f.topics.post = () => new Promise<string>(() => {});
-  const id = f.store.data.topics[0].taskId!;
+  const id = f.store.links.idFor(f.store.data.topics[0].id)!;
   void f.tasks.deliver(f.tasks.addOutput(id, { text: '卡在路上' }).id, { sink: threadSinkName, to: id });
   await new Promise((resolve) => setImmediate(resolve));
   return () => {
@@ -37,7 +37,7 @@ test('norn task end answers that the task ends with the turn and leaves it open 
   try {
     const answer = await taskRequests(f).run(f.m, 'end', endAsk);
     await f.settle();
-    assert.deepEqual(answer, { task: f.t.taskId, outcome: 'achieved', reason: endAsk.reason });
+    assert.deepEqual(answer, { task: f.store.links.idFor(f.t.id), outcome: 'achieved', reason: endAsk.reason });
     assert.equal(taskView(f).state, 'open');
     await taskRequests(f).run(f.m, 'end', { agent: 'a1', outcome: 'dropped', reason: '所有者说不用了' });
     await f.settle();
@@ -69,7 +69,7 @@ test("norn task end refuses an unknown operation, a bad outcome or reason, a pan
     await stuckDelivery(f);
     await assert.rejects(api.run(f.m, 'end', endAsk), /还有草稿在等所有者确认/);
     assert.equal((await api.run(f.m, 'end', { ...endAsk, outcome: 'dropped' })).outcome, 'dropped');
-    f.tasks.end(f.t.taskId!, 'dropped', '已放弃');
+    f.tasks.end(f.store.links.idFor(f.t.id)!, 'dropped', '已放弃');
     await assert.rejects(api.run(f.m, 'end', endAsk), /任务已经结束/);
   } finally {
     f.close();
@@ -194,7 +194,7 @@ test('an end that the core refuses leaves a notice in the thread that says why, 
 test('the next message of a person reopens the ended task before it is recorded as an input; a message of a schedule run does the same', async () => {
   const f = await readyTopic();
   try {
-    f.tasks.end(f.t.taskId!, 'achieved', '好了');
+    f.tasks.end(f.store.links.idFor(f.t.id)!, 'achieved', '好了');
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '再补一点' });
     assert.equal(taskView(f).state, 'open');
     const types = journalTypes(f);
@@ -203,7 +203,7 @@ test('the next message of a person reopens the ended task before it is recorded 
       taskView(f).inputs.map((i) => i.ref),
       ['feishu:om_1', 'feishu:om_2'],
     );
-    f.tasks.end(f.t.taskId!, 'dropped', '不要了');
+    f.tasks.end(f.store.links.idFor(f.t.id)!, 'dropped', '不要了');
     f.topics.record(f.t, { messageId: 'om_run', content: '定时' });
     assert.equal(taskView(f).state, 'open');
   } finally {
@@ -213,7 +213,7 @@ test('the next message of a person reopens the ended task before it is recorded 
 test('a message that cannot be recorded because the task cannot reopen is still given on and does not make recording fail', async () => {
   const f = await readyTopic();
   try {
-    f.tasks.end(f.t.taskId!, 'achieved', '好了');
+    f.tasks.end(f.store.links.idFor(f.t.id)!, 'achieved', '好了');
     f.tasks.reopen = () => {
       throw Error('不能重新打开');
     };

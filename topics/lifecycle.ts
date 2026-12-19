@@ -625,6 +625,7 @@ export class Lifecycle {
         if (e.code === 'machine_offline') return;
         throw e;
       }
+      this.#store.forgetTopic(t.id);
       this.#store.data.topics = this.#store.data.topics.filter((x) => x !== t);
       this.#store.save();
     } catch (e) {

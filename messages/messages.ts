@@ -1,6 +1,6 @@
 import { publicText, isRecord } from '../store/core.ts';
 import { sourceCard, draftCard, oversized, links, outgoingText, reasonLimit } from '../feishu/outbound-cards.ts';
-import { topicOfTask } from '../tasks/task-topic.ts';
+import { latestForTask } from '../topics/task-routing.ts';
 import { fits, notice } from '../feishu/message-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
 import { ownerChats } from '../topics/owner-chat.ts';
@@ -450,7 +450,7 @@ export class Messages {
   // deliveries are for the owners alone (see post): an awaiting delivery gets its draft card, or a redrawn one when a retry made it await again;
   // delivered, failed and rejected deliveries redraw it as sent, pending with the reason, and dropped; one that the judgment sent gets its record.
   async show(r: JournalRecord): Promise<void> {
-    const latest = topicOfTask(this.store.data.topics, r.task);
+    const latest = latestForTask(this.store.data.topics, this.store.links, r.task);
     if (!latest) return;
     const ended =
       r.type === 'task.ended'
@@ -469,7 +469,8 @@ export class Messages {
     const d = this.deps.tasks.get(r.task).deliveries.find((x) => x.id === r.data.delivery);
     if (!d || !('sink' in d.target) || d.target.sink !== sinkName) return;
     // A card that an earlier topic of the task posted stays in its own thread, which is where it is redrawn; a new one goes to the latest topic.
-    const t = this.store.data.topics.find((x) => x.taskId === r.task && x.deliveryCards?.[d.id]) ?? latest;
+    const t =
+      this.store.data.topics.find((x) => this.store.links.idFor(x.id) === r.task && x.deliveryCards?.[d.id]) ?? latest;
     const to = d.target.to as Address,
       { text } = d.body as Body;
     if (r.type === 'delivery.delivered' || r.type === 'delivery.rejected') this.editing.delete(d.id);
@@ -529,7 +530,10 @@ export class Messages {
   // The topic that shows delivery id of task: the one that holds its card, else the latest topic of the task (see show).
   topicOf(task: string, id: string): Topic | undefined {
     const topics = this.store.data.topics;
-    return topics.find((x) => x.taskId === task && x.deliveryCards?.[id]) ?? topicOfTask(topics, task);
+    return (
+      topics.find((x) => this.store.links.idFor(x.id) === task && x.deliveryCards?.[id]) ??
+      latestForTask(topics, this.store.links, task)
+    );
   }
   // Whether the time of a held draft is up. With the judgment off nobody can judge, so a draft that was held before it went off is up at once.
   overdue(row: DraftRow): boolean {
@@ -548,7 +552,7 @@ export class Messages {
   // it waits: when the agent drafted it.
   waitingDrafts(): DraftWait[] {
     const judging = new Set(this.holding().map((row) => row.delivery));
-    const taskIds = new Set(this.store.data.topics.flatMap((t) => (t.taskId ? [t.taskId] : [])));
+    const taskIds = new Set(this.store.data.topics.flatMap((t) => this.store.links.idFor(t.id) ?? []));
     const drafts: DraftWait[] = [];
     for (const taskId of taskIds) {
       const task = this.deps.tasks.get(taskId);
@@ -716,8 +720,10 @@ export class Messages {
   // later start. Running it again moves nothing, since a card that moved is recorded in cardsInOwnerChat. Never rejects.
   async moveCards(a: App): Promise<void> {
     if (!ownerChats(this.store.data.bindings, a).length) return;
-    for (const t of this.store.data.topics.filter((x) => x.appId === a.id && x.taskId && x.deliveryCards)) {
-      for (const d of this.deps.tasks.get(t.taskId!).deliveries) {
+    for (const t of this.store.data.topics.filter(
+      (x) => x.appId === a.id && this.store.links.idFor(x.id) && x.deliveryCards,
+    )) {
+      for (const d of this.deps.tasks.get(this.store.links.idFor(t.id)!).deliveries) {
         const old = t.deliveryCards![d.id];
         if (!old || t.cardsInOwnerChat?.includes(d.id) || d.state !== 'awaiting') continue;
         if (!('sink' in d.target) || d.target.sink !== sinkName) continue;
@@ -777,16 +783,23 @@ export class Messages {
   }
   // The topic and the delivery of delivery id, for an app, for a click on the card, or a copy of it, with message id messageId. Of the topics
   // that hold the task of the delivery, the topic is the one that has the card, so that a card of an earlier thread is still redrawn there,
-  // else (the click came before the post that posted it returned) the topic of the task (see topicOfTask). A click on a card of before the
+  // else (the click came before the post that posted it returned) the topic of the task (see latestForTask). A click on a card of before the
   // task core, or of another app, finds none.
   find(a: App, id: string, messageId: string): { topic: Topic; delivery: Delivery } | undefined {
     const held = this.store.data.topics.filter(
-      (x) => x.appId === a.id && x.taskId && this.deps.tasks.get(x.taskId).deliveries.some((d) => d.id === id),
+      (x) =>
+        x.appId === a.id &&
+        this.store.links.idFor(x.id) &&
+        this.deps.tasks.get(this.store.links.idFor(x.id)!).deliveries.some((d) => d.id === id),
     );
     const topic =
-      held.find((x) => cardsOf(x, id).includes(messageId)) ?? (held[0] && topicOfTask(held, held[0].taskId!));
+      held.find((x) => cardsOf(x, id).includes(messageId)) ??
+      (held[0] && latestForTask(held, this.store.links, this.store.links.idFor(held[0].id)!));
     if (!topic) return;
-    return { topic, delivery: this.deps.tasks.get(topic.taskId!).deliveries.find((d) => d.id === id)! };
+    return {
+      topic,
+      delivery: this.deps.tasks.get(this.store.links.idFor(topic.id)!).deliveries.find((d) => d.id === id)!,
+    };
   }
   // A click on a draft card from someone on the app's allowlist (see Platforms.cardAction), answered at once: send, edit, drop or cancel
   // (see draftCard in outbound-cards.ts). The delivery's own state, which the core changes synchronously, guards against a second click.
@@ -907,4 +920,12 @@ export function judgeFrom(env: NodeJS.ProcessEnv): { timeoutMs: number } | undef
   const seconds = env.BRIDGE_DRAFT_JUDGE_TIMEOUT_S?.trim() || '300';
   if (!/^[1-9][0-9]*$/.test(seconds)) throw Error(`BRIDGE_DRAFT_JUDGE_TIMEOUT_S 应为正整数的秒数，现在是 ${seconds}`);
   return { timeoutMs: Number(seconds) * 1000 };
+}
+
+export function draftsWaiting(task: import('../tasks/task-types.ts').TaskView | undefined) {
+  return (
+    task?.deliveries.some(
+      (d) => 'sink' in d.target && d.target.sink === sinkName && ['awaiting', 'sending', 'failed'].includes(d.state),
+    ) ?? false
+  );
 }

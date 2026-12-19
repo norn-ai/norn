@@ -536,7 +536,7 @@ test('what the agent of an asking topic says on what came back after its task en
   const f = await askFixture();
   try {
     await askAway(f);
-    f.tasks.end(f.t.taskId!, 'achieved', '好了');
+    f.tasks.end(f.store.links.idFor(f.t.id)!, 'achieved', '好了');
     f.endTurn('a2', '结论：通过');
     await f.poll();
     await free(f);

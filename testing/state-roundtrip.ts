@@ -7,7 +7,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { assert, bridgeDir, bridgeServer, freePort, removeDir, type Json } from './fixtures.ts';
 
-test('both releases can start and save after the other wrote the state directory', async (t) => {
+test('the previous release can start and save after restoring its complete backup', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-roundtrip-'));
   t.after(() => removeDir(dir));
   const old = path.join(dir, 'previous'),
@@ -43,11 +43,18 @@ test('both releases can start and save after the other wrote the state directory
     config = (await api('agent-configs/save', { name: 'agent', machineId: id, kind: 'claude' })).id;
   });
   const read = () => JSON.parse(fs.readFileSync(path.join(state, 'state.json'), 'utf8'));
-  const expected = read();
+  const backup = path.join(dir, 'backup');
+  fs.cpSync(state, backup, { recursive: true });
+  const before = read();
   for (const [cwd, name] of [
     [bridgeDir, 'beta'],
     [old, 'gamma'],
   ]) {
+    if (cwd === old) {
+      removeDir(state);
+      fs.cpSync(backup, state, { recursive: true });
+    }
+    const expected = structuredClone(before);
     await run(cwd, async (api) => {
       const view = await api('state');
       assert.equal(view.defaultAgentConfigId, config);
@@ -55,6 +62,7 @@ test('both releases can start and save after the other wrote the state directory
       await api('machines/save', { id, name, enabled: false });
     });
     expected.machines[0].name = name;
+    if (cwd === bridgeDir) Object.assign(expected, { topicTasks: [] });
     assert.deepEqual(read(), expected);
   }
 });

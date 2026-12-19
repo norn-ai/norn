@@ -22,7 +22,7 @@ async function mentioned(text: string, members: () => Promise<typeof chatMembers
       ...noImages,
       ...(options.limit && { memberWaitMs: options.limit }),
     });
-    await sink.send(f.t.taskId, { text }, 'k');
+    await sink.send(f.store.links.idFor(f.t.id), { text }, 'k');
     return f.replies.map((r) => markdownIn(r[3].card));
   } finally {
     f.close();
@@ -87,7 +87,7 @@ test('a long reply with mentions still splits within the size limit', async () =
       members: async () => chatMembers,
       ...noImages,
     });
-    await sink.send(f.t.taskId, { text }, 'k');
+    await sink.send(f.store.links.idFor(f.t.id), { text }, 'k');
     assert.ok(f.replies.length > 1);
     for (const r of f.replies) assert.ok(fits(r[3].card));
     assert.match(markdownIn(f.replies[0][3].card), /^<at id=ou_fan><\/at> /);
@@ -112,7 +112,7 @@ test('in a binding that is only for the owner an @name stays text and the member
       ...noImages,
     });
     const text = '草稿里提到了 @赵六 和 @孙小七';
-    await sink.send(f.t.taskId, { text }, 'k');
+    await sink.send(f.store.links.idFor(f.t.id), { text }, 'k');
     assert.deepEqual(
       f.replies.map((r) => markdownIn(r[3].card)),
       [text],
@@ -138,7 +138,7 @@ test('in a topic whose binding is gone an @name stays text and the members are n
       members,
       ...noImages,
     });
-    await sink.send(f.t.taskId, { text: '@赵六 请看' }, 'k');
+    await sink.send(f.store.links.idFor(f.t.id), { text: '@赵六 请看' }, 'k');
     assert.deepEqual(
       f.replies.map((r) => markdownIn(r[3].card)),
       ['@赵六 请看'],

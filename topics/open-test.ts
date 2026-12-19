@@ -513,7 +513,7 @@ test('norn task list shows the topics that the calling topic opened, with their 
     f.fake.fail.launch = Error('启动参数错误');
     const failed = await f.open({ title: '起不来' });
     delete f.fake.fail.launch;
-    f.tasks.end(done.taskId!, 'achieved', '发了');
+    f.tasks.end(f.store.links.idFor(done.id)!, 'achieved', '发了');
     f.store.data.topics.push({ ...running, id: 'other', state: 'closed', openedBy: { topic: 'someone-else' } });
     await blockInTerminal(f, waiting);
     assert.deepEqual(await f.api.run(f.m, 'list', { agent: 'a1' }), {

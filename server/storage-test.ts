@@ -2,7 +2,7 @@ import test from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Store } from './storage.ts';
-import { refuseOlderState, dropStaleFields } from './migration.ts';
+import { refuseOlderState, migrateState } from './migration.ts';
 import { assert, managedStore, route } from '../testing/fixtures.ts';
 import { saveProject, removeProject } from '../capabilities/projects.ts';
 import { saveAgentConfig, removeAgentConfig } from '../capabilities/agent-configs.ts';
@@ -26,11 +26,12 @@ test('owner views share replacements and saves without exposing other writable c
   assert.equal(reopened.data.defaultAgentConfigId, 'config');
 });
 
-test('the 0692762 snapshot survives startup and saving with exactly the previous collections and embedded fields', (t) => {
+test('current collections and unrelated topic fields survive startup and saving', (t) => {
   const { dir, close } = managedStore();
   t.after(close);
   const file = path.join(dir, 'state.json');
   const saved = {
+    topicTasks: [],
     machines: [],
     apps: [],
     projects: [],
@@ -40,7 +41,7 @@ test('the 0692762 snapshot survives startup and saving with exactly the previous
       {
         id: 't',
         state: 'closed',
-        taskId: 'task',
+
         resident: { posted: ['a'] },
         ownerNotices: ['n'],
         deliveryCards: { d: 'm' },
@@ -57,7 +58,7 @@ test('the 0692762 snapshot survives startup and saving with exactly the previous
   fs.writeFileSync(file, JSON.stringify(saved));
   refuseOlderState(dir);
   const store = new Store(dir);
-  dropStaleFields(store);
+  migrateState(store);
   store.save();
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), JSON.parse(JSON.stringify(saved)));
 });
@@ -106,7 +107,7 @@ test('only the collection owner can replace each collection', (t) => {
     skills: ['skills'],
     messages: [],
     knowledge: [],
-    tasks: [],
+    tasks: ['topicTasks'],
   };
   for (const name of Object.keys(owners) as (keyof typeof owners)[]) {
     const data = store[name].data;

@@ -26,12 +26,16 @@ import { schedulesState } from '../schedules/storage.ts';
 import { asksState } from '../asks/storage.ts';
 import { skillsState } from '../skill-platform/storage.ts';
 
+import { tasksState } from '../tasks/storage.ts';
+import { TopicTasks } from '../tasks/task-topic.ts';
+
 function initialState() {
   return {
     ...machinesState(),
     ...capabilitiesState(),
     ...feishuState(),
     ...topicsState(),
+    ...tasksState(),
     ...schedulesState(),
     ...asksState(),
     ...skillsState(),
@@ -71,7 +75,16 @@ export class Store extends JsonStore<State> {
     },
   };
   readonly feishu: import('../feishu/storage.ts').Store = this.view(['apps', 'bindings'], ['projects', 'agentConfigs']);
+  readonly tasks: import('../tasks/storage.ts').Store = this.view(
+    ['topicTasks'],
+    ['projects', 'agentConfigs', 'machines'],
+  );
+  readonly links = new TopicTasks(this.tasks, (id) => this.data.topics.some((t) => t.id === id));
   readonly topics: import('../topics/storage.ts').Store = {
+    links: this.links,
+    forgetTopic: (id) => {
+      this.links.forgetTopic(id);
+    },
     ...this.view(['topics'], ['machines', 'projects', 'agentConfigs', 'defaultAgentConfigId', 'apps', 'bindings']),
     addBinding: (fields, chat) => addBinding(this.feishu, fields, chat),
   };
@@ -86,6 +99,7 @@ export class Store extends JsonStore<State> {
   );
   readonly skills: import('../skill-platform/storage.ts').Store = this.view(['skills'], ['machines']);
   readonly messages: import('../messages/storage.ts').Store = {
+    links: this.links,
     ...this.view([], ['bindings', 'topics']),
     recordDelivery: (t, id, posted) => recordDelivery(this.topics, t, id, posted),
     recordClick: (t, id, messageId) => recordClick(this.topics, t, id, messageId),
@@ -94,5 +108,4 @@ export class Store extends JsonStore<State> {
     ...this.view([], ['projects']),
     renameKnowledgeBase: (prev: string, next: string) => renameKnowledgeBase(this.capabilities, prev, next),
   };
-  readonly tasks: import('../tasks/storage.ts').Store = this.view([], ['projects', 'agentConfigs', 'machines']);
 }

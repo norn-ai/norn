@@ -1,7 +1,7 @@
 import type { ResourceDescriptor } from '@larksuite/channel';
 import type { Cot } from '../feishu/cot.ts';
 import type { Message } from './inbound.ts';
-import type { Consumer, SessionEventType, SessionReport } from '../sessions/session-types.ts';
+import type { Consumer, SessionEventType } from '../sessions/session-types.ts';
 import type { Person } from '../feishu/contracts.ts';
 import type { Kind } from '../machines/contracts.ts';
 import type { Proposal } from '../schedules/contracts.ts';
@@ -39,9 +39,7 @@ import type { Resident } from './resident-types.ts';
 // a direct chat (see Resident).
 //
 // Fields of other plugins, which stay here until they move to those plugins' records: proposal (schedules), cardsInOwnerChat, cardCopies and
-// deliveryCards (messages) and taskId (the task log). endReport is the latest report of norn task end in the turn under way, which the task
-// log takes once the turn ends, since the agent writes its last reply after the command and the task log takes no output of a task that
-// ended (see TopicEvents).
+// deliveryCards (messages).
 //
 // subscribers are who follow the topic, whom every session of the topic has as a consumer from its first event (see Lifecycle.start): the
 // topic or the background ask whose agent opened it with norn task open, for how it goes, and the one whose agent asked it with norn task
@@ -93,8 +91,7 @@ export type Topic = {
   openedBy?: { topic: string } | { ask: string };
   resident?: Resident;
   proposal?: Proposal;
-  taskId?: string;
-  endReport?: SessionReport;
+
   deliveryCards?: Record<string, string>;
   cardsInOwnerChat?: string[];
   cardCopies?: Record<string, string[]>;

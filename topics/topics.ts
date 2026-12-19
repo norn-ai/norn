@@ -8,7 +8,7 @@ import { slash } from './commands.ts';
 import { digestsRefused, openToMembers, roleOf, senderOf, senderTag, takesDigests } from './access.ts';
 import { agentNameOf } from './agent-name.ts';
 import { brief } from './notices.ts';
-import { sinkName as ownerSinkName, cardsOf } from '../messages/messages.ts';
+import { draftsWaiting, cardsOf } from '../messages/messages.ts';
 import { Reactions } from './reactions.ts';
 import { Cot } from './cot.ts';
 import { Attachments } from './attachments.ts';
@@ -441,7 +441,7 @@ export class Topics {
 
   // How the task of topic t stands; a topic that has no task yet counts as open.
   taskState(t: Topic): TaskState {
-    return t.taskId ? this.deps.tasks.get(t.taskId).state : 'open';
+    return this.store.links.viewFor(t.id, this.tasks)?.state ?? 'open';
   }
 
   // The topic of app a one of whose draft cards, or a copy of it, is the message that msg replies to in a direct chat of an owner (see
@@ -976,9 +976,10 @@ export class Topics {
 
   // The input of the task of topic t with ref ref, if the topic has a task and the task has it.
   #inputOf(t: Topic, ref: string) {
-    if (!t.taskId) return undefined;
+    const id = this.store.links.idFor(t.id);
+    if (!id) return undefined;
     try {
-      return this.deps.tasks.get(t.taskId).inputs.find((input) => input.ref === ref);
+      return this.deps.tasks.get(id).inputs.find((input) => input.ref === ref);
     } catch {
       return undefined;
     }
@@ -1005,9 +1006,10 @@ export class Topics {
   }
 
   #taskWords(t: Topic) {
-    if (!t.taskId) return '';
+    const id = this.store.links.idFor(t.id);
+    if (!id) return '';
     try {
-      return taskWords[this.deps.tasks.get(t.taskId).state];
+      return taskWords[this.deps.tasks.get(id).state];
     } catch {
       return '';
     }
@@ -1086,12 +1088,8 @@ export class Topics {
 
   // The id of the task of topic t, which it gets now if it has none: its goal is the message that opened the topic, or its title.
   task(t: Topic): string {
-    if (!t.taskId) {
-      const goal = t.resident ? t.title : t.task?.content.trim() || t.title || '飞书话题';
-      t.taskId = this.deps.tasks.create(goal).id;
-      this.store.save();
-    }
-    return t.taskId;
+    const goal = t.resident ? t.title : t.task?.content.trim() || t.title || '飞书话题';
+    return this.store.links.ensureFor(t.id, goal, this.tasks);
   }
 
   // Records message msg, which is about to be given to the agent of topic t, as an input of its task, whose ref is the message id. A message
@@ -1100,9 +1098,9 @@ export class Topics {
     try {
       const task = this.task(t);
       // Someone wrote again: an ended task is open before its input is added, and an end that the agent reported in the turn under way no
-      // longer stands (see Topic.endReport).
+      // longer stands (see TopicTasks.takeReport).
       if (this.deps.tasks.get(task).state !== 'open') this.deps.tasks.reopen(task, 'the owner wrote again');
-      if (t.endReport) this.update(t, { endReport: undefined });
+      this.store.links.takeReport(t.id);
       const recordedText = msg.context ? `${msg.context}\n\n${msg.content}` : msg.content;
       this.deps.tasks.addInput(
         task,
@@ -1116,13 +1114,7 @@ export class Topics {
 
   // Whether a draft that the agent of topic t wrote to go out as the owner (see Messages.draft) waits for the owner.
   draftsWaiting(t: Topic) {
-    if (!t.taskId) return false;
-    return this.deps.tasks
-      .get(t.taskId)
-      .deliveries.some(
-        (d) =>
-          'sink' in d.target && d.target.sink === ownerSinkName && ['awaiting', 'sending', 'failed'].includes(d.state),
-      );
+    return draftsWaiting(this.store.links.viewFor(t.id, this.tasks));
   }
 
   // The directory that the agent of topic t works in, where the images and files of its messages go (see Attachments.attach): the one that

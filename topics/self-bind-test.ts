@@ -30,11 +30,11 @@ test('norn task bind posts the root through the bot, turns on remote answers and
     const answer = await f.bind({});
     assert.deepEqual(f.posted, [['a', 'oc_1', notice('Agent：整理周报').card]]);
     const t = f.topic('om_root_1')!,
-      { id, createdAt, messageIds, taskId, session, ...rest } = t;
+      { id, createdAt, messageIds, session, ...rest } = t;
     // The first session of a topic carries the topic's id.
     assert.equal(session, id);
     assert.deepEqual(answer, { topicId: id, chat: '个人助手', title: '整理周报', rootMessageId: 'om_root_1' });
-    assert.equal(f.tasks.get(taskId!).goal, '整理周报');
+    assert.equal(f.tasks.get(f.store.links.idFor(t.id)!).goal, '整理周报');
     assert.deepEqual(messageIds, ['om_root_1']);
     assert.deepEqual(rest, {
       bindingId: 'b',
@@ -237,19 +237,19 @@ test("norn task bind in a pane whose agent session an earlier topic adopted cont
   const f = await selfBindFixture();
   try {
     const one = await f.adopt('om_cmd', claudeChoice),
-      task = one!.taskId!;
+      task = f.store.links.idFor(one!.id)!;
     await f.send({ messageId: 'om_rel', rootId: 'om_cmd', content: '/release' });
     await f.bind({});
     const two = f.topic('om_root_1')!;
-    assert.deepEqual([two.state, two.taskId], ['open', task]);
+    assert.deepEqual([two.state, f.store.links.idFor(two.id)], ['open', task]);
     f.tasks.end(task, 'achieved', '好了');
     await f.send({ messageId: 'om_rel2', rootId: 'om_root_1', content: '/release' });
     await f.bind({ title: '再来一次' });
     const three = f.topic('om_root_2')!;
-    assert.notEqual(three.taskId, task);
-    assert.equal(f.tasks.get(three.taskId!).state, 'open');
+    assert.notEqual(f.store.links.idFor(three.id), task);
+    assert.equal(f.tasks.get(f.store.links.idFor(three.id)!).state, 'open');
     await f.bind({ agent: 'w2:p2', title: 'Codex 的事' });
-    assert.notEqual(f.topic('om_root_3')!.taskId, task);
+    assert.notEqual(f.store.links.idFor(f.topic('om_root_3')!.id), task);
     assert.deepEqual(f.topic('om_root_3')!.adopted, { kind: 'codex' });
   } finally {
     f.close();
