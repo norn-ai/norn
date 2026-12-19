@@ -8,7 +8,7 @@ import { slash } from './commands.ts';
 import { digestsRefused, openToMembers, roleOf, senderOf, senderTag, takesDigests } from './access.ts';
 import { agentNameOf } from './agent-name.ts';
 import { brief } from './notices.ts';
-import { draftsWaiting, cardsOf } from '../messages/messages.ts';
+import { draftsWaiting } from '../messages/messages.ts';
 import { Reactions } from './reactions.ts';
 import { Cot } from './cot.ts';
 import { Attachments } from './attachments.ts';
@@ -447,15 +447,22 @@ export class Topics {
   // The topic of app a one of whose draft cards, or a copy of it, is the message that msg replies to in a direct chat of an owner (see
   // Messages.post); undefined for any other message.
   draftCardTopic(a: App, msg: Inbound): Topic | undefined {
-    const replied = repliedIds(msg);
-    return this.store.data.topics.find(
-      (t) =>
-        t.appId === a.id &&
-        !t.going &&
-        t.cardsInOwnerChat?.some((id) => cardsOf(t, id).some((x) => replied.includes(x))),
-    );
+    const id = this.store.draftTopic(a.id, repliedIds(msg));
+    return id ? this.find(id) : undefined;
   }
-
+  async postFor(id: string, content: { card: object }) {
+    const t = this.find(id);
+    if (!t) throw Error('话题不存在');
+    return this.post(t, content);
+  }
+  async tellDraft(id: string, input: Input, line: string) {
+    const t = this.find(id);
+    if (!t) return;
+    if (t.resident) {
+      const binding = this.store.data.bindings.find((b) => b.id === t.bindingId);
+      if (binding) await this.residentSessions.tell(binding, input);
+    } else if (t.state === 'open') await this.tell(t, input, { line });
+  }
   // The topic of app a one of whose notices to the owners (see Topic.ownerNotices) is the message that msg replies to.
   noticeTopic(a: App, msg: Inbound): Topic | undefined {
     const replied = repliedIds(msg);

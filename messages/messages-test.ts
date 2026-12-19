@@ -150,7 +150,8 @@ function fixture(
     return handler(method, params);
   });
   // The topic's cards go into its thread, as Topics.post posts those of a work topic.
-  const post: Deps['topics']['post'] = async (t, { card }) => {
+  const postFor: Deps['topics']['postFor'] = async (id, { card }) => {
+    const t = store.data.topics.find((x) => x.id === id)!;
     if (rejectReply) throw rejectReply;
     replies.push({ app, chatId: t.chatId, rootId: t.rootId, card });
     return 'om_card_' + replies.length;
@@ -180,9 +181,8 @@ function fixture(
     return store.links.ensureFor(t.id, t.task?.content || t.title, tasks);
   };
   // What the agent of a topic is told waits for it as an input of its session, under the id that the caller gives it (see Topics.tell).
-  const tell: Deps['topics']['tell'] = async (t, { id, text }) => {
-    held.push({ topic: t.id, key: id, text });
-    return true;
+  const tellDraft: Deps['topics']['tellDraft'] = async (topic, { id, text }) => {
+    held.push({ topic, key: id, text });
   };
   const deps: Deps = {
     tasks,
@@ -192,9 +192,8 @@ function fixture(
       callerTopic: caller,
       queue,
       task,
-      post,
-      tell,
-      residentSessions: { tell: async () => {} } as unknown as Deps['topics']['residentSessions'],
+      postFor,
+      tellDraft,
       openedByOwner: () => !options.memberOpened,
     },
     app: () => app,
@@ -446,7 +445,7 @@ test('send drafts for the chat the owner channel reports rather than the chat th
   assert.deepEqual(f.sends[0].card, draftCard(d, 'pending', { topic: '话题', render: 1, now }));
   assert.equal(f.sends[0].chatId, 'ou_owner');
   assert.deepEqual(f.replies, []);
-  assert.deepEqual(f.topic.deliveryCards, { [d.id]: 'om_dm_1' });
+  assert.equal(f.store.messages.cards.primary(f.topic.id, d.id), 'om_dm_1');
   assert.equal(
     f.calls.some((c) => c.method === 'ownerSend'),
     false,
@@ -833,10 +832,10 @@ test('a click that arrives before the card id was saved records the card id of t
   const f = fixture();
   t.after(f.close);
   const { delivery: d } = await invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '正文', mentions: [] });
-  delete f.topic.deliveryCards![d.id];
+  f.store.messages.cards.forgetTopic(f.topic.id);
   f.messages.click(app, click(d, 'edit', undefined, 'om_early'));
   await f.flush();
-  assert.equal(f.topic.deliveryCards![d.id], 'om_early');
+  assert.equal(f.store.messages.cards.primary(f.topic.id, d.id), 'om_early');
   assert.equal(f.updates.at(-1)!.messageId, 'om_early');
 });
 test('a click on an old draft card or on an unknown delivery gets only an expired-card toast', async (t) => {
@@ -939,7 +938,6 @@ function later(f: ReturnType<typeof fixture>) {
     rootId: 'om_root2',
     chatId: 'oc_topic2',
     createdAt: now + 1,
-    deliveryCards: undefined,
   };
   f.store.data.topics.push(t);
   f.store.links.link(t.id, f.store.links.idFor(f.topic.id)!);
@@ -980,23 +978,23 @@ test('a click on a draft card that an earlier topic of the task posted redraws t
     f.updates.map((u) => u.messageId),
     ['om_dm_1'],
   );
-  assert.equal(f.store.data.topics.find((x) => x.id === 't2')!.deliveryCards, undefined);
+  assert.equal(f.store.messages.cards.primary('t2', d.id), undefined);
 });
 test('a draft that is made after the task moved to a later topic is drawn in that topic, and a click before its card id was saved finds that topic', async (t) => {
   const f = fixture();
   t.after(f.close);
   await invoke(f, 'attach', { pane: 'pane', messageId: 'message-1' });
   const second = later(f);
-  f.topic.deliveryCards = undefined;
+  f.store.messages.cards.forgetTopic(f.topic.id);
   f.replies.length = 0;
   const { delivery: d } = await invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '正文', mentions: [] });
   assert.deepEqual(f.replies, []);
-  assert.deepEqual(Object.keys(second.deliveryCards ?? {}), [d.id]);
-  delete second.deliveryCards![d.id];
+  assert.equal(f.store.messages.cards.primary(second.id, d.id), 'om_dm_1');
+  f.store.messages.cards.forgetTopic(second.id);
   f.messages.click(app, click(d, 'edit', undefined, 'om_early'));
   await f.flush();
-  assert.equal(second.deliveryCards![d.id], 'om_early');
-  assert.equal(f.topic.deliveryCards?.[d.id], undefined);
+  assert.equal(f.store.messages.cards.primary(second.id, d.id), 'om_early');
+  assert.equal(f.store.messages.cards.primary(f.topic.id, d.id), undefined);
 });
 
 // The attachments of a draft as its body has them, given the ids the outbox gave their bytes.
@@ -1425,8 +1423,8 @@ test('with exactly one direct chat binding for the app, the draft card goes to t
   assert.equal(f.sends.length, 1);
   assert.equal(f.sends[0].chatId, 'oc_dm');
   assert.deepEqual(f.sends[0].card, draftCard(d, 'pending', { topic: '话题', render: 1, now }));
-  assert.deepEqual(f.topic.deliveryCards, { [d.id]: 'om_dm_1' });
-  assert.deepEqual(f.topic.cardsInOwnerChat, [d.id]);
+  assert.equal(f.store.messages.cards.primary(f.topic.id, d.id), 'om_dm_1');
+  assert.deepEqual(f.store.messages.cards.ownerChat(f.topic.id), [d.id]);
 });
 test('without a direct chat binding, the draft card goes to the owner of the app by open_id through the app, and never into the thread', async (t) => {
   const f = fixture();
@@ -1439,8 +1437,8 @@ test('without a direct chat binding, the draft card goes to the owner of the app
     [[app.id, 'ou_owner']],
   );
   assert.deepEqual(f.sends[0].card, draftCard(d, 'pending', { topic: '话题', render: 1, now }));
-  assert.deepEqual(f.topic.deliveryCards, { [d.id]: 'om_dm_1' });
-  assert.deepEqual(f.topic.cardsInOwnerChat, [d.id]);
+  assert.equal(f.store.messages.cards.primary(f.topic.id, d.id), 'om_dm_1');
+  assert.deepEqual(f.store.messages.cards.ownerChat(f.topic.id), [d.id]);
 });
 test('with several owners, each gets the draft card, a click on any copy decides the draft once, and every copy is redrawn', async (t) => {
   const f = fixture();
@@ -1498,11 +1496,11 @@ test('a draft card that Feishu refuses for one owner still reaches the others, a
     f.sends.map((x) => x.chatId),
     ['ou_owner'],
   );
-  assert.deepEqual(f.topic.deliveryCards, { [d.id]: 'om_dm_1' });
+  assert.equal(f.store.messages.cards.primary(f.topic.id, d.id), 'om_dm_1');
   f.refused.ou_owner = Error('没有权限');
   await assert.rejects(draftOfSend(f), /确认卡片没有发出去/);
   assert.deepEqual(f.replies, []);
-  assert.deepEqual(f.topic.cardsInOwnerChat, [d.id]);
+  assert.deepEqual(f.store.messages.cards.ownerChat(f.topic.id), [d.id]);
 });
 test('clicks on a card in the direct chat send, edit and drop, and the redraws go to that card', async (t) => {
   const f = fixture();
@@ -1536,8 +1534,9 @@ test('a failed send redraws the card in the direct chat with the reason', async 
 });
 // Makes the card of draft d of the topic of f one that an earlier version posted in the topic's thread, as message id.
 const inThread = (f: ReturnType<typeof fixture>, d: Delivery, id: string) => {
-  f.topic.deliveryCards![d.id] = id;
-  f.topic.cardsInOwnerChat = f.topic.cardsInOwnerChat?.filter((x) => x !== d.id);
+  const row = f.store.data.messageCards.find((x) => x.topicId === f.topic.id)!;
+  row.deliveries.find((x) => x.deliveryId === d.id)!.primary = id;
+  row.ownerChat = row.ownerChat?.filter((x) => x !== d.id);
 };
 test('at start, a draft still waiting whose card is in the thread gets a card in the direct chat, and the old card says it moved; a second start does nothing', async (t) => {
   const f = fixture();
@@ -1565,9 +1564,9 @@ test('at start, a draft still waiting whose card is in the thread gets a card in
     [['om_card_old1', true]],
   );
   assert.equal(JSON.stringify(f.updates[0].card).includes('"draft"'), false);
-  assert.equal(f.topic.deliveryCards![waiting.id], 'om_dm_3');
-  assert.equal(f.topic.deliveryCards![sent.id], 'om_card_old2');
-  assert.deepEqual(f.topic.cardsInOwnerChat, [waiting.id]);
+  assert.equal(f.store.messages.cards.primary(f.topic.id, waiting.id), 'om_dm_3');
+  assert.equal(f.store.messages.cards.primary(f.topic.id, sent.id), 'om_card_old2');
+  assert.deepEqual(f.store.messages.cards.ownerChat(f.topic.id), [waiting.id]);
   await f.messages.moveCards(app);
   assert.equal(f.sends.length, before + 1);
   assert.equal(f.updates.length, 1);
@@ -1580,7 +1579,7 @@ test('at start, a waiting card in the thread of an app without a direct chat bin
   const before = f.sends.length;
   f.failReply(Error('没有权限'));
   await f.messages.moveCards(app);
-  assert.equal(f.topic.deliveryCards![d.id], 'om_card_old');
+  assert.equal(f.store.messages.cards.primary(f.topic.id, d.id), 'om_card_old');
   assert.equal(f.updates.length, 0);
   f.failReply(null);
   await f.messages.moveCards(app);
@@ -1592,7 +1591,7 @@ test('at start, a waiting card in the thread of an app without a direct chat bin
     f.updates.map((u) => u.messageId),
     ['om_card_old'],
   );
-  assert.equal(f.topic.deliveryCards![d.id], 'om_dm_2');
+  assert.equal(f.store.messages.cards.primary(f.topic.id, d.id), 'om_dm_2');
   assert.deepEqual(f.replies, []);
 });
 
@@ -1681,8 +1680,8 @@ test('a judgment to send goes out as the owner at once and leaves its record car
   for (const line of ['话题：话题', '正文', '已直接发给 产品讨论', `助手：${reason}`, '这条该先问我'])
     assert.ok(record.includes(line), line);
   assert.equal(record.includes('"draft":"send"'), false);
-  assert.deepEqual(f.topic.deliveryCards, { [d.id]: 'om_dm_1' });
-  assert.deepEqual(f.topic.cardsInOwnerChat, [d.id]);
+  assert.equal(f.store.messages.cards.primary(f.topic.id, d.id), 'om_dm_1');
+  assert.deepEqual(f.store.messages.cards.ownerChat(f.topic.id), [d.id]);
   assert.equal(f.judgments.get(d.id)?.state, 'sent');
 });
 test('clicking 这条该先问我 on the record card records a correction, redraws the card without the button, and does not change what was sent', async (t) => {
@@ -1750,7 +1749,7 @@ test('a record card that reaches no owner goes nowhere else, and the message tha
   assert.equal(current(f, d).state, 'delivered');
   assert.equal(sendCalls(f).length, 1);
   assert.deepEqual([f.sends, f.replies], [[], []]);
-  assert.equal(f.topic.deliveryCards?.[d.id], undefined);
+  assert.equal(f.store.messages.cards.primary(f.topic.id, d.id), undefined);
   assert.equal(f.judgments.get(d.id)?.state, 'sent');
   assert.deepEqual(
     f.held.map((h) => h.text),
@@ -2081,4 +2080,27 @@ test('the judgment is read from BRIDGE_DRAFT_JUDGE and BRIDGE_DRAFT_JUDGE_TIMEOU
   assert.throws(() => judgeFrom({ BRIDGE_DRAFT_JUDGE: 'yes' }), /BRIDGE_DRAFT_JUDGE/);
   for (const bad of ['abc', '0', '-5', '1.5'])
     assert.throws(() => judgeFrom({ BRIDGE_DRAFT_JUDGE: 'on', BRIDGE_DRAFT_JUDGE_TIMEOUT_S: bad }), /TIMEOUT_S/);
+});
+
+test('card destinations follow the app, replacement and physical removal of one holder', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const d = await draftOfSend(f);
+  const cards = f.store.messages.cards;
+  const { id, appId } = f.topic;
+  cards.recordDelivery(id, d.id, ['primary', 'copy']);
+  assert.equal(cards.draftTopic('another', ['copy']), undefined);
+  assert.equal(cards.draftTopic(appId, ['copy']), id);
+  cards.recordDelivery(id, d.id, ['new']);
+  assert.equal(cards.draftTopic(appId, ['copy', 'primary']), undefined);
+  assert.equal(cards.draftTopic(appId, ['new']), id);
+  const other = later(f);
+  f.topic.going = true;
+  assert.equal(cards.draftTopic(appId, ['new']), undefined);
+  f.store.topics.forgetTopic(id);
+  f.store.data.topics = [other];
+  cards.recordDelivery(id, d.id, ['late']);
+  f.store.save();
+  assert.deepEqual(new Store(f.dir).data.messageCards, []);
+  assert.equal(f.store.links.idFor(other.id), d.task);
 });

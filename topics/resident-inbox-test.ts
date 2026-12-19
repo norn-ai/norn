@@ -309,7 +309,7 @@ for (const [change, label] of [
       await f.topics.residentSessions.bindingChanged(f.b);
       await f.settle();
       f.rt.calls.length = 0;
-      await judgingMessages(f).tell(resident, deliveryOf('del-1'), 'confirmed');
+      await judgingMessages(f).tell(resident.id, deliveryOf('del-1'), 'confirmed');
       await f.tick();
       assert.deepEqual(
         f.rt.calls.filter((c) => c[0] === 'start' || c[0] === 'prompt'),

@@ -69,7 +69,7 @@ export class ApiDrafts {
   }
 
   topicOf(task: string): Topic {
-    const topic = latestForTask(this.store.data.topics, this.store.links, task);
+    const topic = latestForTask(this.store.routes(), this.store.links, task);
     return { id: topic?.id ?? '', title: topic?.title ?? '' };
   }
 

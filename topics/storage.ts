@@ -19,6 +19,7 @@ export type Store = View<
   }
 > & {
   links: import('../tasks/task-topic.ts').TopicTasks;
+  draftTopic(appId: string, ids: string[]): string | undefined;
   forgetTopic(id: string): void;
   addBinding(
     fields: import('../feishu/platform.ts').BindingFields,
@@ -38,20 +39,6 @@ export function replaceTopicProject(topics: Topic[], from: string, to: string) {
   for (const t of topics) if (t.projectId === from) t.projectId = to;
 }
 
-// Cards and proposals are still embedded in a topic in this release. Their callers only need these writes.
-export function recordDelivery(store: Store, t: Topic, id: string, posted: string[]) {
-  (t.deliveryCards ??= {})[id] = posted[0];
-  if (posted.length > 1) (t.cardCopies ??= {})[id] = posted.slice(1);
-  else if (t.cardCopies) delete t.cardCopies[id];
-  if (!t.cardsInOwnerChat?.includes(id)) (t.cardsInOwnerChat ??= []).push(id);
-  store.save();
-}
-
-export function recordClick(store: Store, topic: Topic, id: string, messageId: string) {
-  if (topic.deliveryCards?.[id]) return;
-  (topic.deliveryCards ??= {})[id] = messageId;
-  store.save();
-}
 export function setProposal(store: Store, t: Topic, proposal: Proposal) {
   t.proposal = proposal;
   store.save();

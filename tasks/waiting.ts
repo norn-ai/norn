@@ -31,7 +31,7 @@ import type { Asks } from '../asks/asks.ts';
 //   runs, its task, when its card went out (since) and when the card expires.
 export type DraftWait = {
   kind: 'draft';
-  topic: Topic;
+  topic: Pick<Topic, 'id' | 'bindingId' | 'title'>;
   draftId: string;
   to: string;
   direct: boolean;
@@ -126,7 +126,7 @@ export class Waiting {
   }
 
   // Whether topic or background ask t is a source of the view: its chat is there and lets only the owners @ the bot.
-  counts(t: Topic | Ask) {
+  counts(t: { bindingId: string }) {
     const chat = this.deps.topics.chats.of(t);
     return Boolean(chat) && !openToMembers(chat!);
   }
@@ -150,7 +150,7 @@ export class Waiting {
     return { ...fields, topic: this.place(topic), ...askers } as Shown<T>;
   }
 
-  place(t: Topic | Ask): Place {
+  place(t: DraftWait['topic'] | Ask): Place {
     const chat = 'askers' in t ? '' : (this.deps.topics.chats.of(t)?.name ?? '');
     return { topicId: t.id, title: t.title, chat };
   }

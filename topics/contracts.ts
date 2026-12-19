@@ -38,9 +38,6 @@ import type { Resident } from './resident-types.ts';
 // to. openKey is the idempotency key of a caller of the API that opened it (see ApiTopics). resident marks the topic of the resident agent of
 // a direct chat (see Resident).
 //
-// Fields of other plugins, which stay here until they move to those plugins' records: proposal (schedules), cardsInOwnerChat, cardCopies and
-// deliveryCards (messages).
-//
 // subscribers are who follow the topic, whom every session of the topic has as a consumer from its first event (see Lifecycle.start): the
 // topic or the background ask whose agent opened it with norn task open, for how it goes, and the one whose agent asked it with norn task
 // ask --chat, for its replies. A record stays for as long as the topic does.
@@ -92,9 +89,6 @@ export type Topic = {
   resident?: Resident;
   proposal?: Proposal;
 
-  deliveryCards?: Record<string, string>;
-  cardsInOwnerChat?: string[];
-  cardCopies?: Record<string, string[]>;
   subscribers?: Subscriber[];
   carry?: Carried[];
   handed?: Carried[];

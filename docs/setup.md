@@ -369,7 +369,7 @@ Bridge 在飞书里发的消息都是卡片：
 
 状态目录（按发布版安装的控制面是 `~/apps/norn/state`，从检出目录运行时是其中的 `state/`，`BRIDGE_STATE` 可以另外指定）保存机器、应用、项目、Agent 配置、默认的 Agent 配置、绑定、话题、定时任务（见 [自动化任务](automation.md)的「存储」，包括任务文字）、后台会话（`state.json` 的 `asks`：`norn task ask` 不写聊天的请求的记录，请求的文字只留到会话收下它为止；会话本身在 `tasks.db` 里，见 [任务](tasks.md) 的「后台会话」和 [会话层](sessions.md) 的「记录和重启」）、skill(`skills/` 下的文件和状态文件里的索引，见 [Skill 平台](skills.md)的「存储」)、各飞书应用最近 8 小时收到的消息 ID（`tasks.db`，见上面「飞书应用」）、连接日志和机器人头像。
 
-任务插件在 `topicTasks` 中按话题 ID 保存任务 ID 和待生效的结束报告。两者都没有时不需要记录。
+消息插件在 `messageCards` 中保存草稿卡片及副本的消息 ID 和私聊投递记录。任务插件在 `topicTasks` 中按话题 ID 保存任务 ID 和待生效的结束报告。两者都没有时不需要记录。
 
 话题只保存（字段见 `topics/contracts.ts` 的 `Topic`）：
 

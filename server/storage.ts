@@ -14,8 +14,6 @@ import { addBinding } from '../feishu/platform.ts';
 import { checkResidentConfig, checkResidentProject } from '../topics/resident-settings.ts';
 import {
   topicsState,
-  recordDelivery,
-  recordClick,
   setProposal,
   clearProposal,
   replaceTopicProject,
@@ -29,6 +27,9 @@ import { skillsState } from '../skill-platform/storage.ts';
 import { tasksState } from '../tasks/storage.ts';
 import { TopicTasks } from '../tasks/task-topic.ts';
 
+import { MessageCards, messagesState } from '../messages/cards.ts';
+import { routes } from '../topics/task-routing.ts';
+import { ownerChats } from '../topics/owner-chat.ts';
 function initialState() {
   return {
     ...machinesState(),
@@ -36,6 +37,7 @@ function initialState() {
     ...feishuState(),
     ...topicsState(),
     ...tasksState(),
+    ...messagesState(),
     ...schedulesState(),
     ...asksState(),
     ...skillsState(),
@@ -82,7 +84,9 @@ export class Store extends JsonStore<State> {
   readonly links = new TopicTasks(this.tasks, (id) => this.data.topics.some((t) => t.id === id));
   readonly topics: import('../topics/storage.ts').Store = {
     links: this.links,
+    draftTopic: (appId, ids) => this.messages.cards.draftTopic(appId, ids),
     forgetTopic: (id) => {
+      this.messages.cards.forgetTopic(id);
       this.links.forgetTopic(id);
     },
     ...this.view(['topics'], ['machines', 'projects', 'agentConfigs', 'defaultAgentConfigId', 'apps', 'bindings']),
@@ -98,12 +102,17 @@ export class Store extends JsonStore<State> {
     ['machines', 'projects', 'agentConfigs', 'defaultAgentConfigId', 'bindings'],
   );
   readonly skills: import('../skill-platform/storage.ts').Store = this.view(['skills'], ['machines']);
-  readonly messages: import('../messages/storage.ts').Store = {
-    links: this.links,
-    ...this.view([], ['bindings', 'topics']),
-    recordDelivery: (t, id, posted) => recordDelivery(this.topics, t, id, posted),
-    recordClick: (t, id, messageId) => recordClick(this.topics, t, id, messageId),
-  };
+  readonly messages: import('../messages/storage.ts').Store = (() => {
+    const view = this.view(['messageCards'], []);
+    const ordered = () => routes(this.data.topics);
+    return {
+      ...view,
+      links: this.links,
+      cards: new MessageCards(view, ordered),
+      routes: ordered,
+      ownerChats: (app) => ownerChats(this.feishu.data.bindings, app),
+    };
+  })();
   readonly knowledge: import('../knowledge/storage.ts').Store = {
     ...this.view([], ['projects']),
     renameKnowledgeBase: (prev: string, next: string) => renameKnowledgeBase(this.capabilities, prev, next),

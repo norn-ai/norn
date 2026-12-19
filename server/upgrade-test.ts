@@ -48,3 +48,33 @@ test('duplicate topics and competing task links fail before any replacement', (t
     assert.equal(fs.readFileSync(store.file, 'utf8'), before);
   }
 });
+
+test('card migration preserves copies, membership and absent and empty maps independently', (t) => {
+  const { store, dir, close } = managedStore();
+  t.after(close);
+  const fields = {
+    deliveryCards: { a: 'first' },
+    cardCopies: { a: ['two', 'three'], b: [] },
+    cardsInOwnerChat: ['c', 'a'],
+  };
+  const empty = { deliveryCards: {}, cardCopies: {}, cardsInOwnerChat: [] };
+  fs.writeFileSync(
+    store.file,
+    JSON.stringify({ topics: [{ id: 't', ...fields }, { id: 'u', ...empty }, { id: 'v' }] }),
+  );
+  const next = upgrade(dir);
+  assert.deepEqual(next.data.topics, [{ id: 't' }, { id: 'u' }, { id: 'v' }]);
+  assert.deepEqual(next.data.messageCards[0].deliveries, [
+    { deliveryId: 'a', primary: 'first', copies: ['two', 'three'] },
+    { deliveryId: 'b', copies: [] },
+    { deliveryId: 'c' },
+  ]);
+  assert.deepEqual(next.data.messageCards[0].ownerChat, ['c', 'a']);
+  assert.equal(next.data.messageCards.length, 2);
+  const before = fs.readFileSync(store.file, 'utf8');
+  const conflict = { ...next.data, topics: [{ id: 't', ...fields }] };
+  fs.writeFileSync(store.file, JSON.stringify(conflict));
+  assert.throws(() => upgrade(dir));
+  fs.writeFileSync(store.file, before);
+  assert.deepEqual(upgrade(dir).data, next.data);
+});

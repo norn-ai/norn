@@ -91,7 +91,7 @@ test('the record of a draft that the judgment sent from a group topic goes to th
         await new Promise<void>((resolve) => setImmediate(resolve));
         await f.tasks.settled();
       }
-      return f.t.deliveryCards![id];
+      return f.store.messages.cards.primary(f.t.id, id)!;
     };
     const reply = (messageId: string, card: string, content: string, chatId = 'oc_owner') =>
       ({
@@ -193,7 +193,7 @@ test('draft results reach both a normal topic and a resident session without dig
       posted.push([id, JSON.stringify(args[3])]);
       return id;
     };
-    await judgingMessages(work).tell(topic, deliveryOf('del-work-1'), 'confirmed');
+    await judgingMessages(work).tell(topic.id, deliveryOf('del-work-1'), 'confirmed');
     await work.poll();
     const prompt = promptsTo(work, ref).at(-1)!;
     assert.equal(prompt, told('所有者确认后发出了'));
@@ -216,7 +216,7 @@ test('draft results reach both a normal topic and a resident session without dig
   const resident = residentFixture();
   try {
     const [session, ref] = await freeTopic(resident, '起草一条回复');
-    await judgingMessages(resident).tell(session, deliveryOf('del-resident-1'), 'judge');
+    await judgingMessages(resident).tell(session.id, deliveryOf('del-resident-1'), 'judge');
     await resident.poll();
     const prompt = promptsTo(resident, ref).at(-1)!;
     assert.equal(prompt, told('助手判断后直接发出了'));
@@ -234,7 +234,7 @@ test('draft results still reach an open topic after its task ended, dedupe after
     assert.equal(work.tasks.get(taskId).state, 'achieved');
     const messages = judgingMessages(work);
     const delivery = deliveryOf('del-ended-1');
-    await messages.tell(topic, delivery, 'confirmed');
+    await messages.tell(topic.id, delivery, 'confirmed');
     await work.poll();
     assert.equal(promptsTo(work, ref).length, 2);
     assert.equal(promptsTo(work, ref)[1], told('所有者确认后发出了'));
@@ -246,7 +246,7 @@ test('draft results still reach an open topic after its task ended, dedupe after
     assert.ok(!lastReplyCard.includes('新消息摘要'));
     // Telling the exact same draft outcome again after delivery is deduped and not queued again.
     await endTurnWithoutReply(work, ref);
-    await messages.tell(topic, delivery, 'confirmed');
+    await messages.tell(topic.id, delivery, 'confirmed');
     await work.poll();
     assert.equal(promptsTo(work, ref).length, 2);
   } finally {
@@ -262,7 +262,7 @@ test('a topic whose session closed is not started again for a draft result', asy
     await work.settle();
     assert.equal(topic.state, 'closed');
     work.rt.calls.length = 0;
-    await messages.tell(topic, deliveryOf('del-closed-1'), 'confirmed');
+    await messages.tell(topic.id, deliveryOf('del-closed-1'), 'confirmed');
     await work.poll();
     assert.deepEqual(
       work.rt.calls.filter((c) => ['start', 'prompt'].includes(c[0])),
@@ -282,11 +282,11 @@ test('draft results and other things that wait for a busy agent are all given to
     const before = promptsTo(work, ref).length;
     // A draft result, two digests and another draft result come while the agent works, then twelve more draft results, more than the
     // ten that the queue of before the session layer kept.
-    await messages.tell(topic, deliveryOf('d1'), 'confirmed');
+    await messages.tell(topic.id, deliveryOf('d1'), 'confirmed');
     await work.topics.tell(topic, { id: 'digest:1', text: '张三：收到，我们按这个改' }, { digest: true });
     await work.topics.tell(topic, { id: 'digest:2', text: '李四：补充一下接口字段' }, { digest: true });
-    await messages.tell(topic, deliveryOf('d2'), 'dropped');
-    for (let i = 1; i <= 12; i++) await messages.tell(topic, deliveryOf(`ov-${i}`), 'edited');
+    await messages.tell(topic.id, deliveryOf('d2'), 'dropped');
+    for (let i = 1; i <= 12; i++) await messages.tell(topic.id, deliveryOf(`ov-${i}`), 'edited');
     await work.poll();
     assert.equal(promptsTo(work, ref).length, before, 'nothing is given to a busy agent');
     await endTurnWithoutReply(work, ref);

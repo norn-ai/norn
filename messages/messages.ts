@@ -3,7 +3,7 @@ import { sourceCard, draftCard, oversized, links, outgoingText, reasonLimit } fr
 import { latestForTask } from '../topics/task-routing.ts';
 import { fits, notice } from '../feishu/message-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
-import { ownerChats } from '../topics/owner-chat.ts';
+import type { TopicRoute } from '../topics/task-routing.ts';
 import type { Store } from './storage.ts';
 import type { Call } from '../machines/operations.ts';
 import type { Judgments, DraftRow } from './draft-judgments.ts';
@@ -42,12 +42,6 @@ type Op = (typeof ops)[number];
 export const sinkName = 'as-owner';
 // The line in the thread of a topic for a turn that takes how a draft of its agent ended (see tell).
 const draftResultLine = '已把草稿的处理结果交给 Agent';
-// The ids of the messages that show the card of delivery id of topic t: the card (see Topic.deliveryCards) and its copies for the other
-// owners of the app (see Topic.cardCopies), none when it has no card yet.
-export function cardsOf(t: Topic, id: string): string[] {
-  const card = t.deliveryCards?.[id];
-  return card ? [card, ...(t.cardCopies?.[id] ?? [])] : [];
-}
 // A request of norn message as the client of the agent's machine passes it on: the agent's reference, whatever the op; attach and
 // reply name a message by its id in the owner channel (messageId; that of reply is an input of the topic's task), send a chat (chatId), and reply and send
 // carry the text, with @<name> in it for each of mentions, the images and files that go out after it (attachments, their bytes as base64) and
@@ -81,7 +75,7 @@ export type MessageOps = { [K in Op]: { request: MessageRequest; answer: Answers
 // is the clock; prefix says whether the text of a draft goes out behind the agent prefix (see agentPrefixFrom).
 type Deps = {
   tasks: Tasks;
-  topics: Pick<Topics, 'callerTopic' | 'queue' | 'task' | 'openedByOwner' | 'post' | 'tell' | 'residentSessions'>;
+  topics: Pick<Topics, 'callerTopic' | 'queue' | 'task' | 'openedByOwner' | 'postFor' | 'tellDraft'>;
   judgments: Judgments;
   judge?: { timeoutMs: number };
   app: (id: string) => App;
@@ -450,7 +444,7 @@ export class Messages {
   // deliveries are for the owners alone (see post): an awaiting delivery gets its draft card, or a redrawn one when a retry made it await again;
   // delivered, failed and rejected deliveries redraw it as sent, pending with the reason, and dropped; one that the judgment sent gets its record.
   async show(r: JournalRecord): Promise<void> {
-    const latest = latestForTask(this.store.data.topics, this.store.links, r.task);
+    const latest = latestForTask(this.store.routes(), this.store.links, r.task);
     if (!latest) return;
     const ended =
       r.type === 'task.ended'
@@ -458,25 +452,27 @@ export class Messages {
         : r.type === 'task.reopened'
           ? '任务已重新打开'
           : '';
-    if (ended) return void (await this.deps.topics.post(latest, { card: notice(ended) }));
+    if (ended) return void (await this.deps.topics.postFor(latest.id, { card: notice(ended) }));
     if (r.type === 'input.added') {
       const input = this.deps.tasks.get(r.task).inputs.find((i) => i.id === r.data.input);
       const prefix = this.refOf('');
       if (prefix && typeof input?.ref === 'string' && input.ref.startsWith(prefix))
-        await this.deps.topics.post(latest, { card: sourceCard(input.body as OwnerMessage, this.deps.now()) });
+        await this.deps.topics.postFor(latest.id, { card: sourceCard(input.body as OwnerMessage, this.deps.now()) });
       return;
     }
     const d = this.deps.tasks.get(r.task).deliveries.find((x) => x.id === r.data.delivery);
     if (!d || !('sink' in d.target) || d.target.sink !== sinkName) return;
     // A card that an earlier topic of the task posted stays in its own thread, which is where it is redrawn; a new one goes to the latest topic.
     const t =
-      this.store.data.topics.find((x) => this.store.links.idFor(x.id) === r.task && x.deliveryCards?.[d.id]) ?? latest;
+      this.store
+        .routes()
+        .find((x) => this.store.links.idFor(x.id) === r.task && this.store.cards.primary(x.id, d.id)) ?? latest;
     const to = d.target.to as Address,
       { text } = d.body as Body;
     if (r.type === 'delivery.delivered' || r.type === 'delivery.rejected') this.editing.delete(d.id);
     const judged = this.deps.judgments.get(d.id);
     if (r.type === 'delivery.awaiting') {
-      if (t.deliveryCards?.[d.id]) return this.draw(t, d, 'pending');
+      if (this.store.cards.primary(t.id, d.id)) return this.draw(t, d, 'pending');
       // The first time the draft awaits, it is held for a judgment; a retry of a draft that failed never is, and neither is a draft that
       // the judgment already has (a record that is seen again after a restart).
       if (this.held(t) && this.isFirstAwaiting(r, d)) return this.deps.judgments.hold(d.id, d.task, d.createdAt);
@@ -490,30 +486,30 @@ export class Messages {
       }
     } else if (r.type === 'delivery.delivered') {
       this.store.log('消息', `以 ${(d.receipt as Sent).owner} 的身份发到 ${to.chatName}：${clip(text, 40)}`);
-      if (judged?.state === 'sent' && !t.deliveryCards?.[d.id]) await this.postRecord(t, d);
+      if (judged?.state === 'sent' && !this.store.cards.primary(t.id, d.id)) await this.postRecord(t, d);
       else await this.draw(t, d, 'sent');
-      void this.tell(t, d, judged?.state === 'sent' ? 'judge' : this.edited(d) ? 'edited' : 'confirmed');
+      void this.tell(t.id, d, judged?.state === 'sent' ? 'judge' : this.edited(d) ? 'edited' : 'confirmed');
     } else if (r.type === 'delivery.failed') {
       this.store.log('消息', `未能发到 ${to.chatName}：${d.error}`, 'error');
       // The judgment sent it and the send failed: the owner has to decide now, with the pending card that shows why.
-      if (judged?.state === 'sent' && !t.deliveryCards?.[d.id]) {
+      if (judged?.state === 'sent' && !this.store.cards.primary(t.id, d.id)) {
         this.deps.judgments.setState(d.id, 'asking');
         await this.ask(this.deps.judgments.get(d.id)!);
       } else await this.draw(t, d, 'pending');
-      void this.tell(t, d, 'failed');
+      void this.tell(t.id, d, 'failed');
     } else if (r.type === 'delivery.rejected') {
       await this.draw(t, d, r.data.decision === 'withdrawn' ? 'withdrawn' : 'dropped');
-      if (r.data.decision === 'rejected' && r.data.note !== 'card refused') void this.tell(t, d, 'dropped');
+      if (r.data.decision === 'rejected' && r.data.note !== 'card refused') void this.tell(t.id, d, 'dropped');
     }
   }
   // What reply and send add to their answer when the draft of topic t is held for the judgment, which tells the agent that a judge decides
   // what happens to it. A draft is held when the judgment is on and an owner opened its topic: what a member's topic drafts in the owner's name
   // always goes to the owner's confirmation (see held).
-  heldNote(t: Topic): { judging?: true } {
+  heldNote(t: Pick<Topic, 'opener'>): { judging?: true } {
     return this.held(t) ? { judging: true } : {};
   }
   // Whether the drafts of topic t wait for the judgment before they wait for the owner.
-  held(t: Topic): boolean {
+  held(t: Pick<Topic, 'opener'>): boolean {
     return Boolean(this.deps.judge) && this.deps.topics.openedByOwner(t);
   }
   // Whether record r is the first time that delivery d awaits, as opposed to a retry of a draft that failed.
@@ -528,10 +524,10 @@ export class Messages {
     return this.deps.tasks.get(row.task).deliveries.find((d) => d.id === row.delivery);
   }
   // The topic that shows delivery id of task: the one that holds its card, else the latest topic of the task (see show).
-  topicOf(task: string, id: string): Topic | undefined {
-    const topics = this.store.data.topics;
+  topicOf(task: string, id: string): TopicRoute | undefined {
+    const topics = this.store.routes();
     return (
-      topics.find((x) => this.store.links.idFor(x.id) === task && x.deliveryCards?.[id]) ??
+      topics.find((x) => this.store.links.idFor(x.id) === task && this.store.cards.primary(x.id, id)) ??
       latestForTask(topics, this.store.links, task)
     );
   }
@@ -552,7 +548,7 @@ export class Messages {
   // it waits: when the agent drafted it.
   waitingDrafts(): DraftWait[] {
     const judging = new Set(this.holding().map((row) => row.delivery));
-    const taskIds = new Set(this.store.data.topics.flatMap((t) => this.store.links.idFor(t.id) ?? []));
+    const taskIds = new Set(this.store.routes().flatMap((t) => this.store.links.idFor(t.id) ?? []));
     const drafts: DraftWait[] = [];
     for (const taskId of taskIds) {
       const task = this.deps.tasks.get(taskId);
@@ -618,7 +614,7 @@ export class Messages {
   async askOnce(row: DraftRow): Promise<void> {
     const d = this.deliveryOf(row),
       t = this.topicOf(row.task, row.delivery);
-    if (!d || !t || (d.state !== 'awaiting' && d.state !== 'failed') || t.deliveryCards?.[d.id]) {
+    if (!d || !t || (d.state !== 'awaiting' && d.state !== 'failed') || this.store.cards.primary(t.id, d.id)) {
       this.deps.judgments.setState(row.delivery, 'asked');
       return;
     }
@@ -651,14 +647,14 @@ export class Messages {
     }
   }
   // The confirm card of draft d in topic t, posted where the owner sees it (see post).
-  async postPending(t: Topic, d: Delivery): Promise<void> {
+  async postPending(t: TopicRoute, d: Delivery): Promise<void> {
     await this.post(t, d.id, this.cardOf(t, d, 'pending'));
   }
   // The record of a draft that the judgment sent, where the owners see it and nobody else does (see post): it shows the text that went out in
   // the owner's name, where it went and why the judge sent it, which the people of the topic's group must not read. The owner has nothing to
   // decide, and can say that it should have been asked. A record that reaches no owner is only logged: the message already went out, and
   // nothing about the send is retried or undone. Never rejects.
-  async postRecord(t: Topic, d: Delivery): Promise<void> {
+  async postRecord(t: TopicRoute, d: Delivery): Promise<void> {
     try {
       await this.post(t, d.id, this.cardOf(t, d, 'direct'));
     } catch (e) {
@@ -674,8 +670,9 @@ export class Messages {
   // until the agent is free, and whose turn the thread marks with draftResultLine (see Topics.tell); the resident gets it whether its session
   // is open or not (see ResidentSessions.tell). A topic without an open session has nobody to tell, and is not started again for it. Never
   // rejects.
-  async tell(t: Topic, d: Delivery, how: 'judge' | 'confirmed' | 'edited' | 'dropped' | 'failed') {
-    if (!this.deps.judge || t.going || (!t.resident && t.state !== 'open')) return;
+  async tell(topicId: string, d: Delivery, how: 'judge' | 'confirmed' | 'edited' | 'dropped' | 'failed') {
+    const t = this.store.routes().find((x) => x.id === topicId);
+    if (!t || !this.deps.judge || t.going || (!t.resident && t.state !== 'open')) return;
     const to = (d.target as { to: Address }).to;
     const ended = {
       judge: '助手判断后直接发出了',
@@ -685,10 +682,8 @@ export class Messages {
       failed: `发送失败（${clip(String(d.error), 100)}），等所有者处理`,
     }[how];
     const input = { id: `draft-${how}:${d.id}`, text: `[Bridge] 你起草发到「${to.chatName}」的消息：${ended}` };
-    const b = this.store.data.bindings.find((x) => x.id === t.bindingId);
     try {
-      if (t.resident && b) await this.deps.topics.residentSessions.tell(b, input);
-      else await this.deps.topics.tell(t, input, { line: draftResultLine });
+      await this.deps.topics.tellDraft(t.id, input, draftResultLine);
     } catch (e) {
       this.store.log('消息', `草稿的结果没有告诉 Agent：${brief(e)}`, 'error');
     }
@@ -696,14 +691,14 @@ export class Messages {
   // Posts card, the card of delivery id of topic t (its confirm card, or the record of a send that the judgment made), where the owners of the
   // topic's app see it and notice it: at the top level of the direct chat of each of them with the bot (see ownerChats), never in the thread
   // of the topic or in a group, whose people must not read what goes out in the owner's name, and records where it went: the first copy as
-  // the card of the delivery, the others as its copies (see cardsOf), so that a click on any copy finds it and a reply to any copy reaches
+  // the card of the delivery, the others as its copies (see MessageCards.ids), so that a click on any copy finds it and a reply to any copy reaches
   // the topic (see Topics.draftCardTopic). A copy that Feishu refuses, as for an owner outside the availability of the app, is logged and the
   // others go on. Rejects when no copy went out.
-  async post(t: Topic, id: string, card: object): Promise<void> {
+  async post(t: TopicRoute, id: string, card: object): Promise<void> {
     const a = this.deps.app(t.appId);
     const posted: string[] = [],
       refused: Error[] = [];
-    for (const to of ownerChats(this.store.data.bindings, a)) {
+    for (const to of this.store.ownerChats(a)) {
       try {
         posted.push(await this.deps.send(a, to, { card }));
       } catch (e) {
@@ -712,20 +707,18 @@ export class Messages {
     }
     if (!posted.length) throw refused[0] ?? Error('应用没有所有者，卡片没有地方发');
     for (const e of refused) this.store.log('消息', `卡片没有发给其中一位所有者：${brief(e)}`, 'error');
-    this.store.recordDelivery(t, id, posted);
+    this.store.cards.recordDelivery(t.id, id, posted);
   }
   // At start, once app a is connected: the cards of drafts that still wait for the owner and sit in a thread, as an earlier version posted
   // them, are posted again in the direct chats of the owners (see post), and the old ones say that they moved (see 'moved' in draftCard).
   // Drafts that were decided have nothing left to click, so their cards stay. A card that cannot be posted stays where it is, to be moved by a
-  // later start. Running it again moves nothing, since a card that moved is recorded in cardsInOwnerChat. Never rejects.
+  // later start. Running it again moves nothing, since a card that moved is recorded in the owner chat list. Never rejects.
   async moveCards(a: App): Promise<void> {
-    if (!ownerChats(this.store.data.bindings, a).length) return;
-    for (const t of this.store.data.topics.filter(
-      (x) => x.appId === a.id && this.store.links.idFor(x.id) && x.deliveryCards,
-    )) {
+    if (!this.store.ownerChats(a).length) return;
+    for (const t of this.store.routes().filter((x) => x.appId === a.id && this.store.links.idFor(x.id))) {
       for (const d of this.deps.tasks.get(this.store.links.idFor(t.id)!).deliveries) {
-        const old = t.deliveryCards![d.id];
-        if (!old || t.cardsInOwnerChat?.includes(d.id) || d.state !== 'awaiting') continue;
+        const old = this.store.cards.primary(t.id, d.id);
+        if (!old || this.store.cards.ownerChat(t.id).includes(d.id) || d.state !== 'awaiting') continue;
         if (!('sink' in d.target) || d.target.sink !== sinkName) continue;
         try {
           const quoted = this.quoted(d.task, (d.target.to as Address).replyTo ?? '');
@@ -753,7 +746,7 @@ export class Messages {
     }
   }
   // The card of delivery d of topic t as view, which also shows what the judgment made of it.
-  cardOf(t: Topic, d: Delivery, view: DraftView, failure?: string): object {
+  cardOf(t: TopicRoute, d: Delivery, view: DraftView, failure?: string): object {
     const judgment = this.deps.judgments.get(d.id)?.judgment;
     return draftCard(d, view, {
       topic: t.title,
@@ -766,11 +759,11 @@ export class Messages {
       ...(judgment && { judgment }),
     });
   }
-  // Replaces the card of delivery d of topic t, and each of its copies (see cardsOf), as view, with failure above its text when given. A
+  // Replaces the card of delivery d of topic t, and each of its copies (see MessageCards.ids), as view, with failure above its text when given. A
   // delivery that has no card yet is not drawn. A failed replacement is only logged: in particular, it never turns a successful send into a
   // retry.
-  async draw(t: Topic, d: Delivery, view: DraftView, failure?: string): Promise<void> {
-    const cards = cardsOf(t, d.id);
+  async draw(t: TopicRoute, d: Delivery, view: DraftView, failure?: string): Promise<void> {
+    const cards = this.store.cards.ids(t.id, d.id);
     if (!cards.length) return;
     const card = this.cardOf(t, d, view, failure);
     for (const cardId of cards) {
@@ -785,15 +778,17 @@ export class Messages {
   // that hold the task of the delivery, the topic is the one that has the card, so that a card of an earlier thread is still redrawn there,
   // else (the click came before the post that posted it returned) the topic of the task (see latestForTask). A click on a card of before the
   // task core, or of another app, finds none.
-  find(a: App, id: string, messageId: string): { topic: Topic; delivery: Delivery } | undefined {
-    const held = this.store.data.topics.filter(
-      (x) =>
-        x.appId === a.id &&
-        this.store.links.idFor(x.id) &&
-        this.deps.tasks.get(this.store.links.idFor(x.id)!).deliveries.some((d) => d.id === id),
-    );
+  find(a: App, id: string, messageId: string): { topic: TopicRoute; delivery: Delivery } | undefined {
+    const held = this.store
+      .routes()
+      .filter(
+        (x) =>
+          x.appId === a.id &&
+          this.store.links.idFor(x.id) &&
+          this.deps.tasks.get(this.store.links.idFor(x.id)!).deliveries.some((d) => d.id === id),
+      );
     const topic =
-      held.find((x) => cardsOf(x, id).includes(messageId)) ??
+      held.find((x) => this.store.cards.ids(x.id, id).includes(messageId)) ??
       (held[0] && latestForTask(held, this.store.links, this.store.links.idFor(held[0].id)!));
     if (!topic) return;
     return {
@@ -810,7 +805,7 @@ export class Messages {
       return toast('info', '这张卡片已失效');
     const { topic, delivery: d } = found;
     // Feishu can deliver the click before the reply that posted the card returned its message id.
-    this.store.recordClick(topic, d.id, evt.messageId);
+    this.store.cards.recordClick(topic.id, d.id, evt.messageId);
     if (v.draft === 'correct') return this.correct(topic, d);
     if (d.state === 'sending') return toast('info', '正在发送，请稍候');
     if (d.state === 'delivered') return toast('info', '这条消息已经发送');
@@ -831,7 +826,7 @@ export class Messages {
   }
   // A click of 这条该先问我 on the record of a draft that the judgment sent: the owner's correction, which the judgment reads from then on. It
   // changes nothing about the draft, which went out. Clicking again records nothing new.
-  correct(t: Topic, d: Delivery): CardActionResponse {
+  correct(t: TopicRoute, d: Delivery): CardActionResponse {
     if (this.deps.judgments.get(d.id)?.state !== 'sent') return toast('info', '这张卡片已失效');
     this.deps.judgments.correct(d.id, this.deps.now());
     void this.draw(t, d, 'corrected');
@@ -839,7 +834,7 @@ export class Messages {
   }
   // Decides delivery d after a click: send approves it, with an edited text as its new body (the core gives that a new key), dropping only those
   // mentions whose @name the new text no longer has; drop rejects it. A failed delivery is retried first, since the click is the approval.
-  async settle(t: Topic, d: Delivery, approve: boolean, edited?: unknown): Promise<void> {
+  async settle(t: TopicRoute, d: Delivery, approve: boolean, edited?: unknown): Promise<void> {
     const { tasks } = this.deps,
       current = d.body as Body;
     let body: Body | undefined;

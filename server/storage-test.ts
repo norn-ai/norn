@@ -31,6 +31,7 @@ test('current collections and unrelated topic fields survive startup and saving'
   t.after(close);
   const file = path.join(dir, 'state.json');
   const saved = {
+    messageCards: [],
     topicTasks: [],
     machines: [],
     apps: [],
@@ -44,7 +45,7 @@ test('current collections and unrelated topic fields survive startup and saving'
 
         resident: { posted: ['a'] },
         ownerNotices: ['n'],
-        deliveryCards: { d: 'm' },
+
         proposal: { id: 'p', kind: 'add', messageId: 'm', expiresAt: 42, fields: { mode: 'run', task: 'test' } },
       },
     ],
@@ -105,7 +106,7 @@ test('only the collection owner can replace each collection', (t) => {
     schedules: ['schedules'],
     asks: ['asks'],
     skills: ['skills'],
-    messages: [],
+    messages: ['messageCards'],
     knowledge: [],
     tasks: ['topicTasks'],
   };

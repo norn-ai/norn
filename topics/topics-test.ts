@@ -212,8 +212,7 @@ test('a reply in the direct chat to a draft card goes to the topic of that draft
   const f = await readyTopic();
   try {
     const [topic] = f.store.data.topics;
-    topic.deliveryCards = { d1: 'om_dm_card' };
-    topic.cardsInOwnerChat = ['d1'];
+    f.store.messages.cards.recordDelivery(topic.id, 'd1', ['om_dm_card']);
     const direct: Binding = { ...route, id: 'dm', chatId: 'oc_dm', chatType: 'p2p' };
     f.store.data.bindings.push(direct);
     await f.topics.handle(allowed, direct, {
@@ -251,9 +250,7 @@ test('in a direct chat of an owner that has no binding, where the bot writes to 
   try {
     const [topic] = f.store.data.topics;
     // The card of draft d1 went to two owners by open_id (see Messages.post).
-    topic.deliveryCards = { d1: 'om_dm_card' };
-    topic.cardCopies = { d1: ['om_dm_copy'] };
-    topic.cardsInOwnerChat = ['d1'];
+    f.store.messages.cards.recordDelivery(topic.id, 'd1', ['om_dm_card', 'om_dm_copy']);
     const reply = (messageId: string, card: string, content: string) =>
       ({
         senderType: 'user',
