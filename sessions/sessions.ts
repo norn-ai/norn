@@ -461,15 +461,20 @@ export class Sessions {
   }
 
   // Interrupts the turn that the agent of session id works on, as Esc does in its terminal. A session without an agent has nothing to
-  // interrupt; a session that ended rejects with closed. Return the last event sequence before sending Esc so a consumer that
-  // is behind can distinguish pending turn boundaries from those that follow the interrupt.
+  // interrupt; a session that ended rejects with closed.
   async interrupt(id: SessionId) {
     const s = this.#session(id);
     if (s.closedAt !== undefined) throw coded('closed', `会话已经结束：${id}`);
     if (!s.process) return;
-    const before = this.#store.lastSeq();
     await this.#deps.runtime(s.spec.agent.machine).interrupt(s.process);
-    return before;
+    // Esc can also reach a stuck prompt between turns. Only record a successful interrupt of a running turn.
+    if (!s.inTurn) return;
+    this.#change(() => {
+      const current = this.#session(id);
+      if (current.process !== s.process || !current.inTurn) return;
+      current.turnInterrupted = true;
+      this.#store.saveSession(current);
+    });
   }
 
   // The consumer that session id names when its agent asks something of another session now: the session, continuing the inputs of the turn
@@ -1113,6 +1118,7 @@ export class Sessions {
           event.input === undefined ? [] : this.#moveDelivery(s.id, event.input, ['delivering', 'current'], 'current');
         s.inTurn = true;
         s.turnReplied = false;
+        delete s.turnInterrupted;
         if (s.stuck === 'terminal') delete s.stuck;
         this.#emit(s, { type: 'turn.started', inputs });
         break;
@@ -1149,9 +1155,10 @@ export class Sessions {
         const inputs = deliveries.flatMap((delivery) =>
           this.#moveDelivery(s.id, delivery, ['delivering', 'current'], 'done'),
         );
-        this.#emit(s, { type: 'turn.ended', inputs, replied: s.turnReplied });
+        this.#emit(s, { type: 'turn.ended', inputs, replied: s.turnReplied, interrupted: s.turnInterrupted === true });
         s.inTurn = false;
         s.turnReplied = false;
+        delete s.turnInterrupted;
         if (s.stuck === 'terminal') delete s.stuck;
         if (s.renew?.handoff && inputs.includes(s.renew.handoff)) this.#carry(s);
         mayBeFree = true;
@@ -1187,6 +1194,7 @@ export class Sessions {
     delete s.renewing;
     s.inTurn = false;
     s.turnReplied = false;
+    delete s.turnInterrupted;
     if (s.stuck === 'terminal') delete s.stuck;
     if (s.renew && (s.renew.now || !this.#handoffWaits(s))) this.#renewed(s);
   }

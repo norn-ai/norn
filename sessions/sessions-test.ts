@@ -396,7 +396,7 @@ test('the consumers that open names get every event of the session from its firs
       { type: 'resume.failed', conversation: 'conv-old' },
       { type: 'turn.started', inputs: ['i1'] },
       { type: 'reply', text: '好了' },
-      { type: 'turn.ended', inputs: ['i1'], replied: true },
+      { type: 'turn.ended', inputs: ['i1'], replied: true, interrupted: false },
     ]);
     assert.deepEqual(
       f.runtime.typed.filter(([process]) => process === 'p1').map(([, input]) => input.text),
@@ -489,13 +489,13 @@ test('an external consumer gets the events of the types it asked for, from its s
 
     const ends = await f.events('ends');
     assert.deepEqual(ends.map(body), [
-      { type: 'turn.ended', inputs: ['i1'], replied: true },
+      { type: 'turn.ended', inputs: ['i1'], replied: true, interrupted: false },
       { type: 'closed', reason: 'close' },
     ]);
     assert.deepEqual((await f.events('all')).map(body), [
       { type: 'turn.started', inputs: ['i1'] },
       { type: 'reply', text: '回复一' },
-      { type: 'turn.ended', inputs: ['i1'], replied: true },
+      { type: 'turn.ended', inputs: ['i1'], replied: true, interrupted: false },
       { type: 'closed', reason: 'close' },
     ]);
     assert.deepEqual((await f.events('other')).map(body), [{ type: 'turn.started', inputs: ['o1'] }]);
@@ -541,7 +541,7 @@ test('each event of the runtime counts once across a restart: none is taken twic
       { type: 'turn.started', inputs: ['i1'] },
       { type: 'reply', text: '先看了日志' },
       { type: 'reply', text: '停着的时候说的' },
-      { type: 'turn.ended', inputs: ['i1'], replied: true },
+      { type: 'turn.ended', inputs: ['i1'], replied: true, interrupted: false },
     ]);
   } finally {
     f.close();
@@ -613,7 +613,7 @@ test('a report of a session is kept, the latest in get, and each one reaches the
       { type: 'ended', achieved: true, summary: '周报写好了' },
       { type: 'ended', achieved: false, summary: '周报目录没有写权限' },
       { type: 'reply', text: '没能写入周报目录' },
-      { type: 'turn.ended', inputs: ['i1'], replied: true },
+      { type: 'turn.ended', inputs: ['i1'], replied: true, interrupted: false },
     ]);
     assert.deepEqual(f.runtime.closes, []);
     await f.sessions().close(session);
@@ -980,16 +980,16 @@ test('an external consumer named by inputs reads their outcomes with the inputs 
     await f.settle();
     const read = await f.events('asker');
     assert.deepEqual(read.map(body), [
-      { type: 'turn.ended', inputs: ['i0'], replied: false },
+      { type: 'turn.ended', inputs: ['i0'], replied: false, interrupted: false },
       { type: 'reply', text: '一', for: ['i1'] },
-      { type: 'turn.ended', inputs: ['i1', 'i2'], replied: true, for: ['i1'] },
+      { type: 'turn.ended', inputs: ['i1', 'i2'], replied: true, interrupted: false, for: ['i1'] },
       { type: 'stuck', reason: 'terminal', for: ['i3'] },
       { type: 'reply', text: '二三四', for: ['i3'] },
-      { type: 'turn.ended', inputs: ['i3', 'i4'], replied: true, for: ['i3'] },
+      { type: 'turn.ended', inputs: ['i3', 'i4'], replied: true, interrupted: false, for: ['i3'] },
     ]);
     assert.deepEqual((await f.events('other')).map(body), [
       { type: 'reply', text: '一', for: ['i2'] },
-      { type: 'turn.ended', inputs: ['i1', 'i2'], replied: true, for: ['i2'] },
+      { type: 'turn.ended', inputs: ['i1', 'i2'], replied: true, interrupted: false, for: ['i2'] },
     ]);
   } finally {
     f.close();
@@ -1118,9 +1118,9 @@ test('an agent that sits idle for idleExitAfter is closed and the session says s
     await f.settle();
     const events = (await f.events('run')).filter((e) => e.type === 'suspended' || e.type === 'turn.ended');
     assert.deepEqual(events.map(body), [
-      { type: 'turn.ended', inputs: ['i1'], replied: true },
+      { type: 'turn.ended', inputs: ['i1'], replied: true, interrupted: false },
       { type: 'suspended' },
-      { type: 'turn.ended', inputs: ['i2'], replied: true },
+      { type: 'turn.ended', inputs: ['i2'], replied: true, interrupted: false },
     ]);
   } finally {
     f.close();
@@ -1404,9 +1404,9 @@ test('an input that goes into the running turn reaches the agent while it works 
     const turns = (await f.events('run')).filter((e) => e.type === 'turn.started' || e.type === 'turn.ended');
     assert.deepEqual(turns.map(body), [
       { type: 'turn.started', inputs: ['i1'] },
-      { type: 'turn.ended', inputs: ['i1', 'i3'], replied: true },
+      { type: 'turn.ended', inputs: ['i1', 'i3'], replied: true, interrupted: false },
       { type: 'turn.started', inputs: ['i2'] },
-      { type: 'turn.ended', inputs: ['i2'], replied: false },
+      { type: 'turn.ended', inputs: ['i2'], replied: false, interrupted: false },
     ]);
   } finally {
     f.close();
@@ -1439,6 +1439,30 @@ test('an input that goes into the running turn waits while the agent waits on a 
       ['i1', 'failed: exited'],
       ['i2', 'failed: exited'],
       ['i3', 'ended with a reply'],
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
+test('turn.ended reports an interrupt across a restart and ignores Esc at a stuck prompt between turns', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    await f.sessions().send(session, { id: 'i1', text: '检查代码' });
+    await f.settle();
+    await f.sessions().interrupt(session);
+    await f.restart();
+    endTurn(f, 'p1');
+    f.runtime.emit('p1', { type: 'stuck' });
+    await f.settle();
+    await f.sessions().interrupt(session);
+    f.runtime.emit('p1', { type: 'turn.started' });
+    f.runtime.emit('p1', { type: 'turn.ended' });
+    await f.settle();
+    assert.deepEqual((await f.events('run')).filter((e) => e.type === 'turn.ended').map(body), [
+      { type: 'turn.ended', inputs: ['i1'], replied: false, interrupted: true },
+      { type: 'turn.ended', inputs: [], replied: false, interrupted: false },
     ]);
   } finally {
     f.close();

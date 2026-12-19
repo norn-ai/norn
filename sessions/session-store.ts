@@ -21,7 +21,7 @@ import type {
 
 // A session as the session layer keeps it:
 // - process: the process of its agent while it has one; starting while the agent starts or starts again.
-// - inTurn and turnReplied: whether a turn is under way, and whether the agent said anything in it.
+// - inTurn, turnReplied and turnInterrupted: whether a turn is under way, the agent replied in it or it was interrupted.
 // - requests: the requests that the agent waits on.
 // - stuck: what the inputs wait on (see StuckReason), said once until it changes or the wait ends.
 // - startRetryAt: when an agent that could not be started again is tried again (see SessionSpec.startRetryAfter); a new input tries at once.
@@ -42,6 +42,7 @@ export type SessionRecord = {
   starting: boolean;
   inTurn: boolean;
   turnReplied: boolean;
+  turnInterrupted?: true;
   requests: AgentRequest[];
   stuck?: StuckReason;
   startRetryAt?: number;

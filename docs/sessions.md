@@ -46,7 +46,7 @@ Agent 空闲时（没有在处理的一轮，也没有在等的请求），排�
 
 | 结果 | 什么时候 |
 | --- | --- |
-| `turn.ended` | 这一轮结束。`replied` 说这一轮 Agent 有没有说话。 |
+| `turn.ended` | 这一轮结束。`replied` 说这一轮 Agent 有没有说话，`interrupted` 说会话层有没有在这一轮进行时成功打断 Agent。 |
 | `failed`，`exited` | Agent 的进程在这一轮中途退出。 |
 | `failed`，`closed` | 会话在这条输入有结果之前结束。 |
 | `failed`，`start_failed` | Agent 需要重新启动，接着原来的对话和开新对话都没能启动，而会话没有 `startRetryAfter`。 |
@@ -180,7 +180,7 @@ Agent 空闲时（没有在处理的一轮，也没有在等的请求），排�
 
 ## 回答请求和打断
 
-`Sessions.answer(会话, 请求 ID, 回答)` 回答 Agent 在等的权限请求或提问，回答的格式是 `{ decision, message? }` 或 `{ answers: { 问题: [选中的选项] } }`；请求随后报 `request.closed`（`answered`）。Agent 已经不在等这个请求，或者进程已经退出时报 `request_not_found`。`Sessions.interrupt(会话)` 打断 Agent 正在处理的一轮，和在终端里按 Esc 一样。成功时返回发送打断请求前最后一条会话事件的序号，供话题区分尚未处理的旧事件和打断之后的事件。会话没有进程时什么都不做，返回 `undefined`。两者都只找到当前的进程交给运行时，会话层不管谁来回答、谁来打断：飞书话题从审批卡片回答、用 `/stop` 打断；后台会话没有谁回答，请求要所有者到终端里处理。已经结束的会话报 `closed`。没有人回答的权限请求一直开着，会话停在 `waiting`。
+`Sessions.answer(会话, 请求 ID, 回答)` 回答 Agent 在等的权限请求或提问，回答的格式是 `{ decision, message? }` 或 `{ answers: { 问题: [选中的选项] } }`；请求随后报 `request.closed`（`answered`）。Agent 已经不在等这个请求，或者进程已经退出时报 `request_not_found`。`Sessions.interrupt(会话)` 打断 Agent 正在处理的一轮，和在终端里按 Esc 一样；会话没有进程时什么都不做。两者都只找到当前的进程交给运行时，会话层不管谁来回答、谁来打断：飞书话题从审批卡片回答、用 `/stop` 打断；后台会话没有谁回答，请求要所有者到终端里处理。已经结束的会话报 `closed`。没有人回答的权限请求一直开着，会话停在 `waiting`。
 
 ## 换新的上下文
 

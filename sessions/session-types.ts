@@ -60,8 +60,8 @@ export type FailureReason = 'exited' | 'closed' | 'start_failed' | 'not_delivere
 // - request.opened / request.closed: a request that the agent waits on, and its end. A request closes as withdrawn when the process of the
 //   agent goes, before anything else that its going brings.
 // - stuck: the inputs wait (see StuckReason).
-// - turn.ended: the turn of inputs ended; replied tells whether the agent said anything in it. Its inputs are those of its turn.started and
-//   those that went into the turn while it was under way (see Sessions.send).
+// - turn.ended: the turn of inputs ended; replied and interrupted tell whether the agent said anything and whether the turn was interrupted.
+//   Its inputs are those of its turn.started and those that went into the turn while it was under way (see Sessions.send).
 // - failed: inputs that will not be answered (see FailureReason).
 // - ended: the session reported whether what it is for was done (see Sessions.end); it goes on all the same.
 // - suspended: the session closed its agent after it sat idle for idleExitAfter; the next input starts it again. An exit that the session
@@ -78,7 +78,7 @@ export type SessionEventBody =
   | { type: 'request.opened'; request: AgentRequest }
   | { type: 'request.closed'; request: string; how: 'answered' | 'withdrawn' }
   | { type: 'stuck'; reason: StuckReason }
-  | { type: 'turn.ended'; inputs: string[]; replied: boolean }
+  | { type: 'turn.ended'; inputs: string[]; replied: boolean; interrupted: boolean }
   | { type: 'failed'; inputs: string[]; reason: FailureReason }
   | ({ type: 'ended' } & SessionReport)
   | { type: 'suspended' }
