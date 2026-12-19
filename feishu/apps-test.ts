@@ -2,11 +2,11 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Store } from '../store/core.ts';
+import { Store } from '../server/storage.ts';
 import { normalizeApp, Platforms } from './platform.ts';
 import { ReceivedMessages } from './received-messages.ts';
 import { Registrations } from './registration.ts';
-import type { App, Binding } from '../store/state.ts';
+import type { App, Binding } from './contracts.ts';
 import type { LarkChannel, LarkChannelOptions } from '@larksuite/channel';
 import {
   allowed,
@@ -325,7 +325,7 @@ test('channel startup and shutdown do not revive a cancelled connection', async 
   });
   const store = new Store(dir),
     messages: unknown[] = [],
-    p = new Platforms(store, {
+    p = new Platforms(store.feishu, {
       onMessage: (...args) => messages.push(args),
       received: new ReceivedMessages(':memory:'),
       channelFactory: (o) => {

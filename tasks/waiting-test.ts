@@ -17,8 +17,9 @@ import {
   route,
   topicViewsOf,
 } from '../testing/fixtures.ts';
-import type { Call } from '../store/core.ts';
-import type { Binding, Topic } from '../store/state.ts';
+import type { Call } from '../machines/operations.ts';
+import type { Binding } from '../feishu/contracts.ts';
+import type { Topic } from '../topics/contracts.ts';
 import type { Thrown } from '../testing/fixtures.ts';
 import type { ListedAgent } from '../machines/runtime.ts';
 import type { OnOwner, OwnerOn } from './waiting.ts';
@@ -61,7 +62,7 @@ async function waitingFixture({ judge = false } = {}) {
     if (method === 'ownerChat') return chats[params.chatId];
     throw Error('the owner channel of this test only reads chats');
   }) as unknown as Call;
-  const messages = new Messages(f.store, {
+  const messages = new Messages(f.store.messages, {
     tasks: f.tasks,
     topics: f.topics,
     app: fixtureApp,

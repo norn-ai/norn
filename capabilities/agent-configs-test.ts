@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { Store } from '../store/core.ts';
+import { Store } from '../server/storage.ts';
 import {
   normalizeAgentConfig,
   configName,
@@ -7,7 +7,9 @@ import {
   removeAgentConfig,
   setDefaultAgentConfig,
 } from './agent-configs.ts';
-import type { Machine, Topic, AgentConfig } from '../store/state.ts';
+import type { Machine } from '../machines/contracts.ts';
+import type { Topic } from '../topics/contracts.ts';
+import type { AgentConfig } from './contracts.ts';
 import { assert, managedStore, route } from '../testing/fixtures.ts';
 const configData = (configs: AgentConfig[] = []) => ({
   machines: [
@@ -19,7 +21,7 @@ const configData = (configs: AgentConfig[] = []) => ({
 test('saving an agent configuration creates it or changes the one named by id; removing one needs no topic of it starting or running', () => {
   const f = managedStore();
   try {
-    const made = saveAgentConfig(f.store, {
+    const made = saveAgentConfig(f.store.capabilities, {
       machineId: 'm1',
       kind: 'claude',
       model: 'sonnet',
@@ -29,26 +31,31 @@ test('saving an agent configuration creates it or changes the one named by id; r
       [made.name, f.store.data.agentConfigs.length, new Store(f.dir).data.agentConfigs[0].id],
       ['machine-a · Claude · sonnet', 1, made.id],
     );
-    const changed = saveAgentConfig(f.store, { id: made.id, name: '助手', machineId: 'm2', kind: 'codex' });
+    const changed = saveAgentConfig(f.store.capabilities, {
+      id: made.id,
+      name: '助手',
+      machineId: 'm2',
+      kind: 'codex',
+    });
     assert.deepEqual(f.store.data.agentConfigs, [{ id: made.id, name: '助手', machineId: 'm2', kind: 'codex' }]);
     for (const id of ['gone', '', 5, null])
       assert.throws(
-        () => saveAgentConfig(f.store, { id, machineId: 'm1', kind: 'claude' }),
+        () => saveAgentConfig(f.store.capabilities, { id, machineId: 'm1', kind: 'claude' }),
         /^Error: Agent 配置不存在$/,
         String(id),
       );
     assert.throws(
-      () => saveAgentConfig(f.store, { name: '助手', machineId: 'm1', kind: 'claude' }),
+      () => saveAgentConfig(f.store.capabilities, { name: '助手', machineId: 'm1', kind: 'claude' }),
       /^Error: 已有同名的 Agent 配置$/,
     );
     // A binding no longer has a configuration, so only the topics of one keep it.
     f.store.data.bindings = [route];
     f.store.data.topics = [{ id: 't1', agentConfigId: changed.id, state: 'open' }] as Topic[];
-    assert.throws(() => removeAgentConfig(f.store, changed.id), /^Error: 该 Agent 配置还有进行中的话题$/);
+    assert.throws(() => removeAgentConfig(f.store.capabilities, changed.id), /^Error: 该 Agent 配置还有进行中的话题$/);
     f.store.data.topics[0].state = 'closed';
-    removeAgentConfig(f.store, changed.id);
+    removeAgentConfig(f.store.capabilities, changed.id);
     assert.deepEqual([f.store.data.agentConfigs, new Store(f.dir).data.agentConfigs], [[], []]);
-    assert.throws(() => removeAgentConfig(f.store, changed.id), /^Error: Agent 配置不存在$/);
+    assert.throws(() => removeAgentConfig(f.store.capabilities, changed.id), /^Error: Agent 配置不存在$/);
   } finally {
     f.close();
   }
@@ -191,33 +198,33 @@ test('an agent configuration may say what tasks it is for, trimmed and at most a
 test('the first agent configuration saved becomes the default, which any other can become; the default is not removed while there are others, and a change that leaves out the description or the switch drops them', () => {
   const f = managedStore();
   try {
-    const first = saveAgentConfig(f.store, {
+    const first = saveAgentConfig(f.store.capabilities, {
       machineId: 'm1',
       kind: 'claude',
       description: '日常',
       openToMembers: true,
     });
-    const second = saveAgentConfig(f.store, { machineId: 'm2', kind: 'codex' });
+    const second = saveAgentConfig(f.store.capabilities, { machineId: 'm2', kind: 'codex' });
     assert.equal(f.store.data.defaultAgentConfigId, first.id);
     assert.equal(new Store(f.dir).data.defaultAgentConfigId, first.id);
-    saveAgentConfig(f.store, { id: first.id, machineId: 'm1', kind: 'claude' });
+    saveAgentConfig(f.store.capabilities, { id: first.id, machineId: 'm1', kind: 'claude' });
     assert.deepEqual(
       ['description' in first, 'openToMembers' in first, f.store.data.defaultAgentConfigId],
       [false, false, first.id],
     );
     assert.throws(
-      () => removeAgentConfig(f.store, first.id),
+      () => removeAgentConfig(f.store.capabilities, first.id),
       /^Error: 这是默认的 Agent 配置，先把另一套设为默认再删除。$/,
     );
-    setDefaultAgentConfig(f.store, second.id);
+    setDefaultAgentConfig(f.store.capabilities, second.id);
     assert.equal(new Store(f.dir).data.defaultAgentConfigId, second.id);
     for (const id of ['gone', '', undefined])
-      assert.throws(() => setDefaultAgentConfig(f.store, id), /^Error: Agent 配置不存在$/, String(id));
-    removeAgentConfig(f.store, first.id);
+      assert.throws(() => setDefaultAgentConfig(f.store.capabilities, id), /^Error: Agent 配置不存在$/, String(id));
+    removeAgentConfig(f.store.capabilities, first.id);
     // The last configuration has no other to hand the default to: it goes, and the next one saved is the default.
-    removeAgentConfig(f.store, second.id);
+    removeAgentConfig(f.store.capabilities, second.id);
     assert.equal('defaultAgentConfigId' in new Store(f.dir).data, false);
-    const third = saveAgentConfig(f.store, { machineId: 'm1', kind: 'agy' });
+    const third = saveAgentConfig(f.store.capabilities, { machineId: 'm1', kind: 'agy' });
     assert.equal(f.store.data.defaultAgentConfigId, third.id);
   } finally {
     f.close();
@@ -256,29 +263,55 @@ test('an agent configuration may be for runs through the interface only, which i
 test('a configuration for runs through the interface only cannot be fixed by a binding, an app, the resident agent or the default, and one that they fix cannot become it', () => {
   const f = managedStore();
   try {
-    const plain = saveAgentConfig(f.store, { name: '日常', machineId: 'm1', kind: 'claude' });
-    const only = saveAgentConfig(f.store, { name: '接口用', machineId: 'm1', kind: 'claude', apiOnly: true });
+    const plain = saveAgentConfig(f.store.capabilities, { name: '日常', machineId: 'm1', kind: 'claude' });
+    const only = saveAgentConfig(f.store.capabilities, {
+      name: '接口用',
+      machineId: 'm1',
+      kind: 'claude',
+      apiOnly: true,
+    });
     // The first configuration became the default; the one for the interface can never be.
     assert.throws(
-      () => setDefaultAgentConfig(f.store, only.id),
+      () => setDefaultAgentConfig(f.store.capabilities, only.id),
       /^Error: 「只给接口运行用」的 Agent 配置不能设为默认$/,
     );
-    setDefaultAgentConfig(f.store, plain.id);
+    setDefaultAgentConfig(f.store.capabilities, plain.id);
     f.store.data.bindings = [{ ...route, agentConfigId: plain.id }];
     assert.throws(
-      () => saveAgentConfig(f.store, { id: plain.id, name: '日常', machineId: 'm1', kind: 'claude', apiOnly: true }),
+      () =>
+        saveAgentConfig(f.store.capabilities, {
+          id: plain.id,
+          name: '日常',
+          machineId: 'm1',
+          kind: 'claude',
+          apiOnly: true,
+        }),
       /^Error: .*固定用这个配置，不能改成「只给接口运行用」$/,
     );
     f.store.data.bindings = [];
     assert.throws(
-      () => saveAgentConfig(f.store, { id: plain.id, name: '日常', machineId: 'm1', kind: 'claude', apiOnly: true }),
+      () =>
+        saveAgentConfig(f.store.capabilities, {
+          id: plain.id,
+          name: '日常',
+          machineId: 'm1',
+          kind: 'claude',
+          apiOnly: true,
+        }),
       /^Error: 这是默认的 Agent 配置，不能改成「只给接口运行用」$/,
     );
-    const second = saveAgentConfig(f.store, { name: '另一个', machineId: 'm1', kind: 'claude' });
-    setDefaultAgentConfig(f.store, second.id);
+    const second = saveAgentConfig(f.store.capabilities, { name: '另一个', machineId: 'm1', kind: 'claude' });
+    setDefaultAgentConfig(f.store.capabilities, second.id);
     f.store.data.bindings = [{ ...route, resident: { projectId: 'p', agentConfigId: second.id } }];
     assert.throws(
-      () => saveAgentConfig(f.store, { id: second.id, name: '另一个', machineId: 'm1', kind: 'claude', apiOnly: true }),
+      () =>
+        saveAgentConfig(f.store.capabilities, {
+          id: second.id,
+          name: '另一个',
+          machineId: 'm1',
+          kind: 'claude',
+          apiOnly: true,
+        }),
       /常驻 Agent 用这个配置，不能改成「只给接口运行用」$/,
     );
   } finally {

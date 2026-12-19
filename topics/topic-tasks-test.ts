@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { Store } from '../store/core.ts';
+import { Store } from '../server/storage.ts';
 import { threadSink } from './thread-sink.ts';
 import { identify } from '../capabilities/commands.ts';
 import type { ResourceDescriptor } from '@larksuite/channel';
@@ -220,7 +220,7 @@ test('the thread sink rejects for a task that no topic has', async () => {
   const f = topicFixture();
   try {
     const sink = threadSink({
-      store: f.store,
+      store: f.store.topics,
       app: f.deps.app,
       post: (t, c) => f.topics.post(t, c),
       members: async () => [],

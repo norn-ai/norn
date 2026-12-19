@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import type { Project } from '../store/state.ts';
+import type { Project } from './contracts.ts';
 import type { WorkspaceProject } from '../machines/link.ts';
 // The project of a topic that has none (a direct chat that found none) works in an empty directory of its own, as a project without
 // repositories whose topics are isolated; none is no id of a real project, which are uuids.
@@ -53,7 +53,7 @@ export class Workspaces {
 
   // Opens the record in the database at path (':memory:' for tests). A database without it gets it, filled in the same transaction with
   // the workspaces that initial gives: those that the plugins held before the record was there, which the release that brings it takes
-  // over (see workspacesOfState in store/migration.ts). A record that is there is opened as it is.
+  // over (see workspacesOfState in server/migration.ts). A record that is there is opened as it is.
   constructor(path: string, { initial }: { initial?: () => WorkspaceEntry[] } = {}) {
     this.#db = new DatabaseSync(path);
     const exists = this.#db.prepare("select 1 from sqlite_master where type = 'table' and name = 'workspaces'").get();
@@ -131,3 +131,10 @@ const entryOf = (row: Row): WorkspaceEntry => ({
   ...(row.branch !== null && { branch: row.branch }),
   ...(row.prepared === 1 && { prepared: true }),
 });
+
+export type WorkspaceSeed = (
+  workspace: string,
+  machineId: string,
+  project: string | undefined,
+  branch: string | undefined,
+) => void;

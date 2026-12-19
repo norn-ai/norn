@@ -1,8 +1,9 @@
 import { title, check, answered, pending, answerOf, settled, expired, failed } from '../feishu/request-cards.ts';
 import { agentNameOf } from './agent-name.ts';
 import { brief, toast } from './notices.ts';
-import type { Store } from '../store/core.ts';
-import type { App, RequestCard, Topic } from '../store/state.ts';
+import type { Store } from './storage.ts';
+import type { App } from '../feishu/contracts.ts';
+import type { RequestCard, Topic } from './contracts.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Click } from '../feishu/request-cards.ts';
 import type { Sessions } from '../sessions/sessions.ts';

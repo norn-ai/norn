@@ -2,8 +2,9 @@ import { createCot, updateCot, completeCot, runStarted, runFinished, runError, s
 import { isRootWithdrawn } from '../feishu/platform.ts';
 import { agentNameOf } from './agent-name.ts';
 import { brief } from './notices.ts';
-import type { Store } from '../store/core.ts';
-import type { App, Reaction, Topic } from '../store/state.ts';
+import type { Store } from './storage.ts';
+import type { App } from '../feishu/contracts.ts';
+import type { Reaction, Topic } from './contracts.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Event } from '../feishu/cot.ts';
 import type { ToolEvent } from '../machines/agent-runtime.ts';

@@ -1,11 +1,13 @@
 import test from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
-import { Store } from '../store/core.ts';
+import { Store } from '../server/storage.ts';
 import { agentNameOf } from './agent-name.ts';
 import { namingPrompt } from '../capabilities/worktree-branch.mjs';
 import type { FakeHook } from '../testing/fake-runtime.ts';
-import type { Topic, Kind, AgentConfig, Project } from '../store/state.ts';
+import type { Topic } from './contracts.ts';
+import type { Kind } from '../machines/contracts.ts';
+import type { AgentConfig, Project } from '../capabilities/contracts.ts';
 import type { Click } from '../feishu/request-cards.ts';
 import {
   allowed,

@@ -1,4 +1,4 @@
-import type { Kind, PermissionMode } from '../store/state.ts';
+import type { Kind, PermissionMode } from './contracts.ts';
 
 // The runtime layer as the session layer sees it: the agent processes of one machine, started, given inputs and closed, and one stream of
 // what happens to them. Its shape is the one of the layered design (the runtime layer, section 一); this file holds the part of it that the

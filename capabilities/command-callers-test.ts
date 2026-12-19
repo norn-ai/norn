@@ -18,7 +18,8 @@ import { Skills } from '../skill-platform/skills.ts';
 import { ServiceCalls } from './service-calls.ts';
 import { askFixture, assert, fixtureApp, listed, otherApp, route } from '../testing/fixtures.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
-import type { Binding, Machine } from '../store/state.ts';
+import type { Binding } from '../feishu/contracts.ts';
+import type { Machine } from '../machines/contracts.ts';
 import type { TranscriptResult } from '../machines/link.ts';
 
 // Every norn command that agents run, from every kind of caller: the agent of a topic of the owner's direct chat, of a topic of a group, of
@@ -46,7 +47,7 @@ async function world() {
   };
   f.store.data.bindings.push(home);
   f.store.save();
-  const schedules = new Schedules(f.store, {
+  const schedules = new Schedules(f.store.schedules, {
     topics: f.topics,
     sessions: f.sessions,
     agents: f.agentSpecs,
@@ -61,7 +62,7 @@ async function world() {
     every: 24 * 3600000,
   });
   schedules.start();
-  const apiRuns = new ApiRuns(f.store, {
+  const apiRuns = new ApiRuns(f.store.topics, {
     records: new ApiRunRecords(path.join(f.dir, 'tasks.db')),
     sessions: f.sessions,
     agentSpecs: f.agentSpecs,
@@ -71,9 +72,13 @@ async function world() {
     now,
   });
   const readTranscript = async (): Promise<TranscriptResult> => ({ found: false, entries: [], incomplete: false });
-  const topicViews = new TopicViews({ store: f.store, topics: f.topics, asks: { find: (id) => f.asks.find(id) } });
+  const topicViews = new TopicViews({
+    store: f.store.topics,
+    topics: f.topics,
+    asks: { find: (id) => f.asks.find(id) },
+  });
   const tasks = f.tasks;
-  const messages = new Messages(f.store, {
+  const messages = new Messages(f.store.messages, {
     tasks,
     topics: f.topics,
     app: fixtureApp,
@@ -88,7 +93,7 @@ async function world() {
     prefix: false,
     judgments: new Judgments(':memory:'),
   });
-  const agentHistory = new AgentHistory(f.store, {
+  const agentHistory = new AgentHistory(f.store.tasks, {
     topics: f.topics,
     runs: schedules,
     asks: f.asks,
@@ -97,7 +102,7 @@ async function world() {
     online: f.deps.online,
     readTranscript,
   });
-  const agentSchedules = new AgentSchedules(f.store, {
+  const agentSchedules = new AgentSchedules(f.store.schedules, {
     topics: f.topics,
     schedules,
     app: fixtureApp,
@@ -117,7 +122,7 @@ async function world() {
     apiRuns,
     asks: f.asks,
   });
-  const agentTasks = new AgentTasks(f.store, {
+  const agentTasks = new AgentTasks(f.store.tasks, {
     topics: f.topics,
     adoption: f.topics.adoption,
     views: topicViews,
@@ -130,11 +135,11 @@ async function world() {
     online: f.deps.online,
     send: async (_a, chatId) => 'om_root_' + chatId,
   });
-  const skills = new Skills(f.store, async () => {
+  const skills = new Skills(f.store.skills, async () => {
     throw Error('no machine in this test');
   });
   const serviceCalls = new ServiceCalls({ offers: () => [], call: async () => ({}), log: () => {} });
-  const agentKnowledge = new AgentKnowledge(f.store, new KnowledgeStore(':memory:'), {
+  const agentKnowledge = new AgentKnowledge(f.store.knowledge, new KnowledgeStore(':memory:'), {
     topics: f.topics,
     runs: schedules,
     asks: f.asks,

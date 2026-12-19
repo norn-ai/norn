@@ -1,0 +1,18 @@
+import type { View } from '../store/core.ts';
+import type { Ask } from './contracts.ts';
+import type { Machine } from '../machines/contracts.ts';
+import type { Project, AgentConfig } from '../capabilities/contracts.ts';
+import type { Binding } from '../feishu/contracts.ts';
+export function asksState() {
+  return { asks: [] as Ask[] };
+}
+export type Store = View<
+  ReturnType<typeof asksState>,
+  {
+    machines: readonly Readonly<Machine>[];
+    projects: readonly Readonly<Project>[];
+    agentConfigs: readonly Readonly<AgentConfig>[];
+    defaultAgentConfigId?: string;
+    bindings: readonly Readonly<Binding>[];
+  }
+>;

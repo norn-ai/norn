@@ -615,7 +615,7 @@ test("the client and norn run on Node alone: bin/bridge-client.ts, bin/norn.ts a
       'runtimes/herdr/program.ts',
       'runtimes/herdr/relay.ts',
       'machines/services.ts',
-      'store/state.ts',
+      'machines/contracts.ts',
       'machines/transcript.ts',
       'machines/workspace.ts',
     ],
@@ -639,7 +639,7 @@ test("the client and norn run on Node alone: bin/bridge-client.ts, bin/norn.ts a
       'skill-platform/skill-command.ts',
       'knowledge/command.ts',
       'machines/service-command.ts',
-      'store/core.ts',
+      'releases/state-dir.ts',
     ]),
   );
 });

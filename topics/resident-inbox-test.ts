@@ -21,7 +21,7 @@ import {
   residentSetting,
 } from '../testing/fixtures.ts';
 
-import type { Call } from '../store/core.ts';
+import type { Call } from '../machines/operations.ts';
 
 type Fixture = ReturnType<typeof residentFixture>;
 
@@ -60,7 +60,12 @@ const downNoticesOf = (f: Fixture) =>
 test('a digest for the resident waits until its agent is free and reaches it with the frame of digests; the same key again changes nothing', async () => {
   const f = residentFixture();
   try {
-    const digests = new ApiDigests(f.store, { channel, judgments: noJudgments, topics: f.topics, tasks: f.tasks });
+    const digests = new ApiDigests(f.store.topics, {
+      channel,
+      judgments: noJudgments,
+      topics: f.topics,
+      tasks: f.tasks,
+    });
     await f.send({ messageId: 'om_1', content: '早' });
     await f.settle();
     const t = residentOf(f);
@@ -205,7 +210,7 @@ test('turning the resident agent of a direct chat off drops what waits for it at
 test('a renew whose new agent cannot start keeps everything that waits for it: once a start works, the new agent reads the handoff, the opening, the notices and the messages of the owner, and the owner was told once', async () => {
   const f = residentFixture();
   try {
-    const api = new ApiResident(f.store, { residentSessions: f.topics.residentSessions });
+    const api = new ApiResident(f.store.topics, { residentSessions: f.topics.residentSessions });
     await talk(f, 'om_1', '早', '早上好');
     const old = refOf(f, residentOf(f));
     f.clock.now = localTime(8, 4);
@@ -269,7 +274,7 @@ test('two outages of one resident session are each told once: a start that works
 // Messages as the composition root makes them with the judgment on, over the topics of fixture f, whose tell gives the agent of a topic how
 // a draft of it ended.
 function judgingMessages(f: Fixture) {
-  return new Messages(f.store, {
+  return new Messages(f.store.messages, {
     tasks: f.tasks,
     topics: f.topics,
     app: f.deps.app,

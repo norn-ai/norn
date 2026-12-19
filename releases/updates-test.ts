@@ -8,7 +8,7 @@ import type { UpdateRecord } from './updates.ts';
 import { findRelease, downloadTo } from './github.ts';
 import { currentRelease, pointCurrent, readTrial } from './launcher.mts';
 import type { Release } from './release.ts';
-import type { Machine } from '../store/state.ts';
+import type { Machine } from '../machines/contracts.ts';
 import { assert, coded, until } from '../testing/fixtures.ts';
 import { fakeGitHub, fakeRoot, fakeRelease, idOf, packedRelease, type Plan } from '../testing/releases.ts';
 const [w, x] = [idOf(0xaa), idOf(0xbb)];

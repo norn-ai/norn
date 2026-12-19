@@ -4,7 +4,7 @@
 // is the answer to a request of this side. It uses only addEventListener, send and readyState, which Node's WebSocket on the client and
 // the ws package on the control plane both have, and imports only types: the client runs without node_modules.
 
-import type { Kind, PermissionMode, WorkMode } from '../store/state.ts';
+import type { Kind, PermissionMode, WorkMode } from './contracts.ts';
 import type { OwnerApi, Timed } from './owner-channel.ts';
 import type { Release } from '../releases/release.ts';
 import type {

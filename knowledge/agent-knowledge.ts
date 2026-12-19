@@ -1,4 +1,4 @@
-import type { Store } from '../store/core.ts';
+import type { Store } from './storage.ts';
 import type {
   KnowledgeActor,
   KnowledgeBaseSummary,
@@ -8,7 +8,7 @@ import type {
   KnowledgeSource,
   KnowledgeStore,
 } from './knowledge.ts';
-import type { Project } from '../store/state.ts';
+import type { Project } from '../capabilities/contracts.ts';
 import type { Caller, Commands } from '../capabilities/commands.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { Schedules } from '../schedules/schedules.ts';

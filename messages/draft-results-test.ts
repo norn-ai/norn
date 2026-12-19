@@ -3,8 +3,9 @@ import path from 'node:path';
 import { Messages } from './messages.ts';
 import { Judgments } from './draft-judgments.ts';
 import { Outbox } from './outbox.ts';
-import type { Call } from '../store/core.ts';
-import type { Binding, Topic } from '../store/state.ts';
+import type { Call } from '../machines/operations.ts';
+import type { Binding } from '../feishu/contracts.ts';
+import type { Topic } from '../topics/contracts.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
 import {
   allowed,
@@ -39,7 +40,7 @@ test('what the agent attaches and drafts through norn message lands in the same 
             }
           : {},
       );
-    const messages = new Messages(f.store, {
+    const messages = new Messages(f.store.messages, {
       tasks: f.tasks,
       topics: f.topics,
       app: f.deps.app,
@@ -66,7 +67,7 @@ test('the record of a draft that the judgment sent from a group topic goes to th
   const f = await readyTopic();
   try {
     const chat = { chatId: 'oc_prod', chatName: '产品讨论', chatType: 'group' };
-    const messages = new Messages(f.store, {
+    const messages = new Messages(f.store.messages, {
       tasks: f.tasks,
       topics: f.topics,
       app: f.deps.app,
@@ -135,7 +136,7 @@ test('the record of a draft that the judgment sent from a group topic goes to th
 });
 // Messages as the composition root makes them with the judgment on, over the topics of fixture f.
 function judgingMessages(f: TopicFixture) {
-  return new Messages(f.store, {
+  return new Messages(f.store.messages, {
     tasks: f.tasks,
     topics: f.topics,
     app: f.deps.app,

@@ -5,7 +5,8 @@ import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import net from 'node:net';
 import http from 'node:http';
-import { operations, Store } from '../store/core.ts';
+import { operations } from '../machines/operations.ts';
+import { Store } from '../server/storage.ts';
 import { Skills } from '../skill-platform/skills.ts';
 import { Platforms } from '../feishu/platform.ts';
 import { ReceivedMessages } from '../feishu/received-messages.ts';
@@ -22,7 +23,7 @@ import { AgentHistory } from '../tasks/agent-history.ts';
 import { Waiting } from '../tasks/waiting.ts';
 import { Schedules } from '../schedules/schedules.ts';
 import { Workspaces } from '../capabilities/workspaces.ts';
-import { workspacesOfState } from '../store/migration.ts';
+import { workspacesOfState } from '../server/migration.ts';
 import { ApiRunRecords } from '../topics/api-run-records.ts';
 import { AgentSpecs } from '../capabilities/agent-spec.ts';
 import { PolledRuntimes } from '../machines/polled-runtime.ts';
@@ -39,8 +40,11 @@ import type { FakeHost, FakeRuntimes } from './fake-runtime.ts';
 import type { RuntimeMethods } from '../machines/runtime-client.ts';
 import type { AgentRequest, AgentState, ListedAgent } from '../machines/runtime.ts';
 import { fakeHerdrProgram } from '../runtimes/herdr/fake-herdr-program.ts';
-import type { App, Binding, Machine, Topic, AgentConfig, Project } from '../store/state.ts';
-import type { Call } from '../store/core.ts';
+import type { App, Binding } from '../feishu/contracts.ts';
+import type { Machine } from '../machines/contracts.ts';
+import type { Topic } from '../topics/contracts.ts';
+import type { AgentConfig, Project } from '../capabilities/contracts.ts';
+import type { Call } from '../machines/operations.ts';
 import type { MachineFiles } from '../capabilities/machine-files.ts';
 import type { ThreadMessage } from '../feishu/thread-messages.ts';
 import type { ScheduleOps } from '../schedules/agent-schedules.ts';
@@ -83,7 +87,7 @@ export function platformFixture(options?: Partial<DepsOf<typeof Platforms>>) {
     store,
     messages,
     unbound,
-    platforms: new Platforms(store, {
+    platforms: new Platforms(store.feishu, {
       onMessage: (...args) => messages.push(args),
       onUnbound: (...args) => unbound.push(args),
       received: new ReceivedMessages(':memory:'),
@@ -165,7 +169,7 @@ export function registrationFixture(
 ) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-registration-')),
     store = new Store(dir);
-  const registrations = new Registrations(store, {
+  const registrations = new Registrations(store.feishu, {
     register: register as RegisterApp,
     qr: async () => 'data:image/png;base64,test',
     ...options,
@@ -224,7 +228,7 @@ export function skillsFixture(call?: Call) {
   return {
     dir,
     store,
-    skills: new Skills(store, call as Call),
+    skills: new Skills(store.skills, call as Call),
     close() {
       removeDir(dir);
     },
@@ -370,7 +374,7 @@ type ThreadFake = {
   titleReads: unknown[][];
   fail?: Error;
 };
-// The operations of a client that the fixture fakes (see operations in core.ts).
+// The operations of a client that the fixture fakes (see operations in machines/operations.ts).
 type ClientOps = ReturnType<typeof operations>;
 type Fake = {
   fail: { prepare?: Error; remove?: Error; launch?: Error; kept?: boolean; ownerSend?: Error };
@@ -613,9 +617,9 @@ export function topicFixture({ binding, config, project, machine, machines = [],
         // The records of the latest store, which a restart builds again.
         store: {
           get data() {
-            return current.store.data;
+            return current.store.topics.data;
           },
-        } as Store,
+        },
         app: deps.app,
         post: (...args) => current.topics.post(...args),
         members: async () => [],
@@ -694,7 +698,7 @@ export function topicFixture({ binding, config, project, machine, machines = [],
     });
     // The topics get f.deps itself, so that a test that replaces one of them reaches the topics as the wiring of server.ts does.
     const topics = new Topics(
-      store,
+      store.topics,
       Object.assign(deps, { tasks, sessions, agentSpecs, workspaces }) as DepsOf<typeof Topics>,
     );
     return { store, runtimes, sessions, workspaces, agentSpecs, topics };
@@ -1098,7 +1102,7 @@ export function agentHistoryOf(
   },
   overrides: Partial<DepsOf<typeof AgentHistory>> = {},
 ) {
-  return new AgentHistory(f.store, {
+  return new AgentHistory(f.store.tasks, {
     topics: f.topics,
     runs: { runOf: (caller) => f.schedules?.runOf(caller) },
     asks: {
@@ -1117,7 +1121,7 @@ export function agentHistoryOf(
 }
 // The views of the topics of fixture f (see TopicViews), with the background asks of f.asks, the latest that were built, when it has them.
 export const topicViewsOf = (f: { store: Store; topics: Topics; asks?: Asks }) =>
-  new TopicViews({ store: f.store, topics: f.topics, asks: { find: (id) => f.asks?.find(id) } });
+  new TopicViews({ store: f.store.topics, topics: f.topics, asks: { find: (id) => f.asks?.find(id) } });
 // What waits on the owner and what the owner waits on (see norn task waiting) over the topics of fixture f: their stuck agents and unanswered
 // request cards, and the stuck agents of the background asks of f.asks; the open topics of the direct chats and the requests of norn task
 // ask, those to topics and those in the background of f.asks, when it has them. A fixture without Messages and agent schedules has no
@@ -1186,7 +1190,10 @@ export function agentTasksOf(
     online: f.deps.online,
     send,
   };
-  const tasks = new AgentTasks(f.store, Object.defineProperties(deps, Object.getOwnPropertyDescriptors(overrides)));
+  const tasks = new AgentTasks(
+    f.store.tasks,
+    Object.defineProperties(deps, Object.getOwnPropertyDescriptors(overrides)),
+  );
   const commands = commandsOf(f, [tasks, history, waiting], sessions);
   return {
     tasks,
@@ -1251,7 +1258,7 @@ export function scheduleFixture(options: TopicOptions = {}) {
   let n = 0;
   const now = () => clock.now;
   const build = () =>
-    new Schedules(f.store, {
+    new Schedules(f.store.schedules, {
       topics: f.topics,
       sessions: f.sessions,
       agents: f.agentSpecs,
@@ -1335,7 +1342,7 @@ export function agentFixture(options: TopicOptions = {}) {
     updateCard: (...args) => f.deps.updateCard(...args),
     now: () => f.clock.now,
   };
-  const agents = new AgentSchedules(f.store, deps);
+  const agents = new AgentSchedules(f.store.schedules, deps);
   const commands = commandsOf(f, [agents]);
   return Object.assign(f, {
     agents,
@@ -1561,9 +1568,9 @@ export function bridgeClient(config: string, env: Record<string, string>) {
 }
 export type ClientProcess = ReturnType<typeof bridgeClient>;
 // Bridge (server.ts) on port with the state directory state, once it listens; stop() ends it.
-export async function bridgeServer(state: string, port: number, env: Record<string, string> = {}) {
+export async function bridgeServer(state: string, port: number, env: Record<string, string> = {}, cwd = bridgeDir) {
   const server = spawn(process.execPath, ['server/server.ts'], {
-    cwd: bridgeDir,
+    cwd,
     env: { ...process.env, BRIDGE_STATE: state, PORT: String(port), BIND: '127.0.0.1', ...env },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
@@ -1586,7 +1593,7 @@ export async function clientsFixture(options?: DepsOf<typeof Clients>) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-clients-')),
     store = new Store(dir);
   store.data.machines.push({ id: 'm', name: 'machine-b', enabled: true });
-  const clients = new Clients(store, options),
+  const clients = new Clients(store.machines, options),
     server = http.createServer((req, res) => res.end()).on('upgrade', (...args) => clients.upgrade(...args));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   const token = clients.issue(store.data.machines[0]);
@@ -1614,7 +1621,7 @@ export async function stopClients(f: ClientsFixture, started: ClientProcess[]) {
 }
 // A real client process of machine m (see clientsFixture) connected to the control plane of the tests, with herdr, when given, as the herdr
 // program of its runtime settings and env for its process, which gets a socket of its own; call is Clients.call, runtime the runtime
-// operations of the control plane through it (see machine-runtime.ts) and ops its other operations (see operations in core.ts).
+// operations of the control plane through it (see machine-runtime.ts) and ops its other operations (see operations in machines/operations.ts).
 export async function machineFixture({ herdr, env = {} }: { herdr?: string; env?: Record<string, string> } = {}) {
   const f = await clientsFixture(),
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-machine-'));
@@ -1693,7 +1700,7 @@ export async function askFixture() {
   const postedByTopics = f.posted;
   const cotRequests = f.api;
   const buildAsks = () =>
-    new Asks(f.store, {
+    new Asks(f.store.asks, {
       sessions: f.sessions,
       agents: f.agentSpecs,
       workspaces: f.workspaceRecord,

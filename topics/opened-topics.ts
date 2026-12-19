@@ -1,5 +1,5 @@
 import type { TaskState } from '../tasks/task-types.ts';
-import type { Topic } from '../store/state.ts';
+import type { Topic } from './contracts.ts';
 import type { SessionEventType, SessionStatus } from '../sessions/session-types.ts';
 
 // The topics that an agent opened with norn task open (see Topic.openedBy), as norn task list names them, and the words for what their

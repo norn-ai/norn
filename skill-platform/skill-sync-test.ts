@@ -1,8 +1,8 @@
 import test from 'node:test';
 import { Skills } from './skills.ts';
 import { Commands } from '../capabilities/commands.ts';
-import type { Machine } from '../store/state.ts';
-import type { Call } from '../store/core.ts';
+import type { Machine } from '../machines/contracts.ts';
+import type { Call } from '../machines/operations.ts';
 import type { ClientApi } from '../machines/link.ts';
 import {
   assert,
@@ -15,7 +15,7 @@ import {
   skillText,
   until,
 } from '../testing/fixtures.ts';
-// A fake of Clients.call (see Call in core.ts), which answers each method with what a test makes up.
+// A fake of Clients.call (see Call in machines/operations.ts), which answers each method with what a test makes up.
 const fakeCall = (
   call: (m: Machine, method: keyof ClientApi, params: Sent, options?: { timeoutMs?: number }) => Promise<unknown>,
 ) => call as unknown as Call;

@@ -9,7 +9,7 @@ import { KnowledgeStore } from './knowledge.ts';
 import type { KnowledgeActor } from './knowledge.ts';
 import { ApiKnowledge } from './api-knowledge.ts';
 import { AgentKnowledge } from './agent-knowledge.ts';
-import { Store } from '../store/core.ts';
+import { Store } from '../server/storage.ts';
 import { normalizeProject, saveProject } from '../capabilities/projects.ts';
 import { AgentSpecs, projectLaunchPrompt } from '../capabilities/agent-spec.ts';
 import { launchMethods } from '../machines/launch.ts';
@@ -19,7 +19,10 @@ import { Commands, identify } from '../capabilities/commands.ts';
 import { fakeRuntimes } from '../testing/fake-runtime.ts';
 import { machineRuntime } from '../machines/machine-runtime.ts';
 import { agentTasksOf, commandsOf, daily, refOf, scheduleFixture } from '../testing/fixtures.ts';
-import type { App, Binding, Machine, Schedule, Topic } from '../store/state.ts';
+import type { App, Binding } from '../feishu/contracts.ts';
+import type { Machine } from '../machines/contracts.ts';
+import type { Schedule } from '../schedules/contracts.ts';
+import type { Topic } from '../topics/contracts.ts';
 
 function tempDb() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-knowledge-'));
@@ -614,10 +617,14 @@ test('ApiKnowledge blocks removing a mounted knowledge base and updates project 
   try {
     const store = new Store(db.dir);
     const ks = new KnowledgeStore(db.path);
-    const api = new ApiKnowledge(store, ks);
+    const api = new ApiKnowledge(store.knowledge, ks);
 
     api.saveBase({ name: '产品知识', description: '说明', shared: false });
-    const project = saveProject(store, { name: '主项目', repos: [], knowledgeBases: ['产品知识'] }, ks.baseNames());
+    const project = saveProject(
+      store.capabilities,
+      { name: '主项目', repos: [], knowledgeBases: ['产品知识'] },
+      ks.baseNames(),
+    );
 
     assert.throws(() => api.removeBase({ name: '产品知识' }), /请先从项目「主项目」移除这个知识库/);
 
@@ -640,7 +647,7 @@ test('ApiKnowledge blocks removing a mounted knowledge base and updates project 
     assert.deepEqual(store.data.projects.find((p) => p.id === project.id)?.knowledgeBases, ['产品研发库']);
 
     // Unmount from project, then removal succeeds.
-    saveProject(store, { id: project.id, name: '主项目', repos: [], knowledgeBases: [] }, ks.baseNames());
+    saveProject(store.capabilities, { id: project.id, name: '主项目', repos: [], knowledgeBases: [] }, ks.baseNames());
     assert.deepEqual(api.removeBase({ name: '产品研发库' }), { ok: true });
     assert.deepEqual(api.listBases().bases, []);
 
@@ -655,7 +662,7 @@ test('ApiKnowledge supports entry CRUD, supersede, revisions, and batch import',
   try {
     const store = new Store(db.dir);
     const ks = new KnowledgeStore(db.path);
-    const api = new ApiKnowledge(store, ks);
+    const api = new ApiKnowledge(store.knowledge, ks);
 
     api.saveBase({ name: '运维', description: '告警与排障', shared: false });
     const { entry } = api.saveEntry({
@@ -734,7 +741,7 @@ function agentFixture() {
     enabled: true,
     verifiedAt: 1,
   };
-  const project = saveProject(store, { name: '研发项目', repos: [], knowledgeBases: ['产品库'] }, [
+  const project = saveProject(store.capabilities, { name: '研发项目', repos: [], knowledgeBases: ['产品库'] }, [
     '产品库',
     '私密库',
     '公共库',
@@ -819,7 +826,7 @@ function agentFixture() {
   };
   // Where those agents work, as the topics and the schedules give it for the records here (see Topics.placeOf and Schedules.runPlaceOf),
   // read at each call, so that a test that changes a record changes what the agent is.
-  const handler = new AgentKnowledge(store, ks, {
+  const handler = new AgentKnowledge(store.knowledge, ks, {
     topics: {
       placeOf: (caller) =>
         caller.labels === topicSession.labels
@@ -1309,11 +1316,11 @@ test('the agent specs deliver the knowledge base launch prompt through real prep
     );
     const longOwnerPrompt = '规'.repeat(3990);
     const project = saveProject(
-      store,
+      store.capabilities,
       { name: '长说明项目', prompt: longOwnerPrompt, repos: [], knowledgeBases: ['研发库'] },
       ks.baseNames(),
     );
-    const emptyProject = saveProject(store, { name: '无库项目', repos: [] }, ks.baseNames());
+    const emptyProject = saveProject(store.capabilities, { name: '无库项目', repos: [] }, ks.baseNames());
 
     const machine: Machine = { id: 'm1', name: 'worker-a', enabled: true };
     // The runtime is the in-memory one of the tests, which records the command line of each start; the launch is the real one of the client,
@@ -1420,7 +1427,7 @@ test('AgentKnowledge over the real topics and schedules and the owner lookup of 
     ks.saveBase({ name: '研发库', description: '项目库', shared: false });
     f.project.knowledgeBases = ['研发库'];
     // The topics and the runs of the schedules find the caller, as in the composition root (see server.ts).
-    const handler = new AgentKnowledge(f.store, ks, {
+    const handler = new AgentKnowledge(f.store.knowledge, ks, {
       topics: f.topics,
       runs: f.schedules,
       asks: { placeOf: () => undefined },

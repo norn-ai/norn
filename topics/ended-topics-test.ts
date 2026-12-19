@@ -1,8 +1,9 @@
 import test from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
-import { Store } from '../store/core.ts';
-import type { Binding, Topic } from '../store/state.ts';
+import { Store } from '../server/storage.ts';
+import type { Binding } from '../feishu/contracts.ts';
+import type { Topic } from './contracts.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
 import {
   allowed,

@@ -8,11 +8,12 @@ import type {
   CardActionEvent,
   CardActionResponse,
 } from '@larksuite/channel';
-import { text, uuid, enqueue } from '../store/core.ts';
-import type { Store } from '../store/core.ts';
+import { text, uuid, enqueue, isRecord } from '../store/core.ts';
+import type { Store } from './storage.ts';
 import { registerCommands } from '../topics/commands.ts';
 import { isBotMessage, isOwner, openToMembers } from '../topics/access.ts';
-import type { App, AppDomain, Binding, SeenBot, State, TriggerMessage } from '../store/state.ts';
+import type { App, AppDomain, Binding, SeenBot } from './contracts.ts';
+import type { TriggerMessage } from '../schedules/contracts.ts';
 import type { Click } from './request-cards.ts';
 import type { Attachment } from './attachments.ts';
 import { threadMessageOf } from './thread-messages.ts';
@@ -147,7 +148,7 @@ export type BindingFields = {
   resident?: unknown;
   [field: string]: unknown;
 };
-type BindingData = Pick<State, 'bindings' | 'projects' | 'agentConfigs'>;
+type BindingData = Pick<Store['data'], 'projects' | 'agentConfigs'> & { bindings: readonly Binding[] };
 // The default project of a binding of a chat of chatType, once checked: a group has a project that exists and a direct chat has none. One
 // that does not exist is refused with the code unknown_project, which a caller of the API reads (see ApiTopics).
 function defaultProject(
@@ -267,7 +268,7 @@ export async function groupLabel(
   }
 }
 // What a binding sends its topics to, as people read it: a group's project, or for a direct chat that the project is chosen per task.
-export function bindingTarget(b: Binding, data: Pick<State, 'projects'>) {
+export function bindingTarget(b: Binding, data: Pick<Store['data'], 'projects'>) {
   if (!b.defaultProjectId) return '按任务自动选择';
   return data.projects.find((p) => p.id === b.defaultProjectId)?.name ?? '?';
 }
@@ -658,7 +659,50 @@ export class Platforms {
       return null;
     }
   }
+
+  async saveApp(b: Parameters<typeof normalizeApp>[0] & { id?: string }) {
+    const old = b.id ? this.app(b.id) : undefined;
+    if (old?.enabled) throw Error('请先停用应用再编辑');
+    if (old && old.appId !== b.appId && this.store.data.bindings.some((x) => x.appId === old.id))
+      throw Error('该应用下还有会话绑定，不能更换 App ID，请新建应用');
+    const a = normalizeApp(b, old);
+    if (this.store.data.apps.some((x) => x.id !== a.id && x.appId === a.appId)) throw Error('该应用已添加');
+    if (old) Object.assign(old, a);
+    else this.store.data.apps.push(a);
+    await this.stop(a.id);
+    this.store.save();
+    return a;
+  }
+  async setEnabled(a: App, enabled: boolean) {
+    if (enabled) {
+      await this.start(a);
+      a.enabled = true;
+    } else {
+      a.enabled = false;
+      await this.stop(a.id);
+    }
+    this.store.save();
+  }
+  setUnboundGroups(id: string, groups: unknown) {
+    const a = this.app(id);
+    if (groups == null) delete a.unboundGroups;
+    else {
+      if (!isRecord(groups)) throw Error('请求内容无效');
+      a.unboundGroups = normalizeUnboundGroups(groups, this.store.data);
+    }
+    this.store.save();
+  }
+  saveBinding(x: Binding, b: BindingFields) {
+    changeBinding(x, b, this.store.data);
+    this.store.log('会话绑定', `${x.name}：${bindingTarget(x, this.store.data)}，之后新开的话题生效`);
+  }
+  removeBinding(id: string) {
+    this.store.data.bindings = this.store.data.bindings.filter((x) => x.id !== id);
+    this.store.save();
+  }
   async remove(id: string) {
+    if (this.store.data.bindings.some((x) => x.appId === id)) throw Error('请先移除该应用的会话绑定');
+
     const a = this.app(id);
     await this.stop(a.id);
     this.store.data.apps = this.store.data.apps.filter((x) => x !== a);

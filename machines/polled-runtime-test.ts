@@ -7,7 +7,7 @@ import { machineRuntime } from './machine-runtime.ts';
 import { fakeRuntimes } from '../testing/fake-runtime.ts';
 import { assert, coded, runtimeCall } from '../testing/fixtures.ts';
 import { available, body } from '../testing/events.ts';
-import type { Machine } from '../store/state.ts';
+import type { Machine } from './contracts.ts';
 import type { ListedAgent } from './runtime.ts';
 import type { StartSpec } from './agent-runtime.ts';
 

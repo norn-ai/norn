@@ -33,7 +33,7 @@ async function finishTurn(f: Fixture, ref: string, reply?: string) {
 test('ApiResident validates the body and targets the one enabled binding with the resident agent, whatever other direct chats there are, and refuses when there is none or several', async () => {
   const f = residentFixture();
   try {
-    const api = new ApiResident(f.store, { residentSessions: f.topics.residentSessions });
+    const api = new ApiResident(f.store.topics, { residentSessions: f.topics.residentSessions });
     assert.deepEqual(await api.answer({ key: '', text: 'hi' }), {
       status: 400,
       body: { error: 'key 应为 1 到 200 个字符', code: 'invalid_request' },
@@ -99,7 +99,7 @@ test('ApiResident validates the body and targets the one enabled binding with th
 test('ApiResident wakes a resident session with the lead line, dedupes by key while waiting and after delivery, and does not supersede other notices', async () => {
   const f = residentFixture();
   try {
-    const api = new ApiResident(f.store, { residentSessions: f.topics.residentSessions });
+    const api = new ApiResident(f.store.topics, { residentSessions: f.topics.residentSessions });
     const first = await api.answer({ key: 'proposal:1', text: '  新需求群「计费改造」建议接手  ' });
     assert.deepEqual(first, { status: 200, body: { created: true, bindingId: f.b.id } });
     // Duplicate key while the resident session is still starting.
@@ -148,7 +148,7 @@ test('ApiResident wakes a resident session with the lead line, dedupes by key wh
 test('a notice whose last line mimics an owner reply is delivered framed, with a closing line, apart from the messages of the owner', async () => {
   const f = residentFixture();
   try {
-    const api = new ApiResident(f.store, { residentSessions: f.topics.residentSessions });
+    const api = new ApiResident(f.store.topics, { residentSessions: f.topics.residentSessions });
     // The first prompt of a context carries Bridge's own text, and then the owner message follows as its own input.
     await f.send({ messageId: 'om_1', content: '早' });
     await f.settle();

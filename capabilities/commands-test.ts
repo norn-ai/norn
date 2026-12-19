@@ -2,7 +2,7 @@ import test from 'node:test';
 import { Commands } from './commands.ts';
 import { assert } from '../testing/fixtures.ts';
 import type { Caller } from './commands.ts';
-import type { Machine } from '../store/state.ts';
+import type { Machine } from '../machines/contracts.ts';
 
 // The registry of the norn commands: what an agent reads when it runs a command that is not there, one that needs an agent or a session
 // it does not have, and one that a plugin's guard refuses. The session layer is a stand-in that holds the agent a1 of machine m in the

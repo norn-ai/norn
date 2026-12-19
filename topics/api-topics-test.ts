@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { Store } from '../store/core.ts';
+import { Store } from '../server/storage.ts';
 import { titleOf } from '../feishu/attachments.ts';
 import { ApiTopics } from './api-topics.ts';
 import {
@@ -56,7 +56,7 @@ function apiTopicFixture(options: TopicOptions = {}) {
       return names[chatId];
     },
   };
-  const apiTopics = new ApiTopics(f.store, apiDeps);
+  const apiTopics = new ApiTopics(f.store.topics, apiDeps);
   return Object.assign(f, {
     apiTopics,
     apiDeps,
@@ -171,7 +171,7 @@ test('a repeated key answers with the result of the first request and opens noth
     ]);
     assert.equal(first.created, true);
     assert.deepEqual(second, { ...first, created: false });
-    assert.deepEqual(await new ApiTopics(new Store(f.dir), f.apiDeps).open({ ...request, chatId: 'oc_other' }), {
+    assert.deepEqual(await new ApiTopics(new Store(f.dir).topics, f.apiDeps).open({ ...request, chatId: 'oc_other' }), {
       ...first,
       created: false,
     });

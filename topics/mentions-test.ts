@@ -15,7 +15,7 @@ async function mentioned(text: string, members: () => Promise<typeof chatMembers
   const f = await readyTopic({ binding: { access: 'members' } });
   try {
     const sink = threadSink({
-      store: f.store,
+      store: f.store.topics,
       app: f.deps.app,
       post: (t, c) => f.topics.post(t, c),
       members,
@@ -81,7 +81,7 @@ test('a long reply with mentions still splits within the size limit', async () =
   const f = await readyTopic({ binding: { access: 'members' } });
   try {
     const sink = threadSink({
-      store: f.store,
+      store: f.store.topics,
       app: f.deps.app,
       post: (t, c) => f.topics.post(t, c),
       members: async () => chatMembers,
@@ -105,7 +105,7 @@ test('in a binding that is only for the owner an @name stays text and the member
       return chatMembers;
     };
     const sink = threadSink({
-      store: f.store,
+      store: f.store.topics,
       app: f.deps.app,
       post: (t, c) => f.topics.post(t, c),
       members,
@@ -132,7 +132,7 @@ test('in a topic whose binding is gone an @name stays text and the members are n
       return chatMembers;
     };
     const sink = threadSink({
-      store: f.store,
+      store: f.store.topics,
       app: f.deps.app,
       post: (t, c) => f.topics.post(t, c),
       members,

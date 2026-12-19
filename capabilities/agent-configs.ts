@@ -1,10 +1,12 @@
 import { text, uuid, oneOf, isRecord } from '../store/core.ts';
 import { descriptionText } from './projects.ts';
 import { permissionMode } from './agent-spec.ts';
-import type { Store } from '../store/core.ts';
-import { agentKinds, permissionModes, isAllowedCommand, allowedCommandLimit } from '../store/state.ts';
-import type { Machine, AgentConfig, Kind, PermissionMode, State } from '../store/state.ts';
-// Agent configurations (see AgentConfig in state.ts): what a topic's agent runs as, on which machine. The machine selects the model
+import type { Store } from './storage.ts';
+import { agentKinds, permissionModes, isAllowedCommand, allowedCommandLimit } from '../machines/contracts.ts';
+import type { Machine, Kind, PermissionMode } from '../machines/contracts.ts';
+import type { AgentConfig } from './contracts.ts';
+type ConfigData = { machines: readonly Machine[]; agentConfigs: readonly AgentConfig[] };
+// Agent configurations (see AgentConfig in contracts.ts): what a topic's agent runs as, on which machine. The machine selects the model
 // environment, so the configuration, not the project, names it.
 // Claude permission modes: default sends the confirmations Claude asks for to Feishu as cards, auto lets Claude decide and rarely asks, and
 // dontAsk refuses whatever the allowed commands and tools do not cover without asking anyone. Codex and Antigravity (agy) have none.
@@ -55,7 +57,7 @@ export function normalizeAgentConfig(
     apiOnly?: unknown;
     [field: string]: unknown;
   },
-  data: Pick<State, 'machines' | 'agentConfigs'>,
+  data: ConfigData,
   old?: AgentConfig,
 ): AgentConfig {
   const machine = data.machines.find((m) => m.id === b.machineId);
@@ -83,28 +85,6 @@ export function normalizeAgentConfig(
     ...(forApiOnly && { apiOnly: true }),
   };
 }
-// The bindings that fix configuration config, which every start of their chats runs as.
-const bindingsFixing = (data: Pick<State, 'bindings'>, config: AgentConfig) =>
-  data.bindings.filter((x) => x.agentConfigId === config.id);
-const bindingNames = (bindings: { name: string }[]) => bindings.map((x) => x.name).join('、');
-// The apps whose unboundGroups default fixes configuration config, which an automatic binding of theirs would run as.
-const appsFixing = (data: Pick<State, 'apps'>, config: AgentConfig) =>
-  data.apps.filter((a) => a.unboundGroups?.agentConfigId === config.id);
-const appNames = (apps: { name: string }[]) => apps.map((a) => a.name).join('、');
-// Refuses to make a configuration that something already runs as one for the interface only: a binding or an app that fixes it, the resident
-// agent of a direct chat, or the default. What they fix would stop starting topics, and a topic of a chat must never run as it.
-function refuseApiOnlyWhenReferenced(
-  data: Pick<State, 'bindings' | 'apps' | 'defaultAgentConfigId'>,
-  config: AgentConfig,
-) {
-  const fixing = bindingsFixing(data, config);
-  if (fixing.length) throw Error(`${bindingNames(fixing)} 固定用这个配置，不能改成「只给接口运行用」`);
-  const apps = appsFixing(data, config);
-  if (apps.length) throw Error(`${appNames(apps)} 的「未绑定的群」设置固定用这个配置，不能改成「只给接口运行用」`);
-  const resident = data.bindings.filter((x) => x.resident?.agentConfigId === config.id);
-  if (resident.length) throw Error(`${bindingNames(resident)}的常驻 Agent 用这个配置，不能改成「只给接口运行用」`);
-  if (data.defaultAgentConfigId === config.id) throw Error('这是默认的 Agent 配置，不能改成「只给接口运行用」');
-}
 // Creates the configuration that b describes, or changes the one that b.id names (see normalizeAgentConfig), and saves it. Resolves to it.
 // A configuration created while there is no default becomes the default, so that there is one whenever there is a configuration, unless it is
 // for the interface only, which is never the default.
@@ -112,13 +92,11 @@ export function saveAgentConfig(store: Store, b: Parameters<typeof normalizeAgen
   const old = b.id === undefined ? undefined : store.data.agentConfigs.find((c) => c.id === b.id);
   if (b.id !== undefined && !old) throw Error('Agent 配置不存在');
   const config = normalizeAgentConfig(b, store.data, old);
-  if (old?.openToMembers && !config.openToMembers) {
-    const fixing = bindingsFixing(store.data, old).filter((x) => x.access === 'members');
-    if (fixing.length) throw Error(`${bindingNames(fixing)} 固定用这个配置，不能取消对群成员开放`);
-    const apps = appsFixing(store.data, old).filter((a) => a.unboundGroups?.access === 'members');
-    if (apps.length) throw Error(`${appNames(apps)} 的「未绑定的群」设置固定用这个配置，不能取消对群成员开放`);
+  if (old?.openToMembers && !config.openToMembers) store.checkConfig(old.id, 'members');
+  if (config.apiOnly && !old?.apiOnly) {
+    store.checkConfig(config.id, 'apiOnly');
+    if (store.data.defaultAgentConfigId === config.id) throw Error('这是默认的 Agent 配置，不能改成「只给接口运行用」');
   }
-  if (config.apiOnly && !old?.apiOnly) refuseApiOnlyWhenReferenced(store.data, config);
   if (old) {
     for (const k of ['model', 'permissionMode', 'allowedCommands', 'description', 'openToMembers', 'apiOnly'] as const)
       delete old[k];
@@ -136,7 +114,7 @@ export const noConfigOnline = '能用的 Agent 配置所在的机器都不在线
 export const noConfigForMembers = '所有者还没有开放给成员使用的 Agent 配置';
 export const noConfigUnattended =
   '没有不用确认就能运行的 Agent 配置：独立运行没有人回答权限请求，权限模式为 default 的 Claude 配置不会被选';
-// Why a start whose configuration was settled before it, by the binding of its chat (see Binding in state.ts), by the resident setting of a
+// Why a start whose configuration was settled before it, by the binding of its chat (see Binding in feishu/contracts.ts), by the resident setting of a
 // direct chat or by the agent that opened the topic (see chosenConfig), cannot run, by the code of the error: the configuration is gone, its
 // machine is disabled or offline, a member opened the topic and it is not open to members, or the binding of the chat fixes another one.
 // The message names the configuration, and a thread tells it as it is.
@@ -149,8 +127,8 @@ export const fixedConfigCodes = [
 const fixedConfigError = (code: string, message: string) => Object.assign(Error(message), { code });
 // The only candidate of a start whose binding fixes the configuration that fixedId names, under the same rules as any candidate. It never
 // falls back to another configuration: when this one cannot run the start, the start fails and says why, calling it holder.
-function fixedConfig(
-  data: Pick<State, 'agentConfigs' | 'machines'>,
+export function fixedConfig(
+  data: ConfigData,
   online: (m: Machine) => boolean,
   fixedId: string,
   members: boolean,
@@ -166,22 +144,14 @@ function fixedConfig(
   if (!machine?.enabled || !online(machine)) throw fixedConfigError('fixed_config_offline', `${named}所在的机器不在线`);
   return config;
 }
-// The configuration that a session of the resident agent of a direct chat runs as (see Binding.resident): the one that its binding names,
-// under the rules of a configuration that a binding fixes, so that its errors are among fixedConfigCodes.
-export function residentConfig(
-  data: Pick<State, 'agentConfigs' | 'machines'>,
-  online: (m: Machine) => boolean,
-  id: string,
-) {
-  return fixedConfig(data, online, id, false, '常驻 Agent 的配置');
-}
+
 // The configuration that the agent that opened a topic chose for it with --agent-config of norn task open or ask (see AgentTasks.choice),
 // which the start of the topic runs as (see Lifecycle.route). It is checked when the agent asks and again when the topic starts, under the
 // rules of any candidate (see startableConfigs), and is never replaced by another: in a chat whose binding fixes a configuration
 // (fixedConfigId) only that one can be chosen, a topic that a member opened (members) only gets one that is open to members, and its
 // machine must be enabled and online. Throws with one of fixedConfigCodes and a message that names the configuration.
 export function chosenConfig(
-  data: Pick<State, 'agentConfigs' | 'machines'>,
+  data: ConfigData,
   online: (m: Machine) => boolean,
   { id, members, fixedConfigId }: { id: string; members: boolean; fixedConfigId?: string },
 ) {
@@ -201,7 +171,7 @@ export function chosenConfig(
 // code no_unattended_configs. When the binding of the chat fixes a configuration (fixedConfigId), that one is the only candidate, even for
 // an unattended start since the owner chose it, or the start throws with one of fixedConfigCodes.
 export function startableConfigs(
-  data: Pick<State, 'agentConfigs' | 'machines'>,
+  data: ConfigData,
   online: (m: Machine) => boolean,
   { members, fixedConfigId, unattended = false }: { members: boolean; fixedConfigId?: string; unattended?: boolean },
 ) {
@@ -266,18 +236,12 @@ export function removeAgentConfig(store: Store, id: unknown) {
   const { data } = store;
   const config = data.agentConfigs.find((c) => c.id === id);
   if (!config) throw Error('Agent 配置不存在');
-  const fixing = bindingsFixing(data, config);
-  if (fixing.length) throw Error(`${bindingNames(fixing)} 固定用这个配置，不能删除`);
-  const apps = appsFixing(data, config);
-  if (apps.length) throw Error(`${appNames(apps)} 的「未绑定的群」设置固定用这个配置，不能删除`);
-  const resident = data.bindings.filter((x) => x.resident?.agentConfigId === config.id);
-  if (resident.length) throw Error(`${bindingNames(resident)}的常驻 Agent 用这个配置，不能删除`);
+  store.checkConfig(config.id, 'delete');
   const isDefault = data.defaultAgentConfigId === config.id;
   if (isDefault && data.agentConfigs.some((c) => c !== config && !c.apiOnly))
     throw Error('这是默认的 Agent 配置，先把另一套设为默认再删除。');
-  if (data.topics.some((t) => t.agentConfigId === config.id && ['starting', 'open'].includes(t.state)))
-    throw Error('该 Agent 配置还有进行中的话题');
+  store.checkActiveConfig(config.id);
   data.agentConfigs = data.agentConfigs.filter((c) => c !== config);
-  if (isDefault) delete data.defaultAgentConfigId;
+  if (isDefault) data.defaultAgentConfigId = undefined;
   store.save();
 }

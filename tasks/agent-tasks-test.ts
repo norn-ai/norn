@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { Store } from '../store/core.ts';
+import { Store } from '../server/storage.ts';
 import { Topics } from '../topics/topics.ts';
 import { threadSinkName } from '../topics/thread-sink.ts';
 import { Tasks } from './task-core.ts';

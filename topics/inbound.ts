@@ -1,5 +1,6 @@
 import type { NormalizedMessage, ResourceDescriptor } from '@larksuite/channel';
-import type { Person, Topic } from '../store/state.ts';
+import type { Person } from '../feishu/contracts.ts';
+import type { Topic } from './contracts.ts';
 
 // What a new topic may get besides its title and its message (see Topics.newTopic).
 export type TopicFields = Pick<

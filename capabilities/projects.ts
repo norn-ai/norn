@@ -1,9 +1,10 @@
 import { text, uuid, oneOf } from '../store/core.ts';
 import { repoKey } from '../machines/repos.ts';
-import type { Store } from '../store/core.ts';
+import type { Store } from './storage.ts';
 import type { AskModel } from './model.ts';
-import type { Binding, Machine, Project, State, WorkMode } from '../store/state.ts';
-// Projects (see Project in state.ts): the repositories, skills and work mode that a topic works with, apart from the chat it comes from and
+import type { Machine, WorkMode } from '../machines/contracts.ts';
+import type { Project } from './contracts.ts';
+// Projects (see Project in contracts.ts): the repositories, skills and work mode that a topic works with, apart from the chat it comes from and
 // the agent that runs it.
 const workModes: WorkMode[] = ['isolated', 'shared'];
 const descriptionLimit = 500;
@@ -44,7 +45,7 @@ function repoList(v: unknown) {
   const urls = v.map(repoUrl);
   return urls.filter((url, i) => urls.findIndex((x) => repoKey(x) === repoKey(url)) === i);
 }
-function skillList(v: unknown, known: Pick<State, 'skills'>['skills']) {
+function skillList(v: unknown, known: Pick<Store['data'], 'skills'>['skills']) {
   if (v == null) return [];
   if (!Array.isArray(v)) throw Error('skill 不存在：' + String(v));
   const names = [...new Set<unknown>(v)];
@@ -78,7 +79,7 @@ export function normalizeProject(
     workMode?: unknown;
     [field: string]: unknown;
   },
-  data: Pick<State, 'projects' | 'skills'>,
+  data: Pick<Store['data'], 'projects' | 'skills'>,
   old?: Project,
   knownKnowledgeBases?: readonly string[],
 ): Project {
@@ -128,12 +129,7 @@ export function saveProject(
 export function removeProject(store: Store, id: unknown) {
   const project = store.data.projects.find((p) => p.id === id);
   if (!project) throw Error('项目不存在');
-  const used = (b: Binding) => b.defaultProjectId === project.id || b.resident?.projectId === project.id;
-  if (store.data.bindings.some(used)) throw Error('请先修改使用该项目的会话绑定');
-  if (store.data.apps.some((a) => a.unboundGroups?.projectId === project.id))
-    throw Error('请先修改使用该项目的应用的「未绑定的群」设置');
-  if (store.data.topics.some((t) => t.projectId === project.id && ['starting', 'open'].includes(t.state)))
-    throw Error('该项目还有进行中的话题');
+  store.checkProject(project.id);
   store.data.projects = store.data.projects.filter((p) => p !== project);
   store.save();
 }
@@ -169,4 +165,20 @@ export async function fillDescription(
     return;
   p.description = description;
   store.save();
+}
+
+export function renameKnowledgeBase(store: Store, prev: string, next: string) {
+  const snapshots: { project: Project; before: string[] }[] = [];
+  for (const project of store.data.projects) {
+    if (!project.knowledgeBases?.includes(prev)) continue;
+    snapshots.push({ project, before: [...project.knowledgeBases] });
+    project.knowledgeBases = project.knowledgeBases.map((name) => (name === prev ? next : name));
+  }
+  if (!snapshots.length) return;
+  try {
+    store.save();
+  } catch (e) {
+    for (const { project, before } of snapshots) project.knowledgeBases = before;
+    throw e;
+  }
 }

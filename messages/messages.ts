@@ -4,9 +4,12 @@ import { topicOfTask } from '../tasks/task-topic.ts';
 import { fits, notice } from '../feishu/message-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
 import { ownerChats } from '../topics/owner-chat.ts';
-import type { Store, Call } from '../store/core.ts';
+import type { Store } from './storage.ts';
+import type { Call } from '../machines/operations.ts';
 import type { Judgments, DraftRow } from './draft-judgments.ts';
-import type { App, Machine, Topic, Mention } from '../store/state.ts';
+import type { App } from '../feishu/contracts.ts';
+import type { Machine, Mention } from '../machines/contracts.ts';
+import type { Topic } from '../topics/contracts.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { Caller, Commands } from '../capabilities/commands.ts';
 import type { Platforms } from '../feishu/platform.ts';
@@ -705,11 +708,7 @@ export class Messages {
     }
     if (!posted.length) throw refused[0] ?? Error('应用没有所有者，卡片没有地方发');
     for (const e of refused) this.store.log('消息', `卡片没有发给其中一位所有者：${brief(e)}`, 'error');
-    (t.deliveryCards ??= {})[id] = posted[0];
-    if (posted.length > 1) (t.cardCopies ??= {})[id] = posted.slice(1);
-    else if (t.cardCopies) delete t.cardCopies[id];
-    if (!t.cardsInOwnerChat?.includes(id)) (t.cardsInOwnerChat ??= []).push(id);
-    this.store.save();
+    this.store.recordDelivery(t, id, posted);
   }
   // At start, once app a is connected: the cards of drafts that still wait for the owner and sit in a thread, as an earlier version posted
   // them, are posted again in the direct chats of the owners (see post), and the old ones say that they moved (see 'moved' in draftCard).
@@ -798,10 +797,7 @@ export class Messages {
       return toast('info', '这张卡片已失效');
     const { topic, delivery: d } = found;
     // Feishu can deliver the click before the reply that posted the card returned its message id.
-    if (!topic.deliveryCards?.[d.id]) {
-      (topic.deliveryCards ??= {})[d.id] = evt.messageId;
-      this.store.save();
-    }
+    this.store.recordClick(topic, d.id, evt.messageId);
     if (v.draft === 'correct') return this.correct(topic, d);
     if (d.state === 'sending') return toast('info', '正在发送，请稍候');
     if (d.state === 'delivered') return toast('info', '这条消息已经发送');

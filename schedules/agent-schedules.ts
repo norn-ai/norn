@@ -4,8 +4,10 @@ import { isMode, isMessageSchedule, short, triggerOf } from './schedules.ts';
 import { pendingCard, settledCard } from '../feishu/schedule-cards.ts';
 import { fits } from '../feishu/message-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
-import type { Store } from '../store/core.ts';
-import type { App, Topic, Proposal, Submission, Schedule, Run, TriggerKind } from '../store/state.ts';
+import type { Store } from './storage.ts';
+import type { App } from '../feishu/contracts.ts';
+import type { Topic } from '../topics/contracts.ts';
+import type { Proposal, Submission, Schedule, Run, TriggerKind } from './contracts.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { Schedules, Listed } from './schedules.ts';
 import type { Platforms } from '../feishu/platform.ts';
@@ -248,16 +250,12 @@ export class AgentSchedules {
       v = this.view(t, proposal, now);
     const card = pendingCard(v.card, proposal.id, when(proposal.expiresAt, timeZone, { weekday: true }));
     if (!fits(card)) throw Error('任务文字太长，确认卡片放不下，请缩短后重新提交');
-    t.proposal = proposal;
-    this.store.save();
+    this.store.setProposal(t, proposal);
     try {
       proposal.messageId = await this.topics.post(t, { card });
       this.store.save();
     } catch (e) {
-      if (t.proposal === proposal) {
-        delete t.proposal;
-        this.store.save();
-      }
+      this.store.clearProposal(t, proposal);
       this.log(t, `确认卡片未发出，${brief(e)}`, 'error');
       throw Error('确认卡片没有发出去，请稍后重试');
     }
@@ -351,10 +349,7 @@ export class AgentSchedules {
   // Drops proposal p of topic t and draws its card as outcome (see settledCard), a confirmed one with schedule s and its next runs. At most
   // once, like the other cards: the record goes before Feishu is called, and a failed update is only logged. Resolves once drawn; never rejects.
   close(t: Topic, p: Proposal, outcome: Outcome, s?: Schedule) {
-    if (t.proposal === p) {
-      delete t.proposal;
-      this.store.save();
-    }
+    this.store.clearProposal(t, p);
     if (outcome.result === 'cancelled' || outcome.result === 'expired')
       this.log(t, `定时任务的确认卡片${outcome.result === 'cancelled' ? '已取消' : '已过期'}`);
     const done = (async () => {

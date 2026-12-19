@@ -22,7 +22,7 @@ import { TopicEvents, failedLine } from './topic-events.ts';
 import { sessionOf } from './topic-detail.ts';
 import { taskWords } from './opened-topics.ts';
 import type { Message, Inbound, TopicFields } from './inbound.ts';
-import type { Store } from '../store/core.ts';
+import type { Store } from './storage.ts';
 import type { MachineFiles } from '../capabilities/machine-files.ts';
 import type { MachineAgents } from '../capabilities/machine-agents.ts';
 import type { AgentSpecs } from '../capabilities/agent-spec.ts';
@@ -39,7 +39,9 @@ import type {
   SessionStatus,
 } from '../sessions/session-types.ts';
 import type { AskModel } from '../capabilities/model.ts';
-import type { App, Binding, Carried, Given, Machine, Person, Topic } from '../store/state.ts';
+import type { App, Binding, Person } from '../feishu/contracts.ts';
+import type { Carried, Given, Topic } from './contracts.ts';
+import type { Machine } from '../machines/contracts.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Click } from '../feishu/request-cards.ts';
 import type { NormalizedMessage } from '@larksuite/channel';

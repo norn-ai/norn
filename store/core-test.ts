@@ -2,8 +2,12 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { normalizeMachine, saveMachine, Store, publicText } from './core.ts';
-import type { State, Schedule, Skill } from './state.ts';
+import { normalizeMachine, saveMachine } from '../machines/operations.ts';
+import { Store } from '../server/storage.ts';
+import { publicText } from './core.ts';
+import type { State } from '../server/storage.ts';
+import type { Schedule } from '../schedules/contracts.ts';
+import type { Skill } from '../skill-platform/contracts.ts';
 import { assert } from '../testing/fixtures.ts';
 test('what the logs and the errors of topics show hides the password of a repository URL, and leaves a user without one and the rest of the text as it is', () => {
   assert.equal(
@@ -56,26 +60,32 @@ test('saving a machine adds it or changes a disconnected one, refuses a name tha
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-machines-'));
   try {
     const store = new Store(dir);
-    const added = saveMachine(store, { name: 'machine-a', enabled: true });
+    const added = saveMachine(store.machines, { name: 'machine-a', enabled: true });
     assert.deepEqual(added.changed, false);
     assert.deepEqual(
       store.data.machines.map((m) => [m.name, m.enabled]),
       [['machine-a', true]],
     );
-    const machineB = saveMachine(store, { name: 'machine-b', enabled: true }).machine;
-    assert.throws(() => saveMachine(store, { name: 'machine-a', enabled: true }), /已经有一台叫 machine-a 的机器/);
-    assert.throws(() => saveMachine(store, { id: machineB.id, name: 'cpu3', enabled: true }), /请先断开机器再编辑/);
-    machineB.enabled = false;
+    const machineB = saveMachine(store.machines, { name: 'machine-b', enabled: true }).machine;
     assert.throws(
-      () => saveMachine(store, { id: machineB.id, name: 'machine-a', enabled: true }),
+      () => saveMachine(store.machines, { name: 'machine-a', enabled: true }),
       /已经有一台叫 machine-a 的机器/,
     );
-    assert.equal(saveMachine(store, { id: machineB.id, name: 'machine-b', enabled: true }).changed, false);
+    assert.throws(
+      () => saveMachine(store.machines, { id: machineB.id, name: 'cpu3', enabled: true }),
+      /请先断开机器再编辑/,
+    );
     machineB.enabled = false;
-    const renamed = saveMachine(store, { id: machineB.id, name: 'cpu3', enabled: true });
+    assert.throws(
+      () => saveMachine(store.machines, { id: machineB.id, name: 'machine-a', enabled: true }),
+      /已经有一台叫 machine-a 的机器/,
+    );
+    assert.equal(saveMachine(store.machines, { id: machineB.id, name: 'machine-b', enabled: true }).changed, false);
+    machineB.enabled = false;
+    const renamed = saveMachine(store.machines, { id: machineB.id, name: 'cpu3', enabled: true });
     assert.equal(renamed.changed, true);
     assert.equal(renamed.machine, machineB);
-    assert.throws(() => saveMachine(store, { id: 'gone', name: 'cpu4', enabled: false }), /机器连接不存在/);
+    assert.throws(() => saveMachine(store.machines, { id: 'gone', name: 'cpu4', enabled: false }), /机器连接不存在/);
     const saved: State = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'));
     assert.deepEqual(
       saved.machines.map((m) => [m.name, m.enabled]),

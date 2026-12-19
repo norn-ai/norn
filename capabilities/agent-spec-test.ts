@@ -2,7 +2,7 @@ import test from 'node:test';
 import { AgentSpecs } from './agent-spec.ts';
 import { Workspaces } from './workspaces.ts';
 import { assert } from '../testing/fixtures.ts';
-import type { AgentConfig, Project } from '../store/state.ts';
+import type { AgentConfig, Project } from './contracts.ts';
 
 // Agent specs over machine operations that record what they get: f.prepared, f.placed and f.removed. f.fail.prepare and f.fail.place
 // make the preparation of the workspace and the placement of skills reject. f.known holds the projects that the specs know, which a test

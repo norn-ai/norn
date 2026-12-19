@@ -1,8 +1,8 @@
 import { enqueue, uuid } from '../store/core.ts';
 import { SteadyWatch, claimedAgent, confirmedGone, readNew, turnEnded } from './agent-state.ts';
 import { PolledRuntimeStore } from './polled-runtime-store.ts';
-import type { Operations } from '../store/core.ts';
-import type { Machine } from '../store/state.ts';
+import type { Operations } from './operations.ts';
+import type { Machine } from './contracts.ts';
 import type { MachineRuntime } from './machine-runtime.ts';
 import type { AgentRequest as ListedRequest, AgentState, ToolCall } from './runtime.ts';
 import type {

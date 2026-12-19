@@ -4,8 +4,9 @@ import { replyCards } from '../feishu/message-cards.ts';
 import { openToMembers } from './access.ts';
 import { withUploadedImages } from './reply-images.ts';
 import { mentionMembers, membersOrNone, defaultMemberWaitMs } from '../feishu/mentions.ts';
-import type { Store } from '../store/core.ts';
-import type { App, Topic } from '../store/state.ts';
+import type { Store } from './storage.ts';
+import type { App } from '../feishu/contracts.ts';
+import type { Topic } from './contracts.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Sink } from '../tasks/task-types.ts';
 // The sink that shows a task's output where the topic whose task it is talks: the agent's replies go there as cards (see Topics.pull), into
@@ -33,7 +34,7 @@ export function threadSink({
   uploadImage,
   memberWaitMs: waitMs = defaultMemberWaitMs,
 }: {
-  store: Store;
+  store: Pick<Store, 'data'>;
   app: (id: string) => App;
   post: (t: Topic, content: { card: object }) => Promise<string>;
   members: Platforms['members'];

@@ -2,8 +2,8 @@ import { registerApp } from '@larksuite/channel';
 import QRCode from 'qrcode';
 import { normalizeApp } from './platform.ts';
 import { text, uuid } from '../store/core.ts';
-import type { Store } from '../store/core.ts';
-import type { App } from '../store/state.ts';
+import type { Store } from './storage.ts';
+import type { App } from './contracts.ts';
 
 // Use only the bot capabilities exercised by the bridge; no user OAuth scopes.
 export const registrationAddons = {

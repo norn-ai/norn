@@ -14,7 +14,7 @@ import type { Methods, ClientApi, SkillFiles, SkillDigest } from './link.ts';
 import type { OwnerChannel } from './owner-channel.ts';
 import type { RuntimeMethods } from './runtime-client.ts';
 // What the client of a machine (see client.ts) does there for the control plane: a fixed set of methods, each of which runs a program of
-// its own choosing, if any, never one that the control plane names. The control plane decides when and why (see operations in core.ts);
+// its own choosing, if any, never one that the control plane names. The control plane decides when and why (see operations in machines/operations.ts);
 // a method only does its part and returns the raw result, such as {code, stdout, stderr} of a command whatever its exit status, which the
 // control plane reads. It uses only Node's built-in modules, like the client.
 

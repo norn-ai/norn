@@ -9,12 +9,14 @@ import { Judgments } from './draft-judgments.ts';
 import { ApiDrafts } from './api-drafts.ts';
 import { Outbox } from './outbox.ts';
 import { notice } from '../feishu/message-cards.ts';
-import { Store } from '../store/core.ts';
+import { Store } from '../server/storage.ts';
 import { Tasks } from '../tasks/task-core.ts';
 import { sourceCard, draftCard } from '../feishu/outbound-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
-import type { Call } from '../store/core.ts';
-import type { App, Binding, Machine, Topic } from '../store/state.ts';
+import type { Call } from '../machines/operations.ts';
+import type { App, Binding } from '../feishu/contracts.ts';
+import type { Machine } from '../machines/contracts.ts';
+import type { Topic } from '../topics/contracts.ts';
 import type { ClientApi } from '../machines/link.ts';
 import type { OwnerMessage, Sent } from '../machines/owner-channel.ts';
 import type { Click } from '../feishu/request-cards.ts';
@@ -209,11 +211,11 @@ function fixture(
     prefix: options.prefix ?? false,
     now: () => clock,
   };
-  const messages = new Messages(store, deps);
+  const messages = new Messages(store.messages, deps);
   // The registry of the commands, in which a session holds every agent: what the topic of a caller is, is the fake caller's to say.
   const commands = new Commands({ sessions: { caller: () => ({ session: 'session-1', labels: {} }) } });
   messages.register(commands);
-  const api = new ApiDrafts(store, { tasks, judgments, messages, now: () => clock });
+  const api = new ApiDrafts(store.messages, { tasks, judgments, messages, now: () => clock });
   // Wait for the observers of the task core and for the asynchronous work that a click deliberately does not make Feishu's callback wait for.
   const flush = async () => {
     for (let i = 0; i < 4; i++) {
@@ -1818,7 +1820,7 @@ test('after a restart, drafts past the time go to the owner at once and the othe
   f.advance(200000);
   const young = await draftOfSend(f);
   f.advance(150000);
-  const restarted = new Messages(f.store, f.deps);
+  const restarted = new Messages(f.store.messages, f.deps);
   await restarted.sweep();
   assert.equal(f.sends.length, 1);
   assert.equal(f.judgments.get(old.id)?.state, 'asked');

@@ -16,8 +16,9 @@ import {
   chosenConfig,
 } from '../capabilities/agent-configs.ts';
 import { brief } from './notices.ts';
-import type { Store } from '../store/core.ts';
-import type { App, Binding, Pending, Subscriber, Topic } from '../store/state.ts';
+import type { Store } from './storage.ts';
+import type { App, Binding } from '../feishu/contracts.ts';
+import type { Pending, Subscriber, Topic } from './contracts.ts';
 import type { Routed } from '../capabilities/task-routing.ts';
 import type { Consumer, SessionEventType, SessionSpec, StartSpec } from '../sessions/session-types.ts';
 import type { Inbound, Message } from './inbound.ts';
@@ -420,7 +421,8 @@ export class Lifecycle {
     return routeTask({
       store: this.#store,
       askModel: this.#deps.askModel,
-      binding: b,
+      label: b.name,
+      fixedConfigId: b.agentConfigId,
       task: withoutAttachments(t.task?.content ?? t.title),
       projectId: t.projectId,
       branch: t.branch,

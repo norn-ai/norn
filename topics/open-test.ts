@@ -1,6 +1,6 @@
 import test from 'node:test';
 import type { FakeRuntimes } from '../testing/fake-runtime.ts';
-import type { Topic } from '../store/state.ts';
+import type { Topic } from './contracts.ts';
 
 import {
   allowed,

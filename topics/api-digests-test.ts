@@ -28,7 +28,7 @@ async function endTurnWithoutReply(f: { endTurn: (ref: string) => void; poll: ()
 // write a message, whose turn is under way until f.free() ends it, and f.prompts() are the prompts that a1 got since the fixture was made.
 async function digestFixture(options?: TopicOptions) {
   const f = await readyTopic(options);
-  const digests = new ApiDigests(f.store, { topics: f.topics, tasks: f.tasks, judgments: noJudgments, channel });
+  const digests = new ApiDigests(f.store.topics, { topics: f.topics, tasks: f.tasks, judgments: noJudgments, channel });
   await endTurnWithoutReply(f, 'a1');
   f.rt.calls.length = 0;
   f.replies.length = 0;
@@ -192,7 +192,7 @@ test('a repeated key changes nothing, while the digest waits, once it was given 
       body: { topicId: f.t.id, key: 'route:7', created: false, pending: 1 },
     });
     const { store, topics } = await f.restart();
-    const restarted = new ApiDigests(store, { topics, tasks: f.tasks, judgments: noJudgments, channel });
+    const restarted = new ApiDigests(store.topics, { topics, tasks: f.tasks, judgments: noJudgments, channel });
     assert.deepEqual(await restarted.answer({ topicId: f.t.id, key: 'route:7', text: '第三次' }), {
       status: 200,
       body: { topicId: f.t.id, key: 'route:7', created: false, pending: 1 },
@@ -358,7 +358,12 @@ test('a digest that Bridge gave a session just before it stopped is taken back o
     const binding = f.store.data.bindings[0];
     binding.access = 'members';
     f.store.save();
-    const digests = new ApiDigests(f.store, { topics: f.topics, tasks: f.tasks, judgments: noJudgments, channel });
+    const digests = new ApiDigests(f.store.topics, {
+      topics: f.topics,
+      tasks: f.tasks,
+      judgments: noJudgments,
+      channel,
+    });
     await digests.accessChanged(binding);
     await f.free();
     await f.poll();
@@ -464,7 +469,12 @@ test('a digest for a session of the resident agent reaches the resident even whe
     await endTurnWithoutReply(f, 'a1');
     const [t] = f.store.data.topics;
     f.tasks.end(f.topics.task(t), 'achieved', '这一件事做完了');
-    const digests = new ApiDigests(f.store, { topics: f.topics, tasks: f.tasks, judgments: noJudgments, channel });
+    const digests = new ApiDigests(f.store.topics, {
+      topics: f.topics,
+      tasks: f.tasks,
+      judgments: noJudgments,
+      channel,
+    });
     const answer = await digests.answer({ topicId: t.id, key: 'k1', text: '群里有人问周报' });
     assert.equal(answer.status, 200);
     await f.poll();

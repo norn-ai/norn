@@ -1,6 +1,6 @@
 import type { MachineRuntime } from './machine-runtime.ts';
 import type { AgentState } from './runtime.ts';
-import type { Machine } from '../store/state.ts';
+import type { Machine } from './contracts.ts';
 
 // What Bridge reads from the state that the runtime reports of an agent (see AgentState in runtime.ts), whatever holds the agent: a Feishu
 // topic, a session of the resident agent, a run of an automation task or a run that a service asked for through the interface. Each of

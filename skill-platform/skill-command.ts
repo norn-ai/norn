@@ -3,7 +3,7 @@ import path from 'node:path';
 import { clientSocket, sender } from '../machines/client.ts';
 import type { Output } from '../machines/client.ts';
 import type { Skills, SkillReads } from './skills.ts';
-import type { Skill } from '../store/state.ts';
+import type { Skill } from './contracts.ts';
 import { environments } from '../machines/machine.ts';
 // What this command sends to the client of its machine (see sender).
 const send = sender<SkillReads>('skills');

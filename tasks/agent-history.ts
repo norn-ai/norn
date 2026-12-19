@@ -1,9 +1,11 @@
 import { oneOf } from '../store/core.ts';
-import { agentKinds } from '../store/state.ts';
+import { agentKinds } from '../machines/contracts.ts';
 import { kinds } from '../capabilities/agent-configs.ts';
 import { identify } from '../capabilities/commands.ts';
-import type { Store } from '../store/core.ts';
-import type { Binding, Machine, Topic } from '../store/state.ts';
+import type { Store } from './storage.ts';
+import type { Binding } from '../feishu/contracts.ts';
+import type { Machine } from '../machines/contracts.ts';
+import type { Topic } from '../topics/contracts.ts';
 import type { ListedAgent } from '../machines/runtime.ts';
 import type { TranscriptEntry, TranscriptResult } from '../machines/link.ts';
 import type { MachineFiles } from '../capabilities/machine-files.ts';

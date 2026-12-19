@@ -6,7 +6,8 @@ import { topicLabels } from '../topics/topics.ts';
 
 import { body } from '../testing/events.ts';
 import type { SessionEvent } from '../sessions/session-types.ts';
-import type { AgentConfig, Binding, Project } from '../store/state.ts';
+import type { AgentConfig, Project } from '../capabilities/contracts.ts';
+import type { Binding } from '../feishu/contracts.ts';
 import type { Outcome } from '../tasks/task-types.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
 import {

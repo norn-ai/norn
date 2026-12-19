@@ -1,7 +1,7 @@
 import { card, plain, clip, by, option, select, submitForm } from './request-cards.ts';
 import { slash } from '../topics/commands.ts';
 import { kinds } from '../capabilities/agent-configs.ts';
-import type { Machine } from '../store/state.ts';
+import type { Machine } from '../machines/contracts.ts';
 import type { Form } from './request-cards.ts';
 import type { ListedAgent } from '../machines/runtime.ts';
 // What Feishu shows when a topic adopts an agent that already runs on a machine (see Adoption.offer and Adoption.adopt): the picker card, the

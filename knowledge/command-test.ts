@@ -5,13 +5,15 @@ import path from 'node:path';
 import test from 'node:test';
 import { serve } from '../machines/client.ts';
 import type { ControlApi, Peer } from '../machines/link.ts';
-import { Store } from '../store/core.ts';
+import { Store } from '../server/storage.ts';
 import { KnowledgeStore } from './knowledge.ts';
 import { AgentKnowledge } from './agent-knowledge.ts';
 import { Commands } from '../capabilities/commands.ts';
 import { saveProject } from '../capabilities/projects.ts';
 import { main, usage } from './command.ts';
-import type { App, Binding, Machine, Topic } from '../store/state.ts';
+import type { App, Binding } from '../feishu/contracts.ts';
+import type { Machine } from '../machines/contracts.ts';
+import type { Topic } from '../topics/contracts.ts';
 
 function capture() {
   let out = '';
@@ -41,7 +43,9 @@ async function cliFixture() {
     enabled: true,
     verifiedAt: 1,
   };
-  const project = saveProject(store, { name: '研发项目', repos: [], knowledgeBases: ['研发库'] }, ['研发库']);
+  const project = saveProject(store.capabilities, { name: '研发项目', repos: [], knowledgeBases: ['研发库'] }, [
+    '研发库',
+  ]);
   const binding: Binding = {
     id: 'b1',
     name: '研发群',
@@ -78,7 +82,7 @@ async function cliFixture() {
 
   // The session of the topic holds the agent pane-1, made up here as the topics would find it; no session holds any other agent.
   const topicSession = { session: 't1', labels: { madeUp: 'topic' } };
-  const handler = new AgentKnowledge(store, ks, {
+  const handler = new AgentKnowledge(store.knowledge, ks, {
     topics: {
       placeOf: (caller) =>
         caller.labels === topicSession.labels

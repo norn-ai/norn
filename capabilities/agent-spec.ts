@@ -1,8 +1,9 @@
 import { publicText } from '../store/core.ts';
 import { repoDirNames } from '../machines/repos.ts';
 import { workspaceOf } from './workspaces.ts';
-import type { Operations } from '../store/core.ts';
-import type { AgentConfig, Kind, Machine, Project } from '../store/state.ts';
+import type { Operations } from '../machines/operations.ts';
+import type { AgentConfig, Project } from './contracts.ts';
+import type { Kind, Machine } from '../machines/contracts.ts';
 import type { StartSpec } from '../machines/agent-runtime.ts';
 import type { WorkspaceEntry, Workspaces } from './workspaces.ts';
 

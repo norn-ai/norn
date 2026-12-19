@@ -7,7 +7,7 @@ import { ApiRunRecords } from './api-run-records.ts';
 import { identify } from '../capabilities/commands.ts';
 import { assert, coded, topicFixture } from '../testing/fixtures.ts';
 import type { ClientApi } from '../machines/link.ts';
-import type { ApiRun } from '../store/state.ts';
+import type { ApiRun } from './contracts.ts';
 
 // Runs through the interface over a topic fixture, with what the control plane builds for them (see server.ts): the polled runtime over the
 // fixture's runtime f.rt, the sessions on it and the agent specs, which the fixture has, with their records in tasks.db of the fixture's state
@@ -35,7 +35,7 @@ function runFixture(options: Parameters<typeof topicFixture>[0] = {}) {
   const restartFixture = f.restart;
   const build = () => {
     const records = new ApiRunRecords(database);
-    const runs = new ApiRuns(f.store, {
+    const runs = new ApiRuns(f.store.topics, {
       records,
       sessions: f.sessions,
       agentSpecs: f.agentSpecs,

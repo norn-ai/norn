@@ -2,7 +2,8 @@ import test from 'node:test';
 import { Readable } from 'node:stream';
 import { normalizeApp, routable, supported, forwardable, channelCache, isRootWithdrawn } from './platform.ts';
 import { normalize } from '@larksuite/channel';
-import type { App, TriggerMessage } from '../store/state.ts';
+import type { App } from './contracts.ts';
+import type { TriggerMessage } from '../schedules/contracts.ts';
 import type { NormalizedMessage, LarkChannelOptions } from '@larksuite/channel';
 import {
   allowed,

@@ -1,4 +1,10 @@
-import type { Ask, Machine, Binding, Project, AgentConfig, Skill, Log, Run } from '../store/state.ts';
+import type { Ask } from '../asks/contracts.ts';
+import type { Machine } from '../machines/contracts.ts';
+import type { Binding } from '../feishu/contracts.ts';
+import type { Project, AgentConfig } from '../capabilities/contracts.ts';
+import type { Skill } from '../skill-platform/contracts.ts';
+import type { Log } from '../store/core.ts';
+import type { Run } from '../schedules/contracts.ts';
 import type { SessionReport, SessionStatus } from '../sessions/session-types.ts';
 import type { ListedAgent } from '../machines/runtime.ts';
 import type { ClientStatus } from '../machines/clients.ts';

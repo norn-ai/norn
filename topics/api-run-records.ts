@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
-import type { ApiRun } from '../store/state.ts';
+import type { ApiRun } from './contracts.ts';
 
 // The records of the runs that services ask for through the interface (see ApiRuns). They grow with every run, each holds a reply of up to
 // 16000 characters, and the state file is written whole at every save, so they live in the database of the task core, in a table of their own

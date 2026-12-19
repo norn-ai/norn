@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { installation, stage, check, prune, assetFile, stagedDigest, releaseOf } from './release.ts';
 import { layout, pointCurrent, startTrial } from './launcher.mts';
-import { stateDir } from '../store/core.ts';
+import { stateDir } from './state-dir.ts';
 import { assert, bridgeDir, type Thrown } from '../testing/fixtures.ts';
 import { fakeRoot, fakeRelease, idOf, packedRelease } from '../testing/releases.ts';
 const [a, b] = [idOf(10), idOf(11)];

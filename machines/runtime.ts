@@ -24,7 +24,7 @@
 // - timed_out: the call did not finish within its timeoutMs.
 // - invalid_params: the params are not as described here.
 
-import type { Kind } from '../store/state.ts';
+import type { Kind } from './contracts.ts';
 import type { Timed } from './owner-channel.ts';
 import type { CallNotice, ControlApi, Peer } from './link.ts';
 

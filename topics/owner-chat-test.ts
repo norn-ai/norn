@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ownerChats } from './owner-chat.ts';
-import type { App, Binding } from '../store/state.ts';
+import type { App, Binding } from '../feishu/contracts.ts';
 
 const app = { id: 'a', allowedUsers: ['ou_first', 'ou_second'] } as App;
 // A binding of chat id of app appId; a direct chat unless the fields say otherwise.

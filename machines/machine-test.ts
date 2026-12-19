@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { gitRunner } from './machine-tools.ts';
-import type { Machine } from '../store/state.ts';
-import type { Operations } from '../store/core.ts';
+import type { Machine } from './contracts.ts';
+import type { Operations } from './operations.ts';
 import { assert, git, machineFixture, type Thrown, removeDir } from '../testing/fixtures.ts';
 const mode = (p: string) => fs.statSync(p).mode & 0o777;
 // Sets the modification time of directory p to n days ago.
@@ -65,7 +65,7 @@ async function storeFileBehaves(
   assert.deepEqual(fs.readdirSync(root), ['.gitignore']);
   return body;
 }
-// What the control plane does on a machine through its client (core.ts operations, Clients.call, machine.ts).
+// What the control plane does on a machine through its client (operations.ts operations, Clients.call, machine.ts).
 // A shell word that is s as it is.
 const quoted = (s: unknown) => "'" + String(s).replaceAll("'", "'\\''") + "'";
 test('the client does only what its fixed set of methods names, none of which runs a command the control plane names, and refuses params of another shape', async () => {

@@ -1,6 +1,5 @@
 import test from 'node:test';
 import path from 'node:path';
-import { Store } from '../store/core.ts';
 import { normalizeBinding, changeBinding } from '../feishu/platform.ts';
 import { Messages } from '../messages/messages.ts';
 import { Outbox } from '../messages/outbox.ts';
@@ -10,9 +9,12 @@ import { ApiSetup } from '../server/api-setup.ts';
 import { ApiDigests } from './api-digests.ts';
 import { ApiResident } from './api-resident.ts';
 import { handoffPrompt, automationNoticeLead, automationNoticeEnd } from './resident.ts';
-import { agentKinds } from '../store/state.ts';
-import type { Binding, Topic, Schedule, AgentConfig } from '../store/state.ts';
-import type { Call } from '../store/core.ts';
+import { agentKinds } from '../machines/contracts.ts';
+import type { Binding } from '../feishu/contracts.ts';
+import type { Topic } from './contracts.ts';
+import type { Schedule } from '../schedules/contracts.ts';
+import type { AgentConfig } from '../capabilities/contracts.ts';
+import type { Call } from '../machines/operations.ts';
 import {
   commandsOf,
   agentFixture,
@@ -25,6 +27,7 @@ import {
   later,
   localTime,
   loose,
+  managedStore,
   noJudgments,
   notice,
   promptsOf,
@@ -214,7 +217,7 @@ test('the owner messages of a resident that works reach its agent at once, typed
 test('what Bridge tells the resident, a notice of an automation, waits until its agent is free and is not typed into the turn under way', async () => {
   const f = residentFixture();
   try {
-    const api = new ApiResident(f.store, { residentSessions: f.topics.residentSessions });
+    const api = new ApiResident(f.store.topics, { residentSessions: f.topics.residentSessions });
     await talk(f, 'om_1', '早', '早上好');
     const ref = refOf(f, residentOf(f));
     await f.send({ messageId: 'om_2', content: '整理一下这周的事' });
@@ -502,7 +505,12 @@ test('the live topics that a trusted caller reads leave out the resident', async
     f.b.resident = undefined;
     await f.send({ messageId: 'om_2', content: '修一下登录页' });
     await f.settle();
-    const digests = new ApiDigests(f.store, { channel, judgments: noJudgments, topics: f.topics, tasks: f.tasks });
+    const digests = new ApiDigests(f.store.topics, {
+      channel,
+      judgments: noJudgments,
+      topics: f.topics,
+      tasks: f.tasks,
+    });
     assert.deepEqual(
       (await digests.context()).topics.map((t) => t.title),
       ['修一下登录页'],
@@ -511,7 +519,7 @@ test('the live topics that a trusted caller reads leave out the resident', async
     f.close();
   }
 });
-test('a direct chat may have a resident agent, with a project and a configuration that exist, both or neither; null turns it off; a group refuses it, and a project or a configuration that it uses cannot be removed', () => {
+test('a direct chat may have a resident agent, with a project and a configuration that exist, both or neither; null turns it off; a group refuses it, and a project or a configuration that it uses cannot be removed', (t) => {
   const dm = { appId: 'a', chatId: 'oc_dm', chatType: 'p2p' as const },
     group = { appId: 'a', chatId: 'oc_group', chatType: 'group' as const },
     configs: AgentConfig[] = [{ id: 'c', name: 'machine-b · Claude', machineId: 'm', kind: 'claude' }];
@@ -547,9 +555,11 @@ test('a direct chat may have a resident agent, with a project and a configuratio
   assert.equal('resident' in b, false);
   // The project and the configuration of a resident agent stay while it uses them.
   changeBinding(b, { resident: residentSetting }, data());
-  const store = { data: { ...data(), apps: [], bindings: [b], topics: [] }, save() {} } as unknown as Store;
-  assert.throws(() => removeProject(store, 'p'), /^Error: 请先修改使用该项目的会话绑定$/);
-  assert.throws(() => removeAgentConfig(store, 'c'), /^Error: 私聊的常驻 Agent 用这个配置，不能删除$/);
+  const { store, close } = managedStore();
+  t.after(close);
+  Object.assign(store.data, bindingData([b], configs));
+  assert.throws(() => removeProject(store.capabilities, 'p'), /^Error: 请先修改使用该项目的会话绑定$/);
+  assert.throws(() => removeAgentConfig(store.capabilities, 'c'), /^Error: 私聊的常驻 Agent 用这个配置，不能删除$/);
 });
 test('what the resident brings in through norn message shows in the main flow of the direct chat, quoting the owner message of the turn, like its replies', async () => {
   const f = residentFixture();
@@ -572,7 +582,7 @@ test('what the resident brings in through norn message shows in the main flow of
           }
         : {},
     );
-    const messages = new Messages(f.store, {
+    const messages = new Messages(f.store.messages, {
       tasks: f.tasks,
       topics: f.topics,
       app: f.deps.app,
@@ -627,7 +637,7 @@ test('the confirmation card of a schedule goes where the resident talks, which h
     const intoSession = { ...daily, mode: 'into', topicId: session.id, cron: '*/5 * * * *', task: '回复当前时间' };
     await assert.rejects(f.call('add', { ...weekdays930, mode: 'into' }, session), residentInto);
     assert.throws(() => f.schedules.add(intoSession), residentInto);
-    const setup = new ApiSetup(f.store, { schedules: f.schedules, chatName: async () => '私聊' });
+    const setup = new ApiSetup(f.store.feishu, { schedules: f.schedules, chatName: async () => '私聊' });
     assert.throws(
       () => setup.createSchedule(intoSession),
       (e: Thrown) => e.code === 'invalid_request' && residentInto.test(e.message),

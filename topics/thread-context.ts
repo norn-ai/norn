@@ -14,8 +14,9 @@ import {
 import { isOwner } from './access.ts';
 import { brief } from './notices.ts';
 import { agentNameOf } from './agent-name.ts';
-import type { Store } from '../store/core.ts';
-import type { App, Binding, Topic } from '../store/state.ts';
+import type { Store } from './storage.ts';
+import type { App, Binding } from '../feishu/contracts.ts';
+import type { Topic } from './contracts.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { ThreadMessage } from '../feishu/thread-messages.ts';
 import type { Message } from './inbound.ts';

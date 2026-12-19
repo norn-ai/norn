@@ -1,5 +1,5 @@
 import test from 'node:test';
-import type { Topic } from '../store/state.ts';
+import type { Topic } from './contracts.ts';
 import { handoffPrompt } from './resident.ts';
 import { assert, localTime, promptsTo, refOf, residentOpener, route } from '../testing/fixtures.ts';
 

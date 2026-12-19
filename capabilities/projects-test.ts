@@ -1,7 +1,10 @@
 import test from 'node:test';
-import { Store } from '../store/core.ts';
+import { Store } from '../server/storage.ts';
 import { normalizeProject, uniqueName, saveProject, removeProject, fillDescription } from './projects.ts';
-import type { Machine, Topic, Skill, Project } from '../store/state.ts';
+import type { Machine } from '../machines/contracts.ts';
+import type { Topic } from '../topics/contracts.ts';
+import type { Skill } from '../skill-platform/contracts.ts';
+import type { Project } from './contracts.ts';
 import { assert, later, managedStore, route } from '../testing/fixtures.ts';
 const projectData = (projects: Project[] = []) => ({
   projects,
@@ -10,7 +13,7 @@ const projectData = (projects: Project[] = []) => ({
 test('saving a project creates it or changes the one named by id, checks it and keeps it on disk; a project that does not exist cannot be changed', () => {
   const f = managedStore();
   try {
-    const made = saveProject(f.store, {
+    const made = saveProject(f.store.capabilities, {
       name: 'webapp',
       description: '示例',
       repos: ['git@github.com:example/webapp.git'],
@@ -19,16 +22,22 @@ test('saving a project creates it or changes the one named by id, checks it and 
     });
     assert.deepEqual(f.store.data.projects, [made]);
     assert.deepEqual(new Store(f.dir).data.projects, [made]);
-    const changed = saveProject(f.store, { id: made.id, name: 'webapp', description: '', repos: [], skills: [] });
+    const changed = saveProject(f.store.capabilities, {
+      id: made.id,
+      name: 'webapp',
+      description: '',
+      repos: [],
+      skills: [],
+    });
     assert.deepEqual([changed.id, changed.repos, changed.skills, changed.workMode], [made.id, [], [], 'isolated']);
     assert.equal(f.store.data.projects.length, 1);
     assert.deepEqual(new Store(f.dir).data.projects, [changed]);
     for (const id of ['gone', '', 5, null, ['x']])
-      assert.throws(() => saveProject(f.store, { id, name: 'x' }), /^Error: 项目不存在$/, String(id));
-    assert.throws(() => saveProject(f.store, { name: 'webapp' }), /^Error: 已有同名的项目$/);
-    assert.throws(() => saveProject(f.store, { name: 'x', skills: ['missing'] }), /skill 不存在/);
+      assert.throws(() => saveProject(f.store.capabilities, { id, name: 'x' }), /^Error: 项目不存在$/, String(id));
+    assert.throws(() => saveProject(f.store.capabilities, { name: 'webapp' }), /^Error: 已有同名的项目$/);
+    assert.throws(() => saveProject(f.store.capabilities, { name: 'x', skills: ['missing'] }), /skill 不存在/);
     const before = structuredClone(f.store.data.projects);
-    assert.throws(() => saveProject(f.store, { id: made.id, name: '', repos: [] }), /字段为空或过长/);
+    assert.throws(() => saveProject(f.store.capabilities, { id: made.id, name: '', repos: [] }), /字段为空或过长/);
     assert.deepEqual(f.store.data.projects, before);
   } finally {
     f.close();
@@ -37,7 +46,7 @@ test('saving a project creates it or changes the one named by id, checks it and 
 test('a project prompt is trimmed, persisted, limited to 4000 characters, and cleared when empty or omitted', () => {
   const f = managedStore();
   try {
-    const made = saveProject(f.store, {
+    const made = saveProject(f.store.capabilities, {
       name: 'alert-duty',
       description: '值班排障',
       prompt: '  只读，不改代码。\n另外，不修改线上配置。  ',
@@ -47,7 +56,7 @@ test('a project prompt is trimmed, persisted, limited to 4000 characters, and cl
 
     // Exactly 4000 characters is accepted; 4001 or a non-string is refused without changing what is saved.
     const max = '说'.repeat(4000);
-    const atLimit = saveProject(f.store, {
+    const atLimit = saveProject(f.store.capabilities, {
       id: made.id,
       name: 'alert-duty',
       description: '值班排障',
@@ -55,24 +64,29 @@ test('a project prompt is trimmed, persisted, limited to 4000 characters, and cl
     });
     assert.equal(atLimit.prompt, max);
     assert.throws(
-      () => saveProject(f.store, { id: made.id, name: 'alert-duty', prompt: '说'.repeat(4001) }),
+      () => saveProject(f.store.capabilities, { id: made.id, name: 'alert-duty', prompt: '说'.repeat(4001) }),
       /^Error: 给 Agent 的说明过长$/,
     );
     assert.throws(
-      () => saveProject(f.store, { id: made.id, name: 'alert-duty', prompt: 5 }),
+      () => saveProject(f.store.capabilities, { id: made.id, name: 'alert-duty', prompt: 5 }),
       /^Error: 给 Agent 的说明过长$/,
     );
     assert.equal(new Store(f.dir).data.projects[0].prompt, max);
 
     // Clearing via empty or whitespace-only string removes the field.
-    const cleared = saveProject(f.store, { id: made.id, name: 'alert-duty', description: '值班排障', prompt: '   ' });
+    const cleared = saveProject(f.store.capabilities, {
+      id: made.id,
+      name: 'alert-duty',
+      description: '值班排障',
+      prompt: '   ',
+    });
     assert.equal('prompt' in cleared, false);
     assert.equal('prompt' in new Store(f.dir).data.projects[0], false);
 
     // Omitting prompt clears it too, consistent with description.
-    saveProject(f.store, { id: made.id, name: 'alert-duty', description: '值班排障', prompt: '只读' });
+    saveProject(f.store.capabilities, { id: made.id, name: 'alert-duty', description: '值班排障', prompt: '只读' });
     assert.equal(new Store(f.dir).data.projects[0].prompt, '只读');
-    const omitted = saveProject(f.store, { id: made.id, name: 'alert-duty', description: '值班排障' });
+    const omitted = saveProject(f.store.capabilities, { id: made.id, name: 'alert-duty', description: '值班排障' });
     assert.equal('prompt' in omitted, false);
     assert.equal('prompt' in new Store(f.dir).data.projects[0], false);
   } finally {
@@ -82,20 +96,20 @@ test('a project prompt is trimmed, persisted, limited to 4000 characters, and cl
 test('a project is removed only when no binding has it as its default and no topic of it is starting or running', () => {
   const f = managedStore();
   try {
-    const keep = saveProject(f.store, { name: 'keep' }),
-      gone = saveProject(f.store, { name: 'gone' });
+    const keep = saveProject(f.store.capabilities, { name: 'keep' }),
+      gone = saveProject(f.store.capabilities, { name: 'gone' });
     f.store.data.bindings = [{ ...route, defaultProjectId: keep.id }];
     f.store.data.topics = [
       { id: 't1', projectId: keep.id, state: 'closed' },
       { id: 't2', projectId: gone.id, state: 'closed' },
       { id: 't3', projectId: keep.id, state: 'open' },
     ] as Topic[];
-    assert.throws(() => removeProject(f.store, keep.id), /^Error: 请先修改使用该项目的会话绑定$/);
+    assert.throws(() => removeProject(f.store.capabilities, keep.id), /^Error: 请先修改使用该项目的会话绑定$/);
     f.store.data.bindings = [];
-    assert.throws(() => removeProject(f.store, keep.id), /^Error: 该项目还有进行中的话题$/);
+    assert.throws(() => removeProject(f.store.capabilities, keep.id), /^Error: 该项目还有进行中的话题$/);
     f.store.data.topics[2].state = 'starting';
-    assert.throws(() => removeProject(f.store, keep.id), /^Error: 该项目还有进行中的话题$/);
-    removeProject(f.store, gone.id);
+    assert.throws(() => removeProject(f.store.capabilities, keep.id), /^Error: 该项目还有进行中的话题$/);
+    removeProject(f.store.capabilities, gone.id);
     assert.deepEqual(
       f.store.data.projects.map((p) => p.name),
       ['keep'],
@@ -105,9 +119,9 @@ test('a project is removed only when no binding has it as its default and no top
       ['keep'],
     );
     f.store.data.topics[2].state = 'closed';
-    removeProject(f.store, keep.id);
+    removeProject(f.store.capabilities, keep.id);
     assert.deepEqual(f.store.data.projects, []);
-    assert.throws(() => removeProject(f.store, keep.id), /^Error: 项目不存在$/);
+    assert.throws(() => removeProject(f.store.capabilities, keep.id), /^Error: 项目不存在$/);
   } finally {
     f.close();
   }
@@ -135,20 +149,20 @@ test('a project saved with repositories and no description gets one from the mod
       if (answer instanceof Error) throw answer;
       return answer;
     };
-    const project = saveProject(f.store, { name: 'webapp', repos: ['git@github.com:example/webapp.git'] });
+    const project = saveProject(f.store.capabilities, { name: 'webapp', repos: ['git@github.com:example/webapp.git'] });
     // The first online machine reads the READMEs; the model gets them in the prompt, and its first line is stored and saved.
-    await fillDescription(f.store, project, () => [m2, m1], read, ask);
+    await fillDescription(f.store.capabilities, project, () => [m2, m1], read, ask);
     assert.deepEqual(asked, [['m2', ['git@github.com:example/webapp.git']]]);
     assert.equal(prompts.length, 1);
     assert.match(prompts[0], /at most 50 characters[\s\S]*## webapp\n# webapp\nExample tools\.\n\n## web\nWeb part\.$/);
     assert.equal(project.description, '示例业务的服务。');
     assert.equal(new Store(f.dir).data.projects[0].description, '示例业务的服务。');
     // A description is not asked for, nor a project without repositories or a machine to ask.
-    await fillDescription(f.store, project, () => [m1], read, ask);
-    const bare = saveProject(f.store, { name: 'bare' });
-    await fillDescription(f.store, bare, () => [m1], read, ask);
-    const empty = saveProject(f.store, { name: 'empty', repos: ['https://host.example/a/b'] });
-    await fillDescription(f.store, empty, () => [], read, ask);
+    await fillDescription(f.store.capabilities, project, () => [m1], read, ask);
+    const bare = saveProject(f.store.capabilities, { name: 'bare' });
+    await fillDescription(f.store.capabilities, bare, () => [m1], read, ask);
+    const empty = saveProject(f.store.capabilities, { name: 'empty', repos: ['https://host.example/a/b'] });
+    await fillDescription(f.store.capabilities, empty, () => [], read, ask);
     assert.equal(asked.length, 1);
     assert.equal(empty.description, '');
     // What changed while the model answered is not overwritten, and an empty answer stores nothing.
@@ -156,7 +170,7 @@ test('a project saved with repositories and no description gets one from the mod
     answer = new Promise((r) => {
       release = r;
     });
-    const pending = fillDescription(f.store, empty, () => [m1], read, ask);
+    const pending = fillDescription(f.store.capabilities, empty, () => [m1], read, ask);
     await later(10);
     empty.description = '我写的';
     release('生成的');
@@ -164,12 +178,12 @@ test('a project saved with repositories and no description gets one from the mod
     assert.equal(empty.description, '我写的');
     empty.description = '';
     answer = Promise.resolve('  \n');
-    await fillDescription(f.store, empty, () => [m1], read, ask);
+    await fillDescription(f.store.capabilities, empty, () => [m1], read, ask);
     assert.equal(empty.description, '');
     answer = new Promise((r) => {
       release = r;
     });
-    const moved = fillDescription(f.store, empty, () => [m1], read, ask);
+    const moved = fillDescription(f.store.capabilities, empty, () => [m1], read, ask);
     await later(10);
     empty.repos = ['https://host.example/other'];
     release('旧仓库的');
@@ -177,12 +191,12 @@ test('a project saved with repositories and no description gets one from the mod
     assert.equal(empty.description, '');
     // A machine that cannot read and a model that cannot answer are logged, and nothing else happens.
     readmes = Error('这些仓库里都没有 README');
-    await fillDescription(f.store, empty, () => [m1], read, ask);
+    await fillDescription(f.store.capabilities, empty, () => [m1], read, ask);
     assert.equal(empty.description, '');
     const calls = prompts.length;
     readmes = [{ name: 'x', text: 'y' }];
     answer = Error('模型服务返回 HTTP 500：boom');
-    await fillDescription(f.store, empty, () => [m1], read, ask);
+    await fillDescription(f.store.capabilities, empty, () => [m1], read, ask);
     assert.equal(empty.description, '');
     assert.equal(prompts.length, calls + 1);
     assert.deepEqual(

@@ -1,0 +1,39 @@
+import type { Person } from '../feishu/contracts.ts';
+import type { Kind } from '../machines/contracts.ts';
+import type { Consumer, SessionReport } from '../sessions/session-types.ts';
+// A request of norn task ask without a chat, which a session of its own runs in the background (see asks/asks.ts). id is also the id of its
+// session and of its workspace. asker is who asked first (none for one that the update from background topics found without one), the
+// consumer that the outcomes of its inputs go to: a topic, under the external consumer under which it reads (see Topics.consumerOf), or the
+// session of another ask, each continuing the inputs that its agent was working on when it asked (see Sessions.asConsumer). The ask routes
+// on the binding of the owner's direct chat bindingId, of app appId, with the opener of the asker. text is the request until its session has
+// it. projectId, agentConfigId, machineId and branch are what routing decided, cwd the directory of its workspace once it is prepared.
+// askers names who gets the outcomes of each input, by the id of the input, for as long as the ask is open, since what its agent does later on
+// what comes back of its own asks reaches the asker of the input that it continues (see Sessions.send); unanswered lists the inputs whose
+// turn has not ended yet. kind, machineId and conversation are kept for its transcript once the session is gone, and report, the latest report of
+// its session, for the console. releasing: its workspace waits to be released, once routing named it. lastInputAt is when it last got
+// something to do.
+export type Ask = {
+  id: string;
+  title: string;
+  asker?: Consumer;
+  bindingId: string;
+  appId: string;
+  opener?: Person;
+  text?: string;
+  projectId?: string;
+  agentConfigId?: string;
+  machineId?: string;
+  branch?: string;
+  cwd?: string;
+  state: 'starting' | 'open' | 'failed' | 'closed';
+  error?: string;
+  askers: Record<string, Consumer>;
+  unanswered: string[];
+  kind?: Kind;
+  conversation?: string;
+  report?: SessionReport;
+  releasing?: true;
+  createdAt: number;
+  lastInputAt: number;
+  closedAt?: number;
+};

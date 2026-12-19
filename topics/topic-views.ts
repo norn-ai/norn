@@ -1,6 +1,7 @@
 import { sessionWords, statusWords, taskWords } from './opened-topics.ts';
-import type { Store } from '../store/core.ts';
-import type { Ask, Topic } from '../store/state.ts';
+import type { Store } from './storage.ts';
+import type { Ask } from '../asks/contracts.ts';
+import type { Topic } from './contracts.ts';
 import type { Consumer, SessionState } from '../sessions/session-types.ts';
 import type { Asks } from '../asks/asks.ts';
 import type { BlockedWait, OpenTopic, UnansweredAsk } from '../tasks/waiting.ts';

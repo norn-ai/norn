@@ -1,6 +1,6 @@
 import { directBindings } from './owner-chat.ts';
-import type { Store } from '../store/core.ts';
-import type { Binding } from '../store/state.ts';
+import type { Store } from './storage.ts';
+import type { Binding } from '../feishu/contracts.ts';
 
 // The chats that are bound to Bridge, as the commands of agents name and reach them (see AgentTasks): every binding is a chat of the
 // topics plugin, which keeps their records, and the commands read them only through this.
@@ -55,5 +55,5 @@ export class Chats {
   }
 }
 
-const namesOf = (bindings: Binding[]) =>
+const namesOf = (bindings: readonly Binding[]) =>
   bindings.map((b) => `「${b.name}」${b.enabled ? '' : '（已停用）'}`).join('、') || '没有';

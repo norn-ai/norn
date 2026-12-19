@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { ConsoleMachine } from '../../../server/console-state.ts';
-import { allowedCommandLimit } from '../../../store/state.ts';
-import type { AgentConfig, Kind, PermissionMode } from '../../../store/state.ts';
+import { allowedCommandLimit } from '../../../machines/contracts.ts';
+import type { AgentConfig } from '../../../capabilities/contracts.ts';
+import type { Kind, PermissionMode } from '../../../machines/contracts.ts';
 import { request } from '../api.ts';
 import { ActionButton } from '../components/ActionButton.tsx';
 import { Badge } from '../components/Badge.tsx';

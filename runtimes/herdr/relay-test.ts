@@ -13,7 +13,7 @@ import { Relay, herdrSocket, relayMethods } from './relay.ts';
 import { fakeHerdrApi } from './fake-herdr-api.ts';
 import { Network } from '../../machines/network.ts';
 import { Clients } from '../../machines/clients.ts';
-import { Store } from '../../store/core.ts';
+import { Store } from '../../server/storage.ts';
 import { link, protocol, forwardLimitMs } from '../../machines/link.ts';
 import type { ClientApi, ControlApi, Peer, CallNotice } from '../../machines/link.ts';
 
@@ -364,14 +364,14 @@ async function networkFixture(t: TestContext) {
   const sessions: Record<string, string> = { 'machine-a': 'default', 'machine-b': 'work' };
   const listed = new Map<string, object[]>();
   let network!: Network;
-  const clients = new Clients(store, {
+  const clients = new Clients(store.machines, {
     methods: {
       forward: (m, params) => network.forward(m, params),
       listAgents: (m) => network.listAgents(m),
       notice: (m, params) => network.notice(m, params),
     },
   });
-  network = new Network(store, {
+  network = new Network(store.machines, {
     call: (...args) => clients.call(...args),
     online: (m) => clients.online(m.id),
     now: Date.now,

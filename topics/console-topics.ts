@@ -1,5 +1,5 @@
 import { agentNameOf } from './agent-name.ts';
-import type { Topic } from '../store/state.ts';
+import type { Topic } from './contracts.ts';
 import type { SessionStatus } from '../sessions/session-types.ts';
 import type { Topics } from './topics.ts';
 

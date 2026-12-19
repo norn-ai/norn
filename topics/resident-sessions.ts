@@ -22,10 +22,12 @@ import {
   automationNotice,
   residentKind,
 } from './resident.ts';
-import { fixedConfigCodes, residentConfig } from '../capabilities/agent-configs.ts';
+import { fixedConfigCodes, fixedConfig } from '../capabilities/agent-configs.ts';
 import { brief } from './notices.ts';
-import type { Store } from '../store/core.ts';
-import type { App, Binding, Resident, Topic } from '../store/state.ts';
+import type { Store } from './storage.ts';
+import type { App, Binding } from '../feishu/contracts.ts';
+import type { Resident } from './resident-types.ts';
+import type { Topic } from './contracts.ts';
 import type { StuckReason } from '../sessions/session-types.ts';
 import type { Inbound, Message } from './inbound.ts';
 import type { Topics } from './topics.ts';
@@ -384,11 +386,11 @@ export class ResidentSessions {
   }
 
   // Prepares the start of an agent of resident topic t of binding b: as the agent configuration of t, under the rules of a configuration
-  // that a binding fixes (see residentConfig), in t's own workspace of its project, on a branch of its own when the project's worktrees have
+  // that a binding fixes (see fixedConfig), in t's own workspace of its project, on a branch of its own when the project's worktrees have
   // one, which is chosen and reserved once (see Workspaces.reserve). Records where the agent works. Rejects when the configuration cannot be
   // used or the workspace cannot be prepared.
   async #prepare(b: Binding, t: Topic) {
-    const config = residentConfig(this.#store.data, this.#deps.online, t.agentConfigId!);
+    const config = fixedConfig(this.#store.data, this.#deps.online, t.agentConfigId!, false, '常驻 Agent 的配置');
     if (!t.routed) {
       const project = this.#store.data.projects.find((p) => p.id === t.projectId);
       const where = { workspace: t.id, machineId: config.machineId, ...(project && { project: project.id }) };

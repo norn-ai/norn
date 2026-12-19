@@ -2,12 +2,13 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Store } from '../store/core.ts';
+import { Store } from '../server/storage.ts';
 import { normalizeBinding, normalizeUnboundGroups, addBinding, changeBinding, bindingTarget } from './platform.ts';
 import type { BindingFields } from './platform.ts';
 import { saveAgentConfig, removeAgentConfig, setDefaultAgentConfig } from '../capabilities/agent-configs.ts';
 import { normalizeProject, saveProject, removeProject } from '../capabilities/projects.ts';
-import type { Binding, AgentConfig, App } from '../store/state.ts';
+import type { Binding, App } from './contracts.ts';
+import type { AgentConfig } from '../capabilities/contracts.ts';
 import { assert, managedStore, route, routeProject } from '../testing/fixtures.ts';
 const bindingData = (bindings: Binding[] = [], agentConfigs: AgentConfig[] = []) => ({
   bindings,
@@ -238,8 +239,13 @@ test("an app's unboundGroups default needs a group's project like any binding, m
 test('an agent configuration that a binding fixes cannot be removed, and one that a members binding fixes cannot be closed to members, with the names of the bindings in the error; other changes to it go through', () => {
   const f = managedStore();
   try {
-    const config = saveAgentConfig(f.store, { name: '告警', machineId: 'm1', kind: 'claude', openToMembers: true });
-    const other = saveAgentConfig(f.store, { name: '其他', machineId: 'm2', kind: 'codex' });
+    const config = saveAgentConfig(f.store.capabilities, {
+      name: '告警',
+      machineId: 'm1',
+      kind: 'claude',
+      openToMembers: true,
+    });
+    const other = saveAgentConfig(f.store.capabilities, { name: '其他', machineId: 'm2', kind: 'codex' });
     const binding = (id: string, name: string, extra: Partial<Binding>): Binding => ({
       id,
       name,
@@ -256,7 +262,7 @@ test('an agent configuration that a binding fixes cannot be removed, and one tha
       binding('2', '反馈群', { agentConfigId: config.id }),
       binding('3', '别的群', { agentConfigId: other.id }),
     ];
-    saveAgentConfig(f.store, {
+    saveAgentConfig(f.store.capabilities, {
       id: config.id,
       name: '告警',
       machineId: 'm1',
@@ -265,17 +271,20 @@ test('an agent configuration that a binding fixes cannot be removed, and one tha
       openToMembers: true,
     });
     assert.throws(
-      () => saveAgentConfig(f.store, { id: config.id, name: '告警', machineId: 'm1', kind: 'claude' }),
+      () => saveAgentConfig(f.store.capabilities, { id: config.id, name: '告警', machineId: 'm1', kind: 'claude' }),
       /^Error: 告警群 固定用这个配置，不能取消对群成员开放$/,
     );
     assert.equal(config.openToMembers, true);
-    assert.throws(() => removeAgentConfig(f.store, config.id), /^Error: 告警群、反馈群 固定用这个配置，不能删除$/);
+    assert.throws(
+      () => removeAgentConfig(f.store.capabilities, config.id),
+      /^Error: 告警群、反馈群 固定用这个配置，不能删除$/,
+    );
     delete f.store.data.bindings[0].access;
-    saveAgentConfig(f.store, { id: config.id, name: '告警', machineId: 'm1', kind: 'claude' });
+    saveAgentConfig(f.store.capabilities, { id: config.id, name: '告警', machineId: 'm1', kind: 'claude' });
     assert.equal('openToMembers' in config, false);
     f.store.data.bindings = f.store.data.bindings.filter((b) => b.agentConfigId !== config.id);
-    setDefaultAgentConfig(f.store, other.id);
-    removeAgentConfig(f.store, config.id);
+    setDefaultAgentConfig(f.store.capabilities, other.id);
+    removeAgentConfig(f.store.capabilities, config.id);
     assert.deepEqual(
       f.store.data.agentConfigs.map((c) => c.id),
       [other.id],
@@ -287,8 +296,13 @@ test('an agent configuration that a binding fixes cannot be removed, and one tha
 test("an app's unboundGroups default that fixes a project or an agent configuration blocks their removal, and one open to members blocks closing the configuration to members, named by the app", () => {
   const f = managedStore();
   try {
-    const project = saveProject(f.store, { name: 'webapp' });
-    const config = saveAgentConfig(f.store, { name: '告警', machineId: 'm1', kind: 'claude', openToMembers: true });
+    const project = saveProject(f.store.capabilities, { name: 'webapp' });
+    const config = saveAgentConfig(f.store.capabilities, {
+      name: '告警',
+      machineId: 'm1',
+      kind: 'claude',
+      openToMembers: true,
+    });
     const app: App = {
       id: 'app-1',
       name: '示例协作助手',
@@ -301,22 +315,25 @@ test("an app's unboundGroups default that fixes a project or an agent configurat
       unboundGroups: { projectId: project.id, agentConfigId: config.id, access: 'members' },
     };
     f.store.data.apps = [app];
-    assert.throws(() => removeProject(f.store, project.id), /^Error: 请先修改使用该项目的应用的「未绑定的群」设置$/);
     assert.throws(
-      () => saveAgentConfig(f.store, { id: config.id, name: '告警', machineId: 'm1', kind: 'claude' }),
+      () => removeProject(f.store.capabilities, project.id),
+      /^Error: 请先修改使用该项目的应用的「未绑定的群」设置$/,
+    );
+    assert.throws(
+      () => saveAgentConfig(f.store.capabilities, { id: config.id, name: '告警', machineId: 'm1', kind: 'claude' }),
       /^Error: 示例协作助手 的「未绑定的群」设置固定用这个配置，不能取消对群成员开放$/,
     );
     assert.equal(config.openToMembers, true);
     assert.throws(
-      () => removeAgentConfig(f.store, config.id),
+      () => removeAgentConfig(f.store.capabilities, config.id),
       /^Error: 示例协作助手 的「未绑定的群」设置固定用这个配置，不能删除$/,
     );
     // Clearing the default lets both go.
     delete app.unboundGroups;
-    removeProject(f.store, project.id);
-    const other = saveAgentConfig(f.store, { name: '其他', machineId: 'm2', kind: 'codex' });
-    setDefaultAgentConfig(f.store, other.id);
-    removeAgentConfig(f.store, config.id);
+    removeProject(f.store.capabilities, project.id);
+    const other = saveAgentConfig(f.store.capabilities, { name: '其他', machineId: 'm2', kind: 'codex' });
+    setDefaultAgentConfig(f.store.capabilities, other.id);
+    removeAgentConfig(f.store.capabilities, config.id);
     assert.deepEqual(
       f.store.data.agentConfigs.map((c) => c.id),
       [other.id],

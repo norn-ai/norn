@@ -2,10 +2,12 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Store } from '../store/core.ts';
+import { Store } from '../server/storage.ts';
 import { ChatBindings } from './chat-bindings.ts';
 import { card } from './request-cards.ts';
-import type { App, Binding, Machine, AgentConfig, Project } from '../store/state.ts';
+import type { App, Binding } from './contracts.ts';
+import type { Machine } from '../machines/contracts.ts';
+import type { AgentConfig, Project } from '../capabilities/contracts.ts';
 import type { Click } from './request-cards.ts';
 import type { NormalizedMessage, CardActionEvent } from '@larksuite/channel';
 import {
@@ -109,7 +111,7 @@ function bindFixture({ names = { oc_group: 'Webapp 项目群' }, answer = () => 
   store.data.machines = [{ id: 'm2', name: 'machine-b', enabled: true }] as Machine[];
   store.data.projects = structuredClone(bindProjects);
   store.data.agentConfigs = structuredClone(bindConfigs);
-  const chats = new ChatBindings(store, {
+  const chats = new ChatBindings(store.feishu, {
     reply: loose<DepsOf<typeof ChatBindings>['reply']>(async (a, chatId, rootId, content) => {
       if (fail.reply) throw Error('飞书未连接');
       replies.push([chatId, rootId, content]);
@@ -520,7 +522,7 @@ test('the first task of a chat bound with the card starts like any topic of a bo
   const f = topicFixture();
   try {
     const cards: [string, unknown][] = [],
-      chats = new ChatBindings(f.store, {
+      chats = new ChatBindings(f.store.feishu, {
         reply: loose<DepsOf<typeof ChatBindings>['reply']>(async () => 'om_card'),
         updateCard: loose<DepsOf<typeof ChatBindings>['updateCard']>(async (a, id, card) => {
           cards.push([id, card]);

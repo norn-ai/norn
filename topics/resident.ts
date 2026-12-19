@@ -1,6 +1,6 @@
 import { waitingLines } from '../tasks/waiting-lines.ts';
 import type { WaitingView } from '../tasks/waiting.ts';
-import type { Binding } from '../store/state.ts';
+import type { Binding } from '../feishu/contracts.ts';
 
 // The resident agent of a direct chat (see Binding.resident): one long session per chat, which the topics plugin renews every day (see
 // ResidentSessions). This file holds its times and its words.

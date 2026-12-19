@@ -9,7 +9,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { skillLimit } from '../skill-platform/skills.ts';
 import type { AddressInfo } from 'node:net';
 import { fakeHerdrProgram } from '../runtimes/herdr/fake-herdr-program.ts';
-import type { Binding, Skill, Log, AgentConfig, Project } from '../store/state.ts';
+import type { Binding } from '../feishu/contracts.ts';
+import type { Skill } from '../skill-platform/contracts.ts';
+import type { Log } from '../store/core.ts';
+import type { AgentConfig, Project } from '../capabilities/contracts.ts';
 import type { ConsoleMachine } from './console-state.ts';
 import type { ConsoleTopic } from '../topics/console-topics.ts';
 import {

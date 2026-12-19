@@ -7,7 +7,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { AgentSchedules } from './agent-schedules.ts';
 import { ApiSetup } from '../server/api-setup.ts';
-import { Store } from '../store/core.ts';
+import { Store } from '../server/storage.ts';
 import { Platforms } from '../feishu/platform.ts';
 import { ReceivedMessages } from '../feishu/received-messages.ts';
 import { format, usage } from './schedule-command.ts';
@@ -19,7 +19,9 @@ import { Workspaces } from '../capabilities/workspaces.ts';
 import type { ConsoleState } from '../server/console-state.ts';
 import type { MachineRuntime } from '../machines/machine-runtime.ts';
 import type { AgentReply, ListedAgent } from '../machines/runtime.ts';
-import type { App, Binding, Machine, TriggerMessage } from '../store/state.ts';
+import type { App, Binding } from '../feishu/contracts.ts';
+import type { Machine } from '../machines/contracts.ts';
+import type { TriggerMessage } from './contracts.ts';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-automation-test-'));
 // What stops the schedules and the sessions that the tests built, whose reading would keep the process running.
@@ -173,7 +175,7 @@ function setup(name: string) {
       online: () => true,
       project: (id) => s.data.projects.find((p) => p.id === id),
     });
-    const schedules = new Schedules(s, {
+    const schedules = new Schedules(s.schedules, {
       topics: {
         find: () => undefined,
         statusOf: async () => undefined,
@@ -503,7 +505,7 @@ test('AgentSchedules lists, shows runs, pauses, resumes, removes, and updates ta
   f.store.save();
 
   const cards: object[] = [];
-  const agentSchedules = new AgentSchedules(f.store, {
+  const agentSchedules = new AgentSchedules(f.store.schedules, {
     topics: {
       callerTopic: () => topic,
       post: async (_t, content) => {
@@ -587,7 +589,7 @@ test('Platforms.receive routes other bots in enabled bound groups to onBotMessag
     om_from_self_via_api: { sender: { id: f.app.appId, sender_type: 'app' } },
   };
   let messageHandler: ((msg: any) => void) | undefined;
-  const platforms = new Platforms(f.store, {
+  const platforms = new Platforms(f.store.feishu, {
     onMessage: (_a, _b, msg) => humanMsgs.push(msg),
     onUnbound: (_a, msg) => unboundMsgs.push(msg),
     onCardAction: () => ({}),
@@ -776,7 +778,7 @@ test('Platforms.receive routes other bots in enabled bound groups to onBotMessag
 
 test('ApiSetup.createSchedule accepts message-triggered tasks and rejects invalid mode or non-group binding', async () => {
   const f = setup('api-setup-msg');
-  const apiSetup = new ApiSetup(f.store, {
+  const apiSetup = new ApiSetup(f.store.feishu, {
     schedules: f.schedules,
     chatName: async () => '巡检测试群',
   });

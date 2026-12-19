@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { Store } from '../store/core.ts';
+import { Store } from '../server/storage.ts';
 import { updateCot, runStarted } from '../feishu/cot.ts';
 import type { ToolCall } from '../machines/runtime.ts';
 import {

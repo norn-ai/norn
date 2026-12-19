@@ -1,6 +1,5 @@
-import type { Store } from '../store/core.ts';
+import type { Store } from './storage.ts';
 import type { KnowledgeActor, KnowledgeStore } from './knowledge.ts';
-import type { Project } from '../store/state.ts';
 
 // Console and batch-import HTTP handlers for knowledge bases, entries, and revision history.
 // Console endpoints are called under authorized(req) (session or access key); batch import is restricted to bearer(req) (access key only)
@@ -33,19 +32,7 @@ export class ApiKnowledge {
       {
         onBeforeCommit: (prev, next) => {
           if (!prev || prev === next) return;
-          const snapshots: { project: Project; before: string[] }[] = [];
-          for (const project of this.store.data.projects) {
-            if (!project.knowledgeBases?.includes(prev)) continue;
-            snapshots.push({ project, before: [...project.knowledgeBases] });
-            project.knowledgeBases = project.knowledgeBases.map((name) => (name === prev ? next : name));
-          }
-          if (!snapshots.length) return;
-          try {
-            this.store.save();
-          } catch (e) {
-            for (const { project, before } of snapshots) project.knowledgeBases = before;
-            throw e;
-          }
+          this.store.renameKnowledgeBase(prev, next);
         },
       },
     );

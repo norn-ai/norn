@@ -1,7 +1,7 @@
 import test from 'node:test';
-import { Store } from '../store/core.ts';
+import { Store } from '../server/storage.ts';
 import { limits } from '../feishu/attachments.ts';
-import type { Topic } from '../store/state.ts';
+import type { Topic } from './contracts.ts';
 import { assert, coded, cotLog, imageOf, notice, starts, sticker, topicFixture } from '../testing/fixtures.ts';
 const unsupportedText = '暂不支持这类消息，目前只能转发文字、图片和文件';
 test('the images and files of a message are downloaded and written into the topic directory under the binding working directory before the prompt, which names them by absolute path where they were; the title leaves them out', async () => {

@@ -7,7 +7,8 @@ import crypto from 'node:crypto';
 import { link, protocol, closeCodes } from './link.ts';
 import type { ControlApi } from './link.ts';
 import { configText } from './client.ts';
-import type { Machine, Log } from '../store/state.ts';
+import type { Machine } from './contracts.ts';
+import type { Log } from '../store/core.ts';
 import type { ClientStatus } from './clients.ts';
 import type { ClientApi } from './link.ts';
 import {

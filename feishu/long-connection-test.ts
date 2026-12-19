@@ -4,8 +4,8 @@ import path from 'node:path';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
 import { createLarkChannel } from '@larksuite/channel';
-import { Store } from '../store/core.ts';
-import type { App, Binding } from '../store/state.ts';
+import { Store } from '../server/storage.ts';
+import type { App, Binding } from './contracts.ts';
 import { Platforms } from './platform.ts';
 import { ReceivedMessages } from './received-messages.ts';
 import { assert, removeDir } from '../testing/fixtures.ts';
@@ -51,7 +51,7 @@ function bridge(feishu: FakeFeishu, dir: string) {
     store.save();
   }
   const messages: string[] = [];
-  const platforms = new Platforms(store, {
+  const platforms = new Platforms(store.feishu, {
     onMessage: (_a, _b, msg) => messages.push(msg.messageId),
     onUnbound: () => {},
     onCardAction: () => ({}),

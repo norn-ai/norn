@@ -1,6 +1,6 @@
 import test from 'node:test';
-import { Store } from '../store/core.ts';
-import type { Schedule } from '../store/state.ts';
+import { Store } from '../server/storage.ts';
+import type { Schedule } from './contracts.ts';
 import {
   assert,
   bash,

@@ -1,7 +1,7 @@
 import { enqueue, publicText, oneOf } from '../store/core.ts';
 import { normalizeBinding, addBinding, chatLabel, groupLabel } from '../feishu/platform.ts';
 import { appOf, invalid, optional } from '../topics/api-topics.ts';
-import type { Store } from '../store/core.ts';
+import type { Store } from '../feishu/storage.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Schedules } from '../schedules/schedules.ts';
 
@@ -108,7 +108,7 @@ export class ApiSetup {
 
   // Adds an automation task (cron or message-triggered) on a binding that is on, active from now on, and resolves to {scheduleId}.
   // Cron tasks require mode, cron, timeZone and task (and topicId for mode into); message-triggered tasks (trigger: 'message') run in
-  // mode run on a group binding with optional senderIds. The record says that the API made it (see createdBy in state.ts). Nothing is
+  // mode run on a group binding with optional senderIds. The record says that the API made it (see createdBy in schedules/contracts.ts). Nothing is
   // posted and no confirm card is made. Rejects with the code invalid_request, unknown_binding or binding_disabled.
   createSchedule(request: Record<string, unknown>) {
     const { bindingId, trigger, cron, timeZone, senderIds, task } = request,

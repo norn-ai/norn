@@ -5,8 +5,8 @@ import { agentNameOf } from './agent-name.ts';
 import { adoptedGone } from './lifecycle.ts';
 import { messageOfInput, pluginLabel, topicConsumer } from './topics.ts';
 import { brief } from './notices.ts';
-import type { Store } from '../store/core.ts';
-import type { Topic } from '../store/state.ts';
+import type { Store } from './storage.ts';
+import type { Topic } from './contracts.ts';
 import type { SessionEvent, SessionState, StuckReason } from '../sessions/session-types.ts';
 import type { Topics } from './topics.ts';
 

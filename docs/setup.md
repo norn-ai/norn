@@ -355,7 +355,11 @@ Bridge 在飞书里发的消息都是卡片：
 
 后端是 TypeScript,Node.js 24 直接运行 `.ts` 文件（只去掉类型注解，没有构建步骤），`tsc` 只做类型检查；`capabilities/worktree-branch.mjs` 仍是 JavaScript，因为 worktree-task 插件按这个文件名导入它，它的类型写在 JSDoc 里。
 
-状态文件各集合的结构定义在 `store/state.ts`，控制面和客户端之间的请求定义在 `machines/link.ts`，管理台读的 `/api/state` 定义在 `server/console-state.ts`，两端都从这里导入。管理台为 React + Vite(`web/`)，构建产物为同源 JS/CSS，满足服务端 CSP（不允许内联脚本、内联样式与外部资源）。
+状态文件各集合的结构由负责写入的模块定义，管理台也从这些模块的 `contracts.ts` 读取类型。机器与待送达的通知归 `machines/`，项目、Agent 配置和默认配置归 `capabilities/`，应用和绑定归 `feishu/`，话题、定时任务、后台会话和 skill 索引分别归 `topics/`、`schedules/`、`asks/` 和 `skill-platform/`。日志由 `store/core.ts` 脱敏并保留最近 200 条。
+
+`server/storage.ts` 将各模块的初始集合和可选的默认配置 ID 组成一份快照。各模块只写自己的集合，其他模块通过只读视图查询。替换数组后，各视图都能读到新数组。跨模块的检查和写入由入口用同步回调协调，保存时用临时文件替换整个 `state.json`。这次拆分保留原有字段和集合，回滚到拆分前的版本无需恢复备份。
+
+控制面和客户端之间的请求定义在 `machines/link.ts`，管理台读的 `/api/state` 定义在 `server/console-state.ts`，两端都从这里导入。管理台为 React + Vite(`web/`)，构建产物为同源 JS/CSS，满足服务端 CSP（不允许内联脚本、内联样式与外部资源）。
 
 主题按钮的实现：`web/public/theme.js` 是同源的经典脚本（CSP 不允许内联脚本），在两个页面的 `<head>` 中先于样式和应用同步运行，首次绘制前就应用保存的选择，并通过 `window.bridgeTheme` 供主题按钮读取和修改；构建时原样复制为 `dist/theme.js`，服务端以 `/theme.js` 提供（`no-cache`）。
 
@@ -365,7 +369,7 @@ Bridge 在飞书里发的消息都是卡片：
 
 状态目录（按发布版安装的控制面是 `~/apps/norn/state`，从检出目录运行时是其中的 `state/`，`BRIDGE_STATE` 可以另外指定）保存机器、应用、项目、Agent 配置、默认的 Agent 配置、绑定、话题、定时任务（见 [自动化任务](automation.md)的「存储」，包括任务文字）、后台会话（`state.json` 的 `asks`：`norn task ask` 不写聊天的请求的记录，请求的文字只留到会话收下它为止；会话本身在 `tasks.db` 里，见 [任务](tasks.md) 的「后台会话」和 [会话层](sessions.md) 的「记录和重启」）、skill(`skills/` 下的文件和状态文件里的索引，见 [Skill 平台](skills.md)的「存储」)、各飞书应用最近 8 小时收到的消息 ID（`tasks.db`，见上面「飞书应用」）、连接日志和机器人头像。
 
-话题只保存（字段见 `store/state.ts` 的 `Topic`）：
+话题只保存（字段见 `topics/contracts.ts` 的 `Topic`）：
 
 - 首条消息的前 24 个字符作为标题；
 - 最近 50 个消息 ID，用于去重；

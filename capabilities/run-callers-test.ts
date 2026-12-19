@@ -30,7 +30,7 @@ import type { Thrown } from '../testing/fixtures.ts';
 async function commandsFixture() {
   const f = scheduleFixture();
   const now = () => f.clock.now;
-  const apiRuns = new ApiRuns(f.store, {
+  const apiRuns = new ApiRuns(f.store.topics, {
     records: new ApiRunRecords(path.join(f.dir, 'tasks.db')),
     sessions: f.sessions,
     agentSpecs: f.agentSpecs,
@@ -41,7 +41,7 @@ async function commandsFixture() {
     },
     now,
   });
-  const history = new AgentHistory(f.store, {
+  const history = new AgentHistory(f.store.tasks, {
     topics: f.topics,
     runs: f.schedules,
     asks: { holds: () => false, described: async () => undefined, transcriptOf: async () => undefined },
@@ -53,7 +53,7 @@ async function commandsFixture() {
     },
   });
   const roots: string[] = [];
-  const tasks = new AgentTasks(f.store, {
+  const tasks = new AgentTasks(f.store.tasks, {
     topics: f.topics,
     adoption: f.topics.adoption,
     views: topicViewsOf(f),
@@ -69,13 +69,13 @@ async function commandsFixture() {
       return 'om_root';
     },
   });
-  const schedules = new AgentSchedules(f.store, {
+  const schedules = new AgentSchedules(f.store.schedules, {
     topics: f.topics,
     schedules: f.schedules,
     app: fixtureApp,
     updateCard: async () => {},
   });
-  const knowledge = new AgentKnowledge(f.store, new KnowledgeStore(':memory:'), {
+  const knowledge = new AgentKnowledge(f.store.knowledge, new KnowledgeStore(':memory:'), {
     topics: f.topics,
     runs: f.schedules,
     asks: { placeOf: () => undefined },

@@ -5,7 +5,7 @@ import { readTrial, startTrial } from './launcher.mts';
 import { stage, check, prune, stagedDigest, assetFile, isReleaseId } from './release.ts';
 import type { Installation, Release } from './release.ts';
 import type { Published } from './github.ts';
-import type { Machine } from '../store/state.ts';
+import type { Machine } from '../machines/contracts.ts';
 // How the control plane updates itself and the machines to a release (see docs/releases.md), when the owner asks for it (POST /api/update,
 // `norn update`): it finds the release on GitHub and answers; then it stages the release and checks that it loads, before it tells anyone;
 // then it has the client of every connected machine prepare the release from it; once all of them are ready, or after prepareMs (a machine

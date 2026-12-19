@@ -2,9 +2,11 @@ import { attachmentsOf, promptOf, fileName, limits, label, reason } from '../fei
 import { attachmentFolder } from '../machines/machine.ts';
 import { brief } from './notices.ts';
 import { agentNameOf } from './agent-name.ts';
-import type { Store } from '../store/core.ts';
+import type { Store } from './storage.ts';
 import type { MachineFiles } from '../capabilities/machine-files.ts';
-import type { App, Machine, Topic } from '../store/state.ts';
+import type { App } from '../feishu/contracts.ts';
+import type { Machine } from '../machines/contracts.ts';
+import type { Topic } from './contracts.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Message } from './inbound.ts';
 

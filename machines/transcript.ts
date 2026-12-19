@@ -4,8 +4,8 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { invalid, run } from './machine-tools.ts';
 import type { ClientApi, Methods, TranscriptEntry, TranscriptResult } from './link.ts';
-import { agentKinds } from '../store/state.ts';
-import type { Kind } from '../store/state.ts';
+import { agentKinds } from './contracts.ts';
+import type { Kind } from './contracts.ts';
 
 // Finds and reads local JSONL transcript files for Claude Code, Codex and Antigravity CLI sessions, and asks agy for the conversations it
 // has. Used both by prepareLaunch (to check whether a session can be resumed before resuming it) and by the readTranscript client method

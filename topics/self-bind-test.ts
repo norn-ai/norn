@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { Store } from '../store/core.ts';
+import { Store } from '../server/storage.ts';
 import { card } from '../feishu/request-cards.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
 import { identify } from '../capabilities/commands.ts';

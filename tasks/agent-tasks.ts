@@ -7,8 +7,11 @@ import { chosenConfig, kinds, startableConfigs } from '../capabilities/agent-con
 import { mayRead, openerTypes } from '../topics/opened-topics.ts';
 import { sameConsumer } from '../topics/lifecycle.ts';
 import { topicConsumer } from '../topics/topics.ts';
-import type { Store } from '../store/core.ts';
-import type { App, Ask, Binding, Machine, Person, Subscriber, Topic } from '../store/state.ts';
+import type { Store } from './storage.ts';
+import type { App, Binding, Person } from '../feishu/contracts.ts';
+import type { Ask } from '../asks/contracts.ts';
+import type { Machine } from '../machines/contracts.ts';
+import type { Subscriber, Topic } from '../topics/contracts.ts';
 import type { ChatEntry } from '../topics/chats.ts';
 import type { Commands, CallerOf } from '../capabilities/commands.ts';
 import type { Consumer } from '../sessions/session-types.ts';

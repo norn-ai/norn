@@ -2,9 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { enqueue } from '../store/core.ts';
-import type { Store, Call } from '../store/core.ts';
+import type { Store } from './storage.ts';
+import type { Call } from '../machines/operations.ts';
 import { skillMark } from '../machines/machine.ts';
-import type { Machine, Skill, Kind } from '../store/state.ts';
+import type { Machine, Kind } from '../machines/contracts.ts';
+import type { Skill } from './contracts.ts';
 import type { SkillFiles } from '../machines/link.ts';
 import type { Commands } from '../capabilities/commands.ts';
 

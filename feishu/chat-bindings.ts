@@ -3,10 +3,11 @@ import { addBinding, chatLabel } from './platform.ts';
 import { notice, untitled } from './message-cards.ts';
 import { plain, option, select, submitForm } from './request-cards.ts';
 import type { NormalizedMessage, CardActionResponse } from '@larksuite/channel';
-import type { Store } from '../store/core.ts';
+import type { Store } from './storage.ts';
 import type { AskModel } from '../capabilities/model.ts';
 import type { Platforms } from './platform.ts';
-import type { App, Binding, Project, State } from '../store/state.ts';
+import type { App, Binding } from './contracts.ts';
+import type { Project } from '../capabilities/contracts.ts';
 import type { Click } from './request-cards.ts';
 // A chat that writes to an app before it has a binding gets a card in the chat to make one. A group needs its project, which Bridge cannot
 // know but can guess, by the model from the group's name; it is a dropdown, so a wrong guess costs one click. A direct chat has nothing to
@@ -20,7 +21,7 @@ const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim();
 // The cheap model's prompt for the project of the group called group, among projects.
 export const choosingPrompt = (
   group: string,
-  projects: Pick<Project, 'name' | 'description'>[],
+  projects: readonly Pick<Project, 'name' | 'description'>[],
 ) => `You match a chat group to the project it works on, from the group's name.
 
 Projects, one per line as "name: description":
@@ -32,7 +33,7 @@ NO explanation, NO markdown.
 Group name:
 ${oneLine(group)}`;
 // The project that the first line of an answer names, with the quotes or the final period the model may add; none for any other answer.
-const projectOf = (answer: string, projects: Project[]) => {
+const projectOf = (answer: string, projects: readonly Project[]) => {
   const name = answer
     .trim()
     .split('\n')[0]
@@ -43,7 +44,7 @@ const projectOf = (answer: string, projects: Project[]) => {
 // The card: no title, like Bridge's other status cards, a group's project as a dropdown with the guessed option chosen, and 绑定. A direct
 // chat has no dropdown. Every drawing needs its own render number (see pending in request-cards.ts): the channel drops a click that repeats
 // the card, person and button value of an earlier one.
-function bindCard(data: Pick<State, 'projects'>, group: boolean, render: number, project?: Project) {
+function bindCard(data: Pick<Store['data'], 'projects'>, group: boolean, render: number, project?: Project) {
   const projectSelect = select(
     'project',
     '项目',

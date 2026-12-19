@@ -1,5 +1,5 @@
-import type { Call } from '../store/core.ts';
-import type { Machine } from '../store/state.ts';
+import type { Call } from '../machines/operations.ts';
+import type { Machine } from '../machines/contracts.ts';
 import type { ServiceOps, ServiceRequest } from '../machines/link.ts';
 import type { Commands } from './commands.ts';
 // The machines whose client is in, enabled, with the names of the services that each announced in its hello.

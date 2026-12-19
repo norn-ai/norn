@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { Store } from '../store/core.ts';
+import { Store } from '../server/storage.ts';
 import { idleExitMs } from './lifecycle.ts';
 import { topicConsumer } from './topics.ts';
 import { assert, coded, notice, replyOf, topicFixture, until, withProjects, webapp } from '../testing/fixtures.ts';

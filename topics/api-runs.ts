@@ -1,5 +1,5 @@
 import { enqueue, publicText, uuid } from '../store/core.ts';
-import type { Store } from '../store/core.ts';
+import type { Store } from './storage.ts';
 import { clip } from '../feishu/request-cards.ts';
 import {
   blockedReason,
@@ -9,7 +9,9 @@ import {
   restartFailedReason,
 } from './independent-run.ts';
 import type { ApiRunRecords } from './api-run-records.ts';
-import type { ApiRun, ApiRunFailure, AgentConfig, Machine } from '../store/state.ts';
+import type { ApiRun, ApiRunFailure } from './contracts.ts';
+import type { AgentConfig } from '../capabilities/contracts.ts';
+import type { Machine } from '../machines/contracts.ts';
 import type { TranscriptResult } from '../machines/link.ts';
 import type { MachineFiles } from '../capabilities/machine-files.ts';
 import type { Caller, Commands } from '../capabilities/commands.ts';

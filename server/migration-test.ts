@@ -1,13 +1,19 @@
 import test from 'node:test';
+import { convertAdopted } from '../capabilities/adopted.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { Store } from './core.ts';
-import { convertAdopted, workspacesOfState, refuseOlderState } from './migration.ts';
+import { Store } from './storage.ts';
+import { workspacesOfState, refuseOlderState } from './migration.ts';
 import { Workspaces } from '../capabilities/workspaces.ts';
 import { routeTask } from '../capabilities/task-routing.ts';
-import type { Ask, Binding, Machine, Project, Schedule, Topic } from './state.ts';
+import type { Ask } from '../asks/contracts.ts';
+import type { Binding } from '../feishu/contracts.ts';
+import type { Machine } from '../machines/contracts.ts';
+import type { Project } from '../capabilities/contracts.ts';
+import type { Schedule } from '../schedules/contracts.ts';
+import type { Topic } from '../topics/contracts.ts';
 import { assert, route, routeConfig, webapp } from '../testing/fixtures.ts';
 
 // A store in a temporary directory with the projects that the releases before projects made of the directories of bindings, each adopting
@@ -112,7 +118,7 @@ test('once the client of a machine is connected, a migrated project whose direct
       'm2 /data/work/webapp': 'git@github.com:example/webapp.git',
       'm2 ~/code/webapp': 'https://github.com/example/webapp.git',
     });
-    await convertAdopted(f.store, m2, fake.inspect);
+    await convertAdopted(f.store.capabilities, m2, fake.inspect);
     assert.deepEqual(fake.calls, ['m2 ~/code/learning/herdr', 'm2 /data/work/webapp', 'm2 ~/code/webapp']);
     const repo = (name: string, url: string) => ({
       name,
@@ -157,11 +163,11 @@ test('once the client of a machine is connected, a migrated project whose direct
     );
     // The projects of the other machine are not asked, and the machine of a project that is not a repository is asked once.
     const other = fakeInspect({});
-    await convertAdopted(f.store, m1, other.inspect);
+    await convertAdopted(f.store.capabilities, m1, other.inspect);
     assert.deepEqual(other.calls, ['m1 ~/code/test', 'm1 ~/code/codex-test', 'm1 ~/helper-desk']);
     assert.deepEqual(p('test').adopted, { machineId: 'm1', dir: '~/code/test', inspected: true });
-    await convertAdopted(f.store, m1, other.inspect);
-    await convertAdopted(f.store, m2, fake.inspect);
+    await convertAdopted(f.store.capabilities, m1, other.inspect);
+    await convertAdopted(f.store.capabilities, m2, fake.inspect);
     assert.equal(other.calls.length, 3);
     assert.equal(fake.calls.length, 3);
   } finally {
@@ -189,7 +195,7 @@ test('a project whose name was changed since the migration keeps it when it beco
       'm2 /data/work/webapp': 'ssh://git@github.com/example/webapp.git',
       'm2 ~/code/webapp': Error('机器 machine-b 离线：它的 Bridge 客户端没有连上'),
     });
-    await convertAdopted(f.store, m2, fake.inspect);
+    await convertAdopted(f.store.capabilities, m2, fake.inspect);
     assert.deepEqual(
       [herdr.name, herdr.repos, herdr.adopted],
       ['我的 herdr', ['git@github.com:bezhai/herdr-self.git'], undefined],
@@ -205,7 +211,7 @@ test('a project whose name was changed since the migration keeps it when it beco
       ['项目「webapp 2」的目录没能检查：机器 machine-b 离线：它的 Bridge 客户端没有连上'],
     );
     const retry = fakeInspect({});
-    await convertAdopted(f.store, m2, retry.inspect);
+    await convertAdopted(f.store.capabilities, m2, retry.inspect);
     assert.deepEqual(retry.calls, ['m2 ~/code/webapp']);
     assert.equal(failed.adopted!.inspected, true);
   } finally {
@@ -222,7 +228,7 @@ test('a directory whose origin is a local path or no address Bridge can clone st
       'm2 /data/work/webapp': 'file:///srv/git/webapp.git',
       'm2 ~/code/webapp': 'git@github.com:example/webapp.git',
     });
-    await convertAdopted(f.store, m2, fake.inspect);
+    await convertAdopted(f.store.capabilities, m2, fake.inspect);
     assert.deepEqual(fake.calls, ['m2 ~/code/learning/herdr', 'm2 /data/work/webapp', 'm2 ~/code/webapp']);
     assert.deepEqual(
       [local.repos, local.workMode, local.adopted],
@@ -240,7 +246,7 @@ test('a directory whose origin is a local path or no address Bridge can clone st
         '项目「webapp」的目录是仓库，但它的 origin（file:///srv/git/webapp.git）不是可以 clone 的远程地址，仍是共用目录的项目',
       ],
     );
-    await convertAdopted(f.store, m2, fake.inspect);
+    await convertAdopted(f.store.capabilities, m2, fake.inspect);
     assert.equal(fake.calls.length, 3);
   } finally {
     f.close();
@@ -261,7 +267,7 @@ test('a project that was removed or changed while its directory was being asked 
       else delete changed.adopted;
       return r;
     };
-    await convertAdopted(f.store, m2, inspect);
+    await convertAdopted(f.store.capabilities, m2, inspect);
     assert.equal(f.store.data.projects.includes(gone), false);
     assert.deepEqual([changed.repos, changed.adopted], [[], undefined]);
   } finally {
@@ -295,7 +301,7 @@ test('the workspace record starts from the topics, the runs of schedules and the
       const { branch } = await routeTask({
         store,
         askModel: async () => `BRANCH=${name}`,
-        binding: { ...route, defaultProjectId: 'g' },
+        label: route.name,
         task: '修复登录页',
         projectId: 'g',
         candidates: [routeConfig],
@@ -312,7 +318,7 @@ test('the workspace record starts from the topics, the runs of schedules and the
     const { branch } = await routeTask({
       store,
       askModel: async () => 'BRANCH=feat/later',
-      binding: { ...route, defaultProjectId: 'g' },
+      label: route.name,
       task: '修复登录页',
       projectId: 'g',
       candidates: [routeConfig],

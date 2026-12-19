@@ -1,5 +1,5 @@
 import { isRecord } from '../store/core.ts';
-import type { Machine } from '../store/state.ts';
+import type { Machine } from '../machines/contracts.ts';
 import type { Sessions } from '../sessions/sessions.ts';
 
 // The registry of the norn commands that agents run (see docs/tasks.md, 「调用方是谁」). A command reaches the control plane over the link

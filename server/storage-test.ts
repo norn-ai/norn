@@ -1,0 +1,138 @@
+import test from 'node:test';
+import fs from 'node:fs';
+import path from 'node:path';
+import { Store } from './storage.ts';
+import { refuseOlderState, dropStaleFields } from './migration.ts';
+import { assert, managedStore, route } from '../testing/fixtures.ts';
+import { saveProject, removeProject } from '../capabilities/projects.ts';
+import { saveAgentConfig, removeAgentConfig } from '../capabilities/agent-configs.ts';
+import type { Topic } from '../topics/contracts.ts';
+import type { App } from '../feishu/contracts.ts';
+
+test('owner views share replacements and saves without exposing other writable collections', (t) => {
+  const { store, close, dir } = managedStore();
+  t.after(close);
+  const { machines, capabilities, topics } = store;
+  assert.deepEqual(Object.keys(machines.data).sort(), ['machines', 'notices']);
+  assert.equal('bindings' in capabilities.data, false);
+  assert.equal('asks' in topics.data, false);
+  assert.equal(Reflect.set(topics.data, 'machines', []), false);
+  machines.data.machines = [{ id: 'new', name: 'new', enabled: false }];
+  assert.equal(topics.data.machines[0].id, 'new');
+  capabilities.data.defaultAgentConfigId = 'config';
+  topics.save();
+  const reopened = new Store(dir);
+  assert.deepEqual(reopened.data.machines, machines.data.machines);
+  assert.equal(reopened.data.defaultAgentConfigId, 'config');
+});
+
+test('the 0692762 snapshot survives startup and saving with exactly the previous collections and embedded fields', (t) => {
+  const { dir, close } = managedStore();
+  t.after(close);
+  const file = path.join(dir, 'state.json');
+  const saved = {
+    machines: [],
+    apps: [],
+    projects: [],
+    agentConfigs: [{ id: 'c', name: 'test', machineId: 'm', kind: 'claude' }],
+    bindings: [route],
+    topics: [
+      {
+        id: 't',
+        state: 'closed',
+        taskId: 'task',
+        resident: { posted: ['a'] },
+        ownerNotices: ['n'],
+        deliveryCards: { d: 'm' },
+        proposal: { id: 'p', kind: 'add', messageId: 'm', expiresAt: 42, fields: { mode: 'run', task: 'test' } },
+      },
+    ],
+    schedules: [],
+    asks: [],
+    skills: [],
+    logs: [],
+    notices: [],
+    defaultAgentConfigId: 'c',
+  };
+  fs.writeFileSync(file, JSON.stringify(saved));
+  refuseOlderState(dir);
+  const store = new Store(dir);
+  dropStaleFields(store);
+  store.save();
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), JSON.parse(JSON.stringify(saved)));
+});
+
+test('configuration refusals protect bindings, apps, residents, the default and active topics in order', (t) => {
+  const { store, close } = managedStore();
+  t.after(close);
+  const fields = { machineId: 'm1', kind: 'claude', name: 'first' };
+  const { id } = saveAgentConfig(store.capabilities, { ...fields, openToMembers: true });
+  const other = saveAgentConfig(store.capabilities, { ...fields, name: 'second' });
+  store.data.bindings = [
+    { ...route, name: 'group', agentConfigId: id, access: 'members', resident: { projectId: 'p', agentConfigId: id } },
+  ];
+  store.data.apps = [{ name: 'app', unboundGroups: { projectId: 'p', agentConfigId: id, access: 'members' } } as App];
+  store.data.topics = [{ state: 'open', agentConfigId: id } as Topic];
+  const remove = () => removeAgentConfig(store.capabilities, id);
+  const restrict = () => saveAgentConfig(store.capabilities, { ...fields, id, apiOnly: true });
+  assert.throws(restrict, /group 固定.*取消对群成员开放/);
+  assert.throws(remove, /group 固定/);
+  delete store.data.bindings[0].agentConfigId;
+  assert.throws(restrict, /app 的.*取消对群成员开放/);
+  assert.throws(remove, /app 的/);
+  store.data.apps = [];
+  assert.throws(restrict, /常驻 Agent/);
+  assert.throws(remove, /常驻 Agent/);
+  store.data.bindings = [];
+  assert.throws(restrict, /默认/);
+  assert.throws(remove, /默认/);
+  store.data.defaultAgentConfigId = other.id;
+  assert.throws(remove, /进行中的话题/);
+  store.data.topics = [];
+  remove();
+  assert.deepEqual(store.data.agentConfigs, [other]);
+});
+
+test('only the collection owner can replace each collection', (t) => {
+  const { store, close } = managedStore();
+  t.after(close);
+  const owners = {
+    machines: ['machines', 'notices'],
+    capabilities: ['projects', 'agentConfigs', 'defaultAgentConfigId'],
+    feishu: ['apps', 'bindings'],
+    topics: ['topics'],
+    schedules: ['schedules'],
+    asks: ['asks'],
+    skills: ['skills'],
+    messages: [],
+    knowledge: [],
+    tasks: [],
+  };
+  for (const name of Object.keys(owners) as (keyof typeof owners)[]) {
+    const data = store[name].data;
+    const writable = Object.entries(Object.getOwnPropertyDescriptors(data))
+      .filter(([, d]) => d.set || d.writable)
+      .map(([key]) => key);
+    assert.deepEqual(writable.sort(), owners[name].sort(), name);
+  }
+});
+
+test('project deletion checks bindings and residents before application defaults and then active topics', (t) => {
+  const { store, close } = managedStore();
+  t.after(close);
+  const { id } = saveProject(store.capabilities, { name: 'example' });
+  store.data.bindings = [{ ...route, defaultProjectId: id, resident: { projectId: id, agentConfigId: 'config' } }];
+  store.data.apps = [{ unboundGroups: { projectId: id } } as App];
+  store.data.topics = [{ state: 'starting', projectId: id } as Topic];
+  const remove = () => removeProject(store.capabilities, id);
+  assert.throws(remove, /会话绑定/);
+  delete store.data.bindings[0].defaultProjectId;
+  assert.throws(remove, /会话绑定/);
+  store.data.bindings = [];
+  assert.throws(remove, /未绑定的群/);
+  store.data.apps = [];
+  assert.throws(remove, /进行中的话题/);
+  store.data.topics = [];
+  remove();
+  assert.deepEqual(new Store(store.dir).data.projects, []);
+});

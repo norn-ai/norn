@@ -1,11 +1,12 @@
 import { enqueue, publicText, oneOf } from '../store/core.ts';
 import { brief } from './notices.ts';
-import { normalizeBinding, addBinding, chatLabel, groupLabel, promptLimit } from '../feishu/platform.ts';
+import { normalizeBinding, chatLabel, groupLabel, promptLimit } from '../feishu/platform.ts';
 import { notice } from '../feishu/message-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
 import { titleOf } from '../feishu/attachments.ts';
-import type { Store } from '../store/core.ts';
-import type { App, Binding, Person, Subscriber, Topic } from '../store/state.ts';
+import type { Store } from './storage.ts';
+import type { App, Binding, Person } from '../feishu/contracts.ts';
+import type { Subscriber, Topic } from './contracts.ts';
 import type { Consumer } from '../sessions/session-types.ts';
 import type { Topics } from './topics.ts';
 import type { Platforms } from '../feishu/platform.ts';
@@ -48,7 +49,7 @@ type Checked = {
 };
 // The app that a request names by Bridge's id of the app or by its App ID, or without a name the only app there is. Throws with the code
 // invalid_request.
-export function appOf(apps: App[], appId: unknown) {
+export function appOf(apps: readonly App[], appId: unknown) {
   const id = optional('appId', appId);
   if (id == null) {
     if (apps.length === 1) return apps[0];
@@ -68,7 +69,13 @@ const opened = (t: Topic, created: boolean): Opened => ({
 });
 // Posts text as the bot into chat chatId of app a, outside any thread, and resolves to the id of the message, which is the root of a topic.
 // Rejects with the code bot_cannot_post when the bot cannot: it is not in the chat yet, or its app is not connected.
-export async function postRoot(store: Store, send: Platforms['send'], a: App, chatId: string, text: string) {
+export async function postRoot(
+  store: Pick<Store, 'log'>,
+  send: Platforms['send'],
+  a: App,
+  chatId: string,
+  text: string,
+) {
   try {
     return await send(a, chatId, { card: notice(text) });
   } catch (e) {
@@ -206,7 +213,7 @@ export class ApiTopics {
     const root = await postRoot(this.store, this.send, a, r.chatId, r.rootText);
     if (!b) {
       const name = await groupLabel(this.store, this.chatName, a, r.chatId);
-      b = bound() ?? addBinding(this.store, fields(name), chat);
+      b = bound() ?? this.store.addBinding(fields(name), chat);
     }
     // The project of the request only made the binding of a chat that had none: a bound chat keeps its own.
     const topic = beginPrompted(this.topics, a, b, root, { title: r.title, prompt: r.prompt, key: r.key });

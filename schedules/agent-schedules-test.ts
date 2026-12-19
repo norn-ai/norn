@@ -2,10 +2,11 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Store } from '../store/core.ts';
+import { Store } from '../server/storage.ts';
 import { Schedules } from './schedules.ts';
 import { AgentSchedules } from './agent-schedules.ts';
-import type { Machine, Schedule } from '../store/state.ts';
+import type { Machine } from '../machines/contracts.ts';
+import type { Schedule } from './contracts.ts';
 import type { Click } from '../feishu/request-cards.ts';
 import type { CardActionEvent } from '@larksuite/channel';
 import {
@@ -584,7 +585,7 @@ test('a card waiting for its click survives a restart of Bridge: the click is an
     await f.call('add', weekdays930);
     const id = f.store.data.topics[0].proposal!.id;
     const { store, topics } = await f.restart();
-    const schedules = new Schedules(store, {
+    const schedules = new Schedules(store.schedules, {
       topics,
       sessions: f.sessions,
       agents: f.agentSpecs,
@@ -597,7 +598,7 @@ test('a card waiting for its click survives a restart of Bridge: the click is an
       members: async () => [],
       now: () => f.clock.now,
     });
-    const agents = new AgentSchedules(store, { ...f.deps, topics, schedules });
+    const agents = new AgentSchedules(store.schedules, { ...f.deps, topics, schedules });
     assert.deepEqual(f.click(id, 'confirm', 'ou_user', agents), {
       toast: { type: 'success', content: '定时任务已生效' },
     });
@@ -614,7 +615,7 @@ test('the timer of the agent schedules checks for expired cards every interval f
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-agent-schedules-'));
   try {
     // Only the timer runs.
-    const agents = new AgentSchedules(new Store(dir), { every: 5 } as DepsOf<typeof AgentSchedules>);
+    const agents = new AgentSchedules(new Store(dir).schedules, { every: 5 } as DepsOf<typeof AgentSchedules>);
     let checks = 0;
     agents.expire = loose<typeof agents.expire>(() => {
       checks++;

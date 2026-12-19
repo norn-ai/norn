@@ -3,9 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { Store } from '../store/core.ts';
+import { Store } from '../server/storage.ts';
 import type { TranscriptResult } from '../machines/link.ts';
-import type { App, Machine, Topic } from '../store/state.ts';
+import type { App } from '../feishu/contracts.ts';
+import type { Machine } from '../machines/contracts.ts';
+import type { Topic } from './contracts.ts';
 import type { ConsoleTopicDetail } from './topic-detail.ts';
 import { Tasks } from '../tasks/task-core.ts';
 import { TopicDetail } from './topic-detail.ts';
@@ -95,7 +97,7 @@ test('returns task, location, Feishu thread link, and transcript for a running t
     const task = f.tasks.create('定位并修复接口超时问题');
     f.addTopic({ taskId: task.id });
     const calls: unknown[] = [];
-    const detail = new TopicDetail(f.store, {
+    const detail = new TopicDetail(f.store.topics, {
       tasks: f.tasks,
       topics: f.topics,
       getMessage: async (_app, messageId) => {
@@ -176,7 +178,7 @@ test('reads transcript for closed topics and adopted topics via session id', asy
     });
 
     const seen: unknown[] = [];
-    const detail = new TopicDetail(f.store, {
+    const detail = new TopicDetail(f.store.topics, {
       tasks: f.tasks,
       topics: f.topics,
       getMessage: async () => undefined,
@@ -213,7 +215,7 @@ test('handles no session, missing transcript file, offline machine, read errors,
     f.addTopic({ id: 't-offline' });
     f.addTopic({ id: 't-error' });
 
-    const detail = new TopicDetail(f.store, {
+    const detail = new TopicDetail(f.store.topics, {
       tasks: f.tasks,
       topics: f.topics,
       getMessage: async () => {
@@ -263,7 +265,7 @@ test('the transcript of a topic is read from the conversation that its session r
     await f.send({ messageId: 'om_1', content: 'one' });
     await f.settle();
     const read: string[] = [];
-    const detail = new TopicDetail(f.store, {
+    const detail = new TopicDetail(f.store.topics, {
       tasks: f.tasks,
       topics: f.topics,
       getMessage: async () => undefined,

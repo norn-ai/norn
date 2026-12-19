@@ -1,7 +1,7 @@
 import test from 'node:test';
 import type { FakeRuntimes } from '../testing/fake-runtime.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
-import type { TriggerMessage } from '../store/state.ts';
+import type { TriggerMessage } from '../schedules/contracts.ts';
 import { Platforms } from '../feishu/platform.ts';
 import { ReceivedMessages } from '../feishu/received-messages.ts';
 import { allowed, assert, topicFixture, until } from '../testing/fixtures.ts';
@@ -141,7 +141,7 @@ test('another bot is never the owner, even when its id is on the allowlist: it i
 test("another bot that @-mentions the bot in the thread of a topic reaches that topic's agent through Platforms like a member's message, tagged as 其他机器人, and still reaches the automations", async () => {
   const f = topicFixture({ config: { openToMembers: true }, binding: { access: 'members', requireMention: true } });
   const automations: TriggerMessage[] = [];
-  const platforms = new Platforms(f.store, {
+  const platforms = new Platforms(f.store.feishu, {
     onMessage: (a, b, msg) => f.topics.handle(a, b, msg),
     onUnbound: () => {},
     onCardAction: () => ({}),

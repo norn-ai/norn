@@ -5,7 +5,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { ApiRunRecords } from './api-run-records.ts';
 import { assert } from '../testing/fixtures.ts';
-import type { ApiRun } from '../store/state.ts';
+import type { ApiRun } from './contracts.ts';
 
 // The table of runs as the releases from the session layer up to this one wrote it: the columns of this version and cursor, how far a run
 // read the events of its session in the releases before the session layer read for the runs.

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { configPath, readConfig } from '../machines/client.ts';
-import { stateDir } from '../store/core.ts';
+import { stateDir } from './state-dir.ts';
 import { ClientRelease, announcedRelease, releaseUrl } from './follow.ts';
 import { currentRelease, failedReleases, forgetFailed, layout, readTrial, startTrial } from './launcher.mts';
 import { installation } from './release.ts';

@@ -5,11 +5,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Network, noticeKeepMs } from './network.ts';
-import { Store } from '../store/core.ts';
+import { Store } from '../server/storage.ts';
 import { forwardLimitMs } from './link.ts';
-import type { Call } from '../store/core.ts';
+import type { Call } from './operations.ts';
 import type { CallNotice } from './link.ts';
-import type { Machine } from '../store/state.ts';
+import type { Machine } from './contracts.ts';
 
 const hour = 3600000;
 // An error as an assertion reads it, with the code that Bridge puts on it.
@@ -59,7 +59,7 @@ function fixture(dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-network-'))
     if ('error' in answer) throw Object.assign(Error('raw'), answer.error);
     return answer.result;
   }) as unknown as Call;
-  const network = new Network(store, {
+  const network = new Network(store.machines, {
     call,
     online: (m) => f.online.has(m.id),
     now: () => f.now,

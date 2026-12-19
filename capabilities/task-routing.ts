@@ -2,10 +2,12 @@ import { namingPrompt, branchRules, branchFromText, randomBranch } from './workt
 import { kinds, fallbackConfig, chosenConfigText } from './agent-configs.ts';
 import { permissionMode } from './agent-spec.ts';
 import { hasBranch } from './workspaces.ts';
-import type { Store } from '../store/core.ts';
+import type { Store } from './storage.ts';
 import type { AskModel } from './model.ts';
 import type { ConfigChoice } from './agent-configs.ts';
-import type { AgentConfig, Binding, Machine, Project } from '../store/state.ts';
+import type { AgentConfig, Project } from './contracts.ts';
+
+import type { Machine } from '../machines/contracts.ts';
 import type { Workspaces } from './workspaces.ts';
 
 // The capability layer's routing of a task: the project, the branch and the agent configuration that a task runs in, which topics, the
@@ -34,7 +36,8 @@ export type Routed = {
 export async function routeTask({
   store,
   askModel,
-  binding,
+  label,
+  fixedConfigId,
   task,
   projectId,
   branch,
@@ -45,9 +48,12 @@ export async function routeTask({
   randomPrefix = 'topic',
   onRouted,
 }: {
-  store: Store;
+  store: Pick<Store, 'log'> & {
+    data: { projects: readonly Project[]; machines: readonly Machine[]; defaultAgentConfigId?: string };
+  };
   askModel: AskModel;
-  binding: Binding;
+  label: string;
+  fixedConfigId?: string;
   task: string;
   projectId?: string;
   branch?: string;
@@ -75,7 +81,7 @@ export async function routeTask({
     if (direct) project = named.project;
   }
   const { config, choice } = chooseConfig(candidates, named, defaultAgentConfigId, {
-    fixedId: binding.agentConfigId,
+    fixedId: fixedConfigId,
     chosenId: chosenConfigId,
   });
   // The branch that the caller gives is recorded as it is; any other is a free one named after what the model named, reserved as it is
@@ -90,13 +96,13 @@ export async function routeTask({
   if ((question.projects || question.branch) && named.reason) {
     store.log(
       'Agent 会话',
-      `${binding.name}：${direct && !project ? '没有选出项目' : '起名失败'}（${named.reason}），${chosenBranch && !named.branch ? '改用随机分支名' : '没有用上模型的结果'}`,
+      `${label}：${direct && !project ? '没有选出项目' : '起名失败'}（${named.reason}），${chosenBranch && !named.branch ? '改用随机分支名' : '没有用上模型的结果'}`,
     );
   }
   if (question.configs && !named.config) {
     store.log(
       'Agent 会话',
-      `${binding.name}：模型没有选出 Agent 配置（${named.configReason ?? named.reason}），${chosenConfigText(config, choice)}`,
+      `${label}：模型没有选出 Agent 配置（${named.configReason ?? named.reason}），${chosenConfigText(config, choice)}`,
     );
   }
   const result = { project, branch: chosenBranch, config, choice };
@@ -137,14 +143,14 @@ const oneLine = (s: string, max: number) => s.replace(/\s+/g, ' ').trim().slice(
 // each runs, and the default, which the list marks when it is one of them.
 export type ConfigOptions = {
   candidates: AgentConfig[];
-  machines: Pick<Machine, 'id' | 'name'>[];
+  machines: readonly Pick<Machine, 'id' | 'name'>[];
   defaultId?: string;
 };
 // What a routing call asks: the projects to pick one of (null when the project is fixed), whether to name a branch, and the configurations
 // to pick one of (null when there is nothing to pick). fixedProject is the project of the task when it is fixed, such as that of a group,
 // which the model reads when it picks a configuration, since the description of one may say which projects it is for.
 export type Question = {
-  projects: Project[] | null;
+  projects: readonly Project[] | null;
   fixedProject?: Project;
   branch: boolean;
   configs: ConfigOptions | null;

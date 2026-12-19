@@ -2,16 +2,13 @@ import test from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import { assert, bridgeDir } from '../testing/fixtures.ts';
-
-// The layers from the bottom up, each by its directories and files (see docs/sessions.md): the runtime layer, with the runtimes that the
-// clients drive and the side of the releases that runs on the machines (the launcher, the installed releases, the following of the control
-// plane's release and the norn wrapper); the session layer; the capability layer; the plugins; and the entry, with the norn command and
-// the side of the releases that runs on the control plane (its updates, GitHub and the packing in CI). store/ and testing/ are in no
-// layer: docs/sessions.md says what that leaves unchecked. Tests are left out, since they build the layers above around what they test.
+import { parsers } from 'prettier/plugins/typescript';
 const layers = [
   [
+    'store',
     'machines',
     'runtimes',
+    'releases/state-dir.ts',
     'releases/launcher.mts',
     'releases/release.ts',
     'releases/follow.ts',
@@ -19,7 +16,7 @@ const layers = [
   ],
   ['sessions'],
   ['capabilities'],
-  ['topics', 'feishu', 'asks', 'schedules', 'messages', 'tasks', 'knowledge', 'skill-platform'],
+  ['plugins', 'topics', 'feishu', 'asks', 'schedules', 'messages', 'tasks', 'knowledge', 'skill-platform'],
   ['server', 'bin', 'releases/norn-command.ts', 'releases/updates.ts', 'releases/github.ts', 'releases/pack.ts'],
 ];
 
@@ -32,43 +29,77 @@ function layerOf(file: string) {
 // Whether entry of a layer, a directory or a file, names file.
 const names = (entry: string, file: string) => file === entry || file.startsWith(entry + path.sep);
 
-// Every module that file imports, by its path relative to the repository: static imports, type-only ones among them, and dynamic ones.
-function importsOf(file: string) {
-  const text = fs.readFileSync(path.join(bridgeDir, file), 'utf8');
-  const specifiers = [...text.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|^import\s+)['"]([^'"]+)['"]/gm)].map((m) => m[1]);
-  return specifiers
-    .filter((specifier) => specifier.startsWith('.'))
-    .map((specifier) => path.relative(bridgeDir, path.resolve(bridgeDir, path.dirname(file), specifier)));
+async function importsOf(file: string, text: string) {
+  const imports: { target: string; symbols: string[] }[] = [];
+  function visit(node: any) {
+    if (!node || typeof node !== 'object') return;
+    const source = node.source;
+    const specifier =
+      source?.type === 'TemplateLiteral' && !source.expressions.length ? source.quasis[0].value.cooked : source?.value;
+    if (typeof specifier === 'string' && specifier.startsWith('.'))
+      imports.push({
+        target: path.normalize(path.join(path.dirname(file), specifier)),
+        symbols: (node.specifiers ?? []).map((item: any) => item.imported?.name ?? item.local.name),
+      });
+    for (const value of Object.values(node)) visit(value);
+  }
+  visit(await parsers.typescript.parse(text, { filepath: file } as import('prettier').ParserOptions));
+  return imports;
 }
 
-// The source files of directory dir and of the directories in it, by their path relative to the repository, without tests.
+// Check the repository independently of the layer list so a new backend directory cannot escape the test.
+const excluded = new Set(['node_modules', 'web', 'testing']);
 function sourcesOf(dir: string): string[] {
   return fs.readdirSync(path.join(bridgeDir, dir), { withFileTypes: true }).flatMap((entry) => {
-    const name = path.join(dir, entry.name);
-    if (entry.isDirectory()) return sourcesOf(name);
-    return /\.(ts|mjs|mts)$/.test(entry.name) && !/-test\.ts$/.test(entry.name) ? [name] : [];
+    const file = path.join(dir, entry.name);
+    if (entry.isDirectory()) return entry.name.startsWith('.') || excluded.has(entry.name) ? [] : sourcesOf(file);
+    return /\.[cm]?[jt]sx?$/.test(file) && !/[.-]test\./.test(file) ? [file] : [];
+  });
+}
+const sources = sourcesOf('');
+test('every backend source is classified exactly once', () => {
+  assert.deepEqual(
+    sources.filter((file) => layers.flat().filter((entry) => names(entry, file)).length !== 1),
+    [],
+  );
+});
+
+// Published records have one import path even when a plugin also exposes operations in other files.
+const records = new Map<string, string>();
+for (const file of sources.filter((file) => layerOf(file) === 3 && /\/(contracts|resident-types)\.ts$/.test(file))) {
+  const text = fs.readFileSync(path.join(bridgeDir, file), 'utf8');
+  for (const [, name] of text.matchAll(/^export (?:type|const) (\w+)/gm)) records.set(name, file);
+}
+async function violations(file: string, text: string) {
+  return (await importsOf(file, text)).filter(({ target, symbols }) => {
+    if (layerOf(target) < 0 || layerOf(target) > layerOf(file)) return true;
+    if (names('store', file) && !names('store', target)) return true;
+    if (layerOf(file) === 3 && layerOf(target) === 3 && file.split('/')[0] !== target.split('/')[0])
+      return (
+        target.endsWith('/storage.ts') || symbols.some((name) => records.has(name) && records.get(name) !== target)
+      );
+    return false;
   });
 }
 
-// The source files of every directory that a layer names a part of, so that a file added there is checked too.
-const directories = [...new Set(layers.flat().map((entry) => entry.split('/')[0]))];
-const sources = directories.flatMap(sourcesOf);
-
-test('every source file of a directory that the layers name is in exactly one layer', () => {
-  const unplaced = sources.filter((file) => layerOf(file) === -1);
-  const twice = sources.filter(
-    (file) => layers.filter((layer) => layer.some((entry) => names(entry, file))).length > 1,
-  );
-  assert.deepEqual([unplaced, twice], [[], []]);
+test('dependencies point downwards and owner storage stays private', async () => {
+  const errors: string[] = [];
+  for (const file of sources) {
+    const text = fs.readFileSync(path.join(bridgeDir, file), 'utf8');
+    for (const { target } of await violations(file, text)) errors.push(file + ' imports ' + target);
+  }
+  assert.deepEqual(errors, []);
 });
 
-test('no layer imports from a layer above it: the runtime layer from the session layer, the capability layer, the plugins or the entry; the session layer from the capability layer, the plugins or the entry; the capability layer from the plugins or the entry; the plugins from the entry', () => {
-  const violations: string[] = [];
-  for (const file of sources) {
-    const layer = layerOf(file);
-    for (const imported of importsOf(file)) {
-      if (layerOf(imported) > layer) violations.push(`${file} imports ${imported}`);
-    }
-  }
-  assert.deepEqual(violations, []);
+test('storage, type imports, re-exports, side effects and dynamic imports obey the same boundaries', async () => {
+  for (const [file, source] of [
+    ['store/core.ts', "import '../machines/link.ts'"],
+    ['store/core.ts', "export {x} from '../topics/topics.ts'"],
+    ['capabilities/projects.ts', "import type {Binding} from '../feishu/contracts.ts'"],
+    ['topics/topics.ts', "import( '../server/storage.ts' )"],
+    ['topics/topics.ts', "import type {ScheduleStore} from '../schedules/storage.ts'"],
+    ['topics/topics.ts', "import type {Schedule} from '../schedules/schedules.ts'"],
+    ['machines/link.ts', "type T=import('../unknown/file.ts').T"],
+  ])
+    assert.equal((await violations(file, source)).length, 1, source);
 });

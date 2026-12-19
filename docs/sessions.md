@@ -4,10 +4,9 @@
 
 会话层只调用运行时层（`machines/agent-runtime.ts` 里的 `AgentRuntime`），不知道 Agent 配置、角色、skill、飞书、定时和 HTTP。各层只引用下面的层：运行时层（`machines/`、`runtimes/`，以及 `releases/` 里在机器上运行的 `launcher.mts`、`release.ts`、`follow.ts`、`norn-wrapper.ts`）不引用会话层、能力层（`capabilities/`）、插件和入口，会话层不引用能力层、插件和入口，能力层不引用插件和入口，插件不引用入口（`server/`、`bin/`，以及 `releases/` 里的 `norn-command.ts` 和在控制面上运行的 `updates.ts`、`github.ts`、打包用的 `pack.ts`），由 `capabilities/layers-test.ts` 检查；这些目录里新加的文件也要归到一层，不然测试不通过。所以机器上的客户端转交 `norn` 命令时不看命令的内容，每个命令自己定义请求和回答的类型（`machines/client.ts` 的 `sender`）；所有者通道的接口和客户端加载它的代码在 `machines/`，和运行时的一样；管理台读的话题、话题详情和定时任务的类型放在插件里（`topics/console-topics.ts`、`topics/topic-detail.ts`、`schedules/schedules.ts`），入口的 `server/console-state.ts` 从那里引用。上层给会话的标签和外部消费方的名字，会话层只保存、用来筛选和投递，不解释。消费方有两种：另一个会话，收到的东西作为输入进它的收件箱；外部消费方，是上层起的一个名字，会话层替它读（`Sessions.consume`）。两种消费方都可以由一条输入指定（只收这条输入的结果），也都可以订阅一个会话（收它的几类事件）。
 
-`layers-test.ts` 还不检查两处，各自留到分层迁移后面的一步：
+`store/` 和运行时同层，提供队列、日志和 JSON 持久化，只能引用自身、Node 内置模块和外部依赖。安装目录下的状态路径由 `releases/state-dir.ts` 解析。`layers-test.ts` 检查后端每个生产源文件恰好属于一层，包括类型声明。静态导入、类型导入、副作用导入、转导出和字面量动态导入都要符合层次方向，本地目标必须有归属。插件间共享的状态记录通过公开的类型定义引用，不能导入其他插件的存储模块。各集合的归属见 [部署和配置](setup.md)。
 
-- `store/` 不在任何一层，而 `store/state.ts` 引用了插件的类型（`feishu/cot.ts` 的 `Cot`、`topics/inbound.ts` 的 `Message`、`tasks/task-types.ts` 的 `Outcome`），`store/migration.ts` 引用了 `schedules/schedules.ts` 的 `runIdOf`，引用 `store/state.ts` 的各层因此间接依赖插件的类型。这是因为插件的记录还放在状态文件的 `State` 上，话题记录上还带着别的插件的字段；留到第 5 步之后单独的那一步，把这些字段从 `Topic` 上搬回各自的插件。
-- 插件还直接引用运行时层的几个值（`machines/owner-channel.ts` 的 `ownerRef`，`machines/machine.ts` 的 `attachmentFolder` 和 `skillMark`），没有只经会话层和能力层用运行时层；留到第 6 步，运行时层换协议时一起改。
+插件还直接引用运行时层的几个值（`machines/owner-channel.ts` 的 `ownerRef`，`machines/machine.ts` 的 `attachmentFolder` 和 `skillMark`），留到第 6 步随运行时层的协议一起调整。
 
 ## 会话
 

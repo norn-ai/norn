@@ -2,7 +2,7 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Store } from '../store/core.ts';
+import { Store } from '../server/storage.ts';
 import { when } from './cron.ts';
 import { Schedules, isMode } from './schedules.ts';
 import {
@@ -369,7 +369,7 @@ test('the timer of the schedules checks them every interval from start until sto
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-schedules-'));
   try {
     // Only the timer runs.
-    const schedules = new Schedules(new Store(dir), { every: 5 } as DepsOf<typeof Schedules>);
+    const schedules = new Schedules(new Store(dir).schedules, { every: 5 } as DepsOf<typeof Schedules>);
     let ticks = 0;
     schedules.tick = loose<typeof schedules.tick>(() => {
       ticks++;

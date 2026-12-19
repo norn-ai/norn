@@ -7,7 +7,7 @@ import { invalid, refused, local, gitRunner, excludeFromGit, replaceFile, shellQ
 import type { Git } from './machine-tools.ts';
 import { resumableKinds } from './link.ts';
 import type { Methods, ClientApi } from './link.ts';
-import { agentKinds, permissionModes, isAllowedCommand } from '../store/state.ts';
+import { agentKinds, permissionModes, isAllowedCommand } from './contracts.ts';
 import { hasAgyConversation, hasClaudeSession, hasCodexSession, isSessionUuid } from './transcript.ts';
 // prepareLaunch (see ClientApi in link.ts): what an agent needs on this machine before the runtime starts it in a directory, and the arguments
 // that make it use the model, the permission mode, the limits and the trust of the directory that its configuration names, and resume the

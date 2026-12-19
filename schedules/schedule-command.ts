@@ -4,7 +4,7 @@ import { when } from './cron.ts';
 import { clip } from '../feishu/request-cards.ts';
 import type { Output } from '../machines/client.ts';
 import type { ScheduleOps, ScheduleRequest } from './agent-schedules.ts';
-import type { Run } from '../store/state.ts';
+import type { Run } from './contracts.ts';
 // What this command sends to the client of its machine (see sender).
 const send = sender<ScheduleOps>('schedules');
 // norn schedule, the command line through which the agent of a Feishu topic manages the schedules of the topic's binding (see

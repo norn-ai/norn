@@ -6,8 +6,11 @@ import { withoutAttachments } from '../feishu/attachments.ts';
 import { askerTag, otherAgentTag } from '../topics/topics.ts';
 import { idleExitMs, sameConsumer } from '../topics/lifecycle.ts';
 import { sessionWords, statusWords, taskWords } from '../topics/opened-topics.ts';
-import type { Store } from '../store/core.ts';
-import type { Ask, Binding, Machine, Person, Topic } from '../store/state.ts';
+import type { Store } from './storage.ts';
+import type { Ask } from './contracts.ts';
+import type { Binding, Person } from '../feishu/contracts.ts';
+import type { Machine } from '../machines/contracts.ts';
+import type { Topic } from '../topics/contracts.ts';
 import type { Sessions } from '../sessions/sessions.ts';
 import type {
   AgentRequest,
@@ -403,7 +406,8 @@ export class Asks {
       ({ config, choice } = await routeTask({
         store: this.#store,
         askModel: this.#deps.askModel,
-        binding,
+        label: binding.name,
+        fixedConfigId: binding.agentConfigId,
         task: withoutAttachments(ask.text ?? ''),
         projectId: ask.projectId ?? binding.defaultProjectId,
         candidates: this.#candidates(ask, binding),

@@ -1,5 +1,6 @@
 import { openToMembers } from '../topics/access.ts';
-import type { Ask, Topic } from '../store/state.ts';
+import type { Ask } from '../asks/contracts.ts';
+import type { Topic } from '../topics/contracts.ts';
 import type { Caller, Commands } from '../capabilities/commands.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { ApiRuns } from '../topics/api-runs.ts';

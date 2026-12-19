@@ -1,17 +1,22 @@
 import http from 'node:http';
+import { convertAdopted } from '../capabilities/adopted.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { Store, saveMachine, operations, publicText, stateDir, enqueue, isRecord } from '../store/core.ts';
-import { Platforms, normalizeApp, normalizeUnboundGroups, changeBinding, bindingTarget } from '../feishu/platform.ts';
+import { Store } from './storage.ts';
+import { checkMachine } from '../capabilities/storage.ts';
+import { saveMachine, operations, setEnabled, removeMachine } from '../machines/operations.ts';
+import { publicText, enqueue, isRecord } from '../store/core.ts';
+import { stateDir } from '../releases/state-dir.ts';
+import { Platforms } from '../feishu/platform.ts';
 import { ReceivedMessages } from '../feishu/received-messages.ts';
 import { modelFrom } from '../capabilities/model.ts';
 import { saveProject, removeProject, fillDescription } from '../capabilities/projects.ts';
 import { saveAgentConfig, removeAgentConfig, setDefaultAgentConfig } from '../capabilities/agent-configs.ts';
 import { ChatBindings } from '../feishu/chat-bindings.ts';
 import { Registrations } from '../feishu/registration.ts';
-import { refuseOlderState, dropStaleFields, convertAdopted, workspacesOfState } from '../store/migration.ts';
+import { refuseOlderState, dropStaleFields, workspacesOfState } from './migration.ts';
 import { Topics } from '../topics/topics.ts';
 import { TopicViews } from '../topics/topic-views.ts';
 import { consoleTopics } from '../topics/console-topics.ts';
@@ -55,8 +60,8 @@ import { configText, consoleUrl } from '../machines/client.ts';
 import { installation, signalUp } from '../releases/release.ts';
 import { Updates, releasePath } from '../releases/updates.ts';
 import { findRelease, downloadTo, sourceFrom } from '../releases/github.ts';
-import type { Call } from '../store/core.ts';
-import type { Machine } from '../store/state.ts';
+import type { Call } from '../machines/operations.ts';
+import type { Machine } from '../machines/contracts.ts';
 import type { Policy } from '../tasks/task-types.ts';
 import type { RuntimeStatus, ConsoleState, ConsoleAskDetail } from './console-state.ts';
 // A machine that stages a release checks that its control plane loads (see check in release.ts) by starting it with --check: by this line
@@ -84,7 +89,7 @@ const askModel = modelFrom(process.env),
   call: Call = (...args) => clients.call(...args),
   ops = operations(call),
   runtime = machineRuntime(call),
-  skills = new Skills(store, call);
+  skills = new Skills(store.skills, call);
 // What the control plane reads and writes on the machine of an agent besides its workspace: images, attachments and transcripts.
 const machineFiles = new MachineFiles(ops);
 function machine(id: unknown) {
@@ -154,7 +159,7 @@ const tasks = new Tasks(path.join(dir, 'tasks.db'), {
   sinks: {
     [sinkName]: ownerSink({ owner, call, outbox, prefix }),
     [threadSinkName]: threadSink({
-      store,
+      store: store.topics,
       app: (id) => platforms.app(id),
       post: (...args) => topics.post(...args),
       members: (...args) => platforms.members(...args),
@@ -169,7 +174,7 @@ const tasks = new Tasks(path.join(dir, 'tasks.db'), {
 const judgments = new Judgments(path.join(dir, 'tasks.db'));
 // Knowledge bases, entries, and revision history, in tables of their own inside tasks.db.
 const knowledge = new KnowledgeStore(path.join(dir, 'tasks.db'));
-const apiKnowledge = new ApiKnowledge(store, knowledge);
+const apiKnowledge = new ApiKnowledge(store.knowledge, knowledge);
 const knowledgeForProject = (project: Parameters<KnowledgeStore['basesForProject']>[0]) =>
   knowledge.basesForProject(project).map(({ name, description, activeCount }) => ({ name, description, activeCount }));
 // The runtime that the polls make of each machine's runtime (see docs/sessions.md), with its records in tasks.db.
@@ -206,7 +211,7 @@ const agentSpecs = new AgentSpecs({
   project: (id) => store.data.projects.find((p) => p.id === id),
   log: sessionLog,
 });
-const platforms = new Platforms(store, {
+const platforms = new Platforms(store.feishu, {
     onMessage: (...args) => topics.handle(...args),
     // A reply in an owner's direct chat without a binding to a card or a notice of a topic goes to that topic (see Topics.handleUnbound);
     // anything else asks for a binding.
@@ -226,13 +231,11 @@ const platforms = new Platforms(store, {
             : topics
       ).click(a, evt),
   }),
-  registrations = new Registrations(store, {
+  registrations = new Registrations(store.feishu, {
     connect: async (a) => {
       if (!a.allowedUsers.length) return false;
       if (!a.enabled || platforms.status(a).connection !== 'connected') {
-        await platforms.start(a);
-        a.enabled = true;
-        store.save();
+        await platforms.setEnabled(a, true);
       }
       for (let i = 0; i < 20; i++) {
         if (platforms.status(a).connection === 'connected') return true;
@@ -241,7 +244,7 @@ const platforms = new Platforms(store, {
       throw Error('connection_timeout');
     },
   });
-const topics = new Topics(store, {
+const topics = new Topics(store.topics, {
     sessions,
     agentSpecs,
     workspaces,
@@ -268,7 +271,7 @@ const topics = new Topics(store, {
     handOffLine: (source, replied) => asks.handOffLine(source, replied),
     findScheduleMessage: (bindingId, messageIds) => schedules.findSentMessage(bindingId, messageIds),
   }),
-  chatBindings = new ChatBindings(store, {
+  chatBindings = new ChatBindings(store.feishu, {
     reply: (...args) => platforms.reply(...args),
     updateCard: (...args) => platforms.updateCard(...args),
     chatName: (...args) => platforms.chatName(...args),
@@ -277,9 +280,9 @@ const topics = new Topics(store, {
   });
 // What the topics tell the views of what waits on the owner and what the owner waits on, and norn task list (see TopicViews). The asks are
 // made below, and read only once something asks the views.
-const topicViews = new TopicViews({ store, topics, asks: { find: (id) => asks.find(id) } });
+const topicViews = new TopicViews({ store: store.topics, topics, asks: { find: (id) => asks.find(id) } });
 // Its first check comes one interval after the start, once the apps have had time to connect. Each run of mode run is a session of its own.
-const schedules = new Schedules(store, {
+const schedules = new Schedules(store.schedules, {
   topics,
   sessions,
   agents: agentSpecs,
@@ -292,7 +295,7 @@ const schedules = new Schedules(store, {
   members: (...args) => platforms.members(...args),
 });
 // The runs that services ask for through the interface, each a session of its own.
-const apiRuns = new ApiRuns(store, {
+const apiRuns = new ApiRuns(store.topics, {
   records: apiRunRecords,
   sessions,
   agentSpecs,
@@ -301,7 +304,7 @@ const apiRuns = new ApiRuns(store, {
   readTranscript: (m, params, options) => machineFiles.readTranscript(m, params, options),
 });
 // The requests that agents make of one another with norn task ask without a chat, each a session of its own.
-const asks = new Asks(store, {
+const asks = new Asks(store.asks, {
   sessions,
   agents: agentSpecs,
   workspaces,
@@ -309,21 +312,21 @@ const asks = new Asks(store, {
   askModel,
   online: (m) => clients.online(m.id),
 });
-const apiTopics = new ApiTopics(store, {
+const apiTopics = new ApiTopics(store.topics, {
     topics,
     send: (...args) => platforms.send(...args),
     chatName: (...args) => platforms.chatName(...args),
   }),
-  apiSetup = new ApiSetup(store, { schedules, chatName: (...args) => platforms.chatName(...args) }),
-  apiDigests = new ApiDigests(store, { topics, tasks, judgments, channel }),
-  apiResident = new ApiResident(store, { residentSessions: topics.residentSessions }),
-  topicDetail = new TopicDetail(store, {
+  apiSetup = new ApiSetup(store.feishu, { schedules, chatName: (...args) => platforms.chatName(...args) }),
+  apiDigests = new ApiDigests(store.topics, { topics, tasks, judgments, channel }),
+  apiResident = new ApiResident(store.topics, { residentSessions: topics.residentSessions }),
+  topicDetail = new TopicDetail(store.topics, {
     tasks,
     topics,
     getMessage: (app, messageId) => platforms.getMessage(app, messageId),
     readTranscript: (m, params, options) => machineFiles.readTranscript(m, params, options),
   });
-const messages = new Messages(store, {
+const messages = new Messages(store.messages, {
   tasks,
   topics,
   app: (id) => platforms.app(id),
@@ -337,8 +340,8 @@ const messages = new Messages(store, {
   judgments,
   ...(judge && { judge }),
 });
-const apiDrafts = new ApiDrafts(store, { tasks, judgments, messages });
-const agentHistory = new AgentHistory(store, {
+const apiDrafts = new ApiDrafts(store.messages, { tasks, judgments, messages });
+const agentHistory = new AgentHistory(store.tasks, {
   topics,
   runs: schedules,
   asks,
@@ -365,7 +368,7 @@ const waiting = new Waiting({
   apiRuns,
   asks,
 });
-const agentTasks = new AgentTasks(store, {
+const agentTasks = new AgentTasks(store.tasks, {
   topics,
   adoption: topics.adoption,
   views: topicViews,
@@ -378,7 +381,7 @@ const agentTasks = new AgentTasks(store, {
   online: (m) => clients.online(m.id),
   send: (...args) => platforms.send(...args),
 });
-const agentSchedules = new AgentSchedules(store, {
+const agentSchedules = new AgentSchedules(store.schedules, {
   topics,
   schedules,
   app: (id) => platforms.app(id),
@@ -437,7 +440,7 @@ const command =
 // Once the client of a machine is in, the projects that adopted a directory there are asked about it (see convertAdopted), one machine after the other.
 const conversions = new Map<string, Promise<unknown>>();
 const serviceCalls = new ServiceCalls({ offers: () => clients.offers(), call, log: (...args) => store.log(...args) });
-const agentKnowledge = new AgentKnowledge(store, knowledge, { topics, runs: schedules, asks });
+const agentKnowledge = new AgentKnowledge(store.knowledge, knowledge, { topics, runs: schedules, asks });
 // The norn commands that agents run (see capabilities/commands.ts): each module registers its own, and the topics, the runs through the
 // interface and the background asks add their rules for their own sessions to commands that others register.
 const commands = new Commands({ sessions });
@@ -454,7 +457,7 @@ for (const module of [
   module.register(commands);
 for (const plugin of [topics, apiRuns, asks]) plugin.register(commands);
 // The agent network (see network.ts).
-const network = new Network(store, {
+const network = new Network(store.machines, {
   call,
   online: (m) => clients.online(m.id),
   now: Date.now,
@@ -471,13 +474,13 @@ const updates = new Updates({
   restart: () => stop(),
   log: (message, level) => store.log('更新', message, level),
 });
-const clients = new Clients(store, {
+const clients = new Clients(store.machines, {
   allowedHost,
   release: () => updates.running(),
   joined: (m) => {
     if (m.enabled) refresh(m);
     void skills.align(m);
-    enqueue(conversions, 'adopted', () => convertAdopted(store, m, ops.inspectDirectory));
+    enqueue(conversions, 'adopted', () => convertAdopted(store.capabilities, m, ops.inspectDirectory));
   },
   methods: {
     schedules: command('schedules'),
@@ -665,31 +668,26 @@ const server = http.createServer(async (req, res) => {
       auth.delete(req.headers.cookie?.match(/(?:^|; )bridge_session=([^;]+)/)?.[1]);
       res.setHeader('Set-Cookie', 'bridge_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
     } else if (p === '/api/machines/save') {
-      const { machine: m, changed } = saveMachine(store, b);
+      const { machine: m, changed } = saveMachine(store.machines, b);
       // A client learns its machine's name from its hello, which it says again once dropped; its first list of agents follows.
       if (changed) clients.drop(m.id, '机器的名称已修改', closeCodes.changed);
       else if (m.enabled && clients.online(m.id)) await refresh(m);
       result = { id: m.id };
     } else if (p === '/api/machines/connect') {
       const m = machine(b.id);
-      m.enabled = true;
-      store.save();
+      setEnabled(store.machines, m, true);
       void skills.align(m);
       if (clients.online(m.id)) await refresh(m);
       result = runtimeStatus(m);
     } else if (p === '/api/machines/disconnect') {
       const m = machine(b.id);
-      m.enabled = false;
-      store.save();
-      store.log('机器连接', m.name + ' 已断开连接，机器上的 Agent 会话继续运行');
+      setEnabled(store.machines, m, false);
     } else if (p === '/api/machines/remove') {
-      if (store.data.agentConfigs.some((x) => x.machineId === b.id)) throw Error('请先移除该机器上的 Agent 配置');
-      if (store.data.projects.some((x) => x.adopted?.machineId === b.id)) throw Error('请先移除该机器上的项目');
-      machine(b.id);
-      store.data.machines = store.data.machines.filter((x) => x.id !== b.id);
-      live.delete(b.id);
-      clients.remove(b.id);
-      store.save();
+      checkMachine(store.capabilities.data, b.id);
+      removeMachine(store.machines, machine(b.id), () => {
+        live.delete(b.id);
+        clients.remove(b.id);
+      });
     }
     // The config of the machine's client with a new token, shown once: for the control plane at BRIDGE_URL, else where the browser reached it.
     else if (p === '/api/machines/token') {
@@ -705,47 +703,23 @@ const server = http.createServer(async (req, res) => {
     } else if (p === '/api/apps/registration/cancel') {
       result = registrations.cancel(b.id);
     } else if (p === '/api/apps/save') {
-      const old = b.id ? platforms.app(b.id) : undefined;
-      if (old?.enabled) throw Error('请先停用应用再编辑');
-      if (old && old.appId !== b.appId && store.data.bindings.some((x) => x.appId === old.id))
-        throw Error('该应用下还有会话绑定，不能更换 App ID，请新建应用');
-      const a = normalizeApp(b, old);
-      if (store.data.apps.some((x) => x.id !== a.id && x.appId === a.appId)) throw Error('该应用已添加');
-      if (old) Object.assign(old, a);
-      else store.data.apps.push(a);
-      await platforms.stop(a.id);
-      store.save();
+      const a = await platforms.saveApp(b);
       result = { id: a.id };
     } else if (p === '/api/apps/test') {
       result = await platforms.verify(platforms.app(b.id));
       store.log('凭证验证', platforms.app(b.id).name + ' 验证通过');
     } else if (p === '/api/apps/toggle') {
-      const a = platforms.app(b.id);
-      if (b.enabled) {
-        await platforms.start(a);
-        a.enabled = true;
-      } else {
-        a.enabled = false;
-        await platforms.stop(a.id);
-      }
-      store.save();
+      await platforms.setEnabled(platforms.app(b.id), Boolean(b.enabled));
     } else if (p === '/api/apps/remove') {
-      if (store.data.bindings.some((x) => x.appId === b.id)) throw Error('请先移除该应用的会话绑定');
       await platforms.remove(b.id);
     } else if (p === '/api/apps/unbound-groups') {
-      const a = platforms.app(b.id);
-      if (b.unboundGroups == null) delete a.unboundGroups;
-      else {
-        if (!isRecord(b.unboundGroups)) throw Error('请求内容无效');
-        a.unboundGroups = normalizeUnboundGroups(b.unboundGroups, store.data);
-      }
-      store.save();
+      platforms.setUnboundGroups(b.id, b.unboundGroups);
     } else if (p === '/api/projects/save') {
-      const x = saveProject(store, b, knowledge.baseNames());
+      const x = saveProject(store.capabilities, b, knowledge.baseNames());
       result = { id: x.id };
       // The description is made in the background, from an online machine, and the save does not wait for it.
       fillDescription(
-        store,
+        store.capabilities,
         x,
         () => store.data.machines.filter((m) => m.enabled && clients.online(m.id)),
         async (m, repos) => (await ops.describeRepos(m, { repos }, { timeoutMs: 180000 })).readmes,
@@ -754,26 +728,23 @@ const server = http.createServer(async (req, res) => {
       // The resident agents that work in the project go on with it as saved (see ResidentSessions.projectSaved).
       void topics.residentSessions.projectSaved(x.id);
     } else if (p === '/api/projects/remove') {
-      removeProject(store, b.id);
+      removeProject(store.capabilities, b.id);
     } else if (p === '/api/agent-configs/save') {
-      const x = saveAgentConfig(store, b);
+      const x = saveAgentConfig(store.capabilities, b);
       result = { id: x.id };
       // The resident agents that run as the configuration go on with it as saved (see ResidentSessions.agentConfigSaved).
       void topics.residentSessions.agentConfigSaved(x.id);
     } else if (p === '/api/agent-configs/remove') {
-      removeAgentConfig(store, b.id);
+      removeAgentConfig(store.capabilities, b.id);
     } else if (p === '/api/agent-configs/default') {
-      setDefaultAgentConfig(store, b.id);
+      setDefaultAgentConfig(store.capabilities, b.id);
     } else if (p === '/api/bindings/save') {
       const x = binding(b.id);
-      changeBinding(x, b, store.data);
-      store.save();
-      store.log('会话绑定', `${x.name}：${bindingTarget(x, store.data)}，之后新开的话题生效`);
+      platforms.saveBinding(x, b);
       void topics.residentSessions.bindingChanged(x);
       void apiDigests.accessChanged(x);
     } else if (p === '/api/bindings/remove') {
-      store.data.bindings = store.data.bindings.filter((x) => x.id !== b.id);
-      store.save();
+      platforms.removeBinding(b.id);
       void topics.lifecycle.unbind(b.id);
     } else if (p === '/api/schedules/save') {
       if (typeof b.id === 'string' && b.id.trim()) {

@@ -52,7 +52,7 @@ async function contextFixture() {
   t3.adopted = { kind: 'claude' };
   delete t3.taskId;
   const digests = (judgments = noJudgments, own = tasks) =>
-    new ApiDigests(f.store, { topics: f.topics, tasks: own, judgments, channel });
+    new ApiDigests(f.store.topics, { topics: f.topics, tasks: own, judgments, channel });
   await digests().give({ topicId: t3.id, key: 'k', text: 'x' });
   f.store.save();
   const closeFixture = f.close;
@@ -201,7 +201,12 @@ test('a live topic whose agent was closed for sitting idle is in the context as 
     await f.poll();
     clock.now += 3 * 60 * 60 * 1000;
     await f.tick();
-    const digests = new ApiDigests(f.store, { topics: f.topics, tasks: f.tasks, judgments: noJudgments, channel });
+    const digests = new ApiDigests(f.store.topics, {
+      topics: f.topics,
+      tasks: f.tasks,
+      judgments: noJudgments,
+      channel,
+    });
     const runningOf = async () => (await digests.context()).topics.map((topic) => [topic.id, topic.running]);
     assert.deepEqual(await runningOf(), [[f.t.id, false]]);
     await digests.give({ topicId: f.t.id, key: 'k', text: '赵六问接口什么时候好' });

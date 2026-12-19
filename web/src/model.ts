@@ -12,9 +12,11 @@ import type {
 } from '../../knowledge/knowledge.ts';
 import type { Skills } from '../../skill-platform/skills.ts';
 import type { SessionStatus } from '../../sessions/session-types.ts';
-import { allowedCommandLength, allowedCommandLimit, isAllowedCommand } from '../../store/state.ts';
-import type { ApiRun, ApiRunFailure, Binding, Kind, PermissionMode, WorkMode } from '../../store/state.ts';
-export type { UnboundGroupDefault } from '../../store/state.ts';
+import { allowedCommandLength, allowedCommandLimit, isAllowedCommand } from '../../machines/contracts.ts';
+import type { ApiRun, ApiRunFailure } from '../../topics/contracts.ts';
+import type { Binding } from '../../feishu/contracts.ts';
+import type { Kind, PermissionMode, WorkMode } from '../../machines/contracts.ts';
+export type { UnboundGroupDefault } from '../../feishu/contracts.ts';
 import type { BridgeState } from './useBridge.ts';
 
 // Pure display derivations from the /api/state payload. No DOM, no requests.
@@ -123,7 +125,7 @@ export const permissionModes: { id: PermissionMode; note: string }[] = [
 ];
 
 // Parses and validates the one-command-per-line editor text for Claude's allowedCommands.
-// Each non-empty line must match the same rule as store/state.ts (program name plus optional fixed words,
+// Each non-empty line must match the same rule as machines/contracts.ts (program name plus optional fixed words,
 // up to 8 words, 200 chars, single spaces, no shell metacharacters, quotes, or globs), with at most 60 entries.
 export function parseAllowedCommands(text: string): { commands: string[]; error?: string } {
   const lines = text

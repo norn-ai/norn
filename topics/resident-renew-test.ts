@@ -1,6 +1,6 @@
 import test from 'node:test';
 import { changeBinding } from '../feishu/platform.ts';
-import { Store } from '../store/core.ts';
+import { Store } from '../server/storage.ts';
 import { ApiResident } from './api-resident.ts';
 import { automationNoticeLead, handoffPrompt } from './resident.ts';
 import { assert, localTime, promptsTo, refOf, residentFixture } from '../testing/fixtures.ts';
@@ -359,7 +359,7 @@ test('a change of the configuration of the resident while things wait for it ren
   const f = residentFixture();
   try {
     f.store.data.agentConfigs.push({ ...f.config, id: 'c2', name: 'machine-b · Claude Opus', model: 'opus' });
-    const api = new ApiResident(f.store, { residentSessions: f.topics.residentSessions });
+    const api = new ApiResident(f.store.topics, { residentSessions: f.topics.residentSessions });
     await talk(f, 'om_1', '早', '早上好');
     const old = refOf(f, residentOf(f));
     // The agent works on a message of the owner, and a notice waits for it to be free.

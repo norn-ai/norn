@@ -2,10 +2,10 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Store } from '../store/core.ts';
+import { Store } from '../server/storage.ts';
 import { Skills } from '../skill-platform/skills.ts';
-import type { Machine, Kind } from '../store/state.ts';
-import type { Call } from '../store/core.ts';
+import type { Machine, Kind } from './contracts.ts';
+import type { Call } from './operations.ts';
 import { assert, encoded, git, machineFixture, skillSource, skillText, tree, removeDir } from '../testing/fixtures.ts';
 // What placing the skills of a project, named in project, from a platform with its state in dir/state through call (see Skills.place) does
 // on machine m, whose home directory is dir/home.
@@ -13,7 +13,7 @@ async function placeSkillsBehaves(call: Call, m: Machine, dir: string) {
   const home = path.join(dir, 'home'),
     kept = path.join(home, '.local/share/herdr-bridge/skills'),
     plain = path.join(home, 'plain'),
-    skills = new Skills(new Store(path.join(dir, 'state')), call),
+    skills = new Skills(new Store(path.join(dir, 'state')).skills, call),
     project = ['alpha', 'beta'];
   const place = (...args: [string, Kind]) => skills.place(m, ...args, project),
     files = (name: string) =>
@@ -188,7 +188,8 @@ test("aligning a machine through its client puts the skills loaded by default in
   fs.mkdirSync(home);
   const f = await machineFixture({ env: { HOME: home } });
   try {
-    const skills = new Skills(new Store(path.join(dir, 'state')), f.call),
+    const store = new Store(path.join(dir, 'state')),
+      skills = new Skills(store.skills, f.call),
       kept = path.join(home, '.local/share/herdr-bridge/skills'),
       at = (p: string) => path.join(home, p);
     const ls = (p: string) => fs.readdirSync(at(p)).sort(),
@@ -231,7 +232,7 @@ test("aligning a machine through its client puts the skills loaded by default in
     assert.ok(fs.lstatSync(at('.gemini/config/skills/alpha')).isDirectory());
     assert.deepEqual(fs.readdirSync(kept).sort(), ['alpha', 'beta', 'gamma']);
     assert.deepEqual(
-      skills.store.data.logs.filter((l) => l.message.includes('同名')).map((l) => l.message),
+      store.data.logs.filter((l) => l.message.includes('同名')).map((l) => l.message),
       [`machine-b：${at('.claude/skills/beta')} 已存在同名 skill，不是 Bridge 写入的，未改动`],
     );
     // New content reaches the links through the store and the copies at once.
@@ -255,8 +256,8 @@ test("aligning a machine through its client puts the skills loaded by default in
     );
     assert.deepEqual(fs.readdirSync(kept).sort(), ['beta', 'gamma']);
     assert.ok(
-      skills.store.data.logs.every((l) => l.level !== 'error'),
-      JSON.stringify(skills.store.data.logs),
+      store.data.logs.every((l) => l.level !== 'error'),
+      JSON.stringify(store.data.logs),
     );
   } finally {
     await f.close();
@@ -269,11 +270,12 @@ test('a home without global skill directories and without skills loaded by defau
   fs.mkdirSync(home);
   const f = await machineFixture({ env: { HOME: home } });
   try {
-    const skills = new Skills(new Store(path.join(dir, 'state')), f.call);
+    const store = new Store(path.join(dir, 'state')),
+      skills = new Skills(store.skills, f.call);
     skills.put('gamma', encoded({ 'SKILL.md': skillText('gamma', 'g') }));
     await skills.align(f.m);
     assert.deepEqual(fs.readdirSync(home), ['.local']);
-    assert.ok(skills.store.data.logs.every((l) => l.level !== 'error'));
+    assert.ok(store.data.logs.every((l) => l.level !== 'error'));
   } finally {
     await f.close();
     removeDir(dir);

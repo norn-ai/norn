@@ -19,24 +19,23 @@ import {
   promptFailedReason,
   restartFailedReason,
 } from '../topics/independent-run.ts';
-import type { Store } from '../store/core.ts';
+import type { Store } from './storage.ts';
 import type { Caller } from '../capabilities/commands.ts';
 import type { Sessions } from '../sessions/sessions.ts';
 import type { SessionEvent, SessionEventType } from '../sessions/session-types.ts';
 import type {
   ActiveRun,
-  App,
-  Binding,
-  Machine,
   Mode,
   ReleasingRun,
   Run,
   RunReport,
   Schedule,
-  Topic,
   TriggerKind,
   TriggerMessage,
-} from '../store/state.ts';
+} from './contracts.ts';
+import type { App, Binding } from '../feishu/contracts.ts';
+import type { Machine } from '../machines/contracts.ts';
+import type { Topic } from '../topics/contracts.ts';
 import type { Routed } from '../capabilities/task-routing.ts';
 import type { TakeOver, Topics } from '../topics/topics.ts';
 import type { Platforms } from '../feishu/platform.ts';
@@ -912,7 +911,8 @@ export class Schedules {
       routed = await routeTask({
         store: this.store,
         askModel: this.askModel,
-        binding: b,
+        label: b.name,
+        fixedConfigId: b.agentConfigId,
         task: withoutAttachments(s.task),
         projectId: b.defaultProjectId,
         candidates: startableConfigs(this.store.data, this.online, {
