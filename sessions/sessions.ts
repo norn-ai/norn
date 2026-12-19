@@ -461,12 +461,15 @@ export class Sessions {
   }
 
   // Interrupts the turn that the agent of session id works on, as Esc does in its terminal. A session without an agent has nothing to
-  // interrupt; a session that ended rejects with closed.
+  // interrupt; a session that ended rejects with closed. Return the last event sequence before sending Esc so a consumer that
+  // is behind can distinguish pending turn boundaries from those that follow the interrupt.
   async interrupt(id: SessionId) {
     const s = this.#session(id);
     if (s.closedAt !== undefined) throw coded('closed', `会话已经结束：${id}`);
     if (!s.process) return;
+    const before = this.#store.lastSeq();
     await this.#deps.runtime(s.spec.agent.machine).interrupt(s.process);
+    return before;
   }
 
   // The consumer that session id names when its agent asks something of another session now: the session, continuing the inputs of the turn

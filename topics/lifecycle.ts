@@ -452,8 +452,8 @@ export class Lifecycle {
       const status = await this.#topics.statusOf(t);
       if (!status || !['working', 'waiting', 'stuck'].includes(status))
         return await this.#topics.notify(t, 'Agent 当前空闲，无需停止');
-      await this.#deps.sessions.interrupt(t.session!);
-      this.#topics.update(t, { stoppedTurn: true });
+      const stoppedAfter = await this.#deps.sessions.interrupt(t.session!);
+      this.#topics.update(t, { stoppedAfter });
     } catch (e) {
       this.#store.log('话题停止', `${agentNameOf(t)}：未能停止，${brief(e)}`, 'error');
       return await this.#topics.notify(t, '未能停止 Agent，请稍后重试');

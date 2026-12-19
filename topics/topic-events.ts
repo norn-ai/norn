@@ -62,9 +62,15 @@ export class TopicEvents {
 
   async #handle(t: Topic, event: SessionEvent) {
     const topics = this.#topics;
+    // Consume /stop at the first subsequent turn boundary. A new start can come without an end when the agent exits,
+    // and a failed input alone does not tell us whether the turn ended.
+    const stopped =
+      (event.type === 'turn.started' || event.type === 'turn.ended') &&
+      t.stoppedAfter !== undefined &&
+      Number(event.cursor) > t.stoppedAfter;
+    if (stopped) topics.update(t, { stoppedAfter: undefined });
     switch (event.type) {
       case 'turn.started':
-        if (t.stoppedTurn) topics.update(t, { stoppedTurn: undefined });
         return this.#turnStarted(t, event.inputs);
       case 'reply':
         return this.#reply(t, event.text, event.truncated);
@@ -81,8 +87,6 @@ export class TopicEvents {
       case 'turn.ended': {
         await topics.cot.done(t);
         await this.#dropReactions(t, event.inputs);
-        const stopped = t.stoppedTurn;
-        if (stopped) topics.update(t, { stoppedTurn: undefined });
         const message = topics.settleReplies(t, event.inputs);
         const reported = await this.#finish(t);
         if (this.#store.residents.has(t.id)) await topics.residentSessions.turnEnded(t, event.inputs);

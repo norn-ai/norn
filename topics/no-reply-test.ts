@@ -5,8 +5,8 @@ type Fixture = ReturnType<typeof topicFixture>;
 const reminder = notice('Agent 已结束本轮处理，但没有发来回复。你可以在话题里追问处理结果。');
 const cards = (f: Fixture) => f.replies.map((r) => r[3]);
 
-async function finish(f: Fixture) {
-  f.endTurn('a1');
+async function finish(f: Fixture, ref = 'a1') {
+  f.endTurn(ref);
   await f.poll();
   await f.poll();
 }
@@ -124,6 +124,70 @@ test('a message queued at /stop and then joined to the stopped turn does not pro
     await f.settle();
     await finish(f);
     assert.deepEqual(cards(f), [reminder]);
+  } finally {
+    f.close();
+  }
+});
+
+for (const previous of [false, true]) {
+  test(`/stop suppresses the reminder while the topic has yet to read ${previous ? 'the previous turn and ' : ''}turn.started`, async () => {
+    const f = topicFixture();
+    try {
+      // Let the session run while the topic's subscribed events wait for its reader.
+      const follow = f.topics.follow.bind(f.topics);
+      f.topics.follow = () => {};
+      await f.send({ messageId: 'om_1', content: '检查代码', mentionedBot: true });
+      await f.settle();
+      if (previous) {
+        f.endTurn('a1', '完成');
+        await f.poll();
+        await f.send({ messageId: 'om_2', rootId: 'om_1', content: '继续' });
+        await f.settle();
+      }
+      await f.send({ messageId: 'om_3', rootId: 'om_1', content: '/stop' });
+      await f.settle();
+      f.topics.follow = follow;
+      follow(f.store.data.topics[0]);
+      await f.settle();
+      await finish(f);
+      assert.deepEqual(cards(f), [notice('已停止 Agent 当前的工作'), ...(previous ? [replyOf('完成')] : [])]);
+    } finally {
+      f.close();
+    }
+  });
+}
+
+test('an unanswered turn gets a reminder after the stopped agent exited mid-turn', async () => {
+  const f = await readyTopic();
+  try {
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '/stop' });
+    await f.settle();
+    f.rt.agents.length = 0;
+    await f.poll();
+    await f.send({ messageId: 'om_3', rootId: 'om_1', content: '继续' });
+    await f.settle();
+    await finish(f, f.rt.agents[0].ref);
+    assert.deepEqual(cards(f), [notice('消息没有发给 Agent：Agent 在这一轮中途退出了'), reminder]);
+  } finally {
+    f.close();
+  }
+});
+
+test('stopping a terminal turn that exits without any inputs does not silence the next message', async () => {
+  const f = await readyTopic();
+  try {
+    f.endTurn('a1', '完成');
+    await f.poll();
+    Object.assign(f.agent, { status: 'working', stateSeq: f.agent.stateSeq + 1 });
+    await f.poll();
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '/stop' });
+    await f.settle();
+    f.rt.agents.length = 0;
+    await f.poll();
+    await f.send({ messageId: 'om_3', rootId: 'om_1', content: '继续' });
+    await f.settle();
+    await finish(f, f.rt.agents[0].ref);
+    assert.deepEqual(cards(f), [replyOf('完成'), notice('已停止 Agent 当前的工作'), reminder]);
   } finally {
     f.close();
   }
