@@ -105,6 +105,7 @@ export function fakeRuntimes() {
           claimed: false,
           requestIds: [],
           stateSeq: 1,
+          replySeq: 0,
           labels: [title, group],
         };
         host.agents.push(agent as ListedAgent);

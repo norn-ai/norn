@@ -662,7 +662,8 @@ export class PolledRuntimes {
   // while the agent goes on with them in what would look like a turn typed in the terminal.
   #turnEnd(record: ProcessRecord, agent: AgentState): RuntimeEventBody[] {
     const turn = record.turn;
-    if (!turn || !turnEnded(turn.stateSeq, agent)) {
+    // Without a sequence the runtime may still be locating the resumed conversation. Such a poll cannot confirm silence.
+    if (!turn || agent.replySeq == null || !turnEnded(turn.stateSeq, agent)) {
       this.#settling.forget(record.process);
       return [];
     }
