@@ -109,10 +109,8 @@ function olderApiRuns(file: string): string[] {
   }
 }
 
-// Takes away from the records of store what the releases before the session layer read for the runs of schedules and background asks
-// (how far they read the events of their sessions, cursor), which the session layer has read for them since, and the conversation that the
-// migration of the topics of minimumRelease dropped (conversationLost), which the thread of the topic was to hear of at its next start; no
-// release reads them any more. Saves once, when there was something to take away; a second run finds nothing.
+// All owners validate the same candidate before any change reaches disk. The earlier cursor and conversation
+// cleanup shares the replacement so recovery cannot observe a partially upgraded file.
 export function migrateState(store: Store) {
   const data = structuredClone(store.data);
   const ids = new Set<string>();
@@ -120,21 +118,21 @@ export function migrateState(store: Store) {
     if (typeof t.id !== 'string' || !t.id || ids.has(t.id)) throw Error('话题 ID 缺失或重复：' + t.id);
     ids.add(t.id);
   }
-  let dropped = importTopicTasks(data.topics, data.topicTasks);
-  if (importScheduleRoutes(data.topics, data)) dropped = true;
-  if (importResidents(data.topics, data.residentSessions)) dropped = true;
-  if (importCards(data.topics, data.messageCards)) dropped = true;
+  let changed = importTopicTasks(data.topics, data.topicTasks);
+  if (importScheduleRoutes(data.topics, data)) changed = true;
+  if (importResidents(data.topics, data.residentSessions)) changed = true;
+  if (importCards(data.topics, data.messageCards)) changed = true;
   const drop = (record: object | undefined, key: string) => {
     if (!record || !Object.hasOwn(record, key)) return;
     delete (record as Record<string, unknown>)[key];
-    dropped = true;
+    changed = true;
   };
   for (const s of data.schedules) drop(s.active, 'cursor');
   for (const ask of data.asks) drop(ask, 'cursor');
   for (const t of data.topics) drop(t, 'conversationLost');
-  if (dropped) {
+  if (changed) {
+    store.save(data);
     Object.assign(store.data, data);
-    store.save();
   }
 }
 

@@ -47,8 +47,8 @@ export class JsonStore<T extends { logs: Log[] }> {
     this.file = path.join(dir, 'state.json');
     this.data = initialize(fs.existsSync(this.file) ? JSON.parse(fs.readFileSync(this.file, 'utf8')) : {});
   }
-  save() {
-    fs.writeFileSync(this.file + '.tmp', JSON.stringify(this.data), { mode: 0o600 });
+  save(snapshot: T = this.data) {
+    fs.writeFileSync(this.file + '.tmp', JSON.stringify(snapshot), { mode: 0o600 });
     fs.renameSync(this.file + '.tmp', this.file);
   }
   log(kind: string, message: string, level: Log['level'] = 'info') {

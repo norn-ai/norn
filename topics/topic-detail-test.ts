@@ -1,3 +1,4 @@
+import { topicExamples } from '../testing/topic-examples.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -290,4 +291,36 @@ test('the transcript of a topic is read from the conversation that its session r
   } finally {
     f.close();
   }
+});
+
+test('topic detail keeps the task optional and independent of the open session after reload', async (t) => {
+  const f = setup('examples');
+  t.after(() => f.close());
+  const shared = f.tasks.create('排查超时');
+  const ended = f.tasks.create('评审改动');
+  f.tasks.end(ended.id, 'achieved', '完成');
+  for (const { topic } of topicExamples) {
+    const { id, title, session, rootId } = topic;
+    f.addTopic({ id, title, session, rootId });
+    if (topic.resident) f.store.residents.create(id);
+  }
+  for (const id of ['first', 'second']) f.store.links.link(id, shared.id);
+  f.store.links.link('ended', ended.id);
+  f.store.save();
+  const store = new Store(f.dir);
+  const api = new TopicDetail(store.topics, {
+    tasks: f.tasks,
+    topics: f.topics,
+    getMessage: async () => undefined,
+    readTranscript: async () => ({ found: false, entries: [], incomplete: false }),
+  });
+  for (const { topic, detail } of topicExamples) {
+    const answer = await api.get(topic.id);
+    assert.equal(answer.status, 200);
+    assert.equal(answer.body.state, topic.state);
+    assert.deepEqual(answer.body.task, detail.task);
+    assert.equal('task' in answer.body, 'task' in detail);
+    assert.equal(store.residents.has(topic.id), Boolean(topic.resident));
+  }
+  assert.equal(store.links.idFor('absent'), undefined);
 });

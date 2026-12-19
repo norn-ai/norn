@@ -18,5 +18,9 @@ export function importScheduleRoutes(topics: Topic[], data: ReturnType<typeof sc
     (topicId, { ownerNotices }: { ownerNotices: string[] }) => ({ topicId, messageIds: ownerNotices }),
     ({ messageIds }) => ({ ownerNotices: messageIds }),
   );
+  for (const { topicId, proposal } of data.scheduleProposals)
+    if (typeof proposal?.id !== 'string' || !proposal.id) throw Error('定时任务提交 ID 缺失：' + topicId);
+  for (const { topicId, messageIds } of data.scheduleNotices)
+    if (!Array.isArray(messageIds)) throw Error('定时任务通知记录无效：' + topicId);
   return proposals || notices;
 }

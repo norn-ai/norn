@@ -767,6 +767,20 @@ test('the server starts on a state directory that norn-ebdfd59e95ee left: it pas
     createdAt: 1,
     endedAt: 2,
     conversationLost: true,
+    resident: { posted: ['private'], replyTo: 'owner' },
+    deliveryCards: { delivery: 'card' },
+    cardCopies: { delivery: ['copy'] },
+    cardsInOwnerChat: ['delivery'],
+    ownerNotices: ['notice'],
+    taskId: 'shared',
+    endReport: { achieved: true, summary: 'private' },
+    proposal: {
+      id: 'pending',
+      messageId: '',
+      expiresAt: Date.now() + 600000,
+      kind: 'add',
+      fields: { mode: 'run', task: 'private', timeZone: 'UTC', cron: '0 9 * * *' },
+    },
   };
   const active = { n: 1, due: 1, at: 1, startedAt: 1, machineId: 'm', agentConfigId: 'c', session: 's1-1', cursor: 7 };
   const schedule = {
@@ -821,10 +835,24 @@ test('the server starts on a state directory that norn-ebdfd59e95ee left: it pas
       runs.map((r: { id: string; state: string; replyHead: string }) => [r.id, r.state, r.replyHead]),
       [['r1', 'done', '好了']],
     );
+    const view = await get('/api/state');
     assert.deepEqual(
-      (await get('/api/state')).topics.map((t: { id: string }) => t.id),
+      view.topics.map((t: { id: string }) => t.id),
       ['t1'],
     );
+    assert.equal(view.topics[0].resident, true);
+    for (const key of ['topicTasks', 'scheduleNotices', 'scheduleProposals', 'residentSessions', 'messageCards'])
+      assert.equal(key in view, false, key);
+    for (const key of [
+      'taskId',
+      'endReport',
+      'proposal',
+      'deliveryCards',
+      'cardCopies',
+      'cardsInOwnerChat',
+      'ownerNotices',
+    ])
+      assert.equal(key in view.topics[0], false, key);
     const saved = JSON.parse(fs.readFileSync(path.join(state, 'state.json'), 'utf8'));
     assert.deepEqual(
       [

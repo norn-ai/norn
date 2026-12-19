@@ -2,9 +2,12 @@ import test from 'node:test';
 import fs from 'node:fs';
 import { assert, managedStore } from '../testing/fixtures.ts';
 import { Store } from './storage.ts';
-import { migrateState } from './migration.ts';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { refuseOlderState, migrateState } from './migration.ts';
 
 function upgrade(dir: string) {
+  refuseOlderState(dir);
   const store = new Store(dir);
   migrateState(store);
   return store;
@@ -169,3 +172,129 @@ test('resident upgrade keeps posted messages, handoff and retry deadlines throug
   assert.throws(() => upgrade(dir));
   assert.equal(fs.readFileSync(store.file, 'utf8'), conflict);
 });
+
+const collections = ['topicTasks', 'messageCards', 'scheduleProposals', 'scheduleNotices', 'residentSessions'] as const;
+test('fresh state needs no conversion and starts with empty owner collections', (t) => {
+  const { dir, store, close } = managedStore();
+  t.after(close);
+  fs.unlinkSync(store.file);
+  const next = upgrade(dir);
+  for (const field of collections) assert.deepEqual(next.data[field], []);
+  assert.equal(fs.existsSync(store.file), false);
+});
+test('malformed destinations cannot be silently discarded by a save for another owner', (t) => {
+  const { dir, store, close } = managedStore();
+  t.after(close);
+  const duplicate = { deliveryId: 'd', primary: 'm' };
+  for (const fields of [
+    ...collections.map((key) => ({ [key]: null })),
+    { messageCards: [{ topicId: 'b', deliveries: [duplicate, duplicate] }] },
+    { messageCards: [{ topicId: 'b', deliveries: [{ deliveryId: 42 }] }] },
+    { topicTasks: [{ topicId: 'b' }] },
+    { scheduleProposals: [{ topicId: 'b' }] },
+    { scheduleNotices: [{ topicId: 'b', messageIds: null }] },
+    { residentSessions: [{ topicId: 'b', resident: null }] },
+  ]) {
+    const before = JSON.stringify({ topics: [{ id: 'a', taskId: 'shared' }, { id: 'b' }], ...fields });
+    fs.writeFileSync(store.file, before);
+    assert.throws(() => upgrade(dir), JSON.stringify(fields));
+    assert.equal(fs.readFileSync(store.file, 'utf8'), before);
+    assert.equal(fs.existsSync(store.file + '.tmp'), false);
+  }
+});
+test('one replacement migrates every owner without changing the task database', (t) => {
+  const { dir, store, close } = managedStore();
+  t.after(close);
+  const dbfile = path.join(dir, 'tasks.db');
+  const db = new DatabaseSync(dbfile);
+  db.exec("create table tasks (id text primary key, goal text); insert into tasks values ('shared','review')");
+  db.close();
+  const bytes = fs.readFileSync(dbfile);
+  const { topicTasks, messageCards, scheduleProposals, scheduleNotices, residentSessions, ...other } = store.data;
+  const proposal = {
+    id: 'p',
+    kind: 'add',
+    fields: { mode: 'run', task: 'review', timeZone: 'UTC', cron: '0 9 * * *' },
+    expiresAt: 42,
+    messageId: 'card',
+  };
+  const resident = { posted: ['notice'], handoffRequestedAt: 12, handoffInput: 'renew:1', renewAt: 30 };
+  const endReport = { achieved: true, summary: 'done' };
+  const topics = [
+    { id: 'a', state: 'closed', session: 'first' },
+    { id: 'b', state: 'open', session: 'next' },
+  ];
+  const saved = {
+    ...other,
+    defaultAgentConfigId: 'config',
+    topics: [
+      {
+        ...topics[0],
+        taskId: 'shared',
+        deliveryCards: { d: 'primary' },
+        cardCopies: { d: ['copy'] },
+        cardsInOwnerChat: ['d'],
+        ownerNotices: ['notice'],
+        proposal,
+      },
+      { ...topics[1], resident, taskId: 'shared', endReport },
+    ],
+  };
+  fs.writeFileSync(store.file, JSON.stringify(saved));
+  const rename = t.mock.method(fs, 'renameSync');
+  const next = upgrade(dir);
+  assert.equal(rename.mock.callCount(), 1);
+  assert.equal(fs.statSync(store.file).mode & 0o777, 0o600);
+  assert.deepEqual(next.data, {
+    ...saved,
+    topics,
+    topicTasks: [
+      { topicId: 'a', taskId: 'shared' },
+      { topicId: 'b', taskId: 'shared', endReport },
+    ],
+    messageCards: [
+      { topicId: 'a', deliveries: [{ deliveryId: 'd', primary: 'primary', copies: ['copy'] }], ownerChat: ['d'] },
+    ],
+    scheduleProposals: [{ topicId: 'a', proposal }],
+    scheduleNotices: [{ topicId: 'a', messageIds: ['notice'] }],
+    residentSessions: [{ topicId: 'b', resident }],
+  });
+  assert.deepEqual(upgrade(dir).data, next.data);
+  assert.equal(rename.mock.callCount(), 1);
+  assert.deepEqual(fs.readFileSync(dbfile), bytes);
+});
+for (const after of [false, true]) {
+  test('restart recovers from an interruption ' + (after ? 'after' : 'before') + ' replacing the state file', (t) => {
+    const { dir, store, close } = managedStore();
+    t.after(close);
+    const original = JSON.stringify({
+      topics: [{ id: 't', taskId: 'shared', conversationLost: true }],
+      asks: [{ id: 'q', cursor: 2 }],
+      schedules: [{ id: 's', active: { cursor: 1 } }],
+    });
+    fs.writeFileSync(store.file, original);
+    const rename = fs.renameSync;
+    const interruption = Error('interrupted');
+    const mock = t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+      if (after) rename(from, to);
+      throw interruption;
+    });
+    const candidate = new Store(dir);
+    assert.throws(
+      () => migrateState(candidate),
+      (e) => e === interruption,
+    );
+    if (!after) {
+      assert.equal(fs.readFileSync(store.file, 'utf8'), original);
+      assert.deepEqual(candidate.data.topics, JSON.parse(original).topics);
+    }
+    mock.mock.restore();
+    const retry = t.mock.method(fs, 'renameSync');
+    const next = upgrade(dir);
+    assert.equal(retry.mock.callCount(), after ? 0 : 1);
+    assert.deepEqual(next.data.topics, [{ id: 't' }]);
+    assert.deepEqual(next.data.asks, [{ id: 'q' }]);
+    assert.deepEqual(next.data.schedules, [{ id: 's', active: {} }]);
+    assert.equal(next.links.idFor('t'), 'shared');
+  });
+}

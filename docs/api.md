@@ -58,6 +58,12 @@
 
 `GET /api/state` 里的 `schedules` 带 `trigger`、`senderIds`、`phrase`、`next`、`active` 和 `pendingCount`（有攒下的消息时），`bindings` 带 `seenBots`。
 
+## 管理台话题列表和详情
+
+`GET /api/state` 的 `topics` 列表用 `resident: true` 标记常驻 Agent，不包含插件的私有记录。话题的 `status` 表示会话状态。
+
+`GET /api/topics/detail?id=<话题 ID>` 在能读到任务时返回 `task`，其中 `goal` 是任务目标，`state` 为 `open`、`achieved` 或 `dropped`。多个话题可以共享同一个任务。没有任务时省略 `task`，查询不会创建任务。
+
 ## 经接口开话题
 
 `POST /api/topics/open`（实现是 `topics/api-topics.ts` 的 `ApiTopics`）让受信任的调用方在一个聊天里开话题。例如一个助手服务判断所有者加入的新群是一个由所有者来做的需求、所有者点了「交给 Agent」之后，在这个群里开始工作。它和其他 `/api/*` 一样要求登录或访问密钥，程序调用时带 `Authorization: Bearer <访问密钥>`。

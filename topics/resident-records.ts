@@ -8,13 +8,16 @@ export function residentsState() {
   return { residentSessions: [] as Row[] };
 }
 export function importResidents(topics: Topic[], rows: Row[]) {
-  return moveTopicFields<Row, { resident: Resident }>(
+  const changed = moveTopicFields<Row, { resident: Resident }>(
     topics,
     rows,
     ['resident'],
     (topicId, { resident }) => ({ topicId, resident }),
     ({ resident }) => ({ resident }),
   );
+  for (const { topicId, resident } of rows)
+    if (!Array.isArray(resident?.posted)) throw Error('常驻会话记录无效：' + topicId);
+  return changed;
 }
 type Store = View<ReturnType<typeof residentsState>>;
 export class Residents {

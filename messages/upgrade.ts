@@ -48,7 +48,8 @@ export function importCards(topics: Topic[], rows: CardSet[]) {
   for (const row of rows) {
     const keys = new Set<string>();
     for (const d of row.deliveries) {
-      if (!d.deliveryId || keys.has(d.deliveryId)) throw Error('草稿交付 ID 缺失或重复：' + row.topicId);
+      if (typeof d.deliveryId !== 'string' || !d.deliveryId || keys.has(d.deliveryId))
+        throw Error('草稿交付 ID 缺失或重复：' + row.topicId);
       keys.add(d.deliveryId);
     }
   }

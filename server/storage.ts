@@ -43,7 +43,9 @@ export type State = ReturnType<typeof initialState> & { defaultAgentConfigId?: s
 function load(saved: Record<string, unknown>): State {
   const data: State = initialState();
   for (const key of Object.keys(data) as (keyof ReturnType<typeof initialState>)[]) {
-    if (saved[key]) Object.assign(data, { [key]: saved[key] });
+    if (!Object.hasOwn(saved, key)) continue;
+    if (!Array.isArray(saved[key])) throw Error('状态集合应为数组：' + key);
+    Object.assign(data, { [key]: saved[key] });
   }
   if (typeof saved.defaultAgentConfigId === 'string') data.defaultAgentConfigId = saved.defaultAgentConfigId;
   return data;
