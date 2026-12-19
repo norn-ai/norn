@@ -1,5 +1,5 @@
 import type { View } from '../store/core.ts';
-import type { Proposal } from '../schedules/contracts.ts';
+
 import type { Topic } from './contracts.ts';
 import type { Machine } from '../machines/contracts.ts';
 import type { Project, AgentConfig } from '../capabilities/contracts.ts';
@@ -19,6 +19,7 @@ export type Store = View<
   }
 > & {
   links: import('../tasks/task-topic.ts').TopicTasks;
+  noticeTopic(appId: string, ids: string[]): string | undefined;
   draftTopic(appId: string, ids: string[]): string | undefined;
   forgetTopic(id: string): void;
   addBinding(
@@ -37,14 +38,4 @@ export function checkActiveProject(topics: Topic[], id: string) {
 
 export function replaceTopicProject(topics: Topic[], from: string, to: string) {
   for (const t of topics) if (t.projectId === from) t.projectId = to;
-}
-
-export function setProposal(store: Store, t: Topic, proposal: Proposal) {
-  t.proposal = proposal;
-  store.save();
-}
-export function clearProposal(store: Store, t: Topic, proposal: Proposal) {
-  if (t.proposal !== proposal) return;
-  delete t.proposal;
-  store.save();
 }

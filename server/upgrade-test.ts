@@ -78,3 +78,54 @@ test('card migration preserves copies, membership and absent and empty maps inde
   fs.writeFileSync(store.file, before);
   assert.deepEqual(upgrade(dir).data, next.data);
 });
+
+test('upgrade preserves update snapshots, incomplete posts and ordered notice routes', (t) => {
+  const { store, dir, close } = managedStore();
+  t.after(close);
+  const proposal = {
+    id: 'change',
+    kind: 'update',
+    scheduleId: 'schedule',
+    before: { cron: '1 2 * * *', task: 'before' },
+    fields: { mode: 'run', cron: '2 3 * * *', task: 'after' },
+    messageId: '',
+    expiresAt: 42,
+  };
+  const old = { id: 't', appId: 'app', proposal, ownerNotices: ['old', 'new'] };
+  fs.writeFileSync(store.file, JSON.stringify({ topics: [old] }));
+  const next = upgrade(dir);
+  assert.deepEqual(next.data.topics, [{ id: 't', appId: 'app' }]);
+  assert.deepEqual(next.data.scheduleProposals, [{ topicId: 't', proposal }]);
+  assert.deepEqual(next.data.scheduleNotices, [{ topicId: 't', messageIds: ['old', 'new'] }]);
+  assert.deepEqual(upgrade(dir).data, next.data);
+  for (const field of ['scheduleProposals', 'scheduleNotices'] as const) {
+    const conflict = JSON.stringify({ topics: [old], [field]: next.data[field] });
+    fs.writeFileSync(store.file, conflict);
+    assert.throws(() => upgrade(dir));
+    assert.equal(fs.readFileSync(store.file, 'utf8'), conflict);
+  }
+});
+
+test('notice replies keep fifty destinations per topic, scoped to the app and independent of the schedule', (t) => {
+  const { store, dir, close } = managedStore();
+  t.after(close);
+  fs.writeFileSync(
+    store.file,
+    JSON.stringify({
+      topics: [{ id: 't', appId: 'app', ownerNotices: Array.from({ length: 50 }, (_, i) => String(i)) }],
+    }),
+  );
+  const next = upgrade(dir);
+  next.schedules.routing.keepNotice('t', '50');
+  const reopened = new Store(dir);
+  const routing = reopened.schedules.routing;
+  assert.equal(routing.noticeTopic('app', ['0']), undefined);
+  assert.equal(routing.noticeTopic('app', ['1']), 't');
+  assert.equal(routing.noticeTopic('other', ['50']), undefined);
+  reopened.data.topics[0].going = true;
+  assert.equal(routing.noticeTopic('app', ['50']), undefined);
+  reopened.topics.forgetTopic('t');
+  reopened.data.topics = [];
+  routing.keepNotice('t', 'late');
+  assert.deepEqual(reopened.data.scheduleNotices, []);
+});

@@ -13,6 +13,5 @@ export type Store = View<
     projects: readonly Readonly<Project>[];
     agentConfigs: readonly Readonly<AgentConfig>[];
     defaultAgentConfigId?: string;
-    bindings: readonly Readonly<Binding>[];
   }
->;
+> & { binding(id: string): Readonly<Binding> | undefined };

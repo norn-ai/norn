@@ -68,8 +68,6 @@ const postedLimit = 500;
 // What norn task end tells the resident agent of a direct chat (see register).
 const residentEndRefusal =
   '常驻 Agent 的会话不用结束任务：每天 04:00 会自动换新会话。这一件事做完了，直接回复所有者就行。';
-// How many notices to the owners a topic keeps, to know a reply to one of them (see keepOwnerNotice).
-const noticesKept = 50;
 // The messages that msg replies to: the one it quotes and the root of its thread.
 const repliedIds = (msg: Inbound) => [msg.replyToMessageId, msg.rootId].filter((id): id is string => Boolean(id));
 
@@ -337,7 +335,7 @@ export class Topics {
   }
 
   // A message of an owner in a direct chat of app a that has no binding (see Platforms.receiveFromPerson). A reply to a draft card there, or
-  // to a notice about a schedule of a topic (see Topic.ownerNotices), goes to the topic of that card or notice, and true is returned.
+  // to a notice about a schedule of a topic, goes to the topic of that card or notice, and true is returned.
   // Anything else is not for the topics, and false is returned, so that the chat is asked for a binding as before.
   handleUnbound(a: App, msg: NormalizedMessage): boolean {
     if (msg.chatType !== 'p2p') return false;
@@ -463,21 +461,9 @@ export class Topics {
       if (binding) await this.residentSessions.tell(binding, input);
     } else if (t.state === 'open') await this.tell(t, input, { line });
   }
-  // The topic of app a one of whose notices to the owners (see Topic.ownerNotices) is the message that msg replies to.
   noticeTopic(a: App, msg: Inbound): Topic | undefined {
-    const replied = repliedIds(msg);
-    return this.store.data.topics.find(
-      (t) => t.appId === a.id && !t.going && t.ownerNotices?.some((x) => replied.includes(x)),
-    );
-  }
-
-  // Keeps messageId, a notice that went to the direct chats of the owners about something of topic topicId, so that a reply to it in a
-  // direct chat without a binding reaches the topic (see handleUnbound). The topic keeps the latest noticesKept; a topic that is gone keeps
-  // nothing.
-  keepOwnerNotice(topicId: string, messageId: string) {
-    const t = this.store.data.topics.find((x) => x.id === topicId);
-    if (!t) return;
-    this.update(t, { ownerNotices: [...(t.ownerNotices ?? []), messageId].slice(-noticesKept) });
+    const id = this.store.noticeTopic(a.id, repliedIds(msg));
+    return id ? this.find(id) : undefined;
   }
 
   // Opens a topic of binding b whose root is message rootId and gives its agent message msg (see deliver): the one way into a new topic, for

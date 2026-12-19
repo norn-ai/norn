@@ -271,7 +271,7 @@ test('a schedule that an agent submitted is listed with when its card went out a
     assert.deepEqual((await f.told(f.ref(t))).slice(0, 1), ['在等所有者处理的事：没有。']);
     f.clock.now = at(10, 31);
     await f.call('add', { cron: '0 9 * * *', timeZone: 'Asia/Shanghai', task: '整理日报', mode: 'run' }, t);
-    f.click(t.proposal!.id, 'confirm');
+    f.click(f.store.schedules.routing.proposal(t.id)!.id, 'confirm');
     await f.drawn();
     assert.deepEqual((await f.told(f.ref(t))).slice(0, 1), ['在等所有者处理的事：没有。']);
   } finally {

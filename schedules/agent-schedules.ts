@@ -6,6 +6,7 @@ import { fits } from '../feishu/message-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
 import type { Store } from './storage.ts';
 import type { App } from '../feishu/contracts.ts';
+type Destination = Pick<Topic, 'id' | 'title' | 'bindingId' | 'appId'>;
 import type { Topic } from '../topics/contracts.ts';
 import type { Proposal, Submission, Schedule, Run, TriggerKind } from './contracts.ts';
 import type { Topics } from '../topics/topics.ts';
@@ -238,7 +239,7 @@ export class AgentSchedules {
   // Resolves to the proposal as the agent reads it.
   async propose(t: Topic, p: Submission): Promise<{ proposal: Proposed }> {
     const now = this.now(),
-      waiting = t.proposal,
+      waiting = this.store.routing.proposal(t.id),
       localTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
     if (waiting && waiting.expiresAt > now)
       throw Error(
@@ -250,12 +251,12 @@ export class AgentSchedules {
       v = this.view(t, proposal, now);
     const card = pendingCard(v.card, proposal.id, when(proposal.expiresAt, timeZone, { weekday: true }));
     if (!fits(card)) throw Error('任务文字太长，确认卡片放不下，请缩短后重新提交');
-    this.store.setProposal(t, proposal);
+    this.store.routing.reserve(t.id, proposal);
     try {
-      proposal.messageId = await this.topics.post(t, { card });
-      this.store.save();
+      const messageId = await this.topics.post(t, { card });
+      this.store.routing.posted(t.id, proposal, messageId);
     } catch (e) {
-      this.store.clearProposal(t, proposal);
+      this.store.routing.clear(t.id, proposal);
       this.log(t, `确认卡片未发出，${brief(e)}`, 'error');
       throw Error('确认卡片没有发出去，请稍后重试');
     }
@@ -281,10 +282,10 @@ export class AgentSchedules {
   // outcome afterwards. 确认 adds or changes the schedule as the card shows it, unless the card has expired or what it needs is gone.
   click(a: App, evt: Click) {
     const v = evt.action?.value || {},
-      t = this.store.data.topics.find((x) => x.appId === a.id && x.proposal?.id === v.proposal),
-      p = t?.proposal,
+      t = this.store.routes().find((x) => x.appId === a.id && this.store.routing.proposal(x.id)?.id === v.proposal),
+      p = t && this.store.routing.proposal(t.id),
       openId = evt.operator?.openId;
-    if (!p || !['confirm', 'cancel'].includes(v.schedule)) return toast('info', '这张卡片已失效');
+    if (!t || !p || !['confirm', 'cancel'].includes(v.schedule)) return toast('info', '这张卡片已失效');
     // A click can come before the post of the card has resolved to its id.
     p.messageId ||= evt.messageId;
     if (p.expiresAt <= this.now()) {
@@ -308,7 +309,7 @@ export class AgentSchedules {
   }
   // Adds the schedule of proposal p of topic t for the person openId, or changes it, and returns its copy; throws when it cannot: its
   // binding is gone, the schedule it changes is gone, a mode into schedule's topic has ended, or its time no longer runs.
-  apply(t: Topic, p: Proposal, openId: string) {
+  apply(t: Destination, p: Proposal, openId: string) {
     if (p.kind === 'add') {
       return this.schedules.add({ bindingId: t.bindingId, ...p.fields, createdBy: { topicId: t.id, openId } });
     }
@@ -321,8 +322,8 @@ export class AgentSchedules {
   // lives for wait, see propose) and when it expires.
   waitingProposals(): ProposalWait[] {
     const now = this.now();
-    return this.store.data.topics.flatMap((t) => {
-      const p = t.proposal;
+    return this.store.routes().flatMap((t) => {
+      const p = this.store.routing.proposal(t.id);
       if (!p?.messageId || p.expiresAt <= now) return [];
       return [
         {
@@ -341,15 +342,16 @@ export class AgentSchedules {
   expire() {
     const now = this.now();
     return Promise.all(
-      this.store.data.topics
-        .filter((t): t is Topic & { proposal: Proposal } => !!t.proposal && t.proposal.expiresAt <= now)
-        .map((t) => this.close(t, t.proposal, { result: 'expired' })),
+      this.store.routes().flatMap((t) => {
+        const p = this.store.routing.proposal(t.id);
+        return p && p.expiresAt <= now ? [this.close(t, p, { result: 'expired' })] : [];
+      }),
     );
   }
   // Drops proposal p of topic t and draws its card as outcome (see settledCard), a confirmed one with schedule s and its next runs. At most
   // once, like the other cards: the record goes before Feishu is called, and a failed update is only logged. Resolves once drawn; never rejects.
-  close(t: Topic, p: Proposal, outcome: Outcome, s?: Schedule) {
-    this.store.clearProposal(t, p);
+  close(t: Destination, p: Proposal, outcome: Outcome, s?: Schedule) {
+    this.store.routing.clear(t.id, p);
     if (outcome.result === 'cancelled' || outcome.result === 'expired')
       this.log(t, `定时任务的确认卡片${outcome.result === 'cancelled' ? '已取消' : '已过期'}`);
     const done = (async () => {
@@ -366,7 +368,7 @@ export class AgentSchedules {
   }
   // What the cards of proposal p of topic t show (see schedule-cards.ts) as card, with the runs after from, when given, as next: their
   // instants, and as wall times in the card.
-  view(t: Topic, p: Proposal, from?: number): { next: number[] | undefined; card: View } {
+  view(t: Destination, p: Proposal, from?: number): { next: number[] | undefined; card: View } {
     const f = p.fields,
       b = this.binding(t),
       messageTriggered = f.trigger === 'message';
@@ -420,13 +422,13 @@ export class AgentSchedules {
       },
     };
   }
-  binding(t: Topic) {
-    return this.store.data.bindings.find((b) => b.id === t.bindingId);
+  binding(t: Destination) {
+    return this.store.binding(t.bindingId);
   }
   topic(id: string | undefined) {
-    return id ? this.store.data.topics.find((t) => t.id === id) : undefined;
+    return id ? this.store.routes().find((t) => t.id === id) : undefined;
   }
-  log(t: Topic, text: string, level?: 'info' | 'error') {
+  log(t: Destination, text: string, level?: 'info' | 'error') {
     const b = this.binding(t);
     this.store.log('定时任务', (b ? b.name + '：' : '') + text, level);
   }

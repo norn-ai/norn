@@ -1,4 +1,4 @@
-import { directBindings } from './owner-chat.ts';
+import { directBindings } from '../feishu/owner-chat.ts';
 import type { Store } from './storage.ts';
 import type { Binding } from '../feishu/contracts.ts';
 

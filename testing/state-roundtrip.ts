@@ -62,7 +62,8 @@ test('the previous release can start and save after restoring its complete backu
       await api('machines/save', { id, name, enabled: false });
     });
     expected.machines[0].name = name;
-    if (cwd === bridgeDir) Object.assign(expected, { messageCards: [], topicTasks: [] });
+    if (cwd === bridgeDir)
+      Object.assign(expected, { messageCards: [], scheduleProposals: [], scheduleNotices: [], topicTasks: [] });
     assert.deepEqual(read(), expected);
   }
 });

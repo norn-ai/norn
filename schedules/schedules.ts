@@ -10,7 +10,7 @@ import { routeTask } from '../capabilities/task-routing.ts';
 import type { AgentSpecs } from '../capabilities/agent-spec.ts';
 import type { Workspaces } from '../capabilities/workspaces.ts';
 import { startableConfigs, chosenConfigText } from '../capabilities/agent-configs.ts';
-import { ownerChats } from '../topics/owner-chat.ts';
+
 import {
   blockedReason as runBlockedReason,
   conclusionLimit,
@@ -237,7 +237,7 @@ type Asked = {
 };
 
 type Deps = {
-  topics: Pick<Topics, 'find' | 'statusOf' | 'takesInput' | 'promptRun' | 'notify' | 'post' | 'keepOwnerNotice'>;
+  topics: Pick<Topics, 'find' | 'statusOf' | 'takesInput' | 'promptRun' | 'notify' | 'post'>;
   sessions: Pick<Sessions, 'open' | 'subscribe' | 'send' | 'close' | 'consume' | 'forget' | 'list' | 'settled'>;
   agents: Pick<AgentSpecs, 'agentSpec' | 'releaseWorkspace'>;
   // The record of the workspaces of the capability layer, where routing reserves the branch of a run.
@@ -1252,7 +1252,7 @@ export class Schedules {
 
   // Notifies the owners of the app of binding b of a failed run of schedule s in their direct chats with its bot (see ownerChats), and never
   // in a group, whose people must not read why it failed. A notice that Feishu refuses, as for an owner outside the availability of the app,
-  // is logged and goes nowhere else. The topic of the schedule keeps the notices that went out (see Topics.keepOwnerNotice), so that a reply to
+  // is logged and goes nowhere else. Schedules keeps notices by topic even after schedule removal, so that a reply to
   // one in a direct chat without a binding reaches it (see Topics.handleUnbound).
   async notifyFailure(s: Schedule, b: Binding | undefined, n: number | undefined, due: number, reason: string) {
     if (!b) return;
@@ -1265,7 +1265,7 @@ export class Schedules {
       this.log(s, `定时任务 ${short(s)} 运行失败，但未能通知所有者，${brief(e)}：${reason}`, 'error');
       return;
     }
-    const chats = ownerChats(this.store.data.bindings, a);
+    const chats = this.store.ownerChats(a);
     if (!chats.length) this.log(s, `定时任务 ${short(s)} 运行失败，但应用没有所有者，未能通知：${reason}`, 'error');
     // The topic that a notice about s belongs to: the topic that it goes into, else the one whose agent submitted it; none for a schedule
     // that was made through the interface.
@@ -1273,7 +1273,7 @@ export class Schedules {
     for (const to of chats) {
       try {
         const id = await this.send(a, to, { card: notice(text) });
-        if (topicId) this.topics.keepOwnerNotice(topicId, id);
+        if (topicId) this.store.routing.keepNotice(topicId, id);
       } catch (e) {
         this.log(s, `定时任务 ${short(s)} 的失败通知未能发给所有者，${brief(e)}`, 'error');
       }
@@ -1345,7 +1345,7 @@ export class Schedules {
   }
 
   binding(id: unknown) {
-    return this.store.data.bindings.find((x) => x.id === id);
+    return typeof id === 'string' ? this.store.binding(id) : undefined;
   }
 
   log(s: Schedule, text: string, level?: 'info' | 'error') {

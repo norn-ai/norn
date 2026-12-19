@@ -627,7 +627,7 @@ test('the confirmation card of a schedule goes where the resident talks, which h
       [true, 'open', true],
     );
     await f.call('add', weekdays930, session);
-    const card = session.proposal?.messageId;
+    const card = f.store.schedules.routing.proposal(session.id)?.messageId;
     assert.ok(card && session.resident!.posted.includes(card), 'the confirmation card is in the main flow');
     assert.deepEqual(
       f.replies.filter((r) => r[2].startsWith('bridge:')),

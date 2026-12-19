@@ -32,6 +32,8 @@ test('current collections and unrelated topic fields survive startup and saving'
   const file = path.join(dir, 'state.json');
   const saved = {
     messageCards: [],
+    scheduleProposals: [],
+    scheduleNotices: [],
     topicTasks: [],
     machines: [],
     apps: [],
@@ -44,9 +46,6 @@ test('current collections and unrelated topic fields survive startup and saving'
         state: 'closed',
 
         resident: { posted: ['a'] },
-        ownerNotices: ['n'],
-
-        proposal: { id: 'p', kind: 'add', messageId: 'm', expiresAt: 42, fields: { mode: 'run', task: 'test' } },
       },
     ],
     schedules: [],
@@ -103,7 +102,7 @@ test('only the collection owner can replace each collection', (t) => {
     capabilities: ['projects', 'agentConfigs', 'defaultAgentConfigId'],
     feishu: ['apps', 'bindings'],
     topics: ['topics'],
-    schedules: ['schedules'],
+    schedules: ['schedules', 'scheduleProposals', 'scheduleNotices'],
     asks: ['asks'],
     skills: ['skills'],
     messages: ['messageCards'],

@@ -183,7 +183,6 @@ function setup(name: string) {
         promptRun: async () => {},
         notify: async () => {},
         post: async () => 'om_reply_1',
-        keepOwnerNotice: () => {},
       },
       sessions,
       agents: agentSpecs,

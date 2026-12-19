@@ -12,15 +12,8 @@ import {
 } from '../feishu/storage.ts';
 import { addBinding } from '../feishu/platform.ts';
 import { checkResidentConfig, checkResidentProject } from '../topics/resident-settings.ts';
-import {
-  topicsState,
-  setProposal,
-  clearProposal,
-  replaceTopicProject,
-  checkActiveConfig,
-  checkActiveProject,
-} from '../topics/storage.ts';
-import { schedulesState } from '../schedules/storage.ts';
+import { topicsState, replaceTopicProject, checkActiveConfig, checkActiveProject } from '../topics/storage.ts';
+import { schedulesState, ScheduleRouting } from '../schedules/storage.ts';
 import { asksState } from '../asks/storage.ts';
 import { skillsState } from '../skill-platform/storage.ts';
 
@@ -29,7 +22,7 @@ import { TopicTasks } from '../tasks/task-topic.ts';
 
 import { MessageCards, messagesState } from '../messages/cards.ts';
 import { routes } from '../topics/task-routing.ts';
-import { ownerChats } from '../topics/owner-chat.ts';
+import { ownerChats } from '../feishu/owner-chat.ts';
 function initialState() {
   return {
     ...machinesState(),
@@ -84,32 +77,44 @@ export class Store extends JsonStore<State> {
   readonly links = new TopicTasks(this.tasks, (id) => this.data.topics.some((t) => t.id === id));
   readonly topics: import('../topics/storage.ts').Store = {
     links: this.links,
+    noticeTopic: (appId, ids) => this.schedules.routing.noticeTopic(appId, ids),
     draftTopic: (appId, ids) => this.messages.cards.draftTopic(appId, ids),
     forgetTopic: (id) => {
       this.messages.cards.forgetTopic(id);
       this.links.forgetTopic(id);
+      this.schedules.routing.forgetTopic(id);
     },
     ...this.view(['topics'], ['machines', 'projects', 'agentConfigs', 'defaultAgentConfigId', 'apps', 'bindings']),
     addBinding: (fields, chat) => addBinding(this.feishu, fields, chat),
   };
-  readonly schedules: import('../schedules/storage.ts').Store = {
-    ...this.view(['schedules'], ['machines', 'projects', 'agentConfigs', 'defaultAgentConfigId', 'bindings', 'topics']),
-    setProposal: (t, p) => setProposal(this.topics, t, p),
-    clearProposal: (t, p) => clearProposal(this.topics, t, p),
+  private ordered = () => routes(this.data.topics);
+  private binding = (id: string) => this.feishu.data.bindings.find((b) => b.id === id);
+  readonly schedules: import('../schedules/storage.ts').Store = (() => {
+    const view = this.view(
+      ['schedules', 'scheduleProposals', 'scheduleNotices'],
+      ['machines', 'projects', 'agentConfigs', 'defaultAgentConfigId'],
+    );
+    return {
+      ...view,
+      routes: this.ordered,
+      binding: this.binding,
+      ownerChats: (app) => ownerChats(this.feishu.data.bindings, app),
+      routing: new ScheduleRouting(view, this.ordered),
+    };
+  })();
+  readonly asks: import('../asks/storage.ts').Store = {
+    ...this.view(['asks'], ['machines', 'projects', 'agentConfigs', 'defaultAgentConfigId']),
+    binding: this.binding,
   };
-  readonly asks: import('../asks/storage.ts').Store = this.view(
-    ['asks'],
-    ['machines', 'projects', 'agentConfigs', 'defaultAgentConfigId', 'bindings'],
-  );
   readonly skills: import('../skill-platform/storage.ts').Store = this.view(['skills'], ['machines']);
   readonly messages: import('../messages/storage.ts').Store = (() => {
     const view = this.view(['messageCards'], []);
-    const ordered = () => routes(this.data.topics);
+
     return {
       ...view,
       links: this.links,
-      cards: new MessageCards(view, ordered),
-      routes: ordered,
+      cards: new MessageCards(view, this.ordered),
+      routes: this.ordered,
       ownerChats: (app) => ownerChats(this.feishu.data.bindings, app),
     };
   })();

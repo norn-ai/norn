@@ -18,7 +18,6 @@ import {
   daily,
   type DepsOf,
   fixtureApp,
-  later,
   loose,
   plainText,
   refOf,
@@ -191,7 +190,7 @@ test("an agent submits a schedule as a card in its topic's thread that shows it 
     f.at('2026-11-06T10:00:00+08:00');
     f.replies.length = 0;
     const r = await f.call('add', { ...weekdays930, task: ' 总结昨天的提交\n' }),
-      id = t!.proposal!.id;
+      id = f.store.schedules.routing.proposal(t!.id)!.id;
     assert.deepEqual(r, {
       proposal: {
         id,
@@ -220,7 +219,7 @@ test("an agent submits a schedule as a card in its topic's thread that shows it 
       ],
     ]);
     // The proposal is on disk with the topic; nothing is added yet.
-    assert.deepEqual(new Store(f.dir).data.topics[0].proposal, {
+    assert.deepEqual(new Store(f.dir).schedules.routing.proposal(f.store.data.topics[0].id), {
       id,
       kind: 'add',
       fields: { mode: 'run', cron: '30 9 * * 1-5', timeZone: 'Asia/Shanghai', task: '总结昨天的提交' },
@@ -245,8 +244,8 @@ test("an agent submits a schedule as a card in its topic's thread that shows it 
         false,
       ],
     );
-    assert.equal('proposal' in t!, false);
-    assert.equal('proposal' in new Store(f.dir).data.topics[0], false);
+    assert.equal(!!f.store.schedules.routing.proposal(t!.id), false);
+    assert.equal(!!new Store(f.dir).schedules.routing.proposal(f.store.data.topics[0].id), false);
     assert.deepEqual(f.updated, [
       [
         'a',
@@ -276,7 +275,7 @@ test("取消 drops a submitted schedule, a mode into schedule goes into the agen
     const t = await openTopic(f, 'om_1');
     f.at('2026-11-06T10:00:00+08:00');
     await f.call('add', weekdays930);
-    const first = t!.proposal;
+    const first = f.store.schedules.routing.proposal(t!.id);
     assert.deepEqual(f.click(first!.id, 'cancel', 'ou_other'), { toast: { type: 'info', content: '已取消' } });
     await f.drawn();
     assert.deepEqual(f.store.data.schedules, []);
@@ -293,7 +292,7 @@ test("取消 drops a submitted schedule, a mode into schedule goes into the agen
     ]);
     // Mode into: this topic.
     await f.call('add', { ...weekdays930, mode: 'into' });
-    const into = t!.proposal;
+    const into = f.store.schedules.routing.proposal(t!.id);
     assert.deepEqual(f.replies.at(-1)![3].card.body.elements.slice(4, 6), [intoThisMode, boundTo]);
     f.click(into!.id, 'confirm');
     await f.drawn();
@@ -304,7 +303,7 @@ test("取消 drops a submitted schedule, a mode into schedule goes into the agen
     assert.equal(f.updated.at(-1)![2].body.elements[3].text.content, intoThisMode.text.content);
     // The topic ends while its card waits: confirming adds nothing and the card says why.
     await f.call('add', { ...weekdays930, mode: 'into', task: '再看一次' });
-    const late = t!.proposal;
+    const late = f.store.schedules.routing.proposal(t!.id);
     await f.topics.lifecycle.end(t, '结束', 'Agent 会话已退出');
     // A topic that Bridge can start again still takes the schedule (see Lifecycle.restarts); this one is of before the projects.
     delete t.routed;
@@ -327,7 +326,7 @@ test("取消 drops a submitted schedule, a mode into schedule goes into the agen
     // Mode run does not need the topic.
     const n = await openTopic(f, 'om_2');
     await f.call('add', weekdays930, n);
-    const later = n!.proposal;
+    const later = f.store.schedules.routing.proposal(n!.id);
     await f.topics.lifecycle.end(n, '结束', 'Agent 会话已退出');
     f.click(later!.id, 'confirm');
     await f.drawn();
@@ -358,11 +357,14 @@ test("取消 drops a submitted schedule, a mode into schedule goes into the agen
         messageId: 'om_x',
         chatId: 'oc_1',
         operator: { openId: 'ou_user' },
-        action: { tag: 'button', value: { schedule: 'confirm', proposal: o!.proposal!.id } },
+        action: {
+          tag: 'button',
+          value: { schedule: 'confirm', proposal: f.store.schedules.routing.proposal(o!.id)!.id },
+        },
       } as Clicked),
       { toast: { type: 'info', content: '这张卡片已失效' } },
     );
-    assert.ok(o!.proposal);
+    assert.ok(f.store.schedules.routing.proposal(o!.id));
   } finally {
     f.close();
   }
@@ -401,21 +403,21 @@ test('a topic has one card waiting at a time: another submission is refused unti
     f.at('2026-11-06T10:00:00+08:00');
     const s = f.schedules.add(daily);
     await f.call('add', weekdays930);
-    const first = t!.proposal;
+    const first = f.store.schedules.routing.proposal(t!.id);
     const busy =
       /这个话题已有一张等待确认的定时任务卡片，到 2026-11-06 周五 10:30 过期。请所有者先在卡片上点确认或取消，再重新提交/;
     await assert.rejects(f.call('add', { ...weekdays930, task: '另一个' }), busy);
     await assert.rejects(f.call('update', { id: s.id, task: '另一个' }), busy);
     await f.call('add', weekdays930, u);
-    assert.ok(u!.proposal);
+    assert.ok(f.store.schedules.routing.proposal(u!.id));
     // The timer draws cards that expired; one that has not expired stays.
     f.at('2026-11-06T10:29:59+08:00');
     await f.agents.expire();
-    assert.equal(t!.proposal, first);
+    assert.equal(f.store.schedules.routing.proposal(t!.id), first);
     f.at('2026-11-06T10:30:00+08:00');
     await f.agents.expire();
-    assert.equal('proposal' in t!, false);
-    assert.equal('proposal' in u!, false);
+    assert.equal(!!f.store.schedules.routing.proposal(t!.id), false);
+    assert.equal(!!f.store.schedules.routing.proposal(u!.id), false);
     assert.deepEqual(
       f.updated.find((x) => x[1] === first!.messageId),
       [
@@ -432,7 +434,7 @@ test('a topic has one card waiting at a time: another submission is refused unti
     );
     assert.deepEqual(f.click(first!.id, 'confirm'), { toast: { type: 'info', content: '这张卡片已失效' } });
     await f.call('add', weekdays930);
-    const second = t!.proposal;
+    const second = f.store.schedules.routing.proposal(t!.id);
     // A click after the card expired, before the timer saw it, adds nothing; a submission then replaces the expired card.
     f.at('2026-11-06T11:00:00+08:00');
     assert.deepEqual(f.click(second!.id, 'confirm'), {
@@ -441,7 +443,7 @@ test('a topic has one card waiting at a time: another submission is refused unti
     await f.drawn();
     assert.equal(f.updated.at(-1)![2].header!.title.content, '定时任务的确认已过期');
     await f.call('add', weekdays930);
-    const third = t!.proposal;
+    const third = f.store.schedules.routing.proposal(t!.id);
     f.at('2026-11-06T11:31:00+08:00');
     f.updated.length = 0;
     await f.call('add', { ...weekdays930, task: '新的' });
@@ -450,7 +452,7 @@ test('a topic has one card waiting at a time: another submission is refused unti
       f.updated.map((x) => [x[1], x[2].header!.title.content]),
       [[third!.messageId, '定时任务的确认已过期']],
     );
-    assert.equal(t!.proposal!.fields.task, '新的');
+    assert.equal(f.store.schedules.routing.proposal(t!.id)!.fields.task, '新的');
     assert.deepEqual(
       f.schedules.list().map((x) => x.id),
       [s.id],
@@ -478,13 +480,13 @@ test('a submission that is invalid, too long for its card or whose card cannot b
     ])
       await assert.rejects(f.call('add', { ...weekdays930, ...fields }), error, JSON.stringify(fields).slice(0, 40));
     assert.deepEqual(f.replies, []);
-    assert.equal('proposal' in t!, false);
+    assert.equal(!!f.store.schedules.routing.proposal(t!.id), false);
     f.topics.deps.reply = async () => {
       throw Error('飞书未连接');
     };
     await assert.rejects(f.call('add', weekdays930), /确认卡片没有发出去，请稍后重试/);
-    assert.equal('proposal' in t!, false);
-    assert.equal('proposal' in new Store(f.dir).data.topics[0], false);
+    assert.equal(!!f.store.schedules.routing.proposal(t!.id), false);
+    assert.equal(!!new Store(f.dir).schedules.routing.proposal(f.store.data.topics[0].id), false);
     assert.deepEqual(scheduleLogs(f).at(-1), ['error', '个人助手：确认卡片未发出，飞书未连接']);
   } finally {
     f.close();
@@ -499,7 +501,7 @@ test('an agent changes the time or the task of a schedule through a card that sh
     f.replies.length = 0;
     await assert.rejects(f.call('update', { id: s.id }), /没有要修改的内容/);
     const r = await f.call('update', { id: s.id.slice(0, 8), cron: '30 9 * * 1-5' }),
-      p = t!.proposal,
+      p = f.store.schedules.routing.proposal(t!.id),
       short = s.id.slice(0, 8);
     assert.deepEqual(
       [r.proposal!.kind, r.proposal!.scheduleId, p!.scheduleId, p!.before, p!.fields],
@@ -541,7 +543,7 @@ test('an agent changes the time or the task of a schedule through a card that sh
       plainText('任务（已修改）：\n新的任务'),
     ]);
     f.schedules.remove(s.id);
-    assert.deepEqual(f.click(t!.proposal!.id, 'confirm'), {
+    assert.deepEqual(f.click(f.store.schedules.routing.proposal(t!.id)!.id, 'confirm'), {
       toast: { type: 'error', content: '没有生效：定时任务不存在' },
     });
     await f.drawn();
@@ -556,19 +558,25 @@ test('a click that comes before the post of its card has resolved draws the card
   try {
     await openTopic(f, 'om_1');
     f.at('2026-11-06T10:00:00+08:00');
+    const started = Promise.withResolvers<void>();
+    const original = f.topics.deps.reply;
     let posted: ((id: string) => void) | undefined;
     f.topics.deps.reply = () =>
       new Promise<string>((r) => {
         posted = r;
+        started.resolve();
       });
     const sent = f.call('add', weekdays930);
-    for (let i = 0; i < 50 && !posted; i++) await later(5);
-    assert.deepEqual(f.click(f.store.data.topics[0].proposal!.id, 'confirm'), {
+    await started.promise;
+    assert.deepEqual(f.click(f.store.schedules.routing.proposal(f.store.data.topics[0].id)!.id, 'confirm'), {
       toast: { type: 'success', content: '定时任务已生效' },
     });
     await f.drawn();
+    f.topics.deps.reply = original;
+    const next = await f.call('add', { ...weekdays930, task: '另一项任务' });
     posted!('om_card');
     await sent;
+    assert.equal(new Store(f.dir).schedules.routing.proposal(f.store.data.topics[0].id)?.id, next.proposal!.id);
     assert.deepEqual(
       f.updated.map((u) => [u[1], u[2].header!.title.content]),
       [['om_any', '定时任务已生效 · ' + f.store.data.schedules[0].id.slice(0, 8)]],
@@ -583,7 +591,7 @@ test('a card waiting for its click survives a restart of Bridge: the click is an
     await openTopic(f, 'om_1');
     f.at('2026-11-06T10:00:00+08:00');
     await f.call('add', weekdays930);
-    const id = f.store.data.topics[0].proposal!.id;
+    const id = f.store.schedules.routing.proposal(f.store.data.topics[0].id)!.id;
     const { store, topics } = await f.restart();
     const schedules = new Schedules(store.schedules, {
       topics,

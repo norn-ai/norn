@@ -399,7 +399,7 @@ export class Asks {
   // its id, and gives the agent the request (see handOver). A failure at any step ends the ask and tells the asker (see fail).
   async #begin(ask: Ask) {
     if (ask.state !== 'starting') return;
-    const binding = this.#store.data.bindings.find((b) => b.id === ask.bindingId);
+    const binding = this.#store.binding(ask.bindingId);
     if (!binding?.enabled) return this.#fail(ask, '所有者的单聊已经不存在或已停用');
     let config, choice;
     try {

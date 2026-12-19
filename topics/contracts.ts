@@ -4,7 +4,6 @@ import type { Message } from './inbound.ts';
 import type { Consumer, SessionEventType } from '../sessions/session-types.ts';
 import type { Person } from '../feishu/contracts.ts';
 import type { Kind } from '../machines/contracts.ts';
-import type { Proposal } from '../schedules/contracts.ts';
 import type { Resident } from './resident-types.ts';
 // A Feishu topic of a binding (see topics.ts): the thread of a message in a bound chat, whose agent runs in a session of the session layer
 // (see docs/sessions.md). For the resident agent of a direct chat it is the main flow of the chat instead (see Resident).
@@ -15,9 +14,7 @@ import type { Resident } from './resident-types.ts';
 // which routing reads, the reactions on the messages whose inputs wait for their outcome, the cards of the requests that its agent waits on,
 // the open COT of the turn under way, the directory of its attachments on the machine, contextAt, the creation time of the newest thread
 // message that the agent was given (0 for a topic that a message in a thread opened, whose agent gets the thread from its root; a topic
-// without it counts from its creation), adopted, the state of the picker of /adopt and the kind of the adopted agent, and ownerNotices, the
-// latest notices to the owners' direct chats about a schedule of the topic, by which a reply to one of them reaches the topic (see
-// Topics.keepOwnerNotice).
+// without it counts from its creation), adopted, the state of the picker of /adopt and the kind of the adopted agent.
 //
 // Its own lifecycle (see Lifecycle): state, error and endedAt. choosing waits for the owner to choose an agent to adopt; starting routes the
 // topic and opens its session, while the messages that come meanwhile wait in pending; open has a session; failed could not start; closed
@@ -83,11 +80,9 @@ export type Topic = {
   swept?: true;
   cot?: TopicCot;
   attachmentDir?: string;
-  ownerNotices?: string[];
   openKey?: string;
   openedBy?: { topic: string } | { ask: string };
   resident?: Resident;
-  proposal?: Proposal;
 
   subscribers?: Subscriber[];
   carry?: Carried[];

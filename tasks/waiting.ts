@@ -43,7 +43,7 @@ export type RequestWait = { kind: 'request'; topic: Topic; request: string };
 export type BlockedWait = { kind: 'blocked'; topic: Topic | Ask; waitsOn?: string };
 export type ProposalWait = {
   kind: 'proposal';
-  topic: Topic;
+  topic: DraftWait['topic'];
   change?: string;
   schedule: string;
   task: string;
