@@ -3,6 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { assert, bridgeDir } from '../testing/fixtures.ts';
 import { parsers } from 'prettier/plugins/typescript';
+// From bottom to top, machines, runtimes and machine-side releases run agents, sessions coordinate their work,
+// capabilities provide shared services, and the feature directories implement plugins. Server, bin and control-plane
+// releases compose them at entry. Every layer needs store primitives, so store sits at the bottom and may only
+// import itself and external dependencies. Even a runtime import would couple all its callers to a domain.
 const layers = [
   [
     'store',
@@ -16,7 +20,7 @@ const layers = [
   ],
   ['sessions'],
   ['capabilities'],
-  ['plugins', 'topics', 'feishu', 'asks', 'schedules', 'messages', 'tasks', 'knowledge', 'skill-platform'],
+  ['topics', 'feishu', 'asks', 'schedules', 'messages', 'tasks', 'knowledge', 'skill-platform'],
   ['server', 'bin', 'releases/norn-command.ts', 'releases/updates.ts', 'releases/github.ts', 'releases/pack.ts'],
 ];
 
@@ -48,15 +52,23 @@ async function importsOf(file: string, text: string) {
 }
 
 // Check the repository independently of the layer list so a new backend directory cannot escape the test.
-const excluded = new Set(['node_modules', 'web', 'testing']);
+// The worktree task runs as a Herdr plugin outside the norn backend, just as web runs in the browser.
+const excluded = new Set(['web', 'testing', 'plugins/worktree-task']);
 function sourcesOf(dir: string): string[] {
   return fs.readdirSync(path.join(bridgeDir, dir), { withFileTypes: true }).flatMap((entry) => {
     const file = path.join(dir, entry.name);
-    if (entry.isDirectory()) return entry.name.startsWith('.') || excluded.has(entry.name) ? [] : sourcesOf(file);
+    if (entry.isDirectory())
+      return entry.name.startsWith('.') || entry.name === 'node_modules' || excluded.has(file) ? [] : sourcesOf(file);
     return /\.[cm]?[jt]sx?$/.test(file) && !/[.-]test\./.test(file) ? [file] : [];
   });
 }
 const sources = sourcesOf('');
+test('the Herdr worktree plugin is outside the backend', () => {
+  assert.equal(
+    sources.some((file) => names('plugins/worktree-task', file)),
+    false,
+  );
+});
 test('every backend source is classified exactly once', () => {
   assert.deepEqual(
     sources.filter((file) => layers.flat().filter((entry) => names(entry, file)).length !== 1),
