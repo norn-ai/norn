@@ -9,7 +9,14 @@ import type { RuntimeEvent, RuntimeEventBody } from './agent-runtime.ts';
 // The turn that a process works on: for the input with id input, or one typed in the terminal without one, which began when the agent was at
 // state stateSeq and had given replySeq replies. joined lists the inputs typed into the turn while it was under way; stateSeq is then the
 // state at which the latest of them was typed, so that the turn ends only once the agent has gone on after it.
-export type OpenTurn = { input?: string; stateSeq: number; replySeq: number; joined?: string[] };
+// replyWaitSince is the first poll at the prompt without a reply sequence, kept across control plane restarts.
+export type OpenTurn = {
+  input?: string;
+  stateSeq: number;
+  replySeq: number;
+  joined?: string[];
+  replyWaitSince?: number;
+};
 
 // A process: its machine and the agent reference that the runtime gave it, what it started as (kind, cwd), and where the polls left it:
 // - lastStateSeq: the highest state of the agent seen;

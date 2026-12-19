@@ -35,6 +35,9 @@ import type { ProcessRecord } from './polled-runtime-store.ts';
 
 // How long preparing the launch of an agent on its machine may take.
 const launchTimeoutMs = 60000;
+// A resumed conversation can take over seven minutes to appear. Allow twice that delay, rounded up, since an agent
+// that has never replied may never report a sequence at all.
+const replyWaitMs = 15 * 60 * 1000;
 // How many events the stream reads from its records at a time.
 const readLimit = 100;
 // The group that the runtime shows an agent under when its start names none.
@@ -421,6 +424,7 @@ export class PolledRuntimes {
     record.lastStateSeq = Math.max(record.lastStateSeq, prompted.stateSeq);
     const turn = record.turn;
     if (turn) {
+      delete turn.replyWaitSince;
       turn.stateSeq = Math.max(turn.stateSeq, prompted.stateSeq);
       turn.joined = [...(turn.joined ?? []), input.id];
       this.#commit(record, [], input.id);
@@ -662,13 +666,21 @@ export class PolledRuntimes {
   // while the agent goes on with them in what would look like a turn typed in the terminal.
   #turnEnd(record: ProcessRecord, agent: AgentState): RuntimeEventBody[] {
     const turn = record.turn;
-    // Without a sequence the runtime may still be locating the resumed conversation. Such a poll cannot confirm silence.
-    if (!turn || agent.replySeq == null || !turnEnded(turn.stateSeq, agent)) {
+    if (!turn || !turnEnded(turn.stateSeq, agent)) {
+      if (turn) delete turn.replyWaitSince;
       this.#settling.forget(record.process);
       return [];
     }
     const replied = record.replySeq !== turn.replySeq;
     const confirmed = this.#settling.confirmed(record.process, agent.stateSeq);
+    // Count stable polls during the wait so the first poll at the deadline can settle the turn as usual.
+    if (agent.replySeq == null) {
+      const now = this.#now();
+      turn.replyWaitSince ??= now;
+      if (now - turn.replyWaitSince < replyWaitMs) return [];
+    } else {
+      delete turn.replyWaitSince;
+    }
     if ((!replied || turn.joined) && !confirmed) return [];
     this.#settling.forget(record.process);
     record.turn = null;

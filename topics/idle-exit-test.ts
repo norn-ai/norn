@@ -3,6 +3,7 @@ import { Store } from '../server/storage.ts';
 import { idleExitMs } from './lifecycle.ts';
 import { topicConsumer } from './topics.ts';
 import { assert, coded, notice, replyOf, topicFixture, until, withProjects, webapp } from '../testing/fixtures.ts';
+import type { SessionEvent } from '../sessions/session-types.ts';
 import type { TopicOptions } from '../testing/fixtures.ts';
 
 // The agent of a topic that Bridge started exits once it has been idle for 2 hours, which the session layer sees to (see
@@ -80,9 +81,12 @@ test('a delayed first reply after idle suspension reaches the thread once withou
     await f.settle();
     const agent = f.agentOf('a2');
     delete agent.replySeq;
+    f.clock.at += hour;
     f.endTurn('a2');
     await f.poll();
+    f.clock.at += 8 * 60000;
     await f.poll();
+    f.clock.at += 7 * 60000 - 1;
     await f.poll();
     agent.session = 's-1';
     agent.replySeq = 1;
@@ -90,6 +94,49 @@ test('a delayed first reply after idle suspension reaches the thread once withou
     await f.poll();
     await f.poll();
     assert.deepEqual(f.replies, [['a', 'oc_1', 'om_1', replyOf('已修复')]]);
+  } finally {
+    f.close();
+  }
+});
+
+test('a permanently missing reply sequence settles the input once after 15 minutes idle across a restart and notifies the thread', async () => {
+  let now = Date.parse('2026-03-01T08:00:00Z');
+  const f = topicFixture({ now: () => now });
+  try {
+    await f.send({ messageId: 'om_1', content: '检查结果怎么样？' });
+    await f.settle();
+    const session = f.store.data.topics[0].session!;
+    await f.sessions.subscribe(session, { external: 'outcomes' }, ['turn.ended', 'failed']);
+    delete f.agentOf('a1').replySeq;
+    f.endTurn('a1');
+    await f.poll();
+    const deadline = now + 15 * 60000;
+    now += 8 * 60000;
+    await f.poll();
+    await f.restart();
+    now = deadline - 1;
+    await f.poll();
+    now = deadline;
+    await f.poll();
+    now += 5000;
+    await f.poll();
+    const outcomes: SessionEvent[] = [];
+    const stop = f.sessions.consume('outcomes', (event) => outcomes.push(event));
+    await f.settle();
+    stop();
+    assert.deepEqual(
+      outcomes.map(({ cursor, ...outcome }) => outcome),
+      [{ session, at: deadline, type: 'turn.ended', inputs: ['msg:om_1'], replied: false }],
+    );
+    assert.equal((await f.sessions.get(session)).status, 'idle');
+    assert.deepEqual(f.replies, [
+      ['a', 'oc_1', 'om_1', notice('Agent 已结束本轮处理，但没有发来回复。你可以在话题里追问处理结果。')],
+    ]);
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '请再查一次' });
+    await f.settle();
+    f.endTurn('a1', '检查通过');
+    await f.poll();
+    assert.deepEqual(f.replies.at(-1), ['a', 'oc_1', 'om_1', replyOf('检查通过')]);
   } finally {
     f.close();
   }
