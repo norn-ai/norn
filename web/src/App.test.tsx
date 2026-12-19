@@ -4,6 +4,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import type { ConsoleState, RuntimeStatus } from '../../server/console-state.ts';
 import type { Machine } from '../../machines/contracts.ts';
 import type { Skill } from '../../skill-platform/contracts.ts';
+import { topicExamples } from '../../testing/topic-examples.ts';
 import { App } from './App.tsx';
 import { assign } from './location.ts';
 import { base64, bodyOf, callsTo, deferred, reply, sampleState, stubFetch } from './test/fixtures.ts';
@@ -1284,6 +1285,185 @@ test('sessions page shows topic session status in list and detail and displays a
   expect(await within(detail()).findByText('这个会话没有对话记录')).toBeTruthy();
   expect(within(detail()).getByText('运行中').className).toBe('badge');
   expect(agentRowValue()).toBe('—');
+});
+
+test('sessions page keeps task status independent from session status', async () => {
+  const state = sampleState();
+  const endedExample = topicExamples.find((e) => e.topic.id === 'ended')!;
+  const sharedExample = topicExamples.find((e) => e.topic.id === 'first')!;
+  // An open session with an achieved task, and a closed session whose task is still open.
+  const closedWithOpenTask = {
+    topic: {
+      ...sharedExample.topic,
+      id: 'closed-open-task',
+      title: '会话已结束但任务进行中',
+      state: 'closed' as const,
+      status: undefined,
+      createdAt: endedExample.topic.createdAt - 1000,
+    },
+    detail: {
+      ...sharedExample.detail,
+      id: 'closed-open-task',
+      title: '会话已结束但任务进行中',
+      state: 'closed' as const,
+    },
+  };
+  state.topics = [endedExample.topic, closedWithOpenTask.topic];
+  stubFetch({
+    '/api/state': state,
+    '/api/topics/detail?id=ended': endedExample.detail,
+    '/api/topics/detail?id=closed-open-task': closedWithOpenTask.detail,
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await screen.findByRole('button', { name: '会话1' }));
+
+  const detail = () => document.querySelector<HTMLElement>('.md-detail')!;
+  const headerBadge = () => detail().querySelector<HTMLElement>('.md-detail-head .badge')!;
+  const taskBadge = () => detail().querySelector<HTMLElement>('.detail-task .badge')!;
+
+  // Open session with achieved task: session badge is 运行中, task badge is 已完成.
+  expect(await within(detail()).findByText('评审改动')).toBeTruthy();
+  expect(headerBadge().textContent).toBe('运行中');
+  expect(headerBadge().className).toBe('badge');
+  expect(taskBadge().textContent).toBe('已完成');
+  expect(taskBadge().className).toBe('badge');
+
+  // Switch to 全部 and open the closed session with an open task: session badge is 已结束, task badge is 进行中.
+  await user.click(screen.getByRole('button', { name: '全部' }));
+  await user.click(screen.getByRole('button', { name: /会话已结束但任务进行中/ }));
+  expect(await within(detail()).findByText('排查超时')).toBeTruthy();
+  expect(headerBadge().textContent).toBe('已结束');
+  expect(headerBadge().classList.contains('neutral')).toBe(true);
+  expect(taskBadge().textContent).toBe('进行中');
+  expect(taskBadge().classList.contains('warn')).toBe(true);
+});
+
+test('sessions page shows no task badge and creates no task when opening a topic without a task', async () => {
+  const state = sampleState();
+  const absent = topicExamples.find((e) => e.topic.id === 'absent')!;
+  const resident = topicExamples.find((e) => e.topic.id === 'resident')!;
+  state.topics = [absent.topic, resident.topic];
+  const fetch = stubFetch({
+    '/api/state': state,
+    '/api/topics/detail?id=absent': absent.detail,
+    '/api/topics/detail?id=resident': resident.detail,
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await screen.findByRole('button', { name: '会话2' }));
+
+  const detail = () => document.querySelector<HTMLElement>('.md-detail')!;
+  const taskSection = () => within(detail()).getByRole('heading', { level: 3, name: '任务' }).closest('section')!;
+
+  // Both topics without a task show 暂无任务记录 and render no task badge.
+  for (const title of ['未关联任务', '常驻 Agent']) {
+    await user.click(screen.getByRole('button', { name: new RegExp(title) }));
+    expect(await within(taskSection()).findByText('暂无任务记录')).toBeTruthy();
+    expect(taskSection().querySelector('.detail-task')).toBeNull();
+    expect(taskSection().querySelector('.badge')).toBeNull();
+  }
+
+  // Opening topic details only performs read-only GET requests (no POST body to create a task).
+  const writeCalls = fetch.mock.calls.filter(([, init]) => init?.body !== undefined);
+  expect(writeCalls).toEqual([]);
+});
+
+test('task goals and resident displays survive reloading state and detail', async () => {
+  const state = sampleState();
+  state.bindings = [
+    {
+      id: 'b1',
+      name: '示例私聊',
+      appId: 'app-1',
+      chatId: 'oc_chat1',
+      chatType: 'p2p',
+      requireMention: false,
+      enabled: true,
+      resident: { projectId: 'p-1', agentConfigId: 'c-1' },
+    },
+  ];
+  state.topics = topicExamples.map((e, i) => ({ ...e.topic, createdAt: e.topic.createdAt + i * 1000 }));
+  const detailRoutes = Object.fromEntries(topicExamples.map((e) => [`/api/topics/detail?id=${e.topic.id}`, e.detail]));
+  const fetch = stubFetch({ '/api/state': state, ...detailRoutes });
+  const user = userEvent.setup();
+
+  async function verifyDisplayed() {
+    await user.click(await screen.findByRole('button', { name: '会话5' }));
+    const detail = () => document.querySelector<HTMLElement>('.md-detail')!;
+    const itemByTitle = (title: string) =>
+      [...document.querySelectorAll<HTMLElement>('.md-items .md-item')].find(
+        (el) => el.querySelector('.md-item-title')?.textContent === title,
+      )!;
+    // Both topics sharing one task show the same goal, and the ended topic keeps its goal.
+    await user.click(itemByTitle('排查'));
+    expect(await within(detail()).findByText('排查超时')).toBeTruthy();
+    await user.click(itemByTitle('继续排查'));
+    expect(await within(detail()).findByText('排查超时')).toBeTruthy();
+    await user.click(itemByTitle('评审'));
+    expect(await within(detail()).findByText('评审改动')).toBeTruthy();
+    // Resident topic remains listed and opens cleanly.
+    await user.click(itemByTitle('常驻 Agent'));
+    expect(await within(detail()).findByText('暂无任务记录')).toBeTruthy();
+    // Direct chat binding keeps its resident indicator on the bindings page.
+    await user.click(nav('会话绑定'));
+    const bindingItem = screen.getByRole('button', { name: /示例私聊/ });
+    expect(within(bindingItem).getByText('常驻 Agent')).toBeTruthy();
+    expect(screen.getByText('由常驻 Agent 决定')).toBeTruthy();
+  }
+
+  const firstRender = render(<App />);
+  await verifyDisplayed();
+  const stateCallsBeforeReload = callsTo(fetch, '/api/state');
+  const detailCallsBeforeReload = callsTo(fetch, '/api/topics/detail?id=first');
+
+  // Simulate a full page reload by unmounting and remounting from scratch.
+  firstRender.unmount();
+  window.history.replaceState(null, '', '/');
+  render(<App />);
+  await verifyDisplayed();
+  expect(callsTo(fetch, '/api/state')).toBeGreaterThan(stateCallsBeforeReload);
+  expect(callsTo(fetch, '/api/topics/detail?id=first')).toBeGreaterThan(detailCallsBeforeReload);
+});
+
+test('sessions page renders all topic examples without plugin-private fields', async () => {
+  const privateFields = [
+    'taskId',
+    'endReport',
+    'proposal',
+    'ownerNotices',
+    'deliveryCards',
+    'cardCopies',
+    'cardsInOwnerChat',
+  ];
+  for (const { topic, detail } of topicExamples) {
+    for (const key of privateFields) {
+      expect(key in topic).toBe(false);
+      expect(key in detail).toBe(false);
+    }
+    expect(topic.resident === undefined || topic.resident === true).toBe(true);
+    expect('resident' in detail).toBe(false);
+  }
+
+  const state = sampleState();
+  state.topics = topicExamples.map((e, i) => ({ ...e.topic, createdAt: e.topic.createdAt + i * 1000 }));
+  const detailRoutes = Object.fromEntries(topicExamples.map((e) => [`/api/topics/detail?id=${e.topic.id}`, e.detail]));
+  stubFetch({ '/api/state': state, ...detailRoutes });
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await screen.findByRole('button', { name: '会话5' }));
+
+  const detail = () => document.querySelector<HTMLElement>('.md-detail')!;
+  const itemByTitle = (title: string) =>
+    [...document.querySelectorAll<HTMLElement>('.md-items .md-item')].find(
+      (el) => el.querySelector('.md-item-title')?.textContent === title,
+    )!;
+  for (const example of topicExamples) {
+    await user.click(itemByTitle(example.topic.title));
+    expect(await within(detail()).findByRole('heading', { level: 2, name: example.detail.title })).toBeTruthy();
+    expect(within(detail()).getByText('这个会话没有对话记录')).toBeTruthy();
+    expect(detail().querySelector('.card-error')).toBeNull();
+  }
 });
 
 test('skills master-detail toggles preload, deletes on-demand skills, reads and inline-edits SKILL.md, lists other files, and creates skills inline', async () => {

@@ -25,6 +25,7 @@ import {
   statusLabel,
   skillText,
   statusTone,
+  taskStatus,
 } from './model.ts';
 import type { ConsoleApp } from './model.ts';
 import { base64, sampleState } from './test/fixtures.ts';
@@ -98,6 +99,17 @@ test('session states and statuses share one badge rule for topics and asks', () 
     { tone: 'neutral', label: '已结束' },
     { tone: 'neutral', label: 'other' },
   ]);
+});
+
+test('taskStatus maps task states independently from sessionStatus', () => {
+  expect(['open', 'achieved', 'dropped', 'other'].map(taskStatus)).toEqual([
+    { tone: 'warn', label: '进行中' },
+    { tone: 'ok', label: '已完成' },
+    { tone: 'neutral', label: '不做了' },
+    { tone: 'neutral', label: 'other' },
+  ]);
+  expect(sessionStatus({ state: 'ready', status: 'idle' })).toEqual({ tone: 'ok', label: '运行中' });
+  expect(sessionStatus({ state: 'closed' })).toEqual({ tone: 'neutral', label: '已结束' });
 });
 
 test('the client connection of a machine is online, refused or offline, which is also what a machine without one shows', () => {
