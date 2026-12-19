@@ -557,10 +557,11 @@ export class Topics {
   async sendMessage(a: App, b: Binding, t: Topic, msg: Message, replyTo?: Consumer) {
     this.record(t, msg);
     const { text, seenUntil } = await this.promptOf(a, b, t, msg);
+    const id = messageInput(msg.messageId);
     try {
       await this.deps.sessions.send(
         t.session!,
-        { id: messageInput(msg.messageId), text },
+        { id, text },
         { intoRunningTurn: !msg.fromAsker, ...(replyTo && { replyTo }) },
       );
     } catch (e) {
@@ -574,8 +575,20 @@ export class Topics {
       return true;
     }
     this.store.log('消息投递', `${a.name} → ${b.name}：已交给 ${agentNameOf(t)}`);
+    // Scheduled prompts and messages from other agents also have message ids. Only a person in the thread expects a reply here.
+    if (msg.sender && !msg.sender.bot && !this.store.residents.has(t.id))
+      this.update(t, { awaitingReply: [...(t.awaitingReply ?? []), id] });
     if (seenUntil && seenUntil > (t.contextAt ?? t.createdAt)) this.update(t, { contextAt: seenUntil });
     if (this.store.residents.has(t.id)) await this.residentSessions.sent(t, msg.messageId);
+    return true;
+  }
+
+  // A turn that ended, failed or was stopped settles its own messages only. Queued messages still expect a reply.
+  settleReplies(t: Topic, inputs: string[]) {
+    if (!t.awaitingReply) return false;
+    const remaining = t.awaitingReply.filter((id) => !inputs.includes(id));
+    if (remaining.length === t.awaitingReply.length) return false;
+    this.update(t, { awaitingReply: remaining.length ? remaining : undefined });
     return true;
   }
 

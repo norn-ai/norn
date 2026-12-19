@@ -7,6 +7,7 @@ import {
   assert,
   daily,
   noImages,
+  notice,
   readyTopic,
   refOf,
   replyOf,
@@ -282,4 +283,48 @@ test('a queued message command sees the adopted task and cannot change the topic
   await change;
   assert.equal(await command, adopted);
   assert.equal(f.t.title, title);
+});
+
+test('a silent turn with two messages from people gets one notice even across a restart without COT support', async () => {
+  const f = await readyTopic({ cot: false });
+  try {
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '还有一件事' });
+    await f.settle();
+    await f.restart();
+    f.endTurn('a1');
+    await f.poll();
+    await f.poll();
+    await f.poll();
+    assert.deepEqual(
+      f.replies.map((r) => r[3]),
+      [notice('Agent 已结束本轮处理，但没有发来回复。你可以在话题里追问处理结果。')],
+    );
+    assert.deepEqual(taskView(f).outputs, []);
+  } finally {
+    f.close();
+  }
+});
+
+test('a silent turn after a stop, a task report or a scheduled prompt needs no reminder in the thread', async () => {
+  const f = await readyTopic();
+  try {
+    const finish = async () => {
+      f.endTurn('a1');
+      await f.poll();
+      await f.poll();
+    };
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '/stop' });
+    await f.settle();
+    await finish();
+    await f.send({ messageId: 'om_3', rootId: 'om_1', content: '不用继续了' });
+    await f.settle();
+    await f.sessions.end(f.t.session!, { achieved: false, summary: '已取消' });
+    await finish();
+    await f.topics.promptRun(f.t, { messageId: 'om_card', content: '写周报' });
+    await f.settle();
+    await finish();
+    assert.deepEqual(f.replies, []);
+  } finally {
+    f.close();
+  }
 });

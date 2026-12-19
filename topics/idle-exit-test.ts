@@ -72,6 +72,29 @@ test('an agent that has been idle for 2 hours is closed and the topic stays open
   }
 });
 
+test('a delayed first reply after idle suspension reaches the thread once without a no-reply notice', async () => {
+  const f = await idleFixture();
+  try {
+    await f.idleFor(2 * hour);
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
+    await f.settle();
+    const agent = f.agentOf('a2');
+    delete agent.replySeq;
+    f.endTurn('a2');
+    await f.poll();
+    await f.poll();
+    await f.poll();
+    agent.session = 's-1';
+    agent.replySeq = 1;
+    f.rt.replies.a2 = [{ seq: 1, text: '已修复' }];
+    await f.poll();
+    await f.poll();
+    assert.deepEqual(f.replies, [['a', 'oc_1', 'om_1', replyOf('已修复')]]);
+  } finally {
+    f.close();
+  }
+});
+
 test('the agent of a topic that Bridge started is closed for idleness only when nothing happens in 2 hours: what the agent does starts the time again', async () => {
   const f = await idleFixture();
   try {

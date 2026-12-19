@@ -84,6 +84,7 @@ test("a new topic starts its agent through the runtime of its machine, under the
       state: 'open',
       error: '',
       messageIds: ['om_1'],
+      awaitingReply: ['msg:om_1'],
       reactions: [],
       cards: [],
       cot: { cotId: 'c1', messageId: 'om_cot_1', origin: 'om_1', waiting: false },

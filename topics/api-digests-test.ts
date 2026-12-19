@@ -66,9 +66,11 @@ test('a digest for an open topic whose agent is free goes to the agent after the
       !/赵六|火山发文|接口已经改好|7300000000000000001/.test(JSON.stringify(f.replies)),
       'the thread names no sender, chat, text or message of the digest',
     );
+    // The first post was the notice for the unanswered opening message.
+    const origin = 'om_bot_2';
     assert.deepEqual(cotLog(f).slice(0, 2), [
-      ['create', 'om_bot_1'],
-      ['update', 'c2', ['RUN_STARTED', { threadId: 'om_1', runId: 'om_bot_1' }]],
+      ['create', origin],
+      ['update', 'c2', ['RUN_STARTED', { threadId: 'om_1', runId: origin }]],
     ]);
     assert.ok(!JSON.stringify(f.store.data.logs).includes('赵六'), 'the logs hold no text of a digest');
     await endTurnWithoutReply(f, 'a1');

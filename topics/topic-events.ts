@@ -77,12 +77,20 @@ export class TopicEvents {
         return topics.cot.waiting(t, t.cards.length > 0);
       case 'stuck':
         return this.#stuck(t, event.reason);
-      case 'turn.ended':
+      case 'turn.ended': {
         await topics.cot.done(t);
         await this.#dropReactions(t, event.inputs);
-        await this.#finish(t);
+        const expected = topics.settleReplies(t, event.inputs);
+        const reported = await this.#finish(t);
         if (this.#store.residents.has(t.id)) await topics.residentSessions.turnEnded(t, event.inputs);
+        else if (expected && !event.replied && !reported && !topics.draftsWaiting(t)) {
+          // A handoff or another input may already be continuing the work when the thread reads this event.
+          const state = await this.#sessionOf(event.session);
+          if (state?.status === 'idle' && !state.queued.length)
+            await topics.notify(t, 'Agent 已结束本轮处理，但没有发来回复。你可以在话题里追问处理结果。');
+        }
         return;
+      }
       case 'failed':
         if (event.reason === 'exited') await this.#finish(t);
         return this.#failed(t, event.inputs, event.reason);
@@ -231,6 +239,7 @@ export class TopicEvents {
   // agent left shows that it failed, and the thread hears why for the messages of people. Inputs that fail because the session closed are
   // the topic's end, which says it.
   async #failed(t: Topic, inputs: string[], reason: keyof typeof failureWords) {
+    this.#topics.settleReplies(t, inputs);
     this.#topics.inputsFailed(t, inputs, reason);
     await this.#dropReactions(t, inputs);
     if (reason === 'exited') await this.#topics.cot.closeError(t, failureWords.exited);
@@ -249,17 +258,18 @@ export class TopicEvents {
   // open, and the thread says why.
   async #finish(t: Topic) {
     const report = this.#store.links.takeReport(t.id);
-    if (!report) return;
+    if (!report) return false;
 
     const tasks = this.#topics.tasks;
     const task = this.#topics.task(t);
-    if (tasks.get(task).state !== 'open') return;
+    if (tasks.get(task).state !== 'open') return true;
     try {
       tasks.end(task, report.achieved ? 'achieved' : 'dropped', report.summary);
     } catch (e) {
       this.#store.log('话题任务', `${agentNameOf(t)}：任务没有结束，${brief(e)}`, 'error');
       await this.#topics.notify(t, `任务没有结束：${brief(e)}`);
     }
+    return true;
   }
 
   // The session of topic t closed, other than by the topic itself: an adopted agent went, and the topic ends with its notice; any other

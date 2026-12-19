@@ -449,10 +449,11 @@ export class Lifecycle {
   // an interrupt can open a menu of the agent (Claude's rewind). Never rejects.
   async stop(t: Topic) {
     try {
-      const status = await this.#topics.statusOf(t);
-      if (!status || !['working', 'waiting', 'stuck'].includes(status))
+      const state = await this.#deps.sessions.get(t.session!);
+      if (!['working', 'waiting', 'stuck'].includes(state.status))
         return await this.#topics.notify(t, 'Agent 当前空闲，无需停止');
       await this.#deps.sessions.interrupt(t.session!);
+      this.#topics.settleReplies(t, state.current);
     } catch (e) {
       this.#store.log('话题停止', `${agentNameOf(t)}：未能停止，${brief(e)}`, 'error');
       return await this.#topics.notify(t, '未能停止 Agent，请稍后重试');

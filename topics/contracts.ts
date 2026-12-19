@@ -55,6 +55,8 @@ export type Topic = {
   state: 'choosing' | 'starting' | 'open' | 'failed' | 'closed';
   error: string;
   messageIds: string[];
+  // Session inputs from people still expecting a reply in the thread, including those joined to a running turn.
+  awaitingReply?: string[];
   reactions: Reaction[];
   cards: RequestCard[];
   createdAt: number;

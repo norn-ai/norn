@@ -677,7 +677,10 @@ test('an agent that works or sits idle never gets the notice for an agent blocke
       await f.poll();
       await f.poll();
     }
-    assert.deepEqual(f.replies, []);
+    assert.deepEqual(
+      f.replies.map((r) => r[3]),
+      [notice('Agent 已结束本轮处理，但没有发来回复。你可以在话题里追问处理结果。')],
+    );
   } finally {
     f.close();
   }
