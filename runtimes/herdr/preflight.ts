@@ -15,7 +15,7 @@ function activeSources(info: Record<string, unknown>, kind: string) {
 }
 
 // Interactive Claude and agy publish progress from files. Their turn boundary
-// comes from status signals, so these four negative declarations are expected.
+// still comes from polling in 6A. Herdr has not connected status to a final read.
 const terminalEvidence = ['final', 'complete', 'cancel', 'tools'];
 function progressMode(kind: Kind, item: Record<string, unknown>) {
   return (
@@ -99,6 +99,22 @@ export function assess(machine: string, session: string, info: unknown) {
     kinds[kind] = integration.missing;
     if (integration.progressOnly && !integration.missing.length) progressOnly.push(kind);
   }
+  // A declaration can qualify for the cutover without any registered stream.
+  // Surface the limits of that evidence independently of capability failures.
+  const uncheckedStreams = agentKinds.flatMap((kind) =>
+    activeSources(data, kind)
+      .filter((feed) => pending(feed.paused))
+      .map((feed) => ({
+        kind,
+        terminal: feed.terminal_id,
+        session: feed.session_id,
+        generation: feed.generation,
+        reason: feed.paused,
+      })),
+  );
+  const declarationOnly = agentKinds.filter(
+    (kind) => !kinds[kind].length && !activeSources(data, kind).some((feed) => !feed.paused),
+  );
   const status =
     data.generation === 1
       ? 'first'
@@ -114,6 +130,12 @@ export function assess(machine: string, session: string, info: unknown) {
     missing,
     kinds,
     progressOnly,
+    uncheckedStreams,
+    declarationOnly,
+    unverified:
+      uncheckedStreams.length || declarationOnly.length
+        ? '待核验的流和仅有声明的种类均未验证实际文件读取。'
+        : undefined,
     registered: Array.isArray(registered) ? registered.filter(named).sort() : [],
     info,
   };

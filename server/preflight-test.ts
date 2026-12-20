@@ -454,6 +454,7 @@ test('inventory binds the snapshot and registered stream to the migration counts
   const result = check();
   assert.notEqual(changed.digest, result.digest);
   const [row] = result.inventory;
+  assert.ok(row.unverified);
   assert.match(row.evidence!, /^[a-f0-9]{64}$/);
   assert.deepEqual(result.inventory, [
     {
@@ -463,6 +464,9 @@ test('inventory binds the snapshot and registered stream to the migration counts
       sources: { i: 'p' },
       registered: ['t'],
       unmatched: [],
+      uncheckedStreams: [],
+      declarationOnly: ['claude', 'agy'],
+      unverified: row.unverified,
       cursor: '9',
       max: 9,
       processes: 1,
@@ -477,6 +481,8 @@ test('inventory binds the snapshot and registered stream to the migration counts
   assert.equal(unregistered.allowed, true);
   assert.deepEqual(unregistered.inventory[0].registered, []);
   assert.deepEqual(unregistered.inventory[0].unmatched, ['p']);
+  assert.ok(unregistered.inventory[0].unverified);
+  assert.deepEqual(unregistered.inventory[0].declarationOnly, ['claude', 'codex', 'agy']);
 });
 
 test('common capabilities and stream generations must be proved independently', () => {
@@ -533,7 +539,15 @@ test('checking terminal ownership or waiting for metadata is not an integration 
     const data = info();
     const report = assess('m', 'work', { ...data, active: [{ ...data.active[0], instance: null, paused }] });
     assert.equal(report.status, 'ready');
-    assert.equal(checkSnapshot(dir, [report]).allowed, true);
+    const result = checkSnapshot(dir, [report]);
+    assert.equal(result.allowed, true);
+    assert.deepEqual(report.uncheckedStreams, [
+      { kind: 'codex', terminal: 't', session: 'conversation', generation: 'stream', reason: paused },
+    ]);
+    assert.deepEqual(result.inventory[0].uncheckedStreams, report.uncheckedStreams);
+    assert.deepEqual(result.inventory[0].unmatched, ['p']);
+    assert.ok(report.unverified);
+    assert.ok(result.inventory[0].unverified);
   }
 });
 
@@ -587,5 +601,22 @@ test('pending starts, active asks, schedules and resident handoffs block a froze
   ] as const) {
     fs.writeFileSync(file, JSON.stringify({ ...state, [key]: [value] }));
     assert.ok(checkSnapshot(dir, [assess('m', 'work', info())]).blockers.includes(reason), key);
+  }
+});
+
+test('progress mode requires interactive Claude or agy with the documented settlement gap', () => {
+  const data = info();
+  for (const [kind, fields] of [
+    ['claude', { mode: 'batch' }],
+    ['agy', { complete_paused: 'other' }],
+    ['codex', {}],
+  ] as const) {
+    const result = assess('m', 'work', {
+      ...data,
+      integrations: { ...data.integrations, [kind]: { ...data.integrations.claude, ...fields } },
+    });
+    assert.equal(result.status, 'partial', kind);
+    assert.equal(result.progressOnly.includes(kind), false);
+    assert.ok(result.kinds[kind].includes('complete'));
   }
 });

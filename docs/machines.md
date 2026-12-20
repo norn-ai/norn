@@ -267,10 +267,16 @@ token 是 32 字节随机数的 base64url，状态文件里的机器只保存它
 | unsupported | 运行中的服务不接受查询方法 |
 | first | 第一代，尚不能持久接收、连续重放、确认和热交接 |
 | partial | 第二代仍有公共缺项或某类集成未通过 |
-| ready | 公共检查与三类集成检查都通过 |
+| ready | 服务和三类集成符合预检要求，实际读取的核验范围见下文 |
 
-`unreachable` 表示无法取得回答，恢复连接后重查。`invalid` 表示响应或协议代次无法识别。检查包括文件归属依据 `owner_evidence`、公开性、标识、阶段、完成和取消证据、工具结果及请求支持范围。允许 `answerable` 为空。交互式 Claude 和 agy 从文件读取公开进展，轮末由已有状态信号判定。符合该模式的集成列在 `progressOnly`，不会因缺少文件中的完成、取消或工具证据而被停用。Codex 仍需这些证据。在 `failures` 中按终端查看失败原因和恢复方式。
+`unreachable` 表示无法取得回答，恢复连接后重查。`invalid` 表示响应或协议代次无法识别。检查包括文件归属依据 `owner_evidence`、公开性、标识、阶段、完成和取消证据、工具结果及请求支持范围。允许 `answerable` 为空。第一轮 Herdr 中，交互式 Claude 和 agy 只从文件产出公开进展，没有轮末完成证据。`complete_paused` 表示状态信号尚未接入轮末文件补读。6A 的 norn 仍由原轮询按已有状态信号判断轮末，6B 才会接入文件补读。符合进展模式的集成列在 `progressOnly`，不会因缺少文件中的完成、取消或工具证据而被停用。Codex 仍需这些证据。在 `failures` 中按终端查看失败原因和恢复方式。
 
 Herdr 默认不读取任何 pane。预检只查询，绝不调用 `agent.events.register` 或 `agent.events.unregister`。未登记终端不影响集成判断，`active[].cli_version` 可以为空，仅用于诊断。预检不要求提前登记。`registered` 列出已登记的终端，`checking` 和 `awaiting_metadata` 表示仍在核验，不算缺项。第一代热交接后登记失效。6B 开始消费时由客户端登记，并核对返回的终端标识和流代次 `generation`。流代次与服务代次不同。等待 `retiring` 补读结束，`exited` 中的历史本身不阻止切换。
+
+`ready` 只表示通过此次只读检查。6A 不自行打开记录文件，也不验证实际订阅。报告中的 `unverified` 会提示哪些范围还未验证实际读取。
+
+- `declarationOnly` 列出只有能力声明、没有已核验活动流的 CLI 种类。
+- `uncheckedStreams` 按种类列出仍在 `checking` 或 `awaiting_metadata` 的流，附终端、对话、流代次和原因。即使服务没有报告失败，也不能据此确认读到了文件。可稍后重查，若长期停留在同一状态，检查对应 CLI 的格式和归属。
+- 控制面清单的 `unmatched` 列出未匹配到活动实例的进程。已匹配的 `sources` 只是种类和对话 ID 的对应关系，不能代替终端身份核验。
 
 第一代按 Herdr 草稿读取。第二代目前只用替身验证，约定 `generation=2`，`replay_range` 为首尾序号组成的数组，空日志可为 `null`，`ready` 表示服务级就绪，集成按种类独立评估。正式切换前须核对第二代接口和实际订阅握手。此命令不建立订阅。

@@ -192,6 +192,12 @@ from runtime_processes p where p.machine in (select value from json_each(?))`,
       sources: Object.fromEntries(sources),
       registered: report?.registered ?? [],
       unmatched: unmatched.sort(),
+      uncheckedStreams: report?.uncheckedStreams ?? [],
+      declarationOnly: report?.declarationOnly ?? [],
+      unverified:
+        report?.unverified || unmatched.length
+          ? '未匹配的进程、待核验的流和仅有声明的种类均未验证实际文件读取。'
+          : undefined,
       cursor,
       max,
       processes: rows.length,
