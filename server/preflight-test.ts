@@ -373,22 +373,68 @@ test('unsupported official servers and malformed or mismatched responses are dis
   }
 });
 
-test('removed machines retain historical cursors, processes and events without blocking sealing', (t) => {
+function removedMachine(t: test.TestContext) {
   const { dir, sessions, db } = snapshot(t);
-  sessions.setRuntimeCursor('removed', '17');
-  const check = () => checkSnapshot(dir, [assess('m', 'work', info())]);
+  db.exec("update runtime_processes set machine='gone'; update sessions set machine='gone'");
+  return { sessions, db, check: () => checkSnapshot(dir, [assess('m', 'work', info())]) };
+}
+
+test('removed machines retain only settled history without blocking sealing, even without a cursor', (t) => {
+  const { db, sessions, check } = removedMachine(t);
+  db.exec(`insert into runtime_events(machine,process,at,type,body) values('gone','p',1,'started','{}');
+update runtime_processes set state='exited';update sessions set closed_at=1;
+insert into runtime_deliveries values('p','old','delivered'),('p','unknown','unknown')`);
   assert.equal(check().allowed, true);
-  assert.deepEqual(check().historicalCursors, [{ machine: 'removed', cursor: '17' }]);
-  assert.equal(sessions.runtimeCursor('removed'), '17');
-  db.exec("insert into runtime_events(machine,process,at,type,body) values('removed','old',1,'started','{}')");
-  db.exec("update runtime_processes set machine='removed'; update sessions set machine='removed'");
-  for (const state of ['live', 'starting', 'exited']) {
+  sessions.setRuntimeCursor('gone', '17');
+  const result = check();
+  assert.deepEqual(result.blockers, []);
+  assert.deepEqual(result.historicalCursors, [{ machine: 'gone', cursor: '17' }]);
+  assert.deepEqual(result.historicalRuntime, [{ machine: 'gone', processes: 1, events: 1 }]);
+  assert.equal(result.inventory[0].processes, 0);
+  assert.equal(sessions.runtimeCursor('gone'), '17');
+});
+
+test('removed machines cannot abandon open or closing sessions even without a process', (t) => {
+  const { db, check } = removedMachine(t);
+  db.exec(
+    "delete from runtime_processes;update sessions set process=null;insert into session_inputs(session,id,state,at) values('s','i','queued',1)",
+  );
+  assert.equal(check().allowed, false);
+  assert.deepEqual(check().blockers, ['removed:gone:session:s:open']);
+  db.exec('update sessions set closing=1,closed_at=1');
+  assert.ok(check().blockers.includes('removed:gone:session:s:closing'));
+});
+
+test('removed machines identify all live process owners and block orphaned starts', (t) => {
+  const { db, check } = removedMachine(t);
+  const result = check();
+  assert.equal(result.allowed, false);
+  assert.ok(result.blockers.includes('removed:gone:session:s:open'));
+  assert.ok(result.blockers.includes('removed:gone:process:p:live:session:s'));
+  assert.deepEqual(result.historicalRuntime, []);
+  db.exec(`insert into sessions(id,machine,process,created_at,data) select 'other',machine,process,1,data from sessions;
+update runtime_processes set data=json_set(data,'$.kind','unknown','$.requests',json('[1]'),'$.turn',json('{}'))`);
+  for (const id of ['s', 'other']) assert.ok(check().blockers.includes('removed:gone:process:p:live:session:' + id));
+  db.exec('delete from sessions');
+  for (const state of ['starting', 'live']) {
     db.prepare('update runtime_processes set state=?').run(state);
-    const result = check();
-    assert.deepEqual(result.blockers, []);
-    assert.deepEqual(result.historicalRuntime, [{ machine: 'removed', processes: 1, events: 1 }]);
-    assert.equal(result.inventory[0].processes, 0);
+    assert.deepEqual(check().blockers, ['removed:gone:process:p:' + state]);
   }
+});
+
+test('undelivered inputs on removed machines block even after exit and name the session', (t) => {
+  const { db, check } = removedMachine(t);
+  db.exec(
+    "update runtime_processes set state='exited';update sessions set closed_at=1;insert into runtime_deliveries values('p','i','pending')",
+  );
+  for (const state of ['pending', 'sending']) {
+    db.prepare('update runtime_deliveries set state=?').run(state);
+    const result = check();
+    assert.equal(result.allowed, false);
+    assert.deepEqual(result.blockers, ['removed:gone:delivery:p:i:' + state + ':session:s']);
+  }
+  db.exec('delete from sessions');
+  assert.deepEqual(check().blockers, ['removed:gone:delivery:p:i:sending']);
 });
 
 test('inventory binds the snapshot and registered stream to the migration counts', (t) => {

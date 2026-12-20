@@ -31,7 +31,7 @@ export function checkSnapshot(dir: string, reports: Report[]) {
     const historicalRuntime = db
       .prepare(
         `select machine,sum(processes) processes,sum(events) events from (
-      select machine,count(*) processes,0 events from runtime_processes group by machine
+      select machine,count(*) processes,0 events from runtime_processes where state='exited' group by machine
       union all select machine,0,count(*) from runtime_events group by machine
     ) group by machine order by machine`,
       )
@@ -72,10 +72,12 @@ or json_extract(data,'$.renew') is not null`,
   );
   blockIf('input', "select 1 from session_inputs where state in ('current','delivering')");
   blockIf('send', "select 1 from deliveries where state in ('sending','awaiting')");
+  checkRemovedWork(db, currentMachines, blockers);
+  // Keep the ordinary delivery blocker for current machines and orphaned keys.
   blockIf(
     'delivery',
     `select 1 from runtime_deliveries d left join runtime_processes p using(process)
-where p.process is null or (p.machine in (select value from json_each(?)) and d.state not in ('delivered','unknown'))`,
+where p.process is null or (p.machine in (select value from json_each(?)) and ${unsettledDelivery})`,
     currentMachines,
   );
   blockIf(
@@ -97,6 +99,42 @@ and e.seq>coalesce(c.seq,0) and e.type in (select value from json_each(s.types))
   );
   if (db.prepare("select 1 from sqlite_schema where name='api_runs'").get())
     blockIf('api_runs', "select 1 from api_runs where state in ('starting','running') or releasing=1");
+}
+
+// Only settled delivery keys can be archived. Removing a machine does not
+// close sessions or prove that the last input reached its process.
+const unsettledDelivery = "d.state not in ('delivered','unknown')";
+function checkRemovedWork(db: DatabaseSync, currentMachines: string, blockers: string[]) {
+  const sessions = db
+    .prepare(
+      `select machine,id,closing from sessions
+    where (closed_at is null or closing=1) and machine not in (select value from json_each(?))
+    order by machine,id`,
+    )
+    .all(currentMachines);
+  for (const s of sessions) blockers.push(`removed:${s.machine}:session:${s.id}:${s.closing ? 'closing' : 'open'}`);
+
+  // Report every owner of a shared process and retain the process ID even
+  // when there is no longer a session to identify it.
+  const work = db
+    .prepare(
+      `with removed as (
+    select machine,process,state from runtime_processes where machine not in (select value from json_each(?))
+  ), unfinished as (
+    select machine,process,state,null as input from removed where state!='exited'
+    union all
+    select p.machine,p.process,d.state,d.input from removed p join runtime_deliveries d using(process)
+    where ${unsettledDelivery}
+  )
+  select w.*,s.id as session from unfinished w left join sessions s using(machine,process)
+  order by w.machine,w.process,w.input,s.id`,
+    )
+    .all(currentMachines);
+  for (const row of work) {
+    const item = row.input === null ? `process:${row.process}` : `delivery:${row.process}:${row.input}`;
+    const owner = row.session === null ? '' : `:session:${row.session}`;
+    blockers.push(`removed:${row.machine}:${item}:${row.state}${owner}`);
+  }
 }
 
 // Historical processes still carry delivery keys. A missing integration can
