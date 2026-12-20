@@ -14,20 +14,37 @@ function activeSources(info: Record<string, unknown>, kind: string) {
   return active.filter(isRecord).filter((feed) => feed.cli === kind && registered.includes(feed.terminal_id));
 }
 
+// Interactive Claude and agy publish progress from files. Their turn boundary
+// comes from status signals, so these four negative declarations are expected.
+const terminalEvidence = ['final', 'complete', 'cancel', 'tools'];
+function progressMode(kind: Kind, item: Record<string, unknown>) {
+  return (
+    kind !== 'codex' &&
+    item.mode === 'interactive' &&
+    item.progress === true &&
+    item.complete_paused === 'status_evidence_and_transcript_drain_pending' &&
+    terminalEvidence.every((key) => item[key] === false)
+  );
+}
+const pending = (paused: unknown) => paused === 'checking' || paused === 'awaiting_metadata';
+
 // Only the service behind this session can say which integrations are loaded.
 // Empty answerable lists and missing tool start times are legitimate for some CLIs.
-function integrationMissing(info: Record<string, unknown>, kind: Kind) {
+function integrationStatus(info: Record<string, unknown>, kind: Kind) {
   const integrations = info.integrations;
   const item = isRecord(integrations) ? integrations[kind] : undefined;
-  if (!isRecord(item)) return ['integration'];
+  if (!isRecord(item)) return { missing: ['integration'], progressOnly: false };
   const missing: string[] = [];
   for (const key of ['format', 'owner_evidence']) if (!named(item[key])) missing.push(key);
   for (const key of ['ownership', 'public_messages']) if (item[key] !== true) missing.push(key);
-  for (const key of ['identity', 'progress', 'final', 'complete', 'cancel', 'tools'])
-    if (!(key === 'progress' && item[key] === true) && !evidence(item[key])) missing.push(key);
+  if (!evidence(item.identity)) missing.push('identity');
+  if (item.progress !== true && !evidence(item.progress)) missing.push('progress');
+  const progressOnly = progressMode(kind, item);
+  if (!progressOnly) {
+    for (const key of terminalEvidence) if (!evidence(item[key])) missing.push(key);
+    if (item.complete_paused) missing.push(String(item.complete_paused));
+  }
   if (!Array.isArray(item.answerable) || !item.answerable.every(named)) missing.push('answerable');
-  if (item.paused) missing.push(String(item.paused));
-  if (item.complete_paused) missing.push(String(item.complete_paused));
   if (!Array.isArray(item.failures)) missing.push('failures');
   else
     for (const failure of item.failures) {
@@ -36,10 +53,11 @@ function integrationMissing(info: Record<string, unknown>, kind: Kind) {
         missing.push(failure.reason);
     }
   for (const feed of activeSources(info, kind)) {
+    if (pending(feed.paused)) continue;
     if (feed.paused) missing.push(String(feed.paused));
     if (!named(feed.instance) || !named(feed.session_id) || !named(feed.generation)) missing.push('active');
   }
-  return [...new Set(missing)];
+  return { missing: [...new Set(missing)], progressOnly };
 }
 
 export function assess(machine: string, session: string, info: unknown) {
@@ -74,10 +92,13 @@ export function assess(machine: string, session: string, info: unknown) {
   )
     missing.push('active');
   if (!Array.isArray(data.retiring) || data.retiring.length) missing.push('retiring');
-  const kinds = Object.fromEntries(agentKinds.map((kind) => [kind, integrationMissing(data, kind)])) as Record<
-    Kind,
-    string[]
-  >;
+  const kinds = {} as Record<Kind, string[]>;
+  const progressOnly: Kind[] = [];
+  for (const kind of agentKinds) {
+    const integration = integrationStatus(data, kind);
+    kinds[kind] = integration.missing;
+    if (integration.progressOnly && !integration.missing.length) progressOnly.push(kind);
+  }
   const status =
     data.generation === 1
       ? 'first'
@@ -86,14 +107,70 @@ export function assess(machine: string, session: string, info: unknown) {
         : missing.length || agentKinds.some((k) => kinds[k].length)
           ? 'partial'
           : 'ready';
-  return { machine, session, status, missing, kinds, info };
+  return {
+    machine,
+    session,
+    status,
+    missing,
+    kinds,
+    progressOnly,
+    registered: Array.isArray(registered) ? registered.filter(named).sort() : [],
+    info,
+  };
 }
 
-export function sourceInstance(report: Report, kind: string, conversation: string) {
-  const info = report.info;
-  if (!isRecord(info)) return;
-  const feeds = activeSources(info, kind).filter((feed) => feed.session_id === conversation);
-  if (feeds.length === 1 && named(feeds[0].instance)) return feeds[0].instance;
+// Herdr terminal IDs are opaque and cannot be inferred from pane references.
+// A conversation match is diagnostic. Only conflicting matches block sealing.
+export function sourceInstances(report: Report, kind: string, conversation: string) {
+  if (!isRecord(report.info)) return [];
+  return activeSources(report.info, kind)
+    .filter((feed) => feed.session_id === conversation && !pending(feed.paused))
+    .map((feed) => feed.instance)
+    .filter(named);
+}
+
+// Cache size, log positions and the order of maps and sets vary between reads.
+// Bind the digest to service, capabilities and source identities only.
+export function reportEvidence(report: Report) {
+  const info = isRecord(report.info) ? report.info : {};
+  const bindings = agentKinds
+    .flatMap((kind) =>
+      activeSources(info, kind).map((feed) =>
+        JSON.stringify([kind, feed.terminal_id, feed.session_id, feed.instance, feed.generation]),
+      ),
+    )
+    .sort();
+  const capabilities = agentKinds.map((kind) => {
+    const item = isRecord(info.integrations) ? info.integrations[kind] : null;
+    return [
+      kind,
+      [...report.kinds[kind]].sort(),
+      isRecord(item)
+        ? Object.keys(item)
+            .sort()
+            .map((key) => [
+              key,
+              key === 'failures' && Array.isArray(item.failures)
+                ? item.failures
+                    .filter(isRecord)
+                    .map((f) => JSON.stringify([f.terminal_id, f.reason, f.recovery]))
+                    .sort()
+                : item[key],
+            ])
+        : null,
+    ];
+  });
+  return JSON.stringify([
+    report.machine,
+    report.session,
+    info.server_instance,
+    info.generation,
+    info.log_id,
+    report.missing,
+    capabilities,
+    report.registered,
+    bindings,
+  ]);
 }
 
 export type Report = ReturnType<typeof assess>;

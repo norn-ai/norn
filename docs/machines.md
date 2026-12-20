@@ -269,8 +269,8 @@ token 是 32 字节随机数的 base64url，状态文件里的机器只保存它
 | partial | 第二代仍有公共缺项或某类集成未通过 |
 | ready | 公共检查与三类集成检查都通过 |
 
-`unreachable` 表示无法取得回答，恢复连接后重查。`invalid` 表示响应或协议代次无法识别。检查包括文件归属依据 `owner_evidence`、公开性、标识、阶段、完成和取消证据、工具结果及请求支持范围。允许 `answerable` 为空。Claude 和 agy 能发布进展并不代表能判定完成，缺少完成证据时查看 `complete_paused`。在 `failures` 中按终端查看失败原因和恢复方式。
+`unreachable` 表示无法取得回答，恢复连接后重查。`invalid` 表示响应或协议代次无法识别。检查包括文件归属依据 `owner_evidence`、公开性、标识、阶段、完成和取消证据、工具结果及请求支持范围。允许 `answerable` 为空。交互式 Claude 和 agy 从文件读取公开进展，轮末由已有状态信号判定。符合该模式的集成列在 `progressOnly`，不会因缺少文件中的完成、取消或工具证据而被停用。Codex 仍需这些证据。在 `failures` 中按终端查看失败原因和恢复方式。
 
-Herdr 默认不读取任何 pane。预检只查询，绝不调用 `agent.events.register` 或 `agent.events.unregister`。未登记终端不影响集成判断，`active[].cli_version` 可以为空，仅用于诊断。封存前每个存量活进程须有唯一的已登记活动来源，核对终端、对话、实例和流的 `generation`。流代次与服务代次不同。第一代热交接后登记失效，需要重新登记并复查。等待 `retiring` 补读结束，`exited` 中的历史本身不阻止切换。
+Herdr 默认不读取任何 pane。预检只查询，绝不调用 `agent.events.register` 或 `agent.events.unregister`。未登记终端不影响集成判断，`active[].cli_version` 可以为空，仅用于诊断。预检不要求提前登记。`registered` 列出已登记的终端，`checking` 和 `awaiting_metadata` 表示仍在核验，不算缺项。第一代热交接后登记失效。6B 开始消费时由客户端登记，并核对返回的终端标识和流代次 `generation`。流代次与服务代次不同。等待 `retiring` 补读结束，`exited` 中的历史本身不阻止切换。
 
 第一代按 Herdr 草稿读取。第二代目前只用替身验证，约定 `generation=2`，`replay_range` 为首尾序号组成的数组，空日志可为 `null`，`ready` 表示服务级就绪，集成按种类独立评估。正式切换前须核对第二代接口和实际订阅握手。此命令不建立订阅。

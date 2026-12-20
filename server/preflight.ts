@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { agentKinds } from '../machines/contracts.ts';
 import type { Kind } from '../machines/contracts.ts';
-import { assess, sourceInstance } from '../runtimes/herdr/preflight.ts';
+import { assess, sourceInstances, reportEvidence } from '../runtimes/herdr/preflight.ts';
 import type { Report } from '../runtimes/herdr/preflight.ts';
 import { refuseOlderState } from './migration.ts';
 import type { State } from './storage.ts';
@@ -28,6 +28,16 @@ export function checkSnapshot(dir: string, reports: Report[]) {
       byMachine.set(machine, assess(machine, session, info));
     }
     checkIdle(state, db, blockers);
+    const historicalRuntime = db
+      .prepare(
+        `select machine,sum(processes) processes,sum(events) events from (
+      select machine,count(*) processes,0 events from runtime_processes group by machine
+      union all select machine,0,count(*) from runtime_events group by machine
+    ) group by machine order by machine`,
+      )
+      .all()
+      .filter((row) => !machines.has(String(row.machine)))
+      .map(({ machine, processes, events }) => ({ machine, processes, events }));
     const historicalCursors = db
       .prepare('select machine,cursor from session_runtime_cursors order by machine')
       .all()
@@ -35,7 +45,7 @@ export function checkSnapshot(dir: string, reports: Report[]) {
       .map(({ machine, cursor }) => ({ machine, cursor }));
     const inventory = checkMachines(db, machines, byMachine, blockers, disabled);
     const digest = snapshotDigest(json, file);
-    return { allowed: !blockers.length, blockers, disabled, inventory, historicalCursors, digest };
+    return { allowed: !blockers.length, blockers, disabled, inventory, historicalCursors, historicalRuntime, digest };
   } finally {
     db.close();
   }
@@ -50,8 +60,9 @@ function checkIdle(state: State, db: DatabaseSync, blockers: string[]) {
     blockers.push('starting or active');
   if (state.residentSessions.some(({ resident: r }) => r.handoffInput || r.handingOff || r.handoffRequestedAt != null))
     blockers.push('handoff');
-  function blockIf(name: string, sql: string) {
-    if (db.prepare(sql + ' limit 1').get()) blockers.push(name);
+  const currentMachines = JSON.stringify(state.machines.map((m) => m.id));
+  function blockIf(name: string, sql: string, ...params: string[]) {
+    if (db.prepare(sql + ' limit 1').get(...params)) blockers.push(name);
   }
   blockIf(
     'session',
@@ -64,12 +75,14 @@ or json_extract(data,'$.renew') is not null`,
   blockIf(
     'delivery',
     `select 1 from runtime_deliveries d left join runtime_processes p using(process)
-where p.process is null or d.state not in ('delivered','unknown')`,
+where p.process is null or (p.machine in (select value from json_each(?)) and d.state not in ('delivered','unknown'))`,
+    currentMachines,
   );
   blockIf(
     'owner',
     `select 1 from sessions s left join runtime_processes p using(process)
-where s.process is not null and (s.closed_at is not null or p.process is null or p.machine!=s.machine or p.state!='live')`,
+where s.machine in (select value from json_each(?)) and s.process is not null and (s.closed_at is not null or p.process is null or p.machine!=s.machine or p.state!='live')`,
+    currentMachines,
   );
   blockIf(
     'reply',
@@ -100,27 +113,25 @@ function checkMachines(
       `select p.machine,p.process,p.state,p.ref,json_extract(p.data,'$.kind') kind,
 json_extract(p.data,'$.resume') resume,json_array_length(p.data,'$.requests') requests,json_extract(p.data,'$.turn') turn,
 (select count(*) from sessions s where s.process=p.process and s.machine=p.machine) owners
-from runtime_processes p`,
+from runtime_processes p where p.machine in (select value from json_each(?))`,
     )
-    .all();
+    .all(JSON.stringify([...machines]));
   for (const p of processes) {
-    const id = String(p.machine);
-    if (!machines.has(id) || !agentKinds.some((k) => k === p.kind)) blockers.push('unclassified:' + p.process);
+    if (!agentKinds.some((k) => k === p.kind)) blockers.push('unclassified:' + p.process);
     if (p.state !== 'exited' && (p.state !== 'live' || !p.ref || p.owners !== 1 || p.requests !== 0 || p.turn !== null))
       blockers.push('process:' + p.process);
   }
-  for (const row of db.prepare('select distinct machine from runtime_events').all())
-    if (!machines.has(String(row.machine))) blockers.push('unknown:' + row.machine);
-
   return Array.from(machines, (machine) => {
     const report = byMachine.get(machine);
     const rows = processes.filter((p) => p.machine === machine);
     const sources = new Map<string, string>();
+    const unmatched: string[] = [];
     for (const p of rows) {
       if (p.state !== 'live') continue;
-      const instance = report && typeof p.resume === 'string' && sourceInstance(report, String(p.kind), p.resume);
-      if (!instance || sources.has(instance)) blockers.push('source:' + p.process);
-      else sources.set(instance, String(p.process));
+      const instances = report && typeof p.resume === 'string' ? sourceInstances(report, String(p.kind), p.resume) : [];
+      if (!instances.length) unmatched.push(String(p.process));
+      else if (instances.length > 1 || sources.has(instances[0])) blockers.push('source:' + p.process);
+      else sources.set(instances[0], String(p.process));
     }
     const cursor = db.prepare('select cursor from session_runtime_cursors where machine=?').get(machine)?.cursor ?? '0';
     const max = db.prepare('select coalesce(max(seq),0) seq from runtime_events where machine=?').get(machine)!.seq;
@@ -135,16 +146,14 @@ from runtime_processes p`,
     const deliveries = db
       .prepare('select count(*) n from runtime_deliveries join runtime_processes using(process) where machine=?')
       .get(machine)!.n;
-    const evidence = report
-      ? createHash('sha256')
-          .update(JSON.stringify([machine, report.session, report.info]))
-          .digest('hex')
-      : null;
+    const evidence = report ? createHash('sha256').update(reportEvidence(report)).digest('hex') : null;
     return {
       machine,
       session: report?.session,
       evidence,
       sources: Object.fromEntries(sources),
+      registered: report?.registered ?? [],
+      unmatched: unmatched.sort(),
       cursor,
       max,
       processes: rows.length,

@@ -24,19 +24,16 @@ function temporary(t: test.TestContext) {
 
 // Generation two is a fixture for the proposed capabilities, not a claim about installed services.
 function info() {
-  const integration = {
-    format: 'text',
-    owner_evidence: 'writable_transcript',
-    failures: [],
-    ownership: true,
-    public_messages: true,
-    identity: ['id'],
-    progress: ['progress'],
-    final: 'final',
-    complete: 'done',
-    cancel: 'cancel',
-    tools: 'result',
-    answerable: [],
+  const common = { failures: [], ownership: true, public_messages: true, answerable: [] };
+  const interactive = {
+    ...common,
+    mode: 'interactive',
+    progress: true,
+    final: false,
+    complete: false,
+    cancel: false,
+    tools: false,
+    complete_paused: 'status_evidence_and_transcript_drain_pending',
   };
   return {
     server_instance: 'server',
@@ -62,9 +59,31 @@ function info() {
     retiring: [],
     exited: [],
     integrations: {
-      claude: { ...integration, owner_evidence: 'interactive_session_registry', progress: true },
-      codex: integration,
-      agy: { ...integration, owner_evidence: 'writable_presence_lock', progress: true, tool_start: false },
+      claude: {
+        ...interactive,
+        format: 'assistant.text',
+        owner_evidence: 'interactive_session_registry',
+        identity: ['sessionId', 'uuid', 'apiBlockIndex'],
+      },
+      codex: {
+        ...common,
+        format: 'event_msg.item_completed',
+        owner_evidence: 'writable_transcript',
+        identity: ['thread_id', 'turn_id', 'item.id'],
+        progress: ['commentary', 'delivery=async', 'final_answer before joined input'],
+        final: 'final_answer + task_complete',
+        complete: 'task_complete',
+        cancel: 'turn_aborted',
+        tools: 'CommandExecution',
+      },
+      agy: {
+        ...interactive,
+        format: 'PLANNER_RESPONSE.content',
+        owner_evidence: 'writable_presence_lock',
+        identity: ['session', 'step_index'],
+        launch_options: ['--model', '--settings', '--conversation'],
+        tool_start: false,
+      },
     },
   };
 }
@@ -97,11 +116,11 @@ test('the configured session answers only info, including before upgrade and aft
     const data = info();
     reply({
       ...data,
-      integrations: { ...data.integrations, agy: { ...data.integrations.agy, paused: 'visibility_unverified' } },
+      integrations: { ...data.integrations, agy: { ...data.integrations.agy, public_messages: false } },
     });
     const partial = await read();
     assert.equal(partial.status, 'partial');
-    assert.ok(partial.kinds.agy.includes('visibility_unverified'));
+    assert.ok(partial.kinds.agy.includes('public_messages'));
     assert.deepEqual(partial.kinds.codex, []);
     reply(data);
     assert.equal((await read()).status, 'ready');
@@ -168,7 +187,7 @@ test('even disabled machines need capabilities for retained processes, unused ki
   const before = fs.readFileSync(file);
   assert.equal(check().allowed, true);
   assert.deepEqual(check().disabled, [{ machine: 'm', kind: 'agy' }]);
-  assert.deepEqual(checkSnapshot(dir, []).blockers, ['source:p', 'm:codex']);
+  assert.deepEqual(checkSnapshot(dir, []).blockers, ['m:codex']);
   data.integrations.codex.ownership = false;
   assert.deepEqual(check().blockers, ['m:codex']);
   assert.deepEqual(fs.readFileSync(file), before);
@@ -184,6 +203,13 @@ test('sealing requires idle records, ownership, settled sends and drained stream
     ['delivery', "insert into runtime_deliveries values('p','i','sending')"],
     ['cursor:m', "insert into runtime_events(machine,process,at,type,body) values('m','p',1,'started','{}')"],
     ['process:p', 'delete from sessions'],
+    ['owner', "update sessions set process='gone'"],
+    [
+      'subscriber',
+      `insert into session_subscriptions values('s','c','["reply"]',0);insert into session_events(session,at,type,body) values('s',1,'reply','{}')`,
+    ],
+    ['api_runs', "create table api_runs(state text,releasing integer);insert into api_runs values('running',0)"],
+    ['session', "update sessions set data=json_set(data,'$.inTurn',1)"],
     ['session', 'update sessions set closing=1'],
     ['session', "update sessions set data=json_set(data,'$.renew',json('{}'))"],
     ['input', "insert into session_inputs(session,id,state,at) values('s','i','current',1)"],
@@ -236,7 +262,15 @@ test('the standalone commands use a temporary client configuration and a frozen 
     assert.equal(stdout.includes('fixture'), false);
     const check = await run(process.execPath, ['bin/preflight.ts', 'control', dir, file], { env });
     assert.equal(JSON.parse(check.stdout).allowed, true);
-    await assert.rejects(run(process.execPath, ['bin/preflight.ts', 'control', dir], { env }), { code: 1 });
+    await assert.rejects(
+      run(process.execPath, ['bin/preflight.ts', 'control', dir], { env }),
+      (e: { code: number; stdout: string }) => {
+        const failure = JSON.parse(e.stdout);
+        assert.equal(failure.allowed, false);
+        assert.deepEqual(failure.blockers, ['m:codex']);
+        return e.code === 1;
+      },
+    );
   } finally {
     await fake.close();
   }
@@ -254,14 +288,14 @@ test('a failed capability blocks retained history, and queued inputs survive a s
   assert.equal(checkSnapshot(dir, [assess('m', 'work', info())]).allowed, true);
 });
 
-test('a report must prove a unique loaded source for each live conversation', (t) => {
+test('a matching source is optional but ambiguous matches block sealing', (t) => {
   const { dir } = snapshot(t);
   const report = assess('m', 'work', info());
   assert.deepEqual(checkSnapshot(dir, [report, report]).blockers, ['report:m']);
   const check = (active: object[]) => checkSnapshot(dir, [assess('m', 'work', { ...info(), active })]).blockers;
   const feed = info().active[0];
-  assert.deepEqual(check([]), ['source:p']);
-  assert.deepEqual(check([{ ...feed, session_id: 'another' }]), ['source:p']);
+  assert.deepEqual(check([]), []);
+  assert.deepEqual(check([{ ...feed, session_id: 'another' }]), []);
   assert.deepEqual(check([feed, { ...feed, instance: 'j' }]), ['source:p']);
   assert.deepEqual(check([feed]), []);
 });
@@ -313,23 +347,8 @@ test('missing integrations, evidence and registered failures are reported per ki
     }).kinds.codex,
     ['owner_changed'],
   );
-  const first = assess('m', 'work', {
-    ...data,
-    generation: 1,
-    ready: false,
-    integrations: {
-      ...data.integrations,
-      claude: {
-        ...data.integrations.claude,
-        complete: false,
-        final: false,
-        cancel: false,
-        tools: false,
-        complete_paused: 'pending',
-      },
-    },
-  });
-  assert.deepEqual(first.kinds.claude, ['final', 'complete', 'cancel', 'tools', 'pending']);
+  assert.deepEqual(assess('m', 'work', { ...data, generation: 1, ready: false }).kinds.claude, []);
+  assert.deepEqual(assess('m', 'work', data).progressOnly, ['claude', 'agy']);
 });
 
 test('unsupported official servers and malformed or mismatched responses are distinct', async (t) => {
@@ -342,7 +361,7 @@ test('unsupported official servers and malformed or mismatched responses are dis
       [{ id: 'wrong', error: { code: 'invalid_request' } }, 'invalid'],
       [{ id: '', result: { type: 'agent_events_info', info: info() } }, 'invalid'],
       [{ error: { code: 'other' } }, 'invalid'],
-      [{ result: { type: 'ok' } }, 'invalid'],
+      [{ result: { type: 'ok', info: info() } }, 'invalid'],
       [{ result: { type: 'agent_events_info', info: { generation: 99 } } }, 'invalid'],
       ['not JSON', 'invalid'],
     ] as const) {
@@ -354,7 +373,7 @@ test('unsupported official servers and malformed or mismatched responses are dis
   }
 });
 
-test('removed machines leave historical cursors without excusing unknown processes or events', (t) => {
+test('removed machines retain historical cursors, processes and events without blocking sealing', (t) => {
   const { dir, sessions, db } = snapshot(t);
   sessions.setRuntimeCursor('removed', '17');
   const check = () => checkSnapshot(dir, [assess('m', 'work', info())]);
@@ -362,9 +381,14 @@ test('removed machines leave historical cursors without excusing unknown process
   assert.deepEqual(check().historicalCursors, [{ machine: 'removed', cursor: '17' }]);
   assert.equal(sessions.runtimeCursor('removed'), '17');
   db.exec("insert into runtime_events(machine,process,at,type,body) values('removed','old',1,'started','{}')");
-  assert.ok(check().blockers.includes('unknown:removed'));
-  db.exec("update runtime_processes set machine='removed'");
-  assert.ok(check().blockers.includes('unclassified:p'));
+  db.exec("update runtime_processes set machine='removed'; update sessions set machine='removed'");
+  for (const state of ['live', 'starting', 'exited']) {
+    db.prepare('update runtime_processes set state=?').run(state);
+    const result = check();
+    assert.deepEqual(result.blockers, []);
+    assert.deepEqual(result.historicalRuntime, [{ machine: 'removed', processes: 1, events: 1 }]);
+    assert.equal(result.inventory[0].processes, 0);
+  }
 });
 
 test('inventory binds the snapshot and registered stream to the migration counts', (t) => {
@@ -391,6 +415,8 @@ test('inventory binds the snapshot and registered stream to the migration counts
       session: 'work',
       evidence: row.evidence,
       sources: { i: 'p' },
+      registered: ['t'],
+      unmatched: [],
       cursor: '9',
       max: 9,
       processes: 1,
@@ -400,7 +426,11 @@ test('inventory binds the snapshot and registered stream to the migration counts
   data.active[0].generation = 'new';
   assert.notEqual(check().inventory[0].evidence, row.evidence);
   data.registered = [];
-  assert.ok(check().blockers.includes('source:p'));
+  data.active = [];
+  const unregistered = check();
+  assert.equal(unregistered.allowed, true);
+  assert.deepEqual(unregistered.inventory[0].registered, []);
+  assert.deepEqual(unregistered.inventory[0].unmatched, ['p']);
 });
 
 test('common capabilities and stream generations must be proved independently', () => {
@@ -435,5 +465,81 @@ test('common capabilities and stream generations must be proved independently', 
     [1, 2, 3],
   ]) {
     assert.deepEqual(assess('m', 'work', { ...data, replay_range: range }).missing, ['replay_range']);
+  }
+});
+
+test('progress-only integrations can migrate without registering a terminal or proving completion from a file', (t) => {
+  const { dir, db } = snapshot(t);
+  for (const kind of ['claude', 'agy']) {
+    db.prepare("update runtime_processes set data=json_set(data,'$.kind',?)").run(kind);
+    const report = assess('m', 'work', { ...info(), registered: [], active: [] });
+    assert.equal(report.status, 'ready');
+    assert.equal(checkSnapshot(dir, [report]).allowed, true);
+    const data = info();
+    data.integrations[kind as 'claude' | 'agy'].public_messages = false;
+    assert.deepEqual(checkSnapshot(dir, [assess('m', 'work', data)]).blockers, ['m:' + kind]);
+  }
+});
+
+test('checking terminal ownership or waiting for metadata is not an integration failure', (t) => {
+  const { dir } = snapshot(t);
+  for (const paused of ['checking', 'awaiting_metadata']) {
+    const data = info();
+    const report = assess('m', 'work', { ...data, active: [{ ...data.active[0], instance: null, paused }] });
+    assert.equal(report.status, 'ready');
+    assert.equal(checkSnapshot(dir, [report]).allowed, true);
+  }
+});
+
+test('source evidence ignores cache activity, sequence numbers and map iteration order', (t) => {
+  const { dir } = snapshot(t),
+    data = info();
+  const feed = data.active[0],
+    other = { ...feed, terminal_id: 'second', session_id: 'other', instance: 'j' };
+  const evidence = (info: object) => checkSnapshot(dir, [assess('m', 'work', info)]).inventory[0].evidence;
+  const first = evidence({
+    ...data,
+    registered: ['t', 'second'],
+    active: [{ ...feed, cached_bytes: 1, first_seq: 1, last_seq: 5 }, other],
+  });
+  const second = evidence({
+    ...data,
+    registered: ['second', 't'],
+    active: [other, { ...feed, cached_bytes: 23, first_seq: 2, last_seq: 7 }],
+    replay_range: [2, 7],
+    integrations: Object.fromEntries(Object.entries(data.integrations).reverse()),
+  });
+  assert.equal(first, second);
+});
+
+test('one source instance cannot attest two live processes', (t) => {
+  const { dir, db } = snapshot(t);
+  db.exec(`insert into runtime_processes(process,machine,state,ref,data) select 'q',machine,state,'other',data from runtime_processes;
+insert into sessions(id,machine,process,created_at,data) select 'other',machine,'q',created_at,data from sessions`);
+  assert.ok(checkSnapshot(dir, [assess('m', 'work', info())]).blockers.some((reason) => reason.startsWith('source:')));
+});
+
+test('the standalone check enforces the startup migration boundary', (t) => {
+  const { dir, db } = snapshot(t);
+  db.exec('create table runtime_migration(batch text primary key)');
+  assert.throws(() => checkSnapshot(dir, []), /6B/);
+});
+
+test('pending starts, active asks, schedules and resident handoffs block a frozen snapshot', (t) => {
+  const { dir } = snapshot(t),
+    file = path.join(dir, 'state.json'),
+    state = JSON.parse(fs.readFileSync(file, 'utf8'));
+  for (const [key, value, reason] of [
+    ['topics', { state: 'starting' }, 'starting or active'],
+    ['asks', { state: 'starting', unanswered: [] }, 'starting or active'],
+    ['asks', { state: 'open', unanswered: ['i'] }, 'starting or active'],
+    ['asks', { state: 'closed', unanswered: [], releasing: true }, 'starting or active'],
+    ['schedules', { active: {} }, 'starting or active'],
+    ['residentSessions', { resident: { handingOff: true } }, 'handoff'],
+    ['residentSessions', { resident: { handoffInput: 'i' } }, 'handoff'],
+    ['residentSessions', { resident: { handoffRequestedAt: 1 } }, 'handoff'],
+  ] as const) {
+    fs.writeFileSync(file, JSON.stringify({ ...state, [key]: [value] }));
+    assert.ok(checkSnapshot(dir, [assess('m', 'work', info())]).blockers.includes(reason), key);
   }
 });
