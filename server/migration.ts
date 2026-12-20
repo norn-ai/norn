@@ -36,7 +36,7 @@ const namedFindings = 5;
 export function refuseOlderState(dir: string) {
   const file = path.join(dir, 'state.json');
   const saved = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
-  const found = [...olderState(saved), ...olderApiRuns(path.join(dir, 'tasks.db'))];
+  const found = [...olderState(saved), ...checkDatabase(path.join(dir, 'tasks.db'))];
   if (!found.length) return;
   const named =
     found.slice(0, namedFindings).join('；') + (found.length > namedFindings ? ` 等 ${found.length} 处` : '');
@@ -98,10 +98,13 @@ function olderState(saved: Record<string, unknown>): string[] {
 
 // What the refusal says when the table of the runs through the interface in the database at file has the columns of the releases before
 // the session layer, which followed the agent of a run themselves. The database is opened only to read, and only when it is there.
-function olderApiRuns(file: string): string[] {
+function checkDatabase(file: string): string[] {
   if (!fs.existsSync(file)) return [];
   const db = new DatabaseSync(file, { readOnly: true });
   try {
+    // The first 6B transaction must create this table before changing any runtime records.
+    if (db.prepare("select 1 from sqlite_schema where type='table' and name='runtime_migration'").get())
+      throw Error('tasks.db 已进入 6B 迁移，回退前请恢复迁移前的完整备份');
     const columns = db.prepare('pragma table_info(api_runs)').all() as { name: string }[];
     return columns.some((column) => column.name === 'agent_name') ? ['tasks.db 的 api_runs 表的 agent_name 列'] : [];
   } finally {

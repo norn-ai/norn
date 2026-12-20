@@ -1,0 +1,168 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { createHash } from 'node:crypto';
+import { agentKinds } from '../machines/contracts.ts';
+import type { Kind } from '../machines/contracts.ts';
+import { assess, sourceInstance } from '../runtimes/herdr/preflight.ts';
+import type { Report } from '../runtimes/herdr/preflight.ts';
+import { refuseOlderState } from './migration.ts';
+import type { State } from './storage.ts';
+
+// Check a frozen copy without constructing any store. Store constructors create
+// tables and some recover unfinished work, which would destroy evidence.
+export function checkSnapshot(dir: string, reports: Report[]) {
+  refuseOlderState(dir);
+  const json = fs.readFileSync(path.join(dir, 'state.json'));
+  const state: State = JSON.parse(json.toString());
+  const file = path.join(dir, 'tasks.db');
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    db.exec('begin');
+    const blockers: string[] = [];
+    const disabled: { machine: string; kind: Kind }[] = [];
+    const machines = new Set(state.machines.map((m) => m.id));
+    const byMachine = new Map<string, Report>();
+    for (const { machine, session, info } of reports) {
+      if (!machines.has(machine) || byMachine.has(machine) || !session) blockers.push('report:' + machine);
+      byMachine.set(machine, assess(machine, session, info));
+    }
+    checkIdle(state, db, blockers);
+    const inventory = checkMachines(db, machines, byMachine, blockers, disabled);
+    const digest = snapshotDigest(json, file);
+    return { allowed: !blockers.length, blockers, disabled, inventory, digest };
+  } finally {
+    db.close();
+  }
+}
+
+function checkIdle(state: State, db: DatabaseSync, blockers: string[]) {
+  if (
+    state.topics.some((t) => t.state === 'starting') ||
+    state.asks.some((a) => a.state === 'starting' || a.unanswered.length || a.releasing) ||
+    state.schedules.some((s) => s.active)
+  )
+    blockers.push('starting or active');
+  if (state.residentSessions.some(({ resident: r }) => r.handoffInput || r.handingOff || r.handoffRequestedAt != null))
+    blockers.push('handoff');
+  function blockIf(name: string, sql: string) {
+    if (db.prepare(sql + ' limit 1').get()) blockers.push(name);
+  }
+  blockIf(
+    'session',
+    `select 1 from sessions where closing or json_extract(data,'$.starting') or json_extract(data,'$.inTurn')
+or json_array_length(data,'$.requests') or json_extract(data,'$.suspending') or json_extract(data,'$.renewing')
+or json_extract(data,'$.renew') is not null`,
+  );
+  blockIf('input', "select 1 from session_inputs where state in ('current','delivering')");
+  blockIf('send', "select 1 from deliveries where state in ('sending','awaiting')");
+  blockIf(
+    'delivery',
+    `select 1 from runtime_deliveries d left join runtime_processes p using(process)
+where p.process is null or d.state not in ('delivered','unknown')`,
+  );
+  blockIf(
+    'owner',
+    `select 1 from sessions s left join runtime_processes p using(process)
+where s.process is not null and (s.closed_at is not null or p.process is null or p.machine!=s.machine or p.state!='live')`,
+  );
+  blockIf(
+    'reply',
+    `select 1 from session_replies r left join session_consumer_cursors c using(consumer)
+where r.seq>coalesce(c.seq,0)`,
+  );
+  blockIf(
+    'subscriber',
+    `select 1 from session_events e join session_subscriptions s using(session)
+left join session_consumer_cursors c using(consumer) where e.retells is null and e.seq>s.from_seq
+and e.seq>coalesce(c.seq,0) and e.type in (select value from json_each(s.types))`,
+  );
+  if (db.prepare("select 1 from sqlite_schema where name='api_runs'").get())
+    blockIf('api_runs', "select 1 from api_runs where state in ('starting','running') or releasing=1");
+}
+
+// Historical processes still carry delivery keys. A missing integration can
+// only be disabled independently if no record of that kind has to move.
+function checkMachines(
+  db: DatabaseSync,
+  machines: Set<string>,
+  byMachine: Map<string, Report>,
+  blockers: string[],
+  disabled: { machine: string; kind: Kind }[],
+) {
+  const processes = db
+    .prepare(
+      `select p.machine,p.process,p.state,p.ref,json_extract(p.data,'$.kind') kind,
+json_extract(p.data,'$.resume') resume,json_array_length(p.data,'$.requests') requests,json_extract(p.data,'$.turn') turn,
+(select count(*) from sessions s where s.process=p.process and s.machine=p.machine) owners
+from runtime_processes p`,
+    )
+    .all();
+  for (const p of processes) {
+    const id = String(p.machine);
+    if (!machines.has(id) || !agentKinds.some((k) => k === p.kind)) blockers.push('unclassified:' + p.process);
+    if (p.state !== 'exited' && (p.state !== 'live' || !p.ref || p.owners !== 1 || p.requests !== 0 || p.turn !== null))
+      blockers.push('process:' + p.process);
+  }
+  for (const row of db
+    .prepare('select machine from runtime_events union select machine from session_runtime_cursors')
+    .all())
+    if (!machines.has(String(row.machine))) blockers.push('unknown:' + row.machine);
+
+  return Array.from(machines, (machine) => {
+    const report = byMachine.get(machine);
+    const rows = processes.filter((p) => p.machine === machine);
+    const sources = new Map<string, string>();
+    for (const p of rows) {
+      if (p.state !== 'live') continue;
+      const instance = report && typeof p.resume === 'string' && sourceInstance(report, String(p.kind), p.resume);
+      if (!instance || sources.has(instance)) blockers.push('source:' + p.process);
+      else sources.set(instance, String(p.process));
+    }
+    const cursor = db.prepare('select cursor from session_runtime_cursors where machine=?').get(machine)?.cursor ?? '0';
+    const max = db.prepare('select coalesce(max(seq),0) seq from runtime_events where machine=?').get(machine)!.seq;
+    if (!/^\d+$/.test(String(cursor)) || !Number.isSafeInteger(Number(cursor)) || Number(cursor) < Number(max))
+      blockers.push('cursor:' + machine);
+    for (const kind of agentKinds) {
+      if (!report || report.missing.length || report.kinds[kind].length) {
+        if (rows.some((p) => p.kind === kind)) blockers.push(machine + ':' + kind);
+        else disabled.push({ machine, kind });
+      }
+    }
+    const deliveries = db
+      .prepare('select count(*) n from runtime_deliveries join runtime_processes using(process) where machine=?')
+      .get(machine)!.n;
+    const evidence = report
+      ? createHash('sha256')
+          .update(JSON.stringify([machine, report.session, report.info]))
+          .digest('hex')
+      : null;
+    return {
+      machine,
+      session: report?.session,
+      evidence,
+      sources: Object.fromEntries(sources),
+      cursor,
+      max,
+      processes: rows.length,
+      deliveries,
+    };
+  });
+}
+
+function snapshotDigest(json: Buffer, file: string) {
+  const digest = createHash('sha256').update(json);
+  const chunk = Buffer.alloc(1024 * 1024);
+  function hashFile(name: string) {
+    const fd = fs.openSync(name, 'r');
+    try {
+      let bytes;
+      while ((bytes = fs.readSync(fd, chunk)) > 0) digest.update(chunk.subarray(0, bytes));
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+  hashFile(file);
+  for (const extra of ['-wal', '-journal']) if (fs.existsSync(file + extra)) hashFile(file + extra);
+  return digest.digest('hex');
+}
