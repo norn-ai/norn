@@ -54,26 +54,31 @@ const names = (entry: string, file: string) =>
 // Only their explicitly named machine operations have an exception.
 const plugin = (file: string) => layerOf(file) === 3 || commands.has(file);
 
-async function importsOf(file: string, text: string) {
+const loaders = new Set(['require', 'getBuiltinModule', 'createRequire']);
+async function importsOf(file: string, text: string, declaration?: string) {
   const imports: { target: string; symbols: string[] }[] = [];
   function visit(node: any) {
     if (!node || typeof node !== 'object') return;
-    const required =
-      node.type === 'CallExpression' &&
-      (node.callee?.name === 'require' || node.callee?.property?.name === 'getBuiltinModule');
-    const source = required ? node.arguments[0] : node.source;
+    // Check the loader itself, before an alias can hide the eventual target.
+    // Lower layers cannot supply plugins with a loader through a re-export.
+    if (
+      (node.type === 'Identifier' && loaders.has(node.name)) ||
+      (node.type === 'MemberExpression' && node.computed && loaders.has(node.property?.value)) ||
+      (node.type === 'Property' && loaders.has(node.key?.value))
+    )
+      imports.push({ target: '<module loader>', symbols: [] });
+    const source = node.source;
     const specifier =
       source?.type === 'TemplateLiteral' && !source.expressions.length ? source.quasis[0].value.cooked : source?.value;
-    if (plugin(file) && (required || node.type === 'ImportExpression') && typeof specifier !== 'string')
+    if (plugin(file) && node.type === 'ImportExpression' && typeof specifier !== 'string')
       imports.push({ target: '<dynamic>', symbols: [] });
     if (
-      plugin(file) &&
       (specifier === 'node:module' || specifier === 'module') &&
       (!node.specifiers?.length ||
         node.specifiers.some(
           (item: any) =>
             item.type !== 'ImportSpecifier' ||
-            ['createRequire', 'default'].includes(item.imported.name ?? item.imported.value),
+            ['Module', 'createRequire', 'default'].includes(item.imported.name ?? item.imported.value),
         ))
     )
       imports.push({ target: '<module loader>', symbols: [] });
@@ -95,10 +100,21 @@ async function importsOf(file: string, text: string) {
     }
     for (const value of Object.values(node)) visit(value);
   }
-  visit(await parsers.typescript.parse(text, { filepath: file } as import('prettier').ParserOptions));
+  const tree = await parsers.typescript.parse(text, { filepath: file } as import('prettier').ParserOptions);
+  if (declaration) {
+    const entry = tree.body
+      .flatMap((statement: any) => statement.declarations ?? [])
+      .find((d: any) => d.id?.name === declaration);
+    assert.ok(entry?.init, declaration);
+    visit(entry.init);
+  } else visit(tree);
   return imports;
 }
 
+// This guard catches accidental imports, not deliberate code execution. It does
+// not resolve symlinks, bare packages planted in tasks/node_modules, data URLs
+// or Worker programs. Record ownership checks cover named bindings only, not
+// namespace member access or qualified import() types.
 // Check the repository independently of the layer list so a new backend directory cannot escape the test.
 // The worktree task runs as a Herdr plugin outside the norn backend, just as web runs in the browser.
 const excluded = new Set(['web', 'testing', 'plugins/worktree-task']);
@@ -256,4 +272,31 @@ test('plugins cannot load unchecked sources, local loaders or runtime URLs', asy
     ])
       assert.ok((await violations(file, source)).length, source);
   }
+});
+
+test('machine command exceptions match exactly the plugin commands dispatched by norn', async () => {
+  const file = 'releases/norn-command.ts';
+  const text = fs.readFileSync(path.join(bridgeDir, file), 'utf8');
+  const targets = (await importsOf(file, text, 'defaultCommands'))
+    .map((i) => i.target)
+    .filter((t) => t !== 'machines/service-command.ts');
+  assert.deepEqual(targets.sort(), [...commands].sort());
+});
+
+test('plugins cannot acquire a module loader through aliases or lower layers', async () => {
+  for (const [file, source] of [
+    ['topics/x.ts', "import {Module} from 'node:module';Module.createRequire(import.meta.url)('../machines/link.ts')"],
+    [
+      'topics/x.ts',
+      "const load=process.getBuiltinModule;load('module').createRequire(import.meta.url)('../machines/link.ts')",
+    ],
+    ['topics/x.ts', "const {getBuiltinModule: get}=process;get('module')"],
+    ['topics/x.ts', "process['getBuiltinModule']('node:module')"],
+    ['topics/x.ts', "const {'getBuiltinModule':get}=process;get('module')"],
+    ['capabilities/x.ts', "export { createRequire as loader } from 'node:module'"],
+    ['capabilities/x.ts', "import {createRequire as c} from 'module';export {c}"],
+    ['topics/x.cts', "module.require('../machines/link.ts')"],
+    ['topics/x.cts', "const load=require;load('../machines/link.ts')"],
+  ])
+    assert.ok((await violations(file, source)).length, source);
 });
