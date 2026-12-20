@@ -115,6 +115,7 @@ export function assess(machine: string, session: string, info: unknown) {
   const declarationOnly = agentKinds.filter(
     (kind) => !kinds[kind].length && !activeSources(data, kind).some((feed) => !feed.paused),
   );
+  const unverified = unverifiedMessage(uncheckedStreams, declarationOnly);
   const status =
     data.generation === 1
       ? 'first'
@@ -132,13 +133,19 @@ export function assess(machine: string, session: string, info: unknown) {
     progressOnly,
     uncheckedStreams,
     declarationOnly,
-    unverified:
-      uncheckedStreams.length || declarationOnly.length
-        ? '待核验的流和仅有声明的种类均未验证实际文件读取。'
-        : undefined,
+    hasUnverified: !!unverified,
+    unverified,
     registered: Array.isArray(registered) ? registered.filter(named).sort() : [],
     info,
   };
+}
+
+export function unverifiedMessage(streams: unknown[], declarations: Kind[], unmatched: string[] = []) {
+  const groups = [];
+  if (unmatched.length) groups.push('未匹配的进程');
+  if (streams.length) groups.push('待核验的流');
+  if (declarations.length) groups.push('仅有声明的种类');
+  return groups.length ? groups.join('、') + '未验证实际文件读取。' : undefined;
 }
 
 // Herdr terminal IDs are opaque and cannot be inferred from pane references.

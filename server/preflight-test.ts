@@ -242,8 +242,31 @@ test('a 6B trial cannot recreate runtime tables or write any server state', (t) 
   assert.deepEqual(fs.readFileSync(file), before);
 });
 
-test('the standalone commands use a temporary client configuration and a frozen snapshot only', async (t) => {
+function coveredInfo() {
+  const data = info();
+  for (const cli of ['claude', 'agy']) {
+    data.registered.push(cli);
+    data.active.push({ ...data.active[0], cli, instance: cli, terminal_id: cli });
+  }
+  return data;
+}
+
+test('unmatched alone marks incomplete coverage without implying a paused stream', (t) => {
   const { dir } = snapshot(t);
+  const data = coveredInfo();
+  data.active[0].session_id = 'different';
+  const report = assess('m', 'work', data);
+  assert.equal(report.unverified, undefined);
+  const result = checkSnapshot(dir, [report]);
+  assert.equal(result.allowed, true);
+  assert.equal(result.hasUnverified, true);
+  assert.deepEqual(result.inventory[0].unmatched, ['p']);
+  assert.equal(result.inventory[0].unverified, '未匹配的进程未验证实际文件读取。');
+});
+
+test('the standalone commands use a temporary client configuration and a frozen snapshot only', async (t) => {
+  const { dir, db } = snapshot(t);
+  const data = coveredInfo();
   const env = { HOME: dir, XDG_CONFIG_HOME: dir, BRIDGE_CLIENT_CONFIG: path.join(dir, 'client.json') };
   fs.writeFileSync(
     env.BRIDGE_CLIENT_CONFIG,
@@ -251,7 +274,7 @@ test('the standalone commands use a temporary client configuration and a frozen 
     { mode: 0o600 },
   );
   const fake = await fakeHerdrApi(herdrSocket('work', env), {
-    answer: () => ({ result: { type: 'agent_events_info', info: info() } }),
+    answer: () => ({ result: { type: 'agent_events_info', info: data } }),
   });
   try {
     const run = promisify(execFile);
@@ -262,6 +285,32 @@ test('the standalone commands use a temporary client configuration and a frozen 
     assert.equal(stdout.includes('fixture'), false);
     const check = await run(process.execPath, ['bin/preflight.ts', 'control', dir, file], { env });
     assert.equal(JSON.parse(check.stdout).allowed, true);
+    assert.equal(JSON.parse(check.stdout).hasUnverified, false);
+    assert.equal(JSON.parse(stdout).hasUnverified, false);
+    db.exec("update runtime_processes set data=json_set(data,'$.kind','claude')");
+    Object.assign(data.active[1], { paused: 'awaiting_metadata', instance: null });
+    async function incomplete(...args: string[]) {
+      let output = '';
+      await assert.rejects(
+        run(process.execPath, ['bin/preflight.ts', ...args], { env }),
+        (e: { code: number; stdout: string }) => {
+          output = e.stdout;
+          return e.code === 3;
+        },
+      );
+      const result = JSON.parse(output);
+      assert.equal(result.hasUnverified, true);
+      return result;
+    }
+    const machine = await incomplete('machine', 'm');
+    assert.equal(machine.status, 'ready');
+    assert.doesNotMatch(machine.unverified, /未匹配/);
+    fs.writeFileSync(file, JSON.stringify(machine));
+    const control = await incomplete('control', dir, file);
+    assert.equal(control.allowed, true);
+    assert.deepEqual(control.inventory[0].unmatched, ['p']);
+    assert.match(control.inventory[0].unverified, /未匹配/);
+    db.exec("update runtime_processes set data=json_set(data,'$.kind','codex')");
     await assert.rejects(
       run(process.execPath, ['bin/preflight.ts', 'control', dir], { env }),
       (e: { code: number; stdout: string }) => {
@@ -463,7 +512,8 @@ test('inventory binds the snapshot and registered stream to the migration counts
   const result = check();
   assert.notEqual(changed.digest, result.digest);
   const [row] = result.inventory;
-  assert.ok(row.unverified);
+  assert.equal(row.unverified, '仅有声明的种类未验证实际文件读取。');
+  assert.equal(result.hasUnverified, true);
   assert.match(row.evidence!, /^[a-f0-9]{64}$/);
   assert.deepEqual(result.inventory, [
     {

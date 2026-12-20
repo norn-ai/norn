@@ -260,7 +260,16 @@ token 是 32 字节随机数的 base64url，状态文件里的机器只保存它
 
 在客户端所在机器上运行 `node bin/preflight.ts machine <机器 ID>`。ID 取自控制面机器记录，报告按这个 ID 汇总。命令按客户端配置选择内置 Herdr 的 session，通过本机 socket 只发一次 `agent.events.info`。它不注册 relay、不读事件正文、不连接控制面。自定义运行时不能用这个探针。
 
-标准输出是一份 JSON。核对 `machine`、`session` 和 `info.server_instance`，再看公共缺项 `missing` 和按 Claude、Codex、agy 列出的 `kinds`。请将含来源标识的报告保存在私有目录。只有全部就绪时退出码为 0，有缺项时仍保留报告交给控制面。
+标准输出是一份 JSON。核对 `machine`、`session` 和 `info.server_instance`，再看公共缺项 `missing` 和按 Claude、Codex、agy 列出的 `kinds`。请将含来源标识的报告保存在私有目录。有缺项时仍保留报告交给控制面。
+
+机器和控制面预检都在 JSON 顶层返回 `hasUnverified`。有待核验的流、仅有声明的种类或未匹配的进程时为 true。脚本可按退出码区分结果。
+
+| 退出码 | 含义 |
+| --- | --- |
+| 0 | 只读检查通过，未列出未核验项 |
+| 3 | 只读检查通过，但有未核验项。机器仍为 `ready`，控制面仍为 `allowed: true` |
+| 1 | 机器未就绪、控制面阻塞或执行失败。即使同时有未核验项也返回 1 |
+| 2 | 命令用法错误 |
 
 | status | 含义 |
 | --- | --- |

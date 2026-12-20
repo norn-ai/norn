@@ -13,7 +13,7 @@ try {
     const { session } = herdrSettings(runtime?.settings);
     const report = await probe(target, session, process.env);
     console.log(JSON.stringify(report));
-    if (report.status !== 'ready') process.exitCode = 1;
+    process.exitCode = report.status !== 'ready' ? 1 : report.hasUnverified ? 3 : 0;
   } else if (mode === 'control' && target) {
     const { checkSnapshot } = await import('../server/preflight.ts');
     const result = checkSnapshot(
@@ -21,7 +21,7 @@ try {
       files.map((file) => JSON.parse(fs.readFileSync(file, 'utf8'))),
     );
     console.log(JSON.stringify(result));
-    if (!result.allowed) process.exitCode = 1;
+    process.exitCode = !result.allowed ? 1 : result.hasUnverified ? 3 : 0;
   } else {
     console.error('用法：node bin/preflight.ts machine <机器 ID> | control <冻结的状态目录> [机器报告文件 ...]');
     process.exitCode = 2;

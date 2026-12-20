@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { agentKinds } from '../machines/contracts.ts';
 import type { Kind } from '../machines/contracts.ts';
-import { assess, sourceInstances, reportEvidence } from '../runtimes/herdr/preflight.ts';
+import { assess, sourceInstances, reportEvidence, unverifiedMessage } from '../runtimes/herdr/preflight.ts';
 import type { Report } from '../runtimes/herdr/preflight.ts';
 import { refuseOlderState } from './migration.ts';
 import type { State } from './storage.ts';
@@ -45,7 +45,16 @@ export function checkSnapshot(dir: string, reports: Report[]) {
       .map(({ machine, cursor }) => ({ machine, cursor }));
     const inventory = checkMachines(db, machines, byMachine, blockers, disabled);
     const digest = snapshotDigest(json, file);
-    return { allowed: !blockers.length, blockers, disabled, inventory, historicalCursors, historicalRuntime, digest };
+    return {
+      allowed: !blockers.length,
+      hasUnverified: inventory.some((row) => !!row.unverified),
+      blockers,
+      disabled,
+      inventory,
+      historicalCursors,
+      historicalRuntime,
+      digest,
+    };
   } finally {
     db.close();
   }
@@ -185,6 +194,8 @@ from runtime_processes p where p.machine in (select value from json_each(?))`,
     const deliveries = db
       .prepare('select count(*) n from runtime_deliveries join runtime_processes using(process) where machine=?')
       .get(machine)!.n;
+    const uncheckedStreams = report?.uncheckedStreams ?? [];
+    const declarationOnly = report?.declarationOnly ?? [];
     const evidence = report ? createHash('sha256').update(reportEvidence(report)).digest('hex') : null;
     return {
       machine,
@@ -193,12 +204,9 @@ from runtime_processes p where p.machine in (select value from json_each(?))`,
       sources: Object.fromEntries(sources),
       registered: report?.registered ?? [],
       unmatched: unmatched.sort(),
-      uncheckedStreams: report?.uncheckedStreams ?? [],
-      declarationOnly: report?.declarationOnly ?? [],
-      unverified:
-        report?.unverified || unmatched.length
-          ? '未匹配的进程、待核验的流和仅有声明的种类均未验证实际文件读取。'
-          : undefined,
+      uncheckedStreams,
+      declarationOnly,
+      unverified: unverifiedMessage(uncheckedStreams, declarationOnly, unmatched),
       cursor,
       max,
       processes: rows.length,
