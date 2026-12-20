@@ -1,3 +1,5 @@
+import { removeMachine } from '../machines/operations.ts';
+import { Store } from '../server/storage.ts';
 import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -2503,6 +2505,31 @@ test('withdraw takes back the inputs that still wait, which fail as withdrawn an
     await f.sessions().close(session);
     assert.deepEqual(await f.sessions().withdraw(session, ['i3']), []);
   } finally {
+    f.close();
+  }
+});
+
+test('removing a machine does not replay a completed turn to an open session on tick or restart', async () => {
+  const f = sessionFixture();
+  try {
+    const store = new Store(path.dirname(f.database));
+    const machine = { id: 'm', name: 'example', enabled: false };
+    store.data.machines.push(machine);
+    const session = await opened(f);
+    await f.sessions().send(session, { id: 'i', text: 'hello' });
+    await f.settle();
+    endTurn(f, 'p1', 'once');
+    await f.settle();
+    const events = async () => (await f.events('run')).map((e) => e.type);
+    await events();
+    removeMachine(store.machines, machine, () => {});
+    await f.sessions().tick();
+    await f.settle();
+    assert.deepEqual(await events(), ['turn.started', 'reply', 'turn.ended']);
+    await f.restart();
+    assert.deepEqual(await events(), ['turn.started', 'reply', 'turn.ended']);
+  } finally {
+    await f.sessions().stop();
     f.close();
   }
 });

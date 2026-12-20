@@ -1030,13 +1030,6 @@ export class Sessions {
     });
   }
 
-  // Stop an outstanding read before deleting the cursor so its last event cannot recreate the row.
-  forgetMachine(machine: string) {
-    this.#loops.get(machine)?.abort();
-    this.#loops.delete(machine);
-    this.#store.removeRuntimeCursor(machine);
-  }
-
   // Reads the stream of the runtime of machine, unless it is read already.
   #follow(machine: string) {
     if (this.#stopped || this.#loops.has(machine)) return;

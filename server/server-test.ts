@@ -1817,7 +1817,7 @@ test('saving a binding that opens it to its members withdraws the digests that w
   }
 });
 
-test('removing a machine forgets only its own runtime cursor', async () => {
+test('removing a machine preserves runtime cursors for retained sessions', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-remove-')),
     state = path.join(dir, 'state'),
     port = await freePort();
@@ -1841,10 +1841,13 @@ test('removing a machine forgets only its own runtime cursor', async () => {
       await post('remove', { id });
       assert.deepEqual(
         db
-          .prepare('select * from session_runtime_cursors')
+          .prepare('select * from session_runtime_cursors order by cursor')
           .all()
           .map((row) => ({ ...row })),
-        [{ machine: kept, cursor: '7' }],
+        [
+          { machine: id, cursor: '4' },
+          { machine: kept, cursor: '7' },
+        ],
       );
     } finally {
       db.close();
