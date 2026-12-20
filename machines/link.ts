@@ -198,7 +198,7 @@ export type ClientApi = OwnerApi & {
   // in the kind's own channel (a Bridge-owned file for Claude, Bridge's `.codex/config.toml` in the directory for Codex, an always-on rule file excluded from git
   // for Antigravity; a stale Antigravity rule file is removed when prompt is absent). It resolves to the extra arguments of the agent command
   // (those after the -- of `herdr agent start`) for model, permissionMode, prompt and the trust of Codex and Antigravity. Calling it again is
-  // fine. resume is the id of an agent session to resume: the arguments resume it, and resumed is true, when kind is one of resumableKinds
+  // fine. resume is the id of an agent session to resume: the arguments resume it, and resumed is true, when kind is one of resumableKinds in runtimes/herdr/launch.ts
   // and this machine can resume it here: for Claude and Codex, it has that session as one that ran in dir; for Antigravity, agy on this
   // machine lists that conversation as idle, which no agy runs. Otherwise they are those without resume, and resumed is false.
   // describeRepos: the README of each repository, cloned when missing, up to 4000 characters, for the control plane to describe the project

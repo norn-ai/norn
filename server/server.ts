@@ -72,8 +72,8 @@ if (process.argv.includes('--check')) process.exit(0);
 const bridgeUrl = consoleUrl(process.env.BRIDGE_URL),
   installed = installation(),
   dir = stateDir(process.env, installed);
-// The control plane stops on a state directory that a release older than the earliest one it updates from wrote, before it writes anything
-// there (see refuseOlderState): the launcher then goes back to the release before, which still starts on it.
+// Check both upgrade and rollback eligibility before opening writable stores.
+// If a 6B trial has written its marker, this release must wait for backup restoration.
 refuseOlderState(dir);
 const store = new Store(dir),
   live = new Map<string, RuntimeStatus>(),
