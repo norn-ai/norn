@@ -60,7 +60,8 @@ const literal = (node: any) =>
 async function importsOf(file: string, text: string, declaration?: string) {
   // Server and bin compose the application and may use Node loaders. Plugins,
   // commands and shared layers cannot supply each other with unchecked imports.
-  const guarded = plugin(file) || ['capabilities', 'sessions', 'store'].some((dir) => names(dir, file));
+  const guarded = layerOf(file) < 4 || commands.has(file);
+  let configuredImportAvailable = file === 'machines/runtime-client.ts' || file === 'machines/owner-channel-client.ts';
   const imports: { target: string; symbols: string[] }[] = [];
   function visit(node: any) {
     if (!node || typeof node !== 'object') return;
@@ -68,14 +69,21 @@ async function importsOf(file: string, text: string, declaration?: string) {
     // Lower layers cannot supply plugins with a loader through a re-export.
     if (
       guarded &&
-      ((node.type === 'Identifier' && loaders.has(node.name)) ||
+      ((node.type === 'MemberExpression' &&
+        node.object?.name === 'module' &&
+        (node.computed ? literal(node.property) : node.property.name) === 'register') ||
+        (node.type === 'Identifier' && loaders.has(node.name)) ||
         (node.type === 'MemberExpression' && node.computed && loaders.has(literal(node.property))) ||
         (node.type === 'Property' && loaders.has(literal(node.key))))
     )
       imports.push({ target: '<module loader>', symbols: [] });
     const specifier = literal(node.source);
-    if (guarded && node.type === 'ImportExpression' && typeof specifier !== 'string')
-      imports.push({ target: '<dynamic>', symbols: [] });
+    if (guarded && node.type === 'ImportExpression' && typeof specifier !== 'string') {
+      // Only these two clients load the configured implementation from disk.
+      if (configuredImportAvailable && text.slice(...node.range) === 'import(pathToFileURL(file).href)')
+        configuredImportAvailable = false;
+      else imports.push({ target: '<dynamic>', symbols: [] });
+    }
     if (
       guarded &&
       (specifier === 'node:module' || specifier === 'module') &&
@@ -83,7 +91,9 @@ async function importsOf(file: string, text: string, declaration?: string) {
         node.specifiers.some(
           (item: any) =>
             item.type !== 'ImportSpecifier' ||
-            ['Module', 'createRequire', 'default', 'registerHooks'].includes(item.imported.name ?? item.imported.value),
+            ['Module', 'createRequire', 'default', 'register', 'registerHooks'].includes(
+              item.imported.name ?? item.imported.value,
+            ),
         ))
     )
       imports.push({ target: '<module loader>', symbols: [] });
@@ -118,7 +128,8 @@ async function importsOf(file: string, text: string, declaration?: string) {
 
 // This guard catches accidental imports, not deliberate code execution. It does
 // not resolve symlinks, bare packages planted in tasks/node_modules, data URLs
-// or Worker programs. Record ownership checks cover named bindings only, not
+// or Worker programs. Reflect.get and concatenated property names are outside
+// this static check. Record ownership checks cover named bindings only, not
 // namespace member access or qualified import() types.
 // Check the repository independently of the layer list so a new backend directory cannot escape the test.
 // The worktree task runs as a Herdr plugin outside the norn backend, just as web runs in the browser.
@@ -312,6 +323,15 @@ test('plugins and their shared dependencies cannot expose indirect loaders', asy
     ['topics/x.cts', "module.constructor._load('../machines/link.ts')"],
     ['tasks/x.ts', "import 'FILE:" + new URL('../machines/link.ts', import.meta.url).pathname + "'"],
     ['topics/x.ts', "import {registerHooks as install} from 'node:module'"],
+    ['machines/x.ts', 'export const load=(url:string)=>import(url)'],
+    ['runtimes/x.ts', 'export const load=(url:string)=>import(url)'],
+    ['machines/runtime-client.ts', 'export const load=(url:string)=>import(url)'],
+    [
+      'machines/runtime-client.ts',
+      'const create=await import(pathToFileURL(file).href);export const load=(file:string)=>import(pathToFileURL(file).href)',
+    ],
+    ['topics/x.ts', "import {register as install} from 'node:module'"],
+    ['topics/x.cts', "module.register('./hooks.js')"],
     ['capabilities/x.ts', 'export const load=(url:string)=>import(url)'],
     ['sessions/x.ts', 'export const load=(url:string)=>import(url)'],
   ])
@@ -321,6 +341,15 @@ test('plugins and their shared dependencies cannot expose indirect loaders', asy
 test('server and bin can use built-in loaders and ordinary require properties', async () => {
   for (const file of ['server/x.ts', 'bin/x.ts'])
     assert.deepEqual(await violations(file, "const opts={require:true};process.getBuiltinModule('node:fs')"), []);
+});
+
+test('package exports require self-reference resolution before use', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(bridgeDir, 'package.json'), 'utf8'));
+  assert.equal(
+    Object.hasOwn(manifest, 'exports'),
+    false,
+    'Resolve package self-references in the layer check before adding exports',
+  );
 });
 
 test('package imports require subpath resolution in this layer check before use', () => {
