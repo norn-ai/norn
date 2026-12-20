@@ -1,3 +1,4 @@
+import { ownerChannel } from '../capabilities/owner-channel.ts';
 import test from 'node:test';
 import path from 'node:path';
 import { Messages } from './messages.ts';
@@ -46,7 +47,7 @@ test('what the agent attaches and drafts through norn message lands in the same 
       app: f.deps.app,
       owner: () => owner,
       channel: () => 'fake-chat',
-      call,
+      channelOps: ownerChannel(call),
       send: async () => 'om_unused',
       judgments: noJudgments,
       updateCard: f.deps.updateCard,
@@ -73,7 +74,7 @@ test('the record of a draft that the judgment sent from a group topic goes to th
       app: f.deps.app,
       owner: () => f.m,
       channel: () => 'fake-chat',
-      call: loose<Call>(async (_m, method) => (method === 'ownerChat' ? chat : {})),
+      channelOps: ownerChannel(loose<Call>(async (_m, method) => (method === 'ownerChat' ? chat : {}))),
       send: f.deps.send,
       judgments: new Judgments(':memory:'),
       judge: { timeoutMs: 60000 },
@@ -142,7 +143,7 @@ function judgingMessages(f: TopicFixture) {
     app: f.deps.app,
     owner: () => f.m,
     channel: () => 'fake-chat',
-    call: loose<Call>(async () => ({})),
+    channelOps: ownerChannel(loose<Call>(async () => ({}))),
     send: async () => 'om_unused',
     judgments: noJudgments,
     judge: { timeoutMs: 60000 },

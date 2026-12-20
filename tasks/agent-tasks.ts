@@ -10,7 +10,7 @@ import { topicConsumer } from '../topics/topics.ts';
 import type { Store } from './storage.ts';
 import type { App, Binding, Person } from '../feishu/contracts.ts';
 import type { Ask } from '../asks/contracts.ts';
-import type { Machine } from '../machines/contracts.ts';
+import type { Machine } from '../capabilities/contracts.ts';
 import type { Subscriber, Topic } from '../topics/contracts.ts';
 import type { ChatEntry } from '../topics/chats.ts';
 import type { Commands, CallerOf } from '../capabilities/commands.ts';

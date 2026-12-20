@@ -41,7 +41,7 @@ import type {
 import type { AskModel } from '../capabilities/model.ts';
 import type { App, Binding, Person } from '../feishu/contracts.ts';
 import type { Carried, Given, Topic } from './contracts.ts';
-import type { Machine } from '../machines/contracts.ts';
+import type { Machine } from '../capabilities/contracts.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Click } from '../feishu/request-cards.ts';
 import type { NormalizedMessage } from '@larksuite/channel';

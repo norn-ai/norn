@@ -1,6 +1,6 @@
 import type { View } from '../store/core.ts';
 import type { Ask } from './contracts.ts';
-import type { Machine } from '../machines/contracts.ts';
+import type { Machine } from '../capabilities/contracts.ts';
 import type { Project, AgentConfig } from '../capabilities/contracts.ts';
 import type { Binding } from '../feishu/contracts.ts';
 export function asksState() {

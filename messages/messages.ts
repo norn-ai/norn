@@ -5,18 +5,19 @@ import { fits, notice } from '../feishu/message-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
 import type { TopicRoute } from '../topics/task-routing.ts';
 import type { Store } from './storage.ts';
-import type { Call } from '../machines/operations.ts';
+import type { ChannelOperations } from '../capabilities/owner-channel.ts';
 import type { Judgments, DraftRow } from './draft-judgments.ts';
 import type { App } from '../feishu/contracts.ts';
-import type { Machine, Mention } from '../machines/contracts.ts';
+import type { Machine } from '../capabilities/contracts.ts';
+import type { Mention } from '../capabilities/owner-channel.ts';
 import type { Topic } from '../topics/contracts.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { Caller, Commands } from '../capabilities/commands.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Click } from '../feishu/request-cards.ts';
 import type { Address, Attachment, Body, DraftView, DocRole, Receipt } from '../feishu/outbound-cards.ts';
-import { ownerRef } from '../machines/owner-channel.ts';
-import type { OwnerMessage, Sent } from '../machines/owner-channel.ts';
+import { ownerRef } from '../capabilities/owner-channel.ts';
+import type { OwnerMessage, Sent } from '../capabilities/owner-channel.ts';
 import type { Outbox, Progress } from './outbox.ts';
 import type { Tasks } from '../tasks/task-core.ts';
 import type { DraftWait } from '../tasks/waiting.ts';
@@ -68,7 +69,7 @@ export type Answers = {
 export type MessageOps = { [K in Op]: { request: MessageRequest; answer: Answers[K] } };
 // tasks is the task core, whose only sink is that of ownerSink; topics are those of the bindings (see topics.ts); app(id) returns an app or
 // throws; owner() is the machine whose client has the owner channel, null when no machine offers one, and it throws when several do; channel() is
-// the channel's name as it was last announced, which stays while the machine is offline, or null when none ever was; call reaches the client of a machine
+// the channel's name as it was last announced, which stays while the machine is offline, or null when none ever was; channelOps reaches the client of a machine
 // (see Clients.call); topics.postFor(id,{card}) posts a card where a topic talks (its thread, or the main flow of the direct chat for the
 // resident agent) and resolves to its message id, send(app,chatId,{card}) posts one at the top level of a chat, and
 // updateCard(app,messageId,card) replaces it; outbox keeps the bytes of attachments and the progress of sends, shared with ownerSink; now()
@@ -81,7 +82,7 @@ type Deps = {
   app: (id: string) => App;
   owner: () => Machine | null;
   channel: () => string | null;
-  call: Call;
+  channelOps: ChannelOperations;
   send: Platforms['send'];
   updateCard: Platforms['updateCard'];
   outbox: Outbox;
@@ -124,7 +125,12 @@ const label = (a: Attachment) => `${a.kind === 'image' ? '图片' : '文件'} ${
 // id of the text, which it sends at most once, and an attachment's id that of the attachment; the channel sends a file again on every request,
 // so what went out is recorded in the outbox after each step, and a retry sends only the rest. It resolves to the receipt and rejects with
 // the explanation of failure, which names what already went out.
-export function ownerSink({ owner, call, outbox, prefix }: Pick<Deps, 'owner' | 'call' | 'outbox' | 'prefix'>): Sink {
+export function ownerSink({
+  owner,
+  channelOps,
+  outbox,
+  prefix,
+}: Pick<Deps, 'owner' | 'channelOps' | 'outbox' | 'prefix'>): Sink {
   return {
     async send(to, body, key) {
       const m = owner(),
@@ -140,12 +146,12 @@ export function ownerSink({ owner, call, outbox, prefix }: Pick<Deps, 'owner' | 
         try {
           const params = { clientId: key, text: outgoingText(text, prefixed), mentions };
           sent = (await (address.replyTo
-            ? call(m, 'ownerReply', {
+            ? channelOps.ownerReply(m, {
                 messageId: address.replyTo,
                 ...params,
                 ...(address.thread && { thread: true }),
               })
-            : call(m, 'ownerSend', { chatId: address.chatId, ...params }))) as Sent;
+            : channelOps.ownerSend(m, { chatId: address.chatId, ...params }))) as Sent;
         } catch (e) {
           throw Error(failure(m, e));
         }
@@ -163,9 +169,8 @@ export function ownerSink({ owner, call, outbox, prefix }: Pick<Deps, 'owner' | 
             throw Error('所有者通道没有说回复发进了哪个话题');
           const r =
             a.kind === 'image'
-              ? await call(
+              ? await channelOps.ownerImage(
                   m,
-                  'ownerImage',
                   {
                     ...where,
                     clientId: a.id,
@@ -176,9 +181,8 @@ export function ownerSink({ owner, call, outbox, prefix }: Pick<Deps, 'owner' | 
                   },
                   { timeoutMs: uploadMs },
                 )
-              : await call(
+              : await channelOps.ownerFile(
                   m,
-                  'ownerFile',
                   {
                     ...where,
                     clientId: a.id,
@@ -197,7 +201,11 @@ export function ownerSink({ owner, call, outbox, prefix }: Pick<Deps, 'owner' | 
       let docs = {};
       if (docAccess) {
         try {
-          docs = await call(m, 'ownerDocAccess', { messageId: sent.messageId, role: docAccess }, { timeoutMs: 60000 });
+          docs = await channelOps.ownerDocAccess(
+            m,
+            { messageId: sent.messageId, role: docAccess },
+            { timeoutMs: 60000 },
+          );
         } catch (e) {
           docs = { docs: [], docsError: failure(m, e) };
         }
@@ -270,7 +278,7 @@ export class Messages {
     const messageId = this.id(request.messageId, '消息');
     let m: OwnerMessage;
     try {
-      m = await this.deps.call(owner, 'ownerMessage', { messageId });
+      m = await this.deps.channelOps.ownerMessage(owner, { messageId });
     } catch (e) {
       throw Error(failure(owner, e));
     }
@@ -310,7 +318,7 @@ export class Messages {
       { files, ...body } = this.checked(request);
     let chat;
     try {
-      chat = await this.deps.call(owner, 'ownerChat', { chatId });
+      chat = await this.deps.channelOps.ownerChat(owner, { chatId });
     } catch (e) {
       throw Error(failure(owner, e));
     }

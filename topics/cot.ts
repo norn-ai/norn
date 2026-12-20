@@ -7,7 +7,7 @@ import type { App } from '../feishu/contracts.ts';
 import type { Reaction, Topic } from './contracts.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Event } from '../feishu/cot.ts';
-import type { ToolEvent } from '../machines/agent-runtime.ts';
+import type { ToolEvent } from '../sessions/session-types.ts';
 
 // The AG-UI run of the open COT of topic t.
 const cotRun = (t: Topic) => ({ threadId: t.rootId, runId: t.cot!.origin });

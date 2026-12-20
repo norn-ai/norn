@@ -1,3 +1,4 @@
+import { ownerChannel } from '../capabilities/owner-channel.ts';
 import test from 'node:test';
 import path from 'node:path';
 import { Waiting } from './waiting.ts';
@@ -68,7 +69,7 @@ async function waitingFixture({ judge = false } = {}) {
     app: fixtureApp,
     owner: () => f.m,
     channel: () => 'fake-chat',
-    call,
+    channelOps: ownerChannel(call),
     send: (...args) => f.topics.deps.send(...args),
     updateCard: (...args) => f.topics.deps.updateCard(...args),
     judgments: new Judgments(':memory:'),

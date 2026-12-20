@@ -16,6 +16,7 @@ function claudeMode(v: unknown): PermissionMode {
 }
 // The kinds of agent that configurations start, named as in the console; other agents go by what the runtime calls them.
 export const kinds: { [agent: string]: string } = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity' };
+export const isAgentKind = (kind: unknown) => oneOf(agentKinds, kind);
 // What the console and the cards call a configuration unless it is named: machine, kind and model, such as machine-a · Claude · Seed.
 export const configName = (m: Pick<Machine, 'name'>, kind: Kind, model?: string) =>
   [m.name, kinds[kind], model].filter(Boolean).join(' · ');
@@ -62,7 +63,7 @@ export function normalizeAgentConfig(
 ): AgentConfig {
   const machine = data.machines.find((m) => m.id === b.machineId);
   if (!machine) throw Error('机器连接不存在');
-  if (!oneOf(agentKinds, b.kind)) throw Error('Agent 类型无效');
+  if (!isAgentKind(b.kind)) throw Error('Agent 类型无效');
   const named = model(b.model);
   const allowed = commands(b.allowedCommands);
   if (allowed.length && b.kind !== 'claude') throw Error('只有 Claude 可以限制可执行的命令');

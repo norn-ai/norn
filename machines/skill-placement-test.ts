@@ -1,3 +1,4 @@
+import { skillFiles } from '../capabilities/machine-files.ts';
 import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -13,7 +14,7 @@ async function placeSkillsBehaves(call: Call, m: Machine, dir: string) {
   const home = path.join(dir, 'home'),
     kept = path.join(home, '.local/share/herdr-bridge/skills'),
     plain = path.join(home, 'plain'),
-    skills = new Skills(new Store(path.join(dir, 'state')).skills, call),
+    skills = new Skills(new Store(path.join(dir, 'state')).skills, skillFiles(call)),
     project = ['alpha', 'beta'];
   const place = (...args: [string, Kind]) => skills.place(m, ...args, project),
     files = (name: string) =>
@@ -189,7 +190,7 @@ test("aligning a machine through its client puts the skills loaded by default in
   const f = await machineFixture({ env: { HOME: home } });
   try {
     const store = new Store(path.join(dir, 'state')),
-      skills = new Skills(store.skills, f.call),
+      skills = new Skills(store.skills, skillFiles(f.call)),
       kept = path.join(home, '.local/share/herdr-bridge/skills'),
       at = (p: string) => path.join(home, p);
     const ls = (p: string) => fs.readdirSync(at(p)).sort(),
@@ -271,7 +272,7 @@ test('a home without global skill directories and without skills loaded by defau
   const f = await machineFixture({ env: { HOME: home } });
   try {
     const store = new Store(path.join(dir, 'state')),
-      skills = new Skills(store.skills, f.call);
+      skills = new Skills(store.skills, skillFiles(f.call));
     skills.put('gamma', encoded({ 'SKILL.md': skillText('gamma', 'g') }));
     await skills.align(f.m);
     assert.deepEqual(fs.readdirSync(home), ['.local']);

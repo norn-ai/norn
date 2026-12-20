@@ -1,6 +1,6 @@
 import { clip } from './request-cards.ts';
 import type { OpenApi } from './platform.ts';
-import type { ToolEvent } from '../machines/agent-runtime.ts';
+import type { ToolEvent } from '../sessions/session-types.ts';
 // Feishu COT messages, which show an agent's turn under the message that started it in a topic thread: its status and a step per tool call
 // (see Cot.open). The three calls are not in the SDK: request(options) calls an OpenAPI and resolves to its data (see openApi in
 // platform.ts). A COT is {cotId, messageId}; what it shows is a list of AG-UI events, each sent with the event's JSON as content.

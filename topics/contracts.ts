@@ -3,7 +3,7 @@ import type { Cot } from '../feishu/cot.ts';
 import type { Message } from './inbound.ts';
 import type { Consumer, SessionEventType } from '../sessions/session-types.ts';
 import type { Person } from '../feishu/contracts.ts';
-import type { Kind } from '../machines/contracts.ts';
+import type { Kind } from '../capabilities/contracts.ts';
 // A Feishu topic of a binding (see topics.ts): the thread of a message in a bound chat, whose agent runs in a session of the session layer
 // (see docs/sessions.md). For the resident agent of a direct chat it is the main flow of the chat instead (see Resident).
 //

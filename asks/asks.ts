@@ -9,7 +9,7 @@ import { sessionWords, statusWords, taskWords } from '../topics/opened-topics.ts
 import type { Store } from './storage.ts';
 import type { Ask } from './contracts.ts';
 import type { Binding, Person } from '../feishu/contracts.ts';
-import type { Machine } from '../machines/contracts.ts';
+import type { Machine } from '../capabilities/contracts.ts';
 import type { Topic } from '../topics/contracts.ts';
 import type { Sessions } from '../sessions/sessions.ts';
 import type {

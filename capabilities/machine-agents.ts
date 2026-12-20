@@ -1,3 +1,4 @@
+export type { AgentReply, ListedAgent } from '../machines/runtime.ts';
 import type { Machine } from '../machines/contracts.ts';
 import type { MachineRuntime } from '../machines/machine-runtime.ts';
 import type { AgentReply, AgentState } from '../machines/runtime.ts';

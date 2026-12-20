@@ -1,3 +1,5 @@
+import { skillFiles } from '../capabilities/machine-files.ts';
+import { ownerChannel } from '../capabilities/owner-channel.ts';
 import http from 'node:http';
 import { convertAdopted } from '../capabilities/adopted.ts';
 import fs from 'node:fs';
@@ -89,7 +91,7 @@ const askModel = modelFrom(process.env),
   call: Call = (...args) => clients.call(...args),
   ops = operations(call),
   runtime = machineRuntime(call),
-  skills = new Skills(store.skills, call);
+  skills = new Skills(store.skills, skillFiles(call));
 // What the control plane reads and writes on the machine of an agent besides its workspace: images, attachments and transcripts.
 const machineFiles = new MachineFiles(ops);
 function machine(id: unknown) {
@@ -157,7 +159,7 @@ const taskPolicy: Policy = {
 };
 const tasks = new Tasks(path.join(dir, 'tasks.db'), {
   sinks: {
-    [sinkName]: ownerSink({ owner, call, outbox, prefix }),
+    [sinkName]: ownerSink({ owner, channelOps: ownerChannel(call), outbox, prefix }),
     [threadSinkName]: threadSink({
       store: store.topics,
       app: (id) => platforms.app(id),
@@ -332,7 +334,7 @@ const messages = new Messages(store.messages, {
   app: (id) => platforms.app(id),
   owner,
   channel,
-  call,
+  channelOps: ownerChannel(call),
   send: (...args) => platforms.send(...args),
   updateCard: (...args) => platforms.updateCard(...args),
   outbox,

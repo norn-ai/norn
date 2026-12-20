@@ -1,11 +1,11 @@
-import { oneOf, publicText } from '../store/core.ts';
+import { publicText } from '../store/core.ts';
 import type { Store } from './storage.ts';
 import type { MachineFiles } from '../capabilities/machine-files.ts';
-import { agentKinds } from '../machines/contracts.ts';
+import { isAgentKind } from '../capabilities/agent-configs.ts';
 import type { App, Binding } from '../feishu/contracts.ts';
-import type { Kind, Machine } from '../machines/contracts.ts';
+import type { Kind, Machine } from '../capabilities/contracts.ts';
 import type { Topic } from './contracts.ts';
-import type { TranscriptEntry } from '../machines/link.ts';
+import type { TranscriptEntry } from '../capabilities/machine-files.ts';
 import type { Tasks } from '../tasks/task-core.ts';
 import type { Topics } from './topics.ts';
 import { agentNameOf } from './agent-name.ts';
@@ -78,7 +78,7 @@ export function sessionOf(
   conversation: string | undefined,
   configKind?: Kind,
 ): { kind?: Kind; sessionId?: string } {
-  const adoptedKind = oneOf(agentKinds, topic.adopted?.kind) ? (topic.adopted!.kind as Kind) : undefined;
+  const adoptedKind = isAgentKind(topic.adopted?.kind) ? (topic.adopted!.kind as Kind) : undefined;
   return { kind: adoptedKind ?? configKind, sessionId: conversation };
 }
 

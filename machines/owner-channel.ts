@@ -15,9 +15,6 @@
 
 import type { Mention, OwnerChat } from './contracts.ts';
 
-// The ref of the input of a task that is message messageId of the channel named channel. A ref that is no message of the channel does not
-// start with <name>:, so the refs of a channel stay valid while its name stays.
-export const ownerRef = (channel: string, messageId: string) => `${channel}:${messageId}`;
 export type OwnerChannelErrorCode = 'channel_unconfigured' | 'channel_unreachable' | 'channel_refused';
 
 // A call carries timeoutMs, the most that it may take, in ms.

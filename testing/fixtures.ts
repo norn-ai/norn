@@ -1,3 +1,4 @@
+import { skillFiles, attachmentRoot } from '../capabilities/machine-files.ts';
 import strictAssert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -228,7 +229,7 @@ export function skillsFixture(call?: Call) {
   return {
     dir,
     store,
-    skills: new Skills(store.skills, call as Call),
+    skills: new Skills(store.skills, skillFiles(call as Call)),
     close() {
       removeDir(dir);
     },
@@ -506,7 +507,8 @@ export function topicFixture({ binding, config, project, machine, machines = [],
     }) as ClientOps['prepareLaunch'],
   };
   const files = {
-    storeFile: (async (m, root, dir, name, body) => {
+    storeFile: (async (m, cwd, dir, name, body) => {
+      const root = attachmentRoot(cwd);
       stored.push([m.id, root, dir, name, String(body)]);
       await null;
       return root.replace(/^~\//, '/home/u/') + '/' + dir + '/' + name;

@@ -1,3 +1,4 @@
+import { ownerChannel } from '../capabilities/owner-channel.ts';
 import test from 'node:test';
 import path from 'node:path';
 import { changeBinding } from '../feishu/platform.ts';
@@ -280,7 +281,7 @@ function judgingMessages(f: Fixture) {
     app: f.deps.app,
     owner: () => f.m,
     channel: () => 'fake-chat',
-    call: loose<Call>(async () => ({})),
+    channelOps: ownerChannel(loose<Call>(async () => ({}))),
     send: async () => 'om_unused',
     judgments: noJudgments,
     judge: { timeoutMs: 60000 },

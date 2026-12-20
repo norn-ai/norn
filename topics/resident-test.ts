@@ -1,3 +1,4 @@
+import { ownerChannel } from '../capabilities/owner-channel.ts';
 import test from 'node:test';
 import path from 'node:path';
 import { normalizeBinding, changeBinding } from '../feishu/platform.ts';
@@ -587,7 +588,7 @@ test('what the resident brings in through norn message shows in the main flow of
       app: f.deps.app,
       owner: () => f.m,
       channel: () => 'fake-chat',
-      call,
+      channelOps: ownerChannel(call),
       send: async () => 'om_unused',
       judgments: noJudgments,
       updateCard: f.deps.updateCard,

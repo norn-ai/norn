@@ -2,8 +2,8 @@ import { clip } from '../feishu/request-cards.ts';
 import { sinkName } from './messages.ts';
 import type { Judgments } from './draft-judgments.ts';
 import type { Delivery, DeliveryState, Input, TaskView } from '../tasks/task-types.ts';
-import { ownerRef } from '../machines/owner-channel.ts';
-import type { OwnerMessage } from '../machines/owner-channel.ts';
+import { ownerRef } from '../capabilities/owner-channel.ts';
+import type { OwnerMessage } from '../capabilities/owner-channel.ts';
 import type { Address, Body, Receipt } from '../feishu/outbound-cards.ts';
 export type Limits = { touched: number; touchedChars: number };
 // A task's input is a message that the agent brought in as a source (see Messages.attach) when its ref starts with the name of the owner

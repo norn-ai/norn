@@ -1,13 +1,11 @@
-import { oneOf } from '../store/core.ts';
-import { agentKinds } from '../machines/contracts.ts';
-import { kinds } from '../capabilities/agent-configs.ts';
+import { isAgentKind, kinds } from '../capabilities/agent-configs.ts';
 import { identify } from '../capabilities/commands.ts';
 import type { Store } from './storage.ts';
 import type { Binding } from '../feishu/contracts.ts';
-import type { Machine } from '../machines/contracts.ts';
+import type { Machine } from '../capabilities/contracts.ts';
 import type { Topic } from '../topics/contracts.ts';
-import type { ListedAgent } from '../machines/runtime.ts';
-import type { TranscriptEntry, TranscriptResult } from '../machines/link.ts';
+import type { ListedAgent } from '../capabilities/machine-agents.ts';
+import type { TranscriptEntry, TranscriptResult } from '../capabilities/machine-files.ts';
 import type { MachineFiles } from '../capabilities/machine-files.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { AgentRequestFields } from './agent-tasks.ts';
@@ -202,7 +200,7 @@ export class AgentHistory {
     return { id, machine, kind: ask.kind, session: ask.conversation, cwd: ask.cwd };
   }
   ofAgent(machine: Machine, agent: ListedAgent, id: string) {
-    if (!oneOf(agentKinds, agent.kind))
+    if (!isAgentKind(agent.kind))
       throw Error(`${id} 是 ${kindName(agent.kind)}：只能读 Claude、Codex 和 Antigravity 的对话`);
     if (!agent.session) throw Error(`${id} 还没有会话，没有对话可读`);
     return { id, machine, kind: agent.kind, session: agent.session, cwd: agent.cwd };

@@ -1,3 +1,5 @@
+import { skillFiles } from './machine-files.ts';
+import { ownerChannel } from './owner-channel.ts';
 import test from 'node:test';
 import path from 'node:path';
 import { Commands } from './commands.ts';
@@ -84,9 +86,9 @@ async function world() {
     app: fixtureApp,
     owner: () => null,
     channel: () => null,
-    call: async () => {
+    channelOps: ownerChannel(async () => {
       throw Error('no machine in this test');
-    },
+    }),
     send: async () => 'om_card',
     updateCard: async () => {},
     outbox: new Outbox(path.join(f.dir, 'outbox')),
@@ -135,9 +137,12 @@ async function world() {
     online: f.deps.online,
     send: async (_a, chatId) => 'om_root_' + chatId,
   });
-  const skills = new Skills(f.store.skills, async () => {
-    throw Error('no machine in this test');
-  });
+  const skills = new Skills(
+    f.store.skills,
+    skillFiles(async () => {
+      throw Error('no machine in this test');
+    }),
+  );
   const serviceCalls = new ServiceCalls({ offers: () => [], call: async () => ({}), log: () => {} });
   const agentKnowledge = new AgentKnowledge(f.store.knowledge, new KnowledgeStore(':memory:'), {
     topics: f.topics,

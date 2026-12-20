@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { CardActionEvent } from '@larksuite/channel';
 import { hideAddressesInPlainText } from './card-text.ts';
-import type { AgentRequest, Answer, Decision, RequestQuestion } from '../machines/agent-runtime.ts';
+import type { AgentRequest, Answer, Decision, RequestQuestion } from '../sessions/session-types.ts';
 // Feishu cards (JSON 2.0) for the requests an agent waits on (see AgentRequest in agent-runtime.ts), and the answers read back from their clicks
 // (see Topics.click). Text from the agent is shown as plain text, never as markdown.
 // What a submitted form holds, by the names of its elements (see SDK's CardActionEvent).

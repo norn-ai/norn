@@ -1,3 +1,4 @@
+import { ownerChannel } from '../capabilities/owner-channel.ts';
 // Tests of messages.ts (see package.json); run with node --test.
 import { test } from 'node:test';
 import strictAssert from 'node:assert/strict';
@@ -170,7 +171,14 @@ function fixture(
   store.save();
   const outbox = new Outbox(path.join(dir, 'outbox'));
   const tasks = new Tasks(path.join(dir, 'tasks.db'), {
-    sinks: { 'as-owner': ownerSink({ owner: () => ownerOf(), call, outbox, prefix: options.prefix ?? false }) },
+    sinks: {
+      'as-owner': ownerSink({
+        owner: () => ownerOf(),
+        channelOps: ownerChannel(call),
+        outbox,
+        prefix: options.prefix ?? false,
+      }),
+    },
     policy,
     now: () => clock,
   });
@@ -198,7 +206,7 @@ function fixture(
     app: () => app,
     owner: ownerOf,
     channel: () => options.channel ?? channelName,
-    call,
+    channelOps: ownerChannel(call),
     send,
     updateCard,
     outbox,

@@ -1,17 +1,13 @@
 import { attachmentsOf, promptOf, fileName, limits, label, reason } from '../feishu/attachments.ts';
-import { attachmentFolder } from '../machines/machine.ts';
 import { brief } from './notices.ts';
 import { agentNameOf } from './agent-name.ts';
 import type { Store } from './storage.ts';
 import type { MachineFiles } from '../capabilities/machine-files.ts';
 import type { App } from '../feishu/contracts.ts';
-import type { Machine } from '../machines/contracts.ts';
+import type { Machine } from '../capabilities/contracts.ts';
 import type { Topic } from './contracts.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Message } from './inbound.ts';
-
-// Where the images and files of a topic go, under the working directory of its agent.
-const attachmentRoot = (cwd: string) => cwd.replace(/\/+$/, '') + '/' + attachmentFolder;
 
 export type AttachmentsDeps = {
   store: Store;
@@ -50,7 +46,7 @@ export class Attachments {
         stage = '下载';
         const { body, type } = await this.deps.download(a, msg.messageId, x, limits[x.type]);
         stage = '写入';
-        const file = await this.deps.storeFile(m, attachmentRoot(cwd), t.id, fileName(msg.messageId, x, type), body),
+        const file = await this.deps.storeFile(m, cwd, t.id, fileName(msg.messageId, x, type), body),
           dir = file.slice(0, file.lastIndexOf('/'));
         if (t.attachmentDir !== dir) this.deps.update(t, { attachmentDir: dir });
         x.path = file;

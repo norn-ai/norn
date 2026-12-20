@@ -1,3 +1,4 @@
+export type { Decision, RequestQuestion, ToolEvent } from '../machines/agent-runtime.ts';
 import type { AgentRef, AgentRequest, Answer, Cursor, Input, StartSpec, ToolEvent } from '../machines/agent-runtime.ts';
 
 // The session layer's types: the shapes of the layered design (the session layer, section 二), the part of them that is used so far.

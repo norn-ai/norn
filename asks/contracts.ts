@@ -1,5 +1,5 @@
 import type { Person } from '../feishu/contracts.ts';
-import type { Kind } from '../machines/contracts.ts';
+import type { Kind } from '../capabilities/contracts.ts';
 import type { Consumer, SessionReport } from '../sessions/session-types.ts';
 // A request of norn task ask without a chat, which a session of its own runs in the background (see asks/asks.ts). id is also the id of its
 // session and of its workspace. asker is who asked first (none for one that the update from background topics found without one), the

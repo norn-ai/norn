@@ -1,3 +1,4 @@
+export type { Machine, Kind } from '../machines/contracts.ts';
 import type { Kind, PermissionMode, WorkMode } from '../machines/contracts.ts';
 // A project (see projects.ts): a name, a one-line description for routing, an optional standing prompt for every agent started in the
 // project, the URLs of its git repositories (none or more), the names of the skills of the platform that its topics get besides those

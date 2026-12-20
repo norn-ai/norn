@@ -11,8 +11,8 @@ import {
 import type { ApiRunRecords } from './api-run-records.ts';
 import type { ApiRun, ApiRunFailure } from './contracts.ts';
 import type { AgentConfig } from '../capabilities/contracts.ts';
-import type { Machine } from '../machines/contracts.ts';
-import type { TranscriptResult } from '../machines/link.ts';
+import type { Machine } from '../capabilities/contracts.ts';
+import type { TranscriptResult } from '../capabilities/machine-files.ts';
 import type { MachineFiles } from '../capabilities/machine-files.ts';
 import type { Caller, Commands } from '../capabilities/commands.ts';
 import type { Sessions } from '../sessions/sessions.ts';

@@ -3,11 +3,11 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { enqueue } from '../store/core.ts';
 import type { Store } from './storage.ts';
-import type { Call } from '../machines/operations.ts';
-import { skillMark } from '../machines/machine.ts';
-import type { Machine, Kind } from '../machines/contracts.ts';
+import type { SkillOperations } from '../capabilities/machine-files.ts';
+import { reservedSkillFile } from '../capabilities/machine-files.ts';
+import type { Machine, Kind } from '../capabilities/contracts.ts';
 import type { Skill } from './contracts.ts';
-import type { SkillFiles } from '../machines/link.ts';
+import type { SkillFiles } from '../capabilities/machine-files.ts';
 import type { Commands } from '../capabilities/commands.ts';
 
 // The skills of the platform, which the console's Skills page manages. Each is a directory named after it under skills/ in the state
@@ -94,7 +94,7 @@ function checked(name: unknown, files: unknown) {
   const entries = Object.entries(files)
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([p, b]): [string, Buffer] => {
-      if (path.isAbsolute(p) || p.split('/').some((s) => !s || s === '.' || s === '..') || p === skillMark)
+      if (path.isAbsolute(p) || p.split('/').some((s) => !s || s === '.' || s === '..') || reservedSkillFile(p))
         throw Error('文件路径无效：' + p);
       if (b.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(b)) throw Error('文件内容不是 base64：' + p);
       return [p, Buffer.from(b, 'base64')];
@@ -132,13 +132,12 @@ export type SkillReads = {
 const reads: (keyof SkillReads)[] = ['list', 'search', 'read'];
 export class Skills {
   declare store: Store;
-  declare call: Call;
+  declare files: SkillOperations;
   declare dir: string;
   declare queues: Map<string, Promise<unknown>>;
-  // call(m,method,params,{timeoutMs}) sends a request to the client of machine m (see Clients.call).
-  constructor(store: Store, call: Call) {
+  constructor(store: Store, files: SkillOperations) {
     this.store = store;
-    this.call = call;
+    this.files = files;
     this.dir = path.join(store.dir, 'skills');
     this.queues = new Map();
   }
@@ -261,7 +260,7 @@ export class Skills {
   // share its store.
   place(m: Machine, cwd: string, kind: Kind, names: string[] = []) {
     return enqueue(this.queues, m.id, () =>
-      this.call(m, 'placeSkills', {
+      this.files.placeSkills(m, {
         store: machineStore,
         skills: this.withFiles(this.list().filter((s) => !s.preload && names.includes(s.name))),
         ...places[kind],
@@ -283,17 +282,16 @@ export class Skills {
     return enqueue(this.queues, m.id, async () => {
       const list = this.list().map(({ name, digest }) => ({ name, digest })),
         options = { timeoutMs: syncMs };
-      const { stale } = await this.call(m, 'compareSkills', { store: machineStore, skills: list }, options);
+      const { stale } = await this.files.compareSkills(m, { store: machineStore, skills: list }, options);
       let updated = 0;
       for (const name of stale) {
         if (!this.list().some((s) => s.name === name)) continue;
         const { digest, files } = this.read(name);
-        await this.call(m, 'stockSkill', { store: machineStore, skill: { name, digest, files } }, options);
+        await this.files.stockSkill(m, { store: machineStore, skill: { name, digest, files } }, options);
         updated++;
       }
-      const { removed } = await this.call(
+      const { removed } = await this.files.pruneSkills(
         m,
-        'pruneSkills',
         { store: machineStore, names: list.map((s) => s.name) },
         options,
       );
@@ -301,9 +299,8 @@ export class Skills {
         theirs: string[] = [];
       for (const { none, ...at } of globalPlaces)
         theirs.push(
-          ...(await this.call(
+          ...(await this.files.placeSkills(
             m,
-            'placeSkills',
             { store: machineStore, skills: none ? [] : loaded, ...at, cwd: '~/' },
             options,
           )),
@@ -359,7 +356,7 @@ export class Skills {
     return {
       ...read,
       path: await enqueue(this.queues, m.id, () =>
-        this.call(m, 'stockSkill', { store: machineStore, skill: { name, digest, files } }),
+        this.files.stockSkill(m, { store: machineStore, skill: { name, digest, files } }),
       ),
     };
   }
