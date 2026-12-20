@@ -67,11 +67,7 @@ import type {
 // 22: readImage reads one image file of the machine for the control plane to show it in the reply of an agent (see read-image.ts). A client
 // of 21 lacks it and is refused, so that the control plane never meets a machine that answers every image of a reply with unknown_method.
 export const protocol = 22;
-// The kinds of agent whose conversations the client resumes when an agent starts again on one (see prepareLaunch in ClientApi); the
-// session layer asks for the conversation that the agent reported (see Sessions). Adding Antigravity changed neither the params nor the
-// result of prepareLaunch, so the protocol stayed as it was: a client with the older list answers resumed false for a conversation of
-// Antigravity, which is true of it, and the agent starts on a new conversation.
-export const resumableKinds: readonly Kind[] = ['claude', 'codex', 'agy'];
+
 // Close codes with which the control plane refuses or ends a client connection; a short reason goes with each, and the client logs both.
 export const closeCodes = { token: 4001, version: 4002, host: 4003, replaced: 4004, hello: 4005, changed: 4006 };
 // What one side may ask of the other: the params of each method and what it resolves to. A side's methods (see link) are async functions

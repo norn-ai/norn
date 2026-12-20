@@ -758,7 +758,7 @@ Bridge 创建缺少的命令、更新描述不一致的命令，并删除它自�
 
 ### 项目目录和 Agent 启动准备
 
-代码在 `machines/workspace.ts`、`machines/launch.ts` 和 `machines/command-guard.ts`，都只用 Node.js 自带的模块。仓库的 `repoKey` 和工作目录里各仓库的目录名在 `machines/repos.ts`，客户端和控制面共用。
+代码在 `machines/workspace.ts`、`runtimes/herdr/launch.ts` 和 `runtimes/herdr/command-guard.ts`，都只用 Node.js 自带的模块。仓库的 `repoKey` 和工作目录里各仓库的目录名在 `machines/repos.ts`，客户端和控制面共用。
 
 #### 目录布局和 git
 
@@ -824,7 +824,7 @@ Claude 配置了「只允许执行的命令」时，再加 `--tools Bash,Skill,R
 命令和设置放在文件里而不放在参数里，是因为 herdr 把整条启动命令敲进终端，终端一行最多保留 4095 个字节，而一套配置最多可以有 60 条、每条 200 个字符的命令；放进参数（放行规则和 hook 各一份）会超长而被截断。设置文件是 `~/.local/share/herdr-bridge/settings/<内容的 SHA-256>.json`，hook 读的命令列表是 `commands/<SHA-256>.json`，都按内容命名，同时启动的不同配置不会互相覆盖。这样参数的长度和命令的条数无关（没有命令限制的配置，`--settings` 仍是内联的 JSON，只有模型）。
 
 - 不带 `--disable-slash-commands`：它会连 Skill 工具和所有 skill 一起去掉，限制了命令的 Agent 就拿不到分配给它的 skill（2.1.311 实测）。
-- 客户端把 `machines/command-guard.ts` 安装到 `~/.local/share/herdr-bridge/hooks/`，hook 的参数是命令列表文件的路径。hook 只放行恰好是允许的命令（整项，包括固定词）、后面可以跟参数的 Bash 调用，命令后面紧跟的不是空格或制表符的（例如允许 `mkdir -p images` 时的 `mkdir -p images/a`）不放行：参数里不能有 `; & | \` $ < > ( ) \` 和换行，命令和参数之间只能是空格或制表符。其余一律拒绝，不弹确认，任何权限模式下都有效。
+- 客户端把 `runtimes/herdr/command-guard.ts` 安装到 `~/.local/share/herdr-bridge/hooks/`，hook 的参数是命令列表文件的路径。hook 只放行恰好是允许的命令（整项，包括固定词）、后面可以跟参数的 Bash 调用，命令后面紧跟的不是空格或制表符的（例如允许 `mkdir -p images` 时的 `mkdir -p images/a`）不放行：参数里不能有 `; & | \` $ < > ( ) \` 和换行，命令和参数之间只能是空格或制表符。其余一律拒绝，不弹确认，任何权限模式下都有效。
 - hook 命令末尾是 `|| exit 2`：hook 运行不起来（程序被删、Node.js 换了位置）时工具调用被阻止，而不是当作没有 hook 放行。
 - Codex 和 Antigravity 不能限制命令，带 `allowedCommands` 的请求会被拒绝。
 

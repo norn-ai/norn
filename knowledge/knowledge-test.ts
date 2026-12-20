@@ -12,7 +12,7 @@ import { AgentKnowledge } from './agent-knowledge.ts';
 import { Store } from '../server/storage.ts';
 import { normalizeProject, saveProject } from '../capabilities/projects.ts';
 import { AgentSpecs, projectLaunchPrompt } from '../capabilities/agent-spec.ts';
-import { launchMethods } from '../machines/launch.ts';
+import { launchMethods } from '../runtimes/herdr/launch.ts';
 import { PolledRuntimes } from '../machines/polled-runtime.ts';
 import { Workspaces } from '../capabilities/workspaces.ts';
 import { Commands, identify } from '../capabilities/commands.ts';

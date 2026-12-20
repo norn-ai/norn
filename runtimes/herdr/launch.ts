@@ -3,12 +3,25 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { invalid, refused, local, gitRunner, excludeFromGit, replaceFile, shellQuoted } from './machine-tools.ts';
-import type { Git } from './machine-tools.ts';
-import { resumableKinds } from './link.ts';
-import type { Methods, ClientApi } from './link.ts';
-import { agentKinds, permissionModes, isAllowedCommand } from './contracts.ts';
-import { hasAgyConversation, hasClaudeSession, hasCodexSession, isSessionUuid } from './transcript.ts';
+import {
+  invalid,
+  refused,
+  local,
+  gitRunner,
+  excludeFromGit,
+  replaceFile,
+  shellQuoted,
+} from '../../machines/machine-tools.ts';
+import type { Git } from '../../machines/machine-tools.ts';
+import type { Kind } from '../../machines/contracts.ts';
+// The kinds of agent whose conversations the client resumes when an agent starts again on one (see prepareLaunch in ClientApi); the
+// session layer asks for the conversation that the agent reported (see Sessions). Adding Antigravity changed neither the params nor the
+// result of prepareLaunch, so the protocol stayed as it was: a client with the older list answers resumed false for a conversation of
+// Antigravity, which is true of it, and the agent starts on a new conversation.
+const resumableKinds: readonly Kind[] = ['claude', 'codex', 'agy'];
+import type { Methods, ClientApi } from '../../machines/link.ts';
+import { agentKinds, permissionModes, isAllowedCommand } from '../../machines/contracts.ts';
+import { hasAgyConversation, hasClaudeSession, hasCodexSession, isSessionUuid } from '../../machines/transcript.ts';
 // prepareLaunch (see ClientApi in link.ts): what an agent needs on this machine before the runtime starts it in a directory, and the arguments
 // that make it use the model, the permission mode, the limits and the trust of the directory that its configuration names, and resume the
 // session to resume when this machine can resume it there. The trust is
