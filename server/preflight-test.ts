@@ -255,3 +255,16 @@ test('a report must prove a unique loaded source for each live conversation', (t
 test('a malformed replay range cannot certify a service', () => {
   assert.notEqual(assess('m', 'work', { ...info(), replay_range: [] }).status, 'ready');
 });
+
+test('removed machines leave historical cursors without excusing unknown processes or events', (t) => {
+  const { dir, sessions, db } = snapshot(t);
+  sessions.setRuntimeCursor('removed', '17');
+  const check = () => checkSnapshot(dir, [assess('m', 'work', info())]);
+  assert.equal(check().allowed, true);
+  assert.deepEqual(check().historicalCursors, [{ machine: 'removed', cursor: '17' }]);
+  assert.equal(sessions.runtimeCursor('removed'), '17');
+  db.exec("insert into runtime_events(machine,process,at,type,body) values('removed','old',1,'started','{}')");
+  assert.ok(check().blockers.includes('unknown:removed'));
+  db.exec("update runtime_processes set machine='removed'");
+  assert.ok(check().blockers.includes('unclassified:p'));
+});

@@ -1816,3 +1816,41 @@ test('saving a binding that opens it to its members withdraws the digests that w
     removeDir(dir);
   }
 });
+
+test('removing a machine forgets only its own runtime cursor', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-remove-')),
+    state = path.join(dir, 'state'),
+    port = await freePort();
+  const server = await bridgeServer(state, port, { BRIDGE_URL: '' });
+  try {
+    const key = fs.readFileSync(path.join(state, 'access-key'), 'utf8').trim();
+    async function post(op: string, body: object) {
+      const result = await fetch(`http://127.0.0.1:${port}/api/machines/${op}`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer ' + key },
+        body: JSON.stringify(body),
+      });
+      assert.equal(result.status, 200);
+      return (await result.json()) as { id: string };
+    }
+    const { id } = await post('save', { name: 'removed' });
+    const { id: kept } = await post('save', { name: 'kept' });
+    const db = new DatabaseSync(path.join(state, 'tasks.db'));
+    try {
+      db.prepare('insert into session_runtime_cursors values (?, ?),(?, ?)').run(id, '4', kept, '7');
+      await post('remove', { id });
+      assert.deepEqual(
+        db
+          .prepare('select * from session_runtime_cursors')
+          .all()
+          .map((row) => ({ ...row })),
+        [{ machine: kept, cursor: '7' }],
+      );
+    } finally {
+      db.close();
+    }
+  } finally {
+    await server.stop();
+    removeDir(dir);
+  }
+});

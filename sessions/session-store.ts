@@ -533,6 +533,10 @@ export class SessionStore {
     return this.#all('select cursor from session_runtime_cursors where machine = ?', machine)[0]?.cursor;
   }
 
+  removeRuntimeCursor(machine: string) {
+    this.#run('delete from session_runtime_cursors where machine = ?', machine);
+  }
+
   setRuntimeCursor(machine: string, cursor: string) {
     this.#run('insert or replace into session_runtime_cursors(machine, cursor) values(?, ?)', machine, cursor);
   }

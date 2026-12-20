@@ -84,8 +84,14 @@ export function setEnabled(store: Store, m: Machine, enabled: boolean) {
   else store.log('机器连接', m.name + ' 已断开连接，机器上的 Agent 会话继续运行');
 }
 
-export function removeMachine(store: Store, m: Machine, disconnect: () => void) {
+export function removeMachine(
+  store: Store,
+  m: Machine,
+  disconnect: () => void,
+  forgetCursor: (machine: string) => void,
+) {
   store.data.machines = store.data.machines.filter((x) => x.id !== m.id);
   disconnect();
   store.save();
+  forgetCursor(m.id);
 }

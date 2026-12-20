@@ -28,9 +28,14 @@ export function checkSnapshot(dir: string, reports: Report[]) {
       byMachine.set(machine, assess(machine, session, info));
     }
     checkIdle(state, db, blockers);
+    const historicalCursors = db
+      .prepare('select machine,cursor from session_runtime_cursors order by machine')
+      .all()
+      .filter((row) => !machines.has(String(row.machine)))
+      .map(({ machine, cursor }) => ({ machine, cursor }));
     const inventory = checkMachines(db, machines, byMachine, blockers, disabled);
     const digest = snapshotDigest(json, file);
-    return { allowed: !blockers.length, blockers, disabled, inventory, digest };
+    return { allowed: !blockers.length, blockers, disabled, inventory, historicalCursors, digest };
   } finally {
     db.close();
   }
@@ -104,9 +109,7 @@ from runtime_processes p`,
     if (p.state !== 'exited' && (p.state !== 'live' || !p.ref || p.owners !== 1 || p.requests !== 0 || p.turn !== null))
       blockers.push('process:' + p.process);
   }
-  for (const row of db
-    .prepare('select machine from runtime_events union select machine from session_runtime_cursors')
-    .all())
+  for (const row of db.prepare('select distinct machine from runtime_events').all())
     if (!machines.has(String(row.machine))) blockers.push('unknown:' + row.machine);
 
   return Array.from(machines, (machine) => {

@@ -686,10 +686,15 @@ const server = http.createServer(async (req, res) => {
       setEnabled(store.machines, m, false);
     } else if (p === '/api/machines/remove') {
       checkMachine(store.capabilities.data, b.id);
-      removeMachine(store.machines, machine(b.id), () => {
-        live.delete(b.id);
-        clients.remove(b.id);
-      });
+      removeMachine(
+        store.machines,
+        machine(b.id),
+        () => {
+          live.delete(b.id);
+          clients.remove(b.id);
+        },
+        (id) => sessions.forgetMachine(id),
+      );
     }
     // The config of the machine's client with a new token, shown once: for the control plane at BRIDGE_URL, else where the browser reached it.
     else if (p === '/api/machines/token') {

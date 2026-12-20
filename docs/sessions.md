@@ -225,7 +225,7 @@ Agent 运行 `norn` 命令时，控制面从客户端拿到的是运行时给 Ag
 - `session_subscriber_sessions`：会话订阅了哪些会话的哪些事件，带订阅时给的 `continues` 和 `brief`。
 - `session_replies`：交给外部消费方的结果：哪个事件、回答它的哪些输入，和这些输入指定它时带的 `continues`。
 - `session_consumer_cursors`：每个外部消费方处理完的最后一个事件的编号。
-- `session_runtime_cursors`：每台机器的运行时事件流读到了哪里。
+- `session_runtime_cursors`：每台机器的运行时事件流读到了哪里。移除机器时只删除它自己的游标，断开连接时保留。
 
 上一个版本写的数据库在打开时补上这个版本新加的列（`session_events` 的 `retells`，`session_replies` 的 `continues`），里面已有的记录照旧可用。以前的版本加过的 `session_inputs` 的 `handoff` 列留在数据库里，不再读写。
 
