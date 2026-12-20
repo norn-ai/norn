@@ -1,6 +1,7 @@
 import test from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { assert, bridgeDir } from '../testing/fixtures.ts';
 import { parsers } from 'prettier/plugins/typescript';
 // From bottom to top, machines, runtimes and machine-side releases run agents, sessions coordinate their work,
@@ -49,28 +50,49 @@ function layerOf(file: string) {
 const names = (entry: string, file: string) =>
   file === entry || (!commands.has(file) && file.startsWith(entry + path.sep));
 
+// Entry points retain the dependency and record boundaries of their plugins.
+// Only their explicitly named machine operations have an exception.
+const plugin = (file: string) => layerOf(file) === 3 || commands.has(file);
+
 async function importsOf(file: string, text: string) {
   const imports: { target: string; symbols: string[] }[] = [];
   function visit(node: any) {
     if (!node || typeof node !== 'object') return;
-    const required = node.type === 'CallExpression' && node.callee?.name === 'require';
+    const required =
+      node.type === 'CallExpression' &&
+      (node.callee?.name === 'require' || node.callee?.property?.name === 'getBuiltinModule');
     const source = required ? node.arguments[0] : node.source;
     const specifier =
       source?.type === 'TemplateLiteral' && !source.expressions.length ? source.quasis[0].value.cooked : source?.value;
-    if (
-      (layerOf(file) === 3 || commands.has(file)) &&
-      (required || node.type === 'ImportExpression') &&
-      typeof specifier !== 'string'
-    )
+    if (plugin(file) && (required || node.type === 'ImportExpression') && typeof specifier !== 'string')
       imports.push({ target: '<dynamic>', symbols: [] });
+    if (
+      plugin(file) &&
+      (specifier === 'node:module' || specifier === 'module') &&
+      (!node.specifiers?.length ||
+        node.specifiers.some(
+          (item: any) =>
+            item.type !== 'ImportSpecifier' ||
+            ['createRequire', 'default'].includes(item.imported.name ?? item.imported.value),
+        ))
+    )
+      imports.push({ target: '<module loader>', symbols: [] });
     if (
       typeof specifier === 'string' &&
       (specifier.startsWith('.') || specifier.startsWith('/') || specifier.startsWith('file:'))
-    )
-      imports.push({
-        target: path.normalize(path.join(path.dirname(file), specifier.split(/[?#]/)[0])),
-        symbols: (node.specifiers ?? []).map((item: any) => item.imported?.name ?? item.local?.name),
-      });
+    ) {
+      const url = new URL(specifier, pathToFileURL(path.join(bridgeDir, file)));
+      const target = path.relative(bridgeDir, fileURLToPath(url));
+      // Namespace and default imports have only a local name, never a permitted export name.
+      const symbols = (node.specifiers ?? []).map((item: any) =>
+        item.type === 'ImportSpecifier'
+          ? (item.imported.name ?? item.imported.value)
+          : item.type === 'ExportSpecifier'
+            ? item.local.name
+            : '*',
+      );
+      imports.push({ target, symbols });
+    }
     for (const value of Object.values(node)) visit(value);
   }
   visit(await parsers.typescript.parse(text, { filepath: file } as import('prettier').ParserOptions));
@@ -89,6 +111,7 @@ function sourcesOf(dir: string): string[] {
   });
 }
 const sources = sourcesOf('');
+const checked = new Set(sources);
 test('the Herdr worktree plugin is outside the backend', () => {
   assert.equal(
     sources.some((file) => names('plugins/worktree-task', file)),
@@ -110,7 +133,8 @@ for (const file of sources.filter((file) => layerOf(file) === 3 && /\/(contracts
 }
 async function violations(file: string, text: string) {
   return (await importsOf(file, text)).filter(({ target, symbols }) => {
-    if (layerOf(target) < 0 || layerOf(target) > layerOf(file)) return true;
+    if (!checked.has(target) || layerOf(target) < 0 || layerOf(target) > (plugin(file) ? 3 : layerOf(file)))
+      return true;
     if (layerOf(target) === 0 && !names('store', target)) {
       if (layerOf(file) === 3) return true;
       if (commands.has(file)) {
@@ -127,7 +151,7 @@ async function violations(file: string, text: string) {
       }
     }
     if (names('store', file) && !names('store', target)) return true;
-    if (layerOf(file) === 3 && layerOf(target) === 3 && file.split('/')[0] !== target.split('/')[0])
+    if (plugin(file) && layerOf(target) === 3 && file.split('/')[0] !== target.split('/')[0])
       return (
         target.endsWith('/storage.ts') || symbols.some((name) => records.has(name) && records.get(name) !== target)
       );
@@ -188,4 +212,48 @@ test('plugin dependencies cannot bypass the capability and session interfaces', 
     "import '../knowledge/command.ts'",
   ])
     assert.equal((await violations('tasks/new-command.ts', source)).length, 1, source);
+});
+
+test('commands keep plugin ownership and cannot depend on other entry points', async () => {
+  for (const file of commands) {
+    const other = file.startsWith('schedules/') ? 'tasks' : 'schedules';
+    assert.deepEqual(await violations(file, "import type {Schedule} from '../schedules/contracts.ts'"), []);
+    for (const target of [
+      other + '/storage.ts',
+      'server/storage.ts',
+      'releases/norn-command.ts',
+      'knowledge/command.ts',
+    ]) {
+      assert.equal((await violations(file, "import '../" + target + "'")).length, 1, file + ' -> ' + target);
+    }
+  }
+  assert.equal(
+    (await violations('tasks/task-command.ts', "import type {Schedule} from '../schedules/schedules.ts'")).length,
+    1,
+  );
+});
+
+test('the local name of an import cannot authorize a namespace or default import', async () => {
+  const file = 'skill-platform/skill-command.ts';
+  assert.deepEqual(await violations(file, "import {environments as local} from '../machines/machine.ts'"), []);
+  for (const clause of ['* as environments', 'environments', '{skillMark as environments}']) {
+    assert.equal((await violations(file, 'import ' + clause + " from '../machines/machine.ts'")).length, 1, clause);
+  }
+});
+
+test('plugins cannot load unchecked sources, local loaders or runtime URLs', async () => {
+  for (const file of ['tasks/task-command.ts', 'tasks/storage.ts']) {
+    for (const source of [
+      "import {createRequire as load} from 'node:module';load(import.meta.url)('../machines/link.ts')",
+      "import * as m from 'module';m.createRequire(import.meta.url)('../machines/link.ts')",
+      "process.getBuiltinModule('module').createRequire(import.meta.url)('../machines/link.ts')",
+      "export * from './helper-test.ts'",
+      "export * from './.secret/index.ts'",
+      "import '../store/.local.ts'",
+      "import '" + path.join(bridgeDir, 'machines/machine.ts') + "'",
+      "import '" + new URL('../machines/machine.ts', import.meta.url).href + "'",
+      "import '../%6dachines/machine.ts'",
+    ])
+      assert.ok((await violations(file, source)).length, source);
+  }
 });
