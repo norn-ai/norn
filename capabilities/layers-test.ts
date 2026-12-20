@@ -54,37 +54,42 @@ const names = (entry: string, file: string) =>
 // Only their explicitly named machine operations have an exception.
 const plugin = (file: string) => layerOf(file) === 3 || commands.has(file);
 
-const loaders = new Set(['require', 'getBuiltinModule', 'createRequire']);
+const loaders = new Set(['require', 'getBuiltinModule', 'createRequire', '_load', 'registerHooks']);
+const literal = (node: any) =>
+  node?.type === 'TemplateLiteral' && !node.expressions.length ? node.quasis[0].value.cooked : node?.value;
 async function importsOf(file: string, text: string, declaration?: string) {
+  // Server and bin compose the application and may use Node loaders. Plugins,
+  // commands and shared layers cannot supply each other with unchecked imports.
+  const guarded = plugin(file) || ['capabilities', 'sessions', 'store'].some((dir) => names(dir, file));
   const imports: { target: string; symbols: string[] }[] = [];
   function visit(node: any) {
     if (!node || typeof node !== 'object') return;
     // Check the loader itself, before an alias can hide the eventual target.
     // Lower layers cannot supply plugins with a loader through a re-export.
     if (
-      (node.type === 'Identifier' && loaders.has(node.name)) ||
-      (node.type === 'MemberExpression' && node.computed && loaders.has(node.property?.value)) ||
-      (node.type === 'Property' && loaders.has(node.key?.value))
+      guarded &&
+      ((node.type === 'Identifier' && loaders.has(node.name)) ||
+        (node.type === 'MemberExpression' && node.computed && loaders.has(literal(node.property))) ||
+        (node.type === 'Property' && loaders.has(literal(node.key))))
     )
       imports.push({ target: '<module loader>', symbols: [] });
-    const source = node.source;
-    const specifier =
-      source?.type === 'TemplateLiteral' && !source.expressions.length ? source.quasis[0].value.cooked : source?.value;
-    if (plugin(file) && node.type === 'ImportExpression' && typeof specifier !== 'string')
+    const specifier = literal(node.source);
+    if (guarded && node.type === 'ImportExpression' && typeof specifier !== 'string')
       imports.push({ target: '<dynamic>', symbols: [] });
     if (
+      guarded &&
       (specifier === 'node:module' || specifier === 'module') &&
       (!node.specifiers?.length ||
         node.specifiers.some(
           (item: any) =>
             item.type !== 'ImportSpecifier' ||
-            ['Module', 'createRequire', 'default'].includes(item.imported.name ?? item.imported.value),
+            ['Module', 'createRequire', 'default', 'registerHooks'].includes(item.imported.name ?? item.imported.value),
         ))
     )
       imports.push({ target: '<module loader>', symbols: [] });
     if (
       typeof specifier === 'string' &&
-      (specifier.startsWith('.') || specifier.startsWith('/') || specifier.startsWith('file:'))
+      (specifier.startsWith('.') || specifier.startsWith('/') || /^file:/i.test(specifier))
     ) {
       const url = new URL(specifier, pathToFileURL(path.join(bridgeDir, file)));
       const target = path.relative(bridgeDir, fileURLToPath(url));
@@ -299,4 +304,30 @@ test('plugins cannot acquire a module loader through aliases or lower layers', a
     ['topics/x.cts', "const load=require;load('../machines/link.ts')"],
   ])
     assert.ok((await violations(file, source)).length, source);
+});
+
+test('plugins and their shared dependencies cannot expose indirect loaders', async () => {
+  for (const [file, source] of [
+    ['topics/x.ts', 'process[`getBuiltinModule`]("module")'],
+    ['topics/x.cts', "module.constructor._load('../machines/link.ts')"],
+    ['tasks/x.ts', "import 'FILE:" + new URL('../machines/link.ts', import.meta.url).pathname + "'"],
+    ['topics/x.ts', "import {registerHooks as install} from 'node:module'"],
+    ['capabilities/x.ts', 'export const load=(url:string)=>import(url)'],
+    ['sessions/x.ts', 'export const load=(url:string)=>import(url)'],
+  ])
+    assert.ok((await violations(file, source)).length, source);
+});
+
+test('server and bin can use built-in loaders and ordinary require properties', async () => {
+  for (const file of ['server/x.ts', 'bin/x.ts'])
+    assert.deepEqual(await violations(file, "const opts={require:true};process.getBuiltinModule('node:fs')"), []);
+});
+
+test('package imports require subpath resolution in this layer check before use', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(bridgeDir, 'package.json'), 'utf8'));
+  assert.equal(
+    Object.hasOwn(manifest, 'imports'),
+    false,
+    'Resolve package.json imports in the layer check before adding subpath aliases',
+  );
 });

@@ -6,7 +6,7 @@
 
 `store/` 和运行时同层，提供队列、日志和 JSON 持久化，只能引用自身、Node 内置模块和外部依赖。安装目录下的状态路径由 `releases/state-dir.ts` 解析。`layers-test.ts` 检查后端每个生产源文件恰好属于一层，包括类型声明。静态导入、类型导入、副作用导入、转导出和字面量动态导入都要符合层次方向，本地目标必须有归属。插件间共享的状态记录通过公开的类型定义引用，不能导入其他插件的存储模块。各集合的归属见 [部署和配置](setup.md)。
 
-插件还直接引用运行时层的几个值（`machines/owner-channel.ts` 的 `ownerRef`，`machines/machine.ts` 的 `attachmentFolder` 和 `skillMark`），留到第 6 步随运行时层的协议一起调整。
+消息插件通过 `capabilities/owner-channel.ts` 构造和解析所有者通道消息键。附件路径和技能保留文件名由 `capabilities/machine-files.ts` 提供操作，目录约束和保留文件名仍在机器层定义。插件、命令入口、能力层、会话层和通用存储层不得提供未解析目标的动态加载器。层次测试要求在引入 `package.json` 子路径映射前先实现其解析。
 
 ## 会话
 
