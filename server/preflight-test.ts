@@ -26,7 +26,8 @@ function temporary(t: test.TestContext) {
 function info() {
   const integration = {
     format: 'text',
-    cli_version: 'test',
+    owner_evidence: 'writable_transcript',
+    failures: [],
     ownership: true,
     public_messages: true,
     identity: ['id'],
@@ -47,12 +48,23 @@ function info() {
     ack: true,
     handoff: true,
     ready: true,
-    active: [{ cli: 'codex', session_id: 'conversation', instance: 'i', terminal_id: 't', cli_version: 'test' }],
+    active: [
+      {
+        cli: 'codex',
+        session_id: 'conversation',
+        instance: 'i',
+        terminal_id: 't',
+        generation: 'stream',
+        cli_version: null,
+      },
+    ],
+    registered: ['t'],
+    retiring: [],
     exited: [],
     integrations: {
-      claude: { ...integration, answerable: ['permission', 'question'] },
+      claude: { ...integration, owner_evidence: 'interactive_session_registry', progress: true },
       codex: integration,
-      agy: { ...integration, tool_start: false },
+      agy: { ...integration, owner_evidence: 'writable_presence_lock', progress: true, tool_start: false },
     },
   };
 }
@@ -95,7 +107,7 @@ test('the configured session answers only info, including before upgrade and aft
     assert.equal((await read()).status, 'ready');
     reply({ ...data, ack: false });
     assert.ok((await read()).missing.includes('ack'));
-    reply({ ...data, active: [{ cli: 'codex', paused: 'ownership' }] });
+    reply({ ...data, active: [{ ...data.active[0], paused: 'ownership' }] });
     assert.ok((await read()).kinds.codex.includes('ownership'));
     response = { error: { code: 'invalid_request' } };
     assert.equal((await read()).status, 'unsupported');
@@ -156,31 +168,33 @@ test('even disabled machines need capabilities for retained processes, unused ki
   const before = fs.readFileSync(file);
   assert.equal(check().allowed, true);
   assert.deepEqual(check().disabled, [{ machine: 'm', kind: 'agy' }]);
-  assert.equal(checkSnapshot(dir, []).allowed, false);
+  assert.deepEqual(checkSnapshot(dir, []).blockers, ['source:p', 'm:codex']);
   data.integrations.codex.ownership = false;
-  assert.equal(check().allowed, false);
+  assert.deepEqual(check().blockers, ['m:codex']);
   assert.deepEqual(fs.readFileSync(file), before);
   assert.equal(runtime.process('p')?.attached, true);
   refuseOlderState(dir);
 });
 
 test('sealing requires idle records, ownership, settled sends and drained streams', (t) => {
-  for (const sql of [
-    "update runtime_processes set state='starting'",
-    "update runtime_processes set data=json_set(data,'$.turn',json('{}'))",
-    "update runtime_processes set data=json_set(data,'$.requests',json('[1]'))",
-    "insert into runtime_deliveries values('p','i','sending')",
-    "insert into runtime_events(machine,process,at,type,body) values('m','p',1,'started','{}')",
-    'delete from sessions',
-    'update sessions set closing=1',
-    "update sessions set data=json_set(data,'$.renew',json('{}'))",
-    "insert into session_inputs(session,id,state,at) values('s','i','current',1)",
-    "insert into session_replies(consumer,seq,session,inputs) values('c',1,'s','[]')",
-    "insert into deliveries values('d','t','o','{}','{}','k','sending','{}',null,1)",
+  for (const [blocker, sql] of [
+    ['process:p', "update runtime_processes set state='starting'"],
+    ['process:p', "update runtime_processes set data=json_set(data,'$.turn',json('{}'))"],
+    ['process:p', "update runtime_processes set data=json_set(data,'$.requests',json('[1]'))"],
+    ['delivery', "insert into runtime_deliveries values('p','i','sending')"],
+    ['cursor:m', "insert into runtime_events(machine,process,at,type,body) values('m','p',1,'started','{}')"],
+    ['process:p', 'delete from sessions'],
+    ['session', 'update sessions set closing=1'],
+    ['session', "update sessions set data=json_set(data,'$.renew',json('{}'))"],
+    ['input', "insert into session_inputs(session,id,state,at) values('s','i','current',1)"],
+    ['reply', "insert into session_replies(consumer,seq,session,inputs) values('c',1,'s','[]')"],
+    ['send', "insert into deliveries values('d','t','o','{}','{}','k','sending','{}',null,1)"],
   ]) {
     const { dir, db } = snapshot(t);
     db.exec(sql);
-    assert.equal(checkSnapshot(dir, [assess('m', 'work', info())]).allowed, false, sql);
+    const result = checkSnapshot(dir, [assess('m', 'work', info())]);
+    assert.equal(result.allowed, false, sql);
+    assert.ok(result.blockers.includes(blocker), sql);
   }
 });
 
@@ -191,7 +205,7 @@ test('a 6B trial cannot recreate runtime tables or write any server state', (t) 
   db.exec('create table runtime_migration(batch text primary key)');
   db.close();
   const before = fs.readFileSync(file);
-  assert.throws(() => refuseOlderState(dir));
+  assert.throws(() => refuseOlderState(dir), /6B/);
   const result = spawnSync(process.execPath, ['bin/bridge-server.ts'], {
     cwd: path.resolve(import.meta.dirname, '..'),
     env: { HOME: dir, BRIDGE_STATE: dir, PORT: '0' },
@@ -236,24 +250,108 @@ test('a failed capability blocks retained history, and queued inputs survive a s
   db.exec(
     "delete from sessions;update runtime_processes set state='exited';insert into runtime_deliveries values('p','i','unknown')",
   );
-  assert.equal(checkSnapshot(dir, [assess('m', 'work', { ...info(), ready: false })]).allowed, false);
+  assert.deepEqual(checkSnapshot(dir, [assess('m', 'work', { ...info(), ready: false })]).blockers, ['m:codex']);
   assert.equal(checkSnapshot(dir, [assess('m', 'work', info())]).allowed, true);
 });
 
 test('a report must prove a unique loaded source for each live conversation', (t) => {
   const { dir } = snapshot(t);
   const report = assess('m', 'work', info());
-  assert.equal(checkSnapshot(dir, [report, report]).allowed, false);
-  const check = (active: object[]) => checkSnapshot(dir, [assess('m', 'work', { ...info(), active })]).allowed;
-  const feed = { cli: 'codex', session_id: 'conversation', instance: 'i', terminal_id: 't', cli_version: 'test' };
-  assert.equal(check([]), false);
-  assert.equal(check([{ ...feed, session_id: 'another' }]), false);
-  assert.equal(check([feed, { ...feed, instance: 'j' }]), false);
-  assert.equal(check([feed]), true);
+  assert.deepEqual(checkSnapshot(dir, [report, report]).blockers, ['report:m']);
+  const check = (active: object[]) => checkSnapshot(dir, [assess('m', 'work', { ...info(), active })]).blockers;
+  const feed = info().active[0];
+  assert.deepEqual(check([]), ['source:p']);
+  assert.deepEqual(check([{ ...feed, session_id: 'another' }]), ['source:p']);
+  assert.deepEqual(check([feed, { ...feed, instance: 'j' }]), ['source:p']);
+  assert.deepEqual(check([feed]), []);
 });
 
 test('a malformed replay range cannot certify a service', () => {
   assert.notEqual(assess('m', 'work', { ...info(), replay_range: [] }).status, 'ready');
+});
+
+test('exit history, empty logs and unregistered terminals do not gate a CLI', () => {
+  const data = info();
+  const result = assess('m', 'work', {
+    ...data,
+    replay_range: null,
+    exited: [{ cli: 'agy', paused: 'old' }],
+    active: [...data.active, { cli: 'codex', terminal_id: 'manual', cli_version: 'old', paused: 'checking' }],
+  });
+  assert.deepEqual(result.missing, []);
+  assert.deepEqual(result.kinds, { claude: [], codex: [], agy: [] });
+  assert.equal(result.status, 'ready');
+  assert.equal(assess('m', 'work', { ...data, active: [], registered: [] }).status, 'ready');
+  assert.deepEqual(assess('m', 'work', { ...data, retiring: data.active }).missing, ['retiring']);
+});
+
+test('missing integrations, evidence and registered failures are reported per kind', () => {
+  const data = info();
+  const check = (codex: unknown) => assess('m', 'work', { ...data, integrations: { ...data.integrations, codex } });
+  assert.deepEqual(check(undefined).kinds.codex, ['integration']);
+  assert.equal(check(undefined).status, 'partial');
+  for (const key of [
+    'format',
+    'owner_evidence',
+    'failures',
+    'ownership',
+    'public_messages',
+    'identity',
+    'progress',
+    'final',
+    'complete',
+    'cancel',
+    'tools',
+    'answerable',
+  ]) {
+    assert.deepEqual(check({ ...data.integrations.codex, [key]: undefined }).kinds.codex, [key], key);
+  }
+  assert.deepEqual(
+    check({
+      ...data.integrations.codex,
+      failures: [{ terminal_id: 't', reason: 'owner_changed', recovery: 'new_binding' }],
+    }).kinds.codex,
+    ['owner_changed'],
+  );
+  const first = assess('m', 'work', {
+    ...data,
+    generation: 1,
+    ready: false,
+    integrations: {
+      ...data.integrations,
+      claude: {
+        ...data.integrations.claude,
+        complete: false,
+        final: false,
+        cancel: false,
+        tools: false,
+        complete_paused: 'pending',
+      },
+    },
+  });
+  assert.deepEqual(first.kinds.claude, ['final', 'complete', 'cancel', 'tools', 'pending']);
+});
+
+test('unsupported official servers and malformed or mismatched responses are distinct', async (t) => {
+  const env = { HOME: temporary(t) };
+  let response: object | string = '';
+  const fake = await fakeHerdrApi(herdrSocket('default', env), { answer: () => response });
+  try {
+    for (const [answer, status] of [
+      [{ id: '', error: { code: 'invalid_request' } }, 'unsupported'],
+      [{ id: 'wrong', error: { code: 'invalid_request' } }, 'invalid'],
+      [{ id: '', result: { type: 'agent_events_info', info: info() } }, 'invalid'],
+      [{ error: { code: 'other' } }, 'invalid'],
+      [{ result: { type: 'ok' } }, 'invalid'],
+      [{ result: { type: 'agent_events_info', info: { generation: 99 } } }, 'invalid'],
+      ['not JSON', 'invalid'],
+    ] as const) {
+      response = answer;
+      assert.equal((await probe('m', 'default', env)).status, status);
+    }
+  } finally {
+    await fake.close();
+  }
 });
 
 test('removed machines leave historical cursors without excusing unknown processes or events', (t) => {
@@ -267,4 +365,75 @@ test('removed machines leave historical cursors without excusing unknown process
   assert.ok(check().blockers.includes('unknown:removed'));
   db.exec("update runtime_processes set machine='removed'");
   assert.ok(check().blockers.includes('unclassified:p'));
+});
+
+test('inventory binds the snapshot and registered stream to the migration counts', (t) => {
+  const { dir, db, sessions, runtime } = snapshot(t);
+  const data = info();
+  const check = () => checkSnapshot(dir, [assess('m', 'work', data)]);
+  const initial = check();
+  assert.match(initial.digest, /^[a-f0-9]{64}$/);
+  assert.equal(initial.digest, check().digest);
+  const state = path.join(dir, 'state.json');
+  fs.appendFileSync(state, '\n');
+  const changed = check();
+  assert.notEqual(changed.digest, initial.digest);
+  db.exec("insert into runtime_events(seq,machine,process,at,type,body) values(9,'m','p',1,'started','{}')");
+  sessions.setRuntimeCursor('m', '9');
+  runtime.setDelivery('p', 'i', 'delivered');
+  const result = check();
+  assert.notEqual(changed.digest, result.digest);
+  const [row] = result.inventory;
+  assert.match(row.evidence!, /^[a-f0-9]{64}$/);
+  assert.deepEqual(result.inventory, [
+    {
+      machine: 'm',
+      session: 'work',
+      evidence: row.evidence,
+      sources: { i: 'p' },
+      cursor: '9',
+      max: 9,
+      processes: 1,
+      deliveries: 1,
+    },
+  ]);
+  data.active[0].generation = 'new';
+  assert.notEqual(check().inventory[0].evidence, row.evidence);
+  data.registered = [];
+  assert.ok(check().blockers.includes('source:p'));
+});
+
+test('common capabilities and stream generations must be proved independently', () => {
+  const data = info();
+  for (const key of [
+    'generation',
+    'server_instance',
+    'log_id',
+    'durable_accept',
+    'continuous_replay',
+    'ack',
+    'handoff',
+    'ready',
+    'replay_range',
+    'registered',
+    'active',
+    'retiring',
+  ]) {
+    assert.deepEqual(assess('m', 'work', { ...data, [key]: undefined }).missing, [key], key);
+  }
+  for (const key of ['generation', 'instance', 'session_id']) {
+    assert.deepEqual(
+      assess('m', 'work', { ...data, active: [{ ...data.active[0], [key]: null }] }).kinds.codex,
+      ['active'],
+      key,
+    );
+  }
+  for (const range of [
+    [2, 1],
+    [-1, 0],
+    [1.2, 4],
+    [1, 2, 3],
+  ]) {
+    assert.deepEqual(assess('m', 'work', { ...data, replay_range: range }).missing, ['replay_range']);
+  }
 });
