@@ -422,6 +422,15 @@ update runtime_processes set data=json_set(data,'$.kind','unknown','$.requests',
   }
 });
 
+test('removed process and delivery identify a session on a different machine', (t) => {
+  const { db, check } = removedMachine(t);
+  db.exec("update sessions set machine='m';insert into runtime_deliveries values('p','i','pending')");
+  const result = check();
+  assert.equal(result.allowed, false);
+  assert.ok(result.blockers.includes('removed:gone:process:p:live:session:s'));
+  assert.ok(result.blockers.includes('removed:gone:delivery:p:i:pending:session:s'));
+});
+
 test('undelivered inputs on removed machines block even after exit and name the session', (t) => {
   const { db, check } = removedMachine(t);
   db.exec(

@@ -115,7 +115,8 @@ function checkRemovedWork(db: DatabaseSync, currentMachines: string, blockers: s
   for (const s of sessions) blockers.push(`removed:${s.machine}:session:${s.id}:${s.closing ? 'closing' : 'open'}`);
 
   // Report every owner of a shared process and retain the process ID even
-  // when there is no longer a session to identify it.
+  // when there is no longer a session to identify it. Process IDs are global
+  // primary keys, so even inconsistent machine assignments remain diagnosable.
   const work = db
     .prepare(
       `with removed as (
@@ -126,7 +127,7 @@ function checkRemovedWork(db: DatabaseSync, currentMachines: string, blockers: s
     select p.machine,p.process,d.state,d.input from removed p join runtime_deliveries d using(process)
     where ${unsettledDelivery}
   )
-  select w.*,s.id as session from unfinished w left join sessions s using(machine,process)
+  select w.*,s.id as session from unfinished w left join sessions s using(process)
   order by w.machine,w.process,w.input,s.id`,
     )
     .all(currentMachines);
