@@ -98,13 +98,13 @@ function sleep(ms: number, signal: AbortSignal) {
 }
 
 // The status of session s, for showing; what happens in it is told by its events.
-function statusOf(s: SessionRecord): SessionStatus {
+function statusOf(s: SessionRecord, delivered: boolean): SessionStatus {
   if (s.closedAt !== undefined) return 'closed';
   if (s.starting) return 'starting';
   if (s.stuck || s.journal) return 'stuck';
   if (!s.process) return 'suspended';
   if (s.requests.length) return 'waiting';
-  if (s.inTurn) return 'working';
+  if (s.inTurn || delivered) return 'working';
   return 'idle';
 }
 
@@ -942,7 +942,7 @@ export class Sessions {
     const after = s.spec.idleExitAfter;
     if (after === undefined || !s.process || s.starting || s.inTurn || s.requests.length || s.stuck) return false;
     if (s.renew || s.renewing) return false;
-    if (this.#store.inputs(s.id, ['queued', 'delivering']).length) return false;
+    if (this.#store.inputs(s.id, ['queued', 'delivering', 'current']).length) return false;
     return this.#now() - s.lastActiveAt >= after;
   }
 
@@ -1002,7 +1002,7 @@ export class Sessions {
       ...(s.repliesIncomplete && { repliesIncomplete: true as const }),
       spec: s.spec,
       ...(s.journalReason && { journalReason: s.journalReason }),
-      status: s.outage?.notified && s.closedAt === undefined ? 'stuck' : statusOf(s),
+      status: s.outage?.notified && s.closedAt === undefined ? 'stuck' : statusOf(s, current.length > 0),
       current: current.map((input) => input.id),
       queued: queued.map((input) => input.id),
       replyTo,
@@ -1606,6 +1606,7 @@ export class Sessions {
   // turn boundary, once the handoff turn ended when there is one (see carry).
   #replaceDue(s: SessionRecord) {
     if (!s.renew) return false;
+    if (!s.inTurn && this.#store.inputs(s.id, ['current']).length) return false;
     if (s.renew.now) return true;
     return !s.renew.handoff && !s.inTurn && !s.requests.length;
   }

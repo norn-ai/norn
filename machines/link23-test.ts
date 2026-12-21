@@ -1346,3 +1346,32 @@ test('an unsupported integration fails queued work once despite a configured res
   r.startFailures.push(unsupported);
   await assert.rejects(s.open(spec), { code: 'kind_unsupported', message: /ownership/ });
 });
+
+for (const renew of [false, true])
+  test('an accepted delivery blocks closure before turn.started renew=' + renew, async (t) => {
+    let now = 1;
+    const r = new FakeAgentRuntime(),
+      s = new Sessions({ database: ':memory:', runtime: () => r, now: () => now });
+    t.after(() => s.stop());
+    const { session } = await s.open({ ...spec, idleExitAfter: 1000 });
+    let id = '';
+    r.deliver = async (_, input) => {
+      id = input.id;
+      return { delivered: true };
+    };
+    await s.send(session, { id: 'queued', text: 'wait' });
+    await s.settled();
+    if (renew) await s.renew(session);
+    now += 2000;
+    await s.tick();
+    await s.settled();
+    assert.deepEqual(r.closes, []);
+    assert.equal((await s.get(session)).status, 'working');
+    r.emit('p1', { type: 'turn.started', input: id });
+    r.emit('p1', { type: 'turn.ended', input: id });
+    await s.settled();
+    now += 2000;
+    await s.tick();
+    await s.settled();
+    assert.deepEqual(r.closes, ['p1']);
+  });
