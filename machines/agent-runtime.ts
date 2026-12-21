@@ -176,7 +176,7 @@ export type RuntimeEventBody = EventTimes & {
     | { type: 'request.opened'; request: AgentRequest }
     | { type: 'request.closed'; request: string; how: 'answered' | 'withdrawn' }
     | { type: 'stuck' }
-    | { type: 'journal'; status: 'paused' | 'resumed' | 'gap'; reason: string; gapFromByte?: number }
+    | { type: 'journal'; status: 'paused' | 'resumed' | 'gap'; recovery?: string; reason: string; gapFromByte?: number }
     | {
         type: 'turn.ended';
         input?: string;

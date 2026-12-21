@@ -28,7 +28,7 @@ type Options = Scope & {
   env: NodeJS.ProcessEnv;
   log: (message: string) => void;
   automatic?: boolean;
-  changed?: (error?: string) => void;
+  changed?: (error?: string, unavailableMs?: number) => void;
   preview?: (ref: string, seq: number) => Promise<{ text: string; truncated: boolean } | null>;
 };
 type Agent = HerdrAgent & { terminal_id: string; title?: string };
@@ -129,11 +129,12 @@ export class DurableRuntime implements AgentRuntime {
   #server?: string;
   #disconnected = false;
   #reportedFailure = false;
+  #lastContact = Date.now();
   #lostConnection() {
     this.#disconnected = true;
     if (this.#reportedFailure || this.#stopped || !this.#published) return;
     this.#reportedFailure = true;
-    this.#options.changed?.('Herdr 暂时无法连接');
+    this.#options.changed?.('Herdr 暂时无法连接', Date.now() - this.#lastContact);
   }
   #transferring = false;
   #stopped = false;
@@ -301,15 +302,25 @@ export class DurableRuntime implements AgentRuntime {
   }
   async #call(method: string, params: object = {}, signal?: AbortSignal, id: string = randomUUID()) {
     const { env, session } = this.#options;
+    // Long reads normally renew at 25 seconds. Report silence while the socket
+    // is still open so its transport timeout cannot start a second grace period.
+    const started = Date.now();
+    const watchdog = signal
+      ? setTimeout(() => {
+          if (!signal.aborted && this.#lastContact <= started) this.#lostConnection();
+        }, 30000).unref()
+      : undefined;
     const response = await askHerdr(
       herdrSocket(session, env),
       { id, method, params },
       method === 'agent.start_in_new_workspace' ? launchTimeout : signal ? 37000 : 12000,
       signal,
-    ).catch((error) => {
-      if (!signal?.aborted) this.#lostConnection();
-      throw Object.assign(unreachable(method), { notSent: error.notSent === true });
-    });
+    )
+      .catch((error) => {
+        if (!signal?.aborted) this.#lostConnection();
+        throw Object.assign(unreachable(method), { notSent: error.notSent === true });
+      })
+      .finally(() => clearTimeout(watchdog));
     if (!isRecord(response) || response.id !== id) throw unreachable(method);
     if (isRecord(response.error)) {
       const code = response.error.code;
@@ -324,6 +335,7 @@ export class DurableRuntime implements AgentRuntime {
       throw Object.assign(Error(method), { refusal: code });
     }
     if (!isRecord(response.result)) throw unreachable(method);
+    this.#lastContact = Date.now();
     return response.result;
   }
   async #stream(method: string, params: object, signal?: AbortSignal) {
@@ -363,7 +375,7 @@ export class DurableRuntime implements AgentRuntime {
     });
   }
   #markPaused(p: Registration, reason: string) {
-    if (!p.paused)
+    if (!p.paused && !this.#record(p.process).paused)
       this.store.tx(() => {
         p.paused = reason;
         this.store.append(p, { type: 'journal', status: 'paused', reason });
@@ -758,9 +770,14 @@ export class DurableRuntime implements AgentRuntime {
   retry(process: string) {
     return this.#run(async () => {
       const p = this.#record(process);
-      if (!p.paused && streamFault(p)) return this.#drain(p);
-      // A consumer can see a gap even without a durable local pause, for example at the link frame limit.
-      const reason = p.paused ?? 'journal_gap';
+      if (!p.paused) {
+        if (p.state !== 'live') return;
+        await this.#drain(p, undefined, true);
+        const fault = streamFault(p);
+        if (fault && !p.unverified && p.recovery !== 'retry') throw unreachable(fault);
+        return;
+      }
+      const reason = p.paused;
       const health = await this.#info();
       requireIntegration(health, p.kind);
       delete p.paused;

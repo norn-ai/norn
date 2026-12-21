@@ -128,10 +128,10 @@ function offline(id: string) {
 function status(m: Machine, update: import('../machines/link.ts').ControlApi['runtimeStatus']['params']) {
   if (!m.enabled || clients.live.get(m.id)?.generation !== update.generation) return {};
   revisions.set(m.id, (revisions.get(m.id) ?? 0) + 1);
-  const error = (message: string) => {
-    sessions.unavailable(m.id, 'runtime_unreachable', message);
+  const error = (message: string, elapsed?: number) => {
+    sessions.unavailable(m.id, 'runtime_unreachable', message, elapsed);
   };
-  if ('error' in update) error(update.error);
+  if ('error' in update) error(update.error, update.unavailableMs);
   else {
     const snapshot = { agents: update.agents, unavailable: update.unavailable, checkedAt: Date.now() };
     if (ready(m)) live.set(m.id, { state: 'connected', ...snapshot });

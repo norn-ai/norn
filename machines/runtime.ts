@@ -33,7 +33,7 @@ export type Runtime = {
     address: string;
     machine: string;
     create: boolean;
-    changed: (error?: string) => void;
+    changed: (error?: string, unavailableMs?: number) => void;
   }): Promise<import('./agent-runtime.ts').LocalRuntime>;
 };
 export type RuntimeFactory = (settings: unknown, context: RuntimeContext) => Runtime;

@@ -402,7 +402,7 @@ export function commitPage(
     if (!p.unverified)
       store.tx(() => {
         p.unverified = true;
-        store.append(p, { type: 'journal', status: 'paused', reason: 'continuity_unverified' });
+        store.append(p, { type: 'journal', status: 'paused', recovery: 'retry', reason: 'continuity_unverified' });
         store.save(p);
       });
     return false;
@@ -437,12 +437,13 @@ export function commitPage(
           else if (!pause) delete p.awaitingIdle;
         }
         const before = streamFault(p);
+        const category = p.unverified ? 'retry' : p.recovery;
         delete p.unverified;
         p.recovery = recovery;
         p.streamPause = pause;
         const after = streamFault(p);
-        if (before !== after) {
-          if (after) store.append(p, { type: 'journal', status: 'paused', reason: after });
+        if (before !== after || (after && category !== recovery)) {
+          if (after) store.append(p, { type: 'journal', status: 'paused', reason: after, recovery });
           else if (before) store.append(p, { type: 'journal', status: 'resumed', reason: before });
         }
       }

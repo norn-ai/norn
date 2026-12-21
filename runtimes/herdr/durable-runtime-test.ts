@@ -2364,7 +2364,7 @@ test('launch maps StartSpec by kind and invalid answers never reach control', as
     false,
   );
 });
-test('retry validates and confirms recovery after a gap observed only by the link', async (t) => {
+test('healthy retry never fabricates recovery', async (t) => {
   const f = await setup(t);
   const p = await f.runtime.start(f.spec, 'op');
   await f.runtime.retry(p.process);
@@ -2373,7 +2373,7 @@ test('retry validates and confirms recovery after a gap observed only by the lin
       .read()
       .filter((e) => e.type === 'journal')
       .map((e) => e.status),
-    ['resumed'],
+    [],
   );
 });
 for (const kind of ['claude', 'agy'] as const)
@@ -4355,4 +4355,50 @@ test('same page terminal prefix excludes a managed input joined before the end',
       ['turn.ended', ['one']],
     ],
   );
+});
+
+test('a temporary stream retry is not a permanent failure or a fabricated resume', async (t) => {
+  const f = await setup(t);
+  const p = await f.runtime.start(f.spec, 'one');
+  f.state.pause(log, 'writer_conflict');
+  await f.runtime.retry(p.process);
+  await f.runtime.retry(p.process);
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((e) => e.type === 'journal')
+      .map((e) => [e.status, e.recovery]),
+    [['paused', 'retry']],
+  );
+  f.state.pause(log, null);
+  await f.runtime.retry(p.process);
+  await f.runtime.retry(p.process);
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((e) => e.type === 'journal')
+      .map((e) => e.status),
+    ['paused', 'resumed'],
+  );
+});
+
+test('silent herdr notifies during a long read before its transport timeout', async (t) => {
+  const alerts: string[] = [];
+  const f = await setup(t, true, (error) => {
+    if (error) alerts.push(error);
+  });
+  await f.runtime.start(f.spec, 'op');
+  await eventually(() => f.state.waits.has(log));
+  const schedule = globalThis.setTimeout;
+  let fire: (() => void) | undefined;
+  t.mock.method(globalThis, 'setTimeout', (cb: () => void, ms: number, ...args: unknown[]) => {
+    if (ms === 30000) fire = cb;
+    return Reflect.apply(schedule, globalThis, [cb, ms, ...args]);
+  });
+  f.state.waits.get(log)!();
+  await eventually(() => f.state.waits.has(log));
+  assert.deepEqual(alerts, []);
+  assert.ok(fire);
+  fire();
+  assert.equal(alerts.length, 1);
 });

@@ -87,6 +87,9 @@ const rows = [
     '',
     'an operation timeout never',
   ],
+  [4, sessions, 'if (x.journalSince !== undefined) return;', '', 'journal retry grace'],
+  [4, sessions, 's.journalSince ??= this.#now()', 's.journalSince = this.#now()', 'journal retry grace'],
+  [4, sessions, 'Number.isFinite(unavailableMs)', 'false', 'herdr outage includes'],
   [4, sessions, 'Math.max(wait.since, this.#boot)', 'wait.since', 'outage clock and one'],
   [
     4,
@@ -363,7 +366,12 @@ const rows = [
     'this.#queueAgain(s.id,delivery);',
     'exit reconciliation waits',
   ],
-  runtime(4, "this.#options.changed?.('Herdr 暂时无法连接');", '', 'a transport loss during'),
+  runtime(
+    4,
+    "this.#options.changed?.('Herdr 暂时无法连接', Date.now() - this.#lastContact);",
+    '',
+    'a transport loss during',
+  ),
   runtime(
     3,
     'if (!records.length) return;',

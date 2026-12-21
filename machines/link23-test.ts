@@ -1456,3 +1456,59 @@ test('reconciliation still waiting for herdr inherits the offline grace period',
   await s.settled();
   assert.equal(r.typed.length, 1);
 });
+
+test('journal retry grace is continuous across reason changes and clears on resume', async (t) => {
+  let now = 10;
+  const r = new FakeAgentRuntime(),
+    s = new Sessions({ database: ':memory:', runtime: () => r, now: () => now });
+  t.after(() => s.stop());
+  const { session } = await s.open(spec);
+  const notices: string[] = [];
+  await s.subscribe(session, { external: 'watch' }, ['stuck']);
+  s.consume('watch', (e) => {
+    if (e.type === 'stuck') notices.push(e.reason);
+  });
+  await s.send(session, { id: 'a', text: 'a' });
+  await s.settled();
+  r.retry = async () => {
+    throw Error('still waiting');
+  };
+  const pause = async (reason: string) => {
+    r.emit('p1', { type: 'journal', status: 'paused', reason, recovery: 'retry' });
+    await s.settled();
+  };
+  await pause('not_sampled');
+  now += 8800;
+  r.emit('p1', { type: 'journal', status: 'resumed', reason: 'not_sampled' });
+  await s.settled();
+  now += 40000;
+  await s.tick();
+  await s.settled();
+  assert.deepEqual(notices, []);
+  await pause('writer_conflict');
+  now += 29999;
+  await pause('checking');
+  await s.tick();
+  await s.settled();
+  assert.deepEqual(notices, []);
+  now++;
+  await s.tick();
+  await s.settled();
+  assert.deepEqual(notices, ['journal_paused']);
+  now += 60000;
+  await s.tick();
+  await s.settled();
+  assert.deepEqual(notices, ['journal_paused']);
+});
+test('herdr outage includes time already spent waiting for a response', async (t) => {
+  let now = 1;
+  const r = new FakeAgentRuntime(),
+    s = new Sessions({ database: ':memory:', runtime: () => r, now: () => now });
+  t.after(() => s.stop());
+  const { session } = await s.open(spec);
+  await s.send(session, { id: 'a', text: 'a' });
+  await s.settled();
+  now += 30000;
+  s.unavailable('m', 'runtime_unreachable', 'herdr', 30000);
+  assert.equal((await s.get(session)).stuck, 'runtime_unreachable');
+});

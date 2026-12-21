@@ -371,7 +371,7 @@ const checks = [
   [journal, 'p.streamPause = pause;', '', 'paused wait backs off'],
   [
     journal,
-    "if (after) store.append(p, { type: 'journal', status: 'paused', reason: after });",
+    "if (after) store.append(p, { type: 'journal', status: 'paused', reason: after, recovery });",
     'if(after){}',
     'sampled fault invalid_record',
   ],
@@ -472,7 +472,12 @@ const checks = [
     'JSON.stringify([...pending, input.id]).length',
     'multibyte delivery limit',
   ],
-  [journal, 'if (before !== after)', 'if (before !== after || after)', 'fault pages with replies'],
+  [
+    journal,
+    'if (before !== after || (after && category !== recovery))',
+    'if (before !== after || after)',
+    'fault pages with replies',
+  ],
   [
     runtime,
     'if (previous.unverified) {\n        await delay(backoff, undefined, { signal, ref: false });',
@@ -683,6 +688,9 @@ const checks = [
   [journal, 'bindings.push([native, match.input]);', 'void native;', 'continuation binding survives'],
   [journal, 'p.continuation?.bindings ?? []', '[]', 'continuation binding survives'],
   [journal, "evidence === 'background_stop'", 'false', 'agy background_stop resolves'],
+  [journal, 'reason: after, recovery', 'reason: after', 'a temporary stream retry'],
+  [runtime, 'if (!signal.aborted && this.#lastContact <= started)', 'if(false)', 'silent herdr notifies'],
+  [runtime, 'if (!p.paused) {\n        if (p.state', 'if(false){if(p.state', 'healthy retry never'],
   // 10. Preserve the production boundary.
   ['../../machines/link.ts', 'export const protocol = 23', 'export const protocol = 22', 'link 23 loads'],
   // Check the peer used for fault injection against the socket contract.

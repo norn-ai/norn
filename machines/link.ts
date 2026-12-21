@@ -279,7 +279,10 @@ export type ControlApi = {
       release: Release | null;
     };
   };
-  runtimeStatus: { params: { generation: string } & ({ error: string } | Snapshot); result: {} };
+  runtimeStatus: {
+    params: { generation: string } & ({ error: string; unavailableMs?: number } | Snapshot);
+    result: {};
+  };
   forward: { params: { machine: string; request: object }; result: { response: object } };
   listAgents: { params: {}; result: { agents: object[] } };
   notice: { params: { machine: string; notice: CallNotice }; result: {} };
