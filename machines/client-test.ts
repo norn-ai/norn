@@ -445,6 +445,8 @@ test('the client loads the runtime module of its config, names the runtime in it
     ),
     { BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock') },
   );
+  // The socket response and stderr are independent. Wait for every log byte before asserting secrecy.
+  const drained = new Promise<void>((resolve) => client.once('close', () => resolve()));
   try {
     const c = await until(() => connections[0], 'a connection'),
       h = await c.frames.wait((x) => x.method === 'hello');
@@ -475,7 +477,6 @@ test('the client loads the runtime module of its config, names the runtime in it
       /caller refused/,
     );
     assert.deepEqual(JSON.parse(fs.readFileSync(joins + '.caller', 'utf8')), { FAKE_AGENT: 'declared' });
-    assert.doesNotMatch(client.log, /private-marker|declared/);
     let pushed = 0;
     c.ws.on('message', (data) => {
       if (JSON.parse(String(data)).method === 'runtimeStatus') pushed++;
@@ -511,8 +512,10 @@ test('the client loads the runtime module of its config, names the runtime in it
     assert.deepEqual(await ask(10, 'networkAgents', {}), { id: 10, result: { agents: [{ id: 'listed' }] } });
   } finally {
     client.kill();
+    await drained;
     wss.close();
     removeDir(dir);
+    assert.doesNotMatch(client.log, /private-marker|declared/);
   }
 });
 test('a client whose runtime module cannot be loaded, or whose config still has the herdr key, logs why and exits without connecting', () => {

@@ -442,6 +442,14 @@ const rows = [
     'preview read failure',
     'topics/adopt-test.ts',
   ],
+  [
+    5,
+    client,
+    'return local().caller(fields, ref, optional);',
+    'console.error(env);return local().caller(fields, ref, optional);',
+    'the client loads the runtime module',
+    clientTest,
+  ],
 ];
 const root = path.resolve(import.meta.dirname, '..');
 const requested = process.argv.slice(2).map(Number);
