@@ -83,14 +83,15 @@ test('an agent is known by the machine whose client passed its request on and by
   try {
     const t = await openTopic(f, 'om_1');
     assert.deepEqual(await f.call('list'), { binding: { id: 'b', name: '个人助手' }, topicId: t!.id, schedules: [] });
+    f.rt.unowned.add('w1:p9');
     const notInSession = /这个 Agent 不属于 Bridge 的任何会话/;
     // The same pane on another machine is another agent, whatever machine the request names.
     for (const [m, request, error] of [
       [f.m, {}, /缺少 Agent 的引用/],
       [f.m, { agent: '' }, /缺少 Agent 的引用/],
       [f.m, { agent: 'w1:p9' }, notInSession],
-      [other, { agent: refOf(f, t) }, notInSession],
-      [other, { agent: refOf(f, t), machine: 'machine-b', machineId: 'm' }, notInSession],
+      [other, { agent: refOf(f, t) }, /进程已失效/],
+      [other, { agent: refOf(f, t), machine: 'machine-b', machineId: 'm' }, /进程已失效/],
     ] satisfies [Machine, object, RegExp][])
       await assert.rejects(f.run(m, 'list', request), error, JSON.stringify(request));
     for (const request of [null, [], 'list'])
@@ -104,10 +105,10 @@ test('an agent is known by the machine whose client passed its request on and by
     await f.sessions.close(t.session!);
     await f.settle();
     f.replies.length = 0;
-    await assert.rejects(f.run(f.m, 'list', agent), notInSession);
+    await assert.rejects(f.run(f.m, 'list', agent), /进程已失效/);
     assert.equal(t!.state, 'closed');
     assert.deepEqual(f.replies, []);
-    await assert.rejects(f.run(f.m, 'list', agent), notInSession);
+    await assert.rejects(f.run(f.m, 'list', agent), /进程已失效/);
   } finally {
     f.close();
   }

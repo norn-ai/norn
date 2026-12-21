@@ -179,6 +179,7 @@ test('norn task open --project and --agent-config open the topic in that project
     // A group works in its own project, which may be named.
     assert.equal((await f.open({ chat: '个人助手', project: 'work' })).projectId, 'p');
     // An agent that works in no topic has nobody to tell: nothing is recorded. It has no bot to go by either, so it names the chat.
+    f.rt.unowned.add('zz');
     const unheard = await f.api.run(f.m, 'open', {
       agent: 'zz',
       chat: '私聊',
@@ -525,6 +526,7 @@ test('norn task list shows the topics that the calling topic opened, with their 
       ],
       earlier: 0,
     });
+    f.rt.unowned.add('zz');
     await assert.rejects(f.api.run(f.m, 'list', { agent: 'zz' }), /不属于 Bridge 的任何会话/);
   } finally {
     f.close();
@@ -548,6 +550,7 @@ test('norn task targets lists the projects that open can name and the agent conf
       ],
     });
     // An agent without a topic opens topics as the owner's.
+    f.rt.unowned.add('zz');
     assert.equal((await f.api.run(f.m, 'targets', { agent: 'zz' })).configs.length, 2);
     f.t.opener = { id: 'ou_member', owner: false };
     f.store.data.agentConfigs[1].openToMembers = true;

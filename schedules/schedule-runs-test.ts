@@ -280,12 +280,13 @@ test('norn task end from an agent that has neither a topic nor a run is refused,
     f.at('2026-11-06T09:05:00+08:00');
     await f.tick();
     const refusal = /这个 Agent 不属于 Bridge 的任何会话/;
+    f.rt.unowned.add('a9');
     await assert.rejects(endAs(f, 'a9', 'achieved', '周报写好了'), refusal);
     await endAs(f, 'a1', 'achieved', '周报写好了');
     endTurn(f, '周报写好了');
     await f.commit();
     assert.equal(f.schedules.runs(s.id)[0].outcome, 'done');
-    await assert.rejects(endAs(f, 'a1', 'dropped', '不做了'), refusal);
+    await assert.rejects(endAs(f, 'a1', 'dropped', '不做了'), /进程已失效/);
     assert.equal(f.schedules.runs(s.id)[0].outcome, 'done');
   } finally {
     f.close();
