@@ -1,6 +1,6 @@
 import { stat } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { local } from '../../machines/machine-tools.ts';
 import { isRecord } from '../../store/core.ts';
@@ -122,9 +122,16 @@ export class DurableRuntime implements AgentRuntime {
   }
   async #listen(previous: Registration, signal: AbortSignal) {
     try {
-      if (this.#transferring) {
+      if (previous.unverified) {
         await delay(backoff, undefined, { signal, ref: false });
-        if (!signal.aborted && this.#transferring) await this.collect(true);
+        if (!signal.aborted)
+          await this.#run(async () => {
+            const p = this.#record(previous.process);
+            if (p.unverified && p.state === 'live') {
+              await this.#drain(p, undefined, true);
+              if (this.#health) await this.#verifyHandoff(p, this.#health.server);
+            }
+          });
         return;
       }
       if (
@@ -164,6 +171,8 @@ export class DurableRuntime implements AgentRuntime {
           p.log !== previous.log ||
           p.position !== previous.position ||
           p.streamPause !== previous.streamPause ||
+          p.recovery !== previous.recovery ||
+          p.unverified !== previous.unverified ||
           p.awaitingIdle !== previous.awaitingIdle ||
           signal.aborted
         )
@@ -225,9 +234,8 @@ export class DurableRuntime implements AgentRuntime {
     );
     return next;
   }
-  async #call(method: string, params: object = {}, signal?: AbortSignal) {
+  async #call(method: string, params: object = {}, signal?: AbortSignal, id: string = randomUUID()) {
     const { env, session } = this.#options;
-    const id = randomUUID();
     const response = await askHerdr(
       herdrSocket(session, env),
       { id, method, params },
@@ -252,11 +260,14 @@ export class DurableRuntime implements AgentRuntime {
     if (result.type !== 'agent_events' || !isRecord(result.stream)) throw unreachable(method);
     return result.stream;
   }
-  async #control(p: Registration, operation: string, params: object) {
+  async #control(p: Registration, operation: string, params: object, requestId?: string) {
     try {
-      return await this.#call('agent.control', { terminal_id: p.terminal, operation, params });
+      return await this.#call('agent.control', { terminal_id: p.terminal, operation, params }, undefined, requestId);
     } catch (e) {
       if (e.refusal !== 'instance_mismatch') throw e;
+      // A rejected prompt must not appear among the deliveries terminated
+      // by an exit that is already waiting on the old stream.
+      if (requestId) this.#rejectPrompt(p, requestId);
       if (p.state === 'live' && !p.paused) {
         try {
           await this.#retire(p);
@@ -267,6 +278,15 @@ export class DurableRuntime implements AgentRuntime {
       }
       throw failure('process_not_found', 'instance_mismatch');
     }
+  }
+  #rejectPrompt(p: Registration, request: string) {
+    this.store.tx(() => {
+      const prompt = p.pending?.find((item) => item.request === request);
+      if (!prompt) throw Error('missing prompt reservation');
+      this.store.db.prepare('delete from deliveries where process=? and input=?').run(p.process, prompt.input);
+      p.pending = p.pending?.filter((item) => item.request !== request);
+      this.store.save(p);
+    });
   }
   #markPaused(p: Registration, reason: string) {
     if (!p.paused)
@@ -310,10 +330,20 @@ export class DurableRuntime implements AgentRuntime {
     if (isRecord(info) && isRecord(info.journal)) {
       const { transfer, handoff_error } = info.journal;
       this.#transferring =
-        handoff_error != null || (transfer != null && transfer !== 'verified' && transfer !== 'recovered');
+        handoff_error != null ||
+        (transfer != null &&
+          transfer !== 'verified' &&
+          transfer !== 'recovered' &&
+          transfer !== 'handoff_interrupted' &&
+          transfer !== 'release_unconfirmed');
       if (this.#transferring) throw unreachable('journal handoff');
     }
-    if (isRecord(info) && isRecord(info.journal) && info.journal.loading === true)
+    if (
+      isRecord(info) &&
+      isRecord(info.journal) &&
+      (info.journal.loading === true ||
+        (info.generation === 2 && !Array.isArray(info.journal.streams) && info.journal.loading === undefined))
+    )
       throw Object.assign(unreachable('journal loading'), { loading: true });
     // A new Herdr session creates its database on the first open. An existing
     // reader must never bootstrap a replacement for a lost journal.
@@ -500,7 +530,7 @@ export class DurableRuntime implements AgentRuntime {
         if (!more && p.state === 'live') {
           if (page.paused === 'history_conflict') blocked = 'history_conflict';
           else if (page.gap_from_byte != null) blocked = 'journal_gap';
-          else if (p.ending && page.through === page.after_seq && Date.now() - p.ending >= exitWait) {
+          else if (!p.unverified && p.ending && page.through === page.after_seq && Date.now() - p.ending >= exitWait) {
             this.store.tx(() => {
               this.store.append(p, { type: 'journal', status: 'gap', reason: 'exit_timeout' });
               exit(this.store, p, p.cleanup ?? 'gone');
@@ -512,8 +542,9 @@ export class DurableRuntime implements AgentRuntime {
       } while (more || blocked || p.position > p.ack);
       // A sampled fault blocks foreground work, but the reader must keep
       // waiting for changes at the same committed cursor.
-      const fault = streamFault(p.streamPause);
-      if (fault && !observing && !p.ending && p.state === 'live') throw unreachable(fault);
+      const fault = streamFault(p);
+      if (fault && !observing && !p.ending && (!p.awaitingIdle || p.unverified) && p.state === 'live')
+        throw unreachable(fault);
     } catch (e) {
       if (transient(e) || this.store.failed) throw e;
       const saved = this.#record(p.process);
@@ -531,7 +562,7 @@ export class DurableRuntime implements AgentRuntime {
     await this.#drain(p);
   }
   async #verifyHandoff(p: Registration, server: string) {
-    if (!p.ending && p.state === 'live' && this.#verified.get(p.process) !== server) {
+    if (!p.unverified && !p.ending && p.state === 'live' && this.#verified.get(p.process) !== server) {
       await this.#verify(p);
       this.#verified.set(p.process, server);
     }
@@ -607,7 +638,7 @@ export class DurableRuntime implements AgentRuntime {
       const p = this.#record(process);
       const reason = p.paused;
       if (!reason) {
-        if (streamFault(p.streamPause)) await this.#drain(p);
+        if (streamFault(p)) await this.#drain(p);
         return;
       }
       const health = await this.#info();
@@ -985,26 +1016,31 @@ export class DurableRuntime implements AgentRuntime {
       if (!a) return { delivered: false, reason: 'gone' };
       if (p.requests.length || a.request_ids?.length || a.agent_status === 'blocked')
         return { delivered: false, reason: 'waiting' };
-      if (p.awaitingIdle) return { delivered: false, reason: 'busy' };
-      if ((p.turn || p.continuation || a.agent_status === 'working') && !options?.intoRunningTurn)
+      if (p.awaitingIdle || streamFault(p)) return { delivered: false, reason: 'busy' };
+      if ((p.pending?.length || p.turn || p.continuation || a.agent_status === 'working') && !options?.intoRunningTurn)
         return { delivered: false, reason: 'busy' };
       // Each ID can occur twice on a turn end. Keep both copies well
       // below the event limit even for unusually long, escaped IDs.
       const pending = outstanding(p);
       if (pending.length >= 64 || Buffer.byteLength(JSON.stringify([...pending, input.id])) > 256 * 1024)
         return { delivered: false, reason: 'busy' };
+      // A rejected prompt may be retried using the same delivery ID. Use
+      // a fresh nonce for each attempt, and never send the raw delivery ID.
+      const request = createHash('sha256')
+        .update(JSON.stringify([process, input.id, randomUUID()]))
+        .digest('hex');
+      const digest = createHash('sha256').update(request).digest('hex');
       this.store.tx(() => {
+        (p.pending ??= []).push({ input: input.id, request, digest });
+        this.store.save(p);
         db.prepare("insert into deliveries values(?,?,'sending')").run(process, input.id);
       });
       try {
-        const r = await this.#control(p, 'agent.prompt', { target: p.ref, text: input.text });
+        const r = await this.#control(p, 'agent.prompt', { target: p.ref, text: input.text }, request);
         if (r.type !== 'agent_prompted' || !isRecord(r.agent) || r.agent.terminal_id !== p.terminal)
           throw Error('uncertain');
       } catch (e) {
-        if (e.code === 'process_not_found') {
-          db.prepare('delete from deliveries where process=? and input=?').run(process, input.id);
-          return { delivered: false, reason: 'gone' };
-        }
+        if (e.code === 'process_not_found') return { delivered: false, reason: 'gone' };
         const known = new Map<string, 'waiting' | 'busy' | 'gone'>([
           ['agent_blocked', 'waiting'],
           ['agent_not_ready', 'busy'],
@@ -1013,13 +1049,8 @@ export class DurableRuntime implements AgentRuntime {
           ['pane_not_found', 'gone'],
         ]).get(e.refusal);
         if (known) {
-          this.store.tx(() => {
-            db.prepare('delete from deliveries where process=? and input=?').run(process, input.id);
-            if (!p.name && e.refusal === 'agent_busy') {
-              p.awaitingIdle = true;
-              this.store.save(p);
-            }
-          });
+          if (!p.name && e.refusal === 'agent_busy') p.awaitingIdle = true;
+          this.#rejectPrompt(p, request);
           return { delivered: false, reason: known };
         }
         db.prepare("update deliveries set status='unknown' where process=? and input=?").run(process, input.id);
@@ -1027,14 +1058,6 @@ export class DurableRuntime implements AgentRuntime {
       }
       this.store.tx(() => {
         db.prepare("update deliveries set status='delivered' where process=? and input=?").run(process, input.id);
-        if (p.turn) p.turn.joined.push(input.id);
-        else {
-          // A continuation can absorb the prompt. Wait for its input list
-          // before announcing a separate user turn.
-          p.turn = { input: input.id, joined: [], deferred: !!p.continuation };
-          if (!p.turn.deferred) this.store.append(p, { type: 'turn.started', input: input.id });
-        }
-        this.store.save(p);
       });
       return { delivered: true };
     });

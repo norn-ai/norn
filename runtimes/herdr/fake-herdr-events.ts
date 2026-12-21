@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { fakeHerdrApi } from './fake-herdr-api.ts';
 import { herdrSocket } from './relay.ts';
 
@@ -96,6 +97,15 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
   const waits = new Map<string, () => void>();
   class Pages extends Map<string, Json[]> {
     override set(log: string, page: Json[]) {
+      for (const { event } of page) {
+        if (
+          event &&
+          ['turn.started', 'turn.ended', 'exited'].includes(event.type) &&
+          Array.isArray(event.inputs) &&
+          !('prompt_ids' in event)
+        )
+          event.prompt_ids = event.inputs.map(() => null);
+      }
       super.set(log, page);
       waits.get(log)?.();
       return this;
@@ -106,7 +116,62 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
   const staleIdle = new Set<string>();
   const pauses = new Map<string, string | null>();
   const gaps = new Map<string, number>();
+  function recovery(log: string) {
+    const reason = pauses.get(log);
+    if (!reason) return null;
+    if (
+      [
+        'checking',
+        'awaiting_records',
+        'awaiting_metadata',
+        'agy_help_unavailable',
+        'agy_launch_excluded',
+        'ownership_unverified',
+        'writer_conflict',
+        'writer_check_failed',
+        'read_failed',
+        'agent_suspended',
+        'awaiting_metadata_timeout',
+        'writer_busy',
+        'retry_storage',
+        'checkpoint_changed',
+        'takeover_pending',
+        'waiting_for_idle',
+      ].includes(reason)
+    )
+      return 'retry';
+    if (
+      [
+        'invalid_assistant_format',
+        'invalid_input_format',
+        'invalid_planner_format',
+        'invalid_truncated_fields',
+        'waiting_for_clean_turn',
+        'missing_block',
+        'missing_block_index',
+        'missing_step',
+        'missing_identity',
+        'missing_start',
+        'missing_input',
+        'unknown_phase',
+        'unknown_content',
+        'missing_content',
+        'invalid_text',
+        'too_many_pending_blocks',
+        'unsettled_turn',
+        'turn_mismatch',
+        'final_mismatch',
+        'input_after_completion',
+        'unexpected_continuation',
+      ].includes(reason)
+    )
+      return 'next_turn';
+    return 'new_binding';
+  }
+  const unverified = new Set<string>();
   const state = {
+    unverified,
+    typed: [] as string[],
     waits,
     invalidateIdle(log: string) {
       staleIdle.add(log);
@@ -157,9 +222,18 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
     }
     if (state.initialized)
       for (const { id, binding } of state.bindings.values()) {
-        if (!pauses.has(id) && !gaps.has(id)) continue;
+        if (
+          !pauses.has(id) &&
+          !gaps.has(id) &&
+          !unverified.has(id) &&
+          info.journal.streams.some((r: Json) => r.log_id === id)
+        )
+          continue;
+
         const row = info.journal.streams.find((s: Json) => s.log_id === id) ?? { log_id: id, cli: binding.cli };
         row.paused = pauses.get(id) ?? null;
+        row.recovery = recovery(id);
+        row.continuity_verified = !unverified.has(id) && !gaps.has(id);
         row.gap_from_byte = gaps.get(id) ?? null;
         if (!info.journal.streams.includes(row)) info.journal.streams.push(row);
       }
@@ -183,7 +257,7 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
     return info;
   }
   const readerKey = (log: string, reader: string) => JSON.stringify([log, reader]);
-  function answer(method: string, p: Json) {
+  function answer(method: string, p: Json, requestId: string) {
     const a = state.agents.find(
       (a) => a.name === p.target || a.pane_id === (p.pane_id ?? p.target) || a.terminal_id === p.target,
     );
@@ -221,6 +295,8 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
           (pauses.get(current.id) === 'waiting_for_idle' || staleIdle.has(current.id))
         )
           return { error: { code: 'agent_busy', message: 'waiting for idle after journal takeover' } };
+        const hash = createHash('sha256').update(requestId).digest('hex');
+        state.typed.push(p.text.startsWith('/') ? p.text : '[herdr-prompt:' + hash + '] ' + p.text);
         state.inputs.push(p.text);
         return { result: { type: 'agent_prompted', agent: a } };
       }
@@ -303,6 +379,8 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
           last_seq: events.length,
           events: page,
           paused: pauses.get(log) ?? null,
+          recovery: recovery(log),
+          continuity_verified: !unverified.has(log) && !gaps.has(log),
           gap_from_byte: gaps.get(log) ?? null,
         });
       }
@@ -320,7 +398,7 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
   }
   const first = new Map<string, number>();
   const api = await fakeHerdrApi(herdrSocket('default', env), {
-    answer: async ({ method, params }, connection) => {
+    answer: async ({ id, method, params }, connection) => {
       if (server !== state.info.server_instance) {
         server = state.info.server_instance;
         verified.clear();
@@ -366,7 +444,7 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
       }
       const forced = state.before(method, params);
       if (forced !== undefined) return forced;
-      const result = structuredClone(answer(method, params));
+      const result = structuredClone(answer(method, params, id));
       const changed = state.after(method, result);
       return changed === undefined ? result : changed;
     },

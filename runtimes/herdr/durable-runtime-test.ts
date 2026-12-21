@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -248,14 +249,14 @@ test('a failed page rolls back position, turn, source keys and derived events to
   const f = await setup(t);
   const { process: p } = await f.runtime.start(f.spec, 'op');
   await f.runtime.deliver(p, input);
-  f.state.pages.set(log, [reply(1), end(2)]);
+  f.state.pages.set(log, [reply(1), tagged(end(2), ...tokens(f))]);
   const db = f.runtime.store.db;
   db.exec(
     "create trigger stop before insert on events when json_extract(new.body,'$.type')='turn.ended' begin select raise(abort,'stop'); end",
   );
   await assert.rejects(f.runtime.collect());
   assert.equal(db.prepare('select count(*) n from sources').get()?.n, 0);
-  assert.equal(db.prepare('select count(*) n from events').get()?.n, 3);
+  assert.equal(db.prepare('select count(*) n from events').get()?.n, 2);
   assert.equal(f.state.acks.size, 0);
   db.exec('drop trigger stop');
   await f.restart();
@@ -305,7 +306,7 @@ test('delivery and joins are durable, collection runs without readers', async (t
   const { process: p } = await f.runtime.start(f.spec, 'op');
   await Promise.all([f.runtime.deliver(p, input), f.runtime.deliver(p, input)]);
   await f.runtime.deliver(p, { ...input, id: 'two' }, { intoRunningTurn: true });
-  f.state.pages.set(log, [reply(1), end(2)]);
+  f.state.pages.set(log, [allPrompts(f, reply(1)), allPrompts(f, end(2))]);
   for (let i = 0; i < 100 && !f.state.acks.size; i++) await delay(20);
   assert.equal(f.state.acks.get(log), 2);
   await f.restart();
@@ -443,6 +444,7 @@ test('only durable public replies, tool observations and real requests reach the
     false,
   );
   events.push(end(5), fact(6, { type: 'exited', drain_complete: true }));
+  f.state.pages.set(log, events);
   await f.runtime.collect();
   const rows = await f.rows();
   assert.doesNotMatch(JSON.stringify(rows), /private/);
@@ -632,8 +634,13 @@ test('the same input remains retryable after a definite refusal, while cancellat
   assert.deepEqual(await f.runtime.deliver(p, input), { delivered: true });
   assert.deepEqual(await f.runtime.deliver(p, { ...input, id: 'later' }), { delivered: false, reason: 'busy' });
   await f.runtime.interrupt(p);
-  assert.equal(f.runtime.store.read().at(-1)?.type, 'turn.started');
-  f.state.pages.set(log, [fact(1, { type: 'turn.ended', reason: 'cancelled', evidence: 'turn_aborted', final: null })]);
+  assert.ok(!f.runtime.store.read().some((e) => e.type === 'turn.started'));
+  f.state.pages.set(log, [
+    tagged(
+      fact(1, { type: 'turn.ended', reason: 'cancelled', evidence: 'turn_aborted', final: null }),
+      tokens(f).at(-1)!,
+    ),
+  ]);
   await f.runtime.collect();
   const last = (await f.rows()).at(-1);
   assert.equal(last.reason, 'cancelled');
@@ -691,6 +698,7 @@ for (const kind of ['claude', 'agy'] as const) {
             source: kind,
             turn_id: turn,
             type: 'turn.ended',
+            inputs: [turn],
             evidence: 'status_idle',
             reason,
             final,
@@ -941,6 +949,7 @@ for (const operation of ['agent.prompt', 'agent.send_keys', 'agent.answer', 'pan
     if (operation === 'pane.close') await f.runtime.close(p);
     if (operation === 'pane.set_remote_answers') await f.runtime.detach(p);
     assert.equal(f.runtime.processOf('w1:p1'), undefined);
+    if (operation === 'agent.prompt') assert.ok(!f.runtime.store.read().at(-1)?.deliveries?.includes(input.id));
     assert.equal(f.runtime.store.read().at(-1)?.type, 'exited');
     assert.ok(f.runtime.store.read().some((e) => e.type === 'reply'));
     assert.equal(f.state.acks.get(log), f.state.pages.get(log)?.length);
@@ -1255,6 +1264,7 @@ test('isolation allows fresh input and a new native turn', async (t) => {
     evidence: 'isolated',
     inputs: ['native', 'joined'],
   });
+  tagged(isolated, ...tokens(f));
   f.state.pause(log, 'waiting_for_clean_turn');
   f.state.pages.set(log, [reply(1), isolated]);
   f.state.before = (m) => (m === 'agent.ack' ? null : undefined);
@@ -1276,10 +1286,23 @@ test('isolation allows fresh input and a new native turn', async (t) => {
   f.state.pause(log, null);
   const next = reply(3, 'next');
   next.event.turn_id = 'new';
+  next.event.inputs = ['next'];
   next.source_id[4] = 'new';
-  f.state.pages.set(log, [reply(1), isolated, next]);
+  const completed = tagged(
+    fact(4, {
+      type: 'turn.ended',
+      reason: 'completed',
+      turn_id: 'new',
+      inputs: ['next'],
+      evidence: 'task_complete',
+      final: null,
+    }),
+    tokens(f)[2],
+  );
+  completed.source_id[4] = 'new';
+  f.state.pages.set(log, [reply(1), isolated, next, completed]);
   await f.runtime.collect();
-  assert.equal(f.state.acks.get(log), 3);
+  assert.equal(f.state.acks.get(log), 4);
   assert.deepEqual(f.runtime.store.read().at(-1)?.deliveries, ['one']);
 });
 test('global publication failures and retiring cannot block local operations', async (t) => {
@@ -1610,7 +1633,7 @@ for (const kind of ['claude', 'agy'] as const) {
       const f = await setup(t);
       const p = await f.runtime.start({ ...f.spec, kind }, 'op');
       await f.runtime.deliver(p.process, input);
-      const ended = statusEnd(kind, 1, 'original', 'unconfirmed', evidence, true);
+      const ended = tagged(statusEnd(kind, 1, 'original', 'unconfirmed', evidence, true), tokens(f)[0]);
       f.state.pages.set(log, [ended]);
       f.state.before = (m) => (m === 'agent.ack' ? null : undefined);
       await assert.rejects(f.runtime.collect());
@@ -1618,7 +1641,11 @@ for (const kind of ['claude', 'agy'] as const) {
       await f.restart();
       assert.deepEqual(await f.runtime.deliver(p.process, input), { delivered: true });
       assert.deepEqual(await f.runtime.deliver(p.process, { id: 'next', text: 'another' }), { delivered: true });
-      f.state.pages.set(log, [ended, { ...ended, seq: 2 }, statusEnd(kind, 3, 'second', 'completed', 'status_idle')]);
+      f.state.pages.set(log, [
+        ended,
+        { ...ended, seq: 2 },
+        tagged(statusEnd(kind, 3, 'second', 'completed', 'status_idle'), tokens(f)[1]),
+      ]);
       await f.runtime.collect();
       const ends = f.runtime.store.read().filter((e) => e.type === 'turn.ended');
       assert.deepEqual(
@@ -1636,7 +1663,7 @@ for (const kind of ['claude', 'agy'] as const) {
     const f = await setup(t);
     const p = await f.runtime.start({ ...f.spec, kind }, 'op');
     await f.runtime.deliver(p.process, input);
-    const original = statusEnd(kind, 1, 'original', 'completed', 'next_input', true);
+    const original = tagged(statusEnd(kind, 1, 'original', 'completed', 'next_input', true), tokens(f)[0]);
     const other = statusEnd(kind, 2, 'other', 'cancelled', 'next_input');
     const [start, reply, finish] = continuation(kind, 3, 'original', 'continuation:a');
     const chain = continuation(kind, 6, 'continuation:a', 'continuation:b');
@@ -1685,7 +1712,7 @@ test('a continuation racing a submitted input cannot consume that delivery', asy
       f.state.pages.set(log, [
         first,
         ...continuation('claude', 2, 'old', 'continuation:a'),
-        statusEnd('claude', 5, 'next', 'unconfirmed', 'isolated'),
+        tagged(statusEnd('claude', 5, 'next', 'unconfirmed', 'isolated'), tokens(f)[0]),
       ]);
   };
   await f.runtime.deliver(p.process, input);
@@ -1739,7 +1766,13 @@ test('isolating a continuation does not discard a newly queued input', async (t)
   f.state.pages.set(log, [first, start, reply, finish]);
   await f.runtime.collect();
   f.state.pause(log, null);
-  f.state.pages.set(log, [first, start, reply, finish, statusEnd('agy', 5, 'next', 'completed', 'status_idle')]);
+  f.state.pages.set(log, [
+    first,
+    start,
+    reply,
+    finish,
+    tagged(statusEnd('agy', 5, 'next', 'completed', 'status_idle'), tokens(f)[0]),
+  ]);
   await f.restart();
   assert.deepEqual(
     f.runtime.store
@@ -1780,7 +1813,7 @@ for (const kind of ['claude', 'agy'] as const) {
         .filter((e) => ['reply', 'turn.ended', 'exited'].includes(e.type))
         .map((e) => [e.type, e.turnId, e.deliveries]),
       [
-        ['reply', 'native', ['one']],
+        ['reply', 'native', []],
         ['exited', 'native', ['one', 'two']],
       ],
     );
@@ -1789,7 +1822,10 @@ for (const kind of ['claude', 'agy'] as const) {
     const f = await setup(t);
     const p = await f.runtime.start({ ...f.spec, kind }, 'op');
     await f.runtime.deliver(p.process, input);
-    f.state.pages.set(log, [statusEnd(kind, 1, 'old', 'unconfirmed', 'next_input'), statusExit(kind, 2)]);
+    f.state.pages.set(log, [
+      tagged(statusEnd(kind, 1, 'old', 'unconfirmed', 'next_input'), tokens(f)[0]),
+      statusExit(kind, 2),
+    ]);
     await f.runtime.collect();
     assert.deepEqual(
       f.runtime.store
@@ -1807,7 +1843,7 @@ test('pending exit without a reply binds only the new delivery', async (t) => {
   const f = await setup(t);
   const p = await f.runtime.start({ ...f.spec, kind: 'agy' }, 'op');
   await f.runtime.deliver(p.process, input);
-  const previous = statusEnd('agy', 1, 'old', 'completed', 'status_idle');
+  const previous = tagged(statusEnd('agy', 1, 'old', 'completed', 'status_idle'), tokens(f)[0]);
   f.state.pages.set(log, [previous]);
   await f.runtime.deliver(p.process, { id: 'two', text: 'next' });
   f.state.pages.set(log, [previous, statusExit('agy', 2, { turn_id: 'new', inputs: ['new'] })]);
@@ -1828,7 +1864,7 @@ test('continuation exit ends the queued delivery but not the parent', async (t) 
   const p = await f.runtime.start({ ...f.spec, kind: 'claude' }, 'op');
   await f.runtime.deliver(p.process, input);
   const [start, reply] = continuation('claude', 2, 'old', 'system');
-  const page = [statusEnd('claude', 1, 'old', 'completed', 'status_idle', true), start, reply];
+  const page = [tagged(statusEnd('claude', 1, 'old', 'completed', 'status_idle', true), tokens(f)[0]), start, reply];
   f.state.pages.set(log, page);
   await f.runtime.deliver(p.process, { id: 'two', text: 'queued' }, { intoRunningTurn: true });
   f.state.pages.set(log, [...page, statusExit('claude', 4, { turn_id: 'system', inputs: [] })]);
@@ -1883,8 +1919,15 @@ test('same page exit of a manual turn cannot repeat a settled delivery', async (
   });
   f.state.pages.set(log, [
     reply,
-    statusEnd('claude', 2, 'old', 'completed', 'next_input'),
-    statusExit('claude', 3, { turn_id: 'manual', inputs: ['manual'] }),
+    tagged(statusEnd('claude', 2, 'old', 'completed', 'next_input'), tokens(f)[0]),
+    statusFact('claude', 3, 'manual', {
+      type: 'reply',
+      phase: 'progress',
+      id: 'new',
+      text: 'manual',
+      inputs: ['manual'],
+    }),
+    statusExit('claude', 4, { turn_id: 'manual', inputs: ['manual'] }),
   ]);
   await f.runtime.collect();
   assert.deepEqual(
@@ -1895,6 +1938,7 @@ test('same page exit of a manual turn cannot repeat a settled delivery', async (
     [
       ['reply', 'old', ['one']],
       ['turn.ended', 'old', ['one']],
+      ['reply', 'manual', []],
       ['exited', 'manual', []],
     ],
   );
@@ -1908,7 +1952,7 @@ test('oversized reply commits a Unicode prefix and keeps the following turn end 
   const first = reply(1);
   const text = '🦊中文"\\\n\u0000'.repeat(500000);
   Object.assign(first.event, { text, source_truncated: true });
-  f.state.pages.set(log, [first, end(2)]);
+  f.state.pages.set(log, [first, tagged(end(2), tokens(f)[0])]);
   await f.runtime.collect();
   assert.equal(f.state.acks.get(log), 2);
   await f.restart();
@@ -2069,7 +2113,13 @@ for (const kind of ['claude', 'agy'] as const)
     f.state.pages.set(log, [old, start, reply]);
     await f.restart();
     await f.runtime.deliver(p.process, { id: 'two', text: '2' }, { intoRunningTurn: true });
-    f.state.pages.set(log, [old, start, reply, end, statusEnd(kind, 5, 'next', 'completed', 'status_idle')]);
+    f.state.pages.set(log, [
+      old,
+      start,
+      reply,
+      tagged(end, tokens(f)[0]),
+      tagged(statusEnd(kind, 5, 'next', 'completed', 'status_idle'), tokens(f)[1]),
+    ]);
     await f.runtime.collect();
     await f.restart();
     const rows = f.runtime.store.read();
@@ -2079,7 +2129,7 @@ for (const kind of ['claude', 'agy'] as const)
         .map((e) => [e.type, 'continuesTurnId' in e ? e.continuesTurnId : undefined, e.deliveries]),
       [
         ['turn.started', 'old', []],
-        ['reply', undefined, ['one']],
+        ['reply', undefined, []],
         ['turn.ended', 'old', ['one']],
       ],
     );
@@ -2092,7 +2142,11 @@ for (const joined of [true, false])
     const p = await f.runtime.start({ ...f.spec, kind: 'claude' }, 'op');
     await f.runtime.deliver(p.process, input);
     const [start, reply, end] = continuation('claude', 1, 'old', 'system', joined ? ['native'] : []);
-    if (joined) Object.assign(start.event, { inputs: ['native'] });
+    if (joined) {
+      Object.assign(start.event, { inputs: ['native'] });
+      tagged(start, ...tokens(f));
+      tagged(end, ...tokens(f));
+    }
     f.state.pages.set(log, [start, reply, end]);
     await f.runtime.collect();
     const rows = f.runtime.store.read().filter((e) => e.turnId === 'system');
@@ -2248,7 +2302,7 @@ for (const key of ['transfer', 'handoff_error']) {
   test('transient handoff ' + key + ' blocks new work and retries recovery', async (t) => {
     const f = await setup(t);
     await f.runtime.start(f.spec, 'op');
-    Object.assign(f.state.info.journal, { [key]: 'release_unconfirmed' });
+    Object.assign(f.state.info.journal, { [key]: 'in_progress' });
     f.state.pages.set(log, [reply(1)]);
     await f.restart();
     assert.equal(f.state.acks.size, 0);
@@ -2269,7 +2323,7 @@ test('delivery count and byte budgets reject before typing and reset each turn',
   for (let i = 0; i < 64; i++) assert.deepEqual(await send(String(i)), { delivered: true });
   assert.deepEqual(await send('64'), { delivered: false, reason: 'busy' });
   assert.equal(f.state.inputs.length, 64);
-  f.state.pages.set(log, [reply(1), end(2)]);
+  f.state.pages.set(log, [allPrompts(f, reply(1)), allPrompts(f, end(2))]);
   await f.runtime.collect();
   const last = f.runtime.store.read().at(-1)!;
   assert.equal(last.deliveries?.length, 64);
@@ -2313,9 +2367,12 @@ test('metadata truncation cannot shorten managed delivery IDs', async (t) => {
   const id = 'x'.repeat(200000);
   await f.runtime.deliver(p.process, { id, text: 'ok' });
   const e = reply(1, '\u0000'.repeat(200000));
-  f.state.pages.set(log, [e]);
+  f.state.pages.set(log, [
+    e,
+    tagged(fact(2, { type: 'turn.ended', reason: 'completed', evidence: 'task_complete', final: null }), ...tokens(f)),
+  ]);
   await f.runtime.collect();
-  const row = f.runtime.store.read().at(-1)!;
+  const row = f.runtime.store.read().at(-2)!;
   assert.ok(row.deliveries?.length === 1 && row.deliveries[0] === id);
   assert.equal(row.metadataTruncated, true);
   assert.ok(Buffer.byteLength(JSON.stringify(row)) <= eventLimit);
@@ -2327,7 +2384,14 @@ test('a queued pair splits at the continuation boundary without a phantom start'
   const [start, reply, end] = continuation('claude', 1, 'old', 'system', ['native']);
   f.state.pages.set(log, [start]);
   for (const id of ['one', 'two']) await f.runtime.deliver(p.process, { id, text: id }, { intoRunningTurn: true });
-  f.state.pages.set(log, [start, reply, end, statusEnd('claude', 4, 'next', 'completed', 'status_idle')]);
+  f.state.pages.set(log, [start, reply, tagged(end, tokens(f)[0])]);
+  await f.runtime.collect();
+  f.state.pages.set(log, [
+    start,
+    reply,
+    tagged(end, tokens(f)[0]),
+    tagged(statusEnd('claude', 4, 'next', 'completed', 'status_idle'), tokens(f)[1]),
+  ]);
   await f.restart();
   const rows = f.runtime.store.read();
   assert.deepEqual(
@@ -2350,7 +2414,7 @@ test('handoff blocks repeated registration before claiming a recovered instance'
   f.state.after = (m) => (m === 'agent.start_in_new_workspace' ? null : undefined);
   await assert.rejects(f.runtime.start(f.spec, 'op'));
   f.state.after = () => undefined;
-  Object.assign(f.state.info.journal, { transfer: 'release_unconfirmed' });
+  Object.assign(f.state.info.journal, { transfer: 'in_progress' });
   await f.restart();
   await assert.rejects(f.runtime.start(f.spec, 'op'), { code: 'runtime_unreachable' });
   assert.equal(f.state.agents[0].remote_answers, false);
@@ -2394,7 +2458,7 @@ test('working takeover waits on the stream across restart without a phantom turn
   );
   assert.deepEqual(await f.runtime.deliver(p.process, input), { delivered: true });
   assert.deepEqual(f.state.inputs, ['example']);
-  assert.equal(f.runtime.store.read().filter((e) => e.type === 'turn.started').length, 1);
+  assert.equal(f.runtime.store.read().filter((e) => e.type === 'turn.started').length, 0);
 });
 test('takeover requires an actual null even when the reason changes', async (t) => {
   const f = await setup(t);
@@ -2513,6 +2577,7 @@ test('missing sampled status cannot release a takeover', async (t) => {
     if (m === 'agent.events') delete r.result.stream.paused;
   };
   await assert.rejects(f.runtime.deliver(p.process, input));
+  assert.equal(f.runtime.store.get('operation', 'op')?.paused, 'invalid_event');
   assert.ok(!f.api.requests.some((r) => r.params.operation === 'agent.prompt'));
 });
 test('an ordinary working turn still requires explicit permission to join after null', async (t) => {
@@ -2520,7 +2585,7 @@ test('an ordinary working turn still requires explicit permission to join after 
   const p = await f.runtime.start(f.spec, 'op');
   await f.runtime.deliver(p.process, input);
   f.state.pause(log, 'awaiting_metadata');
-  await f.runtime.collect();
+  await assert.rejects(f.runtime.collect());
   f.state.pause(log, null);
   assert.deepEqual(await f.runtime.deliver(p.process, { id: 'next', text: 'next' }), {
     delivered: false,
@@ -2534,7 +2599,9 @@ test('a sampled pause cannot clear a prompt before its isolation boundary', asyn
   await f.runtime.deliver(p.process, input);
   f.state.pause(log, 'waiting_for_clean_turn');
   await f.runtime.collect();
-  f.state.pages.set(log, [fact(1, { type: 'turn.ended', reason: 'unconfirmed', evidence: 'isolated' })]);
+  f.state.pages.set(log, [
+    tagged(fact(1, { type: 'turn.ended', reason: 'unconfirmed', evidence: 'isolated' }), ...tokens(f)),
+  ]);
   await f.runtime.collect();
   const rows = f.runtime.store.read().filter((e) => e.type === 'turn.ended');
   assert.deepEqual(
@@ -2602,7 +2669,7 @@ test('an empty foreground sample supersedes a wait at the same cursor', async (t
   // The old wait and the foreground read use the same position. The
   // foreground read observes the fault first, before the waiter is notified.
   f.state.after = (m, r) => {
-    if (m === 'agent.events') r.result.stream.paused = 'invalid_record';
+    if (m === 'agent.events') Object.assign(r.result.stream, { paused: 'invalid_record', recovery: 'new_binding' });
   };
   await assert.rejects(f.runtime.collect());
   f.state.after = () => undefined;
@@ -2710,7 +2777,14 @@ test('observed external continuation input is not counted twice', async (t) => {
   await f.runtime.collect();
   await f.restart();
   await f.runtime.deliver(p.process, input, { intoRunningTurn: true });
-  f.state.pages.set(log, [start, response, finish, statusEnd('claude', 4, 'next', 'completed', 'status_idle')]);
+  f.state.pages.set(log, [start, response, finish]);
+  await f.runtime.collect();
+  f.state.pages.set(log, [
+    start,
+    response,
+    finish,
+    tagged(statusEnd('claude', 4, 'next', 'completed', 'status_idle'), tokens(f)[0]),
+  ]);
   await f.runtime.collect();
   assert.deepEqual(
     f.runtime.store
@@ -2770,12 +2844,13 @@ test('handoff background reader backs off', async (t) => {
   await f.runtime.start(f.spec, 'op');
   await eventually(() => f.state.waits.has(log));
   Object.assign(f.state.info.journal, { transfer: 'release_unconfirmed' });
+  f.state.unverified.add(log);
   const n = f.api.requests.length;
   await f.restart();
   await delay(150);
   assert.deepEqual(
     f.api.requests.slice(n).map((r) => r.method),
-    ['agent.events.info'],
+    ['agent.events.info', 'agent.events'],
   );
 });
 test('per log failures in preflight and raw isolation reasons', async (t) => {
@@ -2956,4 +3031,305 @@ test('Herdr instance conflict only guards a live CLI with matching session', asy
   assert.ok((await open('after-exit')).result.stream);
   f.state.agents[0] = { ...agent(1), agent_session: { value: 'next' } };
   assert.ok((await open('new-process')).result.stream);
+});
+
+function allPrompts<T extends { event: Record<string, unknown> }>(f: Awaited<ReturnType<typeof setup>>, item: T) {
+  const ids = tokens(f);
+  Object.assign(item.event, { inputs: ids.map((_, i) => 'native-' + i) });
+  return item.event.type === 'turn.ended' ? tagged(item, ...ids) : item;
+}
+function tokens(f: Awaited<ReturnType<typeof setup>>) {
+  return f.api.requests
+    .filter((r) => r.params.operation === 'agent.prompt')
+    .map((r) => createHash('sha256').update(r.id).digest('hex'));
+}
+function tagged<T extends { event: object }>(item: T, ...hashes: (string | null)[]) {
+  Object.assign(item.event, { prompt_ids: hashes });
+  return item;
+}
+for (const reason of ['missing_block', 'unknown_phase', 'missing_identity']) {
+  test('recovery category releases ' + reason, async (t) => {
+    const f = await setup(t);
+    const p = await f.runtime.start(f.spec, 'op');
+    await f.runtime.deliver(p.process, input);
+    f.state.pause(log, reason);
+    f.state.pages.set(log, [
+      tagged(fact(1, { type: 'turn.ended', reason: 'unconfirmed', evidence: 'isolated' }), tokens(f)[0]),
+    ]);
+    await f.runtime.collect();
+    assert.deepEqual(await f.runtime.deliver(p.process, { id: 'two', text: 'go' }), { delivered: true });
+    assert.deepEqual(
+      f.runtime.store
+        .read()
+        .filter((e) => e.type === 'turn.ended')
+        .map((e) => e.deliveries),
+      [['one']],
+    );
+  });
+}
+test('unknown recovery waits once and recovers at the same pause', async (t) => {
+  const f = await setup(t);
+  const p = await f.runtime.start(f.spec, 'op');
+  f.state.pause(log, 'missing_block');
+  let recovery = 'future';
+  f.state.after = (m, r) => {
+    if (m === 'agent.events') r.result.stream.recovery = recovery;
+  };
+  for (let i = 0; i < 2; i++)
+    await assert.rejects(f.runtime.deliver(p.process, input), { code: 'runtime_unreachable' });
+  assert.equal(f.state.inputs.length, 0);
+  recovery = 'next_turn';
+  assert.deepEqual(await f.runtime.deliver(p.process, input), { delivered: true });
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((e) => e.type === 'journal')
+      .map((e) => e.status),
+    ['paused', 'resumed'],
+  );
+});
+test('native prompt attribution splits queued and terminal inputs across restart', async (t) => {
+  const f = await setup(t);
+  const p = await f.runtime.start({ ...f.spec, kind: 'claude' }, 'op');
+  const more = { intoRunningTurn: true };
+  const requests: string[] = [];
+  f.state.before = (m, params) => {
+    if (m === 'agent.control' && params.operation === 'agent.prompt') {
+      const r = f.api.requests.at(-1)!;
+      const saved = f.runtime.store.get('process', p.process);
+      if (JSON.stringify(saved).includes(r.id)) requests.push(r.id);
+    }
+  };
+  await f.runtime.deliver(p.process, input);
+  await f.runtime.deliver(p.process, { ...input, id: 'two' }, more);
+  await f.runtime.deliver(p.process, { ...input, id: 'three' }, more);
+  const hashes = tokens(f);
+  assert.equal(new Set(hashes).size, 3);
+  const first = tagged(statusEnd('claude', 1, 'first', 'unconfirmed', 'next_input'), hashes[0]);
+  f.state.pages.set(log, [first]);
+  await f.restart();
+  const direct = tagged(statusEnd('claude', 2, 'direct', 'completed', 'status_idle'), null);
+  const [start, response, finish] = continuation('claude', 3, 'direct', 'system', ['direct', 'term', 'api', 'api']);
+  tagged(finish, hashes[1], null, hashes[2], hashes[2]);
+  const last = tagged(statusEnd('claude', 6, 'last', 'completed', 'status_idle'), hashes[1]);
+  Object.assign(last.event, { inputs: ['api', 'last'], prompt_ids: [hashes[2], hashes[1]] });
+  f.state.pages.set(log, [first, direct, start, response, finish, last]);
+  await f.runtime.collect();
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((e) => e.type === 'turn.ended')
+      .map((e) => [e.turnId, e.deliveries]),
+    [
+      ['first', ['one']],
+      ['direct', []],
+      ['system', ['three']],
+      ['last', ['two']],
+    ],
+  );
+  assert.equal(requests.length, 3);
+  assert.deepEqual(await f.runtime.deliver(p.process, { ...input, id: 'ok' }), { delivered: true });
+});
+test('native prompt rejects malformed identity arrays before acknowledgement', async (t) => {
+  const f = await setup(t);
+  await f.runtime.start(f.spec, 'op');
+  f.state.pages.set(log, [
+    tagged(fact(1, { type: 'turn.ended', reason: 'completed', evidence: 'task_complete', final: null }), 'bad'),
+  ]);
+  await assert.rejects(f.runtime.collect());
+  assert.equal(f.state.acks.size, 0);
+});
+test('continuity guard blocks one log during interrupted handoff', async (t) => {
+  const f = await setup(t, true);
+  const p = await f.runtime.start(f.spec, 'op');
+  await f.runtime.start(f.spec, 'other');
+  await eventually(() => f.state.waits.size === 2);
+  Object.assign(f.state.info.journal, { transfer: 'handoff_interrupted' });
+  f.state.info.server_instance = 'successor';
+  let verified = false;
+  f.state.after = (m, r) => {
+    if (m === 'agent.events' && r.result.stream.log_id === log) r.result.stream.continuity_verified = verified;
+  };
+  f.state.pages.set(log, [reply(1)]);
+  f.state.pages.set('log-term2', [fact(1, { type: 'reply', id: 'msg', phase: 'progress', text: 'kept' }, 'session-2')]);
+  await f.restart();
+  await assert.rejects(f.runtime.deliver(p.process, input));
+  assert.equal(f.state.acks.get('log-term2'), 1);
+  assert.equal(f.state.acks.get(log), undefined);
+  await f.runtime.start(f.spec, 'new');
+  verified = true;
+  await f.runtime.collect();
+  assert.equal(f.state.acks.get(log), 1);
+  assert.deepEqual(await f.runtime.deliver(p.process, input, { intoRunningTurn: true }), { delivered: true });
+  assert.equal(f.runtime.store.read().filter((e) => e.type === 'reply').length, 2);
+});
+test('binding change exit drains previous replies through a paused gap exactly once', async (t) => {
+  const f = await setup(t);
+  const p = await f.runtime.start(f.spec, 'op');
+  await f.runtime.deliver(p.process, input);
+  f.state.agents[0].agent_session.value = 'new';
+  f.state.pause(log, 'binding_changed');
+  f.state.gap(log, 42);
+  f.state.pages.set(log, [
+    reply(1),
+    tagged(
+      fact(2, { type: 'exited', reason: 'binding_changed', gap_from_byte: 42, drain_complete: false }),
+      tokens(f)[0],
+    ),
+  ]);
+  await f.runtime.collect();
+  await f.restart();
+  const rows = f.runtime.store.read();
+  assert.deepEqual(
+    rows.slice(-3).map((e) => e.type),
+    ['reply', 'journal', 'exited'],
+  );
+  assert.deepEqual(
+    rows.filter((e) => e.type === 'exited').map((e) => [e.reason, e.deliveries]),
+    [['binding_changed', ['one']]],
+  );
+  assert.equal(f.state.acks.get(log), 2);
+});
+for (const kind of ['claude', 'agy'] as const)
+  test('exit evidence settles before ' + kind + ' exit', async (t) => {
+    const f = await setup(t);
+    const p = await f.runtime.start({ ...f.spec, kind }, 'op');
+    await f.runtime.deliver(p.process, input);
+    f.state.pages.set(log, [
+      tagged(statusEnd(kind, 1, 'done', 'completed', 'exit'), tokens(f)[0]),
+      statusExit(kind, 2),
+    ]);
+    await f.runtime.collect();
+    assert.deepEqual(
+      f.runtime.store
+        .read()
+        .slice(-2)
+        .map((e) => [e.type, e.deliveries]),
+      [
+        ['turn.ended', ['one']],
+        ['exited', undefined],
+      ],
+    );
+  });
+test('journal publication after first open waits for stream inventory', async (t) => {
+  const f = await setup(t);
+  f.state.initialized = false;
+  let partial = true;
+  f.state.after = (m, r) => {
+    if (m === 'agent.events.info' && f.state.initialized && partial) {
+      delete r.result.info.journal.streams;
+      partial = false;
+    }
+  };
+  await f.runtime.start(f.spec, 'op');
+  assert.equal(f.state.agents.length, 1);
+});
+
+test('native prompt continuation starts empty before a later join on the same page', async (t) => {
+  const f = await setup(t);
+  const p = await f.runtime.start({ ...f.spec, kind: 'agy' }, 'op');
+  await f.runtime.deliver(p.process, input);
+  const [start, response, finish] = continuation('agy', 1, 'old', 'system', ['terminal', 'api']);
+  tagged(finish, null, tokens(f)[0]);
+  f.state.pages.set(log, [start, response, finish]);
+  await f.runtime.collect();
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((e) => e.turnId === 'system')
+      .map((e) => e.deliveries),
+    [[], ['one'], ['one']],
+  );
+});
+test('native prompt direct input precedes joins and slash commands have no marker', async (t) => {
+  const f = await setup(t);
+  const p = await f.runtime.start({ ...f.spec, kind: 'claude' }, 'op');
+  await f.runtime.deliver(p.process, input);
+  const boundary = statusEnd('claude', 1, 'external', 'completed', 'status_idle');
+  Object.assign(boundary.event, { inputs: ['manual', 'joined', 'joined'] });
+  f.state.pages.set(log, [tagged(boundary, null, tokens(f)[0], tokens(f)[0])]);
+  await f.runtime.collect();
+  const last = f.runtime.store.read().at(-1)!;
+  assert.ok(last.type === 'turn.ended');
+  assert.equal(last.input, undefined);
+  assert.deepEqual(last.joined, ['one']);
+  await f.runtime.deliver(p.process, { id: 'slash', text: '/clear' });
+  assert.deepEqual(f.state.typed, ['[herdr-prompt:' + tokens(f)[0] + '] example', '/clear']);
+});
+test('native prompt mismatched lengths cannot advance', async (t) => {
+  const f = await setup(t);
+  await f.runtime.start(f.spec, 'op');
+  f.state.pages.set(log, [
+    tagged(fact(1, { type: 'turn.ended', reason: 'completed', evidence: 'task_complete', final: null }), null, null),
+  ]);
+  await assert.rejects(f.runtime.collect());
+  assert.equal(f.state.acks.size, 0);
+});
+test('native prompt recovery attributes a lost response without typing twice', async (t) => {
+  const f = await setup(t);
+  const p = await f.runtime.start(f.spec, 'op');
+  f.state.after = (m) => (m === 'agent.prompt' ? null : undefined);
+  await assert.rejects(f.runtime.deliver(p.process, input));
+  f.state.pages.set(log, [reply(1), tagged(end(2), ...tokens(f))]);
+  await f.restart();
+  assert.deepEqual(f.runtime.store.read().at(-1)?.deliveries, ['one']);
+  await assert.rejects(f.runtime.deliver(p.process, input));
+  assert.equal(f.state.inputs.length, 1);
+});
+test('handoff verification resumes an independent reader after backoff', async (t) => {
+  const f = await setup(t, true);
+  const p = await f.runtime.start(f.spec, 'op');
+  await eventually(() => f.state.waits.has(log));
+  f.state.unverified.add(log);
+  Object.assign(f.state.info.journal, { transfer: 'release_unconfirmed' });
+  f.state.info.server_instance = 'after';
+  f.state.pages.set(log, [reply(1)]);
+  await f.restart();
+  assert.equal(f.state.acks.size, 0);
+  assert.equal(f.runtime.store.get('process', p.process)?.unverified, true);
+  f.state.unverified.clear();
+  await delay(5100);
+  await eventually(() => f.state.acks.get(log) === 1);
+  assert.equal(f.runtime.store.read().filter((e) => e.type === 'reply').length, 1);
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((e) => e.type === 'journal')
+      .map((e) => e.status),
+    ['paused', 'resumed'],
+  );
+});
+
+test('an unverified stream still retries the final ack on a binding change', async (t) => {
+  const f = await setup(t);
+  const p = await f.runtime.start(f.spec, 'op');
+
+  f.state.unverified.add(log);
+  await assert.rejects(f.runtime.collect());
+  assert.equal(f.runtime.store.get('process', p.process)?.unverified, true);
+  let rejected = false;
+  f.state.before = (m) => {
+    if (m === 'agent.ack' && !rejected) {
+      rejected = true;
+      return null;
+    }
+  };
+  f.state.pause(log, 'binding_changed');
+  f.state.gap(log, 20);
+  f.state.pages.set(log, [
+    fact(1, {
+      type: 'exited',
+      turn_id: null,
+      reason: 'binding_changed',
+      drain_complete: false,
+      inputs: [],
+      prompt_ids: [],
+    }),
+  ]);
+  await f.runtime.collect().catch(() => {});
+  assert.ok(rejected);
+  assert.equal(f.runtime.store.get('process', p.process)?.unverified, undefined);
+  await f.restart();
+  assert.equal(f.state.acks.get(log), 1);
+  assert.equal(f.runtime.store.read().filter((e) => e.type === 'exited').length, 1);
 });
