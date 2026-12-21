@@ -570,7 +570,8 @@ export class SessionStore {
   opening(machine: string, id: string, operation: string, adopt: boolean) {
     this.#run('insert into session_opening values(?,?,?,?)', machine, operation, id, +adopt);
   }
-  openings(machine: string) {
+  openings(machine?: string) {
+    if (machine === undefined) return this.#all('select * from session_opening');
     return this.#all('select * from session_opening where machine=?', machine);
   }
   opened(operation: string) {

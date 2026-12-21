@@ -340,6 +340,9 @@ export class Sessions {
     }
     this.#follow(machine);
     const runtime = this.#deps.runtime(machine);
+    for (const row of this.#store.openings(machine)) {
+      if (row.session === id && !this.#opening.has(row.operation)) await this.#cancelOpening(machine, row.operation);
+    }
     const agent = spec.agent;
     let started: StartedProcess;
     const operation = uuid();
@@ -351,6 +354,8 @@ export class Sessions {
     } catch (e) {
       if (e.notSent || !['machine_offline', 'runtime_unreachable', 'timed_out'].includes(e.code))
         this.#store.opened(operation);
+      else if (!e.superseded && e.code !== 'machine_offline')
+        await this.#cancelOpening(machine, operation).catch((err) => this.#log(err.message));
       if (['machine_offline', 'kind_unavailable', 'start_failed', 'runtime_unreachable'].includes(e.code)) throw e;
       throw coded('start_failed', e.message);
     } finally {
@@ -395,6 +400,14 @@ export class Sessions {
       throw coded('invalid_params', `会话 ID 已经在用：${id}`);
     }
     return { session: s.id };
+  }
+
+  async #cancelOpening(machine: string, operation: string) {
+    for (const key of [operation, operation + '/fresh']) {
+      if (this.#stopped || this.#paused.has(machine)) throw coded('machine_offline', '等待机器恢复');
+      await this.#deps.runtime(machine).cancel(key);
+    }
+    this.#store.opened(operation);
   }
 
   // Starts the agent of start on runtime. A start that resumes a conversation and fails starts on a new conversation, unless the machine is
@@ -873,6 +886,10 @@ export class Sessions {
   async tick() {
     if (this.#stopped) return;
     for (const machine of this.#paused.keys()) this.#notify(machine);
+    for (const { machine, operation } of this.#store.openings()) {
+      if (this.#paused.has(machine) || this.#opening.has(operation)) continue;
+      this.#track(this.#cancelOpening(machine, operation).catch((e) => this.#log(e.message)));
+    }
     for (const machine of this.#store.machinesInUse()) this.#follow(machine);
     for (const s of this.#store.sessions()) {
       if (this.#paused.has(s.spec.agent.machine)) continue;

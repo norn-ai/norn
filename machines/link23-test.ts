@@ -504,6 +504,9 @@ test('superseded delivery and stopped recovery cannot pause the current generati
   await s.settled();
   assert.equal(s.paused('m'), false);
   source.startFailures.push(Object.assign(Error('timeout'), { code: 'runtime_unreachable' }));
+  source.cancel = async () => {
+    throw Error('offline during initial cancellation');
+  };
   await assert.rejects(s.open(spec));
   const calls: string[] = [];
   source.cancel = async (op) => {
@@ -884,4 +887,22 @@ test('a restarting agent or delivery notifies once after grace and resumes on su
     assert.equal(r.typed.length, 1);
     assert.equal((await s.get(session)).stuck, undefined);
   }
+});
+test('an ambiguous open is cancelled before another intent can start a second process', async (t) => {
+  const r = new FakeAgentRuntime(),
+    s = new Sessions({ database: ':memory:', runtime: () => r });
+  t.after(() => s.stop());
+  const start = r.start.bind(r);
+  r.start = async (spec, id) => {
+    const p = await start(spec, id);
+    if (p.process === 'p1') throw Object.assign(Error('timeout'), { code: 'runtime_unreachable' });
+    assert.deepEqual(r.closes, ['p1']);
+    return p;
+  };
+  await assert.rejects(s.open(spec, { id: 'intent' }), /timeout/);
+  await s.tick();
+  await s.settled();
+  assert.deepEqual(r.closes, ['p1']);
+  await s.open(spec, { id: 'intent' });
+  assert.equal(r.starts.length, 2);
 });
