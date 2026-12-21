@@ -688,3 +688,86 @@ test('exit replay on restart settles only listed deliveries before reconciliatio
   await s.stop();
   await resume();
 });
+
+for (const restart of [false, true])
+  for (const outcome of ['delivered', 'unknown', 'gone'] as const)
+    test(
+      'lost joined delivery checks the exited process before any replacement ' + restart + ' ' + outcome,
+      async (t) => {
+        const source = new FakeAgentRuntime(),
+          database = temporary(t);
+        const open = () => new Sessions({ runtime: () => source, database });
+        let s = open();
+        t.after(() => s.stop());
+        const { session } = await s.open(spec);
+        await s.subscribe(session, { external: 'out' }, ['failed']);
+        await s.send(session, { id: 'a', text: 'A' });
+        await s.settled();
+        const attempts: string[][] = [];
+        const send = source.deliver.bind(source);
+        source.deliver = async (p, i, o) => {
+          attempts.push([p, i.id]);
+          if (attempts.length === 1) throw Object.assign(Error('lost'), { code: 'machine_offline' });
+          if (p === 'p1') {
+            if (attempts.length === 2)
+              throw Object.assign(Error('still offline'), { code: 'machine_offline', notSent: true });
+            if (outcome === 'gone') return { delivered: false, reason: 'gone' };
+            if (outcome === 'unknown') throw Object.assign(Error('unknown'), { code: 'timed_out' });
+            return { delivered: true };
+          }
+          return send(p, i, o);
+        };
+        await s.send(session, { id: 'b', text: 'B' }, { intoRunningTurn: true });
+        await s.settled();
+        if (restart) {
+          await s.stop();
+          s = open();
+        }
+        source.exit('p1');
+        const failures: unknown[] = [];
+        s.consume('out', (e) => {
+          if (e.type === 'failed') failures.push([e.inputs, e.reason]);
+        });
+        for (let i = 0; i < 2; i++) {
+          s.reconnect('m', source.head(), () => {});
+          await s.settled();
+        }
+        assert.deepEqual(attempts.slice(0, 3), Array(3).fill(attempts[0]));
+        assert.deepEqual(
+          attempts.slice(3).map(([p]) => p),
+          outcome === 'gone' ? ['p2'] : [],
+        );
+        assert.deepEqual(
+          failures,
+          outcome === 'gone'
+            ? [[['a'], 'exited']]
+            : [
+                [['a'], 'exited'],
+                [['b'], 'exited'],
+              ],
+        );
+      },
+    );
+test('busy and temporary journal failures retain a single delivery ID until success', async (t) => {
+  const source = new FakeAgentRuntime(),
+    s = new Sessions({ database: ':memory:', runtime: () => source });
+  t.after(() => s.stop());
+  const { session } = await s.open({ title: 'take', agent: { machine: 'm', adopt: 'manual' } });
+  const ids: string[] = [];
+  const send = source.deliver.bind(source);
+  source.deliver = async (p, i, o) => {
+    ids.push(i.id);
+    if (ids.length === 1) throw Object.assign(Error('journal_busy'), { code: 'runtime_unreachable' });
+    if (ids.length === 2) return { delivered: false, reason: 'busy' };
+    if (ids.length === 3) return { delivered: false, reason: 'waiting' };
+    return send(p, i, o);
+  };
+  await s.send(session, { id: 'b', text: 'B' });
+  await s.settled();
+  for (let i = 0; i < 3; i++) {
+    await s.tick();
+    await s.settled();
+  }
+  assert.deepEqual(ids, Array(4).fill(ids[0]));
+  assert.equal(source.typed.length, 1);
+});

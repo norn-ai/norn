@@ -353,9 +353,12 @@ test('the thread is given to the agent once, with the message that carries it, a
     assert.equal(f.store.data.topics[0].contextAt, 3000);
     await f.send({ messageId: 'om_at2', rootId: 'om_root', content: '再看下' });
     await f.settle();
-    // Both messages reach the agent in one prompt once it is free: the post that came with the first is not given again with the second.
-    const last = promptsOf(f).at(-1)!;
-    assert.equal(last.split('登录页白屏了').length - 1, 1);
+    // A refused delivery keeps its ID and text. The second message therefore joins separately.
+    const delivered = f.rt.log(f.m.id).typed.map(([, input]) => input.text);
+    assert.equal(delivered.length, 2);
+    assert.match(delivered[0], /登录页白屏了/);
+    assert.equal(delivered.join('').split('登录页白屏了').length - 1, 1);
+    const last = delivered[1];
     assert.match(last, /\[李四（群成员）\] 我也遇到了/);
     assert.equal(f.store.data.topics[0].contextAt, 4000);
   } finally {

@@ -39,6 +39,7 @@ export type SessionRecord = {
   id: string;
   spec: SessionSpec;
   process?: string;
+  exitedProcess?: string;
   starting: boolean;
   operation?: string;
   outage?: {

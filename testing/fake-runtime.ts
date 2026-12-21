@@ -336,8 +336,12 @@ export function fakeRuntimes() {
           if (result.delivered) delivered.add(input.id);
           return result;
         } catch (e) {
+          if (
+            ['agent_blocked', 'agent_not_ready', 'agent_busy', 'client_offline', 'runtime_unreachable'].includes(e.code)
+          )
+            pending.delete(input.id);
           if (e.code === 'agent_blocked') return { delivered: false, reason: 'waiting' };
-          if (e.code === 'agent_not_ready') return { delivered: false, reason: 'busy' };
+          if (e.code === 'agent_not_ready' || e.code === 'agent_busy') return { delivered: false, reason: 'busy' };
           if (e.code === 'agent_not_found') return { delivered: false, reason: 'gone' };
           throw runtimeFailure('deliver', e);
         }

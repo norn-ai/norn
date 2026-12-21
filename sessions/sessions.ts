@@ -840,7 +840,7 @@ export class Sessions {
       if (s.operation && !s.process) await this.#startAgain(s);
       if (this.#heads.get(machine) !== current || this.#stopped) return;
       const delivery = this.#store.inputs(s.id, ['delivering'])[0]?.delivery;
-      if (delivery && s.process && !s.journal) await this.#deliver(s, delivery);
+      if (delivery && !s.journal) await this.#deliver(s, delivery);
       if (this.#heads.get(machine) !== current || this.#stopped) return;
     }
     if (this.#heads.get(machine) !== current || this.#stopped) return;
@@ -1372,6 +1372,7 @@ export class Sessions {
     this.#withdrawRequests(s);
     // An exit can precede the delivery acknowledgement. Only explicitly listed pending
     // deliveries share the turn's fate. Read each unsettled input once in inbox order.
+    if (s.process) s.exitedProcess = s.process;
     const ended = new Set(deliveries);
     const inputs = this.#store
       .inputs(s.id, ['current', 'delivering'])
@@ -1476,10 +1477,6 @@ export class Sessions {
       }
       const delivering = this.#store.inputs(id, ['delivering']);
       if (delivering.length) {
-        if (!s.process) {
-          this.#queueAgain(id, delivering[0].delivery!);
-          continue;
-        }
         if (!(await this.#deliver(s, delivering[0].delivery!))) return;
         continue;
       }
@@ -1507,6 +1504,7 @@ export class Sessions {
       this.#store.tx(() => {
         for (const input of turn) this.#store.saveInput({ ...input, state: 'delivering', delivery });
       });
+      if (!(await this.#deliver(s, delivery, true))) return;
     }
   }
 
@@ -1562,28 +1560,37 @@ export class Sessions {
   }
 
   // Delivers the inputs of session s that go in runtime input delivery, their texts joined, and returns whether the agent got them: into the
-  // running turn when they all go there. They are queued again when the agent is busy, waits, is gone or its machine is offline, and fail
-  // when it is not known whether the agent got them.
-  async #deliver(s: SessionRecord, delivery: string) {
+  // running turn when they all go there. Replay the same ID on the original process until the machine returns a definitive result.
+  async #deliver(s: SessionRecord, delivery: string, first = false) {
     const inputs = this.#delivering(s.id, delivery);
     if (inputs.length === 0) return true;
     const text = inputs.map((input) => input.text ?? '').join(inputSeparator);
     const options = { intoRunningTurn: inputs.every((input) => input.into) };
+    const target = s.process ?? s.exitedProcess;
+    if (!target) throw Error('missing original delivery process');
     let result: DeliverResult;
     try {
-      result = await this.#deps.runtime(s.spec.agent.machine).deliver(s.process!, { id: delivery, text }, options);
+      result = await this.#deps.runtime(s.spec.agent.machine).deliver(target, { id: delivery, text }, options);
     } catch (e) {
       // An exit that settled this delivery also supersedes any late transport failure.
       if (this.#session(s.id).process !== s.process && !this.#delivering(s.id, delivery).length) return true;
-      // A pause can reach the reader before the pending delivery rejects. Reconcile the original ID on resume.
-      if (e.code === 'runtime_unreachable' && this.#session(s.id).journal) return false;
+      if (e.code === 'runtime_unreachable') return false;
+      if (!s.process && e.code === 'timed_out') {
+        this.#change(() => {
+          const x = this.#session(s.id);
+          this.#fail(x, this.#delivering(s.id, delivery), 'exited');
+          this.#store.saveSession(x);
+        });
+        return true;
+      }
       if (e.code === 'machine_offline') {
         if (e.superseded) return false;
-        if (e.notSent) this.#queueAgain(s.id, delivery);
+        if (first && e.notSent) this.#queueAgain(s.id, delivery);
         this.unavailable(s.spec.agent.machine, e.code, e.message);
         return false;
       }
       if (e.code === 'process_not_found') {
+        if (!s.process) return false;
         this.#queueAgain(s.id, delivery);
         this.#change(() => {
           const lost = this.#session(s.id);
@@ -1602,14 +1609,15 @@ export class Sessions {
       });
     }
     if (!result.delivered) {
+      if (result.reason !== 'gone') return false;
       this.#queueAgain(s.id, delivery);
-      return false;
+      return !s.process;
     }
     this.#change(() => {
       const delivered = this.#session(s.id);
       // Inputs that joined the running turn have no turn.started of their own: when the stream told the exit of the process before this,
       // they went down with its turn.
-      if (delivered.process !== s.process) {
+      if (delivered.process !== target) {
         this.#fail(delivered, this.#delivering(s.id, delivery), 'exited');
         this.#store.saveSession(delivered);
         return;

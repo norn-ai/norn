@@ -221,13 +221,7 @@ const rows = [
     'an unconfirmed turn tells',
     'topics/resident-test.ts',
   ],
-  [
-    4,
-    sessions,
-    "if (e.code === 'runtime_unreachable' && this.#session(s.id).journal) return false;",
-    '',
-    'a journal pause arriving',
-  ],
+  [4, sessions, "if (e.code === 'runtime_unreachable') return false;", '', 'a journal pause arriving'],
   [
     8,
     'sessions/handoff.ts',
