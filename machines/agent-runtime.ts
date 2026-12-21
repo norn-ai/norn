@@ -72,6 +72,10 @@ export type ToolEvent = {
   name: string;
   title?: string;
   failed?: boolean;
+  result?: 'success' | 'failed' | 'cancelled' | 'unknown';
+  startedAt?: number;
+  endedAt?: number;
+  evidence?: string;
 };
 
 // What happens to a process, in the order it happens:
@@ -89,17 +93,49 @@ export type ToolEvent = {
 // - stuck: the agent waits on a confirmation in its terminal that no request stands for, such as the trust of a directory. The runtime
 //   confirmed it; it is not a flicker of the state.
 // - exited: the process ended: closed by norn, let go of (detached), or gone.
-export type RuntimeEventBody =
-  | { type: 'started'; kind: string; cwd: string; resume?: string }
+// Source identities are opaque structured keys. final references one reply without repeating its text.
+export type SourceId = readonly (string | number | null)[];
+export type ProcessInfo = {
+  displayRef: string;
+  kind?: string;
+  title?: string;
+  cwd?: string;
+  status: string;
+  labels: string[];
+  hidden: boolean;
+  resume?: string;
+} & ({ attached: true; process: ProcessId } | { attached: false; ref: AgentRef });
+
+export type RuntimeEventBody = { turnId?: string; deliveries?: string[] } & (
+  | { type: 'started'; operationId?: string; kind: string; cwd: string; resume?: string }
   | { type: 'resume'; resume: string }
   | { type: 'turn.started'; input?: string }
-  | { type: 'reply'; text: string; truncated?: true }
+  | {
+      type: 'reply';
+      text: string;
+      truncated?: true;
+      phase?: 'progress' | 'final';
+      sourceId?: SourceId;
+      sourceTruncated?: boolean;
+      displayTruncated?: boolean;
+      sourceAt?: number;
+      observedAt?: number;
+      committedAt?: number;
+    }
   | ToolEvent
   | { type: 'request.opened'; request: AgentRequest }
   | { type: 'request.closed'; request: string; how: 'answered' | 'withdrawn' }
   | { type: 'stuck' }
-  | { type: 'turn.ended'; input?: string; joined?: string[] }
-  | { type: 'exited'; reason: string };
+  | {
+      type: 'turn.ended';
+      input?: string;
+      joined?: string[];
+      reason?: 'completed' | 'cancelled';
+      evidence?: string;
+      final?: SourceId | null;
+    }
+  | { type: 'exited'; reason?: string }
+);
 export type RuntimeEvent = { process: ProcessId; at: number; cursor: Cursor } & RuntimeEventBody;
 
 // A call of the runtime rejects with an error whose code is one of these:
@@ -114,6 +150,7 @@ export const runtimeErrorCodes = [
   'request_not_found',
   'start_failed',
   'machine_offline',
+  'runtime_unreachable',
   'timed_out',
   'invalid_params',
 ] as const;
@@ -121,7 +158,7 @@ export type RuntimeErrorCode = (typeof runtimeErrorCodes)[number];
 
 export type AgentRuntime = {
   // Starts an agent and resolves once it is ready for inputs. A start that fails leaves no process and no agent behind.
-  start(spec: StartSpec): Promise<{ process: ProcessId }>;
+  start(spec: StartSpec, operationId?: string): Promise<{ process: ProcessId }>;
   // Gives the agent an input when it is free for it; a busy or waiting agent does not get it, and the caller decides whether to try again.
   // An input id that was delivered before answers as it did then, and nothing is typed again. With intoRunningTurn, an agent that works on
   // a turn gets the input too, as when someone types into its terminal: the agent takes it into the turn or goes on with it after, and the
@@ -139,7 +176,9 @@ export type AgentRuntime = {
   // Takes over agent ref, which runs and which norn did not start: its requests wait for norn from then on, and it is followed from where it
   // is: its earlier replies and tool calls are not reported, the requests that it waits on are, and a turn under way is reported as one
   // typed in the terminal. Resolves to its new process. An agent that cannot be taken over rejects with start_failed, and is left as it was.
-  attach(ref: AgentRef): Promise<{ process: ProcessId }>;
+  attach(ref: AgentRef, operationId?: string): Promise<{ process: ProcessId }>;
+  // Repeating start or attach with the same operation ID returns the original result.
+  processes?(): Promise<ProcessInfo[]>;
   // Ends the agent; the process exits.
   close(process: ProcessId): Promise<void>;
   // Lets the process go: the agent keeps running in its terminal, its requests pop up there again, the runtime no longer follows it, and the
