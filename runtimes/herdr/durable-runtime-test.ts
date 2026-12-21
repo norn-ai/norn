@@ -2303,6 +2303,7 @@ test('takeover preserves all replies after the picker boundary despite a changin
       };
   };
   const proc = await f.runtime.attach(ref, 'adopt');
+  assert.equal(f.api.requests.find((r) => r.method === 'agent.replies')?.params.target, a.pane_id);
   assert.equal(proc.repliesIncomplete, undefined);
   assert.deepEqual(await f.runtime.attach(ref, 'adopt'), proc);
   assert.deepEqual(
@@ -4610,6 +4611,7 @@ test('journal peer wakes on initial sampling, handoff verification and hook life
   f.state.report(log, detail);
   f.state.report(log, detail);
   await f.runtime.collect();
+  assert.equal(f.api.requests.find((r) => r.method === 'agent.requests')?.params.target, f.state.agents[0].pane_id);
   assert.deepEqual(sample().requests, ['4']);
   await f.runtime.answer(process, '4', { decision: 'allow' });
   await f.runtime.collect();
@@ -4680,5 +4682,21 @@ test('a slash command cannot terminate another delivery in a running turn', asyn
       .filter((e) => e.type === 'turn.ended')
       .map((e) => e.deliveries),
     [['one'], ['command']],
+  );
+});
+
+test('permission details from a reused pane cannot be published or acknowledged', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start(f.spec, 'op');
+  f.state.report(log, { kind: 'permission', id: 4, tool_name: 'Run', input_preview: 'hello', decisions: ['allow'] });
+  f.state.after = (m, r) =>
+    m === 'agent.requests'
+      ? { result: { ...r.result, agent: { ...f.state.agents[0], terminal_id: 'different' } } }
+      : undefined;
+  await assert.rejects(f.runtime.collect());
+  assert.equal(f.runtime.store.get('process', process)?.position, 0);
+  assert.equal(
+    f.runtime.store.read().some((e) => e.type === 'request.opened'),
+    false,
   );
 });

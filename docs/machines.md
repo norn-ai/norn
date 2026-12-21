@@ -333,6 +333,8 @@ Claude 和 agy 的预检报告在 `info.integrations` 原样列出 `continuation
 
 恢复按进程进行。启动请求发出前保存 90 秒期限。回答丢失时按完整随机名称核对，期限内尚无实例时保留操作并返回暂时不可用。超时或取消后返回 `start_failed`，保留清理意图并定期核对快照，只关闭对应的迟到实例。到原启动期限之后 90 秒仍未找到实例，记录放弃时间并停止查询。操作 ID 保留原失败结果。已认领但尚无日志的实例消失时保存 `start_failed` 和 `gone_before_registration`，不发布启动或退出。已有日志则保留读者。移动 pane 后按终端 ID 更新操作目标。收到 `instance_mismatch` 或确认终端消失后，停止投递并继续补读，等待 Herdr 发出 `exited`。等待满 25 秒后仍读到空的末页，则先报告 `exit_timeout` 缺口再结束。带缺口的退出页先提交已核验的回复，再报告缺口和退出。
 
+权限请求详情和接管时的保留回复分别通过 `agent.requests` 和 `agent.replies` 读取。这两个方法的 `target` 使用当前窗格 ID。收到结果后再核对终端和会话身份，避免窗格复用时读取其他进程的内容。回答仍通过 `agent.control` 限定终端。
+
 日志状态通过机器事件流中的 `journal` 事件传递，`reason` 为诊断码，`recovery` 表示恢复方式。健康进程重试不会虚构恢复事件。长等待没有响应时，机器通过 `runtimeStatus.unavailableMs` 报告从上次成功联系 Herdr 起已经等待的毫秒数，控制面将其计入 30 秒宽限。
 
 - `paused` 表示需要核对的故障。读取页报告的 `invalid_record`、`oversized_record`、`session_mismatch` 等故障仅阻止对应进程的投递，读者继续从已提交位置等待，来源恢复时自动解除。身份或连续性核验失败时，修复后调用本机 `DurableRuntime.retry(process)`。即使缺口只出现在链路上，本机也会核验日志和实例，恢复后报告 `resumed`。暂停期间仍可关闭或解除认领。

@@ -139,7 +139,7 @@ const checks = [
   [runtime, "if (p.state === 'claimed' && p.log)", 'if(false)', 'registration that loses'],
   [
     runtime,
-    '(await this.#snapshot()).agents.some((a) => same(p, a) && a.remote_answers)',
+    '(await this.#snapshot()).agents.find((a) => same(p, a) && a.remote_answers)',
     'true',
     'exit page with a request',
   ],
@@ -743,6 +743,19 @@ const checks = [
   [fake, 'unverified.add(log);', '', 'journal peer wakes'],
   [fake, 'inputs: tail.inputs,', 'inputs: [],', 'journal peer rejects'],
   [runtime, " || input.text.startsWith('/')", '', 'a slash command cannot'],
+  [runtime, "'agent.requests', { target: pane }", "'agent.requests', { target:p.terminal }", 'journal peer wakes'],
+  [
+    runtime,
+    "'agent.replies', { target: current.pane_id,",
+    "'agent.replies', { target:p.terminal,",
+    'takeover preserves all replies',
+  ],
+  [
+    runtime,
+    '!same(p, agent as Agent) || !Array.isArray(requests)',
+    '!Array.isArray(requests)',
+    'permission details from a reused pane',
+  ],
   // Check the peer used for fault injection against the socket contract.
   [fake, 'verified.has(kind) &&', '', 'Herdr socket contract ready'],
   [fake, 'after < floor', 'false', 'Herdr socket contract cursor'],

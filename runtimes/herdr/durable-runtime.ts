@@ -562,9 +562,11 @@ export class DurableRuntime implements AgentRuntime {
     if (!p) throw failure('process_not_found', 'unknown process');
     return p;
   }
-  async #requests(p: Registration) {
-    const { requests } = await this.#call('agent.requests', { target: p.terminal });
-    if (!Array.isArray(requests)) throw unreachable('agent.requests');
+  // Read-only agent methods resolve a pane or a name. Recheck the returned
+  // terminal and session before accepting data from a possibly reused pane.
+  async #requests(p: Registration, pane = p.ref) {
+    const { agent, requests } = await this.#call('agent.requests', { target: pane });
+    if (!isRecord(agent) || !same(p, agent as Agent) || !Array.isArray(requests)) throw unreachable('agent.requests');
     return (requests as HerdrRequest[]).map((raw) => {
       const r = request(raw);
       const id = String(r.id);
@@ -667,15 +669,16 @@ export class DurableRuntime implements AgentRuntime {
         first = undefined;
         // The terminal can disappear before we replay its last requests. Only
         // a request that still waits on this instance can be answered.
-        const waiting =
+        const owner =
           Array.isArray(page.events) &&
           page.events.some((i) => i?.event?.action === 'request_open') &&
-          (await this.#snapshot()).agents.some((a) => same(p, a) && a.remote_answers)
-            ? await this.#requests(p).catch((e) => {
-                if (e.refusal === 'agent_not_found' || e.refusal === 'pane_not_found') return [];
-                throw e;
-              })
-            : [];
+          (await this.#snapshot()).agents.find((a) => same(p, a) && a.remote_answers);
+        const waiting = owner
+          ? await this.#requests(p, owner.pane_id).catch((e) => {
+              if (e.refusal === 'agent_not_found' || e.refusal === 'pane_not_found') return [];
+              throw e;
+            })
+          : [];
         more = commitPage(this.store, p, page, waiting);
         if (!more && p.state === 'live') {
           if (
@@ -1184,7 +1187,7 @@ export class DurableRuntime implements AgentRuntime {
         const changed = p.selector!.split(':')[2] !== encodeURIComponent(health.server);
         if (changed || through < after) p.repliesIncomplete = true;
         if (through > after) {
-          const { agent, replies } = await this.#call('agent.replies', { target: p.terminal, after_seq: after });
+          const { agent, replies } = await this.#call('agent.replies', { target: current.pane_id, after_seq: after });
           if (!isRecord(agent) || agent.terminal_id !== p.terminal || !same(p, agent as Agent))
             throw Error('Agent 已更换');
           if (!Array.isArray(replies)) throw unreachable('agent.replies');
@@ -1195,7 +1198,7 @@ export class DurableRuntime implements AgentRuntime {
               missed.push({ text: r.text, ...(r.truncated && { truncated: true as const }) });
         }
       }
-      const pending = current?.request_ids?.length ? await this.#requests(p) : [];
+      const pending = current?.request_ids?.length ? await this.#requests(p, current.pane_id) : [];
       this.store.tx(() => {
         p.state = 'live';
         const resume = p.resume === p.session ? p.resume : undefined;

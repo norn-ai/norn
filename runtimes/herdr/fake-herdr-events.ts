@@ -358,7 +358,8 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
         return { result: { type: 'agent_prompted', agent: a, marked: p.text[0] !== '/' } };
       }
       case 'agent.requests':
-        return { result: { type: 'agent_requests', requests: state.requests } };
+        if (!a || (p.target !== a.name && p.target !== a.pane_id)) return { error: { code: 'agent_not_found' } };
+        return { result: { type: 'agent_requests', agent: a, requests: state.requests } };
       case 'agent.answer':
         if (hooks.has(p.request_id)) state.withdraw(p.request_id);
         else state.requests = [];
