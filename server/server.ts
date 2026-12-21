@@ -130,7 +130,6 @@ function status(m: Machine, update: import('../machines/link.ts').ControlApi['ru
   revisions.set(m.id, (revisions.get(m.id) ?? 0) + 1);
   const error = (message: string) => {
     sessions.unavailable(m.id, 'runtime_unreachable', message);
-    live.set(m.id, { state: 'error', error: publicText(message), agents: [], checkedAt: Date.now() });
   };
   if ('error' in update) error(update.error);
   else {

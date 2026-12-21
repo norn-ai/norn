@@ -1,0 +1,107 @@
+import test from 'node:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { agent, journalServer } from '../runtimes/herdr/fake-herdr-events.ts';
+import {
+  assert,
+  bridgeClient,
+  bridgeServer,
+  bridgeDir,
+  configFile,
+  freePort,
+  later,
+  until,
+  removeDir,
+} from '../testing/fixtures.ts';
+import type { ClientProcess } from '../testing/fixtures.ts';
+
+test('server and client stay idle for a minute and distinguish startup, failure, recovery, enable and disconnect', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'link-e2e-')),
+    state = path.join(dir, 'state'),
+    trace = path.join(dir, 'trace');
+  const env = { HOME: dir, XDG_CONFIG_HOME: dir, BRIDGE_CLIENT_SOCKET: path.join(dir, 'local.sock') };
+  fs.mkdirSync(state);
+  fs.writeFileSync(trace, '');
+  fs.writeFileSync(
+    path.join(state, 'state.json'),
+    JSON.stringify({ machines: [{ id: 'm', name: 'machine-a', enabled: true }] }),
+  );
+  const count = (name: string) =>
+    fs
+      .readFileSync(trace, 'utf8')
+      .split('\n')
+      .filter((x) => x === name).length;
+  const port = await freePort();
+  const server = await bridgeServer(state, port, {
+    HOME: dir,
+    BRIDGE_URL: '',
+    LINK_TRACE: trace,
+    NODE_OPTIONS: '--import=' + path.join(bridgeDir, 'testing/link23-clock.mjs'),
+  });
+  const herdr = await journalServer(env);
+  let client: ClientProcess | undefined;
+  try {
+    const key = fs.readFileSync(path.join(state, 'access-key'), 'utf8').trim();
+    const api = async (p: string, body?: object) =>
+      (
+        await fetch('http://127.0.0.1:' + port + '/api/' + p, {
+          method: body ? 'POST' : 'GET',
+          headers: { authorization: 'Bearer ' + key },
+          body: body && JSON.stringify(body),
+        })
+      ).json() as Promise<any>;
+    const status = async () => (await api('state')).machines[0];
+    const { config } = await api('machines/token', { id: 'm' });
+    const file = configFile(dir, 'client.json', config);
+    assert.equal(count('machine_offline'), 1);
+    herdr.state.before = (m) => (m === 'agent.events.info' ? null : undefined);
+    client = bridgeClient(file, env);
+    await until(() => count('fault') > 0, 'client reports the local fault', 4000);
+    await until(async () => (await status()).state === 'error', 'server displays fault', 2000);
+    assert.equal(count('runtime_unreachable'), 1);
+    assert.equal(count('machine_offline'), 2);
+    assert.equal(count('flush'), 1);
+    herdr.state.before = () => undefined;
+    await api('machines/connect', { id: 'm' });
+    await until(async () => (await status()).state === 'connected', 'caught up', 2000);
+    assert.equal(count('recover'), 1);
+    assert.equal(count('flush'), 3);
+    await api('machines/disconnect', { id: 'm' });
+    assert.equal((await status()).state, 'disabled');
+    await api('machines/connect', { id: 'm' });
+    await until(async () => (await status()).state === 'connected' && count('recover') === 2, 'reenabled');
+    assert.equal(count('flush'), 5);
+    client.kill();
+    await client.exited;
+    await until(() => count('machine_offline') === 4, 'current generation left', 2000);
+    herdr.state.agents.push(agent(1));
+    client = bridgeClient(file, env);
+    await until(() => count('snapshot') === 1, 'fresh snapshot', 3000);
+    await until(
+      async () => {
+        const s = await status();
+        return s.state === 'connecting' && s.agents?.length === 1;
+      },
+      'initial snapshot',
+      1000,
+    );
+    await until(async () => (await status()).state === 'connected', 'recovered', 2000);
+    const info = () => herdr.api.requests.filter((x) => x.method === 'agent.events.info').length;
+    const before = info(),
+      lists = count('processes');
+    server.kill('SIGUSR2');
+    await until(() => count('minute') === 1, 'control plane minute');
+    await later(100);
+    assert.equal(count('processes') - lists, 0);
+    assert.equal(count('networkAgents'), 0);
+    assert.equal(info() - before, 0);
+    assert.equal(count('snapshot'), 1);
+  } finally {
+    client?.kill();
+    await client?.exited;
+    await server.stop();
+    await herdr.api.close();
+    removeDir(dir);
+  }
+});

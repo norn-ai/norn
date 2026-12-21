@@ -494,12 +494,12 @@ test('replacement ignores the previous connection’s late answer and close', as
       new Promise((resolve) => {
         finish = () => resolve({} as never);
       });
-    const pending = f.clients.call(f.store.data.machines[0], 'ping', {});
+    const pending = f.clients.call(f.store.data.machines[0], 'retry', { process: 'old' });
     const current = await connect();
     assert.notEqual(current.generation, first.generation);
     assert.equal((await closed)[0], closeCodes.replaced);
     finish();
-    await assert.rejects(pending, { code: 'disconnected' });
+    await assert.rejects(pending, { code: 'disconnected', superseded: true });
     assert.deepEqual(left, []);
     assert.equal(f.clients.live.get('m')!.generation, current.generation);
     current.ws.close();

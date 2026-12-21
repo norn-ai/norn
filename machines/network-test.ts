@@ -419,3 +419,35 @@ test('a flush for a machine whose flush has not finished yet is that same flush,
     removeDir(f.dir);
   }
 });
+test('notice retries back off and expire offline after one day without another network call', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture();
+  try {
+    f.answers = () => ({ error: { code: 'disconnected' } });
+    const tick = async (ms: number) => {
+      f.now += ms;
+      t.mock.timers.tick(ms);
+      await new Promise((r) => setImmediate(r));
+    };
+    await f.network.notice(f.machine('machine-a'), { machine: 'machine-b', notice: notice(1) });
+    assert.equal(f.sent.length, 1);
+    await tick(999);
+    assert.equal(f.sent.length, 1);
+    await tick(1);
+    assert.equal(f.sent.length, 2);
+    await tick(1999);
+    assert.equal(f.sent.length, 2);
+    await tick(1);
+    assert.equal(f.sent.length, 3);
+    f.online.delete('m2');
+    await tick(4000);
+    await tick(noticeKeepMs - 7001);
+    assert.equal(f.store.data.notices.length, 1);
+    await tick(1);
+    assert.deepEqual(f.store.data.notices, []);
+    assert.equal(f.sent.length, 3);
+  } finally {
+    f.network.stop();
+    removeDir(f.dir);
+  }
+});
