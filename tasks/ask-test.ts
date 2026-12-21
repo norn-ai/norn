@@ -746,3 +746,30 @@ for (const state of ['open', 'closed', 'achieved', 'dropped'] as const)
     if (state === 'open')
       assert.equal(handedOver(f).at(-1), fact(b.id, '后台工作完成后的汇报 · 最终回复：\nafterwards'));
   });
+
+for (const assigned of [true, false])
+  test('a chat asker receives pending text only after managed attribution ' + assigned, async (t) => {
+    const f = await askFixture();
+    t.after(f.close);
+    await f.ask();
+    const b = await f.asked(),
+      ref = refOf(f, b),
+      log = f.rt.log(f.m.id);
+    const stream = f.rt.stream(ref);
+    stream.emit({ type: 'reply', text: 'delayed', phase: 'progress', attributionPending: true });
+    await f.commit();
+    assert.equal(inReviewChat(f).length, 1);
+    assert.equal(inAskingChat(f).length, 0);
+    const event = log.log.find((e) => e.type === 'reply' && e.text === 'delayed')!;
+    const delivery = log.turnInput(ref)!;
+    stream.emit({
+      type: 'reply.attributed',
+      replyCursor: event.cursor,
+      turnId: event.turnId,
+      deliveries: assigned ? [delivery] : [],
+    });
+    await f.commit();
+    assert.equal(inReviewChat(f).length, 1);
+    assert.equal(inAskingChat(f).length, assigned ? 1 : 0);
+    assert.equal(handedOver(f).filter((p) => p.includes('delayed')).length, assigned ? 1 : 0);
+  });

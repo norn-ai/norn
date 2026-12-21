@@ -67,7 +67,7 @@ function happened(event: SessionEventBody, { detail, brief = false }: HandoffOpt
     case 'failed': {
       const told = event.reason === 'start_failed' && detail && !brief;
       const why = told ? `${failureWords.start_failed}（${detail}）` : failureWords[event.reason];
-      return `没能处理交给它的输入：${why}。`;
+      return `没能处理交给它的输入：${why}。` + (event.repliesUnattributed ? '部分回复可能只显示在话题里。' : '');
     }
     case 'stuck':
       return stuckWords[event.reason];

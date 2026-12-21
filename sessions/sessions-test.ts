@@ -2885,3 +2885,209 @@ test('a continued input with only progress has no final for the original asker',
     ],
   );
 });
+
+test('delayed attribution survives restart, reader advancement, a late join and duplicate evidence', async (t) => {
+  const f = sessionFixture();
+  t.after(f.close);
+  const id = await opened(f);
+  const r = f.runtime;
+  const send = async (name: string) => {
+    await f.sessions().send(id, { id: name, text: name }, { replyTo: { external: name }, intoRunningTurn: true });
+    await f.settle();
+    return r.lastInput('p1')!.id;
+  };
+  const a = await send('a');
+  const turnId = r.log.at(-1)!.turnId!;
+  const pending = (text: string) => {
+    r.emit('p1', { type: 'reply', text, phase: 'progress', attributionPending: true });
+    const event = r.log.at(-1)!;
+    if (event.type !== 'reply') throw Error('missing reply');
+    assert.equal(event.deliveries, undefined);
+    return event;
+  };
+  const first = pending('one');
+  await f.settle();
+  const texts = async (who: string) => (await f.events(who)).filter((e) => e.type === 'reply').map((e) => e.text);
+  assert.deepEqual(await texts('run'), ['one']);
+  assert.deepEqual(await texts('a'), []);
+  const b = await send('b');
+  const second = pending('two');
+  r.emit('p1', { type: 'stuck' });
+  await f.settle();
+  assert.deepEqual(
+    (await f.events('a')).map((e) => e.type),
+    ['stuck'],
+  );
+  assert.deepEqual(await texts('b'), []);
+  await f.restart();
+  const resolve = (replyCursor: string, deliveries: string[], turn = turnId) =>
+    r.emit('p1', { type: 'reply.attributed', replyCursor, deliveries, turnId: turn });
+  resolve(first.cursor, [b], 'different');
+  resolve(first.cursor, [a]);
+  resolve(first.cursor, [a, b]);
+  await f.settle();
+  assert.deepEqual(await texts('a'), ['one']);
+  assert.deepEqual(await texts('b'), []);
+  await f.restart();
+  resolve(first.cursor, [a, b]);
+  resolve(second.cursor, [a, b]);
+  r.emit('p1', { type: 'reply', text: 'three', phase: 'progress' });
+  r.emit('p1', { type: 'turn.ended', input: a, joined: [b], reason: 'completed', final: second.sourceId });
+  await f.settle();
+  for (const [who, want] of [
+    ['run', ['one', 'two', 'three']],
+    ['a', ['one', 'two', 'three']],
+    ['b', ['two', 'three']],
+  ] as const) {
+    assert.deepEqual(await texts(who), want);
+    const events = await f.events(who);
+    const ends = events.filter((e) => e.type === 'turn.ended');
+    assert.equal(ends.length, 1);
+    assert.equal(ends[0].replied, true);
+    assert.equal(f.sessions().finalReply(ends[0]), 'two');
+    if (who !== 'run')
+      assert.deepEqual(
+        events.filter((e) => e.type === 'reply.confirmed').map((e) => e.progress),
+        [2],
+      );
+  }
+});
+
+for (const evidence of ['unknown', 'empty', 'assigned'])
+  test('delayed attribution before exit ' + evidence, async (t) => {
+    const f = await consumerFixture();
+    t.after(f.close);
+    await toConsumer(f, 'ask');
+    await f.settle();
+    const r = f.runtime;
+    r.emit('p1', { type: 'reply', text: 'secret', phase: 'progress', attributionPending: true });
+    await f.settle();
+    assert.deepEqual(await f.handed(), []);
+    const { cursor, turnId } = r.log.at(-1)!;
+    await f.restart();
+    if (evidence !== 'unknown')
+      r.emit('p1', {
+        type: 'reply.attributed',
+        replyCursor: cursor,
+        turnId,
+        deliveries: evidence === 'assigned' ? [r.turnInput('p1')!] : [],
+      });
+    r.exit('p1');
+    await f.settle();
+    const text = (await f.handed()).join('\n');
+    assert.equal(text.match(/secret/g)?.length ?? 0, evidence === 'assigned' ? 1 : 0);
+    assert.equal(text.includes('部分回复可能只显示在话题里'), evidence === 'unknown', text);
+    assert.equal(text.match(/Agent 在这一轮中途退出了/g)?.length, 1);
+    assert.deepEqual(outcomes(await f.events('run')), [['i1', 'failed: exited']]);
+  });
+
+test('delayed attribution never repeats an inherited reply or a subscribed reply', async (t) => {
+  const f = sessionFixture();
+  t.after(f.close);
+  const id = await opened(f);
+  const r = f.runtime;
+  await f.sessions().send(id, { id: 'one', text: 'q' }, { replyTo: { external: 'parent' } });
+  await f.settle();
+  const parent = r.log.at(-1)!.turnId!;
+  endTurn(f, 'p1', 'answer');
+  r.emit('p1', { type: 'turn.started', turnId: 'child', continuesTurnId: parent, deliveries: [] });
+  await f.settle();
+  for (const name of ['parent', 'run', 'later']) {
+    await f
+      .sessions()
+      .send(id, { id: 'more-' + name, text: name }, { replyTo: { external: name }, intoRunningTurn: true });
+    await f.settle();
+  }
+  r.emit('p1', { type: 'reply', text: 'background', phase: 'progress', attributionPending: true });
+  const replyCursor = r.log.at(-1)!.cursor;
+  await f.settle();
+  const count = async (who: string) =>
+    (await f.events(who)).filter((e) => e.type === 'reply' && e.text === 'background').length;
+  assert.equal(await count('parent'), 1);
+  assert.equal(await count('run'), 1);
+  assert.equal(await count('later'), 0);
+  await f.restart();
+  r.emit('p1', {
+    type: 'reply.attributed',
+    turnId: 'child',
+    replyCursor,
+    deliveries: r.typed.slice(1).map(([, i]) => i.id),
+  });
+  endTurn(f, 'p1');
+  await f.settle();
+  for (const name of ['parent', 'run', 'later']) assert.equal(await count(name), 1);
+});
+
+test('delayed attribution excludes subscriptions opened after publication', async (t) => {
+  const f = await consumerFixture();
+  t.after(f.close);
+  const r = f.runtime;
+  await f.sessions().send(f.source, { id: 'q', text: 'q' });
+  await f.settle();
+  r.emit('p1', { type: 'reply', phase: 'progress', text: 'before', attributionPending: true });
+  await f.settle();
+  const { cursor, turnId } = r.log.at(-1)!;
+  await f.sessions().subscribe(f.source, { session: f.consumer }, ['reply']);
+  await f.sessions().subscribe(f.source, { external: 'late', relayReplies: true }, ['reply']);
+  r.emit('p1', { type: 'reply.attributed', turnId, replyCursor: cursor, deliveries: [r.turnInput('p1')!] });
+  endTurn(f, 'p1', 'after');
+  await f.settle();
+  assert.deepEqual(await f.handed(), [fact(f.source, '最终回复：\nafter')]);
+  assert.deepEqual(
+    (await f.events('late')).filter((e) => e.type === 'reply').map((e) => e.text),
+    ['after'],
+  );
+});
+
+test('delayed attribution rolls back the cursor and delivery together and replays after reconnect', async (t) => {
+  const f = sessionFixture();
+  t.after(f.close);
+  const id = await opened(f);
+  const r = f.runtime;
+  await f.sessions().send(id, { id: 'q', text: 'q' }, { replyTo: { external: 'asker' } });
+  await f.settle();
+  r.emit('p1', { type: 'reply', text: 'answer', phase: 'final', attributionPending: true });
+  await f.settle();
+  const { cursor, turnId } = r.log.at(-1)!;
+  const db = new DatabaseSync(f.database);
+  t.after(() => db.close());
+  db.exec(
+    "create trigger reject_delivery after insert on session_replies begin select raise(abort,'delivery aborted'); end",
+  );
+  r.emit('p1', { type: 'reply.attributed', turnId, replyCursor: cursor, deliveries: [r.turnInput('p1')!] });
+  await f.settle();
+  assert.equal(f.sessions().cursor('m'), cursor);
+  assert.deepEqual(await f.events('asker'), []);
+  db.exec('drop trigger reject_delivery');
+  endTurn(f, 'p1');
+  f.sessions().reconnect('m', r.head(), () => {});
+  await f.settle();
+  assert.equal(f.sessions().cursor('m'), r.head());
+  const got = await f.events('asker');
+  assert.deepEqual(
+    got.map((e) => e.type),
+    ['reply', 'turn.ended'],
+  );
+  assert.deepEqual(outcomes(got), [['q', 'ended with a reply']]);
+  assert.equal((await f.events('run')).filter((e) => e.type === 'reply').length, 1);
+});
+
+test('delayed attribution remembers a reader that unsubscribed after seeing the original', async (t) => {
+  const f = sessionFixture();
+  t.after(f.close);
+  const id = await opened(f);
+  const r = f.runtime;
+  await f.sessions().send(id, { id: 'q', text: 'q' }, { replyTo: { external: 'run' } });
+  await f.settle();
+  r.emit('p1', { type: 'reply', phase: 'final', text: 'once', attributionPending: true });
+  await f.settle();
+  const { cursor, turnId } = r.log.at(-1)!;
+  const replies = async () => (await f.events('run')).filter((e) => e.type === 'reply').map((e) => e.text);
+  assert.deepEqual(await replies(), ['once']);
+  await f.sessions().unsubscribe(id, { external: 'run' });
+  await f.restart();
+  r.emit('p1', { type: 'reply.attributed', turnId, replyCursor: cursor, deliveries: [r.turnInput('p1')!] });
+  endTurn(f, 'p1');
+  await f.settle();
+  assert.deepEqual(await replies(), ['once']);
+});

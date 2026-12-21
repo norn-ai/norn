@@ -56,7 +56,14 @@ export type SessionRecord = {
   retryJournal?: { at: number; delay: number };
   parent?: string;
   inherited?: string[];
-  replies?: { source: string; seq: number; deliveries: string[]; progress?: number }[];
+  replies?: {
+    source?: string;
+    seq: number;
+    deliveries: string[];
+    progress?: number;
+    pending?: { cursor: string; turnId: string };
+  }[];
+  repliesUnattributed?: true;
   inTurn: boolean;
 
   turnInterrupted?: true;
@@ -141,6 +148,7 @@ create table if not exists session_subscriptions(
   consumer text not null,
   types text not null,
   from_seq integer not null,
+  relay_replies integer not null default 0,
   primary key(session, consumer));
 create index if not exists session_subscriptions_consumer on session_subscriptions(consumer);
 create table if not exists session_subscriber_sessions(
@@ -148,6 +156,7 @@ create table if not exists session_subscriber_sessions(
   consumer text not null,
   continues text,
   brief integer not null default 0,
+  from_seq integer not null default 0,
   types text not null,
   primary key(session, consumer));
 create index if not exists session_subscriber_sessions_consumer on session_subscriber_sessions(consumer);
@@ -227,6 +236,10 @@ export class SessionStore {
     this.#addInputColumns();
     this.#addEventColumns();
     this.#addReplyColumns();
+    if (!this.#all('pragma table_info(session_subscriber_sessions)').some((row) => row.name === 'from_seq'))
+      this.#db.exec('alter table session_subscriber_sessions add column from_seq integer not null default 0');
+    if (!this.#all('pragma table_info(session_subscriptions)').some((row) => row.name === 'relay_replies'))
+      this.#db.exec('alter table session_subscriptions add column relay_replies integer not null default 0');
   }
 
   // Adds the columns of the consumers of the inputs, of the inputs that an input continues, of the inputs that go into the running turn and
@@ -402,12 +415,16 @@ export class SessionStore {
   }
 
   replyText(session: string, seq: number): string | undefined {
+    return this.reply(session, seq)?.text;
+  }
+
+  reply(session: string, seq: number): Extract<SessionEventBody, { type: 'reply' }> | undefined {
     const row = this.#all(
       "select body from session_events where session=? and seq=? and type='reply'",
       session,
       seq,
     )[0];
-    return row ? JSON.parse(row.body).text : undefined;
+    return row ? { type: 'reply', ...JSON.parse(row.body) } : undefined;
   }
 
   append(session: string, at: number, event: SessionEventBody): number {
@@ -507,22 +524,36 @@ export class SessionStore {
   }
 
   // Subscribes consumer to the events of types of session after seq fromSeq; a consumer that subscribed to it before stays as it was.
-  subscribe(session: string, consumer: string, types: SessionEventType[], fromSeq: number) {
+  subscribe(session: string, consumer: string, types: SessionEventType[], fromSeq: number, relay = false) {
+    // A forwarding subscription must wait for attribution. Deliver these through
+    // session_replies instead of reading the topic's immediate copy.
+    const subscribed = relay ? types.filter((t) => t !== 'reply') : types;
     this.#run(
-      'insert or ignore into session_subscriptions(session, consumer, types, from_seq) values(?, ?, ?, ?)',
+      'insert or ignore into session_subscriptions(session, consumer, types, from_seq,relay_replies) values(?, ?, ?, ?,?)',
       session,
       consumer,
-      JSON.stringify(types),
+      JSON.stringify(subscribed),
       fromSeq,
+      relay ? 1 : 0,
     );
   }
 
+  replyRelays(session: string, seq: number): string[] {
+    return this.#all(
+      'select consumer from session_subscriptions where session=? and relay_replies=1 and from_seq<?',
+      session,
+      seq,
+    ).map((row) => row.consumer);
+  }
   subscriptions(session: string): { consumer: string; types: SessionEventType[] }[] {
     const rows = this.#all(
-      'select consumer, types from session_subscriptions where session = ? order by rowid',
+      'select consumer, types,relay_replies from session_subscriptions where session = ? order by rowid',
       session,
     );
-    return rows.map((row) => ({ consumer: row.consumer, types: JSON.parse(row.types) }));
+    return rows.map((row) => ({
+      consumer: row.consumer,
+      types: row.relay_replies ? ['reply', ...JSON.parse(row.types)] : JSON.parse(row.types),
+    }));
   }
 
   // Ends the subscription of external consumer consumer to session.
@@ -553,12 +584,13 @@ export class SessionStore {
   // Subscribes consumer, a session, to the events of types of session; a consumer that subscribed to it before stays as it was.
   subscribeSession(session: string, consumer: SessionConsumer, types: SessionEventType[]) {
     this.#run(
-      'insert or ignore into session_subscriber_sessions(session, consumer, continues, brief, types) values(?, ?, ?, ?, ?)',
+      'insert or ignore into session_subscriber_sessions(session, consumer, continues, brief, types, from_seq) values(?, ?, ?, ?, ?, ?)',
       session,
       consumer.session,
       consumer.continues ? JSON.stringify(consumer.continues) : null,
       consumer.brief ? 1 : 0,
       JSON.stringify(types),
+      this.lastSeq(),
     );
   }
 
@@ -568,8 +600,15 @@ export class SessionStore {
   }
 
   // The sessions that subscribed to session, in the order in which they subscribed, with the types that each asked for.
-  subscriberSessions(session: string): { consumer: SessionConsumer; types: SessionEventType[] }[] {
-    const rows = this.#all('select * from session_subscriber_sessions where session = ? order by rowid', session);
+  subscriberSessions(
+    session: string,
+    seq = Number.MAX_SAFE_INTEGER,
+  ): { consumer: SessionConsumer; types: SessionEventType[] }[] {
+    const rows = this.#all(
+      'select * from session_subscriber_sessions where session = ? and from_seq < ? order by rowid',
+      session,
+      seq,
+    );
     return rows.map((row) => ({
       consumer: {
         session: row.consumer,

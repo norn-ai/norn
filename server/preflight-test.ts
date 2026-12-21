@@ -234,7 +234,7 @@ test('sealing requires idle records, ownership, settled sends and drained stream
     ['owner', "update sessions set process='gone'"],
     [
       'subscriber',
-      `insert into session_subscriptions values('s','c','["reply"]',0);insert into session_events(session,at,type,body) values('s',1,'reply','{}')`,
+      `insert into session_subscriptions(session,consumer,types,from_seq) values('s','c','["reply"]',0);insert into session_events(session,at,type,body) values('s',1,'reply','{}')`,
     ],
     ['api_runs', "create table api_runs(state text,releasing integer);insert into api_runs values('running',0)"],
     ['session', "update sessions set data=json_set(data,'$.inTurn',1)"],

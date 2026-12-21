@@ -31,7 +31,9 @@ export type SessionConsumer = { session: SessionId; continues?: string[]; brief?
 // An external consumer that hands what it reads on to a session of its own may name, as a consumer session does, inputs of that session that
 // the outcomes continue: the session layer keeps them with the input that names the consumer, and gives them back with each outcome that it
 // hands the consumer (see SessionEvent.continues), for the consumer to pass on (see Sessions.send).
-export type ExternalConsumer = { external: string; continues?: string[] };
+// A reply relay follows the managed replies of another topic. It waits for
+// attribution, while the original topic displays the text immediately.
+export type ExternalConsumer = { external: string; relayReplies?: true; continues?: string[] };
 export type Consumer = SessionConsumer | ExternalConsumer;
 
 // Who runs a command (see Sessions.caller): the session that holds the agent, with the labels by which the plugin of the session knows it,
@@ -107,7 +109,7 @@ export type SessionEventBody =
       final?: string;
       withoutFinal?: string[];
     }
-  | { type: 'failed'; inputs: string[]; reason: FailureReason }
+  | { type: 'failed'; inputs: string[]; reason: FailureReason; repliesUnattributed?: true }
   | ({ type: 'ended' } & SessionReport)
   | { type: 'suspended' }
   | { type: 'resume.failed'; conversation: string }

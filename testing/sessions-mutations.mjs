@@ -14,6 +14,8 @@ const check = (n, from, to, title, file = sessions) => [n, file, from, to, title
 const fixture = (from, to) => check(6, from, to, 'the machine fixture binds', 'testing/fake-agent-runtime.ts');
 const local = (n, from, to, title) => [n, herdr, from, to, title, 'runtimes/herdr/durable-runtime-test.ts'];
 const continuation = 'a continuation follows the original consumer';
+const delayed = 'delayed attribution survives restart';
+const inherited = 'delayed attribution never repeats';
 const rows = [
   [
     4,
@@ -79,6 +81,41 @@ const rows = [
     'if (!records.length && !this.#options.changed) return;',
     'idle display makes',
   ),
+  check(2, 'r.pending.turnId === event.turnId', 'true', delayed),
+  check(2, 'delete ref.pending;', '', delayed),
+  check(1, 'ref.deliveries = event.deliveries;', '', delayed),
+  check(2, 'retelling ??= this.#store.retell(seq);', 'retelling ??= seq;', delayed),
+  check(2, 'this.#handOn(s, reply, ref.seq, event.deliveries, true);', '', 'delayed attribution rolls back'),
+  check(2, 'if (this.#store.heard(consumer.external, s.id, seq)) continue;', '', inherited),
+  check(4, 'if (!pending || s.inherited?.length)', 'if(!pending)', inherited),
+  check(
+    1,
+    'if (s.replies?.some((r) => r.pending)) s.repliesUnattributed = true;',
+    '',
+    'delayed attribution before exit unknown',
+  ),
+  check(1, 'if (s.replies?.some((r) => r.pending))', 'if (s.replies?.length)', 'delayed attribution before exit empty'),
+  check(
+    2,
+    'this.#store.subscriberSessions(s.id, seq)',
+    'this.#store.subscriberSessions(s.id)',
+    'delayed attribution excludes subscriptions',
+  ),
+  check(
+    2,
+    'this.#store.addReply(consumer.external, seq, id, []);',
+    'void 0;',
+    'delayed attribution remembers a reader',
+  ),
+  [
+    2,
+    'topics/lifecycle.ts',
+    'relayReplies: true',
+    'relayReplies: undefined',
+    'a chat asker receives pending text only after managed attribution false',
+    'tasks/ask-test.ts',
+  ],
+  check(6, 'if (event.attributionPending) delete event.deliveries;', '', delayed, 'testing/fake-agent-runtime.ts'),
 ];
 const root = path.resolve(import.meta.dirname, '..');
 const requested = process.argv.slice(2).map(Number);

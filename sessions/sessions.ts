@@ -555,7 +555,13 @@ export class Sessions {
   // Subscribes consumer to the events of types of session id, within a transaction (see subscribe).
   #subscribeNow(id: SessionId, consumer: Consumer, types: SessionEventType[]) {
     if ('external' in consumer) {
-      this.#store.subscribe(id, consumer.external, types, this.#store.lastSeq());
+      this.#store.subscribe(
+        id,
+        consumer.external,
+        types,
+        this.#store.lastSeq(),
+        consumer.relayReplies && types.includes('reply'),
+      );
       return;
     }
     this.#openConsumer(consumer.session);
@@ -579,9 +585,16 @@ export class Sessions {
   async unsubscribe(id: SessionId, consumer: Consumer) {
     checkedConsumer(consumer, id);
     this.#store.tx(() => {
-      this.#session(id);
-      if ('external' in consumer) this.#store.unsubscribe(id, consumer.external);
-      else this.#store.unsubscribeSession(id, consumer.session);
+      const s = this.#session(id);
+      if ('external' in consumer) {
+        // Preserve receipt of pending originals before removing the subscription
+        // used by heard(). An unread reply may still come through replyTo.
+        const through = this.#store.consumerCursor(consumer.external);
+        for (const { seq, pending } of s.replies ?? [])
+          if (pending && seq <= through && this.#store.heard(consumer.external, id, seq))
+            this.#store.addReply(consumer.external, seq, id, []);
+        this.#store.unsubscribe(id, consumer.external);
+      } else this.#store.unsubscribeSession(id, consumer.session);
     });
   }
 
@@ -1084,12 +1097,15 @@ export class Sessions {
   // it in its stream, a session gets it as an input (see handoffText). Every outcome of an input goes this way, so an outcome that the session
   // layer adds reaches the consumers as well. A consumer session that ended gets nothing. (External consumers read the events that they
   // subscribed to from the session's own events, see SessionStore.consumerEvents.)
-  #handOn(s: SessionRecord, event: SessionEventBody, seq: number, deliveries?: string[]) {
+  #handOn(s: SessionRecord, event: SessionEventBody, seq: number, deliveries?: string[], delayed = false) {
     const recipients = this.#consumersOf(s.id, this.#concerned(s, event, deliveries));
-    for (const { consumer, types } of this.#store.subscriberSessions(s.id)) {
+    for (const { consumer, types } of this.#store.subscriberSessions(s.id, seq)) {
       if (types.includes(event.type)) addRecipient(recipients, consumer);
     }
-    this.#handToRecipients(s, event, seq, recipients);
+    if (event.type === 'reply' && !event.terminal)
+      for (const external of this.#store.replyRelays(s.id, seq)) addRecipient(recipients, { external });
+    if (delayed) this.#retellTo(s, event, seq, recipients);
+    else this.#handToRecipients(s, event, seq, recipients);
   }
 
   #handToRecipients(s: SessionRecord, event: SessionEventBody, seq: number, recipients: Recipient[]) {
@@ -1211,8 +1227,12 @@ export class Sessions {
   // read (see SessionStore.retell); one that has the event or a retelling of it already gets nothing more. The subscribers of s do not read
   // retellings, so they hear nothing twice.
   #retell(s: SessionRecord, event: SessionEventBody, seq: number, input: InputRecord) {
+    this.#retellTo(s, event, seq, this.#consumersOf(s.id, [input]));
+  }
+
+  #retellTo(s: SessionRecord, event: SessionEventBody, seq: number, recipients: Recipient[]) {
     let retelling: number | undefined;
-    for (const { consumer, inputs } of this.#consumersOf(s.id, [input])) {
+    for (const { consumer, inputs } of recipients) {
       if ('session' in consumer) {
         this.#handToSession(s, event, seq, consumer);
         continue;
@@ -1392,30 +1412,52 @@ export class Sessions {
         });
         break;
       }
-      case 'reply.attributed':
-        // Only membership changes. The original reply is already visible.
+      case 'reply.attributed': {
+        // The process selected this session. A turn and original machine cursor
+        // identify exactly one unresolved segment in it, even across restart.
+        const ref = s.replies?.find(
+          (r) => r.pending && r.pending.cursor === event.replyCursor && r.pending.turnId === event.turnId,
+        );
+        if (!ref) break;
+        delete ref.pending;
+        ref.deliveries = event.deliveries;
         for (const d of event.deliveries) this.#moveDelivery(s.id, d, ['delivering'], 'current');
+        if (event.deliveries.length) {
+          const reply = this.#store.reply(s.id, ref.seq);
+          if (!reply) throw Error('missing pending session reply');
+          this.#handOn(s, reply, ref.seq, event.deliveries, true);
+        }
         break;
+      }
       case 'reply': {
+        const pending =
+          event.attributionPending && !event.metadataTruncated && event.turnId
+            ? { cursor: event.cursor, turnId: event.turnId }
+            : undefined;
         const deliveries = event.deliveries ?? [];
         for (const d of deliveries) this.#moveDelivery(s.id, d, ['delivering'], 'current');
         const phase = event.phase ?? 'progress';
         const progress = phase === 'progress' ? (s.replies?.length ?? 0) + 1 : undefined;
-        const seq = this.#emit(
-          s,
-          {
-            type: 'reply',
-            text: event.text,
-            phase,
-            ...(!deliveries.length && !s.inherited?.length && { terminal: true as const }),
-            ...(progress && { progress }),
-            ...(s.parent && { continuesTurnId: s.parent }),
-            ...((event.truncated || event.displayTruncated || event.sourceTruncated) && { truncated: true as const }),
-          },
-          deliveries,
-        );
-        if (!event.metadataTruncated && event.sourceId && s.inTurn && event.text.trim())
-          (s.replies ??= []).push({ source: JSON.stringify(event.sourceId), seq, deliveries, progress });
+        const reply: SessionEventBody = {
+          type: 'reply',
+          text: event.text,
+          phase,
+          ...(!pending && !deliveries.length && !s.inherited?.length && { terminal: true as const }),
+          ...(progress && { progress }),
+          ...(s.parent && { continuesTurnId: s.parent }),
+          ...((event.truncated || event.displayTruncated || event.sourceTruncated) && { truncated: true as const }),
+        };
+        // Direct subscribers see text now. Continuations already have recipients.
+        const seq = this.#store.append(s.id, this.#now(), reply);
+        if (!pending || s.inherited?.length) this.#handOn(s, reply, seq, deliveries);
+        if (!event.metadataTruncated && s.inTurn && (pending || event.sourceId))
+          (s.replies ??= []).push({
+            source: event.text.trim() ? JSON.stringify(event.sourceId) : undefined,
+            seq,
+            deliveries,
+            progress,
+            pending,
+          });
         break;
       }
       case 'tool': {
@@ -1523,6 +1565,7 @@ export class Sessions {
     this.#withdrawRequests(s);
     // An exit can precede the delivery acknowledgement. Settle listed deliveries immediately.
     // Other in-flight deliveries await their response or reconciliation with this same process.
+    if (s.replies?.some((r) => r.pending)) s.repliesUnattributed = true;
     if (s.process) s.exitedProcess = s.process;
     const ended = new Set(deliveries);
     const inputs = this.#store
@@ -1891,6 +1934,7 @@ export class Sessions {
       const x = this.#session(s.id);
       delete x.operation;
       if (x.outage?.local) delete x.outage;
+      delete x.repliesUnattributed;
       x.process = started.process;
       x.starting = false;
       if (x.stuck === 'machine_offline' || x.stuck === 'start_failed' || x.stuck === 'kind_unavailable') delete x.stuck;
@@ -1953,7 +1997,12 @@ export class Sessions {
   #fail(s: SessionRecord, inputs: InputRecord[], reason: FailureReason) {
     if (inputs.length === 0) return;
     this.#settle(inputs, 'failed');
-    this.#emit(s, { type: 'failed', inputs: inputs.map((input) => input.id), reason });
+    this.#emit(s, {
+      type: 'failed',
+      inputs: inputs.map((input) => input.id),
+      reason,
+      ...(reason === 'exited' && s.repliesUnattributed && { repliesUnattributed: true as const }),
+    });
     const handoff = s.renew?.handoff;
     if (handoff && inputs.some((input) => input.id === handoff)) s.renew = { now: true };
   }
@@ -1987,6 +2036,7 @@ export class Sessions {
     this.#store.dropSubscriberSessions(s.id);
     s.closedAt = this.#now();
     if (how) s.closeReason = how;
+    delete s.replies;
     s.closing = Boolean(s.process);
     s.starting = false;
     s.inTurn = false;
