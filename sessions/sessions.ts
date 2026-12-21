@@ -780,6 +780,14 @@ export class Sessions {
     });
     this.#notify(machine);
   }
+  #waitForRuntime(id: string) {
+    if (this.#stopped) return;
+    const x = this.#session(id);
+    if (x.closedAt !== undefined || x.journal || this.#paused.has(x.spec.agent.machine)) return;
+    x.outage ??= { local: true, since: this.#now(), reason: 'runtime_unreachable', message: '运行时暂时不可用' };
+    this.#store.saveSession(x);
+    this.#notify(x.spec.agent.machine);
+  }
   #notify(machine: string) {
     if (this.#stopped) return;
     clearTimeout(this.#alarms.get(machine));
@@ -850,6 +858,7 @@ export class Sessions {
     for (const s of this.#store.sessions()) {
       if (s.spec.agent.machine !== machine) continue;
       delete s.outage;
+      if (s.journal) s.retryJournal = { at: 0, delay: 0 };
       if (s.stuck === 'machine_offline') delete s.stuck;
       this.#store.saveSession(s);
       if (s.closedAt === undefined) this.#schedule(s.id);
@@ -872,7 +881,8 @@ export class Sessions {
         if (s.suspending || this.#idleTooLong(s)) this.#track(enqueue(this.#queues, s.id, () => this.#suspend(s.id)));
         // A close for a renew that a stop cut short is done again, as the close of an idle agent is.
         else if (s.renewing) this.#track(enqueue(this.#queues, s.id, () => this.#replace(s.id)));
-        else if (s.renew || this.#store.inputs(s.id, ['queued', 'delivering']).length) this.#schedule(s.id);
+        else if (s.journal || s.renew || this.#store.inputs(s.id, ['queued', 'delivering']).length)
+          this.#schedule(s.id);
       } else if (s.closing && s.process) {
         this.#track(enqueue(this.#queues, s.id, () => this.#closeProcess(s.id)));
       }
@@ -1102,7 +1112,7 @@ export class Sessions {
   // writes does not wait out the time before the next try.
   #addInput(s: SessionRecord, input: InputRecord) {
     this.#store.addInput(input);
-    if (s.journal) s.retryJournal = true;
+    if (s.journal) s.retryJournal = { at: 0, delay: 0 };
     delete s.startRetryAt;
     const waits: { seq: number; event: SessionEventBody }[] = [];
     for (const reason of [s.stuck, s.outage?.notified]) {
@@ -1272,11 +1282,18 @@ export class Sessions {
           if (s.stuck === s.journal) delete s.stuck;
           delete s.journal;
           delete s.retryJournal;
+          delete s.journalReason;
           mayBeFree = true;
-        } else if (!s.journal) {
-          s.journal = event.status === 'gap' ? 'journal_gap' : 'journal_paused';
-          if (s.outage?.notified) s.stuck = s.journal;
-          else this.#stuckOn(s, s.journal);
+        } else {
+          if (
+            s.journalReason !== event.reason ||
+            s.journal !== (event.status === 'gap' ? 'journal_gap' : 'journal_paused')
+          ) {
+            s.journal = event.status === 'gap' ? 'journal_gap' : 'journal_paused';
+            s.journalReason = event.reason;
+            s.retryJournal = { at: 0, delay: 0 };
+            mayBeFree = true;
+          }
         }
         break;
       }
@@ -1370,6 +1387,7 @@ export class Sessions {
   // the session waits without a process for the next input, which starts the agent again (see pump). A renew that waited for the agent is
   // done with it, unless its handoff still waits to go to the agent on its present conversation, which then starts again for it.
   #lose(s: SessionRecord, reason: 'exited', deliveries?: string[]) {
+    if (s.outage?.local) delete s.outage;
     this.#withdrawRequests(s);
     // An exit can precede the delivery acknowledgement. Only explicitly listed pending
     // deliveries share the turn's fate. Read each unsettled input once in inbox order.
@@ -1382,6 +1400,7 @@ export class Sessions {
     if (s.stuck === s.journal) delete s.stuck;
     delete s.journal;
     delete s.retryJournal;
+    delete s.journalReason;
     delete s.continuing;
     delete s.process;
     delete s.suspending;
@@ -1464,16 +1483,27 @@ export class Sessions {
       }
       if (this.#stopped) return;
       if (s.journal) {
-        if (s.retryJournal && s.process) {
-          this.#update(id, (x) => {
-            delete x.retryJournal;
-          });
-          try {
-            await this.#deps.runtime(s.spec.agent.machine).retry(s.process);
-          } catch (e) {
-            this.#log(e.message);
-          }
+        if (!s.process || !this.#store.inputs(id, ['queued', 'delivering', 'current']).length) return;
+        const retry = s.retryJournal;
+        if (!retry || retry.at > this.#now()) return;
+        const delay = Math.min(60000, Math.max(5000, retry.delay * 2));
+        this.#update(id, (x) => {
+          x.retryJournal = { at: this.#now() + delay, delay };
+        });
+
+        try {
+          await this.#deps.runtime(s.spec.agent.machine).retry(s.process);
+        } catch (e) {
+          this.#log(e.message);
         }
+        if (this.#stopped || this.#paused.has(s.spec.agent.machine)) return;
+        this.#change(() => {
+          const x = this.#session(id);
+          if (!x.journal || x.process !== s.process || x.closedAt !== undefined) return;
+          if (x.outage?.local) delete x.outage;
+          this.#stuckOn(x, x.journal);
+          this.#store.saveSession(x);
+        });
         return;
       }
       const delivering = this.#store.inputs(id, ['delivering']);
@@ -1580,7 +1610,10 @@ export class Sessions {
     } catch (e) {
       // An exit that settled this delivery also supersedes any late transport failure.
       if (this.#session(s.id).process !== s.process && !this.#delivering(s.id, delivery).length) return true;
-      if (e.code === 'runtime_unreachable') return false;
+      if (e.code === 'runtime_unreachable') {
+        this.#waitForRuntime(s.id);
+        return false;
+      }
       if (!s.process && e.code === 'timed_out') {
         this.#change(() => {
           const x = this.#session(s.id);
@@ -1614,6 +1647,10 @@ export class Sessions {
         return failed.renew?.now === true;
       });
     }
+    if (this.#session(s.id).outage?.local)
+      this.#update(s.id, (x) => {
+        delete x.outage;
+      });
     if (!result.delivered) {
       if (result.reason !== 'gone') return false;
       this.#queueAgain(s.id, delivery);
@@ -1689,6 +1726,7 @@ export class Sessions {
           }
           this.#store.saveSession(x);
         });
+        if (!e.superseded && ['runtime_unreachable', 'timed_out'].includes(e.code)) this.#waitForRuntime(s.id);
         if (!e.superseded && e.code === 'machine_offline') this.unavailable(agent.machine, e.code, e.message);
         return 'waiting';
       }
@@ -1700,6 +1738,7 @@ export class Sessions {
     this.#change(() => {
       const x = this.#session(s.id);
       delete x.operation;
+      if (x.outage?.local) delete x.outage;
       x.process = started.process;
       x.starting = false;
       if (x.stuck === 'machine_offline' || x.stuck === 'start_failed' || x.stuck === 'kind_unavailable') delete x.stuck;

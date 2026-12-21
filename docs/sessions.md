@@ -28,7 +28,7 @@
 | `working` | Agent 在处理一轮。 |
 | `idle` | Agent 在运行，没有事做。 |
 | `waiting` | Agent 在等一个权限请求或提问的回答。 |
-| `stuck` | 输入在等：Agent 停在终端里的确认上，或者机器不在线、输入在等它回来，或者 Agent 没能重新启动、输入在等下一次启动（`startRetryAfter`）。 |
+| `stuck` | 输入等待终端确认（`terminal`）、客户端连接（`machine_offline`）、运行时（`runtime_unreachable`）、集成能力（`kind_unavailable`）、重新启动（`start_failed`）或日志恢复（`journal_paused`、`journal_gap`）。 |
 | `suspended` | Agent 的进程退出了（意外退出，或者空闲太久被会话关掉），下一条输入会重新启动它。 |
 | `closed` | 会话结束了。 |
 
@@ -177,7 +177,7 @@ Agent 空闲时（没有在处理的一轮，也没有在等的请求），排�
 | `reply` | Agent 说的话；运行时把太长的回复截掉了时带 `truncated: true`，让上层告诉读的人后面的部分在终端里。 |
 | `tool` | 一次工具调用开始（`phase` 是 `start`）或结束（`end`），带调用的 ID `call`、工具名 `name`，运行时有说明时带 `title`，结束时失败了带 `failed`。开始和结束靠 `call` 配对。 |
 | `request.opened`、`request.closed` | Agent 在等的权限请求或提问（提问带每个问题的标题和每个选项的说明），和它的结束：`answered` 是经 `Sessions.answer` 回答的，`withdrawn` 是没经 norn 回答就结束了，包括 Agent 的进程退出、会话结束时它还在等的请求（这时先于这次变化的别的事件报）。 |
-| `stuck` | 输入在等：`terminal` 是停在终端里的确认上，`machine_offline` 是机器不在线，`start_failed` 是 Agent 没能重新启动、在等下一次启动（`startRetryAfter`）。 |
+| `stuck` | 输入等待终端确认（`terminal`）、客户端连接（`machine_offline`）、运行时（`runtime_unreachable`）、集成能力（`kind_unavailable`）、重新启动（`start_failed`）或日志恢复（`journal_paused`、`journal_gap`）。 |
 | `turn.ended` | 这一轮结束。 |
 | `failed` | 这些输入没能得到处理，`reason` 见上面的表。 |
 | `ended` | 会话报告了结果（`Sessions.end`），带 `achieved` 和 `summary`。会话不因此结束。 |
@@ -249,10 +249,11 @@ Agent 空闲时（没有在处理的一轮，也没有在等的请求），排�
 
 机器在限制事件大小后才附加进程 ID 和游标。若正文带 `metadataTruncated`，会话层仍按完整的进程 ID 处理退出，但忽略可能截断的投递列表。需要按正文标识关联的事件按日志缺口处理，避免用前缀匹配启动操作、对话、输入、工具或请求。回复文本仍可显示。
 
-日志暂停或出现缺口时，受影响的会话分别报告 `journal_paused` 或 `journal_gap`，保留输入。如果正在投递的请求因暂停而返回运行时不可用，恢复后用原投递 ID 核对结果。新输入触发对该进程的 `retry`，收到恢复事件后继续。无法确认结果的轮次向请求方说明情况。系统续写的回复仍交给话题，不归入新输入。
+日志暂停或出现缺口时，受影响的会话分别报告 `journal_paused` 或 `journal_gap`，保留输入。如果正在投递的请求因暂停而返回运行时不可用，恢复后用原投递 ID 核对结果。有输入等待时，在暂停原因改变、连接恢复或新输入到来时马上调用 `retry`，之后按 5 秒至 60 秒指数退避，在会话调度时重试，直到收到 `resumed`。空闲时不通知。机器恢复后仍暂停的会话单独说明当前原因。
 
 首次打开日志后才发现集成能力缺失时，机器清理本次启动并保存 `kind_unavailable`。已有会话保留输入，下次用新操作 ID 重试。
 
 投递答复丢失时，保存原进程和投递 ID。即使进程已退出或控制面重启，也先向原进程核对。机器记录为已交付或结果不确定的投递按退出终止。只有原进程明确返回 `gone` 才允许交给新进程。`busy`、`waiting` 和暂时不可用时保留投递 ID。
 
 续写轮只向明确并入的投递交回回复，轮末按 `joined` 结算。没有并入输入时只向话题等订阅者交回。忙闲由轮次事件确定，迟到的投递响应不会重新打开一轮。终端自行取消不算会话发出的中断。
+单次启动或投递遇到运行时临时故障时，只有受影响的会话等待，连续 30 秒后通知一次，操作成功后解除。

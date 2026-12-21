@@ -43,13 +43,15 @@ export type SessionRecord = {
   starting: boolean;
   operation?: string;
   outage?: {
+    local?: true;
     since: number;
     reason: 'machine_offline' | 'runtime_unreachable';
     message: string;
     notified?: 'machine_offline' | 'runtime_unreachable';
   };
   journal?: 'journal_gap' | 'journal_paused';
-  retryJournal?: true;
+  journalReason?: string;
+  retryJournal?: { at: number; delay: number };
   continuing?: string[];
   inTurn: boolean;
   turnReplied: boolean;
