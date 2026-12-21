@@ -1294,6 +1294,7 @@ export class Sessions {
           break;
         case 'started':
         case 'resume':
+        case 'reply.attributed':
         case 'turn.started':
         case 'turn.ended':
         case 'tool':
@@ -1391,6 +1392,10 @@ export class Sessions {
         });
         break;
       }
+      case 'reply.attributed':
+        // Only membership changes. The original reply is already visible.
+        for (const d of event.deliveries) this.#moveDelivery(s.id, d, ['delivering'], 'current');
+        break;
       case 'reply': {
         const deliveries = event.deliveries ?? [];
         for (const d of deliveries) this.#moveDelivery(s.id, d, ['delivering'], 'current');

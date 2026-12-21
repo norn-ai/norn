@@ -108,7 +108,7 @@ export type EventTimes = { sourceAt?: number | null; observedAt?: number | null;
 // What happens to a process, in the order it happens:
 // - turnId identifies the native turn once the runtime has observed it. The runtime can accept an input before the
 //   agent assigns this ID. deliveries lists the caller's input IDs associated with the event at that point, in order,
-//   including inputs joined to the turn. An empty list means that no managed input is known for this event.
+//   including inputs joined to the turn. For replies, an empty list means no managed input owns the text.
 //   A durable event fits in 1 MiB of UTF-8 JSON including its process, timestamp and cursor. When the runtime
 //   shortens content to fit, truncated and displayTruncated are true. This can affect tool labels and request
 //   previews as well as replies. A truncated request may be incomplete and should be reviewed in the terminal.
@@ -133,6 +133,10 @@ export type EventTimes = { sourceAt?: number | null; observedAt?: number | null;
 //   final is the full sourceId of the earlier reply that concludes this turn, or null when there is no conclusion.
 //   A producer without settlement evidence can omit these fields. A consumer can use the reference without publishing
 //   the same text twice, even if the reply first appeared as progress on an earlier page.
+// - reply.attributed resolves a reply whose attributionPending flag was true and whose deliveries were omitted.
+//   Publish that reply immediately to the topic. Keep it by process and cursor until replyCursor identifies it
+//   for forwarding to the listed deliveries, in original reply order, without publishing the text again.
+//   An exit without native input evidence ends the wait without assigning that text to queued deliveries.
 // - reply: what the agent said; truncated when the runtime cut the text, so that a view can say that the rest is in the terminal.
 //   phase tells whether the source published progress or explicitly marked this reply as final. Even a final reply
 //   leaves the turn open until its end event. sourceTruncated records that the source omitted text. displayTruncated
@@ -161,11 +165,13 @@ export type RuntimeEventBody = EventTimes & {
     | { type: 'turn.started'; input?: string; continuesTurnId?: string }
     | {
         type: 'reply';
+        attributionPending?: true;
         text: string;
         phase?: 'progress' | 'final';
         sourceId?: SourceId;
         sourceTruncated?: boolean;
       }
+    | { type: 'reply.attributed'; replyCursor: Cursor; deliveries: string[] }
     | ToolEvent
     | { type: 'request.opened'; request: AgentRequest }
     | { type: 'request.closed'; request: string; how: 'answered' | 'withdrawn' }

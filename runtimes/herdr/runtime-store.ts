@@ -66,6 +66,9 @@ export type Registration = {
   resume?: string;
   state: 'creating' | 'claiming' | 'claimed' | 'live' | 'cleanup' | 'failed' | 'exited';
   cleanup?: 'closed' | 'detached';
+  // After releasing remote answers, retries can only close the same log
+  // and drain its final page. A previously broken cursor cannot be advanced.
+  closePending?: 'drain' | 'gap';
   log?: string;
   binding?: object;
   position: number;
@@ -73,7 +76,7 @@ export type Registration = {
   paused?: string;
   // A system turn can reach the reader after a new prompt has already been
   // accepted locally. Keep the prompt's delivery separate until its own turn.
-  continuation?: { id: string; parent: string; joined: string[] };
+  continuation?: { id: string; parent: string; joined: string[]; bindings?: [string, string][] };
   turn?: { id?: string; input?: string; joined: string[] };
   requests: string[];
 };
@@ -111,6 +114,7 @@ function fitEvent(body: RuntimeEventBody, budget: number) {
       // when an unrelated native identifier exhausts the metadata budget.
       if (
         key === 'deliveries' ||
+        key === 'replyCursor' ||
         key === 'joined' ||
         key === 'input' ||
         this === marked.deliveries ||
@@ -215,7 +219,9 @@ export class RuntimeStore {
       if (typeof stream !== 'string' || !stream) throw Error('invalid runtime.db');
       this.stream = stream;
       db.exec(`create table if not exists native_inputs(
-        process text, native text, primary key(process,native))`);
+        process text, native text, primary key(process,native));
+        create table if not exists pending_replies(
+          process text, seq integer, inputs text, primary key(process,seq))`);
       db.exec("update deliveries set status='unknown' where status='sending'");
     } catch (error) {
       db.close();
@@ -288,7 +294,8 @@ export class RuntimeStore {
       const budget = eventLimit - overhead(seq);
       if (bytes > budget) json = fitEvent(body, budget);
     }
-    this.db.prepare('insert into events(process,at,body) values(?,?,?)').run(p.process, at, json);
+    return this.db.prepare('insert into events(process,at,body) values(?,?,?)').run(p.process, at, json)
+      .lastInsertRowid;
   }
   // Positions identify replay boundaries. Native IDs survive a new log for the same conversation.
   remember(log: string, position: number, id: SourceId, event: Record<string, unknown>) {

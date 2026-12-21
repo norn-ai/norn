@@ -161,7 +161,7 @@ export class DurableRuntime implements AgentRuntime {
     if (this.#stopped || this.store.failed || this.#options.automatic === false) return;
     const active = new Set<string>();
     for (const p of this.store.records()) {
-      if (p.paused) continue;
+      if (p.paused && !p.closePending) continue;
       active.add(p.process);
       if (this.#readers.has(p.process)) continue;
       const controller = new AbortController();
@@ -306,9 +306,9 @@ export class DurableRuntime implements AgentRuntime {
       { id, method, params },
       method === 'agent.start_in_new_workspace' ? launchTimeout : signal ? 37000 : 12000,
       signal,
-    ).catch(() => {
+    ).catch((error) => {
       if (!signal?.aborted) this.#lostConnection();
-      throw unreachable(method);
+      throw Object.assign(unreachable(method), { notSent: error.notSent === true });
     });
     if (!isRecord(response) || response.id !== id) throw unreachable(method);
     if (isRecord(response.error)) {
@@ -349,6 +349,9 @@ export class DurableRuntime implements AgentRuntime {
       }
       throw failure('process_not_found', 'instance_mismatch');
     }
+  }
+  #enableAnswers(p: Registration) {
+    return this.#control(p, 'pane.set_remote_answers', { pane_id: p.ref, enabled: true });
   }
   #rejectPrompt(p: Registration, request: string) {
     this.store.tx(() => {
@@ -528,6 +531,22 @@ export class DurableRuntime implements AgentRuntime {
       start: p.name ? 'process' : 'takeover',
     });
     const b = stream.binding;
+    // Herdr advances the epoch after verifying the resumed owner and file.
+    // All other identity fields must still match the original log.
+    let resumed = false;
+    const expected = isRecord(p.binding) ? { ...p.binding } : undefined;
+    if (expected && isRecord(b)) {
+      if (!p.session && b.session) expected.session = b.session;
+      if (
+        typeof expected.epoch === 'number' &&
+        typeof b.epoch === 'number' &&
+        Number.isSafeInteger(b.epoch) &&
+        b.epoch > expected.epoch
+      ) {
+        expected.epoch = b.epoch;
+        resumed = true;
+      }
+    }
     if (
       !isRecord(b) ||
       (p.session
@@ -538,9 +557,7 @@ export class DurableRuntime implements AgentRuntime {
       stream.instance !== p.process ||
       typeof stream.log_id !== 'string' ||
       !stream.log_id ||
-      (p.log &&
-        (p.log !== stream.log_id ||
-          !isDeepStrictEqual(!p.session && b.session ? { ...p.binding, session: b.session } : p.binding, b))) ||
+      (p.log && (p.log !== stream.log_id || !isDeepStrictEqual(expected, b))) ||
       !Number.isSafeInteger(stream.floor) ||
       typeof stream.floor !== 'number' ||
       stream.floor < 0 ||
@@ -565,6 +582,7 @@ export class DurableRuntime implements AgentRuntime {
     }
     p.log = stream.log_id;
     p.binding = b;
+    return resumed;
   }
   // Only a committed position can be acknowledged. Resend an outstanding
   // acknowledgement even if the last page ended the process.
@@ -645,6 +663,9 @@ export class DurableRuntime implements AgentRuntime {
     await this.#drain(p);
   }
   async #verifyHandoff(p: Registration, server: string) {
+    // A suspended agent may be absent from the snapshot. A takeover waiting
+    // for idle still needs to reconcile its outstanding permission requests.
+    if (streamFault(p) && !p.awaitingIdle) return;
     if (!p.unverified && !p.ending && p.state === 'live' && this.#verified.get(p.process) !== server) {
       await this.#verify(p);
       this.#verified.set(p.process, server);
@@ -652,7 +673,7 @@ export class DurableRuntime implements AgentRuntime {
   }
   async #verify(p: Registration) {
     const agent = (await this.#snapshot()).agents.find((a) => same(p, a));
-    if (!agent?.remote_answers) {
+    if (!agent) {
       await this.#retire(p);
       return;
     }
@@ -660,12 +681,30 @@ export class DurableRuntime implements AgentRuntime {
       p.ref = agent.pane_id;
       this.#save(p);
     }
+    let resumed: boolean;
     try {
-      await this.#open(p);
+      resumed = await this.#open(p);
     } catch (e) {
       if (transient(e)) throw e;
+      // During fg the pane can precede the worker's verified epoch update.
+      // Resample only an existing log. Initial ownership conflicts stay final.
+      if (e.refusal === 'instance_conflict' || e.refusal === 'binding_mismatch') {
+        await this.#drain(p);
+        if (p.state === 'exited') return;
+        throw unreachable(e.refusal);
+      }
       this.#pause(p, e.refusal === 'history_conflict' ? 'history_conflict' : 'binding_changed');
     }
+    // Leaving the foreground clears remote answers. A disabled flag in the
+    // same epoch is a lost claim and must not be overridden.
+    if (!agent.remote_answers) {
+      if (!resumed) {
+        await this.#retire(p);
+        return;
+      }
+      await this.#enableAnswers(p);
+    }
+    if (resumed) this.#save(p);
     if (p.requests.length) {
       const waiting = await this.#requests(p);
       const stale = p.requests.filter((id) => !waiting.some((r) => r.id === id));
@@ -929,7 +968,7 @@ export class DurableRuntime implements AgentRuntime {
         this.#save(p);
       }
       if (p.state === 'claiming') {
-        if (!a.remote_answers) await this.#control(p, 'pane.set_remote_answers', { pane_id: p.ref, enabled: true });
+        if (!a.remote_answers) await this.#enableAnswers(p);
         p.state = 'claimed';
         this.#save(p);
       }
@@ -1015,7 +1054,31 @@ export class DurableRuntime implements AgentRuntime {
     }
     await this.#drain(p, first, true);
   }
+  async #closeStream(p: Registration) {
+    const method = 'agent.events.close';
+    if (!p.log) throw unreachable(method);
+    const result = await this.#stream(method, { log_id: p.log, instance: p.process }).catch((e) => {
+      throw unreachable(e.refusal ? method + ' ' + diagnostic(e.refusal) : method);
+    });
+    if (result.log_id !== p.log || result.instance !== p.process || result.closed !== true) throw unreachable(method);
+    if (p.closePending === 'gap') {
+      this.#exitWithGap(p);
+      return;
+    }
+    // Closing can flush verified progress immediately before the detached
+    // exit. Commit both in source order before acknowledging the final page.
+    await this.#drain(p);
+    if (p.state !== 'exited') throw unreachable('agent.events.close pending exit');
+  }
+  #exitWithGap(p: Registration) {
+    this.store.tx(() => {
+      this.store.append(p, { type: 'journal', status: 'gap', reason: 'closed_while_paused' });
+      exit(this.store, p, p.cleanup);
+      this.store.save(p);
+    });
+  }
   async #cleanup(p: Registration) {
+    if (p.closePending) return this.#closeStream(p);
     const failed = p.state === 'cleanup';
     // Allow one more launch window for a late instance. Check the durable
     // deadline before querying, even on recovery after a long outage.
@@ -1052,31 +1115,47 @@ export class DurableRuntime implements AgentRuntime {
         if (!failed && !p.paused) return;
       }
     }
-    if (!failed && !p.paused && (!a || p.cleanup === 'closed')) {
+    if (!failed && !p.paused && p.cleanup === 'closed') {
       await this.#retire(p);
       return;
     }
-    this.store.tx(() => {
-      if (failed) p.state = 'failed';
-      else {
-        if (p.paused) this.store.append(p, { type: 'journal', status: 'gap', reason: 'closed_while_paused' });
-        exit(this.store, p, p.cleanup);
-      }
-      this.store.save(p);
-    });
+    if (failed) {
+      p.state = 'failed';
+      this.#save(p);
+      return;
+    }
+    if (p.cleanup !== 'detached') return this.#exitWithGap(p);
+    // Include records published while remote answers were being released.
+    // Freeze the remaining delivery set before attempting the remote close.
+    if (!p.paused) {
+      await this.#drain(p, undefined, true);
+      if (p.state === 'exited') return;
+      if (p.unverified) throw unreachable('continuity_unverified');
+    }
+    p.closePending = p.paused ? 'gap' : 'drain';
+    this.#save(p);
+    this.#readers.get(p.process)?.abort();
+    await this.#closeStream(p);
   }
   async #end(p: Registration, how: 'closed' | 'detached') {
-    if (p.state === 'exited' || p.state === 'failed') return;
+    if (p.closePending) return this.#closeStream(p);
+    if (p.state === 'exited') {
+      if (p.ack < p.position) await this.#drain(p);
+      return;
+    }
+    if (p.state === 'failed') return;
     if (p.state === 'live') {
       if (!p.paused && !p.ending) {
         try {
-          await this.#drain(p);
+          await this.#drain(p, undefined, how === 'detached');
+          if (how === 'detached' && p.unverified) throw unreachable('continuity_unverified');
         } catch (e) {
-          if (this.store.failed) throw e;
+          if (this.store.failed || how === 'detached') throw e;
           p = this.#record(p.process);
         }
         if (p.state !== 'live') return;
       }
+      if (how === 'detached') delete p.ending;
       p.cleanup = how;
     } else {
       if (!p.name && p.state === 'creating') {
@@ -1146,6 +1225,10 @@ export class DurableRuntime implements AgentRuntime {
           throw Error('uncertain');
       } catch (e) {
         if (e.code === 'process_not_found') return { delivered: false, reason: 'gone' };
+        if (e.notSent) {
+          this.#rejectPrompt(p, request);
+          throw e;
+        }
         const known = new Map<string, 'waiting' | 'busy' | 'gone'>([
           ['agent_blocked', 'waiting'],
           ['agent_not_ready', 'busy'],

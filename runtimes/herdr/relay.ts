@@ -54,16 +54,22 @@ export function askHerdr(socket: string, request: object, timeoutMs: number, sig
   return new Promise<object>((resolve, reject) => {
     const connection = net.createConnection({ path: socket, signal });
     let settled = false;
+    let writeStarted = false;
     const settle = (error: Error | null, response?: object) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       connection.destroy();
-      if (error) reject(error);
+      if (error) reject(Object.assign(error, { notSent: !writeStarted }));
       else resolve(response!);
     };
     const timer = setTimeout(() => settle(coded('timed_out', `Herdr ${timeoutMs / 1000} 秒内没有回答`)), timeoutMs);
-    connection.on('connect', () => connection.write(JSON.stringify(request) + '\n'));
+    connection.on('connect', () => {
+      if (settled) return;
+      // Once write starts, even a socket error cannot rule out delivery.
+      writeStarted = true;
+      connection.write(JSON.stringify(request) + '\n');
+    });
     readLines(connection, (line) => {
       const response = parsed(line);
       if (isObject(response)) settle(null, response);
