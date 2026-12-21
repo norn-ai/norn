@@ -303,7 +303,7 @@ test('a lost delivery response is reconciled under its original id before a mach
 
 import { checked } from './runtime-client.ts';
 test('oversized first events never starve later events and cancellation releases the waiter', async () => {
-  const { source, api } = endpoint();
+  const { source, api, abort } = endpoint();
   source.emit('p', { type: 'reply', text: 'a'.repeat(9 * 1024 * 1024) });
   source.emit('p', { type: 'reply', text: 'a'.repeat(101 * 1024 * 1024) });
   source.emit('p', { type: 'reply', text: 'last' });
@@ -330,6 +330,7 @@ test('oversized first events never starve later events and cancellation releases
   await settle();
   await api.cancelEvents({ reader: 'r' });
   await settle();
+  abort.abort();
   assert.equal(released, true);
   await waiting;
   assert.equal(source.acknowledged, 'p:3');
@@ -392,6 +393,11 @@ test('journal waits survive retry failures and resume in order without duplicate
   s.consume('n', (e) => {
     if (e.type === 'stuck') notices.push(e.reason);
   });
+  const retry = source.retry.bind(source);
+  source.retry = async (process) => {
+    await retry(process);
+    if (source.retries.length === 1) throw Object.assign(Error('still paused'), { code: 'runtime_unreachable' });
+  };
   source.emit('p1', { type: 'journal', status: 'gap', reason: 'lost', gapFromByte: 12 });
   await s.settled();
   await s.send(session, { id: 'a', text: 'one' });

@@ -76,7 +76,11 @@ test('server and client stay idle for a minute and distinguish startup, failure,
     await client.exited;
     await until(() => count('machine_offline') === 4, 'current generation left', 2000);
     herdr.state.agents.push(agent(1));
-    client = bridgeClient(file, env);
+    client = bridgeClient(file, {
+      ...env,
+      LINK_TRACE: trace,
+      NODE_OPTIONS: '--import=' + path.join(bridgeDir, 'testing/link23-client-clock.mjs'),
+    });
     await until(() => count('snapshot') === 1, 'fresh snapshot', 3000);
     await until(
       async () => {
@@ -92,7 +96,14 @@ test('server and client stay idle for a minute and distinguish startup, failure,
       lists = count('processes');
     server.kill('SIGUSR2');
     await until(() => count('minute') === 1, 'control plane minute');
+    for (let i = 1; i <= 3; i++) {
+      const reads = count('runtimeEvents');
+      client.kill('SIGUSR2');
+      await until(() => count('tick') === i, 'advance client');
+      if (i < 3) await until(() => count('runtimeEvents') === reads + 1, 'renew long poll', 2000);
+    }
     await later(100);
+    assert.equal((await status()).state, 'connected');
     assert.equal(count('processes') - lists, 0);
     assert.equal(count('networkAgents'), 0);
     assert.equal(info() - before, 0);

@@ -1,0 +1,268 @@
+// Run from the repository root with node testing/link23-mutations.mjs [row ...].
+// Each row has a guarantee number, source, exact original, replacement, test title prefix and optional suite.
+// Only a failure of that named test counts. Timeouts, unmatched edits and crashes fail the audit.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+const run = promisify(execFile);
+const proxy = 'machines/machine-runtime.ts',
+  local = 'machines/runtime-client.ts',
+  client = 'machines/client.ts',
+  clients = 'machines/clients.ts',
+  server = 'server/server.ts',
+  sessions = 'sessions/sessions.ts',
+  commands = 'capabilities/commands.ts',
+  herdr = 'runtimes/herdr/durable-runtime.ts',
+  network = 'machines/network.ts';
+const idle = 'one minute idle',
+  big = 'oversized first events',
+  transaction = 'a transaction ignores',
+  socket = 'socket rejects missing',
+  identity = 'protocol 23 ignores',
+  stale = 'stale process identities',
+  notice = 'notice retries back off',
+  adopt = 'takeover preserves all replies';
+const wire = (n, file, from, to = '') => [
+  n,
+  file,
+  from,
+  to,
+  'server and client stay idle',
+  'server/link23-server-test.ts',
+];
+const runtime = (n, from, to, title) => [n, herdr, from, to, title, 'runtimes/herdr/durable-runtime-test.ts'];
+const clientTest = 'machines/client-test.ts',
+  clientsTest = 'machines/clients-test.ts';
+const rows = [
+  [
+    1,
+    proxy,
+    "if (after !== undefined && batch.previous !== after) throw Error('runtime predecessor mismatch');",
+    '',
+    'a wrong batch predecessor',
+  ],
+  [1, local, 'if (after) r.acknowledge(after);', '', idle],
+  [1, sessions, 'if (next.seq <= previous.seq) return;', '', transaction],
+  [1, sessions, "if (next.seq !== previous.seq + 1) throw Error('runtime stream gap');", '', transaction],
+  [1, sessions, "if (next.stream !== previous.stream) throw Error('runtime stream changed');", '', transaction],
+  [1, local, 'events.length && bytes + size', 'bytes + size', big],
+  [1, local, 'bytes + size + 1024 > 100', 'bytes + size + 1024 > 200', big],
+  [2, local, 'waiting?.controller.abort();', '', big],
+  [2, proxy, "if (readers.has(m.id)) throw Error('runtime reader already active');", '', idle],
+  [2, clients, 'superseded: this.live.has(m.id)', 'superseded: false', 'replacement ignores', clientsTest],
+  [2, sessions, 'if (e.superseded) return false;', '', 'superseded delivery'],
+  [
+    2,
+    sessions,
+    'if (signal.aborted) return;\n      this.unavailable(machine,',
+    'this.unavailable(machine,',
+    'aborted readers cannot',
+  ],
+  wire(2, server, 'left: offline,'),
+  wire(2, server, '    offline(m.id);\n    if (m.enabled)', '    if (m.enabled)'),
+  wire(
+    3,
+    server,
+    'network.start();',
+    'network.start(); setInterval(()=>{for(const m of store.data.machines) if(clients.online(m.id)) void refresh(m)},5000);',
+  ),
+  [3, client, 'if (key === last) return;', '', 'the client loads the runtime module', clientTest],
+  runtime(
+    3,
+    'return this.#processes(await this.#snapshot());',
+    'setTimeout(()=>void this.processes(),2000);return this.#processes(await this.#snapshot());',
+    'idle display makes',
+  ),
+  wire(4, server, 'for (const m of store.data.machines) offline(m.id);'),
+  wire(4, server, "sessions.unavailable(m.id, 'runtime_unreachable', message);"),
+  wire(4, server, 'live.set(id, state);'),
+  wire(4, server, "live.set(m.id, { state: 'connecting', ...snapshot });"),
+  wire(4, client, "await center.call('runtimeStatus', { generation, error: e.message }).catch(() => {});"),
+  [
+    4,
+    sessions,
+    "if (!s.inTurn && !this.#store.inputs(s.id, ['queued', 'delivering', 'current']).length) continue;",
+    '',
+    'an operation timeout never',
+  ],
+  [4, sessions, 'Math.max(wait.since, this.#boot)', 'wait.since', 'outage clock and one'],
+  [
+    4,
+    sessions,
+    'if (!current || current.head !== this.cursor(machine)) return;',
+    'if (!current) return;',
+    'outage clock and one',
+  ],
+  [4, sessions, 'await this.#deps.runtime(s.spec.agent.machine).retry(s.process);', '', 'journal waits survive'],
+  [
+    4,
+    sessions,
+    "'runtime_unreachable', 'kind_unavailable', 'timed_out'",
+    "'runtime_unreachable', 'timed_out'",
+    'a blocked kind preserves',
+  ],
+  [
+    5,
+    commands,
+    'this.#caller(machine, command, identity)',
+    'this.#caller(machine, command, body.caller ?? identity)',
+    identity,
+  ],
+  [
+    5,
+    commands,
+    'this.#caller(machine, command, identity)',
+    'this.#caller(machine, command, body.process ? {process:body.process}:identity)',
+    identity,
+  ],
+  [
+    5,
+    client,
+    "if ('reason' in caller && !optional)",
+    "caller=body.caller??caller;if ('reason' in caller && !optional)",
+    socket,
+    clientTest,
+  ],
+  [
+    5,
+    commands,
+    'const found = sessions.caller(machine.id, identity.process);',
+    'let found;try{found=sessions.caller(machine.id,identity.process)}catch{return {machine,agent:identity.process}}',
+    stale,
+  ],
+  [
+    5,
+    commands,
+    'const found = sessions.caller(machine.id, identity.process);',
+    'let found;try{found=sessions.caller(machine.id,identity.process)}catch{return {machine}}',
+    stale,
+  ],
+  [
+    5,
+    client,
+    '} finally {\n          clearTimeout(timer);',
+    "} catch {caller={reason:'none'}} finally {clearTimeout(timer);",
+    socket,
+    clientTest,
+  ],
+  [
+    5,
+    client,
+    "if (typeof header !== 'string') throw Error('缺少调用方定位信息');",
+    "if (typeof header !== 'string') return answer(await p.call(method,{op,body}));",
+    socket,
+    clientTest,
+  ],
+  [5, 'machines/command-agent.ts', 'env: fields, optional', 'env, optional', 'locator includes only'],
+  [6, 'machines/link.ts', 'version: 4002', 'version: 4009', 'the control plane takes a client', clientsTest],
+  [
+    6,
+    'releases/follow.ts',
+    'await this.follow(await announcedRelease(this.deps.base, this.deps.token), { refused: true });',
+    '',
+    'a client refused for another protocol',
+    'releases/follow-test.ts',
+  ],
+  [
+    6,
+    client,
+    "await import('../runtimes/herdr/durable-runtime.ts');",
+    '',
+    'release check loads',
+    'server/link23-upgrade-test.ts',
+  ],
+  [
+    6,
+    server,
+    'refuseOlderState(dir, true);',
+    'refuseOlderState(dir);',
+    'link 23 refuses nonempty',
+    'server/preflight-test.ts',
+  ],
+  [6, 'server/migration.ts', 'position(String(cursor));', '', 'old numeric cursors', 'server/link23-upgrade-test.ts'],
+  wire(7, server, '            void network.flush(m);'),
+  wire(7, server, 'if (m.enabled) void network.flush(m);'),
+  wire(7, server, '      void network.flush(m);\n      void skills.align(m);', '      void skills.align(m);'),
+  [7, network, 'Math.min(delay * 2, 60000)', 'delay', notice, 'machines/network-test.ts'],
+  [
+    7,
+    network,
+    'Math.min(delay, remaining) : remaining',
+    'Math.min(delay, remaining) : remaining+1000',
+    notice,
+    'machines/network-test.ts',
+  ],
+  [
+    8,
+    sessions,
+    "this.#fail(s, this.#store.inputs(s.id, ['current']), reason);",
+    "this.#fail(s, this.#store.inputs(s.id, ['current','delivering']), reason);",
+    'an exit during a delivery',
+  ],
+  runtime(8, "instance(a) + ':' + (a.reply_seq ?? 0)", "instance(a) + ':0'", adopt),
+  runtime(8, 'if (through > after) {', "if(through>after)throw Error('changed');if (through > after) {", adopt),
+  runtime(8, "if (!current || after === undefined) throw Error('Agent 已更换');", '', 'takeover refuses an instance'),
+  [
+    9,
+    'machines/agent-runtime.ts',
+    'export type ProcessId = string;',
+    "import '../topics/topics.ts';export type ProcessId = string;",
+    'dependencies point downwards',
+    'capabilities/layers-test.ts',
+  ],
+];
+const root = path.resolve(import.meta.dirname, '..');
+const requested = process.argv.slice(2).map(Number);
+if (requested.some((n) => !Number.isInteger(n) || !rows[n - 1])) throw Error('unknown row');
+const pending = rows.map((_, i) => i + 1).filter((n) => !requested.length || requested.includes(n));
+const count = pending.length;
+let caught = 0;
+async function worker() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'l23-'));
+  try {
+    fs.cpSync(root, dir, {
+      recursive: true,
+      filter: (p) => !['.git', 'node_modules', 'dist'].includes(path.basename(p)),
+    });
+    fs.symlinkSync(path.join(root, 'node_modules'), path.join(dir, 'node_modules'), 'dir');
+    while (pending.length) {
+      const n = pending.shift();
+      const [rule, file, from, to, title, suite = 'machines/link23-test.ts'] = rows[n - 1];
+      const target = path.join(dir, file),
+        source = fs.readFileSync(target, 'utf8');
+      const label = n + ' G' + rule + ' ' + file + ' ' + title;
+      if (source.split(from).length !== 2) {
+        console.error('unmatched', label);
+        continue;
+      }
+      fs.writeFileSync(target, source.replace(from, to));
+      try {
+        await run(
+          process.execPath,
+          ['--test', '--test-reporter=spec', '--test-timeout=15000', '--test-name-pattern=^' + title, suite],
+          { cwd: dir, env: { ...process.env, TMPDIR: dir, HOME: dir, NO_COLOR: '1' }, timeout: 25000 },
+        );
+        console.error('survived', label);
+      } catch (e) {
+        const output = e.stdout + '\n' + e.stderr;
+        if (
+          e.code === 1 &&
+          output.includes('✖ ' + title) &&
+          !/timed out after|testTimeoutFailure|cancelledByParent|Promise resolution is still pending/i.test(output)
+        ) {
+          caught++;
+          console.log('caught', label);
+        } else console.error('invalid', label, output.slice(-550));
+      } finally {
+        fs.writeFileSync(target, source);
+      }
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+await Promise.all(Array.from({ length: Math.min(count, 4) }, worker));
+console.log(caught + '/' + count);
+if (caught !== count) process.exitCode = 1;

@@ -93,6 +93,7 @@ test("the control plane takes a client at /api/client only from an allowed Host,
       assert.deepEqual(await closeOf(await dial(f.url, token)), [closeCodes.token, 'token 无效'], token);
     assert.deepEqual(await closeOf(await dial(f.url, f.token)), [closeCodes.hello, '没有及时完成握手']);
     const refused = (p: string | number) => `版本不一致：控制面协议 ${protocol}，客户端协议 ${p}`;
+    assert.equal(closeCodes.version, 4002);
     for (const p of ['1'.repeat(300), 22, protocol + 1, protocol + 1]) {
       const ws = await dial(f.url, f.token),
         closed = closeOf(ws);
