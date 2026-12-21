@@ -35,16 +35,18 @@ export type Frozen = {
   stream: string;
 };
 
-function api(options: Options) {
+function api(options: Options, remaining = () => 12000) {
   return async (method: string, params: object = {}) => {
     const id = randomUUID();
-    const answer = await askHerdr(herdrSocket(options.session, options.env), { method, params, id }, 12000).catch(
-      (e) => {
-        if (e.code === 'herdr_unreachable' || e.code === 'timed_out')
-          throw Error('本机 Herdr 未响应，恢复连接后会自动继续');
-        throw e;
-      },
-    );
+    const answer = await askHerdr(
+      herdrSocket(options.session, options.env),
+      { method, params, id },
+      Math.min(12000, remaining()),
+    ).catch((e) => {
+      if (e.code === 'herdr_unreachable' || e.code === 'timed_out')
+        throw Error('本机 Herdr 未响应，恢复连接后会自动继续');
+      throw e;
+    });
     if (isRecord(answer) && isRecord(answer.error) && answer.id === '' && answer.error.code === 'invalid_request')
       throw Error('这台机器的 Herdr 还不支持持久日志，升级后会自动继续');
     if (!isRecord(answer) || answer.id !== id) throw Error(method + ' 响应无效');
@@ -90,10 +92,14 @@ async function stream(call: Call, method: string, params: object) {
   if (result.type !== 'agent_events' || !isRecord(result.stream)) throw Error(method + ' 响应无效');
   return result.stream;
 }
+async function readInfo(call: Call): Promise<Record<string, unknown> & { journal: Record<string, unknown> }> {
+  const { info } = await call('agent.events.info');
+  if (!isRecord(info) || !isRecord(info.journal)) throw Error('这台机器的 Herdr 还不支持持久日志，升级后会自动继续');
+  return { ...info, journal: info.journal };
+}
 async function info(call: Call) {
   for (let attempt = 0; ; attempt++) {
-    const { info } = await call('agent.events.info');
-    if (!isRecord(info) || !isRecord(info.journal)) throw Error('这台机器的 Herdr 还不支持持久日志，升级后会自动继续');
+    const info = await readInfo(call);
     if (
       info.generation === 2 &&
       (info.journal.loading === true || !Array.isArray(info.journal.streams)) &&
@@ -116,7 +122,7 @@ function load(store: RuntimeStore): Stage | undefined {
 // Only a proven per-process failure can retire a process. A transport or
 // storage failure leaves the complete machine batch pending for the next try.
 class Changed extends Error {}
-function requireJournal(current: Record<string, unknown>, plan: Plan, session: string) {
+function requireJournal(current: Record<string, unknown>, plan: Plan, session: string, allowLoading = false) {
   const journal = current.journal;
   if (!isRecord(journal)) throw Error('无法读取 Herdr 日志状态');
   if (transferring(journal)) throw Error('Herdr 正在交接或交接未完成，恢复后会自动继续');
@@ -148,8 +154,10 @@ function requireJournal(current: Record<string, unknown>, plan: Plan, session: s
     throw Error(
       '这台机器的 Herdr 还不支持所需的持久日志或集成（' + [...new Set(missing)].join(', ') + '），升级后会自动继续',
     );
-  if (!Array.isArray(journal.streams) || journal.loading === true)
-    throw Error('Herdr 持久日志正在加载，完成后会自动继续');
+  if (!Array.isArray(journal.streams) || journal.loading === true) {
+    if (!allowLoading) throw Error('Herdr 持久日志正在加载，完成后会自动继续');
+    if (!Array.isArray(journal.streams)) return [];
+  }
   return journal.streams;
 }
 async function agents(call: Call) {
@@ -167,6 +175,9 @@ function identify(list: Agent[], p: LegacyProcess, old?: Source) {
     throw new Changed('进程、对话或认领已变化');
   return { raw, a, terminal: raw.terminal_id, session: a.session };
 }
+function fileVersion(stat: fs.BigIntStats) {
+  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+}
 // Hash just the frozen prefix. Appends belong to the durable reader, whereas
 // truncation, replacement or a rewrite of the prefix breaks continuity.
 async function fingerprint(env: NodeJS.ProcessEnv, p: LegacyProcess, session: string, bytes?: number) {
@@ -183,7 +194,7 @@ async function fingerprint(env: NodeJS.ProcessEnv, p: LegacyProcess, session: st
     const hash = createHash('sha256').update(JSON.stringify([String(stat.dev), String(stat.ino), size]));
     if (size)
       for await (const chunk of fd.createReadStream({ start: 0, end: size - 1, autoClose: false })) hash.update(chunk);
-    return { file: hash.digest('hex'), bytes: size };
+    return { file: hash.digest('hex'), bytes: size, path: file, version: fileVersion(stat) };
   } finally {
     await fd.close();
   }
@@ -242,6 +253,80 @@ export function matchesLegacyPosition(
   }
   return matches('replySeq', p.replySeq) && matches('toolCallSeq', p.toolCallSeq === undefined ? 0 : p.toolCallSeq);
 }
+function idleAgent(list: Agent[], p: LegacyProcess, source: Source | undefined, late: boolean) {
+  const agent = identify(list, p, source);
+  const { raw, a } = agent;
+  // Herdr may retain the pane after its foreground CLI has exited.
+  if (late && a.status === 'unknown' && !raw.launch_pending) throw new Changed('无法核实终端的前台进程');
+  if (!['idle', 'done'].includes(a.status) || a.requestIds.length || raw.launch_pending) throw Error('终端尚未空闲');
+  if (!late && !matchesLegacyPosition(p, a)) throw Error('6A 最后观察位置已变化');
+  return agent;
+}
+
+type Observation = { stateSeq: number; path: string; version: string; position?: number };
+
+function takingOver(paused: unknown) {
+  return paused === 'not_sampled' || paused === 'takeover_pending' || paused === 'waiting_for_idle';
+}
+
+function sampling(status: Record<string, unknown>) {
+  if (status.paused === null && status.recovery == null) return false;
+  if (status.recovery === 'retry' && takingOver(status.paused)) return true;
+  throw Error('日志不可用（' + status.paused + '）');
+}
+
+async function inspectFreeze(
+  call: Call,
+  reader: string,
+  p: LegacyProcess,
+  source: Source,
+  initial: Observation,
+  list: Agent[],
+  row: Record<string, unknown> | undefined,
+) {
+  const { a } = idleAgent(list, p, source, false);
+  if (a.ref !== p.ref || a.stateSeq !== initial.stateSeq) throw Error('终端或状态序号已变化');
+  const stat = await fs.promises.stat(initial.path, { bigint: true });
+  if (fileVersion(stat) !== initial.version) throw Error('对话文件已变化');
+
+  // The published inventory can trail open or the current page by a worker tick.
+  // Only an initial absence is expected. Never accept a disappearing stream.
+  let waiting = !row;
+  if (row) {
+    waiting = sampling(row);
+    const position = row.position;
+    if (
+      row.session_id !== p.resume ||
+      row.cli !== p.kind ||
+      row.continuity_verified !== true ||
+      row.gap_from_byte != null ||
+      typeof position !== 'number' ||
+      !Number.isSafeInteger(position) ||
+      position < (initial.position ?? 0) ||
+      position > source.bytes ||
+      (!waiting && position !== source.bytes)
+    )
+      throw Error('日志不连续或位置已变化');
+    initial.position = position;
+  } else if (initial.position !== undefined) throw Error('日志登记已消失');
+
+  const page = await stream(call, 'agent.events', { log_id: source.log, reader, after_seq: 0 });
+  if (
+    page.log_id !== source.log ||
+    page.after_seq !== 0 ||
+    !Array.isArray(page.events) ||
+    page.events.length ||
+    page.through !== 0 ||
+    page.last_seq !== 0 ||
+    page.floor !== 0 ||
+    page.ack !== 0 ||
+    page.continuity_verified !== true ||
+    page.gap_from_byte != null
+  )
+    throw Error('冻结期间已有事件或日志不连续');
+  return sampling(page) || waiting;
+}
+
 async function register(store: RuntimeStore, options: Options, stage: Stage, late: boolean) {
   const { plan, sources } = stage;
   const call = api(options);
@@ -255,20 +340,17 @@ async function register(store: RuntimeStore, options: Options, stage: Stage, lat
     plan.processes.some((p) => p.state === 'live' && !sources[p.process]?.log);
   if (!unopened(first) && !retryOpen) requireJournal(first, plan, options.session);
   const seen = new Set<string>();
+  const observations = new Map<string, Observation>();
   for (const p of plan.processes) {
     if (p.state !== 'live' || stage.rejected[p.process]) continue;
     try {
       let source = sources[p.process];
       if (late && source?.log) continue;
-      const { raw, a, terminal, session } = identify(list, p, source);
+      const { a, terminal, session } = idleAgent(list, p, source, late);
       if (seen.has(terminal)) throw new Changed('终端重复');
       seen.add(terminal);
-      // Herdr may retain the pane after its foreground CLI has exited.
-      if (late && a.status === 'unknown' && !raw.launch_pending) throw new Changed('无法核实终端的前台进程');
-      if (!['idle', 'done'].includes(a.status) || a.requestIds.length || raw.launch_pending)
-        throw Error('终端尚未空闲');
-      if (!late && !matchesLegacyPosition(p, a)) throw Error('6A 最后观察位置已变化');
-      const file = await fingerprint(options.env, p, session);
+      const { path, version, ...file } = await fingerprint(options.env, p, session);
+      observations.set(p.process, { path, version, stateSeq: a.stateSeq });
       if (!source) {
         source = sources[p.process] = { terminal, ...file, instance: randomUUID() };
         // The intent survives a lost response, even before the log ID is known.
@@ -284,56 +366,96 @@ async function register(store: RuntimeStore, options: Options, stage: Stage, lat
       store.tx(() => save(store, stage));
     }
   }
-  for (let attempt = 0; ; attempt++) {
-    const current = await info(call);
+
+  const current = await waitForLogs(store.stream, options, stage, late, observations, first.log_id);
+  store.tx(() => save(store, stage));
+  return current;
+}
+
+async function waitForLogs(
+  reader: string,
+  options: Options,
+  stage: Stage,
+  late: boolean,
+  observations: Map<string, Observation>,
+  initialJournal: unknown,
+) {
+  const { plan, sources } = stage;
+  // An unchanged Claude transcript advances about 16 MiB per two-second
+  // conflict sweep. Share one monotonic deadline across all logs and RPCs.
+  const started = performance.now();
+  const deadline = started + 90000;
+  let pending = '等待日志登记';
+  function remaining() {
+    const ms = deadline - performance.now();
+    if (ms <= 0) throw Error('冻结等待超时，' + pending);
+    return ms;
+  }
+  const poll = api(options, remaining);
+  let journal = stage.journal ?? initialJournal;
+  let confirmed = false;
+  for (;;) {
+    const current = await readInfo(poll);
     if (!Object.values(sources).some((s) => s.log) && unopened(current)) {
       stage.journal = null;
     } else {
-      const rows = requireJournal(current, plan, options.session);
-      if (stage.journal && stage.journal !== current.log_id) throw Error('Herdr 持久日志身份已变化');
-      let waiting = false;
+      const rows = requireJournal(current, plan, options.session, true);
+      journal ??= current.log_id;
+      if (journal !== current.log_id) throw Error('Herdr 持久日志身份已变化');
+      const loading = current.journal.loading === true || !Array.isArray(current.journal.streams);
+      const snapshot = late ? [] : await agents(poll);
+      const waits: string[] = [];
       for (const p of plan.processes) {
         const source = sources[p.process];
         if (!source?.log || stage.rejected[p.process]) continue;
         const row = rows.find((r) => r.log_id === source.log);
-        if (!row || row.recovery === 'retry') {
-          if (attempt < 30) {
-            waiting = true;
-            break;
+        try {
+          if (late) {
+            // Deferred import can replay a suffix or retire a changed binding.
+            // A takeover still scanning history proves neither outcome.
+            if (row?.paused === 'retry_storage') throw Error('日志不可用（retry_storage）');
+            if (row && row.recovery !== 'retry') continue;
+            // Keep the original grace period for absent or faulty logs. An
+            // exited process may have only a final page and no inventory row.
+            if (!takingOver(row?.paused) && performance.now() - started >= 6000) continue;
+          } else {
+            const initial = observations.get(p.process)!;
+            if (!(await inspectFreeze(poll, reader, p, source, initial, snapshot, row))) continue;
           }
-          if (!late || row?.paused === 'retry_storage')
-            throw Error('会话「' + p.title + '」日志尚未就绪（' + (row?.paused ?? '等待登记') + '）');
+          const name = p.title ?? p.process;
+          const reason = row?.paused ?? '等待登记';
+          waits.push(`会话「${name}」${reason}（${row?.position ?? 0}/${source.bytes} 字节）`);
+        } catch (e) {
+          throw Error('会话「' + (p.title ?? p.process) + '」冻结失败，' + e.message);
         }
-        if (late) continue;
-        if (
-          !row ||
-          row.paused !== null ||
-          row.continuity_verified !== true ||
-          row.position !== source.bytes ||
-          row.session_id !== p.resume ||
-          row.cli !== p.kind
-        )
-          throw Error('会话「' + p.title + '」日志不连续或位置已变化');
-        const page = await stream(call, 'agent.events', { log_id: source.log, reader: store.stream, after_seq: 0 });
-        if (
-          page.log_id !== source.log ||
-          page.through !== 0 ||
-          page.last_seq !== 0 ||
-          page.floor !== 0 ||
-          page.ack !== 0 ||
-          page.continuity_verified !== true ||
-          page.gap_from_byte != null ||
-          page.paused !== null
-        )
-          throw Error('会话「' + p.title + '」冻结期间已有事件或日志不连续');
       }
-      if (waiting) {
-        await delay(200);
+      if (loading || waits.length) {
+        confirmed = false;
+        pending = waits.join('、') || '日志正在加载';
+        await delay(Math.min(250, remaining()));
+        continue;
+      }
+      if (!late && !confirmed && observations.size) {
+        // A snapshot cannot distinguish a replacement CLI in the same pane.
+        // Reuse the original instance and reader, then sample all logs again
+        // so activity during the final hash cannot go unnoticed.
+        for (const p of plan.processes) {
+          const source = sources[p.process];
+          if (!observations.has(p.process)) continue;
+          try {
+            const file = await fingerprint(options.env, p, p.resume!);
+            if (file.file !== source.file) throw Error('对话文件已变化');
+            await openLog(poll, { stream: reader }, p, source);
+          } catch (e) {
+            throw Error('会话「' + (p.title ?? p.process) + '」冻结失败，' + e.message);
+          }
+        }
+        confirmed = true;
         continue;
       }
       stage.journal = String(current.log_id);
     }
-    store.tx(() => save(store, stage));
+    remaining();
     return current;
   }
 }

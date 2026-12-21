@@ -978,3 +978,152 @@ test('an unverified terminal left after CLI exit cannot stall late registration'
   await runtime.stop();
   c.close();
 });
+
+async function scanning(t: test.TestContext, samples: number, sibling = false) {
+  const { dir } = legacy(t);
+  const [plan] = prepare(dir);
+  const { h, options, a, transcript } = await staged(t, plan, 'ws://local', false, false, true);
+  const state = h.state;
+  if (sibling) {
+    plan.processes.push({
+      ...plan.processes.find((p) => p.state === 'live')!,
+      process: 'other',
+      title: 'other',
+      ref: 'w2:p1',
+      resume: 'session-2',
+    });
+    Object.assign(state.agents[1], { remote_answers: true, state_change_seq: 4, reply_seq: 2, tool_call_seq: 3 });
+    fs.copyFileSync(transcript, transcript.replace('session-1', 'session-2'));
+  }
+  let polls = 0;
+  const after = state.after;
+  state.after = (method, result) => {
+    after(method, result);
+    if (method === 'agent.events.open') {
+      const rows = state.info.journal.streams;
+      if (rows.length === 1 && result.result.stream.log_id === 'log-term2') {
+        rows.push({ ...rows[0], log_id: 'log-term2', session_id: 'session-2' });
+        state.pause('log-term2', null);
+      }
+    }
+  };
+  state.before = (method) => {
+    if (method === 'agent.events.info' && state.bindings.size) {
+      const waiting = ++polls <= samples;
+      state.pause('log-term1', waiting ? 'waiting_for_idle' : null);
+      state.info.journal.streams[0].position = waiting ? 0 : 3;
+    }
+  };
+  return { dir, plan, options, state, a, transcript, polls: () => polls };
+}
+
+test('freeze waits past thirty samples for a stable takeover and seals a previously empty journal', async (t) => {
+  const { dir, plan, options, state, polls } = await scanning(t, 31);
+  const { probe } = await import('../runtimes/herdr/preflight.ts');
+  const before = await probe(plan.machine, options.session, options.env);
+  assert.equal(before.status, 'partial');
+  assert.deepEqual(before.missing, ['ready']);
+  assert.deepEqual(before.kinds.codex, ['ready']);
+  assert.deepEqual(checkSnapshot(dir, [before]).blockers, ['m:codex']);
+  const report = await freeze(options, plan);
+  assert.ok(polls() >= 32);
+  assert.equal(state.bindings.size, 1);
+  assert.equal(state.acks.size, 0);
+  seal(dir, [report]);
+  const c = new Cutover(dir);
+  assert.equal(c.status().paused, true);
+  assert.deepEqual(c.pending('m'), report.key);
+  c.close();
+});
+
+for (const [name, change, reason] of [
+  ['busy', (m) => (m.a.agent_status = 'working'), /尚未空闲/],
+  ['request', (m) => Object.assign(m.a, { request_ids: [1] }), /尚未空闲/],
+  ['turn between snapshots', (m) => m.a.state_change_seq++, /状态序号/],
+  ['reply', (m) => m.a.reply_seq++, /6A 最后观察位置/],
+  ['tool', (m) => m.a.tool_call_seq++, /6A 最后观察位置/],
+  ['claim', (m) => (m.a.remote_answers = false), /认领/],
+  ['append', (m) => fs.appendFileSync(m.transcript, '{}\n'), /对话文件/],
+  ['rewrite', (m) => fs.writeFileSync(m.transcript, '[]\n'), /对话文件/],
+  ['journal', (m) => (m.state.info.log_id = m.state.info.journal.journal_id = 'replacement'), /日志身份/],
+  ['event', (m) => m.state.pages.set('log-term1', [reply(1)]), /事件/],
+  ['gap', (m) => m.state.gap('log-term1', 0), /不连续/],
+  ['storage', (m) => m.state.pause('log-term1', 'retry_storage'), /retry_storage/],
+  ['position', (m) => (m.state.info.journal.streams[0].position = 4), /位置/],
+  ['sibling fault', (m) => m.state.pause('log-term2', 'binding_changed'), /other.*binding_changed/],
+  ['sibling event', (m) => m.state.pages.set('log-term2', [reply(1)]), /other.*事件/],
+] as [string, (m: Awaited<ReturnType<typeof scanning>>) => unknown, RegExp][]) {
+  test('freeze detects ' + name + ' while another sample is pending', async (t) => {
+    const m = await scanning(t, 2, name.startsWith('sibling'));
+    const before = m.state.before;
+    m.state.before = (method, params) => {
+      before(method, params);
+      if (method === 'agent.events.info' && m.polls() === 1) change(m);
+    };
+    await assert.rejects(freeze(m.options, m.plan), reason);
+    assert.ok(m.polls() <= 2);
+    assert.equal(m.state.acks.size, 0);
+  });
+}
+
+test('freeze bounds the entire wait and resumes the same registration after timeout', async (t) => {
+  const m = await scanning(t, 1);
+  let elapsed = 0;
+  t.mock.method(performance, 'now', () => elapsed);
+  const after = m.state.after;
+  m.state.after = (method, result) => {
+    after(method, result);
+    if (method === 'agent.events.info' && m.polls() === 1) elapsed += 91000;
+  };
+  await assert.rejects(freeze(m.options, m.plan), /超时/);
+  assert.equal(m.polls(), 1);
+  await freeze(m.options, m.plan);
+  assert.equal(m.state.bindings.size, 1);
+});
+
+test('history alone seals a healthy generation-two journal without streams or verified turns', async (t) => {
+  const { dir, db } = legacy(t);
+  db.exec("update runtime_processes set state='exited';update sessions set process=null");
+  const [plan] = prepare(dir);
+  const { report, h } = await staged(t, plan);
+  assert.equal(h.state.bindings.size, 0);
+  seal(dir, [report]);
+  const c = new Cutover(dir);
+  assert.deepEqual(c.pending('m'), report.key);
+  c.close();
+});
+
+test('late registration drains an exit even if the new log has already left the active inventory', async (t) => {
+  const m = await scanning(t, 0);
+  seal(m.dir, [], m.plan.batch);
+  const c = new Cutover(m.dir);
+  t.after(() => c.close());
+  const runtime = await DurableRuntime.open(m.options, true);
+  t.after(() => runtime.stop());
+  let elapsed = 0;
+  t.mock.method(performance, 'now', () => elapsed);
+  const after = m.state.after;
+  m.state.after = (method, result) => {
+    after(method, result);
+    if (method === 'agent.events.info' && m.polls()) {
+      elapsed += 30000;
+      result.result.info.journal.streams = [];
+      m.state.pages.set('log-term1', [fact(1, { type: 'exited', drain_complete: true })]);
+    }
+  };
+  const receipt = await runtime.importRuntime(c.pending('m')!);
+  assert.equal(runtime.store.get('process', 'p-m')?.state, 'exited');
+  assert.equal(receipt.issues.length, 1);
+  assert.match(receipt.issues[0].message, /可能未同步/);
+});
+
+test('freeze rechecks the process binding once the scan catches up', async (t) => {
+  const m = await scanning(t, 1);
+  const after = m.state.after;
+  m.state.after = (method, result) => {
+    after(method, result);
+    if (method === 'agent.events.open' && m.polls()) result.result.stream.binding.pid++;
+  };
+  await assert.rejects(freeze(m.options, m.plan), /进程实例已变化/);
+  assert.equal(m.state.bindings.size, 1);
+});
