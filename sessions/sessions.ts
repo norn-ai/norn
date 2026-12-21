@@ -408,7 +408,7 @@ export class Sessions {
       const { process } = await runtime.start(start, operation);
       return { process, resuming: conversation };
     } catch (e) {
-      if (['machine_offline', 'runtime_unreachable', 'kind_unavailable', 'timed_out'].includes(e.code)) throw e;
+      if (['machine_offline', 'runtime_unreachable', 'kind_unavailable'].includes(e.code)) throw e;
       this.#log(`没能接着对话 ${conversation} 启动 Agent，改为新的对话：${e.message}`);
     }
     const { process } = await runtime.start(withoutResume(start), operation + '/fresh');
