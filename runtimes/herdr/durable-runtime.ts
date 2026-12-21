@@ -604,8 +604,8 @@ export class DurableRuntime implements AgentRuntime {
   retry(process: string) {
     return this.#run(async () => {
       const p = this.#record(process);
-      const reason = p.paused;
-      if (!reason) return;
+      // A consumer can see a gap even without a durable local pause, for example at the link frame limit.
+      const reason = p.paused ?? 'journal_gap';
       const health = await this.#info();
       if (health.report.kinds[p.kind].length) throw unreachable('missing integration capability');
       delete p.paused;

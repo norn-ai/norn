@@ -2229,3 +2229,15 @@ test('launch maps StartSpec by kind and invalid answers never reach control', as
     false,
   );
 });
+test('retry validates and confirms recovery after a gap observed only by the link', async (t) => {
+  const f = await setup(t);
+  const p = await f.runtime.start(f.spec, 'op');
+  await f.runtime.retry(p.process);
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((e) => e.type === 'journal')
+      .map((e) => e.status),
+    ['resumed'],
+  );
+});
