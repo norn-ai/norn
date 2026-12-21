@@ -578,3 +578,73 @@ test('a journal pause arriving during delivery retains the delivery ID through r
   assert.deepEqual(ids, [ids[0], ids[0]]);
   assert.equal(r.typed[0][1].text, 'kept');
 });
+
+test('listed deliveries terminate once on exit before the pending acknowledgement, including joined inputs', async (t) => {
+  const { source, runtime } = endpoint();
+  const s = new Sessions({ runtime: () => runtime, database: ':memory:' });
+  t.after(() => s.stop());
+  s.reconnect('m', source.head(), () => {});
+  await s.settled();
+  const { session } = await s.open(spec);
+  const failures: unknown[] = [];
+  await s.subscribe(session, { external: 'out' }, ['failed']);
+  s.consume('out', (e) => {
+    if (e.type === 'failed') failures.push([e.inputs, e.reason]);
+  });
+  await s.send(session, { id: 'primary', text: 'first' });
+  await s.settled();
+  const prior = source.turnInput('p1')!;
+  const pending = Promise.withResolvers<void>();
+  source.deliver = async (p, input) => {
+    source.emit(p, { type: 'exited', turnId: 'native', deliveries: [prior, input.id, input.id] });
+    await pending.promise;
+    throw Object.assign(Error('late'), { code: 'disconnected' });
+  };
+  await s.send(session, { id: 'joined', text: 'second' }, { intoRunningTurn: true });
+  await settle();
+  await settle();
+  const before = structuredClone(failures);
+  pending.resolve();
+  await s.settled();
+  assert.deepEqual(before, [[['primary', 'joined'], 'exited']]);
+  assert.deepEqual(failures, before);
+  assert.equal(s.paused('m'), false);
+  assert.deepEqual((await s.get(session)).queued, []);
+  assert.equal(source.typed.length, 1);
+});
+
+test('exit replay on restart settles only listed deliveries before reconciliation', async (t) => {
+  const source = new FakeAgentRuntime();
+  const database = temporary(t);
+  const open = () => new Sessions({ database, runtime: () => source });
+  let s = open();
+  t.after(() => s.stop());
+  const { session } = await s.open(spec);
+  await s.subscribe(session, { external: 'out' }, ['failed']);
+  const attempts: string[] = [];
+  source.deliver = async (_, input) => {
+    attempts.push(input.id);
+    throw Object.assign(Error('lost'), { code: 'machine_offline' });
+  };
+  await s.send(session, { id: 'pending', text: 'pending' });
+  await s.settled();
+  assert.equal(attempts.length, 1);
+  await s.stop();
+  source.emit('p1', { type: 'exited', turnId: 'native', deliveries: [attempts[0]] });
+  const failures: unknown[] = [];
+  const resume = async () => {
+    s = open();
+    s.consume('out', (e) => {
+      if (e.type === 'failed') failures.push([e.inputs, e.reason]);
+    });
+    s.reconnect('m', source.head(), () => {});
+    await s.settled();
+    assert.equal(s.cursor('m'), source.head());
+    assert.equal(s.paused('m'), false);
+    assert.deepEqual(failures, [[['pending'], 'exited']]);
+    assert.equal(attempts.length, 1);
+  };
+  await resume();
+  await s.stop();
+  await resume();
+});

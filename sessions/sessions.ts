@@ -1320,7 +1320,7 @@ export class Sessions {
       }
       case 'exited': {
         const suspending = s.suspending;
-        this.#gone(s);
+        this.#gone(s, event.deliveries);
         if (suspending) this.#emit(s, { type: 'suspended' });
         mayBeFree = true;
         break;
@@ -1334,17 +1334,23 @@ export class Sessions {
 
   // The process of session s is gone, within a change (see lose). An adopted agent cannot be started again, so its session ends with it: what
   // has no outcome yet fails as closed, and the session closes with reason exited.
-  #gone(s: SessionRecord) {
-    this.#lose(s, 'exited');
+  #gone(s: SessionRecord, deliveries?: string[]) {
+    this.#lose(s, 'exited', deliveries);
     if (adopted(s)) this.#closeRecord(s, 'exited');
   }
 
   // The process of session s is gone: the requests of its agent close (see withdrawRequests), the inputs of its turn fail with reason, and
   // the session waits without a process for the next input, which starts the agent again (see pump). A renew that waited for the agent is
   // done with it, unless its handoff still waits to go to the agent on its present conversation, which then starts again for it.
-  #lose(s: SessionRecord, reason: 'exited') {
+  #lose(s: SessionRecord, reason: 'exited', deliveries?: string[]) {
     this.#withdrawRequests(s);
-    this.#fail(s, this.#store.inputs(s.id, ['current']), reason);
+    // An exit can precede the delivery acknowledgement. Only explicitly listed pending
+    // deliveries share the turn's fate. Read each unsettled input once in inbox order.
+    const ended = new Set(deliveries);
+    const inputs = this.#store
+      .inputs(s.id, ['current', 'delivering'])
+      .filter((input) => input.state === 'current' || (input.delivery !== undefined && ended.has(input.delivery)));
+    this.#fail(s, inputs, reason);
     if (s.stuck === s.journal) delete s.stuck;
     delete s.journal;
     delete s.retryJournal;
@@ -1541,6 +1547,8 @@ export class Sessions {
     try {
       result = await this.#deps.runtime(s.spec.agent.machine).deliver(s.process!, { id: delivery, text }, options);
     } catch (e) {
+      // An exit that settled this delivery also supersedes any late transport failure.
+      if (this.#session(s.id).process !== s.process && !this.#delivering(s.id, delivery).length) return true;
       // A pause can reach the reader before the pending delivery rejects. Reconcile the original ID on resume.
       if (e.code === 'runtime_unreachable' && this.#session(s.id).journal) return false;
       if (e.code === 'machine_offline') {

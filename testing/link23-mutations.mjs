@@ -197,8 +197,8 @@ const rows = [
   [
     8,
     sessions,
-    "this.#fail(s, this.#store.inputs(s.id, ['current']), reason);",
-    "this.#fail(s, this.#store.inputs(s.id, ['current','delivering']), reason);",
+    "input.state === 'current' || (input.delivery !== undefined && ended.has(input.delivery))",
+    'true',
     'an exit during a delivery',
   ],
   runtime(8, "instance(a) + ':' + (a.reply_seq ?? 0)", "instance(a) + ':0'", adopt),
@@ -242,6 +242,15 @@ const rows = [
     'return Object.assign(e, {notSent:',
     'machine proxy distinguishes',
   ],
+  [8, sessions, 'this.#gone(s, event.deliveries);', 'this.#gone(s);', 'listed deliveries terminate'],
+  [
+    2,
+    sessions,
+    'if (this.#session(s.id).process !== s.process && !this.#delivering(s.id, delivery).length) return true;',
+    '',
+    'listed deliveries terminate',
+  ],
+  [1, sessions, 'const ended = new Set(deliveries);', 'const ended = new Set();', 'exit replay on restart'],
 ];
 const root = path.resolve(import.meta.dirname, '..');
 const requested = process.argv.slice(2).map(Number);
