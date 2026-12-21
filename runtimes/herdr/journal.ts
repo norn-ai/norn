@@ -28,18 +28,51 @@ export function opened(store: RuntimeStore, p: Registration, r: AgentRequest, ti
 function deliveryIds(turn: Registration['turn']) {
   return turn ? [...(turn.input === undefined ? [] : [turn.input]), ...turn.joined] : [];
 }
-export function exit(
-  store: RuntimeStore,
-  p: Registration,
-  reason?: string,
-  times?: EventTimes,
-  pending?: { turnId: string; deliveries: string[] },
-) {
+export function outstanding(p: Registration) {
+  return [...(p.continuation?.joined ?? []), ...deliveryIds(p.turn)];
+}
+
+// Native inputs are cumulative. Consume only newly observed slots, in
+// delivery order. A later prompt may already be queued for the next turn.
+function joinContinuation(p: Registration, inputs: unknown) {
+  const c = p.continuation!;
+  requireFact(Array.isArray(inputs) && inputs.every(named));
+  const added = inputs.length - c.observed;
+  if (added <= 0) return;
+  c.observed = inputs.length;
+  const queue = deliveryIds(p.turn);
+  c.joined.push(...queue.splice(0, added));
+  if (queue.length) p.turn = { input: queue[0], joined: queue.slice(1), deferred: true };
+  else delete p.turn;
+}
+
+export function exit(store: RuntimeStore, p: Registration, reason?: string, times?: EventTimes, turnId?: string) {
   for (const id of p.requests) withdraw(store, p, id);
+  const deliveries = outstanding(p);
   p.state = 'exited';
   delete p.turn;
   delete p.continuation;
-  store.append(p, { type: 'exited', reason, ...times, ...pending });
+  store.append(p, {
+    type: 'exited',
+    reason,
+    ...times,
+    turnId,
+    deliveries: turnId || deliveries.length ? deliveries : undefined,
+  });
+}
+
+// Without a reader Herdr can identify the session only in the exit key.
+// The empty session is valid solely for a launch with no known binding.
+function readerless(id: unknown, e: Record<string, unknown>, p: Registration): id is SourceId {
+  return (
+    e.type === 'exited' &&
+    e.session_id === undefined &&
+    e.drain_complete === false &&
+    Array.isArray(id) &&
+    id.length === 2 &&
+    id[0] === 'exit' &&
+    id[1] === (p.session ?? '')
+  );
 }
 
 function apply(
@@ -50,9 +83,7 @@ function apply(
   waiting: AgentRequest[],
   gap: unknown,
 ) {
-  requireFact(
-    p.state === 'live' && (e.session_id === p.session || (!p.session && e.type === 'exited' && !e.session_id)),
-  );
+  requireFact(p.state === 'live' && (readerless(id, e, p) || (named(e.session_id) && e.session_id === p.session)));
   const times = {
     sourceAt: seq(e.source_at_ms) ? e.source_at_ms : null,
     observedAt: seq(e.observed_at_ms) ? e.observed_at_ms : null,
@@ -61,7 +92,7 @@ function apply(
   if (e.type === 'exited') {
     requireFact(typeof e.drain_complete === 'boolean');
     const offset = e.gap_from_byte ?? gap;
-    if (!e.drain_complete || offset != null) {
+    if (!e.drain_complete || offset != null || e.tail_excluded === true) {
       requireFact(offset == null || seq(offset));
       store.append(p, {
         type: 'journal',
@@ -71,14 +102,7 @@ function apply(
         ...times,
       });
     }
-    // Native input IDs belong to the CLI. Only the still-open local turn
-    // can supply delivery IDs, including prompts queued after the last reply.
-    let pending;
-    if (p.kind !== 'codex' && named(e.turn_id) && Array.isArray(e.inputs)) {
-      const turn = e.inputs.length && !p.continuation ? p.turn : undefined;
-      pending = { turnId: e.turn_id, deliveries: deliveryIds(turn) };
-    }
-    exit(store, p, p.cleanup, times, pending);
+    exit(store, p, p.cleanup, times, named(e.turn_id) ? e.turn_id : undefined);
     return;
   }
   const turnId = e.turn_id;
@@ -110,30 +134,37 @@ function apply(
         id[6] === null &&
         named(parent) &&
         parent !== turnId &&
-        Array.isArray(e.inputs) &&
-        !e.inputs.length &&
         !p.continuation &&
         !p.turn?.id,
     );
-    p.continuation = { id: turnId, parent };
-    store.append(p, { type: 'turn.started', turnId, continuesTurnId: parent, deliveries: [], ...times });
+    p.continuation = { id: turnId, parent, joined: [], observed: 0 };
+    joinContinuation(p, e.inputs);
+    store.append(p, {
+      type: 'turn.started',
+      turnId,
+      continuesTurnId: parent,
+      deliveries: [...p.continuation.joined],
+      ...times,
+    });
     return;
   }
   const late = e.type === 'tool' && e.inputs === null;
   const continuation = late ? undefined : p.continuation;
   if (continuation) {
     requireFact(continuation.id === turnId, 'turn_mismatch');
-    if (!hook) requireFact(Array.isArray(e.inputs) && e.inputs.length === 0);
+    if (!hook) joinContinuation(p, e.inputs);
   } else if (!late) {
-    if (!p.turn) {
-      p.turn = { joined: [] };
-      store.append(p, { type: 'turn.started', turnId, ...times });
+    if (!p.turn || p.turn.deferred) {
+      p.turn ??= { joined: [] };
+      delete p.turn.deferred;
+      store.append(p, { type: 'turn.started', turnId, input: p.turn.input, ...times });
     }
     requireFact(!p.turn.id || p.turn.id === turnId, 'turn_mismatch');
     p.turn.id = turnId;
   }
   const turn = late || continuation ? undefined : p.turn;
-  const deliveries = deliveryIds(turn);
+  const deliveries = deliveryIds(continuation ?? turn);
+  const joined = (continuation ?? turn)?.joined;
   const emit = (body: RuntimeEventBody) => store.append(p, { ...body, turnId, deliveries, ...times });
   if (e.type === 'reply') {
     requireFact(
@@ -177,6 +208,12 @@ function apply(
   } else if (e.type === 'stuck') {
     if (!p.requests.length) emit({ type: 'stuck' });
   } else {
+    // Codex publishes an isolation boundary without a conclusion field.
+    // No other missing final is evidence of settlement.
+    const final =
+      p.kind === 'codex' && e.reason === 'unconfirmed' && e.evidence === 'isolated' && e.final === undefined
+        ? null
+        : e.final;
     requireFact(
       e.type === 'turn.ended' &&
         id[5] === null &&
@@ -184,7 +221,7 @@ function apply(
         (e.reason === 'completed' || e.reason === 'cancelled' || e.reason === 'unconfirmed') &&
         e.continues_turn_id === continuation?.parent &&
         (e.background_pending === undefined || typeof e.background_pending === 'boolean') &&
-        (e.final === null || key(e.final)),
+        (final === null || key(final)),
     );
     const evidence = e.evidence;
     requireFact(named(evidence));
@@ -192,20 +229,22 @@ function apply(
     // Isolation supplies no evidence for either outcome.
     if (p.kind === 'codex') {
       requireFact(
-        e.reason !== 'unconfirmed' && evidence === (e.reason === 'completed' ? 'task_complete' : 'turn_aborted'),
+        e.reason === 'unconfirmed'
+          ? evidence === 'isolated'
+          : evidence === (e.reason === 'completed' ? 'task_complete' : 'turn_aborted'),
       );
     } else if (e.reason === 'unconfirmed') {
       requireFact(evidence === 'next_input' || evidence === 'isolated');
     } else {
       requireFact(evidence === 'status_idle' || evidence === 'next_input');
     }
-    if (e.final !== null)
+    if (final !== null)
       requireFact(
-        e.final[3] === 'reply' &&
+        final[3] === 'reply' &&
           e.reason === 'completed' &&
           store.db
             .prepare('select 1 from sources where log=? and identity=? and turn=?')
-            .get(p.log!, JSON.stringify(e.final), turnId),
+            .get(p.log!, JSON.stringify(final), turnId),
         'unknown_final',
       );
     for (const request of p.requests) withdraw(store, p, request, 'withdrawn', times);
@@ -215,13 +254,10 @@ function apply(
       ...(continuation && { continuesTurnId: continuation.parent }),
       ...(e.background_pending !== undefined && { backgroundPending: e.background_pending }),
       evidence,
-      final: e.final,
+      final,
       input: turn?.input,
-      ...(turn?.joined.length && { joined: turn.joined }),
+      ...(joined?.length && { joined }),
     });
-    // An explicit end already accounts for isolation. The page's pause
-    // must not withdraw a new input accepted while this turn was closing.
-    if (evidence === 'isolated') p.isolated = true;
     if (continuation) delete p.continuation;
     else delete p.turn;
   }
@@ -232,6 +268,23 @@ export function bindSession(store: RuntimeStore, p: Registration, session: strin
   p.session = session;
   p.binding = { ...p.binding, session };
   store.append(p, { type: 'resume', resume: session });
+}
+
+// Waiting for input or for a takeover boundary is normal. A storage
+// history conflict is handled separately as a local verification failure.
+export function streamFault(reason?: string) {
+  if (
+    !reason ||
+    [
+      'awaiting_records',
+      'awaiting_metadata',
+      'waiting_for_clean_turn',
+      'waiting_for_idle',
+      'history_conflict',
+    ].includes(reason)
+  )
+    return;
+  return reason;
 }
 
 export function commitPage(
@@ -257,34 +310,35 @@ export function commitPage(
       (events.length || through === last_seq),
     'journal_gap',
   );
-  const isolated = page.paused === 'waiting_for_clean_turn';
-  if (events.length || isolated !== !!p.isolated)
+  requireFact(page.paused === null || named(page.paused));
+  const pause = page.paused ?? undefined;
+  const atTail = through === last_seq && page.gap_from_byte == null;
+  if (events.length || pause !== p.streamPause || (p.awaitingIdle && !pause && atTail))
     store.tx(() => {
       for (const item of events) {
         requireFact(isRecord(item) && item.seq === p.position + 1, 'journal_gap');
-        requireFact(key(item.source_id) && isRecord(item.event));
+        requireFact(isRecord(item.event) && (key(item.source_id) || readerless(item.source_id, item.event, p)));
         // A retired log may already be absent from the active stream list.
         if (!p.session && named(item.event.session_id)) bindSession(store, p, item.event.session_id);
         p.position++;
         if (store.remember(log_id, p.position, item.source_id, item.event))
           apply(store, p, item.source_id, item.event, waiting, page.gap_from_byte);
       }
-      // The source quarantines an incomplete turn. Its next input starts
-      // a clean turn, even if the earlier turn never produced an end record.
-      if (through === last_seq && p.state === 'live') {
-        if (isolated && !p.isolated) {
-          store.append(p, {
-            type: 'journal',
-            status: 'gap',
-            reason: 'waiting_for_clean_turn',
-            turnId: p.continuation?.id ?? p.turn?.id,
-            deliveries: !p.continuation && p.turn ? [...(p.turn.input ? [p.turn.input] : []), ...p.turn.joined] : [],
-          });
-          if (p.continuation) delete p.continuation;
-          else delete p.turn;
-          for (const request of p.requests) withdraw(store, p, request);
+      // The sampled status belongs to the tail, not to an earlier page.
+      // Only a turn.ended record can settle an isolated input. Repeated
+      // empty pages must leave a newly queued delivery alone.
+      if (atTail && p.state === 'live') {
+        if (!p.name) {
+          if (pause === 'waiting_for_idle') p.awaitingIdle = true;
+          else if (!pause) delete p.awaitingIdle;
         }
-        p.isolated = isolated;
+        const before = streamFault(p.streamPause);
+        const after = streamFault(pause);
+        if (before !== after) {
+          if (after) store.append(p, { type: 'journal', status: 'paused', reason: after });
+          else if (before) store.append(p, { type: 'journal', status: 'resumed', reason: before });
+        }
+        p.streamPause = pause;
       }
       store.save(p);
     });
