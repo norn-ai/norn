@@ -50,9 +50,9 @@ function readLines(connection: net.Socket, onLine: (line: string) => void) {
 // Rejects with code herdr_unreachable when nothing listens there or Herdr closes the connection without an answer, as a live handoff
 // does with the requests it has not answered; herdr_invalid_response for an answer that is not a JSON object; and timed_out after timeoutMs.
 // The connection closes in every case.
-export function askHerdr(socket: string, request: object, timeoutMs: number) {
+export function askHerdr(socket: string, request: object, timeoutMs: number, signal?: AbortSignal) {
   return new Promise<object>((resolve, reject) => {
-    const connection = net.createConnection(socket);
+    const connection = net.createConnection({ path: socket, signal });
     let settled = false;
     const settle = (error: Error | null, response?: object) => {
       if (settled) return;

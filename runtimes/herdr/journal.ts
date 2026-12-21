@@ -39,7 +39,9 @@ function apply(
   e: Record<string, unknown>,
   waiting: AgentRequest[],
 ) {
-  requireFact(p.state === 'live' && e.session_id === p.session);
+  requireFact(
+    p.state === 'live' && (e.session_id === p.session || (!p.session && e.type === 'exited' && !e.session_id)),
+  );
   const times = {
     sourceAt: seq(e.source_at_ms) ? e.source_at_ms : null,
     observedAt: seq(e.observed_at_ms) ? e.observed_at_ms : null,
@@ -156,6 +158,13 @@ function apply(
   }
 }
 
+export function bindSession(store: RuntimeStore, p: Registration, session: string) {
+  requireFact(!p.session && p.name && !p.resume && p.binding && named(session), 'binding_changed');
+  p.session = session;
+  p.binding = { ...p.binding, session };
+  store.append(p, { type: 'resume', resume: session });
+}
+
 export function commitPage(
   store: RuntimeStore,
   p: Registration,
@@ -179,6 +188,7 @@ export function commitPage(
       (events.length || through === last_seq),
     'journal_gap',
   );
+  requireFact(page.paused !== 'history_conflict', 'history_conflict');
   requireFact(
     page.gap_from_byte == null &&
       (!page.paused || page.paused === 'awaiting_records' || page.paused === 'awaiting_metadata'),
@@ -189,6 +199,8 @@ export function commitPage(
       for (const item of events) {
         requireFact(isRecord(item) && item.seq === p.position + 1, 'journal_gap');
         requireFact(key(item.source_id) && isRecord(item.event));
+        // A retired log may already be absent from the active stream list.
+        if (!p.session && named(item.event.session_id)) bindSession(store, p, item.event.session_id);
         p.position++;
         if (store.remember(log_id, p.position, item.source_id, item.event))
           apply(store, p, item.source_id, item.event, waiting);
