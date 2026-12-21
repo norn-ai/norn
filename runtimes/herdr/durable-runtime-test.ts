@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { askHerdr } from './relay.ts';
 import { protocol } from '../../machines/link.ts';
-import { agent, journalServer, reply, end, fact, progress } from './fake-herdr-events.ts';
+import { continuation, statusFact, agent, journalServer, reply, end, fact, progress } from './fake-herdr-events.ts';
 import { DurableRuntime } from './durable-runtime.ts';
 import { databasePath } from './runtime-store.ts';
 
@@ -1533,4 +1533,173 @@ test('startup history conflict remains definitive if cleanup loses its answer', 
   await f.restart();
   assert.equal(f.runtime.store.get('operation', 'op')?.state, 'failed');
   assert.deepEqual(f.state.closed, ['term1']);
+});
+
+function statusEnd(
+  kind: 'claude' | 'agy',
+  seq: number,
+  turn: string,
+  reason: string,
+  evidence: string,
+  background = false,
+) {
+  return statusFact(kind, seq, turn, {
+    type: 'turn.ended',
+    reason,
+    evidence,
+    inputs: [turn],
+    background_pending: background,
+    final: null,
+  });
+}
+for (const kind of ['claude', 'agy'] as const) {
+  for (const evidence of ['isolated', 'next_input']) {
+    test(kind + ' unconfirmed ' + evidence + ' settles an input once even across replay', async (t) => {
+      const f = await setup(t);
+      const p = await f.runtime.start({ ...f.spec, kind }, 'op');
+      await f.runtime.deliver(p.process, input);
+      const ended = statusEnd(kind, 1, 'original', 'unconfirmed', evidence, true);
+      f.state.pages.set(log, [ended]);
+      f.state.before = (m) => (m === 'agent.ack' ? null : undefined);
+      await assert.rejects(f.runtime.collect());
+      f.state.before = () => undefined;
+      await f.restart();
+      assert.deepEqual(await f.runtime.deliver(p.process, input), { delivered: true });
+      assert.deepEqual(await f.runtime.deliver(p.process, { id: 'next', text: 'another' }), { delivered: true });
+      f.state.pages.set(log, [ended, { ...ended, seq: 2 }, statusEnd(kind, 3, 'second', 'completed', 'status_idle')]);
+      await f.runtime.collect();
+      const ends = f.runtime.store.read().filter((e) => e.type === 'turn.ended');
+      assert.deepEqual(
+        ends.map((e) => [e.turnId, e.input, e.deliveries, e.reason, e.evidence, e.final, e.backgroundPending]),
+        [
+          ['original', 'one', ['one'], 'unconfirmed', evidence, null, true],
+          ['second', 'next', ['next'], 'completed', 'status_idle', null, false],
+        ],
+      );
+      assert.deepEqual(f.state.inputs, ['example', 'another']);
+      assert.equal(f.state.acks.get(log), 3);
+    });
+  }
+  test(kind + ' continuation keeps the parent across restart and chains without deliveries', async (t) => {
+    const f = await setup(t);
+    const p = await f.runtime.start({ ...f.spec, kind }, 'op');
+    await f.runtime.deliver(p.process, input);
+    const original = statusEnd(kind, 1, 'original', 'completed', 'next_input', true);
+    const other = statusEnd(kind, 2, 'other', 'cancelled', 'next_input');
+    const [start, reply, finish] = continuation(kind, 3, 'original', 'continuation:a');
+    const chain = continuation(kind, 6, 'continuation:a', 'continuation:b');
+    f.state.pages.set(log, [original, other, start]);
+    await f.runtime.collect();
+    assert.equal(f.state.acks.get(log), 3);
+    await f.restart();
+    f.state.pages.set(log, [original, other, start, reply]);
+    await f.runtime.collect();
+    assert.equal(f.state.acks.get(log), 4);
+    f.state.pages.set(log, [original, other, start, reply, finish, ...chain]);
+    await f.restart();
+    const rows = f.runtime.store.read();
+    const continued = rows.filter((e) => e.turnId?.startsWith('continuation:'));
+    assert.deepEqual(
+      continued.map((e) => e.type),
+      ['turn.started', 'reply', 'turn.ended', 'turn.started', 'reply', 'turn.ended'],
+    );
+    for (const e of continued) {
+      assert.deepEqual(e.deliveries, []);
+      if (e.type === 'turn.started' || e.type === 'turn.ended') {
+        assert.equal(e.continuesTurnId, e.turnId === 'continuation:a' ? 'original' : 'continuation:a');
+        assert.equal(e.input, undefined);
+      }
+      if (e.type === 'turn.ended') {
+        assert.equal(e.joined, undefined);
+        assert.equal(e.backgroundPending, false);
+        assert.deepEqual(e.final, e.turnId === 'continuation:a' ? reply.source_id : chain[1].source_id);
+      }
+    }
+    assert.deepEqual(
+      rows.filter((e) => e.type === 'turn.ended').map((e) => e.input),
+      ['one', undefined, undefined, undefined],
+    );
+    assert.equal(f.state.acks.get(log), 8);
+  });
+}
+test('a continuation racing a submitted input cannot consume that delivery', async (t) => {
+  const f = await setup(t);
+  const p = await f.runtime.start({ ...f.spec, kind: 'claude' }, 'op');
+  const first = statusEnd('claude', 1, 'old', 'completed', 'status_idle', true);
+  f.state.pages.set(log, [first]);
+  await f.runtime.collect();
+  f.state.after = (m) => {
+    if (m === 'agent.prompt')
+      f.state.pages.set(log, [
+        first,
+        ...continuation('claude', 2, 'old', 'continuation:a'),
+        statusEnd('claude', 5, 'next', 'unconfirmed', 'isolated'),
+      ]);
+  };
+  await f.runtime.deliver(p.process, input);
+  await f.runtime.collect();
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((e) => e.type === 'turn.ended')
+      .map((e) => [e.turnId, e.deliveries]),
+    [
+      ['old', []],
+      ['continuation:a', []],
+      ['next', ['one']],
+    ],
+  );
+});
+for (const issue of ['parent', 'inputs', 'final', 'evidence', 'background', 'codex']) {
+  test('invalid continuation or settlement ' + issue + ' cannot advance the cursor', async (t) => {
+    const f = await setup(t);
+    await f.runtime.start({ ...f.spec, kind: issue === 'codex' ? 'codex' : 'agy' }, 'op');
+    const first = statusEnd('agy', 1, 'old', 'completed', 'status_idle', true);
+    const [start, reply, finish] = continuation('agy', 2, 'old', 'continuation:x');
+    if (issue === 'parent') Object.assign(finish.event, { continues_turn_id: 'other' });
+    if (issue === 'inputs') Object.assign(start.event, { inputs: ['old'] });
+    if (issue === 'final') Object.assign(finish.event, { reason: 'unconfirmed', evidence: 'isolated' });
+    if (issue === 'evidence')
+      Object.assign(finish.event, { reason: 'unconfirmed', evidence: 'status_idle', final: null });
+    if (issue === 'background') Object.assign(finish.event, { background_pending: 'false' });
+    f.state.pages.set(
+      log,
+      issue === 'codex'
+        ? [fact(1, { type: 'turn.ended', reason: 'unconfirmed', evidence: 'isolated', final: null })]
+        : [first, start, reply, finish],
+    );
+    await assert.rejects(f.runtime.collect());
+    assert.equal(f.state.acks.size, 0);
+    assert.equal(f.runtime.store.get('operation', 'op')?.position, 0);
+  });
+}
+test('isolating a continuation does not discard a newly queued input', async (t) => {
+  const f = await setup(t);
+  const p = await f.runtime.start({ ...f.spec, kind: 'agy' }, 'op');
+  const first = statusEnd('agy', 1, 'old', 'completed', 'status_idle', true);
+  const [start, reply, finish] = continuation('agy', 2, 'old', 'continuation:a');
+  Object.assign(finish.event, { reason: 'unconfirmed', evidence: 'isolated', final: null });
+  f.state.pages.set(log, [first, start, reply]);
+  await f.runtime.collect();
+  assert.deepEqual(await f.runtime.deliver(p.process, input), { delivered: false, reason: 'busy' });
+  await f.runtime.deliver(p.process, input, { intoRunningTurn: true });
+  f.state.after = (m, r) => {
+    if (m === 'agent.events') r.result.stream.paused = 'waiting_for_clean_turn';
+  };
+  f.state.pages.set(log, [first, start, reply, finish]);
+  await f.runtime.collect();
+  f.state.after = () => undefined;
+  f.state.pages.set(log, [first, start, reply, finish, statusEnd('agy', 5, 'next', 'completed', 'status_idle')]);
+  await f.restart();
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((e) => e.type === 'turn.ended')
+      .map((e) => [e.turnId, e.continuesTurnId, e.deliveries]),
+    [
+      ['old', undefined, []],
+      ['continuation:a', 'old', []],
+      ['next', undefined, ['one']],
+    ],
+  );
 });

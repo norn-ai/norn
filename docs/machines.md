@@ -304,7 +304,11 @@ Herdr 默认不读取任何 pane。预检只查询，绝不调用 `agent.events.
 
 首次建库允许 `journal_not_open`。此时 Claude 和 agy 仍声明 `complete_paused`，必须在打开日志后再次核实第二代结算能力，才能完成登记。已建库的服务若只声明进展模式，仍拒绝对应种类的新启动。
 
-Claude 和 agy 支持状态结算时声明 `complete=status`、`final=turn.ended.final` 和 `tools=false`，省略 `complete_paused`。Claude 的取消依据是 `interrupted_message_and_idle`，agy 的是 `canceled_step_and_idle`。两者轮末证据均为 `status_idle`，由 `reason` 区分完成和取消。回复的 `source_id` 第五项为 null，轮末记录的第五项为轮次 ID。`final` 只引用本轮此前回复的完整 `source_id`，不重复发布正文。Codex 仍以 `task_complete` 对应完成，以 `turn_aborted` 对应取消。
+Claude 和 agy 支持状态结算时声明 `complete=status`、`final=turn.ended.final` 和 `tools=false`，省略 `complete_paused`。Claude 的取消依据是 `interrupted_message_and_idle`，agy 的是 `canceled_step_and_idle`。两者都支持空闲确认和下一条输入触发的结算。回复的 `source_id` 第五项为 null，轮末记录的第五项为轮次 ID。`final` 只引用本轮此前回复的完整 `source_id`，不重复发布正文。Codex 仍以 `task_complete` 对应完成，以 `turn_aborted` 对应取消。
+
+Claude 和 agy 的预检报告在 `info.integrations` 原样列出 `continuation`、`background` 和 `end_reasons`。这些字段不参与启动准入。空闲确认使用 `status_idle`。下一条输入到达时，`next_input` 可以结束已证实完成或取消的轮次。无法证实结果或发生隔离时，以 `reason=unconfirmed`、`final=null` 终止，证据为 `next_input` 或 `isolated`。该轮输入只结算一次。
+
+`turn.ended.backgroundPending` 原样保留 `background_pending`，表示结算时是否有后台工作证据。系统续写有独立轮次 ID，首尾事件的 `continuesTurnId` 保留来源的 `continues_turn_id`，可直接引用更早的轮次或前一次续写。续写的输入列表为空，回复和轮末不继承父轮次或新排队输入的投递 ID。接续关系和来源位置一起保存，跨页重启后继续有效。
 
 每个进程独立调用 `agent.events` 并传 `wait_ms=25000`。等待期间不占用操作队列。空页沿用原游标续等，前台补读已经推进的旧页直接丢弃。恢复时共享一次全局查询，按 `server_instance` 核验交接，逐页检查日志身份、连续序号和确认范围。正常续等、投递、确认和关闭都不依赖全局状态发布。断开控制面后仍采集，停止时断开等待连接。
 

@@ -56,6 +56,9 @@ export type Registration = {
   position: number;
   ack: number;
   paused?: string;
+  // A system turn can reach the reader after a new prompt has already been
+  // accepted locally. Keep the prompt's delivery separate until its own turn.
+  continuation?: { id: string; parent: string };
   turn?: { id?: string; input?: string; joined: string[] };
   requests: string[];
 };

@@ -53,3 +53,18 @@ test('a legacy progress declaration without a readiness field still identifies p
   assert.deepEqual(report.progressOnly, ['agy']);
   assert.deepEqual(report.kinds.agy, ['ready']);
 });
+test('preflight exposes continuation declarations without gating admission', () => {
+  const data = capabilities();
+  const report = assess('m', 'default', data);
+  const info = report.info as typeof data;
+  for (const kind of ['claude', 'agy'] as const) {
+    const item = info.integrations[kind];
+    assert.equal(item.continuation, 'turn.started.continues_turn_id');
+    assert.equal(item.background, 'turn.ended.background_pending');
+    assert.deepEqual(item.end_reasons, ['completed', 'cancelled', 'unconfirmed']);
+    for (const key of ['continuation', 'background', 'end_reasons']) Reflect.deleteProperty(item, key);
+  }
+  assert.ok(!('continuation' in info.integrations.codex));
+  assert.equal(assess('m', 'default', data).status, 'ready');
+  assert.deepEqual(assess('m', 'default', data, true).kinds, report.kinds);
+});

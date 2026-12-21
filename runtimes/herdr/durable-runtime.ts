@@ -881,7 +881,7 @@ export class DurableRuntime implements AgentRuntime {
       if (!a) return { delivered: false, reason: 'gone' };
       if (p.requests.length || a.request_ids?.length || a.agent_status === 'blocked')
         return { delivered: false, reason: 'waiting' };
-      if ((p.turn || a.agent_status === 'working') && !options?.intoRunningTurn)
+      if ((p.turn || p.continuation || a.agent_status === 'working') && !options?.intoRunningTurn)
         return { delivered: false, reason: 'busy' };
       this.store.tx(() => {
         db.prepare("insert into deliveries values(?,?,'sending')").run(process, input.id);

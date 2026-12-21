@@ -27,6 +27,9 @@ function statusSettlement(kind: 'claude' | 'agy') {
     mode: 'interactive',
     final: 'turn.ended.final',
     complete: 'status',
+    continuation: 'turn.started.continues_turn_id',
+    background: 'turn.ended.background_pending',
+    end_reasons: ['completed', 'cancelled', 'unconfirmed'],
     tools: false,
     cancel: kind === 'claude' ? 'interrupted_message_and_idle' : 'canceled_step_and_idle',
   };
@@ -303,4 +306,40 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
     },
   });
   return { state, api };
+}
+
+// File replies keep their block identity. Only turn boundaries include the turn ID in the source key.
+export function statusFact(kind: 'claude' | 'agy', seq: number, turn: string, event: Record<string, unknown>) {
+  const boundary = event.type === 'turn.started' || event.type === 'turn.ended';
+  return {
+    seq,
+    source_id: [
+      'file',
+      kind,
+      'session-1',
+      event.type,
+      boundary ? turn : null,
+      event.id ?? null,
+      event.apiBlockIndex ?? null,
+    ],
+    event: { source: kind, session_id: 'session-1', turn_id: turn, inputs: [], ...event },
+  };
+}
+export function continuation(kind: 'claude' | 'agy', seq: number, parent: string, turn: string) {
+  const start = statusFact(kind, seq, turn, { type: 'turn.started', continues_turn_id: parent });
+  const reply = statusFact(kind, seq + 1, turn, {
+    type: 'reply',
+    phase: 'progress',
+    id: 'message-' + seq,
+    text: 'follow-up',
+  });
+  const end = statusFact(kind, seq + 2, turn, {
+    type: 'turn.ended',
+    continues_turn_id: parent,
+    reason: 'completed',
+    evidence: 'status_idle',
+    background_pending: false,
+    final: reply.source_id,
+  });
+  return [start, reply, end] as const;
 }

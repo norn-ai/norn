@@ -29,6 +29,7 @@ export function exit(store: RuntimeStore, p: Registration, reason?: string, time
   for (const id of p.requests) withdraw(store, p, id);
   p.state = 'exited';
   delete p.turn;
+  delete p.continuation;
   store.append(p, { type: 'exited', reason, ...times });
 }
 
@@ -83,10 +84,31 @@ function apply(
   } else {
     requireFact(id.length === 7 && id[0] === 'file' && id[1] === p.kind && id[2] === p.session && id[3] === e.type);
     requireFact(e.source === p.kind || (e.type === 'stuck' && e.source === 'terminal'));
-    requireFact(id[4] === (p.kind === 'codex' || e.type === 'turn.ended' ? turnId : null));
+    requireFact(id[4] === (p.kind === 'codex' || e.type === 'turn.started' || e.type === 'turn.ended' ? turnId : null));
+  }
+  if (e.type === 'turn.started') {
+    const parent = e.continues_turn_id;
+    requireFact(
+      p.kind !== 'codex' &&
+        id[5] === null &&
+        id[6] === null &&
+        named(parent) &&
+        parent !== turnId &&
+        Array.isArray(e.inputs) &&
+        !e.inputs.length &&
+        !p.continuation &&
+        !p.turn?.id,
+    );
+    p.continuation = { id: turnId, parent };
+    store.append(p, { type: 'turn.started', turnId, continuesTurnId: parent, deliveries: [], ...times });
+    return;
   }
   const late = e.type === 'tool' && e.inputs === null;
-  if (!late) {
+  const continuation = late ? undefined : p.continuation;
+  if (continuation) {
+    requireFact(continuation.id === turnId, 'turn_mismatch');
+    if (!hook) requireFact(Array.isArray(e.inputs) && e.inputs.length === 0);
+  } else if (!late) {
     if (!p.turn) {
       p.turn = { joined: [] };
       store.append(p, { type: 'turn.started', turnId, ...times });
@@ -94,7 +116,7 @@ function apply(
     requireFact(!p.turn.id || p.turn.id === turnId, 'turn_mismatch');
     p.turn.id = turnId;
   }
-  const turn = late ? undefined : p.turn;
+  const turn = late || continuation ? undefined : p.turn;
   const deliveries = turn ? [...(turn.input === undefined ? [] : [turn.input]), ...turn.joined] : [];
   const emit = (body: RuntimeEventBody) => store.append(p, { ...body, turnId, deliveries, ...times });
   if (e.type === 'reply') {
@@ -143,11 +165,24 @@ function apply(
       e.type === 'turn.ended' &&
         id[5] === null &&
         id[6] === null &&
-        (e.reason === 'completed' || e.reason === 'cancelled') &&
+        (e.reason === 'completed' || e.reason === 'cancelled' || e.reason === 'unconfirmed') &&
+        e.continues_turn_id === continuation?.parent &&
+        (e.background_pending === undefined || typeof e.background_pending === 'boolean') &&
         (e.final === null || key(e.final)),
     );
-    const evidence = p.kind === 'codex' ? (e.reason === 'completed' ? 'task_complete' : 'turn_aborted') : 'status_idle';
-    requireFact(e.evidence === evidence);
+    const evidence = e.evidence;
+    requireFact(named(evidence));
+    // A new input can also close a previously confirmed or cancelled turn.
+    // Isolation supplies no evidence for either outcome.
+    if (p.kind === 'codex') {
+      requireFact(
+        e.reason !== 'unconfirmed' && evidence === (e.reason === 'completed' ? 'task_complete' : 'turn_aborted'),
+      );
+    } else if (e.reason === 'unconfirmed') {
+      requireFact(evidence === 'next_input' || evidence === 'isolated');
+    } else {
+      requireFact(evidence === 'status_idle' || evidence === 'next_input');
+    }
     if (e.final !== null)
       requireFact(
         e.final[3] === 'reply' &&
@@ -161,12 +196,18 @@ function apply(
     emit({
       type: 'turn.ended',
       reason: e.reason,
+      ...(continuation && { continuesTurnId: continuation.parent }),
+      ...(e.background_pending !== undefined && { backgroundPending: e.background_pending }),
       evidence,
       final: e.final,
       input: turn?.input,
       ...(turn?.joined.length && { joined: turn.joined }),
     });
-    delete p.turn;
+    // An explicit end already accounts for isolation. The page's pause
+    // must not withdraw a new input accepted while this turn was closing.
+    if (evidence === 'isolated') p.isolated = true;
+    if (continuation) delete p.continuation;
+    else delete p.turn;
   }
 }
 
@@ -220,10 +261,11 @@ export function commitPage(
             type: 'journal',
             status: 'gap',
             reason: 'waiting_for_clean_turn',
-            turnId: p.turn?.id,
-            deliveries: p.turn ? [...(p.turn.input ? [p.turn.input] : []), ...p.turn.joined] : [],
+            turnId: p.continuation?.id ?? p.turn?.id,
+            deliveries: !p.continuation && p.turn ? [...(p.turn.input ? [p.turn.input] : []), ...p.turn.joined] : [],
           });
-          delete p.turn;
+          if (p.continuation) delete p.continuation;
+          else delete p.turn;
           for (const request of p.requests) withdraw(store, p, request);
         }
         p.isolated = isolated;
