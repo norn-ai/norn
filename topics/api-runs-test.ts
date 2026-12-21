@@ -312,21 +312,14 @@ test('a blocked state that a later commit sees at another state sequence does no
   }
 });
 
-test('a run whose agent a commit misses keeps running while a fresh list cannot be read or still shows the agent, and fails as exited once a fresh list confirms that it is gone', async () => {
+test('an empty update leaves a run active until the runtime commits its exit', async () => {
   const f = runFixture();
   try {
     const { id } = await submit(f);
-    f.rt.on.list = () => {
-      throw coded('timed_out', '连接超时');
-    };
-    await assert.rejects(f.rt.processes(f.m), /连接超时/);
-    await f.commit([]);
+    await f.settle();
     assert.equal(f.runs.get(id).state, 'running');
-    assert.equal((await f.rt.processes(f.m)).agents.length, 1);
-    await f.commit([]);
-    assert.equal(f.runs.get(id).state, 'running');
-    f.rt.agents = [];
-    await f.commit([]);
+    f.rt.log(f.m.id).exit('a1');
+    await f.settle();
     assert.deepEqual(outcome(f, id).slice(0, 2), ['failed', 'exited']);
   } finally {
     f.close();

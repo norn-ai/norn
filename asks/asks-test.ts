@@ -594,7 +594,8 @@ test('the agent of a background ask exits after 2 hours idle and starts again on
     f.rt.down = undefined;
     f.sessions.reconnect(f.m.id, f.rt.log(f.m.id).head(), () => {});
     await free(f);
-    // Both asks now expire while the machine is offline. Their closures are delivered in session order after replay.
+    // The old fixture finished the second agent early on a missed list. Without that synthetic exit
+    // both asks expire offline and their closures replay in session creation order.
     assert.deepEqual(
       handedOver(f).slice(-2),
       [id, second].map((key) =>
