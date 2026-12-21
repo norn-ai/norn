@@ -192,7 +192,8 @@ test('offline import, lost receipt, duplicate and final DDL are atomic', async (
   assert.equal(r.store.get('process', 'old-m')?.state, 'exited');
   assert.equal(r.store.get('process', 'old-m')?.ref, 'old');
   assert.deepEqual(await r.deliver('p-m', { id: 'i', text: 'old' }), { delivered: true });
-  await assert.rejects(r.deliver('old-m', { id: 'j', text: 'old' }), /uncertain/);
+  assert.deepEqual(await r.deliver('old-m', { id: 'j', text: 'old' }), { delivered: false, reason: 'uncertain' });
+  assert.deepEqual(m.h.state.typed, []);
   assert.deepEqual(r.store.read(), []);
   await r.stop();
   c.close();
@@ -753,7 +754,7 @@ test('handoff in progress must retry before assessing any bindings', async (t) =
   await assert.rejects(runtime.importRuntime(m.report.key), /交接/);
   assert.deepEqual(runtime.store.read(), []);
   m.h.state.agents.unshift(m.a);
-  Object.assign(m.h.state.info.journal, { transfer: 'verified' });
+  Object.assign(m.h.state.info.journal, { transfer: 'verified', handoff_error: 'writer_barrier_timeout' });
   const receipt = await runtime.importRuntime(m.report.key);
   assert.deepEqual(receipt.issues, []);
   await runtime.stop();

@@ -13,6 +13,14 @@ const atomic = 'offline import',
   siblings = 'a missing process';
 const isolate = (change, from, to = '') => [5, local, from, to, 'isolate ' + change, "?.state, 'exited'"];
 const rows = [
+  [
+    8,
+    runtime,
+    'isRecord(p.binding) ? p.binding.start : p.name || p.instance',
+    'p.name || p.instance',
+    atomic,
+    'r.store.read(), []',
+  ],
   ...[
     'sessions',
     'session_inputs',
@@ -263,8 +271,8 @@ const rows = [
   [
     4,
     'server/server.ts',
-    "sessions.unavailable(id, 'runtime_unreachable', message, true);",
-    "sessions.unavailable(id, 'machine_offline', message, true);",
+    "sessions.unavailable(id, 'runtime_unreachable', message, 0, true);",
+    "sessions.unavailable(id, 'machine_offline', message, 0, true);",
     wire,
     'outage.reason',
   ],

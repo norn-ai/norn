@@ -135,10 +135,10 @@ for (const point of ['before', 'after'] as const)
     const f = await setup(t);
     const { process: p } = await f.runtime.start(f.spec, 'create');
     f.state[point] = (method) => (method === 'agent.prompt' ? null : undefined);
-    await assert.rejects(f.runtime.deliver(p, input), { code: 'timed_out' });
+    assert.deepEqual(await f.runtime.deliver(p, input), { delivered: false, reason: 'uncertain' });
     f.state[point] = () => undefined;
     await f.restart();
-    await assert.rejects(f.runtime.deliver(p, input), { code: 'timed_out' });
+    assert.deepEqual(await f.runtime.deliver(p, input), { delivered: false, reason: 'uncertain' });
     assert.equal(f.state.inputs.length, point === 'before' ? 0 : 1);
     assert.deepEqual(
       (await f.rows()).map((e) => e.type),
@@ -384,7 +384,7 @@ for (const point of [
     await f.restart();
     const p = await f.runtime.start(f.spec, 'op');
     if (typing) {
-      await assert.rejects(f.runtime.deliver(p.process, input), { code: 'timed_out' });
+      assert.deepEqual(await f.runtime.deliver(p.process, input), { delivered: false, reason: 'uncertain' });
       assert.equal(f.runtime.store.db.prepare('select status from deliveries').get()?.status, 'unknown');
     } else {
       if (!early) assert.deepEqual(await f.runtime.deliver(p.process, input), { delivered: true });
@@ -2303,6 +2303,7 @@ test('takeover preserves all replies after the picker boundary despite a changin
       };
   };
   const proc = await f.runtime.attach(ref, 'adopt');
+  assert.equal(f.api.requests.find((r) => r.method === 'agent.replies')?.params.target, a.pane_id);
   assert.equal(proc.repliesIncomplete, undefined);
   assert.deepEqual(await f.runtime.attach(ref, 'adopt'), proc);
   assert.deepEqual(
@@ -2364,7 +2365,7 @@ test('launch maps StartSpec by kind and invalid answers never reach control', as
     false,
   );
 });
-test('retry validates and confirms recovery after a gap observed only by the link', async (t) => {
+test('healthy retry never fabricates recovery', async (t) => {
   const f = await setup(t);
   const p = await f.runtime.start(f.spec, 'op');
   await f.runtime.retry(p.process);
@@ -2373,7 +2374,7 @@ test('retry validates and confirms recovery after a gap observed only by the lin
       .read()
       .filter((e) => e.type === 'journal')
       .map((e) => e.status),
-    ['resumed'],
+    [],
   );
 });
 for (const kind of ['claude', 'agy'] as const)
@@ -2574,7 +2575,18 @@ for (const problem of ['journal_missing', 'journal_invalid', 'journal_changed', 
     assert.equal(f.runtime.store.get('operation', 'op')?.paused, 'journal_changed');
   });
 }
-for (const key of ['transfer', 'handoff_error']) {
+test('historical handoff_error allows reads, admission and snapshots after recovery', async (t) => {
+  const f = await setup(t);
+  await f.runtime.start(f.spec, 'op');
+  Object.assign(f.state.info.journal, { transfer: 'verified', error: null, handoff_error: 'barrier_timeout' });
+  f.state.pages.set(log, [reply(1)]);
+  await f.restart();
+  assert.equal(f.state.acks.get(log), 1);
+  await f.runtime.start(f.spec, 'second');
+  await f.runtime.processes();
+  assert.equal(f.state.agents.length, 2);
+});
+for (const key of ['transfer']) {
   test('transient handoff ' + key + ' blocks new work and retries recovery', async (t) => {
     const f = await setup(t);
     await f.runtime.start(f.spec, 'op');
@@ -3512,12 +3524,20 @@ test('binding change exit drains previous replies through a paused gap exactly o
   await f.restart();
   const rows = f.runtime.store.read();
   assert.deepEqual(
-    rows.slice(-3).map((e) => e.type),
-    ['reply', 'journal', 'exited'],
+    rows
+      .filter((e) => e.type === 'reply' || e.type === 'turn.ended' || e.type === 'exited')
+      .map((e) => [e.type, e.deliveries]),
+    [
+      ['reply', ['one']],
+      ['turn.ended', ['one']],
+    ],
   );
+  assert.ok(rows.some((e) => e.type === 'journal' && e.status === 'gap' && e.reason === 'binding_changed'));
+  assert.equal(f.runtime.store.get('process', p.process)?.session, 'new');
+  assert.equal(f.state.agents.length, 1);
   assert.deepEqual(
-    rows.filter((e) => e.type === 'exited').map((e) => [e.reason, e.deliveries]),
-    [['binding_changed', ['one']]],
+    f.api.requests.filter((r) => r.params.operation === 'pane.set_remote_answers').map((r) => r.params.params.enabled),
+    [true, false, true],
   );
   assert.equal(f.state.acks.get(log), 2);
 });
@@ -3600,11 +3620,11 @@ test('native prompt recovery attributes a lost response without typing twice', a
   const f = await setup(t);
   const p = await f.runtime.start(f.spec, 'op');
   f.state.after = (m) => (m === 'agent.prompt' ? null : undefined);
-  await assert.rejects(f.runtime.deliver(p.process, input));
+  assert.deepEqual(await f.runtime.deliver(p.process, input), { delivered: false, reason: 'uncertain' });
   f.state.pages.set(log, [reply(1), tagged(end(2), ...tokens(f))]);
   await f.restart();
   assert.deepEqual(f.runtime.store.read().at(-1)?.deliveries, ['one']);
-  await assert.rejects(f.runtime.deliver(p.process, input));
+  assert.deepEqual(await f.runtime.deliver(p.process, input), { delivered: false, reason: 'uncertain' });
   assert.equal(f.state.inputs.length, 1);
 });
 test('handoff verification resumes an independent reader after backoff', async (t) => {
@@ -3662,7 +3682,8 @@ test('an unverified stream still retries the final ack on a binding change', asy
   assert.equal(f.runtime.store.get('process', p.process)?.unverified, undefined);
   await f.restart();
   assert.equal(f.state.acks.get(log), 1);
-  assert.equal(f.runtime.store.read().filter((e) => e.type === 'exited').length, 1);
+  assert.equal(f.runtime.store.read().filter((e) => e.type === 'exited').length, 0);
+  assert.notEqual(f.runtime.store.get('process', p.process)?.log, log);
 });
 
 test('fixed integration limitations reject starts before launching', async (t) => {
@@ -4365,3 +4386,337 @@ for (const kind of ['claude', 'agy'] as const)
       assert.equal(f.runtime.unavailable[kind], undefined);
     },
   );
+
+test('a temporary stream retry is not a permanent failure or a fabricated resume', async (t) => {
+  const f = await setup(t);
+  const p = await f.runtime.start(f.spec, 'one');
+  f.state.pause(log, 'writer_conflict');
+  await f.runtime.retry(p.process);
+  await f.runtime.retry(p.process);
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((e) => e.type === 'journal')
+      .map((e) => [e.status, e.recovery]),
+    [['paused', 'retry']],
+  );
+  f.state.pause(log, null);
+  await f.runtime.retry(p.process);
+  await f.runtime.retry(p.process);
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((e) => e.type === 'journal')
+      .map((e) => e.status),
+    ['paused', 'resumed'],
+  );
+});
+
+test('silent herdr notifies during a long read before its transport timeout', async (t) => {
+  const alerts: string[] = [];
+  const f = await setup(t, true, (error) => {
+    if (error) alerts.push(error);
+  });
+  await f.runtime.start(f.spec, 'op');
+  await eventually(() => f.state.waits.has(log));
+  const schedule = globalThis.setTimeout;
+  let fire: (() => void) | undefined;
+  t.mock.method(globalThis, 'setTimeout', (cb: () => void, ms: number, ...args: unknown[]) => {
+    if (ms === 30000) fire = cb;
+    return Reflect.apply(schedule, globalThis, [cb, ms, ...args]);
+  });
+  f.state.waits.get(log)!();
+  await eventually(() => f.state.waits.has(log));
+  assert.deepEqual(alerts, []);
+  assert.ok(fire);
+  fire();
+  assert.equal(alerts.length, 1);
+});
+
+for (const gap of [false, true])
+  test('new binding persists and releases the old stream before reopening ' + gap, async (t) => {
+    const f = await setup(t);
+    const { process } = await f.runtime.start(f.spec, 'op');
+    await f.runtime.deliver(process, input);
+    f.state.pause(log, 'invalid_record');
+    if (gap) f.state.gap(log, 32);
+    await f.runtime.collect().catch(() => {});
+    assert.equal(f.runtime.store.get('process', process)?.recovery, 'new_binding');
+    let lost = true;
+    f.state.after = (method, res) => {
+      if (method === 'agent.events.open' && lost) {
+        lost = false;
+        return null;
+      }
+    };
+    await assert.rejects(f.runtime.retry(process));
+    await f.restart();
+    await f.runtime.retry(process);
+    const p = f.runtime.store.get('process', process)!;
+    assert.notEqual(p.log, log);
+    const attempts = f.api.requests.filter((r) => r.method === 'agent.events.open' && r.params.instance !== process);
+    assert.ok(attempts.length >= 2);
+    assert.equal(new Set(attempts.map((r) => r.params.instance)).size, 1);
+    assert.equal(attempts[0].params.start, 'process');
+    assert.equal(attempts[0].params.session_id, 'session-1');
+    assert.ok(f.api.requests.findIndex((r) => r.method === 'agent.events.close') < f.api.requests.indexOf(attempts[0]));
+    assert.equal(f.runtime.store.read().filter((r) => r.type === 'journal' && r.status === 'gap').length, 1);
+    assert.deepEqual(
+      f.runtime.store
+        .read()
+        .filter((e) => e.type === 'turn.ended')
+        .map((e) => [e.reason, e.deliveries]),
+      [['unconfirmed', ['one']]],
+    );
+    assert.deepEqual(await f.runtime.deliver(process, { ...input, id: 'next' }), { delivered: true });
+    await f.runtime.detach(process);
+    assert.equal(
+      f.api.requests.filter((r) => r.method === 'agent.events.close').at(-1)?.params.instance,
+      attempts[0].params.instance,
+    );
+  });
+test('permanent replacement rejection stops reopening but observes disappearance', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start(f.spec, 'op');
+  await f.runtime.deliver(process, input);
+  f.state.pause(log, 'file_truncated');
+  await f.runtime.collect().catch(() => {});
+  f.state.before = (m) => (m === 'agent.events.open' ? { error: { code: 'history_conflict' } } : undefined);
+  await assert.rejects(f.runtime.retry(process));
+  await assert.rejects(f.runtime.retry(process));
+  assert.equal(f.api.requests.filter((r) => r.method === 'agent.events.close').length, 1);
+  assert.equal(f.state.agents[0].remote_answers, false);
+  assert.equal(f.runtime.store.read().filter((e) => e.type === 'journal' && e.reason === 'history_conflict').length, 1);
+  f.state.agents.length = 0;
+  await f.runtime.retry(process);
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((e) => e.type === 'exited')
+      .map((e) => e.deliveries),
+    [['one']],
+  );
+});
+test('legacy exit null prompt_ids never claims queued text', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start(f.spec, 'op');
+  await f.runtime.deliver(process, input);
+  f.state.pages.set(log, [reply(1), fact(2, { type: 'exited', drain_complete: true, prompt_ids: null })]);
+  await f.runtime.collect();
+  assert.equal(f.state.acks.get(log), 2);
+  assert.deepEqual(f.runtime.store.read().at(-1)?.deliveries, ['one']);
+  assert.equal(
+    f.runtime.store.read().some((e) => e.type === 'reply.attributed'),
+    false,
+  );
+});
+
+test('server_unavailable releases the reservation for the same delivery after restart', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start(f.spec, 'op');
+  f.state.before = (m) =>
+    m === 'agent.prompt' ? { error: { code: 'server_unavailable', message: 'server is shutting down' } } : undefined;
+  await assert.rejects(f.runtime.deliver(process, input), { code: 'runtime_unreachable' });
+  assert.equal(f.runtime.store.db.prepare('select 1 from deliveries').get(), undefined);
+  f.state.before = () => undefined;
+  await f.restart();
+  assert.deepEqual(await f.runtime.deliver(process, input), { delivered: true });
+  assert.deepEqual(f.state.inputs, [input.text]);
+});
+test('unmarked command settles immediately without consuming a later reply', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start(f.spec, 'op');
+  const cmd = { id: 'slash', text: '/help' };
+  await f.runtime.deliver(process, cmd);
+  assert.equal(f.runtime.store.get('process', process)?.pending?.length, 0);
+  await f.restart();
+  await f.runtime.deliver(process, cmd);
+  assert.deepEqual(await f.runtime.deliver(process, input), { delivered: true });
+  f.state.pages.set(log, [reply(1), tagged(end(2), null)]);
+  await f.runtime.collect();
+  const rows = f.runtime.store.read();
+  assert.deepEqual(
+    rows.filter((r) => r.type === 'turn.ended').map((r) => [r.evidence, r.reason, r.deliveries]),
+    [
+      ['unmarked', 'unconfirmed', ['slash']],
+      ['task_complete', 'completed', []],
+    ],
+  );
+  assert.deepEqual(rows.find((r) => r.type === 'reply')?.deliveries, []);
+  assert.deepEqual(f.state.inputs, [cmd.text, input.text]);
+});
+for (const mode of ['isolated', 'unknown', 'unmatched'])
+  test('unmatched reservation eventually settles once after quiet samples ' + mode, async (t) => {
+    const f = await setup(t);
+    const { process } = await f.runtime.start(f.spec, 'op');
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    if (mode === 'unknown') f.state.after = (m) => (m === 'agent.prompt' ? null : undefined);
+    await f.runtime.deliver(process, input).catch(() => {});
+    f.state.after = () => undefined;
+    if (mode === 'isolated') {
+      f.state.pause(log, 'waiting_for_clean_turn');
+      f.state.pages.set(log, [
+        fact(1, { type: 'turn.ended', reason: 'unconfirmed', evidence: 'isolated', inputs: [] }),
+      ]);
+    }
+    await f.runtime.collect();
+    await f.restart();
+    now += 29999;
+    await f.runtime.collect();
+    const next = { ...input, id: 'next' };
+    assert.deepEqual(await f.runtime.deliver(process, next), { delivered: false, reason: 'busy' });
+    now++;
+    await f.runtime.collect();
+    assert.deepEqual(await f.runtime.deliver(process, next), { delivered: true });
+    await f.restart();
+    await f.runtime.deliver(process, input).catch(() => {});
+    assert.deepEqual(f.state.inputs, [input.text, input.text]);
+    assert.deepEqual(
+      f.runtime.store
+        .read()
+        .filter((r) => r.type === 'turn.ended' && r.deliveries?.includes('one'))
+        .map((r) => r.type === 'turn.ended' && r.reason),
+      ['unconfirmed'],
+    );
+  });
+test('queued Claude input survives a busy minute and belongs to the next turn', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start({ ...f.spec, kind: 'claude' }, 'op');
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  await f.runtime.deliver(process, input);
+  await f.runtime.deliver(process, { ...input, id: 'two' }, { intoRunningTurn: true });
+  const old = tagged(statusEnd('claude', 1, 'old', 'completed', 'status_idle'), tokens(f)[0]);
+  f.state.pages.set(log, [old]);
+  await f.runtime.collect();
+  f.state.agents[0].agent_status = 'working';
+  now += 90000;
+  await f.runtime.collect();
+  f.state.agents[0].agent_status = 'idle';
+  await f.runtime.collect();
+  now += 5000;
+  f.state.pages.set(log, [old, tagged(statusEnd('claude', 2, 'later', 'completed', 'status_idle'), tokens(f)[1])]);
+  await f.runtime.collect();
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((r) => r.type === 'turn.ended')
+      .map((r) => [r.reason, r.deliveries]),
+    [
+      ['completed', ['one']],
+      ['completed', ['two']],
+    ],
+  );
+});
+
+test('journal peer wakes on initial sampling, handoff verification and hook lifecycle', async (t) => {
+  const f = await setup(t);
+  f.state.holdSamples = true;
+  const { process } = await f.runtime.start(f.spec, 'op');
+  const sample = () => f.runtime.store.get('process', process)!;
+  assert.equal(sample().streamPause, 'not_sampled');
+  f.state.pause(log, null);
+  await f.runtime.collect();
+  f.state.info.server_instance = 'new';
+  await f.runtime.collect().catch(() => {});
+  assert.equal(sample().streamPause, 'not_sampled');
+  f.state.pause(log, null);
+  f.state.interrupt(log);
+  await f.runtime.collect().catch(() => {});
+  assert.equal(sample().unverified, true);
+  f.state.verify(log);
+  await f.runtime.collect();
+  const detail = { kind: 'permission', id: 4, tool_name: 'Run', input_preview: 'hello', decisions: ['allow'] };
+  f.state.report(log, detail);
+  f.state.report(log, detail);
+  await f.runtime.collect();
+  assert.equal(f.api.requests.find((r) => r.method === 'agent.requests')?.params.target, f.state.agents[0].pane_id);
+  assert.deepEqual(sample().requests, ['4']);
+  await f.runtime.answer(process, '4', { decision: 'allow' });
+  await f.runtime.collect();
+  assert.deepEqual(
+    f.state.pages.get(log)?.map((e) => e.event.action),
+    ['request_open', 'request_withdraw'],
+  );
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((e) => e.type.startsWith('request.'))
+      .map((e) => e.type),
+    ['request.opened', 'request.closed'],
+  );
+});
+test('journal peer rejects a reservation and retains native inputs at close', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start(f.spec, 'op');
+  f.state.reservation = 'server_unavailable';
+  await assert.rejects(f.runtime.deliver(process, input), { code: 'runtime_unreachable' });
+  f.state.reservation = 'agent_busy';
+  assert.equal((await f.runtime.deliver(process, input)).delivered, false);
+  assert.deepEqual(f.state.inputs, []);
+  f.state.reservation = undefined;
+  await f.runtime.deliver(process, input);
+  f.state.pages.set(log, [reply(1)]);
+  f.state.observed(log, 'native', tokens(f)[2]);
+  await f.runtime.detach(process);
+  const e = f.state.pages.get(log)?.at(-1)?.event;
+  assert.deepEqual(e.inputs, ['native']);
+  assert.deepEqual(e.prompt_ids, tokens(f).slice(2));
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((e) => e.type === 'journal')
+      .map((e) => [e.reason, e.status]),
+    [
+      ['agent_busy', 'paused'],
+      ['agent_busy', 'resumed'],
+      ['detached', 'gap'],
+    ],
+  );
+  assert.equal(e.turn_id, 'turn');
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((r) => r.type === 'reply.attributed')
+      .map((r) => r.deliveries),
+    [['one']],
+  );
+});
+
+test('a slash command cannot terminate another delivery in a running turn', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start(f.spec, 'op');
+  await f.runtime.deliver(process, input);
+  const command = { id: 'command', text: '/help' };
+  assert.deepEqual(await f.runtime.deliver(process, command, { intoRunningTurn: true }), {
+    delivered: false,
+    reason: 'busy',
+  });
+  f.state.pages.set(log, [reply(1), tagged(end(2), tokens(f)[0])]);
+  await f.runtime.collect();
+  assert.deepEqual(await f.runtime.deliver(process, command, { intoRunningTurn: true }), { delivered: true });
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((e) => e.type === 'turn.ended')
+      .map((e) => e.deliveries),
+    [['one'], ['command']],
+  );
+});
+
+test('permission details from a reused pane cannot be published or acknowledged', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start(f.spec, 'op');
+  f.state.report(log, { kind: 'permission', id: 4, tool_name: 'Run', input_preview: 'hello', decisions: ['allow'] });
+  f.state.after = (m, r) =>
+    m === 'agent.requests'
+      ? { result: { ...r.result, agent: { ...f.state.agents[0], terminal_id: 'different' } } }
+      : undefined;
+  await assert.rejects(f.runtime.collect());
+  assert.equal(f.runtime.store.get('process', process)?.position, 0);
+  assert.equal(
+    f.runtime.store.read().some((e) => e.type === 'request.opened'),
+    false,
+  );
+});

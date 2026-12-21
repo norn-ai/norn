@@ -66,6 +66,7 @@ const eventTypes: SessionEventType[] = [
   'failed',
   'ended',
   'suspended',
+  'journal.rebound',
   'resume.failed',
   'renewed',
   'closed',
@@ -803,7 +804,13 @@ export class Sessions {
   paused(machine: string) {
     return this.#paused.has(machine);
   }
-  unavailable(machine: string, reason: 'machine_offline' | 'runtime_unreachable', message: string, migrating = false) {
+  unavailable(
+    machine: string,
+    reason: 'machine_offline' | 'runtime_unreachable',
+    message: string,
+    unavailableMs = 0,
+    migrating = false,
+  ) {
     if (this.#stopped) return;
     this.#paused.set(machine, { reason, message });
     if (!migrating && reason === 'runtime_unreachable') this.#deps.failed?.(machine, message);
@@ -815,7 +822,10 @@ export class Sessions {
         if (s.spec.agent.machine !== machine || s.closedAt !== undefined) continue;
         const previous = this.#recentOutage(s);
         s.outage = {
-          since: s.outage?.since ?? previous?.since ?? this.#now(),
+          since: Math.min(
+            s.outage?.since ?? previous?.since ?? this.#now(),
+            this.#now() - (Number.isFinite(unavailableMs) ? Math.min(30000, Math.max(0, unavailableMs)) : 0),
+          ),
           reason,
           ...(migrating && { migrating }),
           message,
@@ -853,6 +863,22 @@ export class Sessions {
     clearTimeout(this.#alarms.get(machine));
     let delay = Infinity;
     for (const s of this.#store.sessions()) {
+      if (
+        s.spec.agent.machine === machine &&
+        s.closedAt === undefined &&
+        s.journal &&
+        s.journalSince !== undefined &&
+        !s.outage &&
+        s.stuck !== s.journal
+      ) {
+        const left = s.journalSince + 30000 - this.#now();
+        if (left > 0) delay = Math.min(delay, left);
+        else if (s.inTurn || this.#store.inputs(s.id, ['queued', 'delivering', 'current']).length)
+          this.#change(() => {
+            this.#stuckOn(s, s.journal!);
+            this.#store.saveSession(s);
+          });
+      }
       const wait = s.outage;
       if (
         s.spec.agent.machine !== machine ||
@@ -1388,20 +1414,36 @@ export class Sessions {
         s.conversation = event.resume;
         break;
       case 'journal': {
+        if (event.status === 'gap' && event.recovery === 'new_binding') {
+          this.#emit(s, { type: 'journal.rebound', reason: event.reason });
+          break;
+        }
         if (event.status === 'resumed') {
           if (s.stuck === s.journal) delete s.stuck;
           delete s.journal;
           delete s.retryJournal;
           delete s.journalReason;
+          delete s.journalSince;
           delete s.lastOutage;
           mayBeFree = true;
         } else {
+          const temporary =
+            event.status === 'paused' &&
+            (event.recovery === 'retry' ||
+              (!event.recovery &&
+                ['not_sampled', 'writer_conflict', 'continuity_unverified', 'waiting_for_idle'].includes(
+                  event.reason,
+                )));
           if (
+            (s.journalSince !== undefined) !== temporary ||
             s.journalReason !== event.reason ||
             s.journal !== (event.status === 'gap' ? 'journal_gap' : 'journal_paused')
           ) {
             s.journal = event.status === 'gap' ? 'journal_gap' : 'journal_paused';
             s.journalReason = event.reason;
+            if (s.outage?.local) delete s.outage;
+            if (temporary) s.journalSince ??= this.#now();
+            else delete s.journalSince;
             s.retryJournal = { at: 0, delay: 0 };
             mayBeFree = true;
           }
@@ -1602,6 +1644,7 @@ export class Sessions {
     delete s.journal;
     delete s.retryJournal;
     delete s.journalReason;
+    delete s.journalSince;
     delete s.parent;
     delete s.inherited;
     delete s.process;
@@ -1684,7 +1727,10 @@ export class Sessions {
       }
       // During replay the recovery pass owns reconciliation, including for a newly opened database.
       if (this.#stopped || this.#heads.has(s.spec.agent.machine)) return;
-      if (s.journal) {
+      if (s.journalSince !== undefined) this.#notify(s.spec.agent.machine);
+      // A prompt refusal pauses the submission only. Retrying the journal
+      // cannot resolve it, so keep probing with the original delivery ID.
+      if (s.journal && s.journalReason !== 'agent_busy') {
         if (!s.process || !this.#store.inputs(id, ['queued', 'delivering', 'current']).length) return;
         const retry = s.retryJournal;
         if (!retry || retry.at > this.#now()) return;
@@ -1709,6 +1755,7 @@ export class Sessions {
           const x = this.#session(id);
           if (!x.journal || x.process !== s.process || x.closedAt !== undefined || x.journalReason !== s.journalReason)
             return;
+          if (x.journalSince !== undefined) return;
           if (x.outage?.local) delete x.outage;
           this.#stuckOn(x, x.journal);
           this.#store.saveSession(x);
@@ -1908,7 +1955,11 @@ export class Sessions {
   #stuckOn(s: SessionRecord, reason: StuckReason) {
     if (s.stuck === reason) return;
     s.stuck = reason;
-    this.#emit(s, { type: 'stuck', reason });
+    this.#emit(s, {
+      type: 'stuck',
+      reason,
+      ...(reason === 'journal_paused' && s.journalReason && { journalReason: s.journalReason }),
+    });
   }
 
   // Starts the agent of session s again, on its conversation when it has one and on a new one when that fails (see startResuming), and says

@@ -44,7 +44,7 @@ function attribution(store: RuntimeStore, p: Registration, events: unknown[]) {
     if (!isRecord(item) || !isRecord(item.event)) continue;
     const e = item.event;
     if (e.type !== 'turn.started' && e.type !== 'turn.ended' && e.type !== 'exited') continue;
-    if (e.type === 'exited' && e.inputs == null && e.prompt_ids == null) continue;
+    if (e.type === 'exited' && e.prompt_ids == null) continue;
     const { inputs, prompt_ids, turn_id } = e;
     requireFact(
       Array.isArray(inputs) &&
@@ -99,6 +99,26 @@ function clearReplies(store: RuntimeStore, p: Registration) {
   store.db.prepare('delete from pending_replies where process=?').run(p.process);
 }
 
+export function finishRetired(store: RuntimeStore, p: Registration) {
+  for (const id of p.requests) withdraw(store, p, id);
+  const remaining = outstanding(p);
+  if (remaining.length || p.turn || p.continuation)
+    store.append(p, {
+      type: 'turn.ended',
+      turnId: p.turn?.id ?? p.continuation?.id,
+      reason: 'unconfirmed',
+      evidence: 'binding_changed',
+      final: null,
+      input: remaining[0],
+      joined: remaining.slice(1),
+      deliveries: remaining,
+    });
+  delete p.pending;
+  delete p.turn;
+  delete p.continuation;
+  clearReplies(store, p);
+}
+
 export function exit(store: RuntimeStore, p: Registration, reason?: string, times?: EventTimes, turnId?: string) {
   for (const id of p.requests) withdraw(store, p, id);
   const deliveries = outstanding(p);
@@ -151,6 +171,16 @@ function apply(
   };
   if (e.type === 'exited') {
     requireFact(typeof e.drain_complete === 'boolean');
+    if (!p.cleanup && (e.reason === 'binding_changed' || (e.reason === 'detached' && p.replacement))) {
+      p.retired = true;
+      delete p.unverified;
+      if (!p.replacement) {
+        p.recovery = 'new_binding';
+        p.streamPause = 'binding_changed';
+        store.append(p, { type: 'journal', status: 'paused', reason: 'binding_changed', recovery: 'new_binding' });
+      }
+      return;
+    }
     const offset = e.gap_from_byte ?? gap;
     if (!e.drain_complete || offset != null || e.tail_excluded === true) {
       requireFact(offset == null || seq(offset));
@@ -402,12 +432,12 @@ export function commitPage(
     if (!p.unverified)
       store.tx(() => {
         p.unverified = true;
-        store.append(p, { type: 'journal', status: 'paused', reason: 'continuity_unverified' });
+        store.append(p, { type: 'journal', status: 'paused', recovery: 'retry', reason: 'continuity_unverified' });
         store.save(p);
       });
     return false;
   }
-  const atTail = through === last_seq && page.gap_from_byte == null;
+  const atTail = through === last_seq && (page.gap_from_byte == null || recovery === 'new_binding');
   if (
     events.length ||
     p.unverified ||
@@ -416,6 +446,7 @@ export function commitPage(
     (p.awaitingIdle && !pause && atTail)
   )
     store.tx(() => {
+      if (events.length || pause !== p.streamPause) delete p.unmatchedSince;
       const attributionPage = attribution(store, p, events);
       for (const item of events) {
         requireFact(isRecord(item) && item.seq === p.position + 1, 'journal_gap');
@@ -431,18 +462,19 @@ export function commitPage(
       // The sampled status belongs to the tail, not to an earlier page.
       // Only a turn.ended record can settle an isolated input. Repeated
       // empty pages must leave a newly queued delivery alone.
-      if (atTail && p.state === 'live') {
+      if (atTail && p.state === 'live' && !p.retired) {
         if (!p.name) {
           if (pause === 'waiting_for_idle') p.awaitingIdle = true;
           else if (!pause) delete p.awaitingIdle;
         }
         const before = streamFault(p);
+        const category = p.unverified ? 'retry' : p.recovery;
         delete p.unverified;
         p.recovery = recovery;
         p.streamPause = pause;
         const after = streamFault(p);
-        if (before !== after) {
-          if (after) store.append(p, { type: 'journal', status: 'paused', reason: after });
+        if (before !== after || (after && category !== recovery)) {
+          if (after) store.append(p, { type: 'journal', status: 'paused', reason: after, recovery });
           else if (before) store.append(p, { type: 'journal', status: 'resumed', reason: before });
         }
       }

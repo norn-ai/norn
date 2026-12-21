@@ -54,6 +54,7 @@ export type SessionRecord = {
   lastOutage?: { since: number; recovered: number; notified?: 'machine_offline' | 'runtime_unreachable' };
   journal?: 'journal_gap' | 'journal_paused';
   journalReason?: string;
+  journalSince?: number;
   retryJournal?: { at: number; delay: number };
   parent?: string;
   inherited?: string[];

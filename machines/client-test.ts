@@ -424,6 +424,7 @@ test('the client loads the runtime module of its config, names the runtime in it
  fields:['FAKE_AGENT'],open:async({changed})=>({
  retry:refuse,cancel:refuse,start:async p=>({process:settings.prefix+p.title}),attach:refuse,processes:async()=>[],head:()=>'s:0',acknowledge(){},
  events:refuse,latestReply:refuse,caller:async env=>{fs.writeFileSync(settings.joins+'.caller',JSON.stringify(env)); throw Error('caller refused')},answer:refuse,interrupt:async(process)=>{
+ if(process==='freeze'){changed('unreachable',30021);return}
  if(process==='slow'){changed();await new Promise(r=>setTimeout(r,60));return}
  throw Object.assign(Error('fixture '+process),{code:process})
 },deliver:refuse,close:refuse,detach:refuse,stop:refuse}),
@@ -493,6 +494,10 @@ test('the client loads the runtime module of its config, names the runtime in it
     });
     assert.deepEqual(await ask(11, 'interrupt', { process: 'slow', timeoutMs: 2000 }), { id: 11, result: {} });
     assert.equal(pushed, 0);
+    await ask(51, 'interrupt', { process: 'freeze' });
+    const outage = await c.frames.wait((x) => x.method === 'runtimeStatus' && x.params.error === 'unreachable');
+    assert.equal(outage.params.unavailableMs, 30021);
+    c.ws.send(JSON.stringify({ id: outage.id, result: {} }));
     for (const [i, code] of runtimeErrorCodes.entries()) {
       const id = 12 + i;
       assert.deepEqual(await ask(id, 'interrupt', { process: code }), {

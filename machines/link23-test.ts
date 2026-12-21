@@ -1456,3 +1456,110 @@ test('reconciliation still waiting for herdr inherits the offline grace period',
   await s.settled();
   assert.equal(r.typed.length, 1);
 });
+
+test('journal retry grace is continuous across reason changes and clears on resume', async (t) => {
+  let now = 10;
+  const r = new FakeAgentRuntime(),
+    s = new Sessions({ database: ':memory:', runtime: () => r, now: () => now });
+  t.after(() => s.stop());
+  const { session } = await s.open(spec);
+  const notices: string[] = [];
+  await s.subscribe(session, { external: 'watch' }, ['stuck']);
+  s.consume('watch', (e) => {
+    if (e.type === 'stuck') notices.push(e.reason);
+  });
+  await s.send(session, { id: 'a', text: 'a' });
+  await s.settled();
+  r.retry = async () => {
+    throw Error('still waiting');
+  };
+  const pause = async (reason: string) => {
+    r.emit('p1', { type: 'journal', status: 'paused', reason, recovery: 'retry' });
+    await s.settled();
+  };
+  await pause('not_sampled');
+  now += 8800;
+  r.emit('p1', { type: 'journal', status: 'resumed', reason: 'not_sampled' });
+  await s.settled();
+  now += 40000;
+  await s.tick();
+  await s.settled();
+  assert.deepEqual(notices, []);
+  await pause('writer_conflict');
+  now += 29999;
+  await pause('checking');
+  await s.tick();
+  await s.settled();
+  assert.deepEqual(notices, []);
+  now++;
+  await s.tick();
+  await s.settled();
+  assert.deepEqual(notices, ['journal_paused']);
+  now += 60000;
+  await s.tick();
+  await s.settled();
+  assert.deepEqual(notices, ['journal_paused']);
+});
+test('herdr outage includes time already spent waiting for a response', async (t) => {
+  let now = 1;
+  const r = new FakeAgentRuntime(),
+    s = new Sessions({ database: ':memory:', runtime: () => r, now: () => now });
+  t.after(() => s.stop());
+  const { session } = await s.open(spec);
+  await s.send(session, { id: 'a', text: 'a' });
+  await s.settled();
+  now += 30000;
+  s.unavailable('m', 'runtime_unreachable', 'herdr', 30000);
+  assert.equal((await s.get(session)).stuck, 'runtime_unreachable');
+});
+
+test('replaced journal reports one gap without blocking the next prompt', async (t) => {
+  const r = new FakeAgentRuntime(),
+    s = new Sessions({ database: ':memory:', runtime: () => r });
+  t.after(() => s.stop());
+  const { session } = await s.open(spec);
+  const notices: string[] = [];
+  await s.subscribe(session, { external: 'watch' }, ['journal.rebound', 'stuck']);
+  s.consume('watch', (e) => {
+    if (e.type === 'journal.rebound' || e.type === 'stuck') notices.push(e.reason);
+  });
+  r.emit('p1', { type: 'journal', status: 'gap', reason: 'binding_changed', recovery: 'new_binding' });
+  r.emit('p1', { type: 'journal', status: 'resumed', reason: 'binding_changed' });
+  await s.settled();
+  assert.deepEqual(notices, ['binding_changed']);
+  await s.send(session, { id: 'after', text: 'after' });
+  await s.settled();
+  assert.equal(r.typed.length, 1);
+});
+
+test('retryable prompt refusal keeps its delivery id and gives the owner one grace period', async (t) => {
+  let now = 0;
+  const r = new FakeAgentRuntime(),
+    s = new Sessions({ database: ':memory:', runtime: () => r, now: () => now });
+  t.after(() => s.stop());
+  const { session } = await s.open(spec);
+  const notices: string[] = [],
+    ids: string[] = [];
+  await s.subscribe(session, { external: 'watch' }, ['stuck']);
+  s.consume('watch', (e) => {
+    if (e.type === 'stuck') notices.push(e.journalReason ?? e.reason);
+  });
+  const deliver = r.deliver.bind(r);
+  r.deliver = async (p, input) => {
+    ids.push(input.id);
+    if (ids.length === 1) r.emit(p, { type: 'journal', status: 'paused', reason: 'agent_busy', recovery: 'retry' });
+    if (now < 60000) return { delivered: false, reason: 'busy' };
+    r.emit(p, { type: 'journal', status: 'resumed', reason: 'agent_busy' });
+    return deliver(p, input);
+  };
+  r.retry = async () => {};
+  await s.send(session, { id: 'one', text: 'text' });
+  await s.settled();
+  for (now of [10000, 29999, 30000, 40000, 60000]) {
+    await s.tick();
+    await s.settled();
+    assert.deepEqual(notices, now < 30000 ? [] : ['agent_busy']);
+  }
+  assert.equal(r.typed.length, 1);
+  assert.equal(new Set(ids).size, 1);
+});

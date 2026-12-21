@@ -369,7 +369,7 @@ test('a failed capability blocks retained history, and queued inputs survive a s
   db.exec(
     "delete from sessions;update runtime_processes set state='exited';insert into runtime_deliveries values('p','i','unknown')",
   );
-  assert.deepEqual(checkSnapshot(dir, [assess('m', 'work', { ...info(), ready: false })]).blockers, ['m:codex']);
+  assert.deepEqual(checkSnapshot(dir, [assess('m', 'work', { ...info(), ack: false })]).blockers, ['m:codex']);
   assert.equal(checkSnapshot(dir, [assess('m', 'work', info())]).allowed, true);
 });
 
@@ -715,4 +715,19 @@ test('progress mode requires interactive Claude or agy with the documented settl
     assert.equal(result.progressOnly.includes(kind), false);
     assert.ok(result.kinds[kind].includes('complete'));
   }
+});
+
+test('global readiness cannot disable another supported integration during preflight', (t) => {
+  const { dir } = snapshot(t);
+  const data = info();
+  data.ready = false;
+  data.integrations.agy.ready = false;
+  data.integrations.agy.ownership = false;
+  const report = assess('m', 'work', data);
+  assert.ok(report.missing.includes('ready'));
+  const result = checkSnapshot(dir, [report]);
+  assert.deepEqual(result.blockers, []);
+  assert.deepEqual(result.disabled, [{ machine: 'm', kind: 'agy' }]);
+  data.integrations.codex.ownership = false;
+  assert.deepEqual(checkSnapshot(dir, [assess('m', 'work', data)]).blockers, ['m:codex']);
 });

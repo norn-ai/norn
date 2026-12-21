@@ -586,9 +586,17 @@ export class ResidentSessions {
 
   // A turn of the resident of topic t ended with inputs.
   async turnEnded(t: Topic, inputs: string[], unconfirmed = false) {
+    const command = t.residentCommands?.includes(inputs[0]);
     this.#forgetWaiting(t, inputs);
     const message = inputs.map(messageOfInput).find((id) => id !== undefined);
-    if (unconfirmed && message) await this.#quoteNotice(t, message, 'Agent 已结束本轮处理，无法确认是否完成。');
+    if (unconfirmed && message)
+      await this.#quoteNotice(
+        t,
+        message,
+        command
+          ? '命令已交给 Agent。norn 无法跟踪这类命令的处理结果，回复会显示在话题里。'
+          : 'Agent 已结束本轮处理，无法确认是否完成。',
+      );
   }
 
   // Inputs of the resident of topic t that will not be answered: a message of the owner among them gets a notice that says why, which quotes
@@ -601,6 +609,10 @@ export class ResidentSessions {
 
   // Forgets the message of the owner that waited for a turn of resident topic t once inputs, which a turn took or which failed, hold it.
   #forgetWaiting(t: Topic, inputs: string[]) {
+    if (t.residentCommands?.some((id) => inputs.includes(id))) {
+      const remaining = t.residentCommands.filter((id) => !inputs.includes(id));
+      this.#topics.update(t, { residentCommands: remaining.length ? remaining : undefined });
+    }
     const waiting = this.#waitingMessage.get(t.id);
     if (waiting && inputs.includes(messageInput(waiting))) this.#waitingMessage.delete(t.id);
   }

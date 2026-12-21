@@ -36,8 +36,6 @@ export function databasePath({ root = path.join(os.homedir(), '.local/state/herd
 }
 
 export type Registration = {
-  // Imported processes keep their 6A ID across separate migration attempts.
-  instance?: string;
   attached?: true;
   exitedAt?: number;
   process: string;
@@ -57,7 +55,17 @@ export type Registration = {
   // A local verification failure (paused) instead requires an explicit retry.
   streamPause?: string;
   recovery?: string;
+  // Imported and replacement logs have an instance distinct from the stable process ID.
+  // Keep the old log and
+  // cursor until its final ack, including across a lost close response.
+  instance?: string;
+  retired?: boolean;
+  replacement?: { instance: string; reason: string };
   unverified?: boolean;
+  // Only uninterrupted idle samples without native work can expire unmatched requests.
+  unmatchedSince?: number;
+  // Remember a retryable refusal across reconnects so repeated attempts share one notice.
+  promptBlocked?: boolean;
   // Save the exact outer request ID before typing. An uncertain reply can
   // still be attributed by the durable native boundary after a restart.
   pending?: { input: string; request: string; digest: string }[];

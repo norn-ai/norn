@@ -270,10 +270,13 @@ export function unopened(info: unknown) {
 
 // A handoff still in progress has no authoritative binding snapshot yet.
 export function transferring(journal: Record<string, unknown>) {
-  const { transfer, handoff_error } = journal;
+  // The last barrier failure is historical even after a verified handoff.
+  const { transfer } = journal;
   return (
-    handoff_error != null ||
-    (transfer != null &&
-      !['verified', 'recovered', 'handoff_interrupted', 'release_unconfirmed'].includes(String(transfer)))
+    transfer != null &&
+    transfer !== 'verified' &&
+    transfer !== 'recovered' &&
+    transfer !== 'handoff_interrupted' &&
+    transfer !== 'release_unconfirmed'
   );
 }

@@ -153,7 +153,7 @@ Bridge 给的路径是绝对路径或 `~/` 开头，`~/` 由客户端按它所�
 
 ### 运行时协议 23
 
-读取指定日志返回 `journal_failed` 时，只暂停对应进程的事件流。全局查询失败或日志交接未就绪时，客户端报告运行时不可用，恢复前不再推送流末尾。
+读取指定日志返回 `journal_failed` 时，只暂停对应进程的事件流。交接完成后，`handoff_error` 只保留作历史诊断，当前故障以 `journal.error` 为准。全局查询失败或日志交接未就绪时，客户端报告运行时不可用，恢复前不再推送流末尾。
 
 客户端加载 `runtime.module` 的默认工厂。模块声明 `name`、定位字段 `fields` 和可选的 `network`。握手取得机器 ID、连接代次和首次初始化许可后，客户端调用 `open` 打开本机持久记录。连接断开后仍继续收集事件。控制面已有游标时，丢失本机记录会阻止恢复。
 
@@ -301,7 +301,7 @@ Herdr 默认不读取任何 pane。预检只查询，绝不调用 `agent.events.
 
 新建对话在首条输入前调用 `agent.events.open`，传 `start=process`，省略 `session_id`。Herdr 持久化实例和起始边界，本机把日志绑定、进程状态和启动事件一起提交后才允许投递。会话 ID 可以在首条输入后才出现，首次确认时保存并发布一次 `resume`。恢复已有对话必须传入会话 ID，接管还要用 `start=takeover` 排除旧记录。缺少必要的 ID 会报 `session_required`。启动遇到 `history_conflict` 返回 `start_failed`，关闭本次创建的终端或解除本次接管。已运行进程发现旧历史时停止投递，报告暂停。现有日志消失时禁止重新初始化。
 
-预检分别显示全局 `ready` 和各类 `integrations[cli].ready`。Herdr 要在本次日志线程中读回完成记录，且同类所有流均无暂停，才会标记该类就绪。重启、交接和等待首条记录都会影响这一指标。启动和接管只检查日志可用性、所选种类的公开正文和结算声明，以及整类故障。其他终端的状态由各自读者处理。
+预检分别显示全局 `ready` 和各类 `integrations[cli].ready`。切换检查按共享能力和对应种类的结果决定是否允许，全局 `ready=false` 不会让不支持 agy 的机器同时禁用 Claude 和 Codex。Herdr 要在本次日志线程中读回完成记录，且同类所有流均无暂停，才会标记该类就绪。重启、交接和等待首条记录都会影响这一指标。启动和接管只检查日志可用性、所选种类的公开正文和结算声明，以及整类故障。其他终端的状态由各自读者处理。
 
 首次建库允许 `journal_not_open`。此时 Claude 和 agy 仍声明 `complete_paused`，必须在打开日志后再次核实第二代结算能力，才能完成登记。已建库的服务若只声明进展模式，仍拒绝对应种类的新启动。
 
@@ -335,11 +335,13 @@ Claude 和 agy 的预检报告在 `info.integrations` 原样列出 `continuation
 
 恢复按进程进行。启动请求发出前保存 90 秒期限。回答丢失时按完整随机名称核对，期限内尚无实例时保留操作并返回暂时不可用。超时或取消后返回 `start_failed`，保留清理意图并定期核对快照，只关闭对应的迟到实例。到原启动期限之后 90 秒仍未找到实例，记录放弃时间并停止查询。操作 ID 保留原失败结果。已认领但尚无日志的实例消失时保存 `start_failed` 和 `gone_before_registration`，不发布启动或退出。已有日志则保留读者。移动 pane 后按终端 ID 更新操作目标。收到 `instance_mismatch` 或确认终端消失后，停止投递并继续补读，等待 Herdr 发出 `exited`。等待满 25 秒后仍读到空的末页，则先报告 `exit_timeout` 缺口再结束。带缺口的退出页先提交已核验的回复，再报告缺口和退出。
 
-日志状态通过机器事件流中的 `journal` 事件传递，`reason` 为诊断码。
+权限请求详情和接管时的保留回复分别通过 `agent.requests` 和 `agent.replies` 读取。这两个方法的 `target` 使用当前窗格 ID。收到结果后再核对终端和会话身份，避免窗格复用时读取其他进程的内容。回答仍通过 `agent.control` 限定终端。
+
+日志状态通过机器事件流中的 `journal` 事件传递，`reason` 为诊断码，`recovery` 表示恢复方式。健康进程重试不会虚构恢复事件。长等待没有响应时，机器通过 `runtimeStatus.unavailableMs` 报告从上次成功联系 Herdr 起已经等待的毫秒数，客户端在当前 WebSocket 连接上原样转发这个时长，控制面将其计入 30 秒宽限。
 
 - `paused` 表示需要核对的故障。读取页报告的 `invalid_record`、`oversized_record`、`session_mismatch` 等故障仅阻止对应进程的投递，读者继续从已提交位置等待，来源恢复时自动解除。身份或连续性核验失败时，修复后调用本机 `DurableRuntime.retry(process)`。即使缺口只出现在链路上，本机也会核验日志和实例，恢复后报告 `resumed`。暂停期间仍可关闭或解除认领。
 - `gap` 表示来源可能有缺失。已知起点时携带 `gapFromByte`，上界未知。
-- 读取页的 `paused` 用于诊断和长等待。`recovery=next_turn` 允许新输入解除隔离。`retry` 等待重新采样，`new_binding` 需要核对绑定，未知类别发一次通知并等待新状态。隔离时只按日志里的 `turn.ended` 结算一次，不根据暂停标记清空投递。Codex 隔离轮末的 `unconfirmed` 和 `isolated` 对应无结论，缺省的 `final` 映射为 `null`。
+- 读取页的 `paused` 用于诊断和长等待。`recovery=next_turn` 允许新输入解除隔离。`retry` 等待重新采样，`new_binding` 需要核对绑定，绑定变化或 `new_binding`（含带缺口的末页）会先停止远程回答、关闭旧流并确认已提交的末页，然后以新的实例 ID 和当前会话 ID 在同一终端按 `start=process` 开流。新实例 ID 在调用前落盘，断线后沿用。核实进程身份后恢复远程回答，旧轮未结算输入记为无法确认。永久拒绝仅暂停此进程，继续核对它是否退出。旧检查点退出记录的 `prompt_ids=null` 不提供归属证据。未知类别发一次通知并等待新状态。隔离时只按日志里的 `turn.ended` 结算一次，不根据暂停标记清空投递。Codex 隔离轮末的 `unconfirmed` 和 `isolated` 对应无结论，缺省的 `final` 映射为 `null`。
 - 日志线程返回的可重试错误和暂时不可用状态由后台读者退避重试，不写入持久暂停。前台操作可以重新发起，投递必须沿用原输入 ID。
 
 本机提交时，每条事件连同 `process`、`at` 和 `cursor` 的 UTF-8 JSON 最多为 1 MiB。超限时保留正文、工具名称、请求预览或选项的前缀，设置 `truncated` 和 `displayTruncated`，保留来源提供的 `sourceTruncated`。请求内容不全时应在终端核对。Herdr 的工具 `result` 是状态值，事件不含命令输出。若标识或列表本身过长，事件另带 `metadataTruncated`，消费方不能用缩短的标识做关联。来源去重仍使用完整记录。
@@ -355,7 +357,8 @@ Claude 和 agy 的预检报告在 `info.integrations` 原样列出 `continuation
 Node 内置 SQLite 独占写入，使用回滚日志和 `synchronous=EXTRA`。在独占锁模式下，提交时清零回滚日志头部并同步文件，日志文件保留。SIGKILL 测试只能验证操作系统已接收写入且进程重启后可恢复，不能证明断电持久性。表 `metadata` 保存机器流和来源库身份，`processes` 保存操作、实例绑定、对话、轮次、请求、清理意图和来源位置，`deliveries` 以进程和输入 ID 去重，`native_inputs` 按进程记录已见的原生输入 ID，`pending_replies` 按进程和回复序号保存待定段落的原生输入列表，独立于正文保留期限，与进程的当前轮次和来源位置一同提交，归属事件提交或退出时在同一事务内清除，`sources` 保存日志位置、原始标识及内容摘要，`events` 按事务提交顺序保存派生事件。游标包含机器流 ID 和序号。
 
 - 每轮最多保留 64 条未结算投递，ID 列表的 UTF-8 JSON 最多 256 KiB。轮末可能携带两份 ID，因此在敲入前对超限请求返回 `busy`。即使来源标识需要截断，本机投递 ID 仍完整保留。
-- 投递前在同一事务中保存 `sending`、请求 ID 和摘要，成功后提交 `delivered`。本机 socket 在写请求前连接失败时，用同一事务撤销投递和待归属记录，返回 `runtime_unreachable`，允许用原投递 ID 重试。开始写请求后若结果不明，保存 `unknown` 并返回 `timed_out`。原生轮次在收到来源事件时建立。崩溃遗留的 `sending` 转为 `unknown`，重复请求返回 `timed_out`，不再输入。
+- 投递前在同一事务中保存 `sending`、请求 ID 和摘要，成功后提交 `delivered`。本机 socket 在写请求前连接失败时，用同一事务撤销投递和待归属记录，返回 `runtime_unreachable`，允许用原投递 ID 重试。Herdr 明确拒绝提示词（`agent_busy`、`server_unavailable`）时也撤销预留。开始写请求后若结果不明，保存 `unknown`，崩溃遗留的 `sending` 也转为 `unknown`。核对原投递返回 `delivered=false, reason=uncertain`，只等事件，不再输入。
+- 等待原生归属时，只有读到末页、没有正在处理的轮次或请求、日志允许输入且 Agent 空闲时才开始计时。连续空闲至少 30 秒后，在下一次采样重新核对日志末尾，仍对不上的投递按 `unconfirmed` 结算，证据为 `unmatched`。长等待会影响采样时间。新事件、忙碌状态和新投递会重置计时。释放等待不删除投递 ID 的去重记录。
 - 一页的连续位置、去重、进程变化和事件在同一事务提交，随后才发 `agent.ack`。最后一次确认未完成也会补发。重复原始标识不重复发布，内容冲突、序号断裂或身份变化会停止相应流及新投递。磁盘写满时停止写入，保留现场供恢复。
 - 当前阶段保留机器流全部记录，不主动注销 Herdr 读者。不要以删除数据库或跳到末尾的方式恢复。
 
