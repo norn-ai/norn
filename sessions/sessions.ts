@@ -1634,7 +1634,11 @@ export class Sessions {
         this.#change(() => {
           const x = this.#session(s.id);
           x.starting = false;
-          if (e.code === 'kind_unavailable') this.#stuckOn(x, 'kind_unavailable');
+          if (e.code === 'kind_unavailable') {
+            // A rejected registration is definitive for its operation, even when the integration can recover.
+            delete x.operation;
+            this.#stuckOn(x, 'kind_unavailable');
+          }
           this.#store.saveSession(x);
         });
         if (!e.superseded && e.code === 'machine_offline') this.unavailable(agent.machine, e.code, e.message);

@@ -1495,7 +1495,8 @@ test('a first open rejects an unverified settlement declaration and cleans up', 
   const f = await setup(t);
   f.state.initialized = false;
   Object.assign(f.state.info.integrations.agy, progress);
-  await assert.rejects(f.runtime.start({ ...f.spec, kind: 'agy' }, 'op'), { code: 'start_failed' });
+  await assert.rejects(f.runtime.start({ ...f.spec, kind: 'agy' }, 'op'), { code: 'kind_unavailable' });
+  await assert.rejects(f.runtime.start({ ...f.spec, kind: 'agy' }, 'op'), { code: 'kind_unavailable' });
   assert.deepEqual(f.state.closed, ['term1']);
 });
 test('ack cannot move back on a later page', async (t) => {

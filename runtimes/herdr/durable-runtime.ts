@@ -632,7 +632,10 @@ export class DurableRuntime implements AgentRuntime {
         if (!!old.name === (typeof target === 'string') || (typeof target === 'string' && old.selector !== target))
           throw failure('invalid_params', 'operation already used');
         if (old.state === 'failed' || old.state === 'cleanup')
-          throw failure('start_failed', old.failure ?? 'operation failed');
+          throw failure(
+            old.failure === 'kind_unavailable' ? 'kind_unavailable' : 'start_failed',
+            old.failure ?? 'operation failed',
+          );
         if (old.state !== 'live' && old.state !== 'exited') await this.#finish(old);
         return { process: old.process };
       }
@@ -791,7 +794,7 @@ export class DurableRuntime implements AgentRuntime {
       if (health.streams.get(p.log!)?.paused === 'history_conflict')
         throw Object.assign(Error('history_conflict'), { refusal: 'history_conflict' });
       if (health.report.kinds[p.kind].length || health.report.progressOnly.includes(p.kind))
-        throw Error('missing integration capability');
+        throw failure('kind_unavailable', 'missing integration capability');
       first = await this.#stream('agent.events', { log_id: p.log, reader: this.store.stream, after_seq: p.position });
       if (first.paused === 'history_conflict')
         throw Object.assign(Error('history_conflict'), { refusal: 'history_conflict' });
@@ -834,6 +837,7 @@ export class DurableRuntime implements AgentRuntime {
       this.#wake();
     } catch (e) {
       if (transient(e) || this.store.failed) throw e;
+      if (e.code === 'kind_unavailable') p.failure = e.code;
       if (e.message === 'Agent 已更换') p.failure = e.message;
       if (e.refusal === 'history_conflict' || e.refusal === 'session_required') p.failure = e.refusal;
       if (e.code === 'process_not_found' || (!p.name && p.state !== 'claimed')) {
@@ -851,7 +855,10 @@ export class DurableRuntime implements AgentRuntime {
           this.#options.log(p.process + ' pending cleanup');
         }
       }
-      throw failure('start_failed', p.failure ?? 'registration failed');
+      throw failure(
+        p.failure === 'kind_unavailable' ? 'kind_unavailable' : 'start_failed',
+        p.failure ?? 'registration failed',
+      );
     }
     await this.#drain(p, first);
   }
