@@ -310,6 +310,9 @@ export class Adoption {
   async release(a: App, b: Binding, t: Topic) {
     if (t.state !== 'open') return;
     try {
+      // A disconnected machine may already have durable replies that have not
+      // crossed the link yet. Keep the subscription and its process until retry.
+      if (!this.#deps.online(this.#topics.machineOf(t))) throw Error('机器暂时不可用');
       await this.#deps.sessions.close(t.session!, 'release');
     } catch (e) {
       this.#store.log('话题接管', `${b.name}：未能结束接管，${brief(e)}`, 'error');

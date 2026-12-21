@@ -1063,3 +1063,51 @@ test('preview read failure warns exactly once even if takeover itself succeeds',
   assert.equal(topic?.state, 'open');
   assert.equal(f.replies.filter((r) => JSON.stringify(r).includes('接管之前的部分回复可能没有补上')).length, 1);
 });
+
+test('/release while disconnected keeps the adopted topic until its machine can report the tail', async (t) => {
+  const f = await adopting();
+  t.after(f.close);
+  const topic = await adoptTopic(f, 'om_cmd', claudeChoice);
+  f.replies.length = 0;
+  f.rt.down = Object.assign(Error('offline'), { code: 'client_offline' });
+  await f.send({ messageId: 'om_2', rootId: 'om_cmd', content: '/release' });
+  await f.settle();
+  assert.equal(topic!.state, 'open');
+  assert.deepEqual(
+    f.replies.map((r) => r[3]),
+    [notice('未能结束接管，请稍后重试')],
+  );
+  assert.equal(f.rt.calls.filter((c) => c[0] === 'release').length, 0);
+  delete f.rt.down;
+  await f.send({ messageId: 'om_3', rootId: 'om_cmd', content: '/release' });
+  await f.settle();
+  assert.equal(topic!.state, 'closed');
+  assert.equal(f.rt.calls.filter((c) => c[0] === 'release').length, 1);
+});
+
+test('/release posts the unread machine tail including the final answer and preserves a completed turn', async (t) => {
+  const f = await adopting();
+  t.after(f.close);
+  const topic = await adoptTopic(f, 'om_cmd', claudeChoice);
+  await f.send({ messageId: 'om_2', rootId: 'om_cmd', content: '继续' });
+  await f.settle();
+  const log = f.rt.log('m');
+  const ref = 'w2:p1';
+  const input = log.turnInput(ref)!;
+  assert.ok(input);
+  log.emit(ref, { type: 'reply', text: 'q1', phase: 'progress', attributionPending: true });
+  await f.settle();
+  const { cursor, turnId } = log.log.at(-1)!;
+  f.rt.on.release = () => {
+    log.emit(ref, { type: 'reply.attributed', turnId, replyCursor: cursor, deliveries: [input] });
+    log.emit(ref, { type: 'reply', text: 'q2', phase: 'progress' });
+    log.endTurn(ref, input, 'q3');
+  };
+  await f.send({ messageId: 'om_3', rootId: 'om_cmd', content: '/release' });
+  await f.settle();
+  const text = JSON.stringify(f.replies);
+  for (const word of ['q1', 'q2', 'q3']) assert.ok(text.includes(word), text);
+  assert.ok(text.indexOf('q1') < text.indexOf('q2') && text.indexOf('q2') < text.indexOf('q3'));
+  assert.equal(topic!.state, 'closed');
+  assert.ok(!text.includes('消息没有发给 Agent'));
+});
