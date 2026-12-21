@@ -2702,6 +2702,140 @@ for (const key of [
   });
 }
 
+test('observed external continuation input is not counted twice', async (t) => {
+  const f = await setup(t);
+  const p = await f.runtime.start({ ...f.spec, kind: 'claude' }, 'op');
+  const [start, response, finish] = continuation('claude', 1, 'old', 'system', ['external']);
+  f.state.pages.set(log, [start, response]);
+  await f.runtime.collect();
+  await f.restart();
+  await f.runtime.deliver(p.process, input, { intoRunningTurn: true });
+  f.state.pages.set(log, [start, response, finish, statusEnd('claude', 4, 'next', 'completed', 'status_idle')]);
+  await f.runtime.collect();
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((e) => e.type === 'turn.ended')
+      .map((e) => e.deliveries),
+    [[], ['one']],
+  );
+});
+
+test('continuation counts toward the delivery limit', async (t) => {
+  const f = await setup(t);
+  const p = await f.runtime.start({ ...f.spec, kind: 'agy' }, 'op');
+  const [start, response] = continuation('agy', 1, 'old', 'system', ['native']);
+  f.state.pages.set(log, [start]);
+  await f.runtime.deliver(p.process, input, { intoRunningTurn: true });
+  f.state.pages.set(log, [start, response]);
+  for (let i = 1; i < 64; i++)
+    assert.deepEqual(await f.runtime.deliver(p.process, { ...input, id: String(i) }, { intoRunningTurn: true }), {
+      delivered: true,
+    });
+  assert.deepEqual(await f.runtime.deliver(p.process, { ...input, id: 'over' }, { intoRunningTurn: true }), {
+    delivered: false,
+    reason: 'busy',
+  });
+  assert.equal(f.state.inputs.length, 64);
+});
+test('multibyte delivery limit', async (t) => {
+  const f = await setup(t);
+  const p = await f.runtime.start(f.spec, 'op');
+  assert.deepEqual(await f.runtime.deliver(p.process, { ...input, id: '中'.repeat(90000) }), {
+    delivered: false,
+    reason: 'busy',
+  });
+  assert.deepEqual(f.state.inputs, []);
+});
+test('fault pages with replies notify only once', async (t) => {
+  const f = await setup(t);
+  await f.runtime.start(f.spec, 'op');
+  f.state.pause(log, 'invalid_record');
+  await assert.rejects(f.runtime.collect());
+  f.state.pages.set(log, [reply(1)]);
+  await assert.rejects(f.runtime.collect());
+  assert.equal(f.state.acks.get(log), 1);
+  f.state.pause(log, null);
+  await f.runtime.collect();
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((e) => e.type === 'journal')
+      .map((e) => e.status),
+    ['paused', 'resumed'],
+  );
+});
+test('handoff background reader backs off', async (t) => {
+  const f = await setup(t, true);
+  await f.runtime.start(f.spec, 'op');
+  await eventually(() => f.state.waits.has(log));
+  Object.assign(f.state.info.journal, { transfer: 'release_unconfirmed' });
+  const n = f.api.requests.length;
+  await f.restart();
+  await delay(150);
+  assert.deepEqual(
+    f.api.requests.slice(n).map((r) => r.method),
+    ['agent.events.info'],
+  );
+});
+test('per log failures in preflight and raw isolation reasons', async (t) => {
+  const f = await setup(t);
+  await f.runtime.start(f.spec, 'op');
+  for (const reason of [
+    'missing_block',
+    'unknown_phase',
+    'missing_identity',
+    'awaiting_records',
+    'awaiting_metadata',
+  ]) {
+    f.state.pause(log, reason);
+    const read = async (method: string, params = {}) =>
+      ((await askHerdr(f.api.socket, { id: 'test', method, params }, 1000)) as any).result;
+    const page = await read('agent.events', { log_id: log, reader: f.runtime.store.stream, after_seq: 0 });
+    assert.equal(page.stream.paused, reason);
+    const { info } = await read('agent.events.info');
+    const failed = !reason.startsWith('awaiting');
+    assert.deepEqual(info.integrations.codex.failures, failed ? [{ log_id: log, reason }] : []);
+    assert.deepEqual(info.integrations.agy.failures, []);
+    assert.equal(assess('m', 'default', info).kinds.codex.includes(reason), failed);
+    assert.deepEqual(assess('m', 'default', info, true).kinds.codex, []);
+  }
+});
+test('unique waiter per log', async (t) => {
+  const f = await setup(t);
+  await f.runtime.start(f.spec, 'op');
+  const wait = async (id: string) =>
+    (await askHerdr(
+      f.api.socket,
+      {
+        id,
+        method: 'agent.events',
+        params: { log_id: log, reader: f.runtime.store.stream, after_seq: 0, wait_ms: 300 },
+      },
+      1000,
+    )) as any;
+  const first = wait('first');
+  await eventually(() => f.state.waits.has(log));
+  const next = await wait('second');
+  f.state.pause(log, 'missing_block');
+  assert.equal((await first).result.stream.paused, 'missing_block');
+  assert.equal(next.error.code, 'journal_busy');
+});
+test('idle sequence changes after a clean takeover sample', async (t) => {
+  const f = await setup(t);
+  const a = agent(1);
+  f.state.agents.push(a);
+  const p = await f.runtime.attach(a.pane_id, 'op');
+  f.state.pause(log, null);
+  f.state.invalidateIdle(log);
+  assert.deepEqual(await f.runtime.deliver(p.process, input), { delivered: false, reason: 'busy' });
+  assert.deepEqual(f.state.inputs, []);
+  assert.equal(f.api.requests.filter((r) => r.params.operation === 'agent.prompt').length, 1);
+  f.state.pause(log, null);
+  assert.deepEqual(await f.runtime.deliver(p.process, input), { delivered: true });
+  assert.deepEqual(f.state.inputs, ['example']);
+});
+
 test('cancellation during admission loading prevents a late launch', async (t) => {
   const f = await setup(t);
   Object.assign(f.state.info.journal, { loading: true });

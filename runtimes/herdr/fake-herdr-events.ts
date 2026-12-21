@@ -103,11 +103,16 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
   }
   // The worker publishes a single sample to both APIs. A page read must
   // never consult the independently serialized global response.
+  const staleIdle = new Set<string>();
   const pauses = new Map<string, string | null>();
   const gaps = new Map<string, number>();
   const state = {
     waits,
+    invalidateIdle(log: string) {
+      staleIdle.add(log);
+    },
     pause(log: string, reason: string | null) {
+      if (reason === null) staleIdle.delete(log);
       if ((pauses.get(log) ?? null) === reason) return;
       pauses.set(log, reason);
       waits.get(log)?.();
@@ -160,6 +165,14 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
       }
     for (const kind of ['codex', 'claude', 'agy']) {
       const integration = info.integrations[kind];
+      for (const row of info.journal.streams ?? []) {
+        if (
+          row.cli === kind &&
+          typeof row.paused === 'string' &&
+          !['awaiting_records', 'awaiting_metadata'].includes(row.paused)
+        )
+          integration.failures = [...integration.failures, { log_id: row.log_id, reason: row.paused }];
+      }
       integration.ready =
         state.initialized &&
         verified.has(kind) &&
@@ -203,7 +216,10 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
         break;
       case 'agent.prompt': {
         const current = [...state.bindings.values()].findLast((b) => b.terminal === a?.terminal_id);
-        if (current?.binding.start === 'takeover' && pauses.get(current.id) === 'waiting_for_idle')
+        if (
+          current?.binding.start === 'takeover' &&
+          (pauses.get(current.id) === 'waiting_for_idle' || staleIdle.has(current.id))
+        )
           return { error: { code: 'agent_busy', message: 'waiting for idle after journal takeover' } };
         state.inputs.push(p.text);
         return { result: { type: 'agent_prompted', agent: a } };
@@ -318,6 +334,9 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
           reader.offered >= params.after_seq &&
           (state.pages.get(log)?.length ?? 0) === params.after_seq
         ) {
+          // Enforce the adapter's single-waiter invariant without overwriting
+          // the pending connection and losing its next notification.
+          if (waits.has(log)) return { error: { code: 'journal_busy' } };
           await new Promise<void>((resolve) => {
             const wake = () => {
               clearTimeout(timer);
