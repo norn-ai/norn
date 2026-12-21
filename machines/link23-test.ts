@@ -8,7 +8,10 @@ import { FakeAgentRuntime } from '../testing/fake-agent-runtime.ts';
 import { Sessions } from '../sessions/sessions.ts';
 
 test('protocol 23 ignores body identity and rejects stale processes', async () => {
-  const sessions = new Sessions({ database: ':memory:', runtime: () => new FakeAgentRuntime() });
+  const runtime = new FakeAgentRuntime();
+  const sessions = new Sessions({ database: ':memory:', runtime: () => runtime });
+  const { session } = await sessions.open(spec);
+  assert.equal(sessions.caller('m', 'p1').session, session);
   const commands = new Commands({ sessions });
   commands.register('tasks', 'list', { needs: 'session', words: 'tasks', run: () => true });
   const machine = { id: 'm', name: 'm', enabled: true };
@@ -18,6 +21,7 @@ test('protocol 23 ignores body identity and rejects stale processes', async () =
   );
   assert.throws(() => sessions.caller('m', 'stale'), /失效/);
   assert.equal(protocol, 23);
+  await sessions.stop();
 });
 test('an outage pauses a running turn immediately and tells it once after thirty seconds', async () => {
   let now = 1;

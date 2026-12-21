@@ -11,7 +11,7 @@ import type { WebSocket as WsSocket } from 'ws';
 import type { AddressInfo } from 'node:net';
 import { link, protocol, closeCodes } from './link.ts';
 import type { ControlApi, Peer } from './link.ts';
-import { configText, serve, consoleUrl, readConfig } from './client.ts';
+import { sender, configText, serve, consoleUrl, readConfig } from './client.ts';
 import { herdrSocket } from '../runtimes/herdr/relay.ts';
 import { fakeHerdrApi } from '../runtimes/herdr/fake-herdr-api.ts';
 import type { ClientApi } from './link.ts';
@@ -423,7 +423,7 @@ test('the client loads the runtime module of its config, names the runtime in it
       name: 'fake-runtime',
  fields:['FAKE_AGENT'],open:async({changed})=>({
  retry:refuse,cancel:refuse,start:async p=>({process:settings.prefix+p.title}),attach:refuse,processes:async()=>[],head:()=>'s:0',acknowledge(){},
- events:refuse,latestReply:refuse,caller:refuse,answer:refuse,interrupt:async(process)=>{
+ events:refuse,latestReply:refuse,caller:async env=>{fs.writeFileSync(settings.joins+'.caller',JSON.stringify(env)); throw Error('caller refused')},answer:refuse,interrupt:async(process)=>{
  if(process==='slow'){changed();await new Promise(r=>setTimeout(r,60));return}
  throw Object.assign(Error('fixture '+process),{code:process})
 },deliver:refuse,close:refuse,detach:refuse,stop:refuse}),
@@ -465,6 +465,17 @@ test('the client loads the runtime module of its config, names the runtime in it
     };
     const first = await c.frames.wait((x) => x.method === 'runtimeStatus');
     c.ws.send(JSON.stringify({ id: first.id, result: {} }));
+    await assert.rejects(
+      sender('tasks')(
+        path.join(dir, 'client.sock'),
+        'agents',
+        {},
+        { optional: true, env: { FAKE_AGENT: 'declared', SECRET: 'private-marker' } },
+      ),
+      /caller refused/,
+    );
+    assert.deepEqual(JSON.parse(fs.readFileSync(joins + '.caller', 'utf8')), { FAKE_AGENT: 'declared' });
+    assert.doesNotMatch(client.log, /private-marker|declared/);
     let pushed = 0;
     c.ws.on('message', (data) => {
       if (JSON.parse(String(data)).method === 'runtimeStatus') pushed++;
@@ -956,8 +967,8 @@ test('socket rejects missing or failed locators and never trusts a supplied call
     socket,
     () => peer,
     async ({ ref, env }) => {
-      if (ref === 'error') throw Error('resolve failed');
-      if (ref === 'hang') return new Promise(() => {});
+      if (env.HERDR_PANE_ID === 'error') throw Error('resolve failed');
+      if (env.HERDR_PANE_ID === 'hang') await new Promise((resolve) => setTimeout(resolve, 150));
       if (env.HERDR_PANE_ID === 'shell') return { reason: 'shell' };
       return { process: 'real' };
     },
@@ -974,7 +985,9 @@ test('socket rejects missing or failed locators and never trusts a supplied call
           socketPath: socket,
           method: 'POST',
           path: '/tasks/' + op,
-          headers: loc ? { 'x-norn-locator': Buffer.from(JSON.stringify(loc)).toString('base64') } : {},
+          headers: loc
+            ? { 'x-norn-locator': 'malformed' in loc ? '!' : Buffer.from(JSON.stringify(loc)).toString('base64') }
+            : {},
           agent: false,
         },
         (res) => {
@@ -987,13 +1000,58 @@ test('socket rejects missing or failed locators and never trusts a supplied call
       req.end(JSON.stringify({ caller: { process: 'forged' }, process: 'forged' }));
     });
   assert.match((await send('agents')).error, /缺少调用方/);
-  assert.match((await send('history', { ref: 'error', env: {}, optional: true })).error, /resolve failed/);
+  assert.match((await send('history', { malformed: true })).error, /无效/);
+  assert.match((await send('history', { env: { HERDR_PANE_ID: 'error' }, optional: true })).error, /resolve failed/);
   assert.match((await send('agents', { env: [] })).error, /无效/);
   assert.match((await send('bind', { env: { HERDR_PANE_ID: 'shell' }, optional: true })).error, /shell/);
   assert.equal(sent.length, 0);
   await send('agents', { env: {}, caller: { process: 'forged' } });
   assert.deepEqual(sent[0].caller, { process: 'real' });
   assert.equal(await send('history', { env: { HERDR_PANE_ID: 'shell' }, optional: true }), true);
-  assert.match((await send('agents', { ref: 'hang', env: {}, optional: true })).error, /超时/);
+  assert.match((await send('agents', { env: { HERDR_PANE_ID: 'hang' }, optional: true })).error, /超时/);
   assert.equal(sent.length, 2);
+});
+
+test('client rejects an incomplete runtime at open before publishing a snapshot', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-client-')),
+    wss = new WebSocketServer({ port: 0, host: '127.0.0.1' }),
+    connections: { ws: WsSocket; frames: Frames }[] = [];
+  await new Promise((r) => wss.once('listening', r));
+  wss.on('connection', (ws) => connections.push({ ws, frames: framesOf(ws) }));
+  const joins = path.join(dir, 'joins');
+  const module = path.join(dir, 'runtime.mjs');
+  fs.writeFileSync(
+    module,
+    `export default () => ({name:'fake-runtime',fields:[],open:async()=>({start(){},cancel(){},attach(){},deliver(){},answer(){},processes:async()=>[],head:()=>'s:0'})})`,
+  );
+  const url = `ws://127.0.0.1:${(wss.address() as AddressInfo).port}/api/client`;
+  const client = bridgeClient(
+    configFile(
+      dir,
+      'client.json',
+      JSON.stringify({ url, token: 't', runtime: { module, settings: { prefix: 'agent-', joins } } }),
+    ),
+    { BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock') },
+  );
+  try {
+    const c = await until(() => connections[0], 'a connection'),
+      h = await c.frames.wait((x) => x.method === 'hello');
+    assert.deepEqual(h.params, {
+      protocol,
+      host: os.hostname(),
+      services: [],
+      runtime: 'fake-runtime',
+      release: null,
+      failedReleases: [],
+    });
+    c.ws.send(JSON.stringify({ id: h.id, result: { machine: { id: 'm', name: 'machine-b' }, heartbeatMs: 60000 } }));
+    const frame = await c.frames.wait((x) => x.method === 'runtimeStatus');
+    assert.match(frame.params.error, /缺少 retry/);
+    assert.equal(frame.params.agents, undefined);
+  } finally {
+    client.kill();
+    await client.exited;
+    wss.close();
+    removeDir(dir);
+  }
 });

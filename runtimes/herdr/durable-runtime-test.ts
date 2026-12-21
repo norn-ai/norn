@@ -2249,7 +2249,11 @@ test('launch maps StartSpec by kind and invalid answers never reach control', as
     { ...f.spec, group: 'team', permissionMode: 'dontAsk', model: 'gpt-5' },
     'one',
   );
-  await f.runtime.start({ ...f.spec, kind: 'claude', permissionMode: 'dontAsk' }, 'two');
+  t.mock.method(os, 'homedir', () => f.spec.cwd);
+  await f.runtime.start(
+    { ...f.spec, kind: 'claude', permissionMode: 'dontAsk', allowedCommands: ['helper'], instructions: 'review this' },
+    'two',
+  );
   const [first, second] = f.api.requests
     .filter((r) => r.method === 'agent.start_in_new_workspace')
     .map((r) => r.params);
@@ -2257,6 +2261,12 @@ test('launch maps StartSpec by kind and invalid answers never reach control', as
   assert.ok(first.args.includes('gpt-5'));
   assert.ok(!first.args.includes('dontAsk'));
   assert.ok(second.args.includes('dontAsk'));
+  const value = (key: string) => {
+    assert.ok(second.args.includes(key));
+    return second.args[second.args.indexOf(key) + 1];
+  };
+  assert.deepEqual(JSON.parse(fs.readFileSync(value('--settings'), 'utf8')).permissions.allow, ['Bash(helper *)']);
+  assert.equal(fs.readFileSync(value('--append-system-prompt-file'), 'utf8'), 'review this\n');
   f.state.requests.push({ kind: 'permission', id: 4, tool_name: 'Run', input_preview: '', decisions: ['allow'] });
   f.state.pages.set(log, [hook(1, 'request_open')]);
   await f.runtime.collect();
