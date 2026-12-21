@@ -4,6 +4,7 @@
 // is the answer to a request of this side. It uses only addEventListener, send and readyState, which Node's WebSocket on the client and
 // the ws package on the control plane both have, and imports only types: the client runs without node_modules.
 
+import type { ImportKey, Receipt } from './cutover.ts';
 import type { Kind, WorkMode } from './contracts.ts';
 import type { OwnerApi, Timed } from './owner-channel.ts';
 import type { Release } from '../releases/release.ts';
@@ -62,6 +63,7 @@ export type CommandEnvelope = { op: string; body: unknown; caller?: Identity };
 // 22: readImage reads one image file of the machine for the control plane to show it in the reply of an agent (see read-image.ts). A client
 // of 21 lacks it and is refused, so that the control plane never meets a machine that answers every image of a reply with unknown_method.
 // 23: Process operations including retry for a paused journal, acknowledged machine streams, status and machine-resolved callers replace agent RPCs and launch preparation.
+// The first hello during cutover requests a frozen batch or supplies the missing machine’s sealed plan; runtimeStatus returns its committed receipt.
 // Protocol 22 clients are refused with 4002 and follow the running release through the unchanged HTTP endpoints.
 export const protocol = 23;
 
@@ -274,12 +276,13 @@ export type ControlApi = {
     result: {
       generation: string;
       create: boolean;
+      migration?: ImportKey;
       machine: { id: string; name: string };
       heartbeatMs: number;
       release: Release | null;
     };
   };
-  runtimeStatus: { params: { generation: string } & ({ error: string } | Snapshot); result: {} };
+  runtimeStatus: { params: { generation: string; receipt?: Receipt } & ({ error: string } | Snapshot); result: {} };
   forward: { params: { machine: string; request: object }; result: { response: object } };
   listAgents: { params: {}; result: { agents: object[] } };
   notice: { params: { machine: string; notice: CallNotice }; result: {} };

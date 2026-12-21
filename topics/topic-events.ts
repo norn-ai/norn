@@ -78,7 +78,10 @@ export class TopicEvents {
       case 'request.closed':
         await topics.requestCards.closed(t, event.request);
         return topics.cot.waiting(t, t.cards.length > 0);
+      case 'migration.notice':
+        return topics.notify(t, event.message);
       case 'stuck':
+        if (event.message) return topics.notify(t, event.message);
         return this.#stuck(t, event.reason);
       case 'turn.ended': {
         await topics.cot.done(t);

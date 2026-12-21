@@ -4,14 +4,14 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { agentKinds } from '../machines/contracts.ts';
 import type { Kind } from '../machines/contracts.ts';
-import { assess, sourceInstances, reportEvidence, unverifiedMessage } from '../runtimes/herdr/preflight.ts';
+import { unopened, assess, sourceInstances, reportEvidence, unverifiedMessage } from '../runtimes/herdr/preflight.ts';
 import type { Report } from '../runtimes/herdr/preflight.ts';
 import { refuseOlderState } from './migration.ts';
 import type { State } from './storage.ts';
 
 // Check a frozen copy without constructing any store. Store constructors create
 // tables and some recover unfinished work, which would destroy evidence.
-export function checkSnapshot(dir: string, reports: Report[]) {
+export function checkSnapshot(dir: string, reports: Report[], mode: 'preflight' | 'plan' | 'seal' = 'preflight') {
   refuseOlderState(dir);
   const json = fs.readFileSync(path.join(dir, 'state.json'));
   const state: State = JSON.parse(json.toString());
@@ -25,7 +25,12 @@ export function checkSnapshot(dir: string, reports: Report[]) {
     const byMachine = new Map<string, Report>();
     for (const { machine, session, info } of reports) {
       if (!machines.has(machine) || byMachine.has(machine) || !session) blockers.push('report:' + machine);
-      byMachine.set(machine, assess(machine, session, info));
+      const checked = assess(machine, session, info, mode === 'seal');
+      if (mode === 'seal') {
+        checked.missing = checked.missing.filter((key) => key !== 'ready');
+        for (const kind of checked.progressOnly) checked.kinds[kind].push('complete');
+      }
+      byMachine.set(machine, checked);
     }
     checkIdle(state, db, blockers);
     const historicalRuntime = db
@@ -43,8 +48,8 @@ export function checkSnapshot(dir: string, reports: Report[]) {
       .all()
       .filter((row) => !machines.has(String(row.machine)))
       .map(({ machine, cursor }) => ({ machine, cursor }));
-    const inventory = checkMachines(db, machines, byMachine, blockers, disabled);
-    const digest = snapshotDigest(json, file);
+    const inventory = checkMachines(db, machines, byMachine, blockers, disabled, mode);
+    const digest = snapshotDigest(json, db);
     return {
       allowed: !blockers.length,
       hasUnverified: inventory.some((row) => !!row.unverified),
@@ -64,7 +69,7 @@ function checkIdle(state: State, db: DatabaseSync, blockers: string[]) {
   if (
     state.topics.some((t) => t.state === 'starting') ||
     state.asks.some((a) => a.state === 'starting' || a.unanswered.length || a.releasing) ||
-    state.schedules.some((s) => s.active)
+    state.schedules.some((s) => s.active || s.releasing?.length)
   )
     blockers.push('starting or active');
   if (state.residentSessions.some(({ resident: r }) => r.handoffInput || r.handingOff || r.handoffRequestedAt != null))
@@ -155,11 +160,13 @@ function checkMachines(
   byMachine: Map<string, Report>,
   blockers: string[],
   disabled: { machine: string; kind: Kind }[],
+  mode: 'preflight' | 'plan' | 'seal',
 ) {
   const processes = db
     .prepare(
       `select p.machine,p.process,p.state,p.ref,json_extract(p.data,'$.kind') kind,
 json_extract(p.data,'$.resume') resume,json_array_length(p.data,'$.requests') requests,json_extract(p.data,'$.turn') turn,
+(select coalesce(json_extract(s.data,'$.spec.title'),s.id) from sessions s where s.process=p.process and s.machine=p.machine) title,
 (select count(*) from sessions s where s.process=p.process and s.machine=p.machine) owners
 from runtime_processes p where p.machine in (select value from json_each(?))`,
     )
@@ -187,6 +194,8 @@ from runtime_processes p where p.machine in (select value from json_each(?))`,
       blockers.push('cursor:' + machine);
     for (const kind of agentKinds) {
       if (!report || report.missing.length || report.kinds[kind].length) {
+        if (mode === 'plan' || (mode === 'seal' && !report)) continue;
+        if (mode === 'seal' && rows.every((p) => p.state === 'exited') && report && unopened(report.info)) continue;
         if (rows.some((p) => p.kind === kind)) blockers.push(machine + ':' + kind);
         else disabled.push({ machine, kind });
       }
@@ -201,6 +210,9 @@ from runtime_processes p where p.machine in (select value from json_each(?))`,
       machine,
       session: report?.session,
       evidence,
+      sessions: rows
+        .filter((p) => p.state === 'live')
+        .map(({ process, title }) => ({ process, title: title ?? process })),
       sources: Object.fromEntries(sources),
       registered: report?.registered ?? [],
       unmatched: unmatched.sort(),
@@ -215,19 +227,19 @@ from runtime_processes p where p.machine in (select value from json_each(?))`,
   });
 }
 
-function snapshotDigest(json: Buffer, file: string) {
+// Hash the same read transaction as the inventory. Page placement and WAL
+// checkpoints can change even when no application record has changed.
+function snapshotDigest(json: Buffer, db: DatabaseSync) {
   const digest = createHash('sha256').update(json);
-  const chunk = Buffer.alloc(1024 * 1024);
-  function hashFile(name: string) {
-    const fd = fs.openSync(name, 'r');
-    try {
-      let bytes;
-      while ((bytes = fs.readSync(fd, chunk)) > 0) digest.update(chunk.subarray(0, bytes));
-    } finally {
-      fs.closeSync(fd);
-    }
+  for (const row of db.prepare('select type,name,sql from sqlite_schema order by type,name').iterate()) {
+    digest.update(JSON.stringify(row));
+    if (row.type !== 'table') continue;
+    const table = '"' + String(row.name).replaceAll('"', '""') + '"';
+    const records = db.prepare('select rowid,* from ' + table + ' order by rowid');
+    records.setReadBigInts(true);
+    records.setReturnArrays(true);
+    for (const record of records.iterate())
+      digest.update(JSON.stringify(record, (_, v) => (typeof v === 'bigint' ? { integer: String(v) } : v)));
   }
-  hashFile(file);
-  for (const extra of ['-wal', '-journal']) if (fs.existsSync(file + extra)) hashFile(file + extra);
   return digest.digest('hex');
 }

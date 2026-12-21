@@ -633,6 +633,8 @@ test("the client and norn run on Node alone: bin/bridge-client.ts, bin/norn.ts a
   };
   const client = [
       'machines/client.ts',
+      'machines/cutover.ts',
+      'runtimes/herdr/cutover.ts',
       'runtimes/herdr/launch.ts',
       'runtimes/herdr/durable-runtime.ts',
       'runtimes/herdr/runtime-store.ts',

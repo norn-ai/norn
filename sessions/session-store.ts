@@ -45,6 +45,7 @@ export type SessionRecord = {
   operation?: string;
   outage?: {
     local?: true;
+    migrating?: boolean;
     since: number;
     reason: 'machine_offline' | 'runtime_unreachable';
     message: string;
@@ -664,11 +665,18 @@ export class SessionStore {
     );
     this.#run('delete from session_opening where operation=?', operation);
   }
+  // While another machine is offline, advance only link 23 positions. The final
+  // receipt publishes this table in the same transaction that drops the polled records.
+  #cursorTable() {
+    return this.#all("select 1 from sqlite_schema where name='runtime_import_cursors'").length
+      ? 'runtime_import_cursors'
+      : 'session_runtime_cursors';
+  }
   runtimeCursor(machine: string): string | undefined {
-    return this.#all('select cursor from session_runtime_cursors where machine = ?', machine)[0]?.cursor;
+    return this.#all('select cursor from ' + this.#cursorTable() + ' where machine = ?', machine)[0]?.cursor;
   }
 
   setRuntimeCursor(machine: string, cursor: string) {
-    this.#run('insert or replace into session_runtime_cursors(machine, cursor) values(?, ?)', machine, cursor);
+    this.#run('insert or replace into ' + this.#cursorTable() + '(machine, cursor) values(?, ?)', machine, cursor);
   }
 }

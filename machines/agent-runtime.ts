@@ -160,6 +160,7 @@ export type RuntimeEventBody = EventTimes & {
   truncated?: true;
   displayTruncated?: boolean;
 } & (
+    | { type: 'migration.notice'; message: string }
     | { type: 'started'; operationId?: string; kind: string; cwd: string; resume?: string }
     | { type: 'resume'; resume: string }
     | { type: 'turn.started'; input?: string; continuesTurnId?: string }
@@ -259,6 +260,7 @@ export type AgentRuntime = {
   detach(process: ProcessId): Promise<void>;
 };
 export type LocalRuntime = AgentRuntime & {
+  importRuntime?(key: import('./cutover.ts').ImportKey): Promise<import('./cutover.ts').Receipt>;
   // A missing integration disables only starts that require that integration.
   unavailable?: Record<string, string>;
   processes(): Promise<ProcessInfo[]>;

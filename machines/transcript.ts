@@ -247,7 +247,7 @@ async function findAgyTranscript(env: NodeJS.ProcessEnv, id: string) {
   return (await isFile(filePath)) ? filePath : null;
 }
 
-async function findTranscript(env: NodeJS.ProcessEnv, kind: Kind, id: string, cwd?: string) {
+export async function findTranscript(env: NodeJS.ProcessEnv, kind: Kind, id: string, cwd?: string) {
   if (kind === 'claude') return findClaudeTranscript(env, id, cwd);
   if (kind === 'codex') return findCodexTranscript(env, id);
   return findAgyTranscript(env, id);

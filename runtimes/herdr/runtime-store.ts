@@ -36,6 +36,10 @@ export function databasePath({ root = path.join(os.homedir(), '.local/state/herd
 }
 
 export type Registration = {
+  // Imported processes keep their 6A ID across separate migration attempts.
+  instance?: string;
+  attached?: true;
+  exitedAt?: number;
   process: string;
   operation: string;
   selector?: string;
@@ -225,6 +229,8 @@ export class RuntimeStore {
       db.exec("update deliveries set status='unknown' where status='sending'");
     } catch (error) {
       db.close();
+      if (error.errcode === 5 || error.errcode === 6)
+        throw Error('机器「' + scope.machine + '」的运行库正被占用，请检查是否有另一个客户端或迁移工具在运行');
       throw error;
     }
   }

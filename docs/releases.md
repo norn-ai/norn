@@ -6,6 +6,8 @@
 
 ## 怎么用
 
+已有 6A 数据的安装首次切到 6B，请按[停发、导入和回退](#首次切到-6b)操作。常规更新无法在两版之间停下来核对来源或恢复数据。
+
 - 把要上线的提交推到 `main`，等工作流跑完、GitHub 上出现 `norn-<ID>` 这个 release。
 - 在控制面所在的机器上运行 `norn update`：控制面和所有机器更新到最新的发布版。命令一直跟到更新结束，写出每台机器准备的结果、控制面的切换，以及每台机器最后运行的发布版。
 - 回滚：`norn update --to <提交>`，提交哈希写完整的或者至少前 12 位。
@@ -207,7 +209,9 @@
 
 协议 23 将进程操作、事件流和调用方识别移到机器。协议 22 的客户端在握手阶段收到 `4002`。按发布版安装的客户端仍可通过前述两个 HTTP 端点追随控制面的发布版。包格式、入口 `--check` 和启动器试运行规则保持不变。
 
-新安装初始化新结构并写入 `runtime_migration` 标记。旧表 `runtime_processes`、`runtime_deliveries`、`runtime_events` 原样保留。任一表有未导入的记录时控制面在写入前拒绝启动，须先完成 6B-4 迁移。旧格式游标也需要迁移。启动检查不执行导入或回滚，不能用清空表的方式绕过检查。
+从未保存过 `state.json` 且无会话和运行记录的 6A 安装也按空安装处理。启动前若有未完成的 SQLite 事务，先让 SQLite 自行恢复，再只读检查。封存摘要覆盖状态文件、库表定义和同一读事务内的记录，WAL 检查点和回滚日志不影响摘要。
+
+空安装直接初始化并写入 `runtime_migration`。已有会话、旧运行记录或旧游标时先按下文封存。首次启动在写入前重新检查空闲条件、快照和各机凭证。启动后只依据已提交的批次续做。不要删除游标、旧表或迁移标记来跳过检查。
 
 ## 6A 到 6B 的停发检查
 
@@ -215,7 +219,7 @@
 
 1. 在首次切换窗口暂停接收新工作和定时触发，保留排队输入。等待启动、交付、轮次、请求、关闭、常驻交接、结果转交和发送结束。完成最后一次旧轮询并读完旧流，冻结写入并取得整个状态目录的一致副本。预检读取这个副本，不会替运行中的服务暂停派发。
 2. 按[机器预检](machines.md#切换事件来源前的机器预检)收集报告，包括已停用但仍有记录的机器。在发布版目录执行 `node bin/preflight.ts control <冻结的状态目录> <机器报告文件> ...`。报告文件与输出均放在状态目录外。不要传入活动数据库。
-3. 控制面退出码为 1、2 或 `allowed` 不为 true 时停止封存，按错误或 `blockers` 处理后重查。退出码 0 和 3 都表示通过只读检查。退出码 3 表示 `hasUnverified` 为 true，查看 `inventory` 中的 `unverified` 和对应列表，不能据此认定实际读取已验证。在册机器的活进程必须有唯一会话归属。预检只按 CLI 种类和对话 ID 查找已登记的活动实例，不能从 pane 引用推导终端标识。没有匹配的进程列入 `unmatched`，无需手动登记。多个来源匹配同一进程，或同一实例匹配多个进程时，按 `source:` 指明的进程检查重复绑定。保留期内的退出进程和投递去重记录也要迁移。缺少必需能力时不能将这些进程留给旧轮询。没有存量进程依赖的未通过种类列入 `disabled`，切换时只禁用列出的机器和种类。
+3. 逐项检查 `blockers`。快照不空闲、数据不一致或检查本身失败时停止。只有机器缺席或能力不足时，按下文单独暂缓对应机器。第二轮 Herdr 首次开流和 `ready` 的判定见下文。退出码 0 和 3 都表示通过只读检查。退出码 3 表示 `hasUnverified` 为 true，查看 `inventory` 中的 `unverified` 和对应列表，不能据此认定实际读取已验证。在册机器的活进程必须有唯一会话归属。预检只按 CLI 种类和对话 ID 查找已登记的活动实例，不能从 pane 引用推导终端标识。没有匹配的进程列入 `unmatched`，无需手动登记。多个来源匹配同一进程，或同一实例匹配多个进程时，按 `source:` 指明的进程检查重复绑定。保留期内的退出进程和投递去重记录也要迁移。缺少必需能力时不能将这些进程留给旧轮询。没有存量进程依赖的未通过种类列入 `disabled`，切换时只禁用列出的机器和种类。
 4. 保存快照位置、状态摘要 `digest`、逐机清单 `inventory` 和原始报告。已移除机器的游标列在 `historicalCursors`，已退出进程和事件的数量列在 `historicalRuntime`。这些历史记录保留在备份中，不参加迁移，不必等待清理。仅停用的机器仍按在册机器检查。清单包括旧游标、最大事件序号、进程数、投递数、来源实例及报告摘要。报告摘要 `evidence` 核对服务、集成和已登记来源身份，不含缓存大小、序号或日志范围。另行核对原始位置，业务、实例、集成或来源位置有变化时作废重查。通过检查只说明快照符合封存条件，不能代替 6B 的来源保留、订阅核对和迁移确认。
 
 移除机器不会结束会话，也不能证明输入已经送达。遇到 `removed:<机器 ID>:` 开头的阻塞项时，按 `session` 核对开放或正在关闭的会话，按 `process` 核对尚未退出的进程，按 `delivery` 核对进程、输入和投递状态。进程和投递项按全局进程 ID 列出关联会话 ID，即使会话和进程记录的机器不同也会列出。切换前先在 6A 核清并结束这些工作，涉及未决发送时先确认实际送达情况，避免重复投递。重新冻结并检查，不能靠删除游标或等待历史清理跳过。
@@ -223,3 +227,85 @@
 6B 迁移时，在册机器如有旧事件却没有游标，须拒绝迁移并要求恢复一致备份，避免从头重放。已移除机器的历史事件不需要游标。6A 不改变旧轮询的读取规则。
 
 6B 必须在首次迁移写入的同一事务建立并保留 `runtime_migration` 表。6A 在打开可写存储前只读检查表是否存在，即使表为空也拒绝启动，避免试运行回退时重建旧表。6B 已写入后须先恢复切换前控制面及机器的一致备份，核对新增来源和外部副作用，不能只换程序或恢复 JSON。
+
+## 首次切到 6B
+
+### 发布顺序
+
+1. Herdr 第一轮先验证集成和归属。用隔离实例试读并与文件核对。原轮询继续提供用户结果。失败时撤销试读登记，恢复资产和原程序，热交接回原版本。
+2. Herdr 第二轮在每台机器上验证持久接收、重放、确认、交接和轮末结算。macOS 和暂时离线的机器可在恢复连接时验证。没有业务登记时，保存验证结果后可热交接回第一轮。已有登记时先按下文回退 norn 和撤销登记，保全未确认记录。
+3. norn 6A 沿用 link 22，仅做只读预检。所有客户端跟随控制面。核对 6A 能识别并拒绝带迁移标记的库。尚无 6B 写入时可退回原 norn 发布版。
+4. norn 6B 一次切到 link 23。只在空闲窗口切换，避开常驻会话交接。已运行 6A 的环境逐机准备第二轮 Herdr，尚未就绪的机器可以稍后加入。无需发布 norn-lark。
+
+两轮 Herdr 都按锁文件构建，核对版本和校验和，保存旧程序、集成资产和各 session 的快照。先核对服务管理器对进程组的处理，在一次性命名 session 演练往返。逐机逐 session 原子替换程序，用对应 session 的 `herdr server live-handoff --import-exe <已安装程序的绝对路径>` 交接。每次核对 pane、终端、前台进程、认领、对话、relay、实际加载的集成和能力。异常就停止后续批次，不能重载的 CLI 等自然退出。不要停服、重启 Herdr、切换渠道或运行上游更新器。
+
+### 准备和封存
+
+以下命令使用运行服务的账号和环境。设置 `umask 077`。在安装目录运行，`ID` 为 6B 发布版的 12 位 ID，`OLD` 为本机当前的 6A ID，`S` 为实际控制面状态目录，`W` 为安装目录外新建的私有备份目录。清单、报告、配置和副本含私有数据，只经可信通道传送。每次重新升级都要另建新的 `$W`，重新备份和生成批次。除通过 HTTP 查询和开放外，控制面操作均在 norn 停止后执行。
+
+1. 记录每台机器的 `current`、服务配置、启动器状态和 Herdr session。保留旧安装包及校验文件。确认没有试运行或更新在进行。从同一发布版取回安装包和校验文件放入 `$W`。在控制面和需冻结的机器上预先准备 6B。用现有发布工具校验、解包和检查入口。准备失败时保持 6A。
+
+   ```sh
+   export ID W
+   OLD=$(basename "$(readlink current)")
+   B="$PWD/versions/$ID"
+   node --input-type=module <<'JS'
+   import fs from 'node:fs'
+   import { stage, check } from './current/releases/release.ts'
+   const { ID: id, W } = process.env
+   const file = W + '/norn-' + id + '.tar.gz'
+   const sha256 = fs.readFileSync(file + '.sha256', 'utf8').split(/\s+/)[0]
+   const dir = await stage(process.cwd(), { id, sha256 }, dest => fs.copyFileSync(file, dest))
+   for (const role of ['server', 'client']) await check(dir, role)
+   JS
+   ```
+
+2. 按上节停发，暂停入口和定时触发，记录哪些要恢复。等旧轮询读完，禁止直接操作受管终端。通过原管理器先停止 norn 控制面，再停客户端。保留 Herdr 和各 Agent。备份整个 `$S`，包括配置、访问密钥、附件、`state.json`、`tasks.db` 及其 WAL、共享内存和回滚日志。停写后可用 `cp -a "$S" "$W/state"`。可操作的机器逐机保存客户端配置、`~/.local/state/herdr-bridge/runtimes` 整个目录（含 `local-id`，原来没有则记明）、Herdr session 数据目录下的 `agent-events`、对应对话文件和读取位置。仍有写者的目录用一致的文件系统快照，包含数据库日志、未决归属和确认记录。保留独立的原始备份，另取副本做预检。睡眠机器在唤醒后先保留原目录，再启动客户端。macOS 的服务会自动重启，停用时用 `launchctl bootout gui/$(id -u)/dev.herdr.bridge-client`。
+3. 在 6A 停发期间使用待发布版的只读工具 `node "$B/bin/preflight.ts" machine <机器 ID>` 和 `node "$B/bin/preflight.ts" control "$W/state" <报告文件> ...`。检查机器、会话名、空闲、旧游标和归属。只有 `journal_not_open` 表示第二轮 Herdr 可能还未首次开流。旧版探针可能把存储失败也报成第一代，使用上面的新版探针时 `retry_storage` 会显示为 `partial`。确认已安装第二轮、只差首次开流或全局 `ready` 时，可以尝试冻结。机器离线、缺能力或存储不可用时记下机器名，暂不提交它的报告。不得绕过控制面的数据或空闲检查。
+4. 控制面执行 `node "$B/bin/migrate.ts" plan "$S" "$W/plans"`。把返回的同一批次 ID 赋给 `batch`，保存机器 ID 和清单路径。把可冻结机器的文件分别送到对应机器，保存为当地的 `$W/plan.json`。包括停用和只有历史进程的机器。无进程的机器不需要清单。只启动过、未保存任何业务的空安装可直接初始化。
+5. 在客户端账号的登录环境（先进入 `"$SHELL" -l`）中设置本机的 `B` 和 `W`，核对 `HOME`、各 `XDG_*`、`CODEX_HOME`、`BRIDGE_CLIENT_CONFIG`、控制面地址和 Herdr session 与客户端一致。执行 `node "$B/bin/migrate.ts" freeze "$W/plan.json" > "$W/frozen.json"`。从此步起本机可能已有写入。只带回成功的报告。失败时保留本机库和清单，原批次可重试，缺席机器由客户端稍后续做。若有 6A 业务变化，先停止并按下文回退。
+6. 控制面执行 `node "$B/bin/migrate.ts" seal "$S" --batch "$batch" "$W/alpha.json" "$W/beta.json"`，只列出成功的报告，可全部省略。若第 4 步清单为空，直接执行 `node "$B/bin/migrate.ts" seal "$S"`。保存返回的 `batch`、`snapshot`、各机游标和数量。命令独占创建 `$S/runtime-seal.json`。中断后沿用已完成的封存。文件未写完且尚未启动 6B 时移出残件再用原报告封存。摘要不符时停止并核对。摘要按 SQLite 一致读事务中的数据计算，WAL 检查点不会使之过期。首次事务被杀后保留所有旁文件，用同批次重启，SQLite 会先恢复未提交的事务。
+
+### 试运行与开放
+
+控制面和客户端都停稳后，在控制面安装目录执行以下命令。复用原启动器的试运行记录和原子链接切换。首次迁移窗口内不要调用常规更新命令。
+
+```sh
+ID="$ID" OLD="$OLD" node --input-type=module -e '
+  import {startTrial} from "./current/releases/launcher.mts"
+  startTrial(process.cwd(), "server", {release:process.env.ID, previous:process.env.OLD})
+'
+```
+
+1. 通过原管理器启动控制面。核对 `current`、`/health` 和 `update/trial-server.json` 已在试运行通过后消失。启动器只验证服务存活。执行 `node "$B/bin/migrate.ts" status "$S"`，使用与服务相同的 `PORT`（默认 8080），需能通过本机回环地址访问。应为本批次且 `paused=true`。失败时不要开放业务。
+2. 用原管理器启动各客户端。共用安装目录的客户端已随控制面切换。独立客户端首次连接被 4002 拒绝后会追随控制面的发布版，退出后由服务再启动。macOS 在唤醒后用 `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.herdr.bridge-client.plist` 重新加载第 2 步卸载的服务。若仍已加载但未运行，用 `launchctl kickstart gui/$(id -u)/dev.herdr.bridge-client`。核对版本、试运行记录和 `status` 中的机器、会话、凭证和 `issues`。暂停时新来的网络通知被拒收，由发送端稍后重试。
+3. 核对可以先恢复派发的机器均已导入。未确认的机器可以继续等待，即使客户端在线。缺持久日志能力时升级该机 Herdr，`retry_storage` 时检查空间和目录权限，运行库被占用时检查重复客户端。恢复后自动重试。已冻结的进程从登记位置补读，终端直接输入只显示在话题里。无法证明身份的进程按退出处理，原因写入会话。未冻结的机器上线后自动从当前位置登记，每个受影响的会话会提示一次可能漏掉的终端操作。不要手改库或凭证。
+4. 执行 `node "$B/bin/migrate.ts" activate "$S" "$batch"`。此后排队输入和定时工作可能立即运行。核对 `paused=false`，按原清单恢复入口和定时触发。检查会话、订阅、结果、队列和待发通知。未确认机器的输入保留在队列中。最后一台确认后再查 `complete=true` 和各机凭证，此时三张旧表已删除。中断时先核实 `current` 仍为 6B，再启动相同批次，无需重新开放。
+
+### 失败和回退
+
+- 6B 尚无任何写入时，保持或恢复 6A 的 `current`，核对原进程后按原管理器恢复。不要手工重发输入。
+- 已冻结、试运行失败、部分导入或已经删表但尚未开放时，保持停发并停掉 norn 两端。启动器回退只换程序。发现 `runtime_migration` 后 6A 会拒绝启动。保存失败现场，包括各机最新的一致副本。在原控制面执行 `node "$B/bin/migrate.ts" cancel "$S" "$batch" > "$W/cancel.json"`。命令核对批次和开放状态，在状态目录的父目录留下本批撤销记录。保留该记录。撤销后不能再开放或续用这份封存。
+- 将撤销凭证交给参与登记的各机。晚到机器用第 4 步保留的对应清单。执行 `node "$B/bin/migrate.ts" undo "$W/plan.json" "$W/cancel.json"`，只关闭本批次登记。如果开流响应丢失，把 `EVENTS` 设为当前 Herdr session 的 `agent-events/events.db` 绝对路径，在本机执行 `sqlite3 "$EVENTS" ".backup '$W/after-freeze.db'"`。备份成功后把 `"$W/after-freeze.db"` 作为最后一个参数追加到上述 `undo` 命令。第 2 步备份早于登记，不能用于查找日志。库忙时等待再取一致副本，不要单独复制运行中的主文件。找不到登记、身份不符、机器不可达或有新事件时，保留现场核实，不能当作已撤销。命令可重复。不要删除活动日志、释放认领或关闭终端。
+- 全部撤销后移走本次的 `runtimes`，整目录恢复原副本，原来没有则保持不存在。保留运行中的 Herdr 及其日志。控制面移走整个状态目录，将原备份完整恢复到原路径。核对权限、摘要和 `$S` 内没有 `runtime-seal.json`。各安装目录归档未结束的试运行记录，用 `OLD="$OLD" node --input-type=module -e 'import {pointCurrent} from "./current/releases/launcher.mts"; pointCurrent(process.cwd(),process.env.OLD)'` 恢复原版本。核对 pane、前台实例、对话、认领和来源位置。按原管理器启动 6A 两端，确认旧轮询仍识别原进程，核对未决发送和外部结果，再恢复入口。不要自动重启 Agent 或补投输入。下一次升级换新的 `$W` 和批次。
+- 开放业务后，包括只有部分机器已恢复派发时，控制面拒绝签发撤销凭证，`undo` 缺少本批凭证也会拒绝。此后无法保证无损回滚，优先向前修复。先停发、保留新旧现场并逐项核对输入、回复、通知和外部副作用。
+
+### 隔离演练
+
+在 Linux 的 norn 6B 检出目录下，用 Node.js 24、Python 3 和 Rust 工具链执行。将 `HERDR_REPO` 设为 herdrnet 仓库的绝对路径。临时目录必须允许执行，且 Unix socket 路径不能过长。
+
+```sh
+D=$(mktemp -d /tmp/6b.XXXXXX)
+git worktree add --detach "$D/old" 7b70b52
+(cd "$D/old" && npm ci)
+git -C "$HERDR_REPO" fetch origin feat/6b-prerequisites
+git -C "$HERDR_REPO" worktree add --detach "$D/herdr" FETCH_HEAD
+(cd "$D/herdr" && cargo build --locked --bin herdr)
+npm ci
+TMPDIR="$D" node testing/migration-drill.mjs "$D/herdr/target/debug/herdr" "$D/old"
+TMPDIR="$D" node testing/migration-mutations.mjs
+git worktree remove "$D/old"
+git -C "$HERDR_REPO" worktree remove "$D/herdr"
+```
+
+演练使用虚构的 HOME、配置、对话、三台本机 Herdr 服务、模拟 Codex、真实 WebSocket 和持久运行时。检查冷启动预检、整目录备份、写前拒绝、试运行中断、部分确认和删表后的回退、6A 原进程识别与投递、启动器试运行和回退、4002 追随、首次事务被 SIGKILL 后恢复、重新升级、热交接、终端输入、退出、缺席机器恢复日志写权限后自动导入、凭证丢失重放、离线等待、通知和逐输入结果。故障注入测试另覆盖开流响应丢失、来源变化、本机事务和删表事务中断。变异脚本先执行原测试，再逐项修改临时副本，核对预期测试及失败断言的位置。G1 至 G8 依次检查数据保留、进程和投递、重试与冲突、旧表清理、来源变化、回退、空安装和事件流保证。可在命令末尾指定行号复测。实际安装的服务管理器、跨机网络和外部消息平台需在发布前另行核对。

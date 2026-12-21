@@ -15,6 +15,8 @@ import type {
   RuntimeErrorCode,
   StartSpec,
 } from '../../machines/agent-runtime.ts';
+import { importRuntime } from './cutover.ts';
+import type { ImportKey } from '../../machines/cutover.ts';
 import { RuntimeStore } from './runtime-store.ts';
 import type { Scope, Registration } from './runtime-store.ts';
 import { bindSession, commitPage, exit, opened, outstanding, streamFault, withdraw } from './journal.ts';
@@ -22,7 +24,7 @@ import { askHerdr, herdrSocket } from './relay.ts';
 import { launchArgs } from './launch.ts';
 import { listedAgents, request } from './mapping.ts';
 import type { HerdrAgent, HerdrSnapshot, HerdrRequest } from './mapping.ts';
-import { assess, journalFeatures, journalWaitMs, socketFeatures } from './preflight.ts';
+import { unopened, assess, transferring, journalFeatures, journalWaitMs, socketFeatures } from './preflight.ts';
 
 type Options = Scope & {
   env: NodeJS.ProcessEnv;
@@ -403,14 +405,7 @@ export class DurableRuntime implements AgentRuntime {
     };
     this.#server = capabilities.server;
     if (isRecord(info) && isRecord(info.journal)) {
-      const { transfer, handoff_error } = info.journal;
-      this.#transferring =
-        handoff_error != null ||
-        (transfer != null &&
-          transfer !== 'verified' &&
-          transfer !== 'recovered' &&
-          transfer !== 'handoff_interrupted' &&
-          transfer !== 'release_unconfirmed');
+      this.#transferring = transferring(info.journal);
       if (this.#transferring) {
         this.#lostConnection();
         throw unreachable('journal handoff');
@@ -426,12 +421,7 @@ export class DurableRuntime implements AgentRuntime {
     // A new Herdr session creates its database on the first open. An existing
     // reader must never bootstrap a replacement for a lost journal.
     const bootstrap =
-      allowFirstOpen &&
-      isRecord(info) &&
-      info.generation === 1 &&
-      isRecord(info.journal) &&
-      info.journal.error === 'journal_not_open' &&
-      this.store.db.prepare('select journal from metadata').get()?.journal === null;
+      allowFirstOpen && unopened(info) && this.store.db.prepare('select journal from metadata').get()?.journal === null;
     if (
       !bootstrap &&
       isRecord(info) &&
@@ -525,7 +515,7 @@ export class DurableRuntime implements AgentRuntime {
   async #open(p: Registration) {
     const stream = await this.#stream('agent.events.open', {
       target: p.terminal,
-      instance: p.process,
+      instance: p.instance ?? p.process,
       session_id: p.session,
       reader: this.store.stream,
       start: p.name ? 'process' : 'takeover',
@@ -554,7 +544,7 @@ export class DurableRuntime implements AgentRuntime {
         : b.session !== undefined && (typeof b.session !== 'string' || !b.session)) ||
       b.cli !== p.kind ||
       b.start !== (p.name ? 'process' : 'takeover') ||
-      stream.instance !== p.process ||
+      stream.instance !== (p.instance ?? p.process) ||
       typeof stream.log_id !== 'string' ||
       !stream.log_id ||
       (p.log && (p.log !== stream.log_id || !isDeepStrictEqual(expected, b))) ||
@@ -755,6 +745,18 @@ export class DurableRuntime implements AgentRuntime {
       }
       if (error && !recovering) throw unreachable(error.message);
     });
+  }
+  async importRuntime(key: ImportKey) {
+    const receipt = await this.#run(async () => {
+      try {
+        return await importRuntime(this.store, this.#options, key);
+      } catch (e) {
+        throw failure('runtime_unreachable', e.message);
+      }
+    });
+    // Include the frozen suffix in the head the control plane waits for.
+    await this.collect(true);
+    return receipt;
   }
   retry(process: string) {
     return this.#run(async () => {
@@ -1057,10 +1059,11 @@ export class DurableRuntime implements AgentRuntime {
   async #closeStream(p: Registration) {
     const method = 'agent.events.close';
     if (!p.log) throw unreachable(method);
-    const result = await this.#stream(method, { log_id: p.log, instance: p.process }).catch((e) => {
+    const result = await this.#stream(method, { log_id: p.log, instance: p.instance ?? p.process }).catch((e) => {
       throw unreachable(e.refusal ? method + ' ' + diagnostic(e.refusal) : method);
     });
-    if (result.log_id !== p.log || result.instance !== p.process || result.closed !== true) throw unreachable(method);
+    if (result.log_id !== p.log || result.instance !== (p.instance ?? p.process) || result.closed !== true)
+      throw unreachable(method);
     if (p.closePending === 'gap') {
       this.#exitWithGap(p);
       return;
