@@ -210,8 +210,12 @@ export class Adoption {
     const agents = await this.#deps.agents.list(m);
     const agent = agents.find((x) => {
       if (!x.attached) return false;
-      const holder = this.#deps.sessions.caller(m.id, x.process);
-      return 'session' in holder && holder.session === t.session;
+      try {
+        return this.#deps.sessions.caller(m.id, x.process).session === t.session;
+      } catch (e) {
+        if (e.code === 'process_not_found') return false;
+        throw e;
+      }
     });
     if (agent?.cwd) this.#topics.update(t, { cwd: agent.cwd });
     return agent?.cwd;

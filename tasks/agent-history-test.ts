@@ -126,6 +126,7 @@ test('history of a topic id reads the session of the topic on its machine with t
   const f = await directTopic();
   try {
     const h = historyOf(f);
+    f.rt.unowned.add('w9:p2');
     const answer = await h.run('history', { agent: 'w9:p2', target: f.t.id, limit: 3 });
     assert.deepEqual(h.reads, [['m', { kind: 'claude', sessionId: 's-dm', cwd: f.t.cwd, limit: 3 }]]);
     assert.deepEqual(answer, {
@@ -202,8 +203,8 @@ test('an agent of a topic in a group chat, of a background ask and of an automat
     f.store.data.bindings[0].chatType = 'p2p';
     await h.run('agents', request);
     f.rt.agents.push(
-      listed('w9:p2', { kind: 'claude', session: 's-run' }),
-      listed('w9:p3', { kind: 'claude', session: 's-ask' }),
+      listed('w9:p2', { kind: 'claude', claimed: true, session: 's-run' }),
+      listed('w9:p3', { kind: 'claude', claimed: true, session: 's-ask' }),
     );
     h.askAgents.add(`${f.m.id}/w9:p3`);
     await assert.rejects(h.run('agents', { agent: 'w9:p3' }), /后台会话里的 Agent 不能用 agents 和 history/);
@@ -252,6 +253,20 @@ test('the agent tasks answer agents and history through AgentHistory, like their
     const { agents } = await f.api.run(f.m, 'agents', { agent: 'w2:p1' });
     assert.ok(agents.length > 0);
     await assert.rejects(f.api.run(f.m, 'history', { agent: 'w2:p1', target: 'nope' }), /没有这个话题或 Agent：nope/);
+  } finally {
+    f.close();
+  }
+});
+
+test('a process without a session stays visible without breaking other list entries', async () => {
+  const f = await readyTopic();
+  try {
+    const old = f.rt.owns;
+    f.rt.owns = (id, ref) => ref === 'orphan' || old(id, ref);
+    f.rt.agents.unshift(listed('orphan', { kind: 'codex' }));
+    const { agents } = await historyOf(f).run('agents', {});
+    assert.equal(agents.length, 2);
+    assert.ok(agents.some((x: any) => x.id.endsWith('/orphan') && !x.topic));
   } finally {
     f.close();
   }

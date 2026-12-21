@@ -155,7 +155,12 @@ export class AgentHistory {
   // The agent as agents lists it, on machine m.
   async entry(m: Machine, agent: ProcessInfo): Promise<AgentEntry> {
     const base = { machine: m.name, kind: kindName(agent.kind), status: statusWords[agent.status] };
-    const held = identify(this.deps.sessions, m, agent.attached ? { process: agent.process } : { agent: agent.ref });
+    let held: Caller = { machine: m };
+    try {
+      held = identify(this.deps.sessions, m, agent.attached ? { process: agent.process } : { agent: agent.ref });
+    } catch (e) {
+      if (e.code !== 'process_not_found') throw e;
+    }
     const ask = this.deps.asks.holds(held) ? await this.deps.asks.described(held.session!) : undefined;
     if (ask) return { id: ask.id, ...base, topic: { title: ask.title, chat: '后台', topicId: ask.id, task: ask.task } };
     const topic = this.deps.topics.topicOf(held);

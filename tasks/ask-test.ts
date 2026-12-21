@@ -356,6 +356,7 @@ test('norn task ask refuses, with a reason the agent can act on and nothing left
   const f = await askFixture();
   try {
     const held = f.store.data.topics.length;
+    f.rt.unowned.add('w9');
     await assert.rejects(f.ask({ agent: 'w9' }), {
       message: '这个 Agent 不属于 Bridge 的任何会话：norn task 要由会话里的 Agent 运行',
     });
@@ -584,6 +585,7 @@ test('norn task ask --topic refuses a caller in a group topic that did not ask, 
     );
     await assert.rejects(f.again({ topic: f.t.id }), /群聊的话题里的 Agent 不能用 ask --topic 向没问过的话题发消息/);
     await assert.rejects(f.again({ topic: 'nope' }), /没有这个话题/);
+    f.rt.unowned.add('w9');
     await assert.rejects(f.again({ agent: 'w9', topic: b.id }), {
       message: '这个 Agent 不属于 Bridge 的任何会话：norn task 要由会话里的 Agent 运行',
     });

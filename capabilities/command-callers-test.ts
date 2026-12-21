@@ -151,7 +151,7 @@ async function world() {
     asks: f.asks,
   });
   // The registry of the commands, as server.ts builds it.
-  const commands = fixtureCommands(new Commands({ sessions: f.sessions }), f.sessions);
+  const commands = fixtureCommands(new Commands({ sessions: f.sessions }), f.sessions, (_, ref) => ref === 'w9:p9');
   for (const module of [
     agentTasks,
     agentHistory,

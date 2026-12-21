@@ -65,6 +65,7 @@ test("norn task end refuses an unknown operation, a bad outcome or reason, a pan
     await assert.rejects(api.run(f.m, 'end', { ...endAsk, outcome: 'done' }), /结果无效/);
     for (const reason of [undefined, '  ', 7])
       await assert.rejects(api.run(f.m, 'end', { ...endAsk, reason }), /需要说明原因/);
+    f.rt.unowned.add('w9:p9');
     await assert.rejects(api.run(f.m, 'end', { ...endAsk, agent: 'w9:p9' }), /这个 Agent 不属于 Bridge 的任何会话/);
     await stuckDelivery(f);
     await assert.rejects(api.run(f.m, 'end', endAsk), /还有草稿在等所有者确认/);

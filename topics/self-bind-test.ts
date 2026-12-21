@@ -117,6 +117,7 @@ test('norn task bind refuses with a reason the agent can act on, and changes not
     await assert.rejects(f.api.run(f.m, 'bind', null), /请求内容无效/);
     await assert.rejects(f.bind({ agent: 'a1' }), /已经属于一个飞书话题.*不用再绑定/);
     await assert.rejects(f.bind({ agent: 'w2:p3' }), /不是能绑定的 Agent/);
+    f.rt.unowned.add('w9:p9');
     await assert.rejects(f.bind({ agent: 'w9:p9' }), /不是能绑定的 Agent/);
     f.m.enabled = false;
     await assert.rejects(f.bind({}), /Bridge 已断开机器 machine-b/);

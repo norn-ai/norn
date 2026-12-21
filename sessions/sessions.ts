@@ -750,7 +750,7 @@ export class Sessions {
 
   caller(machine: string, process: string): SessionCaller {
     const s = this.#store.sessionByProcess(machine, process);
-    if (!s) throw Error('Agent 进程已失效');
+    if (!s) throw coded('process_not_found', 'Agent 进程已失效');
     return { session: s.id, labels: s.spec.labels ?? {} };
   }
   cursor(machine: string) {

@@ -127,6 +127,7 @@ export async function serve(
   socket: string,
   peer: () => Peer<ControlApi> | null,
   resolve?: (locator: Locator) => Promise<import('./link.ts').Identity>,
+  resolveMs = 5000,
 ) {
   const answer = (res: http.ServerResponse, code: number, data: unknown) => {
     res.writeHead(code, { 'content-type': 'application/json; charset=utf-8' });
@@ -170,9 +171,20 @@ export async function serve(
           (locator.ref !== undefined && (typeof locator.ref !== 'string' || !locator.ref))
         )
           throw Error('调用方定位信息无效');
-        caller = await resolve(locator);
-        if ('reason' in caller && (!locator.optional || locator.ref || Object.keys(locator.env).length))
-          throw Error(caller.reason);
+        const optional =
+          method === 'tasks' && (op === 'agents' || op === 'history') && !locator.ref && locator.optional === true;
+        let timer: NodeJS.Timeout | undefined;
+        try {
+          caller = await Promise.race([
+            resolve({ env: locator.env, ref: locator.ref, optional }),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(Error('识别调用方超时')), resolveMs);
+            }),
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
+        if ('reason' in caller && !optional) throw Error(caller.reason);
       }
       answer(
         res,
@@ -480,11 +492,11 @@ export async function main(argv: string[], env = process.env) {
   await serve(
     socket,
     () => peer(),
-    ({ env, ref }) => {
+    ({ env, ref, optional }) => {
       const fields = Object.fromEntries(
         runtime.fields.filter((k) => typeof env[k] === 'string').map((k) => [k, env[k]]),
       );
-      return local().caller(fields, ref);
+      return local().caller(fields, ref, optional);
     },
   ).catch((e) =>
     log(

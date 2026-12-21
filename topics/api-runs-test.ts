@@ -319,8 +319,10 @@ test('a run whose agent a commit misses keeps running while a fresh list cannot 
     f.rt.on.list = () => {
       throw coded('timed_out', '连接超时');
     };
+    await assert.rejects(f.rt.processes(f.m), /连接超时/);
     await f.commit([]);
     assert.equal(f.runs.get(id).state, 'running');
+    assert.equal((await f.rt.processes(f.m)).agents.length, 1);
     await f.commit([]);
     assert.equal(f.runs.get(id).state, 'running');
     f.rt.agents = [];

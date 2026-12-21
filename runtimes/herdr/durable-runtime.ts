@@ -981,22 +981,31 @@ export class DurableRuntime implements AgentRuntime {
       .prepare('update confirmation set seq=? where seq<?')
       .run(Number(after.split(':')[1]), Number(after.split(':')[1]));
   }
-  caller(env: NodeJS.ProcessEnv, ref?: string) {
-    return this.#run(async () => {
-      const pane = ref ?? env.HERDR_PANE_ID;
-      if (!pane) return { reason: '没有在 Herdr 的 pane 里运行（没有 HERDR_PANE_ID）' };
-      if (!ref && (env.HERDR_SESSION || 'default') !== this.#options.session)
-        throw failure('invalid_params', 'Herdr session 不匹配');
-      const matches = (await this.#snapshot()).agents.filter((a) => a.pane_id === pane);
-      const rows = this.store.records().filter((p) => p.ref === pane && p.state !== 'exited');
-      if (matches.length !== 1 || rows.length > 1) throw failure('invalid_params', 'Agent 已失效或映射冲突');
-      const a = matches[0],
-        p = rows[0];
-      if (!p && !a.remote_answers) return { agent: selector(a) };
-      if (!p || p.state !== 'live' || p.ending || p.cleanup || !a.remote_answers || !same(p, a))
-        throw failure('invalid_params', 'Agent 实例已更换、认领冲突或正在接管');
-      return { process: p.process };
-    });
+  // Snapshot reads must not wait behind a slow launch. Recheck durable claims after the socket round trip.
+  async caller(env: NodeJS.ProcessEnv, ref?: string, optional = false) {
+    const pane = ref ?? env.HERDR_PANE_ID;
+    if (!pane) return { reason: '没有在 Herdr 的 pane 里运行（没有 HERDR_PANE_ID）' };
+    if (!ref && (env.HERDR_SESSION || 'default') !== this.#options.session) {
+      if (optional) return { reason: 'Herdr session 不匹配' };
+      throw failure('invalid_params', 'Herdr session 不匹配');
+    }
+    if (this.#stopped) throw unreachable('runtime stopped');
+    const snapshot = await this.#snapshot();
+    if (this.#stopped) throw unreachable('runtime stopped');
+    this.store.check();
+    const matches = snapshot.agents.filter((a) => a.pane_id === pane);
+    const rows = this.store
+      .records()
+      .filter((p) => p.ref === pane || (p.terminal === matches[0]?.terminal_id && !!p.terminal));
+    if (!matches.length && !rows.length && optional && !ref && snapshot.panes.some((p) => p.pane_id === pane))
+      return { reason: '普通终端' };
+    if (matches.length !== 1 || rows.length > 1) throw failure('invalid_params', 'Agent 已失效或映射冲突');
+    const a = matches[0],
+      p = rows[0];
+    if (!p && !a.remote_answers) return { agent: selector(a) };
+    if (!p || p.state !== 'live' || p.ending || p.cleanup || !a.remote_answers || !same(p, a))
+      throw failure('invalid_params', 'Agent 实例已更换、认领冲突或正在接管');
+    return { process: p.process };
   }
   async latestReply(ref: string) {
     return this.#run(async () => {

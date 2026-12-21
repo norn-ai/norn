@@ -922,3 +922,59 @@ test('without BRIDGE_CLIENT_SOCKET the client and norn schedule find the socket 
     removeDir(dir);
   }
 });
+
+test('socket rejects missing or failed locators and never trusts a supplied caller', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'loc-')),
+    socket = path.join(dir, 's');
+  const sent: any[] = [];
+  const peer = {
+    call: async (_: string, p: any) => {
+      sent.push(p);
+      return true;
+    },
+  } as unknown as Peer<ControlApi>;
+  const server = await serve(
+    socket,
+    () => peer,
+    async ({ ref, env }) => {
+      if (ref === 'error') throw Error('resolve failed');
+      if (ref === 'hang') return new Promise(() => {});
+      if (env.HERDR_PANE_ID === 'shell') return { reason: 'shell' };
+      return { process: 'real' };
+    },
+    40,
+  );
+  t.after(() => {
+    server.close();
+    removeDir(dir);
+  });
+  const send = (op: string, loc?: object) =>
+    new Promise<any>((resolve, reject) => {
+      const req = http.request(
+        {
+          socketPath: socket,
+          method: 'POST',
+          path: '/tasks/' + op,
+          headers: loc ? { 'x-norn-locator': Buffer.from(JSON.stringify(loc)).toString('base64') } : {},
+          agent: false,
+        },
+        (res) => {
+          let body = '';
+          res.on('data', (d) => (body += d));
+          res.on('end', () => resolve(JSON.parse(body)));
+        },
+      );
+      req.on('error', reject);
+      req.end(JSON.stringify({ caller: { process: 'forged' }, process: 'forged' }));
+    });
+  assert.match((await send('agents')).error, /缺少调用方/);
+  assert.match((await send('history', { ref: 'error', env: {}, optional: true })).error, /resolve failed/);
+  assert.match((await send('agents', { env: [] })).error, /无效/);
+  assert.match((await send('bind', { env: { HERDR_PANE_ID: 'shell' }, optional: true })).error, /shell/);
+  assert.equal(sent.length, 0);
+  await send('agents', { env: {}, caller: { process: 'forged' } });
+  assert.deepEqual(sent[0].caller, { process: 'real' });
+  assert.equal(await send('history', { env: { HERDR_PANE_ID: 'shell' }, optional: true }), true);
+  assert.match((await send('agents', { ref: 'hang', env: {}, optional: true })).error, /超时/);
+  assert.equal(sent.length, 2);
+});

@@ -91,7 +91,7 @@ export const reply = (seq: number, id = 'message') =>
 export const end = (seq: number) =>
   fact(seq, { type: 'turn.ended', reason: 'completed', evidence: 'task_complete', final: reply(1).source_id });
 type Json = any;
-export async function journalServer(env: NodeJS.ProcessEnv) {
+export async function journalServer(env: NodeJS.ProcessEnv, session = 'default') {
   const waits = new Map<string, () => void>();
   class Pages extends Map<string, Json[]> {
     override set(log: string, page: Json[]) {
@@ -256,7 +256,7 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
     return { result: { type: 'ok' } };
   }
   const first = new Map<string, number>();
-  const api = await fakeHerdrApi(herdrSocket('default', env), {
+  const api = await fakeHerdrApi(herdrSocket(session, env), {
     answer: async ({ method, params }, connection) => {
       if (server !== state.info.server_instance) {
         server = state.info.server_instance;

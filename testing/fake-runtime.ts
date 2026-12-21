@@ -83,6 +83,7 @@ const after = (list: { seq: number }[], seq: number | undefined) => list.filter(
 export function fakeRuntimes() {
   const fake = {
     agents: [] as ListedAgent[],
+    unowned: new Set<string>(),
     replies: {} as FakeHost['replies'],
     toolCalls: {} as FakeHost['toolCalls'],
     requests: {} as FakeHost['requests'],

@@ -601,7 +601,7 @@ test("the server lists the agents of each machine through the runtime of its cli
       {
         status: 1,
         stdout: '',
-        stderr: 'norn schedule: 这个 Agent 在 Herdr session other 里，这台机器的 Bridge 客户端用的是 session default\n',
+        stderr: 'norn schedule: Herdr session 不匹配\n',
       },
     );
     const removed = await fetch(`http://127.0.0.1:${port}/api/bindings/remove`, {
@@ -611,7 +611,7 @@ test("the server lists the agents of each machine through the runtime of its cli
     });
     assert.equal(removed.status, 200);
     // The claim that the takeover made on the agent before the stop is released with the topic.
-    const claims = () => commands().filter((c) => c.startsWith('detach '));
+    const claims = () => commands().filter((c) => /^(attach|detach) /.test(c));
     await until(() => claims().length > 0, 'the claim on the agent is released');
     assert.deepEqual(claims(), ['detach w1:p1']);
     assert.deepEqual((await api('state')).topics, []);

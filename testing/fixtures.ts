@@ -1084,7 +1084,7 @@ export function refOf(f: TopicFixture, t: Topic) {
 // its background asks when it has them, add for their own sessions. sessions is where the registry finds who holds an agent, the session
 // layer of f unless a test makes it up.
 export function commandsOf(
-  f: { sessions: Pick<Sessions, 'caller'>; topics: Topics; asks?: Asks },
+  f: { sessions: Pick<Sessions, 'caller'>; topics: Topics; asks?: Asks; rt?: FakeRuntimes },
   modules: { register(commands: Commands): void }[],
   sessions: Pick<Sessions, 'caller'> = { caller: (machine, ref) => f.sessions.caller(machine, ref) },
 ) {
@@ -1092,7 +1092,14 @@ export function commandsOf(
   for (const module of modules) module.register(commands);
   f.topics.register(commands);
   f.asks?.register(commands);
-  return fixtureCommands(commands, sessions);
+  return fixtureCommands(
+    commands,
+    sessions,
+    (id, ref) =>
+      !!f.rt &&
+      !f.rt.owns(id, ref) &&
+      (f.rt.unowned.has(ref) || (f.rt.hosts[id] ?? f.rt).agents.some((a) => a.ref === ref && !a.claimed)),
+  );
 }
 // The AgentHistory of fixture f (see norn task agents and history): it lists the agents of the fake runtime, the runs of automation tasks are
 // those of f.schedules and the background asks those of f.asks (none without them), every machine that the runtime reaches is online, and
@@ -1876,19 +1883,14 @@ export async function adoptedSession(
 export function fixtureCommands(
   commands: Commands,
   sessions: { caller: (machine: string, process: string) => unknown },
+  unowned: (machine: string, agent: string) => boolean = () => false,
 ) {
   const run = commands.run.bind(commands);
   commands.run = async (m, kind, op, request) => {
     if (!request || typeof request !== 'object' || !('agent' in request)) return run(m, kind, op, request);
     const { agent, ...body } = request;
     if (typeof agent !== 'string' || !agent) return run(m, kind, op, body);
-    let managed = false;
-    try {
-      managed = 'session' in (sessions.caller(m.id, agent) as object);
-    } catch (e) {
-      if (!e.message.includes('失效')) throw e;
-    }
-    return run(m, kind, op, body, managed ? { process: agent } : { agent });
+    return run(m, kind, op, body, unowned(m.id, agent) ? { agent } : { process: agent });
   };
   return commands;
 }

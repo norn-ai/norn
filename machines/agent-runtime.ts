@@ -235,7 +235,7 @@ export type LocalRuntime = AgentRuntime & {
   processes(): Promise<ProcessInfo[]>;
   head(): string;
   acknowledge(after: string): void;
-  caller(env: NodeJS.ProcessEnv, ref?: string): Promise<import('./link.ts').Identity>;
+  caller(env: NodeJS.ProcessEnv, ref?: string, optional?: boolean): Promise<import('./link.ts').Identity>;
   latestReply(ref: string): Promise<{ text: string; truncated: boolean } | null>;
   stop(): Promise<void>;
 };

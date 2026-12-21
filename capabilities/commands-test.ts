@@ -21,7 +21,7 @@ const sessions = {
 
 // A registry with one command of each need, each answering with the caller it was given.
 function registry() {
-  const commands = fixtureCommands(new Commands({ sessions }), sessions);
+  const commands = fixtureCommands(new Commands({ sessions }), sessions, (_, ref) => ref === 'w9:p9');
   const answer = (caller: Caller) => ({
     agent: caller.agent ?? caller.process ?? null,
     session: caller.session ?? null,
@@ -82,7 +82,7 @@ test('a command that needs nothing runs without the reference of an agent, also 
 });
 
 test('a guard that a plugin adds to a command refuses it with the guard’s text before the command runs; a guard that finds nothing to refuse lets it run', async () => {
-  const commands = fixtureCommands(new Commands({ sessions }), sessions);
+  const commands = fixtureCommands(new Commands({ sessions }), sessions, (_, ref) => ref === 'w9:p9');
   const ran: string[] = [];
   commands.register('messages', 'send', {
     needs: 'session',
@@ -101,7 +101,7 @@ test('a guard that a plugin adds to a command refuses it with the guard’s text
   );
   assert.deepEqual(ran, []);
 
-  const open = fixtureCommands(new Commands({ sessions }), sessions);
+  const open = fixtureCommands(new Commands({ sessions }), sessions, (_, ref) => ref === 'w9:p9');
   open.register('messages', 'send', {
     needs: 'session',
     words: 'norn message',

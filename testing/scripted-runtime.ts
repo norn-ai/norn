@@ -40,6 +40,11 @@ export default function scripted({
       };
       const watcher = managed ? fs.watch(events, commit) : undefined;
       if (managed) commit();
+      const attach = log.attach.bind(log);
+      log.attach = async (ref, id) => {
+        fs.appendFileSync(calls, 'attach ' + ref + '\n');
+        return attach(ref, id);
+      };
       const deliver = log.deliver.bind(log);
       log.deliver = async (process, input, options) => {
         fs.appendFileSync(calls, 'deliver ' + process + ' ' + input.id + ' ' + JSON.stringify(input.text) + '\n');
@@ -63,12 +68,7 @@ export default function scripted({
         latestReply: async () => null,
         stop: async () => watcher?.close(),
         caller: async (env: NodeJS.ProcessEnv, ref?: string) => {
-          if (env.HERDR_SESSION)
-            throw Error(
-              '这个 Agent 在 Herdr session ' +
-                env.HERDR_SESSION +
-                ' 里，这台机器的 Bridge 客户端用的是 session default',
-            );
+          if (env.HERDR_SESSION) throw Error('Herdr session 不匹配');
           const agent = ref ?? env.HERDR_PANE_ID;
           return managed && agent === primary ? { process: agent } : { agent };
         },

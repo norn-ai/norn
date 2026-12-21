@@ -506,3 +506,13 @@ test('superseded delivery and stopped recovery cannot pause the current generati
   await s.settled();
   assert.equal(calls.length, 1);
 });
+
+import { fixtureCommands } from '../testing/fixtures.ts';
+test('stale process identities cannot become unowned or anonymous even for reads', async () => {
+  const s = new Sessions({ database: ':memory:', runtime: () => new FakeAgentRuntime() });
+  const c = new Commands({ sessions: s });
+  c.register('tasks', 'agents', { needs: 'machine', words: 'norn task', run: () => true });
+  await assert.rejects(c.run(machine, 'tasks', 'agents', {}, { process: 'gone' }), /失效/);
+  await assert.rejects(fixtureCommands(c, s).run(machine, 'tasks', 'agents', { agent: 'gone' }), /失效/);
+  await s.stop();
+});

@@ -15,17 +15,17 @@ import { continuation, statusFact, agent, journalServer, reply, end, fact, progr
 import { DurableRuntime } from './durable-runtime.ts';
 import { databasePath } from './runtime-store.ts';
 
-async function setup(t: test.TestContext, automatic = false, changed?: (error?: string) => void) {
+async function setup(t: test.TestContext, automatic = false, changed?: (error?: string) => void, session = 'default') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'events-'));
   const env = { HOME: root, XDG_CONFIG_HOME: root, CLAUDE_CONFIG_DIR: root };
-  const { state, api } = await journalServer(env);
+  const { state, api } = await journalServer(env, session);
   const logs: string[] = [];
   const options = {
     root,
     env,
     address: 'https://example.org',
     machine: 'm',
-    session: 'default',
+    session,
     automatic,
     changed,
     log: (line: string) => logs.push(line),
@@ -1817,4 +1817,30 @@ test('link 23 sends managed operations through instance-conditional control and 
     f.api.requests.some((r) => controls.some((c) => c.operation === r.method)),
     false,
   );
+});
+
+test('caller checks a live pane outside the launch queue and distinguishes ordinary shells', async (t) => {
+  const f = await setup(t, false, undefined, 'work');
+  const a = agent(1);
+  f.state.agents.push(a);
+  assert.match(((await f.runtime.caller({})) as { reason: string }).reason, /HERDR_PANE_ID/);
+
+  assert.deepEqual(await f.runtime.caller({ HERDR_SESSION: 'work', HERDR_PANE_ID: a.pane_id }), {
+    agent: await select(f.runtime, a.pane_id),
+  });
+  f.state.after = (m, r) => {
+    if (m === 'session.snapshot') r.result.snapshot.panes = [{ pane_id: 'shell' }];
+  };
+  assert.ok('reason' in (await f.runtime.caller({ HERDR_SESSION: 'work', HERDR_PANE_ID: 'shell' }, undefined, true)));
+  assert.ok('reason' in (await f.runtime.caller({ HERDR_SESSION: 'other', HERDR_PANE_ID: 'shell' }, undefined, true)));
+  await assert.rejects(f.runtime.caller({}, 'gone', true), /失效/);
+  await assert.rejects(f.runtime.caller({}, 'shell'), /失效/);
+
+  const pending = f.runtime.start(f.spec, 'slow');
+  const order: string[] = [];
+  const launched = pending.then(() => order.push('launch'));
+  await f.runtime.caller({}, a.pane_id);
+  order.push('caller');
+  await launched;
+  assert.deepEqual(order, ['caller', 'launch']);
 });

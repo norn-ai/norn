@@ -861,7 +861,7 @@ function agentFixture() {
     asks: { placeOf: () => undefined },
   });
   // Registered as server.ts registers it: run(op, body) is a request of norn knowledge that the client of the machine passed on.
-  const commands = fixtureCommands(new Commands({ sessions }), sessions);
+  const commands = fixtureCommands(new Commands({ sessions }), sessions, (_, ref) => ref === 'pane-unknown');
   handler.register(commands);
   const run = (op: string, body: unknown) => commands.run(machine, 'knowledge', op, body);
 
@@ -1452,7 +1452,7 @@ test('AgentKnowledge over the real topics and schedules and the owner lookup of 
     await knowledge('bases', { agent: closedRef });
     await f.sessions.close(closedTopic.session!);
     await f.settle();
-    await assert.rejects(() => knowledge('bases', { agent: closedRef }), /这个 Agent 不属于 Bridge 的任何会话/);
+    await assert.rejects(() => knowledge('bases', { agent: closedRef }), /Agent 进程已失效/);
     assert.equal(closedTopic.state, 'closed');
 
     // 2. Two runs of schedules start together, one of cron and one more.
