@@ -241,9 +241,9 @@ export class DurableRuntime implements AgentRuntime {
       { id, method, params },
       method === 'agent.start_in_new_workspace' ? launchTimeout : signal ? 37000 : 12000,
       signal,
-    ).catch(() => {
+    ).catch((error) => {
       if (!signal?.aborted) this.#disconnected = true;
-      throw unreachable(method);
+      throw Object.assign(unreachable(method), { notSent: error.notSent === true });
     });
     if (!isRecord(response) || response.id !== id) throw unreachable(method);
     if (isRecord(response.error)) {
@@ -1041,6 +1041,10 @@ export class DurableRuntime implements AgentRuntime {
           throw Error('uncertain');
       } catch (e) {
         if (e.code === 'process_not_found') return { delivered: false, reason: 'gone' };
+        if (e.notSent) {
+          this.#rejectPrompt(p, request);
+          throw e;
+        }
         const known = new Map<string, 'waiting' | 'busy' | 'gone'>([
           ['agent_blocked', 'waiting'],
           ['agent_not_ready', 'busy'],

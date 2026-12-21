@@ -3333,3 +3333,26 @@ test('an unverified stream still retries the final ack on a binding change', asy
   assert.equal(f.state.acks.get(log), 1);
   assert.equal(f.runtime.store.read().filter((e) => e.type === 'exited').length, 1);
 });
+for (const fault of ['missing', 'refused'])
+  test('handoff before connect ' + fault + ' releases the prompt across restart', async (t) => {
+    const f = await setup(t);
+    const { process } = await f.runtime.start(f.spec, 'op');
+    const socket = f.api.socket;
+    f.state.after = (method) => {
+      if (method === 'agent.events.open') {
+        fs.renameSync(socket, socket + '.old');
+        if (fault === 'refused') fs.writeFileSync(socket, '');
+      }
+    };
+    try {
+      await assert.rejects(f.runtime.deliver(process, input), { code: 'runtime_unreachable' });
+    } finally {
+      f.state.after = () => undefined;
+      fs.renameSync(socket + '.old', socket);
+    }
+    assert.equal(f.runtime.store.db.prepare('select status from deliveries').get(), undefined);
+    assert.equal(f.runtime.store.get('process', process)?.pending?.length, 0);
+    await f.restart();
+    assert.deepEqual(await f.runtime.deliver(process, input), { delivered: true });
+    assert.equal(f.state.inputs.length, 1);
+  });

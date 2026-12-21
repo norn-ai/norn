@@ -546,6 +546,12 @@ const checks = [
   [fake, '!unverified.has(log) &&', '', 'handoff background reader'],
   [journal, '  delete p.pending;\n  delete p.unverified;', '  delete p.pending;', 'an unverified stream still'],
   [journal, " || (e.type === 'exited' && !inputs.length)", '', 'an unverified stream still'],
+  // Only a failure before the first write releases a transport reservation.
+  ['relay.ts', 'writeStarted = true;', '', 'lost prompt after typing'],
+  ['relay.ts', 'notSent: !writeStarted', 'notSent: false', 'handoff before connect refused'],
+  [runtime, 'error.notSent === true', 'false', 'handoff before connect missing'],
+  [runtime, 'if (e.notSent)', 'if(false)', 'handoff before connect refused'],
+  [runtime, 'this.#rejectPrompt(p, request);\n          throw e;', 'throw e;', 'handoff before connect missing'],
   // 10. Preserve the production boundary.
   ['../../machines/link.ts', 'export const protocol = 22', 'export const protocol = 23', 'link 22'],
   // Check the peer used for fault injection against the socket contract.
