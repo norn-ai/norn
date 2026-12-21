@@ -985,8 +985,10 @@ test('reader ownership survives a completed page and only matching cancellation 
   const before = [done, rejected];
   abort.abort();
   await settle();
+  const released = done;
+  await api.cancelEvents({ reader: 'owner' });
   assert.deepEqual(before, [false, true]);
-  assert.equal(done, true);
+  assert.equal(released, true);
   await Promise.all([wait, concurrent]);
 });
 test('a replaced session reader cannot apply a late event', async () => {
@@ -1038,4 +1040,33 @@ test('superseded starts and replacements cannot pause a new connection', async (
     assert.equal(s.paused('m'), false);
     await s.stop();
   }
+});
+
+test('a paused journal retries for a current input even without a queued successor', async (t) => {
+  let now = 0;
+  const r = new FakeAgentRuntime(),
+    s = new Sessions({ database: ':memory:', runtime: () => r, now: () => now });
+  t.after(() => s.stop());
+  const { session } = await s.open(spec);
+  await s.send(session, { id: 'in', text: 'work' });
+  await s.settled();
+  r.emit('p1', { type: 'journal', status: 'paused', reason: 'invalid_record' });
+  await s.settled();
+  assert.equal(r.retries.length, 1);
+  now += 10000;
+  await s.tick();
+  await s.settled();
+  assert.equal(r.retries.length, 2);
+});
+test('no delivery record may be inferred from an unknown process error', async (t) => {
+  const r = new FakeAgentRuntime(),
+    s = new Sessions({ database: ':memory:', runtime: () => r });
+  t.after(() => s.stop());
+  const { session } = await s.open(spec);
+  r.deliverAnswers.push(Object.assign(Error('unknown'), { code: 'process_not_found' }));
+  await s.send(session, { id: 'one', text: 'one' });
+  await s.settled();
+  await s.tick();
+  await s.settled();
+  assert.deepEqual(r.typed, []);
 });

@@ -1649,11 +1649,11 @@ export class Sessions {
         return false;
       }
       if (e.code === 'process_not_found') {
-        if (!s.process) return false;
-        this.#queueAgain(s.id, delivery);
+        // Only an explicit gone result excludes a prior delivery. A missing registration cannot prove that.
         this.#change(() => {
           const lost = this.#session(s.id);
-          this.#gone(lost);
+          this.#fail(lost, this.#delivering(s.id, delivery), lost.process ? 'not_delivered' : 'exited');
+          if (lost.process === target) this.#gone(lost);
           this.#store.saveSession(lost);
         });
         return true;
