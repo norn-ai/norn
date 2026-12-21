@@ -81,6 +81,15 @@ export type FakeHook = (params: Params, run: (params: Params) => Promise<unknown
 const coded = (code: string, message: string) => Object.assign(Error(message), { code });
 const after = (list: { seq: number }[], seq: number | undefined) => list.filter((x) => x.seq > (seq ?? 0));
 
+function mapped<A extends unknown[], T>(method: string, call: (...args: A) => Promise<T>) {
+  return async (...args: A) => {
+    try {
+      return await call(...args);
+    } catch (e) {
+      throw runtimeFailure(method, e);
+    }
+  };
+}
 export function fakeRuntimes() {
   const fake = {
     agents: [] as ListedAgent[],
@@ -105,15 +114,15 @@ export function fakeRuntimes() {
     owns: (id: string, ref: string) => source(id).tracked.has(ref),
     of: (id: string) => source(id).runtime,
     commit: async (m: Machine, agents?: ListedAgent[]) => source(m.id).commit(agents),
-    processes: async (m: Machine) => {
+    processes: mapped('processes', async (m: Machine) => {
       const a = await terminal(m.id).list();
       return { agents: a.map(info), head: source(m.id).log.head() };
-    },
-    latestReply: async (m: Machine, ref: string) => {
+    }),
+    latestReply: mapped('latestReply', async (m: Machine, ref: string) => {
       const a = host(m.id).agents.find((x) => x.ref === ref);
       if (!a?.replySeq) return null;
       return (await terminal(m.id).replies({ agent: ref, after: a.replySeq - 1 })).at(-1) ?? null;
-    },
+    }),
     info,
   };
 
@@ -202,7 +211,7 @@ export function fakeRuntimes() {
     } as Terminal;
   }
 
-  function host(id: string) {
+  function host(id: string): FakeHost {
     return fake.hosts[id] ?? fake;
   }
   function info(a: ListedAgent): ProcessInfo {
@@ -430,7 +439,25 @@ export function fakeRuntimes() {
         }
       }
     }
-    return { runtime, log, commit, tracked };
+    const guarded: AgentRuntime = {
+      start: mapped('start', runtime.start),
+      attach: mapped('attach', runtime.attach),
+      deliver: runtime.deliver,
+      close: mapped('close', runtime.close),
+      detach: mapped('detach', runtime.detach),
+      interrupt: mapped('interrupt', runtime.interrupt),
+      answer: mapped('answer', runtime.answer),
+      retry: mapped('retry', runtime.retry),
+      cancel: mapped('cancel', runtime.cancel),
+      async *events(after, options) {
+        try {
+          yield* runtime.events(after, options);
+        } catch (e) {
+          throw runtimeFailure('runtimeEvents', e);
+        }
+      },
+    };
+    return { runtime: guarded, log, commit, tracked };
   }
   return fake;
 }

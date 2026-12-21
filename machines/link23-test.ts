@@ -930,3 +930,20 @@ test('the backend test watchdog kills a file with a blocked event loop', (t) => 
   assert.equal(result.status, 1);
   assert.match(result.stdout + result.stderr, /test file exceeded 400 ms/);
 });
+import { fakeRuntimes } from '../testing/fake-runtime.ts';
+test('fixture operations use the production offline mapping', async () => {
+  const f = fakeRuntimes(),
+    r = f.of('m');
+  f.down = Object.assign(Error('lost'), { code: 'client_offline' });
+  for (const call of [
+    () => r.start(spec.agent.start, 'op'),
+    () => r.attach('a', 'take'),
+    () => r.close('a'),
+    () => r.detach('a'),
+    () => r.interrupt('a'),
+    () => r.answer('a', '1', { decision: 'allow' }),
+    () => f.processes(machine),
+  ]) {
+    await assert.rejects(call, { code: 'machine_offline', notSent: true });
+  }
+});
