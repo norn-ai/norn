@@ -1000,3 +1000,40 @@ test('the picker accepts a title countdown on the same instance', async () => {
     f.close();
   }
 });
+
+test('the picker keeps the preview reference on title and reply changes and publishes intervening replies in order', async (t) => {
+  const f = await adopting();
+  t.after(() => f.close());
+  const list = f.rt.processes;
+  let changed = false;
+  f.rt.processes = async (m) => {
+    const result = await list(m);
+    for (const a of result.agents)
+      if (!a.attached && a.ref === claudeChoice.agent) {
+        a.instance = 'stable';
+        if (changed) {
+          a.title = 'TTL 3';
+          a.ref = 'newer';
+        }
+      }
+    return result;
+  };
+  await f.send({ messageId: 'pick', content: '/adopt' });
+  await f.settle();
+  changed = true;
+  f.replies.length = 0;
+  const runtime = f.rt.of('m'),
+    attach = runtime.attach.bind(runtime);
+  runtime.attach = async (ref, id) => {
+    const p = await attach(ref, id);
+    for (const text of ['third', 'fourth']) f.rt.log('m').emit(p.process, { type: 'reply', text });
+    return p;
+  };
+  f.pick(f.topic('pick')!.adopted!.picker!, { ...claudeChoice, instance: 'stable' });
+  await f.settled();
+  assert.equal(f.topic('pick')!.state, 'open');
+  assert.deepEqual(
+    f.replies.slice(1).map((r) => r[3]),
+    [replyOf('\n改好了。\n\n- 修复了登录', '改好了。 - 修复了登录'), replyOf('third'), replyOf('fourth')],
+  );
+});
