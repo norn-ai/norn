@@ -12,7 +12,7 @@ import type { KeptNotice } from './storage.ts';
 //
 // The network is the machines that Bridge uses (enabled) and whose client is in; a machine outside it can neither be reached nor reach
 // others. Requests are never queued: one for a machine outside the network is refused at once. Notices are kept: one that cannot be
-// delivered now waits in the state file, also across a restart of the control plane, until the machine's Herdr answers a poll again (see
+// delivered now waits in the state file, also across a restart of the control plane, until the machine reconnects or a scheduled retry succeeds (see
 // flush), and is dropped after a day. Delivery is at least once: a notice whose delivery was cut off after Herdr took it goes again, and
 // the calling agent may get it twice.
 

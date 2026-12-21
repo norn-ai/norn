@@ -223,8 +223,6 @@ export class TopicEvents {
   // was given to it waits for the next start: the thread hears it once. Only the resident opens a session that waits on a start that failed
   // (see SessionSpec.startRetryAfter), which it tells in its own way.
   async #stuck(t: Topic, reason: StuckReason) {
-    if (this.#store.residents.has(t.id)) return this.#topics.residentSessions.stuck(t, reason);
-    if (reason === 'start_failed') return;
     if (reason === 'journal_gap' || reason === 'journal_paused' || reason === 'kind_unavailable') {
       const message = {
         journal_gap: '事件流有缺口',
@@ -233,6 +231,8 @@ export class TopicEvents {
       }[reason];
       return this.#topics.notify(t, message + '，输入已保留，恢复后继续处理。');
     }
+    if (this.#store.residents.has(t.id)) return this.#topics.residentSessions.stuck(t, reason);
+    if (reason === 'start_failed') return;
     if (reason === 'terminal') {
       await this.#topics.notify(t, stuckLine(t));
       return this.#topics.cot.waiting(t, true);
