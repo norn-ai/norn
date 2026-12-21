@@ -38,6 +38,7 @@ function apply(
   id: SourceId,
   e: Record<string, unknown>,
   waiting: AgentRequest[],
+  gap: unknown,
 ) {
   requireFact(
     p.state === 'live' && (e.session_id === p.session || (!p.session && e.type === 'exited' && !e.session_id)),
@@ -48,7 +49,18 @@ function apply(
     committedAt: seq(e.committed_at_ms) ? e.committed_at_ms : null,
   };
   if (e.type === 'exited') {
-    requireFact(e.drain_complete === true && e.gap_from_byte == null, 'journal_gap');
+    requireFact(typeof e.drain_complete === 'boolean');
+    const offset = e.gap_from_byte ?? gap;
+    if (!e.drain_complete || offset != null) {
+      requireFact(offset == null || seq(offset));
+      store.append(p, {
+        type: 'journal',
+        status: 'gap',
+        reason: 'incomplete_exit',
+        ...(seq(offset) && { gapFromByte: offset }),
+        ...times,
+      });
+    }
     exit(store, p, p.cleanup, times);
     return;
   }
@@ -188,13 +200,8 @@ export function commitPage(
       (events.length || through === last_seq),
     'journal_gap',
   );
-  requireFact(page.paused !== 'history_conflict', 'history_conflict');
-  requireFact(
-    page.gap_from_byte == null &&
-      (!page.paused || page.paused === 'awaiting_records' || page.paused === 'awaiting_metadata'),
-    'journal_gap',
-  );
-  if (events.length)
+  const isolated = page.paused === 'waiting_for_clean_turn';
+  if (events.length || isolated !== !!p.isolated)
     store.tx(() => {
       for (const item of events) {
         requireFact(isRecord(item) && item.seq === p.position + 1, 'journal_gap');
@@ -203,7 +210,23 @@ export function commitPage(
         if (!p.session && named(item.event.session_id)) bindSession(store, p, item.event.session_id);
         p.position++;
         if (store.remember(log_id, p.position, item.source_id, item.event))
-          apply(store, p, item.source_id, item.event, waiting);
+          apply(store, p, item.source_id, item.event, waiting, page.gap_from_byte);
+      }
+      // The source quarantines an incomplete turn. Its next input starts
+      // a clean turn, even if the earlier turn never produced an end record.
+      if (through === last_seq && p.state === 'live') {
+        if (isolated && !p.isolated) {
+          store.append(p, {
+            type: 'journal',
+            status: 'gap',
+            reason: 'waiting_for_clean_turn',
+            turnId: p.turn?.id,
+            deliveries: p.turn ? [...(p.turn.input ? [p.turn.input] : []), ...p.turn.joined] : [],
+          });
+          delete p.turn;
+          for (const request of p.requests) withdraw(store, p, request);
+        }
+        p.isolated = isolated;
       }
       store.save(p);
     });

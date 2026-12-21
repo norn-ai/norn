@@ -42,6 +42,10 @@ export type Registration = {
   cwd: string;
   name?: string;
   ref?: string;
+  originalRef?: string;
+  ending?: number;
+  isolated?: boolean;
+  failure?: string;
   terminal?: string;
   session?: string;
   resume?: string;

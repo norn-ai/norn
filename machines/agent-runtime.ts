@@ -131,6 +131,9 @@ export type EventTimes = { sourceAt?: number | null; observedAt?: number | null;
 //   without an answer from norn.
 // - stuck: the agent waits on a confirmation in its terminal that no request stands for, such as the trust of a directory. The runtime
 //   confirmed it; it is not a flicker of the state.
+// - journal: a pause prevents further delivery until the reader can verify continuity. A resumed reader continues
+//   from its committed cursor. A gap means some source data may be missing, starting at gapFromByte when known.
+//   reason is a diagnostic code. A gap can precede an exit or isolate a turn without ending the process.
 // - exited: the process ended: closed by norn, let go of (detached), or gone. An observed exit can lack
 //   a reason. It still closes outstanding requests and the process, even if the last turn never settled.
 export type RuntimeEventBody = EventTimes & { turnId?: string; deliveries?: string[] } & (
@@ -150,6 +153,7 @@ export type RuntimeEventBody = EventTimes & { turnId?: string; deliveries?: stri
     | { type: 'request.opened'; request: AgentRequest }
     | { type: 'request.closed'; request: string; how: 'answered' | 'withdrawn' }
     | { type: 'stuck' }
+    | { type: 'journal'; status: 'paused' | 'resumed' | 'gap'; reason: string; gapFromByte?: number }
     | {
         type: 'turn.ended';
         input?: string;
