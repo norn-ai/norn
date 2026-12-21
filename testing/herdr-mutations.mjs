@@ -197,7 +197,7 @@ const checks = [
   [runtime, "if (category === 'retry') return true;", '', 'retryable new_code'],
   [runtime, "code === 'journal_failed' ||", '', 'retryable journal_failed'],
   [runtime, "code === 'writer_lock_stalled' ||", '', 'retryable writer_lock_stalled'],
-  [runtime, "'server_unavailable',", '', 'retryable server_unavailable'],
+  [runtime, "    'server_unavailable',\n    'retry_storage',", "    'retry_storage',", 'retryable server_unavailable'],
   [runtime, "'writer_conflict',", '', 'retryable writer_conflict'],
   [runtime, "this.store.append(p, { type: 'journal', status: 'paused', reason });", '', 'paused stream can close'],
   [runtime, 'delete p.paused;', '', 'paused stream can retry'],
@@ -547,7 +547,7 @@ const checks = [
   [journal, '  delete p.pending;\n  delete p.unverified;', '  delete p.pending;', 'an unverified stream still'],
   [journal, " || (e.type === 'exited' && !inputs.length)", '', 'an unverified stream still'],
   // 10. Preserve the production boundary.
-  ['../../machines/link.ts', 'export const protocol = 22', 'export const protocol = 23', 'link 22'],
+  ['../../machines/link.ts', 'export const protocol = 23', 'export const protocol = 22', 'link 23 loads'],
   // Check the peer used for fault injection against the socket contract.
   [fake, 'verified.has(kind) &&', '', 'Herdr socket contract ready'],
   [fake, 'after < floor', 'false', 'Herdr socket contract cursor'],
@@ -562,6 +562,17 @@ try {
   for (const dir of ['runtimes', 'machines', 'store', 'server', 'bin', 'releases', 'package.json'])
     fs.cpSync(dir, path.join(root, dir), { recursive: true });
   fs.symlinkSync(path.resolve('node_modules'), path.join(root, 'node_modules'), 'dir');
+  const baseline = spawnSync(process.execPath, ['--test', '--test-reporter=spec', 'durable-runtime-test.ts'], {
+    cwd,
+    encoding: 'utf8',
+    timeout: 180000,
+  });
+  if (baseline.status !== 0) throw Error('baseline failed ' + baseline.stdout + ' ' + baseline.stderr);
+  for (const [, , , pattern] of checks) {
+    if (!baseline.stdout.split('\n').some((line) => line.startsWith('✔ ') && line.includes(pattern)))
+      throw Error('missing baseline ' + pattern);
+  }
+  console.log('baseline passed');
   for (const [i, [name, before, after, pattern]] of checks.entries()) {
     const file = path.resolve(cwd, name);
     const original = fs.readFileSync(file, 'utf8');
