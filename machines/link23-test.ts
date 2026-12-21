@@ -675,41 +675,74 @@ test('truncated metadata cannot match an input, conversation, request or pending
   assert.deepEqual(failures, ['exited', 'exited']);
 });
 
-test('exit replay on restart settles only listed deliveries before reconciliation', async (t) => {
-  const source = new FakeAgentRuntime();
-  const database = temporary(t);
-  const open = () => new Sessions({ database, runtime: () => source });
-  let s = open();
-  t.after(() => s.stop());
-  const { session } = await s.open(spec);
-  await s.subscribe(session, { external: 'out' }, ['failed']);
-  const attempts: string[] = [];
-  source.deliver = async (_, input) => {
-    attempts.push(input.id);
-    throw Object.assign(Error('lost'), { code: 'machine_offline' });
-  };
-  await s.send(session, { id: 'pending', text: 'pending' });
-  await s.settled();
-  assert.equal(attempts.length, 1);
-  await s.stop();
-  source.emit('p1', { type: 'exited', turnId: 'native', deliveries: [attempts[0]] });
-  const failures: unknown[] = [];
-  const resume = async () => {
-    s = open();
-    s.consume('out', (e) => {
-      if (e.type === 'failed') failures.push([e.inputs, e.reason]);
-    });
-    s.reconnect('m', source.head(), () => {});
-    await s.settled();
-    assert.equal(s.cursor('m'), source.head());
-    assert.equal(s.paused('m'), false);
-    assert.deepEqual(failures, [[['pending'], 'exited']]);
-    assert.equal(attempts.length, 1);
-  };
-  await resume();
-  await s.stop();
-  await resume();
-});
+for (const adopted of [false, true])
+  for (const list of ['listed', 'unlisted', 'absent', 'truncated'])
+    for (const outcome of list === 'listed' ? ['delivered'] : ['delivered', 'timed_out', 'gone'])
+      test(
+        'exit replay reconciles all unsettled deliveries ' + list + ' ' + outcome + ' adopted=' + adopted,
+        async (t) => {
+          const source = new FakeAgentRuntime(),
+            database = temporary(t);
+          const open = () => new Sessions({ database, runtime: () => source });
+          let s = open();
+          t.after(() => s.stop());
+          const { session } = await s.open(adopted ? { ...spec, agent: { machine: 'm', adopt: 'pane' } } : spec);
+          await s.subscribe(session, { external: 'out' }, ['failed', 'closed']);
+          const attempts: string[][] = [];
+          const send = source.deliver.bind(source);
+          source.deliver = async (p, input, options) => {
+            attempts.push([p, input.id]);
+            if (attempts.length === 1) throw Object.assign(Error('lost'), { code: 'machine_offline' });
+            if (p !== 'p1') return send(p, input, options);
+            if (outcome === 'timed_out') throw Object.assign(Error('uncertain'), { code: 'timed_out' });
+            if (outcome === 'gone') return { delivered: false, reason: 'gone' };
+            return { delivered: true };
+          };
+          await s.send(session, { id: 'pending', text: 'pending' });
+          await s.settled();
+          assert.equal(attempts.length, 1);
+          await s.stop();
+          const id = attempts[0][1];
+          source.emit('p1', {
+            type: 'exited',
+            turnId: 'native',
+            deliveries: list === 'absent' ? undefined : list === 'unlisted' ? ['another'] : [id],
+            ...(list === 'truncated' && { metadataTruncated: true as const }),
+          });
+          const results: unknown[] = [];
+          for (let replay = 0; replay < 2; replay++) {
+            if (replay) await s.stop();
+            s = open();
+            s.consume('out', (e) => {
+              if (e.type === 'failed') results.push([e.inputs, e.reason]);
+              if (e.type === 'closed') results.push(['closed', e.reason]);
+            });
+            s.reconnect('m', source.head(), () => {});
+            await s.settled();
+            assert.equal(s.cursor('m'), source.head());
+            assert.equal(s.paused('m'), false);
+            assert.deepEqual(
+              attempts.filter(([p]) => p === 'p1'),
+              Array(list === 'listed' ? 1 : 2).fill(['p1', id]),
+            );
+            const replace = !adopted && outcome === 'gone';
+            assert.deepEqual(
+              attempts.filter(([p]) => p !== 'p1').map(([p]) => p),
+              replace ? ['p2'] : [],
+            );
+            assert.deepEqual(
+              source.typed.map(([p, i]) => [p, i.text]),
+              replace ? [['p2', 'pending']] : [],
+            );
+            assert.deepEqual(
+              results,
+              replace
+                ? []
+                : [[['pending'], outcome === 'gone' ? 'closed' : 'exited'], ...(adopted ? [['closed', 'exited']] : [])],
+            );
+          }
+        },
+      );
 
 for (const restart of [false, true])
   for (const outcome of ['delivered', 'unknown', 'gone'] as const)

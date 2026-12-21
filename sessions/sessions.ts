@@ -1404,11 +1404,11 @@ export class Sessions {
     return mayBeFree;
   }
 
-  // The process of session s is gone, within a change (see lose). An adopted agent cannot be started again, so its session ends with it: what
-  // has no outcome yet fails as closed, and the session closes with reason exited.
+  // An adopted process cannot be restarted. Keep its session open only while a delivery still needs
+  // reconciliation, so that closing cannot overwrite the result of a delivery that reached the agent.
   #gone(s: SessionRecord, deliveries?: string[]) {
     this.#lose(s, 'exited', deliveries);
-    if (adopted(s)) this.#closeRecord(s, 'exited');
+    if (adopted(s) && !this.#store.inputs(s.id, ['delivering']).length) this.#closeRecord(s, 'exited');
   }
 
   // The process of session s is gone: the requests of its agent close (see withdrawRequests), the inputs of its turn fail with reason, and
@@ -1509,7 +1509,8 @@ export class Sessions {
         this.#notify(s.spec.agent.machine);
         return;
       }
-      if (this.#stopped) return;
+      // During replay the recovery pass owns reconciliation, including for a newly opened database.
+      if (this.#stopped || this.#heads.has(s.spec.agent.machine)) return;
       if (s.journal) {
         if (!s.process || !this.#store.inputs(id, ['queued', 'delivering', 'current']).length) return;
         const retry = s.retryJournal;
@@ -1538,6 +1539,13 @@ export class Sessions {
       if (delivering.length) {
         if (!(await this.#deliver(s, delivering[0].delivery!))) return;
         continue;
+      }
+      if (adopted(s) && !s.process) {
+        this.#change(() => {
+          this.#closeRecord(s, 'exited');
+          this.#store.saveSession(s);
+        });
+        return;
       }
       if (this.#replaceDue(s)) {
         if (!(await this.#replace(id))) return;

@@ -12,7 +12,7 @@
 
 一个会话有标题、标签和启动参数（跑在哪台机器上、怎么启动 Agent），还可以有空闲多久关掉 Agent（`idleExitAfter`，见下面「空闲的 Agent」），和 Agent 没能重新启动时过多久再试（`startRetryAfter`，见下面「进程退出不等于会话结束」），都是毫秒。启动参数由上层算好交下来，会话层原样保存，Agent 需要重新启动时再用；上层可以用 `configure` 改它们（见下面「改会话的参数」）。
 
-会话也可以接管一个已经在运行、不是 norn 启动的 Agent：参数里的 Agent 写 `{ machine, adopt: <Agent 的引用> }`，`open` 就用运行时的 `attach` 接管它，而不是启动一个新的（飞书话题的 `/adopt` 和终端里的 `norn task bind` 用）。接管的 Agent 没有启动参数，退出以后没法接着原来的对话重新启动，所以它的进程不管为什么退出，会话都跟着结束：它在等的请求以 `request.closed`（`withdrawn`）结束，这一轮里的输入以 `failed`（`exited`）结束，其余还没有结果的以 `failed`（`closed`）结束，然后报 `closed`，`reason` 是 `exited`。所以接管的会话不能设 `idleExitAfter` 和 `startRetryAfter`（报 `invalid_params`）。接管不了（没有这个 Agent、认领失败）时报 `start_failed`，不留下会话。
+会话也可以接管一个已经在运行、不是 norn 启动的 Agent：参数里的 Agent 写 `{ machine, adopt: <Agent 的引用> }`，`open` 就用运行时的 `attach` 接管它，而不是启动一个新的（飞书话题的 `/adopt` 和终端里的 `norn task bind` 用）。接管的 Agent 没有启动参数，退出以后没法接着原来的对话重新启动，所以它的进程不管为什么退出，会话都跟着结束：它在等的请求以 `request.closed`（`withdrawn`）结束，先按进程退出规则核对待确认的投递，已交付和结果不确定的输入以 `failed`（`exited`）结束，未投递的输入以 `failed`（`closed`）结束，然后报 `closed`，`reason` 是 `exited`。所以接管的会话不能设 `idleExitAfter` 和 `startRetryAfter`（报 `invalid_params`）。接管不了（没有这个 Agent、认领失败）时报 `start_failed`，不留下会话。
 
 `Sessions.open` 启动 Agent，Agent 就绪后才返回；没能启动就报 `start_failed`（机器不在线报 `machine_offline`），不留下会话。上层可以指定会话 ID（`open(参数, { id })`）：有的上层要在 Agent 就绪之前就把 ID 交出去，之后用这个 ID 找回会话。这个 ID 已经有会话在用时报 `invalid_params`，不启动 Agent，什么都不改；同一个 ID 的两次 `open` 同时进行时，后完成的那次报 `invalid_params`，关掉它启动的 Agent，接管的 Agent 则只放开（运行时的 `detach`），不关：那是有人在终端里用着的 Agent。没能启动的会话不留下，它的 ID 可以再用。
 
@@ -125,7 +125,7 @@ Agent 空闲时（没有在处理的一轮，也没有在等的请求），排�
 
 ## 进程退出不等于会话结束
 
-进程意外退出时，Agent 在等的请求先以 `request.closed`（`withdrawn`）结束：没有人能再回答它们，把它们显示成在等的上层要知道它们结束了。正在处理的输入和 `exited.deliveries` 明确列出的待确认投递在同一事务中以 `failed`（`exited`）结束。重复的投递 ID、事件重放和迟到的响应都不会再次结算。未列出的待确认投递仍按实际投递结果处理。会话变成 `suspended`，仍然开着，但不报 `suspended` 事件（这个事件只在会话自己关掉空闲的 Agent 时报，见下一节）。
+进程意外退出时，Agent 在等的请求先以 `request.closed`（`withdrawn`）结束：没有人能再回答它们，把它们显示成在等的上层要知道它们结束了。进程退出会终止该进程上全部未结算的投递。`exited.deliveries` 只用于确认归属。正在处理的输入和完整列表明确列出的投递立即以 `failed`（`exited`）结束。列表缺失、未列出或带有 `metadataTruncated` 时，保留待确认输入的原进程和投递 ID，等待原答复，答复丢失时用这两个 ID 向机器核对。暂时不可用就继续等待。已交付或返回 `timed_out` 的按「Agent 退出」终止，只有明确返回 `gone` 才可以重新排队。重复 ID、重放和迟到的答复不会再次结算。会话变成 `suspended`，仍然开着，但不报 `suspended` 事件（这个事件只在会话自己关掉空闲的 Agent 时报，见下一节）。
 
 下一条输入来了，会话层先接着原来的对话重新启动 Agent（对话 ID 是运行时报上来的）。没能启动就开一个新对话，报 `resume.failed`；运行时启动了 Agent 却没有接着这个对话（`started` 不带 `resume`）时也一样。之后会话跟着新的 Agent 报上来的对话 ID，不再回到没能接着的那个对话。
 
