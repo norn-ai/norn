@@ -140,8 +140,8 @@ export class AgentHistory {
       incomplete: result.incomplete,
     };
   }
-  // Throws unless the caller may read other agents (see the top of this file). A caller whose request names no agent is one that the runtime
-  // could not identify, and counts as an agent that Bridge has no record of.
+  // Throws unless the caller may read other agents (see the top of this file). A plain terminal can read without an agent.
+  // The client rejects errors and stale identities before dispatch.
   allowCaller(caller: Caller) {
     const topic = this.deps.topics.topicOf(caller);
     if (topic) return this.allowTopic(topic);
