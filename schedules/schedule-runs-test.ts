@@ -1574,17 +1574,21 @@ test('a schedule deleted while its run is routed, before the run is under way, s
     f.close();
   }
 });
-test('unconfirmed schedule outcome overrides a prior task report', async (t) => {
-  const f = scheduleFixture();
-  t.after(() => f.close());
-  f.at('2026-11-06T08:58:00+08:00');
-  const s = f.schedules.add(daily);
-  f.at('2026-11-06T09:00:05+08:00');
-  await f.tick();
-  await endAs(f, 'a1', 'achieved', 'done');
-  const log = f.rt.log(f.m.id);
-  log.emit('a1', { type: 'turn.ended', input: log.turnInput('a1'), reason: 'unconfirmed', final: null });
-  await f.settle();
-  const [run] = f.schedules.runs(s.id);
-  assert.deepEqual([run.outcome, run.reason], ['failed', '无法确认是否完成']);
-});
+for (const report of [true, false])
+  test('unconfirmed schedule outcome with task report ' + report, async (t) => {
+    const f = scheduleFixture();
+    t.after(() => f.close());
+    f.at('2026-11-06T08:58:00+08:00');
+    const s = f.schedules.add(daily);
+    f.at('2026-11-06T09:00:05+08:00');
+    await f.tick();
+    if (report) await endAs(f, 'a1', 'achieved', 'done');
+    const log = f.rt.log(f.m.id);
+    log.emit('a1', { type: 'turn.ended', input: log.turnInput('a1'), reason: 'unconfirmed', final: null });
+    await f.settle();
+    const [run] = f.schedules.runs(s.id);
+    assert.deepEqual(
+      [run.outcome, run.reason],
+      report ? ['done', 'done（最终回复无法确认）'] : ['failed', '无法确认是否完成'],
+    );
+  });
