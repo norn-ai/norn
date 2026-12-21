@@ -37,3 +37,19 @@ test('generation two distinguishes status settlement from Codex completion recor
   data.integrations.codex.complete = 'status';
   assert.deepEqual(assess('m', 'default', data).kinds.codex, ['complete']);
 });
+test('preflight names an unready integration separately from the global gate', () => {
+  const data = capabilities();
+  data.ready = data.integrations.agy.ready = false;
+  const report = assess('m', 'default', data);
+  assert.deepEqual(report.kinds.agy, ['ready']);
+  assert.deepEqual(report.kinds.codex, []);
+  assert.deepEqual(report.missing, ['ready']);
+});
+test('a legacy progress declaration without a readiness field still identifies progress mode', () => {
+  const data = capabilities();
+  Object.assign(data.integrations.agy, progress);
+  Reflect.deleteProperty(data.integrations.agy, 'ready');
+  const report = assess('m', 'default', data);
+  assert.deepEqual(report.progressOnly, ['agy']);
+  assert.deepEqual(report.kinds.agy, ['ready']);
+});

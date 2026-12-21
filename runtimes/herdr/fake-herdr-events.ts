@@ -2,6 +2,7 @@ import { fakeHerdrApi } from './fake-herdr-api.ts';
 import { herdrSocket } from './relay.ts';
 
 const base = {
+  ready: true,
   ownership: true,
   owner_evidence: 'writer',
   public_messages: true,
