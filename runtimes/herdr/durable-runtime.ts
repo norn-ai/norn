@@ -279,6 +279,9 @@ export class DurableRuntime implements AgentRuntime {
       throw failure('process_not_found', 'instance_mismatch');
     }
   }
+  #enableAnswers(p: Registration) {
+    return this.#control(p, 'pane.set_remote_answers', { pane_id: p.ref, enabled: true });
+  }
   #rejectPrompt(p: Registration, request: string) {
     this.store.tx(() => {
       const prompt = p.pending?.find((item) => item.request === request);
@@ -446,6 +449,22 @@ export class DurableRuntime implements AgentRuntime {
       start: p.name ? 'process' : 'takeover',
     });
     const b = stream.binding;
+    // Herdr advances the epoch after verifying the resumed owner and file.
+    // All other identity fields must still match the original log.
+    let resumed = false;
+    const expected = isRecord(p.binding) ? { ...p.binding } : undefined;
+    if (expected && isRecord(b)) {
+      if (!p.session && b.session) expected.session = b.session;
+      if (
+        typeof expected.epoch === 'number' &&
+        typeof b.epoch === 'number' &&
+        Number.isSafeInteger(b.epoch) &&
+        b.epoch > expected.epoch
+      ) {
+        expected.epoch = b.epoch;
+        resumed = true;
+      }
+    }
     if (
       !isRecord(b) ||
       (p.session
@@ -456,9 +475,7 @@ export class DurableRuntime implements AgentRuntime {
       stream.instance !== p.process ||
       typeof stream.log_id !== 'string' ||
       !stream.log_id ||
-      (p.log &&
-        (p.log !== stream.log_id ||
-          !isDeepStrictEqual(!p.session && b.session ? { ...p.binding, session: b.session } : p.binding, b))) ||
+      (p.log && (p.log !== stream.log_id || !isDeepStrictEqual(expected, b))) ||
       !Number.isSafeInteger(stream.floor) ||
       typeof stream.floor !== 'number' ||
       stream.floor < 0 ||
@@ -483,6 +500,7 @@ export class DurableRuntime implements AgentRuntime {
     }
     p.log = stream.log_id;
     p.binding = b;
+    return resumed;
   }
   // Only a committed position can be acknowledged. Resend an outstanding
   // acknowledgement even if the last page ended the process.
@@ -562,6 +580,9 @@ export class DurableRuntime implements AgentRuntime {
     await this.#drain(p);
   }
   async #verifyHandoff(p: Registration, server: string) {
+    // A suspended agent may be absent from the snapshot. A takeover waiting
+    // for idle still needs to reconcile its outstanding permission requests.
+    if (streamFault(p) && !p.awaitingIdle) return;
     if (!p.unverified && !p.ending && p.state === 'live' && this.#verified.get(p.process) !== server) {
       await this.#verify(p);
       this.#verified.set(p.process, server);
@@ -569,7 +590,7 @@ export class DurableRuntime implements AgentRuntime {
   }
   async #verify(p: Registration) {
     const agent = (await this.#snapshot()).agents.find((a) => same(p, a));
-    if (!agent?.remote_answers) {
+    if (!agent) {
       await this.#retire(p);
       return;
     }
@@ -577,12 +598,30 @@ export class DurableRuntime implements AgentRuntime {
       p.ref = agent.pane_id;
       this.#save(p);
     }
+    let resumed: boolean;
     try {
-      await this.#open(p);
+      resumed = await this.#open(p);
     } catch (e) {
       if (transient(e)) throw e;
+      // During fg the pane can precede the worker's verified epoch update.
+      // Resample only an existing log. Initial ownership conflicts stay final.
+      if (e.refusal === 'instance_conflict' || e.refusal === 'binding_mismatch') {
+        await this.#drain(p);
+        if (p.state === 'exited') return;
+        throw unreachable(e.refusal);
+      }
       this.#pause(p, e.refusal === 'history_conflict' ? 'history_conflict' : 'binding_changed');
     }
+    // Leaving the foreground clears remote answers. A disabled flag in the
+    // same epoch is a lost claim and must not be overridden.
+    if (!agent.remote_answers) {
+      if (!resumed) {
+        await this.#retire(p);
+        return;
+      }
+      await this.#enableAnswers(p);
+    }
+    if (resumed) this.#save(p);
     if (p.requests.length) {
       const waiting = await this.#requests(p);
       const stale = p.requests.filter((id) => !waiting.some((r) => r.id === id));
@@ -850,7 +889,7 @@ export class DurableRuntime implements AgentRuntime {
         this.#save(p);
       }
       if (p.state === 'claiming') {
-        if (!a.remote_answers) await this.#control(p, 'pane.set_remote_answers', { pane_id: p.ref, enabled: true });
+        if (!a.remote_answers) await this.#enableAnswers(p);
         p.state = 'claimed';
         this.#save(p);
       }

@@ -3356,3 +3356,114 @@ for (const fault of ['missing', 'refused'])
     assert.deepEqual(await f.runtime.deliver(process, input), { delivered: true });
     assert.equal(f.state.inputs.length, 1);
   });
+
+for (const code of ['instance_conflict', 'binding_mismatch'])
+  test('foreground reopen ' + code + ' resamples the original stream', async (t) => {
+    const f = await setup(t);
+    const { process } = await f.runtime.start(f.spec, 'op');
+    f.state.before = (m) => {
+      if (m === 'agent.events.open') {
+        f.state.pause(log, 'agent_suspended');
+        return { error: { code, message: 'rejected' } };
+      }
+    };
+    await assert.rejects(f.runtime.deliver(process, input), { code: 'runtime_unreachable' });
+    const saved = f.runtime.store.get('process', process);
+    assert.equal(saved?.paused, undefined);
+    assert.equal(saved?.recovery, 'retry');
+    assert.equal(f.state.inputs.length, 0);
+    f.state.before = () => undefined;
+    f.state.pause(log, null);
+    assert.deepEqual(await f.runtime.deliver(process, input), { delivered: true });
+  });
+
+test('foreground reopen observes new_binding without freezing the reader', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start(f.spec, 'op');
+  f.state.before = (m) => {
+    if (m === 'agent.events.open') {
+      f.state.pause(log, 'source_changed');
+      return { error: { code: 'instance_conflict', message: 'rejected' } };
+    }
+  };
+  await assert.rejects(f.runtime.deliver(process, input), { code: 'runtime_unreachable' });
+  assert.equal(f.runtime.store.get('process', process)?.recovery, 'new_binding');
+  assert.equal(f.runtime.store.get('process', process)?.paused, undefined);
+  assert.equal(f.state.inputs.length, 0);
+});
+
+test('foreground epoch advances only for the same identity and cannot regress', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start(f.spec, 'op');
+  f.state.after = (m, r) => {
+    if (m === 'agent.events.open') r.result.stream.binding.epoch++;
+  };
+  f.state.info.server_instance = 'new-server';
+  await f.runtime.collect();
+  assert.equal(Reflect.get(f.runtime.store.get('process', process)!.binding!, 'epoch'), 2);
+  assert.deepEqual(await f.runtime.deliver(process, input), { delivered: true });
+  f.state.after = () => undefined;
+  await assert.rejects(
+    f.runtime.deliver(process, { ...input, id: 'next' }, { intoRunningTurn: true }),
+    /binding_changed/,
+  );
+  assert.equal(f.state.inputs.length, 1);
+});
+
+test('foreground return restores remote answers only after verified epoch advancement', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start(f.spec, 'op');
+  const a = f.state.agents[0];
+  a.remote_answers = false;
+  f.state.after = (m, r) => {
+    if (m === 'agent.events.open') r.result.stream.binding.epoch++;
+  };
+  assert.deepEqual(await f.runtime.deliver(process, input), { delivered: true });
+  assert.equal(a.remote_answers, true);
+  a.remote_answers = false;
+  assert.deepEqual(await f.runtime.deliver(process, { ...input, id: 'later' }, { intoRunningTurn: true }), {
+    delivered: false,
+    reason: 'gone',
+  });
+  assert.equal(a.remote_answers, false);
+});
+test('foreground return never reclaims another process with a higher epoch', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start(f.spec, 'op');
+  const a = f.state.agents[0];
+  a.remote_answers = false;
+  f.state.after = (m, r) => {
+    if (m === 'agent.events.open') {
+      r.result.stream.binding.epoch++;
+      r.result.stream.binding.pid++;
+    }
+  };
+  await assert.rejects(f.runtime.deliver(process, input), /binding_changed/);
+  assert.equal(a.remote_answers, false);
+  assert.equal(f.state.inputs.length, 0);
+});
+test('foreground suspension during handoff keeps the original reader alive', async (t) => {
+  const f = await setup(t, true);
+  const { process } = await f.runtime.start(f.spec, 'op');
+  for (let i = 0; i < 100 && !f.state.waits.size; i++) await delay(5);
+  f.state.agents.pop();
+  f.state.info.server_instance = 'b';
+  f.state.pause(log, 'agent_suspended');
+  await f.restart();
+  for (let i = 0; i < 100 && !f.state.waits.size; i++) await delay(5);
+  f.state.waits.get(log)!();
+  for (let i = 0; i < 100 && !f.state.waits.size; i++) await delay(5);
+  assert.equal(f.runtime.store.get('process', process)?.recovery, 'retry');
+  assert.equal(f.runtime.store.get('process', process)?.ending, undefined);
+});
+test('foreground conflict before the next sample never authorizes a prompt', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start(f.spec, 'op');
+  f.state.before = (m) =>
+    m === 'agent.events.open' ? { error: { code: 'instance_conflict', message: 'rejected' } } : undefined;
+  await assert.rejects(f.runtime.deliver(process, input), { code: 'runtime_unreachable' });
+  assert.equal(f.runtime.store.get('process', process)?.paused, undefined);
+  assert.equal(f.state.inputs.length, 0);
+  f.state.before = () => undefined;
+  assert.deepEqual(await f.runtime.deliver(process, input), { delivered: true });
+});

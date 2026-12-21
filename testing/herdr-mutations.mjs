@@ -552,6 +552,22 @@ const checks = [
   [runtime, 'error.notSent === true', 'false', 'handoff before connect missing'],
   [runtime, 'if (e.notSent)', 'if(false)', 'handoff before connect refused'],
   [runtime, 'this.#rejectPrompt(p, request);\n          throw e;', 'throw e;', 'handoff before connect missing'],
+  [runtime, 'throw unreachable(e.refusal);', 'return agent;', 'foreground conflict before'],
+  // A foreground return may advance only the verified epoch.
+  [runtime, "e.refusal === 'instance_conflict' || ", '', 'foreground reopen instance_conflict'],
+  [runtime, " || e.refusal === 'binding_mismatch'", '', 'foreground reopen binding_mismatch'],
+  [
+    runtime,
+    "await this.#drain(p);\n        if (p.state === 'exited') return;",
+    '',
+    'foreground reopen observes new_binding',
+  ],
+  [runtime, 'b.epoch > expected.epoch', 'true', 'foreground epoch advances'],
+  [runtime, 'if (resumed) this.#save(p);', '', 'foreground epoch advances'],
+  [runtime, '!isDeepStrictEqual(expected, b)', 'false', 'foreground return never reclaims'],
+  [runtime, 'if (!resumed) {', 'if (false) {', 'foreground return restores'],
+  [runtime, '      await this.#enableAnswers(p);', '', 'foreground return restores'],
+  [runtime, 'if (streamFault(p) && !p.awaitingIdle) return;', '', 'foreground suspension during handoff'],
   // 10. Preserve the production boundary.
   ['../../machines/link.ts', 'export const protocol = 22', 'export const protocol = 23', 'link 22'],
   // Check the peer used for fault injection against the socket contract.
