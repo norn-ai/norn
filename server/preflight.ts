@@ -166,6 +166,7 @@ function checkMachines(
     .prepare(
       `select p.machine,p.process,p.state,p.ref,json_extract(p.data,'$.kind') kind,
 json_extract(p.data,'$.resume') resume,json_array_length(p.data,'$.requests') requests,json_extract(p.data,'$.turn') turn,
+(select coalesce(json_extract(s.data,'$.spec.title'),s.id) from sessions s where s.process=p.process and s.machine=p.machine) title,
 (select count(*) from sessions s where s.process=p.process and s.machine=p.machine) owners
 from runtime_processes p where p.machine in (select value from json_each(?))`,
     )
@@ -193,7 +194,7 @@ from runtime_processes p where p.machine in (select value from json_each(?))`,
       blockers.push('cursor:' + machine);
     for (const kind of agentKinds) {
       if (!report || report.missing.length || report.kinds[kind].length) {
-        if (mode === 'plan') continue;
+        if (mode === 'plan' || (mode === 'seal' && !report)) continue;
         if (mode === 'seal' && rows.every((p) => p.state === 'exited') && report && unopened(report.info)) continue;
         if (rows.some((p) => p.kind === kind)) blockers.push(machine + ':' + kind);
         else disabled.push({ machine, kind });
@@ -209,6 +210,9 @@ from runtime_processes p where p.machine in (select value from json_each(?))`,
       machine,
       session: report?.session,
       evidence,
+      sessions: rows
+        .filter((p) => p.state === 'live')
+        .map(({ process, title }) => ({ process, title: title ?? process })),
       sources: Object.fromEntries(sources),
       registered: report?.registered ?? [],
       unmatched: unmatched.sort(),

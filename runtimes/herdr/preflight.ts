@@ -138,8 +138,18 @@ export function assess(machine: string, session: string, info: unknown, perStrea
     (kind) => !kinds[kind].length && !activeSources(data, kind).some((feed) => !feed.paused),
   );
   const unverified = unverifiedMessage(uncheckedStreams, declarationOnly);
-  const status =
-    data.generation === 1
+  const storage =
+    !perStream &&
+    isRecord(data.journal) &&
+    named(data.journal.error) &&
+    data.journal.error !== 'journal_not_open' &&
+    (data.generation === 1 || data.journal.error === 'retry_storage')
+      ? data.journal.error
+      : undefined;
+  if (storage) missing.push(storage);
+  const status = storage
+    ? 'partial'
+    : data.generation === 1
       ? 'first'
       : data.generation !== 2
         ? 'invalid'
@@ -256,4 +266,14 @@ export async function probe(machine: string, session: string, env: NodeJS.Proces
 // Before the first live stream, only a generation-one publication is available.
 export function unopened(info: unknown) {
   return isRecord(info) && info.generation === 1 && isRecord(info.journal) && info.journal.error === 'journal_not_open';
+}
+
+// A handoff still in progress has no authoritative binding snapshot yet.
+export function transferring(journal: Record<string, unknown>) {
+  const { transfer, handoff_error } = journal;
+  return (
+    handoff_error != null ||
+    (transfer != null &&
+      !['verified', 'recovered', 'handoff_interrupted', 'release_unconfirmed'].includes(String(transfer)))
+  );
 }

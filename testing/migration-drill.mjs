@@ -30,7 +30,7 @@ const { checkSnapshot } = await import(old + '/server/preflight.ts');
 const now = Date.now();
 const children = new Set();
 async function until(fn, label) {
-  for (let i = 0; i < 200; i++) {
+  for (let i = 0; i < 600; i++) {
     if (await fn()) return;
     await delay(100);
   }
@@ -101,6 +101,7 @@ function sandbox(machine) {
 }
 const alpha = sandbox('alpha'),
   beta = sandbox('beta'),
+  gamma = sandbox('gamma'),
   machines = [alpha, beta];
 const control = { ...sandbox('server').env, BRIDGE_STATE: state, BIND: '127.0.0.1' };
 const migrate = (...args) => execute(control, 'bin/migrate.ts', ...args);
@@ -153,13 +154,13 @@ async function verifyOriginal() {
     assert(!fs.existsSync(m.home + '/typed'));
   }
 }
-async function seed() {
-  fs.mkdirSync(state);
+async function seed(extra = false) {
+  if (!extra) fs.mkdirSync(state);
   const store = new Store(state),
     sessions = new SessionStore(file),
     runtime = new PolledRuntimeStore(file);
   new TaskStore(file).close();
-  for (const m of machines) {
+  for (const m of extra ? [gamma] : machines) {
     const { machine, env, home, token, adapter } = m;
     launch(bin, ['server'], env);
     await until(() => fs.existsSync(home + '/config/herdr/herdr.sock'), 'isolated herdr');
@@ -170,9 +171,16 @@ async function seed() {
       tokenHash: createHash('sha256').update(token).digest('hex'),
     });
     m.ids = new Map();
-    for (const name of machine === 'alpha' ? ['resident', 'adopted', 'unrelated'] : ['offline', 'caller']) {
+    m.refs = {};
+    const names = extra
+      ? ['sleeping']
+      : machine === 'alpha'
+        ? ['resident', 'adopted', 'unrelated']
+        : ['offline', 'caller', 'direct', 'ending'];
+    for (const name of names) {
       const start = { kind: 'codex', title: name, cwd: home + '/work' };
       const ref = await adapter.start({ ...start, group: 'drill', name, command: [], timeoutMs: 16000 });
+      m.refs[name] = ref;
       if (name === 'unrelated') continue;
       if (name === 'caller') {
         m.caller = ref;
@@ -181,7 +189,7 @@ async function seed() {
       await adapter.claim({ agent: ref });
       const id = randomUUID();
       m.ids.set(ref, id);
-      const attached = name === 'adopted';
+      const attached = ['adopted', 'direct', 'ending', 'sleeping'].includes(name);
       const a = (await adapter.list()).find((a) => a.ref === ref);
       assert(a.claimed && a.session);
       runtime.saveProcess({
@@ -219,6 +227,10 @@ async function seed() {
     }
     sessions.setRuntimeCursor(machine, String(read('select max(seq) n from runtime_events')[0].n));
     m.original = await inventory(m);
+  }
+  if (extra) {
+    store.save();
+    return;
   }
   store.data.topics.push({
     id: 'resident',
@@ -262,6 +274,19 @@ async function freeze(round) {
   const reports = [];
   for (const m of machines) {
     m.plan = plans.find((p) => p.machine === m.machine).file;
+    if (m === gamma) {
+      fs.chmodSync(gamma.home + '/config/herdr-dev', 0o500);
+      assert.throws(() => execute(m.env, 'bin/migrate.ts', 'freeze', m.plan), /retry_storage/);
+      const probe = spawnSync(process.execPath, ['bin/preflight.ts', 'machine', m.machine], {
+        env: m.env,
+        encoding: 'utf8',
+      });
+      const checked = JSON.parse(probe.stdout);
+      assert.equal(checked.status, 'partial');
+      assert(checked.missing.includes('retry_storage'));
+      console.log('PASS gamma read-only storage refusal, omitted at seal');
+      continue;
+    }
     const report = execute(m.env, 'bin/migrate.ts', 'freeze', m.plan);
     const repeat = execute(m.env, 'bin/migrate.ts', 'freeze', m.plan);
     assert.deepEqual(repeat.key, report.key);
@@ -269,13 +294,16 @@ async function freeze(round) {
     fs.writeFileSync(file, JSON.stringify(report));
     reports.push(file);
   }
-  return migrate('seal', state, ...reports);
+  return migrate('seal', state, '--batch', plans[0].batch, ...reports);
 }
 async function rollback(round) {
   assert.throws(() => refuseOlderState(state), /6B/);
+  const proof = root + '/cancel-' + round;
+  const { batch } = JSON.parse(fs.readFileSync(alpha.plan));
+  fs.writeFileSync(proof, JSON.stringify(migrate('cancel', state, batch)));
   for (const m of machines) {
-    execute(m.env, 'bin/migrate.ts', 'undo', m.plan);
-    execute(m.env, 'bin/migrate.ts', 'undo', m.plan);
+    execute(m.env, 'bin/migrate.ts', 'undo', m.plan, proof);
+    execute(m.env, 'bin/migrate.ts', 'undo', m.plan, proof);
     fs.renameSync(m.options.root + '/runtimes', m.home + '/archive' + round);
   }
   fs.renameSync(state, root + '/trial' + round);
@@ -284,6 +312,113 @@ async function rollback(round) {
   assert.equal(snapshot().notices.length, 1);
   assert.equal(read("select * from session_inputs where state='queued'").length, 2);
 }
+function runHerdr(m, ...args) {
+  const r = spawnSync(bin, args, { env: m.env, encoding: 'utf8', timeout: 30000 });
+  assert.equal(r.status, 0, r.stderr);
+}
+async function check6A() {
+  const { adapter, refs, ids } = alpha;
+  const runtime = { prompt: (_, agent, text) => adapter.prompt({ agent, text }) };
+  for (const method of ['requests', 'replies', 'toolCalls'])
+    runtime[method] = (_, agent, after) => adapter[method]({ agent, after });
+  const m = { id: 'alpha', name: 'alpha' };
+  const polled = new PolledRuntimes({ database: file, machine: () => m, runtime, log: console.log });
+  assert.deepEqual(
+    await polled.of(m.id).deliver(ids.get(refs.adopted), { id: 'rollback-check', text: 'after-rollback' }),
+    { delivered: true },
+  );
+  await until(async () => {
+    await polled.observe(m, await adapter.list());
+    return read("select * from runtime_events where type='turn.ended'").length > 0;
+  }, '6A reply');
+  const replies = read("select * from runtime_events where type='reply'");
+  assert.equal(replies.length, 1);
+  assert.match(replies[0].body, /received/);
+  new SessionStore(file).setRuntimeCursor(
+    m.id,
+    String(read("select max(seq) n from runtime_events where machine='alpha'")[0].n),
+  );
+  fs.renameSync(alpha.home + '/typed', alpha.home + '/rollback-typed');
+  console.log('PASS 6A delivered input and observed one real reply after rollback');
+}
+// Use the installed layout and the real pinned launcher. Only the release
+// IDs are synthetic. The old client must fetch the new tarball over HTTP.
+async function trial() {
+  const ID = 'bbbbbbbbbbbb',
+    OLD = 'aaaaaaaaaaaa';
+  function install(name) {
+    const base = root + '/' + name;
+    fs.mkdirSync(base + '/versions', { recursive: true });
+    fs.copyFileSync('releases/launcher.mts', base + '/launcher.mts');
+    function version(src, id) {
+      const version = base + '/versions/' + id;
+      fs.cpSync(src, version, {
+        recursive: true,
+        filter: (p) => !['.git', 'node_modules', 'state'].includes(path.basename(p)),
+      });
+      fs.writeFileSync(version + '/release.json', JSON.stringify({ release: id, commit: id.padEnd(40, '0') }));
+      return version;
+    }
+    version(old, OLD);
+    fs.symlinkSync('versions/' + OLD, base + '/current');
+    return { base, version };
+  }
+  const server = install('installed-control'),
+    host = install('installed-alpha');
+  const version = server.version(process.cwd(), ID);
+  const launchCode = (code) => {
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], {
+      env: { ...control, ID, OLD },
+      cwd: server.base,
+      encoding: 'utf8',
+    });
+    assert.equal(r.status, 0, r.stderr);
+  };
+  fs.mkdirSync(server.base + '/assets');
+  const archive = server.base + '/assets/norn-' + ID + '.tar.gz';
+  const pack = spawnSync('tar', ['-czf', archive, '-C', version, '.'], { env: control });
+  assert.equal(pack.status, 0, String(pack.stderr));
+  fs.writeFileSync(
+    archive + '.sha256',
+    createHash('sha256').update(fs.readFileSync(archive)).digest('hex') + '  ' + path.basename(archive) + '\n',
+  );
+  fs.symlinkSync(path.resolve('node_modules'), version + '/node_modules', 'dir');
+  launchCode(
+    'import {startTrial} from "./current/releases/launcher.mts"; startTrial(process.cwd(), "server", {release:process.env.ID, previous:process.env.OLD})',
+  );
+  const serving = launch(process.execPath, [server.base + '/launcher.mts', 'server'], control);
+  await until(async () => {
+    try {
+      return (await request()).paused;
+    } catch {
+      return false;
+    }
+  }, 'paused trial');
+  const oldClient = launch(process.execPath, [host.base + '/launcher.mts', 'client'], alpha.env);
+  const [code] = await once(oldClient, 'exit');
+  assert.equal(code, 0);
+  assert.equal(fs.readlinkSync(host.base + '/current'), 'versions/' + ID);
+  assert.equal(JSON.parse(fs.readFileSync(host.base + '/update/trial-client.json')).previous, OLD);
+  const following = launch(process.execPath, [host.base + '/launcher.mts', 'client'], alpha.env);
+  const second = client(beta);
+  await until(async () => (await request()).complete, 'both receipts');
+  await until(
+    () =>
+      !fs.existsSync(server.base + '/update/trial-server.json') &&
+      !fs.existsSync(host.base + '/update/trial-client.json'),
+    'trial settlement',
+  );
+  assert.equal(fs.readlinkSync(server.base + '/current'), 'versions/' + ID);
+  assert.equal(fs.readlinkSync(host.base + '/current'), 'versions/' + ID);
+  assert.equal(migrate('status', state).paused, true);
+  for (const child of [second, following, serving]) await stop(child);
+  launchCode(
+    'import {pointCurrent} from "./current/releases/launcher.mts"; pointCurrent(process.cwd(),process.env.OLD)',
+  );
+  assert.equal(fs.readlinkSync(server.base + '/current'), 'versions/' + OLD);
+  console.log('PASS launcher trial, 4002 follow from 6A, both receipts while paused, pointCurrent');
+}
+
 async function main() {
   await seed();
   await verifyOriginal();
@@ -323,8 +458,29 @@ async function main() {
   assert.deepEqual(fs.readFileSync(file), before);
   await verifyOriginal();
   console.log('PASS pre-write refusal, backup and 6A observation');
-  await freeze(1);
+  const firstBatch = await freeze(1);
+  // Force dirty pages onto disk before killing the actual control process.
+  const injection = `
+    import {DatabaseSync} from 'node:sqlite';
+    const exec=DatabaseSync.prototype.exec;
+    DatabaseSync.prototype.exec=function(sql){
+      const result=exec.call(this,sql);
+      if(sql.includes('create table runtime_import_cursors')){
+        exec.call(this,'pragma cache_size=1; create table spill(x); insert into spill values(zeroblob(500000))');
+        process.kill(process.pid,'SIGKILL');
+      }
+      return result;
+    };`;
+  const killed = spawnSync(
+    process.execPath,
+    ['--import', 'data:text/javascript,' + encodeURIComponent(injection), 'bin/bridge-server.ts'],
+    { env: control, timeout: 30000 },
+  );
+  assert.equal(killed.signal, 'SIGKILL', String(killed.stderr));
+  assert(fs.existsSync(file + '-journal'));
   let server = await serve();
+  assert.equal((await request()).batch, firstBatch.batch);
+  console.log('PASS SIGKILL in first transaction, recovered same seal');
   await stop(server);
   server = await serve();
   const first = client(alpha);
@@ -334,14 +490,12 @@ async function main() {
   await rollback(1);
   console.log('PASS interrupted trial, post-write rollback, original panes, claims and 6A management');
   await freeze(2);
-  server = await serve();
-  const clients = machines.map(client);
-  await until(async () => (await request()).complete, 'both receipts before activation');
-  assert.equal(migrate('status', state).paused, true);
-  for (const child of clients) await stop(child);
-  await stop(server);
+  await trial();
   await rollback(2);
   console.log('PASS post-cleanup rollback before activation, preserved input queue and notice');
+  await check6A();
+  machines.push(gamma);
+  await seed(true);
   const { batch } = await freeze(3);
   const c = new Cutover(state);
   const key = c.pending('alpha');
@@ -355,7 +509,7 @@ async function main() {
   server = await serve();
   const online = client(alpha);
   await until(async () => (await request()).machines[0].state === '已导入', 'replayed receipt');
-  assert.equal(read('select count(*) n from runtime_processes')[0].n, 3);
+  assert.equal(read('select count(*) n from runtime_processes')[0].n, 6);
   assert.equal(snapshot().notices.length, 1);
   assert(!fs.existsSync(alpha.home + '/typed'));
   await stop(server);
@@ -367,10 +521,53 @@ async function main() {
   assert.equal(snapshot().notices.length, 1);
   assert.equal(read("select state from session_inputs where session='offline' and id='new'")[0].state, 'queued');
   console.log('PASS control restart, active online machine, pending notice and offline queue');
+  const blocked = client(gamma);
+  await until(async () => (await request()).machines[2].error?.includes('retry_storage'), 'storage rejection');
+  const waiting = migrate('status', state);
+  assert.equal(waiting.complete, false);
+  const pending = waiting.machines.find((m) => m.machine === 'gamma');
+  assert.equal(pending.online, true);
+  assert.match(pending.error, /gamma.*retry_storage/);
+  assert.equal(pending.sessions[0].title, 'sleeping');
+  fs.chmodSync(gamma.home + '/config/herdr-dev', 0o700);
+  await until(async () => (await request()).machines[2].state === '已导入', 'late freeze');
+  assert.equal(read("select count(*) n from runtime_processes where machine='beta'")[0].n, 3);
+  await until(
+    () => read("select * from session_events where type='migration.notice' and session='sleeping'").length === 1,
+    'one gap',
+  );
+  console.log('PASS retry after activation, independent late import, one gap notice');
+  runHerdr(beta, 'server', 'live-handoff', '--import-exe', bin);
+  beta.handoff = true;
+  await until(async () => {
+    try {
+      return (await inventory(beta)).agents.length === beta.original.agents.length;
+    } catch {
+      return false;
+    }
+  }, 'handoff');
+  runHerdr(beta, 'pane', 'run', beta.refs.direct, 'terminal-input');
+  await until(
+    () =>
+      fs.existsSync(beta.home + '/typed') && fs.readFileSync(beta.home + '/typed', 'utf8').includes('terminal-input'),
+    'terminal',
+  );
+  const pid = Number(fs.readFileSync(beta.home + '/mock-' + beta.refs.ending, 'utf8'));
+  assert.equal(fs.realpathSync('/proc/' + pid + '/cwd'), beta.home + '/work');
+  process.kill(pid, 'SIGTERM');
+  await until(() => !fs.existsSync('/proc/' + pid), 'CLI exit');
+  await delay(4500);
   const late = client(beta);
   await until(async () => (await request()).complete, 'late receipt');
+  assert.deepEqual((await request()).machines.find((row) => row.machine === 'beta').issues, []);
   await until(() => read("select * from session_inputs where id='new' and state='done'").length === 2, 'both settled');
-  assert.equal(replies().length, 2);
+  assert.equal(replies().length, 3);
+  const direct = replies().find((r) => r.session === 'direct');
+  assert.equal(JSON.parse(direct.body).terminal, true);
+  assert.equal(read('select * from session_replies where seq=' + direct.seq).length, 0);
+  assert.equal(read("select process from sessions where id='ending'")[0].process, null);
+  assert.equal(read("select process from sessions where id='direct'")[0].process, beta.ids.get(beta.refs.direct));
+  console.log('PASS real handoff, manual turn without recipient, exit and sibling delivery');
   assert.equal(read("select * from session_events where type='started'").length, 0);
   assert.equal(
     read("select * from sqlite_schema where name in ('runtime_processes','runtime_events','runtime_deliveries')")
@@ -384,24 +581,41 @@ async function main() {
     'one notice',
   );
   assert.equal(snapshot().notices.length, 0);
+  assert.equal(read("select * from session_events where type='migration.notice' and session='sleeping'").length, 1);
+  await stop(blocked);
   await stop(late);
   await stop(online);
   await stop(server);
+  assert.throws(() => migrate('cancel', state, batch), /已开放.*无损回滚/);
+  assert.throws(() => execute(alpha.env, 'bin/migrate.ts', 'undo', alpha.plan), /撤销凭证/);
+  console.log('PASS refusal to cancel or undo after activation');
   for (const m of machines) {
-    assert.deepEqual(await inventory(m), m.original);
+    if (m === beta) {
+      const current = await inventory(m);
+      assert.deepEqual(
+        current.agents.filter((a) => a[0] !== m.refs.ending),
+        m.original.agents.filter((a) => a[0] !== m.refs.ending),
+      );
+    } else assert.deepEqual(await inventory(m), m.original);
+    if (m === gamma) continue;
     const typed = fs
       .readFileSync(m.home + '/typed', 'utf8')
       .trim()
       .split('\n');
     assert.equal(typed.filter((x) => x.includes('after-migration')).length, 1);
     assert.equal(typed.filter((x) => x.includes('notice')).length, m === beta ? 1 : 0);
-    assert.equal(typed.length, m === beta ? 2 : 1);
+    assert.equal(typed.length, m === beta ? 3 : 1);
   }
   console.log('PASS late import, atomic cleanup, one notice, one delivery and one final reply per queued input');
 }
 try {
   await main();
 } finally {
-  for (const child of [...children].reverse()) await stop(child);
+  if (fs.existsSync(gamma.home + '/config/herdr-dev')) fs.chmodSync(gamma.home + '/config/herdr-dev', 0o700);
+  try {
+    if (beta.handoff) runHerdr(beta, 'server', 'stop');
+  } finally {
+    for (const child of [...children].reverse()) await stop(child);
+  }
   fs.rmSync(root, { recursive: true, force: true });
 }

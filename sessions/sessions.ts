@@ -61,6 +61,7 @@ const eventTypes: SessionEventType[] = [
   'request.opened',
   'request.closed',
   'stuck',
+  'migration.notice',
   'turn.ended',
   'failed',
   'ended',
@@ -75,6 +76,7 @@ const coded = (code: string, message: string) => Object.assign(Error(message), {
 type Deps = {
   // The runtime of machine machine.
   runtime: (machine: string) => AgentRuntime;
+  migrationObserver?: (session: string) => string | undefined;
   failed?: (machine: string, message: string) => void;
   // The path of the database that keeps the records.
   database: string;
@@ -800,10 +802,10 @@ export class Sessions {
   paused(machine: string) {
     return this.#paused.has(machine);
   }
-  unavailable(machine: string, reason: 'machine_offline' | 'runtime_unreachable', message: string) {
+  unavailable(machine: string, reason: 'machine_offline' | 'runtime_unreachable', message: string, migrating = false) {
     if (this.#stopped) return;
     this.#paused.set(machine, { reason, message });
-    if (reason === 'runtime_unreachable') this.#deps.failed?.(machine, message);
+    if (!migrating && reason === 'runtime_unreachable') this.#deps.failed?.(machine, message);
     this.#heads.delete(machine);
     this.#loops.get(machine)?.abort();
     this.#loops.delete(machine);
@@ -814,6 +816,7 @@ export class Sessions {
         s.outage = {
           since: s.outage?.since ?? previous?.since ?? this.#now(),
           reason,
+          ...(migrating && { migrating }),
           message,
           notified: s.outage?.notified ?? previous?.notified ?? (s.stuck === 'machine_offline' ? s.stuck : undefined),
         };
@@ -867,7 +870,7 @@ export class Sessions {
       if (!s.inTurn && !this.#store.inputs(s.id, ['queued', 'delivering', 'current']).length) continue;
       this.#change(() => {
         wait.notified = wait.reason;
-        this.#emit(s, { type: 'stuck', reason: wait.reason });
+        this.#emit(s, { type: 'stuck', reason: wait.reason, ...(wait.migrating && { message: wait.message }) });
         this.#store.saveSession(s);
       });
     }
@@ -1308,6 +1311,7 @@ export class Sessions {
           // The text remains visible to subscribers without linking it to a truncated delivery ID.
           event = { ...event, deliveries: [] };
           break;
+        case 'migration.notice':
         case 'stuck':
         case 'journal':
           // These handlers only consume display text or a status, never body identifiers.
@@ -1362,6 +1366,14 @@ export class Sessions {
     s.lastActiveAt = this.#now();
     let mayBeFree = false;
     switch (event.type) {
+      case 'migration.notice': {
+        // A 6A subscription cannot name this new event. Address only its
+        // topic, without changing the subscription or attributing an answer.
+        const seq = this.#store.append(s.id, this.#now(), { type: event.type, message: event.message });
+        const consumer = this.#deps.migrationObserver?.(s.id);
+        if (consumer) this.#store.addReply(consumer, seq, s.id, []);
+        break;
+      }
       case 'started':
         // The start asked to go on with a conversation; the runtime says whether the agent did.
         if (s.resuming !== undefined) {

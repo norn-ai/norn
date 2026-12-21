@@ -19,7 +19,7 @@ import { saveAgentConfig, removeAgentConfig, setDefaultAgentConfig } from '../ca
 import { ChatBindings } from '../feishu/chat-bindings.ts';
 import { Registrations } from '../feishu/registration.ts';
 import { migrateState, workspacesOfState } from './migration.ts';
-import { Topics } from '../topics/topics.ts';
+import { Topics, topicConsumer } from '../topics/topics.ts';
 import { TopicViews } from '../topics/topic-views.ts';
 import { consoleTopics } from '../topics/console-topics.ts';
 import { MachineAgents } from '../capabilities/machine-agents.ts';
@@ -76,7 +76,7 @@ const bridgeUrl = consoleUrl(process.env.BRIDGE_URL),
 const cutover = new Cutover(dir);
 let running = !cutover.paused;
 function available(m: Machine) {
-  return running && !cutover.pending(m.id) && clients.online(m.id);
+  return running && !cutover.waiting(m.id) && clients.online(m.id);
 }
 const store = new Store(dir),
   live = new Map<string, RuntimeStatus>(),
@@ -92,7 +92,7 @@ const key = fs.readFileSync(keyfile, 'utf8').trim(),
 // What Bridge does on a machine goes through the client of the machine (see operations and Clients.call).
 const askModel = modelFrom(process.env),
   call: Call = (m, ...args) => {
-    if (!running || cutover.pending(m.id))
+    if (!running || cutover.waiting(m.id))
       return Promise.reject(Object.assign(Error('等待机器导入'), { code: 'client_offline' }));
     return clients.call(m, ...args);
   },
@@ -126,13 +126,20 @@ function ready(m: Machine, kind?: string) {
 function offline(id: string) {
   revisions.set(id, (revisions.get(id) ?? 0) + 1);
   live.delete(id);
-  if (running) sessions.unavailable(id, 'machine_offline', '客户端离线或机器已停用');
+  if (!running) return;
+  const pending = cutover.waiting(id);
+  if (pending && clients.online(id)) {
+    const message = String(pending.error ?? '机器「' + machine(id).name + '」正在迁移，完成后会自动继续，无需重发。');
+    live.set(id, { state: 'error', agents: [], checkedAt: Date.now(), error: message });
+    sessions.unavailable(id, 'runtime_unreachable', message, true);
+  } else sessions.unavailable(id, 'machine_offline', '客户端离线或机器已停用');
 }
 function status(m: Machine, update: import('../machines/link.ts').ControlApi['runtimeStatus']['params']) {
   if (clients.live.get(m.id)?.generation !== update.generation) return {};
-  if (cutover.pending(m.id)) {
+  if (cutover.waiting(m.id)) {
     if ('error' in update) {
-      cutover.reject(m.id, update.error);
+      cutover.reject(m.id, '机器「' + m.name + '」还未完成迁移，' + update.error);
+      if (running) offline(m.id);
       return {};
     }
     try {
@@ -140,7 +147,7 @@ function status(m: Machine, update: import('../machines/link.ts').ControlApi['ru
         throw Error('缺少匹配的迁移凭证');
       cutover.confirm(m.id, update.receipt);
     } catch (e) {
-      cutover.reject(m.id, e.message);
+      cutover.reject(m.id, '机器「' + m.name + '」还未完成迁移，' + e.message);
       throw e;
     }
     if (running) align(m);
@@ -171,6 +178,7 @@ function status(m: Machine, update: import('../machines/link.ts').ControlApi['ru
   return {};
 }
 async function refresh(m: Machine) {
+  if (cutover.waiting(m.id)) return;
   const generation = clients.live.get(m.id)?.generation;
   if (!generation) return;
   const revision = revisions.get(m.id);
@@ -220,6 +228,10 @@ const knowledgeForProject = (project: Parameters<KnowledgeStore['basesForProject
 // The session layer commits each event and its position together in tasks.db.
 const sessionLog = (line: string, level?: 'info' | 'error') => store.log('Agent 会话', line, level);
 const sessions = new Sessions({
+  migrationObserver: (session) => {
+    const t = store.data.topics.find((t) => t.session === session);
+    return t && topicConsumer(t.id);
+  },
   runtime: (machineId) => runtime.of(machine(machineId)),
   failed: (id, message) => {
     const state = { state: 'error' as const, error: publicText(message), agents: [], checkedAt: Date.now() };
@@ -528,7 +540,7 @@ const clients = new Clients(store.machines, {
   allowedHost,
   release: () => updates.running(),
   migration: (id) => cutover.pending(id),
-  initialize: (id) => !cutover.pending(id) && !sessions.cursor(id),
+  initialize: (id) => !sessions.cursor(id) && (!cutover.waiting(id) || !!cutover.pending(id)?.plan),
   left: offline,
   joined: (m) => {
     offline(m.id);
@@ -545,7 +557,10 @@ const clients = new Clients(store.machines, {
     // Their refusals keep their code, which the relay passes on to its runtime, and say nothing secret.
     forward: (m, params) => network.forward(m, params),
     listAgents: (m) => network.listAgents(m),
-    notice: (m, params) => network.notice(m, params),
+    notice: (m, params) =>
+      running
+        ? network.notice(m, params)
+        : Promise.reject(Object.assign(Error('迁移暂停期间请稍后重试'), { code: 'offline' })),
   },
 });
 function equal(a: string | undefined, b: string) {
@@ -629,8 +644,6 @@ const server = http.createServer(async (req, res) => {
         const { batch } = await body(req);
         if (!batch || batch !== cutover.status().batch) throw Error('迁移批次不匹配');
         if (!running) {
-          const pending = store.data.machines.filter((m) => clients.online(m.id) && cutover.pending(m.id));
-          if (pending.length) throw Error('请先核对在线机器的导入结果：' + pending.map((m) => m.name).join(', '));
           cutover.activate();
           running = true;
           startBusiness();
@@ -641,7 +654,15 @@ const server = http.createServer(async (req, res) => {
             }
         }
       }
-      return json(res, 200, cutover.status());
+      const status = cutover.status();
+      return json(res, 200, {
+        ...status,
+        machines: status.machines.map((item) => ({
+          ...item,
+          name: store.data.machines.find((m) => m.id === item.machine)?.name,
+          online: clients.online(String(item.machine)),
+        })),
+      });
     }
     if (!running) return json(res, 503, { error: '正在迁移，业务尚未开放' });
     // What a trusted caller reads of the live topics and hands to their agents (see ApiDigests), with the access key only: the console never needs it,

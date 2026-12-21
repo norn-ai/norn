@@ -12,7 +12,7 @@ import { Store } from './storage.ts';
 import { prepare, seal, Cutover } from './cutover.ts';
 import { refuseOlderState } from './migration.ts';
 import { DurableRuntime } from '../runtimes/herdr/durable-runtime.ts';
-import { agent, journalServer } from '../runtimes/herdr/fake-herdr-events.ts';
+import { agent, journalServer, fact, reply, end } from '../runtimes/herdr/fake-herdr-events.ts';
 import { freeze, undo } from '../runtimes/herdr/cutover.ts';
 
 function temporary(t: test.TestContext) {
@@ -21,8 +21,9 @@ function temporary(t: test.TestContext) {
   return dir;
 }
 function legacy(t: test.TestContext, ids = ['m']) {
-  const dir = temporary(t),
+  const dir = path.join(temporary(t), 'control'),
     file = path.join(dir, 'tasks.db');
+  fs.mkdirSync(dir);
   const store = new Store(dir);
   store.data.machines = ids.map((id) => ({ id, name: id, enabled: true }));
   store.data.notices.push({
@@ -82,6 +83,7 @@ async function staged(
   address = 'ws://local',
   client = false,
   interrupt = false,
+  skip = false,
 ) {
   const root = temporary(t),
     env = { HOME: root, XDG_RUNTIME_DIR: root };
@@ -119,12 +121,13 @@ async function staged(
     }
   };
   if (interrupt) await assert.rejects(freeze(options, plan));
-  const report = await freeze(options, plan);
+  const report = skip ? undefined! : await freeze(options, plan);
   const open = () => DurableRuntime.open(options);
   return { report, h, a, open, options, transcript };
 }
 test('empty installation starts without a seal', (t) => {
   const dir = temporary(t);
+  assert.doesNotThrow(() => new Cutover(dir).close());
   const c = new Cutover(dir);
   assert.equal(c.paused, false);
   assert.equal(c.pending('m'), undefined);
@@ -144,7 +147,7 @@ test('idle check precedes all writes and the seal binds both files', async (t) =
   const changed = JSON.parse(original);
   changed.imports[0].receipt.processes++;
   fs.writeFileSync(fileName, JSON.stringify(changed));
-  assert.throws(() => new Cutover(dir), /摘要/);
+  assert.throws(() => new Cutover(dir), /摘要/); // receipt tamper
   const changedSession = JSON.parse(original);
   changedSession.reports[0].session = 'different';
   fs.writeFileSync(fileName, JSON.stringify(changedSession));
@@ -177,6 +180,7 @@ test('offline import, lost receipt, duplicate and final DDL are atomic', async (
   seal(dir, [m.report, remote.report]);
   let c = new Cutover(dir);
   assert.equal(c.paused, true);
+  assert.equal(c.status().complete, false);
   const key = c.pending('m')!;
   assert.ok(key);
   const r = await m.open();
@@ -186,6 +190,7 @@ test('offline import, lost receipt, duplicate and final DDL are atomic', async (
   assert.equal(r.store.get('process', 'p-m')?.attached, true);
   assert.equal(r.store.get('process', 'p-m')?.session, 'session-1');
   assert.equal(r.store.get('process', 'old-m')?.state, 'exited');
+  assert.equal(r.store.get('process', 'old-m')?.ref, 'old');
   assert.deepEqual(await r.deliver('p-m', { id: 'i', text: 'old' }), { delivered: true });
   await assert.rejects(r.deliver('old-m', { id: 'j', text: 'old' }), /uncertain/);
   assert.deepEqual(r.store.read(), []);
@@ -202,6 +207,7 @@ test('offline import, lost receipt, duplicate and final DDL are atomic', async (
   await back.stop();
   assert.deepEqual(m.h.state.typed, []);
   assert.ok(
+    // no claim or start
     !m.h.api.requests.some(
       (x) =>
         x.method === 'agent.control' ||
@@ -248,55 +254,78 @@ test('offline import, lost receipt, duplicate and final DDL are atomic', async (
   assert.equal(done.pending('remote'), undefined);
   done.close();
 });
-test('changed source, claim, binding or observation refuses import and rollback only closes its own stream', async (t) => {
+test('a handoff and appended records keep the frozen process', async (t) => {
   const { dir } = legacy(t);
   const [plan] = prepare(dir);
-  const { report, h, a, options, open, transcript } = await staged(t, plan);
-  seal(dir, [report]);
-  const c = new Cutover(dir);
-  const key = c.pending('m')!;
-  const runtime = await open();
-  for (const change of [
-    { terminal_id: 'different' },
-    { remote_answers: false },
-    { reply_seq: 4 },
-    { agent_status: 'working' },
-  ]) {
-    const saved = { ...a };
-    Object.assign(a, change);
-    await assert.rejects(runtime.importRuntime(key), /p-m/);
-    Object.assign(a, saved);
-  }
-  h.state.after = (method, response) => {
-    if (method === 'agent.events.open') response.result.stream.binding.pid++;
-  };
-  await assert.rejects(runtime.importRuntime(key), /p-m/);
-  h.state.after = () => undefined;
-  const opens = () => h.api.requests.filter((x) => x.method === 'agent.events.open').length;
-  const before = opens();
-  h.state.info.server_instance = 'other';
-  await assert.rejects(runtime.importRuntime(key), /身份/);
-  h.state.info.server_instance = 'a';
-  assert.equal(opens(), before);
-  h.state.info.journal.streams[0].position++;
-  await assert.rejects(runtime.importRuntime(key), /p-m/);
-  h.state.info.journal.streams[0].position--;
+  const { report, h, a, open, transcript } = await staged(t, plan);
+  h.state.info.server_instance = 'replacement';
+  a.state_change_seq = 0;
+  a.reply_seq++;
   fs.appendFileSync(transcript, '{}\n');
-  await assert.rejects(runtime.importRuntime(key), /p-m/);
-  assert.equal(runtime.store.records().length, 0);
+  h.state.info.journal.streams[0].position += 3;
+  const runtime = await open();
+  const receipt = await runtime.importRuntime(report.key);
+  assert.deepEqual(receipt.issues, []);
+  assert.equal(runtime.store.get('process', 'p-m')?.state, 'live');
   await runtime.stop();
+});
+for (const change of ['claim', 'binding', 'terminal', 'position', 'content', 'missing log', 'ack', 'file identity'])
+  test('isolate ' + change + ' change without rejecting the machine', async (t) => {
+    const { dir } = legacy(t);
+    const [plan] = prepare(dir);
+    const { report, h, a, open, transcript } = await staged(t, plan);
+    if (change === 'claim') a.remote_answers = false;
+    if (change === 'binding')
+      h.state.after = (method, response) => {
+        if (method === 'agent.events.open') response.result.stream.binding.pid++;
+      };
+    if (change === 'terminal') a.terminal_id = 'changed';
+    if (change === 'position') h.state.info.journal.streams[0].position--;
+    if (change === 'ack')
+      h.state.after = (method, response) => {
+        if (method === 'agent.events') response.result.stream.ack = 1;
+      };
+    if (change === 'file identity') {
+      fs.renameSync(transcript, transcript + '.old');
+      fs.copyFileSync(transcript + '.old', transcript);
+    }
+    if (change === 'content') fs.writeFileSync(transcript, '[]\n');
+    if (change === 'missing log')
+      h.state.before = (m) => (m === 'agent.events' ? { error: { code: 'unknown_log' } } : undefined);
+    const runtime = await open();
+    await assert.doesNotReject(runtime.importRuntime(report.key));
+    const receipt = await runtime.importRuntime(report.key);
+    assert.equal(runtime.store.get('process', 'p-m')?.state, 'exited');
+    assert.equal(receipt.issues[0].process, 'p-m');
+    assert.match(receipt.issues[0].message, /不再管理/);
+    assert.deepEqual(
+      // retirement events
+      runtime.store.read().map((e) => e.type),
+      ['migration.notice', 'exited'],
+    );
+    assert.deepEqual(await runtime.importRuntime(report.key), receipt);
+    assert.equal(runtime.store.read().length, 2);
+    await runtime.stop();
+  });
+test('rollback only closes its own stream', async (t) => {
+  const { dir } = legacy(t);
+  const [plan] = prepare(dir);
+  const { h, a, options } = await staged(t, plan);
   await assert.rejects(undo(options, 'wrong'), /批次/);
-  await undo(options, plan.batch);
-  await undo(options, plan.batch);
+  await assert.rejects(undo(options, plan.batch), /撤销凭证/);
+  const { cancel } = await import('./cutover.ts');
+  const proof = cancel(dir, plan.batch);
+  await undo(options, plan.batch, proof);
+  await undo(options, plan.batch, proof);
   assert.deepEqual(h.state.closed, []);
   assert.deepEqual(h.state.typed, []);
   assert.equal(a.remote_answers, true);
   assert.deepEqual(
+    // close exactly once
     h.api.requests.filter((x) => x.method === 'agent.events.close').map((x) => x.params.log_id),
     ['log-term1'],
   );
   assert.ok(!h.api.requests.some((x) => x.method === 'agent.control'));
-  c.close();
 });
 
 test('wire trial stays paused across restart and imports the offline machine before activating its reader', async (t) => {
@@ -341,23 +370,32 @@ test('wire trial stays paused across restart and imports the offline machine bef
     await server.stop();
     server = await bridgeServer(dir, port, { HOME: dir, BRIDGE_URL: '' });
     assert.equal(((await (await api()).json()) as any).paused, true);
-    a.remote_answers = false;
+    Object.assign(h.state.info.journal, { error: 'retry_storage' });
     client = bridgeClient(
       configFile(options.env.HOME, 'client.json', JSON.stringify({ url, token: 'test-token' })),
       options.env,
     );
     const status = async () => (await (await api()).json()) as any;
-    await until(async () => (await status()).machines[0].error?.includes('p-m'), 'refusal', 8500);
-    assert.equal((await api({ batch: plan.batch })).ok, false);
+    await until(async () => (await status()).machines[0].error?.includes('retry_storage'), 'refusal', 8500);
+    assert.equal((await api({ batch: 'wrong' })).ok, false);
     assert.equal(h.state.typed.length, 0);
-    a.remote_answers = true;
-    await until(async () => (await status()).complete, 'retry', 10000);
+    await until(() => h.api.relay, 'relay');
+    h.api.send({ type: 'notice', id: 17, machine: 'm', pane_id: 'w1:p1', agent: 'codex', call_id: 2, text: 'later' });
+    const reply = await until(() => h.api.replies.find((r) => r.id === 17), 'pause refusal');
+    assert.equal(reply.type, 'refused');
+    assert.equal((await status()).machines[0].online, true);
+
     assert.equal((await status()).paused, true);
     assert.equal((await api({ batch: 'wrong' })).ok, false);
     assert.equal(notices, 0);
     assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).notices.length, 1);
     assert.equal((await api({ batch: plan.batch })).ok, true);
     assert.equal((await status()).paused, false);
+    const outage = JSON.parse(String(db.prepare('select data from sessions').get()?.data)).outage;
+    assert.equal(outage.reason, 'runtime_unreachable');
+    assert.match(outage.message, /机器「m」.*retry_storage/);
+    h.state.info.journal.error = null;
+    await until(async () => (await status()).complete, 'retry', 10000);
     await until(() => h.state.waits.size === 1 && notices > 0, 'reader and notice', 5000);
     assert.equal(notices, 1);
     assert.equal(db.prepare('select count(*) n from session_events').get()?.n, 1);
@@ -378,6 +416,12 @@ test('history alone needs no live stream even when the journal has never opened'
   t.after(() => h.api.close());
   h.state.initialized = false;
   const options = { root, env, session: 'default', machine: 'm', address: 'ws://local', log: () => {} };
+  h.state.before = (method) =>
+    method === 'agent.events.info'
+      ? { result: { info: { generation: 1, journal: { error: 'retry_storage' } } } }
+      : undefined;
+  await assert.rejects(freeze(options, plan), /retry_storage/);
+  h.state.before = () => undefined;
   const report = await freeze(options, plan);
   seal(dir, [report]);
   const c = new Cutover(dir);
@@ -409,7 +453,11 @@ test('a session with no retained processes still needs idle verification', (t) =
 test('interrupted registration and aborted import resume with one log and a complete batch', async (t) => {
   const { dir } = legacy(t);
   const [plan] = prepare(dir);
-  const { report, h, open } = await staged(t, plan, 'ws://local', false, true);
+  const pending = staged(t, plan, 'ws://local', false, true);
+  await assert.doesNotReject(pending);
+  const { report, h, open } = await pending;
+  const attempts = h.api.requests.filter((r) => r.method === 'agent.events.open');
+  assert.equal(attempts[0].params.instance, attempts[1].params.instance);
   assert.equal(h.state.bindings.size, 1);
   const r = await open();
   r.store.db.exec("create trigger fail before insert on deliveries begin select raise(abort,'interrupted'); end");
@@ -458,13 +506,16 @@ test('undo finds an unacknowledged open only in a matching journal copy', async 
     create table streams(log text,instance text);
     create table readers(log text,reader text);`);
   db.prepare("insert into streams values('log-term1',?)").run(instance);
-  db.prepare("insert into readers values('log-term1',?)").run(report.stream);
-  await assert.rejects(undo(options, plan.batch), /一致副本/);
-  await assert.rejects(undo(options, plan.batch, file), /身份/);
+  const { cancel } = await import('./cutover.ts');
+  const proof = cancel(dir, plan.batch);
+  await assert.rejects(undo(options, plan.batch, proof), /一致副本/);
+  await assert.rejects(undo(options, plan.batch, proof, file), /身份/);
   assert.ok(!h.api.requests.some((x) => x.method === 'agent.events.close'));
   db.exec("update identity set id='journal'");
+  await assert.rejects(undo(options, plan.batch, proof, file), /没有撤销/);
+  db.prepare("insert into readers values('log-term1',?)").run(report.stream);
   db.close();
-  await undo(options, plan.batch, file);
+  await undo(options, plan.batch, proof, file);
   assert.deepEqual(
     h.api.requests.filter((x) => x.method === 'agent.events.close').map((x) => x.params.log_id),
     ['log-term1'],
@@ -474,6 +525,7 @@ test('undo finds an unacknowledged open only in a matching journal copy', async 
 test('an unsaved empty 6A installation starts, but missing state cannot erase old processes', (t) => {
   const empty = legacy(t, []);
   fs.unlinkSync(path.join(empty.dir, 'state.json'));
+  assert.doesNotThrow(() => new Cutover(empty.dir).close());
   const c = new Cutover(empty.dir);
   assert.equal(c.paused, false);
   c.close();
@@ -519,8 +571,215 @@ test('a hot journal from SIGKILL before the first commit recovers the sealed bat
   );
   assert.equal(killed.signal, 'SIGKILL', String(killed.stderr));
   assert.ok(fs.existsSync(file + '-journal'));
+  assert.doesNotThrow(() => new Cutover(dir).close());
   const c = new Cutover(dir);
   assert.equal(c.status().batch, plan.batch);
   assert.ok(c.pending('m'));
+  c.close();
+});
+
+test('absent machines freeze on connection and retain a stable late receipt', async (t) => {
+  const { dir, db } = legacy(t);
+  const [plan] = prepare(dir);
+  const m = await staged(t, plan, 'ws://local', false, false, true);
+  assert.doesNotThrow(() => seal(dir, [], plan.batch));
+  let c = new Cutover(dir);
+  c.activate();
+  c.close();
+  c = new Cutover(dir);
+  const request = c.pending('m')!;
+  assert.deepEqual(request.plan, plan);
+  const { digest } = await import('../machines/cutover.ts');
+  assert.equal(request.digest, digest(plan));
+  const runtime = await DurableRuntime.open(m.options, true);
+  m.h.state.before = (method) => (method === 'agent.events.open' ? { error: { code: 'retry_storage' } } : undefined);
+  await assert.rejects(runtime.importRuntime(request), /retry_storage/);
+  assert.equal(db.prepare('select count(*) n from runtime_processes').get()?.n, 2);
+  m.h.state.before = () => undefined;
+  const receipt = await runtime.importRuntime(request);
+  assert.deepEqual(await runtime.importRuntime(request), receipt);
+  assert.equal(runtime.store.read().filter((e) => e.type === 'migration.notice').length, 1);
+  assert.equal(runtime.store.get('process', 'p-m')?.state, 'live');
+  assert.throws(() => c.confirm('m', { ...receipt, digest: 'wrong' }), /不匹配/);
+  c.confirm('m', receipt);
+  assert.equal(c.status().complete, true);
+  await runtime.stop();
+  c.close();
+});
+test('storage failure is not a first generation service', async () => {
+  const { assess } = await import('../runtimes/herdr/preflight.ts');
+  const result = assess('m', 'default', { generation: 1, journal: { error: 'retry_storage' } });
+  assert.equal(result.status, 'partial');
+  assert.ok(result.missing.includes('retry_storage'));
+});
+
+test('cancellation survives restoring a stale seal and prevents activation', async (t) => {
+  const { dir, file } = legacy(t);
+  const [plan] = prepare(dir);
+  seal(dir, [], plan.batch);
+  fs.copyFileSync(file, file + '.before');
+  const c = new Cutover(dir);
+  const { cancel } = await import('./cutover.ts');
+  assert.deepEqual(cancel(dir, plan.batch), { cancelled: plan.batch });
+  assert.throws(() => c.activate(), /已撤销/);
+  c.close();
+  assert.throws(() => new Cutover(dir), /已撤销/);
+  fs.renameSync(file + '.before', file);
+  assert.throws(() => new Cutover(dir), /已撤销/);
+});
+test('activation prevents cancellation even with pending machines', async (t) => {
+  const { dir } = legacy(t);
+  const [plan] = prepare(dir);
+  seal(dir, [], plan.batch);
+  const c = new Cutover(dir);
+  c.activate();
+  c.close();
+  const { cancel } = await import('./cutover.ts');
+  assert.throws(() => cancel(dir, plan.batch), /已开放.*无损回滚.*向前修复/);
+});
+test('a second client explains local contention', async (t) => {
+  const { dir } = legacy(t);
+  const [plan] = prepare(dir);
+  const m = await staged(t, plan);
+  const active = await m.open();
+  try {
+    await assert.rejects(freeze(m.options, plan), /m.*客户端/);
+    await assert.rejects(undo(m.options, plan.batch), /撤销凭证/);
+  } finally {
+    await active.stop();
+  }
+});
+test('retry a cold failed open when storage becomes writable', async (t) => {
+  const { dir } = legacy(t);
+  const [plan] = prepare(dir);
+  const m = await staged(t, plan, 'ws://local', false, false, true);
+  let failed = true;
+  m.h.state.before = (method) => {
+    if (method === 'agent.events.info' && failed)
+      return { result: { info: { generation: 1, journal: { error: 'retry_storage' } } } };
+    if (method === 'agent.events.open') failed = false;
+  };
+  const runtime = await DurableRuntime.open(m.options, true);
+  seal(dir, [], plan.batch);
+  const c = new Cutover(dir);
+  const receipt = await runtime.importRuntime(c.pending('m')!);
+  assert.equal(receipt.processes, 2);
+  assert.equal(failed, false);
+  await runtime.stop();
+  c.close();
+});
+test('a missing process cannot block its sibling on the same machine', async (t) => {
+  const { dir } = legacy(t);
+  const [plan] = prepare(dir);
+  plan.processes.push({
+    ...plan.processes.find((p) => p.state === 'live')!,
+    process: 'stale',
+    ref: 'gone',
+    title: '示例',
+  });
+  const m = await staged(t, plan, 'ws://local', false, false, true);
+  const { digest } = await import('../machines/cutover.ts');
+  const runtime = await DurableRuntime.open(m.options, true);
+  const receipt = await runtime.importRuntime({ plan, digest: digest(plan), batch: plan.batch });
+  assert.equal(runtime.store.get('process', 'p-m')?.state, 'live');
+  assert.equal(runtime.store.get('process', 'stale')?.state, 'exited');
+  assert.match(receipt.issues.find((i) => i.process === 'stale')!.message, /示例.*不再管理/);
+  assert.equal(runtime.store.read().filter((e) => e.type === 'exited').length, 1);
+  await runtime.stop();
+});
+test('a broken binding paused by Herdr is retired', async (t) => {
+  const { dir } = legacy(t);
+  const [plan] = prepare(dir);
+  const m = await staged(t, plan);
+  m.h.state.pause('log-term1', 'binding_changed');
+  const runtime = await m.open();
+  await runtime.importRuntime(m.report.key);
+  assert.equal(runtime.store.get('process', 'p-m')?.state, 'exited');
+  await runtime.stop();
+});
+
+test('frozen suffix is drained through the exit before confirming the head', async (t) => {
+  const { dir } = legacy(t);
+  const [plan] = prepare(dir);
+  const m = await staged(t, plan);
+  m.h.state.agents.shift();
+  m.h.state.pages.set('log-term1', [reply(1), end(2), fact(3, { type: 'exited', drain_complete: true })]);
+  const runtime = await m.open();
+  const receipt = await runtime.importRuntime(m.report.key);
+  assert.deepEqual(receipt.issues, []);
+  assert.deepEqual(
+    runtime.store.read().map((e) => e.type),
+    ['turn.started', 'reply', 'turn.ended', 'exited'],
+  );
+  assert.equal(runtime.store.get('process', 'p-m')?.state, 'exited');
+  await runtime.stop();
+});
+test('a journal replaced between freeze and import retires the old instance', async (t) => {
+  const { dir } = legacy(t);
+  const [plan] = prepare(dir);
+  const m = await staged(t, plan);
+  m.h.state.info.log_id = m.h.state.info.journal.journal_id = 'other';
+  const runtime = await m.open();
+  await runtime.importRuntime(m.report.key);
+  assert.equal(runtime.store.get('process', 'p-m')?.state, 'exited');
+  await runtime.stop();
+});
+test('an unavailable service and an old version explain how to recover', async (t) => {
+  const { dir } = legacy(t);
+  const [plan] = prepare(dir);
+  const m = await staged(t, plan, 'ws://local', false, false, true);
+  m.h.state.before = (method) =>
+    method === 'agent.events.info' ? { result: { info: { generation: 1, journal: {} } } } : undefined;
+  await assert.rejects(freeze(m.options, plan), /升级后会自动继续/);
+  await assert.rejects(freeze({ ...m.options, session: 'absent' }, plan), /Herdr.*连接.*自动/);
+});
+test('a failed request for another log cannot poison a healthy import', async (t) => {
+  const { dir } = legacy(t);
+  const [plan] = prepare(dir);
+  const m = await staged(t, plan);
+  Object.assign(m.h.state.info.journal, { error: 'history_conflict' });
+  const runtime = await m.open();
+  const receipt = await runtime.importRuntime(m.report.key);
+  assert.deepEqual(receipt.issues, []);
+  await runtime.stop();
+});
+test('handoff in progress must retry before assessing any bindings', async (t) => {
+  const { dir } = legacy(t);
+  const [plan] = prepare(dir);
+  const m = await staged(t, plan);
+  Object.assign(m.h.state.info.journal, { transfer: 'in_progress' });
+  m.h.state.agents.shift();
+  const runtime = await m.open();
+  await assert.rejects(runtime.importRuntime(m.report.key), /交接/);
+  assert.deepEqual(runtime.store.read(), []);
+  m.h.state.agents.unshift(m.a);
+  Object.assign(m.h.state.info.journal, { transfer: 'verified' });
+  const receipt = await runtime.importRuntime(m.report.key);
+  assert.deepEqual(receipt.issues, []);
+  await runtime.stop();
+});
+for (const code of ['binding_changed', 'invalid_target', 'source_changed', 'stream_closed', 'ownership_unverified']) {
+  test('local rejection ' + code + ' retires only the affected process', async (t) => {
+    const { dir } = legacy(t);
+    const [plan] = prepare(dir);
+    const m = await staged(t, plan);
+    m.h.state.before = (method) => (method === 'agent.events.open' ? { error: { code } } : undefined);
+    const runtime = await m.open();
+    await assert.doesNotReject(runtime.importRuntime(m.report.key));
+    assert.equal(runtime.store.get('process', 'p-m')?.state, 'exited');
+    await runtime.stop();
+  });
+}
+test('an unverified terminal left after CLI exit cannot stall late registration', async (t) => {
+  const { dir } = legacy(t);
+  const [plan] = prepare(dir);
+  const m = await staged(t, plan, 'ws://local', false, false, true);
+  Object.assign(m.a, { agent_status: 'unknown' });
+  seal(dir, [], plan.batch);
+  const c = new Cutover(dir);
+  const runtime = await DurableRuntime.open(m.options, true);
+  await assert.doesNotReject(runtime.importRuntime(c.pending('m')!));
+  assert.equal(runtime.store.get('process', 'p-m')?.state, 'exited');
+  await runtime.stop();
   c.close();
 });

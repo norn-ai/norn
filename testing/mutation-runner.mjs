@@ -5,6 +5,25 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 const run = promisify(execFile);
 
+// Resolve the selected assertion against the unmodified suite, so moving a
+// test doesn't invalidate the list. Reject ambiguous or missing selectors.
+function assertionLocation(dir, suite, title, selector) {
+  const lines = fs.readFileSync(path.join(dir, suite), 'utf8').split('\n');
+  const start = lines.findIndex((line) => {
+    const match = line.match(/^\s*test\('([^']+)'/);
+    return match && (match[1].startsWith(title) || title.startsWith(match[1]));
+  });
+  if (start < 0) throw Error('unknown test ' + title);
+  const found = [];
+  let assertion;
+  for (let i = start + 1; i < lines.length && !/^\s*test\(/.test(lines[i]); i++) {
+    if (lines[i].includes('assert.')) assertion = i + 1;
+    if (lines[i].includes(selector) && assertion) found.push(assertion);
+  }
+  if (found.length !== 1) throw Error(title + ' ambiguous or missing assertion: ' + selector);
+  return '/' + suite + ':' + found[0] + ':';
+}
+
 export async function audit(rows, defaultSuite) {
   const root = path.resolve(import.meta.dirname, '..');
   const requested = process.argv.slice(2).map(Number);
@@ -33,7 +52,7 @@ export async function audit(rows, defaultSuite) {
             [
               '--test',
               '--test-reporter=spec',
-              '--test-timeout=15000',
+              '--test-timeout=30000',
               '--test-name-pattern=^(' + [...titles].join('|') + ')',
               suite,
             ],
@@ -46,7 +65,8 @@ export async function audit(rows, defaultSuite) {
       }
       while (pending.length) {
         const n = pending.shift();
-        const [rule, file, from, to, title, suite = defaultSuite] = rows[n - 1];
+        const [rule, file, from, to, title, suite = defaultSuite, selector] = rows[n - 1];
+        const site = selector && assertionLocation(dir, suite, title, selector);
         const target = path.join(dir, file),
           source = fs.readFileSync(target, 'utf8');
         const label = n + ' G' + rule + ' ' + file + ' ' + title;
@@ -58,20 +78,26 @@ export async function audit(rows, defaultSuite) {
         try {
           await run(
             process.execPath,
-            ['--test', '--test-reporter=spec', '--test-timeout=15000', '--test-name-pattern=^' + title, suite],
-            { cwd: dir, env: { ...process.env, TMPDIR: dir, HOME: dir, NO_COLOR: '1' }, timeout: 25000 },
+            ['--test', '--test-reporter=spec', '--test-timeout=30000', '--test-name-pattern=^' + title, suite],
+            { cwd: dir, env: { ...process.env, TMPDIR: dir, HOME: dir, NO_COLOR: '1' }, timeout: 40000 },
           );
           console.error('survived', label);
         } catch (e) {
           const output = e.stdout + '\n' + e.stderr;
+          const failure = output.slice(output.lastIndexOf('✖ ' + title));
+          const expected =
+            !site ||
+            (failure.includes('AssertionError [ERR_ASSERTION]') &&
+              failure.split('generatedMessage:')[0].includes(site));
           if (
+            expected &&
             e.code === 1 &&
             output.includes('✖ ' + title) &&
             !/timed out after|testTimeoutFailure|cancelledByParent|Promise resolution is still pending/i.test(output)
           ) {
             caught++;
             console.log('caught', label);
-          } else console.error('invalid', label, output.slice(-550));
+          } else console.error('invalid', label, site, failure.slice(0, 550));
         } finally {
           fs.writeFileSync(target, source);
         }

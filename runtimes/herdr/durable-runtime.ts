@@ -24,7 +24,7 @@ import { askHerdr, herdrSocket } from './relay.ts';
 import { launchArgs } from './launch.ts';
 import { listedAgents, request } from './mapping.ts';
 import type { HerdrAgent, HerdrSnapshot, HerdrRequest } from './mapping.ts';
-import { unopened, assess, journalFeatures, journalWaitMs, socketFeatures } from './preflight.ts';
+import { unopened, assess, transferring, journalFeatures, journalWaitMs, socketFeatures } from './preflight.ts';
 
 type Options = Scope & {
   env: NodeJS.ProcessEnv;
@@ -412,14 +412,7 @@ export class DurableRuntime implements AgentRuntime {
       }),
     );
     if (isRecord(info) && isRecord(info.journal)) {
-      const { transfer, handoff_error } = info.journal;
-      this.#transferring =
-        handoff_error != null ||
-        (transfer != null &&
-          transfer !== 'verified' &&
-          transfer !== 'recovered' &&
-          transfer !== 'handoff_interrupted' &&
-          transfer !== 'release_unconfirmed');
+      this.#transferring = transferring(info.journal);
       if (this.#transferring) {
         this.#lostConnection();
         throw unreachable('journal handoff');
@@ -753,14 +746,17 @@ export class DurableRuntime implements AgentRuntime {
       if (error && !recovering) throw unreachable(error.message);
     });
   }
-  importRuntime(key: ImportKey) {
-    return this.#run(async () => {
+  async importRuntime(key: ImportKey) {
+    const receipt = await this.#run(async () => {
       try {
         return await importRuntime(this.store, this.#options, key);
       } catch (e) {
         throw failure('runtime_unreachable', e.message);
       }
     });
+    // Include the frozen suffix in the head the control plane waits for.
+    await this.collect(true);
+    return receipt;
   }
   retry(process: string) {
     return this.#run(async () => {

@@ -557,6 +557,7 @@ test('inventory binds the snapshot and registered stream to the migration counts
       session: 'work',
       evidence: row.evidence,
       sources: { i: 'p' },
+      sessions: [{ process: 'p', title: 's' }],
       registered: ['t'],
       unmatched: [],
       uncheckedStreams: [],

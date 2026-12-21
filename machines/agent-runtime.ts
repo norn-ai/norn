@@ -160,6 +160,7 @@ export type RuntimeEventBody = EventTimes & {
   truncated?: true;
   displayTruncated?: boolean;
 } & (
+    | { type: 'migration.notice'; message: string }
     | { type: 'started'; operationId?: string; kind: string; cwd: string; resume?: string }
     | { type: 'resume'; resume: string }
     | { type: 'turn.started'; input?: string; continuesTurnId?: string }

@@ -10,7 +10,7 @@ export type LegacyProcess = {
   cwd: string;
   attached?: true;
   resume?: string;
-  lastStateSeq: number;
+  title?: string;
   replySeq: number;
   toolCallSeq?: number;
 };
@@ -21,8 +21,16 @@ export type Plan = {
   processes: LegacyProcess[];
   deliveries: { process: string; input: string; state: 'delivered' | 'unknown' }[];
 };
-export type ImportKey = { batch: string; digest: string };
-export type Receipt = ImportKey & { cursor: string; processes: number; deliveries: number };
+export type ImportKey = { batch: string; digest: string; plan?: Plan };
+export type Issue = { process: string; message: string };
+export type Receipt = {
+  batch: string;
+  digest: string;
+  issues: Issue[];
+  cursor: string;
+  processes: number;
+  deliveries: number;
+};
 export function digest(value: unknown) {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
