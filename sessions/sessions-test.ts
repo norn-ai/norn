@@ -412,7 +412,7 @@ test('the consumers that open names get every event of the session from its firs
     await f.settle();
     assert.deepEqual((await f.events('opener')).map(body), [
       { type: 'resume.failed', conversation: 'conv-old' },
-      { type: 'turn.started', inputs: ['i1'] },
+      { type: 'turn.started', turnId: 'turn-2', inputs: ['i1'] },
       { type: 'reply', phase: 'final', text: '好了' },
       {
         type: 'turn.ended',
@@ -527,7 +527,7 @@ test('an external consumer gets the events of the types it asked for, from its s
       { type: 'closed', reason: 'close' },
     ]);
     assert.deepEqual((await f.events('all')).map(body), [
-      { type: 'turn.started', inputs: ['i1'] },
+      { type: 'turn.started', turnId: 'turn-5', inputs: ['i1'] },
       { type: 'reply', phase: 'final', text: '回复一' },
       {
         type: 'turn.ended',
@@ -540,7 +540,7 @@ test('an external consumer gets the events of the types it asked for, from its s
       },
       { type: 'closed', reason: 'close' },
     ]);
-    assert.deepEqual((await f.events('other')).map(body), [{ type: 'turn.started', inputs: ['o1'] }]);
+    assert.deepEqual((await f.events('other')).map(body), [{ type: 'turn.started', turnId: 'turn-8', inputs: ['o1'] }]);
     for (const event of ends) assert.equal(event.session, session);
   } finally {
     f.close();
@@ -580,7 +580,7 @@ test('each event of the runtime counts once across a restart: none is taken twic
     });
     await f.settle();
     assert.deepEqual((await f.events('run')).map(body), [
-      { type: 'turn.started', inputs: ['i1'] },
+      { type: 'turn.started', turnId: 'turn-1', inputs: ['i1'] },
       { type: 'reply', phase: 'final', text: '先看了日志' },
       { type: 'reply', phase: 'final', text: '停着的时候说的' },
       {
@@ -660,7 +660,7 @@ test('a report of a session is kept, the latest in get, and each one reaches the
     endTurn(f, 'p1', '没能写入周报目录');
     await f.settle();
     assert.deepEqual((await f.events('run')).map(body), [
-      { type: 'turn.started', inputs: ['i1'] },
+      { type: 'turn.started', turnId: 'turn-1', inputs: ['i1'] },
       { type: 'ended', achieved: true, summary: '周报写好了' },
       { type: 'ended', achieved: false, summary: '周报目录没有写权限' },
       { type: 'reply', phase: 'final', text: '没能写入周报目录' },
@@ -774,7 +774,7 @@ test('an input that meets an offline machine waits, the session says so once, an
     await f.settle();
     assert.deepEqual((await f.events('run')).map(body), [
       { type: 'stuck', reason: 'machine_offline' },
-      { type: 'turn.started', inputs: ['i1', 'i2'] },
+      { type: 'turn.started', turnId: 'turn-1', inputs: ['i1', 'i2'] },
     ]);
   } finally {
     f.close();
@@ -1527,7 +1527,7 @@ test('an input that goes into the running turn reaches the agent while it works 
     await f.settle();
     const turns = (await f.events('run')).filter((e) => e.type === 'turn.started' || e.type === 'turn.ended');
     assert.deepEqual(turns.map(body), [
-      { type: 'turn.started', inputs: ['i1'] },
+      { type: 'turn.started', turnId: 'turn-1', inputs: ['i1'] },
       {
         type: 'turn.ended',
         reason: 'completed',
@@ -1537,7 +1537,7 @@ test('an input that goes into the running turn reaches the agent while it works 
         replied: true,
         interrupted: false,
       },
-      { type: 'turn.started', inputs: ['i2'] },
+      { type: 'turn.started', turnId: 'turn-4', inputs: ['i2'] },
       {
         type: 'turn.ended',
         reason: 'completed',
@@ -2817,6 +2817,16 @@ test('a continuation follows the original consumer through restart and settles o
   }
   assert.deepEqual(
     (await f.events('run'))
+      .filter((e) => e.type === 'turn.started')
+      .filter((e) => e.continuesTurnId)
+      .map((e) => [e.turnId, e.continuesTurnId]),
+    [
+      ['child', parent],
+      ['grandchild', 'child'],
+    ],
+  );
+  assert.deepEqual(
+    (await f.events('run'))
       .filter((e) => e.type === 'reply')
       .filter((e) => e.continuesTurnId)
       .map((e) => e.text),
@@ -2842,7 +2852,14 @@ test('an asker hears phases, confirmation and the distinct terminal reasons with
     await f.settle();
   }
   const text = (await f.handed()).join('\n');
-  for (const part of ['进展', '已截断', '最终回复', '这一轮已取消', '无法确认是否完成', '这一轮没有最终回复'])
+  for (const part of [
+    '进展',
+    '已截断',
+    '进展 1 是最终回复。',
+    '这一轮已取消',
+    '无法确认是否完成',
+    '这一轮没有最终回复',
+  ])
     assert.ok(text.includes(part), text);
   assert.equal(text.match(/check/g)?.length, 4);
 });

@@ -1383,7 +1383,12 @@ export class Sessions {
         delete s.replies;
         delete s.turnInterrupted;
         if (s.stuck === 'terminal') delete s.stuck;
-        this.#emit(s, { type: 'turn.started', inputs });
+        this.#emit(s, {
+          type: 'turn.started',
+          inputs,
+          ...(event.turnId && { turnId: event.turnId }),
+          ...(s.parent && { continuesTurnId: s.parent }),
+        });
         break;
       }
       case 'reply': {

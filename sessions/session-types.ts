@@ -79,7 +79,7 @@ export type FailureReason = 'kind_unsupported' | 'exited' | 'closed' | 'start_fa
 //   Sessions.renew).
 // - closed: the session ended, closed or released (see Sessions.close); nothing comes after it.
 export type SessionEventBody =
-  | { type: 'turn.started'; inputs: string[] }
+  | { type: 'turn.started'; inputs: string[]; turnId?: string; continuesTurnId?: string }
   | {
       type: 'reply';
       text: string;
