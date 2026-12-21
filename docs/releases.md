@@ -285,3 +285,23 @@ node --input-type=module -e '
 - 已冻结、试运行失败、仅部分机器导入或已经删表但尚未开放时，保持停发并停掉 norn 两端。启动器回退只换程序。发现 `runtime_migration` 后 6A 会拒绝启动。保存失败现场，包括各机最新的一致副本。逐机执行 `node "$B/bin/migrate.ts" undo "$W/plan.json"`。只撤销本批次的日志登记。开流后未收到回答时，按提示在命令末尾附加停发后最新、已恢复一致的 Herdr `events.db` 副本路径，以实例和读者找回日志。命令可重复。机器不可达、身份不符、存在新事件或无法确定登记归属时，保持停发并核实，不要删除活动日志、释放认领或关闭终端。
 - 全部撤销后移走本次的 `runtimes`，整目录恢复原副本，原来没有则保持不存在。保留运行中的 Herdr 及其日志，不用旧快照覆盖它。控制面移走整个状态目录，将原备份完整恢复到原路径，核对权限和摘要。各安装目录归档本次未结束的试运行记录，用 `node --input-type=module -e 'import {pointCurrent} from "./current/releases/launcher.mts"; pointCurrent(process.cwd(),process.argv[1])' "$OLD"` 恢复原版本。核对 pane、前台实例、对话、认领和来源位置。按原管理器启动 6A 控制面和客户端，确认旧轮询仍识别原进程，核对未决发送和外部结果，再恢复入口。不要自动重启 Agent 或补投输入。
 - 开放业务后，包括只有部分机器已恢复派发时，优先向前修复。备份之后的输入、回复、通知和外部副作用无法靠恢复旧库无损撤销。先停发、保留新旧现场并逐项对账，再决定如何恢复。
+
+### 隔离演练
+
+在 Linux 的 norn 6B 检出目录下，用 Node.js 24、Python 3 和 Rust 工具链执行。将 `HERDR_REPO` 设为 herdrnet 仓库的绝对路径。临时目录必须允许执行，且 Unix socket 路径不能过长。
+
+```sh
+D=$(mktemp -d /tmp/6b.XXXXXX)
+git worktree add --detach "$D/old" 7b70b52
+(cd "$D/old" && npm ci)
+git -C "$HERDR_REPO" fetch origin feat/6b-prerequisites
+git -C "$HERDR_REPO" worktree add --detach "$D/herdr" FETCH_HEAD
+(cd "$D/herdr" && cargo build --locked --bin herdr)
+npm ci
+TMPDIR="$D" node testing/migration-drill.mjs "$D/herdr/target/debug/herdr" "$D/old"
+TMPDIR="$D" node testing/migration-mutations.mjs
+git worktree remove "$D/old"
+git -C "$HERDR_REPO" worktree remove "$D/herdr"
+```
+
+演练使用虚构的 HOME、配置、对话、两台本机 Herdr 服务、模拟 Codex、真实 WebSocket 和持久运行时。检查冷启动预检、整目录备份、写前拒绝、试运行中断、部分确认和删表后的回退、6A 原进程识别、凭证丢失重放、离线等待、通知和逐输入结果。故障注入测试另覆盖开流响应丢失、来源变化、本机事务和删表事务中断。变异脚本先执行原测试，再逐项修改临时副本。G1 至 G8 依次检查数据保留、进程和投递、重试与冲突、旧表清理、来源变化、回退、空安装和事件流保证。可在命令末尾指定行号复测。实际安装的服务管理器、跨机网络和外部消息平台需在发布前另行核对。
