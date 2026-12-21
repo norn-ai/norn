@@ -2842,3 +2842,19 @@ test('a missing integration is unsupported and fails before launch', async (t) =
   await assert.rejects(f.runtime.start(f.spec, 'unsupported'), { code: 'start_failed', message: /不支持.*codex/ });
   assert.deepEqual(f.state.agents, []);
 });
+test('a transport loss during an idle journal wait reports failure and recovery without another event', async (t) => {
+  const status: (string | undefined)[] = [];
+  const f = await setup(t, true, (e) => status.push(e));
+  await f.runtime.start(f.spec, 'op');
+  await eventually(() => f.state.waits.has(log));
+  status.length = 0;
+  f.state.before = () => null;
+  f.state.waits.get(log)!();
+  await eventually(() => status.some(Boolean));
+  await assert.rejects(f.runtime.processes());
+  assert.equal(status.length, 1);
+  f.state.before = () => undefined;
+  await f.runtime.processes();
+  await eventually(() => status.length === 2);
+  assert.equal(status[1], undefined);
+});

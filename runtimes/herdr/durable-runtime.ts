@@ -101,6 +101,13 @@ export class DurableRuntime implements AgentRuntime {
   #verified = new Map<string, string>();
   #health?: Health;
   #disconnected = false;
+  #reportedFailure = false;
+  #lostConnection() {
+    this.#disconnected = true;
+    if (this.#reportedFailure || this.#stopped || !this.#published) return;
+    this.#reportedFailure = true;
+    this.#options.changed?.('Herdr 暂时无法连接');
+  }
   #transferring = false;
   #stopped = false;
   #waiters = new Set<() => void>();
@@ -239,7 +246,11 @@ export class DurableRuntime implements AgentRuntime {
         this.#schedule();
         if (!this.#stopped && this.#published && this.#options.changed) {
           if (this.store.failed) this.#options.changed('runtime.db unavailable');
-          else if (this.head() !== this.#published) {
+          else if (this.#reportedFailure && !this.#disconnected) {
+            this.#reportedFailure = false;
+            this.#published = this.head();
+            this.#options.changed();
+          } else if (!this.#reportedFailure && this.head() !== this.#published) {
             this.#published = this.head();
             this.#options.changed();
           }
@@ -260,12 +271,14 @@ export class DurableRuntime implements AgentRuntime {
       method === 'agent.start_in_new_workspace' ? launchTimeout : signal ? 37000 : 12000,
       signal,
     ).catch(() => {
-      if (!signal?.aborted) this.#disconnected = true;
+      if (!signal?.aborted) this.#lostConnection();
       throw unreachable(method);
     });
     if (!isRecord(response) || response.id !== id) throw unreachable(method);
     if (isRecord(response.error)) {
       const code = response.error.code;
+      if (['server_unavailable', 'journal_failed', 'writer_lock_stalled', 'journal_checking'].includes(String(code)))
+        this.#lostConnection();
       if (retryable(code, response.error.message)) throw unreachable(diagnostic(code));
       // The peer's message can contain terminal text.
       throw Object.assign(Error(method), { refusal: code });
@@ -344,7 +357,10 @@ export class DurableRuntime implements AgentRuntime {
       const { transfer, handoff_error } = info.journal;
       this.#transferring =
         handoff_error != null || (transfer != null && transfer !== 'verified' && transfer !== 'recovered');
-      if (this.#transferring) throw unreachable('journal handoff');
+      if (this.#transferring) {
+        this.#lostConnection();
+        throw unreachable('journal handoff');
+      }
     }
     // A new Herdr session creates its database on the first open. An existing
     // reader must never bootstrap a replacement for a lost journal.

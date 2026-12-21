@@ -479,11 +479,9 @@ export async function main(argv: string[], env = process.env) {
   });
   let active: LocalRuntime | undefined;
   let opening: Promise<LocalRuntime> | undefined;
-  let fault: string | undefined;
   let bound: string | undefined;
   let publish: (error?: string) => void = () => {};
   const local = () => {
-    if (fault) throw Object.assign(Error(fault), { code: 'runtime_unreachable' });
     if (!active) throw Object.assign(Error('本机运行时尚未就绪'), { code: 'runtime_unreachable' });
     return active;
   };
@@ -536,7 +534,6 @@ export async function main(argv: string[], env = process.env) {
                 address: config.url,
                 create,
                 changed: (e) => {
-                  fault = e;
                   publish(e);
                 },
               })
@@ -546,7 +543,7 @@ export async function main(argv: string[], env = process.env) {
               });
             active = await opening;
           }
-          if (error || fault) throw Error(error ?? fault);
+          if (error) throw Error(error);
           const snapshot = { agents: await active.processes(), head: active.head(), unavailable: active.unavailable };
           if (signal.aborted || id !== revision) return;
           const key = JSON.stringify(snapshot);
@@ -557,7 +554,7 @@ export async function main(argv: string[], env = process.env) {
           if (signal.aborted || id !== revision) return;
           last = '';
           await center.call('runtimeStatus', { generation, error: e.message }).catch(() => {});
-          if (!signal.aborted && !fault && id === revision) retry = setTimeout(() => void report(), 5000);
+          if (!signal.aborted && id === revision) retry = setTimeout(() => void report(), 5000);
         }
       };
       publish = (e) => void report(e);

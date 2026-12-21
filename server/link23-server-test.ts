@@ -63,15 +63,15 @@ test('server and client stay idle for a minute and distinguish startup, failure,
     assert.equal(count('machine_offline'), 2);
     assert.equal(count('flush'), 1);
     herdr.state.before = () => undefined;
-    await api('machines/connect', { id: 'm' });
-    await until(async () => (await status()).state === 'connected', 'caught up', 2000);
+    await until(async () => (await status()).state === 'connected', 'client retries after five seconds', 8500);
+    assert.equal(count('snapshot'), 1);
     assert.equal(count('recover'), 1);
-    assert.equal(count('flush'), 3);
+    assert.equal(count('flush'), 2);
     await api('machines/disconnect', { id: 'm' });
     assert.equal((await status()).state, 'disabled');
     await api('machines/connect', { id: 'm' });
     await until(async () => (await status()).state === 'connected' && count('recover') === 2, 'reenabled');
-    assert.equal(count('flush'), 5);
+    assert.equal(count('flush'), 4);
     client.kill();
     await client.exited;
     await until(() => count('machine_offline') === 4, 'current generation left', 2000);
@@ -81,7 +81,7 @@ test('server and client stay idle for a minute and distinguish startup, failure,
       LINK_TRACE: trace,
       NODE_OPTIONS: '--import=' + path.join(bridgeDir, 'testing/link23-client-clock.mjs'),
     });
-    await until(() => count('snapshot') === 1, 'fresh snapshot', 3000);
+    await until(() => count('snapshot') === 2, 'fresh snapshot', 3000);
     await until(
       async () => {
         const s = await status();
@@ -107,7 +107,7 @@ test('server and client stay idle for a minute and distinguish startup, failure,
     assert.equal(count('processes') - lists, 0);
     assert.equal(count('networkAgents'), 0);
     assert.equal(info() - before, 0);
-    assert.equal(count('snapshot'), 1);
+    assert.equal(count('snapshot'), 2);
   } finally {
     client?.kill();
     await client?.exited;
