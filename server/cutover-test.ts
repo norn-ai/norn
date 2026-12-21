@@ -423,6 +423,29 @@ test('offline import, lost receipt, duplicate and final DDL are atomic', async (
   assert.equal(done.pending('remote'), undefined);
   done.close();
 });
+test('freeze accepts omitted event sequences only after 6A observed the restored state', async (t) => {
+  const { dir } = legacy(t);
+  const [plan] = prepare(dir);
+  const original = structuredClone(plan);
+  const { a, h, options, open } = await staged(t, plan, 'ws://local', false, false, true);
+  Reflect.deleteProperty(a, 'reply_seq');
+  a.tool_call_seq = 0;
+  await assert.rejects(freeze(options, plan), /6A 最后观察位置已变化/);
+  Reflect.deleteProperty(a, 'tool_call_seq');
+  a.state_change_seq = 5;
+  await assert.rejects(freeze(options, plan), /6A 最后观察位置已变化/);
+  assert.equal(h.state.info.journal.streams.length, 0);
+
+  a.state_change_seq = 4;
+  const report = await freeze(options, plan);
+  assert.deepEqual(plan, original);
+  assert.equal(h.state.info.journal.streams.length, 1);
+  const runtime = await open();
+  t.after(() => runtime.stop());
+  const receipt = await runtime.importRuntime(report.key);
+  assert.deepEqual(receipt.issues, []);
+  assert.equal(runtime.store.get('process', 'p-m')?.state, 'live');
+});
 test('a handoff and appended records keep the frozen process', async (t) => {
   const { dir } = legacy(t);
   const [plan] = prepare(dir);

@@ -11,6 +11,7 @@ export type LegacyProcess = {
   attached?: true;
   resume?: string;
   title?: string;
+  lastStateSeq: number;
   replySeq: number;
   toolCallSeq?: number;
 };

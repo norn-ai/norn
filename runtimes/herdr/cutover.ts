@@ -9,6 +9,7 @@ import { findTranscript, isPlainSessionId } from '../../machines/transcript.ts';
 import { isRecord } from '../../store/core.ts';
 import { agentState } from './mapping.ts';
 import type { HerdrAgent } from './mapping.ts';
+import type { AgentState } from './terminal.ts';
 import { assess, unopened, transferring } from './preflight.ts';
 import { askHerdr, herdrSocket } from './relay.ts';
 import { databasePath, RuntimeStore } from './runtime-store.ts';
@@ -227,6 +228,20 @@ function failure(p: LegacyProcess, reason: string) {
     '会话「' + (p.title ?? p.process) + '」迁移时无法确认这个 Agent 仍是原进程（' + reason + '），norn 不再管理它。'
   );
 }
+export function matchesLegacyPosition(
+  p: Pick<LegacyProcess, 'lastStateSeq' | 'replySeq' | 'toolCallSeq'>,
+  a: AgentState,
+) {
+  // Herdr assigns a new state sequence on restore and omits empty event buffers.
+  // A 6A poll observes that state but keeps the last sequence for each missing buffer.
+  const observedState = Number.isSafeInteger(a.stateSeq) && a.stateSeq > 0 && p.lastStateSeq === a.stateSeq;
+  function matches(field: 'replySeq' | 'toolCallSeq', previous: number) {
+    if (!Number.isSafeInteger(previous) || previous < 0) return false;
+    if (Object.hasOwn(a, field)) return a[field] === previous;
+    return previous === 0 || observedState;
+  }
+  return matches('replySeq', p.replySeq) && matches('toolCallSeq', p.toolCallSeq === undefined ? 0 : p.toolCallSeq);
+}
 async function register(store: RuntimeStore, options: Options, stage: Stage, late: boolean) {
   const { plan, sources } = stage;
   const call = api(options);
@@ -252,8 +267,7 @@ async function register(store: RuntimeStore, options: Options, stage: Stage, lat
       if (late && a.status === 'unknown' && !raw.launch_pending) throw new Changed('无法核实终端的前台进程');
       if (!['idle', 'done'].includes(a.status) || a.requestIds.length || raw.launch_pending)
         throw Error('终端尚未空闲');
-      if (!late && ((a.replySeq ?? 0) !== p.replySeq || (a.toolCallSeq ?? 0) !== (p.toolCallSeq ?? 0)))
-        throw Error('6A 最后观察位置已变化');
+      if (!late && !matchesLegacyPosition(p, a)) throw Error('6A 最后观察位置已变化');
       const file = await fingerprint(options.env, p, session);
       if (!source) {
         source = sources[p.process] = { terminal, ...file, instance: randomUUID() };
