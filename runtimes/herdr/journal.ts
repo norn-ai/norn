@@ -1,5 +1,5 @@
 import { isRecord } from '../../store/core.ts';
-import type { AgentRequest, RuntimeEventBody, SourceId, ToolEvent } from '../../machines/agent-runtime.ts';
+import type { EventTimes, AgentRequest, RuntimeEventBody, SourceId, ToolEvent } from '../../machines/agent-runtime.ts';
 import type { Registration, RuntimeStore } from './runtime-store.ts';
 
 const seq = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
@@ -14,21 +14,22 @@ export function withdraw(
   p: Registration,
   id: string,
   how: 'answered' | 'withdrawn' = 'withdrawn',
+  times?: EventTimes,
 ) {
   if (!p.requests.includes(id)) return;
   p.requests = p.requests.filter((v) => v !== id);
-  store.append(p, { type: 'request.closed', request: id, how });
+  store.append(p, { type: 'request.closed', request: id, how, ...times });
 }
-export function opened(store: RuntimeStore, p: Registration, r: AgentRequest) {
+export function opened(store: RuntimeStore, p: Registration, r: AgentRequest, times?: EventTimes) {
   if (p.requests.includes(r.id)) return;
   p.requests.push(r.id);
-  store.append(p, { type: 'request.opened', request: r });
+  store.append(p, { type: 'request.opened', request: r, ...times });
 }
-export function exit(store: RuntimeStore, p: Registration, reason?: string) {
+export function exit(store: RuntimeStore, p: Registration, reason?: string, times?: EventTimes) {
   for (const id of p.requests) withdraw(store, p, id);
   p.state = 'exited';
   delete p.turn;
-  store.append(p, { type: 'exited', reason });
+  store.append(p, { type: 'exited', reason, ...times });
 }
 
 function apply(
@@ -38,10 +39,17 @@ function apply(
   e: Record<string, unknown>,
   waiting: AgentRequest[],
 ) {
-  requireFact(p.state === 'live' && e.session_id === p.session);
+  requireFact(
+    p.state === 'live' && (e.session_id === p.session || (!p.session && e.type === 'exited' && !e.session_id)),
+  );
+  const times = {
+    sourceAt: seq(e.source_at_ms) ? e.source_at_ms : null,
+    observedAt: seq(e.observed_at_ms) ? e.observed_at_ms : null,
+    committedAt: seq(e.committed_at_ms) ? e.committed_at_ms : null,
+  };
   if (e.type === 'exited') {
     requireFact(e.drain_complete === true && e.gap_from_byte == null, 'journal_gap');
-    exit(store, p, p.cleanup);
+    exit(store, p, p.cleanup, times);
     return;
   }
   const turnId = e.turn_id;
@@ -53,8 +61,8 @@ function apply(
       requireFact(seq(e.request_id));
       const request = String(e.request_id);
       const detail = waiting.find((r) => r.id === request);
-      if (e.action === 'request_open' && detail) opened(store, p, detail);
-      else withdraw(store, p, request);
+      if (e.action === 'request_open' && detail) opened(store, p, detail, times);
+      else withdraw(store, p, request, 'withdrawn', times);
       return;
     }
     // A hook can supply evidence but can never settle a turn or supply reply text.
@@ -69,14 +77,14 @@ function apply(
   if (!late) {
     if (!p.turn) {
       p.turn = { joined: [] };
-      store.append(p, { type: 'turn.started', turnId });
+      store.append(p, { type: 'turn.started', turnId, ...times });
     }
     requireFact(!p.turn.id || p.turn.id === turnId, 'turn_mismatch');
     p.turn.id = turnId;
   }
   const turn = late ? undefined : p.turn;
   const deliveries = turn ? [...(turn.input === undefined ? [] : [turn.input]), ...turn.joined] : [];
-  const emit = (body: RuntimeEventBody) => store.append(p, { ...body, turnId, deliveries });
+  const emit = (body: RuntimeEventBody) => store.append(p, { ...body, turnId, deliveries, ...times });
   if (e.type === 'reply') {
     requireFact(
       named(e.id) &&
@@ -93,9 +101,6 @@ function apply(
       ...(e.truncated === true && { truncated: true }),
       sourceTruncated: e.source_truncated === true,
       displayTruncated: e.display_truncated === true,
-      ...(seq(e.source_at_ms) && { sourceAt: e.source_at_ms }),
-      ...(seq(e.observed_at_ms) && { observedAt: e.observed_at_ms }),
-      ...(seq(e.committed_at_ms) && { committedAt: e.committed_at_ms }),
     });
   } else if (e.type === 'tool' || hook) {
     const phase = hook ? (e.action === 'tool_start' ? 'start' : 'end') : e.phase;
@@ -140,7 +145,7 @@ function apply(
             .get(p.log!, JSON.stringify(e.final), turnId),
         'unknown_final',
       );
-    for (const request of p.requests) withdraw(store, p, request);
+    for (const request of p.requests) withdraw(store, p, request, 'withdrawn', times);
     emit({
       type: 'turn.ended',
       reason: e.reason,
@@ -151,6 +156,13 @@ function apply(
     });
     delete p.turn;
   }
+}
+
+export function bindSession(store: RuntimeStore, p: Registration, session: string) {
+  requireFact(!p.session && p.name && !p.resume && p.binding && named(session), 'binding_changed');
+  p.session = session;
+  p.binding = { ...p.binding, session };
+  store.append(p, { type: 'resume', resume: session });
 }
 
 export function commitPage(
@@ -176,6 +188,7 @@ export function commitPage(
       (events.length || through === last_seq),
     'journal_gap',
   );
+  requireFact(page.paused !== 'history_conflict', 'history_conflict');
   requireFact(
     page.gap_from_byte == null &&
       (!page.paused || page.paused === 'awaiting_records' || page.paused === 'awaiting_metadata'),
@@ -186,6 +199,8 @@ export function commitPage(
       for (const item of events) {
         requireFact(isRecord(item) && item.seq === p.position + 1, 'journal_gap');
         requireFact(key(item.source_id) && isRecord(item.event));
+        // A retired log may already be absent from the active stream list.
+        if (!p.session && named(item.event.session_id)) bindSession(store, p, item.event.session_id);
         p.position++;
         if (store.remember(log_id, p.position, item.source_id, item.event))
           apply(store, p, item.source_id, item.event, waiting);

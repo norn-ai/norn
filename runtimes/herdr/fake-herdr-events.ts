@@ -2,6 +2,7 @@ import { fakeHerdrApi } from './fake-herdr-api.ts';
 import { herdrSocket } from './relay.ts';
 
 const base = {
+  ready: true,
   ownership: true,
   owner_evidence: 'writer',
   public_messages: true,
@@ -34,6 +35,8 @@ export function capabilities() {
   return {
     server_instance: 'a',
     generation: 2,
+    control: 'agent.control',
+    max_wait_ms: 25000,
     log_id: 'journal',
     journal: { journal_id: 'journal', error: null, streams: [] },
     ready: true,
@@ -86,12 +89,21 @@ export const end = (seq: number) =>
   fact(seq, { type: 'turn.ended', reason: 'completed', evidence: 'task_complete', final: reply(1).source_id });
 type Json = any;
 export async function journalServer(env: NodeJS.ProcessEnv) {
+  const waits = new Map<string, () => void>();
+  class Pages extends Map<string, Json[]> {
+    override set(log: string, page: Json[]) {
+      super.set(log, page);
+      waits.get(log)?.();
+      return this;
+    }
+  }
   const state = {
+    waits,
     info: capabilities(),
     agents: [] as ReturnType<typeof agent>[],
     inputs: [] as string[],
     closed: [] as string[],
-    pages: new Map<string, Json[]>(),
+    pages: new Pages(),
     acks: new Map<string, number>(),
     bindings: new Map<string, Json>(),
     requests: [] as Json[],
@@ -141,7 +153,7 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
         const id = 'log-' + a!.terminal_id;
         const binding = {
           cli: a!.agent,
-          session: p.session_id,
+          session: p.session_id ?? (a!.agent_session?.value || undefined),
           start: p.start,
           pid: 42,
           start_ticks: 3,
@@ -185,7 +197,34 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
     return { result: { type: 'ok' } };
   }
   const api = await fakeHerdrApi(herdrSocket('default', env), {
-    answer: ({ method, params }) => {
+    answer: async ({ method, params }, connection) => {
+      if (method === 'agent.control') {
+        const refusal = state.before(method, params);
+        if (refusal !== undefined) return refusal;
+        const target = params.params.target ?? params.params.pane_id;
+        const current = state.agents.find((a) => a.pane_id === target);
+        if (!current || current.terminal_id !== params.terminal_id) return { error: { code: 'instance_mismatch' } };
+        method = params.operation;
+        params = params.params;
+      }
+      if (method === 'agent.events' && params.wait_ms) {
+        if (params.wait_ms > 25000) return { error: { code: 'invalid_request' } };
+        const log = params.log_id;
+        if ((state.pages.get(log)?.length ?? 0) === params.after_seq) {
+          await new Promise<void>((resolve) => {
+            const wake = () => {
+              clearTimeout(timer);
+              connection.off('close', wake);
+              if (waits.get(log) === wake) waits.delete(log);
+              resolve();
+            };
+            const timer = setTimeout(wake, params.wait_ms);
+            connection.once('close', wake);
+            waits.set(log, wake);
+          });
+          if (connection.destroyed) return null;
+        }
+      }
       const forced = state.before(method, params);
       if (forced !== undefined) return forced;
       const result = structuredClone(answer(method, params));

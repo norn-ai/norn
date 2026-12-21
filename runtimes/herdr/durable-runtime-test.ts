@@ -11,7 +11,7 @@ import { agent, journalServer, reply, end, fact, progress } from './fake-herdr-e
 import { DurableRuntime } from './durable-runtime.ts';
 import { databasePath } from './runtime-store.ts';
 
-async function setup(t: test.TestContext, intervalMs = 600000) {
+async function setup(t: test.TestContext, automatic = false, changed?: (error?: string) => void) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'events-'));
   const env = { HOME: root, XDG_CONFIG_HOME: root, CLAUDE_CONFIG_DIR: root };
   const { state, api } = await journalServer(env);
@@ -22,7 +22,8 @@ async function setup(t: test.TestContext, intervalMs = 600000) {
     address: 'https://example.org',
     machine: 'm',
     session: 'default',
-    intervalMs,
+    automatic,
+    changed,
     log: (line: string) => logs.push(line),
   };
   const file = databasePath(options);
@@ -276,7 +277,7 @@ for (const point of ['baseline', 'before', 'after', 'afterCommit', 'early']) {
   });
 }
 test('delivery and joins are durable, collection runs without readers', async (t) => {
-  const f = await setup(t, 20);
+  const f = await setup(t, true);
   const { process: p } = await f.runtime.start(f.spec, 'op');
   await Promise.all([f.runtime.deliver(p, input), f.runtime.deliver(p, input)]);
   await f.runtime.deliver(p, { ...input, id: 'two' }, { intoRunningTurn: true });
@@ -371,22 +372,22 @@ for (const point of [
   });
 }
 
+const hook = (seq: number, action: string) => ({
+  seq,
+  source_id: ['hook', 'session-1', 'turn', 'call', action],
+  event: {
+    type: 'integration',
+    session_id: 'session-1',
+    turn_id: 'turn',
+    id: 'call',
+    action,
+    request_id: 4,
+    text: 'private',
+  },
+});
 test('only durable public replies, tool observations and real requests reach the stream', async (t) => {
   const f = await setup(t);
   const { process: p } = await f.runtime.start(f.spec, 'op');
-  const hook = (seq: number, action: string) => ({
-    seq,
-    source_id: ['hook', 'session-1', 'turn', 'call', action],
-    event: {
-      type: 'integration',
-      session_id: 'session-1',
-      turn_id: 'turn',
-      id: 'call',
-      action,
-      request_id: 4,
-      text: 'private',
-    },
-  });
   f.state.requests.push({
     kind: 'question',
     id: 4,
@@ -593,18 +594,6 @@ test('cancellation, uncertain claims and stale requests leave other terminals al
   assert.equal(a.remote_answers, false);
   assert.equal(f.state.closed.length, 0);
 });
-test('a missing native session is retried without creating twice', async (t) => {
-  const f = await setup(t);
-  f.state.after = (m) => {
-    if (m === 'agent.start_in_new_workspace') f.state.agents[0].agent_session.value = '';
-  };
-  await assert.rejects(f.runtime.start(f.spec, 'create'), /session_id/);
-  assert.equal(f.state.inputs.length, 0);
-  f.state.agents[0].agent_session.value = 'session-1';
-  const p = await f.runtime.start(f.spec, 'create');
-  assert.equal(f.state.agents.length, 1);
-  assert.deepEqual(await f.runtime.caller({}, 'w1:p1'), { process: p.process });
-});
 test('a stale cursor or changed native identity cannot settle another turn', async (t) => {
   const f = await setup(t);
   await f.runtime.start(f.spec, 'op');
@@ -652,7 +641,10 @@ test('a renamed agent cannot receive another agent’s prompt by name', async (t
   f.state.agents.push(agent(2, original.name));
   original.name = 'renamed';
   await f.runtime.deliver(p, input);
-  assert.equal(f.api.requests.find((r) => r.method === 'agent.prompt')?.params.target, original.pane_id);
+  assert.equal(
+    f.api.requests.find((r) => r.params.operation === 'agent.prompt')?.params.params.target,
+    original.pane_id,
+  );
 });
 
 for (const kind of ['claude', 'agy'] as const) {
@@ -789,4 +781,349 @@ test('caller rejects reused, ambiguous, unconfirmed and unavailable panes withou
   f.state.before = (m) => (m === 'session.snapshot' ? { error: { code: 'unavailable' } } : undefined);
   await assert.rejects(f.runtime.caller(env));
   assert.ok(!JSON.stringify(f.logs).includes('sensitive'));
+});
+
+for (const kind of ['codex', 'agy', 'claude'] as const) {
+  test(kind + ' commits a fresh registration before the first prompt and binds once', async (t) => {
+    const f = await setup(t);
+    const delayed = kind !== 'claude';
+    f.state.after = (m) => {
+      if (delayed && m === 'agent.start_in_new_workspace') f.state.agents[0].agent_session.value = '';
+    };
+    const { process: p } = await f.runtime.start({ ...f.spec, kind }, 'new');
+    const first = f.api.requests.find((r) => r.method === 'agent.events.open');
+    assert.ok(first && !('session_id' in first.params));
+    if (delayed) await f.restart();
+    const db = f.runtime.store.db;
+    let committed = false;
+    f.state.before = (m) => {
+      if (m === 'agent.prompt') {
+        const row = db.prepare("select record from processes where operation='new'").get();
+        const stored = JSON.parse(String(row?.record));
+        committed =
+          !db.isTransaction &&
+          stored.state === 'live' &&
+          stored.log === log &&
+          stored.binding.cli === kind &&
+          db.prepare("select count(*) n from events where json_extract(body,'$.type')='started'").get()?.n === 1;
+      }
+    };
+    assert.deepEqual(await f.runtime.deliver(p, input), { delivered: true });
+    assert.ok(committed);
+    if (delayed)
+      assert.equal(
+        f.runtime.store.read().some((e) => e.type === 'resume'),
+        false,
+      );
+    f.state.agents[0].agent_session.value = 'session-1';
+    Object.assign(f.state.info.journal, {
+      streams: [{ log_id: log, cli: kind, session_id: 'session-1', paused: null }],
+    });
+    await f.runtime.collect();
+    await f.restart();
+    assert.deepEqual(
+      f.runtime.store
+        .read()
+        .filter((e) => e.type === 'resume')
+        .map((e) => e.resume),
+      ['session-1'],
+    );
+    assert.deepEqual(await f.runtime.caller({}, 'w1:p1'), { process: p });
+  });
+}
+test('takeover requires a native session before claiming', async (t) => {
+  const f = await setup(t);
+  const a = agent(1);
+  a.agent_session.value = '';
+  f.state.agents.push(a);
+  await assert.rejects(f.runtime.attach(await select(f.runtime, a.pane_id), 'op'), /session_required/);
+  assert.equal(f.runtime.store.get('operation', 'op'), undefined);
+  assert.equal(
+    f.api.requests.some((r) => r.method === 'agent.control'),
+    false,
+  );
+});
+test('only the unready kind is blocked before launch', async (t) => {
+  const f = await setup(t);
+  f.state.info.ready = f.state.info.integrations.codex.ready = false;
+  await assert.rejects(f.runtime.start(f.spec, 'one'), /codex.*ready/);
+  assert.equal(f.state.agents.length, 0);
+  assert.deepEqual(f.runtime.unavailable, { codex: 'ready' });
+  await f.runtime.start({ ...f.spec, kind: 'claude' }, 'two');
+  f.state.info.integrations.claude.ready = false;
+  f.state.pages.set(log, [fact(1, { type: 'exited', drain_complete: true })]);
+  await f.runtime.collect();
+  assert.equal(f.state.acks.get(log), 1);
+});
+for (const where of ['open', 'info', 'page']) {
+  test('history_conflict at ' + where + ' persists without input', async (t) => {
+    const f = await setup(t);
+    if (where === 'open')
+      f.state.before = (m) => (m === 'agent.events.open' ? { error: { code: 'history_conflict' } } : undefined);
+    else await f.runtime.start(f.spec, 'op');
+    if (where === 'info')
+      Object.assign(f.state.info.journal, { streams: [{ log_id: log, paused: 'history_conflict' }] });
+    if (where === 'page')
+      f.state.after = (m, r) => {
+        if (m === 'agent.events') r.result.stream.paused = 'history_conflict';
+      };
+    const proc = () => f.runtime.store.get('operation', 'op')!;
+    await assert.rejects(
+      where === 'open' ? f.runtime.start(f.spec, 'op') : f.runtime.deliver(proc().process, input),
+      /history_conflict/,
+    );
+    assert.equal(proc().paused, 'history_conflict');
+    assert.ok(f.logs.some((l) => l.includes('history_conflict')));
+    f.state.after = f.state.before = () => undefined;
+    await f.restart();
+    await assert.rejects(f.runtime.start(f.spec, 'op'), /history_conflict/);
+    assert.deepEqual(f.state.inputs, []);
+  });
+}
+test('timestamps are nullable and never change source identity or sequence', async (t) => {
+  const f = await setup(t);
+  await f.runtime.start(f.spec, 'op');
+  const a = reply(1);
+  const b = reply(2);
+  Object.assign(b.event, { source_at_ms: 1, observed_at_ms: 2, committed_at_ms: 3 });
+  const c = reply(3, 'next');
+  Object.assign(c.event, { source_at_ms: 9, observed_at_ms: 0, committed_at_ms: 4 });
+  f.state.pages.set(log, [a, b, c]);
+  await f.runtime.collect();
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((e) => e.type === 'reply')
+      .map((e) => [e.sourceAt, e.observedAt, e.committedAt]),
+    [
+      [null, null, null],
+      [9, 0, 4],
+    ],
+  );
+});
+test('long waits renew empty cursors independently and drain exit without a reader', async (t) => {
+  const f = await setup(t, true);
+  const p = await f.runtime.start(f.spec, 'a');
+  await f.runtime.start(f.spec, 'b');
+  const waits = () => f.api.requests.filter((r) => r.params.wait_ms === 25000 && r.params.log_id === log);
+  for (let i = 0; i < 100 && f.state.waits.size < 2; i++) await delay(5);
+  assert.equal(f.state.waits.size, 2);
+  f.state.waits.get(log)!();
+  for (let i = 0; i < 100 && waits().length < 2; i++) await delay(5);
+  assert.deepEqual(
+    waits().map((r) => r.params.after_seq),
+    [0, 0],
+  );
+  await f.runtime.deliver(p.process, input);
+  f.state.pages.set(log, [reply(1), fact(2, { type: 'exited', drain_complete: true })]);
+  for (let i = 0; i < 100 && !f.state.acks.size; i++) await delay(10);
+  assert.equal(f.state.acks.get(log), 2);
+  await f.restart();
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((e) => e.process === p.process)
+      .map((e) => e.type),
+    ['started', 'resume', 'turn.started', 'reply', 'exited'],
+  );
+});
+for (const operation of ['agent.prompt', 'agent.send_keys', 'agent.answer', 'pane.close', 'pane.set_remote_answers']) {
+  test('instance mismatch never retries ' + operation + ' unconditionally', async (t) => {
+    const f = await setup(t);
+    const { process: p } = await f.runtime.start(f.spec, 'op');
+    if (operation === 'agent.answer') {
+      f.state.requests.push({ kind: 'permission', id: 4, tool_name: 'Run', input_preview: '', decisions: ['allow'] });
+      f.state.pages.set(log, [hook(1, 'request_open')]);
+      await f.runtime.collect();
+    }
+    f.state.before = (m, r) => {
+      if (m === 'agent.control' && r.operation === operation) f.state.agents[0].terminal_id = 'other';
+    };
+    if (operation === 'agent.prompt')
+      assert.deepEqual(await f.runtime.deliver(p, input), { delivered: false, reason: 'gone' });
+    if (operation === 'agent.answer')
+      await assert.rejects(f.runtime.answer(p, '4', { decision: 'allow' }), { code: 'process_not_found' });
+    if (operation === 'agent.send_keys') await assert.rejects(f.runtime.interrupt(p), { code: 'process_not_found' });
+    if (operation === 'pane.close') await f.runtime.close(p);
+    if (operation === 'pane.set_remote_answers') await f.runtime.detach(p);
+    assert.equal(
+      (await f.runtime.processes()).some((x) => x.attached && x.process === p),
+      false,
+    );
+    assert.equal(f.runtime.store.read().at(-1)?.type, 'exited');
+    assert.equal(
+      f.api.requests.some((r) =>
+        ['agent.prompt', 'agent.send_keys', 'agent.answer', 'pane.close', 'pane.set_remote_answers'].includes(r.method),
+      ),
+      false,
+    );
+    assert.deepEqual(f.state.inputs, []);
+    assert.deepEqual(f.state.closed, []);
+    assert.equal(f.state.agents[0].remote_answers, true);
+  });
+}
+
+test('an incomplete local registration cannot be rebuilt by the first prompt', async (t) => {
+  const f = await setup(t);
+  const { process: p } = await f.runtime.start(f.spec, 'new');
+  f.runtime.store.db.exec("update processes set record=json_remove(record,'$.log','$.binding')");
+  await assert.rejects(f.runtime.deliver(p, input), /registration missing/);
+  assert.equal(f.state.inputs.length, 0);
+});
+test('a resumed process opens with the requested session even before detection', async (t) => {
+  const f = await setup(t);
+  const resume = '00000000-0000-4000-8000-000000000001';
+  const dir = path.join(f.spec.cwd, '.codex', 'sessions');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, 'rollout-' + resume + '.jsonl'),
+    JSON.stringify({ payload: { cwd: f.spec.cwd } }) + '\n',
+  );
+  f.state.after = (m) => {
+    if (m === 'agent.start_in_new_workspace') f.state.agents[0].agent_session.value = '';
+  };
+  f.state.before = (m) => (m === 'agent.events.open' ? null : undefined);
+  await assert.rejects(f.runtime.start({ ...f.spec, resume }, 'resume'));
+  f.state.before = () => undefined;
+  await f.restart();
+  await f.runtime.start({ ...f.spec, resume }, 'resume');
+  assert.equal(f.api.requests.find((r) => r.method === 'agent.events.open')?.params.session_id, resume);
+  assert.equal(f.runtime.store.get('operation', 'resume')?.session, resume);
+  assert.equal(f.state.agents.length, 1);
+});
+test('a successful fresh open followed by a failed local commit cannot deliver', async (t) => {
+  const f = await setup(t);
+  const db = f.runtime.store.db;
+  db.exec(
+    "create trigger reject_registration before insert on events when json_extract(new.body,'$.type')='started' begin select raise(abort,'full'); end",
+  );
+  await assert.rejects(f.runtime.start(f.spec, 'op'));
+  const p = f.runtime.store.get('operation', 'op')!;
+  assert.equal(p.state, 'claimed');
+  await assert.rejects(f.runtime.deliver(p.process, input));
+  assert.equal(f.state.inputs.length, 0);
+  db.exec('drop trigger reject_registration');
+  await f.restart();
+  assert.deepEqual(await f.runtime.deliver(p.process, input), { delivered: true });
+  assert.equal(f.state.agents.length, 1);
+});
+test('delayed binding survives retirement with only the journal available', async (t) => {
+  const f = await setup(t);
+  f.state.after = (m) => {
+    if (m === 'agent.start_in_new_workspace') f.state.agents[0].agent_session.value = '';
+  };
+  await f.runtime.start(f.spec, 'new');
+  f.state.agents = [];
+  f.state.pages.set(log, [reply(1), fact(2, { type: 'exited', drain_complete: true, committed_at_ms: 99 })]);
+  await f.restart();
+  assert.deepEqual(
+    f.runtime.store.read().map((e) => e.type),
+    ['started', 'resume', 'turn.started', 'reply', 'exited'],
+  );
+  assert.equal(f.runtime.store.read().at(-1)?.committedAt, 99);
+  assert.equal(f.state.acks.get(log), 2);
+});
+test('a replacement during initial claim is never enabled or closed', async (t) => {
+  const f = await setup(t);
+  f.state.before = (m) => {
+    if (m === 'agent.control') f.state.agents[0].terminal_id = 'other';
+  };
+  await assert.rejects(f.runtime.start(f.spec, 'op'), { code: 'start_failed' });
+  assert.equal(f.state.agents[0].remote_answers, false);
+  assert.equal(f.api.requests.filter((r) => r.method === 'agent.control').length, 1);
+  assert.deepEqual(f.state.closed, []);
+});
+test('an empty long wait does not reopen a verified instance', async (t) => {
+  const f = await setup(t, true);
+  await f.runtime.start(f.spec, 'new');
+  for (let i = 0; i < 100 && !f.state.waits.size; i++) await delay(5);
+  f.state.waits.get(log)!();
+  for (let i = 0; i < 100 && !f.state.waits.size; i++) await delay(5);
+  assert.equal(f.api.requests.filter((r) => r.method === 'agent.events.open').length, 1);
+  await f.runtime.stop();
+  for (let i = 0; i < 100 && f.state.waits.size; i++) await delay(5);
+  assert.equal(f.state.waits.size, 0);
+});
+
+test('a foreground drain invalidates an older long wait page', async (t) => {
+  const f = await setup(t, true);
+  await f.runtime.start(f.spec, 'op');
+  for (let i = 0; i < 100 && !f.state.waits.size; i++) await delay(5);
+  assert.equal(f.state.waits.size, 1);
+  // Make the next commit visible to the immediate read before waking its older waiter.
+  Map.prototype.set.call(f.state.pages, log, [reply(1)]);
+  await f.runtime.collect();
+  f.state.waits.get(log)!();
+  for (let i = 0; i < 100 && !f.state.waits.size; i++) await delay(5);
+  assert.equal(f.state.waits.size, 1);
+  assert.equal(f.runtime.store.get('operation', 'op')?.paused, undefined);
+  assert.equal(f.api.requests.at(-1)?.params.after_seq, 1);
+  assert.equal(f.runtime.store.read().filter((e) => e.type === 'reply').length, 1);
+});
+test('stream session changes pause before delivery', async (t) => {
+  const f = await setup(t);
+  const p = await f.runtime.start(f.spec, 'op');
+  Object.assign(f.state.info.journal, { streams: [{ log_id: log, session_id: 'another' }] });
+  await assert.rejects(f.runtime.deliver(p.process, input), /binding_changed/);
+  assert.equal(f.state.inputs.length, 0);
+});
+test('a long wait history conflict stops that reader and persists the reason', async (t) => {
+  const f = await setup(t, true);
+  const p = await f.runtime.start(f.spec, 'op');
+  for (let i = 0; i < 100 && !f.state.waits.size; i++) await delay(5);
+  f.state.before = (m) => (m === 'agent.events' ? { error: { code: 'history_conflict' } } : undefined);
+  f.state.waits.get(log)!();
+  for (let i = 0; i < 100 && !f.runtime.store.get('operation', 'op')?.paused; i++) await delay(5);
+  assert.equal(f.runtime.store.get('operation', 'op')?.paused, 'history_conflict');
+  assert.equal(f.state.waits.size, 0);
+  await assert.rejects(f.runtime.deliver(p.process, input), /history_conflict/);
+  assert.deepEqual(f.state.inputs, []);
+});
+test('an exit page with a request can drain after the pane has disappeared', async (t) => {
+  const f = await setup(t);
+  await f.runtime.start(f.spec, 'op');
+  f.state.agents = [];
+  f.state.before = (m) => (m === 'agent.requests' ? { error: { code: 'agent_not_found' } } : undefined);
+  f.state.pages.set(log, [hook(1, 'request_open'), fact(2, { type: 'exited', drain_complete: true })]);
+  await f.restart();
+  assert.equal(f.state.acks.get(log), 2);
+  assert.equal(f.runtime.store.read().at(-1)?.type, 'exited');
+});
+test('a pending takeover cannot be recovered without its persisted session', async (t) => {
+  const f = await setup(t);
+  f.state.agents.push(agent(1));
+  f.state.before = (m) => (m === 'pane.set_remote_answers' ? null : undefined);
+  const pending = await select(f.runtime, 'w1:p1');
+  await assert.rejects(f.runtime.attach(pending, 'pending'));
+  f.state.before = () => undefined;
+  f.runtime.store.db.exec("update processes set record=json_remove(record,'$.session')");
+  await assert.rejects(f.runtime.attach(pending, 'pending'), /session_required/);
+  assert.equal(f.state.agents[0].remote_answers, false);
+});
+
+test('local status publishes readiness changes without polling the journal or waiting for a managed pane', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const changes: (string | undefined)[] = [];
+  const f = await setup(t, true, (e) => changes.push(e));
+  const check = async (n: number) => {
+    t.mock.timers.tick(2000);
+    for (let i = 0; i < 100 && changes.length < n; i++) await delay(5);
+    assert.equal(changes.length, n);
+  };
+  f.state.info.ready = f.state.info.integrations.codex.ready = false;
+  await check(1);
+  assert.deepEqual(f.runtime.unavailable, { codex: 'ready' });
+  f.state.info.ready = f.state.info.integrations.codex.ready = true;
+  await check(2);
+  assert.deepEqual(f.runtime.unavailable, {});
+  f.state.before = (m) => (m === 'agent.events.info' ? null : undefined);
+  await check(3);
+  assert.equal(changes[2], 'agent.events.info');
+  f.state.before = () => undefined;
+  await check(4);
+  assert.equal(changes[3], undefined);
+  assert.equal(
+    f.api.requests.some((r) => r.method === 'agent.events'),
+    false,
+  );
 });

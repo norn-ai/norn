@@ -24,7 +24,7 @@ function temporary(t: test.TestContext) {
 
 // Generation two is a fixture for the proposed capabilities, not a claim about installed services.
 function info() {
-  const common = { failures: [], ownership: true, public_messages: true, answerable: [] };
+  const common = { ready: true, failures: [], ownership: true, public_messages: true, answerable: [] };
   const interactive = {
     ...common,
     mode: 'interactive',

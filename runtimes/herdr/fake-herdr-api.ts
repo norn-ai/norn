@@ -13,7 +13,7 @@ import path from 'node:path';
 type Json = any;
 type Options = {
   register?: (machine: string) => { error: { code: string; message: string } } | null;
-  answer?: (request: Json) => Json | Promise<Json>;
+  answer?: (request: Json, connection: net.Socket) => Json | Promise<Json>;
 };
 export type FakeHerdr = Awaited<ReturnType<typeof fakeHerdrApi>>;
 
@@ -86,7 +86,7 @@ export async function fakeHerdrApi(socket: string, options: Options = {}) {
         return;
       }
       fake.requests.push(request);
-      const response = await answer(request);
+      const response = await answer(request, connection);
       if (response === null) connection.destroy();
       else if (typeof response === 'string') connection.write(response + '\n');
       else connection.write(JSON.stringify({ id: request.id, ...response }) + '\n');

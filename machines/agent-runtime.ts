@@ -63,7 +63,10 @@ export type AgentRequest = {
 export type Answer = { decision: Decision; message?: string } | { answers: Record<string, string[]> };
 
 // A tool call of an agent that starts or ends, named name and labelled title when the runtime has a label for it; failed tells whether a
-// call that ended failed.
+// call that ended failed. A phase of start or end describes the observation the runtime actually has. Some agents report
+// only the end. result distinguishes cancellation and failure from an unknown outcome, so an end alone cannot establish
+// success. evidence names the integration or hook that observed the call. startedAt and endedAt are the times of the
+// action in Unix milliseconds when available. A reader cannot infer them from the time it received the event.
 export type ToolEvent = {
   type: 'tool';
   call: string;
@@ -77,8 +80,14 @@ export type ToolEvent = {
   evidence?: string;
 };
 
-// Source identities are opaque structured keys. final references one reply without repeating its text.
+// A sourceId identifies a reply across reads of the same conversation. Keep all components, including nulls and block
+// indexes. One message can contain several replies with identical text, and a cursor identifies a delivery of an event
+// in this runtime's stream, so neither the text nor the cursor can stand in for this key.
 export type SourceId = readonly (string | number | null)[];
+// A process listing is a snapshot of the agents visible on one machine. displayRef is the terminal reference shown
+// to the user. A later agent can reuse it. An attached row has a process ID for operations on the managed instance.
+// An unattached row has only the ref that attach can take. The kind, title, working directory, status, labels and
+// visibility describe the agent at the time of the snapshot. resume identifies its native conversation when known.
 export type ProcessInfo = {
   displayRef: string;
   kind?: string;
@@ -90,51 +99,66 @@ export type ProcessInfo = {
   resume?: string;
 } & ({ attached: true; process: ProcessId } | { attached: false; ref: AgentRef });
 
+// A journal event carries three Unix times in milliseconds. sourceAt is when the agent says the event happened,
+// observedAt is when the reader saw it and committedAt is when the journal committed it. A missing measurement is
+// null. Locally generated events and polling may omit these fields. The clocks can disagree, so the cursor orders
+// events and the source identity detects repeats. The local event time at is independent of these measurements.
+export type EventTimes = { sourceAt?: number | null; observedAt?: number | null; committedAt?: number | null };
+
 // What happens to a process, in the order it happens:
+// - turnId identifies the native turn once the runtime has observed it. The runtime can accept an input before the
+//   agent assigns this ID. deliveries lists the caller's input IDs associated with the event at that point, in order,
+//   including inputs joined to the turn. An empty list means that no managed input is known for this event.
 // - started: the process is ready for inputs; resume is the conversation it went on with, when it resumed one.
+//   operationId links the event to the caller's start or attach even when the event reaches the caller before the answer.
 // - resume: the id of the agent's conversation, which a later start passes back to go on with it. The runtime reports it when it learns of
-//   it, which for Claude and Codex is after the process is ready, and again when it changes.
+//   it, sometimes only after the first input, and again when it changes.
 // - turn.started / turn.ended: a turn of the agent, for the input with id input; a turn that someone typed in the terminal has none.
 //   Every reply and tool call of a turn comes before its turn.ended. A process that exits during a turn ends with exited alone. The inputs
 //   that were typed into the turn while it was under way (see deliver) have no turn.started of their own: joined lists them on the
 //   turn.ended of the turn, which ends them too.
+//   reason distinguishes completion from cancellation. evidence records how the source established the boundary.
+//   final is the full sourceId of the earlier reply that concludes this turn, or null when there is no conclusion.
+//   A producer without settlement evidence can omit these fields. A consumer can use the reference without publishing
+//   the same text twice, even if the reply first appeared as progress on an earlier page.
 // - reply: what the agent said; truncated when the runtime cut the text, so that a view can say that the rest is in the terminal.
+//   phase tells whether the source published progress or explicitly marked this reply as final. Even a final reply
+//   leaves the turn open until its end event. sourceTruncated records that the source omitted text. displayTruncated
+//   records a cut made for display. Keeping both lets a reader tell whether a longer rendering could recover the text.
 // - tool: a tool call of the agent starts or ends; call pairs the two events of one call, which is how a view of the progress matches them.
 // - request.opened / request.closed: a request that the agent waits on, and its end: answered, or withdrawn when the agent went on
 //   without an answer from norn.
 // - stuck: the agent waits on a confirmation in its terminal that no request stands for, such as the trust of a directory. The runtime
 //   confirmed it; it is not a flicker of the state.
-// - exited: the process ended: closed by norn, let go of (detached), or gone.
-export type RuntimeEventBody = { turnId?: string; deliveries?: string[] } & (
-  | { type: 'started'; operationId?: string; kind: string; cwd: string; resume?: string }
-  | { type: 'resume'; resume: string }
-  | { type: 'turn.started'; input?: string }
-  | {
-      type: 'reply';
-      text: string;
-      truncated?: true;
-      phase?: 'progress' | 'final';
-      sourceId?: SourceId;
-      sourceTruncated?: boolean;
-      displayTruncated?: boolean;
-      sourceAt?: number;
-      observedAt?: number;
-      committedAt?: number;
-    }
-  | ToolEvent
-  | { type: 'request.opened'; request: AgentRequest }
-  | { type: 'request.closed'; request: string; how: 'answered' | 'withdrawn' }
-  | { type: 'stuck' }
-  | {
-      type: 'turn.ended';
-      input?: string;
-      joined?: string[];
-      reason?: 'completed' | 'cancelled';
-      evidence?: string;
-      final?: SourceId | null;
-    }
-  | { type: 'exited'; reason?: string }
-);
+// - exited: the process ended: closed by norn, let go of (detached), or gone. An observed exit can lack
+//   a reason. It still closes outstanding requests and the process, even if the last turn never settled.
+export type RuntimeEventBody = EventTimes & { turnId?: string; deliveries?: string[] } & (
+    | { type: 'started'; operationId?: string; kind: string; cwd: string; resume?: string }
+    | { type: 'resume'; resume: string }
+    | { type: 'turn.started'; input?: string }
+    | {
+        type: 'reply';
+        text: string;
+        truncated?: true;
+        phase?: 'progress' | 'final';
+        sourceId?: SourceId;
+        sourceTruncated?: boolean;
+        displayTruncated?: boolean;
+      }
+    | ToolEvent
+    | { type: 'request.opened'; request: AgentRequest }
+    | { type: 'request.closed'; request: string; how: 'answered' | 'withdrawn' }
+    | { type: 'stuck' }
+    | {
+        type: 'turn.ended';
+        input?: string;
+        joined?: string[];
+        reason?: 'completed' | 'cancelled';
+        evidence?: string;
+        final?: SourceId | null;
+      }
+    | { type: 'exited'; reason?: string }
+  );
 export type RuntimeEvent = { process: ProcessId; at: number; cursor: Cursor } & RuntimeEventBody;
 
 // A call of the runtime rejects with an error whose code is one of these:
@@ -143,6 +167,7 @@ export type RuntimeEvent = { process: ProcessId; at: number; cursor: Cursor } & 
 // - start_failed: the agent did not start, or could not be taken over; the message says why.
 // - runtime_unreachable: the client cannot use its local runtime.
 // - machine_offline: the client of the machine is not connected.
+// - runtime_unreachable: the machine cannot safely serve the operation because its local runtime or durable state is unavailable.
 // - timed_out: the call did not finish; for deliver, the text may or may not have reached the agent, and it is never typed again.
 // - invalid_params: the call cannot be made as it is, such as an attach of an agent that a process of the runtime holds already.
 export const runtimeErrorCodes = [
@@ -157,7 +182,9 @@ export const runtimeErrorCodes = [
 export type RuntimeErrorCode = (typeof runtimeErrorCodes)[number];
 
 export type AgentRuntime = {
-  // Durable implementations return the original result for repeated start or attach operation IDs.
+  // The caller can supply a unique operationId before it knows the process ID. If a start or attach loses its
+  // answer, the caller repeats the same operation with that ID. A durable runtime recovers the original process
+  // without launching or claiming a second agent. Polling can omit this argument.
   // Starts an agent and resolves once it is ready for inputs. A start that fails leaves no process and no agent behind.
   start(spec: StartSpec, operationId: string): Promise<{ process: ProcessId }>;
   // Gives the agent an input when it is free for it; a busy or waiting agent does not get it, and the caller decides whether to try again.

@@ -34,6 +34,7 @@ function integrationStatus(info: Record<string, unknown>, kind: Kind, perStream:
   const item = isRecord(integrations) ? integrations[kind] : undefined;
   if (!isRecord(item)) return { missing: ['integration'], progressOnly: false };
   const missing: string[] = [];
+  if (!perStream && item.ready !== true) missing.push('ready');
   for (const key of ['format', 'owner_evidence']) if (!named(item[key])) missing.push(key);
   for (const key of ['ownership', 'public_messages']) if (item[key] !== true) missing.push(key);
   if (!evidence(item.identity)) missing.push('identity');
@@ -111,7 +112,7 @@ export function assess(machine: string, session: string, info: unknown, perStrea
   for (const kind of agentKinds) {
     const integration = integrationStatus(data, kind, perStream);
     kinds[kind] = integration.missing;
-    if (integration.progressOnly && !integration.missing.length) progressOnly.push(kind);
+    if (integration.progressOnly && integration.missing.every((key) => key === 'ready')) progressOnly.push(kind);
   }
   // A declaration can qualify for the cutover without any registered stream.
   // Surface the limits of that evidence independently of capability failures.

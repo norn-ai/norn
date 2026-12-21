@@ -71,8 +71,11 @@ test('one minute idle has zero list calls, one reader and a final confirmation',
   const { source, calls, api, runtime } = endpoint();
   const controller = new AbortController();
   const stream = runtime.events('p:0', { signal: controller.signal })[Symbol.asyncIterator]();
-  source.emit('x', { type: 'reply', text: 'one' });
-  assert.equal((await stream.next()).value.cursor, 'p:1');
+  const times = { sourceAt: null, observedAt: 0, committedAt: 123 };
+  source.emit('x', { type: 'reply', text: 'one', ...times });
+  const { cursor, sourceAt, observedAt, committedAt } = (await stream.next()).value;
+  assert.equal(cursor, 'p:1');
+  assert.deepEqual({ sourceAt, observedAt, committedAt }, times);
   const waiting = stream.next();
   await settle();
   await assert.rejects(runtime.events()[Symbol.asyncIterator]().next(), /already active/);
