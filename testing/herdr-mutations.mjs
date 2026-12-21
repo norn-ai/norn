@@ -18,7 +18,7 @@ const checks = [
     'SIGKILL after typing',
   ],
   [store, `db.exec("update deliveries set status='unknown' where status='sending'");`, '', 'SIGKILL before typing'],
-  [runtime, "if (earlier) throw failure('timed_out', 'uncertain delivery');", '', 'lost prompt after'],
+  [runtime, "if (earlier) return { delivered: false, reason: 'uncertain' };", '', 'lost prompt after'],
   // 2. Only committed, contiguous positions may be acknowledged.
   [runtime, 'through: p.position', 'through: p.position + 1', 'ordered replay and final acknowledgement: baseline'],
   [journal, 'item.seq === p.position + 1', 'true', 'on sequence'],
@@ -576,7 +576,7 @@ const checks = [
   [fake, "p.text.startsWith('/')", 'false', 'native prompt direct input'],
   [fake, "'missing_block',", '', 'recovery category releases missing_block'],
   [fake, '!unverified.has(log) &&', '', 'handoff background reader'],
-  [journal, '  delete p.pending;\n  delete p.unverified;', '  delete p.pending;', 'an unverified stream still'],
+  [journal, 'p.retired = true;\n      delete p.unverified;', 'p.retired = true;', 'an unverified stream still'],
   [journal, " || (e.type === 'exited' && !inputs.length)", '', 'an unverified stream still'],
   // Only a failure before the first write releases a transport reservation.
   ['relay.ts', 'writeStarted = true;', '', 'lost prompt after typing'],
@@ -715,6 +715,34 @@ const checks = [
   [runtime, 'if (!p.paused) {\n        if (p.state', 'if(false){if(p.state', 'healthy retry never'],
   // 10. Preserve the production boundary.
   ['../../machines/link.ts', 'export const protocol = 23', 'export const protocol = 22', 'link 23 loads'],
+  [runtime, "code === 'server_unavailable' &&", 'false &&', 'server_unavailable releases'],
+  [runtime, 'if (!marked) {', 'if (false) {', 'unmarked command'],
+  [
+    runtime,
+    'if (Date.now() - p.unmatchedSince < 30000) return;',
+    '',
+    'unmatched reservation eventually settles once after quiet samples unknown',
+  ],
+  [
+    runtime,
+    "this.#unconfirmed(p, outstanding(p), 'unmatched');",
+    '',
+    'unmatched reservation eventually settles once after quiet samples isolated',
+  ],
+  [
+    runtime,
+    "a.agent_status !== 'idle' || a.request_ids?.length",
+    'a.request_ids?.length',
+    'queued Claude input survives',
+  ],
+  [journal, "if (e.type === 'exited' && e.prompt_ids == null) continue;", '', 'legacy exit null'],
+  [fake, 'if (state.reservation)', 'if(false)', 'journal peer rejects'],
+  [runtime, 'if (busy && !p.promptBlocked)', 'if(false)', 'journal peer rejects'],
+  [fake, "state.pause(log, 'not_sampled');", '', 'journal peer wakes'],
+  [fake, "requestEvent(log, detail.id, 'request_open');", '', 'journal peer wakes'],
+  [fake, 'unverified.add(log);', '', 'journal peer wakes'],
+  [fake, 'inputs: tail.inputs,', 'inputs: [],', 'journal peer rejects'],
+  [runtime, " || input.text.startsWith('/')", '', 'a slash command cannot'],
   // Check the peer used for fault injection against the socket contract.
   [fake, 'verified.has(kind) &&', '', 'Herdr socket contract ready'],
   [fake, 'after < floor', 'false', 'Herdr socket contract cursor'],

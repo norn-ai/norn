@@ -1695,8 +1695,10 @@ export class Sessions {
       }
       // During replay the recovery pass owns reconciliation, including for a newly opened database.
       if (this.#stopped || this.#heads.has(s.spec.agent.machine)) return;
-      if (s.journal) {
-        if (s.journalSince !== undefined) this.#notify(s.spec.agent.machine);
+      if (s.journalSince !== undefined) this.#notify(s.spec.agent.machine);
+      // A prompt refusal pauses the submission only. Retrying the journal
+      // cannot resolve it, so keep probing with the original delivery ID.
+      if (s.journal && s.journalReason !== 'agent_busy') {
         if (!s.process || !this.#store.inputs(id, ['queued', 'delivering', 'current']).length) return;
         const retry = s.retryJournal;
         if (!retry || retry.at > this.#now()) return;

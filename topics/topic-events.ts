@@ -79,6 +79,8 @@ export class TopicEvents {
         await topics.requestCards.closed(t, event.request);
         return topics.cot.waiting(t, t.cards.length > 0);
       case 'stuck':
+        if (event.reason === 'journal_paused' && event.journalReason === 'agent_busy')
+          return topics.notify(t, '终端暂时无法接收输入，norn 会继续尝试。如果终端里有未发出的草稿，请先发出或清空。');
         if (event.reason === 'journal_paused' && event.journalReason)
           return topics.notify(t, '事件流已暂停（' + event.journalReason + '），输入已保留，恢复后继续处理。');
         return this.#stuck(t, event.reason);

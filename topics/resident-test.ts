@@ -715,3 +715,21 @@ test('an unconfirmed turn tells the resident owner that completion is unknown', 
   await f.settle();
   assert.deepEqual(f.quotes.at(-1), ['a', 'oc_1', 'om_1', notice('Agent 已结束本轮处理，无法确认是否完成。')]);
 });
+
+test('a resident command explains that the reply remains in the topic', async (t) => {
+  const f = residentFixture();
+  t.after(() => f.close());
+  await f.send({ messageId: 'om_command', content: '/help' });
+  await f.settle();
+  const log = f.rt.log('m'),
+    p = refOf(f, residentOf(f));
+  const delivery = log.typed.find(([, input]) => input.text === '/help')![1];
+  log.emit(p, { type: 'turn.ended', input: delivery.id, reason: 'unconfirmed', evidence: 'unmarked', final: null });
+  await f.settle();
+  assert.deepEqual(f.quotes.at(-1), [
+    'a',
+    'oc_1',
+    'om_command',
+    notice('命令已交给 Agent。norn 无法跟踪这类命令的处理结果，回复会显示在话题里。'),
+  ]);
+});

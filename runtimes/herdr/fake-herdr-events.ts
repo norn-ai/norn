@@ -169,8 +169,53 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
     return 'new_binding';
   }
   const unverified = new Set<string>();
+  const evidence = new Map<string, Map<string, string>>();
+  const hooks = new Map<number, string>();
+  function requestEvent(log: string, request_id: number, action: string) {
+    const session_id = [...state.bindings.values()].find((b) => b.id === log)!.binding.session;
+    const rows = state.pages.get(log) ?? [];
+    const id = 'request-' + request_id;
+    const turn_id = 'request-' + request_id;
+    state.pages.set(log, [
+      ...rows,
+      {
+        seq: rows.length + 1,
+        source_id: ['hook', session_id, turn_id, id, action],
+        event: { type: 'integration', id, turn_id, session_id, request_id, action },
+      },
+    ]);
+  }
   const state = {
     unverified,
+    holdSamples: false,
+    reservation: undefined as 'server_unavailable' | 'agent_busy' | undefined,
+    observed(log: string, input: string, digest: string) {
+      if (!evidence.has(log)) evidence.set(log, new Map());
+      evidence.get(log)!.set(input, digest);
+    },
+    interrupt(log: string) {
+      Object.assign(state.info.journal, { transfer: 'handoff_interrupted' });
+      unverified.add(log);
+      waits.get(log)?.();
+    },
+    verify(log: string) {
+      unverified.delete(log);
+      if (!unverified.size) Object.assign(state.info.journal, { transfer: 'recovered' });
+      waits.get(log)?.();
+    },
+    report(log: string, detail: Json) {
+      if (hooks.has(detail.id)) return;
+      hooks.set(detail.id, log);
+      state.requests.push(detail);
+      requestEvent(log, detail.id, 'request_open');
+    },
+    withdraw(id: number) {
+      const log = hooks.get(id);
+      if (!log) return;
+      hooks.delete(id);
+      state.requests = state.requests.filter((r) => r.id !== id);
+      requestEvent(log, id, 'request_withdraw');
+    },
     typed: [] as string[],
     waits,
     invalidateIdle(log: string) {
@@ -204,6 +249,15 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
     before: (_method: string, _params: Json): Json => undefined,
     after: (_method: string, _result: Json): Json => undefined,
   };
+  // By default the first sample is ready before the next RPC. Tests can
+  // hold it across requests and explicitly release the long waiter.
+  function initialSample(log: string) {
+    state.pause(log, 'not_sampled');
+    if (!state.holdSamples)
+      queueMicrotask(() => {
+        if (pauses.get(log) === 'not_sampled') pauses.delete(log);
+      });
+  }
   let server = 'a';
   const verified = new Set<string>();
   function health() {
@@ -296,16 +350,18 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
           (pauses.get(current.id) === 'waiting_for_idle' || staleIdle.has(current.id))
         )
           return { error: { code: 'agent_busy', message: 'waiting for idle after journal takeover' } };
+        if (state.reservation) return { error: { code: state.reservation } };
         state.typed.push(
           p.text.startsWith('/') ? p.text : '[h:' + (++marker).toString(16).padStart(10, '0') + '] ' + p.text,
         );
         state.inputs.push(p.text);
-        return { result: { type: 'agent_prompted', agent: a } };
+        return { result: { type: 'agent_prompted', agent: a, marked: p.text[0] !== '/' } };
       }
       case 'agent.requests':
         return { result: { type: 'agent_requests', requests: state.requests } };
       case 'agent.answer':
-        state.requests = [];
+        if (hooks.has(p.request_id)) state.withdraw(p.request_id);
+        else state.requests = [];
         return { result: { type: 'agent_request_answered' } };
       case 'agent.send_keys':
         break;
@@ -347,6 +403,7 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
           born: 1,
         };
         state.initialized = true;
+        if (!existing && p.start === 'process' && !pauses.has(id)) initialSample(id);
         if (!existing && p.start === 'takeover') state.pause(id, 'waiting_for_idle');
         state.bindings.set(p.instance, { process: a, terminal: a!.terminal_id, binding, id });
         const key = readerKey(id, p.reader);
@@ -367,15 +424,29 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
         if (entry[0] !== p.instance) return { error: { code: 'instance_mismatch', message: 'rejected' } };
         if (!events.some((row) => row.event.type === 'exited')) {
           const session = entry[1].binding.session ?? '';
+          const tail = events.findLast((row) => Array.isArray(row.event.inputs))?.event;
+          const active = tail && tail.type !== 'turn.ended' && session;
+          const context = active
+            ? {
+                session_id: session,
+                turn_id: tail.turn_id,
+                inputs: tail.inputs,
+                prompt_ids: tail.inputs.map((v: string) => evidence.get(log)?.get(v) ?? null),
+              }
+            : {};
+          for (const [id, owner] of hooks) if (owner === log) state.withdraw(id);
+          const published = state.pages.get(log) ?? [];
           const offset = gaps.get(log) ?? 0;
           state.gap(log, offset);
           state.pause(log, null);
           state.pages.set(log, [
-            ...events,
+            ...published,
             {
-              seq: events.length + 1,
-              source_id: ['exit', session],
-              event: { type: 'exited', reason: 'detached', drain_complete: false, gap_from_byte: offset },
+              seq: published.length + 1,
+              source_id: active
+                ? ['file', entry[1].binding.cli, session, 'exited', null, null, null]
+                : ['exit', session],
+              event: { ...context, type: 'exited', reason: 'detached', drain_complete: false, gap_from_byte: offset },
             },
           ]);
         }
@@ -427,6 +498,7 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
       if (server !== state.info.server_instance) {
         server = state.info.server_instance;
         verified.clear();
+        for (const { id } of state.bindings.values()) if (!pauses.get(id) && !gaps.has(id)) initialSample(id);
         for (const [log, page] of state.pages) first.set(log, page.length);
       }
       if (method === 'agent.control') {

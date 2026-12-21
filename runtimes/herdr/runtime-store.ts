@@ -59,6 +59,10 @@ export type Registration = {
   retired?: boolean;
   replacement?: { instance: string; reason: string };
   unverified?: boolean;
+  // Only uninterrupted idle samples without native work can expire unmatched requests.
+  unmatchedSince?: number;
+  // Remember a retryable refusal across reconnects so repeated attempts share one notice.
+  promptBlocked?: boolean;
   // Save the exact outer request ID before typing. An uncertain reply can
   // still be attributed by the durable native boundary after a restart.
   pending?: { input: string; request: string; digest: string }[];

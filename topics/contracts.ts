@@ -57,6 +57,9 @@ export type Topic = {
   messageIds: string[];
   // Session inputs from people still expecting a reply in the thread, including those joined to a running turn.
   awaitingReply?: string[];
+  // Direct commands are submitted verbatim. Remember their message IDs until
+  // settlement so a restart cannot change the explanation shown to the owner.
+  residentCommands?: string[];
   reactions: Reaction[];
   cards: RequestCard[];
   createdAt: number;

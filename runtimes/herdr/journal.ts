@@ -446,6 +446,7 @@ export function commitPage(
     (p.awaitingIdle && !pause && atTail)
   )
     store.tx(() => {
+      if (events.length || pause !== p.streamPause) delete p.unmatchedSince;
       const attributionPage = attribution(store, p, events);
       for (const item of events) {
         requireFact(isRecord(item) && item.seq === p.position + 1, 'journal_gap');

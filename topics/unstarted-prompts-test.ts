@@ -48,13 +48,25 @@ test('a digest handed to a topic whose agent took the text into its terminal und
     const { process } = await runtime.start({ kind: 'agy', cwd: dir, title: 'digest' }, 'start');
     state.after = (m) => (m === 'agent.prompt' ? { error: { code: 'agent_prompt_stalled' } } : undefined);
     f.rt.calls.length = 0;
-    f.rt.on.prompt = ({ text }) => runtime.deliver(process, { id: 'digest:k1', text });
+    // Exercise the runtime contract directly. The terminal hook treats any
+    // resolved promise (even an uncertain result) as a new turn.
+    const ids = new Set<string>();
+    const results: unknown[] = [];
+    f.rt.of(f.m.id).deliver = async (_, input) => {
+      ids.add(input.id);
+      const result = await runtime.deliver(process, input);
+      results.push(result);
+      return result;
+    };
     await f.topics.tell(f.t, { id: 'digest:k1', text: '群里有人问周报' }, { digest: true });
     for (let i = 0; i < 3; i++) await f.commit();
     assert.equal(f.t.cot, undefined, 'no COT runs for a turn that never started');
     assert.deepEqual(cotLog(f), []);
     assert.deepEqual(state.inputs, ['群里有人问周报']);
-    assert.deepEqual(promptsTo(f, 'a1'), state.inputs);
+    assert.equal(ids.size, 1);
+    assert.ok(results.length);
+    for (const result of results) assert.deepEqual(result, { delivered: false, reason: 'uncertain' });
+    assert.equal(f.rt.log(f.m.id).inTurn('a1'), false);
     assert.equal(
       runtime.store.read().some((e) => e.type === 'turn.started'),
       false,

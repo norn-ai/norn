@@ -352,6 +352,13 @@ export class DurableRuntime implements AgentRuntime {
         throw Object.assign(unreachable(code), { journalFault: code });
       if (['server_unavailable', 'journal_failed', 'writer_lock_stalled', 'journal_checking'].includes(String(code)))
         this.#lostConnection();
+      if (
+        code === 'server_unavailable' &&
+        method === 'agent.control' &&
+        'operation' in params &&
+        params.operation === 'agent.prompt'
+      )
+        throw Object.assign(unreachable(code), { notSent: true });
       if (retryable(code, response.error.message)) throw unreachable(diagnostic(code));
       // The peer's message can contain terminal text.
       throw Object.assign(Error(method), { refusal: code });
@@ -387,14 +394,24 @@ export class DurableRuntime implements AgentRuntime {
   #enableAnswers(p: Registration) {
     return this.#control(p, 'pane.set_remote_answers', { pane_id: p.ref, enabled: true });
   }
-  #rejectPrompt(p: Registration, request: string) {
+  #rejectPrompt(p: Registration, request: string, busy = false) {
     this.store.tx(() => {
       const prompt = p.pending?.find((item) => item.request === request);
       if (!prompt) throw Error('missing prompt reservation');
       this.store.db.prepare('delete from deliveries where process=? and input=?').run(p.process, prompt.input);
       p.pending = p.pending?.filter((item) => item.request !== request);
+      if (busy && !p.promptBlocked) {
+        p.promptBlocked = true;
+        this.store.append(p, { type: 'journal', status: 'paused', reason: 'agent_busy', recovery: 'retry' });
+      }
       this.store.save(p);
     });
+  }
+  #accepted(p: Registration) {
+    if (!p.promptBlocked) return;
+    delete p.promptBlocked;
+    this.store.append(p, { type: 'journal', status: 'resumed', reason: 'agent_busy' });
+    this.store.save(p);
   }
   #markPaused(p: Registration, reason: string) {
     if (!p.paused && !this.#record(p.process).paused)
@@ -678,6 +695,7 @@ export class DurableRuntime implements AgentRuntime {
         }
         this.#wake();
       } while (more || blocked || p.position > p.ack);
+      await this.#reconcile(p);
       // A sampled fault blocks foreground work, but the reader must keep
       // waiting for changes at the same committed cursor.
       const fault = streamFault(p);
@@ -690,6 +708,61 @@ export class DurableRuntime implements AgentRuntime {
       const reason = diagnostic(e.refusal ?? e.message);
       this.#pause(saved, reason);
     }
+  }
+  // A busy CLI may keep an input for the next turn. Start a quiet window
+  // only after the stream is caught up and the terminal has no work left.
+  async #reconcile(p: Registration) {
+    if (!p.pending?.length || p.state !== 'live' || p.cleanup || p.ending || p.retired) return;
+    const a =
+      !p.turn &&
+      !p.continuation &&
+      !p.requests.length &&
+      !streamFault(p) &&
+      (await this.#snapshot()).agents.find((a) => same(p, a));
+    if (!a || a.agent_status !== 'idle' || a.request_ids?.length) {
+      if (p.unmatchedSince !== undefined) {
+        delete p.unmatchedSince;
+        this.#save(p);
+      }
+      return;
+    }
+    if (p.unmatchedSince === undefined) {
+      p.unmatchedSince = Date.now();
+      this.#save(p);
+      return;
+    }
+    if (Date.now() - p.unmatchedSince < 30000) return;
+    // The long wait may have completed before this operation reached the
+    // queue. Check the tail again before retiring its reservations.
+    const page = await this.#stream('agent.events', {
+      log_id: p.log,
+      reader: this.store.stream,
+      after_seq: p.position,
+    });
+    if (
+      page.last_seq !== p.position ||
+      page.continuity_verified !== true ||
+      page.gap_from_byte != null ||
+      page.paused !== (p.streamPause ?? null)
+    )
+      return;
+    this.store.tx(() => {
+      this.#unconfirmed(p, outstanding(p), 'unmatched');
+      this.store.save(p);
+    });
+  }
+  #unconfirmed(p: Registration, deliveries: string[], evidence: 'unmarked' | 'unmatched') {
+    p.pending = p.pending?.filter((item) => !deliveries.includes(item.input));
+    delete p.unmatchedSince;
+    this.store.append(p, {
+      type: 'turn.ended',
+      reason: 'unconfirmed',
+      evidence,
+      final: null,
+      input: deliveries[0],
+      joined: deliveries.slice(1),
+      deliveries,
+    });
   }
   // A missing terminal can precede the final commit. Persist the pending
   // exit and keep its normal reader alive without holding the operation queue.
@@ -1324,14 +1397,19 @@ export class DurableRuntime implements AgentRuntime {
       const db = this.store.db;
       const earlier = db.prepare('select status from deliveries where process=? and input=?').get(process, input.id);
       if (earlier?.status === 'delivered') return { delivered: true };
-      if (earlier) throw failure('timed_out', 'uncertain delivery');
+      if (earlier) return { delivered: false, reason: 'uncertain' };
       if (p.state === 'live' && (!p.log || !p.binding)) throw unreachable('registration missing');
       const a = await this.#current(p);
       if (!a) return { delivered: false, reason: 'gone' };
       if (p.requests.length || a.request_ids?.length || a.agent_status === 'blocked')
         return { delivered: false, reason: 'waiting' };
       if (p.awaitingIdle || streamFault(p)) return { delivered: false, reason: 'busy' };
-      if ((p.pending?.length || p.turn || p.continuation || a.agent_status === 'working') && !options?.intoRunningTurn)
+      // Herdr does not mark slash commands. Their independent settlement
+      // must never end an in-progress turn that can still receive replies.
+      if (
+        (p.pending?.length || p.turn || p.continuation || a.agent_status === 'working') &&
+        (!options?.intoRunningTurn || input.text.startsWith('/'))
+      )
         return { delivered: false, reason: 'busy' };
       // Each ID can occur twice on a turn end. Keep both copies well
       // below the event limit even for unusually long, escaped IDs.
@@ -1345,14 +1423,22 @@ export class DurableRuntime implements AgentRuntime {
         .digest('hex');
       const digest = createHash('sha256').update(request).digest('hex');
       this.store.tx(() => {
+        delete p.unmatchedSince;
         (p.pending ??= []).push({ input: input.id, request, digest });
         this.store.save(p);
         db.prepare("insert into deliveries values(?,?,'sending')").run(process, input.id);
       });
+      let marked: boolean;
       try {
         const r = await this.#control(p, 'agent.prompt', { target: p.ref, text: input.text }, request);
-        if (r.type !== 'agent_prompted' || !isRecord(r.agent) || r.agent.terminal_id !== p.terminal)
+        if (
+          r.type !== 'agent_prompted' ||
+          !isRecord(r.agent) ||
+          r.agent.terminal_id !== p.terminal ||
+          typeof r.marked !== 'boolean'
+        )
           throw Error('uncertain');
+        marked = r.marked;
       } catch (e) {
         if (e.code === 'process_not_found') return { delivered: false, reason: 'gone' };
         if (e.notSent) {
@@ -1368,13 +1454,21 @@ export class DurableRuntime implements AgentRuntime {
         ]).get(e.refusal);
         if (known) {
           if (!p.name && e.refusal === 'agent_busy') p.awaitingIdle = true;
-          this.#rejectPrompt(p, request);
+          this.#rejectPrompt(p, request, e.refusal === 'agent_busy');
           return { delivered: false, reason: known };
         }
-        db.prepare("update deliveries set status='unknown' where process=? and input=?").run(process, input.id);
-        throw failure('timed_out', 'uncertain delivery');
+        this.store.tx(() => {
+          this.#accepted(p);
+          db.prepare("update deliveries set status='unknown' where process=? and input=?").run(process, input.id);
+        });
+        return { delivered: false, reason: 'uncertain' };
       }
       this.store.tx(() => {
+        this.#accepted(p);
+        if (!marked) {
+          this.#unconfirmed(p, [input.id], 'unmarked');
+          this.store.save(p);
+        }
         db.prepare("update deliveries set status='delivered' where process=? and input=?").run(process, input.id);
       });
       return { delivered: true };

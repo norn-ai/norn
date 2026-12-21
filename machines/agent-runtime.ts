@@ -37,7 +37,10 @@ export type Input = { id: string; text: string };
 
 // What deliver did. busy: the agent works on a turn; waiting: it waits for an answer or a confirmation; gone: the process has exited.
 // None of these keeps the input, so the caller may deliver it again with the same id later.
-export type DeliverResult = { delivered: true } | { delivered: false; reason: 'busy' | 'waiting' | 'gone' };
+// An uncertain write reserves its original ID and process until a journal event settles it.
+// Only an inquiry with that exact ID is safe. Never type it again or switch processes.
+export type DeliverResult =
+  { delivered: true } | { delivered: false; reason: 'busy' | 'waiting' | 'gone' | 'uncertain' };
 
 export type Decision = 'allow' | 'allow_always' | 'deny';
 // A question of a request: its text, the short header that a card shows above it, the options to choose from with what each means, and
@@ -129,6 +132,9 @@ export type EventTimes = { sourceAt?: number | null; observedAt?: number | null;
 //   backgroundPending records evidence of background work at the boundary. A later continuation is possible even
 //   though this turn has ended. unconfirmed is terminal when the source can prove neither completion nor cancellation.
 //   It has no final reply and leaves no input waiting for a second end.
+//   A local unconfirmed outcome without a native turnId ends only the indicated deliveries. Evidence is
+//   unmarked when Herdr accepted a command without a marker, or unmatched after an idle verification window.
+//   Neither assigns the text of a later terminal turn to the delivery.
 //   reason records the outcome the source can establish. evidence records how the source established the boundary.
 //   final is the full sourceId of the earlier reply that concludes this turn, or null when there is no conclusion.
 //   A producer without settlement evidence can omit these fields. A consumer can use the reference without publishing

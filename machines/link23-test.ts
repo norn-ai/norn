@@ -1531,3 +1531,35 @@ test('replaced journal reports one gap without blocking the next prompt', async 
   await s.settled();
   assert.equal(r.typed.length, 1);
 });
+
+test('retryable prompt refusal keeps its delivery id and gives the owner one grace period', async (t) => {
+  let now = 0;
+  const r = new FakeAgentRuntime(),
+    s = new Sessions({ database: ':memory:', runtime: () => r, now: () => now });
+  t.after(() => s.stop());
+  const { session } = await s.open(spec);
+  const notices: string[] = [],
+    ids: string[] = [];
+  await s.subscribe(session, { external: 'watch' }, ['stuck']);
+  s.consume('watch', (e) => {
+    if (e.type === 'stuck') notices.push(e.journalReason ?? e.reason);
+  });
+  const deliver = r.deliver.bind(r);
+  r.deliver = async (p, input) => {
+    ids.push(input.id);
+    if (ids.length === 1) r.emit(p, { type: 'journal', status: 'paused', reason: 'agent_busy', recovery: 'retry' });
+    if (now < 60000) return { delivered: false, reason: 'busy' };
+    r.emit(p, { type: 'journal', status: 'resumed', reason: 'agent_busy' });
+    return deliver(p, input);
+  };
+  r.retry = async () => {};
+  await s.send(session, { id: 'one', text: 'text' });
+  await s.settled();
+  for (now of [10000, 29999, 30000, 40000, 60000]) {
+    await s.tick();
+    await s.settled();
+    assert.deepEqual(notices, now < 30000 ? [] : ['agent_busy']);
+  }
+  assert.equal(r.typed.length, 1);
+  assert.equal(new Set(ids).size, 1);
+});

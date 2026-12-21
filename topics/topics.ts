@@ -581,7 +581,10 @@ export class Topics {
     if (msg.sender && !msg.sender.bot && !this.store.residents.has(t.id))
       this.update(t, { awaitingReply: [...(t.awaitingReply ?? []), id] });
     if (seenUntil && seenUntil > (t.contextAt ?? t.createdAt)) this.update(t, { contextAt: seenUntil });
-    if (this.store.residents.has(t.id)) await this.residentSessions.sent(t, msg.messageId);
+    if (this.store.residents.has(t.id)) {
+      if (text.startsWith('/')) this.update(t, { residentCommands: [...(t.residentCommands ?? []), id] });
+      await this.residentSessions.sent(t, msg.messageId);
+    }
     return true;
   }
 

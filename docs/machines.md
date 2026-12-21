@@ -353,7 +353,8 @@ Claude 和 agy 的预检报告在 `info.integrations` 原样列出 `continuation
 Node 内置 SQLite 独占写入，使用回滚日志和 `synchronous=EXTRA`。在独占锁模式下，提交时清零回滚日志头部并同步文件，日志文件保留。SIGKILL 测试只能验证操作系统已接收写入且进程重启后可恢复，不能证明断电持久性。表 `metadata` 保存机器流和来源库身份，`processes` 保存操作、实例绑定、对话、轮次、请求、清理意图和来源位置，`deliveries` 以进程和输入 ID 去重，`native_inputs` 按进程记录已见的原生输入 ID，`pending_replies` 按进程和回复序号保存待定段落的原生输入列表，独立于正文保留期限，与进程的当前轮次和来源位置一同提交，归属事件提交或退出时在同一事务内清除，`sources` 保存日志位置、原始标识及内容摘要，`events` 按事务提交顺序保存派生事件。游标包含机器流 ID 和序号。
 
 - 每轮最多保留 64 条未结算投递，ID 列表的 UTF-8 JSON 最多 256 KiB。轮末可能携带两份 ID，因此在敲入前对超限请求返回 `busy`。即使来源标识需要截断，本机投递 ID 仍完整保留。
-- 投递前在同一事务中保存 `sending`、请求 ID 和摘要，成功后提交 `delivered`。本机 socket 在写请求前连接失败时，用同一事务撤销投递和待归属记录，返回 `runtime_unreachable`，允许用原投递 ID 重试。开始写请求后若结果不明，保存 `unknown` 并返回 `timed_out`。原生轮次在收到来源事件时建立。崩溃遗留的 `sending` 转为 `unknown`，重复请求返回 `timed_out`，不再输入。
+- 投递前在同一事务中保存 `sending`、请求 ID 和摘要，成功后提交 `delivered`。本机 socket 在写请求前连接失败时，用同一事务撤销投递和待归属记录，返回 `runtime_unreachable`，允许用原投递 ID 重试。Herdr 明确拒绝提示词（`agent_busy`、`server_unavailable`）时也撤销预留。开始写请求后若结果不明，保存 `unknown`，崩溃遗留的 `sending` 也转为 `unknown`。核对原投递返回 `delivered=false, reason=uncertain`，只等事件，不再输入。
+- 等待原生归属时，只有读到末页、没有正在处理的轮次或请求、日志允许输入且 Agent 空闲时才开始计时。连续空闲至少 30 秒后，在下一次采样重新核对日志末尾，仍对不上的投递按 `unconfirmed` 结算，证据为 `unmatched`。长等待会影响采样时间。新事件、忙碌状态和新投递会重置计时。释放等待不删除投递 ID 的去重记录。
 - 一页的连续位置、去重、进程变化和事件在同一事务提交，随后才发 `agent.ack`。最后一次确认未完成也会补发。重复原始标识不重复发布，内容冲突、序号断裂或身份变化会停止相应流及新投递。磁盘写满时停止写入，保留现场供恢复。
 - 当前阶段保留机器流全部记录，不主动注销 Herdr 读者。不要以删除数据库或跳到末尾的方式恢复。
 
