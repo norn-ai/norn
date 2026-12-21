@@ -3217,3 +3217,34 @@ test('an ordinary start without a prompt marker opens progress but cannot settle
   );
   assert.deepEqual(outcomes(got), [['first', 'ended with a reply']]);
 });
+
+test('release intent and pending replies resume detach after restart when the first request did not arrive', async (t) => {
+  const f = sessionFixture();
+  t.after(f.close);
+  const id = await opened(f);
+  const r = f.runtime;
+  await f.sessions().send(id, { id: 'q', text: 'q' }, { replyTo: { external: 'asker' } });
+  await f.settle();
+  r.emit('p1', { type: 'reply', phase: 'progress', text: 'during', attributionPending: true });
+  await f.settle();
+  const { cursor, turnId } = r.log.at(-1)!;
+  let calls = 0;
+  r.detach = async (p) => {
+    if (++calls === 1) return new Promise(() => {});
+    r.emit(p, { type: 'reply.attributed', turnId, replyCursor: cursor, deliveries: [r.turnInput(p)!] });
+    r.exit(p, 'detached');
+  };
+  const closing = f.sessions().close(id, 'release');
+  await until(() => calls === 1);
+  f.clock.now += 10000;
+  await f.restart();
+  await closing;
+  await f.settle();
+  assert.equal(calls, 2);
+  assert.deepEqual(f.waits, [30000, 20000]);
+  assert.deepEqual(
+    (await f.events('asker')).map((e) => e.type),
+    ['reply', 'failed'],
+  );
+  assert.equal((await f.sessions().get(id)).status, 'closed');
+});

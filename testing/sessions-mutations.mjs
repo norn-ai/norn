@@ -17,6 +17,46 @@ const continuation = 'a continuation follows the original consumer';
 const delayed = 'delayed attribution survives restart';
 const inherited = 'delayed attribution never repeats';
 const rows = [
+  [
+    6,
+    'topics/api-runs.ts',
+    "backgroundFallback(run.background, 'blocked')",
+    "backgroundFallback(run.background, 'timeout')",
+    'API conclusion from settlement permission',
+    'topics/api-runs-test.ts',
+  ],
+  [
+    6,
+    'schedules/schedules.ts',
+    "backgroundFallback(active.background, 'blocked')",
+    "backgroundFallback(active.background, 'timeout')",
+    'scheduled conclusion from settlement question',
+    'schedules/schedule-runs-test.ts',
+  ],
+  [
+    5,
+    'topics/lifecycle.ts',
+    'this.#topics.now() - wait.since < 30_000',
+    'false',
+    'start waits for runtime before routing with fixed=true duration=11000',
+    'topics/start-test.ts',
+  ],
+  [
+    4,
+    'topics/lifecycle.ts',
+    '!t.routed || this.#machineOnline(t)',
+    'this.#machineOnline(t)',
+    'start waits for runtime before routing with fixed=false duration=30000',
+    'topics/start-test.ts',
+  ],
+  [
+    3,
+    'topics/adoption.ts',
+    'if (!this.#deps.online(this.#topics.machineOf(t)))',
+    'if (false)',
+    '/release while disconnected keeps',
+    'topics/adopt-test.ts',
+  ],
   check(3, 'inputs.push(i.id);', 'continue;', 'an ordinary start without a prompt marker'),
   fixture(
     "this.emit(process, { type: 'turn.started' });",
@@ -108,11 +148,16 @@ const rows = [
   check(4, 'if (!pending || s.inherited?.length)', 'if(!pending)', inherited),
   check(
     1,
-    'if (s.replies?.some((r) => r.pending)) s.repliesUnattributed = true;',
-    '',
+    'if (s.replies?.some((r) => r.pending)) s.repliesUnattributed = true;\n    if (s.process) s.exitedProcess',
+    'if (s.process) s.exitedProcess',
     'delayed attribution before exit unknown',
   ),
-  check(1, 'if (s.replies?.some((r) => r.pending))', 'if (s.replies?.length)', 'delayed attribution before exit empty'),
+  check(
+    1,
+    'if (s.replies?.some((r) => r.pending)) s.repliesUnattributed = true;\n    if (s.process) s.exitedProcess',
+    'if (s.replies?.length) s.repliesUnattributed = true;\n    if (s.process) s.exitedProcess',
+    'delayed attribution before exit empty',
+  ),
   check(
     2,
     'this.#store.subscriberSessions(s.id, seq)',
