@@ -1192,6 +1192,32 @@ export class Sessions {
   // Takes event of the runtime of machine: changes the session of its process, together with the cursor of the stream, and then gives the
   // agent what waits for it when the event may have freed it.
   #take(machine: string, event: RuntimeEvent) {
+    // The store adds process and cursor outside the size-limited body. Never let a shortened
+    // operation ID enter the early-event index, or match a prefix against a live reference.
+    if (event.metadataTruncated) {
+      const { process, at, cursor } = event;
+      switch (event.type) {
+        case 'exited':
+          event = { process, at, cursor, type: 'exited' };
+          break;
+        case 'reply':
+        case 'stuck':
+        case 'journal':
+          // These handlers only consume display text or a status, never body identifiers.
+          break;
+        case 'started':
+        case 'resume':
+        case 'turn.started':
+        case 'turn.ended':
+        case 'tool':
+        case 'request.opened':
+        case 'request.closed':
+          event = { process, at, cursor, type: 'journal', status: 'gap', reason: 'metadata_truncated' };
+          break;
+        default:
+          event satisfies never;
+      }
+    }
     const pump = this.#change(() => {
       const next = position(event.cursor),
         last = this.cursor(machine);

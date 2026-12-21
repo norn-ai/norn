@@ -243,6 +243,8 @@ const rows = [
     'machine proxy distinguishes',
   ],
   [8, sessions, 'this.#gone(s, event.deliveries);', 'this.#gone(s);', 'listed deliveries terminate'],
+  [8, sessions, 'if (event.metadataTruncated) {', 'if (false) {', 'truncated metadata cannot'],
+  [8, sessions, "event = { process, at, cursor, type: 'exited' };", '', 'truncated metadata cannot'],
   [
     2,
     sessions,

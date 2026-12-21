@@ -613,6 +613,46 @@ test('listed deliveries terminate once on exit before the pending acknowledgemen
   assert.equal(source.typed.length, 1);
 });
 
+test('truncated metadata cannot match an input, conversation, request or pending exit delivery', async (t) => {
+  const { source, runtime } = endpoint();
+  const s = new Sessions({ runtime: () => runtime, database: ':memory:' });
+  t.after(() => s.stop());
+  s.reconnect('m', source.head(), () => {});
+  await s.settled();
+  const { session } = await s.open(spec);
+  const failures: string[] = [];
+  await s.subscribe(session, { external: 'out' }, ['failed']);
+  s.consume('out', (e) => {
+    if (e.type === 'failed') failures.push(e.reason);
+  });
+  await s.send(session, { id: 'i', text: 'first' });
+  await s.settled();
+  source.emit('p1', { type: 'resume', resume: 'original' });
+  source.emit('p1', { type: 'resume', resume: 'prefix', metadataTruncated: true });
+  source.emit('p1', {
+    type: 'request.opened',
+    request: { id: 'prefix', kind: 'permission', toolName: 'tool', inputPreview: '' },
+    metadataTruncated: true,
+  });
+  source.emit('p1', { type: 'turn.ended', input: source.turnInput('p1'), metadataTruncated: true });
+  await s.settled();
+  const state = await s.get(session);
+  assert.equal(state.conversation, 'original');
+  assert.deepEqual(state.requests, []);
+  assert.deepEqual(state.current, ['i']);
+  assert.equal(state.stuck, 'journal_gap');
+  source.emit('p1', { type: 'journal', status: 'resumed', reason: 'verified' });
+  await s.settled();
+  source.deliver = async (p, input) => {
+    source.emit(p, { type: 'exited', deliveries: [input.id], metadataTruncated: true });
+    await settle();
+    throw Object.assign(Error('unknown'), { code: 'timed_out' });
+  };
+  await s.send(session, { id: 'pending', text: 'second' }, { intoRunningTurn: true });
+  await s.settled();
+  assert.deepEqual(failures, ['exited', 'not_delivered']);
+});
+
 test('exit replay on restart settles only listed deliveries before reconciliation', async (t) => {
   const source = new FakeAgentRuntime();
   const database = temporary(t);
