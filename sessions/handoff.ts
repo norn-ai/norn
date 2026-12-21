@@ -50,11 +50,22 @@ function requestText(request: AgentRequest, brief: boolean) {
 // went on already.
 function happened(event: SessionEventBody, { detail, brief = false }: HandoffOptions): string | undefined {
   switch (event.type) {
-    case 'reply':
-      return brief ? '回复了。' : `回复了：\n${replyText(event.text)}`;
+    case 'reply': {
+      if (event.terminal) return;
+      const label =
+        (event.continuesTurnId ? '后台工作完成后的汇报 · ' : '') +
+        (event.phase === 'final' ? '最终回复' : '进展 ' + event.progress);
+      return brief
+        ? label + '。'
+        : label + '：\n' + replyText(event.text) + (event.truncated ? '\n（回复已截断）' : '');
+    }
+    case 'reply.confirmed':
+      if (event.terminal) return;
+      return (event.continuesTurnId ? '后台工作完成后的汇报 · ' : '') + '进展 ' + event.progress + ' 是最终回复。';
     case 'turn.ended':
       if (event.unconfirmed) return '结束了这一轮，无法确认是否完成。';
-      return event.replied ? undefined : '结束了这一轮，没有回复。';
+      if (event.reason === 'cancelled') return '这一轮已取消。';
+      return event.replied ? undefined : '这一轮没有最终回复。';
     case 'failed': {
       const told = event.reason === 'start_failed' && detail && !brief;
       const why = told ? `${failureWords.start_failed}（${detail}）` : failureWords[event.reason];

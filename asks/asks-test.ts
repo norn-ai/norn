@@ -109,7 +109,7 @@ test('every outcome of what the asking topic asked in the background reaches it 
         f.endTurn('a2', '结论：通过');
         await f.commit();
       },
-      '回复了：\n结论：通过',
+      '最终回复：\n结论：通过',
     ],
     [
       'a turn that ends without a reply',
@@ -118,7 +118,7 @@ test('every outcome of what the asking topic asked in the background reaches it 
         await f.commit();
         await f.commit();
       },
-      '结束了这一轮，没有回复。',
+      '这一轮没有最终回复。',
     ],
     [
       'an agent that exits in the turn',
@@ -176,7 +176,7 @@ test('every outcome of what the asking topic asked in the background reaches it 
     await free(f);
     assert.deepEqual(handedOver(f), [
       fact(id, '所在的机器暂时无法连接，恢复后会继续跟进，无需重发。'),
-      fact(id, '回复了：\n好了'),
+      fact(id, '最终回复：\n好了'),
     ]);
   } finally {
     f.close();
@@ -392,11 +392,11 @@ test('an ask that the agent of a background ask makes hands its outcomes to the 
     await f.restartAsks();
     f.endTurn('a3', '二审通过');
     await f.commit();
-    assert.deepEqual(f.prompts('a2').at(-1), fact(inner.topicId, '回复了：\n二审通过', '二审'));
+    assert.deepEqual(f.prompts('a2').at(-1), fact(inner.topicId, '最终回复：\n二审通过', '二审'));
     f.endTurn('a2', '结论：通过');
     await f.commit();
     await free(f);
-    assert.deepEqual(handedOver(f), [fact(outer, '回复了：\n已经请人二审'), fact(outer, '回复了：\n结论：通过')]);
+    assert.deepEqual(handedOver(f), [fact(outer, '最终回复：\n已经请人二审'), fact(outer, '最终回复：\n结论：通过')]);
   } finally {
     f.close();
   }
@@ -426,7 +426,7 @@ test('norn task ask --topic with the id of a background ask gives its agent the 
     f.endTurn('a2', '测试也没问题');
     await f.commit();
     await free(f);
-    assert.deepEqual(handedOver(f), [fact(id, '回复了：\n第一轮'), fact(id, '回复了：\n测试也没问题')]);
+    assert.deepEqual(handedOver(f), [fact(id, '最终回复：\n第一轮'), fact(id, '最终回复：\n测试也没问题')]);
 
     // A topic that did not ask: refused from a group, and from the owner's direct chat its own message goes in with its title and its
     // outcome comes back to it alone.
@@ -451,7 +451,7 @@ test('norn task ask --topic with the id of a background ask gives its agent the 
     f.endTurn('a3', '日志没问题');
     await f.commit();
     await free(f);
-    assert.deepEqual(handedOver(f).at(-1), fact(other, '回复了：\n日志没问题', '别人的请求'));
+    assert.deepEqual(handedOver(f).at(-1), fact(other, '最终回复：\n日志没问题', '别人的请求'));
 
     // From the ask itself, and after the ask ended.
     await assert.rejects(
@@ -506,7 +506,7 @@ test('a background ask goes on across a restart of the control plane: one cut in
       db.close();
     });
     await free(f);
-    assert.deepEqual(handedOver(f).slice(1), [fact(id, '回复了：\n结论：通过')]);
+    assert.deepEqual(handedOver(f).slice(1), [fact(id, '最终回复：\n结论：通过')]);
   } finally {
     f.close();
   }
@@ -523,7 +523,7 @@ test('what comes back to an asking topic whose session closed opens the topic ag
     f.endTurn('a2', '结论：通过');
     await f.commit();
     assert.equal(f.t.state, 'open');
-    assert.deepEqual(f.prompts(refOf(f, f.t)), [fact(id, '回复了：\n结论：通过')]);
+    assert.deepEqual(f.prompts(refOf(f, f.t)), [fact(id, '最终回复：\n结论：通过')]);
     assert.deepEqual(
       f.replies.map((r) => r[3]),
       [notice(replyLine())],
@@ -684,7 +684,7 @@ test('the agent of a background ask may open a topic, list what it opened and as
     await f.commit();
     assert.deepEqual(
       f.prompts('a2').filter((p) => p.includes('看过了')),
-      [fact(asked.topicId, '回复了：\n看过了', '二审')],
+      [fact(asked.topicId, '最终回复：\n看过了', '二审')],
     );
     assert.equal(askOf(f, id).state, 'open');
   } finally {
@@ -808,4 +808,30 @@ test('norn task waiting lists the agent of a background ask that waits in its te
   } finally {
     f.close();
   }
+});
+
+test('a background completion reaches its asker once and never reopens a closed asker', async (t) => {
+  const f = await askFixture();
+  t.after(f.close);
+  const id = await askAway(f);
+  const log = f.rt.log(f.m.id);
+  const turn = log.log.find((e) => e.process === 'a2' && e.type === 'turn.started')!;
+  f.endTurn('a2', 'original');
+  await f.commit();
+  const complete = async (text: string) => {
+    log.emit('a2', { type: 'turn.started', continuesTurnId: turn.turnId, deliveries: [] });
+    log.endTurn('a2', undefined, text);
+    await f.settle();
+  };
+  await complete('after');
+  await free(f);
+  assert.deepEqual(handedOver(f), [
+    fact(id, '最终回复：\noriginal'),
+    fact(id, '后台工作完成后的汇报 · 最终回复：\nafter'),
+  ]);
+  await f.sessions.close(f.t.session!);
+  await f.settle();
+  await complete('late');
+  assert.equal(f.t.state, 'closed');
+  assert.equal(f.rt.started, 2);
 });

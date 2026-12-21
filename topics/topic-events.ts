@@ -133,7 +133,13 @@ export class TopicEvents {
       return;
     }
     const from = this.#topicOf(source);
-    const replied = event.type === 'reply';
+    const replied = event.type === 'reply' || event.type === 'reply.confirmed';
+    if (
+      replied &&
+      event.continuesTurnId &&
+      (t.state !== 'open' || !t.session || (await this.#sessionOf(t.session))?.status === 'closed')
+    )
+      return;
     const opened = event.for === undefined && !replied;
     const isBrief = opened && this.#briefFor(t, source, from);
     const text = handoffText({ title: source.spec.title, id: event.session }, event, { brief: isBrief });

@@ -82,14 +82,14 @@ test("norn task ask posts 'Agent：<title>' and the request text as the root in 
     assert.deepEqual(f.prompts(refOf(f, b)), ['[发起话题的 Agent] 请评审 MR !12\n重点看登录']);
     // The asking topic gets the replies of the asked topic; the asked topic gets nothing of what the asking one says.
     await finishTurn(f, refOf(f, b), '收到');
-    assert.deepEqual(f.prompts('a1'), [fact(b.id, '回复了：\n收到')]);
+    assert.deepEqual(f.prompts('a1'), [fact(b.id, '最终回复：\n收到')]);
     await finishTurn(f, 'a1', '好的');
     assert.deepEqual(f.prompts(refOf(f, b)), ['[发起话题的 Agent] 请评审 MR !12\n重点看登录']);
     await f.ask({ chat: '外部群', title: '问一下' });
     assert.deepEqual([f.posted[1][0], f.posted[1][1]], ['a2', 'oc_abroad']);
     const abroad = await f.asked();
     await finishTurn(f, refOf(f, abroad), '外面的回复');
-    assert.deepEqual(f.prompts('a1').at(-1), fact(abroad.id, '回复了：\n外面的回复', '问一下'));
+    assert.deepEqual(f.prompts('a1').at(-1), fact(abroad.id, '最终回复：\n外面的回复', '问一下'));
   } finally {
     f.close();
   }
@@ -113,7 +113,7 @@ test('a final reply of the asked topic goes to its own thread and is kept for th
     await f.ask();
     const b = await f.asked();
     const ref = refOf(f, b);
-    const text = fact(b.id, '回复了：\n结论：不通过\n1. 缺测试');
+    const text = fact(b.id, '最终回复：\n结论：不通过\n1. 缺测试');
     f.replies.length = 0;
     await finishTurn(f, ref, '结论：不通过\n1. 缺测试');
     assert.deepEqual(
@@ -146,7 +146,9 @@ test('replies of the asked topic reach the asking topic whoever started the turn
     await f.commit();
     f.replies.length = 0;
     await free(f);
-    assert.deepEqual(f.prompts('a1'), [[fact(b.id, '回复了：\n第一条'), fact(b.id, '回复了：\n第二条')].join('\n\n')]);
+    assert.deepEqual(f.prompts('a1'), [
+      [fact(b.id, '最终回复：\n第一条'), fact(b.id, '最终回复：\n第二条')].join('\n\n'),
+    ]);
     assert.deepEqual(
       inAskingChat(f).map((r) => r[3]),
       [askNotice('评审群', '评审 MR')],
@@ -194,8 +196,8 @@ test('a reply over 16000 characters is cut there and ends with the note that the
     await free(f);
     await free(f);
     assert.deepEqual(handedOver(f), [
-      fact(b.id, `回复了：\n${'长'.repeat(16000)}\n（回复超过 16000 个字，后面的部分没有交给你）`),
-      fact(b.id, `回复了：\n${'短'.repeat(16000)}`),
+      fact(b.id, `最终回复：\n${'长'.repeat(16000)}\n（回复超过 16000 个字，后面的部分没有交给你）`),
+      fact(b.id, `最终回复：\n${'短'.repeat(16000)}`),
     ]);
   } finally {
     f.close();
@@ -264,7 +266,7 @@ test('what comes back to an asking topic whose session closed opens the topic ag
     await finishTurn(f, refOf(f, b), '结论：通过');
     assert.equal(f.t.state, 'open');
     assert.notEqual(f.t.session, f.t.id, 'the topic opened a new session');
-    assert.deepEqual(f.prompts(refOf(f, f.t)), [fact(b.id, '回复了：\n结论：通过')]);
+    assert.deepEqual(f.prompts(refOf(f, f.t)), [fact(b.id, '最终回复：\n结论：通过')]);
     assert.deepEqual(
       inAskingChat(f).map((r) => r[3]),
       [askNotice('评审群', '评审 MR')],
@@ -292,14 +294,14 @@ test('an asking topic that was opened again on a new session gets the replies of
     await memberSays(f, b.rootId, 'om_member', '第 3 条是误报');
     await f.settle();
     await finishTurn(f, refOf(f, b), '回复成员');
-    assert.deepEqual(f.prompts(asking).at(-1), fact(b.id, '回复了：\n回复成员'));
+    assert.deepEqual(f.prompts(asking).at(-1), fact(b.id, '最终回复：\n回复成员'));
     await f.api.run(f.m, 'continue', { agent: asking, topic: b.id, text: '再看看测试' });
     await f.settle();
     await finishTurn(f, refOf(f, b), '测试也看了');
     f.endTurn(asking);
     await f.commit();
     await f.commit();
-    assert.deepEqual(f.prompts(asking).at(-1), fact(b.id, '回复了：\n测试也看了'));
+    assert.deepEqual(f.prompts(asking).at(-1), fact(b.id, '最终回复：\n测试也看了'));
   } finally {
     f.close();
   }
@@ -324,12 +326,12 @@ test('a topic that another asked with ask --topic and whose agent asks in the ba
     assert.deepEqual(f.prompts(innerRef), ['[发起话题的 Agent] 帮我再看一遍']);
     await finishTurn(f, ref, '已请人二审');
     await finishTurn(f, innerRef, '二审通过');
-    assert.equal(f.prompts(ref).at(-1), fact(inner, '回复了：\n二审通过', '二审'));
+    assert.equal(f.prompts(ref).at(-1), fact(inner, '最终回复：\n二审通过', '二审'));
     await finishTurn(f, ref, '结论：通过');
     await free(f);
     assert.deepEqual(handedOver(f), [
-      fact(c.id, '回复了：\n已请人二审', '修登录'),
-      fact(c.id, '回复了：\n结论：通过', '修登录'),
+      fact(c.id, '最终回复：\n已请人二审', '修登录'),
+      fact(c.id, '最终回复：\n结论：通过', '修登录'),
     ]);
   } finally {
     f.close();
@@ -347,7 +349,7 @@ test('the link of the asked topic to its asking topic survives a restart of the 
     await f.settle();
     await finishTurn(f, refOf(f, b), '回复成员');
     await free(f);
-    assert.deepEqual(handedOver(f), [fact(b.id, '回复了：\n先回一句'), fact(b.id, '回复了：\n回复成员')]);
+    assert.deepEqual(handedOver(f), [fact(b.id, '最终回复：\n先回一句'), fact(b.id, '最终回复：\n回复成员')]);
   } finally {
     f.close();
   }
@@ -396,7 +398,7 @@ test('every request of the asking agent gets its own outcome: a turn that ends w
     await f.settle();
     await finishTurn(f, ref);
     await free(f);
-    assert.deepEqual(handedOver(f), [fact(b.id, '回复了：\n结论：通过'), fact(b.id, '结束了这一轮，没有回复。')]);
+    assert.deepEqual(handedOver(f), [fact(b.id, '最终回复：\n结论：通过'), fact(b.id, '这一轮没有最终回复。')]);
   } finally {
     f.close();
   }
@@ -411,7 +413,7 @@ test('a turn of a topic asked in a chat that ends without a reply tells the aski
     await finishTurn(f, refOf(f, b));
     assert.deepEqual(inReviewChat(f), [], 'nothing new goes to the thread of the asked topic');
     await free(f);
-    assert.deepEqual(f.prompts('a1'), [fact(b.id, '结束了这一轮，没有回复。')]);
+    assert.deepEqual(f.prompts('a1'), [fact(b.id, '这一轮没有最终回复。')]);
   } finally {
     f.close();
   }
@@ -531,7 +533,7 @@ test('norn task ask --topic posts the message in the thread of the asked topic a
     assert.equal(f.prompts(ref).at(-1), '[发起话题的 Agent] 继续，请再看测试');
     await finishTurn(f, ref, '结论：通过');
     await free(f);
-    assert.equal(handedOver(f).at(-1), fact(b.id, '回复了：\n结论：通过'));
+    assert.equal(handedOver(f).at(-1), fact(b.id, '最终回复：\n结论：通过'));
   } finally {
     f.close();
   }
@@ -636,9 +638,9 @@ test('the asker of ask --chat gets every reply of the asked topic once, as a han
     await finishTurn(f, ref, '测试也看了');
     await free(f);
     assert.deepEqual(handedOver(f), [
-      fact(b.id, '回复了：\n第一条回复'),
-      fact(b.id, '回复了：\n回复成员'),
-      fact(b.id, '回复了：\n测试也看了'),
+      fact(b.id, '最终回复：\n第一条回复'),
+      fact(b.id, '最终回复：\n回复成员'),
+      fact(b.id, '最终回复：\n测试也看了'),
     ]);
   } finally {
     f.close();
@@ -663,7 +665,7 @@ test('norn task ask --topic to a topic that the caller did not ask gets back wha
     await f.settle();
     await finishTurn(f, ref, '改好了');
     await free(f);
-    assert.deepEqual(handedOver(f), [fact(c.id, '回复了：\n补充已处理', '修登录')]);
+    assert.deepEqual(handedOver(f), [fact(c.id, '最终回复：\n补充已处理', '修登录')]);
   } finally {
     f.close();
   }
@@ -704,4 +706,18 @@ test('norn task ask --topic with the id that a hand-off names reaches the asked 
   } finally {
     f.close();
   }
+});
+
+test('a chat ask does not forward a terminal-only turn to its follower', async (t) => {
+  const f = await askFixture();
+  t.after(f.close);
+  await makeBusy(f);
+  await f.ask();
+  const b = await f.asked();
+  const ref = refOf(f, b);
+  await finishTurn(f, ref, 'managed');
+  f.rt.stream(ref).emit({ type: 'turn.started' });
+  await finishTurn(f, ref, 'terminal');
+  await free(f);
+  assert.deepEqual(handedOver(f), [fact(b.id, '最终回复：\nmanaged')]);
 });

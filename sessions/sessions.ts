@@ -56,6 +56,7 @@ const maxTurnChars = 24000;
 const eventTypes: SessionEventType[] = [
   'turn.started',
   'reply',
+  'reply.confirmed',
   'tool',
   'request.opened',
   'request.closed',
@@ -374,7 +375,7 @@ export class Sessions {
       repliesIncomplete: started.repliesIncomplete,
       starting: false,
       inTurn: false,
-      turnReplied: false,
+
       requests: [],
       closing: false,
       createdAt: now,
@@ -491,6 +492,13 @@ export class Sessions {
     });
     this.#schedule(id);
     return added;
+  }
+
+  // Resolve the machine-selected conclusion without copying its text into the end event.
+  finalReply(event: Extract<SessionEvent, { type: 'turn.ended' }>) {
+    return event.final && (!event.for || event.replied)
+      ? this.#store.replyText(event.session, Number(event.final))
+      : undefined;
   }
 
   // Answers request request of the agent of session id; the request closes as answered once the runtime says so. Who may answer is for the
@@ -1068,6 +1076,7 @@ export class Sessions {
   #emit(s: SessionRecord, event: SessionEventBody, deliveries?: string[]) {
     const seq = this.#store.append(s.id, this.#now(), event);
     this.#handOn(s, event, seq, deliveries);
+    return seq;
   }
 
   // Hands event, the one with seq seq of session s, to each consumer that the inputs it is an outcome of name, once however many of its
@@ -1086,7 +1095,13 @@ export class Sessions {
   #handToRecipients(s: SessionRecord, event: SessionEventBody, seq: number, recipients: Recipient[]) {
     for (const { consumer, inputs } of recipients) {
       if ('external' in consumer) this.#store.addReply(consumer.external, seq, s.id, inputs, consumer.continues);
-      else this.#handToSession(s, event, seq, consumer);
+      else {
+        const projected =
+          event.type === 'turn.ended' && event.withoutFinal && inputs.length
+            ? { ...event, replied: !inputs.some((id) => event.withoutFinal!.includes(id)) }
+            : event;
+        this.#handToSession(s, projected, seq, consumer);
+      }
     }
   }
 
@@ -1111,12 +1126,15 @@ export class Sessions {
 
   // The inputs of session s that event is an outcome of: those of the turn under way for a reply, those that it lists for the end of a turn
   // or a failure, and every input without an outcome for what keeps them all waiting; none for the other events.
-  #concerned(s: SessionRecord, event: SessionEventBody, deliveries = s.continuing): InputRecord[] {
+  #concerned(s: SessionRecord, event: SessionEventBody, deliveries?: string[]): InputRecord[] {
     switch (event.type) {
       case 'reply':
-        return this.#store
+      case 'reply.confirmed': {
+        const active = this.#store
           .inputs(s.id, ['current'])
           .filter((i) => !deliveries || (i.delivery && deliveries.includes(i.delivery)));
+        return active.concat((s.inherited ?? []).map((id) => this.#store.input(s.id, id)!));
+      }
       case 'turn.ended':
       case 'failed':
         return event.inputs.map((id) => this.#store.input(s.id, id)).filter((input) => input !== undefined);
@@ -1356,40 +1374,40 @@ export class Sessions {
         break;
       }
       case 'turn.started': {
-        if (event.continuesTurnId !== undefined) s.continuing = event.deliveries ?? [];
-        else delete s.continuing;
-        const inputs = (s.continuing ?? (event.input === undefined ? [] : [event.input])).flatMap((d) =>
+        s.parent = event.continuesTurnId;
+        s.inherited = s.parent ? this.#store.inherited(s, s.parent) : [];
+        const inputs = (event.deliveries ?? (event.input === undefined ? [] : [event.input])).flatMap((d) =>
           this.#moveDelivery(s.id, d, ['delivering', 'current'], 'current'),
         );
         s.inTurn = true;
-        s.turnReplied = false;
+        delete s.replies;
         delete s.turnInterrupted;
         if (s.stuck === 'terminal') delete s.stuck;
         this.#emit(s, { type: 'turn.started', inputs });
         break;
       }
-      case 'reply':
-        if (event.deliveries) {
-          if (s.continuing) s.continuing = event.deliveries;
-          for (const d of event.deliveries) this.#moveDelivery(s.id, d, ['delivering'], 'current');
-        }
-        s.turnReplied = true;
-        const handoff = s.renew?.handoff && this.#store.input(s.id, s.renew.handoff);
-        if (
-          !s.continuing &&
-          s.renew &&
-          handoff &&
-          handoff.state === 'current' &&
-          (!event.deliveries || (handoff.delivery && event.deliveries.includes(handoff.delivery)))
-        ) {
-          s.renew.carried = [...(s.renew.carried ?? []), event.text];
-        }
-        this.#emit(
+      case 'reply': {
+        const deliveries = event.deliveries ?? [];
+        for (const d of deliveries) this.#moveDelivery(s.id, d, ['delivering'], 'current');
+        const phase = event.phase ?? 'progress';
+        const progress = phase === 'progress' ? (s.replies?.length ?? 0) + 1 : undefined;
+        const seq = this.#emit(
           s,
-          { type: 'reply', text: event.text, ...(event.truncated && { truncated: true as const }) },
-          event.deliveries,
+          {
+            type: 'reply',
+            text: event.text,
+            phase,
+            ...(!deliveries.length && !s.inherited?.length && { terminal: true as const }),
+            ...(progress && { progress }),
+            ...(s.parent && { continuesTurnId: s.parent }),
+            ...((event.truncated || event.displayTruncated || event.sourceTruncated) && { truncated: true as const }),
+          },
+          deliveries,
         );
+        if (!event.metadataTruncated && event.sourceId && s.inTurn && event.text.trim())
+          (s.replies ??= []).push({ source: JSON.stringify(event.sourceId), seq, deliveries, progress });
         break;
+      }
       case 'tool': {
         const { process, at, cursor, ...tool } = event;
         this.#emit(s, tool);
@@ -1412,22 +1430,57 @@ export class Sessions {
       case 'turn.ended': {
         // The inputs of the turn: those that started it, and those that went into it while it was under way.
         const deliveries = [...(event.input === undefined ? [] : [event.input]), ...(event.joined ?? [])];
+        const reason = event.reason ?? 'completed';
+        const final =
+          reason === 'completed' && event.final
+            ? s.replies?.find((r) => r.source === JSON.stringify(event.final))
+            : undefined;
+        if (final?.progress)
+          this.#emit(
+            s,
+            {
+              type: 'reply.confirmed',
+              ...(!final.deliveries.length && !s.inherited?.length && { terminal: true as const }),
+              progress: final.progress,
+              ...(s.parent && { continuesTurnId: s.parent }),
+            },
+            final.deliveries,
+          );
         const inputs = deliveries.flatMap((delivery) =>
           this.#moveDelivery(s.id, delivery, ['delivering', 'current'], 'done'),
         );
+        // A handoff may itself continue an earlier input. Its consumer knows the earlier ID.
+        const missing = inputs
+          .map((id) => this.#store.input(s.id, id)!)
+          .filter((input) => !final?.deliveries.includes(input.delivery!));
+        const withoutFinal = [
+          ...new Set([...missing.map((i) => i.id), ...this.#consumersOf(s.id, missing).flatMap((r) => r.inputs)]),
+        ];
+        if (event.turnId) this.#store.rememberTurn(s, event.turnId, [...new Set([...(s.inherited ?? []), ...inputs])]);
         this.#emit(s, {
           type: 'turn.ended',
           inputs,
-          replied: s.turnReplied,
+          reason,
+          ...(event.turnId && { turnId: event.turnId }),
+          ...(event.continuesTurnId && { continuesTurnId: event.continuesTurnId }),
+          ...(event.backgroundPending !== undefined && { backgroundPending: event.backgroundPending }),
+          ...(final && { final: String(final.seq) }),
+          ...(withoutFinal.length && { withoutFinal }),
+          replied: Boolean(final) && !withoutFinal.length,
           interrupted: s.turnInterrupted === true || event.reason === 'unconfirmed',
           ...(event.reason === 'unconfirmed' && { unconfirmed: true as const }),
         });
-        delete s.continuing;
+        delete s.parent;
+        delete s.inherited;
         s.inTurn = false;
-        s.turnReplied = false;
+        delete s.replies;
         delete s.turnInterrupted;
         if (s.stuck === 'terminal') delete s.stuck;
-        if (s.renew?.handoff && inputs.includes(s.renew.handoff)) this.#carry(s);
+        if (s.renew?.handoff && inputs.includes(s.renew.handoff))
+          this.#carry(
+            s,
+            final && !withoutFinal.includes(s.renew.handoff) ? this.#store.replyText(s.id, final.seq) : undefined,
+          );
         mayBeFree = true;
         break;
       }
@@ -1470,12 +1523,13 @@ export class Sessions {
     delete s.journal;
     delete s.retryJournal;
     delete s.journalReason;
-    delete s.continuing;
+    delete s.parent;
+    delete s.inherited;
     delete s.process;
     delete s.suspending;
     delete s.renewing;
     s.inTurn = false;
-    s.turnReplied = false;
+    delete s.replies;
     delete s.turnInterrupted;
     if (s.stuck === 'terminal') delete s.stuck;
     if (s.renew && (s.renew.now || !this.#handoffWaits(s))) this.#renewed(s);
@@ -1496,12 +1550,11 @@ export class Sessions {
 
   // The handoff turn of the renew of session s ended, within a change: what the agent replied in it goes to the new agent before anything
   // else, and the agent is replaced now that its turn ended (see pump).
-  #carry(s: SessionRecord) {
-    const replies = s.renew?.carried ?? [];
+  #carry(s: SessionRecord, reply?: string) {
     const id = `renewed:${s.renew!.handoff}`;
     // The id of what is carried is the handoff's, so that it is carried once; an input that took that id before keeps it.
-    if (replies.length && !this.#store.input(s.id, id)) {
-      const text = renewedText({ title: s.spec.title, id: s.id }, replies);
+    if (reply && !this.#store.input(s.id, id)) {
+      const text = renewedText({ title: s.spec.title, id: s.id }, [reply]);
       this.#addInput(s, { session: s.id, id, text, state: 'queued', ahead: true, at: this.#now() });
       s.renew = { carriedInput: id };
       return;

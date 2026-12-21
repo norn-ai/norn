@@ -62,9 +62,9 @@ test("an agent of the p2p chat may send one message into a live topic it did not
     await finishTurn(f, refOf(f, b));
     // The sender is working on its own first message, and gets the reply once that turn is over.
     await finishTurn(f, refOf(f, sender));
-    const handedBack = `[Bridge] 会话「评审 MR」（ID ${b.session}）回复了：\n看完了，没问题`;
+    const handedBack = `[Bridge] 会话「评审 MR」（ID ${b.session}）最终回复：\n看完了，没问题`;
     assert.deepEqual(
-      promptsTo(f, refOf(f, sender)).filter((p) => p.includes('回复了')),
+      promptsTo(f, refOf(f, sender)).filter((p) => p.includes('最终回复')),
       [handedBack],
     );
     // A second reply of b, in a turn of its own, which answers nothing of sender's, is not handed back: sender gets only what came of its
@@ -73,7 +73,7 @@ test("an agent of the p2p chat may send one message into a live topic it did not
     await f.commit();
     await finishTurn(f, refOf(f, b));
     assert.deepEqual(
-      promptsTo(f, refOf(f, sender)).filter((p) => p.includes('回复了')),
+      promptsTo(f, refOf(f, sender)).filter((p) => p.includes('最终回复')),
       [handedBack],
     );
   } finally {

@@ -67,7 +67,7 @@ export type FailureReason = 'kind_unsupported' | 'exited' | 'closed' | 'start_fa
 // - request.opened / request.closed: a request that the agent waits on, and its end. A request closes as withdrawn when the process of the
 //   agent goes, before anything else that its going brings.
 // - stuck: the inputs wait (see StuckReason).
-// - turn.ended: the turn of inputs ended; replied and interrupted tell whether the agent said anything and whether the turn was interrupted.
+// - turn.ended: the turn of inputs ended; replied and interrupted tell whether the inputs got a conclusion and whether the turn was interrupted.
 //   Its inputs are those of its turn.started and those that went into the turn while it was under way (see Sessions.send).
 // - failed: inputs that will not be answered (see FailureReason).
 // - ended: the session reported whether what it is for was done (see Sessions.end); it goes on all the same.
@@ -80,12 +80,33 @@ export type FailureReason = 'kind_unsupported' | 'exited' | 'closed' | 'start_fa
 // - closed: the session ended, closed or released (see Sessions.close); nothing comes after it.
 export type SessionEventBody =
   | { type: 'turn.started'; inputs: string[] }
-  | { type: 'reply'; text: string; truncated?: true }
+  | {
+      type: 'reply';
+      text: string;
+      truncated?: true;
+      phase: 'progress' | 'final';
+      terminal?: true;
+      progress?: number;
+      continuesTurnId?: string;
+    }
+  | { type: 'reply.confirmed'; terminal?: true; progress: number; continuesTurnId?: string }
   | ToolEvent
   | { type: 'request.opened'; request: AgentRequest }
   | { type: 'request.closed'; request: string; how: 'answered' | 'withdrawn' }
   | { type: 'stuck'; reason: StuckReason }
-  | { type: 'turn.ended'; inputs: string[]; replied: boolean; interrupted: boolean; unconfirmed?: true }
+  | {
+      type: 'turn.ended';
+      inputs: string[];
+      replied: boolean;
+      interrupted: boolean;
+      unconfirmed?: true;
+      reason: 'completed' | 'cancelled' | 'unconfirmed';
+      turnId?: string;
+      continuesTurnId?: string;
+      backgroundPending?: boolean;
+      final?: string;
+      withoutFinal?: string[];
+    }
   | { type: 'failed'; inputs: string[]; reason: FailureReason }
   | ({ type: 'ended' } & SessionReport)
   | { type: 'suspended' }

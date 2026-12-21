@@ -98,7 +98,18 @@ test('a missing reply sequence does not hold a resumed turn open and a later rep
     stop();
     assert.deepEqual(
       outcomes.map(({ cursor, at, ...outcome }) => outcome),
-      [{ session, type: 'turn.ended', inputs: ['msg:om_2'], replied: false, interrupted: false }],
+      [
+        {
+          session,
+          type: 'turn.ended',
+          reason: 'completed',
+          turnId: 'turn-7',
+          withoutFinal: ['msg:om_2'],
+          inputs: ['msg:om_2'],
+          replied: false,
+          interrupted: false,
+        },
+      ],
     );
     assert.deepEqual(f.replies, [
       ['a', 'oc_1', 'om_1', notice('Agent 已结束本轮处理，但没有发来回复。你可以在话题里追问处理结果。')],

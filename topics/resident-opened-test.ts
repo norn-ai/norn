@@ -144,7 +144,7 @@ test('a reply to what the resident agent asked reaches the resident after its ag
     await f.commit();
     f.endTurn('a2', '结论：通过');
     await f.commit();
-    assert.deepEqual(promptsTo(f, 'a3'), [`[Bridge] 会话「评审 MR」（ID ${asked.id}）回复了：\n结论：通过`]);
+    assert.deepEqual(promptsTo(f, 'a3'), [`[Bridge] 会话「评审 MR」（ID ${asked.id}）最终回复：\n结论：通过`]);
   } finally {
     f.close();
   }

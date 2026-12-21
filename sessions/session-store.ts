@@ -21,7 +21,7 @@ import type {
 
 // A session as the session layer keeps it:
 // - process: the process of its agent while it has one; starting while the agent starts or starts again.
-// - inTurn, turnReplied and turnInterrupted: whether a turn is under way, the agent replied in it or it was interrupted.
+// - replies keeps source references and membership for the active turn. The text stays in session_events.
 // - requests: the requests that the agent waits on.
 // - stuck: what the inputs wait on (see StuckReason), said once until it changes or the wait ends.
 // - startRetryAt: when an agent that could not be started again is tried again (see SessionSpec.startRetryAfter); a new input tries at once.
@@ -54,9 +54,11 @@ export type SessionRecord = {
   journal?: 'journal_gap' | 'journal_paused';
   journalReason?: string;
   retryJournal?: { at: number; delay: number };
-  continuing?: string[];
+  parent?: string;
+  inherited?: string[];
+  replies?: { source: string; seq: number; deliveries: string[]; progress?: number }[];
   inTurn: boolean;
-  turnReplied: boolean;
+
   turnInterrupted?: true;
   requests: AgentRequest[];
   stuck?: StuckReason;
@@ -66,7 +68,7 @@ export type SessionRecord = {
   nextAgent?: { machine: string; start: StartSpec };
   report?: SessionReport;
   suspending?: boolean;
-  renew?: { handoff?: string; carried?: string[]; carriedInput?: string; now?: true };
+  renew?: { handoff?: string; carriedInput?: string; now?: true };
   renewing?: boolean;
   closing: boolean;
   createdAt: number;
@@ -123,6 +125,9 @@ create table if not exists session_inputs(
   ahead integer not null default 0,
   at integer not null,
   primary key(session, id));
+create table if not exists session_turns(
+ session text not null, process text not null, turn text not null, inputs text not null,
+ primary key(session,process,turn));
 create table if not exists session_events(
   seq integer primary key autoincrement,
   session text not null,
@@ -198,13 +203,16 @@ function inputOf(row: Row): InputRecord {
 // for the consumer to continue (continues), when it was handed to the consumer as their outcome.
 function eventOf(row: Row): SessionEvent {
   const body = JSON.parse(row.body);
+  const answers: string[] | undefined = row.answers === null ? undefined : JSON.parse(row.answers);
+  if (row.type === 'turn.ended' && answers?.length && body.withoutFinal)
+    body.replied = !answers.some((id) => body.withoutFinal.includes(id));
   return {
     session: row.session,
     at: row.at,
     cursor: String(row.seq),
     type: row.type,
     ...body,
-    ...(row.answers !== null && { for: JSON.parse(row.answers) }),
+    ...(answers && { for: answers }),
     ...(row.continues !== null && { continues: JSON.parse(row.continues) }),
   };
 }
@@ -319,6 +327,7 @@ export class SessionStore {
   deleteSession(id: string) {
     this.#run('delete from session_inputs where session = ?', id);
     this.#run('delete from session_replies where session = ?', id);
+    this.#run('delete from session_turns where session = ?', id);
     this.#run('delete from session_events where session = ?', id);
     this.#run('delete from session_subscriptions where session = ?', id);
     this.dropSubscriberSessions(id);
@@ -372,6 +381,35 @@ export class SessionStore {
   }
 
   // Appends an event of session at time at, and returns its seq.
+  rememberTurn(s: SessionRecord, turn: string, inputs: string[]) {
+    this.#run(
+      'insert into session_turns(session,process,turn,inputs) values(?,?,?,?)',
+      s.id,
+      s.process!,
+      turn,
+      JSON.stringify(inputs),
+    );
+  }
+
+  inherited(s: SessionRecord, turn: string): string[] {
+    const row = this.#all(
+      'select inputs from session_turns where session=? and process=? and turn=?',
+      s.id,
+      s.process!,
+      turn,
+    )[0];
+    return row ? JSON.parse(row.inputs) : [];
+  }
+
+  replyText(session: string, seq: number): string | undefined {
+    const row = this.#all(
+      "select body from session_events where session=? and seq=? and type='reply'",
+      session,
+      seq,
+    )[0];
+    return row ? JSON.parse(row.body).text : undefined;
+  }
+
   append(session: string, at: number, event: SessionEventBody): number {
     const { type, ...body } = event;
     const result = this.#run(
