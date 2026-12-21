@@ -71,8 +71,8 @@ const rows = [
   [3, client, 'if (key === last) return;', '', 'the client loads the runtime module', clientTest],
   runtime(
     3,
-    'return this.#processes(await this.#snapshot());',
-    'setTimeout(()=>void this.processes(),2000);return this.#processes(await this.#snapshot());',
+    'return this.#processes(await this.#snapshot(), health.server);',
+    'setTimeout(()=>void this.processes(),2000);return this.#processes(await this.#snapshot(), health.server);',
     'idle display makes',
   ),
   wire(4, server, 'for (const m of store.data.machines) offline(m.id);'),
@@ -151,7 +151,7 @@ const rows = [
     5,
     client,
     "if (typeof header !== 'string') throw Error('缺少调用方定位信息');",
-    "if (typeof header !== 'string') return answer(await p.call(method,{op,body}));",
+    "if (typeof header !== 'string') return answer(res,200,await p.call(method,{op,body}));",
     socket,
     clientTest,
   ],
@@ -203,7 +203,12 @@ const rows = [
   ],
   runtime(8, "instance(a) + ':' + (a.reply_seq ?? 0)", "instance(a) + ':0'", adopt),
   runtime(8, 'if (through > after) {', "if(through>after)throw Error('changed');if (through > after) {", adopt),
-  runtime(8, "if (!current || after === undefined) throw Error('Agent 已更换');", '', 'takeover refuses an instance'),
+  runtime(
+    8,
+    "if (!current || after === undefined) throw Error('Agent 已更换');\n        const through = current.reply_seq",
+    'const through = current?.reply_seq',
+    'takeover refuses an instance',
+  ),
   [
     9,
     'machines/agent-runtime.ts',
@@ -229,13 +234,7 @@ const rows = [
     '',
     'continuation replies stay',
   ],
-  [
-    4,
-    proxy,
-    'return Object.assign(Error(e.message, { cause: e }), e, {\n      notSent:',
-    'return Object.assign(e, {notSent:',
-    'machine proxy distinguishes',
-  ],
+  [4, proxy, "notSent: e.code === 'client_offline'", 'notSent: false', 'machine proxy distinguishes'],
   [8, sessions, 'this.#gone(s, event.deliveries);', 'this.#gone(s);', 'listed deliveries terminate'],
   [8, sessions, 'if (event.metadataTruncated) {', 'if (false) {', 'truncated metadata cannot'],
   [8, sessions, "event = { process, at, cursor, type: 'exited' };", '', 'truncated metadata cannot'],
@@ -247,6 +246,116 @@ const rows = [
     'listed deliveries terminate',
   ],
   [1, sessions, 'const ended = new Set(deliveries);', 'const ended = new Set();', 'exit replay on restart'],
+  [1, local, 'bytes + size + 1024 > 100', 'bytes + size > 100', big],
+  [1, local, '{ ...gap, turnId: event.turnId, deliveries: event.deliveries }', 'gap', big],
+  [2, proxy, 'if (signal.aborted) return;\n            if (after', 'if (after', 'aborting a proxy reader'],
+  [2, proxy, 'if (signal.aborted) return;\n              yield', 'yield', 'aborting a proxy reader'],
+  [2, sessions, 'if (signal.aborted) return;\n        this.#take', 'this.#take', 'a replaced session reader'],
+  [2, local, '(owner && reader !== owner) ||', '', 'reader ownership'],
+  [2, local, 'if (owner === reader)', 'if(true)', 'reader ownership'],
+  [2, local, '[signal, controller.signal]', '[controller.signal]', 'reader ownership'],
+  [2, local, '|| (waiting && !waiting.controller.signal.aborted)', '', 'reader ownership'],
+  [2, sessions, 'old.stream !== target.stream ||', '', 'reconnect rejects'],
+  [2, sessions, '|| old.seq > target.seq', '', 'reconnect rejects'],
+  [
+    2,
+    sessions,
+    "!e.superseded && e.code === 'machine_offline') this.unavailable(agent.machine",
+    "e.code === 'machine_offline') this.unavailable(agent.machine",
+    'superseded starts',
+  ],
+  [
+    2,
+    sessions,
+    "!e.superseded && e.code === 'machine_offline') this.unavailable(s.spec",
+    "e.code === 'machine_offline') this.unavailable(s.spec",
+    'superseded starts',
+  ],
+  wire(
+    3,
+    server,
+    'network.start();',
+    'network.start(); setInterval(()=>{for(const m of store.data.machines) if(clients.online(m.id)) void refresh(m)},30000);',
+  ),
+  wire(
+    3,
+    server,
+    'network.start();',
+    'network.start(); setTimeout(function poll(){for(const m of store.data.machines) if(clients.online(m.id)) void refresh(m);setTimeout(poll,5000)},5000);',
+  ),
+  wire(4, server, '}, 10000).unref();', '}, 11000).unref();'),
+  wire(4, client, 'retry = setTimeout(() => void report(), 5000);', 'retry=undefined;'),
+  [
+    5,
+    client,
+    "locator = JSON.parse(Buffer.from(header, 'base64').toString());",
+    "try{locator=JSON.parse(Buffer.from(header,'base64').toString())}catch{return answer(res,200,await p.call(method,{op,body}))}",
+    socket,
+    clientTest,
+  ],
+  [5, client, "reject(Error('识别调用方超时'))", 'undefined', socket, clientTest],
+  [
+    5,
+    client,
+    'resolve({ env: locator.env, ref: locator.ref, optional }),',
+    "resolve({env:locator.env,ref:locator.ref,optional}).catch(e=>{if(optional)return {reason:'none'};throw e}),",
+    socket,
+    clientTest,
+  ],
+  runtime(5, '&& snapshot.panes.some((p) => p.pane_id === pane)', '', 'caller checks a live'),
+  runtime(5, '!matches.length && !rows.length && optional', '!matches.length && optional', 'caller checks a live'),
+  runtime(
+    5,
+    "if (!p || p.state !== 'live' || p.ending",
+    "if(optional && p?.state==='claiming')return {reason:'shell'}; if (!p || p.state !== 'live' || p.ending",
+    'caller checks a live',
+  ),
+  runtime(8, 'agents.find((a) => boundary(target, a) !== undefined)', 'agents[0]', 'takeover refuses an instance'),
+  [6, client, '.then(checked)', '', 'client rejects an incomplete', clientTest],
+  [
+    8,
+    proxy,
+    "run(m, 'interrupt', { process })",
+    "run(m,'interrupt',{process},{timeoutMs:1})",
+    'a command that runs past',
+    'machines/machine-runtime-test.ts',
+  ],
+  runtime(8, 'allowedCommands: target.allowedCommands,', '', 'launch maps StartSpec'),
+  runtime(8, 'prompt: target.instructions,', '', 'launch maps StartSpec'),
+  runtime(8, 'changed || through < after', 'through < after', 'takeover reports potentially'),
+  runtime(8, 'replies.length >= 8 ||', '', 'takeover reports potentially'),
+  [8, sessions, 's.process ?? s.exitedProcess', 's.process', 'lost joined delivery'],
+  [8, sessions, 's.continuing = event.deliveries;', 's.continuing = [];', 'a joined continuation'],
+  [4, sessions, 'if (first && e.notSent)', 'if(e.notSent)', 'lost joined delivery'],
+  [4, sessions, 'if (s.journal || s.renew ||', 'if (s.renew ||', 'a paused journal retries'],
+  [4, sessions, "s.stuck === 'kind_unavailable' ||", '', 'integration and transport'],
+  [
+    8,
+    sessions,
+    "this.#fail(lost, this.#delivering(s.id, delivery), lost.process ? 'not_delivered' : 'exited');",
+    'this.#queueAgain(s.id,delivery);',
+    'no delivery record',
+  ],
+  runtime(4, "this.#options.changed?.('Herdr 暂时无法连接');", '', 'a transport loss during'),
+  runtime(
+    3,
+    'if (!records.length) return;',
+    'if (!records.length && !this.#options.changed) return;',
+    'idle display makes',
+  ),
+  runtime(
+    4,
+    'else if (p.paused) continue;',
+    'else if(p.paused)throw unreachable(p.paused);',
+    'paused processes retain',
+  ),
+  [
+    8,
+    sessions,
+    "s.turnInterrupted === true || event.reason === 'unconfirmed'",
+    "s.turnInterrupted === true || event.reason === 'unconfirmed' || event.reason==='cancelled'",
+    'terminal cancellation',
+  ],
 ];
 const root = path.resolve(import.meta.dirname, '..');
 const requested = process.argv.slice(2).map(Number);
@@ -254,7 +363,7 @@ if (requested.some((n) => !Number.isInteger(n) || !rows[n - 1])) throw Error('un
 const pending = rows.map((_, i) => i + 1).filter((n) => !requested.length || requested.includes(n));
 const count = pending.length;
 let caught = 0;
-async function worker() {
+async function worker(baseline) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'l23-'));
   try {
     fs.cpSync(root, dir, {
@@ -262,6 +371,30 @@ async function worker() {
       filter: (p) => !['.git', 'node_modules', 'dist'].includes(path.basename(p)),
     });
     fs.symlinkSync(path.join(root, 'node_modules'), path.join(dir, 'node_modules'), 'dir');
+    if (baseline) {
+      const suites = new Map();
+      for (const n of pending) {
+        const [, , , , title, suite = 'machines/link23-test.ts'] = rows[n - 1];
+        if (!suites.has(suite)) suites.set(suite, new Set());
+        suites.get(suite).add(title);
+      }
+      for (const [suite, titles] of suites) {
+        const { stdout } = await run(
+          process.execPath,
+          [
+            '--test',
+            '--test-reporter=spec',
+            '--test-timeout=15000',
+            '--test-name-pattern=^(' + [...titles].join('|') + ')',
+            suite,
+          ],
+          { cwd: dir, env: { ...process.env, TMPDIR: dir, HOME: dir, NO_COLOR: '1' }, timeout: 60000 },
+        );
+        for (const title of titles) if (!stdout.includes('✔ ' + title)) throw Error('missing baseline ' + title);
+        console.log('baseline', suite);
+      }
+      return;
+    }
     while (pending.length) {
       const n = pending.shift();
       const [rule, file, from, to, title, suite = 'machines/link23-test.ts'] = rows[n - 1];
@@ -298,6 +431,7 @@ async function worker() {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
-await Promise.all(Array.from({ length: Math.min(count, 4) }, worker));
+await worker(true);
+await Promise.all(Array.from({ length: Math.min(count, 4) }, () => worker(false)));
 console.log(caught + '/' + count);
 if (caught !== count) process.exitCode = 1;

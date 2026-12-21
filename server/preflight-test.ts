@@ -270,9 +270,9 @@ test('link 23 refuses nonempty runtime tables before writing any state', (t) => 
     timeout: 10000,
   });
   assert.equal(result.status, 1);
-  assert.match(String(result.stderr), /6B-4/);
+  assert.ok(fs.readFileSync(file).equals(pristine), 'startup modified the database');
   assert.deepEqual(fs.readdirSync(dir), ['tasks.db']);
-  assert.deepEqual(fs.readFileSync(file), pristine);
+  assert.match(String(result.stderr), /6B-4/);
 });
 
 function coveredInfo() {
