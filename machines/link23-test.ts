@@ -306,7 +306,13 @@ import { checked } from './runtime-client.ts';
 test('oversized first events never starve later events and cancellation releases the waiter', async () => {
   const { source, api, abort } = endpoint();
   source.emit('p', { type: 'reply', text: 'a'.repeat(9 * 1024 * 1024) });
-  source.emit('p', { type: 'reply', text: 'a'.repeat(101 * 1024 * 1024) });
+  source.emit('p', { type: 'reply', text: '', turnId: 'native', deliveries: ['one', 'two'] });
+  const edge = source.log.at(-1)!;
+  assert.ok(edge.type === 'reply');
+  const header = Buffer.byteLength(JSON.stringify({ previous: 'p:1', events: [edge] }));
+  edge.text = 'a'.repeat(100 * 1024 * 1024 - header - 1);
+  // The event batch fits exactly before the RPC wraps it in an id and result.
+  assert.ok(header + edge.text.length + Buffer.byteLength('{"id":1,"result":}') > 100 * 1024 * 1024);
   source.emit('p', { type: 'reply', text: 'last' });
   const batch = (after: string) => api.runtimeEvents({ reader: 'r', after });
   const first = await batch('p:0');
@@ -326,6 +332,7 @@ test('oversized first events never starve later events and cancellation releases
   assert.ok(
     next.events[0].type === 'journal' && next.events[0].status === 'gap' && next.events[0].reason === 'event_too_large',
   );
+  assert.deepEqual([next.events[0].turnId, next.events[0].deliveries], ['native', ['one', 'two']]);
   let released = false;
   const waiting = Promise.resolve(batch('p:3')).then(() => (released = true));
   await settle();
@@ -644,6 +651,7 @@ test('truncated metadata cannot match an input, conversation, request or pending
   assert.deepEqual(state.requests, []);
   assert.deepEqual(state.current, ['i']);
   assert.equal(state.stuck, 'journal_gap');
+  assert.equal(state.journalReason, 'metadata_truncated');
   source.emit('p1', { type: 'journal', status: 'resumed', reason: 'verified' });
   await s.settled();
   source.deliver = async (p, input) => {

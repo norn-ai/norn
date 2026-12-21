@@ -980,6 +980,7 @@ export class Sessions {
       session: s.id,
       ...(s.repliesIncomplete && { repliesIncomplete: true as const }),
       spec: s.spec,
+      ...(s.journalReason && { journalReason: s.journalReason }),
       status: s.outage?.notified && s.closedAt === undefined ? 'stuck' : statusOf(s),
       current: current.map((input) => input.id),
       queued: queued.map((input) => input.id),

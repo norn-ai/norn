@@ -125,6 +125,7 @@ export type SessionState = {
   replyTo: Record<string, Consumer>;
   requests: AgentRequest[];
   stuck?: StuckReason;
+  journalReason?: string;
   report?: SessionReport;
   consumers: { consumer: Consumer; types: SessionEventType[] }[];
   conversation?: string;

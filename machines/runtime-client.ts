@@ -203,7 +203,9 @@ export function runtimeMethods(runtime: Runtime, local: () => LocalRuntime, sign
           // Reserve space for the RPC envelope below the 100 MiB WebSocket limit.
           if (bytes + size + 1024 > 100 * 1024 * 1024) {
             const { process, cursor, at } = event;
-            item = { process, cursor, at, type: 'journal', status: 'gap', reason: 'event_too_large' };
+            const gap = { process, cursor, at, type: 'journal', status: 'gap', reason: 'event_too_large' } as const;
+            item = event.metadataTruncated ? gap : { ...gap, turnId: event.turnId, deliveries: event.deliveries };
+            if (bytes + Buffer.byteLength(JSON.stringify(item)) + 1025 > 100 * 1024 * 1024) item = gap;
             size = Buffer.byteLength(JSON.stringify(item)) + 1;
           }
           bytes += size;
