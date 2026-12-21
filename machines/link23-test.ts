@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { handoffText } from '../sessions/handoff.ts';
 import { protocol } from './link.ts';
 import { Commands } from '../capabilities/commands.ts';
 import { FakeAgentRuntime } from '../testing/fake-agent-runtime.ts';
@@ -468,6 +469,7 @@ test('continuation replies stay with the topic and unconfirmed endings say so', 
   source.emit('p1', { type: 'turn.ended', continuesTurnId: 'old' });
   await s.settled();
   assert.ok(seen[0].unconfirmed && seen[0].interrupted);
+  assert.match(handoffText({ title: 't', id: session }, seen[0])!, /无法确认是否完成/);
   assert.equal(seen[1].text, 'continued');
   assert.deepEqual(seen[2].inputs, []);
   assert.equal(source.typed.length, 2);
@@ -550,4 +552,29 @@ test('machine proxy distinguishes transport loss from a local uncertain delivery
     await assert.rejects(proxy.of({ ...machine, enabled: false }).retry('p'), { code: 'machine_offline' });
   }
   assert.equal(calls, 6);
+});
+
+test('a journal pause arriving during delivery retains the delivery ID through recovery', async (t) => {
+  const r = new FakeAgentRuntime();
+  const s = new Sessions({ database: ':memory:', runtime: () => r });
+  t.after(() => s.stop());
+  const { session } = await s.open(spec);
+  const send = r.deliver.bind(r),
+    ids: string[] = [];
+  r.deliver = async (p, input) => {
+    ids.push(input.id);
+    if (ids.length === 1) {
+      r.emit(p, { type: 'journal', status: 'paused', reason: 'conflict' });
+      await settle();
+      throw Object.assign(Error('paused'), { code: 'runtime_unreachable' });
+    }
+    return send(p, input);
+  };
+  await s.send(session, { id: 'kept', text: 'kept' });
+  await s.settled();
+  assert.equal((await s.get(session)).stuck, 'journal_paused');
+  r.emit('p1', { type: 'journal', status: 'resumed', reason: 'ok' });
+  await s.settled();
+  assert.deepEqual(ids, [ids[0], ids[0]]);
+  assert.equal(r.typed[0][1].text, 'kept');
 });

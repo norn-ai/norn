@@ -1269,7 +1269,7 @@ export class Sessions {
       }
       case 'reply':
         s.turnReplied = true;
-        if (s.renew?.handoff && this.#store.input(s.id, s.renew.handoff)?.state === 'current') {
+        if (!s.continuing && s.renew?.handoff && this.#store.input(s.id, s.renew.handoff)?.state === 'current') {
           s.renew.carried = [...(s.renew.carried ?? []), event.text];
         }
         this.#emit(s, { type: 'reply', text: event.text, ...(event.truncated && { truncated: true as const }) });
@@ -1541,6 +1541,8 @@ export class Sessions {
     try {
       result = await this.#deps.runtime(s.spec.agent.machine).deliver(s.process!, { id: delivery, text }, options);
     } catch (e) {
+      // A pause can reach the reader before the pending delivery rejects. Reconcile the original ID on resume.
+      if (e.code === 'runtime_unreachable' && this.#session(s.id).journal) return false;
       if (e.code === 'machine_offline') {
         if (e.superseded) return false;
         if (e.notSent) this.#queueAgain(s.id, delivery);
