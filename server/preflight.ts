@@ -186,7 +186,9 @@ from runtime_processes p where p.machine in (select value from json_each(?))`,
     if (!/^\d+$/.test(String(cursor)) || !Number.isSafeInteger(Number(cursor)) || Number(cursor) < Number(max))
       blockers.push('cursor:' + machine);
     for (const kind of agentKinds) {
-      if (!report || report.missing.length || report.kinds[kind].length) {
+      // Global readiness also covers unsupported integrations on this platform.
+      // Keep it in the report, but only gate on shared capabilities and this kind.
+      if (!report || report.missing.some((key) => key !== 'ready') || report.kinds[kind].length) {
         if (rows.some((p) => p.kind === kind)) blockers.push(machine + ':' + kind);
         else disabled.push({ machine, kind });
       }
