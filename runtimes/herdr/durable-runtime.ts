@@ -55,6 +55,11 @@ function boundary(ref: string, a: Agent) {
     return;
   return Number(cursor);
 }
+export function callerSession(env: NodeJS.ProcessEnv, session: string, optional = false) {
+  if ((env.HERDR_SESSION || 'default') === session) return;
+  if (optional) return { reason: 'Herdr session 不匹配' };
+  throw failure('invalid_params', 'Herdr session 不匹配');
+}
 const failure = (code: RuntimeErrorCode, message: string) => Object.assign(Error(message), { code });
 const unreachable = (message: string) => failure('runtime_unreachable', message);
 const same = (p: Registration, a: Agent) =>
@@ -1120,9 +1125,9 @@ export class DurableRuntime implements AgentRuntime {
   async caller(env: NodeJS.ProcessEnv, ref?: string, optional = false) {
     const pane = ref ?? env.HERDR_PANE_ID;
     if (!pane) return { reason: '没有在 Herdr 的 pane 里运行（没有 HERDR_PANE_ID）' };
-    if (!ref && (env.HERDR_SESSION || 'default') !== this.#options.session) {
-      if (optional) return { reason: 'Herdr session 不匹配' };
-      throw failure('invalid_params', 'Herdr session 不匹配');
+    if (!ref) {
+      const mismatch = callerSession(env, this.#options.session, optional);
+      if (mismatch) return mismatch;
     }
     if (this.#stopped) throw unreachable('runtime stopped');
     if (!this.#server) await this.#info(true);

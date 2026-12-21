@@ -68,7 +68,7 @@ export default function scripted({
         latestReply: async () => null,
         stop: async () => watcher?.close(),
         caller: async (env: NodeJS.ProcessEnv, ref?: string) => {
-          if (env.HERDR_SESSION) throw Error('Herdr session 不匹配');
+          if (!ref) (await import('../runtimes/herdr/durable-runtime.ts')).callerSession(env, 'default');
           const agent = ref ?? env.HERDR_PANE_ID;
           return managed && agent === primary ? { process: agent } : { agent };
         },
