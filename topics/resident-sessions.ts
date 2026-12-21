@@ -585,8 +585,10 @@ export class ResidentSessions {
   }
 
   // A turn of the resident of topic t ended with inputs.
-  async turnEnded(t: Topic, inputs: string[]) {
+  async turnEnded(t: Topic, inputs: string[], unconfirmed = false) {
     this.#forgetWaiting(t, inputs);
+    const message = inputs.map(messageOfInput).find((id) => id !== undefined);
+    if (unconfirmed && message) await this.#quoteNotice(t, message, 'Agent 已结束本轮处理，无法确认是否完成。');
   }
 
   // Inputs of the resident of topic t that will not be answered: a message of the owner among them gets a notice that says why, which quotes
@@ -594,7 +596,7 @@ export class ResidentSessions {
   async failed(t: Topic, inputs: string[], reason: keyof typeof failureWords) {
     this.#forgetWaiting(t, inputs);
     const message = inputs.map(messageOfInput).find((id) => id !== undefined);
-    if (message) await this.#tellNotGiven(t, message, reason);
+    if (message) await this.#quoteNotice(t, message, notGiven(reason));
   }
 
   // Forgets the message of the owner that waited for a turn of resident topic t once inputs, which a turn took or which failed, hold it.
@@ -604,10 +606,10 @@ export class ResidentSessions {
   }
 
   // Tells the direct chat of resident topic t why the message of the owner messageId will not be answered, quoting it.
-  async #tellNotGiven(t: Topic, messageId: string, reason: keyof typeof failureWords) {
+  async #quoteNotice(t: Topic, messageId: string, text: string) {
     const a = this.#deps.app(t.appId);
     try {
-      const id = await this.#deps.quote(a, t.chatId, messageId, { card: notice(notGiven(reason)) });
+      const id = await this.#deps.quote(a, t.chatId, messageId, { card: notice(text) });
       this.#store.residents.keepPosted(t.id, id);
     } catch (e) {
       this.#store.log('话题通知', `${agentNameOf(t)}：${brief(e)}`, 'error');

@@ -82,7 +82,8 @@ export class TopicEvents {
         await this.#dropReactions(t, event.inputs);
         const message = topics.settleReplies(t, event.inputs);
         const reported = await this.#finish(t);
-        if (this.#store.residents.has(t.id)) await topics.residentSessions.turnEnded(t, event.inputs);
+        if (this.#store.residents.has(t.id))
+          await topics.residentSessions.turnEnded(t, event.inputs, event.unconfirmed);
         else if (message && event.unconfirmed) await topics.notify(t, 'Agent 已结束本轮处理，无法确认是否完成。');
         else if (message && !event.replied && !reported && !event.interrupted && !topics.draftsWaiting(t, message)) {
           // A handoff or another input may already be continuing the work when the thread reads this event.

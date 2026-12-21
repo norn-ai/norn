@@ -697,3 +697,21 @@ test('a first prompt that the resident agent refuses because it waits for a conf
     f.close();
   }
 });
+
+test('an unconfirmed turn tells the resident owner that completion is unknown', async (t) => {
+  const f = residentFixture();
+  t.after(() => f.close());
+  await f.send({ messageId: 'om_1', content: 'check' });
+  await f.settle();
+  const log = f.rt.log('m'),
+    p = refOf(f, residentOf(f));
+  log.emit(p, {
+    type: 'turn.ended',
+    input: log.turnInput(p),
+    joined: log.typed.slice(1).map(([, input]) => input.id),
+    reason: 'unconfirmed',
+    final: null,
+  });
+  await f.settle();
+  assert.deepEqual(f.quotes.at(-1), ['a', 'oc_1', 'om_1', notice('Agent 已结束本轮处理，无法确认是否完成。')]);
+});

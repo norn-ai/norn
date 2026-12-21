@@ -165,3 +165,5 @@ Agent 没有开始处理一条所有者的消息，或者交给它的时候出�
 每日换新由 `ResidentSessions.tick` 里的 `#renewIfDue` 做，读话题记录都在话题的队列里：到 `renewAt` 时由 `#renewDaily` 先 `#configure`（按现在的配置准备启动参数、`Sessions.configure`），再 `#askHandoff` 调用 `Sessions.renew`（带 `handoff`），会话收下后记下交接的输入 ID 和请求的时间；话题读到这个 ID 的 `turn.started` 时标记交接，`renewed` 事件到时（`ResidentSessions.renewed`）记下下一个 04:00、清掉这些标记并交开头。过了 `handoffDeadline` 还没换成，交接还排着或者正在这一轮里时，`#giveUpHandoff` 再调用一次 `Sessions.renew`（不带 `handoff`）。控制面重启后，`ResidentSessions.start` 在 `Lifecycle.settleOpen` 之前，在话题的队列里由 `#recordWaitingHandoff` 用 `#waitingHandoff`（`Sessions.get` 的 `queued`、`current` 里以 `renew:` 开头的输入）找出会话收下了、话题还没记下的交接并记下。换配置和项目由 `#reconfigure` 做，用的是同样的 `#configure` 和 `#askHandoff`。常驻会话不会像普通话题那样被下一条消息重新开始（`Lifecycle.restarts` 为假）：会话结束后下一条消息建一个新话题。
 
 新会话开头里的两组由 `sessionPreamble`（`topics/resident.ts`）用 `waitingLines` 写出，内容来自 `Topics` 的依赖 `waiting`，组合根把它接到 `Waiting.view`（`tasks/waiting.ts`），和 `norn task waiting` 是同一份视图。开别人话题的结束通知照旧交给开它的一方，这两组只是让新上下文知道现在有哪些事。
+
+如果一轮已经结束但运行时无法确认结果，常驻 Agent 在私聊中引用所有者的消息，说明「无法确认是否完成」。
