@@ -414,6 +414,25 @@ const rows = [
     'if (false) this.#queueAgain(s.id, delivery);',
     'only an initial missing',
   ],
+  runtime(4, "if (code === 'journal_failed' && 'log_id' in params)", 'if(false)', 'one failed journal'),
+  runtime(
+    4,
+    "['server_unavailable', 'journal_failed', 'writer_lock_stalled', 'journal_checking'].includes(String(code))",
+    'false',
+    'global failures suspend',
+  ),
+  runtime(
+    4,
+    "this.#lostConnection();\n        throw unreachable('journal handoff');",
+    "throw unreachable('journal handoff');",
+    'global failures suspend',
+  ),
+  runtime(
+    4,
+    '!this.#reportedFailure && this.head() !== this.#published',
+    'this.head() !== this.#published',
+    'global failures suspend',
+  ),
 ];
 const root = path.resolve(import.meta.dirname, '..');
 const requested = process.argv.slice(2).map(Number);

@@ -313,6 +313,10 @@ export class DurableRuntime implements AgentRuntime {
     if (!isRecord(response) || response.id !== id) throw unreachable(method);
     if (isRecord(response.error)) {
       const code = response.error.code;
+      // A failed read on one log cannot establish machine health. Foreground retries
+      // retain their delivery ID, while its reader publishes a pause on that stream.
+      if (code === 'journal_failed' && 'log_id' in params)
+        throw Object.assign(unreachable(code), { journalFault: code });
       if (['server_unavailable', 'journal_failed', 'writer_lock_stalled', 'journal_checking'].includes(String(code)))
         this.#lostConnection();
       if (retryable(code, response.error.message)) throw unreachable(diagnostic(code));
@@ -624,6 +628,7 @@ export class DurableRuntime implements AgentRuntime {
       if (fault && !observing && !p.ending && (!p.awaitingIdle || p.unverified) && p.state === 'live')
         throw unreachable(fault);
     } catch (e) {
+      if (observing && e.journalFault && !this.store.failed) this.#pause(this.#record(p.process), e.journalFault);
       if (transient(e) || this.store.failed) throw e;
       const saved = this.#record(p.process);
       const reason = diagnostic(e.refusal ?? e.message);

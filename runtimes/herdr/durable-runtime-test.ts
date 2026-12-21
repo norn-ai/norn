@@ -3673,3 +3673,55 @@ test('fixed integration limitations reject starts before launching', async (t) =
     assert.equal(f.state.agents.length, 0);
   }
 });
+
+for (const code of ['server_unavailable', 'journal_failed', 'writer_lock_stalled', 'journal_checking', 'handoff']) {
+  test('global failures suspend head publication until recovery ' + code, async (t) => {
+    const status: (string | undefined)[] = [];
+    const f = await setup(t, false, (e) => status.push(e));
+    await f.runtime.start(f.spec, 'first');
+    status.length = 0;
+    if (code === 'handoff') Object.assign(f.state.info.journal, { transfer: 'in_progress' });
+    else f.state.before = (m) => (m === 'agent.events.info' ? { error: { code, message: 'unavailable' } } : undefined);
+    await assert.rejects(f.runtime.processes());
+    assert.deepEqual(status, ['Herdr 暂时无法连接']);
+    const p = f.runtime.store.get('operation', 'first')!;
+    f.runtime.store.tx(() => f.runtime.store.append(p, { type: 'reply', text: 'new' }));
+    await assert.rejects(f.runtime.processes());
+    assert.equal(status.length, 1);
+    f.state.before = () => undefined;
+    Object.assign(f.state.info.journal, { transfer: 'verified' });
+    await f.runtime.processes();
+    assert.deepEqual(status, ['Herdr 暂时无法连接', undefined]);
+  });
+}
+test('one failed journal cannot take a healthy stream offline', async (t) => {
+  const status: (string | undefined)[] = [];
+  const f = await setup(t, true, (e) => status.push(e));
+  const p = await f.runtime.start(f.spec, 'one'),
+    q = await f.runtime.start(f.spec, 'two');
+  await eventually(() => f.state.waits.has(log));
+  status.length = 0;
+  f.state.before = (m, args) =>
+    m === 'agent.events' && args.log_id === log
+      ? { error: { code: 'journal_failed', message: 'unavailable' } }
+      : undefined;
+  f.state.waits.get(log)!();
+  await eventually(() => status.length > 0);
+  assert.ok(!status.some(Boolean));
+  assert.ok(
+    f.runtime.store
+      .read()
+      .some(
+        (e) =>
+          e.type === 'journal' && e.status === 'paused' && e.process === p.process && e.reason === 'journal_failed',
+      ),
+  );
+  await f.runtime.processes();
+  assert.deepEqual(await f.runtime.deliver(q.process, input), { delivered: true });
+  assert.ok(!status.some(Boolean));
+  f.state.before = () => undefined;
+  await f.runtime.retry(p.process);
+  assert.ok(
+    f.runtime.store.read().some((e) => e.type === 'journal' && e.status === 'resumed' && e.process === p.process),
+  );
+});
