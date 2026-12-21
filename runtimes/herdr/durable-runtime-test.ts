@@ -4720,3 +4720,27 @@ test('permission details from a reused pane cannot be published or acknowledged'
     false,
   );
 });
+
+test('a repeated corrupt boundary stops replacing streams and still detects exit', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start(f.spec, 'op');
+  const fail = async (id: string) => {
+    f.state.pause(id, 'invalid_record');
+    f.state.gap(id, 32);
+    await f.runtime.collect().catch(() => {});
+    assert.equal(f.runtime.store.get('process', process)?.recovery, 'new_binding');
+  };
+  await fail(log);
+  await f.runtime.retry(process);
+  const next = f.runtime.store.get('process', process)!.log!;
+  assert.notEqual(next, log);
+  await fail(next);
+  await f.restart();
+  await assert.rejects(f.runtime.retry(process), /invalid_record/);
+  await assert.rejects(f.runtime.retry(process), /invalid_record/);
+  assert.equal(f.runtime.store.get('process', process)?.log, next);
+  assert.equal(f.runtime.store.read().filter((e) => e.type === 'journal' && e.status === 'gap').length, 1);
+  f.state.agents.length = 0;
+  await f.runtime.retry(process);
+  assert.equal(f.runtime.store.read().filter((e) => e.type === 'exited').length, 1);
+});

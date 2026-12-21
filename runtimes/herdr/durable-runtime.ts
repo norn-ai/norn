@@ -895,6 +895,17 @@ export class DurableRuntime implements AgentRuntime {
     p.ref = a.pane_id;
     if (p.paused) throw unreachable(p.paused);
     const reason = p.streamPause ?? 'binding_changed';
+    // A new reader can encounter the same corrupt record in the same
+    // transcript. Keep observing that reader and the live terminal. Opening
+    // another log at the same boundary would loop and repeat the gap notice.
+    if (
+      !p.replacement &&
+      !p.retired &&
+      p.replacedFault?.reason === reason &&
+      p.replacedFault.offset === p.faultOffset &&
+      a.agent_session?.value === p.session
+    )
+      throw unreachable(reason);
     const change = (p.replacement ??= { instance: randomUUID(), reason });
     this.#save(p);
     try {
@@ -908,6 +919,8 @@ export class DurableRuntime implements AgentRuntime {
         ...p,
         session: a.agent_session.value,
         instance: change.instance,
+        replacedFault: { reason: change.reason, offset: p.faultOffset },
+        faultOffset: undefined,
         log: undefined,
         binding: undefined,
         position: 0,

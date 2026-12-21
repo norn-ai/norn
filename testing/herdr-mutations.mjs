@@ -564,6 +564,7 @@ const checks = [
     'const reason',
     'permanent replacement rejection',
   ],
+  [runtime, 'p.replacedFault?.reason === reason', 'false', 'repeated corrupt boundary'],
   [runtime, 'finishRetired(this.store, next);', '', 'new binding persists'],
   [runtime, 'session: a.agent_session.value,', 'session:p.session,', 'binding change exit'],
   [journal, "evidence === 'exit' ||", '', 'exit evidence settles'],

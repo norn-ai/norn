@@ -472,6 +472,8 @@ export function commitPage(
         delete p.unverified;
         p.recovery = recovery;
         p.streamPause = pause;
+        p.faultOffset = recovery === 'new_binding' && seq(page.gap_from_byte) ? page.gap_from_byte : undefined;
+        if (!pause && events.length) delete p.replacedFault;
         const after = streamFault(p);
         if (before !== after || (after && category !== recovery)) {
           if (after) store.append(p, { type: 'journal', status: 'paused', reason: after, recovery });

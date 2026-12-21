@@ -54,6 +54,8 @@ export type Registration = {
   // Keep observing the sampled pause even while the source cannot advance.
   // A local verification failure (paused) instead requires an explicit retry.
   streamPause?: string;
+  faultOffset?: number;
+  replacedFault?: { reason: string; offset?: number };
   recovery?: string;
   // Imported and replacement logs have an instance distinct from the stable process ID.
   // Keep the old log and
