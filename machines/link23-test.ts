@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { handoffText } from '../sessions/handoff.ts';
@@ -913,4 +914,15 @@ test('an ambiguous open is cancelled before another intent can start a second pr
   assert.deepEqual(r.closes, ['p1']);
   await s.open(spec, { id: 'intent' });
   assert.equal(r.starts.length, 2);
+});
+test('the backend test watchdog kills a file with a blocked event loop', (t) => {
+  const file = temporary(t) + '.mjs';
+  fs.writeFileSync(file, "import test from 'node:test';test('loop',()=>{for(;;){}});");
+  const result = spawnSync(process.execPath, ['--import', './testing/test-watchdog.mjs', '--test', file], {
+    encoding: 'utf8',
+    timeout: 5000,
+    env: { ...process.env, NODE_TEST_CONTEXT: undefined, NORN_TEST_FILE_TIMEOUT_MS: '400' },
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stdout + result.stderr, /test file exceeded 400 ms/);
 });

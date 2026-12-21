@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "node bin/bridge-server.ts",
-    "test": "npm run format:check && tsc --noEmit && tsc -p web && npm run build && node --test --test-timeout=90000 '**/*-test.ts' && vitest run --testTimeout=30000 --config web/vite.config.mjs",
+    "test": "npm run format:check && tsc --noEmit && tsc -p web && npm run build && node --import ./testing/test-watchdog.mjs --test --test-timeout=90000 '**/*-test.ts' && vitest run --config web/vite.config.mjs",
     "build": "vite build --config web/vite.config.mjs",
     "preview:console": "vite --config web/vite.config.mjs --mode preview",
     "prestart": "npm run build",
