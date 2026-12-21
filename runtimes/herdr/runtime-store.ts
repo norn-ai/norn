@@ -6,17 +6,33 @@ import { DatabaseSync } from 'node:sqlite';
 import type { Kind } from '../../machines/contracts.ts';
 import type { RuntimeEvent, RuntimeEventBody, SourceId } from '../../machines/agent-runtime.ts';
 
-export type Scope = { root?: string; address: string; machine: string; session: string };
-export function databasePath({
-  root = path.join(os.homedir(), '.local/state/herdr-bridge'),
-  address,
-  machine,
-  session,
-}: Scope) {
+type Owner = { address: string; machine: string };
+export type Scope = { root?: string; session: string; address?: string; machine?: string };
+
+// A single local identity survives reconnects, address changes and machine renames.
+// A missing identity inside an existing directory must never select a fresh database.
+export function databasePath({ root = path.join(os.homedir(), '.local/state/herdr-bridge'), session }: Scope) {
+  const dir = path.join(root, 'runtimes');
+  const identity = path.join(dir, 'local-id');
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(dir, { mode: 0o700 });
+    fs.writeFileSync(identity, randomUUID(), { mode: 0o600, flag: 'wx', flush: true });
+    for (const path of [dir, root]) {
+      const fd = fs.openSync(path, 'r');
+      try {
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+  }
+  const local = fs.readFileSync(identity, 'utf8');
+  if (!/^[a-f0-9-]{36}$/.test(local)) throw Error('invalid runtime.db local identity');
   const key = createHash('sha256')
-    .update(JSON.stringify([address, machine, 'herdr', session]))
+    .update(JSON.stringify([local, session]))
     .digest('hex');
-  return path.join(root, key, 'runtime.db');
+  return path.join(dir, key, 'runtime.db');
 }
 
 export type Registration = {
@@ -27,6 +43,10 @@ export type Registration = {
   cwd: string;
   name?: string;
   ref?: string;
+  originalRef?: string;
+  ending?: number;
+  isolated?: boolean;
+  failure?: string;
   terminal?: string;
   session?: string;
   resume?: string;
@@ -37,6 +57,9 @@ export type Registration = {
   position: number;
   ack: number;
   paused?: string;
+  // A system turn can reach the reader after a new prompt has already been
+  // accepted locally. Keep the prompt's delivery separate until its own turn.
+  continuation?: { id: string; parent: string };
   turn?: { id?: string; input?: string; joined: string[] };
   requests: string[];
 };
@@ -68,7 +91,8 @@ export class RuntimeStore {
       throw Error('unsafe or empty runtime.db');
     const db = (this.db = new DatabaseSync(file));
     try {
-      // EXTRA also syncs the directory after removing the rollback journal.
+      // Exclusive locking retains the rollback journal. SQLite clears its header
+      // and syncs it at commit. A process kill tests OS visibility, not power loss.
       db.exec(
         'pragma busy_timeout=0; pragma locking_mode=exclusive; pragma journal_mode=delete; pragma synchronous=extra; begin exclusive; commit',
       );
@@ -77,14 +101,18 @@ export class RuntimeStore {
           db.exec(`
             create table confirmation(seq integer not null);
             insert into confirmation values(0);
-            create table metadata(stream text primary key,journal text);
+            create table metadata(stream text primary key,journal text,address text,machine text);
             create table processes(process text primary key,operation text unique,record text not null);
             create table deliveries(process text,input text,status text,primary key(process,input));
             create table sources(log text,position integer,identity text,digest text,turn text,primary key(log,position));
             create index by_identity on sources(identity);
             create table events(seq integer primary key autoincrement,process text,at integer,body text);
           `);
-          db.prepare('insert into metadata(stream) values(?)').run(randomUUID());
+          db.prepare('insert into metadata(stream,address,machine) values(?,?,?)').run(
+            randomUUID(),
+            scope.address ?? null,
+            scope.machine ?? null,
+          );
         });
         for (const directory of [dir, path.dirname(dir)]) {
           const fd = fs.openSync(directory, 'r');
@@ -95,7 +123,13 @@ export class RuntimeStore {
           }
         }
       }
-      const stream = db.prepare('select stream from metadata').get()?.stream;
+      const owner = db.prepare('select * from metadata').get();
+      if (
+        (scope.address !== undefined && scope.address !== owner?.address) ||
+        (scope.machine !== undefined && scope.machine !== owner?.machine)
+      )
+        throw Error('runtime.db owner identity changed; verify and rebind explicitly');
+      const stream = owner?.stream;
       if (typeof stream !== 'string' || !stream) throw Error('invalid runtime.db');
       this.stream = stream;
       db.exec("update deliveries set status='unknown' where status='sending'");
@@ -103,6 +137,15 @@ export class RuntimeStore {
       db.close();
       throw error;
     }
+  }
+  // A migration must prove which previous owner the operator meant to replace.
+  rebind(previous: Owner | null, next: Owner) {
+    this.tx(() => {
+      const result = this.db
+        .prepare('update metadata set address=?,machine=? where address is ? and machine is ?')
+        .run(next.address, next.machine, previous?.address ?? null, previous?.machine ?? null);
+      if (result.changes !== 1) throw Error('runtime.db owner identity mismatch');
+    });
   }
   check() {
     const stat = fs.lstatSync(this.file, { throwIfNoEntry: false });

@@ -27,6 +27,9 @@ function statusSettlement(kind: 'claude' | 'agy') {
     mode: 'interactive',
     final: 'turn.ended.final',
     complete: 'status',
+    continuation: 'turn.started.continues_turn_id',
+    background: 'turn.ended.background_pending',
+    end_reasons: ['completed', 'cancelled', 'unconfirmed'],
     tools: false,
     cancel: kind === 'claude' ? 'interrupted_message_and_idle' : 'canceled_step_and_idle',
   };
@@ -38,7 +41,7 @@ export function capabilities() {
     control: 'agent.control',
     max_wait_ms: 25000,
     log_id: 'journal',
-    journal: { journal_id: 'journal', error: null, streams: [] },
+    journal: { journal_id: 'journal', error: null, streams: [] as Json[] },
     ready: true,
     replay_range: null,
     registered: [],
@@ -99,6 +102,9 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
   }
   const state = {
     waits,
+    initialized: true,
+    readers: new Map<string, { offered: number; ack: number }>(),
+    floors: new Map<string, number>(),
     info: capabilities(),
     agents: [] as ReturnType<typeof agent>[],
     inputs: [] as string[],
@@ -110,6 +116,34 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
     before: (_method: string, _params: Json): Json => undefined,
     after: (_method: string, _result: Json): Json => undefined,
   };
+  let server = 'a';
+  const verified = new Set<string>();
+  function health() {
+    const info: Json = structuredClone(state.info);
+    if (!state.initialized) {
+      Object.assign(info, {
+        generation: 1,
+        log_id: null,
+        journal: { error: 'journal_not_open' },
+        durable_accept: false,
+        continuous_replay: false,
+        ack: false,
+        handoff: false,
+      });
+      info.integrations.claude = info.integrations.agy = { ...progress };
+    }
+    for (const kind of ['codex', 'claude', 'agy']) {
+      const integration = info.integrations[kind];
+      integration.ready =
+        state.initialized &&
+        verified.has(kind) &&
+        !integration.failures.length &&
+        !info.journal.streams.some((s: Json) => s.cli === kind && s.paused != null);
+    }
+    info.ready = Object.values(info.integrations).every((i: Json) => i.ready);
+    return info;
+  }
+  const readerKey = (log: string, reader: string) => JSON.stringify([log, reader]);
   function answer(method: string, p: Json) {
     const a = state.agents.find(
       (a) => a.name === p.target || a.pane_id === (p.pane_id ?? p.target) || a.terminal_id === p.target,
@@ -117,10 +151,14 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
     const stream = (stream: object) => ({ result: { type: 'agent_events', stream } });
     const log = p.log_id;
     const events = state.pages.get(log) ?? [];
-    const ack = state.acks.get(log) ?? 0;
+    const reader = state.readers.get(readerKey(log, p.reader));
+    const floor = state.floors.get(log) ?? 0;
+    const ack = reader?.ack ?? 0;
+    if ((method === 'agent.events' || method === 'agent.ack') && !reader)
+      return { error: { code: 'unknown_reader', message: 'rejected' } };
     switch (method) {
       case 'agent.events.info':
-        return { result: { type: 'agent_events_info', info: state.info } };
+        return { result: { type: 'agent_events_info', info: health() } };
       case 'session.snapshot':
         return {
           result: { type: 'session_snapshot', snapshot: { agents: state.agents, panes: [], tabs: [], workspaces: [] } },
@@ -148,6 +186,8 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
       case 'agent.send_keys':
         break;
       case 'agent.events.open': {
+        if (!a) return { error: { code: 'agent_not_found' } };
+        if (p.start === 'takeover' && !p.session_id) return { error: { code: 'session_required' } };
         const existing = state.bindings.get(p.instance);
         if (existing && existing.terminal !== a?.terminal_id) return { error: { code: 'instance_conflict' } };
         const id = 'log-' + a!.terminal_id;
@@ -162,33 +202,52 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
           child: 2,
           born: 1,
         };
-        state.bindings.set(p.instance, { terminal: a!.terminal_id, binding });
+        state.initialized = true;
+        state.bindings.set(p.instance, { terminal: a!.terminal_id, binding, id });
+        const key = readerKey(id, p.reader);
+        const lower = state.floors.get(id) ?? 0;
+        if (!state.readers.has(key)) state.readers.set(key, { offered: lower, ack: lower });
         return stream({
           log_id: id,
           binding,
           instance: p.instance,
-          ack: state.acks.get(id) ?? 0,
-          floor: 0,
+          ack: state.readers.get(key)!.ack,
+          floor: lower,
           last_seq: state.pages.get(id)?.length ?? 0,
         });
       }
       case 'agent.events': {
-        const page = events.slice(p.after_seq, p.after_seq + 64);
+        const after = p.after_seq ?? ack;
+        if (after < floor) return { error: { code: 'cursor_expired', message: 'rejected' } };
+        if (after > reader!.offered) return { error: { code: 'cursor_not_delivered', message: 'rejected' } };
+        const page = events.slice(after, after + 64);
+        reader!.offered = Math.max(reader!.offered, after + page.length);
+        const binding = [...state.bindings.values()].find((b) => b.id === log)?.binding;
+        if (
+          binding &&
+          page.some(
+            (e) => e.seq > (first.get(log) ?? 0) && e.event.type === 'turn.ended' && e.event.reason === 'completed',
+          )
+        )
+          verified.add(binding.cli);
+        const status = state.info.journal.streams.find((s) => s.log_id === log);
         return stream({
           log_id: log,
           ack,
-          floor: 0,
-          after_seq: p.after_seq,
-          through: p.after_seq + page.length,
+          floor,
+          after_seq: after,
+          through: after + page.length,
           last_seq: events.length,
           events: page,
-          paused: null,
-          gap_from_byte: null,
+          paused: status?.paused ?? null,
+          gap_from_byte: status?.gap_from_byte ?? null,
         });
       }
       case 'agent.ack':
-        state.acks.set(log, p.through);
-        return stream({ log_id: log, ack: p.through, floor: 0 });
+        if (p.through > reader!.offered) return { error: { code: 'cursor_not_delivered', message: 'rejected' } };
+        reader!.ack = Math.max(ack, p.through);
+        state.acks.set(log, reader!.ack);
+        return stream({ log_id: log, ack: reader!.ack, floor });
       case 'agent.events.retire_reader':
         return { error: { code: 'last_reader' } };
       default:
@@ -196,8 +255,14 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
     }
     return { result: { type: 'ok' } };
   }
+  const first = new Map<string, number>();
   const api = await fakeHerdrApi(herdrSocket('default', env), {
     answer: async ({ method, params }, connection) => {
+      if (server !== state.info.server_instance) {
+        server = state.info.server_instance;
+        verified.clear();
+        for (const [log, page] of state.pages) first.set(log, page.length);
+      }
       if (method === 'agent.control') {
         const refusal = state.before(method, params);
         if (refusal !== undefined) return refusal;
@@ -210,7 +275,15 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
       if (method === 'agent.events' && params.wait_ms) {
         if (params.wait_ms > 25000) return { error: { code: 'invalid_request' } };
         const log = params.log_id;
-        if ((state.pages.get(log)?.length ?? 0) === params.after_seq) {
+        const reader = state.readers.get(readerKey(log, params.reader));
+        const status = state.info.journal.streams.find((s) => s.log_id === log);
+        if (
+          reader &&
+          !status?.paused &&
+          status?.gap_from_byte == null &&
+          reader.offered >= params.after_seq &&
+          (state.pages.get(log)?.length ?? 0) === params.after_seq
+        ) {
           await new Promise<void>((resolve) => {
             const wake = () => {
               clearTimeout(timer);
@@ -233,4 +306,40 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
     },
   });
   return { state, api };
+}
+
+// File replies keep their block identity. Only turn boundaries include the turn ID in the source key.
+export function statusFact(kind: 'claude' | 'agy', seq: number, turn: string, event: Record<string, unknown>) {
+  const boundary = event.type === 'turn.started' || event.type === 'turn.ended';
+  return {
+    seq,
+    source_id: [
+      'file',
+      kind,
+      'session-1',
+      event.type,
+      boundary ? turn : null,
+      event.id ?? null,
+      event.apiBlockIndex ?? null,
+    ],
+    event: { source: kind, session_id: 'session-1', turn_id: turn, inputs: [], ...event },
+  };
+}
+export function continuation(kind: 'claude' | 'agy', seq: number, parent: string, turn: string) {
+  const start = statusFact(kind, seq, turn, { type: 'turn.started', continues_turn_id: parent });
+  const reply = statusFact(kind, seq + 1, turn, {
+    type: 'reply',
+    phase: 'progress',
+    id: 'message-' + seq,
+    text: 'follow-up',
+  });
+  const end = statusFact(kind, seq + 2, turn, {
+    type: 'turn.ended',
+    continues_turn_id: parent,
+    reason: 'completed',
+    evidence: 'status_idle',
+    background_pending: false,
+    final: reply.source_id,
+  });
+  return [start, reply, end] as const;
 }

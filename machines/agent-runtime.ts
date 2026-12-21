@@ -117,7 +117,12 @@ export type EventTimes = { sourceAt?: number | null; observedAt?: number | null;
 //   Every reply and tool call of a turn comes before its turn.ended. A process that exits during a turn ends with exited alone. The inputs
 //   that were typed into the turn while it was under way (see deliver) have no turn.started of their own: joined lists them on the
 //   turn.ended of the turn, which ends them too.
-//   reason distinguishes completion from cancellation. evidence records how the source established the boundary.
+//   A system continuation has its own turnId. Both boundaries carry continuesTurnId so a consumer can follow the
+//   parent across intervening turns and restarts. The continuation has no inputs and cannot settle the parent's inputs.
+//   backgroundPending records evidence of background work at the boundary. A later continuation is possible even
+//   though this turn has ended. unconfirmed is terminal when the source can prove neither completion nor cancellation.
+//   It has no final reply and leaves no input waiting for a second end.
+//   reason records the outcome the source can establish. evidence records how the source established the boundary.
 //   final is the full sourceId of the earlier reply that concludes this turn, or null when there is no conclusion.
 //   A producer without settlement evidence can omit these fields. A consumer can use the reference without publishing
 //   the same text twice, even if the reply first appeared as progress on an earlier page.
@@ -130,12 +135,15 @@ export type EventTimes = { sourceAt?: number | null; observedAt?: number | null;
 //   without an answer from norn.
 // - stuck: the agent waits on a confirmation in its terminal that no request stands for, such as the trust of a directory. The runtime
 //   confirmed it; it is not a flicker of the state.
+// - journal: a pause prevents further delivery until the reader can verify continuity. A resumed reader continues
+//   from its committed cursor. A gap means some source data may be missing, starting at gapFromByte when known.
+//   reason is a diagnostic code. A gap can precede an exit or isolate a turn without ending the process.
 // - exited: the process ended: closed by norn, let go of (detached), or gone. An observed exit can lack
 //   a reason. It still closes outstanding requests and the process, even if the last turn never settled.
 export type RuntimeEventBody = EventTimes & { turnId?: string; deliveries?: string[] } & (
     | { type: 'started'; operationId?: string; kind: string; cwd: string; resume?: string }
     | { type: 'resume'; resume: string }
-    | { type: 'turn.started'; input?: string }
+    | { type: 'turn.started'; input?: string; continuesTurnId?: string }
     | {
         type: 'reply';
         text: string;
@@ -149,11 +157,14 @@ export type RuntimeEventBody = EventTimes & { turnId?: string; deliveries?: stri
     | { type: 'request.opened'; request: AgentRequest }
     | { type: 'request.closed'; request: string; how: 'answered' | 'withdrawn' }
     | { type: 'stuck' }
+    | { type: 'journal'; status: 'paused' | 'resumed' | 'gap'; reason: string; gapFromByte?: number }
     | {
         type: 'turn.ended';
         input?: string;
         joined?: string[];
-        reason?: 'completed' | 'cancelled';
+        reason?: 'completed' | 'cancelled' | 'unconfirmed';
+        continuesTurnId?: string;
+        backgroundPending?: boolean;
         evidence?: string;
         final?: SourceId | null;
       }

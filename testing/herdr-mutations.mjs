@@ -1,0 +1,252 @@
+// Run with Node 24 from the repository root. Each row identifies the implementation,
+// the removed or replaced code and the test name pattern that must fail. Mutations
+// run in a private copy so even an interrupted run cannot edit the working tree.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+const runtime = 'durable-runtime.ts',
+  store = 'runtime-store.ts',
+  journal = 'journal.ts',
+  fake = 'fake-herdr-events.ts';
+const checks = [
+  // 1. A prompt with an uncertain outcome must never be repeated.
+  [
+    runtime,
+    `db.prepare("insert into deliveries values(?,?,'sending')").run(process, input.id);`,
+    '',
+    'SIGKILL after typing',
+  ],
+  [store, `db.exec("update deliveries set status='unknown' where status='sending'");`, '', 'SIGKILL before typing'],
+  [runtime, "if (earlier) throw failure('timed_out', 'uncertain delivery');", '', 'lost prompt after'],
+  // 2. Only committed, contiguous positions may be acknowledged.
+  [runtime, 'through: p.position', 'through: p.position + 1', 'ordered replay and final acknowledgement: baseline'],
+  [journal, 'item.seq === p.position + 1', 'true', 'on sequence'],
+  [store, " or json_extract(record,'$.ack') < json_extract(record,'$.position')", '', 'exit with lost acknowledgement'],
+  [runtime, 'ack.log_id !== p.log ||', '', 'invalid agent.ack log_id'],
+  [runtime, 'ack.ack !== p.position ||', '', 'invalid agent.ack ack'],
+  [runtime, 'ack.floor < 0 ||', '', 'invalid agent.ack floor -1'],
+  [runtime, '!Number.isSafeInteger(ack.floor) ||', '', 'invalid agent.ack floor 0.5'],
+  [runtime, 'ack.floor > p.position', 'false', 'invalid agent.ack floor'],
+  [journal, 'floor <= ack &&', '', 'invalid agent.events floor 1'],
+  [journal, 'seq(floor) &&', '', 'invalid agent.events floor -1'],
+  [journal, 'ack <= p.position &&', '', 'invalid agent.events ack 2'],
+  [journal, 'ack >= p.ack &&', '', 'ack cannot move back'],
+  [journal, 'after_seq === p.position &&', '', 'invalid agent.events after_seq'],
+  [journal, 'through <= last_seq &&', '', 'invalid agent.events last_seq'],
+  [journal, 'through === p.position + events.length &&', '', 'invalid agent.events through'],
+  [journal, 'log_id === p.log &&', '', 'on identity'],
+  // 3. A page, its derived events and deduplication records share a transaction.
+  [store, ["this.db.exec('begin immediate');", "this.db.exec('commit');"], '', 'failed page rolls back'],
+  [store, 'pragma synchronous=extra', 'pragma synchronous=full', 'production registration survives SIGKILL'],
+  [store, 'JSON.stringify(content)', 'JSON.stringify(event)', 'timestamps are nullable'],
+  [
+    journal,
+    'store.remember(log_id, p.position, item.source_id, item.event)',
+    'true',
+    'ordered replay and final acknowledgement: baseline',
+  ],
+  // 4. Persist and recover the exact operation.
+  [
+    runtime,
+    "this.#save(p);\n      if (typeof target !== 'string')",
+    "if (typeof target !== 'string')",
+    'each side effect',
+  ],
+  [
+    runtime,
+    'a.terminal_id === p.terminal : a.name === p.name',
+    'a.terminal_id === p.terminal : a.name.startsWith(p.name)',
+    'start and attach recover',
+  ],
+  [
+    runtime,
+    "if (manual && !manual.agent_session?.value) throw failure('start_failed', 'session_required');",
+    '',
+    'takeover requires',
+  ],
+  [runtime, 'p.session = p.session ?? p.resume', 'p.session = undefined', 'resumed process opens'],
+  [
+    runtime,
+    'if (p.name) p.session = p.session ?? p.resume;',
+    "if (p.name) p.session = 'session-1';",
+    'claude commits a fresh',
+  ],
+  [
+    runtime,
+    'for (const r of pending) opened(this.store, p, r);\n        this.store.save(p);',
+    '',
+    'claude commits a fresh',
+  ],
+  [
+    runtime,
+    "if (failed || a.remote_answers) await this.#control(p, 'pane.close', { pane_id: p.ref });",
+    '',
+    'cancel closes',
+  ],
+  [
+    runtime,
+    "await this.#control(p, 'pane.set_remote_answers', { pane_id: p.ref, enabled: false });",
+    'void 0;',
+    'cancel closes',
+  ],
+  // 5. Keep the tail of an exiting process and report gaps.
+  [runtime, 'await this.#retire(p);', 'return {};', 'instance mismatch never retries agent.prompt'],
+  [runtime, 'p.ending = Date.now();', 'p.ending = 1;', 'missing agent waits'],
+  [runtime, 'Date.now() - p.ending >= exitWait', 'false', 'exit timeout reports'],
+  [journal, 'if (!e.drain_complete || offset != null)', 'if (false)', 'verified replies precede'],
+  [journal, 'gapFromByte: offset', 'gapFromByte: 0', 'verified replies precede'],
+  [journal, 'exit(store, p, p.cleanup, times);', '', 'long waits renew'],
+  [runtime, "if (p.state === 'claimed' && p.log)", 'if(false)', 'registration that loses'],
+  [
+    runtime,
+    '(await this.#snapshot()).agents.some((a) => same(p, a) && a.remote_answers)',
+    'true',
+    'exit page with a request',
+  ],
+  [journal, "e.phase === 'progress'", 'true', 'on private'],
+  [runtime, "e.refusal === 'agent_not_found' ||", '', 'vanished request during replay'],
+  // A system continuation never consumes a submitted delivery.
+  [journal, " || e.reason === 'unconfirmed'", '', 'claude unconfirmed isolated'],
+  [journal, 'e.continues_turn_id === continuation?.parent &&', '', 'invalid continuation or settlement parent'],
+  [journal, '!e.inputs.length &&', '', 'invalid continuation or settlement inputs'],
+  [journal, "e.reason === 'completed' &&", '', 'invalid continuation or settlement final'],
+  [
+    journal,
+    "requireFact(evidence === 'next_input' || evidence === 'isolated');",
+    '',
+    'invalid continuation or settlement evidence',
+  ],
+  [
+    journal,
+    "(e.background_pending === undefined || typeof e.background_pending === 'boolean') &&",
+    '',
+    'invalid continuation or settlement background',
+  ],
+  [journal, 'continuesTurnId: parent, deliveries: []', 'deliveries: []', 'agy continuation keeps'],
+  [journal, '...(continuation && { continuesTurnId: continuation.parent }),', '', 'claude continuation keeps'],
+  [journal, 'backgroundPending: e.background_pending', 'backgroundPending: true', 'agy unconfirmed next_input'],
+  [journal, 'late || continuation ? undefined : p.turn', 'late ? undefined : p.turn', 'continuation racing'],
+  [journal, "if (evidence === 'isolated') p.isolated = true;", '', 'isolating a continuation'],
+  [runtime, 'p.turn || p.continuation ||', 'p.turn ||', 'isolating a continuation'],
+  // 6. Retry temporary failures and explicitly report persistent ones.
+  [runtime, "if (category === 'retry') return true;", '', 'retryable new_code'],
+  [runtime, "code === 'journal_failed' ||", '', 'retryable journal_failed'],
+  [runtime, "code === 'writer_lock_stalled' ||", '', 'retryable writer_lock_stalled'],
+  [runtime, "'server_unavailable',", '', 'retryable server_unavailable'],
+  [runtime, "'writer_conflict',", '', 'transient page status'],
+  [runtime, "this.store.append(p, { type: 'journal', status: 'paused', reason });", '', 'paused stream can close'],
+  [runtime, 'delete p.paused;', '', 'paused stream can retry'],
+  [
+    runtime,
+    'if (!p.paused && !p.ending) {',
+    'if(p.paused)throw unreachable(p.paused);if (!p.ending) {',
+    'paused stream can detach',
+  ],
+  [journal, 'else delete p.turn;\n          for (const request', 'for (const request', 'isolation allows'],
+  [runtime, "'awaiting_metadata', 'waiting_for_clean_turn'", "'awaiting_metadata'", 'isolation allows'],
+  [runtime, "if (first.paused === 'history_conflict')", 'if(false)', 'startup history conflict'],
+  [runtime, "category === 'review' ||", '', 'page refusal must obey'],
+  [
+    runtime,
+    "if (p.state === 'live') this.store.append(p, { type: 'journal', status: 'resumed', reason });",
+    '',
+    'paused sessions are notified',
+  ],
+  [runtime, 'if (!failed && !p.paused) return;', 'if (!failed) return;', 'during cleanup'],
+  [runtime, 'if (!p.failure || this.store.failed) throw cleanupError;', 'throw cleanupError;', 'definitive if cleanup'],
+  // 7. An unrelated stream cannot block admission or recovery.
+  [runtime, 'if (error && !recovering)', 'if(error)', 'recovery isolates lost launch'],
+  [runtime, "if (p.state === 'claimed') {", 'if(false){', 'recovery isolates lost launch'],
+  [
+    runtime,
+    'if (manual && !manual.agent_session?.value)',
+    "if(!health.report.kinds[kind].length && health.report.missing.includes('ready'))throw Error('blocked'); if(manual&&!manual.agent_session?.value)",
+    'unverified and awaiting',
+  ],
+  [runtime, "info.journal.error === 'journal_not_open'", 'false', 'first journal bootstrap agy'],
+  [
+    runtime,
+    '(!health.bootstrap && report.progressOnly.includes(kind))',
+    'report.progressOnly.includes(kind)',
+    'first journal bootstrap claude',
+  ],
+  [runtime, "key !== 'retiring' &&", '', 'global publication failures'],
+  [
+    runtime,
+    'await this.#drain(p, response);',
+    'await this.#info();await this.#drain(p, response);',
+    'empty long wait and a commit',
+  ],
+  [runtime, 'p.position !== previous.position ||', '', 'foreground drain invalidates'],
+  [runtime, 'wait_ms: 25000', 'wait_ms: 24999', 'long waits renew'],
+  // 8. Retain the local reader and check the remote owner independently.
+  [store, 'JSON.stringify([local, session])', 'JSON.stringify([local])', 'private exclusive'],
+  [store, 'scope.address !== owner?.address', 'false', 'offline reopen'],
+  [store, 'scope.machine !== owner?.machine', 'false', 'offline reopen'],
+  [
+    store,
+    'this.failed || !stat || stat.ino !== this.identity.ino || stat.dev !== this.identity.dev',
+    'this.failed',
+    'private exclusive',
+  ],
+  [store, '[local, session]', '[local, session, arguments[0].address]', 'offline reopen'],
+  [store, 'if (result.changes !== 1)', 'if(false)', 'offline reopen'],
+  // 9. An instance mismatch must never fall back to an unconditional operation.
+  ...['agent.prompt', 'agent.send_keys', 'agent.answer', 'pane.close', 'pane.set_remote_answers'].map((op) => [
+    runtime,
+    "if (e.refusal !== 'instance_mismatch') throw e;",
+    `if (e.refusal !== 'instance_mismatch') throw e; if(operation==='${op}')return this.#call(operation,params);`,
+    'instance mismatch never retries ' + op,
+  ]),
+  [
+    runtime,
+    "this.#control(p, 'pane.set_remote_answers', { pane_id: p.ref, enabled: true })",
+    "this.#call('pane.set_remote_answers', { pane_id: p.ref, enabled: true })",
+    'replacement during initial claim',
+  ],
+  [
+    runtime,
+    'a.terminal_id === p.terminal &&',
+    'a.pane_id === p.ref && a.terminal_id === p.terminal &&',
+    'moved terminal',
+  ],
+  // 10. Preserve the production boundary.
+  ['../../machines/link.ts', 'export const protocol = 22', 'export const protocol = 23', 'link 22'],
+  // Check the peer used for fault injection against the socket contract.
+  [fake, 'verified.has(kind) &&', '', 'Herdr socket contract ready'],
+  [fake, 'after < floor', 'false', 'Herdr socket contract cursor'],
+  [fake, 'after > reader!.offered', 'false', 'Herdr socket contract cursor'],
+  [fake, 'p.through > reader!.offered', 'false', 'Herdr socket contract ack'],
+  [fake, 'Math.max(ack, p.through)', 'p.through', 'Herdr socket contract ack'],
+  [fake, "code: 'unknown_reader'", "code: 'unknown_log'", 'Herdr socket contract reader'],
+];
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-'));
+const cwd = path.join(root, 'runtimes/herdr');
+try {
+  for (const dir of ['runtimes', 'machines', 'store', 'server', 'bin', 'releases', 'package.json'])
+    fs.cpSync(dir, path.join(root, dir), { recursive: true });
+  fs.symlinkSync(path.resolve('node_modules'), path.join(root, 'node_modules'), 'dir');
+  for (const [i, [name, before, after, pattern]] of checks.entries()) {
+    const file = path.resolve(cwd, name);
+    const original = fs.readFileSync(file, 'utf8');
+    let changed = original;
+    for (const part of [before].flat()) {
+      if (!changed.includes(part)) throw Error('Missing mutation target ' + part);
+      changed = changed.replace(part, () => after);
+    }
+    fs.writeFileSync(file, changed);
+    const result = spawnSync(
+      process.execPath,
+      ['--test', '--test-reporter=spec', '--test-name-pattern=' + pattern, 'durable-runtime-test.ts'],
+      { cwd, encoding: 'utf8', timeout: 30000 },
+    );
+    fs.writeFileSync(file, original);
+    const caught =
+      result.status === 1 && result.stdout.split('\n').some((line) => line.startsWith('✖ ') && line.includes(pattern));
+    console.log(i + 1, caught ? 'caught' : 'CHECK', pattern);
+    if (!caught) process.exitCode = 1;
+  }
+} finally {
+  fs.rmSync(root, { recursive: true, force: true });
+}

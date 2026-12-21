@@ -64,14 +64,15 @@ function integrationStatus(info: Record<string, unknown>, kind: Kind, perStream:
         // A running adapter checks journal faults against its own log IDs.
         if (!perStream) missing.push(failure.reason);
       } else if (!isRecord(failure) || !named(failure.terminal_id) || !named(failure.reason)) missing.push('failures');
-      else if (Array.isArray(info.registered) && info.registered.includes(failure.terminal_id))
+      else if (!perStream && Array.isArray(info.registered) && info.registered.includes(failure.terminal_id))
         missing.push(failure.reason);
     }
-  for (const feed of activeSources(info, kind)) {
-    if (pending(feed.paused)) continue;
-    if (feed.paused) missing.push(String(feed.paused));
-    if (!named(feed.instance) || !named(feed.session_id) || !named(feed.generation)) missing.push('active');
-  }
+  if (!perStream)
+    for (const feed of activeSources(info, kind)) {
+      if (pending(feed.paused)) continue;
+      if (feed.paused) missing.push(String(feed.paused));
+      if (!named(feed.instance) || !named(feed.session_id) || !named(feed.generation)) missing.push('active');
+    }
   return { missing: [...new Set(missing)], progressOnly };
 }
 
