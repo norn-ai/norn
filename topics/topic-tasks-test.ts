@@ -127,7 +127,10 @@ test('every new agent reply is an output of the task delivered to the thread sin
     const v = taskView(f);
     assert.deepEqual(
       v.outputs.map((o) => o.body),
-      [{ text: '一' }, { text: '二' }],
+      [
+        { text: '一', label: '最终回复' },
+        { text: '二', label: '最终回复' },
+      ],
     );
     assert.deepEqual(
       v.deliveries.map((d) => [d.state, d.target, d.receipt]),
@@ -173,7 +176,7 @@ test('a report of the agent that the task is done or dropped ends the task at th
     assert.equal(v.state, 'achieved');
     assert.deepEqual(
       v.outputs.map((o) => o.body),
-      [{ text: '最后一句' }],
+      [{ text: '最后一句', label: '最终回复' }],
     );
     assert.deepEqual(
       f.replies.map((r) => r[3]),
@@ -211,7 +214,7 @@ test('a message of a person after the agent reported the end of the task in the 
     assert.equal(v.state, 'open');
     assert.deepEqual(
       v.outputs.map((o) => o.body),
-      [{ text: '好的，我再看看按钮' }],
+      [{ text: '好的，我再看看按钮', label: '最终回复' }],
     );
   } finally {
     f.close();
@@ -297,7 +300,7 @@ test('a silent turn with two messages from people gets one notice even across a 
     await f.commit();
     assert.deepEqual(
       f.replies.map((r) => r[3]),
-      [notice('Agent 已结束本轮处理，但没有发来回复。你可以在话题里追问处理结果。')],
+      [notice('这一轮没有最终回复。你可以在话题里追问处理结果。')],
     );
     assert.deepEqual(taskView(f).outputs, []);
   } finally {

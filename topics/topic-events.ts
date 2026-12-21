@@ -1,9 +1,9 @@
-import { failureWords, handoffText } from '../sessions/handoff.ts';
+import { failureWords, handoffText, replyLabel } from '../sessions/handoff.ts';
 import { notice } from '../feishu/message-cards.ts';
 import { threadSinkName } from './thread-sink.ts';
 import { agentNameOf } from './agent-name.ts';
 import { adoptedGone } from './lifecycle.ts';
-import { messageOfInput, pluginLabel, topicConsumer } from './topics.ts';
+import { messageInput, messageOfInput, pluginLabel, topicConsumer } from './topics.ts';
 import { brief } from './notices.ts';
 import type { Store } from './storage.ts';
 import type { Topic } from './contracts.ts';
@@ -66,7 +66,10 @@ export class TopicEvents {
       case 'turn.started':
         return this.#turnStarted(t, event.inputs);
       case 'reply':
-        return this.#reply(t, event.text, event.truncated);
+        return this.#reply(t, event.text, replyLabel(event), event.truncated);
+      case 'reply.confirmed':
+        if (!topics.residentSessions.inHandoff(t)) await topics.notify(t, replyLabel(event));
+        return;
       case 'tool':
         return topics.cot.tool(t, event);
       case 'request.opened':
@@ -85,11 +88,19 @@ export class TopicEvents {
         if (this.#store.residents.has(t.id))
           await topics.residentSessions.turnEnded(t, event.inputs, event.unconfirmed);
         else if (message && event.unconfirmed) await topics.notify(t, 'Agent 已结束本轮处理，无法确认是否完成。');
-        else if (message && !event.replied && !reported && !event.interrupted && !topics.draftsWaiting(t, message)) {
+        else if (message && event.reason === 'cancelled') {
+          if (!event.interrupted) await topics.notify(t, '这一轮已取消。');
+        } else if (
+          message &&
+          event.withoutFinal?.includes(messageInput(message)) &&
+          !reported &&
+          !event.interrupted &&
+          !topics.draftsWaiting(t, message)
+        ) {
           // A handoff or another input may already be continuing the work when the thread reads this event.
           const state = await this.#sessionOf(event.session);
           if (state?.status === 'idle' && !state.queued.length)
-            await topics.notify(t, 'Agent 已结束本轮处理，但没有发来回复。你可以在话题里追问处理结果。');
+            await topics.notify(t, '这一轮没有最终回复。你可以在话题里追问处理结果。');
         }
         return;
       }
@@ -211,14 +222,14 @@ export class TopicEvents {
 
   // A reply of the agent of topic t: an output of its task, which the thread sink posts as cards (see threadSink), saying at the end that the
   // runtime cut it when it did. The replies of the handoff of the resident are its own (see ResidentSessions.inHandoff).
-  async #reply(t: Topic, text: string, truncated?: true) {
+  async #reply(t: Topic, text: string, label: string, truncated?: true) {
     if (this.#store.residents.has(t.id) && this.#topics.residentSessions.inHandoff(t)) return;
     const tasks = this.#topics.tasks;
     const task = this.#topics.task(t);
     // What the session hands the agent after its task ended, such as how a topic that it opened went, may have it reply again; the reply
     // goes out all the same, so the task is open again, as a message of the owner opens it (see Topics.record).
     if (tasks.get(task).state !== 'open') tasks.reopen(task, 'the agent replied again');
-    const output = tasks.addOutput(task, { text, ...(truncated && { truncated }) });
+    const output = tasks.addOutput(task, { text, label, ...(truncated && { truncated }) });
     const d = await tasks.deliver(output.id, { sink: threadSinkName, to: task });
     const b = this.#store.data.bindings.find((x) => x.id === t.bindingId);
     if (d.state === 'failed') this.#store.log('回复转发', `${b?.name}：${agentNameOf(t)} 的回复${d.error}`, 'error');

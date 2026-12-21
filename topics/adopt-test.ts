@@ -22,6 +22,7 @@ import {
   plainText,
   refOf,
   replyOf,
+  unlabelledReply,
   topicFixture,
   webapp,
   withProjects,
@@ -306,7 +307,7 @@ test('submitting an agent claims it, links the topic to its machine and referenc
           '已接管 machine-b 上的 Claude · 示例重构 工作目录：~/code/webapp 话题里的消息会发给这个 Agent，它的回复会转到这里。发送 /release 结束接管，Agen…',
         ),
       ],
-      ['a', 'oc_1', 'om_cmd', replyOf('\n改好了。\n\n- 修复了登录', '改好了。 - 修复了登录')],
+      ['a', 'oc_1', 'om_cmd', unlabelledReply('\n改好了。\n\n- 修复了登录', '改好了。 - 修复了登录')],
     ]);
     assert.deepEqual(f.updated, [
       [
@@ -1035,7 +1036,7 @@ test('the picker keeps the preview reference on title and reply changes and publ
   assert.equal(f.topic('pick')!.state, 'open');
   assert.deepEqual(
     f.replies.slice(1).map((r) => r[3]),
-    [replyOf('\n改好了。\n\n- 修复了登录', '改好了。 - 修复了登录'), replyOf('third'), replyOf('fourth')],
+    [unlabelledReply('\n改好了。\n\n- 修复了登录', '改好了。 - 修复了登录'), replyOf('third'), replyOf('fourth')],
   );
 });
 test('an incomplete takeover tells the topic before streaming replies', async (t) => {

@@ -2,7 +2,7 @@ import test from 'node:test';
 import { assert, coded, notice, readyTopic, replyOf, taskView, topicFixture } from '../testing/fixtures.ts';
 
 type Fixture = ReturnType<typeof topicFixture>;
-const reminder = notice('Agent 已结束本轮处理，但没有发来回复。你可以在话题里追问处理结果。');
+const reminder = notice('这一轮没有最终回复。你可以在话题里追问处理结果。');
 const cards = (f: Fixture) => f.replies.map((r) => r[3]);
 
 async function finish(f: Fixture, ref = 'a1') {

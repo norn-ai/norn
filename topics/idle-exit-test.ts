@@ -112,7 +112,7 @@ test('a missing reply sequence does not hold a resumed turn open and a later rep
       ],
     );
     assert.deepEqual(f.replies, [
-      ['a', 'oc_1', 'om_1', notice('Agent 已结束本轮处理，但没有发来回复。你可以在话题里追问处理结果。')],
+      ['a', 'oc_1', 'om_1', notice('这一轮没有最终回复。你可以在话题里追问处理结果。')],
       ['a', 'oc_1', 'om_1', replyOf('已修复')],
     ]);
   } finally {

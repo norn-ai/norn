@@ -94,7 +94,11 @@ test('a reply too large for one card goes out as several cards in order, each re
       );
       // Every card opens and closes its code blocks.
       assert.equal(parts[i].split('\n').filter((l) => l.startsWith('```')).length % 2, 0, `card ${i}`);
-      assert.deepEqual(card.body.elements.slice(1), i === cards.length - 1 ? [truncatedNote] : [], `card ${i}`);
+      assert.deepEqual(
+        card.body.elements.slice(1),
+        [plainText('最终回复'), ...(i === cards.length - 1 ? [truncatedNote] : [])],
+        `card ${i}`,
+      );
     }
     // Splitting does not waste the room of a card.
     assert.ok(requestBytes(cards[0]) > 20000);
@@ -197,4 +201,37 @@ test('when an agent says its last replies and ends its turn, the replies are sen
   } finally {
     f.close();
   }
+});
+
+test('progress leaves reactions and COT open until the machine confirms its final pointer', async (t) => {
+  const f = await readyTopic();
+  t.after(f.close);
+  const log = f.rt.log(f.m.id);
+  await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'more' });
+  await f.settle();
+  const sourceId = ['file', 'claude', 's', 'reply', null, 'one', 0];
+  log.emit('a1', { type: 'reply', text: 'pending', phase: 'progress', sourceId, displayTruncated: true });
+  await f.settle();
+  assert.deepEqual(f.unreacted, [['a', 'om_1', 'r_om_1']]);
+  assert.ok(f.t.cot);
+  assert.deepEqual(f.replies[0][3].card.body.elements, [
+    { tag: 'markdown', content: 'pending' },
+    plainText('进展 1'),
+    truncatedNote,
+  ]);
+  log.emit('a1', {
+    type: 'turn.ended',
+    reason: 'completed',
+    input: log.turnInput('a1'),
+    joined: [log.lastInput('a1')!.id],
+    final: sourceId,
+  });
+  await f.settle();
+  assert.equal(f.t.cot, undefined);
+  assert.deepEqual(f.unreacted, [
+    ['a', 'om_1', 'r_om_1'],
+    ['a', 'om_2', 'r_om_2'],
+  ]);
+  assert.equal(f.replies.length, 2);
+  assert.deepEqual(f.replies[1][3].card.body.elements, [plainText('进展 1 是最终回复。')]);
 });

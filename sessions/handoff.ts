@@ -52,16 +52,14 @@ function happened(event: SessionEventBody, { detail, brief = false }: HandoffOpt
   switch (event.type) {
     case 'reply': {
       if (event.terminal) return;
-      const label =
-        (event.continuesTurnId ? '后台工作完成后的汇报 · ' : '') +
-        (event.phase === 'final' ? '最终回复' : '进展 ' + event.progress);
+      const label = replyLabel(event);
       return brief
         ? label + '。'
         : label + '：\n' + replyText(event.text) + (event.truncated ? '\n（回复已截断）' : '');
     }
     case 'reply.confirmed':
       if (event.terminal) return;
-      return (event.continuesTurnId ? '后台工作完成后的汇报 · ' : '') + '进展 ' + event.progress + ' 是最终回复。';
+      return replyLabel(event);
     case 'turn.ended':
       if (event.unconfirmed) return '结束了这一轮，无法确认是否完成。';
       if (event.reason === 'cancelled') return '这一轮已取消。';
@@ -103,4 +101,10 @@ export function handoffText(
   if (words === undefined) return undefined;
   const named = options.brief ? `会话（ID ${source.id}）` : `会话「${source.title}」（ID ${source.id}）`;
   return `[Bridge] ${named}${words}`;
+}
+
+export function replyLabel(event: Extract<SessionEventBody, { type: 'reply' | 'reply.confirmed' }>) {
+  const prefix = event.continuesTurnId ? '后台工作完成后的汇报 · ' : '';
+  if (event.type === 'reply.confirmed') return prefix + '进展 ' + event.progress + ' 是最终回复。';
+  return prefix + (event.phase === 'final' ? '最终回复' : '进展 ' + event.progress);
 }

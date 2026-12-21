@@ -87,6 +87,7 @@ function againId(id: string) {
 export const allEventTypes: SessionEventType[] = [
   'turn.started',
   'reply',
+  'reply.confirmed',
   'tool',
   'request.opened',
   'request.closed',
