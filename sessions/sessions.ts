@@ -789,9 +789,7 @@ export class Sessions {
     this.#change(() => {
       for (const s of this.#store.sessions()) {
         if (s.spec.agent.machine !== machine || s.closedAt !== undefined) continue;
-        // A brief reconnect before the next scheduling interval is not proof of recovery.
-        const previous = s.lastOutage && this.#now() - s.lastOutage.recovered < 10000 ? s.lastOutage : undefined;
-        delete s.lastOutage;
+        const previous = this.#recentOutage(s);
         s.outage = {
           since: s.outage?.since ?? previous?.since ?? this.#now(),
           reason,
@@ -803,11 +801,25 @@ export class Sessions {
     });
     this.#notify(machine);
   }
+  // A brief reconnect before the next scheduling interval is not proof of recovery.
+  // The link may be back while the first operation on the same runtime still fails.
+  #recentOutage(s: SessionRecord) {
+    const previous = s.lastOutage;
+    delete s.lastOutage;
+    return previous && this.#now() - previous.recovered < 10000 ? previous : undefined;
+  }
   #waitForRuntime(id: string) {
     if (this.#stopped) return;
     const x = this.#session(id);
     if (x.closedAt !== undefined || x.journal || this.#paused.has(x.spec.agent.machine)) return;
-    x.outage ??= { local: true, since: this.#now(), reason: 'runtime_unreachable', message: '运行时暂时不可用' };
+    const prior = this.#recentOutage(x);
+    x.outage ??= {
+      local: true,
+      since: prior?.since ?? this.#now(),
+      notified: prior?.notified,
+      reason: 'runtime_unreachable',
+      message: '运行时暂时不可用',
+    };
     this.#store.saveSession(x);
     this.#notify(x.spec.agent.machine);
   }

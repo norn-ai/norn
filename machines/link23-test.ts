@@ -1418,3 +1418,41 @@ for (const continuation of [false, true])
       assert.deepEqual((await s.get(session)).current, ['a']);
     },
   );
+
+test('reconciliation still waiting for herdr inherits the offline grace period', async (t) => {
+  let now = 0;
+  const r = new FakeAgentRuntime(),
+    s = new Sessions({ database: ':memory:', runtime: () => r, now: () => now });
+  t.after(() => s.stop());
+  const { session } = await s.open(spec);
+  const notices: string[] = [];
+  await s.subscribe(session, { external: 'watch' }, ['stuck']);
+  s.consume('watch', (e) => {
+    if (e.type === 'stuck') notices.push(e.reason);
+  });
+  s.unavailable('m', 'machine_offline', 'offline');
+  await s.send(session, { id: 'one', text: 'work' });
+  const send = r.deliver.bind(r);
+  r.deliver = async () => {
+    throw Object.assign(Error('down'), { code: 'runtime_unreachable' });
+  };
+  now = 11000;
+  s.reconnect('m', r.head(), () => {});
+  await s.settled();
+  now = 30000;
+  await s.tick();
+  await s.settled();
+  assert.deepEqual(notices, ['runtime_unreachable']);
+  now = 31000;
+  s.unavailable('m', 'machine_offline', 'offline');
+  s.reconnect('m', r.head(), () => {});
+  await s.settled();
+  now = 70000;
+  await s.tick();
+  await s.settled();
+  assert.deepEqual(notices, ['runtime_unreachable']);
+  r.deliver = send;
+  await s.tick();
+  await s.settled();
+  assert.equal(r.typed.length, 1);
+});
