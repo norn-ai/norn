@@ -1,3 +1,4 @@
+import { runtimeFailure } from '../machines/machine-runtime.ts';
 // Fake runtimes for tests: a runtime module for the commands, and in-memory runtimes for the control plane (see fakeRuntimes).
 import fs from 'node:fs';
 import os from 'node:os';
@@ -335,11 +336,10 @@ export function fakeRuntimes() {
           if (result.delivered) delivered.add(input.id);
           return result;
         } catch (e) {
-          if (e.code === 'client_offline') throw Object.assign(coded('machine_offline', e.message), { notSent: true });
           if (e.code === 'agent_blocked') return { delivered: false, reason: 'waiting' };
           if (e.code === 'agent_not_ready') return { delivered: false, reason: 'busy' };
           if (e.code === 'agent_not_found') return { delivered: false, reason: 'gone' };
-          throw e;
+          throw runtimeFailure('deliver', e);
         }
       },
       answer: async (agent, request, answer) => {

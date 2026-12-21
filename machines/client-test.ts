@@ -1,5 +1,6 @@
 import { fakeCaller, fakeRuntimeConfig } from '../testing/fake-runtime.ts';
 import test from 'node:test';
+import { runtimeErrorCodes } from './agent-runtime.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -420,9 +421,12 @@ test('the client loads the runtime module of its config, names the runtime in it
     const refuse = async () => { throw Object.assign(Error('no such agent'), { code: 'agent_not_found' }); };
     export default (settings) => ({
       name: 'fake-runtime',
- fields:['FAKE_AGENT'],open:async()=>({
+ fields:['FAKE_AGENT'],open:async({changed})=>({
  retry:refuse,cancel:refuse,start:async p=>({process:settings.prefix+p.title}),attach:refuse,processes:async()=>[],head:()=>'s:0',acknowledge(){},
- events:refuse,latestReply:refuse,caller:refuse,answer:refuse,interrupt:refuse,deliver:refuse,close:refuse,detach:refuse,stop:refuse}),
+ events:refuse,latestReply:refuse,caller:refuse,answer:refuse,interrupt:async(process)=>{
+ if(process==='slow'){changed();await new Promise(r=>setTimeout(r,60));return}
+ throw Object.assign(Error('fixture '+process),{code:process})
+},deliver:refuse,close:refuse,detach:refuse,stop:refuse}),
       network: {
         join: (machine, center) => fs.appendFileSync(settings.joins, machine + ':' + (center() === null) + '\\n'),
         leave() {},
@@ -459,6 +463,12 @@ test('the client loads the runtime module of its config, names the runtime in it
       c.ws.send(JSON.stringify({ id, method, params }));
       return c.frames.wait((x) => x.id === id && !x.method);
     };
+    const first = await c.frames.wait((x) => x.method === 'runtimeStatus');
+    c.ws.send(JSON.stringify({ id: first.id, result: {} }));
+    let pushed = 0;
+    c.ws.on('message', (data) => {
+      if (JSON.parse(String(data)).method === 'runtimeStatus') pushed++;
+    });
     const spec = { kind: 'claude', cwd: '/tmp', title: 'review' };
     assert.deepEqual(await ask(5, 'start', { spec, operationId: 'op' }), {
       id: 5,
@@ -469,6 +479,15 @@ test('the client loads the runtime module of its config, names the runtime in it
       id: 7,
       error: { message: 'no such agent', code: 'agent_not_found' },
     });
+    assert.deepEqual(await ask(11, 'interrupt', { process: 'slow', timeoutMs: 2000 }), { id: 11, result: {} });
+    assert.equal(pushed, 0);
+    for (const [i, code] of runtimeErrorCodes.entries()) {
+      const id = 12 + i;
+      assert.deepEqual(await ask(id, 'interrupt', { process: code }), {
+        id,
+        error: { code, message: 'fixture ' + code },
+      });
+    }
     const request = { id: 'r', method: 'agent.get', params: {} };
     assert.deepEqual(await ask(8, 'runRequest', { request }), {
       id: 8,

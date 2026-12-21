@@ -516,3 +516,31 @@ test('stale process identities cannot become unowned or anonymous even for reads
   await assert.rejects(fixtureCommands(c, s).run(machine, 'tasks', 'agents', { agent: 'gone' }), /失效/);
   await s.stop();
 });
+
+test('machine proxy distinguishes transport loss from a local uncertain delivery', async () => {
+  let calls = 0;
+  for (const [method, fields, expected] of [
+    ['deliver', { code: 'client_offline' }, { code: 'machine_offline', notSent: true }],
+    [
+      'deliver',
+      { code: 'disconnected', superseded: true },
+      { code: 'machine_offline', notSent: false, superseded: true },
+    ],
+    ['deliver', { timedOut: true }, { code: 'runtime_unreachable' }],
+    ['deliver', { timedOut: true, code: 'timed_out' }, { code: 'timed_out' }],
+    ['start', { timedOut: true, code: 'timed_out' }, { code: 'runtime_unreachable' }],
+    ['start', { code: 'kind_unavailable' }, { code: 'kind_unavailable' }],
+  ] as const) {
+    const proxy = machineRuntime(async () => {
+      calls++;
+      throw Object.assign(Error('exact'), fields);
+    });
+    const runtime = proxy.of(machine);
+    await assert.rejects(
+      method === 'start' ? runtime.start(spec.agent.start, 'id') : runtime.deliver('p', { id: 'i', text: 't' }),
+      { ...expected, message: 'exact' },
+    );
+    await assert.rejects(proxy.of({ ...machine, enabled: false }).retry('p'), { code: 'machine_offline' });
+  }
+  assert.equal(calls, 6);
+});
