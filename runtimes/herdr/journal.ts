@@ -25,12 +25,21 @@ export function opened(store: RuntimeStore, p: Registration, r: AgentRequest, ti
   p.requests.push(r.id);
   store.append(p, { type: 'request.opened', request: r, ...times });
 }
-export function exit(store: RuntimeStore, p: Registration, reason?: string, times?: EventTimes) {
+function deliveryIds(turn: Registration['turn']) {
+  return turn ? [...(turn.input === undefined ? [] : [turn.input]), ...turn.joined] : [];
+}
+export function exit(
+  store: RuntimeStore,
+  p: Registration,
+  reason?: string,
+  times?: EventTimes,
+  pending?: { turnId: string; deliveries: string[] },
+) {
   for (const id of p.requests) withdraw(store, p, id);
   p.state = 'exited';
   delete p.turn;
   delete p.continuation;
-  store.append(p, { type: 'exited', reason, ...times });
+  store.append(p, { type: 'exited', reason, ...times, ...pending });
 }
 
 function apply(
@@ -62,7 +71,14 @@ function apply(
         ...times,
       });
     }
-    exit(store, p, p.cleanup, times);
+    // Native input IDs belong to the CLI. Only the still-open local turn
+    // can supply delivery IDs, including prompts queued after the last reply.
+    let pending;
+    if (p.kind !== 'codex' && named(e.turn_id) && Array.isArray(e.inputs)) {
+      const turn = e.inputs.length && !p.continuation ? p.turn : undefined;
+      pending = { turnId: e.turn_id, deliveries: deliveryIds(turn) };
+    }
+    exit(store, p, p.cleanup, times, pending);
     return;
   }
   const turnId = e.turn_id;
@@ -117,7 +133,7 @@ function apply(
     p.turn.id = turnId;
   }
   const turn = late || continuation ? undefined : p.turn;
-  const deliveries = turn ? [...(turn.input === undefined ? [] : [turn.input]), ...turn.joined] : [];
+  const deliveries = deliveryIds(turn);
   const emit = (body: RuntimeEventBody) => store.append(p, { ...body, turnId, deliveries, ...times });
   if (e.type === 'reply') {
     requireFact(

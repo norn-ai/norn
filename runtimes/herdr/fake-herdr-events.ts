@@ -73,7 +73,7 @@ export function agent(n: number, name = 'manual') {
     terminal_id: 'term' + n,
     workspace_id: 'w' + n,
     tab_id: 'tab',
-    cwd: '/example',
+    cwd: import.meta.dirname,
     agent_status: 'idle',
     agent_session: { value: 'session-' + n },
     remote_answers: false,
@@ -342,4 +342,23 @@ export function continuation(kind: 'claude' | 'agy', seq: number, parent: string
     final: reply.source_id,
   });
   return [start, reply, end] as const;
+}
+
+// The journal only includes inputs when a status turn is still open at exit.
+// A queued input need not have appeared on a reply before the process exited.
+export function statusExit(kind: 'claude' | 'agy', seq: number, pending?: { turn_id: string; inputs: string[] }) {
+  return {
+    seq,
+    source_id: ['file', kind, 'session-1', 'exited', null, null, null],
+    event: {
+      type: 'exited',
+      session_id: 'session-1',
+      turn_id: null,
+      ...pending,
+      code: null,
+      signal: null,
+      drain_complete: true,
+      drain_error: null,
+    },
+  };
 }

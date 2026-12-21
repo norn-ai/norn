@@ -46,6 +46,16 @@ const checks = [
     'true',
     'ordered replay and final acknowledgement: baseline',
   ],
+  // Limit the committed event, including the envelope added at read time.
+  [store, 'json = fitEvent(body, budget);', 'json = JSON.stringify(body);', 'oversized reply'],
+  [store, 'eventLimit - overhead(seq)', 'eventLimit', 'event limit includes'],
+  [store, 'bytes > budget', 'bytes >= budget', 'event limit includes'],
+  [store, 'Buffer.byteLength(candidate)', 'candidate.length', 'oversized tool keeps'],
+  [store, 'truncated: true,', '', 'event limit includes'],
+  [store, 'displayTruncated: true,', '', 'event limit includes'],
+  [store, "'inputPreview',", '', 'oversized request'],
+  [store, "key === 'options' ||", '', 'oversized option lists'],
+  [store, 'marked.metadataTruncated = true;', '', 'oversized tool call'],
   // 4. Persist and recover the exact operation.
   [
     runtime,
@@ -90,13 +100,32 @@ const checks = [
     'void 0;',
     'cancel closes',
   ],
+  [
+    runtime,
+    'cwd: p.cwd,\n            hidden: true',
+    'cwd: target.cwd,\n            hidden: true',
+    'start working directory project',
+  ],
+  [runtime, 'manual?.foreground_cwd ?? manual?.cwd', 'manual?.cwd', 'attach working directory project'],
+  [
+    runtime,
+    "if (!(await stat(cwd)).isDirectory()) throw Error('not a directory');",
+    '',
+    'attach working directory missing',
+  ],
+  [
+    runtime,
+    "if (!(await stat(cwd)).isDirectory()) throw Error('not a directory');",
+    'await stat(cwd);',
+    'start working directory file',
+  ],
   // 5. Keep the tail of an exiting process and report gaps.
   [runtime, 'await this.#retire(p);', 'return {};', 'instance mismatch never retries agent.prompt'],
   [runtime, 'p.ending = Date.now();', 'p.ending = 1;', 'missing agent waits'],
   [runtime, 'Date.now() - p.ending >= exitWait', 'false', 'exit timeout reports'],
   [journal, 'if (!e.drain_complete || offset != null)', 'if (false)', 'verified replies precede'],
   [journal, 'gapFromByte: offset', 'gapFromByte: 0', 'verified replies precede'],
-  [journal, 'exit(store, p, p.cleanup, times);', '', 'long waits renew'],
+  [journal, 'exit(store, p, p.cleanup, times, pending);', '', 'long waits renew'],
   [runtime, "if (p.state === 'claimed' && p.log)", 'if(false)', 'registration that loses'],
   [
     runtime,
@@ -106,6 +135,16 @@ const checks = [
   ],
   [journal, "e.phase === 'progress'", 'true', 'on private'],
   [runtime, "e.refusal === 'agent_not_found' ||", '', 'vanished request during replay'],
+  [journal, '...times, ...pending', '...times', 'claude pending exit'],
+  [
+    journal,
+    'turnId: e.turn_id, deliveries: deliveryIds(turn)',
+    'turnId: turn?.id, deliveries: deliveryIds(turn)',
+    'pending exit without a reply',
+  ],
+  [journal, '...turn.joined', '', 'agy pending exit'],
+  [journal, 'e.inputs.length && !p.continuation ? p.turn : undefined', 'p.turn', 'continuation exit'],
+  [journal, 'else delete p.turn;', '', 'same page exit'],
   // A system continuation never consumes a submitted delivery.
   [journal, " || e.reason === 'unconfirmed'", '', 'claude unconfirmed isolated'],
   [journal, 'e.continues_turn_id === continuation?.parent &&', '', 'invalid continuation or settlement parent'],

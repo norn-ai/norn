@@ -109,6 +109,11 @@ export type EventTimes = { sourceAt?: number | null; observedAt?: number | null;
 // - turnId identifies the native turn once the runtime has observed it. The runtime can accept an input before the
 //   agent assigns this ID. deliveries lists the caller's input IDs associated with the event at that point, in order,
 //   including inputs joined to the turn. An empty list means that no managed input is known for this event.
+//   A durable event fits in 1 MiB of UTF-8 JSON including its process, timestamp and cursor. When the runtime
+//   shortens content to fit, truncated and displayTruncated are true. This can affect tool labels and request
+//   previews as well as replies. A truncated request may be incomplete and should be reviewed in the terminal.
+//   metadataTruncated means the identifiers or their lists alone exceeded the budget. References in such
+//   an event may be prefixes and must not be used for matching. The local journal retains its original keys.
 // - started: the process is ready for inputs; resume is the conversation it went on with, when it resumed one.
 //   operationId links the event to the caller's start or attach even when the event reaches the caller before the answer.
 // - resume: the id of the agent's conversation, which a later start passes back to go on with it. The runtime reports it when it learns of
@@ -140,18 +145,24 @@ export type EventTimes = { sourceAt?: number | null; observedAt?: number | null;
 //   reason is a diagnostic code. A gap can precede an exit or isolate a turn without ending the process.
 // - exited: the process ended: closed by norn, let go of (detached), or gone. An observed exit can lack
 //   a reason. It still closes outstanding requests and the process, even if the last turn never settled.
-export type RuntimeEventBody = EventTimes & { turnId?: string; deliveries?: string[] } & (
+//   When the source identifies an open turn, exited carries its turnId and ends the listed deliveries.
+//   No turn.ended follows for them. Native input IDs are distinct from the caller’s delivery IDs.
+export type RuntimeEventBody = EventTimes & {
+  turnId?: string;
+  deliveries?: string[];
+  metadataTruncated?: true;
+  truncated?: true;
+  displayTruncated?: boolean;
+} & (
     | { type: 'started'; operationId?: string; kind: string; cwd: string; resume?: string }
     | { type: 'resume'; resume: string }
     | { type: 'turn.started'; input?: string; continuesTurnId?: string }
     | {
         type: 'reply';
         text: string;
-        truncated?: true;
         phase?: 'progress' | 'final';
         sourceId?: SourceId;
         sourceTruncated?: boolean;
-        displayTruncated?: boolean;
       }
     | ToolEvent
     | { type: 'request.opened'; request: AgentRequest }
