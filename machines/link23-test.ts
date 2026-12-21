@@ -10,7 +10,10 @@ test('protocol 23 ignores body identity and rejects stale processes', async () =
   const commands = new Commands({ sessions });
   commands.register('tasks', 'list', { needs: 'session', words: 'tasks', run: () => true });
   const machine = { id: 'm', name: 'm', enabled: true };
-  await assert.rejects(commands.run(machine, 'tasks', 'list', { agent: 'forged' }), /缺少/);
+  await assert.rejects(
+    commands.run(machine, 'tasks', 'list', { agent: 'forged', process: 'p1', caller: { process: 'p1' } }),
+    /缺少/,
+  );
   assert.throws(() => sessions.caller('m', 'stale'), /失效/);
   assert.equal(protocol, 23);
 });
@@ -134,7 +137,10 @@ test('a transaction ignores duplicates and stops at a gap or a different stream 
   }
 });
 test('a wrong batch predecessor is never committed', async () => {
-  const runtime = machineRuntime((async () => ({ previous: 'wrong:0', events: [] })) as unknown as Call).of(machine);
+  const runtime = machineRuntime((async () => ({
+    previous: 'wrong:0',
+    events: [{ cursor: 's:1' }],
+  })) as unknown as Call).of(machine);
   await assert.rejects(runtime.events('s:0')[Symbol.asyncIterator]().next(), /predecessor/);
 });
 test('outage clock and one notification survive restart, recovery drains the offline journal before dispatch', async (t) => {
@@ -290,4 +296,42 @@ test('a lost delivery response is reconciled under its original id before a mach
     ['one'],
   );
   await s.stop();
+});
+
+import { checked } from './runtime-client.ts';
+test('oversized first events never starve later events and cancellation releases the waiter', async () => {
+  const { source, api } = endpoint();
+  source.emit('p', { type: 'reply', text: 'a'.repeat(9 * 1024 * 1024) });
+  source.emit('p', { type: 'reply', text: 'a'.repeat(101 * 1024 * 1024) });
+  source.emit('p', { type: 'reply', text: 'last' });
+  const batch = (after: string) => api.runtimeEvents({ reader: 'r', after });
+  const first = await batch('p:0');
+  assert.deepEqual(
+    first.events.map((e) => e.cursor),
+    ['p:1'],
+  );
+  assert.equal(first.events[0].type, 'reply');
+  const next = await batch('p:1');
+  assert.deepEqual(
+    next.events.map((e) => [e.cursor, e.type]),
+    [
+      ['p:2', 'journal'],
+      ['p:3', 'reply'],
+    ],
+  );
+  assert.ok(
+    next.events[0].type === 'journal' && next.events[0].status === 'gap' && next.events[0].reason === 'event_too_large',
+  );
+  let released = false;
+  const waiting = Promise.resolve(batch('p:3')).then(() => (released = true));
+  await settle();
+  await api.cancelEvents({ reader: 'r' });
+  await settle();
+  assert.equal(released, true);
+  await waiting;
+  assert.equal(source.acknowledged, 'p:3');
+});
+test('checked names each missing local operation', () => {
+  const local = new Proxy({}, { get: (_, k) => (k === 'retry' ? undefined : () => {}) }) as LocalRuntime;
+  assert.throws(() => checked(local), /缺少 retry/);
 });

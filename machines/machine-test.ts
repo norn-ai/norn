@@ -79,7 +79,8 @@ test('the client does only what its fixed set of methods names, none of which ru
       skills = { store: '~/s', skills: [skill], dir: '.claude/skills', as: 'link', cwd: '~/w' };
     for (const [method, params] of [
       ['deliver', { process: 'p' }],
-      ['start', { spec: {} }],
+      ['start', { spec: {}, operationId: 'op' }],
+      ['deliver', { process: 'p', input: { id: 'i', text: 1 } }],
       ['answer', { process: 'p', request: 1 }],
       ['inspectDirectory', {}],
       ['inspectDirectory', { path: 'relative' }],

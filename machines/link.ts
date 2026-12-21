@@ -61,7 +61,7 @@ export type CommandEnvelope = { op: string; body: unknown; caller?: Identity };
 // invalid_params, so a start with such a configuration would fail on it; the three machines update together, so none is left behind.
 // 22: readImage reads one image file of the machine for the control plane to show it in the reply of an agent (see read-image.ts). A client
 // of 21 lacks it and is refused, so that the control plane never meets a machine that answers every image of a reply with unknown_method.
-// 23: Process operations, acknowledged machine streams, status and machine-resolved callers replace agent RPCs and launch preparation.
+// 23: Process operations including retry for a paused journal, acknowledged machine streams, status and machine-resolved callers replace agent RPCs and launch preparation.
 // Protocol 22 clients are refused with 4002 and follow the running release through the unchanged HTTP endpoints.
 export const protocol = 23;
 
@@ -158,6 +158,7 @@ export type ClientApi = OwnerApi & {
     result: import('./agent-runtime.ts').DeliverResult;
   };
   answer: { params: Timed<{ process: string; request: string; answer: Answer }>; result: {} };
+  retry: { params: Timed<{ process: string }>; result: {} };
   interrupt: { params: Timed<{ process: string }>; result: {} };
   close: { params: Timed<{ process: string }>; result: {} };
   detach: { params: Timed<{ process: string }>; result: {} };

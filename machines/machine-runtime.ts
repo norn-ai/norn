@@ -25,6 +25,9 @@ export function machineRuntime(call: Call) {
       answer: async (process, request, answer) => {
         await run(m, 'answer', { process, request, answer });
       },
+      retry: async (process) => {
+        await run(m, 'retry', { process });
+      },
       interrupt: async (process) => {
         await run(m, 'interrupt', { process });
       },

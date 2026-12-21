@@ -1,3 +1,4 @@
+import { agentKinds, permissionModes } from './contracts.ts';
 import os from 'node:os';
 import { pathToFileURL } from 'node:url';
 import herdr from '../runtimes/herdr/herdr.ts';
@@ -17,6 +18,7 @@ export type RuntimeMethods = Pick<
   | 'attach'
   | 'deliver'
   | 'answer'
+  | 'retry'
   | 'interrupt'
   | 'close'
   | 'detach'
@@ -35,6 +37,7 @@ const operations = [
   'attach',
   'deliver',
   'answer',
+  'retry',
   'interrupt',
   'close',
   'detach',
@@ -127,6 +130,20 @@ export function runtimeMethods(runtime: Runtime, local: () => LocalRuntime, sign
   return {
     start: ({ spec, operationId }) => {
       requireId(operationId);
+      if (
+        !agentKinds.includes(spec?.kind) ||
+        typeof spec.cwd !== 'string' ||
+        !/^([/]|~[/])/.test(spec.cwd) ||
+        typeof spec.title !== 'string' ||
+        !spec.title ||
+        [spec.group, spec.instructions, spec.resume, spec.model].some(
+          (v) => v !== undefined && typeof v !== 'string',
+        ) ||
+        (spec.permissionMode !== undefined && !permissionModes.includes(spec.permissionMode)) ||
+        (spec.allowedCommands !== undefined &&
+          (!Array.isArray(spec.allowedCommands) || spec.allowedCommands.some((c) => typeof c !== 'string')))
+      )
+        throw coded('invalid_params', '启动参数无效');
       return local().start(spec, operationId);
     },
     attach: ({ ref, operationId }) => {
@@ -135,12 +152,15 @@ export function runtimeMethods(runtime: Runtime, local: () => LocalRuntime, sign
     },
     deliver: ({ process, input, intoRunningTurn }) => {
       requireId(input?.id);
+      requireId(process);
+      requireId(input.text);
       return local().deliver(process, input, { intoRunningTurn });
     },
     answer: ({ process, request, answer }) => {
       requireId(request);
       return done(local().answer(process, request, answer));
     },
+    retry: ({ process }) => done(local().retry(requireId(process))),
     interrupt: ({ process }) => done(local().interrupt(process)),
     close: ({ process }) => done(local().close(process)),
     detach: ({ process }) => done(local().detach(process)),
@@ -177,12 +197,17 @@ export function runtimeMethods(runtime: Runtime, local: () => LocalRuntime, sign
         for await (const event of r.events(after, { signal: stop })) {
           if (stop.aborted) break;
           head ??= r.head();
-          bytes += Buffer.byteLength(JSON.stringify(event)) + 1;
-          if (bytes > 8 * 1024 * 1024) {
-            if (!events.length) throw coded('invalid_params', 'runtime event too large');
-            break;
+          let item = event;
+          let size = Buffer.byteLength(JSON.stringify(item)) + 1;
+          if (events.length && bytes + size > 8 * 1024 * 1024) break;
+          // Reserve space for the RPC envelope below the 100 MiB WebSocket limit.
+          if (bytes + size + 1024 > 100 * 1024 * 1024) {
+            const { process, cursor, at } = event;
+            item = { process, cursor, at, type: 'journal', status: 'gap', reason: 'event_too_large' };
+            size = Buffer.byteLength(JSON.stringify(item)) + 1;
           }
-          events.push(event);
+          bytes += size;
+          events.push(item);
           if (event.cursor === head || events.length === 100) break;
         }
         return { previous, events };

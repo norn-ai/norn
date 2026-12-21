@@ -99,6 +99,10 @@ export class FakeAgentRuntime implements AgentRuntime {
     return { process };
   }
 
+  retries: string[] = [];
+  async retry(process: string) {
+    this.retries.push(process);
+  }
   async cancel(operation: string) {
     const result = this.#operations.get(operation);
     if (result) await (result.attached ? this.detach(result.process) : this.close(result.process));

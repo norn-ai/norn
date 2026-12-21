@@ -17,7 +17,7 @@ const refuse = async () => { throw Error('not used by the command tests'); };
 export default () => ({
   name: 'fake-runtime',
   fields:['FAKE_AGENT'],open:async()=>({
- cancel:refuse,start:refuse,attach:refuse,deliver:refuse,answer:refuse,interrupt:refuse,close:refuse,detach:refuse,
+ retry:refuse,cancel:refuse,start:refuse,attach:refuse,deliver:refuse,answer:refuse,interrupt:refuse,close:refuse,detach:refuse,
  processes:async()=>[],head:()=>'test:0',acknowledge(){},events:refuse,stop:refuse,latestReply:refuse,
  caller:async(env,ref)=>({agent:ref??env.FAKE_AGENT})}),
 });
@@ -309,6 +309,7 @@ export function fakeRuntimes() {
     const pending = new Set<string>();
     const delivered = new Set<string>();
     const runtime: AgentRuntime = {
+      retry: log.retry.bind(log),
       cancel: async (operation) => {
         const ref = operations.get(operation);
         if (ref) await end(ref, false);

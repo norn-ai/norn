@@ -101,7 +101,7 @@ export type ProcessInfo = {
 
 // A journal event carries three Unix times in milliseconds. sourceAt is when the agent says the event happened,
 // observedAt is when the reader saw it and committedAt is when the journal committed it. A missing measurement is
-// null. Locally generated events and polling may omit these fields. The clocks can disagree, so the cursor orders
+// null. Locally generated events may omit these fields. The clocks can disagree, so the cursor orders
 // events and the source identity detects repeats. The local event time at is independent of these measurements.
 export type EventTimes = { sourceAt?: number | null; observedAt?: number | null; committedAt?: number | null };
 
@@ -176,7 +176,6 @@ export type RuntimeEvent = { process: ProcessId; at: number; cursor: Cursor } & 
 // - process_not_found: the runtime has no such process.
 // - request_not_found: the agent no longer waits on the request that answer answers.
 // - start_failed: the agent did not start, or could not be taken over; the message says why.
-// - runtime_unreachable: the client cannot use its local runtime.
 // - machine_offline: the client of the machine is not connected.
 // - runtime_unreachable: the machine cannot safely serve the operation because its local runtime or durable state is unavailable.
 // - timed_out: the call did not finish; for deliver, the text may or may not have reached the agent, and it is never typed again.
@@ -193,9 +192,9 @@ export const runtimeErrorCodes = [
 export type RuntimeErrorCode = (typeof runtimeErrorCodes)[number];
 
 export type AgentRuntime = {
-  // The caller can supply a unique operationId before it knows the process ID. If a start or attach loses its
+  // The caller supplies a unique operationId before it knows the process ID. If a start or attach loses its
   // answer, the caller repeats the same operation with that ID. A durable runtime recovers the original process
-  // without launching or claiming a second agent. Polling can omit this argument.
+  // without launching or claiming a second agent.
   // Starts an agent and resolves once it is ready for inputs. A start that fails leaves no process and no agent behind.
   start(spec: StartSpec, operationId: string): Promise<{ process: ProcessId }>;
   // Gives the agent an input when it is free for it; a busy or waiting agent does not get it, and the caller decides whether to try again.
@@ -220,6 +219,7 @@ export type AgentRuntime = {
   // typed in the terminal. Resolves to its new process. An agent that cannot be taken over rejects with start_failed, and is left as it was.
   attach(ref: AgentRef, operationId: string): Promise<{ process: ProcessId }>;
   // Releases only the process that belongs to an abandoned opening.
+  retry(process: ProcessId): Promise<void>;
   cancel(operation: string): Promise<void>;
 
   // Ends the agent; the process exits.

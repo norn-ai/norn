@@ -421,7 +421,7 @@ test('the client loads the runtime module of its config, names the runtime in it
     export default (settings) => ({
       name: 'fake-runtime',
  fields:['FAKE_AGENT'],open:async()=>({
- cancel:refuse,start:async p=>({process:settings.prefix+p.title}),attach:refuse,processes:async()=>[],head:()=>'s:0',acknowledge(){},
+ retry:refuse,cancel:refuse,start:async p=>({process:settings.prefix+p.title}),attach:refuse,processes:async()=>[],head:()=>'s:0',acknowledge(){},
  events:refuse,latestReply:refuse,caller:refuse,answer:refuse,interrupt:refuse,deliver:refuse,close:refuse,detach:refuse,stop:refuse}),
       network: {
         join: (machine, center) => fs.appendFileSync(settings.joins, machine + ':' + (center() === null) + '\\n'),
