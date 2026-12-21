@@ -1810,7 +1810,7 @@ for (const kind of ['claude', 'agy'] as const) {
     assert.deepEqual(
       f.runtime.store
         .read()
-        .filter((e) => ['reply', 'turn.ended', 'exited'].includes(e.type))
+        .filter((e) => e.type === 'reply' || e.type === 'turn.ended' || e.type === 'exited')
         .map((e) => [e.type, e.turnId, e.deliveries]),
       [
         ['reply', 'native', []],
@@ -1933,7 +1933,7 @@ test('same page exit of a manual turn cannot repeat a settled delivery', async (
   assert.deepEqual(
     f.runtime.store
       .read()
-      .filter((e) => ['reply', 'turn.ended', 'exited'].includes(e.type))
+      .filter((e) => e.type === 'reply' || e.type === 'turn.ended' || e.type === 'exited')
       .map((e) => [e.type, e.turnId, e.deliveries]),
     [
       ['reply', 'old', ['one']],
@@ -3254,7 +3254,7 @@ test('native prompt direct input precedes joins and slash commands have no marke
   assert.equal(last.input, undefined);
   assert.deepEqual(last.joined, ['one']);
   await f.runtime.deliver(p.process, { id: 'slash', text: '/clear' });
-  assert.deepEqual(f.state.typed, ['[herdr-prompt:' + tokens(f)[0] + '] example', '/clear']);
+  assert.deepEqual(f.state.typed, ['[h:0000000001] example', '/clear']);
 });
 test('native prompt mismatched lengths cannot advance', async (t) => {
   const f = await setup(t);
@@ -3466,4 +3466,273 @@ test('foreground conflict before the next sample never authorizes a prompt', asy
   assert.equal(f.state.inputs.length, 0);
   f.state.before = () => undefined;
   assert.deepEqual(await f.runtime.deliver(process, input), { delivered: true });
+});
+
+test('detach commits the tail and outstanding inputs before closing exactly one instance', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start(f.spec, 'op');
+  await f.runtime.deliver(process, input);
+  await f.runtime.deliver(process, { ...input, id: 'two' }, { intoRunningTurn: true });
+  f.state.pages.set(log, [reply(1), tagged(end(2), tokens(f)[0])]);
+  let atClose: unknown;
+  f.state.after = (m) => {
+    if (m === 'pane.set_remote_answers') f.state.pages.set(log, [...f.state.pages.get(log)!, reply(3, 'tail')]);
+  };
+  f.state.before = (m, params) => {
+    if (m === 'agent.events.close')
+      atClose = [
+        params,
+        f.state.acks.get(log),
+        f.runtime.store.get('process', process)?.closePending,
+        f.runtime.store.get('process', process)?.pending?.map((x) => x.input),
+        f.runtime.store
+          .read()
+          .filter((e) => e.type === 'reply' || e.type === 'turn.ended' || e.type === 'exited')
+          .map((e) => (e.type === 'reply' ? e.type : [e.type, e.reason, e.deliveries])),
+      ];
+  };
+  await f.runtime.detach(process);
+  assert.deepEqual(atClose, [
+    { log_id: log, instance: process },
+    3,
+    'drain',
+    ['two'],
+    ['reply', ['turn.ended', 'completed', ['one']], 'reply'],
+  ]);
+  const last = f.runtime.store.read().at(-1);
+  assert.ok(last?.type === 'exited' && last.reason === 'detached');
+  assert.deepEqual(last.deliveries, ['two']);
+  assert.equal(f.state.acks.get(log), 4);
+  const a = f.state.agents[0];
+  assert.equal(a.remote_answers, false);
+  const next = await f.runtime.attach(a.pane_id, 'new');
+  assert.notEqual(next.process, process);
+  assert.notEqual(f.runtime.store.get('process', next.process)?.log, log);
+  await f.runtime.detach(process);
+  await f.restart();
+  assert.equal(a.remote_answers, true);
+  assert.equal(f.runtime.store.read().filter((e) => e.type === 'exited').length, 1);
+  assert.equal(f.api.requests.filter((r) => r.method === 'agent.events.close').length, 1);
+});
+for (const point of ['before', 'after'] as const)
+  test('detach retries only the same close ' + point + ' a lost response', async (t) => {
+    const f = await setup(t);
+    const { process } = await f.runtime.start(f.spec, 'op');
+    await f.runtime.deliver(process, input);
+    f.state[point] = (m) => (m === 'agent.events.close' ? null : undefined);
+    await assert.rejects(f.runtime.detach(process), { code: 'runtime_unreachable', message: /agent.events.close/ });
+    assert.equal(
+      f.runtime.store.read().some((e) => e.type === 'exited'),
+      false,
+    );
+    assert.equal(f.runtime.processOf('w1:p1'), process);
+    f.state[point] = () => undefined;
+    if (point === 'before') await f.restart();
+    else {
+      f.state.agents[0].remote_answers = true;
+      await f.runtime.detach(process);
+      assert.equal(f.state.agents[0].remote_answers, true);
+      f.state.agents[0].remote_answers = false;
+    }
+    const attempts = () => f.api.requests.filter((r) => r.method === 'agent.events.close').map((r) => r.params);
+    assert.deepEqual(attempts(), Array(2).fill({ log_id: log, instance: process }));
+    await f.runtime.attach('w1:p1', 'again');
+    await f.restart();
+    await f.runtime.detach(process);
+    assert.equal(attempts().length, 2);
+    assert.equal(f.state.agents[0].remote_answers, true);
+    assert.equal(f.state.pages.get(log)?.filter((r) => r.event.type === 'exited').length, 1);
+    assert.deepEqual(
+      f.runtime.store
+        .read()
+        .filter((e) => e.type === 'exited')
+        .map((e) => [e.reason, e.deliveries]),
+      [['detached', ['one']]],
+    );
+  });
+test('detach cannot close past a transient read failure', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start(f.spec, 'op');
+  f.state.pages.set(log, [reply(1)]);
+  f.state.before = (m) => (m === 'agent.events' ? null : undefined);
+  await assert.rejects(f.runtime.detach(process), { code: 'runtime_unreachable' });
+  assert.equal(f.state.agents[0].remote_answers, true);
+  assert.equal(
+    f.api.requests.some((r) => r.method === 'agent.events.close'),
+    false,
+  );
+  f.state.before = () => undefined;
+  await f.runtime.detach(process);
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .slice(-3)
+      .map((e) => e.type),
+    ['reply', 'journal', 'exited'],
+  );
+});
+for (const field of ['log_id', 'instance', 'closed', 'unknown_log', 'instance_mismatch'])
+  test('detach rejects invalid close ' + field, async (t) => {
+    const f = await setup(t);
+    const { process } = await f.runtime.start(f.spec, 'op');
+    f.state.after = (m, r) => {
+      if (m !== 'agent.events.close') return;
+      if (field === 'unknown_log' || field === 'instance_mismatch')
+        return { error: { code: field, message: 'rejected' } };
+      r.result.stream[field] = field === 'closed' ? 1 : 'other';
+    };
+    await assert.rejects(f.runtime.detach(process), {
+      code: 'runtime_unreachable',
+      message: new RegExp(field.includes('_') && field !== 'log_id' ? field : 'agent.events.close'),
+    });
+    f.state.after = () => undefined;
+    await f.runtime.detach(process);
+    assert.equal(f.api.requests.filter((r) => r.method === 'agent.events.close').length, 2);
+  });
+test('detach peer close is conditional, replayable and distinct from agent death', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start(f.spec, 'op');
+  const close = async (log_id: string, instance: string) =>
+    (await askHerdr(
+      f.api.socket,
+      { id: 'x', method: 'agent.events.close', params: { log_id, instance } },
+      1000,
+    )) as any;
+  f.state.pages.set(log, [reply(1)]);
+  await f.runtime.collect();
+  assert.equal((await close('absent', process)).error.code, 'unknown_log');
+  assert.equal((await close(log, 'other')).error.code, 'instance_mismatch');
+  assert.equal(f.state.pages.get(log)?.length, 1);
+  const result = await close(log, process);
+  assert.deepEqual(result.result.stream, { log_id: log, instance: process, closed: true });
+  assert.deepEqual(await close(log, process), result);
+  assert.equal(f.state.pages.get(log)?.length, 2);
+  assert.equal(f.state.acks.get(log), 1);
+  assert.equal(f.state.pages.get(log)?.[1].event.drain_complete, false);
+  assert.equal(typeof f.state.pages.get(log)?.[1].event.gap_from_byte, 'number');
+  await f.runtime.collect();
+  assert.equal(f.state.acks.get(log), 2);
+  const last = f.runtime.store.read().at(-1);
+  assert.ok(last?.type === 'exited' && last.reason === 'detached');
+});
+test('not_sampled waits for recovery; permanent source fault permits a fresh instance', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start(f.spec, 'op');
+  f.state.pause(log, 'not_sampled');
+  await assert.rejects(f.runtime.deliver(process, input), { code: 'runtime_unreachable' });
+  assert.equal(f.runtime.store.get('process', process)?.recovery, 'retry');
+  f.state.pause(log, null);
+  assert.deepEqual(await f.runtime.deliver(process, input), { delivered: true });
+  const open = async () =>
+    (await askHerdr(
+      f.api.socket,
+      {
+        id: 'x',
+        method: 'agent.events.open',
+        params: { target: 'term1', reader: 'reader', instance: 'replacement', start: 'process' },
+      },
+      1000,
+    )) as any;
+  f.state.pause(log, 'agent_suspended');
+  assert.equal((await open()).error.code, 'instance_conflict');
+  f.state.pause(log, 'source_changed');
+  assert.notEqual((await open()).result.stream.log_id, log);
+});
+test('detach drains verified Codex progress flushed only by close before settling', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start(f.spec, 'op');
+  await f.runtime.deliver(process, input);
+  f.state.before = (m) => {
+    if (m === 'agent.events.close') f.state.pages.set(log, [reply(1)]);
+  };
+  await f.runtime.detach(process);
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .slice(-3)
+      .map((e) => e.type),
+    ['reply', 'journal', 'exited'],
+  );
+  assert.equal(f.state.acks.get(log), 2);
+});
+test('detach final ack loss retries only the cursor', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start(f.spec, 'op');
+  f.state.after = (m) => (m === 'agent.ack' ? null : undefined);
+  await assert.rejects(f.runtime.detach(process), { code: 'runtime_unreachable' });
+  f.state.after = () => undefined;
+  await f.runtime.detach(process);
+  assert.equal(f.api.requests.filter((r) => r.method === 'agent.events.close').length, 1);
+  assert.equal(f.api.requests.filter((r) => r.method === 'agent.ack').length, 2);
+  assert.equal(f.runtime.store.read().filter((e) => e.type === 'exited').length, 1);
+});
+test('detach during suspension closes the exact log even without a visible agent', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start(f.spec, 'op');
+  f.state.pause(log, 'agent_suspended');
+  f.state.agents.pop();
+  await f.runtime.detach(process);
+  assert.equal(f.runtime.store.get('process', process)?.state, 'exited');
+  assert.equal(f.state.acks.get(log), 1);
+  assert.equal(f.state.closed.length, 0);
+});
+test('detach marks its intentional gap and never repeats terminal operations after restart', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start(f.spec, 'op');
+  let closing = false;
+  f.state.before = (m) => {
+    if (m === 'agent.events.close') closing = true;
+    if (m === 'agent.events' && closing) return null;
+  };
+  await assert.rejects(f.runtime.detach(process), { code: 'runtime_unreachable' });
+  const a = f.state.agents[0];
+  a.remote_answers = true;
+  f.state.before = () => undefined;
+  await f.restart();
+  assert.equal(a.remote_answers, true);
+  const last = f.runtime.store.read().slice(-2);
+  assert.ok(last[0].type === 'journal' && last[0].status === 'gap' && last[0].reason === 'detached');
+  assert.ok(last[1].type === 'exited' && last[1].reason === 'detached');
+});
+test('detach cannot report success without the terminal record', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start(f.spec, 'op');
+  f.state.before = (m) =>
+    m === 'agent.events.close'
+      ? { result: { type: 'agent_events', stream: { log_id: log, instance: process, closed: true } } }
+      : undefined;
+  await assert.rejects(f.runtime.detach(process), /pending exit/);
+  f.state.before = () => undefined;
+  await f.runtime.detach(process);
+  assert.equal(f.state.acks.get(log), 1);
+});
+test('detach rejects an unverified tail before releasing ownership', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start(f.spec, 'op');
+  f.state.unverified.add(log);
+  await assert.rejects(f.runtime.detach(process), /continuity_unverified/);
+  assert.equal(f.state.agents[0].remote_answers, true);
+  f.state.unverified.clear();
+  f.state.after = (m) => {
+    if (m === 'pane.set_remote_answers') f.state.unverified.add(log);
+  };
+  await assert.rejects(f.runtime.detach(process), /continuity_unverified/);
+  assert.equal(f.api.requests.filter((r) => r.method === 'agent.events.close').length, 0);
+  f.state.unverified.clear();
+  await f.runtime.detach(process);
+  assert.equal(f.state.acks.get(log), 1);
+});
+test('detach recovers a paused close without advancing a broken cursor', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start(f.spec, 'op');
+  f.state.before = (m) =>
+    m === 'agent.events' ? { error: { code: 'cursor_expired', message: 'rejected' } } : undefined;
+  await assert.rejects(f.runtime.collect());
+  f.state.before = (m) => (m === 'agent.events.close' ? null : undefined);
+  await assert.rejects(f.runtime.detach(process));
+  f.state.before = () => undefined;
+  await f.restart();
+  const last = f.runtime.store.read().at(-1);
+  assert.ok(last?.type === 'exited' && last.reason === 'detached');
+  assert.equal(f.state.acks.size, 0);
 });

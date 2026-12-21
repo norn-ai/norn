@@ -107,7 +107,7 @@ export class DurableRuntime implements AgentRuntime {
     if (this.#stopped || this.store.failed || this.#options.automatic === false) return;
     const active = new Set<string>();
     for (const p of this.store.records()) {
-      if (p.paused) continue;
+      if (p.paused && !p.closePending) continue;
       active.add(p.process);
       if (this.#readers.has(p.process)) continue;
       const controller = new AbortController();
@@ -949,7 +949,31 @@ export class DurableRuntime implements AgentRuntime {
     }
     await this.#drain(p, first, true);
   }
+  async #closeStream(p: Registration) {
+    const method = 'agent.events.close';
+    if (!p.log) throw unreachable(method);
+    const result = await this.#stream(method, { log_id: p.log, instance: p.process }).catch((e) => {
+      throw unreachable(e.refusal ? method + ' ' + diagnostic(e.refusal) : method);
+    });
+    if (result.log_id !== p.log || result.instance !== p.process || result.closed !== true) throw unreachable(method);
+    if (p.closePending === 'gap') {
+      this.#exitWithGap(p);
+      return;
+    }
+    // Closing can flush verified progress immediately before the detached
+    // exit. Commit both in source order before acknowledging the final page.
+    await this.#drain(p);
+    if (p.state !== 'exited') throw unreachable('agent.events.close pending exit');
+  }
+  #exitWithGap(p: Registration) {
+    this.store.tx(() => {
+      this.store.append(p, { type: 'journal', status: 'gap', reason: 'closed_while_paused' });
+      exit(this.store, p, p.cleanup);
+      this.store.save(p);
+    });
+  }
   async #cleanup(p: Registration) {
+    if (p.closePending) return this.#closeStream(p);
     const failed = p.state === 'cleanup';
     // Allow one more launch window for a late instance. Check the durable
     // deadline before querying, even on recovery after a long outage.
@@ -986,31 +1010,47 @@ export class DurableRuntime implements AgentRuntime {
         if (!failed && !p.paused) return;
       }
     }
-    if (!failed && !p.paused && (!a || p.cleanup === 'closed')) {
+    if (!failed && !p.paused && p.cleanup === 'closed') {
       await this.#retire(p);
       return;
     }
-    this.store.tx(() => {
-      if (failed) p.state = 'failed';
-      else {
-        if (p.paused) this.store.append(p, { type: 'journal', status: 'gap', reason: 'closed_while_paused' });
-        exit(this.store, p, p.cleanup);
-      }
-      this.store.save(p);
-    });
+    if (failed) {
+      p.state = 'failed';
+      this.#save(p);
+      return;
+    }
+    if (p.cleanup !== 'detached') return this.#exitWithGap(p);
+    // Include records published while remote answers were being released.
+    // Freeze the remaining delivery set before attempting the remote close.
+    if (!p.paused) {
+      await this.#drain(p, undefined, true);
+      if (p.state === 'exited') return;
+      if (p.unverified) throw unreachable('continuity_unverified');
+    }
+    p.closePending = p.paused ? 'gap' : 'drain';
+    this.#save(p);
+    this.#readers.get(p.process)?.abort();
+    await this.#closeStream(p);
   }
   async #end(p: Registration, how: 'closed' | 'detached') {
-    if (p.state === 'exited' || p.state === 'failed') return;
+    if (p.closePending) return this.#closeStream(p);
+    if (p.state === 'exited') {
+      if (p.ack < p.position) await this.#drain(p);
+      return;
+    }
+    if (p.state === 'failed') return;
     if (p.state === 'live') {
       if (!p.paused && !p.ending) {
         try {
-          await this.#drain(p);
+          await this.#drain(p, undefined, how === 'detached');
+          if (how === 'detached' && p.unverified) throw unreachable('continuity_unverified');
         } catch (e) {
-          if (this.store.failed) throw e;
+          if (this.store.failed || how === 'detached') throw e;
           p = this.#record(p.process);
         }
         if (p.state !== 'live') return;
       }
+      if (how === 'detached') delete p.ending;
       p.cleanup = how;
     } else {
       if (!p.name && p.state === 'creating') {

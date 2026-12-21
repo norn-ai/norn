@@ -64,6 +64,9 @@ export type Registration = {
   resume?: string;
   state: 'creating' | 'claiming' | 'claimed' | 'live' | 'cleanup' | 'failed' | 'exited';
   cleanup?: 'closed' | 'detached';
+  // After releasing remote answers, retries can only close the same log
+  // and drain its final page. A previously broken cursor cannot be advanced.
+  closePending?: 'drain' | 'gap';
   log?: string;
   binding?: object;
   position: number;
