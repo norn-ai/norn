@@ -108,6 +108,16 @@ test('server and client stay idle for a minute and distinguish startup, failure,
     assert.equal(count('networkAgents'), 0);
     assert.equal(info() - before, 0);
     assert.equal(count('snapshot'), 2);
+    server.kill('SIGHUP');
+    await until(() => count('almost') === 1, 'before retry');
+    assert.equal((await status()).state, 'error');
+    assert.equal(count('processes'), lists);
+    server.kill('SIGCONT');
+    await until(
+      async () => count('processes') === lists + 1 && (await status()).state === 'connected',
+      'reader retry',
+      2000,
+    );
   } finally {
     client?.kill();
     await client?.exited;

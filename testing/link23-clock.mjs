@@ -14,8 +14,10 @@ function observe(target, key, describe) {
 }
 observe(Clients.prototype, 'call', (_, name) => name);
 observe(Sessions.prototype, 'unavailable', (_, reason) => reason);
+let current;
 const reconnect = Sessions.prototype.reconnect;
 Sessions.prototype.reconnect = function (machine, head, ready) {
+  current = this;
   trace('recover');
   return reconnect.call(this, machine, head, () => setTimeout(ready, 300));
 };
@@ -29,17 +31,49 @@ Clients.prototype.upgrade = function (...args) {
   return upgrade.apply(this, args);
 };
 // Run the control plane's periodic work for a minute, leaving the live transport clock alone.
-const intervals = [];
-const interval = globalThis.setInterval;
-globalThis.setInterval = (fn, ms, ...args) => {
-  if (ms !== 5000 && ms !== 10000) return interval(fn, ms, ...args);
-  intervals.push({ fn, ms, args });
-  return { unref() {} };
-};
-process.on('SIGUSR2', async () => {
-  for (let elapsed = 5000; elapsed <= 60000; elapsed += 5000) {
-    for (const { fn, ms, args } of intervals) if (elapsed % ms === 0) fn(...args);
+const jobs = new Set();
+let now = 0;
+for (const name of ['Timeout', 'Interval']) {
+  const set = globalThis['set' + name],
+    clear = globalThis['clear' + name];
+  globalThis['set' + name] = (fn, ms, ...args) => {
+    if (!new Error().stack.split('\n')[2].includes('/server/server.ts:')) return set(fn, ms, ...args);
+    const job = {
+      fn,
+      args,
+      next: now + ms,
+      repeat: name === 'Interval' ? ms : 0,
+      unref() {
+        return this;
+      },
+    };
+    jobs.add(job);
+    return job;
+  };
+  globalThis['clear' + name] = (job) => {
+    if (!jobs.delete(job)) clear(job);
+  };
+}
+async function advance(ms) {
+  const end = now + ms;
+  for (;;) {
+    const job = [...jobs].sort((a, b) => a.next - b.next)[0];
+    if (!job || job.next > end) break;
+    now = job.next;
+    if (job.repeat) job.next += job.repeat;
+    else jobs.delete(job);
+    job.fn(...job.args);
     await new Promise((resolve) => setImmediate(resolve));
   }
+  now = end;
+}
+process.on('SIGUSR2', async () => {
+  await advance(60000);
   trace('minute');
 });
+process.on('SIGHUP', async () => {
+  current.unavailable('m', 'runtime_unreachable', 'reader failed');
+  await advance(9999);
+  trace('almost');
+});
+process.on('SIGCONT', () => void advance(1));

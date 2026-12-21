@@ -68,9 +68,14 @@ test('a command that runs past the timeout the control plane gave it is killed b
   const g = await clientsFixture({ graceMs: 300 });
   try {
     const ws = await dial(g.url, g.token),
-      got: ClientApi['processes']['params'][] = [];
+      got: ClientApi['processes']['params'][] = [],
+      interrupts: unknown[] = [];
     await link<ClientApi, ControlApi>(ws, {
       ping: () => ({}),
+      interrupt: (params) => {
+        interrupts.push(params);
+        return {};
+      },
       processes: (params) => {
         got.push(params);
         return new Promise(() => {});
@@ -84,6 +89,8 @@ test('a command that runs past the timeout the control plane gave it is killed b
     const waited = Date.now() - started;
     assert.ok(waited >= 450 && waited < 2000, String(waited));
     assert.deepEqual(got, [{ timeoutMs: 200 }]);
+    await machineRuntime(g.clients.call.bind(g.clients)).of(g.store.data.machines[0]).interrupt('p1');
+    assert.deepEqual(interrupts, [{ process: 'p1', timeoutMs: 12000 }]);
     ws.close();
     await until(() => !g.clients.online('m'), 'the client is gone');
   } finally {

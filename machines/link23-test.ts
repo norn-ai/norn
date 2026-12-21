@@ -947,3 +947,95 @@ test('fixture operations use the production offline mapping', async () => {
     await assert.rejects(call, { code: 'machine_offline', notSent: true });
   }
 });
+
+test('aborting a proxy reader discards a late batch and the rest of a partial batch', async () => {
+  for (const partial of [false, true]) {
+    const response = Promise.withResolvers<unknown>(),
+      abort = new AbortController();
+    const r = machineRuntime((async (_, method) => (method === 'cancelEvents' ? {} : response.promise)) as Call).of(
+      machine,
+    );
+    let checks = 0;
+    const it = r.events('p:0', { signal: abort.signal, checkpoint: () => checks++ })[Symbol.asyncIterator]();
+    const next = it.next();
+    if (!partial) abort.abort();
+    response.resolve({ previous: 'p:0', events: [1, 2].map((i) => ({ cursor: 'p:' + i })) });
+    if (partial) {
+      assert.equal((await next).done, false);
+      abort.abort();
+    }
+    assert.equal((await (partial ? it.next() : next)).done, true);
+    assert.equal(checks, Number(partial));
+  }
+});
+test('reader ownership survives a completed page and only matching cancellation releases the waiter', async () => {
+  const { api, abort, source } = endpoint();
+  source.emit('x', { type: 'reply', text: 'test' });
+  await api.runtimeEvents({ reader: 'owner', after: 'p:0' });
+  await assert.rejects(async () => api.runtimeEvents({ reader: 'wrong', after: 'p:0' }), /already active/);
+  let done = false,
+    rejected = false;
+  const wait = Promise.resolve(api.runtimeEvents({ reader: 'owner', after: 'p:1' })).then(() => (done = true));
+  await api.cancelEvents({ reader: 'wrong' });
+  await settle();
+  const concurrent = Promise.resolve(api.runtimeEvents({ reader: 'owner', after: 'p:1' })).catch(
+    () => (rejected = true),
+  );
+  await settle();
+  const before = [done, rejected];
+  abort.abort();
+  await settle();
+  assert.deepEqual(before, [false, true]);
+  assert.equal(done, true);
+  await Promise.all([wait, concurrent]);
+});
+test('a replaced session reader cannot apply a late event', async () => {
+  const r = new FakeAgentRuntime(),
+    gate = Promise.withResolvers<void>();
+  const events = r.events.bind(r);
+  r.events = async function* () {
+    await gate.promise;
+    yield { process: 'p1', at: 1, cursor: 'p:2', type: 'resume', resume: 'stale' };
+  };
+  const s = new Sessions({ database: ':memory:', runtime: () => r });
+  await s.open(spec);
+  s.unavailable('m', 'machine_offline', 'lost');
+  r.events = events;
+  s.reconnect('m', r.head(), () => {});
+  await s.settled();
+  const cursor = s.cursor('m');
+  gate.resolve();
+  await settle();
+  assert.equal(s.cursor('m'), cursor);
+  await s.stop();
+});
+test('reconnect rejects another stream or a truncated head', async () => {
+  const r = new FakeAgentRuntime(),
+    s = new Sessions({ database: ':memory:', runtime: () => r });
+  await s.open(spec);
+  await s.settled();
+  assert.equal(s.cursor('m'), 'p:1');
+  for (const head of ['other:1', 'p:0']) assert.throws(() => s.reconnect('m', head, () => {}), /stream changed/);
+  await s.stop();
+});
+test('superseded starts and replacements cannot pause a new connection', async () => {
+  for (const start of [true, false]) {
+    const r = new FakeAgentRuntime(),
+      s = new Sessions({ database: ':memory:', runtime: () => r });
+    const { session } = await s.open(spec);
+    const error = Object.assign(Error('lost'), { code: 'machine_offline', superseded: true });
+    if (start) {
+      r.exit('p1');
+      await s.settled();
+      r.startFailures.push(error);
+      await s.send(session, { id: 'next', text: 'next' });
+    } else {
+      r.closeFailures.push(error);
+      await s.renew(session);
+    }
+    await s.settled();
+    assert.equal(r.startFailures.length + r.closeFailures.length, 0);
+    assert.equal(s.paused('m'), false);
+    await s.stop();
+  }
+});

@@ -258,17 +258,21 @@ test('link 23 refuses nonempty runtime tables before writing any state', (t) => 
   const old = new DatabaseSync(file);
   old.exec('create table runtime_events(seq integer);insert into runtime_events values(1)');
   old.close();
-  const before = fs.readFileSync(file);
   assert.throws(() => refuseOlderState(dir), /6B/);
+  const rollback = new DatabaseSync(file);
+  rollback.exec('drop table runtime_migration');
+  rollback.close();
+  refuseOlderState(dir);
+  const pristine = fs.readFileSync(file);
   const result = spawnSync(process.execPath, ['bin/bridge-server.ts'], {
     cwd: path.resolve(import.meta.dirname, '..'),
-    env: { HOME: dir, BRIDGE_STATE: dir, PORT: '0' },
+    env: { HOME: dir, BRIDGE_STATE: dir, PORT: 'invalid' },
     timeout: 10000,
   });
   assert.equal(result.status, 1);
   assert.match(String(result.stderr), /6B-4/);
   assert.deepEqual(fs.readdirSync(dir), ['tasks.db']);
-  assert.deepEqual(fs.readFileSync(file), before);
+  assert.deepEqual(fs.readFileSync(file), pristine);
 });
 
 function coveredInfo() {

@@ -1798,6 +1798,9 @@ test('idle display makes no info or snapshot requests and a change is pushed onc
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let changes = 0;
   const f = await setup(t, true, () => changes++);
+  const initial = f.api.requests.length;
+  await f.runtime.collect();
+  assert.equal(f.api.requests.length, initial);
   f.state.info.integrations.codex.ready = false;
   await f.runtime.processes();
   assert.deepEqual(f.runtime.unavailable, {});
@@ -1810,11 +1813,12 @@ test('idle display makes no info or snapshot requests and a change is pushed onc
   assert.equal(changes, 1);
 });
 test('paused processes retain their owners and do not block other kinds', async (t) => {
-  const f = await setup(t);
+  const f = await setup(t, false, () => {});
   const { process } = await f.runtime.start(f.spec, 'first');
   const p = f.runtime.store.get('process', process)!;
   p.paused = 'history_conflict';
   f.runtime.store.tx(() => f.runtime.store.save(p));
+  await f.runtime.collect();
   assert.deepEqual(await f.runtime.caller({}, 'w1:p1'), { process });
   assert.ok((await f.runtime.processes())[0].attached);
   await f.runtime.start({ ...f.spec, kind: 'claude' }, 'second');
@@ -1886,6 +1890,13 @@ test('caller checks a live pane outside the launch queue and distinguishes ordin
   await assert.rejects(f.runtime.caller({}, 'gone', true), /失效/);
   await assert.rejects(f.runtime.caller({}, 'shell'), /失效/);
 
+  await assert.rejects(f.runtime.caller({ HERDR_SESSION: 'work', HERDR_PANE_ID: 'missing' }, undefined, true), {
+    code: 'invalid_params',
+  });
+  await assert.rejects(f.runtime.caller({ HERDR_SESSION: 'other', HERDR_PANE_ID: a.pane_id }), {
+    code: 'invalid_params',
+    message: 'Herdr session 不匹配',
+  });
   const pending = f.runtime.start(f.spec, 'slow');
   const order: string[] = [];
   const launched = pending.then(() => order.push('launch'));
@@ -1893,6 +1904,19 @@ test('caller checks a live pane outside the launch queue and distinguishes ordin
   order.push('caller');
   await launched;
   assert.deepEqual(order, ['caller', 'launch']);
+  const row = f.runtime.store.get('operation', 'slow')!;
+  const env = { HERDR_SESSION: 'work', HERDR_PANE_ID: row.ref };
+  assert.ok('process' in (await f.runtime.caller(env, undefined, true)));
+  row.state = 'claiming';
+  f.runtime.store.tx(() => f.runtime.store.save(row));
+  await assert.rejects(f.runtime.caller(env, undefined, true), { code: 'invalid_params' });
+  f.state.after = (m, r) => {
+    if (m === 'session.snapshot') {
+      r.result.snapshot.agents = [];
+      r.result.snapshot.panes = [{ pane_id: row.ref }];
+    }
+  };
+  await assert.rejects(f.runtime.caller(env, undefined, true), { code: 'invalid_params' });
 });
 
 for (const kind of ['claude', 'agy'] as const) {
@@ -1915,6 +1939,10 @@ for (const kind of ['claude', 'agy'] as const) {
     f.state.before = () => undefined;
     await f.restart();
     assert.equal(f.state.acks.get(log), 2);
+    f.state.info.server_instance = 'new';
+    await f.runtime.collect();
+    assert.deepEqual(await f.runtime.deliver(p.process, { id: 'two', text: 'more' }), { delivered: true });
+    assert.equal(f.state.inputs.length, 2);
     assert.deepEqual(
       f.runtime.store
         .read()
@@ -2237,6 +2265,11 @@ test('takeover refuses an instance replaced after preview, including after claim
     a = agent(1);
   f.state.agents.push(a);
   const ref = await select(f.runtime, a.pane_id);
+  const original = a.terminal_id;
+  a.terminal_id = 'replacement';
+  await assert.rejects(f.runtime.attach(ref, 'before'));
+  assert.equal(f.api.requests.filter((r) => r.method === 'agent.control').length, 0);
+  a.terminal_id = original;
   f.state.after = (m) => {
     if (m === 'agent.events.open') a.terminal_id = 'successor';
   };
