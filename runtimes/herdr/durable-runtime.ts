@@ -1,6 +1,8 @@
+import { stat } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { local } from '../../machines/machine-tools.ts';
 import { isRecord } from '../../store/core.ts';
 import { agentKinds } from '../../machines/contracts.ts';
 import type { Kind } from '../../machines/contracts.ts';
@@ -616,11 +618,20 @@ export class DurableRuntime implements AgentRuntime {
       )
         throw failure('start_failed', kind + ' missing ' + (report.kinds[kind]?.join(', ') || 'complete'));
       if (manual && !manual.agent_session?.value) throw failure('start_failed', 'session_required');
+      // Herdr silently falls back to home for an absent directory. Use the
+      // same expanded path for launch preparation, the socket and replay.
+      let cwd: string;
+      try {
+        cwd = local(typeof target === 'string' ? (manual?.foreground_cwd ?? manual?.cwd) : target.cwd, 'cwd');
+        if (!(await stat(cwd)).isDirectory()) throw Error('not a directory');
+      } catch {
+        throw failure('start_failed', 'working directory unavailable');
+      }
       const p: Registration = {
         process: randomUUID(),
         operation,
         kind,
-        cwd: typeof target === 'string' ? (manual?.foreground_cwd ?? manual?.cwd ?? '') : target.cwd,
+        cwd,
         state: 'creating',
         position: 0,
         ack: 0,
@@ -642,7 +653,7 @@ export class DurableRuntime implements AgentRuntime {
         try {
           const launch = await launchMethods(this.#options.env).prepareLaunch({
             kind,
-            dir: target.cwd,
+            dir: p.cwd,
             model: target.model,
             permissionMode: target.permissionMode,
             allowedCommands: target.allowedCommands,

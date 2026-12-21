@@ -141,6 +141,8 @@ export type EventTimes = { sourceAt?: number | null; observedAt?: number | null;
 //   reason is a diagnostic code. A gap can precede an exit or isolate a turn without ending the process.
 // - exited: the process ended: closed by norn, let go of (detached), or gone. An observed exit can lack
 //   a reason. It still closes outstanding requests and the process, even if the last turn never settled.
+//   When the source identifies an open turn, exited carries its turnId and ends the listed deliveries.
+//   No turn.ended follows for them. Native input IDs are distinct from the caller’s delivery IDs.
 export type RuntimeEventBody = EventTimes & { turnId?: string; deliveries?: string[] } & (
     | { type: 'started'; operationId?: string; kind: string; cwd: string; resume?: string }
     | { type: 'resume'; resume: string }

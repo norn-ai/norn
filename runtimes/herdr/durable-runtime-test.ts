@@ -8,7 +8,17 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { askHerdr } from './relay.ts';
 import { protocol } from '../../machines/link.ts';
-import { continuation, statusFact, agent, journalServer, reply, end, fact, progress } from './fake-herdr-events.ts';
+import {
+  statusExit,
+  continuation,
+  statusFact,
+  agent,
+  journalServer,
+  reply,
+  end,
+  fact,
+  progress,
+} from './fake-herdr-events.ts';
 import { DurableRuntime } from './durable-runtime.ts';
 import { databasePath } from './runtime-store.ts';
 
@@ -1700,6 +1710,152 @@ test('isolating a continuation does not discard a newly queued input', async (t)
       ['old', undefined, []],
       ['continuation:a', 'old', []],
       ['next', undefined, ['one']],
+    ],
+  );
+});
+
+for (const kind of ['claude', 'agy'] as const) {
+  test(kind + ' pending exit terminates primary and queued deliveries once after verified replies', async (t) => {
+    const f = await setup(t);
+    const p = await f.runtime.start({ ...f.spec, kind }, 'op');
+    await f.runtime.deliver(p.process, input);
+    const first = statusFact(kind, 1, 'native', {
+      type: 'reply',
+      id: 'msg',
+      phase: 'progress',
+      text: 'last',
+      inputs: ['native'],
+    });
+    f.state.pages.set(log, [first]);
+    await f.runtime.deliver(p.process, { id: 'two', text: 'more' }, { intoRunningTurn: true });
+    f.state.pages.set(log, [first, statusExit(kind, 2, { turn_id: 'native', inputs: ['native', 'joined'] })]);
+    f.state.before = (m) => (m === 'agent.ack' ? null : undefined);
+    await assert.rejects(f.runtime.collect());
+    f.state.before = () => undefined;
+    await f.restart();
+    assert.equal(f.state.acks.get(log), 2);
+    assert.deepEqual(
+      f.runtime.store
+        .read()
+        .filter((e) => ['reply', 'turn.ended', 'exited'].includes(e.type))
+        .map((e) => [e.type, e.turnId, e.deliveries]),
+      [
+        ['reply', 'native', ['one']],
+        ['exited', 'native', ['one', 'two']],
+      ],
+    );
+  });
+  test(kind + ' settled deliveries never terminate again on exit', async (t) => {
+    const f = await setup(t);
+    const p = await f.runtime.start({ ...f.spec, kind }, 'op');
+    await f.runtime.deliver(p.process, input);
+    f.state.pages.set(log, [statusEnd(kind, 1, 'old', 'unconfirmed', 'next_input'), statusExit(kind, 2)]);
+    await f.runtime.collect();
+    assert.deepEqual(
+      f.runtime.store
+        .read()
+        .filter((e) => e.type === 'turn.ended' || e.type === 'exited')
+        .map((e) => [e.type, e.turnId, e.deliveries]),
+      [
+        ['turn.ended', 'old', ['one']],
+        ['exited', undefined, undefined],
+      ],
+    );
+  });
+}
+test('pending exit without a reply binds only the new delivery', async (t) => {
+  const f = await setup(t);
+  const p = await f.runtime.start({ ...f.spec, kind: 'agy' }, 'op');
+  await f.runtime.deliver(p.process, input);
+  const previous = statusEnd('agy', 1, 'old', 'completed', 'status_idle');
+  f.state.pages.set(log, [previous]);
+  await f.runtime.deliver(p.process, { id: 'two', text: 'next' });
+  f.state.pages.set(log, [previous, statusExit('agy', 2, { turn_id: 'new', inputs: ['new'] })]);
+  await f.runtime.collect();
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((e) => e.type === 'turn.ended' || e.type === 'exited')
+      .map((e) => [e.turnId, e.deliveries]),
+    [
+      ['old', ['one']],
+      ['new', ['two']],
+    ],
+  );
+});
+test('continuation exit has no deliveries from the parent or the next input', async (t) => {
+  const f = await setup(t);
+  const p = await f.runtime.start({ ...f.spec, kind: 'claude' }, 'op');
+  await f.runtime.deliver(p.process, input);
+  const [start, reply] = continuation('claude', 2, 'old', 'system');
+  const page = [statusEnd('claude', 1, 'old', 'completed', 'status_idle', true), start, reply];
+  f.state.pages.set(log, page);
+  await f.runtime.deliver(p.process, { id: 'two', text: 'queued' }, { intoRunningTurn: true });
+  f.state.pages.set(log, [...page, statusExit('claude', 4, { turn_id: 'system', inputs: [] })]);
+  await f.runtime.collect();
+  const last = f.runtime.store.read().at(-1);
+  assert.deepEqual([last?.type, last?.turnId, last?.deliveries], ['exited', 'system', []]);
+});
+
+for (const mode of ['start', 'attach'] as const) {
+  for (const dir of ['project', 'missing', 'file']) {
+    test(mode + ' working directory ' + dir, async (t) => {
+      const f = await setup(t);
+      t.mock.method(os, 'homedir', () => f.spec.cwd);
+      const cwd = '~/' + dir;
+      const expanded = path.join(f.spec.cwd, dir);
+      if (dir === 'project') fs.mkdirSync(expanded);
+      if (dir === 'file') fs.writeFileSync(expanded, '');
+      const a = { ...agent(1), cwd: f.spec.cwd, foreground_cwd: cwd };
+      if (mode === 'attach') f.state.agents.push(a);
+      const calls: string[] = [];
+      f.state.before = (method, params) => {
+        if (method === 'agent.start_in_new_workspace') calls.push(params.cwd);
+        if (method === 'agent.control') calls.push(params.operation);
+      };
+      const run = () =>
+        mode === 'start' ? f.runtime.start({ ...f.spec, cwd }, 'op') : f.runtime.attach(a.pane_id, 'op');
+      if (dir !== 'project') {
+        await assert.rejects(run(), { code: 'start_failed' });
+        assert.deepEqual(calls, []);
+        assert.equal(a.remote_answers, false);
+        return;
+      }
+      await run();
+      if (mode === 'start') assert.equal(calls[0], expanded);
+      assert.equal(f.runtime.store.get('operation', 'op')?.cwd, expanded);
+      const event = f.runtime.store.read().find((e) => e.type === 'started');
+      assert.equal(event?.cwd, expanded);
+    });
+  }
+}
+
+test('same page exit of a manual turn cannot repeat a settled delivery', async (t) => {
+  const f = await setup(t);
+  const p = await f.runtime.start({ ...f.spec, kind: 'claude' }, 'op');
+  await f.runtime.deliver(p.process, input);
+  const reply = statusFact('claude', 1, 'old', {
+    type: 'reply',
+    id: 'msg',
+    phase: 'progress',
+    text: 'last',
+    inputs: ['old'],
+  });
+  f.state.pages.set(log, [
+    reply,
+    statusEnd('claude', 2, 'old', 'completed', 'next_input'),
+    statusExit('claude', 3, { turn_id: 'manual', inputs: ['manual'] }),
+  ]);
+  await f.runtime.collect();
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((e) => ['reply', 'turn.ended', 'exited'].includes(e.type))
+      .map((e) => [e.type, e.turnId, e.deliveries]),
+    [
+      ['reply', 'old', ['one']],
+      ['turn.ended', 'old', ['one']],
+      ['exited', 'manual', []],
     ],
   );
 });
