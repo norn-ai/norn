@@ -43,6 +43,8 @@ export type Registration = {
   name?: string;
   ref?: string;
   originalRef?: string;
+  // A lost launch response can precede the first snapshot containing the terminal.
+  launchUntil?: number;
   ending?: number;
   isolated?: boolean;
   failure?: string;
@@ -58,8 +60,8 @@ export type Registration = {
   paused?: string;
   // A system turn can reach the reader after a new prompt has already been
   // accepted locally. Keep the prompt's delivery separate until its own turn.
-  continuation?: { id: string; parent: string };
-  turn?: { id?: string; input?: string; joined: string[] };
+  continuation?: { id: string; parent: string; joined: string[]; observed: number };
+  turn?: { id?: string; input?: string; joined: string[]; deferred?: boolean };
   requests: string[];
 };
 
@@ -91,7 +93,17 @@ function fitEvent(body: RuntimeEventBody, budget: number) {
   // other field. The original source and its replay digest stay intact.
   let metadata = false;
   function encode(limit: number) {
-    return JSON.stringify(marked, (key, value) => {
+    return JSON.stringify(marked, function (key, value) {
+      // Delivery IDs have a separate admission budget and must survive even
+      // when an unrelated native identifier exhausts the metadata budget.
+      if (
+        key === 'deliveries' ||
+        key === 'joined' ||
+        key === 'input' ||
+        this === marked.deliveries ||
+        ('joined' in marked && this === marked.joined)
+      )
+        return value;
       if (Array.isArray(value) && (metadata || key === 'questions' || key === 'options' || key === 'decisions'))
         return value.length > limit ? value.slice(0, limit) : value;
       if (typeof value === 'string' && (metadata || displayFields.has(key))) return prefix(value, limit);

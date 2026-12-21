@@ -59,8 +59,8 @@ const checks = [
   // 4. Persist and recover the exact operation.
   [
     runtime,
-    "this.#save(p);\n      if (typeof target !== 'string')",
-    "if (typeof target !== 'string')",
+    'p.launchUntil = Date.now() + launchTimeout;\n          this.#save(p);',
+    'p.launchUntil = Date.now() + launchTimeout;',
     'each side effect',
   ],
   [
@@ -120,12 +120,22 @@ const checks = [
     'start working directory file',
   ],
   // 5. Keep the tail of an exiting process and report gaps.
-  [runtime, 'await this.#retire(p);', 'return {};', 'instance mismatch never retries agent.prompt'],
-  [runtime, 'p.ending = Date.now();', 'p.ending = 1;', 'missing agent waits'],
+  [
+    runtime,
+    'try {\n          await this.#retire(p);',
+    'try { return {};',
+    'instance mismatch never retries agent.prompt',
+  ],
+  [runtime, 'if (!p.ending) {\n      p.ending = Date.now();', 'if (!p.ending) { p.ending = 1;', 'missing agent waits'],
   [runtime, 'Date.now() - p.ending >= exitWait', 'false', 'exit timeout reports'],
-  [journal, 'if (!e.drain_complete || offset != null)', 'if (false)', 'verified replies precede'],
+  [
+    journal,
+    'if (!e.drain_complete || offset != null || e.tail_excluded === true)',
+    'if (false)',
+    'verified replies precede',
+  ],
   [journal, 'gapFromByte: offset', 'gapFromByte: 0', 'verified replies precede'],
-  [journal, 'exit(store, p, p.cleanup, times, pending);', '', 'long waits renew'],
+  [journal, 'exit(store, p, p.cleanup, times, named(e.turn_id) ? e.turn_id : undefined);', '', 'long waits renew'],
   [runtime, "if (p.state === 'claimed' && p.log)", 'if(false)', 'registration that loses'],
   [
     runtime,
@@ -135,20 +145,25 @@ const checks = [
   ],
   [journal, "e.phase === 'progress'", 'true', 'on private'],
   [runtime, "e.refusal === 'agent_not_found' ||", '', 'vanished request during replay'],
-  [journal, '...times, ...pending', '...times', 'claude pending exit'],
+  [journal, 'deliveries: turnId || deliveries.length ? deliveries : undefined,', '', 'claude pending exit'],
+  [journal, 'named(e.turn_id) ? e.turn_id : undefined', 'p.turn?.id', 'pending exit without a reply'],
+  [journal, '...turn.joined', '', 'agy pending exit'],
   [
     journal,
-    'turnId: e.turn_id, deliveries: deliveryIds(turn)',
-    'turnId: turn?.id, deliveries: deliveryIds(turn)',
-    'pending exit without a reply',
+    'const deliveries = outstanding(p);',
+    'const deliveries = p.continuation ? [] : outstanding(p);',
+    'continuation exit',
   ],
-  [journal, '...turn.joined', '', 'agy pending exit'],
-  [journal, 'e.inputs.length && !p.continuation ? p.turn : undefined', 'p.turn', 'continuation exit'],
-  [journal, 'else delete p.turn;', '', 'same page exit'],
-  // A system continuation never consumes a submitted delivery.
+  [
+    journal,
+    'if (continuation) delete p.continuation;\n    else delete p.turn;',
+    'if(continuation)delete p.continuation;',
+    'same page exit',
+  ],
+  // A system continuation consumes only deliveries confirmed by new input slots.
   [journal, " || e.reason === 'unconfirmed'", '', 'claude unconfirmed isolated'],
   [journal, 'e.continues_turn_id === continuation?.parent &&', '', 'invalid continuation or settlement parent'],
-  [journal, '!e.inputs.length &&', '', 'invalid continuation or settlement inputs'],
+  [journal, ' && inputs.every(named)', '', 'invalid continuation or settlement inputs'],
   [journal, "e.reason === 'completed' &&", '', 'invalid continuation or settlement final'],
   [
     journal,
@@ -162,10 +177,10 @@ const checks = [
     '',
     'invalid continuation or settlement background',
   ],
-  [journal, 'continuesTurnId: parent, deliveries: []', 'deliveries: []', 'agy continuation keeps'],
+  [journal, 'continuesTurnId: parent,', '', 'agy continuation keeps'],
   [journal, '...(continuation && { continuesTurnId: continuation.parent }),', '', 'claude continuation keeps'],
   [journal, 'backgroundPending: e.background_pending', 'backgroundPending: true', 'agy unconfirmed next_input'],
-  [journal, 'late || continuation ? undefined : p.turn', 'late ? undefined : p.turn', 'continuation racing'],
+  [journal, 'deliveryIds(continuation ?? turn)', 'deliveryIds(p.turn)', 'continuation racing'],
   [journal, "if (evidence === 'isolated') p.isolated = true;", '', 'isolating a continuation'],
   [runtime, 'p.turn || p.continuation ||', 'p.turn ||', 'isolating a continuation'],
   // 6. Retry temporary failures and explicitly report persistent ones.
@@ -196,7 +211,7 @@ const checks = [
   [runtime, 'if (!p.failure || this.store.failed) throw cleanupError;', 'throw cleanupError;', 'definitive if cleanup'],
   // 7. An unrelated stream cannot block admission or recovery.
   [runtime, 'if (error && !recovering)', 'if(error)', 'recovery isolates lost launch'],
-  [runtime, "if (p.state === 'claimed') {", 'if(false){', 'recovery isolates lost launch'],
+  [runtime, "p.failure = 'gone_before_registration';", '', 'recovery isolates lost launch'],
   [
     runtime,
     'if (manual && !manual.agent_session?.value)',
@@ -250,6 +265,82 @@ const checks = [
     'a.pane_id === p.ref && a.terminal_id === p.terminal &&',
     'moved terminal',
   ],
+  // Review the journal boundaries and recovery cases against Herdr's actual responses.
+  [journal, 'c.observed = inputs.length;', '', 'claude joined continuation'],
+  [journal, 'if (!hook) joinContinuation(p, e.inputs);', '', 'agy joined continuation'],
+  [
+    journal,
+    'deliveries: [...p.continuation.joined]',
+    'deliveries: outstanding(p)',
+    'continuation start binds only observed inputs false',
+  ],
+  [
+    journal,
+    'deliveries: [...p.continuation.joined]',
+    'deliveries: []',
+    'continuation start binds only observed inputs true',
+  ],
+  [
+    journal,
+    ' || readerless(item.source_id, item.event, p)',
+    '',
+    'readerless close commits gap and exit before ack fresh',
+  ],
+  [journal, 'readerless(id, e, p) ||', '', 'readerless close commits gap and exit before ack known'],
+  [journal, "id[1] === (p.session ?? '')", 'true', 'readerless exit rejects'],
+  [journal, ' || e.tail_excluded === true', '', 'close reads the codex tail'],
+  [journal, 'turnId || deliveries.length ?', 'turnId ?', 'exit timeout reports'],
+  [runtime, 'const exitWait = 25000;', 'const exitWait = 24000;', 'exit timeout reports'],
+  [runtime, "if (!failed && !p.paused && (!a || p.cleanup === 'closed'))", 'if(false)', 'close reads the codex tail'],
+  [
+    runtime,
+    "if (category === 'unavailable')",
+    "if (category === 'unavailable')return true; if(false)",
+    'permanent unavailable',
+  ],
+  [
+    runtime,
+    "if (p.state === 'creating' && p.launchUntil) throw unreachable('launch pending');",
+    '',
+    'uncertain launch arrives',
+  ],
+  [runtime, 'Date.now() >= p.launchUntil', 'false', 'uncertain launch timeout'],
+  [runtime, 'if (!created && p.launchUntil) return;', '', 'uncertain launch cancel'],
+  [runtime, 'p.launchUntil = Date.now() + launchTimeout;', '', 'uncertain launch timeout'],
+  [
+    runtime,
+    "p.failure = 'gone_before_registration';\n      p.state = 'failed';",
+    "p.failure = 'gone_before_registration';p.state = 'exited';",
+    'vanished registration fails',
+  ],
+  [
+    runtime,
+    "['journal_not_open', 'journal_missing', 'journal_changed', 'journal_invalid'].includes(String(info.journal.error))",
+    'info.journal.error',
+    'single request journal error',
+  ],
+  [runtime, "'journal_missing', ", '', 'lost journal identity journal_missing'],
+  [runtime, 'handoff_error != null ||', '', 'transient handoff handoff_error'],
+  [runtime, "transfer !== 'verified' && transfer !== 'recovered'", 'false', 'transient handoff transfer'],
+  [runtime, 'pending.length >= 64 ||', '', 'delivery count and byte budgets'],
+  [runtime, ' > 256 * 1024', ' > 1024 * 1024', 'delivery count and byte budgets'],
+  [runtime, 'report.kinds[kind].length ||', '', 'unverified and awaiting'],
+  [runtime, '(!health.bootstrap && report.progressOnly.includes(kind))', 'false', 'missing completion blocks'],
+  [runtime, 'if (response && !(response instanceof Error) && response.paused)', 'if(false)', 'paused wait backs off'],
+  [
+    runtime,
+    'await delay(backoff, undefined, { signal, ref: false });\n        if (!signal.aborted)\n',
+    'if (!signal.aborted)\n',
+    'missing log backs off',
+  ],
+  [store, "if (previous && previous.digest !== digest) throw Error('source_conflict');", '', 'source_conflict'],
+  [runtime, 'health ??= await this.#info(true);', '', 'handoff blocks repeated registration'],
+  [runtime, 'if (!p.turn.deferred)', '', 'queued pair splits'],
+  [journal, 'queue.splice(0, added)', 'queue.splice(0)', 'queued pair splits'],
+  [journal, '...(p.continuation?.joined ?? []),', '', 'exiting after a continuation join'],
+  [journal, 'deliveryIds(p.continuation ?? p.turn)', '[]', 'isolation allows'],
+  [store, 'this === marked.deliveries ||', '', 'metadata truncation cannot'],
+  [fake, "used ? base + '-' + p.instance : base", 'base', 'readerless close commits gap and exit before ack fresh'],
   // 10. Preserve the production boundary.
   ['../../machines/link.ts', 'export const protocol = 22', 'export const protocol = 23', 'link 22'],
   // Check the peer used for fault injection against the socket contract.
@@ -272,6 +363,7 @@ try {
     let changed = original;
     for (const part of [before].flat()) {
       if (!changed.includes(part)) throw Error('Missing mutation target ' + part);
+      if (changed.indexOf(part) !== changed.lastIndexOf(part)) throw Error('Ambiguous mutation target ' + part);
       changed = changed.replace(part, () => after);
     }
     fs.writeFileSync(file, changed);

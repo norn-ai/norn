@@ -190,7 +190,11 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
         if (p.start === 'takeover' && !p.session_id) return { error: { code: 'session_required' } };
         const existing = state.bindings.get(p.instance);
         if (existing && existing.terminal !== a?.terminal_id) return { error: { code: 'instance_conflict' } };
-        const id = 'log-' + a!.terminal_id;
+        // A terminal may host a new instance after exit. Its reader and
+        // sequence number belong to a fresh log, including on a reused pane.
+        const base = 'log-' + a.terminal_id;
+        const used = [...state.bindings.values()].some((b) => b.id === base);
+        const id = existing?.id ?? (used ? base + '-' + p.instance : base);
         const binding = {
           cli: a!.agent,
           session: p.session_id ?? (a!.agent_session?.value || undefined),
@@ -325,17 +329,19 @@ export function statusFact(kind: 'claude' | 'agy', seq: number, turn: string, ev
     event: { source: kind, session_id: 'session-1', turn_id: turn, inputs: [], ...event },
   };
 }
-export function continuation(kind: 'claude' | 'agy', seq: number, parent: string, turn: string) {
+export function continuation(kind: 'claude' | 'agy', seq: number, parent: string, turn: string, inputs: string[] = []) {
   const start = statusFact(kind, seq, turn, { type: 'turn.started', continues_turn_id: parent });
   const reply = statusFact(kind, seq + 1, turn, {
     type: 'reply',
     phase: 'progress',
     id: 'message-' + seq,
     text: 'follow-up',
+    inputs,
   });
   const end = statusFact(kind, seq + 2, turn, {
     type: 'turn.ended',
     continues_turn_id: parent,
+    inputs,
     reason: 'completed',
     evidence: 'status_idle',
     background_pending: false,
@@ -359,6 +365,20 @@ export function statusExit(kind: 'claude' | 'agy', seq: number, pending?: { turn
       signal: null,
       drain_complete: true,
       drain_error: null,
+    },
+  };
+}
+
+export function readerlessExit(session: string) {
+  return {
+    seq: 1,
+    source_id: ['exit', session],
+    event: {
+      type: 'exited',
+      turn_id: null,
+      drain_complete: false,
+      gap_from_byte: 12,
+      drain_error: 'ownership_unverified',
     },
   };
 }

@@ -17,7 +17,7 @@ import type {
 } from '../../machines/agent-runtime.ts';
 import { RuntimeStore } from './runtime-store.ts';
 import type { Scope, Registration } from './runtime-store.ts';
-import { bindSession, commitPage, exit, opened, withdraw } from './journal.ts';
+import { bindSession, commitPage, exit, opened, outstanding, withdraw } from './journal.ts';
 import { askHerdr, herdrSocket } from './relay.ts';
 import { launchMethods } from './launch.ts';
 import { listedAgents, request } from './mapping.ts';
@@ -63,6 +63,7 @@ function retryable(code: unknown, category: unknown) {
 }
 const diagnostic = (value: unknown) =>
   typeof value === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(value) ? value : 'invalid_event';
+const launchTimeout = 90000;
 const backoff = 5000;
 const exitWait = 25000;
 type Health = {
@@ -82,6 +83,7 @@ export class DurableRuntime implements AgentRuntime {
   #verified = new Map<string, string>();
   #health?: Health;
   #disconnected = false;
+  #transferring = false;
   #stopped = false;
   #waiters = new Set<() => void>();
   private constructor(options: Options, create: boolean) {
@@ -119,6 +121,11 @@ export class DurableRuntime implements AgentRuntime {
   }
   async #listen(previous: Registration, signal: AbortSignal) {
     try {
+      if (this.#transferring) {
+        await delay(backoff, undefined, { signal, ref: false });
+        if (!signal.aborted && this.#transferring) await this.collect(true);
+        return;
+      }
       if (
         !previous.log ||
         previous.state === 'cleanup' ||
@@ -151,11 +158,11 @@ export class DurableRuntime implements AgentRuntime {
       await this.#run(async () => {
         const p = this.#record(previous.process);
         if (p.paused || p.log !== previous.log || p.position !== previous.position || signal.aborted) return;
-        if (this.#disconnected && !(response instanceof Error)) {
+        if (this.#transferring || (this.#disconnected && !(response instanceof Error))) {
           try {
             await this.#refresh();
           } catch (e) {
-            if (this.store.failed) throw e;
+            if (this.store.failed || this.#transferring) throw e;
             this.#pause(p, 'journal_changed');
           }
         }
@@ -216,7 +223,7 @@ export class DurableRuntime implements AgentRuntime {
     const response = await askHerdr(
       herdrSocket(session, env),
       { id, method, params },
-      method === 'agent.start_in_new_workspace' ? 90000 : signal ? 37000 : 12000,
+      method === 'agent.start_in_new_workspace' ? launchTimeout : signal ? 37000 : 12000,
       signal,
     ).catch(() => {
       if (!signal?.aborted) this.#disconnected = true;
@@ -292,6 +299,12 @@ export class DurableRuntime implements AgentRuntime {
       server: isRecord(info) ? String(info.server_instance) : '',
       bootstrap: false,
     };
+    if (isRecord(info) && isRecord(info.journal)) {
+      const { transfer, handoff_error } = info.journal;
+      this.#transferring =
+        handoff_error != null || (transfer != null && transfer !== 'verified' && transfer !== 'recovered');
+      if (this.#transferring) throw unreachable('journal handoff');
+    }
     // A new Herdr session creates its database on the first open. An existing
     // reader must never bootstrap a replacement for a lost journal.
     if (
@@ -303,7 +316,11 @@ export class DurableRuntime implements AgentRuntime {
       this.store.db.prepare('select journal from metadata').get()?.journal === null
     )
       return { ...capabilities, bootstrap: true };
-    if (isRecord(info) && isRecord(info.journal) && info.journal.error && !retryable(info.journal.error, undefined))
+    if (
+      isRecord(info) &&
+      isRecord(info.journal) &&
+      ['journal_not_open', 'journal_missing', 'journal_changed', 'journal_invalid'].includes(String(info.journal.error))
+    )
       throw unreachable('journal identity changed');
     // Health reflects completed reads, so it cannot authorize the first read.
     if (
@@ -312,7 +329,6 @@ export class DurableRuntime implements AgentRuntime {
       !isRecord(info.journal) ||
       !Array.isArray(info.journal.streams) ||
       info.journal.loading === true ||
-      info.journal.error ||
       info.journal.journal_id !== info.log_id
     ) {
       this.#options.log('agent.events.info unavailable');
@@ -332,7 +348,7 @@ export class DurableRuntime implements AgentRuntime {
     try {
       return await this.#info(true);
     } catch (e) {
-      if (this.store.failed || e.message === 'journal identity changed') throw e;
+      if (this.store.failed || this.#transferring || e.message === 'journal identity changed') throw e;
       // An unavailable publication does not revoke an existing log or its reader.
       return this.#health ? { ...this.#health, streams: new Map<string, Record<string, unknown>>() } : undefined;
     }
@@ -540,6 +556,10 @@ export class DurableRuntime implements AgentRuntime {
         health = await this.#refresh();
       } catch (e) {
         if (this.store.failed) throw e;
+        if (this.#transferring) {
+          if (!recovering) throw e;
+          return;
+        }
         for (const p of records) if (p.log && !p.paused) this.#markPaused(p, 'journal_changed');
         if (!recovering) throw e;
         return;
@@ -662,7 +682,10 @@ export class DurableRuntime implements AgentRuntime {
             timeoutMs: 60000,
           });
           if (launch.resumed) p.resume = resume;
-          if (launch.resumed) this.#save(p);
+          // Save the same deadline used by the socket before the request
+          // can reach Herdr. Recovery never sends another launch.
+          p.launchUntil = Date.now() + launchTimeout;
+          this.#save(p);
           const result = await this.#call('agent.start_in_new_workspace', {
             name: p.name,
             kind,
@@ -674,10 +697,12 @@ export class DurableRuntime implements AgentRuntime {
           });
           if (!isRecord(result.agent) || result.agent.name !== p.name || typeof result.agent.terminal_id !== 'string')
             throw unreachable('start result');
+          delete p.launchUntil;
           p.terminal = result.agent.terminal_id;
           this.#save(p);
         } catch (e) {
           if (transient(e) || this.store.failed) throw e;
+          delete p.launchUntil;
           p.state = e.refusal && e.refusal !== 'agent_name_taken' ? 'cleanup' : 'failed';
           this.#save(p);
           if (p.state === 'cleanup') await this.#cleanup(p);
@@ -695,6 +720,13 @@ export class DurableRuntime implements AgentRuntime {
     // let the journal capture its boundary even if the CLI already shows an ID.
     if (p.name) p.session = p.session ?? p.resume;
     else if (!p.session) throw failure('start_failed', 'session_required');
+    if (p.state === 'creating' && p.launchUntil && Date.now() >= p.launchUntil) {
+      p.state = 'cleanup';
+      p.failure = 'launch_timeout';
+      this.#save(p);
+      await this.#cleanup(p);
+      throw failure('start_failed', p.failure);
+    }
     const a = (await this.#snapshot()).agents.find((a) =>
       p.terminal ? a.terminal_id === p.terminal : a.name === p.name,
     );
@@ -721,17 +753,18 @@ export class DurableRuntime implements AgentRuntime {
         await this.#drain(p);
         return;
       }
-      if (p.state === 'claimed') {
-        this.store.tx(() => {
-          exit(this.store, p, 'gone_before_registration');
-          this.store.save(p);
-        });
-      } else {
-        p.state = 'failed';
-        this.#save(p);
-      }
-      throw failure('start_failed', 'operation identity unconfirmed');
+      if (p.state === 'creating' && p.launchUntil) throw unreachable('launch pending');
+      // Without a log or a started event there is no published process.
+      // Retries must observe the original failure, never a successful exit.
+      p.failure = 'gone_before_registration';
+      p.state = 'failed';
+      this.#save(p);
+      throw failure('start_failed', p.failure);
     }
+    // A retry by operation ID can reach this path outside collect().
+    // Verify handoff before acquiring a claim, not after opening its log.
+    health ??= await this.#info(true);
+    delete p.launchUntil;
     p.ref = a.pane_id;
     p.terminal = a.terminal_id;
     let first: Record<string, unknown>;
@@ -749,7 +782,7 @@ export class DurableRuntime implements AgentRuntime {
       await this.#open(p);
       // Recovery can still read this log even if the terminal vanishes before the first page.
       this.#save(p);
-      if (!health || health.bootstrap) health = await this.#info();
+      if (health.bootstrap) health = await this.#info();
       if (health.streams.get(p.log!)?.paused === 'history_conflict')
         throw Object.assign(Error('history_conflict'), { refusal: 'history_conflict' });
       if (health.report.kinds[p.kind].length || health.report.progressOnly.includes(p.kind))
@@ -805,6 +838,9 @@ export class DurableRuntime implements AgentRuntime {
       const created = agents.find(
         (a) => a.name === p.name && a.agent === p.kind && (!p.terminal || p.terminal === a.terminal_id),
       );
+      // Retain cancelled and timed-out launch intents until the exact
+      // instance appears. A negative snapshot cannot rule out a late start.
+      if (!created && p.launchUntil) return;
       if (created) {
         p.ref = created.pane_id;
         p.terminal = created.terminal_id;
@@ -894,6 +930,11 @@ export class DurableRuntime implements AgentRuntime {
         return { delivered: false, reason: 'waiting' };
       if ((p.turn || p.continuation || a.agent_status === 'working') && !options?.intoRunningTurn)
         return { delivered: false, reason: 'busy' };
+      // Each ID can occur twice on a turn end. Keep both copies well
+      // below the event limit even for unusually long, escaped IDs.
+      const pending = outstanding(p);
+      if (pending.length >= 64 || Buffer.byteLength(JSON.stringify([...pending, input.id])) > 256 * 1024)
+        return { delivered: false, reason: 'busy' };
       this.store.tx(() => {
         db.prepare("insert into deliveries values(?,?,'sending')").run(process, input.id);
       });
@@ -923,8 +964,10 @@ export class DurableRuntime implements AgentRuntime {
         db.prepare("update deliveries set status='delivered' where process=? and input=?").run(process, input.id);
         if (p.turn) p.turn.joined.push(input.id);
         else {
-          p.turn = { input: input.id, joined: [] };
-          this.store.append(p, { type: 'turn.started', input: input.id });
+          // A continuation can absorb the prompt. Wait for its input list
+          // before announcing a separate user turn.
+          p.turn = { input: input.id, joined: [], deferred: !!p.continuation };
+          if (!p.turn.deferred) this.store.append(p, { type: 'turn.started', input: input.id });
         }
         this.store.save(p);
       });

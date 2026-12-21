@@ -114,7 +114,8 @@ export type EventTimes = { sourceAt?: number | null; observedAt?: number | null;
 //   shortens content to fit, truncated and displayTruncated are true. This can affect tool labels and request
 //   previews as well as replies. A truncated request may be incomplete and should be reviewed in the terminal.
 //   metadataTruncated means the identifiers or their lists alone exceeded the budget. References in such
-//   an event may be prefixes and must not be used for matching. The local journal retains its original keys.
+//   an event may be prefixes and must not be used for matching. Local delivery IDs always remain complete.
+//   The local journal retains its original keys.
 // - started: the process is ready for inputs; resume is the conversation it went on with, when it resumed one.
 //   operationId links the event to the caller's start or attach even when the event reaches the caller before the answer.
 // - resume: the id of the agent's conversation, which a later start passes back to go on with it. The runtime reports it when it learns of
@@ -124,7 +125,8 @@ export type EventTimes = { sourceAt?: number | null; observedAt?: number | null;
 //   that were typed into the turn while it was under way (see deliver) have no turn.started of their own: joined lists them on the
 //   turn.ended of the turn, which ends them too.
 //   A system continuation has its own turnId. Both boundaries carry continuesTurnId so a consumer can follow the
-//   parent across intervening turns and restarts. The continuation has no inputs and cannot settle the parent's inputs.
+//   parent across intervening turns and restarts. Both can also carry deliveries. A continuation never inherits
+//   the parent's inputs. It settles only the queued inputs the source reports as joined, including on unconfirmed.
 //   backgroundPending records evidence of background work at the boundary. A later continuation is possible even
 //   though this turn has ended. unconfirmed is terminal when the source can prove neither completion nor cancellation.
 //   It has no final reply and leaves no input waiting for a second end.
@@ -146,8 +148,8 @@ export type EventTimes = { sourceAt?: number | null; observedAt?: number | null;
 //   reason is a diagnostic code. A gap can precede an exit or isolate a turn without ending the process.
 // - exited: the process ended: closed by norn, let go of (detached), or gone. An observed exit can lack
 //   a reason. It still closes outstanding requests and the process, even if the last turn never settled.
-//   When the source identifies an open turn, exited carries its turnId and ends the listed deliveries.
-//   No turn.ended follows for them. Native input IDs are distinct from the caller’s delivery IDs.
+//   An exit ends all unsettled deliveries of this process exactly once, even when no turnId is available.
+//   The list is for attribution only. Never wait for another turn.ended or end a settled delivery again.
 export type RuntimeEventBody = EventTimes & {
   turnId?: string;
   deliveries?: string[];
@@ -213,6 +215,8 @@ export type AgentRuntime = {
   // An input id that was delivered before answers as it did then, and nothing is typed again. With intoRunningTurn, an agent that works on
   // a turn gets the input too, as when someone types into its terminal: the agent takes it into the turn or goes on with it after, and the
   // turn.ended of that turn lists it in joined. An agent that waits on a request or on its terminal still does not get it (waiting).
+  // A durable Herdr turn admits at most 64 outstanding deliveries whose IDs fit in 256 KiB of JSON.
+  // The runtime returns busy before typing when another ID would exceed either bound.
   deliver(process: ProcessId, input: Input, options?: { intoRunningTurn?: boolean }): Promise<DeliverResult>;
   // The events of every process of this machine after cursor after, or from the earliest kept without it, oldest first. When there are no
   // more it waits for the next one, and ends only when signal aborts. A caller that handled an event saves its cursor afterwards and passes
