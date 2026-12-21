@@ -85,8 +85,9 @@ async function staged(
   interrupt = false,
   skip = false,
 ) {
+  // The client inherits the runner's XDG_CONFIG_HOME unless we give it the same socket directory as the fake Herdr.
   const root = temporary(t),
-    env = { HOME: root, XDG_RUNTIME_DIR: root };
+    env = { HOME: root, XDG_CONFIG_HOME: path.join(root, '.config'), XDG_RUNTIME_DIR: root };
   const options = {
     root: client ? path.join(root, '.local/state/herdr-bridge') : root,
     env,
@@ -377,12 +378,12 @@ test('wire trial stays paused across restart and imports the offline machine bef
       options.env,
     );
     const status = async () => (await (await api()).json()) as any;
-    await until(async () => (await status()).machines[0].error?.includes('retry_storage'), 'refusal', 30000);
+    await until(async () => (await status()).machines[0].error?.includes('retry_storage'), 'refusal', 8500);
     assert.equal((await api({ batch: 'wrong' })).ok, false);
     assert.equal(h.state.typed.length, 0);
-    await until(() => h.api.relay, 'relay', 30000);
+    await until(() => h.api.relay, 'relay');
     h.api.send({ type: 'notice', id: 17, machine: 'm', pane_id: 'w1:p1', agent: 'codex', call_id: 2, text: 'later' });
-    const reply = await until(() => h.api.replies.find((r) => r.id === 17), 'pause refusal', 30000);
+    const reply = await until(() => h.api.replies.find((r) => r.id === 17), 'pause refusal');
     assert.equal(reply.type, 'refused');
     assert.equal((await status()).machines[0].online, true);
 
@@ -396,10 +397,13 @@ test('wire trial stays paused across restart and imports the offline machine bef
     assert.equal(outage.reason, 'runtime_unreachable');
     assert.match(outage.message, /机器「m」.*retry_storage/);
     h.state.info.journal.error = null;
-    await until(async () => (await status()).complete, 'retry', 30000);
-    await until(() => h.state.waits.size === 1 && notices > 0, 'reader and notice', 30000);
+    await until(async () => (await status()).complete, 'retry', 10000);
+    await until(() => h.state.waits.size === 1 && notices > 0, 'reader and notice', 5000);
     assert.equal(notices, 1);
     assert.equal(db.prepare('select count(*) n from session_events').get()?.n, 1);
+  } catch (error) {
+    if (client) t.diagnostic('bridge-client stderr:\n' + client.log);
+    throw error;
   } finally {
     client?.kill();
     await client?.exited;
