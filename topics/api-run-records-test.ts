@@ -63,6 +63,7 @@ const columns = [
   'session',
   'conversation',
   'releasing',
+  'background',
 ];
 
 test('a table that the release before this one wrote opens with every run as it was, also when it is opened again, and takes new runs', async () => {
@@ -77,6 +78,7 @@ test('a table that the release before this one wrote opens with every run as it 
     old.close();
 
     const records = new ApiRunRecords(db.file);
+    assert.deepEqual(columnsOf(db.file), columns);
     const going = { ...run('going', { cwd: '/ws/going' }), session: 'session-going', conversation: 'conv-going' };
     const done = {
       ...run('done', { state: 'done', endedAt: 3000, reply: '做完了', cwd: '/ws/done' }),

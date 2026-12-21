@@ -114,7 +114,7 @@ export type ApiRunFailure = (typeof apiRunFailures)[number];
 // A run that a service asked for through the interface (see ApiRuns): one prompt to a fresh agent of an agent configuration, in a session of
 // its own (see sessions/sessions.ts). The record keeps the name of the configuration and the machine and kind of the agent, so that it
 // outlives a change of the configuration, and what it takes to read the conversation after the temporary workspace is gone (machine, kind,
-// conversation, cwd). session is the session of the run. reply is the latest reply of the run's turn, which the run answers once it is
+// conversation, cwd). session is the session of the run. reply is the confirmed conclusion once the run is
 // done. releasing marks a run that is over while it has not released all that it used: its session or its temporary workspace.
 export type ApiRun = {
   id: string;
@@ -128,6 +128,7 @@ export type ApiRun = {
   endedAt?: number;
   timeoutMs: number;
   reply?: string;
+  background?: import('../sessions/run-result.ts').Background;
   failure?: ApiRunFailure;
   reason?: string;
   workspaceId: string;

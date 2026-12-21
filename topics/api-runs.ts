@@ -2,6 +2,7 @@ import { failureWords } from '../sessions/handoff.ts';
 import { enqueue, publicText, uuid } from '../store/core.ts';
 import type { Store } from './storage.ts';
 import { clip } from '../feishu/request-cards.ts';
+import { expired, runResult, type Conclusion } from '../sessions/run-result.ts';
 import {
   blockedReason,
   exitedReason,
@@ -28,7 +29,7 @@ import type { AgentSpecs } from '../capabilities/agent-spec.ts';
 // A run is a session of its own (see sessions/sessions.ts) with one input, the prompt, whose id is the run's id. The capability layer turns
 // the configuration into the start of the agent in a temporary workspace (see AgentSpecs), the session layer starts and follows the agent,
 // and the session layer reads the events of the session for the run as the external consumer api-run:<id>, keeping how far it got: the
-// start of its turn, its replies, the end of its turn, and what fails it. So a run goes on across a restart of the control plane, which
+// start and end of its turn, any continuation boundaries, and what fails it. So a run goes on across a restart of the control plane, which
 // fails only a run whose session was not open yet. The run closes its session once it is over, and removes the workspace once the session
 // is closed.
 //
@@ -55,15 +56,7 @@ const pluginLabel = 'api-run';
 // What norn task bind tells the agent of a run (see register).
 const bindRefusal = '这个 Agent 属于服务经接口发起的一次运行，会随这次运行一起结束，不能绑定到话题';
 // The events of its session that a run reads.
-const consumedTypes: SessionEventType[] = [
-  'turn.started',
-  'reply',
-  'turn.ended',
-  'request.opened',
-  'stuck',
-  'failed',
-  'closed',
-];
+const consumedTypes: SessionEventType[] = ['turn.started', 'turn.ended', 'request.opened', 'stuck', 'failed', 'closed'];
 // The external consumer under which the session layer reads the events of the session of run id for it (see read).
 export const consumerOf = (id: string) => `api-run:${id}`;
 
@@ -143,7 +136,10 @@ function checked(body: Record<string, unknown>): Fields {
 
 type Deps = {
   records: ApiRunRecords;
-  sessions: Pick<Sessions, 'open' | 'send' | 'subscribe' | 'close' | 'consume' | 'forget' | 'get' | 'list' | 'settled'>;
+  sessions: Pick<
+    Sessions,
+    'finalReply' | 'open' | 'send' | 'subscribe' | 'close' | 'consume' | 'forget' | 'get' | 'list' | 'settled'
+  >;
   agentSpecs: Pick<AgentSpecs, 'agentSpec' | 'releaseWorkspace'>;
   machine: (id: string) => Machine;
   online: (m: Machine, kind?: string) => boolean;
@@ -328,17 +324,23 @@ export class ApiRuns {
       case 'turn.started':
         if (run.state === 'starting' && event.inputs.includes(run.id)) run.state = 'running';
         break;
-      case 'reply': {
-        const text = event.text.trim();
-        if (run.state === 'running' && text) run.reply = clip(text, replyLimit);
-        break;
-      }
-      case 'turn.ended':
-        if (!isOver(run) && event.inputs.includes(run.id)) {
-          if (event.unconfirmed) await this.#fail(run, 'unconfirmed', '无法确认是否完成');
-          else await this.#finish(run);
+      case 'turn.ended': {
+        if (isOver(run)) break;
+        const result = runResult(
+          this.#deps.sessions,
+          event,
+          run.id,
+          run.background,
+          run.startedAt + run.timeoutMs,
+          (text) => clip(text, replyLimit),
+        );
+        if (result) {
+          if ('wait' in result) run.background = result.wait;
+          else if (result.unconfirmed) await this.#fail(run, 'unconfirmed', result.note!);
+          else await this.#finish(run, result);
         }
         break;
+      }
       case 'request.opened':
         // A run has nobody to answer anything.
         if (!isOver(run)) await this.#fail(run, 'blocked', blockedReason);
@@ -358,13 +360,14 @@ export class ApiRuns {
     this.#deps.records.save(run);
   }
 
-  // The run's turn ended: its latest reply is the result.
-  async #finish(run: ApiRun) {
-    this.#end(run, 'done');
+  async #finish(run: ApiRun, { reply, note }: Conclusion) {
+    run.reply = reply;
+    this.#end(run, 'done', undefined, note);
     await this.#release(run);
   }
 
   async #timeOut(run: ApiRun) {
+    if (run.background) return this.#finish(run, expired(run.background));
     await this.#fail(run, 'timeout', `运行超过 ${spoken(run.timeoutMs)}超时，已中止`);
   }
 

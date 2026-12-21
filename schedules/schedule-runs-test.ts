@@ -1584,3 +1584,62 @@ for (const report of [true, false])
       report ? ['done', 'done（最终回复无法确认）'] : ['failed', '无法确认是否完成'],
     );
   });
+
+for (const mode of ['arrives', 'timeout', 'empty'])
+  test('scheduled conclusion from settlement ' + mode, async (t) => {
+    const f = scheduleFixture();
+    t.after(f.close);
+    f.at('2026-11-06T08:58:00+08:00');
+    const s = f.schedules.add(daily);
+    f.at('2026-11-06T09:00:05+08:00');
+    await f.tick();
+    await endAs(f, 'a1', 'achieved', 'done');
+    const log = f.rt.log(f.m.id),
+      parent = log.log.at(-1)!.turnId!;
+    log.emit('a1', { type: 'reply', phase: 'progress', text: 'checking' });
+    await f.settle();
+    assert.equal('reply' in f.store.data.schedules[0].active!, false);
+    if (mode !== 'empty') log.emit('a1', { type: 'reply', phase: 'final', text: 'original' });
+    log.emit('a1', {
+      type: 'turn.ended',
+      input: log.turnInput('a1'),
+      reason: 'completed',
+      backgroundPending: mode !== 'empty',
+    });
+    await f.settle();
+    if (mode === 'empty') {
+      const [run] = f.schedules.runs(s.id);
+      assert.deepEqual([run.outcome, run.conclusion, run.reason], ['done', undefined, 'done（这一轮没有最终回复）']);
+      return;
+    }
+    assert.equal(f.schedules.runs(s.id)[0].outcome, 'running');
+    await f.restartRuns();
+    log.emit('a1', { type: 'turn.started', continuesTurnId: parent, deliveries: [] });
+    log.emit('a1', { type: 'reply', text: 'progress only', phase: 'progress' });
+    const child = log.log.at(-1)!.turnId!;
+    log.endTurn('a1', undefined);
+    await f.settle();
+    assert.equal(f.schedules.runs(s.id)[0].outcome, 'running');
+    f.at('2026-11-06T09:30:04+08:00');
+    await f.tick();
+    assert.equal(f.schedules.runs(s.id)[0].outcome, 'running');
+    if (mode === 'arrives') {
+      log.emit('a1', { type: 'turn.started', continuesTurnId: child, deliveries: [] });
+      log.endTurn('a1', undefined, 'background');
+      await f.settle();
+    } else {
+      f.at('2026-11-06T09:30:05+08:00');
+      await f.tick();
+    }
+    const [run] = f.schedules.runs(s.id);
+    assert.deepEqual(
+      [run.outcome, run.originalConclusion, run.conclusion, run.reason],
+      [
+        'done',
+        'original',
+        mode === 'arrives' ? 'background' : 'original',
+        mode === 'arrives' ? 'done' : 'done（后台工作没有在期限内完成）',
+      ],
+    );
+    assert.deepEqual(closed(f), ['a1']);
+  });

@@ -28,7 +28,8 @@ const shape = `(
   cwd text,
   session text,
   conversation text,
-  releasing integer not null default 0)`;
+  releasing integer not null default 0,
+  background text)`;
 const indexes = `
 create index if not exists api_runs_started on api_runs(started_at);
 create index if not exists api_runs_config on api_runs(config_id, started_at);
@@ -47,6 +48,7 @@ const columns = [
   'ended_at',
   'timeout_ms',
   'reply',
+  'background',
   'failure',
   'reason',
   'workspace_id',
@@ -68,6 +70,7 @@ function runOf(r: Row): ApiRun {
     startedAt: r.started_at,
     ...(r.ended_at !== null && { endedAt: r.ended_at }),
     timeoutMs: r.timeout_ms,
+    ...(r.background !== null && { background: JSON.parse(r.background as string) }),
     ...(r.reply !== null && { reply: r.reply }),
     ...(r.failure !== null && { failure: r.failure }),
     ...(r.reason !== null && { reason: r.reason }),
@@ -91,6 +94,7 @@ const valuesOf = (run: ApiRun): SQLInputValue[] => [
   run.endedAt ?? null,
   run.timeoutMs,
   run.reply ?? null,
+  run.background ? JSON.stringify(run.background) : null,
   run.failure ?? null,
   run.reason ?? null,
   run.workspaceId,
@@ -109,6 +113,7 @@ export class ApiRunRecords {
     this.#db = new DatabaseSync(path);
     if (this.#columns().includes('cursor')) this.#db.exec('alter table api_runs drop column cursor');
     this.#db.exec(`create table if not exists api_runs${shape};${indexes}`);
+    if (!this.#columns().includes('background')) this.#db.exec('alter table api_runs add column background text');
   }
 
   #columns() {

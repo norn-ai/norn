@@ -2,6 +2,7 @@ import { failureWords } from '../sessions/handoff.ts';
 import { uuid, enqueue, publicText } from '../store/core.ts';
 import { parseCron, zone, next, previous, when, phrase } from './cron.ts';
 import { notice, replyCards } from '../feishu/message-cards.ts';
+import { expired, runResult, type Conclusion } from '../sessions/run-result.ts';
 import { clip } from '../feishu/request-cards.ts';
 import { promptLimit } from '../feishu/platform.ts';
 import { mentionMembers, membersOrNone, defaultMemberWaitMs } from '../feishu/mentions.ts';
@@ -122,15 +123,7 @@ function settledBy(report: RunReport | undefined): { outcome: 'done' | 'failed';
 // The label that marks the sessions of the runs of schedules, with the schedule's id under schedule and the run's number under run.
 const pluginLabel = 'schedule';
 // The events of its session that a run reads.
-const consumedTypes: SessionEventType[] = [
-  'reply',
-  'request.opened',
-  'stuck',
-  'turn.ended',
-  'failed',
-  'ended',
-  'closed',
-];
+const consumedTypes: SessionEventType[] = ['request.opened', 'stuck', 'turn.ended', 'failed', 'ended', 'closed'];
 // The one name of run n of schedule s on every layer: its workspace, the single input of its session and the consumer that reads the events
 // of its session.
 export const runIdOf = (s: Pick<Schedule, 'id'>, n: number) => `schedule-${s.id}-${n}`;
@@ -240,7 +233,10 @@ type Asked = {
 
 type Deps = {
   topics: Pick<Topics, 'find' | 'statusOf' | 'takesInput' | 'promptRun' | 'notify' | 'post'>;
-  sessions: Pick<Sessions, 'open' | 'subscribe' | 'send' | 'close' | 'consume' | 'forget' | 'list' | 'settled'>;
+  sessions: Pick<
+    Sessions,
+    'finalReply' | 'open' | 'subscribe' | 'send' | 'close' | 'consume' | 'forget' | 'list' | 'settled'
+  >;
   agents: Pick<AgentSpecs, 'agentSpec' | 'releaseWorkspace'>;
   // The record of the workspaces of the capability layer, where routing reserves the branch of a run.
   workspaces: Pick<Workspaces, 'record' | 'reserve'>;
@@ -1047,25 +1043,27 @@ export class Schedules {
     if (s.active !== active || event.session !== active.session) return;
     const runId = runIdOf(s, active.n);
     switch (event.type) {
-      case 'reply': {
-        const text = event.text.trim();
-        if (text) active.reply = clip(text, conclusionLimit);
-        break;
-      }
       case 'ended':
         // The report does not stop the agent, which writes its final reply after it: it counts when the turn ends, and a later report
         // replaces it.
-        active.report = { outcome: event.achieved ? 'achieved' : 'dropped', reason: event.summary };
+        if (!active.background)
+          active.report = { outcome: event.achieved ? 'achieved' : 'dropped', reason: event.summary };
         break;
-      case 'turn.ended':
-        if (event.inputs.includes(runId)) {
-          const result = settledBy(active.report);
-          if (event.unconfirmed)
-            result.reason = active.report ? result.reason + '（最终回复无法确认）' : '无法确认是否完成';
-          await this.endRun(s, { ...result, conclusion: active.reply });
-          return;
+      case 'turn.ended': {
+        const result = runResult(
+          this.sessions,
+          event,
+          runId,
+          active.background,
+          active.startedAt + this.runTimeoutMs,
+          (text) => clip(text, conclusionLimit),
+        );
+        if (result) {
+          if ('wait' in result) active.background = result.wait;
+          else return this.finishRun(s, active, result);
         }
         break;
+      }
       case 'request.opened':
         // A run has nobody to answer anything.
         await this.endRun(s, { outcome: 'failed', reason: runBlockedReason });
@@ -1094,9 +1092,17 @@ export class Schedules {
     this.store.save();
   }
 
+  async finishRun(s: Schedule, active: ActiveRun, { reply, note, unconfirmed }: Conclusion) {
+    const result = settledBy(active.report);
+    if (unconfirmed) result.reason = active.report ? result.reason + '（最终回复无法确认）' : '无法确认是否完成';
+    else if (note) result.reason += '（' + note + '）';
+    await this.endRun(s, { ...result, conclusion: reply });
+  }
+
   // In the queue of schedule s: ends its active run when it took too long.
   async timeOut(s: Schedule) {
     if (s.active && this.now() - s.active.startedAt >= this.runTimeoutMs) {
+      if (s.active.background) return this.finishRun(s, s.active, expired(s.active.background));
       await this.endRun(s, { outcome: 'failed', reason: runTimeoutReason });
     }
   }
@@ -1118,6 +1124,7 @@ export class Schedules {
         outcome,
         endedAt: this.now(),
         ...(reason && { reason }),
+        ...(active.background?.original && { originalConclusion: active.background.original }),
         ...(conclusion && { conclusion }),
         ...(topicId && { topicId }),
       });

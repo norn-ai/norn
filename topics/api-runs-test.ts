@@ -713,3 +713,57 @@ test('unconfirmed api run records an explicit failure', async (t) => {
   await f.settle();
   assert.deepEqual(outcome(f, id), ['failed', 'unconfirmed', '无法确认是否完成']);
 });
+
+for (const mode of ['arrives', 'timeout', 'late', 'empty', 'cancelled'])
+  test('API conclusion from settlement ' + mode, async (t) => {
+    const f = runFixture();
+    t.after(f.close);
+    const { id } = await submit(f, { timeoutSeconds: 10 });
+    const log = f.rt.log(f.m.id);
+    const sourceId = ['file', 'claude', 's', 'reply', null, 'first', 0];
+    const parent = log.log.at(-1)!.turnId!;
+    log.emit('a1', { type: 'reply', phase: 'progress', text: 'original', sourceId });
+    log.emit('a1', { type: 'reply', phase: 'progress', text: 'not the result' });
+    await f.settle();
+    assert.equal(stored(f, id).reply, undefined);
+    const pending = !['empty', 'cancelled'].includes(mode);
+    log.emit('a1', {
+      type: 'turn.ended',
+      input: log.turnInput('a1'),
+      reason: mode === 'cancelled' ? 'cancelled' : 'completed',
+      final: pending ? sourceId : null,
+      backgroundPending: pending,
+    });
+    await f.settle();
+    if (!pending) {
+      assert.deepEqual(
+        [f.runs.get(id).reply, f.runs.get(id).reason],
+        [undefined, mode === 'empty' ? '这一轮没有最终回复' : '这一轮已取消'],
+      );
+      return;
+    }
+    assert.equal(f.runs.get(id).state, 'running');
+    await f.restart();
+    log.emit('a1', { type: 'turn.started', continuesTurnId: 'unrelated', deliveries: [] });
+    log.endTurn('a1', undefined, 'wrong');
+    await f.settle();
+    assert.equal(f.runs.get(id).state, 'running');
+    f.advance(mode === 'arrives' ? 9999 : 10000);
+    if (mode === 'timeout') await f.tick();
+    else {
+      log.emit('a1', { type: 'turn.started', continuesTurnId: parent, deliveries: [] });
+      log.endTurn('a1', undefined, 'background');
+      await f.settle();
+    }
+    const run = f.runs.get(id);
+    assert.deepEqual(
+      [run.state, run.reply, run.reason],
+      [
+        'done',
+        mode === 'arrives' ? 'background' : 'original',
+        mode === 'arrives' ? undefined : '后台工作没有在期限内完成',
+      ],
+    );
+    assert.equal(stored(f, id).background?.original, 'original');
+    assert.deepEqual(closed(f), ['a1']);
+  });

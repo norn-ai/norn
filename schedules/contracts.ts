@@ -45,8 +45,8 @@ export type SentScheduleMessage = {
 export type RunReport = { outcome: Outcome; reason: string };
 // The run of a schedule in mode run that is not over (see Schedules.startRun), on the machine and with the agent configuration that routing
 // chose, in the project and on the branch it chose. cwd is set once the workspace was prepared. session is set once the run's session is
-// open, subscribed to and has the prompt; a run without it is still starting. reply is the latest thing its agent
-// said, and report the latest norn task end of its agent, which decides how the run ends when the turn ends.
+// open, subscribed to and has the prompt; a run without it is still starting. report is the latest
+// norn task end of its agent, which decides how the run ends when the turn ends.
 export type ActiveRun = {
   n: number;
   due: number;
@@ -58,7 +58,7 @@ export type ActiveRun = {
   branch?: string;
   cwd?: string;
   session?: string;
-  reply?: string;
+  background?: import('../sessions/run-result.ts').Background;
   triggerMessages?: { messageId: string; senderId?: string; senderName?: string; createTime?: number }[];
   report?: RunReport;
 };
@@ -109,6 +109,7 @@ export type Run = {
   last?: number;
   endedAt?: number;
   conclusion?: string;
+  originalConclusion?: string;
   sentCount?: number;
   messageCount?: number;
   manual?: true;
