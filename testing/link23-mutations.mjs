@@ -363,6 +363,7 @@ const rows = [
     "if(e.code!=='timed_out')throw e;",
     'a timed out resume',
   ],
+  [8, sessions, 'this.#session(s.id).exitedProcess === target', '!s.process', 'an exit during a delivery'],
 ];
 const root = path.resolve(import.meta.dirname, '..');
 const requested = process.argv.slice(2).map(Number);

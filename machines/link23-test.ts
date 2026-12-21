@@ -497,14 +497,17 @@ test('an exit during a delivery waits for the actual delivery outcome', async ()
   s.consume('x', (e) => {
     if (e.type === 'failed') notices.push(e.reason);
   });
+  let before: string[] | undefined;
   source.deliver = async (p) => {
     source.exit(p);
     await settle();
+    before = [...notices];
     throw Object.assign(Error('unknown'), { code: 'timed_out' });
   };
   await s.send(session, { id: 'i', text: 'x' });
   await s.settled();
-  assert.deepEqual(notices, ['not_delivered']);
+  assert.deepEqual(before, []);
+  assert.deepEqual(notices, ['exited']);
   await s.stop();
 });
 test('superseded delivery and stopped recovery cannot pause the current generation or keep cancelling', async () => {
@@ -659,14 +662,17 @@ test('truncated metadata cannot match an input, conversation, request or pending
   assert.equal(state.journalReason, 'metadata_truncated');
   source.emit('p1', { type: 'journal', status: 'resumed', reason: 'verified' });
   await s.settled();
+  let before: string[] | undefined;
   source.deliver = async (p, input) => {
     source.emit(p, { type: 'exited', deliveries: [input.id], metadataTruncated: true });
     await settle();
+    before = [...failures];
     throw Object.assign(Error('unknown'), { code: 'timed_out' });
   };
   await s.send(session, { id: 'pending', text: 'second' }, { intoRunningTurn: true });
   await s.settled();
-  assert.deepEqual(failures, ['exited', 'not_delivered']);
+  assert.deepEqual(before, ['exited']);
+  assert.deepEqual(failures, ['exited', 'exited']);
 });
 
 test('exit replay on restart settles only listed deliveries before reconciliation', async (t) => {

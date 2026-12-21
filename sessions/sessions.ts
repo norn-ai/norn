@@ -1417,8 +1417,8 @@ export class Sessions {
   #lose(s: SessionRecord, reason: 'exited', deliveries?: string[]) {
     if (s.outage?.local) delete s.outage;
     this.#withdrawRequests(s);
-    // An exit can precede the delivery acknowledgement. Only explicitly listed pending
-    // deliveries share the turn's fate. Read each unsettled input once in inbox order.
+    // An exit can precede the delivery acknowledgement. Settle listed deliveries immediately.
+    // Other in-flight deliveries await their response or reconciliation with this same process.
     if (s.process) s.exitedProcess = s.process;
     const ended = new Set(deliveries);
     const inputs = this.#store
@@ -1642,7 +1642,7 @@ export class Sessions {
         this.#waitForRuntime(s.id);
         return false;
       }
-      if (!s.process && e.code === 'timed_out') {
+      if (e.code === 'timed_out' && this.#session(s.id).exitedProcess === target) {
         this.#change(() => {
           const x = this.#session(s.id);
           this.#fail(x, this.#delivering(s.id, delivery), 'exited');
