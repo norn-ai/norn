@@ -309,11 +309,17 @@ Claude 和 agy 支持状态结算时声明 `complete=status`、`final=turn.ended
 
 Claude 和 agy 的预检报告在 `info.integrations` 原样列出 `continuation`、`background` 和 `end_reasons`。这些字段不参与启动准入。空闲确认使用 `status_idle`。下一条输入到达时，`next_input` 可以结束已证实完成或取消的轮次。无法证实结果或发生隔离时，以 `reason=unconfirmed`、`final=null` 终止，证据为 `next_input` 或 `isolated`。该轮输入只结算一次。
 
-`turn.ended.backgroundPending` 原样保留 `background_pending`，表示结算时是否有后台工作证据。系统续写有独立轮次 ID，首尾事件的 `continuesTurnId` 保留来源的 `continues_turn_id`，可直接引用更早的轮次或前一次续写。续写不继承父轮次的投递。首尾事件均可同时携带接续关系和投递。普通轮和续写轮都按原生输入 ID 去重，使用边界事件中与 `inputs` 一一对应的 `prompt_ids` 匹配本机投递。终端直接输入对应 null。每次提交前将根据进程、投递 ID 和随机数生成的外层请求 ID 与它的 SHA-256 摘要落盘。Herdr 会给普通提示添加 Agent 可见的 `[herdr-prompt:HEX] ` 前缀，斜杠命令保持原样。进展先于归属证据到达时立即发布，保留原生轮次 ID，等到边界才结算已确认的投递。接续关系和来源位置一起保存，跨页重启后继续有效。
+`turn.ended.backgroundPending` 原样保留 `background_pending`，表示结算时是否有后台工作证据。系统续写有独立轮次 ID，首尾事件的 `continuesTurnId` 保留来源的 `continues_turn_id`，可直接引用更早的轮次或前一次续写。续写不继承父轮次的投递。首尾事件均可同时携带接续关系和投递。普通轮和续写轮都按原生输入 ID 去重，使用边界事件中与 `inputs` 一一对应的 `prompt_ids` 匹配本机投递。终端直接输入对应 null。每次提交前将根据进程、投递 ID 和随机数生成的外层请求 ID 与它的 SHA-256 摘要落盘。Herdr 会给普通提示添加 Agent 可见的 `[h:0000000001] ` 前缀，前缀中的十位小写十六进制序号只用于展示和来源匹配，归属仍使用完整请求摘要。斜杠命令保持原样。进展先于归属证据到达时立即发布，保留原生轮次 ID，等到边界才结算已确认的投递。接续关系和来源位置一起保存，跨页重启后继续有效。
 
 准入前检查 `control=agent.control`、`max_wait_ms` 至少为 25000 和 `wait_while_paused=true`。首次开流建库后再核对第 2 代持久日志能力。遇到 `loading` 时释放操作队列，退避后沿用同一操作 ID 继续登记。热交接后按原终端 ID 核验进程。交接中断或释放未确认时，前后台都按各读取页的 `continuity_verified` 单独恢复。未核验的流退避重读，其他流照常运行，也可新启动。出现缺口仍须读完终止记录。全局日志错误只识别 `journal_not_open`、`journal_missing`、`journal_changed` 和 `journal_invalid`，单次请求的错误不会暂停其他流。
 
 接管时若 Herdr 返回 `instance_conflict`，表示已有实例占用该进程和会话。本机可能丢失了 `runtime.db` 中的登记，也可能有先前的流尚未关闭。保存 `start_failed` 和冲突原因，释放本次取得的远程回答权限。重试同一操作只返回原失败结果，不重新开流。
+
+放开 Agent 时，先补读已发布的记录，关闭原终端的远程回答，再补读期间新增的记录。本机持久保存剩余投递、日志 ID 和待关流状态，停止接受新投递。用原日志 ID 和进程 ID 调用 `agent.events.close`，核对返回的日志、实例和 `closed=true`。关流可能同时发布此前保留的已验证回复，因此继续按原游标补读到 `exited`，先交回复，再以 `detached` 结束所有未结算投递。主动关流产生的缺口也标为 `detached`，不表示终端里的 Agent 退出。已因游标故障暂停的流保留缺口，不越过故障确认。关流失败返回 `runtime_unreachable`，重试和重启恢复只操作原日志，绝不重复释放终端权限。成功后可以用新的操作 ID 再次接管同一个 Agent。
+
+首次采样前的 `not_sampled` 按 `recovery=retry` 等待。健康或挂起的流仍受重复实例检查保护，已关闭或发生永久源故障的流允许新实例登记。
+
+已登记的进程从挂起恢复时，终端可能先于日志线程更新。重开原日志返回 `instance_conflict` 或 `binding_mismatch` 时，重新读取原流，按 `recovery` 等待或要求重新绑定。本次不交输入，不更换实例。Herdr 核验恢复的进程和文件后可以推进 `epoch`。只有原日志、实例及其余绑定字段仍然一致时才接受推进，并通过 `agent.control` 恢复挂起时清除的远程回答权限。同一代关闭的权限不自动重开。
 
 接管不为原来的工作创建本地轮次。只有未退出、无缺口的末页返回 `paused=null` 后才能交输入，空页也有效。等待 `waiting_for_idle` 时仍可回答待答请求。`agent_busy` 表示输入未写入，返回 `busy` 并重新等待读取确认，调用方可以沿用同一投递 ID。普通轮次是否空闲仍需核对本地轮次、请求和终端状态。
 
@@ -343,7 +349,7 @@ Claude 和 agy 的预检报告在 `info.integrations` 原样列出 `continuation
 Node 内置 SQLite 独占写入，使用回滚日志和 `synchronous=EXTRA`。在独占锁模式下，提交时清零回滚日志头部并同步文件，日志文件保留。SIGKILL 测试只能验证操作系统已接收写入且进程重启后可恢复，不能证明断电持久性。表 `metadata` 保存机器流和来源库身份，`processes` 保存操作、实例绑定、对话、轮次、请求、清理意图和来源位置，`deliveries` 以进程和输入 ID 去重，`native_inputs` 按进程记录已见的原生输入 ID，`sources` 保存日志位置、原始标识及内容摘要，`events` 按事务提交顺序保存派生事件。游标包含机器流 ID 和序号。
 
 - 每轮最多保留 64 条未结算投递，ID 列表的 UTF-8 JSON 最多 256 KiB。轮末可能携带两份 ID，因此在敲入前对超限请求返回 `busy`。即使来源标识需要截断，本机投递 ID 仍完整保留。
-- 投递前在同一事务中保存 `sending`、请求 ID 和摘要，成功后提交 `delivered`。原生轮次在收到来源事件时建立。崩溃遗留的 `sending` 转为 `unknown`，重复请求返回 `timed_out`，不再输入。
+- 投递前在同一事务中保存 `sending`、请求 ID 和摘要，成功后提交 `delivered`。本机 socket 在写请求前连接失败时，用同一事务撤销投递和待归属记录，返回 `runtime_unreachable`，允许用原投递 ID 重试。开始写请求后若结果不明，保存 `unknown` 并返回 `timed_out`。原生轮次在收到来源事件时建立。崩溃遗留的 `sending` 转为 `unknown`，重复请求返回 `timed_out`，不再输入。
 - 一页的连续位置、去重、进程变化和事件在同一事务提交，随后才发 `agent.ack`。最后一次确认未完成也会补发。重复原始标识不重复发布，内容冲突、序号断裂或身份变化会停止相应流及新投递。磁盘写满时停止写入，保留现场供恢复。
 - 当前阶段保留机器流全部记录，不主动注销 Herdr 读者。不要以删除数据库或跳到末尾的方式恢复。
 

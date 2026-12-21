@@ -78,6 +78,8 @@ export function exit(store: RuntimeStore, p: Registration, reason?: string, time
   for (const id of p.requests) withdraw(store, p, id);
   const deliveries = outstanding(p);
   p.state = 'exited';
+  delete p.closePending;
+  delete p.cleanup;
   delete p.pending;
   delete p.unverified;
   delete p.turn;
@@ -129,7 +131,7 @@ function apply(
       store.append(p, {
         type: 'journal',
         status: 'gap',
-        reason: 'incomplete_exit',
+        reason: e.reason === 'detached' ? 'detached' : 'incomplete_exit',
         ...(seq(offset) && { gapFromByte: offset }),
         ...times,
       });
@@ -137,7 +139,7 @@ function apply(
     exit(
       store,
       p,
-      e.reason === 'binding_changed' ? e.reason : p.cleanup,
+      e.reason === 'detached' ? 'detached' : e.reason === 'binding_changed' ? e.reason : p.cleanup,
       times,
       named(e.turn_id) ? e.turn_id : undefined,
     );

@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { fakeHerdrApi } from './fake-herdr-api.ts';
 import { herdrSocket } from './relay.ts';
 
@@ -121,6 +120,7 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
     if (!reason) return null;
     if (
       [
+        'not_sampled',
         'checking',
         'awaiting_records',
         'awaiting_metadata',
@@ -257,7 +257,8 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
     return info;
   }
   const readerKey = (log: string, reader: string) => JSON.stringify([log, reader]);
-  function answer(method: string, p: Json, requestId: string) {
+  let marker = 0;
+  function answer(method: string, p: Json) {
     const a = state.agents.find(
       (a) => a.name === p.target || a.pane_id === (p.pane_id ?? p.target) || a.terminal_id === p.target,
     );
@@ -295,8 +296,9 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
           (pauses.get(current.id) === 'waiting_for_idle' || staleIdle.has(current.id))
         )
           return { error: { code: 'agent_busy', message: 'waiting for idle after journal takeover' } };
-        const hash = createHash('sha256').update(requestId).digest('hex');
-        state.typed.push(p.text.startsWith('/') ? p.text : '[herdr-prompt:' + hash + '] ' + p.text);
+        state.typed.push(
+          p.text.startsWith('/') ? p.text : '[h:' + (++marker).toString(16).padStart(10, '0') + '] ' + p.text,
+        );
         state.inputs.push(p.text);
         return { result: { type: 'agent_prompted', agent: a } };
       }
@@ -321,6 +323,9 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
             other.process === a &&
             other.binding.cli === a.agent &&
             (!session || !other.binding.session || other.binding.session === session) &&
+            !['source_changed', 'source_conflict', 'file_truncated', 'history_conflict', 'binding_changed'].includes(
+              pauses.get(other.id) ?? '',
+            ) &&
             !state.pages.get(other.id)?.some((row) => row.event.type === 'exited')
           )
             return { error: { code: 'instance_conflict', message: 'rejected' } };
@@ -355,6 +360,26 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
           floor: lower,
           last_seq: state.pages.get(id)?.length ?? 0,
         });
+      }
+      case 'agent.events.close': {
+        const entry = [...state.bindings.entries()].find(([, b]) => b.id === log);
+        if (!entry) return { error: { code: 'unknown_log', message: 'rejected' } };
+        if (entry[0] !== p.instance) return { error: { code: 'instance_mismatch', message: 'rejected' } };
+        if (!events.some((row) => row.event.type === 'exited')) {
+          const session = entry[1].binding.session ?? '';
+          const offset = gaps.get(log) ?? 0;
+          state.gap(log, offset);
+          state.pause(log, null);
+          state.pages.set(log, [
+            ...events,
+            {
+              seq: events.length + 1,
+              source_id: ['exit', session],
+              event: { type: 'exited', reason: 'detached', drain_complete: false, gap_from_byte: offset },
+            },
+          ]);
+        }
+        return stream({ log_id: log, instance: p.instance, closed: true });
       }
       case 'agent.events': {
         const after = p.after_seq ?? ack;
@@ -398,7 +423,7 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
   }
   const first = new Map<string, number>();
   const api = await fakeHerdrApi(herdrSocket(session, env), {
-    answer: async ({ id, method, params }, connection) => {
+    answer: async ({ method, params }, connection) => {
       if (server !== state.info.server_instance) {
         server = state.info.server_instance;
         verified.clear();
@@ -444,7 +469,7 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
       }
       const forced = state.before(method, params);
       if (forced !== undefined) return forced;
-      const result = structuredClone(answer(method, params, id));
+      const result = structuredClone(answer(method, params));
       const changed = state.after(method, result);
       return changed === undefined ? result : changed;
     },
