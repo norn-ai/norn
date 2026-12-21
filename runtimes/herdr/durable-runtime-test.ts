@@ -1744,33 +1744,31 @@ test('isolating a continuation does not discard a newly queued input', async (t)
     ],
   );
 });
-test('local status publishes readiness changes without polling the journal or waiting for a managed pane', async (t) => {
+test('idle display makes no info or snapshot requests and a change is pushed once', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const changes: (string | undefined)[] = [];
-  const f = await setup(t, true, (e) => changes.push(e));
-  const check = async (n: number) => {
-    t.mock.timers.tick(2000);
-    for (let i = 0; i < 100 && changes.length < n; i++) await delay(5);
-    assert.equal(changes.length, n);
-  };
-  f.state.info.ready = f.state.info.integrations.codex.ready = false;
-  await check(1);
-  assert.deepEqual(f.runtime.unavailable, { codex: 'ready' });
-  f.state.info.ready = f.state.info.integrations.codex.ready = true;
-  await check(2);
+  let changes = 0;
+  const f = await setup(t, true, () => changes++);
+  f.state.info.integrations.codex.ready = false;
+  await f.runtime.processes();
   assert.deepEqual(f.runtime.unavailable, {});
-  f.state.before = (m) => (m === 'agent.events.info' ? null : undefined);
-  await check(3);
-  assert.equal(changes[2], 'agent.events.info');
-  f.state.before = () => undefined;
-  await check(4);
-  assert.equal(changes[3], undefined);
-  assert.equal(
-    f.api.requests.some((r) => r.method === 'agent.events'),
-    false,
-  );
+  const count = f.api.requests.length;
+  t.mock.timers.tick(60000);
+  await delay(30);
+  assert.equal(f.api.requests.length, count);
+  assert.equal(changes, 0);
+  await f.runtime.start(f.spec, 'first');
+  assert.equal(changes, 1);
 });
-
+test('paused processes retain their owners and do not block other kinds', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start(f.spec, 'first');
+  const p = f.runtime.store.get('process', process)!;
+  p.paused = 'history_conflict';
+  f.runtime.store.tx(() => f.runtime.store.save(p));
+  assert.deepEqual(await f.runtime.caller({}, 'w1:p1'), { process });
+  assert.ok((await f.runtime.processes())[0].attached);
+  await f.runtime.start({ ...f.spec, kind: 'claude' }, 'second');
+});
 test('link 23 sends managed operations through instance-conditional control and streams committed replies', async (t) => {
   const f = await setup(t);
   const controller = new AbortController();

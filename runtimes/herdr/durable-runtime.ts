@@ -101,7 +101,7 @@ export class DurableRuntime implements AgentRuntime {
     const runtime = new DurableRuntime(options, create);
     try {
       await runtime.collect(true);
-      runtime.#watchDisplay();
+      runtime.#published = runtime.head();
       return runtime;
     } catch (e) {
       await runtime.stop();
@@ -109,39 +109,7 @@ export class DurableRuntime implements AgentRuntime {
     }
   }
   unavailable: Record<string, string> = {};
-  #timer?: NodeJS.Timeout;
-  #display?: string;
-  #fault?: string;
-  #readerFaults = new Map<string, string>();
-
-  // Unmanaged panes and integration readiness can change without a journal event.
-  // This local check never advances a cursor or infers a turn from a snapshot.
-  #watchDisplay() {
-    const changed = this.#options.changed;
-    if (!changed || this.#stopped || this.#options.automatic === false) return;
-    this.#timer = setTimeout(async () => {
-      try {
-        const display = await this.#run(async () => {
-          await this.#info(true);
-          for (const p of this.store.records()) {
-            if (p.paused) throw unreachable(p.paused);
-            const fault = this.#readerFaults.get(p.process);
-            if (fault) throw unreachable(fault);
-          }
-          return JSON.stringify([this.#processes(await this.#snapshot()), this.unavailable, this.head()]);
-        });
-        if (!this.#stopped && (display !== this.#display || this.#fault)) changed();
-        this.#display = display;
-        this.#fault = undefined;
-      } catch (e) {
-        if (!this.#stopped && e.message !== this.#fault) changed(e.message);
-        this.#fault = e.message;
-      } finally {
-        this.#watchDisplay();
-      }
-    }, 2000);
-    this.#timer.unref();
-  }
+  #published?: string;
   // Never hold the operation queue while waiting for a commit. A foreground
   // drain can advance the same log, so recheck its cursor inside the queue.
   #schedule() {
@@ -158,7 +126,6 @@ export class DurableRuntime implements AgentRuntime {
         this.#schedule();
       });
     }
-    for (const id of this.#readerFaults.keys()) if (!active.has(id)) this.#readerFaults.delete(id);
     for (const id of this.#verified.keys()) if (!active.has(id)) this.#verified.delete(id);
     for (const [id, c] of this.#readers) if (!active.has(id)) c.abort();
   }
@@ -207,13 +174,11 @@ export class DurableRuntime implements AgentRuntime {
         await this.#drain(p, response);
         if (!p.ending && this.#health) await this.#verifyHandoff(p, this.#health.server);
       });
-      this.#readerFaults.delete(previous.process);
       // Herdr returns paused pages immediately even for long reads.
       if (response && !(response instanceof Error) && response.paused)
         await delay(backoff, undefined, { signal, ref: false });
     } catch (e) {
       if (signal.aborted) return;
-      this.#readerFaults.set(previous.process, e.message);
       this.#options.log('collection interrupted ' + previous.process);
       // Back off only on communication failures. Empty pages immediately renew the wait.
       await delay(backoff, undefined, { signal, ref: false }).catch(() => {});
@@ -222,7 +187,6 @@ export class DurableRuntime implements AgentRuntime {
   async stop() {
     if (this.#stopped) return;
     this.#stopped = true;
-    clearTimeout(this.#timer);
     for (const c of this.#readers.values()) c.abort();
     this.#wake();
     await this.#queue;
@@ -251,6 +215,13 @@ export class DurableRuntime implements AgentRuntime {
       .finally(() => {
         this.#wake();
         this.#schedule();
+        if (!this.#stopped && this.#published && this.#options.changed) {
+          if (this.store.failed) this.#options.changed('runtime.db unavailable');
+          else if (this.head() !== this.#published) {
+            this.#published = this.head();
+            this.#options.changed();
+          }
+        }
       });
     this.#queue = next.then(
       () => {},
@@ -342,9 +313,7 @@ export class DurableRuntime implements AgentRuntime {
     };
     this.unavailable = Object.fromEntries(
       agentKinds.flatMap((kind) => {
-        const integration = capabilities.integrations[kind];
         const missing = [...report.kinds[kind]];
-        if (isRecord(integration) && integration.ready !== true) missing.push('ready');
         if (report.progressOnly.includes(kind)) missing.push('complete');
         return missing.length ? [[kind, missing.join(', ')]] : [];
       }),
@@ -1024,7 +993,7 @@ export class DurableRuntime implements AgentRuntime {
       const a = matches[0],
         p = rows[0];
       if (!p && !a.remote_answers) return { agent: selector(a) };
-      if (!p || p.state !== 'live' || p.paused || p.cleanup || !a.remote_answers || !same(p, a))
+      if (!p || p.state !== 'live' || p.ending || p.cleanup || !a.remote_answers || !same(p, a))
         throw failure('invalid_params', 'Agent 实例已更换、认领冲突或正在接管');
       return { process: p.process };
     });
@@ -1037,13 +1006,16 @@ export class DurableRuntime implements AgentRuntime {
     });
   }
   processes(): Promise<ProcessInfo[]> {
-    return this.#run(async () => this.#processes(await this.#snapshot()));
+    return this.#run(async () => {
+      await this.#info(true);
+      return this.#processes(await this.#snapshot());
+    });
   }
   #processes(snapshot: Snapshot) {
     const records = this.store.records();
     return listedAgents(snapshot).map((a, i): ProcessInfo => {
       const raw = snapshot.agents[i] as Agent;
-      const p = records.find((p) => p.state === 'live' && !p.paused && a.claimed && same(p, raw));
+      const p = records.find((p) => p.state === 'live' && !p.ending && a.claimed && same(p, raw));
       const common = {
         displayRef: a.ref,
         kind: a.kind,
