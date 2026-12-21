@@ -65,6 +65,7 @@ const eventTypes: SessionEventType[] = [
   'failed',
   'ended',
   'suspended',
+  'journal.rebound',
   'resume.failed',
   'renewed',
   'closed',
@@ -1393,6 +1394,10 @@ export class Sessions {
         s.conversation = event.resume;
         break;
       case 'journal': {
+        if (event.status === 'gap' && event.recovery === 'new_binding') {
+          this.#emit(s, { type: 'journal.rebound', reason: event.reason });
+          break;
+        }
         if (event.status === 'resumed') {
           if (s.stuck === s.journal) delete s.stuck;
           delete s.journal;
@@ -1916,7 +1921,11 @@ export class Sessions {
   #stuckOn(s: SessionRecord, reason: StuckReason) {
     if (s.stuck === reason) return;
     s.stuck = reason;
-    this.#emit(s, { type: 'stuck', reason });
+    this.#emit(s, {
+      type: 'stuck',
+      reason,
+      ...(reason === 'journal_paused' && s.journalReason && { journalReason: s.journalReason }),
+    });
   }
 
   // Starts the agent of session s again, on its conversation when it has one and on a new one when that fails (see startResuming), and says

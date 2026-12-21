@@ -1512,3 +1512,22 @@ test('herdr outage includes time already spent waiting for a response', async (t
   s.unavailable('m', 'runtime_unreachable', 'herdr', 30000);
   assert.equal((await s.get(session)).stuck, 'runtime_unreachable');
 });
+
+test('replaced journal reports one gap without blocking the next prompt', async (t) => {
+  const r = new FakeAgentRuntime(),
+    s = new Sessions({ database: ':memory:', runtime: () => r });
+  t.after(() => s.stop());
+  const { session } = await s.open(spec);
+  const notices: string[] = [];
+  await s.subscribe(session, { external: 'watch' }, ['journal.rebound', 'stuck']);
+  s.consume('watch', (e) => {
+    if (e.type === 'journal.rebound' || e.type === 'stuck') notices.push(e.reason);
+  });
+  r.emit('p1', { type: 'journal', status: 'gap', reason: 'binding_changed', recovery: 'new_binding' });
+  r.emit('p1', { type: 'journal', status: 'resumed', reason: 'binding_changed' });
+  await s.settled();
+  assert.deepEqual(notices, ['binding_changed']);
+  await s.send(session, { id: 'after', text: 'after' });
+  await s.settled();
+  assert.equal(r.typed.length, 1);
+});

@@ -96,6 +96,7 @@ export const allEventTypes: SessionEventType[] = [
   'failed',
   'ended',
   'suspended',
+  'journal.rebound',
   'resume.failed',
   'renewed',
   'closed',

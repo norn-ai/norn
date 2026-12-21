@@ -90,6 +90,7 @@ const rows = [
   [4, sessions, 'if (x.journalSince !== undefined) return;', '', 'journal retry grace'],
   [4, sessions, 's.journalSince ??= this.#now()', 's.journalSince = this.#now()', 'journal retry grace'],
   [4, sessions, 'Number.isFinite(unavailableMs)', 'false', 'herdr outage includes'],
+  [4, sessions, "this.#emit(s, { type: 'journal.rebound', reason: event.reason });", '', 'replaced journal reports'],
   [4, sessions, 'Math.max(wait.since, this.#boot)', 'wait.since', 'outage clock and one'],
   [
     4,

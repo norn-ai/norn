@@ -337,7 +337,7 @@ Claude 和 agy 的预检报告在 `info.integrations` 原样列出 `continuation
 
 - `paused` 表示需要核对的故障。读取页报告的 `invalid_record`、`oversized_record`、`session_mismatch` 等故障仅阻止对应进程的投递，读者继续从已提交位置等待，来源恢复时自动解除。身份或连续性核验失败时，修复后调用本机 `DurableRuntime.retry(process)`。即使缺口只出现在链路上，本机也会核验日志和实例，恢复后报告 `resumed`。暂停期间仍可关闭或解除认领。
 - `gap` 表示来源可能有缺失。已知起点时携带 `gapFromByte`，上界未知。
-- 读取页的 `paused` 用于诊断和长等待。`recovery=next_turn` 允许新输入解除隔离。`retry` 等待重新采样，`new_binding` 需要核对绑定，未知类别发一次通知并等待新状态。隔离时只按日志里的 `turn.ended` 结算一次，不根据暂停标记清空投递。Codex 隔离轮末的 `unconfirmed` 和 `isolated` 对应无结论，缺省的 `final` 映射为 `null`。
+- 读取页的 `paused` 用于诊断和长等待。`recovery=next_turn` 允许新输入解除隔离。`retry` 等待重新采样，`new_binding` 需要核对绑定，绑定变化或 `new_binding`（含带缺口的末页）会先停止远程回答、关闭旧流并确认已提交的末页，然后以新的实例 ID 和当前会话 ID 在同一终端按 `start=process` 开流。新实例 ID 在调用前落盘，断线后沿用。核实进程身份后恢复远程回答，旧轮未结算输入记为无法确认。永久拒绝仅暂停此进程，继续核对它是否退出。旧检查点退出记录的 `prompt_ids=null` 不提供归属证据。未知类别发一次通知并等待新状态。隔离时只按日志里的 `turn.ended` 结算一次，不根据暂停标记清空投递。Codex 隔离轮末的 `unconfirmed` 和 `isolated` 对应无结论，缺省的 `final` 映射为 `null`。
 - 日志线程返回的可重试错误和暂时不可用状态由后台读者退避重试，不写入持久暂停。前台操作可以重新发起，投递必须沿用原输入 ID。
 
 本机提交时，每条事件连同 `process`、`at` 和 `cursor` 的 UTF-8 JSON 最多为 1 MiB。超限时保留正文、工具名称、请求预览或选项的前缀，设置 `truncated` 和 `displayTruncated`，保留来源提供的 `sourceTruncated`。请求内容不全时应在终端核对。Herdr 的工具 `result` 是状态值，事件不含命令输出。若标识或列表本身过长，事件另带 `metadataTruncated`，消费方不能用缩短的标识做关联。来源去重仍使用完整记录。

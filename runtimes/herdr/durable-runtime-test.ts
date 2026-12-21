@@ -3523,12 +3523,20 @@ test('binding change exit drains previous replies through a paused gap exactly o
   await f.restart();
   const rows = f.runtime.store.read();
   assert.deepEqual(
-    rows.slice(-3).map((e) => e.type),
-    ['reply', 'journal', 'exited'],
+    rows
+      .filter((e) => e.type === 'reply' || e.type === 'turn.ended' || e.type === 'exited')
+      .map((e) => [e.type, e.deliveries]),
+    [
+      ['reply', ['one']],
+      ['turn.ended', ['one']],
+    ],
   );
+  assert.ok(rows.some((e) => e.type === 'journal' && e.status === 'gap' && e.reason === 'binding_changed'));
+  assert.equal(f.runtime.store.get('process', p.process)?.session, 'new');
+  assert.equal(f.state.agents.length, 1);
   assert.deepEqual(
-    rows.filter((e) => e.type === 'exited').map((e) => [e.reason, e.deliveries]),
-    [['binding_changed', ['one']]],
+    f.api.requests.filter((r) => r.params.operation === 'pane.set_remote_answers').map((r) => r.params.params.enabled),
+    [true, false, true],
   );
   assert.equal(f.state.acks.get(log), 2);
 });
@@ -3673,7 +3681,8 @@ test('an unverified stream still retries the final ack on a binding change', asy
   assert.equal(f.runtime.store.get('process', p.process)?.unverified, undefined);
   await f.restart();
   assert.equal(f.state.acks.get(log), 1);
-  assert.equal(f.runtime.store.read().filter((e) => e.type === 'exited').length, 1);
+  assert.equal(f.runtime.store.read().filter((e) => e.type === 'exited').length, 0);
+  assert.notEqual(f.runtime.store.get('process', p.process)?.log, log);
 });
 
 test('fixed integration limitations reject starts before launching', async (t) => {
@@ -4401,4 +4410,81 @@ test('silent herdr notifies during a long read before its transport timeout', as
   assert.ok(fire);
   fire();
   assert.equal(alerts.length, 1);
+});
+
+for (const gap of [false, true])
+  test('new binding persists and releases the old stream before reopening ' + gap, async (t) => {
+    const f = await setup(t);
+    const { process } = await f.runtime.start(f.spec, 'op');
+    await f.runtime.deliver(process, input);
+    f.state.pause(log, 'invalid_record');
+    if (gap) f.state.gap(log, 32);
+    await f.runtime.collect().catch(() => {});
+    assert.equal(f.runtime.store.get('process', process)?.recovery, 'new_binding');
+    let lost = true;
+    f.state.after = (method, res) => {
+      if (method === 'agent.events.open' && lost) {
+        lost = false;
+        return null;
+      }
+    };
+    await assert.rejects(f.runtime.retry(process));
+    await f.restart();
+    await f.runtime.retry(process);
+    const p = f.runtime.store.get('process', process)!;
+    assert.notEqual(p.log, log);
+    const attempts = f.api.requests.filter((r) => r.method === 'agent.events.open' && r.params.instance !== process);
+    assert.ok(attempts.length >= 2);
+    assert.equal(new Set(attempts.map((r) => r.params.instance)).size, 1);
+    assert.equal(attempts[0].params.start, 'process');
+    assert.equal(attempts[0].params.session_id, 'session-1');
+    assert.ok(f.api.requests.findIndex((r) => r.method === 'agent.events.close') < f.api.requests.indexOf(attempts[0]));
+    assert.equal(f.runtime.store.read().filter((r) => r.type === 'journal' && r.status === 'gap').length, 1);
+    assert.deepEqual(
+      f.runtime.store
+        .read()
+        .filter((e) => e.type === 'turn.ended')
+        .map((e) => [e.reason, e.deliveries]),
+      [['unconfirmed', ['one']]],
+    );
+    assert.deepEqual(await f.runtime.deliver(process, { ...input, id: 'next' }), { delivered: true });
+    await f.runtime.detach(process);
+    assert.equal(
+      f.api.requests.filter((r) => r.method === 'agent.events.close').at(-1)?.params.instance,
+      attempts[0].params.instance,
+    );
+  });
+test('permanent replacement rejection stops reopening but observes disappearance', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start(f.spec, 'op');
+  await f.runtime.deliver(process, input);
+  f.state.pause(log, 'file_truncated');
+  await f.runtime.collect().catch(() => {});
+  f.state.before = (m) => (m === 'agent.events.open' ? { error: { code: 'history_conflict' } } : undefined);
+  await assert.rejects(f.runtime.retry(process));
+  await assert.rejects(f.runtime.retry(process));
+  assert.equal(f.state.agents[0].remote_answers, false);
+  assert.equal(f.runtime.store.read().filter((e) => e.type === 'journal' && e.reason === 'history_conflict').length, 1);
+  f.state.agents.length = 0;
+  await f.runtime.retry(process);
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((e) => e.type === 'exited')
+      .map((e) => e.deliveries),
+    [['one']],
+  );
+});
+test('legacy exit null prompt_ids never claims queued text', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start(f.spec, 'op');
+  await f.runtime.deliver(process, input);
+  f.state.pages.set(log, [reply(1), fact(2, { type: 'exited', drain_complete: true, prompt_ids: null })]);
+  await f.runtime.collect();
+  assert.equal(f.state.acks.get(log), 2);
+  assert.deepEqual(f.runtime.store.read().at(-1)?.deliveries, ['one']);
+  assert.equal(
+    f.runtime.store.read().some((e) => e.type === 'reply.attributed'),
+    false,
+  );
 });

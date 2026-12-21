@@ -95,7 +95,8 @@ export type SessionEventBody =
   | ToolEvent
   | { type: 'request.opened'; request: AgentRequest }
   | { type: 'request.closed'; request: string; how: 'answered' | 'withdrawn' }
-  | { type: 'stuck'; reason: StuckReason }
+  | { type: 'journal.rebound'; reason: string }
+  | { type: 'stuck'; reason: StuckReason; journalReason?: string }
   | {
       type: 'turn.ended';
       inputs: string[];

@@ -53,6 +53,11 @@ export type Registration = {
   // A local verification failure (paused) instead requires an explicit retry.
   streamPause?: string;
   recovery?: string;
+  // A replacement log belongs to the same process. Keep the old log and
+  // cursor until its final ack, including across a lost close response.
+  instance?: string;
+  retired?: boolean;
+  replacement?: { instance: string; reason: string };
   unverified?: boolean;
   // Save the exact outer request ID before typing. An uncertain reply can
   // still be attributed by the durable native boundary after a restart.

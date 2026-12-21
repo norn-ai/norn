@@ -79,6 +79,8 @@ export class TopicEvents {
         await topics.requestCards.closed(t, event.request);
         return topics.cot.waiting(t, t.cards.length > 0);
       case 'stuck':
+        if (event.reason === 'journal_paused' && event.journalReason)
+          return topics.notify(t, '事件流已暂停（' + event.journalReason + '），输入已保留，恢复后继续处理。');
         return this.#stuck(t, event.reason);
       case 'turn.ended': {
         await topics.cot.done(t);
@@ -109,6 +111,13 @@ export class TopicEvents {
         return this.#failed(t, event.inputs, event.reason);
       case 'ended':
         return this.#store.links.reportFor(t.id, { achieved: event.achieved, summary: event.summary });
+      case 'journal.rebound':
+        return topics.notify(
+          t,
+          event.reason === 'binding_changed'
+            ? '对话在终端里被清空或切换了。已在原终端继续，切换期间的记录可能不完整。'
+            : '已在原终端重新连接 Agent。事件记录有缺口，部分回复可能未显示。',
+        );
       case 'resume.failed':
         return topics.notify(t, resumeFailedLine);
       case 'renewed':

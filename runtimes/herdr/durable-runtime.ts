@@ -17,7 +17,7 @@ import type {
 } from '../../machines/agent-runtime.ts';
 import { RuntimeStore } from './runtime-store.ts';
 import type { Scope, Registration } from './runtime-store.ts';
-import { bindSession, commitPage, exit, opened, outstanding, streamFault, withdraw } from './journal.ts';
+import { bindSession, commitPage, exit, finishRetired, opened, outstanding, streamFault, withdraw } from './journal.ts';
 import { askHerdr, herdrSocket } from './relay.ts';
 import { launchArgs } from './launch.ts';
 import { listedAgents, request } from './mapping.ts';
@@ -62,10 +62,9 @@ export function callerSession(env: NodeJS.ProcessEnv, session: string, optional 
 }
 const failure = (code: RuntimeErrorCode, message: string) => Object.assign(Error(message), { code });
 const unreachable = (message: string) => failure('runtime_unreachable', message);
+const sameTerminal = (p: Registration, a: Agent) => a.terminal_id === p.terminal && a.agent === p.kind;
 const same = (p: Registration, a: Agent) =>
-  a.terminal_id === p.terminal &&
-  a.agent === p.kind &&
-  (!p.session || !a.agent_session?.value || a.agent_session.value === p.session);
+  sameTerminal(p, a) && (!p.session || !a.agent_session?.value || a.agent_session.value === p.session);
 const transient = (e: Error & { code?: string }) => e.code === 'runtime_unreachable' || e.code === 'timed_out';
 
 // The journal worker encodes its recovery class in error.message. Only
@@ -162,7 +161,7 @@ export class DurableRuntime implements AgentRuntime {
     if (this.#stopped || this.store.failed || this.#options.automatic === false) return;
     const active = new Set<string>();
     for (const p of this.store.records()) {
-      if (p.paused && !p.closePending) continue;
+      if (p.paused && !p.closePending && !p.replacement) continue;
       active.add(p.process);
       if (this.#readers.has(p.process)) continue;
       const controller = new AbortController();
@@ -177,6 +176,20 @@ export class DurableRuntime implements AgentRuntime {
   }
   async #listen(previous: Registration, signal: AbortSignal) {
     try {
+      if ((previous.replacement || previous.retired) && !previous.cleanup) {
+        await delay(backoff, undefined, { signal, ref: false });
+        await this.#run(async () => {
+          const p = this.#record(previous.process);
+          if (
+            !signal.aborted &&
+            p.state === 'live' &&
+            !p.cleanup &&
+            (p.replacement || p.retired || p.recovery === 'new_binding')
+          )
+            await this.#replaceStream(p);
+        });
+        return;
+      }
       if (previous.unverified) {
         await delay(backoff, undefined, { signal, ref: false });
         if (!signal.aborted)
@@ -213,7 +226,7 @@ export class DurableRuntime implements AgentRuntime {
                 log_id: previous.log,
                 reader: this.store.stream,
                 after_seq: previous.position,
-                wait_ms: journalWaitMs,
+                wait_ms: previous.recovery === 'new_binding' ? backoff : journalWaitMs,
                 wait_while_paused: previous.streamPause,
               },
               signal,
@@ -241,6 +254,15 @@ export class DurableRuntime implements AgentRuntime {
           }
         }
         await this.#drain(p, response, true);
+        if (
+          p.state === 'live' &&
+          !p.cleanup &&
+          (p.retired ||
+            (previous.recovery === 'new_binding' &&
+              p.recovery === 'new_binding' &&
+              previous.streamPause === p.streamPause))
+        )
+          return this.#replaceStream(p);
         if (!p.ending && this.#health) await this.#verifyHandoff(p, this.#health.server);
       });
     } catch {
@@ -536,10 +558,10 @@ export class DurableRuntime implements AgentRuntime {
   async #open(p: Registration) {
     const stream = await this.#stream('agent.events.open', {
       target: p.terminal,
-      instance: p.process,
+      instance: p.instance ?? p.process,
       session_id: p.session,
       reader: this.store.stream,
-      start: p.name ? 'process' : 'takeover',
+      start: p.name || p.instance ? 'process' : 'takeover',
     });
     const b = stream.binding;
     // Herdr advances the epoch after verifying the resumed owner and file.
@@ -564,8 +586,8 @@ export class DurableRuntime implements AgentRuntime {
         ? b.session !== p.session
         : b.session !== undefined && (typeof b.session !== 'string' || !b.session)) ||
       b.cli !== p.kind ||
-      b.start !== (p.name ? 'process' : 'takeover') ||
-      stream.instance !== p.process ||
+      b.start !== (p.name || p.instance ? 'process' : 'takeover') ||
+      stream.instance !== (p.instance ?? p.process) ||
       typeof stream.log_id !== 'string' ||
       !stream.log_id ||
       (p.log && (p.log !== stream.log_id || !isDeepStrictEqual(expected, b))) ||
@@ -620,7 +642,7 @@ export class DurableRuntime implements AgentRuntime {
           p.ack = p.position;
           this.#save(p);
         }
-        if (p.state === 'exited') return;
+        if (p.state === 'exited' || p.retired) return;
         if (blocked) throw Error(blocked);
         if (!more) break;
         if (first instanceof Error) throw first;
@@ -639,6 +661,11 @@ export class DurableRuntime implements AgentRuntime {
             : [];
         more = commitPage(this.store, p, page, waiting);
         if (!more && p.state === 'live') {
+          if (
+            p.retired ||
+            (p.recovery === 'new_binding' && page.through === page.last_seq && page.paused !== 'history_conflict')
+          )
+            continue;
           if (page.paused === 'history_conflict') blocked = 'history_conflict';
           else if (page.gap_from_byte != null) blocked = 'journal_gap';
           else if (!p.unverified && p.ending && page.through === page.after_seq && Date.now() - p.ending >= exitWait) {
@@ -748,6 +775,7 @@ export class DurableRuntime implements AgentRuntime {
       for (const p of records) {
         try {
           if (p.state === 'cleanup' || (p.state === 'live' && p.cleanup && !p.ending)) await this.#cleanup(p);
+          else if (p.replacement || p.retired) await this.#replaceStream(p);
           else if (p.paused) continue;
           else if (p.state === 'live' || p.state === 'exited') {
             if (health && !health.bootstrap && p.state === 'live') {
@@ -767,9 +795,80 @@ export class DurableRuntime implements AgentRuntime {
       if (error && !recovering) throw unreachable(error.message);
     });
   }
+  // The process ID remains stable for the control plane. Only the journal
+  // instance changes. Persist its nonce before close/open so either response
+  // can be lost without creating a second registration.
+  async #replaceStream(p: Registration) {
+    const a = (await this.#snapshot()).agents.find((a) => sameTerminal(p, a));
+    if (!a) {
+      if (p.position > p.ack && !p.paused) await this.#drain(p, undefined, true);
+      if (p.state !== 'live') return;
+      this.store.tx(() => {
+        exit(this.store, p, 'gone');
+        this.store.save(p);
+      });
+      return;
+    }
+    p.ref = a.pane_id;
+    if (p.paused) throw unreachable(p.paused);
+    const reason = p.streamPause ?? 'binding_changed';
+    const change = (p.replacement ??= { instance: randomUUID(), reason });
+    this.#save(p);
+    try {
+      if (a.remote_answers) await this.#control(p, 'pane.set_remote_answers', { pane_id: a.pane_id, enabled: false });
+      await this.#seal(p);
+      await this.#drain(p, undefined, true);
+      if (p.state !== 'live') return;
+      if (!p.retired) throw unreachable('pending journal close');
+      if (!a.agent_session?.value) throw Error('session_required');
+      const next: Registration = {
+        ...p,
+        session: a.agent_session.value,
+        instance: change.instance,
+        log: undefined,
+        binding: undefined,
+        position: 0,
+        ack: 0,
+        streamPause: undefined,
+        recovery: undefined,
+        unverified: undefined,
+        retired: undefined,
+        replacement: undefined,
+        awaitingIdle: undefined,
+      };
+      await this.#open(next);
+      if (!isRecord(p.binding) || !isRecord(next.binding)) throw Error('invalid_binding');
+      const old = p.binding,
+        current = next.binding;
+      if (['pid', 'start_ticks', 'boot', 'child', 'born'].some((key) => current[key] !== old[key])) {
+        await this.#seal(next);
+        this.store.tx(() => {
+          exit(this.store, p, 'gone');
+          this.store.save(p);
+        });
+        return;
+      }
+      await this.#enableAnswers(next);
+      this.store.tx(() => {
+        finishRetired(this.store, next);
+        if (next.session !== p.session) this.store.append(next, { type: 'resume', resume: next.session! });
+        this.store.append(next, { type: 'journal', status: 'gap', reason: change.reason, recovery: 'new_binding' });
+        this.store.append(next, { type: 'journal', status: 'resumed', reason: change.reason });
+        this.store.save(next);
+      });
+      this.#verified.delete(p.process);
+      this.#readers.get(p.process)?.abort();
+      Object.assign(p, next);
+    } catch (e) {
+      if (this.store.failed || transient(e)) throw e;
+      this.#pause(this.#record(p.process), diagnostic(e.refusal ?? e.message));
+    }
+  }
   retry(process: string) {
     return this.#run(async () => {
       const p = this.#record(process);
+      if (p.state === 'live' && !p.cleanup && (p.replacement || p.retired || p.recovery === 'new_binding'))
+        return this.#replaceStream(p);
       if (!p.paused) {
         if (p.state !== 'live') return;
         await this.#drain(p, undefined, true);
@@ -1070,13 +1169,18 @@ export class DurableRuntime implements AgentRuntime {
     }
     await this.#drain(p, first, true);
   }
-  async #closeStream(p: Registration) {
+  async #seal(p: Registration) {
     const method = 'agent.events.close';
     if (!p.log) throw unreachable(method);
-    const result = await this.#stream(method, { log_id: p.log, instance: p.process }).catch((e) => {
+    const result = await this.#stream(method, { log_id: p.log, instance: p.instance ?? p.process }).catch((e) => {
+      if (p.replacement && e.refusal) throw e;
       throw unreachable(e.refusal ? method + ' ' + diagnostic(e.refusal) : method);
     });
-    if (result.log_id !== p.log || result.instance !== p.process || result.closed !== true) throw unreachable(method);
+    if (result.log_id !== p.log || result.instance !== (p.instance ?? p.process) || result.closed !== true)
+      throw unreachable(method);
+  }
+  async #closeStream(p: Registration) {
+    await this.#seal(p);
     if (p.closePending === 'gap') {
       this.#exitWithGap(p);
       return;
@@ -1161,6 +1265,15 @@ export class DurableRuntime implements AgentRuntime {
     }
     if (p.state === 'failed') return;
     if (p.state === 'live') {
+      if (p.retired || p.replacement) {
+        p.cleanup = how;
+        this.#save(p);
+        const a = (await this.#snapshot()).agents.find((a) => sameTerminal(p, a));
+        if (a?.remote_answers)
+          await this.#control(p, 'pane.set_remote_answers', { pane_id: a.pane_id, enabled: false });
+        await this.#seal(p);
+        return this.#exitWithGap(p);
+      }
       if (!p.paused && !p.ending) {
         try {
           await this.#drain(p, undefined, how === 'detached');
@@ -1202,6 +1315,7 @@ export class DurableRuntime implements AgentRuntime {
     if (p.state !== 'live' || p.cleanup || p.ending) return;
     await this.#drain(p);
     if (p.state !== 'live') return;
+    if (p.retired || p.replacement) throw unreachable('binding_changed');
     return this.#verify(p);
   }
   deliver(process: string, input: Input, options?: { intoRunningTurn?: boolean }): Promise<DeliverResult> {
