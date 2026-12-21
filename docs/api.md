@@ -433,7 +433,7 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 | `POST /api/topics/open` | `topics/api-topics.ts` 的 `ApiTopics`，经 `Platforms.send`、`addBinding`、`Topics.begin`；`prompt` 的长度上限是 `feishu/platform.ts` 的 `promptLimit`。 |
 | `POST /api/bindings/add`、`POST /api/schedules/add` | `server/api-setup.ts` 的 `ApiSetup`，复用 `normalizeBinding`、`addBinding` 和 `Schedules.add`。 |
 | `GET /api/topics/context`、`POST /api/topics/digest` | `topics/api-digests.ts` 的 `ApiDigests`，交付用 `Topics.tell`（常驻 Agent 用 `ResidentSessions.tell`）。 |
-| `POST /api/runs`、`GET /api/runs…` | `topics/api-runs.ts` 的 `ApiRuns`，记录存取是 `topics/api-run-records.ts`。启动参数和临时工作目录由 `capabilities/agent-spec.ts` 的 `AgentSpecs` 准备，起 Agent、交提示、跟随一轮由会话层的 `sessions/sessions.ts`（`Sessions`）做，它下面是 `machines/polled-runtime.ts` 的 `PolledRuntimes`，每次轮询由 `server/server.ts` 的 `refresh` 交给 `PolledRuntimes.observe`（见 [会话层](sessions.md)）。 |
+| `POST /api/runs`、`GET /api/runs…` | `topics/api-runs.ts` 的 `ApiRuns`，记录存取是 `topics/api-run-records.ts`。启动参数和临时工作目录由 `capabilities/agent-spec.ts` 的 `AgentSpecs` 准备，起 Agent、交提示、跟随一轮由会话层的 `sessions/sessions.ts`（`Sessions`）做，会话层通过 `machines/machine-runtime.ts` 的代理按游标读取机器事件流（见 [会话层](sessions.md)）。 |
 | `GET /api/state` 的 `asks`、`GET /api/asks/detail` | `asks/asks.ts` 的 `Asks.view` 和 `Asks.transcriptOf`，`server/server.ts` 的 `askDetail`；读对话用 `topics/topic-detail.ts` 的 `TopicDetail.readTranscript`，字段的类型是 `server/console-state.ts` 的 `ConsoleAsk` 和 `ConsoleAskDetail`。 |
 | `POST /api/resident/notice` | `topics/api-resident.ts` 的 `ApiResident`，目标是唯一一个开启了常驻 Agent 的启用绑定（`topics/resident.ts` 的 `hasResident`），交给会话用 `ResidentSessions.notice`（`topics/resident-sessions.ts`）。 |
 

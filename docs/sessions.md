@@ -16,7 +16,7 @@
 
 `Sessions.open` 启动 Agent，Agent 就绪后才返回；没能启动就报 `start_failed`（机器不在线报 `machine_offline`），不留下会话。上层可以指定会话 ID（`open(参数, { id })`）：有的上层要在 Agent 就绪之前就把 ID 交出去，之后用这个 ID 找回会话。这个 ID 已经有会话在用时报 `invalid_params`，不启动 Agent，什么都不改；同一个 ID 的两次 `open` 同时进行时，后完成的那次报 `invalid_params`，关掉它启动的 Agent，接管的 Agent 则只放开（运行时的 `detach`），不关：那是有人在终端里用着的 Agent。没能启动的会话不留下，它的 ID 可以再用。
 
-启动参数带着要接着的对话（`resume`，例如话题在会话结束以后重新打开时）时，会话记下它在接着哪个对话，但不把请求里的对话当成会话的对话：运行时的 `started` 事件说 Agent 确实接着这个对话启动了，会话的对话才是它。运行时启动了 Agent 却没有接着这个对话（`started` 不带 `resume`，例如机器上有一个活着的 Agent 正在这个对话上，见下面「运行时：从轮询推出事件」），或者接着它启动失败、换了一个新对话再启动（和会话里重新启动 Agent 一样，见下面「进程退出不等于会话结束」）时，会话报 `resume.failed`，`conversation` 是没能接着的那个对话；在 Agent 报上新的对话 ID 之前，会话没有对话。会话记下的启动参数不带 `resume`，之后跟着 Agent 报上来的对话 ID，所以以后重新启动或者 `renew` 都不会回到当初接着的那个对话。
+启动参数带着要接着的对话（`resume`，例如话题在会话结束以后重新打开时）时，会话记下它在接着哪个对话，但不把请求里的对话当成会话的对话：运行时的 `started` 事件说 Agent 确实接着这个对话启动了，会话的对话才是它。运行时启动了 Agent 却没有接着这个对话（`started` 不带 `resume`，例如机器上有一个活着的 Agent 正在这个对话上），或者接着它启动失败、换了一个新对话再启动（和会话里重新启动 Agent 一样，见下面「进程退出不等于会话结束」）时，会话报 `resume.failed`，`conversation` 是没能接着的那个对话；在 Agent 报上新的对话 ID 之前，会话没有对话。会话记下的启动参数不带 `resume`，之后跟着 Agent 报上来的对话 ID，所以以后重新启动或者 `renew` 都不会回到当初接着的那个对话。
 
 `open(参数, { consumers })` 让 `consumers` 里的每个消费方（`{ consumer, types }`，和 `subscribe` 的参数一样）在记下会话的同一个事务里订阅它，所以它们从会话的第一个事件起都收得到，包括开会话时就报的 `resume.failed`；`open` 返回之后再 `subscribe` 会错过这些事件。消费方会话不在或者已经结束时，和 `subscribe` 一样报 `session_not_found` 或 `closed`，不启动 Agent；Agent 启动期间消费方会话结束了的，不订阅它，会话照常打开。
 
@@ -70,7 +70,7 @@ Agent 空闲时（没有在处理的一轮，也没有在等的请求），排�
 | `reply` | 正在处理的这一轮的输入。在终端里打字开始的一轮没有输入，它的回复不交给谁。 |
 | `turn.ended` | 它的 `inputs`。 |
 | `failed`（任何原因） | 它的 `inputs`。 |
-| `stuck`（`terminal` 或 `machine_offline`） | 所有还没有结果的输入（排着的、正在交的、在这一轮里的）。 |
+| `stuck`（`terminal`、`machine_offline`、`runtime_unreachable`、`kind_unavailable`、`journal_paused` 或 `journal_gap`） | 所有还没有结果的输入（排着的、正在交的、在这一轮里的）。 |
 | `request.opened` | 所有还没有结果的输入。 |
 
 `turn.started`、`request.closed`、`ended`、`suspended` 和 `closed` 不是一条输入的结果，不交。会话的每个事件都经过同一个地方记下来，交给消费方也在那里、在同一个事务里做，所以以后会话层加了新的结果，也会交给消费方，不用另外列。一个事件涉及同一个消费方的几条输入时只交一次；涉及几个消费方时每个各交一次。`stuck` 每次只报一次，`request.opened` 每个请求只报一次，所以消费方也只收到一次。
@@ -110,6 +110,10 @@ Agent 空闲时（没有在处理的一轮，也没有在等的请求），排�
 | `failed` | `[Bridge] 会话「<标题>」（ID <会话 ID>）没能处理交给它的输入：<原因>。` 原因：`exited` 是「Agent 在这一轮中途退出了」，`closed` 是「会话已经结束」，`start_failed` 是「Agent 没能启动」（上层调用 `handoffText` 时给了细节，就在后面加括号写上），`not_delivered` 是「不确定 Agent 有没有收到，没有再交一遍」，`withdrawn` 是「还没交给 Agent 就被收回了」。 |
 | `stuck`，`terminal` | `[Bridge] 会话「<标题>」（ID <会话 ID>）停在终端里的确认上，在等人到终端里处理。` |
 | `stuck`，`machine_offline` | `[Bridge] 会话「<标题>」（ID <会话 ID>）所在的机器暂时无法连接，恢复后会继续跟进，无需重发。` |
+| `stuck`，`journal_gap` | `[Bridge] 会话「<标题>」（ID <会话 ID>）的事件流有缺口，输入等待恢复。` |
+| `stuck`，`journal_paused` | `[Bridge] 会话「<标题>」（ID <会话 ID>）的事件流已暂停，输入等待恢复。` |
+| `stuck`，`kind_unavailable` | `[Bridge] 会话「<标题>」（ID <会话 ID>）的 Agent 集成暂时不可用，输入等待恢复。` |
+| `stuck`，`runtime_unreachable` | `[Bridge] 会话「<标题>」（ID <会话 ID>）所在机器的运行时暂时不可用，恢复后会继续跟进，无需重发。` |
 | `stuck`，`start_failed` | `[Bridge] 会话「<标题>」（ID <会话 ID>）的 Agent 没能启动，交给它的输入在等它下一次启动。` |
 | `request.opened` | `[Bridge] 会话「<标题>」（ID <会话 ID>）在等一个权限请求的回答：<工具名>。` 或 `……在等一个提问的回答：<第一个问题>。` |
 | `ended` | `[Bridge] 会话「<标题>」（ID <会话 ID>）报告了结果：已完成。<summary>` 或 `……报告了结果：已放弃。<summary>`。只有订阅了这类事件的会话收到，它不是一条输入的结果。 |
