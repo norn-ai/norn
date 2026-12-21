@@ -1,0 +1,194 @@
+import { fakeHerdrApi } from './fake-herdr-api.ts';
+import { herdrSocket } from './relay.ts';
+
+const base = {
+  ownership: true,
+  owner_evidence: 'writer',
+  public_messages: true,
+  format: 'record',
+  identity: ['id'],
+  progress: true,
+  failures: [],
+  answerable: [],
+};
+export const progress = {
+  ...base,
+  mode: 'interactive',
+  final: false,
+  complete: false,
+  complete_paused: 'status_evidence_and_transcript_drain_pending',
+  tools: false,
+  cancel: false,
+};
+// This fixture is provisional until the interactive integrations publish their declaration.
+export const statusSettlement = {
+  ...base,
+  mode: 'interactive',
+  final: 'source_id',
+  complete: 'status_and_transcript_drain',
+  tools: false,
+  cancel: false,
+};
+export function capabilities() {
+  return {
+    server_instance: 'a',
+    generation: 2,
+    log_id: 'journal',
+    journal: { journal_id: 'journal', error: null, streams: [] },
+    ready: true,
+    replay_range: null,
+    registered: [],
+    active: [],
+    retiring: [],
+    durable_accept: true,
+    continuous_replay: true,
+    ack: true,
+    handoff: true,
+    integrations: {
+      codex: {
+        ...base,
+        complete: 'task_complete',
+        final: 'final_answer',
+        cancel: 'turn_aborted',
+        tools: 'CommandExecution',
+      },
+      claude: statusSettlement,
+      agy: progress,
+    },
+  };
+}
+
+export function agent(n: number, name = 'manual') {
+  return {
+    agent: 'codex',
+    name,
+    pane_id: 'w' + n + ':p1',
+    terminal_id: 'term' + n,
+    workspace_id: 'w' + n,
+    tab_id: 'tab',
+    cwd: '/example',
+    agent_status: 'idle',
+    agent_session: { value: 'session-' + n },
+    remote_answers: false,
+  };
+}
+export function fact(seq: number, event: Record<string, unknown>, session = 'session-1') {
+  return {
+    seq,
+    source_id: ['file', 'codex', session, event.type, 'turn', event.id ?? null, null],
+    event: { source: 'codex', turn_id: 'turn', inputs: ['native'], ...event },
+  };
+}
+export const reply = (seq: number, id = 'message') =>
+  fact(seq, { type: 'reply', id, phase: 'progress', text: 'hello' });
+export const end = (seq: number) =>
+  fact(seq, { type: 'turn.ended', reason: 'completed', evidence: 'task_complete', final: reply(1).source_id });
+type Json = any;
+export async function journalServer(env: NodeJS.ProcessEnv) {
+  const state = {
+    info: capabilities(),
+    agents: [] as ReturnType<typeof agent>[],
+    inputs: [] as string[],
+    closed: [] as string[],
+    pages: new Map<string, Json[]>(),
+    acks: new Map<string, number>(),
+    bindings: new Map<string, Json>(),
+    requests: [] as Json[],
+    before: (_method: string, _params: Json): Json => undefined,
+    after: (_method: string, _result: Json): Json => undefined,
+  };
+  function answer(method: string, p: Json) {
+    const a = state.agents.find((a) => a.pane_id === (p.pane_id ?? p.target));
+    const stream = (stream: object) => ({ result: { type: 'agent_events', stream } });
+    const log = p.log_id;
+    const events = state.pages.get(log) ?? [];
+    const ack = state.acks.get(log) ?? 0;
+    switch (method) {
+      case 'agent.events.info':
+        return { result: { type: 'agent_events_info', info: state.info } };
+      case 'session.snapshot':
+        return {
+          result: { type: 'session_snapshot', snapshot: { agents: state.agents, panes: [], tabs: [], workspaces: [] } },
+        };
+      case 'agent.start_in_new_workspace': {
+        const started = { ...agent(state.agents.length + 1, p.name), agent: p.kind };
+        state.agents.push(started);
+        return { result: { type: 'agent_started', agent: started } };
+      }
+      case 'pane.set_remote_answers':
+        a!.remote_answers = p.enabled;
+        break;
+      case 'pane.close':
+        state.closed.push(a!.terminal_id);
+        state.agents.splice(state.agents.indexOf(a!), 1);
+        break;
+      case 'agent.prompt':
+        state.inputs.push(p.text);
+        return { result: { type: 'agent_prompted', agent: a } };
+      case 'agent.requests':
+        return { result: { type: 'agent_requests', requests: state.requests } };
+      case 'agent.answer':
+        state.requests = [];
+        return { result: { type: 'agent_request_answered' } };
+      case 'agent.send_keys':
+        break;
+      case 'agent.events.open': {
+        const existing = state.bindings.get(p.instance);
+        if (existing && existing.terminal !== a?.terminal_id) return { error: { code: 'instance_conflict' } };
+        const id = 'log-' + a!.terminal_id;
+        const binding = {
+          cli: a!.agent,
+          session: p.session_id,
+          start: p.start,
+          pid: 42,
+          start_ticks: 3,
+          epoch: 1,
+          boot: 'boot',
+          child: 2,
+          born: 1,
+        };
+        state.bindings.set(p.instance, { terminal: a!.terminal_id, binding });
+        return stream({
+          log_id: id,
+          binding,
+          instance: p.instance,
+          ack: state.acks.get(id) ?? 0,
+          floor: 0,
+          last_seq: state.pages.get(id)?.length ?? 0,
+        });
+      }
+      case 'agent.events': {
+        const page = events.slice(p.after_seq, p.after_seq + 64);
+        return stream({
+          log_id: log,
+          ack,
+          floor: 0,
+          after_seq: p.after_seq,
+          through: p.after_seq + page.length,
+          last_seq: events.length,
+          events: page,
+          paused: null,
+          gap_from_byte: null,
+        });
+      }
+      case 'agent.ack':
+        state.acks.set(log, p.through);
+        return stream({ log_id: log, ack: p.through, floor: 0 });
+      case 'agent.events.retire_reader':
+        return { error: { code: 'last_reader' } };
+      default:
+        throw Error(method);
+    }
+    return { result: { type: 'ok' } };
+  }
+  const api = await fakeHerdrApi(herdrSocket('default', env), {
+    answer: ({ method, params }) => {
+      const forced = state.before(method, params);
+      if (forced !== undefined) return forced;
+      const result = answer(method, params);
+      const changed = state.after(method, result);
+      return changed === undefined ? result : changed;
+    },
+  });
+  return { state, api };
+}

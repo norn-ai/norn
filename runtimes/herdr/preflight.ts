@@ -41,7 +41,15 @@ function integrationStatus(info: Record<string, unknown>, kind: Kind) {
   if (item.progress !== true && !evidence(item.progress)) missing.push('progress');
   const progressOnly = progressMode(kind, item);
   if (!progressOnly) {
-    for (const key of terminalEvidence) if (!evidence(item[key])) missing.push(key);
+    const statusSettlement =
+      kind !== 'codex' &&
+      item.mode === 'interactive' &&
+      item.complete === 'status_and_transcript_drain' &&
+      item.final === 'source_id';
+    for (const key of terminalEvidence) {
+      if (statusSettlement && (key === 'tools' || key === 'cancel') && item[key] === false) continue;
+      if (!evidence(item[key])) missing.push(key);
+    }
     if (item.complete_paused) missing.push(String(item.complete_paused));
   }
   if (!Array.isArray(item.answerable) || !item.answerable.every(named)) missing.push('answerable');
