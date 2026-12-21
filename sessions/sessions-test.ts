@@ -62,6 +62,9 @@ function sessionFixture() {
       sessions = make();
     },
     settle: () => sessions.settled(),
+    fireTimers() {
+      for (const end of underWay.splice(0)) end();
+    },
     async endWaits() {
       await sessions.settled();
       for (const end of underWay.splice(0)) end();
@@ -3090,4 +3093,95 @@ test('delayed attribution remembers a reader that unsubscribed after seeing the 
   endTurn(f, 'p1');
   await f.settle();
   assert.deepEqual(await replies(), ['once']);
+});
+
+for (const how of ['release', 'close'] as const) {
+  test('drain pending attribution before ' + how + ' even when the exit follows the RPC', async (t) => {
+    const f = await consumerFixture();
+    t.after(f.close);
+    const r = f.runtime;
+    await toConsumer(f, 'ask');
+    await f.settle();
+    const delivery = r.turnInput('p1')!;
+    r.emit('p1', { type: 'reply', text: 'before', phase: 'progress', attributionPending: true });
+    await f.settle();
+    const { cursor, turnId } = r.log.at(-1)!;
+    let invoked = false;
+    r[how === 'release' ? 'detach' : 'close'] = async (p) => {
+      assert.equal(p, 'p1');
+      invoked = true;
+    };
+    const closing = f.sessions().close(f.source, how);
+    await until(() => invoked);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.notEqual((await f.sessions().get(f.source)).status, 'closed');
+    await assert.rejects(f.sessions().send(f.source, { id: 'late', text: 'late' }), { code: 'closed' });
+    r.emit('p1', { type: 'reply.attributed', turnId, replyCursor: cursor, deliveries: [delivery] });
+    r.emit('p1', { type: 'reply', phase: 'progress', text: 'tail', deliveries: [delivery] });
+    r.exit('p1', how === 'release' ? 'detached' : 'closed');
+    await closing;
+    await f.settle();
+    const messages = (await f.handed()).join('\n');
+    assert.match(messages, /before[\s\S]*tail[\s\S]*会话/);
+    assert.equal(messages.match(/before/g)?.length, 1);
+    assert.ok(!messages.includes('部分回复'));
+    const events = await f.events('run');
+    assert.deepEqual(
+      events.slice(-4).map((e) => e.type),
+      ['reply', 'reply', 'failed', 'closed'],
+    );
+    assert.deepEqual(outcomes(events), [['i1', 'failed: closed']]);
+    assert.equal((await f.sessions().get(f.source)).status, 'closed');
+  });
+}
+
+test('release bounds a hanging detach and warns the asker without attributing the pending text', async (t) => {
+  const f = await consumerFixture();
+  t.after(f.close);
+  await toConsumer(f, 'ask');
+  await f.settle();
+  f.runtime.emit('p1', { type: 'reply', phase: 'progress', text: 'secret', attributionPending: true });
+  await f.settle();
+  f.runtime.detach = () => new Promise(() => {});
+  const closing = f.sessions().close(f.source, 'release');
+  await until(() => f.waits.length === 1);
+  f.fireTimers();
+  await closing;
+  await f.settle();
+  const text = (await f.handed()).join('\n');
+  assert.match(text, /部分回复可能只显示在话题里/);
+  assert.ok(!text.includes('secret'));
+  assert.equal((await f.sessions().get(f.source)).status, 'closed');
+  assert.deepEqual(outcomes(await f.events('run')), [['i1', 'failed: closed']]);
+});
+
+test('release intent and pending replies survive restart while waiting for detach', async (t) => {
+  const f = sessionFixture();
+  t.after(f.close);
+  const id = await opened(f);
+  const r = f.runtime;
+  await f.sessions().send(id, { id: 'q', text: 'q' }, { replyTo: { external: 'asker' } });
+  await f.settle();
+  r.emit('p1', { type: 'reply', phase: 'progress', text: 'before', attributionPending: true });
+  await f.settle();
+  const { cursor, turnId } = r.log.at(-1)!;
+  let called = false;
+  r.detach = async () => {
+    called = true;
+  };
+  const closing = f.sessions().close(id, 'release');
+  await until(() => called);
+  await f.restart(() => {
+    r.emit('p1', { type: 'reply.attributed', turnId, replyCursor: cursor, deliveries: [r.turnInput('p1')!] });
+    r.exit('p1', 'detached');
+  });
+  await closing;
+  await f.settle();
+  const events = await f.events('asker');
+  assert.deepEqual(
+    events.map((e) => e.type),
+    ['reply', 'failed'],
+  );
+  assert.deepEqual(outcomes(events), [['q', 'failed: closed']]);
+  assert.equal((await f.sessions().get(id)).status, 'closed');
 });

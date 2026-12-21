@@ -289,7 +289,8 @@ export class Sessions {
   start() {
     for (const machine of this.#store.machinesInUse()) this.#follow(machine);
     for (const s of this.#store.sessions()) {
-      if (s.closedAt === undefined) this.#schedule(s.id);
+      if (s.drainUntil !== undefined) this.#track(this.close(s.id, s.closeReason));
+      else if (s.closedAt === undefined) this.#schedule(s.id);
     }
   }
 
@@ -472,7 +473,7 @@ export class Sessions {
       throw coded('invalid_params', '接着做的输入要是输入 ID 的列表');
     const added = this.#change(() => {
       const s = this.#session(id);
-      if (s.closedAt !== undefined) throw coded('closed', `会话已经结束：${id}`);
+      if (s.closedAt !== undefined || s.drainUntil !== undefined) throw coded('closed', `会话已经结束：${id}`);
       if (this.#store.input(id, input.id)) return false;
       const continues = (options.continues ?? []).filter((earlier) => this.#store.input(id, earlier));
       const now = this.#now();
@@ -506,7 +507,7 @@ export class Sessions {
   // that ended with closed.
   async answer(id: SessionId, request: string, answer: Answer) {
     const s = this.#session(id);
-    if (s.closedAt !== undefined) throw coded('closed', `会话已经结束：${id}`);
+    if (s.closedAt !== undefined || s.drainUntil !== undefined) throw coded('closed', `会话已经结束：${id}`);
     if (!s.process) throw coded('request_not_found', `Agent 没有在等这个请求：${request}`);
     await this.#deps.runtime(s.spec.agent.machine).answer(s.process, request, answer);
   }
@@ -515,7 +516,7 @@ export class Sessions {
   // interrupt; a session that ended rejects with closed.
   async interrupt(id: SessionId) {
     const s = this.#session(id);
-    if (s.closedAt !== undefined) throw coded('closed', `会话已经结束：${id}`);
+    if (s.closedAt !== undefined || s.drainUntil !== undefined) throw coded('closed', `会话已经结束：${id}`);
     if (!s.process) return;
     await this.#deps.runtime(s.spec.agent.machine).interrupt(s.process);
     // Esc can also reach a stuck prompt between turns. Only record a successful interrupt of a running turn.
@@ -572,7 +573,7 @@ export class Sessions {
   // closed.
   #openConsumer(id: SessionId) {
     const target = this.#session(id);
-    if (target.closedAt !== undefined) throw coded('closed', `会话已经结束：${id}`);
+    if (target.closedAt !== undefined || target.drainUntil !== undefined) throw coded('closed', `会话已经结束：${id}`);
     return target;
   }
 
@@ -621,7 +622,7 @@ export class Sessions {
       throw coded('invalid_params', '交接要有 id 和 text');
     const renewing = this.#change(() => {
       const s = this.#session(id);
-      if (s.closedAt !== undefined) throw coded('closed', `会话已经结束：${id}`);
+      if (s.closedAt !== undefined || s.drainUntil !== undefined) throw coded('closed', `会话已经结束：${id}`);
       if (adopted(s)) throw coded('invalid_params', '接管的 Agent 不能换新的上下文');
       if (handoff) {
         if (this.#store.input(id, handoff.id)) return false;
@@ -655,7 +656,7 @@ export class Sessions {
     const { labels, idleExitAfter, agent } = checkedChanges(changes);
     this.#store.tx(() => {
       const s = this.#session(id);
-      if (s.closedAt !== undefined) throw coded('closed', `会话已经结束：${id}`);
+      if (s.closedAt !== undefined || s.drainUntil !== undefined) throw coded('closed', `会话已经结束：${id}`);
       if (adopted(s) && (agent || idleExitAfter !== undefined))
         throw coded('invalid_params', '接管的 Agent 不能重新启动，也不能空闲退出');
       s.spec = {
@@ -704,7 +705,7 @@ export class Sessions {
     const { achieved, summary } = report;
     this.#change(() => {
       const s = this.#session(id);
-      if (s.closedAt !== undefined) throw coded('closed', `会话已经结束：${id}`);
+      if (s.closedAt !== undefined || s.drainUntil !== undefined) throw coded('closed', `会话已经结束：${id}`);
       s.report = { achieved, summary };
       s.lastActiveAt = this.#now();
       this.#emit(s, { type: 'ended', achieved, summary });
@@ -907,7 +908,7 @@ export class Sessions {
       this.#store.opened(operation);
     }
     for (const s of this.#store.sessions()) {
-      if (s.spec.agent.machine !== machine || s.closedAt !== undefined) continue;
+      if (s.spec.agent.machine !== machine || s.closedAt !== undefined || s.drainUntil !== undefined) continue;
       if (this.#stopped || this.#heads.get(machine) !== current) return;
       if (s.operation && !s.process) await this.#startAgain(s);
       if (this.#heads.get(machine) !== current || this.#stopped) return;
@@ -948,6 +949,7 @@ export class Sessions {
     for (const machine of this.#store.machinesInUse()) this.#follow(machine);
     for (const s of this.#store.sessions()) {
       if (this.#paused.has(s.spec.agent.machine)) continue;
+      if (s.drainUntil !== undefined) continue;
       if (s.closedAt === undefined) {
         // A close of an idle agent that a stop cut short is done again before the inputs that wait, which it holds back.
         if (s.suspending || this.#idleTooLong(s)) this.#track(enqueue(this.#queues, s.id, () => this.#suspend(s.id)));
@@ -1174,7 +1176,7 @@ export class Sessions {
     const text = handoffText({ title: s.spec.title, id: s.id }, event, { brief: brief === true });
     if (text === undefined) return;
     const target = this.#store.session(consumer);
-    if (!target || target.closedAt !== undefined) {
+    if (!target || target.closedAt !== undefined || target.drainUntil !== undefined) {
       this.#log(`会话 ${s.id.slice(0, 8)} 的 ${event.type} 没有交给会话 ${consumer.slice(0, 8)}：它已经结束`, 'info');
       return;
     }
@@ -1537,6 +1539,11 @@ export class Sessions {
         break;
       }
       case 'exited': {
+        if (s.drainUntil !== undefined) {
+          delete s.process;
+          this.#closeRecord(s, s.closeReason!);
+          break;
+        }
         const suspending = s.suspending;
         this.#gone(s, event.deliveries);
         if (suspending) this.#emit(s, { type: 'suspended' });
@@ -1651,7 +1658,7 @@ export class Sessions {
     for (;;) {
       const s = this.#store.session(id);
       // A session that closes its agent, idle or to be replaced, gives nothing to it; the exit runs this again, which starts the agent again.
-      if (!s || s.closedAt !== undefined || s.suspending || s.renewing) return;
+      if (!s || s.closedAt !== undefined || s.drainUntil !== undefined || s.suspending || s.renewing) return;
       if (this.#paused.has(s.spec.agent.machine)) {
         this.#notify(s.spec.agent.machine);
         return;
@@ -2001,7 +2008,8 @@ export class Sessions {
       type: 'failed',
       inputs: inputs.map((input) => input.id),
       reason,
-      ...(reason === 'exited' && s.repliesUnattributed && { repliesUnattributed: true as const }),
+      ...((reason === 'exited' || reason === 'closed') &&
+        s.repliesUnattributed && { repliesUnattributed: true as const }),
     });
     const handoff = s.renew?.handoff;
     if (handoff && inputs.some((input) => input.id === handoff)) s.renew = { now: true };
@@ -2016,26 +2024,58 @@ export class Sessions {
   }
 
   async #closeNow(id: string, how: CloseHow) {
-    const closed = this.#change(() => {
-      const s = this.#session(id);
-      if (s.closedAt !== undefined) return undefined;
-      this.#closeRecord(s, how, how);
+    const s = this.#session(id);
+    if (s.closedAt !== undefined || this.#stopped) return;
+    if (s.drainUntil === undefined && s.process) {
+      s.closeReason = how;
+      s.drainUntil = this.#now() + 30_000;
       this.#store.saveSession(s);
-      return s;
+    }
+    // RPC completion and event replay travel independently. Only exited proves we
+    // consumed the tail. Keep the same deadline and operation across restarts.
+    if (s.drainUntil !== undefined && s.drainUntil > this.#now()) {
+      const timer = new AbortController();
+      const { signal } = timer;
+      const waitForExit = async () => {
+        while (!this.#stopped && !signal.aborted && this.#session(id).drainUntil !== undefined)
+          await this.#changed(signal);
+      };
+      const exit = waitForExit();
+      const request = async () => {
+        while (!signal.aborted && !this.#stopped) {
+          if (await this.#closeProcess(id)) return exit;
+          if (signal.aborted || this.#stopped) return;
+          const x = this.#session(id);
+          if (!x.process || !x.replies?.some((r) => r.pending)) return;
+          await sleep(1000, signal);
+        }
+      };
+      try {
+        await Promise.race([request(), exit, (this.#deps.sleep ?? sleep)(s.drainUntil - this.#now(), signal)]);
+      } finally {
+        timer.abort();
+      }
+    }
+    if (this.#stopped) return;
+    this.#change(() => {
+      const x = this.#session(id);
+      if (x.closedAt !== undefined) return;
+      this.#closeRecord(x, x.closeReason ?? how);
+      this.#store.saveSession(x);
     });
-    if (closed?.process) await this.#closeProcess(id);
   }
 
-  // Ends session s within a change, for reason: every input without an outcome fails as closed, and the session is closed. how, for a close
-  // that the layers above asked for, says what becomes of the process that the session still holds (see closeProcess).
-  #closeRecord(s: SessionRecord, reason: string, how?: CloseHow) {
+  // Ends session s within a change, for reason: every input without an outcome fails as closed, and the session is closed. closeReason controls
+  // how to dispose of a process still held after the deadline (see closeProcess).
+  #closeRecord(s: SessionRecord, reason: string) {
+    if (s.replies?.some((r) => r.pending)) s.repliesUnattributed = true;
+    delete s.drainUntil;
     this.#withdrawRequests(s);
     this.#fail(s, this.#store.inputs(s.id, ['queued', 'delivering', 'current']), 'closed');
     this.#emit(s, { type: 'closed', reason });
     // The subscriptions between sessions end with either of them; external consumers read on up to closed, the last event.
     this.#store.dropSubscriberSessions(s.id);
     s.closedAt = this.#now();
-    if (how) s.closeReason = how;
     delete s.replies;
     s.closing = Boolean(s.process);
     s.starting = false;
@@ -2051,12 +2091,14 @@ export class Sessions {
   // does not answer, as when the machine is offline, leaves it to the next tick.
   async #closeProcess(id: string) {
     const s = this.#store.session(id);
-    if (!s?.closing || !s.process) return;
+    if (!s?.process || (!s.closing && s.drainUntil === undefined)) return false;
     const runtime = this.#deps.runtime(s.spec.agent.machine);
     try {
       if (s.closeReason === 'release') await runtime.detach(s.process);
       else await runtime.close(s.process);
+      return true;
     } catch (e) {
+      if (this.#stopped) return false;
       if (e.code === 'process_not_found') {
         this.#update(id, (x) => {
           delete x.process;

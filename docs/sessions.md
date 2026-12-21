@@ -164,10 +164,12 @@ Agent 空闲时（没有在处理的一轮，也没有在等的请求），排�
 
 ## 结束会话
 
-`Sessions.close` 让 Agent 在等的请求以 `request.closed`（`withdrawn`）结束，还没有结果的输入以 `failed`（`closed`）结束，报 `closed`，然后按怎么结束处理 Agent：
+`Sessions.close` 让 Agent 在等的请求以 `request.closed`（`withdrawn`）结束，还没有结果的输入以 `failed`（`closed`）结束，报 `closed`，处理 Agent 的方式如下。
 
 - `close`（默认）：关掉 Agent。`closed` 事件的 `reason` 是 `close`。
 - `release`：放开 Agent，让它在终端里接着运行，运行时不再跟着它（运行时的 `detach`），之后它的进程报 `exited`（`detached`）。`closed` 事件的 `reason` 是 `release`。飞书话题用它：`/release` 结束接管，和解除绑定时关掉话题的会话，Agent 都留在终端里继续运行（见 [话题](topics.md)）。自动化任务运行的 Agent 用 `norn task bind` 把自己绑定到话题时，会话不关也不放开，而是换标签交给话题（见下面「交给另一个插件」）。
+
+发起关闭时会话先停止收输入，按上述方式请求运行时关掉或放开 Agent，继续读取到进程的 `exited`，把期间确认归属的回复按序补交给提问方，再结算剩余输入并结束会话。等待最多 30 秒，控制面重启沿用原期限。仍有回复归属待定时，失败说明会提醒提问方部分回复可能只显示在话题里。
 
 关掉或放开的时候运行时没有答应（例如关的时候机器不在线），会话仍然持有这个进程，每 10 秒按同样的方式再试一次，完成之前这个 Agent 仍然算这个会话的（见下面「谁持有一个 Agent」）。已经结束的会话不再收输入（`send` 报 `closed`）。
 

@@ -17,6 +17,19 @@ const continuation = 'a continuation follows the original consumer';
 const delayed = 'delayed attribution survives restart';
 const inherited = 'delayed attribution never repeats';
 const rows = [
+  check(
+    3,
+    'if (await this.#closeProcess(id)) return exit;',
+    'if (await this.#closeProcess(id)) return;',
+    'drain pending attribution before release',
+  ),
+  check(
+    3,
+    'this.#track(this.close(s.id, s.closeReason))',
+    'this.#schedule(s.id)',
+    'release intent and pending replies',
+  ),
+  check(3, "(reason === 'exited' || reason === 'closed')", "reason === 'exited'", 'release bounds a hanging detach'),
   [
     4,
     'topics/topic-events.ts',

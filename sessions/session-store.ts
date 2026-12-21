@@ -82,6 +82,8 @@ export type SessionRecord = {
   lastActiveAt: number;
   closedAt?: number;
   closeReason?: CloseHow;
+  // Keep consuming through exited up to this deadline during explicit close.
+  drainUntil?: number;
 };
 
 // An input of a session: queued while it waits, delivering while it is on its way to the agent in runtime input delivery, current in the
