@@ -5,9 +5,13 @@ import type { AgentRuntime, RuntimeEvent } from './agent-runtime.ts';
 
 export function runtimeFailure(method: string, e: Error & { code?: string; timedOut?: boolean }) {
   if (e.code === 'client_offline' || e.code === 'disconnected')
-    return Object.assign(e, { notSent: e.code === 'client_offline', code: 'machine_offline' });
+    return Object.assign(Error(e.message, { cause: e }), e, {
+      notSent: e.code === 'client_offline',
+      code: 'machine_offline',
+    });
   // A transport timeout needs reconciliation. A local uncertain write is a terminal delivery result.
-  if (e.timedOut && (!e.code || method !== 'deliver')) return Object.assign(e, { code: 'runtime_unreachable' });
+  if (e.timedOut && (!e.code || method !== 'deliver'))
+    return Object.assign(Error(e.message, { cause: e }), e, { code: 'runtime_unreachable' });
   return e;
 }
 

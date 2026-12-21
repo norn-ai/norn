@@ -531,9 +531,10 @@ test('machine proxy distinguishes transport loss from a local uncertain delivery
     ['start', { timedOut: true, code: 'timed_out' }, { code: 'runtime_unreachable' }],
     ['start', { code: 'kind_unavailable' }, { code: 'kind_unavailable' }],
   ] as const) {
+    const original = Object.freeze(Object.assign(Error('exact'), fields));
     const proxy = machineRuntime(async () => {
       calls++;
-      throw Object.assign(Error('exact'), fields);
+      throw original;
     });
     const runtime = proxy.of(machine);
     await assert.rejects(
