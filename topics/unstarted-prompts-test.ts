@@ -1,14 +1,10 @@
-// What Bridge does with a prompt whose text the agent's terminal took but that the agent never started on (see Runtime.prompt and
-// prompt_not_started): whatever it carried, an owner message, a digest, a message of another agent or what waits for the resident, it is
-// not typed in again, a person who wrote it is told that the agent did not start on it, and no COT opens for a turn that never began. The
-// first test runs the herdr runtime over a fake herdr program, which answers a prompt as herdr does (see FakeAnswer); the others use the
-// in-memory runtime, whose agents in stalled never start (see fakeRuntimes).
+// An uncertain delivery must not open a turn or be typed into the terminal again.
 import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { herdrRuntime } from '../runtimes/herdr/herdr.ts';
-import { fakeHerdrProgram } from '../runtimes/herdr/fake-herdr-program.ts';
+import { DurableRuntime } from '../runtimes/herdr/durable-runtime.ts';
+import { journalServer } from '../runtimes/herdr/fake-herdr-events.ts';
 import { agentNameOf } from './agent-name.ts';
 import {
   askFixture,
@@ -31,36 +27,41 @@ async function endTurnWithoutReply(f: { endTurn: (ref: string) => void; commit: 
 test('a digest handed to a topic whose agent took the text into its terminal under herdr but never started on it opens no COT, which would show the topic running for as long as the agent stays idle; it is not typed in again', async () => {
   const f = await readyTopic();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-unstarted-'));
+  const env = { HOME: dir, XDG_CONFIG_HOME: dir, CLAUDE_CONFIG_DIR: dir };
+  const { state, api } = await journalServer(env);
+  const runtime = await DurableRuntime.open(
+    {
+      env,
+      root: dir,
+      machine: f.m.id,
+      address: 'https://example.org',
+      session: 'default',
+      automatic: false,
+      log: () => {},
+    },
+    true,
+  );
   try {
     await endTurnWithoutReply(f, 'a1');
     f.replies.length = 0;
     f.api.length = 0;
-    const program = fakeHerdrProgram(dir);
-    const agent = {
-      pane_id: 'a1',
-      workspace_id: 'w1',
-      tab_id: 'w1:t1',
-      agent: 'agy',
-      agent_status: 'idle',
-      state_change_seq: 5,
-      remote_answers: true,
-    };
-    const snapshot = { agents: [agent], panes: [], tabs: [], workspaces: [] };
-    program.answer(['api', 'snapshot'], { result: { type: 'session_snapshot', snapshot } });
-    program.answer(['agent', 'prompt', 'a1'], { prompted: agent, starts: false });
-    const herdr = herdrRuntime({ bin: program.bin, session: 'work', env: { HOME: dir }, log: () => {} });
-    f.rt.runtimes[f.m.id] = herdr;
+    const { process } = await runtime.start({ kind: 'agy', cwd: dir, title: 'digest' }, 'start');
+    state.after = (m) => (m === 'agent.prompt' ? { error: { code: 'agent_prompt_stalled' } } : undefined);
+    f.rt.calls.length = 0;
+    f.rt.on.prompt = ({ text }) => runtime.deliver(process, { id: 'digest:k1', text });
     await f.topics.tell(f.t, { id: 'digest:k1', text: '群里有人问周报' }, { digest: true });
-    // The agent stays idle in the same state: no list shows it start or end a turn.
-    for (let i = 0; i < 3; i++) {
-      await f.runtimes.commit(f.m, await herdr.list());
-      await f.settle();
-    }
+    for (let i = 0; i < 3; i++) await f.commit();
     assert.equal(f.t.cot, undefined, 'no COT runs for a turn that never started');
     assert.deepEqual(cotLog(f), []);
-    const prompts = program.calls().filter((call) => call.args[2] === 'agent' && call.args[3] === 'prompt');
-    assert.equal(prompts.length, 1, 'the text may be in the terminal, so it is not typed in again');
+    assert.deepEqual(state.inputs, ['群里有人问周报']);
+    assert.deepEqual(promptsTo(f, 'a1'), state.inputs);
+    assert.equal(
+      runtime.store.read().some((e) => e.type === 'turn.started'),
+      false,
+    );
   } finally {
+    await runtime.stop();
+    await api.close();
     f.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }

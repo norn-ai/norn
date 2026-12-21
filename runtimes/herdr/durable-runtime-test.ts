@@ -6,6 +6,9 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
+import { machineRuntime } from '../../machines/machine-runtime.ts';
+import { runtimeMethods } from '../../machines/runtime-client.ts';
+import herdr from './herdr.ts';
 import { protocol } from '../../machines/link.ts';
 import { agent, journalServer, reply, end, fact, progress } from './fake-herdr-events.ts';
 import { DurableRuntime } from './durable-runtime.ts';
@@ -1124,6 +1127,56 @@ test('local status publishes readiness changes without polling the journal or wa
   assert.equal(changes[3], undefined);
   assert.equal(
     f.api.requests.some((r) => r.method === 'agent.events'),
+    false,
+  );
+});
+
+test('link 23 sends managed operations through instance-conditional control and streams committed replies', async (t) => {
+  const f = await setup(t);
+  const controller = new AbortController();
+  const methods = runtimeMethods(herdr({}, f.options), () => f.runtime, new AbortController().signal);
+  const remote = machineRuntime(async (_m, method, params) =>
+    (methods[method as keyof typeof methods] as Function)(params),
+  ).of({ id: 'm', name: 'm', enabled: true });
+  const { process: p } = await remote.start(f.spec, 'one');
+  const start = f.api.requests.find((r) => r.method === 'agent.start_in_new_workspace').params;
+  assert.equal(start.hidden, true);
+  assert.equal(start.label, 'norn · example');
+  assert.equal(start.cwd, f.spec.cwd);
+  assert.equal(f.api.requests.find((r) => r.method === 'agent.events.open').params.session_id, undefined);
+  const cursor = f.runtime.head();
+  await remote.deliver(p, input);
+  f.state.requests.push({ kind: 'permission', id: 4, tool_name: 'Run', input_preview: '', decisions: ['allow'] });
+  const page = reply(1);
+  Object.assign(page.event, { source_at_ms: null, observed_at_ms: 0, committed_at_ms: 42 });
+  f.state.pages.set(log, [page, hook(2, 'request_open')]);
+  await f.runtime.collect();
+  const stream = remote.events(cursor, { signal: controller.signal })[Symbol.asyncIterator]();
+  assert.equal((await stream.next()).value.type, 'turn.started');
+  const event = (await stream.next()).value;
+  controller.abort();
+  assert.equal(event.type, 'reply');
+  assert.deepEqual([event.sourceAt, event.observedAt, event.committedAt], [null, 0, 42]);
+  await remote.answer(p, '4', { decision: 'allow', message: 'ok' });
+  await remote.interrupt(p);
+  await remote.detach(p);
+  const second = await remote.start(f.spec, 'two');
+  await remote.close(second.process);
+  const controls = f.api.requests.filter((r) => r.method === 'agent.control').map((r) => r.params);
+  assert.deepEqual(
+    controls.map((c) => [c.terminal_id, c.operation, c.params]),
+    [
+      ['term1', 'pane.set_remote_answers', { pane_id: 'w1:p1', enabled: true }],
+      ['term1', 'agent.prompt', { target: 'w1:p1', text: input.text }],
+      ['term1', 'agent.answer', { target: 'w1:p1', request_id: 4, decision: 'allow', message: 'ok' }],
+      ['term1', 'agent.send_keys', { target: 'w1:p1', keys: ['esc'] }],
+      ['term1', 'pane.set_remote_answers', { pane_id: 'w1:p1', enabled: false }],
+      ['term2', 'pane.set_remote_answers', { pane_id: 'w2:p1', enabled: true }],
+      ['term2', 'pane.close', { pane_id: 'w2:p1' }],
+    ],
+  );
+  assert.equal(
+    f.api.requests.some((r) => controls.some((c) => c.operation === r.method)),
     false,
   );
 });

@@ -7,7 +7,7 @@ import type { AgentRuntime, ProcessInfo, StartSpec } from '../machines/agent-run
 import type { Machine } from '../machines/contracts.ts';
 import type { LaunchOptions } from '../runtimes/herdr/launch.ts';
 
-import type { AgentReply, AgentRequest, ListedAgent, Terminal, ToolCall } from '../runtimes/herdr/terminal.ts';
+import type { AgentReply, AgentRequest, ListedAgent, Queries, ToolCall } from '../runtimes/herdr/terminal.ts';
 
 // A runtime module for tests of the commands (norn task, norn message, norn schedule), which ask the runtime of the client's config
 // file which agent runs them (see command-agent.ts). The agent it finds is the one in FAKE_AGENT of the command's environment; without
@@ -52,8 +52,6 @@ export function fakeRuntimeConfig() {
 // - on[operation] replaces the next call of that operation: it gets the params and run, which does what the runtime does otherwise.
 // - a runtime with down rejects every operation with that message, or with down itself when it is an Error, such as the error of a client
 //   that is offline.
-// runtimes[machine id], when set, is a runtime that answers for that machine in place of the in-memory one, such as the herdr runtime over
-// a fake herdr program (see fake-herdr-program.ts); its operations are not recorded in calls.
 export type FakeHost = {
   agents: ListedAgent[];
   replies: Record<string, FakeReply[]>;
@@ -65,7 +63,16 @@ export type FakeHost = {
 // A reply or a tool call as a test writes it: one that says nothing about truncated or failed is neither.
 type FakeReply = Omit<AgentReply, 'truncated'> & { truncated?: boolean };
 type FakeToolCall = Omit<ToolCall, 'failed'> & { failed?: boolean };
-export type Operation = Exclude<keyof Terminal, 'name' | 'caller' | 'network'>;
+type Terminal = Omit<Queries, 'network'> & {
+  start(params: Params): Promise<string>;
+  prompt(params: Params): Promise<ListedAgent>;
+  answer(params: Params): Promise<void>;
+  interrupt(params: Params): Promise<void>;
+  close(params: Params): Promise<void>;
+  claim(params: Params): Promise<void>;
+  release(params: Params): Promise<void>;
+};
+export type Operation = keyof Terminal;
 // The params of an operation as the test reads them.
 type Params = Record<string, any>;
 export type FakeHook = (params: Params, run: (params: Params) => Promise<unknown>) => unknown;
@@ -82,7 +89,6 @@ export function fakeRuntimes() {
     stalled: [] as string[],
     down: undefined as FakeHost['down'],
     hosts: {} as Record<string, FakeHost>,
-    runtimes: {} as Record<string, Terminal>,
     calls: [] as [Operation, Params][],
     timeouts: [] as (number | undefined)[],
     machines: [] as string[],
@@ -162,7 +168,7 @@ export function fakeRuntimes() {
     };
   }
 
-  function runtimeOf(machineId: string): Terminal {
+  function terminal(machineId: string): Terminal {
     const run =
       (operation: Operation) =>
       async (params: Params = {}) => {
@@ -180,7 +186,6 @@ export function fakeRuntimes() {
         return hook(rest, own);
       };
     return {
-      name: 'fake-runtime',
       start: run('start'),
       list: run('list'),
       prompt: run('prompt'),
@@ -192,15 +197,11 @@ export function fakeRuntimes() {
       close: run('close'),
       claim: run('claim'),
       release: run('release'),
-      caller: () => ({ reason: 'not used by the tests of the control plane' }),
     } as Terminal;
   }
 
   function host(id: string) {
     return fake.hosts[id] ?? fake;
-  }
-  function terminal(id: string) {
-    return fake.runtimes[id] ?? runtimeOf(id);
   }
   function info(a: ListedAgent): ProcessInfo {
     const common = {

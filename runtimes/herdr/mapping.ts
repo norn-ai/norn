@@ -9,7 +9,6 @@ import type {
   Decision,
   ListedAgent,
   Question,
-  RequestAnswer,
   ToolCall,
 } from './terminal.ts';
 
@@ -140,11 +139,4 @@ export function request(r: HerdrRequest): AgentRequest {
   });
   if (r.kind === 'question') return { ...common, kind: 'question', questions: (r.questions ?? []).map(question) };
   return { ...common, kind: 'permission', decisions: r.decisions ?? [] };
-}
-
-// The arguments of `herdr agent answer <pane> <request id>` that give answer.
-export function answerArguments(answer: RequestAnswer): string[] {
-  if ('answers' in answer) return ['--answers', JSON.stringify(answer.answers)];
-  const message = answer.message ? ['--message', answer.message] : [];
-  return ['--decision', answer.decision, ...message];
 }

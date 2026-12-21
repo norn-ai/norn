@@ -1,6 +1,5 @@
 // Herdr CLI types used by the adapter, independent of the machine link.
 import type { AgentNetwork } from '../../machines/runtime.ts';
-import type { Kind } from '../../machines/contracts.ts';
 import type { Timed } from '../../machines/owner-channel.ts';
 export const runtimeErrorCodes = [
   'agent_not_found',
@@ -84,52 +83,10 @@ export type Question = {
 export type AgentRequest = { id: number; toolName: string; description?: string; inputPreview: string } & (
   { kind: 'permission'; decisions: Decision[] } | { kind: 'question'; questions: Question[] }
 );
-// The answer to a request: a decision on a permission, with message, what to tell the agent about it; or the answers to the questions,
-// the labels chosen (or the text written) for each question, by the text of the question.
-export type RequestAnswer = { decision: Decision; message?: string } | { answers: Record<string, string[]> };
-
-// What starts an agent: kind and name, the directory cwd (absolute, or under the home directory with ~/), and command, the command line
-// of the agent CLI (see launch.ts). group and title are what people see of it in the runtime: group, the label of its
-// binding, and title, the label of this agent. herdr gives each agent a hidden workspace of its own labelled "<group> · <title>".
-export type StartParams = {
-  kind: Kind;
-  name: string;
-  cwd: string;
-  group: string;
-  title: string;
-  command: string[];
-};
-
-// Each call carries timeoutMs, the most that it may take, in ms.
-export type Terminal = {
-  // The name of the runtime: lower-case letters, digits and hyphens, starting with a letter, at most 32 characters.
-  name: string;
-  // Starts an agent and resolves to its reference once it runs, also when it waits for a confirmation, such as a trust prompt, before it
-  // takes prompts (they then reject with agent_blocked). A start that fails leaves nothing of the agent behind.
-  start(params: Timed<StartParams>): Promise<string>;
-  // The agents that run now.
+export type Queries = {
   list(params?: Timed<{}>): Promise<ListedAgent[]>;
-  // Types text into agent agent as a prompt and resolves once the agent started on it: working, or blocked on a confirmation that the turn
-  // raised. An agent that works already takes the text as its terminal does, and the prompt resolves at once. When the runtime does not
-  // see the agent start within its wait, the prompt rejects with prompt_not_started. It resolves to the agent once it started, with a
-  // stateSeq lower than that of any later state of the agent and not lower than that of a state in which the agent was idle or done before
-  // the prompt: the turn of the prompt has ended once the agent is idle or done with a greater stateSeq and waits for no answer.
-  prompt(params: Timed<{ agent: string; text: string }>): Promise<AgentState>;
-  // The replies and the tool call events of agent agent after seq after, or all that the runtime keeps without after, oldest first.
   replies(params: Timed<{ agent: string; after?: number }>): Promise<AgentReply[]>;
   toolCalls(params: Timed<{ agent: string; after?: number }>): Promise<ToolCall[]>;
-  // The requests that agent agent waits on, and the answer to its request request.
   requests(params: Timed<{ agent: string }>): Promise<AgentRequest[]>;
-  answer(params: Timed<{ agent: string; request: number; answer: RequestAnswer }>): Promise<void>;
-  // Interrupts the turn of agent agent, as Esc does in its terminal.
-  interrupt(params: Timed<{ agent: string }>): Promise<void>;
-  // Ends agent agent and closes where it ran.
-  close(params: Timed<{ agent: string }>): Promise<void>;
-  // claim: the requests of agent agent wait for norn's answer (see answer), and the agent reports claimed, until release, or until the
-  // agent exits or another agent takes its place, which drops the claim. That is how norn tells that an agent it holds has ended.
-  claim(params: Timed<{ agent: string }>): Promise<void>;
-  release(params: Timed<{ agent: string }>): Promise<void>;
-  // The agent of this runtime that a process with environment env runs in, or why there is none, for the agent and the owner to read.
-  caller(env: NodeJS.ProcessEnv): { agent: string } | { reason: string };
-  network?: AgentNetwork;
+  network: AgentNetwork;
 };
