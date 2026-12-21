@@ -312,7 +312,7 @@ Claude 和 agy 的预检报告在 `info.integrations` 原样列出 `continuation
 
 `turn.ended.backgroundPending` 原样保留 `background_pending`，表示结算时是否有后台工作证据。系统续写有独立轮次 ID，首尾事件的 `continuesTurnId` 保留来源的 `continues_turn_id`，可直接引用更早的轮次或前一次续写。续写不继承父轮次的投递。首尾事件均可同时携带接续关系和投递。按来源累计输入数量的增量，从本机队列依次取出已并入续写的投递，轮末只结算这些投递。剩余输入等到新轮次才发布开始事件。接续关系和来源位置一起保存，跨页重启后继续有效。
 
-准入和恢复只接受未交接、`verified` 或 `recovered`，出现 `handoff_error` 时退避重试。全局日志错误只识别 `journal_not_open`、`journal_missing`、`journal_changed` 和 `journal_invalid`，单次请求的错误不会暂停其他流。
+准入前检查 `control=agent.control`、`max_wait_ms` 至少为 25000 和 `wait_while_paused=true`。首次开流建库后再核对第 2 代持久日志能力。遇到 `loading` 时释放操作队列，退避后沿用同一操作 ID 继续登记。准入和恢复只接受未交接、`verified` 或 `recovered`，出现 `handoff_error` 时退避重试。全局日志错误只识别 `journal_not_open`、`journal_missing`、`journal_changed` 和 `journal_invalid`，单次请求的错误不会暂停其他流。
 
 接管不为原来的工作创建本地轮次。只有未退出、无缺口的末页返回 `paused=null` 后才能交输入，空页也有效。等待 `waiting_for_idle` 时仍可回答待答请求。`agent_busy` 表示输入未写入，返回 `busy` 并重新等待读取确认，调用方可以沿用同一投递 ID。普通轮次是否空闲仍需核对本地轮次、请求和终端状态。
 

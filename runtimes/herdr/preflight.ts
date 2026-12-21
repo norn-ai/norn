@@ -76,13 +76,19 @@ function integrationStatus(info: Record<string, unknown>, kind: Kind, perStream:
   return { missing: [...new Set(missing)], progressOnly };
 }
 
+export const journalWaitMs = 25000;
+export const journalFeatures = ['durable_accept', 'continuous_replay', 'ack', 'handoff'];
+export const socketFeatures = ['control', 'max_wait_ms', 'wait_while_paused'];
+
 export function assess(machine: string, session: string, info: unknown, perStream = false) {
   const data = isRecord(info) ? info : {};
   const missing: string[] = [];
   if (data.generation !== 2) missing.push('generation');
   for (const key of ['server_instance', 'log_id']) if (!named(data[key])) missing.push(key);
-  for (const key of ['durable_accept', 'continuous_replay', 'ack', 'handoff', 'ready'])
-    if (data[key] !== true) missing.push(key);
+  if (data.control !== 'agent.control') missing.push('control');
+  if (!Number.isSafeInteger(data.max_wait_ms) || Number(data.max_wait_ms) < journalWaitMs) missing.push('max_wait_ms');
+  if (data.wait_while_paused !== true) missing.push('wait_while_paused');
+  for (const key of [...journalFeatures, 'ready']) if (data[key] !== true) missing.push(key);
   // The generation-two fixture uses inclusive, nonnegative sequence bounds.
   const range = data.replay_range;
   if (

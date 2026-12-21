@@ -38,6 +38,9 @@ function info() {
   return {
     server_instance: 'server',
     generation: 2,
+    control: 'agent.control',
+    max_wait_ms: 25000,
+    wait_while_paused: true,
     log_id: 'log',
     replay_range: [1, 4],
     durable_accept: true,

@@ -2664,6 +2664,54 @@ test('cleanup expires after a second launch window', async (t) => {
   assert.deepEqual(f.api.requests.slice(n), []);
 });
 
+test('loading waits on first open', async (t) => {
+  const f = await setup(t);
+  f.state.initialized = false;
+  let reads = 0;
+  f.state.after = (m, r) => {
+    if (m === 'agent.events.info' && f.state.initialized) r.result.info.journal.loading = ++reads <= 2;
+  };
+  await f.runtime.start(f.spec, 'op');
+  assert.equal(reads, 3);
+  const opens = f.api.requests.filter((r) => r.method === 'agent.events.open');
+  assert.equal(new Set(opens.map((r) => r.params.instance)).size, 1);
+  assert.equal(f.state.bindings.size, 1);
+  for (const m of ['agent.start_in_new_workspace', 'agent.events'])
+    assert.equal(f.api.requests.filter((r) => r.method === m).length, 1);
+});
+for (const key of [
+  'control',
+  'max_wait_ms',
+  'wait_while_paused',
+  'ack',
+  'handoff',
+  'durable_accept',
+  'continuous_replay',
+]) {
+  test('admission ' + key, async (t) => {
+    const f = await setup(t);
+    Object.assign(f.state.info, { [key]: key === 'max_wait_ms' ? 24999 : undefined });
+    assert.ok(assess('m', 'default', f.state.info).missing.includes(key));
+    const expected = { code: 'start_failed', message: new RegExp('Herdr.*版本.*' + key) };
+    await assert.rejects(f.runtime.start(f.spec, 'op'), expected);
+    const a = agent(1);
+    f.state.agents.push(a);
+    if (['control', 'max_wait_ms', 'wait_while_paused'].includes(key)) f.state.initialized = false;
+    await assert.rejects(f.runtime.attach(a.pane_id, 'claim'), expected);
+    assert.ok(f.api.requests.every((r) => r.method === 'agent.events.info'));
+  });
+}
+
+test('cancellation during admission loading prevents a late launch', async (t) => {
+  const f = await setup(t);
+  Object.assign(f.state.info.journal, { loading: true });
+  const started = f.runtime.start(f.spec, 'op');
+  await eventually(() => f.api.requests.some((r) => r.method === 'agent.events.info'));
+  await f.runtime.cancel('op');
+  Object.assign(f.state.info.journal, { loading: false });
+  await assert.rejects(started, { code: 'start_failed' });
+  assert.deepEqual(f.state.agents, []);
+});
 test('cleanup transport loss preserves timeout', async (t) => {
   const f = await setup(t);
   let now = Date.now();
@@ -2674,4 +2722,17 @@ test('cleanup transport loss preserves timeout', async (t) => {
   f.state.before = (m) => (m === 'session.snapshot' ? null : undefined);
   await assert.rejects(f.runtime.start(f.spec, 'op'), { code: 'start_failed', message: 'launch_timeout' });
   assert.equal(f.runtime.store.get('operation', 'op')?.state, 'cleanup');
+});
+
+test('transient journal checking does not imply an outdated Herdr version', async (t) => {
+  const f = await setup(t);
+  f.state.initialized = false;
+  f.state.after = (m, r) => {
+    if (m === 'agent.events.info') r.result.info.journal.error = 'journal_checking';
+  };
+  await assert.rejects(f.runtime.start(f.spec, 'op'), { code: 'runtime_unreachable' });
+  assert.deepEqual(f.state.agents, []);
+  f.state.after = () => undefined;
+  await f.runtime.start(f.spec, 'op');
+  assert.equal(f.state.agents.length, 1);
 });

@@ -238,7 +238,7 @@ const checks = [
     'empty long wait and a commit',
   ],
   [runtime, 'p.position !== previous.position ||', '', 'foreground drain invalidates'],
-  [runtime, 'wait_ms: 25000', 'wait_ms: 24999', 'long waits renew'],
+  [runtime, 'wait_ms: journalWaitMs', 'wait_ms: 24999', 'long waits renew'],
   // 8. Retain the local reader and check the remote owner independently.
   [store, 'JSON.stringify([local, session])', 'JSON.stringify([local])', 'private exclusive'],
   [store, 'scope.address !== owner?.address', 'false', 'offline reopen'],
@@ -405,6 +405,25 @@ const checks = [
   [runtime, 'Date.now() >= p.launchUntil + launchTimeout', 'false', 'cleanup expires'],
   [runtime, 'p.cleanupAbandonedAt = Date.now();', '', 'cleanup expires'],
   [runtime, 'if (this.store.failed || !transient(e)) throw e;', 'throw e;', 'cleanup transport loss'],
+  [runtime, 'info.journal.loading === true', 'false', 'loading waits on first open'],
+  [runtime, 'if (!e.loading) throw e;', 'throw e;', 'loading waits on first open'],
+  [
+    runtime,
+    'if (pending.operation === operation) pending.controller.abort();',
+    'void pending;',
+    'cancellation during admission',
+  ],
+  [runtime, 'info.journal.error != null)', 'false)', 'transient journal checking'],
+  [runtime, 'socketFeatures.includes(key)', 'false', 'admission wait_while_paused'],
+  [runtime, 'journalFeatures.includes(key)', 'false', 'admission ack'],
+  ['preflight.ts', "if (data.control !== 'agent.control') missing.push('control');", '', 'admission control'],
+  ['preflight.ts', 'Number(data.max_wait_ms) < journalWaitMs', 'false', 'admission max_wait_ms'],
+  [
+    'preflight.ts',
+    "if (data.wait_while_paused !== true) missing.push('wait_while_paused');",
+    '',
+    'admission wait_while_paused',
+  ],
   // 10. Preserve the production boundary.
   ['../../machines/link.ts', 'export const protocol = 22', 'export const protocol = 23', 'link 22'],
   // Check the peer used for fault injection against the socket contract.

@@ -22,7 +22,7 @@ import { askHerdr, herdrSocket } from './relay.ts';
 import { launchMethods } from './launch.ts';
 import { listedAgents, request } from './mapping.ts';
 import type { HerdrAgent, HerdrSnapshot, HerdrRequest } from './mapping.ts';
-import { assess } from './preflight.ts';
+import { assess, journalFeatures, journalWaitMs, socketFeatures } from './preflight.ts';
 
 type Options = Scope & { env: NodeJS.ProcessEnv; log: (message: string) => void; automatic?: boolean };
 type Agent = HerdrAgent & { terminal_id: string; title?: string };
@@ -79,6 +79,7 @@ export class DurableRuntime implements AgentRuntime {
   readonly store: RuntimeStore;
   readonly #options: Options;
   #queue = Promise.resolve();
+  #registering = new Set<{ operation: string; controller: AbortController }>();
   #readers = new Map<string, AbortController>();
   #verified = new Map<string, string>();
   #health?: Health;
@@ -150,7 +151,7 @@ export class DurableRuntime implements AgentRuntime {
                 log_id: previous.log,
                 reader: this.store.stream,
                 after_seq: previous.position,
-                wait_ms: 25000,
+                wait_ms: journalWaitMs,
                 wait_while_paused: previous.streamPause,
               },
               signal,
@@ -188,6 +189,7 @@ export class DurableRuntime implements AgentRuntime {
   async stop() {
     if (this.#stopped) return;
     this.#stopped = true;
+    for (const pending of this.#registering) pending.controller.abort();
     for (const c of this.#readers.values()) c.abort();
     this.#wake();
     await this.#queue;
@@ -289,7 +291,7 @@ export class DurableRuntime implements AgentRuntime {
       throw unreachable('snapshot');
     return snapshot as Snapshot;
   }
-  async #info(allowFirstOpen = false): Promise<Health> {
+  async #info(allowFirstOpen = false, admission = false): Promise<Health> {
     const response = await this.#call('agent.events.info');
     if (response.type !== 'agent_events_info') throw unreachable('invalid agent.events.info');
     const { info } = response;
@@ -311,30 +313,42 @@ export class DurableRuntime implements AgentRuntime {
         handoff_error != null || (transfer != null && transfer !== 'verified' && transfer !== 'recovered');
       if (this.#transferring) throw unreachable('journal handoff');
     }
+    if (isRecord(info) && isRecord(info.journal) && info.journal.loading === true)
+      throw Object.assign(unreachable('journal loading'), { loading: true });
     // A new Herdr session creates its database on the first open. An existing
     // reader must never bootstrap a replacement for a lost journal.
-    if (
+    const bootstrap =
       allowFirstOpen &&
       isRecord(info) &&
       info.generation === 1 &&
       isRecord(info.journal) &&
       info.journal.error === 'journal_not_open' &&
-      this.store.db.prepare('select journal from metadata').get()?.journal === null
-    )
-      return { ...capabilities, bootstrap: true };
+      this.store.db.prepare('select journal from metadata').get()?.journal === null;
     if (
+      !bootstrap &&
       isRecord(info) &&
       isRecord(info.journal) &&
       ['journal_not_open', 'journal_missing', 'journal_changed', 'journal_invalid'].includes(String(info.journal.error))
     )
       throw unreachable('journal identity changed');
+    if (admission && isRecord(info)) {
+      // While the worker checks storage even a current server advertises
+      // generation one. Preserve its transient failure for the caller.
+      if (!bootstrap && info.generation === 1 && isRecord(info.journal) && info.journal.error != null)
+        throw unreachable(diagnostic(info.journal.error));
+      const missing = report.missing.filter(
+        (key) =>
+          socketFeatures.includes(key) || (!bootstrap && (key === 'generation' || journalFeatures.includes(key))),
+      );
+      if (missing.length) throw failure('start_failed', 'Herdr 版本不满足要求，缺少 ' + missing.join(', '));
+    }
+    if (bootstrap) return { ...capabilities, bootstrap: true };
     // Health reflects completed reads, so it cannot authorize the first read.
     if (
       !isRecord(info) ||
       report.missing.some((key) => key !== 'ready' && key !== 'retiring' && key !== 'active' && key !== 'registered') ||
       !isRecord(info.journal) ||
       !Array.isArray(info.journal.streams) ||
-      info.journal.loading === true ||
       info.journal.journal_id !== info.log_id
     ) {
       this.#options.log('agent.events.info unavailable');
@@ -614,8 +628,28 @@ export class DurableRuntime implements AgentRuntime {
   attach(ref: string, operationId: string = randomUUID()) {
     return this.#register(operationId, ref);
   }
-  #register(operation: string, target: StartSpec | string) {
+  async #register(operation: string, target: StartSpec | string) {
+    // Yield the queue during loading. The saved operation and reader make
+    // the retry idempotent, even if the first open created the journal.
+    const pending = { operation, controller: new AbortController() };
+    this.#registering.add(pending);
+    const { signal } = pending.controller;
+    try {
+      for (let wait = 50; ; wait = Math.min(wait * 2, backoff)) {
+        try {
+          return await this.#registerOnce(operation, target, signal);
+        } catch (e) {
+          if (!e.loading) throw e;
+          await delay(wait, undefined, { signal }).catch(() => {});
+        }
+      }
+    } finally {
+      this.#registering.delete(pending);
+    }
+  }
+  #registerOnce(operation: string, target: StartSpec | string, signal: AbortSignal) {
     return this.#run(async () => {
+      if (signal.aborted) throw failure('start_failed', 'operation cancelled');
       const old = this.store.get('operation', operation);
       if (old) {
         if (old.paused) throw unreachable(old.paused);
@@ -629,7 +663,7 @@ export class DurableRuntime implements AgentRuntime {
         if (old.state !== 'live' && old.state !== 'exited') await this.#finish(old);
         return { process: old.process };
       }
-      const health = await this.#info(true);
+      const health = await this.#info(true, true);
       const { report } = health;
       const agents = (await this.#snapshot()).agents;
       const manual = typeof target === 'string' ? agents.find((a) => a.pane_id === target) : undefined;
@@ -792,7 +826,7 @@ export class DurableRuntime implements AgentRuntime {
       await this.#open(p);
       // Recovery can still read this log even if the terminal vanishes before the first page.
       this.#save(p);
-      if (health.bootstrap) health = await this.#info();
+      if (health.bootstrap) health = await this.#info(false, true);
       if (health.streams.get(p.log!)?.paused === 'history_conflict')
         throw Object.assign(Error('history_conflict'), { refusal: 'history_conflict' });
       if (health.report.kinds[p.kind].length || health.report.progressOnly.includes(p.kind))
@@ -915,6 +949,8 @@ export class DurableRuntime implements AgentRuntime {
   }
   cancel(operation: string) {
     return this.#run(async () => {
+      // Loading may have yielded before a registration could be persisted.
+      for (const pending of this.#registering) if (pending.operation === operation) pending.controller.abort();
       const p = this.store.get('operation', operation);
       if (p) await this.#end(p, p.name ? 'closed' : 'detached');
     });
