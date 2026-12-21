@@ -1057,7 +1057,12 @@ export class Schedules {
         break;
       case 'turn.ended':
         if (event.inputs.includes(runId)) {
-          await this.endRun(s, { ...settledBy(active.report), conclusion: active.reply });
+          await this.endRun(
+            s,
+            event.unconfirmed
+              ? { outcome: 'failed', reason: '无法确认是否完成', conclusion: active.reply }
+              : { ...settledBy(active.report), conclusion: active.reply },
+          );
           return;
         }
         break;

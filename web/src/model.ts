@@ -290,6 +290,7 @@ export function apiRunStatus(state: ApiRun['state'] | string): { tone: Tone; lab
 }
 
 const apiRunFailureLabels: Record<ApiRunFailure, string> = {
+  unconfirmed: '无法确认是否完成',
   start_failed: '没能启动',
   timeout: '超时',
   blocked: '停在等操作',

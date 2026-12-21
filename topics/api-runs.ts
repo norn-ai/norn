@@ -332,7 +332,10 @@ export class ApiRuns {
         break;
       }
       case 'turn.ended':
-        if (!isOver(run) && event.inputs.includes(run.id)) await this.#finish(run);
+        if (!isOver(run) && event.inputs.includes(run.id)) {
+          if (event.unconfirmed) await this.#fail(run, 'unconfirmed', '无法确认是否完成');
+          else await this.#finish(run);
+        }
         break;
       case 'request.opened':
         // A run has nobody to answer anything.

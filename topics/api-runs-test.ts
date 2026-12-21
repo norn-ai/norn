@@ -719,3 +719,12 @@ test('the records are in the database, with the whole reply, and survive a resta
     f.close();
   }
 });
+test('unconfirmed api run records an explicit failure', async (t) => {
+  const f = runFixture();
+  t.after(() => f.close());
+  const { id } = await submit(f);
+  const log = f.rt.log(f.m.id);
+  log.emit('a1', { type: 'turn.ended', input: log.turnInput('a1'), reason: 'unconfirmed', final: null });
+  await f.settle();
+  assert.deepEqual(outcome(f, id), ['failed', 'unconfirmed', '无法确认是否完成']);
+});

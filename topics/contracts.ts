@@ -109,7 +109,7 @@ export type TopicCot = Cot & { origin: string; waiting: boolean };
 // Why a run that a service asked for through the interface failed (see ApiRuns): the agent did not start, the run took longer than its time
 // allows, the agent waited for an answer that nobody can give, the agent exited or was gone, or the control plane restarted while the run
 // started.
-export const apiRunFailures = ['start_failed', 'timeout', 'blocked', 'exited', 'interrupted'] as const;
+export const apiRunFailures = ['start_failed', 'timeout', 'blocked', 'exited', 'interrupted', 'unconfirmed'] as const;
 export type ApiRunFailure = (typeof apiRunFailures)[number];
 // A run that a service asked for through the interface (see ApiRuns): one prompt to a fresh agent of an agent configuration, in a session of
 // its own (see sessions/sessions.ts). The record keeps the name of the configuration and the machine and kind of the agent, so that it
