@@ -106,6 +106,16 @@ type Health = {
   bootstrap: boolean;
 };
 
+function requireIntegration(health: Health, kind: Kind) {
+  const { report } = health;
+  if (!agentKinds.includes(kind)) throw failure('kind_unsupported', '机器不支持 Agent 类型 ' + kind);
+  if (report.kinds[kind].length || (!health.bootstrap && report.progressOnly.includes(kind))) {
+    const fixed = report.kinds[kind].filter((key) => key !== 'failures' && key !== 'ready');
+    if (report.progressOnly.includes(kind)) fixed.push('complete');
+    if (fixed.length) throw failure('kind_unsupported', '当前 Herdr 不支持 ' + kind + '，缺少 ' + fixed.join(', '));
+    throw failure('kind_unavailable', kind + ' missing ' + report.kinds[kind].join(', '));
+  }
+}
 // A single queue also serializes resume reservations with launches and releases.
 // No transaction spans a socket request.
 export class DurableRuntime implements AgentRuntime {
@@ -438,7 +448,7 @@ export class DurableRuntime implements AgentRuntime {
         (key) =>
           socketFeatures.includes(key) || (!bootstrap && (key === 'generation' || journalFeatures.includes(key))),
       );
-      if (missing.length) throw failure('start_failed', 'Herdr 版本不满足要求，缺少 ' + missing.join(', '));
+      if (missing.length) throw failure('kind_unsupported', 'Herdr 版本不满足要求，缺少 ' + missing.join(', '));
     }
     if (bootstrap) return { ...capabilities, bootstrap: true };
     // Health reflects completed reads, so it cannot authorize the first read.
@@ -687,7 +697,8 @@ export class DurableRuntime implements AgentRuntime {
           else if (p.state === 'live' || p.state === 'exited') {
             if (health && !health.bootstrap && p.state === 'live') {
               this.#checkStream(p, health.streams);
-              if (health.report.kinds[p.kind].length) this.#pause(p, 'missing_capability');
+              if (health.report.kinds[p.kind].length || health.report.progressOnly.includes(p.kind))
+                this.#pause(p, 'missing_capability');
             }
             await this.#drain(p);
             if (health) await this.#verifyHandoff(p, health.server);
@@ -708,7 +719,7 @@ export class DurableRuntime implements AgentRuntime {
       // A consumer can see a gap even without a durable local pause, for example at the link frame limit.
       const reason = p.paused ?? 'journal_gap';
       const health = await this.#info();
-      if (health.report.kinds[p.kind].length) throw unreachable('missing integration capability');
+      requireIntegration(health, p.kind);
       delete p.paused;
       this.#checkStream(p, health.streams);
       await this.#drain(p);
@@ -753,15 +764,11 @@ export class DurableRuntime implements AgentRuntime {
         if (!!old.name === (typeof target === 'string') || (typeof target === 'string' && old.selector !== target))
           throw failure('invalid_params', 'operation already used');
         if (old.state === 'failed' || old.state === 'cleanup')
-          throw failure(
-            old.failure === 'kind_unavailable' ? 'kind_unavailable' : 'start_failed',
-            old.failure ?? 'operation failed',
-          );
+          throw failure(old.failureCode ?? 'start_failed', old.failure ?? 'operation failed');
         if (old.state !== 'live' && old.state !== 'exited') await this.#finish(old);
         return registration(old);
       }
       const health = await this.#info(true, true);
-      const { report } = health;
       const agents = (await this.#snapshot()).agents;
       const manual = typeof target === 'string' ? agents.find((a) => boundary(target, a) !== undefined) : undefined;
       if (
@@ -772,10 +779,7 @@ export class DurableRuntime implements AgentRuntime {
       )
         throw failure('start_failed', 'Agent 已更换或已被接管');
       const kind = (typeof target === 'string' ? manual?.agent : target.kind) as Kind;
-      if (!agentKinds.includes(kind) || report.kinds[kind].includes('integration'))
-        throw failure('start_failed', '机器不支持 Agent 类型 ' + kind);
-      if (report.kinds[kind].length || (!health.bootstrap && report.progressOnly.includes(kind)))
-        throw failure('kind_unavailable', kind + ' missing ' + (report.kinds[kind]?.join(', ') || 'complete'));
+      requireIntegration(health, kind);
       if (manual && !manual.agent_session?.value) throw failure('start_failed', 'session_required');
       // Herdr silently falls back to home for an absent directory. Use the
       // same expanded path for launch preparation, the socket and replay.
@@ -930,8 +934,7 @@ export class DurableRuntime implements AgentRuntime {
       if (health.bootstrap) health = await this.#info(false, true);
       if (health.streams.get(p.log!)?.paused === 'history_conflict')
         throw Object.assign(Error('history_conflict'), { refusal: 'history_conflict' });
-      if (health.report.kinds[p.kind].length || health.report.progressOnly.includes(p.kind))
-        throw failure('kind_unavailable', 'missing integration capability');
+      requireIntegration(health, p.kind);
       first = await this.#stream('agent.events', { log_id: p.log, reader: this.store.stream, after_seq: p.position });
       if (first.paused === 'history_conflict')
         throw Object.assign(Error('history_conflict'), { refusal: 'history_conflict' });
@@ -976,7 +979,10 @@ export class DurableRuntime implements AgentRuntime {
       this.#wake();
     } catch (e) {
       if (transient(e) || this.store.failed) throw e;
-      if (e.code === 'kind_unavailable') p.failure = e.code;
+      if (e.code === 'kind_unavailable' || e.code === 'kind_unsupported') {
+        p.failureCode = e.code;
+        p.failure = e.message;
+      }
       if (e.message === 'Agent 已更换') p.failure = e.message;
       if (e.refusal === 'history_conflict' || e.refusal === 'session_required') p.failure = e.refusal;
       // A conflicting stream still owns this CLI. Persist the refusal before
@@ -1000,10 +1006,7 @@ export class DurableRuntime implements AgentRuntime {
           this.#options.log(p.process + ' pending cleanup');
         }
       }
-      throw failure(
-        p.failure === 'kind_unavailable' ? 'kind_unavailable' : 'start_failed',
-        p.failure ?? 'registration failed',
-      );
+      throw failure(p.failureCode ?? 'start_failed', p.failure ?? 'registration failed');
     }
     await this.#drain(p, first, true);
   }

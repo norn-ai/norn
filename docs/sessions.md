@@ -14,7 +14,7 @@
 
 会话也可以接管一个已经在运行、不是 norn 启动的 Agent：参数里的 Agent 写 `{ machine, adopt: <Agent 的引用> }`，`open` 就用运行时的 `attach` 接管它，而不是启动一个新的（飞书话题的 `/adopt` 和终端里的 `norn task bind` 用）。接管的 Agent 没有启动参数，退出以后没法接着原来的对话重新启动，所以它的进程不管为什么退出，会话都跟着结束：它在等的请求以 `request.closed`（`withdrawn`）结束，先按进程退出规则核对待确认的投递，已交付和结果不确定的输入以 `failed`（`exited`）结束，未投递的输入以 `failed`（`closed`）结束，然后报 `closed`，`reason` 是 `exited`。所以接管的会话不能设 `idleExitAfter` 和 `startRetryAfter`（报 `invalid_params`）。接管不了（没有这个 Agent、认领失败）时报 `start_failed`，不留下会话。
 
-`Sessions.open` 启动 Agent，Agent 就绪后才返回；没能启动就报 `start_failed`（机器不在线报 `machine_offline`），不留下会话。上层可以指定会话 ID（`open(参数, { id })`）：有的上层要在 Agent 就绪之前就把 ID 交出去，之后用这个 ID 找回会话。这个 ID 已经有会话在用时报 `invalid_params`，不启动 Agent，什么都不改；同一个 ID 的两次 `open` 同时进行时，后完成的那次报 `invalid_params`，关掉它启动的 Agent，接管的 Agent 则只放开（运行时的 `detach`），不关：那是有人在终端里用着的 Agent。没能启动的会话不留下，它的 ID 可以再用。
+`Sessions.open` 启动 Agent，Agent 就绪后才返回；固定能力缺项报 `kind_unsupported`，其他启动失败报 `start_failed`（机器不在线报 `machine_offline`），不留下会话。上层可以指定会话 ID（`open(参数, { id })`）：有的上层要在 Agent 就绪之前就把 ID 交出去，之后用这个 ID 找回会话。这个 ID 已经有会话在用时报 `invalid_params`，不启动 Agent，什么都不改；同一个 ID 的两次 `open` 同时进行时，后完成的那次报 `invalid_params`，关掉它启动的 Agent，接管的 Agent 则只放开（运行时的 `detach`），不关：那是有人在终端里用着的 Agent。没能启动的会话不留下，它的 ID 可以再用。
 
 启动参数带着要接着的对话（`resume`，例如话题在会话结束以后重新打开时）时，会话记下它在接着哪个对话，但不把请求里的对话当成会话的对话：运行时的 `started` 事件说 Agent 确实接着这个对话启动了，会话的对话才是它。运行时启动了 Agent 却没有接着这个对话（`started` 不带 `resume`，例如机器上有一个活着的 Agent 正在这个对话上），或者接着它启动失败、换了一个新对话再启动（和会话里重新启动 Agent 一样，见下面「进程退出不等于会话结束」）时，会话报 `resume.failed`，`conversation` 是没能接着的那个对话；在 Agent 报上新的对话 ID 之前，会话没有对话。会话记下的启动参数不带 `resume`，之后跟着 Agent 报上来的对话 ID，所以以后重新启动或者 `renew` 都不会回到当初接着的那个对话。
 
@@ -49,6 +49,7 @@ Agent 空闲时（没有在处理的一轮，也没有在等的请求），排�
 | `turn.ended` | 这一轮结束。`replied` 说这一轮 Agent 有没有说话，`interrupted` 说会话层有没有在这一轮进行时成功打断 Agent。 |
 | `failed`，`exited` | Agent 的进程在这一轮中途退出。 |
 | `failed`，`closed` | 会话在这条输入有结果之前结束。 |
+| `failed`，`kind_unsupported` | 当前 Herdr 版本或平台不支持该 Agent 所需的能力。 |
 | `failed`，`start_failed` | Agent 需要重新启动，接着原来的对话和开新对话都没能启动，而会话没有 `startRetryAfter`。 |
 | `failed`，`not_delivered` | 不确定 Agent 有没有收到这条输入（运行时没看到 Agent 开始处理，文字可能已经在终端里）。这条输入不会再交一遍，以免 Agent 收到两次。 |
 | `failed`，`withdrawn` | 上层用 `withdraw` 收回了还排着的这条输入（见下面「收回输入」）。 |
@@ -251,7 +252,7 @@ Agent 空闲时（没有在处理的一轮，也没有在等的请求），排�
 
 日志暂停或出现缺口时，受影响的会话分别报告 `journal_paused` 或 `journal_gap`，保留输入。如果正在投递的请求因暂停而返回运行时不可用，恢复后用原投递 ID 核对结果。有输入等待时，在暂停原因改变、连接恢复或新输入到来时马上调用 `retry`，之后按 5 秒至 60 秒指数退避，在会话调度时重试，直到收到 `resumed`。空闲时不通知。重试成功后等待事件流中的 `resumed`，不因该事件晚到而发送暂停通知。只有重试失败、事件流仍暂停且未通知过时才通知。空闲时暂停也在管理台显示为等待处理。此后若有输入在等而机器离线，仍按 30 秒宽限通知；同一次等待已有通知时不重复发送。
 
-首次打开日志后才发现集成能力缺失时，机器清理本次启动并保存 `kind_unavailable`。已有会话保留输入，下次用新操作 ID 重试。
+首次打开日志后才发现缺项时，机器清理本次启动并保存失败原因。版本或平台的固定缺项按 `kind_unsupported` 结束等待中的输入，即使配置了启动重试也只报告一次。
 
 投递答复丢失时，保存原进程和投递 ID。即使进程已退出或控制面重启，也先向原进程核对。机器记录为已交付或结果不确定的投递按退出终止，包括进程退出后才收到原请求的结果。只有原进程明确返回 `gone` 才允许交给新进程。首次投递返回 `process_not_found` 表示尚未敲入，输入重新排队。核对旧投递时找不到进程登记无法证明此前没有交付，按失败终止。`busy`、`waiting` 和暂时不可用时保留投递 ID。
 

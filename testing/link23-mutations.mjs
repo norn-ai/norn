@@ -355,7 +355,7 @@ const rows = [
   [8, sessions, 's.continuing = event.deliveries;', 's.continuing = [];', 'a joined continuation'],
   [4, sessions, 'if (first && e.notSent)', 'if(e.notSent)', 'lost joined delivery'],
   [4, sessions, 'if (s.journal || s.renew ||', 'if (s.renew ||', 'a paused journal retries'],
-  [4, sessions, "s.stuck === 'kind_unavailable' ||", '', 'integration and transport'],
+  [4, sessions, "s.stuck === 'kind_unavailable' ||\n        !wait", '!wait', 'integration and transport'],
   [
     8,
     sessions,

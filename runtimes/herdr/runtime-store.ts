@@ -60,6 +60,7 @@ export type Registration = {
   // Only a clean, live last page can release the takeover input guard.
   awaitingIdle?: boolean;
   failure?: string;
+  failureCode?: 'kind_unsupported' | 'kind_unavailable';
   terminal?: string;
   session?: string;
   resume?: string;

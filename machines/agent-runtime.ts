@@ -188,6 +188,7 @@ export type RuntimeEvent = { process: ProcessId; at: number; cursor: Cursor } & 
 // A call of the runtime rejects with an error whose code is one of these:
 // - process_not_found: the runtime has no such process.
 // - request_not_found: the agent no longer waits on the request that answer answers.
+// - kind_unsupported: this Herdr version or platform lacks a required capability. Waiting cannot fix it.
 // - kind_unavailable: the supported integration cannot currently accept starts. Existing sessions wait.
 // - start_failed: the agent did not start, or could not be taken over; the message says why.
 // - machine_offline: the client of the machine is not connected.
@@ -197,6 +198,7 @@ export type RuntimeEvent = { process: ProcessId; at: number; cursor: Cursor } & 
 export const runtimeErrorCodes = [
   'process_not_found',
   'request_not_found',
+  'kind_unsupported',
   'kind_unavailable',
   'start_failed',
   'machine_offline',

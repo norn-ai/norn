@@ -1,3 +1,4 @@
+import { failureWords } from '../sessions/handoff.ts';
 import { uuid, enqueue, publicText } from '../store/core.ts';
 import { parseCron, zone, next, previous, when, phrase } from './cron.ts';
 import { notice, replyCards } from '../feishu/message-cards.ts';
@@ -138,6 +139,7 @@ export const runIdOf = (s: Pick<Schedule, 'id'>, n: number) => `schedule-${s.id}
 const failedReasons: Record<string, string> = {
   exited: runExitedReason,
   not_delivered: promptFailedReason,
+  kind_unsupported: failureWords.kind_unsupported,
   start_failed: restartFailedReason,
 };
 // How a run ends: done or failed, with why; a run that went to a topic is done in that topic. conclusion is what its agent said last.

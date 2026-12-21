@@ -1317,3 +1317,32 @@ test('exit reconciliation waits for the old runtime and never transfers uncertai
     assert.deepEqual(failures, ['exited']);
   }
 });
+
+test('an unsupported integration fails queued work once despite a configured restart delay', async (t) => {
+  const r = new FakeAgentRuntime(),
+    s = new Sessions({ database: ':memory:', runtime: () => r });
+  t.after(() => s.stop());
+  const { session } = await s.open({ ...spec, startRetryAfter: 100 });
+  const seen: unknown[] = [];
+  await s.subscribe(session, { external: 'watch' }, ['failed', 'stuck']);
+  s.consume('watch', (e) => {
+    if (e.type === 'failed' || e.type === 'stuck') seen.push(e);
+  });
+  r.emit('p1', { type: 'resume', resume: 'old' });
+  r.exit('p1');
+  await s.settled();
+  const unsupported = Object.assign(Error('unsupported ownership'), { code: 'kind_unsupported' });
+  r.startFailures.push(unsupported);
+  await s.send(session, { id: 'one', text: 'work' });
+  await s.settled();
+  await s.tick();
+  await s.settled();
+  assert.deepEqual(
+    seen.map((e: any) => [e.type, e.reason, e.inputs]),
+    [['failed', 'kind_unsupported', ['one']]],
+  );
+  assert.deepEqual(r.typed, []);
+  assert.deepEqual((await s.get(session)).queued, []);
+  r.startFailures.push(unsupported);
+  await assert.rejects(s.open(spec), { code: 'kind_unsupported', message: /ownership/ });
+});

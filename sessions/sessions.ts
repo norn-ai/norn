@@ -356,7 +356,12 @@ export class Sessions {
         this.#store.opened(operation);
       else if (!e.superseded && e.code !== 'machine_offline')
         await this.#cancelOpening(machine, operation).catch((err) => this.#log(err.message));
-      if (['machine_offline', 'kind_unavailable', 'start_failed', 'runtime_unreachable'].includes(e.code)) throw e;
+      if (
+        ['machine_offline', 'kind_unsupported', 'kind_unavailable', 'start_failed', 'runtime_unreachable'].includes(
+          e.code,
+        )
+      )
+        throw e;
       throw coded('start_failed', e.message);
     } finally {
       this.#opening.delete(operation);
@@ -422,6 +427,7 @@ export class Sessions {
       const { process } = await runtime.start(start, operation);
       return { process, resuming: conversation };
     } catch (e) {
+      if (e.code === 'kind_unsupported') throw e;
       if (['machine_offline', 'runtime_unreachable', 'kind_unavailable', 'timed_out'].includes(e.code)) throw e;
       this.#log(`没能接着对话 ${conversation} 启动 Agent，改为新的对话：${e.message}`);
     }
@@ -1534,6 +1540,10 @@ export class Sessions {
           // The committed resumed event travels independently of the successful RPC.
           return;
         } catch (e) {
+          if (e.code === 'kind_unsupported' && !this.#stopped && this.#session(id).process === s.process) {
+            this.#unsupported(id);
+            return;
+          }
           this.#log(e.message);
         }
         if (this.#stopped || this.#paused.has(s.spec.agent.machine)) return;
@@ -1781,6 +1791,10 @@ export class Sessions {
       this.#update(s.id, (x) => {
         delete x.operation;
       });
+      if (e.code === 'kind_unsupported') {
+        this.#unsupported(s.id);
+        return 'failed';
+      }
       return this.#startFailed(s.id, e);
     }
     this.#change(() => {
@@ -1828,6 +1842,19 @@ export class Sessions {
       this.#stuckOn(s, 'start_failed');
       this.#store.saveSession(s);
       return 'waiting';
+    });
+  }
+
+  #unsupported(id: string) {
+    this.#change(() => {
+      const s = this.#session(id);
+      if (s.closedAt !== undefined) return;
+      s.starting = false;
+      delete s.startRetryAt;
+      if (s.outage?.local) delete s.outage;
+      if (s.stuck === 'kind_unavailable' || s.stuck === 'start_failed') delete s.stuck;
+      this.#fail(s, this.#store.inputs(id, ['queued', 'delivering', 'current']), 'kind_unsupported');
+      this.#store.saveSession(s);
     });
   }
 

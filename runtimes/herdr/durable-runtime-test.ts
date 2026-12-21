@@ -1560,8 +1560,14 @@ test('a first open rejects an unverified settlement declaration and cleans up', 
   const f = await setup(t);
   f.state.initialized = false;
   Object.assign(f.state.info.integrations.agy, progress);
-  await assert.rejects(f.runtime.start({ ...f.spec, kind: 'agy' }, 'op'), { code: 'kind_unavailable' });
-  await assert.rejects(f.runtime.start({ ...f.spec, kind: 'agy' }, 'op'), { code: 'kind_unavailable' });
+  await assert.rejects(f.runtime.start({ ...f.spec, kind: 'agy' }, 'op'), {
+    code: 'kind_unsupported',
+    message: /complete/,
+  });
+  await assert.rejects(f.runtime.start({ ...f.spec, kind: 'agy' }, 'op'), {
+    code: 'kind_unsupported',
+    message: /complete/,
+  });
   assert.deepEqual(f.state.closed, ['term1']);
 });
 test('ack cannot move back on a later page', async (t) => {
@@ -2950,7 +2956,7 @@ test('a missing integration is unsupported and fails before launch', async (t) =
   f.state.after = (method, r) => {
     if (method === 'agent.events.info') delete r.result.info.integrations.codex;
   };
-  await assert.rejects(f.runtime.start(f.spec, 'unsupported'), { code: 'start_failed', message: /不支持.*codex/ });
+  await assert.rejects(f.runtime.start(f.spec, 'unsupported'), { code: 'kind_unsupported', message: /不支持.*codex/ });
   assert.deepEqual(f.state.agents, []);
 });
 test('a transport loss during an idle journal wait reports failure and recovery without another event', async (t) => {
@@ -3079,7 +3085,7 @@ for (const key of [
     const f = await setup(t);
     Object.assign(f.state.info, { [key]: key === 'max_wait_ms' ? 24999 : undefined });
     assert.ok(assess('m', 'default', f.state.info).missing.includes(key));
-    const expected = { code: 'start_failed', message: new RegExp('Herdr.*版本.*' + key) };
+    const expected = { code: 'kind_unsupported', message: new RegExp('Herdr.*版本.*' + key) };
     await assert.rejects(f.runtime.start(f.spec, 'op'), expected);
     const a = agent(1);
     f.state.agents.push(a);
@@ -3654,4 +3660,16 @@ test('an unverified stream still retries the final ack on a binding change', asy
   await f.restart();
   assert.equal(f.state.acks.get(log), 1);
   assert.equal(f.runtime.store.read().filter((e) => e.type === 'exited').length, 1);
+});
+
+test('fixed integration limitations reject starts before launching', async (t) => {
+  for (const kind of ['codex', 'agy', 'claude'] as const) {
+    const f = await setup(t);
+    Object.assign(f.state.info.integrations[kind], kind === 'codex' ? { ownership: false } : progress);
+    await assert.rejects(f.runtime.start({ ...f.spec, kind }, 'op'), {
+      code: 'kind_unsupported',
+      message: kind === 'codex' ? /ownership/ : /complete/,
+    });
+    assert.equal(f.state.agents.length, 0);
+  }
 });

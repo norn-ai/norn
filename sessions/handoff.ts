@@ -11,6 +11,7 @@ export const maxReplyChars = 16000;
 export const failureWords: Record<FailureReason, string> = {
   exited: 'Agent 在这一轮中途退出了',
   closed: '会话已经结束',
+  kind_unsupported: '当前 Herdr 版本或平台不支持该 Agent 所需的能力',
   start_failed: 'Agent 没能启动',
   not_delivered: '不确定 Agent 有没有收到，没有再交一遍',
   withdrawn: '还没交给 Agent 就被收回了',

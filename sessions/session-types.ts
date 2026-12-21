@@ -58,7 +58,7 @@ export type StuckReason =
 // Why inputs will not be answered: the process exited in their turn (exited), the session closed before their answer (closed), the agent
 // could not be started for them (start_failed), it is not known whether they reached the agent, which never gets them twice
 // (not_delivered), or the layer above took them back before they reached the agent (withdrawn, see Sessions.withdraw).
-export type FailureReason = 'exited' | 'closed' | 'start_failed' | 'not_delivered' | 'withdrawn';
+export type FailureReason = 'kind_unsupported' | 'exited' | 'closed' | 'start_failed' | 'not_delivered' | 'withdrawn';
 
 // What happens in a session:
 // - turn.started: the agent began a turn, with the inputs given in it; a turn that someone typed in the terminal has none.

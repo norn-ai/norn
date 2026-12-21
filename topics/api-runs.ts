@@ -1,3 +1,4 @@
+import { failureWords } from '../sessions/handoff.ts';
 import { enqueue, publicText, uuid } from '../store/core.ts';
 import type { Store } from './storage.ts';
 import { clip } from '../feishu/request-cards.ts';
@@ -159,6 +160,7 @@ const failureOf: Record<string, [ApiRunFailure, string]> = {
   exited: ['exited', exitedReason],
   closed: closedUnderRun,
   not_delivered: ['start_failed', promptFailedReason],
+  kind_unsupported: ['start_failed', failureWords.kind_unsupported],
   start_failed: ['start_failed', restartFailedReason],
 };
 
