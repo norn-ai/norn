@@ -4345,3 +4345,23 @@ test('same page terminal prefix excludes a managed input joined before the end',
     ],
   );
 });
+
+for (const kind of ['claude', 'agy'] as const)
+  test(
+    'first journal advertises a provisional start for ' + kind + ' and verifies settlement after opening',
+    async (t) => {
+      const f = await setup(t);
+      f.state.initialized = false;
+      const integration = f.state.info.integrations[kind];
+      const complete = { ...integration };
+      Object.assign(integration, progress);
+      await f.runtime.processes();
+      assert.equal(f.runtime.unavailable[kind], undefined);
+      f.state.before = (method) => {
+        if (method === 'agent.events.open') f.state.info.integrations[kind] = complete;
+      };
+      await f.runtime.start({ ...f.spec, kind }, 'first');
+      assert.equal(f.state.initialized, true);
+      assert.equal(f.runtime.unavailable[kind], undefined);
+    },
+  );

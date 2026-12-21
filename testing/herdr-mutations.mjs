@@ -335,6 +335,12 @@ const checks = [
   [runtime, 'pending.length >= 64 ||', '', 'delivery count and byte budgets'],
   [runtime, ' > 256 * 1024', ' > 1024 * 1024', 'delivery count and byte budgets'],
   [runtime, 'report.kinds[kind].length ||', '', 'unverified and awaiting'],
+  [
+    runtime,
+    'if (!bootstrap && report.progressOnly.includes(kind))',
+    'if (report.progressOnly.includes(kind))',
+    'first journal advertises',
+  ],
   [runtime, '(!health.bootstrap && report.progressOnly.includes(kind))', 'false', 'missing completion blocks'],
   [runtime, 'wait_while_paused: previous.streamPause,', '', 'paused wait backs off'],
   [

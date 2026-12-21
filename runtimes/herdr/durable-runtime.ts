@@ -402,13 +402,6 @@ export class DurableRuntime implements AgentRuntime {
       bootstrap: false,
     };
     this.#server = capabilities.server;
-    this.unavailable = Object.fromEntries(
-      agentKinds.flatMap((kind) => {
-        const missing = [...report.kinds[kind]];
-        if (report.progressOnly.includes(kind)) missing.push('complete');
-        return missing.length ? [[kind, missing.join(', ')]] : [];
-      }),
-    );
     if (isRecord(info) && isRecord(info.journal)) {
       const { transfer, handoff_error } = info.journal;
       this.#transferring =
@@ -457,6 +450,13 @@ export class DurableRuntime implements AgentRuntime {
       );
       if (missing.length) throw failure('kind_unsupported', 'Herdr 版本不满足要求，缺少 ' + missing.join(', '));
     }
+    this.unavailable = Object.fromEntries(
+      agentKinds.flatMap((kind) => {
+        const missing = [...report.kinds[kind]];
+        if (!bootstrap && report.progressOnly.includes(kind)) missing.push('complete');
+        return missing.length ? [[kind, missing.join(', ')]] : [];
+      }),
+    );
     if (bootstrap) return { ...capabilities, bootstrap: true };
     // Health reflects completed reads, so it cannot authorize the first read.
     if (
