@@ -729,7 +729,12 @@ export class DurableRuntime implements AgentRuntime {
       p.state = 'cleanup';
       p.failure = 'launch_timeout';
       this.#save(p);
-      await this.#cleanup(p);
+      try {
+        await this.#cleanup(p);
+      } catch (e) {
+        if (this.store.failed || !transient(e)) throw e;
+        this.#options.log(p.process + ' pending timeout cleanup');
+      }
       throw failure('start_failed', p.failure);
     }
     const a = (await this.#snapshot()).agents.find((a) =>
@@ -836,13 +841,20 @@ export class DurableRuntime implements AgentRuntime {
   }
   async #cleanup(p: Registration) {
     const failed = p.state === 'cleanup';
+    // Allow one more launch window for a late instance. Check the durable
+    // deadline before querying, even on recovery after a long outage.
+    if (failed && !p.ref && p.launchUntil && Date.now() >= p.launchUntil + launchTimeout) {
+      p.cleanupAbandonedAt = Date.now();
+      p.state = 'failed';
+      this.#save(p);
+      return;
+    }
     const agents = (await this.#snapshot()).agents;
     if (failed && p.name && !p.ref) {
       const created = agents.find(
         (a) => a.name === p.name && a.agent === p.kind && (!p.terminal || p.terminal === a.terminal_id),
       );
-      // Retain cancelled and timed-out launch intents until the exact
-      // instance appears. A negative snapshot cannot rule out a late start.
+      // A negative snapshot cannot rule out a late start within the window.
       if (!created && p.launchUntil) return;
       if (created) {
         p.ref = created.pane_id;

@@ -2637,3 +2637,41 @@ test('readerless close learns a late session before ack', async (t) => {
   assert.notEqual(f.runtime.store.get('operation', 'second')?.log, log);
   assert.deepEqual(await f.runtime.deliver(next.process, input), { delivered: true });
 });
+
+test('cleanup expires after a second launch window', async (t) => {
+  const f = await setup(t);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  f.state.before = (m) => (m === 'agent.start_in_new_workspace' ? null : undefined);
+  await assert.rejects(f.runtime.start(f.spec, 'op'));
+  f.state.before = () => undefined;
+  const timeout = { code: 'start_failed', message: 'launch_timeout' };
+  now += 90000;
+  await assert.rejects(f.runtime.start(f.spec, 'op'), timeout);
+  now += 89999;
+  await f.restart();
+  assert.equal(f.runtime.store.get('operation', 'op')?.state, 'cleanup');
+  now++;
+  await f.runtime.collect();
+  const p = f.runtime.store.get('operation', 'op')!;
+  assert.equal(p.state, 'failed');
+  assert.equal(p.cleanupAbandonedAt, now);
+  f.state.agents.push(agent(1, p.name));
+  const n = f.api.requests.length;
+  await f.restart();
+  await f.runtime.collect();
+  await assert.rejects(f.runtime.start(f.spec, 'op'), timeout);
+  assert.deepEqual(f.api.requests.slice(n), []);
+});
+
+test('cleanup transport loss preserves timeout', async (t) => {
+  const f = await setup(t);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  f.state.before = (m) => (m === 'agent.start_in_new_workspace' ? null : undefined);
+  await assert.rejects(f.runtime.start(f.spec, 'op'));
+  now += 90000;
+  f.state.before = (m) => (m === 'session.snapshot' ? null : undefined);
+  await assert.rejects(f.runtime.start(f.spec, 'op'), { code: 'start_failed', message: 'launch_timeout' });
+  assert.equal(f.runtime.store.get('operation', 'op')?.state, 'cleanup');
+});

@@ -309,7 +309,7 @@ const checks = [
     '',
     'uncertain launch arrives',
   ],
-  [runtime, 'Date.now() >= p.launchUntil', 'false', 'uncertain launch timeout'],
+  [runtime, 'Date.now() >= p.launchUntil)', 'false)', 'uncertain launch timeout'],
   [runtime, 'if (!created && p.launchUntil) return;', '', 'uncertain launch cancel'],
   [runtime, 'p.launchUntil = Date.now() + launchTimeout;', '', 'uncertain launch timeout'],
   [
@@ -402,6 +402,9 @@ const checks = [
   [fake, 'paused: pauses.get(log) ?? null,', 'paused: null,', 'sampled wait shares'],
   // Late session binding, bounded reconciliation and registration.
   [journal, 'bindSession(store, p, item.source_id[1]);', 'void 0;', 'readerless close learns'],
+  [runtime, 'Date.now() >= p.launchUntil + launchTimeout', 'false', 'cleanup expires'],
+  [runtime, 'p.cleanupAbandonedAt = Date.now();', '', 'cleanup expires'],
+  [runtime, 'if (this.store.failed || !transient(e)) throw e;', 'throw e;', 'cleanup transport loss'],
   // 10. Preserve the production boundary.
   ['../../machines/link.ts', 'export const protocol = 22', 'export const protocol = 23', 'link 22'],
   // Check the peer used for fault injection against the socket contract.

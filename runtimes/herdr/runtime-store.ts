@@ -45,6 +45,8 @@ export type Registration = {
   originalRef?: string;
   // A lost launch response can precede the first snapshot containing the terminal.
   launchUntil?: number;
+  // No matching terminal appeared during the bounded cleanup period.
+  cleanupAbandonedAt?: number;
   ending?: number;
   // Keep observing the sampled pause even while the source cannot advance.
   // A local verification failure (paused) instead requires an explicit retry.
