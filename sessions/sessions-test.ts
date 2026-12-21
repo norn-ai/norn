@@ -2719,6 +2719,8 @@ test('the machine fixture binds reply and exit to exactly the prompts typed so f
     ],
   );
   assert.ok(rt.log[0].turnId);
+  assert.ok(rt.log[0].type === 'turn.started');
+  assert.equal('input' in rt.log[0], false);
   assert.equal(rt.log[0].turnId, rt.log[2].turnId);
 });
 
@@ -3184,4 +3186,34 @@ test('release intent and pending replies survive restart while waiting for detac
   );
   assert.deepEqual(outcomes(events), [['q', 'failed: closed']]);
   assert.equal((await f.sessions().get(id)).status, 'closed');
+});
+
+test('an ordinary start without a prompt marker opens progress but cannot settle or attribute a terminal reply', async (t) => {
+  const f = sessionFixture();
+  t.after(f.close);
+  const id = await opened(f);
+  await f.sessions().send(id, { id: 'first', text: 'first' }, { replyTo: { external: 'owner' } });
+  await f.settle();
+  await f.sessions().send(id, { id: 'later', text: 'later' });
+  const r = f.runtime;
+  const delivery = r.turnInput('p1')!;
+  r.emit('p1', { type: 'reply', text: 'local', deliveries: [] });
+  r.emit('p1', { type: 'turn.ended', deliveries: [] });
+  await f.settle();
+  const events = await f.events('run');
+  assert.deepEqual(
+    events.flatMap((e) => (e.type === 'turn.started' ? e.inputs : [])),
+    ['first'],
+  );
+  assert.deepEqual(outcomes(events), []);
+  assert.deepEqual(await f.events('owner'), []);
+  r.emit('p1', { type: 'turn.started', input: delivery });
+  r.endTurn('p1', delivery, 'managed');
+  await f.settle();
+  const got = await f.events('owner');
+  assert.deepEqual(
+    got.flatMap((e) => (e.type === 'reply' ? [e.text] : [])),
+    ['managed'],
+  );
+  assert.deepEqual(outcomes(got), [['first', 'ended with a reply']]);
 });

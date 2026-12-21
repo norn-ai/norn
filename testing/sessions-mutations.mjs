@@ -17,6 +17,11 @@ const continuation = 'a continuation follows the original consumer';
 const delayed = 'delayed attribution survives restart';
 const inherited = 'delayed attribution never repeats';
 const rows = [
+  check(3, 'inputs.push(i.id);', 'continue;', 'an ordinary start without a prompt marker'),
+  fixture(
+    "this.emit(process, { type: 'turn.started' });",
+    "this.emit(process, { type: 'turn.started', input: input.id });",
+  ),
   check(
     3,
     'if (await this.#closeProcess(id)) return exit;',

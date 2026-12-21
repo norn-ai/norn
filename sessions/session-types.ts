@@ -63,14 +63,14 @@ export type StuckReason =
 export type FailureReason = 'kind_unsupported' | 'exited' | 'closed' | 'start_failed' | 'not_delivered' | 'withdrawn';
 
 // What happens in a session:
-// - turn.started: the agent began a turn, with the inputs given in it; a turn that someone typed in the terminal has none.
+// - turn.started: inputs give the progress origin, provisionally the outstanding batch until the marker is known.
 // - reply: what the agent said.
 // - tool: a tool call of the agent starts or ends; call pairs the two events of one call.
 // - request.opened / request.closed: a request that the agent waits on, and its end. A request closes as withdrawn when the process of the
 //   agent goes, before anything else that its going brings.
 // - stuck: the inputs wait (see StuckReason).
 // - turn.ended: the turn of inputs ended; replied and interrupted tell whether the inputs got a conclusion and whether the turn was interrupted.
-//   Its inputs are those of its turn.started and those that went into the turn while it was under way (see Sessions.send).
+//   Only deliveries confirmed by the machine at this boundary count, including those added during the turn.
 // - failed: inputs that will not be answered (see FailureReason).
 // - ended: the session reported whether what it is for was done (see Sessions.end); it goes on all the same.
 // - suspended: the session closed its agent after it sat idle for idleExitAfter; the next input starts it again. An exit that the session

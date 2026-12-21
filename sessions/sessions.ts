@@ -1402,6 +1402,13 @@ export class Sessions {
         const inputs = (event.deliveries ?? (event.input === undefined ? [] : [event.input])).flatMap((d) =>
           this.#moveDelivery(s.id, d, ['delivering', 'current'], 'current'),
         );
+        // A native turn can start pages before its prompt marker. Show progress for
+        // the outstanding batch, even if the delivery RPC has not returned. This
+        // hint never moves an input or supplies recipients for a reply or outcome.
+        if (event.input === undefined && event.deliveries === undefined && !s.parent) {
+          const waiting = this.#store.inputs(s.id, ['current', 'delivering']);
+          for (const i of waiting) if (i.delivery === waiting[0].delivery) inputs.push(i.id);
+        }
         s.inTurn = true;
         delete s.replies;
         delete s.turnInterrupted;

@@ -125,7 +125,11 @@ export class FakeAgentRuntime implements AgentRuntime {
     this.#delivered.add(key);
     this.typed.push([process, input]);
     if (turn) turn.joined.push(input.id);
-    else this.emit(process, { type: 'turn.started', input: input.id });
+    else {
+      // Ordinary starts can precede the journal page with the native input marker.
+      this.emit(process, { type: 'turn.started' });
+      this.#turns.get(process)!.input = input.id;
+    }
     if (answer === 'hang') return new Promise(() => {});
     return { delivered: true };
   }
