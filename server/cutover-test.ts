@@ -470,3 +470,57 @@ test('undo finds an unacknowledged open only in a matching journal copy', async 
     ['log-term1'],
   );
 });
+
+test('an unsaved empty 6A installation starts, but missing state cannot erase old processes', (t) => {
+  const empty = legacy(t, []);
+  fs.unlinkSync(path.join(empty.dir, 'state.json'));
+  const c = new Cutover(empty.dir);
+  assert.equal(c.paused, false);
+  c.close();
+  const saved = legacy(t);
+  fs.unlinkSync(path.join(saved.dir, 'state.json'));
+  assert.throws(() => new Cutover(saved.dir), /6B-4/);
+});
+
+test('WAL checkpoints keep the same snapshot digest', async (t) => {
+  const { dir, file, db } = legacy(t);
+  db.exec('pragma journal_mode=wal; update sessions set created_at=2');
+  const [plan] = prepare(dir);
+  db.exec('pragma wal_checkpoint(truncate)');
+  assert.equal(prepare(dir)[0].snapshot, plan.snapshot);
+});
+test('a hot journal from SIGKILL before the first commit recovers the sealed batch', async (t) => {
+  const { dir, file } = legacy(t);
+  const [plan] = prepare(dir);
+  const { report } = await staged(t, plan);
+  seal(dir, [report]);
+  const { spawnSync } = await import('node:child_process');
+  const killed = spawnSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `
+ import {DatabaseSync} from 'node:sqlite';
+ import {Cutover} from './server/cutover.ts';
+ const exec=DatabaseSync.prototype.exec;
+ DatabaseSync.prototype.exec=function(sql) {
+   const result=exec.call(this,sql);
+   if(sql.includes('create table runtime_import_cursors')){
+    exec.call(this,'pragma cache_size=1; create table spill(x); insert into spill values(zeroblob(500000))');
+    process.kill(process.pid,'SIGKILL');
+   }
+   return result;
+ };
+ new Cutover(process.env.DIR);
+ `,
+    ],
+    { env: { DIR: dir, HOME: dir } },
+  );
+  assert.equal(killed.signal, 'SIGKILL', String(killed.stderr));
+  assert.ok(fs.existsSync(file + '-journal'));
+  const c = new Cutover(dir);
+  assert.equal(c.status().batch, plan.batch);
+  assert.ok(c.pending('m'));
+  c.close();
+});

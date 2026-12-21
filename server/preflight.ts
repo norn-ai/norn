@@ -49,7 +49,7 @@ export function checkSnapshot(dir: string, reports: Report[], mode: 'preflight' 
       .filter((row) => !machines.has(String(row.machine)))
       .map(({ machine, cursor }) => ({ machine, cursor }));
     const inventory = checkMachines(db, machines, byMachine, blockers, disabled, mode);
-    const digest = snapshotDigest(json, file);
+    const digest = snapshotDigest(json, db);
     return {
       allowed: !blockers.length,
       hasUnverified: inventory.some((row) => !!row.unverified),
@@ -223,19 +223,19 @@ from runtime_processes p where p.machine in (select value from json_each(?))`,
   });
 }
 
-function snapshotDigest(json: Buffer, file: string) {
+// Hash the same read transaction as the inventory. Page placement and WAL
+// checkpoints can change even when no application record has changed.
+function snapshotDigest(json: Buffer, db: DatabaseSync) {
   const digest = createHash('sha256').update(json);
-  const chunk = Buffer.alloc(1024 * 1024);
-  function hashFile(name: string) {
-    const fd = fs.openSync(name, 'r');
-    try {
-      let bytes;
-      while ((bytes = fs.readSync(fd, chunk)) > 0) digest.update(chunk.subarray(0, bytes));
-    } finally {
-      fs.closeSync(fd);
-    }
+  for (const row of db.prepare('select type,name,sql from sqlite_schema order by type,name').iterate()) {
+    digest.update(JSON.stringify(row));
+    if (row.type !== 'table') continue;
+    const table = '"' + String(row.name).replaceAll('"', '""') + '"';
+    const records = db.prepare('select rowid,* from ' + table + ' order by rowid');
+    records.setReadBigInts(true);
+    records.setReturnArrays(true);
+    for (const record of records.iterate())
+      digest.update(JSON.stringify(record, (_, v) => (typeof v === 'bigint' ? { integer: String(v) } : v)));
   }
-  hashFile(file);
-  for (const extra of ['-wal', '-journal']) if (fs.existsSync(file + extra)) hashFile(file + extra);
   return digest.digest('hex');
 }

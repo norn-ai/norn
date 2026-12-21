@@ -97,11 +97,25 @@ function olderState(saved: Record<string, unknown>): string[] {
   ];
 }
 
+// SQLite may need to roll back a hot journal before even a schema read.
+// Permit only that recovery, then reopen the database read-only for inspection.
+export function inspection(file: string) {
+  if (fs.existsSync(file + '-journal')) {
+    const recovery = new DatabaseSync(file);
+    try {
+      recovery.exec('pragma query_only=on; select 1 from sqlite_schema limit 1');
+    } finally {
+      recovery.close();
+    }
+  }
+  return new DatabaseSync(file, { readOnly: true });
+}
+
 // What the refusal says when the table of the runs through the interface in the database at file has the columns of the releases before
 // the session layer, which followed the agent of a run themselves. The database is opened only to read, and only when it is there.
 function checkDatabase(file: string, link23: boolean): string[] {
   if (!fs.existsSync(file)) return [];
-  const db = new DatabaseSync(file, { readOnly: true });
+  const db = inspection(file);
   try {
     // The first 6B transaction must create this table before changing any runtime records.
     if (link23) {

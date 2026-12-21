@@ -8,7 +8,7 @@ import type { Plan, Receipt, ImportKey } from '../machines/cutover.ts';
 import type { Frozen } from '../runtimes/herdr/cutover.ts';
 import { assess } from '../runtimes/herdr/preflight.ts';
 import { checkSnapshot } from './preflight.ts';
-import { refuseOlderState } from './migration.ts';
+import { inspection, refuseOlderState } from './migration.ts';
 
 const sealName = 'runtime-seal.json';
 function plans(dir: string, batch: string, reports?: Frozen[]) {
@@ -93,7 +93,7 @@ function startup(dir: string) {
   if (!fs.existsSync(file) && fs.existsSync(path.join(dir, sealName)))
     throw Error('封存目录缺少 tasks.db，请核对完整备份');
   if (fs.existsSync(file)) {
-    const db = new DatabaseSync(file, { readOnly: true });
+    const db = inspection(file);
     try {
       const table = (name: string) => db.prepare("select 1 from sqlite_schema where type='table' and name=?").get(name);
       if (!table('runtime_migration') && fs.existsSync(path.join(dir, sealName))) {
@@ -103,7 +103,7 @@ function startup(dir: string) {
         return fresh;
       }
       if (!table('runtime_migration') && table('runtime_processes') && table('sessions')) {
-        const inventory = prepare(dir);
+        const inventory = fs.existsSync(path.join(dir, 'state.json')) ? prepare(dir) : [];
         if (inventory.length || db.prepare('select 1 from sessions limit 1').get())
           throw Error('请先在 6A 停发预检，再用 6B-4 工具冻结并封存状态目录');
       }
