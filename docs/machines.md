@@ -335,7 +335,7 @@ Claude 和 agy 的预检报告在 `info.integrations` 原样列出 `continuation
 
 权限请求详情和接管时的保留回复分别通过 `agent.requests` 和 `agent.replies` 读取。这两个方法的 `target` 使用当前窗格 ID。收到结果后再核对终端和会话身份，避免窗格复用时读取其他进程的内容。回答仍通过 `agent.control` 限定终端。
 
-日志状态通过机器事件流中的 `journal` 事件传递，`reason` 为诊断码，`recovery` 表示恢复方式。健康进程重试不会虚构恢复事件。长等待没有响应时，机器通过 `runtimeStatus.unavailableMs` 报告从上次成功联系 Herdr 起已经等待的毫秒数，控制面将其计入 30 秒宽限。
+日志状态通过机器事件流中的 `journal` 事件传递，`reason` 为诊断码，`recovery` 表示恢复方式。健康进程重试不会虚构恢复事件。长等待没有响应时，机器通过 `runtimeStatus.unavailableMs` 报告从上次成功联系 Herdr 起已经等待的毫秒数，客户端在当前 WebSocket 连接上原样转发这个时长，控制面将其计入 30 秒宽限。
 
 - `paused` 表示需要核对的故障。读取页报告的 `invalid_record`、`oversized_record`、`session_mismatch` 等故障仅阻止对应进程的投递，读者继续从已提交位置等待，来源恢复时自动解除。身份或连续性核验失败时，修复后调用本机 `DurableRuntime.retry(process)`。即使缺口只出现在链路上，本机也会核验日志和实例，恢复后报告 `resumed`。暂停期间仍可关闭或解除认领。
 - `gap` 表示来源可能有缺失。已知起点时携带 `gapFromByte`，上界未知。

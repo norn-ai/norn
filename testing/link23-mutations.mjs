@@ -68,6 +68,7 @@ const rows = [
     'network.start();',
     'network.start(); setInterval(()=>{for(const m of store.data.machines) if(clients.online(m.id)) void refresh(m)},5000);',
   ),
+  [4, client, 'void report(error, elapsed)', 'void report(error)', 'the client loads the runtime module', clientTest],
   [3, client, 'if (key === last) return;', '', 'the client loads the runtime module', clientTest],
   runtime(
     3,

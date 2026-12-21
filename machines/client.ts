@@ -556,7 +556,7 @@ export async function main(argv: string[], env = process.env) {
           if (!signal.aborted && id === revision) retry = setTimeout(() => void report(), 5000);
         }
       };
-      publish = (e) => void report(e);
+      publish = (error, elapsed) => void report(error, elapsed);
       signal.addEventListener('abort', () => clearTimeout(retry));
       publish();
     },
