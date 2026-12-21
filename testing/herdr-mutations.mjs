@@ -462,6 +462,29 @@ const checks = [
   [fake, "if (waits.has(log)) return { error: { code: 'journal_busy' } };", '', 'unique waiter per log'],
   [fake, ' || staleIdle.has(current.id)', '', 'idle sequence changes'],
   [fake, 'staleIdle.delete(log);', 'void 0;', 'idle sequence changes'],
+  [runtime, "if (e.refusal === 'instance_conflict')", 'if(false)', 'takeover conflict after runtime.db loss'],
+  [runtime, "old.failure ?? 'operation failed'", "'operation failed'", 'takeover conflict after runtime.db loss'],
+  [
+    runtime,
+    'if (!p.failure || this.store.failed) throw cleanupError;',
+    'throw cleanupError;',
+    'takeover conflict survives lost release',
+  ],
+  [fake, 'instance !== p.instance &&', '', 'Herdr instance conflict only guards'],
+  [fake, 'other.process === a &&', '', 'Herdr instance conflict only guards'],
+  [
+    fake,
+    '(!session || !other.binding.session || other.binding.session === session) &&',
+    '',
+    'Herdr instance conflict only guards',
+  ],
+  [
+    fake,
+    "!state.pages.get(other.id)?.some((row) => row.event.type === 'exited')",
+    'true',
+    'Herdr instance conflict only guards',
+  ],
+  [fake, 'other.binding.cli === a.agent &&', 'false &&', 'takeover conflict after runtime.db loss'],
   // 10. Preserve the production boundary.
   ['../../machines/link.ts', 'export const protocol = 22', 'export const protocol = 23', 'link 22'],
   // Check the peer used for fault injection against the socket contract.

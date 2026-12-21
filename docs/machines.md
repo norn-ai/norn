@@ -314,6 +314,8 @@ Claude 和 agy 的预检报告在 `info.integrations` 原样列出 `continuation
 
 准入前检查 `control=agent.control`、`max_wait_ms` 至少为 25000 和 `wait_while_paused=true`。首次开流建库后再核对第 2 代持久日志能力。遇到 `loading` 时释放操作队列，退避后沿用同一操作 ID 继续登记。准入和恢复只接受未交接、`verified` 或 `recovered`，出现 `handoff_error` 时退避重试。全局日志错误只识别 `journal_not_open`、`journal_missing`、`journal_changed` 和 `journal_invalid`，单次请求的错误不会暂停其他流。
 
+接管时若 Herdr 返回 `instance_conflict`，表示已有实例占用该进程和会话。本机可能丢失了 `runtime.db` 中的登记，也可能有先前的流尚未关闭。保存 `start_failed` 和冲突原因，释放本次取得的远程回答权限。重试同一操作只返回原失败结果，不重新开流。
+
 接管不为原来的工作创建本地轮次。只有未退出、无缺口的末页返回 `paused=null` 后才能交输入，空页也有效。等待 `waiting_for_idle` 时仍可回答待答请求。`agent_busy` 表示输入未写入，返回 `busy` 并重新等待读取确认，调用方可以沿用同一投递 ID。普通轮次是否空闲仍需核对本地轮次、请求和终端状态。
 
 每个进程独立调用 `agent.events` 并传 `wait_ms=25000`。上页的 `paused` 非空时，长等待原样传入 `wait_while_paused`，否则省略。等待期间不占用操作队列。空页沿用原游标续等，暂停原因改变或解除也能唤醒读取。前台补读更新了游标或暂停状态后，忽略旧等待的结果。恢复时共享一次全局查询，按 `server_instance` 核验交接，逐页检查日志身份、连续序号和确认范围。正常续等、投递、确认和关闭都不依赖全局状态发布。断开控制面后仍采集，停止时断开等待连接。

@@ -854,6 +854,12 @@ export class DurableRuntime implements AgentRuntime {
     } catch (e) {
       if (transient(e) || this.store.failed) throw e;
       if (e.refusal === 'history_conflict' || e.refusal === 'session_required') p.failure = e.refusal;
+      // A conflicting stream still owns this CLI. Persist the refusal before
+      // releasing our claim so recovery cannot try a different instance.
+      if (e.refusal === 'instance_conflict')
+        p.failure = p.name
+          ? 'instance_conflict'
+          : 'instance_conflict：Herdr 已有未关闭的实例，本机缺少可用的接管记录，runtime.db 可能已丢失';
       if (e.code === 'process_not_found' || (!p.name && p.state !== 'claimed')) {
         p.state = 'failed';
         this.#save(p);

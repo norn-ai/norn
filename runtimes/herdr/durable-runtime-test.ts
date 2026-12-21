@@ -2870,3 +2870,90 @@ test('transient journal checking does not imply an outdated Herdr version', asyn
   await f.runtime.start(f.spec, 'op');
   assert.equal(f.state.agents.length, 1);
 });
+
+test('takeover conflict after runtime.db loss preserves the old stream without retry', async (t) => {
+  const f = await setup(t);
+  const a = agent(1);
+  f.state.agents.push(a);
+  const original = await f.runtime.attach(a.pane_id, 'first');
+  const reader = f.runtime.store.stream;
+  await f.runtime.stop();
+  // The owner has disabled remote answers while the CLI and its journal remain live.
+  a.remote_answers = false;
+  fs.renameSync(path.dirname(f.file), path.dirname(f.file) + '.lost');
+  let fresh = await DurableRuntime.open(f.options, true);
+  t.after(() => fresh.stop());
+  assert.notEqual(fresh.store.stream, reader);
+  const n = f.api.requests.length;
+  const expected = { code: 'start_failed', message: /instance_conflict.*本机.*runtime\.db.*丢失/ };
+  await assert.rejects(fresh.attach(a.pane_id, 'again'), expected);
+  assert.equal(a.remote_answers, false);
+  assert.equal(fresh.store.get('operation', 'again')?.state, 'failed');
+  assert.deepEqual(fresh.store.read(), []);
+  await fresh.stop();
+  fresh = await DurableRuntime.open(f.options);
+  await fresh.collect();
+  await assert.rejects(fresh.attach(a.pane_id, 'again'), expected);
+  const calls = f.api.requests.slice(n);
+  const opens = calls.filter((r) => r.method === 'agent.events.open');
+  assert.equal(opens.length, 1);
+  assert.notEqual(opens[0].params.instance, original.process);
+  assert.deepEqual(
+    calls.filter((r) => r.method === 'agent.control').map((r) => [r.params.operation, r.params.params.enabled]),
+    [
+      ['pane.set_remote_answers', true],
+      ['pane.set_remote_answers', false],
+    ],
+  );
+  assert.deepEqual([...f.state.bindings.keys()], [original.process]);
+  assert.equal(f.state.readers.size, 1);
+  assert.deepEqual(f.state.closed, []);
+  assert.deepEqual(f.state.inputs, []);
+});
+
+test('takeover conflict survives lost release reply', async (t) => {
+  const f = await setup(t);
+  const a = agent(1);
+  f.state.agents.push(a);
+  f.state.before = (m) =>
+    m === 'agent.events.open' ? { error: { code: 'instance_conflict', message: 'rejected' } } : undefined;
+  f.state.after = (m) => (m === 'pane.set_remote_answers' && !a.remote_answers ? null : undefined);
+  const expected = { code: 'start_failed', message: /instance_conflict.*本机.*runtime\.db.*丢失/ };
+  await assert.rejects(f.runtime.attach(a.pane_id, 'op'), expected);
+  assert.equal(a.remote_answers, false);
+  await f.restart();
+  await assert.rejects(f.runtime.attach(a.pane_id, 'op'), expected);
+  assert.equal(f.api.requests.filter((r) => r.method === 'agent.events.open').length, 1);
+  assert.equal(f.runtime.store.get('operation', 'op')?.state, 'failed');
+});
+
+test('Herdr instance conflict only guards a live CLI with matching session', async (t) => {
+  const f = await setup(t);
+  const a = agent(1);
+  f.state.agents.push(a);
+  const open = async (instance: string) =>
+    (await askHerdr(
+      f.api.socket,
+      {
+        id: 'test',
+        method: 'agent.events.open',
+        params: {
+          target: a.terminal_id,
+          instance,
+          reader: 'reader',
+          start: 'takeover',
+          session_id: a.agent_session.value,
+        },
+      },
+      1000,
+    )) as any;
+  const stream = (await open('first')).result.stream;
+  assert.equal((await open('first')).result.stream.log_id, stream.log_id);
+  assert.equal((await open('duplicate')).error.code, 'instance_conflict');
+  a.agent_session.value = 'next';
+  const next = (await open('next')).result.stream;
+  f.state.pages.set(next.log_id, [fact(1, { type: 'exited', drain_complete: true }, 'next')]);
+  assert.ok((await open('after-exit')).result.stream);
+  f.state.agents[0] = { ...agent(1), agent_session: { value: 'next' } };
+  assert.ok((await open('new-process')).result.stream);
+});

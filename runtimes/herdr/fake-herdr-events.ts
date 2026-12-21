@@ -236,6 +236,19 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
         if (p.start === 'takeover' && !p.session_id) return { error: { code: 'session_required' } };
         const existing = state.bindings.get(p.instance);
         if (existing && existing.terminal !== a?.terminal_id) return { error: { code: 'instance_conflict' } };
+        // Each agent object represents one CLI lifetime, even if the next
+        // process reuses its pane, terminal ID and session.
+        const session = p.session_id ?? (a.agent_session?.value || undefined);
+        for (const [instance, other] of state.bindings) {
+          if (
+            instance !== p.instance &&
+            other.process === a &&
+            other.binding.cli === a.agent &&
+            (!session || !other.binding.session || other.binding.session === session) &&
+            !state.pages.get(other.id)?.some((row) => row.event.type === 'exited')
+          )
+            return { error: { code: 'instance_conflict', message: 'rejected' } };
+        }
         // A terminal may host a new instance after exit. Its reader and
         // sequence number belong to a fresh log, including on a reused pane.
         const base = 'log-' + a.terminal_id;
@@ -243,7 +256,7 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
         const id = existing?.id ?? (used ? base + '-' + p.instance : base);
         const binding = {
           cli: a!.agent,
-          session: p.session_id ?? (a!.agent_session?.value || undefined),
+          session,
           start: p.start,
           pid: 42,
           start_ticks: 3,
@@ -254,7 +267,7 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
         };
         state.initialized = true;
         if (!existing && p.start === 'takeover') state.pause(id, 'waiting_for_idle');
-        state.bindings.set(p.instance, { terminal: a!.terminal_id, binding, id });
+        state.bindings.set(p.instance, { process: a, terminal: a!.terminal_id, binding, id });
         const key = readerKey(id, p.reader);
         const lower = state.floors.get(id) ?? 0;
         if (!state.readers.has(key)) state.readers.set(key, { offered: lower, ack: lower });
