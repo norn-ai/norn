@@ -788,3 +788,24 @@ for (const mode of ['arrives', 'permission', 'question', 'terminal', 'timeout', 
     assert.equal(stored(f, id).background?.original, 'original');
     assert.deepEqual(closed(f), ['a1']);
   });
+
+test('locked run records defer pruning until the next tick without stopping the control plane', async () => {
+  const f = runFixture();
+  const reader = new DatabaseSync(f.database, { readOnly: true });
+  try {
+    const { id } = await submit(f);
+    f.finish('done');
+    await f.commit();
+    f.advance(retentionMs + 1);
+    reader.exec('begin; select * from api_runs');
+    await f.runs.tick();
+    assert.equal(f.records().find(id)?.id, id);
+    assert.match(JSON.stringify(f.store.data.logs), /database is locked/);
+    reader.exec('rollback');
+    await f.runs.tick();
+    assert.equal(f.records().find(id), undefined);
+  } finally {
+    reader.close();
+    f.close();
+  }
+});

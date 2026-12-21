@@ -462,7 +462,12 @@ export class ApiRuns {
   // Every 10 seconds: ends the runs that took too long, also those whose machine is gone, releases what the runs that are over have not
   // released yet, and drops the records of runs that ended more than 7 days ago. Never rejects.
   async tick() {
-    this.prune();
+    try {
+      this.prune();
+    } catch (e) {
+      // Retention can wait for the next tick. Live runs still need their deadlines checked.
+      this.#log('清理过期运行记录失败，下一次调度时重试，' + brief(e));
+    }
     const tasks: Promise<unknown>[] = [];
     for (const run of this.#live.values()) {
       if (!isOver(run) && this.#now() - run.startedAt >= run.timeoutMs) {

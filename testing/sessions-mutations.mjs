@@ -110,6 +110,14 @@ const rows = [
     'scheduled conclusion from settlement arrives',
     'schedules/schedule-runs-test.ts',
   ],
+  [
+    4,
+    'topics/api-runs.ts',
+    "this.#log('清理过期运行记录失败",
+    "throw e; this.#log('清理过期运行记录失败",
+    'locked run records',
+    'topics/api-runs-test.ts',
+  ],
   [3, runs, "'这一轮没有最终回复'", "''", 'API conclusion from settlement empty', 'topics/api-runs-test.ts'],
   [
     3,
