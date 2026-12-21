@@ -576,14 +576,11 @@ test('journal stream faults block only that log and never skip its position', as
   const f = await setup(t);
   const first = await f.runtime.start(f.spec, 'one');
   await f.runtime.start(f.spec, 'two');
-  f.state.after = (m, r) => {
-    if (m === 'agent.events' && r.result.stream.log_id === log) r.result.stream.paused = 'file_truncated';
-  };
+  f.state.pause(log, 'file_truncated');
   f.state.pages.set(log, [reply(1)]);
   f.state.pages.set('log-term2', [fact(1, { type: 'reply', phase: 'progress', text: 'ok', id: 'item' }, 'session-2')]);
   await assert.rejects(f.runtime.collect());
   assert.equal(f.state.acks.get('log-term2'), 1);
-  f.state.after = () => undefined;
   await assert.rejects(f.runtime.deliver(first.process, input));
   assert.equal(f.state.acks.get(log), 1);
 });
@@ -724,6 +721,7 @@ for (const [reason, evidence] of [
   ['completed', 'status_idle'],
   ['cancelled', 'task_complete'],
   ['completed', 'turn_aborted'],
+  ['unconfirmed', 'next_input'],
 ]) {
   test('Codex rejects mismatched settlement ' + reason + ' ' + evidence, async (t) => {
     const f = await setup(t);
@@ -1135,6 +1133,7 @@ for (const code of [
   'journal_failed',
   'writer_lock_stalled',
   'server_unavailable',
+  'writer_conflict',
   'new_code',
 ]) {
   test('retryable ' + code + ' on read and reopen never pauses', async (t) => {
@@ -1248,19 +1247,38 @@ test('isolation allows fresh input and a new native turn', async (t) => {
   await f.runtime.deliver(p.process, { id: 'isolated', text: 'previous' });
   f.state.pages.set(log, [reply(1)]);
   await f.runtime.collect();
-  f.state.after = (m, r) => {
-    if (m === 'agent.events') r.result.stream.paused = 'waiting_for_clean_turn';
-  };
+  await f.runtime.deliver(p.process, { id: 'joined', text: 'more' }, { intoRunningTurn: true });
+  const isolated = fact(2, {
+    type: 'turn.ended',
+    reason: 'unconfirmed',
+    evidence: 'isolated',
+    inputs: ['native', 'joined'],
+  });
+  f.state.pause(log, 'waiting_for_clean_turn');
+  f.state.pages.set(log, [reply(1), isolated]);
+  f.state.before = (m) => (m === 'agent.ack' ? null : undefined);
+  await assert.rejects(f.runtime.collect());
+  f.state.before = () => undefined;
+  await f.restart();
+  assert.equal(f.state.acks.get(log), 2);
   assert.deepEqual(await f.runtime.deliver(p.process, input), { delivered: true });
-  const gap = f.runtime.store.read().find((e) => e.type === 'journal' && e.status === 'gap');
-  assert.deepEqual(gap?.deliveries, ['isolated']);
-  f.state.after = () => undefined;
-  const next = reply(2, 'next');
+  await f.runtime.collect();
+  assert.equal(
+    f.runtime.store.read().some((e) => e.type === 'journal'),
+    false,
+  );
+  const ends = f.runtime.store.read().filter((e) => e.type === 'turn.ended');
+  assert.deepEqual(
+    ends.map((e) => [e.reason, e.evidence, e.final, e.deliveries]),
+    [['unconfirmed', 'isolated', null, ['isolated', 'joined']]],
+  );
+  f.state.pause(log, null);
+  const next = reply(3, 'next');
   next.event.turn_id = 'new';
   next.source_id[4] = 'new';
-  f.state.pages.set(log, [reply(1), next]);
+  f.state.pages.set(log, [reply(1), isolated, next]);
   await f.runtime.collect();
-  assert.equal(f.state.acks.get(log), 2);
+  assert.equal(f.state.acks.get(log), 3);
   assert.deepEqual(f.runtime.store.read().at(-1)?.deliveries, ['one']);
 });
 test('global publication failures and retiring cannot block local operations', async (t) => {
@@ -1698,7 +1716,7 @@ for (const issue of ['parent', 'inputs', 'final', 'evidence', 'background', 'cod
     f.state.pages.set(
       log,
       issue === 'codex'
-        ? [fact(1, { type: 'turn.ended', reason: 'unconfirmed', evidence: 'isolated', final: null })]
+        ? [fact(1, { type: 'turn.ended', reason: 'unconfirmed', evidence: 'isolated', final: reply.source_id })]
         : [first, start, reply, finish],
     );
     await assert.rejects(f.runtime.collect());
@@ -1716,12 +1734,10 @@ test('isolating a continuation does not discard a newly queued input', async (t)
   await f.runtime.collect();
   assert.deepEqual(await f.runtime.deliver(p.process, input), { delivered: false, reason: 'busy' });
   await f.runtime.deliver(p.process, input, { intoRunningTurn: true });
-  f.state.after = (m, r) => {
-    if (m === 'agent.events') r.result.stream.paused = 'waiting_for_clean_turn';
-  };
+  f.state.pause(log, 'waiting_for_clean_turn');
   f.state.pages.set(log, [first, start, reply, finish]);
   await f.runtime.collect();
-  f.state.after = () => undefined;
+  f.state.pause(log, null);
   f.state.pages.set(log, [first, start, reply, finish, statusEnd('agy', 5, 'next', 'completed', 'status_idle')]);
   await f.restart();
   assert.deepEqual(
@@ -2263,10 +2279,12 @@ test('delivery count and byte budgets reject before typing and reset each turn',
 });
 test('paused wait backs off instead of immediately requesting another page', async (t) => {
   const f = await setup(t, true);
-  Object.assign(f.state.info.journal, { streams: [{ log_id: log, paused: 'awaiting_records' }] });
+  f.state.pause(log, 'awaiting_records');
   await f.runtime.start(f.spec, 'op');
   await delay(160);
-  assert.equal(f.api.requests.filter((r) => r.method === 'agent.events' && r.params.wait_ms).length, 1);
+  const requests = f.api.requests.filter((r) => r.method === 'agent.events' && r.params.wait_ms);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].params.wait_while_paused, 'awaiting_records');
 });
 test('missing log backs off before checking an uncertain launch', async (t) => {
   const f = await setup(t, true);
@@ -2338,4 +2356,257 @@ test('handoff blocks repeated registration before claiming a recovered instance'
   Object.assign(f.state.info.journal, { transfer: 'verified' });
   await f.runtime.start(f.spec, 'op');
   assert.equal(f.state.agents[0].remote_answers, true);
+});
+
+async function eventually(condition: () => boolean) {
+  for (let i = 0; i < 300; i++) {
+    if (condition()) return;
+    await delay(5);
+  }
+  assert.ok(condition());
+}
+test('working takeover waits on the stream across restart without a phantom turn', async (t) => {
+  const f = await setup(t, true);
+  const a = agent(1);
+  a.agent_status = 'working';
+  f.state.agents.push(a);
+  const p = await f.runtime.attach(a.pane_id, 'op');
+  assert.ok(!f.runtime.store.read().some((e) => e.type === 'turn.started'));
+  await eventually(() => f.state.waits.has(log));
+  const lastWait = () => f.api.requests.filter((r) => r.params.wait_ms).at(-1)!.params;
+  assert.equal(lastWait().wait_while_paused, 'waiting_for_idle');
+  a.agent_status = 'idle';
+  await f.restart();
+  assert.deepEqual(await f.runtime.deliver(p.process, input, { intoRunningTurn: true }), {
+    delivered: false,
+    reason: 'busy',
+  });
+  assert.ok(!f.api.requests.some((r) => r.params.operation === 'agent.prompt'));
+  await eventually(() => f.state.waits.has(log));
+  const n = f.api.requests.length;
+  f.state.pause(log, null);
+  await eventually(() => f.state.waits.has(log) && !('wait_while_paused' in lastWait()));
+  assert.equal(lastWait().after_seq, 0);
+  assert.equal(
+    f.api.requests.slice(n).some((r) => r.method === 'agent.events.info'),
+    false,
+  );
+  assert.deepEqual(await f.runtime.deliver(p.process, input), { delivered: true });
+  assert.deepEqual(f.state.inputs, ['example']);
+  assert.equal(f.runtime.store.read().filter((e) => e.type === 'turn.started').length, 1);
+});
+test('takeover requires an actual null even when the reason changes', async (t) => {
+  const f = await setup(t);
+  const a = agent(1);
+  f.state.agents.push(a);
+  const p = await f.runtime.attach(a.pane_id, 'op');
+  f.state.pause(log, 'awaiting_metadata');
+  assert.deepEqual(await f.runtime.deliver(p.process, input), { delivered: false, reason: 'busy' });
+  assert.ok(!f.api.requests.some((r) => r.params.operation === 'agent.prompt'));
+  f.state.pause(log, null);
+  let race = true;
+  f.state.before = (m, params) => {
+    if (m === 'agent.control' && params.operation === 'agent.prompt' && race) {
+      race = false;
+      f.state.pause(log, 'waiting_for_idle');
+    }
+  };
+  assert.deepEqual(await f.runtime.deliver(p.process, input), { delivered: false, reason: 'busy' });
+  assert.equal(race, false);
+  assert.deepEqual(f.state.inputs, []);
+  f.state.pause(log, 'awaiting_metadata');
+  assert.deepEqual(await f.runtime.deliver(p.process, input), { delivered: false, reason: 'busy' });
+  assert.equal(f.api.requests.filter((r) => r.params.operation === 'agent.prompt').length, 1);
+  f.state.pause(log, null);
+  assert.deepEqual(await f.runtime.deliver(p.process, input), { delivered: true });
+  assert.deepEqual(f.state.inputs, ['example']);
+});
+for (const reason of ['invalid_record', 'oversized_record', 'session_mismatch']) {
+  test('sampled fault ' + reason + ' blocks only that process and wakes on a clean empty page', async (t) => {
+    const f = await setup(t, true);
+    const p = await f.runtime.start(f.spec, 'op');
+    const healthy = await f.runtime.start(f.spec, 'other');
+    await eventually(() => f.state.waits.size === 2);
+    const n = f.api.requests.length;
+    f.state.pause(log, reason);
+    const last = () => f.api.requests.filter((r) => r.params.wait_ms && r.params.log_id === log).at(-1)!.params;
+    await eventually(() => f.state.waits.has(log) && last().wait_while_paused === reason);
+    assert.equal(last().after_seq, 0);
+    await assert.rejects(f.runtime.deliver(p.process, input), { code: 'runtime_unreachable' });
+    assert.deepEqual(await f.runtime.deliver(healthy.process, input), { delivered: true });
+    f.state.pause(log, null);
+    await eventually(() => f.state.waits.has(log) && !('wait_while_paused' in last()));
+    assert.equal(last().after_seq, 0);
+    assert.ok(!f.api.requests.slice(n).some((r) => r.method === 'agent.events.info'));
+    assert.deepEqual(
+      f.runtime.store
+        .read()
+        .filter((e) => e.type === 'journal')
+        .map((e) => [e.status, e.reason]),
+      [
+        ['paused', reason],
+        ['resumed', reason],
+      ],
+    );
+    assert.deepEqual(await f.runtime.deliver(p.process, input), { delivered: true });
+  });
+}
+test('sample changes while paused and events and gaps all wake the same cursor', async (t) => {
+  const f = await setup(t, true);
+  await f.runtime.start(f.spec, 'op');
+  const waits = () => f.api.requests.filter((r) => r.params.wait_ms);
+  await eventually(() => f.state.waits.has(log));
+  f.state.pause(log, 'awaiting_records');
+  await eventually(() => f.state.waits.has(log) && waits().at(-1)?.params.wait_while_paused === 'awaiting_records');
+  f.state.pause(log, 'waiting_for_clean_turn');
+  await eventually(
+    () => f.state.waits.has(log) && waits().at(-1)?.params.wait_while_paused === 'waiting_for_clean_turn',
+  );
+  f.state.pages.set(log, [reply(1)]);
+  await eventually(() => f.state.waits.has(log) && f.state.acks.get(log) === 1);
+  assert.deepEqual(
+    waits().map((r) => r.params.after_seq),
+    [0, 0, 0, 1],
+  );
+  assert.equal(waits().at(-1)?.params.wait_while_paused, 'waiting_for_clean_turn');
+  f.state.gap(log, 0);
+  await eventually(() => f.runtime.store.get('operation', 'op')?.paused === 'journal_gap');
+  assert.equal(f.runtime.store.read().filter((e) => e.type === 'reply').length, 1);
+});
+test('wait request arriving after recovery returns immediately without reading info', async (t) => {
+  const f = await setup(t);
+  await f.runtime.start(f.spec, 'op');
+  Object.assign(f.state.info.journal, { streams: [{ log_id: log, paused: 'invalid_record' }] });
+  const params = {
+    log_id: log,
+    reader: f.runtime.store.stream,
+    after_seq: 0,
+    wait_ms: 25000,
+    wait_while_paused: 'invalid_record',
+  };
+  const r = (await askHerdr(f.api.socket, { id: 'test', method: 'agent.events', params }, 1000)) as any;
+  assert.equal(r.result.stream.paused, null);
+  assert.deepEqual(r.result.stream.events, []);
+});
+test('takeover exit and gap cannot authorize a prompt', async (t) => {
+  for (const gap of [true, false]) {
+    const f = await setup(t);
+    const a = agent(1);
+    f.state.agents.push(a);
+    const p = await f.runtime.attach(a.pane_id, 'op');
+    f.state.pause(log, null);
+    if (gap) f.state.gap(log, 0);
+    else f.state.pages.set(log, [fact(1, { type: 'exited', drain_complete: true })]);
+    if (gap) await assert.rejects(f.runtime.deliver(p.process, input));
+    else assert.deepEqual(await f.runtime.deliver(p.process, input), { delivered: false, reason: 'gone' });
+    assert.ok(!f.api.requests.some((r) => r.params.operation === 'agent.prompt'));
+  }
+});
+
+test('missing sampled status cannot release a takeover', async (t) => {
+  const f = await setup(t);
+  const a = agent(1);
+  f.state.agents.push(a);
+  const p = await f.runtime.attach(a.pane_id, 'op');
+  f.state.after = (m, r) => {
+    if (m === 'agent.events') delete r.result.stream.paused;
+  };
+  await assert.rejects(f.runtime.deliver(p.process, input));
+  assert.ok(!f.api.requests.some((r) => r.params.operation === 'agent.prompt'));
+});
+test('an ordinary working turn still requires explicit permission to join after null', async (t) => {
+  const f = await setup(t);
+  const p = await f.runtime.start(f.spec, 'op');
+  await f.runtime.deliver(p.process, input);
+  f.state.pause(log, 'awaiting_metadata');
+  await f.runtime.collect();
+  f.state.pause(log, null);
+  assert.deepEqual(await f.runtime.deliver(p.process, { id: 'next', text: 'next' }), {
+    delivered: false,
+    reason: 'busy',
+  });
+  assert.deepEqual(f.state.inputs, ['example']);
+});
+test('a sampled pause cannot clear a prompt before its isolation boundary', async (t) => {
+  const f = await setup(t);
+  const p = await f.runtime.start(f.spec, 'op');
+  await f.runtime.deliver(p.process, input);
+  f.state.pause(log, 'waiting_for_clean_turn');
+  await f.runtime.collect();
+  f.state.pages.set(log, [fact(1, { type: 'turn.ended', reason: 'unconfirmed', evidence: 'isolated' })]);
+  await f.runtime.collect();
+  const rows = f.runtime.store.read().filter((e) => e.type === 'turn.ended');
+  assert.deepEqual(
+    rows.map((e) => e.deliveries),
+    [['one']],
+  );
+});
+test('a fault on the first page remains observable and resumes without a new process', async (t) => {
+  const f = await setup(t, true);
+  f.state.pause(log, 'invalid_record');
+  const p = await f.runtime.start(f.spec, 'op');
+  await eventually(() => f.state.waits.has(log));
+  await f.restart();
+  await eventually(() => f.state.waits.has(log));
+  f.state.pause(log, 'oversized_record');
+  await eventually(
+    () => f.state.waits.has(log) && f.api.requests.at(-1)?.params.wait_while_paused === 'oversized_record',
+  );
+  f.state.pause(log, null);
+  await eventually(() => f.runtime.store.read().some((e) => e.type === 'journal' && e.status === 'resumed'));
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((e) => e.type === 'journal')
+      .map((e) => [e.status, e.reason]),
+    [
+      ['paused', 'invalid_record'],
+      ['paused', 'oversized_record'],
+      ['resumed', 'oversized_record'],
+    ],
+  );
+  assert.deepEqual(await f.runtime.deliver(p.process, input), { delivered: true });
+});
+
+test('sampled wait shares info status and wakes on timeout or reader loss', async (t) => {
+  const f = await setup(t);
+  await f.runtime.start(f.spec, 'op');
+  f.state.pause(log, 'awaiting_records');
+  const call = async (method: string, params: object = {}) =>
+    (await askHerdr(f.api.socket, { id: 'id', method, params }, 1500)) as any;
+  const info = (await call('agent.events.info')).result.info;
+  assert.equal(info.wait_while_paused, true);
+  assert.equal(info.journal.streams[0].paused, 'awaiting_records');
+  const params = {
+    log_id: log,
+    reader: f.runtime.store.stream,
+    after_seq: 0,
+    wait_ms: 100,
+    wait_while_paused: 'awaiting_records',
+  };
+  const timed = call('agent.events', params);
+  await eventually(() => f.state.waits.has(log));
+  const page = (await timed).result.stream;
+  assert.equal(page.through, 0);
+  assert.equal(page.paused, 'awaiting_records');
+  const waiting = call('agent.events', { ...params, wait_ms: 25000 });
+  await eventually(() => f.state.waits.has(log));
+  f.state.loseReader(log, params.reader);
+  assert.equal((await waiting).error.code, 'unknown_reader');
+});
+test('an empty foreground sample supersedes a wait at the same cursor', async (t) => {
+  const f = await setup(t, true);
+  await f.runtime.start(f.spec, 'op');
+  await eventually(() => f.state.waits.has(log));
+  // The old wait and the foreground read use the same position. The
+  // foreground read observes the fault first, before the waiter is notified.
+  f.state.after = (m, r) => {
+    if (m === 'agent.events') r.result.stream.paused = 'invalid_record';
+  };
+  await assert.rejects(f.runtime.collect());
+  f.state.after = () => undefined;
+  f.state.waits.get(log)!();
+  await eventually(() => f.runtime.store.read().some((e) => e.type === 'journal' && e.status === 'resumed'));
+  assert.equal(f.runtime.store.get('operation', 'op')?.position, 0);
+  assert.ok(f.api.requests.some((r) => r.params.wait_while_paused === 'invalid_record'));
 });

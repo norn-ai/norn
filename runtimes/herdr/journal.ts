@@ -208,6 +208,12 @@ function apply(
   } else if (e.type === 'stuck') {
     if (!p.requests.length) emit({ type: 'stuck' });
   } else {
+    // Codex publishes an isolation boundary without a conclusion field.
+    // No other missing final is evidence of settlement.
+    const final =
+      p.kind === 'codex' && e.reason === 'unconfirmed' && e.evidence === 'isolated' && e.final === undefined
+        ? null
+        : e.final;
     requireFact(
       e.type === 'turn.ended' &&
         id[5] === null &&
@@ -215,7 +221,7 @@ function apply(
         (e.reason === 'completed' || e.reason === 'cancelled' || e.reason === 'unconfirmed') &&
         e.continues_turn_id === continuation?.parent &&
         (e.background_pending === undefined || typeof e.background_pending === 'boolean') &&
-        (e.final === null || key(e.final)),
+        (final === null || key(final)),
     );
     const evidence = e.evidence;
     requireFact(named(evidence));
@@ -223,20 +229,22 @@ function apply(
     // Isolation supplies no evidence for either outcome.
     if (p.kind === 'codex') {
       requireFact(
-        e.reason !== 'unconfirmed' && evidence === (e.reason === 'completed' ? 'task_complete' : 'turn_aborted'),
+        e.reason === 'unconfirmed'
+          ? evidence === 'isolated'
+          : evidence === (e.reason === 'completed' ? 'task_complete' : 'turn_aborted'),
       );
     } else if (e.reason === 'unconfirmed') {
       requireFact(evidence === 'next_input' || evidence === 'isolated');
     } else {
       requireFact(evidence === 'status_idle' || evidence === 'next_input');
     }
-    if (e.final !== null)
+    if (final !== null)
       requireFact(
-        e.final[3] === 'reply' &&
+        final[3] === 'reply' &&
           e.reason === 'completed' &&
           store.db
             .prepare('select 1 from sources where log=? and identity=? and turn=?')
-            .get(p.log!, JSON.stringify(e.final), turnId),
+            .get(p.log!, JSON.stringify(final), turnId),
         'unknown_final',
       );
     for (const request of p.requests) withdraw(store, p, request, 'withdrawn', times);
@@ -246,13 +254,10 @@ function apply(
       ...(continuation && { continuesTurnId: continuation.parent }),
       ...(e.background_pending !== undefined && { backgroundPending: e.background_pending }),
       evidence,
-      final: e.final,
+      final,
       input: turn?.input,
       ...(joined?.length && { joined }),
     });
-    // An explicit end already accounts for isolation. The page's pause
-    // must not withdraw a new input accepted while this turn was closing.
-    if (evidence === 'isolated') p.isolated = true;
     if (continuation) delete p.continuation;
     else delete p.turn;
   }
@@ -263,6 +268,23 @@ export function bindSession(store: RuntimeStore, p: Registration, session: strin
   p.session = session;
   p.binding = { ...p.binding, session };
   store.append(p, { type: 'resume', resume: session });
+}
+
+// Waiting for input or for a takeover boundary is normal. A storage
+// history conflict is handled separately as a local verification failure.
+export function streamFault(reason?: string) {
+  if (
+    !reason ||
+    [
+      'awaiting_records',
+      'awaiting_metadata',
+      'waiting_for_clean_turn',
+      'waiting_for_idle',
+      'history_conflict',
+    ].includes(reason)
+  )
+    return;
+  return reason;
 }
 
 export function commitPage(
@@ -288,8 +310,10 @@ export function commitPage(
       (events.length || through === last_seq),
     'journal_gap',
   );
-  const isolated = page.paused === 'waiting_for_clean_turn';
-  if (events.length || isolated !== !!p.isolated)
+  requireFact(page.paused === null || named(page.paused));
+  const pause = page.paused ?? undefined;
+  const atTail = through === last_seq && page.gap_from_byte == null;
+  if (events.length || pause !== p.streamPause || (p.awaitingIdle && !pause && atTail))
     store.tx(() => {
       for (const item of events) {
         requireFact(isRecord(item) && item.seq === p.position + 1, 'journal_gap');
@@ -300,22 +324,21 @@ export function commitPage(
         if (store.remember(log_id, p.position, item.source_id, item.event))
           apply(store, p, item.source_id, item.event, waiting, page.gap_from_byte);
       }
-      // The source quarantines an incomplete turn. Its next input starts
-      // a clean turn, even if the earlier turn never produced an end record.
-      if (through === last_seq && p.state === 'live') {
-        if (isolated && !p.isolated) {
-          store.append(p, {
-            type: 'journal',
-            status: 'gap',
-            reason: 'waiting_for_clean_turn',
-            turnId: p.continuation?.id ?? p.turn?.id,
-            deliveries: deliveryIds(p.continuation ?? p.turn),
-          });
-          if (p.continuation) delete p.continuation;
-          else delete p.turn;
-          for (const request of p.requests) withdraw(store, p, request);
+      // The sampled status belongs to the tail, not to an earlier page.
+      // Only a turn.ended record can settle an isolated input. Repeated
+      // empty pages must leave a newly queued delivery alone.
+      if (atTail && p.state === 'live') {
+        if (!p.name) {
+          if (pause === 'waiting_for_idle') p.awaitingIdle = true;
+          else if (!pause) delete p.awaitingIdle;
         }
-        p.isolated = isolated;
+        const before = streamFault(p.streamPause);
+        const after = streamFault(pause);
+        if (before !== after) {
+          if (after) store.append(p, { type: 'journal', status: 'paused', reason: after });
+          else if (before) store.append(p, { type: 'journal', status: 'resumed', reason: before });
+        }
+        p.streamPause = pause;
       }
       store.save(p);
     });

@@ -228,8 +228,10 @@ export type AgentRuntime = {
   // Interrupts the turn under way, as Esc does in the agent's terminal.
   interrupt(process: ProcessId): Promise<void>;
   // Takes over agent ref, which runs and which norn did not start: its requests wait for norn from then on, and it is followed from where it
-  // is: its earlier replies and tool calls are not reported, the requests that it waits on are, and a turn under way is reported as one
-  // typed in the terminal. Resolves to its new process. An agent that cannot be taken over rejects with start_failed, and is left as it was.
+  // is. Earlier replies and tool calls are not reported. Pending requests remain answerable. The durable Herdr
+  // runtime does not synthesize a turn for earlier work. Delivery stays busy until the journal confirms a clean
+  // takeover boundary, even with intoRunningTurn. A definite agent_busy refusal permits retry with the same
+  // input ID after another read. An agent that cannot be taken over rejects with start_failed and is left as it was.
   attach(ref: AgentRef, operationId?: string): Promise<{ process: ProcessId }>;
   // Lists managed processes alongside agents available for takeover. A snapshot can go stale before an operation,
   // so the runtime checks the instance again when acting on it. Polling has no machine-side listing here.

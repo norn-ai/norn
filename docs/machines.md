@@ -314,7 +314,9 @@ Claude 和 agy 的预检报告在 `info.integrations` 原样列出 `continuation
 
 准入和恢复只接受未交接、`verified` 或 `recovered`，出现 `handoff_error` 时退避重试。全局日志错误只识别 `journal_not_open`、`journal_missing`、`journal_changed` 和 `journal_invalid`，单次请求的错误不会暂停其他流。
 
-每个进程独立调用 `agent.events` 并传 `wait_ms=25000`。等待期间不占用操作队列。空页沿用原游标续等，前台补读已经推进的旧页直接丢弃。恢复时共享一次全局查询，按 `server_instance` 核验交接，逐页检查日志身份、连续序号和确认范围。正常续等、投递、确认和关闭都不依赖全局状态发布。断开控制面后仍采集，停止时断开等待连接。
+接管不为原来的工作创建本地轮次。只有未退出、无缺口的末页返回 `paused=null` 后才能交输入，空页也有效。等待 `waiting_for_idle` 时仍可回答待答请求。`agent_busy` 表示输入未写入，返回 `busy` 并重新等待读取确认，调用方可以沿用同一投递 ID。普通轮次是否空闲仍需核对本地轮次、请求和终端状态。
+
+每个进程独立调用 `agent.events` 并传 `wait_ms=25000`。上页的 `paused` 非空时，长等待原样传入 `wait_while_paused`，否则省略。等待期间不占用操作队列。空页沿用原游标续等，暂停原因改变或解除也能唤醒读取。前台补读更新了游标或暂停状态后，忽略旧等待的结果。恢复时共享一次全局查询，按 `server_instance` 核验交接，逐页检查日志身份、连续序号和确认范围。正常续等、投递、确认和关闭都不依赖全局状态发布。断开控制面后仍采集，停止时断开等待连接。
 
 所有进程的已核验回复先于 `exited` 提交。退出一次性终止该进程全部未结算的投递，包括续写中已并入和仍排队的输入。即使没有 `turnId` 也不再等待 `turn.ended`。列表仅用于归属，已结算的输入不会重复终止。读取器尚未建立时按退出来源键核对会话，只有会话尚未绑定时允许空会话键。补读不完整或排除了尾部时先报告缺口，再报告退出。
 
@@ -322,8 +324,9 @@ Claude 和 agy 的预检报告在 `info.integrations` 原样列出 `continuation
 
 日志状态通过机器事件流中的 `journal` 事件传递，`reason` 为诊断码。
 
-- `paused` 表示需要核对的故障。修复后调用本机 `DurableRuntime.retry(process)`，从原提交位置重试。恢复后报告 `resumed`。暂停期间仍可关闭或解除认领。
-- `gap` 表示来源可能有缺失。已知起点时携带 `gapFromByte`，上界未知。遇到 `waiting_for_clean_turn` 时保留此前的轮次和输入标识供核对，允许新输入开始干净的一轮。
+- `paused` 表示需要核对的故障。读取页报告的 `invalid_record`、`oversized_record`、`session_mismatch` 等故障仅阻止对应进程的投递，读者继续从已提交位置等待，来源恢复时自动解除。身份或连续性核验失败时，修复后调用本机 `DurableRuntime.retry(process)`。恢复后报告 `resumed`。暂停期间仍可关闭或解除认领。
+- `gap` 表示来源可能有缺失。已知起点时携带 `gapFromByte`，上界未知。
+- `waiting_for_clean_turn` 允许新输入。隔离时只按日志里的 `turn.ended` 结算一次，不根据暂停标记清空投递。Codex 隔离轮末的 `unconfirmed` 和 `isolated` 对应无结论，缺省的 `final` 映射为 `null`。
 - 日志线程返回的可重试错误和暂时不可用状态由后台读者退避重试，不写入持久暂停。前台操作可以重新发起，投递必须沿用原输入 ID。
 
 本机提交时，每条事件连同 `process`、`at` 和 `cursor` 的 UTF-8 JSON 最多为 1 MiB。超限时保留正文、工具名称、请求预览或选项的前缀，设置 `truncated` 和 `displayTruncated`，保留来源提供的 `sourceTruncated`。请求内容不全时应在终端核对。Herdr 的工具 `result` 是状态值，事件不含命令输出。若标识或列表本身过长，事件另带 `metadataTruncated`，消费方不能用缩短的标识做关联。来源去重仍使用完整记录。

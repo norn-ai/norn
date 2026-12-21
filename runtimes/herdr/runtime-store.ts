@@ -46,7 +46,11 @@ export type Registration = {
   // A lost launch response can precede the first snapshot containing the terminal.
   launchUntil?: number;
   ending?: number;
-  isolated?: boolean;
+  // Keep observing the sampled pause even while the source cannot advance.
+  // A local verification failure (paused) instead requires an explicit retry.
+  streamPause?: string;
+  // Only a clean, live last page can release the takeover input guard.
+  awaitingIdle?: boolean;
   failure?: string;
   terminal?: string;
   session?: string;

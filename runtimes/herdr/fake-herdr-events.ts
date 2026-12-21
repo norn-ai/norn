@@ -40,6 +40,7 @@ export function capabilities() {
     generation: 2,
     control: 'agent.control',
     max_wait_ms: 25000,
+    wait_while_paused: true,
     log_id: 'journal',
     journal: { journal_id: 'journal', error: null, streams: [] as Json[] },
     ready: true,
@@ -100,8 +101,25 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
       return this;
     }
   }
+  // The worker publishes a single sample to both APIs. A page read must
+  // never consult the independently serialized global response.
+  const pauses = new Map<string, string | null>();
+  const gaps = new Map<string, number>();
   const state = {
     waits,
+    pause(log: string, reason: string | null) {
+      if ((pauses.get(log) ?? null) === reason) return;
+      pauses.set(log, reason);
+      waits.get(log)?.();
+    },
+    loseReader(log: string, reader: string) {
+      state.readers.delete(readerKey(log, reader));
+      waits.get(log)?.();
+    },
+    gap(log: string, offset: number) {
+      gaps.set(log, offset);
+      waits.get(log)?.();
+    },
     initialized: true,
     readers: new Map<string, { offered: number; ack: number }>(),
     floors: new Map<string, number>(),
@@ -132,6 +150,14 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
       });
       info.integrations.claude = info.integrations.agy = { ...progress };
     }
+    if (state.initialized)
+      for (const { id, binding } of state.bindings.values()) {
+        if (!pauses.has(id) && !gaps.has(id)) continue;
+        const row = info.journal.streams.find((s: Json) => s.log_id === id) ?? { log_id: id, cli: binding.cli };
+        row.paused = pauses.get(id) ?? null;
+        row.gap_from_byte = gaps.get(id) ?? null;
+        if (!info.journal.streams.includes(row)) info.journal.streams.push(row);
+      }
     for (const kind of ['codex', 'claude', 'agy']) {
       const integration = info.integrations[kind];
       integration.ready =
@@ -175,9 +201,13 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
         state.closed.push(a!.terminal_id);
         state.agents.splice(state.agents.indexOf(a!), 1);
         break;
-      case 'agent.prompt':
+      case 'agent.prompt': {
+        const current = [...state.bindings.values()].findLast((b) => b.terminal === a?.terminal_id);
+        if (current?.binding.start === 'takeover' && pauses.get(current.id) === 'waiting_for_idle')
+          return { error: { code: 'agent_busy', message: 'waiting for idle after journal takeover' } };
         state.inputs.push(p.text);
         return { result: { type: 'agent_prompted', agent: a } };
+      }
       case 'agent.requests':
         return { result: { type: 'agent_requests', requests: state.requests } };
       case 'agent.answer':
@@ -207,6 +237,7 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
           born: 1,
         };
         state.initialized = true;
+        if (!existing && p.start === 'takeover') state.pause(id, 'waiting_for_idle');
         state.bindings.set(p.instance, { terminal: a!.terminal_id, binding, id });
         const key = readerKey(id, p.reader);
         const lower = state.floors.get(id) ?? 0;
@@ -234,7 +265,6 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
           )
         )
           verified.add(binding.cli);
-        const status = state.info.journal.streams.find((s) => s.log_id === log);
         return stream({
           log_id: log,
           ack,
@@ -243,8 +273,8 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
           through: after + page.length,
           last_seq: events.length,
           events: page,
-          paused: status?.paused ?? null,
-          gap_from_byte: status?.gap_from_byte ?? null,
+          paused: pauses.get(log) ?? null,
+          gap_from_byte: gaps.get(log) ?? null,
         });
       }
       case 'agent.ack':
@@ -280,11 +310,11 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
         if (params.wait_ms > 25000) return { error: { code: 'invalid_request' } };
         const log = params.log_id;
         const reader = state.readers.get(readerKey(log, params.reader));
-        const status = state.info.journal.streams.find((s) => s.log_id === log);
         if (
           reader &&
-          !status?.paused &&
-          status?.gap_from_byte == null &&
+          (pauses.get(log) ?? null) === (params.wait_while_paused ?? null) &&
+          !gaps.has(log) &&
+          params.after_seq >= (state.floors.get(log) ?? 0) &&
           reader.offered >= params.after_seq &&
           (state.pages.get(log)?.length ?? 0) === params.after_seq
         ) {
