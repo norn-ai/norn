@@ -259,6 +259,7 @@ export type AgentRuntime = {
   detach(process: ProcessId): Promise<void>;
 };
 export type LocalRuntime = AgentRuntime & {
+  importRuntime?(key: import('./cutover.ts').ImportKey): Promise<import('./cutover.ts').Receipt>;
   // A missing integration disables only starts that require that integration.
   unavailable?: Record<string, string>;
   processes(): Promise<ProcessInfo[]>;

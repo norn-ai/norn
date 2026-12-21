@@ -61,7 +61,7 @@ const rows = [
     'aborted readers cannot',
   ],
   wire(2, server, 'left: offline,'),
-  wire(2, server, '    offline(m.id);\n    if (m.enabled)', '    if (m.enabled)'),
+  wire(2, server, '    offline(m.id);\n    if (available(m))', '    if (available(m))'),
   wire(
     3,
     server,
@@ -175,7 +175,7 @@ const rows = [
   ],
   [
     6,
-    server,
+    'server/cutover.ts',
     'refuseOlderState(dir, true);',
     'refuseOlderState(dir);',
     'link 23 refuses nonempty',

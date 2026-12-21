@@ -36,6 +36,10 @@ export function databasePath({ root = path.join(os.homedir(), '.local/state/herd
 }
 
 export type Registration = {
+  // Imported processes keep their 6A ID across separate migration attempts.
+  instance?: string;
+  attached?: true;
+  exitedAt?: number;
   process: string;
   operation: string;
   selector?: string;

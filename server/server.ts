@@ -18,7 +18,7 @@ import { saveProject, removeProject, fillDescription } from '../capabilities/pro
 import { saveAgentConfig, removeAgentConfig, setDefaultAgentConfig } from '../capabilities/agent-configs.ts';
 import { ChatBindings } from '../feishu/chat-bindings.ts';
 import { Registrations } from '../feishu/registration.ts';
-import { refuseOlderState, migrateState, workspacesOfState } from './migration.ts';
+import { migrateState, workspacesOfState } from './migration.ts';
 import { Topics } from '../topics/topics.ts';
 import { TopicViews } from '../topics/topic-views.ts';
 import { consoleTopics } from '../topics/console-topics.ts';
@@ -29,7 +29,8 @@ import { ApiTopics } from '../topics/api-topics.ts';
 import { ApiRunRecords } from '../topics/api-run-records.ts';
 import { ApiRuns } from '../topics/api-runs.ts';
 import { Asks } from '../asks/asks.ts';
-import { DatabaseSync } from 'node:sqlite';
+import { position } from '../machines/agent-runtime.ts';
+import { Cutover } from './cutover.ts';
 import { Sessions } from '../sessions/sessions.ts';
 import { AgentSpecs } from '../capabilities/agent-spec.ts';
 import { Workspaces } from '../capabilities/workspaces.ts';
@@ -72,13 +73,11 @@ if (process.argv.includes('--check')) process.exit(0);
 const bridgeUrl = consoleUrl(process.env.BRIDGE_URL),
   installed = installation(),
   dir = stateDir(process.env, installed);
-// Check both upgrade and rollback eligibility before opening writable stores.
-// Mark a fresh installation so that a rollback to 6A cannot start on these records.
-refuseOlderState(dir, true);
-fs.mkdirSync(dir, { recursive: true });
-const marker = new DatabaseSync(path.join(dir, 'tasks.db'));
-marker.exec('create table if not exists runtime_migration(batch text primary key)');
-marker.close();
+const cutover = new Cutover(dir);
+let running = !cutover.paused;
+function available(m: Machine) {
+  return running && !cutover.pending(m.id) && clients.online(m.id);
+}
 const store = new Store(dir),
   live = new Map<string, RuntimeStatus>(),
   revisions = new Map<string, number>();
@@ -92,7 +91,11 @@ const key = fs.readFileSync(keyfile, 'utf8').trim(),
 
 // What Bridge does on a machine goes through the client of the machine (see operations and Clients.call).
 const askModel = modelFrom(process.env),
-  call: Call = (...args) => clients.call(...args),
+  call: Call = (m, ...args) => {
+    if (!running || cutover.pending(m.id))
+      return Promise.reject(Object.assign(Error('等待机器导入'), { code: 'client_offline' }));
+    return clients.call(m, ...args);
+  },
   ops = operations(call),
   runtime = machineRuntime(call),
   skills = new Skills(store.skills, skillFiles(call));
@@ -123,10 +126,26 @@ function ready(m: Machine, kind?: string) {
 function offline(id: string) {
   revisions.set(id, (revisions.get(id) ?? 0) + 1);
   live.delete(id);
-  sessions.unavailable(id, 'machine_offline', '客户端离线或机器已停用');
+  if (running) sessions.unavailable(id, 'machine_offline', '客户端离线或机器已停用');
 }
 function status(m: Machine, update: import('../machines/link.ts').ControlApi['runtimeStatus']['params']) {
-  if (!m.enabled || clients.live.get(m.id)?.generation !== update.generation) return {};
+  if (clients.live.get(m.id)?.generation !== update.generation) return {};
+  if (cutover.pending(m.id)) {
+    if ('error' in update) {
+      cutover.reject(m.id, update.error);
+      return {};
+    }
+    try {
+      if (!update.receipt || position(update.head).stream !== position(update.receipt.cursor).stream)
+        throw Error('缺少匹配的迁移凭证');
+      cutover.confirm(m.id, update.receipt);
+    } catch (e) {
+      cutover.reject(m.id, e.message);
+      throw e;
+    }
+    if (running) align(m);
+  }
+  if (!running || !m.enabled) return {};
   revisions.set(m.id, (revisions.get(m.id) ?? 0) + 1);
   const error = (message: string) => {
     sessions.unavailable(m.id, 'runtime_unreachable', message);
@@ -227,7 +246,7 @@ const agentSpecs = new AgentSpecs({
   placeSkills: (...args) => skills.place(...args),
   knowledgeForProject,
   machine: (id) => store.data.machines.find((m) => m.id === id),
-  online: (m) => clients.online(m.id),
+  online: available,
   project: (id) => store.data.projects.find((p) => p.id === id),
   log: sessionLog,
 });
@@ -371,7 +390,7 @@ const agentHistory = new AgentHistory(store.tasks, {
     if (!state?.checkedAt || Date.now() - state.checkedAt > 30000) return (await runtime.processes(m)).agents;
     return state.agents;
   },
-  online: (m) => clients.online(m.id),
+  online: available,
   readTranscript: (m, params, options) => machineFiles.readTranscript(m, params, options),
 });
 // What waits on the owner and what the owner waits on (see tasks/waiting.ts), from the records of the modules that keep them: the agents
@@ -460,7 +479,9 @@ const refusal = (e: Error) => {
 const command =
   (kind: string) =>
   (m: Machine, { op, body, caller }: import('../machines/link.ts').CommandEnvelope) =>
-    commands.run(m, kind, op, body, caller).catch(refusal);
+    available(m)
+      ? commands.run(m, kind, op, body, caller).catch(refusal)
+      : Promise.reject(Error('正在迁移，请稍后再试'));
 // Once the client of a machine is in, the projects that adopted a directory there are asked about it (see convertAdopted), one machine after the other.
 const conversions = new Map<string, Promise<unknown>>();
 const serviceCalls = new ServiceCalls({ offers: () => clients.offers(), call, log: (...args) => store.log(...args) });
@@ -483,7 +504,7 @@ for (const plugin of [topics, apiRuns, asks]) plugin.register(commands);
 // The agent network (see network.ts).
 const network = new Network(store.machines, {
   call,
-  online: (m) => clients.online(m.id),
+  online: available,
   now: Date.now,
 });
 // Updates of the control plane and the machines to a release on GitHub, which the owner asks for (see updates.ts).
@@ -498,16 +519,20 @@ const updates = new Updates({
   restart: () => stop(),
   log: (message, level) => store.log('更新', message, level),
 });
+function align(m: Machine) {
+  if (m.enabled) void network.flush(m);
+  void skills.align(m);
+  enqueue(conversions, 'adopted', () => convertAdopted(store.capabilities, m, ops.inspectDirectory));
+}
 const clients = new Clients(store.machines, {
   allowedHost,
   release: () => updates.running(),
-  initialize: (id) => !sessions.cursor(id),
+  migration: (id) => cutover.pending(id),
+  initialize: (id) => !cutover.pending(id) && !sessions.cursor(id),
   left: offline,
   joined: (m) => {
     offline(m.id);
-    if (m.enabled) void network.flush(m);
-    void skills.align(m);
-    enqueue(conversions, 'adopted', () => convertAdopted(store.capabilities, m, ops.inspectDirectory));
+    if (available(m)) align(m);
   },
   methods: {
     runtimeStatus: status,
@@ -599,6 +624,26 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true });
     }
     if (!authorized(req)) return json(res, 401, { error: '请先登录' });
+    if (p === '/api/migration') {
+      if (req.method === 'POST') {
+        const { batch } = await body(req);
+        if (!batch || batch !== cutover.status().batch) throw Error('迁移批次不匹配');
+        if (!running) {
+          const pending = store.data.machines.filter((m) => clients.online(m.id) && cutover.pending(m.id));
+          if (pending.length) throw Error('请先核对在线机器的导入结果：' + pending.map((m) => m.name).join(', '));
+          cutover.activate();
+          running = true;
+          startBusiness();
+          for (const m of store.data.machines)
+            if (available(m)) {
+              align(m);
+              if (m.enabled) void refresh(m);
+            }
+        }
+      }
+      return json(res, 200, cutover.status());
+    }
+    if (!running) return json(res, 503, { error: '正在迁移，业务尚未开放' });
     // What a trusted caller reads of the live topics and hands to their agents (see ApiDigests), with the access key only: the console never needs it,
     // and the context names the owner's chats and holds what others wrote in them.
     if (p === '/api/topics/context' || p === '/api/topics/digest') {
@@ -714,6 +759,7 @@ const server = http.createServer(async (req, res) => {
       setEnabled(store.machines, m, false);
       offline(m.id);
     } else if (p === '/api/machines/remove') {
+      if (cutover.pending(b.id)) throw Error('请先完成这台机器的导入');
       checkMachine(store.capabilities.data, b.id);
       removeMachine(store.machines, machine(b.id), () => {
         live.delete(b.id);
@@ -842,43 +888,47 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-const judging = setInterval(() => void messages.sweep(), 5000);
-// Every 10 seconds: the sessions give inputs that wait to agents that were not reached, close what closed sessions hold and drop the old ones
-// (see Sessions.tick), the runs through the interface that took too long
-// or whose workspace is left are looked at (see ApiRuns.tick), and so are the background asks that saw nothing for long or whose workspace
-// is left (see Asks.tick), and the topics that wait for a machine and the residents whose renew is due (see Topics.tick).
-const runTicking = setInterval(() => {
-  void sessions.tick();
-
-  void apiRuns.tick();
-  void asks.tick();
-  void topics.tick();
-}, 10000);
-const sweeping = setInterval(() => topics.lifecycle.sweep(), 24 * 3600000),
-  firstSweep = setTimeout(() => topics.lifecycle.sweep(), 5 * 60000);
 // An update that restarted the control plane is ended by the control plane that starts after it, which writes how it ended into
 // update.json (see Updates.status). A switch to this release ends only once the launcher passed its trial, half a minute after the
 // control plane listens, so the update is looked at every 5 s until it no longer switches, also when nobody asks for the state.
 const settling = setInterval(() => {
   if (updates.status()?.state !== 'switching') clearInterval(settling);
 }, 5000);
-for (const a of store.data.apps)
-  if (a.enabled)
-    platforms
-      .start(a)
-      // Cards of drafts that wait for the owner move to the owner's direct chat once the app can post there.
-      .then(() => messages.moveCards(a))
-      .catch((e) => store.log('平台连接', a.name + '：' + e.message, 'error'));
-// The sessions go on from their records, and then the topics, the runs through the interface, those of the schedules and the background
-// asks read their sessions on from where they read last.
-for (const m of store.data.machines) offline(m.id);
-network.start();
-sessions.start();
-void topics.start();
-apiRuns.start();
-schedules.start();
-asks.start();
-agentSchedules.start();
+let judging: NodeJS.Timeout, runTicking: NodeJS.Timeout, sweeping: NodeJS.Timeout, firstSweep: NodeJS.Timeout;
+function startBusiness() {
+  judging = setInterval(() => void messages.sweep(), 5000);
+  // Every 10 seconds: the sessions give inputs that wait to agents that were not reached, close what closed sessions hold and drop the old ones
+  // (see Sessions.tick), the runs through the interface that took too long
+  // or whose workspace is left are looked at (see ApiRuns.tick), and so are the background asks that saw nothing for long or whose workspace
+  // is left (see Asks.tick), and the topics that wait for a machine and the residents whose renew is due (see Topics.tick).
+  runTicking = setInterval(() => {
+    void sessions.tick();
+
+    void apiRuns.tick();
+    void asks.tick();
+    void topics.tick();
+  }, 10000);
+  sweeping = setInterval(() => topics.lifecycle.sweep(), 24 * 3600000);
+  firstSweep = setTimeout(() => topics.lifecycle.sweep(), 5 * 60000);
+  for (const a of store.data.apps)
+    if (a.enabled)
+      platforms
+        .start(a)
+        // Cards of drafts that wait for the owner move to the owner's direct chat once the app can post there.
+        .then(() => messages.moveCards(a))
+        .catch((e) => store.log('平台连接', a.name + '：' + e.message, 'error'));
+  // The sessions go on from their records, and then the topics, the runs through the interface, those of the schedules and the background
+  // asks read their sessions on from where they read last.
+  for (const m of store.data.machines) offline(m.id);
+  network.start();
+  sessions.start();
+  void topics.start();
+  apiRuns.start();
+  schedules.start();
+  asks.start();
+  agentSchedules.start();
+}
+if (running) startBusiness();
 server.on('upgrade', (req, socket, head) => clients.upgrade(req, socket, head));
 server.listen(Number(process.env.PORT || 8080), process.env.BIND || '0.0.0.0', () => {
   console.log('herdr-bridge listening on ' + (process.env.PORT || 8080));

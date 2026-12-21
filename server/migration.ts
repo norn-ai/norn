@@ -105,8 +105,12 @@ function checkDatabase(file: string, link23: boolean): string[] {
   try {
     // The first 6B transaction must create this table before changing any runtime records.
     if (link23) {
-      if (db.prepare("select 1 from sqlite_schema where type='table' and name='session_runtime_cursors'").get()) {
-        for (const { cursor } of db.prepare('select cursor from session_runtime_cursors').iterate()) {
+      const importing =
+        db.prepare("select 1 from sqlite_schema where type='table' and name='runtime_imports'").get() &&
+        db.prepare('select 1 from runtime_migration where complete=0').get();
+      const cursors = importing ? 'runtime_import_cursors' : 'session_runtime_cursors';
+      if (importing || db.prepare("select 1 from sqlite_schema where type='table' and name=?").get(cursors)) {
+        for (const { cursor } of db.prepare('select cursor from ' + cursors).iterate()) {
           try {
             position(String(cursor));
           } catch {
@@ -114,13 +118,14 @@ function checkDatabase(file: string, link23: boolean): string[] {
           }
         }
       }
-      for (const table of ['runtime_processes', 'runtime_deliveries', 'runtime_events']) {
-        if (
-          db.prepare("select 1 from sqlite_schema where type='table' and name=?").get(table) &&
-          db.prepare('select 1 from ' + table + ' limit 1').get()
-        )
-          throw Error('tasks.db 的 ' + table + ' 仍有记录，请先完成 6B-4 运行时迁移');
-      }
+      if (!importing)
+        for (const table of ['runtime_processes', 'runtime_deliveries', 'runtime_events']) {
+          if (
+            db.prepare("select 1 from sqlite_schema where type='table' and name=?").get(table) &&
+            db.prepare('select 1 from ' + table + ' limit 1').get()
+          )
+            throw Error('tasks.db 的 ' + table + ' 仍有记录，请先完成 6B-4 运行时迁移');
+        }
     } else if (db.prepare("select 1 from sqlite_schema where type='table' and name='runtime_migration'").get())
       throw Error('tasks.db 已进入 6B 迁移，回退前请恢复迁移前的完整备份');
     const columns = db.prepare('pragma table_info(api_runs)').all() as { name: string }[];

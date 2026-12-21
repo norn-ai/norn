@@ -4,14 +4,14 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { agentKinds } from '../machines/contracts.ts';
 import type { Kind } from '../machines/contracts.ts';
-import { assess, sourceInstances, reportEvidence, unverifiedMessage } from '../runtimes/herdr/preflight.ts';
+import { unopened, assess, sourceInstances, reportEvidence, unverifiedMessage } from '../runtimes/herdr/preflight.ts';
 import type { Report } from '../runtimes/herdr/preflight.ts';
 import { refuseOlderState } from './migration.ts';
 import type { State } from './storage.ts';
 
 // Check a frozen copy without constructing any store. Store constructors create
 // tables and some recover unfinished work, which would destroy evidence.
-export function checkSnapshot(dir: string, reports: Report[]) {
+export function checkSnapshot(dir: string, reports: Report[], mode: 'preflight' | 'plan' | 'seal' = 'preflight') {
   refuseOlderState(dir);
   const json = fs.readFileSync(path.join(dir, 'state.json'));
   const state: State = JSON.parse(json.toString());
@@ -25,7 +25,12 @@ export function checkSnapshot(dir: string, reports: Report[]) {
     const byMachine = new Map<string, Report>();
     for (const { machine, session, info } of reports) {
       if (!machines.has(machine) || byMachine.has(machine) || !session) blockers.push('report:' + machine);
-      byMachine.set(machine, assess(machine, session, info));
+      const checked = assess(machine, session, info, mode === 'seal');
+      if (mode === 'seal') {
+        checked.missing = checked.missing.filter((key) => key !== 'ready');
+        for (const kind of checked.progressOnly) checked.kinds[kind].push('complete');
+      }
+      byMachine.set(machine, checked);
     }
     checkIdle(state, db, blockers);
     const historicalRuntime = db
@@ -43,7 +48,7 @@ export function checkSnapshot(dir: string, reports: Report[]) {
       .all()
       .filter((row) => !machines.has(String(row.machine)))
       .map(({ machine, cursor }) => ({ machine, cursor }));
-    const inventory = checkMachines(db, machines, byMachine, blockers, disabled);
+    const inventory = checkMachines(db, machines, byMachine, blockers, disabled, mode);
     const digest = snapshotDigest(json, file);
     return {
       allowed: !blockers.length,
@@ -64,7 +69,7 @@ function checkIdle(state: State, db: DatabaseSync, blockers: string[]) {
   if (
     state.topics.some((t) => t.state === 'starting') ||
     state.asks.some((a) => a.state === 'starting' || a.unanswered.length || a.releasing) ||
-    state.schedules.some((s) => s.active)
+    state.schedules.some((s) => s.active || s.releasing?.length)
   )
     blockers.push('starting or active');
   if (state.residentSessions.some(({ resident: r }) => r.handoffInput || r.handingOff || r.handoffRequestedAt != null))
@@ -155,6 +160,7 @@ function checkMachines(
   byMachine: Map<string, Report>,
   blockers: string[],
   disabled: { machine: string; kind: Kind }[],
+  mode: 'preflight' | 'plan' | 'seal',
 ) {
   const processes = db
     .prepare(
@@ -187,6 +193,8 @@ from runtime_processes p where p.machine in (select value from json_each(?))`,
       blockers.push('cursor:' + machine);
     for (const kind of agentKinds) {
       if (!report || report.missing.length || report.kinds[kind].length) {
+        if (mode === 'plan') continue;
+        if (mode === 'seal' && rows.every((p) => p.state === 'exited') && report && unopened(report.info)) continue;
         if (rows.some((p) => p.kind === kind)) blockers.push(machine + ':' + kind);
         else disabled.push({ machine, kind });
       }

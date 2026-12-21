@@ -252,3 +252,8 @@ export async function probe(machine: string, session: string, env: NodeJS.Proces
     return failed(e.code === 'herdr_invalid_response' ? 'invalid' : 'unreachable');
   }
 }
+
+// Before the first live stream, only a generation-one publication is available.
+export function unopened(info: unknown) {
+  return isRecord(info) && info.generation === 1 && isRecord(info.journal) && info.journal.error === 'journal_not_open';
+}

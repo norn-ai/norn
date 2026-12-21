@@ -34,6 +34,7 @@ type Options = {
   allowedHost?: (req: IncomingMessage) => boolean;
   release?: () => Release | null;
   methods?: Asked;
+  migration?: (id: string) => import('./cutover.ts').ImportKey | undefined;
   initialize?: (id: string) => boolean;
   left?: (id: string) => void;
   joined?: (m: Machine) => void;
@@ -88,6 +89,7 @@ export class Clients {
   declare allowedHost: NonNullable<Options['allowedHost']>;
   declare release: NonNullable<Options['release']>;
   declare methods: Asked;
+  declare migration: Options['migration'];
   declare initialize: NonNullable<Options['initialize']>;
   declare left: NonNullable<Options['left']>;
   declare joined: NonNullable<Options['joined']>;
@@ -113,6 +115,7 @@ export class Clients {
       allowedHost = () => true,
       release = () => null,
       methods = {},
+      migration,
       initialize = () => false,
       left = () => {},
       joined = () => {},
@@ -127,6 +130,7 @@ export class Clients {
       allowedHost,
       release,
       methods,
+      migration,
       initialize,
       left,
       joined,
@@ -339,6 +343,7 @@ export class Clients {
     }
     this.joined(m);
     return {
+      migration: this.migration?.(m.id),
       create: this.initialize(m.id),
       generation: c.generation,
       machine: { id: m.id, name: m.name },
