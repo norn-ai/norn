@@ -154,7 +154,9 @@ export class RuntimeStore {
   remember(log: string, position: number, id: SourceId, event: Record<string, unknown>) {
     // Exit is specific to a process, even when two launches use the same conversation.
     const identity = JSON.stringify(event.type === 'exited' ? [log, id] : id);
-    const digest = createHash('sha256').update(JSON.stringify(event)).digest('hex');
+    // Replay may observe the same source at a different time.
+    const { source_at_ms, observed_at_ms, committed_at_ms, ...content } = event;
+    const digest = createHash('sha256').update(JSON.stringify(content)).digest('hex');
     const previous = this.db.prepare('select digest from sources where identity=? limit 1').get(identity);
     if (previous && previous.digest !== digest) throw Error('source_conflict');
     this.db

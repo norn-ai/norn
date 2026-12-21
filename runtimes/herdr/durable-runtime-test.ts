@@ -760,3 +760,24 @@ for (const [name, change] of [
     assert.ok(!f.runtime.store.read().some((e) => e.type === 'reply' || e.type === 'turn.ended'));
   });
 }
+test('timestamps are nullable and never change source identity or sequence', async (t) => {
+  const f = await setup(t);
+  await f.runtime.start(f.spec, 'op');
+  const a = reply(1);
+  const b = reply(2);
+  Object.assign(b.event, { source_at_ms: 1, observed_at_ms: 2, committed_at_ms: 3 });
+  const c = reply(3, 'next');
+  Object.assign(c.event, { source_at_ms: 9, observed_at_ms: 0, committed_at_ms: 4 });
+  f.state.pages.set(log, [a, b, c]);
+  await f.runtime.collect();
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((e) => e.type === 'reply')
+      .map((e) => [e.sourceAt, e.observedAt, e.committedAt]),
+    [
+      [null, null, null],
+      [9, 0, 4],
+    ],
+  );
+});
