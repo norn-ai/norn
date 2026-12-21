@@ -33,7 +33,7 @@ const unstartedNotices: Record<string, string> = {
 };
 
 // The codes of a start that met the machine of its agent configuration offline: the topic waits for it, and starts once it is back.
-const offlineCodes = ['client_offline', 'machine_offline'];
+const offlineCodes = ['client_offline', 'machine_offline', 'runtime_unreachable', 'kind_unavailable'];
 
 // How long the agent of a topic may sit idle before the session layer closes it; the next input starts it again on its conversation (see
 // SessionSpec.idleExitAfter). It is long enough that an agent the owner comes back to within a working session stays, and short enough that
@@ -348,7 +348,13 @@ export class Lifecycle {
     if (offlineCodes.includes(e.code!) && t.machineId) {
       const told = t.error !== '';
       this.#topics.update(t, { error: brief(e) });
-      if (!told) await this.#topics.notify(t, this.#offlineNotice(t));
+      if (!told)
+        await this.#topics.notify(
+          t,
+          e.code === 'runtime_unreachable' || e.code === 'kind_unavailable'
+            ? '运行时暂时不可用，这条消息先留着，恢复后自动交给 Agent，不用重发。'
+            : this.#offlineNotice(t),
+        );
       return;
     }
     const pending = t.pending ?? [];

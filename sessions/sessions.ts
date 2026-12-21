@@ -260,7 +260,8 @@ export class Sessions {
   // In memory: the reading of the stream of each machine's runtime.
   #loops = new Map<string, AbortController>();
   // Pause dispatch during an outage and until the reader reaches the reported head.
-  #paused = new Set<string>();
+  #paused = new Map<string, { reason: 'machine_offline' | 'runtime_unreachable'; message: string }>();
+  #boot: number;
   #heads = new Map<string, { head: string; ready: () => void }>();
   #alarms = new Map<string, NodeJS.Timeout>();
   #opening = new Set<string>();
@@ -279,6 +280,7 @@ export class Sessions {
     this.#deps = deps;
     this.#store = new SessionStore(deps.database);
     this.#now = deps.now ?? Date.now;
+    this.#boot = this.#now();
   }
 
   // Goes on from where the records are: reads the stream of every machine that has sessions from the cursor taken last, and gives the agents
@@ -293,6 +295,7 @@ export class Sessions {
   // Stops reading the runtimes and for the external consumers. Work under way is left as it is; the records let the next Sessions go on.
   async stop() {
     this.#stopped = true;
+    this.#heads.clear();
     for (const timer of this.#alarms.values()) clearTimeout(timer);
     for (const controller of this.#loops.values()) controller.abort();
     this.#loops.clear();
@@ -332,8 +335,8 @@ export class Sessions {
     }
     const machine = spec.agent.machine;
     if (this.#paused.has(machine)) {
-      const wait = this.#store.sessions().find((s) => s.spec.agent.machine === machine && s.outage)?.outage;
-      throw coded(wait?.reason ?? 'machine_offline', wait?.message ?? '机器尚未就绪');
+      const wait = this.#paused.get(machine)!;
+      throw coded(wait.reason, wait.message);
     }
     this.#follow(machine);
     const runtime = this.#deps.runtime(machine);
@@ -346,10 +349,9 @@ export class Sessions {
       if ('adopt' in agent) started = await runtime.attach(agent.adopt, operation);
       else started = await this.#startResuming(runtime, agent.start, operation);
     } catch (e) {
-      if (!e.superseded && e.code === 'runtime_unreachable') this.unavailable(machine, e.code, e.message);
       if (e.notSent || !['machine_offline', 'runtime_unreachable', 'timed_out'].includes(e.code))
         this.#store.opened(operation);
-      if (['machine_offline', 'start_failed', 'runtime_unreachable'].includes(e.code)) throw e;
+      if (['machine_offline', 'kind_unavailable', 'start_failed', 'runtime_unreachable'].includes(e.code)) throw e;
       throw coded('start_failed', e.message);
     } finally {
       this.#opening.delete(operation);
@@ -406,7 +408,7 @@ export class Sessions {
       const { process } = await runtime.start(start, operation);
       return { process, resuming: conversation };
     } catch (e) {
-      if (e.code === 'machine_offline' || e.code === 'runtime_unreachable') throw e;
+      if (['machine_offline', 'runtime_unreachable', 'kind_unavailable', 'timed_out'].includes(e.code)) throw e;
       this.#log(`没能接着对话 ${conversation} 启动 Agent，改为新的对话：${e.message}`);
     }
     const { process } = await runtime.start(withoutResume(start), operation + '/fresh');
@@ -759,7 +761,7 @@ export class Sessions {
   }
   unavailable(machine: string, reason: 'machine_offline' | 'runtime_unreachable', message: string) {
     if (this.#stopped) return;
-    this.#paused.add(machine);
+    this.#paused.set(machine, { reason, message });
     if (reason === 'runtime_unreachable') this.#deps.failed?.(machine, message);
     this.#heads.delete(machine);
     this.#loops.get(machine)?.abort();
@@ -779,12 +781,13 @@ export class Sessions {
     this.#notify(machine);
   }
   #notify(machine: string) {
+    if (this.#stopped) return;
     clearTimeout(this.#alarms.get(machine));
     let delay = Infinity;
     for (const s of this.#store.sessions()) {
       const wait = s.outage;
-      if (s.spec.agent.machine !== machine || !wait || wait.notified || s.closedAt !== undefined) continue;
-      const left = wait.since + 30000 - this.#now();
+      if (s.spec.agent.machine !== machine || s.journal || !wait || wait.notified || s.closedAt !== undefined) continue;
+      const left = Math.max(wait.since, this.#boot) + 30000 - this.#now();
       if (left > 0) {
         delay = Math.min(delay, left);
         continue;
@@ -799,6 +802,7 @@ export class Sessions {
     if (Number.isFinite(delay)) this.#alarms.set(machine, setTimeout(() => this.#notify(machine), delay).unref());
   }
   reconnect(machine: string, head: string, ready: () => void) {
+    if (this.#stopped) return;
     const target = position(head);
     const previous = this.cursor(machine);
     if (previous) {
@@ -824,17 +828,19 @@ export class Sessions {
       const operation = String(row.operation);
       if (this.#opening.has(operation)) continue;
       for (const key of [operation, operation + '/fresh']) {
-        if (this.#heads.get(machine) !== current) return;
+        if (this.#heads.get(machine) !== current || this.#stopped) return;
         await this.#deps.runtime(machine).cancel(key);
       }
+      if (this.#stopped || this.#heads.get(machine) !== current) return;
       this.#store.opened(operation);
     }
     for (const s of this.#store.sessions()) {
       if (s.spec.agent.machine !== machine || s.closedAt !== undefined) continue;
+      if (this.#stopped || this.#heads.get(machine) !== current) return;
       if (s.operation && !s.process) await this.#startAgain(s);
       if (this.#heads.get(machine) !== current || this.#stopped) return;
       const delivery = this.#store.inputs(s.id, ['delivering'])[0]?.delivery;
-      if (delivery && s.process) await this.#deliver(s, delivery);
+      if (delivery && s.process && !s.journal) await this.#deliver(s, delivery);
       if (this.#heads.get(machine) !== current || this.#stopped) return;
     }
     if (this.#heads.get(machine) !== current || this.#stopped) return;
@@ -856,7 +862,8 @@ export class Sessions {
   // startFailed); closes the agents that sat idle for the idleExitAfter of their session (see suspend); closes the processes that closed
   // sessions still hold; and removes the sessions that closed more than 7 days ago, with their events. Never rejects.
   async tick() {
-    for (const machine of this.#paused) this.#notify(machine);
+    if (this.#stopped) return;
+    for (const machine of this.#paused.keys()) this.#notify(machine);
     for (const machine of this.#store.machinesInUse()) this.#follow(machine);
     for (const s of this.#store.sessions()) {
       if (this.#paused.has(s.spec.agent.machine)) continue;
@@ -1043,7 +1050,7 @@ export class Sessions {
   #concerned(s: SessionRecord, event: SessionEventBody): InputRecord[] {
     switch (event.type) {
       case 'reply':
-        return this.#store.inputs(s.id, ['current']);
+        return s.continuing ? [] : this.#store.inputs(s.id, ['current']);
       case 'turn.ended':
       case 'failed':
         return event.inputs.map((id) => this.#store.input(s.id, id)).filter((input) => input !== undefined);
@@ -1093,6 +1100,7 @@ export class Sessions {
   // writes does not wait out the time before the next try.
   #addInput(s: SessionRecord, input: InputRecord) {
     this.#store.addInput(input);
+    if (s.journal) s.retryJournal = true;
     delete s.startRetryAt;
     const waits: { seq: number; event: SessionEventBody }[] = [];
     for (const reason of [s.stuck, s.outage?.notified]) {
@@ -1231,9 +1239,27 @@ export class Sessions {
       case 'resume':
         s.conversation = event.resume;
         break;
+      case 'journal': {
+        if (event.status === 'resumed') {
+          if (s.stuck === s.journal) delete s.stuck;
+          delete s.journal;
+          delete s.retryJournal;
+          mayBeFree = true;
+        } else if (!s.journal) {
+          s.journal = event.status === 'gap' ? 'journal_gap' : 'journal_paused';
+          if (s.outage?.notified) s.stuck = s.journal;
+          else this.#stuckOn(s, s.journal);
+        }
+        break;
+      }
       case 'turn.started': {
-        const inputs =
-          event.input === undefined ? [] : this.#moveDelivery(s.id, event.input, ['delivering', 'current'], 'current');
+        if (event.continuesTurnId !== undefined) s.continuing = true;
+        else delete s.continuing;
+        const inputs = s.continuing
+          ? []
+          : event.input === undefined
+            ? []
+            : this.#moveDelivery(s.id, event.input, ['delivering', 'current'], 'current');
         s.inTurn = true;
         s.turnReplied = false;
         delete s.turnInterrupted;
@@ -1269,11 +1295,21 @@ export class Sessions {
         break;
       case 'turn.ended': {
         // The inputs of the turn: those that started it, and those that went into it while it was under way.
-        const deliveries = [...(event.input === undefined ? [] : [event.input]), ...(event.joined ?? [])];
+        const deliveries =
+          s.continuing || event.continuesTurnId !== undefined
+            ? []
+            : [...(event.input === undefined ? [] : [event.input]), ...(event.joined ?? [])];
         const inputs = deliveries.flatMap((delivery) =>
           this.#moveDelivery(s.id, delivery, ['delivering', 'current'], 'done'),
         );
-        this.#emit(s, { type: 'turn.ended', inputs, replied: s.turnReplied, interrupted: s.turnInterrupted === true });
+        this.#emit(s, {
+          type: 'turn.ended',
+          inputs,
+          replied: s.turnReplied,
+          interrupted: s.turnInterrupted === true || event.reason === 'unconfirmed' || event.reason === 'cancelled',
+          ...(event.reason === 'unconfirmed' && { unconfirmed: true as const }),
+        });
+        delete s.continuing;
         s.inTurn = false;
         s.turnReplied = false;
         delete s.turnInterrupted;
@@ -1289,6 +1325,8 @@ export class Sessions {
         mayBeFree = true;
         break;
       }
+      default:
+        event satisfies never;
     }
     this.#store.saveSession(s);
     return mayBeFree;
@@ -1306,7 +1344,11 @@ export class Sessions {
   // done with it, unless its handoff still waits to go to the agent on its present conversation, which then starts again for it.
   #lose(s: SessionRecord, reason: 'exited') {
     this.#withdrawRequests(s);
-    this.#fail(s, this.#store.inputs(s.id, ['current', 'delivering']), reason);
+    this.#fail(s, this.#store.inputs(s.id, ['current']), reason);
+    if (s.stuck === s.journal) delete s.stuck;
+    delete s.journal;
+    delete s.retryJournal;
+    delete s.continuing;
     delete s.process;
     delete s.suspending;
     delete s.renewing;
@@ -1386,8 +1428,26 @@ export class Sessions {
         this.#notify(s.spec.agent.machine);
         return;
       }
+      if (this.#stopped) return;
+      if (s.journal) {
+        if (s.retryJournal && s.process) {
+          this.#update(id, (x) => {
+            delete x.retryJournal;
+          });
+          try {
+            await this.#deps.runtime(s.spec.agent.machine).retry(s.process);
+          } catch (e) {
+            this.#log(e.message);
+          }
+        }
+        return;
+      }
       const delivering = this.#store.inputs(id, ['delivering']);
       if (delivering.length) {
+        if (!s.process) {
+          this.#queueAgain(id, delivering[0].delivery!);
+          continue;
+        }
         if (!(await this.#deliver(s, delivering[0].delivery!))) return;
         continue;
       }
@@ -1404,7 +1464,7 @@ export class Sessions {
         if ((await this.#startAgain(s)) === 'waiting') return;
         continue;
       }
-      if (s.requests.length) return;
+      if (s.requests.length || s.continuing) return;
       // While a turn is under way, only the inputs that go into the running turn go now; the others wait for the end of the turn. While a
       // renew waits, the turn under way is the last of its conversation, and nothing goes into it.
       const ready = !s.inTurn ? queued : s.renew ? [] : queued.filter((input) => input.into);
@@ -1460,8 +1520,7 @@ export class Sessions {
         delete x.renewing;
       });
       // The inputs that wait for the new agent wait for the machine now, which their consumers hear of once, as when a delivery meets it.
-      if (!e.superseded && (e.code === 'machine_offline' || e.code === 'runtime_unreachable'))
-        this.unavailable(s.spec.agent.machine, e.code, e.message);
+      if (!e.superseded && e.code === 'machine_offline') this.unavailable(s.spec.agent.machine, e.code, e.message);
       if (!this.#replaceFailures.has(s.id)) {
         this.#replaceFailures.add(s.id);
         this.#log(`会话 ${s.id.slice(0, 8)} 没能关掉 Agent 来换新的上下文，下一次 tick 再试，${e.message}`);
@@ -1482,7 +1541,7 @@ export class Sessions {
     try {
       result = await this.#deps.runtime(s.spec.agent.machine).deliver(s.process!, { id: delivery, text }, options);
     } catch (e) {
-      if (e.code === 'machine_offline' || e.code === 'runtime_unreachable') {
+      if (e.code === 'machine_offline') {
         if (e.superseded) return false;
         if (e.notSent) this.#queueAgain(s.id, delivery);
         this.unavailable(s.spec.agent.machine, e.code, e.message);
@@ -1571,11 +1630,14 @@ export class Sessions {
     try {
       started = await this.#startResuming(runtime, start, starting.operation!);
     } catch (e) {
-      if (e.code === 'machine_offline' || e.code === 'runtime_unreachable') {
-        this.#update(s.id, (x) => {
+      if (['machine_offline', 'runtime_unreachable', 'kind_unavailable', 'timed_out'].includes(e.code)) {
+        this.#change(() => {
+          const x = this.#session(s.id);
           x.starting = false;
+          if (e.code === 'kind_unavailable') this.#stuckOn(x, 'kind_unavailable');
+          this.#store.saveSession(x);
         });
-        if (!e.superseded) this.unavailable(agent.machine, e.code, e.message);
+        if (!e.superseded && e.code === 'machine_offline') this.unavailable(agent.machine, e.code, e.message);
         return 'waiting';
       }
       this.#update(s.id, (x) => {
@@ -1588,7 +1650,7 @@ export class Sessions {
       delete x.operation;
       x.process = started.process;
       x.starting = false;
-      if (x.stuck === 'machine_offline' || x.stuck === 'start_failed') delete x.stuck;
+      if (x.stuck === 'machine_offline' || x.stuck === 'start_failed' || x.stuck === 'kind_unavailable') delete x.stuck;
       if (started.resuming) x.resuming = started.resuming;
       if (started.lost) this.#resumeFailed(x, started.lost);
       this.#store.saveSession(x);

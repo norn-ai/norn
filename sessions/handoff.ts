@@ -18,6 +18,9 @@ export const failureWords: Record<FailureReason, string> = {
 
 // What a session that is stuck says of what its inputs wait on, by the reason (see StuckReason).
 const stuckWords: Record<StuckReason, string> = {
+  journal_gap: '的事件流有缺口，输入等待恢复。',
+  journal_paused: '的事件流已暂停，输入等待恢复。',
+  kind_unavailable: '的 Agent 集成暂时不可用，输入等待恢复。',
   terminal: '停在终端里的确认上，在等人到终端里处理。',
   runtime_unreachable: '所在机器的运行时暂时不可用，恢复后会继续跟进，无需重发。',
   machine_offline: '所在的机器暂时无法连接，恢复后会继续跟进，无需重发。',
@@ -49,6 +52,7 @@ function happened(event: SessionEventBody, { detail, brief = false }: HandoffOpt
     case 'reply':
       return brief ? '回复了。' : `回复了：\n${replyText(event.text)}`;
     case 'turn.ended':
+      if (event.unconfirmed) return '结束了这一轮，无法确认是否完成。';
       return event.replied ? undefined : '结束了这一轮，没有回复。';
     case 'failed': {
       const told = event.reason === 'start_failed' && detail && !brief;

@@ -644,7 +644,7 @@ export class DurableRuntime implements AgentRuntime {
         report.kinds[kind].length ||
         (!health.bootstrap && report.progressOnly.includes(kind))
       )
-        throw failure('start_failed', kind + ' missing ' + (report.kinds[kind]?.join(', ') || 'complete'));
+        throw failure('kind_unavailable', kind + ' missing ' + (report.kinds[kind]?.join(', ') || 'complete'));
       if (manual && !manual.agent_session?.value) throw failure('start_failed', 'session_required');
       const p: Registration = {
         process: randomUUID(),

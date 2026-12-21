@@ -83,6 +83,7 @@ export class TopicEvents {
         const message = topics.settleReplies(t, event.inputs);
         const reported = await this.#finish(t);
         if (this.#store.residents.has(t.id)) await topics.residentSessions.turnEnded(t, event.inputs);
+        else if (message && event.unconfirmed) await topics.notify(t, 'Agent 已结束本轮处理，无法确认是否完成。');
         else if (message && !event.replied && !reported && !event.interrupted && !topics.draftsWaiting(t, message)) {
           // A handoff or another input may already be continuing the work when the thread reads this event.
           const state = await this.#sessionOf(event.session);
@@ -223,6 +224,14 @@ export class TopicEvents {
   async #stuck(t: Topic, reason: StuckReason) {
     if (this.#store.residents.has(t.id)) return this.#topics.residentSessions.stuck(t, reason);
     if (reason === 'start_failed') return;
+    if (reason === 'journal_gap' || reason === 'journal_paused' || reason === 'kind_unavailable') {
+      const message = {
+        journal_gap: '事件流有缺口',
+        journal_paused: '事件流已暂停',
+        kind_unavailable: 'Agent 集成暂时不可用',
+      }[reason];
+      return this.#topics.notify(t, message + '，输入已保留，恢复后继续处理。');
+    }
     if (reason === 'terminal') {
       await this.#topics.notify(t, stuckLine(t));
       return this.#topics.cot.waiting(t, true);

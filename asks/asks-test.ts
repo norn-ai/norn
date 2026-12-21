@@ -578,8 +578,6 @@ test('the agent of a background ask exits after 2 hours idle and starts again on
 
     // A second ask in the project does not take the branch of the first.
     const second = await askAway(f, { project: 'webapp', title: '另一个' });
-    f.endTurn('a4', '完成');
-    await f.commit();
     assert.equal(askOf(f, second).branch, 'feat/add-login-2');
 
     // The machine goes offline as the last input is given, and stays so.
@@ -596,7 +594,13 @@ test('the agent of a background ask exits after 2 hours idle and starts again on
     f.rt.down = undefined;
     f.sessions.reconnect(f.m.id, f.rt.log(f.m.id).head(), () => {});
     await free(f);
-    assert.deepEqual(handedOver(f).at(-1), fact(id, '没能处理交给它的输入：会话已经结束。'));
+    // Both asks now expire while the machine is offline. Their closures are delivered in session order after replay.
+    assert.deepEqual(
+      handedOver(f).slice(-2),
+      [id, second].map((key) =>
+        fact(key, '没能处理交给它的输入：会话已经结束。', key === second ? '另一个' : '评审 MR'),
+      ),
+    );
     await f.tick();
     await f.tick();
     assert.ok(removed(f).includes(id));

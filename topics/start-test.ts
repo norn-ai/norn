@@ -897,3 +897,23 @@ test('the agent of a topic is claimed while the topic is still starting, after i
     f.close();
   }
 });
+
+test('runtime failure during workspace preparation keeps the message and names the runtime once', async () => {
+  const f = topicFixture();
+  try {
+    f.fake.fail.prepare = coded('runtime_unreachable', 'down');
+    await f.send({ messageId: 'om_1', content: 'one' });
+    await f.settle();
+    await f.tick();
+    assert.equal(f.store.data.topics[0].state, 'starting');
+    assert.deepEqual(
+      f.replies.map((r) => r[3]),
+      [notice('运行时暂时不可用，这条消息先留着，恢复后自动交给 Agent，不用重发。')],
+    );
+    delete f.fake.fail.prepare;
+    await f.tick();
+    assert.deepEqual(f.prompts('a1'), ['one']);
+  } finally {
+    f.close();
+  }
+});

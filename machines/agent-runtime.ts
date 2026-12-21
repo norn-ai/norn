@@ -183,6 +183,7 @@ export type RuntimeEvent = { process: ProcessId; at: number; cursor: Cursor } & 
 export const runtimeErrorCodes = [
   'process_not_found',
   'request_not_found',
+  'kind_unavailable',
   'start_failed',
   'machine_offline',
   'runtime_unreachable',

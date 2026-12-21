@@ -618,6 +618,14 @@ export class ResidentSessions {
   // after restartAfterMs with what waits kept (see SessionSpec.startRetryAfter): the chat hears it once, a start that failed in the words of
   // a first start that failed.
   async stuck(t: Topic, reason: StuckReason) {
+    if (reason === 'journal_gap' || reason === 'journal_paused' || reason === 'kind_unavailable') {
+      const message = {
+        journal_gap: '事件流有缺口',
+        journal_paused: '事件流已暂停',
+        kind_unavailable: 'Agent 集成暂时不可用',
+      }[reason];
+      return this.#topics.notify(t, message + '，输入已保留，恢复后继续处理。');
+    }
     if (reason === 'terminal') {
       await this.#topics.notify(t, `Agent ${agentNameOf(t)} 正在终端里等待操作，请到终端里打开它处理`);
       return this.#topics.cot.waiting(t, true);

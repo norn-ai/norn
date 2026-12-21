@@ -130,11 +130,15 @@ async function until(condition: () => boolean) {
   assert.ok(condition(), 'the condition never came true');
 }
 
-function back(f: Fixture) {
-  f.runtime.startFailures.length = 0;
-  f.runtime.deliverAnswers.length = 0;
-  f.runtime.closeFailures.length = 0;
-  f.sessions().reconnect('m', f.runtime.head(), () => {});
+async function back(f: Fixture) {
+  // Each simulated reconnect consumes at most one queued offline response.
+  for (let attempt = 0; attempt < 6; attempt++) {
+    f.sessions().reconnect('m', f.runtime.head(), () => {});
+    await f.settle();
+    if (!f.sessions().paused('m')) break;
+  }
+  assert.equal(f.sessions().paused('m'), false);
+  assert.deepEqual([f.runtime.startFailures, f.runtime.deliverAnswers, f.runtime.closeFailures], [[], [], []]);
 }
 const offline = () => Object.assign(coded('machine_offline', '机器 machine-b 的客户端不在线'), { notSent: true });
 const startFailed = () => coded('start_failed', 'Agent 没能启动');
@@ -305,7 +309,7 @@ test('an exit of the process does not end the session: the next input starts the
     await f.sessions().tick();
     await f.settle();
     assert.equal((await f.sessions().get(session)).status, 'stuck');
-    back(f);
+    await back(f);
     await f.sessions().tick();
     await f.settle();
     endTurn(f, 'p4', '四和五');
@@ -562,7 +566,7 @@ test('each event of the runtime counts once across a restart: none is taken twic
   }
 });
 
-test('a stream of a machine whose reading fails is read again by the next tick, from where it was read', async () => {
+test('a failed stream is read again after the client reports its head, from where it was read', async () => {
   const f = sessionFixture();
   try {
     const session = await opened(f);
@@ -571,7 +575,7 @@ test('a stream of a machine whose reading fails is read again by the next tick, 
     f.runtime.breakStream(Error('读事件流出错'));
     await f.settle();
     endTurn(f, 'p1', '好了');
-    back(f);
+    await back(f);
     await f.sessions().tick();
     await f.settle();
     assert.deepEqual(outcomes(await f.events('run')), [['i1', 'ended with a reply']]);
@@ -725,7 +729,7 @@ test('an input that meets an offline machine waits, the session says so once, an
     assert.deepEqual((await f.sessions().get(session)).queued, ['i1', 'i2']);
     f.clock.now += 30000;
     await f.sessions().tick();
-    back(f);
+    await back(f);
     await f.sessions().tick();
     await f.settle();
     assert.deepEqual((await f.events('run')).map(body), [
@@ -891,7 +895,7 @@ test('every outcome of an input reaches the session that it names as its consume
         await f.settle();
         f.clock.now += 30000;
         await f.sessions().tick();
-        back(f);
+        await back(f);
         await f.sessions().tick();
         await f.settle();
         endTurn(f, 'p1');
@@ -1181,7 +1185,7 @@ test('an agent is not closed for sitting idle while it works, waits on a request
     await f.sessions().tick();
     await f.settle();
     assert.deepEqual(f.runtime.closes, []);
-    back(f);
+    await back(f);
     await f.sessions().tick();
     await f.settle();
     endTurn(f, 'p1');
@@ -1266,8 +1270,8 @@ test('an input that comes while its session is stuck in the terminal, waits on a
       assert.equal((await blocks(f, 'first')).length, 1, name);
       assert.equal((await blocks(f, 'run')).length, 1, name);
       // The consumer session runs on the same machine, which has to be back for its agent to read what it was handed.
-      f.runtime.deliverAnswers.length = 0;
-      if (what === 'machine_offline') back(f);
+
+      if (what === 'machine_offline') await back(f);
       await f.sessions().tick();
       assert.deepEqual(await f.handed(), [fact(f.source, words)], name);
     } finally {
@@ -2161,7 +2165,7 @@ test('a renew is refused for an adopted session, a closed one, one that is not t
     endTurn(f, 'p1', '交接');
     await f.settle();
     assert.deepEqual(f.runtime.closes, ['p1']);
-    back(f);
+    await back(f);
     await f.sessions().tick();
     await f.settle();
     assert.deepEqual(f.runtime.closes, ['p1', 'p1']);
@@ -2196,7 +2200,7 @@ test('inputs that wait for a renew whose replacement meets an offline machine sa
     );
     assert.equal((await f.sessions().get(session)).status, 'stuck');
 
-    back(f);
+    await back(f);
     await f.sessions().tick();
     await f.settle();
     assert.equal(f.runtime.starts.length, 2);

@@ -844,7 +844,7 @@ test('unverified and awaiting records do not block admission but class failures 
   Object.assign(f.state.info.journal, { streams: [{ log_id: log, cli: 'codex', paused: 'awaiting_records' }] });
   await f.runtime.start(f.spec, 'two');
   Object.assign(f.state.info.integrations.codex, { failures: [{ reason: 'broken' }] });
-  await assert.rejects(f.runtime.start(f.spec, 'three'), { code: 'start_failed' });
+  await assert.rejects(f.runtime.start(f.spec, 'three'), { code: 'kind_unavailable' });
   assert.equal(f.state.agents.length, 2);
 });
 for (const where of ['open', 'info', 'page']) {

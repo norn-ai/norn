@@ -165,6 +165,9 @@ test('outage clock and one notification survive restart, recovery drains the off
   s.unavailable('m', 'runtime_unreachable', 'service');
   now += 14000;
   await s.tick();
+  assert.equal((await s.get(session)).stuck, undefined);
+  now += 16000;
+  await s.tick();
   assert.equal((await s.get(session)).stuck, 'runtime_unreachable');
   await s.stop();
   s = make();
@@ -334,4 +337,172 @@ test('oversized first events never starve later events and cancellation releases
 test('checked names each missing local operation', () => {
   const local = new Proxy({}, { get: (_, k) => (k === 'retry' ? undefined : () => {}) }) as LocalRuntime;
   assert.throws(() => checked(local), /缺少 retry/);
+});
+
+test('a blocked kind preserves inputs and one notice while other processes can run', async () => {
+  const source = new FakeAgentRuntime();
+  const s = new Sessions({ database: ':memory:', runtime: () => source });
+  const { session } = await s.open(spec);
+  const notices: string[] = [];
+  await s.subscribe(session, { external: 'n' }, ['stuck', 'failed']);
+  s.consume('n', (e) => {
+    notices.push(e.type);
+  });
+  source.exit('p1');
+  await s.settled();
+  for (let i = 0; i < 2; i++)
+    source.startFailures.push(Object.assign(Error('codex missing'), { code: 'kind_unavailable' }));
+  await s.send(session, { id: 'i', text: 'kept' });
+  await s.settled();
+  await s.tick();
+  await s.settled();
+  assert.deepEqual((await s.get(session)).queued, ['i']);
+  assert.deepEqual(notices, ['stuck']);
+  assert.equal(s.paused('m'), false);
+  await s.tick();
+  await s.settled();
+  assert.equal(source.typed[0][1].text, 'kept');
+  await s.stop();
+});
+test('an operation timeout never pauses a machine and idle sessions never notify', async () => {
+  let now = 0;
+  const source = new FakeAgentRuntime(),
+    s = new Sessions({ database: ':memory:', runtime: () => source, now: () => now });
+  const { session } = await s.open(spec);
+  source.startFailures.push(Object.assign(Error('timeout'), { code: 'runtime_unreachable' }));
+  await assert.rejects(s.open(spec));
+  assert.equal(s.paused('m'), false);
+  s.unavailable('m', 'runtime_unreachable', 'down');
+  now = 40000;
+  await s.tick();
+  assert.equal((await s.get(session)).stuck, undefined);
+  s.unavailable('other', 'runtime_unreachable', 'exact reason');
+  await assert.rejects(s.open({ ...spec, agent: { ...spec.agent, machine: 'other' } }), /exact reason/);
+  await s.stop();
+});
+test('journal waits survive retry failures and resume in order without duplicate outage notices', async () => {
+  const { source, runtime } = endpoint();
+  let now = 0;
+  const s = new Sessions({ database: ':memory:', runtime: () => runtime, now: () => now });
+  s.reconnect('m', source.head(), () => {});
+  await s.settled();
+  const { session } = await s.open(spec);
+  const notices: string[] = [];
+  await s.subscribe(session, { external: 'n' }, ['stuck']);
+  s.consume('n', (e) => {
+    if (e.type === 'stuck') notices.push(e.reason);
+  });
+  source.emit('p1', { type: 'journal', status: 'gap', reason: 'lost', gapFromByte: 12 });
+  await s.settled();
+  await s.send(session, { id: 'a', text: 'one' });
+  await s.settled();
+  assert.deepEqual(source.retries, ['p1']);
+  assert.equal(source.typed.length, 0);
+  s.unavailable('m', 'machine_offline', 'down');
+  now = 40000;
+  await s.tick();
+  s.reconnect('m', source.head(), () => {});
+  await s.settled();
+  await s.send(session, { id: 'b', text: 'two' });
+  await s.settled();
+  assert.deepEqual(source.retries, ['p1', 'p1']);
+  assert.deepEqual(notices, ['journal_gap']);
+  source.emit('p1', { type: 'journal', status: 'resumed', reason: 'ok' });
+  await s.settled();
+  assert.equal(source.typed.length, 1);
+  assert.equal((await s.get(session)).stuck, undefined);
+  await s.stop();
+});
+test('aborted readers cannot report errors on the replacement generation', async () => {
+  const source = new FakeAgentRuntime();
+  let reject!: (e: Error) => void;
+  const pending = new Promise<void>((_, r) => (reject = r));
+  const events = source.events.bind(source);
+  source.events = async function* () {
+    await pending;
+    yield* events();
+  };
+  const s = new Sessions({ database: ':memory:', runtime: () => source });
+  await s.open(spec);
+  s.unavailable('m', 'machine_offline', 'gone');
+  source.events = events;
+  s.reconnect('m', source.head(), () => {});
+  await s.settled();
+  reject(Error('late'));
+  await settle();
+  assert.equal(s.paused('m'), false);
+  await s.stop();
+});
+test('continuation replies stay with the topic and unconfirmed endings say so', async () => {
+  const { source, runtime } = endpoint();
+  const s = new Sessions({ database: ':memory:', runtime: () => runtime });
+  s.reconnect('m', source.head(), () => {});
+  await s.settled();
+  const { session } = await s.open(spec);
+  const seen: any[] = [];
+  await s.subscribe(session, { external: 'n' }, ['turn.ended', 'reply']);
+  s.consume('n', (e) => {
+    seen.push(e);
+  });
+  await s.send(session, { id: 'one', text: 'one' });
+  await s.settled();
+  source.emit('p1', {
+    type: 'turn.ended',
+    input: source.turnInput('p1'),
+    reason: 'unconfirmed',
+    final: null,
+    backgroundPending: true,
+  });
+  await s.settled();
+  source.emit('p1', { type: 'turn.started', continuesTurnId: 'old' });
+  await s.settled();
+  await s.send(session, { id: 'next', text: 'next' }, { intoRunningTurn: true });
+  await s.settled();
+  source.emit('p1', { type: 'reply', text: 'continued' });
+  source.emit('p1', { type: 'turn.ended', continuesTurnId: 'old' });
+  await s.settled();
+  assert.ok(seen[0].unconfirmed && seen[0].interrupted);
+  assert.equal(seen[1].text, 'continued');
+  assert.deepEqual(seen[2].inputs, []);
+  assert.equal(source.typed.length, 2);
+  await s.stop();
+});
+
+test('an exit during a delivery waits for the actual delivery outcome', async () => {
+  const source = new FakeAgentRuntime();
+  const s = new Sessions({ runtime: () => source, database: ':memory:' });
+  const { session } = await s.open(spec);
+  const notices: string[] = [];
+  await s.subscribe(session, { external: 'x' }, ['failed']);
+  s.consume('x', (e) => {
+    if (e.type === 'failed') notices.push(e.reason);
+  });
+  source.deliver = async (p) => {
+    source.exit(p);
+    await settle();
+    throw Object.assign(Error('unknown'), { code: 'timed_out' });
+  };
+  await s.send(session, { id: 'i', text: 'x' });
+  await s.settled();
+  assert.deepEqual(notices, ['not_delivered']);
+  await s.stop();
+});
+test('superseded delivery and stopped recovery cannot pause the current generation or keep cancelling', async () => {
+  const source = new FakeAgentRuntime(),
+    s = new Sessions({ runtime: () => source, database: ':memory:' });
+  const { session } = await s.open(spec);
+  source.deliverAnswers.push(Object.assign(Error('gone'), { code: 'machine_offline', superseded: true }));
+  await s.send(session, { id: 'i', text: 'x' });
+  await s.settled();
+  assert.equal(s.paused('m'), false);
+  source.startFailures.push(Object.assign(Error('timeout'), { code: 'runtime_unreachable' }));
+  await assert.rejects(s.open(spec));
+  const calls: string[] = [];
+  source.cancel = async (op) => {
+    calls.push(op);
+    await s.stop();
+  };
+  s.reconnect('m', source.head(), () => assert.fail('stopped'));
+  await s.settled();
+  assert.equal(calls.length, 1);
 });

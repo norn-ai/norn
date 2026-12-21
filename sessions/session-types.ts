@@ -46,7 +46,14 @@ export type CloseHow = 'close' | 'release';
 
 // What keeps the inputs of a session waiting while it is stuck: a confirmation in the agent's terminal (terminal), the machine, which is
 // offline (machine_offline), or a start of the agent that failed and is tried again (start_failed, see SessionSpec.startRetryAfter).
-export type StuckReason = 'terminal' | 'runtime_unreachable' | 'machine_offline' | 'start_failed';
+export type StuckReason =
+  | 'journal_gap'
+  | 'journal_paused'
+  | 'kind_unavailable'
+  | 'terminal'
+  | 'runtime_unreachable'
+  | 'machine_offline'
+  | 'start_failed';
 
 // Why inputs will not be answered: the process exited in their turn (exited), the session closed before their answer (closed), the agent
 // could not be started for them (start_failed), it is not known whether they reached the agent, which never gets them twice
@@ -78,7 +85,7 @@ export type SessionEventBody =
   | { type: 'request.opened'; request: AgentRequest }
   | { type: 'request.closed'; request: string; how: 'answered' | 'withdrawn' }
   | { type: 'stuck'; reason: StuckReason }
-  | { type: 'turn.ended'; inputs: string[]; replied: boolean; interrupted: boolean }
+  | { type: 'turn.ended'; inputs: string[]; replied: boolean; interrupted: boolean; unconfirmed?: true }
   | { type: 'failed'; inputs: string[]; reason: FailureReason }
   | ({ type: 'ended' } & SessionReport)
   | { type: 'suspended' }

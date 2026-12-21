@@ -47,6 +47,9 @@ export type SessionRecord = {
     message: string;
     notified?: 'machine_offline' | 'runtime_unreachable';
   };
+  journal?: 'journal_gap' | 'journal_paused';
+  retryJournal?: true;
+  continuing?: true;
   inTurn: boolean;
   turnReplied: boolean;
   turnInterrupted?: true;
