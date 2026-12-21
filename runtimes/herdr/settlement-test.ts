@@ -1,14 +1,39 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { assess } from './preflight.ts';
-import { capabilities } from './fake-herdr-events.ts';
+import { capabilities, progress } from './fake-herdr-events.ts';
 import { runtimeErrorCodes } from '../../machines/agent-runtime.ts';
 test('interactive status settlement and progress-only declarations coexist', () => {
-  const report = assess('m', 'default', capabilities());
+  const data = capabilities();
+  Object.assign(data.integrations.agy, progress);
+  const report = assess('m', 'default', data);
   assert.deepEqual(report.kinds.claude, []);
   assert.deepEqual(report.progressOnly, ['agy']);
   assert.equal(report.status, 'ready');
 });
 test('the machine distinguishes an unreachable service from an offline client', () => {
   assert.ok(runtimeErrorCodes.some((code) => String(code) === 'runtime_unreachable'));
+});
+
+test('generation two distinguishes status settlement from Codex completion records', () => {
+  const data = capabilities();
+  const report = assess('m', 'default', data);
+  assert.equal(report.status, 'ready');
+  assert.deepEqual(report.progressOnly, []);
+  for (const kind of ['claude', 'agy'] as const) {
+    const other = kind === 'claude' ? 'agy' : 'claude';
+    for (const [field, value] of [
+      ['cancel', data.integrations[other].cancel],
+      ['cancel', false],
+      ['complete', 'task_complete'],
+      ['final', 'source_id'],
+      ['complete_paused', 'pending'],
+    ] as const) {
+      const changed = capabilities();
+      Object.assign(changed.integrations[kind], { [field]: value });
+      assert.equal(assess('m', 'default', changed).status, 'partial', kind + ' ' + field);
+    }
+  }
+  data.integrations.codex.complete = 'status';
+  assert.deepEqual(assess('m', 'default', data).kinds.codex, ['complete']);
 });

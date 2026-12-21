@@ -14,8 +14,7 @@ function activeSources(info: Record<string, unknown>, kind: string) {
   return active.filter(isRecord).filter((feed) => feed.cli === kind && registered.includes(feed.terminal_id));
 }
 
-// Interactive Claude and agy publish progress from files. Their turn boundary
-// still comes from polling in 6A. Herdr has not connected status to a final read.
+// Older interactive integrations only publish progress and still need polling.
 const terminalEvidence = ['final', 'complete', 'cancel', 'tools'];
 function progressMode(kind: Kind, item: Record<string, unknown>) {
   return (
@@ -41,16 +40,20 @@ function integrationStatus(info: Record<string, unknown>, kind: Kind, perStream:
   if (item.progress !== true && !evidence(item.progress)) missing.push('progress');
   const progressOnly = progressMode(kind, item);
   if (!progressOnly) {
-    const statusSettlement =
-      kind !== 'codex' &&
-      item.mode === 'interactive' &&
-      item.complete === 'status_and_transcript_drain' &&
-      item.final === 'source_id';
-    for (const key of terminalEvidence) {
-      if (statusSettlement && (key === 'tools' || key === 'cancel') && item[key] === false) continue;
-      if (!evidence(item[key])) missing.push(key);
-    }
-    if (item.complete_paused) missing.push(String(item.complete_paused));
+    const expected =
+      kind === 'codex'
+        ? { complete: 'task_complete', cancel: 'turn_aborted', final: 'final_answer + task_complete' }
+        : {
+            mode: 'interactive',
+            progress: true,
+            complete: 'status',
+            cancel: kind === 'claude' ? 'interrupted_message_and_idle' : 'canceled_step_and_idle',
+            final: 'turn.ended.final',
+            tools: false,
+          };
+    for (const [field, value] of Object.entries(expected)) if (item[field] !== value) missing.push(field);
+    if (kind === 'codex' && !evidence(item.tools)) missing.push('tools');
+    if ('complete_paused' in item) missing.push('complete_paused');
   }
   if (!Array.isArray(item.answerable) || !item.answerable.every(named)) missing.push('answerable');
   if (!Array.isArray(item.failures)) missing.push('failures');

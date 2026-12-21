@@ -63,7 +63,7 @@ function apply(
   } else {
     requireFact(id.length === 7 && id[0] === 'file' && id[1] === p.kind && id[2] === p.session && id[3] === e.type);
     requireFact(e.source === p.kind || (e.type === 'stuck' && e.source === 'terminal'));
-    requireFact(id[4] === (p.kind === 'codex' ? turnId : null));
+    requireFact(id[4] === (p.kind === 'codex' || e.type === 'turn.ended' ? turnId : null));
   }
   const late = e.type === 'tool' && e.inputs === null;
   if (!late) {
@@ -83,7 +83,7 @@ function apply(
         id[5] === e.id &&
         id[6] === (e.apiBlockIndex ?? null) &&
         named(e.text) &&
-        (e.phase === 'progress' || e.phase === 'final'),
+        (e.phase === 'progress' || (p.kind === 'codex' && e.phase === 'final')),
     );
     emit({
       type: 'reply',
@@ -124,10 +124,13 @@ function apply(
   } else {
     requireFact(
       e.type === 'turn.ended' &&
-        named(e.evidence) &&
+        id[5] === null &&
+        id[6] === null &&
         (e.reason === 'completed' || e.reason === 'cancelled') &&
         (e.final === null || key(e.final)),
     );
+    const evidence = p.kind === 'codex' ? (e.reason === 'completed' ? 'task_complete' : 'turn_aborted') : 'status_idle';
+    requireFact(e.evidence === evidence);
     if (e.final !== null)
       requireFact(
         e.final[3] === 'reply' &&
@@ -141,7 +144,7 @@ function apply(
     emit({
       type: 'turn.ended',
       reason: e.reason,
-      evidence: e.evidence,
+      evidence,
       final: e.final,
       input: turn?.input,
       ...(turn?.joined.length && { joined: turn.joined }),

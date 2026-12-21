@@ -300,7 +300,9 @@ Herdr 默认不读取任何 pane。预检只查询，绝不调用 `agent.events.
 
 原生会话 ID 可用后，启动在首次投递前以 `start=process` 调用 `agent.events.open`，接管用 `takeover` 排除旧记录。尚无原生 ID 时保留操作，等待复核。首次打开允许 Herdr 报告 `journal_not_open`，随后必须取得第二代日志身份和持久能力。现有日志消失时禁止重新初始化。
 
-预检仍检查服务级 `ready`。开发中的 Herdr 将此字段固定为 false，机器端按持久日志能力和所选集成的声明逐项核验。交互式 Claude 和 agy 的旧声明保留 `complete_paused`，可通过进展模式预检，机器端拒绝用它新建进程。状态信号结算暂按 `complete=status_and_transcript_drain` 和 `final=source_id` 的测试夹具识别，正式启用前须核对最终声明。
+预检仍检查服务级 `ready`。开发中的 Herdr 将此字段固定为 false，机器端按持久日志能力和所选集成的声明逐项核验。交互式 Claude 和 agy 的旧声明保留 `complete_paused`，可通过进展模式预检，机器端拒绝用它新建进程。
+
+Claude 和 agy 支持状态结算时声明 `complete=status`、`final=turn.ended.final` 和 `tools=false`，省略 `complete_paused`。Claude 的取消依据是 `interrupted_message_and_idle`，agy 的是 `canceled_step_and_idle`。两者轮末证据均为 `status_idle`，由 `reason` 区分完成和取消。回复的 `source_id` 第五项为 null，轮末记录的第五项为轮次 ID。`final` 只引用本轮此前回复的完整 `source_id`，不重复发布正文。Codex 仍以 `task_complete` 对应完成，以 `turn_aborted` 对应取消。
 
 每轮采集查询一次 `agent.events.info`，按进程从已提交位置读取 `agent.events`。该接口没有长等待，默认在一轮结束两秒后继续。状态通知可能早于文件提交，也可能没有覆盖同一状态下的后续回复，不能代替补读。空闲时不定期列出 Agent。重启先重放、核对绑定和等待请求，再允许新操作。断开控制面也照常采集。
 

@@ -20,15 +20,16 @@ export const progress = {
   tools: false,
   cancel: false,
 };
-// This fixture is provisional until the interactive integrations publish their declaration.
-export const statusSettlement = {
-  ...base,
-  mode: 'interactive',
-  final: 'source_id',
-  complete: 'status_and_transcript_drain',
-  tools: false,
-  cancel: false,
-};
+function statusSettlement(kind: 'claude' | 'agy') {
+  return {
+    ...base,
+    mode: 'interactive',
+    final: 'turn.ended.final',
+    complete: 'status',
+    tools: false,
+    cancel: kind === 'claude' ? 'interrupted_message_and_idle' : 'canceled_step_and_idle',
+  };
+}
 export function capabilities() {
   return {
     server_instance: 'a',
@@ -48,12 +49,12 @@ export function capabilities() {
       codex: {
         ...base,
         complete: 'task_complete',
-        final: 'final_answer',
+        final: 'final_answer + task_complete',
         cancel: 'turn_aborted',
         tools: 'CommandExecution',
       },
-      claude: statusSettlement,
-      agy: progress,
+      claude: statusSettlement('claude'),
+      agy: statusSettlement('agy'),
     },
   };
 }

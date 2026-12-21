@@ -7,7 +7,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { protocol } from '../../machines/link.ts';
-import { agent, journalServer, reply, end, fact } from './fake-herdr-events.ts';
+import { agent, journalServer, reply, end, fact, progress } from './fake-herdr-events.ts';
 import { DurableRuntime } from './durable-runtime.ts';
 import { databasePath } from './runtime-store.ts';
 
@@ -159,6 +159,7 @@ test('cancel closes only the created instance and failed takeover releases only 
 });
 test('missing completion blocks that kind before creating anything', async (t) => {
   const f = await setup(t);
+  Object.assign(f.state.info.integrations.agy, progress);
   await assert.rejects(f.runtime.start({ ...f.spec, kind: 'agy' }, 'x'), /complete/);
   assert.equal(f.state.agents.length, 0);
 });
@@ -653,3 +654,109 @@ test('a renamed agent cannot receive another agent’s prompt by name', async (t
   await f.runtime.deliver(p, input);
   assert.equal(f.api.requests.find((r) => r.method === 'agent.prompt')?.params.target, original.pane_id);
 });
+
+for (const kind of ['claude', 'agy'] as const) {
+  test(
+    kind + ' status settlement references acknowledged progress across restart and distinguishes turns',
+    async (t) => {
+      const f = await setup(t);
+      await f.runtime.start({ ...f.spec, kind }, 'create');
+      const block = kind === 'claude' ? 2 : null;
+      const source = ['file', kind, 'session-1', 'reply', null, '42', block];
+      const first = {
+        seq: 1,
+        source_id: source,
+        event: {
+          session_id: 'session-1',
+          source: kind,
+          turn_id: 'first',
+          type: 'reply',
+          phase: 'progress',
+          id: '42',
+          ...(block !== null && { apiBlockIndex: block }),
+          text: 'visible now',
+        },
+      };
+      f.state.pages.set(log, [first]);
+      await f.runtime.collect();
+      assert.equal(f.state.acks.get(log), 1);
+      const reply = f.runtime.store.read().at(-1);
+      assert.ok(reply?.type === 'reply');
+      assert.equal(reply.phase, 'progress');
+      assert.deepEqual(reply.sourceId, source);
+      function ended(seq: number, turn: string, reason: string, final: typeof source | null) {
+        return {
+          seq,
+          source_id: ['file', kind, 'session-1', 'turn.ended', turn, null, null],
+          event: {
+            session_id: 'session-1',
+            source: kind,
+            turn_id: turn,
+            type: 'turn.ended',
+            evidence: 'status_idle',
+            reason,
+            final,
+          },
+        };
+      }
+      f.state.pages.set(log, [
+        first,
+        ended(2, 'first', 'completed', source),
+        ended(3, 'second', 'cancelled', null),
+        ended(4, 'third', 'completed', null),
+      ]);
+      await f.restart();
+      assert.equal(f.state.acks.get(log), 4);
+      const rows = f.runtime.store.read();
+      assert.equal(rows.filter((e) => e.type === 'reply').length, 1);
+      assert.deepEqual(
+        rows.filter((e) => e.type === 'turn.ended').map((e) => [e.turnId, e.evidence, e.reason, e.final]),
+        [
+          ['first', 'status_idle', 'completed', source],
+          ['second', 'status_idle', 'cancelled', null],
+          ['third', 'status_idle', 'completed', null],
+        ],
+      );
+    },
+  );
+}
+for (const [reason, evidence] of [
+  ['completed', 'status_idle'],
+  ['cancelled', 'task_complete'],
+  ['completed', 'turn_aborted'],
+]) {
+  test('Codex rejects mismatched settlement ' + reason + ' ' + evidence, async (t) => {
+    const f = await setup(t);
+    await f.runtime.start(f.spec, 'create');
+    f.state.pages.set(log, [fact(1, { type: 'turn.ended', reason, evidence, final: null })]);
+    await assert.rejects(f.runtime.collect());
+    assert.equal(f.state.acks.size, 0);
+  });
+}
+
+for (const [name, change] of [
+  ['Codex evidence', { evidence: 'task_complete' }],
+  ['missing final', { final: undefined }],
+  ['wrong reply block', { final: ['file', 'claude', 'session-1', 'reply', null, '42', 1] }],
+] as const) {
+  test('Claude rejects status settlement with ' + name + ' before acknowledgement', async (t) => {
+    const f = await setup(t);
+    await f.runtime.start({ ...f.spec, kind: 'claude' }, 'create');
+    const common = { session_id: 'session-1', source: 'claude', turn_id: 'first' };
+    f.state.pages.set(log, [
+      {
+        seq: 1,
+        source_id: ['file', 'claude', 'session-1', 'reply', null, '42', 0],
+        event: { ...common, type: 'reply', phase: 'progress', id: '42', apiBlockIndex: 0, text: 'progress' },
+      },
+      {
+        seq: 2,
+        source_id: ['file', 'claude', 'session-1', 'turn.ended', 'first', null, null],
+        event: { ...common, type: 'turn.ended', reason: 'completed', evidence: 'status_idle', final: null, ...change },
+      },
+    ]);
+    await assert.rejects(f.runtime.collect());
+    assert.equal(f.state.acks.size, 0);
+    assert.ok(!f.runtime.store.read().some((e) => e.type === 'reply' || e.type === 'turn.ended'));
+  });
+}
