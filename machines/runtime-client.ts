@@ -10,38 +10,47 @@ import type { Runtime, RuntimeContext, RuntimeFactory } from './runtime.ts';
 // module the runtime is the herdr module that ships with norn, and settings are its own (see HerdrSettings).
 export type RuntimeConfig = { module?: string; settings?: unknown };
 
+import type { LocalRuntime, RuntimeEvent } from './agent-runtime.ts';
 export type RuntimeMethods = Pick<
   Methods<ClientApi>,
-  | 'agentStart'
-  | 'agentList'
-  | 'agentPrompt'
-  | 'agentReplies'
-  | 'agentToolCalls'
-  | 'agentRequests'
-  | 'agentAnswer'
-  | 'agentInterrupt'
-  | 'agentClose'
-  | 'agentClaim'
-  | 'agentRelease'
+  | 'start'
+  | 'attach'
+  | 'deliver'
+  | 'answer'
+  | 'interrupt'
+  | 'close'
+  | 'detach'
+  | 'processes'
+  | 'latestReply'
+  | 'runtimeEvents'
+  | 'cancelOperation'
+  | 'cancelEvents'
   | 'runRequest'
   | 'deliverNotice'
   | 'networkAgents'
 >;
-
 const operations = [
+  'cancel',
   'start',
-  'list',
-  'prompt',
-  'replies',
-  'toolCalls',
-  'requests',
+  'attach',
+  'deliver',
   'answer',
   'interrupt',
   'close',
-  'claim',
-  'release',
+  'detach',
+  'events',
+  'head',
+  'acknowledge',
+  'processes',
+  'latestReply',
   'caller',
+  'stop',
 ] as const;
+export function checked(runtime: LocalRuntime) {
+  const missing = operations.filter((op) => typeof runtime?.[op] !== 'function');
+  if (missing.length) throw Error('模块的运行时缺少 ' + missing.join(', '));
+  return runtime;
+}
 const networkOperations = ['join', 'leave', 'run', 'deliver', 'agents'] as const;
 const runtimeName = /^[a-z][a-z0-9-]{0,31}$/;
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -85,8 +94,9 @@ function flaw(runtime: Partial<Runtime>) {
   if (!isObject(runtime) || typeof runtime.name !== 'string') return '模块的运行时缺少 name';
   if (!runtimeName.test(runtime.name))
     return `模块的运行时名 ${runtime.name} 不合法：小写字母、数字和连字符，字母开头，最多 32 个字符`;
-  for (const operation of operations)
-    if (typeof runtime[operation] !== 'function') return `模块的运行时缺少 ${operation} 方法`;
+  if (typeof runtime.open !== 'function') return '模块的运行时缺少 open 方法';
+  if (!Array.isArray(runtime.fields) || runtime.fields.some((x) => typeof x !== 'string' || !x))
+    return '模块的运行时缺少 fields';
   const network = runtime.network;
   if (network === undefined) return null;
   if (!isObject(network)) return '模块的运行时的 network 必须是对象';
@@ -98,37 +108,89 @@ function flaw(runtime: Partial<Runtime>) {
 // The methods of the runtime of a client: each is the operation of the runtime that it is named for. runRequest, deliverNotice and
 // networkAgents are those of the agent network, which a runtime may lack; the reply of the runtime is the response that the first two
 // resolve to.
-export function runtimeMethods(runtime: Runtime): RuntimeMethods {
+export function runtimeMethods(runtime: Runtime, local: () => LocalRuntime, signal: AbortSignal): RuntimeMethods {
+  let owner: string | undefined;
+  let waiting: { reader: string; controller: AbortController } | undefined;
+  const requireId = (id: string) => {
+    if (typeof id !== 'string' || !id) throw coded('invalid_params', '缺少操作或进程 ID');
+    return id;
+  };
+  const done = async (p: Promise<void>) => {
+    await p;
+    return {};
+  };
+
   const network = () => {
     if (!runtime.network) throw coded('runtime_refused', `运行时 ${runtime.name} 没有 Agent 网络`);
     return runtime.network;
   };
   return {
-    agentStart: async (params) => ({ agent: await runtime.start(params) }),
-    agentList: async (params) => ({ agents: await runtime.list(params) }),
-    agentPrompt: (params) => runtime.prompt(params),
-    agentReplies: async (params) => ({ replies: await runtime.replies(params) }),
-    agentToolCalls: async (params) => ({ toolCalls: await runtime.toolCalls(params) }),
-    agentRequests: async (params) => ({ requests: await runtime.requests(params) }),
-    agentAnswer: async (params) => {
-      await runtime.answer(params);
+    start: ({ spec, operationId }) => {
+      requireId(operationId);
+      return local().start(spec, operationId);
+    },
+    attach: ({ ref, operationId }) => {
+      requireId(operationId);
+      return local().attach(ref, operationId);
+    },
+    deliver: ({ process, input, intoRunningTurn }) => {
+      requireId(input?.id);
+      return local().deliver(process, input, { intoRunningTurn });
+    },
+    answer: ({ process, request, answer }) => {
+      requireId(request);
+      return done(local().answer(process, request, answer));
+    },
+    interrupt: ({ process }) => done(local().interrupt(process)),
+    close: ({ process }) => done(local().close(process)),
+    detach: ({ process }) => done(local().detach(process)),
+    processes: async () => {
+      const r = local();
+      return { agents: await r.processes(), head: r.head(), unavailable: r.unavailable };
+    },
+    latestReply: ({ ref }) => local().latestReply(ref),
+    cancelOperation: ({ operation }) => done(local().cancel(requireId(operation))),
+    cancelEvents: ({ reader }) => {
+      if (owner === reader) {
+        owner = undefined;
+        waiting?.controller.abort();
+      }
       return {};
     },
-    agentInterrupt: async (params) => {
-      await runtime.interrupt(params);
-      return {};
-    },
-    agentClose: async (params) => {
-      await runtime.close(params);
-      return {};
-    },
-    agentClaim: async (params) => {
-      await runtime.claim(params);
-      return {};
-    },
-    agentRelease: async (params) => {
-      await runtime.release(params);
-      return {};
+    async runtimeEvents({ after, reader }) {
+      signal.throwIfAborted();
+      requireId(reader);
+      if ((owner && reader !== owner) || (waiting && !waiting.controller.signal.aborted))
+        throw coded('invalid_params', 'runtime reader already active');
+      const r = local(),
+        controller = new AbortController();
+      owner = reader;
+      waiting = { reader, controller };
+      const timer = setTimeout(() => controller.abort(), 25000);
+      try {
+        const previous = after ?? r.head().split(':')[0] + ':0';
+        if (after) r.acknowledge(after);
+        const events: RuntimeEvent[] = [];
+        let bytes = Buffer.byteLength(JSON.stringify({ previous, events }));
+        const stop = AbortSignal.any([signal, controller.signal]);
+        let head: string | undefined;
+        for await (const event of r.events(after, { signal: stop })) {
+          if (stop.aborted) break;
+          head ??= r.head();
+          bytes += Buffer.byteLength(JSON.stringify(event)) + 1;
+          if (bytes > 8 * 1024 * 1024) {
+            if (!events.length) throw coded('invalid_params', 'runtime event too large');
+            break;
+          }
+          events.push(event);
+          if (event.cursor === head || events.length === 100) break;
+        }
+        return { previous, events };
+      } finally {
+        clearTimeout(timer);
+        controller.abort();
+        if (waiting?.controller === controller) waiting = undefined;
+      }
     },
     runRequest: async ({ request, timeoutMs }) => ({ response: await network().run({ request, timeoutMs }) }),
     deliverNotice: async ({ notice, timeoutMs }) => ({ response: await network().deliver({ notice, timeoutMs }) }),

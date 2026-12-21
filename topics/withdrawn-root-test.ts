@@ -48,7 +48,7 @@ test("a root message withdrawn only discovered while posting the agent's final r
       throw withdrawnReplyError();
     };
     f.endTurn('a1', '改好了');
-    await f.poll();
+    await f.commit();
     assert.equal(f.t.state, 'closed');
     assert.equal(f.t.error, '发起的消息已撤回');
     assert.deepEqual(
@@ -69,7 +69,7 @@ test('a topic whose root message was withdrawn never starts again: what another 
       throw withdrawnReplyError();
     };
     f.endTurn('a1', '改好了');
-    await f.poll();
+    await f.commit();
     // How a topic that the agent opened went, which reaches the topic as what another session hands it (see Topics.handOff).
     const handed = await f.topics.handOff(
       { external: topicConsumer(f.t.id) },
@@ -94,7 +94,7 @@ test('a normal final reply, with nothing withdrawn, still goes into the topic th
   const f = await readyTopic();
   try {
     f.endTurn('a1', '改好了');
-    await f.poll();
+    await f.commit();
     // The topic keeps working: only the turn's COT ends, the agent's reply went into the thread, and nobody closed the agent.
     assert.equal(f.t.state, 'open');
     assert.equal(f.t.error, '');

@@ -42,7 +42,7 @@ function switchOf(v: unknown, field: string) {
   return v;
 }
 // The configuration that b describes, once checked: a new one, or old changed. A Claude configuration has a permission mode, default
-// without one, and may restrict the commands its agent runs (the client enforces it, see prepareLaunch in link.ts); a mode that comes with
+// without one, and may restrict the commands its agent runs (the client enforces it, see the runtime adapter); a mode that comes with
 // another kind is dropped, except dontAsk, which is refused, and commands are refused too. The name defaults to configName and is unique. The description is checked like a project's,
 // since the model reads both when it routes a task; an empty description and a switch that is off are left out.
 export function normalizeAgentConfig(
@@ -130,7 +130,7 @@ const fixedConfigError = (code: string, message: string) => Object.assign(Error(
 // falls back to another configuration: when this one cannot run the start, the start fails and says why, calling it holder.
 export function fixedConfig(
   data: ConfigData,
-  online: (m: Machine) => boolean,
+  online: (m: Machine, kind?: string) => boolean,
   fixedId: string,
   members: boolean,
   holder = '这个群固定的 Agent 配置',
@@ -143,6 +143,8 @@ export function fixedConfig(
     throw fixedConfigError('fixed_config_not_for_members', `${named}没有对群成员开放`);
   const machine = data.machines.find((m) => m.id === config.machineId);
   if (!machine?.enabled || !online(machine)) throw fixedConfigError('fixed_config_offline', `${named}所在的机器不在线`);
+  if (!online(machine, config.kind))
+    throw fixedConfigError('fixed_config_offline', `${named}所在机器的运行时不支持 ${config.kind}`);
   return config;
 }
 
@@ -153,7 +155,7 @@ export function fixedConfig(
 // machine must be enabled and online. Throws with one of fixedConfigCodes and a message that names the configuration.
 export function chosenConfig(
   data: ConfigData,
-  online: (m: Machine) => boolean,
+  online: (m: Machine, kind?: string) => boolean,
   { id, members, fixedConfigId }: { id: string; members: boolean; fixedConfigId?: string },
 ) {
   if (fixedConfigId && fixedConfigId !== id) {
@@ -173,7 +175,7 @@ export function chosenConfig(
 // an unattended start since the owner chose it, or the start throws with one of fixedConfigCodes.
 export function startableConfigs(
   data: ConfigData,
-  online: (m: Machine) => boolean,
+  online: (m: Machine, kind?: string) => boolean,
   { members, fixedConfigId, unattended = false }: { members: boolean; fixedConfigId?: string; unattended?: boolean },
 ) {
   if (fixedConfigId) return [fixedConfig(data, online, fixedConfigId, members)];
@@ -182,7 +184,7 @@ export function startableConfigs(
   if (members && !allowed.length) throw Object.assign(Error(noConfigForMembers), { code: 'no_member_configs' });
   const startable = allowed.filter((c) => {
     const machine = data.machines.find((m) => m.id === c.machineId);
-    return Boolean(machine?.enabled && online(machine));
+    return Boolean(machine?.enabled && online(machine, c.kind));
   });
   if (!startable.length) throw Object.assign(Error(noConfigOnline), { code: 'configs_offline' });
   if (!unattended) return startable;

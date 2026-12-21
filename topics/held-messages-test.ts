@@ -2,7 +2,7 @@ import test from 'node:test';
 import { assert, coded, notice, readyTopic, replyOf, topicFixture } from '../testing/fixtures.ts';
 
 const offline = coded('client_offline', '机器 machine-b 离线：它的 Bridge 客户端没有连上');
-const waitNotice = notice('机器 machine-b 暂时不在线，这条消息先留着，机器连上后会自动交给 Agent，不用重发。');
+const waitNotice = notice('机器 machine-b 暂时无法连接，恢复后会继续跟进，无需重发。');
 const noMachineNotice = notice('能用的 Agent 配置所在的机器都不在线，话题没有启动，请稍后重发消息。');
 
 type ReadyTopic = Awaited<ReturnType<typeof readyTopic>>;
@@ -11,7 +11,7 @@ type ReadyTopic = Awaited<ReturnType<typeof readyTopic>>;
 async function idleTopic() {
   const f = await readyTopic();
   f.endTurn('a1');
-  await f.poll();
+  await f.commit();
   f.rt.calls.length = 0;
   f.replies.length = 0;
   return f;
@@ -37,7 +37,7 @@ test('a message of a person while the agent works is typed into the running turn
     assert.deepEqual(f.prompts('a1'), ['还有一件事']);
     f.says('a1', '一起看了');
     f.endTurn('a1');
-    await f.poll();
+    await f.commit();
     assert.deepEqual(
       f.replies.map((r) => [r[2], r[3]]),
       [['om_1', replyOf('一起看了')]],
@@ -56,6 +56,7 @@ test('messages of a person for an idle agent whose machine just went offline are
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: 'three' });
     await f.settle();
+    await f.waitForNotice();
     assert.deepEqual(
       f.replies.map((r) => r[3]),
       [waitNotice],
@@ -110,7 +111,7 @@ test('the first message of a new topic, whose machine drops while the topic star
     assert.equal(t.state, 'starting');
     assert.deepEqual(
       f.replies.map((r) => r[3]),
-      [waitNotice],
+      [notice('机器 machine-b 暂时不在线，这条消息先留着，机器连上后会自动交给 Agent，不用重发。')],
     );
     await f.tick();
     assert.equal(t.state, 'starting', 'a tick does not start it while the machine is away');

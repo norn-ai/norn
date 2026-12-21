@@ -7,8 +7,8 @@ const cards = (f: Fixture) => f.replies.map((r) => r[3]);
 
 async function finish(f: Fixture, ref = 'a1') {
   f.endTurn(ref);
-  await f.poll();
-  await f.poll();
+  await f.commit();
+  await f.commit();
 }
 
 async function draft(f: Fixture) {
@@ -37,7 +37,7 @@ for (const state of ['awaiting', 'failed']) {
         await f.tasks.decide(d.id, true);
       }
       f.endTurn('a1', '已起草');
-      await f.poll();
+      await f.commit();
       await f.send({ messageId: 'om_2', rootId: 'om_1', content: '还有别的结果吗？' });
       await f.settle();
       await finish(f);
@@ -104,7 +104,7 @@ test('an unanswered turn gets no reminder while another input waits in the inbox
     delete f.rt.on.prompt;
     await f.tick();
     f.endTurn('a1', '检查通过');
-    await f.poll();
+    await f.commit();
     assert.deepEqual(cards(f), [replyOf('检查通过')]);
   } finally {
     f.close();
@@ -140,7 +140,7 @@ for (const previous of [false, true]) {
       await f.settle();
       if (previous) {
         f.endTurn('a1', '完成');
-        await f.poll();
+        await f.commit();
         await f.send({ messageId: 'om_2', rootId: 'om_1', content: '继续' });
         await f.settle();
       }
@@ -163,7 +163,7 @@ test('an unanswered turn gets a reminder after the stopped agent exited mid-turn
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '/stop' });
     await f.settle();
     f.rt.agents.length = 0;
-    await f.poll();
+    await f.commit();
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: '继续' });
     await f.settle();
     await finish(f, f.rt.agents[0].ref);
@@ -177,13 +177,13 @@ test('stopping a terminal turn that exits without any inputs does not silence th
   const f = await readyTopic();
   try {
     f.endTurn('a1', '完成');
-    await f.poll();
+    await f.commit();
     Object.assign(f.agent, { status: 'working', stateSeq: f.agent.stateSeq + 1 });
-    await f.poll();
+    await f.commit();
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '/stop' });
     await f.settle();
     f.rt.agents.length = 0;
-    await f.poll();
+    await f.commit();
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: '继续' });
     await f.settle();
     await finish(f, f.rt.agents[0].ref);

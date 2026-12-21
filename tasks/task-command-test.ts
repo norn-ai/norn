@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { serve } from '../machines/client.ts';
-import { fakeRuntimeConfig } from '../testing/fake-runtime.ts';
+import { fakeRuntimeConfig, fakeCaller } from '../testing/fake-runtime.ts';
 import { main, usage } from './task-command.ts';
 import type { ControlApi, Peer } from '../machines/link.ts';
 
@@ -29,7 +29,7 @@ async function fakeClient(reply: (op: string, body: unknown) => unknown = echo) 
       return reply(params.op, params.body);
     },
   } as unknown as Peer<ControlApi>;
-  const server = await serve(socket, () => (connected ? peer : null));
+  const server = await serve(socket, () => (connected ? peer : null), fakeCaller);
   return {
     dir,
     socket,
@@ -87,15 +87,19 @@ test('norn task end sends the outcome, the reason and the agent to /tasks/end', 
     assert.deepEqual(client.calls, [
       [
         'tasks',
-        { op: 'end', body: { outcome: 'achieved', reason: '周报已整理', agent: 'w1:p1' } },
+        { op: 'end', caller: { agent: 'w1:p1' }, body: { outcome: 'achieved', reason: '周报已整理' } },
         { timeoutMs: 60000 },
       ],
       [
         'tasks',
-        { op: 'end', body: { outcome: 'dropped', reason: '所有者说不用了', agent: 'w2:p3' } },
+        { op: 'end', caller: { agent: 'w2:p3' }, body: { outcome: 'dropped', reason: '所有者说不用了' } },
         { timeoutMs: 60000 },
       ],
-      ['tasks', { op: 'end', body: { outcome: 'dropped', reason: '--dropped', agent: 'w1:p1' } }, { timeoutMs: 60000 }],
+      [
+        'tasks',
+        { op: 'end', caller: { agent: 'w1:p1' }, body: { outcome: 'dropped', reason: '--dropped' } },
+        { timeoutMs: 60000 },
+      ],
     ]);
   } finally {
     await client.close();
@@ -234,7 +238,11 @@ test('norn task reports the reason of the runtime when no agent runs it, and sen
     });
     assert.equal(named.code, 0, named.err);
     assert.deepEqual(client.calls, [
-      ['tasks', { op: 'end', body: { outcome: 'dropped', reason: 'x', agent: 'w5:p5' } }, { timeoutMs: 60000 }],
+      [
+        'tasks',
+        { op: 'end', caller: { agent: 'w5:p5' }, body: { outcome: 'dropped', reason: 'x' } },
+        { timeoutMs: 60000 },
+      ],
     ]);
   } finally {
     await client.close();
@@ -298,8 +306,8 @@ test("norn task chats prints each bound chat with its kind in words an agent can
       err: '',
     });
     assert.deepEqual(client.calls, [
-      ['tasks', { op: 'chats', body: { agent: 'w1:p1' } }, { timeoutMs: 60000 }],
-      ['tasks', { op: 'chats', body: { agent: 'w2:p3' } }, { timeoutMs: 60000 }],
+      ['tasks', { op: 'chats', caller: { agent: 'w1:p1' }, body: {} }, { timeoutMs: 60000 }],
+      ['tasks', { op: 'chats', caller: { agent: 'w2:p3' }, body: {} }, { timeoutMs: 60000 }],
     ]);
   } finally {
     await client.close();
@@ -320,8 +328,16 @@ test('norn task bind sends the chat, the title and the agent to /tasks/bind and 
       err: '',
     });
     assert.deepEqual(client.calls, [
-      ['tasks', { op: 'bind', body: { chat: '私聊', title: '回复同事', agent: 'w1:p1' } }, { timeoutMs: 60000 }],
-      ['tasks', { op: 'bind', body: { chat: '私聊', title: '--chat', agent: 'w1:p1' } }, { timeoutMs: 60000 }],
+      [
+        'tasks',
+        { op: 'bind', caller: { agent: 'w1:p1' }, body: { chat: '私聊', title: '回复同事' } },
+        { timeoutMs: 60000 },
+      ],
+      [
+        'tasks',
+        { op: 'bind', caller: { agent: 'w1:p1' }, body: { chat: '私聊', title: '--chat' } },
+        { timeoutMs: 60000 },
+      ],
     ]);
   } finally {
     await client.close();
@@ -343,12 +359,12 @@ test('norn task open sends the chat, the title, the prompt and the agent to /tas
     assert.deepEqual(client.calls, [
       [
         'tasks',
-        { op: 'open', body: { title: '修登录问题', prompt: '把登录页的报错修掉', agent: 'w1:p1' } },
+        { op: 'open', caller: { agent: 'w1:p1' }, body: { title: '修登录问题', prompt: '把登录页的报错修掉' } },
         { timeoutMs: 60000 },
       ],
       [
         'tasks',
-        { op: 'open', body: { chat: '个人助手', title: 'x', prompt: '--title', agent: 'w1:p1' } },
+        { op: 'open', caller: { agent: 'w1:p1' }, body: { chat: '个人助手', title: 'x', prompt: '--title' } },
         { timeoutMs: 60000 },
       ],
     ]);
@@ -470,11 +486,16 @@ test('norn task ask --chat sends the chat, the title, the text and the agent to 
         'tasks',
         {
           op: 'ask',
-          body: { chat: '评审群', title: '评审 MR', text: '请评审 MR !12\n重点看登录', agent: 'w1:p1' },
+          caller: { agent: 'w1:p1' },
+          body: { chat: '评审群', title: '评审 MR', text: '请评审 MR !12\n重点看登录' },
         },
         { timeoutMs: 60000 },
       ],
-      ['tasks', { op: 'ask', body: { chat: 'c', title: 't', text: '--chat', agent: 'w1:p1' } }, { timeoutMs: 60000 }],
+      [
+        'tasks',
+        { op: 'ask', caller: { agent: 'w1:p1' }, body: { chat: 'c', title: 't', text: '--chat' } },
+        { timeoutMs: 60000 },
+      ],
     ]);
   } finally {
     await client.close();
@@ -505,11 +526,12 @@ test('norn task ask without --chat leaves the chat out, sends --project and --ag
         'tasks',
         {
           op: 'ask',
-          body: { title: '评审 MR', text: '请评审', project: 'webapp', agentConfig: '评审用', agent: 'w1:p1' },
+          caller: { agent: 'w1:p1' },
+          body: { title: '评审 MR', text: '请评审', project: 'webapp', agentConfig: '评审用' },
         },
         { timeoutMs: 60000 },
       ],
-      ['tasks', { op: 'ask', body: { title: 't', text: 'x', agent: 'w1:p1' } }, { timeoutMs: 60000 }],
+      ['tasks', { op: 'ask', caller: { agent: 'w1:p1' }, body: { title: 't', text: 'x' } }, { timeoutMs: 60000 }],
     ]);
   } finally {
     await client.close();
@@ -531,8 +553,16 @@ test('norn task ask --topic sends the topic and the text to /tasks/continue and 
       err: '',
     });
     assert.deepEqual(client.calls, [
-      ['tasks', { op: 'continue', body: { topic: 't3', text: '继续', agent: 'w1:p1' } }, { timeoutMs: 60000 }],
-      ['tasks', { op: 'continue', body: { topic: 't4', text: '继续', agent: 'w1:p1' } }, { timeoutMs: 60000 }],
+      [
+        'tasks',
+        { op: 'continue', caller: { agent: 'w1:p1' }, body: { topic: 't3', text: '继续' } },
+        { timeoutMs: 60000 },
+      ],
+      [
+        'tasks',
+        { op: 'continue', caller: { agent: 'w1:p1' }, body: { topic: 't4', text: '继续' } },
+        { timeoutMs: 60000 },
+      ],
     ]);
   } finally {
     await client.close();
@@ -645,7 +675,8 @@ test('norn task open sends --project and --agent-config as project and agentConf
     assert.match(untold.out, /你不在飞书话题里，不会收到它的任何消息/);
     assert.deepEqual(client.calls[0][1], {
       op: 'open',
-      body: { title: '修登录问题', prompt: 'x', project: 'webapp', agentConfig: '评审用', agent: 'w1:p1' },
+      caller: { agent: 'w1:p1' },
+      body: { title: '修登录问题', prompt: 'x', project: 'webapp', agentConfig: '评审用' },
     });
     for (const [flag, error] of [
       ['--project', /--project 不能为空/],
@@ -691,7 +722,11 @@ test('norn task list asks /tasks/list and prints each topic that the caller open
     );
     earlier = 0;
     assert.equal((await run(client.socket, ['list'])).out, '你还没有开过话题。\n');
-    assert.deepEqual(client.calls[0], ['tasks', { op: 'list', body: { agent: 'w1:p1' } }, { timeoutMs: 60000 }]);
+    assert.deepEqual(client.calls[0], [
+      'tasks',
+      { op: 'list', caller: { agent: 'w1:p1' }, body: {} },
+      { timeoutMs: 60000 },
+    ]);
     const wrong = await run(client.socket, ['list', '--title', 'x']);
     assert.equal(wrong.code, 2);
     assert.match(wrong.err, /list 不接受 --title/);
@@ -728,7 +763,11 @@ test('norn task targets asks /tasks/targets and prints the projects and the agen
       (await run(client.socket, ['targets'])).out,
       /现在没有能启动的 Agent 配置：.*open 和 ask 开的话题也启动不了，告诉所有者/,
     );
-    assert.deepEqual(client.calls[0], ['tasks', { op: 'targets', body: { agent: 'w1:p1' } }, { timeoutMs: 60000 }]);
+    assert.deepEqual(client.calls[0], [
+      'tasks',
+      { op: 'targets', caller: { agent: 'w1:p1' }, body: {} },
+      { timeoutMs: 60000 },
+    ]);
   } finally {
     await client.close();
   }
@@ -825,7 +864,11 @@ test('norn task waiting asks /tasks/waiting and prints what waits on the owner a
       ].join('\n'),
       err: '',
     });
-    assert.deepEqual(client.calls[0], ['tasks', { op: 'waiting', body: { agent: 'w1:p1' } }, { timeoutMs: 60000 }]);
+    assert.deepEqual(client.calls[0], [
+      'tasks',
+      { op: 'waiting', caller: { agent: 'w1:p1' }, body: {} },
+      { timeoutMs: 60000 },
+    ]);
     assert.equal((await run(client.socket, ['waiting', '--json'])).out, JSON.stringify(view, null, 2) + '\n');
     view = { onOwner: { items: [], more: 0 }, ownerOn: { items: [], more: 0 } };
     assert.equal((await run(client.socket, ['waiting'])).out, '在等所有者处理的事：没有。\n\n所有者在等的事：没有。\n');
@@ -879,7 +922,11 @@ test('norn task agents asks /tasks/agents and prints one line per agent with its
         '  machine-c/w1:p1  machine-c 上的 未知类型，状态未知\n',
       err: '',
     });
-    assert.deepEqual(client.calls[0], ['tasks', { op: 'agents', body: { agent: 'w1:p1' } }, { timeoutMs: 60000 }]);
+    assert.deepEqual(client.calls[0], [
+      'tasks',
+      { op: 'agents', caller: { agent: 'w1:p1' }, body: {} },
+      { timeoutMs: 60000 },
+    ]);
     assert.equal((await run(client.socket, ['agents', '--json'])).out, JSON.stringify({ agents }, null, 2) + '\n');
     agents = [];
     assert.match((await run(client.socket, ['agents'])).out, /现在没有看到在线机器上的 Agent/);
@@ -910,11 +957,15 @@ test('norn task history asks /tasks/history with the id and the limit and prints
     });
     assert.deepEqual(client.calls[0], [
       'tasks',
-      { op: 'history', body: { target: 'k7', limit: 5, agent: 'w1:p1' } },
+      { op: 'history', caller: { agent: 'w1:p1' }, body: { target: 'k7', limit: 5 } },
       { timeoutMs: 60000 },
     ]);
     await run(client.socket, ['history', 'machine-b/w2:p3']);
-    assert.deepEqual(client.calls[1][1], { op: 'history', body: { target: 'machine-b/w2:p3', agent: 'w1:p1' } });
+    assert.deepEqual(client.calls[1][1], {
+      op: 'history',
+      caller: { agent: 'w1:p1' },
+      body: { target: 'machine-b/w2:p3' },
+    });
     assert.equal((await run(client.socket, ['history', 'k7', '--json'])).out.includes('"incomplete": false'), true);
   } finally {
     await client.close();
@@ -944,8 +995,8 @@ test('norn task history and agents send the request without an agent when the ru
     assert.deepEqual(
       client.calls.map((c) => c[1]),
       [
-        { op: 'agents', body: {} },
-        { op: 'history', body: { target: 'k7' } },
+        { op: 'agents', body: {}, caller: { reason: 'no agent runs this command' } },
+        { op: 'history', body: { target: 'k7' }, caller: { reason: 'no agent runs this command' } },
       ],
     );
     for (const op of ['chats', 'targets', 'list']) {

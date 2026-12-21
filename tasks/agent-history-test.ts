@@ -77,7 +77,7 @@ async function directTopic() {
   const t = f.store.data.topics[0];
   const agent = refOf(f, t);
   f.agentOf(agent).session = 's-dm';
-  await f.poll();
+  await f.commit();
   return Object.assign(f, { t, agent });
 }
 

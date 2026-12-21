@@ -4,7 +4,7 @@ import type { Store } from './storage.ts';
 import type { Binding } from '../feishu/contracts.ts';
 import type { Machine } from '../capabilities/contracts.ts';
 import type { Topic } from '../topics/contracts.ts';
-import type { ListedAgent } from '../capabilities/machine-agents.ts';
+import type { ProcessInfo } from '../capabilities/machine-agents.ts';
 import type { TranscriptEntry, TranscriptResult } from '../capabilities/machine-files.ts';
 import type { MachineFiles } from '../capabilities/machine-files.ts';
 import type { Topics } from '../topics/topics.ts';
@@ -59,7 +59,7 @@ export type HistoryAnswer = {
 };
 
 // What an agent is doing, as agents says it. Done and idle both mean that it waits for a message.
-const statusWords: Record<ListedAgent['status'], string> = {
+const statusWords: Record<ProcessInfo['status'], string> = {
   idle: '空闲',
   done: '空闲',
   working: '工作中',
@@ -76,8 +76,8 @@ type Deps = {
   asks: Pick<Asks, 'holds' | 'described' | 'transcriptOf'>;
   // Which session holds an agent that agents lists.
   sessions: Pick<Sessions, 'caller'>;
-  // The agents that machine m lists, as the latest poll found them.
-  agentsOf: (m: Machine) => ListedAgent[];
+  // The agents that machine m lists, from its current snapshot.
+  agentsOf: (m: Machine) => ProcessInfo[] | Promise<ProcessInfo[]>;
   online: (m: Machine) => boolean;
   readTranscript: MachineFiles['readTranscript'];
 };
@@ -109,7 +109,7 @@ export class AgentHistory {
     const agents: AgentEntry[] = [];
     for (const machine of this.store.data.machines) {
       if (!machine.enabled || !this.deps.online(machine)) continue;
-      for (const agent of this.deps.agentsOf(machine)) agents.push(await this.entry(machine, agent));
+      for (const agent of await this.deps.agentsOf(machine)) agents.push(await this.entry(machine, agent));
     }
     return { agents };
   }
@@ -153,17 +153,17 @@ export class AgentHistory {
     if (refused) throw refusal(refused.where, refused.risk);
   }
   // The agent as agents lists it, on machine m.
-  async entry(m: Machine, agent: ListedAgent): Promise<AgentEntry> {
+  async entry(m: Machine, agent: ProcessInfo): Promise<AgentEntry> {
     const base = { machine: m.name, kind: kindName(agent.kind), status: statusWords[agent.status] };
-    const held = identify(this.deps.sessions, m, agent.ref);
+    const held = identify(this.deps.sessions, m, agent.attached ? { process: agent.process } : { agent: agent.ref });
     const ask = this.deps.asks.holds(held) ? await this.deps.asks.described(held.session!) : undefined;
     if (ask) return { id: ask.id, ...base, topic: { title: ask.title, chat: '后台', topicId: ask.id, task: ask.task } };
     const topic = this.deps.topics.topicOf(held);
     if (topic) return { id: topic.id, ...base, topic: this.deps.topics.described(topic) };
     return {
-      id: agentId(m, agent.ref),
+      id: agentId(m, agent.displayRef),
       ...base,
-      ...(agent.name && { name: agent.name }),
+      ...(agent.title && { name: agent.title }),
       ...(agent.cwd && { cwd: agent.cwd }),
     };
   }
@@ -179,7 +179,7 @@ export class AgentHistory {
     for (const machine of this.store.data.machines) {
       const prefix = machine.name + '/';
       if (!wanted.startsWith(prefix)) continue;
-      const agent = this.deps.agentsOf(machine).find((a) => a.ref === wanted.slice(prefix.length));
+      const agent = (await this.deps.agentsOf(machine)).find((a) => a.displayRef === wanted.slice(prefix.length));
       if (agent) return this.ofAgent(machine, agent, wanted);
     }
     throw Error(`没有这个话题或 Agent：${wanted}。用 norn task agents 看有哪些，照列出的 ID 写`);
@@ -199,11 +199,11 @@ export class AgentHistory {
     if (!ask.kind || !ask.conversation) throw Error(`后台会话 ${id} 的 Agent 还没有会话，没有对话可读`);
     return { id, machine, kind: ask.kind, session: ask.conversation, cwd: ask.cwd };
   }
-  ofAgent(machine: Machine, agent: ListedAgent, id: string) {
+  ofAgent(machine: Machine, agent: ProcessInfo, id: string) {
     if (!isAgentKind(agent.kind))
       throw Error(`${id} 是 ${kindName(agent.kind)}：只能读 Claude、Codex 和 Antigravity 的对话`);
-    if (!agent.session) throw Error(`${id} 还没有会话，没有对话可读`);
-    return { id, machine, kind: agent.kind, session: agent.session, cwd: agent.cwd };
+    if (!agent.resume) throw Error(`${id} 还没有会话，没有对话可读`);
+    return { id, machine, kind: agent.kind, session: agent.resume, cwd: agent.cwd };
   }
 }
 // What keeps the agent of a topic whose binding is binding from reading other agents (see the top of this file): where the agent is and

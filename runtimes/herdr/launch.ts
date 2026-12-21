@@ -14,15 +14,22 @@ import {
 } from '../../machines/machine-tools.ts';
 import type { Git } from '../../machines/machine-tools.ts';
 import type { Kind } from '../../machines/contracts.ts';
-// The kinds of agent whose conversations the client resumes when an agent starts again on one (see prepareLaunch in ClientApi); the
-// session layer asks for the conversation that the agent reported (see Sessions). Adding Antigravity changed neither the params nor the
-// result of prepareLaunch, so the protocol stayed as it was: a client with the older list answers resumed false for a conversation of
-// Antigravity, which is true of it, and the agent starts on a new conversation.
+// These integrations can resume a conversation on the local machine.
 const resumableKinds: readonly Kind[] = ['claude', 'codex', 'agy'];
-import type { Methods, ClientApi } from '../../machines/link.ts';
+import type { PermissionMode } from '../../machines/contracts.ts';
+import type { Timed } from '../../machines/owner-channel.ts';
+export type LaunchOptions = Timed<{
+  kind: Kind;
+  model?: string;
+  permissionMode?: PermissionMode;
+  allowedCommands?: string[];
+  dir: string;
+  resume?: string;
+  prompt?: string;
+}>;
 import { agentKinds, permissionModes, isAllowedCommand } from '../../machines/contracts.ts';
 import { hasAgyConversation, hasClaudeSession, hasCodexSession, isSessionUuid } from '../../machines/transcript.ts';
-// prepareLaunch (see ClientApi in link.ts): what an agent needs on this machine before the runtime starts it in a directory, and the arguments
+// Launch arguments cover what an agent needs on this machine before the runtime starts it in a directory, and the arguments
 // that make it use the model, the permission mode, the limits and the trust of the directory that its configuration names, and resume the
 // session to resume when this machine can resume it there. The trust is
 // what keeps the agent from asking whoever is on the other side of a Feishu topic to confirm a folder, which no one there could answer.
@@ -151,144 +158,137 @@ async function syncCodexPrompt(git: Git, real: string, instructions: string, tim
   await writeIfChanged(configFile, `${codexConfigMarker}developer_instructions = ${tomlString(instructions)}\n`);
   await excludeFromGit(git, codexDir, ['config.toml'], timeoutMs);
 }
-export function launchMethods(env: NodeJS.ProcessEnv): Pick<Methods<ClientApi>, 'prepareLaunch'> {
+export async function launchArgs(
+  env: NodeJS.ProcessEnv,
+  { kind, model, permissionMode, allowedCommands, dir: given, resume, prompt, timeoutMs }: LaunchOptions,
+) {
   const git = gitRunner(env);
-  return {
-    // See ClientApi in link.ts. The arguments are the command line of the agent CLI that the runtime starts (see StartParams in runtime.ts).
-    async prepareLaunch({ kind, model, permissionMode, allowedCommands, dir: given, resume, prompt, timeoutMs }) {
-      if (!agentKinds.includes(kind)) throw invalid('kind');
-      if (model !== undefined && (typeof model !== 'string' || !modelName.test(model))) throw invalid('model');
-      if (permissionMode !== undefined && !(permissionModes as readonly string[]).includes(permissionMode))
-        throw invalid('permissionMode');
-      if (permissionMode === 'dontAsk' && kind !== 'claude')
-        throw invalid('permissionMode：只有 Claude 可以用 dontAsk');
-      if (
-        allowedCommands !== undefined &&
-        (!Array.isArray(allowedCommands) || !allowedCommands.every(isAllowedCommand))
-      )
-        throw invalid('allowedCommands');
-      const commands = allowedCommands ?? [];
-      if (commands.length && kind !== 'claude') throw invalid('allowedCommands：只有 Claude 可以限制可执行的命令');
-      // A runtime passes on whatever session id an agent reports; one that is no UUID is a session that this machine does not have.
-      if (resume !== undefined && typeof resume !== 'string') throw invalid('resume');
-      if (prompt !== undefined && typeof prompt !== 'string') throw invalid('prompt');
-      const instructions = prompt?.trim() ?? '';
-      const session =
-        resume !== undefined && resumableKinds.includes(kind) && isSessionUuid(resume) ? resume : undefined;
-      const dir = local(given, 'dir'),
-        real = await fs.promises.realpath(dir).catch(() => {
-          throw invalid(`dir 不存在：${dir}`);
-        });
-      if (kind === 'codex') {
-        // An approval that Codex asks for while Bridge started it can only be answered from a Feishu card, and Codex gives up on an
-        // unanswered one after a few minutes, so it runs unsandboxed and never asks instead: the same choice as Antigravity's
-        // always-proceed below. For the same reason, its in-terminal question tool is off: when the model calls it, Codex opens a
-        // question panel in the terminal and keeps working, so the runtime reports the agent as blocked with no request Bridge can
-        // turn into a card, and the question itself never reaches the chat. Without the tool the model puts its questions in its
-        // reply instead, which Bridge forwards like any other reply. The one-way notice tool (send_message_to_user_async) is unaffected
-        // and stays on. The dotted key form of -c does not work for a path, only a table. A path is a TOML string, which
-        // JSON.stringify writes the same way. Codex asks whether to update before it takes a prompt when a new version is out (seen
-        // with 0.166.0 on 2026-11-09), which no one in a Feishu topic can answer, so it does not check. `codex resume [OPTIONS]
-        // [SESSION_ID]` takes the same options (codex resume --help).
-        const options = [
-          '--no-daemon',
-          '--dangerously-bypass-approvals-and-sandbox',
-          '--dangerously-bypass-hook-trust',
-          '-c',
-          'check_for_update_on_startup=false',
-          '-c',
-          'tools.experimental_request_user_input.enabled=false',
-          ...(model ? ['-m', model] : []),
-          '-c',
-          `projects={${JSON.stringify(real)}={trust_level="trusted"}}`,
-        ];
-        await syncCodexPrompt(git, real, instructions, timeoutMs);
-        const resumed = session !== undefined && (await hasCodexSession(env, real, session));
-        return { args: resumed ? ['resume', ...options, session] : options, resumed };
-      }
-      // Antigravity compares the path with $PWD, which holds either the path as it is given or the real one, depending on how the terminal
-      // was started (seen on 2026-12-04 with a home directory that is a link), so both are trusted. Its default toolPermission asks before the
-      // first shell command, and that prompt cannot reach Feishu (no permission hook), so always-proceed runs actions without asking while
-      // deny and ask rules in the settings still apply.
-      // `agy --conversation <id>` after the other arguments resumes a conversation. It is resumed only when agy on this machine lists it as
-      // idle, which no agy runs (see hasAgyConversation), because agy does not tell Bridge in a usable way that it lacks the id: interactive
-      // agy 1.5.15 only warned and started a new conversation, and agy 1.5.26 in print mode exits with an error, which `herdr agent start`
-      // would only see as its 60 s timeout, as it would for Claude and Codex; interactive mode, which Herdr starts, was not checked again on
-      // 1.5.26. The check is what keeps resumed true only for a conversation that resumes. Unlike for Claude and Codex, the directory is not
-      // checked here: where a conversation ran is only in agy's own database, which the client cannot read. agy resumes a conversation in
-      // the directory where it first ran (agy 1.5.26, 2026-12-08), not in dir. The session layer asks to resume the conversation of a session
-      // in the directory of the session's start spec, which a session keeps; a topic that opens a new session on its conversation prepares
-      // the same workspace again, though the directory of a topic can still change between its sessions, as when its project becomes shared
-      // or gets other repositories.
-      if (kind === 'agy') {
-        await syncAgyPrompt(git, real, instructions, timeoutMs);
-        const options = [
-          ...(model ? ['--model', model] : []),
-          '--settings',
-          JSON.stringify({
-            trustedWorkspaces: dir === real ? [dir] : [dir, real],
-            toolPermission: 'always-proceed',
-          }),
-        ];
-        const resumed = session !== undefined && (await hasAgyConversation(env, session, timeoutMs));
-        return { args: resumed ? [...options, '--conversation', session] : options, resumed };
-      }
-      const main = await mainCheckout(git, real, timeoutMs);
-      // Outside Git a directory inherits the trust of an ancestor, such as the home directory; it is registered itself only when none has it.
-      trust(claudeFile(env), (projects) => {
-        if (main !== null) return trusted(projects, main) ? null : main;
-        for (let d = real; ; d = path.dirname(d)) {
-          if (trusted(projects, d)) return null;
-          if (d === path.dirname(d)) return real;
-        }
-      });
-      // No --disable-slash-commands: it takes the Skill tool and every skill with it, and the skill is what a restricted agent is started for.
-      // The commands go to the hook and to the permission rules through files: herdr types the whole command line into a terminal that keeps
-      // at most 4095 bytes of it (see syncCodexPrompt), and a configuration may have 60 commands of 200 characters, which as arguments, twice,
-      // would not fit. The settings of a restricted agent are a file for the same reason; the hook reads its commands from another.
-      const restricted = commands.length
-        ? {
-            permissions: { allow: commands.map((c) => `Bash(${c} *)`) },
-            hooks: {
-              PreToolUse: [
+  if (!agentKinds.includes(kind)) throw invalid('kind');
+  if (model !== undefined && (typeof model !== 'string' || !modelName.test(model))) throw invalid('model');
+  if (permissionMode !== undefined && !(permissionModes as readonly string[]).includes(permissionMode))
+    throw invalid('permissionMode');
+  if (permissionMode === 'dontAsk' && kind !== 'claude') throw invalid('permissionMode：只有 Claude 可以用 dontAsk');
+  if (allowedCommands !== undefined && (!Array.isArray(allowedCommands) || !allowedCommands.every(isAllowedCommand)))
+    throw invalid('allowedCommands');
+  const commands = allowedCommands ?? [];
+  if (commands.length && kind !== 'claude') throw invalid('allowedCommands：只有 Claude 可以限制可执行的命令');
+  // A runtime passes on whatever session id an agent reports; one that is no UUID is a session that this machine does not have.
+  if (resume !== undefined && typeof resume !== 'string') throw invalid('resume');
+  if (prompt !== undefined && typeof prompt !== 'string') throw invalid('prompt');
+  const instructions = prompt?.trim() ?? '';
+  const session = resume !== undefined && resumableKinds.includes(kind) && isSessionUuid(resume) ? resume : undefined;
+  const dir = local(given, 'dir'),
+    real = await fs.promises.realpath(dir).catch(() => {
+      throw invalid(`dir 不存在：${dir}`);
+    });
+  if (kind === 'codex') {
+    // An approval that Codex asks for while Bridge started it can only be answered from a Feishu card, and Codex gives up on an
+    // unanswered one after a few minutes, so it runs unsandboxed and never asks instead: the same choice as Antigravity's
+    // always-proceed below. For the same reason, its in-terminal question tool is off: when the model calls it, Codex opens a
+    // question panel in the terminal and keeps working, so the runtime reports the agent as blocked with no request Bridge can
+    // turn into a card, and the question itself never reaches the chat. Without the tool the model puts its questions in its
+    // reply instead, which Bridge forwards like any other reply. The one-way notice tool (send_message_to_user_async) is unaffected
+    // and stays on. The dotted key form of -c does not work for a path, only a table. A path is a TOML string, which
+    // JSON.stringify writes the same way. Codex asks whether to update before it takes a prompt when a new version is out (seen
+    // with 0.166.0 on 2026-11-09), which no one in a Feishu topic can answer, so it does not check. `codex resume [OPTIONS]
+    // [SESSION_ID]` takes the same options (codex resume --help).
+    const options = [
+      '--no-daemon',
+      '--dangerously-bypass-approvals-and-sandbox',
+      '--dangerously-bypass-hook-trust',
+      '-c',
+      'check_for_update_on_startup=false',
+      '-c',
+      'tools.experimental_request_user_input.enabled=false',
+      ...(model ? ['-m', model] : []),
+      '-c',
+      `projects={${JSON.stringify(real)}={trust_level="trusted"}}`,
+    ];
+    await syncCodexPrompt(git, real, instructions, timeoutMs);
+    const resumed = session !== undefined && (await hasCodexSession(env, real, session));
+    return { args: resumed ? ['resume', ...options, session] : options, resumed };
+  }
+  // Antigravity compares the path with $PWD, which holds either the path as it is given or the real one, depending on how the terminal
+  // was started (seen on 2026-12-04 with a home directory that is a link), so both are trusted. Its default toolPermission asks before the
+  // first shell command, and that prompt cannot reach Feishu (no permission hook), so always-proceed runs actions without asking while
+  // deny and ask rules in the settings still apply.
+  // `agy --conversation <id>` after the other arguments resumes a conversation. It is resumed only when agy on this machine lists it as
+  // idle, which no agy runs (see hasAgyConversation), because agy does not tell Bridge in a usable way that it lacks the id: interactive
+  // agy 1.5.15 only warned and started a new conversation, and agy 1.5.26 in print mode exits with an error, which `herdr agent start`
+  // would only see as its 60 s timeout, as it would for Claude and Codex; interactive mode, which Herdr starts, was not checked again on
+  // 1.5.26. The check is what keeps resumed true only for a conversation that resumes. Unlike for Claude and Codex, the directory is not
+  // checked here: where a conversation ran is only in agy's own database, which the client cannot read. agy resumes a conversation in
+  // the directory where it first ran (agy 1.5.26, 2026-12-08), not in dir. The session layer asks to resume the conversation of a session
+  // in the directory of the session's start spec, which a session keeps; a topic that opens a new session on its conversation prepares
+  // the same workspace again, though the directory of a topic can still change between its sessions, as when its project becomes shared
+  // or gets other repositories.
+  if (kind === 'agy') {
+    await syncAgyPrompt(git, real, instructions, timeoutMs);
+    const options = [
+      ...(model ? ['--model', model] : []),
+      '--settings',
+      JSON.stringify({
+        trustedWorkspaces: dir === real ? [dir] : [dir, real],
+        toolPermission: 'always-proceed',
+      }),
+    ];
+    const resumed = session !== undefined && (await hasAgyConversation(env, session, timeoutMs));
+    return { args: resumed ? [...options, '--conversation', session] : options, resumed };
+  }
+  const main = await mainCheckout(git, real, timeoutMs);
+  // Outside Git a directory inherits the trust of an ancestor, such as the home directory; it is registered itself only when none has it.
+  trust(claudeFile(env), (projects) => {
+    if (main !== null) return trusted(projects, main) ? null : main;
+    for (let d = real; ; d = path.dirname(d)) {
+      if (trusted(projects, d)) return null;
+      if (d === path.dirname(d)) return real;
+    }
+  });
+  // No --disable-slash-commands: it takes the Skill tool and every skill with it, and the skill is what a restricted agent is started for.
+  // The commands go to the hook and to the permission rules through files: herdr types the whole command line into a terminal that keeps
+  // at most 4095 bytes of it (see syncCodexPrompt), and a configuration may have 60 commands of 200 characters, which as arguments, twice,
+  // would not fit. The settings of a restricted agent are a file for the same reason; the hook reads its commands from another.
+  const restricted = commands.length
+    ? {
+        permissions: { allow: commands.map((c) => `Bash(${c} *)`) },
+        hooks: {
+          PreToolUse: [
+            {
+              matcher: 'Bash',
+              hooks: [
                 {
-                  matcher: 'Bash',
-                  hooks: [
-                    {
-                      type: 'command',
-                      command: await installGuard(
-                        await writeContentAddressed('commands', 'json', JSON.stringify(commands) + '\n'),
-                      ),
-                    },
-                  ],
+                  type: 'command',
+                  command: await installGuard(
+                    await writeContentAddressed('commands', 'json', JSON.stringify(commands) + '\n'),
+                  ),
                 },
               ],
             },
-          }
-        : {};
-      const settings = { ...(model && { availableModels: [model] }), ...restricted };
-      const settingsArgument = commands.length
-        ? await writeContentAddressed('settings', 'json', JSON.stringify(settings) + '\n')
-        : JSON.stringify(settings);
-      // Turning off the system-prompt snapshot ensures an edited prompt file reaches a resumed Claude session instead of replaying the
-      // first start. Every Claude resume also passes it even when no prompt is set now, so clearing a project's prompt stops a resumed
-      // session from replaying the old prompt that was recorded when it started; a new start without a prompt stays unchanged.
-      const promptFile = instructions ? await writeClaudePrompt(instructions) : undefined;
-      // A resumed session keeps its id (--fork-session would give it another), and takes the permission mode and the rest of these arguments.
-      const resumed = session !== undefined && (await hasClaudeSession(env, real, session));
-      return {
-        args: [
-          '--permission-mode',
-          permissionMode ?? 'default',
-          ...(model ? ['--model', model] : []),
-          ...(commands.length ? ['--tools', 'Bash,Skill,Read', '--strict-mcp-config'] : []),
-          ...(Object.keys(settings).length ? ['--settings', settingsArgument] : []),
-          ...(promptFile ? ['--append-system-prompt-file', promptFile] : []),
-          ...(promptFile || resumed ? ['--system-prompt-snapshot', 'off'] : []),
-          ...(resumed ? ['--resume', session] : []),
-        ],
-        resumed,
-      };
-    },
+          ],
+        },
+      }
+    : {};
+  const settings = { ...(model && { availableModels: [model] }), ...restricted };
+  const settingsArgument = commands.length
+    ? await writeContentAddressed('settings', 'json', JSON.stringify(settings) + '\n')
+    : JSON.stringify(settings);
+  // Turning off the system-prompt snapshot ensures an edited prompt file reaches a resumed Claude session instead of replaying the
+  // first start. Every Claude resume also passes it even when no prompt is set now, so clearing a project's prompt stops a resumed
+  // session from replaying the old prompt that was recorded when it started; a new start without a prompt stays unchanged.
+  const promptFile = instructions ? await writeClaudePrompt(instructions) : undefined;
+  // A resumed session keeps its id (--fork-session would give it another), and takes the permission mode and the rest of these arguments.
+  const resumed = session !== undefined && (await hasClaudeSession(env, real, session));
+  return {
+    args: [
+      '--permission-mode',
+      permissionMode ?? 'default',
+      ...(model ? ['--model', model] : []),
+      ...(commands.length ? ['--tools', 'Bash,Skill,Read', '--strict-mcp-config'] : []),
+      ...(Object.keys(settings).length ? ['--settings', settingsArgument] : []),
+      ...(promptFile ? ['--append-system-prompt-file', promptFile] : []),
+      ...(promptFile || resumed ? ['--system-prompt-snapshot', 'off'] : []),
+      ...(resumed ? ['--resume', session] : []),
+    ],
+    resumed,
   };
 }

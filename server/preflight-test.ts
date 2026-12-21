@@ -10,7 +10,7 @@ import { fakeHerdrApi } from '../runtimes/herdr/fake-herdr-api.ts';
 import { herdrSocket } from '../runtimes/herdr/relay.ts';
 import { probe, assess } from '../runtimes/herdr/preflight.ts';
 import { checkSnapshot } from './preflight.ts';
-import { PolledRuntimeStore } from '../machines/polled-runtime-store.ts';
+
 import { SessionStore } from '../sessions/session-store.ts';
 import { TaskStore } from '../tasks/task-store.ts';
 import { protocol } from '../machines/link.ts';
@@ -138,7 +138,7 @@ test('the configured session answers only info, including before upgrade and aft
     await fake.close();
   }
   assert.equal((await probe('m', 'work', env)).status, 'unreachable');
-  assert.equal(protocol, 22);
+  assert.equal(protocol, 23);
 });
 
 function snapshot(t: test.TestContext) {
@@ -154,24 +154,49 @@ function snapshot(t: test.TestContext) {
       residentSessions: [],
     }),
   );
-  const runtime = new PolledRuntimeStore(file),
-    sessions = new SessionStore(file);
+  const sessions = new SessionStore(file);
   new TaskStore(file).close();
-  runtime.saveProcess({
-    machine: 'm',
-    process: 'p',
-    ref: 'pane',
-    resume: 'conversation',
-    state: 'live',
-    attached: true,
-    kind: 'codex',
-    cwd: '/work',
-    requests: [],
-    turn: null,
-    lastStateSeq: 0,
-    replySeq: 0,
-  });
   const db = new DatabaseSync(file);
+  db.exec(`
+create table if not exists runtime_processes(
+  process text primary key,
+  machine text not null,
+  state text not null,
+  ref text,
+  exited_at integer,
+  data text not null);
+create index if not exists runtime_processes_machine on runtime_processes(machine, state);
+create table if not exists runtime_deliveries(
+  process text not null,
+  input text not null,
+  state text not null,
+  primary key(process, input));
+create table if not exists runtime_events(
+  seq integer primary key autoincrement,
+  machine text not null,
+  process text not null,
+  at integer not null,
+  type text not null,
+  body text not null);
+create index if not exists runtime_events_machine on runtime_events(machine, seq);`);
+  const runtime = {
+    process: (id: string) =>
+      JSON.parse(String(db.prepare('select data from runtime_processes where process=?').get(id)?.data)),
+    setDelivery: (p: string, i: string, state: string) =>
+      db.prepare('insert into runtime_deliveries values(?,?,?)').run(p, i, state),
+  };
+  db.prepare("insert into runtime_processes values('p','m','live','pane',null,?)").run(
+    JSON.stringify({
+      resume: 'conversation',
+      attached: true,
+      kind: 'codex',
+      cwd: '/work',
+      requests: [],
+      turn: null,
+      lastStateSeq: 0,
+      replySeq: 0,
+    }),
+  );
   t.after(() => db.close());
   db.exec(
     `insert into sessions(id,machine,process,created_at,data) values('s','m','p',1,'{"starting":false,"requests":[],"inTurn":false}')`,
@@ -230,6 +255,9 @@ test('a 6B trial cannot recreate runtime tables or write any server state', (t) 
   const db = new DatabaseSync(file);
   db.exec('create table runtime_migration(batch text primary key)');
   db.close();
+  const old = new DatabaseSync(file);
+  old.exec('create table runtime_events(seq integer);insert into runtime_events values(1)');
+  old.close();
   const before = fs.readFileSync(file);
   assert.throws(() => refuseOlderState(dir), /6B/);
   const result = spawnSync(process.execPath, ['bin/bridge-server.ts'], {

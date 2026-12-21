@@ -18,10 +18,10 @@ import {
 async function finishTurn(f: Awaited<ReturnType<typeof askFixture>>, ref: string) {
   const agent = f.agentOf(ref);
   Object.assign(agent, { status: 'working', stateSeq: agent.stateSeq + 1 });
-  await f.poll();
+  await f.commit();
   f.endTurn(ref);
-  await f.poll();
-  await f.poll();
+  await f.commit();
+  await f.commit();
 }
 async function p2pSender(f: Awaited<ReturnType<typeof askFixture>>) {
   const dm = f.store.data.bindings.find((x) => x.id === 'dm')!;
@@ -58,7 +58,7 @@ test("an agent of the p2p chat may send one message into a live topic it did not
     );
     assert.equal(promptsTo(f, refOf(f, b)).at(-1), `[来自话题「${sender.title}」的 Agent] 先看一下登录的测试`);
     f.says(refOf(f, b), '看完了，没问题');
-    await f.poll();
+    await f.commit();
     await finishTurn(f, refOf(f, b));
     // The sender is working on its own first message, and gets the reply once that turn is over.
     await finishTurn(f, refOf(f, sender));
@@ -70,7 +70,7 @@ test("an agent of the p2p chat may send one message into a live topic it did not
     // A second reply of b, in a turn of its own, which answers nothing of sender's, is not handed back: sender gets only what came of its
     // message.
     f.says(refOf(f, b), '又看了一遍，还是没问题');
-    await f.poll();
+    await f.commit();
     await finishTurn(f, refOf(f, b));
     assert.deepEqual(
       promptsTo(f, refOf(f, sender)).filter((p) => p.includes('回复了')),

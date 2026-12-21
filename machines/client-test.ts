@@ -1,3 +1,4 @@
+import { fakeCaller, fakeRuntimeConfig } from '../testing/fake-runtime.ts';
 import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -419,9 +420,9 @@ test('the client loads the runtime module of its config, names the runtime in it
     const refuse = async () => { throw Object.assign(Error('no such agent'), { code: 'agent_not_found' }); };
     export default (settings) => ({
       name: 'fake-runtime',
-      start: async (p) => settings.prefix + p.name, list: async () => [], prompt: refuse, replies: async () => [],
-      toolCalls: async () => [], requests: async () => [], answer: refuse, interrupt: refuse, close: refuse, claim: refuse,
-      release: refuse, caller: () => ({ reason: 'none' }),
+ fields:['FAKE_AGENT'],open:async()=>({
+ cancel:refuse,start:async p=>({process:settings.prefix+p.title}),attach:refuse,processes:async()=>[],head:()=>'s:0',acknowledge(){},
+ events:refuse,latestReply:refuse,caller:refuse,answer:refuse,interrupt:refuse,deliver:refuse,close:refuse,detach:refuse,stop:refuse}),
       network: {
         join: (machine, center) => fs.appendFileSync(settings.joins, machine + ':' + (center() === null) + '\\n'),
         leave() {},
@@ -458,10 +459,13 @@ test('the client loads the runtime module of its config, names the runtime in it
       c.ws.send(JSON.stringify({ id, method, params }));
       return c.frames.wait((x) => x.id === id && !x.method);
     };
-    const start = { kind: 'claude', name: 'review', cwd: '/tmp', group: 'g', title: 't', command: ['claude'] };
-    assert.deepEqual(await ask(5, 'agentStart', start), { id: 5, result: { agent: 'agent-review' } });
-    assert.deepEqual(await ask(6, 'agentList', {}), { id: 6, result: { agents: [] } });
-    assert.deepEqual(await ask(7, 'agentClaim', { agent: 'a1' }), {
+    const spec = { kind: 'claude', cwd: '/tmp', title: 'review' };
+    assert.deepEqual(await ask(5, 'start', { spec, operationId: 'op' }), {
+      id: 5,
+      result: { process: 'agent-review' },
+    });
+    assert.deepEqual(await ask(6, 'processes', {}), { id: 6, result: { agents: [], head: 's:0' } });
+    assert.deepEqual(await ask(7, 'attach', { ref: 'a1', operationId: 'attach' }), {
       id: 7,
       error: { message: 'no such agent', code: 'agent_not_found' },
     });
@@ -597,6 +601,12 @@ test("the client and norn run on Node alone: bin/bridge-client.ts, bin/norn.ts a
   const client = [
       'machines/client.ts',
       'runtimes/herdr/launch.ts',
+      'runtimes/herdr/durable-runtime.ts',
+      'runtimes/herdr/runtime-store.ts',
+      'runtimes/herdr/preflight.ts',
+      'runtimes/herdr/journal.ts',
+      'store/core.ts',
+      'machines/agent-runtime.ts',
       'machines/link.ts',
       'machines/machine-tools.ts',
       'machines/machine.ts',
@@ -605,7 +615,7 @@ test("the client and norn run on Node alone: bin/bridge-client.ts, bin/norn.ts a
       'machines/owner-channel-client.ts',
       'machines/repos.ts',
       'machines/runtime-client.ts',
-      'machines/runtime.ts',
+      'runtimes/herdr/terminal.ts',
       'releases/follow.ts',
       'releases/launcher.mts',
       'releases/norn-wrapper.ts',
@@ -650,16 +660,27 @@ test('the client answers norn schedule and norn skill on its socket, 0600 in a d
     calls: unknown[][] = [];
   let peer: Peer<ControlApi> | null = null,
     answer: () => unknown;
-  const server = await serve(socket, () => peer);
+  const server = await serve(socket, () => peer, fakeCaller);
   const raw = (method: string, p: string, body: string) =>
     new Promise<[number | undefined, Json]>((resolve, reject) => {
-      const req = http.request({ socketPath: socket, method, path: p, agent: false }, (res) => {
-        let s = '';
-        res.on('data', (d) => {
-          s += d;
-        });
-        res.on('end', () => resolve([res.statusCode, JSON.parse(s)]));
-      });
+      const req = http.request(
+        {
+          socketPath: socket,
+          method,
+          path: p,
+          headers: {
+            'x-norn-locator': Buffer.from(JSON.stringify({ env: { FAKE_AGENT: 'w1:p1' } })).toString('base64'),
+          },
+          agent: false,
+        },
+        (res) => {
+          let s = '';
+          res.on('data', (d) => {
+            s += d;
+          });
+          res.on('end', () => resolve([res.statusCode, JSON.parse(s)]));
+        },
+      );
       req.on('error', reject);
       req.end(body);
     });
@@ -689,7 +710,9 @@ test('the client answers norn schedule and norn skill on its socket, 0600 in a d
       out: JSON.stringify(answer(), null, 2) + '\n',
       err: '',
     });
-    assert.deepEqual(calls, [['schedules', { op: 'list', body: { agent: 'w1:p1' } }, { timeoutMs: 60000 }]]);
+    assert.deepEqual(calls, [
+      ['schedules', { op: 'list', body: {}, caller: { agent: 'w1:p1' } }, { timeoutMs: 60000 }],
+    ]);
     assert.deepEqual(await raw('POST', '/skills/read', '{"name":"alpha"}'), [200, answer()]);
     assert.deepEqual(calls.at(-1), ['skills', { op: 'read', body: { name: 'alpha' } }, { timeoutMs: 60000 }]);
     answer = () => {
@@ -738,15 +761,26 @@ test('the client answers norn schedule and norn skill on its socket, 0600 in a d
     answer = () => ({});
     const text = Buffer.from(JSON.stringify({ task: '定时任务' }));
     await new Promise((resolve, reject) => {
-      const req = http.request({ socketPath: socket, method: 'POST', path: '/schedules/add', agent: false }, (res) => {
-        res.resume();
-        res.on('end', resolve);
-      });
+      const req = http.request(
+        {
+          socketPath: socket,
+          method: 'POST',
+          path: '/schedules/add',
+          headers: {
+            'x-norn-locator': Buffer.from(JSON.stringify({ env: { FAKE_AGENT: 'w1:p1' } })).toString('base64'),
+          },
+          agent: false,
+        },
+        (res) => {
+          res.resume();
+          res.on('end', resolve);
+        },
+      );
       req.on('error', reject);
       req.write(text.subarray(0, 10));
       setTimeout(() => req.end(text.subarray(10)), 50);
     });
-    assert.deepEqual(calls.at(-1)![1], { op: 'add', body: { task: '定时任务' } });
+    assert.deepEqual(calls.at(-1)![1], { op: 'add', caller: { agent: 'w1:p1' }, body: { task: '定时任务' } });
   } finally {
     server.close();
     removeDir(dir);
@@ -768,9 +802,20 @@ test('a client passes norn schedule on over its connection, and the control plan
   const start = (name: string, token: string) => {
     const socket = path.join(dir, name + '.sock');
     started.push(
-      bridgeClient(configFile(dir, name + '.json', JSON.stringify({ url: f.url, token })), {
-        BRIDGE_CLIENT_SOCKET: socket,
-      }),
+      bridgeClient(
+        configFile(
+          dir,
+          name + '.json',
+          JSON.stringify({
+            runtime: JSON.parse(fs.readFileSync(fakeRuntimeConfig(), 'utf8')).runtime,
+            url: f.url,
+            token,
+          }),
+        ),
+        {
+          BRIDGE_CLIENT_SOCKET: socket,
+        },
+      ),
     );
     return { socket };
   };
@@ -807,9 +852,9 @@ test('a client passes norn schedule on over its connection, and the control plan
     });
     assert.deepEqual(await schedule(wrong, ['list']), { code: 1, out: '', err: notConnected });
     assert.deepEqual(seen, [
-      ['m', { op: 'list', body: { agent: 'w1:p1' } }],
-      ['m2', { op: 'list', body: { agent: 'w1:p1' } }],
-      ['m2', { op: 'pause', body: { agent: 'w1:p1', id: 'gone' } }],
+      ['m', { op: 'list', caller: { agent: 'w1:p1' }, body: {} }],
+      ['m2', { op: 'list', caller: { agent: 'w1:p1' }, body: {} }],
+      ['m2', { op: 'pause', caller: { agent: 'w1:p1' }, body: { id: 'gone' } }],
     ]);
   } finally {
     await stopClients(f, started);
@@ -822,7 +867,15 @@ test('without BRIDGE_CLIENT_SOCKET the client and norn schedule find the socket 
     }),
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-home-')),
     started = [];
-  const config = configFile(dir, 'client.json', JSON.stringify({ url: f.url, token: f.token })),
+  const config = configFile(
+      dir,
+      'client.json',
+      JSON.stringify({
+        runtime: JSON.parse(fs.readFileSync(fakeRuntimeConfig(), 'utf8')).runtime,
+        url: f.url,
+        token: f.token,
+      }),
+    ),
     socket = path.join(dir, '.local', 'state', 'herdr-bridge', 'client.sock');
   try {
     const first = bridgeClient(config, {
@@ -843,7 +896,7 @@ test('without BRIDGE_CLIENT_SOCKET the client and norn schedule find the socket 
         XDG_RUNTIME_DIR: path.join(dir, 'run-pane'),
         XDG_STATE_HOME: path.join(dir, 'state-pane'),
         BRIDGE_CLIENT_CONFIG: config,
-        HERDR_PANE_ID: 'w1:p1',
+        FAKE_AGENT: 'w1:p1',
       }),
     );
     assert.deepEqual(r, { status: 0, stdout: '绑定「machine-b」上没有定时任务。\n', stderr: '' });

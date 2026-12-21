@@ -61,7 +61,7 @@ test('norn task bind posts the root through the bot, turns on remote answers and
       ],
     );
     // The pane is held now: norn task and norn message find the topic by it, and /release ends it like any adopted topic.
-    assert.equal(f.topics.topicOf(identify(f.sessions, f.m, 'w2:p1'))?.id, id);
+    assert.equal(f.topics.topicOf(identify(f.sessions, f.m, { process: 'w2:p1' }))?.id, id);
     await f.send({ messageId: 'om_rel', rootId: 'om_root_1', content: '/release' });
     assert.equal(t.state, 'closed');
     assert.deepEqual(f.rt.calls.at(-1), ['release', { agent: 'w2:p1' }]);
@@ -139,7 +139,7 @@ test('norn task bind where the bot cannot post leaves no topic, does not take th
     await assert.rejects(f.bind({}), /机器人未能在这个聊天里发消息：机器人不在群里/);
     assert.equal(f.store.data.topics.length, before);
     assert.equal(f.rt.agents.find((a) => a.ref === 'w2:p1')!.claimed, false);
-    assert.deepEqual(f.sessions.caller('m', 'w2:p1'), { agent: { machine: 'm', ref: 'w2:p1' } });
+    assert.throws(() => f.sessions.caller('m', 'w2:p1'), /失效/);
     f.post.failing = null;
     assert.equal((await f.bind({})).rootMessageId, 'om_root_1');
   } finally {

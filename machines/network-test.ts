@@ -268,7 +268,7 @@ test('a notice for a machine in the network goes to its client, which hands it t
   }
 });
 
-test('a notice for a machine outside the network, or whose client cannot reach its Herdr, is kept in the state file; it survives a restart of the control plane and goes, oldest first, once the machine answers a poll again', async () => {
+test('a notice for a machine outside the network, or whose client cannot reach its Herdr, is kept in the state file; it survives a restart of the control plane and goes, oldest first, once the machine reconnects', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-network-'));
   const kept = (f: ReturnType<typeof fixture>) => f.store.data.notices.map((k) => k.notice.call_id);
   const sentIds = (f: ReturnType<typeof fixture>) => f.sent.map((s) => (s.params.notice as CallNotice).call_id);

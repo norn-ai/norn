@@ -34,17 +34,17 @@ async function residentFree(f: Opener) {
   f.rt.calls.length = 0;
 }
 
-// The agent ref ends its turn without a reply, which the polled runtime only takes for the end once a second poll sees the same state.
+// The agent ref ends its turn without a reply, which the machine event source only takes for the end once a second commit sees the same state.
 async function endTurnWithoutReply(f: Opener, ref: string) {
   f.endTurn(ref);
-  await f.poll();
-  await f.poll();
+  await f.commit();
+  await f.commit();
 }
 
 // The agent ref of topic t reports the end of its task, as norn task end does.
 async function endTask(f: Opener, ref: string, outcome: 'achieved' | 'dropped', reason: string) {
   await f.api.run(f.m, 'end', { agent: ref, outcome, reason });
-  await f.poll();
+  await f.commit();
 }
 
 test('what happens to a topic that the resident agent opened waits for the resident while its agent works, and goes to it in one turn once it is free', async () => {
@@ -57,7 +57,7 @@ test('what happens to a topic that the resident agent opened waits for the resid
     // The agent of the resident is still working on the message of the owner.
     f.rt.calls.length = 0;
     Object.assign(f.agentOf('a2'), { status: 'blocked', stateSeq: 5 });
-    await f.poll();
+    await f.commit();
     await endTask(f, 'a2', 'achieved', '登录页已修好');
     assert.deepEqual(promptsTo(f, 'a1'), [], 'the resident is not interrupted while it works');
     await endTurnWithoutReply(f, 'a1');
@@ -75,9 +75,9 @@ test('what happens to a topic that the resident agent opened reaches the residen
     await residentFree(f);
     const t = await open(f);
     f.rt.agents = f.rt.agents.filter((x) => x.ref !== 'a1');
-    await f.poll();
+    await f.commit();
     await endTask(f, 'a2', 'dropped', '所有者说不用了');
-    await f.poll();
+    await f.commit();
     assert.deepEqual(promptsTo(f, 'a3'), [endedLogin(t.id, '已放弃', '所有者说不用了')]);
   } finally {
     f.close();
@@ -94,7 +94,7 @@ test('a topic that the resident agent opened in a group tells the resident in fu
     await endTask(f, 'a2', 'achieved', '登录页已修好');
     f.fake.fail.launch = Error('启动参数错误');
     const failed = await open(f, { chat: '产品群', title: '起不来', prompt: '整理周报' });
-    await f.poll();
+    await f.commit();
     await endTurnWithoutReply(f, 'a1');
     assert.deepEqual(promptsTo(f, 'a1'), [
       endedLogin(t.id, '已完成', '登录页已修好'),
@@ -113,7 +113,7 @@ test('the end of an opened topic is told to the resident once, also after a rest
     await endTask(f, 'a2', 'achieved', '登录页已修好');
     assert.deepEqual(promptsTo(f, 'a1'), [endedLogin(t.id, '已完成', '登录页已修好')]);
     await f.restart();
-    await f.poll();
+    await f.commit();
     assert.deepEqual(promptsTo(f, 'a1'), [endedLogin(t.id, '已完成', '登录页已修好')]);
   } finally {
     f.close();
@@ -141,9 +141,9 @@ test('a reply to what the resident agent asked reaches the resident after its ag
     await f.settle();
     const asked = f.store.data.topics.at(-1)!;
     f.rt.agents = f.rt.agents.filter((x) => x.ref !== 'a1');
-    await f.poll();
+    await f.commit();
     f.endTurn('a2', '结论：通过');
-    await f.poll();
+    await f.commit();
     assert.deepEqual(promptsTo(f, 'a3'), [`[Bridge] 会话「评审 MR」（ID ${asked.id}）回复了：\n结论：通过`]);
   } finally {
     f.close();
@@ -223,7 +223,7 @@ test('a resident whose task ended anyway has its reply go out when it is told of
     await endTask(f, 'a2', 'achieved', '修好了');
     assert.deepEqual(promptsTo(f, 'a1'), [endedLogin(t.id, '已完成', '修好了')]);
     f.says('a1', '登录页修好了。');
-    await f.poll();
+    await f.commit();
     assert.deepEqual(f.posted, [['a', 'oc_1', replyOf('登录页修好了。')]]);
   } finally {
     f.close();

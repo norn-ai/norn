@@ -20,7 +20,7 @@ export const permissionMode = <T>(c: { permissionMode?: T }) => c.permissionMode
 
 export type LaunchKnowledgeBase = { name: string; description: string; activeCount: number };
 
-// Builds the standing prompt passed to prepareLaunch for a project: when a project has two or more repositories, the agent starts in the
+// Builds the standing prompt in StartSpec for a project: when a project has two or more repositories, the agent starts in the
 // parent directory above their checkouts or worktrees rather than inside a repository, so Bridge prepends one generated line naming those
 // directories and how they are arranged; when the project (or all projects) has knowledge bases, Bridge also prepends a short section
 // listing those knowledge bases and telling the agent to search them before acting, before the owner's own prompt.

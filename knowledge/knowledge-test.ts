@@ -1,3 +1,4 @@
+import { fixtureCommands } from '../testing/fixtures.ts';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -12,8 +13,8 @@ import { AgentKnowledge } from './agent-knowledge.ts';
 import { Store } from '../server/storage.ts';
 import { normalizeProject, saveProject } from '../capabilities/projects.ts';
 import { AgentSpecs, projectLaunchPrompt } from '../capabilities/agent-spec.ts';
-import { launchMethods } from '../runtimes/herdr/launch.ts';
-import { PolledRuntimes } from '../machines/polled-runtime.ts';
+import { launchArgs } from '../runtimes/herdr/launch.ts';
+
 import { Workspaces } from '../capabilities/workspaces.ts';
 import { Commands, identify } from '../capabilities/commands.ts';
 import { fakeRuntimes } from '../testing/fake-runtime.ts';
@@ -821,7 +822,9 @@ function agentFixture() {
     caller: (machineId: string, ref: string) => {
       if (machineId === machine.id && ref === 'pane-topic') return topicSession;
       if (machineId === machine.id && ref === 'pane-schedule') return runSession;
-      return { agent: { machine: machineId, ref } };
+      return (() => {
+        throw Error('Agent 进程已失效');
+      })();
     },
   };
   // Where those agents work, as the topics and the schedules give it for the records here (see Topics.placeOf and Schedules.runPlaceOf),
@@ -858,7 +861,7 @@ function agentFixture() {
     asks: { placeOf: () => undefined },
   });
   // Registered as server.ts registers it: run(op, body) is a request of norn knowledge that the client of the machine passed on.
-  const commands = new Commands({ sessions });
+  const commands = fixtureCommands(new Commands({ sessions }), sessions);
   handler.register(commands);
   const run = (op: string, body: unknown) => commands.run(machine, 'knowledge', op, body);
 
@@ -1292,7 +1295,7 @@ test('server.ts enforces HTTP auth on console and import knowledge APIs and body
   }
 });
 
-test('the agent specs deliver the knowledge base launch prompt through real prepareLaunch for claude, codex, and agy (including resume, empty, and near-4000-char owner prompt)', async () => {
+test('the agent specs deliver the knowledge base launch prompt through real launchArgs for claude, codex, and agy (including resume, empty, and near-4000-char owner prompt)', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-kb-launch-'));
   const home = path.join(dir, 'home');
   fs.mkdirSync(home, { recursive: true });
@@ -1326,21 +1329,12 @@ test('the agent specs deliver the knowledge base launch prompt through real prep
     // The runtime is the in-memory one of the tests, which records the command line of each start; the launch is the real one of the client,
     // which writes the files that carry the prompt into the home and the working directory of the test.
     const fake = fakeRuntimes();
-    const runtime = machineRuntime(((m, method, params) =>
-      (fake.client(m.id) as Record<string, (p: unknown) => Promise<unknown>>)[method](params)) as Parameters<
-      typeof machineRuntime
-    >[0]);
     let receivedPrompt: string | undefined;
     let workDir = dir;
-    const runtimes = new PolledRuntimes({
-      runtime,
-      prepareLaunch: async (_m, params) => {
-        receivedPrompt = params.prompt;
-        return launchMethods({ ...cleanEnv, HOME: home }).prepareLaunch({ ...params, timeoutMs: 60000 });
-      },
-      machine: () => machine,
-      database: path.join(dir, 'state', 'runtimes.db'),
-    });
+    fake.launch = async (_id, params) => {
+      receivedPrompt = params.prompt;
+      return launchArgs({ ...cleanEnv, HOME: home }, { ...params, timeoutMs: 60000 });
+    };
     const agentSpecs = new AgentSpecs({
       workspaces: new Workspaces(':memory:'),
       prepareWorkspace: async () => ({ dir: workDir }),
@@ -1371,7 +1365,7 @@ test('the agent specs deliver the knowledge base launch prompt through real prep
         group: '飞书 · 研发群',
       });
       const before = fake.calls.filter((c) => c[0] === 'start').length;
-      await runtimes.of(machine.id).start({ ...start, ...(opts.resume && { resume: opts.resume }) });
+      await fake.of(machine.id).start({ ...start, ...(opts.resume && { resume: opts.resume }) }, crypto.randomUUID());
       const startedCommands = fake.calls.filter((c) => c[0] === 'start').map((c) => c[1].command as string[]);
       assert.equal(startedCommands.length, before + 1);
       return {
@@ -1471,7 +1465,7 @@ test('AgentKnowledge over the real topics and schedules and the owner lookup of 
     const agentOfRun = (scheduleId: string) => {
       const ref = f.rt.agents
         .map((a) => a.ref)
-        .find((r) => f.schedules.runOf(identify(f.sessions, f.m, r))?.scheduleId === scheduleId);
+        .find((r) => f.schedules.runOf(identify(f.sessions, f.m, { process: r }))?.scheduleId === scheduleId);
       assert.ok(ref, `no agent does a run of ${scheduleId}`);
       return ref;
     };

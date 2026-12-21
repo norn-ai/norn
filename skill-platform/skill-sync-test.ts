@@ -181,7 +181,13 @@ test('an agent reads skills through the client of its machine: the index, a sear
   const f = skillsFixture(fake),
     m = { id: 'm', name: 'machine-b', enabled: true } as Machine;
   // The reads as norn skill makes them, through the registry of the commands, which needs no agent for them.
-  const commands = new Commands({ sessions: { caller: (machine, ref) => ({ agent: { machine, ref } }) } });
+  const commands = new Commands({
+    sessions: {
+      caller: () => {
+        throw Error('unexpected caller');
+      },
+    },
+  });
   f.skills.register(commands);
   const read = (machine: Machine, op: string, body: unknown) => commands.run(machine, 'skills', op, body);
   try {

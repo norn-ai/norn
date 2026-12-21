@@ -63,12 +63,12 @@ const startFailure = '启动失败，请在 Bridge 管理台查看原因';
 // The record of the resident of fixture f.
 const residentOf = (f: Fixture) => f.store.data.topics.find((t) => f.store.residents.has(t.id))!;
 
-// The agent ref ends its turn, with reply as its last reply. The runtime ends a turn that inputs joined only once a second poll sees the
+// The agent ref ends its turn, with reply as its last reply. The runtime ends a turn that inputs joined only once a second commit sees the
 // agent at the same state, so that the turn is over after both polls.
 async function finishTurn(f: Fixture, ref: string, reply?: string) {
   f.endTurn(ref, reply);
-  await f.poll();
-  await f.poll();
+  await f.commit();
+  await f.commit();
 }
 
 // The owner says text in the direct chat, and the resident answers it with reply: the turn ends, so the agent is free again.
@@ -82,7 +82,7 @@ async function talk(f: Fixture, messageId: string, text: string, reply: string) 
 async function askForHandoff(f: Fixture) {
   f.clock.now = localTime(8, 4);
   await f.tick();
-  await f.poll();
+  await f.commit();
   assert.equal(promptsTo(f, refOf(f, residentOf(f))).at(-1), handoffPrompt);
 }
 
@@ -125,7 +125,7 @@ test('the replies and the COT of the resident agent go to the main flow of the d
     await f.send({ messageId: 'om_2', content: '你好' });
     await f.settle();
     f.says(residentRef, '你好，有什么事？');
-    await f.poll();
+    await f.commit();
     assert.deepEqual(
       f.api.filter((o) => o.method === 'POST' && o.url === cotPath).map((o) => o.data),
       [{ receive_id: 'oc_1', origin_message_id: 'om_2', reply_in_thread: false }],
@@ -160,7 +160,7 @@ test('a first message that waits for the resident session to start is answered q
     await f.send({ messageId: 'om_1', content: '你好' });
     await f.settle();
     f.says(refOf(f, residentOf(f)), '你好，有什么事？');
-    await f.poll();
+    await f.commit();
     assert.deepEqual(f.quotes, [['a', 'oc_1', 'om_1', replyOf('你好，有什么事？')]]);
     assert.deepEqual(
       f.api.filter((o) => o.method === 'POST' && o.url === cotPath).map((o) => o.data),
@@ -177,7 +177,7 @@ test('a top-level /stop stops the turn of the resident agent; a top-level /adopt
     await f.settle();
     const ref = refOf(f, residentOf(f));
     f.says(ref, '正在查');
-    await f.poll();
+    await f.commit();
     f.rt.calls.length = 0;
     await f.send({ messageId: 'om_2', content: '/stop' });
     await f.settle();
@@ -206,7 +206,7 @@ test('the owner messages of a resident that works reach its agent at once, typed
     await f.send({ messageId: 'om_2', content: '整理一下这周的事' });
     await f.settle();
     f.says(ref, '好，先看日程');
-    await f.poll();
+    await f.commit();
     f.rt.calls.length = 0;
     await f.send({ messageId: 'om_3', content: '顺便看看邮件' });
     await f.settle();
@@ -224,7 +224,7 @@ test('what Bridge tells the resident, a notice of an automation, waits until its
     await f.send({ messageId: 'om_2', content: '整理一下这周的事' });
     await f.settle();
     f.says(ref, '好，先看日程');
-    await f.poll();
+    await f.commit();
     f.rt.calls.length = 0;
     assert.deepEqual(await api.answer({ key: 'proposal:1', text: '新需求群「计费改造」建议接手' }), {
       status: 200,
@@ -246,7 +246,7 @@ test('at 04:00 the resident session is renewed with a handoff that its agent wri
     const before = [f.quotes.length, f.posted.length];
     f.clock.now = localTime(8, 3, 59);
     await f.tick();
-    await f.poll();
+    await f.commit();
     assert.ok(!promptsTo(f, old).includes(handoffPrompt), 'a minute before 04:00 nothing is asked');
     await askForHandoff(f);
     await finishTurn(f, old, '王五在等周报的数据。');
@@ -272,14 +272,14 @@ test('a resident whose agent has not ended the handoff turn by 06:00 is renewed 
     const before = [f.quotes.length, f.posted.length];
     await askForHandoff(f);
     f.says(old, '写到一半');
-    await f.poll();
+    await f.commit();
     f.clock.now = localTime(8, 5, 59);
     await f.tick();
-    await f.poll();
+    await f.commit();
     assert.equal(refOf(f, residentOf(f)), old, 'until 06:00 the agent is given the time to finish');
     f.clock.now = localTime(8, 6);
     await f.tick();
-    await f.poll();
+    await f.commit();
     const next = refOf(f, residentOf(f));
     assert.notEqual(next, old);
     assert.deepEqual(promptsTo(f, next), [opening]);
@@ -295,7 +295,7 @@ test('a message that comes while the handoff turn runs goes to the new context, 
     const old = refOf(f, residentOf(f));
     await askForHandoff(f);
     f.says(old, '写交接');
-    await f.poll();
+    await f.commit();
     f.rt.calls.length = 0;
     await f.send({ messageId: 'om_2', content: '这么早还有事' });
     await f.settle();
@@ -397,7 +397,7 @@ test('the opening of a new context says what waits on the owner and what the own
     f.close();
   }
 });
-// The agent of the resident exits during the day, as seen by the runtime list (a poll) or only once something is typed to it. The session
+// The agent of the resident exits during the day, as seen by the runtime list (a commit) or only once something is typed to it. The session
 // stays the same: it starts a new agent on its conversation when the next input comes, and nothing is said in the chat.
 test('a resident agent that exits is started again by the next messages of the owner, which it answers in the order they came in, without a word in the chat before them', async () => {
   const f = residentFixture();
@@ -406,7 +406,7 @@ test('a resident agent that exits is started again by the next messages of the o
     const old = refOf(f, residentOf(f));
     const before = [f.quotes.length, f.posted.length];
     f.rt.agents.length = 0;
-    await f.poll();
+    await f.commit();
     assert.deepEqual([f.quotes.length, f.posted.length], before, 'the exit is quiet');
     await f.send({ messageId: 'om_2', content: '帮我订明天下午的会议室' });
     await f.send({ messageId: 'om_3', content: '改成后天下午' });
@@ -421,7 +421,7 @@ test('a resident agent that exits is started again by the next messages of the o
     f.close();
   }
 });
-test('a message to a resident session whose agent exited before a poll showed it is answered by a new agent instead of being lost', async () => {
+test('a message to a resident session whose agent exited before a commit showed it is answered by a new agent instead of being lost', async () => {
   const f = residentFixture();
   try {
     await talk(f, 'om_1', '早', '早上好');
@@ -429,7 +429,7 @@ test('a message to a resident session whose agent exited before a poll showed it
     f.rt.agents.length = 0;
     await f.send({ messageId: 'om_2', content: '在吗' });
     await f.settle();
-    await f.poll();
+    await f.commit();
     const next = refOf(f, residentOf(f));
     assert.notEqual(next, old);
     assert.deepEqual(f.prompts(next), ['在吗']);
@@ -452,7 +452,7 @@ test('a message for the resident whose agent exits after Bridge found it alive i
     await f.send({ messageId: 'om_2', content: '在吗' });
     await f.settle();
     delete f.rt.on.prompt;
-    await f.poll();
+    await f.commit();
     const next = refOf(f, residentOf(f));
     assert.notEqual(next, old);
     assert.deepEqual(f.prompts(next), ['在吗']);
@@ -476,7 +476,7 @@ for (const kind of agentKinds)
       await finishTurn(f, first, '早上好');
       // The agent exits during the day, and the next message starts it again.
       f.rt.agents.length = 0;
-      await f.poll();
+      await f.commit();
       await f.send({ messageId: 'om_2', content: '在吗' });
       await f.settle();
       const second = refOf(f, residentOf(f));

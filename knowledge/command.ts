@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { clientSocket, sender } from '../machines/client.ts';
 import type { Output } from '../machines/client.ts';
-import { callingAgent } from '../machines/command-agent.ts';
+import { locate } from '../machines/command-agent.ts';
 import type { KnowledgeOps } from './agent-knowledge.ts';
 import type {
   KnowledgeActor,
@@ -426,7 +426,7 @@ export async function main(
       return 0;
     }
     const op = parsed.op!;
-    const { agent } = await callingAgent(env, parsed.agent);
+    const who = await locate(env, parsed.agent);
     const socket = clientSocket(env);
 
     let answer: unknown;
@@ -434,7 +434,7 @@ export async function main(
 
     switch (op) {
       case 'bases': {
-        const r = await send(socket, 'bases', { agent });
+        const r = await send(socket, 'bases', {}, who);
         answer = r;
         formatted = r.bases.length
           ? [`当前可用的知识库有 ${r.bases.length} 个：`, ...r.bases.map(formatBaseLine)].join('\n')
@@ -443,14 +443,18 @@ export async function main(
       }
       case 'search': {
         const query = parsed.positional.join(' ');
-        const r = await send(socket, 'search', {
-          agent,
-          query,
-          ...(parsed.base && { base: parsed.base }),
-          ...(parsed.kind && { kind: parsed.kind }),
-          ...(parsed.includeSuperseded && { includeSuperseded: true }),
-          ...(parsed.limit && { limit: parsed.limit }),
-        });
+        const r = await send(
+          socket,
+          'search',
+          {
+            query,
+            ...(parsed.base && { base: parsed.base }),
+            ...(parsed.kind && { kind: parsed.kind }),
+            ...(parsed.includeSuperseded && { includeSuperseded: true }),
+            ...(parsed.limit && { limit: parsed.limit }),
+          },
+          who,
+        );
         answer = r;
         formatted = r.entries.length
           ? [`匹配「${query}」的条目有 ${r.entries.length} 条：`, ...r.entries.map(formatEntryBrief)].join('\n')
@@ -458,14 +462,18 @@ export async function main(
         break;
       }
       case 'list': {
-        const r = await send(socket, 'list', {
-          agent,
-          ...(parsed.base && { base: parsed.base }),
-          ...(parsed.kind && { kind: parsed.kind }),
-          ...(parsed.includeSuperseded && { includeSuperseded: true }),
-          ...(parsed.limit && { limit: parsed.limit }),
-          ...(parsed.offset && { offset: parsed.offset }),
-        });
+        const r = await send(
+          socket,
+          'list',
+          {
+            ...(parsed.base && { base: parsed.base }),
+            ...(parsed.kind && { kind: parsed.kind }),
+            ...(parsed.includeSuperseded && { includeSuperseded: true }),
+            ...(parsed.limit && { limit: parsed.limit }),
+            ...(parsed.offset && { offset: parsed.offset }),
+          },
+          who,
+        );
         answer = r;
         formatted = r.entries.length
           ? [`共 ${r.total} 条，本次返回 ${r.entries.length} 条：`, ...r.entries.map(formatEntryListLine)].join('\n')
@@ -473,62 +481,78 @@ export async function main(
         break;
       }
       case 'read': {
-        const r = await send(socket, 'read', { agent, id: parsed.positional[0] });
+        const r = await send(socket, 'read', { id: parsed.positional[0] }, who);
         answer = r;
         formatted = formatEntryDetail(r.entry);
         break;
       }
       case 'add': {
         const body = parsed.bodyFile !== undefined ? await readBodyFromFile(parsed.bodyFile, stdin) : parsed.body!;
-        const r = await send(socket, 'add', {
-          agent,
-          base: parsed.base!,
-          title: parsed.title!,
-          summary: parsed.summary!,
-          body,
-          kind: parsed.kind!,
-          confidence: parsed.confidence!,
-          ...(parsed.messageIds.length && { messageIds: parsed.messageIds }),
-          ...(parsed.note && { note: parsed.note }),
-        });
+        const r = await send(
+          socket,
+          'add',
+          {
+            base: parsed.base!,
+            title: parsed.title!,
+            summary: parsed.summary!,
+            body,
+            kind: parsed.kind!,
+            confidence: parsed.confidence!,
+            ...(parsed.messageIds.length && { messageIds: parsed.messageIds }),
+            ...(parsed.note && { note: parsed.note }),
+          },
+          who,
+        );
         answer = r;
         formatted = `已新增条目 [${r.entry.id}] ${r.entry.title}（${r.entry.base}）`;
         break;
       }
       case 'update': {
         const body = parsed.bodyFile !== undefined ? await readBodyFromFile(parsed.bodyFile, stdin) : parsed.body;
-        const r = await send(socket, 'update', {
-          agent,
-          id: parsed.positional[0],
-          ...(parsed.title !== undefined && { title: parsed.title }),
-          ...(parsed.summary !== undefined && { summary: parsed.summary }),
-          ...(body !== undefined && { body }),
-          ...(parsed.kind !== undefined && { kind: parsed.kind }),
-          ...(parsed.confidence !== undefined && { confidence: parsed.confidence }),
-          ...(parsed.messageIds.length && { messageIds: parsed.messageIds }),
-          ...(parsed.note !== undefined && { note: parsed.note }),
-        });
+        const r = await send(
+          socket,
+          'update',
+          {
+            id: parsed.positional[0],
+            ...(parsed.title !== undefined && { title: parsed.title }),
+            ...(parsed.summary !== undefined && { summary: parsed.summary }),
+            ...(body !== undefined && { body }),
+            ...(parsed.kind !== undefined && { kind: parsed.kind }),
+            ...(parsed.confidence !== undefined && { confidence: parsed.confidence }),
+            ...(parsed.messageIds.length && { messageIds: parsed.messageIds }),
+            ...(parsed.note !== undefined && { note: parsed.note }),
+          },
+          who,
+        );
         answer = r;
         formatted = `已更新条目 [${r.entry.id}] ${r.entry.title}`;
         break;
       }
       case 'supersede': {
-        const r = await send(socket, 'supersede', {
-          agent,
-          id: parsed.positional[0],
-          reason: parsed.reason!,
-          ...(parsed.by && { supersededBy: parsed.by }),
-        });
+        const r = await send(
+          socket,
+          'supersede',
+          {
+            id: parsed.positional[0],
+            reason: parsed.reason!,
+            ...(parsed.by && { supersededBy: parsed.by }),
+          },
+          who,
+        );
         answer = r;
         formatted = `已标记失效 [${r.entry.id}] ${r.entry.title}${r.entry.supersededBy ? `（由 ${r.entry.supersededBy} 取代）` : ''}`;
         break;
       }
       case 'history': {
-        const r = await send(socket, 'history', {
-          agent,
-          id: parsed.positional[0],
-          ...(parsed.limit && { limit: parsed.limit }),
-        });
+        const r = await send(
+          socket,
+          'history',
+          {
+            id: parsed.positional[0],
+            ...(parsed.limit && { limit: parsed.limit }),
+          },
+          who,
+        );
         answer = r;
         formatted = r.revisions.length
           ? [

@@ -2,9 +2,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { runtimeMethods } from '../machines/runtime-client.ts';
-import type { RuntimeMethods } from '../machines/runtime-client.ts';
-import type { AgentReply, AgentRequest, ListedAgent, Runtime, ToolCall } from '../machines/runtime.ts';
+import { FakeAgentRuntime } from './fake-agent-runtime.ts';
+import type { AgentRuntime, ProcessInfo, StartSpec } from '../machines/agent-runtime.ts';
+import type { Machine } from '../machines/contracts.ts';
+import type { LaunchOptions } from '../runtimes/herdr/launch.ts';
+
+import type { AgentReply, AgentRequest, ListedAgent, Terminal, ToolCall } from '../runtimes/herdr/terminal.ts';
 
 // A runtime module for tests of the commands (norn task, norn message, norn schedule), which ask the runtime of the client's config
 // file which agent runs them (see command-agent.ts). The agent it finds is the one in FAKE_AGENT of the command's environment; without
@@ -13,9 +16,10 @@ const moduleSource = `
 const refuse = async () => { throw Error('not used by the command tests'); };
 export default () => ({
   name: 'fake-runtime',
-  start: refuse, list: refuse, prompt: refuse, replies: refuse, toolCalls: refuse, requests: refuse,
-  answer: refuse, interrupt: refuse, close: refuse, claim: refuse, release: refuse,
-  caller: (env) => env.FAKE_AGENT ? { agent: env.FAKE_AGENT } : { reason: 'no agent runs this command' },
+  fields:['FAKE_AGENT'],open:async()=>({
+ cancel:refuse,start:refuse,attach:refuse,deliver:refuse,answer:refuse,interrupt:refuse,close:refuse,detach:refuse,
+ processes:async()=>[],head:()=>'test:0',acknowledge(){},events:refuse,stop:refuse,latestReply:refuse,
+ caller:async(env,ref)=>({agent:ref??env.FAKE_AGENT})}),
 });
 `;
 
@@ -61,7 +65,7 @@ export type FakeHost = {
 // A reply or a tool call as a test writes it: one that says nothing about truncated or failed is neither.
 type FakeReply = Omit<AgentReply, 'truncated'> & { truncated?: boolean };
 type FakeToolCall = Omit<ToolCall, 'failed'> & { failed?: boolean };
-export type Operation = Exclude<keyof Runtime, 'name' | 'caller' | 'network'>;
+export type Operation = Exclude<keyof Terminal, 'name' | 'caller' | 'network'>;
 // The params of an operation as the test reads them.
 type Params = Record<string, any>;
 export type FakeHook = (params: Params, run: (params: Params) => Promise<unknown>) => unknown;
@@ -78,14 +82,31 @@ export function fakeRuntimes() {
     stalled: [] as string[],
     down: undefined as FakeHost['down'],
     hosts: {} as Record<string, FakeHost>,
-    runtimes: {} as Record<string, Runtime>,
+    runtimes: {} as Record<string, Terminal>,
     calls: [] as [Operation, Params][],
     timeouts: [] as (number | undefined)[],
     machines: [] as string[],
     started: 0,
     on: {} as Partial<Record<Operation, FakeHook>>,
     // The link methods of the runtime of machine machineId, as its client answers them.
-    client: (machineId: string): RuntimeMethods => runtimeMethods(fake.runtimes[machineId] ?? runtimeOf(machineId)),
+    launch: async (_id: string, _params: LaunchOptions): Promise<{ args: string[]; resumed: boolean }> => ({
+      args: [],
+      resumed: false,
+    }),
+    log: (id: string) => source(id).log,
+    owns: (id: string, ref: string) => source(id).tracked.has(ref),
+    of: (id: string) => source(id).runtime,
+    commit: async (m: Machine, agents?: ListedAgent[]) => source(m.id).commit(agents),
+    processes: async (m: Machine) => {
+      const a = await terminal(m.id).list();
+      return { agents: a.map(info), head: source(m.id).log.head() };
+    },
+    latestReply: async (m: Machine, ref: string) => {
+      const a = host(m.id).agents.find((x) => x.ref === ref);
+      if (!a?.replySeq) return null;
+      return (await terminal(m.id).replies({ agent: ref, after: a.replySeq - 1 })).at(-1) ?? null;
+    },
+    info,
   };
 
   function operations(host: FakeHost): Record<Operation, (params: Params) => Promise<unknown>> {
@@ -141,7 +162,7 @@ export function fakeRuntimes() {
     };
   }
 
-  function runtimeOf(machineId: string): Runtime {
+  function runtimeOf(machineId: string): Terminal {
     const run =
       (operation: Operation) =>
       async (params: Params = {}) => {
@@ -172,9 +193,243 @@ export function fakeRuntimes() {
       claim: run('claim'),
       release: run('release'),
       caller: () => ({ reason: 'not used by the tests of the control plane' }),
-    } as Runtime;
+    } as Terminal;
   }
 
+  function host(id: string) {
+    return fake.hosts[id] ?? fake;
+  }
+  function terminal(id: string) {
+    return fake.runtimes[id] ?? runtimeOf(id);
+  }
+  function info(a: ListedAgent): ProcessInfo {
+    const common = {
+      displayRef: a.ref,
+      title: a.name,
+      kind: a.kind,
+      cwd: a.cwd,
+      status: a.status,
+      resume: a.session,
+      hidden: !!a.hidden,
+      labels: a.labels,
+    };
+    return a.claimed ? { ...common, attached: true, process: a.ref } : { ...common, attached: false, ref: a.ref };
+  }
+  const sources = new Map<string, ReturnType<typeof build>>();
+  function source(id: string) {
+    if (!sources.has(id)) sources.set(id, build(id));
+    return sources.get(id)!;
+  }
+  function build(id: string) {
+    const log = new FakeAgentRuntime(id);
+    const tracked = new Map<
+      string,
+      {
+        baseline: number;
+        reply: number;
+        tool: number;
+        requests: string[];
+        seq: number;
+        resume?: string;
+        blocked?: number;
+        settling?: number;
+        working: boolean;
+      }
+    >();
+    const operations = new Map<string, string>();
+    const current = () => terminal(id);
+    async function register(target: StartSpec | string, operationId: string = crypto.randomUUID()) {
+      const prior = operations.get(operationId);
+      if (prior) return { process: prior };
+      let ref: string;
+      let resume: string | undefined;
+      const attach = typeof target === 'string';
+      if (attach) ref = target;
+      else {
+        if (fake.started > 0 && host(id).agents.length === 0)
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        const { kind, cwd, model, permissionMode, allowedCommands, instructions } = target;
+        const requested =
+          target.resume && (await current().list()).some((a) => a.kind === kind && a.session === target.resume)
+            ? undefined
+            : target.resume;
+        const launch = await fake.launch(id, {
+          kind,
+          dir: cwd,
+          ...(model && { model }),
+          ...(permissionMode && kind === 'claude' && { permissionMode }),
+          ...(allowedCommands && { allowedCommands }),
+          ...(instructions && { prompt: instructions }),
+          ...(requested && { resume: requested }),
+        });
+        if (launch.resumed) resume = requested;
+        ref = await current().start({
+          kind,
+          cwd,
+          name: 'norn-' + crypto.randomUUID().slice(0, 8),
+          command: launch.args,
+          title: target.title,
+          group: target.group ?? 'norn',
+          timeoutMs: 90000,
+        });
+      }
+      operations.set(operationId, ref);
+      try {
+        await current().claim({ agent: ref });
+      } catch (e) {
+        if (!attach) await current().close({ agent: ref });
+        throw e;
+      }
+      const a = host(id).agents.find((x) => x.ref === ref);
+      tracked.set(ref, {
+        baseline: attach ? (a?.replySeq ?? 0) : 0,
+        reply: attach ? (a?.replySeq ?? 0) : 0,
+        tool: attach ? (a?.toolCallSeq ?? 0) : 0,
+        requests: [],
+        seq: a?.stateSeq ?? 0,
+        working: a?.status === 'working',
+      });
+      log.emit(ref, {
+        type: 'started',
+        operationId,
+        kind: a?.kind ?? '',
+        cwd: a?.cwd ?? '',
+        ...(resume && { resume }),
+      });
+      if (a?.status === 'working') log.emit(ref, { type: 'turn.started' });
+      return { process: ref };
+    }
+    async function end(agent: string, release: boolean) {
+      if (release) await current().release({ agent });
+      else await current().close({ agent });
+      tracked.delete(agent);
+      log.exit(agent, release ? 'detached' : 'closed');
+    }
+    const pending = new Set<string>();
+    const delivered = new Set<string>();
+    const runtime: AgentRuntime = {
+      cancel: async (operation) => {
+        const ref = operations.get(operation);
+        if (ref) await end(ref, false);
+      },
+      start: register,
+      attach: register,
+      events: log.events.bind(log),
+      async deliver(agent, input, options) {
+        if (delivered.has(input.id)) return { delivered: true };
+        const p = tracked.get(agent);
+        if (!p) return { delivered: false, reason: 'gone' };
+        if (p.blocked !== undefined) return { delivered: false, reason: 'waiting' };
+        if (p.working && !options?.intoRunningTurn) return { delivered: false, reason: 'busy' };
+        try {
+          if (pending.has(input.id)) throw coded('not_delivered', 'interrupted');
+          pending.add(input.id);
+          const a = await current().prompt({ agent, text: input.text });
+          if (!p.working) p.baseline = p.reply;
+          p.seq = a.stateSeq;
+          p.working = true;
+          const result = await log.deliver(agent, input, options);
+          if (result.delivered) delivered.add(input.id);
+          return result;
+        } catch (e) {
+          if (e.code === 'client_offline') throw Object.assign(coded('machine_offline', e.message), { notSent: true });
+          if (e.code === 'agent_blocked') return { delivered: false, reason: 'waiting' };
+          if (e.code === 'agent_not_ready') return { delivered: false, reason: 'busy' };
+          if (e.code === 'agent_not_found') return { delivered: false, reason: 'gone' };
+          throw e;
+        }
+      },
+      answer: async (agent, request, answer) => {
+        await current().answer({ agent, request: Number(request), answer });
+      },
+      interrupt: (agent) => current().interrupt({ agent }),
+      close: (agent) => end(agent, false),
+      detach: (agent) => end(agent, true),
+    };
+    async function commit(agents = host(id).agents) {
+      for (const [ref, p] of tracked) {
+        const a = agents.find((x) => x.ref === ref && x.claimed);
+        if (!a && host(id).agents.some((x) => x.ref === ref && x.claimed)) continue;
+        if (!a) {
+          tracked.delete(ref);
+          log.exit(ref);
+          continue;
+        }
+        if (a.session && a.session !== p.resume) {
+          p.resume = a.session;
+          log.emit(ref, { type: 'resume', resume: a.session });
+        }
+        if (!p.working && a.status === 'working' && a.stateSeq > p.seq) {
+          log.emit(ref, { type: 'turn.started' });
+          p.working = true;
+        }
+        for (const c of host(id).toolCalls[ref] ?? []) {
+          if (c.seq <= p.tool || c.seq > (a.toolCallSeq ?? 0)) continue;
+          p.tool = c.seq;
+          log.emit(ref, {
+            type: 'tool',
+            name: c.toolName,
+            call: c.callId,
+            phase: c.phase,
+            ...(c.title && { title: c.title }),
+            ...(c.failed && { failed: true }),
+          });
+        }
+        for (const request of p.requests)
+          if (!a.requestIds.includes(Number(request)))
+            log.emit(ref, { type: 'request.closed', request, how: 'withdrawn' });
+        for (const r of host(id).requests[ref] ?? []) {
+          if (!a.requestIds.includes(r.id) || p.requests.includes(String(r.id))) continue;
+          log.emit(ref, {
+            type: 'request.opened',
+            request: {
+              ...r,
+              id: String(r.id),
+              questions:
+                r.kind === 'question'
+                  ? r.questions.map(({ multiSelect, ...q }) => ({ ...q, multiple: multiSelect }))
+                  : undefined,
+            },
+          });
+        }
+        p.requests = a.requestIds
+          .map(String)
+          .filter((x) => p.requests.includes(x) || host(id).requests[ref]?.some((r) => String(r.id) === x));
+        if (a.replySeq !== undefined && a.replySeq < p.reply) p.reply = 0;
+        if (fake.on.replies && a.replySeq && a.replySeq > p.reply)
+          try {
+            await current().replies({ agent: ref, after: p.reply });
+          } catch {
+            continue;
+          }
+        for (const r of host(id).replies[ref] ?? []) {
+          if (r.seq <= p.reply || r.seq > (a.replySeq ?? 0)) continue;
+          p.reply = r.seq;
+          log.emit(ref, { type: 'reply', text: r.text, ...(r.truncated && { truncated: true }) });
+        }
+        if (a.status === 'blocked' && !p.requests.length) {
+          if (p.blocked === a.stateSeq) {
+            log.emit(ref, { type: 'stuck' });
+            p.blocked = -a.stateSeq;
+          } else if (p.blocked !== -a.stateSeq) p.blocked = a.stateSeq;
+        } else p.blocked = undefined;
+        if (p.working && ['done', 'idle'].includes(a.status) && !p.requests.length && a.stateSeq > p.seq) {
+          if (p.reply > p.baseline || p.settling === a.stateSeq) {
+            log.endTurn(ref, log.turnInput(ref));
+            p.working = false;
+            p.baseline = p.reply;
+            p.seq = a.stateSeq;
+          } else p.settling = a.stateSeq;
+        }
+      }
+    }
+    return { runtime, log, commit, tracked };
+  }
   return fake;
 }
 export type FakeRuntimes = ReturnType<typeof fakeRuntimes>;
+
+export const fakeCaller = async ({ env, ref }: import('../machines/command-agent.ts').Locator) => {
+  const agent = ref ?? env.FAKE_AGENT;
+  return agent ? { agent } : { reason: 'no agent runs this command' };
+};

@@ -27,7 +27,7 @@ import { Workspaces } from '../capabilities/workspaces.ts';
 import { workspacesOfState } from '../server/migration.ts';
 import { ApiRunRecords } from '../topics/api-run-records.ts';
 import { AgentSpecs } from '../capabilities/agent-spec.ts';
-import { PolledRuntimes } from '../machines/polled-runtime.ts';
+import { FakeAgentRuntime } from './fake-agent-runtime.ts';
 import { Sessions } from '../sessions/sessions.ts';
 import { Asks } from '../asks/asks.ts';
 import { AgentSchedules } from '../schedules/agent-schedules.ts';
@@ -39,7 +39,7 @@ import { fakeRuntimeConfig, fakeRuntimes } from './fake-runtime.ts';
 import { machineRuntime } from '../machines/machine-runtime.ts';
 import type { FakeHost, FakeRuntimes } from './fake-runtime.ts';
 import type { RuntimeMethods } from '../machines/runtime-client.ts';
-import type { AgentRequest, AgentState, ListedAgent } from '../machines/runtime.ts';
+import type { AgentRequest, AgentState, ListedAgent } from '../runtimes/herdr/terminal.ts';
 import { fakeHerdrProgram } from '../runtimes/herdr/fake-herdr-program.ts';
 import type { App, Binding } from '../feishu/contracts.ts';
 import type { Machine } from '../machines/contracts.ts';
@@ -282,13 +282,6 @@ const gitEnv = {
 };
 export const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', args, { cwd, env: gitEnv, encoding: 'utf8' }).trim();
-// The fake client of a machine whose runtime is one of rt (see fakeRuntimes): Clients.call as the control plane's runtime calls use it
-// (see machine-runtime.ts), with the timeoutMs that the caller asked for, if any.
-export const runtimeCall = (rt: FakeRuntimes) =>
-  ((m: Machine, method: keyof RuntimeMethods, params: object, options?: { timeoutMs?: number }) => {
-    const answer = rt.client(m.id)[method] as (params: object) => Promise<unknown>;
-    return answer({ ...params, timeoutMs: options?.timeoutMs });
-  }) as Call;
 // An agent of a runtime's list, as a test sets it up: ref, with the fields given.
 export const listed = (ref: string, fields: Partial<ListedAgent> = {}): ListedAgent => ({
   ref,
@@ -301,9 +294,9 @@ export const listed = (ref: string, fields: Partial<ListedAgent> = {}): ListedAg
 });
 export const cotPath = '/open-apis/im/v1/message_cot';
 // The binding's machine m is machine-b; machines are further machines of the store. The topics run on the session layer of the fixture
-// (f.sessions), over the polled runtime (f.runtimes) of the runtimes of the machines, which it reaches through fake clients, f.rt (see
-// fakeRuntimes), whose own fields are the runtime of m; f.poll() hands their lists to the polled runtime, as the poll of the control plane
-// does, and f.settle() waits until all that follows is done. f.api records the Feishu OpenAPI requests of the topics, the COT calls: a COT
+// (f.sessions), over the machine event source (f.runtimes) of the runtimes of the machines, which it reaches through fake clients, f.rt (see
+// fakeRuntimes), whose own fields are the runtime of m; f.commit() commits events at the source.
+// f.settle() waits until all that follows is done. f.api records the Feishu OpenAPI requests of the topics, the COT calls: a COT
 // is created as c<n> in message om_cot_<n>. With cot false Feishu refuses every request, like for an app without the scope. restart()
 // builds the store, the session layer and the topics again over the same records, with the same fakes, as after a Bridge restart. now,
 // when given, is the clock of the topics and the session layer.
@@ -316,9 +309,9 @@ export const cotPath = '/open-apis/im/v1/message_cot';
 // The operations of the client that prepare a topic (see ClientApi in link.ts) are faked on whichever machine, and fail like its runtime
 // when the machine is down (see FakeHost). f.prepared records prepareWorkspace as [machine id, params, timeoutMs], and its dir is the adopted
 // directory, else /ws/<project id> for a shared project and /ws/<project id>/<topic id> for an isolated one; f.dropped records
-// removeWorkspace the same way, and f.launched prepareLaunch as [machine id, params], which answers with the model and permission mode
+// removeWorkspace the same way, and f.launched launchArgs as [machine id, params], which answers with the model and permission mode
 // as flags of the agent, and resumes a session to resume that f.fake.sessions holds, as the client resumes one that it finds on its
-// machine (see prepareLaunch in launch.ts). f.fail.prepare, .remove and .launch, when set, make that operation reject with it; f.fail.kept is what
+// machine (see launchArgs in launch.ts). f.fail.prepare, .remove and .launch, when set, make that operation reject with it; f.fail.kept is what
 // removeWorkspace reports as branchKept. f.fake.removing, when set, is waited for before removeWorkspace answers, as for a machine that is
 // slow to answer. f.workspaces() are the directories of the workspaces that are on the machines now, as [machine id, dir]: a prepared one
 // is there, and a removed one is gone once its removal answers. f.model answers askModel from its prompt, by default a PROJECT=NONE line when the prompt asks
@@ -422,7 +415,8 @@ export function topicFixture({ binding, config, project, machine, machines = [],
   const onMachines = new Set<string>();
   const workspaceDir = (project: { id: string; workMode: string }, topicId: string) =>
     `/ws/${project.id}${project.workMode === 'isolated' ? '/' + topicId : ''}`;
-  const clock = now ?? Date.now;
+  let elapsed = 0;
+  const clock = () => (now ?? Date.now)() + elapsed;
   const first = new Store(dir);
   first.data.machines = [m, ...machines];
   first.data.projects = [{ ...routeProject, ...project }];
@@ -437,7 +431,7 @@ export function topicFixture({ binding, config, project, machine, machines = [],
     if (down) throw down instanceof Error ? down : Error(down);
   };
   // The operations of the clients of the machines that prepare and launch agents and keep their files (see ClientApi in link.ts), which
-  // the capability layer and the polled runtime call.
+  // the capability layer and the machine event source call.
   const ops = {
     machine: (id: string) => {
       const x = current.store.data.machines.find((y) => y.id === id);
@@ -469,7 +463,7 @@ export function topicFixture({ binding, config, project, machine, machines = [],
       onMachines.delete(`${m.id} ${workspaceDir(params.project, params.topicId)}`);
       return { branchKept: Boolean(fake.fail.kept) };
     }) as ClientOps['removeWorkspace'],
-    prepareLaunch: (async (m, params) => {
+    launchArgs: (async (m, params) => {
       launched.push([m.id, params]);
       await null;
       reach(m);
@@ -504,7 +498,10 @@ export function topicFixture({ binding, config, project, machine, machines = [],
         ],
         resumed,
       };
-    }) as ClientOps['prepareLaunch'],
+    }) as (
+      m: Machine,
+      params: import('../runtimes/herdr/launch.ts').LaunchOptions,
+    ) => Promise<{ args: string[]; resumed: boolean }>,
   };
   const files = {
     storeFile: (async (m, cwd, dir, name, body) => {
@@ -518,7 +515,8 @@ export function topicFixture({ binding, config, project, machine, machines = [],
       await null;
     }) as MachineFiles['removeDirectory'],
   };
-  const runtime = machineRuntime(runtimeCall(rt));
+  const runtime = rt;
+  rt.launch = (id, params) => ops.launchArgs(ops.machine(id), params);
   // Every reply, in a thread or in the main flow of the chat (quote and send, which f.quotes and f.posted record), resolves to the next
   // message id om_bot_<n>.
   const deps: Omit<DepsOf<typeof Topics>, 'tasks' | 'sessions' | 'agentSpecs' | 'workspaces'> = {
@@ -527,7 +525,7 @@ export function topicFixture({ binding, config, project, machine, machines = [],
     // What the resident opens a context with: what waits on the owner among the topics of the fixture (see waitingOf).
     waiting: () => waitingOf({ store: current.store, topics: current.topics }).view(),
     files,
-    agents: new MachineAgents(runtime),
+    agents: new MachineAgents(runtime, (m) => m.enabled),
     machine: ops.machine,
     // A machine whose runtime is down with the error of a client that is offline has no client connected (see Clients.online).
     online: (m) => {
@@ -657,7 +655,7 @@ export function topicFixture({ binding, config, project, machine, machines = [],
     },
     now: clock,
   });
-  // The control plane over the records of the fixture's state directory: the store, the polled runtime over the fake runtimes, the session
+  // The control plane over the records of the fixture's state directory: the store, the machine event source over the fake runtimes, the session
   // layer on it, the capability layer over the fake operations, and the topics. build() makes them again over the same records, as a
   // restart of the control plane does.
   const database = path.join(dir, 'tasks.db');
@@ -676,13 +674,7 @@ export function topicFixture({ binding, config, project, machine, machines = [],
     };
   };
   const build = (store: Store) => {
-    const runtimes = new PolledRuntimes({
-      runtime,
-      prepareLaunch: ops.prepareLaunch,
-      machine: ops.machine,
-      database,
-      now: clock,
-    });
+    const runtimes = rt;
     const sessions = new Sessions({ runtime: (machine) => runtimes.of(machine), database, now: clock });
     limitSends(sessions);
     // A database without the record of the workspaces gets it filled from what the plugins hold, as server.ts fills it: a test that takes
@@ -754,20 +746,28 @@ export function topicFixture({ binding, config, project, machine, machines = [],
     deps,
     b,
     send,
-    // The agent ref as the fake runtime lists it, which a test changes before poll.
+    // The agent ref as the fake runtime lists it, which a test changes before commit.
     agentOf,
     workspaces: () => [...onMachines].map((x) => x.split(' ')),
     // How many times input inputId was sent to the session layer, to any session.
     sendsOf: (inputId: string) => sends.filter(([, id]) => id === inputId).length,
     // Waits until the topics, the sessions and the runtime have done all that follows from what happened so far.
     settle: () => current.topics.settled(),
-    // Hands the lists of the fake runtimes to the polled runtime, as the poll of the control plane does, and settles.
-    async poll() {
-      for (const x of current.store.data.machines) await current.runtimes.observe(x, (rt.hosts[x.id] ?? rt).agents);
+    // Commits the changes at each source and waits for the event consumers.
+    async commit() {
+      for (const x of current.store.data.machines) await current.runtimes.commit(x, (rt.hosts[x.id] ?? rt).agents);
       await current.topics.settled();
     },
     // The 10-second tick of the control plane: the sessions and the topics.
+    async waitForNotice() {
+      elapsed += 30000;
+      await current.sessions.tick();
+      await current.topics.settled();
+    },
     async tick() {
+      for (const x of current.store.data.machines)
+        if (!(rt.hosts[x.id] ?? rt).down && current.sessions.paused(x.id))
+          current.sessions.reconnect(x.id, rt.log(x.id).head(), () => {});
       await current.sessions.tick();
       await current.topics.tick();
       await current.topics.settled();
@@ -825,7 +825,7 @@ export function topicFixture({ binding, config, project, machine, machines = [],
     store: Store;
     topics: Topics;
     sessions: Sessions;
-    runtimes: PolledRuntimes;
+    runtimes: FakeRuntimes;
     agentSpecs: AgentSpecs;
     workspaceRecord: Workspaces;
     config: AgentConfig;
@@ -849,7 +849,7 @@ export const cotLog = (f: { api: ApiRequest[] }) =>
   );
 export const later = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 // The params of a start of an agent of topic t of the fixture's binding with its default configuration, in directory cwd, as the fake
-// runtime records them without the name, which the polled runtime gives each process (see starts).
+// runtime records them without the name, which the machine event source gives each process (see starts).
 export const startOf = (t: Topic, cwd = '~/work', command = ['--permission-mode', 'default']) => ({
   kind: 'claude',
   cwd,
@@ -967,7 +967,7 @@ export async function requestTopic(...requests: AgentRequest[]) {
     async waitOn(ids = f.rt.requests['a1'].map((r) => r.id), fields: Partial<ListedAgent> = {}) {
       const agent = f.agentOf('a1');
       Object.assign(agent, { requestIds: ids, stateSeq: agent.stateSeq + 1, ...fields });
-      await f.poll();
+      await f.commit();
     },
     cards: () => f.replies.filter((r) => r[3].card.header).map((r) => r[3].card),
     records: () => new Store(f.dir).data.topics[0].cards,
@@ -1073,6 +1073,7 @@ export async function adoptFixture(binding?: Partial<Binding>) {
 export function refOf(f: TopicFixture, t: Topic) {
   for (const x of f.store.data.machines) {
     for (const agent of (f.rt.hosts[x.id] ?? f.rt).agents ?? []) {
+      if (!f.rt.owns(x.id, agent.ref)) continue;
       const held = f.sessions.caller(x.id, agent.ref);
       if ('session' in held && held.session === t.session) return agent.ref;
     }
@@ -1091,7 +1092,7 @@ export function commandsOf(
   for (const module of modules) module.register(commands);
   f.topics.register(commands);
   f.asks?.register(commands);
-  return commands;
+  return fixtureCommands(commands, sessions);
 }
 // The AgentHistory of fixture f (see norn task agents and history): it lists the agents of the fake runtime, the runs of automation tasks are
 // those of f.schedules and the background asks those of f.asks (none without them), every machine that the runtime reaches is online, and
@@ -1117,7 +1118,8 @@ export function agentHistoryOf(
       transcriptOf: async (id) => f.asks?.transcriptOf(id),
     },
     sessions: { caller: (machine, ref) => f.sessions.caller(machine, ref) },
-    agentsOf: () => f.rt.agents,
+    agentsOf: (m) =>
+      (f.rt.hosts[m.id]?.agents ?? f.rt.agents).map((a) => f.rt.info({ ...a, claimed: f.rt.owns(m.id, a.ref) })),
     online: f.deps.online,
     readTranscript: async () => {
       throw Error('no transcript in this test');
@@ -1244,7 +1246,7 @@ export const at = (iso: string) => Date.parse(iso);
 // Schedules over the topics of a topic fixture (see topicFixture), with the clock of both at f.clock.now, which f.at(iso) sets, and their
 // runs on the session layer of the fixture. f.posted records every message the bot posts into a chat outside a thread as [app id, chat id,
 // content], which resolves to the next om_post_<n>; with f.postFails set it rejects with that error instead.
-// f.poll() hands the runtime's lists to the polled runtime, as the control plane's poll does, and waits until the sessions, the topics and
+// f.commit() commits pending events and waits until the sessions, the topics and
 // the schedules have taken what follows; f.tick() is the 10-second tick of them. f.restartRuns() stops the schedules, the topics and the
 // session layer and builds them again over the same records, as a restart of the control plane does. f.schedules is the latest that was
 // built.
@@ -1303,8 +1305,8 @@ export function scheduleFixture(options: TopicOptions = {}) {
       clock.now = at(iso);
     },
     settle,
-    async poll() {
-      for (const x of f.store.data.machines) await f.runtimes.observe(x, (f.rt.hosts[x.id] ?? f.rt).agents);
+    async commit() {
+      for (const x of f.store.data.machines) await f.runtimes.commit(x, (f.rt.hosts[x.id] ?? f.rt).agents);
       await settle();
     },
     async tick() {
@@ -1387,7 +1389,17 @@ export async function fakeClient(
     let s = '';
     for await (const c of req) s += c;
     const body = JSON.parse(s);
-    requests.push([req.method, req.url, req.headers['content-type'], body]);
+    if (req.url?.startsWith('/schedules/')) {
+      const locator = JSON.parse(Buffer.from(String(req.headers['x-norn-locator']), 'base64').toString());
+      assert.ok(!('agent' in body));
+      const agent = locator.ref ?? locator.env.FAKE_AGENT;
+      if (!agent) {
+        res.writeHead(400);
+        res.end(JSON.stringify({ error: 'no agent runs this command' }));
+        return;
+      }
+      requests.push([req.method, req.url, req.headers['content-type'], { ...body, agent }]);
+    } else requests.push([req.method, req.url, req.headers['content-type'], body]);
     const [code, data] = await answer(req.url!.replace(/^\/(schedules|skills)\//, ''), body);
     res.writeHead(code, { 'content-type': 'application/json' });
     res.end(JSON.stringify(data));
@@ -1678,7 +1690,7 @@ export const emptySession = { agents: [], panes: [], tabs: [], workspaces: [] };
 // f.again(request) are the two requests as norn task sends them from A's agent; f.asked() resolves to the topic that the latest request
 // opened, once its start went through; f.naming records what routing asked the model since.
 // A request without a chat is a background ask (see asks/asks.ts), on the session layer of the fixture: f.asks is the latest that was
-// built. f.poll() hands the runtime's lists to the polled runtime and waits until the sessions, the topics and the asks have taken what
+// built. f.commit() commits pending events and waits until the sessions, the topics and the asks have taken what
 // follows; f.tick() is the 10-second tick of them; f.restartAsks(between) stops them and builds them again over the same records, as a
 // restart of the control plane does, running between before they start; f.later(ms) moves the clock of the topics, the sessions and the
 // asks on by ms.
@@ -1740,7 +1752,7 @@ export async function askFixture() {
   const restart = f.restart;
   // The agent of the asking topic ends the turn of its first message.
   f.endTurn('a1');
-  await f.poll();
+  await f.commit();
   f.rt.calls.length = 0;
   f.naming.length = 0;
   // What the asking topic sent to Feishu until now, its first message marked and its turn's COT done, is not what a test looks at.
@@ -1751,8 +1763,8 @@ export async function askFixture() {
     posted,
     post,
     settle,
-    async poll() {
-      for (const x of f.store.data.machines) await f.runtimes.observe(x, (f.rt.hosts[x.id] ?? f.rt).agents);
+    async commit() {
+      for (const x of f.store.data.machines) await f.runtimes.commit(x, (f.rt.hosts[x.id] ?? f.rt).agents);
       await settle();
     },
     async tick() {
@@ -1849,23 +1861,34 @@ export async function adoptedSession(
   { machine, topic, agent }: { machine: Machine; topic: string; agent: AgentState },
 ) {
   const database = path.join(state, 'tasks.db');
-  const runtime = {
-    claim: async () => {},
-    list: async () => [{ ...agent, labels: [] }],
-  } as unknown as ConstructorParameters<typeof PolledRuntimes>[0]['runtime'];
-  const runtimes = new PolledRuntimes({
-    runtime,
-    prepareLaunch: async () => {
-      throw Error('an adopted topic launches no agent');
-    },
-    machine: () => machine,
-    database,
-  });
-  const sessions = new Sessions({ runtime: (id) => runtimes.of(id), database });
+  const runtime = new FakeAgentRuntime();
+  runtime.attach = async (ref) => ({ process: ref });
+  const sessions = new Sessions({ runtime: () => runtime, database });
   await sessions.open(
     { title: 't', labels: topicLabels(topic), agent: { machine: machine.id, adopt: agent.ref } },
     { id: topic, consumers: [{ consumer: { external: topicConsumer(topic) }, types: allEventTypes }] },
   );
   await sessions.settled();
   await sessions.stop();
+}
+
+// A simulated local socket turns the test's terminal selector into a separate machine identity.
+export function fixtureCommands(
+  commands: Commands,
+  sessions: { caller: (machine: string, process: string) => unknown },
+) {
+  const run = commands.run.bind(commands);
+  commands.run = async (m, kind, op, request) => {
+    if (!request || typeof request !== 'object' || !('agent' in request)) return run(m, kind, op, request);
+    const { agent, ...body } = request;
+    if (typeof agent !== 'string' || !agent) return run(m, kind, op, body);
+    let managed = false;
+    try {
+      managed = 'session' in (sessions.caller(m.id, agent) as object);
+    } catch (e) {
+      if (!e.message.includes('失效')) throw e;
+    }
+    return run(m, kind, op, body, managed ? { process: agent } : { agent });
+  };
+  return commands;
 }

@@ -1,3 +1,4 @@
+import { fixtureCommands } from '../testing/fixtures.ts';
 import test from 'node:test';
 import { Commands } from './commands.ts';
 import { assert } from '../testing/fixtures.ts';
@@ -13,13 +14,18 @@ const sessions = {
   caller: (machineId: string, ref: string) =>
     machineId === 'm' && ref === 'a1'
       ? { session: 's1', labels: { plugin: 'topics', topic: 't1' } }
-      : { agent: { machine: machineId, ref } },
+      : (() => {
+          throw Error('Agent 进程已失效');
+        })(),
 };
 
 // A registry with one command of each need, each answering with the caller it was given.
 function registry() {
-  const commands = new Commands({ sessions });
-  const answer = (caller: Caller) => ({ agent: caller.agent ?? null, session: caller.session ?? null });
+  const commands = fixtureCommands(new Commands({ sessions }), sessions);
+  const answer = (caller: Caller) => ({
+    agent: caller.agent ?? caller.process ?? null,
+    session: caller.session ?? null,
+  });
   commands.register('tasks', 'end', { needs: 'session', words: 'norn task', run: answer });
   commands.register('tasks', 'bind', { needs: 'agent', words: 'norn task', run: answer });
   commands.register('reports', 'end', { needs: 'session', words: 'norn report', run: answer });
@@ -76,13 +82,13 @@ test('a command that needs nothing runs without the reference of an agent, also 
 });
 
 test('a guard that a plugin adds to a command refuses it with the guard’s text before the command runs; a guard that finds nothing to refuse lets it run', async () => {
-  const commands = new Commands({ sessions });
+  const commands = fixtureCommands(new Commands({ sessions }), sessions);
   const ran: string[] = [];
   commands.register('messages', 'send', {
     needs: 'session',
     words: 'norn message',
     run: (caller) => {
-      ran.push(caller.agent!);
+      ran.push(caller.process!);
       return { sent: true };
     },
   });
@@ -95,12 +101,12 @@ test('a guard that a plugin adds to a command refuses it with the guard’s text
   );
   assert.deepEqual(ran, []);
 
-  const open = new Commands({ sessions });
+  const open = fixtureCommands(new Commands({ sessions }), sessions);
   open.register('messages', 'send', {
     needs: 'session',
     words: 'norn message',
     run: (caller) => {
-      ran.push(caller.agent!);
+      ran.push(caller.process!);
       return { sent: true };
     },
   });

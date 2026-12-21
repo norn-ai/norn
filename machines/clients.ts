@@ -34,6 +34,8 @@ type Options = {
   allowedHost?: (req: IncomingMessage) => boolean;
   release?: () => Release | null;
   methods?: Asked;
+  initialize?: (id: string) => boolean;
+  left?: (id: string) => void;
   joined?: (m: Machine) => void;
   heartbeatMs?: number;
   helloMs?: number;
@@ -42,6 +44,7 @@ type Options = {
 };
 // The client of a machine that is in, on WebSocket ws.
 type Live = {
+  generation: string;
   ws: WebSocket;
   peer: Peer<ClientApi>;
   name: string;
@@ -85,6 +88,8 @@ export class Clients {
   declare allowedHost: NonNullable<Options['allowedHost']>;
   declare release: NonNullable<Options['release']>;
   declare methods: Asked;
+  declare initialize: NonNullable<Options['initialize']>;
+  declare left: NonNullable<Options['left']>;
   declare joined: NonNullable<Options['joined']>;
   declare heartbeatMs: number;
   declare helloMs: number;
@@ -108,6 +113,8 @@ export class Clients {
       allowedHost = () => true,
       release = () => null,
       methods = {},
+      initialize = () => false,
+      left = () => {},
       joined = () => {},
       heartbeatMs = 15000,
       helloMs = 10000,
@@ -115,7 +122,19 @@ export class Clients {
       now = Date.now,
     }: Options = {},
   ) {
-    Object.assign(this, { store, allowedHost, release, methods, joined, heartbeatMs, helloMs, graceMs, now });
+    Object.assign(this, {
+      store,
+      allowedHost,
+      release,
+      methods,
+      initialize,
+      left,
+      joined,
+      heartbeatMs,
+      helloMs,
+      graceMs,
+      now,
+    });
     this.startedAt = now();
     this.lostAt = new Map();
     this.live = new Map();
@@ -125,7 +144,7 @@ export class Clients {
     this.timer = setInterval(() => {
       for (const c of this.live.values())
         c.peer.call('ping', {}, { timeoutMs: heartbeatMs }).catch((e) => {
-          if (e.timedOut) c.ws.terminate();
+          if (e.timedOut && this.idOn(c.ws) !== undefined) c.ws.terminate();
         });
     }, heartbeatMs);
   }
@@ -155,9 +174,17 @@ export class Clients {
   ): Promise<ClientApi[K]['result']> {
     const c = this.live.get(m.id);
     if (!c) return Promise.reject(offline(m));
-    return c.peer.call(method, { ...params, timeoutMs }, { timeoutMs: timeoutMs + this.graceMs }).catch((e) => {
-      throw e.code === 'timed_out' ? Object.assign(e, { timedOut: true }) : e;
-    });
+    return c.peer
+      .call(method, { ...params, timeoutMs }, { timeoutMs: timeoutMs + this.graceMs })
+      .then((result) => {
+        if (this.live.get(m.id) !== c) throw offline(m);
+        return result;
+      })
+      .catch((e) => {
+        if (this.live.get(m.id) !== c)
+          throw Object.assign(Error('连接已断开'), { code: 'disconnected', superseded: this.live.has(m.id) });
+        throw e.code === 'timed_out' ? Object.assign(e, { timedOut: true }) : e;
+      });
   }
   online(id: string) {
     return this.live.has(id);
@@ -242,6 +269,7 @@ export class Clients {
         this.store.log('机器连接', this.live.get(id)!.name + ' 的客户端已断开');
         this.live.delete(id);
         this.lostAt.set(id, this.now());
+        this.left(id);
       });
     });
   }
@@ -276,6 +304,7 @@ export class Clients {
     }
     const old = this.live.get(m.id),
       c: Live = {
+        generation: crypto.randomUUID(),
         ws,
         peer,
         name: m.name,
@@ -309,7 +338,13 @@ export class Clients {
       if (others.length) this.store.log('所有者通道', overlap([m, ...others]), 'error');
     }
     this.joined(m);
-    return { machine: { id: m.id, name: m.name }, heartbeatMs: this.heartbeatMs, release: this.release() };
+    return {
+      create: this.initialize(m.id),
+      generation: c.generation,
+      machine: { id: m.id, name: m.name },
+      heartbeatMs: this.heartbeatMs,
+      release: this.release(),
+    };
   }
   // The id of the machine whose client is in on ws, if any.
   idOn(ws: WebSocket) {
@@ -325,7 +360,14 @@ export class Clients {
   }
   // Ends the connection of the client of machine id with code and reason; the client dials again, except after replaced (see client.ts).
   drop(id: string, reason: string, code = closeCodes.token) {
-    this.live.get(id)?.ws.close(code, reason);
+    const c = this.live.get(id);
+    if (c) {
+      this.store.log('机器连接', c.name + ' 的客户端已断开');
+      this.live.delete(id);
+      this.lostAt.set(id, this.now());
+      this.left(id);
+      c.ws.close(code, reason);
+    }
   }
   // Drops the client of a machine that is being removed.
   remove(id: string) {

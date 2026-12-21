@@ -623,7 +623,16 @@ export class ResidentSessions {
       return this.#topics.cot.waiting(t, true);
     }
     const b = this.#store.data.bindings.find((x) => x.id === t.bindingId);
-    if (b) await this.#tellDown(b, t, reason === 'start_failed' ? residentStartFailed : residentOffline);
+    if (b)
+      await this.#tellDown(
+        b,
+        t,
+        reason === 'start_failed'
+          ? residentStartFailed
+          : reason === 'runtime_unreachable'
+            ? '它所在机器的运行时暂时不可用'
+            : residentOffline,
+      );
   }
 
   // The session of the resident of topic t closed: the topic ends, and the next content opens a new one.

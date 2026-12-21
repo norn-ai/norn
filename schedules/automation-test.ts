@@ -12,13 +12,13 @@ import { Platforms } from '../feishu/platform.ts';
 import { ReceivedMessages } from '../feishu/received-messages.ts';
 import { format, usage } from './schedule-command.ts';
 import { Schedules } from './schedules.ts';
-import { PolledRuntimes } from '../machines/polled-runtime.ts';
+import { FakeAgentRuntime } from '../testing/fake-agent-runtime.ts';
 import { Sessions } from '../sessions/sessions.ts';
 import { AgentSpecs } from '../capabilities/agent-spec.ts';
 import { Workspaces } from '../capabilities/workspaces.ts';
 import type { ConsoleState } from '../server/console-state.ts';
 import type { MachineRuntime } from '../machines/machine-runtime.ts';
-import type { AgentReply, ListedAgent } from '../machines/runtime.ts';
+import type { AgentReply, ListedAgent } from '../runtimes/herdr/terminal.ts';
 import type { App, Binding } from '../feishu/contracts.ts';
 import type { Machine } from '../machines/contracts.ts';
 import type { TriggerMessage } from './contracts.ts';
@@ -87,67 +87,15 @@ function setup(name: string) {
   store.save();
 
   let nowMs = Date.parse('2026-12-07T02:00:00Z');
-  let nextAgent = 0;
-  const agents = new Map<string, ListedAgent>();
-  const replies = new Map<string, AgentReply[]>();
   const prompts: string[] = [];
   const posted: { chatId: string; card: object }[] = [];
-  const runtime: MachineRuntime = {
-    list: async () => [...agents.values()],
-    start: async (_m, params) => {
-      const ref = `a${++nextAgent}`;
-      const agent: ListedAgent = {
-        ref,
-        kind: params.kind,
-        name: params.name,
-        cwd: params.cwd,
-        status: 'idle',
-        claimed: false,
-        stateSeq: 1,
-        replySeq: 0,
-        requestIds: [],
-        labels: [],
-      };
-      agents.set(ref, agent);
-      replies.set(ref, []);
-      return ref;
-    },
-    prompt: async (_m, ref, text) => {
-      prompts.push(text);
-      const a = agents.get(ref)!;
-      a.status = 'working';
-      a.stateSeq += 1;
-      return { ...a };
-    },
-    replies: async (_m, ref, afterSeq = 0) => (replies.get(ref) ?? []).filter((r) => r.seq > afterSeq),
-    toolCalls: async () => [],
-    requests: async () => [],
-    answer: async () => {},
-    interrupt: async () => {},
-    claim: async (_m, ref) => {
-      const a = agents.get(ref)!;
-      a.claimed = true;
-    },
-    release: async (_m, ref) => {
-      const a = agents.get(ref);
-      if (a) a.claimed = false;
-    },
-    close: async (_m, ref) => {
-      agents.delete(ref);
-    },
+  const runtime = new FakeAgentRuntime('a');
+  const finishAgent = (ref: string, text: string) => runtime.endTurn(ref, runtime.turnInput(ref), text);
+  const deliver = runtime.deliver.bind(runtime);
+  runtime.deliver = async (...args) => {
+    prompts.push(args[1].text);
+    return deliver(...args);
   };
-  const finishAgent = (ref: string, text: string) => {
-    const a = agents.get(ref)!;
-    a.status = 'done';
-    a.stateSeq += 1;
-    a.replySeq = (a.replySeq ?? 0) + 1;
-    replies.get(ref)!.push({ seq: a.replySeq, text, truncated: false });
-  };
-
-  // The schedules over store s and their runs on the session layer, as the control plane builds them (see server.ts): the polled runtime over
-  // the fake runtime, the sessions on it and the agent specs, with their records in tasks.db of the test's directory, all started; build
-  // again over the same files, after stopping the ones before, is a restart of the control plane. poll() hands the list of the fake runtime
-  // to the polled runtime, as the control plane's poll does, and waits until the sessions and the schedules have taken what follows.
   const database = path.join(dir, 'tasks.db');
   function build(s: Store) {
     const machineOf = (id: string) => {
@@ -156,14 +104,7 @@ function setup(name: string) {
       return found;
     };
     const now = () => nowMs;
-    const runtimes = new PolledRuntimes({
-      runtime,
-      prepareLaunch: async () => ({ args: [], resumed: false }),
-      machine: machineOf,
-      database,
-      now,
-    });
-    const sessions = new Sessions({ runtime: (id) => runtimes.of(id), database, now });
+    const sessions = new Sessions({ runtime: () => runtime, database, now });
     const workspaces = new Workspaces(database);
     const agentSpecs = new AgentSpecs({
       workspaces,
@@ -215,8 +156,8 @@ function setup(name: string) {
       schedules,
       sessions,
       settle: () => schedules.settled(),
-      async poll() {
-        await runtimes.observe(machine, await runtime.list(machine));
+      async commit() {
+        await sessions.settled();
         await schedules.settled();
       },
       stop,
@@ -238,7 +179,7 @@ function setup(name: string) {
     schedules: built.schedules,
     sessions: built.sessions,
     settle: built.settle,
-    poll: built.poll,
+    commit: built.commit,
     stop: built.stop,
     build,
     advance: (ms: number) => {
@@ -295,7 +236,7 @@ test('a message-triggered task runs on a bot message with message metadata attac
   // The agent of the run, a1, reports the job done with norn task end (see Sessions.end), and its turn ends.
   await f.sessions.end(f.store.data.schedules[0].active!.session!, { achieved: true, summary: '已核查，无需通知' });
   f.finishAgent('a1', '已核查，无需通知');
-  await f.poll();
+  await f.commit();
   assert.equal(f.schedules.runs(s.id)[0].outcome, 'done');
 
   // Re-delivering the same messageId must be ignored.
@@ -363,7 +304,7 @@ test('messages arriving during an active run are queued, survive a restart, and 
 
   // Run 1, whose agent is a1, ends on the restarted instance: the messages that wait merge into run 2.
   f.finishAgent('a1', '第一轮完成');
-  await restarted.poll();
+  await restarted.commit();
 
   assert.equal(f.prompts.length, 2);
   assert.match(f.prompts[1], /om_2/);

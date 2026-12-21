@@ -16,7 +16,7 @@ import {
   until,
   removeDir,
 } from '../testing/fixtures.ts';
-test('the agent network with a real Bridge and the real clients of two machines: a forward goes from the Herdr of machine-b to that of machine-a, the listing holds the agents that the runtime of each machine lists, a notice for a machine whose client is not in is kept across a restart of Bridge and delivered after the first poll once it is back, and a renamed machine registers its relay under the new name; a name that another machine has is refused', async () => {
+test('the agent network with a real Bridge and the real clients of two machines: a forward goes from the Herdr of machine-b to that of machine-a, the listing holds the agents that the runtime of each machine lists, a notice for a machine whose client is not in is kept across a restart of Bridge and delivered once the client reconnects, and a renamed machine registers its relay under the new name; a name that another machine has is refused', async () => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-network-'))),
     state = path.join(dir, 'state'),
     port = await freePort();
@@ -79,7 +79,10 @@ test('the agent network with a real Bridge and the real clients of two machines:
       id: 1,
       response: { id: 'r', result: { type: 'ok' } },
     });
-    assert.deepEqual(machineA.herdr.requests, [{ id: 'r', method: 'agent.get', params: {} }]);
+    assert.deepEqual(
+      machineA.herdr.requests.filter((r) => r.method !== 'agent.events.info'),
+      [{ id: 'r', method: 'agent.get', params: {} }],
+    );
     const listed = await until(async () => {
       machineB.herdr.send({ type: 'list_agents', id: 2 });
       const reply = await until(() => machineB.herdr.replies.find((r) => r.id === 2), 'the listing');
@@ -105,10 +108,14 @@ test('the agent network with a real Bridge and the real clients of two machines:
     await server.stop();
     server = await bridgeServer(state, port, { BRIDGE_URL: '' });
     clients[1] = machineB.start();
-    await until(() => machineB.herdr.requests.length, 'the kept notice is delivered');
-    assert.deepEqual(machineB.herdr.requests, [
-      { id: 'relay:notice', method: 'agent.deliver_call_notice', params: notice },
-    ]);
+    await until(
+      () => machineB.herdr.requests.some((r) => r.method === 'agent.deliver_call_notice'),
+      'the kept notice is delivered',
+    );
+    assert.deepEqual(
+      machineB.herdr.requests.filter((r) => r.method !== 'agent.events.info'),
+      [{ id: 'relay:notice', method: 'agent.deliver_call_notice', params: notice }],
+    );
     await until(
       () => JSON.parse(fs.readFileSync(path.join(state, 'state.json'), 'utf8')).notices.length === 0,
       'the delivered notice is gone from the state file',

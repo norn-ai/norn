@@ -1,9 +1,10 @@
+import { fakeRuntimes } from '../testing/fake-runtime.ts';
 import test from 'node:test';
 import { Store } from '../server/storage.ts';
 import { nameOf } from '../feishu/adoption.ts';
 import { topicLabels } from './topics.ts';
 import type { FakeRuntimes } from '../testing/fake-runtime.ts';
-import type { ListedAgent } from '../machines/runtime.ts';
+import type { ListedAgent } from '../runtimes/herdr/terminal.ts';
 import type { Topic } from './contracts.ts';
 import {
   adoptFixture,
@@ -71,7 +72,7 @@ const pickerCard = (render: number, notice?: string) =>
 const introLines = [
   '话题里的消息会发给这个 Agent，它的回复会转到这里。发送 /release 结束接管，Agent 会继续在终端里运行。',
 ];
-// The adoption fixture, whose unreachable machine lists no agents, as f.says and f.poll read the agents of every machine.
+// The adoption fixture, whose unreachable machine lists no agents, as f.says and f.commit read the agents of every machine.
 async function adopting(binding?: Parameters<typeof adoptFixture>[0]) {
   const f = await adoptFixture(binding);
   f.rt.hosts.m2.agents = [];
@@ -107,16 +108,17 @@ async function readopt(
   return adoptTopic(f, newRoot, choice);
 }
 test('an agent is named by its first label, the most specific name that people gave where it runs, else its reference; agents that would share a name are told apart by their references', () => {
-  const x = listed('w1:p1', { kind: 'claude', labels: ['示例重构', '客户端'] });
+  const info = (...a: Parameters<typeof listed>) => fakeRuntimes().info(listed(...a));
+  const x = info('w1:p1', { kind: 'claude', labels: ['示例重构', '客户端'] });
   assert.equal(nameOf([x], x), '示例重构');
   assert.equal(nameOf([{ ...x, labels: ['客户端'] }], { ...x, labels: ['客户端'] }), '客户端');
-  assert.equal(nameOf([listed('w1:p1')], listed('w1:p1')), 'w1:p1');
-  const long = listed('w1:p1', { labels: ['很'.repeat(50)] });
+  assert.equal(nameOf([info('w1:p1')], info('w1:p1')), 'w1:p1');
+  const long = info('w1:p1', { labels: ['很'.repeat(50)] });
   assert.equal(nameOf([long], long), '很'.repeat(39) + '…');
   // Two agents under the same name; one with a name of its own keeps it.
-  const a = listed('w1:p1', { labels: ['重构', '客户端'] }),
-    b = listed('w1:p2', { labels: ['重构', '客户端'] }),
-    c = listed('w1:p3', { labels: ['出题', '客户端'] });
+  const a = info('w1:p1', { labels: ['重构', '客户端'] }),
+    b = info('w1:p2', { labels: ['重构', '客户端'] }),
+    c = info('w1:p3', { labels: ['出题', '客户端'] });
   assert.deepEqual(
     [a, b, c].map((v) => nameOf([a, b, c], v)),
     ['重构 (w1:p1)', '重构 (w1:p2)', '出题'],
@@ -554,7 +556,7 @@ test('an adopted topic prompts its pane, forwards only the replies after the one
     );
     // The agent works on the message: its COT opens under it and the reaction of the message gives way to it.
     f.says('w2:p1', '新回复');
-    await f.poll();
+    await f.commit();
     assert.deepEqual([t!.reactions, t!.cot!.origin], [[], 'om_2']);
     assert.deepEqual(cotLog(f)[0], ['create', 'om_2']);
     assert.deepEqual(
@@ -566,7 +568,7 @@ test('an adopted topic prompts its pane, forwards only the replies after the one
     f.rt.requests['w2:p1'] = [bash];
     const agent = f.agentOf('w2:p1');
     Object.assign(agent, { requestIds: [1], status: 'blocked', stateSeq: agent.stateSeq + 1 });
-    await f.poll();
+    await f.commit();
     assert.equal(f.replies.at(-1)![3].card.header!.title.content, '权限确认 · Bash');
     assert.equal(t!.cards.length, 1);
     assert.equal(t!.cards[0].title, '权限确认 · Bash');
@@ -575,7 +577,7 @@ test('an adopted topic prompts its pane, forwards only the replies after the one
     f.rt.requests['w2:p1'] = [];
     Object.assign(agent, { requestIds: [] });
     f.endTurn('w2:p1');
-    await f.poll();
+    await f.commit();
     assert.deepEqual(cotLog(f).slice(-2), [
       ['update', 'c2', ['RUN_FINISHED', { threadId: 'om_cmd', runId: 'om_2', status: 'done' }]],
       ['complete', 'c2', 'done'],
@@ -592,7 +594,7 @@ test('/release in an adopted topic releases its claim and ends the topic without
     await f.send({ messageId: 'om_2', rootId: 'om_cmd', content: '继续' });
     await f.settle();
     f.says('w2:p1', '处理中');
-    await f.poll();
+    await f.commit();
     f.rt.calls.length = 0;
     f.replies.length = 0;
     f.reacted.length = 0;
@@ -716,7 +718,7 @@ test('hiding an adopted agent does not end its topic: a hidden agent is still th
     const t = await adoptTopic(f, 'om_cmd', claudeChoice);
     f.replies.length = 0;
     f.rt.agents = f.rt.agents.map((a) => (a.ref === 'w2:p1' ? { ...a, hidden: true } : a));
-    await f.poll();
+    await f.commit();
     assert.equal(t!.state, 'open');
     assert.deepEqual(f.replies, [], 'no notice that the agent is gone');
   } finally {
@@ -736,7 +738,7 @@ test('an adopted topic ends with its own notice when its agent exits or another 
       f.rt.calls.length = 0;
       f.replies.length = 0;
       f.rt.agents = change(f.rt.agents);
-      await f.poll();
+      await f.commit();
       assert.equal(t!.state, 'closed', name);
       assert.deepEqual(
         f.replies.map((r) => r.slice(2)),

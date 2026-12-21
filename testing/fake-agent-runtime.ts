@@ -62,7 +62,10 @@ export class FakeAgentRuntime implements AgentRuntime {
     this.#prefix = prefix;
   }
 
-  async start(spec: StartSpec) {
+  #operations = new Map<string, { process: string; attached: boolean }>();
+  async start(spec: StartSpec, operationId: string) {
+    const prior = this.#operations.get(operationId);
+    if (prior) return { process: prior.process };
     this.starts.push(spec);
     await null;
     const failure = this.startFailures.shift();
@@ -71,21 +74,35 @@ export class FakeAgentRuntime implements AgentRuntime {
     const process = `${this.#prefix}${n}`;
     this.#refs.set(process, `r${n}`);
     const resumed = spec.resume !== undefined && !this.unresumable.includes(spec.resume);
-    this.emit(process, { type: 'started', kind: spec.kind, cwd: spec.cwd, ...(resumed && { resume: spec.resume }) });
+    this.#operations.set(operationId, { process, attached: false });
+    this.emit(process, {
+      type: 'started',
+      operationId,
+      kind: spec.kind,
+      cwd: spec.cwd,
+      ...(resumed && { resume: spec.resume }),
+    });
     return { process };
   }
 
-  async attach(ref: AgentRef) {
+  async attach(ref: AgentRef, operationId: string) {
+    const prior = this.#operations.get(operationId);
+    if (prior) return { process: prior.process };
     this.attaches.push(ref);
     await null;
     const failure = this.attachFailures.shift();
     if (failure) throw failure;
     const process = `${this.#prefix}${++this.#started}`;
     this.#refs.set(process, ref);
-    this.emit(process, { type: 'started', kind: 'claude', cwd: '' });
+    this.#operations.set(operationId, { process, attached: true });
+    this.emit(process, { type: 'started', operationId, kind: 'claude', cwd: '' });
     return { process };
   }
 
+  async cancel(operation: string) {
+    const result = this.#operations.get(operation);
+    if (result) await (result.attached ? this.detach(result.process) : this.close(result.process));
+  }
   async deliver(process: ProcessId, input: Input, options?: { intoRunningTurn?: boolean }): Promise<DeliverResult> {
     await null;
     const key = `${process} ${input.id}`;
@@ -137,17 +154,23 @@ export class FakeAgentRuntime implements AgentRuntime {
     this.exit(process, 'detached');
   }
 
-  processOf(ref: string) {
-    for (const [process, held] of this.#refs) {
-      if (held === ref && !this.#exited.has(process)) return process;
-    }
-    return undefined;
+  head() {
+    return this.#prefix + ':' + this.log.length;
   }
-
+  acknowledged?: string;
+  acknowledge(cursor: string) {
+    this.acknowledged = cursor;
+  }
+  disconnected = false;
+  now = () => 1000;
   async *events(after?: Cursor, options?: { signal?: AbortSignal }): AsyncIterable<RuntimeEvent> {
-    let next = after === undefined ? 0 : Number(after);
+    let next = after === undefined ? 0 : Number(after.split(':')[1]);
     const signal = options?.signal;
     while (!signal?.aborted) {
+      if (this.disconnected) {
+        await this.#changed(signal);
+        continue;
+      }
       const broken = this.#breaks.shift();
       if (broken) throw broken;
       if (next >= this.log.length) {
@@ -164,7 +187,7 @@ export class FakeAgentRuntime implements AgentRuntime {
   // what it reports.
   emit(process: ProcessId, event: RuntimeEventBody) {
     this.#follow(process, event);
-    this.log.push({ process, at: 1000, cursor: String(this.log.length + 1), ...event });
+    this.log.push({ process, at: this.now(), cursor: this.#prefix + ':' + (this.log.length + 1), ...event });
     for (const wake of [...this.#waiters]) wake();
   }
 

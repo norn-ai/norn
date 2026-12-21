@@ -15,7 +15,7 @@ async function relayed(text: string, setup: (f: Awaited<ReturnType<typeof readyT
     f.fake.images['/work/b.png'] = Buffer.from('second');
     setup(f);
     f.says('a1', text);
-    await f.poll();
+    await f.commit();
     return {
       cards: f.replies.map((r) => markdownOf(r[3].card)),
       reads: f.imageReads.slice(),
@@ -116,22 +116,22 @@ test('the reply of the resident agent is changed the same way, whether it quotes
     f.fake.images['/work/a.png'] = png;
     // The first turn is the opening of the day; the message of the owner that comes after it starts a turn of its own.
     f.endTurn(ref);
-    await f.poll();
+    await f.commit();
     await f.send({ messageId: 'om_2', content: '再问一件事' });
     await f.settle();
     f.says(ref, '![x](/work/a.png)');
-    await f.poll();
+    await f.commit();
     assert.deepEqual(
       f.quotes.map((q) => markdownOf(q[3].card)),
       ['![x](img_1)'],
     );
     // A reply that answers no message of the owner goes out as a plain message.
     f.endTurn(ref);
-    await f.poll();
+    await f.commit();
     f.store.residents.replace(t.id, { ...f.store.residents.get(t.id)!, replyTo: undefined });
     f.topics.update(t, { cot: undefined });
     f.says(ref, '![y](/work/a.png)');
-    await f.poll();
+    await f.commit();
     assert.deepEqual(
       f.posted.map((p) => markdownOf(p[2].card)),
       ['![y](img_2)'],

@@ -39,12 +39,12 @@ const offline = '它所在的机器不在线';
 // The record of the resident of fixture f.
 const residentOf = (f: Fixture) => f.store.data.topics.find((t) => f.store.residents.has(t.id))!;
 
-// The agent ref ends its turn, with reply as its last reply. The runtime ends a turn that inputs joined only once a second poll sees the
+// The agent ref ends its turn, with reply as its last reply. The runtime ends a turn that inputs joined only once a second commit sees the
 // agent at the same state, so that the turn is over after both polls.
 async function finishTurn(f: Fixture, ref: string, reply?: string) {
   f.endTurn(ref, reply);
-  await f.poll();
-  await f.poll();
+  await f.commit();
+  await f.commit();
 }
 
 // The owner says text in the direct chat, and the resident answers it with reply: the turn ends, so the agent is free again.
@@ -104,6 +104,7 @@ test('when the resident cannot start or its machine goes offline, the direct cha
     await f.send({ messageId: 'om_4', content: '今天有什么安排' });
     await f.send({ messageId: 'om_5', content: '还有呢' });
     await f.settle();
+    await f.waitForNotice();
     assert.deepEqual(downNoticesOf(f), [down(startFailure), down(offline)]);
     const told = downNoticesOf(f).length;
     const restarted = await f.restart();
@@ -142,12 +143,13 @@ test('when Feishu refuses the message that tells the direct chat that the reside
     };
     await f.send({ messageId: 'om_2', content: '今天有什么安排' });
     await f.settle();
+    await f.waitForNotice();
     deps.send = send;
     // The machine comes back, but the agent is gone and cannot start: the same run of failures, whose notice may have gone out.
     delete f.rt.down;
     f.rt.agents.length = 0;
     f.fake.fail.launch = Error('启动参数错误');
-    await f.poll();
+    await f.commit();
     await f.tick();
     assert.equal(downNoticesOf(f).length, 1, 'a message that may have gone out is not sent again');
   } finally {
@@ -161,10 +163,10 @@ test('a restart while the resident writes its handoff does not lose it: the turn
     const old = refOf(f, residentOf(f));
     f.clock.now = localTime(8, 4);
     await f.tick();
-    await f.poll();
+    await f.commit();
     assert.equal(promptsTo(f, old).at(-1), handoffPrompt);
     f.says(old, '王五在等周报的数据。');
-    await f.poll();
+    await f.commit();
     await f.restart();
     await finishTurn(f, old);
     const next = refOf(f, residentOf(f));
@@ -216,7 +218,7 @@ test('a renew whose new agent cannot start keeps everything that waits for it: o
     const old = refOf(f, residentOf(f));
     f.clock.now = localTime(8, 4);
     await f.tick();
-    await f.poll();
+    await f.commit();
     assert.equal(promptsTo(f, old).at(-1), handoffPrompt);
     // The agent writes its handoff, and the agent after it cannot start; a notice and a message of the owner come meanwhile, and each tries
     // the start again.
@@ -255,6 +257,7 @@ test('two outages of one resident session are each told once: a start that works
     await f.send({ messageId: 'om_2', content: '今天有什么安排' });
     await f.send({ messageId: 'om_3', content: '还有呢' });
     await f.settle();
+    await f.waitForNotice();
     assert.deepEqual(downNoticesOf(f), [down(offline)]);
     // It comes back, and the agent answers.
     delete f.rt.down;
@@ -262,7 +265,7 @@ test('two outages of one resident session are each told once: a start that works
     await finishTurn(f, refOf(f, residentOf(f)), '下午有会');
     // Later the agent exits and cannot start again; the owner writes twice.
     f.rt.agents.length = 0;
-    await f.poll();
+    await f.commit();
     f.fake.fail.launch = Error('启动参数错误');
     await f.send({ messageId: 'om_4', content: '在吗' });
     await f.send({ messageId: 'om_5', content: '还在吗' });

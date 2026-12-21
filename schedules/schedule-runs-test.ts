@@ -28,7 +28,7 @@ import {
   withProjects,
 } from '../testing/fixtures.ts';
 
-// The runs of schedules in mode run: each is a session of its own on the session layer (see docs/sessions.md), over the polled runtime of
+// The runs of schedules in mode run: each is a session of its own on the session layer (see docs/sessions.md), over the machine event source of
 // the fixture's runtime f.rt. The agent of the first run is a1 in f.rt, the next a2, and so on. Schedules in mode into are in runs-test.ts.
 
 type Fixture = ReturnType<typeof scheduleFixture>;
@@ -66,7 +66,8 @@ function endAs(f: Fixture, agent: string, outcome: Outcome, reason: string) {
   return agentTasksOf(f).run(f.m, 'end', { agent, outcome, reason });
 }
 // The caller that the agent ref of the fixture's machine is (see Sessions.caller).
-const callerOf = (f: Fixture, ref: string) => identify(f.sessions, f.m, ref);
+const callerOf = (f: Fixture, ref: string) =>
+  identify(f.sessions, f.m, f.rt.owns(f.m.id, ref) ? { process: ref } : { agent: ref });
 // What holds the agent ref of the fixture's machine: the run of a schedule, or the open topic, by its id.
 function holderOf(f: Fixture, ref: string) {
   const caller = callerOf(f, ref);
@@ -156,7 +157,7 @@ test('at its time a schedule in mode run starts an agent in a session of its own
     await endAs(f, 'a1', 'achieved', '检查过了，一切正常');
     endTurn(f, '一切正常，无需通知');
     f.at('2026-11-06T09:01:00+08:00');
-    await f.poll();
+    await f.commit();
     assert.equal(f.store.data.schedules[0].active, undefined);
     assert.deepEqual(f.posted, []);
     assert.deepEqual(closed(f), ['a1']);
@@ -182,7 +183,7 @@ test('at its time a schedule in mode run starts an agent in a session of its own
       },
     ]);
     // Nothing is left to release: polling and ticking again close and remove nothing more.
-    await f.poll();
+    await f.commit();
     await f.tick();
     assert.deepEqual([closed(f).length, f.dropped.length], [1, 1]);
     assert.equal(f.store.data.schedules[0].releasing, undefined);
@@ -207,11 +208,11 @@ test('a run whose agent reported with norn task end that the job cannot be done 
       reason: '周报目录没有写权限',
     });
     // The report does not stop the agent: the run goes on until the turn ends.
-    await f.poll();
+    await f.commit();
     assert.equal(f.schedules.runs(s.id)[0].outcome, 'running');
     assert.deepEqual(closed(f), []);
     endTurn(f, '没能写入周报目录，权限被拒绝');
-    await f.poll();
+    await f.commit();
     const [run] = f.schedules.runs(s.id);
     assert.deepEqual([run.outcome, run.conclusion], ['failed', '没能写入周报目录，权限被拒绝']);
     assert.match(run.reason!, /周报目录没有写权限/);
@@ -233,7 +234,7 @@ test('a run whose agent ends its turn without reporting the outcome with norn ta
     f.at('2026-11-06T09:05:00+08:00');
     await f.tick();
     endTurn(f, '所有命令都被拒绝了，什么也没有写');
-    await f.poll();
+    await f.commit();
     const [run] = f.schedules.runs(s.id);
     assert.deepEqual(
       [run.outcome, run.reason, run.conclusion],
@@ -259,7 +260,7 @@ test('a run whose agent reported the job done but then went away fails as one wh
     await f.tick();
     await endAs(f, 'a1', 'achieved', '周报写好了');
     f.rt.agents = [];
-    await f.poll();
+    await f.commit();
     const [run] = f.schedules.runs(s.id);
     assert.deepEqual([run.outcome, run.reason], ['failed', 'Agent 会话意外退出']);
     assert.deepEqual(
@@ -282,7 +283,7 @@ test('norn task end from an agent that has neither a topic nor a run is refused,
     await assert.rejects(endAs(f, 'a9', 'achieved', '周报写好了'), refusal);
     await endAs(f, 'a1', 'achieved', '周报写好了');
     endTurn(f, '周报写好了');
-    await f.poll();
+    await f.commit();
     assert.equal(f.schedules.runs(s.id)[0].outcome, 'done');
     await assert.rejects(endAs(f, 'a1', 'dropped', '不做了'), refusal);
     assert.equal(f.schedules.runs(s.id)[0].outcome, 'done');
@@ -347,8 +348,8 @@ test('a schedule run in mode run of a direct chat has the model pick the project
     );
     // Run 1 ends its turn without a reply, which two polls confirm, so that run 2 can start.
     endTurn(f);
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     assert.equal(f.store.data.schedules[0].active, undefined);
     f.schedules.update(s.id, { task: '随便聊聊' });
     f.at('2026-11-07T09:00:01+08:00');
@@ -380,7 +381,7 @@ test('a schedule in mode run skips a time while its previous run is still active
     );
     await endAs(f, 'a1', 'achieved', '第一次已经做完');
     endTurn(f, '做完了');
-    await f.poll();
+    await f.commit();
     f.at('2026-11-06T10:15:00+08:00');
     await f.tick();
     assert.deepEqual(
@@ -416,7 +417,7 @@ test('norn schedule send posts a bot message with real @ mentions into the bound
     await assert.rejects(f.schedules.sendFromRun(callerOf(f, 'other'), 'hi'), /当前 Agent 不是正在运行的独立定时任务/);
     await endAs(f, 'a1', 'achieved', '已提醒张三');
     endTurn(f, '已提醒张三');
-    await f.poll();
+    await f.commit();
     // Someone replies to om_post_1 in its thread and @-mentions the bot
     f.rt.calls.length = 0;
     await f.send({
@@ -457,7 +458,7 @@ test("a run's agent that binds itself to a topic hands the run over at once: the
     assert.deepEqual(holderOf(f, 'a1'), { schedule: s.id, run: 1 });
     await f.sessions.subscribe(f.store.data.schedules[0].active!.session!, { external: 'watch' }, ['closed']);
     const bound = await agentTasksOf(f).run(f.m, 'bind', { agent: 'a1', chat: '个人助手', title: '持续跟进告警' });
-    // At once, without a poll or a tick.
+    // At once, without a commit or a tick.
     const [run] = f.schedules.runs(s.id);
     assert.deepEqual(
       [run.outcome, run.topicId, run.conclusion],
@@ -471,9 +472,9 @@ test("a run's agent that binds itself to a topic hands the run over at once: the
     assert.deepEqual((await watched(f, 'watch')).map(body), []);
     // The agent goes on in the topic, claimed, and nothing of the run closes it or removes its workspace later.
     endTurn(f, '我会持续跟进');
-    await f.poll();
+    await f.commit();
     await f.tick();
-    await f.poll();
+    await f.commit();
     assert.deepEqual([closed(f), removed(f)], [[], []]);
     assert.deepEqual(
       f.rt.agents.map((a) => [a.ref, a.claimed]),
@@ -515,7 +516,7 @@ test("norn task bind from the agent of a run hands the run's session and workspa
     // The agent's later replies reach the thread of the new topic, through the task of the topic.
     f.replies.length = 0;
     f.says('a1', '我来持续跟进这个告警');
-    await f.poll();
+    await f.commit();
     assert.deepEqual(
       f.replies.map((r) => [r[2], JSON.stringify(r[3]).includes('我来持续跟进这个告警')]),
       [['om_root', true]],
@@ -553,7 +554,7 @@ test('the agent of a run that bound itself to a topic exits once it sat idle for
     const bound = await agentTasksOf(f).run(f.m, 'bind', { agent: 'a1', chat: '个人助手', title: '持续跟进告警' });
     await f.settle();
     endTurn(f, '我来持续跟进这个告警');
-    await f.poll();
+    await f.commit();
     const t = f.store.data.topics.find((x) => x.id === bound.topicId)!;
     f.at('2026-11-06T10:59:00+08:00');
     await f.tick();
@@ -589,7 +590,7 @@ test('a run that times out while its agent binds itself to a topic is handed ove
     posted!('om_root');
     const { topicId } = await bound;
     await ticked;
-    await f.poll();
+    await f.commit();
     await f.tick();
     const [run] = f.schedules.runs(s.id);
     assert.deepEqual([run.outcome, run.topicId, run.conclusion], ['done', topicId, '已绑定到话题「持续跟进告警」']);
@@ -615,7 +616,7 @@ test('the agent of a run that ended cannot bind itself to a topic while its sess
     };
     await endAs(f, 'a1', 'achieved', '做完了');
     endTurn(f, '做完了');
-    void f.poll();
+    void f.commit();
     await until(() => closing);
     assert.equal(f.schedules.runs(s.id)[0].outcome, 'done');
     let sent = 0;
@@ -836,8 +837,8 @@ test('a run that times out or cannot start its agent fails, and only the direct 
     assert.deepEqual(closed(f), ['a1']);
     // With two enabled direct chats of the app, each of them is told, and the group chat (oc_1) never is.
     endTurn(f, undefined, 'a2');
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     f.store.data.bindings = f.store.data.bindings.filter((x) => x.id !== 'dm');
     f.store.data.bindings.push({ ...dm, id: 'dm1', chatId: 'oc_dm1' }, { ...dm, id: 'dm2', chatId: 'oc_dm2' });
     f.posted.length = 0;
@@ -862,7 +863,7 @@ test('a run that times out or cannot start its agent fails, and only the direct 
   }
 });
 
-test('a request of the agent fails the run at the first poll that shows it, and a prompt in its terminal at the second, both as blocked; the agent is closed', async () => {
+test('a request of the agent fails the run at the first commit that shows it, and a prompt in its terminal at the second, both as blocked; the agent is closed', async () => {
   const f = scheduleFixture();
   try {
     f.at('2026-11-06T09:00:00+08:00');
@@ -873,7 +874,7 @@ test('a request of the agent fails the run at the first poll that shows it, and 
     asking.requestIds = [7];
     asking.stateSeq += 1;
     f.rt.requests.a1 = [{ ...bash, id: 7 }];
-    await f.poll();
+    await f.commit();
     assert.deepEqual(
       [f.schedules.runs(s.id)[0].outcome, f.schedules.runs(s.id)[0].reason],
       ['failed', 'Agent 在等待确认（权限请求或终端里的提示），没有人能回答，已中止'],
@@ -883,9 +884,9 @@ test('a request of the agent fails the run at the first poll that shows it, and 
     await f.tick();
     const stuck = f.rt.agents.find((a) => a.ref === 'a2')!;
     Object.assign(stuck, { status: 'blocked', stateSeq: stuck.stateSeq + 1 });
-    await f.poll();
+    await f.commit();
     assert.equal(f.schedules.runs(s.id)[1].outcome, 'running');
-    await f.poll();
+    await f.commit();
     assert.deepEqual(
       [f.schedules.runs(s.id)[1].outcome, f.schedules.runs(s.id)[1].reason],
       ['failed', 'Agent 在等待确认（权限请求或终端里的提示），没有人能回答，已中止'],
@@ -946,7 +947,7 @@ test('a run that runs while the control plane restarts goes on: it ends done wit
     await endAs(f, 'a1', 'achieved', '检查过了，一切正常');
     await f.restartRuns();
     endTurn(f, '一切正常');
-    await f.poll();
+    await f.commit();
     const [run] = f.schedules.runs(s.id);
     assert.deepEqual([run.outcome, run.reason, run.conclusion], ['done', '检查过了，一切正常', '一切正常']);
     assert.equal(prompts(f).length, 1);
@@ -997,7 +998,7 @@ test('a run that ended while its workspace could not be removed has it removed a
     f.fake.fail.remove = Error('目录被占用');
     await endAs(f, 'a1', 'achieved', '做完了');
     endTurn(f, '做完了');
-    await f.poll();
+    await f.commit();
     assert.equal(f.schedules.runs(s.id)[0].outcome, 'done');
     delete f.fake.fail.remove;
     f.rt.down = coded('client_offline', '机器 machine-b 离线：它的 Bridge 客户端没有连上');
@@ -1014,7 +1015,7 @@ test('a run that ended while its workspace could not be removed has it removed a
   }
 });
 
-test('a turn whose idle state shows one poll before its reply keeps the reply as the conclusion of the run', async () => {
+test('a turn whose idle state shows one commit before its reply keeps the reply as the conclusion of the run', async () => {
   const f = scheduleFixture();
   try {
     f.at('2026-11-06T09:00:00+08:00');
@@ -1023,10 +1024,10 @@ test('a turn whose idle state shows one poll before its reply keeps the reply as
     await f.tick();
     await endAs(f, 'a1', 'achieved', '周报写好了');
     endTurn(f);
-    await f.poll();
+    await f.commit();
     f.rt.replies.a1 = [{ seq: 1, text: '周报已经写到共享目录' }];
     f.rt.agents[0].replySeq = 1;
-    await f.poll();
+    await f.commit();
     const [run] = f.schedules.runs(s.id);
     assert.deepEqual([run.outcome, run.conclusion], ['done', '周报已经写到共享目录']);
   } finally {
@@ -1046,7 +1047,7 @@ test('an agent that exits before the prompt reached it is started again and the 
     };
     f.at('2026-11-06T09:05:00+08:00');
     await f.tick();
-    await f.poll();
+    await f.commit();
     assert.deepEqual(prompts(f).length, 2);
     assert.deepEqual(
       f.rt.agents.map((a) => a.ref),
@@ -1054,7 +1055,7 @@ test('an agent that exits before the prompt reached it is started again and the 
     );
     await endAs(f, 'a2', 'achieved', '做完了');
     endTurn(f, '做完了', 'a2');
-    await f.poll();
+    await f.commit();
     assert.deepEqual(
       f.schedules.runs(s.id).map((r) => [r.outcome, r.reason]),
       [['done', '做完了']],
@@ -1077,7 +1078,7 @@ test('a branch stays taken while the workspace of a run that ended on it is not 
     f.fake.fail.remove = Error('目录被占用');
     await endAs(f, 'a1', 'achieved', '做完了');
     endTurn(f, '做完了');
-    await f.poll();
+    await f.commit();
     assert.equal(f.store.data.schedules[0].active, undefined);
     await f.send({ messageId: 'om_one', content: '第一个话题' });
     assert.equal(f.store.data.topics[0].branch, 'feat/add-login-2');
@@ -1104,7 +1105,7 @@ test('a removal that the client of the machine did not take, since it dropped ri
     f.fake.fail.remove = coded('client_offline', '机器 machine-b 离线：它的 Bridge 客户端没有连上');
     await endAs(f, 'a1', 'achieved', '做完了');
     endTurn(f, '做完了');
-    await f.poll();
+    await f.commit();
     assert.deepEqual(removed(f), [runId(s.id, 1)]);
     delete f.fake.fail.remove;
     f.at('2026-11-06T09:05:10+08:00');
@@ -1282,7 +1283,7 @@ test('a workspace that its machine kept, with changes that are not committed or 
       if (kept.kept) f.fake.fail.kept = true;
       await endAs(f, 'a1', 'achieved', '做完了');
       endTurn(f, '做完了');
-      await f.poll();
+      await f.commit();
       // The run let its workspace go: the machine was asked to remove it once, and is not asked again later.
       assert.equal(f.dropped.length, 1);
       f.at('2026-11-06T09:07:00+08:00');
@@ -1312,7 +1313,7 @@ test('the release of a run that ended holds up neither the events of the next ru
     const outcomes = () => f.schedules.runs(s.id).map((r) => [r.n, r.outcome, r.topicId ?? r.conclusion]);
     await endAs(f, 'a1', 'achieved', '做完了');
     endTurn(f, '做完了');
-    void f.poll();
+    void f.commit();
     await until(() => removed(f).length === 1);
     // The next run starts, and its events end it, while the removal of the first run's workspace hangs.
     f.at('2026-11-06T09:10:00+08:00');
@@ -1320,7 +1321,7 @@ test('the release of a run that ended holds up neither the events of the next ru
     await until(() => prompts(f).length === 2);
     await endAs(f, 'a2', 'achieved', '也做完了');
     endTurn(f, '第二次的结论', 'a2');
-    void f.poll();
+    void f.commit();
     await until(() => f.schedules.runs(s.id).at(-1)!.outcome === 'done');
     // The agent of the run after it binds itself to a topic meanwhile.
     f.at('2026-11-06T09:15:00+08:00');
@@ -1359,7 +1360,7 @@ test('a workspace that a run left with changes that are not committed stays wher
     f.fake.fail.remove = coded('uncommitted_changes', 'webapp 里有未提交的改动');
     await endAs(f, 'a1', 'achieved', '做完了');
     endTurn(f, '做完了');
-    await f.poll();
+    await f.commit();
     assert.deepEqual(removed(f), [runId(s.id, 1)]);
     assert.equal(f.store.data.schedules[0].releasing, undefined);
     f.at('2026-11-06T12:00:00+08:00');
@@ -1385,7 +1386,7 @@ test('a release that fails is tried again after a wait that doubles, not on ever
     f.fake.fail.remove = Error('目录被占用');
     await endAs(f, 'a1', 'achieved', '做完了');
     endTurn(f, '做完了');
-    await f.poll();
+    await f.commit();
     const errors = () => scheduleLogs(f).filter(([level]) => level === 'error').length;
     const attempts: number[] = [];
     // A tick every 10 seconds for five minutes.
@@ -1516,7 +1517,7 @@ test('a schedule deleted during a run is gone from the lists and the commands at
     await f.restartRuns();
     f.rt.down = undefined;
     await f.tick();
-    await f.poll();
+    await f.commit();
     assert.deepEqual([f.rt.agents, removed(f)], [[], [runId(s.id, 1)]]);
     assert.deepEqual(f.store.data.schedules, []);
     assert.deepEqual(f.posted, []);
@@ -1562,7 +1563,7 @@ test('a schedule deleted while its run is routed, before the run is under way, s
     };
     f.at('2026-11-06T09:00:00+08:00');
     await f.tick();
-    await f.poll();
+    await f.commit();
     assert.equal(f.naming.length, 1);
     assert.deepEqual(await f.sessions.list({ labels: { plugin: 'schedule' } }), []);
     assert.deepEqual([f.launched, f.rt.agents], [[], []]);

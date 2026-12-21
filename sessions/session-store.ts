@@ -40,6 +40,13 @@ export type SessionRecord = {
   spec: SessionSpec;
   process?: string;
   starting: boolean;
+  operation?: string;
+  outage?: {
+    since: number;
+    reason: 'machine_offline' | 'runtime_unreachable';
+    message: string;
+    notified?: 'machine_offline' | 'runtime_unreachable';
+  };
   inTurn: boolean;
   turnReplied: boolean;
   turnInterrupted?: true;
@@ -83,6 +90,10 @@ export type InputRecord = {
 type Row = Record<string, any>;
 
 const schema = `
+create table if not exists session_early(machine text, process text,event text);
+create index if not exists early_process on session_early(machine,process);
+create table if not exists session_opening(machine text,operation text primary key,session text,adopt integer);
+
 create table if not exists sessions(
   id text primary key,
   machine text not null,
@@ -274,8 +285,8 @@ export class SessionStore {
   }
 
   // The session whose agent runs as process, open or closing.
-  sessionByProcess(process: string): SessionRecord | undefined {
-    return this.#all('select * from sessions where process = ?', process).map(sessionOf)[0];
+  sessionByProcess(machine: string, process: string): SessionRecord | undefined {
+    return this.#all('select * from sessions where machine=? and process = ?', machine, process).map(sessionOf)[0];
   }
 
   // Every session, the oldest first.
@@ -528,7 +539,43 @@ export class SessionStore {
     this.#run('delete from session_subscriber_sessions where session = ? or consumer = ?', id, id);
   }
 
-  // The cursor after the latest event of the runtime of machine that the session layer took, if any.
+  // A process may emit its first events before the response to start or attach arrives.
+  keep(machine: string, event: import('../machines/agent-runtime.ts').RuntimeEvent) {
+    if (
+      !this.#all(
+        `select 1 from session_opening where machine=? union all select 1 from sessions
+ where machine=? and json_extract(data,'$.operation') is not null limit 1`,
+        machine,
+        machine,
+      ).length
+    )
+      return;
+    this.#run('insert into session_early values(?,?,?)', machine, event.process, JSON.stringify(event));
+  }
+  take(machine: string, process: string): import('../machines/agent-runtime.ts').RuntimeEvent[] {
+    const events = this.#all(
+      'select event from session_early where machine=? and process=? order by rowid',
+      machine,
+      process,
+    );
+    this.#run('delete from session_early where machine=? and process=?', machine, process);
+    return events.map((row) => JSON.parse(row.event));
+  }
+  opening(machine: string, id: string, operation: string, adopt: boolean) {
+    this.#run('insert into session_opening values(?,?,?,?)', machine, operation, id, +adopt);
+  }
+  openings(machine: string) {
+    return this.#all('select * from session_opening where machine=?', machine);
+  }
+  opened(operation: string) {
+    this.#run(
+      `delete from session_early where (machine,process) in (
+ select machine,process from session_early where json_extract(event,'$.operationId') in (?,?))`,
+      operation,
+      operation + '/fresh',
+    );
+    this.#run('delete from session_opening where operation=?', operation);
+  }
   runtimeCursor(machine: string): string | undefined {
     return this.#all('select cursor from session_runtime_cursors where machine = ?', machine)[0]?.cursor;
   }

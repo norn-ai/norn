@@ -3,8 +3,7 @@ import type { Kind, PermissionMode } from './contracts.ts';
 // The runtime layer as the session layer sees it: the agent processes of one machine, started, given inputs and closed, and one stream of
 // what happens to them. Its shape is the one of the layered design (the runtime layer, section 一); this file holds the part of it that the
 // session layer uses so far. Nothing above the runtime layer reads stateSeq, replySeq, request ids, claims or agent references: those stay
-// behind this interface. The implementation today is the polled runtime (polled-runtime.ts), which derives the events from the control
-// plane's polls of the current Runtime; the machines will implement this interface themselves later, and only that implementation changes.
+// behind this interface.
 
 // The id of an agent process that norn started or took over, given by the runtime. It is void once the process exited.
 export type ProcessId = string;
@@ -142,6 +141,7 @@ export type RuntimeEvent = { process: ProcessId; at: number; cursor: Cursor } & 
 // - process_not_found: the runtime has no such process.
 // - request_not_found: the agent no longer waits on the request that answer answers.
 // - start_failed: the agent did not start, or could not be taken over; the message says why.
+// - runtime_unreachable: the client cannot use its local runtime.
 // - machine_offline: the client of the machine is not connected.
 // - timed_out: the call did not finish; for deliver, the text may or may not have reached the agent, and it is never typed again.
 // - invalid_params: the call cannot be made as it is, such as an attach of an agent that a process of the runtime holds already.
@@ -159,7 +159,7 @@ export type RuntimeErrorCode = (typeof runtimeErrorCodes)[number];
 export type AgentRuntime = {
   // Durable implementations return the original result for repeated start or attach operation IDs.
   // Starts an agent and resolves once it is ready for inputs. A start that fails leaves no process and no agent behind.
-  start(spec: StartSpec, operationId?: string): Promise<{ process: ProcessId }>;
+  start(spec: StartSpec, operationId: string): Promise<{ process: ProcessId }>;
   // Gives the agent an input when it is free for it; a busy or waiting agent does not get it, and the caller decides whether to try again.
   // An input id that was delivered before answers as it did then, and nothing is typed again. With intoRunningTurn, an agent that works on
   // a turn gets the input too, as when someone types into its terminal: the agent takes it into the turn or goes on with it after, and the
@@ -168,7 +168,10 @@ export type AgentRuntime = {
   // The events of every process of this machine after cursor after, or from the earliest kept without it, oldest first. When there are no
   // more it waits for the next one, and ends only when signal aborts. A caller that handled an event saves its cursor afterwards and passes
   // it back after a restart: the event is given again when the caller stopped before it saved, so handling must bear a repeat.
-  events(after?: Cursor, options?: { signal?: AbortSignal }): AsyncIterable<RuntimeEvent>;
+  events(
+    after?: Cursor,
+    options?: { signal?: AbortSignal; checkpoint?: (previous: string) => void },
+  ): AsyncIterable<RuntimeEvent>;
   // Answers request request of the agent of process; the request closes as answered. A request that the agent no longer waits on rejects with
   // request_not_found.
   answer(process: ProcessId, request: string, answer: Answer): Promise<void>;
@@ -177,15 +180,28 @@ export type AgentRuntime = {
   // Takes over agent ref, which runs and which norn did not start: its requests wait for norn from then on, and it is followed from where it
   // is: its earlier replies and tool calls are not reported, the requests that it waits on are, and a turn under way is reported as one
   // typed in the terminal. Resolves to its new process. An agent that cannot be taken over rejects with start_failed, and is left as it was.
-  attach(ref: AgentRef, operationId?: string): Promise<{ process: ProcessId }>;
-  // A display snapshot includes agents that can be attached by reference.
-  processes?(): Promise<ProcessInfo[]>;
+  attach(ref: AgentRef, operationId: string): Promise<{ process: ProcessId }>;
+  // Releases only the process that belongs to an abandoned opening.
+  cancel(operation: string): Promise<void>;
+
   // Ends the agent; the process exits.
   close(process: ProcessId): Promise<void>;
   // Lets the process go: the agent keeps running in its terminal, its requests pop up there again, the runtime no longer follows it, and the
   // process exits (exited with reason detached). Rejects with machine_offline while the machine is offline, and the process stays as it was.
   detach(process: ProcessId): Promise<void>;
-  // The process of the agent that the runtime calls ref, or nothing when it is not one of the runtime's processes. The control plane learns
-  // which agent runs a command by its reference (see Sessions.caller); until the machines tell the process themselves, this maps it.
-  processOf(ref: string): ProcessId | undefined;
 };
+export type LocalRuntime = AgentRuntime & {
+  // A missing integration disables only starts that require that integration.
+  unavailable?: Record<string, string>;
+  processes(): Promise<ProcessInfo[]>;
+  head(): string;
+  acknowledge(after: string): void;
+  caller(env: NodeJS.ProcessEnv, ref?: string): Promise<import('./link.ts').Identity>;
+  latestReply(ref: string): Promise<{ text: string; truncated: boolean } | null>;
+  stop(): Promise<void>;
+};
+export function position(cursor: string) {
+  const match = /^([^:]+):(0|[1-9][0-9]*)$/.exec(cursor);
+  if (!match || !Number.isSafeInteger(Number(match[2]))) throw Error('invalid runtime cursor');
+  return { stream: match[1], seq: Number(match[2]) };
+}

@@ -23,12 +23,12 @@ function otherTopic(f: Fixture, like: Topic, fields: Partial<Topic>) {
   return topic;
 }
 
-// The agent ref ends its turn, with reply as its last reply. The runtime ends a turn that inputs joined only once a second poll sees the
+// The agent ref ends its turn, with reply as its last reply. The runtime ends a turn that inputs joined only once a second commit sees the
 // agent at the same state, so that the turn is over after both polls.
 async function finishTurn(f: Fixture, ref: string, reply?: string) {
   f.endTurn(ref, reply);
-  await f.poll();
-  await f.poll();
+  await f.commit();
+  await f.commit();
 }
 
 // The resident opens one topic, whose agent finishes its first turn.
@@ -51,7 +51,7 @@ async function newContext(f: Fixture) {
   await finishTurn(f, old, '好');
   f.clock.now = localTime(8, 4);
   await f.tick();
-  await f.poll();
+  await f.commit();
   assert.equal(promptsTo(f, old).at(-1), handoffPrompt);
   await finishTurn(f, old, '没有要交接的事。');
   // The opening waits behind the handoff that the new context reads first, so that the agent reads it once that turn is over.

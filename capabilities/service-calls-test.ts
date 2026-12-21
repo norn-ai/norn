@@ -30,7 +30,13 @@ function fixture(offers: { machine: Machine; services: string[] }[], error?: obj
       logs.push([kind, message, level]);
     },
   });
-  const commands = new Commands({ sessions: { caller: (machine, ref) => ({ agent: { machine, ref } }) } });
+  const commands = new Commands({
+    sessions: {
+      caller: () => {
+        throw Error('unexpected caller');
+      },
+    },
+  });
   services.register(commands);
   return { calls, logs, run: (op: string, body: unknown) => commands.run(machineA, 'services', op, body) };
 }

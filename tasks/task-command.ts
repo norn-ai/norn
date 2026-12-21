@@ -1,5 +1,5 @@
 import { clientSocket, sender } from '../machines/client.ts';
-import { callingAgent, callingAgentIfKnown } from '../machines/command-agent.ts';
+import { locate } from '../machines/command-agent.ts';
 import type { Output } from '../machines/client.ts';
 import type {
   TaskOps,
@@ -211,7 +211,7 @@ Agent 通过它和 Bridge 的飞书话题打交道。命令只连本机的 Bridg
   这个 Agent 不属于任何进行中的飞书话题（waiting）：你不在飞书话题里，Bridge 不知道你的输出会给谁看，不让你读。需要时请所有者在自己的单聊里问。
   其他拒绝：按 Bridge 输出的原因改正后再试；原因保持不变时不要反复提交。
 `;
-type Parsed = TaskRequest &
+type Parsed = { agent?: string } & TaskRequest &
   BindRequest &
   OpenRequest &
   AskRequest &
@@ -441,7 +441,7 @@ const placement = (op: Operation, o: ReturnType<typeof parse>) => ({
 // takes the chat, the project and the agent configuration as open does.
 async function ask(
   o: ReturnType<typeof parse>,
-  who: object,
+  who: Awaited<ReturnType<typeof locate>>,
   socket: string,
   print: (answer: unknown, text: string) => unknown,
 ) {
@@ -451,9 +451,8 @@ async function ask(
     const body: ContinueRequest = {
       topic: required('ask', '--topic', o.topic),
       text: required('ask', '--text', o.text),
-      ...who,
     };
-    const r = await send(socket, 'continue', body);
+    const r = await send(socket, 'continue', body, who);
     print(r, continued(r));
     return;
   }
@@ -462,9 +461,8 @@ async function ask(
     title: required('ask', '--title', o.title),
     text: required('ask', '--text', o.text),
     ...placement('ask', o),
-    ...who,
   };
-  const r = await send(socket, 'ask', body);
+  const r = await send(socket, 'ask', body, who);
   print(r, asked(r));
 }
 // Runs norn task with argv, printing to stdout and stderr; resolves to the exit code. It reaches the client at clientSocket(env).
@@ -483,51 +481,48 @@ export async function main(
       return 0;
     }
     const op = operationOfParsed(o);
-    const who = readsOthers(op) ? await callingAgentIfKnown(env, o.agent) : await callingAgent(env, o.agent);
+    const who = await locate(env, o.agent, readsOthers(op));
     const print = (answer: unknown, text: string) =>
       stdout.write((o.json ? JSON.stringify(answer, null, 2) : text) + '\n');
     if (op === 'chats') {
-      const r = await send(clientSocket(env), 'chats', who);
+      const r = await send(clientSocket(env), 'chats', {}, who);
       print(r, chatLines(r));
     } else if (op === 'bind') {
       const body: TaskOps['bind']['request'] = {
         chat: required(op, '--chat', o.chat),
         title: required(op, '--title', o.title),
-        ...who,
       };
-      const r = await send(clientSocket(env), 'bind', body);
+      const r = await send(clientSocket(env), 'bind', body, who);
       print(r, bound(r));
     } else if (op === 'open') {
       const body: TaskOps['open']['request'] = {
         title: required(op, '--title', o.title),
         prompt: required(op, '--prompt', o.prompt),
         ...placement(op, o),
-        ...who,
       };
-      const r = await send(clientSocket(env), 'open', body);
+      const r = await send(clientSocket(env), 'open', body, who);
       print(r, opened(r));
     } else if (op === 'list') {
-      const r = await send(clientSocket(env), 'list', who);
+      const r = await send(clientSocket(env), 'list', {}, who);
       print(r, listLines(r));
     } else if (op === 'targets') {
-      const r = await send(clientSocket(env), 'targets', who);
+      const r = await send(clientSocket(env), 'targets', {}, who);
       print(r, targetLines(r));
     } else if (op === 'ask') {
       await ask(o, who, clientSocket(env), print);
     } else if (op === 'agents') {
-      const r = await send(clientSocket(env), 'agents', who);
+      const r = await send(clientSocket(env), 'agents', {}, who);
       print(r, agentLines(r));
     } else if (op === 'waiting') {
-      const r = await send(clientSocket(env), 'waiting', who);
+      const r = await send(clientSocket(env), 'waiting', {}, who);
       print(r, waitingLines(r, Date.now()));
     } else if (op === 'history') {
       const limit = limitOf(o.limit);
       const body: TaskOps['history']['request'] = {
         target: required(op, '话题 ID 或 Agent ID', o.target),
         ...(o.limit !== undefined && { limit }),
-        ...who,
       };
-      const r = await send(clientSocket(env), 'history', body);
+      const r = await send(clientSocket(env), 'history', body, who);
       print(r, historyLines(r, limit));
     } else {
       if (o.achieved && o.dropped) throw usageError('--achieved 和 --dropped 只能给一个');
@@ -537,9 +532,8 @@ export async function main(
       const body: TaskOps['end']['request'] = {
         outcome: o.achieved ? 'achieved' : 'dropped',
         reason: o.reason,
-        ...who,
       };
-      const r = await send(clientSocket(env), 'end', body);
+      const r = await send(clientSocket(env), 'end', body, who);
       print(r, ended(r));
     }
     return 0;

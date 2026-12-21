@@ -26,7 +26,7 @@ test('a binding that requires the mention ignores every message without it, a fo
     const t = f.store.data.topics[0];
     // The turn of the first message is over, so that the next message that is let through starts a turn of its own.
     f.endTurn('a1', 'done');
-    await f.poll();
+    await f.commit();
     f.rt.calls.length = 0;
     f.reacted.length = 0;
     f.replies.length = 0;
@@ -58,7 +58,7 @@ test('a binding without the mention requirement, which every direct chat has, ha
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
     await f.settle();
     f.agentOf('a1').status = 'working';
-    await f.poll();
+    await f.commit();
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: '/stop' });
     await f.settle();
     assert.deepEqual(f.prompts('a1'), ['one', 'two']);
@@ -154,7 +154,7 @@ test('a topic whose start opened its session just before Bridge stopped, which i
     await f.settle();
     const [t] = f.store.data.topics;
     f.endTurn('a1', '好的');
-    await f.poll();
+    await f.commit();
     f.replies.length = 0;
     // The state file as the stop left it: the session layer recorded the session, the topic did not yet, and a message came meanwhile.
     await f.restart(() => {
@@ -183,13 +183,13 @@ test('a topic that opened again on a new session just before Bridge stopped, whi
     await f.settle();
     const [t] = f.store.data.topics;
     f.endTurn('a1', '好的');
-    await f.poll();
+    await f.commit();
     await f.sessions.close(t.session!);
     await f.settle();
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
     await f.settle();
     f.endTurn('a2', '好的');
-    await f.poll();
+    await f.commit();
     // The state file as the stop left it: the session layer recorded the second session, the topic did not yet, and a message came
     // meanwhile.
     await f.restart(() => {

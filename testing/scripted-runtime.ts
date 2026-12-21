@@ -1,0 +1,78 @@
+import fs from 'node:fs';
+import { setTimeout as wait } from 'node:timers/promises';
+import { FakeAgentRuntime } from './fake-agent-runtime.ts';
+
+// The test appends to a file to commit new events in a separate client process.
+export default function scripted({
+  events,
+  calls,
+  request,
+  working,
+  delay,
+}: {
+  events: string;
+  calls: string;
+  request: boolean;
+  working: boolean;
+  delay: number;
+}) {
+  return {
+    name: 'herdr',
+    fields: ['HERDR_PANE_ID', 'HERDR_SESSION'],
+    async open({ machine }: { machine: string }) {
+      if (delay) await wait(delay);
+      const log = new FakeAgentRuntime();
+      const primary = 'w1:p1';
+      const refs = working ? [primary, 'w1:p2'] : [primary];
+      const managed = machine === 'm' && (request || working);
+      if (managed && working) for (const ref of refs) log.emit(ref, { type: 'turn.started' });
+      if (managed && request)
+        log.emit(primary, {
+          type: 'request.opened',
+          request: { id: '1', kind: 'permission', toolName: 'Bash', inputPreview: 'ls -la', decisions: ['allow'] },
+        });
+      let consumed = false;
+      const commit = () => {
+        if (consumed || !fs.readFileSync(events, 'utf8')) return;
+        consumed = true;
+        if (working) for (const ref of refs) log.endTurn(ref, undefined);
+        else log.emit(primary, { type: 'reply', text: '第二条' });
+      };
+      const watcher = managed ? fs.watch(events, commit) : undefined;
+      if (managed) commit();
+      const deliver = log.deliver.bind(log);
+      log.deliver = async (process, input, options) => {
+        fs.appendFileSync(calls, 'deliver ' + process + ' ' + input.id + ' ' + JSON.stringify(input.text) + '\n');
+        return deliver(process, input, options);
+      };
+      log.detach = async (process) => {
+        fs.appendFileSync(calls, 'detach ' + process + '\n');
+        log.exit(process, 'detached');
+      };
+      return Object.assign(log, {
+        processes: async () =>
+          refs.map((displayRef) => ({
+            displayRef,
+            kind: 'claude',
+            labels: ['评审'],
+            status: working ? 'working' : 'idle',
+            hidden: false,
+            resume: 's-1',
+            ...(managed ? { attached: true, process: displayRef } : { attached: false, ref: displayRef }),
+          })),
+        latestReply: async () => null,
+        stop: async () => watcher?.close(),
+        caller: async (env: NodeJS.ProcessEnv, ref?: string) => {
+          if (env.HERDR_SESSION)
+            throw Error(
+              '这个 Agent 在 Herdr session ' +
+                env.HERDR_SESSION +
+                ' 里，这台机器的 Bridge 客户端用的是 session default',
+            );
+          const agent = ref ?? env.HERDR_PANE_ID;
+          return managed && agent === primary ? { process: agent } : { agent };
+        },
+      });
+    },
+  };
+}

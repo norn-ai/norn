@@ -6,7 +6,7 @@ import type { Skill } from '../skill-platform/contracts.ts';
 import type { Log } from '../store/core.ts';
 import type { Run } from '../schedules/contracts.ts';
 import type { SessionReport, SessionStatus } from '../sessions/session-types.ts';
-import type { ListedAgent } from '../machines/runtime.ts';
+import type { ProcessInfo } from '../machines/agent-runtime.ts';
 import type { ClientStatus } from '../machines/clients.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Registrations } from '../feishu/registration.ts';
@@ -18,14 +18,14 @@ import type { ConsoleSchedule } from '../schedules/schedules.ts';
 // both with these types.
 
 // The runtime status of a machine (see runtimeStatus in server.ts): the name of the runtime that its client announced while the client is
-// in (see Clients.runtimeName), and the agents that the latest poll through the client found. Every status has the list, empty where no poll
-// has found any yet (while connecting) or where there is nothing to poll (disabled, offline).
+// in (see Clients.runtimeName), and the display snapshot for this generation.
 export type RuntimeStatus = {
   state: 'disabled' | 'offline' | 'connecting' | 'connected' | 'error';
   runtime?: string;
+  unavailable?: Record<string, string>;
   checkedAt?: number;
   error?: string;
-  agents: ListedAgent[];
+  agents: ProcessInfo[];
 };
 // A machine without the hash of its token, with whether it has one, and the status of its client and of its runtime.
 export type ConsoleMachine = Omit<Machine, 'tokenHash'> & { hasToken: boolean; client: ClientStatus } & RuntimeStatus;

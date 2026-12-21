@@ -15,7 +15,7 @@ type ReadyTopic = Awaited<ReturnType<typeof readyTopic>>;
 // The agent a1 of the topic says each text in the turn under way, as its runtime then lists it, and Bridge reads what it said.
 async function say(f: ReadyTopic, ...texts: string[]) {
   for (const text of texts) f.says('a1', text);
-  await f.poll();
+  await f.commit();
 }
 
 // The agent a1 says text, which its runtime cut when truncated is set, and Bridge reads it.
@@ -24,7 +24,7 @@ async function sayCut(f: ReadyTopic, text: string, truncated: boolean) {
   const said = (f.rt.replies['a1'] ??= []);
   said.push({ seq: said.length + 1, text, truncated });
   Object.assign(agent, { status: 'working', replySeq: said.length, stateSeq: agent.stateSeq + 1 });
-  await f.poll();
+  await f.commit();
 }
 
 const repliesOf = (f: ReadyTopic) => f.replies.map((r) => r[3]);
@@ -42,7 +42,7 @@ test('the replies of a topic agent are sent in order into its thread as cards wi
     assert.deepEqual(repliesOf(f), [replyOf('第三条')]);
     // Polling again without news sends nothing.
     f.replies.length = 0;
-    await f.poll();
+    await f.commit();
     assert.deepEqual(f.replies, []);
   } finally {
     f.close();
@@ -54,7 +54,7 @@ test('the replies that came before the control plane restarted are in the thread
   try {
     await say(f, '重启前');
     await f.restart();
-    await f.poll();
+    await f.commit();
     await say(f, '重启后');
     assert.deepEqual(repliesOf(f), [replyOf('重启前'), replyOf('重启后')]);
   } finally {
@@ -133,7 +133,7 @@ test('a card that fails ends its reply: the cards after it are dropped, nothing 
       return reply(...args);
     };
     await say(f, Array(300).fill('"'.repeat(100)).join('\n'), '下一条');
-    await f.poll();
+    await f.commit();
     assert.equal(calls, 3);
     assert.equal(f.replies.length, 2);
     assert.ok(markdownIn(f.replies[0][3].card).startsWith('"'.repeat(100) + '\n'));
@@ -168,7 +168,7 @@ test('replies reach the thread while another message of the thread is being hand
       return run(params);
     };
     f.says('a1', 'done');
-    await Promise.all([f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' }), f.poll()]);
+    await Promise.all([f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' }), f.commit()]);
     await f.settle();
     assert.deepEqual(repliesOf(f), [replyOf('done')]);
     assert.deepEqual(f.prompts('a1'), ['two']);
@@ -195,7 +195,7 @@ test('when an agent says its last replies and ends its turn, the replies are sen
     };
     f.says('a1', 'a');
     f.endTurn('a1', 'b');
-    await f.poll();
+    await f.commit();
     assert.deepEqual(events, ['reply a', 'reply b', 'unreact om_1']);
   } finally {
     f.close();

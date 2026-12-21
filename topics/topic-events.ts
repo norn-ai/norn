@@ -230,7 +230,7 @@ export class TopicEvents {
     const name = t.machineId ? this.#store.data.machines.find((m) => m.id === t.machineId)?.name : undefined;
     await this.#topics.notify(
       t,
-      `机器 ${name ?? t.machineId} 暂时不在线，这条消息先留着，机器连上后会自动交给 Agent，不用重发。`,
+      `机器 ${name ?? t.machineId} ${reason === 'machine_offline' ? '暂时无法连接' : '的运行时暂时不可用'}，恢复后会继续跟进，无需重发。`,
     );
   }
 

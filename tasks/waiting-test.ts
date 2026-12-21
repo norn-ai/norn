@@ -22,7 +22,7 @@ import type { Call } from '../machines/operations.ts';
 import type { Binding } from '../feishu/contracts.ts';
 import type { Topic } from '../topics/contracts.ts';
 import type { Thrown } from '../testing/fixtures.ts';
-import type { ListedAgent } from '../machines/runtime.ts';
+import type { ListedAgent } from '../runtimes/herdr/terminal.ts';
 import type { OnOwner, OwnerOn } from './waiting.ts';
 import type { Delivery } from './task-types.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
@@ -129,14 +129,14 @@ async function waitingFixture({ judge = false } = {}) {
     // The agent of topic t ends its turn without a reply, which is told once two polls in a row list it so.
     async finishTurn(t: Topic) {
       f.endTurn(refOf(f, t));
-      await f.poll();
-      await f.poll();
+      await f.commit();
+      await f.commit();
     },
     // Lists the agent of topic t as its runtime reports it with fields changed, and polls.
     async report(t: Topic, fields: Partial<ListedAgent>) {
       const agent = f.agentOf(refOf(f, t));
       Object.assign(agent, { stateSeq: agent.stateSeq + 1, ...fields });
-      await f.poll();
+      await f.commit();
     },
     refused: async (agent: string) => {
       try {
@@ -245,7 +245,7 @@ test('an agent that waits in its terminal is listed once the notice of that wait
     await f.report(t, { status: 'blocked' });
     // One list may be a flicker: no notice yet, and nothing waits on the owner.
     assert.deepEqual((await f.told(f.ref(t))).slice(0, 1), ['在等所有者处理的事：没有。']);
-    await f.poll();
+    await f.commit();
     assert.deepEqual((await f.told(f.ref(t))).slice(0, 2), [
       '在等所有者处理的事：',
       `- 话题「修登录」（在「私聊」，话题 ID ${t.id}）的 Agent 正在终端里等待操作，要所有者到终端里处理。`,
@@ -332,10 +332,10 @@ test('the owner waits on a request of norn task ask until the asked agent replie
       `- 话题「修登录」（在「私聊」，话题 ID ${asker.id}）的 Agent 请话题「评审改动」（在「个人助手」，话题 ID ${asked.id}）做的事还没有回复：运行中，最近一次交给它消息是 10:10。`,
       `- 话题「修登录」（在「私聊」，话题 ID ${asker.id}）：空闲，最近活动 10:00。`,
     ]);
-    // The asked agent replies: the poll that takes the reply hands it back before any poll sees the agent idle, and the answer is back.
+    // The asked agent replies: the commit that takes the reply hands it back before any commit sees the agent idle, and the answer is back.
     f.clock.now = at(10, 20);
     f.endTurn(f.ref(asked), '看过了，没有问题');
-    await f.poll();
+    await f.commit();
     // The reply is handed to the asking agent, which works on it and ends its turn.
     await f.report(asker, { status: 'working' });
     await f.finishTurn(asker);
@@ -354,8 +354,8 @@ test('the owner waits on a request of norn task ask until the asked agent replie
     // Its agent ends the turn without a final reply: nothing more comes back, and nobody waits for it.
     await f.report(asked, { status: 'working' });
     f.endTurn(f.ref(asked));
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     const asks = (await f.told(f.ref(asker))).filter((line) => line.includes('做的事还没有回复'));
     assert.deepEqual(asks, []);
   } finally {
@@ -370,7 +370,7 @@ test('nothing of a group where every member may @ the bot counts: its stuck agen
     const t = await f.start(f.members, 'om_2', '需求评审');
     await f.draft(t, 'chat-wang', '需求今天定');
     await f.report(t, { status: 'blocked' });
-    await f.poll();
+    await f.commit();
     assert.deepEqual(await f.told(f.ref(reader)), ['在等所有者处理的事：没有。', '', '所有者在等的事：没有。']);
   } finally {
     f.close();

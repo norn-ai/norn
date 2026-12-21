@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { clientSocket, sender } from '../machines/client.ts';
-import { callingAgent } from '../machines/command-agent.ts';
+import { locate } from '../machines/command-agent.ts';
 import { sourceLine, oversized } from '../feishu/outbound-cards.ts';
 import type { Output } from '../machines/client.ts';
 import type { MessageOps, MessageRequest } from './messages.ts';
@@ -81,14 +81,14 @@ export const usage = `用法：
 type Op = keyof MessageOps;
 // An --image or --file as given: its kind and its path on this machine.
 type Given = { kind: 'image' | 'file'; path: string };
-type Parsed = Omit<MessageRequest, 'attachments' | 'docAccess'> & {
-  op?: string;
-  id?: string;
-  json: boolean;
-  help?: boolean;
-  files?: Given[];
-  docAccess?: string;
-};
+type Parsed = { agent?: string } & Omit<MessageRequest, 'attachments' | 'docAccess'> & {
+    op?: string;
+    id?: string;
+    json: boolean;
+    help?: boolean;
+    files?: Given[];
+    docAccess?: string;
+  };
 const ops: Op[] = ['attach', 'reply', 'send', 'withdraw'];
 // The start of a draft's id that the command prints and withdraw accepts, as norn schedule shortens the ids of schedules.
 const short = (id: string) => id.slice(0, 8);
@@ -185,7 +185,7 @@ export async function main(
     if (fields.docAccess !== undefined && fields.docAccess !== 'view' && fields.docAccess !== 'edit')
       throw usageError('--doc-access 只能是 view 或 edit');
     if (drafts && fields.text === undefined) throw usageError(op + ' 需要 --text');
-    const who = await callingAgent(env, requestedAgent);
+    const who = await locate(env, requestedAgent);
     const target = op === 'send' ? { chatId: id } : op === 'withdraw' ? { draftId: id } : { messageId: id };
     const { docAccess } = fields,
       carried = {
@@ -195,9 +195,8 @@ export async function main(
     const body: MessageRequest = {
       ...target,
       ...(drafts && { text: fields.text, mentions: fields.mentions ?? [], ...carried }),
-      ...who,
     };
-    const r = await send(clientSocket(env), op, body);
+    const r = await send(clientSocket(env), op, body, who);
     const text =
       'input' in r
         ? `已放进话题：${sourceLine(r.input.body, Date.now())}`

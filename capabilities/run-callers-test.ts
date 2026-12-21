@@ -46,7 +46,7 @@ async function commandsFixture() {
     runs: f.schedules,
     asks: { holds: () => false, described: async () => undefined, transcriptOf: async () => undefined },
     sessions: f.sessions,
-    agentsOf: () => f.rt.agents,
+    agentsOf: () => f.rt.agents.map(f.rt.info),
     online: f.deps.online,
     readTranscript: async () => {
       throw Error('no transcript in this test');
@@ -98,7 +98,7 @@ async function commandsFixture() {
     roots,
     run: (kind: string, op: string, body: object) => commands.run(f.m, kind, op, body) as Promise<any>,
     holder(ref: string) {
-      const caller = identify(f.sessions, f.m, ref);
+      const caller = identify(f.sessions, f.m, { process: ref });
       const run = f.schedules.runOf(caller);
       if (run) return { schedule: run.scheduleId, run: run.run };
       if (apiRuns.holds(caller)) return 'api-run';
@@ -166,7 +166,9 @@ test('the agent of a run through the interface is refused, in the same words as 
     // norn message finds its topic the way every command of a topic does.
     assert.deepEqual(
       await f.refused(
-        Promise.resolve().then(() => f.topics.callerTopic(identify(f.sessions, f.m, 'a1'), 'norn message')),
+        Promise.resolve().then(() =>
+          f.topics.callerTopic(identify(f.sessions, f.m, { process: 'a1' }), 'norn message'),
+        ),
       ),
       {
         message: '这个 Agent 不属于任何进行中的飞书话题：norn message 只能由飞书话题里的 Agent 运行',

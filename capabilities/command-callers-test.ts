@@ -1,3 +1,4 @@
+import { fixtureCommands } from '../testing/fixtures.ts';
 import { skillFiles } from './machine-files.ts';
 import { ownerChannel } from './owner-channel.ts';
 import test from 'node:test';
@@ -100,7 +101,7 @@ async function world() {
     runs: schedules,
     asks: f.asks,
     sessions: f.sessions,
-    agentsOf: () => f.rt.agents,
+    agentsOf: () => f.rt.agents.map(f.rt.info),
     online: f.deps.online,
     readTranscript,
   });
@@ -150,7 +151,7 @@ async function world() {
     asks: f.asks,
   });
   // The registry of the commands, as server.ts builds it.
-  const commands = new Commands({ sessions: f.sessions });
+  const commands = fixtureCommands(new Commands({ sessions: f.sessions }), f.sessions);
   for (const module of [
     agentTasks,
     agentHistory,

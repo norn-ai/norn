@@ -123,7 +123,7 @@ test('every new agent reply is an output of the task delivered to the thread sin
   try {
     f.says('a1', '一');
     f.says('a1', '二');
-    await f.poll();
+    await f.commit();
     const v = taskView(f);
     assert.deepEqual(
       v.outputs.map((o) => o.body),
@@ -151,7 +151,7 @@ test('a card of a reply that fails leaves the delivery failed with the count of 
       return reply(...args);
     };
     f.says('a1', Array(300).fill('"'.repeat(100)).join('\n'));
-    await f.poll();
+    await f.commit();
     const [d] = taskView(f).deliveries;
     assert.deepEqual([d.state, d.error, d.receipt], ['failed', '只发出了前 1 张卡片，飞书未连接', null]);
   } finally {
@@ -165,10 +165,10 @@ test('a report of the agent that the task is done or dropped ends the task at th
     await f.settle();
     assert.equal(taskView(f).state, 'open', 'the turn under way is not over yet');
     f.says('a1', '最后一句');
-    await f.poll();
+    await f.commit();
     assert.equal(taskView(f).state, 'open');
     f.endTurn('a1');
-    await f.poll();
+    await f.commit();
     const v = taskView(f);
     assert.equal(v.state, 'achieved');
     assert.deepEqual(
@@ -187,7 +187,7 @@ test('a report of the agent that the task is done or dropped ends the task at th
     await f.sessions.end(f.t.session!, { achieved: false, summary: '不做了' });
     f.says('a1', '知道了');
     f.endTurn('a1');
-    await f.poll();
+    await f.commit();
     assert.equal(taskView(f).state, 'dropped');
   } finally {
     f.close();
@@ -202,10 +202,10 @@ test('a message of a person after the agent reported the end of the task in the 
     await f.settle();
     assert.deepEqual(f.prompts('a1'), ['等等，还有个按钮']);
     f.says('a1', '好的，我再看看按钮');
-    await f.poll();
+    await f.commit();
     f.endTurn('a1');
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     assert.equal((await f.sessions.get(f.t.session!)).status, 'idle', 'the turn is over');
     const v = taskView(f);
     assert.equal(v.state, 'open');
@@ -244,7 +244,7 @@ test('where the agent of a topic works, as the commands of agents read it: the t
     await f.settle();
     const t = f.store.data.topics[0];
     const b = f.store.data.bindings.find((x) => x.id === t.bindingId)!;
-    const caller = identify(f.sessions, f.m, refOf(f, t));
+    const caller = identify(f.sessions, f.m, { process: refOf(f, t) });
     const place = () => {
       const { messageTime, ...rest } = f.topics.placeOf(caller)!;
       return { ...rest, times: ['om_1', 'om_2', 'om_other'].map(messageTime) };
@@ -292,9 +292,9 @@ test('a silent turn with two messages from people gets one notice even across a 
     await f.settle();
     await f.restart();
     f.endTurn('a1');
-    await f.poll();
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
+    await f.commit();
     assert.deepEqual(
       f.replies.map((r) => r[3]),
       [notice('Agent 已结束本轮处理，但没有发来回复。你可以在话题里追问处理结果。')],
@@ -310,8 +310,8 @@ test('a silent turn after a stop, a task report or a scheduled prompt needs no r
   try {
     const finish = async () => {
       f.endTurn('a1');
-      await f.poll();
-      await f.poll();
+      await f.commit();
+      await f.commit();
     };
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '/stop' });
     await f.settle();

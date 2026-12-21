@@ -356,7 +356,7 @@ test('with a real Bridge and the real client of a machine, its store of skills f
   };
   let client: ClientProcess | undefined;
   try {
-    assert.equal(protocol, 22);
+    assert.equal(protocol, 23);
     const key = fs.readFileSync(path.join(state, 'access-key'), 'utf8').trim(),
       api = async (p: string, body?: object): Promise<Json> =>
         (

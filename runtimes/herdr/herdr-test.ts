@@ -556,7 +556,7 @@ test('params that are not as the interface has them are refused as invalid_param
 
 test("caller finds the agent of a process in herdr's pane of the session of the runtime, and says why there is none in another session or outside herdr", (t) => {
   const { runtime } = fixture(t);
-  const inDefault = herdr({}, { env: {}, log: () => {} });
+  const inDefault = herdrRuntime({ ...herdrSettings({}), env: {}, log: () => {} });
   assert.deepEqual(runtime.caller({ HERDR_PANE_ID: 'w1:p2', HERDR_SESSION: 'work' }), { agent: 'w1:p2' });
   assert.deepEqual(inDefault.caller({ HERDR_PANE_ID: 'w1:p2' }), { agent: 'w1:p2' });
   const other = runtime.caller({ HERDR_PANE_ID: 'w1:p2' });

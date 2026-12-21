@@ -429,7 +429,7 @@ test('a topic keeps the configuration it started with: once its agent is gone, a
     const [t] = f.store.data.topics;
     assert.deepEqual([t.state, t.agentConfigId], ['open', 'c2']);
     f.rt.agents.length = 0;
-    await f.poll();
+    await f.commit();
     f.fake.model = () => 'AGENT=machine-b · Claude';
     f.store.data.defaultAgentConfigId = 'c5';
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '继续' });
@@ -505,7 +505,7 @@ test('the configuration of an agent decides how it is launched: its model, its p
     }
   }
 });
-test('a topic passes its project prompt into prepareLaunch when present, and omits it when the project has none', async () => {
+test('a topic passes its project prompt into the local launch arguments when present, and omits it when the project has none', async () => {
   const f = topicFixture();
   try {
     f.store.data.projects[0].prompt = '只读，不改代码';
@@ -518,7 +518,7 @@ test('a topic passes its project prompt into prepareLaunch when present, and omi
     f.close();
   }
 });
-test('a multi-repository project prepends a generated layout line to prepareLaunch prompt for isolated and shared modes, uses workspace directory names, and omits it for zero or one repository', async () => {
+test('a multi-repository project prepends a generated layout line to the local launch arguments prompt for isolated and shared modes, uses workspace directory names, and omits it for zero or one repository', async () => {
   // Isolated multi-repo with owner prompt: generated line comes first on its own line, using the topic branch.
   const isoWithPrompt = topicFixture({
     project: {
@@ -713,7 +713,7 @@ test('a topic whose agent was replaced by another one under its reference loses 
     const t = f.t;
     // Another agent took the reference, which the topic does not hold: it reports no claim.
     f.rt.agents.splice(0, 1, listed('a1', { name: 'someone-else' }));
-    await f.poll();
+    await f.commit();
     assert.equal(f.replies.length, 1);
     f.rt.calls.length = 0;
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
@@ -812,9 +812,10 @@ test('while the client of its machine is offline, a new topic that no configurat
     f.replies.length = 0;
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: 'three' });
     await f.settle();
+    await f.waitForNotice();
     assert.deepEqual(
       f.replies.map((r) => r[3]),
-      [waiting],
+      [notice('机器 machine-b 暂时无法连接，恢复后会继续跟进，无需重发。')],
     );
     assert.equal(t.state, 'open');
     assert.deepEqual((await f.sessions.get(t.session!)).queued, ['msg:om_3']);
@@ -841,8 +842,8 @@ test('a topic whose agent waits for a confirmation once it started, such as a tr
     assert.deepEqual(f.replies, []);
     const agent = f.agentOf('a1');
     Object.assign(agent, { status: 'blocked', stateSeq: agent.stateSeq + 1 });
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     assert.deepEqual(
       f.replies.map((r) => r[3]),
       [notice(`Agent ${agentNameOf(t)} 正在终端里等待操作，请到终端里打开它处理`)],

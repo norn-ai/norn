@@ -102,19 +102,27 @@ async function cliFixture() {
   const commands = new Commands({
     sessions: {
       caller: (machineId, ref) =>
-        machineId === machine.id && ref === 'pane-1' ? topicSession : { agent: { machine: machineId, ref } },
+        machineId === machine.id && ref === 'pane-1'
+          ? topicSession
+          : (() => {
+              throw Error('Agent 进程已失效');
+            })(),
     },
   });
   handler.register(commands);
 
   const peer: Peer<ControlApi> = {
-    call: (async (method: string, params: { op: string; body: unknown }) => {
+    call: (async (method: string, params: import('../machines/link.ts').CommandEnvelope) => {
       assert.equal(method, 'knowledge');
-      return commands.run(machine, 'knowledge', params.op, params.body);
+      return commands.run(machine, 'knowledge', params.op, params.body, params.caller);
     }) as Peer<ControlApi>['call'],
   };
 
-  const server = await serve(sock, () => peer);
+  const server = await serve(
+    sock,
+    () => peer,
+    async ({ ref }) => (ref === 'pane-1' ? { process: ref } : { agent: ref! }),
+  );
   const env = { BRIDGE_CLIENT_SOCKET: sock };
 
   return {

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { serve } from '../machines/client.ts';
-import { fakeRuntimeConfig } from '../testing/fake-runtime.ts';
+import { fakeRuntimeConfig, fakeCaller } from '../testing/fake-runtime.ts';
 import { main, usage } from './message-command.ts';
 import { sourceLine } from '../feishu/outbound-cards.ts';
 import type { ControlApi, Peer } from '../machines/link.ts';
@@ -66,7 +66,7 @@ async function fakeClient(
       return answer(params.op, params.body);
     },
   } as unknown as Peer<ControlApi>;
-  const server = await serve(socket, () => (connected ? peer : null));
+  const server = await serve(socket, () => (connected ? peer : null), fakeCaller);
   return {
     dir,
     socket,
@@ -143,7 +143,7 @@ test('norn message sends attach, reply, send and withdraw to /messages/<op> with
       err: '',
     });
     assert.deepEqual(client.calls, [
-      ['messages', { op: 'attach', body: { messageId: 'm1', agent: 'w1:p1' } }, { timeoutMs: 60000 }],
+      ['messages', { op: 'attach', caller: { agent: 'w1:p1' }, body: { messageId: 'm1' } }, { timeoutMs: 60000 }],
       [
         'messages',
         {
@@ -155,8 +155,8 @@ test('norn message sends attach, reply, send and withdraw to /messages/<op> with
               { id: 'u1', name: '赵六' },
               { id: 'u2', name: '孙七' },
             ],
-            agent: 'w1:p1',
           },
+          caller: { agent: 'w1:p1' },
         },
         { timeoutMs: 60000 },
       ],
@@ -168,12 +168,12 @@ test('norn message sends attach, reply, send and withdraw to /messages/<op> with
             chatId: 'c2',
             text: '--以选项开头的正文',
             mentions: [{ id: 'u3', name: '名字=含等号' }],
-            agent: 'w2:p3',
           },
+          caller: { agent: 'w2:p3' },
         },
         { timeoutMs: 60000 },
       ],
-      ['messages', { op: 'withdraw', body: { draftId: 'd1e2f3a4', agent: 'w1:p1' } }, { timeoutMs: 60000 }],
+      ['messages', { op: 'withdraw', caller: { agent: 'w1:p1' }, body: { draftId: 'd1e2f3a4' } }, { timeoutMs: 60000 }],
     ]);
   } finally {
     await client.close();
@@ -286,8 +286,8 @@ test('reply and send read each --image and --file on this machine and send them 
           { kind: 'image', name: '动图.gif', data: Buffer.from('GIF89a').toString('base64') },
         ],
         docAccess: 'edit',
-        agent: 'w1:p1',
       },
+      caller: { agent: 'w1:p1' },
     });
     assert.deepEqual(await run(client.socket, ['send', 'c1', '--text', '正文', '--doc-access=view']), {
       code: 0,
@@ -296,7 +296,8 @@ test('reply and send read each --image and --file on this machine and send them 
     });
     assert.deepEqual(client.calls.at(-1)![1], {
       op: 'send',
-      body: { chatId: 'c1', text: '正文', mentions: [], docAccess: 'view', agent: 'w1:p1' },
+      caller: { agent: 'w1:p1' },
+      body: { chatId: 'c1', text: '正文', mentions: [], docAccess: 'view' },
     });
   } finally {
     await client.close();

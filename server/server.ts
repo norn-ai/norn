@@ -29,8 +29,8 @@ import { ApiTopics } from '../topics/api-topics.ts';
 import { ApiRunRecords } from '../topics/api-run-records.ts';
 import { ApiRuns } from '../topics/api-runs.ts';
 import { Asks } from '../asks/asks.ts';
-import { PolledRuntimes } from '../machines/polled-runtime.ts';
-import { Sessions, retentionMs as sessionRetentionMs } from '../sessions/sessions.ts';
+import { DatabaseSync } from 'node:sqlite';
+import { Sessions } from '../sessions/sessions.ts';
 import { AgentSpecs } from '../capabilities/agent-spec.ts';
 import { Workspaces } from '../capabilities/workspaces.ts';
 import { MachineFiles } from '../capabilities/machine-files.ts';
@@ -73,11 +73,15 @@ const bridgeUrl = consoleUrl(process.env.BRIDGE_URL),
   installed = installation(),
   dir = stateDir(process.env, installed);
 // Check both upgrade and rollback eligibility before opening writable stores.
-// If a 6B trial has written its marker, this release must wait for backup restoration.
-refuseOlderState(dir);
+// Mark a fresh installation so that a rollback to 6A cannot start on these records.
+refuseOlderState(dir, true);
+fs.mkdirSync(dir, { recursive: true });
+const marker = new DatabaseSync(path.join(dir, 'tasks.db'));
+marker.exec('create table if not exists runtime_migration(batch text primary key)');
+marker.close();
 const store = new Store(dir),
   live = new Map<string, RuntimeStatus>(),
-  refreshes = new Map<string, Promise<void>>();
+  revisions = new Map<string, number>();
 migrateState(store);
 // auth and attempts are looked up also for a request without a session cookie, or without a remote address once its socket closed.
 const keyfile = path.join(dir, 'access-key');
@@ -104,45 +108,61 @@ function binding(id: unknown) {
   if (!b) throw Error('会话绑定不存在');
   return b;
 }
-// The runtime status of machine m for the console: disabled, offline while its client is not in, else what the latest poll through the
-// client found (see refresh), connecting until the first one, with the name of the runtime that the client announced.
+// Only snapshots from the current client generation can update the console.
 function runtimeStatus(m: Machine): RuntimeStatus {
   if (!m.enabled) return { state: 'disabled', agents: [] };
   if (!clients.online(m.id)) return { state: 'offline', agents: [] };
-  const polled = live.get(m.id) || { state: 'connecting', agents: [] };
+  const snapshot = live.get(m.id) || { state: 'connecting', agents: [] };
   const name = clients.runtimeName(m.id);
-  return name ? { ...polled, runtime: name } : polled;
+  return name ? { ...snapshot, runtime: name } : snapshot;
+}
+function ready(m: Machine, kind?: string) {
+  const state = live.get(m.id);
+  return m.enabled && clients.online(m.id) && state?.state === 'connected' && (!kind || !state.unavailable?.[kind]);
+}
+function offline(id: string) {
+  revisions.set(id, (revisions.get(id) ?? 0) + 1);
+  live.delete(id);
+  sessions.unavailable(id, 'machine_offline', '客户端离线或机器已停用');
+}
+function status(m: Machine, update: import('../machines/link.ts').ControlApi['runtimeStatus']['params']) {
+  if (!m.enabled || clients.live.get(m.id)?.generation !== update.generation) return {};
+  revisions.set(m.id, (revisions.get(m.id) ?? 0) + 1);
+  const error = (message: string) => {
+    sessions.unavailable(m.id, 'runtime_unreachable', message);
+    live.set(m.id, { state: 'error', error: publicText(message), agents: [], checkedAt: Date.now() });
+  };
+  if ('error' in update) error(update.error);
+  else {
+    const snapshot = { agents: update.agents, unavailable: update.unavailable, checkedAt: Date.now() };
+    if (ready(m)) live.set(m.id, { state: 'connected', ...snapshot });
+    else {
+      live.set(m.id, { state: 'connecting', ...snapshot });
+      try {
+        sessions.reconnect(m.id, update.head, () => {
+          if (m.enabled && clients.live.get(m.id)?.generation === update.generation) {
+            live.set(m.id, { ...snapshot, ...live.get(m.id), state: 'connected' });
+            void network.flush(m);
+          }
+        });
+      } catch (e) {
+        error(e.message);
+      }
+    }
+  }
+  return {};
 }
 async function refresh(m: Machine) {
-  if (refreshes.has(m.id)) return refreshes.get(m.id);
-  const p = (async () => {
-    const previous = live.get(m.id);
-    live.set(m.id, {
-      agents: [],
-      ...previous,
-      state: previous?.state === 'connected' ? 'connected' : 'connecting',
-    });
-    try {
-      const agents = await runtime.list(m);
-      live.set(m.id, { state: 'connected', checkedAt: Date.now(), agents });
-      if (previous?.state !== 'connected') store.log('机器连接', m.name + ' 已连接');
-      // The sessions, and the topics, the runs and the asks on them, learn what happened to their agents from the poll (see
-      // PolledRuntimes.observe), which never rejects.
-      void runtimes.observe(m, agents);
-      // Its runtime answers now: the notices kept for it go (see Network.flush), which never rejects.
-      void network.flush(m);
-    } catch (e) {
-      live.set(m.id, { state: 'error', checkedAt: Date.now(), error: publicText(e.message), agents: [] });
-      if (previous?.error !== e.message) store.log('机器连接', m.name + '：' + e.message, 'error');
-    } finally {
-      refreshes.delete(m.id);
-    }
-  })();
-  refreshes.set(m.id, p);
-  return p;
+  const generation = clients.live.get(m.id)?.generation;
+  if (!generation) return;
+  const revision = revisions.get(m.id);
+  try {
+    const snapshot = await runtime.processes(m);
+    if (revision === revisions.get(m.id)) status(m, { generation, ...snapshot });
+  } catch (e) {
+    if (revision === revisions.get(m.id)) status(m, { generation, error: e.message });
+  }
 }
-// The owner channel is on the one enabled machine online whose client announced one in its hello (see Clients.owner), and its name starts the
-// refs of the messages it reads (see Clients.channelName).
 const owner = () => clients.owner(),
   channel = () => clients.channelName();
 // The images and files of drafts, in outbox of the state directory, until the owner sent them or did not (see outbox.ts).
@@ -179,19 +199,18 @@ const knowledge = new KnowledgeStore(path.join(dir, 'tasks.db'));
 const apiKnowledge = new ApiKnowledge(store.knowledge, knowledge);
 const knowledgeForProject = (project: Parameters<KnowledgeStore['basesForProject']>[0]) =>
   knowledge.basesForProject(project).map(({ name, description, activeCount }) => ({ name, description, activeCount }));
-// The runtime that the polls make of each machine's runtime (see docs/sessions.md), with its records in tasks.db.
+// The session layer commits each event and its position together in tasks.db.
 const sessionLog = (line: string, level?: 'info' | 'error') => store.log('Agent 会话', line, level);
-const runtimes = new PolledRuntimes({
-  runtime,
-  prepareLaunch: ops.prepareLaunch,
-  machine,
-  database: path.join(dir, 'tasks.db'),
-  log: (line) => sessionLog(line, 'error'),
-});
-// The session layer (see docs/sessions.md): sessions on the runtime that the polls make of each machine's runtime, with their records in
-// tasks.db, and the starts of agents of agent configurations that the capability layer gives them.
 const sessions = new Sessions({
-  runtime: (machineId) => runtimes.of(machineId),
+  runtime: (machineId) => runtime.of(machine(machineId)),
+  failed: (id, message) => {
+    const state = { state: 'error' as const, error: publicText(message), agents: [], checkedAt: Date.now() };
+    live.set(id, state);
+    // Retry a failed reader independently of display snapshots, only while this failure is current.
+    setTimeout(() => {
+      if (live.get(id) === state && clients.online(id)) void refresh(machine(id));
+    }, 10000).unref();
+  },
   database: path.join(dir, 'tasks.db'),
   log: sessionLog,
 });
@@ -251,12 +270,12 @@ const topics = new Topics(store.topics, {
     agentSpecs,
     workspaces,
     files: machineFiles,
-    agents: new MachineAgents(runtime),
+    agents: new MachineAgents(runtime, ready),
     tasks,
     askModel,
     download: (...args) => platforms.download(...args),
     machine,
-    online: (m) => clients.online(m.id),
+    online: ready,
     app: (id) => platforms.app(id),
     reply: (...args) => platforms.reply(...args),
     quote: (...args) => platforms.quote(...args),
@@ -291,7 +310,7 @@ const schedules = new Schedules(store.schedules, {
   workspaces,
   askModel,
   machine,
-  online: (m) => clients.online(m.id),
+  online: ready,
   app: (id) => platforms.app(id),
   send: (...args) => platforms.send(...args),
   members: (...args) => platforms.members(...args),
@@ -302,7 +321,7 @@ const apiRuns = new ApiRuns(store.topics, {
   sessions,
   agentSpecs,
   machine,
-  online: (m) => clients.online(m.id),
+  online: ready,
   readTranscript: (m, params, options) => machineFiles.readTranscript(m, params, options),
 });
 // The requests that agents make of one another with norn task ask without a chat, each a session of its own.
@@ -312,7 +331,7 @@ const asks = new Asks(store.asks, {
   workspaces,
   topics,
   askModel,
-  online: (m) => clients.online(m.id),
+  online: ready,
 });
 const apiTopics = new ApiTopics(store.topics, {
     topics,
@@ -348,7 +367,11 @@ const agentHistory = new AgentHistory(store.tasks, {
   runs: schedules,
   asks,
   sessions,
-  agentsOf: (m) => live.get(m.id)?.agents ?? [],
+  agentsOf: async (m) => {
+    const state = live.get(m.id);
+    if (!state?.checkedAt || Date.now() - state.checkedAt > 30000) return (await runtime.processes(m)).agents;
+    return state.agents;
+  },
   online: (m) => clients.online(m.id),
   readTranscript: (m, params, options) => machineFiles.readTranscript(m, params, options),
 });
@@ -380,7 +403,7 @@ const agentTasks = new AgentTasks(store.tasks, {
   sessions,
   asks,
   app: (id) => platforms.app(id),
-  online: (m) => clients.online(m.id),
+  online: ready,
   send: (...args) => platforms.send(...args),
 });
 const agentSchedules = new AgentSchedules(store.schedules, {
@@ -437,8 +460,8 @@ const refusal = (e: Error) => {
 // The requests of the norn commands of one kind, which the link carries as a method of its own (see ControlApi): the registry answers them.
 const command =
   (kind: string) =>
-  (m: Machine, { op, body }: { op: string; body: unknown }) =>
-    commands.run(m, kind, op, body).catch(refusal);
+  (m: Machine, { op, body, caller }: import('../machines/link.ts').CommandEnvelope) =>
+    commands.run(m, kind, op, body, caller).catch(refusal);
 // Once the client of a machine is in, the projects that adopted a directory there are asked about it (see convertAdopted), one machine after the other.
 const conversions = new Map<string, Promise<unknown>>();
 const serviceCalls = new ServiceCalls({ offers: () => clients.offers(), call, log: (...args) => store.log(...args) });
@@ -479,12 +502,16 @@ const updates = new Updates({
 const clients = new Clients(store.machines, {
   allowedHost,
   release: () => updates.running(),
+  initialize: (id) => !sessions.cursor(id),
+  left: offline,
   joined: (m) => {
-    if (m.enabled) refresh(m);
+    offline(m.id);
+    if (m.enabled) void network.flush(m);
     void skills.align(m);
     enqueue(conversions, 'adopted', () => convertAdopted(store.capabilities, m, ops.inspectDirectory));
   },
   methods: {
+    runtimeStatus: status,
     schedules: command('schedules'),
     skills: command('skills'),
     messages: command('messages'),
@@ -673,17 +700,20 @@ const server = http.createServer(async (req, res) => {
       const { machine: m, changed } = saveMachine(store.machines, b);
       // A client learns its machine's name from its hello, which it says again once dropped; its first list of agents follows.
       if (changed) clients.drop(m.id, '机器的名称已修改', closeCodes.changed);
-      else if (m.enabled && clients.online(m.id)) await refresh(m);
+      else if (!m.enabled) offline(m.id);
+      else if (clients.online(m.id)) await refresh(m);
       result = { id: m.id };
     } else if (p === '/api/machines/connect') {
       const m = machine(b.id);
       setEnabled(store.machines, m, true);
+      void network.flush(m);
       void skills.align(m);
       if (clients.online(m.id)) await refresh(m);
       result = runtimeStatus(m);
     } else if (p === '/api/machines/disconnect') {
       const m = machine(b.id);
       setEnabled(store.machines, m, false);
+      offline(m.id);
     } else if (p === '/api/machines/remove') {
       checkMachine(store.capabilities.data, b.id);
       removeMachine(store.machines, machine(b.id), () => {
@@ -812,21 +842,15 @@ const server = http.createServer(async (req, res) => {
     json(res, 400, { error: publicText(e.message).slice(0, 1200) });
   }
 });
-// Machines are polled once their clients are in (see joined), then every 5 s while they stay in.
-const poll = setInterval(() => {
-  for (const m of store.data.machines) if (m.enabled && clients.online(m.id)) refresh(m);
-}, 5000);
-// Once a day the topics that sat idle for a week close their sessions, and the workspaces of topics that ended long ago are removed (see
-// Lifecycle.sweep); the first sweep waits for the clients to connect. Held drafts whose time is up go to the owner, and cards that could not
-// be posted are tried again (see Messages.sweep).
+
 const judging = setInterval(() => void messages.sweep(), 5000);
 // Every 10 seconds: the sessions give inputs that wait to agents that were not reached, close what closed sessions hold and drop the old ones
-// (see Sessions.tick), the runtime records drop what is older than the sessions keep, the runs through the interface that took too long
+// (see Sessions.tick), the runs through the interface that took too long
 // or whose workspace is left are looked at (see ApiRuns.tick), and so are the background asks that saw nothing for long or whose workspace
 // is left (see Asks.tick), and the topics that wait for a machine and the residents whose renew is due (see Topics.tick).
 const runTicking = setInterval(() => {
-  runtimes.prune(Date.now() - sessionRetentionMs);
   void sessions.tick();
+
   void apiRuns.tick();
   void asks.tick();
   void topics.tick();
@@ -848,6 +872,8 @@ for (const a of store.data.apps)
       .catch((e) => store.log('平台连接', a.name + '：' + e.message, 'error'));
 // The sessions go on from their records, and then the topics, the runs through the interface, those of the schedules and the background
 // asks read their sessions on from where they read last.
+for (const m of store.data.machines) offline(m.id);
+network.start();
 sessions.start();
 void topics.start();
 apiRuns.start();
@@ -862,7 +888,7 @@ server.listen(Number(process.env.PORT || 8080), process.env.BIND || '0.0.0.0', (
 });
 // Stops the control plane and exits, on SIGTERM and when an update switched the release (see updates.ts): the service starts it again.
 function stop() {
-  clearInterval(poll);
+  network.stop();
   clearInterval(settling);
   clearInterval(sweeping);
   clearInterval(judging);

@@ -16,7 +16,7 @@ import {
 import { waitingLines } from '../tasks/waiting-lines.ts';
 import { identify } from '../capabilities/commands.ts';
 
-// Background asks: norn task ask without a chat, which a session of its own runs (see asks/asks.ts), over the polled runtime of the
+// Background asks: norn task ask without a chat, which a session of its own runs (see asks/asks.ts), over the machine event source of the
 // fixture's runtime f.rt. The asking topic is f.t, whose agent is a1; the agent of the first ask is a2, the next a3, and so on.
 
 type Fixture = Awaited<ReturnType<typeof askFixture>>;
@@ -34,14 +34,14 @@ const progressLine = (title = '评审 MR') => `已把后台话题「${title}」�
 async function makeBusy(f: Fixture) {
   const agent = f.agentOf('a1');
   Object.assign(agent, { status: 'working', stateSeq: agent.stateSeq + 1 });
-  await f.poll();
+  await f.commit();
 }
 // The agent of the asking topic ends its turn, which has no reply of its own, so that what waited for it is given to it. The second list
 // shows that no reply is still to come.
 async function free(f: Fixture) {
   f.endTurn('a1');
-  await f.poll();
-  await f.poll();
+  await f.commit();
+  await f.commit();
 }
 // What the agent of the asking topic got from other sessions, one text each: what is handed over together is one prompt, one text to a
 // paragraph.
@@ -95,7 +95,7 @@ test('norn task ask without a chat answers before the agent is ready, with the i
     assert.equal((f.prepared.at(-1)![1] as { topicId: string }).topicId, ask.id);
     assert.deepEqual(f.store.data.topics, [f.t]);
     assert.deepEqual(f.feishu(), []);
-    assert.equal(f.asks.askOf(identify(f.sessions, f.m, 'a2'))?.id, ask.id);
+    assert.equal(f.asks.askOf(identify(f.sessions, f.m, { process: 'a2' }))?.id, ask.id);
   } finally {
     f.close();
   }
@@ -107,7 +107,7 @@ test('every outcome of what the asking topic asked in the background reaches it 
       'a reply',
       async (f) => {
         f.endTurn('a2', '结论：通过');
-        await f.poll();
+        await f.commit();
       },
       '回复了：\n结论：通过',
     ],
@@ -115,8 +115,8 @@ test('every outcome of what the asking topic asked in the background reaches it 
       'a turn that ends without a reply',
       async (f) => {
         f.endTurn('a2');
-        await f.poll();
-        await f.poll();
+        await f.commit();
+        await f.commit();
       },
       '结束了这一轮，没有回复。',
     ],
@@ -124,7 +124,7 @@ test('every outcome of what the asking topic asked in the background reaches it 
       'an agent that exits in the turn',
       async (f) => {
         f.rt.agents = f.rt.agents.filter((a) => a.ref !== 'a2');
-        await f.poll();
+        await f.commit();
       },
       '没能处理交给它的输入：Agent 在这一轮中途退出了。',
     ],
@@ -133,8 +133,8 @@ test('every outcome of what the asking topic asked in the background reaches it 
       async (f) => {
         const agent = f.agentOf('a2');
         Object.assign(agent, { status: 'blocked', stateSeq: agent.stateSeq + 1 });
-        await f.poll();
-        await f.poll();
+        await f.commit();
+        await f.commit();
       },
       '停在终端里的确认上，在等人到终端里处理。',
     ],
@@ -143,7 +143,7 @@ test('every outcome of what the asking topic asked in the background reaches it 
       async (f) => {
         f.rt.requests.a2 = [bash];
         f.agentOf('a2').requestIds = [1];
-        await f.poll();
+        await f.commit();
       },
       '在等一个权限请求的回答：Bash。',
     ],
@@ -166,14 +166,16 @@ test('every outcome of what the asking topic asked in the background reaches it 
       throw coded('client_offline', '机器 machine-b 的客户端不在线');
     };
     const id = await askAway(f);
+    await f.waitForNotice();
+    f.sessions.reconnect(f.m.id, f.rt.log(f.m.id).head(), () => {});
     await free(f);
-    assert.deepEqual(handedOver(f), [fact(id, '所在的机器不在线，交给它的输入在等机器连回来。')]);
+    assert.deepEqual(handedOver(f), [fact(id, '所在的机器暂时无法连接，恢复后会继续跟进，无需重发。')]);
     await f.tick();
     f.endTurn('a2', '好了');
-    await f.poll();
+    await f.commit();
     await free(f);
     assert.deepEqual(handedOver(f), [
-      fact(id, '所在的机器不在线，交给它的输入在等机器连回来。'),
+      fact(id, '所在的机器暂时无法连接，恢复后会继续跟进，无需重发。'),
       fact(id, '回复了：\n好了'),
     ]);
   } finally {
@@ -186,7 +188,7 @@ test('the thread of the asking topic says that the reply of a background ask was
   try {
     await askAway(f);
     f.endTurn('a2', '结论：通过\n1. 缺测试');
-    await f.poll();
+    await f.commit();
     await free(f);
     assert.deepEqual(f.replies.at(-1)![3], notice(replyLine()));
     assert.ok(!JSON.stringify(f.replies).includes('缺测试'));
@@ -201,15 +203,15 @@ test('the thread of the asking topic says that progress of a background ask, not
       'a turn that ends without a reply',
       async (f) => {
         f.endTurn('a2');
-        await f.poll();
-        await f.poll();
+        await f.commit();
+        await f.commit();
       },
     ],
     [
       'an agent that exits in the turn',
       async (f) => {
         f.rt.agents = f.rt.agents.filter((a) => a.ref !== 'a2');
-        await f.poll();
+        await f.commit();
       },
     ],
   ];
@@ -269,7 +271,7 @@ test('the reply of a background ask whose session closed before the asking agent
   try {
     const id = await askAway(f);
     f.endTurn('a2', '结论：通过');
-    await f.poll();
+    await f.commit();
     await f.sessions.close(id);
     await f.settle();
     const posts = threadPosts(f);
@@ -386,13 +388,13 @@ test('an ask that the agent of a background ask makes hands its outcomes to the 
     await f.settle();
     assert.deepEqual(f.prompts('a3'), ['[发起话题的 Agent] 帮我再看一遍']);
     f.endTurn('a2', '已经请人二审');
-    await f.poll();
+    await f.commit();
     await f.restartAsks();
     f.endTurn('a3', '二审通过');
-    await f.poll();
+    await f.commit();
     assert.deepEqual(f.prompts('a2').at(-1), fact(inner.topicId, '回复了：\n二审通过', '二审'));
     f.endTurn('a2', '结论：通过');
-    await f.poll();
+    await f.commit();
     await free(f);
     assert.deepEqual(handedOver(f), [fact(outer, '回复了：\n已经请人二审'), fact(outer, '回复了：\n结论：通过')]);
   } finally {
@@ -413,7 +415,7 @@ test('norn task ask --topic with the id of a background ask gives its agent the 
     release();
     await f.settle();
     f.endTurn('a2', '第一轮');
-    await f.poll();
+    await f.commit();
     assert.deepEqual(await f.again({ topic: id, text: '再看看测试' }), {
       topicId: id,
       title: '评审 MR',
@@ -422,7 +424,7 @@ test('norn task ask --topic with the id of a background ask gives its agent the 
     await f.settle();
     assert.equal(f.prompts('a2').at(-1), '[发起话题的 Agent] 再看看测试');
     f.endTurn('a2', '测试也没问题');
-    await f.poll();
+    await f.commit();
     await free(f);
     assert.deepEqual(handedOver(f), [fact(id, '回复了：\n第一轮'), fact(id, '回复了：\n测试也没问题')]);
 
@@ -441,13 +443,13 @@ test('norn task ask --topic with the id of a background ask gives its agent the 
     );
     f.b.chatType = 'p2p';
     f.endTurn('a3');
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     await f.again({ topic: other, text: '我也想问' });
     await f.settle();
     assert.equal(f.prompts('a3').at(-1), `[来自话题「${f.t.title}」的 Agent] 我也想问`);
     f.endTurn('a3', '日志没问题');
-    await f.poll();
+    await f.commit();
     await free(f);
     assert.deepEqual(handedOver(f).at(-1), fact(other, '回复了：\n日志没问题', '别人的请求'));
 
@@ -495,7 +497,7 @@ test('a background ask goes on across a restart of the control plane: one cut in
     assert.deepEqual(f.prompts('a2'), ['[发起话题的 Agent] 请评审 MR !12']);
     await f.restartAsks();
     f.endTurn('a2', '结论：通过');
-    await f.poll();
+    await f.commit();
     // The session layer reads for the ask from where it got: when a stop came before it noted how far, what was read before the restart comes
     // again and is kept once.
     await f.restartAsks(() => {
@@ -519,7 +521,7 @@ test('what comes back to an asking topic whose session closed opens the topic ag
     assert.equal(f.t.state, 'closed');
     f.replies.length = 0;
     f.endTurn('a2', '结论：通过');
-    await f.poll();
+    await f.commit();
     assert.equal(f.t.state, 'open');
     assert.deepEqual(f.prompts(refOf(f, f.t)), [fact(id, '回复了：\n结论：通过')]);
     assert.deepEqual(
@@ -538,14 +540,14 @@ test('what the agent of an asking topic says on what came back after its task en
     await askAway(f);
     f.tasks.end(f.store.links.idFor(f.t.id)!, 'achieved', '好了');
     f.endTurn('a2', '结论：通过');
-    await f.poll();
+    await f.commit();
     await free(f);
     assert.equal(handedOver(f).length, 1);
     f.replies.length = 0;
     f.says('a1', '收到，评审通过');
     f.endTurn('a1');
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     assert.deepEqual(
       f.replies.map((r) => r[3]),
       [replyOf('收到，评审通过')],
@@ -563,7 +565,7 @@ test('the agent of a background ask exits after 2 hours idle and starts again on
     assert.equal(askOf(f, id).branch, 'feat/add-login');
     f.agentOf('a2').session = 'ses-2';
     f.endTurn('a2', '好了');
-    await f.poll();
+    await f.commit();
     f.later(hours(2));
     await f.tick();
     assert.equal((await f.sessions.get(id)).status, 'suspended');
@@ -572,10 +574,12 @@ test('the agent of a background ask exits after 2 hours idle and starts again on
     assert.equal((f.launched.at(-1)![1] as { resume?: string }).resume, 'ses-2');
     assert.equal(f.prompts('a3').at(-1), '[发起话题的 Agent] 再看一遍');
     f.endTurn('a3', '还是好的');
-    await f.poll();
+    await f.commit();
 
     // A second ask in the project does not take the branch of the first.
     const second = await askAway(f, { project: 'webapp', title: '另一个' });
+    f.endTurn('a4', '完成');
+    await f.commit();
     assert.equal(askOf(f, second).branch, 'feat/add-login-2');
 
     // The machine goes offline as the last input is given, and stays so.
@@ -590,6 +594,7 @@ test('the agent of a background ask exits after 2 hours idle and starts again on
     assert.equal(askOf(f, id).state, 'closed');
     assert.ok(!removed(f).includes(id));
     f.rt.down = undefined;
+    f.sessions.reconnect(f.m.id, f.rt.log(f.m.id).head(), () => {});
     await free(f);
     assert.deepEqual(handedOver(f).at(-1), fact(id, '没能处理交给它的输入：会话已经结束。'));
     await f.tick();
@@ -668,10 +673,10 @@ test('the agent of a background ask may open a topic, list what it opened and as
     // What the topic that the ask opened answers goes to the session of the ask, whose agent a2 reads it as a hand-off.
     const answering = f.store.data.topics.find((t) => t.id === asked.topicId)!;
     f.endTurn(refOf(f, answering), '看过了');
-    await f.poll();
+    await f.commit();
     f.endTurn('a2');
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     assert.deepEqual(
       f.prompts('a2').filter((p) => p.includes('看过了')),
       [fact(asked.topicId, '回复了：\n看过了', '二审')],
@@ -693,7 +698,7 @@ test('norn task waiting lists a background ask that has not answered, with its a
     );
     f.agentOf('a2').session = 'ses-2';
     f.endTurn('a2', '结论：通过');
-    await f.poll();
+    await f.commit();
     assert.deepEqual(await lines(), []);
 
     const read: unknown[] = [];
@@ -744,7 +749,7 @@ test('the console lists a background ask with the title of its asker, how it sta
     await f.api.run(f.m, 'end', { agent: 'a2', outcome: 'achieved', reason: '评审完了' });
     f.agentOf('a2').session = 'ses-2';
     f.endTurn('a2', '结论：通过');
-    await f.poll();
+    await f.commit();
     const report = { achieved: true, summary: '评审完了' };
     assert.deepEqual((await viewOf()).report, report);
     const where = { machineId: askOf(f, id).machineId, kind: 'claude', conversation: 'ses-2', cwd: askOf(f, id).cwd };
@@ -778,22 +783,22 @@ test('norn task waiting lists the agent of a background ask that waits in its te
     assert.deepEqual(await onOwner(f), []);
     const agent = f.agentOf('a2');
     Object.assign(agent, { status: 'blocked', stateSeq: agent.stateSeq + 1 });
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     assert.deepEqual(await onOwner(f), [
       `- 后台会话「评审 MR」（ID ${id}）的 Agent 正在终端里等待操作，要所有者到终端里处理。`,
     ]);
     Object.assign(agent, { status: 'working', stateSeq: agent.stateSeq + 1 });
     f.rt.requests.a2 = [bash];
     agent.requestIds = [1];
-    await f.poll();
+    await f.commit();
     assert.deepEqual(await onOwner(f), [
       `- 后台会话「评审 MR」（ID ${id}）的 Agent 在等一个权限请求的回答（Bash），要所有者到终端里处理。`,
     ]);
     f.rt.requests.a2 = [];
     agent.requestIds = [];
     f.endTurn('a2', '结论：通过');
-    await f.poll();
+    await f.commit();
     assert.deepEqual(await onOwner(f), []);
   } finally {
     f.close();

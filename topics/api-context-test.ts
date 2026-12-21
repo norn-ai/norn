@@ -197,9 +197,9 @@ test('a live topic whose agent was closed for sitting idle is in the context as 
   const f = await readyTopic({ now: () => clock.now });
   try {
     f.says('a1', '改好了');
-    await f.poll();
+    await f.commit();
     f.endTurn('a1');
-    await f.poll();
+    await f.commit();
     clock.now += 3 * 60 * 60 * 1000;
     await f.tick();
     const digests = new ApiDigests(f.store.topics, {

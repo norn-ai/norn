@@ -1,5 +1,5 @@
 import { clientSocket, sender } from '../machines/client.ts';
-import { callingAgent } from '../machines/command-agent.ts';
+import { locate } from '../machines/command-agent.ts';
 import { when } from './cron.ts';
 import { clip } from '../feishu/request-cards.ts';
 import type { Output } from '../machines/client.ts';
@@ -78,7 +78,7 @@ type Answer<K extends Op> = ScheduleOps[K]['answer'];
 const ops: Op[] = ['add', 'list', 'runs', 'update', 'pause', 'resume', 'remove', 'send'];
 // Whether v is an operation. The command loads only its own modules and the client's, so it does without oneOf of core.ts.
 const isOp = (v: unknown): v is Op => ops.includes(v);
-const options: { [flag: string]: Exclude<keyof ScheduleRequest, 'id'> } = {
+const options: { [flag: string]: 'agent' | Exclude<keyof ScheduleRequest, 'id'> } = {
   '--cron': 'cron',
   '--tz': 'timeZone',
   '--task': 'task',
@@ -88,8 +88,10 @@ const options: { [flag: string]: Exclude<keyof ScheduleRequest, 'id'> } = {
 };
 const usageError = (message: string) => Object.assign(Error(message), { usage: true });
 // The operation, the id and the options of args: an option takes the next argument, or what follows its =, whatever it looks like.
-export function parse(args: string[]): ScheduleRequest & { op?: string; json: boolean; help?: boolean } {
-  const out: ScheduleRequest & { json: boolean; help?: boolean } = { json: false },
+export function parse(
+  args: string[],
+): ScheduleRequest & { agent?: string; op?: string; json: boolean; help?: boolean } {
+  const out: ScheduleRequest & { agent?: string; json: boolean; help?: boolean } = { json: false },
     positional: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i],
@@ -230,13 +232,14 @@ export async function main(
     }
     if (!isOp(o.op)) throw usageError(o.op ? '未知的操作：' + o.op : '缺少操作');
     if (o.op === 'send' && (o.text === undefined || !o.text.trim())) throw usageError('send 需要 --text');
-    const { op, json, help, ...fields } = o;
+    const { op, json, help, agent, ...fields } = o;
+    const who = await locate(env, agent);
     const body = {
       ...fields,
-      ...(await callingAgent(env, fields.agent)),
+
       ...(op === 'add' && { timeZone: fields.timeZone ?? timeZone }),
     };
-    const r = await send(clientSocket(env), op, body);
+    const r = await send(clientSocket(env), op, body, who);
     stdout.write((json ? JSON.stringify(r, null, 2) : format(op, r)) + '\n');
     return 0;
   } catch (e) {

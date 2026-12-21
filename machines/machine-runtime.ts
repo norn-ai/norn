@@ -1,60 +1,78 @@
-// The runtime of a machine as the control plane reaches it: each operation of the runtime (see runtime.ts) on machine m, through the
-// client of m with the link method of that operation (see ClientApi in link.ts). This is the one place that names those methods and how
-// long each may take. Every operation rejects with the code of the runtime's error, or with client_offline while the client of m is
-// offline (see Clients.call).
+import { randomUUID } from 'node:crypto';
 import type { Call } from './operations.ts';
 import type { Machine } from './contracts.ts';
-import type { RequestAnswer, StartParams } from './runtime.ts';
-
-// A start opens the agent's place, may wait for a busy shell and waits for the agent to be ready (see Runtime.start); any other operation
-// takes the link's default of 12 s.
-const startTimeoutMs = 90000;
-
-// The cursor of the replies or the tool calls to read after, left out to read all that the runtime keeps.
-const after = (seq: number | undefined) => (seq === undefined ? {} : { after: seq });
-
-export type MachineRuntime = ReturnType<typeof machineRuntime>;
+import type { AgentRuntime, RuntimeEvent } from './agent-runtime.ts';
 
 export function machineRuntime(call: Call) {
+  const readers = new Map<string, AbortController>();
+  function of(m: Machine): AgentRuntime {
+    const run: Call = async (machine, method, params, options) => {
+      if (!machine.enabled) throw Object.assign(Error('机器已停用'), { code: 'machine_offline' });
+      try {
+        return await call(machine, method, params, options);
+      } catch (e) {
+        if (e.code === 'client_offline' || e.code === 'disconnected')
+          throw Object.assign(e, { notSent: e.code === 'client_offline', code: 'machine_offline' });
+        // A transport timeout needs reconciliation. A local uncertain write is a terminal delivery result.
+        if (e.timedOut && (!e.code || method !== 'deliver')) throw Object.assign(e, { code: 'runtime_unreachable' });
+        throw e;
+      }
+    };
+    return {
+      start: (spec, operationId) => run(m, 'start', { spec, operationId }, { timeoutMs: 150000 }),
+      attach: (ref, operationId) => run(m, 'attach', { ref, operationId }),
+      deliver: (process, input, options) => run(m, 'deliver', { process, input, ...options }),
+      answer: async (process, request, answer) => {
+        await run(m, 'answer', { process, request, answer });
+      },
+      interrupt: async (process) => {
+        await run(m, 'interrupt', { process });
+      },
+      close: async (process) => {
+        await run(m, 'close', { process });
+      },
+      detach: async (process) => {
+        await run(m, 'detach', { process });
+      },
+      cancel: async (operation) => {
+        await run(m, 'cancelOperation', { operation });
+      },
+      async *events(after, options = {}): AsyncIterable<RuntimeEvent> {
+        const reader = randomUUID();
+        const controller = new AbortController();
+        const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
+        if (signal.aborted) return;
+        if (readers.has(m.id)) throw Error('runtime reader already active');
+        readers.set(m.id, controller);
+        const cancel = () => {
+          if (readers.get(m.id) !== controller) return;
+          readers.delete(m.id);
+          void call(m, 'cancelEvents', { reader }).catch(() => {});
+        };
+        signal.addEventListener('abort', cancel);
+        try {
+          while (!signal.aborted) {
+            const batch = await run(m, 'runtimeEvents', { reader, after }, { timeoutMs: 25000 });
+            if (signal.aborted) return;
+            if (after !== undefined && batch.previous !== after) throw Error('runtime predecessor mismatch');
+            options.checkpoint?.(batch.previous);
+            for (const event of batch.events) {
+              if (signal.aborted) return;
+              yield event;
+              after = event.cursor;
+            }
+          }
+        } finally {
+          signal.removeEventListener('abort', cancel);
+          cancel();
+        }
+      },
+    };
+  }
   return {
-    // Resolves to the reference of the new agent.
-    async start(m: Machine, params: StartParams) {
-      const { agent } = await call(m, 'agentStart', params, { timeoutMs: startTimeoutMs });
-      return agent;
-    },
-    async list(m: Machine) {
-      const { agents } = await call(m, 'agentList', {});
-      return agents;
-    },
-    prompt(m: Machine, agent: string, text: string) {
-      return call(m, 'agentPrompt', { agent, text });
-    },
-    async replies(m: Machine, agent: string, seq?: number) {
-      const { replies } = await call(m, 'agentReplies', { agent, ...after(seq) });
-      return replies;
-    },
-    async toolCalls(m: Machine, agent: string, seq?: number) {
-      const { toolCalls } = await call(m, 'agentToolCalls', { agent, ...after(seq) });
-      return toolCalls;
-    },
-    async requests(m: Machine, agent: string) {
-      const { requests } = await call(m, 'agentRequests', { agent });
-      return requests;
-    },
-    async answer(m: Machine, agent: string, request: number, answer: RequestAnswer) {
-      await call(m, 'agentAnswer', { agent, request, answer });
-    },
-    async interrupt(m: Machine, agent: string) {
-      await call(m, 'agentInterrupt', { agent });
-    },
-    async close(m: Machine, agent: string) {
-      await call(m, 'agentClose', { agent });
-    },
-    async claim(m: Machine, agent: string) {
-      await call(m, 'agentClaim', { agent });
-    },
-    async release(m: Machine, agent: string) {
-      await call(m, 'agentRelease', { agent });
-    },
+    of,
+    processes: (m: Machine) => call(m, 'processes', {}),
+    latestReply: (m: Machine, ref: string) => call(m, 'latestReply', { ref }),
   };
 }
+export type MachineRuntime = ReturnType<typeof machineRuntime>;

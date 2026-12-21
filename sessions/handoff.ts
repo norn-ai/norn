@@ -19,7 +19,8 @@ export const failureWords: Record<FailureReason, string> = {
 // What a session that is stuck says of what its inputs wait on, by the reason (see StuckReason).
 const stuckWords: Record<StuckReason, string> = {
   terminal: '停在终端里的确认上，在等人到终端里处理。',
-  machine_offline: '所在的机器不在线，交给它的输入在等机器连回来。',
+  runtime_unreachable: '所在机器的运行时暂时不可用，恢复后会继续跟进，无需重发。',
+  machine_offline: '所在的机器暂时无法连接，恢复后会继续跟进，无需重发。',
   start_failed: '的 Agent 没能启动，交给它的输入在等它下一次启动。',
 };
 

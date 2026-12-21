@@ -8,7 +8,7 @@ import { agentKinds } from './contracts.ts';
 import type { Kind } from './contracts.ts';
 
 // Finds and reads local JSONL transcript files for Claude Code, Codex and Antigravity CLI sessions, and asks agy for the conversations it
-// has. Used both by prepareLaunch (to check whether a session can be resumed before resuming it) and by the readTranscript client method
+// has. Used both by launchArgs (to check whether a session can be resumed before resuming it) and by the readTranscript client method
 // (to show conversation history in the console). Uses only Node built-ins.
 
 const DEFAULT_LIMIT = 100;
@@ -23,7 +23,7 @@ const AGY_REQUEST_OPEN = '<USER_REQUEST>';
 const AGY_REQUEST_CLOSE = '</USER_REQUEST>';
 const PLAIN_SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-// Listing its conversations takes agy a fraction of a second. The limit keeps an agy that hangs from using up the time of prepareLaunch,
+// Listing its conversations takes agy a fraction of a second. The limit keeps an agy that hangs from using up the time of launchArgs,
 // so that the launch goes on with a new conversation instead of failing.
 const AGY_LIST_TIMEOUT_MS = 10000;
 
@@ -51,7 +51,7 @@ export function isPlainSessionId(id: string) {
   return PLAIN_SESSION_ID.test(id);
 }
 
-// Whether id is a UUID, which the sessions of Claude, Codex and Antigravity are. prepareLaunch looks a session up only by such an id, which
+// Whether id is a UUID, which the sessions of Claude, Codex and Antigravity are. launchArgs looks a session up only by such an id, which
 // no option and no path can be taken for, since it goes into a file name and an argument; and a row of the listing of agy conversations
 // starts with one.
 export function isSessionUuid(id: string) {
@@ -211,7 +211,7 @@ function wordAt(line: string, column: number) {
   return line.slice(column).split(/\s/, 1)[0];
 }
 
-// Whether agy on this machine lists conversation id as idle, that is, no agy process runs it, which is when prepareLaunch resumes it. It
+// Whether agy on this machine lists conversation id as idle, that is, no agy process runs it, which is when launchArgs resumes it. It
 // runs the agy that the PATH of env finds (on a client, the environment it took from the login shell, in which the runtime and git run
 // too), for at most timeoutMs and never more than AGY_LIST_TIMEOUT_MS. A conversation that runs, or whose status agy does not print as
 // idle, counts as one that cannot be resumed: agy lets a second process resume a running conversation, and one that runs outside the

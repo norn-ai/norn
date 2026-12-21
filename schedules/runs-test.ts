@@ -32,7 +32,7 @@ async function freeTopic() {
   const t = f.store.data.topics[0];
   const ref = refOf(f, t);
   f.endTurn(ref, '好的');
-  await f.poll();
+  await f.commit();
   f.rt.calls.length = 0;
   f.api.length = 0;
   f.reacted.length = 0;
@@ -52,7 +52,7 @@ test('at its time a schedule in mode into posts the card of the run into the thr
     assert.match(f.prompts(f.ref)[0], /先做这个/);
     assert.deepEqual(f.replies, [['a', 'oc_1', 'om_1', runNotice(s, 1, '2026-11-06 10:05')]]);
     f.endTurn(f.ref, '好的');
-    await f.poll();
+    await f.commit();
     assert.deepEqual(f.prompts(f.ref).slice(1), ['回复当前时间']);
     assert.deepEqual(
       f.reacted.map((r) => r[1]),
@@ -77,7 +77,7 @@ test('at its time a schedule in mode into posts the card of the run into the thr
     assert.equal(f.store.data.topics.length, 1);
     // The run's task is an input of the topic's task, so that what the agent replies to it reaches the thread.
     f.says(f.ref, '现在是 10:05');
-    await f.poll();
+    await f.commit();
     assert.deepEqual(
       f.replies.filter((r) => JSON.stringify(r[3]).includes('现在是 10:05')).map((r) => r[2]),
       ['om_1'],
@@ -102,7 +102,7 @@ test('a schedule in mode into gives its task to an agent that is working as a me
     assert.equal(f.replies.length, 2);
     assert.equal(f.prompts(f.ref).length, 1);
     f.endTurn(f.ref, '好的');
-    await f.poll();
+    await f.commit();
     // Both runs came while the agent worked, so they go to it together in its next turn.
     assert.deepEqual(f.prompts(f.ref).slice(1), ['回复当前时间\n\n回复当前时间']);
     assert.deepEqual(
@@ -128,7 +128,7 @@ test('a schedule in mode into skips a time while its agent waits for a confirmat
     const agent = f.agentOf(ref);
     f.rt.requests[ref] = [bash];
     Object.assign(agent, { status: 'blocked', requestIds: [bash.id], stateSeq: agent.stateSeq + 1 });
-    await f.poll();
+    await f.commit();
     f.rt.calls.length = 0;
     f.replies.length = 0;
     f.api.length = 0;
@@ -144,8 +144,8 @@ test('a schedule in mode into skips a time while its agent waits for a confirmat
     // An agent that is blocked in its terminal without a request is stuck, and skips the time the same way.
     f.rt.requests[ref] = [];
     Object.assign(agent, { requestIds: [], stateSeq: agent.stateSeq + 1 });
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     f.replies.length = 0;
     f.at('2026-11-06T10:10:00+08:00');
     await f.tick();
@@ -157,7 +157,7 @@ test('a schedule in mode into skips a time while its agent waits for a confirmat
     // The schedule goes on: the next time, with the agent free again, runs.
     f.says(ref, '好了');
     f.endTurn(ref);
-    await f.poll();
+    await f.commit();
     f.at('2026-11-06T10:15:00+08:00');
     await f.tick();
     assert.equal(f.schedules.runs(s.id).at(-1)?.outcome, 'started');
@@ -230,18 +230,18 @@ test('a schedule in mode into gives its run to a topic whose agent exited, or sa
       const ref = refOf(f, t);
       Object.assign(f.agentOf(ref), { session: 's-1' });
       f.endTurn(ref, '好的');
-      await f.poll();
+      await f.commit();
       f.at('2026-11-06T10:00:00+08:00');
       const s = f.schedules.add({ ...daily, mode: 'into', topicId: t.id, cron: '0 13 * * *', task: '回复当前时间' });
       if (how === 'its process is gone') {
         // As when the terminal of the agent was closed: the session waits for the next input.
         f.rt.agents = f.rt.agents.filter((x) => x.ref !== ref);
-        await f.poll();
+        await f.commit();
       } else {
         // Past the idle time of a topic's agent (see idleExitMs) the session layer closes the agent.
         f.at('2026-11-06T11:00:00+08:00');
         await f.tick();
-        await f.poll();
+        await f.commit();
         assert.deepEqual(
           f.rt.calls.filter((c) => c[0] === 'close').map((c) => c[1].agent),
           [ref],
@@ -283,7 +283,7 @@ test('a weekly schedule in mode into whose topic aged out meanwhile opens the to
     const ref = refOf(f, t);
     Object.assign(f.agentOf(ref), { session: 's-1' });
     f.endTurn(ref, '好的');
-    await f.poll();
+    await f.commit();
     // A weekly schedule into the topic, which was quiet for days, for every Monday.
     f.at('2026-11-12T09:00:00+08:00');
     const s = f.schedules.add({ ...daily, mode: 'into', topicId: t.id, cron: '0 10 * * 1', task: '写周报' });
@@ -320,7 +320,7 @@ test('a schedule into a topic that aged out can be added and run now, as at its 
     const ref = refOf(f, aged);
     Object.assign(f.agentOf(ref), { session: 's-1' });
     f.endTurn(ref, '好的');
-    await f.poll();
+    await f.commit();
     f.at('2026-11-14T09:00:00+08:00');
     await f.topics.lifecycle.sweep();
     assert.equal(aged.state, 'closed');

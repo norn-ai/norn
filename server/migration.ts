@@ -33,10 +33,10 @@ const namedFindings = 5;
 // docs/releases.md): the first few of them, and how many there are when there are more, so that a state with many old records still gives
 // a line that one can read. The check reads the files as they are, and writes nothing: the release that the launcher goes back to then
 // starts on the state as it was. A directory without a state file or a database passes.
-export function refuseOlderState(dir: string) {
+export function refuseOlderState(dir: string, link23 = false) {
   const file = path.join(dir, 'state.json');
   const saved = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
-  const found = [...olderState(saved), ...checkDatabase(path.join(dir, 'tasks.db'))];
+  const found = [...olderState(saved), ...checkDatabase(path.join(dir, 'tasks.db'), link23)];
   if (!found.length) return;
   const named =
     found.slice(0, namedFindings).join('；') + (found.length > namedFindings ? ` 等 ${found.length} 处` : '');
@@ -98,12 +98,20 @@ function olderState(saved: Record<string, unknown>): string[] {
 
 // What the refusal says when the table of the runs through the interface in the database at file has the columns of the releases before
 // the session layer, which followed the agent of a run themselves. The database is opened only to read, and only when it is there.
-function checkDatabase(file: string): string[] {
+function checkDatabase(file: string, link23: boolean): string[] {
   if (!fs.existsSync(file)) return [];
   const db = new DatabaseSync(file, { readOnly: true });
   try {
     // The first 6B transaction must create this table before changing any runtime records.
-    if (db.prepare("select 1 from sqlite_schema where type='table' and name='runtime_migration'").get())
+    if (link23) {
+      for (const table of ['runtime_processes', 'runtime_deliveries', 'runtime_events']) {
+        if (
+          db.prepare("select 1 from sqlite_schema where type='table' and name=?").get(table) &&
+          db.prepare('select 1 from ' + table + ' limit 1').get()
+        )
+          throw Error('tasks.db 的 ' + table + ' 仍有记录，请先完成 6B-4 运行时迁移');
+      }
+    } else if (db.prepare("select 1 from sqlite_schema where type='table' and name='runtime_migration'").get())
       throw Error('tasks.db 已进入 6B 迁移，回退前请恢复迁移前的完整备份');
     const columns = db.prepare('pragma table_info(api_runs)').all() as { name: string }[];
     return columns.some((column) => column.name === 'agent_name') ? ['tasks.db 的 api_runs 表的 agent_name 列'] : [];

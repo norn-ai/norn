@@ -1,7 +1,7 @@
 import test from 'node:test';
 import { Store } from '../server/storage.ts';
 import { updateCot, runStarted } from '../feishu/cot.ts';
-import type { ToolCall } from '../machines/runtime.ts';
+import type { ToolCall } from '../runtimes/herdr/terminal.ts';
 import {
   type ApiRequest,
   assert,
@@ -109,14 +109,14 @@ test('a message prompted while the COT of an earlier one is open keeps its react
     assert.deepEqual(onDisk(f), [{ messageId: 'om_2', reactionId: 'r_om_2' }]);
     assert.equal(f.t.cot!.origin, 'om_1');
     f.endTurn('a1');
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     assert.equal(f.t.cot, undefined);
     f.api.length = 0;
     // An agent that waits in its terminal takes no message, so the message starts no turn.
     Object.assign(f.agentOf('a1'), { status: 'blocked', stateSeq: 20 });
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: 'three' });
     await f.settle();
     assert.deepEqual(f.api, []);
@@ -136,7 +136,7 @@ test('a COT that Feishu refuses leaves the message its reaction until its turn e
     assert.deepEqual(onDisk(f), [{ messageId: 'om_1', reactionId: 'r_om_1' }]);
     assert.equal(f.prompts('a1').length, 1);
     f.endTurn('a1', 'done');
-    await f.poll();
+    await f.commit();
     assert.deepEqual(
       f.replies.map((r) => r[3]),
       [replyOf('done')],
@@ -168,7 +168,7 @@ test('the tool calls of the agent become steps of the COT in order across polls:
     const working = async (toolCallSeq: number) => {
       const agent = f.agentOf('a1');
       Object.assign(agent, { status: 'working', stateSeq: agent.stateSeq + 1, toolCallSeq });
-      await f.poll();
+      await f.commit();
     };
     await working(6);
     assert.deepEqual(eventsOf(f), [
@@ -176,7 +176,7 @@ test('the tool calls of the agent become steps of the COT in order across polls:
       ...opened('t2', 'Read', 'src/a.rs', 'read'),
       closed('t1'),
     ]);
-    // A poll that finds nothing new shows nothing new.
+    // A commit that finds nothing new shows nothing new.
     f.api.length = 0;
     await working(6);
     assert.deepEqual(f.api, []);
@@ -237,14 +237,14 @@ test('an update Feishu refuses is not repeated, and the steps that follow still 
     calls.push({ seq: 3, callId: 't1', phase: 'start', toolName: 'Bash', title: 'ls' });
     const agent = f.agentOf('a1');
     Object.assign(agent, { status: 'working', stateSeq: 2, toolCallSeq: 3 });
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     assert.deepEqual(cotLog(f), [['update', 'c1', ...opened('t1', 'Bash', 'ls', 'bash')]]);
     f.topics.deps.request = request;
     f.api.length = 0;
     calls.push({ seq: 4, callId: 't2', phase: 'start', toolName: 'Read', title: 'a.rs' });
     Object.assign(agent, { stateSeq: 3, toolCallSeq: 4 });
-    await f.poll();
+    await f.commit();
     assert.deepEqual(eventsOf(f), opened('t2', 'Read', 'a.rs', 'read'));
   } finally {
     f.close();
@@ -259,9 +259,9 @@ test('while the agent waits for a confirmation, on a request card or blocked wit
     assert.deepEqual(eventsOf(f), [...opened('t1', 'Bash', 'ls -la', 'bash'), ...said('status-1', '等待确认')]);
     assert.equal(new Store(f.dir).data.topics[0].cot!.waiting, true);
     assert.equal(f.cards().length, 1);
-    // A poll that finds the agent waiting again shows nothing more.
+    // A commit that finds the agent waiting again shows nothing more.
     const before = f.api.length;
-    await f.poll();
+    await f.commit();
     assert.equal(f.api.length, before);
     calls.push({ seq: 5, callId: 't1', phase: 'end', toolName: 'Bash' });
     f.api.length = 0;
@@ -272,8 +272,8 @@ test('while the agent waits for a confirmation, on a request card or blocked wit
     // Blocked without a request, such as on a question that Feishu cannot answer.
     f.api.length = 0;
     Object.assign(f.agentOf('a1'), { status: 'blocked', stateSeq: 6 });
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     assert.deepEqual(eventsOf(f), said('status-3', '等待确认'));
   } finally {
     f.close();
@@ -283,12 +283,12 @@ test('an agent that reports idle while a request still waits for its answer has 
   const f = await requestTopic(bash);
   try {
     await f.waitOn([1], { status: 'idle', stateSeq: 3 });
-    await f.poll();
+    await f.commit();
     assert.deepEqual(eventsOf(f), said('status-1', '等待确认'));
     assert.equal(new Store(f.dir).data.topics[0].cot?.cotId, 'c1');
     f.rt.requests['a1'] = [];
     await f.waitOn([], { status: 'idle', stateSeq: 4 });
-    await f.poll();
+    await f.commit();
     assert.deepEqual(cotLog(f).slice(-2), [
       ['update', 'c1', ['RUN_FINISHED', { ...run, status: 'done' }]],
       ['complete', 'c1', 'done'],
@@ -314,13 +314,13 @@ test('once its turn ends the COT shows its last steps, finishes as done and is c
     };
     // A turn has not ended while the agent works.
     Object.assign(f.agentOf('a1'), { status: 'working', stateSeq: 2 });
-    await f.poll();
+    await f.commit();
     assert.deepEqual(f.api, []);
     toolCallsOf(f).push({ seq: 4, callId: 't1', phase: 'end', toolName: 'Edit' });
     Object.assign(f.agentOf('a1'), { toolCallSeq: 4 });
     f.endTurn('a1', '改好了');
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     assert.deepEqual(
       f.replies.map((r) => r[3]),
       [replyOf('改好了')],
@@ -337,7 +337,7 @@ test('once its turn ends the COT shows its last steps, finishes as done and is c
     assert.equal(order.at(-1), 'POST');
     assert.equal(new Store(f.dir).data.topics[0].cot, undefined);
     const finished = f.api.length;
-    await f.poll();
+    await f.commit();
     assert.equal(f.api.length, finished);
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
     await f.settle();
@@ -400,8 +400,8 @@ test('an open COT is kept on disk with its topic and completed after a restart w
       origin: 'om_1',
       waiting: false,
     });
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     assert.deepEqual(eventsOf(f), [
       ...opened('t1', 'Bash', 'ls', 'bash'),
       closed('t1'),

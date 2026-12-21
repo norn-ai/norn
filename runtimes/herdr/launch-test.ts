@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { methods } from '../../machines/machine.ts';
+import { launchArgs } from './launch.ts';
+const methods = ({ env }: { env: NodeJS.ProcessEnv }) => env;
 import { denial } from './command-guard.ts';
 import { hasAgyConversation } from '../../machines/transcript.ts';
 import type { Kind, PermissionMode } from '../../machines/contracts.ts';
@@ -61,7 +62,7 @@ type Launch = {
   resume?: string;
   prompt?: string;
 };
-const prepare = (p: Launch, c = client) => c.prepareLaunch({ ...p, timeoutMs: 20000 });
+const prepare = (p: Launch, c = client) => launchArgs(c, { ...p, timeoutMs: 20000 });
 const launch = async (p: Launch, c = client) => (await prepare(p, c)).args;
 const claudeJson = path.join(home, '.claude.json'),
   readJson = (f = claudeJson) => JSON.parse(fs.readFileSync(f, 'utf8'));
@@ -791,7 +792,7 @@ test('Antigravity writes a project prompt as an always_on rule file excluded fro
   await launch({ kind: 'agy', dir: clean });
   assert.equal(fs.existsSync(path.join(clean, '.agents')), false);
 });
-test('prepareLaunch refuses a non-string prompt', async () => {
+test('launchArgs refuses a non-string prompt', async () => {
   const d = dir('prompt-invalid');
   for (const prompt of [5, null, {}] as unknown as string[])
     await assert.rejects(

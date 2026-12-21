@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import crypto from 'node:crypto';
+import { fakeRuntimeConfig } from '../testing/fake-runtime.ts';
 import { link, protocol, closeCodes } from './link.ts';
 import type { ControlApi } from './link.ts';
 import { configText } from './client.ts';
@@ -92,24 +93,37 @@ test("the control plane takes a client at /api/client only from an allowed Host,
       assert.deepEqual(await closeOf(await dial(f.url, token)), [closeCodes.token, 'token 无效'], token);
     assert.deepEqual(await closeOf(await dial(f.url, f.token)), [closeCodes.hello, '没有及时完成握手']);
     const refused = (p: string | number) => `版本不一致：控制面协议 ${protocol}，客户端协议 ${p}`;
-    for (const p of ['1'.repeat(300), protocol + 1, protocol + 1]) {
+    for (const p of ['1'.repeat(300), 22, protocol + 1, protocol + 1]) {
       const ws = await dial(f.url, f.token),
         closed = closeOf(ws);
+      const response = framesOf(ws);
       hello(ws, { protocol: p, host: 'old' });
+      await until(() => ws.readyState === WebSocket.CLOSED || response.length > 0, 'protocol handshake');
+      assert.equal(response[0]?.result, undefined);
       assert.deepEqual(await closed, [closeCodes.version, refused(typeof p === 'number' ? p : '未知')]);
     }
     assert.deepEqual(f.clients.status('m'), { state: 'refused', error: refused(protocol + 1), release: null });
     assert.deepEqual(f.clients.status('other'), { state: 'offline' });
     assert.deepEqual(
       f.store.data.logs.filter((l) => l.level === 'error').map((l) => l.message),
-      [`machine-b：客户端被拒绝，${refused('未知')}`, `machine-b：客户端被拒绝，${refused(protocol + 1)}`],
+      [
+        `machine-b：客户端被拒绝，${refused('未知')}`,
+        `machine-b：客户端被拒绝，${refused(22)}`,
+        `machine-b：客户端被拒绝，${refused(protocol + 1)}`,
+      ],
     );
     const ws = await dial(f.url, f.token),
       frames = framesOf(ws);
     hello(ws, { protocol, host: 'machine-b-host' });
     assert.deepEqual(await frames.wait((x) => x.id === 1), {
       id: 1,
-      result: { machine: { id: 'm', name: 'machine-b' }, heartbeatMs: 15000, release: null },
+      result: {
+        generation: f.clients.live.get('m')!.generation,
+        create: false,
+        machine: { id: 'm', name: 'machine-b' },
+        heartbeatMs: 15000,
+        release: null,
+      },
     });
     // Online, which the line checks.
     const s = f.clients.status('m') as Extract<ClientStatus, { state: 'online' }>;
@@ -384,7 +398,14 @@ test("a machine's client gets in with the token that the console generates and t
     assert.deepEqual(await staleClosed, [closeCodes.version, mismatch]);
     assert.deepEqual((await machine()).client, { state: 'refused', error: mismatch, release: null });
     // The client with the token gets in; one with another token does not.
-    const config = configFile(dir, 'client.json', issued.body.config),
+    const config = configFile(
+        dir,
+        'client.json',
+        JSON.stringify({
+          ...JSON.parse(issued.body.config),
+          runtime: JSON.parse(fs.readFileSync(fakeRuntimeConfig(), 'utf8')).runtime,
+        }),
+      ),
       first = start(config);
     m = await until(online, 'the client is online');
     assert.equal(m.client.host, os.hostname());
@@ -451,6 +472,39 @@ test('a machine has been offline since its connection ended, or since the contro
     a.close();
     await until(() => f.clients.status('m').state === 'offline', 'the client is gone');
     assert.equal(f.clients.offlineSince('m'), 9000);
+  } finally {
+    f.close();
+  }
+});
+test('replacement ignores the previous connection’s late answer and close', async () => {
+  const left: string[] = [];
+  const f = await clientsFixture({ left: (id) => left.push(id) });
+  try {
+    const connect = async () => {
+      const ws = await dial(f.url, f.token);
+      const frames = framesOf(ws);
+      hello(ws, { protocol, host: 'test' });
+      return { ws, generation: (await frames.wait((x) => x.id === 1)).result.generation };
+    };
+    const first = await connect();
+    const old = f.clients.live.get('m')!;
+    const closed = closeOf(first.ws);
+    let finish!: () => void;
+    old.peer.call = () =>
+      new Promise((resolve) => {
+        finish = () => resolve({} as never);
+      });
+    const pending = f.clients.call(f.store.data.machines[0], 'ping', {});
+    const current = await connect();
+    assert.notEqual(current.generation, first.generation);
+    assert.equal((await closed)[0], closeCodes.replaced);
+    finish();
+    await assert.rejects(pending, { code: 'disconnected' });
+    assert.deepEqual(left, []);
+    assert.equal(f.clients.live.get('m')!.generation, current.generation);
+    current.ws.close();
+    await until(() => left.length > 0, 'current client left');
+    assert.deepEqual(left, ['m']);
   } finally {
     f.close();
   }

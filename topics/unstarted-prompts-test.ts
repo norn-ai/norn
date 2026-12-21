@@ -21,11 +21,11 @@ import {
   residentFixture,
 } from '../testing/fixtures.ts';
 
-// The agent ref ends its turn without a reply, which the polled runtime only takes for the end once a second poll sees the same state.
-async function endTurnWithoutReply(f: { endTurn: (ref: string) => void; poll: () => Promise<void> }, ref: string) {
+// The agent ref ends its turn without a reply, which the machine event source only takes for the end once a second commit sees the same state.
+async function endTurnWithoutReply(f: { endTurn: (ref: string) => void; commit: () => Promise<void> }, ref: string) {
   f.endTurn(ref);
-  await f.poll();
-  await f.poll();
+  await f.commit();
+  await f.commit();
 }
 
 test('a digest handed to a topic whose agent took the text into its terminal under herdr but never started on it opens no COT, which would show the topic running for as long as the agent stays idle; it is not typed in again', async () => {
@@ -53,7 +53,7 @@ test('a digest handed to a topic whose agent took the text into its terminal und
     await f.topics.tell(f.t, { id: 'digest:k1', text: '群里有人问周报' }, { digest: true });
     // The agent stays idle in the same state: no list shows it start or end a turn.
     for (let i = 0; i < 3; i++) {
-      await f.runtimes.observe(f.m, await herdr.list());
+      await f.runtimes.commit(f.m, await herdr.list());
       await f.settle();
     }
     assert.equal(f.t.cot, undefined, 'no COT runs for a turn that never started');
@@ -74,7 +74,7 @@ test('a message of the owner that the agent never started on gets a notice in th
     f.api.length = 0;
     f.rt.stalled.push('a1');
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
-    await f.poll();
+    await f.commit();
     assert.equal(f.t.cot, undefined);
     assert.deepEqual(cotLog(f), []);
     assert.deepEqual(
@@ -98,7 +98,7 @@ test('a message of the asking agent that the agent of the asked topic never star
     await endTurnWithoutReply(f, ref);
     f.rt.stalled.push(ref);
     await f.again({ topic: b.id, text: '继续' });
-    await f.poll();
+    await f.commit();
     await endTurnWithoutReply(f, 'a1');
     assert.deepEqual(promptsTo(f, ref), ['[发起话题的 Agent] 请评审 MR !12', '[发起话题的 Agent] 继续']);
     const failure = `[Bridge] 会话「评审 MR」（ID ${b.id}）没能处理交给它的输入：不确定 Agent 有没有收到，没有再交一遍。`;
@@ -117,8 +117,8 @@ test('digests that the agent never started on are not given again, and no COT op
     f.rt.calls.length = 0;
     f.rt.stalled.push('a1');
     await f.topics.tell(f.t, { id: 'digest:k1', text: '群里有人问周报' }, { digest: true });
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     assert.deepEqual(promptsTo(f, 'a1'), ['群里有人问周报']);
     assert.equal(f.t.cot, undefined);
     assert.deepEqual(cotLog(f), []);
@@ -137,7 +137,7 @@ test('a message of the owner to the resident agent that the agent never started 
     f.api.length = 0;
     f.rt.stalled.push('a1');
     await f.send({ messageId: 'om_2', content: '在吗' });
-    await f.poll();
+    await f.commit();
     const [t] = f.store.data.topics;
     assert.equal(t.cot, undefined);
     assert.deepEqual(cotLog(f), []);

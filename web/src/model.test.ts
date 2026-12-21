@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import type { ClientStatus } from '../../machines/clients.ts';
 import type { ConsoleState } from '../../server/console-state.ts';
-import type { ListedAgent } from '../../machines/runtime.ts';
+import type { ProcessInfo } from '../../machines/agent-runtime.ts';
 import {
   agentStatusLabel,
   apiRunFailureLabel,
@@ -150,10 +150,10 @@ test('metrics count online machines, connected platforms, bindings and the agent
     agents: 3,
   });
   // as: these agents hold only what metrics reads.
-  state.machines[2].agents = [{ ref: 'w1:p1', status: 'idle' }] as ListedAgent[];
-  state.machines[3].agents = [{ ref: 'w1:p1', status: 'idle' }] as ListedAgent[];
+  state.machines[2].agents = [{ ref: 'w1:p1', attached: false, displayRef: 'w1:p1', status: 'idle' }] as ProcessInfo[];
+  state.machines[3].agents = [{ ref: 'w1:p1', attached: false, displayRef: 'w1:p1', status: 'idle' }] as ProcessInfo[];
   expect(metrics(state).agents).toBe(3);
-  state.machines[1].agents = [{ ref: 'w1:p1', status: 'idle' }] as ListedAgent[];
+  state.machines[1].agents = [{ ref: 'w1:p1', attached: false, displayRef: 'w1:p1', status: 'idle' }] as ProcessInfo[];
   expect(metrics(state).agents).toBe(4);
 });
 

@@ -8,7 +8,14 @@ import http from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { skillLimit } from '../skill-platform/skills.ts';
 import type { AddressInfo } from 'node:net';
-import { fakeHerdrProgram } from '../runtimes/herdr/fake-herdr-program.ts';
+const scripted = (settings: object) => ({ module: path.join(bridgeDir, 'testing/scripted-runtime.ts'), settings });
+function script(dir: string) {
+  const events = path.join(dir, 'events'),
+    calls = path.join(dir, 'calls');
+  fs.writeFileSync(events, '');
+  fs.writeFileSync(calls, '');
+  return { events, calls, commands: () => fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean) };
+}
 import type { Binding } from '../feishu/contracts.ts';
 import type { Skill } from '../skill-platform/contracts.ts';
 import type { Log } from '../store/core.ts';
@@ -38,8 +45,7 @@ import {
 const png = Buffer.from('89504e470d0a1a0a0000', 'hex');
 test('the server changes the defaults of a binding that exists and creates none, lists projects and agent configurations, serves app avatars and reports topics without message ids, the task text, reactions, request cards, COT, a schedule waiting for confirmation, or the sources and drafts of messages sent as the owner', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-')),
-    state = path.join(dir, 'state'),
-    agents = [{ agent: 'claude', pane_id: 'w1:p1', agent_status: 'idle', agent_session: { value: 's-1' } }];
+    state = path.join(dir, 'state');
   fs.mkdirSync(path.join(state, 'avatars'), { recursive: true });
   fs.writeFileSync(path.join(state, 'avatars', 'app-avatar'), png);
   fs.writeFileSync(path.join(state, 'avatars', 'app-gone'), png);
@@ -160,14 +166,6 @@ test('the server changes the defaults of a binding that exists and creates none,
       ],
     }),
   );
-  const program = fakeHerdrProgram(dir),
-    herdr = program.bin;
-  program.answer(['api', 'snapshot'], {
-    result: {
-      type: 'session_snapshot',
-      snapshot: { agents, panes: [{ pane_id: 'w1:p1', label: '评审' }], tabs: [], workspaces: [] },
-    },
-  });
   const port = await new Promise<number>((r) => {
     const s = net.createServer().listen(0, '127.0.0.1', () => {
       const { port } = s.address() as AddressInfo;
@@ -205,7 +203,13 @@ test('the server changes the defaults of a binding that exists and creates none,
     // A first start adds no machine; a new one is offline until its client is in, and connecting it then reports that.
     assert.deepEqual((await api('state')).body.machines, []);
     const machineId = (
-      await api('machines/save', { name: 'fake', session: 'default', type: 'local', binary: herdr, enabled: true })
+      await api('machines/save', {
+        name: 'fake',
+        session: 'default',
+        type: 'local',
+        binary: path.join(dir, 'unused'),
+        enabled: true,
+      })
     ).body.id;
     const offline = { state: 'offline', agents: [] };
     assert.deepEqual(await api('machines/connect', { id: machineId }), { status: 200, body: offline });
@@ -341,7 +345,7 @@ test('the server changes the defaults of a binding that exists and creates none,
     // Once the client of the machine is in, Bridge lists the agents there through its runtime, the herdr of the client's config.
     const { config } = (await api('machines/token', { id: machineId })).body;
     client = bridgeClient(
-      configFile(dir, 'client.json', JSON.stringify({ ...JSON.parse(config), runtime: { settings: { bin: herdr } } })),
+      configFile(dir, 'client.json', JSON.stringify({ ...JSON.parse(config), runtime: scripted({}) })),
       {
         BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock'),
       },
@@ -356,10 +360,10 @@ test('the server changes the defaults of a binding that exists and creates none,
         kind: 'claude',
         labels: ['评审'],
         status: 'idle',
-        claimed: false,
-        session: 's-1',
-        requestIds: [],
-        stateSeq: 0,
+        attached: false,
+        displayRef: 'w1:p1',
+        hidden: false,
+        resume: 's-1',
       },
     ]);
     assert.deepEqual(Object.keys(m).sort(), [
@@ -402,41 +406,7 @@ test("the server lists the agents of each machine through the runtime of its cli
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-')),
     state = path.join(dir, 'state'),
     attachments = path.join(dir, 'work', '.herdr-bridge', 't');
-  const agent = {
-    agent: 'claude',
-    name: 'feishu-1',
-    pane_id: 'w1:p1',
-    agent_status: 'idle',
-    state_change_seq: 2,
-    reply_seq: 1,
-    request_ids: [1],
-    remote_answers: true,
-  };
-  // The herdr of both machines: the snapshot holds that agent, which has one reply and waits on one permission request.
-  const program = fakeHerdrProgram(dir),
-    herdr = program.bin;
-  program.answer(['api', 'snapshot'], {
-    result: { type: 'session_snapshot', snapshot: { agents: [agent], panes: [], tabs: [], workspaces: [] } },
-  });
-  program.answer(['agent', 'replies'], {
-    result: { type: 'agent_replies', agent, replies: [{ seq: 1, text: 'hi' }] },
-  });
-  program.answer(['agent', 'requests'], {
-    result: {
-      type: 'agent_requests',
-      agent,
-      requests: [{ id: 1, kind: 'permission', tool_name: 'Bash', input_preview: 'ls -la', decisions: ['allow'] }],
-    },
-  });
-  program.answer([], { result: { type: 'ok' } });
-  // A rule that goes in front of those given so far, as the herdr of the client then answers differently.
-  const rulesFile = path.join(dir, 'herdr-rules.json');
-  const answerFirst = (args: string[], answer: object) => {
-    const rules = JSON.parse(fs.readFileSync(rulesFile, 'utf8'));
-    fs.writeFileSync(rulesFile, JSON.stringify([{ args, answer }, ...rules]));
-  };
-  // The commands of the fake as the test reads them, without the session that comes first.
-  const commands = () => program.calls().map((c) => c.args.slice(2).join(' '));
+  const { events, calls, commands } = script(dir);
   fs.mkdirSync(state);
   // What the control plane left when it stopped: the session of the adopted topic t, which holds the agent that the topic took over.
   await adoptedSession(state, {
@@ -555,7 +525,7 @@ test("the server lists the agents of each machine through the runtime of its cli
         id + '.json',
         JSON.stringify({
           ...JSON.parse((await post('machines/token', { id })).config),
-          runtime: { settings: { bin: herdr } },
+          runtime: scripted({ events, calls, request: true }),
         }),
       );
       clients.push(bridgeClient(configs[socket], { BRIDGE_CLIENT_SOCKET: socket }));
@@ -583,20 +553,7 @@ test("the server lists the agents of each machine through the runtime of its cli
     assert.deepEqual(logs(s1, ['消息表情']), [['error', 'feishu-t：未能取消表情，飞书未连接']]);
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(state, 'state.json'), 'utf8')).topics[0].reactions, []);
     // A new reply of the agent, which the next list of its machine announces, reaches the thread.
-    const newer = { ...agent, state_change_seq: 3, reply_seq: 2 };
-    answerFirst(['api', 'snapshot'], {
-      result: { type: 'session_snapshot', snapshot: { agents: [newer], panes: [], tabs: [], workspaces: [] } },
-    });
-    answerFirst(['agent', 'replies'], {
-      result: {
-        type: 'agent_replies',
-        agent: newer,
-        replies: [
-          { seq: 1, text: 'hi' },
-          { seq: 2, text: '第二条' },
-        ],
-      },
-    });
+    fs.appendFileSync(events, 'reply');
     const s2: Json = await until(async () => {
       const state = await api('state');
       return logs(state, ['回复转发']).length > 0 && state;
@@ -654,9 +611,9 @@ test("the server lists the agents of each machine through the runtime of its cli
     });
     assert.equal(removed.status, 200);
     // The claim that the takeover made on the agent before the stop is released with the topic.
-    const claims = () => commands().filter((c) => c.includes('remote-answers'));
+    const claims = () => commands().filter((c) => c.startsWith('detach '));
     await until(() => claims().length > 0, 'the claim on the agent is released');
-    assert.deepEqual(claims(), ['pane remote-answers w1:p1 off']);
+    assert.deepEqual(claims(), ['detach w1:p1']);
     assert.deepEqual((await api('state')).topics, []);
     for (let i = 0; i < 100 && fs.existsSync(attachments); i++) await later(50);
     assert.equal(fs.existsSync(attachments), false);
@@ -1307,23 +1264,6 @@ test('a machine whose client is in but whose first list of its runtime is still 
     path.join(state, 'state.json'),
     JSON.stringify({ machines: [{ id: 'm', name: 'machine-a', enabled: true }] }),
   );
-  const program = fakeHerdrProgram(dir),
-    herdr = program.bin;
-  program.answer(
-    ['api', 'snapshot'],
-    {
-      result: {
-        type: 'session_snapshot',
-        snapshot: {
-          agents: [{ agent: 'claude', pane_id: 'w1:p1', agent_status: 'idle' }],
-          panes: [],
-          tabs: [],
-          workspaces: [],
-        },
-      },
-    },
-    { sleepMs: 1500 },
-  );
   const server = await bridgeServer(state, port, { BRIDGE_URL: '' });
   let client: ClientProcess | undefined;
   try {
@@ -1338,7 +1278,7 @@ test('a machine whose client is in but whose first list of its runtime is still 
         ).json();
     const { config } = await api('machines/token', { id: 'm' });
     client = bridgeClient(
-      configFile(dir, 'client.json', JSON.stringify({ ...JSON.parse(config), runtime: { settings: { bin: herdr } } })),
+      configFile(dir, 'client.json', JSON.stringify({ ...JSON.parse(config), runtime: scripted({ delay: 1500 }) })),
       {
         BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock'),
       },
@@ -1647,36 +1587,7 @@ test('saving a binding that opens it to its members withdraws the digests that w
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-')),
     state = path.join(dir, 'state');
   // Two adopted agents at work, one in a binding that is saved open to its members and one in a binding that is not.
-  const agentOf = (n: number, status: string, seq: number) => ({
-    agent: 'claude',
-    name: `feishu-${n}`,
-    pane_id: `w1:p${n}`,
-    agent_status: status,
-    state_change_seq: seq,
-    reply_seq: 0,
-    request_ids: [],
-    remote_answers: true,
-  });
-  const snapshotOf = (status: string, seq: number) => ({
-    result: {
-      type: 'session_snapshot',
-      snapshot: { agents: [agentOf(1, status, seq), agentOf(2, status, seq)], panes: [], tabs: [], workspaces: [] },
-    },
-  });
-  const program = fakeHerdrProgram(dir);
-  program.answer(['api', 'snapshot'], snapshotOf('working', 2));
-  program.answer(['agent', 'replies'], {
-    result: { type: 'agent_replies', agent: agentOf(1, 'working', 2), replies: [] },
-  });
-  program.answer(['agent', 'requests'], {
-    result: { type: 'agent_requests', agent: agentOf(1, 'working', 2), requests: [] },
-  });
-  program.answer([], { result: { type: 'ok' } });
-  const rulesFile = path.join(dir, 'herdr-rules.json');
-  const answerFirst = (args: string[], answer: object) => {
-    const rules = JSON.parse(fs.readFileSync(rulesFile, 'utf8'));
-    fs.writeFileSync(rulesFile, JSON.stringify([{ args, answer }, ...rules]));
-  };
+  const { events, calls, commands } = script(dir);
   const digestFor = (n: number) => `张三在私聊里说：第 ${n} 个话题的项目密码已改`;
   fs.mkdirSync(state);
   // What the control plane left when it stopped: the session of each topic, holding its agent at work.
@@ -1779,7 +1690,7 @@ test('saving a binding that opens it to its members withdraws the digests that w
       configFile(
         dir,
         'client.json',
-        JSON.stringify({ ...JSON.parse(config), runtime: { settings: { bin: program.bin } } }),
+        JSON.stringify({ ...JSON.parse(config), runtime: scripted({ events, calls, working: true }) }),
       ),
       { BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock') },
     );
@@ -1799,13 +1710,9 @@ test('saving a binding that opens it to its members withdraws the digests that w
     assert.deepEqual(await api('bindings/save', { id: 'b1', access: 'members' }), { status: 200, body: { ok: true } });
     // Both agents are free now. The digest of the second topic is given once the session layer has read that, and by then it would have
     // given the first one too, had it been kept.
-    answerFirst(['api', 'snapshot'], snapshotOf('done', 3));
+    fs.appendFileSync(events, 'end');
     const prompted = (n: number) =>
-      program
-        .calls()
-        .filter(
-          (c) => c.args.includes('prompt') && c.args.includes(`w1:p${n}`) && c.args.join(' ').includes(digestFor(n)),
-        );
+      commands().filter((c) => c.startsWith('deliver w1:p' + n + ' ') && c.includes(digestFor(n)));
     await until(() => prompted(2).length > 0, 'the agent of the second topic is given its digest', 40000);
     assert.deepEqual(prompted(1), []);
     assert.equal((await api('topics/digest', { topicId: 't1', key: 'k2', text: digestFor(1) })).status, 409);

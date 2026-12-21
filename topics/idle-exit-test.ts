@@ -28,7 +28,7 @@ async function idleFixture(options: TopicOptions = {}) {
   f.agentOf('a1').session = 's-1';
   f.says('a1', '好了');
   f.endTurn('a1');
-  await f.poll();
+  await f.commit();
   for (const sent of [f.rt.calls, f.replies, f.api, f.reacted, f.unreacted, f.removed, f.launched, f.prepared])
     sent.length = 0;
   return {
@@ -84,14 +84,14 @@ test('a missing reply sequence does not hold a resumed turn open and a later rep
     const agent = f.agentOf('a2');
     delete agent.replySeq;
     f.endTurn('a2');
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     f.clock.at += 7 * 60000;
     agent.session = 's-1';
     agent.replySeq = 1;
     f.rt.replies.a2 = [{ seq: 1, text: '已修复' }];
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     const outcomes: SessionEvent[] = [];
     const stop = f.sessions.consume('outcomes', (event) => outcomes.push(event));
     await f.settle();
@@ -116,7 +116,7 @@ test('the agent of a topic that Bridge started is closed for idleness only when 
     // The agent does something, as when someone types into its terminal.
     f.says('a1', '又想到一点');
     f.endTurn('a1');
-    await f.poll();
+    await f.commit();
     await f.idleFor(2 * hour - 1);
     assert.deepEqual(f.closed(), []);
     await f.idleFor(1);
@@ -132,11 +132,11 @@ test('an agent that is working on a turn is not closed for idleness however long
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '再看一下' });
     await f.settle();
     f.says('a1', '在看');
-    await f.poll();
+    await f.commit();
     await f.idleFor(3 * hour);
     assert.deepEqual(f.closed(), []);
     f.endTurn('a1');
-    await f.poll();
+    await f.commit();
     await f.idleFor(2 * hour);
     assert.deepEqual(f.closed(), ['a1']);
   } finally {
@@ -307,8 +307,8 @@ test('what another session hands a topic whose agent exited idle and then cannot
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
     await f.settle();
     f.endTurn('a2');
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     assert.equal(t.state, 'open');
     assert.deepEqual(f.prompts('a2'), ['接着做', '[Bridge] 会话「评审」回复了：\n通过']);
     assert.deepEqual(
@@ -340,8 +340,8 @@ test('a topic that aged out and cannot start again tries once for what other ses
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
     await f.settle();
     f.endTurn('a2');
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     assert.equal(t.state, 'open');
     assert.equal(f.prompts('a2')[0], '接着做');
     assert.deepEqual(
@@ -367,8 +367,8 @@ test('a run of a schedule into a topic whose start failed tries to start it agai
     await f.topics.promptRun(t, { messageId: 'om_run', content: '写周报' });
     await f.settle();
     f.endTurn('a2');
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     assert.equal(t.state, 'open');
     assert.deepEqual(f.prompts('a2'), ['进展 1', '写周报']);
   } finally {
@@ -394,7 +394,7 @@ test('a message that waits in the queue of its topic when the sweep finds a week
     assert.deepEqual([f.closed(), f.dropped.length], [[], 0], 'the agent and its workspace stay');
     assert.deepEqual(f.prompts('a1'), ['一周后接着做']);
     f.endTurn('a1', '接着做好了');
-    await f.poll();
+    await f.commit();
     assert.deepEqual(
       f.replies.map((r) => r[3]),
       [replyOf('接着做好了')],
@@ -413,7 +413,7 @@ test('a topic with activity in the last 7 days is not aged out, however old it i
     await f.settle();
     f.says('a1', '收到');
     f.endTurn('a1');
-    await f.poll();
+    await f.commit();
     f.clock.at += 6 * day;
     await f.topics.lifecycle.sweep();
     assert.deepEqual([t.state, f.dropped.length], ['open', 0]);

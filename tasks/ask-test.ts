@@ -15,20 +15,20 @@ const progressNotice = (chat: string, title: string) => notice(`已把「${chat}
 async function makeBusy(f: Fixture) {
   const agent = f.agentOf('a1');
   Object.assign(agent, { status: 'working', stateSeq: agent.stateSeq + 1 });
-  await f.poll();
+  await f.commit();
 }
 // The agent of the asking topic ends its turn, which has no reply of its own, so that what waited for it is given to it. The second list
 // shows that no reply is still to come.
 async function free(f: Fixture) {
   f.endTurn('a1');
-  await f.poll();
-  await f.poll();
+  await f.commit();
+  await f.commit();
 }
 // The agent ref ends its turn, with text as its reply when it is given, and the runtime has listed that.
 async function finishTurn(f: Fixture, ref: string, text?: string) {
   f.endTurn(ref, text);
-  await f.poll();
-  if (text === undefined) await f.poll();
+  await f.commit();
+  if (text === undefined) await f.commit();
 }
 // What the agent of the asking topic got from other sessions, one text each: what is handed over together is one prompt, one text to a
 // paragraph.
@@ -125,7 +125,7 @@ test('a final reply of the asked topic goes to its own thread and is kept for th
     await free(f);
     assert.deepEqual(f.prompts('a1'), [text]);
     assert.deepEqual(inAskingChat(f), [['a', 'oc_1', 'om_1', askNotice('评审群', '评审 MR')]]);
-    await f.poll();
+    await f.commit();
     await free(f);
     assert.deepEqual(f.prompts('a1'), [text], 'not handed over twice');
     assert.ok(!JSON.stringify(inAskingChat(f)).includes('缺测试'), 'the asking thread shows no text of the reply');
@@ -141,9 +141,9 @@ test('replies of the asked topic reach the asking topic whoever started the turn
     const b = await f.asked();
     const ref = refOf(f, b);
     f.says(ref, '第一条');
-    await f.poll();
+    await f.commit();
     f.says(ref, '第二条');
-    await f.poll();
+    await f.commit();
     f.replies.length = 0;
     await free(f);
     assert.deepEqual(f.prompts('a1'), [[fact(b.id, '回复了：\n第一条'), fact(b.id, '回复了：\n第二条')].join('\n\n')]);
@@ -164,7 +164,7 @@ test('replies that together would be too long for one turn are handed over in mo
     const ref = refOf(f, b);
     for (const n of [1, 2, 3]) {
       f.says(ref, String(n).repeat(8000));
-      await f.poll();
+      await f.commit();
     }
     await free(f);
     assert.equal(f.prompts('a1').length, 1);
@@ -187,9 +187,9 @@ test('a reply over 16000 characters is cut there and ends with the note that the
     const b = await f.asked();
     const ref = refOf(f, b);
     f.says(ref, '长'.repeat(16001));
-    await f.poll();
+    await f.commit();
     f.says(ref, '短'.repeat(16000));
-    await f.poll();
+    await f.commit();
     // The two together would be too long for one turn, so the second waits for the next turn of the asking agent.
     await free(f);
     await free(f);
@@ -234,8 +234,8 @@ test('an agent of the asked topic that waits for a confirmation in its terminal 
       await f.settle();
       const agent = f.agentOf(ref);
       Object.assign(agent, { status: 'blocked', stateSeq: agent.stateSeq + 1 });
-      await f.poll();
-      await f.poll();
+      await f.commit();
+      await f.commit();
       await free(f);
       const waiting = fact(b.id, '停在终端里的确认上，在等人到终端里处理。');
       return {
@@ -286,8 +286,8 @@ test('an asking topic that was opened again on a new session gets the replies of
     await f.settle();
     const asking = refOf(f, f.t);
     f.endTurn(asking);
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     // A member answers in the thread of the asked topic, whose reply the asker follows.
     await memberSays(f, b.rootId, 'om_member', '第 3 条是误报');
     await f.settle();
@@ -297,8 +297,8 @@ test('an asking topic that was opened again on a new session gets the replies of
     await f.settle();
     await finishTurn(f, refOf(f, b), '测试也看了');
     f.endTurn(asking);
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     assert.deepEqual(f.prompts(asking).at(-1), fact(b.id, '回复了：\n测试也看了'));
   } finally {
     f.close();

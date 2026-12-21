@@ -2,17 +2,12 @@
 // machine. An agent's reference is the id of its pane. Each agent starts in a hidden workspace of its own, labelled "<group> · <title>".
 // Claiming an agent turns on the remote answers of its pane, which herdr turns off when the agent exits, is released or another agent takes
 // the pane.
+import fs from 'node:fs';
+
 import { invalid, local, string } from '../../machines/machine-tools.ts';
-import { decisions, runtimeErrorCodes } from '../../machines/runtime.ts';
-import type {
-  AgentNetwork,
-  NetworkCenter,
-  RequestAnswer,
-  Runtime,
-  RuntimeContext,
-  RuntimeErrorCode,
-  StartParams,
-} from '../../machines/runtime.ts';
+import type { Runtime, AgentNetwork, NetworkCenter, RuntimeContext } from '../../machines/runtime.ts';
+import { decisions, runtimeErrorCodes } from './terminal.ts';
+import type { RequestAnswer, Terminal, RuntimeErrorCode, StartParams } from './terminal.ts';
 import { herdrResult, runHerdr } from './program.ts';
 import { agentState, answerArguments, listedAgents, reply, request, toolCall } from './mapping.ts';
 import type { HerdrAgent, HerdrReply, HerdrRequest, HerdrSnapshot, HerdrToolCall } from './mapping.ts';
@@ -39,7 +34,28 @@ export function herdrSettings(settings: unknown): HerdrSettings {
 }
 
 export default function herdr(settings: unknown, context: RuntimeContext): Runtime {
-  return herdrRuntime({ ...herdrSettings(settings), ...context });
+  const options = { ...herdrSettings(settings), ...context };
+  const terminal = herdrRuntime(options);
+  return {
+    name: 'herdr',
+    fields: ['HERDR_PANE_ID', 'HERDR_SESSION'],
+    network: terminal.network,
+    open: async ({ create, ...scope }) => {
+      const { DurableRuntime } = await import('./durable-runtime.ts');
+      const { databasePath } = await import('./runtime-store.ts');
+      return DurableRuntime.open(
+        {
+          ...options,
+          ...scope,
+          preview: async (agent, seq) => {
+            const last = (await terminal.replies({ agent, after: seq - 1 })).find((r) => r.seq === seq);
+            return last ? { text: last.text, truncated: last.truncated } : null;
+          },
+        },
+        create && !fs.existsSync(databasePath({ ...options, ...scope })),
+      );
+    },
+  };
 }
 
 // What the runtime runs with: its settings, what the client gives it, and busyWaitMs, how long a start tries again while herdr refuses
@@ -64,7 +80,7 @@ function countdown(timeoutMs: number) {
   return () => Math.max(deadline - Date.now(), 0);
 }
 
-export function herdrRuntime({ bin, session, env, log, busyWaitMs = 10000 }: HerdrOptions): Runtime {
+export function herdrRuntime({ bin, session, env, log, busyWaitMs = 10000 }: HerdrOptions): Terminal {
   async function herdrCommand<T>(args: string[], timeoutMs?: number): Promise<T> {
     const ran = await runHerdr(bin, session, args, { env, timeoutMs }).catch((e) => {
       throw notRun(e, bin);

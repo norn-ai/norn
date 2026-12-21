@@ -9,7 +9,9 @@ import type { OwnerChannel } from './owner-channel.ts';
 import type { Runtime } from './runtime.ts';
 import { parseOwnerChannel, loadOwnerChannel } from './owner-channel-client.ts';
 import type { OwnerChannelConfig } from './owner-channel-client.ts';
-import { parseRuntime, loadRuntime, runtimeMethods } from './runtime-client.ts';
+import type { Locator } from './command-agent.ts';
+import type { LocalRuntime } from './agent-runtime.ts';
+import { checked, parseRuntime, loadRuntime, runtimeMethods } from './runtime-client.ts';
 import type { RuntimeConfig } from './runtime-client.ts';
 import { parseServices } from './services.ts';
 import type { Service } from './services.ts';
@@ -121,7 +123,11 @@ const commandPath = new RegExp(`^/(${commandKinds.join('|')})/([a-z]+)$`);
 // skills that come this way. Answers 200 with the result, 400 with what the control plane
 // refused or when it did not answer within forwardMs, 503 while the client is not connected. A socket already at that path is one that an
 // earlier client left (see run). Resolves to the server once it listens.
-export async function serve(socket: string, peer: () => Peer<ControlApi> | null) {
+export async function serve(
+  socket: string,
+  peer: () => Peer<ControlApi> | null,
+  resolve?: (locator: Locator) => Promise<import('./link.ts').Identity>,
+) {
   const answer = (res: http.ServerResponse, code: number, data: unknown) => {
     res.writeHead(code, { 'content-type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify(data));
@@ -146,7 +152,33 @@ export async function serve(socket: string, peer: () => Peer<ControlApi> | null)
     if (!p) return answer(res, 503, { error: notConnected });
     // The pattern of the path lets only the kinds of command through.
     try {
-      answer(res, 200, await p.call(method as CommandKind, { op, body }, { timeoutMs: forwardMs }));
+      let caller;
+      if (method !== 'skills' && method !== 'services') {
+        if (!resolve) throw Error('本机运行时尚未就绪');
+        const header = req.headers['x-norn-locator'];
+        if (typeof header !== 'string') throw Error('缺少调用方定位信息');
+        let locator: Locator;
+        try {
+          locator = JSON.parse(Buffer.from(header, 'base64').toString());
+        } catch {
+          throw Error('调用方定位信息无效');
+        }
+        if (
+          !locator?.env ||
+          typeof locator.env !== 'object' ||
+          Array.isArray(locator.env) ||
+          (locator.ref !== undefined && (typeof locator.ref !== 'string' || !locator.ref))
+        )
+          throw Error('调用方定位信息无效');
+        caller = await resolve(locator);
+        if ('reason' in caller && (!locator.optional || locator.ref || Object.keys(locator.env).length))
+          throw Error(caller.reason);
+      }
+      answer(
+        res,
+        200,
+        await p.call(method as CommandKind, { op, body, ...(caller && { caller }) }, { timeoutMs: forwardMs }),
+      );
     } catch (e) {
       answer(res, 400, { error: e.timedOut ? `控制面 ${forwardMs / 1000} 秒内没有回答` : String(e.message) });
     }
@@ -168,14 +200,14 @@ export type Output = { write(text: string): unknown };
 // What a command of kind, such as tasks, sends to the client on socket: operation op with body, typed by the operations O of the command
 // (see send).
 export function sender<O extends CommandOps>(kind: CommandKind) {
-  return <K extends keyof O & string>(socket: string, op: K, body: O[K]['request']) =>
-    send(socket, `/${kind}/${op}`, body) as Promise<O[K]['answer']>;
+  return <K extends keyof O & string>(socket: string, op: K, body: O[K]['request'], locator?: Locator) =>
+    send(socket, `/${kind}/${op}`, body, locator) as Promise<O[K]['answer']>;
 }
 // Sends the request of a command, path with body, to the client on socket (see serve), on a connection of its own, and resolves to Bridge's
 // answer; rejects with what Bridge or the client refused, when no client listens there, or when the agent's sandbox forbids the connection
 // (that of a Codex started without its network, see Topics). The client answers within forwardMs; this waits 5 seconds longer, for a client
 // that does not answer at all.
-function send(socket: string, path: string, body: object) {
+function send(socket: string, path: string, body: object, locator?: Locator) {
   return new Promise<unknown>((resolve, reject) => {
     const data = JSON.stringify(body);
     const req = http.request(
@@ -184,7 +216,11 @@ function send(socket: string, path: string, body: object) {
         agent: false,
         path,
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) },
+        headers: {
+          ...(locator && { 'x-norn-locator': Buffer.from(JSON.stringify(locator)).toString('base64') }),
+          'content-type': 'application/json',
+          'content-length': Buffer.byteLength(data),
+        },
         timeout: forwardMs + 5000,
       },
       (res) => {
@@ -240,20 +276,22 @@ export function run(
     runtime,
   }: Pick<Config, 'url' | 'token' | 'services'> & { ownerChannel?: string; runtime: string },
   log: (s: string) => void,
-  methods: Methods<ClientApi>,
+  methods: (signal: AbortSignal) => Methods<ClientApi>,
   release: Pick<ClientRelease, 'hello' | 'connected' | 'refused'>,
-  joined: (machine: ControlApi['hello']['result']['machine']) => void = () => {},
+  joined: (hello: ControlApi['hello']['result'], peer: Peer<ControlApi>, signal: AbortSignal) => void = () => {},
 ) {
   let wait = 1000,
     current: { ws: WebSocket; peer: Peer<ControlApi> } | null = null;
   const connect = () => {
+    const connection = new AbortController();
     const ws = new WebSocket(url, { headers: { authorization: 'Bearer ' + token } }),
-      peer = link<ClientApi, ControlApi>(ws, methods);
+      peer = link<ClientApi, ControlApi>(ws, methods(connection.signal));
     let opened = false,
       done = false,
       silence = 0,
       timer: NodeJS.Timeout | undefined;
     const again = (what: string) => {
+      connection.abort();
       done = true;
       clearTimeout(timer);
       const s = wait;
@@ -291,7 +329,7 @@ export function run(
         watch();
         current = { ws, peer };
         log(`已连接控制面，机器「${r.machine.name}」`);
-        joined(r.machine);
+        joined(r, peer, connection.signal);
         release.connected(r.release);
       } catch {
         ws.close();
@@ -422,25 +460,92 @@ export async function main(argv: string[], env = process.env) {
     log,
     exit: () => process.exit(0),
   });
-  const peer = run(
+  let active: LocalRuntime | undefined;
+  let opening: Promise<LocalRuntime> | undefined;
+  let fault: string | undefined;
+  let bound: string | undefined;
+  let publish: (error?: string) => void = () => {};
+  const local = () => {
+    if (fault) throw Object.assign(Error(fault), { code: 'runtime_unreachable' });
+    if (!active) throw Object.assign(Error('本机运行时尚未就绪'), { code: 'runtime_unreachable' });
+    return active;
+  };
+  // Bind before hello so that a replacement can take commands as soon as it announces the connection.
+  let peer: ReturnType<typeof run> = () => null;
+  await serve(
+    socket,
+    () => peer(),
+    ({ env, ref }) => {
+      const fields = Object.fromEntries(
+        runtime.fields.filter((k) => typeof env[k] === 'string').map((k) => [k, env[k]]),
+      );
+      return local().caller(fields, ref);
+    },
+  ).catch((e) =>
+    log(
+      `没能打开 norn schedule、norn skill、norn message、norn task、norn call 和 norn knowledge 用的 socket ${socket}：${e.message}`,
+    ),
+  );
+  peer = run(
     { ...config, ownerChannel: ownerChannel?.name, runtime: runtime.name },
     log,
-    {
+    (signal) => ({
       ping: () => ({}),
       ...methods({ env: shellEnv, ownerChannel, services: config.services }),
-      ...runtimeMethods(runtime),
+      ...runtimeMethods(runtime, local, signal),
       prepareRelease: ({ release: named }) => {
         const valid = releaseOf(named);
         if (!valid) throw Object.assign(Error('发布版无效'), { code: 'invalid_params' });
         return release.prepare(valid);
       },
-    },
+    }),
     release,
-    (machine) => runtime.network?.join(machine.name, () => peer()),
-  );
-  serve(socket, peer).catch((e) =>
-    log(
-      `没能打开 norn schedule、norn skill、norn message、norn task、norn call 和 norn knowledge 用的 socket ${socket}：${e.message}`,
-    ),
+    ({ machine, generation, create }, center, signal) => {
+      runtime.network?.join(machine.name, () => peer());
+      let revision = 0;
+      let retry: NodeJS.Timeout | undefined;
+      let last = '';
+      const report = async (error?: string) => {
+        const id = ++revision;
+        clearTimeout(retry);
+        if (signal.aborted) return;
+        try {
+          if (bound && bound !== machine.id) throw Error('运行时已绑定其他机器');
+          if (!active) {
+            bound = machine.id;
+            opening ??= runtime
+              .open({
+                machine: machine.id,
+                address: config.url,
+                create,
+                changed: (e) => {
+                  fault = e;
+                  publish(e);
+                },
+              })
+              .then(checked)
+              .finally(() => {
+                opening = undefined;
+              });
+            active = await opening;
+          }
+          if (error || fault) throw Error(error ?? fault);
+          const snapshot = { agents: await active.processes(), head: active.head(), unavailable: active.unavailable };
+          if (signal.aborted || id !== revision) return;
+          const key = JSON.stringify(snapshot);
+          if (key === last) return;
+          await center.call('runtimeStatus', { generation, ...snapshot });
+          last = key;
+        } catch (e) {
+          if (signal.aborted || id !== revision) return;
+          last = '';
+          await center.call('runtimeStatus', { generation, error: e.message }).catch(() => {});
+          if (!signal.aborted && !fault && id === revision) retry = setTimeout(() => void report(), 5000);
+        }
+      };
+      publish = (e) => void report(e);
+      signal.addEventListener('abort', () => clearTimeout(retry));
+      publish();
+    },
   );
 }

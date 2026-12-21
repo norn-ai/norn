@@ -231,8 +231,8 @@ type OpenerFixture = Awaited<ReturnType<typeof openerFixture>>;
 async function blockInTerminal(f: OpenerFixture, t: Topic) {
   const agent = f.agentOf(refOf(f, t));
   Object.assign(agent, { status: 'blocked', stateSeq: agent.stateSeq + 1 });
-  await f.poll();
-  await f.poll();
+  await f.commit();
+  await f.commit();
 }
 // A person writes in the thread of the opening topic, whose agent is working on it from then on.
 async function keepOpenerWorking(f: OpenerFixture) {
@@ -244,15 +244,15 @@ async function keepOpenerWorking(f: OpenerFixture) {
 async function keepWorking(f: TopicFixture) {
   const agent = f.agentOf('a1');
   Object.assign(agent, { status: 'working', stateSeq: agent.stateSeq + 1 });
-  await f.poll();
+  await f.commit();
 }
 // The agent of the opening topic ends its turn, so that what waited for it is handed to it.
 async function freeOpener(f: TopicFixture) {
   await keepWorking(f);
   f.endTurn('a1');
   // A turn without a reply is over once two polls in a row see it so.
-  await f.poll();
-  await f.poll();
+  await f.commit();
+  await f.commit();
 }
 // A week and a day later, the opening topic still being in use, the sweep of the topics closes the sessions of the opened ones, which did
 // nothing for a week.
@@ -270,12 +270,12 @@ test('when the task of an opened topic in the same chat ends, the opening topic 
     await keepOpenerWorking(f);
     f.rt.calls.length = 0;
     await f.api.run(f.m, 'end', { agent: refOf(f, t), outcome: 'achieved', reason: '登录页已修好' });
-    await f.poll();
+    await f.commit();
     assert.equal(handedOver(f), '', 'the agent of the opening topic is busy');
     await freeOpener(f);
     const done = named(t, '报告了结果：已完成。登录页已修好');
     assert.equal(handedOver(f), done);
-    await f.poll();
+    await f.commit();
     await f.tick();
     assert.equal(timesHanded(f, done), 1, 'told once');
   } finally {
@@ -287,7 +287,7 @@ test('a task of an opened topic that was dropped is told to the opening topic as
   try {
     const t = await f.open({ chat: '个人助手' });
     await f.api.run(f.m, 'end', { agent: refOf(f, t), outcome: 'dropped', reason: '所有者说不用了' });
-    await f.poll();
+    await f.commit();
     assert.equal(handedOver(f), named(t, '报告了结果：已放弃。所有者说不用了'));
   } finally {
     f.close();
@@ -299,13 +299,13 @@ test('an opened topic whose agent waits in the terminal tells the opening topic 
     const t = await f.open({ chat: '个人助手' });
     await blockInTerminal(f, t);
     await freeOpener(f);
-    await f.poll();
+    await f.commit();
     const wait = named(t, terminalWait);
     assert.equal(handedOver(f), wait);
     // It goes on and waits again, which is another wait to tell.
     const agent = f.agentOf(refOf(f, t));
     Object.assign(agent, { status: 'working', stateSeq: agent.stateSeq + 1 });
-    await f.poll();
+    await f.commit();
     await blockInTerminal(f, t);
     await freeOpener(f);
     assert.equal(timesHanded(f, wait), 2);
@@ -319,7 +319,7 @@ test('an opened topic whose session closes tells the opening topic that it close
     const t = await f.open({ chat: '个人助手' });
     const ended = await f.open({ chat: '个人助手', title: '整理周报' });
     await f.api.run(f.m, 'end', { agent: refOf(f, ended), outcome: 'achieved', reason: '周报已发' });
-    await f.poll();
+    await f.commit();
     await weekLater(f);
     assert.deepEqual([t.state, ended.state], ['closed', 'closed']);
     const told = handedOver(f);
@@ -341,10 +341,10 @@ test('an opening topic whose session closed and that opened again on a new sessi
     await f.settle();
     const opener = refOf(f, f.t);
     f.endTurn(opener);
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     await f.api.run(f.m, 'end', { agent: refOf(f, t), outcome: 'achieved', reason: '登录页已修好' });
-    await f.poll();
+    await f.commit();
     assert.equal(promptsTo(f, opener).at(-1), named(t, '报告了结果：已完成。登录页已修好'));
   } finally {
     f.close();
@@ -362,7 +362,7 @@ test('an opening topic whose session aged out opens again for how the topic it o
     await f.settle();
     assert.deepEqual([f.t.state, t.state], ['closed', 'open']);
     await f.api.run(f.m, 'end', { agent: refOf(f, t), outcome: 'achieved', reason: '登录页已修好' });
-    await f.poll();
+    await f.commit();
     assert.equal(f.t.state, 'open');
     assert.deepEqual(promptsTo(f, refOf(f, f.t)), [named(t, '报告了结果：已完成。登录页已修好')]);
   } finally {
@@ -375,7 +375,7 @@ test('the line in the thread of the opening topic for how a topic that it opened
     const t = await f.open({ title: '私下的事' });
     await keepOpenerWorking(f);
     await f.api.run(f.m, 'end', { agent: refOf(f, t), outcome: 'achieved', reason: '已经替所有者请好假' });
-    await f.poll();
+    await f.commit();
     await f.sessions.close(t.session!);
     await f.settle();
     f.replies.length = 0;
@@ -394,7 +394,7 @@ test('an opened topic that cannot start tells the opening topic why, in the same
   try {
     f.fake.fail.launch = Error('启动参数错误');
     const failed = await f.open({ chat: '个人助手', title: '起不来' });
-    await f.poll();
+    await f.commit();
     assert.equal(failed.state, 'failed');
     assert.equal(
       handedOver(f),
@@ -413,7 +413,7 @@ test('an opened topic in a chat that the opening topic may not read tells it onl
     const blocked = await f.open({ title: '卡住的事' });
     await f.api.run(f.m, 'end', { agent: refOf(f, done), outcome: 'achieved', reason: '已经替所有者请好假' });
     await f.api.run(f.m, 'end', { agent: refOf(f, dropped), outcome: 'dropped', reason: '所有者说私事不用办了' });
-    await f.poll();
+    await f.commit();
     await blockInTerminal(f, blocked);
     await weekLater(f);
     f.fake.fail.launch = Error('启动参数错误');
@@ -443,7 +443,7 @@ test('an opened topic in a group tells the opening topic of the owner direct cha
     await f.settle();
     f.store.data.bindings.push({ ...route, id: 'review', name: '评审群', chatId: 'oc_review' });
     f.endTurn('a1');
-    await f.poll();
+    await f.commit();
     await f.api.run(f.m, 'open', { agent: 'a1', chat: '评审群', title: '修登录', prompt: '把登录页的报错修掉' });
     await f.settle();
     const t = f.store.data.topics.at(-1)!;
@@ -491,11 +491,11 @@ test('the agent of a background ask can open a topic, and the session of the ask
       [t.id],
     );
     await f.api.run(f.m, 'end', { agent: refOf(f, t), outcome: 'achieved', reason: '登录页已修好' });
-    await f.poll();
+    await f.commit();
     // The agent of the ask ends its turn, and what the opened topic told it while it was busy is handed to it.
     f.endTurn('a2', '已经开了话题去修');
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     assert.ok(
       promptsTo(f, 'a2').join('\n').includes(named(t, '报告了结果：已完成。登录页已修好')),
       promptsTo(f, 'a2').join('\n'),

@@ -41,12 +41,36 @@ export class Network {
   declare deps: Deps;
   declare queues: Map<string, Promise<unknown>>;
   declare flushes: Map<string, Promise<void>>;
+  #retry = new Map<string, NodeJS.Timeout>();
+  #stopped = false;
+  stop() {
+    this.#stopped = true;
+    for (const timer of this.#retry.values()) clearTimeout(timer);
+  }
+  #schedule(m: Machine, delay = 1000) {
+    const first = this.keptFor(m)[0];
+    if (!first || this.#retry.has(m.id) || this.#stopped) return;
+    const remaining = Math.max(0, first.keptAt + noticeKeepMs - this.deps.now());
+    this.#retry.set(
+      m.id,
+      setTimeout(
+        () => {
+          this.#retry.delete(m.id);
+          void this.flush(m, Math.min(delay * 2, 60000));
+        },
+        this.isMember(m) ? Math.min(delay, remaining) : remaining,
+      ).unref(),
+    );
+  }
   constructor(store: Store, deps: Deps) {
     this.store = store;
     this.deps = deps;
     // The notices of one machine are kept, delivered and flushed one at a time, in order (see enqueue).
     this.queues = new Map();
     this.flushes = new Map();
+  }
+  start() {
+    for (const m of this.store.data.machines) this.#schedule(m);
   }
 
   // Runs request on the Herdr of machine for the Herdr of machine from, and resolves to its response, success or error. It may take as long
@@ -107,15 +131,20 @@ export class Network {
   }
 
   // Delivers the notices kept for machine m, oldest first, while m stays in the network and its Herdr answers; the first that fails stays,
-  // with those after it. The control plane calls it once a poll of m succeeded, which follows each reconnect of its client; while a flush
-  // of m has not finished, that flush is the answer, so that the polls do not pile up behind a slow delivery. Every notice kept for a day,
+  // with those after it. A reconnect, a ready runtime or re-enabling the machine triggers a flush. While a flush
+  // of m has not finished, that flush is the answer, so that retries do not pile up behind a slow delivery. Every notice kept for a day,
   // of any machine, is dropped first. It never rejects.
-  flush(m: Machine) {
+  flush(m: Machine, delay = 1000) {
+    clearTimeout(this.#retry.get(m.id));
+    this.#retry.delete(m.id);
     const pending = this.flushes.get(m.id);
     if (pending) return pending;
     const flushing = enqueue(this.queues, m.id, () => this.deliverKept(m))
       .catch((e) => this.store.log(logKind, `没能送出留给 ${m.name} 的调用通知：${e.message}`, 'error'))
-      .finally(() => this.flushes.delete(m.id));
+      .finally(() => {
+        this.flushes.delete(m.id);
+        this.#schedule(m, delay);
+      });
     this.flushes.set(m.id, flushing);
     return flushing;
   }
@@ -152,6 +181,7 @@ export class Network {
   // Keeps notice for machine m, which could not take it now, in the state file.
   keep(m: Machine, notice: CallNotice) {
     this.store.data.notices.push({ machineId: m.id, notice, keptAt: this.deps.now() });
+    this.#schedule(m);
     this.store.save();
   }
 

@@ -78,9 +78,9 @@ test('the client does only what its fixed set of methods names, none of which ru
     const skill = { name: 'a', digest: 'd', files: { 'SKILL.md': '' } },
       skills = { store: '~/s', skills: [skill], dir: '.claude/skills', as: 'link', cwd: '~/w' };
     for (const [method, params] of [
-      ['agentPrompt', { agent: 'w1:p1' }],
-      ['agentPrompt', { text: 'hi' }],
-      ['agentAnswer', { agent: 'w1:p1', request: 1 }],
+      ['deliver', { process: 'p' }],
+      ['start', { spec: {} }],
+      ['answer', { process: 'p', request: 1 }],
       ['inspectDirectory', {}],
       ['inspectDirectory', { path: 'relative' }],
       ['storeFile', { root: '~/w/.herdr-bridge', dir: '..', name: 'a', body: '' }],
@@ -238,7 +238,7 @@ test("the client runs commands with the environment that the user's shell sets u
     [
       '#!/bin/sh',
       `printf '%s|%s|%s|%s' "$*" "$FROM_SHELL" "$HERDR_PANE_ID" "$PATH" > ${quoted(ran)}`,
-      'printf \'{"result":{"type":"session_snapshot","snapshot":{"agents":[],"panes":[],"tabs":[],"workspaces":[]}}}\'',
+      'printf \'{"result":{"type":"agent_list","agents":[]}}\'',
       '',
     ].join('\n'),
     { mode: 0o700 },
@@ -251,8 +251,8 @@ test("the client runs commands with the environment that the user's shell sets u
   const env = { HOME: home, SHELL: shell, PATH: '/usr/bin:/bin', HERDR_PANE_ID: 'w1:p1', HERDR_SESSION: 'other' };
   const f = await machineFixture({ env });
   try {
-    assert.deepEqual(await f.runtime.list(f.m), []);
-    assert.equal(fs.readFileSync(ran, 'utf8'), `--session default api snapshot|1||${bin}:/usr/bin:/bin`);
+    assert.deepEqual((await f.call(f.m, 'networkAgents', {})).agents, []);
+    assert.equal(fs.readFileSync(ran, 'utf8'), `--session default agent list|1||${bin}:/usr/bin:/bin`);
     // The git of the client never asks for credentials and speaks English, whatever the environment it runs with.
     assert.deepEqual(await gitRunner({ PATH: `${bin}:/usr/bin:/bin` })(repo, ['status', '--porcelain']), {
       code: 0,
@@ -266,8 +266,8 @@ test("the client runs commands with the environment that the user's shell sets u
   fs.writeFileSync(shell, '#!/bin/sh\necho broken >&2\nexit 3\n', { mode: 0o700 });
   const g = await machineFixture({ env });
   try {
-    assert.deepEqual(await g.runtime.list(g.m), []);
-    assert.equal(fs.readFileSync(ran, 'utf8'), '--session default api snapshot|||/usr/bin:/bin');
+    assert.deepEqual((await g.call(g.m, 'networkAgents', {})).agents, []);
+    assert.equal(fs.readFileSync(ran, 'utf8'), '--session default agent list|||/usr/bin:/bin');
     assert.match(g.client.log, /没能取得登录 shell 的环境，命令按客户端自己的环境运行：.*退出码 3：broken/);
   } finally {
     await g.close();

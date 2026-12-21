@@ -10,7 +10,7 @@ import type { Store } from './storage.ts';
 import type { App, Binding } from '../feishu/contracts.ts';
 import type { Machine } from '../capabilities/contracts.ts';
 import type { Topic } from './contracts.ts';
-import type { AgentReply, ListedAgent } from '../capabilities/machine-agents.ts';
+import type { AgentReply, ProcessInfo } from '../capabilities/machine-agents.ts';
 import type { Click } from '../feishu/request-cards.ts';
 import type { Choice, Offered, Group } from '../feishu/adoption.ts';
 import type { Inbound } from './inbound.ts';
@@ -117,7 +117,7 @@ export class Adoption {
       state: 'open',
       session,
       ...(x.cwd && { cwd: x.cwd }),
-      ...(x.session && { conversation: x.session }),
+      ...(x.resume && { conversation: x.resume }),
       adopted: { ...(picker && { picker }), kind: x.kind },
     });
     await this.#topics.readSession(t, session);
@@ -147,7 +147,8 @@ export class Adoption {
   async bind(a: App, b: Binding, m: Machine, agent: string, { title, post }: Bind): Promise<Topic> {
     const agents = await this.#deps.agents.list(m);
     if (this.#held(m.id, agent)) throw Error(inTopicAlready);
-    const x = agents.find((y) => y.ref === agent);
+    const x = agents.find((y) => (y.attached ? y.displayRef : y.ref) === agent);
+    if (x?.attached) throw Error(inTopicAlready);
     if (!x || !isOffered(x)) throw Error(`${agent} 不是能绑定的 Agent：只支持 Claude、Codex 和 Antigravity`);
     const called = nameOf(this.#adoptable(m, agents), x);
     const hold = m.id + ' ' + agent;
@@ -189,13 +190,13 @@ export class Adoption {
   }
 
   // The agents among agents of machine m that can be taken over: of a known kind, shown, and held by nothing.
-  #adoptable(m: Machine, agents: ListedAgent[]) {
+  #adoptable(m: Machine, agents: ProcessInfo[]) {
     return agents.filter((x): x is Offered => isOffered(x) && !x.hidden && !this.#held(m.id, x.ref));
   }
 
   // Whether the agent ref of machine m is being taken over now or a session holds it.
   #held(m: string, ref: string) {
-    return this.#claims.has(m + ' ' + ref) || 'session' in this.#deps.sessions.caller(m, ref);
+    return this.#claims.has(m + ' ' + ref);
   }
 
   // The directory that the agent of adopted topic t works in: the one that the runtime reported for the agent as the topic took it over
@@ -208,7 +209,8 @@ export class Adoption {
     const m = this.#topics.machineOf(t);
     const agents = await this.#deps.agents.list(m);
     const agent = agents.find((x) => {
-      const holder = this.#deps.sessions.caller(m.id, x.ref);
+      if (!x.attached) return false;
+      const holder = this.#deps.sessions.caller(m.id, x.process);
       return 'session' in holder && holder.session === t.session;
     });
     if (agent?.cwd) this.#topics.update(t, { cwd: agent.cwd });
@@ -242,7 +244,8 @@ export class Adoption {
       const m = this.#store.data.machines.find((x) => x.id === v.machine);
       if (!m?.enabled) return await this.#redraw(a, t, '所选的机器已断开，请重新选择');
       const agents = await this.#deps.agents.list(m);
-      const x = agents.find((y) => y.ref === v.agent);
+      const x = agents.find((y) => (y.attached ? y.displayRef : y.ref) === v.agent);
+      if (x?.attached) return await this.#redraw(a, t, '所选的 Agent 已被其他话题接管，请重新选择');
       if (!x || !stillChosen(v, x)) return await this.#redraw(a, t, '所选的 Agent 已退出或已被替换，请重新选择');
       if (this.#held(m.id, x.ref)) return await this.#redraw(a, t, '所选的 Agent 已被其他话题接管，请重新选择');
       const called = nameOf(this.#adoptable(m, agents), x);
@@ -264,9 +267,9 @@ export class Adoption {
 
   // The task of the latest other topic that took over the same agent session x of machine machineId, while that task is still open.
   #continued(t: Topic, machineId: string, x: Offered): string | undefined {
-    if (!x.session) return;
+    if (!x.resume) return;
     const same = this.#store.data.topics.filter(
-      (o) => o !== t && o.machineId === machineId && o.adopted?.kind === x.kind && o.conversation === x.session,
+      (o) => o !== t && o.machineId === machineId && o.adopted?.kind === x.kind && o.conversation === x.resume,
     );
     const last = latest(same);
     if (last && this.#store.links.viewFor(last.id, this.#topics.tasks)?.state === 'open')

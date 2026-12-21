@@ -20,7 +20,7 @@ import type { Asks } from '../asks/asks.ts';
 // certain about the caller (for a topic: chat, topic, and opener; for a schedule run: chat, schedule, and run number). Specific messages
 // are provided explicitly by the agent via messageIds, using real message timestamps when known and never write time.
 
-export type KnowledgeAgentFields = { agent?: string };
+export type KnowledgeAgentFields = {};
 
 export type KnowledgeOps = {
   bases: { request: KnowledgeAgentFields; answer: { bases: KnowledgeBaseSummary[] } };

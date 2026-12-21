@@ -145,7 +145,7 @@ type Deps = {
   sessions: Pick<Sessions, 'open' | 'send' | 'subscribe' | 'close' | 'consume' | 'forget' | 'get' | 'list' | 'settled'>;
   agentSpecs: Pick<AgentSpecs, 'agentSpec' | 'releaseWorkspace'>;
   machine: (id: string) => Machine;
-  online: (m: Machine) => boolean;
+  online: (m: Machine, kind?: string) => boolean;
   readTranscript: MachineFiles['readTranscript'];
   now?: () => number;
 };
@@ -227,6 +227,8 @@ export class ApiRuns {
         'machine_offline',
         `Agent 配置「${config.name}」所在的机器${machine ? ` ${machine.name}` : ''}不在线`,
       );
+    if (!this.#deps.online(machine, config.kind))
+      throw refused('machine_offline', `机器 ${machine.name} 的运行时不支持 ${config.kind}`);
     const id = uuid();
     const run: ApiRun = {
       id,

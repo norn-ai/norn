@@ -1,0 +1,290 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { protocol } from './link.ts';
+import { Commands } from '../capabilities/commands.ts';
+import { FakeAgentRuntime } from '../testing/fake-agent-runtime.ts';
+import { Sessions } from '../sessions/sessions.ts';
+
+test('protocol 23 ignores body identity and rejects stale processes', async () => {
+  const sessions = new Sessions({ database: ':memory:', runtime: () => new FakeAgentRuntime() });
+  const commands = new Commands({ sessions });
+  commands.register('tasks', 'list', { needs: 'session', words: 'tasks', run: () => true });
+  const machine = { id: 'm', name: 'm', enabled: true };
+  await assert.rejects(commands.run(machine, 'tasks', 'list', { agent: 'forged' }), /缺少/);
+  assert.throws(() => sessions.caller('m', 'stale'), /失效/);
+  assert.equal(protocol, 23);
+});
+test('an outage pauses a running turn immediately and tells it once after thirty seconds', async () => {
+  let now = 1;
+  const runtime = new FakeAgentRuntime();
+  const sessions = new Sessions({ database: ':memory:', runtime: () => runtime, now: () => now });
+  const { session } = await sessions.open({
+    title: 'test',
+    agent: { machine: 'm', start: { kind: 'codex', cwd: '/tmp', title: 'test' } },
+  });
+  await sessions.send(session, { id: 'i', text: 'a' });
+  await sessions.settled();
+  sessions.unavailable('m', 'runtime_unreachable', 'service');
+  now += 29999;
+  await sessions.tick();
+  assert.equal((await sessions.get(session)).stuck, undefined);
+  now++;
+  await sessions.tick();
+  assert.equal((await sessions.get(session)).stuck, 'runtime_unreachable');
+  await sessions.stop();
+});
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { setImmediate as settle } from 'node:timers/promises';
+import { machineRuntime } from './machine-runtime.ts';
+import { runtimeMethods } from './runtime-client.ts';
+import { refuseOlderState } from '../server/migration.ts';
+import { locate } from './command-agent.ts';
+import { fakeRuntimeConfig } from '../testing/fake-runtime.ts';
+import type { Call } from './operations.ts';
+import type { Runtime } from './runtime.ts';
+import type { LocalRuntime } from './agent-runtime.ts';
+
+const machine = { id: 'm', name: 'test', enabled: true };
+const spec = { title: 'task', agent: { machine: 'm', start: { kind: 'codex' as const, cwd: '/tmp', title: 'task' } } };
+function temporary(t: test.TestContext) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'link23-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return path.join(dir, 'tasks.db');
+}
+function endpoint() {
+  const abort = new AbortController();
+  const source = new FakeAgentRuntime();
+  const calls: string[] = [];
+  const api = runtimeMethods({} as Runtime, () => source as unknown as LocalRuntime, abort.signal);
+  const call: Call = async (_machine, method, params) => {
+    calls.push(method);
+    return (api[method as keyof typeof api] as Function)(params);
+  };
+  return { source, calls, api, abort, runtime: machineRuntime(call).of(machine) };
+}
+test('one minute idle has zero list calls, one reader and a final confirmation', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const { source, calls, api, runtime } = endpoint();
+  const controller = new AbortController();
+  const stream = runtime.events('p:0', { signal: controller.signal })[Symbol.asyncIterator]();
+  source.emit('x', { type: 'reply', text: 'one' });
+  assert.equal((await stream.next()).value.cursor, 'p:1');
+  const waiting = stream.next();
+  await settle();
+  await assert.rejects(runtime.events()[Symbol.asyncIterator]().next(), /already active/);
+  await assert.rejects(async () => api.runtimeEvents({ reader: 'late', after: 'p:0' }), /already active/);
+  for (const ms of [25000, 25000, 10000]) {
+    t.mock.timers.tick(ms);
+    await settle();
+  }
+  assert.equal(calls.filter((x) => x === 'processes' || x === 'agentList' || x === 'networkAgents').length, 0);
+  assert.equal(calls.filter((x) => x === 'runtimeEvents').length, 4);
+  assert.equal(source.acknowledged, 'p:1');
+  controller.abort();
+  assert.equal((await waiting).done, true);
+  assert.equal(calls.at(-1), 'cancelEvents');
+});
+test('batch limits count encoded bytes and a cancelled reader cannot confirm another reader’s stream', async () => {
+  const { source, api, abort } = endpoint();
+  for (let i = 0; i < 101; i++) source.emit('p', { type: 'reply', text: String(i) });
+  const first = await api.runtimeEvents({ reader: 'a', after: 'p:0' });
+  assert.equal(first.previous, 'p:0');
+  assert.deepEqual(
+    first.events.map((x) => x.cursor),
+    Array.from({ length: 100 }, (_, i) => 'p:' + (i + 1)),
+  );
+  await api.cancelEvents({ reader: 'a' });
+  const next = await api.runtimeEvents({ reader: 'b', after: 'p:100' });
+  assert.equal(next.events.length, 1);
+  for (let i = 0; i < 3; i++) source.emit('p', { type: 'reply', text: '一'.repeat(1100000) });
+  await assert.rejects(async () => api.runtimeEvents({ reader: 'a', after: 'p:101' }), /reader/);
+  assert.equal((await api.runtimeEvents({ reader: 'b', after: 'p:101' })).events.length, 2);
+  abort.abort();
+  await assert.rejects(async () => api.runtimeEvents({ reader: 'b', after: 'p:104' }));
+  assert.notEqual(source.acknowledged, 'p:104');
+});
+test('a transaction ignores duplicates and stops at a gap or a different stream before acknowledgement', async () => {
+  for (const cursor of ['p:5', 'other:4']) {
+    const source = new FakeAgentRuntime();
+    const sessions = new Sessions({ database: ':memory:', runtime: () => source });
+    const { session } = await sessions.open(spec);
+    await sessions.subscribe(session, { external: 'view' }, ['reply']);
+    const seen: string[] = [];
+    sessions.consume('view', (e) => {
+      if (e.type === 'reply') seen.push(e.text);
+    });
+    source.emit('p1', { type: 'reply', text: 'first' });
+    source.log.push(source.log.at(-1)!);
+    source.emit('p1', { type: 'reply', text: 'second' });
+    source.log.at(-1)!.cursor = 'p:3';
+    source.emit('p1', { type: 'reply', text: 'bad' });
+    source.log.at(-1)!.cursor = cursor;
+    await sessions.settled();
+    assert.deepEqual(seen, ['first', 'second']);
+    assert.equal(sessions.cursor('m'), 'p:3');
+    assert.ok(sessions.paused('m'));
+    await sessions.stop();
+  }
+});
+test('a wrong batch predecessor is never committed', async () => {
+  const runtime = machineRuntime((async () => ({ previous: 'wrong:0', events: [] })) as unknown as Call).of(machine);
+  await assert.rejects(runtime.events('s:0')[Symbol.asyncIterator]().next(), /predecessor/);
+});
+test('outage clock and one notification survive restart, recovery drains the offline journal before dispatch', async (t) => {
+  const database = temporary(t);
+  const source = new FakeAgentRuntime();
+  let now = 0;
+  const make = () => new Sessions({ database, now: () => now, runtime: () => source });
+  let s = make();
+  const { session } = await s.open(spec);
+  await s.subscribe(session, { external: 'notices' }, ['stuck']);
+  await s.send(session, { id: 'one', text: 'one' });
+  await s.settled();
+  s.unavailable('m', 'machine_offline', 'offline');
+  now = 29999;
+  s.reconnect('m', source.head(), () => {});
+  await s.settled();
+  assert.equal((await s.get(session)).stuck, undefined);
+  s.unavailable('m', 'machine_offline', 'offline');
+  now += 16000;
+  await s.stop();
+  s = make();
+  s.unavailable('m', 'runtime_unreachable', 'service');
+  now += 14000;
+  await s.tick();
+  assert.equal((await s.get(session)).stuck, 'runtime_unreachable');
+  await s.stop();
+  s = make();
+  s.unavailable('m', 'machine_offline', 'offline');
+  now += 60000;
+  await s.tick();
+  const notices: string[] = [];
+  s.consume('notices', (e) => {
+    if (e.type === 'stuck') notices.push(e.reason);
+  });
+  await s.send(session, { id: 'two', text: 'two' });
+  source.endTurn('p1', source.turnInput('p1'), 'done');
+  const head = source.head();
+  let ready: string | undefined;
+  s.reconnect('m', head, () => {
+    ready = s.cursor('m');
+  });
+  assert.equal(source.typed.length, 1);
+  await s.settled();
+  assert.equal(ready, head);
+  assert.deepEqual(notices, ['runtime_unreachable']);
+  assert.deepEqual(
+    source.typed.map((x) => x[1].text),
+    ['one', 'two'],
+  );
+  await s.stop();
+});
+test('locator includes only declared fields and explicit selectors carry no environment', async () => {
+  const env = { BRIDGE_CLIENT_CONFIG: fakeRuntimeConfig(), FAKE_AGENT: 'a', SECRET: 'private' };
+  assert.deepEqual(await locate(env), { env: { FAKE_AGENT: 'a' }, optional: false });
+  assert.deepEqual(await locate(env, 'b'), { env: {}, ref: 'b', optional: false });
+});
+test('each old runtime table blocks startup without changing the source', (t) => {
+  const file = temporary(t);
+  const db = new DatabaseSync(file);
+  for (const table of ['runtime_processes', 'runtime_events', 'runtime_deliveries']) {
+    db.exec('create table ' + table + '(id integer)');
+    refuseOlderState(path.dirname(file), true);
+    db.exec('insert into ' + table + ' values(1)');
+    assert.throws(() => refuseOlderState(path.dirname(file), true), /6B-4/);
+    assert.equal(db.prepare('select id from ' + table).get()!.id, 1);
+    db.exec('delete from ' + table);
+  }
+  db.close();
+});
+test('process operations keep their IDs, result codes and machine scope across link 23', async () => {
+  const { source, runtime, calls } = endpoint();
+  const started = await runtime.start(spec.agent.start, 'op');
+  assert.deepEqual(await runtime.start(spec.agent.start, 'op'), started);
+  const adopted = await runtime.attach('ref', 'take');
+  assert.deepEqual(await runtime.attach('ref', 'take'), adopted);
+  assert.equal(source.starts.length, 1);
+  assert.deepEqual(source.attaches, ['ref']);
+  const input = { id: 'i', text: 'text' };
+  await runtime.deliver(started.process, input);
+  await runtime.deliver(started.process, input);
+  assert.equal(source.typed.length, 1);
+  source.emit(started.process, {
+    type: 'request.opened',
+    request: { id: '1', kind: 'permission', toolName: 'Bash', inputPreview: 'pwd' },
+  });
+  await runtime.answer(started.process, '1', { decision: 'allow' });
+  await assert.rejects(runtime.answer(started.process, '1', { decision: 'allow' }), { code: 'request_not_found' });
+  await runtime.interrupt(started.process);
+  await runtime.close(started.process);
+  await runtime.detach(adopted.process);
+  assert.deepEqual(source.interrupts, ['p1']);
+  assert.deepEqual(source.detaches, ['p2']);
+  assert.deepEqual(source.closes, ['p1']);
+  assert.deepEqual(calls, [
+    'start',
+    'start',
+    'attach',
+    'attach',
+    'deliver',
+    'deliver',
+    'answer',
+    'answer',
+    'interrupt',
+    'close',
+    'detach',
+  ]);
+});
+test('an abandoned attach is released by its original operation after control plane restart', async (t) => {
+  const database = temporary(t);
+  const source = new FakeAgentRuntime();
+  const attach = source.attach.bind(source);
+  source.attach = async (ref, id) => {
+    await attach(ref, id);
+    throw Object.assign(Error('lost reply'), { code: 'machine_offline' });
+  };
+  let sessions = new Sessions({ database, runtime: () => source });
+  await assert.rejects(sessions.open({ title: 'adopt', agent: { machine: 'm', adopt: 'pane' } }));
+  await sessions.settled();
+  await sessions.stop();
+  sessions = new Sessions({ database, runtime: () => source });
+  sessions.unavailable('m', 'machine_offline', 'offline');
+  sessions.reconnect('m', source.head(), () => {});
+  await sessions.settled();
+  assert.deepEqual(source.detaches, ['p1']);
+  assert.deepEqual(source.closes, []);
+  assert.equal(sessions.paused('m'), false);
+  await sessions.stop();
+});
+test('a lost delivery response is reconciled under its original id before a machine is ready', async () => {
+  const source = new FakeAgentRuntime();
+  const deliver = source.deliver.bind(source);
+  const ids: string[] = [];
+  source.deliver = async (process, input, options) => {
+    ids.push(input.id);
+    if (ids.length === 1) throw Object.assign(Error('disconnected'), { code: 'machine_offline' });
+    return deliver(process, input, options);
+  };
+  const s = new Sessions({ database: ':memory:', runtime: () => source });
+  const { session } = await s.open(spec);
+  await s.send(session, { id: 'one', text: 'one' });
+  await s.settled();
+  await s.send(session, { id: 'two', text: 'two' });
+  await s.settled();
+  assert.equal(ids.length, 1);
+  let reconciled = false;
+  s.reconnect('m', source.head(), () => {
+    reconciled = ids.length === 2 && ids[0] === ids[1];
+  });
+  await s.settled();
+  assert.equal(reconciled, true);
+  assert.deepEqual(
+    source.typed.map((x) => x[1].text),
+    ['one'],
+  );
+  await s.stop();
+});

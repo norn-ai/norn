@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { isRecord } from '../../store/core.ts';
 import { agentKinds } from '../../machines/contracts.ts';
@@ -16,14 +16,25 @@ import { RuntimeStore } from './runtime-store.ts';
 import type { Scope, Registration } from './runtime-store.ts';
 import { commitPage, exit, opened, withdraw } from './journal.ts';
 import { askHerdr, herdrSocket } from './relay.ts';
-import { launchMethods } from './launch.ts';
+import { launchArgs } from './launch.ts';
 import { listedAgents, request } from './mapping.ts';
 import type { HerdrAgent, HerdrSnapshot, HerdrRequest } from './mapping.ts';
 import { assess } from './preflight.ts';
 
-type Options = Scope & { env: NodeJS.ProcessEnv; log: (message: string) => void; intervalMs?: number };
+type Options = Scope & {
+  env: NodeJS.ProcessEnv;
+  log: (message: string) => void;
+  intervalMs?: number;
+  changed?: (error?: string) => void;
+  preview?: (ref: string, seq: number) => Promise<{ text: string; truncated: boolean } | null>;
+};
 type Agent = HerdrAgent & { terminal_id: string; title?: string };
 type Snapshot = Omit<HerdrSnapshot, 'agents'> & { agents: Agent[] };
+// A selector binds an unclaimed pane to the instance shown by the picker.
+const selector = (a: Agent) =>
+  createHash('sha256')
+    .update(JSON.stringify([a.pane_id, a.terminal_id, a.agent, a.agent_session?.value, a.reply_seq ?? 0]))
+    .digest('base64url');
 const failure = (code: RuntimeErrorCode, message: string) => Object.assign(Error(message), { code });
 const unreachable = (message: string) => failure('runtime_unreachable', message);
 const same = (p: Registration, a: Agent) =>
@@ -55,12 +66,27 @@ export class DurableRuntime implements AgentRuntime {
       throw e;
     }
   }
+  unavailable: Record<string, string> = {};
+  #display = '';
+  #dirty = false;
+  #lastHead?: string;
+  #fault?: string;
   #schedule() {
     if (this.#stopped) return;
     this.#timer = setTimeout(
       () =>
         this.collect()
-          .catch(() => {})
+          .then(() => {
+            const head = this.head();
+            if (this.#dirty || this.#fault || head !== this.#lastHead) this.#options.changed?.();
+            this.#dirty = false;
+            this.#fault = undefined;
+            this.#lastHead = head;
+          })
+          .catch((e) => {
+            if (this.#fault !== e.message) this.#options.changed?.(e.message);
+            this.#fault = e.message;
+          })
           .finally(() => this.#schedule()),
       this.#options.intervalMs ?? 2000,
     );
@@ -325,12 +351,17 @@ export class DurableRuntime implements AgentRuntime {
   collect() {
     return this.#run(async () => {
       const records = this.store.records();
-      if (!records.length) return;
+      if (!records.length && !this.#options.changed) return;
       const { server, report, faults } = await this.#info(true);
+      if (this.#options.changed && agentKinds.every((k) => report.kinds[k].length || report.progressOnly.includes(k)))
+        throw unreachable('missing integration capability');
       let error: Error | undefined;
       for (const p of records) {
         try {
-          if (p.paused) continue;
+          if (p.paused) {
+            if (this.#options.changed) throw unreachable(p.paused);
+            continue;
+          }
           this.#checkStream(p, faults);
           if (report.kinds[p.kind].length) throw unreachable('missing integration capability');
           if (p.state === 'cleanup' || p.cleanup) await this.#cleanup(p);
@@ -344,6 +375,18 @@ export class DurableRuntime implements AgentRuntime {
         }
       }
       if (error) throw unreachable(error.message);
+      if (this.#options.changed) {
+        this.unavailable = Object.fromEntries(
+          agentKinds.flatMap((k) =>
+            report.kinds[k].length || report.progressOnly.includes(k)
+              ? [[k, report.kinds[k].join(', ') || 'complete']]
+              : [],
+          ),
+        );
+        const display = JSON.stringify([await this.#snapshot(), this.unavailable]);
+        this.#dirty = display !== this.#display;
+        this.#display = display;
+      }
       this.#server = server;
     });
   }
@@ -357,7 +400,7 @@ export class DurableRuntime implements AgentRuntime {
     return this.#run(async () => {
       const old = this.store.get('operation', operation);
       if (old) {
-        if (!!old.name === (typeof target === 'string') || (typeof target === 'string' && old.ref !== target))
+        if (!!old.name === (typeof target === 'string') || (typeof target === 'string' && old.selector !== target))
           throw failure('invalid_params', 'operation already used');
         if (old.state === 'failed' || old.state === 'cleanup') throw failure('start_failed', 'operation failed');
         if (old.state !== 'live' && old.state !== 'exited') await this.#finish(old);
@@ -365,8 +408,13 @@ export class DurableRuntime implements AgentRuntime {
       }
       const { report } = await this.#info(true);
       const agents = (await this.#snapshot()).agents;
-      const manual = typeof target === 'string' ? agents.find((a) => a.pane_id === target) : undefined;
-      if (typeof target === 'string' && (!manual || manual.remote_answers || this.processOf(target)))
+      const manual = typeof target === 'string' ? agents.find((a) => selector(a) === target) : undefined;
+      if (
+        typeof target === 'string' &&
+        (!manual ||
+          manual.remote_answers ||
+          this.store.records().some((p) => p.ref === manual.pane_id && p.state !== 'exited'))
+      )
         throw failure('start_failed', 'agent unavailable');
       const kind = (typeof target === 'string' ? manual?.agent : target.kind) as Kind;
       if (!agentKinds.includes(kind) || report.kinds[kind].length || report.progressOnly.includes(kind))
@@ -382,7 +430,8 @@ export class DurableRuntime implements AgentRuntime {
         requests: [],
       };
       if (typeof target === 'string') {
-        p.ref = target;
+        p.selector = target;
+        p.ref = manual!.pane_id;
         p.terminal = manual!.terminal_id;
         p.session = manual!.agent_session?.value;
       } else {
@@ -395,7 +444,7 @@ export class DurableRuntime implements AgentRuntime {
           ? undefined
           : target.resume;
         try {
-          const launch = await launchMethods(this.#options.env).prepareLaunch({
+          const launch = await launchArgs(this.#options.env, {
             kind,
             dir: target.cwd,
             model: target.model,
@@ -469,6 +518,8 @@ export class DurableRuntime implements AgentRuntime {
         throw unreachable('missing integration capability');
       const current = (await this.#snapshot()).agents.find((a) => same(p, a));
       if (!current?.remote_answers) throw Error('claim lost');
+      // A final reply that raced the preview must not silently fall before the takeover boundary.
+      if (!p.name && selector(current) !== p.selector) throw Error('preview changed');
       const pending = current.request_ids?.length ? await this.#requests(p) : [];
       this.store.tx(() => {
         p.state = 'live';
@@ -631,8 +682,39 @@ export class DurableRuntime implements AgentRuntime {
       await this.#call('agent.send_keys', { target: p.ref, keys: ['esc'] });
     });
   }
-  processOf(ref: string) {
-    return this.store.records().find((p) => p.state === 'live' && !p.paused && p.ref === ref)?.process;
+  head() {
+    this.store.check();
+    return this.store.stream + ':' + this.store.db.prepare('select coalesce(max(seq),0) as seq from events').get()!.seq;
+  }
+  acknowledge(after: string) {
+    this.store.read(after);
+    this.store.db
+      .prepare('update confirmation set seq=? where seq<?')
+      .run(Number(after.split(':')[1]), Number(after.split(':')[1]));
+  }
+  caller(env: NodeJS.ProcessEnv, ref?: string) {
+    return this.#run(async () => {
+      const pane = ref ?? env.HERDR_PANE_ID;
+      if (!pane) return { reason: '没有在 Herdr 的 pane 里运行（没有 HERDR_PANE_ID）' };
+      if (!ref && (env.HERDR_SESSION || 'default') !== this.#options.session)
+        throw failure('invalid_params', 'Herdr session 不匹配');
+      const matches = (await this.#snapshot()).agents.filter((a) => a.pane_id === pane);
+      const rows = this.store.records().filter((p) => p.ref === pane && p.state !== 'exited');
+      if (matches.length !== 1 || rows.length > 1) throw failure('invalid_params', 'Agent 已失效或映射冲突');
+      const a = matches[0],
+        p = rows[0];
+      if (!p && !a.remote_answers) return { agent: selector(a) };
+      if (!p || p.state !== 'live' || p.paused || p.cleanup || !a.remote_answers || !same(p, a))
+        throw failure('invalid_params', 'Agent 实例已更换、认领冲突或正在接管');
+      return { process: p.process };
+    });
+  }
+  async latestReply(ref: string) {
+    return this.#run(async () => {
+      const a = (await this.#snapshot()).agents.find((a) => selector(a) === ref);
+      if (!a || a.remote_answers) throw failure('invalid_params', 'Agent 已更换');
+      return a.reply_seq ? (this.#options.preview?.(a.pane_id, a.reply_seq) ?? null) : null;
+    });
   }
   processes(): Promise<ProcessInfo[]> {
     return this.#run(async () => {
@@ -648,10 +730,12 @@ export class DurableRuntime implements AgentRuntime {
           cwd: a.cwd,
           status: a.status,
           labels: a.labels,
-          hidden: !!a.hidden,
+          hidden: !!a.hidden || (!p && (a.claimed || records.some((x) => x.ref === a.ref))),
           resume: a.session,
         };
-        return p ? { ...common, attached: true, process: p.process } : { ...common, attached: false, ref: a.ref };
+        return p
+          ? { ...common, attached: true, process: p.process }
+          : { ...common, attached: false, ref: selector(raw) };
       });
     });
   }

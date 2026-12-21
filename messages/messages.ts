@@ -49,7 +49,6 @@ const draftResultLine = '已把草稿的处理结果交给 Agent';
 // docAccess, the role on the linked docs that the chat gets. withdraw names a draft by its delivery's id or a unique start of it (draftId).
 export type Upload = { kind: 'image' | 'file'; name: string; data: string };
 export type MessageRequest = {
-  agent?: string;
   messageId?: string;
   chatId?: string;
   text?: string;

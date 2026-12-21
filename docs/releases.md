@@ -203,6 +203,12 @@
 - 安装布局（`versions/<ID>`、`current`、`assets/`、`update/`），`update/` 里试运行记录（`{"release", "previous"}`）、失败记录（`[{"release", "at"}]`）和「起来了」文件（发布版 ID）的格式，以及环境变量 `NORN_UP_FILE`，都定义在 `releases/launcher.mts` 里，这个文件本身不变（见上面「启动器」）。
 - 客户端写的 `~/.local/bin/norn` 的标记行（`releases/norn-wrapper.ts`），和脚本运行的 `current/bin/norn.ts`。客户端只重写带这一行的脚本：标记行变了，新的客户端就不再维护以前的客户端写的脚本；回滚到还不维护脚本的发布版时，留下的脚本靠 `bin/norn.ts` 照常运行。
 
+## link 23 的启动条件
+
+协议 23 将进程操作、事件流和调用方识别移到机器。协议 22 的客户端在握手阶段收到 `4002`。按发布版安装的客户端仍可通过前述两个 HTTP 端点追随控制面的发布版。包格式、入口 `--check` 和启动器试运行规则保持不变。
+
+新安装初始化新结构并写入 `runtime_migration` 标记。旧表 `runtime_processes`、`runtime_deliveries`、`runtime_events` 原样保留。任一表有未导入的记录时控制面在写入前拒绝启动，须先完成 6B-4 迁移。本分支不执行导入或回滚，不能用清空表的方式绕过检查。
+
 ## 6A 到 6B 的停发检查
 
 6A 沿用 link 22。控制面的轮询是唯一事件来源。预检结果不改变正在运行的调度、认领或用户消息。6A 不增加状态字段或数据库表，可直接退回前一发布版。

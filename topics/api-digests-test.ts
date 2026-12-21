@@ -16,11 +16,11 @@ import {
   type TopicOptions,
 } from '../testing/fixtures.ts';
 
-// The agent ref ends its turn without a reply, which the polled runtime only takes for the end once a second poll sees the same state.
-async function endTurnWithoutReply(f: { endTurn: (ref: string) => void; poll: () => Promise<void> }, ref: string) {
+// The agent ref ends its turn without a reply, which the machine event source only takes for the end once a second commit sees the same state.
+async function endTurnWithoutReply(f: { endTurn: (ref: string) => void; commit: () => Promise<void> }, ref: string) {
   f.endTurn(ref);
-  await f.poll();
-  await f.poll();
+  await f.commit();
+  await f.commit();
 }
 
 // The digests that a trusted caller hands to the agent of a topic through POST /api/topics/digest (see ApiDigests) over an open topic (see
@@ -62,7 +62,7 @@ test('a digest for an open topic whose agent is free goes to the agent after the
     assert.equal(answer.status, 200);
     const held = answer.body as { topicId: string; key: string; created: boolean };
     assert.deepEqual([held.topicId, held.key, held.created], [f.t.id, 'route:1', true]);
-    await f.poll();
+    await f.commit();
     assert.deepEqual(f.prompts(), [framed(text)]);
     assert.deepEqual(f.replies, [['a', 'oc_1', 'om_1', handedOver(1)]]);
     assert.ok(
@@ -98,8 +98,8 @@ test('a digest waits while a turn of the topic is under way, while the agent wai
     ];
     for (const waiting of [{ status: 'blocked' }, { status: 'idle', requestIds: [3] }]) {
       Object.assign(f.agentOf('a1'), waiting, { stateSeq: f.agentOf('a1').stateSeq + 1 });
-      await f.poll();
-      await f.poll();
+      await f.commit();
+      await f.commit();
       assert.deepEqual(f.prompts(), ['先看下日志'], JSON.stringify(waiting));
     }
     // The request is answered, and the turn ends.
@@ -118,7 +118,7 @@ test('the fixed lead of the digests names no tool of the caller: the caller says
     const instructions = '读原消息用 fake-reader read <消息 ID>。';
     const text = `有人回复了草稿（消息 7300000000000000001）\n${instructions}`;
     assert.equal((await f.give({ topicId: f.t.id, key: 'route:1', text })).status, 200);
-    await f.poll();
+    await f.commit();
     assert.deepEqual(f.prompts(), [`${digestLead}\n\n${text}`]);
     assert.doesNotMatch(digestLead, /\bol\b|norn message (attach|reply)|读原消息/);
     // The lead says what a digest is, and nothing of what to do with it, which the norn skill says.
@@ -261,7 +261,7 @@ test('a topic whose binding lets every member of its chat @ the bot is left out 
     assert.deepEqual(await f.digests.context(), { topics: [] }, 'the list leaves out a topic open to its members');
     assert.deepEqual(await f.digests.topic(t.id), refusal);
     assert.deepEqual(await f.give({ topicId: t.id, key: 'k', text: 'x' }), refusal);
-    await f.poll();
+    await f.commit();
     assert.deepEqual(f.prompts(), [], 'the refused request gave the agent nothing');
   } finally {
     f.close();
@@ -278,7 +278,7 @@ test('digests that wait for the agent of a topic whose binding then opens to its
     f.b.access = 'members';
     await f.digests.accessChanged(f.b);
     await f.free();
-    await f.poll();
+    await f.commit();
     assert.deepEqual(f.prompts(), ['先看下日志']);
     assert.ok(!JSON.stringify(f.replies).includes('摘要'), 'the thread says nothing of digests');
     assert.equal(
@@ -314,10 +314,10 @@ test('digests that wait for the agent are taken back as the binding opens to its
     const release = holdQueue(f);
     f.b.access = 'members';
     const takingBack = f.digests.accessChanged(f.b);
-    // The agent ends its turn without a reply, which the polled runtime takes for the end once a second poll sees the same state; the
+    // The agent ends its turn without a reply, which the machine event source takes for the end once a second commit sees the same state; the
     // session layer then gives the agent what waits, whatever the topic is busy with.
     f.endTurn('a1');
-    for (let poll = 0; poll < 2; poll++) await f.runtimes.observe(f.store.data.machines[0], f.rt.agents);
+    for (let commit = 0; commit < 2; commit++) await f.runtimes.commit(f.store.data.machines[0], f.rt.agents);
     await drain();
     await release();
     await takingBack;
@@ -369,7 +369,7 @@ test('a digest that Bridge gave a session just before it stopped is taken back o
     });
     await digests.accessChanged(binding);
     await f.free();
-    await f.poll();
+    await f.commit();
     assert.deepEqual(f.prompts(), ['先看下日志']);
   } finally {
     f.close();
@@ -383,7 +383,7 @@ test('a binding saved without opening to its members leaves the digests that wai
     assert.equal((await f.give({ topicId: f.t.id, key: 'k1', text: '张三：收到' })).status, 200);
     await f.digests.accessChanged(f.b);
     await f.free();
-    await f.poll();
+    await f.commit();
     assert.deepEqual(f.prompts(), ['先看下日志', framed('张三：收到')]);
   } finally {
     f.close();
@@ -480,7 +480,7 @@ test('a digest for a session of the resident agent reaches the resident even whe
     });
     const answer = await digests.answer({ topicId: t.id, key: 'k1', text: '群里有人问周报' });
     assert.equal(answer.status, 200);
-    await f.poll();
+    await f.commit();
     assert.equal(promptsTo(f, 'a1').at(-1), framed('群里有人问周报'));
   } finally {
     f.close();
@@ -494,15 +494,16 @@ test('a digest for a topic whose machine is offline waits and is given once the 
     f.rt.down = offline;
     await f.give({ topicId: f.t.id, key: 'a', text: '一' });
     await f.give({ topicId: f.t.id, key: 'b', text: '二' });
-    await f.poll();
+    await f.commit();
+    await f.waitForNotice();
     assert.equal(f.replies.length, 1, 'the thread hears of the offline machine once');
     delete f.rt.down;
     await f.tick();
-    await f.poll();
+    await f.commit();
     // The attempts while the machine was away are calls too, which the machine never took; the last one is the one that did.
     assert.equal(f.prompts().at(-1), framed('一', '二'));
     const attempts = f.prompts().length;
-    await f.poll();
+    await f.commit();
     await f.tick();
     assert.equal(f.prompts().length, attempts, 'they are given once');
   } finally {
@@ -517,8 +518,8 @@ test('a digest that the runtime fails on is not given again, since it may have r
       throw Error('herdr 崩了');
     };
     await f.give({ topicId: f.t.id, key: 'a', text: '一' });
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     await f.tick();
     assert.equal(f.rt.calls.filter((c) => c[0] === 'prompt').length, 1);
   } finally {

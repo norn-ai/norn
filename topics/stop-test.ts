@@ -26,8 +26,8 @@ test('/stop in an open topic sends Esc to its working or blocked agent and shows
     // The agent now waits blocked in its terminal, which counts as running too.
     const agent = f.agentOf('a1');
     Object.assign(agent, { status: 'blocked', stateSeq: agent.stateSeq + 1 });
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     f.rt.calls.length = 0;
     f.api.length = 0;
     f.replies.length = 0;
@@ -48,7 +48,7 @@ test('/stop without a running turn sends no key and replies a notice; a /stop th
   try {
     // The turn of the first message ends, so that the agent sits at its prompt.
     f.endTurn('a1', 'done');
-    await f.poll();
+    await f.commit();
     f.rt.calls.length = 0;
     f.api.length = 0;
     f.replies.length = 0;

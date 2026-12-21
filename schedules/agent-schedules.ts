@@ -44,7 +44,6 @@ export type ScheduleRequest = {
   timeZone?: string;
   task?: string;
   text?: string;
-  agent?: string;
 };
 type Entry = Listed & { phrase: string; here?: boolean; topicTitle?: string | null };
 type Proposed = {

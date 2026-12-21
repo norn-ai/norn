@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { invalid, refused, string, local, inside, name, run, gitRunner, excludeFromGit } from './machine-tools.ts';
 import { workspaceMethods } from './workspace.ts';
-import { launchMethods } from '../runtimes/herdr/launch.ts';
+
 import { transcriptMethods } from './transcript.ts';
 import { readImageMethods } from './read-image.ts';
 import { ownerChannelMethods } from './owner-channel-client.ts';
@@ -313,7 +313,7 @@ export function methods({
       return { removed };
     },
     ...workspaceMethods(git),
-    ...launchMethods(env),
+
     ...transcriptMethods(env),
     ...readImageMethods(),
     ...ownerChannelMethods(ownerChannel),

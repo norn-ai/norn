@@ -114,7 +114,7 @@ Bridge 不用固定的短超时截断还在正常进行的请求，而是按请�
 
 ### 列出所有 Agent
 
-Herdr 的 `list_agents`，控制面每次都去问每台机器，不用 5 秒一次的轮询得到的结果：对每台启用、客户端在线的机器，请它的客户端经运行时列出本机的 Agent（`networkAgents`，Herdr 运行时执行 `herdr agent list`），同时问，每台最多 8 秒（控制面再多等 5 秒，见下面「Bridge 到客户端的请求」）；到时没有回答、或者运行时不参加 Agent 网络的机器不列出。每个 Agent 多一个 `machine` 字段。发出请求的机器的 relay 等控制面的回答最多 15 秒。
+Herdr 的 `list_agents`，控制面每次都去问每台机器：对每台启用、客户端在线的机器，请它的客户端经运行时列出本机的 Agent（`networkAgents`，Herdr 运行时执行 `herdr agent list`），同时问，每台最多 8 秒（控制面再多等 5 秒，见下面「Bridge 到客户端的请求」）；到时没有回答、或者运行时不参加 Agent 网络的机器不列出。每个 Agent 多一个 `machine` 字段。发出请求的机器的 relay 等控制面的回答最多 15 秒。
 
 ### 调用通知
 
@@ -122,7 +122,7 @@ Herdr 的 `list_agents`，控制面每次都去问每台机器，不用 5 秒一
 
 调用方的 Herdr 回答之后（成功或者错误都算；错误说明这条通知永远送不到，例如 pane 已经关了，控制面记一条错误日志），控制面才让客户端回答 `accepted`。调用方机器已停用、客户端不在线，或者客户端连不上本机 Herdr 时，控制面把通知存进状态文件（`state.json` 的 `notices`），同样回答 `accepted`；控制面重启后通知还在。
 
-之后每次轮询这台机器成功（客户端重新连上后立即轮询一次），控制面按先后顺序送出留下的通知，一条送不出去就停下，下次轮询再试；这台机器已经有留下的通知时，新的通知排在后面，不先送。留了一天还没送出的通知被丢弃，记一条日志。开始为一台机器留通知时记一条日志，写明原因。
+客户端重连、运行时就绪或机器重新启用时，控制面按顺序补发通知。遇到失败先停下，只有仍有积压的机器安排退避重试和一天到期清理。网络转发、列表和通知只要求机器已启用且客户端在线。
 
 控制面不认识调用方机器时回答 `unknown_machine`，Herdr 丢弃这条通知；客户端连不上控制面时回答 offline，Herdr 10 秒后重发。通知至少送达一次：送到之后、回答 `accepted` 之前连接断开时，Herdr 会重发，调用方可能收到两次同一条通知；Bridge 不去重。
 
@@ -142,7 +142,7 @@ Bridge 在机器上做的事都经那台机器的客户端完成，客户端的�
 | --- | --- |
 | `storeFile`、`removeDirectory` | 写入和删除附件，见 [话题](topics.md) 的「图片和文件」 |
 | `inspectDirectory` | 判断路径是不是 git 仓库的根，是的话返回它的 origin 地址，升级迁移用 |
-| `prepareWorkspace`、`removeWorkspace`、`prepareLaunch`、`describeRepos` | 项目的话题目录、Agent 的启动准备和仓库描述；每个方法的参数和语义写在 `machines/link.ts`；开话题、换设置、继续做和清理调用前三个，见 [话题](topics.md) 的「开话题」 |
+| `prepareWorkspace`、`removeWorkspace`、`describeRepos` | 项目的话题目录和仓库描述；每个方法的参数和语义写在 `machines/link.ts`；开话题、换设置、继续做和清理调用前两个，见 [话题](topics.md) 的「开话题」 |
 | `readTranscript` | 按 Agent 类型、会话 ID 和启动目录读取本机 Agent 对话记录文件末尾的最近条目，供管理台「会话」页经控制面只读接口 `GET /api/topics/detail` 展示（后台会话的对话经 `GET /api/asks/detail`），也供 `norn task history` 读别的 Agent 的对话（见 [任务](tasks.md)）；见 `machines/transcript.ts` 和 `topics/topic-detail.ts` |
 | `placeSkills` | 放置 skill，见 [Skill](skills.md) 的「放置 skill」 |
 | `stockSkill` | 把一个 skill 放进存放目录：Agent 用 `norn skill read` 读的，或者对齐时缺的、变了的 |
@@ -151,27 +151,24 @@ Bridge 在机器上做的事都经那台机器的客户端完成，客户端的�
 
 Bridge 给的路径是绝对路径或 `~/` 开头，`~/` 由客户端按它所在机器的 home 展开。运行命令的方法返回原始结果（退出码、标准输出和标准错误的最后 2000 个字符），解析运行时的错误码（`agent_blocked`、`agent_not_ready`、`dirty_worktree_requires_force` 等）、决定什么时候做什么，都只在 Bridge 里（`machines/operations.ts` 的 `operations`、`topics/topics.ts`、`capabilities/task-routing.ts`）。
 
-运行时的方法由 `runtime.module` 指定的模块实现：`agentStart`、`agentList`、`agentPrompt`、`agentReplies`、`agentToolCalls`、`agentRequests`、`agentAnswer`、`agentInterrupt`、`agentClose`、`agentClaim`、`agentRelease` 和 `networkAgents`，约定见 `machines/runtime.ts`，客户端的转发见 `machines/runtime-client.ts`。
+### 运行时协议 23
 
-协议里只有这些方法和 Agent 的引用（`agent`，Herdr 运行时里是 pane 的 ID），没有 Herdr 的概念。
+客户端加载 `runtime.module` 的默认工厂。模块声明 `name`、定位字段 `fields` 和可选的 `network`。握手取得机器 ID、连接代次和首次初始化许可后，客户端调用 `open` 打开本机持久记录。连接断开后仍继续收集事件。控制面已有游标时，丢失本机记录会阻止恢复。
 
-下面是默认的 Herdr 运行时（`runtimes/herdr/herdr.ts`）用到的 Herdr CLI 命令：
+- `start` 和 `attach` 带持久的操作 ID。接管使用绑定到实例的选择值，`displayRef` 仅供显示。放弃的操作由 `cancelOperation` 核对后清理。启动参数在机器上准备，启动总预算为 150 秒。
+- `deliver`、`answer`、`interrupt`、`close` 和 `detach` 按进程 ID 操作。会话按机器和进程共同识别持有者。
+- 每代连接只有一个 `runtimeEvents` 读者。请求的 `after` 确认上次提交的位置。响应带前驱位置，按序最多 100 条、编码后至多 8 MiB，等待上限 25 秒。空批继续等待。断连或 `cancelEvents` 释放等待。
+- 首次连接时客户端通过 `runtimeStatus` 发送快照和流末尾，发生变化或故障时再推送。重新启用、手动刷新和接管使用 `processes`，预览按需使用 `latestReply`。管理台分别显示连接、运行时故障和各集成缺少的能力。只有恢复完成的机器参与启动。
+- 命令仅把模块声明的定位字段或显式引用交给本机用户专用的 socket。常驻客户端执行 `caller`，把结果放在与业务正文分开的字段。Herdr 使用 `HERDR_PANE_ID` 和 `HERDR_SESSION`。实例失效、认领冲突、正在接管或服务不可达都会拒绝请求。正文中的身份无效。
 
-- `api snapshot` 读取机器上的终端与 Agent（隐藏工作区里的 Agent 在运行时的列表里带 `hidden` 标记，Herdr 对可见的 Agent 不写这个字段，列表也不写）。
-- `agent start --cwd … --hidden --label "<group> · <title>"` 为每个 Agent 新开隐藏工作区并启动 Agent，末尾总是带 `--` 和 `prepareLaunch` 返回的参数（权限模式、模型、目录信任等），由 Herdr 传给 Agent。
+默认 Herdr 适配器通过本机 socket 启动隐藏工作区中的 Agent，参数由 `runtimes/herdr/launch.ts` 生成。
+
   - Codex 的参数里固定有 `--no-daemon --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust -c tools.experimental_request_user_input.enabled=false`：
     - `--no-daemon` 让 Codex 在话题 pane 里运行，而不是连到共享的后台服务（后台服务里的 hook 带的是启动它的那个 pane 的 Herdr 环境变量，session、回复和审批都会报到错误的 pane）。
     - `--dangerously-bypass-approvals-and-sandbox` 让 Codex 不设沙箱、不要求批准（Bridge 启动的 Codex 的审批只能在飞书卡片里回答，Codex 对等不到回答的审批会自己放弃，所以让它不经沙箱和审批运行，这样 `norn schedule` 也能一直连上本机的客户端，见 [自动化任务](automation.md) 的「安装」）。
     - `-c tools.experimental_request_user_input.enabled=false` 关掉 Codex 在终端里提问的工具（开着时模型一调用它，Codex 就弹出一个问题面板、自己继续运行，运行时只能把 Agent 报成阻塞，问题本身到不了话题里；关掉以后模型把问题写进回复，由 Bridge 照常转发；一样留着的一次性通知工具 `send_message_to_user_async` 不受影响）。
     - `--dangerously-bypass-hook-trust` 让 Codex 不经确认就运行 `~/.codex/hooks.json` 里启用的 hook（hooks.json 里有新增或改动的 hook 时，例如 Herdr 更新了它的集成之后，Codex 启动时停在「Hooks need review」界面等人确认，飞书话题回答不了这个界面，话题就一直不能就绪；在 Codex 0.159.2 上实测；这些 hook 是所有者自己的）。
   - Herdr 原样传递只含字母、数字和 `@%_+=:,./-` 的参数，这些参数不需要加引号。
-- `agent prompt <pane> <文字> --wait --until working --until blocked --timeout <毫秒>` 发送消息。不带 `--wait` 时 Herdr 在文字进了终端就回答，不管 Agent 有没有开始；带上之后，Herdr 看见 Agent 开始工作或停下来等确认才回答，等 5 秒还没看见就回答 `agent_prompt_stalled`，运行时报成 `prompt_not_started`（Bridge 怎么处理见 [话题](topics.md) 的「Agent 没有开始处理的消息」）。`--timeout` 是这次调用的时限减 2 秒（默认 12 秒的调用是 10 秒），让 Herdr 的回答先于调用的时限到；Herdr 的时限不到 5 秒时它回答 `timeout` 而不是 `agent_prompt_stalled`。等的时候 Agent 退出了，Herdr 回答 `agent_not_running`，运行时报成 `agent_not_found`。运行时返回的 Agent 的 `stateSeq` 是 Herdr 报告的 `state_change_seq` 减一，原因见 [话题](topics.md) 的「COT」。`--wait` 等 Agent 开始、等不到时回答 `agent_prompt_stalled` 的这一步，Herdr 0.7.5 起就有。
-- `agent requests`、`agent answer` 读取并回答 Agent 等待中的审批和提问。
-- `agent tool-calls` 取回 Agent 的工具调用记录（COT 的步骤）。
-- `agent send-keys <pane> esc` 执行 `/stop`。
-- `pane remote-answers <pane> on|off` 打开和关闭 pane 的外部回答设置（Bridge 只看命令成功与否）。
-- `pane close <pane>` 关闭定时任务较早运行的话题里 Agent 的 pane（见 [自动化任务](automation.md)），也用于换设置时结束当前的 Agent。
-
 Herdr 遇到不存在的 `--cwd` 会退回 home 目录，所以话题的工作目录一定是 `prepareWorkspace` 返回的、已经存在的目录；保存绑定时不创建目录。
 
 ### 客户端连接
@@ -241,10 +238,10 @@ Bridge 在机器上的操作（见上面「机器上的操作」）都是对那�
 | 操作 | 超时 |
 | --- | --- |
 | 默认 | 12 秒 |
-| `agent start` | 90 秒 |
+| `start`（含本机准备） | 150 秒 |
 | 写附件 | 60 秒 |
 | 准备和删除话题的工作目录 | 10 分钟 |
-| 准备 Agent 的启动 | 60 秒 |
+| `runtimeEvents` | 25 秒 |
 
 客户端运行的命令在自己的进程组里，到时客户端向整个进程组发 SIGKILL，连同它启动的子进程（例如 `git fetch` 的远程助手）一起结束，回答超时；Bridge 比这个超时多等 5 秒，留给客户端的超时回答，客户端一直不回答时 Bridge 自己按超时处理。机器没有在线的客户端时请求立即失败（错误码 `client_offline`，「机器 <名称> 离线：它的 Bridge 客户端没有连上」），不等超时；请求进行中连接断开时请求立即失败，命令在客户端那边照样受超时限制。机器的轮询只对启用、客户端在线的机器进行，客户端连上时立即轮询一次。
 
@@ -290,9 +287,9 @@ Herdr 默认不读取任何 pane。预检只查询，绝不调用 `agent.events.
 
 第一代按 Herdr 草稿读取。第二代目前只用替身验证，约定 `generation=2`，`replay_range` 为首尾序号组成的数组，空日志可为 `null`，`ready` 表示服务级就绪，集成按种类独立评估。正式切换前须核对第二代接口和实际订阅握手。此命令不建立订阅。
 
-## 机器端持久运行时（尚未启用）
+## 机器端持久运行时
 
-当前协议仍为 22。客户端继续加载 `runtimes/herdr/herdr.ts`，会话事件只由控制面的 `PolledRuntimes` 产生。`runtimes/herdr/durable-runtime.ts` 实现了供协议 23 使用的 `AgentRuntime`，本阶段没有客户端入口，也不会自动创建数据库。
+默认模块通过 `runtimes/herdr/durable-runtime.ts` 维护本机进程、来源位置和事件。控制面只消费已提交的事件，展示列表不参与轮次判断。
 
 ### 操作和来源
 

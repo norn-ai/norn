@@ -37,7 +37,7 @@ async function endedTopic({ conversation, ...options }: TopicOptions & { convers
   const t = f.store.data.topics[0];
   if (conversation) {
     f.agentOf('a1').session = conversation;
-    await f.poll();
+    await f.commit();
   }
   await f.sessions.close(t.session!);
   await f.settle();
@@ -128,9 +128,9 @@ test('a topic keeps the conversation that its agent reports, and follows it when
     await g.send({ messageId: 'om_1', content: 'one' });
     await g.settle();
     g.agentOf('a1').session = 's-1';
-    await g.poll();
+    await g.commit();
     g.agentOf('a1').session = 's-2';
-    await g.poll();
+    await g.commit();
     await g.sessions.close(g.store.data.topics[0].session!);
     await g.settle();
     assert.equal(g.store.data.topics[0].conversation, 's-2');
@@ -243,7 +243,7 @@ test('a topic that opens again but whose agent cannot go on with its conversatio
       assert.deepEqual(promptsOfAgent(f, 'a2'), ['接着做'], what);
       // The new agent reports its conversation; the next time the topic opens, it resumes that one.
       f.agentOf('a2').session = 's-2';
-      await f.poll();
+      await f.commit();
       await f.sessions.close(f.t.session!);
       await f.settle();
       f.fake.sessions = ['s-2'];
@@ -267,10 +267,10 @@ test('a resident whose agent cannot go on with its conversation after it exited 
     const ref = refOf(f, t);
     f.agentOf(ref).session = 's-1';
     f.endTurn(ref, '好的');
-    await f.poll();
+    await f.commit();
     // The agent is gone from its machine, and the client does not have its conversation any more.
     f.rt.agents = [];
-    await f.poll();
+    await f.commit();
     f.posted.length = 0;
     f.quotes.length = 0;
     await f.send({ messageId: 'om_2', content: '还在吗' });
@@ -306,12 +306,12 @@ test('an agent that exits without being asked leaves its topic open and says not
     const t = f.store.data.topics[0];
     f.agentOf('a1').session = 's-1';
     f.endTurn('a1', '好了');
-    await f.poll();
+    await f.commit();
     f.fake.sessions = ['s-1'];
     f.replies.length = 0;
     // The agent is gone from its machine, as when someone closed its terminal.
     f.rt.agents = [];
-    await f.poll();
+    await f.commit();
     assert.deepEqual([t.state, f.replies], ['open', []]);
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
     await f.settle();
@@ -330,7 +330,7 @@ test('a message that comes as the session of its topic closes is not lost: the t
     await f.settle();
     const t = f.store.data.topics[0];
     f.endTurn('a1', '好了');
-    await f.poll();
+    await f.commit();
     f.replies.length = 0;
     // The session closes while the topic reads the thread for the message, before the message goes to the session.
     const threadMessages = f.deps.threadMessages;
@@ -398,7 +398,7 @@ test('messages that wait for the session of an open topic that closed while Brid
     await f.settle();
     const [t] = f.store.data.topics;
     f.endTurn('a1', '好了');
-    await f.poll();
+    await f.commit();
     f.replies.length = 0;
     // The session closes after the topics stopped reading it, and the state file keeps messages that wait for it, as a stop left them.
     f.topics.stop();
@@ -568,7 +568,7 @@ test('the sweep leaves alone the topics that run, ended 7 days ago or less, are 
     const gone = make({ projectId: 'ghost' });
     f.clock.at += 8 * day;
     f.says('a2', '还在做');
-    await f.poll();
+    await f.commit();
     const offline = '机器 machine-b 离线：它的 Bridge 客户端没有连上';
     f.fake.fail.remove = coded('client_offline', offline);
     await f.topics.lifecycle.sweep();

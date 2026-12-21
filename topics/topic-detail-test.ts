@@ -280,7 +280,7 @@ test('the transcript of a topic is read from the conversation that its session r
     await detail.get(t.id);
     assert.deepEqual(read, [], 'no conversation yet');
     f.agentOf('a1').session = 's-1';
-    await f.poll();
+    await f.commit();
     await detail.get(t.id);
     assert.deepEqual(read, ['s-1']);
     await f.sessions.close(t.session!);

@@ -163,13 +163,13 @@ const told = (how: string) => `[Bridge] 你起草发到「产品讨论」的消�
 async function startTurn(f: TopicFixture, ref: string) {
   const agent = f.agentOf(ref);
   Object.assign(agent, { status: 'working', stateSeq: agent.stateSeq + 1 });
-  await f.poll();
+  await f.commit();
 }
 // The agent ref ends its turn without a reply, which is over once two polls in a row list it so.
 async function endTurnWithoutReply(f: TopicFixture, ref: string) {
   f.endTurn(ref);
-  await f.poll();
-  await f.poll();
+  await f.commit();
+  await f.commit();
 }
 // A topic of fixture f whose first message was answered, so that its agent is free for what Bridge tells it.
 async function freeTopic(f: TopicFixture, content: string): Promise<[Topic, string]> {
@@ -195,7 +195,7 @@ test('draft results reach both a normal topic and a resident session without dig
       return id;
     };
     await judgingMessages(work).tell(topic.id, deliveryOf('del-work-1'), 'confirmed');
-    await work.poll();
+    await work.commit();
     const prompt = promptsTo(work, ref).at(-1)!;
     assert.equal(prompt, told('所有者确认后发出了'));
     assert.ok(!prompt.includes('以下是助手整理的飞书消息摘要'));
@@ -218,7 +218,7 @@ test('draft results reach both a normal topic and a resident session without dig
   try {
     const [session, ref] = await freeTopic(resident, '起草一条回复');
     await judgingMessages(resident).tell(session.id, deliveryOf('del-resident-1'), 'judge');
-    await resident.poll();
+    await resident.commit();
     const prompt = promptsTo(resident, ref).at(-1)!;
     assert.equal(prompt, told('助手判断后直接发出了'));
     assert.ok(!prompt.includes('以下是助手整理的飞书消息摘要'));
@@ -236,7 +236,7 @@ test('draft results still reach an open topic after its task ended, dedupe after
     const messages = judgingMessages(work);
     const delivery = deliveryOf('del-ended-1');
     await messages.tell(topic.id, delivery, 'confirmed');
-    await work.poll();
+    await work.commit();
     assert.equal(promptsTo(work, ref).length, 2);
     assert.equal(promptsTo(work, ref)[1], told('所有者确认后发出了'));
     assert.ok(!promptsTo(work, ref)[1].includes('以下是助手整理的飞书消息摘要'));
@@ -248,7 +248,7 @@ test('draft results still reach an open topic after its task ended, dedupe after
     // Telling the exact same draft outcome again after delivery is deduped and not queued again.
     await endTurnWithoutReply(work, ref);
     await messages.tell(topic.id, delivery, 'confirmed');
-    await work.poll();
+    await work.commit();
     assert.equal(promptsTo(work, ref).length, 2);
   } finally {
     work.close();
@@ -264,7 +264,7 @@ test('a topic whose session closed is not started again for a draft result', asy
     assert.equal(topic.state, 'closed');
     work.rt.calls.length = 0;
     await messages.tell(topic.id, deliveryOf('del-closed-1'), 'confirmed');
-    await work.poll();
+    await work.commit();
     assert.deepEqual(
       work.rt.calls.filter((c) => ['start', 'prompt'].includes(c[0])),
       [],
@@ -288,7 +288,7 @@ test('draft results and other things that wait for a busy agent are all given to
     await work.topics.tell(topic, { id: 'digest:2', text: '李四：补充一下接口字段' }, { digest: true });
     await messages.tell(topic.id, deliveryOf('d2'), 'dropped');
     for (let i = 1; i <= 12; i++) await messages.tell(topic.id, deliveryOf(`ov-${i}`), 'edited');
-    await work.poll();
+    await work.commit();
     assert.equal(promptsTo(work, ref).length, before, 'nothing is given to a busy agent');
     await endTurnWithoutReply(work, ref);
     const given = promptsTo(work, ref).slice(before).join('\n\n');

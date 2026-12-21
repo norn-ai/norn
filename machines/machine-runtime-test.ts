@@ -27,31 +27,6 @@ const gone = (pid: number) => {
     return e.code === 'ESRCH';
   }
 };
-test('the runtime operations of the control plane run on the machine through the runtime of its client, which keeps the codes of the runtime and the timeout of each call', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-runtime-')),
-    home = path.join(dir, 'home');
-  fs.mkdirSync(home);
-  const program = scriptedHerdr(dir),
-    f = await machineFixture({ herdr: program.bin, env: { HOME: home } }),
-    m = f.m;
-  try {
-    assert.deepEqual(await f.runtime.list(m), []);
-    assert.deepEqual(program.calls().at(-1)!.args, ['--session', 'default', 'api', 'snapshot']);
-    await assert.rejects(
-      f.runtime.prompt(m, 'w1:p1', 'hi'),
-      (e: Thrown) => e.code === 'agent_blocked' && e.message === 'agent w1:p1 is blocked',
-    );
-    // The interrupt takes 0.3 s: it fails under the timeout that the call carries and succeeds above it.
-    await assert.rejects(
-      f.call(m, 'agentInterrupt', { agent: 'w1:p1' }, { timeoutMs: 100 }),
-      (e: Thrown) => e.timedOut === true && e.message === 'herdr 在 0.1 秒内没有结束，已终止',
-    );
-    await f.call(m, 'agentInterrupt', { agent: 'w1:p1' }, { timeoutMs: 5000 });
-  } finally {
-    await f.close();
-    removeDir(dir);
-  }
-});
 test('a client that a test starts without a HOME runs in a temporary home of its own, removed once it exits, and without the CLAUDE_CONFIG_DIR and CODEX_HOME of the test: the control plane writes and prunes under ~/ of a client, and the home of the developer holds the skill store of the client of this machine, which the agents here link to', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-home-'));
   // A herdr that records the variables it runs with.
@@ -60,7 +35,7 @@ test('a client that a test starts without a HOME runs in a temporary home of its
   const f = await machineFixture({ herdr: program.bin });
   let home = '';
   try {
-    await f.runtime.list(f.m);
+    await f.call(f.m, 'networkAgents', {});
     const seen = program.calls().at(-1)!;
     home = seen.env.HOME;
     assert.notEqual(home, os.homedir());
@@ -75,11 +50,11 @@ test('a client that a test starts without a HOME runs in a temporary home of its
 });
 test('a command that runs past the timeout the control plane gave it is killed by the client with the processes it started, and the request fails as timed out; the control plane waits for an answer a little longer than that timeout', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-timeout-')),
-    f = await machineFixture({ herdr: scriptedHerdr(dir).bin });
+    f = await machineFixture({ herdr: hanging(dir) });
   try {
     const started = Date.now();
     await assert.rejects(
-      f.call(f.m, 'agentPrompt', { agent: 'w2:p1', text: 'hi' }, { timeoutMs: 500 }),
+      f.call(f.m, 'networkAgents', {}, { timeoutMs: 500 }),
       (e: Thrown) => e.timedOut === true && e.message === 'herdr 在 0.5 秒内没有结束，已终止',
     );
     assert.ok(Date.now() - started < 3000);
@@ -93,18 +68,18 @@ test('a command that runs past the timeout the control plane gave it is killed b
   const g = await clientsFixture({ graceMs: 300 });
   try {
     const ws = await dial(g.url, g.token),
-      got: ClientApi['agentList']['params'][] = [];
+      got: ClientApi['processes']['params'][] = [];
     await link<ClientApi, ControlApi>(ws, {
       ping: () => ({}),
-      agentList: (params) => {
+      processes: (params) => {
         got.push(params);
         return new Promise(() => {});
       },
     }).call('hello', { protocol, host: 'h', services: [], runtime: 'herdr', release: null, failedReleases: [] });
     const started = Date.now();
     await assert.rejects(
-      g.clients.call(g.store.data.machines[0], 'agentList', {}, { timeoutMs: 200 }),
-      (e: Thrown) => e.timedOut === true && e.message === '请求超时：agentList',
+      g.clients.call(g.store.data.machines[0], 'processes', {}, { timeoutMs: 200 }),
+      (e: Thrown) => e.timedOut === true && e.message === '请求超时：processes',
     );
     const waited = Date.now() - started;
     assert.ok(waited >= 450 && waited < 2000, String(waited));
@@ -122,17 +97,17 @@ test('a request for a machine whose client is not in fails at once and says that
     const started = Date.now(),
       offline = (e: Thrown) =>
         e.code === 'client_offline' && e.message === '机器 machine-b 离线：它的 Bridge 客户端没有连上';
-    await assert.rejects(f.clients.call(m, 'agentList', {}), offline);
-    await assert.rejects(machineRuntime((...a) => f.clients.call(...a)).list(m), offline);
+    await assert.rejects(f.clients.call(m, 'processes', {}), offline);
+    await assert.rejects(machineRuntime((...a) => f.clients.call(...a)).processes(m), offline);
     assert.ok(Date.now() - started < 200);
     assert.equal(f.clients.online('m'), false);
   } finally {
     f.close();
   }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-drop-')),
-    g = await machineFixture({ herdr: scriptedHerdr(dir).bin });
+    g = await machineFixture({ herdr: hanging(dir) });
   try {
-    const pending = g.call(g.m, 'agentPrompt', { agent: 'w2:p1', text: 'hi' }, { timeoutMs: 1500 });
+    const pending = g.call(g.m, 'networkAgents', {}, { timeoutMs: 1500 });
     await until(() => fs.existsSync(path.join(dir, 'pid')), 'the command runs');
     g.clients.drop('m', '测试断开');
     await assert.rejects(pending, /连接已断开/);
@@ -143,3 +118,9 @@ test('a request for a machine whose client is not in fails at once and says that
     removeDir(dir);
   }
 });
+
+function hanging(dir: string) {
+  const program = fakeHerdrProgram(dir);
+  program.answer(['agent', 'list'], { hang: true });
+  return program.bin;
+}

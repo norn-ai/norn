@@ -47,7 +47,7 @@ export function saveMachine(store: Store, b: Parameters<typeof normalizeMachine>
 // removeDirectory(m,dir), which removes only such a directory, with what it holds; one that is gone already is fine.
 // inspectDirectory(m,path) resolves to {origin}, the
 // URL of the origin remote when path is the root of a Git repository (or of a linked worktree) that has one, else null. prepareWorkspace,
-// removeWorkspace, prepareLaunch and describeRepos take the params of their ClientApi entry (see link.ts, where their semantics are).
+// removeWorkspace and describeRepos take the params of their ClientApi entry (see link.ts, where their semantics are).
 type Options = { timeoutMs?: number };
 export type Call = <K extends keyof ClientApi>(
   m: Machine,
@@ -68,8 +68,6 @@ export function operations(call: Call) {
       call(m, 'prepareWorkspace', params, options),
     removeWorkspace: (m: Machine, params: ClientApi['removeWorkspace']['params'], options?: Options) =>
       call(m, 'removeWorkspace', params, options),
-    prepareLaunch: (m: Machine, params: ClientApi['prepareLaunch']['params'], options?: Options) =>
-      call(m, 'prepareLaunch', params, options),
     describeRepos: (m: Machine, params: ClientApi['describeRepos']['params'], options?: Options) =>
       call(m, 'describeRepos', params, options),
     readTranscript: (m: Machine, params: ClientApi['readTranscript']['params'], options?: Options) =>

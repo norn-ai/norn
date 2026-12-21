@@ -44,8 +44,8 @@ test('norn task end answers that the task ends with the turn and leaves it open 
     assert.equal(taskView(f).state, 'open');
     await f.restart();
     f.endTurn('a1');
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     const v = taskView(f);
     assert.equal(v.state, 'dropped');
     assert.deepEqual(f.tasks.journal(v.id).find((r) => r.type === 'task.ended')!.data, {
@@ -80,14 +80,14 @@ test('a reported end is applied only after the turn that reported it has ended, 
   try {
     await taskRequests(f).run(f.m, 'end', endAsk);
     f.says('a1', '已经整理好了');
-    await f.poll();
+    await f.commit();
     assert.equal(taskView(f).state, 'open');
     assert.deepEqual(
       taskView(f).outputs.map((o) => o.body),
       [{ text: '已经整理好了' }],
     );
     f.endTurn('a1', '最后一句');
-    await f.poll();
+    await f.commit();
     const v = taskView(f);
     assert.equal(v.state, 'achieved');
     assert.equal(f.t.state, 'open');
@@ -116,11 +116,11 @@ test('a reported end waits while the agent still waits for the answer to a reque
     await f.waitOn();
     f.endTurn('a1');
     await f.waitOn([1], { status: 'done' });
-    await f.poll();
+    await f.commit();
     assert.equal(taskView(f).state, 'open');
     f.rt.requests['a1'] = [];
     await f.waitOn([], { status: 'done' });
-    await f.poll();
+    await f.commit();
     assert.equal(taskView(f).state, 'achieved');
   } finally {
     f.close();
@@ -134,10 +134,10 @@ test('a reported end whose reply could not be fetched waits for the next list in
       throw Error('运行时不可用');
     };
     f.endTurn('a1', '结果');
-    await f.poll();
+    await f.commit();
     assert.equal(taskView(f).state, 'open');
     delete f.rt.on.replies;
-    await f.poll();
+    await f.commit();
     assert.deepEqual(
       taskView(f).outputs.map((o) => o.body),
       [{ text: '结果' }],
@@ -152,7 +152,7 @@ test('a reported end is applied when the agent of the topic went away in the tur
   try {
     await taskRequests(f).run(f.m, 'end', { ...endAsk, outcome: 'dropped', reason: '所有者说不用了' });
     f.rt.agents = [];
-    await f.poll();
+    await f.commit();
     assert.equal(taskView(f).state, 'dropped');
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
     await f.settle();
@@ -171,8 +171,8 @@ test('an end that the core refuses leaves a notice in the thread that says why, 
     f.replies.length = 0;
     // A turn that ends without a reply is told by the second list, which shows that no reply is still to come.
     f.endTurn('a1');
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     assert.equal(taskView(f).state, 'open');
     assert.deepEqual(
       f.replies.map((r) => r[3]),
@@ -181,10 +181,10 @@ test('an end that the core refuses leaves a notice in the thread that says why, 
     // A turn that the agent starts on its own, as when a command that it left running ends, is not that turn: it ends without a word.
     f.replies.length = 0;
     Object.assign(f.agent, { status: 'working', stateSeq: f.agent.stateSeq + 1 });
-    await f.poll();
+    await f.commit();
     f.endTurn('a1');
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     assert.equal(taskView(f).state, 'open');
     assert.deepEqual(f.replies, []);
   } finally {

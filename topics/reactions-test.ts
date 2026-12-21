@@ -61,22 +61,22 @@ test('the reactions of a turn go when the turn ends, not while the agent still w
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
     await f.settle();
     f.says('a1', '在做了');
-    await f.poll();
+    await f.commit();
     assert.deepEqual(f.unreacted, []);
     assert.deepEqual(messagesReacted(f), ['om_1', 'om_2']);
     f.endTurn('a1');
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     assert.deepEqual(f.unreacted.map((r) => r[1]).sort(), ['om_1', 'om_2']);
     assert.deepEqual(onDisk(f), []);
     // A message that waits because the agent is blocked in its terminal keeps its reaction until the agent is free for it.
     Object.assign(f.agentOf('a1'), { status: 'blocked', stateSeq: 20 });
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     f.unreacted.length = 0;
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: 'three' });
     await f.settle();
-    await f.poll();
+    await f.commit();
     assert.deepEqual(f.unreacted, []);
     assert.deepEqual(messagesReacted(f), ['om_3']);
   } finally {
@@ -89,14 +89,14 @@ test('a prompted message keeps its reaction while its agent reports idle but sti
     const agent = f.agentOf('a1');
     f.rt.requests['a1'] = [bash];
     Object.assign(agent, { status: 'idle', requestIds: [1], stateSeq: agent.stateSeq + 1 });
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     assert.deepEqual(f.unreacted, []);
     assert.deepEqual(messagesReacted(f), ['om_1']);
     f.rt.requests['a1'] = [];
     Object.assign(agent, { requestIds: [], stateSeq: agent.stateSeq + 1 });
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     assert.deepEqual(f.unreacted, [['a', 'om_1', 'r_om_1']]);
     assert.deepEqual(onDisk(f), []);
   } finally {
@@ -180,9 +180,9 @@ test('a removal Feishu refuses drops the record all the same and is not tried ag
       throw Error('飞书未连接');
     };
     f.endTurn('a1');
-    await f.poll();
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
+    await f.commit();
     assert.equal(calls, 1);
     assert.deepEqual(onDisk(f), []);
   } finally {

@@ -22,6 +22,7 @@ export function databasePath({
 export type Registration = {
   process: string;
   operation: string;
+  selector?: string;
   kind: Kind;
   cwd: string;
   name?: string;
@@ -74,6 +75,8 @@ export class RuntimeStore {
       if (create) {
         this.tx(() => {
           db.exec(`
+            create table confirmation(seq integer not null);
+            insert into confirmation values(0);
             create table metadata(stream text primary key,journal text);
             create table processes(process text primary key,operation text unique,record text not null);
             create table deliveries(process text,input text,status text,primary key(process,input));
@@ -169,8 +172,8 @@ export class RuntimeStore {
       after !== undefined &&
       (after !== this.stream + ':' + position ||
         !Number.isSafeInteger(position) ||
-        position < 1 ||
-        !this.db.prepare('select 1 from events where seq=?').get(position))
+        position < 0 ||
+        (position !== 0 && !this.db.prepare('select 1 from events where seq=?').get(position)))
     )
       throw Object.assign(Error('invalid cursor'), { code: 'invalid_params' });
     return this.db

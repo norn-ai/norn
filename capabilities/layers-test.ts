@@ -173,7 +173,7 @@ async function violations(file: string, text: string) {
         if (target === 'machines/client.ts')
           return !symbols.length || symbols.some((n) => !['clientSocket', 'sender', 'Output'].includes(n));
         if (target === 'machines/command-agent.ts')
-          return !symbols.length || symbols.some((n) => !['callingAgent', 'callingAgentIfKnown'].includes(n));
+          return !symbols.length || symbols.some((n) => !['locate'].includes(n));
         return !(
           file === 'skill-platform/skill-command.ts' &&
           target === 'machines/machine.ts' &&

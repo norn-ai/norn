@@ -4,18 +4,13 @@
 // is the answer to a request of this side. It uses only addEventListener, send and readyState, which Node's WebSocket on the client and
 // the ws package on the control plane both have, and imports only types: the client runs without node_modules.
 
-import type { Kind, PermissionMode, WorkMode } from './contracts.ts';
+import type { Kind, WorkMode } from './contracts.ts';
 import type { OwnerApi, Timed } from './owner-channel.ts';
 import type { Release } from '../releases/release.ts';
-import type {
-  AgentReply,
-  AgentRequest,
-  AgentState,
-  ListedAgent,
-  RequestAnswer,
-  StartParams,
-  ToolCall,
-} from './runtime.ts';
+import type { StartSpec, Input, Answer, RuntimeEvent, ProcessInfo } from './agent-runtime.ts';
+export type Identity = { process: string } | { agent: string } | { reason: string };
+export type Snapshot = { agents: ProcessInfo[]; head: string; unavailable?: Record<string, string> };
+export type CommandEnvelope = { op: string; body: unknown; caller?: Identity };
 // The version of what the two sides send each other. The control plane refuses a client of another version (see Clients.hello). 2: the
 // client passes the requests of bridge-schedule on (schedules), which a client of 1 has no socket for. 3: the control plane does everything
 // it does on a machine through its client (see machine.ts), whose methods a client of 2 lacks. 4: placeSkills takes the skills of the
@@ -66,7 +61,9 @@ import type {
 // invalid_params, so a start with such a configuration would fail on it; the three machines update together, so none is left behind.
 // 22: readImage reads one image file of the machine for the control plane to show it in the reply of an agent (see read-image.ts). A client
 // of 21 lacks it and is refused, so that the control plane never meets a machine that answers every image of a reply with unknown_method.
-export const protocol = 22;
+// 23: Process operations, acknowledged machine streams, status and machine-resolved callers replace agent RPCs and launch preparation.
+// Protocol 22 clients are refused with 4002 and follow the running release through the unchanged HTTP endpoints.
+export const protocol = 23;
 
 // Close codes with which the control plane refuses or ends a client connection; a short reason goes with each, and the client logs both.
 export const closeCodes = { token: 4001, version: 4002, host: 4003, replaced: 4004, hello: 4005, changed: 4006 };
@@ -154,24 +151,24 @@ export function forwardLimitMs(request: unknown) {
 // may take (see Clients.call), except the heartbeat's ping.
 export type ClientApi = OwnerApi & {
   ping: { params: {}; result: {} };
-  // The runtime of the client's machine (see runtime.ts, where each operation and its params are described). Each method is the operation of
-  // that name with its params, and rejects with the code of the runtime's error. The results are objects: agentStart resolves to the new
-  // agent's reference, and the operations that list resolve to their list under the name of the list. agentStart takes up to 90 s unless
-  // timeoutMs says otherwise, so a caller gives it more than that. agentPrompt resolves once the agent started on the prompt, and rejects
-  // with prompt_not_started when the runtime did not see it start (see Runtime.prompt). Its params and its result did not change for that,
-  // and so the protocol did not either: a client of before answers once the text is in the terminal, as every client answered before, and
-  // a control plane of before takes prompt_not_started like any other failure of a prompt.
-  agentStart: { params: Timed<StartParams>; result: { agent: string } };
-  agentList: { params: Timed<{}>; result: { agents: ListedAgent[] } };
-  agentPrompt: { params: Timed<{ agent: string; text: string }>; result: AgentState };
-  agentReplies: { params: Timed<{ agent: string; after?: number }>; result: { replies: AgentReply[] } };
-  agentToolCalls: { params: Timed<{ agent: string; after?: number }>; result: { toolCalls: ToolCall[] } };
-  agentRequests: { params: Timed<{ agent: string }>; result: { requests: AgentRequest[] } };
-  agentAnswer: { params: Timed<{ agent: string; request: number; answer: RequestAnswer }>; result: {} };
-  agentInterrupt: { params: Timed<{ agent: string }>; result: {} };
-  agentClose: { params: Timed<{ agent: string }>; result: {} };
-  agentClaim: { params: Timed<{ agent: string }>; result: {} };
-  agentRelease: { params: Timed<{ agent: string }>; result: {} };
+  start: { params: Timed<{ spec: StartSpec; operationId: string }>; result: { process: string } };
+  attach: { params: Timed<{ ref: string; operationId: string }>; result: { process: string } };
+  deliver: {
+    params: Timed<{ process: string; input: Input; intoRunningTurn?: boolean }>;
+    result: import('./agent-runtime.ts').DeliverResult;
+  };
+  answer: { params: Timed<{ process: string; request: string; answer: Answer }>; result: {} };
+  interrupt: { params: Timed<{ process: string }>; result: {} };
+  close: { params: Timed<{ process: string }>; result: {} };
+  detach: { params: Timed<{ process: string }>; result: {} };
+  processes: { params: Timed<{}>; result: Snapshot };
+  latestReply: { params: Timed<{ ref: string }>; result: { text: string; truncated: boolean } | null };
+  runtimeEvents: {
+    params: Timed<{ after?: string; reader: string }>;
+    result: { previous: string; events: RuntimeEvent[] };
+  };
+  cancelOperation: { params: Timed<{ operation: string }>; result: {} };
+  cancelEvents: { params: Timed<{ reader: string }>; result: {} };
   storeFile: { params: Timed<{ root: string; dir: string; name: string; body: string }>; result: string };
   removeDirectory: { params: Timed<{ path: string }>; result: {} };
   inspectDirectory: { params: Timed<{ path: string }>; result: { origin: string | null } };
@@ -192,15 +189,6 @@ export type ClientApi = OwnerApi & {
   // branch) and keeps it otherwise; branchKept tells whether it kept the branch in any repo. Called again for a workspace that is gone, it
   // succeeds. While a worktree has changes that are not committed (files that Git does not track among them, what it ignores not), it
   // removes nothing and rejects with code uncommitted_changes, naming those repos.
-  // prepareLaunch: the setup that an agent of kind needs on this machine before it starts in dir: its trust of the directory (for Claude, the
-  // trust of the main checkout of the repository that holds dir is registered, and a worktree follows its main checkout), for Claude with
-  // allowedCommands the hook that lets only those commands through, and when prompt is given, the project's standing instructions delivered
-  // in the kind's own channel (a Bridge-owned file for Claude, Bridge's `.codex/config.toml` in the directory for Codex, an always-on rule file excluded from git
-  // for Antigravity; a stale Antigravity rule file is removed when prompt is absent). It resolves to the extra arguments of the agent command
-  // (those after the -- of `herdr agent start`) for model, permissionMode, prompt and the trust of Codex and Antigravity. Calling it again is
-  // fine. resume is the id of an agent session to resume: the arguments resume it, and resumed is true, when kind is one of resumableKinds in runtimes/herdr/launch.ts
-  // and this machine can resume it here: for Claude and Codex, it has that session as one that ran in dir; for Antigravity, agy on this
-  // machine lists that conversation as idle, which no agy runs. Otherwise they are those without resume, and resumed is false.
   // describeRepos: the README of each repository, cloned when missing, up to 4000 characters, for the control plane to describe the project
   // from; a repository that cannot be cloned or has no README is left out, and it fails only when none is left.
   prepareWorkspace: {
@@ -210,18 +198,6 @@ export type ClientApi = OwnerApi & {
   removeWorkspace: {
     params: Timed<{ project: WorkspaceProject; topicId: string; branch?: string }>;
     result: { branchKept: boolean };
-  };
-  prepareLaunch: {
-    params: Timed<{
-      kind: Kind;
-      model?: string;
-      permissionMode?: PermissionMode;
-      allowedCommands?: string[];
-      dir: string;
-      resume?: string;
-      prompt?: string;
-    }>;
-    result: { args: string[]; resumed: boolean };
   };
   describeRepos: { params: Timed<{ repos: string[] }>; result: { readmes: { name: string; text: string }[] } };
   // readTranscript reads recent conversation entries from the local transcript file of sessionId for kind (see transcript.ts).
@@ -291,17 +267,24 @@ export type ControlApi = {
       release: string | null;
       failedReleases: string[];
     };
-    result: { machine: { id: string; name: string }; heartbeatMs: number; release: Release | null };
+    result: {
+      generation: string;
+      create: boolean;
+      machine: { id: string; name: string };
+      heartbeatMs: number;
+      release: Release | null;
+    };
   };
+  runtimeStatus: { params: { generation: string } & ({ error: string } | Snapshot); result: {} };
   forward: { params: { machine: string; request: object }; result: { response: object } };
   listAgents: { params: {}; result: { agents: object[] } };
   notice: { params: { machine: string; notice: CallNotice }; result: {} };
-  schedules: { params: { op: string; body: unknown }; result: unknown };
-  skills: { params: { op: string; body: unknown }; result: unknown };
-  messages: { params: { op: string; body: unknown }; result: unknown };
-  tasks: { params: { op: string; body: unknown }; result: unknown };
-  services: { params: { op: string; body: unknown }; result: unknown };
-  knowledge: { params: { op: string; body: unknown }; result: unknown };
+  schedules: { params: CommandEnvelope; result: unknown };
+  skills: { params: CommandEnvelope; result: unknown };
+  messages: { params: CommandEnvelope; result: unknown };
+  tasks: { params: CommandEnvelope; result: unknown };
+  services: { params: CommandEnvelope; result: unknown };
+  knowledge: { params: CommandEnvelope; result: unknown };
 };
 // The other side of a link (see link).
 export type Peer<Theirs extends Api> = {

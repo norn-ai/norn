@@ -281,7 +281,7 @@ async function invoke<K extends keyof MessageOps>(
 ): Promise<MessageOps[K]['answer']> {
   // Every agent names itself by its ref in the runtime, as the client passes it on.
   const named = request && typeof request === 'object' ? { agent: 'agent-1', ...request } : request;
-  return (await f.commands.run(agentMachine, 'messages', op, named)) as MessageOps[K]['answer'];
+  return (await f.commands.run(agentMachine, 'messages', op, named, { process: 'a1' })) as MessageOps[K]['answer'];
 }
 // A click of one of a delivery's buttons, with the submitted text when the editing form supplies it.
 function click(

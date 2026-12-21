@@ -61,19 +61,18 @@ async function setup(t: test.TestContext, intervalMs = 600000) {
     },
   };
 }
+async function select(runtime: DurableRuntime, pane: string) {
+  const row = (await runtime.processes()).find((x) => x.displayRef === pane);
+  assert.ok(row && !row.attached);
+  return row.ref;
+}
 const input = { id: 'one', text: 'example' };
 const log = 'log-term1';
-test('link 22 still uses polling and the client never imports the durable runtime', () => {
-  assert.equal(protocol, 22);
+test('link 23 loads the durable runtime and removes the polling loop', () => {
+  assert.equal(protocol, 23);
   const source = (file: string) => fs.readFileSync(path.join(import.meta.dirname, '../..', file), 'utf8');
-  assert.match(source('server/server.ts'), /new PolledRuntimes/);
-  for (const file of [
-    'bin/bridge-client.ts',
-    'machines/client.ts',
-    'machines/runtime-client.ts',
-    'runtimes/herdr/herdr.ts',
-  ])
-    assert.doesNotMatch(source(file), /durable-runtime|runtime-store/);
+  assert.doesNotMatch(source('server/server.ts'), /PolledRuntimes|setInterval\(.*refresh/);
+  assert.match(source('runtimes/herdr/herdr.ts'), /DurableRuntime.open/);
 });
 test('private exclusive store requires explicit initialization and detects loss', async (t) => {
   const f = await setup(t);
@@ -130,14 +129,15 @@ test('start and attach recover the exact operation after losing their answers', 
   f.state.agents.unshift(agent(9, f.state.agents[0].name + 'x'));
   await f.restart();
   const p = await f.runtime.start(f.spec, 'create');
-  assert.equal(f.runtime.processOf('w1:p1'), p.process);
+  assert.deepEqual(await f.runtime.caller({}, 'w1:p1'), { process: p.process });
   assert.equal(f.state.agents.length, 2);
   f.state.after = (m) => (m === 'pane.set_remote_answers' ? null : undefined);
-  await assert.rejects(f.runtime.attach('w9:p1', 'adopt'));
+  const chosen = await select(f.runtime, 'w9:p1');
+  await assert.rejects(f.runtime.attach(chosen, 'adopt'));
   f.state.after = () => undefined;
   await f.restart();
-  const q = await f.runtime.attach('w9:p1', 'adopt');
-  assert.equal(f.runtime.processOf('w9:p1'), q.process);
+  const q = await f.runtime.attach(chosen, 'adopt');
+  assert.deepEqual(await f.runtime.caller({}, 'w9:p1'), { process: q.process });
   assert.ok(f.api.requests.some((r) => r.method === 'agent.events.open' && r.params.start === 'takeover'));
   assert.deepEqual(f.state.closed, []);
 });
@@ -146,7 +146,7 @@ test('cancel closes only the created instance and failed takeover releases only 
   await f.runtime.start(f.spec, 'create');
   f.state.agents.push(agent(2));
   f.state.before = (m) => (m === 'agent.events.open' ? { error: { code: 'invalid_target' } } : undefined);
-  await assert.rejects(f.runtime.attach('w2:p1', 'take'));
+  await assert.rejects(f.runtime.attach(await select(f.runtime, 'w2:p1'), 'take'));
   assert.equal(f.state.agents[1].remote_answers, false);
   assert.equal(f.state.agents[0].remote_answers, true);
   f.state.before = () => undefined;
@@ -168,11 +168,11 @@ test('a handoff preserves identity and a reused pane never inherits a claim', as
   const p = await f.runtime.start(f.spec, 'op');
   f.state.info.server_instance = 'b';
   await f.restart();
-  assert.equal(f.runtime.processOf('w1:p1'), p.process);
+  assert.deepEqual(await f.runtime.caller({}, 'w1:p1'), { process: p.process });
   f.state.agents[0].terminal_id = 'other';
   f.state.info.server_instance = 'c';
   await f.restart();
-  assert.equal(f.runtime.processOf('w1:p1'), undefined);
+  await assert.rejects(f.runtime.caller({}, 'w1:p1'));
   await f.runtime.close(p.process);
   assert.deepEqual(f.state.closed, []);
   assert.equal((await f.rows()).at(-1).reason, 'gone');
@@ -447,7 +447,7 @@ test('lost claim followed by pane reuse cannot release a successor', async (t) =
   const f = await setup(t);
   f.state.agents.push(agent(1));
   f.state.after = (m) => (m === 'pane.set_remote_answers' ? null : undefined);
-  await assert.rejects(f.runtime.attach('w1:p1', 'op'));
+  await assert.rejects(f.runtime.attach(await select(f.runtime, 'w1:p1'), 'op'));
   f.state.agents[0].terminal_id = 'replacement';
   await f.runtime.cancel('op');
   assert.equal(f.state.agents[0].remote_answers, true);
@@ -538,7 +538,7 @@ test('each side effect observes a committed operation or position', async (t) =>
   };
   const p = await f.runtime.start(f.spec, 'start');
   f.state.agents.push(agent(2));
-  await f.runtime.attach('w2:p1', 'attach');
+  await f.runtime.attach(await select(f.runtime, 'w2:p1'), 'attach');
   f.state.pages.set(log, [...Array.from({ length: 65 }, (_, i) => reply(i + 1, 'item' + i)), end(66)]);
   f.state.pages.get(log)![65].event.final = null;
   await f.runtime.collect();
@@ -553,7 +553,7 @@ test('an unavailable snapshot during recovery never invents an exit or accepts w
   await assert.rejects(f.restart());
   f.state.before = () => undefined;
   await f.restart();
-  assert.equal(f.runtime.processOf('w1:p1'), p.process);
+  assert.deepEqual(await f.runtime.caller({}, 'w1:p1'), { process: p.process });
   assert.equal(
     f.runtime.store.read().some((e) => e.type === 'exited'),
     false,
@@ -583,7 +583,7 @@ test('cancellation, uncertain claims and stale requests leave other terminals al
   const a = { ...agent(1), request_ids: [3], agent_status: 'working' };
   f.state.agents.push(a);
   f.state.requests.push({ kind: 'permission', id: 3, tool_name: 'Run', input_preview: '', decisions: ['allow'] });
-  const p = await f.runtime.attach(a.pane_id, 'takeover');
+  const p = await f.runtime.attach(await select(f.runtime, a.pane_id), 'takeover');
   assert.deepEqual(await f.runtime.deliver(p.process, input), { delivered: false, reason: 'waiting' });
   f.state.requests = [];
   a.request_ids = [];
@@ -603,7 +603,7 @@ test('a missing native session is retried without creating twice', async (t) => 
   f.state.agents[0].agent_session.value = 'session-1';
   const p = await f.runtime.start(f.spec, 'create');
   assert.equal(f.state.agents.length, 1);
-  assert.equal(f.runtime.processOf('w1:p1'), p.process);
+  assert.deepEqual(await f.runtime.caller({}, 'w1:p1'), { process: p.process });
 });
 test('a stale cursor or changed native identity cannot settle another turn', async (t) => {
   const f = await setup(t);
@@ -760,3 +760,33 @@ for (const [name, change] of [
     assert.ok(!f.runtime.store.read().some((e) => e.type === 'reply' || e.type === 'turn.ended'));
   });
 }
+test('caller rejects reused, ambiguous, unconfirmed and unavailable panes without disclosing the environment', async (t) => {
+  const f = await setup(t);
+  const a = agent(1);
+  f.state.agents.push(a);
+  const env = { HERDR_PANE_ID: a.pane_id, OTHER: 'sensitive' };
+  const ref = await select(f.runtime, a.pane_id);
+  assert.deepEqual(await f.runtime.caller(env), { agent: ref });
+  await assert.rejects(f.runtime.caller({ ...env, HERDR_SESSION: 'other' }), /session/);
+  f.state.agents.push({ ...a });
+  await assert.rejects(f.runtime.caller(env), /冲突/);
+  f.state.agents.pop();
+  a.remote_answers = true;
+  await assert.rejects(f.runtime.caller(env), /认领冲突/);
+  a.remote_answers = false;
+  a.terminal_id = 'successor';
+  await assert.rejects(f.runtime.attach(ref, 'stale'), /unavailable/);
+  const next = await select(f.runtime, a.pane_id);
+  f.state.after = (m) => (m === 'pane.set_remote_answers' ? null : undefined);
+  await assert.rejects(f.runtime.attach(next, 'takeover'));
+  await assert.rejects(f.runtime.caller(env), /接管/);
+  f.state.after = () => undefined;
+  const { process } = await f.runtime.attach(next, 'takeover');
+  assert.deepEqual(await f.runtime.caller(env), { process });
+  a.terminal_id = 'again';
+  a.remote_answers = false;
+  await assert.rejects(f.runtime.caller({}, a.pane_id), /更换/);
+  f.state.before = (m) => (m === 'session.snapshot' ? { error: { code: 'unavailable' } } : undefined);
+  await assert.rejects(f.runtime.caller(env));
+  assert.ok(!JSON.stringify(f.logs).includes('sensitive'));
+});

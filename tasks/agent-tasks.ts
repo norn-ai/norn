@@ -53,7 +53,7 @@ import type { Platforms } from '../feishu/platform.ts';
 // agents and history show what the other agents are doing and what they said lately; AgentHistory registers and answers them, and says
 // who may ask. waiting shows what waits on the owner and what the owner waits on; Waiting registers and answers it, and says who may ask.
 // What every request carries: the reference of the agent, as its runtime gave it (see Runtime.caller).
-export type AgentRequestFields = { agent?: string };
+export type AgentRequestFields = {};
 // What norn task sends through the client of its machine to end a task: how it ends and why.
 export type TaskRequest = AgentRequestFields & { outcome?: string; reason?: string };
 // What end resolves to, for norn task to print: how and why the work is going to end, and what ends: the task of the agent's topic, or the
@@ -261,11 +261,12 @@ export class AgentTasks {
     const a = this.deps.app(b.appId);
     const run = this.deps.runs.runOf(caller);
     const post = () => postRoot(this.store, this.deps.send, a, b.chatId, rootText(title));
+    if (!run && !caller.agent) throw Error('这个 Agent 已经由会话接管');
     const t = run
       ? await this.deps.runs.handOver(run, async (handed) =>
           this.deps.topics.takeOver(a, b, await post(), { title, ...handed }),
         )
-      : await this.deps.adoption.bind(a, b, caller.machine, caller.agent, { title, post });
+      : await this.deps.adoption.bind(a, b, caller.machine, caller.agent!, { title, post });
     return { topicId: t.id, chat: b.name, title, rootMessageId: t.rootId };
   }
   // open: opens a topic with a new agent for the work that request.prompt describes, in the chat of the binding that request.chat names

@@ -1,6 +1,8 @@
+import type { Identity } from '../machines/link.ts';
 import { isRecord } from '../store/core.ts';
 import type { Machine } from '../machines/contracts.ts';
-import type { Sessions } from '../sessions/sessions.ts';
+import type { SessionCaller } from '../sessions/session-types.ts';
+type Resolver = { caller(machine: string, process: string): SessionCaller };
 
 // The registry of the norn commands that agents run (see docs/tasks.md, 「调用方是谁」). A command reaches the control plane over the link
 // of its machine as a kind, such as tasks or messages, an operation and a body (see machines/link.ts); the module that answers it registered
@@ -19,12 +21,18 @@ export type Needs = 'nothing' | 'machine' | 'agent' | 'session';
 
 // Who runs a command: the machine whose client passed the request on; the reference of the agent, when the request names one; and the
 // session that holds that agent, with the labels by which the plugin of the session knows it, when one does.
-export type Caller = { machine: Machine; agent?: string; session?: string; labels?: Record<string, string> };
+export type Caller = {
+  machine: Machine;
+  process?: string;
+  agent?: string;
+  session?: string;
+  labels?: Record<string, string>;
+};
 // The caller that a command of each need is given: one that names an agent for agent, and one that a session holds for session.
 export type CallerOf<N extends Needs> = N extends 'session'
-  ? Caller & { agent: string; session: string; labels: Record<string, string> }
+  ? Caller & { process: string; session: string; labels: Record<string, string> }
   : N extends 'agent'
-    ? Caller & { agent: string }
+    ? Caller & ({ agent: string } | { process: string; session: string })
     : Caller;
 
 export type Command<N extends Needs = Needs> = {
@@ -41,20 +49,20 @@ export type Guard = (caller: Caller) => string | undefined | Promise<string | un
 
 const keyOf = (kind: string, op: string) => `${kind} ${op}`;
 
-// The caller that agent, an agent of machine, is, with the session that holds it, if one does (see Sessions.caller).
-export function identify(sessions: Pick<Sessions, 'caller'>, machine: Machine, agent: string): Caller {
-  const found = sessions.caller(machine.id, agent);
-  if ('session' in found) return { machine, agent, session: found.session, labels: found.labels };
-  return { machine, agent };
-}
+export function identify(sessions: Resolver, machine: Machine, identity: Identity): Caller {
+  if ('reason' in identity) return { machine };
+  if ('agent' in identity) return { machine, agent: identity.agent };
+  const found = sessions.caller(machine.id, identity.process);
 
+  return { machine, process: identity.process, session: found.session, labels: found.labels };
+}
 export class Commands {
-  #sessions: Pick<Sessions, 'caller'>;
+  #sessions: Resolver;
   #commands = new Map<string, Command>();
   #guards: { kind: string; ops?: readonly string[]; check: Guard }[] = [];
 
   // sessions tell which session holds the agent that runs a command.
-  constructor({ sessions }: { sessions: Pick<Sessions, 'caller'> }) {
+  constructor({ sessions }: { sessions: Resolver }) {
     this.#sessions = sessions;
   }
 
@@ -72,11 +80,11 @@ export class Commands {
 
   // Operation op of kind, which the client of machine passed on with body: resolves to what the agent reads, and rejects with what to tell
   // it.
-  async run(machine: Machine, kind: string, op: string, body: unknown): Promise<unknown> {
+  async run(machine: Machine, kind: string, op: string, body: unknown, identity?: Identity): Promise<unknown> {
     const command = this.#commands.get(keyOf(kind, op));
     if (!command) throw Error('未知的操作：' + op);
     if (!isRecord(body)) throw Error('请求内容无效');
-    const caller = this.#caller(machine, command, body);
+    const caller = this.#caller(machine, command, identity);
     for (const guard of this.#guards) {
       if (guard.kind !== kind || (guard.ops && !guard.ops.includes(op))) continue;
       const refused = await guard.check(caller);
@@ -85,18 +93,13 @@ export class Commands {
     return command.run(caller as CallerOf<Needs>, body);
   }
 
-  // The caller of a request for command from machine, which names its agent in body.agent, checked against what the command needs. The
-  // reference is checked before the machine, so that a request that names no agent is told so wherever it comes from. The refusals state
-  // only what is wrong: what an agent does about it is in the --help of the command and in the norn skill.
-  #caller(machine: Machine, { needs, words }: Command, body: Record<string, unknown>): Caller {
-    const agent = typeof body.agent === 'string' && body.agent ? body.agent : undefined;
-    if (!agent && (needs === 'agent' || needs === 'session'))
+  #caller(machine: Machine, { needs, words }: Command, identity?: Identity): Caller {
+    if ((!identity || 'reason' in identity) && (needs === 'agent' || needs === 'session'))
       throw Error(`缺少 Agent 的引用：${words} 要由运行时里的 Agent 运行`);
     if (needs !== 'nothing' && !machine.enabled) throw Error(`Bridge 已断开机器 ${machine.name} 的桥接`);
-    if (!agent) return { machine };
-    const caller = identify(this.#sessions, machine, agent);
-    if (caller.session) return caller;
-    if (needs === 'session') throw Error(`这个 Agent 不属于 Bridge 的任何会话：${words} 要由会话里的 Agent 运行`);
+    const caller: Caller = identity ? identify(this.#sessions, machine, identity) : { machine };
+    if (!caller.session && needs === 'session')
+      throw Error(`这个 Agent 不属于 Bridge 的任何会话：${words} 要由会话里的 Agent 运行`);
     return caller;
   }
 }

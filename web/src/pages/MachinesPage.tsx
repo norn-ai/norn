@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ConsoleMachine, RuntimeStatus } from '../../../server/console-state.ts';
-import type { ListedAgent } from '../../../machines/runtime.ts';
+import type { ProcessInfo } from '../../../machines/agent-runtime.ts';
 import type { Machine } from '../../../machines/contracts.ts';
 import { request } from '../api.ts';
 import { ActionButton } from '../components/ActionButton.tsx';
@@ -19,16 +19,16 @@ type Props = MasterDetailPageProps & {
 };
 
 // An agent as the runtime reports it. Without a session identity the runtime cannot tell which conversation the agent runs.
-function AgentRow({ agent }: { agent: ListedAgent }) {
+function AgentRow({ agent }: { agent: ProcessInfo }) {
   const tone = statusTone(agent.status);
   return (
     <div className="agent-row">
       <span className="agent-main">
-        <strong title={agent.name || agent.kind || 'Agent'}>{agent.name || agent.kind || 'Agent'}</strong>
-        <small>{`${agent.ref} · ${agent.cwd || ''}`}</small>
+        <strong title={agent.title || agent.kind || 'Agent'}>{agent.title || agent.kind || 'Agent'}</strong>
+        <small>{`${agent.displayRef} · ${agent.cwd || ''}`}</small>
       </span>
       <span className="agent-meta">
-        {!agent.session && <small className="agent-note">未识别 Agent 会话</small>}
+        {!agent.resume && <small className="agent-note">未识别 Agent 会话</small>}
         <Badge tone={tone}>{agentStatusLabel(agent.status)}</Badge>
       </span>
     </div>
@@ -36,7 +36,11 @@ function AgentRow({ agent }: { agent: ListedAgent }) {
 }
 
 // Toast after connecting or refreshing a machine, by the runtime status it reached; any other status is a failed listing.
-const connectMessages: { [state: string]: string } = { connected: '机器已连接', offline: '机器已启用，等待客户端连接' };
+const connectMessages: { [state: string]: string } = {
+  connecting: '机器已连接，正在恢复运行时',
+  connected: '机器已连接',
+  offline: '机器已启用，等待客户端连接',
+};
 
 function MachineDetail({
   machine: m,
@@ -119,6 +123,11 @@ function MachineDetail({
       />
 
       <div className="md-detail-body">
+        {Object.entries(m.unavailable ?? {}).map(([kind, reason]) => (
+          <div className="card-error" key={kind}>
+            {kind} 缺少运行时能力 · {reason}
+          </div>
+        ))}
         {m.error && m.enabled && <div className="card-error">{m.error}</div>}
         {m.client?.state === 'refused' && <div className="card-error">{m.client.error}</div>}
 
@@ -151,7 +160,7 @@ function MachineDetail({
           {m.agents?.length ? (
             <div className="agents machine-agents">
               {m.agents.map((agent) => (
-                <AgentRow key={agent.ref} agent={agent} />
+                <AgentRow key={agent.displayRef} agent={agent} />
               ))}
             </div>
           ) : (

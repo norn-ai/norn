@@ -1,7 +1,7 @@
 import test from 'node:test';
 import { check } from '../feishu/request-cards.ts';
 import { agentNameOf } from './agent-name.ts';
-import type { AgentRequest as RuntimeRequest } from '../machines/runtime.ts';
+import type { AgentRequest as RuntimeRequest } from '../runtimes/herdr/terminal.ts';
 import type { AgentRequest } from '../sessions/session-types.ts';
 import {
   assert,
@@ -124,7 +124,7 @@ test('each new request gets a card in the topic thread, recorded with its reques
       { request: '2', messageId: 'om_bot_2', title: '权限确认 · Edit' },
     ]);
     assert.ok(!JSON.stringify(f.store.data.logs).includes('ls -la'));
-    // A later poll that lists the same requests sends no second card and changes none.
+    // A later commit that lists the same requests sends no second card and changes none.
     await f.waitOn();
     assert.equal(f.cards().length, 2);
     assert.deepEqual(f.updated, []);
@@ -300,7 +300,7 @@ test('a card that Feishu refused before Bridge restarted is posted once Bridge s
       [['1', '权限确认 · Bash']],
     );
     await f.tick();
-    await f.poll();
+    await f.commit();
     assert.equal(f.cards().length, 1);
   } finally {
     f.close();
@@ -403,7 +403,7 @@ test('a click gets its toast at once; the decision then goes to the agent outsid
         release = () => r(reply(...args));
       });
     f.says('a1', '稍等');
-    const polled = f.poll();
+    const polled = f.commit();
     await later(5);
     f.rt.calls.length = 0;
     assert.deepEqual(f.click('om_bot_1', f.value(card, 'allow')), { toast: { type: 'info', content: '正在提交' } });
@@ -514,7 +514,7 @@ test('while a card is being answered from Feishu, a list without its request doe
       });
     f.click('om_bot_1', f.value(card, 'allow'));
     await later(5);
-    // The poll that no longer lists the request waits behind the answer in the agent's queue.
+    // The commit that no longer lists the request waits behind the answer in the agent's queue.
     const polled = f.waitOn([]);
     await later(5);
     assert.deepEqual(f.updated, []);
@@ -642,25 +642,25 @@ test('an agent blocked in its terminal without requests for two polls in a row g
   try {
     f.rt.requests['a1'] = [];
     block(f, 4);
-    await f.poll();
+    await f.commit();
     assert.deepEqual(f.replies, []);
-    await f.poll();
+    await f.commit();
     assert.deepEqual(
       f.replies.map((r) => r.slice(1)),
       [['oc_1', 'om_1', blockedNotice(agentNameOf(f.t))]],
     );
-    await f.poll();
+    await f.commit();
     assert.equal(f.replies.length, 1);
     // A new blocked episode gets its own notice.
     block(f, 6);
-    await f.poll();
+    await f.commit();
     assert.equal(f.replies.length, 1);
-    await f.poll();
+    await f.commit();
     assert.equal(f.replies.length, 2);
     // A blocked agent that waits on a request has a card instead.
     f.rt.requests['a1'] = [bash];
     await f.waitOn([1], { status: 'blocked', stateSeq: 8 });
-    await f.poll();
+    await f.commit();
     assert.deepEqual(
       f.replies.slice(2).map((r) => r[3].card.header?.title.content),
       ['权限确认 · Bash'],
@@ -673,12 +673,12 @@ test('an agent that works or sits idle never gets the notice for an agent blocke
   const f = await readyTopic();
   try {
     f.says('a1', '收到');
-    await f.poll();
+    await f.commit();
     f.replies.length = 0;
     for (const status of ['working', 'idle', 'unknown']) {
       Object.assign(f.agentOf('a1'), { status, stateSeq: 10 });
-      await f.poll();
-      await f.poll();
+      await f.commit();
+      await f.commit();
     }
     assert.deepEqual(f.replies, []);
   } finally {
@@ -689,12 +689,12 @@ test('a message to an agent blocked in its terminal is not typed into it and add
   const f = await readyTopic();
   try {
     block(f, 3);
-    await f.poll();
-    await f.poll();
+    await f.commit();
+    await f.commit();
     assert.equal(f.replies.length, 1);
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
     await f.settle();
-    for (let i = 0; i < 3; i++) await f.poll();
+    for (let i = 0; i < 3; i++) await f.commit();
     assert.deepEqual(f.prompts('a1'), []);
     assert.equal(f.replies.length, 1);
   } finally {
