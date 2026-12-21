@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { fakeHerdrApi } from './fake-herdr-api.ts';
 import { herdrSocket } from './relay.ts';
 
@@ -96,6 +97,15 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
   const waits = new Map<string, () => void>();
   class Pages extends Map<string, Json[]> {
     override set(log: string, page: Json[]) {
+      for (const { event } of page) {
+        if (
+          event &&
+          ['turn.started', 'turn.ended', 'exited'].includes(event.type) &&
+          Array.isArray(event.inputs) &&
+          !('prompt_ids' in event)
+        )
+          event.prompt_ids = event.inputs.map(() => null);
+      }
       super.set(log, page);
       waits.get(log)?.();
       return this;
@@ -103,11 +113,71 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
   }
   // The worker publishes a single sample to both APIs. A page read must
   // never consult the independently serialized global response.
+  const staleIdle = new Set<string>();
   const pauses = new Map<string, string | null>();
   const gaps = new Map<string, number>();
+  function recovery(log: string) {
+    const reason = pauses.get(log);
+    if (!reason) return null;
+    if (
+      [
+        'checking',
+        'awaiting_records',
+        'awaiting_metadata',
+        'agy_help_unavailable',
+        'agy_launch_excluded',
+        'ownership_unverified',
+        'writer_conflict',
+        'writer_check_failed',
+        'read_failed',
+        'agent_suspended',
+        'awaiting_metadata_timeout',
+        'writer_busy',
+        'retry_storage',
+        'checkpoint_changed',
+        'takeover_pending',
+        'waiting_for_idle',
+      ].includes(reason)
+    )
+      return 'retry';
+    if (
+      [
+        'invalid_assistant_format',
+        'invalid_input_format',
+        'invalid_planner_format',
+        'invalid_truncated_fields',
+        'waiting_for_clean_turn',
+        'missing_block',
+        'missing_block_index',
+        'missing_step',
+        'missing_identity',
+        'missing_start',
+        'missing_input',
+        'unknown_phase',
+        'unknown_content',
+        'missing_content',
+        'invalid_text',
+        'too_many_pending_blocks',
+        'unsettled_turn',
+        'turn_mismatch',
+        'final_mismatch',
+        'input_after_completion',
+        'unexpected_continuation',
+      ].includes(reason)
+    )
+      return 'next_turn';
+    return 'new_binding';
+  }
+  const unverified = new Set<string>();
   const state = {
+    unverified,
+    typed: [] as string[],
     waits,
+    invalidateIdle(log: string) {
+      staleIdle.add(log);
+    },
     pause(log: string, reason: string | null) {
+      if (reason === null) staleIdle.delete(log);
       if ((pauses.get(log) ?? null) === reason) return;
       pauses.set(log, reason);
       waits.get(log)?.();
@@ -152,14 +222,31 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
     }
     if (state.initialized)
       for (const { id, binding } of state.bindings.values()) {
-        if (!pauses.has(id) && !gaps.has(id)) continue;
+        if (
+          !pauses.has(id) &&
+          !gaps.has(id) &&
+          !unverified.has(id) &&
+          info.journal.streams.some((r: Json) => r.log_id === id)
+        )
+          continue;
+
         const row = info.journal.streams.find((s: Json) => s.log_id === id) ?? { log_id: id, cli: binding.cli };
         row.paused = pauses.get(id) ?? null;
+        row.recovery = recovery(id);
+        row.continuity_verified = !unverified.has(id) && !gaps.has(id);
         row.gap_from_byte = gaps.get(id) ?? null;
         if (!info.journal.streams.includes(row)) info.journal.streams.push(row);
       }
     for (const kind of ['codex', 'claude', 'agy']) {
       const integration = info.integrations[kind];
+      for (const row of info.journal.streams ?? []) {
+        if (
+          row.cli === kind &&
+          typeof row.paused === 'string' &&
+          !['awaiting_records', 'awaiting_metadata'].includes(row.paused)
+        )
+          integration.failures = [...integration.failures, { log_id: row.log_id, reason: row.paused }];
+      }
       integration.ready =
         state.initialized &&
         verified.has(kind) &&
@@ -170,7 +257,7 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
     return info;
   }
   const readerKey = (log: string, reader: string) => JSON.stringify([log, reader]);
-  function answer(method: string, p: Json) {
+  function answer(method: string, p: Json, requestId: string) {
     const a = state.agents.find(
       (a) => a.name === p.target || a.pane_id === (p.pane_id ?? p.target) || a.terminal_id === p.target,
     );
@@ -203,8 +290,13 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
         break;
       case 'agent.prompt': {
         const current = [...state.bindings.values()].findLast((b) => b.terminal === a?.terminal_id);
-        if (current?.binding.start === 'takeover' && pauses.get(current.id) === 'waiting_for_idle')
+        if (
+          current?.binding.start === 'takeover' &&
+          (pauses.get(current.id) === 'waiting_for_idle' || staleIdle.has(current.id))
+        )
           return { error: { code: 'agent_busy', message: 'waiting for idle after journal takeover' } };
+        const hash = createHash('sha256').update(requestId).digest('hex');
+        state.typed.push(p.text.startsWith('/') ? p.text : '[herdr-prompt:' + hash + '] ' + p.text);
         state.inputs.push(p.text);
         return { result: { type: 'agent_prompted', agent: a } };
       }
@@ -220,6 +312,19 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
         if (p.start === 'takeover' && !p.session_id) return { error: { code: 'session_required' } };
         const existing = state.bindings.get(p.instance);
         if (existing && existing.terminal !== a?.terminal_id) return { error: { code: 'instance_conflict' } };
+        // Each agent object represents one CLI lifetime, even if the next
+        // process reuses its pane, terminal ID and session.
+        const session = p.session_id ?? (a.agent_session?.value || undefined);
+        for (const [instance, other] of state.bindings) {
+          if (
+            instance !== p.instance &&
+            other.process === a &&
+            other.binding.cli === a.agent &&
+            (!session || !other.binding.session || other.binding.session === session) &&
+            !state.pages.get(other.id)?.some((row) => row.event.type === 'exited')
+          )
+            return { error: { code: 'instance_conflict', message: 'rejected' } };
+        }
         // A terminal may host a new instance after exit. Its reader and
         // sequence number belong to a fresh log, including on a reused pane.
         const base = 'log-' + a.terminal_id;
@@ -227,7 +332,7 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
         const id = existing?.id ?? (used ? base + '-' + p.instance : base);
         const binding = {
           cli: a!.agent,
-          session: p.session_id ?? (a!.agent_session?.value || undefined),
+          session,
           start: p.start,
           pid: 42,
           start_ticks: 3,
@@ -238,7 +343,7 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
         };
         state.initialized = true;
         if (!existing && p.start === 'takeover') state.pause(id, 'waiting_for_idle');
-        state.bindings.set(p.instance, { terminal: a!.terminal_id, binding, id });
+        state.bindings.set(p.instance, { process: a, terminal: a!.terminal_id, binding, id });
         const key = readerKey(id, p.reader);
         const lower = state.floors.get(id) ?? 0;
         if (!state.readers.has(key)) state.readers.set(key, { offered: lower, ack: lower });
@@ -274,6 +379,8 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
           last_seq: events.length,
           events: page,
           paused: pauses.get(log) ?? null,
+          recovery: recovery(log),
+          continuity_verified: !unverified.has(log) && !gaps.has(log),
           gap_from_byte: gaps.get(log) ?? null,
         });
       }
@@ -291,7 +398,7 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
   }
   const first = new Map<string, number>();
   const api = await fakeHerdrApi(herdrSocket(session, env), {
-    answer: async ({ method, params }, connection) => {
+    answer: async ({ id, method, params }, connection) => {
       if (server !== state.info.server_instance) {
         server = state.info.server_instance;
         verified.clear();
@@ -318,6 +425,9 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
           reader.offered >= params.after_seq &&
           (state.pages.get(log)?.length ?? 0) === params.after_seq
         ) {
+          // Enforce the adapter's single-waiter invariant without overwriting
+          // the pending connection and losing its next notification.
+          if (waits.has(log)) return { error: { code: 'journal_busy' } };
           await new Promise<void>((resolve) => {
             const wake = () => {
               clearTimeout(timer);
@@ -334,7 +444,7 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
       }
       const forced = state.before(method, params);
       if (forced !== undefined) return forced;
-      const result = structuredClone(answer(method, params));
+      const result = structuredClone(answer(method, params, id));
       const changed = state.after(method, result);
       return changed === undefined ? result : changed;
     },

@@ -22,7 +22,7 @@ import { askHerdr, herdrSocket } from './relay.ts';
 import { launchArgs } from './launch.ts';
 import { listedAgents, request } from './mapping.ts';
 import type { HerdrAgent, HerdrSnapshot, HerdrRequest } from './mapping.ts';
-import { assess } from './preflight.ts';
+import { assess, journalFeatures, journalWaitMs, socketFeatures } from './preflight.ts';
 
 type Options = Scope & {
   env: NodeJS.ProcessEnv;
@@ -112,6 +112,7 @@ export class DurableRuntime implements AgentRuntime {
   readonly store: RuntimeStore;
   readonly #options: Options;
   #queue = Promise.resolve();
+  #registering = new Set<{ operation: string; controller: AbortController }>();
   #readers = new Map<string, AbortController>();
   #verified = new Map<string, string>();
   #health?: Health;
@@ -165,9 +166,16 @@ export class DurableRuntime implements AgentRuntime {
   }
   async #listen(previous: Registration, signal: AbortSignal) {
     try {
-      if (this.#transferring) {
+      if (previous.unverified) {
         await delay(backoff, undefined, { signal, ref: false });
-        if (!signal.aborted && this.#transferring) await this.collect(true);
+        if (!signal.aborted)
+          await this.#run(async () => {
+            const p = this.#record(previous.process);
+            if (p.unverified && p.state === 'live') {
+              await this.#drain(p, undefined, true);
+              if (this.#health) await this.#verifyHandoff(p, this.#health.server);
+            }
+          });
         return;
       }
       if (
@@ -194,7 +202,7 @@ export class DurableRuntime implements AgentRuntime {
                 log_id: previous.log,
                 reader: this.store.stream,
                 after_seq: previous.position,
-                wait_ms: 25000,
+                wait_ms: journalWaitMs,
                 wait_while_paused: previous.streamPause,
               },
               signal,
@@ -207,6 +215,8 @@ export class DurableRuntime implements AgentRuntime {
           p.log !== previous.log ||
           p.position !== previous.position ||
           p.streamPause !== previous.streamPause ||
+          p.recovery !== previous.recovery ||
+          p.unverified !== previous.unverified ||
           p.awaitingIdle !== previous.awaitingIdle ||
           signal.aborted
         )
@@ -232,6 +242,7 @@ export class DurableRuntime implements AgentRuntime {
   async stop() {
     if (this.#stopped) return;
     this.#stopped = true;
+    for (const pending of this.#registering) pending.controller.abort();
     for (const c of this.#readers.values()) c.abort();
     this.#wake();
     await this.#queue;
@@ -278,9 +289,8 @@ export class DurableRuntime implements AgentRuntime {
     );
     return next;
   }
-  async #call(method: string, params: object = {}, signal?: AbortSignal) {
+  async #call(method: string, params: object = {}, signal?: AbortSignal, id: string = randomUUID()) {
     const { env, session } = this.#options;
-    const id = randomUUID();
     const response = await askHerdr(
       herdrSocket(session, env),
       { id, method, params },
@@ -307,11 +317,14 @@ export class DurableRuntime implements AgentRuntime {
     if (result.type !== 'agent_events' || !isRecord(result.stream)) throw unreachable(method);
     return result.stream;
   }
-  async #control(p: Registration, operation: string, params: object) {
+  async #control(p: Registration, operation: string, params: object, requestId?: string) {
     try {
-      return await this.#call('agent.control', { terminal_id: p.terminal, operation, params });
+      return await this.#call('agent.control', { terminal_id: p.terminal, operation, params }, undefined, requestId);
     } catch (e) {
       if (e.refusal !== 'instance_mismatch') throw e;
+      // A rejected prompt must not appear among the deliveries terminated
+      // by an exit that is already waiting on the old stream.
+      if (requestId) this.#rejectPrompt(p, requestId);
       if (p.state === 'live' && !p.paused) {
         try {
           await this.#retire(p);
@@ -322,6 +335,15 @@ export class DurableRuntime implements AgentRuntime {
       }
       throw failure('process_not_found', 'instance_mismatch');
     }
+  }
+  #rejectPrompt(p: Registration, request: string) {
+    this.store.tx(() => {
+      const prompt = p.pending?.find((item) => item.request === request);
+      if (!prompt) throw Error('missing prompt reservation');
+      this.store.db.prepare('delete from deliveries where process=? and input=?').run(p.process, prompt.input);
+      p.pending = p.pending?.filter((item) => item.request !== request);
+      this.store.save(p);
+    });
   }
   #markPaused(p: Registration, reason: string) {
     if (!p.paused)
@@ -346,7 +368,7 @@ export class DurableRuntime implements AgentRuntime {
       throw unreachable('snapshot');
     return snapshot as Snapshot;
   }
-  async #info(allowFirstOpen = false): Promise<Health> {
+  async #info(allowFirstOpen = false, admission = false): Promise<Health> {
     const response = await this.#call('agent.events.info');
     if (response.type !== 'agent_events_info') throw unreachable('invalid agent.events.info');
     const { info } = response;
@@ -373,36 +395,58 @@ export class DurableRuntime implements AgentRuntime {
     if (isRecord(info) && isRecord(info.journal)) {
       const { transfer, handoff_error } = info.journal;
       this.#transferring =
-        handoff_error != null || (transfer != null && transfer !== 'verified' && transfer !== 'recovered');
+        handoff_error != null ||
+        (transfer != null &&
+          transfer !== 'verified' &&
+          transfer !== 'recovered' &&
+          transfer !== 'handoff_interrupted' &&
+          transfer !== 'release_unconfirmed');
       if (this.#transferring) {
         this.#lostConnection();
         throw unreachable('journal handoff');
       }
     }
+    if (
+      isRecord(info) &&
+      isRecord(info.journal) &&
+      (info.journal.loading === true ||
+        (info.generation === 2 && !Array.isArray(info.journal.streams) && info.journal.loading === undefined))
+    )
+      throw Object.assign(unreachable('journal loading'), { loading: true });
     // A new Herdr session creates its database on the first open. An existing
     // reader must never bootstrap a replacement for a lost journal.
-    if (
+    const bootstrap =
       allowFirstOpen &&
       isRecord(info) &&
       info.generation === 1 &&
       isRecord(info.journal) &&
       info.journal.error === 'journal_not_open' &&
-      this.store.db.prepare('select journal from metadata').get()?.journal === null
-    )
-      return { ...capabilities, bootstrap: true };
+      this.store.db.prepare('select journal from metadata').get()?.journal === null;
     if (
+      !bootstrap &&
       isRecord(info) &&
       isRecord(info.journal) &&
       ['journal_not_open', 'journal_missing', 'journal_changed', 'journal_invalid'].includes(String(info.journal.error))
     )
       throw unreachable('journal identity changed');
+    if (admission && isRecord(info)) {
+      // While the worker checks storage even a current server advertises
+      // generation one. Preserve its transient failure for the caller.
+      if (!bootstrap && info.generation === 1 && isRecord(info.journal) && info.journal.error != null)
+        throw unreachable(diagnostic(info.journal.error));
+      const missing = report.missing.filter(
+        (key) =>
+          socketFeatures.includes(key) || (!bootstrap && (key === 'generation' || journalFeatures.includes(key))),
+      );
+      if (missing.length) throw failure('start_failed', 'Herdr 版本不满足要求，缺少 ' + missing.join(', '));
+    }
+    if (bootstrap) return { ...capabilities, bootstrap: true };
     // Health reflects completed reads, so it cannot authorize the first read.
     if (
       !isRecord(info) ||
       report.missing.some((key) => key !== 'ready' && key !== 'retiring' && key !== 'active' && key !== 'registered') ||
       !isRecord(info.journal) ||
       !Array.isArray(info.journal.streams) ||
-      info.journal.loading === true ||
       info.journal.journal_id !== info.log_id
     ) {
       this.#options.log('agent.events.info unavailable');
@@ -554,7 +598,7 @@ export class DurableRuntime implements AgentRuntime {
         if (!more && p.state === 'live') {
           if (page.paused === 'history_conflict') blocked = 'history_conflict';
           else if (page.gap_from_byte != null) blocked = 'journal_gap';
-          else if (p.ending && page.through === page.after_seq && Date.now() - p.ending >= exitWait) {
+          else if (!p.unverified && p.ending && page.through === page.after_seq && Date.now() - p.ending >= exitWait) {
             this.store.tx(() => {
               this.store.append(p, { type: 'journal', status: 'gap', reason: 'exit_timeout' });
               exit(this.store, p, p.cleanup ?? 'gone');
@@ -566,8 +610,9 @@ export class DurableRuntime implements AgentRuntime {
       } while (more || blocked || p.position > p.ack);
       // A sampled fault blocks foreground work, but the reader must keep
       // waiting for changes at the same committed cursor.
-      const fault = streamFault(p.streamPause);
-      if (fault && !observing && !p.ending && p.state === 'live') throw unreachable(fault);
+      const fault = streamFault(p);
+      if (fault && !observing && !p.ending && (!p.awaitingIdle || p.unverified) && p.state === 'live')
+        throw unreachable(fault);
     } catch (e) {
       if (transient(e) || this.store.failed) throw e;
       const saved = this.#record(p.process);
@@ -585,7 +630,7 @@ export class DurableRuntime implements AgentRuntime {
     await this.#drain(p);
   }
   async #verifyHandoff(p: Registration, server: string) {
-    if (!p.ending && p.state === 'live' && this.#verified.get(p.process) !== server) {
+    if (!p.unverified && !p.ending && p.state === 'live' && this.#verified.get(p.process) !== server) {
       await this.#verify(p);
       this.#verified.set(p.process, server);
     }
@@ -659,7 +704,7 @@ export class DurableRuntime implements AgentRuntime {
   retry(process: string) {
     return this.#run(async () => {
       const p = this.#record(process);
-      if (!p.paused && streamFault(p.streamPause)) return this.#drain(p);
+      if (!p.paused && streamFault(p)) return this.#drain(p);
       // A consumer can see a gap even without a durable local pause, for example at the link frame limit.
       const reason = p.paused ?? 'journal_gap';
       const health = await this.#info();
@@ -680,8 +725,28 @@ export class DurableRuntime implements AgentRuntime {
   attach(ref: string, operationId: string = randomUUID()) {
     return this.#register(operationId, ref);
   }
-  #register(operation: string, target: StartSpec | string) {
+  async #register(operation: string, target: StartSpec | string) {
+    // Yield the queue during loading. The saved operation and reader make
+    // the retry idempotent, even if the first open created the journal.
+    const pending = { operation, controller: new AbortController() };
+    this.#registering.add(pending);
+    const { signal } = pending.controller;
+    try {
+      for (let wait = 50; ; wait = Math.min(wait * 2, backoff)) {
+        try {
+          return await this.#registerOnce(operation, target, signal);
+        } catch (e) {
+          if (!e.loading) throw e;
+          await delay(wait, undefined, { signal }).catch(() => {});
+        }
+      }
+    } finally {
+      this.#registering.delete(pending);
+    }
+  }
+  #registerOnce(operation: string, target: StartSpec | string, signal: AbortSignal) {
     return this.#run(async () => {
+      if (signal.aborted) throw failure('start_failed', 'operation cancelled');
       const old = this.store.get('operation', operation);
       if (old) {
         if (old.paused) throw unreachable(old.paused);
@@ -695,7 +760,7 @@ export class DurableRuntime implements AgentRuntime {
         if (old.state !== 'live' && old.state !== 'exited') await this.#finish(old);
         return registration(old);
       }
-      const health = await this.#info(true);
+      const health = await this.#info(true, true);
       const { report } = health;
       const agents = (await this.#snapshot()).agents;
       const manual = typeof target === 'string' ? agents.find((a) => boundary(target, a) !== undefined) : undefined;
@@ -799,7 +864,12 @@ export class DurableRuntime implements AgentRuntime {
       p.state = 'cleanup';
       p.failure = 'launch_timeout';
       this.#save(p);
-      await this.#cleanup(p);
+      try {
+        await this.#cleanup(p);
+      } catch (e) {
+        if (this.store.failed || !transient(e)) throw e;
+        this.#options.log(p.process + ' pending timeout cleanup');
+      }
       throw failure('start_failed', p.failure);
     }
     const a = (await this.#snapshot()).agents.find((a) =>
@@ -857,7 +927,7 @@ export class DurableRuntime implements AgentRuntime {
       await this.#open(p);
       // Recovery can still read this log even if the terminal vanishes before the first page.
       this.#save(p);
-      if (health.bootstrap) health = await this.#info();
+      if (health.bootstrap) health = await this.#info(false, true);
       if (health.streams.get(p.log!)?.paused === 'history_conflict')
         throw Object.assign(Error('history_conflict'), { refusal: 'history_conflict' });
       if (health.report.kinds[p.kind].length || health.report.progressOnly.includes(p.kind))
@@ -909,6 +979,12 @@ export class DurableRuntime implements AgentRuntime {
       if (e.code === 'kind_unavailable') p.failure = e.code;
       if (e.message === 'Agent 已更换') p.failure = e.message;
       if (e.refusal === 'history_conflict' || e.refusal === 'session_required') p.failure = e.refusal;
+      // A conflicting stream still owns this CLI. Persist the refusal before
+      // releasing our claim so recovery cannot try a different instance.
+      if (e.refusal === 'instance_conflict')
+        p.failure = p.name
+          ? 'instance_conflict'
+          : 'instance_conflict：Herdr 已有未关闭的实例，本机缺少可用的接管记录，runtime.db 可能已丢失';
       if (e.code === 'process_not_found' || (!p.name && p.state !== 'claimed')) {
         p.state = 'failed';
         this.#save(p);
@@ -933,13 +1009,20 @@ export class DurableRuntime implements AgentRuntime {
   }
   async #cleanup(p: Registration) {
     const failed = p.state === 'cleanup';
+    // Allow one more launch window for a late instance. Check the durable
+    // deadline before querying, even on recovery after a long outage.
+    if (failed && !p.ref && p.launchUntil && Date.now() >= p.launchUntil + launchTimeout) {
+      p.cleanupAbandonedAt = Date.now();
+      p.state = 'failed';
+      this.#save(p);
+      return;
+    }
     const agents = (await this.#snapshot()).agents;
     if (failed && p.name && !p.ref) {
       const created = agents.find(
         (a) => a.name === p.name && a.agent === p.kind && (!p.terminal || p.terminal === a.terminal_id),
       );
-      // Retain cancelled and timed-out launch intents until the exact
-      // instance appears. A negative snapshot cannot rule out a late start.
+      // A negative snapshot cannot rule out a late start within the window.
       if (!created && p.launchUntil) return;
       if (created) {
         p.ref = created.pane_id;
@@ -1000,6 +1083,8 @@ export class DurableRuntime implements AgentRuntime {
   }
   cancel(operation: string) {
     return this.#run(async () => {
+      // Loading may have yielded before a registration could be persisted.
+      for (const pending of this.#registering) if (pending.operation === operation) pending.controller.abort();
       const p = this.store.get('operation', operation);
       if (p) await this.#end(p, p.name ? 'closed' : 'detached');
     });
@@ -1028,26 +1113,31 @@ export class DurableRuntime implements AgentRuntime {
       if (!a) return { delivered: false, reason: 'gone' };
       if (p.requests.length || a.request_ids?.length || a.agent_status === 'blocked')
         return { delivered: false, reason: 'waiting' };
-      if (p.awaitingIdle) return { delivered: false, reason: 'busy' };
-      if ((p.turn || p.continuation || a.agent_status === 'working') && !options?.intoRunningTurn)
+      if (p.awaitingIdle || streamFault(p)) return { delivered: false, reason: 'busy' };
+      if ((p.pending?.length || p.turn || p.continuation || a.agent_status === 'working') && !options?.intoRunningTurn)
         return { delivered: false, reason: 'busy' };
       // Each ID can occur twice on a turn end. Keep both copies well
       // below the event limit even for unusually long, escaped IDs.
       const pending = outstanding(p);
       if (pending.length >= 64 || Buffer.byteLength(JSON.stringify([...pending, input.id])) > 256 * 1024)
         return { delivered: false, reason: 'busy' };
+      // A rejected prompt may be retried using the same delivery ID. Use
+      // a fresh nonce for each attempt, and never send the raw delivery ID.
+      const request = createHash('sha256')
+        .update(JSON.stringify([process, input.id, randomUUID()]))
+        .digest('hex');
+      const digest = createHash('sha256').update(request).digest('hex');
       this.store.tx(() => {
+        (p.pending ??= []).push({ input: input.id, request, digest });
+        this.store.save(p);
         db.prepare("insert into deliveries values(?,?,'sending')").run(process, input.id);
       });
       try {
-        const r = await this.#control(p, 'agent.prompt', { target: p.ref, text: input.text });
+        const r = await this.#control(p, 'agent.prompt', { target: p.ref, text: input.text }, request);
         if (r.type !== 'agent_prompted' || !isRecord(r.agent) || r.agent.terminal_id !== p.terminal)
           throw Error('uncertain');
       } catch (e) {
-        if (e.code === 'process_not_found') {
-          db.prepare('delete from deliveries where process=? and input=?').run(process, input.id);
-          return { delivered: false, reason: 'gone' };
-        }
+        if (e.code === 'process_not_found') return { delivered: false, reason: 'gone' };
         const known = new Map<string, 'waiting' | 'busy' | 'gone'>([
           ['agent_blocked', 'waiting'],
           ['agent_not_ready', 'busy'],
@@ -1056,13 +1146,8 @@ export class DurableRuntime implements AgentRuntime {
           ['pane_not_found', 'gone'],
         ]).get(e.refusal);
         if (known) {
-          this.store.tx(() => {
-            db.prepare('delete from deliveries where process=? and input=?').run(process, input.id);
-            if (!p.name && e.refusal === 'agent_busy') {
-              p.awaitingIdle = true;
-              this.store.save(p);
-            }
-          });
+          if (!p.name && e.refusal === 'agent_busy') p.awaitingIdle = true;
+          this.#rejectPrompt(p, request);
           return { delivered: false, reason: known };
         }
         db.prepare("update deliveries set status='unknown' where process=? and input=?").run(process, input.id);
@@ -1070,14 +1155,6 @@ export class DurableRuntime implements AgentRuntime {
       }
       this.store.tx(() => {
         db.prepare("update deliveries set status='delivered' where process=? and input=?").run(process, input.id);
-        if (p.turn) p.turn.joined.push(input.id);
-        else {
-          // A continuation can absorb the prompt. Wait for its input list
-          // before announcing a separate user turn.
-          p.turn = { input: input.id, joined: [], deferred: !!p.continuation };
-          if (!p.turn.deferred) this.store.append(p, { type: 'turn.started', input: input.id });
-        }
-        this.store.save(p);
       });
       return { delivered: true };
     });

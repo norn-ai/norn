@@ -25,31 +25,61 @@ export function opened(store: RuntimeStore, p: Registration, r: AgentRequest, ti
   p.requests.push(r.id);
   store.append(p, { type: 'request.opened', request: r, ...times });
 }
-function deliveryIds(turn: Registration['turn']) {
-  return turn ? [...(turn.input === undefined ? [] : [turn.input]), ...turn.joined] : [];
-}
 export function outstanding(p: Registration) {
-  return [...(p.continuation?.joined ?? []), ...deliveryIds(p.turn)];
+  return (p.pending ?? []).map((item) => item.input);
 }
 
-// Native inputs are cumulative. Consume only newly observed slots, in
-// delivery order. A later prompt may already be queued for the next turn.
-function joinContinuation(p: Registration, inputs: unknown) {
-  const c = p.continuation!;
-  requireFact(Array.isArray(inputs) && inputs.every(named));
-  const added = inputs.length - c.observed;
-  if (added <= 0) return;
-  c.observed = inputs.length;
-  const queue = deliveryIds(p.turn);
-  c.joined.push(...queue.splice(0, added));
-  if (queue.length) p.turn = { input: queue[0], joined: queue.slice(1), deferred: true };
-  else delete p.turn;
+// Only native boundaries carry request digests. Look ahead within the
+// transaction so earlier replies on the same page can share that evidence.
+// Never delay a progress reply waiting for a later page.
+function attribution(store: RuntimeStore, p: Registration, events: unknown[]) {
+  const matches = new Map<string, { turn: string; input: string; primary: boolean }>();
+  const insert = store.db.prepare('insert or ignore into native_inputs values(?,?)');
+  const assigned = new Set<string>();
+  for (const item of events) {
+    if (!isRecord(item) || !isRecord(item.event)) continue;
+    const e = item.event;
+    if (e.type !== 'turn.started' && e.type !== 'turn.ended' && e.type !== 'exited') continue;
+    if (e.type === 'exited' && e.inputs == null && e.prompt_ids == null) continue;
+    const { inputs, prompt_ids, turn_id } = e;
+    requireFact(
+      Array.isArray(inputs) &&
+        inputs.every(named) &&
+        Array.isArray(prompt_ids) &&
+        prompt_ids.length === inputs.length &&
+        (named(turn_id) || (e.type === 'exited' && !inputs.length)),
+    );
+    if (!named(turn_id)) continue;
+    for (const [i, native] of inputs.entries()) {
+      const digest = prompt_ids[i];
+      requireFact(digest === null || (named(digest) && /^[0-9a-f]{64}$/.test(digest)));
+      if (!insert.run(p.process, native).changes || digest === null || assigned.has(digest)) continue;
+      const prompt = p.pending?.find((item) => item.digest === digest);
+      if (!prompt) continue;
+      assigned.add(digest);
+      matches.set(native, { turn: turn_id, input: prompt.input, primary: i === 0 && !e.continues_turn_id });
+    }
+  }
+  return (turn: string, inputs: unknown) => {
+    let input: string | undefined;
+    const joined: string[] = [];
+    if (Array.isArray(inputs))
+      for (const native of new Set(inputs)) {
+        const match = matches.get(native);
+        if (match?.turn !== turn) continue;
+        if (match.primary) input = match.input;
+        else joined.push(match.input);
+      }
+    return { input, joined };
+  };
 }
 
 export function exit(store: RuntimeStore, p: Registration, reason?: string, times?: EventTimes, turnId?: string) {
   for (const id of p.requests) withdraw(store, p, id);
   const deliveries = outstanding(p);
   p.state = 'exited';
+  delete p.pending;
+  delete p.unverified;
   delete p.turn;
   delete p.continuation;
   store.append(p, {
@@ -71,7 +101,8 @@ function readerless(id: unknown, e: Record<string, unknown>, p: Registration): i
     Array.isArray(id) &&
     id.length === 2 &&
     id[0] === 'exit' &&
-    id[1] === (p.session ?? '')
+    typeof id[1] === 'string' &&
+    (!p.session || id[1] === p.session)
   );
 }
 
@@ -82,6 +113,7 @@ function apply(
   e: Record<string, unknown>,
   waiting: AgentRequest[],
   gap: unknown,
+  identify: ReturnType<typeof attribution>,
 ) {
   requireFact(p.state === 'live' && (readerless(id, e, p) || (named(e.session_id) && e.session_id === p.session)));
   const times = {
@@ -102,11 +134,18 @@ function apply(
         ...times,
       });
     }
-    exit(store, p, p.cleanup, times, named(e.turn_id) ? e.turn_id : undefined);
+    exit(
+      store,
+      p,
+      e.reason === 'binding_changed' ? e.reason : p.cleanup,
+      times,
+      named(e.turn_id) ? e.turn_id : undefined,
+    );
     return;
   }
   const turnId = e.turn_id;
   requireFact(named(turnId));
+  const attributed = identify(turnId, e.inputs);
   const hook = e.type === 'integration';
   if (hook) {
     requireFact(id[0] === 'hook' && id[1] === p.session && id[2] === turnId && id[3] === e.id && id[4] === e.action);
@@ -137,8 +176,7 @@ function apply(
         !p.continuation &&
         !p.turn?.id,
     );
-    p.continuation = { id: turnId, parent, joined: [], observed: 0 };
-    joinContinuation(p, e.inputs);
+    p.continuation = { id: turnId, parent, joined: attributed.joined };
     store.append(p, {
       type: 'turn.started',
       turnId,
@@ -152,18 +190,20 @@ function apply(
   const continuation = late ? undefined : p.continuation;
   if (continuation) {
     requireFact(continuation.id === turnId, 'turn_mismatch');
-    if (!hook) joinContinuation(p, e.inputs);
+    for (const input of attributed.joined) if (!continuation.joined.includes(input)) continuation.joined.push(input);
   } else if (!late) {
-    if (!p.turn || p.turn.deferred) {
-      p.turn ??= { joined: [] };
-      delete p.turn.deferred;
+    if (!p.turn) {
+      p.turn = { id: turnId, ...attributed };
       store.append(p, { type: 'turn.started', turnId, input: p.turn.input, ...times });
     }
-    requireFact(!p.turn.id || p.turn.id === turnId, 'turn_mismatch');
-    p.turn.id = turnId;
+    requireFact(p.turn.id === turnId, 'turn_mismatch');
+    if (attributed.input !== undefined || attributed.joined.length) Object.assign(p.turn, attributed);
   }
   const turn = late || continuation ? undefined : p.turn;
-  const deliveries = deliveryIds(continuation ?? turn);
+  const deliveries = [
+    ...(turn?.input === undefined ? [] : [turn.input]),
+    ...(continuation?.joined ?? turn?.joined ?? []),
+  ];
   const joined = (continuation ?? turn)?.joined;
   const emit = (body: RuntimeEventBody) => store.append(p, { ...body, turnId, deliveries, ...times });
   if (e.type === 'reply') {
@@ -236,7 +276,7 @@ function apply(
     } else if (e.reason === 'unconfirmed') {
       requireFact(evidence === 'next_input' || evidence === 'isolated');
     } else {
-      requireFact(evidence === 'status_idle' || evidence === 'next_input');
+      requireFact(evidence === 'status_idle' || evidence === 'next_input' || evidence === 'exit');
     }
     if (final !== null)
       requireFact(
@@ -258,6 +298,7 @@ function apply(
       input: turn?.input,
       ...(joined?.length && { joined }),
     });
+    p.pending = p.pending?.filter((item) => !deliveries.includes(item.input));
     if (continuation) delete p.continuation;
     else delete p.turn;
   }
@@ -270,21 +311,11 @@ export function bindSession(store: RuntimeStore, p: Registration, session: strin
   store.append(p, { type: 'resume', resume: session });
 }
 
-// Waiting for input or for a takeover boundary is normal. A storage
-// history conflict is handled separately as a local verification failure.
-export function streamFault(reason?: string) {
-  if (
-    !reason ||
-    [
-      'awaiting_records',
-      'awaiting_metadata',
-      'waiting_for_clean_turn',
-      'waiting_for_idle',
-      'history_conflict',
-    ].includes(reason)
-  )
-    return;
-  return reason;
+// The reason is diagnostic. Only the worker knows which pauses a new
+// prompt can resolve. Future recovery classes wait for a fresh sample.
+export function streamFault(p: Registration) {
+  if (p.unverified) return 'continuity_unverified';
+  return p.recovery && p.recovery !== 'next_turn' ? (p.streamPause ?? 'unknown_recovery') : undefined;
 }
 
 export function commitPage(
@@ -312,17 +343,38 @@ export function commitPage(
   );
   requireFact(page.paused === null || named(page.paused));
   const pause = page.paused ?? undefined;
+  const recovery = page.recovery === null && !pause ? undefined : named(page.recovery) ? page.recovery : 'unknown';
+  // A retired stream with a gap is intentionally unverified. Drain its
+  // remaining pages through the exit, including replies before the gap.
+  if (page.continuity_verified !== true && page.gap_from_byte == null) {
+    if (!p.unverified)
+      store.tx(() => {
+        p.unverified = true;
+        store.append(p, { type: 'journal', status: 'paused', reason: 'continuity_unverified' });
+        store.save(p);
+      });
+    return false;
+  }
   const atTail = through === last_seq && page.gap_from_byte == null;
-  if (events.length || pause !== p.streamPause || (p.awaitingIdle && !pause && atTail))
+  if (
+    events.length ||
+    p.unverified ||
+    recovery !== p.recovery ||
+    pause !== p.streamPause ||
+    (p.awaitingIdle && !pause && atTail)
+  )
     store.tx(() => {
+      const identify = attribution(store, p, events);
       for (const item of events) {
         requireFact(isRecord(item) && item.seq === p.position + 1, 'journal_gap');
         requireFact(isRecord(item.event) && (key(item.source_id) || readerless(item.source_id, item.event, p)));
         // A retired log may already be absent from the active stream list.
         if (!p.session && named(item.event.session_id)) bindSession(store, p, item.event.session_id);
+        if (!p.session && readerless(item.source_id, item.event, p) && named(item.source_id[1]))
+          bindSession(store, p, item.source_id[1]);
         p.position++;
         if (store.remember(log_id, p.position, item.source_id, item.event))
-          apply(store, p, item.source_id, item.event, waiting, page.gap_from_byte);
+          apply(store, p, item.source_id, item.event, waiting, page.gap_from_byte, identify);
       }
       // The sampled status belongs to the tail, not to an earlier page.
       // Only a turn.ended record can settle an isolated input. Repeated
@@ -332,13 +384,15 @@ export function commitPage(
           if (pause === 'waiting_for_idle') p.awaitingIdle = true;
           else if (!pause) delete p.awaitingIdle;
         }
-        const before = streamFault(p.streamPause);
-        const after = streamFault(pause);
+        const before = streamFault(p);
+        delete p.unverified;
+        p.recovery = recovery;
+        p.streamPause = pause;
+        const after = streamFault(p);
         if (before !== after) {
           if (after) store.append(p, { type: 'journal', status: 'paused', reason: after });
           else if (before) store.append(p, { type: 'journal', status: 'resumed', reason: before });
         }
-        p.streamPause = pause;
       }
       store.save(p);
     });

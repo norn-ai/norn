@@ -46,10 +46,17 @@ export type Registration = {
   repliesIncomplete?: true;
   // A lost launch response can precede the first snapshot containing the terminal.
   launchUntil?: number;
+  // No matching terminal appeared during the bounded cleanup period.
+  cleanupAbandonedAt?: number;
   ending?: number;
   // Keep observing the sampled pause even while the source cannot advance.
   // A local verification failure (paused) instead requires an explicit retry.
   streamPause?: string;
+  recovery?: string;
+  unverified?: boolean;
+  // Save the exact outer request ID before typing. An uncertain reply can
+  // still be attributed by the durable native boundary after a restart.
+  pending?: { input: string; request: string; digest: string }[];
   // Only a clean, live last page can release the takeover input guard.
   awaitingIdle?: boolean;
   failure?: string;
@@ -65,8 +72,8 @@ export type Registration = {
   paused?: string;
   // A system turn can reach the reader after a new prompt has already been
   // accepted locally. Keep the prompt's delivery separate until its own turn.
-  continuation?: { id: string; parent: string; joined: string[]; observed: number };
-  turn?: { id?: string; input?: string; joined: string[]; deferred?: boolean };
+  continuation?: { id: string; parent: string; joined: string[] };
+  turn?: { id?: string; input?: string; joined: string[] };
   requests: string[];
 };
 
@@ -206,6 +213,8 @@ export class RuntimeStore {
       const stream = owner?.stream;
       if (typeof stream !== 'string' || !stream) throw Error('invalid runtime.db');
       this.stream = stream;
+      db.exec(`create table if not exists native_inputs(
+        process text, native text, primary key(process,native))`);
       db.exec("update deliveries set status='unknown' where status='sending'");
     } catch (error) {
       db.close();
