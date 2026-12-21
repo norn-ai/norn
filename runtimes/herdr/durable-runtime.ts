@@ -410,14 +410,13 @@ export class DurableRuntime implements AgentRuntime {
       }),
     );
     if (isRecord(info) && isRecord(info.journal)) {
-      const { transfer, handoff_error } = info.journal;
+      const { transfer } = info.journal;
       this.#transferring =
-        handoff_error != null ||
-        (transfer != null &&
-          transfer !== 'verified' &&
-          transfer !== 'recovered' &&
-          transfer !== 'handoff_interrupted' &&
-          transfer !== 'release_unconfirmed');
+        transfer != null &&
+        transfer !== 'verified' &&
+        transfer !== 'recovered' &&
+        transfer !== 'handoff_interrupted' &&
+        transfer !== 'release_unconfirmed';
       if (this.#transferring) {
         this.#lostConnection();
         throw unreachable('journal handoff');

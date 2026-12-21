@@ -2574,7 +2574,18 @@ for (const problem of ['journal_missing', 'journal_invalid', 'journal_changed', 
     assert.equal(f.runtime.store.get('operation', 'op')?.paused, 'journal_changed');
   });
 }
-for (const key of ['transfer', 'handoff_error']) {
+test('historical handoff_error allows reads, admission and snapshots after recovery', async (t) => {
+  const f = await setup(t);
+  await f.runtime.start(f.spec, 'op');
+  Object.assign(f.state.info.journal, { transfer: 'verified', error: null, handoff_error: 'barrier_timeout' });
+  f.state.pages.set(log, [reply(1)]);
+  await f.restart();
+  assert.equal(f.state.acks.get(log), 1);
+  await f.runtime.start(f.spec, 'second');
+  await f.runtime.processes();
+  assert.equal(f.state.agents.length, 2);
+});
+for (const key of ['transfer']) {
   test('transient handoff ' + key + ' blocks new work and retries recovery', async (t) => {
     const f = await setup(t);
     await f.runtime.start(f.spec, 'op');

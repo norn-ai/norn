@@ -330,7 +330,12 @@ const checks = [
     'single request journal error',
   ],
   [runtime, "'journal_missing', ", '', 'lost journal identity journal_missing'],
-  [runtime, 'handoff_error != null ||', '', 'transient handoff handoff_error'],
+  [
+    runtime,
+    'const { transfer } = info.journal;',
+    'const transfer = info.journal.handoff_error ?? info.journal.transfer;',
+    'historical handoff_error',
+  ],
   [runtime, 'transfer != null &&', 'false &&', 'transient handoff transfer'],
   [runtime, 'pending.length >= 64 ||', '', 'delivery count and byte budgets'],
   [runtime, ' > 256 * 1024', ' > 1024 * 1024', 'delivery count and byte budgets'],
