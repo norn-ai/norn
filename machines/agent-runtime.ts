@@ -97,7 +97,7 @@ export type ProcessInfo = {
   labels: string[];
   hidden: boolean;
   resume?: string;
-} & ({ attached: true; process: ProcessId } | { attached: false; ref: AgentRef });
+} & ({ attached: true; process: ProcessId } | { attached: false; instance?: string; ref: AgentRef });
 
 // A journal event carries three Unix times in milliseconds. sourceAt is when the agent says the event happened,
 // observedAt is when the reader saw it and committedAt is when the journal committed it. A missing measurement is

@@ -34,10 +34,17 @@ type Options = Scope & {
 type Agent = HerdrAgent & { terminal_id: string; title?: string };
 type Snapshot = Omit<HerdrSnapshot, 'agents'> & { agents: Agent[] };
 // A selector binds an unclaimed pane to the instance shown by the picker.
-const selector = (a: Agent) =>
+const instance = (a: Agent) =>
   createHash('sha256')
-    .update(JSON.stringify([a.pane_id, a.terminal_id, a.agent, a.agent_session?.value, a.reply_seq ?? 0]))
+    .update(JSON.stringify([a.terminal_id, a.agent, a.agent_session?.value]))
     .digest('base64url');
+const selector = (a: Agent) => instance(a) + ':' + (a.reply_seq ?? 0);
+function boundary(ref: string, a: Agent) {
+  const [key, cursor, ...rest] = ref.split(':');
+  if (rest.length || key !== instance(a) || !/^([1-9]\d*|0)$/.test(cursor) || !Number.isSafeInteger(Number(cursor)))
+    return;
+  return Number(cursor);
+}
 const failure = (code: RuntimeErrorCode, message: string) => Object.assign(Error(message), { code });
 const unreachable = (message: string) => failure('runtime_unreachable', message);
 const same = (p: Registration, a: Agent) =>
@@ -632,14 +639,14 @@ export class DurableRuntime implements AgentRuntime {
       const health = await this.#info(true);
       const { report } = health;
       const agents = (await this.#snapshot()).agents;
-      const manual = typeof target === 'string' ? agents.find((a) => selector(a) === target) : undefined;
+      const manual = typeof target === 'string' ? agents.find((a) => boundary(target, a) !== undefined) : undefined;
       if (
         typeof target === 'string' &&
         (!manual ||
           manual.remote_answers ||
           this.store.records().some((p) => p.ref === manual.pane_id && p.state !== 'exited'))
       )
-        throw failure('start_failed', 'agent unavailable');
+        throw failure('start_failed', 'Agent 已更换或已被接管');
       const kind = (typeof target === 'string' ? manual?.agent : target.kind) as Kind;
       if (
         !agentKinds.includes(kind) ||
@@ -686,7 +693,7 @@ export class DurableRuntime implements AgentRuntime {
             kind,
             dir: p.cwd,
             model: target.model,
-            permissionMode: target.permissionMode,
+            permissionMode: kind === 'claude' ? target.permissionMode : undefined,
             allowedCommands: target.allowedCommands,
             prompt: target.instructions,
             resume,
@@ -792,7 +799,23 @@ export class DurableRuntime implements AgentRuntime {
       if (!current) {
         p.ending = Date.now();
       } else if (!current.remote_answers) throw Error('claim lost');
-      if (current && !p.name && selector(current) !== p.selector) throw Error('preview changed');
+      // The picker remembers a reply cursor independently of the terminal identity.
+      // Include the retained interval in the same transaction as the takeover.
+      const missed: { text: string; truncated?: true }[] = [];
+      if (!p.name) {
+        const after = current && boundary(p.selector!, current);
+        if (!current || after === undefined) throw Error('Agent 已更换');
+        const through = current.reply_seq ?? 0;
+        if (through > after) {
+          const { agent, replies } = await this.#call('agent.replies', { target: p.terminal, after_seq: after });
+          if (!isRecord(agent) || agent.terminal_id !== p.terminal || !same(p, agent as Agent))
+            throw Error('Agent 已更换');
+          if (!Array.isArray(replies)) throw unreachable('agent.replies');
+          for (const r of replies)
+            if (r.seq > after && r.seq <= through)
+              missed.push({ text: r.text, ...(r.truncated && { truncated: true as const }) });
+        }
+      }
       const pending = current?.request_ids?.length ? await this.#requests(p) : [];
       this.store.tx(() => {
         p.state = 'live';
@@ -803,6 +826,7 @@ export class DurableRuntime implements AgentRuntime {
           p.turn = { joined: [] };
           this.store.append(p, { type: 'turn.started' });
         }
+        for (const reply of missed) this.store.append(p, { type: 'reply', ...reply });
         for (const r of pending) opened(this.store, p, r);
         this.store.save(p);
       });
@@ -810,6 +834,7 @@ export class DurableRuntime implements AgentRuntime {
       this.#wake();
     } catch (e) {
       if (transient(e) || this.store.failed) throw e;
+      if (e.message === 'Agent 已更换') p.failure = e.message;
       if (e.refusal === 'history_conflict' || e.refusal === 'session_required') p.failure = e.refusal;
       if (e.code === 'process_not_found' || (!p.name && p.state !== 'claimed')) {
         p.state = 'failed';
@@ -965,10 +990,20 @@ export class DurableRuntime implements AgentRuntime {
   }
   answer(process: string, id: string, answer: Answer) {
     return this.#run(async () => {
+      if (
+        !isRecord(answer) ||
+        ('answers' in answer
+          ? 'decision' in answer ||
+            !isRecord(answer.answers) ||
+            !Object.values(answer.answers).every((v) => Array.isArray(v) && v.every((x) => typeof x === 'string'))
+          : !['allow', 'allow_always', 'deny'].includes(answer.decision) ||
+            (answer.message !== undefined && typeof answer.message !== 'string'))
+      )
+        throw failure('invalid_params', 'invalid answer');
       const p = this.#record(process);
       if (!(await this.#current(p)) || !p.requests.includes(id) || !(await this.#requests(p)).some((r) => r.id === id))
         throw failure('request_not_found', 'request no longer pending');
-      await this.#control(p, 'agent.answer', { target: p.ref, request_id: Number(id), ...answer });
+      await this.#control(p, 'agent.answer', { ...answer, target: p.ref, request_id: Number(id) });
       this.store.tx(() => {
         withdraw(this.store, p, id, 'answered');
         this.store.save(p);
@@ -1020,9 +1055,10 @@ export class DurableRuntime implements AgentRuntime {
   }
   async latestReply(ref: string) {
     return this.#run(async () => {
-      const a = (await this.#snapshot()).agents.find((a) => selector(a) === ref);
+      const a = (await this.#snapshot()).agents.find((a) => boundary(ref, a) !== undefined);
       if (!a || a.remote_answers) throw failure('invalid_params', 'Agent 已更换');
-      return a.reply_seq ? (this.#options.preview?.(a.pane_id, a.reply_seq) ?? null) : null;
+      const seq = boundary(ref, a)!;
+      return seq ? (this.#options.preview?.(a.terminal_id, seq) ?? null) : null;
     });
   }
   processes(): Promise<ProcessInfo[]> {
@@ -1046,7 +1082,9 @@ export class DurableRuntime implements AgentRuntime {
         hidden: !!a.hidden || (!p && (a.claimed || records.some((x) => x.ref === a.ref))),
         resume: a.session,
       };
-      return p ? { ...common, attached: true, process: p.process } : { ...common, attached: false, ref: selector(raw) };
+      return p
+        ? { ...common, attached: true, process: p.process }
+        : { ...common, attached: false, instance: instance(raw), ref: selector(raw) };
     });
   }
   async *events(after?: string, { signal }: { signal?: AbortSignal } = {}) {

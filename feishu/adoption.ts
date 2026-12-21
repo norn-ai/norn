@@ -33,19 +33,19 @@ export function nameOf(agents: ProcessInfo[], x: ProcessInfo) {
 const summary = (m: Machine, x: Offered, name: string) =>
   [m.name, name, kind(x), statuses[x.status] || x.status].join(' · ');
 // What an option of the picker carries: the agent of machine m as the picker saw it, by its reference. stillChosen tells whether agent x
-// of a newer list with that reference is still that agent: the same kind, and the same name and session where the picker saw them.
-export type Choice = { machine: string; agent: string; kind: string; name?: string; session?: string };
+// of a newer list with that reference is still that agent: the same kind, and the same terminal instance and session where the picker saw them.
+export type Choice = { machine: string; agent: string; kind: string; instance?: string; session?: string };
 const choiceOf = (m: Machine, x: Offered): Choice => ({
   machine: m.id,
   agent: x.ref,
   kind: x.kind,
-  ...(x.title && { name: x.title }),
+  ...(x.instance && { instance: x.instance }),
   ...(x.resume && { session: x.resume }),
 });
 export const stillChosen = (v: Choice, x: ProcessInfo): x is Offered =>
   !x.attached &&
   x.kind === v.kind &&
-  (v.name == null || x.title === v.name) &&
+  (v.instance ? x.instance === v.instance : x.ref === v.agent) &&
   (v.session == null || x.resume === v.session);
 // The choice that a submission of the picker carries in form (see choiceOf), or null when it chose none. A picker drawn before the
 // runtime interface named the agent by its pane, which is no choice now: its submission draws the picker again.

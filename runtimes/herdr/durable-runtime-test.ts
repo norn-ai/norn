@@ -771,7 +771,7 @@ test('caller rejects reused, ambiguous, unconfirmed and unavailable panes withou
   await assert.rejects(f.runtime.caller(env), /认领冲突/);
   a.remote_answers = false;
   a.terminal_id = 'successor';
-  await assert.rejects(f.runtime.attach(ref, 'stale'), /unavailable/);
+  await assert.rejects(f.runtime.attach(ref, 'stale'), /已更换/);
   const next = await select(f.runtime, a.pane_id);
   f.state.after = (m) => (m === 'pane.set_remote_answers' ? null : undefined);
   await assert.rejects(f.runtime.attach(next, 'takeover'));
@@ -2158,4 +2158,73 @@ test('oversized tool call alone cannot block an unrelated reply', async (t) => {
   assert.ok(e.call.length > 0 && call.startsWith(e.call));
   assert.equal(e.name, 'CommandExecution');
   assert.equal(rows.at(-1)?.type, 'reply');
+});
+
+test('takeover preserves all replies after the picker boundary despite a changing title and sequence', async (t) => {
+  const f = await setup(t);
+  const a = { ...agent(1), title: 'ttl 5', reply_seq: 1 };
+  f.state.agents.push(a);
+  const ref = await select(f.runtime, a.pane_id);
+  a.title = 'ttl 4';
+  a.reply_seq = 2;
+  f.state.after = (m) => {
+    if (m === 'pane.set_remote_answers') a.reply_seq = 3;
+  };
+  f.state.before = (m, p) => {
+    if (m === 'agent.replies')
+      return {
+        result: {
+          type: 'agent_replies',
+          agent: a,
+          replies: [1, 2, 3]
+            .filter((seq) => seq > p.after_seq && seq <= a.reply_seq)
+            .map((seq) => ({ seq, text: 'reply ' + seq, truncated: false })),
+        },
+      };
+  };
+  const proc = await f.runtime.attach(ref, 'adopt');
+  assert.deepEqual(await f.runtime.attach(ref, 'adopt'), proc);
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((e) => e.type === 'reply')
+      .map((e) => e.text),
+    ['reply 2', 'reply 3'],
+  );
+});
+test('takeover refuses an instance replaced after preview, including after claim', async (t) => {
+  const f = await setup(t),
+    a = agent(1);
+  f.state.agents.push(a);
+  const ref = await select(f.runtime, a.pane_id);
+  f.state.after = (m) => {
+    if (m === 'agent.events.open') a.terminal_id = 'successor';
+  };
+  await assert.rejects(f.runtime.attach(ref, 'op'), /已更换/);
+  assert.equal(f.api.requests.filter((r) => r.method === 'agent.control').length, 1);
+});
+test('launch maps StartSpec by kind and invalid answers never reach control', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start(
+    { ...f.spec, group: 'team', permissionMode: 'dontAsk', model: 'gpt-5' },
+    'one',
+  );
+  await f.runtime.start({ ...f.spec, kind: 'claude', permissionMode: 'dontAsk' }, 'two');
+  const [first, second] = f.api.requests
+    .filter((r) => r.method === 'agent.start_in_new_workspace')
+    .map((r) => r.params);
+  assert.equal(first.label, 'team · example');
+  assert.ok(first.args.includes('gpt-5'));
+  assert.ok(!first.args.includes('dontAsk'));
+  assert.ok(second.args.includes('dontAsk'));
+  f.state.requests.push({ kind: 'permission', id: 4, tool_name: 'Run', input_preview: '', decisions: ['allow'] });
+  f.state.pages.set(log, [hook(1, 'request_open')]);
+  await f.runtime.collect();
+  for (const answer of [{ decision: 'maybe' }, { answers: { x: 2 } }, { decision: 'allow', message: 4 }]) {
+    await assert.rejects(f.runtime.answer(process, '4', answer as any), { code: 'invalid_params' });
+  }
+  assert.equal(
+    f.api.requests.some((r) => r.params.operation === 'agent.answer'),
+    false,
+  );
 });

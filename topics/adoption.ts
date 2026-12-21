@@ -120,10 +120,10 @@ export class Adoption {
       ...(x.resume && { conversation: x.resume }),
       adopted: { ...(picker && { picker }), kind: x.kind },
     });
-    await this.#topics.readSession(t, session);
     this.#store.log('话题接管', `${binding}：已接管 ${m.name} 上的 ${name}${earlier ? '，延续此前话题的任务' : ''}`);
     await this.#topics.notify(t, intro(m, x, name, lastReply));
     if (lastReply) await this.#relay(t, lastReply.text);
+    await this.#topics.readSession(t, session);
   }
 
   // Posts reply text of the agent of topic t in its thread, as a reply of the agent (see TopicEvents). Never rejects.
@@ -248,14 +248,22 @@ export class Adoption {
       const m = this.#store.data.machines.find((x) => x.id === v.machine);
       if (!m?.enabled) return await this.#redraw(a, t, '所选的机器已断开，请重新选择');
       const agents = await this.#deps.agents.list(m);
-      const x = agents.find((y) => (y.attached ? y.displayRef : y.ref) === v.agent);
+      const x = agents.find((y) =>
+        !y.attached && v.instance ? y.instance === v.instance : (y.attached ? y.displayRef : y.ref) === v.agent,
+      );
       if (x?.attached) return await this.#redraw(a, t, '所选的 Agent 已被其他话题接管，请重新选择');
       if (!x || !stillChosen(v, x)) return await this.#redraw(a, t, '所选的 Agent 已退出或已被替换，请重新选择');
       if (this.#held(m.id, x.ref)) return await this.#redraw(a, t, '所选的 Agent 已被其他话题接管，请重新选择');
       const called = nameOf(this.#adoptable(m, agents), x);
       hold = m.id + ' ' + x.ref;
       this.#claims.add(hold);
-      await this.#link(a, t, m, x, { name: called, title: '接管 · ' + called, picker: t.adopted!.picker });
+      await this.#link(
+        a,
+        t,
+        m,
+        { ...x, ref: v.agent },
+        { name: called, title: '接管 · ' + called, picker: t.adopted!.picker },
+      );
       try {
         await this.#deps.updateCard(a, t.adopted!.picker!, adoptedPicker(m, x, called, operator.openId));
       } catch (e) {
@@ -263,7 +271,12 @@ export class Adoption {
       }
     } catch (e) {
       this.#store.log('话题接管', `${name}：接管失败，${brief(e)}`, 'error');
-      if (t.state === 'choosing') await this.#redraw(a, t, '接管失败，请稍后重试');
+      if (t.state === 'choosing')
+        await this.#redraw(
+          a,
+          t,
+          e.message.includes('已更换') ? '所选的 Agent 已退出或已被替换，请重新选择' : '接管失败，请稍后重试',
+        );
     } finally {
       if (hold) this.#claims.delete(hold);
     }

@@ -30,7 +30,7 @@ import {
 const callsOn = (f: { rt: FakeRuntimes }) => f.rt.calls.map((c, i) => [f.rt.machines[i], ...c]);
 const preUpgradeEndedNotice = notice('该话题所在的 Agent 会话已退出，请发起新话题'),
   adoptedGone = notice('被接管的 Agent 已退出、已被替换或所在的终端已关闭，话题已结束接管');
-const claudeChoice = { machine: 'm', agent: 'w2:p1', kind: 'claude', name: 'review', session: 's-claude' },
+const claudeChoice = { machine: 'm', agent: 'w2:p1', kind: 'claude', session: 's-claude' },
   codexChoice = { machine: 'm', agent: 'w2:p2', kind: 'codex' };
 // The picker: a form whose dropdown offers an option per agent and whose 接管 button submits the chosen one; machines that cannot be reached
 // follow it. Each option carries what the agent is checked against when it is chosen.
@@ -984,6 +984,18 @@ test('an agent session whose earlier task has ended, that no earlier topic adopt
     assert.ok(f.store.links.idFor(codex!.id));
     const again = await readopt(f, 'om_cmd5', 'om_cmd6', codexChoice);
     assert.notEqual(f.store.links.idFor(again!.id), f.store.links.idFor(codex!.id));
+  } finally {
+    f.close();
+  }
+});
+
+test('the picker accepts a title countdown on the same instance', async () => {
+  const f = await adopting();
+  try {
+    const a = f.rt.agents.find((x) => x.ref === 'w2:p1')!;
+    a.name = 'review ttl 9';
+    const t = await adoptTopic(f, 'om_cmd', claudeChoice);
+    assert.equal(t!.state, 'open');
   } finally {
     f.close();
   }
