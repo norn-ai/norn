@@ -1,0 +1,193 @@
+import { isRecord } from '../../store/core.ts';
+import type { AgentRequest, RuntimeEventBody, SourceId, ToolEvent } from '../../machines/agent-runtime.ts';
+import type { Registration, RuntimeStore } from './runtime-store.ts';
+
+const seq = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+const named = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
+const key = (v: unknown): v is SourceId =>
+  Array.isArray(v) && v.length > 0 && v.every((x) => x === null || seq(x) || named(x));
+function requireFact(ok: unknown, reason = 'invalid_event'): asserts ok {
+  if (!ok) throw Error(reason);
+}
+export function withdraw(
+  store: RuntimeStore,
+  p: Registration,
+  id: string,
+  how: 'answered' | 'withdrawn' = 'withdrawn',
+) {
+  if (!p.requests.includes(id)) return;
+  p.requests = p.requests.filter((v) => v !== id);
+  store.append(p, { type: 'request.closed', request: id, how });
+}
+export function opened(store: RuntimeStore, p: Registration, r: AgentRequest) {
+  if (p.requests.includes(r.id)) return;
+  p.requests.push(r.id);
+  store.append(p, { type: 'request.opened', request: r });
+}
+export function exit(store: RuntimeStore, p: Registration, reason?: string) {
+  for (const id of p.requests) withdraw(store, p, id);
+  p.state = 'exited';
+  delete p.turn;
+  store.append(p, { type: 'exited', reason });
+}
+
+function apply(
+  store: RuntimeStore,
+  p: Registration,
+  id: SourceId,
+  e: Record<string, unknown>,
+  waiting: AgentRequest[],
+) {
+  requireFact(p.state === 'live' && e.session_id === p.session);
+  if (e.type === 'exited') {
+    requireFact(e.drain_complete === true && e.gap_from_byte == null, 'journal_gap');
+    exit(store, p, p.cleanup);
+    return;
+  }
+  const turnId = e.turn_id;
+  requireFact(named(turnId));
+  const hook = e.type === 'integration';
+  if (hook) {
+    requireFact(id[0] === 'hook' && id[1] === p.session && id[2] === turnId && id[3] === e.id && id[4] === e.action);
+    if (e.action === 'request_open' || e.action === 'request_withdraw') {
+      requireFact(seq(e.request_id));
+      const request = String(e.request_id);
+      const detail = waiting.find((r) => r.id === request);
+      if (e.action === 'request_open' && detail) opened(store, p, detail);
+      else withdraw(store, p, request);
+      return;
+    }
+    // A hook can supply evidence but can never settle a turn or supply reply text.
+    if (e.action === 'completed' || e.action === 'cancelled') return;
+    requireFact(['tool_start', 'tool_success', 'tool_failure'].includes(String(e.action)));
+  } else {
+    requireFact(id.length === 7 && id[0] === 'file' && id[1] === p.kind && id[2] === p.session && id[3] === e.type);
+    requireFact(e.source === p.kind || (e.type === 'stuck' && e.source === 'terminal'));
+    requireFact(id[4] === (p.kind === 'codex' ? turnId : null));
+  }
+  const late = e.type === 'tool' && e.inputs === null;
+  if (!late) {
+    if (!p.turn) {
+      p.turn = { joined: [] };
+      store.append(p, { type: 'turn.started', turnId });
+    }
+    requireFact(!p.turn.id || p.turn.id === turnId, 'turn_mismatch');
+    p.turn.id = turnId;
+  }
+  const turn = late ? undefined : p.turn;
+  const deliveries = turn ? [...(turn.input === undefined ? [] : [turn.input]), ...turn.joined] : [];
+  const emit = (body: RuntimeEventBody) => store.append(p, { ...body, turnId, deliveries });
+  if (e.type === 'reply') {
+    requireFact(
+      named(e.id) &&
+        id[5] === e.id &&
+        id[6] === (e.apiBlockIndex ?? null) &&
+        named(e.text) &&
+        (e.phase === 'progress' || e.phase === 'final'),
+    );
+    emit({
+      type: 'reply',
+      text: e.text,
+      sourceId: id,
+      phase: e.phase,
+      ...(e.truncated === true && { truncated: true }),
+      sourceTruncated: e.source_truncated === true,
+      displayTruncated: e.display_truncated === true,
+      ...(seq(e.source_at_ms) && { sourceAt: e.source_at_ms }),
+      ...(seq(e.observed_at_ms) && { observedAt: e.observed_at_ms }),
+      ...(seq(e.committed_at_ms) && { committedAt: e.committed_at_ms }),
+    });
+  } else if (e.type === 'tool' || hook) {
+    const phase = hook ? (e.action === 'tool_start' ? 'start' : 'end') : e.phase;
+    const result = hook
+      ? e.action === 'tool_failure'
+        ? 'failed'
+        : e.action === 'tool_success'
+          ? 'success'
+          : 'unknown'
+      : e.result;
+    requireFact(named(e.id) && (phase === 'start' || phase === 'end') && (hook || (named(e.name) && id[5] === e.id)));
+    requireFact(result === undefined || ['success', 'failed', 'cancelled', 'unknown'].includes(String(result)));
+    emit({
+      type: 'tool',
+      call: e.id,
+      name: hook ? '' : String(e.name),
+      evidence: hook ? 'hook' : p.kind,
+      phase,
+      result: (result ?? 'unknown') as ToolEvent['result'],
+      ...(result === 'failed' && { failed: true }),
+      ...(seq(e.started_at_ms) && { startedAt: e.started_at_ms }),
+      ...(seq(e.ended_at_ms) && { endedAt: e.ended_at_ms }),
+    });
+  } else if (e.type === 'stuck') {
+    if (!p.requests.length) emit({ type: 'stuck' });
+  } else {
+    requireFact(
+      e.type === 'turn.ended' &&
+        named(e.evidence) &&
+        (e.reason === 'completed' || e.reason === 'cancelled') &&
+        (e.final === null || key(e.final)),
+    );
+    if (e.final !== null)
+      requireFact(
+        e.final[3] === 'reply' &&
+          e.reason === 'completed' &&
+          store.db
+            .prepare('select 1 from sources where log=? and identity=? and turn=?')
+            .get(p.log!, JSON.stringify(e.final), turnId),
+        'unknown_final',
+      );
+    for (const request of p.requests) withdraw(store, p, request);
+    emit({
+      type: 'turn.ended',
+      reason: e.reason,
+      evidence: e.evidence,
+      final: e.final,
+      input: turn?.input,
+      ...(turn?.joined.length && { joined: turn.joined }),
+    });
+    delete p.turn;
+  }
+}
+
+export function commitPage(
+  store: RuntimeStore,
+  p: Registration,
+  page: Record<string, unknown>,
+  waiting: AgentRequest[],
+) {
+  const { log_id, after_seq, through, last_seq, events, ack, floor } = page;
+  requireFact(log_id === p.log && named(log_id), 'log_identity');
+  requireFact(
+    seq(floor) &&
+      seq(ack) &&
+      floor <= ack &&
+      ack <= p.position &&
+      ack >= p.ack &&
+      after_seq === p.position &&
+      seq(through) &&
+      seq(last_seq) &&
+      through <= last_seq &&
+      Array.isArray(events) &&
+      through === p.position + events.length &&
+      (events.length || through === last_seq),
+    'journal_gap',
+  );
+  requireFact(
+    page.gap_from_byte == null &&
+      (!page.paused || page.paused === 'awaiting_records' || page.paused === 'awaiting_metadata'),
+    'journal_gap',
+  );
+  if (events.length)
+    store.tx(() => {
+      for (const item of events) {
+        requireFact(isRecord(item) && item.seq === p.position + 1, 'journal_gap');
+        requireFact(key(item.source_id) && isRecord(item.event));
+        p.position++;
+        if (store.remember(log_id, p.position, item.source_id, item.event))
+          apply(store, p, item.source_id, item.event, waiting);
+      }
+      store.save(p);
+    });
+  return through < last_seq;
+}

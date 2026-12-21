@@ -30,7 +30,7 @@ const pending = (paused: unknown) => paused === 'checking' || paused === 'awaiti
 
 // Only the service behind this session can say which integrations are loaded.
 // Empty answerable lists and missing tool start times are legitimate for some CLIs.
-function integrationStatus(info: Record<string, unknown>, kind: Kind) {
+function integrationStatus(info: Record<string, unknown>, kind: Kind, perStream: boolean) {
   const integrations = info.integrations;
   const item = isRecord(integrations) ? integrations[kind] : undefined;
   if (!isRecord(item)) return { missing: ['integration'], progressOnly: false };
@@ -56,7 +56,10 @@ function integrationStatus(info: Record<string, unknown>, kind: Kind) {
   if (!Array.isArray(item.failures)) missing.push('failures');
   else
     for (const failure of item.failures) {
-      if (!isRecord(failure) || !named(failure.terminal_id) || !named(failure.reason)) missing.push('failures');
+      if (isRecord(failure) && named(failure.log_id) && named(failure.reason)) {
+        // A running adapter checks journal faults against its own log IDs.
+        if (!perStream) missing.push(failure.reason);
+      } else if (!isRecord(failure) || !named(failure.terminal_id) || !named(failure.reason)) missing.push('failures');
       else if (Array.isArray(info.registered) && info.registered.includes(failure.terminal_id))
         missing.push(failure.reason);
     }
@@ -68,7 +71,7 @@ function integrationStatus(info: Record<string, unknown>, kind: Kind) {
   return { missing: [...new Set(missing)], progressOnly };
 }
 
-export function assess(machine: string, session: string, info: unknown) {
+export function assess(machine: string, session: string, info: unknown, perStream = false) {
   const data = isRecord(info) ? info : {};
   const missing: string[] = [];
   if (data.generation !== 2) missing.push('generation');
@@ -103,7 +106,7 @@ export function assess(machine: string, session: string, info: unknown) {
   const kinds = {} as Record<Kind, string[]>;
   const progressOnly: Kind[] = [];
   for (const kind of agentKinds) {
-    const integration = integrationStatus(data, kind);
+    const integration = integrationStatus(data, kind, perStream);
     kinds[kind] = integration.missing;
     if (integration.progressOnly && !integration.missing.length) progressOnly.push(kind);
   }

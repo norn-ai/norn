@@ -78,6 +78,19 @@ export type ToolEvent = {
   evidence?: string;
 };
 
+// Source identities are opaque structured keys. final references one reply without repeating its text.
+export type SourceId = readonly (string | number | null)[];
+export type ProcessInfo = {
+  displayRef: string;
+  kind?: string;
+  title?: string;
+  cwd?: string;
+  status: string;
+  labels: string[];
+  hidden: boolean;
+  resume?: string;
+} & ({ attached: true; process: ProcessId } | { attached: false; ref: AgentRef });
+
 // What happens to a process, in the order it happens:
 // - started: the process is ready for inputs; resume is the conversation it went on with, when it resumed one.
 // - resume: the id of the agent's conversation, which a later start passes back to go on with it. The runtime reports it when it learns of
@@ -93,19 +106,6 @@ export type ToolEvent = {
 // - stuck: the agent waits on a confirmation in its terminal that no request stands for, such as the trust of a directory. The runtime
 //   confirmed it; it is not a flicker of the state.
 // - exited: the process ended: closed by norn, let go of (detached), or gone.
-// Source identities are opaque structured keys. final references one reply without repeating its text.
-export type SourceId = readonly (string | number | null)[];
-export type ProcessInfo = {
-  displayRef: string;
-  kind?: string;
-  title?: string;
-  cwd?: string;
-  status: string;
-  labels: string[];
-  hidden: boolean;
-  resume?: string;
-} & ({ attached: true; process: ProcessId } | { attached: false; ref: AgentRef });
-
 export type RuntimeEventBody = { turnId?: string; deliveries?: string[] } & (
   | { type: 'started'; operationId?: string; kind: string; cwd: string; resume?: string }
   | { type: 'resume'; resume: string }
@@ -157,6 +157,7 @@ export const runtimeErrorCodes = [
 export type RuntimeErrorCode = (typeof runtimeErrorCodes)[number];
 
 export type AgentRuntime = {
+  // Durable implementations return the original result for repeated start or attach operation IDs.
   // Starts an agent and resolves once it is ready for inputs. A start that fails leaves no process and no agent behind.
   start(spec: StartSpec, operationId?: string): Promise<{ process: ProcessId }>;
   // Gives the agent an input when it is free for it; a busy or waiting agent does not get it, and the caller decides whether to try again.
@@ -177,7 +178,7 @@ export type AgentRuntime = {
   // is: its earlier replies and tool calls are not reported, the requests that it waits on are, and a turn under way is reported as one
   // typed in the terminal. Resolves to its new process. An agent that cannot be taken over rejects with start_failed, and is left as it was.
   attach(ref: AgentRef, operationId?: string): Promise<{ process: ProcessId }>;
-  // Repeating start or attach with the same operation ID returns the original result.
+  // A display snapshot includes agents that can be attached by reference.
   processes?(): Promise<ProcessInfo[]>;
   // Ends the agent; the process exits.
   close(process: ProcessId): Promise<void>;

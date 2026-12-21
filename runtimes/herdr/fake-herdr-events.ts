@@ -76,7 +76,7 @@ export function fact(seq: number, event: Record<string, unknown>, session = 'ses
   return {
     seq,
     source_id: ['file', 'codex', session, event.type, 'turn', event.id ?? null, null],
-    event: { source: 'codex', turn_id: 'turn', inputs: ['native'], ...event },
+    event: { session_id: session, source: 'codex', turn_id: 'turn', inputs: ['native'], ...event },
   };
 }
 export const reply = (seq: number, id = 'message') =>
@@ -98,7 +98,9 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
     after: (_method: string, _result: Json): Json => undefined,
   };
   function answer(method: string, p: Json) {
-    const a = state.agents.find((a) => a.pane_id === (p.pane_id ?? p.target));
+    const a = state.agents.find(
+      (a) => a.name === p.target || a.pane_id === (p.pane_id ?? p.target) || a.terminal_id === p.target,
+    );
     const stream = (stream: object) => ({ result: { type: 'agent_events', stream } });
     const log = p.log_id;
     const events = state.pages.get(log) ?? [];
@@ -185,7 +187,7 @@ export async function journalServer(env: NodeJS.ProcessEnv) {
     answer: ({ method, params }) => {
       const forced = state.before(method, params);
       if (forced !== undefined) return forced;
-      const result = answer(method, params);
+      const result = structuredClone(answer(method, params));
       const changed = state.after(method, result);
       return changed === undefined ? result : changed;
     },
