@@ -352,7 +352,7 @@ const rows = [
   runtime(8, 'changed || through < after', 'through < after', 'takeover reports potentially'),
   runtime(8, 'replies.length >= 8 ||', '', 'takeover reports potentially'),
   [8, sessions, 's.process ?? s.exitedProcess', 's.process', 'lost joined delivery'],
-  [8, sessions, 's.continuing = event.deliveries;', 's.continuing = [];', 'a joined continuation'],
+  [8, sessions, '!deliveries || (i.delivery && deliveries.includes(i.delivery))', 'true', 'only attributed deliveries'],
   [4, sessions, 'if (first && e.notSent)', 'if(e.notSent)', 'lost joined delivery'],
   [4, sessions, 'if (s.journal || s.renew ||', 'if (s.renew ||', 'a paused journal retries'],
   [4, sessions, "s.stuck === 'kind_unavailable' ||\n        !wait", '!wait', 'integration and transport'],

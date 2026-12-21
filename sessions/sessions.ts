@@ -1053,9 +1053,9 @@ export class Sessions {
   }
 
   // Records event of session s, and hands it to the consumers of the inputs that it is an outcome of and to the sessions that subscribed to it.
-  #emit(s: SessionRecord, event: SessionEventBody) {
+  #emit(s: SessionRecord, event: SessionEventBody, deliveries?: string[]) {
     const seq = this.#store.append(s.id, this.#now(), event);
-    this.#handOn(s, event, seq);
+    this.#handOn(s, event, seq, deliveries);
   }
 
   // Hands event, the one with seq seq of session s, to each consumer that the inputs it is an outcome of name, once however many of its
@@ -1063,8 +1063,8 @@ export class Sessions {
   // it in its stream, a session gets it as an input (see handoffText). Every outcome of an input goes this way, so an outcome that the session
   // layer adds reaches the consumers as well. A consumer session that ended gets nothing. (External consumers read the events that they
   // subscribed to from the session's own events, see SessionStore.consumerEvents.)
-  #handOn(s: SessionRecord, event: SessionEventBody, seq: number) {
-    const recipients = this.#consumersOf(s.id, this.#concerned(s, event));
+  #handOn(s: SessionRecord, event: SessionEventBody, seq: number, deliveries?: string[]) {
+    const recipients = this.#consumersOf(s.id, this.#concerned(s, event, deliveries));
     for (const { consumer, types } of this.#store.subscriberSessions(s.id)) {
       if (types.includes(event.type)) addRecipient(recipients, consumer);
     }
@@ -1099,12 +1099,12 @@ export class Sessions {
 
   // The inputs of session s that event is an outcome of: those of the turn under way for a reply, those that it lists for the end of a turn
   // or a failure, and every input without an outcome for what keeps them all waiting; none for the other events.
-  #concerned(s: SessionRecord, event: SessionEventBody): InputRecord[] {
+  #concerned(s: SessionRecord, event: SessionEventBody, deliveries = s.continuing): InputRecord[] {
     switch (event.type) {
       case 'reply':
         return this.#store
           .inputs(s.id, ['current'])
-          .filter((i) => !s.continuing || (i.delivery && s.continuing.includes(i.delivery)));
+          .filter((i) => !deliveries || (i.delivery && deliveries.includes(i.delivery)));
       case 'turn.ended':
       case 'failed':
         return event.inputs.map((id) => this.#store.input(s.id, id)).filter((input) => input !== undefined);
@@ -1255,6 +1255,9 @@ export class Sessions {
           event = { process, at, cursor, type: 'exited' };
           break;
         case 'reply':
+          // The text remains visible to subscribers without linking it to a truncated delivery ID.
+          event = { ...event, deliveries: [] };
+          break;
         case 'stuck':
         case 'journal':
           // These handlers only consume display text or a status, never body identifiers.
@@ -1354,15 +1357,26 @@ export class Sessions {
         break;
       }
       case 'reply':
-        if (s.continuing && event.deliveries) {
-          s.continuing = event.deliveries;
-          for (const d of s.continuing) this.#moveDelivery(s.id, d, ['delivering'], 'current');
+        if (event.deliveries) {
+          if (s.continuing) s.continuing = event.deliveries;
+          for (const d of event.deliveries) this.#moveDelivery(s.id, d, ['delivering'], 'current');
         }
         s.turnReplied = true;
-        if (!s.continuing && s.renew?.handoff && this.#store.input(s.id, s.renew.handoff)?.state === 'current') {
+        const handoff = s.renew?.handoff && this.#store.input(s.id, s.renew.handoff);
+        if (
+          !s.continuing &&
+          s.renew &&
+          handoff &&
+          handoff.state === 'current' &&
+          (!event.deliveries || (handoff.delivery && event.deliveries.includes(handoff.delivery)))
+        ) {
           s.renew.carried = [...(s.renew.carried ?? []), event.text];
         }
-        this.#emit(s, { type: 'reply', text: event.text, ...(event.truncated && { truncated: true as const }) });
+        this.#emit(
+          s,
+          { type: 'reply', text: event.text, ...(event.truncated && { truncated: true as const }) },
+          event.deliveries,
+        );
         break;
       case 'tool': {
         const { process, at, cursor, ...tool } = event;

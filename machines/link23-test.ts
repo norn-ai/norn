@@ -1375,3 +1375,46 @@ for (const renew of [false, true])
     await s.settled();
     assert.deepEqual(r.closes, ['p1']);
   });
+for (const continuation of [false, true])
+  test(
+    'only attributed deliveries receive replies when another input is current continuation=' + continuation,
+    async (t) => {
+      const r = new FakeAgentRuntime(),
+        s = new Sessions({ database: ':memory:', runtime: () => r });
+      t.after(() => s.stop());
+      const { session } = await s.open(spec);
+      const topic: string[] = [],
+        a: string[] = [],
+        b: string[] = [];
+      await s.subscribe(session, { external: 'topic' }, ['reply']);
+      for (const [name, seen] of [
+        ['topic', topic],
+        ['a', a],
+        ['b', b],
+      ] as const)
+        s.consume(name, (e) => {
+          if (e.type === 'reply') seen.push(e.text);
+        });
+      const ids: string[] = [];
+      r.deliver = async (_, input) => {
+        ids.push(input.id);
+        return { delivered: true };
+      };
+      for (const id of ['a', 'b']) {
+        await s.send(session, { id, text: id }, { replyTo: { external: id }, intoRunningTurn: true });
+        await s.settled();
+      }
+      assert.equal(ids.length, 2);
+      const turn = continuation ? { continuesTurnId: 'parent' } : {};
+      r.emit('p1', { type: 'turn.started', ...turn, deliveries: [] });
+      r.emit('p1', { type: 'reply', deliveries: [ids[0]], text: 'truncated', metadataTruncated: true });
+      r.emit('p1', { type: 'reply', deliveries: [], text: 'external' });
+      r.emit('p1', { type: 'reply', deliveries: [ids[1]], text: 'joined' });
+      r.emit('p1', { type: 'turn.ended', ...turn, joined: [ids[1]] });
+      await s.settled();
+      assert.deepEqual(topic, ['truncated', 'external', 'joined']);
+      assert.deepEqual(a, []);
+      assert.deepEqual(b, ['joined']);
+      assert.deepEqual((await s.get(session)).current, ['a']);
+    },
+  );
