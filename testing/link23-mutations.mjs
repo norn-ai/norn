@@ -99,8 +99,8 @@ const rows = [
   [
     4,
     sessions,
-    "'runtime_unreachable', 'kind_unavailable', 'timed_out'",
-    "'runtime_unreachable', 'timed_out'",
+    "'runtime_unreachable', 'kind_unavailable', 'timed_out'].includes(e.code)) {",
+    "'runtime_unreachable', 'timed_out'].includes(e.code)) {",
     'a blocked kind preserves',
   ],
   [
@@ -355,6 +355,13 @@ const rows = [
     "s.turnInterrupted === true || event.reason === 'unconfirmed'",
     "s.turnInterrupted === true || event.reason === 'unconfirmed' || event.reason==='cancelled'",
     'terminal cancellation',
+  ],
+  [
+    8,
+    sessions,
+    "if (['machine_offline', 'runtime_unreachable', 'kind_unavailable', 'timed_out'].includes(e.code)) throw e;",
+    "if(e.code!=='timed_out')throw e;",
+    'a timed out resume',
   ],
 ];
 const root = path.resolve(import.meta.dirname, '..');

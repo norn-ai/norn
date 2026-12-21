@@ -200,7 +200,7 @@ test('a conversation that cannot be resumed gives way to a new one, and the mess
     try {
       f.fake.sessions = ['s-1'];
       f.rt.on.start = () => {
-        throw coded('timed_out', 'timed out waiting for agent startup');
+        throw coded('start_failed', 'resume failed');
       };
       await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
       await f.settle();
@@ -224,7 +224,7 @@ test('a topic that opens again but whose agent cannot go on with its conversatio
       (f) => {
         f.fake.sessions = ['s-1'];
         f.rt.on.start = () => {
-          throw coded('timed_out', 'timed out waiting for agent startup');
+          throw coded('start_failed', 'resume failed');
         };
       },
     ],
@@ -645,6 +645,23 @@ test('/wt is a message like any other: a root message that starts with it is the
     for (const n of sources)
       assert.doesNotMatch(fs.readFileSync(n, 'utf8'), /\/wt\b|slash\.wt|wtRequest|createWorktree|removeWorktree/, n);
     assert.equal(fs.existsSync('worktrees.ts'), false);
+  } finally {
+    f.close();
+  }
+});
+
+test('a topic awaiting a resume result cannot send the message to a fresh conversation', async () => {
+  const f = await endedTopic({ conversation: 's-1' });
+  try {
+    f.fake.sessions = ['s-1'];
+    f.rt.on.start = () => {
+      throw coded('timed_out', 'timed out waiting for agent startup');
+    };
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
+    await f.settle();
+    assert.deepEqual(resumes(f), ['s-1']);
+    assert.deepEqual(promptsOfAgent(f, 'a2'), []);
+    assert.equal(f.replies.length, 1);
   } finally {
     f.close();
   }

@@ -1097,3 +1097,21 @@ test('integration and transport outages do not repeat a persistent kind notice',
   await s.settled();
   assert.equal(r.typed.length, 1);
 });
+
+test('a timed out resume cannot launch a fresh process before cancellation', async (t) => {
+  const r = new FakeAgentRuntime(),
+    s = new Sessions({ database: ':memory:', runtime: () => r });
+  t.after(() => s.stop());
+  const start = r.start.bind(r);
+  r.start = async (params, id) => {
+    const result = await start(params, id);
+    if (params.resume) throw Object.assign(Error('resume timeout'), { code: 'timed_out' });
+    return result;
+  };
+  await assert.rejects(
+    s.open({ ...spec, agent: { ...spec.agent, start: { ...spec.agent.start, resume: 'existing' } } }),
+    /resume timeout/,
+  );
+  assert.equal(r.starts.length, 1);
+  assert.deepEqual(r.closes, ['p1']);
+});
