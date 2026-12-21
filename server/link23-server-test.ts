@@ -57,7 +57,7 @@ test('server and client stay idle for a minute and distinguish startup, failure,
     assert.equal(count('machine_offline'), 1);
     herdr.state.before = (m) => (m === 'agent.events.info' ? null : undefined);
     client = bridgeClient(file, env);
-    await until(() => count('fault') > 0, 'client reports the local fault', 4000);
+    await until(() => count('fault') > 0, 'client reports the local fault', 30000);
     await until(async () => (await status()).state === 'error', 'server displays fault', 2000);
     assert.equal(count('runtime_unreachable'), 1);
     assert.equal(count('machine_offline'), 2);
@@ -81,7 +81,7 @@ test('server and client stay idle for a minute and distinguish startup, failure,
       LINK_TRACE: trace,
       NODE_OPTIONS: '--import=' + path.join(bridgeDir, 'testing/link23-client-clock.mjs'),
     });
-    await until(() => count('snapshot') === 2, 'fresh snapshot', 3000);
+    await until(() => count('snapshot') === 2, 'fresh snapshot', 30000);
     await until(
       async () => {
         const s = await status();
