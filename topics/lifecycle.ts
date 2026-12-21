@@ -85,8 +85,9 @@ export class Lifecycle {
     for (const t of this.#store.data.topics) {
       if (t.going) {
         if (this.#machineOnline(t)) void this.#topics.track(this.cleanUp(t));
-      } else if (t.state === 'starting' && !this.#store.residents.has(t.id) && this.#machineOnline(t)) {
-        this.#ensureStarted(t);
+      } else if (t.state === 'starting' && !this.#store.residents.has(t.id)) {
+        if (!t.routed || this.#machineOnline(t)) this.#ensureStarted(t);
+        else if (t.startWait) await this.#topics.queue(t, () => this.#tellWaiting(t));
       }
     }
   }
@@ -295,6 +296,7 @@ export class Lifecycle {
   // In the queue of topic t, whose start opened session: the topic is open, reads the session, and what waits for the session goes to it
   // (see handOn).
   async #opened(b: Binding, t: Topic, session: string, routed: Routed | undefined) {
+    delete t.startWait;
     this.#topics.update(t, { state: 'open', session, error: '' });
     delete t.endedAt;
     this.#store.save();
@@ -345,18 +347,13 @@ export class Lifecycle {
   // starts it again.
   async #failed(b: Binding, t: Topic, e: Error & { code?: string }) {
     this.#store.log('Agent 会话', `${b.name}：启动失败，${brief(e)}`, 'error');
-    if (offlineCodes.includes(e.code!) && t.machineId) {
-      const told = t.error !== '';
-      this.#topics.update(t, { error: brief(e) });
-      if (!told)
-        await this.#topics.notify(
-          t,
-          e.code === 'runtime_unreachable' || e.code === 'kind_unavailable'
-            ? '运行时暂时不可用，这条消息先留着，恢复后自动交给 Agent，不用重发。'
-            : this.#offlineNotice(t),
-        );
-      return;
+    const runtime = e.code === 'runtime_unreachable' || e.code === 'kind_unavailable';
+    if (offlineCodes.includes(e.code!) && (t.machineId || runtime)) {
+      const startWait = { since: this.#topics.now(), ...t.startWait, runtime };
+      this.#topics.update(t, { error: brief(e), startWait });
+      return this.#tellWaiting(t);
     }
+    delete t.startWait;
     const pending = t.pending ?? [];
     this.#topics.update(t, { state: 'failed', error: brief(e), endedAt: this.#topics.now() });
     delete t.pending;
@@ -369,6 +366,16 @@ export class Lifecycle {
     await this.#topics.notify(t, text);
     for (const msg of pending) await this.#topics.reactions.dropOf(t, msg.messageId);
     await this.#tellUnstarted(t, pending, text);
+  }
+
+  async #tellWaiting(t: Topic) {
+    const wait = t.startWait;
+    if (t.state !== 'starting' || !wait || wait.notified || this.#topics.now() - wait.since < 30_000) return;
+    this.#topics.update(t, { startWait: { ...wait, notified: true } });
+    await this.#topics.notify(
+      t,
+      wait.runtime ? '运行时暂时不可用，这条消息先留着，恢复后自动交给 Agent，不用重发。' : this.#offlineNotice(t),
+    );
   }
 
   // What the thread hears when the start of topic t meets its machine offline.
@@ -421,9 +428,24 @@ export class Lifecycle {
     if (t.routed) return;
     const members = !this.#topics.openedByOwner(t);
     const data = this.#store.data;
-    const candidates = t.agentConfigId
-      ? [chosenConfig(data, this.#deps.online, { id: t.agentConfigId, members, fixedConfigId: b.agentConfigId })]
-      : startableConfigs(data, this.#deps.online, { members, fixedConfigId: b.agentConfigId });
+    const choose = (online: Topics['deps']['online']) =>
+      t.agentConfigId
+        ? [chosenConfig(data, online, { id: t.agentConfigId, members, fixedConfigId: b.agentConfigId })]
+        : startableConfigs(data, online, { members, fixedConfigId: b.agentConfigId });
+    let candidates;
+    try {
+      candidates = choose(this.#deps.online);
+    } catch (e) {
+      if (e.code !== 'fixed_config_offline' && e.code !== 'configs_offline') throw e;
+      // Repeat the same eligibility check with connected clients whose runtime
+      // has not recovered yet. Never route to them until readiness is confirmed.
+      try {
+        choose((m, kind) => this.#deps.online(m, kind) || (!this.#deps.online(m) && this.#deps.clientOnline(m)));
+      } catch {
+        throw e;
+      }
+      throw Object.assign(Error('运行时暂时不可用'), { code: 'runtime_unreachable' });
+    }
     return routeTask({
       store: this.#store,
       askModel: this.#deps.askModel,

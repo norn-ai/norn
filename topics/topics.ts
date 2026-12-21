@@ -175,7 +175,8 @@ export type TopicsDeps = Pick<
   tasks: Tasks;
   askModel: AskModel;
   machine: (id: string) => Machine;
-  online: (m: Machine) => boolean;
+  online: (m: Machine, kind?: string) => boolean;
+  clientOnline: (m: Machine) => boolean;
   app: (id: string) => App;
   waiting: () => Promise<WaitingView>;
   // The line that the thread of a topic shows when its agent is handed what came of source, a session of another plugin, such as a

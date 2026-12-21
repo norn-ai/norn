@@ -532,6 +532,10 @@ export function topicFixture({ binding, config, project, machine, machines = [],
     // A machine whose runtime is down with the error of a client that is offline has no client connected (see Clients.online).
     online: (m) => {
       const { down } = rt.hosts[m.id] ?? rt;
+      return !(down instanceof Error && ['client_offline', 'runtime_unreachable'].includes((down as Thrown).code!));
+    },
+    clientOnline: (m) => {
+      const { down } = rt.hosts[m.id] ?? rt;
       return !(down instanceof Error && (down as Thrown).code === 'client_offline');
     },
     app: fixtureApp,
@@ -608,7 +612,7 @@ export function topicFixture({ binding, config, project, machine, machines = [],
       if (!cot) throw Object.assign(Error('飞书接口错误 99991672：Access denied'), { code: 99991672 });
       return o.method === 'POST' && o.url === cotPath ? { cot_id: 'c' + ++cots, message_id: 'om_cot_' + cots } : {};
     },
-    ...(now && { now }),
+    now: clock,
   };
   // The task core of the topics, on the clock of the topics: the thread sink posts where the topic talks through topics.post, which posts
   // into the topic's thread through the fixture's reply; tests may replace either. What goes out as the owner waits for the owner's

@@ -275,6 +275,7 @@ const topics = new Topics(store.topics, {
     download: (...args) => platforms.download(...args),
     machine,
     online: ready,
+    clientOnline: (m) => clients.online(m.id),
     app: (id) => platforms.app(id),
     reply: (...args) => platforms.reply(...args),
     quote: (...args) => platforms.quote(...args),

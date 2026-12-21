@@ -109,6 +109,9 @@ test('the first message of a new topic, whose machine drops while the topic star
     await f.settle();
     const t = f.store.data.topics[0];
     assert.equal(t.state, 'starting');
+    assert.equal(f.replies.length, 0);
+    await f.waitForNotice();
+    await f.tick();
     assert.deepEqual(
       f.replies.map((r) => r[3]),
       [notice('机器 machine-b 暂时不在线，这条消息先留着，机器连上后会自动交给 Agent，不用重发。')],

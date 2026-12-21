@@ -795,6 +795,9 @@ test('while the client of its machine is offline, a new topic that no configurat
     await f.send({ messageId: 'om_1b', rootId: 'om_1', content: 'one again' });
     await f.settle();
     assert.deepEqual([t.state, t.error], ['starting', offline.message]);
+    assert.equal(f.replies.length, 0);
+    await f.waitForNotice();
+    await f.tick();
     assert.deepEqual(
       f.replies.map((r) => r[3]),
       [waiting],
@@ -907,6 +910,9 @@ test('runtime failure during workspace preparation keeps the message and names t
     await f.settle();
     await f.tick();
     assert.equal(f.store.data.topics[0].state, 'starting');
+    assert.equal(f.replies.length, 0);
+    await f.waitForNotice();
+    await f.tick();
     assert.deepEqual(
       f.replies.map((r) => r[3]),
       [notice('运行时暂时不可用，这条消息先留着，恢复后自动交给 Agent，不用重发。')],
@@ -918,3 +924,38 @@ test('runtime failure during workspace preparation keeps the message and names t
     f.close();
   }
 });
+
+for (const fixed of [true, false])
+  for (const duration of [11000, 30000])
+    test('start waits for runtime before routing with fixed=' + fixed + ' duration=' + duration, async (t) => {
+      let now = 100000;
+      const f = topicFixture({ now: () => now, binding: fixed ? { agentConfigId: 'c' } : {} });
+      t.after(f.close);
+      f.rt.down = coded('runtime_unreachable', 'herdr restarting');
+      await f.send({ messageId: 'om_1', content: 'first' });
+      await f.settle();
+      const topic = () => f.store.data.topics[0];
+      assert.equal(topic().state, 'starting');
+      assert.deepEqual(
+        topic().pending?.map((m) => m.messageId),
+        ['om_1'],
+      );
+      assert.equal(f.replies.length, 0);
+      now += duration - 1;
+      await f.restart();
+      await f.tick();
+      assert.equal(f.replies.length, 0);
+      now++;
+      await f.tick();
+      await f.tick();
+      assert.equal(f.replies.length, duration === 30000 ? 1 : 0);
+      if (duration === 30000)
+        assert.deepEqual(f.replies[0][3], notice('运行时暂时不可用，这条消息先留着，恢复后自动交给 Agent，不用重发。'));
+      await f.restart();
+      delete f.rt.down;
+      await f.tick();
+      assert.equal(topic().state, 'open');
+      assert.equal(topic().agentConfigId, 'c');
+      assert.deepEqual(f.prompts('a1'), ['first']);
+      assert.equal(f.replies.length, duration === 30000 ? 1 : 0);
+    });
