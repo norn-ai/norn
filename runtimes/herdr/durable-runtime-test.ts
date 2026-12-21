@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { askHerdr } from './relay.ts';
+import { assess } from './preflight.ts';
 import { protocol } from '../../machines/link.ts';
 import {
   readerlessExit,
@@ -2609,4 +2610,30 @@ test('an empty foreground sample supersedes a wait at the same cursor', async (t
   await eventually(() => f.runtime.store.read().some((e) => e.type === 'journal' && e.status === 'resumed'));
   assert.equal(f.runtime.store.get('operation', 'op')?.position, 0);
   assert.ok(f.api.requests.some((r) => r.params.wait_while_paused === 'invalid_record'));
+});
+
+test('readerless close learns a late session before ack', async (t) => {
+  const f = await setup(t);
+  f.state.after = (m) => {
+    if (m === 'agent.start_in_new_workspace') f.state.agents[0].agent_session.value = '';
+    if (m === 'pane.close') f.state.pages.set(log, [readerlessExit('late')]);
+  };
+  const p = await f.runtime.start(f.spec, 'op');
+  let atAck;
+  f.state.before = (m) => {
+    if (m === 'agent.ack') atAck = f.runtime.store.get('operation', 'op')?.binding;
+  };
+  await f.runtime.close(p.process);
+  assert.partialDeepStrictEqual(atAck, { session: 'late' });
+  assert.equal(f.state.acks.get(log), 1);
+  await f.restart();
+  assert.equal(f.runtime.store.get('operation', 'op')?.session, 'late');
+  assert.deepEqual(
+    f.runtime.store.read().map((e) => e.type),
+    ['started', 'resume', 'journal', 'exited'],
+  );
+  f.state.after = () => undefined;
+  const next = await f.runtime.start(f.spec, 'second');
+  assert.notEqual(f.runtime.store.get('operation', 'second')?.log, log);
+  assert.deepEqual(await f.runtime.deliver(next.process, input), { delivered: true });
 });

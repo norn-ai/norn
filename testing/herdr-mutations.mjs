@@ -292,7 +292,7 @@ const checks = [
     'readerless close commits gap and exit before ack fresh',
   ],
   [journal, 'readerless(id, e, p) ||', '', 'readerless close commits gap and exit before ack known'],
-  [journal, "id[1] === (p.session ?? '')", 'true', 'readerless exit rejects'],
+  [journal, '(!p.session || id[1] === p.session)', 'true', 'readerless exit rejects'],
   [journal, ' || e.tail_excluded === true', '', 'close reads the codex tail'],
   [journal, 'turnId || deliveries.length ?', 'turnId ?', 'exit timeout reports'],
   [runtime, 'const exitWait = 25000;', 'const exitWait = 24000;', 'exit timeout reports'],
@@ -400,6 +400,8 @@ const checks = [
   [fake, 'gaps.set(log, offset);\n      waits.get(log)?.();', 'gaps.set(log, offset);', 'sample changes while paused'],
   [fake, 'state.readers.delete(readerKey(log, reader));', '', 'sampled wait shares'],
   [fake, 'paused: pauses.get(log) ?? null,', 'paused: null,', 'sampled wait shares'],
+  // Late session binding, bounded reconciliation and registration.
+  [journal, 'bindSession(store, p, item.source_id[1]);', 'void 0;', 'readerless close learns'],
   // 10. Preserve the production boundary.
   ['../../machines/link.ts', 'export const protocol = 22', 'export const protocol = 23', 'link 22'],
   // Check the peer used for fault injection against the socket contract.

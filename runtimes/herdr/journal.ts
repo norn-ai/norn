@@ -71,7 +71,8 @@ function readerless(id: unknown, e: Record<string, unknown>, p: Registration): i
     Array.isArray(id) &&
     id.length === 2 &&
     id[0] === 'exit' &&
-    id[1] === (p.session ?? '')
+    typeof id[1] === 'string' &&
+    (!p.session || id[1] === p.session)
   );
 }
 
@@ -320,6 +321,8 @@ export function commitPage(
         requireFact(isRecord(item.event) && (key(item.source_id) || readerless(item.source_id, item.event, p)));
         // A retired log may already be absent from the active stream list.
         if (!p.session && named(item.event.session_id)) bindSession(store, p, item.event.session_id);
+        if (!p.session && readerless(item.source_id, item.event, p) && named(item.source_id[1]))
+          bindSession(store, p, item.source_id[1]);
         p.position++;
         if (store.remember(log_id, p.position, item.source_id, item.event))
           apply(store, p, item.source_id, item.event, waiting, page.gap_from_byte);
