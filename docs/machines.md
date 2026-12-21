@@ -310,9 +310,11 @@ Claude 和 agy 支持状态结算时声明 `complete=status`、`final=turn.ended
 
 ### 本机记录与恢复
 
-默认文件为 `~/.local/state/herdr-bridge/<隔离键>/runtime.db`。隔离键是控制面地址、握手返回的机器 ID、固定运行时名 `herdr` 和 Herdr session 组成的 JSON 数组的 SHA-256。控制面地址区分不同实例，机器 ID 在改名和更换 token 后仍稳定。地址变更需要显式核对迁移。运行时无需保存凭据。目录权限为 0700，文件为 0600。首次建立必须显式指定创建，重开时缺库、空库、权限异常或文件被替换都会停止运行。
+默认文件为 `~/.local/state/herdr-bridge/runtimes/<隔离键>/runtime.db`。隔离键是本机持久 UUID 与 Herdr session 组成的 JSON 数组的 SHA-256。UUID 保存在同级根目录的 `local-id`，备份时保留整个 `runtimes` 目录。目录权限为 0700，文件为 0600。首次建库必须显式指定创建，重开时缺库、空库、权限异常或文件被替换都会停止运行。
 
-Node 内置 SQLite 独占写入，使用回滚日志和 `synchronous=EXTRA`。表 `metadata` 保存机器流和来源库身份，`processes` 保存操作、实例绑定、对话、轮次、请求、清理意图和来源位置，`deliveries` 以进程和输入 ID 去重，`sources` 保存日志位置、原始标识及内容摘要，`events` 按事务提交顺序保存派生事件。游标包含机器流 ID 和序号。
+断开控制面时可以省略 `address` 和 `machine` 重开原库。提供身份时，打开过程会核对 `metadata` 的控制面地址和机器 ID。身份变更时停止连接并核实新旧归属。确认要迁移后，在停止其他写者的情况下，以原身份打开 `RuntimeStore`，调用 `store.rebind(previous, next)`，再关闭并以新身份重开。两个参数均为含 `address` 和 `machine` 的对象。仅从未绑定过的本机库首次绑定时传 `previous=null`。旧身份不匹配时事务失败，原有读者、游标和事件均保留。此方法供本机集成使用，目前没有面向用户的迁移命令。
+
+Node 内置 SQLite 独占写入，使用回滚日志和 `synchronous=EXTRA`。在独占锁模式下，提交时清零回滚日志头部并同步文件，日志文件保留。SIGKILL 测试只能验证操作系统已接收写入且进程重启后可恢复，不能证明断电持久性。表 `metadata` 保存机器流和来源库身份，`processes` 保存操作、实例绑定、对话、轮次、请求、清理意图和来源位置，`deliveries` 以进程和输入 ID 去重，`sources` 保存日志位置、原始标识及内容摘要，`events` 按事务提交顺序保存派生事件。游标包含机器流 ID 和序号。
 
 - 投递前提交 `sending`，成功后把 `delivered` 与轮次和事件一起提交。崩溃遗留的 `sending` 转为 `unknown`，重复请求返回 `timed_out`，不再输入。
 - 一页的连续位置、去重、进程变化和事件在同一事务提交，随后才发 `agent.ack`。最后一次确认未完成也会补发。重复原始标识不重复发布，内容冲突、缺口或身份变化会停止相应流及新投递。磁盘写满时停止写入，保留现场供恢复。

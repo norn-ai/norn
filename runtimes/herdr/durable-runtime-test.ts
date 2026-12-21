@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { protocol } from '../../machines/link.ts';
@@ -77,8 +77,8 @@ test('link 22 still uses polling and the client never imports the durable runtim
 });
 test('private exclusive store requires explicit initialization and detects loss', async (t) => {
   const f = await setup(t);
-  for (const key of ['machine', 'session', 'address'])
-    assert.notEqual(databasePath({ ...f.options, [key]: 'other' }), f.file);
+  assert.notEqual(databasePath({ ...f.options, session: 'other' }), f.file);
+  for (const key of ['machine', 'address']) assert.equal(databasePath({ ...f.options, [key]: 'other' }), f.file);
   assert.equal(fs.statSync(f.file).mode & 511, 384);
   assert.equal(fs.statSync(path.dirname(f.file)).mode & 511, 448);
   await assert.rejects(DurableRuntime.open(f.options));
@@ -90,20 +90,28 @@ test('private exclusive store requires explicit initialization and detects loss'
   await assert.rejects(DurableRuntime.open(f.options), /runtime.db/);
   assert.equal(fs.existsSync(f.file), false);
 });
-test('a returned EXTRA transaction survives SIGKILL before close', async (t) => {
+test('production registration survives SIGKILL after an EXTRA commit', async (t) => {
   const f = await setup(t);
   await f.runtime.stop();
-  const script = `
- import {RuntimeStore} from './runtime-store.ts';
- const s=new RuntimeStore(${JSON.stringify(f.options)});
- if(s.db.prepare('pragma synchronous').get().synchronous!==3)throw Error('unsafe');
- s.tx(()=>s.db.prepare("insert into deliveries values('p','i','sending')").run());
- process.kill(process.pid,'SIGKILL');`;
-  const killed = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: import.meta.dirname });
-  assert.equal(killed.signal, 'SIGKILL', killed.stderr.toString());
-  const db = new DatabaseSync(f.file);
-  assert.equal(db.prepare('select status from deliveries').get()?.status, 'sending');
-  db.close();
+  const child = spawn(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `
+ import {DurableRuntime} from './durable-runtime.ts';
+ const r=await DurableRuntime.open({... ${JSON.stringify(f.options)},log:()=>{}});
+ await r.start(${JSON.stringify(f.spec)},'kill');
+ if(r.store.db.prepare('pragma synchronous').get().synchronous!==3)throw Error('unsafe');
+ process.kill(process.pid,'SIGKILL');
+ `,
+    ],
+    { cwd: import.meta.dirname, stdio: 'inherit' },
+  );
+  assert.equal(await new Promise((resolve) => child.once('exit', (_, s) => resolve(s))), 'SIGKILL');
+  await f.restart();
+  assert.equal(f.runtime.store.get('operation', 'kill')?.state, 'live');
+  assert.equal(f.runtime.store.read()[0].type, 'started');
 });
 for (const point of ['before', 'after'] as const)
   test('lost prompt ' + point + ' typing freezes the input across restart', async (t) => {
@@ -1063,4 +1071,30 @@ test('a pending takeover cannot be recovered without its persisted session', asy
   f.runtime.store.db.exec("update processes set record=json_remove(record,'$.session')");
   await assert.rejects(f.runtime.attach('w1:p1', 'pending'), /session_required/);
   assert.equal(f.state.agents[0].remote_answers, false);
+});
+test('offline reopen checks ownership and allows explicit migration', async (t) => {
+  const f = await setup(t);
+  await f.runtime.start(f.spec, 'op');
+  await f.runtime.stop();
+  for (const key of ['address', 'machine'])
+    await assert.rejects(DurableRuntime.open({ ...f.options, [key]: 'next' }), /identity/);
+  f.state.pages.set(log, [reply(1)]);
+  const offline = await DurableRuntime.open({ ...f.options, address: undefined, machine: undefined });
+  try {
+    assert.equal(f.state.acks.get(log), 1);
+    assert.throws(
+      () => offline.store.rebind({ address: 'wrong', machine: 'm' }, { address: 'wrong', machine: 'm' }),
+      /mismatch/,
+    );
+    offline.store.rebind(
+      { address: f.options.address, machine: 'm' },
+      { address: 'https://next.example', machine: 'next' },
+    );
+  } finally {
+    await offline.stop();
+  }
+  await assert.rejects(f.restart(), /identity/);
+  const r = await DurableRuntime.open({ ...f.options, address: 'https://next.example', machine: 'next' });
+  assert.equal(r.store.file, f.file);
+  await r.stop();
 });
