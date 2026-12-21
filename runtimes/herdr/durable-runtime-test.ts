@@ -2858,3 +2858,32 @@ test('a transport loss during an idle journal wait reports failure and recovery 
   await eventually(() => status.length === 2);
   assert.equal(status[1], undefined);
 });
+for (const scenario of ['handoff', 'rollback', 'limit', 'missing tail']) {
+  test('takeover reports potentially missing replies after ' + scenario, async (t) => {
+    const f = await setup(t);
+    const a = { ...agent(1), reply_seq: 2 };
+    f.state.agents.push(a);
+    const ref = await select(f.runtime, a.pane_id);
+    if (scenario === 'handoff') f.state.info.server_instance = 'next';
+    if (scenario === 'rollback') a.reply_seq = 0;
+    if (scenario === 'limit' || scenario === 'missing tail') {
+      a.reply_seq = 10;
+      f.state.before = (m) =>
+        m === 'agent.replies'
+          ? {
+              result: {
+                type: 'agent_replies',
+                agent: a,
+                replies: Array.from({ length: scenario === 'limit' ? 8 : 3 }, (_, i) => ({
+                  seq: i + 3,
+                  text: 'reply',
+                })),
+              },
+            }
+          : undefined;
+    }
+    const attached = await f.runtime.attach(ref, 'op');
+    assert.deepEqual(attached, { process: attached.process, repliesIncomplete: true });
+    assert.deepEqual(await f.runtime.attach(ref, 'op'), attached);
+  });
+}

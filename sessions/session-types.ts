@@ -116,6 +116,7 @@ export type SessionStatus = 'starting' | 'working' | 'idle' | 'waiting' | 'stuck
 // - conversation: the id of the agent's conversation, with which the agent starts again and its transcript is read.
 // - lastActiveAt: the latest input, event or change of its agent.
 export type SessionState = {
+  repliesIncomplete?: true;
   session: SessionId;
   spec: SessionSpec;
   status: SessionStatus;

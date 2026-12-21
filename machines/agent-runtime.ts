@@ -236,7 +236,7 @@ export type AgentRuntime = {
   // runtime does not synthesize a turn for earlier work. Delivery stays busy until the journal confirms a clean
   // takeover boundary, even with intoRunningTurn. A definite agent_busy refusal permits retry with the same
   // input ID after another read. An agent that cannot be taken over rejects with start_failed and is left as it was.
-  attach(ref: AgentRef, operationId: string): Promise<{ process: ProcessId }>;
+  attach(ref: AgentRef, operationId: string): Promise<{ process: ProcessId; repliesIncomplete?: true }>;
   // Recheck a paused process or a gap reported by its reader.
   retry(process: ProcessId): Promise<void>;
   // Releases only the process that belongs to an abandoned opening.

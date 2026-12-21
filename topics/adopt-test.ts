@@ -1037,3 +1037,12 @@ test('the picker keeps the preview reference on title and reply changes and publ
     [replyOf('\n改好了。\n\n- 修复了登录', '改好了。 - 修复了登录'), replyOf('third'), replyOf('fourth')],
   );
 });
+test('an incomplete takeover tells the topic before streaming replies', async (t) => {
+  const f = await adopting();
+  t.after(() => f.close());
+  const r = f.rt.of('m'),
+    attach = r.attach.bind(r);
+  r.attach = async (ref, id) => ({ ...(await attach(ref, id)), repliesIncomplete: true });
+  await adoptTopic(f, 'pick', claudeChoice);
+  assert.equal(f.replies.filter((r) => JSON.stringify(r).includes('接管之前的部分回复可能没有补上')).length, 1);
+});

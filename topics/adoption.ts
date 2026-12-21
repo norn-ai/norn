@@ -98,10 +98,12 @@ export class Adoption {
     { name, title, picker }: { name: string; title: string; picker?: string },
   ) {
     const binding = this.#store.data.bindings.find((y) => y.id === t.bindingId)?.name || a.name;
+    let previewMissing = false;
     let lastReply: AgentReply | null = null;
     try {
       lastReply = await this.#deps.agents.latestReply(m, x);
     } catch (e) {
+      previewMissing = true;
       this.#store.log('话题接管', `${binding}：未能读取最近一条回复，${brief(e)}`, 'error');
     }
     const session = await this.#topics.lifecycle.openSession(t, {
@@ -122,6 +124,8 @@ export class Adoption {
     });
     this.#store.log('话题接管', `${binding}：已接管 ${m.name} 上的 ${name}${earlier ? '，延续此前话题的任务' : ''}`);
     await this.#topics.notify(t, intro(m, x, name, lastReply));
+    if (previewMissing || (await this.#deps.sessions.get(session)).repliesIncomplete)
+      await this.#topics.notify(t, '接管之前的部分回复可能没有补上');
     if (lastReply) await this.#relay(t, lastReply.text);
     await this.#topics.readSession(t, session);
   }

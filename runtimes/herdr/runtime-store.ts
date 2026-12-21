@@ -43,7 +43,7 @@ export type Registration = {
   cwd: string;
   name?: string;
   ref?: string;
-  originalRef?: string;
+  repliesIncomplete?: true;
   // A lost launch response can precede the first snapshot containing the terminal.
   launchUntil?: number;
   ending?: number;

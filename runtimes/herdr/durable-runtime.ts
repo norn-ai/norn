@@ -38,10 +38,20 @@ const instance = (a: Agent) =>
   createHash('sha256')
     .update(JSON.stringify([a.terminal_id, a.agent, a.agent_session?.value]))
     .digest('base64url');
-const selector = (a: Agent) => instance(a) + ':' + (a.reply_seq ?? 0);
+const selector = (a: Agent, server: string) =>
+  instance(a) + ':' + (a.reply_seq ?? 0) + ':' + encodeURIComponent(server);
+function registration(p: Registration) {
+  return { process: p.process, ...(p.repliesIncomplete && { repliesIncomplete: true as const }) };
+}
 function boundary(ref: string, a: Agent) {
-  const [key, cursor, ...rest] = ref.split(':');
-  if (rest.length || key !== instance(a) || !/^([1-9]\d*|0)$/.test(cursor) || !Number.isSafeInteger(Number(cursor)))
+  const [key, cursor, server, ...rest] = ref.split(':');
+  if (
+    server === undefined ||
+    rest.length ||
+    key !== instance(a) ||
+    !/^([1-9]\d*|0)$/.test(cursor) ||
+    !Number.isSafeInteger(Number(cursor))
+  )
     return;
   return Number(cursor);
 }
@@ -100,6 +110,7 @@ export class DurableRuntime implements AgentRuntime {
   #readers = new Map<string, AbortController>();
   #verified = new Map<string, string>();
   #health?: Health;
+  #server?: string;
   #disconnected = false;
   #reportedFailure = false;
   #lostConnection() {
@@ -346,6 +357,7 @@ export class DurableRuntime implements AgentRuntime {
       server: isRecord(info) ? String(info.server_instance) : '',
       bootstrap: false,
     };
+    this.#server = capabilities.server;
     this.unavailable = Object.fromEntries(
       agentKinds.flatMap((kind) => {
         const missing = [...report.kinds[kind]];
@@ -676,7 +688,7 @@ export class DurableRuntime implements AgentRuntime {
             old.failure ?? 'operation failed',
           );
         if (old.state !== 'live' && old.state !== 'exited') await this.#finish(old);
-        return { process: old.process };
+        return registration(old);
       }
       const health = await this.#info(true);
       const { report } = health;
@@ -768,7 +780,7 @@ export class DurableRuntime implements AgentRuntime {
         }
       }
       await this.#finish(p, health);
-      return { process: p.process };
+      return registration(p);
     });
   }
   // A missing launch response is never a reason to issue a second start.
@@ -859,11 +871,15 @@ export class DurableRuntime implements AgentRuntime {
         const after = current && boundary(p.selector!, current);
         if (!current || after === undefined) throw Error('Agent 已更换');
         const through = current.reply_seq ?? 0;
+        const changed = p.selector!.split(':')[2] !== encodeURIComponent(health.server);
+        if (changed || through < after) p.repliesIncomplete = true;
         if (through > after) {
           const { agent, replies } = await this.#call('agent.replies', { target: p.terminal, after_seq: after });
           if (!isRecord(agent) || agent.terminal_id !== p.terminal || !same(p, agent as Agent))
             throw Error('Agent 已更换');
           if (!Array.isArray(replies)) throw unreachable('agent.replies');
+          // The server numbers replies across terminals. Only the tail is known to belong to this one.
+          if (replies.length >= 8 || !replies.some((r) => r.seq === through)) p.repliesIncomplete = true;
           for (const r of replies)
             if (r.seq > after && r.seq <= through)
               missed.push({ text: r.text, ...(r.truncated && { truncated: true as const }) });
@@ -1109,6 +1125,7 @@ export class DurableRuntime implements AgentRuntime {
       throw failure('invalid_params', 'Herdr session 不匹配');
     }
     if (this.#stopped) throw unreachable('runtime stopped');
+    if (!this.#server) await this.#info(true);
     const snapshot = await this.#snapshot();
     if (this.#stopped) throw unreachable('runtime stopped');
     this.store.check();
@@ -1121,7 +1138,7 @@ export class DurableRuntime implements AgentRuntime {
     if (matches.length !== 1 || rows.length > 1) throw failure('invalid_params', 'Agent 已失效或映射冲突');
     const a = matches[0],
       p = rows[0];
-    if (!p && !a.remote_answers) return { agent: selector(a) };
+    if (!p && !a.remote_answers) return { agent: selector(a, this.#server!) };
     if (!p || p.state !== 'live' || p.ending || p.cleanup || !a.remote_answers || !same(p, a))
       throw failure('invalid_params', 'Agent 实例已更换、认领冲突或正在接管');
     return { process: p.process };
@@ -1131,16 +1148,21 @@ export class DurableRuntime implements AgentRuntime {
       const a = (await this.#snapshot()).agents.find((a) => boundary(ref, a) !== undefined);
       if (!a || a.remote_answers) throw failure('invalid_params', 'Agent 已更换');
       const seq = boundary(ref, a)!;
-      return seq ? (this.#options.preview?.(a.terminal_id, seq) ?? null) : null;
+      if (!seq) return null;
+      if (ref.split(':')[2] !== encodeURIComponent((await this.#info(true)).server))
+        throw unreachable('preview expired');
+      const reply = await this.#options.preview?.(a.terminal_id, seq);
+      if (!reply) throw unreachable('preview expired');
+      return reply;
     });
   }
   processes(): Promise<ProcessInfo[]> {
     return this.#run(async () => {
-      await this.#info(true);
-      return this.#processes(await this.#snapshot());
+      const health = await this.#info(true);
+      return this.#processes(await this.#snapshot(), health.server);
     });
   }
-  #processes(snapshot: Snapshot) {
+  #processes(snapshot: Snapshot, server: string) {
     const records = this.store.records();
     return listedAgents(snapshot).map((a, i): ProcessInfo => {
       const raw = snapshot.agents[i] as Agent;
@@ -1157,7 +1179,7 @@ export class DurableRuntime implements AgentRuntime {
       };
       return p
         ? { ...common, attached: true, process: p.process }
-        : { ...common, attached: false, instance: instance(raw), ref: selector(raw) };
+        : { ...common, attached: false, instance: instance(raw), ref: selector(raw, server) };
     });
   }
   async *events(after?: string, { signal }: { signal?: AbortSignal } = {}) {

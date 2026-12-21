@@ -129,7 +129,7 @@ type Recipient = { consumer: Consumer; inputs: string[] };
 
 // A process that a session started for its agent: resuming names the conversation that the start asked to go on with, until the started
 // event of the process says whether it did; lost names the conversation that the start fell back from (see Sessions.startResuming).
-type StartedProcess = { process: string; resuming?: string; lost?: string };
+type StartedProcess = { process: string; repliesIncomplete?: true; resuming?: string; lost?: string };
 
 // Adds consumer to recipients, for input when it is given, so that each consumer is in it once: a consumer that is named more than once
 // continues the inputs of every naming, and a consumer session is brief only when every naming is.
@@ -366,6 +366,7 @@ export class Sessions {
       id,
       spec: keptSpec(spec),
       process: started.process,
+      repliesIncomplete: started.repliesIncomplete,
       starting: false,
       inTurn: false,
       turnReplied: false,
@@ -977,6 +978,7 @@ export class Sessions {
     }
     return {
       session: s.id,
+      ...(s.repliesIncomplete && { repliesIncomplete: true as const }),
       spec: s.spec,
       status: s.outage?.notified && s.closedAt === undefined ? 'stuck' : statusOf(s),
       current: current.map((input) => input.id),

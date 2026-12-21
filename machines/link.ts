@@ -152,7 +152,10 @@ export function forwardLimitMs(request: unknown) {
 export type ClientApi = OwnerApi & {
   ping: { params: {}; result: {} };
   start: { params: Timed<{ spec: StartSpec; operationId: string }>; result: { process: string } };
-  attach: { params: Timed<{ ref: string; operationId: string }>; result: { process: string } };
+  attach: {
+    params: Timed<{ ref: string; operationId: string }>;
+    result: { process: string; repliesIncomplete?: true };
+  };
   deliver: {
     params: Timed<{ process: string; input: Input; intoRunningTurn?: boolean }>;
     result: import('./agent-runtime.ts').DeliverResult;
