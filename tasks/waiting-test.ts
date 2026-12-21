@@ -132,10 +132,11 @@ async function waitingFixture({ judge = false } = {}) {
       await f.commit();
       await f.commit();
     },
-    // Lists the agent of topic t as its runtime reports it with fields changed, and polls.
-    async report(t: Topic, fields: Partial<ListedAgent>) {
-      const agent = f.agentOf(refOf(f, t));
-      Object.assign(agent, { stateSeq: agent.stateSeq + 1, ...fields });
+    async report(t: Topic, event: 'request' | 'withdraw' | 'stuck' | 'working') {
+      const stream = f.rt.stream(refOf(f, t));
+      if (event === 'request') stream.open(1);
+      if (event === 'withdraw') stream.withdraw(1);
+      if (event === 'stuck') stream.emit({ type: 'stuck' });
       await f.commit();
     },
     refused: async (agent: string) => {
@@ -222,7 +223,7 @@ test('a permission or question card that nobody answered is listed with its titl
   try {
     const t = await f.start(f.dm, 'om_1', '修登录');
     f.rt.requests[f.ref(t)] = [bash];
-    await f.report(t, { requestIds: [1] });
+    await f.report(t, 'request');
     const where = `（在「私聊」，话题 ID ${t.id}）`;
     assert.deepEqual(await f.told(f.ref(t)), [
       '在等所有者处理的事：',
@@ -231,7 +232,7 @@ test('a permission or question card that nobody answered is listed with its titl
       '所有者在等的事：',
       `- 话题「修登录」${where}：等待操作，最近活动 10:00。`,
     ]);
-    await f.report(t, { requestIds: [], status: 'working' });
+    await f.report(t, 'withdraw');
     assert.deepEqual((await f.told(f.ref(t))).slice(0, 1), ['在等所有者处理的事：没有。']);
   } finally {
     f.close();
@@ -242,16 +243,16 @@ test('an agent that waits in its terminal is listed once the notice of that wait
   const f = await waitingFixture();
   try {
     const t = await f.start(f.dm, 'om_1', '修登录');
-    await f.report(t, { status: 'blocked' });
+    await f.commit();
     // One list may be a flicker: no notice yet, and nothing waits on the owner.
     assert.deepEqual((await f.told(f.ref(t))).slice(0, 1), ['在等所有者处理的事：没有。']);
-    await f.commit();
+    await f.report(t, 'stuck');
     assert.deepEqual((await f.told(f.ref(t))).slice(0, 2), [
       '在等所有者处理的事：',
       `- 话题「修登录」（在「私聊」，话题 ID ${t.id}）的 Agent 正在终端里等待操作，要所有者到终端里处理。`,
     ]);
     // It goes on and ends its turn: the session no longer waits for the owner.
-    await f.report(t, { status: 'working' });
+    await f.report(t, 'working');
     await f.finishTurn(t);
     assert.deepEqual((await f.told(f.ref(t))).slice(0, 1), ['在等所有者处理的事：没有。']);
   } finally {
@@ -293,7 +294,7 @@ test('the owner waits on the topics of the owner’s direct chats whose task is 
     f.clock.now = at(10, 50);
     const exited = await f.start(f.dm, 'om_5', '查告警');
     f.clock.now = at(11, 0);
-    await f.report(working, { status: 'working' });
+    await f.report(working, 'working');
     await f.finishTurn(idle);
     // The agent of one topic exits before its task ended.
     await f.sessions.close(exited.session!);
@@ -337,7 +338,7 @@ test('the owner waits on a request of norn task ask until the asked agent replie
     f.endTurn(f.ref(asked), '看过了，没有问题');
     await f.commit();
     // The reply is handed to the asking agent, which works on it and ends its turn.
-    await f.report(asker, { status: 'working' });
+    await f.report(asker, 'working');
     await f.finishTurn(asker);
     const waitsOnlyOnTheChat = [
       '所有者在等的事：',
@@ -352,7 +353,7 @@ test('the owner waits on a request of norn task ask until the asked agent replie
       `- 话题「修登录」（在「私聊」，话题 ID ${asker.id}）的 Agent 请话题「评审改动」（在「个人助手」，话题 ID ${asked.id}）做的事还没有回复：运行中，最近一次交给它消息是 10:30。`,
     ]);
     // Its agent ends the turn without a final reply: nothing more comes back, and nobody waits for it.
-    await f.report(asked, { status: 'working' });
+    await f.report(asked, 'working');
     f.endTurn(f.ref(asked));
     await f.commit();
     await f.commit();
@@ -369,7 +370,7 @@ test('nothing of a group where every member may @ the bot counts: its stuck agen
     const reader = await f.start(f.b, 'om_1', '看看在等什么');
     const t = await f.start(f.members, 'om_2', '需求评审');
     await f.draft(t, 'chat-wang', '需求今天定');
-    await f.report(t, { status: 'blocked' });
+    await f.report(t, 'stuck');
     await f.commit();
     assert.deepEqual(await f.told(f.ref(reader)), ['在等所有者处理的事：没有。', '', '所有者在等的事：没有。']);
   } finally {

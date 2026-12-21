@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { FakeAgentRuntime } from './fake-agent-runtime.ts';
-import type { AgentRuntime, ProcessInfo, StartSpec } from '../machines/agent-runtime.ts';
+import type { AgentRuntime, ProcessInfo, StartSpec, RuntimeEventBody } from '../machines/agent-runtime.ts';
 import type { Machine } from '../machines/contracts.ts';
 import type { LaunchOptions } from '../runtimes/herdr/launch.ts';
 
@@ -113,7 +113,12 @@ export function fakeRuntimes() {
     log: (id: string) => source(id).log,
     owns: (id: string, ref: string) => source(id).tracked.has(ref),
     of: (id: string) => source(id).runtime,
-    commit: async (m: Machine, agents?: ListedAgent[]) => source(m.id).commit(agents),
+    commit: async (m: Machine) => source(m.id).commit(),
+    stream(ref: string) {
+      const machine = [...sources.values()].find((x) => x.tracked.has(ref));
+      if (!machine) throw Error('no registered process ' + ref);
+      return machine.stream(ref);
+    },
     processes: mapped('processes', async (m: Machine) => {
       const a = await terminal(m.id).list();
       return { agents: a.map(info), head: source(m.id).log.head() };
@@ -234,20 +239,7 @@ export function fakeRuntimes() {
   }
   function build(id: string) {
     const log = new FakeAgentRuntime(id);
-    const tracked = new Map<
-      string,
-      {
-        baseline: number;
-        reply: number;
-        tool: number;
-        requests: string[];
-        seq: number;
-        resume?: string;
-        blocked?: number;
-        settling?: number;
-        working: boolean;
-      }
-    >();
+    const tracked = new Map<string, { blocked: boolean; requests: Set<number> }>();
     const operations = new Map<string, string>();
     const current = () => terminal(id);
     async function register(target: StartSpec | string, operationId: string = crypto.randomUUID()) {
@@ -293,14 +285,7 @@ export function fakeRuntimes() {
         throw e;
       }
       const a = host(id).agents.find((x) => x.ref === ref);
-      tracked.set(ref, {
-        baseline: attach ? (a?.replySeq ?? 0) : 0,
-        reply: attach ? (a?.replySeq ?? 0) : 0,
-        tool: attach ? (a?.toolCallSeq ?? 0) : 0,
-        requests: [],
-        seq: a?.stateSeq ?? 0,
-        working: a?.status === 'working',
-      });
+      tracked.set(ref, { blocked: false, requests: new Set() });
       log.emit(ref, {
         type: 'started',
         operationId,
@@ -332,15 +317,12 @@ export function fakeRuntimes() {
         if (delivered.has(input.id)) return { delivered: true };
         const p = tracked.get(agent);
         if (!p) return { delivered: false, reason: 'gone' };
-        if (p.blocked !== undefined) return { delivered: false, reason: 'waiting' };
-        if (p.working && !options?.intoRunningTurn) return { delivered: false, reason: 'busy' };
+        if (p.blocked || p.requests.size) return { delivered: false, reason: 'waiting' };
+        if (log.inTurn(agent) && !options?.intoRunningTurn) return { delivered: false, reason: 'busy' };
         try {
           if (pending.has(input.id)) throw coded('not_delivered', 'interrupted');
           pending.add(input.id);
-          const a = await current().prompt({ agent, text: input.text });
-          if (!p.working) p.baseline = p.reply;
-          p.seq = a.stateSeq;
-          p.working = true;
+          await current().prompt({ agent, text: input.text });
           const result = await log.deliver(agent, input, options);
           if (result.delivered) delivered.add(input.id);
           return result;
@@ -357,87 +339,82 @@ export function fakeRuntimes() {
       },
       answer: async (agent, request, answer) => {
         await current().answer({ agent, request: Number(request), answer });
+        if (tracked.get(agent)?.requests.delete(Number(request)))
+          log.emit(agent, { type: 'request.closed', request, how: 'answered' });
       },
       interrupt: (agent) => current().interrupt({ agent }),
       close: (agent) => end(agent, false),
       detach: (agent) => end(agent, true),
     };
-    async function commit(agents = host(id).agents) {
-      for (const [ref, p] of tracked) {
-        const a = agents.find((x) => x.ref === ref && x.claimed);
-        if (!a && host(id).agents.some((x) => x.ref === ref && x.claimed)) continue;
-        if (!a) {
-          tracked.delete(ref);
-          log.exit(ref);
-          continue;
-        }
-        if (a.session && a.session !== p.resume) {
-          p.resume = a.session;
-          log.emit(ref, { type: 'resume', resume: a.session });
-        }
-        if (!p.working && a.status === 'working' && a.stateSeq > p.seq) {
-          log.emit(ref, { type: 'turn.started' });
-          p.working = true;
-        }
-        for (const c of host(id).toolCalls[ref] ?? []) {
-          if (c.seq <= p.tool || c.seq > (a.toolCallSeq ?? 0)) continue;
-          p.tool = c.seq;
-          log.emit(ref, {
-            type: 'tool',
-            name: c.toolName,
-            call: c.callId,
-            phase: c.phase,
-            ...(c.title && { title: c.title }),
-            ...(c.failed && { failed: true }),
+    // Tests queue facts in source order. A commit never reads a process list to infer a turn boundary.
+    const facts: (() => void)[] = [];
+    function commit() {
+      for (const fact of facts.splice(0)) fact();
+    }
+    function stream(ref: string) {
+      const p = tracked.get(ref)!;
+      function emit(event: RuntimeEventBody) {
+        facts.push(() => {
+          if (event.type === 'stuck') p.blocked = true;
+          if (event.type === 'turn.started' || event.type === 'request.opened' || event.type === 'turn.ended')
+            p.blocked = false;
+          if (event.type === 'request.opened') p.requests.add(Number(event.request.id));
+          if (event.type === 'request.closed') p.requests.delete(Number(event.request));
+          log.emit(ref, event);
+        });
+      }
+      return {
+        emit,
+        terminalTurn() {
+          if (!log.inTurn(ref)) emit({ type: 'turn.started' });
+        },
+        reply(text: string, truncated = false) {
+          emit({ type: 'reply', text, phase: 'final', ...(truncated && { truncated: true }) });
+        },
+        finish(text?: string) {
+          facts.push(() => {
+            p.blocked = false;
+            log.endTurn(ref, log.turnInput(ref), text);
           });
-        }
-        for (const request of p.requests)
-          if (!a.requestIds.includes(Number(request)))
-            log.emit(ref, { type: 'request.closed', request, how: 'withdrawn' });
-        for (const r of host(id).requests[ref] ?? []) {
-          if (!a.requestIds.includes(r.id) || p.requests.includes(String(r.id))) continue;
-          log.emit(ref, {
+        },
+        exit() {
+          const h = host(id);
+          h.agents = h.agents.filter((a) => a.ref !== ref || !a.claimed);
+          facts.push(() => {
+            tracked.delete(ref);
+            log.exit(ref);
+          });
+        },
+        open(n: number) {
+          const r = host(id).requests[ref]?.find((r) => r.id === n);
+          if (!r) throw Error('missing request ' + n);
+          emit({
             type: 'request.opened',
             request: {
               ...r,
-              id: String(r.id),
+              id: String(n),
               questions:
                 r.kind === 'question'
                   ? r.questions.map(({ multiSelect, ...q }) => ({ ...q, multiple: multiSelect }))
                   : undefined,
             },
           });
-        }
-        p.requests = a.requestIds
-          .map(String)
-          .filter((x) => p.requests.includes(x) || host(id).requests[ref]?.some((r) => String(r.id) === x));
-        if (a.replySeq !== undefined && a.replySeq < p.reply) p.reply = 0;
-        if (fake.on.replies && a.replySeq && a.replySeq > p.reply)
-          try {
-            await current().replies({ agent: ref, after: p.reply });
-          } catch {
-            continue;
-          }
-        for (const r of host(id).replies[ref] ?? []) {
-          if (r.seq <= p.reply || r.seq > (a.replySeq ?? 0)) continue;
-          p.reply = r.seq;
-          log.emit(ref, { type: 'reply', text: r.text, ...(r.truncated && { truncated: true }) });
-        }
-        if (a.status === 'blocked' && !p.requests.length) {
-          if (p.blocked === a.stateSeq) {
-            log.emit(ref, { type: 'stuck' });
-            p.blocked = -a.stateSeq;
-          } else if (p.blocked !== -a.stateSeq) p.blocked = a.stateSeq;
-        } else p.blocked = undefined;
-        if (p.working && ['done', 'idle'].includes(a.status) && !p.requests.length && a.stateSeq > p.seq) {
-          if (p.reply > p.baseline || p.settling === a.stateSeq) {
-            log.endTurn(ref, log.turnInput(ref));
-            p.working = false;
-            p.baseline = p.reply;
-            p.seq = a.stateSeq;
-          } else p.settling = a.stateSeq;
-        }
-      }
+        },
+        withdraw(n: number) {
+          emit({ type: 'request.closed', request: String(n), how: 'withdrawn' });
+        },
+        tools(...calls: FakeToolCall[]) {
+          for (const c of calls)
+            emit({
+              type: 'tool',
+              name: c.toolName,
+              call: c.callId,
+              phase: c.phase,
+              ...(c.title && { title: c.title }),
+              ...(c.failed && { failed: true }),
+            });
+        },
+      };
     }
     const guarded: AgentRuntime = {
       start: mapped('start', runtime.start),
@@ -457,7 +434,7 @@ export function fakeRuntimes() {
         }
       },
     };
-    return { runtime: guarded, log, commit, tracked };
+    return { runtime: guarded, log, stream, commit, tracked };
   }
   return fake;
 }

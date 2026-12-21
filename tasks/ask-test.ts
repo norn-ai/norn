@@ -14,7 +14,7 @@ const progressNotice = (chat: string, title: string) => notice(`已把「${chat}
 // The agent of the asking topic is at work on a turn, so that what comes back waits for it.
 async function makeBusy(f: Fixture) {
   const agent = f.agentOf('a1');
-  Object.assign(agent, { status: 'working', stateSeq: agent.stateSeq + 1 });
+  f.rt.stream(agent.ref).terminalTurn();
   await f.commit();
 }
 // The agent of the asking topic ends its turn, which has no reply of its own, so that what waited for it is given to it. The second list
@@ -233,7 +233,7 @@ test('an agent of the asked topic that waits for a confirmation in its terminal 
       await message(f, b);
       await f.settle();
       const agent = f.agentOf(ref);
-      Object.assign(agent, { status: 'blocked', stateSeq: agent.stateSeq + 1 });
+      f.rt.stream(agent.ref).emit({ type: 'stuck' });
       await f.commit();
       await f.commit();
       await free(f);

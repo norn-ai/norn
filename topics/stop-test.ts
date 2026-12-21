@@ -25,7 +25,7 @@ test('/stop in an open topic sends Esc to its working or blocked agent and shows
     assert.deepEqual(f.t.messageIds, ['om_1', 'om_2']);
     // The agent now waits blocked in its terminal, which counts as running too.
     const agent = f.agentOf('a1');
-    Object.assign(agent, { status: 'blocked', stateSeq: agent.stateSeq + 1 });
+    f.rt.stream(agent.ref).emit({ type: 'stuck' });
     await f.commit();
     await f.commit();
     f.rt.calls.length = 0;

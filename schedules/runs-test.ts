@@ -127,7 +127,7 @@ test('a schedule in mode into skips a time while its agent waits for a confirmat
     const s = f.schedules.add({ ...daily, mode: 'into', topicId: t.id, cron: '*/5 * * * *' });
     const agent = f.agentOf(ref);
     f.rt.requests[ref] = [bash];
-    Object.assign(agent, { status: 'blocked', requestIds: [bash.id], stateSeq: agent.stateSeq + 1 });
+    f.rt.stream(agent.ref).open(bash.id);
     await f.commit();
     f.rt.calls.length = 0;
     f.replies.length = 0;
@@ -143,7 +143,8 @@ test('a schedule in mode into skips a time while its agent waits for a confirmat
     );
     // An agent that is blocked in its terminal without a request is stuck, and skips the time the same way.
     f.rt.requests[ref] = [];
-    Object.assign(agent, { requestIds: [], stateSeq: agent.stateSeq + 1 });
+    f.rt.stream(agent.ref).withdraw(1);
+    f.rt.stream(agent.ref).emit({ type: 'stuck' });
     await f.commit();
     await f.commit();
     f.replies.length = 0;
@@ -228,14 +229,14 @@ test('a schedule in mode into gives its run to a topic whose agent exited, or sa
       await f.settle();
       const t = f.store.data.topics[0];
       const ref = refOf(f, t);
-      Object.assign(f.agentOf(ref), { session: 's-1' });
+      f.rt.stream(ref).emit({ type: 'resume', resume: 's-1' });
       f.endTurn(ref, '好的');
       await f.commit();
       f.at('2026-11-06T10:00:00+08:00');
       const s = f.schedules.add({ ...daily, mode: 'into', topicId: t.id, cron: '0 13 * * *', task: '回复当前时间' });
       if (how === 'its process is gone') {
         // As when the terminal of the agent was closed: the session waits for the next input.
-        f.rt.agents = f.rt.agents.filter((x) => x.ref !== ref);
+        f.rt.stream(ref).exit();
         await f.commit();
       } else {
         // Past the idle time of a topic's agent (see idleExitMs) the session layer closes the agent.
@@ -281,7 +282,7 @@ test('a weekly schedule in mode into whose topic aged out meanwhile opens the to
     await f.settle();
     const t = f.store.data.topics[0];
     const ref = refOf(f, t);
-    Object.assign(f.agentOf(ref), { session: 's-1' });
+    f.rt.stream(ref).emit({ type: 'resume', resume: 's-1' });
     f.endTurn(ref, '好的');
     await f.commit();
     // A weekly schedule into the topic, which was quiet for days, for every Monday.
@@ -318,7 +319,7 @@ test('a schedule into a topic that aged out can be added and run now, as at its 
     await f.settle();
     const [aged, gone] = f.store.data.topics;
     const ref = refOf(f, aged);
-    Object.assign(f.agentOf(ref), { session: 's-1' });
+    f.rt.stream(ref).emit({ type: 'resume', resume: 's-1' });
     f.endTurn(ref, '好的');
     await f.commit();
     f.at('2026-11-14T09:00:00+08:00');

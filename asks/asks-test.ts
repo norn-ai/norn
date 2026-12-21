@@ -33,7 +33,7 @@ const progressLine = (title = '评审 MR') => `已把后台话题「${title}」�
 // The agent of the asking topic is at work on a turn, so that what comes back waits for it.
 async function makeBusy(f: Fixture) {
   const agent = f.agentOf('a1');
-  Object.assign(agent, { status: 'working', stateSeq: agent.stateSeq + 1 });
+  f.rt.stream(agent.ref).terminalTurn();
   await f.commit();
 }
 // The agent of the asking topic ends its turn, which has no reply of its own, so that what waited for it is given to it. The second list
@@ -123,7 +123,7 @@ test('every outcome of what the asking topic asked in the background reaches it 
     [
       'an agent that exits in the turn',
       async (f) => {
-        f.rt.agents = f.rt.agents.filter((a) => a.ref !== 'a2');
+        f.rt.stream('a2').exit();
         await f.commit();
       },
       '没能处理交给它的输入：Agent 在这一轮中途退出了。',
@@ -132,7 +132,7 @@ test('every outcome of what the asking topic asked in the background reaches it 
       'an agent that waits in its terminal',
       async (f) => {
         const agent = f.agentOf('a2');
-        Object.assign(agent, { status: 'blocked', stateSeq: agent.stateSeq + 1 });
+        f.rt.stream(agent.ref).emit({ type: 'stuck' });
         await f.commit();
         await f.commit();
       },
@@ -142,7 +142,7 @@ test('every outcome of what the asking topic asked in the background reaches it 
       'an agent that waits on a request',
       async (f) => {
         f.rt.requests.a2 = [bash];
-        f.agentOf('a2').requestIds = [1];
+        f.rt.stream(f.agentOf('a2').ref).open(1);
         await f.commit();
       },
       '在等一个权限请求的回答：Bash。',
@@ -210,7 +210,7 @@ test('the thread of the asking topic says that progress of a background ask, not
     [
       'an agent that exits in the turn',
       async (f) => {
-        f.rt.agents = f.rt.agents.filter((a) => a.ref !== 'a2');
+        f.rt.stream('a2').exit();
         await f.commit();
       },
     ],
@@ -563,7 +563,7 @@ test('the agent of a background ask exits after 2 hours idle and starts again on
   try {
     const id = await askAway(f, { project: 'webapp' });
     assert.equal(askOf(f, id).branch, 'feat/add-login');
-    f.agentOf('a2').session = 'ses-2';
+    f.rt.stream('a2').emit({ type: 'resume', resume: 'ses-2' });
     f.endTurn('a2', '好了');
     await f.commit();
     f.later(hours(2));
@@ -701,7 +701,7 @@ test('norn task waiting lists a background ask that has not answered, with its a
       (await lines()).map((item) => [item.kind, item.topic, 'askers' in item && item.askers]),
       [['ask', { topicId: id, title: '评审 MR', chat: '' }, [{ topicId: f.t.id, title: f.t.title, chat: '个人助手' }]]],
     );
-    f.agentOf('a2').session = 'ses-2';
+    f.rt.stream('a2').emit({ type: 'resume', resume: 'ses-2' });
     f.endTurn('a2', '结论：通过');
     await f.commit();
     assert.deepEqual(await lines(), []);
@@ -752,7 +752,7 @@ test('the console lists a background ask with the title of its asker, how it sta
       ['评审 MR', f.t.title, 'dm', 'open', 'working'],
     );
     await f.api.run(f.m, 'end', { agent: 'a2', outcome: 'achieved', reason: '评审完了' });
-    f.agentOf('a2').session = 'ses-2';
+    f.rt.stream('a2').emit({ type: 'resume', resume: 'ses-2' });
     f.endTurn('a2', '结论：通过');
     await f.commit();
     const report = { achieved: true, summary: '评审完了' };
@@ -787,21 +787,21 @@ test('norn task waiting lists the agent of a background ask that waits in its te
     const id = await askAway(f);
     assert.deepEqual(await onOwner(f), []);
     const agent = f.agentOf('a2');
-    Object.assign(agent, { status: 'blocked', stateSeq: agent.stateSeq + 1 });
+    f.rt.stream(agent.ref).emit({ type: 'stuck' });
     await f.commit();
     await f.commit();
     assert.deepEqual(await onOwner(f), [
       `- 后台会话「评审 MR」（ID ${id}）的 Agent 正在终端里等待操作，要所有者到终端里处理。`,
     ]);
-    Object.assign(agent, { status: 'working', stateSeq: agent.stateSeq + 1 });
+    f.rt.stream(agent.ref).terminalTurn();
     f.rt.requests.a2 = [bash];
-    agent.requestIds = [1];
+    f.rt.stream(agent.ref).open(1);
     await f.commit();
     assert.deepEqual(await onOwner(f), [
       `- 后台会话「评审 MR」（ID ${id}）的 Agent 在等一个权限请求的回答（Bash），要所有者到终端里处理。`,
     ]);
     f.rt.requests.a2 = [];
-    agent.requestIds = [];
+    f.rt.stream(agent.ref).withdraw(1);
     f.endTurn('a2', '结论：通过');
     await f.commit();
     assert.deepEqual(await onOwner(f), []);

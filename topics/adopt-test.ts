@@ -567,7 +567,7 @@ test('an adopted topic prompts its pane, forwards only the replies after the one
     // The agent asks for a permission: the thread gets the card of the request, and the COT says that it waits.
     f.rt.requests['w2:p1'] = [bash];
     const agent = f.agentOf('w2:p1');
-    Object.assign(agent, { requestIds: [1], status: 'blocked', stateSeq: agent.stateSeq + 1 });
+    f.rt.stream(agent.ref).open(1);
     await f.commit();
     assert.equal(f.replies.at(-1)![3].card.header!.title.content, '权限确认 · Bash');
     assert.equal(t!.cards.length, 1);
@@ -575,7 +575,7 @@ test('an adopted topic prompts its pane, forwards only the replies after the one
     assert.equal(t!.cot?.cotId, 'c2');
     // Once nothing waits for an answer any more and the turn is over, the COT is done.
     f.rt.requests['w2:p1'] = [];
-    Object.assign(agent, { requestIds: [] });
+    f.rt.stream(agent.ref).withdraw(1);
     f.endTurn('w2:p1');
     await f.commit();
     assert.deepEqual(cotLog(f).slice(-2), [
@@ -738,6 +738,7 @@ test('an adopted topic ends with its own notice when its agent exits or another 
       f.rt.calls.length = 0;
       f.replies.length = 0;
       f.rt.agents = change(f.rt.agents);
+      f.rt.stream('w2:p1').exit();
       await f.commit();
       assert.equal(t!.state, 'closed', name);
       assert.deepEqual(

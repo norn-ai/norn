@@ -20,10 +20,7 @@ async function say(f: ReadyTopic, ...texts: string[]) {
 
 // The agent a1 says text, which its runtime cut when truncated is set, and Bridge reads it.
 async function sayCut(f: ReadyTopic, text: string, truncated: boolean) {
-  const agent = f.agentOf('a1');
-  const said = (f.rt.replies['a1'] ??= []);
-  said.push({ seq: said.length + 1, text, truncated });
-  Object.assign(agent, { status: 'working', replySeq: said.length, stateSeq: agent.stateSeq + 1 });
+  f.rt.stream('a1').reply(text, truncated);
   await f.commit();
 }
 

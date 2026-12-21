@@ -755,7 +755,7 @@ export function topicFixture({ binding, config, project, machine, machines = [],
     settle: () => current.topics.settled(),
     // Commits the changes at each source and waits for the event consumers.
     async commit() {
-      for (const x of current.store.data.machines) await current.runtimes.commit(x, (rt.hosts[x.id] ?? rt).agents);
+      for (const x of current.store.data.machines) await current.runtimes.commit(x);
       await current.topics.settled();
     },
     // The 10-second tick of the control plane: the sessions and the topics.
@@ -772,18 +772,11 @@ export function topicFixture({ binding, config, project, machine, machines = [],
       await current.topics.tick();
       await current.topics.settled();
     },
-    // The agent ref says text in the turn under way, as its runtime then lists it; the turn goes on.
     says(ref: string, text: string) {
-      const agent = agentOf(ref);
-      const said = (rt.replies[ref] ??= []);
-      said.push({ seq: said.length + 1, text });
-      Object.assign(agent, { status: 'working', replySeq: said.length, stateSeq: agent.stateSeq + 1 });
+      rt.stream(ref).reply(text);
     },
-    // The agent ref ends its turn, with text as its last reply when it is given, as its runtime then lists it.
     endTurn(ref: string, text?: string) {
-      if (text !== undefined) f.says(ref, text);
-      const agent = agentOf(ref);
-      Object.assign(agent, { status: 'done', stateSeq: agent.stateSeq + 1 });
+      rt.stream(ref).finish(text);
     },
     // The texts that agent ref got as prompts, in order.
     prompts: (ref: string) =>
@@ -957,16 +950,17 @@ export const cardOf = (title: string, template: string, elements: object[]) => (
 // Every element with the tag, at any depth.
 export const find = (x: any, tag: string): Record<string, any>[] =>
   x && typeof x === 'object' ? [...(x.tag === tag ? [x] : []), ...Object.values(x).flatMap((v) => find(v, tag))] : [];
-// An open topic whose agent in a1 has requests. waitOn(ids, fields) makes the agent report that it waits on those request ids (all of
-// them by default), changed by fields, and polls; cards() are the cards sent into the thread; value(card,decision) the callback value of a
-// button; click(...) a click by an allowed person; settled() waits for the answers that clicks started.
+// A topic with explicit remote request events and simulated clicks on the resulting cards.
 export async function requestTopic(...requests: AgentRequest[]) {
   const f = await readyTopic();
   f.rt.requests['a1'] = requests;
   return Object.assign(f, {
-    async waitOn(ids = f.rt.requests['a1'].map((r) => r.id), fields: Partial<ListedAgent> = {}) {
-      const agent = f.agentOf('a1');
-      Object.assign(agent, { requestIds: ids, stateSeq: agent.stateSeq + 1, ...fields });
+    async openRequests(...ids: number[]) {
+      for (const n of ids.length ? ids : f.rt.requests.a1.map((r) => r.id)) f.rt.stream('a1').open(n);
+      await f.commit();
+    },
+    async withdrawRequest(n: number) {
+      f.rt.stream('a1').withdraw(n);
       await f.commit();
     },
     cards: () => f.replies.filter((r) => r[3].card.header).map((r) => r[3].card),
@@ -1313,7 +1307,7 @@ export function scheduleFixture(options: TopicOptions = {}) {
     },
     settle,
     async commit() {
-      for (const x of f.store.data.machines) await f.runtimes.commit(x, (f.rt.hosts[x.id] ?? f.rt).agents);
+      for (const x of f.store.data.machines) await f.runtimes.commit(x);
       await settle();
     },
     async tick() {
@@ -1771,7 +1765,7 @@ export async function askFixture() {
     post,
     settle,
     async commit() {
-      for (const x of f.store.data.machines) await f.runtimes.commit(x, (f.rt.hosts[x.id] ?? f.rt).agents);
+      for (const x of f.store.data.machines) await f.runtimes.commit(x);
       await settle();
     },
     async tick() {

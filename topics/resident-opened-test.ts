@@ -56,7 +56,7 @@ test('what happens to a topic that the resident agent opened waits for the resid
     assert.equal(t.openedBy && 'topic' in t.openedBy ? t.openedBy.topic : undefined, f.store.data.topics[0].id);
     // The agent of the resident is still working on the message of the owner.
     f.rt.calls.length = 0;
-    Object.assign(f.agentOf('a2'), { status: 'blocked', stateSeq: 5 });
+    f.rt.stream(f.agentOf('a2').ref).emit({ type: 'stuck' });
     await f.commit();
     await endTask(f, 'a2', 'achieved', '登录页已修好');
     assert.deepEqual(promptsTo(f, 'a1'), [], 'the resident is not interrupted while it works');
@@ -74,7 +74,7 @@ test('what happens to a topic that the resident agent opened reaches the residen
   try {
     await residentFree(f);
     const t = await open(f);
-    f.rt.agents = f.rt.agents.filter((x) => x.ref !== 'a1');
+    f.rt.stream('a1').exit();
     await f.commit();
     await endTask(f, 'a2', 'dropped', '所有者说不用了');
     await f.commit();
@@ -140,7 +140,7 @@ test('a reply to what the resident agent asked reaches the resident after its ag
     await f.api.run(f.m, 'ask', { agent: 'a1', chat: '评审群', title: '评审 MR', text: '请评审 MR !12' });
     await f.settle();
     const asked = f.store.data.topics.at(-1)!;
-    f.rt.agents = f.rt.agents.filter((x) => x.ref !== 'a1');
+    f.rt.stream('a1').exit();
     await f.commit();
     f.endTurn('a2', '结论：通过');
     await f.commit();

@@ -147,7 +147,7 @@ test('when Feishu refuses the message that tells the direct chat that the reside
     deps.send = send;
     // The machine comes back, but the agent is gone and cannot start: the same run of failures, whose notice may have gone out.
     delete f.rt.down;
-    f.rt.agents.length = 0;
+    for (const a of f.rt.agents) f.rt.stream(a.ref).exit();
     f.fake.fail.launch = Error('启动参数错误');
     await f.commit();
     await f.tick();
@@ -264,7 +264,7 @@ test('two outages of one resident session are each told once: a start that works
     await f.tick();
     await finishTurn(f, refOf(f, residentOf(f)), '下午有会');
     // Later the agent exits and cannot start again; the owner writes twice.
-    f.rt.agents.length = 0;
+    for (const a of f.rt.agents) f.rt.stream(a.ref).exit();
     await f.commit();
     f.fake.fail.launch = Error('启动参数错误');
     await f.send({ messageId: 'om_4', content: '在吗' });

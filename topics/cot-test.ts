@@ -114,7 +114,7 @@ test('a message prompted while the COT of an earlier one is open keeps its react
     assert.equal(f.t.cot, undefined);
     f.api.length = 0;
     // An agent that waits in its terminal takes no message, so the message starts no turn.
-    Object.assign(f.agentOf('a1'), { status: 'blocked', stateSeq: 20 });
+    f.rt.stream(f.agentOf('a1').ref).emit({ type: 'stuck' });
     await f.commit();
     await f.commit();
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: 'three' });
@@ -167,7 +167,7 @@ test('the tool calls of the agent become steps of the COT in order across polls:
     );
     const working = async (toolCallSeq: number) => {
       const agent = f.agentOf('a1');
-      Object.assign(agent, { status: 'working', stateSeq: agent.stateSeq + 1, toolCallSeq });
+      f.rt.stream('a1').tools(...toolCallsOf(f).splice(0));
       await f.commit();
     };
     await working(6);
@@ -236,14 +236,14 @@ test('an update Feishu refuses is not repeated, and the steps that follow still 
     const calls = toolCallsOf(f);
     calls.push({ seq: 3, callId: 't1', phase: 'start', toolName: 'Bash', title: 'ls' });
     const agent = f.agentOf('a1');
-    Object.assign(agent, { status: 'working', stateSeq: 2, toolCallSeq: 3 });
+    f.rt.stream('a1').tools(...toolCallsOf(f).splice(0));
     await f.commit();
     await f.commit();
     assert.deepEqual(cotLog(f), [['update', 'c1', ...opened('t1', 'Bash', 'ls', 'bash')]]);
     f.topics.deps.request = request;
     f.api.length = 0;
     calls.push({ seq: 4, callId: 't2', phase: 'start', toolName: 'Read', title: 'a.rs' });
-    Object.assign(agent, { stateSeq: 3, toolCallSeq: 4 });
+    f.rt.stream('a1').tools(...toolCallsOf(f).splice(0));
     await f.commit();
     assert.deepEqual(eventsOf(f), opened('t2', 'Read', 'a.rs', 'read'));
   } finally {
@@ -255,7 +255,8 @@ test('while the agent waits for a confirmation, on a request card or blocked wit
   try {
     const calls = toolCallsOf(f);
     calls.push({ seq: 2, callId: 't1', phase: 'start', toolName: 'Bash', title: 'ls -la' });
-    await f.waitOn([1], { status: 'blocked', stateSeq: 3, toolCallSeq: 2 });
+    f.rt.stream('a1').tools(...calls.splice(0));
+    await f.openRequests(1);
     assert.deepEqual(eventsOf(f), [...opened('t1', 'Bash', 'ls -la', 'bash'), ...said('status-1', '等待确认')]);
     assert.equal(new Store(f.dir).data.topics[0].cot!.waiting, true);
     assert.equal(f.cards().length, 1);
@@ -266,12 +267,13 @@ test('while the agent waits for a confirmation, on a request card or blocked wit
     calls.push({ seq: 5, callId: 't1', phase: 'end', toolName: 'Bash' });
     f.api.length = 0;
     f.rt.requests['a1'] = [];
-    await f.waitOn([], { status: 'working', stateSeq: 4, toolCallSeq: 5 });
+    f.rt.stream('a1').tools(...calls.splice(0));
+    await f.withdrawRequest(1);
     assert.deepEqual(eventsOf(f), [...said('status-2', '继续运行'), closed('t1')]);
     assert.equal(f.t.cot!.waiting, false);
     // Blocked without a request, such as on a question that Feishu cannot answer.
     f.api.length = 0;
-    Object.assign(f.agentOf('a1'), { status: 'blocked', stateSeq: 6 });
+    f.rt.stream(f.agentOf('a1').ref).emit({ type: 'stuck' });
     await f.commit();
     await f.commit();
     assert.deepEqual(eventsOf(f), said('status-3', '等待确认'));
@@ -282,12 +284,13 @@ test('while the agent waits for a confirmation, on a request card or blocked wit
 test('an agent that reports idle while a request still waits for its answer has not ended its turn: the COT stays open and says that it waits, and completes once the agent is idle with no request left', async () => {
   const f = await requestTopic(bash);
   try {
-    await f.waitOn([1], { status: 'idle', stateSeq: 3 });
+    await f.openRequests(1);
     await f.commit();
     assert.deepEqual(eventsOf(f), said('status-1', '等待确认'));
     assert.equal(new Store(f.dir).data.topics[0].cot?.cotId, 'c1');
     f.rt.requests['a1'] = [];
-    await f.waitOn([], { status: 'idle', stateSeq: 4 });
+    await f.withdrawRequest(1);
+    f.endTurn('a1');
     await f.commit();
     assert.deepEqual(cotLog(f).slice(-2), [
       ['update', 'c1', ['RUN_FINISHED', { ...run, status: 'done' }]],
@@ -313,11 +316,11 @@ test('once its turn ends the COT shows its last steps, finishes as done and is c
       return request(a, o);
     };
     // A turn has not ended while the agent works.
-    Object.assign(f.agentOf('a1'), { status: 'working', stateSeq: 2 });
+    f.rt.stream(f.agentOf('a1').ref).terminalTurn();
     await f.commit();
     assert.deepEqual(f.api, []);
     toolCallsOf(f).push({ seq: 4, callId: 't1', phase: 'end', toolName: 'Edit' });
-    Object.assign(f.agentOf('a1'), { toolCallSeq: 4 });
+    f.rt.stream('a1').tools(...toolCallsOf(f).splice(0));
     f.endTurn('a1', '改好了');
     await f.commit();
     await f.commit();
@@ -391,7 +394,7 @@ test('an open COT is kept on disk with its topic and completed after a restart w
         { seq: 3, callId: 't1', phase: 'start', toolName: 'Bash', title: 'ls' },
         { seq: 4, callId: 't1', phase: 'end', toolName: 'Bash' },
       );
-      Object.assign(f.agentOf('a1'), { toolCallSeq: 4 });
+      f.rt.stream('a1').tools(...toolCallsOf(f).splice(0));
       f.endTurn('a1');
     });
     assert.deepEqual(store.data.topics[0].cot, {

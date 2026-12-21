@@ -405,7 +405,7 @@ test('a resident agent that exits is started again by the next messages of the o
     await talk(f, 'om_1', '早', '早上好');
     const old = refOf(f, residentOf(f));
     const before = [f.quotes.length, f.posted.length];
-    f.rt.agents.length = 0;
+    for (const a of f.rt.agents) f.rt.stream(a.ref).exit();
     await f.commit();
     assert.deepEqual([f.quotes.length, f.posted.length], before, 'the exit is quiet');
     await f.send({ messageId: 'om_2', content: '帮我订明天下午的会议室' });
@@ -426,7 +426,7 @@ test('a message to a resident session whose agent exited before a commit showed 
   try {
     await talk(f, 'om_1', '早', '早上好');
     const old = refOf(f, residentOf(f));
-    f.rt.agents.length = 0;
+    for (const a of f.rt.agents) f.rt.stream(a.ref).exit();
     await f.send({ messageId: 'om_2', content: '在吗' });
     await f.settle();
     await f.commit();
@@ -446,7 +446,7 @@ test('a message for the resident whose agent exits after Bridge found it alive i
     const old = refOf(f, residentOf(f));
     // The agent exits as the message reaches it.
     f.rt.on.prompt = (params, run) => {
-      f.rt.agents.length = 0;
+      for (const a of f.rt.agents) f.rt.stream(a.ref).exit();
       return run(params);
     };
     await f.send({ messageId: 'om_2', content: '在吗' });
@@ -472,15 +472,15 @@ for (const kind of agentKinds)
       await f.send({ messageId: 'om_1', content: '早' });
       await f.settle();
       const first = refOf(f, residentOf(f));
-      f.agentOf(first).session = 's-1';
+      f.rt.stream(first).emit({ type: 'resume', resume: 's-1' });
       await finishTurn(f, first, '早上好');
       // The agent exits during the day, and the next message starts it again.
-      f.rt.agents.length = 0;
+      for (const a of f.rt.agents) f.rt.stream(a.ref).exit();
       await f.commit();
       await f.send({ messageId: 'om_2', content: '在吗' });
       await f.settle();
       const second = refOf(f, residentOf(f));
-      f.agentOf(second).session = 's-2';
+      f.rt.stream(second).emit({ type: 'resume', resume: 's-2' });
       await finishTurn(f, second, '在');
       // At 04:00 the context is renewed.
       await askForHandoff(f);

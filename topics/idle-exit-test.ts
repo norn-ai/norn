@@ -25,7 +25,7 @@ async function idleFixture(options: TopicOptions = {}) {
   await f.send({ messageId: 'om_1', content: '修复登录页' });
   await f.settle();
   const t = f.store.data.topics[0];
-  f.agentOf('a1').session = 's-1';
+  f.rt.stream('a1').emit({ type: 'resume', resume: 's-1' });
   f.says('a1', '好了');
   f.endTurn('a1');
   await f.commit();
@@ -87,9 +87,9 @@ test('a missing reply sequence does not hold a resumed turn open and a later rep
     await f.commit();
     await f.commit();
     f.clock.at += 7 * 60000;
-    agent.session = 's-1';
-    agent.replySeq = 1;
-    f.rt.replies.a2 = [{ seq: 1, text: '已修复' }];
+    f.rt.stream('a2').emit({ type: 'resume', resume: 's-1' });
+    f.rt.stream('a2').emit({ type: 'turn.started' });
+    f.rt.stream('a2').reply('已修复');
     await f.commit();
     await f.commit();
     const outcomes: SessionEvent[] = [];

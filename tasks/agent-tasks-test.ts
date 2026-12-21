@@ -114,13 +114,13 @@ test('a reported end waits while the agent still waits for the answer to a reque
   const f = await requestTopic(bash);
   try {
     await taskRequests(f).run(f.m, 'end', endAsk);
-    await f.waitOn();
-    f.endTurn('a1');
-    await f.waitOn([1], { status: 'done' });
+    await f.openRequests();
+    await f.commit();
     await f.commit();
     assert.equal(taskView(f).state, 'open');
     f.rt.requests['a1'] = [];
-    await f.waitOn([], { status: 'done' });
+    await f.withdrawRequest(1);
+    f.endTurn('a1');
     await f.commit();
     assert.equal(taskView(f).state, 'achieved');
   } finally {
@@ -131,13 +131,13 @@ test('a reported end whose reply could not be fetched waits for the next list in
   const f = await readyTopic();
   try {
     await taskRequests(f).run(f.m, 'end', endAsk);
-    f.rt.on.replies = () => {
-      throw Error('运行时不可用');
-    };
+    const log = f.rt.log(f.m.id);
+    log.disconnected = true;
     f.endTurn('a1', '结果');
     await f.commit();
     assert.equal(taskView(f).state, 'open');
-    delete f.rt.on.replies;
+    log.disconnected = false;
+    log.emit('a1', { type: 'journal', status: 'resumed', reason: 'retry' });
     await f.commit();
     assert.deepEqual(
       taskView(f).outputs.map((o) => o.body),
@@ -152,7 +152,7 @@ test('a reported end is applied when the agent of the topic went away in the tur
   const f = await readyTopic();
   try {
     await taskRequests(f).run(f.m, 'end', { ...endAsk, outcome: 'dropped', reason: '所有者说不用了' });
-    f.rt.agents = [];
+    for (const a of f.rt.agents) f.rt.stream(a.ref).exit();
     await f.commit();
     assert.equal(taskView(f).state, 'dropped');
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
@@ -181,7 +181,7 @@ test('an end that the core refuses leaves a notice in the thread that says why, 
     );
     // A turn that the agent starts on its own, as when a command that it left running ends, is not that turn: it ends without a word.
     f.replies.length = 0;
-    Object.assign(f.agent, { status: 'working', stateSeq: f.agent.stateSeq + 1 });
+    f.rt.stream(f.agent.ref).terminalTurn();
     await f.commit();
     f.endTurn('a1');
     await f.commit();

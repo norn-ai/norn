@@ -17,7 +17,7 @@ import {
 // The agent ref works through the turn that it is in and ends it without a reply, so that what waited for it is handed to it.
 async function finishTurn(f: Awaited<ReturnType<typeof askFixture>>, ref: string) {
   const agent = f.agentOf(ref);
-  Object.assign(agent, { status: 'working', stateSeq: agent.stateSeq + 1 });
+  f.rt.stream(agent.ref).terminalTurn();
   await f.commit();
   f.endTurn(ref);
   await f.commit();

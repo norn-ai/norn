@@ -76,15 +76,11 @@ function runFixture(options: Parameters<typeof topicFixture>[0] = {}) {
     agent: () => f.rt.agents[0],
     // Ends the turn of the agent with a final reply, as the runtime reports it.
     finish: (text: string, ref = 'a1') => {
-      f.rt.replies[ref] = [...(f.rt.replies[ref] ?? []), { seq: (f.rt.replies[ref]?.length ?? 0) + 1, text }];
-      const agent = f.rt.agents.find((a) => a.ref === ref)!;
-      agent.replySeq = f.rt.replies[ref].length;
-      agent.status = 'done';
-      agent.stateSeq += 1;
-      agent.session = 'sess-' + ref;
+      f.rt.stream(ref).emit({ type: 'resume', resume: 'sess-' + ref });
+      f.rt.stream(ref).finish(text);
     },
-    async commit(agents = f.rt.agents) {
-      await f.runtimes.commit(f.m, agents);
+    async commit() {
+      await f.runtimes.commit(f.m);
       await settle();
     },
     async tick() {
@@ -201,8 +197,7 @@ test('a turn whose idle state shows a commit before its reply returns the reply'
     Object.assign(f.agent(), { status: 'done', stateSeq: f.agent().stateSeq + 1 });
     await f.commit();
     assert.equal(f.runs.get(id).state, 'running');
-    f.rt.replies.a1 = [{ seq: 1, text: '晚到的结论' }];
-    f.agent().replySeq = 1;
+    f.finish('晚到的结论');
     await f.commit();
     assert.deepEqual([f.runs.get(id).state, f.runs.get(id).reply], ['done', '晚到的结论']);
   } finally {
@@ -214,8 +209,7 @@ test('a turn that ends without a reply is done without one', async () => {
   const f = runFixture();
   try {
     const { id } = await submit(f);
-    Object.assign(f.agent(), { status: 'done', stateSeq: f.agent().stateSeq + 1 });
-    await f.commit();
+    f.rt.stream('a1').finish();
     await f.commit();
     assert.deepEqual([f.runs.get(id).state, 'reply' in f.runs.get(id)], ['done', false]);
   } finally {
@@ -274,6 +268,7 @@ test('a run whose agent sits on a confirmation in its terminal for two polls fai
     Object.assign(f.agent(), { status: 'blocked', stateSeq: f.agent().stateSeq + 1 });
     await f.commit();
     assert.equal(f.runs.get(first.id).state, 'running');
+    f.rt.stream('a1').emit({ type: 'stuck' });
     await f.commit();
     assert.deepEqual(outcome(f, first.id), [
       'failed',
@@ -282,7 +277,7 @@ test('a run whose agent sits on a confirmation in its terminal for two polls fai
     ]);
     assert.deepEqual(closed(f), ['a1']);
     const second = await submit(f);
-    f.rt.agents = [];
+    for (const a of f.rt.agents) f.rt.stream(a.ref).exit();
     await f.commit();
     assert.deepEqual(outcome(f, second.id), ['failed', 'exited', 'Agent 会话意外退出']);
     assert.equal(f.dropped.length, 2);
@@ -303,7 +298,7 @@ test('a blocked state that a later commit sees at another state sequence does no
     f.rt.requests.a1 = [
       { id: 1, kind: 'permission', toolName: 'Bash', inputPreview: 'rm -rf build', decisions: ['allow'] },
     ];
-    Object.assign(f.agent(), { status: 'idle', stateSeq: 7, requestIds: [1] });
+    f.rt.stream(f.agent().ref).open(1);
     await f.commit();
     assert.deepEqual(outcome(f, id).slice(0, 2), ['failed', 'blocked']);
     assert.deepEqual(closed(f), ['a1']);
@@ -330,15 +325,12 @@ test('a run whose runtime counted its replies from 1 again returns the last repl
   const f = runFixture();
   try {
     const { id } = await submit(f);
-    f.rt.replies.a1 = [1, 2, 3, 4, 5].map((seq) => ({ seq, text: `第 ${seq} 段` }));
-    Object.assign(f.agent(), { status: 'working', stateSeq: f.agent().stateSeq + 1, replySeq: 5 });
+    for (let i = 1; i <= 5; i++) f.rt.stream('a1').emit({ type: 'reply', phase: 'progress', text: '第 ' + i + ' 段' });
     await f.commit();
-    f.rt.replies.a1 = [
-      { seq: 1, text: '先看了一下' },
-      { seq: 2, text: '结论在这里' },
-      { seq: 3, text: '下一轮才说的话' },
-    ];
-    Object.assign(f.agent(), { status: 'done', stateSeq: f.agent().stateSeq + 1, replySeq: 2 });
+    f.rt.stream('a1').emit({ type: 'reply', phase: 'progress', text: '先看了一下' });
+    f.finish('结论在这里');
+    f.rt.stream('a1').emit({ type: 'turn.started' });
+    f.rt.stream('a1').reply('下一轮才说的话');
     await f.commit();
     assert.deepEqual([f.runs.get(id).state, f.runs.get(id).reply], ['done', '结论在这里']);
   } finally {
@@ -412,7 +404,7 @@ test('a run whose agent waits on a confirmation when it gets the prompt fails as
     };
     const { id } = await submit(f);
     assert.equal(f.runs.get(id).state, 'starting');
-    Object.assign(f.agent(), { status: 'blocked', stateSeq: f.agent().stateSeq + 1 });
+    f.rt.stream('a1').emit({ type: 'stuck' });
     await f.commit();
     await f.commit();
     assert.equal(f.runs.get(id).failure, 'blocked');
@@ -484,7 +476,7 @@ test('the conversation of a run can be read while it runs, and that of a failed 
   const f = runFixture();
   try {
     const { id } = await submit(f);
-    f.agent().session = 'sess-early';
+    f.rt.stream('a1').emit({ type: 'resume', resume: 'sess-early' });
     await f.commit();
     assert.equal((await f.runs.conversation(id, 5)).id, id);
     assert.equal(f.transcripts[0][1].sessionId, 'sess-early');

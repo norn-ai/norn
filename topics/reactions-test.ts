@@ -70,7 +70,7 @@ test('the reactions of a turn go when the turn ends, not while the agent still w
     assert.deepEqual(f.unreacted.map((r) => r[1]).sort(), ['om_1', 'om_2']);
     assert.deepEqual(onDisk(f), []);
     // A message that waits because the agent is blocked in its terminal keeps its reaction until the agent is free for it.
-    Object.assign(f.agentOf('a1'), { status: 'blocked', stateSeq: 20 });
+    f.rt.stream(f.agentOf('a1').ref).emit({ type: 'stuck' });
     await f.commit();
     await f.commit();
     f.unreacted.length = 0;
@@ -88,13 +88,14 @@ test('a prompted message keeps its reaction while its agent reports idle but sti
   try {
     const agent = f.agentOf('a1');
     f.rt.requests['a1'] = [bash];
-    Object.assign(agent, { status: 'idle', requestIds: [1], stateSeq: agent.stateSeq + 1 });
+    f.rt.stream(agent.ref).open(1);
     await f.commit();
     await f.commit();
     assert.deepEqual(f.unreacted, []);
     assert.deepEqual(messagesReacted(f), ['om_1']);
     f.rt.requests['a1'] = [];
-    Object.assign(agent, { requestIds: [], stateSeq: agent.stateSeq + 1 });
+    f.rt.stream(agent.ref).withdraw(1);
+    f.endTurn('a1');
     await f.commit();
     await f.commit();
     assert.deepEqual(f.unreacted, [['a', 'om_1', 'r_om_1']]);

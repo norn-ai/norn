@@ -162,7 +162,7 @@ const told = (how: string) => `[Bridge] 你起草发到「产品讨论」的消�
 // The agent ref is in a turn, as its runtime lists it.
 async function startTurn(f: TopicFixture, ref: string) {
   const agent = f.agentOf(ref);
-  Object.assign(agent, { status: 'working', stateSeq: agent.stateSeq + 1 });
+  f.rt.stream(agent.ref).terminalTurn();
   await f.commit();
 }
 // The agent ref ends its turn without a reply, which is over once two polls in a row list it so.

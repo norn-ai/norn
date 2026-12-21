@@ -78,13 +78,7 @@ function holderOf(f: Fixture, ref: string) {
 }
 // The agent ref of fixture f ends its turn, with text as its final reply when it is given, as the runtime then lists it.
 function endTurn(f: Fixture, text?: string, ref = 'a1') {
-  const agent = f.rt.agents.find((a) => a.ref === ref)!;
-  if (text !== undefined) {
-    const replies = f.rt.replies[ref] ?? [];
-    f.rt.replies[ref] = [...replies, { seq: replies.length + 1, text }];
-    agent.replySeq = replies.length + 1;
-  }
-  Object.assign(agent, { status: 'done', stateSeq: agent.stateSeq + 1 });
+  f.rt.stream(ref).finish(text);
 }
 const prompts = (f: Fixture) => f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text as string);
 const closed = (f: Fixture) => f.rt.calls.filter((c) => c[0] === 'close').map((c) => c[1].agent as string);
@@ -259,7 +253,7 @@ test('a run whose agent reported the job done but then went away fails as one wh
     f.at('2026-11-06T09:05:00+08:00');
     await f.tick();
     await endAs(f, 'a1', 'achieved', '周报写好了');
-    f.rt.agents = [];
+    for (const a of f.rt.agents) f.rt.stream(a.ref).exit();
     await f.commit();
     const [run] = f.schedules.runs(s.id);
     assert.deepEqual([run.outcome, run.reason], ['failed', 'Agent 会话意外退出']);
@@ -871,10 +865,8 @@ test('a request of the agent fails the run at the first commit that shows it, an
     const s = f.schedules.add({ ...daily, cron: '*/5 * * * *' });
     f.at('2026-11-06T09:05:00+08:00');
     await f.tick();
-    const asking = f.rt.agents.find((a) => a.ref === 'a1')!;
-    asking.requestIds = [7];
-    asking.stateSeq += 1;
     f.rt.requests.a1 = [{ ...bash, id: 7 }];
+    f.rt.stream('a1').open(7);
     await f.commit();
     assert.deepEqual(
       [f.schedules.runs(s.id)[0].outcome, f.schedules.runs(s.id)[0].reason],
@@ -887,6 +879,7 @@ test('a request of the agent fails the run at the first commit that shows it, an
     Object.assign(stuck, { status: 'blocked', stateSeq: stuck.stateSeq + 1 });
     await f.commit();
     assert.equal(f.schedules.runs(s.id)[1].outcome, 'running');
+    f.rt.stream('a2').emit({ type: 'stuck' });
     await f.commit();
     assert.deepEqual(
       [f.schedules.runs(s.id)[1].outcome, f.schedules.runs(s.id)[1].reason],
@@ -1024,10 +1017,9 @@ test('a turn whose idle state shows one commit before its reply keeps the reply 
     f.at('2026-11-06T09:05:00+08:00');
     await f.tick();
     await endAs(f, 'a1', 'achieved', '周报写好了');
-    endTurn(f);
     await f.commit();
-    f.rt.replies.a1 = [{ seq: 1, text: '周报已经写到共享目录' }];
-    f.rt.agents[0].replySeq = 1;
+    assert.equal(f.schedules.runs(s.id)[0].outcome, 'running');
+    endTurn(f, '周报已经写到共享目录');
     await f.commit();
     const [run] = f.schedules.runs(s.id);
     assert.deepEqual([run.outcome, run.conclusion], ['done', '周报已经写到共享目录']);
@@ -1043,7 +1035,7 @@ test('an agent that exits before the prompt reached it is started again and the 
     const s = f.schedules.add({ ...daily, cron: '*/5 * * * *' });
     // The agent goes away just as it gets the prompt.
     f.rt.on.prompt = (params, run) => {
-      f.rt.agents = f.rt.agents.filter((a) => a.ref !== 'a1');
+      f.rt.stream('a1').exit();
       return run(params);
     };
     f.at('2026-11-06T09:05:00+08:00');

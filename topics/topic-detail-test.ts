@@ -279,7 +279,7 @@ test('the transcript of a topic is read from the conversation that its session r
     const t = f.store.data.topics[0];
     await detail.get(t.id);
     assert.deepEqual(read, [], 'no conversation yet');
-    f.agentOf('a1').session = 's-1';
+    f.rt.stream('a1').emit({ type: 'resume', resume: 's-1' });
     await f.commit();
     await detail.get(t.id);
     assert.deepEqual(read, ['s-1']);

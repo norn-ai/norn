@@ -64,10 +64,6 @@ function inSession(listed: RuntimeRequest): AgentRequest {
 }
 const expiredCard = (title: string) => cardOf(title, 'grey', [plainText('已失效，Agent 不再等待这个请求')]);
 const blockedNotice = (name: string) => notice(`Agent ${name} 正在终端里等待操作，请到终端里打开它处理`);
-// The agent a1 waits in its terminal at state seq, as its runtime lists it.
-function block(f: { agentOf: (ref: string) => { status: string; stateSeq: number } }, seq: number) {
-  Object.assign(f.agentOf('a1'), { status: 'blocked', stateSeq: seq });
-}
 const answersOf = (f: { rt: { calls: [string, any][] } }) => f.rt.calls.filter((c) => c[0] === 'answer');
 
 test('each new request gets a card in the topic thread, recorded with its request id, card message and title only after Feishu took it', async () => {
@@ -79,7 +75,7 @@ test('each new request gets a card in the topic thread, recorded with its reques
       onDiskAtSend.push(f.records());
       return reply(...args);
     };
-    await f.waitOn();
+    await f.openRequests();
     assert.deepEqual(
       f.replies.map((r) => r.slice(0, 3)),
       [
@@ -125,7 +121,7 @@ test('each new request gets a card in the topic thread, recorded with its reques
     ]);
     assert.ok(!JSON.stringify(f.store.data.logs).includes('ls -la'));
     // A later commit that lists the same requests sends no second card and changes none.
-    await f.waitOn();
+    await f.commit();
     assert.equal(f.cards().length, 2);
     assert.deepEqual(f.updated, []);
   } finally {
@@ -135,7 +131,7 @@ test('each new request gets a card in the topic thread, recorded with its reques
 test('a question card lists each question in a form with a single or multi select and an 其他 input, and submits them with one button', async () => {
   const f = await requestTopic(ask);
   try {
-    await f.waitOn();
+    await f.openRequests();
     const options = (labels: string[]) =>
       labels.map((content, i) => ({ text: { tag: 'plain_text', content }, value: String(i) }));
     const other = (i: number) => ({
@@ -198,7 +194,7 @@ test('a question without options has only the 其他 input and is answered by it
   const bare: RuntimeRequest = { id: 7, kind: 'permission', toolName: 'Bash', inputPreview: 'ls', decisions: [] };
   const f = await requestTopic(open, bare);
   try {
-    await f.waitOn();
+    await f.openRequests();
     const [card, plainCard] = f.cards();
     assert.deepEqual(
       find(card, 'form')[0].elements.map((e: Card) => e.tag),
@@ -225,14 +221,14 @@ test('a card Feishu refuses is left unrecorded, so a request that comes again ge
       if (refuse) throw Error('飞书未连接');
       return reply(...args);
     };
-    await f.waitOn();
+    await f.openRequests();
     assert.deepEqual(f.records(), []);
     assert.deepEqual(f.cards(), []);
     refuse = false;
     // The agent stops waiting on the request and waits on it again, which is the request opening again.
-    await f.waitOn([]);
-    await f.waitOn();
-    await f.waitOn();
+    await f.withdrawRequest(1);
+    await f.openRequests();
+    await f.commit();
     assert.equal(f.cards().length, 1);
     assert.deepEqual(f.records(), [{ request: '1', messageId: 'om_bot_1', title: '权限确认 · Bash' }]);
   } finally {
@@ -248,7 +244,7 @@ test('a card that Feishu refused is posted once Feishu accepts again, and only o
       if (refuse) throw Error('飞书未连接');
       return reply(...args);
     };
-    await f.waitOn();
+    await f.openRequests();
     assert.deepEqual(f.cards(), []);
     // Feishu still refuses at the next tick, and the card is not forgotten.
     await f.tick();
@@ -270,7 +266,7 @@ test('a card that Feishu keeps refusing shows once in the log, however often it 
     f.topics.deps.reply = async () => {
       throw Error('飞书未连接');
     };
-    await f.waitOn();
+    await f.openRequests();
     for (let i = 0; i < 3; i++) await f.tick();
     assert.deepEqual(f.cards(), []);
     assert.deepEqual(
@@ -290,7 +286,7 @@ test('a card that Feishu refused before Bridge restarted is posted once Bridge s
       if (refuse) throw Error('飞书未连接');
       return reply(...args);
     };
-    await f.waitOn();
+    await f.openRequests();
     assert.deepEqual(f.cards(), []);
     // Feishu accepts again by the time Bridge starts again, which forgot what it was to post again.
     await f.restart(() => (refuse = false));
@@ -315,8 +311,8 @@ test('a request that closes while its card waits to be posted again gets no card
       if (refuse) throw Error('飞书未连接');
       return reply(...args);
     };
-    await f.waitOn();
-    await f.waitOn([]);
+    await f.openRequests();
+    await f.withdrawRequest(1);
     refuse = false;
     await f.tick();
     await f.tick();
@@ -329,13 +325,13 @@ test('a request that closes while its card waits to be posted again gets no card
 test('a request that the agent lists but the runtime does not show yet gets its card once the runtime shows it', async () => {
   const f = await requestTopic(bash);
   try {
-    await f.waitOn([1, 2]);
+    await f.openRequests(1);
     assert.deepEqual(
       f.records().map((c) => c.request),
       ['1'],
     );
     f.rt.requests['a1'] = [bash, edit];
-    await f.waitOn([1, 2]);
+    await f.openRequests(2);
     assert.deepEqual(
       f.records().map((c) => c.request),
       ['1', '2'],
@@ -348,7 +344,7 @@ test('a request that the agent lists but the runtime does not show yet gets its 
 test('the card of a request that ended outside Feishu shows 已失效 with its title; the record is dropped before the update, which is not repeated', async () => {
   const f = await requestTopic(bash, edit, ask);
   try {
-    await f.waitOn();
+    await f.openRequests();
     let onDiskAtUpdate: string[] | undefined;
     const update = f.topics.deps.updateCard;
     f.topics.deps.updateCard = async (...args) => {
@@ -356,18 +352,18 @@ test('the card of a request that ended outside Feishu shows 已失效 with its t
       return update(...args);
     };
     f.rt.requests['a1'] = [edit, ask];
-    await f.waitOn([2, 3]);
+    await f.withdrawRequest(1);
     assert.deepEqual(f.updated, [['a', 'om_bot_1', expiredCard('权限确认 · Bash')]]);
     assert.deepEqual(onDiskAtUpdate, ['2', '3']);
-    await f.waitOn([2, 3]);
+    await f.commit();
     assert.equal(f.updated.length, 1);
     // A card whose update Feishu refuses is dropped all the same, and not tried again.
     f.topics.deps.updateCard = async () => {
       throw Error('飞书未连接');
     };
     f.rt.requests['a1'] = [ask];
-    await f.waitOn([3]);
-    await f.waitOn([3]);
+    await f.withdrawRequest(2);
+    await f.commit();
     assert.deepEqual(
       f.records().map((c) => c.request),
       ['3'],
@@ -380,7 +376,7 @@ test('the card of a request that ended outside Feishu shows 已失效 with its t
 test('a topic whose session closed marks its cards 已失效', async () => {
   const f = await requestTopic(bash);
   try {
-    await f.waitOn();
+    await f.openRequests();
     await f.sessions.close(f.t.session!);
     await f.settle();
     assert.equal(f.t.state, 'closed');
@@ -393,7 +389,7 @@ test('a topic whose session closed marks its cards 已失效', async () => {
 test('a click gets its toast at once; the decision then goes to the agent outside the topic queue and the card shows it with the person, without buttons', async () => {
   const f = await requestTopic(bash);
   try {
-    await f.waitOn();
+    await f.openRequests();
     const [card] = f.cards();
     // A reply that Feishu is slow to take holds the topic queue.
     const reply = f.topics.deps.reply;
@@ -433,7 +429,7 @@ test('a click gets its toast at once; the decision then goes to the agent outsid
 test('拒绝 tells the agent that the person refused in Feishu; 总是允许 is passed on as allow_always', async () => {
   const f = await requestTopic(bash, { ...bash, id: 4 });
   try {
-    await f.waitOn();
+    await f.openRequests();
     const [first, second] = f.cards();
     f.click('om_bot_1', f.value(first, 'deny'));
     f.click('om_bot_2', f.value(second, 'allow_always'));
@@ -457,7 +453,7 @@ test('拒绝 tells the agent that the person refused in Feishu; 总是允许 is 
 test('a click on a request that the agent no longer waits on, that the runtime reports as not found, or whose card does not match the request shows 已失效', async () => {
   const f = await requestTopic(bash, edit, ask);
   try {
-    await f.waitOn();
+    await f.openRequests();
     const [one, two, three] = f.cards();
     // The agent stopped waiting on the first request in its terminal, and the session has not seen it yet: nothing is answered.
     f.rt.requests['a1'] = [edit, ask];
@@ -485,7 +481,7 @@ test('a click on a request that the agent no longer waits on, that the runtime r
 test('a click whose answer fails for another reason marks the card failed and drops its record, and the request that the agent still waits on gets a new card', async () => {
   const f = await requestTopic(bash);
   try {
-    await f.waitOn();
+    await f.openRequests();
     const [card] = f.cards();
     f.rt.on.answer = () => {
       throw Error('连接超时，请检查机器客户端');
@@ -505,7 +501,7 @@ test('a click whose answer fails for another reason marks the card failed and dr
 test('while a card is being answered from Feishu, a list without its request does not mark it 已失效 and a second click is not answered', async () => {
   const f = await requestTopic(bash);
   try {
-    await f.waitOn();
+    await f.openRequests();
     const [card] = f.cards();
     let release!: () => void;
     f.rt.on.answer = (params, run) =>
@@ -515,7 +511,7 @@ test('while a card is being answered from Feishu, a list without its request doe
     f.click('om_bot_1', f.value(card, 'allow'));
     await later(5);
     // The commit that no longer lists the request waits behind the answer in the agent's queue.
-    const polled = f.waitOn([]);
+    const polled = f.withdrawRequest(1);
     await later(5);
     assert.deepEqual(f.updated, []);
     assert.deepEqual(
@@ -533,7 +529,7 @@ test('while a card is being answered from Feishu, a list without its request doe
       f.updated.map((u) => find(u[2], 'markdown')[0]?.content),
       ['已允许 · <at id=ou_user></at>'],
     );
-    await f.waitOn([]);
+    await f.commit();
     assert.equal(f.updated.length, 1);
     assert.deepEqual(f.records(), []);
   } finally {
@@ -543,7 +539,7 @@ test('while a card is being answered from Feishu, a list without its request doe
 test('a question card answers each question by its text: the chosen option, the chosen options, or the 其他 text instead of any choice', async () => {
   const f = await requestTopic(ask, { ...ask, id: 5 });
   try {
-    await f.waitOn();
+    await f.openRequests();
     const [first, second] = f.cards();
     assert.deepEqual(f.click('om_bot_1', f.value(first), { q0: '1', other0: '  ', q1: ['0', '2'], other1: '' }), {
       toast: { type: 'info', content: '正在提交' },
@@ -580,7 +576,7 @@ test('a question card answers each question by its text: the chosen option, the 
 test('a question card with a question left unanswered gets a toast, is not submitted, and is drawn again with the choices kept so it can be submitted again', async () => {
   const f = await requestTopic(ask);
   try {
-    await f.waitOn();
+    await f.openRequests();
     const [card] = f.cards();
     for (const form of [{ q0: '1', other1: '  ' }, { q1: [], other0: 'x' }, undefined]) {
       assert.deepEqual(f.click('om_bot_1', f.value(card), form), {
@@ -622,7 +618,7 @@ test('a question card with a question left unanswered gets a toast, is not submi
 test('a click on a card without a record gets a toast that the request has ended; a card in a topic that is no longer open shows 已失效', async () => {
   const f = await requestTopic(bash);
   try {
-    await f.waitOn();
+    await f.openRequests();
     const [card] = f.cards();
     const ended = { toast: { type: 'info', content: '这个请求已失效' } };
     assert.deepEqual(f.click('om_other', f.value(card, 'allow')), ended);
@@ -641,9 +637,10 @@ test('an agent blocked in its terminal without requests for two polls in a row g
   const f = await requestTopic(bash);
   try {
     f.rt.requests['a1'] = [];
-    block(f, 4);
+
     await f.commit();
     assert.deepEqual(f.replies, []);
+    f.rt.stream('a1').emit({ type: 'stuck' });
     await f.commit();
     assert.deepEqual(
       f.replies.map((r) => r.slice(1)),
@@ -652,14 +649,15 @@ test('an agent blocked in its terminal without requests for two polls in a row g
     await f.commit();
     assert.equal(f.replies.length, 1);
     // A new blocked episode gets its own notice.
-    block(f, 6);
+
     await f.commit();
     assert.equal(f.replies.length, 1);
+    f.rt.stream('a1').emit({ type: 'stuck' });
     await f.commit();
     assert.equal(f.replies.length, 2);
     // A blocked agent that waits on a request has a card instead.
     f.rt.requests['a1'] = [bash];
-    await f.waitOn([1], { status: 'blocked', stateSeq: 8 });
+    await f.openRequests();
     await f.commit();
     assert.deepEqual(
       f.replies.slice(2).map((r) => r[3].card.header?.title.content),
@@ -688,7 +686,7 @@ test('an agent that works or sits idle never gets the notice for an agent blocke
 test('a message to an agent blocked in its terminal is not typed into it and adds no second notice for that episode', async () => {
   const f = await readyTopic();
   try {
-    block(f, 3);
+    f.rt.stream('a1').emit({ type: 'stuck' });
     await f.commit();
     await f.commit();
     assert.equal(f.replies.length, 1);

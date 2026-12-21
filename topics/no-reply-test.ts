@@ -162,7 +162,7 @@ test('an unanswered turn gets a reminder after the stopped agent exited mid-turn
   try {
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '/stop' });
     await f.settle();
-    f.rt.agents.length = 0;
+    for (const a of f.rt.agents) f.rt.stream(a.ref).exit();
     await f.commit();
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: '继续' });
     await f.settle();
@@ -178,11 +178,11 @@ test('stopping a terminal turn that exits without any inputs does not silence th
   try {
     f.endTurn('a1', '完成');
     await f.commit();
-    Object.assign(f.agent, { status: 'working', stateSeq: f.agent.stateSeq + 1 });
+    f.rt.stream(f.agent.ref).emit({ type: 'turn.started' });
     await f.commit();
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '/stop' });
     await f.settle();
-    f.rt.agents.length = 0;
+    for (const a of f.rt.agents) f.rt.stream(a.ref).exit();
     await f.commit();
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: '继续' });
     await f.settle();

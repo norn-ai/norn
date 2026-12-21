@@ -1636,8 +1636,24 @@ test('the tool calls of the agent reach the consumers with their call ids, and t
       i2: { external: 'other' },
     });
     assert.deepEqual((await f.events('run')).filter((e) => e.type === 'tool').map(body), [
-      { type: 'tool', call: 'c1', phase: 'start', name: 'Bash', title: 'npm test' },
-      { type: 'tool', call: 'c1', phase: 'end', name: 'Bash', failed: true },
+      {
+        type: 'tool',
+        turnId: 'turn-1',
+        deliveries: [f.runtime.turnInput('p1')],
+        call: 'c1',
+        phase: 'start',
+        name: 'Bash',
+        title: 'npm test',
+      },
+      {
+        type: 'tool',
+        turnId: 'turn-1',
+        deliveries: [f.runtime.turnInput('p1')],
+        call: 'c1',
+        phase: 'end',
+        name: 'Bash',
+        failed: true,
+      },
     ]);
     endTurn(f, 'p1', '测试没过');
     await f.settle();
@@ -2568,4 +2584,22 @@ test('removing a machine does not replay a completed turn to an open session on 
     await f.sessions().stop();
     f.close();
   }
+});
+
+test('the machine fixture binds reply and exit to exactly the prompts typed so far', async () => {
+  const rt = new FakeAgentRuntime();
+  await rt.deliver('p', { id: 'first', text: 'A' });
+  rt.emit('p', { type: 'reply', text: 'progress', phase: 'progress' });
+  await rt.deliver('p', { id: 'second', text: 'B' }, { intoRunningTurn: true });
+  rt.exit('p');
+  assert.deepEqual(
+    rt.log.map((e) => [e.type, e.deliveries]),
+    [
+      ['turn.started', undefined],
+      ['reply', ['first']],
+      ['exited', ['first', 'second']],
+    ],
+  );
+  assert.ok(rt.log[0].turnId);
+  assert.equal(rt.log[0].turnId, rt.log[2].turnId);
 });

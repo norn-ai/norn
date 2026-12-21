@@ -8,6 +8,7 @@ import type {
   ProcessId,
   RuntimeEvent,
   RuntimeEventBody,
+  SourceId,
   StartSpec,
 } from '../machines/agent-runtime.ts';
 
@@ -51,7 +52,7 @@ export class FakeAgentRuntime implements AgentRuntime {
   #exited = new Set<ProcessId>();
   #refs = new Map<ProcessId, AgentRef>();
   // The turn under way of each process: its input, and the inputs that joined it.
-  #turns = new Map<ProcessId, { input?: string; joined: string[] }>();
+  #turns = new Map<ProcessId, { id: string; parent?: string; input?: string; joined: string[]; final?: SourceId }>();
   // The requests that each process reported open.
   #requests = new Map<ProcessId, Set<string>>();
   #started = 0;
@@ -194,6 +195,32 @@ export class FakeAgentRuntime implements AgentRuntime {
   // Appends event to the stream of process: what the agent does, as the runtime reports it. The turns and the requests of the process follow
   // what it reports.
   emit(process: ProcessId, event: RuntimeEventBody) {
+    const turn = this.#turns.get(process);
+    const deliveries = turn ? [...(turn.input ? [turn.input] : []), ...turn.joined] : [];
+    if (event.type === 'turn.started') event = { turnId: 'turn-' + this.log.length, ...event };
+    if (event.type === 'reply') {
+      const sourceId: SourceId = [
+        'file',
+        'codex',
+        process,
+        'reply',
+        turn?.id ?? null,
+        'reply-' + this.log.length,
+        null,
+      ];
+      event = { phase: 'final', sourceId, turnId: turn?.id, deliveries, ...event };
+      if (turn && event.phase === 'final') turn.final = event.sourceId;
+    }
+    if (event.type === 'tool' || event.type === 'exited') event = { turnId: turn?.id, deliveries, ...event };
+    if (event.type === 'turn.ended')
+      event = {
+        turnId: turn?.id,
+        deliveries,
+        reason: 'completed',
+        final: !event.reason || event.reason === 'completed' ? (turn?.final ?? null) : null,
+        ...(turn?.parent && { continuesTurnId: turn.parent }),
+        ...event,
+      };
     this.#follow(process, event);
     this.log.push({ process, at: this.now(), cursor: this.#prefix + ':' + (this.log.length + 1), ...event });
     for (const wake of [...this.#waiters]) wake();
@@ -227,6 +254,9 @@ export class FakeAgentRuntime implements AgentRuntime {
   }
 
   // The runtime input of the turn under way of process, none for a turn typed in the terminal, which endTurn ends.
+  inTurn(process: string) {
+    return this.#turns.has(process);
+  }
   turnInput(process: ProcessId) {
     return this.#turns.get(process)?.input;
   }
@@ -236,7 +266,12 @@ export class FakeAgentRuntime implements AgentRuntime {
     this.#requests.set(process, requests);
     switch (event.type) {
       case 'turn.started':
-        this.#turns.set(process, { ...(event.input !== undefined && { input: event.input }), joined: [] });
+        this.#turns.set(process, {
+          id: event.turnId!,
+          parent: event.continuesTurnId,
+          input: event.input,
+          joined: event.deliveries?.slice() ?? [],
+        });
         break;
       case 'turn.ended':
         this.#turns.delete(process);

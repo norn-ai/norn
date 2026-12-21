@@ -231,7 +231,7 @@ type OpenerFixture = Awaited<ReturnType<typeof openerFixture>>;
 // the wait to be sure.
 async function blockInTerminal(f: OpenerFixture, t: Topic) {
   const agent = f.agentOf(refOf(f, t));
-  Object.assign(agent, { status: 'blocked', stateSeq: agent.stateSeq + 1 });
+  f.rt.stream(agent.ref).emit({ type: 'stuck' });
   await f.commit();
   await f.commit();
 }
@@ -244,7 +244,7 @@ async function keepOpenerWorking(f: OpenerFixture) {
 // The agent of the opening topic is in a turn, as its runtime lists it.
 async function keepWorking(f: TopicFixture) {
   const agent = f.agentOf('a1');
-  Object.assign(agent, { status: 'working', stateSeq: agent.stateSeq + 1 });
+  f.rt.stream(agent.ref).terminalTurn();
   await f.commit();
 }
 // The agent of the opening topic ends its turn, so that what waited for it is handed to it.
@@ -305,7 +305,7 @@ test('an opened topic whose agent waits in the terminal tells the opening topic 
     assert.equal(handedOver(f), wait);
     // It goes on and waits again, which is another wait to tell.
     const agent = f.agentOf(refOf(f, t));
-    Object.assign(agent, { status: 'working', stateSeq: agent.stateSeq + 1 });
+    f.rt.stream(agent.ref).terminalTurn();
     await f.commit();
     await blockInTerminal(f, t);
     await freeOpener(f);

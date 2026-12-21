@@ -428,7 +428,7 @@ test('a topic keeps the configuration it started with: once its agent is gone, a
     await f.settle();
     const [t] = f.store.data.topics;
     assert.deepEqual([t.state, t.agentConfigId], ['open', 'c2']);
-    f.rt.agents.length = 0;
+    for (const a of f.rt.agents) f.rt.stream(a.ref).exit();
     await f.commit();
     f.fake.model = () => 'AGENT=machine-b · Claude';
     f.store.data.defaultAgentConfigId = 'c5';
@@ -712,6 +712,7 @@ test('a topic whose agent was replaced by another one under its reference loses 
   try {
     const t = f.t;
     // Another agent took the reference, which the topic does not hold: it reports no claim.
+    f.rt.stream('a1').exit();
     f.rt.agents.splice(0, 1, listed('a1', { name: 'someone-else' }));
     await f.commit();
     assert.equal(f.replies.length, 1);
@@ -841,7 +842,7 @@ test('a topic whose agent waits for a confirmation once it started, such as a tr
     assert.equal(t.state, 'open');
     assert.deepEqual(f.replies, []);
     const agent = f.agentOf('a1');
-    Object.assign(agent, { status: 'blocked', stateSeq: agent.stateSeq + 1 });
+    f.rt.stream(agent.ref).emit({ type: 'stuck' });
     await f.commit();
     await f.commit();
     assert.deepEqual(

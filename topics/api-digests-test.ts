@@ -97,14 +97,15 @@ test('a digest waits while a turn of the topic is under way, while the agent wai
       },
     ];
     for (const waiting of [{ status: 'blocked' }, { status: 'idle', requestIds: [3] }]) {
-      Object.assign(f.agentOf('a1'), waiting, { stateSeq: f.agentOf('a1').stateSeq + 1 });
+      if (waiting.requestIds) f.rt.stream('a1').open(3);
+      else f.rt.stream('a1').emit({ type: 'stuck' });
       await f.commit();
       await f.commit();
       assert.deepEqual(f.prompts(), ['先看下日志'], JSON.stringify(waiting));
     }
     // The request is answered, and the turn ends.
     f.rt.requests['a1'] = [];
-    Object.assign(f.agentOf('a1'), { requestIds: [] });
+    f.rt.stream('a1').withdraw(3);
     await f.free();
     assert.deepEqual(f.prompts(), ['先看下日志', framed('李四：评审意见见 thread（消息 7300000000000000002）')]);
   } finally {
@@ -317,7 +318,7 @@ test('digests that wait for the agent are taken back as the binding opens to its
     // The agent ends its turn without a reply, which the machine event source takes for the end once a second commit sees the same state; the
     // session layer then gives the agent what waits, whatever the topic is busy with.
     f.endTurn('a1');
-    for (let commit = 0; commit < 2; commit++) await f.runtimes.commit(f.store.data.machines[0], f.rt.agents);
+    for (let commit = 0; commit < 2; commit++) await f.runtimes.commit(f.store.data.machines[0]);
     await drain();
     await release();
     await takingBack;

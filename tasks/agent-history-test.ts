@@ -76,7 +76,7 @@ async function directTopic() {
   await f.settle();
   const t = f.store.data.topics[0];
   const agent = refOf(f, t);
-  f.agentOf(agent).session = 's-dm';
+  f.rt.stream(agent).emit({ type: 'resume', resume: 's-dm' });
   await f.commit();
   return Object.assign(f, { t, agent });
 }

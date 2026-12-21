@@ -128,10 +128,10 @@ test('a daily renew whose agent cannot start for the handoff asks for it once th
     await f.send({ messageId: 'om_1', content: '早' });
     await f.settle();
     const first = refOf(f, residentOf(f));
-    f.agentOf(first).session = 's-1';
+    f.rt.stream(first).emit({ type: 'resume', resume: 's-1' });
     await finishTurn(f, first, '早上好');
     // The agent exited in the night, and its start for the handoff fails.
-    f.rt.agents.length = 0;
+    for (const a of f.rt.agents) f.rt.stream(a.ref).exit();
     await f.commit();
     f.fake.fail.launch = Error('启动参数错误');
     await renewTime(f, 8);
@@ -159,7 +159,7 @@ test('a daily renew whose agent exits while it writes the handoff still renews t
     await renewTime(f, 8);
     f.says(old, '写到一半');
     await f.commit();
-    f.rt.agents = f.rt.agents.filter((x) => x.ref !== old);
+    f.rt.stream(old).exit();
     await f.commit();
     const next = refOf(f, residentOf(f));
     assert.notEqual(next, old);
@@ -451,8 +451,8 @@ test('a handoff written just before its deadline renews the context once: the ag
     const sent = f.send({ messageId: 'om_2', content: '在吗' });
     f.clock.now = localTime(8, 5, 59);
     f.endTurn(old);
-    await f.runtimes.commit(f.m, f.rt.agents);
-    await f.runtimes.commit(f.m, f.rt.agents);
+    await f.runtimes.commit(f.m);
+    await f.runtimes.commit(f.m);
     await until(async () => f.rt.calls.filter((c) => c[0] === 'start').length === 2);
     // The tick of 06:00 comes before the topic heard that the renew finished.
     f.clock.now = localTime(8, 6);

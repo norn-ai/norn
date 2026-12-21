@@ -36,7 +36,7 @@ async function endedTopic({ conversation, ...options }: TopicOptions & { convers
   await f.settle();
   const t = f.store.data.topics[0];
   if (conversation) {
-    f.agentOf('a1').session = conversation;
+    f.rt.stream('a1').emit({ type: 'resume', resume: conversation });
     await f.commit();
   }
   await f.sessions.close(t.session!);
@@ -127,9 +127,9 @@ test('a topic keeps the conversation that its agent reports, and follows it when
   try {
     await g.send({ messageId: 'om_1', content: 'one' });
     await g.settle();
-    g.agentOf('a1').session = 's-1';
+    g.rt.stream('a1').emit({ type: 'resume', resume: 's-1' });
     await g.commit();
-    g.agentOf('a1').session = 's-2';
+    g.rt.stream('a1').emit({ type: 'resume', resume: 's-2' });
     await g.commit();
     await g.sessions.close(g.store.data.topics[0].session!);
     await g.settle();
@@ -242,7 +242,7 @@ test('a topic that opens again but whose agent cannot go on with its conversatio
       );
       assert.deepEqual(promptsOfAgent(f, 'a2'), ['接着做'], what);
       // The new agent reports its conversation; the next time the topic opens, it resumes that one.
-      f.agentOf('a2').session = 's-2';
+      f.rt.stream('a2').emit({ type: 'resume', resume: 's-2' });
       await f.commit();
       await f.sessions.close(f.t.session!);
       await f.settle();
@@ -265,11 +265,11 @@ test('a resident whose agent cannot go on with its conversation after it exited 
     await f.settle();
     const t = f.store.data.topics[0];
     const ref = refOf(f, t);
-    f.agentOf(ref).session = 's-1';
+    f.rt.stream(ref).emit({ type: 'resume', resume: 's-1' });
     f.endTurn(ref, '好的');
     await f.commit();
     // The agent is gone from its machine, and the client does not have its conversation any more.
-    f.rt.agents = [];
+    for (const a of f.rt.agents) f.rt.stream(a.ref).exit();
     await f.commit();
     f.posted.length = 0;
     f.quotes.length = 0;
@@ -304,13 +304,13 @@ test('an agent that exits without being asked leaves its topic open and says not
     await f.send({ messageId: 'om_1', content: 'one' });
     await f.settle();
     const t = f.store.data.topics[0];
-    f.agentOf('a1').session = 's-1';
+    f.rt.stream('a1').emit({ type: 'resume', resume: 's-1' });
     f.endTurn('a1', '好了');
     await f.commit();
     f.fake.sessions = ['s-1'];
     f.replies.length = 0;
     // The agent is gone from its machine, as when someone closed its terminal.
-    f.rt.agents = [];
+    for (const a of f.rt.agents) f.rt.stream(a.ref).exit();
     await f.commit();
     assert.deepEqual([t.state, f.replies], ['open', []]);
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
