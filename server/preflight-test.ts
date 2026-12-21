@@ -249,7 +249,7 @@ test('sealing requires idle records, ownership, settled sends and drained stream
   }
 });
 
-test('a 6B trial cannot recreate runtime tables or write any server state', (t) => {
+test('link 23 refuses nonempty runtime tables before writing any state', (t) => {
   const dir = temporary(t),
     file = path.join(dir, 'tasks.db');
   const db = new DatabaseSync(file);
@@ -266,6 +266,7 @@ test('a 6B trial cannot recreate runtime tables or write any server state', (t) 
     timeout: 10000,
   });
   assert.equal(result.status, 1);
+  assert.match(String(result.stderr), /6B-4/);
   assert.deepEqual(fs.readdirSync(dir), ['tasks.db']);
   assert.deepEqual(fs.readFileSync(file), before);
 });

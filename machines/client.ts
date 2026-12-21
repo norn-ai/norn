@@ -400,7 +400,12 @@ export async function main(argv: string[], env = process.env) {
   }
   // A machine that stages a release checks that it loads (see check in release.ts): by now every module that the client runs has loaded,
   // the built-in runtime among them.
-  if (argv.length === 1 && argv[0] === '--check') return;
+  if (argv.length === 1 && argv[0] === '--check') {
+    await import('../runtimes/herdr/durable-runtime.ts');
+    const { DatabaseSync } = await import('node:sqlite');
+    if (typeof DatabaseSync !== 'function') throw Error('node:sqlite unavailable');
+    return;
+  }
   if (argv.length) {
     process.stderr.write(`bridge-client: 未知的参数：${argv.join(' ')}\n${usage}`);
     process.exitCode = 2;

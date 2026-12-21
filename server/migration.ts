@@ -5,6 +5,7 @@ import { importScheduleRoutes } from '../schedules/upgrade.ts';
 import { importResidents } from '../topics/resident-records.ts';
 import { importCards } from '../messages/upgrade.ts';
 import { importTopicTasks } from '../tasks/upgrade.ts';
+import { position } from '../machines/agent-runtime.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -104,6 +105,15 @@ function checkDatabase(file: string, link23: boolean): string[] {
   try {
     // The first 6B transaction must create this table before changing any runtime records.
     if (link23) {
+      if (db.prepare("select 1 from sqlite_schema where type='table' and name='session_runtime_cursors'").get()) {
+        for (const { cursor } of db.prepare('select cursor from session_runtime_cursors').iterate()) {
+          try {
+            position(String(cursor));
+          } catch {
+            throw Error('session_runtime_cursors 的游标格式无效，请先完成 6B-4 运行时迁移');
+          }
+        }
+      }
       for (const table of ['runtime_processes', 'runtime_deliveries', 'runtime_events']) {
         if (
           db.prepare("select 1 from sqlite_schema where type='table' and name=?").get(table) &&
