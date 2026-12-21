@@ -50,7 +50,7 @@ export type SessionRecord = {
   };
   journal?: 'journal_gap' | 'journal_paused';
   retryJournal?: true;
-  continuing?: true;
+  continuing?: string[];
   inTurn: boolean;
   turnReplied: boolean;
   turnInterrupted?: true;

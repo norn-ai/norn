@@ -771,3 +771,46 @@ test('busy and temporary journal failures retain a single delivery ID until succ
   assert.deepEqual(ids, Array(4).fill(ids[0]));
   assert.equal(source.typed.length, 1);
 });
+
+test('a joined continuation settles and replies only to the joining input before late acknowledgement', async (t) => {
+  const r = new FakeAgentRuntime(),
+    s = new Sessions({ database: ':memory:', runtime: () => r });
+  t.after(() => s.stop());
+  const { session } = await s.open(spec);
+  const seen: unknown[] = [];
+  s.consume('caller', (e) => {
+    if (e.type === 'reply') seen.push(e.text);
+    if (e.type === 'turn.ended') seen.push(e.inputs);
+  });
+  r.deliver = async (p, i) => {
+    const turn = { turnId: 'child', continuesTurnId: 'parent', deliveries: [i.id] };
+    r.emit(p, { type: 'turn.started', ...turn });
+    r.emit(p, { type: 'reply', text: 'final', phase: 'final', deliveries: [i.id] });
+    r.emit(p, { type: 'turn.ended', ...turn, joined: [i.id] });
+    await settle();
+    return { delivered: true };
+  };
+  await s.send(session, { id: 'joined', text: 'test' }, { replyTo: { external: 'caller' }, intoRunningTurn: true });
+  await s.settled();
+  assert.deepEqual(seen, ['final', ['joined']]);
+  assert.equal((await s.get(session)).status, 'idle');
+  assert.deepEqual((await s.get(session)).current, []);
+  r.emit('p1', { type: 'reply', text: 'unrelated' });
+  r.exit('p1');
+  await s.settled();
+  assert.deepEqual(seen, ['final', ['joined']]);
+});
+test('terminal cancellation does not imply an interrupt by the session', async (t) => {
+  const r = new FakeAgentRuntime(),
+    s = new Sessions({ database: ':memory:', runtime: () => r });
+  t.after(() => s.stop());
+  const { session } = await s.open(spec);
+  const ended: boolean[] = [];
+  await s.subscribe(session, { external: 'end' }, ['turn.ended']);
+  s.consume('end', (e) => {
+    if (e.type === 'turn.ended') ended.push(e.interrupted);
+  });
+  r.emit('p1', { type: 'turn.ended', reason: 'cancelled' });
+  await s.settled();
+  assert.deepEqual(ended, [false]);
+});

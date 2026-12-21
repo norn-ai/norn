@@ -1050,7 +1050,9 @@ export class Sessions {
   #concerned(s: SessionRecord, event: SessionEventBody): InputRecord[] {
     switch (event.type) {
       case 'reply':
-        return s.continuing ? [] : this.#store.inputs(s.id, ['current']);
+        return this.#store
+          .inputs(s.id, ['current'])
+          .filter((i) => !s.continuing || (i.delivery && s.continuing.includes(i.delivery)));
       case 'turn.ended':
       case 'failed':
         return event.inputs.map((id) => this.#store.input(s.id, id)).filter((input) => input !== undefined);
@@ -1279,13 +1281,11 @@ export class Sessions {
         break;
       }
       case 'turn.started': {
-        if (event.continuesTurnId !== undefined) s.continuing = true;
+        if (event.continuesTurnId !== undefined) s.continuing = event.deliveries ?? [];
         else delete s.continuing;
-        const inputs = s.continuing
-          ? []
-          : event.input === undefined
-            ? []
-            : this.#moveDelivery(s.id, event.input, ['delivering', 'current'], 'current');
+        const inputs = (s.continuing ?? (event.input === undefined ? [] : [event.input])).flatMap((d) =>
+          this.#moveDelivery(s.id, d, ['delivering', 'current'], 'current'),
+        );
         s.inTurn = true;
         s.turnReplied = false;
         delete s.turnInterrupted;
@@ -1294,6 +1294,10 @@ export class Sessions {
         break;
       }
       case 'reply':
+        if (s.continuing && event.deliveries) {
+          s.continuing = event.deliveries;
+          for (const d of s.continuing) this.#moveDelivery(s.id, d, ['delivering'], 'current');
+        }
         s.turnReplied = true;
         if (!s.continuing && s.renew?.handoff && this.#store.input(s.id, s.renew.handoff)?.state === 'current') {
           s.renew.carried = [...(s.renew.carried ?? []), event.text];
@@ -1321,10 +1325,7 @@ export class Sessions {
         break;
       case 'turn.ended': {
         // The inputs of the turn: those that started it, and those that went into it while it was under way.
-        const deliveries =
-          s.continuing || event.continuesTurnId !== undefined
-            ? []
-            : [...(event.input === undefined ? [] : [event.input]), ...(event.joined ?? [])];
+        const deliveries = [...(event.input === undefined ? [] : [event.input]), ...(event.joined ?? [])];
         const inputs = deliveries.flatMap((delivery) =>
           this.#moveDelivery(s.id, delivery, ['delivering', 'current'], 'done'),
         );
@@ -1332,7 +1333,7 @@ export class Sessions {
           type: 'turn.ended',
           inputs,
           replied: s.turnReplied,
-          interrupted: s.turnInterrupted === true || event.reason === 'unconfirmed' || event.reason === 'cancelled',
+          interrupted: s.turnInterrupted === true || event.reason === 'unconfirmed',
           ...(event.reason === 'unconfirmed' && { unconfirmed: true as const }),
         });
         delete s.continuing;
@@ -1493,10 +1494,15 @@ export class Sessions {
         if ((await this.#startAgain(s)) === 'waiting') return;
         continue;
       }
-      if (s.requests.length || s.continuing) return;
+      if (s.requests.length) return;
       // While a turn is under way, only the inputs that go into the running turn go now; the others wait for the end of the turn. While a
       // renew waits, the turn under way is the last of its conversation, and nothing goes into it.
-      const ready = !s.inTurn ? queued : s.renew ? [] : queued.filter((input) => input.into);
+      const ready =
+        !s.inTurn && !this.#store.inputs(id, ['current']).length
+          ? queued
+          : s.renew
+            ? []
+            : queued.filter((input) => input.into);
       if (ready.length === 0) return;
       const handoff = ready.findIndex((input) => input.id === s.renew?.handoff);
       const turn = handoff === 0 ? [ready[0]] : nextTurn(handoff > 0 ? ready.slice(0, handoff) : ready);
@@ -1622,9 +1628,7 @@ export class Sessions {
         this.#store.saveSession(delivered);
         return;
       }
-      const moved = this.#moveDelivery(s.id, delivery, ['delivering'], 'current');
-      // The stream may have told the turn already, and even its end, which then moved the inputs on.
-      if (moved.length) delivered.inTurn = true;
+      this.#moveDelivery(s.id, delivery, ['delivering'], 'current');
       if (delivered.stuck === 'machine_offline') delete delivered.stuck;
       this.#store.saveSession(delivered);
     });
