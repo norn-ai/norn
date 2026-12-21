@@ -1,11 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { agentKinds } from '../machines/contracts.ts';
 import type { Kind } from '../machines/contracts.ts';
 import { unopened, assess, sourceInstances, reportEvidence, unverifiedMessage } from '../runtimes/herdr/preflight.ts';
 import type { Report } from '../runtimes/herdr/preflight.ts';
+import { consumerOf } from '../topics/api-runs.ts';
+import { runIdOf } from '../schedules/schedules.ts';
 import { refuseOlderState } from './migration.ts';
 import type { State } from './storage.ts';
 
@@ -85,7 +87,7 @@ or json_array_length(data,'$.requests') or json_extract(data,'$.suspending') or 
 or json_extract(data,'$.renew') is not null`,
   );
   blockIf('input', "select 1 from session_inputs where state in ('current','delivering')");
-  blockIf('send', "select 1 from deliveries where state in ('sending','awaiting')");
+  blockIf('send', "select 1 from deliveries where state='sending'");
   checkRemovedWork(db, currentMachines, blockers);
   // Keep the ordinary delivery blocker for current machines and orphaned keys.
   blockIf(
@@ -105,14 +107,61 @@ where s.machine in (select value from json_each(?)) and s.process is not null an
     `select 1 from session_replies r left join session_consumer_cursors c using(consumer)
 where r.seq>coalesce(c.seq,0)`,
   );
-  blockIf(
-    'subscriber',
-    `select 1 from session_events e join session_subscriptions s using(session)
-left join session_consumer_cursors c using(consumer) where e.retells is null and e.seq>s.from_seq
-and e.seq>coalesce(c.seq,0) and e.type in (select value from json_each(s.types))`,
-  );
-  if (db.prepare("select 1 from sqlite_schema where name='api_runs'").get())
-    blockIf('api_runs', "select 1 from api_runs where state in ('starting','running') or releasing=1");
+  const hasRuns = !!db.prepare("select 1 from sqlite_schema where name='api_runs'").get();
+  if (pendingSubscriber(state, db, hasRuns)) blockers.push('subscriber');
+  if (hasRuns) blockIf('api_runs', "select 1 from api_runs where state in ('starting','running') or releasing=1");
+}
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+// Before Sessions.consume, runs kept their own cursor and left subscriptions
+// behind. Only the run's own reader can be retired. Never acknowledge an event
+// here: other subscribers and explicit session_replies still need it.
+function pendingSubscriber(state: State, db: DatabaseSync, hasRuns: boolean) {
+  const unread = db.prepare(`select s.session,s.consumer,c.seq,h.closed_at,h.process,h.closing,h.machine,
+    json_extract(h.data,'$.spec.labels.plugin') plugin,
+    json_extract(h.data,'$.spec.labels.run') run,
+    json_extract(h.data,'$.spec.labels.schedule') schedule
+    from session_subscriptions s left join sessions h on h.id=s.session
+    left join session_consumer_cursors c using(consumer)
+    where exists (select 1 from session_events e where e.session=s.session and e.retells is null
+      and e.seq>s.from_seq and e.seq>coalesce(c.seq,0) and e.type in (select value from json_each(s.types)))`);
+  const finishedSchedule = db.prepare(`select 1 from session_inputs i where i.session=? and i.id=?
+    and i.state in ('done','failed') and exists (
+      select 1 from session_events e where e.session=i.session and e.type='closed' and e.retells is null)`);
+  let finishedApi: StatementSync | undefined;
+  for (const row of unread.iterate()) {
+    if (row.seq !== null || row.closed_at === null || row.process !== null || row.closing !== 0) return true;
+    const { plugin, run, schedule, consumer } = row;
+    if (typeof run !== 'string') return true;
+    if (plugin === 'api-run') {
+      if (!hasRuns || !uuid.test(run) || consumer !== consumerOf(run)) return true;
+      finishedApi ??= db.prepare(`select 1 from api_runs where id=? and session=? and machine_id=?
+        and state in ('done','failed') and ended_at is not null and releasing=0`);
+      if (!finishedApi.get(run, row.session, row.machine)) return true;
+      continue;
+    }
+    if (plugin !== 'schedule' || typeof schedule !== 'string' || !uuid.test(schedule)) return true;
+    const n = Number(run);
+    if (!Number.isSafeInteger(n) || n < 1 || String(n) !== run || consumer !== runIdOf({ id: schedule }, n))
+      return true;
+    // Deleted schedules leave no record, and runs is a bounded history. The
+    // session retains both the run's exact input and its final close event.
+    if (!finishedSchedule.get(row.session, consumer)) return true;
+    const owner = state.schedules.find((s) => s.id === schedule);
+    if (!owner) continue;
+    if (
+      owner.mode !== 'run' ||
+      !Number.isSafeInteger(owner.count) ||
+      n > owner.count ||
+      owner.active?.n === n ||
+      owner.releasing?.some((r) => r.n === n)
+    )
+      return true;
+    const retained = owner.runs.find((r) => r.n === n);
+    if (retained && (retained.endedAt == null || !['done', 'failed'].includes(retained.outcome))) return true;
+  }
+  return false;
 }
 
 // Only settled delivery keys can be archived. Removing a machine does not

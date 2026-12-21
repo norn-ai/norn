@@ -1107,8 +1107,8 @@ export class Schedules {
   // records what the run still holds as releasing, so that a restart before it is released goes on with it: its session, and its workspace
   // unless the run went to a topic, whose agent goes on working there. The workspace is released also when the run never got its directory:
   // its preparation may be under way on the machine, or routing reserved its branch (see AgentSpecs.releaseWorkspace). The run stops reading
-  // its session and forgets its consumer, whose events nobody reads any more. Then the owners are told when the run failed, and the release
-  // of what the run used starts (see release), which this does not wait for. The messages that came during the run start the next one
+  // its session. After notifying the owners of any failure, release retires the consumer along with the other resources.
+  // The run does not wait for release. The messages that came during the run start the next one
   // afterwards, in the schedule's queue, so that what ends a run, such as the agent's norn task bind, need not wait for the next run to
   // start.
   async endRun(s: Schedule, { outcome, reason, conclusion, topicId }: Ending) {
@@ -1129,24 +1129,18 @@ export class Schedules {
     this.#readings.get(s.id)?.();
     this.#readings.delete(s.id);
     const handedOver = topicId !== undefined;
-    // A run that went to a topic leaves its session and its workspace to the topic (see handOver); any other releases both.
+    // Even a handover has a reader to retire. Save that obligation with the
+    // outcome, without taking the session or workspace back from the topic.
+    const releasing: ReleasingRun = { n: active.n, machineId: active.machineId };
     if (!handedOver) {
-      const workspace = {
+      if (active.session) releasing.session = active.session;
+      releasing.workspace = {
         ...(active.projectId && { projectId: active.projectId }),
         ...(active.branch && { branch: active.branch }),
       };
-      const releasing: ReleasingRun = {
-        n: active.n,
-        machineId: active.machineId,
-        ...(active.session && { session: active.session }),
-        workspace,
-      };
-      s.releasing = [...(s.releasing ?? []), releasing];
     }
+    s.releasing = [...(s.releasing ?? []), releasing];
     this.store.save();
-    await this.sessions
-      .forget(runIdOf(s, active.n))
-      .catch((e) => this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次运行没能停止读会话，${brief(e)}`, 'error'));
     if (outcome === 'done') {
       this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次独立运行已完成${handedOver ? `，${conclusion}` : ''}`);
     } else {
@@ -1203,6 +1197,7 @@ export class Schedules {
       delete entry.session;
       this.store.save();
     }
+    await this.sessions.forget(runIdOf(s, entry.n));
     if (entry.workspace) {
       try {
         await this.agents.releaseWorkspace(runIdOf(s, entry.n));
@@ -1224,7 +1219,7 @@ export class Schedules {
     const waitMs = last ? Math.min(last.waitMs * 2, releaseRetryMs.max) : releaseRetryMs.first;
     this.#retries.set(entry, { at: this.now() + waitMs, waitMs });
     if (last) return;
-    const what = entry.session ? '结束会话' : '清理工作目录';
+    const what = entry.session ? '结束会话' : '清理订阅或工作目录';
     this.log(s, `定时任务 ${short(s)} 第 ${entry.n} 次运行未能${what}，${brief(e)}，之后会再试`, 'error');
   }
 

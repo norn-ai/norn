@@ -1662,3 +1662,44 @@ for (const mode of ['arrives', 'permission', 'question', 'terminal', 'timeout', 
     );
     assert.deepEqual(closed(f), ['a1']);
   });
+
+test('a schedule retries a failed forget on restart even after handing over to a topic', async () => {
+  for (const bind of [false, true]) {
+    const f = scheduleFixture();
+    withProjects(f, webapp);
+    f.b.defaultProjectId = 'g';
+    try {
+      f.schedules.add(daily);
+      f.at('2026-11-06T09:00:00+08:00');
+      await f.tick();
+      const s = f.store.data.schedules[0];
+      const session = s.active!.session!;
+      const consumer = runId(s.id, 1);
+      const forget = f.sessions.forget.bind(f.sessions);
+      f.sessions.forget = async (name) => {
+        if (name === consumer) throw Error('busy');
+        await forget(name);
+      };
+      if (bind) {
+        await agentTasksOf(f).run(f.m, 'bind', { agent: 'a1', chat: '个人助手', title: 'test' });
+      } else {
+        await endAs(f, 'a1', 'achieved', 'ok');
+        endTurn(f, 'ok');
+        await f.commit();
+      }
+      await f.settle();
+      assert.equal(s.active, undefined);
+      assert.equal(s.releasing?.length, 1);
+      await f.restartRuns();
+      assert.equal(f.store.data.schedules[0].releasing, undefined);
+      const current = await f.sessions.get(session);
+      assert.ok(!current.consumers.some((c) => 'external' in c.consumer && c.consumer.external === consumer));
+      if (bind) {
+        assert.equal(current.spec.labels?.plugin, 'topic');
+        assert.deepEqual([closed(f), removed(f)], [[], []]);
+      } else assert.deepEqual(removed(f), [consumer]);
+    } finally {
+      f.close();
+    }
+  }
+});

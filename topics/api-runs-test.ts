@@ -809,3 +809,24 @@ test('locked run records defer pruning until the next tick without stopping the 
     f.close();
   }
 });
+
+test('an API run retries a failed forget on restart without repeating the run', async () => {
+  const f = runFixture();
+  try {
+    const { id } = await submit(f);
+    const session = stored(f, id).session!;
+    f.sessions.forget = async () => {
+      throw Error('busy');
+    };
+    f.finish('ok');
+    await f.commit();
+    assert.equal(stored(f, id).state, 'done');
+    assert.equal(stored(f, id).releasing, true);
+    await f.restart();
+    assert.deepEqual((await f.sessions.get(session)).consumers, []);
+    assert.equal(stored(f, id).releasing, undefined);
+    assert.equal(prompts(f).length, 1);
+  } finally {
+    f.close();
+  }
+});

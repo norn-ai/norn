@@ -379,17 +379,13 @@ export class ApiRuns {
 
   // A run is over: it is recorded, and whoever waits for it is answered. The run is recorded as releasing what it used, in the same save, so
   // that a restart before that is released goes on with it (see release): its session, and its workspace, also one whose preparation never
-  // answered (see AgentSpecs.releaseWorkspace). The run stops reading its session and forgets its consumer, whose events nobody reads any
-  // more; what it still has to release, the next tick and a restart release.
+  // answered (see AgentSpecs.releaseWorkspace). Stop reading now. Release retires the consumer and retries on failure.
   #end(run: ApiRun, state: 'done' | 'failed', failure?: ApiRunFailure, reason?: string) {
     Object.assign(run, { state, endedAt: this.#now(), ...(failure && { failure }), ...(reason && { reason }) });
     run.releasing = true;
     this.#deps.records.save(run);
     this.#readings.get(run.id)?.();
     this.#readings.delete(run.id);
-    this.#deps.sessions
-      .forget(consumerOf(run.id))
-      .catch((e) => this.#log(`接口运行 ${short(run)} 没能停止读会话，${brief(e)}`));
     if (state === 'failed') this.#log(`接口运行 ${short(run)} 失败，${reason}`);
     for (const wake of this.#waiters.get(run.id) ?? []) wake();
   }
@@ -402,6 +398,14 @@ export class ApiRuns {
   async #release(run: ApiRun) {
     if (run.releasing) {
       if (run.session && !(await this.#closeSession(run))) return;
+      // A restart between saving the outcome and forgetting the subscription
+      // must retry both steps of cleanup, even if the session already closed.
+      try {
+        await this.#deps.sessions.forget(consumerOf(run.id));
+      } catch (e) {
+        this.#log(`接口运行 ${short(run)} 没能停止读会话，${brief(e)}`);
+        return;
+      }
       try {
         await this.#deps.agentSpecs.releaseWorkspace(run.workspaceId);
         delete run.releasing;

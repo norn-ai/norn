@@ -64,7 +64,7 @@ export type ActiveRun = {
 };
 // A run of a schedule that is over and still holds what it used (see Schedules.release): its session, to close, and its workspace, to release
 // once the session is closed. It is kept apart from the active run, so that it never holds back the next run of its schedule. A run that
-// goes to a topic leaves both to the topic (see Schedules.handOver).
+// goes to a topic leaves both there and keeps only its number and machine here to retire its reader.
 export type ReleasingRun = {
   n: number;
   machineId: string;

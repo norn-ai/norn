@@ -1,4 +1,7 @@
 import test from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { Tasks } from '../tasks/task-core.ts';
+import { checkSnapshot } from './preflight.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -126,6 +129,170 @@ async function staged(
   const open = () => DurableRuntime.open(options);
   return { report, h, a, open, options, transcript };
 }
+const apiId = '11111111-1111-4111-8111-111111111111';
+const scheduleId = '22222222-2222-4222-8222-222222222222';
+
+function historicalRun(t: test.TestContext, kind: 'api-run' | 'schedule', n = 1) {
+  const fixture = legacy(t);
+  const { db, dir } = fixture;
+  db.exec(`alter table session_subscriptions drop column relay_replies;
+    create table api_runs(id text primary key, session text, machine_id text, state text, ended_at integer, releasing integer)`);
+  const api = kind === 'api-run';
+  const consumer = api ? 'api-run:' + apiId : `schedule-${scheduleId}-${n}`;
+  const labels = api ? { plugin: kind, run: apiId } : { plugin: kind, schedule: scheduleId, run: String(n) };
+  db.prepare("insert into sessions(id,machine,created_at,closed_at,data) values('old','m',1,3,?)").run(
+    JSON.stringify({ spec: { labels } }),
+  );
+  db.prepare("insert into session_inputs(session,id,state,at) values('old',?,'done',1)").run(api ? apiId : consumer);
+  db.prepare(`insert into session_subscriptions values('old',?,'["reply","closed"]',0)`).run(consumer);
+  db.exec(`insert into session_events(session,at,type,body) values('old',2,'reply','{}'),('old',3,'closed','{}')`);
+  if (api) db.prepare("insert into api_runs values(?,'old','m','done',2,0)").run(apiId);
+  const file = path.join(dir, 'state.json');
+  const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const schedule = {
+    id: scheduleId,
+    mode: 'run',
+    count: 385,
+    runs: Array.from({ length: 20 }, (_, i) => ({ n: 366 + i, outcome: 'done', endedAt: 2 })),
+  };
+  function save(changes: object) {
+    state.schedules = [{ ...schedule, ...changes }];
+    fs.writeFileSync(file, JSON.stringify(state));
+  }
+  return { ...fixture, save, consumer };
+}
+
+test('6A run subscriptions remain intact through control, plan, seal and startup', (t) => {
+  for (const kind of ['api-run', 'schedule'] as const) {
+    const { db, dir, save } = historicalRun(t, kind);
+    if (kind === 'schedule') {
+      // A deleted schedule has no record. A live schedule retains only the most recent runs.
+      assert.deepEqual(checkSnapshot(dir, [], 'plan').blockers, []);
+      save({});
+    } else db.exec("update api_runs set state='failed'");
+    const history = () =>
+      [
+        'sessions',
+        'session_inputs',
+        'session_events',
+        'session_subscriptions',
+        'session_consumer_cursors',
+        'session_replies',
+        'api_runs',
+      ].map((table) => db.prepare('select * from ' + table).all());
+    const before = history();
+    const command = spawnSync(
+      process.execPath,
+      [path.resolve(import.meta.dirname, '../bin/preflight.ts'), 'control', dir],
+      { encoding: 'utf8' },
+    );
+    assert.equal(command.status, 1);
+    const result = JSON.parse(command.stdout);
+    assert.deepEqual(result.blockers, ['m:codex']);
+    const [plan] = prepare(dir);
+    assert.equal(plan.snapshot, result.digest);
+    assert.equal(seal(dir, [], plan.batch).snapshot, result.digest);
+    const cutover = new Cutover(dir);
+    cutover.close();
+    assert.deepEqual(history(), before);
+  }
+});
+
+test('6A needs matching terminal evidence for every unread subscription, and always drains replies', (t) => {
+  for (const kind of ['api-run', 'schedule'] as const) {
+    const { db, dir, save, consumer } = historicalRun(t, kind, 385);
+    if (kind === 'schedule') save({});
+    const check = () => checkSnapshot(dir, [], 'plan').blockers;
+    assert.deepEqual(check(), []);
+    const changes = [
+      "update sessions set closed_at=null where id='old'",
+      "update sessions set closing=1 where id='old'",
+      "update sessions set process='p-m' where id='old'",
+      "update sessions set data='{}' where id='old'",
+      "update session_subscriptions set consumer=consumer||'x' where session='old'",
+      "insert into session_consumer_cursors select consumer,1 from session_subscriptions where session='old'",
+      `insert into session_subscriptions values('old','watch','["closed"]',0)`,
+      ...(kind === 'api-run'
+        ? [
+            "update api_runs set session='other'",
+            "update api_runs set state='running'",
+            'update api_runs set releasing=1',
+            'update api_runs set ended_at=null',
+            'drop table api_runs',
+          ]
+        : [
+            "delete from session_inputs where session='old'",
+            "delete from session_events where type='closed'",
+            "update session_inputs set state='queued' where session='old'",
+          ]),
+    ];
+    for (const sql of changes) {
+      // Each check opens a separate read transaction, so commit each fault on its own copy.
+      const copy = temporary(t);
+      fs.copyFileSync(path.join(dir, 'state.json'), path.join(copy, 'state.json'));
+      const file = path.join(copy, 'tasks.db');
+      db.prepare('vacuum into ?').run(file);
+      const changed = new DatabaseSync(file);
+      changed.exec(sql);
+      changed.close();
+      assert.ok(checkSnapshot(copy, [], 'plan').blockers.includes('subscriber'), sql);
+      assert.throws(() => seal(copy, []), /subscriber/);
+    }
+    if (kind === 'schedule') {
+      for (const change of [
+        { count: 384 },
+        { active: { n: 385 } },
+        { releasing: [{ n: 385 }] },
+        { runs: [{ n: 385, outcome: 'running' }] },
+      ]) {
+        save(change);
+        assert.ok(check().includes('subscriber'));
+      }
+      save({});
+    }
+    db.prepare("insert into session_replies(consumer,seq,session,inputs) values(?,2,'old','[]')").run(consumer);
+    assert.deepEqual(check(), ['reply']);
+  }
+});
+
+test('6A awaiting drafts survive cutover for approval or rejection, sending still blocks', async (t) => {
+  const { dir, file, db } = legacy(t);
+  const sent: unknown[] = [];
+  const open = () =>
+    new Tasks(file, {
+      sinks: { 'as-owner': { send: async (_to, body) => sent.push(body) } },
+      policy: { deliver: () => 'approve', end: () => 'allow' },
+      now: Date.now,
+    });
+  const tasks = open();
+  const task = tasks.create('drafts');
+  const draft = (body: string) => tasks.deliver(tasks.addOutput(task.id, body).id, { sink: 'as-owner', to: 'test' });
+  const approve = await draft('a'),
+    reject = await draft('b');
+  const before = tasks.get(task.id);
+  await tasks.close();
+  db.exec("update deliveries set state='sending' where rowid=1");
+  assert.throws(() => prepare(dir), /send/);
+  assert.throws(() => seal(dir, []), /send/);
+  db.exec("update deliveries set state='awaiting'");
+  assert.deepEqual(checkSnapshot(dir, []).blockers, ['m:codex']);
+  const [plan] = prepare(dir);
+  seal(dir, [], plan.batch);
+  const cutover = new Cutover(dir);
+  cutover.activate();
+  cutover.close();
+  const after = open();
+  try {
+    assert.deepEqual(after.get(task.id), before);
+    assert.deepEqual(sent, []);
+    assert.equal((await after.decide(approve.id, true)).state, 'delivered');
+    assert.equal((await after.decide(reject.id, false)).state, 'rejected');
+    assert.deepEqual(sent, ['a']);
+  } finally {
+    await after.close();
+  }
+});
+
 test('empty installation starts without a seal', (t) => {
   const dir = temporary(t);
   assert.doesNotThrow(() => new Cutover(dir).close());
