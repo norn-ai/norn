@@ -382,10 +382,11 @@ test('an operation timeout never pauses a machine and idle sessions never notify
   await assert.rejects(s.open({ ...spec, agent: { ...spec.agent, machine: 'other' } }), /exact reason/);
   await s.stop();
 });
-test('journal waits survive retry failures and resume in order without duplicate outage notices', async () => {
+test('journal waits survive retry failures and resume in order without duplicate outage notices', async (t) => {
   const { source, runtime } = endpoint();
   let now = 0;
   const s = new Sessions({ database: ':memory:', runtime: () => runtime, now: () => now });
+  t.after(() => s.stop());
   s.reconnect('m', source.head(), () => {});
   await s.settled();
   const { session } = await s.open(spec);
@@ -418,7 +419,6 @@ test('journal waits survive retry failures and resume in order without duplicate
   await s.settled();
   assert.equal(source.typed.length, 1);
   assert.equal((await s.get(session)).stuck, undefined);
-  await s.stop();
 });
 test('aborted readers cannot report errors on the replacement generation', async () => {
   const source = new FakeAgentRuntime();
@@ -440,9 +440,10 @@ test('aborted readers cannot report errors on the replacement generation', async
   assert.equal(s.paused('m'), false);
   await s.stop();
 });
-test('continuation replies stay with the topic and unconfirmed endings say so', async () => {
+test('continuation replies stay with the topic and unconfirmed endings say so', async (t) => {
   const { source, runtime } = endpoint();
   const s = new Sessions({ database: ':memory:', runtime: () => runtime });
+  t.after(() => s.stop());
   s.reconnect('m', source.head(), () => {});
   await s.settled();
   const { session } = await s.open(spec);
@@ -473,7 +474,6 @@ test('continuation replies stay with the topic and unconfirmed endings say so', 
   assert.equal(seen[1].text, 'continued');
   assert.deepEqual(seen[2].inputs, []);
   assert.equal(source.typed.length, 2);
-  await s.stop();
 });
 
 test('an exit during a delivery waits for the actual delivery outcome', async () => {

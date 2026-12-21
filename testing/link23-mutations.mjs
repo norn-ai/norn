@@ -212,6 +212,36 @@ const rows = [
     'dependencies point downwards',
     'capabilities/layers-test.ts',
   ],
+  [8, 'topics/adoption.ts', '{ ...x, ref: v.agent },', 'x,', 'the picker keeps the preview', 'topics/adopt-test.ts'],
+  [
+    8,
+    'topics/topic-events.ts',
+    'turnEnded(t, event.inputs, event.unconfirmed)',
+    'turnEnded(t, event.inputs)',
+    'an unconfirmed turn tells',
+    'topics/resident-test.ts',
+  ],
+  [
+    4,
+    sessions,
+    "if (e.code === 'runtime_unreachable' && this.#session(s.id).journal) return false;",
+    '',
+    'a journal pause arriving',
+  ],
+  [
+    8,
+    'sessions/handoff.ts',
+    "if (event.unconfirmed) return '结束了这一轮，无法确认是否完成。';",
+    '',
+    'continuation replies stay',
+  ],
+  [
+    4,
+    proxy,
+    'return Object.assign(Error(e.message, { cause: e }), e, {\n      notSent:',
+    'return Object.assign(e, {notSent:',
+    'machine proxy distinguishes',
+  ],
 ];
 const root = path.resolve(import.meta.dirname, '..');
 const requested = process.argv.slice(2).map(Number);
