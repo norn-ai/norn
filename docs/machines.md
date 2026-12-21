@@ -310,7 +310,11 @@ Claude 和 agy 支持状态结算时声明 `complete=status`、`final=turn.ended
 
 Claude 和 agy 的预检报告在 `info.integrations` 原样列出 `continuation`、`background` 和 `end_reasons`。这些字段不参与启动准入。空闲确认使用 `status_idle`。下一条输入到达时，`next_input` 可以结束已证实完成或取消的轮次。无法证实结果或发生隔离时，以 `reason=unconfirmed`、`final=null` 终止，证据为 `next_input` 或 `isolated`。该轮输入只结算一次。
 
-`turn.ended.backgroundPending` 原样保留 `background_pending`，表示结算时是否有后台工作证据。系统续写有独立轮次 ID，首尾事件的 `continuesTurnId` 保留来源的 `continues_turn_id`，可直接引用更早的轮次或前一次续写。续写不继承父轮次的投递。首尾事件均可同时携带接续关系和投递。普通轮和续写轮都按原生输入 ID 去重，使用边界事件中与 `inputs` 一一对应的 `prompt_ids` 匹配本机投递。终端直接输入对应 null。每次提交前将根据进程、投递 ID 和随机数生成的外层请求 ID 与它的 SHA-256 摘要落盘。Herdr 会给普通提示添加 Agent 可见的 `[h:0000000001] ` 前缀，前缀中的十位小写十六进制序号只用于展示和来源匹配，归属仍使用完整请求摘要。斜杠命令保持原样。进展先于归属证据到达时立即发布，保留原生轮次 ID，等到边界才结算已确认的投递。接续关系和来源位置一起保存，跨页重启后继续有效。
+`turn.ended.backgroundPending` 原样保留 `background_pending`，表示结算时是否有后台工作证据。系统续写有独立轮次 ID，首尾事件的 `continuesTurnId` 保留来源的 `continues_turn_id`，可直接引用更早的轮次或前一次续写。续写不继承父轮次的投递。首尾事件均可同时携带接续关系和投递。普通轮和续写轮都按原生输入 ID 去重，使用边界事件中与 `inputs` 一一对应的 `prompt_ids` 匹配本机投递。终端直接输入对应 null。每次提交前将根据进程、投递 ID 和随机数生成的外层请求 ID 与它的 SHA-256 摘要落盘。Herdr 会给普通提示添加 Agent 可见的 `[h:0000000001] ` 前缀，前缀中的十位小写十六进制序号只用于展示和来源匹配，归属仍使用完整请求摘要。斜杠命令保持原样。agy 在后台命令结束前已确认 Stop、随后收到新回复时，可以用 `evidence=background_stop` 结束前一轮。
+
+普通轮次的第一段回复可能早于任何带 `prompt_ids` 的边界。持久运行时立即提交正文。已确认归属的 `reply.deliveries` 列出该段发表时已并入的投递，空数组表示没有对应的受管投递。待定时省略 `deliveries` 并设置 `attributionPending=true`。会话层应立即在话题显示一次，按进程和事件游标持久保存正文或其引用，暂不标记为终端输入。
+
+`turn.ended` 或带输入证据的 `exited` 到达时，运行时按原回复顺序提交 `reply.attributed`，排在同页后续正文和结算之前。每条的 `replyCursor` 指向原 `reply.cursor`，`deliveries` 只包含该段原生输入匹配到的投递。会话层按原游标去重，更新回复归属，向对应的提问方补交一次，不重复发布话题正文或向已收到正文的续写消费方重发。退出缺少原生证据时，清除仍待定的引用，不能用退出终止的全部投递推断归属。
 
 准入前检查 `control=agent.control`、`max_wait_ms` 至少为 25000 和 `wait_while_paused=true`。首次开流建库后再核对第 2 代持久日志能力。遇到 `loading` 时释放操作队列，退避后沿用同一操作 ID 继续登记。热交接后按原终端 ID 核验进程。交接中断或释放未确认时，前后台都按各读取页的 `continuity_verified` 单独恢复。未核验的流退避重读，其他流照常运行，也可新启动。出现缺口仍须读完终止记录。全局日志错误只识别 `journal_not_open`、`journal_missing`、`journal_changed` 和 `journal_invalid`，单次请求的错误不会暂停其他流。
 
@@ -347,7 +351,7 @@ Claude 和 agy 的预检报告在 `info.integrations` 原样列出 `continuation
 
 断开控制面时可以省略 `address` 和 `machine` 重开原库。提供身份时，打开过程会核对 `metadata` 的控制面地址和机器 ID。身份变更时停止连接并核实新旧归属。确认要迁移后，在停止其他写者的情况下，以原身份打开 `RuntimeStore`，调用 `store.rebind(previous, next)`，再关闭并以新身份重开。两个参数均为含 `address` 和 `machine` 的对象。仅从未绑定过的本机库首次绑定时传 `previous=null`。旧身份不匹配时事务失败，原有读者、游标和事件均保留。此方法供本机集成使用，目前没有面向用户的迁移命令。
 
-Node 内置 SQLite 独占写入，使用回滚日志和 `synchronous=EXTRA`。在独占锁模式下，提交时清零回滚日志头部并同步文件，日志文件保留。SIGKILL 测试只能验证操作系统已接收写入且进程重启后可恢复，不能证明断电持久性。表 `metadata` 保存机器流和来源库身份，`processes` 保存操作、实例绑定、对话、轮次、请求、清理意图和来源位置，`deliveries` 以进程和输入 ID 去重，`native_inputs` 按进程记录已见的原生输入 ID，`sources` 保存日志位置、原始标识及内容摘要，`events` 按事务提交顺序保存派生事件。游标包含机器流 ID 和序号。
+Node 内置 SQLite 独占写入，使用回滚日志和 `synchronous=EXTRA`。在独占锁模式下，提交时清零回滚日志头部并同步文件，日志文件保留。SIGKILL 测试只能验证操作系统已接收写入且进程重启后可恢复，不能证明断电持久性。表 `metadata` 保存机器流和来源库身份，`processes` 保存操作、实例绑定、对话、轮次、请求、清理意图和来源位置，`deliveries` 以进程和输入 ID 去重，`native_inputs` 按进程记录已见的原生输入 ID，`pending_replies` 按进程和回复序号保存待定段落的原生输入列表，独立于正文保留期限，与进程的当前轮次和来源位置一同提交，归属事件提交或退出时在同一事务内清除，`sources` 保存日志位置、原始标识及内容摘要，`events` 按事务提交顺序保存派生事件。游标包含机器流 ID 和序号。
 
 - 每轮最多保留 64 条未结算投递，ID 列表的 UTF-8 JSON 最多 256 KiB。轮末可能携带两份 ID，因此在敲入前对超限请求返回 `busy`。即使来源标识需要截断，本机投递 ID 仍完整保留。
 - 投递前在同一事务中保存 `sending`、请求 ID 和摘要，成功后提交 `delivered`。本机 socket 在写请求前连接失败时，用同一事务撤销投递和待归属记录，返回 `runtime_unreachable`，允许用原投递 ID 重试。开始写请求后若结果不明，保存 `unknown` 并返回 `timed_out`。原生轮次在收到来源事件时建立。崩溃遗留的 `sending` 转为 `unknown`，重复请求返回 `timed_out`，不再输入。
