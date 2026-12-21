@@ -721,3 +721,28 @@ test('a chat ask does not forward a terminal-only turn to its follower', async (
   await free(f);
   assert.deepEqual(handedOver(f), [fact(b.id, '最终回复：\nmanaged')]);
 });
+for (const state of ['open', 'closed', 'achieved', 'dropped'] as const)
+  test('continuation respects the asking task state ' + state, async (t) => {
+    const f = await askFixture();
+    t.after(f.close);
+    await f.ask();
+    const b = await f.asked(),
+      ref = refOf(f, b);
+    const log = f.rt.log(f.m.id);
+    const parent = log.log.find((e) => e.process === ref && e.type === 'turn.started')!.turnId!;
+    await finishTurn(f, ref, 'first');
+    await free(f);
+    if (state === 'closed') await f.sessions.close(f.t.session!);
+    if (state === 'achieved' || state === 'dropped') f.tasks.end(f.topics.task(f.t), state, 'done');
+    await f.settle();
+    f.replies.length = 0;
+    const stream = f.rt.stream(ref);
+    stream.emit({ type: 'turn.started', continuesTurnId: parent, deliveries: [] });
+    stream.finish('afterwards');
+    await f.commit();
+    assert.equal(inReviewChat(f).length, 1);
+    assert.equal(inAskingChat(f).length, state === 'open' ? 1 : 0);
+    assert.equal(f.t.state, state === 'closed' ? 'closed' : 'open');
+    if (state === 'open')
+      assert.equal(handedOver(f).at(-1), fact(b.id, '后台工作完成后的汇报 · 最终回复：\nafterwards'));
+  });

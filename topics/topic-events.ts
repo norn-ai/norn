@@ -148,7 +148,10 @@ export class TopicEvents {
     if (
       replied &&
       event.continuesTurnId &&
-      (t.state !== 'open' || !t.session || (await this.#sessionOf(t.session))?.status === 'closed')
+      (t.state !== 'open' ||
+        !t.session ||
+        this.#topics.tasks.get(this.#topics.task(t)).state !== 'open' ||
+        (await this.#sessionOf(t.session))?.status === 'closed')
     )
       return;
     const opened = event.for === undefined && !replied;
