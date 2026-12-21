@@ -594,7 +594,7 @@ test('a journal pause arriving during delivery retains the delivery ID through r
   assert.equal(r.typed[0][1].text, 'kept');
 });
 
-test('listed deliveries terminate once on exit before the pending acknowledgement, including joined inputs', async (t) => {
+test('exit settles confirmed inputs exactly once despite a late acknowledgement', async (t) => {
   const { source, runtime } = endpoint();
   const s = new Sessions({ runtime: () => runtime, database: ':memory:' });
   t.after(() => s.stop());
@@ -1097,7 +1097,7 @@ test('a paused journal retries for a current input even without a queued success
   await s.settled();
   assert.equal(r.retries.length, 2);
 });
-test('no delivery record may be inferred from an unknown process error', async (t) => {
+test('only an initial missing process permits requeue', async (t) => {
   const r = new FakeAgentRuntime(),
     s = new Sessions({ database: ':memory:', runtime: () => r });
   t.after(() => s.stop());
@@ -1107,7 +1107,10 @@ test('no delivery record may be inferred from an unknown process error', async (
   await s.settled();
   await s.tick();
   await s.settled();
-  assert.deepEqual(r.typed, []);
+  assert.deepEqual(
+    r.typed.map(([p, i]) => [p, i.text]),
+    [['p2', 'one']],
+  );
 });
 test('integration and transport outages do not repeat a persistent kind notice', async (t) => {
   let now = 0;
@@ -1277,4 +1280,40 @@ test('reconnect retries a paused stream immediately even during backoff', async 
   await s.settled();
   assert.deepEqual(r.retries, ['p1', 'p1']);
   assert.equal(r.typed.length, 1);
+});
+
+test('exit reconciliation waits for the old runtime and never transfers uncertain work', async (t) => {
+  for (const result of ['delivered', 'process_not_found']) {
+    const r = new FakeAgentRuntime(),
+      s = new Sessions({ database: ':memory:', runtime: () => r });
+    t.after(() => s.stop());
+    const { session } = await s.open(spec);
+    const failures: string[] = [];
+    await s.subscribe(session, { external: 'watch' }, ['failed']);
+    s.consume('watch', (e) => {
+      if (e.type === 'failed') failures.push(e.reason);
+    });
+    const attempts: string[][] = [];
+    let down = true;
+    r.deliver = async (p, i) => {
+      attempts.push([p, i.id]);
+      if (attempts.length === 1) throw Object.assign(Error('lost'), { code: 'machine_offline' });
+      if (p !== 'p1') return { delivered: true };
+      if (down) throw Object.assign(Error('down'), { code: 'runtime_unreachable' });
+      if (result === 'process_not_found') throw Object.assign(Error('missing'), { code: result });
+      return { delivered: true };
+    };
+    await s.send(session, { id: 'one', text: 'work' });
+    await s.settled();
+    r.exit('p1');
+    s.reconnect('m', r.head(), () => {});
+    await s.settled();
+    assert.deepEqual((await s.get(session)).queued, ['one']);
+    assert.deepEqual(failures, []);
+    down = false;
+    await s.tick();
+    await s.settled();
+    assert.deepEqual(attempts, Array(attempts.length).fill(['p1', attempts[0][1]]));
+    assert.deepEqual(failures, ['exited']);
+  }
 });

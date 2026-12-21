@@ -1672,15 +1672,16 @@ export class Sessions {
       }
       if (e.code === 'machine_offline') {
         if (e.superseded) return false;
-        if (first && e.notSent) this.#queueAgain(s.id, delivery);
+        if (first && e.notSent) this.#store.tx(() => this.#queueAgain(s.id, delivery));
         this.unavailable(s.spec.agent.machine, e.code, e.message);
         return false;
       }
       if (e.code === 'process_not_found') {
-        // Only an explicit gone result excludes a prior delivery. A missing registration cannot prove that.
+        // A first refusal precedes typing. A later lookup cannot rule out a prior write.
         this.#change(() => {
           const lost = this.#session(s.id);
-          this.#fail(lost, this.#delivering(s.id, delivery), lost.process ? 'not_delivered' : 'exited');
+          if (first) this.#queueAgain(s.id, delivery);
+          else this.#fail(lost, this.#delivering(s.id, delivery), lost.process ? 'not_delivered' : 'exited');
           if (lost.process === target) this.#gone(lost);
           this.#store.saveSession(lost);
         });
@@ -1701,7 +1702,7 @@ export class Sessions {
       });
     if (!result.delivered) {
       if (result.reason !== 'gone') return false;
-      this.#queueAgain(s.id, delivery);
+      this.#store.tx(() => this.#queueAgain(s.id, delivery));
       return !s.process;
     }
     this.#change(() => {
@@ -1727,13 +1728,11 @@ export class Sessions {
   }
 
   #queueAgain(session: string, delivery: string) {
-    this.#store.tx(() => {
-      for (const input of this.#delivering(session, delivery)) {
-        delete input.delivery;
-        input.state = 'queued';
-        this.#store.saveInput(input);
-      }
-    });
+    for (const input of this.#delivering(session, delivery)) {
+      delete input.delivery;
+      input.state = 'queued';
+      this.#store.saveInput(input);
+    }
   }
 
   // The inputs of session s wait on reason, within a change: the consumers hear it once, until the wait ends or its reason changes.

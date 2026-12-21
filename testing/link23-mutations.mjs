@@ -197,9 +197,9 @@ const rows = [
   [
     8,
     sessions,
-    "input.state === 'current' || (input.delivery !== undefined && ended.has(input.delivery))",
-    'true',
-    'an exit during a delivery',
+    "if (e.code === 'runtime_unreachable') {\n        this.#waitForRuntime(s.id);",
+    "if(e.code==='runtime_unreachable'){if(!s.process){this.#store.tx(()=>this.#queueAgain(s.id,delivery));return true;}this.#waitForRuntime(s.id);",
+    'exit reconciliation waits',
   ],
   runtime(8, "instance(a) + ':' + (a.reply_seq ?? 0)", "instance(a) + ':0'", adopt),
   runtime(8, 'if (through > after) {', "if(through>after)throw Error('changed');if (through > after) {", adopt),
@@ -235,7 +235,7 @@ const rows = [
     'continuation replies stay',
   ],
   [4, proxy, "notSent: e.code === 'client_offline'", 'notSent: false', 'machine proxy distinguishes'],
-  [8, sessions, 'this.#gone(s, event.deliveries);', 'this.#gone(s);', 'listed deliveries terminate'],
+  [8, sessions, 'this.#gone(s, event.deliveries);', 'this.#gone(s);', 'exit settles confirmed inputs'],
   [8, sessions, 'if (event.metadataTruncated) {', 'if (false) {', 'truncated metadata cannot'],
   [8, sessions, "event = { process, at, cursor, type: 'exited' };", '', 'truncated metadata cannot'],
   [
@@ -243,7 +243,7 @@ const rows = [
     sessions,
     'if (this.#session(s.id).process !== s.process && !this.#delivering(s.id, delivery).length) return true;',
     '',
-    'listed deliveries terminate',
+    'exit settles confirmed inputs',
   ],
   [
     1,
@@ -361,7 +361,7 @@ const rows = [
     sessions,
     "this.#fail(lost, this.#delivering(s.id, delivery), lost.process ? 'not_delivered' : 'exited');",
     'this.#queueAgain(s.id,delivery);',
-    'no delivery record',
+    'exit reconciliation waits',
   ],
   runtime(4, "this.#options.changed?.('Herdr 暂时无法连接');", '', 'a transport loss during'),
   runtime(
@@ -407,6 +407,13 @@ const rows = [
   ],
   [4, sessions, '(s.journal && s.stuck === s.journal) ||', 's.journal ||', 'a paused idle stream'],
   [4, sessions, 'previous?.since ??', '', 'brief reconnects preserve'],
+  [
+    8,
+    sessions,
+    'if (first) this.#queueAgain(s.id, delivery);',
+    'if (false) this.#queueAgain(s.id, delivery);',
+    'only an initial missing',
+  ],
 ];
 const root = path.resolve(import.meta.dirname, '..');
 const requested = process.argv.slice(2).map(Number);
