@@ -2,7 +2,7 @@ import { failureWords } from '../sessions/handoff.ts';
 import { uuid, enqueue, publicText } from '../store/core.ts';
 import { parseCron, zone, next, previous, when, phrase } from './cron.ts';
 import { notice, replyCards } from '../feishu/message-cards.ts';
-import { expired, runResult, type Conclusion } from '../sessions/run-result.ts';
+import { backgroundFallback, runResult, type Conclusion } from '../sessions/run-result.ts';
 import { clip } from '../feishu/request-cards.ts';
 import { promptLimit } from '../feishu/platform.ts';
 import { mentionMembers, membersOrNone, defaultMemberWaitMs } from '../feishu/mentions.ts';
@@ -1064,17 +1064,13 @@ export class Schedules {
         }
         break;
       }
+      case 'stuck':
+        if (event.reason !== 'terminal') break;
+      // Fall through. A run has nobody to answer a terminal prompt or a remote request.
       case 'request.opened':
-        // A run has nobody to answer anything.
+        if (active.background) return this.finishRun(s, active, backgroundFallback(active.background, 'blocked'));
         await this.endRun(s, { outcome: 'failed', reason: runBlockedReason });
         return;
-      case 'stuck':
-        // A machine that is offline is waited for, up to the run's time.
-        if (event.reason === 'terminal') {
-          await this.endRun(s, { outcome: 'failed', reason: runBlockedReason });
-          return;
-        }
-        break;
       case 'failed': {
         const reason = failedReasons[event.reason];
         if (event.inputs.includes(runId) && reason) {
@@ -1102,7 +1098,7 @@ export class Schedules {
   // In the queue of schedule s: ends its active run when it took too long.
   async timeOut(s: Schedule) {
     if (s.active && this.now() - s.active.startedAt >= this.runTimeoutMs) {
-      if (s.active.background) return this.finishRun(s, s.active, expired(s.active.background));
+      if (s.active.background) return this.finishRun(s, s.active, backgroundFallback(s.active.background, 'timeout'));
       await this.endRun(s, { outcome: 'failed', reason: runTimeoutReason });
     }
   }

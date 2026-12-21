@@ -714,7 +714,7 @@ test('unconfirmed api run records an explicit failure', async (t) => {
   assert.deepEqual(outcome(f, id), ['failed', 'unconfirmed', '无法确认是否完成']);
 });
 
-for (const mode of ['arrives', 'timeout', 'late', 'empty', 'cancelled'])
+for (const mode of ['arrives', 'permission', 'question', 'terminal', 'timeout', 'late', 'empty', 'cancelled'])
   test('API conclusion from settlement ' + mode, async (t) => {
     const f = runFixture();
     t.after(f.close);
@@ -748,12 +748,33 @@ for (const mode of ['arrives', 'timeout', 'late', 'empty', 'cancelled'])
     log.endTurn('a1', undefined, 'wrong');
     await f.settle();
     assert.equal(f.runs.get(id).state, 'running');
-    f.advance(mode === 'arrives' ? 9999 : 10000);
-    if (mode === 'timeout') await f.tick();
-    else {
+    const blocked = ['permission', 'question', 'terminal'].includes(mode);
+    if (blocked) {
       log.emit('a1', { type: 'turn.started', continuesTurnId: parent, deliveries: [] });
-      log.endTurn('a1', undefined, 'background');
+      if (mode === 'terminal') log.emit('a1', { type: 'stuck' });
+      else
+        log.emit('a1', {
+          type: 'request.opened',
+          request:
+            mode === 'permission'
+              ? { kind: 'permission', id: 'q', toolName: 'Bash', inputPreview: 'ls' }
+              : {
+                  kind: 'question',
+                  id: 'q',
+                  toolName: 'AskUserQuestion',
+                  inputPreview: '',
+                  questions: [{ question: 'continue?', header: 'test', options: [{ label: 'yes' }], multiple: false }],
+                },
+        });
       await f.settle();
+    } else {
+      f.advance(mode === 'arrives' ? 9999 : 10000);
+      if (mode === 'timeout') await f.tick();
+      else {
+        log.emit('a1', { type: 'turn.started', continuesTurnId: parent, deliveries: [] });
+        log.endTurn('a1', undefined, 'background');
+        await f.settle();
+      }
     }
     const run = f.runs.get(id);
     assert.deepEqual(
@@ -761,7 +782,7 @@ for (const mode of ['arrives', 'timeout', 'late', 'empty', 'cancelled'])
       [
         'done',
         mode === 'arrives' ? 'background' : 'original',
-        mode === 'arrives' ? undefined : '后台工作没有在期限内完成',
+        mode === 'arrives' ? undefined : blocked ? '后台工作停在等待操作上' : '后台工作没有在期限内完成',
       ],
     );
     assert.equal(stored(f, id).background?.original, 'original');

@@ -2,7 +2,7 @@ import { failureWords } from '../sessions/handoff.ts';
 import { enqueue, publicText, uuid } from '../store/core.ts';
 import type { Store } from './storage.ts';
 import { clip } from '../feishu/request-cards.ts';
-import { expired, runResult, type Conclusion } from '../sessions/run-result.ts';
+import { backgroundFallback, runResult, type Conclusion } from '../sessions/run-result.ts';
 import {
   blockedReason,
   exitedReason,
@@ -341,13 +341,13 @@ export class ApiRuns {
         }
         break;
       }
-      case 'request.opened':
-        // A run has nobody to answer anything.
-        if (!isOver(run)) await this.#fail(run, 'blocked', blockedReason);
-        break;
       case 'stuck':
-        // A machine that is offline is waited for, up to the run's time.
-        if (!isOver(run) && event.reason === 'terminal') await this.#fail(run, 'blocked', blockedReason);
+        if (event.reason !== 'terminal') break;
+      // Fall through. A run has nobody to answer a terminal prompt or a remote request.
+      case 'request.opened':
+        if (isOver(run)) break;
+        if (run.background) await this.#finish(run, backgroundFallback(run.background, 'blocked'));
+        else await this.#fail(run, 'blocked', blockedReason);
         break;
       case 'failed':
         if (!isOver(run) && event.inputs.includes(run.id)) await this.#fail(run, ...failureOf[event.reason]);
@@ -367,7 +367,7 @@ export class ApiRuns {
   }
 
   async #timeOut(run: ApiRun) {
-    if (run.background) return this.#finish(run, expired(run.background));
+    if (run.background) return this.#finish(run, backgroundFallback(run.background, 'timeout'));
     await this.#fail(run, 'timeout', `运行超过 ${spoken(run.timeoutMs)}超时，已中止`);
   }
 

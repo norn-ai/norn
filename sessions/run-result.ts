@@ -5,8 +5,9 @@ export type Background = { turns: string[]; original?: string };
 export type Conclusion = { reply?: string; note?: string; unconfirmed?: true };
 const missing = '这一轮没有最终回复';
 
-export function expired(background: Background): Conclusion {
-  return { reply: background.original, note: (background.original ? '' : missing + '，') + '后台工作没有在期限内完成' };
+export function backgroundFallback(background: Background, reason: 'blocked' | 'timeout'): Conclusion {
+  const note = reason === 'blocked' ? '后台工作停在等待操作上' : '后台工作没有在期限内完成';
+  return { reply: background.original, note: (background.original ? '' : missing + '，') + note };
 }
 
 // A continuation has no input of its own for this run. Follow only descendants of
@@ -21,7 +22,7 @@ export function runResult(
 ): Conclusion | { wait: Background } | undefined {
   if (pending) {
     if (!event.continuesTurnId || !pending.turns.includes(event.continuesTurnId)) return;
-    if (event.at >= deadline) return expired(pending);
+    if (event.at >= deadline) return backgroundFallback(pending, 'timeout');
   } else {
     if (!event.inputs.includes(input)) return;
     if (event.unconfirmed) return { unconfirmed: true, note: '无法确认是否完成' };

@@ -1585,7 +1585,7 @@ for (const report of [true, false])
     );
   });
 
-for (const mode of ['arrives', 'timeout', 'empty'])
+for (const mode of ['arrives', 'permission', 'question', 'terminal', 'timeout', 'empty'])
   test('scheduled conclusion from settlement ' + mode, async (t) => {
     const f = scheduleFixture();
     t.after(f.close);
@@ -1623,7 +1623,26 @@ for (const mode of ['arrives', 'timeout', 'empty'])
     f.at('2026-11-06T09:30:04+08:00');
     await f.tick();
     assert.equal(f.schedules.runs(s.id)[0].outcome, 'running');
-    if (mode === 'arrives') {
+    const blocked = ['permission', 'question', 'terminal'].includes(mode);
+    if (blocked) {
+      log.emit('a1', { type: 'turn.started', continuesTurnId: parent, deliveries: [] });
+      if (mode === 'terminal') log.emit('a1', { type: 'stuck' });
+      else
+        log.emit('a1', {
+          type: 'request.opened',
+          request:
+            mode === 'permission'
+              ? { kind: 'permission', id: 'q', toolName: 'Bash', inputPreview: 'ls' }
+              : {
+                  kind: 'question',
+                  id: 'q',
+                  toolName: 'AskUserQuestion',
+                  inputPreview: '',
+                  questions: [{ question: 'continue?', header: 'test', options: [{ label: 'yes' }], multiple: false }],
+                },
+        });
+      await f.settle();
+    } else if (mode === 'arrives') {
       log.emit('a1', { type: 'turn.started', continuesTurnId: child, deliveries: [] });
       log.endTurn('a1', undefined, 'background');
       await f.settle();
@@ -1638,7 +1657,7 @@ for (const mode of ['arrives', 'timeout', 'empty'])
         'done',
         'original',
         mode === 'arrives' ? 'background' : 'original',
-        mode === 'arrives' ? 'done' : 'done（后台工作没有在期限内完成）',
+        mode === 'arrives' ? 'done' : blocked ? 'done（后台工作停在等待操作上）' : 'done（后台工作没有在期限内完成）',
       ],
     );
     assert.deepEqual(closed(f), ['a1']);
