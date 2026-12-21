@@ -1046,3 +1046,18 @@ test('an incomplete takeover tells the topic before streaming replies', async (t
   await adoptTopic(f, 'pick', claudeChoice);
   assert.equal(f.replies.filter((r) => JSON.stringify(r).includes('接管之前的部分回复可能没有补上')).length, 1);
 });
+
+test('preview read failure warns exactly once even if takeover itself succeeds', async (t) => {
+  const f = await adopting();
+  t.after(() => f.close());
+  let reads = 0;
+  f.rt.on.replies = () => {
+    reads++;
+    throw Error('preview unavailable');
+  };
+  const topic = await adoptTopic(f, 'pick', claudeChoice);
+  assert.equal(reads, 1);
+  assert.ok(topic);
+  assert.equal(topic?.state, 'open');
+  assert.equal(f.replies.filter((r) => JSON.stringify(r).includes('接管之前的部分回复可能没有补上')).length, 1);
+});

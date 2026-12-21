@@ -433,6 +433,15 @@ const rows = [
     'this.head() !== this.#published',
     'global failures suspend',
   ),
+  runtime(8, '...(p.repliesIncomplete && { repliesIncomplete: true as const })', 'repliesIncomplete:true', adopt),
+  [
+    8,
+    'topics/adoption.ts',
+    'previewMissing = true;',
+    'previewMissing = false;',
+    'preview read failure',
+    'topics/adopt-test.ts',
+  ],
 ];
 const root = path.resolve(import.meta.dirname, '..');
 const requested = process.argv.slice(2).map(Number);

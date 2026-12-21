@@ -2302,6 +2302,7 @@ test('takeover preserves all replies after the picker boundary despite a changin
       };
   };
   const proc = await f.runtime.attach(ref, 'adopt');
+  assert.equal(proc.repliesIncomplete, undefined);
   assert.deepEqual(await f.runtime.attach(ref, 'adopt'), proc);
   assert.deepEqual(
     f.runtime.store
