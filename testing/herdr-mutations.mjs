@@ -46,6 +46,16 @@ const checks = [
     'true',
     'ordered replay and final acknowledgement: baseline',
   ],
+  // Limit the committed event, including the envelope added at read time.
+  [store, 'json = fitEvent(body, budget);', 'json = JSON.stringify(body);', 'oversized reply'],
+  [store, 'eventLimit - overhead(seq)', 'eventLimit', 'event limit includes'],
+  [store, 'bytes > budget', 'bytes >= budget', 'event limit includes'],
+  [store, 'Buffer.byteLength(candidate)', 'candidate.length', 'oversized tool keeps'],
+  [store, 'truncated: true,', '', 'event limit includes'],
+  [store, 'displayTruncated: true,', '', 'event limit includes'],
+  [store, "'inputPreview',", '', 'oversized request'],
+  [store, "key === 'options' ||", '', 'oversized option lists'],
+  [store, 'marked.metadataTruncated = true;', '', 'oversized tool call'],
   // 4. Persist and recover the exact operation.
   [
     runtime,

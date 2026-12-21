@@ -63,6 +63,64 @@ export type Registration = {
   requests: string[];
 };
 
+const eventLimit = 1024 * 1024;
+
+// Count the JSON representation, including escapes, rather than the size
+// of the input string. A cut between surrogate halves would corrupt text.
+function prefix(text: string, n: number) {
+  if (text.length <= n) return text;
+  const last = text.charCodeAt(n - 1);
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? n - 1 : n);
+}
+
+const displayFields = new Set([
+  'text',
+  'name',
+  'title',
+  'toolName',
+  'inputPreview',
+  'description',
+  'header',
+  'question',
+  'label',
+]);
+
+function fitEvent(body: RuntimeEventBody, budget: number) {
+  const marked = { ...body, truncated: true, displayTruncated: true, metadataTruncated: undefined as true | undefined };
+  // Apply a shared prefix limit so one long preview cannot erase every
+  // other field. The original source and its replay digest stay intact.
+  let metadata = false;
+  function encode(limit: number) {
+    return JSON.stringify(marked, (key, value) => {
+      if (Array.isArray(value) && (metadata || key === 'questions' || key === 'options' || key === 'decisions'))
+        return value.length > limit ? value.slice(0, limit) : value;
+      if (typeof value === 'string' && (metadata || displayFields.has(key))) return prefix(value, limit);
+      return value;
+    });
+  }
+  let low = 0,
+    high = budget;
+  let best = encode(0);
+  // Even removing every display field may not suffice for an oversized
+  // identifier or list of IDs. Make that distinction explicit so a reader
+  // cannot mistake an abbreviated reference for a complete one.
+  if (Buffer.byteLength(best) > budget) {
+    metadata = true;
+    marked.metadataTruncated = true;
+    low = 16; // All event discriminants and status values fit unchanged.
+    best = encode(low);
+  }
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    const candidate = encode(mid);
+    if (Buffer.byteLength(candidate) <= budget) {
+      low = mid;
+      best = candidate;
+    } else high = mid - 1;
+  }
+  return best;
+}
+
 export class RuntimeStore {
   readonly db: DatabaseSync;
   readonly file: string;
@@ -189,9 +247,19 @@ export class RuntimeStore {
       .run(p.process, p.operation, JSON.stringify(p));
   }
   append(p: Registration, body: RuntimeEventBody) {
-    this.db
-      .prepare('insert into events(process,at,body) values(?,?,?)')
-      .run(p.process, Date.now(), JSON.stringify(body));
+    const at = Date.now();
+    let json = JSON.stringify(body);
+    const bytes = Buffer.byteLength(json);
+    // read() adds three fields. Only near the limit do we need the exact
+    // next AUTOINCREMENT value, protected by this same write transaction.
+    const overhead = (seq: number) =>
+      Buffer.byteLength(JSON.stringify({ process: p.process, at, cursor: this.stream + ':' + seq })) - 1;
+    if (bytes + overhead(Number.MAX_SAFE_INTEGER) > eventLimit) {
+      const seq = Number(this.db.prepare("select seq from sqlite_sequence where name='events'").get()?.seq ?? 0) + 1;
+      const budget = eventLimit - overhead(seq);
+      if (bytes > budget) json = fitEvent(body, budget);
+    }
+    this.db.prepare('insert into events(process,at,body) values(?,?,?)').run(p.process, at, json);
   }
   // Positions identify replay boundaries. Native IDs survive a new log for the same conversation.
   remember(log: string, position: number, id: SourceId, event: Record<string, unknown>) {

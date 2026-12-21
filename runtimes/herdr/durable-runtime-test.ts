@@ -1859,3 +1859,160 @@ test('same page exit of a manual turn cannot repeat a settled delivery', async (
     ],
   );
 });
+
+const eventLimit = 1024 * 1024;
+test('oversized reply commits a Unicode prefix and keeps the following turn end across restart', async (t) => {
+  const f = await setup(t);
+  const p = await f.runtime.start(f.spec, 'op');
+  await f.runtime.deliver(p.process, input);
+  const first = reply(1);
+  const text = '🦊中文"\\\n\u0000'.repeat(500000);
+  Object.assign(first.event, { text, source_truncated: true });
+  f.state.pages.set(log, [first, end(2)]);
+  await f.runtime.collect();
+  assert.equal(f.state.acks.get(log), 2);
+  await f.restart();
+  const rows = f.runtime.store.read();
+  const e = rows.find((e) => e.type === 'reply')!;
+  assert.equal(e.truncated, true);
+  assert.equal(e.displayTruncated, true);
+  assert.equal(e.sourceTruncated, true);
+  assert.ok(e.text.length > 0 && e.text.isWellFormed() && text.startsWith(e.text));
+  const size = Buffer.byteLength(JSON.stringify(e));
+  assert.ok(size <= eventLimit && size > eventLimit - 32);
+  assert.deepEqual(e.deliveries, ['one']);
+  assert.deepEqual(e.sourceId, first.source_id);
+  assert.equal(e.metadataTruncated, undefined);
+  const last = rows.at(-1);
+  assert.ok(last?.type === 'turn.ended');
+  assert.deepEqual(last.final, e.sourceId);
+  assert.ok(
+    Number(
+      f.runtime.store.db
+        .prepare("select length(cast(body as blob)) as bytes from events where json_extract(body,'$.type')='reply'")
+        .get()!.bytes,
+    ) <= eventLimit,
+  );
+});
+
+test('oversized tool keeps its result and subsequent events', async (t) => {
+  const f = await setup(t);
+  await f.runtime.start(f.spec, 'op');
+  const name = '🔧'.repeat(300000);
+  f.state.pages.set(log, [
+    fact(1, { type: 'tool', id: 'cmd', name, phase: 'end', result: 'failed' }),
+    reply(2),
+    end(3),
+  ]);
+  await f.runtime.collect();
+  const rows = f.runtime.store.read();
+  const tool = rows.find((e) => e.type === 'tool')!;
+  assert.ok(Buffer.byteLength(JSON.stringify(tool)) <= eventLimit);
+  assert.ok(tool.name.length > 0 && tool.name.isWellFormed() && name.startsWith(tool.name));
+  assert.equal(tool.truncated, true);
+  assert.equal(tool.displayTruncated, true);
+  assert.deepEqual([tool.call, tool.result, tool.failed], ['cmd', 'failed', true]);
+  assert.deepEqual(
+    rows.slice(-3).map((e) => e.type),
+    ['tool', 'reply', 'turn.ended'],
+  );
+});
+
+test('oversized request bounds nested content without mutating the original', async (t) => {
+  const f = await setup(t);
+  await f.runtime.start(f.spec, 'op');
+  const p = f.runtime.store.get('operation', 'op')!;
+  const long = '\u0000'.repeat(120000);
+  const request = {
+    id: '4',
+    kind: 'question' as const,
+    toolName: 'Ask',
+    inputPreview: long,
+    questions: [{ question: 'choose', multiple: false, options: [{ label: 'yes', description: long }] }],
+  };
+  f.runtime.store.tx(() => {
+    f.runtime.store.append(p, { type: 'request.opened', request });
+    f.runtime.store.append(p, { type: 'request.closed', request: '4', how: 'withdrawn' });
+  });
+  const rows = f.runtime.store.read();
+  const e = rows.find((e) => e.type === 'request.opened')!;
+  assert.ok(Buffer.byteLength(JSON.stringify(e)) <= eventLimit);
+  assert.equal(e.truncated, true);
+  assert.equal(e.request.id, '4');
+  assert.equal(e.metadataTruncated, undefined);
+  assert.ok(
+    e.request.inputPreview.length < long.length && e.request.questions![0].options[0].description!.length < long.length,
+  );
+  assert.equal(e.request.questions![0].options[0].label, 'yes');
+  assert.ok(e.request.inputPreview.length > 0 && e.request.questions![0].options[0].description!.length > 0);
+  assert.equal(request.inputPreview, long);
+  assert.equal(rows.at(-1)?.type, 'request.closed');
+});
+
+test('event limit includes process timestamp and cursor and leaves an exact fit unchanged', async (t) => {
+  const f = await setup(t);
+  await f.runtime.start(f.spec, 'op');
+  const p = f.runtime.store.get('operation', 'op')!;
+  const body = { type: 'reply' as const, text: '' };
+  const base = Buffer.byteLength(
+    JSON.stringify({ ...body, process: p.process, at: Date.now(), cursor: f.runtime.store.stream + ':3' }),
+  );
+  const text = 'a'.repeat(eventLimit - base);
+  f.runtime.store.tx(() => {
+    f.runtime.store.append(p, { ...body, text });
+    f.runtime.store.append(p, { ...body, text: text + 'b' });
+  });
+  const [exact, over] = f.runtime.store.read().filter((e) => e.type === 'reply');
+  assert.equal(Buffer.byteLength(JSON.stringify(exact)), eventLimit);
+  assert.equal(exact.truncated, undefined);
+  assert.ok(Buffer.byteLength(JSON.stringify(over)) <= eventLimit);
+  assert.equal(over.truncated, true);
+  assert.equal(over.displayTruncated, true);
+  assert.equal(over.sourceTruncated, undefined);
+});
+
+test('oversized option lists retain a marked prefix and the following event', async (t) => {
+  const f = await setup(t);
+  await f.runtime.start(f.spec, 'op');
+  const p = f.runtime.store.get('operation', 'op')!;
+  const options = Array.from({ length: 90000 }, (_, i) => ({ label: String(i) }));
+  const request = {
+    id: '7',
+    kind: 'question' as const,
+    toolName: 'Ask',
+    inputPreview: 'choose',
+    questions: [{ question: 'number', multiple: false, options }],
+  };
+  f.runtime.store.tx(() => {
+    f.runtime.store.append(p, { type: 'request.opened', request });
+    f.runtime.store.append(p, { type: 'request.closed', request: '7', how: 'withdrawn' });
+  });
+  const rows = f.runtime.store.read();
+  const e = rows.find((e) => e.type === 'request.opened')!;
+  assert.ok(Buffer.byteLength(JSON.stringify(e)) <= eventLimit);
+  assert.equal(e.truncated, true);
+  assert.equal(e.metadataTruncated, undefined);
+  const shown = e.request.questions![0].options;
+  assert.ok(shown.length > 0 && shown.length < options.length);
+  assert.equal(shown.at(-1)?.label, String(shown.length - 1));
+  assert.equal(rows.at(-1)?.type, 'request.closed');
+});
+
+test('oversized tool call alone cannot block an unrelated reply', async (t) => {
+  const f = await setup(t);
+  await f.runtime.start(f.spec, 'op');
+  const p = f.runtime.store.get('operation', 'op')!;
+  const call = 'z'.repeat(eventLimit + 1);
+  f.runtime.store.tx(() => {
+    f.runtime.store.append(p, { type: 'tool', name: 'CommandExecution', call, phase: 'end', result: 'success' });
+    f.runtime.store.append(p, { type: 'reply', text: 'next' });
+  });
+  const rows = f.runtime.store.read();
+  const e = rows.find((e) => e.type === 'tool')!;
+  assert.ok(Buffer.byteLength(JSON.stringify(e)) <= eventLimit);
+  assert.equal(e.truncated, true);
+  assert.equal(e.metadataTruncated, true);
+  assert.ok(e.call.length > 0 && call.startsWith(e.call));
+  assert.equal(e.name, 'CommandExecution');
+  assert.equal(rows.at(-1)?.type, 'reply');
+});
