@@ -407,11 +407,7 @@ test('journal waits survive retry failures and resume in order without duplicate
   s.consume('n', (e) => {
     if (e.type === 'stuck') notices.push(e.reason);
   });
-  const retry = source.retry.bind(source);
-  source.retry = async (process) => {
-    await retry(process);
-    if (source.retries.length === 1) throw Object.assign(Error('still paused'), { code: 'runtime_unreachable' });
-  };
+  for (let i = 0; i < 3; i++) source.retryFailures.push(Error('still paused'));
   source.emit('p1', { type: 'journal', status: 'gap', reason: 'lost', gapFromByte: 12 });
   await s.settled();
   await s.send(session, { id: 'a', text: 'one' });
@@ -582,6 +578,7 @@ test('a journal pause arriving during delivery retains the delivery ID through r
   r.deliver = async (p, input) => {
     ids.push(input.id);
     if (ids.length === 1) {
+      r.retryFailures.push(Error('still paused'));
       r.emit(p, { type: 'journal', status: 'paused', reason: 'conflict' });
       await settle();
       throw Object.assign(Error('paused'), { code: 'runtime_unreachable' });
@@ -652,6 +649,7 @@ test('truncated metadata cannot match an input, conversation, request or pending
     request: { id: 'prefix', kind: 'permission', toolName: 'tool', inputPreview: '' },
     metadataTruncated: true,
   });
+  source.retryFailures.push(Error('still paused'));
   source.emit('p1', { type: 'turn.ended', input: source.turnInput('p1'), metadataTruncated: true });
   await s.settled();
   const state = await s.get(session);
@@ -892,6 +890,7 @@ test('machine recovery checks a newly paused journal and backs off while work is
   await s.tick();
   await s.settled();
   assert.deepEqual(notices, ['machine_offline']);
+  for (let i = 0; i < 3; i++) r.retryFailures.push(Error('still paused'));
   r.emit('p1', { type: 'journal', status: 'paused', reason: 'invalid_record' });
   s.reconnect('m', r.head(), () => {});
   await s.settled();
@@ -903,13 +902,13 @@ test('machine recovery checks a newly paused journal and backs off while work is
   await s.tick();
   await s.settled();
   assert.equal(r.retries.length, 2);
-  assert.deepEqual(notices, ['machine_offline', 'journal_paused']);
+  assert.deepEqual(notices, ['machine_offline']);
   r.emit('p1', { type: 'journal', status: 'paused', reason: 'session_mismatch' });
   await s.settled();
   assert.equal(r.retries.length, 3);
   r.emit('p1', { type: 'journal', status: 'resumed', reason: 'ok' });
   await s.settled();
-  assert.deepEqual(notices, ['machine_offline', 'journal_paused']);
+  assert.deepEqual(notices, ['machine_offline']);
   assert.equal(r.typed.length, 1);
 });
 test('a restarting agent or delivery notifies once after grace and resumes on success', async (t) => {
@@ -1089,6 +1088,7 @@ test('a paused journal retries for a current input even without a queued success
   const { session } = await s.open(spec);
   await s.send(session, { id: 'in', text: 'work' });
   await s.settled();
+  for (let i = 0; i < 3; i++) r.retryFailures.push(Error('still paused'));
   r.emit('p1', { type: 'journal', status: 'paused', reason: 'invalid_record' });
   await s.settled();
   assert.equal(r.retries.length, 1);
@@ -1153,4 +1153,128 @@ test('a timed out resume cannot launch a fresh process before cancellation', asy
   );
   assert.equal(r.starts.length, 1);
   assert.deepEqual(r.closes, ['p1']);
+});
+
+test('a successful retry waits for the delayed resumed event without telling the owner', async (t) => {
+  const r = new FakeAgentRuntime(),
+    s = new Sessions({ database: ':memory:', runtime: () => r });
+  t.after(() => s.stop());
+  const { session } = await s.open(spec);
+  const notices: string[] = [];
+  await s.subscribe(session, { external: 'watch' }, ['stuck']);
+  s.consume('watch', (e) => {
+    if (e.type === 'stuck') notices.push(e.reason);
+  });
+  r.retry = async (p) => {
+    r.retries.push(p);
+  };
+  r.emit('p1', { type: 'journal', status: 'paused', reason: 'journal_changed' });
+  await s.settled();
+  await s.send(session, { id: 'one', text: 'work' });
+  await s.settled();
+  assert.deepEqual(r.retries, ['p1']);
+  assert.deepEqual(r.typed, []);
+  assert.deepEqual(notices, []);
+  r.emit('p1', { type: 'journal', status: 'resumed', reason: 'journal_changed' });
+  await s.settled();
+  assert.deepEqual(notices, []);
+  assert.equal(r.typed.length, 1);
+});
+test('a paused idle stream and a pending retry cannot hide a machine outage', async (t) => {
+  for (const pending of [false, true]) {
+    let now = 0;
+    const r = new FakeAgentRuntime(),
+      s = new Sessions({ database: ':memory:', runtime: () => r, now: () => now });
+    t.after(() => s.stop());
+    const { session } = await s.open(spec);
+    const notices: string[] = [];
+    await s.subscribe(session, { external: 'watch' }, ['stuck']);
+    s.consume('watch', (e) => {
+      if (e.type === 'stuck') notices.push(e.reason);
+    });
+    r.emit('p1', { type: 'journal', status: 'paused', reason: 'history_conflict' });
+    await s.settled();
+    assert.equal((await s.get(session)).status, 'stuck');
+    assert.equal((await s.get(session)).stuck, 'journal_paused');
+    assert.deepEqual(notices, []);
+    const gate = Promise.withResolvers<void>();
+    const retry = r.retry.bind(r);
+    if (pending) {
+      r.retry = async () => gate.promise;
+      await s.send(session, { id: 'one', text: 'work' });
+      await settle();
+    }
+    s.unavailable('m', 'machine_offline', 'lost');
+    if (!pending) await s.send(session, { id: 'one', text: 'work' });
+
+    if (pending) gate.reject(Object.assign(Error('lost'), { code: 'machine_offline' }));
+    await s.settled();
+    now = 29999;
+    await s.tick();
+    await s.settled();
+    assert.deepEqual(notices, []);
+    now++;
+    await s.tick();
+    await s.settled();
+    assert.deepEqual(notices, ['machine_offline']);
+    assert.equal((await s.get(session)).stuck, 'machine_offline');
+    now += 3600000;
+    await s.tick();
+    await s.settled();
+    r.retry = retry;
+    s.reconnect('m', r.head(), () => {});
+    await s.settled();
+    assert.deepEqual(notices, ['machine_offline']);
+    assert.equal(r.typed.length, 1);
+  }
+});
+test('brief reconnects preserve the original outage clock and notice', async (t) => {
+  let now = 0;
+  const r = new FakeAgentRuntime(),
+    s = new Sessions({ database: ':memory:', runtime: () => r, now: () => now });
+  t.after(() => s.stop());
+  const { session } = await s.open(spec);
+  const notices: string[] = [];
+  await s.subscribe(session, { external: 'watch' }, ['stuck']);
+  s.consume('watch', (e) => {
+    if (e.type === 'stuck') notices.push(e.reason);
+  });
+  await s.send(session, { id: 'one', text: 'work' });
+  await s.settled();
+  s.unavailable('m', 'machine_offline', 'lost');
+  for (const at of [6000, 11000, 29000, 31000]) {
+    now = at;
+    s.reconnect('m', r.head(), () => {});
+    await s.settled();
+    now += 100;
+    s.unavailable('m', 'machine_offline', 'lost');
+    if (at === 29000) {
+      now = 30000;
+      await s.tick();
+      await s.settled();
+      assert.deepEqual(notices, ['machine_offline']);
+    }
+  }
+  now = 70000;
+  await s.tick();
+  await s.settled();
+  assert.deepEqual(notices, ['machine_offline']);
+});
+
+test('reconnect retries a paused stream immediately even during backoff', async (t) => {
+  const r = new FakeAgentRuntime(),
+    s = new Sessions({ database: ':memory:', runtime: () => r, now: () => 1 });
+  t.after(() => s.stop());
+  const { session } = await s.open(spec);
+  r.retryFailures.push(Error('still paused'));
+  r.emit('p1', { type: 'journal', status: 'paused', reason: 'history_conflict' });
+  await s.settled();
+  await s.send(session, { id: 'one', text: 'work' });
+  await s.settled();
+  assert.deepEqual(r.retries, ['p1']);
+  s.unavailable('m', 'machine_offline', 'offline');
+  s.reconnect('m', r.head(), () => {});
+  await s.settled();
+  assert.deepEqual(r.retries, ['p1', 'p1']);
+  assert.equal(r.typed.length, 1);
 });

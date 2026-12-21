@@ -101,7 +101,7 @@ function sleep(ms: number, signal: AbortSignal) {
 function statusOf(s: SessionRecord): SessionStatus {
   if (s.closedAt !== undefined) return 'closed';
   if (s.starting) return 'starting';
-  if (s.stuck) return 'stuck';
+  if (s.stuck || s.journal) return 'stuck';
   if (!s.process) return 'suspended';
   if (s.requests.length) return 'waiting';
   if (s.inTurn) return 'working';
@@ -783,11 +783,14 @@ export class Sessions {
     this.#change(() => {
       for (const s of this.#store.sessions()) {
         if (s.spec.agent.machine !== machine || s.closedAt !== undefined) continue;
+        // A brief reconnect before the next scheduling interval is not proof of recovery.
+        const previous = s.lastOutage && this.#now() - s.lastOutage.recovered < 10000 ? s.lastOutage : undefined;
+        delete s.lastOutage;
         s.outage = {
-          since: s.outage?.since ?? this.#now(),
+          since: s.outage?.since ?? previous?.since ?? this.#now(),
           reason,
           message,
-          notified: s.outage?.notified ?? (s.stuck === 'machine_offline' ? s.stuck : undefined),
+          notified: s.outage?.notified ?? previous?.notified ?? (s.stuck === 'machine_offline' ? s.stuck : undefined),
         };
         this.#store.saveSession(s);
       }
@@ -810,7 +813,7 @@ export class Sessions {
       const wait = s.outage;
       if (
         s.spec.agent.machine !== machine ||
-        s.journal ||
+        (s.journal && s.stuck === s.journal) ||
         s.stuck === 'kind_unavailable' ||
         !wait ||
         wait.notified ||
@@ -879,9 +882,13 @@ export class Sessions {
     this.#paused.delete(machine);
     for (const s of this.#store.sessions()) {
       if (s.spec.agent.machine !== machine) continue;
+      if (s.outage) s.lastOutage = { since: s.outage.since, notified: s.outage.notified, recovered: this.#now() };
       delete s.outage;
-      if (s.journal) s.retryJournal = { at: 0, delay: 0 };
       if (s.stuck === 'machine_offline') delete s.stuck;
+      if (s.journal) {
+        s.retryJournal = { at: 0, delay: 0 };
+        if (s.lastOutage?.notified) s.stuck = s.journal;
+      }
       this.#store.saveSession(s);
       if (s.closedAt === undefined) this.#schedule(s.id);
       else if (s.closing && s.process) this.#track(enqueue(this.#queues, s.id, () => this.#closeProcess(s.id)));
@@ -994,7 +1001,8 @@ export class Sessions {
       queued: queued.map((input) => input.id),
       replyTo,
       requests: s.requests,
-      ...((s.outage?.notified || s.stuck) && { stuck: s.outage?.notified ? s.outage.reason : s.stuck }),
+      ...((s.outage?.notified || s.stuck || s.journal) &&
+        s.closedAt === undefined && { stuck: s.outage?.notified ? s.outage.reason : (s.stuck ?? s.journal) }),
       ...(s.report && { report: s.report }),
       consumers: [
         ...this.#store.subscriptions(s.id).map(({ consumer, types }) => ({ consumer: { external: consumer }, types })),
@@ -1311,6 +1319,7 @@ export class Sessions {
           delete s.journal;
           delete s.retryJournal;
           delete s.journalReason;
+          delete s.lastOutage;
           mayBeFree = true;
         } else {
           if (
@@ -1522,13 +1531,16 @@ export class Sessions {
 
         try {
           await this.#deps.runtime(s.spec.agent.machine).retry(s.process);
+          // The committed resumed event travels independently of the successful RPC.
+          return;
         } catch (e) {
           this.#log(e.message);
         }
         if (this.#stopped || this.#paused.has(s.spec.agent.machine)) return;
         this.#change(() => {
           const x = this.#session(id);
-          if (!x.journal || x.process !== s.process || x.closedAt !== undefined) return;
+          if (!x.journal || x.process !== s.process || x.closedAt !== undefined || x.journalReason !== s.journalReason)
+            return;
           if (x.outage?.local) delete x.outage;
           this.#stuckOn(x, x.journal);
           this.#store.saveSession(x);
@@ -1701,6 +1713,7 @@ export class Sessions {
         this.#store.saveSession(delivered);
         return;
       }
+      delete delivered.lastOutage;
       this.#moveDelivery(s.id, delivery, ['delivering'], 'current');
       if (delivered.stuck === 'machine_offline') delete delivered.stuck;
       this.#store.saveSession(delivered);

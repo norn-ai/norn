@@ -391,6 +391,22 @@ const rows = [
     'a timed out resume',
   ],
   [8, sessions, 'this.#session(s.id).exitedProcess === target', '!s.process', 'an exit during a delivery'],
+  [
+    4,
+    sessions,
+    's.retryJournal = { at: 0, delay: 0 };\n        if (s.lastOutage',
+    'if (s.lastOutage',
+    'reconnect retries a paused',
+  ],
+  [
+    4,
+    sessions,
+    '// The committed resumed event travels independently of the successful RPC.\n          return;',
+    '',
+    'a successful retry waits',
+  ],
+  [4, sessions, '(s.journal && s.stuck === s.journal) ||', 's.journal ||', 'a paused idle stream'],
+  [4, sessions, 'previous?.since ??', '', 'brief reconnects preserve'],
 ];
 const root = path.resolve(import.meta.dirname, '..');
 const requested = process.argv.slice(2).map(Number);

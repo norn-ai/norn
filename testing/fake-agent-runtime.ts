@@ -100,8 +100,12 @@ export class FakeAgentRuntime implements AgentRuntime {
   }
 
   retries: string[] = [];
+  retryFailures: Error[] = [];
   async retry(process: string) {
     this.retries.push(process);
+    const failure = this.retryFailures.shift();
+    if (failure) throw failure;
+    this.emit(process, { type: 'journal', status: 'resumed', reason: 'retry' });
   }
   async cancel(operation: string) {
     const result = this.#operations.get(operation);
