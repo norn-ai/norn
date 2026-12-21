@@ -2834,3 +2834,11 @@ test('an empty foreground sample supersedes a wait at the same cursor', async (t
   assert.equal(f.runtime.store.get('operation', 'op')?.position, 0);
   assert.ok(f.api.requests.some((r) => r.params.wait_while_paused === 'invalid_record'));
 });
+test('a missing integration is unsupported and fails before launch', async (t) => {
+  const f = await setup(t);
+  f.state.after = (method, r) => {
+    if (method === 'agent.events.info') delete r.result.info.integrations.codex;
+  };
+  await assert.rejects(f.runtime.start(f.spec, 'unsupported'), { code: 'start_failed', message: /不支持.*codex/ });
+  assert.deepEqual(f.state.agents, []);
+});

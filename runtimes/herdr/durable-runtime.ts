@@ -674,11 +674,9 @@ export class DurableRuntime implements AgentRuntime {
       )
         throw failure('start_failed', 'Agent 已更换或已被接管');
       const kind = (typeof target === 'string' ? manual?.agent : target.kind) as Kind;
-      if (
-        !agentKinds.includes(kind) ||
-        report.kinds[kind].length ||
-        (!health.bootstrap && report.progressOnly.includes(kind))
-      )
+      if (!agentKinds.includes(kind) || report.kinds[kind].includes('integration'))
+        throw failure('start_failed', '机器不支持 Agent 类型 ' + kind);
+      if (report.kinds[kind].length || (!health.bootstrap && report.progressOnly.includes(kind)))
         throw failure('kind_unavailable', kind + ' missing ' + (report.kinds[kind]?.join(', ') || 'complete'));
       if (manual && !manual.agent_session?.value) throw failure('start_failed', 'session_required');
       // Herdr silently falls back to home for an absent directory. Use the
