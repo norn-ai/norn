@@ -1070,3 +1070,30 @@ test('no delivery record may be inferred from an unknown process error', async (
   await s.settled();
   assert.deepEqual(r.typed, []);
 });
+test('integration and transport outages do not repeat a persistent kind notice', async (t) => {
+  let now = 0;
+  const r = new FakeAgentRuntime(),
+    s = new Sessions({ database: ':memory:', runtime: () => r, now: () => now });
+  t.after(() => s.stop());
+  const { session } = await s.open(spec);
+  const notices: string[] = [];
+  await s.subscribe(session, { external: 'out' }, ['stuck']);
+  s.consume('out', (e) => {
+    if (e.type === 'stuck') notices.push(e.reason);
+  });
+  r.exit('p1');
+  await s.settled();
+  for (let i = 0; i < 2; i++) r.startFailures.push(Object.assign(Error('kind'), { code: 'kind_unavailable' }));
+  await s.send(session, { id: 'one', text: 'one' });
+  await s.settled();
+  s.unavailable('m', 'runtime_unreachable', 'down');
+  now += 31000;
+  await s.tick();
+  await s.settled();
+  s.reconnect('m', r.head(), () => {});
+  await s.settled();
+  assert.deepEqual(notices, ['kind_unavailable']);
+  await s.tick();
+  await s.settled();
+  assert.equal(r.typed.length, 1);
+});

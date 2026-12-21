@@ -808,7 +808,15 @@ export class Sessions {
     let delay = Infinity;
     for (const s of this.#store.sessions()) {
       const wait = s.outage;
-      if (s.spec.agent.machine !== machine || s.journal || !wait || wait.notified || s.closedAt !== undefined) continue;
+      if (
+        s.spec.agent.machine !== machine ||
+        s.journal ||
+        s.stuck === 'kind_unavailable' ||
+        !wait ||
+        wait.notified ||
+        s.closedAt !== undefined
+      )
+        continue;
       const left = Math.max(wait.since, this.#boot) + 30000 - this.#now();
       if (left > 0) {
         delay = Math.min(delay, left);
@@ -986,7 +994,7 @@ export class Sessions {
       queued: queued.map((input) => input.id),
       replyTo,
       requests: s.requests,
-      ...((s.outage?.notified || s.stuck) && { stuck: s.outage?.reason ?? s.stuck }),
+      ...((s.outage?.notified || s.stuck) && { stuck: s.outage?.notified ? s.outage.reason : s.stuck }),
       ...(s.report && { report: s.report }),
       consumers: [
         ...this.#store.subscriptions(s.id).map(({ consumer, types }) => ({ consumer: { external: consumer }, types })),
